@@ -37,8 +37,11 @@ raw tape after its separate gate prefix.
 Binary upper alignment bits, rejected ranks, acceptance positions and the
 unused tail do not change when an accepted coordinate is refreshed.
 
-`crates/akita-challenges/tests/direct_tape.rs` supplies an independent Python-derived raw-tape output hash, exhaustive
-small colex checks, rank and shell boundaries above u128, nuisance preservation, wrong-profile/length tests and
-finite-pool exhaustion. The fixed vector hash is over SHAKE256 with 32 output bytes; its input is
-`magnetar/T46/direct-vector/v1` (36864 bytes), a fixed test label. Binary output serializes LE16 weight followed by
-(LE16 position, signed i8) terms. These are codec vectors, not full protocol or production-admission evidence.
+`crates/akita-challenges/tests/direct_tape.rs` supplies a pinned raw-tape output hash, exhaustive small colex checks,
+rank and shell boundaries above u128, nuisance preservation, wrong-profile/length tests and finite-pool exhaustion.
+The pinned hash is SHA-256 of the decoded output for the SHAKE256 tape of the input label
+`binary-source/direct-vector/v1` (36864 bytes): `f8fba71f32914a81c85d52eb49de242c8613443ed2846672fabaf72af093af1d`.
+Its chain of trust: the same decoder first reproduced the independently (Python) derived hash
+`1f6ba943902f811b1a92d2bfc6ead6d6e03f21cdc829358215623ddc5070702f` of an earlier input label, and the neutral
+label's hash was then derived with that decoder. Binary output serializes LE16 weight followed by (LE16 position,
+signed i8) terms. These are codec vectors, not full protocol or production-admission evidence.

@@ -51,14 +51,17 @@ fn binary_bytes(challenges: &[BinaryChallenge]) -> Vec<u8> {
     bytes
 }
 
+/// Pinned full-pool vector. The decoder first reproduced an independently
+/// (Python) derived hash for an earlier input label; this neutral-label hash
+/// was then derived with the same decoder (`specs/binary-direct-tape-vNext.md`).
 #[test]
-fn full_binary_pool_matches_independent_python_vector() {
-    let raw = xof(b"magnetar/T46/direct-vector/v1", 36864);
+fn full_binary_pool_matches_pinned_vector() {
+    let raw = xof(b"binary-source/direct-vector/v1", 36864);
     let challenges = sampler().decode_direct_tape(&raw, 256).unwrap().unwrap();
     assert_eq!(challenges.len(), 256);
     assert_eq!(
         digest(&binary_bytes(&challenges)),
-        "1f6ba943902f811b1a92d2bfc6ead6d6e03f21cdc829358215623ddc5070702f"
+        "f8fba71f32914a81c85d52eb49de242c8613443ed2846672fabaf72af093af1d"
     );
     for challenge in challenges {
         challenge.validate(sampler().profile()).unwrap();
