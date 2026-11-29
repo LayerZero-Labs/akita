@@ -388,6 +388,7 @@ where
         handoff.next = *owners
             .get(index + 2)
             .ok_or_else(|| AkitaError::Internal("resolved route has no successor fold".into()))?;
+        let _level_span = tracing::info_span!("suffix_level", level = index + 1).entered();
         (public, resident) = registry.slot(owner)?.recursive(
             &mut handoff,
             &mut grinding,
@@ -398,9 +399,11 @@ where
     }
     let owner = resident.owner;
     let levels = public.level + 1;
+    let terminal_span = tracing::info_span!("suffix_terminal").entered();
     registry
         .slot(owner)?
         .terminal(owner, &request, &mut grinding, public, resident)?;
+    drop(terminal_span);
     if levels != request.schedule.num_fold_levels() {
         return Err(AkitaError::Internal(
             "proved fold count differs from schedule".into(),

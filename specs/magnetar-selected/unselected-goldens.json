@@ -1,0 +1,55 @@
+{
+  "schema_version": 1,
+  "kind": "unselected-proof-message-byte-goldens",
+  "baseline_akita_dev": "10d3496e125e698e58f5b8f284c3169d2abc3d25",
+  "reviewed_akita_main": "28602b086d65f12fa5b1b2784d7dbbe560e9a642",
+  "shared_jolt_revision": "1976ced1bb8777af51c706c9c2fee15b3de5a10a",
+  "transcript": "transcript-keccak (default); existing ordinary unselected and labinius-trinomial engineering modes only",
+  "security_admission": false,
+  "epoch_digest_definition": "Existing common::protocol_epoch_digest over the serialized bytes via an embedded transcript; field-element encoding, distinct from SHA3-256.",
+  "ordinary_grouped_root": {
+    "test": "ordinary_grouped_root_proof_bytes_are_pinned",
+    "proof_bytes": 65567,
+    "proof_epoch_digest": "c139f0beed7e307714022bec155e1cbb",
+    "commitments_epoch_digest": "fadebe8b9a9dc81b93d4d83128e2f79e",
+    "setup_epoch_digest": "9693e0b594ab9b09a05f3838cf14d145",
+    "continuation_hex": "c06a30a74206aeb31eaee527a7b197ee4c6970fc44cd5bed39c3d3c76858574e",
+    "source_fixture": "crates/akita-pcs/tests/ordinary_grouped_root_bytes.rs"
+  },
+  "binary_fixtures": [
+    {
+      "mixed_ordinary_group": false,
+      "word_width": 128,
+      "proof_bytes": 80963,
+      "proof_epoch_digest": "56d1cf88eb21af97cd2974ef9f9d3851",
+      "proof_sha3_256": "87241e6782b9b6a375f55a46bfed477d0cfc697ebd13856d551ab201cc63b724",
+      "commitment_epoch_digest": "daf3ea4e572359d9935fe5f3c83f7676",
+      "continuation_hex": "f033bccc78c09996904e6c3a0b51c9eed4786f2f4fcb7568632d85b7645d592d",
+      "test": "projection_binary_group_opens_once_inside_the_callers_transcript",
+      "captured_record": "binary-golden:false:128:80963:56d1cf88eb21af97cd2974ef9f9d3851:daf3ea4e572359d9935fe5f3c83f7676:[240, 51, 188, 204, 120, 192, 153, 150, 144, 78, 108, 58, 11, 81, 201, 238, 212, 120, 111, 47, 79, 203, 117, 104, 99, 45, 133, 183, 100, 93, 89, 45]"
+    },
+    {
+      "mixed_ordinary_group": true,
+      "word_width": 128,
+      "proof_bytes": 81132,
+      "proof_epoch_digest": "396dade7543a8c7b9461d5715ae434b4",
+      "proof_sha3_256": "2210abb6457e170ef4d93b0ca71b937cba23cfc9afccc1d741c9c63a124a5442",
+      "commitment_epoch_digest": "c028e3aa01c587d32acfad647876e361",
+      "continuation_hex": "d71dce5fe04e2785b1da7b4926cc3525401c44fff75a30b402066ad93326025e",
+      "test": "binary_and_ordinary_groups_share_one_opening",
+      "captured_record": "binary-golden:true:128:81132:396dade7543a8c7b9461d5715ae434b4:c028e3aa01c587d32acfad647876e361:[215, 29, 206, 95, 224, 78, 39, 133, 177, 218, 123, 73, 38, 204, 53, 37, 64, 28, 68, 255, 247, 90, 48, 180, 2, 6, 106, 217, 51, 38, 2, 94]"
+    },
+    {
+      "mixed_ordinary_group": false,
+      "word_width": 8,
+      "proof_bytes": 80945,
+      "proof_epoch_digest": "1fe07b81401299a9f73ab74b81061ac5",
+      "proof_sha3_256": "9ec7ed197e5e05fc157fc5d732a27672be9d715236d0dd62d2425c48bbf73682",
+      "commitment_epoch_digest": "8329bda28bf1e7f21073dac995eba4a2",
+      "continuation_hex": "fad2c18c72543ec1194548d57110aeba796e8ee306c1c1fbc711e4a6821c284f",
+      "test": "field_switch_narrow_source_mutations_authenticate",
+      "captured_record": "binary-golden:false:8:80945:1fe07b81401299a9f73ab74b81061ac5:8329bda28bf1e7f21073dac995eba4a2:[250, 210, 193, 140, 114, 84, 62, 193, 25, 69, 72, 213, 113, 16, 174, 186, 121, 110, 142, 227, 6, 193, 193, 251, 199, 17, 228, 166, 130, 28, 40, 79]"
+    }
+  ],
+  "rerun_contract": "Run ordinary_grouped_root_bytes with default features and with labinius-trinomial. Run the three named binary_source_end_to_end tests with labinius-trinomial and compare captured_record lines byte-for-byte to this immutable baseline. Every build/test command is wrapped in the canonical host compute lock."
+}

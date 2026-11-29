@@ -281,6 +281,31 @@ pub struct SparseChallengeStream {
 }
 
 impl SparseChallengeStream {
+    /// Construct the selected unfiltered ordinary dyadic codec.
+    ///
+    /// D64 uses `(31,10)` with 87 rank bits and 41 sign bits; D128 uses
+    /// `(31,0)` with 98 rank bits and 31 sign bits. There is exactly one
+    /// candidate per coordinate and no operator-norm rejection. The first
+    /// joint draw uses D128 with 319 coordinates (256 setup, then 63 ordinary).
+    pub fn selected_ordinary(ring_d: usize, count: usize) -> Result<Self, AkitaError> {
+        let config = match ring_d {
+            64 => SparseChallengeConfig {
+                count_pm1: 31,
+                count_pm2: 10,
+            },
+            128 => SparseChallengeConfig {
+                count_pm1: 31,
+                count_pm2: 0,
+            },
+            _ => {
+                return Err(AkitaError::InvalidSetup(
+                    "selected ordinary challenges require D64 or D128".into(),
+                ))
+            }
+        };
+        SparseChallengeShell::new(ring_d, &config, None)?.stream(count)
+    }
+
     /// Exact byte length of the group's challenge message: the candidate bits
     /// rounded up to whole `u64` words.
     #[must_use]

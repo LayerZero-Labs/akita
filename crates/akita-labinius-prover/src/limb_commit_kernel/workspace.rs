@@ -45,8 +45,28 @@ impl<const B: usize> Workspace<B> {
         column_coefficients: usize,
     ) -> Result<(), AkitaError> {
         let columns = words.len() / column_words;
-        for start in (0..prepared.m).step_by(ELEMENT_BATCH) {
-            let end = start.saturating_add(ELEMENT_BATCH).min(prepared.m);
+        // An element whose words are zero in every column of this block adds
+        // only zero products, so it is skipped. Batches are runs of at most
+        // ELEMENT_BATCH consecutive live elements, which keeps the matrix
+        // slices contiguous; a dense block gets the same batches as before.
+        let is_live = |element: usize| {
+            words.chunks_exact(column_words).any(|column| {
+                column
+                    .get(element * K..(element + 1) * K)
+                    .is_some_and(|chunk| chunk.iter().any(|&word| word.into() != 0u128))
+            })
+        };
+        let mut next = 0;
+        let batches = std::iter::from_fn(|| {
+            let start = (next..prepared.m).find(|&element| is_live(element))?;
+            let mut end = start + 1;
+            while end < prepared.m && end - start < ELEMENT_BATCH && is_live(end) {
+                end += 1;
+            }
+            next = end;
+            Some((start, end))
+        });
+        for (start, end) in batches {
             let count = end - start;
             for (transformed, column) in self
                 .transformed

@@ -54,6 +54,12 @@ pub use setup_claims::{SetupClaimAccumulator, SetupClaimAdvice, SetupPolicy};
 #[cfg(feature = "labinius-trinomial")]
 pub use relation::native_root::MixedRootRelationWeights;
 
+/// Reusable selected verifier preparation for
+/// [`AkitaVerifier::verify_selected_opening_prepared`], derived only from its
+/// own `SelectedSetupMaterial`; no cache or matrix installation is offered.
+#[cfg(feature = "labinius-trinomial")]
+pub use terminal::selected_cache::PreparedSelectedVerifier;
+
 #[cfg(feature = "labinius-trinomial")]
 #[doc(hidden)]
 pub mod binary_field_switch;

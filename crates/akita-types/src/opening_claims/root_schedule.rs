@@ -21,13 +21,42 @@ impl<E: Clone, C> OpeningClaims<'_, E, C> {
                 schedule.root.output_witness_len,
                 next.params.d_a(),
             )?;
-            return crate::binary_source::binary_root_grinding_plan(
-                &ordinary,
-                &[akita_error::checked::product([
+            let coordinates = |manifest: &crate::binary_source::BinaryCommittedGroupManifest| {
+                akita_error::checked::product([
                     manifest.descriptor().index_map().columns(),
                     manifest.descriptor().polynomials().len(),
                 ])
-                .ok_or(AkitaError::InvalidProof)?],
+                .ok_or(AkitaError::InvalidProof)
+            };
+            // A grouped root (every group binary) draws every slot's column
+            // tape behind one work gate priced at their total.
+            if self.groups().len() >= 2
+                && self
+                    .groups()
+                    .iter()
+                    .all(|group| matches!(group.kind(), super::GroupClaimKind::Binary { .. }))
+            {
+                let fold_coordinates = self
+                    .groups()
+                    .iter()
+                    .map(|group| match group.kind() {
+                        super::GroupClaimKind::Binary { manifest, .. } => coordinates(manifest),
+                        super::GroupClaimKind::Ordinary => Err(AkitaError::InvalidProof),
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                // New grouped rows derive every site at 129 bits and are
+                // certified at 128; singleton rows keep their pinned plans.
+                return crate::binary_source::binary_root_grinding_plan(
+                    &ordinary,
+                    &fold_coordinates,
+                    domain_len,
+                    648,
+                )?
+                .at_target_bits(crate::binary_source::GROUPED_ROOT_TARGET_BITS);
+            }
+            return crate::binary_source::binary_root_grinding_plan(
+                &ordinary,
+                &[coordinates(manifest)?],
                 domain_len,
                 648,
             );

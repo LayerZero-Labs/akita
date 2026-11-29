@@ -5,6 +5,7 @@
 //! identifier, canonical proof atoms, diagnostic site records, and the
 //! role-generic [`ProofChannel`].
 
+pub mod full_prefix;
 mod grinding;
 #[cfg(feature = "logging-transcript")]
 mod logging;

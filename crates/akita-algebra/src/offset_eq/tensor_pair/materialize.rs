@@ -500,7 +500,7 @@ impl<'a, F: Field> DenseLeftOverlap<'a, F> {
         // Tuned with `benches/offset_eq_window.rs::bench_materialize_disjoint_intervals`
         // on an Apple M4 Max (16 cores, 64 GiB).
         const PARALLEL_THRESHOLD: usize = 1 << 14;
-        if self.work >= PARALLEL_THRESHOLD {
+        if self.work >= PARALLEL_THRESHOLD && !crate::serial_scope::is_serial() {
             cfg_iter_mut!(destination)
                 .enumerate()
                 .try_for_each(evaluate_coordinate)?;

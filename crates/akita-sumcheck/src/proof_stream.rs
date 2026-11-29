@@ -108,6 +108,99 @@ pub struct SumcheckRoundResult<E: Field> {
     pub challenges: Vec<E>,
 }
 
+/// Borrowed message transport for the canonical sumcheck loops.
+///
+/// This boundary owns no sponge, reset, transcript clone or challenge codec.
+/// The enclosing protocol decides whether a known claim is a public record;
+/// selected framing must not emit legacy labels or padding implicitly.
+pub trait SumcheckTransport<E: Field> {
+    fn public_claim(&mut self, invocation: u32, claim: E) -> Result<(), AkitaError>;
+    fn round_body(
+        &mut self,
+        invocation: u32,
+        round: u32,
+        coefficients: &mut [E],
+    ) -> Result<(), AkitaError>;
+    fn round_challenge(&mut self, invocation: u32, round: u32) -> Result<E, AkitaError>;
+    fn slots(&mut self, count: usize) -> Result<Vec<E>, AkitaError> {
+        let mut values = Vec::new();
+        values
+            .try_reserve_exact(count)
+            .map_err(|_| AkitaError::InvalidProof)?;
+        values.resize(count, E::zero());
+        Ok(values)
+    }
+}
+
+struct LegacyProverTransport<'a, F, E, C> {
+    channel: &'a mut C,
+    field: std::marker::PhantomData<(F, E)>,
+}
+
+impl<F, E, C> SumcheckTransport<E> for LegacyProverTransport<'_, F, E, C>
+where
+    F: Field + CanonicalEncoding,
+    E: ExtField<F>,
+    C: SumcheckProverChannel<E>,
+{
+    fn public_claim(&mut self, invocation: u32, claim: E) -> Result<(), AkitaError> {
+        let site = self
+            .channel
+            .sumcheck_site(invocation, 0, SumcheckRole::Claim);
+        public_extensions::<F, E, _>(self.channel.state_mut(), site, slice::from_ref(&claim))
+    }
+    fn round_body(
+        &mut self,
+        invocation: u32,
+        round: u32,
+        coefficients: &mut [E],
+    ) -> Result<(), AkitaError> {
+        let site = self
+            .channel
+            .sumcheck_site(invocation, round, SumcheckRole::RoundBody);
+        exchange_extension_group::<F, E, _>(self.channel.state_mut(), site, coefficients)
+    }
+    fn round_challenge(&mut self, invocation: u32, round: u32) -> Result<E, AkitaError> {
+        self.channel.round_challenge(invocation, round)
+    }
+}
+
+struct LegacyVerifierTransport<'a, 'proof, F, E, C> {
+    channel: &'a mut C,
+    field: std::marker::PhantomData<(F, E, &'proof ())>,
+}
+
+impl<'proof, F, E, C> SumcheckTransport<E> for LegacyVerifierTransport<'_, 'proof, F, E, C>
+where
+    F: Field + CanonicalEncoding,
+    E: ExtField<F>,
+    C: SumcheckVerifierChannel<'proof, E>,
+{
+    fn public_claim(&mut self, invocation: u32, claim: E) -> Result<(), AkitaError> {
+        let site = self
+            .channel
+            .sumcheck_site(invocation, 0, SumcheckRole::Claim);
+        public_extensions::<F, E, _>(self.channel.state_mut(), site, slice::from_ref(&claim))
+    }
+    fn round_body(
+        &mut self,
+        invocation: u32,
+        round: u32,
+        coefficients: &mut [E],
+    ) -> Result<(), AkitaError> {
+        let site = self
+            .channel
+            .sumcheck_site(invocation, round, SumcheckRole::RoundBody);
+        exchange_extension_group::<F, E, _>(self.channel.state_mut(), site, coefficients)
+    }
+    fn round_challenge(&mut self, invocation: u32, round: u32) -> Result<E, AkitaError> {
+        self.channel.round_challenge(invocation, round)
+    }
+    fn slots(&mut self, count: usize) -> Result<Vec<E>, AkitaError> {
+        extension_slots::<E, _>(self.channel.state_mut(), count)
+    }
+}
+
 /// Prove one standard sumcheck directly into a Spongefish argument string.
 ///
 /// `invocation` is the schedule-derived identity of this sumcheck within the
@@ -124,46 +217,15 @@ where
     C: SumcheckProverChannel<E>,
     P: SumcheckKernel<E> + ?Sized,
 {
-    shape.validate_instance(prover.num_rounds(), prover.degree_bound())?;
-    let num_rounds = shape.num_rounds();
-    let degree_bound = shape.degree_bound();
-    let mut claim = prover.input_claim();
-    let claim_site = channel.sumcheck_site(invocation, 0, SumcheckRole::Claim);
-    public_extensions::<F, E, _>(channel.state_mut(), claim_site, slice::from_ref(&claim))?;
-
-    let mut challenges = Vec::with_capacity(num_rounds);
-    for round in 0..num_rounds {
-        let round_id = u32::try_from(round)
-            .map_err(|_| AkitaError::Internal("sumcheck round index does not fit u32".into()))?;
-        let poly = prover.round_polynomial(round, claim)?;
-        if poly.evaluate(E::zero()) + poly.evaluate(E::one()) != claim {
-            return Err(AkitaError::InvalidInput(
-                "sumcheck round polynomial does not match its input claim".into(),
-            ));
-        }
-        let mut coefficients = poly.compress().coeffs_except_linear_term().to_vec();
-        let coefficient_count = coefficients.len();
-        if coefficient_count == 0 {
-            return Err(AkitaError::Internal(
-                "sumcheck compressed coefficient count is zero".into(),
-            ));
-        }
-        if coefficient_count > degree_bound {
-            return Err(AkitaError::Internal(
-                "sumcheck compressed coefficient count exceeds degree bound".into(),
-            ));
-        }
-        coefficients.resize(degree_bound, E::zero());
-        let body_site = channel.sumcheck_site(invocation, round_id, SumcheckRole::RoundBody);
-        exchange_extension_group::<F, E, _>(channel.state_mut(), body_site, &mut coefficients)?;
-        let compressed = CompressedPoly::new(coefficients);
-        let challenge = channel.round_challenge(invocation, round_id)?;
-        claim = compressed.eval_from_hint(&claim, &challenge);
-        prover.bind_challenge(round, challenge)?;
-        challenges.push(challenge);
-    }
-    prover.finish()?;
-    Ok((challenges, claim))
+    prove_sumcheck_core(
+        prover,
+        &mut LegacyProverTransport::<F, E, C> {
+            channel,
+            field: std::marker::PhantomData,
+        },
+        shape,
+        invocation,
+    )
 }
 
 /// Verify one standard sumcheck by receiving its messages from Spongefish.
@@ -195,7 +257,7 @@ where
 pub fn verify_sumcheck_rounds<'proof, F, E, C>(
     channel: &mut C,
     invocation: u32,
-    mut claim: E,
+    claim: E,
     shape: SumcheckShape,
 ) -> Result<SumcheckRoundResult<E>, AkitaError>
 where
@@ -203,27 +265,15 @@ where
     E: ExtField<F>,
     C: SumcheckVerifierChannel<'proof, E>,
 {
-    let num_rounds = shape.num_rounds();
-    let degree_bound = shape.degree_bound();
-    let claim_site = channel.sumcheck_site(invocation, 0, SumcheckRole::Claim);
-    public_extensions::<F, E, _>(channel.state_mut(), claim_site, slice::from_ref(&claim))?;
-
-    let mut challenges = Vec::with_capacity(num_rounds);
-    for round in 0..num_rounds {
-        let round_id = u32::try_from(round).map_err(|_| AkitaError::InvalidProof)?;
-        let body_site = channel.sumcheck_site(invocation, round_id, SumcheckRole::RoundBody);
-        let mut coefficients = extension_slots::<E, _>(channel.state_mut(), degree_bound)?;
-        exchange_extension_group::<F, E, _>(channel.state_mut(), body_site, &mut coefficients)?;
-        let compressed = CompressedPoly::new(coefficients);
-        let challenge = channel.round_challenge(invocation, round_id)?;
-        claim = compressed.eval_from_hint(&claim, &challenge);
-        challenges.push(challenge);
-    }
-
-    Ok(SumcheckRoundResult {
-        output_claim: claim,
-        challenges,
-    })
+    verify_sumcheck_rounds_core(
+        &mut LegacyVerifierTransport::<F, E, C> {
+            channel,
+            field: std::marker::PhantomData,
+        },
+        invocation,
+        claim,
+        shape,
+    )
 }
 
 /// Prove one equality-factored sumcheck into the argument stream.
@@ -239,36 +289,15 @@ where
     C: SumcheckProverChannel<E>,
     P: crate::EqFactoredSumcheckKernel<E> + ?Sized,
 {
-    shape.validate_instance(prover.num_rounds(), prover.degree_bound())?;
-    let num_rounds = shape.num_rounds();
-    let degree_bound = shape.degree_bound();
-    let mut claim = prover.input_claim();
-    let claim_site = channel.sumcheck_site(invocation, 0, SumcheckRole::Claim);
-    public_extensions::<F, E, _>(channel.state_mut(), claim_site, slice::from_ref(&claim))?;
-    let mut challenges = Vec::with_capacity(num_rounds);
-
-    for round in 0..num_rounds {
-        let round_id = u32::try_from(round).map_err(|_| {
-            AkitaError::Internal("equality-factored sumcheck round index does not fit u32".into())
-        })?;
-        let mut coefficients = prover.round_polynomial(round, claim)?.into_coefficients();
-        let coefficient_count = coefficients.len();
-        if coefficient_count > degree_bound {
-            return Err(AkitaError::Internal(
-                "equality-factored sumcheck coefficient count exceeds the degree bound".into(),
-            ));
-        }
-        coefficients.resize(degree_bound, E::zero());
-        let body_site = channel.sumcheck_site(invocation, round_id, SumcheckRole::RoundBody);
-        exchange_extension_group::<F, E, _>(channel.state_mut(), body_site, &mut coefficients)?;
-        let poly = OmittedConstantPoly::new(coefficients);
-        let challenge = channel.round_challenge(invocation, round_id)?;
-        claim = advance_eq_factored_claim(claim, prover.current_tau(), &poly, challenge);
-        challenges.push(challenge);
-        prover.bind_challenge(round, challenge)?;
-    }
-    prover.finish()?;
-    Ok((challenges, claim))
+    prove_eq_factored_sumcheck_core(
+        prover,
+        &mut LegacyProverTransport::<F, E, C> {
+            channel,
+            field: std::marker::PhantomData,
+        },
+        shape,
+        invocation,
+    )
 }
 
 /// Verify one equality-factored sumcheck from the argument stream.
@@ -312,6 +341,159 @@ where
     E: ExtField<F>,
     C: SumcheckVerifierChannel<'proof, E>,
 {
+    verify_eq_factored_sumcheck_rounds_core(
+        equality_point,
+        input_claim,
+        shape,
+        &mut LegacyVerifierTransport::<F, E, C> {
+            channel,
+            field: std::marker::PhantomData,
+        },
+        invocation,
+    )
+}
+
+/// Canonical arithmetic loop using the caller's borrowed transport.
+pub fn prove_sumcheck_core<E, C, P>(
+    prover: &mut P,
+    channel: &mut C,
+    shape: SumcheckShape,
+    invocation: u32,
+) -> Result<(Vec<E>, E), AkitaError>
+where
+    E: Field,
+    C: SumcheckTransport<E>,
+    P: SumcheckKernel<E> + ?Sized,
+{
+    shape.validate_instance(prover.num_rounds(), prover.degree_bound())?;
+    let num_rounds = shape.num_rounds();
+    let degree_bound = shape.degree_bound();
+    let mut claim = prover.input_claim();
+    channel.public_claim(invocation, claim)?;
+
+    let mut challenges = Vec::with_capacity(num_rounds);
+    for round in 0..num_rounds {
+        let round_id = u32::try_from(round)
+            .map_err(|_| AkitaError::Internal("sumcheck round index does not fit u32".into()))?;
+        let poly = prover.round_polynomial(round, claim)?;
+        if poly.evaluate(E::zero()) + poly.evaluate(E::one()) != claim {
+            return Err(AkitaError::InvalidInput(
+                "sumcheck round polynomial does not match its input claim".into(),
+            ));
+        }
+        let mut coefficients = poly.compress().coeffs_except_linear_term().to_vec();
+        let coefficient_count = coefficients.len();
+        if coefficient_count == 0 {
+            return Err(AkitaError::Internal(
+                "sumcheck compressed coefficient count is zero".into(),
+            ));
+        }
+        if coefficient_count > degree_bound {
+            return Err(AkitaError::Internal(
+                "sumcheck compressed coefficient count exceeds degree bound".into(),
+            ));
+        }
+        coefficients.resize(degree_bound, E::zero());
+        channel.round_body(invocation, round_id, &mut coefficients)?;
+        let compressed = CompressedPoly::new(coefficients);
+        let challenge = channel.round_challenge(invocation, round_id)?;
+        claim = compressed.eval_from_hint(&claim, &challenge);
+        prover.bind_challenge(round, challenge)?;
+        challenges.push(challenge);
+    }
+    prover.finish()?;
+    Ok((challenges, claim))
+}
+
+/// Canonical arithmetic loop using the caller's borrowed transport.
+pub fn verify_sumcheck_rounds_core<E, C>(
+    channel: &mut C,
+    invocation: u32,
+    mut claim: E,
+    shape: SumcheckShape,
+) -> Result<SumcheckRoundResult<E>, AkitaError>
+where
+    E: Field,
+    C: SumcheckTransport<E>,
+{
+    let num_rounds = shape.num_rounds();
+    let degree_bound = shape.degree_bound();
+    channel.public_claim(invocation, claim)?;
+
+    let mut challenges = Vec::with_capacity(num_rounds);
+    for round in 0..num_rounds {
+        let round_id = u32::try_from(round).map_err(|_| AkitaError::InvalidProof)?;
+        let mut coefficients = channel.slots(degree_bound)?;
+        if coefficients.len() != degree_bound {
+            return Err(AkitaError::InvalidProof);
+        }
+        channel.round_body(invocation, round_id, &mut coefficients)?;
+        let compressed = CompressedPoly::new(coefficients);
+        let challenge = channel.round_challenge(invocation, round_id)?;
+        claim = compressed.eval_from_hint(&claim, &challenge);
+        challenges.push(challenge);
+    }
+
+    Ok(SumcheckRoundResult {
+        output_claim: claim,
+        challenges,
+    })
+}
+
+/// Canonical arithmetic loop using the caller's borrowed transport.
+pub fn prove_eq_factored_sumcheck_core<E, C, P>(
+    prover: &mut P,
+    channel: &mut C,
+    shape: SumcheckShape,
+    invocation: u32,
+) -> Result<(Vec<E>, E), AkitaError>
+where
+    E: Field,
+    C: SumcheckTransport<E>,
+    P: crate::EqFactoredSumcheckKernel<E> + ?Sized,
+{
+    shape.validate_instance(prover.num_rounds(), prover.degree_bound())?;
+    let num_rounds = shape.num_rounds();
+    let degree_bound = shape.degree_bound();
+    let mut claim = prover.input_claim();
+    channel.public_claim(invocation, claim)?;
+    let mut challenges = Vec::with_capacity(num_rounds);
+
+    for round in 0..num_rounds {
+        let round_id = u32::try_from(round).map_err(|_| {
+            AkitaError::Internal("equality-factored sumcheck round index does not fit u32".into())
+        })?;
+        let mut coefficients = prover.round_polynomial(round, claim)?.into_coefficients();
+        let coefficient_count = coefficients.len();
+        if coefficient_count > degree_bound {
+            return Err(AkitaError::Internal(
+                "equality-factored sumcheck coefficient count exceeds the degree bound".into(),
+            ));
+        }
+        coefficients.resize(degree_bound, E::zero());
+        channel.round_body(invocation, round_id, &mut coefficients)?;
+        let poly = OmittedConstantPoly::new(coefficients);
+        let challenge = channel.round_challenge(invocation, round_id)?;
+        claim = advance_eq_factored_claim(claim, prover.current_tau(), &poly, challenge);
+        challenges.push(challenge);
+        prover.bind_challenge(round, challenge)?;
+    }
+    prover.finish()?;
+    Ok((challenges, claim))
+}
+
+/// Canonical arithmetic loop using the caller's borrowed transport.
+pub fn verify_eq_factored_sumcheck_rounds_core<E, C>(
+    equality_point: &[E],
+    input_claim: E,
+    shape: SumcheckShape,
+    channel: &mut C,
+    invocation: u32,
+) -> Result<SumcheckRoundResult<E>, AkitaError>
+where
+    E: Field,
+    C: SumcheckTransport<E>,
+{
     shape.validate_instance(equality_point.len(), shape.degree_bound())?;
     if equality_point.is_empty() {
         return Err(AkitaError::InvalidSize {
@@ -321,17 +503,18 @@ where
     }
     let degree_bound = shape.degree_bound();
     let mut claim = input_claim;
-    let claim_site = channel.sumcheck_site(invocation, 0, SumcheckRole::Claim);
-    public_extensions::<F, E, _>(channel.state_mut(), claim_site, slice::from_ref(&claim))?;
+    channel.public_claim(invocation, claim)?;
     let mut challenges = Vec::with_capacity(equality_point.len());
 
     // The normalized claim already carries the bound equality factors. Replay
     // needs only the current coordinate, not a scalar accumulator or eq tables.
     for (round, &tau) in equality_point.iter().enumerate() {
         let round_id = u32::try_from(round).map_err(|_| AkitaError::InvalidProof)?;
-        let body_site = channel.sumcheck_site(invocation, round_id, SumcheckRole::RoundBody);
-        let mut coefficients = extension_slots::<E, _>(channel.state_mut(), degree_bound)?;
-        exchange_extension_group::<F, E, _>(channel.state_mut(), body_site, &mut coefficients)?;
+        let mut coefficients = channel.slots(degree_bound)?;
+        if coefficients.len() != degree_bound {
+            return Err(AkitaError::InvalidProof);
+        }
+        channel.round_body(invocation, round_id, &mut coefficients)?;
         let poly = OmittedConstantPoly::new(coefficients);
         let challenge = channel.round_challenge(invocation, round_id)?;
         claim = advance_eq_factored_claim(claim, tau, &poly, challenge);
@@ -341,6 +524,181 @@ where
         output_claim: claim,
         challenges,
     })
+}
+
+#[cfg(test)]
+mod borrowed_transport_tests {
+    use super::*;
+    use jolt_field::{One, Prime128Offset275 as F, Ring, Zero};
+    use jolt_poly::UnivariatePoly;
+
+    struct LinearKernel(Option<F>);
+    impl SumcheckKernel<F> for LinearKernel {
+        fn num_rounds(&self) -> usize {
+            1
+        }
+        fn degree_bound(&self) -> usize {
+            1
+        }
+        fn input_claim(&self) -> F {
+            F::from_u64(5)
+        }
+        fn round_polynomial(
+            &mut self,
+            round: usize,
+            claim: F,
+        ) -> Result<UnivariatePoly<F>, AkitaError> {
+            if round != 0 || self.0.is_some() || claim != F::from_u64(5) {
+                return Err(AkitaError::InvalidProof);
+            }
+            Ok(UnivariatePoly::new(vec![F::from_u64(2), F::one()]))
+        }
+        fn bind_challenge(&mut self, round: usize, challenge: F) -> Result<(), AkitaError> {
+            if round != 0 || self.0.replace(challenge).is_some() {
+                return Err(AkitaError::InvalidProof);
+            }
+            Ok(())
+        }
+        fn finish(&mut self) -> Result<(), AkitaError> {
+            self.0.ok_or(AkitaError::InvalidProof).map(|_| ())
+        }
+    }
+
+    struct Borrowed<'a> {
+        body: &'a mut Vec<F>,
+        prover: bool,
+        reject: bool,
+        claims: usize,
+    }
+    impl SumcheckTransport<F> for Borrowed<'_> {
+        fn public_claim(&mut self, invocation: u32, claim: F) -> Result<(), AkitaError> {
+            if invocation != 4 || claim != F::from_u64(5) {
+                return Err(AkitaError::InvalidProof);
+            }
+            // A known claim is checked, not inserted as another proof record.
+            self.claims += 1;
+            Ok(())
+        }
+        fn round_body(
+            &mut self,
+            invocation: u32,
+            round: u32,
+            coefficients: &mut [F],
+        ) -> Result<(), AkitaError> {
+            if invocation != 4 || round != 0 || coefficients.len() != 1 {
+                return Err(AkitaError::InvalidProof);
+            }
+            if self.prover {
+                self.body.extend_from_slice(coefficients);
+            } else if self.body.len() == coefficients.len() {
+                coefficients.copy_from_slice(self.body);
+            } else {
+                return Err(AkitaError::InvalidProof);
+            }
+            Ok(())
+        }
+        fn round_challenge(&mut self, invocation: u32, round: u32) -> Result<F, AkitaError> {
+            if self.reject || invocation != 4 || round != 0 {
+                return Err(AkitaError::InvalidProof);
+            }
+            Ok(F::from_u64(7))
+        }
+    }
+
+    #[test]
+    fn borrowed_transport_replays_the_same_compressed_polynomial_without_claim_record() {
+        let mut body = Vec::new();
+        let shape = SumcheckShape::new(1, 1).unwrap();
+        let mut kernel = LinearKernel(None);
+        let mut sender = Borrowed {
+            body: &mut body,
+            prover: true,
+            reject: false,
+            claims: 0,
+        };
+        let (point, output) = prove_sumcheck_core(&mut kernel, &mut sender, shape, 4).unwrap();
+        assert_eq!(sender.claims, 1);
+        assert_eq!(sender.body.as_slice(), &[F::from_u64(2)]);
+        assert_eq!(point, vec![F::from_u64(7)]);
+        assert_eq!(output, F::from_u64(9)); // independently: 2 + 7
+        let mut receiver = Borrowed {
+            body: &mut body,
+            prover: false,
+            reject: false,
+            claims: 0,
+        };
+        let replay = verify_sumcheck_rounds_core(&mut receiver, 4, F::from_u64(5), shape).unwrap();
+        assert_eq!(replay.output_claim, F::from_u64(9));
+        receiver.body[0] = F::from_u64(3);
+        let changed = verify_sumcheck_rounds_core(&mut receiver, 4, F::from_u64(5), shape).unwrap();
+        assert_ne!(changed.output_claim, F::from_u64(9));
+        receiver.body.clear();
+        assert!(verify_sumcheck_rounds_core(&mut receiver, 4, F::from_u64(5), shape).is_err());
+    }
+
+    #[test]
+    fn borrowed_transport_failure_does_not_bind_a_challenge() {
+        let mut body = Vec::new();
+        let mut kernel = LinearKernel(None);
+        let mut channel = Borrowed {
+            body: &mut body,
+            prover: true,
+            reject: true,
+            claims: 0,
+        };
+        assert!(prove_sumcheck_core(
+            &mut kernel,
+            &mut channel,
+            SumcheckShape::new(1, 1).unwrap(),
+            4
+        )
+        .is_err());
+        assert!(kernel.0.is_none());
+    }
+
+    struct WrongSlots {
+        count: usize,
+        bodies: usize,
+        challenges: usize,
+    }
+    impl SumcheckTransport<F> for WrongSlots {
+        fn public_claim(&mut self, _: u32, _: F) -> Result<(), AkitaError> {
+            Ok(())
+        }
+        fn round_body(&mut self, _: u32, _: u32, _: &mut [F]) -> Result<(), AkitaError> {
+            self.bodies += 1;
+            Ok(())
+        }
+        fn round_challenge(&mut self, _: u32, _: u32) -> Result<F, AkitaError> {
+            self.challenges += 1;
+            Ok(F::one())
+        }
+        fn slots(&mut self, _: usize) -> Result<Vec<F>, AkitaError> {
+            Ok(vec![F::zero(); self.count])
+        }
+    }
+    #[test]
+    fn malformed_transport_slot_counts_reject_before_body_or_challenge() {
+        let shape = SumcheckShape::new(1, 18).unwrap();
+        for count in [0, 1, 17, 19] {
+            let mut channel = WrongSlots {
+                count,
+                bodies: 0,
+                challenges: 0,
+            };
+            assert!(verify_sumcheck_rounds_core(&mut channel, 0, F::zero(), shape).is_err());
+            assert_eq!((channel.bodies, channel.challenges), (0, 0));
+            assert!(verify_eq_factored_sumcheck_rounds_core(
+                &[F::one()],
+                F::zero(),
+                shape,
+                &mut channel,
+                0
+            )
+            .is_err());
+            assert_eq!((channel.bodies, channel.challenges), (0, 0));
+        }
+    }
 }
 
 #[cfg(test)]

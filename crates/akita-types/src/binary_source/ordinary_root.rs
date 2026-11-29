@@ -855,6 +855,13 @@ impl<E: Field> SourceEvaluationWeights<E> {
         self.table_len
     }
 
+    /// One past the last source coefficient's address.
+    pub(crate) fn address_end(&self) -> Result<usize, AkitaError> {
+        checked::pow2(self.point.len())
+            .and_then(|count| checked::sum([self.start, count]))
+            .ok_or(AkitaError::InvalidProof)
+    }
+
     pub(crate) fn evaluate(&self, eq: &RootEq<E>) -> Result<E, AkitaError> {
         let count = checked::pow2(self.point.len()).ok_or(AkitaError::InvalidProof)?;
         Ok(self.scale * paired_offset_eq_sum(eq.point(), self.start, &self.point, 0, count)?)

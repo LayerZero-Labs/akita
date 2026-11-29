@@ -32,9 +32,17 @@ pub(super) fn import_root_witness<F: Field, E>(
         .recursive_folds
         .first()
         .map_or(schedule.terminal.d_a(), |fold| fold.params.d_a());
+    let outside = |chunk: &[i8]| chunk.iter().any(|digit| !(-4..=3).contains(digit));
+    #[cfg(feature = "parallel")]
+    let out_of_range = {
+        use rayon::prelude::*;
+        digits.par_chunks(1 << 16).any(outside)
+    };
+    #[cfg(not(feature = "parallel"))]
+    let out_of_range = outside(&digits);
     if digits.len() != schedule.root.output_witness_len
         || destination_ring_dimension != expected_ring_dimension
-        || digits.iter().any(|digit| !(-4..=3).contains(digit))
+        || out_of_range
     {
         return Err(AkitaError::InvalidInput(
             "native root witness differs from its admitted successor geometry or digit range"

@@ -57,6 +57,53 @@ fn random_both_switch_fields_match_reference() {
     random_cases::<F192>();
 }
 
+/// Scattered zero words and zero trailing rows in every column.
+#[test]
+fn sparse_zero_words_and_zero_tail_rows_match_reference() {
+    let profile = root_profile();
+    let (rows, columns) = (32, 16);
+    let fold = challenges(&profile, columns);
+    let mut rng = StdRng::seed_from_u64(0x2e40);
+    let mut source = (0..rows * columns)
+        .map(|_| F128::random_source(&mut rng))
+        .collect::<Vec<_>>();
+    // Address `column * rows + row`: rows 29..32 of every column are zero.
+    for (index, word) in source.iter_mut().enumerate() {
+        if index % 3 == 0 || index % rows >= 29 {
+            *word = 0;
+        }
+    }
+    assert_eq!(
+        kernel::<F128>(&source, rows, columns, &fold, &profile),
+        reference::<F128>(&source, rows, columns, &fold, &profile)
+    );
+}
+
+/// The root's 256 columns of weight 46: the deepest counters of both row
+/// kernels, with pairs where only one row is zero.
+#[test]
+fn root_width_rows_and_half_zero_pairs_match_reference() {
+    let profile = root_profile();
+    let columns = 256;
+    let fold = challenges(&profile, columns);
+    let mut rng = StdRng::seed_from_u64(0x2e41);
+    for rows in [1, 2, 8] {
+        let mut source = (0..rows * columns)
+            .map(|_| F128::random_source(&mut rng))
+            .collect::<Vec<_>>();
+        for (index, word) in source.iter_mut().enumerate() {
+            if (index / rows) % 5 == 0 && index % 2 == 1 {
+                *word = 0;
+            }
+        }
+        assert_eq!(
+            kernel::<F128>(&source, rows, columns, &fold, &profile),
+            reference::<F128>(&source, rows, columns, &fold, &profile),
+            "rows={rows}"
+        );
+    }
+}
+
 #[test]
 fn zero_and_all_ones_source_words_match_reference() {
     let profile = root_profile();
@@ -303,4 +350,145 @@ fn wrong_challenge_profiles_and_validation_order_match_reference() {
     // BinaryChallenge exposes only immutable terms and sampler construction, so
     // duplicate positions, bad signs and out-of-range positions are not public
     // input constructors. Wrong-profile challenges exercise its public errors.
+}
+
+/// Source for eight row pairs at `columns` columns, address
+/// `column * rows + row`, one zero class per pair: dense; zero; 60% zero column
+/// pairs; exactly half; half plus one; first row zero with a dense second row;
+/// a single nonzero column pair; every word all ones. A row pair is zero, takes
+/// the portable kernel (more than half its column pairs zero) or the scheduled
+/// one on AArch64; every class must give the reference's responses.
+fn zero_class_source<S: Copy>(
+    columns: usize,
+    zero: S,
+    ones: S,
+    mut random: impl FnMut() -> S,
+) -> Vec<S> {
+    let rows = 16;
+    let mut source = vec![zero; rows * columns];
+    for column in 0..columns {
+        for row in 0..rows {
+            let zero_pair = match row / 2 {
+                0 | 5 | 7 => false,
+                1 => true,
+                2 => column % 5 < 3,
+                3 => column < columns / 2,
+                4 => column <= columns / 2,
+                _ => column != columns / 3,
+            };
+            source[column * rows + row] = match row / 2 {
+                _ if zero_pair => zero,
+                5 if row.is_multiple_of(2) => zero,
+                7 => ones,
+                _ => random(),
+            };
+        }
+    }
+    source
+}
+
+#[test]
+fn row_pairs_of_every_zero_class_match_reference() {
+    let profile = root_profile();
+    let mut rng = StdRng::seed_from_u64(0x2e42);
+    for columns in [64, 256] {
+        let fold = challenges(&profile, columns);
+        let source = zero_class_source(columns, 0u128, u128::MAX, || F128::random_source(&mut rng));
+        assert_eq!(
+            kernel::<F128>(&source, 16, columns, &fold, &profile),
+            reference::<F128>(&source, 16, columns, &fold, &profile),
+            "F128 columns={columns}"
+        );
+        let source = zero_class_source(columns, 0u64, u64::MAX, || F192::random_source(&mut rng));
+        assert_eq!(
+            kernel::<F192>(&source, 16, columns, &fold, &profile),
+            reference::<F192>(&source, 16, columns, &fold, &profile),
+            "F192 columns={columns}"
+        );
+    }
+}
+
+/// The i16 boundary for row pairs: `32,767` one-sign inputs per row stay on
+/// the narrow kernel, one more moves to the wide one. Each row's response is
+/// the count at the term's position, with its sign.
+#[test]
+fn exact_i16_accumulation_boundary_holds_for_row_pairs() {
+    let profile =
+        BinaryChallengeProfile::bounded_weight(BinaryScalarRing::Cyclotomic243, 1).unwrap();
+    let sampled = challenges(&profile, 4096);
+    let empty = sampled.iter().find(|c| c.weight() == 0).unwrap();
+    let challenge = sampled.iter().find(|c| c.weight() == 1).unwrap();
+    let term = challenge.terms()[0];
+    let columns = 32_768;
+    let source = vec![1u128; 2 * columns];
+    let mut fold = vec![challenge.clone(); columns];
+    fold[columns - 1] = empty.clone();
+    for magnitude in [32_767i64, 32_768] {
+        let mut row = [0i64; 162];
+        row[usize::from(term.position)] = i64::from(term.coefficient) * magnitude;
+        assert_eq!(
+            kernel::<F128>(&source, 2, columns, &fold, &profile),
+            Ok(vec![row; 2])
+        );
+        fold[columns - 1] = challenge.clone();
+    }
+}
+
+/// Source for eight row octets at `columns` columns, address
+/// `column * rows + row`, one zero class per octet: dense; zero; 60% zero
+/// columns; exactly half; half plus one; one dense row among zero rows; a
+/// single nonzero column; every word all ones. An octet is zero, takes the
+/// portable pair kernel (more than half its columns zero) or the scheduled
+/// one on x86-64; every class must give the reference's responses.
+fn octet_class_source<S: Copy>(
+    columns: usize,
+    zero: S,
+    ones: S,
+    mut random: impl FnMut() -> S,
+) -> Vec<S> {
+    let rows = 64;
+    let mut source = vec![zero; rows * columns];
+    for column in 0..columns {
+        for row in 0..rows {
+            let octet = row / 8;
+            let zero_column = match octet {
+                0 | 5 | 7 => false,
+                1 => true,
+                2 => column % 5 < 3,
+                3 => column < columns / 2,
+                4 => column <= columns / 2,
+                _ => column != columns / 3,
+            };
+            source[column * rows + row] = match octet {
+                _ if zero_column => zero,
+                5 if row % 8 != 3 => zero,
+                7 => ones,
+                _ => random(),
+            };
+        }
+    }
+    source
+}
+
+#[test]
+fn row_octets_of_every_zero_class_match_reference() {
+    let profile = root_profile();
+    let mut rng = StdRng::seed_from_u64(0x2e44);
+    // 1,024 weight-46 columns exceed i16::MAX: the wide twenty-plane counter.
+    for columns in [16, 64, 256, 1024] {
+        let fold = challenges(&profile, columns);
+        let source =
+            octet_class_source(columns, 0u128, u128::MAX, || F128::random_source(&mut rng));
+        assert_eq!(
+            kernel::<F128>(&source, 64, columns, &fold, &profile),
+            reference::<F128>(&source, 64, columns, &fold, &profile),
+            "F128 columns={columns}"
+        );
+        let source = octet_class_source(columns, 0u64, u64::MAX, || F192::random_source(&mut rng));
+        assert_eq!(
+            kernel::<F192>(&source, 64, columns, &fold, &profile),
+            reference::<F192>(&source, 64, columns, &fold, &profile),
+            "F192 columns={columns}"
+        );
+    }
 }

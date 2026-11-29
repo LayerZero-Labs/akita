@@ -2,6 +2,14 @@ use akita_error::AkitaError;
 use jolt_field::{solinas::parallel::*, Field};
 
 const EXACT_PREFIX_SEQUENTIAL_LEN: usize = 1 << 12;
+/// Outputs from which an x86-64 fold runs in place: the serial first chunk of
+/// [`akita_algebra::poly::fold_pairs_in_place`] is then a small share of the
+/// pass, and the destination it saves is megabytes of fresh pages.
+#[cfg_attr(
+    not(all(feature = "parallel", target_arch = "x86_64")),
+    allow(dead_code)
+)]
+const EXACT_PREFIX_IN_PLACE_LEN: usize = 1 << 16;
 
 /// Explicit prefix of a power-of-two table followed by one implicit default value.
 pub(crate) struct ExactPrefixTable<T: Copy> {
@@ -78,10 +86,13 @@ impl<T: Copy> ExactPrefixTable<T> {
 
     /// Bind the first variable, pairing a trailing odd entry with the default.
     ///
-    /// A parallel in-place fold races, because output `i` overwrites an input
-    /// of an earlier output. Large prefixes therefore fold in one parallel
-    /// pass into a new allocation; short prefixes fold in place on the calling
-    /// thread, without Rayon or allocation overhead.
+    /// A naive parallel in-place fold races, because output `i` overwrites an
+    /// input of an earlier output. Large prefixes therefore fold in one
+    /// parallel pass into a new allocation; short prefixes fold in place on the
+    /// calling thread, without Rayon or allocation overhead. On x86-64 the
+    /// largest prefixes fold in place in parallel waves
+    /// ([`akita_algebra::poly::fold_pairs_in_place`]): a fresh destination
+    /// costs a page fault per page there, which dominates a memory-bound fold.
     pub(crate) fn fold(&mut self, fold_pair: impl Fn(T, T) -> T + Sync) -> Result<(), AkitaError>
     where
         T: Send + Sync,
@@ -93,6 +104,13 @@ impl<T: Copy> ExactPrefixTable<T> {
         }
         let next_explicit_len = self.explicit.len().div_ceil(2);
         let default = self.default;
+        #[cfg(all(feature = "parallel", target_arch = "x86_64"))]
+        if next_explicit_len >= EXACT_PREFIX_IN_PLACE_LEN {
+            akita_algebra::poly::fold_pairs_in_place(&mut self.explicit, default, &fold_pair);
+            self.default = fold_pair(default, default);
+            self.domain_len /= 2;
+            return Ok(());
+        }
         let folded_pair = |explicit: &[T], pair_index: usize| {
             let right = explicit.get(2 * pair_index + 1).copied().unwrap_or(default);
             fold_pair(explicit[2 * pair_index], right)
@@ -272,6 +290,54 @@ mod tests {
             );
             assert_eq!(compact.default, default);
             assert_eq!(compact.domain_len, domain_len / 2);
+        }
+    }
+
+    /// The in-place waves against a separately folded table, at prefix
+    /// lengths around the in-place cutoff and the wave boundaries above it,
+    /// with lane arrays and a non-commutative fold that exposes any swapped or
+    /// stale input.
+    #[test]
+    fn exact_prefix_fold_matches_dense_table_around_the_in_place_cutoff() {
+        let domain_len = 1 << 19;
+        let challenge = F::from_u64(17);
+        let fold = |left: [F; 2], right: [F; 2]| {
+            [
+                left[0] + challenge * (right[0] - left[0]),
+                left[1] * F::from_u64(3) + right[1],
+            ]
+        };
+        let default = [F::from_u64(91), F::from_u64(92)];
+        let cutoff_input = 2 * EXACT_PREFIX_IN_PLACE_LEN;
+        let explicit_lengths = (cutoff_input - 3..=cutoff_input + 1).chain([
+            3 * EXACT_PREFIX_IN_PLACE_LEN + 5,
+            domain_len - 1,
+            domain_len,
+        ]);
+        for explicit_len in explicit_lengths {
+            let explicit = (0..explicit_len)
+                .map(|index| [F::from_u64(index as u64 + 3), F::from_u64(7 * index as u64)])
+                .collect::<Vec<_>>();
+            let mut compact = ExactPrefixTable::new(domain_len, explicit.clone(), default).unwrap();
+            let mut expected = explicit;
+            expected.resize(domain_len, default);
+            for _ in 0..3 {
+                compact.fold(fold).unwrap();
+                let folded = (0..expected.len() / 2)
+                    .map(|pair_index| fold(expected[2 * pair_index], expected[2 * pair_index + 1]))
+                    .collect::<Vec<_>>();
+                expected = folded;
+                let live = compact.explicit_len();
+                assert_eq!(
+                    compact.explicit,
+                    expected[..live],
+                    "explicit length {explicit_len}"
+                );
+                assert!(expected[live..]
+                    .iter()
+                    .all(|&value| value == compact.default));
+                assert_eq!(compact.domain_len, expected.len());
+            }
         }
     }
 

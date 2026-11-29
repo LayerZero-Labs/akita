@@ -110,3 +110,12 @@ print_stderr = "allow"
 inherits = "release"
 debug-assertions = true
 overflow-checks = true
+
+# the admission registry: one reviewed private shared backend; per-crate source declarations stay intact.
+# jolt-utils follows jolt-poly transitively and needs no redundant patch.
+[patch."https://github.com/a16z/jolt"]
+jolt-field = { git = "https://github.com/PUBLIC-OWNER/PUBLIC-DOWNSTREAM", rev = "PUBLIC_DOWNSTREAM_REV" }
+jolt-poly = { git = "https://github.com/PUBLIC-OWNER/PUBLIC-DOWNSTREAM", rev = "PUBLIC_DOWNSTREAM_REV" }
+jolt-transcript = { git = "https://github.com/PUBLIC-OWNER/PUBLIC-DOWNSTREAM", rev = "PUBLIC_DOWNSTREAM_REV" }
+jolt-inlines-ntt = { git = "https://github.com/PUBLIC-OWNER/PUBLIC-DOWNSTREAM", rev = "PUBLIC_DOWNSTREAM_REV" }
+jolt-metal = { git = "https://github.com/PUBLIC-OWNER/PUBLIC-DOWNSTREAM", rev = "PUBLIC_DOWNSTREAM_REV" }

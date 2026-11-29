@@ -12,7 +12,9 @@
 //! the first residue. The result equals the remainder of
 //! [`BinaryRootRelation::from_response`] exactly.
 
-use super::{embed_challenges, invalid, validate_relation_operands, BinaryRootRelation, D};
+use super::{
+    embed_challenges, invalid, validate_relation_operands, ARelationGeometry, BinaryRootRelation, D,
+};
 use akita_algebra::ring::trinomial::image::{Q24Image, Q24};
 use akita_algebra::{TrinomialLimbAccumulator, TrinomialLimbDomain, TrinomialLimbSlots};
 use akita_challenges::{Challenges, FoldChallengeDistribution};
@@ -88,9 +90,58 @@ impl BinaryRootRelation {
         challenges: &Challenges,
         family: FoldChallengeDistribution,
     ) -> Result<Vec<[i128; D]>, AkitaError> {
-        let ((polynomials, columns, source_rows), bound) =
-            validate_relation_operands(descriptor, matrix, response, images, family)?;
+        Self::remainders_with(
+            descriptor,
+            matrix,
+            &|_| None,
+            response,
+            images,
+            challenges,
+            family,
+        )
+    }
+
+    /// [`Self::remainders`], reading A's limb transforms from `transforms`
+    /// where it has them: `transforms(p)` is the row-major transform of every
+    /// matrix row in the limb domain of prime `p` (row `i`, column `j` at
+    /// `i * columns + j`), or `None`, and only the missing domains transform
+    /// A here. The public matrix is fixed by the setup, so a backend that
+    /// already holds its transforms (the commitment's q24 matrix, the
+    /// adjoint's limb domains) skips that work for every proof. The slots
+    /// are those of the same centered coefficients, so the residues, and the
+    /// remainders, are the same.
+    #[allow(clippy::too_many_arguments)]
+    pub fn remainders_with<'a>(
+        descriptor: &BinarySourceDescriptor,
+        matrix: &[Vec<[i128; D]>],
+        transforms: &dyn Fn(u32) -> Option<&'a [TrinomialLimbSlots]>,
+        response: &[[i128; D]],
+        images: &[[Q24Image; D]],
+        challenges: &Challenges,
+        family: FoldChallengeDistribution,
+    ) -> Result<Vec<[i128; D]>, AkitaError> {
+        // `polynomials` here counts A owners: block `owner % blocks` of
+        // polynomial `owner / blocks`, whose response rows are contiguous.
+        let (
+            ARelationGeometry {
+                owners: polynomials,
+                blocks,
+                columns,
+                rows: source_rows,
+            },
+            bound,
+        ) = validate_relation_operands(descriptor, matrix, response, images, family)?;
         let rank = matrix.len();
+        let entries = checked::product([rank, source_rows]).ok_or(AkitaError::InvalidProof)?;
+        let prepared = PRIMES
+            .iter()
+            .map(|&prime| match transforms(prime) {
+                Some(slots) if slots.len() != entries => Err(invalid(
+                    "prepared binary matrix transforms differ from the matrix",
+                )),
+                slots => Ok(slots),
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         let modulus = PRIMES
             .iter()
             .try_fold(1u128, |product, &prime| {
@@ -106,10 +157,16 @@ impl BinaryRootRelation {
             }
             Ok(out)
         };
-        let matrix = matrix
-            .iter()
-            .map(|row| cfg_iter!(row).map(narrow).collect::<Result<Vec<_>, _>>())
-            .collect::<Result<Vec<_>, _>>()?;
+        // Centered A coefficients, needed only for domains without prepared
+        // transforms.
+        let matrix = if prepared.iter().all(Option::is_some) {
+            Vec::new()
+        } else {
+            matrix
+                .iter()
+                .map(|row| cfg_iter!(row).map(narrow).collect::<Result<Vec<_>, _>>())
+                .collect::<Result<Vec<_>, _>>()?
+        };
         let response = cfg_iter!(response)
             .map(narrow)
             .collect::<Result<Vec<_>, _>>()?;
@@ -138,6 +195,7 @@ impl BinaryRootRelation {
             let polynomial = task / chunks % polynomials;
             let chunk = task % chunks;
             let domain = domains.get(prime).ok_or(AkitaError::InvalidProof)?;
+            let cached = *prepared.get(prime).ok_or(AkitaError::InvalidProof)?;
             let mut left = domain.zero_slots();
             let mut right = domain.zero_slots();
             let mut sums = (0..rank)
@@ -150,17 +208,30 @@ impl BinaryRootRelation {
                     .get(polynomial * source_rows + row)
                     .ok_or(AkitaError::InvalidProof)?;
                 domain.forward_centered(z, &mut right).map_err(limb)?;
-                for (sum, matrix_row) in sums.iter_mut().zip(&matrix) {
-                    let a = matrix_row.get(row).ok_or(AkitaError::InvalidProof)?;
-                    domain.forward_centered(a, &mut left).map_err(limb)?;
-                    sum.add_product(&left, &right).map_err(limb)?;
+                for (matrix_row, sum) in sums.iter_mut().enumerate() {
+                    let a = match cached {
+                        Some(slots) => slots
+                            .get(matrix_row * source_rows + row)
+                            .ok_or(AkitaError::InvalidProof)?,
+                        None => {
+                            let a = matrix
+                                .get(matrix_row)
+                                .and_then(|entries| entries.get(row))
+                                .ok_or(AkitaError::InvalidProof)?;
+                            domain.forward_centered(a, &mut left).map_err(limb)?;
+                            &left
+                        }
+                    };
+                    sum.add_product(a, &right).map_err(limb)?;
                 }
             }
             let mut out = finish(domain, &mut sums)?;
             if chunk == 0 {
                 for column in 0..columns {
                     let index = polynomial * columns + column;
-                    let challenge = embedded.get(index).ok_or(AkitaError::InvalidProof)?;
+                    let challenge = embedded
+                        .get(polynomial / blocks * columns + column)
+                        .ok_or(AkitaError::InvalidProof)?;
                     domain
                         .forward_centered(challenge, &mut right)
                         .map_err(limb)?;

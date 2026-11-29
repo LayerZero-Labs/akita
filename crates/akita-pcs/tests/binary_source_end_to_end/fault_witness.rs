@@ -26,22 +26,31 @@ pub(super) fn reconstruct(
     let ring_rows = index.padded_carriers() / (4 * index.columns());
     let sources = source_rings(manifest, words)?;
     let matrix = binary_root_matrix(seed, manifest)?;
+    // Images in A-owner order: block, then column, then A row; block `g` of
+    // a column is its ring rows `g * a_block_rows ..`.
+    let block_rows = index.a_block_rows();
     let mut images = Vec::new();
-    for column in sources.chunks_exact(ring_rows) {
-        for row in &matrix {
-            let mut coefficients = [0i128; 648];
-            for (source, multiplier) in column.iter().zip(row) {
-                let product = signed_trinomial_product::<648, MinusTrinomial>(source, multiplier)?;
-                for (coefficient, product) in coefficients.iter_mut().zip(product) {
-                    *coefficient += product;
+    for block in 0..index.a_blocks() {
+        for column in sources.chunks_exact(ring_rows) {
+            let column = &column[block * block_rows..(block + 1) * block_rows];
+            for row in &matrix {
+                assert_eq!(row.len(), block_rows);
+                let mut coefficients = [0i128; 648];
+                for (source, multiplier) in column.iter().zip(row) {
+                    let product =
+                        signed_trinomial_product::<648, MinusTrinomial>(source, multiplier)?;
+                    for (coefficient, product) in coefficients.iter_mut().zip(product) {
+                        *coefficient += product;
+                    }
                 }
+                let mut image = [Q24Image::from_residue(0)?; 648];
+                for (coefficient, value) in image.iter_mut().zip(coefficients) {
+                    *coefficient = Q24Image::from_residue(
+                        value.rem_euclid(i128::from(BINARY_SOURCE_Q)) as u32,
+                    )?;
+                }
+                images.push(image);
             }
-            let mut image = [Q24Image::from_residue(0)?; 648];
-            for (coefficient, value) in image.iter_mut().zip(coefficients) {
-                *coefficient =
-                    Q24Image::from_residue(value.rem_euclid(i128::from(BINARY_SOURCE_Q)) as u32)?;
-            }
-            images.push(image);
         }
     }
     let response = BinaryRootRelation::build(

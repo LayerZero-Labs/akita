@@ -29,6 +29,25 @@ pub(crate) struct SetupSumcheckReplay<E: Field> {
     pub(crate) challenges: Vec<E>,
 }
 
+/// One canonical product endpoint check for both transcript adapters. The
+/// returned prefix obligation is retained even when the public weight is zero;
+/// only the successor opening can authenticate that value against setupB.
+pub(crate) fn complete_setup_product<E: Field>(
+    claim: E,
+    replay: akita_sumcheck::SumcheckRoundResult<E>,
+    prefix: E,
+    weight: E,
+) -> Result<SetupSumcheckReplay<E>, AkitaError> {
+    if replay.output_claim != prefix * weight {
+        return Err(AkitaError::InvalidProof);
+    }
+    Ok(SetupSumcheckReplay {
+        claim,
+        setup_prefix_eval: prefix,
+        challenges: replay.challenges,
+    })
+}
+
 /// Check a setup sumcheck, leaving its setup evaluation to the successor.
 fn verify_setup_sumcheck<F, E>(
     statement: &SetupBatchStatement<E>,
@@ -59,14 +78,7 @@ where
     )?;
     let value = akita_types::stage3_prefix_eval::<F, E, _>(grinding, level, E::zero())?;
     let weight = statement.evaluate_weight(coefficients, &replay.challenges)?;
-    if replay.output_claim != value * weight {
-        return Err(AkitaError::InvalidProof);
-    }
-    Ok(SetupSumcheckReplay {
-        claim,
-        setup_prefix_eval: value,
-        challenges: replay.challenges,
-    })
+    complete_setup_product(claim, replay, value, weight)
 }
 
 /// Extension seam: replay a singleton Stage 3 transcript for an authenticated
@@ -95,14 +107,8 @@ where
     );
     let replay = akita_sumcheck::verify_sumcheck_rounds::<F, E, _>(&mut channel, 0, claim, shape)?;
     let setup_prefix_eval = akita_types::stage3_prefix_eval::<F, E, _>(grinding, level, E::zero())?;
-    if replay.output_claim != setup_prefix_eval * weight(&replay.challenges)? {
-        return Err(AkitaError::InvalidProof);
-    }
-    Ok(SetupSumcheckReplay {
-        claim,
-        setup_prefix_eval,
-        challenges: replay.challenges,
-    })
+    let weight = weight(&replay.challenges)?;
+    complete_setup_product(claim, replay, setup_prefix_eval, weight)
 }
 
 /// Check Stage 3 in either setup mode; the successor authenticates its endpoint.
@@ -317,6 +323,41 @@ mod tests {
 
     type F = Prime128OffsetA7F7;
     const RING_D: usize = 64;
+
+    #[test]
+    fn shared_product_endpoint_checks_nonzero_and_retains_zero_factor_obligation() {
+        use jolt_field::Ring;
+        let replay = |output| akita_sumcheck::SumcheckRoundResult {
+            challenges: vec![F::from_u64(2)],
+            output_claim: F::from_u64(output),
+        };
+        let valid =
+            complete_setup_product(F::from_u64(35), replay(35), F::from_u64(7), F::from_u64(5))
+                .unwrap();
+        assert_eq!(valid.setup_prefix_eval, F::from_u64(7));
+        assert!(complete_setup_product(
+            F::from_u64(35),
+            replay(35),
+            F::from_u64(8),
+            F::from_u64(5)
+        )
+        .is_err());
+        for prefix in [7, 8] {
+            let pending = complete_setup_product(
+                F::from_u64(0),
+                replay(0),
+                F::from_u64(prefix),
+                F::from_u64(0),
+            )
+            .unwrap();
+            assert_eq!(pending.setup_prefix_eval, F::from_u64(prefix));
+            assert_eq!(pending.challenges, vec![F::from_u64(2)]);
+        }
+        assert!(
+            complete_setup_product(F::from_u64(0), replay(1), F::from_u64(7), F::from_u64(0))
+                .is_err()
+        );
+    }
 
     #[test]
     fn setup_mle_scan_matches_dense_reference() {

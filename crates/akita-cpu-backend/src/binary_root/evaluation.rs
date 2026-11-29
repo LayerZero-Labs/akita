@@ -10,7 +10,7 @@ use akita_challenges::Challenges;
 use akita_error::{checked, AkitaError};
 use akita_types::binary_source::{
     binary_scalar_challenges, binary_scalar_lift, BinaryEvaluationBounds, BinarySourceDescriptor,
-    BinaryTerminalClaim, BINARY_PARITY_CARRY_DIGITS, BINARY_VALUE_CARRY_DIGITS,
+    BinaryTerminalClaim,
 };
 #[cfg(feature = "parallel")]
 use rayon::prelude::*;
@@ -124,9 +124,25 @@ pub(crate) fn packed_row_partials(
         .and_then(|start| checked::range(start, owner_len))
         .ok_or(AkitaError::InvalidProof)?;
     let targets = partials.get_mut(range).ok_or(AkitaError::InvalidProof)?;
+    packed_partial_columns(sources, &weights, targets)?;
+    Ok(partials)
+}
+
+/// Existing packed F162 contraction, shared by selected and legacy U construction.
+pub(crate) fn packed_partial_columns(
+    sources: &[u128],
+    weights: &[BinaryField162],
+    targets: &mut [i8],
+) -> Result<(), AkitaError> {
+    if weights.is_empty()
+        || !sources.len().is_multiple_of(weights.len())
+        || checked::product([sources.len() / weights.len(), 162]) != Some(targets.len())
+    {
+        return Err(AkitaError::InvalidProof);
+    }
     let column = |(words, targets): (&[u128], &mut [i8])| -> Result<(), AkitaError> {
         let mut value = BinaryField162::ZERO;
-        for (&word, &weight) in words.iter().zip(&weights) {
+        for (&word, &weight) in words.iter().zip(weights) {
             let embedded = BinaryField162::from_words([word as u64, (word >> 64) as u64, 0])
                 .ok_or(AkitaError::InvalidProof)?;
             value += weight * embedded;
@@ -138,15 +154,15 @@ pub(crate) fn packed_row_partials(
     };
     #[cfg(feature = "parallel")]
     sources
-        .par_chunks_exact(rows)
+        .par_chunks_exact(weights.len())
         .zip(targets.par_chunks_exact_mut(162))
         .try_for_each(column)?;
     #[cfg(not(feature = "parallel"))]
     sources
-        .chunks_exact(rows)
+        .chunks_exact(weights.len())
         .zip(targets.chunks_exact_mut(162))
         .try_for_each(column)?;
-    Ok(partials)
+    Ok(())
 }
 
 impl BinaryEvaluationWitness {
@@ -163,45 +179,131 @@ impl BinaryEvaluationWitness {
     ) -> Result<Self, AkitaError> {
         let (row_weights, column_weights) = claim.equality_weights(descriptor)?;
         let columns = descriptor.index_map().columns();
-        let polynomials = descriptor.polynomials().len();
-        let bounds = BinaryEvaluationBounds::new(row_weights.len(), columns, proof_modulus)?;
-        let ring_rows = checked::exact_div(row_weights.len(), 4).ok_or(AkitaError::InvalidProof)?;
-        let expected_response =
-            checked::product([polynomials, ring_rows]).ok_or(AkitaError::InvalidProof)?;
-        let expected_partials =
-            checked::product([polynomials, columns, 162]).ok_or(AkitaError::InvalidProof)?;
-        if response.len() != expected_response
-            || partials.len() != expected_partials
-            || partials.iter().any(|digit| !(-4..=3).contains(digit))
-            || response
-                .iter()
-                .flatten()
-                .any(|value| !(-2340..=1755).contains(value))
-        {
-            return Err(AkitaError::InvalidProof);
-        }
         let owner = descriptor
             .polynomials()
             .iter()
             .position(|id| id == claim.polynomial())
             .ok_or(AkitaError::InvalidProof)?;
-        let scalar_challenges = binary_scalar_challenges(descriptor, challenges)?;
+        Self::from_weights(
+            descriptor.polynomials().len(),
+            owner,
+            columns,
+            row_weights,
+            column_weights,
+            BinaryField162::from_bytes(claim.value()).ok_or(AkitaError::InvalidProof)?,
+            partials,
+            response,
+            binary_scalar_challenges(descriptor, challenges)?,
+            BinaryEvaluationBounds::new(
+                descriptor.index_map().padded_carriers() / columns,
+                columns,
+                proof_modulus,
+            )?,
+            (-2340, 1755),
+            8,
+        )
+    }
+    /// Same exact carry engine with selected radix16 low digits and fixed geometry.
+    pub fn build_selected(
+        layout: &akita_types::binary_source::SelectedRootLayout,
+        claim: &akita_types::binary_source::SelectedCarrierTerminalClaim,
+        partials: &[i8],
+        response: &[[i128; 648]],
+        challenges: &Challenges,
+    ) -> Result<Self, AkitaError> {
+        if !layout
+            .material()
+            .same_material(claim.host_claim().material())
+        {
+            return Err(AkitaError::InvalidInput(
+                "selected carry setup owner".into(),
+            ));
+        }
+        let (row_weights, column_weights) = claim.equality_weights()?;
+        Self::from_weights(
+            1,
+            0,
+            256,
+            row_weights,
+            column_weights,
+            claim.value(),
+            partials,
+            response,
+            layout.scalar_challenges(challenges)?,
+            BinaryEvaluationBounds::selected_q28(u128::MAX - 274)?,
+            (-34_952, 30_583),
+            16,
+        )
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn from_weights(
+        polynomials: usize,
+        owner: usize,
+        columns: usize,
+        row_weights: Vec<BinaryField162>,
+        column_weights: Vec<BinaryField162>,
+        terminal: BinaryField162,
+        partials: &[i8],
+        response: &[[i128; 648]],
+        scalar_challenges: Vec<[i128; 162]>,
+        bounds: BinaryEvaluationBounds,
+        interval: (i128, i128),
+        radix: i128,
+    ) -> Result<Self, AkitaError> {
+        let ring_rows = checked::exact_div(row_weights.len(), 4).ok_or(AkitaError::InvalidProof)?;
+        let expected_response =
+            checked::product([polynomials, ring_rows]).ok_or(AkitaError::InvalidProof)?;
+        let expected_partials =
+            checked::product([polynomials, columns, 162]).ok_or(AkitaError::InvalidProof)?;
+        let out_of_range = |element: &[i128; 648]| {
+            element
+                .iter()
+                .any(|v| !(interval.0..=interval.1).contains(v))
+        };
+        #[cfg(feature = "parallel")]
+        let response_out_of_range = response.par_iter().any(out_of_range);
+        #[cfg(not(feature = "parallel"))]
+        let response_out_of_range = response.iter().any(out_of_range);
+        if owner >= polynomials
+            || column_weights.len() != columns
+            || scalar_challenges.len() != columns * polynomials
+            || response.len() != expected_response
+            || partials.len() != expected_partials
+            || partials.iter().any(|d| !(-4..=3).contains(d))
+            || response_out_of_range
+        {
+            return Err(AkitaError::InvalidProof);
+        }
         let mut parity = tracing::info_span!("binary_parity_row_convolution").in_scope(|| {
-            let mut scalar_rows = Vec::new();
-            scalar_rows
-                .try_reserve_exact(row_weights.len())
-                .map_err(|_| AkitaError::InvalidProof)?;
             let start = checked::product([owner, ring_rows]).ok_or(AkitaError::InvalidProof)?;
             let range = checked::range(start, ring_rows).ok_or(AkitaError::InvalidProof)?;
-            for element in response.get(range).ok_or(AkitaError::InvalidProof)? {
-                let low = element.map(|coefficient| (coefficient + 2340) % 8 - 4);
-                for component in unpack_signed_components(&low)? {
-                    let mut values = [0i8; 162];
-                    for (destination, value) in values.iter_mut().zip(component) {
+            // Each ring element's balanced low digit unpacks into four
+            // consecutive scalar rows, independently of every other element.
+            let unpack = |element: &[i128; 648]| -> Result<[[i8; 162]; 4], AkitaError> {
+                let low = element
+                    .map(|coefficient| (coefficient + radix / 2).rem_euclid(radix) - radix / 2);
+                let mut rows = [[0i8; 162]; 4];
+                for (row, component) in rows.iter_mut().zip(unpack_signed_components(&low)?) {
+                    for (destination, value) in row.iter_mut().zip(component) {
                         *destination = i8::try_from(value).map_err(|_| AkitaError::InvalidProof)?;
                     }
-                    scalar_rows.push(values);
                 }
+                Ok(rows)
+            };
+            let elements = response.get(range).ok_or(AkitaError::InvalidProof)?;
+            #[cfg(feature = "parallel")]
+            let quads = elements
+                .par_iter()
+                .map(unpack)
+                .collect::<Result<Vec<_>, AkitaError>>()?;
+            #[cfg(not(feature = "parallel"))]
+            let quads = elements
+                .iter()
+                .map(unpack)
+                .collect::<Result<Vec<_>, AkitaError>>()?;
+            let scalar_rows = quads.into_iter().flatten().collect::<Vec<_>>();
+            if scalar_rows.len() != row_weights.len() {
+                return Err(AkitaError::InvalidProof);
             }
             let product = akita_labinius_prover::lowered::binary_weighted_integer_convolution(
                 &row_weights,
@@ -248,30 +350,29 @@ impl BinaryEvaluationWitness {
             .map(column)
             .try_fold([[0; 162]; 2], |sums, products| add(sums, products?))?;
         accumulate(&mut parity, &parity_sum, true)?;
-        let terminal = BinaryField162::from_bytes(claim.value()).ok_or(AkitaError::InvalidProof)?;
         accumulate(&mut value, &binary_scalar_lift(terminal), true)?;
         let mut parity_digits =
             vec![
                 0;
-                checked::product([polynomials, BINARY_PARITY_CARRY_DIGITS, 162])
+                checked::product([polynomials, bounds.parity_carry_digits, 162])
                     .ok_or(AkitaError::InvalidProof)?
             ];
         let mut value_digits = vec![
             0;
-            checked::product([polynomials, BINARY_VALUE_CARRY_DIGITS, 162])
+            checked::product([polynomials, bounds.value_carry_digits, 162])
                 .ok_or(AkitaError::InvalidProof)?
         ];
         for (residual, digits, count, bound) in [
             (
                 &parity,
                 &mut parity_digits,
-                BINARY_PARITY_CARRY_DIGITS,
+                bounds.parity_carry_digits,
                 bounds.parity_carry_bound,
             ),
             (
                 &value,
                 &mut value_digits,
-                BINARY_VALUE_CARRY_DIGITS,
+                bounds.value_carry_digits,
                 bounds.value_carry_bound,
             ),
         ] {

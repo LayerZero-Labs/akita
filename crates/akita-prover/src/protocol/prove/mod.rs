@@ -38,6 +38,8 @@ pub(crate) struct ExtensionOpeningReduction<E: Field> {
 
 #[cfg(feature = "labinius-trinomial")]
 mod binary_root;
+#[cfg(feature = "labinius-trinomial")]
+mod grouped_binary_root;
 pub mod execution;
 mod fold;
 mod fold_kernels;

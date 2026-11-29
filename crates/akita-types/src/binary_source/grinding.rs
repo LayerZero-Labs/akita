@@ -137,3 +137,54 @@ pub fn binary_root_grinding_plan(
     }));
     GrindingPlan::new(runs, order)
 }
+
+/// Frozen selected pricing uses fused root rounds and fixed64-bit work nonces.
+/// This does not select a PCS implementation or alter the legacy native-root plan.
+pub fn selected_binary_root_pricing(
+    copy: u8,
+) -> Result<akita_params::transcript_grinding::selected::SelectedPricingPlan, AkitaError> {
+    akita_params::transcript_grinding::selected::SelectedPricingPlan::new(copy)
+}
+
+/// Ordered consumer of the selected backend pricing declarations.
+/// This covers only backend role ordering, pricing and nonce bounds; the actual
+/// proof transcript and gate verification remain the selected PCS caller's job.
+pub struct SelectedPricingCursor {
+    plan: akita_params::transcript_grinding::selected::SelectedPricingPlan,
+    next: u16,
+}
+impl SelectedPricingCursor {
+    pub fn new(copy: u8) -> Result<Self, AkitaError> {
+        Ok(Self {
+            plan: selected_binary_root_pricing(copy)?,
+            next: 0,
+        })
+    }
+    pub const fn next_physical_index(&self) -> u16 {
+        self.next
+    }
+    /// Validate before advancing. Failed declarations leave the cursor unchanged.
+    pub fn accept(
+        &mut self,
+        request: akita_params::transcript_grinding::selected::PricingRequest<'_>,
+    ) -> Result<akita_params::transcript_grinding::selected::AdmittedPricing, AkitaError> {
+        if request.physical_index != self.next {
+            return Err(AkitaError::InvalidProof);
+        }
+        let admitted = self.plan.admit(request)?;
+        self.next = self.next.checked_add(1).ok_or(AkitaError::InvalidProof)?;
+        Ok(admitted)
+    }
+    /// Consuming this cursor does not accept a proof; it asserts complete pricing coverage.
+    pub fn finish(self) -> Result<(), AkitaError> {
+        if usize::from(self.next)
+            != akita_params::transcript_grinding::selected::PHYSICAL_ROLE_COUNT
+        {
+            return Err(AkitaError::InvalidProof);
+        }
+        Ok(())
+    }
+}
+#[cfg(test)]
+#[path = "selected_pricing_tests.rs"]
+mod selected_pricing_tests;

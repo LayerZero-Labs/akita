@@ -1,4 +1,4 @@
-use super::root::verify_root;
+use super::root::verify_root_then;
 use super::suffix::{verify_suffix, SuffixVerifierState};
 // Top-level batched verifier orchestration once a schedule is selected.
 
@@ -210,7 +210,9 @@ where
                 .map(|group| group.map_commitment(|&commitment| commitment))
                 .collect();
             let raw_claims = OpeningClaims::from_groups(raw_groups)?;
-            let root = verify_root::<Cfg::Field, Cfg::ExtField>(
+            // The suffix continues the replay while the root's transcript-free
+            // checks run on the pool; see `verify_root_then`.
+            verify_root_then::<Cfg::Field, Cfg::ExtField, ()>(
                 setup,
                 &mut grinding,
                 &raw_claims,
@@ -220,21 +222,23 @@ where
                 schedule.recursive_folds.first(),
                 &schedule.terminal,
                 setup_policy,
-            )?;
-            verify_suffix::<Cfg::Field, Cfg::ExtField>(
-                setup,
-                &self.terminal_ntt,
-                &mut grinding,
-                schedule,
-                SuffixVerifierState {
-                    opening_point: root.challenges,
-                    opening: root.opening,
-                    witness: root.next_witness,
-                    basis: BasisMode::Lagrange,
-                    witness_len: schedule.root_fold().output_witness_len,
-                    setup_prefix_opening: root.setup_prefix_opening,
+                |grinding, setup_policy, root| {
+                    verify_suffix::<Cfg::Field, Cfg::ExtField>(
+                        setup,
+                        &self.terminal_ntt,
+                        grinding,
+                        schedule,
+                        SuffixVerifierState {
+                            opening_point: root.challenges,
+                            opening: root.opening,
+                            witness: root.next_witness,
+                            basis: BasisMode::Lagrange,
+                            witness_len: schedule.root_fold().output_witness_len,
+                            setup_prefix_opening: root.setup_prefix_opening,
+                        },
+                        setup_policy,
+                    )
                 },
-                setup_policy,
             )?;
             let pending = grinding.finish()?;
             Ok((pending, output(&raw_claims)?))

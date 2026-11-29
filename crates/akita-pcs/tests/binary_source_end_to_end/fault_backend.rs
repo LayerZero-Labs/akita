@@ -42,6 +42,15 @@ pub(super) enum Fault {
     ValueCarry,
     Padding,
     PrimePlane,
+    /// One image digit of A block 1 (column 0, A row 0): a forged block.
+    BlockImage,
+    /// One response digit of the first ring row of A block 1.
+    BlockResponse,
+    /// The images of A blocks 0 and 1 exchanged (column 0, A row 0).
+    SwappedBlocks,
+    /// The residual rows of A blocks 0 and 1 exchanged before the exact-lift
+    /// projections: each block is batched with the other block's rho.
+    BlockRho,
 }
 
 impl Fault {
@@ -54,6 +63,14 @@ impl Fault {
         Self::Padding,
     ];
 
+    /// Faults of a source with at least two A blocks.
+    pub(super) const BLOCKS: [Self; 4] = [
+        Self::BlockImage,
+        Self::BlockResponse,
+        Self::SwappedBlocks,
+        Self::BlockRho,
+    ];
+
     /// No root row reads a padding address, so an in-range digit there leaves
     /// the public relation and every reading unchanged. The range check, the
     /// successor and its norm checks still bound the committed digit.
@@ -61,9 +78,32 @@ impl Fault {
         matches!(self, Self::Padding)
     }
 
+    /// The first image element of A block 1: owner 1, column 0, A row 0.
+    fn block_image_element(plan: &BinaryRootWitnessPlan) -> usize {
+        assert!(plan.descriptor().index_map().a_blocks() >= 2);
+        plan.descriptor().index_map().columns() * plan.rank()
+    }
+
     fn address(self, plan: &BinaryRootWitnessPlan) -> usize {
         let segment = match self {
-            Self::ForeignCommitment | Self::ForeignPartials => unreachable!(),
+            Self::ForeignCommitment
+            | Self::ForeignPartials
+            | Self::SwappedBlocks
+            | Self::BlockRho => unreachable!(),
+            Self::BlockImage => {
+                return plan
+                    .repacking()
+                    .coefficient_address(1, Self::block_image_element(plan), 0, 0)
+                    .unwrap()
+            }
+            Self::BlockResponse => {
+                let index = plan.descriptor().index_map();
+                assert!(index.a_blocks() >= 2);
+                return plan
+                    .repacking()
+                    .coefficient_address(0, index.a_block_rows(), 0, 0)
+                    .unwrap();
+            }
             Self::PrimePlane => plan.prime_segment().unwrap(),
             Self::Response => 0,
             Self::Image => 1,
@@ -149,6 +189,23 @@ impl FaultBackend {
         let (mut payload, native) = self
             .inner
             .prepare_root_group(session, context, handle, request)?;
+        if request.is::<akita_types::binary_source::BinaryProjectionRequest>()
+            && matches!(self.fault, Fault::BlockRho)
+        {
+            let mut native = native;
+            let witness = native
+                .downcast_mut::<akita_types::binary_source::BinaryProjectionWitness>()
+                .unwrap();
+            // Rows `owner * 3 + row`: A owners 0 and 1 are blocks 0 and 1.
+            let (block0, rest) = witness.residuals.split_at_mut(3);
+            assert_ne!(
+                block0,
+                &rest[..3],
+                "the two blocks must have distinct residuals"
+            );
+            block0.swap_with_slice(&mut rest[..3]);
+            return Ok((payload, native));
+        }
         if request.is::<akita_types::binary_source::BinaryFieldSwitchSourceRequest>()
             || request.is::<akita_types::binary_source::BinaryProjectionRequest>()
         {
@@ -220,9 +277,28 @@ impl FaultBackend {
             challenges,
         )?;
         digits.truncate(logical_len);
-        if !matches!(
+        if matches!(self.fault, Fault::SwappedBlocks) {
+            let plan = &preparation.plan;
+            let other = Fault::block_image_element(plan);
+            let mut changed = false;
+            for digit in 0..8 {
+                for coefficient in 0..648 {
+                    let first = plan
+                        .repacking()
+                        .coefficient_address(1, 0, digit, coefficient)
+                        .unwrap();
+                    let second = plan
+                        .repacking()
+                        .coefficient_address(1, other, digit, coefficient)
+                        .unwrap();
+                    changed |= digits[first] != digits[second];
+                    digits.swap(first, second);
+                }
+            }
+            assert!(changed, "the two blocks must have distinct images");
+        } else if !matches!(
             self.fault,
-            Fault::ForeignCommitment | Fault::ForeignPartials
+            Fault::ForeignCommitment | Fault::ForeignPartials | Fault::BlockRho
         ) {
             let address = self.fault.address(&preparation.plan);
             let old = digits[address];

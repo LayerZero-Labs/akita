@@ -79,17 +79,29 @@ impl DigitSegment {
         checked::sum([self.offset / SLOTS, checked::product([q, per_period])?, j])
     }
 
-    /// Root address of slot `t` of column `j` of period `q`, if a digit is there.
-    #[cfg(any(test, feature = "test-support"))]
-    fn address(&self, start: usize, q: usize, j: usize, t: usize) -> Option<usize> {
+    /// Period lane and natural coefficient of slot `t` of period column `j`,
+    /// if a digit is there.
+    fn slot_digit(&self, j: usize, t: usize) -> Option<(usize, usize)> {
         let local = checked::mul_add(j, SLOTS, t)?.checked_sub(self.offset % SLOTS)?;
         let degree = self.lanes.degree();
         let (p, coefficient) = (local / degree, local % degree);
-        if p >= self.period {
-            return None;
-        }
+        (p < self.period).then_some((p, coefficient))
+    }
+
+    /// Root address of slot `t` of column `j` of period `q`, if a digit is there.
+    #[cfg(any(test, feature = "test-support"))]
+    fn address(&self, start: usize, q: usize, j: usize, t: usize) -> Option<usize> {
+        let (p, coefficient) = self.slot_digit(j, t)?;
         let lane = checked::mul_add(q, self.period, p).filter(|&lane| lane < self.lane_count())?;
-        checked::mul_add(lane, self.lanes.stride(), start)
+        if self.lanes.is_interleaved() {
+            let digits = self.lanes.digits();
+            let address = self
+                .lanes
+                .address(lane / digits, lane % digits, coefficient)
+                .ok()?;
+            return checked::sum([address.checked_sub(self.lanes.start())?, start]);
+        }
+        checked::mul_add(lane, self.lanes.stride().ok()?, start)
             .and_then(|base| checked::sum([base, coefficient]))
     }
 }
@@ -199,8 +211,11 @@ pub struct BinaryTypedPrefix {
     /// Live A ranks; the rank axis pads to a power of two.
     a_rank: usize,
     rows: [usize; 2],
-    labels: [SetupStreamLabel; 2],
-    manifest_identity: Vec<u8>,
+    /// Setup stream labels and canonical manifest bytes of a manifest-bound
+    /// prefix. A geometry-only prefix has neither, so it derives no setup and
+    /// has no identity.
+    labels: Option<[SetupStreamLabel; 2]>,
+    manifest_identity: Option<Vec<u8>>,
     segments: Vec<DigitSegment>,
     regions: Vec<Region>,
     /// Sorted by region, then base.
@@ -248,28 +263,51 @@ impl BinaryTypedPrefix {
                 "typed prefix manifest mismatch".into(),
             ));
         }
-        let a = BinaryAPrefixLen::new(manifest.descriptor().index_map(), manifest.a_rank())?;
         let labels = [
             manifest.b_label(),
             manifest.d_label(plan.word, plan.prime_planes)?,
         ];
-        let rows = labels.map(|label| label.rank as usize);
+        let mut prefix = Self::from_geometry(
+            manifest.descriptor().index_map(),
+            manifest.a_rank(),
+            labels.map(|label| label.rank as usize),
+            plan.repacking(),
+            plan.opening_segments(),
+        )?;
+        prefix.labels = Some(labels);
+        prefix.manifest_identity = Some(manifest.canonical_bytes());
+        Ok(prefix)
+    }
+
+    /// The manifest-free layout over an explicit geometry. It has no setup
+    /// labels or manifest identity.
+    pub(super) fn from_geometry(
+        index: &super::BinaryIndexMap,
+        rank: usize,
+        rows: [usize; 2],
+        repacking: &crate::root_repacking::RootCoefficientRepacking,
+        opening_segments: Vec<usize>,
+    ) -> Result<Self, AkitaError> {
+        let a = BinaryAPrefixLen::new(index, rank)?;
         let mut segments = Vec::new();
         let mut role_columns = [0; 2];
-        for (role, list) in [vec![1], plan.opening_segments()].into_iter().enumerate() {
+        for (role, list) in [vec![1], opening_segments].into_iter().enumerate() {
             let mut offset = 0usize;
             for segment in list {
-                let lanes = SegmentLanes::new(plan.repacking(), segment)?;
+                let lanes = SegmentLanes::new(repacking, segment)?;
                 let count = checked::product([lanes.elements(), lanes.digits()])
                     .ok_or(AkitaError::InvalidProof)?;
                 let degree = lanes.degree();
-                // The terminal weight splits lane addresses as
-                // `(start / stride + lane) * stride + coefficient`.
-                if count == 0
-                    || degree == 0
-                    || !lanes.stride().is_power_of_two()
-                    || !lanes.start().is_multiple_of(lanes.stride())
-                {
+                // The terminal weight splits padded lane addresses as
+                // `(start / stride + lane) * stride + coefficient`, and
+                // interleaved ones by lane factor and run coefficient vector.
+                let aligned = match lanes.run() {
+                    None => lanes.stride().is_ok_and(|stride| {
+                        stride.is_power_of_two() && lanes.start().is_multiple_of(stride)
+                    }),
+                    Some(run) => lanes.start().is_multiple_of(run),
+                };
+                if count == 0 || degree == 0 || !aligned {
                     return Err(AkitaError::InvalidSetup(
                         "typed prefix requires nonempty, stride-aligned power-of-two digit lanes"
                             .into(),
@@ -314,7 +352,7 @@ impl BinaryTypedPrefix {
         }
         // Stable: equal sizes keep role, segment, row, period and column order.
         pieces.sort_by_key(|piece| std::cmp::Reverse(piece.size_bits()));
-        let mut regions = a_padding_regions(&a, manifest.a_rank())?;
+        let mut regions = a_padding_regions(&a, rank)?;
         let tail = regions.len();
         regions.push(Region {
             fixed: Vec::new(),
@@ -357,10 +395,10 @@ impl BinaryTypedPrefix {
             .ok_or(AkitaError::InvalidProof)?;
         Ok(Self {
             a,
-            a_rank: manifest.a_rank(),
+            a_rank: rank,
             rows,
-            labels,
-            manifest_identity: manifest.canonical_bytes(),
+            labels: None,
+            manifest_identity: None,
             segments,
             regions,
             pieces,
@@ -410,7 +448,7 @@ impl BinaryTypedPrefix {
         slot: &SetupPrefixSlotId,
     ) -> Result<Vec<u8>, AkitaError> {
         manifest.validate()?;
-        if self.manifest_identity != manifest.canonical_bytes() {
+        if self.manifest_identity.as_deref() != Some(manifest.canonical_bytes().as_slice()) {
             return Err(AkitaError::InvalidInput(
                 "typed prefix identity manifest mismatch".into(),
             ));
@@ -436,10 +474,16 @@ impl BinaryTypedPrefix {
         }
         push(word(self.segments.len())?);
         for segment in &self.segments {
+            // Interleaved lanes record their run width in place of the
+            // stride; the manifest bytes above fix which one it is.
+            let spacing = match segment.lanes.run() {
+                Some(run) => run,
+                None => segment.lanes.stride()?,
+            };
             for value in [
                 segment.role,
                 segment.lanes.start(),
-                segment.lanes.stride(),
+                spacing,
                 segment.lanes.degree(),
                 segment.lanes.digits(),
                 segment.lanes.elements(),
@@ -497,7 +541,7 @@ impl BinaryTypedPrefix {
         prefix_len: usize,
     ) -> Result<Vec<F>, AkitaError> {
         self.validate_prefix(prefix_len)?;
-        if self.manifest_identity != manifest.canonical_bytes() {
+        if self.manifest_identity.as_deref() != Some(manifest.canonical_bytes().as_slice()) {
             return Err(AkitaError::InvalidInput(
                 "typed prefix setup manifest mismatch".into(),
             ));
@@ -524,7 +568,8 @@ impl BinaryTypedPrefix {
                 }
                 let label = *self
                     .labels
-                    .get(segment.role)
+                    .as_ref()
+                    .and_then(|labels| labels.get(segment.role))
                     .ok_or(AkitaError::InvalidProof)?;
                 let row = u32::try_from(row).map_err(|_| AkitaError::InvalidProof)?;
                 let entry = setup_entry::<F>(seed, label, row, column)?;
@@ -532,6 +577,82 @@ impl BinaryTypedPrefix {
                 Ok(())
             },
         )?;
+        Ok(coefficients)
+    }
+
+    /// Derive the actual selected typed-prefix coefficients through admitted
+    /// namespace1 readers only. The cap-bearing layout fixes every A/B/D address.
+    pub fn selected_coefficients(
+        &self,
+        layout: &super::SelectedRootLayout,
+    ) -> Result<Vec<jolt_field::Prime128Offset275>, AkitaError> {
+        use akita_params::selected_magnetar::{MatrixPosition, SelectedCopy};
+        use jolt_field::{Prime128Offset275 as P, Ring};
+        if self != &layout.typed_prefix()? {
+            return Err(AkitaError::InvalidSetup(
+                "selected typed-prefix layout".into(),
+            ));
+        }
+        let material = layout.material();
+        let a = material.matrix(SelectedCopy::Protected, MatrixPosition::RootA)?;
+        let b = material.matrix(SelectedCopy::Protected, MatrixPosition::RootB)?;
+        let d = material.matrix(SelectedCopy::Protected, MatrixPosition::RootD)?;
+        let mut coefficients = Vec::new();
+        coefficients
+            .try_reserve_exact(self.domain_len)
+            .map_err(|_| AkitaError::InvalidProof)?;
+        coefficients.resize(self.domain_len, P::from_u64(0));
+        for row in 0..6u32 {
+            for column in 0..4096u64 {
+                let mut entry = [0u32; 648];
+                a.typed_entry(row, column)?.fill_q28(&mut entry)?;
+                let start = checked::sum([
+                    checked::product([column as usize, self.a.row_stride])
+                        .ok_or(AkitaError::InvalidProof)?,
+                    checked::product([row as usize, A_STRIDE]).ok_or(AkitaError::InvalidProof)?,
+                ])
+                .ok_or(AkitaError::InvalidProof)?;
+                let cells = coefficients
+                    .get_mut(start..start + 648)
+                    .ok_or(AkitaError::InvalidProof)?;
+                for (out, residue) in cells.iter_mut().zip(entry) {
+                    let centered = if residue > 134_216_676 {
+                        i64::from(residue) - 268_433_353
+                    } else {
+                        i64::from(residue)
+                    };
+                    *out = P::from_i64(centered);
+                }
+            }
+        }
+        cfg_chunks_mut!(coefficients[..self.natural_len], SLOTS)
+            .enumerate()
+            .try_for_each(|(chunk, cells)| -> Result<(), AkitaError> {
+                let cell = checked::product([chunk, SLOTS]).ok_or(AkitaError::InvalidProof)?;
+                let Some((segment, row, q, j)) = self.locate(cell)? else {
+                    return Ok(());
+                };
+                let column = segment.setup_column(q, j).ok_or(AkitaError::InvalidProof)?;
+                let role_columns = *self
+                    .role_columns
+                    .get(segment.role)
+                    .ok_or(AkitaError::InvalidProof)?;
+                if j >= segment.columns || column >= role_columns {
+                    return Ok(());
+                }
+                let matrix = if segment.role == 0 { &b } else { &d };
+                let mut entry = [0u128; 64];
+                matrix
+                    .typed_entry(
+                        u32::try_from(row).map_err(|_| AkitaError::InvalidProof)?,
+                        column as u64,
+                    )?
+                    .fill_p128(&mut entry)?;
+                for (out, x) in cells.iter_mut().zip(entry) {
+                    *out = P::from_u128(x);
+                }
+                Ok(())
+            })?;
         Ok(coefficients)
     }
 
@@ -630,7 +751,19 @@ impl BinaryTypedPrefix {
             .collect::<Result<Vec<_>, _>>()?;
         let mut total = E::zero();
         for (index, segment) in self.segments.iter().enumerate() {
-            let stride_bits = segment.lanes.stride().trailing_zeros() as usize;
+            if segment.lanes.is_interleaved() {
+                let row_batches = *batches.get(segment.role).ok_or(AkitaError::InvalidProof)?;
+                total += self.interleaved_digit_weight(
+                    index,
+                    segment,
+                    &lambda,
+                    &views,
+                    root_point,
+                    row_batches,
+                )?;
+                continue;
+            }
+            let stride_bits = segment.lanes.stride()?.trailing_zeros() as usize;
             let period_bits = segment.period.trailing_zeros() as usize;
             let lane_end =
                 checked::sum([stride_bits, period_bits]).ok_or(AkitaError::InvalidProof)?;
@@ -645,7 +778,7 @@ impl BinaryTypedPrefix {
                     .ok_or(AkitaError::InvalidProof)?,
             )?;
             let lane_point = root_point.get(lane_end..).ok_or(AkitaError::InvalidProof)?;
-            let first_lane = segment.lanes.start() / segment.lanes.stride();
+            let first_lane = segment.lanes.start() / segment.lanes.stride()?;
             let count = segment.lane_count();
             let degree = segment.lanes.degree();
             let shift = segment.offset % SLOTS;
@@ -728,6 +861,53 @@ impl BinaryTypedPrefix {
             .any(|(batches, rows)| batches.len() != rows)
         {
             return Err(AkitaError::InvalidProof);
+        }
+        Ok(())
+    }
+
+    /// Whether `envelope` holds every typed cell of this prefix at an address
+    /// that this prefix's weights can be laid out on: the same A tensor shape
+    /// with at least this prefix's source rows (the A tensor's cell of row
+    /// `j`, rank `i`, coefficient `k` is `j * row_stride + i * 1024 + k` in
+    /// both), the same setup labels, and for each B/D segment the same role,
+    /// lane geometry, period, period columns and compact offset, with at least
+    /// this segment's periods. Then the envelope's copy of period `q`, column
+    /// `j` holds the setup column this prefix's copy holds, because every
+    /// setup entry is its own stream keyed by row and column
+    /// (`derive_centered_q_matrix`, `digit_commitment_setup_column`).
+    /// A prefix is its own envelope.
+    pub(super) fn check_envelope(&self, envelope: &Self) -> Result<(), AkitaError> {
+        if core::ptr::eq(self, envelope) {
+            return Ok(());
+        }
+        let segment_matches = |own: &DigitSegment, other: &DigitSegment| {
+            own.role == other.role
+                && own.offset == other.offset
+                && own.period == other.period
+                && own.columns == other.columns
+                && own.periods <= other.periods
+                && !own.lanes.is_interleaved()
+                && !other.lanes.is_interleaved()
+                && own.lanes.degree() == other.lanes.degree()
+                && own.lanes.digits() == other.lanes.digits()
+                && own.lanes.stride().ok() == other.lanes.stride().ok()
+        };
+        if self.a_rank != envelope.a_rank
+            || self.a.row_stride != envelope.a.row_stride
+            || self.a.rows > envelope.a.rows
+            || self.rows != envelope.rows
+            || self.labels.is_none()
+            || self.labels != envelope.labels
+            || self.segments.len() != envelope.segments.len()
+            || self
+                .segments
+                .iter()
+                .zip(&envelope.segments)
+                .any(|(own, other)| !segment_matches(own, other))
+        {
+            return Err(AkitaError::InvalidInput(
+                "typed prefix does not lie inside its envelope".into(),
+            ));
         }
         Ok(())
     }
@@ -898,6 +1078,13 @@ pub use weights::TypedPrefixWeights;
 #[path = "typed_prefix_tests.rs"]
 mod tests;
 
+#[cfg(test)]
+#[path = "typed_prefix_envelope_tests.rs"]
+mod envelope_tests;
+
 #[path = "typed_prefix_translation.rs"]
 mod translation;
+
+#[path = "typed_prefix_interleaved.rs"]
+mod interleaved;
 pub use translation::BinaryPrefixTranslation;

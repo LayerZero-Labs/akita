@@ -1,0 +1,5430 @@
+{
+  "schema_version": 1,
+  "provenance": {
+    "repository": "magnetar",
+    "source_commit": "8b5592da2b5598555ba6d1570ab3622146126c7a",
+    "artifact_path": "artifacts/magnetar/catalog.json",
+    "artifact_sha256": "7f228a5a586bcce039f83605105e0c35b033826ef8c82b63cf63539204240b98",
+    "catalog_id_sha256": "5eab28eae897c05ae3611c79fc91f5f6c2c9ee9ea8625a3d810b1d88ca7d032c"
+  },
+  "columns": [
+    "id",
+    "codec",
+    "dimension",
+    "raw_tape_bytes",
+    "protected_gate_bits",
+    "protected_nonce_limit",
+    "name"
+  ],
+  "roles": [
+    [
+      516,
+      "BinaryFullBall",
+      256,
+      36864,
+      2,
+      262144,
+      "FoldChallengeWork { level: 0 }"
+    ],
+    [
+      517,
+      "ProjectionQ28",
+      27216,
+      439552,
+      0,
+      1,
+      "BinaryProjectionRows { level: 0 }"
+    ],
+    [
+      518,
+      "P128",
+      1,
+      4096,
+      12,
+      268435456,
+      "RingSwitchAlpha { level: 0 }"
+    ],
+    [
+      519,
+      "P128",
+      25,
+      102400,
+      7,
+      8388608,
+      "Tau0Point { level: 0 }"
+    ],
+    [
+      520,
+      "P128",
+      13,
+      53248,
+      6,
+      4194304,
+      "Tau1Point { level: 0 }"
+    ],
+    [
+      521,
+      "P128",
+      1,
+      4096,
+      3,
+      524288,
+      "Stage2Batch { level: 0 }"
+    ],
+    [
+      522,
+      "P128",
+      1,
+      4096,
+      7,
+      8388608,
+      "NativeFusedRangeRelationSumcheckRound { level: 0, round: 0 }"
+    ],
+    [
+      523,
+      "P128",
+      1,
+      4096,
+      7,
+      8388608,
+      "NativeFusedRangeRelationSumcheckRound { level: 0, round: 1 }"
+    ],
+    [
+      524,
+      "P128",
+      1,
+      4096,
+      7,
+      8388608,
+      "NativeFusedRangeRelationSumcheckRound { level: 0, round: 2 }"
+    ],
+    [
+      525,
+      "P128",
+      1,
+      4096,
+      7,
+      8388608,
+      "NativeFusedRangeRelationSumcheckRound { level: 0, round: 3 }"
+    ],
+    [
+      526,
+      "P128",
+      1,
+      4096,
+      7,
+      8388608,
+      "NativeFusedRangeRelationSumcheckRound { level: 0, round: 4 }"
+    ],
+    [
+      527,
+      "P128",
+      1,
+      4096,
+      7,
+      8388608,
+      "NativeFusedRangeRelationSumcheckRound { level: 0, round: 5 }"
+    ],
+    [
+      528,
+      "P128",
+      1,
+      4096,
+      7,
+      8388608,
+      "NativeFusedRangeRelationSumcheckRound { level: 0, round: 6 }"
+    ],
+    [
+      529,
+      "P128",
+      1,
+      4096,
+      7,
+      8388608,
+      "NativeFusedRangeRelationSumcheckRound { level: 0, round: 7 }"
+    ],
+    [
+      530,
+      "P128",
+      1,
+      4096,
+      7,
+      8388608,
+      "NativeFusedRangeRelationSumcheckRound { level: 0, round: 8 }"
+    ],
+    [
+      531,
+      "P128",
+      1,
+      4096,
+      7,
+      8388608,
+      "NativeFusedRangeRelationSumcheckRound { level: 0, round: 9 }"
+    ],
+    [
+      532,
+      "P128",
+      1,
+      4096,
+      7,
+      8388608,
+      "NativeFusedRangeRelationSumcheckRound { level: 0, round: 10 }"
+    ],
+    [
+      533,
+      "P128",
+      1,
+      4096,
+      7,
+      8388608,
+      "NativeFusedRangeRelationSumcheckRound { level: 0, round: 11 }"
+    ],
+    [
+      534,
+      "P128",
+      1,
+      4096,
+      7,
+      8388608,
+      "NativeFusedRangeRelationSumcheckRound { level: 0, round: 12 }"
+    ],
+    [
+      535,
+      "P128",
+      1,
+      4096,
+      7,
+      8388608,
+      "NativeFusedRangeRelationSumcheckRound { level: 0, round: 13 }"
+    ],
+    [
+      536,
+      "P128",
+      1,
+      4096,
+      7,
+      8388608,
+      "NativeFusedRangeRelationSumcheckRound { level: 0, round: 14 }"
+    ],
+    [
+      537,
+      "P128",
+      1,
+      4096,
+      7,
+      8388608,
+      "NativeFusedRangeRelationSumcheckRound { level: 0, round: 15 }"
+    ],
+    [
+      538,
+      "P128",
+      1,
+      4096,
+      7,
+      8388608,
+      "NativeFusedRangeRelationSumcheckRound { level: 0, round: 16 }"
+    ],
+    [
+      539,
+      "P128",
+      1,
+      4096,
+      7,
+      8388608,
+      "NativeFusedRangeRelationSumcheckRound { level: 0, round: 17 }"
+    ],
+    [
+      540,
+      "P128",
+      1,
+      4096,
+      7,
+      8388608,
+      "NativeFusedRangeRelationSumcheckRound { level: 0, round: 18 }"
+    ],
+    [
+      541,
+      "P128",
+      1,
+      4096,
+      7,
+      8388608,
+      "NativeFusedRangeRelationSumcheckRound { level: 0, round: 19 }"
+    ],
+    [
+      542,
+      "P128",
+      1,
+      4096,
+      7,
+      8388608,
+      "NativeFusedRangeRelationSumcheckRound { level: 0, round: 20 }"
+    ],
+    [
+      543,
+      "P128",
+      1,
+      4096,
+      7,
+      8388608,
+      "NativeFusedRangeRelationSumcheckRound { level: 0, round: 21 }"
+    ],
+    [
+      544,
+      "P128",
+      1,
+      4096,
+      7,
+      8388608,
+      "NativeFusedRangeRelationSumcheckRound { level: 0, round: 22 }"
+    ],
+    [
+      545,
+      "P128",
+      1,
+      4096,
+      7,
+      8388608,
+      "NativeFusedRangeRelationSumcheckRound { level: 0, round: 23 }"
+    ],
+    [
+      546,
+      "P128",
+      1,
+      4096,
+      7,
+      8388608,
+      "NativeFusedRangeRelationSumcheckRound { level: 0, round: 24 }"
+    ],
+    [
+      547,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage3, level: 0, stage: 0, round: 0 }"
+    ],
+    [
+      548,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage3, level: 0, stage: 0, round: 1 }"
+    ],
+    [
+      549,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage3, level: 0, stage: 0, round: 2 }"
+    ],
+    [
+      550,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage3, level: 0, stage: 0, round: 3 }"
+    ],
+    [
+      551,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage3, level: 0, stage: 0, round: 4 }"
+    ],
+    [
+      552,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage3, level: 0, stage: 0, round: 5 }"
+    ],
+    [
+      553,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage3, level: 0, stage: 0, round: 6 }"
+    ],
+    [
+      554,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage3, level: 0, stage: 0, round: 7 }"
+    ],
+    [
+      555,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage3, level: 0, stage: 0, round: 8 }"
+    ],
+    [
+      556,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage3, level: 0, stage: 0, round: 9 }"
+    ],
+    [
+      557,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage3, level: 0, stage: 0, round: 10 }"
+    ],
+    [
+      558,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage3, level: 0, stage: 0, round: 11 }"
+    ],
+    [
+      559,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage3, level: 0, stage: 0, round: 12 }"
+    ],
+    [
+      560,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage3, level: 0, stage: 0, round: 13 }"
+    ],
+    [
+      561,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage3, level: 0, stage: 0, round: 14 }"
+    ],
+    [
+      562,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage3, level: 0, stage: 0, round: 15 }"
+    ],
+    [
+      563,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage3, level: 0, stage: 0, round: 16 }"
+    ],
+    [
+      564,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage3, level: 0, stage: 0, round: 17 }"
+    ],
+    [
+      565,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage3, level: 0, stage: 0, round: 18 }"
+    ],
+    [
+      566,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage3, level: 0, stage: 0, round: 19 }"
+    ],
+    [
+      567,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage3, level: 0, stage: 0, round: 20 }"
+    ],
+    [
+      568,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage3, level: 0, stage: 0, round: 21 }"
+    ],
+    [
+      569,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage3, level: 0, stage: 0, round: 22 }"
+    ],
+    [
+      570,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage3, level: 0, stage: 0, round: 23 }"
+    ],
+    [
+      571,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage3, level: 0, stage: 0, round: 24 }"
+    ],
+    [
+      572,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage3, level: 0, stage: 0, round: 25 }"
+    ],
+    [
+      573,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "EvaluationBatch { level: 1 }"
+    ],
+    [
+      574,
+      "OrdinaryDyadic",
+      319,
+      5144,
+      10,
+      67108864,
+      "FoldChallengeWork { level: 1 }"
+    ],
+    [
+      575,
+      "P128",
+      1,
+      4096,
+      11,
+      134217728,
+      "RingSwitchAlpha { level: 1 }"
+    ],
+    [
+      576,
+      "P128",
+      25,
+      102400,
+      7,
+      8388608,
+      "Tau0Point { level: 1 }"
+    ],
+    [
+      577,
+      "P128",
+      5,
+      20480,
+      5,
+      2097152,
+      "Tau1Point { level: 1 }"
+    ],
+    [
+      578,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 1, stage: 0, round: 0 }"
+    ],
+    [
+      579,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 1, stage: 0, round: 1 }"
+    ],
+    [
+      580,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 1, stage: 0, round: 2 }"
+    ],
+    [
+      581,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 1, stage: 0, round: 3 }"
+    ],
+    [
+      582,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 1, stage: 0, round: 4 }"
+    ],
+    [
+      583,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 1, stage: 0, round: 5 }"
+    ],
+    [
+      584,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 1, stage: 0, round: 6 }"
+    ],
+    [
+      585,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 1, stage: 0, round: 7 }"
+    ],
+    [
+      586,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 1, stage: 0, round: 8 }"
+    ],
+    [
+      587,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 1, stage: 0, round: 9 }"
+    ],
+    [
+      588,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 1, stage: 0, round: 10 }"
+    ],
+    [
+      589,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 1, stage: 0, round: 11 }"
+    ],
+    [
+      590,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 1, stage: 0, round: 12 }"
+    ],
+    [
+      591,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 1, stage: 0, round: 13 }"
+    ],
+    [
+      592,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 1, stage: 0, round: 14 }"
+    ],
+    [
+      593,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 1, stage: 0, round: 15 }"
+    ],
+    [
+      594,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 1, stage: 0, round: 16 }"
+    ],
+    [
+      595,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 1, stage: 0, round: 17 }"
+    ],
+    [
+      596,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 1, stage: 0, round: 18 }"
+    ],
+    [
+      597,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 1, stage: 0, round: 19 }"
+    ],
+    [
+      598,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 1, stage: 0, round: 20 }"
+    ],
+    [
+      599,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 1, stage: 0, round: 21 }"
+    ],
+    [
+      600,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 1, stage: 0, round: 22 }"
+    ],
+    [
+      601,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 1, stage: 0, round: 23 }"
+    ],
+    [
+      602,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 1, stage: 0, round: 24 }"
+    ],
+    [
+      603,
+      "P128",
+      1,
+      4096,
+      3,
+      524288,
+      "Stage1InterstageBatch { level: 1, stage: 0 }"
+    ],
+    [
+      604,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 1, stage: 1, round: 0 }"
+    ],
+    [
+      605,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 1, stage: 1, round: 1 }"
+    ],
+    [
+      606,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 1, stage: 1, round: 2 }"
+    ],
+    [
+      607,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 1, stage: 1, round: 3 }"
+    ],
+    [
+      608,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 1, stage: 1, round: 4 }"
+    ],
+    [
+      609,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 1, stage: 1, round: 5 }"
+    ],
+    [
+      610,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 1, stage: 1, round: 6 }"
+    ],
+    [
+      611,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 1, stage: 1, round: 7 }"
+    ],
+    [
+      612,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 1, stage: 1, round: 8 }"
+    ],
+    [
+      613,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 1, stage: 1, round: 9 }"
+    ],
+    [
+      614,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 1, stage: 1, round: 10 }"
+    ],
+    [
+      615,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 1, stage: 1, round: 11 }"
+    ],
+    [
+      616,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 1, stage: 1, round: 12 }"
+    ],
+    [
+      617,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 1, stage: 1, round: 13 }"
+    ],
+    [
+      618,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 1, stage: 1, round: 14 }"
+    ],
+    [
+      619,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 1, stage: 1, round: 15 }"
+    ],
+    [
+      620,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 1, stage: 1, round: 16 }"
+    ],
+    [
+      621,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 1, stage: 1, round: 17 }"
+    ],
+    [
+      622,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 1, stage: 1, round: 18 }"
+    ],
+    [
+      623,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 1, stage: 1, round: 19 }"
+    ],
+    [
+      624,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 1, stage: 1, round: 20 }"
+    ],
+    [
+      625,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 1, stage: 1, round: 21 }"
+    ],
+    [
+      626,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 1, stage: 1, round: 22 }"
+    ],
+    [
+      627,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 1, stage: 1, round: 23 }"
+    ],
+    [
+      628,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 1, stage: 1, round: 24 }"
+    ],
+    [
+      629,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "Stage1InterstageBatch { level: 1, stage: 1 }"
+    ],
+    [
+      630,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 1, stage: 2, round: 0 }"
+    ],
+    [
+      631,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 1, stage: 2, round: 1 }"
+    ],
+    [
+      632,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 1, stage: 2, round: 2 }"
+    ],
+    [
+      633,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 1, stage: 2, round: 3 }"
+    ],
+    [
+      634,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 1, stage: 2, round: 4 }"
+    ],
+    [
+      635,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 1, stage: 2, round: 5 }"
+    ],
+    [
+      636,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 1, stage: 2, round: 6 }"
+    ],
+    [
+      637,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 1, stage: 2, round: 7 }"
+    ],
+    [
+      638,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 1, stage: 2, round: 8 }"
+    ],
+    [
+      639,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 1, stage: 2, round: 9 }"
+    ],
+    [
+      640,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 1, stage: 2, round: 10 }"
+    ],
+    [
+      641,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 1, stage: 2, round: 11 }"
+    ],
+    [
+      642,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 1, stage: 2, round: 12 }"
+    ],
+    [
+      643,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 1, stage: 2, round: 13 }"
+    ],
+    [
+      644,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 1, stage: 2, round: 14 }"
+    ],
+    [
+      645,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 1, stage: 2, round: 15 }"
+    ],
+    [
+      646,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 1, stage: 2, round: 16 }"
+    ],
+    [
+      647,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 1, stage: 2, round: 17 }"
+    ],
+    [
+      648,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 1, stage: 2, round: 18 }"
+    ],
+    [
+      649,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 1, stage: 2, round: 19 }"
+    ],
+    [
+      650,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 1, stage: 2, round: 20 }"
+    ],
+    [
+      651,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 1, stage: 2, round: 21 }"
+    ],
+    [
+      652,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 1, stage: 2, round: 22 }"
+    ],
+    [
+      653,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 1, stage: 2, round: 23 }"
+    ],
+    [
+      654,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 1, stage: 2, round: 24 }"
+    ],
+    [
+      655,
+      "P128",
+      1,
+      4096,
+      3,
+      524288,
+      "Stage2Batch { level: 1 }"
+    ],
+    [
+      656,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 1, stage: 0, round: 0 }"
+    ],
+    [
+      657,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 1, stage: 0, round: 1 }"
+    ],
+    [
+      658,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 1, stage: 0, round: 2 }"
+    ],
+    [
+      659,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 1, stage: 0, round: 3 }"
+    ],
+    [
+      660,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 1, stage: 0, round: 4 }"
+    ],
+    [
+      661,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 1, stage: 0, round: 5 }"
+    ],
+    [
+      662,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 1, stage: 0, round: 6 }"
+    ],
+    [
+      663,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 1, stage: 0, round: 7 }"
+    ],
+    [
+      664,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 1, stage: 0, round: 8 }"
+    ],
+    [
+      665,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 1, stage: 0, round: 9 }"
+    ],
+    [
+      666,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 1, stage: 0, round: 10 }"
+    ],
+    [
+      667,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 1, stage: 0, round: 11 }"
+    ],
+    [
+      668,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 1, stage: 0, round: 12 }"
+    ],
+    [
+      669,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 1, stage: 0, round: 13 }"
+    ],
+    [
+      670,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 1, stage: 0, round: 14 }"
+    ],
+    [
+      671,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 1, stage: 0, round: 15 }"
+    ],
+    [
+      672,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 1, stage: 0, round: 16 }"
+    ],
+    [
+      673,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 1, stage: 0, round: 17 }"
+    ],
+    [
+      674,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 1, stage: 0, round: 18 }"
+    ],
+    [
+      675,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 1, stage: 0, round: 19 }"
+    ],
+    [
+      676,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 1, stage: 0, round: 20 }"
+    ],
+    [
+      677,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 1, stage: 0, round: 21 }"
+    ],
+    [
+      678,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 1, stage: 0, round: 22 }"
+    ],
+    [
+      679,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 1, stage: 0, round: 23 }"
+    ],
+    [
+      680,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 1, stage: 0, round: 24 }"
+    ],
+    [
+      681,
+      "OrdinaryDyadic",
+      53,
+      848,
+      8,
+      16777216,
+      "FoldChallengeWork { level: 2 }"
+    ],
+    [
+      682,
+      "P128",
+      1,
+      4096,
+      9,
+      33554432,
+      "RingSwitchAlpha { level: 2 }"
+    ],
+    [
+      683,
+      "P128",
+      22,
+      90112,
+      7,
+      8388608,
+      "Tau0Point { level: 2 }"
+    ],
+    [
+      684,
+      "P128",
+      5,
+      20480,
+      5,
+      2097152,
+      "Tau1Point { level: 2 }"
+    ],
+    [
+      685,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 2, stage: 0, round: 0 }"
+    ],
+    [
+      686,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 2, stage: 0, round: 1 }"
+    ],
+    [
+      687,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 2, stage: 0, round: 2 }"
+    ],
+    [
+      688,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 2, stage: 0, round: 3 }"
+    ],
+    [
+      689,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 2, stage: 0, round: 4 }"
+    ],
+    [
+      690,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 2, stage: 0, round: 5 }"
+    ],
+    [
+      691,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 2, stage: 0, round: 6 }"
+    ],
+    [
+      692,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 2, stage: 0, round: 7 }"
+    ],
+    [
+      693,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 2, stage: 0, round: 8 }"
+    ],
+    [
+      694,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 2, stage: 0, round: 9 }"
+    ],
+    [
+      695,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 2, stage: 0, round: 10 }"
+    ],
+    [
+      696,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 2, stage: 0, round: 11 }"
+    ],
+    [
+      697,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 2, stage: 0, round: 12 }"
+    ],
+    [
+      698,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 2, stage: 0, round: 13 }"
+    ],
+    [
+      699,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 2, stage: 0, round: 14 }"
+    ],
+    [
+      700,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 2, stage: 0, round: 15 }"
+    ],
+    [
+      701,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 2, stage: 0, round: 16 }"
+    ],
+    [
+      702,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 2, stage: 0, round: 17 }"
+    ],
+    [
+      703,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 2, stage: 0, round: 18 }"
+    ],
+    [
+      704,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 2, stage: 0, round: 19 }"
+    ],
+    [
+      705,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 2, stage: 0, round: 20 }"
+    ],
+    [
+      706,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 2, stage: 0, round: 21 }"
+    ],
+    [
+      707,
+      "P128",
+      1,
+      4096,
+      3,
+      524288,
+      "Stage1InterstageBatch { level: 2, stage: 0 }"
+    ],
+    [
+      708,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 2, stage: 1, round: 0 }"
+    ],
+    [
+      709,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 2, stage: 1, round: 1 }"
+    ],
+    [
+      710,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 2, stage: 1, round: 2 }"
+    ],
+    [
+      711,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 2, stage: 1, round: 3 }"
+    ],
+    [
+      712,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 2, stage: 1, round: 4 }"
+    ],
+    [
+      713,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 2, stage: 1, round: 5 }"
+    ],
+    [
+      714,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 2, stage: 1, round: 6 }"
+    ],
+    [
+      715,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 2, stage: 1, round: 7 }"
+    ],
+    [
+      716,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 2, stage: 1, round: 8 }"
+    ],
+    [
+      717,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 2, stage: 1, round: 9 }"
+    ],
+    [
+      718,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 2, stage: 1, round: 10 }"
+    ],
+    [
+      719,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 2, stage: 1, round: 11 }"
+    ],
+    [
+      720,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 2, stage: 1, round: 12 }"
+    ],
+    [
+      721,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 2, stage: 1, round: 13 }"
+    ],
+    [
+      722,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 2, stage: 1, round: 14 }"
+    ],
+    [
+      723,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 2, stage: 1, round: 15 }"
+    ],
+    [
+      724,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 2, stage: 1, round: 16 }"
+    ],
+    [
+      725,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 2, stage: 1, round: 17 }"
+    ],
+    [
+      726,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 2, stage: 1, round: 18 }"
+    ],
+    [
+      727,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 2, stage: 1, round: 19 }"
+    ],
+    [
+      728,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 2, stage: 1, round: 20 }"
+    ],
+    [
+      729,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 2, stage: 1, round: 21 }"
+    ],
+    [
+      730,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "Stage1InterstageBatch { level: 2, stage: 1 }"
+    ],
+    [
+      731,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 2, stage: 2, round: 0 }"
+    ],
+    [
+      732,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 2, stage: 2, round: 1 }"
+    ],
+    [
+      733,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 2, stage: 2, round: 2 }"
+    ],
+    [
+      734,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 2, stage: 2, round: 3 }"
+    ],
+    [
+      735,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 2, stage: 2, round: 4 }"
+    ],
+    [
+      736,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 2, stage: 2, round: 5 }"
+    ],
+    [
+      737,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 2, stage: 2, round: 6 }"
+    ],
+    [
+      738,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 2, stage: 2, round: 7 }"
+    ],
+    [
+      739,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 2, stage: 2, round: 8 }"
+    ],
+    [
+      740,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 2, stage: 2, round: 9 }"
+    ],
+    [
+      741,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 2, stage: 2, round: 10 }"
+    ],
+    [
+      742,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 2, stage: 2, round: 11 }"
+    ],
+    [
+      743,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 2, stage: 2, round: 12 }"
+    ],
+    [
+      744,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 2, stage: 2, round: 13 }"
+    ],
+    [
+      745,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 2, stage: 2, round: 14 }"
+    ],
+    [
+      746,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 2, stage: 2, round: 15 }"
+    ],
+    [
+      747,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 2, stage: 2, round: 16 }"
+    ],
+    [
+      748,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 2, stage: 2, round: 17 }"
+    ],
+    [
+      749,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 2, stage: 2, round: 18 }"
+    ],
+    [
+      750,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 2, stage: 2, round: 19 }"
+    ],
+    [
+      751,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 2, stage: 2, round: 20 }"
+    ],
+    [
+      752,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 2, stage: 2, round: 21 }"
+    ],
+    [
+      753,
+      "P128",
+      1,
+      4096,
+      3,
+      524288,
+      "Stage2Batch { level: 2 }"
+    ],
+    [
+      754,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 2, stage: 0, round: 0 }"
+    ],
+    [
+      755,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 2, stage: 0, round: 1 }"
+    ],
+    [
+      756,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 2, stage: 0, round: 2 }"
+    ],
+    [
+      757,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 2, stage: 0, round: 3 }"
+    ],
+    [
+      758,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 2, stage: 0, round: 4 }"
+    ],
+    [
+      759,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 2, stage: 0, round: 5 }"
+    ],
+    [
+      760,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 2, stage: 0, round: 6 }"
+    ],
+    [
+      761,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 2, stage: 0, round: 7 }"
+    ],
+    [
+      762,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 2, stage: 0, round: 8 }"
+    ],
+    [
+      763,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 2, stage: 0, round: 9 }"
+    ],
+    [
+      764,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 2, stage: 0, round: 10 }"
+    ],
+    [
+      765,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 2, stage: 0, round: 11 }"
+    ],
+    [
+      766,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 2, stage: 0, round: 12 }"
+    ],
+    [
+      767,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 2, stage: 0, round: 13 }"
+    ],
+    [
+      768,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 2, stage: 0, round: 14 }"
+    ],
+    [
+      769,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 2, stage: 0, round: 15 }"
+    ],
+    [
+      770,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 2, stage: 0, round: 16 }"
+    ],
+    [
+      771,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 2, stage: 0, round: 17 }"
+    ],
+    [
+      772,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 2, stage: 0, round: 18 }"
+    ],
+    [
+      773,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 2, stage: 0, round: 19 }"
+    ],
+    [
+      774,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 2, stage: 0, round: 20 }"
+    ],
+    [
+      775,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 2, stage: 0, round: 21 }"
+    ],
+    [
+      776,
+      "OrdinaryDyadic",
+      24,
+      384,
+      7,
+      8388608,
+      "FoldChallengeWork { level: 3 }"
+    ],
+    [
+      777,
+      "P128",
+      1,
+      4096,
+      9,
+      33554432,
+      "RingSwitchAlpha { level: 3 }"
+    ],
+    [
+      778,
+      "P128",
+      20,
+      81920,
+      7,
+      8388608,
+      "Tau0Point { level: 3 }"
+    ],
+    [
+      779,
+      "P128",
+      5,
+      20480,
+      5,
+      2097152,
+      "Tau1Point { level: 3 }"
+    ],
+    [
+      780,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 3, stage: 0, round: 0 }"
+    ],
+    [
+      781,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 3, stage: 0, round: 1 }"
+    ],
+    [
+      782,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 3, stage: 0, round: 2 }"
+    ],
+    [
+      783,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 3, stage: 0, round: 3 }"
+    ],
+    [
+      784,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 3, stage: 0, round: 4 }"
+    ],
+    [
+      785,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 3, stage: 0, round: 5 }"
+    ],
+    [
+      786,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 3, stage: 0, round: 6 }"
+    ],
+    [
+      787,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 3, stage: 0, round: 7 }"
+    ],
+    [
+      788,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 3, stage: 0, round: 8 }"
+    ],
+    [
+      789,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 3, stage: 0, round: 9 }"
+    ],
+    [
+      790,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 3, stage: 0, round: 10 }"
+    ],
+    [
+      791,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 3, stage: 0, round: 11 }"
+    ],
+    [
+      792,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 3, stage: 0, round: 12 }"
+    ],
+    [
+      793,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 3, stage: 0, round: 13 }"
+    ],
+    [
+      794,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 3, stage: 0, round: 14 }"
+    ],
+    [
+      795,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 3, stage: 0, round: 15 }"
+    ],
+    [
+      796,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 3, stage: 0, round: 16 }"
+    ],
+    [
+      797,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 3, stage: 0, round: 17 }"
+    ],
+    [
+      798,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 3, stage: 0, round: 18 }"
+    ],
+    [
+      799,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 3, stage: 0, round: 19 }"
+    ],
+    [
+      800,
+      "P128",
+      1,
+      4096,
+      3,
+      524288,
+      "Stage1InterstageBatch { level: 3, stage: 0 }"
+    ],
+    [
+      801,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 3, stage: 1, round: 0 }"
+    ],
+    [
+      802,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 3, stage: 1, round: 1 }"
+    ],
+    [
+      803,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 3, stage: 1, round: 2 }"
+    ],
+    [
+      804,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 3, stage: 1, round: 3 }"
+    ],
+    [
+      805,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 3, stage: 1, round: 4 }"
+    ],
+    [
+      806,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 3, stage: 1, round: 5 }"
+    ],
+    [
+      807,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 3, stage: 1, round: 6 }"
+    ],
+    [
+      808,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 3, stage: 1, round: 7 }"
+    ],
+    [
+      809,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 3, stage: 1, round: 8 }"
+    ],
+    [
+      810,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 3, stage: 1, round: 9 }"
+    ],
+    [
+      811,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 3, stage: 1, round: 10 }"
+    ],
+    [
+      812,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 3, stage: 1, round: 11 }"
+    ],
+    [
+      813,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 3, stage: 1, round: 12 }"
+    ],
+    [
+      814,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 3, stage: 1, round: 13 }"
+    ],
+    [
+      815,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 3, stage: 1, round: 14 }"
+    ],
+    [
+      816,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 3, stage: 1, round: 15 }"
+    ],
+    [
+      817,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 3, stage: 1, round: 16 }"
+    ],
+    [
+      818,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 3, stage: 1, round: 17 }"
+    ],
+    [
+      819,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 3, stage: 1, round: 18 }"
+    ],
+    [
+      820,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 3, stage: 1, round: 19 }"
+    ],
+    [
+      821,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "Stage1InterstageBatch { level: 3, stage: 1 }"
+    ],
+    [
+      822,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 3, stage: 2, round: 0 }"
+    ],
+    [
+      823,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 3, stage: 2, round: 1 }"
+    ],
+    [
+      824,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 3, stage: 2, round: 2 }"
+    ],
+    [
+      825,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 3, stage: 2, round: 3 }"
+    ],
+    [
+      826,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 3, stage: 2, round: 4 }"
+    ],
+    [
+      827,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 3, stage: 2, round: 5 }"
+    ],
+    [
+      828,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 3, stage: 2, round: 6 }"
+    ],
+    [
+      829,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 3, stage: 2, round: 7 }"
+    ],
+    [
+      830,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 3, stage: 2, round: 8 }"
+    ],
+    [
+      831,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 3, stage: 2, round: 9 }"
+    ],
+    [
+      832,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 3, stage: 2, round: 10 }"
+    ],
+    [
+      833,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 3, stage: 2, round: 11 }"
+    ],
+    [
+      834,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 3, stage: 2, round: 12 }"
+    ],
+    [
+      835,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 3, stage: 2, round: 13 }"
+    ],
+    [
+      836,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 3, stage: 2, round: 14 }"
+    ],
+    [
+      837,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 3, stage: 2, round: 15 }"
+    ],
+    [
+      838,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 3, stage: 2, round: 16 }"
+    ],
+    [
+      839,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 3, stage: 2, round: 17 }"
+    ],
+    [
+      840,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 3, stage: 2, round: 18 }"
+    ],
+    [
+      841,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 3, stage: 2, round: 19 }"
+    ],
+    [
+      842,
+      "P128",
+      1,
+      4096,
+      3,
+      524288,
+      "Stage2Batch { level: 3 }"
+    ],
+    [
+      843,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 3, stage: 0, round: 0 }"
+    ],
+    [
+      844,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 3, stage: 0, round: 1 }"
+    ],
+    [
+      845,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 3, stage: 0, round: 2 }"
+    ],
+    [
+      846,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 3, stage: 0, round: 3 }"
+    ],
+    [
+      847,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 3, stage: 0, round: 4 }"
+    ],
+    [
+      848,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 3, stage: 0, round: 5 }"
+    ],
+    [
+      849,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 3, stage: 0, round: 6 }"
+    ],
+    [
+      850,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 3, stage: 0, round: 7 }"
+    ],
+    [
+      851,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 3, stage: 0, round: 8 }"
+    ],
+    [
+      852,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 3, stage: 0, round: 9 }"
+    ],
+    [
+      853,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 3, stage: 0, round: 10 }"
+    ],
+    [
+      854,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 3, stage: 0, round: 11 }"
+    ],
+    [
+      855,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 3, stage: 0, round: 12 }"
+    ],
+    [
+      856,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 3, stage: 0, round: 13 }"
+    ],
+    [
+      857,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 3, stage: 0, round: 14 }"
+    ],
+    [
+      858,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 3, stage: 0, round: 15 }"
+    ],
+    [
+      859,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 3, stage: 0, round: 16 }"
+    ],
+    [
+      860,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 3, stage: 0, round: 17 }"
+    ],
+    [
+      861,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 3, stage: 0, round: 18 }"
+    ],
+    [
+      862,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 3, stage: 0, round: 19 }"
+    ],
+    [
+      863,
+      "OrdinaryDyadic",
+      8,
+      128,
+      5,
+      2097152,
+      "FoldChallengeWork { level: 4 }"
+    ],
+    [
+      864,
+      "P128",
+      1,
+      4096,
+      9,
+      33554432,
+      "RingSwitchAlpha { level: 4 }"
+    ],
+    [
+      865,
+      "P128",
+      20,
+      81920,
+      7,
+      8388608,
+      "Tau0Point { level: 4 }"
+    ],
+    [
+      866,
+      "P128",
+      5,
+      20480,
+      5,
+      2097152,
+      "Tau1Point { level: 4 }"
+    ],
+    [
+      867,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 4, stage: 0, round: 0 }"
+    ],
+    [
+      868,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 4, stage: 0, round: 1 }"
+    ],
+    [
+      869,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 4, stage: 0, round: 2 }"
+    ],
+    [
+      870,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 4, stage: 0, round: 3 }"
+    ],
+    [
+      871,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 4, stage: 0, round: 4 }"
+    ],
+    [
+      872,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 4, stage: 0, round: 5 }"
+    ],
+    [
+      873,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 4, stage: 0, round: 6 }"
+    ],
+    [
+      874,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 4, stage: 0, round: 7 }"
+    ],
+    [
+      875,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 4, stage: 0, round: 8 }"
+    ],
+    [
+      876,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 4, stage: 0, round: 9 }"
+    ],
+    [
+      877,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 4, stage: 0, round: 10 }"
+    ],
+    [
+      878,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 4, stage: 0, round: 11 }"
+    ],
+    [
+      879,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 4, stage: 0, round: 12 }"
+    ],
+    [
+      880,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 4, stage: 0, round: 13 }"
+    ],
+    [
+      881,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 4, stage: 0, round: 14 }"
+    ],
+    [
+      882,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 4, stage: 0, round: 15 }"
+    ],
+    [
+      883,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 4, stage: 0, round: 16 }"
+    ],
+    [
+      884,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 4, stage: 0, round: 17 }"
+    ],
+    [
+      885,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 4, stage: 0, round: 18 }"
+    ],
+    [
+      886,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 4, stage: 0, round: 19 }"
+    ],
+    [
+      887,
+      "P128",
+      1,
+      4096,
+      3,
+      524288,
+      "Stage1InterstageBatch { level: 4, stage: 0 }"
+    ],
+    [
+      888,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 4, stage: 1, round: 0 }"
+    ],
+    [
+      889,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 4, stage: 1, round: 1 }"
+    ],
+    [
+      890,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 4, stage: 1, round: 2 }"
+    ],
+    [
+      891,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 4, stage: 1, round: 3 }"
+    ],
+    [
+      892,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 4, stage: 1, round: 4 }"
+    ],
+    [
+      893,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 4, stage: 1, round: 5 }"
+    ],
+    [
+      894,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 4, stage: 1, round: 6 }"
+    ],
+    [
+      895,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 4, stage: 1, round: 7 }"
+    ],
+    [
+      896,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 4, stage: 1, round: 8 }"
+    ],
+    [
+      897,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 4, stage: 1, round: 9 }"
+    ],
+    [
+      898,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 4, stage: 1, round: 10 }"
+    ],
+    [
+      899,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 4, stage: 1, round: 11 }"
+    ],
+    [
+      900,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 4, stage: 1, round: 12 }"
+    ],
+    [
+      901,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 4, stage: 1, round: 13 }"
+    ],
+    [
+      902,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 4, stage: 1, round: 14 }"
+    ],
+    [
+      903,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 4, stage: 1, round: 15 }"
+    ],
+    [
+      904,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 4, stage: 1, round: 16 }"
+    ],
+    [
+      905,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 4, stage: 1, round: 17 }"
+    ],
+    [
+      906,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 4, stage: 1, round: 18 }"
+    ],
+    [
+      907,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 4, stage: 1, round: 19 }"
+    ],
+    [
+      908,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "Stage1InterstageBatch { level: 4, stage: 1 }"
+    ],
+    [
+      909,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 4, stage: 2, round: 0 }"
+    ],
+    [
+      910,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 4, stage: 2, round: 1 }"
+    ],
+    [
+      911,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 4, stage: 2, round: 2 }"
+    ],
+    [
+      912,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 4, stage: 2, round: 3 }"
+    ],
+    [
+      913,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 4, stage: 2, round: 4 }"
+    ],
+    [
+      914,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 4, stage: 2, round: 5 }"
+    ],
+    [
+      915,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 4, stage: 2, round: 6 }"
+    ],
+    [
+      916,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 4, stage: 2, round: 7 }"
+    ],
+    [
+      917,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 4, stage: 2, round: 8 }"
+    ],
+    [
+      918,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 4, stage: 2, round: 9 }"
+    ],
+    [
+      919,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 4, stage: 2, round: 10 }"
+    ],
+    [
+      920,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 4, stage: 2, round: 11 }"
+    ],
+    [
+      921,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 4, stage: 2, round: 12 }"
+    ],
+    [
+      922,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 4, stage: 2, round: 13 }"
+    ],
+    [
+      923,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 4, stage: 2, round: 14 }"
+    ],
+    [
+      924,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 4, stage: 2, round: 15 }"
+    ],
+    [
+      925,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 4, stage: 2, round: 16 }"
+    ],
+    [
+      926,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 4, stage: 2, round: 17 }"
+    ],
+    [
+      927,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 4, stage: 2, round: 18 }"
+    ],
+    [
+      928,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 4, stage: 2, round: 19 }"
+    ],
+    [
+      929,
+      "P128",
+      1,
+      4096,
+      3,
+      524288,
+      "Stage2Batch { level: 4 }"
+    ],
+    [
+      930,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 4, stage: 0, round: 0 }"
+    ],
+    [
+      931,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 4, stage: 0, round: 1 }"
+    ],
+    [
+      932,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 4, stage: 0, round: 2 }"
+    ],
+    [
+      933,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 4, stage: 0, round: 3 }"
+    ],
+    [
+      934,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 4, stage: 0, round: 4 }"
+    ],
+    [
+      935,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 4, stage: 0, round: 5 }"
+    ],
+    [
+      936,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 4, stage: 0, round: 6 }"
+    ],
+    [
+      937,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 4, stage: 0, round: 7 }"
+    ],
+    [
+      938,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 4, stage: 0, round: 8 }"
+    ],
+    [
+      939,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 4, stage: 0, round: 9 }"
+    ],
+    [
+      940,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 4, stage: 0, round: 10 }"
+    ],
+    [
+      941,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 4, stage: 0, round: 11 }"
+    ],
+    [
+      942,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 4, stage: 0, round: 12 }"
+    ],
+    [
+      943,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 4, stage: 0, round: 13 }"
+    ],
+    [
+      944,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 4, stage: 0, round: 14 }"
+    ],
+    [
+      945,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 4, stage: 0, round: 15 }"
+    ],
+    [
+      946,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 4, stage: 0, round: 16 }"
+    ],
+    [
+      947,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 4, stage: 0, round: 17 }"
+    ],
+    [
+      948,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 4, stage: 0, round: 18 }"
+    ],
+    [
+      949,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 4, stage: 0, round: 19 }"
+    ],
+    [
+      950,
+      "OrdinaryDyadic",
+      10,
+      160,
+      6,
+      4194304,
+      "FoldChallengeWork { level: 5 }"
+    ],
+    [
+      951,
+      "P128",
+      1,
+      4096,
+      9,
+      33554432,
+      "RingSwitchAlpha { level: 5 }"
+    ],
+    [
+      952,
+      "P128",
+      19,
+      77824,
+      7,
+      8388608,
+      "Tau0Point { level: 5 }"
+    ],
+    [
+      953,
+      "P128",
+      5,
+      20480,
+      5,
+      2097152,
+      "Tau1Point { level: 5 }"
+    ],
+    [
+      954,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 5, stage: 0, round: 0 }"
+    ],
+    [
+      955,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 5, stage: 0, round: 1 }"
+    ],
+    [
+      956,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 5, stage: 0, round: 2 }"
+    ],
+    [
+      957,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 5, stage: 0, round: 3 }"
+    ],
+    [
+      958,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 5, stage: 0, round: 4 }"
+    ],
+    [
+      959,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 5, stage: 0, round: 5 }"
+    ],
+    [
+      960,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 5, stage: 0, round: 6 }"
+    ],
+    [
+      961,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 5, stage: 0, round: 7 }"
+    ],
+    [
+      962,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 5, stage: 0, round: 8 }"
+    ],
+    [
+      963,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 5, stage: 0, round: 9 }"
+    ],
+    [
+      964,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 5, stage: 0, round: 10 }"
+    ],
+    [
+      965,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 5, stage: 0, round: 11 }"
+    ],
+    [
+      966,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 5, stage: 0, round: 12 }"
+    ],
+    [
+      967,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 5, stage: 0, round: 13 }"
+    ],
+    [
+      968,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 5, stage: 0, round: 14 }"
+    ],
+    [
+      969,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 5, stage: 0, round: 15 }"
+    ],
+    [
+      970,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 5, stage: 0, round: 16 }"
+    ],
+    [
+      971,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 5, stage: 0, round: 17 }"
+    ],
+    [
+      972,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 5, stage: 0, round: 18 }"
+    ],
+    [
+      973,
+      "P128",
+      1,
+      4096,
+      3,
+      524288,
+      "Stage1InterstageBatch { level: 5, stage: 0 }"
+    ],
+    [
+      974,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 5, stage: 1, round: 0 }"
+    ],
+    [
+      975,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 5, stage: 1, round: 1 }"
+    ],
+    [
+      976,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 5, stage: 1, round: 2 }"
+    ],
+    [
+      977,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 5, stage: 1, round: 3 }"
+    ],
+    [
+      978,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 5, stage: 1, round: 4 }"
+    ],
+    [
+      979,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 5, stage: 1, round: 5 }"
+    ],
+    [
+      980,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 5, stage: 1, round: 6 }"
+    ],
+    [
+      981,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 5, stage: 1, round: 7 }"
+    ],
+    [
+      982,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 5, stage: 1, round: 8 }"
+    ],
+    [
+      983,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 5, stage: 1, round: 9 }"
+    ],
+    [
+      984,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 5, stage: 1, round: 10 }"
+    ],
+    [
+      985,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 5, stage: 1, round: 11 }"
+    ],
+    [
+      986,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 5, stage: 1, round: 12 }"
+    ],
+    [
+      987,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 5, stage: 1, round: 13 }"
+    ],
+    [
+      988,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 5, stage: 1, round: 14 }"
+    ],
+    [
+      989,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 5, stage: 1, round: 15 }"
+    ],
+    [
+      990,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 5, stage: 1, round: 16 }"
+    ],
+    [
+      991,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 5, stage: 1, round: 17 }"
+    ],
+    [
+      992,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 5, stage: 1, round: 18 }"
+    ],
+    [
+      993,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "Stage1InterstageBatch { level: 5, stage: 1 }"
+    ],
+    [
+      994,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 5, stage: 2, round: 0 }"
+    ],
+    [
+      995,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 5, stage: 2, round: 1 }"
+    ],
+    [
+      996,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 5, stage: 2, round: 2 }"
+    ],
+    [
+      997,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 5, stage: 2, round: 3 }"
+    ],
+    [
+      998,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 5, stage: 2, round: 4 }"
+    ],
+    [
+      999,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 5, stage: 2, round: 5 }"
+    ],
+    [
+      1000,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 5, stage: 2, round: 6 }"
+    ],
+    [
+      1001,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 5, stage: 2, round: 7 }"
+    ],
+    [
+      1002,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 5, stage: 2, round: 8 }"
+    ],
+    [
+      1003,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 5, stage: 2, round: 9 }"
+    ],
+    [
+      1004,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 5, stage: 2, round: 10 }"
+    ],
+    [
+      1005,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 5, stage: 2, round: 11 }"
+    ],
+    [
+      1006,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 5, stage: 2, round: 12 }"
+    ],
+    [
+      1007,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 5, stage: 2, round: 13 }"
+    ],
+    [
+      1008,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 5, stage: 2, round: 14 }"
+    ],
+    [
+      1009,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 5, stage: 2, round: 15 }"
+    ],
+    [
+      1010,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 5, stage: 2, round: 16 }"
+    ],
+    [
+      1011,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 5, stage: 2, round: 17 }"
+    ],
+    [
+      1012,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 5, stage: 2, round: 18 }"
+    ],
+    [
+      1013,
+      "P128",
+      1,
+      4096,
+      3,
+      524288,
+      "Stage2Batch { level: 5 }"
+    ],
+    [
+      1014,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 5, stage: 0, round: 0 }"
+    ],
+    [
+      1015,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 5, stage: 0, round: 1 }"
+    ],
+    [
+      1016,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 5, stage: 0, round: 2 }"
+    ],
+    [
+      1017,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 5, stage: 0, round: 3 }"
+    ],
+    [
+      1018,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 5, stage: 0, round: 4 }"
+    ],
+    [
+      1019,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 5, stage: 0, round: 5 }"
+    ],
+    [
+      1020,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 5, stage: 0, round: 6 }"
+    ],
+    [
+      1021,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 5, stage: 0, round: 7 }"
+    ],
+    [
+      1022,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 5, stage: 0, round: 8 }"
+    ],
+    [
+      1023,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 5, stage: 0, round: 9 }"
+    ],
+    [
+      1024,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 5, stage: 0, round: 10 }"
+    ],
+    [
+      1025,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 5, stage: 0, round: 11 }"
+    ],
+    [
+      1026,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 5, stage: 0, round: 12 }"
+    ],
+    [
+      1027,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 5, stage: 0, round: 13 }"
+    ],
+    [
+      1028,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 5, stage: 0, round: 14 }"
+    ],
+    [
+      1029,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 5, stage: 0, round: 15 }"
+    ],
+    [
+      1030,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 5, stage: 0, round: 16 }"
+    ],
+    [
+      1031,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 5, stage: 0, round: 17 }"
+    ],
+    [
+      1032,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 5, stage: 0, round: 18 }"
+    ],
+    [
+      1033,
+      "OrdinaryDyadic",
+      7,
+      112,
+      5,
+      2097152,
+      "FoldChallengeWork { level: 6 }"
+    ],
+    [
+      1034,
+      "P128",
+      1,
+      4096,
+      9,
+      33554432,
+      "RingSwitchAlpha { level: 6 }"
+    ],
+    [
+      1035,
+      "P128",
+      19,
+      77824,
+      7,
+      8388608,
+      "Tau0Point { level: 6 }"
+    ],
+    [
+      1036,
+      "P128",
+      5,
+      20480,
+      5,
+      2097152,
+      "Tau1Point { level: 6 }"
+    ],
+    [
+      1037,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 6, stage: 0, round: 0 }"
+    ],
+    [
+      1038,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 6, stage: 0, round: 1 }"
+    ],
+    [
+      1039,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 6, stage: 0, round: 2 }"
+    ],
+    [
+      1040,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 6, stage: 0, round: 3 }"
+    ],
+    [
+      1041,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 6, stage: 0, round: 4 }"
+    ],
+    [
+      1042,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 6, stage: 0, round: 5 }"
+    ],
+    [
+      1043,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 6, stage: 0, round: 6 }"
+    ],
+    [
+      1044,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 6, stage: 0, round: 7 }"
+    ],
+    [
+      1045,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 6, stage: 0, round: 8 }"
+    ],
+    [
+      1046,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 6, stage: 0, round: 9 }"
+    ],
+    [
+      1047,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 6, stage: 0, round: 10 }"
+    ],
+    [
+      1048,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 6, stage: 0, round: 11 }"
+    ],
+    [
+      1049,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 6, stage: 0, round: 12 }"
+    ],
+    [
+      1050,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 6, stage: 0, round: 13 }"
+    ],
+    [
+      1051,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 6, stage: 0, round: 14 }"
+    ],
+    [
+      1052,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 6, stage: 0, round: 15 }"
+    ],
+    [
+      1053,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 6, stage: 0, round: 16 }"
+    ],
+    [
+      1054,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 6, stage: 0, round: 17 }"
+    ],
+    [
+      1055,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage1, level: 6, stage: 0, round: 18 }"
+    ],
+    [
+      1056,
+      "P128",
+      1,
+      4096,
+      3,
+      524288,
+      "Stage1InterstageBatch { level: 6, stage: 0 }"
+    ],
+    [
+      1057,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 6, stage: 1, round: 0 }"
+    ],
+    [
+      1058,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 6, stage: 1, round: 1 }"
+    ],
+    [
+      1059,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 6, stage: 1, round: 2 }"
+    ],
+    [
+      1060,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 6, stage: 1, round: 3 }"
+    ],
+    [
+      1061,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 6, stage: 1, round: 4 }"
+    ],
+    [
+      1062,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 6, stage: 1, round: 5 }"
+    ],
+    [
+      1063,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 6, stage: 1, round: 6 }"
+    ],
+    [
+      1064,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 6, stage: 1, round: 7 }"
+    ],
+    [
+      1065,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 6, stage: 1, round: 8 }"
+    ],
+    [
+      1066,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 6, stage: 1, round: 9 }"
+    ],
+    [
+      1067,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 6, stage: 1, round: 10 }"
+    ],
+    [
+      1068,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 6, stage: 1, round: 11 }"
+    ],
+    [
+      1069,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 6, stage: 1, round: 12 }"
+    ],
+    [
+      1070,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 6, stage: 1, round: 13 }"
+    ],
+    [
+      1071,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 6, stage: 1, round: 14 }"
+    ],
+    [
+      1072,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 6, stage: 1, round: 15 }"
+    ],
+    [
+      1073,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 6, stage: 1, round: 16 }"
+    ],
+    [
+      1074,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 6, stage: 1, round: 17 }"
+    ],
+    [
+      1075,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 6, stage: 1, round: 18 }"
+    ],
+    [
+      1076,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "Stage1InterstageBatch { level: 6, stage: 1 }"
+    ],
+    [
+      1077,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 6, stage: 2, round: 0 }"
+    ],
+    [
+      1078,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 6, stage: 2, round: 1 }"
+    ],
+    [
+      1079,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 6, stage: 2, round: 2 }"
+    ],
+    [
+      1080,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 6, stage: 2, round: 3 }"
+    ],
+    [
+      1081,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 6, stage: 2, round: 4 }"
+    ],
+    [
+      1082,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 6, stage: 2, round: 5 }"
+    ],
+    [
+      1083,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 6, stage: 2, round: 6 }"
+    ],
+    [
+      1084,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 6, stage: 2, round: 7 }"
+    ],
+    [
+      1085,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 6, stage: 2, round: 8 }"
+    ],
+    [
+      1086,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 6, stage: 2, round: 9 }"
+    ],
+    [
+      1087,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 6, stage: 2, round: 10 }"
+    ],
+    [
+      1088,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 6, stage: 2, round: 11 }"
+    ],
+    [
+      1089,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 6, stage: 2, round: 12 }"
+    ],
+    [
+      1090,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 6, stage: 2, round: 13 }"
+    ],
+    [
+      1091,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 6, stage: 2, round: 14 }"
+    ],
+    [
+      1092,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 6, stage: 2, round: 15 }"
+    ],
+    [
+      1093,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 6, stage: 2, round: 16 }"
+    ],
+    [
+      1094,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 6, stage: 2, round: 17 }"
+    ],
+    [
+      1095,
+      "P128",
+      1,
+      4096,
+      5,
+      2097152,
+      "SumcheckRound { protocol: Stage1, level: 6, stage: 2, round: 18 }"
+    ],
+    [
+      1096,
+      "P128",
+      1,
+      4096,
+      3,
+      524288,
+      "Stage2Batch { level: 6 }"
+    ],
+    [
+      1097,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 6, stage: 0, round: 0 }"
+    ],
+    [
+      1098,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 6, stage: 0, round: 1 }"
+    ],
+    [
+      1099,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 6, stage: 0, round: 2 }"
+    ],
+    [
+      1100,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 6, stage: 0, round: 3 }"
+    ],
+    [
+      1101,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 6, stage: 0, round: 4 }"
+    ],
+    [
+      1102,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 6, stage: 0, round: 5 }"
+    ],
+    [
+      1103,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 6, stage: 0, round: 6 }"
+    ],
+    [
+      1104,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 6, stage: 0, round: 7 }"
+    ],
+    [
+      1105,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 6, stage: 0, round: 8 }"
+    ],
+    [
+      1106,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 6, stage: 0, round: 9 }"
+    ],
+    [
+      1107,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 6, stage: 0, round: 10 }"
+    ],
+    [
+      1108,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 6, stage: 0, round: 11 }"
+    ],
+    [
+      1109,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 6, stage: 0, round: 12 }"
+    ],
+    [
+      1110,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 6, stage: 0, round: 13 }"
+    ],
+    [
+      1111,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 6, stage: 0, round: 14 }"
+    ],
+    [
+      1112,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 6, stage: 0, round: 15 }"
+    ],
+    [
+      1113,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 6, stage: 0, round: 16 }"
+    ],
+    [
+      1114,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 6, stage: 0, round: 17 }"
+    ],
+    [
+      1115,
+      "P128",
+      1,
+      4096,
+      4,
+      1048576,
+      "SumcheckRound { protocol: Stage2, level: 6, stage: 0, round: 18 }"
+    ],
+    [
+      1116,
+      "OrdinaryDyadic",
+      6,
+      96,
+      5,
+      2097152,
+      "FoldChallengeWork { level: 7 }"
+    ]
+  ]
+}

@@ -104,6 +104,9 @@ use crate::sources::packed_digits::{PackedSignedDigitView, PackedSignedDigits};
 
 enum WitnessState<E: Field> {
     CompactPrefix(PackedSignedDigits),
+    /// The compact witness after its first bind, read through that bind's
+    /// pair table until the next bind writes the half-size folded table.
+    CompactFolded(CompactFoldedWitness<E>),
     FoldedSuffix(Vec<E>),
 }
 
@@ -374,6 +377,8 @@ mod additional_terms;
 mod coefficient_packing_terms;
 mod coefficient_prefix;
 mod coefficient_round_fold;
+mod compact_fold_witness;
+use compact_fold_witness::{CompactFoldedWitness, DEFER_FIRST_MATERIALIZATION};
 mod dense_terms;
 mod evaluation_trace;
 mod lane_product;

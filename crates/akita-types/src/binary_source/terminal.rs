@@ -99,7 +99,7 @@ impl BinaryTerminalClaim {
     }
 }
 
-fn tensor(point: &[[u8; 21]]) -> Result<Vec<BinaryField162>, AkitaError> {
+pub(super) fn tensor(point: &[[u8; 21]]) -> Result<Vec<BinaryField162>, AkitaError> {
     let count = checked::pow2(point.len()).ok_or(AkitaError::InvalidProof)?;
     let mut weights = Vec::new();
     weights

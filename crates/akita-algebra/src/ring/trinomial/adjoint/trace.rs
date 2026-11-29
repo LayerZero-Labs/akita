@@ -190,9 +190,173 @@ pub(super) fn apply_rows<F: Field, const D: usize>(
     bound: u128,
     canonical: fn(&F) -> Option<u128>,
 ) -> Result<Vec<[F; D]>, AkitaError> {
-    let limb_bound =
-        limb_bound(rows.len(), bound, D).ok_or_else(|| internal("trace limb bound"))?;
     let columns = rows.first().map_or(0, Vec::len);
+    apply(
+        rho,
+        Rows::Integer(rows),
+        rows.len(),
+        columns,
+        bound,
+        canonical,
+    )
+}
+
+/// Forward limb-domain transforms of fixed integer rows of degree 648, for
+/// [`super::TrinomialAdjoint::apply_prepared_rows`].
+///
+/// They depend only on the rows: one preparation serves every functional.
+/// Every coefficient was checked against `bound` when the rows were prepared.
+#[derive(Debug)]
+pub struct PreparedTraceRows {
+    rank: usize,
+    columns: usize,
+    bound: u128,
+    /// `slots[(prime * rank + row) * columns + column]`.
+    slots: Vec<TrinomialLimbSlots>,
+}
+
+impl PreparedTraceRows {
+    /// Number of rows.
+    pub fn rank(&self) -> usize {
+        self.rank
+    }
+    /// Number of columns in every row.
+    pub fn columns(&self) -> usize {
+        self.columns
+    }
+    /// Admitted coefficient magnitude.
+    pub fn bound(&self) -> u128 {
+        self.bound
+    }
+    /// Bytes held by the transforms.
+    pub fn bytes(&self) -> usize {
+        self.slots.len() * core::mem::size_of::<TrinomialLimbSlots>()
+    }
+    /// The transforms of every row in the limb domain of `prime`, row-major
+    /// (`rank * columns` slots, row `r` column `j` at `r * columns + j`), or
+    /// `None` when `prime` is not one of the prepared domains.
+    pub fn transforms(&self, prime: u32) -> Option<&[TrinomialLimbSlots]> {
+        let index = PRIMES.iter().position(|&candidate| candidate == prime)?;
+        let block = self.rank.checked_mul(self.columns)?;
+        let start = index.checked_mul(block)?;
+        self.slots.get(start..start.checked_add(block)?)
+    }
+    fn slot(
+        &self,
+        prime: usize,
+        row: usize,
+        column: usize,
+    ) -> Result<&TrinomialLimbSlots, AkitaError> {
+        (prime * self.rank + row)
+            .checked_mul(self.columns)
+            .and_then(|block| block.checked_add(column))
+            .and_then(|index| self.slots.get(index))
+            .ok_or_else(|| internal("prepared trace slot"))
+    }
+}
+
+/// Transform `rows` once in every limb domain, after checking every
+/// coefficient against `bound` and the CRT capacity of [`limb_bound`].
+pub(super) fn prepare_rows<const D: usize>(
+    rows: &[Vec<[i128; D]>],
+    bound: u128,
+) -> Result<PreparedTraceRows, AkitaError> {
+    let rank = rows.len();
+    let columns = rows.first().map_or(0, Vec::len);
+    if rank == 0 || rows.iter().any(|row| row.len() != columns) {
+        return Err(AkitaError::InvalidInput(
+            "prepared trace rows have unequal widths".into(),
+        ));
+    }
+    limb_bound(rank, bound, D).ok_or_else(|| {
+        AkitaError::InvalidInput("prepared trace rows exceed the limb CRT bound".into())
+    })?;
+    let exceeds = |element: &[i128; D]| element.iter().any(|c| c.unsigned_abs() > bound);
+    #[cfg(feature = "parallel")]
+    let out_of_bound = rows.iter().any(|row| row.par_iter().any(exceeds));
+    #[cfg(not(feature = "parallel"))]
+    let out_of_bound = rows.iter().any(|row| row.iter().any(exceeds));
+    if out_of_bound {
+        return Err(AkitaError::InvalidInput(
+            "prepared trace coefficient exceeds its bound".into(),
+        ));
+    }
+    let limb = |error: crate::TrinomialError| AkitaError::Internal(format!("trace limb: {error}"));
+    let domains = PRIMES
+        .iter()
+        .map(|&prime| TrinomialLimbDomain::new(prime).map_err(limb))
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut slots = Vec::new();
+    slots
+        .try_reserve_exact(PRIMES.len() * rank * columns)
+        .map_err(|_| AkitaError::InvalidInput("prepared trace allocation failed".into()))?;
+    for domain in &domains {
+        for _ in 0..rank * columns {
+            slots.push(domain.zero_slots());
+        }
+    }
+    if columns > 0 {
+        for (block, out) in slots.chunks_mut(columns).enumerate() {
+            let (domain, row) = (&domains[block / rank], &rows[block % rank]);
+            let transform = |(out, element): (&mut TrinomialLimbSlots, &[i128; D])| {
+                let mut operand = [0i32; DEGREE];
+                for (slot, &value) in operand.iter_mut().zip(element) {
+                    *slot = value as i32;
+                }
+                domain.forward_centered(&operand, out).map_err(limb)
+            };
+            #[cfg(feature = "parallel")]
+            out.par_iter_mut()
+                .zip(row.par_iter())
+                .try_for_each(transform)?;
+            #[cfg(not(feature = "parallel"))]
+            out.iter_mut().zip(row.iter()).try_for_each(transform)?;
+        }
+    }
+    Ok(PreparedTraceRows {
+        rank,
+        columns,
+        bound,
+        slots,
+    })
+}
+
+/// [`apply_rows`] over transforms prepared by [`prepare_rows`].
+pub(super) fn apply_prepared_rows<F: Field, const D: usize>(
+    rho: &[[F; D]],
+    rows: &PreparedTraceRows,
+    canonical: fn(&F) -> Option<u128>,
+) -> Result<Vec<[F; D]>, AkitaError> {
+    apply(
+        rho,
+        Rows::Prepared(rows),
+        rows.rank,
+        rows.columns,
+        rows.bound,
+        canonical,
+    )
+}
+
+/// The row operand of [`apply`]: integer rows transformed per column, or
+/// their prepared transforms.
+#[derive(Clone, Copy)]
+enum Rows<'a, const D: usize> {
+    Integer(&'a [Vec<[i128; D]>]),
+    Prepared(&'a PreparedTraceRows),
+}
+
+fn apply<F: Field, const D: usize>(
+    rho: &[[F; D]],
+    rows: Rows<'_, D>,
+    rank: usize,
+    columns: usize,
+    bound: u128,
+    canonical: fn(&F) -> Option<u128>,
+) -> Result<Vec<[F; D]>, AkitaError> {
+    if rho.len() != rank {
+        return Err(internal("trace functionals differ from the rows"));
+    }
+    let limb_bound = limb_bound(rank, bound, D).ok_or_else(|| internal("trace limb bound"))?;
     let limb = |error: crate::TrinomialError| AkitaError::Internal(format!("trace limb: {error}"));
     let domains = PRIMES
         .iter()
@@ -251,23 +415,33 @@ pub(super) fn apply_rows<F: Field, const D: usize>(
             residues,
             products,
         } = scratch;
-        for ((((domain, weights), sums), slots), residues) in domains
+        for (prime, ((((domain, weights), sums), slots), residues)) in domains
             .iter()
             .zip(&weights)
             .zip(sums.iter_mut())
             .zip(slots.iter_mut())
             .zip(residues.iter_mut())
+            .enumerate()
         {
-            for (row, limbs) in rows.iter().zip(weights) {
-                let element = row.get(j).ok_or_else(|| internal("trace column"))?;
-                for (slot, &value) in operand.iter_mut().zip(element) {
-                    *slot = value as i32;
-                }
-                domain
-                    .forward_centered(operand.as_slice(), slots)
-                    .map_err(limb)?;
+            for (row, limbs) in weights.iter().enumerate() {
+                let transformed = match rows {
+                    Rows::Integer(rows) => {
+                        let element = rows
+                            .get(row)
+                            .and_then(|row| row.get(j))
+                            .ok_or_else(|| internal("trace column"))?;
+                        for (slot, &value) in operand.iter_mut().zip(element) {
+                            *slot = value as i32;
+                        }
+                        domain
+                            .forward_centered(operand.as_slice(), slots)
+                            .map_err(limb)?;
+                        &*slots
+                    }
+                    Rows::Prepared(prepared) => prepared.slot(prime, row, j)?,
+                };
                 for (sum, w) in sums.iter_mut().zip(limbs) {
-                    sum.add_product(slots, w).map_err(limb)?;
+                    sum.add_product(transformed, w).map_err(limb)?;
                 }
             }
             for (sum, residues) in sums.iter_mut().zip(residues.iter_mut()) {

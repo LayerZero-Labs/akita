@@ -12,6 +12,9 @@ pub struct BinaryPrefixTranslation<'a> {
     starts: Vec<usize>,
     response_start: usize,
     root_domain_len: usize,
+    /// The prefix whose cells hold the B/D copies: `local`, or the envelope
+    /// of a grouped root ([`BinaryTypedPrefix::grouped_translation`]).
+    layout: &'a BinaryTypedPrefix,
 }
 
 impl BinaryTypedPrefix {
@@ -25,7 +28,13 @@ impl BinaryTypedPrefix {
         root: &RootCoefficientRepacking,
         segment_indices: &[usize],
     ) -> Result<BinaryPrefixTranslation<'a>, AkitaError> {
+        // Translated starts follow the padded-stride lane arithmetic only.
+        // Only the multigroup roster translates (single-block sources of at
+        // most 8192 ring rows), so the 2^32 domain cap is never reached by the
+        // block rows; lift it before multi-source roots of that size.
         if root.domain_len().trailing_zeros() > 32
+            || plan.repacking().layout() != crate::root_repacking::RootLaneLayout::PaddedStride
+            || root.layout() != crate::root_repacking::RootLaneLayout::PaddedStride
             || segment_indices.len() != plan.repacking().segments().len()
             || segment_indices.windows(2).any(|pair| pair[0] >= pair[1])
         {
@@ -66,6 +75,61 @@ impl BinaryTypedPrefix {
             starts,
             response_start,
             root_domain_len: root.domain_len(),
+            layout: self,
+        })
+    }
+
+    /// One slot of a grouped root (`specs/binary-source-grouped-p128.md`):
+    /// this local prefix of a word-only root, its lanes at the starts of the
+    /// slot's `rebased` plan ([`BinaryRootWitnessPlan::rebased`]), and its
+    /// B/D copies laid out on the grouped root's `envelope` prefix
+    /// ([`Self::check_envelope`]). The envelope's A tensor and setup columns
+    /// hold this slot's, so the slot's weights need no table of its own.
+    pub fn grouped_translation<'a>(
+        &'a self,
+        manifest: &BinaryCommittedGroupManifest,
+        rebased: &BinaryRootWitnessPlan,
+        envelope: &'a BinaryTypedPrefix,
+    ) -> Result<BinaryPrefixTranslation<'a>, AkitaError> {
+        let root = rebased.repacking();
+        if root.domain_len().trailing_zeros() > 32
+            || root.layout() != crate::root_repacking::RootLaneLayout::PaddedStride
+        {
+            return Err(AkitaError::InvalidInput(
+                "invalid grouped typed prefix translation".into(),
+            ));
+        }
+        let local = BinaryRootWitnessPlan::for_profile(
+            manifest.descriptor(),
+            manifest.a_rank(),
+            root.destination_ring_dimension(),
+            manifest.field_profile(),
+            true,
+            0,
+        )?;
+        if *self != Self::from_plan(manifest, &local)?
+            || rebased.descriptor() != manifest.descriptor()
+        {
+            return Err(AkitaError::InvalidInput(
+                "grouped prefix differs from its slot's local layout".into(),
+            ));
+        }
+        self.check_envelope(envelope)?;
+        let starts = std::iter::once(1)
+            .chain(rebased.opening_segments())
+            .map(|segment| root.segment_range(segment).map(|range| range.start))
+            .collect::<Result<Vec<_>, _>>()?;
+        if starts.len() != self.segments.len() {
+            return Err(AkitaError::InvalidInput(
+                "grouped prefix segment count mismatch".into(),
+            ));
+        }
+        Ok(BinaryPrefixTranslation {
+            local: self,
+            starts,
+            response_start: root.segment_range(0)?.start,
+            root_domain_len: root.domain_len(),
+            layout: envelope,
         })
     }
 }
@@ -98,6 +162,7 @@ impl BinaryPrefixTranslation<'_> {
             batches,
             prefix_len,
             Some(&self.starts),
+            self.layout,
         )
     }
 
@@ -119,26 +184,27 @@ impl BinaryPrefixTranslation<'_> {
         }
         let prefix_len = checked::pow2(point.len()).ok_or(AkitaError::InvalidProof)?;
         self.local.validate_prefix(prefix_len)?;
+        self.layout.validate_prefix(prefix_len)?;
         self.local.validate_batches(batches)?;
         let lambda = ResidueKernelPoint::new(alpha, SLOTS)?.field_kernel(&EqPolynomial::evals(
             point.get(..SLOT_BITS).ok_or(AkitaError::InvalidProof)?,
         )?)?;
         let views = self
-            .local
+            .layout
             .regions
             .iter()
             .map(|region| region.view(point))
             .collect::<Result<Vec<_>, _>>()?;
         let mut total = E::zero();
         for (index, (segment, &start)) in self.local.segments.iter().zip(&self.starts).enumerate() {
-            let low_bits = segment.lanes.stride().trailing_zeros() as usize
+            let low_bits = segment.lanes.stride()?.trailing_zeros() as usize
                 + segment.period.trailing_zeros() as usize;
             let window = checked::pow2(low_bits).ok_or(AkitaError::InvalidProof)?;
             let low_point = root_point.get(..low_bits).ok_or(AkitaError::InvalidProof)?;
             let high_point = root_point.get(low_bits..).ok_or(AkitaError::InvalidProof)?;
             let low_eq = EqPolynomial::evals(low_point)?;
             for piece in self
-                .local
+                .layout
                 .pieces
                 .iter()
                 .filter(|piece| piece.segment == index)
@@ -175,7 +241,7 @@ impl BinaryPrefixTranslation<'_> {
                         else {
                             continue;
                         };
-                        let address = checked::mul_add(p, segment.lanes.stride(), start)
+                        let address = checked::mul_add(p, segment.lanes.stride()?, start)
                             .and_then(|base| checked::sum([base, coefficient]))
                             .ok_or(AkitaError::InvalidProof)?;
                         let high = checked::sum([address / window, piece.q0])

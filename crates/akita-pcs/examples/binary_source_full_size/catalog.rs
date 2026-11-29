@@ -8,18 +8,19 @@ use akita_params::{
 };
 use akita_schedules::{RecursiveSetupSearchPolicy, SelectionPolicyId, ValidatedScheduleCatalog};
 use akita_types::binary_source::{
-    BinaryCommittedGroupManifest, BinaryRootWitnessPlan, OrdinaryNativeRootPlan, PrimeGroupClaim,
-    PrimePlaneClaim, PrimePlaneManifest,
+    BinaryCommittedGroupManifest, BinaryRootGeometry, BinaryRootWitnessPlan,
+    OrdinaryNativeRootPlan, PrimeGroupClaim, PrimePlaneClaim, PrimePlaneManifest, RootLaneLayout,
 };
 
 pub(super) fn plan(
     log: usize,
     shape: &str,
+    geometry: BinaryRootGeometry,
     carrier: &akita_params::GroupCommitPhaseParams,
     ordinary: Option<akita_params::GroupCommitPhaseParams>,
     dimension: usize,
 ) -> Result<akita_planner::prime_planes::BinaryPrimePlanePrice, AkitaError> {
-    let descriptor = claims::descriptor(log)?;
+    let descriptor = claims::descriptor(log, geometry)?;
     let manifest = BinaryCommittedGroupManifest::with_field_profile(
         descriptor.clone(),
         0,
@@ -58,6 +59,7 @@ pub(super) fn plan(
     }
     let mut live = 0usize;
     let mut physical = 0usize;
+    let interleaved = canonical.repacking().layout() == RootLaneLayout::InterleavedRuns;
     for (index, segment) in canonical.repacking().segments().iter().enumerate() {
         let natural = checked::product([
             segment.elements,
@@ -67,12 +69,26 @@ pub(super) fn plan(
         ])
         .ok_or(AkitaError::InvalidProof)?;
         live = checked::sum([live, natural]).ok_or(AkitaError::InvalidProof)?;
-        physical = checked::sum([physical, canonical.repacking().segment_range(index)?.len()])
-            .ok_or(AkitaError::InvalidProof)?;
-        println!(
-            "witness_segment index={index} natural_cells={natural} physical_cells={}",
-            canonical.repacking().segment_range(index)?.len()
-        );
+        let range = canonical.repacking().segment_range(index)?;
+        if interleaved {
+            println!(
+                "witness_segment index={index} natural_cells={natural} start={} physical_cells={} run_lanes={}",
+                range.start,
+                range.len(),
+                canonical.repacking().run_lanes(index)?
+            );
+        } else {
+            physical = checked::sum([physical, range.len()]).ok_or(AkitaError::InvalidProof)?;
+            println!(
+                "witness_segment index={index} natural_cells={natural} physical_cells={}",
+                range.len()
+            );
+        }
+    }
+    if interleaved {
+        // Cells through the last segment, with the alignment gaps between
+        // runs, rounded up to the live alignment.
+        physical = canonical.repacking().live_len();
     }
     println!("witness natural_cells={live} physical_cells={physical} minimal_domain={} destination_dimension={dimension}",
         canonical.repacking().domain_len());
@@ -90,6 +106,7 @@ pub(super) fn plan(
 pub(super) fn build(
     log: usize,
     shape: &str,
+    geometry: BinaryRootGeometry,
 ) -> Result<(TrustedScheduleCatalog<FullSize>, ScheduleLookupKey), Box<dyn std::error::Error>> {
     let chunking = ChunkedWitnessCfg::default_non_chunked();
     let policy = policy_of::<FullSize>(chunking);
@@ -167,7 +184,7 @@ pub(super) fn build(
         };
         let dimension = first.params.role_dims().d_a();
         let carrier = carrier.unwrap_or(schedule.root.params.own_group().profile);
-        let price = plan(log, shape, &carrier, ordinary_profile, dimension)?;
+        let price = plan(log, shape, geometry, &carrier, ordinary_profile, dimension)?;
         let scheduled_domain = akita_params::witness_commitment_domain_len(
             schedule.root.output_witness_len,
             dimension,
@@ -226,7 +243,11 @@ pub(super) fn build(
     Err("no runtime schedule covers the canonical binary witness and typed A prefix".into())
 }
 
-pub(super) fn plan_only(log: usize, shape: &str) -> Result<(), Box<dyn std::error::Error>> {
+pub(super) fn plan_only(
+    log: usize,
+    shape: &str,
+    geometry: BinaryRootGeometry,
+) -> Result<(), Box<dyn std::error::Error>> {
     let mut policy = policy_of::<FullSize>(ChunkedWitnessCfg::default_non_chunked());
     policy.recursive_setup_planning = false;
     policy.selection_policy = SelectionPolicyId::for_policy(false);
@@ -265,7 +286,7 @@ pub(super) fn plan_only(log: usize, shape: &str) -> Result<(), Box<dyn std::erro
     } else {
         None
     };
-    let price = plan(log, shape, &carrier, ordinary, 64)?;
+    let price = plan(log, shape, geometry, &carrier, ordinary, 64)?;
     println!(
         "typed_a_prefix natural_cells={} required_domain={}",
         price.typed_prefix.natural_len, price.typed_prefix.domain_len

@@ -40,6 +40,9 @@ pub enum LabiniusCommitmentModulus {
     Q25Plus14561,
     /// The commitment prime `2^24 - 2523807 = 14_253_409`.
     Q24Minus2523807,
+    /// Selected q28 characteristic. This identity adds no generic width-table
+    /// admission; exact selected occurrences use `selected_magnetar`.
+    Q28Minus2103,
 }
 
 impl LabiniusCommitmentModulus {
@@ -48,6 +51,7 @@ impl LabiniusCommitmentModulus {
         match self {
             Self::Q25Plus14561 => 33_568_993,
             Self::Q24Minus2523807 => 14_253_409,
+            Self::Q28Minus2103 => super::selected_q28::MODULUS,
         }
     }
 
@@ -56,6 +60,7 @@ impl LabiniusCommitmentModulus {
         match self {
             Self::Q25Plus14561 => "q25+14561",
             Self::Q24Minus2523807 => "q24-2523807",
+            Self::Q28Minus2103 => "q28-2103",
         }
     }
 }
@@ -225,6 +230,24 @@ mod tests {
             ring_degree: LabiniusRingDegree::D648,
             matrix_view_digest: [7; 32],
         }
+    }
+
+    #[test]
+    fn selected_q28_source_comparison_uses_the_frozen_no_wrap_bound() {
+        let id = LabiniusSourceComparisonId {
+            commitment_modulus: LabiniusCommitmentModulus::Q28Minus2103,
+            ring_degree: LabiniusRingDegree::D648,
+            matrix_view_digest: crate::selected_magnetar::matrix_inventory_digest(),
+        };
+        let extracted = SourceOccurrenceBound::binary_extracted(92, 65_535).unwrap();
+        assert_eq!(
+            checked_source_comparison_bound(id, extracted, id, extracted),
+            Ok(24_116_880)
+        );
+        assert!(24_116_880 < u128::from(id.commitment_modulus.modulus()));
+        let mut other = id;
+        other.matrix_view_digest[0] ^= 1;
+        assert!(checked_source_comparison_bound(id, extracted, other, extracted).is_err());
     }
 
     #[test]

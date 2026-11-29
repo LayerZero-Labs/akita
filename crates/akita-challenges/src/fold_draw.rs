@@ -35,7 +35,8 @@ pub struct FoldChallengeFamily {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FamilyShell {
     SignedSparse(SparseChallengeShell),
-    /// Decoded from one 32-byte message by indexed SHAKE256 substreams.
+    /// Decoded from one fixed-length direct transcript tape, with no seed
+    /// expansion.
     #[cfg(feature = "labinius-challenges")]
     BinaryRoot {
         ring_d: usize,
@@ -118,14 +119,7 @@ impl FoldChallengeFamily {
         match self.shell {
             FamilyShell::SignedSparse(shell) => Ok(shell.stream(count)?.message_len()),
             #[cfg(feature = "labinius-challenges")]
-            FamilyShell::BinaryRoot { .. } => {
-                if count == 0 {
-                    return Err(AkitaError::InvalidSetup(
-                        "binary root challenge count must be positive".into(),
-                    ));
-                }
-                Ok(crate::binary::BINARY_CHALLENGE_SEED_LEN)
-            }
+            FamilyShell::BinaryRoot { .. } => crate::binary::root_family::tape_len(count),
         }
     }
 
@@ -179,6 +173,49 @@ impl FoldChallengeFamily {
     }
 }
 
+#[cfg(feature = "labinius-challenges")]
+impl FoldChallengeFamily {
+    /// Byte length of the binary root tape for `num_live_blocks` columns of
+    /// `num_claims` owners. Errors as [`FoldDraw::draw_fold_challenges`].
+    pub fn binary_root_tape_len(
+        &self,
+        num_live_blocks: usize,
+        num_claims: usize,
+    ) -> Result<usize, AkitaError> {
+        let FamilyShell::BinaryRoot { .. } = self.shell else {
+            return Err(AkitaError::InvalidSetup(
+                "only the binary root family decodes a direct tape".to_string(),
+            ));
+        };
+        if num_live_blocks == 0 || num_claims == 0 {
+            return Err(AkitaError::InvalidInput(
+                "fold challenges require positive num_live_blocks and claims".to_string(),
+            ));
+        }
+        let total = num_live_blocks.checked_mul(num_claims).ok_or_else(|| {
+            AkitaError::InvalidSetup("sparse challenge count overflow".to_string())
+        })?;
+        crate::binary::root_family::tape_len(total)
+    }
+
+    /// Decode a squeezed binary root tape: exactly the challenges that
+    /// [`FoldDraw::draw_fold_challenges`] returns for that message. A
+    /// verifier may squeeze the tape in transcript order and decode it later.
+    pub fn decode_binary_root_tape(
+        &self,
+        tape: &[u8],
+        num_live_blocks: usize,
+        num_claims: usize,
+    ) -> Result<Option<Challenges>, AkitaError> {
+        // Validates the geometry as the draw does; the decoder checks the length.
+        self.binary_root_tape_len(num_live_blocks, num_claims)?;
+        let count = num_live_blocks * num_claims;
+        crate::binary::root_family::decode(tape, count)?
+            .map(|challenges| Challenges::from_sparse(challenges, num_live_blocks, num_claims))
+            .transpose()
+    }
+}
+
 pub trait FoldDraw {
     /// Squeeze one group's challenge message of exactly `len` bytes and
     /// decode it. `decode` returns `None` when an operator-norm pool runs out;
@@ -192,9 +229,10 @@ pub trait FoldDraw {
     /// Draw one group's challenges: squeeze and decode one message of the
     /// family's fixed length.
     ///
-    /// Returns `None` when the message's operator-norm pool runs out, which
-    /// a prover treats as a failed fold-response candidate. The verifier
-    /// adapter rejects instead, so it never returns `None`.
+    /// Returns `None` when the message's operator-norm pool or binary root
+    /// tape runs out, which a prover treats as a failed fold-response
+    /// candidate. The verifier adapter rejects instead, so it never returns
+    /// `None`.
     fn draw_fold_challenges(
         &mut self,
         family: &FoldChallengeFamily,
@@ -227,20 +265,10 @@ pub trait FoldDraw {
                     .transpose()
             }
             #[cfg(feature = "labinius-challenges")]
-            FamilyShell::BinaryRoot { .. } => {
-                let challenges =
-                    self.draw_message(crate::binary::BINARY_CHALLENGE_SEED_LEN, |message| {
-                        let seed = message.try_into().map_err(|_| {
-                            AkitaError::Internal("binary root message has the wrong width".into())
-                        })?;
-                        crate::binary::root_family::sample(seed, total).map(Some)
-                    })?;
-                challenges
-                    .map(|challenges| {
-                        Challenges::from_sparse(challenges, num_live_blocks, num_claims)
-                    })
-                    .transpose()
-            }
+            FamilyShell::BinaryRoot { .. } => self.draw_message(
+                family.binary_root_tape_len(num_live_blocks, num_claims)?,
+                |tape| family.decode_binary_root_tape(tape, num_live_blocks, num_claims),
+            ),
         }
     }
 }

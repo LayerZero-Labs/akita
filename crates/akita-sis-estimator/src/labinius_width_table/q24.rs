@@ -16,8 +16,10 @@ use rayon::prelude::*;
 pub const PROFILE: AkitaModulusProfileId = AkitaModulusProfileId::Q24Minus2523807;
 /// Source-comparison bounds for weights 46, 64 and 77 at diameter 4095.
 pub const BOUNDS: [u64; 3] = [1_506_960, 2_096_640, 2_522_520];
-/// Ring-column widths checked independently of the width-prefix certificate.
-pub const WIDTHS: [u32; 3] = [4_096, 8_192, 16_384];
+/// Ring-column widths checked independently of the width-prefix certificate:
+/// `m = 256..65536`: the A widths of 2^18..2^26 carriers at `C = 256`, and of
+/// the wide-column rows up to 2^28 carriers (`m = 65536` at `C = 1024`).
+pub const WIDTHS: [u32; 9] = [256, 512, 1_024, 2_048, 4_096, 8_192, 16_384, 32_768, 65_536];
 /// Positive-width q24 certificates. The q25 artifact is independent.
 pub const CSV: &str = include_str!("../../data/q24_commitment_prime_infinity_width.csv");
 /// Fixed-width certificate goldens, including rejected rank-two cells.

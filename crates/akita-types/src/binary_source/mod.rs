@@ -5,14 +5,17 @@ use akita_transcript::ProofChannel;
 mod a_product;
 mod agreement;
 mod authentication;
+mod carrier_source;
 mod commitment_manifest;
 mod composite_prefix;
 mod descriptor;
 mod evaluation_bounds;
 mod evaluation_weights;
 mod field_switch;
+mod geometry;
 mod grinding;
 mod group_plan;
+mod grouped_root;
 mod index;
 mod ordinary_batch;
 mod ordinary_root;
@@ -25,20 +28,30 @@ mod root_plan;
 mod root_public;
 mod root_request;
 mod root_transcript;
+mod selected_backend_wire;
+mod selected_carrier;
+mod selected_carrier_wire;
+mod selected_opening;
+mod selected_root_layout;
+mod selected_setup;
+mod selected_wire_buffer;
 mod terminal;
 mod typed_prefix;
 mod word_claim;
 pub use a_product::*;
 pub use agreement::*;
 pub use authentication::*;
+pub use carrier_source::BinaryCarrierSource;
 pub use commitment_manifest::*;
 pub use composite_prefix::*;
 pub use descriptor::*;
 pub use evaluation_bounds::*;
 pub use evaluation_weights::*;
 pub use field_switch::*;
+pub use geometry::*;
 pub use grinding::*;
 pub use group_plan::*;
+pub use grouped_root::*;
 pub use index::*;
 pub use ordinary_batch::*;
 pub use ordinary_root::*;
@@ -50,6 +63,18 @@ pub use root_plan::*;
 pub use root_public::*;
 pub use root_request::*;
 pub use root_transcript::*;
+pub use selected_backend_wire::{
+    SelectedBackendProof, SelectedBackendWire, SelectedSumcheck, SelectedSumcheckPhase,
+};
+pub use selected_carrier::{
+    CarrierClaimMetadata, SelectedCarrierClaim, SelectedCarrierTerminalClaim,
+};
+pub use selected_carrier_wire::{
+    SelectedCarrierChannel, SelectedCarrierProof, SELECTED_CARRIER_PROOF_BYTES,
+};
+pub use selected_opening::{SelectedOpeningOutput, SelectedOpeningProof};
+pub use selected_root_layout::SelectedRootLayout;
+pub use selected_setup::{SelectedContextSnapshot, SelectedSetupMaterial};
 pub use terminal::*;
 pub use typed_prefix::*;
 pub use word_claim::*;

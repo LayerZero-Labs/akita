@@ -6,16 +6,22 @@ use akita_types::binary_source::{
     BINARY_SOURCE_Q,
 };
 
+/// Mutate every projection message of `proof` in place. `bounds` are the
+/// root plan's projection bounds (A block width, columns and A owners of the
+/// fixture), which fix the message width and the out-of-bounds value;
+/// `carrier_bits` is `log2` of the source's padded carriers.
 pub(super) fn mutate_values(
     proof: &[u8],
     successor_coefficients: usize,
     word: bool,
-    polynomials: usize,
+    carrier_bits: usize,
+    bounds: &BinaryResidualBounds,
     rejects: impl Fn(&[u8]),
 ) {
-    // A word claim contributes three frontend rounds. The 128-field D payload,
-    // response nonce, and scheduled outgoing payload are present in every case.
-    let nonce_start = usize::from(word) * (128 * 16 + 3 * 42 + 21) + 128 * 16;
+    // A word claim contributes its partials, one frontend round per carrier
+    // address bit and the terminal. The 128-field D payload, response nonce,
+    // and scheduled outgoing payload are present in every case.
+    let nonce_start = usize::from(word) * (128 * 16 + carrier_bits * 42 + 21) + 128 * 16;
     let nonce_len = proof[nonce_start..]
         .iter()
         .position(|byte| byte & 0x80 == 0)
@@ -23,17 +29,17 @@ pub(super) fn mutate_values(
         + 1;
     let outgoing = nonce_start + nonce_len;
     let start = outgoing + successor_coefficients * 16;
-    let bounds = BinaryResidualBounds::new(1, 2, 3, polynomials, u128::MAX - 274).unwrap();
+    let width = bounds.projection_bytes();
     let signed_bytes = |value: i128| {
-        let mut bytes = value.unsigned_abs().to_le_bytes()[..12].to_vec();
+        let mut bytes = value.unsigned_abs().to_le_bytes()[..width].to_vec();
         if value < 0 {
-            bytes[11] |= 0x80;
+            bytes[width - 1] |= 0x80;
         }
         bytes
     };
     for row in 0..7 {
-        let range = start + row * 12..start + (row + 1) * 12;
-        let value = decode_binary_projection(&proof[range.clone()], &bounds).unwrap();
+        let range = start + row * width..start + (row + 1) * width;
+        let value = decode_binary_projection(&proof[range.clone()], bounds).unwrap();
         assert_ne!(
             value, 0,
             "sign-flip coverage needs a nonzero fixture output"
@@ -54,13 +60,13 @@ pub(super) fn mutate_values(
                 signed_bytes(0)
                     .into_iter()
                     .enumerate()
-                    .map(|(i, x)| if i == 11 { 0x80 } else { x })
+                    .map(|(i, x)| if i == width - 1 { 0x80 } else { x })
                     .collect(),
             ),
         ] {
             if mutation == "plus q" || mutation == "sign flip" {
                 assert!(
-                    decode_binary_projection(&bytes, &bounds).is_ok(),
+                    decode_binary_projection(&bytes, bounds).is_ok(),
                     "this mutation must pass wire validation and test authentication"
                 );
             }
@@ -137,6 +143,78 @@ fn projection_challenges_bind_commitment_and_every_output() {
         for (a, b) in baseline.1.iter().zip(changed.1) {
             assert_ne!(*a, b);
         }
+    }
+}
+
+/// The thirteen-byte projection wire of the block rows (`G = 2..16` A blocks of
+/// 65536 rows at C = 1024, one polynomial: `2^29..2^32` carriers), through the
+/// production row sampler and value exchanger on both channel roles. A real
+/// proof needs a column of more than 65536 ring rows (2^29 carriers, the
+/// full-size evidence); this isolates the wire at that geometry: the honest
+/// values round-trip in 91 bytes, and twelve-byte, fourteen-byte, sign-flipped
+/// and out-of-bounds messages are rejected or change the replayed values.
+#[test]
+fn thirteen_byte_projection_wire_round_trips_and_rejects_mutations() {
+    use akita_types::binary_source::binary_projection_max_bytes;
+    let p = u128::MAX - 274;
+    for blocks in [2usize, 16] {
+        let bounds = BinaryResidualBounds::with_max_projection_bytes(
+            65_536,
+            1024,
+            3,
+            blocks,
+            p,
+            binary_projection_max_bytes(65_536 * blocks),
+        )
+        .unwrap();
+        assert_eq!(bounds.projection_bytes(), 13);
+        assert!(BinaryResidualBounds::new(65_536, 1024, 3, blocks, p).is_err());
+        let q = i128::from(BINARY_SOURCE_Q);
+        let max = (bounds.projection_bound() / q as u128) as i128 * q;
+        let values = [max, -max, q, -q, 0, 7 * q, -(max - q)];
+        let mut prover = new_prover_channel(b"binary-projection-thirteen");
+        prover.exchange(&mut [5u8; 16]).unwrap();
+        let rows = BinaryProjectionRows::draw(&mut prover, &bounds).unwrap();
+        binary_projection_values(&mut prover, &bounds, &values).unwrap();
+        let proof = prover.narg_string().to_vec();
+        assert_eq!(proof.len(), 16 + 7 * 13);
+        let replay = |bytes: &[u8]| {
+            let mut verifier = new_verifier_channel(b"binary-projection-thirteen", bytes);
+            let mut atom = [0u8; 16];
+            verifier.exchange(&mut atom)?;
+            assert_eq!(
+                BinaryProjectionRows::draw(&mut verifier, &bounds)?,
+                rows,
+                "J is drawn before any y"
+            );
+            let received = binary_projection_values(&mut verifier, &bounds, &[0; 7])?;
+            verifier.check_eof().map_err(|_| AkitaError::InvalidProof)?;
+            Ok::<_, AkitaError>(received)
+        };
+        assert_eq!(replay(&proof).unwrap(), values);
+        // Twelve-byte framing: every later message shifts and the stream
+        // ends early.
+        let mut short = proof.clone();
+        short.remove(16 + 12);
+        assert!(replay(&short).is_err());
+        let mut long = proof.clone();
+        long.insert(16 + 13, 0);
+        assert!(replay(&long).is_err());
+        // Out of bounds and negative zero in the first message.
+        let mut out = proof.clone();
+        let beyond = (bounds.projection_bound() / q as u128 + 1) * q as u128;
+        out[16..29].copy_from_slice(&beyond.to_le_bytes()[..13]);
+        assert!(replay(&out).is_err());
+        let mut negative_zero = proof.clone();
+        negative_zero[16..29].fill(0);
+        negative_zero[28] = 0x80;
+        assert!(replay(&negative_zero).is_err());
+        // A sign flip passes the wire and changes the reading the
+        // projection identity then checks.
+        let mut flipped = proof.clone();
+        flipped[28] ^= 0x80;
+        let changed = replay(&flipped).unwrap();
+        assert_eq!(changed[0], -values[0]);
     }
 }
 

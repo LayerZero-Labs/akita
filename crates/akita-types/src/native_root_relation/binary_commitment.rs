@@ -2,9 +2,11 @@
 
 use super::*;
 
-/// Assemble `rem_Psi(A z - sum_b iota(c_b) T_b) = residual` for every
-/// polynomial and matrix row. Response elements use polynomial/row order;
-/// images use polynomial/column/matrix-row order, exactly as the CPU adapter.
+/// Assemble `rem_Psi(A z_g - sum_b iota(c_b) T_(g,b)) = residual` for every
+/// A owner `g` (polynomial, then A block) and matrix row. Response elements
+/// use polynomial/row order, so A owner `g` reads the response rows
+/// `g * a_block_rows ..`; images use A-owner/column/matrix-row order, exactly
+/// as the CPU adapter; the blocks of one polynomial share its challenges.
 ///
 /// `matrix` is the admitted q-uniform centered setup embedded in the proof
 /// field; `challenges` are the caller's replayed binary root draws embedded
@@ -20,15 +22,14 @@ pub fn binary_commitment_group<E: Field>(
     residuals: &[[E; 648]],
 ) -> Result<NativeRootGroup<E>, AkitaError> {
     let polynomials = descriptor.polynomials().len();
+    let owners = descriptor.a_owners();
+    let blocks = descriptor.index_map().a_blocks();
     let columns = descriptor.index_map().columns();
-    let source_rows = checked::product([4, columns])
-        .and_then(|divisor| checked::exact_div(descriptor.index_map().padded_carriers(), divisor))
-        .filter(|&count| count > 0)
-        .ok_or_else(|| AkitaError::InvalidSetup("invalid binary source row geometry".into()))?;
+    let source_rows = descriptor.index_map().a_block_rows();
     let rank = matrix.len();
     let challenge_count =
         checked::product([polynomials, columns]).ok_or(AkitaError::InvalidProof)?;
-    let row_count = checked::product([polynomials, rank]).ok_or(AkitaError::InvalidProof)?;
+    let row_count = checked::product([owners, rank]).ok_or(AkitaError::InvalidProof)?;
     if rank == 0
         || matrix.iter().any(|row| row.len() != source_rows)
         || challenges.len() != challenge_count
@@ -42,7 +43,7 @@ pub fn binary_commitment_group<E: Field>(
     let mut rows = Vec::new();
     rows.try_reserve_exact(row_count)
         .map_err(|_| AkitaError::InvalidSetup("binary row allocation failed".into()))?;
-    for owner in 0..polynomials {
+    for owner in 0..owners {
         for (matrix_index, matrix_row) in matrix.iter().enumerate() {
             let mut terms = Vec::new();
             let count = checked::sum([source_rows, columns]).ok_or(AkitaError::InvalidProof)?;
@@ -58,14 +59,14 @@ pub fn binary_commitment_group<E: Field>(
                 });
             }
             for column in 0..columns {
-                let challenge_index =
+                let image_index =
                     checked::mul_add(owner, columns, column).ok_or(AkitaError::InvalidProof)?;
-                let challenge = challenges
-                    .get(challenge_index)
+                let challenge = checked::mul_add(owner / blocks, columns, column)
+                    .and_then(|index| challenges.get(index))
                     .ok_or(AkitaError::InvalidProof)?;
                 terms.push(NativeRootTerm {
                     segment: image_segment,
-                    element: checked::mul_add(challenge_index, rank, matrix_index)
+                    element: checked::mul_add(image_index, rank, matrix_index)
                         .ok_or(AkitaError::InvalidProof)?,
                     multiplier: challenge.iter().map(|&x| -x).collect(),
                 });

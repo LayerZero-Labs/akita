@@ -5,6 +5,7 @@
 //! profile identity, so they do not add challenge entropy.
 
 mod combinatorics;
+mod direct;
 mod multigroup;
 mod position_sample;
 mod profile;

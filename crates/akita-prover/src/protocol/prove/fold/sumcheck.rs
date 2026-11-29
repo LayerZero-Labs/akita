@@ -1,3 +1,8 @@
+#[path = "stage1_transport.rs"]
+mod stage1_transport;
+#[cfg(feature = "labinius-trinomial")]
+pub(in crate::protocol::prove) use stage1_transport::{prove_linf_session, Stage1Transport};
+
 #[path = "stage3_transport.rs"]
 mod stage3_transport;
 pub(in crate::protocol::prove) use stage3_transport::prove_stage3_session;
@@ -158,28 +163,25 @@ impl<F: Field + CanonicalEncoding, E: Field, B: crate::backend::OpaqueStage1Kern
     }
 }
 
-pub(super) fn prove_stage1<F, E, B>(
+pub(in crate::protocol::prove) struct PreparedStage1<E: Field, H> {
+    pub(in crate::protocol::prove) session: H,
+    pub(in crate::protocol::prove) domain: akita_params::FlatBooleanDomain,
+    pub(in crate::protocol::prove) equality: Vec<E>,
+    pub(in crate::protocol::prove) physical_plan: Option<PhysicalResponsePlan>,
+    pub(in crate::protocol::prove) range: akita_params::DigitRangePlan,
+}
+
+pub(in crate::protocol::prove) fn prepare_stage1<F, E, B>(
     ctx: &crate::backend::OperationCtx<'_, F, B>,
-    grinding: &mut akita_types::ProverGrinding<'_>,
-    level: u32,
-    rs: &mut RingSwitchOutput<E, B::RelationHandle>,
+    rs: &RingSwitchOutput<E, B::RelationHandle>,
     lp: &CommittedGroupParams,
     plan: &RelationRangeImagePlan,
-) -> Result<Stage1ProveOutput<E>, AkitaError>
+) -> Result<PreparedStage1<E, B::Stage1SessionHandle>, AkitaError>
 where
-    F: Field + CanonicalEncoding + akita_serialization::AkitaSerialize + Send + Sync + 'static,
-    E: ExtField<F>
-        + Unreduced
-        + Fold
-        + Ring
-        + AkitaSerialize
-        + Send
-        + Sync
-        + 'static
-        + ChallengeCodec,
+    F: Field + CanonicalEncoding,
+    E: Field,
     B: crate::backend::OpaqueStage1Kernel<F, E>,
 {
-    let _sumcheck_span = tracing::info_span!("stage1_sumcheck").entered();
     let domain = plan.digit_witness_domain();
     if plan.relation_address_geometry() != rs.relation_address_geometry
         || domain.live_len() != rs.witness_len
@@ -213,6 +215,44 @@ where
         &rs.relation_handle,
         &stage1_plan,
     )?;
+    Ok(PreparedStage1 {
+        session: session_handle,
+        domain,
+        equality: equality_coordinates,
+        physical_plan,
+        range: plan.digit_range_plan(),
+    })
+}
+
+pub(super) fn prove_stage1<F, E, B>(
+    ctx: &crate::backend::OperationCtx<'_, F, B>,
+    grinding: &mut akita_types::ProverGrinding<'_>,
+    level: u32,
+    rs: &mut RingSwitchOutput<E, B::RelationHandle>,
+    lp: &CommittedGroupParams,
+    plan: &RelationRangeImagePlan,
+) -> Result<Stage1ProveOutput<E>, AkitaError>
+where
+    F: Field + CanonicalEncoding + akita_serialization::AkitaSerialize + Send + Sync + 'static,
+    E: ExtField<F>
+        + Unreduced
+        + Fold
+        + Ring
+        + AkitaSerialize
+        + Send
+        + Sync
+        + 'static
+        + ChallengeCodec,
+    B: crate::backend::OpaqueStage1Kernel<F, E>,
+{
+    let _sumcheck_span = tracing::info_span!("stage1_sumcheck").entered();
+    let PreparedStage1 {
+        session: session_handle,
+        domain,
+        equality: equality_coordinates,
+        physical_plan,
+        range,
+    } = prepare_stage1::<F, E, B>(ctx, rs, lp, plan)?;
     let Stage1SessionOutput {
         point: stage1_point,
         range_image_evaluation,
@@ -220,7 +260,7 @@ where
     } = prove_stage1_session::<F, E, B>(
         ctx.backend(),
         session_handle,
-        plan.digit_range_plan(),
+        range,
         domain,
         equality_coordinates,
         physical_plan.as_ref(),
@@ -285,7 +325,7 @@ pub(in crate::protocol::prove) fn prove_stage1_session<F, E, B>(
     mut session_handle: B::Stage1SessionHandle,
     digit_range: akita_params::DigitRangePlan,
     domain: akita_params::FlatBooleanDomain,
-    mut equality_coordinates: Vec<E>,
+    equality_coordinates: Vec<E>,
     physical_plan: Option<&PhysicalResponsePlan>,
     grinding: &mut akita_types::ProverGrinding<'_>,
     level: u32,
@@ -305,66 +345,18 @@ where
 {
     let product_count = digit_range.product_stage_arities().len();
     let rounds = domain.num_vars();
-    let mut claim = E::zero();
-    for stage_index in 0..product_count {
-        let shape = digit_range
-            .stage_shape(rounds, stage_index)
-            .ok_or_else(|| AkitaError::Internal("stage 1 product stage shape is missing".into()))?;
-        let step = crate::backend::Stage1Step::Product(stage_index);
-        let stage = u32::try_from(stage_index)
-            .map_err(|_| AkitaError::Internal("stage 1 product stage index exceeds u32".into()))?;
-        let mut kernel = Stage1EqSumcheck {
-            backend,
-            session: &mut session_handle,
-            step,
-            equality_point: &equality_coordinates,
-            claim,
-            degree: shape.sumcheck_proof.1,
-            next_round: 0,
-            field: std::marker::PhantomData,
-        };
-        let mut channel = akita_types::GrindingSumcheckProver::<F, E>::new(
+    let (equality_coordinates, mut claim) = stage1_transport::product_prefix::<F, E, _, _>(
+        backend,
+        &mut session_handle,
+        digit_range,
+        rounds,
+        equality_coordinates,
+        &mut stage1_transport::LegacyStage1Transport::<F, E> {
             grinding,
-            akita_params::SumcheckProtocol::Stage1,
             level,
-            stage,
-        );
-        let (challenges, _output_claim) = akita_sumcheck::prove_eq_factored_sumcheck::<F, E, _, _>(
-            &mut kernel,
-            &mut channel,
-            akita_sumcheck::SumcheckShape::new(rounds, shape.sumcheck_proof.1)?,
-            0,
-        )?;
-        let crate::backend::Stage1PublicTransition::ProductChildClaims(mut child_claims) =
-            crate::backend::OpaqueStage1Kernel::stage1_public_transition(
-                backend,
-                &mut session_handle,
-                step,
-            )?
-        else {
-            return Err(AkitaError::Internal(
-                "stage 1 product transition did not return child claims".into(),
-            ));
-        };
-        if child_claims.len() != shape.child_claims {
-            return Err(AkitaError::Internal(
-                "stage 1 product child claim count differs from stage shape".into(),
-            ));
-        }
-        akita_types::stage1_child_claims::<F, E, _>(grinding, level, stage, &mut child_claims)?;
-        let gamma = grinding.grinded_ext_challenge::<E>(
-            akita_params::GrindingSite::Stage1InterstageBatch { level, stage },
-        )?;
-        let weights = digit_range.interstage_batch_weights(gamma, child_claims.len());
-        claim = digit_range.batch_claims(&weights, &child_claims)?;
-        crate::backend::OpaqueStage1Kernel::bind_stage1_batch_challenge(
-            backend,
-            &mut session_handle,
-            crate::backend::Stage1Transition::ProductBatch(stage_index),
-            gamma,
-        )?;
-        equality_coordinates = challenges;
-    }
+            field: std::marker::PhantomData,
+        },
+    )?;
 
     let final_point;
     let (range_image_evaluation, norm_proof) = if physical_plan.is_some() {
@@ -471,63 +463,31 @@ where
             Some((response_l2_sq, virtual_evaluations)),
         )
     } else {
-        let step = crate::backend::Stage1Step::RangeLeaf;
-        let stage = u32::try_from(product_count)
-            .map_err(|_| AkitaError::Internal("stage 1 leaf stage index exceeds u32".into()))?;
-        let mut kernel = Stage1EqSumcheck {
+        let (point, output_claim, image) = stage1_transport::leaf::<F, E, _, _>(
             backend,
-            session: &mut session_handle,
-            step,
-            equality_point: &equality_coordinates,
+            &mut session_handle,
+            digit_range,
+            rounds,
+            &equality_coordinates,
             claim,
-            degree: digit_range.leaf_degree(),
-            next_round: 0,
-            field: std::marker::PhantomData,
-        };
-        let mut channel = akita_types::GrindingSumcheckProver::<F, E>::new(
-            grinding,
-            akita_params::SumcheckProtocol::Stage1,
-            level,
-            stage,
-        );
-        let (point, output_claim) = akita_sumcheck::prove_eq_factored_sumcheck::<F, E, _, _>(
-            &mut kernel,
-            &mut channel,
-            akita_sumcheck::SumcheckShape::new(rounds, digit_range.leaf_degree())?,
-            0,
+            &mut stage1_transport::LegacyStage1Transport::<F, E> {
+                grinding,
+                level,
+                field: std::marker::PhantomData,
+            },
         )?;
         claim = output_claim;
         final_point = point;
-        let crate::backend::Stage1PublicTransition::Final {
-            range_image_evaluation,
-            virtual_evaluations,
-        } = crate::backend::OpaqueStage1Kernel::stage1_public_transition(
-            backend,
-            &mut session_handle,
-            step,
-        )?
-        else {
-            return Err(AkitaError::Internal(
-                "stage 1 range-leaf transition did not return final evaluations".into(),
-            ));
-        };
-        if !virtual_evaluations.is_empty() {
-            return Err(AkitaError::Internal(
-                "stage 1 range-leaf transition returned physical L2 virtual evaluations".into(),
-            ));
-        }
-        (range_image_evaluation, None)
+        (image, None)
     };
-    let final_claims = crate::backend::OpaqueStage1Kernel::finish_stage1(backend, session_handle)?;
-    if final_claims.final_claim() != claim || final_claims.point() != final_point {
-        return Err(AkitaError::Internal(
-            "stage 1 backend final claim or point differs from sumcheck output".into(),
-        ));
-    }
-    let stage1_point = final_claims.point().to_vec();
-    akita_types::stage1_range_image::<F, E, _>(
-        grinding,
-        level,
+    let stage1_point =
+        stage1_transport::finish::<F, E, _>(backend, session_handle, &final_point, claim)?;
+    stage1_transport::Stage1Transport::range_image(
+        &mut stage1_transport::LegacyStage1Transport::<F, E> {
+            grinding,
+            level,
+            field: std::marker::PhantomData,
+        },
         u32::try_from(product_count).map_err(|_| {
             AkitaError::Internal("stage 1 range-image stage index exceeds u32".into())
         })?,
@@ -540,11 +500,9 @@ where
     })
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(super) fn prove_stage2<F, E, B>(
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub(in crate::protocol::prove) fn prepare_stage2_session<F, E, B>(
     ctx: &crate::backend::OperationCtx<'_, F, B>,
-    level: usize,
-    grinding: &mut akita_types::ProverGrinding<'_>,
     batching_coeff: E,
     rs: RingSwitchOutput<E, B::RelationHandle>,
     stage1_point: &[E],
@@ -556,14 +514,12 @@ pub(super) fn prove_stage2<F, E, B>(
     trace_opening_claim: E,
     plan: &RelationRangeImagePlan,
     relation: crate::backend::RelationWeightRequest<'_, F, E>,
-    direct_setup_batch: Option<&akita_types::setup_claims::SetupBatchStatement<E>>,
-) -> Result<Stage2ProveOutput<E>, AkitaError>
+) -> Result<(B::Stage2SessionHandle, usize, E), AkitaError>
 where
-    F: Field + CanonicalEncoding + akita_serialization::AkitaSerialize,
+    F: Field + CanonicalEncoding + AkitaSerialize,
     E: ExtField<F> + Unreduced + Fold + Ring + AkitaSerialize + ChallengeCodec,
     B: crate::backend::OpaqueStage2Kernel<F, E>,
 {
-    let _sumcheck_span = tracing::info_span!("stage2_sumcheck").entered();
     let domain = plan.digit_witness_domain();
     let geometry = rs.relation_address_geometry;
     let live_relation_lane_count = geometry.live_relation_lane_count();
@@ -608,6 +564,54 @@ where
         rs.relation_handle,
         relation_plan,
     )?;
+    Ok((
+        session_handle,
+        domain.num_vars(),
+        batching_coeff * range_image_evaluation
+            + relation_claim
+            + trace_opening_claim
+            + physical_l2_claim,
+    ))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn prove_stage2<F, E, B>(
+    ctx: &crate::backend::OperationCtx<'_, F, B>,
+    level: usize,
+    grinding: &mut akita_types::ProverGrinding<'_>,
+    batching_coeff: E,
+    rs: RingSwitchOutput<E, B::RelationHandle>,
+    stage1_point: &[E],
+    range_image_evaluation: E,
+    relation_claim: E,
+    binary_batching: E,
+    physical_l2: Option<PhysicalL2ProverReplay<E>>,
+    linear_terms: Stage2OpeningDescription<'_, E>,
+    trace_opening_claim: E,
+    plan: &RelationRangeImagePlan,
+    relation: crate::backend::RelationWeightRequest<'_, F, E>,
+    direct_setup_batch: Option<&akita_types::setup_claims::SetupBatchStatement<E>>,
+) -> Result<Stage2ProveOutput<E>, AkitaError>
+where
+    F: Field + CanonicalEncoding + akita_serialization::AkitaSerialize,
+    E: ExtField<F> + Unreduced + Fold + Ring + AkitaSerialize + ChallengeCodec,
+    B: crate::backend::OpaqueStage2Kernel<F, E>,
+{
+    let _sumcheck_span = tracing::info_span!("stage2_sumcheck").entered();
+    let (session_handle, expected_rounds, expected_claim) = prepare_stage2_session::<F, E, B>(
+        ctx,
+        batching_coeff,
+        rs,
+        stage1_point,
+        range_image_evaluation,
+        relation_claim,
+        binary_batching,
+        physical_l2,
+        linear_terms,
+        trace_opening_claim,
+        plan,
+        relation,
+    )?;
     let level =
         u32::try_from(level).map_err(|_| AkitaError::Internal("fold level exceeds u32".into()))?;
     let output = prove_stage2_session::<F, E, B>(
@@ -615,11 +619,8 @@ where
         session_handle,
         grinding,
         level,
-        domain.num_vars(),
-        batching_coeff * range_image_evaluation
-            + relation_claim
-            + trace_opening_claim
-            + physical_l2_claim,
+        expected_rounds,
+        expected_claim,
     )?;
     akita_types::stage2_w_eval::<F, E, _>(grinding, level, output.witness_evaluation)?;
     if let Some(inherited) = direct_setup_batch {
@@ -639,7 +640,7 @@ where
 /// <https://github.com/LayerZero-Labs/akita/issues/285>.
 pub(in crate::protocol::prove) fn prove_stage2_session<F, E, B>(
     backend: &B,
-    mut session_handle: B::Stage2SessionHandle,
+    session_handle: B::Stage2SessionHandle,
     grinding: &mut akita_types::ProverGrinding<'_>,
     level: u32,
     expected_num_rounds: usize,
@@ -648,6 +649,38 @@ pub(in crate::protocol::prove) fn prove_stage2_session<F, E, B>(
 where
     F: Field + CanonicalEncoding + akita_serialization::AkitaSerialize,
     E: ExtField<F> + Unreduced + Fold + Ring + AkitaSerialize + ChallengeCodec,
+    B: crate::backend::OpaqueStage2Kernel<F, E>,
+{
+    let mut channel = akita_types::GrindingSumcheckProver::<F, E>::new(
+        grinding,
+        akita_params::SumcheckProtocol::Stage2,
+        level,
+        0,
+    );
+    prove_stage2_session_core::<F, E, B>(
+        backend,
+        session_handle,
+        expected_num_rounds,
+        expected_claim,
+        |kernel, shape| {
+            akita_sumcheck::prove_sumcheck::<F, E, _, _>(kernel, &mut channel, shape, 0)
+        },
+    )
+}
+
+pub(in crate::protocol::prove) fn prove_stage2_session_core<F, E, B>(
+    backend: &B,
+    mut session_handle: B::Stage2SessionHandle,
+    expected_num_rounds: usize,
+    expected_claim: E,
+    run: impl FnOnce(
+        &mut Stage2Sumcheck<'_, F, E, B>,
+        akita_sumcheck::SumcheckShape,
+    ) -> Result<(Vec<E>, E), AkitaError>,
+) -> Result<Stage2ProveOutput<E>, AkitaError>
+where
+    F: Field + CanonicalEncoding,
+    E: Field,
     B: crate::backend::OpaqueStage2Kernel<F, E>,
 {
     let claim = crate::backend::OpaqueStage2Kernel::stage2_input_claim(backend, &session_handle)?;
@@ -665,17 +698,9 @@ where
         rounds: num_rounds,
         field: std::marker::PhantomData,
     };
-    let mut channel = akita_types::GrindingSumcheckProver::<F, E>::new(
-        grinding,
-        akita_params::SumcheckProtocol::Stage2,
-        level,
-        0,
-    );
-    let (sumcheck_challenges, claim) = akita_sumcheck::prove_sumcheck::<F, E, _, _>(
+    let (sumcheck_challenges, claim) = run(
         &mut kernel,
-        &mut channel,
         akita_sumcheck::SumcheckShape::new(num_rounds, 3)?,
-        0,
     )?;
     let final_output = crate::backend::OpaqueStage2Kernel::finish_stage2(backend, session_handle)?;
     if claim != final_output.final_claim() {
@@ -858,7 +883,7 @@ where
     prove_stage3_session::<F, E, B>(backend, stage3, claim, rounds, grinding, level).map(Some)
 }
 
-struct Stage2Sumcheck<
+pub(in crate::protocol::prove) struct Stage2Sumcheck<
     'a,
     F: Field + CanonicalEncoding,
     E: Field,

@@ -87,8 +87,12 @@ fn field_switch_every_order_zero_field_changes_the_first_challenge_on_both_sides
             inner: VerifierFoldDraw::new(&mut verifier, 0, 0),
             first: None,
         };
-        let sent = binary_root_challenges(&mut sent_draw, 2, 1).unwrap();
-        let replayed = binary_root_challenges(&mut replayed_draw, 2, 1).unwrap();
+        let sent = binary_root_challenges(&mut sent_draw, 2, 1)
+            .unwrap()
+            .unwrap();
+        let replayed = binary_root_challenges(&mut replayed_draw, 2, 1)
+            .unwrap()
+            .unwrap();
         assert_eq!(sent, replayed, "prover/verifier sampled challenges differ");
         assert_eq!(
             sent_draw.first, replayed_draw.first,

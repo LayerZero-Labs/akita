@@ -21,6 +21,8 @@ pub mod relation_layout;
 pub mod relation_polynomial;
 pub(crate) mod relation_rhs_layout;
 pub mod ring_dims;
+pub mod selected_response;
+pub mod selected_terminal;
 pub mod setup_envelope;
 pub mod setup_prefix_slots;
 pub mod setup_projection;

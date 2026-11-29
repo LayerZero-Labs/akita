@@ -219,7 +219,7 @@ impl<const D: usize> DigitPlaneSet<D> for DigitPlanes<'_, D> {
     ) {
         match self {
             Self::I8(planes) => {
-                for (plane, dst) in planes.iter().zip(acc) {
+                for (plane, dst) in live_planes(planes, acc) {
                     match plan {
                         WidePlan::Rotated(rotated) => {
                             accumulate_rotated_digit_plane(plane, rotated.as_ref(), dst)
@@ -232,7 +232,7 @@ impl<const D: usize> DigitPlaneSet<D> for DigitPlanes<'_, D> {
                 }
             }
             Self::I16(planes) => {
-                for (plane, dst) in planes.iter().zip(acc) {
+                for (plane, dst) in live_planes(planes, acc) {
                     match plan {
                         WidePlan::Rotated(rotated) => {
                             accumulate_rotated_digit_plane(plane, rotated.as_ref(), dst)
@@ -257,27 +257,27 @@ impl<const D: usize> DigitPlaneSet<D> for DigitPlanes<'_, D> {
     ) {
         match (self, kernel) {
             (Self::I8(planes), NarrowKernel::Windowed(windowed)) => {
-                for (plane, dst) in planes.iter().zip(acc) {
+                for (plane, dst) in live_planes(planes, acc) {
                     windowed_mul_acc(plane, windowed, dst);
                 }
             }
             (Self::I8(planes), NarrowKernel::Shifted(shifted)) => {
-                for (plane, dst) in planes.iter().zip(acc) {
+                for (plane, dst) in live_planes(planes, acc) {
                     shifted_mul_acc(plane, shifted, shift, dst);
                 }
             }
             (Self::I8(planes), NarrowKernel::Terms) => {
-                for (plane, dst) in planes.iter().zip(acc) {
+                for (plane, dst) in live_planes(planes, acc) {
                     sparse_mul_acc_narrow(plane, challenge, dst);
                 }
             }
             (Self::I16(planes), NarrowKernel::Shifted(shifted)) => {
-                for (plane, dst) in planes.iter().zip(acc) {
+                for (plane, dst) in live_planes(planes, acc) {
                     shifted_mul_acc_i16(plane, shifted, shift, dst);
                 }
             }
             (Self::I16(planes), NarrowKernel::Windowed(_) | NarrowKernel::Terms) => {
-                for (plane, dst) in planes.iter().zip(acc) {
+                for (plane, dst) in live_planes(planes, acc) {
                     sparse_mul_acc_i16_narrow(plane, challenge, dst);
                 }
             }
@@ -296,12 +296,12 @@ impl<const D: usize> DigitPlaneSet<D> for DigitPlanes<'_, D> {
             let coefficients = &challenge.coeffs[term_range.clone()];
             match self {
                 Self::I8(planes) => {
-                    for (plane, dst) in planes.iter().zip(narrow.iter_mut()) {
+                    for (plane, dst) in live_planes(planes, narrow) {
                         sparse_mul_acc_narrow_terms(plane, positions, coefficients, dst);
                     }
                 }
                 Self::I16(planes) => {
-                    for (plane, dst) in planes.iter().zip(narrow.iter_mut()) {
+                    for (plane, dst) in live_planes(planes, narrow) {
                         sparse_mul_acc_i16_narrow_terms(plane, positions, coefficients, dst);
                     }
                 }
@@ -309,6 +309,25 @@ impl<const D: usize> DigitPlaneSet<D> for DigitPlanes<'_, D> {
             flush_narrow_accumulator(narrow, wide);
         }
     }
+}
+
+/// The digit planes that are not identically zero, each with its accumulator.
+///
+/// A zero plane adds nothing to its accumulator under any challenge, so it is
+/// skipped; the sums are the same integers. Small coefficients, such as the
+/// q24 entries of a typed setup prefix, leave most high planes of their
+/// balanced decomposition zero.
+#[inline]
+fn live_planes<'a, T, A, const D: usize>(
+    planes: &'a [[T; D]],
+    acc: &'a mut [A],
+) -> impl Iterator<Item = (&'a [T; D], &'a mut A)>
+where
+    T: Copy + Default + PartialEq + core::ops::BitOr<Output = T>,
+{
+    planes.iter().zip(acc).filter(|(plane, _)| {
+        plane.iter().fold(T::default(), |any, &digit| any | digit) != T::default()
+    })
 }
 
 #[inline]

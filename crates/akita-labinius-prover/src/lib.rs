@@ -13,6 +13,7 @@
 
 pub mod combined_kernel;
 pub mod fold_kernel;
+pub mod fold_kernel_wide;
 pub mod limb_commit_kernel;
 pub mod lowered;
 pub mod root;

@@ -10,7 +10,8 @@ use super::{
     PrimePlaneManifest, ScalarChallengeSupport,
 };
 use crate::native_root_relation::{
-    weigh_units, NativeRootWeights, ProfileBuilder, RootEq, RootWeightFamily, SegmentLanes,
+    digit_powers, weigh_units, NativeRootWeights, ProfileBuilder, RootEq, RootWeightFamily,
+    SegmentLanes,
 };
 use crate::root_repacking::RootCoefficientRepacking;
 
@@ -200,9 +201,226 @@ impl<E: Field> PrimePlaneWeights<E> {
         checked::mul_add(plane.polynomial, self.ring_rows, row / 4).ok_or(AkitaError::InvalidProof)
     }
 
+    pub(crate) fn is_interleaved(&self) -> bool {
+        self.response.is_interleaved() || self.plane_lanes.is_interleaved()
+    }
+
+    pub(crate) fn address_end(&self) -> Result<usize, AkitaError> {
+        Ok(self.response.end()?.max(self.plane_lanes.end()?))
+    }
+
+    /// Interleaved runs: the response sums `L_k = sum_c (-1)^c alpha^c
+    /// z[4c+k]` once per response run, and each plane run gives one kernel
+    /// `SRE(z, alpha)` and one reading `<omega, z>`; every element reads the
+    /// runs its digit lanes touch with their recomposed lane factors.
+    fn evaluate_interleaved(&self, eq: &RootEq<E>) -> Result<E, AkitaError> {
+        let response_eq = eq.segment(&self.response)?;
+        let plane_eq = eq.segment(&self.plane_lanes)?;
+        let mut signed = Vec::new();
+        signed
+            .try_reserve_exact(response_eq.runs())
+            .map_err(|_| AkitaError::InvalidProof)?;
+        for run in 0..response_eq.runs() {
+            let z = response_eq.coefficients(run)?;
+            let mut sums = [E::zero(); 4];
+            let mut power = E::one();
+            for c in 0..162 {
+                let sign = if c % 2 == 0 { power } else { -power };
+                for (k, slot) in sums.iter_mut().enumerate() {
+                    *slot += sign * *z.get(4 * c + k).ok_or(AkitaError::InvalidProof)?;
+                }
+                power *= self.alpha;
+            }
+            signed.push(sums);
+        }
+        let mut kernels = Vec::new();
+        let mut base_dots = Vec::new();
+        kernels
+            .try_reserve_exact(plane_eq.runs())
+            .and_then(|()| base_dots.try_reserve_exact(plane_eq.runs()))
+            .map_err(|_| AkitaError::InvalidProof)?;
+        for run in 0..plane_eq.runs() {
+            let window = plane_eq
+                .coefficients(run)?
+                .get(..162)
+                .ok_or(AkitaError::InvalidProof)?;
+            let mut kernel = [E::zero(); 162];
+            shifted_remainder_evaluations::<E, PlusTrinomial>(window, self.alpha, &mut kernel)
+                .map_err(|error| AkitaError::Internal(error.to_string()))?;
+            kernels.push(kernel);
+            base_dots.push(
+                self.reading
+                    .omega
+                    .iter()
+                    .zip(window)
+                    .fold(E::zero(), |sum, (&omega, &z)| sum + omega * z),
+            );
+        }
+        let mut sum = E::zero();
+        for (plane_index, plane) in self.planes.iter().enumerate() {
+            let mut response = E::zero();
+            for (quad, rows) in self.rows.chunks(4).enumerate() {
+                let element = checked::mul_add(plane.polynomial, self.ring_rows, quad)
+                    .ok_or(AkitaError::InvalidProof)?;
+                response_eq.digit_weights(element, |run, weight| {
+                    let lanes = rows
+                        .iter()
+                        .zip(signed.get(run).ok_or(AkitaError::InvalidProof)?)
+                        .fold(E::zero(), |acc, (&row, &l)| acc + row * l);
+                    response += weight * lanes;
+                    Ok(())
+                })?;
+            }
+            sum += plane.response * response;
+            let (mut reading, mut relation) = (E::zero(), E::zero());
+            for (column, &column_weight) in self.reading.columns.iter().enumerate() {
+                let element = checked::mul_add(plane_index, self.columns, column)
+                    .ok_or(AkitaError::InvalidProof)?;
+                let support = self.support(plane.polynomial, column)?;
+                let mut omega_sum = E::zero();
+                plane_eq.digit_weights(element, |run, weight| {
+                    let kernel = kernels.get(run).ok_or(AkitaError::InvalidProof)?;
+                    let dot = support.iter().try_fold(E::zero(), |dot, &(s, negative)| {
+                        let value = *kernel.get(s).ok_or(AkitaError::InvalidProof)?;
+                        Ok::<_, AkitaError>(if negative { dot - value } else { dot + value })
+                    })?;
+                    omega_sum += weight * *base_dots.get(run).ok_or(AkitaError::InvalidProof)?;
+                    relation += weight * dot;
+                    Ok(())
+                })?;
+                reading += column_weight * omega_sum;
+            }
+            sum += plane.reading * reading - plane.relation * relation;
+        }
+        Ok(sum)
+    }
+
+    /// Add both profiles to the interleaved lanes of a dense table, in
+    /// parallel over coefficient rows; digit `d` weighs `8^d` times its
+    /// profile entry.
+    pub(crate) fn fill_interleaved(&self, table: &mut [E]) -> Result<(), AkitaError> {
+        let response_digits = self.response.digits();
+        let plane_digits = self.plane_lanes.digits();
+        let response_powers = digit_powers(response_digits, self.response.radix(), E::one());
+        let plane_powers = digit_powers(plane_digits, self.plane_lanes.radix(), E::one());
+        let quads = checked::exact_div(self.rows.len(), 4).ok_or(AkitaError::InvalidProof)?;
+        let lane_range = |first: usize, count: usize, digits: usize| {
+            checked::product([first, digits])
+                .zip(checked::sum([first, count]).and_then(|end| checked::product([end, digits])))
+                .map(|(start, end)| start..end)
+                .ok_or(AkitaError::InvalidProof)
+        };
+        for (plane_index, plane) in self.planes.iter().enumerate() {
+            if !plane.response.is_zero() {
+                let alternating =
+                    std::iter::successors(Some(plane.response), |&power| Some(-power * self.alpha))
+                        .take(162)
+                        .collect::<Vec<_>>();
+                let first = self.row_element(plane, 0)?;
+                self.response.fill_lanes(
+                    table,
+                    lane_range(first, quads, response_digits)?,
+                    None,
+                    648,
+                    |lane, packed| {
+                        let row = self
+                            .rows
+                            .get(4 * (lane / response_digits - first) + packed % 4)
+                            .ok_or(AkitaError::InvalidProof)?;
+                        let power = alternating
+                            .get(packed / 4)
+                            .zip(response_powers.get(lane % response_digits));
+                        let (&power, &digit_power) = power.ok_or(AkitaError::InvalidProof)?;
+                        Ok(*row * power * digit_power)
+                    },
+                )?;
+            }
+            let profiles =
+                weigh_units(0..self.columns, |column| self.plane_profile(plane, column))?;
+            let first =
+                checked::product([plane_index, self.columns]).ok_or(AkitaError::InvalidProof)?;
+            self.plane_lanes.fill_lanes(
+                table,
+                lane_range(first, self.columns, plane_digits)?,
+                None,
+                162,
+                |lane, coefficient| {
+                    let value = profiles
+                        .get(lane / plane_digits - first)
+                        .and_then(|profile| profile.get(coefficient));
+                    let (&value, &power) = value
+                        .zip(plane_powers.get(lane % plane_digits))
+                        .ok_or(AkitaError::InvalidProof)?;
+                    Ok(value * power)
+                },
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Stream both profiles onto interleaved lanes, coefficient-major within
+    /// groups of lanes; digit `d` weighs `8^d` times its profile entry.
+    pub(crate) fn visit_interleaved(
+        &self,
+        mut visit: impl FnMut(usize, E) -> Result<(), AkitaError>,
+    ) -> Result<(), AkitaError> {
+        let response_powers = digit_powers(self.response.digits(), self.response.radix(), E::one());
+        let plane_powers = digit_powers(
+            self.plane_lanes.digits(),
+            self.plane_lanes.radix(),
+            E::one(),
+        );
+        let quads = checked::exact_div(self.rows.len(), 4).ok_or(AkitaError::InvalidProof)?;
+        for (plane_index, plane) in self.planes.iter().enumerate() {
+            if !plane.response.is_zero() {
+                let alternating =
+                    std::iter::successors(Some(plane.response), |&power| Some(-power * self.alpha))
+                        .take(162)
+                        .collect::<Vec<_>>();
+                let first = self.row_element(plane, 0)?;
+                self.response.visit_elements(
+                    first..checked::sum([first, quads]).ok_or(AkitaError::InvalidProof)?,
+                    648,
+                    |element, digit, packed| {
+                        let row = self
+                            .rows
+                            .get(4 * (element - first) + packed % 4)
+                            .ok_or(AkitaError::InvalidProof)?;
+                        let power = alternating.get(packed / 4).zip(response_powers.get(digit));
+                        let (&power, &digit_power) = power.ok_or(AkitaError::InvalidProof)?;
+                        Ok(*row * power * digit_power)
+                    },
+                    &mut visit,
+                )?;
+            }
+            let profiles =
+                weigh_units(0..self.columns, |column| self.plane_profile(plane, column))?;
+            let first =
+                checked::product([plane_index, self.columns]).ok_or(AkitaError::InvalidProof)?;
+            self.plane_lanes.visit_elements(
+                first..checked::sum([first, self.columns]).ok_or(AkitaError::InvalidProof)?,
+                162,
+                |element, digit, coefficient| {
+                    let value = profiles
+                        .get(element - first)
+                        .and_then(|profile| profile.get(coefficient));
+                    let (&value, &power) = value
+                        .zip(plane_powers.get(digit))
+                        .ok_or(AkitaError::InvalidProof)?;
+                    Ok(value * power)
+                },
+                &mut visit,
+            )?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn evaluate(&self, eq: &RootEq<E>) -> Result<E, AkitaError> {
+        if self.is_interleaved() {
+            return self.evaluate_interleaved(eq);
+        }
         let low = eq.low();
-        let stride = self.plane_lanes.stride();
+        let stride = self.plane_lanes.stride()?;
         if low.len() < 648 || !low.len().is_multiple_of(stride) || stride < 162 {
             return Err(AkitaError::InvalidSetup(
                 "prime plane lanes differ from the equality blocks".into(),

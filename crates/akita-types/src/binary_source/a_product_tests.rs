@@ -1,5 +1,7 @@
 use super::*;
-use crate::binary_source::{BinaryCommitmentProfiles, BinaryIndexMap, BinarySourceDescriptor};
+use crate::binary_source::{
+    BinaryCommitmentProfiles, BinaryIndexMap, BinarySourceDescriptor, RootLaneLayout,
+};
 use akita_params::binary_setup::BinaryFieldProfile;
 use jolt_field::{One, Prime128Offset275 as F, Ring, Zero};
 use rand::{rngs::StdRng, Rng, SeedableRng};
@@ -9,6 +11,15 @@ fn plan(rows: usize, rank: usize) -> BinaryRootWitnessPlan {
 }
 
 fn group_plan(rows: usize, rank: usize, owners: usize) -> BinaryRootWitnessPlan {
+    layout_plan(rows, rank, owners, RootLaneLayout::PaddedStride)
+}
+
+fn layout_plan(
+    rows: usize,
+    rank: usize,
+    owners: usize,
+    layout: RootLaneLayout,
+) -> BinaryRootWitnessPlan {
     let index = BinaryIndexMap::new(128, 1, 4 * rows, 1).unwrap();
     let descriptor = BinarySourceDescriptor::new(
         index,
@@ -18,7 +29,8 @@ fn group_plan(rows: usize, rank: usize, owners: usize) -> BinaryRootWitnessPlan 
             b: [3; 32],
         },
     )
-    .unwrap();
+    .unwrap()
+    .with_root_lane_layout(layout);
     BinaryRootWitnessPlan::for_profile(&descriptor, rank, 64, BinaryFieldProfile::P128, true, 0)
         .unwrap()
 }
@@ -148,100 +160,171 @@ fn stage3_rho_boundary_matches_coefficient_functional() {
 #[test]
 fn stage3_a_product_matches_independent_signed_remainder_and_response_digits() {
     let mut rng = StdRng::seed_from_u64(0xa753_0239);
-    for owners in [1, 2] {
-        for rows in [1usize, 2, 4, 8] {
-            for rank in [1usize, 3] {
-                let plan = group_plan(rows.next_power_of_two(), rank, owners);
-                let row_stride = rank.next_power_of_two() * STRIDE;
-                let prefix_len = (rows * row_stride).next_power_of_two() * 2;
-                let point = (0..plan.repacking().domain_len().trailing_zeros())
-                    .map(|_| random_scalar(&mut rng))
-                    .collect::<Vec<_>>();
-                let rho = (0..owners * rank)
-                    .map(|_| core::array::from_fn(|_| random_scalar(&mut rng)))
-                    .collect::<Vec<_>>();
-                let matrix = (0..rank)
-                    .map(|_| {
-                        (0..rows)
-                            .map(|_| core::array::from_fn(|_| rng.gen_range(-31..=31)))
-                            .collect::<Vec<_>>()
-                    })
-                    .collect::<Vec<_>>();
-                let product = BinaryAProduct::new(&plan, &rho, &point, prefix_len).unwrap();
-                let (index, coefficient) = product.factors().unwrap();
-                let direct_weights = direct_response_weights(&matrix, &rho);
-                let mut direct_at_point = F::zero();
-                for (j, weights) in direct_weights.iter().enumerate() {
-                    let element = (j / rows) * rows.next_power_of_two() + j % rows;
-                    let mut digit_power = F::one();
-                    for digit in 0..4 {
-                        for (k, &weight) in weights.iter().enumerate() {
-                            let address = plan
-                                .repacking()
-                                .coefficient_address(0, element, digit, k)
-                                .unwrap();
-                            direct_at_point +=
-                                eq_eval_at_index(&point, address) * digit_power * weight;
-                        }
-                        digit_power *= F::from_u64(8);
-                    }
+    // Interleaved: two owners share one response run; three owners give
+    // three runs of one owner each.
+    for (layout, owner_counts) in [
+        (RootLaneLayout::PaddedStride, &[1, 2][..]),
+        (RootLaneLayout::InterleavedRuns, &[1, 2, 3][..]),
+    ] {
+        for &owners in owner_counts {
+            for rows in [1usize, 2, 4, 8] {
+                for rank in [1usize, 3] {
+                    let plan = layout_plan(rows.next_power_of_two(), rank, owners, layout);
+                    assert_a_product_matches_reference(&plan, rows, rank, owners, &mut rng);
                 }
-                assert_eq!(
-                    matrix_claim(&matrix, &index, &coefficient),
-                    direct_at_point,
-                    "rows={rows}, rank={rank}"
-                );
-
-                // Contract arbitrary response digits at their actual repacking addresses.
-                let mut table = vec![0i128; plan.repacking().domain_len()];
-                let mut response = vec![[0i128; DEGREE]; owners * rows];
-                let mut weight_claim = F::zero();
-                for (j, response) in response.iter_mut().enumerate() {
-                    let element = (j / rows) * rows.next_power_of_two() + j % rows;
-                    let mut digit_power = 1i128;
-                    for digit in 0..4 {
-                        for (k, response) in response.iter_mut().enumerate() {
-                            let address = plan
-                                .repacking()
-                                .coefficient_address(0, element, digit, k)
-                                .unwrap();
-                            table[address] = rng.gen_range(-4..=3);
-                            *response += digit_power * table[address];
-                            weight_claim +=
-                                direct_weights[j][k] * F::from_i128(digit_power * table[address]);
-                        }
-                        digit_power *= 8;
-                    }
-                }
-                let mut rem_claim = F::zero();
-                for (owner, owner_rho) in rho.chunks_exact(rank).enumerate() {
-                    for (matrix_row, rho) in matrix.iter().zip(owner_rho) {
-                        let mut convolution = vec![0i128; 2 * DEGREE - 1];
-                        for (entry, response) in matrix_row
-                            .iter()
-                            .zip(&response[owner * rows..(owner + 1) * rows])
-                        {
-                            for (s, &a) in entry.iter().enumerate() {
-                                for (k, &z) in response.iter().enumerate() {
-                                    convolution[s + k] += a * z;
-                                }
-                            }
-                        }
-                        rem_claim += signed_remainder(convolution)
-                            .into_iter()
-                            .zip(rho)
-                            .fold(F::zero(), |sum, (value, &rho)| {
-                                sum + F::from_i128(value) * rho
-                            });
-                    }
-                }
-                assert_eq!(
-                    weight_claim, rem_claim,
-                    "response contraction owners={owners}, rows={rows}, rank={rank}"
-                );
             }
         }
     }
+}
+
+/// The Stage 3 A product over several polynomials and several test-only A
+/// blocks, padded and interleaved: the A owners `o = p G + g` take the place
+/// of polynomials, A has the block width, and owner `o` reads response rows
+/// `o m_A .. (o + 1) m_A` (block `g` of polynomial `p`). The same independent
+/// signed remainder and response-digit contraction as for one block.
+#[test]
+fn stage3_a_product_matches_independent_reference_over_a_blocks() {
+    let mut rng = StdRng::seed_from_u64(0xb10c_a753);
+    for layout in [
+        RootLaneLayout::PaddedStride,
+        RootLaneLayout::InterleavedRuns,
+    ] {
+        for (polynomials, blocks) in [(1usize, 2usize), (2, 2), (3, 4), (2, 4)] {
+            for block_rows in [1usize, 2, 4] {
+                for rank in [1usize, 3] {
+                    let index = BinaryIndexMap::new(128, 1, 4 * block_rows * blocks, 1)
+                        .unwrap()
+                        .with_a_block_rows(block_rows)
+                        .unwrap();
+                    assert_eq!(index.a_blocks(), blocks);
+                    let descriptor = BinarySourceDescriptor::new(
+                        index,
+                        (0..polynomials).map(|p| [p as u8 + 1; 32]).collect(),
+                        BinaryCommitmentProfiles {
+                            a: [2; 32],
+                            b: [3; 32],
+                        },
+                    )
+                    .unwrap()
+                    .with_root_lane_layout(layout);
+                    let plan = BinaryRootWitnessPlan::for_profile(
+                        &descriptor,
+                        rank,
+                        64,
+                        BinaryFieldProfile::P128,
+                        true,
+                        0,
+                    )
+                    .unwrap();
+                    assert_a_product_matches_reference(
+                        &plan,
+                        block_rows,
+                        rank,
+                        polynomials * blocks,
+                        &mut rng,
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// `owners` A owners of `rows` A rows each: the A product's index and
+/// coefficient factors evaluate the matrix claim of the direct response
+/// weights at the plan's point, and those weights contract arbitrary response
+/// digits at their repacking addresses to the independent signed remainder.
+fn assert_a_product_matches_reference(
+    plan: &BinaryRootWitnessPlan,
+    rows: usize,
+    rank: usize,
+    owners: usize,
+    rng: &mut StdRng,
+) {
+    let row_stride = rank.next_power_of_two() * STRIDE;
+    let prefix_len = (rows * row_stride).next_power_of_two() * 2;
+    let point = (0..plan.repacking().domain_len().trailing_zeros())
+        .map(|_| random_scalar(rng))
+        .collect::<Vec<_>>();
+    let rho = (0..owners * rank)
+        .map(|_| core::array::from_fn(|_| random_scalar(rng)))
+        .collect::<Vec<_>>();
+    let matrix = (0..rank)
+        .map(|_| {
+            (0..rows)
+                .map(|_| core::array::from_fn(|_| rng.gen_range(-31..=31)))
+                .collect::<Vec<_>>()
+        })
+        .collect::<Vec<_>>();
+    let product = BinaryAProduct::new(plan, &rho, &point, prefix_len).unwrap();
+    let (index, coefficient) = product.factors().unwrap();
+    let direct_weights = direct_response_weights(&matrix, &rho);
+    let mut direct_at_point = F::zero();
+    for (j, weights) in direct_weights.iter().enumerate() {
+        let element = (j / rows) * rows.next_power_of_two() + j % rows;
+        let mut digit_power = F::one();
+        for digit in 0..4 {
+            for (k, &weight) in weights.iter().enumerate() {
+                let address = plan
+                    .repacking()
+                    .coefficient_address(0, element, digit, k)
+                    .unwrap();
+                direct_at_point += eq_eval_at_index(&point, address) * digit_power * weight;
+            }
+            digit_power *= F::from_u64(8);
+        }
+    }
+    assert_eq!(
+        matrix_claim(&matrix, &index, &coefficient),
+        direct_at_point,
+        "owners={owners}, rows={rows}, rank={rank}"
+    );
+
+    // Contract arbitrary response digits at their actual repacking addresses.
+    let mut table = vec![0i128; plan.repacking().domain_len()];
+    let mut response = vec![[0i128; DEGREE]; owners * rows];
+    let mut weight_claim = F::zero();
+    for (j, response) in response.iter_mut().enumerate() {
+        let element = (j / rows) * rows.next_power_of_two() + j % rows;
+        let mut digit_power = 1i128;
+        for digit in 0..4 {
+            for (k, response) in response.iter_mut().enumerate() {
+                let address = plan
+                    .repacking()
+                    .coefficient_address(0, element, digit, k)
+                    .unwrap();
+                table[address] = rng.gen_range(-4..=3);
+                *response += digit_power * table[address];
+                weight_claim += direct_weights[j][k] * F::from_i128(digit_power * table[address]);
+            }
+            digit_power *= 8;
+        }
+    }
+    let mut rem_claim = F::zero();
+    for (owner, owner_rho) in rho.chunks_exact(rank).enumerate() {
+        for (matrix_row, rho) in matrix.iter().zip(owner_rho) {
+            let mut convolution = vec![0i128; 2 * DEGREE - 1];
+            for (entry, response) in matrix_row
+                .iter()
+                .zip(&response[owner * rows..(owner + 1) * rows])
+            {
+                for (s, &a) in entry.iter().enumerate() {
+                    for (k, &z) in response.iter().enumerate() {
+                        convolution[s + k] += a * z;
+                    }
+                }
+            }
+            rem_claim += signed_remainder(convolution)
+                .into_iter()
+                .zip(rho)
+                .fold(F::zero(), |sum, (value, &rho)| {
+                    sum + F::from_i128(value) * rho
+                });
+        }
+    }
+    assert_eq!(
+        weight_claim, rem_claim,
+        "response contraction owners={owners}, rows={rows}, rank={rank}"
+    );
 }
 
 #[test]

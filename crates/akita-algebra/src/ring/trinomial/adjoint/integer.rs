@@ -44,6 +44,40 @@ impl Scratch {
 }
 
 impl<const D: usize, M: TrinomialModulus> TrinomialAdjoint<D, M> {
+    /// Prepare fixed integer rows for [`Self::apply_prepared_rows`].
+    ///
+    /// Only the cyclotomic degree-648 trinomial has the limb-domain route.
+    /// Every coefficient must have absolute value at most `bound`; this is
+    /// checked here once instead of on every application.
+    pub fn prepare_integer_rows(
+        &self,
+        rows: &[Vec<[i128; D]>],
+        bound: u128,
+    ) -> Result<trace::PreparedTraceRows, AkitaError> {
+        if M::MIDDLE_COEFFICIENT >= 0 {
+            return Err(AkitaError::InvalidInput(
+                "prepared adjoint rows need the cyclotomic 648 trinomial".into(),
+            ));
+        }
+        trace::prepare_rows(rows, bound)
+    }
+
+    /// [`Self::apply_integer_rows`] over rows prepared once by
+    /// [`Self::prepare_integer_rows`]; the result is identical.
+    pub fn apply_prepared_rows<F: Field>(
+        &self,
+        rho: &[[F; D]],
+        rows: &trace::PreparedTraceRows,
+        canonical: fn(&F) -> Option<u128>,
+    ) -> Result<Vec<[F; D]>, AkitaError> {
+        if M::MIDDLE_COEFFICIENT >= 0 || rho.is_empty() || rho.len() != rows.rank() {
+            return Err(AkitaError::InvalidInput(
+                "prepared adjoint rows differ from their functionals".into(),
+            ));
+        }
+        trace::apply_prepared_rows(rho, rows, canonical)
+    }
+
     /// Return `h_j = sum_i adj(rho[i], rows[i][j])` for every column `j`.
     ///
     /// Every row holds the same number of columns, and every coefficient has

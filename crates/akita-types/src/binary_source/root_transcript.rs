@@ -119,7 +119,7 @@ const BATCH_CHALLENGE_CHUNK: usize = 1 << 18;
 
 /// Run the root's Tau1 proof of work, then draw its `count` independent batch
 /// coefficients as consecutive challenge messages of at most
-/// [`BATCH_CHALLENGE_CHUNK`] elements at that site.
+/// `BATCH_CHALLENGE_CHUNK` elements at that site.
 pub fn binary_root_batch_challenges<E, G>(
     grinding: &mut G,
     count: usize,
@@ -258,13 +258,39 @@ pub(crate) fn binary_root_family() -> Result<FoldChallengeFamily, AkitaError> {
 }
 
 /// Draw the one root response family on the current transcript or its nonce preview.
+///
+/// The `columns * polynomials` coordinates decode from one direct transcript
+/// tape squeezed right after the response nonce. `None` means the tape ran
+/// out of accepted ranks: a prover tries its next nonce, while the verifier
+/// draw rejects before returning.
 pub fn binary_root_challenges(
     draw: &mut impl FoldDraw,
     columns: usize,
     polynomials: usize,
-) -> Result<Challenges, AkitaError> {
-    draw.draw_fold_challenges(&binary_root_family()?, columns, polynomials)?
-        .ok_or_else(|| AkitaError::Internal("binary root family has no rejection".into()))
+) -> Result<Option<Challenges>, AkitaError> {
+    draw.draw_fold_challenges(&binary_root_family()?, columns, polynomials)
+}
+
+/// Squeeze the root column tape exactly as [`binary_root_challenges`] does,
+/// without decoding it; [`decode_binary_root_tape`] then yields the same
+/// challenges. A verifier may decode while it replays later messages.
+pub fn binary_root_tape(
+    draw: &mut impl FoldDraw,
+    columns: usize,
+    polynomials: usize,
+) -> Result<Option<Vec<u8>>, AkitaError> {
+    let family = binary_root_family()?;
+    let len = family.binary_root_tape_len(columns, polynomials)?;
+    draw.draw_message(len, |tape| Ok(Some(tape.to_vec())))
+}
+
+/// Decode a tape squeezed by [`binary_root_tape`].
+pub fn decode_binary_root_tape(
+    tape: &[u8],
+    columns: usize,
+    polynomials: usize,
+) -> Result<Option<Challenges>, AkitaError> {
+    binary_root_family()?.decode_binary_root_tape(tape, columns, polynomials)
 }
 
 #[cfg(test)]
@@ -334,3 +360,7 @@ mod p64_tests {
 #[cfg(all(test, feature = "prover", feature = "transcript-keccak"))]
 #[path = "root_transcript/legacy_pin_tests.rs"]
 mod legacy_pin_tests;
+
+#[cfg(all(test, feature = "prover"))]
+#[path = "root_transcript/direct_tape_tests.rs"]
+mod direct_tape_tests;

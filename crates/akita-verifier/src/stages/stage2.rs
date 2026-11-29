@@ -366,19 +366,51 @@ where
     F: Field + CanonicalEncoding,
     E: ExtField<F> + ChallengeCodec,
 {
+    replay_stage2_core(
+        stage1,
+        relation_claim,
+        opening_semantics,
+        shape,
+        |input_claim, shape| {
+            let mut channel = akita_types::GrindingSumcheckVerifier::<F, E>::new(
+                grinding,
+                akita_params::SumcheckProtocol::Stage2,
+                level,
+                0,
+            );
+            let replay = akita_sumcheck::verify_sumcheck_rounds::<F, E, _>(
+                &mut channel,
+                0,
+                input_claim,
+                shape,
+            )?;
+            let witness_eval = akita_types::stage2_w_eval::<F, E, _>(grinding, level, E::zero())?;
+            Ok((replay, witness_eval))
+        },
+    )
+}
+
+/// Shared input-claim assembly and replay result checks. Each enclosing
+/// transport performs the canonical sumcheck and exchanges its witness endpoint
+/// inside this single callback; no transcript or alternate equations are added.
+pub(crate) fn replay_stage2_core<E: Field>(
+    stage1: &Stage1Replay<'_, E>,
+    relation_claim: E,
+    opening_semantics: &Stage2OpeningSemantics<'_, E>,
+    shape: akita_sumcheck::SumcheckShape,
+    replay: impl FnOnce(
+        E,
+        akita_sumcheck::SumcheckShape,
+    ) -> Result<(akita_sumcheck::SumcheckRoundResult<E>, E), AkitaError>,
+) -> Result<Stage2RoundReplay<E>, AkitaError> {
     let input_claim = stage1.batching_coeff * stage1.range_image_evaluation
         + relation_claim
         + opening_semantics.opening_claim()
         + stage1.physical_l2_claim;
-    let mut channel = akita_types::GrindingSumcheckVerifier::<F, E>::new(
-        grinding,
-        akita_params::SumcheckProtocol::Stage2,
-        level,
-        0,
-    );
-    let replay =
-        akita_sumcheck::verify_sumcheck_rounds::<F, E, _>(&mut channel, 0, input_claim, shape)?;
-    let witness_eval = akita_types::stage2_w_eval::<F, E, _>(grinding, level, E::zero())?;
+    let (replay, witness_eval) = replay(input_claim, shape)?;
+    if replay.challenges.len() != shape.num_rounds() {
+        return Err(AkitaError::InvalidProof);
+    }
     Ok(Stage2RoundReplay {
         output_claim: replay.output_claim,
         challenges: replay.challenges,
@@ -700,6 +732,60 @@ mod tests {
             verifier.opening_semantics.opening_claim(),
             batch.groups()[0].scalar_claim_weight() * scalar_opening
         );
+        let stage1 = Stage1Replay {
+            batching_coeff: E::from_u64(3),
+            compression: Stage2CompressionOracle::Raw,
+            range_image_evaluation: E::from_u64(7),
+            stage1_point: vec![E::zero(); domain.num_vars()],
+            physical_l2_claim: E::from_u64(13),
+            physical_l2_families: Vec::new(),
+        };
+        let shape = akita_sumcheck::SumcheckShape::new(domain.num_vars(), 3).unwrap();
+        let replay = replay_stage2_core(
+            &stage1,
+            E::from_u64(11),
+            &verifier.opening_semantics,
+            shape,
+            |claim, actual| {
+                assert_eq!(
+                    claim,
+                    E::from_u64(45) + verifier.opening_semantics.opening_claim()
+                );
+                assert_eq!(actual.num_rounds(), domain.num_vars());
+                Ok((
+                    akita_sumcheck::SumcheckRoundResult {
+                        output_claim: E::from_u64(17),
+                        challenges: vec![E::from_u64(2); domain.num_vars()],
+                    },
+                    E::from_u64(23),
+                ))
+            },
+        )
+        .unwrap();
+        assert_eq!(replay.output_claim, E::from_u64(17));
+        assert_eq!(replay.witness_eval, E::from_u64(23));
+        assert!(replay_stage2_core(
+            &stage1,
+            E::zero(),
+            &verifier.opening_semantics,
+            shape,
+            |_, _| Err(AkitaError::InvalidProof)
+        )
+        .is_err());
+        assert!(replay_stage2_core(
+            &stage1,
+            E::zero(),
+            &verifier.opening_semantics,
+            shape,
+            |_, _| Ok((
+                akita_sumcheck::SumcheckRoundResult {
+                    output_claim: E::zero(),
+                    challenges: Vec::new()
+                },
+                E::zero()
+            ))
+        )
+        .is_err());
         let point = (0..domain.num_vars())
             .map(|index| E::from_u64(29 + index as u64))
             .collect::<Vec<_>>();

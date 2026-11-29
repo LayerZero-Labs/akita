@@ -3,7 +3,8 @@
 use super::poly::DensePoly;
 use super::views::{DenseBatchView, DenseView};
 use crate::arithmetic::coefficient_packing::{
-    coefficient_packing_partials_from_position_source, FusedPackingWeights,
+    coefficient_packing_partials_from_position_source,
+    coefficient_packing_partials_from_small_source, FusedPackingWeights,
 };
 use crate::opaque::DecomposeFoldWitness;
 use crate::opaque::{aggregate_decompose_fold_witnesses, CpuFoldResponses};
@@ -13,7 +14,7 @@ use crate::opaque::{
     SubringCoefficientPackingPartials, SubringCoefficientPackingPlan,
 };
 use crate::opaque::{OpeningBatchKernel, OpeningFoldKernel, OpeningFoldOutput};
-use crate::sources::block_digits::{RingValueSource, RingValues};
+use crate::sources::block_digits::{PackedDigits, RingValueSource, RingValues};
 use akita_error::{checked, AkitaError};
 use jolt_field::{CanonicalEncoding, ExtField, Field, MulBaseUnreduced};
 
@@ -35,8 +36,7 @@ where
         }
         let num_live_blocks = source
             .poly
-            .ring_coeffs::<D>()?
-            .len()
+            .num_ring_elems_at(D)
             .div_ceil(num_positions_per_block);
         plan.validate::<D>(num_live_blocks)?;
         let (eval, folded) = match plan {
@@ -72,8 +72,7 @@ where
         }
         let num_live_blocks = source
             .poly
-            .ring_coeffs::<D>()?
-            .len()
+            .num_ring_elems_at(D)
             .div_ceil(plan.num_positions_per_block);
         if plan.challenges.len() != num_live_blocks {
             return Err(AkitaError::InvalidSize {
@@ -189,19 +188,16 @@ where
         .polys
         .iter()
         .map(|poly| {
-            let rings = poly.ring_coeffs::<D>()?;
-            // Dense roots authenticate the complete Boolean hypercube, so
-            // every stored ring is live. Exact-prefix storage is reserved
-            // for recursive witness views.
-            if rings.len() != point.num_live_positions() {
+            let rings = poly.nonzero_ring_coeffs::<D>()?;
+            // Stored zeros may be omitted, but the authenticated domain is full.
+            let logical_rings = poly.num_ring_elems_at(D);
+            if logical_rings != point.num_live_positions() {
                 return Err(AkitaError::InvalidSize {
                     expected: point.num_live_positions(),
-                    actual: rings.len(),
+                    actual: logical_rings,
                 });
             }
-            let live_coeff_len = checked::product([rings.len(), D]).ok_or_else(|| {
-                AkitaError::InvalidInput("dense coefficient-packing extent overflow".into())
-            })?;
+            let live_coeff_len = poly.nonzero_coeff_len();
             let coordinates = seam_packing_partials(
                 &rings,
                 live_coeff_len,
@@ -215,6 +211,60 @@ where
             )
         })
         .collect()
+}
+
+/// [`seam_packing_partials`] over packed signed digits, through the
+/// small-integer construction wherever delayed full products are not exact
+/// (`!E::SUM_IS_EXACT`: the 128-bit primes, Fp32 and Fp64 as their own
+/// extension, and the identity-shaped extensions over them): the same
+/// partials, without a full field reduction per digit. Fields whose delayed
+/// full products are exact keep the generic loop.
+pub(crate) fn digit_seam_packing_partials<F, E, const D: usize>(
+    source: &PackedDigits<'_>,
+    live_coeff_len: usize,
+    source_num_vars: usize,
+    fused_weights: &FusedPackingWeights<'_, E>,
+) -> Result<Vec<F>, AkitaError>
+where
+    F: Field,
+    E: ExtField<F> + akita_types::FpExtEncoding<F> + MulBaseUnreduced<F>,
+{
+    // Fields with exact delayed full products keep their generic loop.
+    if E::SUM_IS_EXACT {
+        return seam_packing_partials::<F, E, _, D>(
+            source,
+            live_coeff_len,
+            source_num_vars,
+            fused_weights,
+        );
+    }
+    let full_len = checked::product([source.num_rings, D]).ok_or_else(|| {
+        AkitaError::InvalidInput("coefficient-packing source extent overflow".into())
+    })?;
+    let values = |position| RingValueSource::<F, D>::values(source, position);
+    if live_coeff_len == full_len {
+        coefficient_packing_partials_from_small_source::<F, E, _, D>(
+            fused_weights,
+            source_num_vars,
+            live_coeff_len.div_ceil(D),
+            values,
+            |_, coefficient, digits: &[i8; D]| digits[coefficient],
+        )
+    } else {
+        coefficient_packing_partials_from_small_source::<F, E, _, D>(
+            fused_weights,
+            source_num_vars,
+            live_coeff_len.div_ceil(D),
+            values,
+            |position, coefficient, digits: &[i8; D]| {
+                if position * D + coefficient < live_coeff_len {
+                    digits[coefficient]
+                } else {
+                    0
+                }
+            },
+        )
+    }
 }
 
 pub(crate) fn seam_packing_partials<F, E, S, const D: usize>(
@@ -235,6 +285,7 @@ where
         coefficient_packing_partials_from_position_source::<F, E, _, D>(
             fused_weights,
             source_num_vars,
+            live_coeff_len.div_ceil(D),
             |position| source.values(position),
             |_, coefficient, values| values.coeff(coefficient),
         )
@@ -242,6 +293,7 @@ where
         coefficient_packing_partials_from_position_source::<F, E, _, D>(
             fused_weights,
             source_num_vars,
+            live_coeff_len.div_ceil(D),
             |position| source.values(position),
             |position, coefficient, values| {
                 let flat_index = position * D + coefficient;

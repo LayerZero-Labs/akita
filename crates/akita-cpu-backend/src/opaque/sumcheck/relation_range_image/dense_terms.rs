@@ -16,12 +16,14 @@ impl<E: Field + Ring + Unreduced> RelationRangeImageProver<E> {
                 .view()
                 .get(index)
                 .map_or_else(E::zero, |w| E::from_i64(i64::from(w))),
+            WitnessState::CompactFolded(witness) => witness.value_or_zero(witness.view(), index),
             WitnessState::FoldedSuffix(witness) => {
                 witness.get(index).copied().unwrap_or_else(E::zero)
             }
         };
         let witness_len = match witness {
             WitnessState::CompactPrefix(witness) => witness.len(),
+            WitnessState::CompactFolded(witness) => witness.len(),
             WitnessState::FoldedSuffix(witness) => witness.len(),
         };
         let mut at_zero = E::zero();
@@ -172,26 +174,43 @@ impl<E: Field + Ring + Unreduced> RelationRoundState<E> {
         )
     }
 
-    #[tracing::instrument(
-        skip_all,
-        name = "RelationRangeImageProver::compute_folded_dense_round_terms"
-    )]
     fn compute_folded_dense_round_terms_with(
         &self,
         folded_witness: &[E],
         live_pairs: usize,
         relation_pair: impl Fn(usize) -> (E, E) + Sync,
     ) -> (NormRoundTerms<'_, E>, RoundMessage<E>) {
+        self.compute_folded_dense_round_terms_at(
+            |index| folded_witness.get(index).copied().unwrap_or_else(E::zero),
+            live_pairs,
+            relation_pair,
+        )
+    }
+
+    /// The folded dense round over the witness entries `witness_at(index)`,
+    /// zero past the live pairs, as a materialized folded table reads. Both
+    /// the materialized and the deferred rounds pass through here, so the span
+    /// covers them.
+    #[tracing::instrument(
+        skip_all,
+        name = "RelationRangeImageProver::compute_folded_dense_round_terms"
+    )]
+    fn compute_folded_dense_round_terms_at(
+        &self,
+        witness_at: impl Fn(usize) -> E + Sync,
+        live_pairs: usize,
+        relation_pair: impl Fn(usize) -> (E, E) + Sync,
+    ) -> (NormRoundTerms<'_, E>, RoundMessage<E>) {
         let recovery = self.split_eq.prepare_linear_q_recovery();
         let (norm, relation) = if recovery.is_some() {
             self.compute_folded_dense_round_terms_with_skip_linear::<true>(
-                folded_witness,
+                witness_at,
                 live_pairs,
                 relation_pair,
             )
         } else {
             self.compute_folded_dense_round_terms_with_skip_linear::<false>(
-                folded_witness,
+                witness_at,
                 live_pairs,
                 relation_pair,
             )
@@ -201,7 +220,7 @@ impl<E: Field + Ring + Unreduced> RelationRoundState<E> {
 
     fn compute_folded_dense_round_terms_with_skip_linear<const SKIP_LINEAR: bool>(
         &self,
-        folded_witness: &[E],
+        witness_at: impl Fn(usize) -> E + Sync,
         live_pairs: usize,
         relation_pair: impl Fn(usize) -> (E, E) + Sync,
     ) -> ([E; 3], RoundMessage<E>) {
@@ -223,11 +242,8 @@ impl<E: Field + Ring + Unreduced> RelationRoundState<E> {
                 if j >= live_pairs {
                     break;
                 }
-                let w0 = folded_witness.get(2 * j).copied().unwrap_or_else(E::zero);
-                let w1 = folded_witness
-                    .get(2 * j + 1)
-                    .copied()
-                    .unwrap_or_else(E::zero);
+                let w0 = witness_at(2 * j);
+                let w1 = witness_at(2 * j + 1);
                 let dw = w1 - w0;
 
                 inner_virt.add(w0, dw, e_in);
@@ -284,6 +300,14 @@ impl<E: Field + Ring + Unreduced> RelationRoundState<E> {
                 self.compute_round_compact_dense_terms_with(
                     compact_witness,
                     compact_witness.len().div_ceil(2),
+                    relation_pair,
+                )
+            }
+            WitnessState::CompactFolded(compact) => {
+                let view = compact.view();
+                self.compute_folded_dense_round_terms_at(
+                    |index| compact.value_or_zero(view, index),
+                    compact.len().div_ceil(2),
                     relation_pair,
                 )
             }

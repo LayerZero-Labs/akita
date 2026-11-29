@@ -11,6 +11,9 @@ mod coefficient_packing;
 mod extension_claim;
 mod single_field;
 
+#[cfg(feature = "labinius-trinomial")]
+pub(crate) use coefficient_packing::prepare_coefficient_packing_points;
+
 pub(crate) use coefficient_packing::{
     verify_coefficient_packing_root_prefix, verify_coefficient_packing_suffix_prefix,
 };
@@ -51,16 +54,30 @@ where
     F: Field + CanonicalEncoding,
     E: ExtField<F> + ChallengeCodec,
 {
+    finalize_claims_core(opening_shape, material, || {
+        akita_types::row_coefficients::<F, E, _>(
+            opening_shape,
+            akita_params::GrindingSite::EvaluationBatch { level },
+            grinding,
+        )
+    })
+}
+
+/// Canonical claim assembly with one transport-owned batch acquisition.
+pub(crate) fn finalize_claims_core<F: Field, E: ExtField<F>>(
+    opening_shape: &OpeningClaimsLayout,
+    material: FoldClaimMaterial<F, E>,
+    coefficients: impl FnOnce() -> Result<Vec<E>, AkitaError>,
+) -> Result<FoldPrefix<F, E>, AkitaError> {
     if material.openings.len() != opening_shape.num_total_polynomials()
         || material.prepared_points.len() != opening_shape.num_groups()
     {
         return Err(AkitaError::InvalidProof);
     }
-    let row_coefficients = akita_types::row_coefficients::<F, E, _>(
-        opening_shape,
-        akita_params::GrindingSite::EvaluationBatch { level },
-        grinding,
-    )?;
+    let row_coefficients = coefficients()?;
+    if row_coefficients.len() != opening_shape.num_total_polynomials() {
+        return Err(AkitaError::InvalidProof);
+    }
     let trace_claim_coefficients = material.reduction_factors.as_ref().map_or_else(
         || Ok(row_coefficients.clone()),
         |factors| opening_shape.scale_row_coefficients_by_group(&row_coefficients, factors),

@@ -365,6 +365,20 @@ fn integer_rows_with<M: TrinomialModulus, const D: usize>(
         .apply_integer_rows(rho, &rows, bound.unsigned_abs(), canonical)
         .unwrap();
     assert_eq!(fast.len(), columns);
+    // Prepared rows exist exactly where the limb route does, and agree.
+    let limb_route = M::MIDDLE_COEFFICIENT < 0
+        && super::trace::limb_bound(rho.len(), bound.unsigned_abs(), D).is_some();
+    let prepared = adjoint.prepare_integer_rows(&rows, bound.unsigned_abs());
+    assert_eq!(prepared.is_ok(), limb_route);
+    if let Ok(prepared) = prepared {
+        assert_eq!((prepared.rank(), prepared.columns()), (rho.len(), columns));
+        assert_eq!(
+            adjoint
+                .apply_prepared_rows(rho, &prepared, canonical)
+                .unwrap(),
+            fast
+        );
+    }
     for (j, h) in fast.iter().enumerate() {
         let mut expected = vec![Prime128Offset275::zero(); D];
         for (functional, row) in rho.iter().zip(&rows) {
@@ -417,6 +431,35 @@ fn trace_limb_admission_boundary_and_zero_columns() {
             .collect::<Vec<[Prime128Offset275; DEGREE]>>();
         integer_rows_with::<MinusTrinomial, DEGREE>(&mut rng, &rho, BOUND as i128, columns);
     }
+}
+
+#[test]
+fn prepared_rows_reject_out_of_bound_coefficients_and_mismatched_functionals() {
+    const BOUND: u128 = 7_126_704;
+    let adjoint = TrinomialAdjoint::<DEGREE, MinusTrinomial>::new().unwrap();
+    let canonical: fn(&Prime128Offset275) -> Option<u128> =
+        |x| jolt_field::CanonicalEncoding::to_u128_checked(x);
+    let mut rows = vec![vec![[1i128; DEGREE]; 2]; 3];
+    let prepared = adjoint.prepare_integer_rows(&rows, BOUND).unwrap();
+    let rho = vec![[Prime128Offset275::one(); DEGREE]; 3];
+    assert!(adjoint
+        .apply_prepared_rows(&rho[..2], &prepared, canonical)
+        .is_err());
+    assert!(adjoint
+        .apply_prepared_rows(&[], &prepared, canonical)
+        .is_err());
+    rows[2][1][647] = -(BOUND as i128) - 1;
+    assert!(adjoint.prepare_integer_rows(&rows, BOUND).is_err());
+    rows[2][1][647] = 0;
+    rows[1].pop();
+    assert!(adjoint.prepare_integer_rows(&rows, BOUND).is_err());
+    assert!(adjoint.prepare_integer_rows(&[], BOUND).is_err());
+    // Rank ten exceeds the limb CRT capacity at this bound.
+    assert!(adjoint
+        .prepare_integer_rows(&vec![vec![[0i128; DEGREE]; 1]; 10], BOUND)
+        .is_err());
+    let plus = TrinomialAdjoint::<8, PlusTrinomial>::new().unwrap();
+    assert!(plus.prepare_integer_rows(&[vec![[1i128; 8]]], 4).is_err());
 }
 
 #[test]

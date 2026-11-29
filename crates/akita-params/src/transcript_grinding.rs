@@ -6,6 +6,8 @@ use akita_error::AkitaError;
 use akita_transcript::nonce_max_bytes;
 
 mod challenge_order;
+/// Frozen selected physical-answer pricing, independent of the legacy plan.
+pub mod selected;
 pub use akita_transcript::{
     GRINDING_CHECK_BYTES, GRINDING_LITTLE_ENDIAN_BIT_ORDER, GRINDING_NONCE_SLACK_BITS,
     MAX_GRINDING_BITS,
@@ -532,6 +534,27 @@ impl GrindingRun {
         })
     }
 
+    /// This run with its proof-of-work target re-derived on `order` (a
+    /// raised target, [`ChallengeFieldOrder::with_target_bits`]): proof of
+    /// work against the order, fold work against its own sparse set at the
+    /// order's target. Other runs grind nothing and are unchanged.
+    pub fn at_target(self, order: ChallengeFieldOrder) -> Result<Self, AkitaError> {
+        let grind_bits = match self.kind() {
+            GrindingQueryKind::ProofOfWork => order.grind_bits(self.loss_factor)?,
+            GrindingQueryKind::FoldChallengeWork => {
+                ChallengeFieldOrder::from_full_capacity(self.challenge_set_bits)?
+                    .with_target_bits(order.target_bits())?
+                    .grind_bits(self.loss_factor)?
+            }
+            _ => return Ok(self),
+        };
+        Ok(Self {
+            grind_bits,
+            nonce_bits: pow_nonce_bits(grind_bits)?,
+            ..self
+        })
+    }
+
     /// Construct the existing one-per-fold response search entry.
     #[must_use]
     pub const fn fold_response(level: u32) -> Self {
@@ -643,9 +666,11 @@ impl GrindingRun {
                         "proof-of-work run has invalid target or nonce width".into(),
                     ));
                 }
+                // A fold's work meets at least the default per-query target;
+                // the plan checks the exact target it was derived at.
                 if self.kind() == GrindingQueryKind::FoldChallengeWork
                     && self.grind_bits
-                        != ChallengeFieldOrder::from_full_capacity(self.challenge_set_bits)?
+                        < ChallengeFieldOrder::from_full_capacity(self.challenge_set_bits)?
                             .grind_bits(self.loss_factor)?
                 {
                     return Err(AkitaError::InvalidSetup(
@@ -828,6 +853,16 @@ impl GrindingPlanAccumulator {
                 "proof-of-work run target does not match its loss and challenge order".into(),
             ));
         }
+        if run.kind() == GrindingQueryKind::FoldChallengeWork
+            && run.grind_bits
+                != ChallengeFieldOrder::from_full_capacity(run.challenge_set_bits)?
+                    .with_target_bits(self.challenge_order.target_bits())?
+                    .grind_bits(run.loss_factor)?
+        {
+            return Err(AkitaError::InvalidSetup(
+                "fold proof-of-work target does not match its challenge set".into(),
+            ));
+        }
         self.count_repeated(run, repetitions)
     }
 
@@ -947,6 +982,13 @@ impl GrindingPlan {
         self.challenge_order.nominal_capacity_bits()
     }
 
+    /// Per-query target every run of this plan is priced at (bound in its
+    /// bytes when it differs from [`TRANSCRIPT_SECURITY_BITS`]).
+    #[must_use]
+    pub const fn target_bits(&self) -> u16 {
+        self.challenge_order.target_bits()
+    }
+
     #[must_use]
     pub const fn total_nonce_bits(&self) -> usize {
         self.total_nonce_bits
@@ -976,6 +1018,18 @@ impl GrindingPlan {
             run.append_canonical_bytes(&mut out);
         }
         Ok(out)
+    }
+
+    /// The same runs priced at a raised per-query target (derive at
+    /// `target_bits`, certify at [`TRANSCRIPT_SECURITY_BITS`]).
+    pub fn at_target_bits(&self, target_bits: u16) -> Result<Self, AkitaError> {
+        let order = self.challenge_order.with_target_bits(target_bits)?;
+        let runs = self
+            .runs
+            .iter()
+            .map(|run| run.at_target(order))
+            .collect::<Result<Vec<_>, _>>()?;
+        Self::new(runs, order)
     }
 
     /// Digest bound into the instance descriptor.

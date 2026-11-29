@@ -13,18 +13,210 @@ use akita_types::binary_source::{
 use akita_types::{Commitment, CommittedGroup, RingVec};
 use std::sync::Arc;
 
+mod borrowed;
 mod digit_commitment;
 mod packed;
 mod projection;
-use digit_commitment::digit_commitment;
-use packed::{fold_packed, image_hint};
+mod selected;
+mod selected_continuation;
+mod selected_lifetime;
+mod selected_resource0;
+mod selected_root_segment;
+mod selected_root_source;
+use digit_commitment::{digit_commitment, digit_commitment_expanded};
+use packed::{fold_packed, image_hint_prepared, image_hint_streamed, prepare_public_a};
+pub(super) use selected_continuation::SelectedContinuation;
 
 #[path = "binary_import.rs"]
 mod import;
 use import::BinarySourceInput;
 
 const SOURCE_RING_DEGREE: usize = 648;
-const MAX_BINARY_SOURCE_MATERIAL_BYTES: usize = 1 << 27;
+/// One fixed cap on the source material of an import, sized to one u128 per
+/// padded carrier of the largest admitted root (`BINARY_ROOT_LOG_CARRIERS`,
+/// 64 GiB at `2^32`). It does not scale with the source: it is checked before
+/// allocation, and every source still allocates exactly its own carriers. It
+/// is computed in u128 and saturates on a narrower `usize` (32-bit targets).
+const MAX_BINARY_SOURCE_MATERIAL_BYTES: usize = {
+    let bytes =
+        (size_of::<u128>() as u128) << akita_types::binary_source::BINARY_ROOT_LOG_CARRIERS.1;
+    if bytes > usize::MAX as u128 {
+        usize::MAX
+    } else {
+        bytes as usize
+    }
+};
+
+/// Public A of one binary manifest, centered and in limb-prepared commitment form.
+///
+/// Both are functions of the setup seed, the manifest's A stream label and
+/// the matrix width only, which together determine `binary_root_matrix`.
+pub(super) struct BinaryPublicA {
+    seed: [u8; 32],
+    label: akita_params::binary_setup::SetupStreamLabel,
+    rows: usize,
+    matrix: Arc<Vec<Vec<[i128; SOURCE_RING_DEGREE]>>>,
+    prepared: Arc<akita_labinius_prover::PreparedLimbCommitMatrix>,
+    /// Limb transforms for the root's DirectA adjoint, prepared on first use.
+    adjoint: std::sync::OnceLock<Arc<akita_types::binary_source::PreparedBinaryA>>,
+}
+
+impl BinaryPublicA {
+    /// The adjoint transforms of this A, prepared by the first opening that
+    /// needs them and shared by every later one.
+    pub(super) fn prepared_adjoint(
+        &self,
+    ) -> Result<Arc<akita_types::binary_source::PreparedBinaryA>, AkitaError> {
+        if let Some(prepared) = self.adjoint.get() {
+            return Ok(prepared.clone());
+        }
+        let _span = tracing::info_span!("binary_public_a_adjoint_prepare").entered();
+        let prepared = Arc::new(akita_types::binary_source::PreparedBinaryA::new(
+            self.matrix.clone(),
+        )?);
+        Ok(self.adjoint.get_or_init(|| prepared).clone())
+    }
+}
+
+/// The most recently derived public A, reused by later commitments under the
+/// same seed, label and width. A different A replaces it, so at most one
+/// public matrix is retained beyond the sources that share it.
+#[derive(Default)]
+pub(super) struct BinaryPublicACache(std::sync::Mutex<Option<Arc<BinaryPublicA>>>);
+
+impl BinaryPublicACache {
+    fn get_or_derive(
+        &self,
+        seed: &[u8; 32],
+        manifest: &BinaryCommittedGroupManifest,
+    ) -> Result<Arc<BinaryPublicA>, AkitaError> {
+        // A's width is one A block of ring rows.
+        let rows = manifest.descriptor().index_map().a_block_rows();
+        let label = manifest.a_label();
+        let poisoned = || AkitaError::Internal("binary public A cache poisoned".into());
+        if let Some(hit) = self.0.lock().map_err(|_| poisoned())?.as_ref().filter(|a| {
+            a.seed == *seed
+                && a.label == label
+                && a.rows == rows
+                && a.matrix.len() == manifest.a_rank()
+        }) {
+            manifest.validate()?;
+            return Ok(hit.clone());
+        }
+        // Derive outside the lock; a concurrent miss derives the same value.
+        let matrix = binary_root_matrix(seed, manifest)?;
+        let prepared = prepare_public_a(manifest.a_rank(), rows, &matrix)?;
+        let public = Arc::new(BinaryPublicA {
+            seed: *seed,
+            label,
+            rows,
+            matrix: Arc::new(matrix),
+            prepared: Arc::new(prepared),
+            adjoint: std::sync::OnceLock::new(),
+        });
+        *self.0.lock().map_err(|_| poisoned())? = Some(public.clone());
+        Ok(public)
+    }
+
+    fn clear(&self) -> Result<(), AkitaError> {
+        *self
+            .0
+            .lock()
+            .map_err(|_| AkitaError::Internal("binary public A cache poisoned".into()))? = None;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+#[path = "binary_public_a_tests.rs"]
+mod public_a_tests;
+
+/// Expanded rank-two B/D setup tables, reused by every commitment payload and
+/// root opening under the same seed and labels. The most recent four are kept.
+#[derive(Default)]
+pub(super) struct BinaryDigitSetupCache(
+    std::sync::Mutex<Vec<Arc<akita_types::binary_source::BinaryDigitSetupColumns>>>,
+);
+
+impl BinaryDigitSetupCache {
+    const TABLES: usize = 4;
+
+    fn get_or_derive(
+        &self,
+        seed: &[u8; 32],
+        label: akita_params::binary_setup::SetupStreamLabel,
+        columns: usize,
+    ) -> Result<Arc<akita_types::binary_source::BinaryDigitSetupColumns>, AkitaError> {
+        let poisoned = || AkitaError::Internal("binary digit setup cache poisoned".into());
+        if let Some(hit) = self
+            .0
+            .lock()
+            .map_err(|_| poisoned())?
+            .iter()
+            .find(|table| table.covers(seed, label, columns))
+        {
+            return Ok(hit.clone());
+        }
+        // Derive outside the lock; a concurrent miss derives the same value.
+        let table = Arc::new(akita_types::binary_source::BinaryDigitSetupColumns::derive(
+            seed, label, columns,
+        )?);
+        let mut tables = self.0.lock().map_err(|_| poisoned())?;
+        tables.retain(|old| !(old.covers(seed, label, 0)));
+        tables.push(table.clone());
+        if tables.len() > Self::TABLES {
+            tables.remove(0);
+        }
+        Ok(table)
+    }
+
+    /// The expanded table that commits `digits` digits under `label`: rank
+    /// two only, other ranks take the canonical derivation.
+    fn table(
+        &self,
+        seed: &[u8; 32],
+        label: akita_params::binary_setup::SetupStreamLabel,
+        digits: usize,
+    ) -> Result<Option<Arc<akita_types::binary_source::BinaryDigitSetupColumns>>, AkitaError> {
+        if label.rank != 2 || digits == 0 {
+            return Ok(None);
+        }
+        let columns = digits.div_ceil(akita_types::binary_source::BINARY_DIGIT_COMMITMENT_DEGREE);
+        self.get_or_derive(seed, label, columns).map(Some)
+    }
+
+    /// The commitment payload of `digits` under `label`. Rank-two tables are
+    /// expanded once; other ranks take the canonical derivation.
+    fn commitment<F: Field>(
+        &self,
+        seed: &[u8; 32],
+        label: akita_params::binary_setup::SetupStreamLabel,
+        digits: &[i8],
+    ) -> Result<Vec<F>, AkitaError> {
+        match self.table(seed, label, digits.len())? {
+            Some(table) => digit_commitment_expanded::<F>(&table, digits),
+            None => digit_commitment::<F>(seed, label, digits),
+        }
+    }
+
+    fn clear(&self) -> Result<(), AkitaError> {
+        self.0
+            .lock()
+            .map_err(|_| AkitaError::Internal("binary digit setup cache poisoned".into()))?
+            .clear();
+        Ok(())
+    }
+
+    pub(super) fn tables(
+        &self,
+    ) -> Result<Vec<Arc<akita_types::binary_source::BinaryDigitSetupColumns>>, AkitaError> {
+        Ok(self
+            .0
+            .lock()
+            .map_err(|_| AkitaError::Internal("binary digit setup cache poisoned".into()))?
+            .clone())
+    }
+}
 
 /// Accepted fold challenges, response and the P64 residual used to produce K.
 struct AcceptedResponse {
@@ -44,11 +236,60 @@ pub(super) struct BinarySourceStorage {
     manifest: BinaryCommittedGroupManifest,
     carrier_profile: akita_params::GroupCommitPhaseParams,
     setup_seed: [u8; 32],
-    sources: Arc<Vec<u128>>,
-    matrix: Arc<Vec<Vec<[i128; SOURCE_RING_DEGREE]>>>,
+    /// Present from import through the opening. A commitment of borrowed
+    /// carriers ([`CpuBackend::commit_binary_carriers`]) holds neither the
+    /// carriers nor A between its commit and
+    /// [`CpuBackend::attach_binary_carriers`].
+    carriers: Option<BinaryCarriers>,
+    /// `KernelCarriers::digest` of the committed carriers.
+    carrier_digest: u64,
     images: Arc<Vec<[Q24Image; SOURCE_RING_DEGREE]>>,
     image_digits: Arc<Vec<i8>>,
     accepted: Arc<std::sync::Mutex<Option<AcceptedResponse>>>,
+}
+
+/// Kernel-order carriers and the public A they are committed under.
+#[derive(Clone)]
+struct BinaryCarriers {
+    sources: Arc<Vec<u128>>,
+    public_a: Arc<BinaryPublicA>,
+}
+
+impl BinarySourceStorage {
+    fn new(
+        manifest: BinaryCommittedGroupManifest,
+        carrier_profile: akita_params::GroupCommitPhaseParams,
+        setup_seed: [u8; 32],
+        carriers: Option<BinaryCarriers>,
+        carrier_digest: u64,
+        images: Vec<[Q24Image; SOURCE_RING_DEGREE]>,
+    ) -> Result<Self, AkitaError> {
+        let _span = tracing::info_span!("binary_commit_image_digits").entered();
+        let image_digits = crate::binary_root::BinaryRootRelation::image_digits(&images)?;
+        Ok(Self {
+            manifest,
+            carrier_profile,
+            setup_seed,
+            carriers,
+            carrier_digest,
+            images: Arc::new(images),
+            image_digits: Arc::new(image_digits),
+            accepted: Arc::default(),
+        })
+    }
+
+    fn attached(&self) -> Result<&BinaryCarriers, AkitaError> {
+        self.carriers.as_ref().ok_or_else(|| {
+            AkitaError::InvalidInput("binary carriers are not attached to their commitment".into())
+        })
+    }
+
+    fn metadata(&self) -> Result<SourceMetadata, AkitaError> {
+        SourceMetadata::try_new(
+            self.carrier_profile.group.num_polynomials(),
+            self.carrier_profile.group.num_vars(),
+        )
+    }
 }
 
 impl<F, E> CpuBackend<F, E>
@@ -101,7 +342,42 @@ where
         carrier_profile: akita_params::GroupCommitPhaseParams,
         input: BinarySourceInput,
     ) -> Result<SourceHandle<F, E>, AkitaError> {
-        manifest.validate_carrier(&carrier_profile)?;
+        let setup_seed = self.admit_binary(&manifest, &carrier_profile)?;
+        let span = tracing::info_span!("binary_commit_pack_words").entered();
+        let kernel = input.prepare(manifest.descriptor())?;
+        drop(span);
+        let span = tracing::info_span!("binary_commit_a_matrix").entered();
+        let public_a = self.binary_public_a.get_or_derive(&setup_seed, &manifest)?;
+        drop(span);
+        let span = tracing::info_span!("binary_commit_image_hint").entered();
+        let images =
+            image_hint_prepared(manifest.descriptor(), &public_a.prepared, &kernel.carriers)?;
+        drop(span);
+        let storage = BinarySourceStorage::new(
+            manifest,
+            carrier_profile,
+            setup_seed,
+            Some(BinaryCarriers {
+                sources: Arc::new(kernel.carriers),
+                public_a,
+            }),
+            kernel.digest,
+            images,
+        )?;
+        Ok(SourceHandle {
+            owner: self.owner_id(),
+            metadata: storage.metadata()?,
+            storage: Arc::new(storage),
+        })
+    }
+
+    /// Admit `manifest` under `carrier_profile`; the setup seed it commits under.
+    fn admit_binary(
+        &self,
+        manifest: &BinaryCommittedGroupManifest,
+        carrier_profile: &akita_params::GroupCommitPhaseParams,
+    ) -> Result<[u8; 32], AkitaError> {
+        manifest.validate_carrier(carrier_profile)?;
         if akita_params::field_modulus::<F>()? != manifest.field_profile().modulus()
             || carrier_profile.group.num_polynomials() != manifest.descriptor().polynomials().len()
         {
@@ -110,38 +386,7 @@ where
                     .into(),
             ));
         }
-        let prepared = self.prepared()?;
-        let setup_seed = prepared.expanded.descriptor.setup_seed.seed;
-        let span = tracing::info_span!("binary_commit_pack_words").entered();
-        let sources = input.prepare(manifest.descriptor())?;
-        drop(span);
-        let span = tracing::info_span!("binary_commit_a_matrix").entered();
-        let matrix = binary_root_matrix(&setup_seed, &manifest)?;
-        drop(span);
-        let span = tracing::info_span!("binary_commit_image_hint").entered();
-        let images = image_hint(manifest.descriptor(), manifest.a_rank(), &matrix, &sources)?;
-        drop(span);
-        let span = tracing::info_span!("binary_commit_image_digits").entered();
-        let image_digits = crate::binary_root::BinaryRootRelation::image_digits(&images)?;
-        drop(span);
-        let metadata = SourceMetadata::try_new(
-            carrier_profile.group.num_polynomials(),
-            carrier_profile.group.num_vars(),
-        )?;
-        Ok(SourceHandle {
-            owner: self.owner_id(),
-            storage: Arc::new(BinarySourceStorage {
-                manifest,
-                carrier_profile,
-                setup_seed,
-                sources: Arc::new(sources),
-                matrix: Arc::new(matrix),
-                images: Arc::new(images),
-                image_digits: Arc::new(image_digits),
-                accepted: Arc::default(),
-            }),
-            metadata,
-        })
+        Ok(self.prepared()?.expanded.descriptor.setup_seed.seed)
     }
 }
 
@@ -159,6 +404,30 @@ where
     let binary = source.storage.binary_source().ok_or_else(|| {
         AkitaError::InvalidInput("binary source kind has no binary storage".into())
     })?;
+    commit_binary_storage::<Cfg, F, E>(
+        backend,
+        binary,
+        source.metadata,
+        source.storage.clone(),
+        context,
+    )
+}
+
+/// Commit admitted binary storage under its explicit ordered context. The
+/// private handle retains `retained`: `binary` itself, or `binary` without
+/// its carriers.
+fn commit_binary_storage<Cfg, F, E>(
+    backend: &CpuBackend<F, E>,
+    binary: &BinarySourceStorage,
+    metadata: SourceMetadata,
+    retained: Arc<dyn PrivateSource<F, E>>,
+    context: crate::commitment::GroupContext<'_>,
+) -> Result<CommitOutput<F, E>, AkitaError>
+where
+    Cfg: CommitmentConfig<Field = F, ExtField = E>,
+    F: Field + CanonicalEncoding + Valid + AkitaSerialize,
+    E: Field,
+{
     let profile = context.explicit_profile().ok_or_else(|| {
         AkitaError::InvalidInput("binary commitment requires an explicit suffix carrier".into())
     })?;
@@ -172,19 +441,21 @@ where
     }
     binary.manifest.validate_carrier(profile)?;
     let span = tracing::info_span!("binary_commit_b_payload").entered();
-    let public = Commitment::new(RingVec::from_coeffs(digit_commitment::<F>(
-        &binary.setup_seed,
-        binary.manifest.b_label(),
-        &binary.image_digits,
-    )?));
+    let public = Commitment::new(RingVec::from_coeffs(
+        backend.binary_digit_setup.commitment::<F>(
+            &binary.setup_seed,
+            binary.manifest.b_label(),
+            &binary.image_digits,
+        )?,
+    ));
     drop(span);
     let committed_group =
         CommittedGroup::new_binary(*profile, public.clone(), binary.manifest.clone())?;
     let private_handle = CommitmentHandle {
-        owner: source.owner,
+        owner: backend.owner_id(),
         committed: Arc::new(CommittedSource {
-            source: source.storage.clone(),
-            metadata: source.metadata,
+            source: retained,
+            metadata,
             commitment_id: backend.owner().next_operation_id()?,
             parameters: *profile,
             producer_contract: Cfg::committed_source_contract()?,
@@ -290,6 +561,11 @@ where
     {
         return projection::prepare(backend, &binding, context, handle, request);
     }
+    if let Some(request) =
+        request.downcast_ref::<akita_types::binary_source::GroupedSlotWitnessRequest>()
+    {
+        return prepare_grouped_slot(backend, binding, context, handle, request);
+    }
     let request = request
         .downcast_ref::<akita_types::binary_source::BinaryRootWitnessRequest<CommitmentHandle<F, E>>>()
         .ok_or_else(|| AkitaError::InvalidInput("native root request family mismatch".into()))?;
@@ -299,6 +575,7 @@ where
     let source = handle.committed.source.binary_source().ok_or_else(|| {
         AkitaError::InvalidInput("native root handle has no binary source".into())
     })?;
+    let carriers = source.attached()?;
     let (schedule, root_layout) = binding.scope_lease().proof_plan()?;
     let destination_ring = schedule
         .recursive_folds
@@ -383,7 +660,7 @@ where
             crate::binary_root::evaluation::packed_row_partials(
                 manifest.descriptor(),
                 claim,
-                &source.sources,
+                &carriers.sources,
             )
         })
         .transpose()?
@@ -396,7 +673,7 @@ where
         crate::binary_root::prime::packed_prime_plane_digits::<F>(
             manifest.descriptor(),
             &request.prime,
-            &source.sources,
+            &carriers.sources,
         )?
     };
     drop(span);
@@ -406,7 +683,7 @@ where
         .try_reserve_exact(prime_digits.len())
         .map_err(|_| AkitaError::InvalidProof)?;
     d_digits.extend_from_slice(&prime_digits);
-    let payload = digit_commitment::<F>(
+    let payload = backend.binary_digit_setup.commitment::<F>(
         &source.setup_seed,
         manifest.d_label(claim.is_some(), request.prime.planes().len())?,
         &d_digits,
@@ -462,10 +739,11 @@ where
         ));
     }
     let source = &preparation.source;
+    let carriers = source.attached()?;
     let span = tracing::info_span!("binary_root_probe_response").entered();
     let Some(response) = fold_packed(
         source.manifest.descriptor(),
-        &source.sources,
+        &carriers.sources,
         challenges,
         akita_challenges::FoldChallengeDistribution::BinaryRoot,
     )?
@@ -502,7 +780,7 @@ where
         .map(|_| {
             crate::binary_root::BinaryRootRelation::remainders(
                 source.manifest.descriptor(),
-                &source.matrix,
+                &carriers.public_a.matrix,
                 &response,
                 &source.images,
                 challenges,
@@ -541,13 +819,16 @@ where
     natural.extend(preparation.ordinary_segments.iter().map(Vec::as_slice));
     natural.extend(quotient_digits.as_deref());
     let mut digits = preparation.plan.repacking().repack(&natural)?;
-    if logical_len > digits.len()
-        || digits
-            .get(logical_len..)
-            .ok_or(AkitaError::InvalidProof)?
-            .iter()
-            .any(|&digit| digit != 0)
-    {
+    let tail = digits.get(logical_len..).ok_or(AkitaError::InvalidProof)?;
+    let nonzero = |chunk: &[i8]| chunk.iter().any(|&digit| digit != 0);
+    #[cfg(feature = "parallel")]
+    let live_tail = {
+        use rayon::prelude::*;
+        tail.par_chunks(1 << 16).any(nonzero)
+    };
+    #[cfg(not(feature = "parallel"))]
+    let live_tail = nonzero(tail);
+    if logical_len > digits.len() || live_tail {
         return Err(AkitaError::InvalidInput(
             "native root segments exceed the admitted live witness".into(),
         ));
@@ -560,6 +841,223 @@ where
         session,
         context,
         digits,
+        destination_ring_dimension,
+    )
+    .map(Some)
+}
+
+/// The opening group of a binary root request: the context's group, whose
+/// setup group is its own index or, when the root opens several groups, zero
+/// (the slots of a grouped root share the registered setup).
+pub(super) fn binary_root_group(
+    context: &ProofContext,
+    root_layout: &akita_params::OpeningClaimsLayout,
+    setup_group: u64,
+) -> Option<usize> {
+    let group = context.group_index()?;
+    let own = u64::try_from(group).ok()? == setup_group;
+    (own || (root_layout.num_groups() > 1 && setup_group == 0)).then_some(group)
+}
+
+/// A grouped root slot's U view and D payload (order 3), before the shared
+/// column challenges: the singleton's preparation of a word-only slot, with the
+/// slot's rebased plan.
+fn prepare_grouped_slot<F, E>(
+    backend: &CpuBackend<F, E>,
+    binding: OperationBinding,
+    context: &ProofContext,
+    handle: &CommitmentHandle<F, E>,
+    request: &akita_types::binary_source::GroupedSlotWitnessRequest,
+) -> Result<(Vec<F>, Box<dyn std::any::Any + Send + Sync>), AkitaError>
+where
+    F: Field + CanonicalEncoding + 'static,
+    E: Field + 'static,
+{
+    let manifest = &request.manifest;
+    let source = handle.committed.source.binary_source().ok_or_else(|| {
+        AkitaError::InvalidInput("grouped slot handle has no binary source".into())
+    })?;
+    let carriers = source.attached()?;
+    let (schedule, root_layout) = binding.scope_lease().proof_plan()?;
+    let destination_ring = schedule
+        .recursive_folds
+        .first()
+        .map_or(schedule.terminal.d_a(), |fold| fold.params.d_a());
+    let domain_len = akita_params::witness_commitment_domain_len(
+        schedule.root.output_witness_len,
+        destination_ring,
+    )?;
+    manifest.validate_carrier(&handle.committed.parameters)?;
+    request.claim.validate(manifest.descriptor())?;
+    let group = binary_root_group(context, &root_layout, manifest.setup_group());
+    let expected = akita_types::binary_source::BinaryRootWitnessPlan::for_profile(
+        manifest.descriptor(),
+        manifest.a_rank(),
+        destination_ring,
+        manifest.field_profile(),
+        true,
+        0,
+    )?
+    .rebased(request.plan.repacking().base(), domain_len)?;
+    if handle.owner != backend.owner_id()
+        || context.fold_level() != 0
+        || group.is_none()
+        || root_layout.num_groups() < 2
+        || manifest != &source.manifest
+        || handle.committed.parameters != source.carrier_profile
+        || schedule
+            .root
+            .params
+            .group_params(&root_layout, group.unwrap_or(0))?
+            .profile
+            != source.carrier_profile
+        || handle.committed.retained.is_some()
+        || expected.repacking() != request.plan.repacking()
+        || request.plan.descriptor() != manifest.descriptor()
+    {
+        return Err(AkitaError::InvalidInput(
+            "grouped slot request differs from its admitted commitment".into(),
+        ));
+    }
+    let span = tracing::info_span!("binary_root_row_partials").entered();
+    let partials = crate::binary_root::evaluation::packed_row_partials(
+        manifest.descriptor(),
+        &request.claim,
+        &carriers.sources,
+    )?;
+    drop(span);
+    let span = tracing::info_span!("binary_root_d_payload").entered();
+    let payload = backend.binary_digit_setup.commitment::<F>(
+        &source.setup_seed,
+        manifest.d_label(true, 0)?,
+        &partials,
+    )?;
+    drop(span);
+    binding
+        .scope_lease()
+        .admit_commitment(context, handle.committed.commitment_id)?;
+    Ok((
+        payload,
+        Box::new(BinaryRootPreparation {
+            binding,
+            source: source.clone(),
+            claim: Some(request.claim.clone()),
+            prime_digits: Vec::new(),
+            plan: request.plan.clone(),
+            partials,
+            ordinary_segments: Vec::new(),
+        }),
+    ))
+}
+
+/// Every slot's response at its challenges, written into one outgoing table;
+/// `None` when a response leaves its interval.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn build_grouped_root<F, E>(
+    backend: &CpuBackend<F, E>,
+    session: &CpuProofSessionHandle,
+    context: &ProofContext,
+    preparations: &[&(dyn std::any::Any + Send + Sync)],
+    challenges: &[akita_challenges::Challenges],
+    logical_len: usize,
+    destination_ring_dimension: usize,
+) -> Result<Option<CpuWitnessHandle>, AkitaError>
+where
+    F: Field + CanonicalEncoding,
+    E: Field,
+{
+    let binding = backend.binding(session, context)?;
+    let (schedule, root_layout) = binding.scope_lease().proof_plan()?;
+    let domain_len =
+        akita_params::witness_commitment_domain_len(logical_len, destination_ring_dimension)?;
+    if context.fold_level() != 0
+        || context.group_index().is_some()
+        || logical_len != schedule.root.output_witness_len
+        || preparations.len() < 2
+        || preparations.len() != challenges.len()
+        || preparations.len() != root_layout.num_groups()
+    {
+        return Err(AkitaError::InvalidInput(
+            "grouped root build differs from its admitted successor".into(),
+        ));
+    }
+    let mut table = Vec::new();
+    table
+        .try_reserve_exact(domain_len)
+        .map_err(|_| AkitaError::InvalidInput("grouped root witness allocation failed".into()))?;
+    table.resize(domain_len, 0i8);
+    for (preparation, challenges) in preparations.iter().zip(challenges) {
+        let preparation = preparation
+            .downcast_ref::<BinaryRootPreparation>()
+            .ok_or_else(|| AkitaError::InvalidInput("grouped root preparation mismatch".into()))?;
+        backend.validate_binding(&preparation.binding)?;
+        preparation.binding.validate_lineage(&binding)?;
+        let claim = preparation.claim.as_ref().ok_or(AkitaError::InvalidProof)?;
+        if preparation.plan.repacking().domain_len() != domain_len
+            || preparation.plan.repacking().destination_ring_dimension()
+                != destination_ring_dimension
+        {
+            return Err(AkitaError::InvalidInput(
+                "grouped slot plan differs from the common witness".into(),
+            ));
+        }
+        let source = &preparation.source;
+        let carriers = source.attached()?;
+        let span = tracing::info_span!("binary_root_probe_response").entered();
+        let Some(response) = fold_packed(
+            source.manifest.descriptor(),
+            &carriers.sources,
+            challenges,
+            akita_challenges::FoldChallengeDistribution::BinaryRoot,
+        )?
+        else {
+            return Ok(None);
+        };
+        drop(span);
+        let response_digits = crate::binary_root::BinaryRootRelation::response_digits(&response)?;
+        let evaluation = crate::binary_root::BinaryEvaluationWitness::build(
+            source.manifest.descriptor(),
+            claim,
+            &preparation.partials,
+            &response,
+            challenges,
+            source.manifest.field_profile().modulus(),
+        )?;
+        *source
+            .accepted
+            .lock()
+            .map_err(|_| AkitaError::Internal("binary accepted response cache poisoned".into()))? =
+            Some(AcceptedResponse {
+                challenges: challenges.clone(),
+                response,
+                residuals: None,
+            });
+        let span = tracing::info_span!("binary_root_repack").entered();
+        let natural: [&[i8]; 5] = [
+            &response_digits,
+            &source.image_digits,
+            preparation.partials.as_slice(),
+            evaluation.parity_digits.as_slice(),
+            evaluation.value_digits.as_slice(),
+        ];
+        preparation
+            .plan
+            .repacking()
+            .repack_into(&natural, &mut table)?;
+        drop(span);
+    }
+    if table.get(logical_len..).is_none_or(|tail| tail.iter().any(|&digit| digit != 0)) {
+        return Err(AkitaError::InvalidInput(
+            "grouped root segments exceed the admitted live witness".into(),
+        ));
+    }
+    table.truncate(logical_len);
+    let _span = tracing::info_span!("binary_root_import_witness").entered();
+    super::binary_root_sessions::import_root_witness(
+        backend,
+        session,
+        context,
+        table,
         destination_ring_dimension,
     )
     .map(Some)
@@ -584,14 +1082,17 @@ where
         .manifest
         .validate_carrier(&handle.committed.parameters)?;
     let (schedule, root_layout) = binding.scope_lease().proof_plan()?;
+    let group = binary_root_group(context, &root_layout, request.manifest.setup_group());
     if handle.owner != backend.owner_id()
         || context.fold_level() != 0
-        || context
-            .group_index()
-            .and_then(|group| u64::try_from(group).ok())
-            != Some(request.manifest.setup_group())
+        || group.is_none()
         || request.manifest != source.manifest
-        || schedule.root.params.group_params(&root_layout, 0)?.profile != source.carrier_profile
+        || schedule
+            .root
+            .params
+            .group_params(&root_layout, group.unwrap_or(0))?
+            .profile
+            != source.carrier_profile
         || handle.committed.parameters != source.carrier_profile
         || handle.committed.retained.is_some()
     {
@@ -609,40 +1110,16 @@ where
     let index = descriptor.index_map();
     let owner_start =
         checked::product([owner, index.padded_carriers()]).ok_or(AkitaError::InvalidProof)?;
-    let mut carriers = Vec::new();
-    carriers
-        .try_reserve_exact(index.padded_carriers())
-        .map_err(|_| AkitaError::InvalidInput("carrier allocation failed".into()))?;
-    carriers.resize(index.padded_carriers(), 0u128);
-    let gather = |(first, chunk): (usize, &mut [u128])| {
-        for (carrier, slot) in (first * FIELD_SWITCH_GATHER_CHUNK..).zip(chunk) {
-            let address = checked::sum([owner_start, index.kernel_carrier_index(carrier)?])
-                .ok_or(AkitaError::InvalidProof)?;
-            *slot = *source
-                .sources
-                .get(address)
-                .ok_or(AkitaError::InvalidProof)?;
-        }
-        Ok::<_, AkitaError>(())
-    };
-    #[cfg(feature = "parallel")]
-    {
-        use rayon::prelude::*;
-        carriers
-            .par_chunks_mut(FIELD_SWITCH_GATHER_CHUNK)
-            .enumerate()
-            .try_for_each(gather)?;
-    }
-    #[cfg(not(feature = "parallel"))]
-    carriers
-        .chunks_mut(FIELD_SWITCH_GATHER_CHUNK)
-        .enumerate()
-        .try_for_each(gather)?;
+    // The owner's kernel-order run, shared with the commitment: the prover
+    // reads it in place instead of a logical-order copy.
+    let carriers = akita_types::binary_source::BinaryKernelCarriers::new(
+        source.attached()?.sources.clone(),
+        owner_start,
+        index.padded_carriers(),
+        index.columns(),
+    )?;
     binding
         .scope_lease()
         .admit_commitment(context, handle.committed.commitment_id)?;
     Ok((Vec::new(), Box::new(carriers)))
 }
-
-/// Carriers gathered by one parallel task of the field-switch source.
-const FIELD_SWITCH_GATHER_CHUNK: usize = 1 << 14;

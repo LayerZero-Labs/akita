@@ -9,7 +9,7 @@ use akita_params::sis::ajtai_key::{
 use akita_params::GroupCommitPhaseParams;
 use akita_types::binary_source::{
     BinaryCommittedGroupManifest, BinaryRootWitnessPlan, BinaryTypedPrefix, OrdinaryNativeRootPlan,
-    PrimePlaneManifest,
+    PrimePlaneManifest, RootLaneLayout,
 };
 
 /// Exact witness and D widths, without a production-admission assertion.
@@ -24,7 +24,9 @@ pub struct BinaryPrimePlanePrice {
     /// Minimum rank found in the existing generated scalar SIS table, if any.
     /// This lookup does not certify the binary root or its ordinary suffix.
     pub d_table_min_rank: Option<usize>,
-    /// Physical cells through the last live segment, including virtual tails.
+    /// Physical cells through the last live segment, including virtual tails
+    /// (padded stride) or the alignment gaps between interleaved segments,
+    /// rounded up to the live alignment (interleaved runs).
     pub outgoing_physical_cells: usize,
     /// Next power-of-two ordinary witness domain.
     pub outgoing_domain_len: usize,
@@ -113,8 +115,14 @@ pub fn price_binary_root_planes(
     let segment_physical_cells = (0..repacking.segments().len())
         .map(|segment| repacking.segment_range(segment).map(|range| range.len()))
         .collect::<Result<Vec<_>, _>>()?;
-    let outgoing_physical_cells =
-        checked::sum(segment_physical_cells.iter().copied()).ok_or(AkitaError::InvalidProof)?;
+    let outgoing_physical_cells = match repacking.layout() {
+        RootLaneLayout::PaddedStride => {
+            checked::sum(segment_physical_cells.iter().copied()).ok_or(AkitaError::InvalidProof)?
+        }
+        // Interleaved runs: the natural end with the alignment gaps between
+        // segments, rounded up to the live alignment.
+        RootLaneLayout::InterleavedRuns => repacking.live_len(),
+    };
     Ok(BinaryPrimePlanePrice {
         planes: prime.planes().len(),
         d_live_digits,
@@ -148,6 +156,15 @@ mod tests {
         columns: usize,
         owners: usize,
     ) -> BinaryCommittedGroupManifest {
+        manifest_in(carrier_bits, columns, owners, RootLaneLayout::PaddedStride)
+    }
+
+    fn manifest_in(
+        carrier_bits: usize,
+        columns: usize,
+        owners: usize,
+        layout: RootLaneLayout,
+    ) -> BinaryCommittedGroupManifest {
         let params = CommittedGroupParams::params_only(
             SisModulusProfileId::Q128Offset275,
             64,
@@ -177,7 +194,8 @@ mod tests {
             (0..owners).map(|x| [x as u8; 32]).collect(),
             profiles,
         )
-        .unwrap();
+        .unwrap()
+        .with_root_lane_layout(layout);
         BinaryCommittedGroupManifest::with_field_profile(
             descriptor,
             7,
@@ -407,6 +425,101 @@ mod tests {
         )
         .unwrap();
         assert!(price_binary_root_planes(&manifest, true, &foreign_prime, 64, None).is_err());
+    }
+
+    /// Interleaved lanes: the price is the live length, the natural end of
+    /// segments placed on their run widths, rounded up to 256 cells, and it
+    /// opens the verifier's plan at exactly that length.
+    #[test]
+    fn interleaved_prime_plane_price_reads_the_live_length() {
+        // One owner, 256 columns, rank 3, word view (spec section 3.6).
+        for (bits, expected) in [(22, 14_642_176usize), (23, 25_259_008)] {
+            let manifest = manifest_in(bits, 256, 1, RootLaneLayout::InterleavedRuns);
+            let price =
+                price_binary_root_planes(&manifest, true, &prime(&manifest, 0), 64, None).unwrap();
+            assert_eq!(price.outgoing_physical_cells, expected, "2^{bits}");
+            assert_eq!(price.outgoing_domain_len, expected.next_power_of_two());
+        }
+        for planes in [1, 2, 5] {
+            for word in [false, true] {
+                let manifest = manifest_in(3, 2, planes, RootLaneLayout::InterleavedRuns);
+                let prime = prime(&manifest, planes);
+                let price = price_binary_root_planes(&manifest, word, &prime, 64, None).unwrap();
+                let plan = BinaryRootWitnessPlan::for_profile(
+                    manifest.descriptor(),
+                    manifest.a_rank(),
+                    64,
+                    manifest.field_profile(),
+                    word,
+                    planes,
+                )
+                .unwrap();
+                // Independent placement: start on the run width, no lane padding.
+                let mut end = 0usize;
+                let mut natural_cells = Vec::new();
+                for shape in plan.repacking().segments() {
+                    let lanes = shape.elements * shape.digits;
+                    let run = 1usize << lanes.trailing_zeros();
+                    let cells = lanes * shape.geometry.polynomial_modulus_dimension();
+                    end = end.next_multiple_of(run) + cells;
+                    natural_cells.push(cells);
+                }
+                let live = end.next_multiple_of(256);
+                assert_eq!(price.outgoing_physical_cells, live, "{planes} {word}");
+                assert_eq!(price.segment_physical_cells, natural_cells);
+                assert_eq!(price.outgoing_domain_len, live.max(64).next_power_of_two());
+                let padded = price_binary_root_planes(
+                    &manifest_in(3, 2, planes, RootLaneLayout::PaddedStride),
+                    word,
+                    &prime,
+                    64,
+                    None,
+                )
+                .unwrap();
+                assert!(price.outgoing_physical_cells < padded.outgoing_physical_cells);
+                assert_eq!(price.d_live_digits, padded.d_live_digits);
+                assert_eq!(price.d_columns, padded.d_columns);
+                let setup = akita_types::AkitaSetupDescriptor {
+                    max_num_vars: 0,
+                    max_num_batched_polys: 0,
+                    num_field_elements: akita_types::MAX_GENERIC_SETUP_DECODE_FIELD_ELEMENTS,
+                    setup_seed: [41; 32].into(),
+                };
+                let descriptor = manifest.descriptor();
+                let index = descriptor.index_map();
+                let claim = word.then(|| {
+                    BinaryTerminalClaim::new(
+                        descriptor,
+                        descriptor.polynomials()[0],
+                        vec![
+                            [0; 21];
+                            (index.padded_carriers() / index.columns()).trailing_zeros() as usize
+                        ],
+                        vec![[0; 21]; index.columns().trailing_zeros() as usize],
+                        [0; 21],
+                    )
+                    .unwrap()
+                });
+                let public = BinaryRootPublic::new(
+                    &manifest,
+                    claim.as_ref(),
+                    &prime,
+                    &setup,
+                    price.outgoing_physical_cells,
+                    64,
+                    None,
+                )
+                .unwrap();
+                assert_eq!(
+                    public.plan().repacking().domain_len(),
+                    price.outgoing_domain_len
+                );
+                assert_eq!(
+                    price.typed_prefix,
+                    BinaryTypedPrefix::from_plan(&manifest, public.plan()).unwrap()
+                );
+            }
+        }
     }
 
     #[test]

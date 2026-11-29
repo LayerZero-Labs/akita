@@ -1,12 +1,16 @@
 use super::*;
 use crate::{FoldChallengeDistribution, FoldChallengeDrawDomain, FoldChallengeFamily, FoldDraw};
 
+/// Serves a fixed byte pattern, or a constant byte, as each squeezed message.
 #[derive(Default)]
 struct Draw {
     message_lens: Vec<usize>,
+    fill: Option<u8>,
 }
 
-const MESSAGE: [u8; 32] = [0x5c; 32];
+fn tape(len: usize) -> Vec<u8> {
+    (0..len).map(|i| (73 * i + 19) as u8).collect()
+}
 
 impl FoldDraw for Draw {
     fn draw_message<T>(
@@ -15,7 +19,10 @@ impl FoldDraw for Draw {
         decode: impl FnOnce(&[u8]) -> Result<Option<T>, AkitaError>,
     ) -> Result<Option<T>, AkitaError> {
         self.message_lens.push(len);
-        decode(&MESSAGE[..len.min(MESSAGE.len())])
+        match self.fill {
+            Some(byte) => decode(&vec![byte; len]),
+            None => decode(&tape(len)),
+        }
     }
 }
 
@@ -66,16 +73,20 @@ fn entropy_and_prime_unit_condition_are_exact() {
 }
 
 #[test]
-fn ordinary_group_root_selects_binary_family_and_indexed_columns() {
+fn ordinary_group_root_selects_binary_family_and_direct_tape_columns() {
     let family = root_family(162).unwrap();
     assert_eq!(family.distribution(), FoldChallengeDistribution::BinaryRoot);
-    assert_eq!(family.message_len(8).unwrap(), 32);
+    // 18 * (4 * 8 + 1024) bytes for eight columns; the selected W = 256
+    // root squeezes 36864.
+    assert_eq!(family.message_len(8).unwrap(), 19_008);
+    assert_eq!(family.message_len(256).unwrap(), 36_864);
     assert_eq!(family.set_bits(), 136);
     let mut draw = Draw::default();
     let challenges = draw.draw_fold_challenges(&family, 8, 1).unwrap().unwrap();
-    assert_eq!(draw.message_lens, vec![32]);
+    assert_eq!(draw.message_lens, vec![19_008]);
     let reference = BinaryChallengeSampler::new(profile().unwrap())
-        .sample_from_seed(&MESSAGE, 8)
+        .decode_direct_tape(&tape(19_008), 8)
+        .unwrap()
         .unwrap();
     for (actual, expected) in challenges.as_slice().iter().zip(reference) {
         assert_eq!(actual.positions.len(), expected.weight());
@@ -103,7 +114,31 @@ fn ordinary_group_root_selects_binary_family_and_indexed_columns() {
     )
     .is_err());
     assert!(family.stream(8).is_err());
-    assert!(sample(&[0; 32], (1 << 20) + 1).is_err());
+}
+
+#[test]
+fn root_draw_returns_none_on_an_exhausted_tape_and_rejects_bad_counts() {
+    let family = root_family(162).unwrap();
+    // Every 18-byte slot of 0xff is the rank 2^137 - 1, above the family
+    // size, so no coordinate is accepted. A prover moves to its next nonce.
+    let mut exhausted = Draw {
+        fill: Some(0xff),
+        ..Draw::default()
+    };
+    assert!(exhausted
+        .draw_fold_challenges(&family, 256, 1)
+        .unwrap()
+        .is_none());
+    assert_eq!(exhausted.message_lens, vec![36_864]);
+    // Counts without a direct tape fail before anything is squeezed.
+    let mut draw = Draw::default();
+    assert!(family.message_len(0).is_err());
+    assert!(family.message_len(1 << 20).is_err());
+    assert!(draw.draw_fold_challenges(&family, 1 << 20, 1).is_err());
+    assert!(draw.message_lens.is_empty());
+    // The decoder rejects a tape of the wrong length.
+    assert!(decode(&tape(36_863), 256).is_err());
+    assert!(decode(&tape(36_864), 256).unwrap().is_some());
 }
 
 #[test]
@@ -145,10 +180,12 @@ fn binary_family_replays_on_the_callers_live_session() {
         .draw_fold_challenges(&family, 8, 1)
         .unwrap();
     let proof = prover.narg_string().to_vec();
+    assert!(proof.is_empty(), "challenge tapes are squeezed, never sent");
     let mut verifier = new_verifier_channel(b"root-family/session", &proof);
     let actual = VerifierFoldDraw::new(&mut verifier, 0, 3)
         .draw_fold_challenges(&family, 8, 1)
         .unwrap();
+    assert!(expected.is_some());
     assert_eq!(expected, actual);
     verifier.check_eof().unwrap();
 }

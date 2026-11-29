@@ -9,7 +9,7 @@ use tracing_subscriber::{layer::Context, registry::LookupSpan, Layer};
 /// names of the enclosing spans.
 #[derive(Default)]
 struct Totals {
-    parents: std::collections::BTreeSet<&'static str>,
+    parents: std::collections::BTreeSet<String>,
     calls: u64,
     wall: Duration,
     cpu: Duration,
@@ -25,12 +25,49 @@ struct Start {
     heap: Option<heap::Scope>,
 }
 
+/// Fold level of a span: its own `level` field, else its parent's. Spans with
+/// a level are reported as `name@L<level>`, so the suffix levels' inner spans
+/// (`stage1_sumcheck`, ...) are listed per level.
+#[derive(Clone, Copy)]
+struct Level(u64);
+
+struct LevelField(Option<u64>);
+
+impl tracing::field::Visit for LevelField {
+    fn record_u64(&mut self, field: &tracing::field::Field, value: u64) {
+        if field.name() == "level" {
+            self.0 = Some(value);
+        }
+    }
+    fn record_debug(&mut self, _: &tracing::field::Field, _: &dyn std::fmt::Debug) {}
+}
+
+/// Report name of a span: `name`, or `name@L<level>` inside a level.
+fn report_name<'a, S: Subscriber + for<'b> LookupSpan<'b>>(
+    span: &tracing_subscriber::registry::SpanRef<'a, S>,
+) -> String {
+    let name = span.metadata().name();
+    match span.extensions().get::<Level>() {
+        Some(Level(level)) => format!("{name}@L{level}"),
+        None => name.to_owned(),
+    }
+}
+
 #[derive(Clone, Default)]
-pub(super) struct Timings(Arc<Mutex<BTreeMap<&'static str, Totals>>>);
+pub(super) struct Timings(Arc<Mutex<BTreeMap<String, Totals>>>);
 
 impl<S: Subscriber + for<'a> LookupSpan<'a>> Layer<S> for Timings {
-    fn on_new_span(&self, _: &span::Attributes<'_>, id: &span::Id, ctx: Context<'_, S>) {
+    fn on_new_span(&self, attributes: &span::Attributes<'_>, id: &span::Id, ctx: Context<'_, S>) {
         if let Some(span) = ctx.span(id) {
+            let mut field = LevelField(None);
+            attributes.record(&mut field);
+            let level = field.0.map(Level).or_else(|| {
+                span.parent()
+                    .and_then(|parent| parent.extensions().get::<Level>().copied())
+            });
+            if let Some(level) = level {
+                span.extensions_mut().insert(level);
+            }
             let heap =
                 (std::thread::current().name() == Some("binary-full-size")).then(heap::Scope::open);
             span.extensions_mut().insert(Start {
@@ -47,10 +84,11 @@ impl<S: Subscriber + for<'a> LookupSpan<'a>> Layer<S> for Timings {
                 let cpu = process_cpu().saturating_sub(start.cpu);
                 let heap = start.heap.as_ref().map(heap::Scope::close);
                 if let Ok(mut totals) = self.0.lock() {
-                    let entry = totals.entry(span.metadata().name()).or_default();
-                    entry
-                        .parents
-                        .insert(span.parent().map_or("-", |p| p.metadata().name()));
+                    let entry = totals.entry(report_name(&span)).or_default();
+                    entry.parents.insert(
+                        span.parent()
+                            .map_or_else(|| "-".to_owned(), |p| report_name(&p)),
+                    );
                     entry.calls += 1;
                     entry.wall += wall;
                     entry.cpu += cpu;
@@ -94,7 +132,7 @@ impl Timings {
                     totals.cpu.as_nanos(),
                     totals.heap_entry,
                     totals.heap_peak,
-                    totals.parents.iter().copied().collect::<Vec<_>>().join("|"),
+                    totals.parents.iter().cloned().collect::<Vec<_>>().join("|"),
                 );
             }
         }
@@ -168,6 +206,11 @@ mod heap {
         }
     }
 
+    /// Bytes allocated by the whole process now.
+    pub(crate) fn live() -> usize {
+        LIVE.load(Ordering::Relaxed)
+    }
+
     pub(super) struct Scope {
         entry: usize,
         saved_peak: usize,
@@ -188,6 +231,8 @@ mod heap {
         }
     }
 }
+
+pub(super) use heap::live as live_heap;
 
 pub(super) fn peak_rss() -> Result<u64, Box<dyn std::error::Error>> {
     #[cfg(unix)]
@@ -213,10 +258,14 @@ pub(super) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// Print the proof digest and its byte accounting. `projection_bytes` is the
+/// root plan's signed width of one integer projection message (twelve, or
+/// thirteen for block rows above `2^28` carriers).
 pub(super) fn proof(
     proof: &[u8],
     log_carriers: usize,
     word: bool,
+    projection_bytes: usize,
 ) -> Result<(), Box<dyn std::error::Error>> {
     use akita_error::checked;
 
@@ -263,7 +312,16 @@ pub(super) fn proof(
             if word { 21 } else { 0 },
             usize::from(word),
         ),
-        ("integer_projections", projection_start, 84, 7),
+        (
+            "integer_projections",
+            projection_start,
+            checked::product([
+                akita_types::binary_source::BINARY_PROJECTION_COUNT,
+                projection_bytes,
+            ])
+            .ok_or("projection overflow")?,
+            akita_types::binary_source::BINARY_PROJECTION_COUNT,
+        ),
     ] {
         if bytes != 0 {
             let end = checked::sum([start, bytes]).ok_or("range overflow")?;

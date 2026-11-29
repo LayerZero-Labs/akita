@@ -218,6 +218,27 @@ where
     }
 
     #[cfg(feature = "labinius-trinomial")]
+    fn build_grouped_root(
+        &self,
+        session: &Self::ProofSessionHandle,
+        context: &crate::opaque::ProofContext,
+        preparations: &[&(dyn std::any::Any + Send + Sync)],
+        challenges: &[akita_challenges::Challenges],
+        logical_len: usize,
+        destination_ring_dimension: usize,
+    ) -> Result<Option<Self::WitnessHandle>, AkitaError> {
+        binary_source::build_grouped_root(
+            self,
+            session,
+            context,
+            preparations,
+            challenges,
+            logical_len,
+            destination_ring_dimension,
+        )
+    }
+
+    #[cfg(feature = "labinius-trinomial")]
     fn import_root_witness(
         &self,
         session: &Self::ProofSessionHandle,

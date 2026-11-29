@@ -11,7 +11,7 @@ use jolt_field::solinas::parallel::*;
 use jolt_field::{Field, MulBaseUnreduced, Ring, Zero};
 use std::sync::Arc;
 
-pub(in crate::opaque::sumcheck) enum SetupProductSource<F: Field> {
+pub(crate) enum SetupProductSource<F: Field> {
     Expanded(Arc<akita_types::AkitaExpandedSetup<F>>),
     /// Extension seam: retain an alternate authenticated coefficient source.
     /// <https://github.com/LayerZero-Labs/akita/issues/285>.
@@ -26,9 +26,7 @@ pub(in crate::opaque::sumcheck) enum SetupProductSource<F: Field> {
 
 /// A setup table owned elsewhere, such as the source of a committed prefix.
 #[cfg(feature = "labinius-trinomial")]
-pub(in crate::opaque::sumcheck) trait RetainedSetupTable<F>:
-    Send + Sync
-{
+pub(crate) trait RetainedSetupTable<F>: Send + Sync {
     fn coefficients(&self) -> &[F];
 }
 
@@ -159,7 +157,7 @@ where
     /// One-coefficient product of `source` and block-structured weights. The
     /// source must be zero outside the live blocks.
     #[cfg_attr(not(feature = "labinius-trinomial"), allow(dead_code))]
-    pub(in crate::opaque::sumcheck) fn structured(
+    pub(crate) fn structured(
         source: SetupProductSource<F>,
         weights: Box<dyn StructuredSetupWeights<E>>,
     ) -> Result<Self, AkitaError> {
@@ -398,7 +396,7 @@ where
         Ok(())
     }
 
-    pub(in crate::opaque::sumcheck) fn folded_table_value(&self) -> Result<E, AkitaError> {
+    pub(crate) fn folded_table_value(&self) -> Result<E, AkitaError> {
         if self.round != self.total_rounds
             || self.pending.is_some()
             || self.index_table.len() != 1

@@ -12,9 +12,14 @@ use akita_algebra::eq_poly::EqPolynomial;
 use akita_algebra::offset_eq::eq_eval_at_index;
 use akita_algebra::ring::ResidueKernelPoint;
 use akita_error::{checked, AkitaError};
+#[cfg(feature = "parallel")]
+use jolt_field::solinas::parallel::*;
 use jolt_field::Field;
 
-use super::{BinaryAProduct, BinaryTypedPrefix, A_DEGREE, A_STRIDE, SLOTS, SLOT_BITS};
+use super::{
+    BinaryAProduct, BinaryTypedPrefix, DigitSegment, A_DEGREE, A_STRIDE, SLOTS, SLOT_BITS,
+};
+use crate::native_root_relation::SegmentEq;
 
 /// Pool row of zeros; a block term on it is absent.
 const ZERO_ROW: u32 = 0;
@@ -51,6 +56,41 @@ impl<E: Field> TypedPrefixWeights<E> {
     /// Index of every live block, at 64 cells per block.
     pub fn blocks(&self) -> &[usize] {
         &self.blocks
+    }
+
+    /// The sum of several weights on one prefix domain (the slots of a grouped
+    /// root): their live blocks side by side, each keeping its own pool rows.
+    /// A block may then appear once per part; the weight of a block is the sum
+    /// over its records, which is what the Stage 3 kernel computes (it adds the
+    /// records of a repeated block).
+    pub fn sum(parts: Vec<Self>) -> Result<Self, AkitaError> {
+        let mut parts = parts.into_iter();
+        let mut total = parts.next().ok_or(AkitaError::InvalidProof)?;
+        for part in parts {
+            if part.domain_len != total.domain_len || part.width != total.width {
+                return Err(AkitaError::InvalidInput(
+                    "summed typed prefix weights differ in domain or width".into(),
+                ));
+            }
+            let offset = u32::try_from(total.pool.len() / total.width)
+                .map_err(|_| AkitaError::InvalidProof)?;
+            total.pool.extend_from_slice(&part.pool);
+            total.blocks.extend_from_slice(&part.blocks);
+            total.scales.extend_from_slice(&part.scales);
+            for rows in part.rows {
+                total.rows.push(
+                    rows.map(|row| row.checked_add(offset).ok_or(AkitaError::InvalidProof))
+                        .into_iter()
+                        .collect::<Result<Vec<_>, _>>()?
+                        .try_into()
+                        .map_err(|_| AkitaError::InvalidProof)?,
+                );
+            }
+            if total.pool.len() / total.width > u32::MAX as usize {
+                return Err(AkitaError::InvalidProof);
+            }
+        }
+        Ok(total)
     }
 
     /// The two `(scale, row)` terms of live block `live` at the current
@@ -119,6 +159,31 @@ impl<E: Field> Builder<E> {
         self.scales.push(scales);
         self.rows.push(rows);
     }
+
+    /// Append `count` blocks in order, block `k` being `block(k)` as
+    /// `(cell, scales, rows)`; the same records as `count` pushes, built in
+    /// parallel.
+    fn extend_blocks(
+        &mut self,
+        count: usize,
+        block: impl Fn(usize) -> (usize, [E; 2], [u32; 2]) + Sync + Send,
+    ) {
+        #[cfg(feature = "parallel")]
+        {
+            let block = &block;
+            self.blocks
+                .par_extend((0..count).into_par_iter().map(|k| block(k).0 >> SLOT_BITS));
+            self.scales
+                .par_extend((0..count).into_par_iter().map(|k| block(k).1));
+            self.rows
+                .par_extend((0..count).into_par_iter().map(|k| block(k).2));
+        }
+        #[cfg(not(feature = "parallel"))]
+        for k in 0..count {
+            let (cell, scales, rows) = block(k);
+            self.push_block(cell, scales, rows);
+        }
+    }
 }
 
 impl BinaryTypedPrefix {
@@ -135,9 +200,13 @@ impl BinaryTypedPrefix {
         batches: [&[E]; 2],
         prefix_len: usize,
     ) -> Result<TypedPrefixWeights<E>, AkitaError> {
-        self.prover_weight_blocks_at(a, root_point, alpha, batches, prefix_len, None)
+        self.prover_weight_blocks_at(a, root_point, alpha, batches, prefix_len, None, self)
     }
 
+    /// `layout` places the B/D column copies: this prefix itself, or the
+    /// envelope prefix of a grouped root ([`Self::check_envelope`]), whose
+    /// copies of the first periods hold the same setup columns.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn prover_weight_blocks_at<E: Field>(
         &self,
         a: &BinaryAProduct<E>,
@@ -146,8 +215,11 @@ impl BinaryTypedPrefix {
         batches: [&[E]; 2],
         prefix_len: usize,
         starts: Option<&[usize]>,
+        layout: &Self,
     ) -> Result<TypedPrefixWeights<E>, AkitaError> {
         self.validate_prefix(prefix_len)?;
+        layout.validate_prefix(prefix_len)?;
+        self.check_envelope(layout)?;
         self.validate_batches(batches)?;
         let mut builder = Builder {
             pool: vec![E::zero(); SLOTS],
@@ -176,13 +248,19 @@ impl BinaryTypedPrefix {
                     a_rows.push((start, builder.push_row(row)?));
                 }
             }
-            for (source_row, &row_weight) in index.iter().take(self.a.rows).enumerate() {
-                let base = checked::product([source_row, self.a.row_stride])
-                    .ok_or(AkitaError::InvalidProof)?;
-                for &(start, row) in &a_rows {
-                    builder.push_block(base + start, [row_weight, E::zero()], [row, ZERO_ROW]);
-                }
-            }
+            // One block per source row and pool row, source-row major.
+            let row_weights = index.get(..self.a.rows).ok_or(AkitaError::InvalidProof)?;
+            let (stride, per_row) = (self.a.row_stride, a_rows.len());
+            let count = checked::product([self.a.rows, per_row]).ok_or(AkitaError::InvalidProof)?;
+            checked::product([self.a.rows, stride]).ok_or(AkitaError::InvalidProof)?;
+            builder.extend_blocks(count, |block| {
+                let (source_row, (start, row)) = (block / per_row, a_rows[block % per_row]);
+                (
+                    source_row * stride + start,
+                    [row_weights[source_row], E::zero()],
+                    [row, ZERO_ROW],
+                )
+            });
         } else {
             for source_row in 0..self.a.rows {
                 let base = checked::product([source_row, self.a.row_stride])
@@ -213,7 +291,24 @@ impl BinaryTypedPrefix {
         }
         let kernel = ResidueKernelPoint::new(alpha, SLOTS)?;
         for (segment_index, segment) in self.segments.iter().enumerate() {
-            let stride_bits = segment.lanes.stride().trailing_zeros() as usize;
+            if segment.lanes.is_interleaved() {
+                if starts.is_some() {
+                    return Err(AkitaError::InvalidInput(
+                        "translated typed prefix requires padded-stride root lanes".into(),
+                    ));
+                }
+                let row_batches = *batches.get(segment.role).ok_or(AkitaError::InvalidProof)?;
+                self.interleaved_blocks(
+                    &mut builder,
+                    &kernel,
+                    segment_index,
+                    segment,
+                    root_point,
+                    row_batches,
+                )?;
+                continue;
+            }
+            let stride_bits = segment.lanes.stride()?.trailing_zeros() as usize;
             let period_bits = segment.period.trailing_zeros() as usize;
             let lane_end =
                 checked::sum([stride_bits, period_bits]).ok_or(AkitaError::InvalidProof)?;
@@ -234,7 +329,7 @@ impl BinaryTypedPrefix {
             };
             let window = checked::pow2(lane_end).ok_or(AkitaError::InvalidProof)?;
             let low_start = start % window;
-            let first_lane = segment.lanes.start() / segment.lanes.stride();
+            let first_lane = segment.lanes.start() / segment.lanes.stride()?;
             let low_lane = first_lane & (segment.period - 1);
             let count = segment.lane_count();
             let degree = segment.lanes.degree();
@@ -263,9 +358,10 @@ impl BinaryTypedPrefix {
                         // The lane-high value of `first_lane + q * period + lane` is
                         // `(first_lane >> period_bits) + high + q`.
                         let (high, weight) = if starts.is_some() {
-                            let address = checked::mul_add(lane, segment.lanes.stride(), low_start)
-                                .and_then(|base| checked::sum([base, coefficient]))
-                                .ok_or(AkitaError::InvalidProof)?;
+                            let address =
+                                checked::mul_add(lane, segment.lanes.stride()?, low_start)
+                                    .and_then(|base| checked::sum([base, coefficient]))
+                                    .ok_or(AkitaError::InvalidProof)?;
                             (
                                 address / window,
                                 eq_eval_at_index(&root_point[..lane_end], address % window),
@@ -299,12 +395,12 @@ impl BinaryTypedPrefix {
                 .map(|q| [0, 1].map(|side| eq_eval_at_index(lane_point, lane_high + side + q)))
                 .collect::<Vec<_>>();
             let row_batches = *batches.get(segment.role).ok_or(AkitaError::InvalidProof)?;
-            for piece in self
+            for piece in layout
                 .pieces
                 .iter()
                 .filter(|piece| piece.segment == segment_index)
             {
-                let region = self
+                let region = layout
                     .regions
                     .get(piece.region)
                     .ok_or(AkitaError::InvalidProof)?;
@@ -313,6 +409,11 @@ impl BinaryTypedPrefix {
                 for chunk in 0..1usize << (piece.period_bits + piece.width_bits) {
                     let column = piece.first + (chunk & (width - 1));
                     let q = piece.q0 + (chunk >> piece.width_bits);
+                    // An envelope holds periods past this root's last one:
+                    // this root weighs none of their copies.
+                    if q >= segment.periods {
+                        continue;
+                    }
                     let variant = usize::from(partial > 0 && q + 1 == segment.periods);
                     let rows = *profiles
                         .get(variant * segment.columns + column)
@@ -340,6 +441,9 @@ impl BinaryTypedPrefix {
             .try_reserve_exact(builder.blocks.len())
             .map_err(|_| AkitaError::InvalidProof)?;
         sorted.extend_from_slice(&builder.blocks);
+        #[cfg(feature = "parallel")]
+        sorted.par_sort_unstable();
+        #[cfg(not(feature = "parallel"))]
         sorted.sort_unstable();
         if sorted.last().is_some_and(|&block| block >= block_count)
             || sorted.windows(2).any(|pair| pair[0] == pair[1])
@@ -354,5 +458,139 @@ impl BinaryTypedPrefix {
             scales: builder.scales,
             rows: builder.rows,
         })
+    }
+
+    /// Blocks of one interleaved segment. Copy `(q, j)` holds
+    /// `beta * K(e)` with `e[t] = f(l) * z_(l / W)[c]` for the slot's lane
+    /// `l = q * period + p` and coefficient `c` ([`SegmentEq`]).
+    ///
+    /// When `period` divides the run width `W`, the lane factor splits by
+    /// bits into `eq(r_[0,b), p) * eq(r_[b,w), q mod (W / period))`, and the
+    /// run is `q / (W / period)`: one pool row per run and period column,
+    /// scaled per period. A narrower run gives each copy its own row.
+    fn interleaved_blocks<E: Field>(
+        &self,
+        builder: &mut Builder<E>,
+        kernel: &ResidueKernelPoint<E>,
+        segment_index: usize,
+        segment: &DigitSegment,
+        root_point: &[E],
+        row_batches: &[E],
+    ) -> Result<(), AkitaError> {
+        let root = SegmentEq::new(root_point, &segment.lanes)?;
+        let run = segment.lanes.run().ok_or(AkitaError::InvalidProof)?;
+        let period = segment.period;
+        let columns = segment.columns;
+        let count = segment.lane_count();
+        let digits = segment.lanes.digits();
+        let pieces = self
+            .pieces
+            .iter()
+            .filter(|piece| piece.segment == segment_index);
+        if run.is_multiple_of(period) {
+            let period_bits = period.trailing_zeros() as usize;
+            let run_bits = run.trailing_zeros() as usize;
+            if !count.is_multiple_of(period) {
+                return Err(AkitaError::InvalidProof);
+            }
+            let low_eq = EqPolynomial::evals(
+                root_point
+                    .get(..period_bits)
+                    .ok_or(AkitaError::InvalidProof)?,
+            )?;
+            let period_point = root_point
+                .get(period_bits..run_bits)
+                .ok_or(AkitaError::InvalidProof)?;
+            let mut rows = Vec::new();
+            rows.try_reserve_exact(
+                checked::product([root.runs(), columns]).ok_or(AkitaError::InvalidProof)?,
+            )
+            .map_err(|_| AkitaError::InvalidProof)?;
+            for index in 0..root.runs() {
+                let z = root.coefficients(index)?;
+                for j in 0..columns {
+                    let mut equality = [E::zero(); SLOTS];
+                    let mut present = false;
+                    for (t, value) in equality.iter_mut().enumerate() {
+                        if let Some((p, coefficient)) = segment.slot_digit(j, t) {
+                            *value = *low_eq.get(p).ok_or(AkitaError::InvalidProof)?
+                                * *z.get(coefficient).ok_or(AkitaError::InvalidProof)?;
+                            present = true;
+                        }
+                    }
+                    rows.push(if present {
+                        builder.push_row(&kernel.field_kernel(&equality)?)?
+                    } else {
+                        ZERO_ROW
+                    });
+                }
+            }
+            let periods_per_run = run / period;
+            for piece in pieces {
+                let region = self
+                    .regions
+                    .get(piece.region)
+                    .ok_or(AkitaError::InvalidProof)?;
+                let batch = *row_batches.get(piece.row).ok_or(AkitaError::InvalidProof)?;
+                let width = 1usize << piece.width_bits;
+                for chunk in 0..1usize << (piece.period_bits + piece.width_bits) {
+                    let column = piece.first + (chunk & (width - 1));
+                    let q = piece.q0 + (chunk >> piece.width_bits);
+                    let row = *checked::mul_add(q / periods_per_run, columns, column)
+                        .and_then(|index| rows.get(index))
+                        .ok_or(AkitaError::InvalidProof)?;
+                    let scale = if row == ZERO_ROW {
+                        E::zero()
+                    } else {
+                        batch * eq_eval_at_index(period_point, q % periods_per_run)
+                    };
+                    let cell = checked::mul_add(chunk, SLOTS, piece.base)
+                        .and_then(|local| region.deposit(local))
+                        .ok_or(AkitaError::InvalidProof)?;
+                    builder.push_block(cell, [scale, E::zero()], [row, ZERO_ROW]);
+                }
+            }
+            return Ok(());
+        }
+        for piece in pieces {
+            let region = self
+                .regions
+                .get(piece.region)
+                .ok_or(AkitaError::InvalidProof)?;
+            let batch = *row_batches.get(piece.row).ok_or(AkitaError::InvalidProof)?;
+            let width = 1usize << piece.width_bits;
+            for chunk in 0..1usize << (piece.period_bits + piece.width_bits) {
+                let column = piece.first + (chunk & (width - 1));
+                let q = piece.q0 + (chunk >> piece.width_bits);
+                let mut equality = [E::zero(); SLOTS];
+                let mut present = false;
+                for (t, value) in equality.iter_mut().enumerate() {
+                    let Some((p, coefficient)) = segment.slot_digit(column, t) else {
+                        continue;
+                    };
+                    let lane = checked::mul_add(q, period, p).ok_or(AkitaError::InvalidProof)?;
+                    if lane >= count {
+                        continue;
+                    }
+                    let (index, factor) = root.lane(lane / digits, lane % digits)?;
+                    *value = factor
+                        * *root
+                            .coefficients(index)?
+                            .get(coefficient)
+                            .ok_or(AkitaError::InvalidProof)?;
+                    present = true;
+                }
+                let (scale, row) = if present {
+                    (batch, builder.push_row(&kernel.field_kernel(&equality)?)?)
+                } else {
+                    (E::zero(), ZERO_ROW)
+                };
+                let cell = checked::mul_add(chunk, SLOTS, piece.base)
+                    .and_then(|local| region.deposit(local))
+                    .ok_or(AkitaError::InvalidProof)?;
+                builder.push_block(cell, [scale, E::zero()], [row, ZERO_ROW]);
+            }
+        }
+        Ok(())
     }
 }

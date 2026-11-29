@@ -53,7 +53,8 @@ impl<E: Field> SetupContributionPlan<E> {
             )?;
             if projection != E::one() {
                 const PARALLEL_THRESHOLD: usize = 1 << 14;
-                if weights.len() >= PARALLEL_THRESHOLD {
+                if weights.len() >= PARALLEL_THRESHOLD && !akita_algebra::serial_scope::is_serial()
+                {
                     cfg_iter_mut!(weights).for_each(|weight| *weight *= projection);
                 } else {
                     weights.iter_mut().for_each(|weight| *weight *= projection);

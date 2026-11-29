@@ -1,0 +1,84 @@
+{
+  "fallback_selected": false,
+  "kind": "derived-selected-pcs-contract",
+  "minimum_quantum_lattice_bits": 169,
+  "production_admission": false,
+  "projections": {
+    "descriptor-pcs.json": {
+      "nested_projections": {},
+      "sha256": "bc15fbdfc10778938f458be44586afd5e4c058919e9e8dbd7c55c3ef60966bc1",
+      "source": "security/instantiation/descriptor.json",
+      "top_level_keys": [
+        "backend_roles",
+        "codecs",
+        "copies",
+        "eei",
+        "fields",
+        "index_map",
+        "matrix_relations",
+        "ordinary_folds",
+        "ordinary_testing_field",
+        "root",
+        "root_range",
+        "setup",
+        "source_geometry",
+        "suite",
+        "terminal",
+        "transcript"
+      ]
+    },
+    "profile-pcs.json": {
+      "nested_projections": {
+        "backend_physical_ledger": [
+          "selected_profile",
+          "rho",
+          "physical_role_count",
+          "field_physical_role_count",
+          "fold_physical_role_count",
+          "projection_physical_role_count",
+          "expected_total_gate_queries",
+          "max_grind_bits",
+          "grind_histogram",
+          "mandatory_work_nonce_bytes",
+          "checkpoint_ownership_summary",
+          "root_range_note",
+          "setup_rejection",
+          "terminal_wire",
+          "copy_policy"
+        ]
+      },
+      "sha256": "6de2a12b4abf03a33aa3d31905039361e40c4b9f6abad88e51622277669b3fe0",
+      "source": "security/instantiation/profile.json",
+      "top_level_keys": [
+        "schema",
+        "upstream_pin",
+        "geometry",
+        "base_field_modulus",
+        "root",
+        "ordinary_recursive_folds",
+        "terminal",
+        "actual_matrix_inventory",
+        "setup_embedding",
+        "producer_checkpoints",
+        "copy_policy",
+        "protocol_hash_roles",
+        "wire_bounds",
+        "ordinary_challenge_codec",
+        "ordinary_testing_field",
+        "first_joint_fold"
+      ]
+    }
+  },
+  "reviewed_akita_dev": "10d3496e125e698e58f5b8f284c3169d2abc3d25",
+  "schema_version": 1,
+  "security_model": "classical XOF-ROM with stated SIS assumptions; no QROM/hiding/recursion admission",
+  "selected_classical_bits": 128,
+  "sources": {
+    "security/instantiation/descriptor.json": {
+      "sha256": "337abe94b7c9dafbb813894cb9c2065b7de47f1b4f50ccec21da3a0b8cf1de5e"
+    },
+    "security/instantiation/profile.json": {
+      "sha256": "59440e7e11b9eb4a186dcc06565beb11e63014c7deee39aae4451f1bc9c96b37"
+    }
+  }
+}

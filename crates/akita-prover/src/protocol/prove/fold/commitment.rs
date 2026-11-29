@@ -32,6 +32,59 @@ where
     E: Field,
     B: ProverBackend<F, E>,
 {
+    let committed = commit_next_witness_core::<F, E, B>(
+        backend,
+        level,
+        next_params,
+        expected_output_witness_len,
+        next_witness_binding,
+        witness_handle,
+    )?;
+    match &committed.binding {
+        NextWitnessState::OuterPayload(public_commitment) => {
+            akita_transcript::send_field_group(
+                grinding.state_mut(),
+                akita_types::FoldSite::NextWitnessPayload { level }.id()?,
+                public_commitment.coeffs(),
+            )?;
+        }
+        NextWitnessState::TerminalInnerState(message) => {
+            let FoldSuccessorParams::Terminal(terminal) = next_params else {
+                return Err(AkitaError::Internal(
+                    "terminal inner state bound for a recursive successor".into(),
+                ));
+            };
+            let (sent, last_block) = terminal.split_last_t_block(message.fields())?;
+            akita_transcript::send_field_group(
+                grinding.state_mut(),
+                akita_types::FoldSite::NextWitnessInnerState { level }.id()?,
+                sent,
+            )?;
+            akita_transcript::send_field_digest(
+                grinding.state_mut(),
+                akita_types::FoldSite::NextWitnessInnerStateDigest { level }.id()?,
+                last_block,
+            )?;
+        }
+    }
+    Ok(committed)
+}
+
+/// Canonical commitment/phase checks without choosing a transcript framing.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub(in crate::protocol::prove) fn commit_next_witness_core<F, E, B>(
+    backend: &B,
+    level: u32,
+    next_params: FoldSuccessorParams<'_>,
+    expected_output_witness_len: usize,
+    next_witness_binding: akita_params::NextWitnessBindingPolicy,
+    witness_handle: B::WitnessHandle,
+) -> Result<CommittedNextWitness<F, B::WitnessHandle, B::CommitmentMaterialHandle>, AkitaError>
+where
+    F: Field + CanonicalEncoding + AkitaSerialize,
+    E: Field,
+    B: ProverBackend<F, E>,
+{
     let next_opening_ring_dim = next_params.inner_ring_dimension();
     let committed_witness_len = akita_params::witness_commitment_domain_len(
         witness_handle.manifest().logical_len(),
@@ -68,38 +121,18 @@ where
     drop(_span);
     let binding = match (message, next_witness_binding) {
         (
-            crate::backend::NextWitnessBindingMessage::OuterPayload(public_commitment),
+            crate::backend::NextWitnessBindingMessage::OuterPayload(payload),
             akita_params::NextWitnessBindingPolicy::OuterPayload,
-        ) => {
-            akita_transcript::send_field_group(
-                grinding.state_mut(),
-                akita_types::FoldSite::NextWitnessPayload { level }.id()?,
-                public_commitment.coeffs(),
-            )?;
-            NextWitnessState::OuterPayload(public_commitment)
-        }
+        ) => NextWitnessState::OuterPayload(payload),
         (
             crate::backend::NextWitnessBindingMessage::TerminalInnerState(message),
             akita_params::NextWitnessBindingPolicy::TerminalInnerState,
         ) => {
-            let FoldSuccessorParams::Terminal(terminal) = next_params else {
+            if !matches!(next_params, FoldSuccessorParams::Terminal(_)) {
                 return Err(AkitaError::Internal(
                     "terminal inner state bound for a recursive successor".into(),
                 ));
-            };
-            // The scheduled prefix stops before the last block, which travels
-            // as a digest.
-            let (sent, last_block) = terminal.split_last_t_block(message.fields())?;
-            akita_transcript::send_field_group(
-                grinding.state_mut(),
-                akita_types::FoldSite::NextWitnessInnerState { level }.id()?,
-                sent,
-            )?;
-            akita_transcript::send_field_digest(
-                grinding.state_mut(),
-                akita_types::FoldSite::NextWitnessInnerStateDigest { level }.id()?,
-                last_block,
-            )?;
+            }
             NextWitnessState::TerminalInnerState(message)
         }
         _ => {

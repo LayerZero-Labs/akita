@@ -116,6 +116,83 @@ where
     );
 }
 
+/// Zero trailing elements, ragged across the columns of a block, at batch
+/// boundaries and with an all-zero source, against the integer definition.
+#[test]
+fn zero_trailing_elements_match_the_integer_definition() {
+    let prime = TrinomialLimbDomain::ADMITTED_PRIMES[0];
+    let (rank, width, columns) = (2, 21, 6);
+    let mut rng = StdRng::seed_from_u64(0x7a11);
+    let matrix: Vec<u32> = (0..rank * width * D)
+        .map(|_| (rng.next_u64() % u64::from(prime)) as u32)
+        .collect();
+    let prepared = PreparedLimbCommitMatrix::prepare(prime, D, rank, width, &matrix).unwrap();
+    for live in [0, 1, 7, 8, 9, 16, 20, 21] {
+        // `ragged` keeps one late element live in a single column.
+        for ragged in [None, Some((5, 19)), Some((0, 3))] {
+            let mut source: Vec<u128> = (0..columns * width * K)
+                .map(|_| u128::from(rng.next_u64()) << 64 | u128::from(rng.next_u64()))
+                .collect();
+            for column in 0..columns {
+                for element in live..width {
+                    for word in &mut source[(column * width + element) * K..][..K] {
+                        *word = 0;
+                    }
+                }
+            }
+            if let Some((column, element)) = ragged {
+                source[(column * width + element) * K + 2] = 1 << 77;
+            }
+            assert_eq!(
+                commit_binary_clear_limb_prepared::<BinaryField128>(&prepared, columns, &source)
+                    .unwrap(),
+                integer_definition::<BinaryField128>(prime, &matrix, rank, width, columns, &source),
+                "live={live}, ragged={ragged:?}"
+            );
+        }
+    }
+}
+
+/// Interior zero elements: runs shorter and longer than a batch, single
+/// live elements between zero runs, and elements live in only one column.
+#[test]
+fn zero_interior_elements_match_the_integer_definition() {
+    let prime = TrinomialLimbDomain::ADMITTED_PRIMES[0];
+    let (rank, width, columns) = (3, 40, 5);
+    let mut rng = StdRng::seed_from_u64(0x2e10);
+    let matrix: Vec<u32> = (0..rank * width * D)
+        .map(|_| (rng.next_u64() % u64::from(prime)) as u32)
+        .collect();
+    let prepared = PreparedLimbCommitMatrix::prepare(prime, D, rank, width, &matrix).unwrap();
+    let patterns: [&dyn Fn(usize, usize) -> bool; 5] = [
+        &|_, element| element % 2 == 0,
+        &|_, element| (3..14).contains(&element) || (20..21).contains(&element),
+        &|column, element| element % 9 != column,
+        &|column, element| column != 2 || element % 5 != 0,
+        &|_, element| !(8..=30).contains(&element),
+    ];
+    for (index, zero) in patterns.iter().enumerate() {
+        let mut source: Vec<u128> = (0..columns * width * K)
+            .map(|_| u128::from(rng.next_u64()) << 64 | u128::from(rng.next_u64()))
+            .collect();
+        for column in 0..columns {
+            for element in 0..width {
+                if zero(column, element) {
+                    for word in &mut source[(column * width + element) * K..][..K] {
+                        *word = 0;
+                    }
+                }
+            }
+        }
+        assert_eq!(
+            commit_binary_clear_limb_prepared::<BinaryField128>(&prepared, columns, &source)
+                .unwrap(),
+            integer_definition::<BinaryField128>(prime, &matrix, rank, width, columns, &source),
+            "pattern {index}"
+        );
+    }
+}
+
 #[test]
 fn every_limb_prime_matches_the_integer_definition() {
     for prime in TrinomialLimbDomain::ADMITTED_PRIMES {

@@ -41,7 +41,7 @@ use akita_serialization::{AkitaDeserialize, AkitaSerialize};
 use akita_transcript::{new_prover_channel, new_verifier_channel};
 use akita_types::binary_source::{
     BinaryCommittedGroupManifest, BinaryIndexMap, BinarySourceDescriptor, BinaryTypedPrefix,
-    BinaryWordClaim,
+    BinaryWordClaim, RootLaneLayout,
 };
 use akita_types::{CommittedGroup, OpeningClaims, PolynomialGroupClaims};
 use akita_verifier::SetupPolicy;
@@ -205,12 +205,157 @@ fn packed_bit_and_halfword_imports_preserve_commitment_and_proof_bytes() {
     });
 }
 
+/// The root's digit lanes in interleaved runs: the honest opening verifies
+/// and every mutated natural digit of the committed table is rejected.
+#[test]
+fn interleaved_root_lanes_open_and_reject_every_digit_fault() {
+    init_rayon_pool();
+    run_on_large_stack(|| {
+        let _ = run_fixture_in(RootLaneLayout::InterleavedRuns, false, None, 128, None);
+    });
+}
+
+/// Interleaved root lanes with an ordinary group appended after them.
+#[test]
+fn interleaved_root_lanes_share_one_opening_with_an_ordinary_group() {
+    init_rayon_pool();
+    run_on_large_stack(|| {
+        let _ = run_fixture_in(RootLaneLayout::InterleavedRuns, true, None, 128, None);
+    });
+}
+
 fn run_fixture(
     mixed: bool,
     authentication_fault: Option<Fault>,
     word_width: usize,
     expected: Option<&(Vec<u8>, [u8; 32])>,
 ) -> Option<(Vec<u8>, [u8; 32])> {
+    run_fixture_in(
+        RootLaneLayout::PaddedStride,
+        mixed,
+        authentication_fault,
+        word_width,
+        expected,
+    )
+}
+
+/// Source geometry of a fixture: carriers, columns and, when set, a
+/// test-only A block width.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FixtureGeometry {
+    carriers: usize,
+    columns: usize,
+    a_block_rows: Option<usize>,
+}
+
+/// One ring row of eight carriers over two columns: a single A block.
+const SMALL: FixtureGeometry = FixtureGeometry {
+    carriers: 8,
+    columns: 2,
+    a_block_rows: None,
+};
+
+/// A source split into several A blocks of a test-only width, proved and
+/// verified honestly; every digit fault, a forged block, swapped blocks and
+/// a projection batched with another block's rho are rejected.
+#[test]
+fn block_diagonal_a_opens_and_rejects_forged_swapped_and_rebatched_blocks() {
+    init_rayon_pool();
+    run_on_large_stack(|| {
+        for geometry in [
+            // Two blocks of one ring row, two columns.
+            FixtureGeometry {
+                carriers: 16,
+                columns: 2,
+                a_block_rows: Some(1),
+            },
+            // Four blocks of one ring row, one column.
+            FixtureGeometry {
+                carriers: 16,
+                columns: 1,
+                a_block_rows: Some(1),
+            },
+            // Two blocks of two ring rows, one column.
+            FixtureGeometry {
+                carriers: 16,
+                columns: 1,
+                a_block_rows: Some(2),
+            },
+        ] {
+            eprintln!("block fixture {geometry:?}");
+            let _ = run_fixture_geometry(
+                geometry,
+                RootLaneLayout::PaddedStride,
+                false,
+                None,
+                128,
+                None,
+            );
+        }
+    });
+}
+
+/// Interleaved root lanes over several A blocks.
+#[test]
+fn block_diagonal_a_opens_with_interleaved_root_lanes() {
+    init_rayon_pool();
+    run_on_large_stack(|| {
+        let _ = run_fixture_geometry(
+            FixtureGeometry {
+                carriers: 16,
+                columns: 2,
+                a_block_rows: Some(1),
+            },
+            RootLaneLayout::InterleavedRuns,
+            false,
+            None,
+            128,
+            None,
+        );
+    });
+}
+
+fn run_fixture_in(
+    layout: RootLaneLayout,
+    mixed: bool,
+    authentication_fault: Option<Fault>,
+    word_width: usize,
+    expected: Option<&(Vec<u8>, [u8; 32])>,
+) -> Option<(Vec<u8>, [u8; 32])> {
+    run_fixture_geometry(
+        SMALL,
+        layout,
+        mixed,
+        authentication_fault,
+        word_width,
+        expected,
+    )
+}
+
+fn run_fixture_geometry(
+    geometry: FixtureGeometry,
+    layout: RootLaneLayout,
+    mixed: bool,
+    authentication_fault: Option<Fault>,
+    word_width: usize,
+    expected: Option<&(Vec<u8>, [u8; 32])>,
+) -> Option<(Vec<u8>, [u8; 32])> {
+    // Interleaved and block fixtures keep their own capture names.
+    let dense = match (layout, geometry == SMALL) {
+        (RootLaneLayout::PaddedStride, true) => String::new(),
+        (RootLaneLayout::InterleavedRuns, true) => "dense-".to_owned(),
+        (layout, false) => format!(
+            "{}blocks-{}x{}x{}-",
+            if layout == RootLaneLayout::PaddedStride {
+                ""
+            } else {
+                "dense-"
+            },
+            geometry.carriers,
+            geometry.columns,
+            geometry.a_block_rows.unwrap_or(0),
+        ),
+    };
     let catalog = test_catalog();
     let scheme = AkitaCommitmentScheme::<BinaryTestSuffix>::new(catalog);
     let singleton_carrier = scheme
@@ -251,11 +396,26 @@ fn run_fixture(
         .setup_prover(if mixed { 23 } else { 18 }, if mixed { 2 } else { 1 })
         .unwrap();
     let backend = Arc::new(CpuBackend::new(setup.expanded.clone()).unwrap());
-    let index = BinaryIndexMap::new(word_width, 8 * (128 / word_width), 8, 2).unwrap();
+    let mut index = BinaryIndexMap::new(
+        word_width,
+        geometry.carriers * (128 / word_width),
+        geometry.carriers,
+        geometry.columns,
+    )
+    .unwrap();
+    if let Some(rows) = geometry.a_block_rows {
+        index = index.with_a_block_rows(rows).unwrap();
+        assert!(
+            index.a_blocks() >= 2,
+            "a block fixture needs several blocks"
+        );
+    }
     let profiles =
         BinaryCommittedGroupManifest::profiles_for_field(&index, 1, 0, BinaryFieldProfile::P128)
             .unwrap();
-    let descriptor = BinarySourceDescriptor::new(index, vec![[29; 32]], profiles).unwrap();
+    let descriptor = BinarySourceDescriptor::new(index, vec![[29; 32]], profiles)
+        .unwrap()
+        .with_root_lane_layout(layout);
     let manifest = BinaryCommittedGroupManifest::with_field_profile(
         descriptor.clone(),
         0,
@@ -263,7 +423,7 @@ fn run_fixture(
         BinaryFieldProfile::P128,
     )
     .unwrap();
-    let words = vec![
+    let mut words: Vec<u128> = vec![
         0x0123_4567_89ab_cdef_fedc_ba98_7654_3210,
         0x8000_0000_0000_0000_0000_0000_0000_0001,
         0xaaaa_5555_aaaa_5555_aaaa_5555_aaaa_5555,
@@ -273,6 +433,14 @@ fn run_fixture(
         0x0101_0202_0303_0404_0505_0606_0707_0808,
         0x1357_9bdf_2468_ace0_1357_9bdf_2468_ace0,
     ];
+    // Larger fixtures continue with distinct odd multiples of a fixed word.
+    for carrier in words.len()..geometry.carriers {
+        words.push(
+            0x9e37_79b9_7f4a_7c15_f39c_c060_5ced_c835u128
+                .wrapping_mul(2 * carrier as u128 + 1)
+                .rotate_left(carrier as u32),
+        );
+    }
     let claim = honest_claim(&descriptor, &words);
     let logical_words = reference::logical_words(&descriptor, &words);
     let source = backend
@@ -325,6 +493,58 @@ fn run_fixture(
         .unwrap();
     assert_eq!(packed.committed_group, committed.committed_group);
     let binary_handle = committed.private_handle.clone();
+    // Borrowed carriers commit to the same group and keep none of them. With
+    // A released before the attachment, which derives it again, the proof
+    // below is the owned path's.
+    let borrowed = backend
+        .commit_binary_carriers(
+            scheme.schedules(),
+            manifest.clone(),
+            carrier,
+            std::slice::from_ref(&words),
+            GroupContext::explicit(&carrier),
+        )
+        .unwrap();
+    assert_eq!(borrowed.committed_group, committed.committed_group);
+    backend.release_binary_setup_caches().unwrap();
+    let mut foreign_carriers = words.clone();
+    foreign_carriers[geometry.carriers - 1] ^= 1;
+    assert!(backend
+        .attach_binary_carriers(
+            &borrowed.private_handle,
+            std::slice::from_ref(&foreign_carriers)
+        )
+        .is_err());
+    assert!(backend
+        .attach_binary_carriers(&binary_handle, std::slice::from_ref(&words))
+        .is_err());
+    // Only the committing backend attaches its commitment.
+    let other_backend = CpuBackend::new(setup.expanded.clone()).unwrap();
+    assert!(other_backend
+        .attach_binary_carriers(&borrowed.private_handle, std::slice::from_ref(&words))
+        .is_err());
+    assert!(other_backend
+        .prepare_binary_attachment(&borrowed.private_handle)
+        .is_err());
+    drop(other_backend);
+    let attached = backend
+        .attach_binary_carriers(&borrowed.private_handle, std::slice::from_ref(&words))
+        .unwrap();
+    assert!(backend
+        .attach_binary_carriers(&attached, std::slice::from_ref(&words))
+        .is_err());
+    assert!(backend.prepare_binary_attachment(&attached).is_err());
+    // The detached handle attaches again, to its own copy; this time the
+    // setup released after the commit is derived again ahead of the
+    // attachment, as a single-proof prover does while it proves its own
+    // statement.
+    backend.release_binary_setup_caches().unwrap();
+    backend
+        .prepare_binary_attachment(&borrowed.private_handle)
+        .unwrap();
+    let prepared = backend
+        .attach_binary_carriers(&borrowed.private_handle, std::slice::from_ref(&words))
+        .unwrap();
     let original_commitment = if matches!(authentication_fault, Some(Fault::ForeignCommitment)) {
         let mut foreign_words = words.clone();
         foreign_words[0] ^= 1;
@@ -416,6 +636,13 @@ fn run_fixture(
         handles.push(handle);
     }
     let claims = OpeningClaims::from_groups(groups).unwrap();
+    let borrowed_claims = claims.clone();
+    let mut attached_handles = handles.clone();
+    attached_handles[0] = attached;
+    let mut prepared_handles = handles.clone();
+    prepared_handles[0] = prepared;
+    let mut detached_handles = handles.clone();
+    detached_handles[0] = borrowed.private_handle;
     let mut packed_handles = handles.clone();
     packed_handles[0] = packed.private_handle;
     let packed_data = selected_prover_data::<BinaryTestSuffix>(
@@ -601,8 +828,46 @@ fn run_fixture(
     )
     .unwrap();
     assert_eq!(packed_prover.narg_string(), prover.narg_string());
+    let borrowed_proof = |handles| {
+        akita_transcript::clear_thread_events();
+        let data = selected_prover_data::<BinaryTestSuffix>(
+            borrowed_claims.clone(),
+            handles,
+            scheme.schedules(),
+        );
+        let mut prover = new_prover_channel(b"binary-source-end-to-end-v1");
+        prover.public_message(&BytesMsg(b"application-prefix"));
+        let mut route =
+            akita_prover::FixedFoldRoute::new(vec![root; resolved.schedule().num_fold_levels()]);
+        akita_prover::batched_prove_embedded::<BinaryTestSuffix, _>(
+            setup.expanded.descriptor(),
+            scheme.schedules(),
+            &registry,
+            data,
+            &mut prover,
+            BasisMode::Lagrange,
+            &mut route,
+        )
+        .map(|()| prover.narg_string().to_vec())
+    };
+    assert_eq!(
+        borrowed_proof(attached_handles).unwrap(),
+        prover.narg_string()
+    );
+    assert_eq!(
+        borrowed_proof(prepared_handles).unwrap(),
+        prover.narg_string()
+    );
+    assert!(matches!(
+        borrowed_proof(detached_handles),
+        Err(AkitaError::InvalidInput(message))
+            if message == "binary carriers are not attached to their commitment"
+    ));
     let proof = prover.narg_string().to_vec();
-    byte_contract::compare_baseline(&proof, &format!("binary-root-{mixed}-{word_width}.bin"));
+    byte_contract::compare_baseline(
+        &proof,
+        &format!("binary-root-{dense}{mixed}-{word_width}.bin"),
+    );
     eprintln!(
         "{} ordinary grouped proof (word width {}): {} bytes",
         if mixed {
@@ -618,7 +883,7 @@ fn run_fixture(
     // An optional external observation record compares the complete proof,
     // commitment and caller continuation for this fixture.
     let golden = format!(
-        "binary-golden:{mixed}:{word_width}:{}:{}:{}:{continuation:?}",
+        "binary-golden:{dense}{mixed}:{word_width}:{}:{}:{}:{continuation:?}",
         proof.len(),
         common::protocol_epoch_digest::<F>(&proof),
         common::protocol_epoch_digest::<F>(&commitment_bytes),
@@ -735,9 +1000,116 @@ fn run_fixture(
         first_prefix.n_prefix().unwrap().trailing_zeros() as usize,
         |altered| rejects(altered, &claim, &ordinary_point, ordinary_value),
     );
-    projection::mutate_values(&proof, successor_coefficients, true, 1, |bytes| {
-        rejects(bytes, &claim, &ordinary_point, ordinary_value);
-    });
+    // Every fixture, block fixtures included, mutates its projection messages
+    // at the root plan's own width and bound (A owners `P G`).
+    let root_plan = akita_types::binary_source::BinaryRootWitnessPlan::for_profile(
+        &descriptor,
+        manifest.a_rank(),
+        resolved.schedule().recursive_folds[0].params.d_a(),
+        BinaryFieldProfile::P128,
+        true,
+        0,
+    )
+    .unwrap();
+    assert_eq!(
+        root_plan.projection_bounds().residual_rows(),
+        3 * descriptor.a_owners()
+    );
+    projection::mutate_values(
+        &proof,
+        successor_coefficients,
+        true,
+        descriptor.index_map().padded_carriers().trailing_zeros() as usize,
+        root_plan.projection_bounds(),
+        |bytes| rejects(bytes, &claim, &ordinary_point, ordinary_value),
+    );
+    // The descriptor binds the A block width: the same commitment rows and
+    // proof checked against the same source with another block width (one
+    // block per column, or a different split) are rejected.
+    if descriptor.index_map().a_blocks() >= 2 {
+        let index = descriptor.index_map();
+        let rows = index.a_block_rows();
+        let mut others = vec![index.ring_rows(), rows * 2, rows / 2];
+        others.retain(|&other| other != rows && other != 0 && other <= index.ring_rows());
+        others.sort_unstable();
+        others.dedup();
+        assert!(!others.is_empty());
+        for other in others {
+            let relabeled = BinaryIndexMap::new(
+                index.word_width(),
+                index.logical_len(),
+                index.padded_carriers(),
+                index.columns(),
+            )
+            .unwrap()
+            .with_a_block_rows(other)
+            .unwrap();
+            let profiles = BinaryCommittedGroupManifest::profiles_for_field(
+                &relabeled,
+                1,
+                0,
+                BinaryFieldProfile::P128,
+            )
+            .unwrap();
+            let other_descriptor =
+                BinarySourceDescriptor::new(relabeled, descriptor.polynomials().to_vec(), profiles)
+                    .unwrap()
+                    .with_root_lane_layout(layout);
+            assert_ne!(
+                other_descriptor.canonical_bytes(),
+                descriptor.canonical_bytes()
+            );
+            let other_manifest = BinaryCommittedGroupManifest::with_field_profile(
+                other_descriptor.clone(),
+                0,
+                &carrier,
+                BinaryFieldProfile::P128,
+            )
+            .unwrap();
+            let other_commitment = CommittedGroup::new_binary(
+                *commitment.profile(),
+                commitment.commitment().clone(),
+                other_manifest,
+            )
+            .unwrap();
+            let other_claim = BinaryWordClaim::new(
+                &other_descriptor,
+                *claim.polynomial(),
+                claim.point().to_vec(),
+                *claim.value(),
+            )
+            .unwrap();
+            eprintln!("verify under A block rows {other} instead of {rows}");
+            let outcome = catch_unwind(AssertUnwindSafe(|| {
+                let owned = PolynomialGroupClaims::<F, _>::new_binary(
+                    other_commitment.clone(),
+                    other_claim.clone(),
+                )?;
+                let statement = selected_statement::<BinaryTestSuffix>(
+                    OpeningClaims::from_groups(vec![owned.map_commitment(|_| &other_commitment)])?,
+                    scheme.schedules(),
+                );
+                let mut replay = new_verifier_channel(b"binary-source-end-to-end-v1", &proof);
+                replay.public_message(&BytesMsg(b"application-prefix"));
+                verifier
+                    .batched_verify_embedded(
+                        &mut replay,
+                        statement,
+                        BasisMode::Lagrange,
+                        SetupPolicy::Check(None),
+                    )
+                    .and_then(|pending| pending.check_eof(replay))
+            }));
+            assert!(
+                outcome.is_ok(),
+                "another block width caused a verifier panic"
+            );
+            assert!(
+                outcome.unwrap().is_err(),
+                "a proof verified under another A block width"
+            );
+        }
+    }
     let mut value = *claim.value();
     value[0] ^= 1;
     let altered = BinaryWordClaim::new(
@@ -790,6 +1162,12 @@ fn run_fixture(
         // readings.
         for fault in Fault::ALL {
             prove_fault(fault);
+        }
+        if descriptor.index_map().a_blocks() >= 2 {
+            for fault in Fault::BLOCKS {
+                eprintln!("block fault {fault:?}");
+                prove_fault(fault);
+            }
         }
     }
     Some((proof, continuation))

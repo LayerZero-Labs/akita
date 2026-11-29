@@ -187,46 +187,128 @@ where
                 "structured setup blocks are fully bound".into(),
             ));
         }
-        let mut folded = vec![E::zero(); self.weights.blocks().len() * half];
-        if self.setup.is_empty() {
-            let source = source
-                .ok_or_else(|| AkitaError::Internal("setup source already released".into()))?
-                .coefficients();
-            let this = &*self;
-            cfg_chunks_mut!(&mut folded, half)
-                .enumerate()
-                .try_for_each(|(live, output)| -> Result<(), AkitaError> {
-                    let cells = this.source_block(source, live)?;
-                    for (value, pair) in output.iter_mut().zip(cells.chunks_exact(2)) {
-                        *value = fold_pair(E::lift_base(pair[0]), E::lift_base(pair[1]), challenge);
-                    }
-                    Ok(())
-                })?;
-        } else {
-            cfg_chunks_mut!(&mut folded, half)
-                .zip(cfg_chunks!(&self.setup, width))
-                .for_each(|(output, cells)| {
-                    for (value, pair) in output.iter_mut().zip(cells.chunks_exact(2)) {
-                        *value = fold_pair(pair[0], pair[1], challenge);
-                    }
-                });
+        #[cfg(target_arch = "x86_64")]
+        {
+            if self.setup.is_empty() {
+                self.setup = self.first_fold(source, challenge, half)?;
+            } else {
+                // Blocks are contiguous at the current even width, so one
+                // pairwise fold of the whole table folds every block.
+                akita_algebra::poly::fold_pairs_in_place(
+                    &mut self.setup,
+                    E::zero(),
+                    |left, right| fold_pair(left, right, challenge),
+                );
+            }
+            self.finish_bind(challenge, half)
         }
-        self.setup = folded;
+        #[cfg(not(target_arch = "x86_64"))]
+        {
+            let mut folded = vec![E::zero(); self.weights.blocks().len() * half];
+            if self.setup.is_empty() {
+                let source = source
+                    .ok_or_else(|| AkitaError::Internal("setup source already released".into()))?
+                    .coefficients();
+                let this = &*self;
+                cfg_chunks_mut!(&mut folded, half)
+                    .enumerate()
+                    .try_for_each(|(live, output)| -> Result<(), AkitaError> {
+                        let cells = this.source_block(source, live)?;
+                        for (value, pair) in output.iter_mut().zip(cells.chunks_exact(2)) {
+                            *value =
+                                fold_pair(E::lift_base(pair[0]), E::lift_base(pair[1]), challenge);
+                        }
+                        Ok(())
+                    })?;
+            } else {
+                cfg_chunks_mut!(&mut folded, half)
+                    .zip(cfg_chunks!(&self.setup, width))
+                    .for_each(|(output, cells)| {
+                        for (value, pair) in output.iter_mut().zip(cells.chunks_exact(2)) {
+                            *value = fold_pair(pair[0], pair[1], challenge);
+                        }
+                    });
+            }
+            self.setup = folded;
+            self.finish_bind(challenge, half)
+        }
+    }
+
+    /// The compact setup values after the first bind, read from the source:
+    /// every cell is written once, in parallel, with no zero-filled table
+    /// (on x86-64 hosts each fresh 4 KiB page also costs a fault; later
+    /// binds fold this table in place).
+    #[cfg(target_arch = "x86_64")]
+    fn first_fold<F: Field>(
+        &self,
+        source: Option<&SetupProductSource<F>>,
+        challenge: E,
+        half: usize,
+    ) -> Result<Vec<E>, AkitaError>
+    where
+        E: MulBaseUnreduced<F>,
+    {
+        let source = source
+            .ok_or_else(|| AkitaError::Internal("setup source already released".into()))?
+            .coefficients();
+        let len = checked::product([self.weights.blocks().len(), half])
+            .ok_or(AkitaError::InvalidProof)?;
+        let mut folded = Vec::with_capacity(len);
+        cfg_chunks_mut!(&mut folded.spare_capacity_mut()[..len], half)
+            .enumerate()
+            .try_for_each(|(live, output)| -> Result<(), AkitaError> {
+                let cells = self.source_block(source, live)?;
+                if cells.len() != 2 * output.len() {
+                    return Err(AkitaError::InvalidProof);
+                }
+                for (value, pair) in output.iter_mut().zip(cells.chunks_exact(2)) {
+                    value.write(fold_pair(
+                        E::lift_base(pair[0]),
+                        E::lift_base(pair[1]),
+                        challenge,
+                    ));
+                }
+                Ok(())
+            })?;
+        // SAFETY: every chunk of `half` slots checked that its block has
+        // `2 half` cells and wrote one value per cell pair.
+        unsafe { folded.set_len(len) };
+        Ok(folded)
+    }
+
+    /// Bind the weights and, once a block is one cell wide, scatter both
+    /// tables to the dense index state.
+    fn finish_bind(
+        &mut self,
+        challenge: E,
+        half: usize,
+    ) -> Result<Option<ScatteredIndexState<E>>, AkitaError> {
         self.weights.bind(challenge)?;
         if half > 1 {
             return Ok(None);
         }
+        let _span = tracing::info_span!("stage3_scatter_blocks").entered();
         let rows = self.weights.len() / self.block_len;
-        let mut table = vec![E::zero(); rows];
-        let mut factor = vec![E::zero(); rows];
-        for (live, (&block, &setup)) in self.weights.blocks().iter().zip(&self.setup).enumerate() {
-            let weight = self
-                .weights
-                .block_terms(live)?
-                .into_iter()
-                .fold(E::zero(), |sum, (scale, row)| sum + scale * row[0]);
+        // The one-cell weight of every live block, in parallel; the scatter
+        // below only stores.
+        let weights = cfg_into_iter!(0..self.weights.blocks().len())
+            .map(|live| {
+                Ok(self
+                    .weights
+                    .block_terms(live)?
+                    .into_iter()
+                    .fold(E::zero(), |sum, (scale, row)| sum + scale * row[0]))
+            })
+            .collect::<Result<Vec<E>, AkitaError>>()?;
+        let mut table: Vec<E> = cfg_into_iter!(0..rows).map(|_| E::zero()).collect();
+        let mut factor: Vec<E> = cfg_into_iter!(0..rows).map(|_| E::zero()).collect();
+        // A block repeats once per part of a summed weight (a grouped root's
+        // slots, `TypedPrefixWeights::sum`): its setup value is the same in
+        // every record, and its weights add.
+        for ((&block, &setup), weight) in self.weights.blocks().iter().zip(&self.setup).zip(weights)
+        {
             *table.get_mut(block).ok_or(AkitaError::InvalidProof)? = setup;
-            *factor.get_mut(block).ok_or(AkitaError::InvalidProof)? = weight;
+            *factor.get_mut(block).ok_or(AkitaError::InvalidProof)? += weight;
         }
         Ok(Some(ScatteredIndexState { table, factor }))
     }

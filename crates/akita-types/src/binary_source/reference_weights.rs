@@ -20,7 +20,7 @@ use super::super::{
     binary_scalar_challenges, binary_scalar_lift, BinaryEvaluationBounds, BinaryEvaluationSegments,
     BinaryRootPublic, BinaryRootWitnessPlan, BinarySourceDescriptor, BinaryTerminalClaim,
     OrdinaryNativeRootPlan, PrimePlaneManifest, BINARY_DIGIT_COMMITMENT_DEGREE,
-    BINARY_PARITY_CARRY_DIGITS, BINARY_VALUE_CARRY_DIGITS, CANONICAL_IMAGE_WINDOW,
+    CANONICAL_IMAGE_WINDOW,
 };
 use crate::native_root_relation::NativeRootWeights;
 use crate::root_repacking::RootCoefficientRepacking;
@@ -116,10 +116,11 @@ pub(crate) fn direct_a_weights<E: Field>(
 ) -> Result<NativeRootWeights<E>, AkitaError> {
     let descriptor = plan.descriptor();
     let columns = descriptor.index_map().columns();
-    let rows = checked::product([4, columns])
-        .and_then(|d| checked::exact_div(descriptor.index_map().padded_carriers(), d))
-        .ok_or(AkitaError::InvalidProof)?;
-    let owners = descriptor.polynomials().len();
+    // A owners: block `g % blocks` of polynomial `g / blocks`, reading the
+    // response rows `g * rows ..` and that polynomial's challenges.
+    let rows = descriptor.index_map().a_block_rows();
+    let blocks = descriptor.index_map().a_blocks();
+    let owners = descriptor.a_owners();
     if rho.len() != checked::product([owners, plan.rank()]).ok_or(AkitaError::InvalidProof)? {
         return Err(AkitaError::InvalidInput(
             "A coefficient functional has the wrong rank".into(),
@@ -169,12 +170,12 @@ pub(crate) fn direct_a_weights<E: Field>(
                 }
             }
             for column in 0..columns {
-                let challenge_index =
+                let image_index =
                     checked::mul_add(owner, columns, column).ok_or(AkitaError::InvalidProof)?;
-                let challenge = embedded
-                    .get(challenge_index)
+                let challenge = checked::mul_add(owner / blocks, columns, column)
+                    .and_then(|index| embedded.get(index))
                     .ok_or(AkitaError::InvalidProof)?;
-                let element = checked::mul_add(challenge_index, plan.rank(), i)
+                let element = checked::mul_add(image_index, plan.rank(), i)
                     .ok_or(AkitaError::InvalidProof)?;
                 for (t, w) in adjoint.apply(weights, challenge)?.into_iter().enumerate() {
                     terms.extend(plan.repacking().coefficient_weights(1, element, t, -w)?);
@@ -249,7 +250,7 @@ pub(crate) fn terminal_weights<E: Field>(
     let (row_weights, column_weights) = claim.equality_weights(descriptor)?;
     let columns = descriptor.index_map().columns();
     let scalar_rows = row_weights.len();
-    BinaryEvaluationBounds::new(scalar_rows, columns, proof_modulus)?;
+    let bounds = BinaryEvaluationBounds::new(scalar_rows, columns, proof_modulus)?;
     let ring_rows = checked::exact_div(scalar_rows, 4).ok_or(AkitaError::InvalidProof)?;
     let owner = descriptor
         .polynomials()
@@ -277,9 +278,9 @@ pub(crate) fn terminal_weights<E: Field>(
         (
             segments.parity_carry,
             polynomials,
-            BINARY_PARITY_CARRY_DIGITS,
+            bounds.parity_carry_digits,
         ),
-        (segments.value_carry, polynomials, BINARY_VALUE_CARRY_DIGITS),
+        (segments.value_carry, polynomials, bounds.value_carry_digits),
     ] {
         let shape = repacking
             .segments()

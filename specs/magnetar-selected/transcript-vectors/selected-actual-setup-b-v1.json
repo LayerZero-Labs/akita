@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "derived_vector_not_profile_authority": true,
+  "setup_input_grammar_sha256": "593e667ff314b595d3d922a90c57fcc84742444c5e7b26309f5391de0838caee",
+  "normative_descriptor_sha256": "337abe94b7c9dafbb813894cb9c2065b7de47f1b4f50ccec21da3a0b8cf1de5e",
+  "length": 4096,
+  "sha256": "33e3822b62083f54a65e039bb0d2f797a980ac302f0cea70da45215e1a5bb008",
+  "source_evidence_sha256": "a91a6e6d3e70070f48ffca3d40c76494363ee07db7cf9cbf9d41dbfbedac0dca",
+  "semantics": "Full rank4/degree64 B from actual selected typed prefix and common admitted ordinary key via canonical Raw executor; previous structural-zero-B Carrier fixture remains separate."
+}

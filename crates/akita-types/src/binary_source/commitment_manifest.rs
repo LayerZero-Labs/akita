@@ -61,6 +61,30 @@ impl BinaryCommittedGroupManifest {
         Ok(manifest)
     }
 
+    /// The same geometry, setup group and field with one polynomial
+    /// `polynomial` and a fixed carrier digest: a role-free manifest that
+    /// names a setup prefix, not a committed source (a grouped root's
+    /// envelope, [`super::GroupedRootLayout::envelope_manifest`]).
+    pub fn role_free(
+        &self,
+        polynomial: [u8; 32],
+        carrier_profile_digest: [u8; 32],
+    ) -> Result<Self, AkitaError> {
+        let descriptor = BinarySourceDescriptor::new(
+            self.descriptor.index_map().clone(),
+            vec![polynomial],
+            self.descriptor.profiles().clone(),
+        )?
+        .with_root_lane_layout(self.descriptor.root_lane_layout());
+        let manifest = Self {
+            descriptor,
+            carrier_profile_digest,
+            ..self.clone()
+        };
+        manifest.validate()?;
+        Ok(manifest)
+    }
+
     pub fn descriptor(&self) -> &BinarySourceDescriptor {
         &self.descriptor
     }
@@ -137,9 +161,8 @@ impl BinaryCommittedGroupManifest {
                 "binary polynomial count out of range".into(),
             ));
         }
-        let a_columns = checked::product([4, index.columns()])
-            .and_then(|block| checked::exact_div(index.padded_carriers(), block))
-            .ok_or_else(|| AkitaError::InvalidInput("binary A input width overflow".into()))?;
+        // A is applied per block of `a_block_rows` ring rows: its width.
+        let a_columns = index.a_block_rows();
         let b_columns = b_columns(index, polynomials)?;
         let b_rank =
             field_profile.digit_commitment_rank(SetupStreamRole::ImageCommitment, b_columns)?;
@@ -303,10 +326,19 @@ fn digest(bytes: &[u8]) -> [u8; 32] {
     result
 }
 
+/// B binds the image digits of every column of every A owner (polynomial and
+/// A block).
 fn b_columns(index: &BinaryIndexMap, polynomials: usize) -> Result<usize, AkitaError> {
-    checked::product([polynomials, index.columns(), A_RANK, 8, A_DEGREE])
-        .and_then(|count| checked::exact_div(count, B_DEGREE))
-        .ok_or_else(|| AkitaError::InvalidInput("binary B input width overflow".into()))
+    checked::product([
+        polynomials,
+        index.a_blocks(),
+        index.columns(),
+        A_RANK,
+        8,
+        A_DEGREE,
+    ])
+    .and_then(|count| checked::exact_div(count, B_DEGREE))
+    .ok_or_else(|| AkitaError::InvalidInput("binary B input width overflow".into()))
 }
 
 fn setup_label(

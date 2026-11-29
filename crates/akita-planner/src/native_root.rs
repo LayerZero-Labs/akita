@@ -23,6 +23,26 @@ pub fn find_native_root_schedule(
     policy: &PlannerPolicy,
     ring_challenge_config: impl Fn(usize) -> Result<FoldChallengeDistribution, AkitaError>,
 ) -> Result<FoldSchedule, AkitaError> {
+    find_native_root_schedule_with_ceiling(
+        seed,
+        transition,
+        policy,
+        ring_challenge_config,
+        seed.schedule().root.params.role_dims(),
+    )
+}
+
+/// [`find_native_root_schedule`] with the suffix's ring dimensions capped by
+/// `dimension_ceiling` instead of the seed root's own. The suffix is then a
+/// function of the transition, the policy and the ceiling only: a grouped
+/// root plans one suffix per class whatever its slots' seed root.
+pub fn find_native_root_schedule_with_ceiling(
+    seed: &ResolvedScheduleRow,
+    transition: NativeRootTransition,
+    policy: &PlannerPolicy,
+    ring_challenge_config: impl Fn(usize) -> Result<FoldChallengeDistribution, AkitaError>,
+    dimension_ceiling: akita_params::CommitmentRingDims,
+) -> Result<FoldSchedule, AkitaError> {
     akita_schedules::validate_policy(policy)?;
     if !policy.recursive_setup_planning || policy.chunks_at_level(1) != 1 {
         return Err(AkitaError::UnsupportedSchedule(
@@ -70,7 +90,7 @@ pub fn find_native_root_schedule(
         } else {
             None
         },
-        dimension_ceiling: seed.schedule().root.params.role_dims(),
+        dimension_ceiling,
         topology: SuffixTopology::SetupPrefixed {
             natural_len: transition.setup_prefix_natural_cells(),
         },

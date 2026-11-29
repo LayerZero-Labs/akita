@@ -16,6 +16,7 @@ use crate::fft::{field_pow, primitive_nth_root, FftWorkspace, SmoothDomain, Smoo
 pub mod adjoint;
 pub mod image;
 pub mod module_map;
+pub mod q28;
 pub mod signed;
 
 mod limb;

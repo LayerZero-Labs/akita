@@ -736,3 +736,84 @@ fn partitioned_fold_preserves_unused_malformed_challenges() {
         0,
     );
 }
+
+/// Sources whose digit planes are mostly zero (small signed coefficients,
+/// zero rings, zero middle planes) fold exactly like the scalar oracle over
+/// every plane, for i16 and i8 digit kernels and for ±1, ±2 and dense
+/// challenges (wide, chunked, rotated and pm1 plans); skipping zero planes
+/// changes no sum.
+#[test]
+fn sparse_digit_planes_fold_like_every_plane_oracle() {
+    type F = Prime128Offset275;
+    const D: usize = 64;
+    const POSITIONS: usize = 3;
+    let challenges = vec![
+        SparseChallenge {
+            positions: vec![0, 9, 33, 63].into(),
+            coeffs: vec![1, -1, 1, -1].into(),
+        },
+        SparseChallenge {
+            positions: vec![2, 17, 40].into(),
+            coeffs: vec![2, -1, -2].into(),
+        },
+        SparseChallenge {
+            positions: (0..D as u32).collect(),
+            coeffs: (0..D)
+                .map(|i| if i.is_multiple_of(3) { -1 } else { 1 })
+                .collect(),
+        },
+        SparseChallenge {
+            positions: vec![5].into(),
+            coeffs: vec![1].into(),
+        },
+    ];
+    // Ring r: zero (r % 4 == 0), small signed (|x| < 2^23: high planes zero),
+    // or one coefficient at 2^40 (a zero plane between live ones).
+    let rings = (0..challenges.len() * POSITIONS)
+        .map(|ring| {
+            CyclotomicRing::from_coefficients(std::array::from_fn(|i| match ring % 4 {
+                0 => F::zero(),
+                3 if i == 7 => F::from_u128_reduced(1 << 40),
+                3 => F::zero(),
+                _ => {
+                    let magnitude = ((ring * D + i) as i64 * 7919) % (1 << 23);
+                    F::from_i64(if (ring + i).is_multiple_of(2) {
+                        magnitude
+                    } else {
+                        -magnitude
+                    })
+                }
+            }))
+        })
+        .collect::<Vec<_>>();
+    for log_basis in [15u32, 12, 4] {
+        let num_digits = compute_num_digits_field_width(128, log_basis);
+        let params = BalancedDecomposePow2Params::new(num_digits, log_basis);
+        let actual =
+            balanced_ring_decompose_fold_partitioned(&rings, &challenges, POSITIONS, &params)
+                .unwrap();
+        let mut expected = vec![[0i32; D]; POSITIONS * num_digits];
+        let mut zero_planes = 0;
+        for (block, challenge) in challenges.iter().enumerate() {
+            for position in 0..POSITIONS {
+                let ring = &rings[block * POSITIONS + position];
+                for digit in 0..num_digits {
+                    let output = &mut expected[position * num_digits + digit];
+                    if log_basis > 7 {
+                        let mut digits = vec![[0i16; D]; num_digits];
+                        ring.balanced_decompose_pow2_i16_into(&mut digits, &params);
+                        zero_planes += usize::from(digits[digit].iter().all(|&d| d == 0));
+                        sparse_mul_acc_i16_scalar(&digits[digit], challenge, output);
+                    } else {
+                        let mut digits = vec![[0i8; D]; num_digits];
+                        ring.balanced_decompose_pow2_i8_into_with_params(&mut digits, &params);
+                        zero_planes += usize::from(digits[digit].iter().all(|&d| d == 0));
+                        sparse_mul_acc_scalar(&digits[digit], challenge, output);
+                    }
+                }
+            }
+        }
+        assert!(zero_planes > 0, "log basis {log_basis} has no zero plane");
+        assert_eq!(actual, expected, "log basis {log_basis}");
+    }
+}

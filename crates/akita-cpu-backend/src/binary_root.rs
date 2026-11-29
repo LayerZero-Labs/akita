@@ -31,8 +31,12 @@ type AuxiliaryRing = TrinomialRing<Prime128OffsetA7F7, D, MinusTrinomial>;
 
 pub(crate) mod evaluation;
 mod residual;
+mod selected;
+mod selected_residual;
+pub use selected::CpuSelectedRootSession;
 mod setup_prefix;
 pub use evaluation::{binary_row_partials, BinaryEvaluationWitness};
+pub(crate) use setup_prefix::TypedPrefixPublics;
 pub use setup_prefix::{
     CompositePrefixPreparationCost, PreparedCompositePrefix, TrustedCompositePrefixDefinition,
 };
@@ -149,8 +153,15 @@ impl BinaryRootRelation {
         challenges: &Challenges,
         family: FoldChallengeDistribution,
     ) -> Result<Self, AkitaError> {
-        let ((polynomials, columns, source_rows), product_bound) =
-            validate_relation_operands(descriptor, matrix, &response, images, family)?;
+        let (
+            ARelationGeometry {
+                owners,
+                blocks,
+                columns,
+                rows: source_rows,
+            },
+            product_bound,
+        ) = validate_relation_operands(descriptor, matrix, &response, images, family)?;
         let rank = matrix.len();
         let embedded_challenges = embed_challenges(descriptor, challenges, family)?;
         let auxiliary_modulus = (-Prime128OffsetA7F7::one())
@@ -163,18 +174,21 @@ impl BinaryRootRelation {
             ));
         }
         let mut rows = Vec::new();
-        let row_count = checked::product([polynomials, rank])
+        let row_count = checked::product([owners, rank])
             .ok_or_else(|| invalid("binary residual row count overflow"))?;
         rows.try_reserve_exact(row_count)
             .map_err(|_| invalid("binary residual allocation failed"))?;
-        for (polynomial, response) in response.chunks_exact(source_rows).enumerate() {
+        // A owner `owner` is block `owner % blocks` of polynomial
+        // `owner / blocks`: its response rows are contiguous and it shares
+        // that polynomial's column challenges.
+        for (owner, response) in response.chunks_exact(source_rows).enumerate() {
             let span = tracing::info_span!("binary_root_residual_operands").entered();
             let response = response
                 .iter()
                 .map(auxiliary_ring)
                 .collect::<Result<Vec<_>, _>>()?;
             let challenge_start =
-                checked::product([polynomial, columns]).ok_or(AkitaError::InvalidProof)?;
+                checked::product([owner / blocks, columns]).ok_or(AkitaError::InvalidProof)?;
             let challenge_range =
                 checked::range(challenge_start, columns).ok_or(AkitaError::InvalidProof)?;
             let common = embedded_challenges
@@ -194,7 +208,7 @@ impl BinaryRootRelation {
                     .collect::<Result<Vec<_>, _>>()?;
                 let mut image_row = Vec::with_capacity(columns);
                 for column in 0..columns {
-                    let offset = checked::mul_add(polynomial, columns, column)
+                    let offset = checked::mul_add(owner, columns, column)
                         .and_then(|x| checked::mul_add(x, rank, row_index))
                         .ok_or(AkitaError::InvalidProof)?;
                     let image = images.get(offset).ok_or(AkitaError::InvalidProof)?;
@@ -282,13 +296,23 @@ impl BinaryRootRelation {
             .try_reserve_exact(image_len)
             .map_err(|_| invalid("binary image digit allocation failed"))?;
         image_digits.resize(image_len, 0);
-        for (element, output) in images.iter().zip(image_digits.chunks_exact_mut(8 * D)) {
+        let split = |(output, element): (&mut [i8], &[Q24Image; D])| {
             for (index, coefficient) in element.iter().enumerate() {
                 for (lane, digit) in output.chunks_exact_mut(D).zip(coefficient.digits()) {
                     lane[index] = digit;
                 }
             }
-        }
+        };
+        #[cfg(feature = "parallel")]
+        image_digits
+            .par_chunks_exact_mut(8 * D)
+            .zip(images.par_iter())
+            .for_each(split);
+        #[cfg(not(feature = "parallel"))]
+        image_digits
+            .chunks_exact_mut(8 * D)
+            .zip(images)
+            .for_each(split);
         Ok(image_digits)
     }
 
@@ -362,6 +386,19 @@ impl BinaryRootRelation {
     }
 }
 
+/// The A side of a root relation: A owners (polynomial, then A block), the
+/// A blocks per polynomial, columns, and the ring rows of one A block (the
+/// width of A).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ARelationGeometry {
+    pub(crate) owners: usize,
+    pub(crate) blocks: usize,
+    pub(crate) columns: usize,
+    pub(crate) rows: usize,
+}
+
+/// Polynomials, columns and ring rows of one column, after checking that the
+/// matrix has the width of one A block.
 fn dimensions(
     descriptor: &BinarySourceDescriptor,
     matrix: &[Vec<[i128; D]>],
@@ -372,9 +409,9 @@ fn dimensions(
         .and_then(|x| checked::exact_div(index.padded_carriers(), x))
         .filter(|&x| x > 0)
         .ok_or_else(|| invalid("binary descriptor has no complete source rows"))?;
-    if matrix.is_empty() || matrix.iter().any(|row| row.len() != rows) {
+    if matrix.is_empty() || matrix.iter().any(|row| row.len() != index.a_block_rows()) {
         return Err(invalid(
-            "binary matrix does not match descriptor source rows",
+            "binary matrix does not match descriptor A block rows",
         ));
     }
     let bound = i128::from(Q24_CENTERED_BOUND);
@@ -401,13 +438,19 @@ fn validate_relation_operands(
     response: &[[i128; D]],
     images: &[[Q24Image; D]],
     family: FoldChallengeDistribution,
-) -> Result<((usize, usize, usize), u128), AkitaError> {
-    let geometry = dimensions(descriptor, matrix)?;
-    let (polynomials, columns, source_rows) = geometry;
+) -> Result<(ARelationGeometry, u128), AkitaError> {
+    let (polynomials, columns, ring_rows) = dimensions(descriptor, matrix)?;
+    let geometry = ARelationGeometry {
+        owners: descriptor.a_owners(),
+        blocks: descriptor.index_map().a_blocks(),
+        columns,
+        rows: descriptor.index_map().a_block_rows(),
+    };
+    let source_rows = geometry.rows;
     let rank = matrix.len();
-    let expected_response = checked::product([polynomials, source_rows])
+    let expected_response = checked::product([polynomials, ring_rows])
         .ok_or_else(|| invalid("binary response count overflow"))?;
-    let expected_images = checked::product([polynomials, columns, rank])
+    let expected_images = checked::product([geometry.owners, columns, rank])
         .ok_or_else(|| invalid("binary image count overflow"))?;
     for (expected, actual) in [
         (expected_response, response.len()),

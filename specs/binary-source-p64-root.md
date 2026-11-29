@@ -746,13 +746,13 @@ event.
 The per-query rate of this entry rests on the indexed extraction stage in
 [the checkpoint argument](binary-source-checkpoint.md).
 That stage replaces one column coordinate and keeps every other coordinate.
-The root draws its coordinates by squeezing one 32-byte seed and expanding
-indexed SHAKE streams (`crates/akita-challenges/src/fold_draw.rs`,
-`crates/akita-challenges/src/binary/sampler.rs`).
-The argument therefore needs each indexed stream to be modeled as an
-independently programmable oracle, with its queries counted.
-This premise is shared with the current P128 root and is listed under open
-questions. The migration neither strengthens nor weakens it.
+The root decodes its coordinates from one direct transcript tape of
+`18 * (4 * I + 1024)` bytes squeezed after the response nonce
+(`crates/akita-challenges/src/fold_draw.rs`,
+`crates/akita-challenges/src/binary/direct.rs`): each accepted 137-bit slot
+rank is one coordinate, so replacing one coordinate is a change of transcript
+bytes, with no seed expansion to model. The P128 root uses the same tape, and
+the migration does not change it.
 E64 batching does not affect this term. The full security ledger still adds
 every other algebraic, retry, setup, binding and hash term.
 
@@ -867,12 +867,6 @@ The stages below describe future changes; this spec commit changes no Rust.
   mixed shapes? Complete proof bytes, time and memory remain unmeasured.
 - What complete security allocation will production admit? The q24, B/D,
   suffix and setup instances need certification under that allocation.
-- Which extraction argument covers the seed-plus-indexed-SHAKE column sampler?
-  The indexed stage of the checkpoint argument replaces one coordinate at a
-  time. It needs each indexed stream modeled as an independently programmable
-  oracle with its queries counted, or a sampler whose coordinates are encoded
-  independently in the transcript. This question applies equally to the
-  current root.
 - Will B and D keep a shared rank or expose separate ranks?
   Either choice must meet the per-role minima above.
 - Which p64 ordinary profile supplies the mixed root's compression and norm

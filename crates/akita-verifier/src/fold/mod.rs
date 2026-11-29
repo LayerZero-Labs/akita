@@ -12,11 +12,22 @@ mod admission;
 #[cfg(feature = "labinius-trinomial")]
 mod binary_root;
 mod challenges;
+#[cfg(feature = "labinius-trinomial")]
+mod grouped_binary_root;
 mod ordinary_root;
 #[cfg(feature = "labinius-trinomial")]
 mod prime_readings;
 mod relation_instance;
 mod root;
+#[cfg(feature = "labinius-trinomial")]
+#[path = "../terminal/selected_opening.rs"]
+mod selected;
+#[cfg(feature = "labinius-trinomial")]
+#[path = "../terminal/selected_native_root.rs"]
+mod selected_root;
+#[cfg(feature = "labinius-trinomial")]
+#[path = "../terminal/selected_suffix.rs"]
+mod selected_suffix;
 mod suffix;
 mod terminal;
 mod verify;
@@ -111,6 +122,69 @@ where
         + MulBaseUnreduced<F>
         + ChallengeCodec,
 {
+    verify_fold_then(setup, grinding, prepared, setup_policy, |_, _, output| {
+        Ok(output)
+    })
+}
+
+/// Run `check`, a transcript-free verification step, on the thread pool while
+/// `continuation` keeps replaying the transcript on this thread.
+///
+/// The check precedes the continuation in program order, so its error wins:
+/// the result equals running the check first and the continuation only after
+/// it passed. Neither the transcript nor any verifier decision depends on the
+/// check's value, only on whether it passed. Without a pool the two run in order.
+pub(crate) fn defer_check<R>(
+    check: impl FnOnce() -> Result<(), AkitaError> + Send,
+    continuation: impl FnOnce() -> Result<R, AkitaError>,
+) -> Result<R, AkitaError> {
+    #[cfg(feature = "parallel")]
+    if rayon::current_num_threads() > 1 {
+        let mut checked = None;
+        let rest = rayon::in_place_scope(|scope| {
+            let slot = &mut checked;
+            scope.spawn(move |_| *slot = Some(check()));
+            continuation()
+        });
+        checked.unwrap_or_else(|| {
+            Err(AkitaError::Internal(
+                "deferred verifier check did not run".into(),
+            ))
+        })?;
+        return rest;
+    }
+    check()?;
+    continuation()
+}
+
+/// [`verify_fold`] in continuation-passing form.
+///
+/// After the transcript of this fold is replayed, `continuation` receives the
+/// fold output and replays the rest of the proof while this fold's Stage 2
+/// output check runs on the pool ([`defer_check`]). Only ordinary setup
+/// handling without an accumulator is deferred; every other setup mode runs
+/// its check before the continuation, as before.
+#[inline(never)]
+pub(crate) fn verify_fold_then<F, E, R>(
+    setup: &AkitaVerifierSetup<F>,
+    grinding: &mut akita_types::VerifierGrinding<'_, '_>,
+    prepared: PreparedFoldReplay<'_, F, E>,
+    setup_policy: &mut crate::SetupPolicy<'_, '_, E>,
+    continuation: impl FnOnce(
+        &mut akita_types::VerifierGrinding<'_, '_>,
+        &mut crate::SetupPolicy<'_, '_, E>,
+        FoldVerifyOutput<F, E>,
+    ) -> Result<R, AkitaError>,
+) -> Result<R, AkitaError>
+where
+    F: Field + CanonicalEncoding + akita_serialization::AkitaSerialize + Ring,
+    E: FpExtEncoding<F>
+        + ExtField<F>
+        + Ring
+        + AkitaSerialize
+        + MulBaseUnreduced<F>
+        + ChallengeCodec,
+{
     let level = prepared.level;
     let relation_geometry = validate_fold_payloads(&prepared)?;
     grinding.read_fold_response(akita_params::GrindingSite::FoldResponse { level })?;
@@ -177,6 +251,9 @@ where
         &opening_semantics,
         prepared.level_layout.stage2_sumcheck(),
     )?;
+    // Without an accumulator the setup is ordinary and the output check reads
+    // no verifier state, so it can be deferred (see `defer_check`).
+    let deferrable = setup_policy.accumulator().is_none();
     let defer = matches!(setup_policy, crate::SetupPolicy::Defer(_));
     let fold_setup = if let Some(accumulator) = setup_policy.accumulator() {
         let inherited = accumulator
@@ -241,6 +318,38 @@ where
             )
         })
         .transpose()?;
+    if deferrable && matches!(fold_setup, FoldSetup::Ordinary) {
+        drop(fold_setup);
+        drop(stage2_span);
+        // The output point and witness evaluation are the replayed ones; the
+        // deferred check compares the replayed output claim only.
+        let output = FoldVerifyOutput {
+            challenges: stage2_rounds.challenges.clone(),
+            setup_prefix_opening: stage3
+                .as_ref()
+                .map(|replay| (replay.challenges.clone(), replay.setup_prefix_eval)),
+            next_witness,
+            opening: stage2_rounds.witness_eval,
+        };
+        let setup_claim = stage3.as_ref().map(|replay| replay.claim);
+        let rs = &rs;
+        return defer_check(
+            move || {
+                let _span = tracing::info_span!("stage2_deferred_check", level).entered();
+                validate_stage2_replay(
+                    setup,
+                    stage1,
+                    rs,
+                    setup_claim,
+                    opening_semantics,
+                    stage2_rounds,
+                    FoldSetup::Ordinary,
+                )
+                .map(|_| ())
+            },
+            || continuation(grinding, setup_policy, output),
+        );
+    }
     let stage2 = validate_stage2_replay(
         setup,
         stage1,
@@ -251,12 +360,17 @@ where
         fold_setup,
     )?;
     drop(stage2_span);
-    Ok(FoldVerifyOutput {
-        challenges: stage2.point,
-        setup_prefix_opening: stage3.map(|replay| (replay.challenges, replay.setup_prefix_eval)),
-        next_witness,
-        opening: stage2.witness_eval,
-    })
+    continuation(
+        grinding,
+        setup_policy,
+        FoldVerifyOutput {
+            challenges: stage2.point,
+            setup_prefix_opening: stage3
+                .map(|replay| (replay.challenges, replay.setup_prefix_eval)),
+            next_witness,
+            opening: stage2.witness_eval,
+        },
+    )
 }
 
 /// Receive the successor witness payload for the next fold or the terminal.

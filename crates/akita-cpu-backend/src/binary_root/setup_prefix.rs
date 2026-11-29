@@ -17,6 +17,50 @@ use jolt_field::{
     WithCommitAccumulator,
 };
 
+/// Public commitments of the typed prefixes this backend prepared from its own
+/// setup seed, keyed by slot and typed-prefix identity (manifest bytes, layout
+/// and slot parameters). Only [`CpuBackend::prepare_binary_typed_prefixes`]
+/// fills it, so a hit is exactly what regenerating the prefix would produce:
+/// the verifier-setup installation compares against it instead of committing
+/// the typed prefix a second time. At most a few entries are retained.
+pub(crate) struct TypedPrefixPublics<F: Field>(std::sync::Mutex<Vec<TypedPrefixPublic<F>>>);
+
+/// One remembered typed prefix: slot, typed-prefix identity, public commitment.
+type TypedPrefixPublic<F> = (SetupPrefixSlotId, Vec<u8>, SetupPrefixVerifierSlot<F>);
+
+impl<F: Field> Default for TypedPrefixPublics<F> {
+    fn default() -> Self {
+        Self(std::sync::Mutex::new(Vec::new()))
+    }
+}
+
+impl<F: Field> TypedPrefixPublics<F> {
+    const CAPACITY: usize = 4;
+
+    fn remember(
+        &self,
+        slot: &SetupPrefixSlotId,
+        identity: Vec<u8>,
+        public: &SetupPrefixVerifierSlot<F>,
+    ) {
+        if let Ok(mut entries) = self.0.lock() {
+            entries.retain(|(id, bytes, _)| !(id == slot && *bytes == identity));
+            if entries.len() >= Self::CAPACITY {
+                entries.remove(0);
+            }
+            entries.push((slot.clone(), identity, public.clone()));
+        }
+    }
+
+    fn get(&self, slot: &SetupPrefixSlotId, identity: &[u8]) -> Option<SetupPrefixVerifierSlot<F>> {
+        let entries = self.0.lock().ok()?;
+        entries
+            .iter()
+            .find(|(id, bytes, _)| id == slot && bytes.as_slice() == identity)
+            .map(|(_, _, public)| public.clone())
+    }
+}
+
 /// Authenticated local definitions supplied at trusted preprocessing time.
 /// Each binary definition retains its original seed and typed label namespace.
 /// Ordinary tables are opaque here; their role-specific authentication belongs
@@ -242,7 +286,7 @@ where
             ));
         }
         // Check the manifest/layout binding before deriving the setup table.
-        typed.identity(manifest, first)?;
+        let identity = typed.identity(manifest, first)?;
         if remaining.contains(first) {
             return Err(AkitaError::InvalidInput(
                 "typed prefix slot is reused by a later ordinary level".into(),
@@ -256,6 +300,10 @@ where
         )?;
         let mut registry = SetupPrefixProverRegistry::default();
         registry.insert(self.prepare_setup_prefix_from_coefficients(first, coefficients)?)?;
+        if let Some(prepared) = registry.get(first) {
+            self.typed_prefix_publics
+                .remember(first, identity, &prepared.public);
+        }
         for id in remaining {
             // Several ordinary levels can share one immutable prefix slot.
             if registry.get(id).is_none() {
@@ -289,11 +337,19 @@ where
                 "typed prefix and verifier setup have different seeds".into(),
             ));
         }
-        let expected = self.prepare_binary_typed_prefixes(manifest, typed, first, &[])?;
-        let expected = &expected
-            .get(first)
-            .ok_or_else(|| AkitaError::Internal("prepared typed prefix is missing".into()))?
-            .public;
+        // The expected prefix is this backend's own derivation from its seed:
+        // remembered from `prepare_binary_typed_prefixes`, else regenerated.
+        let identity = typed.identity(manifest, first)?;
+        let expected = match self.typed_prefix_publics.get(first, &identity) {
+            Some(public) => public,
+            None => self
+                .prepare_binary_typed_prefixes(manifest, typed, first, &[])?
+                .get(first)
+                .ok_or_else(|| AkitaError::Internal("prepared typed prefix is missing".into()))?
+                .public
+                .clone(),
+        };
+        let expected = &expected;
         supplied
             .check()
             .map_err(|_| AkitaError::InvalidInput("invalid typed prefix commitment".into()))?;

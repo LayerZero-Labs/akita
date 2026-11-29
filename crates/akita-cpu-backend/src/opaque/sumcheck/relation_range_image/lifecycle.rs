@@ -284,6 +284,19 @@ impl<E: Field + Ring + Unreduced> RelationRangeImageProver<E> {
                 witness: WitnessState::FoldedSuffix(witness),
                 ..
             } => witness,
+            // A deferred witness answers as the suffix it stands for: its one
+            // value, or the base's length error.
+            Phase::Coefficient {
+                witness: WitnessState::CompactFolded(witness),
+                ..
+            } => {
+                return match witness.len() {
+                    1 => Ok(witness.value(witness.view(), 0)),
+                    len => Err(AkitaError::Internal(format!(
+                        "final witness suffix length: expected 1, actual {len}"
+                    ))),
+                };
+            }
             Phase::CompactPrefix { .. }
             | Phase::Coefficient {
                 witness: WitnessState::CompactPrefix(_),
@@ -358,6 +371,10 @@ impl<E: Field + Ring + Unreduced> RelationRangeImageProver<E> {
                 ..
             } => additional.round_message_compact(witness.view(), &[]),
             Phase::Coefficient {
+                witness: WitnessState::CompactFolded(witness),
+                ..
+            } => additional.round_message_compact_folded(witness),
+            Phase::Coefficient {
                 witness: WitnessState::FoldedSuffix(witness),
                 ..
             }
@@ -422,6 +439,7 @@ impl<E: Field + Ring + Unreduced> RelationRoundState<E> {
                     .iter()
                     .map(|digit| E::from_i64(i64::from(digit)))
                     .collect(),
+                WitnessState::CompactFolded(witness) => witness.materialize(),
                 WitnessState::FoldedSuffix(witness) => mem::take(witness),
             };
             let weights = match relation {

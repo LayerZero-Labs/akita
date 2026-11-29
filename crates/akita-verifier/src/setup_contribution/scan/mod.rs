@@ -8,6 +8,9 @@ use akita_algebra::row_batch::WeightedRowBatch;
 use group::evaluate_base_ring_direct;
 use reduced::evaluate_groups_reduced;
 
+/// Setup rings per job of the fused multi-group scan.
+const FUSED_SCAN_JOB_RINGS: usize = 512;
+
 enum DirectScanKernel<'a, E: Field> {
     LiftedPower {
         base_powers: &'a [E],
@@ -189,7 +192,11 @@ where
     } else {
         logical_group_rings
     };
-    let jobs = if fused_groups || reduced_evaluation {
+    let jobs = if fused_groups {
+        plan.projection_geometry()
+            .required()
+            .div_ceil(FUSED_SCAN_JOB_RINGS)
+    } else if reduced_evaluation {
         plan.projection_geometry()
             .required()
             .div_ceil(super::segments::SETUP_SCAN_JOB_RINGS)
@@ -301,7 +308,9 @@ where
             "cached setup scan geometry is malformed".into(),
         ));
     }
-    let job_rings = super::segments::SETUP_SCAN_JOB_RINGS;
+    // Smaller jobs than the per-group scans: the fused scan is the largest
+    // and its tail decides when the deferred check ends.
+    let job_rings = FUSED_SCAN_JOB_RINGS;
     let num_jobs = required.div_ceil(job_rings);
     cfg_try_fold_reduce!(
         0..num_jobs,

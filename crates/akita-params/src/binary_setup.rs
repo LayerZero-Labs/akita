@@ -19,7 +19,7 @@ pub const BINARY_SETUP_P64: u64 = u64::MAX - 58;
 pub enum BinaryFieldProfile {
     /// Legacy P128 base field with degree-one challenges.
     P128,
-    /// Base p = 2^64 - 59 and E64 = F_p[u]/(u^2 - 2), basis (1,u).
+    /// Base p = 2^64 - 59 and `E64 = F_p[u]/(u^2 - 2)`, basis (1,u).
     P64,
 }
 
@@ -76,7 +76,12 @@ impl BinaryFieldProfile {
     }
 
     /// Least admitted B or D rank for its actual degree-64 digit width.
-    /// The legacy profile retains its frozen two rows, including its identities.
+    ///
+    /// The legacy P128 profile retains its frozen two rows, including its
+    /// identities, up to the widest width the generated SIS table certifies at
+    /// rank two (radius 7, degree 64, 128-bit modulus:
+    /// [`P128_DIGIT_COMMITMENT_MAX_WIDTH`]); a wider B or D fails closed
+    /// instead of carrying fewer quantum bits than the policy requires.
     pub fn digit_commitment_rank(
         self,
         role: SetupStreamRole,
@@ -94,31 +99,51 @@ impl BinaryFieldProfile {
         if columns == 0 {
             return Err(AkitaError::InvalidSetup("empty binary digit setup".into()));
         }
-        if self == Self::P128 {
-            return Ok(2);
-        }
         use crate::sis::{
             min_secure_rank, SisModulusProfileId, SisTableDigest, SisTableKey,
             DEFAULT_SIS_SECURITY_POLICY,
         };
         let width = u64::try_from(columns)
             .map_err(|_| AkitaError::InvalidSetup("binary digit width exceeds u64".into()))?;
-        min_secure_rank(
+        let modulus_profile = match self {
+            Self::P128 => SisModulusProfileId::Q128Offset275,
+            Self::P64 => SisModulusProfileId::Q64Offset59,
+        };
+        let rank = min_secure_rank(
             SisTableKey {
                 policy: DEFAULT_SIS_SECURITY_POLICY,
                 table_digest: SisTableDigest::CURRENT,
-                modulus_profile: SisModulusProfileId::Q64Offset59,
+                modulus_profile,
                 role: matrix_role,
                 ring_dimension: 64,
                 coeff_linf_bound: 7,
             },
             width,
         )
-        .ok_or_else(|| AkitaError::InvalidSetup("binary digit width exceeds admitted ranks".into()))
+        .ok_or_else(|| {
+            AkitaError::InvalidSetup("binary digit width exceeds admitted ranks".into())
+        })?;
+        match self {
+            Self::P64 => Ok(rank),
+            Self::P128 if rank <= P128_DIGIT_COMMITMENT_RANK => Ok(P128_DIGIT_COMMITMENT_RANK),
+            Self::P128 => Err(AkitaError::InvalidSetup(
+                "binary digit width exceeds the certified rank-two P128 width".into(),
+            )),
+        }
     }
 }
+/// Frozen B and D rank of the legacy P128 profile.
+const P128_DIGIT_COMMITMENT_RANK: usize = 2;
+/// Widest P128 B or D input, in degree-64 ring columns: the rank-two cutoff of
+/// the generated SIS table (`sis/generated_sis_table`, row `q128, d 64,
+/// rank 2, radius 7`, an exact cutoff whose successor is below 169 bits).
+/// [`BinaryFieldProfile::digit_commitment_rank`] reads the table itself; this
+/// constant names the value for documentation and tests.
+pub const P128_DIGIT_COMMITMENT_MAX_WIDTH: usize = 106_021_444;
 const MAX_REJECTION_ATTEMPTS: usize = 256;
-const MAX_MATERIALIZED_BYTES: usize = 1 << 27;
+/// Largest centered q matrix materialized as i64: rank three at the widest
+/// binary geometry, `3 * 65536 * 648` entries (1,019,215,872 bytes).
+const MAX_Q_MATRIX_BYTES: usize = 1 << 30;
 /// Bytes absorbed and squeezed per SHAKE256 permutation.
 const SHAKE256_RATE: usize = 136;
 /// Candidates squeezed per read of [`PDraws`].
@@ -240,33 +265,36 @@ struct ShakeSqueeze {
 }
 
 impl ShakeSqueeze {
-    /// Absorb a message shorter than one block, pad it and permute.
+    /// Preserve the legacy one-block typed-label limit and exact stream.
     fn new(message: &[&[u8]]) -> Result<Self, AkitaError> {
-        let length = message.iter().map(|part| part.len()).sum::<usize>();
-        let mut padded = [0u8; SHAKE256_RATE];
-        if length >= SHAKE256_RATE {
+        let length = message
+            .iter()
+            .try_fold(0usize, |sum, part| sum.checked_add(part.len()));
+        if length.is_none_or(|length| length >= SHAKE256_RATE) {
             return Err(AkitaError::InvalidSetup(
                 "setup stream identity exceeds one SHAKE256 block".into(),
             ));
         }
-        for (slot, &byte) in padded
-            .iter_mut()
-            .zip(message.iter().flat_map(|part| part.iter()))
-        {
-            *slot = byte;
-        }
-        *padded.get_mut(length).ok_or_else(|| {
-            AkitaError::InvalidSetup("setup stream identity exceeds one SHAKE256 block".into())
-        })? ^= 0x1f;
-        padded[SHAKE256_RATE - 1] ^= 0x80;
+        Self::new_multiblock(message)
+    }
+
+    /// Absorb the longer, fixed ordinary-page identity with the same engine.
+    fn new_multiblock(message: &[&[u8]]) -> Result<Self, AkitaError> {
+        let keccak = Keccak::new();
         let mut state = [0u64; PLEN];
-        for (lane, bytes) in state.iter_mut().zip(padded.chunks_exact(8)) {
-            let mut word = [0u8; 8];
-            word.copy_from_slice(bytes);
-            *lane = u64::from_le_bytes(word);
+        let mut position = 0;
+        for &byte in message.iter().flat_map(|part| part.iter()) {
+            state[position / 8] ^= u64::from(byte) << (8 * (position % 8));
+            position += 1;
+            if position == SHAKE256_RATE {
+                keccak.with_f1600(|permute| permute(&mut state));
+                position = 0;
+            }
         }
+        state[position / 8] ^= 0x1f << (8 * (position % 8));
+        state[(SHAKE256_RATE - 1) / 8] ^= 0x80 << (8 * ((SHAKE256_RATE - 1) % 8));
         let mut squeeze = Self {
-            keccak: Keccak::new(),
+            keccak,
             state,
             block: [0; SHAKE256_RATE],
             read: 0,
@@ -481,22 +509,11 @@ impl TypedSetupStream {
                 "P setup stream requested as q".into(),
             ));
         };
-        for _ in 0..MAX_REJECTION_ATTEMPTS {
+        sample_q_candidates(q, self.q_threshold, || {
             let mut bytes = [0u8; 4];
             self.squeeze.read(&mut bytes);
-            let candidate = u32::from_le_bytes(bytes);
-            if u64::from(candidate) < self.q_threshold {
-                let residue = candidate % q;
-                return Ok(if residue > q / 2 {
-                    i64::from(residue) - i64::from(q)
-                } else {
-                    i64::from(residue)
-                });
-            }
-        }
-        Err(AkitaError::InvalidSetup(
-            "q setup rejection budget exhausted".into(),
-        ))
+            u32::from_le_bytes(bytes)
+        })
     }
 
     /// Draw a canonical p64 base residue, rejecting u64 candidates at or above p.
@@ -606,7 +623,7 @@ impl TypedSetupStream {
 ///
 /// # Errors
 /// Rejects invalid labels, dimensions, count overflow, allocation budgets over
-/// 128 MiB, allocation failure, or rejection exhaustion.
+/// 1 GiB, allocation failure, or rejection exhaustion.
 pub fn derive_centered_q_matrix(
     seed: &[u8; 32],
     label: SetupStreamLabel,
@@ -628,9 +645,7 @@ pub fn derive_centered_q_matrix(
         .map_err(|_| AkitaError::InvalidSetup("setup degree exceeds usize".into()))?;
     let count = checked::product([rank, columns, degree])
         .ok_or_else(|| AkitaError::InvalidSetup("q setup matrix size overflow".into()))?;
-    if checked::product([count, size_of::<i64>()])
-        .is_none_or(|bytes| bytes > MAX_MATERIALIZED_BYTES)
-    {
+    if checked::product([count, size_of::<i64>()]).is_none_or(|bytes| bytes > MAX_Q_MATRIX_BYTES) {
         return Err(AkitaError::InvalidSetup(
             "q setup matrix exceeds materialization budget".into(),
         ));
@@ -666,3 +681,26 @@ pub fn derive_centered_q_matrix(
 
 #[cfg(test)]
 mod tests;
+
+// The reader callback permits independent boundary/exhaustion tests without
+// exposing arbitrary sampler tapes to the selected setup API.
+fn sample_q_candidates(
+    q: u32,
+    threshold: u64,
+    mut read: impl FnMut() -> u32,
+) -> Result<i64, AkitaError> {
+    for _ in 0..MAX_REJECTION_ATTEMPTS {
+        let candidate = read();
+        if u64::from(candidate) < threshold {
+            let residue = candidate % q;
+            return Ok(if residue > q / 2 {
+                i64::from(residue) - i64::from(q)
+            } else {
+                i64::from(residue)
+            });
+        }
+    }
+    Err(AkitaError::InvalidSetup(
+        "q setup rejection budget exhausted".into(),
+    ))
+}

@@ -19,6 +19,9 @@ pub struct ChallengeFieldOrder {
     field_modulus: u128,
     extension_degree: u32,
     set_size: ChallengeSetSize,
+    /// Per-query target in bits: [`TRANSCRIPT_SECURITY_BITS`] unless raised
+    /// by [`Self::with_target_bits`] (a grouped binary root derives at 129).
+    target_bits: u16,
 }
 
 impl ChallengeFieldOrder {
@@ -52,6 +55,7 @@ impl ChallengeFieldOrder {
             field_modulus,
             extension_degree,
             set_size,
+            target_bits: TRANSCRIPT_SECURITY_BITS,
         })
     }
 
@@ -67,7 +71,30 @@ impl ChallengeFieldOrder {
             field_modulus: 0,
             extension_degree: 0,
             set_size: ChallengeSetSize::power_of_two(capacity_bits),
+            target_bits: TRANSCRIPT_SECURITY_BITS,
         })
+    }
+
+    /// This order at a higher per-query target (derive at `target_bits`,
+    /// certify at [`TRANSCRIPT_SECURITY_BITS`]). The target enters the plan's
+    /// canonical bytes only when it differs from the default, so every plan
+    /// at the default keeps its bytes and digest.
+    pub fn with_target_bits(self, target_bits: u16) -> Result<Self, AkitaError> {
+        if target_bits < TRANSCRIPT_SECURITY_BITS || target_bits > TRANSCRIPT_SECURITY_BITS + 8 {
+            return Err(AkitaError::InvalidSetup(
+                "grinding target outside [128, 136] bits".into(),
+            ));
+        }
+        Ok(Self {
+            target_bits,
+            ..self
+        })
+    }
+
+    /// Per-query target in bits.
+    #[must_use]
+    pub const fn target_bits(self) -> u16 {
+        self.target_bits
     }
 
     /// Nominal bit width for diagnostics only; grinding uses exact cardinality.
@@ -89,6 +116,10 @@ impl ChallengeFieldOrder {
             out.push(0);
             push_u32(out, self.nominal_capacity_bits);
         }
+        if self.target_bits != TRANSCRIPT_SECURITY_BITS {
+            out.extend_from_slice(b"target");
+            out.extend_from_slice(&self.target_bits.to_le_bytes());
+        }
     }
 
     /// The least proof-of-work target that gives a challenge with
@@ -99,11 +130,7 @@ impl ChallengeFieldOrder {
     /// Returns [`AkitaError::InvalidSetup`] when `loss_factor` is zero or
     /// [`MAX_GRINDING_BITS`] bits do not suffice.
     pub fn grind_bits(self, loss_factor: u64) -> Result<u8, AkitaError> {
-        let bits = grind_bits_for_loss(
-            loss_factor,
-            self.set_size,
-            u32::from(TRANSCRIPT_SECURITY_BITS),
-        )
+        let bits = grind_bits_for_loss(loss_factor, self.set_size, u32::from(self.target_bits))
         .map_err(|error| AkitaError::InvalidSetup(format!("grinding target: {error}")))?;
         // Jolt caps the target at its MAX_POW_BITS, which equals
         // MAX_GRINDING_BITS (57), so the conversion to `u8` never fails.

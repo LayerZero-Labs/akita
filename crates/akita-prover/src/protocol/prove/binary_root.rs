@@ -125,15 +125,26 @@ where
                     polynomial: *claim.polynomial(),
                 },
             )?;
-            let carriers = source.downcast_ref::<Vec<u128>>().ok_or_else(|| {
-                AkitaError::Internal("backend field-switch source type mismatch".into())
-            })?;
-            crate::binary_field_switch::prove_field_switch(
-                manifest.descriptor(),
-                claim,
-                carriers,
-                grinding.state_mut(),
-            )?
+            if let Some(kernel) =
+                source.downcast_ref::<akita_types::binary_source::BinaryKernelCarriers>()
+            {
+                crate::binary_field_switch::prove_field_switch_kernel(
+                    manifest.descriptor(),
+                    claim,
+                    kernel,
+                    grinding.state_mut(),
+                )?
+            } else {
+                let carriers = source.downcast_ref::<Vec<u128>>().ok_or_else(|| {
+                    AkitaError::Internal("backend field-switch source type mismatch".into())
+                })?;
+                crate::binary_field_switch::prove_field_switch(
+                    manifest.descriptor(),
+                    claim,
+                    carriers,
+                    grinding.state_mut(),
+                )?
+            }
         })
     } else {
         None
@@ -199,8 +210,11 @@ where
     for nonce in 0..akita_params::FOLD_RESPONSE_ATTEMPTS {
         let mut preview = grinding.preview_fold_response(site, nonce)?;
         let work = preview.take_work()?;
-        let challenges =
-            binary_root_challenges(&mut PreviewFoldDraw::new(&mut preview), columns, owners)?;
+        let Some(challenges) =
+            binary_root_challenges(&mut PreviewFoldDraw::new(&mut preview), columns, owners)?
+        else {
+            continue;
+        };
         if let Some(witness) = backend.build_root_group(
             proof_session,
             &context,
@@ -221,12 +235,9 @@ where
         &mut ProverFoldDraw::new(grinding.state_mut(), 0, 0),
         columns,
         owners,
-    )?;
-    if challenges != preview_challenges {
-        return Err(AkitaError::Internal(
-            "binary response preview disagrees with replay".into(),
-        ));
-    }
+    )?
+    .filter(|challenges| *challenges == preview_challenges)
+    .ok_or_else(|| AkitaError::Internal("binary response preview disagrees with replay".into()))?;
     grinding.record_fold_challenges(
         0,
         0,
@@ -339,6 +350,7 @@ where
         None => Vec::new(),
     };
     let span = tracing::info_span!("binary_root_relation_compile").entered();
+    let public = public.with_digit_setup(witness_a.digit_setup.clone());
     let (relation, negative_binary_weights) = public.relation(
         &challenges,
         alpha,
@@ -348,7 +360,14 @@ where
         &payload,
         &d_payload,
         ordinary_claim,
-        Some(akita_types::binary_source::BinaryAOperand::new::<Cfg::Field>(&witness_a.matrix)),
+        Some(match &witness_a.prepared_a {
+            Some(prepared) => {
+                akita_types::binary_source::BinaryAOperand::prepared::<Cfg::Field>(prepared)
+            }
+            None => {
+                akita_types::binary_source::BinaryAOperand::new::<Cfg::Field>(&witness_a.matrix)
+            }
+        }),
     )?;
     drop(witness_a);
     let authentication = public.authentication_batches(&batches)?.map(<[_]>::to_vec);
@@ -458,4 +477,67 @@ where
             },
         },
     })
+}
+
+impl crate::RingRelationProver {
+    /// Prove the selected Claim52 carrier switch inside the caller's one cursor.
+    /// This returns a source-evaluation obligation, not a complete PCS opening.
+    pub fn prove_selected_carrier<C: akita_transcript::full_prefix::BorrowedPcsChannel>(
+        claim: &akita_types::binary_source::SelectedCarrierClaim,
+        source: &[u128],
+        channel: &mut C,
+    ) -> Result<
+        (
+            akita_types::binary_source::SelectedCarrierProof,
+            akita_types::binary_source::SelectedCarrierTerminalClaim,
+        ),
+        AkitaError,
+    > {
+        use akita_algebra::binary::{
+            field_switch::{batched_weights, partial_evaluations},
+            BinaryField128 as H, PackedBinary162,
+        };
+        use akita_types::binary_source::{field_switch_round_value, SelectedCarrierChannel};
+        let mut io = SelectedCarrierChannel::prover(claim, channel)?;
+        let mut equality = Vec::new();
+        let partials = io.guard(partial_evaluations::<H>(
+            source,
+            claim.carrier_point(),
+            &mut equality,
+        ))?;
+        io.guard(claim.check_partials(&partials))?;
+        let mut values: [u128; 128] = partials
+            .values()
+            .try_into()
+            .map_err(|_| AkitaError::InvalidProof)?;
+        io.partials(&mut values)?;
+        let lambda = io.row_selector()?;
+        let mut product = io.guard(partials.batch(&lambda))?;
+        let mut a = PackedBinary162::new();
+        a.refill_binary_words(source);
+        let mut b = PackedBinary162::new();
+        io.guard(batched_weights::<H>(&equality, &lambda, &mut b))?;
+        let mut point = Vec::with_capacity(22);
+        for round in 0..22 {
+            let [c0, _, c2] = io.guard(
+                a.round_product(&b, product)
+                    .ok_or_else(|| AkitaError::Internal("selected carrier table shape".into())),
+            )?;
+            let mut coefficients = [c0, c2];
+            let challenge = io.round(round, &mut coefficients)?;
+            product =
+                field_switch_round_value(product, coefficients[0], coefficients[1], challenge);
+            a.fold_in_place(challenge);
+            b.fold_in_place(challenge);
+            point.push(challenge);
+        }
+        let mut value = io.guard(
+            a.get(0)
+                .ok_or_else(|| AkitaError::Internal("selected carrier endpoint missing".into())),
+        )?;
+        io.terminal(&mut value)?;
+        let terminal = io.guard(claim.terminal(&lambda, &point, product, value))?;
+        let proof = io.finish()?;
+        Ok((proof, terminal))
+    }
 }

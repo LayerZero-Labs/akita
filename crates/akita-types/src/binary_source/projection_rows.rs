@@ -14,6 +14,22 @@ pub struct BinaryProjectionRows {
 }
 
 impl BinaryProjectionRows {
+    /// Consume the ONE globally decoded selected pool, in projection/rank/
+    /// natural coefficient order. No sampling, reduction or refill occurs here.
+    pub fn selected_q28(values: &[u32]) -> Result<Self, AkitaError> {
+        if values.len() != 7 * 6 * 648 || values.iter().any(|&v| v >= 268_433_353) {
+            return Err(AkitaError::InvalidProof);
+        }
+        let rows = values
+            .chunks_exact(6 * 648)
+            .map(|row| {
+                row.chunks_exact(648)
+                    .map(|entry| entry.try_into().map_err(|_| AkitaError::InvalidProof))
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(Self { rows, rank: 6 })
+    }
     /// Draw after the outgoing commitment and accepted response nonce are fixed.
     /// Every three-byte candidate is accepted iff it is strictly below q.
     pub fn draw(

@@ -51,6 +51,72 @@ pub struct BinaryClaimVariableSplit {
     pub word_bit: usize,
 }
 
+/// Widest A block in ring rows: the widest certified q24 width.
+///
+/// A column of `m` ring rows is split into blocks of `a_block_rows` rows and
+/// the same A is applied to every block (`specs/binary-source-block-rows.md`).
+/// By default a column is one block up to this width and blocks of this width
+/// above it, so every root up to `2^28` carriers keeps its single A.
+pub const BINARY_A_BLOCK_RING_ROWS: usize = 65_536;
+/// Narrowest certified q24 width. Every row of [`BINARY_EVIDENCED_A_BLOCKS`]
+/// is at least this wide; narrower blocks exist only in test-only fixtures
+/// ([`BinaryIndexMap::admit_a_blocks`]).
+pub const BINARY_A_MIN_BLOCK_RING_ROWS: usize = 256;
+
+/// One source geometry of more than one A block: `2^log_carriers` carriers,
+/// `columns` columns and A blocks of `a_block_rows` ring rows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct BinaryABlockRow {
+    pub log_carriers: usize,
+    pub columns: usize,
+    pub a_block_rows: usize,
+}
+
+const fn evidenced(log_carriers: usize, a_block_rows: usize) -> BinaryABlockRow {
+    BinaryABlockRow {
+        log_carriers,
+        columns: 1024,
+        a_block_rows,
+    }
+}
+
+/// The only source geometries of more than one A block that are admitted:
+/// the rows with security evidence, all `wide-c-v1` (`C = 1024`) and, by the
+/// root identity gate, one P128 polynomial with a word claim
+/// (`specs/binary-source-block-rows.md`, "Admitted block rows"). Each row has
+/// a committed planned catalog, every SIS instance re-estimated exactly
+/// (binding instance at least 0.33 bits above 169 modeled quantum bits),
+/// every Fiat-Shamir run at 128 bits per query, a root B width inside the
+/// certified rank-two width, and real proofs or measurements
+/// (`specs/evidence/binary-source-block-rows/`).
+///
+/// - the default blocks of 65536 rows at `2^29..2^32` carriers (`G = 2..16`);
+/// - narrower planner candidates, each half the default width:
+///   `2^26` with 8192 rows, `2^27` with 16384, `2^28` with 32768 and 16384,
+///   `2^29` and `2^30` with 32768.
+///
+/// Every other width fails closed, among them `2^32` with 32768 rows (binding
+/// instance 0.07 bits above the target) and every width whose root B exceeds
+/// the certified rank-two width (from 256 rows at `2^29`).
+pub const BINARY_EVIDENCED_A_BLOCKS: &[BinaryABlockRow] = &[
+    evidenced(26, 8_192),
+    evidenced(27, 16_384),
+    evidenced(28, 32_768),
+    evidenced(28, 16_384),
+    evidenced(29, 65_536),
+    evidenced(29, 32_768),
+    evidenced(30, 65_536),
+    evidenced(30, 32_768),
+    evidenced(31, 65_536),
+    evidenced(32, 65_536),
+];
+
+/// With `test-support`, sources of fewer carriers than the smallest planned
+/// root (`2^18`) may split their columns into A blocks of any power-of-two
+/// width, so small fixtures exercise several blocks and several polynomials.
+/// Production builds have no such source.
+const TEST_BLOCK_FIXTURE_CARRIERS: usize = 1 << 18;
+
 /// Validated immutable geometry for dense binary words and signed source rings.
 ///
 /// A carrier stores `128 / ell` words. Canonical carrier address `i` has column
@@ -58,12 +124,16 @@ pub struct BinaryClaimVariableSplit {
 /// `i / (4*C)`. Scalar coordinate `s` occupies coefficient `4*s+a`, with sign
 /// `(-1)^s`. The existing source packing kernel instead stores whole columns
 /// contiguously; [`Self::kernel_carrier_index`] publishes that permutation.
+///
+/// Ring row `j` lies in A block `j / a_block_rows`
+/// ([`Self::a_block_rows`]): the blocks are the high carrier-address bits.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BinaryIndexMap {
     ell: usize,
     logical_len: usize,
     padded_carriers: usize,
     columns: usize,
+    a_block_rows: usize,
 }
 
 impl BinaryIndexMap {
@@ -106,12 +176,68 @@ impl BinaryIndexMap {
                 actual: logical_len,
             });
         }
+        let ring_rows = padded_carriers / block;
         Ok(Self {
             ell,
             logical_len,
             padded_carriers,
             columns,
+            a_block_rows: ring_rows.min(BINARY_A_BLOCK_RING_ROWS),
         })
+    }
+
+    /// The same source with A blocks of `rows` ring rows, a planner choice
+    /// bound by the descriptor, admitted by [`Self::admit_a_blocks`]: the
+    /// whole column (at most [`BINARY_A_BLOCK_RING_ROWS`] rows), a row of
+    /// [`BINARY_EVIDENCED_A_BLOCKS`], or any power of two dividing the column
+    /// in a test-only fixture.
+    pub fn with_a_block_rows(mut self, rows: usize) -> Result<Self, AkitaError> {
+        if !rows.is_power_of_two() || rows > self.ring_rows() {
+            return Err(AkitaError::InvalidInput(
+                "binary A block rows outside the column".into(),
+            ));
+        }
+        self.a_block_rows = rows;
+        self.admit_a_blocks()?;
+        Ok(self)
+    }
+
+    /// Admit this source's A blocks: one block per column of at most
+    /// [`BINARY_A_BLOCK_RING_ROWS`] rows, or a geometry of
+    /// [`BINARY_EVIDENCED_A_BLOCKS`]. Every other split fails closed, in
+    /// particular every other width above `2^28` carriers, whose default is
+    /// checked here as well. Only with `test-support`, sources below `2^18`
+    /// carriers may use any power-of-two width that divides the column.
+    /// Every source descriptor is admitted through this check.
+    pub fn admit_a_blocks(&self) -> Result<(), AkitaError> {
+        let rows = self.a_block_rows;
+        let split = rows.is_power_of_two()
+            && rows <= BINARY_A_BLOCK_RING_ROWS
+            && self.ring_rows().is_multiple_of(rows);
+        let row = BinaryABlockRow {
+            log_carriers: self.padded_carriers.trailing_zeros() as usize,
+            columns: self.columns,
+            a_block_rows: rows,
+        };
+        let admitted = split
+            && (self.a_blocks() == 1
+                || self.is_test_block_fixture()
+                || BINARY_EVIDENCED_A_BLOCKS.contains(&row));
+        if !admitted {
+            return Err(AkitaError::InvalidInput(format!(
+                "binary A blocks of {rows} ring rows at 2^{} carriers and {} columns have no \
+                 security evidence",
+                row.log_carriers, self.columns
+            )));
+        }
+        Ok(())
+    }
+
+    /// Whether this source is a test-only fixture that may use any A block
+    /// width (see `TEST_BLOCK_FIXTURE_CARRIERS`); never in production builds.
+    pub fn is_test_block_fixture(&self) -> bool {
+        cfg!(any(test, feature = "test-support"))
+            && self.padded_carriers < TEST_BLOCK_FIXTURE_CARRIERS
     }
 
     /// Logical word width in bits.
@@ -132,6 +258,21 @@ impl BinaryIndexMap {
     /// Number of commitment columns.
     pub fn columns(&self) -> usize {
         self.columns
+    }
+
+    /// Ring rows of one column, `padded_carriers / (4 * columns)`.
+    pub fn ring_rows(&self) -> usize {
+        self.padded_carriers / (4 * self.columns)
+    }
+
+    /// Ring rows of one A block: the width of the q24 matrix A.
+    pub fn a_block_rows(&self) -> usize {
+        self.a_block_rows
+    }
+
+    /// A blocks per column; one up to [`BINARY_A_BLOCK_RING_ROWS`] ring rows.
+    pub fn a_blocks(&self) -> usize {
+        self.ring_rows() / self.a_block_rows
     }
 
     /// Publish the low-bit-first split used to form field-switch weights.

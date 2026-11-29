@@ -3,6 +3,7 @@
 use super::*;
 use crate::binary_source::root_weight_fixtures::{RootWeightScenario, Shape};
 use crate::binary_source::BinaryAOperand;
+use crate::root_repacking::RootLaneLayout;
 use jolt_field::{Prime128Offset275 as F, Zero};
 
 /// One structured and one flat compilation of a root relation.
@@ -126,6 +127,7 @@ fn shapes() -> Vec<Shape> {
         prime_planes: 0,
         extra_rings: 0,
         mixed: false,
+        layout: RootLaneLayout::PaddedStride,
     };
     let mixed = Shape {
         mixed: true,
@@ -218,12 +220,39 @@ fn shapes() -> Vec<Shape> {
     ]
 }
 
-/// Compare both sides on every shape in [`shapes`].
+/// Every shape of [`shapes`] in both lane layouts, with its seed. The
+/// interleaved list adds a wider shape whose U and EP runs hold whole
+/// periods of the typed prefix (`W >= 32`) and several plane runs.
+fn layout_shapes() -> Vec<(u64, Shape)> {
+    let mut all = Vec::new();
+    for layout in [
+        RootLaneLayout::PaddedStride,
+        RootLaneLayout::InterleavedRuns,
+    ] {
+        let mut list = shapes();
+        if layout == RootLaneLayout::InterleavedRuns {
+            list.push(Shape {
+                carriers: 128,
+                columns: 32,
+                owners: 2,
+                prime_planes: 2,
+                ..list[0]
+            });
+        }
+        for (seed, mut shape) in list.into_iter().enumerate() {
+            shape.owners = shape.owners.max(shape.prime_planes);
+            shape.layout = layout;
+            all.push((seed as u64, shape));
+        }
+    }
+    all
+}
+
+/// Compare both sides on every shape in [`layout_shapes`].
 #[test]
 fn structured_root_weights_match_the_flat_reference() {
-    for (seed, mut shape) in shapes().into_iter().enumerate() {
-        shape.owners = shape.owners.max(shape.prime_planes);
-        check(shape, seed as u64);
+    for (seed, shape) in layout_shapes() {
+        check(shape, seed);
     }
 }
 
@@ -231,9 +260,8 @@ fn structured_root_weights_match_the_flat_reference() {
 /// negative-bit rows, is zero on every padding address.
 #[test]
 fn compiled_root_weights_vanish_on_every_padding_address() {
-    for (seed, mut shape) in shapes().into_iter().enumerate() {
-        shape.owners = shape.owners.max(shape.prime_planes);
-        let (public, compiled, _) = compile(shape, seed as u64);
+    for (seed, shape) in layout_shapes() {
+        let (public, compiled, _) = compile(shape, seed);
         let repacking = public.plan().repacking();
         let padding = (0..repacking.domain_len())
             .filter(|&address| repacking.is_padding_address(address).unwrap())
@@ -274,9 +302,8 @@ fn typed_prefix_offloads_the_digit_authentication_rows() {
     };
     use akita_algebra::eq_poly::EqPolynomial;
     use akita_params::binary_setup::{SetupStreamLabel, SetupStreamRole};
-    for (seed, mut shape) in shapes().into_iter().enumerate() {
-        shape.owners = shape.owners.max(shape.prime_planes);
-        let scenario = RootWeightScenario::new(shape, 1000 + seed as u64);
+    for (seed, shape) in layout_shapes() {
+        let scenario = RootWeightScenario::new(shape, 1000 + seed);
         let public = scenario.public;
         let mut stream = scenario.stream;
         let plan = public.plan();
@@ -317,6 +344,7 @@ fn typed_prefix_offloads_the_digit_authentication_rows() {
             .unwrap();
         }
         let rho = scenario.rho;
+        assert_eq!(plan.repacking().layout(), shape.layout);
         let a = BinaryAProduct::new(plan, &rho, &root_point, prefix_len).unwrap();
         let setup = prefix
             .setup_coefficients::<F>(&seed_bytes, manifest, prefix_len)

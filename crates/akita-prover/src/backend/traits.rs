@@ -96,6 +96,26 @@ where
         ))
     }
 
+    /// Extension seam: construct a grouped root's one outgoing witness after
+    /// its column challenges: every slot's response from its preparation and
+    /// challenges, in slot order, each written at its rebased addresses.
+    /// `None` when some slot's response leaves its interval (the prover tries
+    /// the next response nonce).
+    #[allow(clippy::too_many_arguments)]
+    fn build_grouped_root(
+        &self,
+        _session: &Self::ProofSessionHandle,
+        _context: &super::ProofContext,
+        _preparations: &[&(dyn std::any::Any + Send + Sync)],
+        _challenges: &[akita_challenges::Challenges],
+        _logical_len: usize,
+        _destination_ring_dimension: usize,
+    ) -> Result<Option<Self::WitnessHandle>, AkitaError> {
+        Err(AkitaError::InvalidInput(
+            "backend does not build grouped roots".into(),
+        ))
+    }
+
     /// Extension seam: import a coefficient table into the admitted root scope.
     /// Native root producers attach through <https://github.com/LayerZero-Labs/akita/issues/285>.
     fn import_root_witness(
