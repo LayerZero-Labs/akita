@@ -13,12 +13,16 @@
 //! Both are exact `i32` sums over at most [`BLOCK_COLUMNS`] columns, and the
 //! payload adds their combination in the field. That is the reference
 //! payload's integer modulo the selected prime, so the payload is identical.
+//!
+//! Generic seed/label tables and admitted selected RootB/RootD matrices share
+//! one column-piece dispatcher, [`column_pieces_commitment`]; only their
+//! column readers differ.
 
 use akita_error::{checked, AkitaError};
 use akita_params::binary_setup::SetupStreamLabel;
 use akita_types::binary::{
     binary_public_digit_commitment, digit_commitment_setup_column, validate_digit_commitment_label,
-    BINARY_DIGIT_COMMITMENT_DEGREE,
+    BinaryDigitSetupColumns, BINARY_DIGIT_COMMITMENT_DEGREE,
 };
 use jolt_field::Field;
 
@@ -37,9 +41,8 @@ type Limbs = [[i16; LIMBS]; DEGREE];
 /// Limb sums `L_j[k]` of one row, coefficient-major.
 type LimbSums = [[i32; LIMBS]; DEGREE];
 
-/// Compute [`binary_public_digit_commitment`] as the field sum of disjoint
-/// column-aligned pieces, which run in parallel under the `parallel` feature.
-/// The sum is exact, so the payload equals the one-piece commitment.
+/// Compute [`binary_public_digit_commitment`] with the paired limb kernel.
+/// The payload equals the canonical one-piece commitment.
 pub(super) fn digit_commitment<F: Field>(
     seed: &[u8; 32],
     label: SetupStreamLabel,
@@ -51,29 +54,72 @@ pub(super) fn digit_commitment<F: Field>(
         // the canonical commitment; it also rejects an empty table.
         return binary_public_digit_commitment(seed, label, 0, digits);
     }
+    column_pieces_commitment::<F>(rows, digits, false, |column| {
+        digit_commitment_setup_column(seed, label, column)
+    })
+}
+
+/// [`digit_commitment`] of a rank-two table, reading its expanded columns.
+pub(super) fn digit_commitment_expanded<F: Field>(
+    table: &BinaryDigitSetupColumns,
+    digits: &[i8],
+) -> Result<Vec<F>, AkitaError> {
+    let rows = validate_digit_commitment_label::<F>(table.label())?;
+    if rows != 2 {
+        return Err(AkitaError::InvalidSetup(
+            "expanded digit setup tables have two rows".into(),
+        ));
+    }
+    column_pieces_commitment::<F>(rows, digits, false, |column| table.pair(column))
+}
+
+/// The payload of `digits`, starting at setup column 0, as the field sum of
+/// disjoint [`PIECE_COLUMNS`]-column pieces.
+///
+/// Every digit is checked before any column is read. Pieces run in parallel
+/// under the `parallel` feature, sharing only the immutable `read_column`;
+/// each piece owns its bounded `i32` scratch and one `rows * DEGREE` payload,
+/// so partial output storage is one payload per piece of the admitted width.
+/// Payloads are added in column order. A piece stops at its first failing
+/// column, and the earliest failing piece supplies the error, so the result
+/// and error are exactly those of one serial pass for every worker count.
+fn column_pieces_commitment<F: Field>(
+    rows: usize,
+    digits: &[i8],
+    skip_zeros: bool,
+    read_column: impl Fn(usize) -> Result<[[u128; DEGREE]; 2], AkitaError> + Sync,
+) -> Result<Vec<F>, AkitaError> {
+    // The exact `i32` block bound needs every digit in `[-4, 3]`.
+    let outside = |chunk: &[i8]| chunk.iter().any(|digit| !(-4..=3).contains(digit));
+    #[cfg(feature = "parallel")]
+    let out_of_range = {
+        use rayon::prelude::*;
+        digits.par_chunks(1 << 16).any(outside)
+    };
+    #[cfg(not(feature = "parallel"))]
+    let out_of_range = outside(digits);
+    if digits.is_empty() || out_of_range {
+        return Err(AkitaError::InvalidInput(
+            "binary commitment needs nonempty balanced digits".into(),
+        ));
+    }
     let piece = checked::product([PIECE_COLUMNS, DEGREE]).ok_or(AkitaError::InvalidProof)?;
     let commit = |(index, chunk): (usize, &[i8])| {
         let first = checked::product([index, PIECE_COLUMNS]).ok_or(AkitaError::InvalidProof)?;
-        piece_commitment::<F>(seed, label, rows, first, chunk)
+        piece_from_columns::<F>(rows, first, chunk, skip_zeros, &read_column)
     };
     #[cfg(feature = "parallel")]
-    let pieces = {
+    let pieces: Vec<Result<Vec<F>, AkitaError>> = {
         use rayon::prelude::*;
-        digits
-            .par_chunks(piece)
-            .enumerate()
-            .map(commit)
-            .collect::<Result<Vec<_>, _>>()?
+        digits.par_chunks(piece).enumerate().map(commit).collect()
     };
     #[cfg(not(feature = "parallel"))]
-    let pieces = digits
-        .chunks(piece)
-        .enumerate()
-        .map(commit)
-        .collect::<Result<Vec<_>, _>>()?;
+    let pieces: Vec<Result<Vec<F>, AkitaError>> =
+        digits.chunks(piece).enumerate().map(commit).collect();
     let mut pieces = pieces.into_iter();
-    let mut payload = pieces.next().ok_or(AkitaError::InvalidProof)?;
+    let mut payload = pieces.next().ok_or(AkitaError::InvalidProof)??;
     for other in pieces {
+        let other = other?;
         if other.len() != payload.len() {
             return Err(AkitaError::InvalidProof);
         }
@@ -84,19 +130,16 @@ pub(super) fn digit_commitment<F: Field>(
     Ok(payload)
 }
 
-/// The payload of the digits starting at setup column `first_column`.
-fn piece_commitment<F: Field>(
-    seed: &[u8; 32],
-    label: SetupStreamLabel,
+/// The payload of one piece's `digits`, starting at setup column
+/// `first_column`. Its only caller, [`column_pieces_commitment`], has checked
+/// every digit is in `[-4, 3]`, which the exact `i32` block sums require.
+fn piece_from_columns<F: Field>(
     rows: usize,
     first_column: usize,
     digits: &[i8],
+    skip_zeros: bool,
+    mut read_column: impl FnMut(usize) -> Result<[[u128; DEGREE]; 2], AkitaError>,
 ) -> Result<Vec<F>, AkitaError> {
-    if digits.iter().any(|digit| !(-4..=3).contains(digit)) {
-        return Err(AkitaError::InvalidInput(
-            "binary commitment needs nonempty balanced digits".into(),
-        ));
-    }
     let mut payload =
         vec![F::zero(); checked::product([rows, DEGREE]).ok_or(AkitaError::InvalidProof)?];
     let mut sums = vec![[[0i32; LIMBS]; DEGREE]; rows];
@@ -106,9 +149,15 @@ fn piece_commitment<F: Field>(
             .ok_or(AkitaError::InvalidProof)?;
         for (index, chunk) in block.chunks(DEGREE).enumerate() {
             let column = checked::sum([block_first, index]).ok_or(AkitaError::InvalidProof)?;
+            if skip_zeros && chunk.iter().all(|&digit| digit == 0) {
+                continue;
+            }
             let window = digit_window(chunk);
             add_digit_sums(chunk, &mut digit_sums);
-            let entries = digit_commitment_setup_column(seed, label, column)?;
+            let entries = read_column(column)?;
+            if entries.len() != rows {
+                return Err(AkitaError::InvalidProof);
+            }
             for (entry, row_sums) in entries.iter().zip(sums.iter_mut()) {
                 accumulate_column(&signed_limbs(entry), &window, row_sums);
             }
@@ -260,6 +309,10 @@ mod neon {
 }
 
 #[cfg(test)]
+#[path = "digit_commitment_parallel_tests.rs"]
+mod parallel_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use akita_params::binary_setup::{SetupStreamModulus, SetupStreamRing, SetupStreamRole};
@@ -378,5 +431,37 @@ mod tests {
         assert!(digit_commitment::<F>(&seed, label(), &[-5]).is_err());
         let wrong_rank = SetupStreamLabel { rank: 3, ..label() };
         assert!(digit_commitment::<F>(&seed, wrong_rank, &[1]).is_err());
+    }
+
+    #[test]
+    fn expanded_columns_reproduce_the_derived_setup_and_payloads() {
+        let mut rng = rand::rngs::StdRng::seed_from_u64(12);
+        let seed = [6u8; 32];
+        // Ten expanded columns; longer tables read the rest from SHAKE.
+        let table = BinaryDigitSetupColumns::derive(&seed, label(), 10).unwrap();
+        for column in [0, 9, 10, 37] {
+            assert_eq!(
+                table.pair(column).unwrap(),
+                digit_commitment_setup_column(&seed, label(), column).unwrap()
+            );
+        }
+        assert!(table.covers(&seed, label(), 10));
+        assert!(!table.covers(&seed, label(), 11));
+        assert!(!table.covers(&[7u8; 32], label(), 1));
+        assert!(!table.covers(&seed, SetupStreamLabel { row: 1, ..label() }, 1));
+        for len in [1, 640, 641, PIECE_COLUMNS * DEGREE + 3] {
+            let digits: Vec<i8> = (0..len).map(|_| rng.gen_range(-4..=3)).collect();
+            assert_eq!(
+                digit_commitment_expanded::<F>(&table, &digits).unwrap(),
+                digit_commitment::<F>(&seed, label(), &digits).unwrap(),
+                "len {len}"
+            );
+        }
+        assert!(digit_commitment_expanded::<F>(&table, &[]).is_err());
+        assert!(digit_commitment_expanded::<F>(&table, &[4]).is_err());
+        assert!(
+            BinaryDigitSetupColumns::derive(&seed, SetupStreamLabel { rank: 3, ..label() }, 1)
+                .is_err()
+        );
     }
 }

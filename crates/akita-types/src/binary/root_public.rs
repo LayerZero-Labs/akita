@@ -9,8 +9,9 @@ use jolt_field::solinas::parallel::*;
 use jolt_field::{cfg_chunks, cfg_iter_mut, cfg_join, ExtField, Field};
 
 use super::{
-    binary_digit_authentication_weights, BinaryCommittedGroupManifest, BinaryRootWitnessPlan,
-    BinaryScalarChallengeSource, BinaryTerminalClaim, OrdinaryNativeRootPlan,
+    authentication::digit_authentication_weights, BinaryCommittedGroupManifest,
+    BinaryDigitSetupColumns, BinaryRootWitnessPlan, BinaryScalarChallengeSource,
+    BinaryTerminalClaim, OrdinaryNativeRootPlan,
 };
 use crate::native_root_relation::NativeRootWeights;
 use crate::AkitaSetupDescriptor;
@@ -18,8 +19,10 @@ use std::ops::Range;
 
 /// Materialize the q24 source matrix from its canonical typed setup identity.
 ///
-/// Matrix order is A row, source ring row, then natural coefficient. Both the
-/// source commitment and setup preparation use this function; online verification does not.
+/// Matrix order is A row, ring row of one A block, then natural coefficient:
+/// the same A is applied to every block of `a_block_rows` source ring rows.
+/// Both the source commitment and setup preparation use this function; online
+/// verification does not.
 pub fn binary_root_matrix(
     seed: &[u8; 32],
     manifest: &BinaryCommittedGroupManifest,
@@ -27,11 +30,7 @@ pub fn binary_root_matrix(
     #[cfg(feature = "test-support")]
     super::matrix_access::check()?;
     manifest.validate()?;
-    let columns = checked::product([4, manifest.descriptor().index_map().columns()])
-        .and_then(|block| {
-            checked::exact_div(manifest.descriptor().index_map().padded_carriers(), block)
-        })
-        .ok_or(AkitaError::InvalidProof)?;
+    let columns = manifest.descriptor().index_map().a_block_rows();
     let coefficients = derive_centered_q_matrix(seed, manifest.a_label(), columns)?;
     let row_width = checked::product([columns, 648]).ok_or(AkitaError::InvalidProof)?;
     let mut matrix = Vec::new();
@@ -75,6 +74,8 @@ pub struct BinaryRootPublic {
     ordinary: Option<OrdinaryNativeRootPlan>,
     negative_binary_addresses: Vec<usize>,
     batch_count: usize,
+    /// Expanded B/D setup columns a prover may supply; empty derives them.
+    digit_setup: Vec<std::sync::Arc<BinaryDigitSetupColumns>>,
 }
 
 impl BinaryRootPublic {
@@ -147,7 +148,61 @@ impl BinaryRootPublic {
             ordinary,
             negative_binary_addresses,
             batch_count,
+            digit_setup: Vec::new(),
         })
+    }
+
+    /// One slot of a grouped root: a word-only binary root whose coefficient
+    /// map starts at `base` of the common outgoing witness of `logical_len`
+    /// cells ([`BinaryRootWitnessPlan::rebased`]). Its rows, batches and
+    /// weights are the singleton root's, at the moved addresses.
+    pub fn grouped_slot(
+        manifest: &BinaryCommittedGroupManifest,
+        claim: &BinaryTerminalClaim,
+        setup: &AkitaSetupDescriptor,
+        logical_len: usize,
+        destination_ring_dimension: usize,
+        base: usize,
+    ) -> Result<Self, AkitaError> {
+        let prime = super::PrimePlaneManifest::with_field_profile(
+            manifest.descriptor(),
+            None,
+            manifest.field_profile(),
+        )?;
+        let mut public = Self::new(
+            manifest,
+            claim,
+            &prime,
+            setup,
+            logical_len,
+            destination_ring_dimension,
+            None,
+        )?;
+        let domain_len = public.plan.repacking().domain_len();
+        public.plan = BinaryRootWitnessPlan::for_profile(
+            manifest.descriptor(),
+            manifest.a_rank(),
+            destination_ring_dimension,
+            manifest.field_profile(),
+            0,
+        )?
+        .rebased(base, domain_len)?;
+        if public.plan.repacking().natural_end()? > logical_len {
+            return Err(AkitaError::InvalidSetup(
+                "grouped slot's natural digits exceed the outgoing witness".into(),
+            ));
+        }
+        Ok(public)
+    }
+
+    /// Read B and D setup columns from these expanded tables where one covers
+    /// the table, instead of their SHAKE streams. The weights are unchanged.
+    pub fn with_digit_setup(
+        mut self,
+        tables: Vec<std::sync::Arc<BinaryDigitSetupColumns>>,
+    ) -> Self {
+        self.digit_setup = tables;
+        self
     }
 
     pub fn plan(&self) -> &BinaryRootWitnessPlan {
@@ -243,6 +298,64 @@ impl BinaryRootPublic {
         Ok((std::borrow::Cow::Owned(rows), E::zero()))
     }
 
+    /// The claim of [`Self::relation`] (its linear part), computed without the
+    /// column challenges: the projection claim, the terminal identities' claim
+    /// and the B and D authentication claims, through the same functions the
+    /// relation uses. `None` when a prime or ordinary component is present,
+    /// whose claims this does not cover.
+    #[allow(clippy::too_many_arguments)]
+    pub fn relation_claim<F: Field, E: ExtField<F>>(
+        &self,
+        alpha: E,
+        batches: &[E],
+        rho: &[[E; 648]],
+        projected_values: &[i128],
+        commitment: &[E],
+        d_payload: &[E],
+    ) -> Result<Option<E>, AkitaError> {
+        if batches.len() != self.batch_count {
+            return Err(AkitaError::InvalidSize {
+                expected: self.batch_count,
+                actual: batches.len(),
+            });
+        }
+        if self.plan.prime_segment().is_some() || self.ordinary.is_some() {
+            return Ok(None);
+        }
+        let (_, projection_claim) = self.coefficient_inputs(batches, rho, projected_values)?;
+        let [terminal, b, d, _, _, _] = self.batch_ranges()?;
+        let terminal_batches = batches.get(terminal).ok_or(AkitaError::InvalidProof)?;
+        let terminal_claim = self.claim.relation_claim(
+            alpha,
+            terminal_batches
+                .try_into()
+                .map_err(|_| AkitaError::InvalidProof)?,
+        )?;
+        let b_claim = digit_authentication_weights(
+            &self.plan,
+            &[1],
+            &self.setup.setup_seed.seed,
+            self.manifest.b_label(),
+            commitment,
+            alpha,
+            batches.get(b).ok_or(AkitaError::InvalidProof)?,
+            &self.digit_setup,
+        )?
+        .claim();
+        let d_claim = digit_authentication_weights(
+            &self.plan,
+            &self.plan.opening_segments(),
+            &self.setup.setup_seed.seed,
+            self.manifest.d_label(self.prime.planes().len())?,
+            d_payload,
+            alpha,
+            batches.get(d).ok_or(AkitaError::InvalidProof)?,
+            &self.digit_setup,
+        )?
+        .claim();
+        Ok(Some(projection_claim + terminal_claim + b_claim + d_claim))
+    }
+
     /// Compile the single linear oracle after the outgoing commitment.
     ///
     /// Batch coordinates are independent field challenges, one per row.
@@ -329,7 +442,7 @@ impl BinaryRootPublic {
         let algebra = algebra?;
         let prime_weights = prime_weights?;
         let span = tracing::info_span!("binary_root_weights_b").entered();
-        let b_weights = binary_digit_authentication_weights(
+        let b_weights = digit_authentication_weights(
             &self.plan,
             &[1],
             &self.setup.setup_seed.seed,
@@ -337,10 +450,11 @@ impl BinaryRootPublic {
             commitment,
             alpha,
             batches.get(b).ok_or(AkitaError::InvalidProof)?,
+            &self.digit_setup,
         )?;
         drop(span);
         let span = tracing::info_span!("binary_root_weights_d").entered();
-        let d_weights = binary_digit_authentication_weights(
+        let d_weights = digit_authentication_weights(
             &self.plan,
             &self.plan.opening_segments(),
             &self.setup.setup_seed.seed,
@@ -348,6 +462,7 @@ impl BinaryRootPublic {
             d_payload,
             alpha,
             batches.get(d).ok_or(AkitaError::InvalidProof)?,
+            &self.digit_setup,
         )?;
         drop(span);
         // The typed prefix carries the B/D weights into Stage 3; verification
@@ -393,3 +508,7 @@ impl BinaryRootPublic {
 #[cfg(test)]
 #[path = "reference_weights.rs"]
 pub(crate) mod reference;
+
+#[cfg(test)]
+#[path = "root_public_grouped_tests.rs"]
+mod grouped_tests;

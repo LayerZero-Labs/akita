@@ -399,6 +399,19 @@ impl<E: Field + Ring> AdditionalRelationTerms<E> {
         self.round_message_with(|index| folded_witness.get(index).copied().unwrap_or_else(E::zero))
     }
 
+    /// [`Self::round_message_folded`] over a compact witness bound once and
+    /// not yet materialized.
+    pub(super) fn round_message_compact_folded(
+        &self,
+        witness: &super::CompactFoldedWitness<E>,
+    ) -> super::RoundMessage<E>
+    where
+        E: Unreduced + Ring,
+    {
+        let view = witness.view();
+        self.round_message_with(|index| witness.value_or_zero(view, index))
+    }
+
     /// Fold every parent's two children by `challenge`, dropping zero parents.
     ///
     /// Tasks compact their parent-aligned ranges in place, and the compacted

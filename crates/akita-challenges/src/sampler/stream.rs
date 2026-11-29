@@ -281,6 +281,7 @@ pub struct SparseChallengeStream {
 }
 
 impl SparseChallengeStream {
+
     /// Exact byte length of the group's challenge message: the candidate bits
     /// rounded up to whole `u64` words.
     #[must_use]

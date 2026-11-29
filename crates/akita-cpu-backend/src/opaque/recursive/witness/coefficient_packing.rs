@@ -5,7 +5,7 @@ use crate::opaque::{
     SubringCoefficientPackingPlan,
 };
 use crate::sources::block_digits::PackedDigits;
-use crate::sources::dense::seam_packing_partials;
+use crate::sources::dense::digit_seam_packing_partials;
 use akita_error::AkitaError;
 use jolt_field::{CanonicalEncoding, ExtField, Field, MulBaseUnreduced};
 
@@ -25,7 +25,7 @@ where
             actual: view.live_ring_elems,
         });
     }
-    let coordinates = seam_packing_partials::<F, E, _, D>(
+    let coordinates = digit_seam_packing_partials::<F, E, D>(
         &PackedDigits {
             digits: view.digits,
             num_rings: view.live_ring_elems,

@@ -798,13 +798,13 @@ event.
 The per-query rate of this entry rests on the indexed extraction stage in
 [the checkpoint argument](binary-checkpoint.md).
 That stage replaces one column coordinate and keeps every other coordinate.
-The root draws its coordinates by squeezing one 32-byte seed and expanding
-indexed SHAKE streams (`crates/akita-challenges/src/fold_draw.rs`,
-`crates/akita-challenges/src/binary/sampler.rs`).
-The argument therefore needs each indexed stream to be modeled as an
-independently programmable oracle, with its queries counted.
-This premise is shared with the current P128 root and is listed under open
-questions. The migration neither strengthens nor weakens it.
+The root decodes its coordinates from one direct transcript tape of
+`18 * (4 * I + 1024)` bytes squeezed after the response nonce
+(`crates/akita-challenges/src/fold_draw.rs`,
+`crates/akita-challenges/src/binary/direct.rs`): each accepted 137-bit slot
+rank is one coordinate, so replacing one coordinate is a change of transcript
+bytes, with no seed expansion to model. The P128 root uses the same tape, and
+the migration does not change it.
 E64 batching does not affect this term. The full security ledger still adds
 every other algebraic, retry, setup, binding and hash term.
 
@@ -932,11 +932,10 @@ Closed in stage 6:
 
 Open, shared with the P128 root and unchanged by this migration:
 
-- Which extraction argument covers the seed-plus-indexed-SHAKE column sampler?
-  The indexed stage of the checkpoint argument replaces one coordinate at a
-  time. It needs each indexed stream modeled as an independently programmable
-  oracle with its queries counted, or a sampler whose coordinates are encoded
-  independently in the transcript.
+- Which extraction argument covers the column sampler? This branch decodes the
+  column challenges from one direct transcript tape
+  ([binary-direct-tape-vNext.md](binary-direct-tape-vNext.md)), which encodes
+  every coordinate independently in the transcript.
 - Does the generalized checkpoint comparison establish the required fixed
   witness for the extension compiler and shared setup/suffix claim?
   Validate that premise alongside negative carries, quotient mutations and

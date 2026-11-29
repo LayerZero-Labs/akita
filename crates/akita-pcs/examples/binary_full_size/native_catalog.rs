@@ -16,6 +16,7 @@ use akita_schedules::{
     policy_digest, PlannerPolicy, RecursiveSetupSearchPolicy, ResolvedScheduleRow,
     SelectionPolicyId, ValidatedScheduleCatalog,
 };
+use akita_types::binary::BinaryRootGeometry;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
@@ -47,10 +48,30 @@ struct CatalogIdentity {
     family: String,
     policy_digest: [u8; 32],
     direct_policy_digest: [u8; 32],
+    /// Root column policy. The legacy `c256` geometry omits the field, so
+    /// its catalogs keep their bytes; a catalog without it is `c256`.
+    #[serde(
+        default = "legacy_geometry",
+        skip_serializing_if = "is_legacy_geometry"
+    )]
+    geometry: String,
+}
+
+fn legacy_geometry() -> String {
+    BinaryRootGeometry::LEGACY.label()
+}
+
+fn is_legacy_geometry(label: &str) -> bool {
+    label == BinaryRootGeometry::LEGACY.label()
 }
 
 impl CatalogIdentity {
-    fn new<C: BinaryRootConfig>(field: &str, log_carriers: usize, shape: &str) -> Self {
+    fn new<C: BinaryRootConfig>(
+        field: &str,
+        log_carriers: usize,
+        shape: &str,
+        geometry: BinaryRootGeometry,
+    ) -> Self {
         let (policy, direct_policy) = policies::<C>();
         Self {
             dev_protocol: akita_params::DEV_PROTOCOL,
@@ -60,16 +81,18 @@ impl CatalogIdentity {
             family: C::schedule_family_name().to_owned(),
             policy_digest: policy_digest(&policy),
             direct_policy_digest: policy_digest(&direct_policy),
+            geometry: geometry.label(),
         }
     }
 
     fn describe(&self) -> String {
         format!(
-            "dev_protocol={} field={} log_carriers={} shape={} family={} policy_digest={} direct_policy_digest={}",
+            "dev_protocol={} field={} log_carriers={} shape={} geometry={} family={} policy_digest={} direct_policy_digest={}",
             self.dev_protocol,
             self.field,
             self.log_carriers,
             self.shape,
+            self.geometry,
             self.family,
             hex(&self.policy_digest),
             hex(&self.direct_policy_digest)
@@ -104,7 +127,12 @@ impl FixtureCatalog {
     /// size depends on the shape and size, so rows planned for another
     /// geometry disagree with the stored transition even under a matching
     /// identity.
-    fn check_rows<C: BinaryRootConfig>(&self, log: usize, shape: &str) -> Result<()> {
+    fn check_rows<C: BinaryRootConfig>(
+        &self,
+        log: usize,
+        shape: &str,
+        geometry: BinaryRootGeometry,
+    ) -> Result<()> {
         let profiles = &self.native.0;
         let carrier = profiles
             .precommitteds
@@ -117,7 +145,7 @@ impl FixtureCatalog {
         if ordinary.is_some() != (shape == "binary-and-prime-claims-plus-ordinary") {
             return Err(format!("native catalog ordinary rows do not match shape {shape}").into());
         }
-        let price = catalog::plan::<C>(log, shape, carrier, ordinary, 64)?;
+        let price = catalog::plan::<C>(log, shape, geometry, carrier, ordinary, 64)?;
         if price.outgoing_physical_cells != self.physical_cells
             || price.typed_prefix.natural_len != self.prefix_cells
         {
@@ -139,10 +167,11 @@ impl FixtureCatalog {
         self,
         log: usize,
         shape: &str,
+        geometry: BinaryRootGeometry,
     ) -> Result<(TrustedScheduleCatalog<C>, Key)> {
         self.identity
-            .check(&CatalogIdentity::new::<C>(C::NAME, log, shape))?;
-        self.check_rows::<C>(log, shape)?;
+            .check(&CatalogIdentity::new::<C>(C::NAME, log, shape, geometry))?;
+        self.check_rows::<C>(log, shape, geometry)?;
         let key = match self.ordinary.first() {
             Some((profiles, _)) => ScheduleLookupKey {
                 final_group: profiles.final_group.group,
@@ -179,19 +208,26 @@ impl FixtureCatalog {
 pub(crate) fn build<C: BinaryRootConfig>(
     log: usize,
     shape: &str,
+    geometry: BinaryRootGeometry,
     directory: &Path,
 ) -> Result<(TrustedScheduleCatalog<C>, Key)> {
     if log == SMOKE {
-        let (catalog, key) = catalog::build::<C>(log, shape)?;
+        let (catalog, key) = catalog::build::<C>(log, shape, geometry)?;
         std::fs::write(
             directory.join("catalog.aks"),
             catalog.catalog().to_artifact_bytes()?,
         )?;
         return Ok((catalog, key));
     }
+    // Legacy catalogs keep their file names; other geometries add their label.
+    let suffix = if geometry == BinaryRootGeometry::LEGACY {
+        String::new()
+    } else {
+        format!("-{}", geometry.label())
+    };
     let cache = std::env::var_os("BINARY_SOURCE_CATALOG_CACHE").map(|cache| {
         Path::new(&cache).join(format!(
-            "native-catalog-{}-{}-{log}-{shape}.json",
+            "native-catalog-{}-{}-{log}-{shape}{suffix}.json",
             if akita_params::DEV_PROTOCOL {
                 "dev"
             } else {
@@ -218,10 +254,10 @@ pub(crate) fn build<C: BinaryRootConfig>(
             fixture.physical_cells, fixture.prefix_cells
         );
         return fixture
-            .admit::<C>(log, shape)
+            .admit::<C>(log, shape, geometry)
             .map_err(|error| rejected(error).into());
     }
-    let (catalog, key) = plan::<C>(log, shape, directory)?;
+    let (catalog, key) = plan::<C>(log, shape, geometry, directory)?;
     if let Some(path) = cache {
         std::fs::copy(directory.join("native-catalog.json"), path)?;
     }
@@ -244,6 +280,7 @@ fn policies<C: BinaryRootConfig>() -> (PlannerPolicy, PlannerPolicy) {
 fn plan<C: BinaryRootConfig>(
     log: usize,
     shape: &str,
+    geometry: BinaryRootGeometry,
     directory: &Path,
 ) -> Result<(TrustedScheduleCatalog<C>, Key)> {
     let (policy, direct_policy) = policies::<C>();
@@ -301,7 +338,7 @@ fn plan<C: BinaryRootConfig>(
         .precommitteds
         .first()
         .unwrap_or(&profiles.final_group);
-    let price = catalog::plan::<C>(log, shape, carrier, ordinary_profile, 64)?;
+    let price = catalog::plan::<C>(log, shape, geometry, carrier, ordinary_profile, 64)?;
     let prefix_cells = price.typed_prefix.natural_len;
     let transition = NativeRootTransition::new(price.outgoing_physical_cells, 3, prefix_cells)?;
     let seed = ResolvedScheduleRow::try_new(profiles.clone(), seed.schedule, &policy)?;
@@ -312,13 +349,14 @@ fn plan<C: BinaryRootConfig>(
         .ok_or("missing native successor")?
         .params
         .d_a();
-    let actual_price = catalog::plan::<C>(log, shape, carrier, ordinary_profile, dimension)?;
+    let actual_price =
+        catalog::plan::<C>(log, shape, geometry, carrier, ordinary_profile, dimension)?;
     if actual_price.outgoing_physical_cells != price.outgoing_physical_cells {
         return Err("native physical witness changed with the destination dimension".into());
     }
     println!("native_transition physical_cells={} prefix_cells={prefix_cells} canonical_plan_matches=true", price.outgoing_physical_cells);
     let fixture = FixtureCatalog {
-        identity: CatalogIdentity::new::<C>(C::NAME, log, shape),
+        identity: CatalogIdentity::new::<C>(C::NAME, log, shape, geometry),
         ordinary,
         native: (profiles, schedule),
         physical_cells: price.outgoing_physical_cells,
@@ -328,16 +366,29 @@ fn plan<C: BinaryRootConfig>(
         directory.join("native-catalog.json"),
         serde_json::to_vec(&fixture)?,
     )?;
-    let (catalog, admitted) = fixture.admit::<C>(log, shape)?;
+    let (catalog, admitted) = fixture.admit::<C>(log, shape, geometry)?;
     if admitted != key {
         return Err("native catalog key differs from the planned key".into());
     }
     Ok((catalog, key))
 }
 
+/// Outgoing witness cells, typed prefix cells and suffix fold count of the
+/// native catalog last built into `directory`.
+pub(super) fn summary(directory: &Path) -> Result<(usize, usize, usize)> {
+    let fixture: FixtureCatalog =
+        serde_json::from_slice(&std::fs::read(directory.join("native-catalog.json"))?)?;
+    Ok((
+        fixture.physical_cells,
+        fixture.prefix_cells,
+        fixture.native.1.recursive_folds.len(),
+    ))
+}
+
 pub(crate) fn load<C: BinaryRootConfig>(
     log: usize,
     shape: &str,
+    geometry: BinaryRootGeometry,
     directory: &Path,
 ) -> Result<TrustedScheduleCatalog<C>> {
     if log == SMOKE {
@@ -348,7 +399,7 @@ pub(crate) fn load<C: BinaryRootConfig>(
     }
     let fixture: FixtureCatalog =
         serde_json::from_slice(&std::fs::read(directory.join("native-catalog.json"))?)?;
-    Ok(fixture.admit::<C>(log, shape)?.0)
+    Ok(fixture.admit::<C>(log, shape, geometry)?.0)
 }
 
 /// Plan the fixture catalog and print the root grinding plan it selects,
@@ -356,9 +407,10 @@ pub(crate) fn load<C: BinaryRootConfig>(
 pub(crate) fn plan_only<C: BinaryRootConfig>(
     log: usize,
     shape: &str,
+    geometry: BinaryRootGeometry,
     directory: &Path,
 ) -> Result<()> {
-    let (catalog, key) = build::<C>(log, shape, directory)?;
+    let (catalog, key) = build::<C>(log, shape, geometry, directory)?;
     let selected = catalog.resolve_key(&key)?;
     let schedule = selected.schedule();
     let ordinary = akita_config::derive_transcript_grinding_plan::<C>(
@@ -374,7 +426,7 @@ pub(crate) fn plan_only<C: BinaryRootConfig>(
         schedule.root.output_witness_len,
         next.params.d_a(),
     )?;
-    let descriptor = claims::descriptor(log, C::FIELD)?;
+    let descriptor = claims::descriptor(log, C::FIELD, geometry)?;
     let coordinates = descriptor.index_map().columns() * descriptor.polynomials().len();
     let plan = akita_types::binary::binary_root_grinding_plan(
         &ordinary,
@@ -402,18 +454,38 @@ pub(crate) fn plan_only<C: BinaryRootConfig>(
 
 #[cfg(test)]
 mod tests {
-    use super::CatalogIdentity;
+    use super::{BinaryRootGeometry, CatalogIdentity};
     use crate::config::p128::FullSize;
+
+    const LEGACY: BinaryRootGeometry = BinaryRootGeometry::LEGACY;
+    const WIDE: BinaryRootGeometry = BinaryRootGeometry {
+        policy: akita_types::binary::BinaryRootColumnPolicy::WideColumnsV1,
+        a_block_rows: None,
+    };
 
     #[test]
     fn identity_rejects_another_request() {
         let new = CatalogIdentity::new::<FullSize>;
-        let word = new("p128", 22, "binary-claim");
-        assert!(word.check(&new("p128", 22, "binary-claim")).is_ok());
-        assert!(word.check(&new("p64", 22, "binary-claim")).is_err());
+        let word = new("p128", 22, "binary-claim", LEGACY);
+        assert!(word.check(&new("p128", 22, "binary-claim", LEGACY)).is_ok());
+        assert!(word.check(&new("p64", 22, "binary-claim", LEGACY)).is_err());
+        assert!(word.check(&new("p128", 22, "binary-claim", WIDE)).is_err());
         assert!(word
-            .check(&new("p128", 22, "binary-and-prime-claims"))
+            .check(&new("p128", 22, "binary-and-prime-claims", LEGACY))
             .is_err());
-        assert!(word.check(&new("p128", 23, "binary-claim")).is_err());
+        assert!(word.check(&new("p128", 23, "binary-claim", LEGACY)).is_err());
+    }
+
+    #[test]
+    fn legacy_identity_keeps_its_bytes_and_reads_as_c256() {
+        let legacy =
+            serde_json::to_value(CatalogIdentity::new::<FullSize>("p128", 24, "binary-claim", LEGACY)).unwrap();
+        assert!(legacy.get("geometry").is_none());
+        let parsed: CatalogIdentity = serde_json::from_value(legacy).unwrap();
+        assert!(parsed
+            .check(&CatalogIdentity::new::<FullSize>("p128", 24, "binary-claim", LEGACY))
+            .is_ok());
+        let wide = serde_json::to_value(CatalogIdentity::new::<FullSize>("p128", 24, "binary-claim", WIDE)).unwrap();
+        assert_eq!(wide["geometry"], "wide-c-v1");
     }
 }

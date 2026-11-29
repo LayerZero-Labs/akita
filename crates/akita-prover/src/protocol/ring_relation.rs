@@ -49,6 +49,95 @@ pub(in crate::protocol) struct PreparedRingRelationOutput<
     pub(in crate::protocol) row_coefficients: Vec<E>,
 }
 
+/// Only the three transport boundaries in canonical relation preparation.
+/// Selected code supplies one borrowed cursor and direct existing fold probes;
+/// the legacy adapter retains its original response acquisition unchanged.
+pub(crate) trait RelationPreparationTransport<F, E, B>
+where
+    F: Field + CanonicalEncoding,
+    E: Field,
+    B: crate::backend::OpaqueOpeningKernel<F, E>,
+{
+    fn opening_payload(
+        &mut self,
+        level: u32,
+        ring_dimension: usize,
+        coefficients: &[F],
+    ) -> Result<(), AkitaError>;
+    fn row_coefficients(
+        &mut self,
+        layout: &akita_params::OpeningClaimsLayout,
+        level: u32,
+    ) -> Result<Vec<E>, AkitaError>;
+    fn folds(
+        &mut self,
+        ctx: &OperationCtx<'_, F, B>,
+        level: u32,
+        params: &CommittedGroupParams,
+        layout: &akita_params::OpeningClaimsLayout,
+        groups: &[fold_grind::FoldGrindGroup<'_, B::PreparedOpeningHandle>],
+    ) -> Result<Vec<fold_grind::FoldProbeOutput<B::AcceptedFoldHandle>>, AkitaError>;
+}
+struct LegacyPreparation<'a, 'plan> {
+    grinding: &'a mut akita_types::ProverGrinding<'plan>,
+}
+impl<F, E, B> RelationPreparationTransport<F, E, B> for LegacyPreparation<'_, '_>
+where
+    F: Field + CanonicalEncoding + akita_serialization::AkitaSerialize + Ring + Unreduced + 'static,
+    F::Wide: From<F>,
+    E: akita_types::FpExtEncoding<F>
+        + jolt_field::ExtField<F>
+        + akita_serialization::AkitaSerialize
+        + akita_transcript::ChallengeCodec,
+    B: crate::backend::OpaqueOpeningKernel<F, E>,
+{
+    fn opening_payload(
+        &mut self,
+        level: u32,
+        ring_dimension: usize,
+        coefficients: &[F],
+    ) -> Result<(), AkitaError> {
+        akita_transcript::send_field_group(
+            self.grinding.state_mut(),
+            akita_types::FoldSite::OpeningPayload {
+                level,
+                ring_dimension,
+            }
+            .id()?,
+            coefficients,
+        )
+    }
+    fn row_coefficients(
+        &mut self,
+        layout: &akita_params::OpeningClaimsLayout,
+        level: u32,
+    ) -> Result<Vec<E>, AkitaError> {
+        akita_types::row_coefficients::<F, E, _>(
+            layout,
+            akita_params::GrindingSite::EvaluationBatch { level },
+            self.grinding,
+        )
+    }
+    fn folds(
+        &mut self,
+        ctx: &OperationCtx<'_, F, B>,
+        level: u32,
+        params: &CommittedGroupParams,
+        layout: &akita_params::OpeningClaimsLayout,
+        groups: &[fold_grind::FoldGrindGroup<'_, B::PreparedOpeningHandle>],
+    ) -> Result<Vec<fold_grind::FoldProbeOutput<B::AcceptedFoldHandle>>, AkitaError> {
+        fold_grind::sample_multi_group_fold_decompose_witnesses::<F, E, B>(
+            ctx,
+            self.grinding,
+            level,
+            params,
+            layout,
+            groups,
+            None,
+        )
+    }
+}
+
 pub fn validate_prepared_relation_groups<F, E>(
     groups: &[PreparedRelationGroupPublic<F, E>],
     level_params: &CommittedGroupParams,
@@ -169,6 +258,59 @@ impl RingRelationProver {
             + akita_serialization::AkitaSerialize,
         B: crate::backend::ProverBackend<F, PointF>,
     {
+        Self::prepare_core(
+            opening_ctx,
+            prepared_group_openings,
+            commitment_material,
+            block_claims,
+            lp,
+            &mut LegacyPreparation { grinding },
+            level,
+            reduction,
+            scalar_openings,
+            trace_opening_batch,
+            expected_witness_len,
+            commitment_ring_dimension,
+        )
+    }
+
+    /// Canonical relation/witness construction with bounded transport callbacks.
+    /// All source, material, geometry and accepted-fold checks stay in this body.
+    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+    pub(in crate::protocol) fn prepare_core<'claims, 'source, F, PointF, B, T>(
+        opening_ctx: &OperationCtx<'_, F, B>,
+        prepared_group_openings: Vec<PreparedGroupOpening<PointF, B::PreparedOpeningHandle>>,
+        commitment_material: Vec<B::CommitmentMaterialHandle>,
+        block_claims: &ProverOpeningData<
+            'claims,
+            PointF,
+            crate::backend::OpeningSource<'source, B::CommitmentHandle, B::WitnessHandle>,
+            F,
+        >,
+        lp: CommittedGroupParams,
+        transport: &mut T,
+        level: u32,
+        reduction: &Option<crate::protocol::prove::ExtensionOpeningReduction<PointF>>,
+        scalar_openings: &[PointF],
+        trace_opening_batch: &akita_params::OpeningClaimsLayout,
+        expected_witness_len: usize,
+        commitment_ring_dimension: usize,
+    ) -> Result<PreparedRingRelationOutput<F, PointF, B::WitnessHandle>, AkitaError>
+    where
+        F: Field
+            + CanonicalEncoding
+            + akita_serialization::AkitaSerialize
+            + Ring
+            + Unreduced
+            + 'static,
+        <F as Unreduced>::Wide: From<F>,
+        PointF: akita_types::FpExtEncoding<F>
+            + ChallengeCodec
+            + jolt_field::ExtField<F>
+            + akita_serialization::AkitaSerialize,
+        B: crate::backend::ProverBackend<F, PointF>,
+        T: RelationPreparationTransport<F, PointF, B>,
+    {
         let consumer = opening_ctx.backend();
         let prepared_opening_handles = prepared_group_openings
             .into_iter()
@@ -255,13 +397,9 @@ impl RingRelationProver {
                     .into(),
             ));
         }
-        akita_transcript::send_field_group(
-            grinding.state_mut(),
-            akita_types::FoldSite::OpeningPayload {
-                level,
-                ring_dimension: opening_payload_ring_dimension,
-            }
-            .id()?,
+        transport.opening_payload(
+            level,
+            opening_payload_ring_dimension,
             opening_payload.coeffs(),
         )?;
         drop(opening_rows_span);
@@ -271,12 +409,11 @@ impl RingRelationProver {
         // Extension EOR supplies its already-bound coefficients because its
         // shared reduced point and final relation depend on that earlier batch.
         let (trace_claim, row_coefficients) =
-            crate::protocol::prove::prepare_evaluation_trace_claim::<F, PointF>(
+            crate::protocol::prove::prepare_evaluation_trace_claim_core(
                 reduction,
                 scalar_openings,
                 trace_opening_batch,
-                grinding,
-                level,
+                || transport.row_coefficients(trace_opening_batch, level),
             )?;
         let row_coefficient_rings = dispatch_for_field!(
             ProtocolDispatchSlot::Role(RingRole::Inner),
@@ -327,15 +464,8 @@ impl RingRelationProver {
             })
             .collect::<Result<Vec<_>, AkitaError>>()?;
         let _grind_span = tracing::info_span!("fold_grind_sample").entered();
-        let grind_outputs = fold_grind::sample_multi_group_fold_decompose_witnesses::<F, PointF, B>(
-            opening_ctx,
-            grinding,
-            level,
-            &lp,
-            &opening_batch,
-            &grind_groups,
-            None,
-        )?;
+        let grind_outputs =
+            transport.folds(opening_ctx, level, &lp, &opening_batch, &grind_groups)?;
         drop(_grind_span);
         if grind_outputs.len() != num_groups {
             return Err(AkitaError::Internal(

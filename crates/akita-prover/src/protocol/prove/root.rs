@@ -89,6 +89,27 @@ where
         + 'static,
     B: ProverBackend<Cfg::Field, Cfg::ExtField> + 'static,
 {
+    #[cfg(feature = "binary")]
+    if claims.num_groups() >= 2
+        && claims.groups().iter().all(|group| {
+            matches!(
+                group.kind(),
+                akita_types::opening_claims::GroupClaimKind::Binary { .. }
+            )
+        })
+    {
+        return super::grouped_binary_root::prove_root::<Cfg, B>(
+            expanded,
+            prefix_slots,
+            backend,
+            claims,
+            handles,
+            schedule,
+            proof_session,
+            grinding,
+            basis,
+        );
+    }
     match claims.groups().first().map(|group| group.kind()) {
         #[cfg(feature = "binary")]
         Some(akita_types::opening_claims::GroupClaimKind::Binary { .. }) => {

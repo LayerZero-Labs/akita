@@ -35,7 +35,7 @@ use akita_types::{
     SetupContributionGroupInputs, SetupContributionPlan,
 };
 use jolt_field::{CanonicalEncoding, ExtField, Field, MulBaseUnreduced, Ring};
-use product_table::{SetupProductSource, SetupProductSumcheck};
+pub(crate) use product_table::{SetupProductSource, SetupProductSumcheck};
 use std::sync::Arc;
 
 /// Linear setup-product state. Its setup allocation survives cache trimming.

@@ -94,6 +94,27 @@ class BinarySourceArithmeticTests(unittest.TestCase):
         self.assertGreater(self.report["weight77_response_sizing"]["26"]["cap"],
                            checks.balanced_interval(4)[1])
 
+    def test_wide_geometries_fit_ten_carry_digits_and_the_response_interval(self):
+        wide = [g for g in self.report["geometry"] if g["n"] >= 24]
+        self.assertEqual(sorted({g["n"] for g in wide}), [24, 25, 26])
+        for geometry in wide:
+            self.assertEqual(geometry["carry_depth"], 10)
+            self.assertLessEqual(geometry["carry_bound"], geometry["carry_positive_reach"])
+            self.assertLess(geometry["projection"], 1 << 95)
+        for n in range(18, 27):
+            self.assertLessEqual(self.report["response_sizing"][str(n)]["cap"],
+                                 checks.balanced_interval(4)[1])
+
+    def test_narrow_geometries_keep_nine_carry_digits(self):
+        narrow = [g for g in self.report["geometry"] if g["n"] <= 21]
+        self.assertEqual(sorted({g["n"] for g in narrow}), [18, 19, 20, 21])
+        self.assertEqual({g["ring_rows"] for g in narrow}, {256, 512, 1024, 2048})
+        for geometry in narrow:
+            self.assertEqual(geometry["carry_depth"], 9)
+            self.assertTrue(geometry["nine_digit_carry_fits"])
+            self.assertLessEqual(geometry["carry_bound"], geometry["carry_positive_reach"])
+            self.assertLess(geometry["projection"], 1 << 95)
+
     def test_exact_work_filter_debit(self):
         for degree in (1, 2, 647, 1294):
             bits = checks.required_work_bits(degree)
@@ -254,6 +275,48 @@ class BinarySourceAdjointTests(unittest.TestCase):
         product = checks.convolution(extended, operand[::-1])
         self.assertEqual(len(product), 3 * degree - 2)
         self.assertNotEqual(product[-1], 0)
+
+
+class WideColumnTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.report = checks.arithmetic_report()
+
+    def test_response_term_reach_against_direct_products(self):
+        # Every challenge term adds -1, 0 or 1 to each response coefficient, for
+        # every source word: confirm the exhaustive reach on random words and the
+        # extremal word for one coefficient by direct ring products.
+        self.assertEqual(self.report["response_term_reach"], [1, 1])
+        rng = random.Random(0x51DE)
+        for _ in range(64):
+            position = rng.randrange(checks.SCALAR_DEGREE)
+            word = [rng.randrange(2) for _ in range(128)] + [0] * (checks.SCALAR_DEGREE - 128)
+            monomial = [0] * checks.SCALAR_DEGREE
+            monomial[position] = 1
+            product = checks.ring_product(monomial, word, -1)
+            self.assertTrue(all(abs(c) <= 1 for c in product))
+        # Coefficient 100 reaches magnitude one at every position for this word.
+        word = [0] * 20 + [1] * 81 + [0] * 27 + [0] * (checks.SCALAR_DEGREE - 128)
+        for position in range(checks.SCALAR_DEGREE):
+            monomial = [0] * checks.SCALAR_DEGREE
+            monomial[position] = 1
+            self.assertEqual(abs(checks.ring_product(monomial, word, -1)[100]), 1)
+
+    def test_wide_column_rows_and_rejected_two_thousand_columns(self):
+        rows = {row["log_carriers"]: row for row in self.report["wide_columns_v1"]}
+        self.assertEqual([rows[n]["columns"] for n in range(18, 27)],
+                         [256] * 6 + [512, 1024, 1024])
+        self.assertEqual([rows[n]["column_work_bits"] for n in (23, 24, 25, 26)], [0, 1, 2, 2])
+        self.assertEqual([rows[n]["value_carry_digits"] for n in (23, 24, 25)], [6, 7, 7])
+        self.assertEqual(rows[26]["parity_carry_digits"], 10)
+        for row in rows.values():
+            self.assertAlmostEqual(row["column_margin_bits"], 0.3003, places=3)
+            self.assertLess(row["response_tail_log2"], -20)
+        rejected = self.report["wide_columns_rejected_c2048"]
+        self.assertGreater(rejected["response_tail_log2"], -1)
+        # A fifth response digit would put the comparison radius above (q-1)/2.
+        low, high = checks.balanced_interval(5)
+        self.assertGreater(4 * 2 * checks.WEIGHT * (high - low), (checks.Q - 1) // 2)
 
 
 if __name__ == "__main__":

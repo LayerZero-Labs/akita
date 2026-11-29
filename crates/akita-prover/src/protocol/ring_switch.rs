@@ -67,6 +67,54 @@ where
     E: FpExtEncoding<F> + Ring + MulBaseUnreduced<F> + ChallengeCodec,
     B: crate::backend::OpaqueRelationWitnessKernel<F, E>,
 {
+    ring_switch_finalize_core(
+        ctx,
+        instance,
+        witness_handle,
+        lp,
+        opening_source_len,
+        opening_ring_dim,
+        gamma,
+        opening_claim_coefficients,
+        prepared_relation_groups,
+        |tau0_count, tau1_count| {
+            let alpha = grinding.grinded_ext_challenge::<E>(
+                akita_params::GrindingSite::RingSwitchAlpha { level },
+            )?;
+            let tau0 = grinding.grinded_ext_challenges::<E>(
+                akita_params::GrindingSite::Tau0Point { level },
+                tau0_count,
+            )?;
+            let tau1 = grinding.grinded_ext_challenges::<E>(
+                akita_params::GrindingSite::Tau1Point { level },
+                tau1_count,
+            )?;
+            Ok((alpha, tau0, tau1))
+        },
+    )
+}
+
+/// Canonical geometry/compiler core; callers supply their one ordered challenge
+/// acquisition over the enclosing transport after backend preparation. The
+/// callback has no resource-level label, so selected wire levels stay distinct.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub(crate) fn ring_switch_finalize_core<'a, F, E, B>(
+    ctx: &crate::backend::OperationCtx<'_, F, B>,
+    instance: &RingRelationInstance<F>,
+    witness_handle: &B::WitnessHandle,
+    lp: &CommittedGroupParams,
+    opening_source_len: usize,
+    opening_ring_dim: usize,
+    gamma: Option<&[E]>,
+    opening_claim_coefficients: &'a [E],
+    prepared_relation_groups: &'a [crate::backend::PreparedRelationGroupPublic<F, E>],
+    challenges: impl FnOnce(usize, usize) -> Result<(E, Vec<E>, Vec<E>), AkitaError>,
+) -> Result<RingSwitchFinalization<'a, E, B::RelationHandle>, AkitaError>
+where
+    F: Field + CanonicalEncoding + akita_serialization::AkitaSerialize,
+    E: FpExtEncoding<F> + Ring + MulBaseUnreduced<F>,
+    B: crate::backend::OpaqueRelationWitnessKernel<F, E>,
+{
     use crate::backend::RecursiveWitnessHandle;
 
     let opening_batch = instance.opening_batch();
@@ -139,16 +187,12 @@ where
             "backend relation geometry differs from the public plan".into(),
         ));
     }
-    let alpha = grinding
-        .grinded_ext_challenge::<E>(akita_params::GrindingSite::RingSwitchAlpha { level })?;
-    let tau0 = grinding.grinded_ext_challenges::<E>(
-        akita_params::GrindingSite::Tau0Point { level },
-        column_bits + coefficient_bits,
-    )?;
-    let tau1 = grinding.grinded_ext_challenges::<E>(
-        akita_params::GrindingSite::Tau1Point { level },
-        lp.relation_row_index_num_vars(opening_batch)?,
-    )?;
+    let tau0_count = column_bits + coefficient_bits;
+    let tau1_count = lp.relation_row_index_num_vars(opening_batch)?;
+    let (alpha, tau0, tau1) = challenges(tau0_count, tau1_count)?;
+    if tau0.len() != tau0_count || tau1.len() != tau1_count {
+        return Err(AkitaError::InvalidProof);
+    }
 
     let opening_semantics = match prepared_relation_groups
         .first()

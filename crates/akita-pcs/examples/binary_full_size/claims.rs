@@ -4,8 +4,8 @@ use akita_algebra::binary::BinaryField128;
 use akita_error::{checked, AkitaError};
 use akita_params::binary_setup::BinaryFieldProfile;
 use akita_types::binary::{
-    BinaryCommittedGroupManifest, BinaryIndexMap, BinarySourceDescriptor, BinaryWordClaim,
-    PrimeClaimValue, PrimeGroupClaim, PrimePlaneClaim,
+    BinaryCommittedGroupManifest, BinaryIndexMap, BinaryRootGeometry, BinarySourceDescriptor,
+    BinaryWordClaim, PrimeClaimValue, PrimeGroupClaim, PrimePlaneClaim,
 };
 use jolt_field::{CanonicalEncoding, ExtField, One, Ring, Zero};
 use serde::{Deserialize, Serialize};
@@ -23,14 +23,33 @@ pub(crate) struct Claims {
 pub(crate) fn descriptor(
     log_carriers: usize,
     field: BinaryFieldProfile,
+    policy: BinaryRootGeometry,
 ) -> Result<BinarySourceDescriptor, AkitaError> {
     let count = checked::pow2(log_carriers).ok_or(AkitaError::InvalidProof)?;
     // Smoke exercises the same kernels with a narrow matrix; benchmark rows
-    // retain the specified C=256 and rank three.
-    let columns = if log_carriers == 10 { 2 } else { 256 };
-    let index = BinaryIndexMap::new(128, count, count, columns)?;
+    // take the admitted column count of their policy, with rank three.
+    let columns = if log_carriers == 10 {
+        2
+    } else {
+        let columns = policy.columns(log_carriers)?;
+        policy.admit(log_carriers, columns)?;
+        columns
+    };
+    let mut index = BinaryIndexMap::new(128, count, count, columns)?;
+    // A planner-chosen A block width; the default blocks need no call. This
+    // example builds akita-types with `test-support`, which relaxes block
+    // widths only for sources below 2^18 carriers: every measured size takes
+    // the production rule (`BinaryIndexMap::admit_a_blocks`).
+    if log_carriers != 10 && policy.a_block_rows.is_some() {
+        index = index.with_a_block_rows(policy.a_block_rows(log_carriers, columns)?)?;
+    }
     let profiles = BinaryCommittedGroupManifest::profiles_for_field(&index, 1, 0, field)?;
-    BinarySourceDescriptor::new(index, vec![[29; 32]], profiles)
+    // The policy also fixes the root's lane layout at this size, which the
+    // descriptor binds.
+    Ok(
+        BinarySourceDescriptor::new(index, vec![[29; 32]], profiles)?
+            .with_root_lane_layout(policy.lane_layout(log_carriers)),
+    )
 }
 
 pub(crate) fn words(count: usize) -> Vec<u128> {

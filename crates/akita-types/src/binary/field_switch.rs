@@ -52,8 +52,13 @@ pub fn field_switch_round(
     let c0 = B::from_bytes(&bytes0).ok_or(AkitaError::InvalidProof)?;
     let c2 = B::from_bytes(&bytes2).ok_or(AkitaError::InvalidProof)?;
     let z = field_switch_challenge(channel)?;
-    *claim = c0 + (*claim + c2) * z + c2 * z.square();
+    *claim = field_switch_round_value(*claim, c0, c2, z);
     Ok(z)
+}
+
+/// Evaluate the characteristic-two quadratic from its two free coefficients.
+pub fn field_switch_round_value(claim: B, c0: B, c2: B, point: B) -> B {
+    c0 + (claim + c2) * point + c2 * point.square()
 }
 
 /// Read the mandatory source value and check its product with the public weight.

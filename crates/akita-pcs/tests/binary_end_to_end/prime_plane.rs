@@ -19,7 +19,17 @@ pub(super) const WORDS: [u128; 8] = [
 ];
 
 fn descriptor(owners: usize) -> BinarySourceDescriptor {
-    let index = BinaryIndexMap::new(128, 8, 8, 2).unwrap();
+    descriptor_in(owners, SMALL)
+}
+
+/// `owners` polynomials over a fixture geometry, with its test-only A block
+/// width when set.
+fn descriptor_in(owners: usize, geometry: FixtureGeometry) -> BinarySourceDescriptor {
+    let mut index =
+        BinaryIndexMap::new(128, geometry.carriers, geometry.carriers, geometry.columns).unwrap();
+    if let Some(rows) = geometry.a_block_rows {
+        index = index.with_a_block_rows(rows).unwrap();
+    }
     BinarySourceDescriptor::new(
         index.clone(),
         (0..owners).map(|i| [29 + i as u8; 32]).collect(),
@@ -50,11 +60,26 @@ fn equality(point: &[u128], index: usize) -> F {
 }
 
 fn prime_point() -> Vec<u128> {
-    (0..11).map(|axis| 19 + axis as u128 * 7).collect()
+    prime_point_for(WORDS.len())
+}
+
+/// Eight coefficient axes, then one axis per carrier-address bit.
+fn prime_point_for(carriers: usize) -> Vec<u128> {
+    (0..8 + carriers.trailing_zeros() as usize)
+        .map(|axis| 19 + axis as u128 * 7)
+        .collect()
+}
+
+/// Words of `owner` over `carriers` carriers: the eight fixed words, then
+/// rotated copies, each XOR the owner index.
+fn source_words(carriers: usize, owner: usize) -> Vec<u128> {
+    (0..carriers)
+        .map(|i| WORDS[i % WORDS.len()].rotate_left((i / WORDS.len()) as u32 * 13) ^ owner as u128)
+        .collect()
 }
 
 fn claim(words: &[u128], polynomial: usize) -> PrimePlaneClaim {
-    let point = prime_point();
+    let point = prime_point_for(words.len());
     // Only 128 coefficients are live. Coefficients 128..162 and 162..256
     // are zero. Every scalar row participates at the shared point.
     let value = words.iter().enumerate().fold(F::zero(), |sum, (i, word)| {
@@ -107,14 +132,49 @@ fn projection_two_polynomials_and_prime_plane_rejects_y_mutations() {
     run_on_large_stack(|| fixture(false, 1, 2, true));
 }
 
+/// Several polynomials over several test-only A blocks: two polynomials
+/// over two blocks (two columns) and three over four blocks (one column),
+/// with and without prime planes. A-owner order
+/// `p G + g` reaches every A table; the projection messages (A owners `P G`)
+/// and every Stage 3 message are mutated and rejected.
+#[test]
+fn several_polynomials_over_several_a_blocks() {
+    init_rayon_pool();
+    run_on_large_stack(|| {
+        let two_blocks = FixtureGeometry {
+            carriers: 16,
+            columns: 2,
+            a_block_rows: Some(1),
+        };
+        let four_blocks = FixtureGeometry {
+            carriers: 16,
+            columns: 1,
+            a_block_rows: Some(1),
+        };
+        fixture_in(false, 0, 2, true, two_blocks);
+        fixture_in(false, 2, 2, false, two_blocks);
+        fixture_in(false, 0, 3, true, four_blocks);
+    });
+}
+
 fn fixture(mixed: bool, planes: usize, owners: usize, mutations: bool) {
-    let (layout, catalog) = if owners == 1 {
+    fixture_in(mixed, planes, owners, mutations, SMALL);
+}
+
+fn fixture_in(
+    mixed: bool,
+    planes: usize,
+    owners: usize,
+    mutations: bool,
+    geometry: FixtureGeometry,
+) {
+    let (layout, catalog) = if owners == 1 && geometry == SMALL {
         (
             PolynomialGroupLayout::new(if mixed { 23 } else { 18 }, owners),
             test_catalog(),
         )
     } else {
-        multiple_owner_catalog(owners, mixed)
+        multiple_owner_catalog(owners, mixed, geometry)
     };
     let scheme = AkitaCommitmentScheme::<BinaryTestSuffix>::new(catalog);
     let carrier = scheme
@@ -146,7 +206,14 @@ fn fixture(mixed: bool, planes: usize, owners: usize, mutations: bool) {
         .setup_prover(layout.num_vars().max(18), owners + usize::from(mixed))
         .unwrap();
     let backend = Arc::new(CpuBackend::new(setup.expanded.clone()).unwrap());
-    let descriptor = descriptor(owners);
+    let descriptor = descriptor_in(owners, geometry);
+    if geometry.a_block_rows.is_some() {
+        assert!(descriptor.index_map().a_blocks() >= 2);
+        assert_eq!(
+            descriptor.a_owners(),
+            owners * descriptor.index_map().a_blocks()
+        );
+    }
     let manifest = BinaryCommittedGroupManifest::with_field_profile(
         descriptor.clone(),
         0,
@@ -155,7 +222,7 @@ fn fixture(mixed: bool, planes: usize, owners: usize, mutations: bool) {
     )
     .unwrap();
     let words = (0..owners)
-        .map(|owner| WORDS.iter().map(|x| x ^ owner as u128).collect::<Vec<_>>())
+        .map(|owner| source_words(geometry.carriers, owner))
         .collect::<Vec<_>>();
     let source = backend
         .import_binary_source(manifest.clone(), carrier, words.clone())
@@ -170,7 +237,7 @@ fn fixture(mixed: bool, planes: usize, owners: usize, mutations: bool) {
     let commitment = committed.committed_group;
     // Width 128 stores one logical word per carrier, including every owner.
     let packed_source = backend
-        .import_packed_binary_source(manifest.clone(), carrier, 8, words.clone())
+        .import_packed_binary_source(manifest.clone(), carrier, geometry.carriers, words.clone())
         .unwrap();
     let packed = backend
         .commit(
@@ -189,7 +256,10 @@ fn fixture(mixed: bool, planes: usize, owners: usize, mutations: bool) {
     assert_eq!(packed_bytes, logical_bytes);
     let word_claim = honest_claim(&descriptor, &words[0]);
     let primes = (planes > 0).then(|| PrimeGroupClaim {
-        point: prime_point().into_iter().map(Into::into).collect(),
+        point: prime_point_for(geometry.carriers)
+            .into_iter()
+            .map(Into::into)
+            .collect(),
         evaluations: (0..planes)
             .map(|owner| claim(&words[owner], owner))
             .collect(),
@@ -372,14 +442,17 @@ fn fixture(mixed: bool, planes: usize, owners: usize, mutations: bool) {
     let packed_proof = prove(primes.clone(), packed.private_handle);
     assert_eq!(packed_proof.0, proof, "packed prime/projection proof drift");
     assert_eq!(packed_proof.1, continuation, "packed continuation drift");
-    // The `-true-` keeps the file names of captures made when a binary group's
-    // word claim was optional, so those captures still compare.
-    byte_contract::compare_baseline(
-        &proof,
-        &format!("binary-prime-{mixed}-true-{planes}-{owners}.bin"),
-    );
+    // Block fixtures have no single-block baseline. The `-true-` keeps the file
+    // names of captures made when a binary group's word claim was optional.
+    if geometry == SMALL {
+        byte_contract::compare_baseline(
+            &proof,
+            &format!("binary-prime-{mixed}-true-{planes}-{owners}.bin"),
+        );
+    }
     eprintln!(
-        "prime_plane dev={} mixed={mixed} owners={owners} planes={planes}: {} bytes",
+        "prime_plane dev={} mixed={mixed} owners={owners} planes={planes} \
+         geometry={geometry:?}: {} bytes",
         akita_params::DEV_PROTOCOL,
         proof.len()
     );
@@ -463,16 +536,29 @@ fn fixture(mixed: bool, planes: usize, owners: usize, mutations: bool) {
         first_prefix.n_prefix().unwrap().trailing_zeros() as usize,
         |bytes| rejects("Stage 3 message", bytes, &commitment, primes.clone()),
     );
+    let root_plan = akita_types::binary::BinaryRootWitnessPlan::for_profile(
+        &descriptor,
+        manifest.a_rank(),
+        resolved.schedule().recursive_folds[0].params.d_a(),
+        BinaryFieldProfile::P128,
+        planes,
+    )
+    .unwrap();
+    assert_eq!(
+        root_plan.projection_bounds().residual_rows(),
+        3 * descriptor.a_owners()
+    );
     projection::mutate_values(
         &proof,
         successor_coefficients,
         projection::d_payload(&ranges),
-        owners,
-        |bytes| {
-            rejects("projection output", bytes, &commitment, primes.clone());
-        },
+        root_plan.projection_bounds(),
+        |bytes| rejects("projection output", bytes, &commitment, primes.clone()),
     );
-    let prime = primes.as_ref().unwrap();
+    // Word-only block fixtures have no prime claim to mutate.
+    let Some(prime) = primes.as_ref() else {
+        return;
+    };
     for index in 0..prime.evaluations.len() {
         let mut altered = prime.clone();
         altered.evaluations[index].value =
@@ -661,8 +747,10 @@ fn prime_plane_every_claim_field_binds_first_challenge_on_both_sides() {
             first: None,
         };
         assert_eq!(
-            binary_root_challenges(&mut sent, 2, 2).unwrap(),
-            binary_root_challenges(&mut received, 2, 2).unwrap()
+            binary_root_challenges(&mut sent, 2, 2).unwrap().unwrap(),
+            binary_root_challenges(&mut received, 2, 2)
+                .unwrap()
+                .unwrap()
         );
         assert_eq!(sent.first, received.first);
         sent.first.unwrap()
@@ -699,6 +787,7 @@ fn prime_plane_every_claim_field_binds_first_challenge_on_both_sides() {
 fn multiple_owner_catalog(
     owners: usize,
     mixed: bool,
+    geometry: FixtureGeometry,
 ) -> (
     PolynomialGroupLayout,
     TrustedScheduleCatalog<BinaryTestSuffix>,
@@ -707,11 +796,19 @@ fn multiple_owner_catalog(
         PolynomialGroupLayout,
         TrustedScheduleCatalog<BinaryTestSuffix>,
     );
+    type CatalogKey = (usize, bool, usize, usize, Option<usize>);
     static CATALOGS: std::sync::LazyLock<
-        std::sync::Mutex<std::collections::BTreeMap<(usize, bool), SelectedCatalog>>,
+        std::sync::Mutex<std::collections::BTreeMap<CatalogKey, SelectedCatalog>>,
     > = std::sync::LazyLock::new(Default::default);
+    let cache_key = (
+        owners,
+        mixed,
+        geometry.carriers,
+        geometry.columns,
+        geometry.a_block_rows,
+    );
     let mut catalogs = CATALOGS.lock().unwrap();
-    if let Some(selected) = catalogs.get(&(owners, mixed)) {
+    if let Some(selected) = catalogs.get(&cache_key) {
         return selected.clone();
     }
     let chunking = ChunkedWitnessCfg::default_non_chunked();
@@ -782,7 +879,7 @@ fn multiple_owner_catalog(
             continue;
         };
         let manifest = BinaryCommittedGroupManifest::with_field_profile(
-            descriptor(owners),
+            descriptor_in(owners, geometry),
             0,
             &producer_profile,
             BinaryFieldProfile::P128,
@@ -843,7 +940,7 @@ fn multiple_owner_catalog(
             layout,
             TrustedScheduleCatalog::new(catalog, chunking).unwrap(),
         );
-        catalogs.insert((owners, mixed), selected.clone());
+        catalogs.insert(cache_key, selected.clone());
         return selected;
     }
     panic!("no fixture schedule holds the multi-polynomial binary root");

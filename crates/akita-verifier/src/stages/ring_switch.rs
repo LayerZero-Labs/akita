@@ -48,7 +48,7 @@ pub(crate) enum PreparedStage2Compression<E: Field> {
     },
 }
 
-trait RingSwitchChallengeSource<F, E>
+pub(crate) trait RingSwitchChallengeSource<F, E>
 where
     F: Field + CanonicalEncoding,
     E: ExtField<F>,
@@ -97,7 +97,7 @@ where
     ring_switch_verifier_with_challenges::<F, E, _>(replay, w_len, &mut challenges, level)
 }
 
-fn ring_switch_verifier_with_challenges<F, E, C>(
+pub(crate) fn ring_switch_verifier_with_challenges<F, E, C>(
     replay: &RingSwitchReplay<'_, F, E>,
     w_len: usize,
     challenges: &mut C,
@@ -183,7 +183,7 @@ where
         let tau1 = challenges.tau1(level, num_i)?;
         (tau0, tau1)
     };
-    if gamma.len() != num_claims {
+    if gamma.len() != num_claims || tau0.len() != num_sc_vars || tau1.len() != num_i {
         return Err(AkitaError::InvalidProof);
     }
     let relation_matrix_evaluator =

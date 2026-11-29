@@ -48,7 +48,7 @@ class RuntimeContractTests(unittest.TestCase):
 
     def test_synced_main_keeps_only_the_three_dense_baselines(self):
         cases = [spec for _, _, spec in policy.read_matrix_cases(
-            Path(".github/workflows/profile-bench.yml")
+            Path(".github/quarantined-upstream/workflows/profile-bench.yml.disabled")
         )]
         result = self.resolve("main", cases)
         self.assertEqual(sum(case["supported"] for case in result["cases"]), 3)
@@ -116,7 +116,7 @@ class OrchestrationFailureTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             collect(root / "parts", root / "head", root / "base",
-                    Path(".github/workflows/profile-bench.yml"))
+                    Path(".github/quarantined-upstream/workflows/profile-bench.yml.disabled"))
             payload = json.loads((root / "head/summary.json").read_text())
             self.assertEqual(len(payload["cases"]), 13)
             self.assertTrue(all(case["exit_code"] == 1 for case in payload["cases"]))
@@ -136,7 +136,7 @@ class OrchestrationFailureTests(unittest.TestCase):
             case = {"mode": "dense_fp32", "num_vars": 30, "num_polys": 1, "exit_code": 0}
             (part / "summary.json").write_text(json.dumps({"cases": [case]}))
             collect(root / "parts", root / "head", root / "base",
-                    Path(".github/workflows/profile-bench.yml"))
+                    Path(".github/quarantined-upstream/workflows/profile-bench.yml.disabled"))
             cases = json.loads((root / "head/summary.json").read_text())["cases"]
             self.assertEqual(len(cases), 13)
             self.assertEqual(sum(case["exit_code"] == 0 for case in cases), 1)
@@ -153,7 +153,7 @@ class OrchestrationFailureTests(unittest.TestCase):
                         "baseline_reason": "missing catalog key"}
             (part / "summary.json").write_text(json.dumps({"cases": [case, neighbor]}))
             collect(root / "parts", root / "head", root / "base",
-                    Path(".github/workflows/profile-bench.yml"))
+                    Path(".github/quarantined-upstream/workflows/profile-bench.yml.disabled"))
             cases = json.loads((root / "head/summary.json").read_text())["cases"]
             self.assertEqual(cases[0]["exit_code"], 1)
             self.assertEqual(cases[0]["failure_phase"], "baseline aggregation")

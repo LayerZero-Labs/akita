@@ -31,6 +31,71 @@ pub(crate) struct RangeLeafVerifierInput<E: Field> {
     pub(crate) polynomial_coefficients: Vec<E>,
 }
 
+/// The bounded Stage1 choreography only. Implementations borrow one enclosing
+/// cursor and use the canonical equality-factored sumcheck; they own no setup,
+/// backend, catalog or replacement transcript.
+pub(crate) trait Stage1Transport<E: Field> {
+    fn rounds(
+        &mut self,
+        stage: u32,
+        equality: &[E],
+        claim: E,
+        degree: usize,
+    ) -> Result<akita_sumcheck::SumcheckRoundResult<E>, AkitaError>;
+    fn children(&mut self, stage: u32, count: usize) -> Result<Vec<E>, AkitaError>;
+    fn batch(&mut self, stage: u32) -> Result<E, AkitaError>;
+    fn range_image(&mut self, stage: u32) -> Result<E, AkitaError>;
+}
+struct GrindingStage1<'a, 'proof, 'plan, F> {
+    grinding: &'a mut akita_types::VerifierGrinding<'proof, 'plan>,
+    level: u32,
+    field: std::marker::PhantomData<F>,
+}
+impl<F, E> Stage1Transport<E> for GrindingStage1<'_, '_, '_, F>
+where
+    F: Field + CanonicalEncoding,
+    E: ExtField<F> + Ring + AkitaSerialize + ChallengeCodec,
+{
+    fn rounds(
+        &mut self,
+        stage: u32,
+        equality: &[E],
+        claim: E,
+        degree: usize,
+    ) -> Result<akita_sumcheck::SumcheckRoundResult<E>, AkitaError> {
+        let mut channel = akita_types::GrindingSumcheckVerifier::<F, E>::new(
+            self.grinding,
+            akita_params::SumcheckProtocol::Stage1,
+            self.level,
+            stage,
+        );
+        akita_sumcheck::verify_eq_factored_sumcheck_rounds::<F, E, _>(
+            equality,
+            claim,
+            akita_sumcheck::SumcheckShape::new(equality.len(), degree)?,
+            &mut channel,
+            0,
+        )
+    }
+    fn children(&mut self, stage: u32, count: usize) -> Result<Vec<E>, AkitaError> {
+        let mut values =
+            akita_transcript::extension_slots::<E, _>(self.grinding.state_mut(), count)?;
+        akita_types::stage1_child_claims::<F, E, _>(self.grinding, self.level, stage, &mut values)?;
+        Ok(values)
+    }
+    fn batch(&mut self, stage: u32) -> Result<E, AkitaError> {
+        self.grinding.grinded_ext_challenge::<E>(
+            akita_params::GrindingSite::Stage1InterstageBatch {
+                level: self.level,
+                stage,
+            },
+        )
+    }
+    fn range_image(&mut self, stage: u32) -> Result<E, AkitaError> {
+        akita_types::stage1_range_image::<F, E, _>(self.grinding, self.level, stage, E::zero())
+    }
+}
+
 /// Stage-1 range-check verifier, including the root/leaf tree choreography.
 pub struct Stage1Verifier<E: Field> {
     equality_point: DigitRangeEqualityPoint<E>,
@@ -57,6 +122,17 @@ impl<E: Field + Ring + AkitaSerialize> Stage1Verifier<E> {
         F: Field + CanonicalEncoding,
         E: ExtField<F> + ChallengeCodec,
     {
+        self.product_prefix_core(&mut GrindingStage1::<F> {
+            grinding,
+            level,
+            field: std::marker::PhantomData,
+        })
+    }
+
+    fn product_prefix_core(
+        &self,
+        transport: &mut impl Stage1Transport<E>,
+    ) -> Result<RangeLeafVerifierInput<E>, AkitaError> {
         let product_stage_arities = self.plan.product_stage_arities();
         let rounds = self.equality_point.coordinates().len();
         let leaf_coeffs = self.plan.leaf_coeffs::<E>();
@@ -69,24 +145,14 @@ impl<E: Field + Ring + AkitaSerialize> Stage1Verifier<E> {
                 .stage_shape(rounds, stage_index)
                 .ok_or(AkitaError::InvalidProof)?;
             let stage = u32::try_from(stage_index).map_err(|_| AkitaError::InvalidProof)?;
-            let mut channel = akita_types::GrindingSumcheckVerifier::<F, E>::new(
-                grinding,
-                akita_params::SumcheckProtocol::Stage1,
-                level,
-                stage,
-            );
-            let replay = akita_sumcheck::verify_eq_factored_sumcheck_rounds::<F, E, _>(
-                &current_equality_point,
-                current_claim,
-                akita_sumcheck::SumcheckShape::new(rounds, arity)?,
-                &mut channel,
-                0,
-            )?;
-            let mut child_claims = akita_transcript::extension_slots::<E, _>(
-                grinding.state_mut(),
-                expected.child_claims,
-            )?;
-            akita_types::stage1_child_claims::<F, E, _>(grinding, level, stage, &mut child_claims)?;
+            let replay = transport.rounds(stage, &current_equality_point, current_claim, arity)?;
+            if replay.challenges.len() != rounds {
+                return Err(AkitaError::InvalidProof);
+            }
+            let child_claims = transport.children(stage, expected.child_claims)?;
+            if child_claims.len() != expected.child_claims {
+                return Err(AkitaError::InvalidProof);
+            }
             let expected_output = current_weights
                 .iter()
                 .zip(child_claims.chunks_exact(arity))
@@ -100,9 +166,7 @@ impl<E: Field + Ring + AkitaSerialize> Stage1Verifier<E> {
             if replay.output_claim != expected_output {
                 return Err(AkitaError::InvalidProof);
             }
-            let gamma = grinding.grinded_ext_challenge::<E>(
-                akita_params::GrindingSite::Stage1InterstageBatch { level, stage },
-            )?;
+            let gamma = transport.batch(stage)?;
             current_weights = self
                 .plan
                 .interstage_batch_weights(gamma, child_claims.len());
@@ -133,10 +197,10 @@ impl<E: Field + Ring + AkitaSerialize> Stage1Verifier<E> {
         F: Field + CanonicalEncoding,
         E: ExtField<F> + akita_types::FpExtEncoding<F> + ChallengeCodec,
     {
-        let leaf = self.verify_product_prefix::<F>(grinding, level)?;
-        let stage = u32::try_from(self.plan.product_stage_arities().len())
-            .map_err(|_| AkitaError::InvalidProof)?;
         if let Some((plan, profile, cap)) = physical_l2 {
+            let leaf = self.verify_product_prefix::<F>(grinding, level)?;
+            let stage = u32::try_from(self.plan.product_stage_arities().len())
+                .map_err(|_| AkitaError::InvalidProof)?;
             let replay = super::physical_l2_norm::verify_physical_l2_norm::<F, E>(
                 plan,
                 super::physical_l2_norm::PhysicalL2RangeClaim {
@@ -156,22 +220,29 @@ impl<E: Field + Ring + AkitaSerialize> Stage1Verifier<E> {
                 physical_l2_virtual_evaluations: Some(replay.virtual_evaluations),
             });
         }
-        let degree_bound = leaf.polynomial_coefficients.len().saturating_sub(1);
-        let mut channel = akita_types::GrindingSumcheckVerifier::<F, E>::new(
+        self.verify_linf(&mut GrindingStage1::<F> {
             grinding,
-            akita_params::SumcheckProtocol::Stage1,
             level,
-            stage,
-        );
-        let replay = akita_sumcheck::verify_eq_factored_sumcheck_rounds::<F, E, _>(
-            &leaf.equality_point,
-            leaf.input_claim,
-            akita_sumcheck::SumcheckShape::new(leaf.equality_point.len(), degree_bound)?,
-            &mut channel,
-            0,
-        )?;
-        let range_image_evaluation =
-            akita_types::stage1_range_image::<F, E, _>(grinding, level, stage, E::zero())?;
+            field: std::marker::PhantomData,
+        })
+    }
+
+    /// Selected and legacy Linf routes share all staged product/leaf equations.
+    /// No optional L2 path or new admission is selected by this transport seam.
+    pub(crate) fn verify_linf(
+        &self,
+        transport: &mut impl Stage1Transport<E>,
+    ) -> Result<Stage1VerifyOutput<E>, AkitaError> {
+        let leaf = self.product_prefix_core(transport)?;
+        let stage = u32::try_from(self.plan.product_stage_arities().len())
+            .map_err(|_| AkitaError::InvalidProof)?;
+        let degree_bound = leaf.polynomial_coefficients.len().saturating_sub(1);
+        let replay =
+            transport.rounds(stage, &leaf.equality_point, leaf.input_claim, degree_bound)?;
+        if replay.challenges.len() != leaf.equality_point.len() {
+            return Err(AkitaError::InvalidProof);
+        }
+        let range_image_evaluation = transport.range_image(stage)?;
         let expected_output = self
             .plan
             .evaluate_leaf_polynomial(&leaf.polynomial_coefficients, range_image_evaluation);
@@ -298,4 +369,82 @@ where
         physical_l2_claim,
         physical_l2_families,
     })
+}
+
+#[cfg(test)]
+mod transport_tests {
+    use super::*;
+    use jolt_field::Prime128Offset275 as P;
+    struct InvalidTransport {
+        mode: u8,
+        events: Vec<&'static str>,
+    }
+    impl Stage1Transport<P> for InvalidTransport {
+        fn rounds(
+            &mut self,
+            _: u32,
+            equality: &[P],
+            _: P,
+            _: usize,
+        ) -> Result<akita_sumcheck::SumcheckRoundResult<P>, AkitaError> {
+            self.events.push("rounds");
+            if self.mode == 4 {
+                return Err(AkitaError::InvalidProof);
+            }
+            Ok(akita_sumcheck::SumcheckRoundResult {
+                output_claim: P::from_u64(if self.mode == 2 { 0 } else { 1 }),
+                challenges: vec![P::from_u64(2); if self.mode == 0 { 0 } else { equality.len() }],
+            })
+        }
+        fn children(&mut self, _: u32, count: usize) -> Result<Vec<P>, AkitaError> {
+            self.events.push("children");
+            if self.mode == 3 {
+                return Err(AkitaError::InvalidProof);
+            }
+            Ok(vec![
+                P::from_u64(1);
+                if self.mode == 1 { count - 1 } else { count }
+            ])
+        }
+        fn batch(&mut self, _: u32) -> Result<P, AkitaError> {
+            self.events.push("batch");
+            Ok(P::from_u64(2))
+        }
+        fn range_image(&mut self, _: u32) -> Result<P, AkitaError> {
+            self.events.push("range");
+            Ok(P::from_u64(0))
+        }
+    }
+    #[test]
+    fn staged_transport_rejects_malformed_points_children_and_errors_before_new_challenge() {
+        for basis in [8, 64] {
+            let equality = DigitRangeEqualityPoint::from_column_then_ring_challenges(
+                &[P::from_u64(3); 2],
+                2,
+                0,
+            )
+            .unwrap();
+            let verifier = Stage1Verifier::new(equality, DigitRangePlan::new(basis).unwrap());
+            for mode in if basis == 8 {
+                vec![0, 4]
+            } else {
+                vec![0, 1, 2, 3, 4]
+            } {
+                let mut transport = InvalidTransport {
+                    mode,
+                    events: Vec::new(),
+                };
+                assert!(verifier.verify_linf(&mut transport).is_err());
+                assert!(!transport.events.contains(&"batch"));
+                assert!(!transport.events.contains(&"range"));
+                assert_eq!(
+                    transport.events.iter().filter(|&&e| e == "rounds").count(),
+                    1
+                );
+                if mode == 0 || mode == 4 {
+                    assert_eq!(transport.events, vec!["rounds"]);
+                }
+            }
+        }
+    }
 }

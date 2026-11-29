@@ -126,6 +126,207 @@ fn projection_direct_weights_match_integer_residual_for_arbitrary_coefficient_ro
     .is_err());
 }
 
+/// Direct A weights over several polynomials and several test-only A blocks
+/// against an independent integer residual: A owner `o = p G + g` reads the
+/// response rows `g m_A .. (g + 1) m_A` of polynomial `p`, the images of owner
+/// `o` (A-owner, column, A row) and polynomial `p`'s column challenges, and
+/// carries its own `rho` per A row. `(P, G) = (2, 2)`, `(3, 4)` and `(2, 4)`.
+#[test]
+fn projection_direct_weights_match_block_residual_for_several_polynomials() {
+    use crate::binary::RootLaneLayout;
+    for (polynomials, carriers, columns, a_block_rows, layout) in [
+        (
+            2usize,
+            16usize,
+            2usize,
+            1usize,
+            RootLaneLayout::PaddedStride,
+        ),
+        (3, 16, 1, 1, RootLaneLayout::PaddedStride),
+        (2, 32, 1, 2, RootLaneLayout::PaddedStride),
+        (2, 16, 2, 1, RootLaneLayout::InterleavedRuns),
+        (3, 16, 1, 1, RootLaneLayout::InterleavedRuns),
+    ] {
+        let index = BinaryIndexMap::new(128, carriers, carriers, columns)
+            .unwrap()
+            .with_a_block_rows(a_block_rows)
+            .unwrap();
+        let (ring_rows, blocks) = (index.ring_rows(), index.a_blocks());
+        assert!(blocks >= 2);
+        let descriptor = BinarySourceDescriptor::new(
+            index,
+            (0..polynomials).map(|p| [p as u8 + 1; 32]).collect(),
+            BinaryCommitmentProfiles {
+                a: [2; 32],
+                b: [3; 32],
+            },
+        )
+        .unwrap()
+        .with_root_lane_layout(layout);
+        let owners = polynomials * blocks;
+        assert_eq!(descriptor.a_owners(), owners);
+        let plan = BinaryRootWitnessPlan::for_profile(
+            &descriptor,
+            3,
+            256,
+            BinaryFieldProfile::P128,
+            0,
+        )
+        .unwrap();
+        assert_eq!(plan.projection_bounds().residual_rows(), 3 * owners);
+        let challenges = Challenges::from_sparse(
+            (0..polynomials * columns)
+                .map(|slot| SparseChallenge {
+                    positions: vec![0, 81, 161 - (slot % 7) as u32].into(),
+                    coeffs: vec![1, -1, if slot % 2 == 0 { 1 } else { -1 }].into(),
+                })
+                .collect(),
+            columns,
+            polynomials,
+        )
+        .unwrap();
+        // A has the width of one block.
+        let matrix: Vec<Vec<[i128; 648]>> = (0..3)
+            .map(|i| {
+                (0..a_block_rows)
+                    .map(|j| std::array::from_fn(|t| ((t * 7 + i * 13 + j * 5) % 101) as i128 - 50))
+                    .collect()
+            })
+            .collect();
+        let rho: Vec<[F; 648]> = (0..3 * owners)
+            .map(|i| std::array::from_fn(|t| F::from_u64((t * 17 + i * 29 + 1) as u64)))
+            .collect();
+        let mut natural = plan
+            .repacking()
+            .segments()
+            .iter()
+            .map(|segment| {
+                vec![
+                    0i8;
+                    segment.elements
+                        * segment.digits
+                        * segment.geometry.polynomial_modulus_dimension()
+                ]
+            })
+            .collect::<Vec<_>>();
+        for (segment, values) in natural.iter_mut().take(2).enumerate() {
+            for (index, digit) in values.iter_mut().enumerate() {
+                *digit = ((index * 3 + segment * 5 + index / 648) % 8) as i8 - 4;
+            }
+        }
+        let recompose = |segment: usize, element: usize, digits: usize| {
+            std::array::from_fn::<_, 648, _>(|t| {
+                (0..digits)
+                    .map(|d| {
+                        i128::from(natural[segment][(element * digits + d) * 648 + t])
+                            * 8i128.pow(d as u32)
+                    })
+                    .sum::<i128>()
+            })
+        };
+        let scalar = binary_scalar_challenges(&descriptor, &challenges).unwrap();
+        let mut expected = F::zero();
+        for polynomial in 0..polynomials {
+            for block in 0..blocks {
+                let owner = polynomial * blocks + block;
+                for (i, row) in matrix.iter().enumerate() {
+                    let mut residual = [0i128; 648];
+                    for (j, entry) in row.iter().enumerate() {
+                        // Response: polynomial-major ring rows.
+                        let response =
+                            recompose(0, polynomial * ring_rows + block * a_block_rows + j, 4);
+                        let product =
+                            signed_trinomial_product::<648, MinusTrinomial>(entry, &response)
+                                .unwrap();
+                        for (value, term) in residual.iter_mut().zip(product) {
+                            *value += term;
+                        }
+                    }
+                    for column in 0..columns {
+                        let challenge = pack_signed_components(&[
+                            scalar[polynomial * columns + column],
+                            [0; 162],
+                            [0; 162],
+                            [0; 162],
+                        ])
+                        .unwrap();
+                        let image = recompose(1, (owner * columns + column) * 3 + i, 8);
+                        let product =
+                            signed_trinomial_product::<648, MinusTrinomial>(&challenge, &image)
+                                .unwrap();
+                        for (value, term) in residual.iter_mut().zip(product) {
+                            *value -= term;
+                        }
+                    }
+                    for (&weight, value) in rho[owner * 3 + i].iter().zip(residual) {
+                        expected += weight * F::from_i128(value);
+                    }
+                }
+            }
+        }
+        let weights = binary_direct_a_weights(
+            &plan,
+            Some(BinaryAOperand::new::<F>(&matrix)),
+            &challenges,
+            &rho,
+        )
+        .unwrap();
+        let table = plan
+            .repacking()
+            .repack(&natural.iter().map(Vec::as_slice).collect::<Vec<_>>())
+            .unwrap()
+            .into_iter()
+            .map(|x| F::from_i64(i64::from(x)))
+            .collect::<Vec<_>>();
+        let dense = weights.materialize().unwrap();
+        // The structured oracle (direct A and image families, padded or
+        // interleaved lanes) equals the dense table at a point.
+        let point = (0..table.len().trailing_zeros())
+            .map(|i| F::from_u64(3 + 11 * i as u64))
+            .collect::<Vec<_>>();
+        let at_point = dense
+            .iter()
+            .enumerate()
+            .filter(|(_, weight)| !weight.is_zero())
+            .fold(F::zero(), |sum, (address, &weight)| {
+                sum + weight * akita_algebra::offset_eq::eq_eval_at_index(&point, address)
+            });
+        assert_eq!(weights.evaluate(&point).unwrap(), at_point, "{layout:?}");
+        let terms = dense
+            .into_iter()
+            .enumerate()
+            .filter(|(_, weight)| !weight.is_zero())
+            .collect();
+        let relation = NativeRootWeights::new(table.len(), terms, expected).unwrap();
+        relation.check_table(&table).unwrap();
+        // One more unit in the last image of the last owner, or in the last
+        // response row of the last polynomial, breaks the relation.
+        for (segment, element) in [
+            (1, owners * columns * 3 - 1),
+            (0, polynomials * ring_rows - 1),
+        ] {
+            let mut changed = table.clone();
+            let address = plan
+                .repacking()
+                .coefficient_address(segment, element, 0, 647)
+                .unwrap();
+            changed[address] += F::one();
+            assert!(
+                relation.check_table(&changed).is_err(),
+                "{segment} {element}"
+            );
+        }
+        // Rho per polynomial (the single-block count) is rejected.
+        assert!(binary_direct_a_weights(
+            &plan,
+            Some(BinaryAOperand::new::<F>(&matrix)),
+            &challenges,
+            &rho[..3 * polynomials]
+        )
+        .is_err());
+    }
+}
+
 use jolt_field::{Ext2, Prime64Offset59};
 use rand::{rngs::StdRng, Rng, SeedableRng};
 type E64 = Ext2<Prime64Offset59>;
@@ -138,6 +339,20 @@ fn extension(rng: &mut StdRng) -> E64 {
 }
 
 fn quotient_plan(owners: usize, rows: usize, columns: usize) -> BinaryRootWitnessPlan {
+    quotient_plan_in(
+        owners,
+        rows,
+        columns,
+        crate::root_repacking::RootLaneLayout::PaddedStride,
+    )
+}
+
+fn quotient_plan_in(
+    owners: usize,
+    rows: usize,
+    columns: usize,
+    layout: crate::root_repacking::RootLaneLayout,
+) -> BinaryRootWitnessPlan {
     use akita_params::binary_setup::BinaryFieldProfile;
     let descriptor = BinarySourceDescriptor::new(
         BinaryIndexMap::new(128, 4 * rows * columns, 4 * rows * columns, columns).unwrap(),
@@ -147,7 +362,8 @@ fn quotient_plan(owners: usize, rows: usize, columns: usize) -> BinaryRootWitnes
             b: [3; 32],
         },
     )
-    .unwrap();
+    .unwrap()
+    .with_root_lane_layout(layout);
     BinaryRootWitnessPlan::for_profile(&descriptor, 3, 256, BinaryFieldProfile::P64, 0).unwrap()
 }
 
@@ -193,9 +409,20 @@ fn scalar_preparation_rejects_malformed_challenges_and_reuse_for_other_geometry(
 
 #[test]
 fn p64_generic_adjoint_and_quotient_weights_match_dense_reference_at_extension_rho() {
+    use crate::root_repacking::RootLaneLayout;
     let mut rng = StdRng::seed_from_u64(0x0006_4864);
-    for (owners, rows, columns) in [(1, 1, 2), (2, 1, 2), (1, 2, 1)] {
-        let plan = quotient_plan(owners, rows, columns);
+    // The padded cases keep their draws; interleaved root lanes (and their
+    // explicit quotient terms) follow.
+    for (owners, rows, columns, layout) in [
+        (1, 1, 2, RootLaneLayout::PaddedStride),
+        (2, 1, 2, RootLaneLayout::PaddedStride),
+        (1, 2, 1, RootLaneLayout::PaddedStride),
+        (1, 1, 2, RootLaneLayout::InterleavedRuns),
+        (2, 1, 2, RootLaneLayout::InterleavedRuns),
+        (3, 2, 1, RootLaneLayout::InterleavedRuns),
+    ] {
+        let plan = quotient_plan_in(owners, rows, columns, layout);
+        assert_eq!(plan.repacking().layout(), layout);
         let challenges = Challenges::from_sparse(
             (0..owners * columns)
                 .map(|_| SparseChallenge {

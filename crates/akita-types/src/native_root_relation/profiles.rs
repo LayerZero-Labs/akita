@@ -13,7 +13,7 @@
 use jolt_field::solinas::parallel::*;
 
 use akita_error::{checked, AkitaError};
-use jolt_field::{Field, Fold};
+use jolt_field::{Field, Fold, Zero};
 
 use super::SegmentLanes;
 
@@ -107,11 +107,21 @@ const LANES_PER_TASK: usize = 32;
 /// [`ProfileBuilder::add_intervals`] fills.
 const BLOCKS_PER_TASK: usize = 64;
 
+/// Fewest zero cells that [`ProfileBuilder::materialize`] writes in parallel.
+#[cfg(feature = "parallel")]
+const PARALLEL_ZERO_CELLS: usize = 1 << 16;
+
 /// Builds [`RootWeightProfiles`] from explicit terms and structured families.
+///
+/// New rows are numbered when they are assigned but appended to `rows` only
+/// when a row is next read or written: the rows of a whole family are then
+/// zeroed together, in parallel.
 pub(crate) struct ProfileBuilder<E: Field> {
     block_bits: usize,
     blocks: Vec<BlockWeight<E>>,
     rows: Vec<E>,
+    /// Rows assigned after the last of `rows` and not yet appended.
+    pending: usize,
 }
 
 impl<E: Field> ProfileBuilder<E> {
@@ -136,6 +146,7 @@ impl<E: Field> ProfileBuilder<E> {
             block_bits,
             blocks,
             rows: Vec::new(),
+            pending: 0,
         };
         builder.row()?;
         Ok(builder)
@@ -145,15 +156,32 @@ impl<E: Field> ProfileBuilder<E> {
         1 << self.block_bits
     }
 
-    /// Append one zero row and return its index.
+    /// Assign the index of one new zero row; [`Self::materialize`] appends it.
     fn row(&mut self) -> Result<u32, AkitaError> {
-        let width = self.width();
-        let index = u32::try_from(self.rows.len() / width).map_err(|_| AkitaError::InvalidProof)?;
-        self.rows
-            .try_reserve(width)
-            .map_err(|_| AkitaError::InvalidSetup("root weight profile allocation".into()))?;
-        self.rows.resize(self.rows.len() + width, E::zero());
+        let index = checked::sum([self.rows.len() / self.width(), self.pending])
+            .and_then(|index| u32::try_from(index).ok())
+            .ok_or(AkitaError::InvalidProof)?;
+        self.pending += 1;
         Ok(index)
+    }
+
+    /// Append every assigned row as zeros, in parallel when there are many.
+    fn materialize(&mut self) -> Result<(), AkitaError> {
+        let cells =
+            checked::product([self.pending, self.width()]).ok_or(AkitaError::InvalidProof)?;
+        self.rows
+            .try_reserve(cells)
+            .map_err(|_| AkitaError::InvalidSetup("root weight profile allocation".into()))?;
+        #[cfg(feature = "parallel")]
+        if cells >= PARALLEL_ZERO_CELLS {
+            self.rows
+                .par_extend((0..cells).into_par_iter().map(|_| E::zero()));
+            self.pending = 0;
+            return Ok(());
+        }
+        self.rows.resize(self.rows.len() + cells, E::zero());
+        self.pending = 0;
+        Ok(())
     }
 
     /// Add `value` to one table address.
@@ -168,6 +196,7 @@ impl<E: Field> ProfileBuilder<E> {
             }
             None => return Err(AkitaError::InvalidProof),
         };
+        self.materialize()?;
         let index = own as usize * self.width() + (address & (self.width() - 1));
         self.rows[index] += value;
         Ok(())
@@ -209,6 +238,7 @@ impl<E: Field> ProfileBuilder<E> {
                 }
             }
         }
+        self.materialize()?;
         let mut rows = self
             .rows
             .chunks_exact_mut(width)
@@ -269,6 +299,7 @@ impl<E: Field> ProfileBuilder<E> {
             order.push(index);
             longest = longest.max(len);
         }
+        self.materialize()?;
         if order.is_empty() {
             return Ok(());
         }
@@ -340,7 +371,7 @@ impl<E: Field> ProfileBuilder<E> {
         add: impl Fn(usize, &mut [E]) -> Result<(), AkitaError> + Sync + Send,
     ) -> Result<(), AkitaError> {
         let degree = lanes.degree();
-        if lanes.stride() & (self.width() - 1) != 0 {
+        if lanes.stride()? & (self.width() - 1) != 0 {
             let mut profile = vec![E::zero(); degree];
             for element in 0..lanes.elements() {
                 profile.fill(E::zero());
@@ -365,6 +396,7 @@ impl<E: Field> ProfileBuilder<E> {
             };
             shared.push((row as usize, element));
         }
+        self.materialize()?;
         // Every element owns distinct contiguous rows; split them off in
         // row order.
         shared.sort_unstable();
@@ -427,17 +459,66 @@ impl<E: Field> ProfileBuilder<E> {
                     own: weight.own,
                 };
             }
-            scale *= E::from_u64(8);
+            scale *= E::from_u64(lanes.radix());
         }
         Ok(first)
     }
 
-    pub(crate) fn finish(self) -> RootWeightProfiles<E> {
-        RootWeightProfiles {
+    /// Profiles of a dense table prefix stored after one leading zero row:
+    /// block `b` of the prefix owns row `b + 1`, so the table is not copied,
+    /// and the blocks of the zero tail up to `table_len` share row zero.
+    pub(crate) fn from_dense_rows(
+        rows: Vec<E>,
+        table_len: usize,
+        block_bits: usize,
+    ) -> Result<RootWeightProfiles<E>, AkitaError> {
+        let width = checked::pow2(block_bits).ok_or(AkitaError::InvalidProof)?;
+        let prefix = rows
+            .len()
+            .checked_sub(width)
+            .ok_or(AkitaError::InvalidProof)?;
+        if !table_len.is_power_of_two()
+            || width > table_len
+            || prefix > table_len
+            || !prefix.is_multiple_of(width)
+            || !rows
+                .get(..width)
+                .is_some_and(|row| row.iter().all(Zero::is_zero))
+        {
+            return Err(AkitaError::InvalidSetup(
+                "root weight profile blocks differ from the table".into(),
+            ));
+        }
+        let live = prefix / width;
+        let mut blocks = Vec::new();
+        blocks
+            .try_reserve_exact(table_len / width)
+            .map_err(|_| AkitaError::InvalidSetup("root weight profile allocation".into()))?;
+        for block in 0..table_len / width {
+            blocks.push(BlockWeight {
+                scale: E::zero(),
+                shared: 0,
+                own: if block < live {
+                    u32::try_from(block + 1).map_err(|_| AkitaError::InvalidProof)?
+                } else {
+                    0
+                },
+            });
+        }
+        Ok(RootWeightProfiles {
+            width_bits: block_bits,
+            blocks,
+            rows,
+        })
+    }
+
+    pub(crate) fn finish(mut self) -> Result<RootWeightProfiles<E>, AkitaError> {
+        self.materialize()?;
+        Ok(RootWeightProfiles {
             width_bits: self.block_bits,
             blocks: self.blocks,
             rows: self.rows,
-        }
+        })
     }
 }
 

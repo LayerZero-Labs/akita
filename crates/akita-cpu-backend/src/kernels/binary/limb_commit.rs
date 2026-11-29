@@ -23,12 +23,19 @@ use rayon::prelude::*;
 
 #[cfg(all(target_arch = "x86_64", not(target_feature = "avx2")))]
 mod packing;
+#[cfg(test)]
+mod prepare_tests;
 mod workspace;
 
 use workspace::{commit_blocks, Workspace, BLOCK_COLUMNS, ELEMENT_BATCH};
 
 const DEGREE: usize = 648;
 const K: usize = 4;
+
+/// Smallest run of matrix entries one preparation task transforms. Each entry
+/// is one forward transform into its own preallocated slot.
+#[cfg(feature = "parallel")]
+const PREPARE_MIN_ENTRIES: usize = 8;
 
 /// Row-major transforms of a reduced integer matrix over a limb prime.
 ///
@@ -53,6 +60,11 @@ impl PreparedLimbCommitMatrix {
     /// Reject degrees other than 648, unadmitted primes, zero rank or width,
     /// incorrect length, unreduced coefficients, overflowing sizes, and failed
     /// matrix allocations. Preparation initializes the signed-bit tables too.
+    /// Under the `parallel` feature the residue scan and the per-entry
+    /// transforms run on the current Rayon pool. Every entry is transformed
+    /// independently into its own slot of one preallocated matrix by the same
+    /// immutable domain, so the prepared matrix is identical for every worker
+    /// count, including the serial build.
     pub fn prepare(
         q0: u32,
         degree: usize,
@@ -80,42 +92,45 @@ impl PreparedLimbCommitMatrix {
                 actual: coefficients.len(),
             });
         }
-        if coefficients.iter().any(|&coefficient| coefficient >= q0) {
+        #[cfg(feature = "parallel")]
+        let unreduced = coefficients
+            .par_iter()
+            .any(|&coefficient| coefficient >= q0);
+        #[cfg(not(feature = "parallel"))]
+        let unreduced = coefficients.iter().any(|&coefficient| coefficient >= q0);
+        if unreduced {
             return Err(AkitaError::InvalidInput(
                 "matrix coefficient must be below the limb prime".into(),
             ));
         }
-        Self::prepare_elements(
-            domain,
-            n_a,
-            m,
-            coefficients.chunks_exact(DEGREE).map(|element| {
-                let mut values = [0; DEGREE];
-                for (out, &value) in values.iter_mut().zip(element) {
-                    *out = value;
-                }
-                Ok(values)
-            }),
-        )
+        Self::prepare_elements(domain, n_a, m, coefficients)
     }
 
     /// Transform `n_a * m` reduced matrix elements, in row-major order.
     ///
-    /// Callers have already rejected a zero rank or width; the element count
-    /// is checked here because it ties the stored shape to the matrix buffer.
+    /// The only caller has rejected a zero rank or width and every unreduced
+    /// residue; the coefficient count is checked again here because it ties
+    /// the stored shape to the matrix buffer. The final matrix is allocated
+    /// once, checked, and initialized; element `i` is then centered and
+    /// transformed into slot `i` alone. Parallel workers share only the
+    /// immutable domain and write disjoint slots, so no slot depends on the
+    /// schedule. A transform error is unreachable after the caller's checks;
+    /// should one occur, preparation fails as a whole.
     fn prepare_elements(
         domain: TrinomialLimbDomain,
         n_a: usize,
         m: usize,
-        elements: impl ExactSizeIterator<Item = Result<[u32; DEGREE], AkitaError>>,
+        coefficients: &[u32],
     ) -> Result<Self, AkitaError> {
         let q0 = domain.prime();
         let entries = checked::product([n_a, m])
             .ok_or_else(|| AkitaError::InvalidSetup("limb matrix size overflow".into()))?;
-        if elements.len() != entries {
+        let expected = checked::product([entries, DEGREE])
+            .ok_or_else(|| AkitaError::InvalidSetup("limb matrix size overflow".into()))?;
+        if coefficients.len() != expected {
             return Err(AkitaError::InvalidSize {
-                expected: entries,
-                actual: elements.len(),
+                expected,
+                actual: coefficients.len(),
             });
         }
         let matrix_bytes = checked::product([entries, size_of::<TrinomialLimbSlots>()])
@@ -124,21 +139,31 @@ impl PreparedLimbCommitMatrix {
         matrix
             .try_reserve_exact(entries)
             .map_err(|_| AkitaError::InvalidSetup("limb matrix allocation failed".into()))?;
-        let mut centered = [0i32; DEGREE];
-        for element in elements {
-            for (out, value) in centered.iter_mut().zip(element?) {
+        matrix.resize(entries, domain.zero_slots());
+        let transform = |(element, slots): (&[u32], &mut TrinomialLimbSlots)| {
+            let mut centered = [0i32; DEGREE];
+            for (out, &value) in centered.iter_mut().zip(element) {
                 *out = if value > q0 / 2 {
                     (i64::from(value) - i64::from(q0)) as i32
                 } else {
                     value as i32
                 };
             }
-            let mut slots = domain.zero_slots();
             domain
-                .forward_centered(&centered, &mut slots)
-                .map_err(|error| AkitaError::InvalidSetup(error.to_string()))?;
-            matrix.push(slots);
-        }
+                .forward_centered(&centered, slots)
+                .map_err(|error| AkitaError::InvalidSetup(error.to_string()))
+        };
+        #[cfg(feature = "parallel")]
+        coefficients
+            .par_chunks_exact(DEGREE)
+            .zip(matrix.par_iter_mut())
+            .with_min_len(PREPARE_MIN_ENTRIES)
+            .try_for_each(transform)?;
+        #[cfg(not(feature = "parallel"))]
+        coefficients
+            .chunks_exact(DEGREE)
+            .zip(matrix.iter_mut())
+            .try_for_each(transform)?;
         domain
             .forward_interleaved_bits(&[0; 11], &mut domain.zero_slots())
             .map_err(|error| AkitaError::InvalidSetup(error.to_string()))?;

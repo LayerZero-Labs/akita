@@ -94,7 +94,7 @@ impl From<Arc<[i8]>> for PackedSignedDigits {
 
 impl PackedSignedDigits {
     pub(crate) fn from_i8_digits_auto(digits: Vec<i8>) -> Self {
-        let bounds = signed_digit_bounds(digits.iter().copied());
+        let bounds = slice_digit_bounds(&digits);
         let bit_width = minimum_signed_bit_width(bounds);
         let len = digits.len();
         let encoded_len = encoded_byte_len(len, bit_width);
@@ -835,6 +835,25 @@ fn signed_digit_bounds(digits: impl Iterator<Item = i8>) -> SignedDigitBounds {
         negative_abs_max: min.unsigned_abs(),
         positive_max: max as u8,
     }
+}
+
+/// [`signed_digit_bounds`] of a slice, reduced over parallel chunks for
+/// large inputs; the extrema do not depend on the split.
+fn slice_digit_bounds(digits: &[i8]) -> SignedDigitBounds {
+    #[cfg(feature = "parallel")]
+    if digits.len() >= PARALLEL_ENCODE_THRESHOLD {
+        return digits
+            .par_chunks(PARALLEL_ENCODE_THRESHOLD)
+            .map(|chunk| signed_digit_bounds(chunk.iter().copied()))
+            .reduce(
+                || SignedDigitBounds::ZERO,
+                |mut bounds, chunk| {
+                    bounds.include_bounds(chunk);
+                    bounds
+                },
+            );
+    }
+    signed_digit_bounds(digits.iter().copied())
 }
 
 fn minimum_signed_bit_width(bounds: SignedDigitBounds) -> u8 {

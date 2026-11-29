@@ -43,10 +43,13 @@ impl TrinomialLimbAccumulator {
             });
         }
 
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(any(
+            target_arch = "x86_64",
+            all(target_arch = "aarch64", target_feature = "neon")
+        ))]
         {
             let backend = first.backend;
-            if matches!(backend, Backend::Avx2 | Backend::Avx512VbmiBatch)
+            if has_tile(backend)
                 && row0
                     .iter()
                     .chain(row1.iter())
@@ -67,19 +70,15 @@ impl TrinomialLimbAccumulator {
                     let (pairs1, _) = row1.as_chunks_mut::<2>();
                     for (column, ([a, b], [c, d])) in pairs0.iter_mut().zip(pairs1).enumerate() {
                         let column = 2 * column;
-                        // SAFETY: All x86 variants detect AVX2. Validation
-                        // bounds every slice, and count preserves the existing
-                        // checkpoint bound independently for each accumulator.
-                        unsafe {
-                            tile::accumulate_2x2(
-                                [&mut a.sums, &mut b.sums, &mut c.sums, &mut d.sums],
-                                matrix,
-                                [
-                                    &sources[column][offset..end],
-                                    &sources[column + 1][offset..end],
-                                ],
-                            );
-                        }
+                        accumulate_tile(
+                            backend,
+                            [&mut a.sums, &mut b.sums, &mut c.sums, &mut d.sums],
+                            matrix,
+                            [
+                                &sources[column][offset..end],
+                                &sources[column + 1][offset..end],
+                            ],
+                        );
                         for accumulator in [a, b, c, d] {
                             accumulator.advance(count as u16);
                         }
@@ -97,7 +96,7 @@ impl TrinomialLimbAccumulator {
                 return Ok(());
             }
         }
-        // Scalar, NEON, or mixed backend rows retain their existing batch
+        // Scalar or mixed backend rows retain their existing batch
         // implementation and its own checkpoint and phase accounting.
         for ((a, b), source) in row0.iter_mut().zip(row1).zip(sources) {
             a.add_product_batch(matrix[0], &source[..terms])?;
@@ -105,6 +104,50 @@ impl TrinomialLimbAccumulator {
         }
         Ok(())
     }
+}
+
+/// Whether `backend` has a raw two-by-two product tile.
+#[cfg(any(
+    target_arch = "x86_64",
+    all(target_arch = "aarch64", target_feature = "neon")
+))]
+fn has_tile(backend: Backend) -> bool {
+    match backend {
+        #[cfg(target_arch = "x86_64")]
+        Backend::Avx2 | Backend::Avx512VbmiBatch => true,
+        #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+        Backend::Neon => true,
+        Backend::Scalar => false,
+    }
+}
+
+/// One raw tile of a backend for which [`has_tile`] holds; `sums` are
+/// `[row 0 column 0, row 0 column 1, row 1 column 0, row 1 column 1]`.
+#[cfg(any(
+    target_arch = "x86_64",
+    all(target_arch = "aarch64", target_feature = "neon")
+))]
+#[cfg_attr(not(target_arch = "x86_64"), allow(unused_variables))]
+fn accumulate_tile(
+    backend: Backend,
+    sums: [&mut [i64; DEGREE]; 4],
+    matrix: [&[TrinomialLimbSlots]; 2],
+    sources: [&[TrinomialLimbSlots]; 2],
+) {
+    // SAFETY: Every x86 tile backend detects AVX2, and the VBMI batch
+    // backend AVX-512F. The caller validated the slice lengths, and its count
+    // preserves the existing checkpoint bound independently for each
+    // accumulator.
+    #[cfg(target_arch = "x86_64")]
+    unsafe {
+        if backend == Backend::Avx512VbmiBatch {
+            avx512::accumulate_2x2(sums, matrix, sources)
+        } else {
+            tile::accumulate_2x2(sums, matrix, sources)
+        }
+    };
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    neon::accumulate_2x2(sums, matrix, sources);
 }
 
 #[cfg(test)]

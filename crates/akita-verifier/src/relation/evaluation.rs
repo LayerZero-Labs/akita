@@ -24,6 +24,7 @@ use akita_params::{
 use akita_types::{
     AkitaExpandedSetup, FpExtEncoding, PreparedRelationAddress, SetupContributionPlan,
 };
+use jolt_field::solinas::parallel::*;
 use jolt_field::{CanonicalEncoding, ExtField, Field, MulBaseUnreduced, Ring};
 
 impl<E: Field> RelationMatrixEvaluator<E> {
@@ -39,12 +40,22 @@ impl<E: Field> RelationMatrixEvaluator<E> {
         F: Field + CanonicalEncoding,
         E: FpExtEncoding<F> + Ring + ExtField<F> + MulBaseUnreduced<F>,
     {
+        // The preparation is short and gates the setup scan; run it serially
+        // so that no join inside it waits behind another pool job.
         let prepared = {
             let _span =
                 tracing::info_span!("relation_coefficient_functional_preparation").entered();
-            PreparedDirectRelation::prepare::<F>(self, point, alpha)?
+            akita_algebra::serial_scope::serial(|| {
+                PreparedDirectRelation::prepare::<F>(self, point, alpha)
+            })?
         };
-        Ok(prepared.evaluate_relation_weight::<F>()? + prepared.evaluate_setup::<F>(setup)?)
+        // The structured groups and the setup scan read the same prepared
+        // functional and are independent; the structured error comes first.
+        let (weight, setup) = cfg_join!(|| prepared.evaluate_relation_weight::<F>(), || prepared
+            .evaluate_setup::<F>(setup));
+        let weight = weight?;
+        let setup = setup?;
+        Ok(weight + setup)
     }
 
     /// Evaluate quotient-lift relation weights using an authenticated deferred

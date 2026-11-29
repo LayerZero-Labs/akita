@@ -185,7 +185,12 @@ impl BinaryRootGroupPlan {
                 group.manifest.field_profile().extension_degree(),
             )
             .ok_or_else(admission_error)?;
+            // The roster's common table and its translated prefixes follow
+            // the padded-stride lane arithmetic only, over single-block A.
             if group.manifest.field_profile() != field
+                || descriptor.root_lane_layout()
+                    != crate::root_repacking::RootLaneLayout::PaddedStride
+                || index.a_blocks() != 1
                 || !m.is_power_of_two()
                 || m > 8192
                 || index.columns() > 256

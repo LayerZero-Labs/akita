@@ -82,11 +82,16 @@ impl<E: Field> DirectScan<E> {
     ) -> Result<Self, AkitaError> {
         let mode = match functional {
             PreparedCoefficientFunctional::LiftedPower { alpha } => {
-                let groups = plan
-                    .groups()
-                    .iter()
-                    .map(|group| materialize_lifted_direct_scan_weights(&plan, group, alpha))
-                    .collect::<Result<Vec<_>, _>>()?;
+                // Groups are independent; keep the first error in group order.
+                let materialize =
+                    |group| materialize_lifted_direct_scan_weights(&plan, group, alpha);
+                let materialized: Vec<Result<DirectScanWeights<E>, AkitaError>> =
+                    if akita_algebra::serial_scope::is_serial() {
+                        plan.groups().iter().map(materialize).collect()
+                    } else {
+                        cfg_iter!(plan.groups()).map(materialize).collect()
+                    };
+                let groups = materialized.into_iter().collect::<Result<Vec<_>, _>>()?;
                 DirectScanMode::Lifted { alpha, groups }
             }
             PreparedCoefficientFunctional::ReducedEvaluation {
@@ -328,7 +333,11 @@ where
     // independent role preparations only once their largest output is large.
     const PARALLEL_THRESHOLD: usize = 1 << 14;
     if e_len.max(t_len).max(z_len) >= PARALLEL_THRESHOLD {
-        let (e, (t, z)) = cfg_join!(evaluate_e, || cfg_join!(evaluate_t, evaluate_z));
+        let (e, (t, z)) = if akita_algebra::serial_scope::is_serial() {
+            (evaluate_e(), (evaluate_t(), evaluate_z()))
+        } else {
+            cfg_join!(evaluate_e, || cfg_join!(evaluate_t, evaluate_z))
+        };
         Ok((e?, t?, z?))
     } else {
         Ok((evaluate_e()?, evaluate_t()?, evaluate_z()?))

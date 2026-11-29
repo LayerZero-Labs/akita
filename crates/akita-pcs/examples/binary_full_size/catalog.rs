@@ -10,18 +10,20 @@ use akita_params::{
 };
 use akita_schedules::{RecursiveSetupSearchPolicy, SelectionPolicyId, ValidatedScheduleCatalog};
 use akita_types::binary::{
-    BinaryCommittedGroupManifest, BinaryRootWitnessPlan, OrdinaryNativeRootPlan, PrimeClaimValue,
-    PrimeGroupClaim, PrimePlaneClaim, PrimePlaneManifest,
+    BinaryCommittedGroupManifest, BinaryRootGeometry, BinaryRootWitnessPlan,
+    OrdinaryNativeRootPlan, PrimeClaimValue, PrimeGroupClaim, PrimePlaneClaim, PrimePlaneManifest,
+    RootLaneLayout,
 };
 
 pub(crate) fn plan<C: BinaryRootConfig>(
     log: usize,
     shape: &str,
+    geometry: BinaryRootGeometry,
     carrier: &akita_params::GroupCommitPhaseParams,
     ordinary: Option<akita_params::GroupCommitPhaseParams>,
     dimension: usize,
 ) -> Result<akita_planner::prime_planes::BinaryPrimePlanePrice, AkitaError> {
-    let descriptor = claims::descriptor(log, C::FIELD)?;
+    let descriptor = claims::descriptor(log, C::FIELD, geometry)?;
     let manifest =
         BinaryCommittedGroupManifest::with_field_profile(descriptor.clone(), 0, carrier, C::FIELD)?;
     let claims = usize::from(shape != "binary-claim");
@@ -61,6 +63,7 @@ pub(crate) fn plan<C: BinaryRootConfig>(
     }
     let mut live = 0usize;
     let mut physical = 0usize;
+    let interleaved = canonical.repacking().layout() == RootLaneLayout::InterleavedRuns;
     for (index, segment) in canonical.repacking().segments().iter().enumerate() {
         let natural = checked::product([
             segment.elements,
@@ -70,12 +73,26 @@ pub(crate) fn plan<C: BinaryRootConfig>(
         ])
         .ok_or(AkitaError::InvalidProof)?;
         live = checked::sum([live, natural]).ok_or(AkitaError::InvalidProof)?;
-        physical = checked::sum([physical, canonical.repacking().segment_range(index)?.len()])
-            .ok_or(AkitaError::InvalidProof)?;
-        println!(
-            "witness_segment index={index} natural_cells={natural} physical_cells={}",
-            canonical.repacking().segment_range(index)?.len()
-        );
+        let range = canonical.repacking().segment_range(index)?;
+        if interleaved {
+            println!(
+                "witness_segment index={index} natural_cells={natural} start={} physical_cells={} run_lanes={}",
+                range.start,
+                range.len(),
+                canonical.repacking().run_lanes(index)?
+            );
+        } else {
+            physical = checked::sum([physical, range.len()]).ok_or(AkitaError::InvalidProof)?;
+            println!(
+                "witness_segment index={index} natural_cells={natural} physical_cells={}",
+                range.len()
+            );
+        }
+    }
+    if interleaved {
+        // Cells through the last segment, with the alignment gaps between
+        // runs, rounded up to the live alignment.
+        physical = canonical.repacking().live_len();
     }
     println!("witness natural_cells={live} physical_cells={physical} minimal_domain={} destination_dimension={dimension}",
         canonical.repacking().domain_len());
@@ -93,6 +110,7 @@ pub(crate) fn plan<C: BinaryRootConfig>(
 pub(crate) fn build<C: BinaryRootConfig>(
     log: usize,
     shape: &str,
+    geometry: BinaryRootGeometry,
 ) -> Result<(TrustedScheduleCatalog<C>, ScheduleLookupKey), Box<dyn std::error::Error>> {
     let chunking = ChunkedWitnessCfg::default_non_chunked();
     let policy = policy_of::<C>(chunking);
@@ -170,7 +188,7 @@ pub(crate) fn build<C: BinaryRootConfig>(
         };
         let dimension = first.params.role_dims().d_a();
         let carrier = carrier.unwrap_or(schedule.root.params.own_group().profile);
-        let price = plan::<C>(log, shape, &carrier, ordinary_profile, dimension)?;
+        let price = plan::<C>(log, shape, geometry, &carrier, ordinary_profile, dimension)?;
         let scheduled_domain = akita_params::witness_commitment_domain_len(
             schedule.root.output_witness_len,
             dimension,
@@ -227,4 +245,57 @@ pub(crate) fn build<C: BinaryRootConfig>(
         return Ok((TrustedScheduleCatalog::new(catalog, chunking)?, key));
     }
     Err("no runtime schedule covers the canonical binary witness and typed A prefix".into())
+}
+
+/// Price the binary root witness of `log` carriers against a direct 2^23
+/// carrier profile, without planning the catalog: the rows of large sizes are
+/// priced this way.
+pub(crate) fn price_only<C: BinaryRootConfig>(
+    log: usize,
+    shape: &str,
+    geometry: BinaryRootGeometry,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut policy = policy_of::<C>(ChunkedWitnessCfg::default_non_chunked());
+    policy.recursive_setup_planning = false;
+    policy.selection_policy = SelectionPolicyId::for_policy(false);
+    policy.recursive_setup_search_policy = RecursiveSetupSearchPolicy::Exhaustive;
+    let key = ScheduleLookupKey::single(PolynomialGroupLayout::singleton(23));
+    let direct = akita_planner::find_schedule(
+        &key,
+        C::committed_source_contract()?,
+        &[],
+        &policy,
+        C::ring_challenge_config,
+    )?;
+    let profiles = CommittedGroupBatchProfile {
+        final_group: direct.schedule.root.params.own_group().profile,
+        precommitteds: Vec::new(),
+    };
+    let direct = ValidatedScheduleCatalog::try_new(
+        C::schedule_family_name(),
+        [(profiles, direct.schedule)],
+        &policy,
+        C::ring_challenge_config,
+    )?;
+    let carrier = direct.resolve_key(&key)?.profiles().final_group;
+    let ordinary = if shape == "binary-and-prime-claims-plus-ordinary" {
+        let key = ScheduleLookupKey::single(PolynomialGroupLayout::singleton(log.max(18)));
+        let planned = akita_planner::find_schedule(
+            &key,
+            C::committed_source_contract()?,
+            &[],
+            &policy,
+            C::ring_challenge_config,
+        )?;
+        Some(planned.schedule.root.params.own_group().profile)
+    } else {
+        None
+    };
+    let price = plan::<C>(log, shape, geometry, &carrier, ordinary, 64)?;
+    println!(
+        "typed_a_prefix natural_cells={} required_domain={}",
+        price.typed_prefix.natural_len, price.typed_prefix.domain_len
+    );
+    println!("price_only=true proof_measured=false");
+    Ok(())
 }

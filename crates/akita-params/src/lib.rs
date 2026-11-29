@@ -22,9 +22,9 @@ pub mod schedule_selection;
 pub mod signed_digit;
 pub mod sis;
 pub mod tail_golomb_rice_low_bits;
-mod transcript_grinding;
+pub mod transcript_grinding;
 #[path = "transcript_grinding/plan.rs"]
-mod transcript_grinding_plan;
+pub mod transcript_grinding_plan;
 pub mod wire_limits;
 pub mod witness;
 pub use commitment_slicing::{CommitmentSliceCount, CommitmentSliceGeometry};

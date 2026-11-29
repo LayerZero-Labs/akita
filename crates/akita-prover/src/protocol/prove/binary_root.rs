@@ -123,15 +123,24 @@ where
             polynomial: *claim.polynomial(),
         },
     )?;
-    let carriers = source
-        .downcast_ref::<Vec<u128>>()
-        .ok_or_else(|| AkitaError::Internal("backend field-switch source type mismatch".into()))?;
-    let terminal = crate::binary_field_switch::prove_field_switch(
-        manifest.descriptor(),
-        claim,
-        carriers,
-        grinding.state_mut(),
-    )?;
+    let terminal = if let Some(kernel) = source.downcast_ref::<akita_types::binary::BinaryKernelCarriers>() {
+        crate::binary_field_switch::prove_field_switch_kernel(
+            manifest.descriptor(),
+            claim,
+            kernel,
+            grinding.state_mut(),
+        )?
+    } else {
+        let carriers = source.downcast_ref::<Vec<u128>>().ok_or_else(|| {
+            AkitaError::Internal("backend field-switch source type mismatch".into())
+        })?;
+        crate::binary_field_switch::prove_field_switch(
+            manifest.descriptor(),
+            claim,
+            carriers,
+            grinding.state_mut(),
+        )?
+    };
     drop(span);
     let public = BinaryRootPublic::new(
         manifest,
@@ -191,8 +200,11 @@ where
     for nonce in 0..akita_params::FOLD_RESPONSE_ATTEMPTS {
         let mut preview = grinding.preview_fold_response(site, nonce)?;
         let work = preview.take_work()?;
-        let challenges =
-            binary_root_challenges(&mut PreviewFoldDraw::new(&mut preview), columns, owners)?;
+        let Some(challenges) =
+            binary_root_challenges(&mut PreviewFoldDraw::new(&mut preview), columns, owners)?
+        else {
+            continue;
+        };
         if let Some(witness) = backend.build_root_group(
             proof_session,
             &context,
@@ -213,12 +225,9 @@ where
         &mut ProverFoldDraw::new(grinding.state_mut(), 0, 0),
         columns,
         owners,
-    )?;
-    if challenges != preview_challenges {
-        return Err(AkitaError::Internal(
-            "binary response preview disagrees with replay".into(),
-        ));
-    }
+    )?
+    .filter(|challenges| *challenges == preview_challenges)
+    .ok_or_else(|| AkitaError::Internal("binary response preview disagrees with replay".into()))?;
     grinding.record_fold_challenges(
         0,
         0,
@@ -331,6 +340,7 @@ where
         None => Vec::new(),
     };
     let span = tracing::info_span!("binary_root_relation_compile").entered();
+    let public = public.with_digit_setup(witness_a.digit_setup.clone());
     let (relation, negative_binary_weights) = public.relation(
         &challenges,
         alpha,
@@ -340,9 +350,14 @@ where
         &payload,
         &d_payload,
         ordinary_claim,
-        Some(akita_types::binary::BinaryAOperand::new::<Cfg::Field>(
-            &witness_a.matrix,
-        )),
+        Some(match &witness_a.prepared_a {
+            Some(prepared) => {
+                akita_types::binary::BinaryAOperand::prepared::<Cfg::Field>(prepared)
+            }
+            None => {
+                akita_types::binary::BinaryAOperand::new::<Cfg::Field>(&witness_a.matrix)
+            }
+        }),
     )?;
     drop(witness_a);
     let authentication = public.authentication_batches(&batches)?.map(<[_]>::to_vec);

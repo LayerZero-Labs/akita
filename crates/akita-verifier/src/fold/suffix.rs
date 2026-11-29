@@ -1,5 +1,7 @@
 use super::terminal::verify_terminal_suffix;
-use super::{verify_fold, NextWitness, NextWitnessPlan, PreparedFoldReplay, SetupPrefixOpening};
+use super::{
+    verify_fold_then, NextWitness, NextWitnessPlan, PreparedFoldReplay, SetupPrefixOpening,
+};
 use crate::prepared_cache::TerminalNttCache;
 use crate::stages::opening_claims::{
     finalize_claims, prepare_single_field_suffix_groups, verify_coefficient_packing_suffix_prefix,
@@ -285,7 +287,7 @@ pub(super) fn verify_suffix<F, E>(
     terminal_ntt: &TerminalNttCache,
     grinding: &mut akita_types::VerifierGrinding<'_, '_>,
     schedule: &FoldSchedule,
-    mut current_state: SuffixVerifierState<F, E>,
+    current_state: SuffixVerifierState<F, E>,
     setup_policy: &mut crate::SetupPolicy<'_, '_, E>,
 ) -> Result<(), AkitaError>
 where
@@ -297,37 +299,86 @@ where
         + MulBaseUnreduced<F>
         + ChallengeCodec,
 {
-    for (offset, step) in schedule.recursive_folds.iter().enumerate() {
-        let level = u32::try_from(offset + 1).map_err(|_| AkitaError::InvalidProof)?;
-        if current_state.witness_len != step.input_witness_len {
-            return Err(AkitaError::InvalidProof);
-        }
-        let next = schedule.recursive_folds.get(offset + 1);
-        let prepared = prepare_fold_replay::<F, E>(
-            setup,
-            grinding,
-            level,
-            &current_state,
-            &step.params,
-            step.output_witness_len,
-            next,
-            &schedule.terminal,
-        )?;
-        let output = verify_fold(setup, grinding, prepared, setup_policy)?;
-        current_state = SuffixVerifierState {
-            opening_point: output.challenges,
-            opening: output.opening,
-            witness: output.next_witness,
-            basis: BasisMode::Lagrange,
-            witness_len: step.output_witness_len,
-            setup_prefix_opening: output.setup_prefix_opening,
-        };
-    }
-    verify_terminal_suffix(
+    verify_suffix_from(
+        setup,
         terminal_ntt,
         grinding,
-        u32::try_from(schedule.recursive_folds.len() + 1).map_err(|_| AkitaError::InvalidProof)?,
+        schedule,
+        0,
+        current_state,
+        setup_policy,
+    )
+}
+
+/// Replay the recursive folds from `offset` on, then the terminal. Each fold
+/// hands the rest of the replay to [`verify_fold_then`], which overlaps it
+/// with that fold's deferred Stage 2 output check.
+fn verify_suffix_from<F, E>(
+    setup: &AkitaVerifierSetup<F>,
+    terminal_ntt: &TerminalNttCache,
+    grinding: &mut akita_types::VerifierGrinding<'_, '_>,
+    schedule: &FoldSchedule,
+    offset: usize,
+    current_state: SuffixVerifierState<F, E>,
+    setup_policy: &mut crate::SetupPolicy<'_, '_, E>,
+) -> Result<(), AkitaError>
+where
+    F: Field + CanonicalEncoding + akita_serialization::AkitaSerialize + PseudoMersenne,
+    E: FpExtEncoding<F>
+        + ExtField<F>
+        + Ring
+        + AkitaSerialize
+        + MulBaseUnreduced<F>
+        + ChallengeCodec,
+{
+    let Some(step) = schedule.recursive_folds.get(offset) else {
+        return verify_terminal_suffix(
+            terminal_ntt,
+            grinding,
+            u32::try_from(schedule.recursive_folds.len() + 1)
+                .map_err(|_| AkitaError::InvalidProof)?,
+            &current_state,
+            &schedule.terminal,
+        );
+    };
+    let level = u32::try_from(offset + 1).map_err(|_| AkitaError::InvalidProof)?;
+    if current_state.witness_len != step.input_witness_len {
+        return Err(AkitaError::InvalidProof);
+    }
+    let next = schedule.recursive_folds.get(offset + 1);
+    let prepared = prepare_fold_replay::<F, E>(
+        setup,
+        grinding,
+        level,
         &current_state,
+        &step.params,
+        step.output_witness_len,
+        next,
         &schedule.terminal,
+    )?;
+    drop(current_state);
+    verify_fold_then(
+        setup,
+        grinding,
+        prepared,
+        setup_policy,
+        |grinding, setup_policy, output| {
+            verify_suffix_from(
+                setup,
+                terminal_ntt,
+                grinding,
+                schedule,
+                offset + 1,
+                SuffixVerifierState {
+                    opening_point: output.challenges,
+                    opening: output.opening,
+                    witness: output.next_witness,
+                    basis: BasisMode::Lagrange,
+                    witness_len: step.output_witness_len,
+                    setup_prefix_opening: output.setup_prefix_opening,
+                },
+                setup_policy,
+            )
+        },
     )
 }

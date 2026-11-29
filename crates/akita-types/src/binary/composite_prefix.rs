@@ -28,6 +28,7 @@ pub fn composite_prefix_root_identity(
     prime_owners: &[&[usize]],
 ) -> Result<Vec<u8>, AkitaError> {
     if root.segments().len() > 448
+        || root.layout() != crate::root_repacking::RootLaneLayout::PaddedStride
         || root.domain_len() as u128 > (1u128 << 32)
         || group_segments.is_empty()
         || group_segments.len() > MAX_BLOCKS

@@ -9,18 +9,19 @@
 use std::borrow::Cow;
 
 use akita_algebra::eq_poly::EqPolynomial;
+use akita_algebra::offset_eq::eq_eval_at_index;
 use akita_algebra::ring::ResidueKernelPoint;
 use akita_error::{checked, AkitaError};
 #[cfg(feature = "parallel")]
 use jolt_field::solinas::parallel::*;
-use jolt_field::{cfg_chunks, cfg_iter, Field};
+use jolt_field::{cfg_chunks, cfg_chunks_mut, cfg_iter, Field};
 
 use super::profiles::ProfileBuilder;
 use crate::binary::{
     DigitAuthenticationWeights, DirectAWeights, ImageWeights, ParityRowWeights,
     PartialColumnWeights, PrimePlaneWeights, SourceEvaluationWeights,
 };
-use crate::root_repacking::RootCoefficientRepacking;
+use crate::root_repacking::{RootCoefficientRepacking, RootLaneLayout};
 
 /// Low-block width of the split equality table: one 1024-coefficient lane.
 const LOW_BITS: usize = 10;
@@ -29,9 +30,10 @@ const MAX_HIGH_BITS: usize = 22;
 
 /// Equality weights at one point, split as `eq(r,a) = low[a mod 2^b] * high[a >> b]`.
 ///
-/// Every root coefficient lane has a power-of-two stride of at most 1024 and
-/// starts at a multiple of that stride, so one lane never crosses a low block.
-/// The tables hold `2^b + 2^(n-b)` elements rather than `2^n`.
+/// Every padded-stride root lane has a power-of-two stride of at most 1024
+/// and starts at a multiple of that stride, so one lane never crosses a low
+/// block. Interleaved lanes are evaluated through [`SegmentEq`], built from
+/// the kept point. The tables hold `2^b + 2^(n-b)` elements rather than `2^n`.
 pub(crate) struct RootEq<E: Field> {
     point: Vec<E>,
     low_bits: usize,
@@ -78,19 +80,39 @@ impl<E: Field> RootEq<E> {
             .copied()
             .ok_or(AkitaError::InvalidProof)
     }
+
+    /// The lane and coefficient factors of one interleaved segment.
+    pub(crate) fn segment(&self, lanes: &SegmentLanes) -> Result<SegmentEq<E>, AkitaError> {
+        SegmentEq::new(&self.point, lanes)
+    }
+}
+
+/// How one segment places its lanes ([`RootLaneLayout`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LaneSpacing {
+    /// Lane `l` occupies `stride` addresses from `start + l * stride`; its
+    /// first `degree` hold natural coefficients and the rest are padding.
+    Stride(usize),
+    /// Runs of `W` lanes: coefficient `c` of lane `l` lies at
+    /// `start + (l / W) * W * degree + c * W + l mod W`.
+    Runs(usize),
 }
 
 /// Lane addresses of one single-plane repacking segment.
 ///
-/// A lane is one digit of one element: `stride` consecutive addresses whose
-/// first `degree` hold natural coefficients and the rest are zero padding.
+/// A lane is one digit of one element, numbered `element * digits + digit`.
+/// Under the padded-stride layout a lane is `stride` consecutive addresses
+/// whose first `degree` hold natural coefficients and the rest are zero
+/// padding. Under interleaved runs, coefficient `c` of a lane lies `c * W`
+/// after its first address ([`RootCoefficientRepacking`] states the layout).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct SegmentLanes {
     start: usize,
-    stride: usize,
+    spacing: LaneSpacing,
     degree: usize,
     digits: usize,
     elements: usize,
+    pub(crate) radix: u64,
 }
 
 impl SegmentLanes {
@@ -103,29 +125,75 @@ impl SegmentLanes {
             .get(segment)
             .ok_or(AkitaError::InvalidProof)?;
         let start = repacking.segment_range(segment)?.start;
-        let stride = shape.geometry.padded_coefficient_count();
-        if shape.geometry.coordinate_plane_count() != 1
-            || stride > 1 << LOW_BITS
-            || !start.is_multiple_of(stride)
-        {
-            return Err(AkitaError::InvalidSetup(
-                "structured root weights require aligned single-plane lanes".into(),
-            ));
-        }
+        let spacing = match repacking.layout() {
+            RootLaneLayout::PaddedStride => {
+                let stride = shape.geometry.padded_coefficient_count();
+                if shape.geometry.coordinate_plane_count() != 1
+                    || stride > 1 << LOW_BITS
+                    || !start.is_multiple_of(stride)
+                {
+                    return Err(AkitaError::InvalidSetup(
+                        "structured root weights require aligned single-plane lanes".into(),
+                    ));
+                }
+                LaneSpacing::Stride(stride)
+            }
+            RootLaneLayout::InterleavedRuns => {
+                let run = repacking.run_lanes(segment)?;
+                if shape.geometry.coordinate_plane_count() != 1 || !start.is_multiple_of(run) {
+                    return Err(AkitaError::InvalidSetup(
+                        "structured root weights require aligned single-plane lanes".into(),
+                    ));
+                }
+                LaneSpacing::Runs(run)
+            }
+        };
         Ok(Self {
             start,
-            stride,
+            spacing,
             degree: shape.geometry.polynomial_modulus_dimension(),
             digits: shape.digits,
             elements: shape.elements,
+            radix: 8,
         })
     }
 
     pub(crate) fn start(&self) -> usize {
         self.start
     }
-    pub(crate) fn stride(&self) -> usize {
-        self.stride
+    /// The padded lane stride. Interleaved lanes have none.
+    pub(crate) fn stride(&self) -> Result<usize, AkitaError> {
+        match self.spacing {
+            LaneSpacing::Stride(stride) => Ok(stride),
+            LaneSpacing::Runs(_) => Err(AkitaError::InvalidSetup(
+                "interleaved root lanes have no padded stride".into(),
+            )),
+        }
+    }
+    /// Lanes per interleaved run, or `None` for padded-stride lanes.
+    pub(crate) fn run(&self) -> Option<usize> {
+        match self.spacing {
+            LaneSpacing::Stride(_) => None,
+            LaneSpacing::Runs(run) => Some(run),
+        }
+    }
+    /// Whether the lanes are interleaved in runs.
+    pub(crate) fn is_interleaved(&self) -> bool {
+        self.run().is_some()
+    }
+    /// Address distance between consecutive coefficients of one lane.
+    pub(crate) fn step(&self) -> usize {
+        self.run().unwrap_or(1)
+    }
+    /// One past the last address of the segment's lanes.
+    pub(crate) fn end(&self) -> Result<usize, AkitaError> {
+        let width = match self.spacing {
+            LaneSpacing::Stride(stride) => stride,
+            LaneSpacing::Runs(_) => self.degree,
+        };
+        checked::product([self.elements, self.digits, width])
+            .and_then(|len| checked::sum([self.start, len]))
+            .ok_or(AkitaError::InvalidProof)
     }
     pub(crate) fn degree(&self) -> usize {
         self.degree
@@ -133,19 +201,48 @@ impl SegmentLanes {
     pub(crate) fn digits(&self) -> usize {
         self.digits
     }
+    pub(crate) fn radix(&self) -> u64 {
+        self.radix
+    }
     pub(crate) fn elements(&self) -> usize {
         self.elements
     }
 
-    /// Address of natural coefficient zero in one lane.
-    pub(crate) fn base(&self, element: usize, digit: usize) -> Result<usize, AkitaError> {
+    /// Lane number of one digit of one element.
+    pub(crate) fn lane(&self, element: usize, digit: usize) -> Result<usize, AkitaError> {
         if element >= self.elements || digit >= self.digits {
             return Err(AkitaError::InvalidInput(
                 "root lane index is invalid".into(),
             ));
         }
-        checked::mul_add(element, self.digits, digit)
-            .and_then(|lane| checked::mul_add(lane, self.stride, self.start))
+        checked::mul_add(element, self.digits, digit).ok_or(AkitaError::InvalidProof)
+    }
+
+    /// Address of natural coefficient zero in one lane; coefficient `c` lies
+    /// at this address plus `c * step`.
+    pub(crate) fn base(&self, element: usize, digit: usize) -> Result<usize, AkitaError> {
+        let lane = self.lane(element, digit)?;
+        match self.spacing {
+            LaneSpacing::Stride(stride) => checked::mul_add(lane, stride, self.start),
+            LaneSpacing::Runs(run) => checked::product([lane / run, run, self.degree])
+                .and_then(|offset| checked::sum([self.start, offset, lane % run])),
+        }
+        .ok_or(AkitaError::InvalidProof)
+    }
+
+    /// Address of one natural coefficient of one lane.
+    pub(crate) fn address(
+        &self,
+        element: usize,
+        digit: usize,
+        coefficient: usize,
+    ) -> Result<usize, AkitaError> {
+        if coefficient >= self.degree {
+            return Err(AkitaError::InvalidInput(
+                "root lane coefficient is invalid".into(),
+            ));
+        }
+        checked::mul_add(coefficient, self.step(), self.base(element, digit)?)
             .ok_or(AkitaError::InvalidProof)
     }
 
@@ -163,8 +260,8 @@ impl SegmentLanes {
         }
         let mut scale = value;
         for digit in 0..self.digits {
-            visit(self.base(element, digit)? + offset, scale)?;
-            scale *= E::from_u64(8);
+            visit(self.base(element, digit)? + offset * self.step(), scale)?;
+            scale *= E::from_u64(self.radix);
         }
         Ok(())
     }
@@ -174,25 +271,280 @@ impl SegmentLanes {
     /// This is the digit recomposition of every coefficient of the element,
     /// contracted with the high equality factors. It requires each lane to
     /// start a low block, so that all lanes share the same low factors.
+    /// Interleaved lanes read [`SegmentEq::digit_weights`] instead.
     pub(crate) fn block_digit_weight<E: Field>(
         &self,
         eq: &RootEq<E>,
         element: usize,
     ) -> Result<E, AkitaError> {
+        let stride = self.stride()?;
         let mut sum = E::zero();
         let mut power = E::one();
         for digit in 0..self.digits {
             let base = self.base(element, digit)?;
-            if eq.low_offset(base) != 0 || eq.low().len() < self.stride {
+            if eq.low_offset(base) != 0 || eq.low().len() < stride {
                 return Err(AkitaError::InvalidSetup(
                     "root lane does not start an equality block".into(),
                 ));
             }
             sum += power * eq.high(base)?;
-            power *= E::from_u64(8);
+            power *= E::from_u64(self.radix);
         }
         Ok(sum)
     }
+
+    /// Stream `weight(element, digit, coefficient)` to every lane of the
+    /// elements in `elements`, for the first `coefficients` coefficients.
+    ///
+    /// Groups of about [`VISIT_LANES`] lanes are written coefficient by
+    /// coefficient, so consecutive writes of an interleaved run land on
+    /// consecutive addresses instead of `step` apart.
+    pub(crate) fn visit_elements<E>(
+        &self,
+        elements: std::ops::Range<usize>,
+        coefficients: usize,
+        mut weight: impl FnMut(usize, usize, usize) -> Result<E, AkitaError>,
+        mut visit: impl FnMut(usize, E) -> Result<(), AkitaError>,
+    ) -> Result<(), AkitaError> {
+        if coefficients > self.degree || elements.end > self.elements {
+            return Err(AkitaError::InvalidInput(
+                "root lane visit exceeds the segment".into(),
+            ));
+        }
+        let step = self.step();
+        let group = (VISIT_LANES / self.digits).max(1);
+        let mut bases = Vec::new();
+        bases
+            .try_reserve_exact(group * self.digits)
+            .map_err(|_| AkitaError::InvalidProof)?;
+        for first in elements.clone().step_by(group) {
+            let last = elements.end.min(first + group);
+            bases.clear();
+            for element in first..last {
+                for digit in 0..self.digits {
+                    bases.push((element, digit, self.base(element, digit)?));
+                }
+            }
+            for coefficient in 0..coefficients {
+                let offset = coefficient * step;
+                for &(element, digit, base) in &bases {
+                    visit(base + offset, weight(element, digit, coefficient)?)?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+impl SegmentLanes {
+    /// Add `weight(lane, coefficient)` to the first `coefficients`
+    /// coefficients of every interleaved lane in `lanes` (only the lanes of
+    /// digit `digit`, if given), in parallel.
+    ///
+    /// Each run's coefficient rows are `run` consecutive addresses, so a
+    /// group of consecutive rows is a disjoint slice of the table. One task
+    /// fills a group lane by lane, so the weights of one lane are read for
+    /// consecutive coefficients and each row is written in address order.
+    pub(crate) fn fill_lanes<E: Field>(
+        &self,
+        table: &mut [E],
+        lanes: std::ops::Range<usize>,
+        digit: Option<usize>,
+        coefficients: usize,
+        weight: impl Fn(usize, usize) -> Result<E, AkitaError> + Sync + Send,
+    ) -> Result<(), AkitaError> {
+        let run = self.run().ok_or_else(|| {
+            AkitaError::InvalidSetup("a lane fill needs interleaved lanes".into())
+        })?;
+        let lane_count =
+            checked::product([self.elements, self.digits]).ok_or(AkitaError::InvalidProof)?;
+        if coefficients > self.degree
+            || lanes.end > lane_count
+            || lanes.start > lanes.end
+            || digit.is_some_and(|digit| digit >= self.digits)
+        {
+            return Err(AkitaError::InvalidInput(
+                "root lane fill exceeds the segment".into(),
+            ));
+        }
+        if lanes.is_empty() || coefficients == 0 {
+            return Ok(());
+        }
+        let (step, phase) = match digit {
+            Some(digit) => (self.digits, digit),
+            None => (1, 0),
+        };
+        // Rows per task: 16 for wide runs, more for narrow ones.
+        let group = (FILL_TASK_CELLS / run)
+            .max(FILL_GROUP_ROWS)
+            .min(self.degree.max(1));
+        let run_cells = checked::product([run, self.degree]).ok_or(AkitaError::InvalidProof)?;
+        for index in lanes.start / run..=(lanes.end - 1) / run {
+            let first = index * run;
+            let (low, high) = (lanes.start.max(first), lanes.end.min(first + run));
+            // The first lane of the selected digit at or after `low`.
+            let low = low + (phase + step - low % step) % step;
+            let start =
+                checked::mul_add(index, run_cells, self.start).ok_or(AkitaError::InvalidProof)?;
+            let region = checked::sum([start, run_cells])
+                .and_then(|end| table.get_mut(start..end))
+                .ok_or(AkitaError::InvalidProof)?;
+            cfg_chunks_mut!(region, run * group)
+                .enumerate()
+                .try_for_each(|(chunk, rows)| {
+                    let base = chunk * group;
+                    let count = (rows.len() / run).min(coefficients.saturating_sub(base));
+                    for lane in (low..high).step_by(step) {
+                        let column = lane - first;
+                        for offset in 0..count {
+                            *rows
+                                .get_mut(offset * run + column)
+                                .ok_or(AkitaError::InvalidProof)? += weight(lane, base + offset)?;
+                        }
+                    }
+                    Ok::<(), AkitaError>(())
+                })?;
+        }
+        Ok(())
+    }
+}
+
+/// Coefficient rows one lane fill task writes at least.
+const FILL_GROUP_ROWS: usize = 16;
+/// Cells a lane fill task covers when runs are narrow.
+const FILL_TASK_CELLS: usize = 4096;
+
+/// Lanes a prover stream writes per coefficient before moving to the next.
+const VISIT_LANES: usize = 256;
+
+/// Equality weights of one interleaved segment's lanes at one point.
+///
+/// Lane `l`'s coefficient `c` lies at `start + (l / W) W N + c W + l mod W`,
+/// and `start` is a multiple of `W`, so
+/// `eq(r, address) = eq(r_[0,w), l mod W) * eq(r_[w,n), start / W + (l / W) N + c)`.
+/// The first factor is the lane factor; the second is the coefficient vector
+/// shared by every lane of run `l / W`. Building both costs `W`
+/// multiplications for the lane table and about `N + n` per run.
+pub(crate) struct SegmentEq<E: Field> {
+    lanes: SegmentLanes,
+    run: usize,
+    lane_eq: Vec<E>,
+    coefficients: Vec<Vec<E>>,
+}
+
+impl<E: Field> SegmentEq<E> {
+    pub(crate) fn new(point: &[E], lanes: &SegmentLanes) -> Result<Self, AkitaError> {
+        let run = lanes.run().ok_or_else(|| {
+            AkitaError::InvalidSetup("segment equality factors need interleaved lanes".into())
+        })?;
+        let lane_bits = run.trailing_zeros() as usize;
+        let (lane_point, rest) = point
+            .get(..lane_bits)
+            .zip(point.get(lane_bits..))
+            .ok_or(AkitaError::InvalidProof)?;
+        let low_bits = rest.len().min(LOW_BITS);
+        let (low_point, high_point) = rest.split_at(low_bits);
+        let low = EqPolynomial::evals(low_point)?;
+        let mask = low.len() - 1;
+        let lane_count =
+            checked::product([lanes.elements, lanes.digits]).ok_or(AkitaError::InvalidProof)?;
+        let runs = checked::exact_div(lane_count, run).ok_or(AkitaError::InvalidProof)?;
+        let mut coefficients = Vec::new();
+        coefficients
+            .try_reserve_exact(runs)
+            .map_err(|_| AkitaError::InvalidProof)?;
+        for index in 0..runs {
+            let first = checked::mul_add(index, lanes.degree, lanes.start / run)
+                .ok_or(AkitaError::InvalidProof)?;
+            let end = checked::sum([first, lanes.degree]).ok_or(AkitaError::InvalidProof)?;
+            let mut vector = Vec::new();
+            vector
+                .try_reserve_exact(lanes.degree)
+                .map_err(|_| AkitaError::InvalidProof)?;
+            let mut block: Option<(usize, E)> = None;
+            for address in first..end {
+                let high = address >> low_bits;
+                let factor = match block {
+                    Some((current, factor)) if current == high => factor,
+                    _ => {
+                        // Every address lies inside the point's domain.
+                        if checked::pow2(high_point.len()).is_none_or(|bound| high >= bound) {
+                            return Err(AkitaError::InvalidProof);
+                        }
+                        let factor = eq_eval_at_index(high_point, high);
+                        block = Some((high, factor));
+                        factor
+                    }
+                };
+                vector.push(*low.get(address & mask).ok_or(AkitaError::InvalidProof)? * factor);
+            }
+            coefficients.push(vector);
+        }
+        Ok(Self {
+            lanes: *lanes,
+            run,
+            lane_eq: EqPolynomial::evals(lane_point)?,
+            coefficients,
+        })
+    }
+
+    /// Run and lane factor of one digit of one element.
+    pub(crate) fn lane(&self, element: usize, digit: usize) -> Result<(usize, E), AkitaError> {
+        let lane = self.lanes.lane(element, digit)?;
+        let factor = self
+            .lane_eq
+            .get(lane % self.run)
+            .copied()
+            .ok_or(AkitaError::InvalidProof)?;
+        Ok((lane / self.run, factor))
+    }
+
+    /// The coefficient factors shared by every lane of one run.
+    pub(crate) fn coefficients(&self, run: usize) -> Result<&[E], AkitaError> {
+        self.coefficients
+            .get(run)
+            .map(Vec::as_slice)
+            .ok_or(AkitaError::InvalidProof)
+    }
+
+    pub(crate) fn runs(&self) -> usize {
+        self.coefficients.len()
+    }
+
+    /// Visit `(run, sum_d 8^d * lane factor)` over one element's digit lanes,
+    /// once per run they touch: the digit recomposition of every coefficient,
+    /// contracted with the lane factors.
+    pub(crate) fn digit_weights(
+        &self,
+        element: usize,
+        mut visit: impl FnMut(usize, E) -> Result<(), AkitaError>,
+    ) -> Result<(), AkitaError> {
+        let mut current: Option<(usize, E)> = None;
+        let mut power = E::one();
+        for digit in 0..self.lanes.digits {
+            let (run, factor) = self.lane(element, digit)?;
+            current = match current {
+                Some((open, sum)) if open == run => Some((open, sum + power * factor)),
+                Some((open, sum)) => {
+                    visit(open, sum)?;
+                    Some((run, power * factor))
+                }
+                None => Some((run, power * factor)),
+            };
+            power *= E::from_u64(self.lanes.radix);
+        }
+        match current {
+            Some((run, sum)) => visit(run, sum),
+            None => Ok(()),
+        }
+    }
+}
+
+/// `scale * radix^d` for each of `digits` digits.
+pub(crate) fn digit_powers<E: Field>(digits: usize, radix: u64, scale: E) -> Vec<E> {
+    std::iter::successors(Some(scale), |&power| Some(power * E::from_u64(radix)))
+        .take(digits)
+        .collect()
 }
 
 /// Units a family weighs at once before streaming them; bounds the buffer.
@@ -228,6 +580,20 @@ pub(crate) enum RootWeightFamily<E: Field> {
 }
 
 impl<E: Field> RootWeightFamily<E> {
+    /// Whether this family addresses interleaved root lanes. Block profiles
+    /// of such a table come from its materialized weights.
+    pub(crate) fn reads_interleaved_lanes(&self) -> bool {
+        match self {
+            Self::DirectA(direct) => direct.is_interleaved(),
+            Self::Image(image) => image.is_interleaved(),
+            Self::Prime(prime) => prime.is_interleaved(),
+            Self::ParityRows(rows) => rows.is_interleaved(),
+            Self::PartialColumns(columns) => columns.is_interleaved(),
+            Self::Authentication(authentication) => authentication.is_interleaved(),
+            Self::Translated(_) | Self::SourceEvaluation(_) => false,
+        }
+    }
+
     pub(crate) fn table_len(&self) -> usize {
         match self {
             Self::DirectA(direct) => direct.table_len(),
@@ -280,6 +646,22 @@ impl<E: Field> RootWeightFamily<E> {
         &self,
         mut visit: impl FnMut(usize, E) -> Result<(), AkitaError>,
     ) -> Result<(), AkitaError> {
+        // Interleaved lanes stream coefficient-major within lane groups.
+        match self {
+            Self::DirectA(direct) if direct.is_interleaved() => {
+                let _span = tracing::info_span!("root_weights_visit_direct_a").entered();
+                return direct.visit_interleaved(visit);
+            }
+            Self::Image(image) if image.is_interleaved() => {
+                let _span = tracing::info_span!("root_weights_visit_image").entered();
+                return image.visit_interleaved(visit);
+            }
+            Self::Prime(prime) if prime.is_interleaved() => {
+                let _span = tracing::info_span!("root_weights_visit_prime").entered();
+                return prime.visit_interleaved(visit);
+            }
+            _ => {}
+        }
         let mut recompose = |lanes: &SegmentLanes, element, offset, value| {
             lanes.recompose(element, offset, value, &mut visit)
         };
@@ -319,9 +701,59 @@ impl<E: Field> RootWeightFamily<E> {
         }
     }
 
+    /// One past the largest address this family weighs.
+    pub(crate) fn address_end(&self) -> Result<usize, AkitaError> {
+        match self {
+            Self::DirectA(direct) => direct.address_end(),
+            Self::Image(image) => image.address_end(),
+            Self::Prime(prime) => prime.address_end(),
+            Self::ParityRows(rows) => rows.address_end(),
+            Self::PartialColumns(columns) => columns.address_end(),
+            Self::Authentication(authentication) => authentication.address_end(),
+            Self::Translated(lanes) => lanes.address_end(),
+            Self::SourceEvaluation(source) => source.address_end(),
+        }
+    }
+
+    /// Add every term to a dense table: families on interleaved lanes fill
+    /// their runs in parallel; the others stream through [`Self::visit`].
+    pub(crate) fn fill(&self, table: &mut [E]) -> Result<(), AkitaError> {
+        match self {
+            Self::DirectA(direct) if direct.is_interleaved() => {
+                let _span = tracing::info_span!("root_weights_fill_direct_a").entered();
+                direct.fill_interleaved(table)
+            }
+            Self::Image(image) if image.is_interleaved() => {
+                let _span = tracing::info_span!("root_weights_fill_image").entered();
+                image.fill_interleaved(table)
+            }
+            Self::Prime(prime) if prime.is_interleaved() => {
+                let _span = tracing::info_span!("root_weights_fill_prime").entered();
+                prime.fill_interleaved(table)
+            }
+            Self::ParityRows(rows) if rows.is_interleaved() => {
+                let _span = tracing::info_span!("root_weights_fill_parity_rows").entered();
+                rows.fill_interleaved(table)
+            }
+            Self::Authentication(authentication) if authentication.is_interleaved() => {
+                let _span = tracing::info_span!("root_weights_fill_authentication").entered();
+                authentication.fill_interleaved(table)
+            }
+            _ => self.visit(|address, weight| {
+                *table.get_mut(address).ok_or(AkitaError::InvalidProof)? += weight;
+                Ok(())
+            }),
+        }
+    }
+
     /// Add this family to block profiles. Recomposed families add one
     /// profile per element; the others add per-address weights by lane.
     pub(crate) fn emit(&self, profiles: &mut ProfileBuilder<E>) -> Result<(), AkitaError> {
+        // Interleaved lanes share no per-element profile; their weights are
+        // added address by address.
+        if self.reads_interleaved_lanes() {
+            return self.visit(|address, value| profiles.add(address, value));
+        }
         match self {
             Self::DirectA(direct) => {
                 let _span = tracing::info_span!("root_weights_emit_direct_a").entered();
@@ -439,6 +871,15 @@ impl<E: Field> TranslatedLanes<E> {
 
     pub(crate) fn table_len(&self) -> usize {
         self.table_len
+    }
+
+    /// One past the largest address of every copy of every lane.
+    pub(crate) fn address_end(&self) -> Result<usize, AkitaError> {
+        self.copies
+            .iter()
+            .map(|&(base, _)| checked::sum([base, self.span]))
+            .try_fold(0usize, |last, end| end.map(|end| last.max(end)))
+            .ok_or(AkitaError::InvalidProof)
     }
 
     pub(crate) fn evaluate(&self, eq: &RootEq<E>) -> Result<E, AkitaError> {

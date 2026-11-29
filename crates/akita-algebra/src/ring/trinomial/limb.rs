@@ -71,6 +71,8 @@ mod accumulator;
 pub(super) mod arithmetic;
 #[cfg(target_arch = "x86_64")]
 mod avx2;
+#[cfg(target_arch = "x86_64")]
+mod avx512;
 mod backend;
 mod gather;
 mod interleaved;
@@ -112,6 +114,7 @@ fn canonical_slots(slots: &TrinomialLimbSlots) -> [i32; DEGREE] {
 pub struct TrinomialLimbDomain {
     backend: Backend,
     arithmetic: Arithmetic,
+    primitive_root: u32,
     interleaved_first_level: OnceLock<Box<[[[i32; 3 * LANES]; 256]]>>,
     evaluation: [[i32; LANES]; LANES],
     interpolation: [[i32; LANES]; LANES],
@@ -172,6 +175,14 @@ impl TrinomialLimbDomain {
             .ok_or(TrinomialError::LimbInput {
                 reason: "prime does not supply a primitive 1944th root",
             })?;
+        if arithmetic.pow(root, 1944) != 1
+            || arithmetic.pow(root, 972) == 1
+            || arithmetic.pow(root, 648) == 1
+        {
+            return Err(TrinomialError::LimbInput {
+                reason: "invalid primitive 1944th root",
+            });
+        }
         let twiddle = |exponent| {
             Twiddle::new(
                 arithmetic,
@@ -253,6 +264,7 @@ impl TrinomialLimbDomain {
         Ok(Self {
             backend: selected_backend(),
             arithmetic,
+            primitive_root: root,
             interleaved_first_level: OnceLock::new(),
             evaluation,
             interpolation,
@@ -266,6 +278,11 @@ impl TrinomialLimbDomain {
     /// The modulus of this domain.
     pub fn prime(&self) -> u32 {
         self.arithmetic.prime
+    }
+
+    /// Primitive 1944th root defining this canonical slot basis.
+    pub fn primitive_root(&self) -> u32 {
+        self.primitive_root
     }
 
     /// Create zero slots with this domain's prime tag.

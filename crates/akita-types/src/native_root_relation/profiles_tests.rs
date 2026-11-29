@@ -86,7 +86,10 @@ fn lanes_add_like_per_address_terms() {
             terms.add(base + offset, value(lane, offset)).unwrap();
         }
     }
-    assert_eq!(lanes.finish().take_dense(), terms.finish().take_dense());
+    assert_eq!(
+        lanes.finish().unwrap().take_dense(),
+        terms.finish().unwrap().take_dense()
+    );
 }
 
 /// Interval runs fill the same table as per-address terms, with overlapping
@@ -123,7 +126,10 @@ fn intervals_add_like_per_address_terms() {
             terms.add(start + offset, value(interval, offset)).unwrap();
         }
     }
-    assert_eq!(runs.finish().take_dense(), terms.finish().take_dense());
+    assert_eq!(
+        runs.finish().unwrap().take_dense(),
+        terms.finish().unwrap().take_dense()
+    );
     let mut outside = ProfileBuilder::<F>::new(1 << 12, 3).unwrap();
     assert!(outside
         .add_intervals(&[(4_090, 7)], |_, _, _| Ok(()))

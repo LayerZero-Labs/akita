@@ -6,6 +6,7 @@ use akita_types::GrindingReplay;
 use jolt_field::AdditiveGroup;
 
 mod commitment;
+mod opening_preparation;
 pub(super) use commitment::{commit_next_witness, CommittedNextWitness};
 
 use akita_params::{InnerCommitSecurityRoute, OpeningClaimsLayout};
@@ -136,120 +137,23 @@ where
     // fold-evaluate its claim polynomials, and derive scalar openings before
     // leaving the typed dispatch arm. Typed fold outputs cross the boundary
     // only through D-free `PreparedOpeningPoint` / `RingVec` carriers.
-    let opening_batch = trace_opening_batch.clone();
-    let opening_method = level_params.opening_method();
-    if !matches!(opening_method, akita_params::OpeningMethod::EvaluationTrace)
-        && reduction.is_some()
-    {
-        return Err(AkitaError::Internal(
-            "coefficient packing cannot consume an extension-opening reduction".into(),
-        ));
-    }
-    let final_group_index = level_params.validate_opening_batch(&opening_batch)?;
-    let mut requests = Vec::with_capacity(opening_batch.num_groups());
-    for (group_index, group_lp) in level_params.groups().iter().enumerate() {
-        let ring_dimension = group_lp.inner_commit_matrix_params().ring_dimension();
-        let group_alpha_bits = ring_dimension.trailing_zeros() as usize;
-        let group_protocol_point = protocol_points.get(group_index).ok_or_else(|| {
-            AkitaError::Internal("fold protocol point is missing for opening group".into())
-        })?;
-        if matches!(
-            group_lp.opening_method(),
-            akita_params::OpeningMethod::EvaluationTrace
-        ) {
-            let target_len = akita_error::checked::sum([
-                group_alpha_bits,
-                group_lp.position_index_bits(),
-                group_lp.block_index_bits(),
-            ])
-            .ok_or_else(|| AkitaError::Internal("group opening point length overflow".into()))?;
-            let allow_short_point = pad_base_evals && group_index == final_group_index;
-            if group_protocol_point.len() > target_len
-                || (!allow_short_point && group_protocol_point.len() != target_len)
-            {
-                return Err(AkitaError::Internal(format!(
-                    "fold protocol point dimension mismatch: expected {target_len}, actual {}",
-                    group_protocol_point.len(),
-                )));
-            }
-        }
-        let source = *block_claims.group(group_index)?;
-        let logical_len = match source {
-            OpeningSource::Commitment(h) => 1usize
-                .checked_shl(u32::try_from(h.metadata().num_vars()).map_err(|_| {
-                    AkitaError::Internal("commitment handle variable count exceeds u32".into())
-                })?)
-                .ok_or_else(|| {
-                    AkitaError::Internal("commitment handle logical length overflow".into())
-                })?,
-            OpeningSource::Witness(h) => h.manifest().logical_len(),
-        };
-        let plan = crate::backend::ValidatedRecursiveGroupOpeningPlan::new(
-            group_protocol_point,
+    let (prepared_group_openings, scalar_openings) =
+        opening_preparation::prepare_openings::<F, E, B>(
+            opening,
+            &block_claims,
+            &protocol_points,
+            level_params,
             basis,
-            ring_dimension,
-            group_lp.num_positions_per_block(),
-            group_lp.num_live_blocks(),
-            group_alpha_bits,
-            group_lp.opening_method(),
-            logical_len,
-        );
-        requests.push(crate::backend::GroupOpeningRequest {
-            context: context.for_group(group_index),
-            source,
-            plan,
-        });
-    }
-    let prepared_group_openings = backend.prepare_openings(session, &requests)?;
-    if prepared_group_openings.len() != requests.len() {
-        return Err(AkitaError::InvalidSize {
-            expected: requests.len(),
-            actual: prepared_group_openings.len(),
-        });
-    }
-    let mut scalar_openings = Vec::with_capacity(opening_batch.num_total_polynomials());
-    for (group_index, prepared) in prepared_group_openings.iter().enumerate() {
-        if prepared.scalar_openings().len()
-            != opening_batch.group_layout(group_index)?.num_polynomials()
-        {
-            return Err(AkitaError::Internal(
-                "fold backend scalar opening count differs from group layout".into(),
-            ));
-        }
-        if reduction.is_none() {
-            let claims = block_claims
-                .opening_claims()
-                .groups()
-                .get(group_index)
-                .ok_or_else(|| {
-                    AkitaError::Internal("fold opening claim group is missing".into())
-                })?;
-            if prepared.scalar_openings() != claims.evaluations() {
-                // Level 0 carries caller claims; later levels carry prover-generated claims.
-                return Err(if level == 0 {
-                    AkitaError::InvalidInput(
-                        "claimed evaluation differs from the committed polynomial opening".into(),
-                    )
-                } else {
-                    AkitaError::Internal(
-                        "fold scalar opening differs from the generated recursive claim".into(),
-                    )
-                });
-            }
-        }
-        if pad_base_evals {
-            akita_transcript::public_extensions::<F, E, _>(
-                grinding.state_mut(),
-                akita_types::FoldSite::GroupPoint {
-                    level,
-                    group: group_index,
-                }
-                .id()?,
-                requests[group_index].plan.point(),
-            )?;
-        }
-        scalar_openings.extend_from_slice(prepared.scalar_openings());
-    }
+            pad_base_evals,
+            reduction.is_none(),
+            |group, point| {
+                akita_transcript::public_extensions::<F, E, _>(
+                    grinding.state_mut(),
+                    akita_types::FoldSite::GroupPoint { level, group }.id()?,
+                    point,
+                )
+            },
+        )?;
     if reduction.is_none() {
         akita_transcript::public_extensions::<F, E, _>(
             grinding.state_mut(),

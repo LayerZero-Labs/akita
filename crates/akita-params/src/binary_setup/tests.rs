@@ -647,3 +647,84 @@ fn p64_digit_ranks_cover_actual_widths_and_role_boundaries() {
         assert!(field.digit_commitment_rank(role, usize::MAX).is_err());
     }
 }
+
+/// P128 keeps its frozen two B/D rows up to the generated rank-two cutoff of
+/// the 128-bit table and fails closed one column beyond it. The binary roots
+/// use B widths `243 C P G` (497,664..3,981,312 at `2^29..2^32` with the
+/// default blocks) and D width 2592, far below it.
+#[test]
+fn p128_digit_rank_stays_two_and_fails_closed_above_the_certified_width() {
+    use crate::sis::{generated_sis_max_widths, SisModulusProfileId, SisSecurityPolicyId};
+    // The 2^128 - 275 profile reads the rows of its row owner; the cutoff is
+    // read from the generated row itself.
+    assert_eq!(
+        SisModulusProfileId::Q128Offset275.row_owner(),
+        SisModulusProfileId::Q128OffsetA7F7
+    );
+    let generated = generated_sis_max_widths(
+        SisSecurityPolicyId::Quantum169BitADPS16,
+        SisModulusProfileId::Q128OffsetA7F7,
+        64,
+        7,
+    )
+    .unwrap();
+    assert_eq!(generated[1], P128_DIGIT_COMMITMENT_MAX_WIDTH as u64);
+    let field = BinaryFieldProfile::P128;
+    for role in [
+        SetupStreamRole::ImageCommitment,
+        SetupStreamRole::WitnessCommitment,
+    ] {
+        for width in [
+            1,
+            2592,
+            generated[0] as usize,
+            generated[0] as usize + 1,
+            243 * 1024,
+            243 * 1024 * 16,
+            243 * 1024 * 32,
+            // 95,551,488: 170.9 bits exact.
+            243 * 1024 * 384,
+            P128_DIGIT_COMMITMENT_MAX_WIDTH,
+        ] {
+            assert_eq!(
+                field.digit_commitment_rank(role, width).unwrap(),
+                2,
+                "{width}"
+            );
+        }
+        for width in [
+            P128_DIGIT_COMMITMENT_MAX_WIDTH + 1,
+            // 2^29 with A blocks of 256 rows (G = 512): 165.6 bits exact.
+            243 * 1024 * 512,
+            // 2^32 with A blocks of 256 rows (G = 4096): 132 bits exact.
+            243 * 1024 * 4096,
+            usize::MAX,
+        ] {
+            assert!(matches!(
+                field.digit_commitment_rank(role, width),
+                Err(AkitaError::InvalidSetup(_))
+            ));
+        }
+        assert!(field.digit_commitment_rank(role, 0).is_err());
+    }
+}
+
+#[test]
+fn multiblock_setup_sponge_matches_independent_shake_at_rate_boundaries() {
+    use shake::digest::{ExtendableOutput, Update, XofReader};
+    let message = [0xA5u8; 4096];
+    for length in [0, 1, 135, 136, 137, 271, 272, 273, 4096] {
+        let mut reference = shake::Shake256::default();
+        reference.update(&message[..length]);
+        let mut reference = reference.finalize_xof();
+        let (head, tail) = message[..length].split_at(length / 2);
+        let mut actual = ShakeSqueeze::new_multiblock(&[head, tail]).unwrap();
+        for width in [1, 135, 136, 137, 1024] {
+            let mut expected = vec![0; width];
+            let mut observed = vec![0; width];
+            reference.read(&mut expected);
+            actual.read(&mut observed);
+            assert_eq!(observed, expected);
+        }
+    }
+}

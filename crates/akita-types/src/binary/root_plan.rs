@@ -8,21 +8,24 @@ use jolt_field::Field;
 use super::{
     binary_scalar_geometry, BinaryEvaluationBounds, BinaryEvaluationSegments, BinaryResidualBounds,
     BinaryScalarChallengeSource, BinarySourceDescriptor, BinaryTerminalClaim,
-    BINARY_PARITY_CARRY_DIGITS, BINARY_VALUE_CARRY_DIGITS,
 };
 use crate::native_root_relation::NativeRootWeights;
 
 #[path = "root_projection_weights.rs"]
-mod projection_weights;
+pub(super) mod projection_weights;
 use crate::root_repacking::{RootCoefficientRepacking, RootRepackingSegment};
-pub use projection_weights::{binary_direct_a_weights, BinaryAOperand};
+pub use projection_weights::{binary_direct_a_weights, BinaryAOperand, PreparedBinaryA};
 pub(crate) use projection_weights::{DirectAWeights, ImageWeights};
 
 /// One public layout shared by A, parity, value, range and successor checks.
 ///
 /// Its word segments are response, image, U, parity carry and value carry.
-/// Selected prime and ordinary segments follow. P64 appends the coefficient
-/// quotient segment last, with one degree-648 element per owner and A row.
+/// Response elements are polynomial-major ring rows; images are
+/// A-owner-major ([`BinarySourceDescriptor::a_owners`]), then column, then A
+/// row. Selected prime and ordinary segments follow. P64 appends the
+/// coefficient quotient segment last, with one degree-648 element per A owner
+/// and A row.
+/// The descriptor fixes the lane layout of every segment.
 /// All later coefficient maps address this plan; enlarging its domain preserves
 /// every live address and adds padding cells that no root row reads. Honest
 /// construction writes zero there; the range check, the successor's
@@ -40,6 +43,8 @@ pub struct BinaryRootWitnessPlan {
 impl BinaryRootWitnessPlan {
     /// Compile a selected field and view layout, without admitting a runtime root.
     /// Quotients follow every selected source segment; they are never part of D.
+    /// Roots above `2^26` carriers or of several A blocks admit only the
+    /// evidenced identity ([`super::admit_large_root_identity`]).
     pub fn for_profile(
         descriptor: &BinarySourceDescriptor,
         rank: usize,
@@ -64,14 +69,25 @@ impl BinaryRootWitnessPlan {
                 "invalid binary plane selection".into(),
             ));
         }
+        super::admit_large_root_identity(descriptor, field_profile, prime_planes, false)?;
         let columns = descriptor.index_map().columns();
         let scalar_rows = checked::exact_div(descriptor.index_map().padded_carriers(), columns)
             .ok_or(AkitaError::InvalidProof)?;
         let ring_rows = checked::exact_div(scalar_rows, 4).ok_or(AkitaError::InvalidProof)?;
         let owners = descriptor.polynomials().len();
-        let projection_bounds =
-            BinaryResidualBounds::for_profile(ring_rows, columns, rank, owners, field_profile)?;
-        BinaryEvaluationBounds::new(scalar_rows, columns, field_profile.modulus())?;
+        // The A identity runs per A owner (polynomial and A block) over the
+        // block's ring rows; the claim side stays per polynomial.
+        let a_owners = descriptor.a_owners();
+        let projection_bounds = BinaryResidualBounds::for_profile(
+            descriptor.index_map().a_block_rows(),
+            columns,
+            rank,
+            a_owners,
+            field_profile,
+            super::binary_projection_max_bytes(ring_rows),
+        )?;
+        let evaluation =
+            BinaryEvaluationBounds::new(scalar_rows, columns, field_profile.modulus())?;
         let ring = RelationRowGeometry::for_polynomial(
             RelationPolynomial::minus_trinomial(648)?,
             1,
@@ -86,7 +102,7 @@ impl BinaryRootWitnessPlan {
             },
             RootRepackingSegment {
                 geometry: ring,
-                elements: checked::product([owners, columns, rank])
+                elements: checked::product([a_owners, columns, rank])
                     .ok_or(AkitaError::InvalidProof)?,
                 digits: 8,
             },
@@ -100,12 +116,12 @@ impl BinaryRootWitnessPlan {
             RootRepackingSegment {
                 geometry: scalar,
                 elements: owners,
-                digits: BINARY_PARITY_CARRY_DIGITS,
+                digits: evaluation.parity_carry_digits,
             },
             RootRepackingSegment {
                 geometry: scalar,
                 elements: owners,
-                digits: BINARY_VALUE_CARRY_DIGITS,
+                digits: evaluation.value_carry_digits,
             },
         ]);
         if prime_planes > 0 {
@@ -119,7 +135,7 @@ impl BinaryRootWitnessPlan {
         if let Some(bounds) = projection_bounds.quotient() {
             segments.push(RootRepackingSegment {
                 geometry: ring,
-                elements: checked::product([owners, rank]).ok_or(AkitaError::InvalidProof)?,
+                elements: checked::product([a_owners, rank]).ok_or(AkitaError::InvalidProof)?,
                 digits: bounds.digits,
             });
         }
@@ -129,7 +145,11 @@ impl BinaryRootWitnessPlan {
             projection_bounds,
             field_profile,
             prime_planes,
-            repacking: RootCoefficientRepacking::new(segments, destination_ring_dimension)?,
+            repacking: RootCoefficientRepacking::new_with_layout(
+                segments,
+                destination_ring_dimension,
+                descriptor.root_lane_layout(),
+            )?,
         })
     }
 
@@ -202,12 +222,31 @@ impl BinaryRootWitnessPlan {
         Ok(self)
     }
 
+    /// This root's coefficient map `base` addresses up a common table of
+    /// `domain_len` addresses: one slot of a grouped root
+    /// ([`RootCoefficientRepacking::rebased`]).
+    pub fn rebased(mut self, base: usize, domain_len: usize) -> Result<Self, AkitaError> {
+        if self.prime_planes != 0 || self.repacking.base() != 0 {
+            return Err(AkitaError::InvalidInput(
+                "a grouped slot is a word-only root at address zero".into(),
+            ));
+        }
+        self.repacking = self.repacking.rebased(base, domain_len)?;
+        Ok(self)
+    }
+
     /// Append one admitted ordinary source's complete commitment preimage
     /// before selecting the common outgoing coefficient domain.
     pub fn with_ordinary(
         mut self,
         ordinary: &super::OrdinaryNativeRootPlan,
     ) -> Result<Self, AkitaError> {
+        super::admit_large_root_identity(
+            &self.descriptor,
+            self.field_profile,
+            self.prime_planes,
+            true,
+        )?;
         let first = self.ordinary_first_segment();
         if ordinary
             .profile()
@@ -231,8 +270,11 @@ impl BinaryRootWitnessPlan {
         let quotient = self.quotient_segment().and_then(|_| segments.pop());
         segments.extend_from_slice(ordinary.segments());
         segments.extend(quotient);
-        self.repacking =
-            RootCoefficientRepacking::new(segments, self.repacking.destination_ring_dimension())?;
+        self.repacking = RootCoefficientRepacking::new_with_layout(
+            segments,
+            self.repacking.destination_ring_dimension(),
+            self.repacking.layout(),
+        )?;
         Ok(self)
     }
 

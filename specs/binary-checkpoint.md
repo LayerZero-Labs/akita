@@ -76,6 +76,14 @@ integer coefficients lie in [-9,586,980,7,190,235]. In particular the malicious
 bound is BT=9,586,980, not B_A. The outer commitment binds all image digits using
 the ordinary P-field commitment.
 
+Block rows (`specs/binary-source-block-rows.md`): when the descriptor fixes an A
+block width m_A < m, A has m_A columns and is applied to each of the G = m/m_A
+blocks of m_A ring rows of every column; the image T_(g,b) of block g of column b
+replaces T_b, the A identity and its residual hold per block (rank r per block,
+batched by independent projection rows), and the column challenges are shared by
+the blocks. Theorems 2 and 3 then apply per block with m replaced by m_A (Lemma A
+and Lemma B there); Theorems 1, 4 and 5 read whole columns and are unchanged.
+
 A four-digit response z has interval [-2340,1755], magnitude BZ=2340 and
 diameter Delta=4095. Let S46 contain exactly one signed polynomial for every
 support of size at most 46 in {0,...,161}; signs are a deterministic function

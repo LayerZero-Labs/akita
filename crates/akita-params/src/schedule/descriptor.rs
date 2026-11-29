@@ -66,6 +66,31 @@ impl FoldSchedule {
         Ok(())
     }
 
+    /// Canonical bytes of the suffix alone: every recursive fold and the
+    /// terminal, with the encoders of [`Self::canonical_descriptor_bytes`]
+    /// (its bytes after the root fold), and the accumulated root prefix. A
+    /// grouped binary root's class pins this suffix whatever its root.
+    pub fn canonical_suffix_descriptor_bytes(&self) -> Vec<u8> {
+        let mut bytes = b"akita/schedule-suffix/v1".to_vec();
+        push_usize(&mut bytes, self.recursive_folds.len());
+        for fold in &self.recursive_folds {
+            append_recursive_fold_descriptor_bytes(
+                &mut bytes,
+                &fold.params,
+                fold.params.payload_mode,
+                &fold.params.open().matrix,
+                &fold.params.fold_challenge_config(),
+                fold.params.setup_prefix(),
+                WitnessChunkDescriptor(fold.params.witness_chunk.num_chunks),
+                fold.input_witness_len,
+                fold.output_witness_len,
+            );
+        }
+        self.terminal.append_descriptor_bytes(&mut bytes);
+        push_usize(&mut bytes, self.root_accumulated_setup_prefix_len);
+        bytes
+    }
+
     pub fn append_descriptor_bytes(&self, bytes: &mut Vec<u8>) {
         // Schedule descriptor epoch for the unified group ownership format.
         bytes.push(2);

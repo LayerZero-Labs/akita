@@ -15,7 +15,8 @@ use jolt_field::{Prime128Offset275, Ring};
 use super::{
     BinaryAOperand, BinaryAProduct, BinaryCommittedGroupManifest, BinaryIndexMap, BinaryRootPublic,
     BinarySourceDescriptor, BinaryTerminalClaim, BinaryTypedPrefix, PrimeGroupClaim,
-    PrimePlaneClaim, PrimePlaneManifest, TypedPrefixWeights, BINARY_PROJECTION_COUNT,
+    PrimePlaneClaim, PrimePlaneManifest, RootLaneLayout, TypedPrefixWeights,
+    BINARY_PROJECTION_COUNT,
 };
 use crate::native_root_relation::NativeRootWeights;
 use crate::AkitaSetupDescriptor;
@@ -51,6 +52,8 @@ pub(crate) struct Shape {
     pub(crate) prime_planes: usize,
     pub(crate) extra_rings: usize,
     pub(crate) mixed: bool,
+    /// Lane layout of the root's outgoing digit table.
+    pub(crate) layout: RootLaneLayout,
 }
 
 /// SplitMix64: deterministic public inputs without a test-only RNG dependency.
@@ -167,7 +170,8 @@ fn public(
         .map(|owner| [29 + owner as u8; 32])
         .collect::<Vec<_>>();
     let descriptor = BinarySourceDescriptor::new(index, polynomials.clone(), profiles)
-        .expect("fixture descriptor");
+        .expect("fixture descriptor")
+        .with_root_lane_layout(shape.layout);
     let manifest = BinaryCommittedGroupManifest::with_field_profile(
         descriptor.clone(),
         0,
@@ -287,7 +291,7 @@ impl RootWeightScenario {
         let batches = (0..public.batch_count())
             .map(|_| stream.field())
             .collect::<Vec<_>>();
-        let rho = (0..owners * public.plan().rank())
+        let rho = (0..descriptor.a_owners() * public.plan().rank())
             .map(|_| std::array::from_fn(|_| stream.field()))
             .collect::<Vec<[RootFixtureField; 648]>>();
         let projected: [i128; BINARY_PROJECTION_COUNT] =
@@ -307,7 +311,7 @@ impl RootWeightScenario {
         let ordinary_claim = shape
             .mixed
             .then(|| (ordinary_point, stream.field(), ordinary_payload));
-        let a_rows = index.padded_carriers() / (4 * columns);
+        let a_rows = index.a_block_rows();
         let matrix = (0..public.plan().rank())
             .map(|_| {
                 (0..a_rows)
@@ -397,7 +401,8 @@ impl RootWeightScenario {
 }
 
 /// Raw input scenarios covering up to five owners, prime planes, extra zero rings
-/// and the mixed ordinary group.
+/// and the mixed ordinary group, each in the padded-stride layout and again
+/// with interleaved root lanes.
 pub fn root_weight_scenarios() -> impl Iterator<Item = RootWeightScenario> {
     let base = Shape {
         word_width: 128,
@@ -407,12 +412,13 @@ pub fn root_weight_scenarios() -> impl Iterator<Item = RootWeightScenario> {
         prime_planes: 0,
         extra_rings: 0,
         mixed: false,
+        layout: RootLaneLayout::PaddedStride,
     };
     let mixed = Shape {
         mixed: true,
         ..base
     };
-    [
+    let shapes = [
         base,
         Shape {
             owners: 2,
@@ -442,13 +448,20 @@ pub fn root_weight_scenarios() -> impl Iterator<Item = RootWeightScenario> {
             extra_rings: 2,
             ..mixed
         },
-    ]
-    .into_iter()
-    .zip(1u64..)
-    .map(|(mut shape, seed)| {
-        shape.owners = shape.owners.max(shape.prime_planes);
-        RootWeightScenario::new(shape, seed)
-    })
+    ];
+    // The padded scenarios keep their seeds; the interleaved copies follow.
+    let interleaved = shapes.map(|shape| Shape {
+        layout: RootLaneLayout::InterleavedRuns,
+        ..shape
+    });
+    shapes
+        .into_iter()
+        .chain(interleaved)
+        .zip(1u64..)
+        .map(|(mut shape, seed)| {
+            shape.owners = shape.owners.max(shape.prime_planes);
+            RootWeightScenario::new(shape, seed)
+        })
 }
 
 /// Small word-root manifest with the selected base profile. Larger owner counts

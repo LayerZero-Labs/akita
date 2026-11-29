@@ -24,7 +24,8 @@ pub use binary_commitment::binary_commitment_group;
 pub(crate) use profiles::ProfileBuilder;
 pub use profiles::RootWeightProfiles;
 pub(crate) use structured::{
-    weigh_units, RootEq, RootWeightFamily, SegmentLanes, TranslatedLanes, WEIGH_BATCH,
+    digit_powers, weigh_units, RootEq, RootWeightFamily, SegmentEq, SegmentLanes, TranslatedLanes,
+    WEIGH_BATCH,
 };
 
 /// Source interpretation of one group. Feature enablement never selects it.
@@ -383,6 +384,51 @@ impl<E: Field> NativeRootWeights<E> {
     /// Folding the profiles `k <= block_bits` times gives the materialized
     /// table folded by the same challenges, entry for entry.
     pub fn profiles(&self, block_bits: usize) -> Result<RootWeightProfiles<E>, AkitaError> {
+        // Interleaved lanes share no profile row between digits, so their
+        // blocks are the dense table, written after one zero row; families
+        // on interleaved lanes fill it in parallel.
+        if self
+            .families
+            .iter()
+            .any(RootWeightFamily::reads_interleaved_lanes)
+        {
+            let width = checked::pow2(block_bits)
+                .filter(|&width| width <= self.table_len)
+                .ok_or_else(|| {
+                    AkitaError::InvalidSetup(
+                        "root weight profile blocks differ from the table".into(),
+                    )
+                })?;
+            // Rows end at the block holding the last weighed address; later
+            // blocks are zero and share row zero.
+            let extent = self
+                .families
+                .iter()
+                .map(RootWeightFamily::address_end)
+                .chain(self.terms.iter().map(|&(address, _)| Ok(address + 1)))
+                .try_fold(0usize, |extent, end| end.map(|end| extent.max(end)))?
+                .next_multiple_of(width)
+                .min(self.table_len);
+            let len = checked::sum([width, extent]).ok_or(AkitaError::InvalidProof)?;
+            let mut rows = Vec::new();
+            rows.try_reserve_exact(len).map_err(|_| {
+                AkitaError::InvalidSetup("root weight table allocation failed".into())
+            })?;
+            #[cfg(feature = "parallel")]
+            rows.par_extend((0..len).into_par_iter().map(|_| E::zero()));
+            #[cfg(not(feature = "parallel"))]
+            rows.resize(len, E::zero());
+            let table = rows.get_mut(width..).ok_or(AkitaError::InvalidProof)?;
+            let span = tracing::info_span!("root_weights_fill_terms").entered();
+            for &(address, weight) in &self.terms {
+                *table.get_mut(address).ok_or(AkitaError::InvalidProof)? += weight;
+            }
+            drop(span);
+            for family in &self.families {
+                family.fill(table)?;
+            }
+            return profiles::ProfileBuilder::from_dense_rows(rows, self.table_len, block_bits);
+        }
         let mut profiles = profiles::ProfileBuilder::new(self.table_len, block_bits)?;
         let span = tracing::info_span!("root_weights_emit_terms").entered();
         for &(address, weight) in &self.terms {
@@ -392,7 +438,7 @@ impl<E: Field> NativeRootWeights<E> {
         for family in &self.families {
             family.emit(&mut profiles)?;
         }
-        Ok(profiles.finish())
+        profiles.finish()
     }
 
     /// Check the scalar identity against a fixed table, for construction and

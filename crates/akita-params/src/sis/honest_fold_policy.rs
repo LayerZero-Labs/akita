@@ -196,8 +196,11 @@ impl UnitOneHotFoldPolicy {
         }
         let groups = self.independent_challenge_groups(query)?;
         let worst_case = self.deterministic_cap(query)?;
-        const MAX_EXACT_F64_INTEGER: usize = 1usize << 52;
-        if groups > MAX_EXACT_F64_INTEGER || query.num_fold_coeffs > MAX_EXACT_F64_INTEGER {
+        // Widen losslessly: WASI's 32-bit usize cannot hold the unchanged bound.
+        const MAX_EXACT_F64_INTEGER: u128 = 1u128 << 52;
+        if groups as u128 > MAX_EXACT_F64_INTEGER
+            || query.num_fold_coeffs as u128 > MAX_EXACT_F64_INTEGER
+        {
             return None;
         }
         // For each exact power-of-two point, solve the Chernoff
@@ -386,6 +389,51 @@ mod tests {
             log_basis_response: 3,
             challenge_config: challenge,
         }
+    }
+
+    #[test]
+    #[cfg(target_pointer_width = "64")]
+    fn exact_threshold_keeps_the_strict_2pow52_guard_on_both_counts() {
+        let challenge = FoldChallengeDistribution::production_for_ring_dim(256).unwrap();
+        let policy = UnitOneHotFoldPolicy::canonical(128, 256);
+        let base = query(&challenge, 256, 1, 1);
+        let limit = 1usize << 52;
+        // Call the exact helper directly: num_digits_fold's deterministic
+        // fallback must not conceal an unintended change to either guard.
+        for (count, expected) in [(limit - 1, true), (limit, true), (limit + 1, false)] {
+            let groups = HonestFoldSizingQuery {
+                num_claims: count,
+                ..base
+            };
+            assert_eq!(policy.independent_challenge_groups(groups), Some(count));
+            assert_eq!(policy.exact_threshold(groups).is_some(), expected);
+            let coefficients = HonestFoldSizingQuery {
+                num_fold_coeffs: count,
+                ..base
+            };
+            assert_eq!(policy.independent_challenge_groups(coefficients), Some(1));
+            assert_eq!(policy.exact_threshold(coefficients).is_some(), expected);
+        }
+    }
+
+    #[test]
+    fn largest_32bit_count_fits_each_exact_integer_guard() {
+        let challenge = FoldChallengeDistribution::production_for_ring_dim(256).unwrap();
+        let policy = UnitOneHotFoldPolicy::canonical(128, 256);
+        let base = query(&challenge, 256, 1, 1);
+        let count = usize::try_from(u32::MAX).expect("32-bit counts fit usize");
+        assert!(policy
+            .exact_threshold(HonestFoldSizingQuery {
+                num_claims: count,
+                ..base
+            })
+            .is_some());
+        assert!(policy
+            .exact_threshold(HonestFoldSizingQuery {
+                num_fold_coeffs: count,
+                ..base
+            })
+            .is_some());
     }
 
     #[test]

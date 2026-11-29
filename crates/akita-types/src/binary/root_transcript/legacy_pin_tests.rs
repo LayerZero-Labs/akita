@@ -1,4 +1,7 @@
 //! Frozen predecessor vectors, captured before the indexed-group seam.
+//! Re-pinned once when the root column challenges moved from a seed to the
+//! direct transcript tape: the tape changes the challenges and every later
+//! squeeze, never the proof bytes before the draw.
 
 use super::*;
 use crate::binary::{
@@ -85,10 +88,13 @@ where
     let site = GrindingSite::FoldResponse { level: 0 };
     let mut preview = grinding.preview_fold_response(site, 129).unwrap();
     let work = preview.take_work().unwrap();
-    let expected = binary_root_challenges(&mut PreviewFoldDraw::new(&mut preview), 2, 1).unwrap();
+    let expected = binary_root_challenges(&mut PreviewFoldDraw::new(&mut preview), 2, 1)
+        .unwrap()
+        .unwrap();
     grinding.commit_fold_response(site, work).unwrap();
-    let actual =
-        binary_root_challenges(&mut ProverFoldDraw::new(grinding.state_mut(), 0, 0), 2, 1).unwrap();
+    let actual = binary_root_challenges(&mut ProverFoldDraw::new(grinding.state_mut(), 0, 0), 2, 1)
+        .unwrap()
+        .unwrap();
     assert_eq!(actual, expected);
     grinding.record_fold_challenges(0, 0, 2).unwrap();
     grinding.finish().unwrap();
@@ -113,8 +119,8 @@ fn legacy_single_group_p128_transcript_pin() {
     assert_eq!(
         predecessor_vector::<Prime128Offset275, Prime128Offset275>(BinaryFieldProfile::P128),
         [
-            118, 11, 168, 195, 29, 235, 35, 189, 234, 112, 123, 181, 245, 98, 112, 8, 253, 125, 55,
-            185, 23, 169, 40, 87, 87, 111, 122, 74, 118, 109, 11, 13
+            45, 247, 88, 197, 20, 24, 16, 167, 78, 173, 212, 238, 249, 27, 5, 253, 129, 231, 198,
+            236, 25, 142, 163, 168, 114, 77, 48, 59, 92, 84, 239, 56
         ],
     );
 }
@@ -124,8 +130,8 @@ fn legacy_single_group_p64_atom_transcript_pin() {
     assert_eq!(
         predecessor_vector::<Prime64Offset59, Ext2<Prime64Offset59>>(BinaryFieldProfile::P64),
         [
-            165, 151, 142, 73, 124, 156, 208, 204, 88, 145, 249, 126, 143, 144, 241, 45, 251, 154,
-            99, 194, 118, 234, 179, 128, 112, 81, 179, 132, 135, 83, 192, 207
+            74, 165, 142, 42, 26, 236, 163, 131, 107, 8, 255, 213, 44, 107, 249, 26, 23, 28, 5,
+            179, 43, 29, 136, 254, 77, 154, 167, 240, 12, 158, 140, 192
         ],
     );
 }

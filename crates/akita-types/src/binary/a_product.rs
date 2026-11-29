@@ -10,6 +10,8 @@ use jolt_field::solinas::parallel::*;
 use jolt_field::Field;
 
 use super::{BinaryCommittedGroupManifest, BinaryIndexMap, BinaryRootWitnessPlan};
+use crate::native_root_relation::{SegmentEq, SegmentLanes};
+use crate::root_repacking::RootLaneLayout;
 
 pub(super) const DEGREE: usize = 648;
 pub(super) const STRIDE: usize = 1024;
@@ -17,11 +19,12 @@ pub(super) const STRIDE: usize = 1024;
 /// A rectangular A weight, factored into source-row and coefficient weights.
 pub type BinaryAProductFactors<E> = (Vec<E>, Vec<E>);
 
-/// Size of the canonical typed A prefix: one row per source ring row, each
-/// holding the rank axis padded to a power of two times 1024 coefficients.
+/// Size of the canonical typed A prefix: one row per ring row of an A block
+/// (the width of A), each holding the rank axis padded to a power of two
+/// times 1024 coefficients. Every A block reads the same rows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BinaryAPrefixLen {
-    /// Source ring rows, `padded_carriers / (4 * columns)`.
+    /// Ring rows of one A block, [`BinaryIndexMap::a_block_rows`].
     pub rows: usize,
     /// Cells per source row: the padded rank times the coefficient stride.
     pub row_stride: usize,
@@ -34,8 +37,7 @@ pub struct BinaryAPrefixLen {
 impl BinaryAPrefixLen {
     /// Size the typed A prefix of an index map and A rank.
     pub fn new(index: &BinaryIndexMap, rank: usize) -> Result<Self, AkitaError> {
-        let rows = checked::product([4, index.columns()])
-            .and_then(|width| checked::exact_div(index.padded_carriers(), width))
+        let rows = Some(index.a_block_rows())
             .filter(|&rows| rows > 0)
             .ok_or(AkitaError::InvalidProof)?;
         let row_stride = checked::ceil_log2(rank)
@@ -112,11 +114,21 @@ pub fn binary_a_setup_coefficients<F: Field>(
 ///
 /// The response occupies the first segment, with four digits and coefficient
 /// stride 1024. Its digit contraction is included in `h`; the remaining point
-/// addresses source rows and owners. The owner equality is contracted into one
-/// coefficient factor, so every polynomial in the group shares one product.
+/// addresses the ring rows of one A block and the A owners (polynomial, then
+/// A block: [`super::BinarySourceDescriptor::a_owners`]). The owner equality
+/// is contracted into one coefficient factor, so every block of every
+/// polynomial in the group shares one product.
 /// Owner rows are combined before the adjoint, which reads the coefficient
 /// equality table in closed form once per rank row, independently of the
 /// matrix width.
+///
+/// Under interleaved root lanes the response's lanes form runs of
+/// `W = 4 * rows * a` lanes, where `a` is the largest power of two dividing
+/// the owner count, so the lowest point coordinates address the digit, then
+/// the source row, then the owner within its run; the rest address the
+/// coefficient of the run (`specs/binary-source-dense-lanes.md`). Owner rows
+/// are then combined per run, and each run's adjoint reads its coefficient
+/// vector: one adjoint per rank row and run.
 #[derive(Clone, Debug)]
 pub struct BinaryAProduct<E: Field> {
     coefficient_factor: Vec<E>,
@@ -142,24 +154,58 @@ impl<E: Field> BinaryAProduct<E> {
         stage2_point: &[E],
         prefix_len: usize,
     ) -> Result<Self, AkitaError> {
-        let response = plan
-            .repacking()
+        Self::from_geometry(
+            plan.repacking(),
+            plan.descriptor().index_map(),
+            plan.rank(),
+            plan.descriptor().a_owners(),
+            8,
+            plan.field_profile().modulus(),
+            rho,
+            stage2_point,
+            prefix_len,
+        )
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn from_geometry(
+        repacking: &crate::root_repacking::RootCoefficientRepacking,
+        index: &BinaryIndexMap,
+        rank: usize,
+        owners: usize,
+        radix: u64,
+        modulus: u128,
+        rho: &[[E; DEGREE]],
+        stage2_point: &[E],
+        prefix_len: usize,
+    ) -> Result<Self, AkitaError> {
+        if repacking.layout() == RootLaneLayout::InterleavedRuns {
+            return Self::from_interleaved(
+                repacking,
+                index,
+                rank,
+                owners,
+                radix,
+                modulus,
+                rho,
+                stage2_point,
+                prefix_len,
+            );
+        }
+        let response = repacking
             .segments()
             .first()
             .ok_or(AkitaError::InvalidProof)?;
-        let owners = plan.descriptor().polynomials().len();
-        let size = BinaryAPrefixLen::new(plan.descriptor().index_map(), plan.rank())?;
+        let size = BinaryAPrefixLen::new(index, rank)?;
         let rows = size.rows;
-        if E::from_u128(plan.field_profile().modulus()) != E::zero()
-            || E::from_u128(plan.field_profile().modulus() - 1) != -E::one()
-            || rho.len()
-                != checked::product([owners, plan.rank()]).ok_or(AkitaError::InvalidProof)?
+        if E::from_u128(modulus) != E::zero()
+            || E::from_u128(modulus - 1) != -E::one()
+            || rho.len() != checked::product([owners, rank]).ok_or(AkitaError::InvalidProof)?
             || checked::product([owners, rows]) != Some(response.elements)
             || !rows.is_power_of_two()
             || response.digits != 4
             || response.geometry.physical_coefficient_width() != STRIDE
-            || stage2_point.len() != plan.repacking().domain_len().trailing_zeros() as usize
-            || plan.repacking().segment_range(0)?.start != 0
+            || stage2_point.len() != repacking.domain_len().trailing_zeros() as usize
+            || repacking.segment_range(0)?.start != 0
         {
             return Err(AkitaError::InvalidInput(
                 "invalid typed A product geometry".into(),
@@ -186,16 +232,15 @@ impl<E: Field> BinaryAProduct<E> {
         let mut digit_weight = E::zero();
         for value in digits {
             digit_weight += value * power;
-            power *= E::from_u64(8);
+            power *= E::from_u64(radix);
         }
         let adjoint = TrinomialAdjoint::<DEGREE, MinusTrinomial>::new()?;
         let mut coefficient_factor = field_buffer(row_stride)?;
         // All owners share A. Fold owner equality into rho first, so the
         // one rectangular product needs only one adjoint per matrix rank row.
-        let combined_len =
-            checked::product([plan.rank(), DEGREE]).ok_or(AkitaError::InvalidProof)?;
+        let combined_len = checked::product([rank, DEGREE]).ok_or(AkitaError::InvalidProof)?;
         let mut combined = field_buffer(combined_len)?;
-        for (owner, owner_rho) in rho.chunks_exact(plan.rank()).enumerate() {
+        for (owner, owner_rho) in rho.chunks_exact(rank).enumerate() {
             let owner_weight = eq_eval_at_index(owner_point, owner);
             for (target, row) in combined.chunks_exact_mut(DEGREE).zip(owner_rho) {
                 for (target, &weight) in target.iter_mut().zip(row) {
@@ -223,6 +268,100 @@ impl<E: Field> BinaryAProduct<E> {
         })
     }
 
+    /// [`Self::from_geometry`] over interleaved response lanes.
+    #[allow(clippy::too_many_arguments)]
+    fn from_interleaved(
+        repacking: &crate::root_repacking::RootCoefficientRepacking,
+        index: &BinaryIndexMap,
+        rank: usize,
+        owners: usize,
+        radix: u64,
+        modulus: u128,
+        rho: &[[E; DEGREE]],
+        stage2_point: &[E],
+        prefix_len: usize,
+    ) -> Result<Self, AkitaError> {
+        let lanes = SegmentLanes::new(repacking, 0)?;
+        let size = BinaryAPrefixLen::new(index, rank)?;
+        let rows = size.rows;
+        let row_lanes = checked::product([4, rows]).ok_or(AkitaError::InvalidProof)?;
+        let run = lanes.run().ok_or(AkitaError::InvalidProof)?;
+        if E::from_u128(modulus) != E::zero()
+            || E::from_u128(modulus - 1) != -E::one()
+            || rho.len() != checked::product([owners, rank]).ok_or(AkitaError::InvalidProof)?
+            || checked::product([owners, rows]) != Some(lanes.elements())
+            || !rows.is_power_of_two()
+            || lanes.digits() != 4
+            || lanes.degree() != DEGREE
+            || !run.is_multiple_of(row_lanes)
+            || stage2_point.len() != repacking.domain_len().trailing_zeros() as usize
+            || repacking.segment_range(0)?.start != 0
+        {
+            return Err(AkitaError::InvalidInput(
+                "invalid typed A product geometry".into(),
+            ));
+        }
+        size.validate_prefix(prefix_len)?;
+        let row_stride = size.row_stride;
+        // Owners of one run: the run's lanes divided by the lanes of one owner.
+        let run_owners = run / row_lanes;
+        let digit_point = stage2_point.get(..2).ok_or(AkitaError::InvalidProof)?;
+        let row_end =
+            checked::sum([2, rows.trailing_zeros() as usize]).ok_or(AkitaError::InvalidProof)?;
+        let row_point = stage2_point
+            .get(2..row_end)
+            .ok_or(AkitaError::InvalidProof)?
+            .to_vec();
+        let owner_end = checked::sum([row_end, run_owners.trailing_zeros() as usize])
+            .ok_or(AkitaError::InvalidProof)?;
+        let owner_point = stage2_point
+            .get(row_end..owner_end)
+            .ok_or(AkitaError::InvalidProof)?;
+        let coefficients = SegmentEq::new(stage2_point, &lanes)?;
+        let digits = EqPolynomial::evals(digit_point)?;
+        let mut power = E::one();
+        let mut digit_weight = E::zero();
+        for value in digits {
+            digit_weight += value * power;
+            power *= E::from_u64(radix);
+        }
+        let adjoint = TrinomialAdjoint::<DEGREE, MinusTrinomial>::new()?;
+        let mut coefficient_factor = field_buffer(row_stride)?;
+        // All owners share A. Fold the owner equality of each run into rho
+        // first, so the one rectangular product needs only one adjoint per
+        // matrix rank row and run.
+        let combined_len = checked::product([rank, DEGREE]).ok_or(AkitaError::InvalidProof)?;
+        let mut combined = field_buffer(combined_len)?;
+        let run_rows = checked::product([run_owners, rank]).ok_or(AkitaError::InvalidProof)?;
+        for (run, run_rho) in rho.chunks(run_rows).enumerate() {
+            combined.fill(E::zero());
+            for (owner, owner_rho) in run_rho.chunks_exact(rank).enumerate() {
+                let owner_weight = eq_eval_at_index(owner_point, owner);
+                for (target, row) in combined.chunks_exact_mut(DEGREE).zip(owner_rho) {
+                    for (target, &weight) in target.iter_mut().zip(row) {
+                        *target += owner_weight * weight;
+                    }
+                }
+            }
+            let z = coefficients.coefficients(run)?;
+            for (target, row) in coefficient_factor
+                .chunks_exact_mut(STRIDE)
+                .zip(combined.chunks_exact(DEGREE))
+            {
+                for (slot, weight) in target.iter_mut().zip(adjoint.apply(row, z)?) {
+                    *slot += digit_weight * weight;
+                }
+            }
+        }
+        Ok(Self {
+            coefficient_factor,
+            row_point,
+            rows,
+            prefix_rows: prefix_len / row_stride,
+            translated_terms: None,
+        })
+    }
+
     /// Translate the response's natural addresses into a common root table.
     ///
     /// Addition is split at the 4096-cell response-element boundary and the
@@ -236,14 +375,30 @@ impl<E: Field> BinaryAProduct<E> {
         prefix_len: usize,
         response_start: usize,
     ) -> Result<Self, AkitaError> {
+        if plan.repacking().layout() == RootLaneLayout::InterleavedRuns {
+            // Only the singleton specialization exists for interleaved lanes.
+            if response_start == 0
+                && global_stage2_point.len()
+                    == plan.repacking().domain_len().trailing_zeros() as usize
+            {
+                return Self::new(plan, rho, global_stage2_point, prefix_len);
+            }
+            return Err(AkitaError::InvalidInput(
+                "translated typed A product requires padded-stride root lanes".into(),
+            ));
+        }
         let response = plan
             .repacking()
             .segments()
             .first()
             .ok_or(AkitaError::InvalidProof)?;
-        let owners = plan.descriptor().polynomials().len();
+        let owners = plan.descriptor().a_owners();
         let size = BinaryAPrefixLen::new(plan.descriptor().index_map(), plan.rank())?;
         size.validate_prefix(prefix_len)?;
+        // The translated product serves the multigroup roster, which admits
+        // single-block sources of at most 8192 ring rows; the block rows
+        // (root domain 2^33 at 2^32 carriers) never reach it. Lift this cap
+        // before multi-source roots of that size.
         let root_len = checked::pow2(global_stage2_point.len())
             .filter(|_| global_stage2_point.len() <= 32)
             .ok_or(AkitaError::InvalidProof)?;

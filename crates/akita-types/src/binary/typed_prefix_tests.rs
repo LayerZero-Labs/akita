@@ -132,7 +132,7 @@ fn p64_typed_prefix_matches_base_setup_and_extension_authentication() {
                 &plan,
                 segments,
                 &seed,
-                typed.labels[role],
+                typed.labels.expect("manifest-bound typed prefix")[role],
                 &vec![E::zero(); typed.rows[role] * 64],
                 alpha,
                 refs[role],

@@ -14,7 +14,7 @@ pub(in crate::protocol) struct PreparedEvaluationTraceClaim<E: Field> {
     pub(in crate::protocol) claim_coefficients: Vec<E>,
 }
 
-fn resolve_evaluation_trace_claim<E: Field>(
+pub(in crate::protocol) fn resolve_evaluation_trace_claim<E: Field>(
     reduction: Option<&ExtensionOpeningReduction<E>>,
     openings: &[E],
     opening_batch: &OpeningClaimsLayout,
@@ -85,6 +85,23 @@ where
     F: Field + CanonicalEncoding + akita_serialization::AkitaSerialize + Ring,
     E: FpExtEncoding<F> + ExtField<F> + ChallengeCodec,
 {
+    prepare_evaluation_trace_claim_core(reduction, openings, opening_batch, || {
+        akita_types::row_coefficients::<F, E, _>(
+            opening_batch,
+            akita_params::GrindingSite::EvaluationBatch { level },
+            grinding,
+        )
+    })
+}
+
+/// Preserve the checked claim resolver and pre-query shape guard while the
+/// enclosing transport supplies its single batch-coefficient acquisition.
+pub(in crate::protocol) fn prepare_evaluation_trace_claim_core<E: Field>(
+    reduction: &Option<ExtensionOpeningReduction<E>>,
+    openings: &[E],
+    opening_batch: &OpeningClaimsLayout,
+    coefficients: impl FnOnce() -> Result<Vec<E>, AkitaError>,
+) -> Result<(PreparedEvaluationTraceClaim<E>, Vec<E>), AkitaError> {
     if openings.len() != opening_batch.num_total_polynomials() {
         return Err(AkitaError::Internal(format!(
             "evaluation-trace scalar opening count mismatch: expected {}, actual {}",
@@ -92,11 +109,7 @@ where
             openings.len(),
         )));
     }
-    let row_coefficients = akita_types::row_coefficients::<F, E, _>(
-        opening_batch,
-        akita_params::GrindingSite::EvaluationBatch { level },
-        grinding,
-    )?;
+    let row_coefficients = coefficients()?;
     let resolved = resolve_evaluation_trace_claim(
         reduction.as_ref(),
         openings,
@@ -129,6 +142,45 @@ mod tests {
             PolynomialGroupLayout::new(0, 1),
         ])
         .expect("grouped opening layout")
+    }
+
+    #[test]
+    fn trace_transport_checks_shape_before_acquisition_and_keeps_canonical_resolver() {
+        let layout = grouped_layout();
+        let mut calls = 0;
+        assert!(
+            prepare_evaluation_trace_claim_core(&None, &[TestF::one(); 2], &layout, || {
+                calls += 1;
+                Ok(vec![TestF::one(); 3])
+            })
+            .is_err()
+        );
+        assert_eq!(calls, 0);
+        let openings = [TestF::from_u64(2), TestF::from_u64(3), TestF::from_u64(5)];
+        assert!(
+            prepare_evaluation_trace_claim_core(&None, &openings, &layout, || {
+                calls += 1;
+                Err(AkitaError::InvalidProof)
+            })
+            .is_err()
+        );
+        assert_eq!(calls, 1);
+        assert!(
+            prepare_evaluation_trace_claim_core(&None, &openings, &layout, || Ok(vec![
+                TestF::one();
+                2
+            ]))
+            .is_err()
+        );
+        let coefficients = vec![TestF::from_u64(7), TestF::from_u64(11), TestF::from_u64(13)];
+        let (resolved, actual) =
+            prepare_evaluation_trace_claim_core(&None, &openings, &layout, || {
+                Ok(coefficients.clone())
+            })
+            .unwrap();
+        assert_eq!(resolved.claimed_evaluation, TestF::from_u64(112));
+        assert_eq!(actual, coefficients);
+        assert_eq!(resolved.claim_coefficients, coefficients);
     }
 
     #[test]

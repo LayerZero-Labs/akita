@@ -1,7 +1,7 @@
 //! The measurement driver, generic over the root field's configuration.
 
 use crate::config::BinaryRootConfig;
-use crate::{claims, metrics, native_catalog};
+use crate::{catalog, claims, metrics, native_catalog};
 use akita_cpu_backend::{CpuBackend, DensePoly, GroupContext};
 use akita_error::checked;
 use akita_params::{BasisMode, CommittedGroupBatchProfile, SetupPrefixSlotId};
@@ -9,7 +9,9 @@ use akita_pcs::AkitaCommitmentScheme;
 use akita_prover::SelectedProverOpeningData;
 use akita_serialization::{AkitaDeserialize, AkitaSerialize};
 use akita_transcript::{new_prover_channel, new_verifier_channel};
-use akita_types::binary::{BinaryAReadGuard, BinaryCommittedGroupManifest, BinaryTypedPrefix};
+use akita_types::binary::{
+    BinaryAReadGuard, BinaryCommittedGroupManifest, BinaryRootGeometry, BinaryTypedPrefix,
+};
 use akita_types::{
     AkitaVerifierSetup, CommittedGroup, GroupBatchStatement, OpeningClaims, PolynomialGroupClaims,
 };
@@ -37,6 +39,13 @@ pub(crate) fn main<C: BinaryRootConfig>() -> Result<()> {
     let mut shape = "binary-and-prime-claims".to_owned();
     let mut phase = "prove".to_owned();
     let mut directory = None;
+    // The wide-column geometry is the geometry of record; `--geometry c256`
+    // selects the c256 geometry under its own catalog identity, and the
+    // `c256-dense` / `wide-c-dense-v1` labels store the root lanes in
+    // interleaved runs under theirs; a `-a{rows}` suffix (`wide-c-v1-a4096`)
+    // applies A per block of that many ring rows.
+    let mut geometry =
+        BinaryRootGeometry::from(akita_types::binary::BinaryRootColumnPolicy::WideColumnsV1);
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         let value = args.next().ok_or("missing argument value")?;
@@ -46,10 +55,12 @@ pub(crate) fn main<C: BinaryRootConfig>() -> Result<()> {
             "--phase" => phase = value,
             "--fixture" => directory = Some(PathBuf::from(value)),
             "--field" if value == C::NAME => {}
+            "--geometry" => geometry = BinaryRootGeometry::from_label(&value)?,
             _ => return Err(format!("unknown argument {arg}").into()),
         }
     }
-    if ![10, 22, 23].contains(&log)
+    let (low, high) = akita_types::binary::BINARY_ROOT_LOG_CARRIERS;
+    if !(log == 10 || (low..=high).contains(&log))
         || ![
             "binary-claim",
             "binary-and-prime-claims",
@@ -62,14 +73,17 @@ pub(crate) fn main<C: BinaryRootConfig>() -> Result<()> {
     let directory = directory.ok_or("missing --fixture directory")?;
     let timings = metrics::Timings::default();
     tracing_subscriber::registry().with(timings.clone()).init();
-    let columns = claims::descriptor(log, C::FIELD)?.index_map().columns();
+    let columns = claims::descriptor(log, C::FIELD, geometry)?.index_map().columns();
     let name = C::NAME;
-    println!("fixture field={name} log_carriers={log} shape={shape} columns={columns} rank=3 dev_protocol={} security_claim=false", akita_params::DEV_PROTOCOL);
+    println!("fixture field={name} log_carriers={log} shape={shape} geometry={} columns={columns} rank=3 dev_protocol={} security_claim=false", geometry.label(), akita_params::DEV_PROTOCOL);
     let outcome = match phase.as_str() {
-        "prove" => prove::<C>(log, &shape, &directory),
-        "verify" => verify::<C>(log, &shape, &directory, &timings),
-        "plan" => native_catalog::plan_only::<C>(log, &shape, &directory),
-        _ => Err("phase must be prove, verify or plan".into()),
+        "prove" => prove::<C>(log, &shape, geometry, &directory, &timings),
+        "verify" => verify::<C>(log, &shape, geometry, &directory, &timings),
+        "plan" => native_catalog::plan_only::<C>(log, &shape, geometry, &directory),
+        "price" => catalog::price_only::<C>(log, &shape, geometry),
+        "catalog" => plan_native_catalog::<C>(log, &shape, geometry, &directory),
+        "blocks" => plan_block_candidates::<C>(log, &shape, geometry, &directory),
+        _ => Err("phase must be prove, verify, plan, price, catalog or blocks".into()),
     };
     timings.print(&phase);
     println!(
@@ -79,10 +93,79 @@ pub(crate) fn main<C: BinaryRootConfig>() -> Result<()> {
     outcome
 }
 
-fn prove<C: BinaryRootConfig>(log: usize, shape: &str, directory: &Path) -> Result<()> {
+/// Plan (or reuse from `BINARY_SOURCE_CATALOG_CACHE`) the native catalog of a
+/// size without committing or proving, and print its digest: the rows of
+/// large sizes are planned and audited this way.
+fn plan_native_catalog<C: BinaryRootConfig>(
+    log: usize,
+    shape: &str,
+    geometry: BinaryRootGeometry,
+    directory: &Path,
+) -> Result<()> {
+    let (catalog, _) = native_catalog::build::<C>(log, shape, geometry, directory)?;
+    println!(
+        "catalog_digest={}",
+        metrics::hex(&catalog.catalog().catalog_digest())
+    );
+    Ok(())
+}
+
+/// Plan every A block candidate of a size (`BinaryRootGeometry::block_candidates`,
+/// exactly the admitted widths), print its witness, prefix, suffix depth and
+/// measured cost (`BINARY_A_BLOCK_COSTS`), and name the planner's choice
+/// (`BinaryRootGeometry::planned`): the least measured prover time. Every
+/// candidate has its own security evidence; the choice is a performance
+/// decision only.
+fn plan_block_candidates<C: BinaryRootConfig>(
+    log: usize,
+    shape: &str,
+    geometry: BinaryRootGeometry,
+    directory: &Path,
+) -> Result<()> {
+    for candidate in geometry.block_candidates(log)? {
+        let (catalog, _) = native_catalog::build::<C>(log, shape, candidate, directory)?;
+        let (physical, prefix, folds) = native_catalog::summary(directory)?;
+        let columns = candidate.columns(log)?;
+        let admission = candidate.admit(log, columns)?;
+        let measured = akita_types::binary::BinaryABlockCost::measured(
+            log,
+            columns,
+            admission.a_block_rows,
+        )
+        .map_or("unmeasured".to_owned(), |cost| {
+            format!(
+                "prover_ms={} peak_rss_mib={}",
+                cost.prover_ms, cost.peak_rss_mib
+            )
+        });
+        println!(
+            "block_candidate geometry={} a_block_rows={} blocks={} projection_bytes={} physical_cells={physical} prefix_cells={prefix} suffix_folds={folds} {measured} catalog_digest={}",
+            candidate.label(),
+            admission.a_block_rows,
+            admission.a_blocks,
+            admission.projection_bytes,
+            metrics::hex(&catalog.catalog().catalog_digest())
+        );
+    }
+    let choice = geometry.planned(log)?;
+    println!(
+        "block_choice geometry={} a_block_rows={}",
+        choice.label(),
+        choice.a_block_rows(log, choice.columns(log)?)?
+    );
+    Ok(())
+}
+
+fn prove<C: BinaryRootConfig>(
+    log: usize,
+    shape: &str,
+    geometry: BinaryRootGeometry,
+    directory: &Path,
+    timings: &metrics::Timings,
+) -> Result<()> {
     let (catalog, key) = {
         let _span = tracing::info_span!("catalog_planning").entered();
-        native_catalog::build::<C>(log, shape, directory)?
+        native_catalog::build::<C>(log, shape, geometry, directory)?
     };
     println!(
         "catalog_digest={}",
@@ -140,7 +223,7 @@ fn prove<C: BinaryRootConfig>(log: usize, shape: &str, directory: &Path) -> Resu
         }
     };
     let backend = Arc::new(CpuBackend::new(setup.expanded.clone())?);
-    let descriptor = claims::descriptor(log, C::FIELD)?;
+    let descriptor = claims::descriptor(log, C::FIELD, geometry)?;
     let manifest = BinaryCommittedGroupManifest::with_field_profile(
         descriptor.clone(),
         0,
@@ -148,12 +231,71 @@ fn prove<C: BinaryRootConfig>(log: usize, shape: &str, directory: &Path) -> Resu
         C::FIELD,
     )?;
     let count = checked::pow2(log).ok_or("carrier count overflow")?;
-    let words = claims::words(count);
+    // BINARY_SOURCE_LIVE_PER_512=478 keeps the first 478/512 of the carriers
+    // and zeroes the rest, the shape of a downstream committed polynomial.
+    let first_zero = match std::env::var_os("BINARY_SOURCE_LIVE_PER_512") {
+        Some(live) => {
+            let live: usize = live.to_str().ok_or("invalid live fraction")?.parse()?;
+            if live > 512 {
+                return Err("BINARY_SOURCE_LIVE_PER_512 exceeds 512".into());
+            }
+            let first_zero = checked::product([count, live]).ok_or("carrier count overflow")? / 512;
+            println!("live_carriers={first_zero} of {count}");
+            first_zero
+        }
+        None => count,
+    };
+    let source_words = || {
+        let mut words = claims::words(count);
+        words[first_zero..].fill(0);
+        words
+    };
+    let words = source_words();
     let claims = {
         let _span = tracing::info_span!("fixture_claim_evaluation").entered();
         claims::evaluate::<C>(log, shape, &words)?
     };
-    let committed = {
+    // With BINARY_SOURCE_CARRIERS=borrowed the backend commits carriers the
+    // caller keeps (`commit_binary_carriers`) and keeps neither them nor A
+    // (released after the commit) until the opening attaches the same
+    // carriers again: a one-proof prover that proves its own statement
+    // between its commit and its opening. The default, `owned`, imports them.
+    // `between_commit_and_opening` reports the live heap after the commit,
+    // the caller's carriers dropped in either mode.
+    let borrowed = match std::env::var("BINARY_SOURCE_CARRIERS").as_deref() {
+        Err(_) | Ok("owned") => false,
+        Ok("borrowed") => true,
+        Ok(_) => return Err("BINARY_SOURCE_CARRIERS must be owned or borrowed".into()),
+    };
+    // With BINARY_SOURCE_WARM_COMMIT set, the same words are committed again
+    // by the same backend, as a long-lived prover commits each new proof's
+    // source. That commitment reuses public setup derived by the first and
+    // must reproduce it exactly; the first commitment is used for the proof.
+    let warm = std::env::var_os("BINARY_SOURCE_WARM_COMMIT").map(|_| words.clone());
+    let live_before = metrics::live_heap();
+    let committed = if borrowed {
+        let committed = {
+            let _span = tracing::info_span!("binary_commit").entered();
+            backend.commit_binary_carriers(
+                scheme.schedules(),
+                manifest.clone(),
+                carrier,
+                std::slice::from_ref(&words),
+                GroupContext::explicit(&carrier),
+            )?
+        };
+        drop(words);
+        let cached = metrics::live_heap();
+        {
+            let _span = tracing::info_span!("binary_release_setup_caches").entered();
+            backend.release_binary_setup_caches()?;
+        }
+        println!(
+            "release_binary_setup_caches freed_bytes={}",
+            cached as i128 - metrics::live_heap() as i128
+        );
+        committed
+    } else {
         let _span = tracing::info_span!("binary_commit").entered();
         let source = backend.import_binary_source(manifest.clone(), carrier, vec![words])?;
         backend.commit(
@@ -162,6 +304,28 @@ fn prove<C: BinaryRootConfig>(log: usize, shape: &str, directory: &Path) -> Resu
             GroupContext::explicit(&carrier),
         )?
     };
+    let live_between = metrics::live_heap();
+    let carrier_bytes = checked::product([count, size_of::<u128>()]).ok_or("carrier bytes")?;
+    println!(
+        "between_commit_and_opening carriers={} live_heap_bytes={live_between} retained_by_commit_bytes={}",
+        if borrowed { "borrowed" } else { "owned" },
+        live_between as i128 - (live_before as i128 - carrier_bytes as i128),
+    );
+    if let Some(words) = warm {
+        let again = {
+            let _span = tracing::info_span!("binary_commit_warm").entered();
+            let source = backend.import_binary_source(manifest.clone(), carrier, vec![words])?;
+            backend.commit(
+                scheme.schedules(),
+                &source,
+                GroupContext::explicit(&carrier),
+            )?
+        };
+        if again.committed_group != committed.committed_group {
+            return Err("warm commitment differs from the first commitment".into());
+        }
+        println!("warm_commit matches_first=true");
+    }
     let mut commitments = vec![committed.committed_group];
     let mut handles = vec![committed.private_handle];
     if shape == "binary-and-prime-claims-plus-ordinary" {
@@ -254,16 +418,30 @@ fn prove<C: BinaryRootConfig>(log: usize, shape: &str, directory: &Path) -> Resu
         commitments.serialize_compressed(&mut output)?;
         output.flush()?;
     }
-    let groups = groups::<C>(log, &claims, &descriptor, &commitments)?;
-    let data = SelectedProverOpeningData::from_committed_claims::<C>(
-        OpeningClaims::from_groups(groups)?,
-        handles,
-        scheme.schedules(),
-    )?;
-    let mut prover = new_prover_channel(PROTOCOL);
-    prover.public_message(&BytesMsg(b"application-prefix"));
-    akita_transcript::clear_thread_events();
-    {
+    // The borrowed carriers are read again for the opening, as the caller
+    // packs them again.
+    if borrowed {
+        let words = {
+            let _span = tracing::info_span!("caller_carriers_again").entered();
+            source_words()
+        };
+        let _span = tracing::info_span!("attach_for_opening").entered();
+        handles[0] = backend.attach_binary_carriers(&handles[0], std::slice::from_ref(&words))?;
+    }
+    // With BINARY_SOURCE_WARM_OPENING set, the same backend proves the same
+    // claims a second time, as a long-lived prover opens each new proof with
+    // its setup-derived caches filled. The spans of everything before it are
+    // printed as phase `prove_cold`; the final `prove` spans cover only the
+    // second opening, whose proof bytes must equal the first.
+    let warm_handles = std::env::var_os("BINARY_SOURCE_WARM_OPENING").map(|_| handles.clone());
+    let open = |handles, prover: &mut _| -> Result<()> {
+        let groups = groups::<C>(log, &claims, &descriptor, &commitments)?;
+        let data = SelectedProverOpeningData::from_committed_claims::<C>(
+            OpeningClaims::from_groups(groups)?,
+            handles,
+            scheme.schedules(),
+        )?;
+        akita_transcript::clear_thread_events();
         let _span = tracing::info_span!("prove_complete_opening").entered();
         let mut registry = akita_prover::BackendRegistry::<C>::new()?;
         let root = registry.register(backend.as_ref(), &prefixes)?;
@@ -273,14 +451,48 @@ fn prove<C: BinaryRootConfig>(log: usize, shape: &str, directory: &Path) -> Resu
             scheme.schedules(),
             &registry,
             data,
-            &mut prover,
+            prover,
             BasisMode::Lagrange,
             &mut route,
         )?;
-    }
+        Ok(())
+    };
+    let mut prover = new_prover_channel(PROTOCOL);
+    prover.public_message(&BytesMsg(b"application-prefix"));
+    open(handles, &mut prover)?;
     akita_transcript::finish_proof_ranges(&prover);
-    metrics::proof(prover.narg_string(), log, C::FIELD)?;
+    // The projection width comes from the root plan the prover and verifier
+    // compile: twelve bytes, or thirteen for block rows above 2^28 carriers.
+    let projection_bytes = if C::FIELD == akita_params::binary_setup::BinaryFieldProfile::P128 {
+        akita_types::binary::BinaryRootWitnessPlan::for_profile(
+            &descriptor,
+            manifest.a_rank(),
+            destination_dimension,
+            C::FIELD,
+            claims
+                .prime()?
+                .as_ref()
+                .map_or(0, |prime| prime.evaluations.len()),
+        )?
+        .projection_bounds()
+        .projection_bytes()
+    } else {
+        0
+    };
+    println!("root_projection bytes_per_message={projection_bytes}");
+    metrics::proof(prover.narg_string(), log, C::FIELD, projection_bytes)?;
     std::fs::write(directory.join("proof.bin"), prover.narg_string())?;
+    if let Some(handles) = warm_handles {
+        timings.print("prove_cold");
+        timings.clear();
+        let mut again = new_prover_channel(PROTOCOL);
+        again.public_message(&BytesMsg(b"application-prefix"));
+        open(handles, &mut again)?;
+        if again.narg_string() != prover.narg_string() {
+            return Err("warm opening differs from the first opening".into());
+        }
+        println!("warm_opening matches_first=true");
+    }
     prover.public_message(&BytesMsg(b"application-suffix"));
     let fixture = Fixture {
         claims,
@@ -334,11 +546,12 @@ fn groups<C: BinaryRootConfig>(
 fn verify<C: BinaryRootConfig>(
     log: usize,
     shape: &str,
+    geometry: BinaryRootGeometry,
     directory: &Path,
     timings: &metrics::Timings,
 ) -> Result<()> {
     let fixture: Fixture = serde_json::from_slice(&std::fs::read(directory.join("claims.json"))?)?;
-    let catalog = native_catalog::load::<C>(log, shape, directory)?;
+    let catalog = native_catalog::load::<C>(log, shape, geometry, directory)?;
     let scheme = AkitaCommitmentScheme::<C>::new(catalog);
     let mut setup = {
         let _span = tracing::info_span!("fixture_setup_deserialization").entered();
@@ -358,7 +571,7 @@ fn verify<C: BinaryRootConfig>(
         BufReader::new(std::fs::File::open(directory.join("commitments.bin"))?),
         &(),
     )?;
-    let descriptor = claims::descriptor(log, C::FIELD)?;
+    let descriptor = claims::descriptor(log, C::FIELD, geometry)?;
     let proof = std::fs::read(directory.join("proof.bin"))?;
     let once = || -> Result<()> {
         let owned = groups::<C>(log, &fixture.claims, &descriptor, &commitments)?;

@@ -21,14 +21,44 @@ impl<E: Clone, C> OpeningClaims<'_, E, C> {
                 schedule.root.output_witness_len,
                 next.params.d_a(),
             )?;
-            return crate::binary::binary_root_grinding_plan(
-                &ordinary,
-                manifest.field_profile(),
-                &[akita_error::checked::product([
+            let coordinates = |manifest: &crate::binary::BinaryCommittedGroupManifest| {
+                akita_error::checked::product([
                     manifest.descriptor().index_map().columns(),
                     manifest.descriptor().polynomials().len(),
                 ])
-                .ok_or(AkitaError::InvalidProof)?],
+                .ok_or(AkitaError::InvalidProof)
+            };
+            // A grouped root (every group binary) draws every slot's column
+            // tape behind one work gate priced at their total.
+            if self.groups().len() >= 2
+                && self
+                    .groups()
+                    .iter()
+                    .all(|group| matches!(group.kind(), super::GroupClaimKind::Binary { .. }))
+            {
+                let fold_coordinates = self
+                    .groups()
+                    .iter()
+                    .map(|group| match group.kind() {
+                        super::GroupClaimKind::Binary { manifest, .. } => coordinates(manifest),
+                        super::GroupClaimKind::Ordinary => Err(AkitaError::InvalidProof),
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                // New grouped rows derive every site at 129 bits and are
+                // certified at 128; singleton rows keep their pinned plans.
+                return crate::binary::binary_root_grinding_plan(
+                    &ordinary,
+                    manifest.field_profile(),
+                    &fold_coordinates,
+                    domain_len,
+                    648,
+                )?
+                .at_target_bits(crate::binary::GROUPED_ROOT_TARGET_BITS);
+            }
+            return crate::binary::binary_root_grinding_plan(
+                &ordinary,
+                manifest.field_profile(),
+                &[coordinates(manifest)?],
                 domain_len,
                 crate::binary::MIXED_ROOT_MAX_NATIVE_DEGREE,
             );

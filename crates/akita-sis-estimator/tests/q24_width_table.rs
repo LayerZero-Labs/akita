@@ -29,7 +29,11 @@ fn q24_artifacts_regenerate_byte_for_byte_and_cover_the_requested_cells() {
         assert_eq!(row.max_width, 6_400_000_000_000);
         assert!(row.next_costs.is_none());
     }
-    assert_eq!(q24::CELLS_CSV.lines().count(), 28);
+    // Header, then ranks 2..=4 by three radii by nine widths.
+    assert_eq!(
+        q24::CELLS_CSV.lines().count(),
+        1 + 3 * 3 * q24::WIDTHS.len()
+    );
     assert_eq!(
         q24::PROFILE.modulus(),
         num_bigint::BigUint::from(14_253_409u32)

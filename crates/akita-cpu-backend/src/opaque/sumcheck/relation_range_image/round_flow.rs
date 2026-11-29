@@ -69,6 +69,9 @@ impl<E: Field + Ring + Unreduced + Fold> RelationRoundState<E> {
                                 folded_witness,
                                 weights,
                             ),
+                        WitnessState::CompactFolded(_) => {
+                            unreachable!("only unfactored relations defer a materialization")
+                        }
                     };
                     let relation_coeffs =
                         moments.relation_message(weights.common_alpha_factor(), &self.linear_terms);
@@ -126,6 +129,9 @@ impl<E: Field + Ring + Unreduced> RelationRoundState<E> {
                     self.compute_folded_dense_round_terms(folded_witness, weights)
                 }
             }
+            WitnessState::CompactFolded(_) => {
+                unreachable!("only unfactored relations defer a materialization")
+            }
         };
         self.combine_terms(virt_terms, rel_coeffs)
     }
@@ -161,20 +167,31 @@ impl<E: Field + Ring + Unreduced> RelationRoundState<E> {
 impl<E: Field + Ring + Unreduced + Fold> RelationRoundState<E> {
     /// Bind `r` in a coefficient round of an unfactored relation; the caller
     /// binds its weights.
+    ///
+    /// The first bind of a compact witness stays compact for one round where
+    /// [`DEFER_FIRST_MATERIALIZATION`] holds; the second bind then writes the
+    /// half-size folded table from the compact digits.
     fn ingest_unfactored_challenge(&mut self, witness: &mut WitnessState<E>, r: E) {
         self.split_eq.bind(r);
         self.linear_terms.fold_coefficients(r);
-        match witness {
+        *witness = match mem::replace(witness, WitnessState::FoldedSuffix(Vec::new())) {
+            WitnessState::CompactPrefix(compact_witness) if DEFER_FIRST_MATERIALIZATION => {
+                WitnessState::CompactFolded(CompactFoldedWitness::bind(compact_witness, r))
+            }
             WitnessState::CompactPrefix(compact_witness) => {
                 let compact_view = compact_witness.view();
                 let fold_lut = Self::build_compact_w_fold_lut(compact_view, r);
-                let folded = Self::materialize_compact_witness(compact_view, &fold_lut);
-                *witness = WitnessState::FoldedSuffix(folded);
+                WitnessState::FoldedSuffix(Self::materialize_compact_witness(
+                    compact_view,
+                    &fold_lut,
+                ))
             }
-            WitnessState::FoldedSuffix(folded_witness) => {
-                fold_evals_in_place(folded_witness, r);
+            WitnessState::CompactFolded(compact) => WitnessState::FoldedSuffix(compact.fold(r)),
+            WitnessState::FoldedSuffix(mut folded_witness) => {
+                fold_evals_in_place(&mut folded_witness, r);
+                WitnessState::FoldedSuffix(folded_witness)
             }
-        }
+        };
     }
 
     /// Bind `r` in a coefficient round of the factored relation outside the
@@ -239,6 +256,9 @@ impl<E: Field + Ring + Unreduced + Fold> RelationRoundState<E> {
                 fold_evals_in_place(folded_witness, r);
                 *weights.common_alpha_factor_mut() = next_alpha_factor;
                 return;
+            }
+            WitnessState::CompactFolded(_) => {
+                unreachable!("only unfactored relations defer a materialization")
             }
         };
         *weights.common_alpha_factor_mut() = next_alpha_factor;

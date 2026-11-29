@@ -302,6 +302,7 @@ impl BackendIdentity {
         group_counts.push(1);
         self.insert_scope(group_counts, Some((Arc::new(plan.clone()), layout.clone())))
     }
+
     #[cfg(test)]
     fn begin_scope(&self) -> Result<ScopeLease, AkitaError> {
         self.insert_scope(vec![1], None)

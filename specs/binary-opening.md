@@ -152,7 +152,7 @@ identify the state transitions of the binary source opening contract.
 | 0 | Bind caller context, setup, selected schedule, group kinds, commitments, binary manifest, the word claim, the optional single canonical P point once followed by polynomial/value pairs in polynomial order, and any ordinary point/value. | The complete public statement. |
 | 2 | Send 128 H carrier partials; draw seven B row-selector coordinates; run n degree-two B sumcheck rounds; send the whole-carrier terminal value. | All partials precede the row selector; each round message precedes its challenge; the terminal precedes U and the column challenges. |
 | 3 | Commit the U table and every EP plane in one ordinary D payload. U uses one digit; EP coefficients use 43 centered balanced digits. | The complete D payload precedes all column challenges. |
-| 4 | Send the ordinary response nonce and draw the indexed binary column challenges; the mixed ordinary group uses complete preimages rather than a column-fold response. | The accepted bounded response Z. |
+| 4 | Send the ordinary response nonce and decode the binary column challenges from one direct transcript tape ([binary-direct-tape-vNext.md](binary-direct-tape-vNext.md)); the mixed ordinary group uses complete preimages rather than a column-fold response. | The accepted bounded response Z. |
 | 5 | Commit the outgoing witness containing Z/T digits for every polynomial, U, K, K_val and the selected EP views; a mixed opening also includes ordinary commitment preimages. | Every witness segment, including Z and T, precedes projection rows. |
 | 6 | Draw seven exactly uniform q-valued rows J, then send the seven signed integer values y in order. Check each encoding, bound and divisibility by q. | The outgoing commitment precedes J; all seven y precede output batching. |
 | 7 | Draw the shared ring-switch challenge, range-image point and independent relation-batching weights, whose first seven entries are the output scalars mu; form rho = sum_l mu_l J_l and compile the non-A public weights. | All tested tables, commitments and projection values. |
@@ -1040,7 +1040,7 @@ and polynomial indices use little-endian u64; coordinates and values use
 concatenation of U followed by all EP planes in polynomial
 order. Within EP the order is plane, column, digit, natural coefficient. There
 is no inter-plane degree-64 padding: only the final D chunk is padded. D is
-fixed before the order-4 nonce and indexed column challenges. At order 5, those
+fixed before the order-4 nonce and direct-tape column challenges. At order 5, those
 same EP digits occupy the outgoing witness with 256-coefficient scalar strides.
 D authentication addresses this exact compact-to-padded map. Order 9 proves
 the equations above in the same Stage 2 as the ordinary root obligations.

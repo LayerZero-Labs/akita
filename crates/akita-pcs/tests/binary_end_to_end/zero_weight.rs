@@ -132,6 +132,7 @@ fn field_switch_zero_multiplier_authenticates_terminal() {
             2,
             1,
         )
+        .unwrap()
         .unwrap();
         fault_backend::authenticate_terminal(&manifest, &terminal, &source, &challenges).unwrap();
         let outcome = catch_unwind(AssertUnwindSafe(|| {

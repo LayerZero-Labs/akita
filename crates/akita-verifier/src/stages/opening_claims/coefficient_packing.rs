@@ -43,7 +43,7 @@ fn prepare_group<E: Field>(
     )
 }
 
-fn prepare_prefix_points<F: Field, E: ExtField<F>, C>(
+pub(crate) fn prepare_coefficient_packing_points<F: Field, E: ExtField<F>, C>(
     claims: &OpeningClaims<'_, E, C>,
     openings: &[E],
     opening_batch: &OpeningClaimsLayout,
@@ -82,8 +82,13 @@ where
     F: Field + CanonicalEncoding,
     E: FpExtEncoding<F> + ExtField<F> + Ring + AkitaSerialize,
 {
-    let prepared_points =
-        prepare_prefix_points::<F, E, _>(claims, openings, opening_batch, basis, root_lp)?;
+    let prepared_points = prepare_coefficient_packing_points::<F, E, _>(
+        claims,
+        openings,
+        opening_batch,
+        basis,
+        root_lp,
+    )?;
     Ok(FoldClaimMaterial {
         prepared_points,
         openings: openings.to_vec(),
@@ -106,7 +111,7 @@ where
     E: FpExtEncoding<F> + ExtField<F> + Ring + AkitaSerialize,
 {
     let prepared_points =
-        prepare_prefix_points::<F, E, _>(claims, openings, opening_batch, basis, lp)?;
+        prepare_coefficient_packing_points::<F, E, _>(claims, openings, opening_batch, basis, lp)?;
     for group_index in 0..opening_batch.num_groups() {
         akita_transcript::public_extensions::<F, E, _>(
             grinding.state_mut(),

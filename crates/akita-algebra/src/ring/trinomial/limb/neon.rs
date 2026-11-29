@@ -233,6 +233,69 @@ pub(super) fn accumulate_batch(
     }
 }
 
+/// Accumulate two matrix rows against two source columns: `sums` are
+/// `[row 0 column 0, row 0 column 1, row 1 column 0, row 1 column 1]`.
+///
+/// Each loaded matrix and source vector serves two products, and the eight
+/// accumulator vectors of one offset are independent chains. The products
+/// and their i64 sums are those of [`accumulate_batch`] on every pair. The
+/// terms are those of the first matrix row; the caller validates the other
+/// lengths (slicing below rejects shorter ones) and splits the terms at every
+/// participant's 128-term checkpoint.
+pub(super) fn accumulate_2x2(
+    sums: [&mut [i64; DEGREE]; 4],
+    matrix: [&[TrinomialLimbSlots]; 2],
+    sources: [&[TrinomialLimbSlots]; 2],
+) {
+    let terms = matrix[0].len();
+    let matrix = matrix.map(|row| &row[..terms]);
+    let sources = sources.map(|column| &column[..terms]);
+    // SAFETY: NEON is statically available on this target. Every row and
+    // column slice holds exactly `terms` slots, so each pointer below stays in
+    // its slice; each offset reads four complete lanes of a fixed 648-value
+    // array and writes two complete i64 pairs of each sum. Splitting at
+    // checkpoints keeps every sum in i64, as for the batch path.
+    unsafe {
+        let [s00, s01, s10, s11] = sums.map(|sum| sum.as_mut_ptr());
+        let [matrix0, matrix1] = matrix.map(|row| row.as_ptr());
+        let [source0, source1] = sources.map(|column| column.as_ptr());
+        for offset in (0..DEGREE).step_by(4) {
+            let mut s00l = vld1q_s64(s00.add(offset));
+            let mut s00h = vld1q_s64(s00.add(offset + 2));
+            let mut s01l = vld1q_s64(s01.add(offset));
+            let mut s01h = vld1q_s64(s01.add(offset + 2));
+            let mut s10l = vld1q_s64(s10.add(offset));
+            let mut s10h = vld1q_s64(s10.add(offset + 2));
+            let mut s11l = vld1q_s64(s11.add(offset));
+            let mut s11h = vld1q_s64(s11.add(offset + 2));
+            for term in 0..terms {
+                let a = vld1q_s32((*matrix0.add(term)).values.as_ptr().add(offset));
+                let b = vld1q_s32((*matrix1.add(term)).values.as_ptr().add(offset));
+                let c = vld1q_s32((*source0.add(term)).values.as_ptr().add(offset));
+                let d = vld1q_s32((*source1.add(term)).values.as_ptr().add(offset));
+                let (al, bl) = (vget_low_s32(a), vget_low_s32(b));
+                let (cl, dl) = (vget_low_s32(c), vget_low_s32(d));
+                s00l = vmlal_s32(s00l, al, cl);
+                s00h = vmlal_high_s32(s00h, a, c);
+                s01l = vmlal_s32(s01l, al, dl);
+                s01h = vmlal_high_s32(s01h, a, d);
+                s10l = vmlal_s32(s10l, bl, cl);
+                s10h = vmlal_high_s32(s10h, b, c);
+                s11l = vmlal_s32(s11l, bl, dl);
+                s11h = vmlal_high_s32(s11h, b, d);
+            }
+            vst1q_s64(s00.add(offset), s00l);
+            vst1q_s64(s00.add(offset + 2), s00h);
+            vst1q_s64(s01.add(offset), s01l);
+            vst1q_s64(s01.add(offset + 2), s01h);
+            vst1q_s64(s10.add(offset), s10l);
+            vst1q_s64(s10.add(offset + 2), s10h);
+            vst1q_s64(s11.add(offset), s11l);
+            vst1q_s64(s11.add(offset + 2), s11h);
+        }
+    }
+}
+
 #[cfg(test)]
 fn mul_lanes(arithmetic: super::arithmetic::Arithmetic, input: [i32; 4], w: Twiddle) -> [i32; 4] {
     let mut output = [0; 4];
@@ -269,6 +332,80 @@ fn rounded_high_lanes(a: [i32; 4], b: [i32; 4]) -> [i32; 4] {
 mod tests {
     use super::super::arithmetic::{self, Arithmetic};
     use super::*;
+
+    /// Slots at the coefficient extremes `±(p - 1)`, alternating, or mixed.
+    fn extreme_slots(prime: u32, term: usize, lane: usize, scenario: usize) -> TrinomialLimbSlots {
+        let bound = (prime - 1) as i32;
+        TrinomialLimbSlots {
+            prime,
+            values: std::array::from_fn(|i| match scenario {
+                0 => bound,
+                1 => -bound,
+                2 if (term + lane + i).is_multiple_of(2) => bound,
+                2 => -bound,
+                _ => [0, 1, -1, bound, -bound, bound / 2, -(bound / 2)]
+                    [(i + 5 * term + 3 * lane) % 7],
+            }),
+        }
+    }
+
+    /// The 2x2 tile adds exactly the products of the four row/column pairs,
+    /// from nonzero starting sums, up to a full 128-term checkpoint slice.
+    #[test]
+    fn neon_tiles_match_scalar_raw_checkpoint_bounded_sums() {
+        for prime in TrinomialLimbDomain::ADMITTED_PRIMES {
+            for count in [0, 1, 7, 8, 127, 128] {
+                for scenario in 0..4 {
+                    let matrix: [Vec<_>; 2] = std::array::from_fn(|row| {
+                        (0..count)
+                            .map(|term| extreme_slots(prime, term, row, scenario))
+                            .collect()
+                    });
+                    let sources: [Vec<_>; 2] = std::array::from_fn(|column| {
+                        (0..count + 3)
+                            .map(|term| {
+                                extreme_slots(prime, term, column + 2, (scenario + column) % 4)
+                            })
+                            .collect()
+                    });
+                    let initial: [[i64; DEGREE]; 4] = std::array::from_fn(|cell| {
+                        std::array::from_fn(|i| {
+                            let half = i64::from(prime / 2);
+                            if (cell + i).is_multiple_of(2) {
+                                half
+                            } else {
+                                -half
+                            }
+                        })
+                    });
+                    let mut expected = initial;
+                    for (row, matrix) in matrix.iter().enumerate() {
+                        for (column, source) in sources.iter().enumerate() {
+                            for (a, b) in matrix.iter().zip(source) {
+                                for ((sum, &a), &b) in expected[2 * row + column]
+                                    .iter_mut()
+                                    .zip(&a.values)
+                                    .zip(&b.values)
+                                {
+                                    *sum += i64::from(a) * i64::from(b);
+                                }
+                            }
+                        }
+                    }
+                    let mut actual = initial;
+                    accumulate_2x2(
+                        actual.each_mut(),
+                        [matrix[0].as_slice(), matrix[1].as_slice()],
+                        [sources[0].as_slice(), sources[1].as_slice()],
+                    );
+                    assert_eq!(
+                        actual, expected,
+                        "prime={prime} count={count} scenario={scenario}"
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn neon_constant_products_match_i128_at_lane_and_lazy_extremes() {

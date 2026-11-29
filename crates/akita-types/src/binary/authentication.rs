@@ -103,6 +103,71 @@ pub fn digit_commitment_setup_column(
     Ok(entries)
 }
 
+/// The setup column pairs of one rank-two digit-commitment table, expanded
+/// once from their SHAKE streams.
+///
+/// Each pair is [`digit_commitment_setup_column`] of the same seed, label and
+/// column; a column beyond the expanded range is derived on demand. A prover
+/// keeps one per table and reuses it for every proof under that setup.
+pub struct BinaryDigitSetupColumns {
+    seed: [u8; 32],
+    label: SetupStreamLabel,
+    pairs: Vec<[[u128; BINARY_DIGIT_COMMITMENT_DEGREE]; 2]>,
+}
+
+impl core::fmt::Debug for BinaryDigitSetupColumns {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("BinaryDigitSetupColumns")
+            .field("label", &self.label)
+            .field("columns", &self.pairs.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl BinaryDigitSetupColumns {
+    /// Expand the first `columns` column pairs of a rank-two table.
+    pub fn derive(
+        seed: &[u8; 32],
+        label: SetupStreamLabel,
+        columns: usize,
+    ) -> Result<Self, AkitaError> {
+        let pairs = cfg_into_iter!(0..columns)
+            .map(|column| digit_commitment_setup_column(seed, label, column))
+            .collect::<Result<Vec<_>, AkitaError>>()?;
+        Ok(Self {
+            seed: *seed,
+            label,
+            pairs,
+        })
+    }
+
+    /// The table's label.
+    pub fn label(&self) -> SetupStreamLabel {
+        self.label
+    }
+
+    /// Whether these are the pairs of `seed` and `label`, through `columns`.
+    pub fn covers(&self, seed: &[u8; 32], label: SetupStreamLabel, columns: usize) -> bool {
+        self.seed == *seed && self.label == label && self.pairs.len() >= columns
+    }
+
+    /// [`digit_commitment_setup_column`] of this table.
+    pub fn pair(
+        &self,
+        column: usize,
+    ) -> Result<[[u128; BINARY_DIGIT_COMMITMENT_DEGREE]; 2], AkitaError> {
+        match self.pairs.get(column) {
+            Some(pair) => Ok(*pair),
+            None => digit_commitment_setup_column(&self.seed, self.label, column),
+        }
+    }
+
+    /// Bytes held by the expanded pairs.
+    pub fn bytes(&self) -> usize {
+        self.pairs.len() * core::mem::size_of::<[[u128; BINARY_DIGIT_COMMITMENT_DEGREE]; 2]>()
+    }
+}
+
 pub(super) fn setup_entry<F: Field>(
     seed: &[u8; 32],
     label: SetupStreamLabel,
@@ -230,6 +295,31 @@ pub fn binary_digit_authentication_weights<E: Field>(
     alpha: E,
     row_batches: &[E],
 ) -> Result<NativeRootWeights<E>, AkitaError> {
+    digit_authentication_weights(
+        plan,
+        segments,
+        seed,
+        label,
+        payload,
+        alpha,
+        row_batches,
+        &[],
+    )
+}
+
+/// [`binary_digit_authentication_weights`], reading setup columns from the
+/// first of `expanded` that covers this table; otherwise from SHAKE.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn digit_authentication_weights<E: Field>(
+    plan: &BinaryRootWitnessPlan,
+    segments: &[usize],
+    seed: &[u8; 32],
+    label: SetupStreamLabel,
+    payload: &[E],
+    alpha: E,
+    row_batches: &[E],
+    expanded: &[std::sync::Arc<BinaryDigitSetupColumns>],
+) -> Result<NativeRootWeights<E>, AkitaError> {
     let rows = validate_digit_commitment_label::<E>(label)?;
     if E::from_u128(plan.field_profile().modulus()) != E::zero()
         || E::from_u128(plan.field_profile().modulus() - 1) != -E::one()
@@ -284,8 +374,14 @@ pub fn binary_digit_authentication_weights<E: Field>(
         lanes,
         columns,
         table_len: plan.repacking().domain_len(),
-        seed: *seed,
-        label,
+        setup: match expanded
+            .iter()
+            .find(|table| table.covers(seed, label, columns))
+        {
+            Some(table) => DigitSetupReader::Expanded(table.clone()),
+            None => DigitSetupReader::Legacy { seed: *seed, label },
+        },
+        rows,
         alpha,
         row_batches: row_batches.to_vec(),
     };
@@ -311,15 +407,60 @@ pub(crate) struct DigitAuthenticationWeights<E: Field> {
     lanes: Vec<SegmentLanes>,
     columns: usize,
     table_len: usize,
-    seed: [u8; 32],
-    label: SetupStreamLabel,
+    setup: DigitSetupReader,
+    rows: usize,
     alpha: E,
     row_batches: Vec<E>,
+}
+
+/// Both paths feed the same residue-kernel/address engine.
+#[derive(Clone, Debug)]
+enum DigitSetupReader {
+    Legacy {
+        seed: [u8; 32],
+        label: SetupStreamLabel,
+    },
+    /// Pairs expanded once from the same seed and label.
+    Expanded(std::sync::Arc<BinaryDigitSetupColumns>),
+}
+impl DigitSetupReader {
+    fn pair(&self, column: usize) -> Result<[[u128; 64]; 2], AkitaError> {
+        match self {
+            Self::Legacy { seed, label } => digit_commitment_setup_column(seed, *label, column),
+            Self::Expanded(table) => table.pair(column),
+        }
+    }
+    fn entry<E: Field>(
+        &self,
+        row: usize,
+        column: usize,
+    ) -> Result<CyclotomicRing<E, 64>, AkitaError> {
+        match self {
+            Self::Legacy { seed, label } => setup_entry(seed, *label, row as u32, column),
+            Self::Expanded(table) => Ok(CyclotomicRing::from_coefficients(
+                table
+                    .pair(column)?
+                    .get(row)
+                    .ok_or(AkitaError::InvalidProof)?
+                    .map(E::from_u128),
+            )),
+        }
+    }
 }
 
 impl<E: Field> DigitAuthenticationWeights<E> {
     pub(crate) fn table_len(&self) -> usize {
         self.table_len
+    }
+
+    pub(crate) fn is_interleaved(&self) -> bool {
+        self.lanes.iter().any(SegmentLanes::is_interleaved)
+    }
+
+    pub(crate) fn address_end(&self) -> Result<usize, AkitaError> {
+        self.lanes
+            .iter()
+            .try_fold(0, |end, lanes| Ok(lanes.end()?.max(end)))
     }
 
     /// Write the addresses of one setup column's compact digits, in order,
@@ -349,11 +490,14 @@ impl<E: Field> DigitAuthenticationWeights<E> {
             let mut lane = skip / lanes.degree();
             let mut coefficient = skip % lanes.degree();
             skip = 0;
+            // Coefficient `c` of a lane lies `c * step` after its base.
+            let step = lanes.step();
             while lane < lane_count && filled < BINARY_DIGIT_COMMITMENT_DEGREE {
                 let base = lanes.base(lane / lanes.digits(), lane % lanes.digits())?;
                 while coefficient < lanes.degree() && filled < BINARY_DIGIT_COMMITMENT_DEGREE {
                     *addresses.get_mut(filled).ok_or(AkitaError::InvalidProof)? =
-                        checked::sum([base, coefficient]).ok_or(AkitaError::InvalidProof)?;
+                        checked::mul_add(coefficient, step, base)
+                            .ok_or(AkitaError::InvalidProof)?;
                     filled += 1;
                     coefficient += 1;
                 }
@@ -394,8 +538,8 @@ impl<E: Field> DigitAuthenticationWeights<E> {
             let mut reduced = [E::zero(); BINARY_DIGIT_COMMITMENT_DEGREE];
             kernel.field_kernel_into(&equality, &mut reduced)?;
             let mut sum = E::zero();
-            if self.label.rank == 2 {
-                let entries = digit_commitment_setup_column(&self.seed, self.label, column)?;
+            if self.rows == 2 {
+                let entries = self.setup.pair(column)?;
                 for (&batch, entry) in self.row_batches.iter().zip(&entries) {
                     sum += batch
                         * entry
@@ -405,12 +549,7 @@ impl<E: Field> DigitAuthenticationWeights<E> {
                 }
             } else {
                 for (row, &batch) in self.row_batches.iter().enumerate() {
-                    let entry = setup_entry::<E>(
-                        &self.seed,
-                        self.label,
-                        u32::try_from(row).map_err(|_| AkitaError::InvalidProof)?,
-                        column,
-                    )?;
+                    let entry = self.setup.entry::<E>(row, column)?;
                     sum += batch
                         * entry
                             .coefficients()
@@ -435,8 +574,8 @@ impl<E: Field> DigitAuthenticationWeights<E> {
         column: usize,
     ) -> Result<[E; BINARY_DIGIT_COMMITMENT_DEGREE], AkitaError> {
         let mut combined = [E::zero(); BINARY_DIGIT_COMMITMENT_DEGREE];
-        if self.label.rank == 2 {
-            let entries = digit_commitment_setup_column(&self.seed, self.label, column)?;
+        if self.rows == 2 {
+            let entries = self.setup.pair(column)?;
             for (&batch, entry) in self.row_batches.iter().zip(&entries) {
                 for (sum, &value) in combined.iter_mut().zip(entry) {
                     *sum += batch * E::from_u128(value);
@@ -444,12 +583,7 @@ impl<E: Field> DigitAuthenticationWeights<E> {
             }
         } else {
             for (row, &batch) in self.row_batches.iter().enumerate() {
-                let entry = setup_entry::<E>(
-                    &self.seed,
-                    self.label,
-                    u32::try_from(row).map_err(|_| AkitaError::InvalidProof)?,
-                    column,
-                )?;
+                let entry = self.setup.entry::<E>(row, column)?;
                 for (sum, &value) in combined.iter_mut().zip(entry.coefficients()) {
                     *sum += batch * value;
                 }
@@ -465,10 +599,12 @@ impl<E: Field> DigitAuthenticationWeights<E> {
     /// their rows in parallel; otherwise the addresses stream one by one.
     pub(crate) fn emit(&self, profiles: &mut ProfileBuilder<E>) -> Result<(), AkitaError> {
         let width = profiles.width();
-        if self
-            .lanes
-            .iter()
-            .any(|lanes| !lanes.stride().is_multiple_of(width))
+        if self.is_interleaved()
+            || self.lanes.iter().any(|lanes| {
+                !lanes
+                    .stride()
+                    .is_ok_and(|stride| stride.is_multiple_of(width))
+            })
         {
             return self.visit(|address, value| profiles.add(address, value));
         }
@@ -509,6 +645,52 @@ impl<E: Field> DigitAuthenticationWeights<E> {
                 Ok(())
             })?;
             first = checked::mul_add(bases.len(), degree, first).ok_or(AkitaError::InvalidProof)?;
+        }
+        if first.div_ceil(BINARY_DIGIT_COMMITMENT_DEGREE) != self.columns {
+            return Err(AkitaError::InvalidProof);
+        }
+        Ok(())
+    }
+
+    /// Add every column's weights to interleaved lanes of a dense table.
+    /// Lanes are taken in batches whose columns are weighed in parallel,
+    /// then filled in parallel over coefficient rows.
+    pub(crate) fn fill_interleaved(&self, table: &mut [E]) -> Result<(), AkitaError> {
+        let kernel = ResidueKernelPoint::new(self.alpha, BINARY_DIGIT_COMMITMENT_DEGREE)?;
+        // The compact digit index of the current segment's first coefficient.
+        let mut first = 0usize;
+        for lanes in &self.lanes {
+            let degree = lanes.degree();
+            let lane_count = checked::product([lanes.elements(), lanes.digits()])
+                .ok_or(AkitaError::InvalidProof)?;
+            let batch = (WEIGH_BATCH * BINARY_DIGIT_COMMITMENT_DEGREE / degree.max(1)).max(1);
+            for lane_start in (0..lane_count).step_by(batch) {
+                let lane_end = lane_count.min(lane_start + batch);
+                let compact = checked::mul_add(lane_start, degree, first)
+                    .zip(checked::mul_add(lane_end, degree, first))
+                    .ok_or(AkitaError::InvalidProof)?;
+                let low = compact.0 / BINARY_DIGIT_COMMITMENT_DEGREE;
+                let high = compact.1.div_ceil(BINARY_DIGIT_COMMITMENT_DEGREE);
+                let weights =
+                    weigh_units(low..high, |column| self.column_weights(&kernel, column))?;
+                lanes.fill_lanes(
+                    table,
+                    lane_start..lane_end,
+                    None,
+                    degree,
+                    |lane, coefficient| {
+                        let digit = checked::mul_add(lane, degree, first)
+                            .and_then(|digit| checked::sum([digit, coefficient]))
+                            .ok_or(AkitaError::InvalidProof)?;
+                        weights
+                            .get(digit / BINARY_DIGIT_COMMITMENT_DEGREE - low)
+                            .and_then(|column| column.get(digit % BINARY_DIGIT_COMMITMENT_DEGREE))
+                            .copied()
+                            .ok_or(AkitaError::InvalidProof)
+                    },
+                )?;
+            }
+            first = checked::mul_add(lane_count, degree, first).ok_or(AkitaError::InvalidProof)?;
         }
         if first.div_ceil(BINARY_DIGIT_COMMITMENT_DEGREE) != self.columns {
             return Err(AkitaError::InvalidProof);

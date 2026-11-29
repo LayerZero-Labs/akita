@@ -197,15 +197,21 @@ impl TerminalNttCache {
 
     /// Borrow the prepared entry for ring dimension `D`.
     pub(crate) fn get<const D: usize>(&self) -> Result<&PreparedNttCache<D>, AkitaError> {
-        self.entries
+        let cache = &self
+            .entries
             .get(&D)
             .ok_or_else(|| {
                 AkitaError::InvalidSetup(format!(
                     "verifier has no prepared terminal matrix at ring dimension {D}"
                 ))
             })?
-            .cache
-            .downcast_ref::<PreparedNttCache<D>>()
+            .cache;
+        if let Some(owned) = cache.downcast_ref::<PreparedNttCache<D>>() {
+            return Ok(owned);
+        }
+        cache
+            .downcast_ref::<std::sync::Arc<PreparedNttCache<D>>>()
+            .map(|shared| &**shared)
             .ok_or_else(|| {
                 AkitaError::InvalidSetup("prepared terminal matrix type mismatch".into())
             })

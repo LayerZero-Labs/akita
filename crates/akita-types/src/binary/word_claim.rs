@@ -136,23 +136,34 @@ impl BinaryWordClaim {
                     AkitaError::Internal("validated binary word basis missing".into())
                 })?;
         }
-        Ok(partials.values().iter().zip(basis).fold(
-            BinaryField128::ZERO,
-            |sum, (&partial, basis)| {
-                let image = coefficients.iter().enumerate().fold(
-                    BinaryField128::ZERO,
-                    |image, (bit, &coefficient)| {
-                        if (partial >> bit) & 1 == 1 {
-                            image + coefficient
-                        } else {
-                            image
-                        }
-                    },
-                );
-                sum + basis * image
-            },
-        ))
+        Ok(project_carrier_partials(partials, &coefficients))
     }
+}
+
+/// Reconstruct `sum_k theta_k L(q_k)` from polynomial-basis ROW partials.
+/// `bit_weights[b]` is L's coefficient for bit b. These are not bit-plane
+/// partials: applying a direct dot product with the row values transposes E.
+pub fn project_carrier_partials(
+    partials: &SwitchPartials<BinaryField128>,
+    bit_weights: &[BinaryField128; 128],
+) -> BinaryField128 {
+    partials
+        .values()
+        .iter()
+        .zip(BinaryField128::ONE.basis_products())
+        .fold(BinaryField128::ZERO, |sum, (&partial, basis)| {
+            let image = bit_weights.iter().enumerate().fold(
+                BinaryField128::ZERO,
+                |image, (bit, &weight)| {
+                    if (partial >> bit) & 1 == 1 {
+                        image + weight
+                    } else {
+                        image
+                    }
+                },
+            );
+            sum + basis * image
+        })
 }
 
 fn decode(bytes: &[u8; 16]) -> BinaryField128 {

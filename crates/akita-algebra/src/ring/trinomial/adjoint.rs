@@ -15,6 +15,7 @@ use crate::offset_eq::eq_eval_at_index;
 
 mod integer;
 mod trace;
+pub use trace::PreparedTraceRows;
 
 /// An internal bound failure: unreachable for inputs that passed validation.
 fn internal(what: &str) -> AkitaError {

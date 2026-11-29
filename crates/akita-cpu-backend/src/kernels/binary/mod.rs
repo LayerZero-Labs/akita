@@ -10,6 +10,7 @@
 )]
 
 pub mod fold;
+pub mod fold_wide;
 pub mod limb_commit;
 pub mod weighted_integer_convolution;
 pub mod weighted_source;

@@ -4,7 +4,7 @@ use super::{BinaryChallengeProfile, BinaryChallengeSampler, BinaryScalarRing};
 use crate::SparseChallenge;
 use akita_error::AkitaError;
 
-pub(crate) const IDENTITY: &[u8] = b"\x01akita/binary-root/phi243/bounded46/shake256-v1";
+pub(crate) const IDENTITY: &[u8] = b"\x01akita/binary-root/phi243/bounded46/direct-tape-v1";
 pub(crate) const WEIGHT: usize = 46;
 
 pub(crate) fn profile() -> Result<BinaryChallengeProfile, AkitaError> {
@@ -35,15 +35,27 @@ pub(crate) fn entropy_bits(degree: usize) -> f64 {
     })
 }
 
-pub(crate) fn sample(seed: &[u8; 32], count: usize) -> Result<Vec<SparseChallenge>, AkitaError> {
-    // Keep verifier-reachable materialization bounded independently of the
-    // schedule's own admission. This permits up to one million root columns.
-    if count > (1 << 20) {
-        return Err(AkitaError::InvalidInput(
-            "binary challenge batch exceeds materialization budget".into(),
-        ));
-    }
-    let binary = BinaryChallengeSampler::new(profile()?).sample_from_seed(seed, count)?;
+/// Byte length of the direct tape that `count` root column challenges
+/// decode from: `18 * (4 * count + 1024)`.
+pub(crate) fn tape_len(count: usize) -> Result<usize, AkitaError> {
+    BinaryChallengeSampler::direct_tape_len(count).map_err(|_| {
+        AkitaError::InvalidSetup("binary root challenge count has no direct tape".into())
+    })
+}
+
+/// Decode `count` root column challenges from one direct transcript tape.
+///
+/// The tape is the squeezed transcript message itself, never a seed: each
+/// accepted 137-bit slot rank is one challenge coordinate. Returns `None`
+/// when the tape has fewer than `count` accepted ranks.
+pub(crate) fn decode(
+    tape: &[u8],
+    count: usize,
+) -> Result<Option<Vec<SparseChallenge>>, AkitaError> {
+    let Some(binary) = BinaryChallengeSampler::new(profile()?).decode_direct_tape(tape, count)?
+    else {
+        return Ok(None);
+    };
     let mut sampled = Vec::new();
     sampled
         .try_reserve_exact(count)
@@ -65,7 +77,7 @@ pub(crate) fn sample(seed: &[u8; 32], count: usize) -> Result<Vec<SparseChalleng
         }
         sampled.push(SparseChallenge { positions, coeffs });
     }
-    Ok(sampled)
+    Ok(Some(sampled))
 }
 
 #[cfg(test)]

@@ -9,7 +9,7 @@ class ProfileBenchWorkflowTests(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls.repo = pathlib.Path(__file__).resolve().parents[2]
         cls.workflow = (
-            cls.repo / ".github/workflows/profile-bench.yml"
+            cls.repo / ".github/quarantined-upstream/workflows/profile-bench.yml.disabled"
         ).read_text(encoding="utf-8")
 
     def step(self, name: str) -> str:

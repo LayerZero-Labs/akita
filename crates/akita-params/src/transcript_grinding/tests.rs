@@ -397,3 +397,42 @@ fn planner_accumulator_prices_an_oversized_edge_without_plan_validation() {
         }
     );
 }
+
+/// A grouped binary root derives its plan at 129 bits
+/// ([`GrindingPlan::at_target_bits`]): every grinding run is repriced, the
+/// target is bound in the plan's bytes, the default target keeps every
+/// existing plan's bytes, and runs priced at another target are rejected.
+#[test]
+fn a_raised_target_reprices_every_run_and_binds_the_plan() {
+    let order = ChallengeFieldOrder::from_full_capacity(128).unwrap();
+    let alpha =
+        GrindingRun::proof_of_work(GrindingSite::RingSwitchAlpha { level: 0 }, 648, order).unwrap();
+    let work = GrindingRun::fold_challenge_work(0, 1024, 136).unwrap();
+    let runs = vec![GrindingRun::fold_response(0), work, alpha];
+    let plan = GrindingPlan::new(runs.clone(), order).unwrap();
+    assert_eq!(order.target_bits(), TRANSCRIPT_SECURITY_BITS);
+    assert_eq!(
+        plan.at_target_bits(128).unwrap().canonical_bytes().unwrap(),
+        plan.canonical_bytes().unwrap()
+    );
+    let raised = plan.at_target_bits(129).unwrap();
+    assert_ne!(raised.digest().unwrap(), plan.digest().unwrap());
+    assert_eq!((plan.target_bits(), raised.target_bits()), (128, 129));
+    let bits = |plan: &GrindingPlan| plan.runs().iter().map(|run| run.grind_bits()).collect::<Vec<_>>();
+    // Response search: none; column work 1024 / 2^136: 2 -> 3; alpha 648 / 2^128: 10 -> 11.
+    assert_eq!(bits(&plan), vec![0, 2, 10]);
+    assert_eq!(bits(&raised), vec![0, 3, 11]);
+    // |C| 2^b >= L 2^129 with b least (the column set is floored to 2^136).
+    for (loss, set_bits, b) in [(1024u32, 136u32, 3u32), (648, 128, 11)] {
+        assert!(f64::from(loss).log2() + 129.0 <= f64::from(set_bits + b));
+        assert!(f64::from(loss).log2() + 129.0 > f64::from(set_bits + b - 1));
+    }
+    // A plan priced at 128 under a 129-bit order, and the reverse, are rejected.
+    let order129 = order.with_target_bits(129).unwrap();
+    assert!(GrindingPlan::new(runs, order129).is_err());
+    assert!(GrindingPlan::new(raised.runs().to_vec(), order).is_err());
+    assert!(GrindingPlan::new(raised.runs().to_vec(), order129).is_ok());
+    // Targets below the certified 128 bits or above 136 are refused.
+    assert!(order.with_target_bits(127).is_err());
+    assert!(order.with_target_bits(137).is_err());
+}

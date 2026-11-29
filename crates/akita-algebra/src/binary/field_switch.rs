@@ -18,6 +18,7 @@ mod arm_partials;
     all(target_arch = "aarch64", target_endian = "little")
 ))]
 mod bit_matrix;
+pub mod carrier128;
 mod kernels;
 mod profile;
 #[cfg(target_arch = "x86_64")]

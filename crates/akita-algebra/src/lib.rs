@@ -21,6 +21,7 @@ pub mod offset_eq;
 pub mod poly;
 pub mod ring;
 pub mod row_batch;
+pub mod serial_scope;
 pub mod split_eq;
 
 // Flat re-exports for convenience.
