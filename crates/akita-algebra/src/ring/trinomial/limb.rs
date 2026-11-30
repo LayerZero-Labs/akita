@@ -169,17 +169,12 @@ impl TrinomialLimbDomain {
             });
         }
         let arithmetic = Arithmetic { prime };
-        let root = if prime == super::q28::MODULUS {
-            // The selected q28 slot basis is frozen; keep legacy primes unchanged.
-            super::q28::PRIMITIVE_ROOT_1944
-        } else {
-            (2..prime)
-                .map(|candidate| arithmetic.pow(candidate, (prime - 1) / 1944))
-                .find(|&root| arithmetic.pow(root, 972) != 1 && arithmetic.pow(root, 648) != 1)
-                .ok_or(TrinomialError::LimbInput {
-                    reason: "prime does not supply a primitive 1944th root",
-                })?
-        };
+        let root = (2..prime)
+            .map(|candidate| arithmetic.pow(candidate, (prime - 1) / 1944))
+            .find(|&root| arithmetic.pow(root, 972) != 1 && arithmetic.pow(root, 648) != 1)
+            .ok_or(TrinomialError::LimbInput {
+                reason: "prime does not supply a primitive 1944th root",
+            })?;
         if arithmetic.pow(root, 1944) != 1
             || arithmetic.pow(root, 972) == 1
             || arithmetic.pow(root, 648) == 1

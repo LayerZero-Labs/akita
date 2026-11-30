@@ -1,7 +1,5 @@
 #[path = "stage1_transport.rs"]
 mod stage1_transport;
-#[cfg(feature = "labinius-trinomial")]
-pub(in crate::protocol::prove) use stage1_transport::{prove_linf_session, Stage1Transport};
 
 #[path = "stage3_transport.rs"]
 mod stage3_transport;

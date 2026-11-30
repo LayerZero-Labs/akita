@@ -37,7 +37,7 @@ enum FamilyShell {
     SignedSparse(SparseChallengeShell),
     /// Decoded from one fixed-length direct transcript tape, with no seed
     /// expansion.
-    #[cfg(feature = "labinius-challenges")]
+    #[cfg(feature = "binary")]
     BinaryRoot {
         ring_d: usize,
     },
@@ -77,7 +77,7 @@ impl FoldChallengeFamily {
             FoldChallengeDistribution::SignedSparse(config) => {
                 FamilyShell::SignedSparse(SparseChallengeShell::new(ring_d, &config, rejection)?)
             }
-            #[cfg(feature = "labinius-challenges")]
+            #[cfg(feature = "binary")]
             FoldChallengeDistribution::BinaryRoot => {
                 if rejection.is_some() {
                     return Err(AkitaError::InvalidSetup(
@@ -102,7 +102,7 @@ impl FoldChallengeFamily {
     pub fn stream(&self, count: usize) -> Result<SparseChallengeStream, AkitaError> {
         match self.shell {
             FamilyShell::SignedSparse(shell) => shell.stream(count),
-            #[cfg(feature = "labinius-challenges")]
+            #[cfg(feature = "binary")]
             FamilyShell::BinaryRoot { .. } => Err(AkitaError::InvalidSetup(
                 "binary root challenges have no sparse message stream".into(),
             )),
@@ -118,7 +118,7 @@ impl FoldChallengeFamily {
     pub fn message_len(&self, count: usize) -> Result<usize, AkitaError> {
         match self.shell {
             FamilyShell::SignedSparse(shell) => Ok(shell.stream(count)?.message_len()),
-            #[cfg(feature = "labinius-challenges")]
+            #[cfg(feature = "binary")]
             FamilyShell::BinaryRoot { .. } => crate::binary::root_family::tape_len(count),
         }
     }
@@ -131,7 +131,7 @@ impl FoldChallengeFamily {
     pub fn set_bits(&self) -> u32 {
         match self.shell {
             FamilyShell::SignedSparse(shell) => shell.set_bits(),
-            #[cfg(feature = "labinius-challenges")]
+            #[cfg(feature = "binary")]
             FamilyShell::BinaryRoot { ring_d } => {
                 crate::binary::root_family::entropy_bits(ring_d).floor() as u32
             }
@@ -147,7 +147,7 @@ impl FoldChallengeFamily {
     pub const fn ring_d(&self) -> usize {
         match self.shell {
             FamilyShell::SignedSparse(shell) => shell.ring_d(),
-            #[cfg(feature = "labinius-challenges")]
+            #[cfg(feature = "binary")]
             FamilyShell::BinaryRoot { ring_d } => ring_d,
         }
     }
@@ -158,7 +158,7 @@ impl FoldChallengeFamily {
             FamilyShell::SignedSparse(shell) => {
                 FoldChallengeDistribution::SignedSparse(shell.config())
             }
-            #[cfg(feature = "labinius-challenges")]
+            #[cfg(feature = "binary")]
             FamilyShell::BinaryRoot { .. } => FoldChallengeDistribution::BinaryRoot,
         }
     }
@@ -167,13 +167,13 @@ impl FoldChallengeFamily {
     pub const fn rejection(&self) -> Option<OperatorNormRejection> {
         match self.shell {
             FamilyShell::SignedSparse(shell) => shell.rejection(),
-            #[cfg(feature = "labinius-challenges")]
+            #[cfg(feature = "binary")]
             FamilyShell::BinaryRoot { .. } => None,
         }
     }
 }
 
-#[cfg(feature = "labinius-challenges")]
+#[cfg(feature = "binary")]
 impl FoldChallengeFamily {
     /// Byte length of the binary root tape for `num_live_blocks` columns of
     /// `num_claims` owners. Errors as [`FoldDraw::draw_fold_challenges`].
@@ -264,7 +264,7 @@ pub trait FoldDraw {
                     })
                     .transpose()
             }
-            #[cfg(feature = "labinius-challenges")]
+            #[cfg(feature = "binary")]
             FamilyShell::BinaryRoot { .. } => self.draw_message(
                 family.binary_root_tape_len(num_live_blocks, num_claims)?,
                 |tape| family.decode_binary_root_tape(tape, num_live_blocks, num_claims),

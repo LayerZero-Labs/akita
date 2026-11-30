@@ -1,4 +1,4 @@
-//! Replay of a grouped P128 root (`akita_types::binary_source::grouped_root`):
+//! Replay of a grouped P128 root (`akita_types::binary::grouped_root`):
 //! the singleton root's checks for every slot, one common witness, one Stage 3
 //! on the envelope prefix. The replay is serial.
 
@@ -13,7 +13,7 @@ use akita_params::{
 };
 use akita_serialization::AkitaSerialize;
 use akita_transcript::ChallengeCodec;
-use akita_types::binary_source::{
+use akita_types::binary::{
     binary_projection_values, binary_root_batch_challenges, binary_root_tape,
     decode_binary_root_tape, grouped_envelope_prefix, grouped_root_statement,
     BinaryCommittedGroupManifest, BinaryProjectionRows, BinaryWordClaim, GroupedRootLayout,
@@ -36,7 +36,7 @@ fn grouped_slots<'c, E: Clone, C>(
         .map(|group| match group.kind() {
             GroupClaimKind::Binary {
                 manifest,
-                claim: Some(claim),
+                claim,
                 prime,
             } if prime.planes().is_empty() => Ok((manifest.as_ref(), claim)),
             _ => Err(AkitaError::InvalidProof),
@@ -137,7 +137,7 @@ where
     let mut d_payloads = Vec::with_capacity(slots.len());
     for manifest in &manifests {
         let payload_len = akita_error::checked::product([
-            manifest.d_label(true, 0)?.rank as usize,
+            manifest.d_label(0)?.rank as usize,
             manifest.b_ring_dimension(),
         ])
         .ok_or(AkitaError::InvalidProof)?;

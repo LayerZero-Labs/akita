@@ -303,28 +303,6 @@ impl BackendIdentity {
         self.insert_scope(group_counts, Some((Arc::new(plan.clone()), layout.clone())))
     }
 
-    /// The selected path has an actual Raw first receiver, not a legacy
-    /// compressed root. Only the privately validated, consumed input may reach
-    /// this allocator; all ordinary scope and commitment guards remain active.
-    #[cfg(feature = "labinius-trinomial")]
-    pub(in crate::opaque) fn begin_selected_continuation<
-        C: akita_transcript::full_prefix::BorrowedPcsChannel,
-    >(
-        self: &Arc<Self>,
-        token: super::binary_source::SelectedContinuation<'_, C>,
-    ) -> Result<CpuProofSessionHandle, AkitaError> {
-        let (plan, layout) = token.into_resource_plan(self.backend_id())?;
-        let mut group_counts = Vec::with_capacity(plan.recursive_folds.len() + 2);
-        group_counts.push(layout.num_groups());
-        for fold in &plan.recursive_folds {
-            group_counts.push(fold.params.groups().len());
-        }
-        group_counts.push(1);
-        let proof = self.insert_scope(group_counts, Some((Arc::new(plan), layout)))?;
-        let session = CpuProofSessionHandle::new(Arc::clone(self), proof);
-        session.scope_lease().prepare_level(0)?;
-        Ok(session)
-    }
     #[cfg(test)]
     fn begin_scope(&self) -> Result<ScopeLease, AkitaError> {
         self.insert_scope(vec![1], None)

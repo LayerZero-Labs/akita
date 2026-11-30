@@ -1,6 +1,6 @@
 use super::*;
 use akita_params::binary_setup::BinaryFieldProfile;
-use akita_types::binary_source::binary_word_manifest_fixture;
+use akita_types::binary::binary_word_manifest_fixture;
 use jolt_field::{Ext2, Prime64Offset59 as F, Zero};
 type E = Ext2<F>;
 
@@ -31,7 +31,7 @@ fn p128_slot(domain: usize) -> SetupPrefixSlotId {
     use akita_params::sis::{InnerCommitMatrixParams, OuterCommitMatrixParams};
     use akita_params::{BlockGeometry, CommitmentSliceGeometry, PolynomialGroupLayout};
     let mut profile =
-        akita_types::binary_source::binary_ordinary_profile_fixture(BinaryFieldProfile::P128);
+        akita_types::binary::binary_ordinary_profile_fixture(BinaryFieldProfile::P128);
     profile.group = PolynomialGroupLayout::singleton(domain.trailing_zeros() as usize);
     profile.inner.digits.num_digits = 43;
     profile.inner.matrix = InnerCommitMatrixParams::try_new_with_min_rank(
@@ -76,7 +76,7 @@ fn trusted_composite_preparation_preserves_singleton_and_authenticates_distinct_
         [1, 2].map(|owners| binary_word_manifest_fixture(BinaryFieldProfile::P64, owners));
     let typed = manifests
         .each_ref()
-        .map(|manifest| BinaryTypedPrefix::new(manifest, true, 0, 64).unwrap());
+        .map(|manifest| BinaryTypedPrefix::new(manifest, 0, 64).unwrap());
     let slots = typed.each_ref().map(|prefix| slot(prefix.domain_len));
     let combined_domain = (typed[0].domain_len.div_ceil(typed[1].domain_len) * typed[1].domain_len
         + typed[1].domain_len)
@@ -155,7 +155,7 @@ fn trusted_composite_preparation_preserves_singleton_and_authenticates_distinct_
     let wrong_field_layout =
         CompositePrefixLayout::new(&blocks, b"wrong successor field", &wrong_field_slot).unwrap();
     {
-        let _guard = akita_types::binary_source::BinaryAReadGuard::forbid();
+        let _guard = akita_types::binary::BinaryAReadGuard::forbid();
         assert!(matches!(
             backend.prepare_composite_prefix(&wrong_field_layout, &definitions, combined_domain),
             Err(AkitaError::InvalidInput(_))
@@ -212,7 +212,7 @@ fn trusted_composite_preparation_preserves_singleton_and_authenticates_distinct_
 #[test]
 fn opaque_ordinary_local_table_is_copied_without_reinterpreting_its_roles() {
     let manifest = binary_word_manifest_fixture(BinaryFieldProfile::P64, 1);
-    let typed = BinaryTypedPrefix::new(&manifest, true, 0, 64).unwrap();
+    let typed = BinaryTypedPrefix::new(&manifest, 0, 64).unwrap();
     let local_slot = slot(typed.domain_len);
     let combined_slot = slot(typed.domain_len * 2);
     let capacity = akita_params::SetupMatrixCapacity {

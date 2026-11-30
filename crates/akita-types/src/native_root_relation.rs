@@ -15,19 +15,14 @@ use akita_params::{RelationPolynomial, RelationPolynomialKind, TrinomialSign};
 use jolt_field::solinas::parallel::*;
 use jolt_field::{cfg_chunks, cfg_iter, Field};
 
-use crate::binary_source::BinarySourceDescriptor;
+use crate::binary::BinarySourceDescriptor;
 use crate::root_repacking::RootCoefficientRepacking;
 mod binary_commitment;
 mod profiles;
-mod selected;
 mod structured;
 pub use binary_commitment::binary_commitment_group;
 pub(crate) use profiles::ProfileBuilder;
 pub use profiles::RootWeightProfiles;
-pub use selected::{
-    selected_root_integrand, SelectedRootRequest, SelectedRootSession, SumcheckKernel,
-    SELECTED_ROOT_DEGREE,
-};
 pub(crate) use structured::{
     digit_powers, weigh_units, RootEq, RootWeightFamily, SegmentEq, SegmentLanes, TranslatedLanes,
     WEIGH_BATCH,

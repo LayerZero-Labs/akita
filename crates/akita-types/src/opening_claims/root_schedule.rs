@@ -10,7 +10,7 @@ impl<E: Clone, C> OpeningClaims<'_, E, C> {
         ordinary: GrindingPlan,
         schedule: &FoldSchedule,
     ) -> Result<GrindingPlan, AkitaError> {
-        #[cfg(feature = "labinius-trinomial")]
+        #[cfg(feature = "binary")]
         if let Some(super::GroupClaimKind::Binary { manifest, .. }) =
             self.groups().first().map(|group| group.kind())
         {
@@ -21,7 +21,7 @@ impl<E: Clone, C> OpeningClaims<'_, E, C> {
                 schedule.root.output_witness_len,
                 next.params.d_a(),
             )?;
-            let coordinates = |manifest: &crate::binary_source::BinaryCommittedGroupManifest| {
+            let coordinates = |manifest: &crate::binary::BinaryCommittedGroupManifest| {
                 akita_error::checked::product([
                     manifest.descriptor().index_map().columns(),
                     manifest.descriptor().polynomials().len(),
@@ -46,19 +46,21 @@ impl<E: Clone, C> OpeningClaims<'_, E, C> {
                     .collect::<Result<Vec<_>, _>>()?;
                 // New grouped rows derive every site at 129 bits and are
                 // certified at 128; singleton rows keep their pinned plans.
-                return crate::binary_source::binary_root_grinding_plan(
+                return crate::binary::binary_root_grinding_plan(
                     &ordinary,
+                    manifest.field_profile(),
                     &fold_coordinates,
                     domain_len,
                     648,
                 )?
-                .at_target_bits(crate::binary_source::GROUPED_ROOT_TARGET_BITS);
+                .at_target_bits(crate::binary::GROUPED_ROOT_TARGET_BITS);
             }
-            return crate::binary_source::binary_root_grinding_plan(
+            return crate::binary::binary_root_grinding_plan(
                 &ordinary,
+                manifest.field_profile(),
                 &[coordinates(manifest)?],
                 domain_len,
-                648,
+                crate::binary::MIXED_ROOT_MAX_NATIVE_DEGREE,
             );
         }
         let _ = schedule;

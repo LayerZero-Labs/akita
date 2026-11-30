@@ -9,7 +9,7 @@ class ProfileBenchWorkflowTests(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls.repo = pathlib.Path(__file__).resolve().parents[2]
         cls.workflow = (
-            cls.repo / ".github/quarantined-upstream/workflows/profile-bench.yml.disabled"
+            cls.repo / ".github/workflows/profile-bench.yml"
         ).read_text(encoding="utf-8")
 
     def step(self, name: str) -> str:
@@ -45,6 +45,11 @@ class ProfileBenchWorkflowTests(unittest.TestCase):
         self.assertTrue(feature_in_default(self.repo, "akita-pcs", "transcript-keccak"))
         self.assertFalse(feature_in_default(self.repo, "akita-pcs", "transcript-blake2b"))
         self.assertTrue(feature_exists(self.repo, "akita-pcs", "transcript-blake2b"))
+
+    def test_generated_artifacts_must_match_the_committed_files(self) -> None:
+        ci = (self.repo / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        self.assertIn("gen_schedule_artifacts", ci)
+        self.assertIn("diff -ru artifacts/schedules", ci)
 
 
 if __name__ == "__main__":

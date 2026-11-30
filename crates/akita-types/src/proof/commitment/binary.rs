@@ -1,7 +1,7 @@
 //! Explicit construction of the binary group kind in the canonical commitment.
 
 use super::{Commitment, CommittedGroup, CommittedGroupKind};
-use crate::binary_source::BinaryCommittedGroupManifest;
+use crate::binary::BinaryCommittedGroupManifest;
 use akita_error::AkitaError;
 use akita_params::GroupCommitPhaseParams;
 use akita_serialization::{AkitaSerialize, Valid};
@@ -32,7 +32,7 @@ impl<F: Field + CanonicalEncoding + Valid + AkitaSerialize> CommittedGroup<F> {
 #[cfg(test)]
 mod binary_source_tests {
     use super::*;
-    use crate::binary_source::{BinaryIndexMap, BinarySourceDescriptor};
+    use crate::binary::{BinaryIndexMap, BinarySourceDescriptor};
     use crate::{Commitment, CommittedGroup, RingVec};
     use akita_params::binary_setup::{BinaryFieldProfile, BINARY_SETUP_P64};
     use akita_params::sis::{
@@ -146,8 +146,8 @@ mod binary_source_tests {
 
     #[test]
     fn p64_manifest_ranks_cover_actual_compact_widths_with_minimal_roles() {
-        use crate::binary_source::reference::assert_digit_rank;
-        use crate::binary_source::BinaryRootWitnessPlan;
+        use crate::binary::reference::assert_digit_rank;
+        use crate::binary::BinaryRootWitnessPlan;
         use akita_params::sis::{Open, Outer};
         for (columns, owners) in [(2, 1), (2, 4096), (256, 1), (256, 10), (256, 4096)] {
             let field = BinaryFieldProfile::P64;
@@ -159,7 +159,6 @@ mod binary_source_tests {
                 manifest.a_rank(),
                 64,
                 field,
-                true,
                 planes,
             )
             .unwrap();
@@ -181,10 +180,9 @@ mod binary_source_tests {
                 d_width
             );
             assert_digit_rank::<Outer>(manifest.b_label(), b_width);
-            assert_digit_rank::<Open>(manifest.d_label(true, planes).unwrap(), d_width);
-            assert!(manifest.d_label(false, 0).is_err());
-            assert!(manifest.d_label(true, 2 * owners + 2).is_err());
-            assert!(manifest.d_label(true, 2 * owners - 1).is_err());
+            assert_digit_rank::<Open>(manifest.d_label(planes).unwrap(), d_width);
+            assert!(manifest.d_label(2 * owners + 2).is_err());
+            assert!(manifest.d_label(2 * owners - 1).is_err());
         }
     }
 
@@ -278,45 +276,6 @@ mod binary_source_tests {
                 manifest
             )
             .is_err());
-        }
-    }
-
-    #[test]
-    fn p64_binary_root_statement_rejects_on_both_channels() {
-        use akita_transcript::{new_prover_channel, new_verifier_channel};
-        type F = Prime64Offset59;
-        type E = jolt_field::Ext2<F>;
-        let manifest = manifest(BinaryFieldProfile::P64, 2, 1);
-        let prime = crate::binary_source::PrimePlaneManifest::with_field_profile(
-            manifest.descriptor(),
-            None,
-            BinaryFieldProfile::P128,
-        )
-        .unwrap();
-        let payload = vec![F::zero(); manifest.payload_coefficients().unwrap()];
-        let mut prover = new_prover_channel(b"p64-admission");
-        let mut verifier = new_verifier_channel(b"p64-admission", &[]);
-        let prove = crate::binary_source::binary_root_statement::<F, E, _>(
-            &mut prover,
-            &manifest,
-            None,
-            &prime,
-            &payload,
-            None,
-        );
-        let verify = crate::binary_source::binary_root_statement::<F, E, _>(
-            &mut verifier,
-            &manifest,
-            None,
-            &prime,
-            &payload,
-            None,
-        );
-        for result in [prove, verify] {
-            assert!(
-                matches!(result, Err(AkitaError::UnsupportedSchedule(message))
-                if message.contains("not yet supported"))
-            );
         }
     }
 

@@ -1,5 +1,5 @@
 use super::*;
-use akita_types::binary_source::{BinaryCommitmentProfiles, BinaryIndexMap};
+use akita_types::binary::{BinaryCommitmentProfiles, BinaryIndexMap};
 
 fn descriptor(width: usize, logical_len: usize) -> BinarySourceDescriptor {
     BinarySourceDescriptor::new(
@@ -117,7 +117,7 @@ fn kernel_order_matches_the_published_permutation_across_column_blocks() {
                 assert_eq!(value, kernel[index.kernel_carrier_index(carrier).unwrap()]);
             }
             // The field switch's in-place kernel view encodes the same map.
-            let view = akita_types::binary_source::BinaryKernelCarriers::new(
+            let view = akita_types::binary::BinaryKernelCarriers::new(
                 std::sync::Arc::new(packed.clone()),
                 owner * padded,
                 padded,
@@ -175,7 +175,7 @@ fn compact_import_enforces_carrier_budget_before_allocation() {
     assert_eq!(super::MAX_BINARY_SOURCE_MATERIAL_BYTES, 64 << 30);
     assert_eq!(
         super::MAX_BINARY_SOURCE_MATERIAL_BYTES,
-        16 << akita_types::binary_source::BINARY_ROOT_LOG_CARRIERS.1
+        16 << akita_types::binary::BINARY_ROOT_LOG_CARRIERS.1
     );
     // C = 1024 keeps every source a descriptor can name: one A block up to
     // 2^28 carriers, the evidenced default blocks at 2^29..2^32. 2^33 carriers
@@ -262,7 +262,7 @@ fn compact_import_enforces_carrier_budget_before_allocation() {
 /// gives the carriers and digest of the owned import.
 #[test]
 fn carrier_digest_separates_changed_and_swapped_carriers() {
-    use akita_types::binary_source::BinaryCarrierSource;
+    use akita_types::binary::BinaryCarrierSource;
     let descriptor = descriptor(128, 8);
     let carriers = (0..2u128)
         .map(|owner| {
@@ -383,7 +383,7 @@ fn carrier_digest_sees_either_half_whatever_the_other() {
 /// own, so a source that went bad after those reads committed the bits.
 #[test]
 fn kernel_order_reads_each_carrier_once_and_checks_the_written_tail() {
-    use akita_types::binary_source::BinaryCarrierSource;
+    use akita_types::binary::BinaryCarrierSource;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Mutex;
     // Counts the reads of every carrier.
@@ -422,10 +422,22 @@ fn kernel_order_reads_each_carrier_once_and_checks_the_written_tail() {
             .collect::<Vec<_>>();
         let counting = Counting(&carriers, Mutex::new(vec![vec![0; 7]; 2]));
         packed_kernel_carriers(&descriptor, &counting).unwrap();
-        assert!(counting.1.lock().unwrap().iter().flatten().all(|&count| count == 1));
+        assert!(counting
+            .1
+            .lock()
+            .unwrap()
+            .iter()
+            .flatten()
+            .all(|&count| count == 1));
         let counting = Counting(&carriers, Mutex::new(vec![vec![0; 7]; 2]));
         packed_kernel_runs(&descriptor, &counting, 1, |_| Ok(())).unwrap();
-        assert!(counting.1.lock().unwrap().iter().flatten().all(|&count| count == 1));
+        assert!(counting
+            .1
+            .lock()
+            .unwrap()
+            .iter()
+            .flatten()
+            .all(|&count| count == 1));
     }
 
     // Two polynomials of one carrier each; width 8, 3 words: 24 used bits.

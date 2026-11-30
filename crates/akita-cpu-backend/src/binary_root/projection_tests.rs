@@ -168,7 +168,7 @@ fn limb_remainders_read_prepared_matrix_transforms() {
             .flatten()
             .flat_map(|element| element.map(|value| value.rem_euclid(i128::from(Q24)) as u32))
             .collect::<Vec<_>>();
-        let commit = akita_labinius_prover::PreparedLimbCommitMatrix::prepare(
+        let commit = crate::kernels::binary::limb_commit::PreparedLimbCommitMatrix::prepare(
             Q24,
             D,
             input.matrix.len(),
@@ -176,10 +176,9 @@ fn limb_remainders_read_prepared_matrix_transforms() {
             &residues,
         )
         .unwrap();
-        let adjoint = akita_types::binary_source::PreparedBinaryA::new(std::sync::Arc::new(
-            input.matrix.clone(),
-        ))
-        .unwrap();
+        let adjoint =
+            akita_types::binary::PreparedBinaryA::new(std::sync::Arc::new(input.matrix.clone()))
+                .unwrap();
         assert!(adjoint.transforms(P1).is_some() && adjoint.transforms(P2).is_some());
         let backend = |prime: u32| {
             if prime == commit.domain().prime() {

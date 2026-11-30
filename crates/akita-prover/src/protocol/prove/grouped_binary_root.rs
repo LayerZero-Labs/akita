@@ -1,5 +1,5 @@
 //! The grouped P128 root: several binary slots, each with one word claim, in
-//! one opening (`akita_types::binary_source::grouped_root`).
+//! one opening (`akita_types::binary::grouped_root`).
 //!
 //! Order: the grouped statement; every slot's field switch; every slot's D;
 //! one response nonce and column work gate, then every slot's column tape in
@@ -12,7 +12,7 @@ use akita_params::{
     DigitRangePlan, FlatBooleanDomain, GrindingSite, NextWitnessBindingPolicy,
     SetupContributionMode,
 };
-use akita_types::binary_source::{
+use akita_types::binary::{
     binary_projection_values, binary_root_batch_challenges, binary_root_challenges,
     grouped_envelope_prefix, grouped_root_statement, BinaryAOperand, BinaryCommittedGroupManifest,
     BinaryFieldSwitchSourceRequest, BinaryKernelCarriers, BinaryProjectionRequest,
@@ -33,7 +33,7 @@ pub(crate) fn grouped_slots<'c, E: Clone, C>(
         .map(|group| match group.kind() {
             GroupClaimKind::Binary {
                 manifest,
-                claim: Some(claim),
+                claim,
                 prime,
             } if prime.planes().is_empty() => Ok((manifest.as_ref(), claim)),
             _ => Err(AkitaError::InvalidInput(
@@ -165,7 +165,7 @@ where
         )?;
         if d_payload.len()
             != akita_error::checked::product([
-                manifest.d_label(true, 0)?.rank as usize,
+                manifest.d_label(0)?.rank as usize,
                 manifest.b_ring_dimension(),
             ])
             .ok_or(AkitaError::InvalidProof)?

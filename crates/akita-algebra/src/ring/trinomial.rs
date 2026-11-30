@@ -1,4 +1,4 @@
-//! Arithmetic for the LaBinius scalar and commitment trinomial rings.
+//! Arithmetic for the binary scalar and commitment trinomial rings.
 //!
 //! The scalar rings use `X^D + X^(D/2) + 1`; packing rank greater than one
 //! maps them into `Y^D - Y^(D/2) + 1` by `X -> -Y^rank`. The transform is a
@@ -16,7 +16,6 @@ use crate::fft::{field_pow, primitive_nth_root, FftWorkspace, SmoothDomain, Smoo
 pub mod adjoint;
 pub mod image;
 pub mod module_map;
-pub mod q28;
 pub mod signed;
 
 mod limb;

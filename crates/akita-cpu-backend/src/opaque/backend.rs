@@ -95,13 +95,13 @@ pub struct CpuBackend<F: Field, E> {
     // Scoped to this backend's setup seed. Only live, identical ring rows share storage.
     pub(super) setup_prefix_inner_rows: InnerRowPool<F>,
     /// Public binary A reused across commitments under one manifest A.
-    #[cfg(feature = "labinius-trinomial")]
-    pub(super) binary_public_a: super::binary_source::BinaryPublicACache,
+    #[cfg(feature = "binary")]
+    pub(super) binary_public_a: super::binary::BinaryPublicACache,
     /// Expanded B/D setup tables reused across commitments and openings.
-    #[cfg(feature = "labinius-trinomial")]
-    pub(super) binary_digit_setup: super::binary_source::BinaryDigitSetupCache,
+    #[cfg(feature = "binary")]
+    pub(super) binary_digit_setup: super::binary::BinaryDigitSetupCache,
     /// Typed setup-prefix commitments this backend derived from its own seed.
-    #[cfg(feature = "labinius-trinomial")]
+    #[cfg(feature = "binary")]
     pub(crate) typed_prefix_publics: crate::binary_root::TypedPrefixPublics<F>,
     extension: PhantomData<fn() -> E>,
 }
@@ -149,11 +149,11 @@ impl<F: Field, E> CpuBackend<F, E> {
             max_cached_ring_switch_elements,
             setup_prefix_cache: SetupPrefixCache::default(),
             setup_prefix_inner_rows: InnerRowPool::default(),
-            #[cfg(feature = "labinius-trinomial")]
+            #[cfg(feature = "binary")]
             binary_public_a: Default::default(),
-            #[cfg(feature = "labinius-trinomial")]
+            #[cfg(feature = "binary")]
             binary_digit_setup: Default::default(),
-            #[cfg(feature = "labinius-trinomial")]
+            #[cfg(feature = "binary")]
             typed_prefix_publics: Default::default(),
             extension: PhantomData,
         })
@@ -317,11 +317,11 @@ impl<F: Field, E> CpuBackend<F, E> {
             max_cached_ring_switch_elements,
             setup_prefix_cache: SetupPrefixCache::default(),
             setup_prefix_inner_rows: InnerRowPool::default(),
-            #[cfg(feature = "labinius-trinomial")]
+            #[cfg(feature = "binary")]
             binary_public_a: Default::default(),
-            #[cfg(feature = "labinius-trinomial")]
+            #[cfg(feature = "binary")]
             binary_digit_setup: Default::default(),
-            #[cfg(feature = "labinius-trinomial")]
+            #[cfg(feature = "binary")]
             typed_prefix_publics: Default::default(),
             extension: PhantomData,
         })

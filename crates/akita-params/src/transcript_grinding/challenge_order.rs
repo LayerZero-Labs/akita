@@ -80,7 +80,7 @@ impl ChallengeFieldOrder {
     /// canonical bytes only when it differs from the default, so every plan
     /// at the default keeps its bytes and digest.
     pub fn with_target_bits(self, target_bits: u16) -> Result<Self, AkitaError> {
-        if target_bits < TRANSCRIPT_SECURITY_BITS || target_bits > TRANSCRIPT_SECURITY_BITS + 8 {
+        if !(TRANSCRIPT_SECURITY_BITS..=TRANSCRIPT_SECURITY_BITS + 8).contains(&target_bits) {
             return Err(AkitaError::InvalidSetup(
                 "grinding target outside [128, 136] bits".into(),
             ));
@@ -131,7 +131,7 @@ impl ChallengeFieldOrder {
     /// [`MAX_GRINDING_BITS`] bits do not suffice.
     pub fn grind_bits(self, loss_factor: u64) -> Result<u8, AkitaError> {
         let bits = grind_bits_for_loss(loss_factor, self.set_size, u32::from(self.target_bits))
-        .map_err(|error| AkitaError::InvalidSetup(format!("grinding target: {error}")))?;
+            .map_err(|error| AkitaError::InvalidSetup(format!("grinding target: {error}")))?;
         // Jolt caps the target at its MAX_POW_BITS, which equals
         // MAX_GRINDING_BITS (57), so the conversion to `u8` never fails.
         u8::try_from(bits).map_err(|_| {

@@ -4,7 +4,7 @@ use akita_params::{
     DigitRangePlan, FlatBooleanDomain, GrindingSite, NextWitnessBindingPolicy,
     SetupContributionMode,
 };
-use akita_types::binary_source::{
+use akita_types::binary::{
     binary_projection_values, binary_root_batch_challenges, binary_root_challenges,
     binary_root_p64_batch_challenges, binary_root_statement, BinaryProjectionRequest,
     BinaryProjectionRows, BinaryProjectionWitness, BinaryRootPublic,
@@ -107,52 +107,45 @@ where
     binary_root_statement::<Cfg::Field, Cfg::ExtField, _>(
         grinding.state_mut(),
         manifest,
-        claim.as_ref(),
+        claim,
         prime,
         group.commitment().rows().coeffs(),
         ordinary_statement,
     )?;
     let context = backend.proof_context(proof_session, 0)?;
     let span = tracing::info_span!("binary_root_field_switch").entered();
-    let terminal = if let Some(claim) = claim {
-        Some({
-            let (_, source) = backend.prepare_root_group(
-                proof_session,
-                &context.for_group(0),
-                handles.first().ok_or(AkitaError::InvalidProof)?,
-                &akita_types::binary_source::BinaryFieldSwitchSourceRequest {
-                    manifest: manifest.as_ref().clone(),
-                    polynomial: *claim.polynomial(),
-                },
-            )?;
-            if let Some(kernel) =
-                source.downcast_ref::<akita_types::binary_source::BinaryKernelCarriers>()
-            {
-                crate::binary_field_switch::prove_field_switch_kernel(
-                    manifest.descriptor(),
-                    claim,
-                    kernel,
-                    grinding.state_mut(),
-                )?
-            } else {
-                let carriers = source.downcast_ref::<Vec<u128>>().ok_or_else(|| {
-                    AkitaError::Internal("backend field-switch source type mismatch".into())
-                })?;
-                crate::binary_field_switch::prove_field_switch(
-                    manifest.descriptor(),
-                    claim,
-                    carriers,
-                    grinding.state_mut(),
-                )?
-            }
-        })
-    } else {
-        None
-    };
+    let (_, source) = backend.prepare_root_group(
+        proof_session,
+        &context.for_group(0),
+        handles.first().ok_or(AkitaError::InvalidProof)?,
+        &akita_types::binary::BinaryFieldSwitchSourceRequest {
+            manifest: manifest.as_ref().clone(),
+            polynomial: *claim.polynomial(),
+        },
+    )?;
+    let terminal =
+        if let Some(kernel) = source.downcast_ref::<akita_types::binary::BinaryKernelCarriers>() {
+            crate::binary_field_switch::prove_field_switch_kernel(
+                manifest.descriptor(),
+                claim,
+                kernel,
+                grinding.state_mut(),
+            )?
+        } else {
+            let carriers = source.downcast_ref::<Vec<u128>>().ok_or_else(|| {
+                AkitaError::Internal("backend field-switch source type mismatch".into())
+            })?;
+            crate::binary_field_switch::prove_field_switch(
+                manifest.descriptor(),
+                claim,
+                carriers,
+                grinding.state_mut(),
+            )?
+        };
     drop(span);
     let public = BinaryRootPublic::new(
         manifest,
-        terminal.as_ref(),
+        &terminal,
         prime,
         expanded,
         logical_len,
@@ -160,7 +153,7 @@ where
         ordinary_profile,
     )?;
 
-    let request = akita_types::binary_source::BinaryRootWitnessRequest {
+    let request = akita_types::binary::BinaryRootWitnessRequest {
         manifest: manifest.as_ref().clone(),
         claim: terminal,
         prime: prime.clone(),
@@ -184,9 +177,7 @@ where
     drop(span);
     if d_payload.len()
         != akita_error::checked::product([
-            manifest
-                .d_label(claim.is_some(), prime.planes().len())?
-                .rank as usize,
+            manifest.d_label(prime.planes().len())?.rank as usize,
             manifest.b_ring_dimension(),
         ])
         .ok_or(AkitaError::InvalidProof)?
@@ -361,12 +352,8 @@ where
         &d_payload,
         ordinary_claim,
         Some(match &witness_a.prepared_a {
-            Some(prepared) => {
-                akita_types::binary_source::BinaryAOperand::prepared::<Cfg::Field>(prepared)
-            }
-            None => {
-                akita_types::binary_source::BinaryAOperand::new::<Cfg::Field>(&witness_a.matrix)
-            }
+            Some(prepared) => akita_types::binary::BinaryAOperand::prepared::<Cfg::Field>(prepared),
+            None => akita_types::binary::BinaryAOperand::new::<Cfg::Field>(&witness_a.matrix),
         }),
     )?;
     drop(witness_a);
@@ -421,8 +408,8 @@ where
         AkitaError::InvalidInput("binary root typed prefix was not prepared".into())
     })?;
     let phase = tracing::info_span!("binary_root_stage3_layout").entered();
-    let typed = akita_types::binary_source::BinaryTypedPrefix::from_plan(manifest, public.plan())?;
-    let product = akita_types::binary_source::BinaryAProduct::new(
+    let typed = akita_types::binary::BinaryTypedPrefix::from_plan(manifest, public.plan())?;
+    let product = akita_types::binary::BinaryAProduct::new(
         public.plan(),
         &rho,
         &stage2.challenges,
@@ -477,67 +464,4 @@ where
             },
         },
     })
-}
-
-impl crate::RingRelationProver {
-    /// Prove the selected Claim52 carrier switch inside the caller's one cursor.
-    /// This returns a source-evaluation obligation, not a complete PCS opening.
-    pub fn prove_selected_carrier<C: akita_transcript::full_prefix::BorrowedPcsChannel>(
-        claim: &akita_types::binary_source::SelectedCarrierClaim,
-        source: &[u128],
-        channel: &mut C,
-    ) -> Result<
-        (
-            akita_types::binary_source::SelectedCarrierProof,
-            akita_types::binary_source::SelectedCarrierTerminalClaim,
-        ),
-        AkitaError,
-    > {
-        use akita_algebra::binary::{
-            field_switch::{batched_weights, partial_evaluations},
-            BinaryField128 as H, PackedBinary162,
-        };
-        use akita_types::binary_source::{field_switch_round_value, SelectedCarrierChannel};
-        let mut io = SelectedCarrierChannel::prover(claim, channel)?;
-        let mut equality = Vec::new();
-        let partials = io.guard(partial_evaluations::<H>(
-            source,
-            claim.carrier_point(),
-            &mut equality,
-        ))?;
-        io.guard(claim.check_partials(&partials))?;
-        let mut values: [u128; 128] = partials
-            .values()
-            .try_into()
-            .map_err(|_| AkitaError::InvalidProof)?;
-        io.partials(&mut values)?;
-        let lambda = io.row_selector()?;
-        let mut product = io.guard(partials.batch(&lambda))?;
-        let mut a = PackedBinary162::new();
-        a.refill_binary_words(source);
-        let mut b = PackedBinary162::new();
-        io.guard(batched_weights::<H>(&equality, &lambda, &mut b))?;
-        let mut point = Vec::with_capacity(22);
-        for round in 0..22 {
-            let [c0, _, c2] = io.guard(
-                a.round_product(&b, product)
-                    .ok_or_else(|| AkitaError::Internal("selected carrier table shape".into())),
-            )?;
-            let mut coefficients = [c0, c2];
-            let challenge = io.round(round, &mut coefficients)?;
-            product =
-                field_switch_round_value(product, coefficients[0], coefficients[1], challenge);
-            a.fold_in_place(challenge);
-            b.fold_in_place(challenge);
-            point.push(challenge);
-        }
-        let mut value = io.guard(
-            a.get(0)
-                .ok_or_else(|| AkitaError::Internal("selected carrier endpoint missing".into())),
-        )?;
-        io.terminal(&mut value)?;
-        let terminal = io.guard(claim.terminal(&lambda, &point, product, value))?;
-        let proof = io.finish()?;
-        Ok((proof, terminal))
-    }
 }

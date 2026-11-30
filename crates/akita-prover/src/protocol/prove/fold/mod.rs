@@ -7,10 +7,6 @@ use jolt_field::AdditiveGroup;
 
 mod commitment;
 mod opening_preparation;
-#[cfg(feature = "labinius-trinomial")]
-pub(in crate::protocol) mod selected;
-#[cfg(feature = "labinius-trinomial")]
-mod selected_driver;
 pub(super) use commitment::{commit_next_witness, CommittedNextWitness};
 
 use akita_params::{InnerCommitSecurityRoute, OpeningClaimsLayout};

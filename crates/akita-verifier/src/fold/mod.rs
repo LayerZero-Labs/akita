@@ -9,25 +9,16 @@
 //! config boundary is extracted.
 
 mod admission;
-#[cfg(feature = "labinius-trinomial")]
+#[cfg(feature = "binary")]
 mod binary_root;
 mod challenges;
-#[cfg(feature = "labinius-trinomial")]
+#[cfg(feature = "binary")]
 mod grouped_binary_root;
 mod ordinary_root;
-#[cfg(feature = "labinius-trinomial")]
+#[cfg(feature = "binary")]
 mod prime_readings;
 mod relation_instance;
 mod root;
-#[cfg(feature = "labinius-trinomial")]
-#[path = "../terminal/selected_opening.rs"]
-mod selected;
-#[cfg(feature = "labinius-trinomial")]
-#[path = "../terminal/selected_native_root.rs"]
-mod selected_root;
-#[cfg(feature = "labinius-trinomial")]
-#[path = "../terminal/selected_suffix.rs"]
-mod selected_suffix;
 mod suffix;
 mod terminal;
 mod verify;

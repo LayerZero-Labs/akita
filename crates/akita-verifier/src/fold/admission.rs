@@ -15,7 +15,7 @@ pub(super) fn validate_group_payload<F: Field>(
     descriptor.validate_frozen_precommit(field_bits)?;
     match (committed.kind(), kind) {
         (CommittedGroupKind::Ordinary, GroupClaimKind::Ordinary) => {}
-        #[cfg(feature = "labinius-trinomial")]
+        #[cfg(feature = "binary")]
         (
             CommittedGroupKind::Binary(manifest),
             GroupClaimKind::Binary {
@@ -30,9 +30,7 @@ pub(super) fn validate_group_payload<F: Field>(
                 ));
             }
             manifest.validate_carrier(descriptor)?;
-            if let Some(claim) = claim {
-                claim.validate(manifest.descriptor())?;
-            }
+            claim.validate(manifest.descriptor())?;
             prime.validate(manifest.descriptor())?;
             if committed.rows().coeff_len() != manifest.payload_coefficients()? {
                 return Err(AkitaError::InvalidInput(
@@ -58,7 +56,7 @@ pub(super) fn validate_group_payload<F: Field>(
     Ok(())
 }
 
-#[cfg(all(test, feature = "labinius-trinomial"))]
+#[cfg(all(test, feature = "binary"))]
 mod tests {
     use super::*;
     use akita_params::binary_setup::BinaryFieldProfile;
@@ -70,7 +68,7 @@ mod tests {
         BlockGeometry, CommitmentSliceCount, GadgetDigits, GroupCommitPhaseParams,
         PolynomialGroupLayout, RoleParams,
     };
-    use akita_types::binary_source::{
+    use akita_types::binary::{
         BinaryCommittedGroupManifest, BinaryIndexMap, BinarySourceDescriptor, BinaryWordClaim,
         PrimePlaneManifest,
     };
@@ -151,7 +149,7 @@ mod tests {
             let committed = CommittedGroup::new_binary(profile, payload, manifest.clone()).unwrap();
             let kind = GroupClaimKind::Binary {
                 manifest: Box::new(manifest),
-                claim: Some(claim),
+                claim,
                 prime,
             };
             validate_group_payload(&committed, &kind, 64).unwrap();

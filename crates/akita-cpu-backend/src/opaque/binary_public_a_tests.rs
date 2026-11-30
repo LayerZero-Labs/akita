@@ -1,6 +1,6 @@
 use super::*;
 use akita_params::binary_setup::BinaryFieldProfile;
-use akita_types::binary_source::{BinaryIndexMap, BinarySourceDescriptor};
+use akita_types::binary::{BinaryIndexMap, BinarySourceDescriptor};
 
 fn carrier() -> akita_params::GroupCommitPhaseParams {
     use akita_params::sis::{

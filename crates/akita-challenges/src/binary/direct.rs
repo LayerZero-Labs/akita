@@ -9,9 +9,6 @@ use jolt_field::solinas::parallel::*;
 
 const SLOT_BYTES: usize = 18;
 const MAX_TAPE_BYTES: usize = 1 << 24;
-const PROJECTION_Q: u32 = 268_433_353;
-const PROJECTION_THRESHOLD: u32 = 4_294_933_648;
-const PROJECTION_COORDINATES: usize = 27_216;
 
 impl BinaryChallengeSampler {
     /// Size of the selected full-ball pool: `18 * (4 * count + 1024)`.
@@ -150,41 +147,5 @@ impl BinaryChallengeSampler {
             output.push(challenge?);
         }
         Ok((output.len() == count).then_some(output))
-    }
-
-    /// Exact bytes in the one global seven-row selected projection pool.
-    pub const PROJECTION_TAPE_BYTES: usize = 109_888 * 4;
-
-    /// Decode seven row-major rows of 3,888 q28 coordinates from one pool.
-    ///
-    /// Read LE32 slots, accept `x < 16*q`, and emit the first 27,216 `x % q`
-    /// values. Every residue has exactly 16 accepted preimages. No row resets
-    /// the pool cursor. Rejected words and the unused tail are retained
-    /// nuisance; exhaustion returns `None` and never draws another tape.
-    pub fn decode_projection_tape(message: &[u8]) -> Result<Option<Vec<u32>>, AkitaError> {
-        if message.len() != Self::PROJECTION_TAPE_BYTES {
-            return Err(AkitaError::InvalidInput(
-                "selected projection tape has the wrong length".into(),
-            ));
-        }
-        let mut output = Vec::new();
-        output
-            .try_reserve_exact(PROJECTION_COORDINATES)
-            .map_err(|_| {
-                AkitaError::InvalidInput("selected projection allocation failed".into())
-            })?;
-        for slot in message.chunks_exact(4) {
-            let bytes = <[u8; 4]>::try_from(slot).map_err(|_| {
-                AkitaError::InvalidInput("selected projection slot has the wrong length".into())
-            })?;
-            let value = u32::from_le_bytes(bytes);
-            if value < PROJECTION_THRESHOLD {
-                output.push(value % PROJECTION_Q);
-                if output.len() == PROJECTION_COORDINATES {
-                    return Ok(Some(output));
-                }
-            }
-        }
-        Ok(None)
     }
 }

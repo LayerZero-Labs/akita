@@ -64,10 +64,6 @@ pub enum TrustedTerminalCache<'a> {
 }
 
 /// One prepared terminal `A` prefix, erased over its ring dimension.
-///
-/// `cache` holds either an owned `PreparedNttCache<D>` (generic schedules and
-/// trusted artifacts) or an `Arc<PreparedNttCache<D>>` borrowed from selected
-/// setup material that derived it itself.
 struct TerminalNttEntry {
     requirement: TerminalNttCacheRequirement,
     cache_bytes: usize,
@@ -196,34 +192,6 @@ impl TerminalNttCache {
         )?;
         Ok(Self {
             entries: BTreeMap::from([(requirement.ring_dimension, entry)]),
-        })
-    }
-
-    /// Share the selected material's own fixed terminal `A` cache.
-    ///
-    /// No cache value, matrix or artifact is accepted from the caller: the
-    /// entry is obtained from `material`, which derived it once from its
-    /// admitted ordinary reader (17x1024 rings at degree 64, exact for the
-    /// full signed-i16 interval). The allocation is shared, never copied.
-    #[cfg(feature = "labinius-trinomial")]
-    pub(crate) fn from_selected_material(
-        material: &akita_types::binary_source::SelectedSetupMaterial,
-    ) -> Result<Self, AkitaError> {
-        const SELECTED: TerminalNttCacheRequirement = TerminalNttCacheRequirement {
-            ring_dimension: 64,
-            prefix_len: 17 * 1024,
-            width: 1024,
-        };
-        let cache: std::sync::Arc<PreparedNttCache<64>> = material.selected_terminal_ntt_cache()?;
-        Ok(Self {
-            entries: BTreeMap::from([(
-                SELECTED.ring_dimension,
-                TerminalNttEntry {
-                    requirement: SELECTED,
-                    cache_bytes: cache.cache_bytes(),
-                    cache: Box::new(cache),
-                },
-            )]),
         })
     }
 

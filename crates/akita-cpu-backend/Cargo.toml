@@ -9,10 +9,6 @@ repository = "https://github.com/LayerZero-Labs/akita"
 readme = "../../README.md"
 
 [dependencies]
-# Extension seam: https://github.com/LayerZero-Labs/akita/issues/285
-akita-labinius-prover = { version = "0.1.0", path = "../akita-labinius-prover", default-features = false, features = [
-  "labinius",
-], optional = true }
 akita-prover = { version = "0.1.0", path = "../akita-prover", default-features = false }
 akita-error = { version = "0.1.0", path = "../akita-error" }
 akita-algebra = { version = "0.1.0", path = "../akita-algebra" }
@@ -44,14 +40,15 @@ akita-types = { version = "0.1.0", path = "../akita-types", default-features = f
   "test-support",
 ] }
 # Test-only: `relation_tests` checks prover relation witnesses against the
-# verifier's setup-contribution evaluators. Never a normal dependency; the
-# `parallel` feature below forwards to it only in test builds.
+# verifier's setup-contribution evaluators. Never a normal dependency, and
+# `parallel` does not forward to it: when a dependent's tests enable this
+# crate's `parallel` (akita-metal's do), cargo sets the verifier's `parallel`
+# feature without linking its optional rayon.
 akita-verifier = { version = "0.1.0", path = "../akita-verifier", default-features = false }
 
 [features]
 default = ["transcript-keccak"]
 transcript-blake2b = [
-  "akita-labinius-prover?/transcript-blake2b",
   "akita-prover/transcript-blake2b",
   "akita-challenges/transcript-blake2b",
   "akita-config/transcript-blake2b",
@@ -61,7 +58,6 @@ transcript-blake2b = [
   "akita-params/transcript-blake2b",
 ]
 transcript-keccak = [
-  "akita-labinius-prover?/transcript-keccak",
   "akita-prover/transcript-keccak",
   "akita-challenges/transcript-keccak",
   "akita-config/transcript-keccak",
@@ -79,24 +75,21 @@ logging-transcript = [
 ]
 response-model-diagnostics = ["akita-prover/response-model-diagnostics"]
 disk-persistence = []
-labinius-trinomial = [
-  "dep:akita-labinius-prover",
-  "akita-algebra/labinius-binary",
-  "akita-prover/labinius-trinomial",
-  "akita-verifier/labinius-trinomial",
-  "akita-algebra/labinius-trinomial",
-  "akita-types/labinius-trinomial",
+binary = [
+  "akita-challenges/binary",
+  "akita-algebra/binary",
+  "akita-prover/binary",
+  "akita-verifier/binary",
+  "akita-types/binary",
 ]
 parallel = [
   "akita-prover/parallel",
   "dep:rayon",
-  "akita-labinius-prover?/parallel",
   "akita-challenges/parallel",
   "jolt-field/parallel",
   "akita-sumcheck/parallel",
   "akita-types/parallel",
   "akita-params/parallel",
-  "akita-verifier/parallel",
 ]
 
 [[bench]]
@@ -118,7 +111,7 @@ harness = false
 [[bench]]
 name = "trinomial_relation"
 harness = false
-required-features = ["labinius-trinomial"]
+required-features = ["binary"]
 
 [[bench]]
 name = "quotient_kernels"
@@ -130,3 +123,13 @@ harness = false
 
 [lints]
 workspace = true
+
+[[bench]]
+name = "binary_fold"
+harness = false
+required-features = ["binary"]
+
+[[bench]]
+name = "binary_limb_commit"
+harness = false
+required-features = ["binary"]

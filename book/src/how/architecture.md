@@ -26,17 +26,21 @@ orchestration lives in `akita-pcs`.
 | `akita-setup` | Config-backed setup construction and optional setup cache |
 | `akita-verifier` | Verifier replay without prover-only polynomial backends; directly `<Cfg>`-generic |
 | `akita-prover` | Protocol sequencing, public geometry checks, proof assembly, opaque operation contracts |
-| `akita-cpu-backend` | Backend-owned sources, commitment and witness arithmetic, prepared setup resources, caches |
+| `akita-cpu-backend` | Backend-owned sources, native binary kernels, commitment and witness arithmetic, prepared setup resources, caches |
 | `akita-pcs` | Umbrella crate: `AkitaCommitmentScheme`, re-exports, examples, benches, integration tests |
-| `akita-labinius-verifier` (`dev`) | Opt-in LaBinius extension: admitted root setup, lowered root relation, and verification of the root reduction |
-| `akita-labinius-prover` (`dev`) | Opt-in LaBinius extension: binary source commitment, lowered root witness, and the root reduction prover |
-| `akita-labinius-pcs` (`dev`) | Opt-in LaBinius extension: a polynomial commitment for a binary source that discharges the root reduction's claims with a nested Akita proof; ships its own schedule catalogs |
 
 **Dependency graph and ownership rules:** [`docs/crate-graph.md`](https://github.com/LayerZero-Labs/akita/blob/main/docs/crate-graph.md).
 CI enforces one-way boundaries via `scripts/check-crate-deps.sh`.
-The LaBinius prover crate depends on its verifier crate, never the reverse.
-The LaBinius PCS crate depends on both and on `akita-pcs`.
-No Akita proof-path crate depends on this opt-in extension.
+The native grouped binary root is the binary product. Its fold, limb
+commitment, weighted-source, and weighted integer convolution kernels live in
+`crates/akita-cpu-backend/src/kernels/binary/`. The root opens over one of two
+paired field profiles, `BinaryFieldProfile` in
+`crates/akita-params/src/binary_setup.rs`: P128 has `P = 2^128 - 275` and
+base-field challenges, and P64 has `p = 2^64 - 59` and challenges in
+`E64 = F_p[u]/(u^2 - 2)`. The commitment manifest fixes the profile. The
+`binary` feature, off by default, enables both. The former standalone
+LaBinius crates were removed, together with the F192 host path, arbitrary prime
+functionals, and the old Family64 PCS.
 
 Key structural facts:
 

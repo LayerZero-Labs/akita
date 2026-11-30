@@ -11,7 +11,7 @@ use akita_params::{
 };
 use akita_serialization::AkitaSerialize;
 use akita_transcript::ChallengeCodec;
-use akita_types::binary_source::{
+use akita_types::binary::{
     binary_projection_values, binary_root_batch_challenges, binary_root_p64_batch_challenges,
     binary_root_statement, binary_root_tape, decode_binary_root_tape, BinaryProjectionRows,
     BinaryRootPublic,
@@ -97,9 +97,8 @@ where
         .setup_prefix()
         .and_then(|p| p.slot_id())
         .ok_or(AkitaError::InvalidProof)?;
-    let typed = akita_types::binary_source::BinaryTypedPrefix::new(
+    let typed = akita_types::binary::BinaryTypedPrefix::new(
         manifest,
-        claim.is_some(),
         prime.planes().len(),
         next.params.d_a(),
     )?;
@@ -134,25 +133,20 @@ where
     binary_root_statement::<F, E, _>(
         grinding.state_mut(),
         manifest,
-        claim.as_ref(),
+        claim,
         prime,
         group.commitment().rows().coeffs(),
         ordinary_statement,
     )?;
-    let terminal = claim
-        .as_ref()
-        .map(|claim| {
-            crate::binary_field_switch::verify_field_switch(
-                manifest.descriptor(),
-                claim,
-                grinding.state_mut(),
-            )
-        })
-        .transpose()?;
+    let terminal = crate::binary_field_switch::verify_field_switch(
+        manifest.descriptor(),
+        claim,
+        grinding.state_mut(),
+    )?;
     let span = tracing::info_span!("binary_root_public_new").entered();
     let public = BinaryRootPublic::new(
         manifest,
-        terminal.as_ref(),
+        &terminal,
         prime,
         &setup.expanded().descriptor,
         logical_len,
@@ -167,9 +161,7 @@ where
     let num_vars = domain_len.trailing_zeros() as usize;
 
     let payload_len = akita_error::checked::product([
-        manifest
-            .d_label(claim.is_some(), prime.planes().len())?
-            .rank as usize,
+        manifest.d_label(prime.planes().len())?.rank as usize,
         manifest.b_ring_dimension(),
     ])
     .ok_or(AkitaError::InvalidProof)?;
@@ -334,12 +326,8 @@ where
         if setup.prefix_slots().get(&typed_prefix).is_none() {
             return Err(AkitaError::InvalidProof);
         }
-        let product = akita_types::binary_source::BinaryAProduct::new(
-            public.plan(),
-            rho,
-            point,
-            typed_prefix_len,
-        )?;
+        let product =
+            akita_types::binary::BinaryAProduct::new(public.plan(), rho, point, typed_prefix_len)?;
         crate::stages::stage3::verify_stage3_session::<F, E>(
             typed_prefix_len.trailing_zeros() as usize,
             &typed_identity,
@@ -575,40 +563,5 @@ where
         }
         (Err((_, error)), Ok(_)) => Err(error),
         (Ok(()), inline) => inline.map_err(|(_, error)| error),
-    }
-}
-
-impl<Cfg: akita_config::CommitmentConfig> crate::AkitaVerifier<Cfg> {
-    /// Verify only the selected carrier segment; the returned whole-source
-    /// evaluation must still be authenticated by the owning root/PCS opening.
-    pub fn verify_selected_carrier<C: akita_transcript::full_prefix::BorrowedPcsChannel>(
-        claim: &akita_types::binary_source::SelectedCarrierClaim,
-        proof: &akita_types::binary_source::SelectedCarrierProof,
-        channel: &mut C,
-    ) -> Result<akita_types::binary_source::SelectedCarrierTerminalClaim, AkitaError> {
-        use akita_algebra::binary::{
-            field_switch::SwitchPartials, BinaryField128 as H, BinaryField162 as B,
-        };
-        use akita_types::binary_source::{field_switch_round_value, SelectedCarrierChannel};
-        let mut io = SelectedCarrierChannel::verifier(claim, proof, channel)?;
-        let mut values = [0u128; 128];
-        io.partials(&mut values)?;
-        let partials = io.guard(SwitchPartials::<H>::try_from_values(values.to_vec()))?;
-        io.guard(claim.check_partials(&partials))?;
-        let lambda = io.row_selector()?;
-        let mut product = io.guard(partials.batch(&lambda))?;
-        let mut point = Vec::with_capacity(22);
-        for round in 0..22 {
-            let mut coefficients = [B::ZERO; 2];
-            let challenge = io.round(round, &mut coefficients)?;
-            product =
-                field_switch_round_value(product, coefficients[0], coefficients[1], challenge);
-            point.push(challenge);
-        }
-        let mut value = B::ZERO;
-        io.terminal(&mut value)?;
-        let terminal = io.guard(claim.terminal(&lambda, &point, product, value))?;
-        io.finish()?;
-        Ok(terminal)
     }
 }

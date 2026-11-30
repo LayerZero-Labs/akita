@@ -29,13 +29,15 @@ orchestration lives in `akita-pcs`.
 | `akita-setup` | Setup construction and optional cache |
 | `akita-verifier` | Verifier replay (no prover polynomial backends) |
 | `akita-prover` | Generic protocol sequencing and opaque backend contracts |
-| `akita-cpu-backend` | Owning CPU sources, commitments, witness arithmetic, and caches |
+| `akita-cpu-backend` | Owning CPU sources, commitments, native binary kernels, witness arithmetic, and caches |
 | `akita-pcs` | Umbrella orchestration, examples, integration tests |
 | `akita-zk-verifier` (`dev`) | Verifier-side zero-knowledge building blocks (#120); no proof path depends on it |
 | `akita-zk-prover` (`dev`) | Prover-side zero-knowledge building blocks (#120); no proof path depends on it |
-| `akita-labinius-verifier` (`dev`) | Seed-derived admitted root setup, lowered root relation, and verification of the root reduction of a binary or prime evaluation claim to evaluation claims on committed tables; no proof path depends on it |
-| `akita-labinius-prover` (`dev`) | Binary source commitment, lowered root witness, root sumcheck kernels, and the root reduction prover with a transparent test oracle; no proof path depends on it |
-| `akita-labinius-pcs` (`dev`) | Opt-in polynomial commitment for a binary source over the 64-bit and 128-bit proof-field families: a nested Akita scheme commits the image digits and response digits of the root reduction, and the prime left opening when the statement has a prime claim, and opens them in one grouped proof; shipped schedule catalogs and their offline generator; no proof path depends on it |
+
+The native grouped binary root is the binary product. Its four kernel
+families live in `akita-cpu-backend/src/kernels/binary/`. The former
+standalone LaBinius crates were removed, together with the F192 host path,
+arbitrary prime functionals, and the old Family64 PCS.
 
 ## Dependency Layers
 
@@ -59,42 +61,6 @@ graph TD
   Cpu["akita-cpu-backend"]
   Setup["akita-setup"]
   Pcs["akita-pcs"]
-  LabiniusVerifier["akita-labinius-verifier (dev)"]
-  LabiniusProver["akita-labinius-prover (dev)"]
-  LabiniusPcs["akita-labinius-pcs (dev)"]
-
-  LabiniusPcs --> LabiniusProver
-  LabiniusPcs --> LabiniusVerifier
-  LabiniusPcs --> Pcs
-  LabiniusPcs --> Cpu
-  LabiniusPcs --> Prover
-  LabiniusPcs --> Verifier
-  LabiniusPcs --> Config
-  LabiniusPcs --> Schedules
-  LabiniusPcs --> Params
-  LabiniusPcs --> Types
-  LabiniusPcs --> Algebra
-  LabiniusPcs --> Error
-  LabiniusPcs --> Ser
-  LabiniusPcs --> Field
-  LabiniusPcs -. labinius-catalog-gen .-> Planner
-  LabiniusPcs --> Challenges
-
-  LabiniusVerifier --> Algebra
-  LabiniusVerifier --> Error
-  LabiniusVerifier --> Sumcheck
-  LabiniusVerifier --> Challenges
-  LabiniusVerifier --> Params
-  LabiniusVerifier --> Types
-  LabiniusVerifier --> Transcript
-  LabiniusVerifier --> Field
-  LabiniusProver --> LabiniusVerifier
-  LabiniusProver --> Algebra
-  LabiniusProver --> Error
-  LabiniusProver --> Sumcheck
-  LabiniusProver --> Challenges
-  LabiniusProver --> Params
-  LabiniusProver --> Field
 
   Algebra --> Error
   Algebra --> Field
@@ -203,7 +169,7 @@ graph TD
   protocol error variant. Callers map failure at the boundary where its meaning
   is known. Generic checked helpers must not be redefined in downstream crates.
 - `akita-challenges` owns transcript-derived challenge distributions. Its
-  optional `labinius-challenges` profiles use external `num-bigint` for exact
+  optional `binary` profiles use external `num-bigint` for exact
   combinatorial counts that exceed 256 bits; protocol crates should consume
   those counts and norm bounds instead of reimplementing the policy.
 - `akita-planner` is the offline schedule search and artifact emission engine.
@@ -273,9 +239,3 @@ Successor export/import contracts and directed `Edge<A, B>` bridges live in
 constructor. The generic coordinator erases packets only for bridge dispatch;
 packet encoding and conversion belong to backend implementations. PCS integration
 tests implement external bridges using the public CPU packet API.
-
-The `labinius-catalog-gen` feature of `akita-labinius-pcs` enables its optional
-planner dependency for the offline catalog generator. Without that feature the
-crate loads its shipped catalogs through the ordinary artifact admission and
-does not depend on the planner; `scripts/check-crate-deps.sh akita-labinius-pcs`
-checks this for every runtime feature combination.

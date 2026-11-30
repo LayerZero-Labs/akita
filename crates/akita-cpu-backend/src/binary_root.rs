@@ -18,7 +18,7 @@ use akita_algebra::{MinusTrinomial, TrinomialRing};
 use akita_challenges::{Challenges, FoldChallengeDistribution};
 use akita_error::{checked, AkitaError};
 use akita_params::{RelationPolynomial, RelationRowGeometry};
-use akita_types::binary_source::{BinarySourceDescriptor, BINARY_RESPONSE_INTERVAL};
+use akita_types::binary::{BinarySourceDescriptor, BINARY_RESPONSE_INTERVAL};
 use akita_types::native_root_relation::{binary_commitment_group, NativeRootGroup};
 use akita_types::root_repacking::{RootCoefficientRepacking, RootRepackingSegment};
 use jolt_field::solinas::parallel::*;
@@ -31,9 +31,6 @@ type AuxiliaryRing = TrinomialRing<Prime128OffsetA7F7, D, MinusTrinomial>;
 
 pub(crate) mod evaluation;
 mod residual;
-mod selected;
-mod selected_residual;
-pub use selected::CpuSelectedRootSession;
 mod setup_prefix;
 pub use evaluation::{binary_row_partials, BinaryEvaluationWitness};
 pub(crate) use setup_prefix::TypedPrefixPublics;

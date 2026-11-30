@@ -6,8 +6,6 @@ use akita_error::AkitaError;
 use akita_transcript::nonce_max_bytes;
 
 mod challenge_order;
-/// Frozen selected physical-answer pricing, independent of the legacy plan.
-pub mod selected;
 pub use akita_transcript::{
     GRINDING_CHECK_BYTES, GRINDING_LITTLE_ENDIAN_BIT_ORDER, GRINDING_NONCE_SLACK_BITS,
     MAX_GRINDING_BITS,
@@ -980,6 +978,12 @@ impl GrindingPlan {
     #[must_use]
     pub const fn nominal_capacity_bits(&self) -> u32 {
         self.challenge_order.nominal_capacity_bits()
+    }
+
+    /// Exact challenge set every proof-of-work run in this plan is priced against.
+    #[must_use]
+    pub const fn challenge_order(&self) -> ChallengeFieldOrder {
+        self.challenge_order
     }
 
     /// Per-query target every run of this plan is priced at (bound in its

@@ -2,7 +2,7 @@
 
 use super::product_table::{SetupProductSource, SetupProductSumcheck};
 use akita_sumcheck::SumcheckKernel;
-use akita_types::binary_source::{root_weight_scenarios, RootFixtureField as F};
+use akita_types::binary::{root_weight_scenarios, RootFixtureField as F};
 use jolt_field::Ring;
 use std::sync::Arc;
 
@@ -60,7 +60,7 @@ fn structured_typed_prefix_stage3_matches_the_dense_weight_round_by_round() {
 #[test]
 fn binary_root_p64_typed_stage3_matches_dense_extension_rounds() {
     use akita_params::binary_setup::BinaryFieldProfile;
-    use akita_types::binary_source::{
+    use akita_types::binary::{
         binary_word_manifest_fixture, BinaryAProduct, BinaryRootWitnessPlan, BinaryTypedPrefix,
     };
     use jolt_field::{Ext2, ExtField, One, Prime64Offset59 as Base, Zero};
@@ -71,11 +71,10 @@ fn binary_root_p64_typed_stage3_matches_dense_extension_rounds() {
         3,
         64,
         BinaryFieldProfile::P64,
-        true,
         0,
     )
     .unwrap();
-    let typed = BinaryTypedPrefix::new(&manifest, true, 0, 64).unwrap();
+    let typed = BinaryTypedPrefix::new(&manifest, 0, 64).unwrap();
     let extension = |i: usize| E::from_base_fn(|c| Base::from_u64((17 + i * 31 + c * 43) as u64));
     let point = (0..plan.repacking().domain_len().trailing_zeros())
         .map(|i| extension(i as usize))
@@ -86,7 +85,7 @@ fn binary_root_p64_typed_stage3_matches_dense_extension_rounds() {
     let a = BinaryAProduct::new(&plan, &rho, &point, typed.domain_len).unwrap();
     let batches = [
         vec![extension(3000); manifest.b_rows()],
-        vec![extension(4000); manifest.d_label(true, 0).unwrap().rank as usize],
+        vec![extension(4000); manifest.d_label(0).unwrap().rank as usize],
     ];
     let alpha = extension(5000);
     let dense = typed

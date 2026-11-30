@@ -8,7 +8,7 @@ use akita_algebra::ring::trinomial::{
 use akita_algebra::PlusTrinomial;
 use akita_challenges::Challenges;
 use akita_error::{checked, AkitaError};
-use akita_types::binary_source::{
+use akita_types::binary::{
     binary_scalar_challenges, binary_scalar_lift, BinaryEvaluationBounds, BinarySourceDescriptor,
     BinaryTerminalClaim,
 };
@@ -128,7 +128,7 @@ pub(crate) fn packed_row_partials(
     Ok(partials)
 }
 
-/// Existing packed F162 contraction, shared by selected and legacy U construction.
+/// Packed F162 contraction of the source columns into the U targets.
 pub(crate) fn packed_partial_columns(
     sources: &[u128],
     weights: &[BinaryField162],
@@ -203,38 +203,6 @@ impl BinaryEvaluationWitness {
             8,
         )
     }
-    /// Same exact carry engine with selected radix16 low digits and fixed geometry.
-    pub fn build_selected(
-        layout: &akita_types::binary_source::SelectedRootLayout,
-        claim: &akita_types::binary_source::SelectedCarrierTerminalClaim,
-        partials: &[i8],
-        response: &[[i128; 648]],
-        challenges: &Challenges,
-    ) -> Result<Self, AkitaError> {
-        if !layout
-            .material()
-            .same_material(claim.host_claim().material())
-        {
-            return Err(AkitaError::InvalidInput(
-                "selected carry setup owner".into(),
-            ));
-        }
-        let (row_weights, column_weights) = claim.equality_weights()?;
-        Self::from_weights(
-            1,
-            0,
-            256,
-            row_weights,
-            column_weights,
-            claim.value(),
-            partials,
-            response,
-            layout.scalar_challenges(challenges)?,
-            BinaryEvaluationBounds::selected_q28(u128::MAX - 274)?,
-            (-34_952, 30_583),
-            16,
-        )
-    }
     #[allow(clippy::too_many_arguments)]
     fn from_weights(
         polynomials: usize,
@@ -305,7 +273,7 @@ impl BinaryEvaluationWitness {
             if scalar_rows.len() != row_weights.len() {
                 return Err(AkitaError::InvalidProof);
             }
-            let product = akita_labinius_prover::lowered::binary_weighted_integer_convolution(
+            let product = crate::kernels::binary::weighted_integer_convolution::binary_weighted_integer_convolution(
                 &row_weights,
                 &scalar_rows,
             )?;

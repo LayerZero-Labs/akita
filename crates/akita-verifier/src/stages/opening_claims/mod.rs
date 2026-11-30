@@ -11,9 +11,6 @@ mod coefficient_packing;
 mod extension_claim;
 mod single_field;
 
-#[cfg(feature = "labinius-trinomial")]
-pub(crate) use coefficient_packing::prepare_coefficient_packing_points;
-
 pub(crate) use coefficient_packing::{
     verify_coefficient_packing_root_prefix, verify_coefficient_packing_suffix_prefix,
 };

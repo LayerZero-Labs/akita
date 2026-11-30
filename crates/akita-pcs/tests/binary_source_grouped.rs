@@ -1,11 +1,11 @@
 //! Several binary sources, committed separately, in one grouped P128 root
-//! (`akita_types::binary_source::grouped_root`), end to end: honest openings of
+//! (`akita_types::binary::grouped_root`), end to end: honest openings of
 //! two and three slots, and rejections of forged, swapped and mixed slots,
 //! false claims, D/projection/byte faults and truncation.
-#![cfg(feature = "labinius-trinomial")]
+#![cfg(feature = "binary")]
 
 mod common;
-#[path = "binary_source_end_to_end/stage3_catalog.rs"]
+#[path = "binary_end_to_end/stage3_catalog.rs"]
 mod stage3_catalog;
 
 use akita_algebra::binary::{BinaryField128, BinaryField162};
@@ -24,7 +24,7 @@ use akita_params::{
 use akita_pcs::AkitaCommitmentScheme;
 use akita_schedules::ValidatedScheduleCatalog;
 use akita_transcript::{new_prover_channel, new_verifier_channel};
-use akita_types::binary_source::{
+use akita_types::binary::{
     grouped_envelope_prefix, BinaryCommittedGroupManifest, BinaryIndexMap, BinarySourceDescriptor,
     BinaryWordClaim, GroupedRootLayout,
 };
@@ -39,7 +39,7 @@ use std::sync::Arc;
 type F = Prime128Offset275;
 
 /// The binary-source fixtures' ordinary suffix configuration (as in
-/// `binary_source_end_to_end.rs`), explicitly selected by this test.
+/// `binary_end_to_end.rs`), explicitly selected by this test.
 #[derive(Clone)]
 struct BinaryTestSuffix;
 
@@ -162,7 +162,7 @@ fn descriptor(shape: SlotShape) -> BinarySourceDescriptor {
 /// A grouped row for `slots` slots: the carrier producer and the grouped key
 /// (`slots - 1` precommitted carriers, then the final group) planned by the
 /// ordinary planner with a recursive typed-prefix successor. As in
-/// `binary_source_end_to_end.rs`, the planned root's output witness and
+/// `binary_end_to_end.rs`, the planned root's output witness and
 /// prefix slot hold the small grouped root; the downstream certified rows come
 /// from the native transition instead. Planned once per slot count and
 /// cached under the test target.

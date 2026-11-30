@@ -89,7 +89,7 @@ where
         + 'static,
     B: ProverBackend<Cfg::Field, Cfg::ExtField> + 'static,
 {
-    #[cfg(feature = "labinius-trinomial")]
+    #[cfg(feature = "binary")]
     if claims.num_groups() >= 2
         && claims.groups().iter().all(|group| {
             matches!(
@@ -111,7 +111,7 @@ where
         );
     }
     match claims.groups().first().map(|group| group.kind()) {
-        #[cfg(feature = "labinius-trinomial")]
+        #[cfg(feature = "binary")]
         Some(akita_types::opening_claims::GroupClaimKind::Binary { .. }) => {
             super::binary_root::prove_root(
                 expanded,
