@@ -36,7 +36,10 @@ fn dense(
     public: &BinaryRootPublic,
     s: &RootWeightScenario,
     with_a: bool,
-) -> (Vec<crate::binary::RootFixtureField>, crate::binary::RootFixtureField) {
+) -> (
+    Vec<crate::binary::RootFixtureField>,
+    crate::binary::RootFixtureField,
+) {
     let (weights, negative) = public
         .relation::<crate::binary::RootFixtureField, crate::binary::RootFixtureField>(
             &s.challenges,
@@ -83,7 +86,10 @@ fn a_grouped_slots_relation_is_the_singletons_moved_to_its_base() {
                     assert_eq!(weight, expected, "base {base}, cell {cell}, A {with_a}");
                 }
                 // Every weight of the singleton lands inside the grouped domain.
-                assert!(single.iter().skip(moved.len().saturating_sub(base)).all(|w| w.is_zero()));
+                assert!(single
+                    .iter()
+                    .skip(moved.len().saturating_sub(base))
+                    .all(|w| w.is_zero()));
             }
         }
     }
@@ -106,7 +112,10 @@ fn the_grouped_relation_is_the_sum_of_its_slots() {
         .unwrap()
     };
     let (slot_a, slot_b) = (slot(&a, 0), slot(&b, base_b));
-    assert_eq!(slot_a.plan().repacking().domain_len(), slot_b.plan().repacking().domain_len());
+    assert_eq!(
+        slot_a.plan().repacking().domain_len(),
+        slot_b.plan().repacking().domain_len()
+    );
     let parts = [(&slot_a, &a), (&slot_b, &b)]
         .into_iter()
         .map(|(public, s)| {
@@ -126,15 +135,22 @@ fn the_grouped_relation_is_the_sum_of_its_slots() {
                 .0
         })
         .collect::<Vec<_>>();
-    let dense = parts.iter().map(|p| p.materialize().unwrap()).collect::<Vec<_>>();
-    let claim = parts.iter().map(|p| p.claim()).fold(crate::binary::RootFixtureField::zero(), |x, y| x + y);
+    let dense = parts
+        .iter()
+        .map(|p| p.materialize().unwrap())
+        .collect::<Vec<_>>();
+    let claim = parts
+        .iter()
+        .map(|p| p.claim())
+        .fold(crate::binary::RootFixtureField::zero(), |x, y| x + y);
     let table = slot_a.plan().repacking().domain_len();
-    let merged = NativeRootWeights::merge(table, parts, crate::binary::RootFixtureField::zero()).unwrap();
+    let merged =
+        NativeRootWeights::merge(table, parts, crate::binary::RootFixtureField::zero()).unwrap();
     assert_eq!(merged.claim(), claim);
     let merged = merged.materialize().unwrap();
-    for cell in 0..table {
+    for (cell, value) in merged[..table].iter().enumerate() {
         let sum = at(&dense[0], cell) + at(&dense[1], cell);
-        assert_eq!(merged[cell], sum, "cell {cell}");
+        assert_eq!(*value, sum, "cell {cell}");
     }
     // No cell carries weight from both slots: slot A's map ends before slot B's base.
     for cell in 0..table {

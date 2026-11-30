@@ -465,7 +465,10 @@ mod tests {
             let claim = BinaryTerminalClaim::new(
                 descriptor,
                 descriptor.polynomials()[0],
-                vec![[0; 21]; (index.padded_carriers() / index.columns()).trailing_zeros() as usize],
+                vec![
+                    [0; 21];
+                    (index.padded_carriers() / index.columns()).trailing_zeros() as usize
+                ],
                 vec![[0; 21]; index.columns().trailing_zeros() as usize],
                 [0; 21],
             )

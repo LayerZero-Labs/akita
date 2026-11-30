@@ -303,8 +303,11 @@ pub(super) fn proof(
             "integer_projections",
             projection_start,
             if field == akita_params::binary_setup::BinaryFieldProfile::P128 {
-                checked::product([akita_types::binary::BINARY_PROJECTION_COUNT, projection_bytes])
-                    .ok_or("projection overflow")?
+                checked::product([
+                    akita_types::binary::BINARY_PROJECTION_COUNT,
+                    projection_bytes,
+                ])
+                .ok_or("projection overflow")?
             } else {
                 0
             },

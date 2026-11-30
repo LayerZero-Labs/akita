@@ -422,10 +422,22 @@ fn kernel_order_reads_each_carrier_once_and_checks_the_written_tail() {
             .collect::<Vec<_>>();
         let counting = Counting(&carriers, Mutex::new(vec![vec![0; 7]; 2]));
         packed_kernel_carriers(&descriptor, &counting).unwrap();
-        assert!(counting.1.lock().unwrap().iter().flatten().all(|&count| count == 1));
+        assert!(counting
+            .1
+            .lock()
+            .unwrap()
+            .iter()
+            .flatten()
+            .all(|&count| count == 1));
         let counting = Counting(&carriers, Mutex::new(vec![vec![0; 7]; 2]));
         packed_kernel_runs(&descriptor, &counting, 1, |_| Ok(())).unwrap();
-        assert!(counting.1.lock().unwrap().iter().flatten().all(|&count| count == 1));
+        assert!(counting
+            .1
+            .lock()
+            .unwrap()
+            .iter()
+            .flatten()
+            .all(|&count| count == 1));
     }
 
     // Two polynomials of one carrier each; width 8, 3 words: 24 used bits.

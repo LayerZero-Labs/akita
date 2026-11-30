@@ -1,12 +1,14 @@
+use super::common::{FixedDraw, TestHost};
 use akita_algebra::binary::{BinaryField128 as F128, BinaryField192 as F192};
 use akita_challenges::{
     BinaryChallenge, BinaryChallengeProfile, BinaryChallengeSampler, BinaryScalarRing,
 };
-use akita_cpu_backend::kernels::binary::fold::{fold_integer as kernel, fold_integer_wide as reference};
+use akita_cpu_backend::kernels::binary::fold::{
+    fold_integer as kernel, fold_integer_wide as reference,
+};
 use akita_cpu_backend::kernels::binary::fold_wide::{
     fold_integer_wide_counted as wide, WIDE_FOLD_WEIGHT_BOUND,
 };
-use super::common::{FixedDraw, TestHost};
 use rand::{rngs::StdRng, SeedableRng};
 
 fn root_profile() -> BinaryChallengeProfile {
@@ -35,7 +37,10 @@ fn random_wide_cases<H: TestHost>() {
         assert!(expected.is_ok());
         assert_eq!(wide::<H>(&source, rows, columns, &fold, &profile), expected);
         // The narrow entry point dispatches C = 1024 and 2048 to the wide counter.
-        assert_eq!(kernel::<H>(&source, rows, columns, &fold, &profile), expected);
+        assert_eq!(
+            kernel::<H>(&source, rows, columns, &fold, &profile),
+            expected
+        );
         if columns >= 1024 {
             assert!(weight_sum(&fold) > i16::MAX as usize);
         }
@@ -86,8 +91,14 @@ fn maximal_coefficient_at_one_and_two_thousand_columns_matches_reference() {
         .unwrap();
     let basis = (0..128)
         .map(|bit| {
-            reference::<F128>(&[1u128 << bit], 1, 1, std::slice::from_ref(&challenge), &profile)
-                .unwrap()[0]
+            reference::<F128>(
+                &[1u128 << bit],
+                1,
+                1,
+                std::slice::from_ref(&challenge),
+                &profile,
+            )
+            .unwrap()[0]
         })
         .collect::<Vec<_>>();
     let (target, sign) = (0..162)
@@ -100,7 +111,11 @@ fn maximal_coefficient_at_one_and_two_thousand_columns_matches_reference() {
         })
         .unwrap();
     let word = basis.iter().enumerate().fold(0u128, |word, (bit, row)| {
-        word | if sign * row[target] > 0 { 1u128 << bit } else { 0 }
+        word | if sign * row[target] > 0 {
+            1u128 << bit
+        } else {
+            0
+        }
     });
     for columns in [1024, 2048, 16_384] {
         let fold = vec![challenge.clone(); columns];
@@ -109,8 +124,14 @@ fn maximal_coefficient_at_one_and_two_thousand_columns_matches_reference() {
         for word in [word, u128::MAX] {
             let source = vec![word; columns];
             let expected = reference::<F128>(&source, 1, columns, &fold, &profile).unwrap();
-            assert_eq!(wide::<F128>(&source, 1, columns, &fold, &profile), Ok(expected.clone()));
-            assert_eq!(kernel::<F128>(&source, 1, columns, &fold, &profile), Ok(expected));
+            assert_eq!(
+                wide::<F128>(&source, 1, columns, &fold, &profile),
+                Ok(expected.clone())
+            );
+            assert_eq!(
+                kernel::<F128>(&source, 1, columns, &fold, &profile),
+                Ok(expected)
+            );
         }
     }
 }
@@ -135,7 +156,10 @@ fn exact_twenty_bit_accumulation_boundary_matches_reference() {
             expected[0].iter().map(|x| x.unsigned_abs()).max(),
             Some(magnitude as u64)
         );
-        assert_eq!(wide::<F128>(&source, 1, columns, &fold, &profile), Ok(expected));
+        assert_eq!(
+            wide::<F128>(&source, 1, columns, &fold, &profile),
+            Ok(expected)
+        );
         fold[columns - 1] = challenge.clone();
     }
 }
@@ -151,7 +175,10 @@ fn geometry_and_profile_rejections_match_reference() {
         let fold = &valid[..challenge_len];
         let expected = reference::<F128>(&source, rows, columns, fold, &profile);
         assert!(expected.is_err());
-        assert_eq!(wide::<F128>(&source, rows, columns, fold, &profile), expected);
+        assert_eq!(
+            wide::<F128>(&source, rows, columns, fold, &profile),
+            expected
+        );
     }
     let wrong = BinaryChallengeProfile::fixed_weight(BinaryScalarRing::Cyclotomic243, 46).unwrap();
     let expected = reference::<F128>(&[0; 2], 1, 2, &valid, &wrong);

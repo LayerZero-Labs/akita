@@ -245,6 +245,9 @@ fn grouped_tapes_are_one_squeeze_run_split_per_slot() {
     }
     let after = squeeze(&mut state, 32);
     assert_eq!(tapes, one, "the tapes are one squeeze run, split per slot");
-    assert_eq!(after, after_one, "nothing is absorbed between or after the tapes");
+    assert_eq!(
+        after, after_one,
+        "nothing is absorbed between or after the tapes"
+    );
     assert_eq!(proof_bytes(state), proof_bytes(joined));
 }

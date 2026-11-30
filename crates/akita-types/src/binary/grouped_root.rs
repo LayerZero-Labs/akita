@@ -162,11 +162,7 @@ pub fn grouped_envelope_prefix(
     destination_ring_dimension: usize,
 ) -> Result<BinaryTypedPrefix, AkitaError> {
     let layout = GroupedRootLayout::new(manifests, destination_ring_dimension)?;
-    BinaryTypedPrefix::new(
-        layout.envelope_manifest(),
-        0,
-        destination_ring_dimension,
-    )
+    BinaryTypedPrefix::new(layout.envelope_manifest(), 0, destination_ring_dimension)
 }
 
 /// Bind a grouped root's statement at order 0: the version, the slot count,
@@ -368,6 +364,7 @@ impl GroupedRootPublic {
     /// The relation of every slot on the common witness, and the negative-bit
     /// terms (none: no slot has an ordinary group). Each slot reads its own
     /// batch range; no row reads two slots.
+    #[allow(clippy::type_complexity)]
     pub fn relation<F: Field, E: ExtField<F>>(
         &self,
         inputs: Vec<GroupedSlotRelation<'_, E>>,
@@ -402,6 +399,7 @@ impl GroupedRootPublic {
 
     /// The relation's claim without the column challenges (as
     /// [`BinaryRootPublic::relation_claim`]), summed over the slots.
+    #[allow(clippy::type_complexity)]
     pub fn relation_claim<F: Field, E: ExtField<F>>(
         &self,
         alpha: E,
@@ -435,9 +433,7 @@ impl GroupedRootPublic {
     pub fn local_prefixes(&self) -> Result<Vec<BinaryTypedPrefix>, AkitaError> {
         self.manifests
             .iter()
-            .map(|manifest| {
-                BinaryTypedPrefix::new(manifest, 0, self.destination_ring_dimension)
-            })
+            .map(|manifest| BinaryTypedPrefix::new(manifest, 0, self.destination_ring_dimension))
             .collect()
     }
 

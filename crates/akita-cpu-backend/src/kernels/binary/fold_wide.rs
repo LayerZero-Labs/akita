@@ -59,7 +59,13 @@ pub(crate) fn fold_validated_wide<H: SwitchField>(
     bound: Option<usize>,
 ) -> Result<Vec<[i64; 162]>, AkitaError> {
     if bound.is_none_or(|bound| bound > WIDE_FOLD_WEIGHT_BOUND) {
-        return super::fold::fold_integer_wide::<H>(source, scalar_rows, columns, challenges, profile);
+        return super::fold::fold_integer_wide::<H>(
+            source,
+            scalar_rows,
+            columns,
+            challenges,
+            profile,
+        );
     }
     // The narrow kernel's two-row, offset-split counters with twenty planes.
     super::fold::fold_rows::<H, PLANES>(source, scalar_rows, challenges)

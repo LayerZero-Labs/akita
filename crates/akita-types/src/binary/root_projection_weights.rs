@@ -317,7 +317,6 @@ pub fn binary_direct_a_weights<E: Field>(
     NativeRootWeights::structured(plan.repacking().domain_len(), terms, families, E::zero())
 }
 
-
 /// The response part `sum_ij <rho_i, rem(A_ij * z_j)>` of the A identity.
 ///
 /// Response element `owner * rows + j` keeps `h = sum_i adj(rho_i, A_ij)`,

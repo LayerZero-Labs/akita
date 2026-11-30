@@ -418,7 +418,12 @@ fn a_raised_target_reprices_every_run_and_binds_the_plan() {
     let raised = plan.at_target_bits(129).unwrap();
     assert_ne!(raised.digest().unwrap(), plan.digest().unwrap());
     assert_eq!((plan.target_bits(), raised.target_bits()), (128, 129));
-    let bits = |plan: &GrindingPlan| plan.runs().iter().map(|run| run.grind_bits()).collect::<Vec<_>>();
+    let bits = |plan: &GrindingPlan| {
+        plan.runs()
+            .iter()
+            .map(|run| run.grind_bits())
+            .collect::<Vec<_>>()
+    };
     // Response search: none; column work 1024 / 2^136: 2 -> 3; alpha 648 / 2^128: 10 -> 11.
     assert_eq!(bits(&plan), vec![0, 2, 10]);
     assert_eq!(bits(&raised), vec![0, 3, 11]);

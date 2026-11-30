@@ -176,10 +176,9 @@ fn limb_remainders_read_prepared_matrix_transforms() {
             &residues,
         )
         .unwrap();
-        let adjoint = akita_types::binary::PreparedBinaryA::new(std::sync::Arc::new(
-            input.matrix.clone(),
-        ))
-        .unwrap();
+        let adjoint =
+            akita_types::binary::PreparedBinaryA::new(std::sync::Arc::new(input.matrix.clone()))
+                .unwrap();
         assert!(adjoint.transforms(P1).is_some() && adjoint.transforms(P2).is_some());
         let backend = |prime: u32| {
             if prime == commit.domain().prime() {

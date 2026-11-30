@@ -421,7 +421,8 @@ fn a_smaller_slots_setup_is_a_column_prefix_of_the_envelopes() {
     assert_eq!((narrow, wide), (128, 256));
     let seed = [7u8; 32];
     let label = large.a_label();
-    let a_narrow = akita_params::binary_setup::derive_centered_q_matrix(&seed, label, narrow).unwrap();
+    let a_narrow =
+        akita_params::binary_setup::derive_centered_q_matrix(&seed, label, narrow).unwrap();
     let a_wide = akita_params::binary_setup::derive_centered_q_matrix(&seed, label, wide).unwrap();
     let degree = label.degree as usize;
     for row in 0..label.rank as usize {

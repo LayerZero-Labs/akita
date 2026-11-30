@@ -29,8 +29,7 @@ const SOURCE_RING_DEGREE: usize = 648;
 /// allocation, and every source still allocates exactly its own carriers. It
 /// is computed in u128 and saturates on a narrower `usize` (32-bit targets).
 const MAX_BINARY_SOURCE_MATERIAL_BYTES: usize = {
-    let bytes =
-        (size_of::<u128>() as u128) << akita_types::binary::BINARY_ROOT_LOG_CARRIERS.1;
+    let bytes = (size_of::<u128>() as u128) << akita_types::binary::BINARY_ROOT_LOG_CARRIERS.1;
     if bytes > usize::MAX as u128 {
         usize::MAX
     } else {
@@ -550,8 +549,7 @@ where
     if let Some(request) = request.downcast_ref::<akita_types::binary::BinaryProjectionRequest>() {
         return projection::prepare(backend, &binding, context, handle, request);
     }
-    if let Some(request) =
-        request.downcast_ref::<akita_types::binary::GroupedSlotWitnessRequest>()
+    if let Some(request) = request.downcast_ref::<akita_types::binary::GroupedSlotWitnessRequest>()
     {
         return prepare_grouped_slot(backend, binding, context, handle, request);
     }
@@ -993,15 +991,13 @@ where
             challenges,
             source.manifest.field_profile().modulus(),
         )?;
-        *source
-            .accepted
-            .lock()
-            .map_err(|_| AkitaError::Internal("binary accepted response cache poisoned".into()))? =
-            Some(AcceptedResponse {
-                challenges: challenges.clone(),
-                response,
-                residuals: None,
-            });
+        *source.accepted.lock().map_err(|_| {
+            AkitaError::Internal("binary accepted response cache poisoned".into())
+        })? = Some(AcceptedResponse {
+            challenges: challenges.clone(),
+            response,
+            residuals: None,
+        });
         let span = tracing::info_span!("binary_root_repack").entered();
         let natural: [&[i8]; 5] = [
             &response_digits,
@@ -1016,7 +1012,10 @@ where
             .repack_into(&natural, &mut table)?;
         drop(span);
     }
-    if table.get(logical_len..).is_none_or(|tail| tail.iter().any(|&digit| digit != 0)) {
+    if table
+        .get(logical_len..)
+        .is_none_or(|tail| tail.iter().any(|&digit| digit != 0))
+    {
         return Err(AkitaError::InvalidInput(
             "grouped root segments exceed the admitted live witness".into(),
         ));

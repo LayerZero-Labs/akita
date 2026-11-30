@@ -125,7 +125,7 @@ class EnvelopeValidationTests(unittest.TestCase):
                 part.mkdir(parents=True)
                 (part / "summary.json").write_text(json.dumps(payload))
                 collect(root / "parts", root / "head", root / "base",
-                        Path(".github/quarantined-upstream/workflows/profile-bench.yml.disabled"))
+                        Path(".github/workflows/profile-bench.yml"))
                 cases = json.loads((root / "head/summary.json").read_text())["cases"]
                 self.assertEqual(len(cases), 13)
                 self.assertTrue(all(case["exit_code"] == 1 for case in cases))
@@ -154,7 +154,7 @@ class EnvelopeValidationTests(unittest.TestCase):
                 (part / "pr/summary.json").write_text(json.dumps({"warmups": 2, "cases": cases}))
                 (part / "base/summary.json").write_text(json.dumps(payload))
                 collect(root / "parts", root / "head", root / "base",
-                        Path(".github/quarantined-upstream/workflows/profile-bench.yml.disabled"))
+                        Path(".github/workflows/profile-bench.yml"))
                 summary = json.loads((root / "head/summary.json").read_text())
                 self.assertEqual(summary["warmups"], 2)
                 self.assertEqual(summary["cases"][0]["exit_code"], 1)
@@ -173,7 +173,7 @@ class EnvelopeValidationTests(unittest.TestCase):
             ]
             (part / "summary.json").write_text(json.dumps({"cases": cases}))
             collect(root / "parts", root / "head", root / "base",
-                    Path(".github/quarantined-upstream/workflows/profile-bench.yml.disabled"))
+                    Path(".github/workflows/profile-bench.yml"))
             combined = json.loads((root / "head/summary.json").read_text())["cases"]
             self.assertEqual(combined[0]["exit_code"], 0)
             self.assertEqual(combined[1]["exit_code"], -9)

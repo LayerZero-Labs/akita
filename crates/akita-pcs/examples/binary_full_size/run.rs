@@ -73,7 +73,9 @@ pub(crate) fn main<C: BinaryRootConfig>() -> Result<()> {
     let directory = directory.ok_or("missing --fixture directory")?;
     let timings = metrics::Timings::default();
     tracing_subscriber::registry().with(timings.clone()).init();
-    let columns = claims::descriptor(log, C::FIELD, geometry)?.index_map().columns();
+    let columns = claims::descriptor(log, C::FIELD, geometry)?
+        .index_map()
+        .columns();
     let name = C::NAME;
     println!("fixture field={name} log_carriers={log} shape={shape} geometry={} columns={columns} rank=3 dev_protocol={} security_claim=false", geometry.label(), akita_params::DEV_PROTOCOL);
     let outcome = match phase.as_str() {
@@ -127,17 +129,14 @@ fn plan_block_candidates<C: BinaryRootConfig>(
         let (physical, prefix, folds) = native_catalog::summary(directory)?;
         let columns = candidate.columns(log)?;
         let admission = candidate.admit(log, columns)?;
-        let measured = akita_types::binary::BinaryABlockCost::measured(
-            log,
-            columns,
-            admission.a_block_rows,
-        )
-        .map_or("unmeasured".to_owned(), |cost| {
-            format!(
-                "prover_ms={} peak_rss_mib={}",
-                cost.prover_ms, cost.peak_rss_mib
-            )
-        });
+        let measured =
+            akita_types::binary::BinaryABlockCost::measured(log, columns, admission.a_block_rows)
+                .map_or("unmeasured".to_owned(), |cost| {
+                    format!(
+                        "prover_ms={} peak_rss_mib={}",
+                        cost.prover_ms, cost.peak_rss_mib
+                    )
+                });
         println!(
             "block_candidate geometry={} a_block_rows={} blocks={} projection_bytes={} physical_cells={physical} prefix_cells={prefix} suffix_folds={folds} {measured} catalog_digest={}",
             candidate.label(),

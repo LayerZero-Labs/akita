@@ -124,8 +124,7 @@ fn check_packed_counts(
 /// word_width))`. Every later carrier, to the padded count, is zero.
 fn live_carriers(descriptor: &BinarySourceDescriptor) -> Result<usize, AkitaError> {
     let index = descriptor.index_map();
-    checked::div_ceil(index.logical_len(), 128 / index.word_width())
-        .ok_or(AkitaError::InvalidProof)
+    checked::div_ceil(index.logical_len(), 128 / index.word_width()).ok_or(AkitaError::InvalidProof)
 }
 
 /// Owner-major kernel-order carriers and their digest.

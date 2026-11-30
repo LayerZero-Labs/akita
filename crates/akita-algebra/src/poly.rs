@@ -138,7 +138,7 @@ const IN_PLACE_FOLD_CHUNK: usize = 1 << 12;
 /// reading a missing final odd entry as `pad`, and truncate `values` to the
 /// `values.len().div_ceil(2)` outputs; in place and in parallel.
 ///
-/// Output chunk `c` (of [`IN_PLACE_FOLD_CHUNK`] entries) overwrites inputs
+/// Output chunk `c` (of `IN_PLACE_FOLD_CHUNK` entries) overwrites inputs
 /// that only chunk `c / 2` reads, and reads inputs that only chunks `2c` and
 /// `2c + 1` overwrite. So chunk 0 runs first, serially in index order (each
 /// output reads entries at or after its own position), and then chunks

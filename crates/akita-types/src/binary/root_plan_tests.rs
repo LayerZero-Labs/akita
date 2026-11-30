@@ -74,9 +74,8 @@ fn five_segments_share_addresses_when_scheduled_domain_grows() {
 #[test]
 fn interleaved_five_segments_hold_natural_cells_only() {
     let descriptor = descriptor().with_root_lane_layout(RootLaneLayout::InterleavedRuns);
-    let plan =
-        BinaryRootWitnessPlan::for_profile(&descriptor, 2, 256, BinaryFieldProfile::P128, 0)
-            .unwrap();
+    let plan = BinaryRootWitnessPlan::for_profile(&descriptor, 2, 256, BinaryFieldProfile::P128, 0)
+        .unwrap();
     let repacking = plan.repacking();
     assert_eq!(repacking.layout(), RootLaneLayout::InterleavedRuns);
     let mut end = 0;
@@ -558,14 +557,9 @@ fn wide_column_roots_take_the_seven_digit_value_carry_segment() {
         (8, 1024, BINARY_WIDE_VALUE_CARRY_DIGITS),
     ] {
         let descriptor = descriptor_geometry(m, columns, 1);
-        let plan = BinaryRootWitnessPlan::for_profile(
-            &descriptor,
-            3,
-            256,
-            BinaryFieldProfile::P128,
-            0,
-        )
-        .unwrap();
+        let plan =
+            BinaryRootWitnessPlan::for_profile(&descriptor, 3, 256, BinaryFieldProfile::P128, 0)
+                .unwrap();
         let shapes = plan
             .repacking()
             .segments()
@@ -604,14 +598,9 @@ fn block_rows_plan_their_witness_up_to_four_billion_carriers() {
             },
         )
         .unwrap();
-        let plan = BinaryRootWitnessPlan::for_profile(
-            &descriptor,
-            3,
-            64,
-            BinaryFieldProfile::P128,
-            0,
-        )
-        .unwrap();
+        let plan =
+            BinaryRootWitnessPlan::for_profile(&descriptor, 3, 64, BinaryFieldProfile::P128, 0)
+                .unwrap();
         let shapes = plan
             .repacking()
             .segments()
@@ -639,8 +628,7 @@ fn block_rows_plan_their_witness_up_to_four_billion_carriers() {
         if log == 32 {
             assert!(plan.repacking().domain_len() > u32::MAX as usize);
         }
-        let prefix =
-            crate::binary::BinaryAPrefixLen::new(descriptor.index_map(), 3).unwrap();
+        let prefix = crate::binary::BinaryAPrefixLen::new(descriptor.index_map(), 3).unwrap();
         assert_eq!(prefix.rows, 65_536);
         assert_eq!(prefix.natural_len, 65_536 * 4096);
     }

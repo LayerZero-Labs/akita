@@ -326,12 +326,8 @@ where
         if setup.prefix_slots().get(&typed_prefix).is_none() {
             return Err(AkitaError::InvalidProof);
         }
-        let product = akita_types::binary::BinaryAProduct::new(
-            public.plan(),
-            rho,
-            point,
-            typed_prefix_len,
-        )?;
+        let product =
+            akita_types::binary::BinaryAProduct::new(public.plan(), rho, point, typed_prefix_len)?;
         crate::stages::stage3::verify_stage3_session::<F, E>(
             typed_prefix_len.trailing_zeros() as usize,
             &typed_identity,

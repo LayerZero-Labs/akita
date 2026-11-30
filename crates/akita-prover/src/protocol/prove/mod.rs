@@ -38,11 +38,11 @@ pub(crate) struct ExtensionOpeningReduction<E: Field> {
 
 #[cfg(feature = "binary")]
 mod binary_root;
-#[cfg(feature = "binary")]
-mod grouped_binary_root;
 pub mod execution;
 mod fold;
 mod fold_kernels;
+#[cfg(feature = "binary")]
+mod grouped_binary_root;
 mod opening_reduction;
 mod ordinary_root;
 mod registry;

@@ -165,14 +165,9 @@ fn projection_direct_weights_match_block_residual_for_several_polynomials() {
         .with_root_lane_layout(layout);
         let owners = polynomials * blocks;
         assert_eq!(descriptor.a_owners(), owners);
-        let plan = BinaryRootWitnessPlan::for_profile(
-            &descriptor,
-            3,
-            256,
-            BinaryFieldProfile::P128,
-            0,
-        )
-        .unwrap();
+        let plan =
+            BinaryRootWitnessPlan::for_profile(&descriptor, 3, 256, BinaryFieldProfile::P128, 0)
+                .unwrap();
         assert_eq!(plan.projection_bounds().residual_rows(), 3 * owners);
         let challenges = Challenges::from_sparse(
             (0..polynomials * columns)

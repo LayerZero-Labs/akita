@@ -473,19 +473,37 @@ mod tests {
         assert!(word
             .check(&new("p128", 22, "binary-and-prime-claims", LEGACY))
             .is_err());
-        assert!(word.check(&new("p128", 23, "binary-claim", LEGACY)).is_err());
+        assert!(word
+            .check(&new("p128", 23, "binary-claim", LEGACY))
+            .is_err());
     }
 
     #[test]
     fn legacy_identity_keeps_its_bytes_and_reads_as_c256() {
-        let legacy =
-            serde_json::to_value(CatalogIdentity::new::<FullSize>("p128", 24, "binary-claim", LEGACY)).unwrap();
+        let legacy = serde_json::to_value(CatalogIdentity::new::<FullSize>(
+            "p128",
+            24,
+            "binary-claim",
+            LEGACY,
+        ))
+        .unwrap();
         assert!(legacy.get("geometry").is_none());
         let parsed: CatalogIdentity = serde_json::from_value(legacy).unwrap();
         assert!(parsed
-            .check(&CatalogIdentity::new::<FullSize>("p128", 24, "binary-claim", LEGACY))
+            .check(&CatalogIdentity::new::<FullSize>(
+                "p128",
+                24,
+                "binary-claim",
+                LEGACY
+            ))
             .is_ok());
-        let wide = serde_json::to_value(CatalogIdentity::new::<FullSize>("p128", 24, "binary-claim", WIDE)).unwrap();
+        let wide = serde_json::to_value(CatalogIdentity::new::<FullSize>(
+            "p128",
+            24,
+            "binary-claim",
+            WIDE,
+        ))
+        .unwrap();
         assert_eq!(wide["geometry"], "wide-c-v1");
     }
 }

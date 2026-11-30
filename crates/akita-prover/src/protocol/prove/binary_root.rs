@@ -123,24 +123,25 @@ where
             polynomial: *claim.polynomial(),
         },
     )?;
-    let terminal = if let Some(kernel) = source.downcast_ref::<akita_types::binary::BinaryKernelCarriers>() {
-        crate::binary_field_switch::prove_field_switch_kernel(
-            manifest.descriptor(),
-            claim,
-            kernel,
-            grinding.state_mut(),
-        )?
-    } else {
-        let carriers = source.downcast_ref::<Vec<u128>>().ok_or_else(|| {
-            AkitaError::Internal("backend field-switch source type mismatch".into())
-        })?;
-        crate::binary_field_switch::prove_field_switch(
-            manifest.descriptor(),
-            claim,
-            carriers,
-            grinding.state_mut(),
-        )?
-    };
+    let terminal =
+        if let Some(kernel) = source.downcast_ref::<akita_types::binary::BinaryKernelCarriers>() {
+            crate::binary_field_switch::prove_field_switch_kernel(
+                manifest.descriptor(),
+                claim,
+                kernel,
+                grinding.state_mut(),
+            )?
+        } else {
+            let carriers = source.downcast_ref::<Vec<u128>>().ok_or_else(|| {
+                AkitaError::Internal("backend field-switch source type mismatch".into())
+            })?;
+            crate::binary_field_switch::prove_field_switch(
+                manifest.descriptor(),
+                claim,
+                carriers,
+                grinding.state_mut(),
+            )?
+        };
     drop(span);
     let public = BinaryRootPublic::new(
         manifest,
@@ -351,12 +352,8 @@ where
         &d_payload,
         ordinary_claim,
         Some(match &witness_a.prepared_a {
-            Some(prepared) => {
-                akita_types::binary::BinaryAOperand::prepared::<Cfg::Field>(prepared)
-            }
-            None => {
-                akita_types::binary::BinaryAOperand::new::<Cfg::Field>(&witness_a.matrix)
-            }
+            Some(prepared) => akita_types::binary::BinaryAOperand::prepared::<Cfg::Field>(prepared),
+            None => akita_types::binary::BinaryAOperand::new::<Cfg::Field>(&witness_a.matrix),
         }),
     )?;
     drop(witness_a);
