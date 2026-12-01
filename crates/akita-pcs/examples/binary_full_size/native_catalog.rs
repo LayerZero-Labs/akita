@@ -16,6 +16,9 @@ use akita_schedules::{
     policy_digest, PlannerPolicy, RecursiveSetupSearchPolicy, ResolvedScheduleRow,
     SelectionPolicyId, ValidatedScheduleCatalog,
 };
+use akita_types::binary::{BinaryCommittedGroupManifest, BinarySourceDescriptor};
+use akita_types::{Commitment, CommittedGroup, OpeningClaims, RingVec};
+use jolt_field::Zero;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
@@ -351,8 +354,8 @@ pub(crate) fn load<C: BinaryRootConfig>(
     Ok(fixture.admit::<C>(log, shape)?.0)
 }
 
-/// Plan the fixture catalog and print the root grinding plan it selects,
-/// without committing or proving.
+/// Plan the fixture catalog and print the root grinding plan of the claims
+/// the shape opens, without committing or proving.
 pub(crate) fn plan_only<C: BinaryRootConfig>(
     log: usize,
     shape: &str,
@@ -360,6 +363,46 @@ pub(crate) fn plan_only<C: BinaryRootConfig>(
 ) -> Result<()> {
     let (catalog, key) = build::<C>(log, shape, directory)?;
     let selected = catalog.resolve_key(&key)?;
+    let profiles = selected.profiles();
+    let carrier = profiles
+        .precommitteds
+        .first()
+        .unwrap_or(&profiles.final_group);
+    let descriptor = claims::descriptor(log, C::FIELD)?;
+    let manifest =
+        BinaryCommittedGroupManifest::with_field_profile(descriptor.clone(), 0, carrier, C::FIELD)?;
+    // Nothing is committed in this phase. The plan reads the kinds and the
+    // number of the claim groups, never a payload, so zero payloads of the
+    // committed lengths stand in for the commitments.
+    let zeros = |len| Commitment::new(RingVec::from_coeffs(vec![C::Field::zero(); len]));
+    let mut commitments = vec![CommittedGroup::new_binary(
+        *carrier,
+        zeros(manifest.payload_coefficients()?),
+        manifest,
+    )?];
+    if shape == "binary-and-prime-claims-plus-ordinary" {
+        let ordinary = profiles.final_group;
+        commitments.push(CommittedGroup::new(
+            ordinary,
+            zeros(ordinary.outer_compression_plan()?.terminal_coefficients()),
+        )?);
+    }
+    let count = akita_error::checked::pow2(log).ok_or("carrier count overflow")?;
+    let claims = claims::evaluate::<C>(log, shape, &claims::words(count))?;
+    let groups = crate::run::groups::<C>(log, &claims, &descriptor, &commitments)?;
+    print_root_grinding::<C, _>(&OpeningClaims::from_groups(groups)?, selected, &descriptor)?;
+    println!("plan_only=true proof_measured=false");
+    Ok(())
+}
+
+/// Print the root grinding plan that `claims` select on the row's schedule.
+/// The prover and the verifier derive their plan from the claims through the
+/// same call.
+pub(crate) fn print_root_grinding<C: BinaryRootConfig, G>(
+    claims: &OpeningClaims<'_, C::ExtField, G>,
+    selected: &ResolvedScheduleRow,
+    descriptor: &BinarySourceDescriptor,
+) -> Result<()> {
     let schedule = selected.schedule();
     let ordinary = akita_config::derive_transcript_grinding_plan::<C>(
         schedule,
@@ -374,18 +417,12 @@ pub(crate) fn plan_only<C: BinaryRootConfig>(
         schedule.root.output_witness_len,
         next.params.d_a(),
     )?;
-    let descriptor = claims::descriptor(log, C::FIELD)?;
     let coordinates = descriptor.index_map().columns() * descriptor.polynomials().len();
-    let plan = akita_types::binary::binary_root_grinding_plan(
-        &ordinary,
-        C::FIELD,
-        &[coordinates],
-        domain_len,
-        akita_types::binary::MIXED_ROOT_MAX_NATIVE_DEGREE,
-    )?;
+    let plan = claims.root_grinding_plan(ordinary, schedule)?;
     println!(
-        "root_grinding field={} domain_len={domain_len} column_coordinates={coordinates}",
-        C::NAME
+        "root_grinding field={} groups={} domain_len={domain_len} column_coordinates={coordinates}",
+        C::NAME,
+        claims.num_groups()
     );
     for run in plan.runs().iter().filter(|run| run.site().level() == 0) {
         println!(
@@ -396,7 +433,6 @@ pub(crate) fn plan_only<C: BinaryRootConfig>(
             run.grind_bits()
         );
     }
-    println!("plan_only=true proof_measured=false");
     Ok(())
 }
 

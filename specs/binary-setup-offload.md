@@ -311,9 +311,10 @@ priced at `Tau1Point`. There is no new identity-testing term, because
 `alpha` and `r` are reused. The sum `C_A + C_BD` travels as one field element,
 as `C_A` did before.
 
-**Ledger and grinding.** `binary_root_grinding_plan` copies the level-0
-Stage 3 rounds from the ordinary plan of the selected schedule
-([`grinding.rs`](../crates/akita-types/src/binary/grinding.rs)). That
+**Ledger and grinding.** `OpeningClaims::root_grinding_plan` copies the
+level-0 Stage 3 rounds from the ordinary plan of the selected schedule
+(the plan builder in
+[`grinding.rs`](../crates/akita-types/src/binary/grinding.rs)). That
 plan is built for the schedule's `2^k'` prefix, so each added round brings its
 own scheduled `SumcheckRound { protocol: Stage3, .. }` run. No root-specific
 grinding site changes. The Stage 3 line of the root ledger reads

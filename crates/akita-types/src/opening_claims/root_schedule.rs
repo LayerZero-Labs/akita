@@ -7,7 +7,8 @@ impl<E: Clone, C> OpeningClaims<'_, E, C> {
     /// Tracking issue: <https://github.com/LayerZero-Labs/akita/issues/285>.
     ///
     /// A binary root replaces the ordinary root queries. Its ring-switch
-    /// challenge is priced for the mixed root's degree.
+    /// challenge is priced for the mixed root's degree unless the claims hold
+    /// a single P64 binary group, whose rows have a smaller degree there.
     ///
     /// A row selects a binary root's setup transition by its first
     /// successor's setup prefix, and the same ordinary rows serve every kind
@@ -61,7 +62,7 @@ impl<E: Clone, C> OpeningClaims<'_, E, C> {
                 schedule.root.output_witness_len,
                 next.params.d_a(),
             )?;
-            return crate::binary::binary_root_grinding_plan(
+            return crate::binary::root_grinding_plan_for_degree(
                 &ordinary,
                 manifest.field_profile(),
                 &[akita_error::checked::product([
@@ -70,10 +71,68 @@ impl<E: Clone, C> OpeningClaims<'_, E, C> {
                 ])
                 .ok_or(AkitaError::InvalidProof)?],
                 domain_len,
-                crate::binary::MIXED_ROOT_MAX_NATIVE_DEGREE,
+                root_ring_switch_degree(manifest.field_profile(), self.groups().len()),
             );
         }
         let _ = schedule;
         Ok(ordinary)
+    }
+}
+
+/// Largest degree in the ring-switch challenge of any row of the binary root
+/// that claims of `groups` groups open under `field`.
+///
+/// The verifier compiles a root with no ordinary profile exactly when the
+/// claims hold one group, and the rows of such a root are bounded by the
+/// scalar ring for the P64 profile only. Every other root keeps the mixed
+/// root's degree.
+#[cfg(feature = "binary")]
+fn root_ring_switch_degree(
+    field: akita_params::binary_setup::BinaryFieldProfile,
+    groups: usize,
+) -> usize {
+    if groups == 1 && field == akita_params::binary_setup::BinaryFieldProfile::P64 {
+        crate::binary::PURE_P64_ROOT_MAX_NATIVE_DEGREE
+    } else {
+        crate::binary::MIXED_ROOT_MAX_NATIVE_DEGREE
+    }
+}
+
+#[cfg(all(test, feature = "binary"))]
+mod tests {
+    use super::root_ring_switch_degree;
+    use akita_params::binary_setup::BinaryFieldProfile;
+    use akita_params::{GrindingPlan, GrindingSite};
+
+    /// Loss, proof-of-work bits and nonce bits at the ring-switch challenge of
+    /// the root that claims of `groups` groups open.
+    fn ring_switch_charge(field: BinaryFieldProfile, groups: usize) -> (u64, u8, u8) {
+        let ordinary = GrindingPlan::new(Vec::new(), field.challenge_order().unwrap()).unwrap();
+        let plan = crate::binary::root_grinding_plan_for_degree(
+            &ordinary,
+            field,
+            &[2],
+            1 << 17,
+            root_ring_switch_degree(field, groups),
+        )
+        .unwrap();
+        let run = plan
+            .runs()
+            .iter()
+            .find(|run| matches!(run.site(), GrindingSite::RingSwitchAlpha { level: 0 }))
+            .unwrap();
+        (run.loss_factor(), run.grind_bits(), run.nonce_bits())
+    }
+
+    #[test]
+    fn only_a_single_p64_group_is_priced_below_the_mixed_degree() {
+        assert_eq!(ring_switch_charge(BinaryFieldProfile::P64, 1), (161, 8, 15));
+        for (field, groups) in [
+            (BinaryFieldProfile::P64, 2),
+            (BinaryFieldProfile::P128, 1),
+            (BinaryFieldProfile::P128, 2),
+        ] {
+            assert_eq!(ring_switch_charge(field, groups), (648, 10, 17));
+        }
     }
 }

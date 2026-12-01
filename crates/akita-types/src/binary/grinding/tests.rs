@@ -104,3 +104,49 @@ fn root_plan_rejects_a_suffix_priced_under_another_order() {
         assert!(binary_root_grinding_plan(&ordinary, root, &[2], 1 << 17, 648).is_ok());
     }
 }
+
+#[test]
+fn public_plan_refuses_every_degree_below_the_mixed_root() {
+    for field in [BinaryFieldProfile::P64, BinaryFieldProfile::P128] {
+        let ordinary = suffix(field.challenge_order().unwrap());
+        for degree in [0, 161, 162, 647] {
+            assert!(matches!(
+                binary_root_grinding_plan(&ordinary, field, &[2], 1 << 17, degree),
+                Err(AkitaError::InvalidSetup(_))
+            ));
+        }
+    }
+}
+
+#[test]
+fn pure_degree_changes_only_the_ring_switch_run() {
+    let field = BinaryFieldProfile::P64;
+    let ordinary = suffix(field.challenge_order().unwrap());
+    let mixed = binary_root_grinding_plan(&ordinary, field, &[2], 1 << 17, 648).unwrap();
+    assert_eq!(
+        root_grinding_plan_for_degree(&ordinary, field, &[2], 1 << 17, 648).unwrap(),
+        mixed
+    );
+    let pure = root_grinding_plan_for_degree(
+        &ordinary,
+        field,
+        &[2],
+        1 << 17,
+        crate::binary::PURE_P64_ROOT_MAX_NATIVE_DEGREE,
+    )
+    .unwrap();
+    assert_eq!(pure.runs().len(), mixed.runs().len());
+    let charge = |run: &GrindingRun| (run.loss_factor(), run.grind_bits(), run.nonce_bits());
+    for (pure, mixed) in pure.runs().iter().zip(mixed.runs()) {
+        if matches!(pure.site(), GrindingSite::RingSwitchAlpha { level: 0 }) {
+            assert_eq!(mixed.site(), pure.site());
+            assert_eq!(charge(pure), (161, 8, 15));
+            assert_eq!(charge(mixed), (648, 10, 17));
+        } else {
+            assert_eq!(pure, mixed);
+        }
+    }
+    // The descriptor binds the plan digest, so a proof made under one charge
+    // is replayed against another transcript under the other.
+    assert_ne!(pure.digest().unwrap(), mixed.digest().unwrap());
+}
