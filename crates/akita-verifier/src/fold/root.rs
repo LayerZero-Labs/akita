@@ -1,8 +1,6 @@
 use super::FoldVerifyOutput;
 use akita_error::AkitaError;
-use akita_params::{
-    BasisMode, CommittedGroupParams, FoldParams, OpeningClaimsLayout, TerminalFoldParams,
-};
+use akita_params::{BasisMode, FoldSchedule, OpeningClaimsLayout};
 use akita_serialization::AkitaSerialize;
 use akita_transcript::ChallengeCodec;
 use akita_types::CommittedGroup;
@@ -18,9 +16,7 @@ pub(super) fn verify_root<F, E>(
     claims: &OpeningClaims<'_, E, &CommittedGroup<F>>,
     opening_batch: &OpeningClaimsLayout,
     basis: BasisMode,
-    root_lp: &CommittedGroupParams,
-    next_fold_params: Option<&FoldParams>,
-    terminal: &TerminalFoldParams,
+    schedule: &FoldSchedule,
     setup_policy: &mut crate::SetupPolicy<'_, '_, E>,
 ) -> Result<FoldVerifyOutput<F, E>, AkitaError>
 where
@@ -38,14 +34,7 @@ where
             if basis != BasisMode::Lagrange {
                 return Err(AkitaError::InvalidProof);
             }
-            super::binary_root::verify_root(
-                setup,
-                grinding,
-                claims,
-                opening_batch,
-                root_lp,
-                next_fold_params,
-            )
+            super::binary_root::verify_root(setup, grinding, claims, opening_batch, schedule)
         }
         Some(akita_types::opening_claims::GroupClaimKind::Ordinary) | None => {
             super::ordinary_root::verify_root(
@@ -54,9 +43,9 @@ where
                 claims,
                 opening_batch,
                 basis,
-                root_lp,
-                next_fold_params,
-                terminal,
+                &schedule.root_fold().params,
+                schedule.recursive_folds.first(),
+                &schedule.terminal,
                 setup_policy,
             )
         }

@@ -1,4 +1,9 @@
 //! Test instrumentation for the online verifier's no-A-read contract.
+//!
+//! The contract is that of a root with a typed setup prefix. A root in the
+//! direct setup transition derives A in every verification, on the
+//! verifier's own thread, so a guard armed around such a verification fails
+//! it; tests of that transition do not arm the guard.
 
 use akita_error::AkitaError;
 use std::cell::Cell;

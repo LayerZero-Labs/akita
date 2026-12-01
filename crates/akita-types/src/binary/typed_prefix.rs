@@ -7,6 +7,11 @@
 //! alpha and the B/D row batches; that work depends on the segment geometry
 //! and the point lengths, not on the number of setup columns.
 //!
+//! A root in the direct setup transition has no prefix group and no Stage 3.
+//! Its verifier uses this layout as bookkeeping only, inside
+//! [`binary_root_direct_setup_value`](super::binary_root_direct_setup_value),
+//! and there it derives every entry in every verification.
+//!
 //! Layout. The compact digits of each role (B: the image segment; D: the
 //! opening segments) are cut into setup columns of 64, exactly as the
 //! commitment does. A segment of degree `n` repeats its column pattern every
@@ -483,8 +488,8 @@ impl BinaryTypedPrefix {
     }
 
     /// Canonical prefix coefficients: A, then every stored B/D column copy.
-    /// All padding is zero. This is for setup preparation and proving, never
-    /// online verification.
+    /// All padding is zero. This is for setup preparation, proving and the
+    /// direct setup value, never for verifying a root with a typed prefix.
     pub fn setup_coefficients<F: Field>(
         &self,
         seed: &[u8; 32],

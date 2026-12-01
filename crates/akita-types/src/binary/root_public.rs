@@ -18,8 +18,11 @@ use std::ops::Range;
 
 /// Materialize the q24 source matrix from its canonical typed setup identity.
 ///
-/// Matrix order is A row, source ring row, then natural coefficient. Both the
-/// source commitment and setup preparation use this function; online verification does not.
+/// Matrix order is A row, source ring row, then natural coefficient. The
+/// source commitment, setup preparation and the direct setup value use this
+/// function. The verifier of a root with a typed prefix does not; the
+/// verifier of a root in the direct setup transition does, once, through
+/// [`binary_root_direct_setup_value`](super::binary_root_direct_setup_value).
 pub fn binary_root_matrix(
     seed: &[u8; 32],
     manifest: &BinaryCommittedGroupManifest,
@@ -59,6 +62,34 @@ pub fn binary_root_matrix(
     Ok(matrix)
 }
 
+/// The witness plan of the root that opens `manifest` with `prime_planes`
+/// prime planes and an optional ordinary source, at its minimal domain, and
+/// the ordinary source's own plan.
+///
+/// The plan's live span is the number of digits the root hands to its
+/// successor. It does not depend on the destination ring dimension.
+pub(super) fn root_witness_plan(
+    manifest: &BinaryCommittedGroupManifest,
+    prime_planes: usize,
+    destination_ring_dimension: usize,
+    ordinary_profile: Option<GroupCommitPhaseParams>,
+) -> Result<(BinaryRootWitnessPlan, Option<OrdinaryNativeRootPlan>), AkitaError> {
+    let mut plan = BinaryRootWitnessPlan::for_profile(
+        manifest.descriptor(),
+        manifest.a_rank(),
+        destination_ring_dimension,
+        manifest.field_profile(),
+        prime_planes,
+    )?;
+    let ordinary = ordinary_profile
+        .map(|profile| OrdinaryNativeRootPlan::new(profile, plan.ordinary_first_segment()))
+        .transpose()?;
+    if let Some(ordinary) = &ordinary {
+        plan = plan.with_ordinary(ordinary)?;
+    }
+    Ok((plan, ordinary))
+}
+
 /// Admitted public inputs and non-A weights for one binary group.
 ///
 /// The selected field profile determines coefficient bounds and batching.
@@ -96,19 +127,12 @@ impl BinaryRootPublic {
             ));
         }
         let domain_len = witness_commitment_domain_len(logical_len, destination_ring_dimension)?;
-        let mut plan = BinaryRootWitnessPlan::for_profile(
-            manifest.descriptor(),
-            manifest.a_rank(),
-            destination_ring_dimension,
-            manifest.field_profile(),
+        let (plan, ordinary) = root_witness_plan(
+            manifest,
             prime.planes().len(),
+            destination_ring_dimension,
+            ordinary_profile,
         )?;
-        let ordinary = ordinary_profile
-            .map(|profile| OrdinaryNativeRootPlan::new(profile, plan.ordinary_first_segment()))
-            .transpose()?;
-        if let Some(ordinary) = &ordinary {
-            plan = plan.with_ordinary(ordinary)?;
-        }
         let plan = plan.with_domain_len(domain_len)?;
         let negative_binary_addresses = ordinary
             .as_ref()

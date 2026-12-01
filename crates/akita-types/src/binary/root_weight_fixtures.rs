@@ -451,13 +451,13 @@ pub fn root_weight_scenarios() -> impl Iterator<Item = RootWeightScenario> {
     })
 }
 
-/// Small word-root manifest with the selected base profile. Larger owner counts
-/// are useful for layout arithmetic only, without allocating their witnesses.
-pub fn binary_word_manifest_fixture(
+/// Word-root manifest over `index` with `owners` polynomials and the selected
+/// base profile, in setup group 0 and with the fixture's ordinary profile.
+pub fn binary_manifest_fixture(
     field: BinaryFieldProfile,
+    index: BinaryIndexMap,
     owners: usize,
 ) -> BinaryCommittedGroupManifest {
-    let index = BinaryIndexMap::new(128, 8, 8, 2).expect("fixture index");
     let profiles = BinaryCommittedGroupManifest::profiles_for_field(&index, owners, 0, field)
         .expect("fixture profiles");
     let descriptor = BinarySourceDescriptor::new(
@@ -479,4 +479,14 @@ pub fn binary_word_manifest_fixture(
         field,
     )
     .expect("fixture manifest")
+}
+
+/// Small word-root manifest with the selected base profile. Larger owner counts
+/// are useful for layout arithmetic only, without allocating their witnesses.
+pub fn binary_word_manifest_fixture(
+    field: BinaryFieldProfile,
+    owners: usize,
+) -> BinaryCommittedGroupManifest {
+    let index = BinaryIndexMap::new(128, 8, 8, 2).expect("fixture index");
+    binary_manifest_fixture(field, index, owners)
 }
