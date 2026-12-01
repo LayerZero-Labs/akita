@@ -70,8 +70,8 @@ impl BinaryAPrefixLen {
 /// coefficient. Every other cell is zero; [`super::BinaryTypedPrefix`] adds
 /// the B/D setup. `matrix` is [`binary_root_matrix`](super::binary_root_matrix)
 /// for the same manifest; a caller that already holds it does not derive it
-/// again. This function is for setup preparation and proving, never online
-/// verification.
+/// again. This function is for setup preparation, proving and the direct
+/// setup value; the verifier of a root with a typed prefix never calls it.
 pub fn binary_a_setup_coefficients<F: Field>(
     matrix: &[Vec<[i128; DEGREE]>],
     manifest: &BinaryCommittedGroupManifest,

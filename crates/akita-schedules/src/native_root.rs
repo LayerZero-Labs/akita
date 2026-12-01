@@ -11,12 +11,17 @@ use akita_challenges::FoldChallengeDistribution;
 use akita_error::{checked, AkitaError};
 use akita_params::{CommittedGroupBatchProfile, FoldParams, FoldSchedule, OpeningClaimsLayout};
 
-/// Trusted geometry of the native root's balanced-digit output and typed A prefix.
+/// Trusted geometry of the native root's balanced-digit output and of its
+/// setup transition: a typed A prefix of a declared size, or none.
+///
+/// The transition is not stored in a schedule row. A row selects it by the
+/// presence of its first successor's setup prefix, and admission requires that
+/// the row and this geometry agree.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NativeRootTransition {
     physical_cells: usize,
     log_digit_bound: u32,
-    setup_prefix_natural_cells: usize,
+    setup_prefix_natural_cells: Option<usize>,
 }
 
 impl NativeRootTransition {
@@ -30,12 +35,37 @@ impl NativeRootTransition {
         log_digit_bound: u32,
         setup_prefix_natural_cells: usize,
     ) -> Result<Self, AkitaError> {
-        if physical_cells == 0 || log_digit_bound != 3 || setup_prefix_natural_cells == 0 {
+        Self::checked(
+            physical_cells,
+            log_digit_bound,
+            Some(setup_prefix_natural_cells),
+        )
+    }
+
+    /// Check geometry of a native root whose first successor consumes no setup
+    /// prefix: the root's setup contribution is not carried by a typed A prefix.
+    ///
+    /// This admits catalog rows only. The binary root's prover and verifier
+    /// audit such a row against the claims they open before they run the
+    /// direct setup transition under it.
+    pub fn new_direct_setup(
+        physical_cells: usize,
+        log_digit_bound: u32,
+    ) -> Result<Self, AkitaError> {
+        Self::checked(physical_cells, log_digit_bound, None)
+    }
+
+    fn checked(
+        physical_cells: usize,
+        log_digit_bound: u32,
+        setup_prefix_natural_cells: Option<usize>,
+    ) -> Result<Self, AkitaError> {
+        if physical_cells == 0 || log_digit_bound != 3 || setup_prefix_natural_cells == Some(0) {
             return Err(AkitaError::InvalidSetup(
-                "native root requires a nonempty base-eight witness and typed A prefix".into(),
+                "native root requires a nonempty base-eight witness and no empty A prefix".into(),
             ));
         }
-        for cells in [physical_cells, setup_prefix_natural_cells] {
+        for cells in std::iter::once(physical_cells).chain(setup_prefix_natural_cells) {
             checked::ceil_log2(cells)
                 .and_then(checked::pow2)
                 .ok_or_else(|| AkitaError::InvalidSetup("native root domain overflow".into()))?;
@@ -55,8 +85,9 @@ impl NativeRootTransition {
     pub const fn log_digit_bound(self) -> u32 {
         self.log_digit_bound
     }
-    /// Natural cells of the typed A product's padded rank/coefficient tensor.
-    pub const fn setup_prefix_natural_cells(self) -> usize {
+    /// Natural cells of the typed A product's padded rank/coefficient tensor;
+    /// `None` when the first successor consumes no setup prefix.
+    pub const fn setup_prefix_natural_cells(self) -> Option<usize> {
         self.setup_prefix_natural_cells
     }
 
@@ -78,22 +109,18 @@ impl RootTransitionValidation for NativeRootTransition {
         schedule: &FoldSchedule,
         _policy: &PlannerPolicy,
     ) -> Result<usize, AkitaError> {
-        Self::new(
+        Self::checked(
             self.physical_cells,
             self.log_digit_bound,
             self.setup_prefix_natural_cells,
         )?;
-        if schedule.root.input_witness_len
-            != akita_params::root_input_witness_len(&schedule.root.params)
-            || !schedule.root.params.witness_chunk_ends.is_empty()
-            || schedule.root.output_witness_len != self.physical_cells
-            || schedule.root_accumulated_setup_prefix_len != 0
-            || schedule.recursive_folds.is_empty()
-        {
-            return Err(AkitaError::InvalidSetup(
-                "native root transition disagrees with its trusted geometry".into(),
-            ));
-        }
+        // The row's whole agreement with this geometry, the first successor
+        // included: the root's own gate runs the same audit on the row.
+        schedule.audit_native_root(
+            self.physical_cells,
+            self.log_digit_bound,
+            self.setup_prefix_natural_cells,
+        )?;
         Ok(self.physical_cells)
     }
 
@@ -101,26 +128,11 @@ impl RootTransitionValidation for NativeRootTransition {
         &self,
         _producer: &FoldParams,
         _producer_opening: &OpeningClaimsLayout,
-        step: &FoldParams,
-        expected_input: usize,
+        _step: &FoldParams,
+        _expected_input: usize,
         _policy: &PlannerPolicy,
     ) -> Result<(), AkitaError> {
-        let prefix = step.params.setup_prefix().ok_or_else(|| {
-            AkitaError::InvalidSetup("native root requires a typed A prefix successor".into())
-        })?;
-        let prefix_domain = checked::ceil_log2(self.setup_prefix_natural_cells)
-            .and_then(checked::pow2)
-            .ok_or(AkitaError::InvalidProof)?;
-        if expected_input != self.physical_cells
-            || step.params.witness_chunk.num_chunks != 1
-            || !step.params.witness_chunk_ends.is_empty()
-            || step.params.inner().digits.log_basis != self.log_digit_bound
-            || step.params.inner().digits.num_digits != 1
-            || prefix.setup_natural_len != Some(self.setup_prefix_natural_cells)
-            || prefix.n_prefix()? != prefix_domain
-        {
-            return Err(AkitaError::InvalidSetup("native root successor does not preserve its exact digit, prefix, or ownership geometry".into()));
-        }
+        // `validate_root` audited the first successor with the root.
         Ok(())
     }
 
@@ -191,6 +203,18 @@ mod tests {
         }
         let transition = NativeRootTransition::new(25_956_096, 3, 16_777_216).unwrap();
         assert_eq!(transition.physical_cells(), 25_956_096);
-        assert_eq!(transition.setup_prefix_natural_cells(), 16_777_216);
+        assert_eq!(transition.setup_prefix_natural_cells(), Some(16_777_216));
+    }
+
+    #[test]
+    fn direct_setup_geometry_rejects_empty_wrong_alphabet_and_overflowing_witness() {
+        for (cells, basis) in [(0, 3), (1024, 0), (1024, 4), (usize::MAX, 3)] {
+            assert!(NativeRootTransition::new_direct_setup(cells, basis).is_err());
+        }
+        let direct = NativeRootTransition::new_direct_setup(25_956_096, 3).unwrap();
+        assert_eq!(direct.physical_cells(), 25_956_096);
+        assert_eq!(direct.setup_prefix_natural_cells(), None);
+        let typed = NativeRootTransition::new(25_956_096, 3, 16_777_216).unwrap();
+        assert_ne!(direct, typed);
     }
 }

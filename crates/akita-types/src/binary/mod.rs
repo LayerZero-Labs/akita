@@ -8,6 +8,7 @@ mod authentication;
 mod commitment_manifest;
 mod composite_prefix;
 mod descriptor;
+mod direct_setup;
 mod evaluation_bounds;
 mod evaluation_weights;
 mod field_switch;
@@ -23,6 +24,7 @@ mod projection_rows;
 mod root_plan;
 mod root_public;
 mod root_request;
+mod root_row;
 mod root_transcript;
 mod terminal;
 mod typed_prefix;
@@ -33,6 +35,7 @@ pub use authentication::*;
 pub use commitment_manifest::*;
 pub use composite_prefix::*;
 pub use descriptor::*;
+pub use direct_setup::*;
 pub use evaluation_bounds::*;
 pub use evaluation_weights::*;
 pub use field_switch::*;
@@ -47,6 +50,7 @@ pub use projection_rows::*;
 pub use root_plan::*;
 pub use root_public::*;
 pub use root_request::*;
+pub use root_row::*;
 pub use root_transcript::*;
 pub use terminal::*;
 pub use typed_prefix::*;
@@ -74,6 +78,17 @@ mod root_weight_fixtures;
 pub use matrix_access::BinaryAReadGuard;
 #[cfg(any(test, feature = "test-support"))]
 pub use root_weight_fixtures::{
-    binary_ordinary_profile_fixture, binary_word_manifest_fixture, root_weight_scenarios,
-    RootFixtureField, RootWeightFixture, RootWeightScenario, Stage3Fixture,
+    binary_manifest_fixture, binary_ordinary_profile_fixture, binary_word_manifest_fixture,
+    root_weight_scenarios, RootFixtureField, RootWeightFixture, RootWeightScenario, Stage3Fixture,
 };
+
+/// Random field elements for the tests of this module's children.
+#[cfg(test)]
+mod test_random {
+    use jolt_field::{ExtField, Field};
+    use rand::{rngs::StdRng, Rng};
+
+    pub(super) fn element<F: Field, E: ExtField<F>>(rng: &mut StdRng) -> E {
+        E::from_base_fn(|_| F::from_u64(rng.gen()))
+    }
+}

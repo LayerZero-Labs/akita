@@ -255,8 +255,10 @@ fn prove<C: BinaryRootConfig>(log: usize, shape: &str, directory: &Path) -> Resu
         output.flush()?;
     }
     let groups = groups::<C>(log, &claims, &descriptor, &commitments)?;
+    let opening = OpeningClaims::from_groups(groups)?;
+    native_catalog::print_root_grinding::<C, _>(&opening, selected, &descriptor)?;
     let data = SelectedProverOpeningData::from_committed_claims::<C>(
-        OpeningClaims::from_groups(groups)?,
+        opening,
         handles,
         scheme.schedules(),
     )?;
@@ -299,7 +301,7 @@ type Groups<C> = Vec<
     >,
 >;
 
-fn groups<C: BinaryRootConfig>(
+pub(crate) fn groups<C: BinaryRootConfig>(
     log: usize,
     claims: &claims::Claims,
     descriptor: &akita_types::binary::BinarySourceDescriptor,
