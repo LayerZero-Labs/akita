@@ -29,8 +29,9 @@ impl ResolvedScheduleRow {
     ///
     /// The row must use only opening methods that proving and verification
     /// execute: coefficient packing at folds 0 and 1 and every multi-chunk fold,
-    /// either method at later single-chunk nonterminal folds. Unsupported
-    /// evaluation trace is rejected here before geometry audit or the first proof.
+    /// and for extension-field setup prefixes; either method at other later
+    /// single-chunk nonterminal folds. Unsupported evaluation trace is rejected
+    /// here before geometry audit or the first proof.
     pub fn try_new(
         profiles: CommittedGroupBatchProfile,
         schedule: FoldSchedule,
@@ -228,6 +229,12 @@ pub(crate) fn validate_canonical_transition_lengths(
     let mut producer_opening = root_layout.clone();
     for (index, step) in schedule.recursive_folds.iter().enumerate() {
         if index == 0 {
+            // A native root transition checks nothing here: its
+            // `validate_root` above audited the first successor on this same
+            // schedule, and the input length is compared with the value it
+            // returned just below. A caller that validates the first
+            // successor without that `validate_root` call on the same
+            // schedule would skip the audit.
             transition.validate_first_successor(
                 producer,
                 &producer_opening,
