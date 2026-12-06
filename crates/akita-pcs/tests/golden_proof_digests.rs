@@ -3,16 +3,18 @@
 //! Behavior-preserving changes, and `dev` with no extension selected
 //! (`docs/branches.md`, rules 1 and 2), must keep `main`'s commitment and
 //! proof bytes. This test pins those bytes for a few
-//! cheap catalog rows: a two-level one-hot schedule, five-level dense and
-//! one-hot schedules, a precommitted multi-group root, and an
+//! cheap catalog rows: a two-level one-hot schedule, a six-level dense schedule,
+//! a five-level one-hot schedule, a precommitted multi-group root, and an
 //! extension-field opening. Each line records the row, the SHA3-256 digest
 //! of the serialized commitments, the proof length, and the SHA3-256 digest
 //! of the proof. The setup is seed-expanded and its matrices enter every
 //! commitment, so a setup change also moves the commitment digest.
 //!
 //! These digests pin prover outputs. Change them only when an intended
-//! protocol change affects the serialized bytes. Run
-//! the test with the default Keccak transcript:
+//! protocol change affects the serialized bytes. The table applies to the
+//! default `transcript-keccak` and SHA3-256 digest configuration in both parallel
+//! and serial builds. The golden comparison is skipped with `transcript-blake2b`
+//! or `keccak256-digests`, including when the digest feature is enabled transitively.
 //!
 //! ```text
 //! cargo nextest run -p akita-pcs --test integration -E 'test(golden_proof_digests)'
@@ -33,7 +35,7 @@ const CURRENT_PROTOCOL: &[&str] = &[
     "fp128_dense final=14:1 commitments=e31d644f319cc37df129d0cb1ba9bc191e657b7913595c27dfb4788c036713b2 proof_len=68796 proof=a92a6e6e5617a4e40fddca7cd2284530e6352a27fe09de12e2f52c3100081397",
     "fp128_onehot final=18:1 commitments=fa674c084bc34e59763b2526da5c12c4266b8d6376a528fa2b46b76682ca3981 proof_len=66254 proof=e24649caab7ab6715bcb23979f24df56a45dccc1ee01003b267f9037473daa7c",
     "fp128_onehot final=16:1;precommitted=14:1 commitments=152c73e0607a7d106c5abc1726adac8ac7b5058f849c514c1073bb44b71a8c0a proof_len=65529 proof=39550ec5e5d83612d930c14e92e6bc8a01c42bf201f0420bce6a6475cf6832e8",
-    "fp64_dense final=14:1 commitments=8009f78c8031d000921aca10a9a1be5d36831d5df8c9ffa7d2be70fee1402752 proof_len=63818 proof=8d7766eb3a2b6a60023f48afca1f44e7c20dd615dae7d86fa30950f6786fbeb8",
+    "fp64_dense final=14:1 commitments=8009f78c8031d000921aca10a9a1be5d36831d5df8c9ffa7d2be70fee1402752 proof_len=63812 proof=2a2f00d1db35a8a30c9b8be783b591fdbc0751435c3ae666f0f00677c96c47a4",
 ];
 
 const SESSION: &[u8] = b"golden_proof_digests";
@@ -190,7 +192,12 @@ fn fp64_dense_14() -> String {
         .map(|i| Base::from_u64(i.wrapping_mul(0x9e37_79b9).wrapping_add(17)))
         .collect();
     let point: Vec<Ext> = (0..NV as u64)
-        .map(|i| Ext::from_u64(i.wrapping_mul(5).wrapping_add(3)))
+        .map(|i| {
+            Ext::new(
+                Base::from_u64(i.wrapping_mul(5).wrapping_add(3)),
+                Base::from_u64(i.wrapping_mul(11).wrapping_add(7)),
+            )
+        })
         .collect();
     let lifted: Vec<Ext> = evals.iter().map(|&eval| Ext::lift_base(eval)).collect();
     let opening = dense_opening_lagrange(&lifted, &point);
@@ -223,6 +230,16 @@ fn fp64_dense_14() -> String {
 
 #[test]
 fn clear_catalog_rows_keep_their_golden_digests() {
+    const SHA3_256_EMPTY: [u8; 32] = [
+        0xa7, 0xff, 0xc6, 0xf8, 0xbf, 0x1e, 0xd7, 0x66, 0x51, 0xc1, 0x47, 0x56, 0xa0, 0x61, 0xd6,
+        0x62, 0xf5, 0x80, 0xff, 0x4d, 0xe4, 0x3b, 0x49, 0xfa, 0x82, 0xd8, 0x0a, 0x4b, 0x80, 0xf8,
+        0x43, 0x4a,
+    ];
+    // Cargo can enable the digest feature through another workspace dependency.
+    if akita_params::digest_descriptor_bytes(&[]) != SHA3_256_EMPTY {
+        return;
+    }
+
     init_rayon_pool();
     run_on_large_stack(|| {
         let actual = [
