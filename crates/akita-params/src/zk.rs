@@ -68,18 +68,49 @@ pub struct DigitAlphabet {
 /// Each column contains `image.ring_dim` independent uniform digits from
 /// `alphabet`. Each commitment slice draws its own randomness of this size.
 ///
+/// Two-universality requires every nonzero digit-ring difference to be a
+/// unit. For the profile's prime `q ≡ 2k + 1 (mod 4k)`, Lyubashevsky–Seiler
+/// Corollary 1.2 applies when the ring dimension and `k > 1` are powers of
+/// two, the dimension is at least `k`, and the largest coefficient difference
+/// `2^log_basis - 1` is strictly below `q^(1/k) / sqrt(k)`.
+///
 /// # Errors
 ///
-/// Returns [`AkitaError::InvalidSetup`] for a zero ring dimension, an alphabet
-/// outside `1..=8`, or an overflowing size.
+/// Returns [`AkitaError::InvalidSetup`] when the dimension or digit alphabet
+/// fails the short-difference prerequisite, `log_basis` is outside `1..=8`,
+/// or the size overflows.
 pub fn hiding_randomness_columns(
     image: HiddenImage,
     alphabet: DigitAlphabet,
 ) -> Result<usize, AkitaError> {
-    if image.ring_dim == 0 || !(1..=8).contains(&alphabet.log_basis) {
+    if !(1..=8).contains(&alphabet.log_basis) {
         return Err(AkitaError::InvalidSetup(
-            "hiding randomness needs ring_dim > 0 and log_basis in 1..=8".into(),
+            "hiding randomness needs log_basis in 1..=8".into(),
         ));
+    }
+    let q = image.modulus.modulus();
+    // Q32 and Q64 are 5 mod 8. Q128 is 33 mod 64.
+    let k = match image.modulus {
+        SisModulusProfileId::Q32Offset99 | SisModulusProfileId::Q64Offset59 => 2,
+        SisModulusProfileId::Q128Offset6A23801F => 16,
+    };
+    if !image.ring_dim.is_power_of_two() || (image.ring_dim as u128) < k {
+        return Err(AkitaError::InvalidSetup(format!(
+            "LS18 hiding requires a power-of-two ring dimension at least {k} for {}",
+            image.modulus.name(),
+        )));
+    }
+    let max_difference = (1u128 << alphabet.log_basis) - 1;
+    // Compare (sqrt(k) * max_difference)^k with q using integer arithmetic.
+    // If the power overflows u128, it already exceeds q.
+    let short_difference = (k * max_difference * max_difference)
+        .checked_pow((k / 2) as u32)
+        .is_some_and(|power| power < q);
+    if !short_difference {
+        return Err(AkitaError::InvalidSetup(format!(
+            "digit difference {max_difference} fails the strict LS18 short-unit bound for {}",
+            image.modulus.name(),
+        )));
     }
     let overflow = || AkitaError::InvalidSetup("hiding randomness size overflows usize".into());
     let coefficients = checked::mul_add(image.rows, image.ring_dim, image.hidden.coefficients())

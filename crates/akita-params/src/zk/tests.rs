@@ -62,15 +62,15 @@ fn headline_slice_needs_forty_five_columns() {
 
 #[test]
 fn sizing_is_minimal_for_every_profile_and_alphabet() {
-    for modulus in [
-        SisModulusProfileId::Q32Offset99,
-        SisModulusProfileId::Q64Offset59,
-        SisModulusProfileId::Q128Offset6A23801F,
+    for (modulus, max_log_basis) in [
+        (SisModulusProfileId::Q32Offset99, 8),
+        (SisModulusProfileId::Q64Offset59, 8),
+        (SisModulusProfileId::Q128Offset6A23801F, 6),
     ] {
         for (hidden, extra) in [(HiddenRows::None, 0), (HiddenRows::StrideZero, 64)] {
             for ring_dim in [64, 128, 256] {
                 for rows in [0, 1, 3, 8] {
-                    for log_basis in 1..=8 {
+                    for log_basis in 1..=max_log_basis {
                         let columns = hiding_randomness_columns(
                             HiddenImage {
                                 rows,
@@ -97,6 +97,31 @@ fn sizing_is_minimal_for_every_profile_and_alphabet() {
 }
 
 #[test]
+fn q128_short_difference_bound_includes_radix_64() {
+    let image = HiddenImage {
+        rows: 1,
+        ring_dim: 64,
+        modulus: SisModulusProfileId::Q128Offset6A23801F,
+        hidden: HiddenRows::None,
+    };
+    for log_basis in [3, 4, 6] {
+        assert!(hiding_randomness_columns(image, DigitAlphabet { log_basis }).is_ok());
+    }
+    for log_basis in [7, 8] {
+        assert!(matches!(
+            hiding_randomness_columns(image, DigitAlphabet { log_basis }),
+            Err(AkitaError::InvalidSetup(message)) if message.contains("LS18 short-unit bound")
+        ));
+    }
+    for ring_dim in [8, 48] {
+        assert!(matches!(
+            hiding_randomness_columns(HiddenImage { ring_dim, ..image }, DigitAlphabet { log_basis: 4 }),
+            Err(AkitaError::InvalidSetup(message)) if message.contains("power-of-two ring dimension")
+        ));
+    }
+}
+
+#[test]
 fn rejects_invalid_dimensions_alphabets_and_overflow() {
     let image = HiddenImage {
         rows: 1,
@@ -108,41 +133,48 @@ fn rejects_invalid_dimensions_alphabets_and_overflow() {
     for log_basis in [0, 9, u32::MAX] {
         assert!(hiding_randomness_columns(image, DigitAlphabet { log_basis }).is_err());
     }
-    for invalid in [
+    assert!(hiding_randomness_columns(
         HiddenImage {
             ring_dim: 0,
             ..image
         },
+        alphabet
+    )
+    .is_err());
+    for invalid in [
         HiddenImage {
             rows: usize::MAX,
             ..image
         },
         // Overflow while adding the hidden output coefficients.
         HiddenImage {
-            rows: usize::MAX - 63,
-            ring_dim: 1,
+            rows: usize::MAX / 2 - 30,
+            ring_dim: 2,
             hidden: HiddenRows::StrideZero,
             ..image
         },
         // Overflow while converting coefficients to bits.
         HiddenImage {
-            rows: usize::MAX / 64 + 1,
-            ring_dim: 1,
+            rows: usize::MAX / 128 + 1,
+            ring_dim: 2,
             ..image
         },
         // Overflow only when adding the security margin.
         HiddenImage {
-            rows: usize::MAX / 64 - 1,
-            ring_dim: 1,
+            rows: usize::MAX / 128,
+            ring_dim: 2,
             ..image
         },
         // Overflow in per-column entropy even though image rank is zero.
         HiddenImage {
             rows: 0,
-            ring_dim: usize::MAX,
+            ring_dim: 1 << (usize::BITS - 1),
             ..image
         },
     ] {
-        assert!(hiding_randomness_columns(invalid, alphabet).is_err());
+        assert!(matches!(
+            hiding_randomness_columns(invalid, alphabet),
+            Err(AkitaError::InvalidSetup(message)) if message.contains("overflows usize")
+        ));
     }
 }
