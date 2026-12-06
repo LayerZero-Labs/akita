@@ -13,7 +13,7 @@ if [ "$#" -gt 0 ]; then
   forbidden=("$@")
 else
   case "${pkg}" in
-    akita-error | akita-types)
+    akita-error)
       forbidden=(akita-constant-time)
       ;;
     akita-params)
@@ -26,7 +26,7 @@ else
       forbidden=(akita-planner akita-prover akita-cpu-backend akita-pcs akita-constant-time)
       ;;
     akita-types)
-      forbidden=(akita-planner akita-config akita-prover akita-verifier akita-cpu-backend akita-setup akita-pcs)
+      forbidden=(akita-planner akita-config akita-prover akita-verifier akita-cpu-backend akita-setup akita-pcs akita-constant-time)
       ;;
     akita-prover)
       forbidden=(akita-planner akita-verifier akita-cpu-backend akita-setup akita-pcs)
