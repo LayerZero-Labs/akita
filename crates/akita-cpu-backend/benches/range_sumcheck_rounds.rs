@@ -16,6 +16,7 @@ const LANE_BITS: usize = 6;
 const COEFFICIENT_BITS: usize = 6;
 const NUM_VARS: usize = LANE_BITS + COEFFICIENT_BITS;
 const BASIS: usize = 8;
+const RELATION_BATCHING: u64 = 7;
 
 struct Fixture {
     digits: Vec<i8>,
@@ -67,7 +68,7 @@ impl Fixture {
 
     fn relation(&self) -> RelationRangeImageProver<F> {
         RelationRangeImageProver::new(
-            F::from_u64(7),
+            F::from_u64(RELATION_BATCHING),
             PackedSignedDigits::from_i8_digits_auto(self.digits.clone()),
             &self.point,
             self.range_claim,
@@ -102,7 +103,25 @@ fn rounds(c: &mut Criterion) {
     let mut relation = fixture.relation();
     let claim = relation.input_claim();
     let p = relation.compute_round_univariate(0, claim);
-    assert_eq!(p.evaluate(F::zero()) + p.evaluate(F::one()), claim);
+    // Fold the witness and linear weights at r, then sum the relation and
+    // range terms over the remaining Boolean coordinates.
+    let r = F::from_u64(3);
+    let fold = |lo, hi| lo + r * (hi - lo);
+    let range_at_r =
+        F::from_u64(RELATION_BATCHING) * fold(F::one() - fixture.point[0], fixture.point[0]);
+    let eq_suffix = EqPolynomial::evals(&fixture.point[1..]).unwrap();
+    let mut expected = F::zero();
+    for (i, (pair, eq)) in fixture.digits.chunks_exact(2).zip(eq_suffix).enumerate() {
+        let w = fold(
+            F::from_i64(i64::from(pair[0])),
+            F::from_i64(i64::from(pair[1])),
+        );
+        let lane_weight = fixture.lanes[2 * i / fixture.common.len()];
+        let coeff = 2 * i % fixture.common.len();
+        let linear = lane_weight * fold(fixture.common[coeff], fixture.common[coeff + 1]);
+        expected += w * linear + range_at_r * eq * w * (w + F::one());
+    }
+    assert_eq!(p.evaluate(r), expected);
 
     let mut group = c.benchmark_group("range_sumcheck_rounds");
     group.bench_function("digit_range/direct_leaf_round_0", |b| {
