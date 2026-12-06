@@ -5,45 +5,10 @@ use std::sync::Arc;
 
 use akita_algebra::{CanonicalEncoding, CyclotomicCrtNtt, CyclotomicRing, Field};
 use akita_error::{checked, AkitaError};
-use akita_params::{MatrixWindow, RingMatrixView};
+use akita_params::{FlatMatrix, MatrixWindow, RingMatrixView};
 use jolt_field::WithAccumulator;
 
-use super::{PreparedNttBaseView, PreparedNttCache};
-
-impl<const D: usize> PreparedNttCache<D> {
-    /// Apply the public transposed product to a rectangle in this prefix.
-    /// Rejects unsupported representations, missing negacyclic rows, and windows
-    /// outside the prefix. The matrix and output field must be the same field.
-    pub fn mat_vec_transposed<F: Field + CanonicalEncoding>(
-        &self,
-        window: &MatrixWindow,
-        weights: &[CyclotomicRing<F, D>],
-    ) -> Result<Vec<CyclotomicRing<F, D>>, AkitaError> {
-        macro_rules! dispatch {
-            ($view:expr) => {
-                if let Some(view) = $view {
-                    let rows = window_rows(view, window)?;
-                    if weights.len() != rows.len() {
-                        return Err(AkitaError::InvalidSize {
-                            expected: rows.len(),
-                            actual: weights.len(),
-                        });
-                    }
-                    if rows.is_empty() {
-                        return Ok(vec![CyclotomicRing::zero(); window.columns.len()]);
-                    }
-                    return CyclotomicCrtNtt::mat_vec_transposed(&rows, weights, view.params());
-                }
-            };
-        }
-        dispatch!(self.q32_base());
-        dispatch!(self.q64_base());
-        dispatch!(self.q128_base());
-        Err(AkitaError::InvalidSetup(
-            "public windows require base-profile negacyclic rows".into(),
-        ))
-    }
-}
+use super::{prepare_ntt_cache, NttCacheMode, PreparedNttBaseView, PreparedNttCache};
 
 /// Borrow only the selected entries after checking the entire backing extent.
 fn window_rows<'a, const K: usize, const D: usize>(
@@ -79,44 +44,49 @@ fn window_rows<'a, const K: usize, const D: usize>(
 
 /// One logical public matrix over shared field and base-profile NTT prefixes.
 ///
-/// The caller must supply two forms of the same stream in the same field.
-/// Construction checks their extents, without copying or inverse-transforming
-/// either backing. Sharing only the NTT allocation does not identify matrices.
+/// The NTT rows are prepared directly from the immutable field prefix in
+/// `F`. Every rectangle over these backings uses the same exact field modulus.
 pub struct PreparedWindow<F: Field, const D: usize> {
-    field: Arc<dyn AsRef<[F]> + Send + Sync>,
+    field: Arc<FlatMatrix<F>>,
     rows: Arc<PreparedNttCache<D>>,
     window: MatrixWindow,
 }
 
 impl<F: Field + CanonicalEncoding, const D: usize> PreparedWindow<F, D> {
-    /// Check both backings and retain their handles without copying the stream.
+    /// Prepare all complete rings in the field prefix and select a rectangle.
+    ///
+    /// Use `Negacyclic` or `BothTransforms` for the base-profile rows.
+    /// Use [`Self::with_window`] to share the preparation with other rectangles.
     pub fn new(
-        field: Arc<dyn AsRef<[F]> + Send + Sync>,
-        rows: Arc<PreparedNttCache<D>>,
+        field: Arc<FlatMatrix<F>>,
+        mode: NttCacheMode,
         window: MatrixWindow,
     ) -> Result<Arc<Self>, AkitaError> {
-        let requirement = window.prefix_requirement()?;
-        if window.ring_d != D || field.as_ref().as_ref().len() < requirement.num_field_elements()? {
+        validate_window::<D>(&field, &window)?;
+        if !matches!(
+            mode,
+            NttCacheMode::Negacyclic | NttCacheMode::BothTransforms
+        ) {
             return Err(AkitaError::InvalidSetup(
-                "matrix window exceeds field prefix or has wrong dimension".into(),
+                "public windows require base-profile negacyclic rows".into(),
             ));
         }
-        // Validate the NTT backing without performing a product.
-        let valid = if let Some(view) = rows.q32_base() {
-            window_rows(view, &window).map(|_| ())
-        } else if let Some(view) = rows.q64_base() {
-            window_rows(view, &window).map(|_| ())
-        } else if let Some(view) = rows.q128_base() {
-            window_rows(view, &window).map(|_| ())
-        } else {
-            Err(AkitaError::InvalidSetup(
-                "public windows require base-profile negacyclic rows".into(),
-            ))
-        };
-        valid?;
+        // Transforms follow the flat prefix. Each window supplies its own stride.
+        let prefix = field.ring_view::<D>(field.num_field_elements() / D, 1)?;
+        let rows = Arc::new(prepare_ntt_cache(prefix, mode)?);
         Ok(Arc::new(Self {
             field,
             rows,
+            window,
+        }))
+    }
+
+    /// Select a rectangle over the same field and NTT allocations.
+    pub fn with_window(&self, window: MatrixWindow) -> Result<Arc<Self>, AkitaError> {
+        validate_window::<D>(&self.field, &window)?;
+        Ok(Arc::new(Self {
+            field: Arc::clone(&self.field),
+            rows: Arc::clone(&self.rows),
             window,
         }))
     }
@@ -133,19 +103,53 @@ impl<F: Field + CanonicalEncoding, const D: usize> PreparedWindow<F, D> {
 
     /// Borrow rows through `window.rows.end` at full stride in field form.
     pub fn field_view(&self) -> Result<RingMatrixView<'_, F, D>, AkitaError> {
-        RingMatrixView::from_field_slice(
-            self.field.as_ref().as_ref(),
-            self.window.rows.end,
-            self.window.stride,
-        )
+        self.field
+            .ring_view(self.window.rows.end, self.window.stride)
     }
 
     /// Public ring-weighted transposed product of the selected rectangle.
+    ///
+    /// The weights must use the field that supplied the prepared prefix.
+    ///
+    /// ```compile_fail
+    /// use akita_algebra::CyclotomicRing;
+    /// use akita_types::PreparedWindow;
+    /// use jolt_field::{Prime128Offset275, Prime128Offset6A23801F};
+    ///
+    /// fn wrong_modulus(
+    ///     matrix: &PreparedWindow<Prime128Offset6A23801F, 64>,
+    ///     weights: &[CyclotomicRing<Prime128Offset275, 64>],
+    /// ) {
+    ///     matrix.transposed(weights).unwrap();
+    /// }
+    /// ```
     pub fn transposed(
         &self,
         weights: &[CyclotomicRing<F, D>],
     ) -> Result<Vec<CyclotomicRing<F, D>>, AkitaError> {
-        self.rows.mat_vec_transposed(&self.window, weights)
+        macro_rules! dispatch {
+            ($view:expr) => {
+                if let Some(view) = $view {
+                    let rows = window_rows(view, &self.window)?;
+                    if weights.len() != rows.len() {
+                        return Err(AkitaError::InvalidSize {
+                            expected: rows.len(),
+                            actual: weights.len(),
+                        });
+                    }
+                    if rows.is_empty() {
+                        return Ok(vec![CyclotomicRing::zero(); self.window.columns.len()]);
+                    }
+                    return CyclotomicCrtNtt::mat_vec_transposed(&rows, weights, view.params());
+                }
+            };
+        }
+        dispatch!(self.rows.q32_base());
+        dispatch!(self.rows.q64_base());
+        dispatch!(self.rows.q128_base());
+        Err(AkitaError::InvalidSetup(
+            "public windows require base-profile negacyclic rows".into(),
+        ))
     }
 
     /// Public field-scaled sum of selected columns, one ring per selected row.
@@ -176,11 +180,23 @@ impl<F: Field + CanonicalEncoding, const D: usize> PreparedWindow<F, D> {
         self.field_view()?.combine_columns(&window, scales)
     }
 
-    /// Same logical matrix: identical handles, or the same field allocation and
-    /// window. A shared NTT allocation alone never establishes identity.
+    /// Same logical matrix: both shared allocations and the window match.
     pub fn same_matrix(a: &Arc<Self>, b: &Arc<Self>) -> bool {
-        Arc::ptr_eq(a, b) || (Arc::ptr_eq(&a.field, &b.field) && a.window == b.window)
+        Arc::ptr_eq(&a.field, &b.field) && Arc::ptr_eq(&a.rows, &b.rows) && a.window == b.window
     }
+}
+
+fn validate_window<const D: usize>(
+    field: &FlatMatrix<impl Field>,
+    window: &MatrixWindow,
+) -> Result<(), AkitaError> {
+    let requirement = window.prefix_requirement()?;
+    if window.ring_d != D || field.num_field_elements() < requirement.num_field_elements()? {
+        return Err(AkitaError::InvalidSetup(
+            "matrix window exceeds field prefix or has wrong dimension".into(),
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(test)]

@@ -1,27 +1,23 @@
 use super::*;
-use crate::{prepare_ntt_cache, NttCacheMode};
-use akita_params::{zk::HiddenRows, AjtaiLevelShape, FlatMatrix};
-use jolt_field::{Prime128Offset275, Prime32Offset99, Prime64Offset59, Zero};
+use akita_params::{zk::HiddenRows, AjtaiLevelShape};
+use jolt_field::{
+    Prime128Offset275, Prime128Offset6A23801F, Prime32Offset99, Prime64Offset59, Zero,
+};
 use rand::{rngs::StdRng, SeedableRng};
 
 type F = Prime128Offset275;
 const D: usize = 64;
 
-fn backing() -> (Arc<Vec<F>>, Arc<PreparedNttCache<D>>) {
+fn backing() -> Arc<FlatMatrix<F>> {
     let mut rng = StdRng::seed_from_u64(0xc03);
-    let field = Arc::new(
-        (0..4 * 7 * D)
-            .map(|_| F::random(&mut rng))
-            .collect::<Vec<_>>(),
-    );
-    let view = RingMatrixView::from_field_slice(&field, 4, 7).unwrap();
-    let rows = Arc::new(prepare_ntt_cache(view, NttCacheMode::Negacyclic).unwrap());
-    (field, rows)
+    Arc::new(FlatMatrix::from_flat_data(
+        (0..4 * 7 * D).map(|_| F::random(&mut rng)).collect(),
+    ))
 }
 
 #[test]
 fn identity_keeps_a_b_and_pad_hidden_row_separate() {
-    let (field, rows) = backing();
+    let field = backing();
     let a = MatrixWindow {
         ring_d: D,
         stride: 7,
@@ -42,6 +38,8 @@ fn identity_keeps_a_b_and_pad_hidden_row_separate() {
         randomness_columns: 3,
         hidden: HiddenRows::StrideZero,
     };
+    let first =
+        PreparedWindow::<F, D>::new(field.clone(), NttCacheMode::Negacyclic, a.clone()).unwrap();
     let windows: Vec<_> = [
         a.clone(),
         b,
@@ -49,25 +47,29 @@ fn identity_keeps_a_b_and_pad_hidden_row_separate() {
         shape.hidden_window().unwrap().unwrap(),
     ]
     .into_iter()
-    .map(|w| PreparedWindow::new(field.clone(), rows.clone(), w).unwrap())
+    .map(|w| first.with_window(w).unwrap())
     .collect();
     for (i, left) in windows.iter().enumerate() {
         assert!(PreparedWindow::same_matrix(left, &Arc::clone(left)));
-        assert!(core::ptr::eq(left.rows(), rows.as_ref()));
+        assert!(core::ptr::eq(left.rows(), first.rows()));
         assert_eq!(
             left.field_view().unwrap().as_slice().as_ptr().cast::<F>(),
-            field.as_ptr()
+            field.as_field_slice().as_ptr()
         );
         for (j, right) in windows.iter().enumerate() {
             assert_eq!(PreparedWindow::same_matrix(left, right), i == j);
         }
     }
-    let same = PreparedWindow::new(field.clone(), rows.clone(), a.clone()).unwrap();
+    let same = first.with_window(a.clone()).unwrap();
     assert!(!Arc::ptr_eq(&same, &windows[0]));
     assert!(PreparedWindow::same_matrix(&same, &windows[0]));
     let separate_field = Arc::new(field.as_ref().clone());
-    let distinct = PreparedWindow::new(separate_field, rows, a).unwrap();
+    let distinct =
+        PreparedWindow::new(separate_field, NttCacheMode::Negacyclic, a.clone()).unwrap();
     assert!(!PreparedWindow::same_matrix(&distinct, &same));
+    let separate_cache = PreparedWindow::new(field, NttCacheMode::BothTransforms, a).unwrap();
+    assert!(!core::ptr::eq(separate_cache.rows(), same.rows()));
+    assert!(!PreparedWindow::same_matrix(&separate_cache, &same));
     // Mirror the future grouping caller: the duplicate A joins A, never B/A_p/L.
     let mut groups: Vec<Arc<PreparedWindow<F, D>>> = Vec::new();
     for matrix in windows.iter().chain([&same, &distinct]) {
@@ -81,18 +83,44 @@ fn identity_keeps_a_b_and_pad_hidden_row_separate() {
     assert_eq!(groups.len(), 5);
 }
 
+#[test]
+fn same_shape_with_different_cache_rows_has_different_identity() {
+    let window = MatrixWindow {
+        ring_d: D,
+        stride: 1,
+        rows: 0..1,
+        columns: 0..1,
+    };
+    let zero = CyclotomicRing::<F, D>::zero();
+    let one = CyclotomicRing::<F, D>::one();
+    let prepare = |ring| {
+        let field = Arc::new(FlatMatrix::from_ring_slice(&[ring]));
+        PreparedWindow::new(field, NttCacheMode::Negacyclic, window.clone()).unwrap()
+    };
+    let zero_matrix = prepare(zero);
+    let unit_matrix = prepare(one);
+    assert!(!PreparedWindow::same_matrix(&zero_matrix, &unit_matrix));
+    for (matrix, expected) in [(zero_matrix, zero), (unit_matrix, one)] {
+        assert_eq!(matrix.transposed(&[one]).unwrap(), [expected]);
+        assert_eq!(
+            matrix.combine_columns(&[one.coeffs[0]]).unwrap(),
+            [expected]
+        );
+    }
+}
+
 fn products<F: Field + CanonicalEncoding + WithAccumulator>() {
     let mut rng = StdRng::seed_from_u64(0xc03);
-    let field: Arc<Vec<F>> = Arc::new((0..4 * 7 * D).map(|_| F::random(&mut rng)).collect());
-    let full = RingMatrixView::<_, D>::from_field_slice(&field, 4, 7).unwrap();
-    let rows = Arc::new(prepare_ntt_cache(full, NttCacheMode::Negacyclic).unwrap());
+    let field = Arc::new(FlatMatrix::from_flat_data(
+        (0..4 * 7 * D).map(|_| F::random(&mut rng)).collect(),
+    ));
     let window = MatrixWindow {
         ring_d: D,
         stride: 7,
         rows: 1..4,
         columns: 2..6,
     };
-    let prepared = PreparedWindow::new(field, rows.clone(), window.clone()).unwrap();
+    let prepared = PreparedWindow::new(field, NttCacheMode::Negacyclic, window.clone()).unwrap();
     let weights: Vec<_> = (0..3).map(|_| CyclotomicRing::random(&mut rng)).collect();
     let mut expected = vec![CyclotomicRing::<F, D>::zero(); 4];
     for (row, weight) in window.rows.clone().zip(&weights) {
@@ -146,15 +174,21 @@ fn products<F: Field + CanonicalEncoding + WithAccumulator>() {
         ..window.clone()
     };
     assert_eq!(
-        rows.mat_vec_transposed::<F>(&empty_rows, &[]).unwrap(),
+        prepared
+            .with_window(empty_rows)
+            .unwrap()
+            .transposed(&[])
+            .unwrap(),
         vec![CyclotomicRing::zero(); 4]
     );
     let empty_columns = MatrixWindow {
         columns: 2..2,
         ..window
     };
-    assert!(rows
-        .mat_vec_transposed::<F>(&empty_columns, &weights)
+    assert!(prepared
+        .with_window(empty_columns)
+        .unwrap()
+        .transposed(&weights)
         .unwrap()
         .is_empty());
 }
@@ -164,40 +198,33 @@ fn prepared_products_match_reference_on_offset_windows() {
     products::<Prime32Offset99>();
     products::<Prime64Offset59>();
     products::<Prime128Offset275>();
+    products::<Prime128Offset6A23801F>();
 }
 
 #[test]
-fn constructor_rejects_inconsistent_backings_and_windows() {
-    let (field, rows) = backing();
+fn constructor_rejects_short_prefix_unsupported_modes_and_bad_windows() {
+    let field = backing();
     let window = MatrixWindow {
         ring_d: D,
         stride: 7,
         rows: 1..4,
         columns: 2..6,
     };
-    assert!(
-        PreparedWindow::new(Arc::new(vec![F::zero(); D]), rows.clone(), window.clone()).is_err()
-    );
-    let short_view = RingMatrixView::<_, D>::from_field_slice(&field, 1, 7).unwrap();
-    let short = Arc::new(prepare_ntt_cache(short_view, NttCacheMode::Negacyclic).unwrap());
-    assert!(PreparedWindow::new(field.clone(), short, window.clone()).is_err());
-    let view = RingMatrixView::<_, D>::from_field_slice(&field, 4, 7).unwrap();
-    let cyclic = Arc::new(prepare_ntt_cache(view, NttCacheMode::Cyclic).unwrap());
-    assert!(PreparedWindow::new(field.clone(), cyclic, window.clone()).is_err());
-    let tail = Arc::new(prepare_ntt_cache(view, NttCacheMode::I16TailBothTransforms).unwrap());
-    assert!(PreparedWindow::new(field.clone(), tail, window.clone()).is_err());
-    // Q128 exact caches select limb splitting at this shape, not the base profile.
-    let exact = Arc::new(
-        prepare_ntt_cache(
-            view,
-            NttCacheMode::ExactNegacyclic {
-                width: 7,
-                rhs_abs_bound: 128,
-            },
-        )
-        .unwrap(),
-    );
-    assert!(PreparedWindow::new(field.clone(), exact, window.clone()).is_err());
+    let short = Arc::new(FlatMatrix::from_flat_data(vec![F::zero(); 7 * D]));
+    assert!(PreparedWindow::<F, D>::new(short, NttCacheMode::Negacyclic, window.clone()).is_err());
+    for mode in [
+        NttCacheMode::Cyclic,
+        NttCacheMode::I16TailBothTransforms,
+        NttCacheMode::ExactNegacyclic {
+            width: 7,
+            rhs_abs_bound: 128,
+        },
+    ] {
+        assert!(PreparedWindow::<F, D>::new(field.clone(), mode, window.clone()).is_err());
+    }
+    let prepared =
+        PreparedWindow::<F, D>::new(field.clone(), NttCacheMode::Negacyclic, window.clone())
+            .unwrap();
     for bad in [
         MatrixWindow {
             ring_d: D * 2,
@@ -216,13 +243,13 @@ fn constructor_rejects_inconsistent_backings_and_windows() {
             ..window.clone()
         },
     ] {
-        assert!(PreparedWindow::new(field.clone(), rows.clone(), bad.clone()).is_err());
-        assert!(rows.mat_vec_transposed::<F>(&bad, &[]).is_err());
+        assert!(
+            PreparedWindow::<F, D>::new(field.clone(), NttCacheMode::Negacyclic, bad.clone())
+                .is_err()
+        );
+        assert!(prepared.with_window(bad).is_err());
     }
     assert!(RingMatrixView::<F, 0>::from_field_slice(&[], 1, 1).is_err());
-    // FlatMatrix is itself a shared field backing, without copying at construction.
-    let flat = Arc::new(FlatMatrix::<F>::from_flat_data(field.as_ref().clone()));
-    let prepared = PreparedWindow::new(flat.clone(), rows, window).unwrap();
     assert_eq!(
         prepared
             .field_view()
@@ -230,6 +257,6 @@ fn constructor_rejects_inconsistent_backings_and_windows() {
             .as_slice()
             .as_ptr()
             .cast::<F>(),
-        flat.as_field_slice().as_ptr()
+        field.as_field_slice().as_ptr()
     );
 }
