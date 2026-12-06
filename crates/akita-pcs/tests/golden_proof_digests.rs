@@ -3,41 +3,39 @@
 //! Behavior-preserving changes, and `dev` with no extension selected
 //! (`docs/branches.md`, rules 1 and 2), must keep `main`'s commitment and
 //! proof bytes. This test pins those bytes for a few
-//! cheap catalog rows: a two-level one-hot schedule, five-level dense and
-//! one-hot schedules, a precommitted multi-group root, and an
-//! extension-field opening. Each line records the row, the Blake2b-256 digest
-//! of the serialized commitments, the proof length, and the Blake2b-256 digest
+//! cheap catalog rows: a two-level one-hot schedule, a six-level dense schedule,
+//! a five-level one-hot schedule, a precommitted multi-group root, and an
+//! extension-field opening. Each line records the row, the SHA3-256 digest
+//! of the serialized commitments, the proof length, and the SHA3-256 digest
 //! of the proof. The setup is seed-expanded and its matrices enter every
 //! commitment, so a setup change also moves the commitment digest.
 //!
-//! The digests are frozen prover outputs, not an independent model. Change
-//! them only with a protocol change that is meant to move these bytes. To
-//! regenerate, run
+//! These digests pin prover outputs. Change them only when an intended
+//! protocol change affects the serialized bytes. The table applies to the
+//! default `transcript-keccak` and SHA3-256 digest configuration in both parallel
+//! and serial builds. The golden comparison is skipped with `transcript-blake2b`
+//! or `keccak256-digests`, including when the digest feature is enabled transitively.
 //!
 //! ```text
-//! cargo nextest run -p akita-pcs --test golden_proof_digests
+//! cargo nextest run -p akita-pcs --test integration -E 'test(golden_proof_digests)'
 //! ```
 //!
-//! and copy the `actual` table from the failure message into
+//! To regenerate, copy the `actual` table from the failure message into
 //! `CURRENT_PROTOCOL`.
 
-#![allow(missing_docs)]
-
-mod common;
-
+use super::common::*;
 use akita_config::proof_optimized::fp64;
 use akita_cpu_backend::{CommitOutput, CpuBackend, CpuSource, GroupContext};
 use akita_serialization::AkitaSerialize;
-use common::*;
 use jolt_algebra::{ExtField, Ring};
 
 /// Digests under the current protocol (v8).
 const CURRENT_PROTOCOL: &[&str] = &[
-    "fp128_onehot final=12:1 commitments=d693010878a84b6562b79d753c7fe74204fb92115741504eecb4d1c5d5080119 proof_len=42621 proof=b08099ce626db5fd4ab1b2866ca8b58eb217c7cdd91dd9292219d4b1be0ecae1",
-    "fp128_dense final=14:1 commitments=59e7a284290a49719d282e05945912f5a9e9f0668286b57c0b1cebedc697288e proof_len=68809 proof=27ca568f5387caa58988d8f52128c97f62e84811246cdc8c700cfce2f233215e",
-    "fp128_onehot final=18:1 commitments=ece414efb98d4ec2a733517dd9e5128dd761b24b784b3f4dc0e2a21bff93fbc0 proof_len=66263 proof=346d111831a6fa8117043d28688bbd46c22a1e785e472e0f7451009af4901b02",
-    "fp128_onehot final=16:1;precommitted=14:1 commitments=c13a992e649895d0ca9eb4a80f718402d0fa669d8665c8556cec8ae4dc40c0a3 proof_len=65545 proof=8419433696032026be18676d53eab4d15422dfc9aebbebee59cd8c3dc271a9bb",
-    "fp64_dense final=14:1 commitments=51616667401b02eec741de1070a4f5a6cbd9234a9c515e5ee930c169dfa95053 proof_len=63845 proof=6457f41c3a80ee48f0aaafc306e04e386d6d613e850f4c91a7b0ce837d1809d3",
+    "fp128_onehot final=12:1 commitments=585a7fa528f7cdc42bbfee9ad971b2bee0acb2a1f6714f486de340ae06d16a2c proof_len=42590 proof=79d815aed68966d9b08bbf2cf9ac7e305e8e10ce660187e0300316741abab9ef",
+    "fp128_dense final=14:1 commitments=e31d644f319cc37df129d0cb1ba9bc191e657b7913595c27dfb4788c036713b2 proof_len=68796 proof=a92a6e6e5617a4e40fddca7cd2284530e6352a27fe09de12e2f52c3100081397",
+    "fp128_onehot final=18:1 commitments=fa674c084bc34e59763b2526da5c12c4266b8d6376a528fa2b46b76682ca3981 proof_len=66254 proof=e24649caab7ab6715bcb23979f24df56a45dccc1ee01003b267f9037473daa7c",
+    "fp128_onehot final=16:1;precommitted=14:1 commitments=152c73e0607a7d106c5abc1726adac8ac7b5058f849c514c1073bb44b71a8c0a proof_len=65529 proof=39550ec5e5d83612d930c14e92e6bc8a01c42bf201f0420bce6a6475cf6832e8",
+    "fp64_dense final=14:1 commitments=8009f78c8031d000921aca10a9a1be5d36831d5df8c9ffa7d2be70fee1402752 proof_len=63812 proof=2a2f00d1db35a8a30c9b8be783b591fdbc0751435c3ae666f0f00677c96c47a4",
 ];
 
 const SESSION: &[u8] = b"golden_proof_digests";
@@ -194,7 +192,12 @@ fn fp64_dense_14() -> String {
         .map(|i| Base::from_u64(i.wrapping_mul(0x9e37_79b9).wrapping_add(17)))
         .collect();
     let point: Vec<Ext> = (0..NV as u64)
-        .map(|i| Ext::from_u64(i.wrapping_mul(5).wrapping_add(3)))
+        .map(|i| {
+            Ext::new(
+                Base::from_u64(i.wrapping_mul(5).wrapping_add(3)),
+                Base::from_u64(i.wrapping_mul(11).wrapping_add(7)),
+            )
+        })
         .collect();
     let lifted: Vec<Ext> = evals.iter().map(|&eval| Ext::lift_base(eval)).collect();
     let opening = dense_opening_lagrange(&lifted, &point);
@@ -227,6 +230,16 @@ fn fp64_dense_14() -> String {
 
 #[test]
 fn clear_catalog_rows_keep_their_golden_digests() {
+    const SHA3_256_EMPTY: [u8; 32] = [
+        0xa7, 0xff, 0xc6, 0xf8, 0xbf, 0x1e, 0xd7, 0x66, 0x51, 0xc1, 0x47, 0x56, 0xa0, 0x61, 0xd6,
+        0x62, 0xf5, 0x80, 0xff, 0x4d, 0xe4, 0x3b, 0x49, 0xfa, 0x82, 0xd8, 0x0a, 0x4b, 0x80, 0xf8,
+        0x43, 0x4a,
+    ];
+    // Cargo can enable the digest feature through another workspace dependency.
+    if akita_params::digest_descriptor_bytes(&[]) != SHA3_256_EMPTY {
+        return;
+    }
+
     init_rayon_pool();
     run_on_large_stack(|| {
         let actual = [

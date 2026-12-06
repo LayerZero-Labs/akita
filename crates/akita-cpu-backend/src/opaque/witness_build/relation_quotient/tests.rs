@@ -1,6 +1,6 @@
 use super::*;
 use akita_challenges::SparseChallenge;
-use jolt_algebra::Prime128OffsetA7F7 as F;
+use jolt_algebra::Prime128Offset6A23801F as F;
 use jolt_algebra::Zero;
 
 fn ring<const D: usize>(offset: u64) -> CyclotomicRing<F, D> {

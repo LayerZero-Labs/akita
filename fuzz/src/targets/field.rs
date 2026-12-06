@@ -1,7 +1,7 @@
 //! Base- and extension-field arithmetic as configured by Akita.
 //!
 //! Base fields are checked against a `num-bigint` oracle. Extension fields,
-//! whose defining polynomials belong to the pinned `jolt-field` dependency,
+//! whose defining polynomials belong to the pinned `jolt-algebra` dependency,
 //! are checked by field laws and by consistency with their base-field
 //! embedding, so this target restates no extension formula. Delayed-reduction
 //! accumulators are checked against their documented exactness contracts,
