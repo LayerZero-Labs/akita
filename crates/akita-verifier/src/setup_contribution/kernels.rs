@@ -1,8 +1,8 @@
 use super::{DirectScanWeights, PhysicalBWeightTerm};
 use akita_error::AkitaError;
 #[cfg(test)]
-use jolt_field::{ExtField, MulBaseUnreduced};
-use jolt_field::{Field, Unreduced, Zero};
+use jolt_algebra::{ExtField, MulBaseUnreduced};
+use jolt_algebra::{Field, Unreduced, Zero};
 
 pub(crate) struct GroupSetupSegment<E> {
     pub(super) lo: usize,

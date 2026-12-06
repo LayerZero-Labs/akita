@@ -264,11 +264,11 @@ mod tests {
                     .map(RelationRowGeometry::physical_coefficient_width)
                     .sum::<usize>()
             );
-            let v = crate::RingVec::<jolt_field::Prime128Offset6A23801F>::from_coeffs(vec![
+            let v = crate::RingVec::<jolt_algebra::Prime128Offset6A23801F>::from_coeffs(vec![
                 Default::default();
                 params.open().matrix.output_rank() * 128
             ]);
-            let u = crate::RingVec::<jolt_field::Prime128Offset6A23801F>::from_coeffs(vec![
+            let u = crate::RingVec::<jolt_algebra::Prime128Offset6A23801F>::from_coeffs(vec![
                 Default::default();
                 params.outer().matrix.output_rank() * 256
             ]);
@@ -605,7 +605,7 @@ mod tests {
                 ..
             }
         ));
-        let v = crate::RingVec::<jolt_field::Prime128Offset6A23801F>::from_coeffs(vec![
+        let v = crate::RingVec::<jolt_algebra::Prime128Offset6A23801F>::from_coeffs(vec![
                 Default::default();
                 overlap
                     .open()
@@ -613,7 +613,7 @@ mod tests {
                     .output_rank()
                     * 128
             ]);
-        let u = crate::RingVec::<jolt_field::Prime128Offset6A23801F>::from_coeffs(vec![
+        let u = crate::RingVec::<jolt_algebra::Prime128Offset6A23801F>::from_coeffs(vec![
                 Default::default();
                 overlap
                     .outer()

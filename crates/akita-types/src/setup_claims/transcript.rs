@@ -10,7 +10,7 @@ use akita_transcript::{
 };
 #[cfg(feature = "prover")]
 use akita_transcript::{new_prover_channel, ProverChannel};
-use jolt_field::{CanonicalEncoding, ExtField, Field};
+use jolt_algebra::{CanonicalEncoding, ExtField, Field};
 
 const FAMILY: u32 = 0x53424154;
 fn site(invocation: u32, round: u32, detail: u32) -> ProtocolSiteId {

@@ -22,14 +22,14 @@ transcript-keccak = [
   "akita-types/transcript-keccak",
   "akita-params/transcript-keccak",
 ]
-parallel = ["jolt-field/parallel", "akita-cpu-backend/parallel"]
+parallel = ["jolt-algebra/parallel", "akita-cpu-backend/parallel"]
 disk-persistence = ["akita-cpu-backend/disk-persistence"]
 
 [dependencies]
 akita-error = { version = "0.1.0", path = "../akita-error" }
 akita-config = { version = "0.1.0", path = "../akita-config", default-features = false }
 akita-cpu-backend = { version = "0.1.0", path = "../akita-cpu-backend", default-features = false }
-jolt-field = { version = "=0.1.0", git = "https://github.com/a16z/jolt", rev = "25d87ba68bde9f4a85ac986f5487b2e7b7db2699", default-features = false, features = [
+jolt-algebra = { version = "=0.1.0", git = "https://github.com/a16z/jolt", rev = "25d87ba68bde9f4a85ac986f5487b2e7b7db2699", default-features = false, features = [
   "asm",
   "solinas",
 ] }

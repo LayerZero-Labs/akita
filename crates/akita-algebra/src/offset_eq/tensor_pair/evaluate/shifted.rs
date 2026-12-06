@@ -86,7 +86,7 @@ mod tests {
     use super::super::basis_eval_at_index;
     use super::super::stream::collect_tensor_family_seeds;
     use super::*;
-    use jolt_field::{One, Prime128Offset6A23801F as F, Ring, Zero};
+    use jolt_algebra::{One, Prime128Offset6A23801F as F, Ring, Zero};
     use std::collections::BTreeMap;
 
     fn compare<const LM: bool, const RM: bool>(boolean: bool) {

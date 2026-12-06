@@ -1,7 +1,7 @@
 use super::*;
 use crate::{PreparedRelationAddress, SetupContributionPlan};
 use akita_params::{CommitmentRingDims, CommittedGroupParams, OpeningClaimsLayout, WitnessLayout};
-use jolt_field::{One, Prime128Offset6A23801F};
+use jolt_algebra::{One, Prime128Offset6A23801F};
 
 mod prepare;
 

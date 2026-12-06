@@ -6,7 +6,7 @@ use akita_algebra::offset_eq::{
 use std::hint::black_box;
 
 use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};
-use jolt_field::{One, Prime128Offset6A23801F, Ring, Zero};
+use jolt_algebra::{One, Prime128Offset6A23801F, Ring, Zero};
 
 type F = Prime128Offset6A23801F;
 

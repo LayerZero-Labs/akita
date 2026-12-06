@@ -30,7 +30,7 @@ dependencies = [
  "akita-error",
  "akita-serialization",
  "criterion",
- "jolt-field",
+ "jolt-algebra",
  "jolt-inlines-ntt",
  "jolt-poly",
  "rand 0.8.8",
@@ -45,7 +45,7 @@ version = "0.1.0"
 dependencies = [
  "akita-error",
  "akita-transcript",
- "jolt-field",
+ "jolt-algebra",
  "serde",
  "smallvec",
 ]
@@ -61,7 +61,7 @@ dependencies = [
  "akita-serialization",
  "akita-transcript",
  "akita-types",
- "jolt-field",
+ "jolt-algebra",
  "serde_json",
 ]
 
@@ -81,7 +81,7 @@ dependencies = [
  "akita-types",
  "akita-verifier",
  "criterion",
- "jolt-field",
+ "jolt-algebra",
  "jolt-poly",
  "rand 0.8.8",
  "rayon",
@@ -105,7 +105,7 @@ dependencies = [
  "akita-serialization",
  "akita-sumcheck",
  "akita-transcript",
- "jolt-field",
+ "jolt-algebra",
  "jolt-transcript",
  "rand 0.8.8",
  "serde",
@@ -133,7 +133,7 @@ dependencies = [
  "ark-bn254",
  "ark-ff",
  "criterion",
- "jolt-field",
+ "jolt-algebra",
  "jolt-poly",
  "jolt-transcript",
  "libc",
@@ -180,7 +180,7 @@ dependencies = [
  "akita-sumcheck",
  "akita-transcript",
  "akita-types",
- "jolt-field",
+ "jolt-algebra",
  "jolt-poly",
  "tracing",
 ]
@@ -202,7 +202,7 @@ dependencies = [
 name = "akita-serialization"
 version = "0.1.0"
 dependencies = [
- "jolt-field",
+ "jolt-algebra",
  "jolt-poly",
  "proptest",
  "thiserror",
@@ -219,7 +219,7 @@ dependencies = [
  "akita-params",
  "akita-serialization",
  "akita-types",
- "jolt-field",
+ "jolt-algebra",
  "tracing",
 ]
 
@@ -246,7 +246,7 @@ dependencies = [
  "akita-error",
  "akita-serialization",
  "akita-transcript",
- "jolt-field",
+ "jolt-algebra",
  "jolt-poly",
 ]
 
@@ -256,7 +256,7 @@ version = "0.1.0"
 dependencies = [
  "akita-error",
  "akita-transcript",
- "jolt-field",
+ "jolt-algebra",
  "jolt-transcript",
  "sha3",
  "spongefish",
@@ -274,7 +274,7 @@ dependencies = [
  "akita-sumcheck",
  "akita-transcript",
  "criterion",
- "jolt-field",
+ "jolt-algebra",
  "jolt-poly",
  "jolt-transcript",
  "rand 0.8.8",
@@ -298,7 +298,7 @@ dependencies = [
  "akita-transcript",
  "akita-types",
  "criterion",
- "jolt-field",
+ "jolt-algebra",
  "jolt-poly",
  "rayon",
  "tracing",

@@ -4,7 +4,7 @@ use std::ops::Range;
 
 use akita_algebra::offset_eq::{EqPairTensorAxis, EqPairTensorFamily};
 use akita_error::AkitaError;
-use jolt_field::{Field, Ring};
+use jolt_algebra::{Field, Ring};
 
 use akita_params::{
     CommittedGroupParams, DigitRangePlan, FlatBooleanDomain, InnerCommitSecurityRoute,
@@ -683,7 +683,7 @@ mod tests {
         RelationGroupRows, RelationRhsLayout, RelationRowGeometry, WitnessQuotientRowLayout,
         WitnessUnitLayout,
     };
-    use jolt_field::Prime128Offset6A23801F;
+    use jolt_algebra::Prime128Offset6A23801F;
 
     #[test]
     fn l2_virtual_batch_reserves_the_constant_coefficient() {

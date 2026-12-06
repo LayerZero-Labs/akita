@@ -1,5 +1,5 @@
 use super::*;
-use jolt_field::{One, Prime128Offset6A23801F, Zero};
+use jolt_algebra::{One, Prime128Offset6A23801F, Zero};
 
 type TestField = Prime128Offset6A23801F;
 

@@ -2,7 +2,7 @@
 
 use crate::common::*;
 use akita_cpu_backend::{CpuBackend, GroupContext};
-use jolt_field::Ring;
+use jolt_algebra::Ring;
 
 #[test]
 fn recorded_advice_verifies_the_same_proof() {

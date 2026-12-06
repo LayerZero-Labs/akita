@@ -15,7 +15,7 @@ use akita_types::{
     relation_rhs_coeff_len, AkitaExpandedSetup, AkitaSetupDescriptor, RingMultiplierOpeningPoint,
     RingRelationGroupOpening, RingRelationInstance, RingVec,
 };
-use jolt_field::{CanonicalEncoding, Prime128Offset6A23801F};
+use jolt_algebra::{CanonicalEncoding, Prime128Offset6A23801F};
 
 /// Inputs for one exact production relation-evaluator benchmark cell.
 pub struct RelationEvaluatorBenchmarkCase {

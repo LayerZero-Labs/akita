@@ -35,7 +35,7 @@ use crate::checked_hint::Advice;
 use crate::{OperatorNormRejection, SparseChallenge, SparseChallengeConfig};
 use akita_error::AkitaError;
 #[cfg(feature = "parallel")]
-use jolt_field::solinas::parallel::*;
+use jolt_algebra::solinas::parallel::*;
 use std::cell::RefCell;
 use std::sync::{Arc, Mutex, PoisonError};
 

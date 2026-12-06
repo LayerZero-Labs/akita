@@ -1,8 +1,8 @@
 use super::exact_prefix::SplitEqualitySuffixMass;
 use crate::opaque::sumcheck::par_fold_by_grain;
-use jolt_field::solinas::parallel::*;
-use jolt_field::Unreduced;
-use jolt_field::{Field, Zero};
+use jolt_algebra::solinas::parallel::*;
+use jolt_algebra::Unreduced;
+use jolt_algebra::{Field, Zero};
 
 /// What one pair here weighs in the pairs [`par_fold_by_grain`] counts. Its
 /// grain of 2,048 pairs was set on the stage-2 kernels; a pair of this
@@ -213,7 +213,7 @@ pub(super) fn accumulate_equality_weighted_class_values<E: Field, const N: usize
 mod tests {
     use super::super::MAX_TREE_STAGE_Q_DEGREE;
     use super::*;
-    use jolt_field::{FpExt4, Prime128Offset275, Prime32Offset99, Ring};
+    use jolt_algebra::{FpExt4, Prime128Offset275, Prime32Offset99, Ring};
 
     fn check_blocked_accumulation<E: Field + Ring + Unreduced>() {
         // Inner tables below, at and above the block-binning threshold for

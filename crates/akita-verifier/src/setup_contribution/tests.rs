@@ -13,7 +13,7 @@ use akita_types::{
     AkitaExpandedSetup, AkitaSetupDescriptor, PhysicalBSetupPlan, PreparedRelationAddress,
     SetupContributionGroupInputs,
 };
-use jolt_field::{CanonicalEncoding, One, Prime128Offset6A23801F, Zero};
+use jolt_algebra::{CanonicalEncoding, One, Prime128Offset6A23801F, Zero};
 
 mod address_spans;
 mod delayed_scan;

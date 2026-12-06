@@ -116,7 +116,7 @@ jobs:
       - uses: actions-rust-lang/setup-rust-toolchain@ecabd13d1c56bd1345c230e542e9144811ad706f # v2.0.0
         with:
           cache: false
-      - name: Require one jolt-field identity and no akita-field
+      - name: Require one jolt-algebra identity and no akita-field
         run: scripts/check-shared-field-identity.sh
 
   doc:

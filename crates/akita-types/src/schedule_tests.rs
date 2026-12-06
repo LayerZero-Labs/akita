@@ -43,7 +43,7 @@ use akita_params::{
 use akita_serialization::{AkitaSerialize, Compress};
 
 use akita_sumcheck::{EqFactoredSumcheckProof, SumcheckProof};
-use jolt_field::{CanonicalEncoding, Field, Prime128Offset6A23801F, Zero};
+use jolt_algebra::{CanonicalEncoding, Field, Prime128Offset6A23801F, Zero};
 
 #[path = "schedule_tests/descriptor.rs"]
 mod descriptor;

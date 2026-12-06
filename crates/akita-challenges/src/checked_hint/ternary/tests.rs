@@ -2,7 +2,7 @@ use super::*;
 use crate::{
     FoldChallengeDrawDomain, FoldChallengeFamily, FoldDraw, SparseChallenge, SparseChallengeConfig,
 };
-use jolt_field::{One, Prime128Offset6A23801F as F, Ring, Zero};
+use jolt_algebra::{One, Prime128Offset6A23801F as F, Ring, Zero};
 
 struct Message(Vec<u8>);
 impl FoldDraw for Message {

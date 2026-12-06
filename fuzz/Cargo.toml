@@ -30,7 +30,7 @@ parallel = [
   "akita-sumcheck/parallel",
   "akita-types/parallel",
   "akita-verifier/parallel",
-  "jolt-field/parallel",
+  "jolt-algebra/parallel",
 ]
 
 [dependencies]
@@ -74,7 +74,7 @@ akita-types = { path = "../crates/akita-types", default-features = false, featur
 akita-verifier = { path = "../crates/akita-verifier", default-features = false, features = [
   "transcript-keccak",
 ] }
-jolt-field = { version = "=0.1.0", git = "https://github.com/a16z/jolt", rev = "25d87ba68bde9f4a85ac986f5487b2e7b7db2699", default-features = false, features = [
+jolt-algebra = { version = "=0.1.0", git = "https://github.com/a16z/jolt", rev = "25d87ba68bde9f4a85ac986f5487b2e7b7db2699", default-features = false, features = [
   "asm",
   "solinas",
 ] }

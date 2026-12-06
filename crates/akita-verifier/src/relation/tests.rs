@@ -9,7 +9,7 @@ use akita_types::{
     relation_rhs_coeff_len, AkitaSetupDescriptor, PreparedRelationAddress,
     RingRelationGroupOpening, RingVec, SetupContributionGroupInputs, SetupContributionPlan,
 };
-use jolt_field::{Fp32, One, Prime128Offset6A23801F, Zero};
+use jolt_algebra::{Fp32, One, Prime128Offset6A23801F, Zero};
 
 type F = Fp32<251>;
 const D: usize = 128;

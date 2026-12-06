@@ -5,7 +5,7 @@ use crate::kernels::linear::{
 use akita_algebra::CyclotomicRing;
 use akita_params::layout::FlatMatrix;
 use akita_types::prepare_compression_ntt_cache;
-use jolt_field::{
+use jolt_algebra::{
     CanonicalEncoding, Field, Prime128Offset6A23801F, Prime32Offset99, Prime64Offset59, Ring,
 };
 

@@ -11,7 +11,7 @@ use akita_params::sis::compute_num_digits_field_width;
 use std::hint::black_box;
 
 use criterion::{criterion_group, criterion_main, Criterion, Throughput};
-use jolt_field::{
+use jolt_algebra::{
     CanonicalEncoding, Field, Prime128Offset6A23801F, Prime32Offset99, Prime64Offset59,
 };
 

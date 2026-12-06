@@ -12,7 +12,7 @@ use criterion::{
     criterion_group, criterion_main, measurement::WallTime, BenchmarkGroup, BenchmarkId, Criterion,
     Throughput,
 };
-use jolt_field::{
+use jolt_algebra::{
     CanonicalEncoding, Field, Prime128Offset6A23801F, Prime32Offset99, Prime64Offset59,
 };
 

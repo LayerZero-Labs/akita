@@ -10,8 +10,8 @@ use akita_types::{
     decode_terminal_z_golomb_payload, recover_ring_subfield_inner_product, FpExtEncoding,
     PreparedOpeningPoint, RingMultiplierOpeningPoint, RingVec, TerminalResponse,
 };
-use jolt_field::solinas::parallel::*;
-use jolt_field::{CanonicalEncoding, ExtField, Field, Ring};
+use jolt_algebra::solinas::parallel::*;
+use jolt_algebra::{CanonicalEncoding, ExtField, Field, Ring};
 use std::iter::repeat_n;
 
 use crate::prepared_cache::TerminalNttCache;
@@ -507,7 +507,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use jolt_field::{One, Prime128Offset6A23801F, Zero};
+    use jolt_algebra::{One, Prime128Offset6A23801F, Zero};
 
     type F = Prime128Offset6A23801F;
 

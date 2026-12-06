@@ -1,5 +1,5 @@
 use super::*;
-use jolt_field::{
+use jolt_algebra::{
     Fp64, Prime128Offset275, Prime128Offset6A23801F, Prime32Offset99, Prime40Offset195,
     Prime64Offset59,
 };
