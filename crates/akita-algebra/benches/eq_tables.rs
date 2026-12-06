@@ -5,10 +5,7 @@
 use akita_algebra::eq_poly::{EqPolynomial, SplitEqEvals};
 use akita_algebra::split_eq::GruenSplitEq;
 use criterion::{BatchSize, BenchmarkId, Criterion};
-use jolt_field::{
-    Field, FpExt4, Prime128Offset275, Prime128Offset6A23801F, Prime128OffsetA7F7, Prime32Offset99,
-    Ring,
-};
+use jolt_field::{Field, FpExt4, Prime128Offset275, Prime128Offset6A23801F, Prime32Offset99, Ring};
 use rand::SeedableRng;
 use rand_chacha::ChaCha20Rng;
 use std::hint::black_box;
@@ -134,7 +131,6 @@ fn main() {
         return;
     }
     let mut c = Criterion::default().configure_from_args();
-    orders::<Prime128OffsetA7F7>(&mut c, "Prime128OffsetA7F7");
     orders::<F>(&mut c, "Prime128Offset6A23801F");
     orders::<FpExt4<Prime32Offset99>>(&mut c, "FpExt4");
     builders::<Prime128Offset275>(&mut c, "Prime128Offset275");
