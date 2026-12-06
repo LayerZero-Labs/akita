@@ -36,25 +36,28 @@ concrete field fixed by `AkitaScheme`; it creates no second type identity.
 
 ### Goal
 
-Make the Jolt repository's `jolt-field` package the canonical, independently
+Make the Jolt repository's `jolt-algebra` package (initially landed as
+`jolt-field`, which now re-exports `jolt-algebra`) the canonical, independently
 versioned implementation of every field family used by Jolt and Akita, with
 both repositories importing the same Rust types and traits directly.
 
 ### Decisions
 
-- The package is named `jolt-field` and lives under `crates/jolt-field` in the
-  Jolt repository.
-- Akita depends on `jolt-field` directly. The dependency is intentional: field
-  arithmetic is a shared primitive owned by Jolt, not a dependency on the Jolt
-  prover or protocol.
+- The implementation package is `jolt-algebra` under `crates/jolt-algebra` in
+  the Jolt repository (`crates/jolt-field` remains a thin re-export shim for
+  existing Jolt crates).
+- Akita depends on `jolt-algebra` directly (`jolt_algebra::...` imports), with
+  no direct `jolt-field` dependency in Akita crates. The dependency is
+  intentional: field arithmetic is a shared primitive owned by Jolt, not a
+  dependency on the Jolt prover or protocol.
 - The complete supported Akita field stack moves. Keeping a second
   `akita-field` implementation or a reduced Akita-only backend would defeat the
   audit objective.
 - There is no `crates/jolt-akita` field facade and no Akita re-export crate.
-  Akita imports are changed to `jolt_field::...` as part of one coordinated
-  breaking cutover. `jolt_akita::AkitaField` remains available as the
-  transparent semantic name for the field fixed by `AkitaScheme`, not as a
-  wrapper or compatibility identity.
+  Akita imports originally cut over to `jolt_field::...` and subsequently
+  migrated directly to `jolt_algebra::...` (PR #375). `jolt_akita::AkitaField`
+  remains available as the transparent semantic name for the field fixed by
+  `AkitaScheme`, not as a wrapper or compatibility identity.
 - `jolt-akita` remains only for PCS integration that cannot naturally live in
   either primitive crate.
 - Akita's serialization format and optimized serialization implementation are
@@ -84,10 +87,11 @@ both repositories importing the same Rust types and traits directly.
 - Verifier-reachable shared code obeys Akita's no-panic contract: malformed
   input is rejected with `AkitaError` or `SerializationError`, not a panic,
   unchecked index, or unbounded allocation.
-- The `jolt-field` source used by Akita is immutable during its audit window:
+- The `jolt-algebra` source used by Akita is immutable during its audit window:
   either a released package or a full upstream Jolt Git revision. Its contents
   match the audited Jolt workspace member. Every resolved integration graph
-  contains exactly one `jolt-field` Cargo package identity.
+  contains exactly one `jolt-algebra` Cargo package identity (and at most one
+  transitive `jolt-field` re-export shim at the same revision).
 - Moving code across repositories preserves audit provenance. The landing PR
   records the originating Akita commit and a source-to-destination file map.
 - The broad Jolt `Field` capability is a programming convenience, not a claim
@@ -116,13 +120,15 @@ both repositories importing the same Rust types and traits directly.
 
 ### Acceptance Criteria
 
-- [x] `jolt-field` directly owns the shared trait hierarchy and the BN254 and
-  Solinas backend families, with no production dependency on an Akita crate.
+- [x] `jolt-algebra` (originally landed under `jolt-field`, now re-exported by
+  it) directly owns the shared trait hierarchy and the BN254 and Solinas
+  backend families, with no production dependency on an Akita crate.
 - [x] The full Akita field stack listed in the migration inventory below has
   moved to Jolt, including tests, fuzz targets, benchmarks, architecture code,
   safety comments, and arithmetic derivations.
-- [x] Every Akita crate imports shared field types and traits from `jolt_field`;
-  `akita-field` is removed from the workspace and filesystem.
+- [x] Every Akita crate imports shared field types and traits directly from
+  `jolt_algebra` (following the initial `jolt_field` cutover); `akita-field` is
+  removed from the workspace and filesystem.
 - [ ] Akita's `compat/jolt.rs`, Jolt's reverse `src/akita.rs` adapter, and their
   bootstrap features/dependencies are deleted after the coordinated cutover.
 - [x] No field wrapper, pass-through implementation, or re-export facade remains
