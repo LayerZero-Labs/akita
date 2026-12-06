@@ -7,7 +7,7 @@
 
 use crate::sampler::position_sample::{sample_distinct_positions_into, DistinctPositionScratch};
 use crate::sampler::xof::XofCursor;
-use crate::SparseChallenge;
+use crate::{SparseChallenge, SparseChallengeCoefficients, SparseChallengePositions};
 use akita_error::AkitaError;
 
 /// Stack chunk for random sign bytes.
@@ -22,14 +22,23 @@ pub(crate) struct SignedSparseScratch {
 }
 
 impl SignedSparseScratch {
-    pub(crate) fn new(count_pm1: usize, count_pm2: usize) -> Self {
-        let total = count_pm1 + count_pm2;
-        Self {
-            positions: vec![0u32; total],
-            coeffs: Vec::with_capacity(total),
+    pub(crate) fn try_new(total: usize) -> Result<Self, AkitaError> {
+        let allocation_error = |_| {
+            AkitaError::InvalidInput("indexed sparse challenge scratch allocation failed".into())
+        };
+        let mut positions = Vec::new();
+        positions
+            .try_reserve_exact(total)
+            .map_err(allocation_error)?;
+        positions.resize(total, 0);
+        let mut coeffs = Vec::new();
+        coeffs.try_reserve_exact(total).map_err(allocation_error)?;
+        Ok(Self {
+            positions,
+            coeffs,
             position_scratch: DistinctPositionScratch::new(),
             total,
-        }
+        })
     }
 
     /// Draw one signed-sparse candidate into the scratch buffers.
@@ -63,13 +72,22 @@ impl SignedSparseScratch {
         Ok(())
     }
 
-    /// Copy the accepted draw into inline challenge storage. The scratch
-    /// vectors retain their allocation for the next slot.
-    pub(crate) fn take_challenge(&self) -> SparseChallenge {
-        SparseChallenge {
-            positions: self.positions.iter().copied().collect(),
-            coeffs: self.coeffs.iter().copied().collect(),
-        }
+    /// Copy the accepted draw into challenge storage, keeping the scratch
+    /// allocations for the next draw.
+    pub(crate) fn try_take_challenge(&self) -> Result<SparseChallenge, AkitaError> {
+        let allocation_error =
+            |_| AkitaError::InvalidInput("indexed sparse challenge allocation failed".into());
+        let mut positions = SparseChallengePositions::new();
+        positions
+            .try_reserve_exact(self.positions.len())
+            .map_err(allocation_error)?;
+        let mut coeffs = SparseChallengeCoefficients::new();
+        coeffs
+            .try_reserve_exact(self.coeffs.len())
+            .map_err(allocation_error)?;
+        positions.extend_from_slice(&self.positions);
+        coeffs.extend_from_slice(&self.coeffs);
+        Ok(SparseChallenge { positions, coeffs })
     }
 
     pub(crate) fn positions(&self) -> &[u32] {

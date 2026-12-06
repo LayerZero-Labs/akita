@@ -31,13 +31,13 @@ impl IndexedChallengeWorker {
         prefix: &IndexedXofPrefix,
         cfg: &SparseChallengeConfig,
         policy: &ChallengePolicy,
-    ) -> Self {
-        Self {
+    ) -> Result<Self, AkitaError> {
+        Ok(Self {
             prefix: prefix.clone(),
             cursor: XofCursor::new(),
-            scratch: SignedSparseScratch::new(cfg.count_pm1, cfg.count_pm2),
+            scratch: SignedSparseScratch::try_new(cfg.weight())?,
             policy: policy.clone(),
-        }
+        })
     }
 
     fn sample(
@@ -51,7 +51,7 @@ impl IndexedChallengeWorker {
         let ChallengePolicy::OperatorNorm { threshold, table } = &self.policy else {
             self.scratch
                 .sample(&mut self.cursor, ring_d, cfg.count_pm1, cfg.count_pm2)?;
-            return Ok(self.scratch.take_challenge());
+            return self.scratch.try_take_challenge();
         };
         for _ in 0..MAX_OP_NORM_ATTEMPTS {
             self.scratch
@@ -61,7 +61,7 @@ impl IndexedChallengeWorker {
                 self.scratch.coeffs(),
                 u64::from(*threshold),
             )? {
-                return Ok(self.scratch.take_challenge());
+                return self.scratch.try_take_challenge();
             }
         }
         Err(AkitaError::InvalidInput(format!(
@@ -126,8 +126,12 @@ pub fn sample_indexed_challenges_from_seed(
                 coeffs: Default::default(),
             });
             challenges.par_iter_mut().enumerate().try_for_each_init(
-                || IndexedChallengeWorker::new(&prefix, cfg, &policy),
+                || None,
                 |worker, (index, challenge)| {
+                    let worker = match worker {
+                        Some(worker) => worker,
+                        None => worker.insert(IndexedChallengeWorker::new(&prefix, cfg, &policy)?),
+                    };
                     let coordinate_index = u64::try_from(index).map_err(|_| {
                         AkitaError::InvalidSetup(
                             "sparse challenge coordinate index exceeds u64".into(),
@@ -140,7 +144,7 @@ pub fn sample_indexed_challenges_from_seed(
             return Ok(challenges);
         }
     }
-    let mut worker = IndexedChallengeWorker::new(&prefix, cfg, &policy);
+    let mut worker = IndexedChallengeWorker::new(&prefix, cfg, &policy)?;
     for index in 0..n {
         let coordinate_index = u64::try_from(index).map_err(|_| {
             AkitaError::InvalidSetup("sparse challenge coordinate index exceeds u64".into())
@@ -284,6 +288,7 @@ mod tests {
         let expected = (0..challenge_count)
             .map(|index| {
                 IndexedChallengeWorker::new(&prefix, &cfg, &policy)
+                    .unwrap()
                     .sample(index as u64, ring_d, &cfg)
                     .unwrap()
             })
@@ -303,11 +308,12 @@ mod tests {
         let prefix = IndexedXofPrefix::new(&seed).unwrap();
         let alternate_prefix = IndexedXofPrefix::new(&alternate_seed).unwrap();
         let alternate_answer = IndexedChallengeWorker::new(&alternate_prefix, &cfg, &policy)
+            .unwrap()
             .sample(7, ring_d, &cfg)
             .unwrap();
         assert_ne!(alternate_answer, before[7]);
 
-        let mut worker = IndexedChallengeWorker::new(&prefix, &cfg, &policy);
+        let mut worker = IndexedChallengeWorker::new(&prefix, &cfg, &policy).unwrap();
         let forked = (0..before.len())
             .map(|index| {
                 if index == 7 {
@@ -350,6 +356,7 @@ mod tests {
             let individual = (0..8)
                 .map(|index| {
                     IndexedChallengeWorker::new(&prefix, &cfg, &policy)
+                        .unwrap()
                         .sample(index, ring_d, &cfg)
                         .unwrap()
                 })
@@ -375,13 +382,36 @@ mod tests {
                 .unwrap();
         let policy = ChallengePolicy::new(ring_d, &cfg, None).unwrap();
         let prefix = IndexedXofPrefix::new(&seed).unwrap();
-        let mut worker = IndexedChallengeWorker::new(&prefix, &cfg, &policy);
+        let mut worker = IndexedChallengeWorker::new(&prefix, &cfg, &policy).unwrap();
         let sequential = (0..challenge_count)
             .map(|index| worker.sample(index as u64, ring_d, &cfg))
             .collect::<Result<Vec<_>, _>>()
             .unwrap();
         assert_eq!(parallel, sequential);
     }
+    #[test]
+    fn indexed_heap_challenges_reserve_exact_weight() {
+        let ring_d = MAX_STACK_RING_DIM;
+        let weight = ring_d - 1;
+        let cfg = SparseChallengeConfig {
+            count_pm1: weight,
+            count_pm2: 0,
+        };
+        // With Rayon enabled, nine draws cross the parallel work threshold.
+        for n in [1, 9] {
+            let challenges =
+                sample_indexed_challenges_from_seed(&[0; 32], ring_d, n, &cfg, None).unwrap();
+            for challenge in challenges {
+                assert!(challenge.positions.spilled());
+                assert!(challenge.coeffs.spilled());
+                assert_eq!(challenge.positions.len(), weight);
+                assert_eq!(challenge.coeffs.len(), weight);
+                assert_eq!(challenge.positions.capacity(), weight);
+                assert_eq!(challenge.coeffs.capacity(), weight);
+            }
+        }
+    }
+
     #[test]
     fn rejects_malformed_roots_policies_and_output_sizes() {
         let cfg = SparseChallengeConfig::production_for_ring_dim(64).unwrap();
