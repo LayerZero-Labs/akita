@@ -62,8 +62,11 @@ dependencies = [
  "akita-types",
  "jolt-field",
  "jolt-poly",
+ "jolt-transcript",
+ "rand_core",
  "rayon",
  "tracing",
+ "zeroize",
 ]
 
 [[package]]
@@ -729,9 +732,11 @@ source = "git+https://github.com/a16z/jolt?rev=f94109969312c6bdc07b51ba652e059c9
 dependencies = [
  "getrandom",
  "jolt-field",
+ "rand_core",
  "sha3",
  "shake",
  "spongefish",
+ "zeroize",
 ]
 
 [[package]]

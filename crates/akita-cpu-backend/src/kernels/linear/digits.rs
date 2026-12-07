@@ -11,6 +11,105 @@ pub(crate) enum I8CommitPolicy {
         raw: bool,
         block_index: usize,
     },
+    /// [`Self::Dense`] in time and with memory addresses independent of the
+    /// digits: no zero-plane skip, no digit-indexed lookup table, and a
+    /// constant-time CRT reconstruction ([`to_ring_ct`]).
+    ConstantTime,
+}
+
+const LIFT_BIAS: u64 = 1 << 63;
+
+#[inline]
+fn lift_biased<F: Field>(x: i64) -> F {
+    F::from_u64((x as u64) ^ LIFT_BIAS)
+}
+
+/// Masked centered mixed-radix Garner decomposition, constant-time counterpart
+/// of `GarnerData::centered_mixed_radix`.
+fn centered_mixed_radix_ct<const K: usize, const D: usize>(
+    moduli: &[u64; K],
+    gamma_table: &[[u64; K]; K],
+    limbs: &mut [[i64; D]; K],
+) {
+    for index in 0..K {
+        let modulus = moduli[index];
+        let half = (modulus / 2) as i64;
+        let (prior_limbs, rest) = limbs.split_at_mut(index);
+        let Some(column) = rest.first_mut() else {
+            return;
+        };
+        for value in column.iter_mut() {
+            *value += (*value >> 63) & modulus as i64;
+        }
+        for (prior, prior_digits) in prior_limbs.iter().enumerate() {
+            let gamma = gamma_table[index][prior];
+            let gamma_shoup = ((u128::from(gamma) << 64) / u128::from(modulus)) as u64;
+            let lift = (moduli[prior] / 2).div_ceil(modulus) * modulus;
+            for (value, &prior_digit) in column.iter_mut().zip(prior_digits) {
+                let shifted = (*value as u64 + lift).wrapping_add_signed(-prior_digit);
+                let quotient = ((u128::from(shifted) * u128::from(gamma_shoup)) >> 64) as u64;
+                let digit = shifted
+                    .wrapping_mul(gamma)
+                    .wrapping_sub(quotient.wrapping_mul(modulus));
+                let reduced = digit.wrapping_sub(modulus);
+                let below = 0u64.wrapping_sub(reduced >> 63);
+                *value = reduced.wrapping_add(modulus & below) as i64;
+            }
+        }
+        for value in column.iter_mut() {
+            let above_half = ((half - *value) >> 63) as u64;
+            *value -= (modulus & above_half) as i64;
+        }
+    }
+}
+
+/// Constant-time counterpart of [`CyclotomicCrtNtt::to_ring`]: masked
+/// centering and Garner digits, and biased field lifts so neither control flow
+/// nor multiplier operands depend on zero or sign bits of secret digits.
+pub(super) fn to_ring_ct<
+    F: Field + CanonicalEncoding,
+    W: PrimeWidth,
+    const K: usize,
+    const D: usize,
+>(
+    acc: &CyclotomicCrtNtt<W, K, D>,
+    params: &CrtNttParamSet<W, K, D>,
+) -> CyclotomicRing<F, D> {
+    let mut digits = [[0i64; D]; K];
+    for (k, ((column, prime), twiddles)) in digits
+        .iter_mut()
+        .zip(params.primes.iter())
+        .zip(params.twiddles.iter())
+        .enumerate()
+    {
+        let mut limb = acc.limbs[k];
+        akita_algebra::ntt::butterfly::inverse_ntt(
+            &mut limb,
+            *prime,
+            twiddles,
+            params.kernel_plan(),
+        );
+        for (dst, src) in column.iter_mut().zip(limb.iter()) {
+            *dst = prime.center(prime.to_canonical(*src)).to_i64();
+        }
+    }
+    let moduli = params.garner.moduli();
+    centered_mixed_radix_ct(moduli, params.garner.gamma(), &mut digits);
+    let mut product = F::one();
+    let weights: [F; K] = from_fn(|index| {
+        let weight = product;
+        product *= F::from_u64(moduli[index]);
+        weight
+    });
+    let bias = weights.iter().fold(F::zero(), |sum, &weight| sum + weight) * F::from_u64(LIFT_BIAS);
+    CyclotomicRing::from_coefficients(from_fn(|index| {
+        digits
+            .iter()
+            .zip(&weights)
+            .fold(-bias, |sum, (limb, &weight)| {
+                sum + lift_biased::<F>(limb[index]) * weight
+            })
+    }))
 }
 
 pub(super) fn mat_vec_mul_digits_i8_with_params<
@@ -22,6 +121,43 @@ pub(super) fn mat_vec_mul_digits_i8_with_params<
     ntt_mat: &[&[CyclotomicCrtNtt<W, K, D>]],
     blocks: &[&[[i8; D]]],
     log_basis: u32,
+    params: &CrtNttParamSet<W, K, D>,
+) -> Result<Vec<Vec<CyclotomicRing<F, D>>>, AkitaError> {
+    digit_rows_matvec::<F, W, K, D, true>(ntt_mat, blocks, log_basis, I8CommitPolicy::Dense, params)
+}
+
+/// [`mat_vec_mul_digits_i8_with_params`] under [`I8CommitPolicy::ConstantTime`].
+pub(super) fn mat_vec_mul_digits_i8_ct_with_params<
+    F: Field + CanonicalEncoding,
+    W: PrimeWidth,
+    const K: usize,
+    const D: usize,
+>(
+    ntt_mat: &[&[CyclotomicCrtNtt<W, K, D>]],
+    blocks: &[&[[i8; D]]],
+    log_basis: u32,
+    params: &CrtNttParamSet<W, K, D>,
+) -> Result<Vec<Vec<CyclotomicRing<F, D>>>, AkitaError> {
+    digit_rows_matvec::<F, W, K, D, false>(
+        ntt_mat,
+        blocks,
+        log_basis,
+        I8CommitPolicy::ConstantTime,
+        params,
+    )
+}
+
+fn digit_rows_matvec<
+    F: Field + CanonicalEncoding,
+    W: PrimeWidth,
+    const K: usize,
+    const D: usize,
+    const CHECK_ZERO: bool,
+>(
+    ntt_mat: &[&[CyclotomicCrtNtt<W, K, D>]],
+    blocks: &[&[[i8; D]]],
+    log_basis: u32,
+    policy: I8CommitPolicy,
     params: &CrtNttParamSet<W, K, D>,
 ) -> Result<Vec<Vec<CyclotomicRing<F, D>>>, AkitaError> {
     let source = DigitRows {
@@ -37,7 +173,7 @@ pub(super) fn mat_vec_mul_digits_i8_with_params<
             range
         })
         .collect::<Vec<_>>();
-    mat_vec_mul_blocks_i8_with_params_impl::<F, _, W, K, D, true>(
+    mat_vec_mul_blocks_i8_with_params_impl::<F, _, W, K, D, CHECK_ZERO>(
         ntt_mat,
         &source,
         &ranges,
@@ -45,7 +181,7 @@ pub(super) fn mat_vec_mul_digits_i8_with_params<
             num_digits: 1,
             log_basis,
         },
-        I8CommitPolicy::Dense,
+        policy,
         "digit matvec CRT capacity cannot fit a single term",
         params,
     )
@@ -216,6 +352,7 @@ pub(super) fn mat_vec_mul_blocks_i8_with_params_impl<
         shape.num_digits,
     );
     let max_rings = batch.max(shape.num_digits).div_ceil(shape.num_digits) + 1;
+    let constant_time = matches!(policy, I8CommitPolicy::ConstantTime);
     drive_block_chunked_matvec(
         num_live_blocks,
         n_a,
@@ -261,7 +398,7 @@ pub(super) fn mat_vec_mul_blocks_i8_with_params_impl<
                     )?;
                     let n = (batch_end - batch_start).min(rows.len() - offset);
                     let digits = &rows[offset..offset + n];
-                    if CHECK_ZERO && digits.iter().any(is_zero_plane) {
+                    if CHECK_ZERO && !constant_time && digits.iter().any(is_zero_plane) {
                         for (i, digit) in digits.iter().enumerate() {
                             if is_zero_plane(digit) {
                                 continue;
@@ -277,6 +414,11 @@ pub(super) fn mat_vec_mul_blocks_i8_with_params_impl<
                             }
                         }
                         live[block_idx] = 0;
+                    } else if constant_time {
+                        live[block_idx] = n;
+                        for (slot, digit) in transformed[block_idx].iter_mut().zip(digits) {
+                            *slot = CyclotomicCrtNtt::from_i8_with_params(digit, params);
+                        }
                     } else {
                         live[block_idx] = n;
                         for (slot, digit) in transformed[block_idx].iter_mut().zip(digits) {
@@ -300,6 +442,13 @@ pub(super) fn mat_vec_mul_blocks_i8_with_params_impl<
                 }
             }
             Ok(())
+        },
+        |acc, params| {
+            if constant_time {
+                to_ring_ct(acc, params)
+            } else {
+                acc.to_ring(params)
+            }
         },
     )
 }

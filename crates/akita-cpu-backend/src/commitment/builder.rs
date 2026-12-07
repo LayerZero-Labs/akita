@@ -168,6 +168,7 @@ where
             route,
             compression: self.compression,
             state_policy: self.state_policy,
+            hiding_coins: std::sync::Arc::new(crate::hiding::HidingCoins::sourceless()),
         })
     }
 }

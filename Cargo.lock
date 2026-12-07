@@ -83,9 +83,12 @@ dependencies = [
  "criterion",
  "jolt-field",
  "jolt-poly",
+ "jolt-transcript",
  "rand 0.8.8",
+ "rand_core 0.6.4",
  "rayon",
  "tracing",
+ "zeroize",
 ]
 
 [[package]]
@@ -978,9 +981,11 @@ dependencies = [
  "blake2",
  "getrandom 0.4.3",
  "jolt-field",
+ "rand_core 0.6.4",
  "sha3",
  "shake",
  "spongefish",
+ "zeroize",
 ]
 
 [[package]]

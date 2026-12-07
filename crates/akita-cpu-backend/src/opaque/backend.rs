@@ -94,6 +94,8 @@ pub struct CpuBackend<F: Field, E> {
     pub(super) setup_prefix_cache: SetupPrefixCache<CachedSetupPrefix<F>>,
     // Scoped to this backend's setup seed. Only live, identical ring rows share storage.
     pub(super) setup_prefix_inner_rows: InnerRowPool<F>,
+    /// Private SHAKE128 coin source for schedules that declare hiding randomness.
+    pub(crate) hiding_coins: Arc<crate::hiding::HidingCoins>,
     extension: PhantomData<fn() -> E>,
 }
 
@@ -140,8 +142,20 @@ impl<F: Field, E> CpuBackend<F, E> {
             max_cached_ring_switch_elements,
             setup_prefix_cache: SetupPrefixCache::default(),
             setup_prefix_inner_rows: InnerRowPool::default(),
+            hiding_coins: Arc::new(crate::hiding::HidingCoins::os()),
             extension: PhantomData,
         })
+    }
+
+    /// Draw hiding randomness from `coins` instead of a freshly OS-seeded
+    /// private SHAKE128 sponge.
+    ///
+    /// Clear schedules declare zero randomness columns and never draw from
+    /// `coins`.
+    #[must_use]
+    pub fn with_hiding_coins(mut self, coins: jolt_transcript::OwnedCoins) -> Self {
+        self.hiding_coins = Arc::new(crate::hiding::HidingCoins::from_owned(coins));
+        self
     }
 
     #[cfg(test)]
@@ -302,6 +316,7 @@ impl<F: Field, E> CpuBackend<F, E> {
             max_cached_ring_switch_elements,
             setup_prefix_cache: SetupPrefixCache::default(),
             setup_prefix_inner_rows: InnerRowPool::default(),
+            hiding_coins: Arc::new(crate::hiding::HidingCoins::os()),
             extension: PhantomData,
         })
     }
