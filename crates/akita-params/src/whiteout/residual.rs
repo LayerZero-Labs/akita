@@ -1,7 +1,7 @@
 //! Residual commitment geometry at a zero-knowledge schedule's cut.
 
 use super::{AdmittedZkSchedule, WhiteoutConfig};
-use crate::GroupCommitPhaseParams;
+use crate::{GadgetDigits, GroupCommitPhaseParams};
 use akita_error::AkitaError;
 use core::ops::Range;
 
@@ -40,7 +40,7 @@ impl ResidualGeometry {
     /// missing or malformed, if the cut consumes a setup prefix, or if the
     /// residual commitment's single inner digit plane does not cover the cut's
     /// outgoing witness alphabet.
-    pub fn new(admitted: AdmittedZkSchedule<'_>, _field_bits: u32) -> Result<Self, AkitaError> {
+    pub fn new(admitted: AdmittedZkSchedule<'_>, field_bits: u32) -> Result<Self, AkitaError> {
         let schedule = admitted.schedule();
         let zk = admitted.zk();
         let config = zk.config();
@@ -69,6 +69,10 @@ impl ResidualGeometry {
         }
         let witness_log_basis = cut_params.witness_log_basis();
         let own = successor.params.own_group();
+        own.profile.inner.digits.validate(field_bits)?;
+        own.profile.outer.digits.validate(field_bits)?;
+        GadgetDigits::new(own.opening.log_basis_open, own.opening.num_digits_open)
+            .validate(field_bits)?;
         if own.profile.inner.digits.num_digits != 1
             || own.profile.inner.digits.log_basis < witness_log_basis
         {

@@ -5,6 +5,7 @@ mod verifier_view;
 use crate::audit::ScheduleAdmission;
 use akita_challenges::SparseChallengeConfig;
 use akita_error::AkitaError;
+use akita_params::sis::CommittedSourceContract;
 use akita_params::{
     digest_descriptor_bytes, CommittedGroupBatchProfile, FoldSchedule, OpeningScheduleSelection,
     ScheduleRowDigest, AKITA_INSTANCE_DESCRIPTOR_VERSION,
@@ -70,6 +71,8 @@ struct ScheduleCatalogArtifactEnvelopeV1<'a> {
     policy_digest: [u8; 32],
     #[serde(borrow)]
     family_name: &'a RawValue,
+    #[serde(default)]
+    zk_root_source: Option<CommittedSourceContract>,
     #[serde(borrow)]
     rows: BoundedRawRows<'a>,
 }
@@ -259,6 +262,7 @@ impl ValidatedScheduleCatalog {
         let catalog_digest = catalog_digest(
             &family_name,
             policy_digest,
+            admission,
             resolved.iter().map(|row| row.selection().row_digest),
         );
         Ok(Self {
@@ -348,6 +352,15 @@ impl ValidatedScheduleCatalog {
                 "schedule artifact policy does not match the runtime config".to_string(),
             ));
         }
+        let decoded_admission = match envelope.zk_root_source {
+            None => ScheduleAdmission::Clear,
+            Some(contract) => ScheduleAdmission::ZeroKnowledge(contract),
+        };
+        if decoded_admission != admission {
+            return Err(AkitaError::InvalidSetup(format!(
+                "schedule artifact admission {decoded_admission:?} does not match expected admission {admission:?}"
+            )));
+        }
         let rows = envelope
             .rows
             .0
@@ -382,12 +395,17 @@ impl ValidatedScheduleCatalog {
     /// Encode this validated catalog as the canonical versioned artifact.
     pub fn to_artifact_bytes(&self) -> Result<Vec<u8>, AkitaError> {
         self.validate_complete()?;
+        let zk_root_source = match self.admission {
+            ScheduleAdmission::Clear => None,
+            ScheduleAdmission::ZeroKnowledge(contract) => Some(contract),
+        };
         let artifact = ScheduleCatalogArtifactRefV1 {
             magic: ARTIFACT_MAGIC,
             version: ARTIFACT_VERSION,
             protocol_epoch: AKITA_INSTANCE_DESCRIPTOR_VERSION,
             policy_digest: self.policy_digest,
             family_name: &self.family_name,
+            zk_root_source,
             rows: ScheduleCatalogArtifactRowsRef {
                 rows: &self.rows_by_digest,
                 row_byte_limit: MAX_TRUSTED_SCHEDULE_ARTIFACT_ROW_BYTES,
@@ -566,6 +584,8 @@ struct ScheduleCatalogArtifactRefV1<'a> {
     protocol_epoch: u32,
     policy_digest: [u8; 32],
     family_name: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    zk_root_source: Option<CommittedSourceContract>,
     rows: ScheduleCatalogArtifactRowsRef<'a>,
 }
 
@@ -902,9 +922,10 @@ fn key_for_profiles(
 fn catalog_digest(
     family_name: &str,
     policy_digest: [u8; 32],
+    admission: ScheduleAdmission,
     rows: impl ExactSizeIterator<Item = ScheduleRowDigest>,
 ) -> [u8; 32] {
-    let mut bytes = Vec::with_capacity(32 + family_name.len() + rows.len() * 32 + 32);
+    let mut bytes = Vec::with_capacity(32 + family_name.len() + rows.len() * 32 + 64);
     bytes.extend_from_slice(b"AKITA-TRUSTED-SCHEDULE-CATALOG-V1");
     bytes.extend_from_slice(&(family_name.len() as u64).to_le_bytes());
     bytes.extend_from_slice(family_name.as_bytes());
@@ -912,6 +933,10 @@ fn catalog_digest(
     bytes.extend_from_slice(&(rows.len() as u64).to_le_bytes());
     for row in rows {
         bytes.extend_from_slice(row.as_bytes());
+    }
+    if let ScheduleAdmission::ZeroKnowledge(root_source) = admission {
+        bytes.extend_from_slice(b"AKITA-ZK-ROOT-SOURCE-V1");
+        root_source.append_canonical_bytes(&mut bytes);
     }
     digest_descriptor_bytes(&bytes)
 }

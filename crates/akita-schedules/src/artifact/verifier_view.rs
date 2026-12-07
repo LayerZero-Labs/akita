@@ -15,10 +15,11 @@ use super::{
     AKITA_INSTANCE_DESCRIPTOR_VERSION, MAX_TRUSTED_CATALOG_ROWS,
     MAX_TRUSTED_SCHEDULE_ARTIFACT_ROW_BYTES,
 };
+use akita_params::sis::CommittedSourceContract;
 use akita_params::{
     BlockGeometry, ChunkedWitnessCfg, CommitmentPayloadMode, CommitmentSliceCount,
-    CommittedGroupBatchProfile, CommittedGroupParams, CommittedSourceEncoding, FoldParams,
-    FoldSchedule, GroupCommitPhaseParams, GroupOpenPhaseParams, GroupOpeningPlan, InnerRoleParams,
+    CommittedGroupParams, CommittedSourceEncoding, FoldParams, FoldSchedule,
+    GroupCommitPhaseParams, GroupOpenPhaseParams, GroupOpeningPlan, InnerRoleParams,
     OpenCommitMatrixParams, OpeningScheduleSelection, OuterRoleParams, PolynomialGroupLayout,
     RingRelationMode, ScheduleRowDigest, TerminalFoldParams,
 };
@@ -67,6 +68,20 @@ struct BinaryVerifierCatalog<R> {
     #[serde(with = "serde_bytes")]
     row_digests: Vec<u8>,
     rows: Vec<R>,
+}
+
+/// Wire layout of `AKSCVFY3` zero-knowledge verifier views, binding the
+/// canonical root producer contract alongside the full [`FoldSchedule`] rows.
+#[derive(Serialize, Deserialize)]
+struct BinaryZkVerifierCatalog {
+    magic: [u8; 8],
+    protocol_epoch: u32,
+    policy_digest: [u8; 32],
+    family_name: String,
+    zk_root_source: CommittedSourceContract,
+    #[serde(with = "serde_bytes")]
+    row_digests: Vec<u8>,
+    rows: Vec<ScheduleCatalogArtifactRowV1>,
 }
 
 /// Wire layout of [`GroupCommitPhaseParams`] in `AKSCVFY2` clear verifier views.
@@ -302,20 +317,12 @@ struct ClearScheduleCatalogArtifactRowV2 {
     schedule: ClearFoldScheduleV2,
 }
 
-impl ClearScheduleCatalogArtifactRowV2 {
-    fn into_profile_and_schedule(
-        self,
-    ) -> Result<(CommittedGroupBatchProfile, FoldSchedule), AkitaError> {
-        let schedule = FoldSchedule::try_from(self.schedule)?;
-        ScheduleCatalogArtifactRowV1 { schedule }.into_profile_and_schedule()
-    }
-}
-
 struct DecodedVerifierViewPayload {
     family_name: String,
     policy_digest: [u8; 32],
+    admission: ScheduleAdmission,
     row_digests: Vec<u8>,
-    rows: Vec<(CommittedGroupBatchProfile, FoldSchedule)>,
+    rows: Vec<FoldSchedule>,
 }
 
 fn decode_verifier_view_payload(
@@ -338,17 +345,18 @@ fn decode_verifier_view_payload(
             let rows = artifact
                 .rows
                 .into_iter()
-                .map(ClearScheduleCatalogArtifactRowV2::into_profile_and_schedule)
+                .map(|row| FoldSchedule::try_from(row.schedule))
                 .collect::<Result<Vec<_>, _>>()?;
             Ok(DecodedVerifierViewPayload {
                 family_name: artifact.family_name,
                 policy_digest: artifact.policy_digest,
+                admission: ScheduleAdmission::Clear,
                 row_digests: artifact.row_digests,
                 rows,
             })
         }
         ScheduleAdmission::ZeroKnowledge(_) => {
-            let (artifact, rest): (BinaryVerifierCatalog<ScheduleCatalogArtifactRowV1>, &[u8]) =
+            let (artifact, rest): (BinaryZkVerifierCatalog, &[u8]) =
                 postcard::take_from_bytes(bytes).map_err(|error| {
                     AkitaError::InvalidSetup(format!("invalid verifier catalog: {error}"))
                 })?;
@@ -357,14 +365,11 @@ fn decode_verifier_view_payload(
                     "verifier catalog has trailing bytes".into(),
                 ));
             }
-            let rows = artifact
-                .rows
-                .into_iter()
-                .map(ScheduleCatalogArtifactRowV1::into_profile_and_schedule)
-                .collect::<Result<Vec<_>, _>>()?;
+            let rows = artifact.rows.into_iter().map(|row| row.schedule).collect();
             Ok(DecodedVerifierViewPayload {
                 family_name: artifact.family_name,
                 policy_digest: artifact.policy_digest,
+                admission: ScheduleAdmission::ZeroKnowledge(artifact.zk_root_source),
                 row_digests: artifact.row_digests,
                 rows,
             })
@@ -426,7 +431,7 @@ impl ValidatedScheduleCatalog {
                 };
                 postcard::to_allocvec(&artifact)
             }
-            ScheduleAdmission::ZeroKnowledge(_) => {
+            ScheduleAdmission::ZeroKnowledge(zk_root_source) => {
                 let rows = selected
                     .into_iter()
                     .map(|row_digest| {
@@ -436,11 +441,12 @@ impl ValidatedScheduleCatalog {
                             })
                     })
                     .collect::<Result<Vec<_>, _>>()?;
-                let artifact = BinaryVerifierCatalog {
+                let artifact = BinaryZkVerifierCatalog {
                     magic: VERIFIER_MAGIC_ZK,
                     protocol_epoch: AKITA_INSTANCE_DESCRIPTOR_VERSION,
                     policy_digest: self.policy_digest,
                     family_name: self.family_name.clone(),
+                    zk_root_source,
                     row_digests,
                     rows,
                 };
@@ -517,6 +523,12 @@ impl ValidatedScheduleCatalog {
             ));
         }
         let artifact = decode_verifier_view_payload(bytes, admission)?;
+        if artifact.admission != admission {
+            return Err(AkitaError::InvalidSetup(format!(
+                "verifier catalog admission {:?} does not match expected admission {:?}",
+                artifact.admission, admission
+            )));
+        }
         if artifact.family_name != expected_family_name
             || artifact.policy_digest != policy_digest(policy)
         {
@@ -545,11 +557,16 @@ impl ValidatedScheduleCatalog {
                 "verifier catalog identities are not a bounded canonical list".into(),
             ));
         }
+        let rows = artifact
+            .rows
+            .into_iter()
+            .map(|schedule| ScheduleCatalogArtifactRowV1 { schedule }.into_profile_and_schedule())
+            .collect::<Result<Vec<_>, _>>()?;
         // The JSON catalog's semantic audit owns the carried rows. No supplied
         // identity can replace the digest computed from a row's validated contents.
         let mut catalog = Self::try_new_admitting(
             artifact.family_name,
-            artifact.rows,
+            rows,
             policy,
             ring_challenge_config,
             admission,
@@ -567,6 +584,7 @@ impl ValidatedScheduleCatalog {
         catalog.catalog_digest = catalog_digest(
             &catalog.family_name,
             catalog.policy_digest,
+            admission,
             row_digests
                 .iter()
                 .copied()

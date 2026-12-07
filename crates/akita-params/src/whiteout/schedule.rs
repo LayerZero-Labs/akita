@@ -23,7 +23,7 @@ use crate::sis::{
     HonestFoldPolicy, HonestFoldPolicySpec, HonestFoldSizingQuery,
 };
 use crate::{
-    CommitmentPayloadMode, CommitmentSliceCount, CommittedGroupParams, FoldSchedule,
+    CommitmentPayloadMode, CommitmentSliceCount, CommittedGroupParams, FoldSchedule, GadgetDigits,
     GroupOpenPhaseParams, InnerCommitSecurityRoute, OpeningMethod,
 };
 use akita_challenges::SparseChallengeConfig;
@@ -167,6 +167,7 @@ impl ZkOpeningSchedule {
         let zk = schedule.zk.ok_or_else(|| {
             AkitaError::UnsupportedSchedule("schedule has no zero-knowledge cut".into())
         })?;
+        let field_bits = root_source.decomposition().field_bits();
         let config = zk.config();
         let cut = zk.cut_level() as usize;
         let after_cut = schedule.recursive_folds.get(cut).ok_or_else(|| {
@@ -236,6 +237,13 @@ impl ZkOpeningSchedule {
                 for (index, group) in params.groups().iter().enumerate() {
                     let sizing = MaskedFoldSizing::for_group(schedule, level, index, root_source)?;
                     let required = sizing.num_digits_fold(target)?;
+                    GadgetDigits::new(group.opening.log_basis_open, group.opening.num_digits_fold)
+                        .validate(field_bits)
+                        .map_err(|error| {
+                            invalid(&format!(
+                                "has invalid fold digits in group {index}: {error}"
+                            ))
+                        })?;
                     if group.opening.num_digits_fold < required {
                         return Err(invalid(&format!(
                             "has {} fold digits in group {index}; its one-shot target needs \
@@ -262,6 +270,25 @@ impl ZkOpeningSchedule {
                 // The cut successor: its own group is the residual commitment
                 // to w_k, hidden by r_a, which the Σ-protocol consumes at the
                 // residual alphabet; the level itself is never folded.
+                own.profile
+                    .inner
+                    .digits
+                    .validate(field_bits)
+                    .map_err(|error| {
+                        invalid(&format!("has invalid residual inner digits: {error}"))
+                    })?;
+                own.profile
+                    .outer
+                    .digits
+                    .validate(field_bits)
+                    .map_err(|error| {
+                        invalid(&format!("has invalid residual outer digits: {error}"))
+                    })?;
+                GadgetDigits::new(own.opening.log_basis_open, own.opening.num_digits_open)
+                    .validate(field_bits)
+                    .map_err(|error| {
+                        invalid(&format!("has invalid residual opening digits: {error}"))
+                    })?;
                 if own.opening.log_basis_open != RESIDUAL_RANDOMNESS_LOG_BASIS {
                     return Err(invalid(
                         "opens the residual commitment at a basis other than 16",
@@ -408,7 +435,7 @@ impl<'a> MaskedFoldSizing<'a> {
     ///
     /// Returns [`AkitaError::UnsupportedSchedule`] for a level that is not a
     /// nonterminal fold or a missing group, and [`AkitaError::InvalidSetup`]
-    /// when the fold's group topology is malformed.
+    /// when the fold's group topology or digit parameters are malformed.
     pub fn for_group(
         schedule: &'a FoldSchedule,
         level: usize,
@@ -422,6 +449,10 @@ impl<'a> MaskedFoldSizing<'a> {
             AkitaError::UnsupportedSchedule(format!("level {level} has no group {group_index}"))
         })?;
         let inner = group.profile.inner.digits;
+        inner.validate(field_bits)?;
+        group.profile.outer.digits.validate(field_bits)?;
+        GadgetDigits::new(group.opening.log_basis_open, group.opening.num_digits_open)
+            .validate(field_bits)?;
         let d_a = group.profile.inner.matrix.ring_dimension();
         let universal = HonestFoldPolicySpec::BalancedSignedDigit(
             BalancedSignedDigitFoldPolicy::universal(field_bits),
@@ -692,5 +723,203 @@ mod tests {
                 "{label}: d_randomness_columns must return Err(InvalidSetup), got {d_rand:?}"
             );
         }
+    }
+
+    fn admissible_synthetic_zk_schedule() -> (FoldSchedule, CommittedSourceContract) {
+        let modulus = crate::SisModulusProfileId::Q128Offset6A23801F;
+        let ring_dim = WhiteoutConfig::DEFAULT.residual_ring_dimension();
+        let challenge = SparseChallengeConfig::production_for_ring_dim(ring_dim)
+            .expect("production challenge for d=128");
+        let source = CommittedSourceContract::try_new(
+            CommittedSourceClass::BalancedSignedDigit,
+            DecompositionParams {
+                log_basis: MASKED_LOG_BASIS,
+                log_commit_bound: 64,
+                log_open_bound: Some(128),
+            },
+        )
+        .expect("valid source contract");
+
+        let mut masked_lp = CommittedGroupParams::params_only(
+            modulus,
+            ring_dim,
+            MASKED_LOG_BASIS,
+            16,
+            16,
+            16,
+            challenge,
+        )
+        .with_decomp(16, 32, 1, 2, 2)
+        .expect("masked level params");
+        masked_lp.own_group_mut().profile.group = crate::PolynomialGroupLayout::singleton(12);
+        masked_lp.own_group_mut().profile.randomness_columns =
+            b_randomness_columns(masked_lp.own_group()).expect("masked B randomness");
+        masked_lp.open_randomness_columns =
+            d_randomness_columns(&masked_lp).expect("masked D randomness");
+        let masked_fold = FoldParams {
+            params: masked_lp,
+            input_witness_len: 4096,
+            output_witness_len: 4096,
+        };
+
+        let mut residual_lp = CommittedGroupParams::params_only(
+            modulus,
+            ring_dim,
+            RESIDUAL_RANDOMNESS_LOG_BASIS,
+            32,
+            32,
+            32,
+            challenge,
+        )
+        .with_decomp(16, 32, 1, 2, 2)
+        .expect("residual level params");
+        residual_lp.payload_mode = CommitmentPayloadMode::Raw;
+        residual_lp.own_group_mut().profile.outer_slice_count = CommitmentSliceCount::ONE;
+        residual_lp.own_group_mut().profile.inner.digits.log_basis = MASKED_LOG_BASIS;
+        residual_lp.own_group_mut().profile.randomness_columns =
+            b_randomness_columns(residual_lp.own_group()).expect("residual B randomness");
+        residual_lp.open_randomness_columns = 0;
+        let residual_fold = FoldParams {
+            params: residual_lp.clone(),
+            input_witness_len: 4096,
+            output_witness_len: 4096,
+        };
+
+        let terminal = TerminalFoldParams {
+            blocks: BlockGeometry::new(16, 16, 1),
+            inner: InnerRoleParams::new(GadgetDigits::new(4, 1), residual_lp.inner().matrix),
+            fold: GadgetDigits::new(4, 3),
+            fold_challenge_config: challenge,
+            response_shape: TerminalResponseShape {
+                layout: TailSegmentLayout {
+                    ring_dimension: ring_dim,
+                    groups: Vec::new(),
+                    logical_num_elems: 0,
+                },
+            },
+            input_witness_len: 4096,
+        };
+
+        let mut schedule = FoldSchedule {
+            root_accumulated_setup_prefix_len: 0,
+            root: masked_fold.clone(),
+            recursive_folds: vec![
+                masked_fold.clone(),
+                masked_fold.clone(),
+                masked_fold,
+                residual_fold,
+            ],
+            terminal,
+            zk: Some(ZkOpeningSchedule::DEFAULT),
+        };
+        let target = ZkOpeningSchedule::DEFAULT
+            .fold_failure_target(1)
+            .expect("one-shot fold target");
+        let root_digits = MaskedFoldSizing::new(&schedule, 0, source)
+            .expect("root sizing")
+            .num_digits_fold(target)
+            .expect("root fold digits");
+        schedule.root.params.own_group_mut().opening.num_digits_fold = root_digits;
+        for level in 1..=(WhiteoutConfig::DEFAULT.cut_level() as usize) {
+            let digits = MaskedFoldSizing::new(&schedule, level, source)
+                .expect("recursive sizing")
+                .num_digits_fold(target)
+                .expect("recursive fold digits");
+            schedule.recursive_folds[level - 1]
+                .params
+                .own_group_mut()
+                .opening
+                .num_digits_fold = digits;
+        }
+
+        let admitted = AdmittedZkSchedule::new(&schedule, source, 1)
+            .expect("synthetic ZK schedule must pass admission before mutation");
+        ResidualGeometry::new(admitted, source.decomposition().field_bits())
+            .expect("synthetic ZK schedule must build residual geometry");
+        (schedule, source)
+    }
+
+    #[test]
+    fn malformed_deserialized_gadget_digits_return_invalid_setup_without_panicking() {
+        let (base, source) = admissible_synthetic_zk_schedule();
+        let cut = ZkOpeningSchedule::DEFAULT.cut_level() as usize;
+        let target = ZkOpeningSchedule::DEFAULT
+            .fold_failure_target(1)
+            .expect("one-shot fold target");
+
+        // 1. Masked recursive fold with canonical groups and inner `log_basis = 129`.
+        let mut bad_inner_json = serde_json::to_value(&base).expect("serialize schedule");
+        bad_inner_json["recursive_folds"][0]["params"]["groups"]["entries"][0]["profile"]
+            ["inner"]["digits"]["log_basis"] = serde_json::json!(129);
+        let bad_inner: FoldSchedule =
+            serde_json::from_value(bad_inner_json).expect("deserialize bad masked inner basis");
+
+        let admit = std::panic::catch_unwind(|| ZkOpeningSchedule::admit(&bad_inner, source, 1));
+        assert!(
+            matches!(admit, Ok(Err(AkitaError::InvalidSetup(_)))),
+            "masked inner log_basis=129: ZkOpeningSchedule::admit must return Err(InvalidSetup), got {admit:?}"
+        );
+        let admitted = std::panic::catch_unwind(|| AdmittedZkSchedule::new(&bad_inner, source, 1));
+        assert!(
+            matches!(admitted, Ok(Err(AkitaError::InvalidSetup(_)))),
+            "masked inner log_basis=129: AdmittedZkSchedule::new must return Err(InvalidSetup), got {admitted:?}"
+        );
+        let sizing =
+            std::panic::catch_unwind(|| MaskedFoldSizing::new(&bad_inner, 1, source).map(|_| ()));
+        assert!(
+            matches!(sizing, Ok(Err(AkitaError::InvalidSetup(_)))),
+            "masked inner log_basis=129: MaskedFoldSizing::new must return Err(InvalidSetup), got {sizing:?}"
+        );
+        let sizing_group = std::panic::catch_unwind(|| {
+            MaskedFoldSizing::for_group(&bad_inner, 1, 0, source).map(|_| ())
+        });
+        assert!(
+            matches!(sizing_group, Ok(Err(AkitaError::InvalidSetup(_)))),
+            "masked inner log_basis=129: MaskedFoldSizing::for_group must return Err(InvalidSetup), got {sizing_group:?}"
+        );
+
+        // 2. Masked fold with opening `log_basis_open = 128`.
+        let mut bad_open_json = serde_json::to_value(&base).expect("serialize schedule");
+        bad_open_json["recursive_folds"][0]["params"]["groups"]["entries"][0]["opening"]
+            ["log_basis_open"] = serde_json::json!(128);
+        let bad_open: FoldSchedule =
+            serde_json::from_value(bad_open_json).expect("deserialize bad masked open basis");
+
+        let open_sizing = std::panic::catch_unwind(|| {
+            MaskedFoldSizing::new(&bad_open, 1, source).and_then(|s| s.num_digits_fold(target))
+        });
+        assert!(
+            matches!(open_sizing, Ok(Err(AkitaError::InvalidSetup(_)))),
+            "masked open log_basis=128: MaskedFoldSizing::new must return Err(InvalidSetup), got {open_sizing:?}"
+        );
+        let open_sizing_group = std::panic::catch_unwind(|| {
+            MaskedFoldSizing::for_group(&bad_open, 1, 0, source)
+                .and_then(|s| s.num_digits_fold(target))
+        });
+        assert!(
+            matches!(open_sizing_group, Ok(Err(AkitaError::InvalidSetup(_)))),
+            "masked open log_basis=128: MaskedFoldSizing::for_group must return Err(InvalidSetup), got {open_sizing_group:?}"
+        );
+
+        // 3. Residual fold (`recursive_folds[cut]`) with inner `log_basis = 129`,
+        // which exceeds `cut_witness_log_basis` yet has no valid signed-digit kernel.
+        let mut bad_residual_json = serde_json::to_value(&base).expect("serialize schedule");
+        bad_residual_json["recursive_folds"][cut]["params"]["groups"]["entries"][0]["profile"]
+            ["inner"]["digits"]["log_basis"] = serde_json::json!(129);
+        let bad_residual: FoldSchedule = serde_json::from_value(bad_residual_json)
+            .expect("deserialize bad residual inner basis");
+
+        let residual_admit =
+            std::panic::catch_unwind(|| ZkOpeningSchedule::admit(&bad_residual, source, 1));
+        assert!(
+            matches!(residual_admit, Ok(Err(AkitaError::InvalidSetup(_)))),
+            "residual inner log_basis=129: ZkOpeningSchedule::admit must return Err(InvalidSetup), got {residual_admit:?}"
+        );
+        let residual_admitted =
+            std::panic::catch_unwind(|| AdmittedZkSchedule::new(&bad_residual, source, 1));
+        assert!(
+            matches!(residual_admitted, Ok(Err(AkitaError::InvalidSetup(_)))),
+            "residual inner log_basis=129: AdmittedZkSchedule::new must return Err(InvalidSetup), got {residual_admitted:?}"
+        );
     }
 }

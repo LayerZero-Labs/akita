@@ -569,6 +569,56 @@ impl CommitmentConfig for TestZkOneHot {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+struct TestZkOneHotAltDefaultBasis;
+
+impl CommitmentConfig for TestZkOneHotAltDefaultBasis {
+    type Field = <OneHot as CommitmentConfig>::Field;
+    type ExtField = <OneHot as CommitmentConfig>::ExtField;
+
+    const RING_DIMENSION_SCHEDULE: akita_config::RingDimensionSchedule =
+        OneHot::RING_DIMENSION_SCHEDULE;
+    const EXT_DEGREE: usize = OneHot::EXT_DEGREE;
+    const IS_ZK: bool = true;
+
+    fn schedule_family_name() -> &'static str {
+        OneHot::schedule_family_name()
+    }
+
+    fn decomposition() -> akita_params::DecompositionParams {
+        akita_params::DecompositionParams {
+            log_basis: OneHot::decomposition().log_basis + 1,
+            ..OneHot::decomposition()
+        }
+    }
+
+    fn ring_challenge_config(
+        d: usize,
+    ) -> Result<akita_challenges::SparseChallengeConfig, AkitaError> {
+        OneHot::ring_challenge_config(d)
+    }
+
+    fn sis_modulus_profile() -> akita_params::SisModulusProfileId {
+        OneHot::sis_modulus_profile()
+    }
+
+    fn opening_basis_range() -> (u32, u32) {
+        OneHot::opening_basis_range()
+    }
+
+    fn inner_basis_range() -> (u32, u32) {
+        OneHot::inner_basis_range()
+    }
+
+    fn committed_source_class() -> CommittedSourceClass {
+        OneHot::committed_source_class()
+    }
+
+    fn recursive_setup_planning() -> bool {
+        OneHot::recursive_setup_planning()
+    }
+}
+
 #[test]
 fn trusted_schedule_catalog_enforces_zk_admission_mode_and_root_source_contract() {
     let chunking = ChunkedWitnessCfg::default_non_chunked();
@@ -596,6 +646,12 @@ fn trusted_schedule_catalog_enforces_zk_admission_mode_and_root_source_contract(
     )
     .expect("clear catalog");
     let clear_json = clear_catalog.to_artifact_bytes().expect("clear JSON");
+    assert!(
+        !std::str::from_utf8(&clear_json)
+            .expect("UTF-8 clear JSON")
+            .contains("\"zk_root_source\""),
+        "clear JSON artifact must omit zk_root_source"
+    );
     let clear_sel = clear_catalog.rows().next().unwrap().selection();
     let clear_view = clear_catalog
         .to_verifier_view(&[clear_sel])
@@ -635,21 +691,30 @@ fn trusted_schedule_catalog_enforces_zk_admission_mode_and_root_source_contract(
         matches!(clear_err, AkitaError::InvalidSetup(ref msg) if msg.contains("admission")),
         "unexpected error: {clear_err:?}"
     );
-    assert!(TrustedScheduleCatalog::<OneHot>::from_artifact_bytes(&zk_json, chunking).is_err());
+    let clear_json_err = TrustedScheduleCatalog::<OneHot>::from_artifact_bytes(&zk_json, chunking)
+        .expect_err("clear config must reject ZK JSON");
+    assert!(
+        matches!(clear_json_err, AkitaError::InvalidSetup(ref msg) if msg.contains("admission")),
+        "unexpected error: {clear_json_err:?}"
+    );
     assert!(TrustedScheduleCatalog::<OneHot>::from_verifier_view(&zk_view, chunking).is_err());
 
     // ZK config (`IS_ZK == true`) must accept the matching ZK catalog, JSON,
     // and verifier view, and reject the clear equivalents.
-    let bound_zk = TrustedScheduleCatalog::<TestZkOneHot>::new(zk_catalog, chunking)
+    let bound_zk = TrustedScheduleCatalog::<TestZkOneHot>::new(zk_catalog.clone(), chunking)
         .expect("ZK config binds matching ZK catalog");
     assert_eq!(
         bound_zk.admission(),
         ScheduleAdmission::ZeroKnowledge(source)
     );
-    TrustedScheduleCatalog::<TestZkOneHot>::from_artifact_bytes(&zk_json, chunking)
-        .expect("ZK config loads matching ZK JSON artifact");
-    TrustedScheduleCatalog::<TestZkOneHot>::from_verifier_view(&zk_view, chunking)
-        .expect("ZK config loads matching ZK verifier view");
+    let bound_zk_json =
+        TrustedScheduleCatalog::<TestZkOneHot>::from_artifact_bytes(&zk_json, chunking)
+            .expect("ZK config loads matching ZK JSON artifact");
+    assert_eq!(bound_zk_json.catalog_digest(), zk_catalog.catalog_digest());
+    let bound_zk_view =
+        TrustedScheduleCatalog::<TestZkOneHot>::from_verifier_view(&zk_view, chunking)
+            .expect("ZK config loads matching ZK verifier view");
+    assert_eq!(bound_zk_view.catalog_digest(), zk_catalog.catalog_digest());
 
     let zk_err = TrustedScheduleCatalog::<TestZkOneHot>::new(clear_catalog, chunking)
         .expect_err("ZK config must reject clear catalog");
@@ -657,15 +722,200 @@ fn trusted_schedule_catalog_enforces_zk_admission_mode_and_root_source_contract(
         matches!(zk_err, AkitaError::InvalidSetup(ref msg) if msg.contains("admission")),
         "unexpected error: {zk_err:?}"
     );
+    let zk_clear_json_err =
+        TrustedScheduleCatalog::<TestZkOneHot>::from_artifact_bytes(&clear_json, chunking)
+            .expect_err("ZK config must reject clear JSON");
     assert!(
-        TrustedScheduleCatalog::<TestZkOneHot>::from_artifact_bytes(&clear_json, chunking).is_err()
+        matches!(zk_clear_json_err, AkitaError::InvalidSetup(ref msg) if msg.contains("admission")),
+        "unexpected error: {zk_clear_json_err:?}"
     );
     assert!(
         TrustedScheduleCatalog::<TestZkOneHot>::from_verifier_view(&clear_view, chunking).is_err()
     );
 
-    // A ZK catalog admitted under a different root producer contract must also
-    // be rejected by `TestZkOneHot`.
+    // Stripping `zk_root_source` from a ZK JSON artifact must be rejected
+    // before row admission.
+    let zk_json_str = std::str::from_utf8(&zk_json).expect("UTF-8 ZK JSON");
+    let zk_field_start = zk_json_str
+        .find("  \"zk_root_source\":")
+        .expect("ZK JSON contains zk_root_source");
+    let rows_field_start = zk_json_str[zk_field_start..]
+        .find("  \"rows\":")
+        .expect("ZK JSON contains rows after zk_root_source")
+        + zk_field_start;
+    let stripped_zk_json = format!(
+        "{}{}",
+        &zk_json_str[..zk_field_start],
+        &zk_json_str[rows_field_start..]
+    );
+    let stripped_err = TrustedScheduleCatalog::<TestZkOneHot>::from_artifact_bytes(
+        stripped_zk_json.as_bytes(),
+        chunking,
+    )
+    .expect_err("ZK config must reject ZK JSON missing zk_root_source");
+    assert!(
+        matches!(stripped_err, AkitaError::InvalidSetup(ref msg) if msg.contains("admission")),
+        "unexpected error: {stripped_err:?}"
+    );
+
+    // Construct a second valid producer contract differing ONLY in default
+    // `decomposition.log_basis` so the exact same family, policy, and ZK row
+    // pass numerical sizing under both contracts.
+    let contract_b = TestZkOneHotAltDefaultBasis::committed_source_contract()
+        .expect("alternate-basis producer contract");
+    assert_ne!(contract_b, source);
+    let contract_b_same_policy_catalog = ValidatedScheduleCatalog::try_new_admitting(
+        OneHot::schedule_family_name(),
+        [(zk_profiles.clone(), zk.clone())],
+        &policy,
+        OneHot::ring_challenge_config,
+        ScheduleAdmission::ZeroKnowledge(contract_b),
+    )
+    .expect("same ZK row passes numerical sizing under contract B");
+    assert_ne!(
+        contract_b_same_policy_catalog.catalog_digest(),
+        zk_catalog.catalog_digest(),
+        "ZK catalog digest must bind the root producer contract"
+    );
+    let contract_b_same_policy_json = contract_b_same_policy_catalog
+        .to_artifact_bytes()
+        .expect("export ZK JSON under contract B");
+    let contract_b_same_policy_sel = contract_b_same_policy_catalog
+        .rows()
+        .next()
+        .unwrap()
+        .selection();
+    let contract_b_same_policy_view = contract_b_same_policy_catalog
+        .to_verifier_view(&[contract_b_same_policy_sel])
+        .expect("export ZK verifier view under contract B");
+    assert_ne!(contract_b_same_policy_json, zk_json);
+    assert_ne!(contract_b_same_policy_view, zk_view);
+
+    // All three `TrustedScheduleCatalog` entry points under contract A
+    // (`TestZkOneHot`) must reject contract B's catalog, JSON, and `AKSCVFY3`
+    // view even though family, policy digest, and row sizing all match.
+    for (label, err) in [
+        (
+            "new",
+            TrustedScheduleCatalog::<TestZkOneHot>::new(
+                contract_b_same_policy_catalog.clone(),
+                chunking,
+            )
+            .expect_err("new must reject mismatched ZK root producer contract"),
+        ),
+        (
+            "from_artifact_bytes",
+            TrustedScheduleCatalog::<TestZkOneHot>::from_artifact_bytes(
+                &contract_b_same_policy_json,
+                chunking,
+            )
+            .expect_err("from_artifact_bytes must reject mismatched ZK root producer contract"),
+        ),
+        (
+            "from_verifier_view",
+            TrustedScheduleCatalog::<TestZkOneHot>::from_verifier_view(
+                &contract_b_same_policy_view,
+                chunking,
+            )
+            .expect_err("from_verifier_view must reject mismatched ZK root producer contract"),
+        ),
+    ] {
+        assert!(
+            matches!(err, AkitaError::InvalidSetup(ref msg) if msg.contains("admission")),
+            "{label}: unexpected error {err:?}"
+        );
+    }
+
+    // All three entry points accept the exact same catalog and encodings under
+    // contract B.
+    contract_b_same_policy_catalog
+        .validate_binding_admitting(
+            OneHot::schedule_family_name(),
+            &policy,
+            OneHot::ring_challenge_config,
+            ScheduleAdmission::ZeroKnowledge(contract_b),
+        )
+        .expect("validate_binding_admitting accepts matching contract B");
+    let decoded_b_json = ValidatedScheduleCatalog::from_artifact_bytes_admitting(
+        &contract_b_same_policy_json,
+        OneHot::schedule_family_name(),
+        &policy,
+        OneHot::ring_challenge_config,
+        ScheduleAdmission::ZeroKnowledge(contract_b),
+    )
+    .expect("JSON loader accepts matching contract B");
+    assert_eq!(
+        decoded_b_json.catalog_digest(),
+        contract_b_same_policy_catalog.catalog_digest()
+    );
+    assert_eq!(
+        decoded_b_json.admission(),
+        ScheduleAdmission::ZeroKnowledge(contract_b)
+    );
+    let decoded_b_view = ValidatedScheduleCatalog::from_verifier_view_admitting(
+        &contract_b_same_policy_view,
+        OneHot::schedule_family_name(),
+        &policy,
+        OneHot::ring_challenge_config,
+        ScheduleAdmission::ZeroKnowledge(contract_b),
+    )
+    .expect("AKSCVFY3 loader accepts matching contract B");
+    assert_eq!(
+        decoded_b_view.catalog_digest(),
+        contract_b_same_policy_catalog.catalog_digest()
+    );
+    assert_eq!(
+        decoded_b_view.admission(),
+        ScheduleAdmission::ZeroKnowledge(contract_b)
+    );
+
+    // And a `TrustedScheduleCatalog` for `TestZkOneHotAltDefaultBasis` accepts
+    // its own contract-B catalog across all three entry points while
+    // `TestZkOneHot` rejects all three.
+    let policy_b = policy_of::<TestZkOneHotAltDefaultBasis>(chunking);
+    let catalog_b = ValidatedScheduleCatalog::try_new_admitting(
+        TestZkOneHotAltDefaultBasis::schedule_family_name(),
+        [(zk_profiles, zk)],
+        &policy_b,
+        TestZkOneHotAltDefaultBasis::ring_challenge_config,
+        ScheduleAdmission::ZeroKnowledge(contract_b),
+    )
+    .expect("ZK catalog for TestZkOneHotAltDefaultBasis");
+    let json_b = catalog_b.to_artifact_bytes().expect("JSON for contract B");
+    let sel_b = catalog_b.rows().next().unwrap().selection();
+    let view_b = catalog_b
+        .to_verifier_view(&[sel_b])
+        .expect("AKSCVFY3 view for contract B");
+    assert_eq!(
+        TrustedScheduleCatalog::<TestZkOneHotAltDefaultBasis>::new(catalog_b.clone(), chunking)
+            .expect("contract B config accepts via new")
+            .catalog_digest(),
+        catalog_b.catalog_digest()
+    );
+    assert_eq!(
+        TrustedScheduleCatalog::<TestZkOneHotAltDefaultBasis>::from_artifact_bytes(
+            &json_b, chunking
+        )
+        .expect("contract B config accepts via from_artifact_bytes")
+        .catalog_digest(),
+        catalog_b.catalog_digest()
+    );
+    assert_eq!(
+        TrustedScheduleCatalog::<TestZkOneHotAltDefaultBasis>::from_verifier_view(
+            &view_b, chunking
+        )
+        .expect("contract B config accepts via from_verifier_view")
+        .catalog_digest(),
+        catalog_b.catalog_digest()
+    );
+    assert!(TrustedScheduleCatalog::<TestZkOneHot>::new(catalog_b, chunking).is_err());
+    assert!(
+        TrustedScheduleCatalog::<TestZkOneHot>::from_artifact_bytes(&json_b, chunking).is_err()
+    );
+    assert!(TrustedScheduleCatalog::<TestZkOneHot>::from_verifier_view(&view_b, chunking).is_err());
+
+    // A ZK catalog admitted under a different source class must also be
+    // rejected across all three entry points by `TestZkOneHot`.
     let other_source = CommittedSourceContract::try_new(
         CommittedSourceClass::BalancedSignedDigit,
         OneHot::decomposition(),
@@ -693,12 +943,35 @@ fn trusted_schedule_catalog_enforces_zk_admission_mode_and_root_source_contract(
         ScheduleAdmission::ZeroKnowledge(other_source),
     )
     .expect("ZK catalog under alternate root source");
-    let source_err = TrustedScheduleCatalog::<TestZkOneHot>::new(other_zk_catalog, chunking)
-        .expect_err("ZK config must reject ZK catalog with mismatched root producer contract");
-    assert!(
-        matches!(source_err, AkitaError::InvalidSetup(ref msg) if msg.contains("admission")),
-        "unexpected error: {source_err:?}"
-    );
+    let other_zk_json = other_zk_catalog
+        .to_artifact_bytes()
+        .expect("alternate source ZK JSON");
+    let other_zk_sel = other_zk_catalog.rows().next().unwrap().selection();
+    let other_zk_view = other_zk_catalog
+        .to_verifier_view(&[other_zk_sel])
+        .expect("alternate source ZK view");
+    for (label, err) in [
+        (
+            "new",
+            TrustedScheduleCatalog::<TestZkOneHot>::new(other_zk_catalog, chunking)
+                .expect_err("ZK config must reject ZK catalog with mismatched source class"),
+        ),
+        (
+            "from_artifact_bytes",
+            TrustedScheduleCatalog::<TestZkOneHot>::from_artifact_bytes(&other_zk_json, chunking)
+                .expect_err("ZK config must reject ZK JSON with mismatched source class"),
+        ),
+        (
+            "from_verifier_view",
+            TrustedScheduleCatalog::<TestZkOneHot>::from_verifier_view(&other_zk_view, chunking)
+                .expect_err("ZK config must reject ZK view with mismatched source class"),
+        ),
+    ] {
+        assert!(
+            matches!(err, AkitaError::InvalidSetup(ref msg) if msg.contains("admission")),
+            "{label}: unexpected error {err:?}"
+        );
+    }
 }
 
 #[test]
