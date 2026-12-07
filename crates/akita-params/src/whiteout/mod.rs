@@ -1,9 +1,26 @@
-//! Validated zero-knowledge (Whiteout) configuration parameters.
+//! Validated zero-knowledge (Whiteout) configuration, opening schedules,
+//! hiding-randomness sizing, and residual commitment geometry.
 //!
 //! Extension seam: zero knowledge (akita#120). Holds the tunable Phase 1
-//! operating point and derives the exact Σ-binding radius, certified minimum
-//! rank, and one-shot fold failure target without pulling any prover or RNG
-//! dependencies into `akita-params`.
+//! operating point ([`WhiteoutConfig`]), schedule admission
+//! ([`ZkOpeningSchedule`]), leftover-hash-lemma randomness sizing
+//! ([`hiding_randomness_columns`]), and residual geometry
+//! ([`ResidualGeometry`]) without pulling any prover or RNG dependencies into
+//! `akita-params`.
+
+mod hiding;
+mod residual;
+mod schedule;
+
+pub use hiding::{
+    b_randomness_columns, d_randomness_columns, hiding_randomness_columns, DigitAlphabet,
+    HiddenImage, HiddenRows, HIDING_SECURITY_BITS,
+};
+pub use residual::ResidualGeometry;
+pub use schedule::{
+    witness_group_count, AdmittedZkSchedule, MaskedFoldSizing, ZkOpeningSchedule, MASKED_LOG_BASIS,
+    RESIDUAL_RANDOMNESS_LOG_BASIS,
+};
 
 use akita_error::AkitaError;
 

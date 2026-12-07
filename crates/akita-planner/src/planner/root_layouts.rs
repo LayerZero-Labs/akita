@@ -7,6 +7,7 @@ pub(crate) struct PreparedRootFinalGroup {
     opening_batch: OpeningClaimsLayout,
     field_bits: u32,
     extension_degree: usize,
+    hiding: bool,
 }
 
 impl PreparedRootFinalGroup {
@@ -20,8 +21,21 @@ impl PreparedRootFinalGroup {
         candidate_log_basis_inner: u32,
         candidate_log_basis_open: u32,
         guide: Option<crate::schedule_params::CandidateLayoutGuide>,
+        masking: crate::schedule_params::LevelMasking,
     ) -> Result<Self, AkitaError> {
         dimensions.validate_role_projection()?;
+        // A masked root opens every group at base 8; admission refuses anything
+        // else.
+        if masking.hiding() && candidate_log_basis_open != akita_params::whiteout::MASKED_LOG_BASIS
+        {
+            return Ok(Self {
+                candidates_by_split: Vec::new(),
+                opening_batch: key.opening_layout()?,
+                field_bits: policy.decomposition.field_bits(),
+                extension_degree: policy.claim_ext_degree,
+                hiding: masking.hiding(),
+            });
+        }
         opening.validate_for(policy.claim_ext_degree, dimensions)?;
         let field_bits = policy.decomposition.field_bits();
         let alpha = dimensions.d_a().trailing_zeros() as usize;
@@ -32,6 +46,7 @@ impl PreparedRootFinalGroup {
                 opening_batch: key.opening_layout()?,
                 field_bits,
                 extension_degree: policy.claim_ext_degree,
+                hiding: masking.hiding(),
             });
         }
         let candidate_ctx = MultiGroupRootCandidateCtx {
@@ -42,6 +57,7 @@ impl PreparedRootFinalGroup {
             final_num_vars: key.final_group.num_vars(),
             main_num_polys: key.final_group.num_polynomials(),
             source: crate::schedule_params::root_inner_basis_source(final_source_contract),
+            masking,
         };
         let opening_batch = key.opening_layout()?;
         let min_block_index_bits: usize = if reduced_vars >= 3 { 1 } else { 0 };
@@ -122,6 +138,7 @@ impl PreparedRootFinalGroup {
             opening_batch,
             field_bits,
             extension_degree: policy.claim_ext_degree,
+            hiding: masking.hiding(),
         })
     }
 
@@ -137,7 +154,7 @@ impl PreparedRootFinalGroup {
         for prototypes in &self.candidates_by_split {
             let mut slices = Vec::new();
             for main in prototypes {
-                let Some(params) = producers.combine_with(main)? else {
+                let Some(params) = producers.combine_with(main, self.hiding)? else {
                     continue;
                 };
                 if params.compression_sources_supported()? {
@@ -176,6 +193,7 @@ pub(super) struct MultiGroupRootCandidateCtx<'a> {
     pub(super) final_num_vars: usize,
     pub(super) main_num_polys: usize,
     pub(super) source: crate::InnerBasisSource,
+    pub(super) masking: crate::schedule_params::LevelMasking,
 }
 
 pub(super) struct RootFinalGroupCandidateInput {
@@ -258,6 +276,7 @@ pub(super) fn root_final_group_level_params_candidate(
         width_s,
         num_digits_outer,
         modeled_linf_cap: None,
+        masking: ctx.masking,
     })?
     else {
         return Ok(None);
@@ -287,15 +306,23 @@ pub(super) fn root_final_group_level_params_candidate(
     ) else {
         return Ok(None);
     };
-    let Ok(open_commit_matrix) =
-        OpenCommitMatrixParams::try_new_with_min_rank(open_key, main_d_width)
+    let Some((open_commit_matrix, open_randomness_columns)) =
+        crate::schedule_params::price_with_hiding_randomness(
+            ctx.masking.hiding(),
+            main_d_width,
+            dimensions.d_d(),
+            policy.sis_modulus_profile,
+            log_basis_open,
+            |width| OpenCommitMatrixParams::try_new_with_min_rank(open_key, width).ok(),
+            OpenCommitMatrixParams::output_rank,
+        )?
     else {
         return Ok(None);
     };
 
     let groups = vec![akita_params::GroupOpenPhaseParams {
         profile: akita_params::GroupCommitPhaseParams {
-            randomness_columns: 0,
+            randomness_columns: ab_candidate.outer_randomness_columns,
             version: akita_params::GroupCommitPhaseParams::VERSION,
             group: akita_params::PolynomialGroupLayout::new(ctx.final_num_vars, ctx.main_num_polys),
             blocks: akita_params::BlockGeometry::new(
@@ -322,7 +349,7 @@ pub(super) fn root_final_group_level_params_candidate(
         },
         setup_natural_len: None,
     }];
-    let params = CommittedGroupParams::try_new(
+    let mut params = CommittedGroupParams::try_new(
         groups,
         open_commit_matrix,
         akita_params::CommitmentPayloadMode::Compressed,
@@ -338,6 +365,7 @@ pub(super) fn root_final_group_level_params_candidate(
         // schedule-level chunk policy is applied.
         akita_params::ChunkedWitnessCfg::default(),
     )?;
+    params.open_randomness_columns = open_randomness_columns;
 
     Ok(Some(params))
 }

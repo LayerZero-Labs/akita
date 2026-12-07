@@ -15,8 +15,9 @@ pub(crate) use root_openings::smallest_witness_root_candidates;
 use akita_error::{checked, AkitaError};
 use akita_params::sis::{
     decomposed_s_block_ring_count, num_digits_open, rounded_up_collision_inf_norm,
-    rounded_up_role_a_inf_norm, CommittedSourceContract, FoldFailureTarget, HonestFoldPolicy,
-    HonestFoldSizingQuery, OpenCommitMatrixParams, SisMatrixRole,
+    rounded_up_role_a_inf_norm, BalancedSignedDigitFoldPolicy, CommittedSourceContract,
+    FoldWitnessNorms, HonestFoldPolicy, HonestFoldSizingQuery, OpenCommitMatrixParams,
+    SisMatrixRole,
 };
 use akita_params::ScheduleLookupKey;
 use akita_params::{
@@ -58,6 +59,7 @@ pub(crate) struct ScheduleSearchOptions<'a> {
     pub(crate) relation_mode_filter: super::schedule_params::RelationModeFilter,
     pub(crate) root_main_constraint: Option<&'a CommittedGroupParams>,
     pub(crate) adaptation_guide: Option<&'a akita_params::FoldSchedule>,
+    pub(crate) zk: Option<super::schedule_params::ZkSearch>,
     #[cfg(test)]
     pub(crate) query_prefix_count: u64,
 }
@@ -69,6 +71,7 @@ impl ScheduleSearchOptions<'_> {
             relation_mode_filter: super::schedule_params::RelationModeFilter::All,
             root_main_constraint: None,
             adaptation_guide: None,
+            zk: None,
             #[cfg(test)]
             query_prefix_count: 0,
         }
@@ -113,11 +116,36 @@ fn materialize_precommitted_group_for_open_basis(
     opening: PlannerOpeningCandidate,
     shared_opening_ring_dimension: usize,
     log_basis_open: u32,
+    masking: crate::schedule_params::LevelMasking,
 ) -> Result<Option<GroupOpenPhaseParams>, AkitaError> {
-    let honest_fold_policy = source_contract
-        .class()
-        .honest_fold_policy(source_contract.decomposition().field_bits());
+    let field_bits = source_contract.decomposition().field_bits();
     let ring_dimension = layout.inner.matrix.ring_dimension();
+    let group_claims = layout.group.num_polynomials();
+    // A masked root sizes a precommitted group by the universal balanced
+    // policy on its inner digit alphabet, the bound zero-knowledge admission
+    // recomputes without the producer contract, which no row records.
+    let (honest_fold_policy, witness_norms) = if masking.hiding() {
+        (
+            akita_params::sis::HonestFoldPolicySpec::BalancedSignedDigit(
+                BalancedSignedDigitFoldPolicy::universal(field_bits),
+            ),
+            FoldWitnessNorms::bounded(layout.inner.digits.log_basis, ring_dimension),
+        )
+    } else {
+        (
+            source_contract.class().honest_fold_policy(field_bits),
+            source_contract
+                .source_norms(
+                    layout.inner.digits.log_basis,
+                    layout.inner.digits.num_digits,
+                    ring_dimension,
+                    akita_error::checked::pow2(layout.group.num_vars())
+                        .and_then(|len| len.checked_mul(group_claims))
+                        .ok_or_else(|| AkitaError::InvalidSetup("source length overflow".into()))?,
+                )?
+                .fold_witness,
+        )
+    };
     opening.validate_for(
         policy.claim_ext_degree,
         CommitmentRingDims {
@@ -134,7 +162,6 @@ fn materialize_precommitted_group_for_open_basis(
         .checked_mul(ring_dimension)
         .and_then(|count| count.checked_mul(num_chunks))
         .ok_or_else(|| AkitaError::InvalidSetup("precommitted fold width overflow".into()))?;
-    let group_claims = layout.group.num_polynomials();
     let num_digits_fold = honest_fold_policy.num_digits_fold(HonestFoldSizingQuery {
         ring_dimension,
         challenge_dimension: opening.challenge_dimension(ring_dimension),
@@ -146,19 +173,10 @@ fn materialize_precommitted_group_for_open_basis(
 
         num_chunks,
         num_fold_coeffs,
-        witness_norms: source_contract
-            .source_norms(
-                layout.inner.digits.log_basis,
-                layout.inner.digits.num_digits,
-                ring_dimension,
-                akita_error::checked::pow2(layout.group.num_vars())
-                    .and_then(|len| len.checked_mul(group_claims))
-                    .ok_or_else(|| AkitaError::InvalidSetup("source length overflow".into()))?,
-            )?
-            .fold_witness,
+        witness_norms,
         log_basis_response: log_basis_open,
         challenge_config: &opening.challenge_config(),
-        failure_target: FoldFailureTarget::PerAttempt,
+        failure_target: masking.failure_target(),
     })?;
     let Some(required_a_bound) = rounded_up_role_a_inf_norm(
         policy.sis_security_policy,
@@ -190,7 +208,7 @@ fn materialize_precommitted_group_for_open_basis(
     {
         return Ok(None);
     }
-    GroupOpenPhaseParams::admit(
+    let group = GroupOpenPhaseParams::admit(
         *layout,
         num_digits_fold,
         PrecommittedGroupAdmissionPolicy {
@@ -203,8 +221,15 @@ fn materialize_precommitted_group_for_open_basis(
         opening.method(),
         opening.challenge_config(),
         log_basis_open,
-    )
-    .map(Some)
+    )?;
+    // A frozen precommit is committed before planning, so a masked root can
+    // only use one whose hiding randomness admission accepts.
+    if masking.hiding()
+        && group.profile.randomness_columns != akita_params::whiteout::b_randomness_columns(&group)?
+    {
+        return Ok(None);
+    }
+    Ok(Some(group))
 }
 
 pub(crate) fn root_batch_next_w_len(
@@ -236,6 +261,7 @@ impl PreparedRootProducers {
         opening: PlannerOpeningCandidate,
         precommitted_class_openings: &[PlannerOpeningCandidate],
         candidate_log_basis_open: u32,
+        masking: crate::schedule_params::LevelMasking,
     ) -> Result<Option<Self>, AkitaError> {
         dimensions.validate_role_projection()?;
         opening.validate_for(policy.claim_ext_degree, dimensions)?;
@@ -277,6 +303,7 @@ impl PreparedRootProducers {
                 opening,
                 shared_opening_ring_dimension,
                 candidate_log_basis_open,
+                masking,
             )?
             else {
                 return Ok(None);
@@ -322,17 +349,30 @@ impl PreparedRootProducers {
     fn combine_with(
         &self,
         main: &CommittedGroupParams,
+        hiding: bool,
     ) -> Result<Option<CommittedGroupParams>, AkitaError> {
         if self.groups.is_empty() {
             return Ok(Some(main.clone()));
         }
-        let width = main
+        let main_message_width = main
             .open_matrix
             .input_width()
+            .checked_sub(main.open_randomness_columns)
+            .ok_or_else(|| AkitaError::InvalidSetup("root batch D randomness underflow".into()))?;
+        let message_width = main_message_width
             .checked_add(self.d_width)
             .ok_or_else(|| AkitaError::InvalidSetup("root batch D width overflow".into()))?;
-        let Ok(matrix) =
-            OpenCommitMatrixParams::try_new_with_min_rank(main.open_matrix.sis_table_key(), width)
+        let open_key = main.open_matrix.sis_table_key();
+        let Some((matrix, open_randomness_columns)) =
+            crate::schedule_params::price_with_hiding_randomness(
+                hiding,
+                message_width,
+                main.role_dims().d_d(),
+                open_key.modulus_profile,
+                main.open().digits.log_basis,
+                |width| OpenCommitMatrixParams::try_new_with_min_rank(open_key, width).ok(),
+                OpenCommitMatrixParams::output_rank,
+            )?
         else {
             return Ok(None);
         };
@@ -351,6 +391,7 @@ impl PreparedRootProducers {
             akita_params::ChunkedWitnessCfg::default(),
         )?;
         params.witness_chunk = main.witness_chunk;
+        params.open_randomness_columns = open_randomness_columns;
         Ok(Some(params))
     }
 }
@@ -520,6 +561,102 @@ pub fn find_schedule_for_test_relation_mode(
     )
 }
 
+/// Plan a zero-knowledge schedule bound to `zk`'s validated
+/// [`akita_params::WhiteoutConfig`].
+///
+/// At every masked level (`0..=zk.cut_level()`), the planner sizes each group's
+/// fold digits for [`akita_params::whiteout::ZkOpeningSchedule::fold_failure_target`]
+/// with no modeled cap, gives the level's witness-carrying B slices and its D
+/// image hiding randomness sized by
+/// [`akita_params::whiteout::hiding_randomness_columns`], and admits only the
+/// ℓ∞ route. At the residual level (`zk.cut_level() + 1`), it selects uniform
+/// ring dimension `zk.residual_ring_dimension()`, raw payload, single outer
+/// slice, base-16 hiding randomness `r_a`, and Σ-binding ranks for
+/// `zk.response_digits()`. The result carries `zk` and passes
+/// [`akita_params::whiteout::ZkOpeningSchedule::admit`].
+///
+/// The search prices every fold response at the clear nonce width, so it may
+/// rank candidates by up to two nonce bytes per masked level more than the
+/// one-shot plan sends.
+pub fn find_zk_schedule(
+    key: &ScheduleLookupKey,
+    final_source_contract: CommittedSourceContract,
+    precommitted_source_contracts: &[CommittedSourceContract],
+    policy: &PlannerPolicy,
+    ring_challenge_config: impl Fn(usize) -> Result<akita_challenges::SparseChallengeConfig, AkitaError>,
+    zk: akita_params::whiteout::ZkOpeningSchedule,
+) -> Result<PlannedFoldSchedule, AkitaError> {
+    find_zk_schedule_with(
+        key,
+        final_source_contract,
+        precommitted_source_contracts,
+        policy,
+        ring_challenge_config,
+        super::schedule_params::ZkSearch {
+            schedule: zk,
+            root_offload: super::schedule_params::RootOffload::Priced,
+        },
+    )
+}
+
+/// [`find_zk_schedule`] whose masked level 1 consumes the root's setup as a
+/// setup prefix: the search drops the direct root edge and keeps every other
+/// rule (the offloaded edge must still lower the first direct setup).
+///
+/// # Errors
+///
+/// As [`find_zk_schedule`]; [`AkitaError::UnsupportedSchedule`] when no
+/// admissible row offloads the root.
+#[cfg(any(test, feature = "test-support"))]
+pub fn find_zk_schedule_offloading_the_root_for_test(
+    key: &ScheduleLookupKey,
+    final_source_contract: CommittedSourceContract,
+    precommitted_source_contracts: &[CommittedSourceContract],
+    policy: &PlannerPolicy,
+    ring_challenge_config: impl Fn(usize) -> Result<akita_challenges::SparseChallengeConfig, AkitaError>,
+    zk: akita_params::whiteout::ZkOpeningSchedule,
+) -> Result<PlannedFoldSchedule, AkitaError> {
+    find_zk_schedule_with(
+        key,
+        final_source_contract,
+        precommitted_source_contracts,
+        policy,
+        ring_challenge_config,
+        super::schedule_params::ZkSearch {
+            schedule: zk,
+            root_offload: super::schedule_params::RootOffload::Forced,
+        },
+    )
+}
+
+fn find_zk_schedule_with(
+    key: &ScheduleLookupKey,
+    final_source_contract: CommittedSourceContract,
+    precommitted_source_contracts: &[CommittedSourceContract],
+    policy: &PlannerPolicy,
+    ring_challenge_config: impl Fn(usize) -> Result<akita_challenges::SparseChallengeConfig, AkitaError>,
+    zk: super::schedule_params::ZkSearch,
+) -> Result<PlannedFoldSchedule, AkitaError> {
+    let mut planned = find_schedule_in_relation_order(
+        key,
+        final_source_contract,
+        precommitted_source_contracts,
+        policy,
+        ring_challenge_config,
+        ScheduleSearchOptions {
+            zk: Some(zk),
+            ..ScheduleSearchOptions::canonical()
+        },
+    )?;
+    planned.schedule.zk = Some(zk.schedule);
+    akita_params::whiteout::ZkOpeningSchedule::admit(
+        &planned.schedule,
+        final_source_contract,
+        policy.claim_ext_degree,
+    )?;
+    Ok(planned)
+}
+
 /// Canonical schedule search with an internal traversal-order seam used to
 /// prove that candidate enumeration does not affect selection.
 pub(crate) fn find_schedule_in_relation_order(
@@ -612,6 +749,7 @@ pub(crate) fn find_schedule_in_relation_order(
             level_zero_is_root: true,
             relation_traversal_order: options.relation_traversal_order,
             relation_mode_filter: options.relation_mode_filter,
+            zk: options.zk,
         };
         let mut memo = ScheduleMemo::new();
         let suffix_started = diagnostics.map(|_| Instant::now());
@@ -745,3 +883,6 @@ mod setup_prefix_challenge_hook_tests;
 #[cfg(all(test, feature = "catalog-gen"))]
 #[path = "test/planner_totality.rs"]
 mod totality_tests;
+#[cfg(test)]
+#[path = "test/zk_schedule.rs"]
+mod zk_schedule_tests;

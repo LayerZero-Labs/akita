@@ -121,6 +121,15 @@ fn opening_work_domain(
         vec![constraint.role_dims()]
     } else if let Some(terminal) = guide_terminal {
         vec![CommitmentRingDims::uniform(terminal.d_a())]
+    } else if let Some(residual_cfg) =
+        crate::schedule_params::LevelMasking::at(ctx.zk.map(|zk| zk.schedule), state.level, 1)?
+            .residual_config()
+    {
+        // The residual commitment's own domain, exempt from the ceiling the
+        // cut level sets.
+        vec![CommitmentRingDims::uniform(
+            residual_cfg.residual_ring_dimension(),
+        )]
     } else {
         dimension_candidates(policy, state.level, state.dimension_ceiling)?
     };
@@ -524,6 +533,17 @@ impl<'a> CandidateDomain<'a> {
         let incoming_setup_prefix = state.topology.incoming_setup_prefix();
         let mut terminal = Vec::new();
         let mut folds = Vec::new();
+        // A recursive level folds one witness group, its own.
+        let masking =
+            crate::schedule_params::LevelMasking::at(ctx.zk.map(|zk| zk.schedule), state.level, 1)?;
+        // The level after a zero-knowledge cut opens the residual commitment
+        // at the residual alphabet only; admission refuses any other basis
+        // (and a compressed payload, below).
+        if masking.opens_residual()
+            && open_lb != akita_params::whiteout::RESIDUAL_RANDOMNESS_LOG_BASIS
+        {
+            return Ok(GeneratedCandidates { terminal, folds });
+        }
 
         for inner_lb in self.inner_basis_range.clone() {
             for work in &self.opening_work {
@@ -535,6 +555,13 @@ impl<'a> CandidateDomain<'a> {
                     if self
                         .guide_fold
                         .is_some_and(|guide| payload_mode != guide.payload_mode)
+                    {
+                        continue;
+                    }
+                    // The residual commitment u_a is sent raw: the Σ-protocol
+                    // opens the outer image itself.
+                    if masking.opens_residual()
+                        && payload_mode != akita_params::CommitmentPayloadMode::Raw
                     {
                         continue;
                     }
@@ -559,6 +586,7 @@ impl<'a> CandidateDomain<'a> {
                         log_basis_inner: inner_lb,
                         log_basis_open: open_lb,
                         fold_level: state.level,
+                        masking,
                         source_moment: state.source_moment,
                         relation_traversal_order: ctx.relation_traversal_order,
                         guide,
@@ -645,6 +673,9 @@ impl<'a> CandidateDomain<'a> {
                 }
             }
         }
+        if !masking.allows_terminal() {
+            terminal.clear();
+        }
 
         Ok(GeneratedCandidates { terminal, folds })
     }
@@ -666,6 +697,13 @@ impl<'a> CandidateDomain<'a> {
         let final_source_contract = ctx.root_source_contract.ok_or_else(|| {
             AkitaError::InvalidSetup("root batch is missing its source contract".into())
         })?;
+        // Every root group carries witness data: the precommitted groups and
+        // the final group.
+        let masking = crate::schedule_params::LevelMasking::at(
+            ctx.zk.map(|zk| zk.schedule),
+            0,
+            root_key.precommitteds.len() + 1,
+        )?;
         for work in &self.opening_work {
             let preparation = if let Some(openings) = &work.precommitted_class_openings {
                 let Some(preparation) = PreparedRootProducers::prepare(
@@ -676,6 +714,7 @@ impl<'a> CandidateDomain<'a> {
                     work.opening,
                     openings,
                     open_lb,
+                    masking,
                 )?
                 else {
                     continue;
@@ -694,6 +733,7 @@ impl<'a> CandidateDomain<'a> {
                     inner_lb,
                     open_lb,
                     self.root_main_constraint.map(candidate_layout_guide),
+                    masking,
                 )?;
                 let mut dimension_candidates = if let Some(preparation) = &preparation {
                     main.candidates(ctx.policy, preparation, true)?
@@ -705,6 +745,7 @@ impl<'a> CandidateDomain<'a> {
                         work.dimensions,
                         open_lb,
                         &main,
+                        masking,
                     )?
                 };
                 if let Some(constraint) = self.root_main_constraint {
@@ -715,7 +756,8 @@ impl<'a> CandidateDomain<'a> {
                 let mut terminal = Vec::new();
                 let mut folds = Vec::new();
                 for (params, next_witness_len) in dimension_candidates {
-                    if (!self.adaptation_guided || self.guide_terminal.is_some())
+                    if masking.allows_terminal()
+                        && (!self.adaptation_guided || self.guide_terminal.is_some())
                         && work.purpose.allows_terminal()
                     {
                         terminal.push(params.clone());
@@ -780,6 +822,7 @@ mod tests {
             level_zero_is_root: true,
             relation_traversal_order: super::super::RelationTraversalOrder::Canonical,
             relation_mode_filter: super::super::RelationModeFilter::All,
+            zk: None,
         };
         for level in [0, 1, 2, 3] {
             for relation_phase in [

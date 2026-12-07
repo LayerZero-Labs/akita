@@ -10,7 +10,7 @@
 //! selected row.
 
 use super::{
-    catalog_digest, policy_digest, AkitaError, CatalogCoverage, PlannerPolicy,
+    catalog_digest, policy_digest, AkitaError, CatalogCoverage, PlannerPolicy, ScheduleAdmission,
     ScheduleCatalogArtifactRowV1, SparseChallengeConfig, ValidatedScheduleCatalog,
     AKITA_INSTANCE_DESCRIPTOR_VERSION, MAX_TRUSTED_CATALOG_ROWS,
     MAX_TRUSTED_SCHEDULE_ARTIFACT_ROW_BYTES,
@@ -128,6 +128,29 @@ impl ValidatedScheduleCatalog {
         policy: &PlannerPolicy,
         ring_challenge_config: impl Fn(usize) -> Result<SparseChallengeConfig, AkitaError>,
     ) -> Result<Self, AkitaError> {
+        Self::from_verifier_view_admitting(
+            bytes,
+            expected_family_name,
+            policy,
+            ring_challenge_config,
+            ScheduleAdmission::Clear,
+        )
+    }
+
+    /// Load a verifier view whose carried rows `admission` accepts.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AkitaError::InvalidSetup`] for a malformed view, a
+    /// configuration mismatch, a row refused by `admission`, or a carried row
+    /// outside the commitment.
+    pub fn from_verifier_view_admitting(
+        bytes: &[u8],
+        expected_family_name: &str,
+        policy: &PlannerPolicy,
+        ring_challenge_config: impl Fn(usize) -> Result<SparseChallengeConfig, AkitaError>,
+        admission: ScheduleAdmission,
+    ) -> Result<Self, AkitaError> {
         if bytes.len() > MAX_VERIFIER_VIEW_BYTES {
             return Err(AkitaError::InvalidSetup(
                 "verifier catalog exceeds byte limit".into(),
@@ -189,7 +212,13 @@ impl ValidatedScheduleCatalog {
             .collect::<Result<Vec<_>, _>>()?;
         // The JSON catalog's semantic audit owns the carried rows. No supplied
         // identity can replace the digest computed from a row's validated contents.
-        let mut catalog = Self::try_new(artifact.family_name, rows, policy, ring_challenge_config)?;
+        let mut catalog = Self::try_new_admitting(
+            artifact.family_name,
+            rows,
+            policy,
+            ring_challenge_config,
+            admission,
+        )?;
         for row in catalog.rows() {
             if row_digests
                 .binary_search(row.selection().row_digest.as_bytes())

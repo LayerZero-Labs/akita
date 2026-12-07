@@ -1,0 +1,548 @@
+//! Zero-knowledge opening schedules, admission, and one-shot fold sizing.
+//!
+//! A zero-knowledge schedule carries a [`ZkOpeningSchedule`] binding a
+//! validated [`WhiteoutConfig`] whose cut masks levels `0..=cut_level`. At
+//! each masked level:
+//!
+//! - the fold response of every group is one-shot: the grinding plan schedules
+//!   it with `nonce_bits = 0`, so no nonce precedes the fold challenges, and an
+//!   out-of-range response aborts the proof instead of being retried;
+//! - each group's fold digit count meets
+//!   [`ZkOpeningSchedule::fold_failure_target`] for the level's witness groups;
+//! - the B slices of every group that carries witness data, and the level's D
+//!   image, carry fresh hiding randomness columns sized by
+//!   [`hiding_randomness_columns`](super::hiding_randomness_columns); a setup
+//!   prefix is public and carries none.
+//!
+//! [`ZkOpeningSchedule::admit`] checks all of this in release builds. Catalog
+//! admission and the prover both run it.
+
+use super::{b_randomness_columns, d_randomness_columns, WhiteoutConfig};
+use crate::sis::{
+    BalancedSignedDigitFoldPolicy, CommittedSourceContract, FoldFailureTarget, FoldWitnessNorms,
+    HonestFoldPolicy, HonestFoldPolicySpec, HonestFoldSizingQuery,
+};
+use crate::{
+    CommitmentPayloadMode, CommitmentSliceCount, CommittedGroupParams, FoldSchedule,
+    GroupOpenPhaseParams, InnerCommitSecurityRoute, OpeningMethod,
+};
+use akita_challenges::SparseChallengeConfig;
+use akita_error::{checked, AkitaError};
+
+/// Base-two logarithm of the open basis the masked stage checks assume
+/// (b = 8: no Stage-1 product stages).
+pub const MASKED_LOG_BASIS: u32 = 3;
+
+/// Base-two logarithm of the alphabet of `r_a`, the residual commitment's
+/// hiding randomness (radix 16). The level after the cut opens at this basis,
+/// so [`b_randomness_columns`] sizes `r_a` at the alphabet the Σ-protocol's
+/// residual randomness segment declares.
+pub const RESIDUAL_RANDOMNESS_LOG_BASIS: u32 = 4;
+
+/// The zero-knowledge part of a fold schedule: the validated [`WhiteoutConfig`]
+/// whose cut masks levels `0..=cut_level`.
+///
+/// A [`FoldSchedule`] stores it, its descriptor bytes bind every parameter in
+/// the configuration, and its grinding plan makes the masked fold responses
+/// one-shot. Deserializing one validates the configuration via
+/// [`WhiteoutConfig`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(transparent)]
+pub struct ZkOpeningSchedule {
+    config: WhiteoutConfig,
+}
+
+impl Default for ZkOpeningSchedule {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+impl ZkOpeningSchedule {
+    /// Default locked Phase 1 zero-knowledge schedule configuration
+    /// (`cut_level = 3, D = 7, α = 80, d = 128`).
+    pub const DEFAULT: Self = Self {
+        config: WhiteoutConfig::DEFAULT,
+    };
+
+    /// Construct a [`ZkOpeningSchedule`] from a validated [`WhiteoutConfig`].
+    #[must_use]
+    pub const fn from_config(config: WhiteoutConfig) -> Self {
+        Self { config }
+    }
+
+    /// Validated [`WhiteoutConfig`] bound by this schedule.
+    #[must_use]
+    pub const fn config(self) -> WhiteoutConfig {
+        self.config
+    }
+
+    /// The last masked level (`0..=cut_level`).
+    #[must_use]
+    pub const fn cut_level(self) -> u32 {
+        self.config.cut_level()
+    }
+
+    /// Balanced radix-16 Σ-response digit count `D` (`7` or `8`).
+    #[must_use]
+    pub const fn response_digits(self) -> u32 {
+        self.config.response_digits()
+    }
+
+    /// Rejection-sampling scaling parameter `α` (`1..=4096`).
+    #[must_use]
+    pub const fn rej1_alpha(self) -> u32 {
+        self.config.rej1_alpha()
+    }
+
+    /// Configured residual commitment ring dimension `d` (`128` or `256`).
+    #[must_use]
+    pub const fn residual_ring_dimension(self) -> usize {
+        self.config.residual_ring_dimension()
+    }
+
+    /// Whether fold `level` is masked.
+    #[must_use]
+    pub const fn masks(self, level: usize) -> bool {
+        level <= self.config.cut_level() as usize
+    }
+
+    /// Failure target of each one-shot group response at a masked level that
+    /// folds `witness_groups` groups carrying witness data (every group but
+    /// a setup prefix).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AkitaError::InvalidSetup`] for zero witness groups or an
+    /// overflowing response count.
+    pub fn fold_failure_target(
+        self,
+        witness_groups: usize,
+    ) -> Result<FoldFailureTarget, AkitaError> {
+        self.config.one_shot_fold_target(witness_groups)
+    }
+
+    /// The single admission check of a zero-knowledge schedule, run in release
+    /// builds by catalog admission and planning.
+    ///
+    /// `root_source` is the contract the root's own group is produced under,
+    /// and `claim_extension_degree` the degree of the claim field over the
+    /// base field. The check requires:
+    ///
+    /// - `schedule.zk` carries a validated [`WhiteoutConfig`] whose cut
+    ///   precedes the last nonterminal fold, so the terminal witness is sent
+    ///   in the clear;
+    /// - claims in the base field (`claim_extension_degree == 1`);
+    /// - no setup prefix at the level after the cut, so the cut level runs no
+    ///   Stage 3;
+    /// - the residual commitment (the level after the cut) has
+    ///   `d_A == d_B == config.residual_ring_dimension()`;
+    /// - every masked level uses the ℓ∞ route, the quotient relation, open
+    ///   basis `b = 8` for every group, one witness chunk, and exactly
+    ///   [`d_randomness_columns`] for its D image;
+    /// - every group a masked level folds has at least the fold digits its
+    ///   [`MaskedFoldSizing`] derives for [`Self::fold_failure_target`], and
+    ///   its B slices carry [`b_randomness_columns`] when carrying witness data
+    ///   (zero for a setup prefix);
+    /// - the level after the cut opens at [`RESIDUAL_RANDOMNESS_LOG_BASIS`] in
+    ///   one outer slice with a raw payload, carries [`b_randomness_columns`] B
+    ///   columns (`r_a`) and no D randomness, takes `w_k` in one inner digit
+    ///   plane on the ℓ∞ route, and both `A_a` and `[B_a | B′_a]` meet
+    ///   `config.sigma_binding_min_rank(...)`;
+    /// - every group of every later level carries no randomness.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AkitaError::UnsupportedSchedule`] for a missing cut and
+    /// [`AkitaError::InvalidSetup`] naming the first violating condition
+    /// otherwise.
+    pub fn admit(
+        schedule: &FoldSchedule,
+        root_source: CommittedSourceContract,
+        claim_extension_degree: usize,
+    ) -> Result<Self, AkitaError> {
+        let zk = schedule.zk.ok_or_else(|| {
+            AkitaError::UnsupportedSchedule("schedule has no zero-knowledge cut".into())
+        })?;
+        let config = zk.config();
+        let cut = zk.cut_level() as usize;
+        let after_cut = schedule.recursive_folds.get(cut).ok_or_else(|| {
+            AkitaError::InvalidSetup(format!(
+                "zero-knowledge cut level {cut} reaches the terminal witness"
+            ))
+        })?;
+        if claim_extension_degree != 1 {
+            return Err(AkitaError::InvalidSetup(
+                "zero knowledge needs claims in the base field".into(),
+            ));
+        }
+        if after_cut.params.setup_prefix().is_some() {
+            return Err(AkitaError::InvalidSetup(
+                "the cut level must not run Stage 3".into(),
+            ));
+        }
+        let residual = after_cut.params.role_dims();
+        if residual.d_a() != residual.d_b() {
+            return Err(AkitaError::InvalidSetup(
+                "the residual commitment needs d_A = d_B".into(),
+            ));
+        }
+        if residual.d_a() != config.residual_ring_dimension() {
+            return Err(AkitaError::InvalidSetup(format!(
+                "the residual commitment ring dimension {} disagrees with configured residual_ring_dimension {}",
+                residual.d_a(),
+                config.residual_ring_dimension()
+            )));
+        }
+        let levels = std::iter::once(&schedule.root.params)
+            .chain(schedule.recursive_folds.iter().map(|fold| &fold.params));
+        for (level, params) in levels.enumerate() {
+            let invalid = |what: &str| AkitaError::InvalidSetup(format!("level {level} {what}"));
+            let own_index = params.groups().len() - 1;
+            let expected_d = if zk.masks(level) {
+                if !matches!(
+                    params.inner().matrix.security_route(),
+                    InnerCommitSecurityRoute::Linf(_)
+                ) {
+                    return Err(invalid("is masked on an L2 route"));
+                }
+                if params.ring_relation_mode.is_reduced_evaluation() {
+                    return Err(invalid("is masked under reduced evaluation"));
+                }
+                if params.open().digits.log_basis != MASKED_LOG_BASIS
+                    || params
+                        .groups()
+                        .iter()
+                        .any(|group| group.opening.log_basis_open != MASKED_LOG_BASIS)
+                {
+                    return Err(invalid("is masked with an open basis other than 8"));
+                }
+                if params.witness_chunk.num_chunks != 1 {
+                    return Err(invalid("is masked across several witness chunks"));
+                }
+                let target = zk.fold_failure_target(witness_group_count(params))?;
+                for (index, group) in params.groups().iter().enumerate() {
+                    let sizing = MaskedFoldSizing::for_group(schedule, level, index, root_source)?;
+                    let required = sizing.num_digits_fold(target)?;
+                    if group.opening.num_digits_fold < required {
+                        return Err(invalid(&format!(
+                            "has {} fold digits in group {index}; its one-shot target needs \
+                             {required}",
+                            group.opening.num_digits_fold
+                        )));
+                    }
+                    let expected_b = if group.setup_natural_len.is_some() {
+                        0
+                    } else {
+                        b_randomness_columns(group)?
+                    };
+                    if group.profile.randomness_columns != expected_b {
+                        return Err(invalid(if index == own_index {
+                            "has the wrong B hiding randomness"
+                        } else {
+                            "gives a preceding group the wrong B hiding randomness"
+                        }));
+                    }
+                }
+                d_randomness_columns(params)?
+            } else if level == cut + 1 {
+                let own = params.own_group();
+                // The cut successor: its own group is the residual commitment
+                // to w_k, hidden by r_a, which the Σ-protocol consumes at the
+                // residual alphabet; the level itself is never folded.
+                if own.opening.log_basis_open != RESIDUAL_RANDOMNESS_LOG_BASIS {
+                    return Err(invalid(
+                        "opens the residual commitment at a basis other than 16",
+                    ));
+                }
+                if own.profile.outer_slice_count != CommitmentSliceCount::ONE {
+                    return Err(invalid("commits the residual in more than one outer slice"));
+                }
+                if params.open_randomness_columns != 0 {
+                    return Err(invalid("carries D hiding randomness after the cut"));
+                }
+                if params.payload_mode != CommitmentPayloadMode::Raw {
+                    return Err(invalid("sends the residual commitment compressed"));
+                }
+                if own.profile.randomness_columns != b_randomness_columns(own)? {
+                    return Err(invalid("has the wrong residual randomness r_a"));
+                }
+                if own.profile.inner.digits.num_digits != 1 {
+                    return Err(invalid("commits w_k in more than one inner digit plane"));
+                }
+                residual_binding(own, config).map_err(|what| invalid(&what))?;
+                continue;
+            } else {
+                if params.own_group().profile.randomness_columns != 0 {
+                    return Err(invalid("has the wrong B hiding randomness"));
+                }
+                if params
+                    .preceding_group_iter()
+                    .any(|group| group.profile.randomness_columns != 0)
+                {
+                    return Err(invalid(
+                        "gives a preceding group the wrong B hiding randomness",
+                    ));
+                }
+                0
+            };
+            if params.open_randomness_columns != expected_d {
+                return Err(invalid("has the wrong D hiding randomness"));
+            }
+        }
+        Ok(zk)
+    }
+}
+
+/// Check that `A_a` and `[B_a | B′_a]` of the residual commitment `own` use
+/// the ℓ∞ route and meet the certified Module-SIS Σ-binding rank for `config`.
+fn residual_binding(own: &GroupOpenPhaseParams, config: WhiteoutConfig) -> Result<(), String> {
+    let inner = &own.profile.inner.matrix;
+    if !matches!(inner.security_route(), InnerCommitSecurityRoute::Linf(_)) {
+        return Err("commits the residual on an L2 route".into());
+    }
+    let outer = &own.profile.outer.matrix;
+    for (name, rank, width, ring_dim, modulus) in [
+        (
+            "A_a",
+            inner.output_rank(),
+            inner.input_width(),
+            inner.ring_dimension(),
+            inner.sis_modulus_profile(),
+        ),
+        (
+            "[B_a | B′_a]",
+            outer.output_rank(),
+            outer.input_width(),
+            outer.ring_dimension(),
+            outer.sis_modulus_profile(),
+        ),
+    ] {
+        let binding = config
+            .sigma_binding_min_rank(modulus, ring_dim, width)
+            .ok_or_else(|| {
+                format!(
+                    "has no Σ-binding rank for residual {name} (D {}, d {ring_dim}, width {width})",
+                    config.response_digits()
+                )
+            })?;
+        if rank < binding {
+            return Err(format!(
+                "commits the residual with {name} of rank {rank}, below its Σ-binding rank \
+                 {binding} (D {}, d {ring_dim}, width {width})",
+                config.response_digits()
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Groups of a fold that carry witness data: every group but a setup prefix,
+/// whose source is public setup data.
+#[must_use]
+pub fn witness_group_count(params: &CommittedGroupParams) -> usize {
+    params
+        .groups()
+        .iter()
+        .filter(|group| group.setup_natural_len.is_none())
+        .count()
+}
+
+/// The honest-fold sizing inputs of one group a masked level folds, read from
+/// its scheduled parameters.
+///
+/// - The root's own group is sized by the root's source contract.
+/// - A recursive level's own group holds the balanced digits of the previous
+///   witness.
+/// - A preceding group (a setup prefix or a precommitted group) is sized by
+///   the universal balanced policy on its own inner digit alphabet.
+pub struct MaskedFoldSizing<'a> {
+    params: &'a CommittedGroupParams,
+    group: &'a GroupOpenPhaseParams,
+    policy: HonestFoldPolicySpec,
+    challenge: SparseChallengeConfig,
+    num_claims: usize,
+    witness_norms: FoldWitnessNorms,
+}
+
+impl<'a> MaskedFoldSizing<'a> {
+    /// The sizing inputs of the own group of fold `level` of `schedule`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AkitaError::UnsupportedSchedule`] for a level that is not a
+    /// nonterminal fold.
+    pub fn new(
+        schedule: &'a FoldSchedule,
+        level: usize,
+        root_source: CommittedSourceContract,
+    ) -> Result<Self, AkitaError> {
+        let own_index = level_params(schedule, level)?.groups().len() - 1;
+        Self::for_group(schedule, level, own_index, root_source)
+    }
+
+    /// The sizing inputs of group `group_index`, in canonical group order,
+    /// of fold `level` of `schedule`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AkitaError::UnsupportedSchedule`] for a level that is not a
+    /// nonterminal fold or a missing group.
+    pub fn for_group(
+        schedule: &'a FoldSchedule,
+        level: usize,
+        group_index: usize,
+        root_source: CommittedSourceContract,
+    ) -> Result<Self, AkitaError> {
+        let field_bits = root_source.decomposition().field_bits();
+        let params = level_params(schedule, level)?;
+        let group = params.groups().get(group_index).ok_or_else(|| {
+            AkitaError::UnsupportedSchedule(format!("level {level} has no group {group_index}"))
+        })?;
+        let inner = group.profile.inner.digits;
+        let d_a = group.profile.inner.matrix.ring_dimension();
+        let universal = HonestFoldPolicySpec::BalancedSignedDigit(
+            BalancedSignedDigitFoldPolicy::universal(field_bits),
+        );
+        let (policy, num_claims, witness_norms) = if group_index + 1 != params.groups().len() {
+            (
+                universal,
+                group.profile.group.num_polynomials(),
+                FoldWitnessNorms::bounded(inner.log_basis, d_a),
+            )
+        } else if level == 0 {
+            let source = group.profile.group;
+            let source_len = checked::pow2(source.num_vars())
+                .and_then(|len| len.checked_mul(source.num_polynomials()))
+                .ok_or_else(|| AkitaError::InvalidSetup("source length overflow".into()))?;
+            (
+                root_source.class().honest_fold_policy(field_bits),
+                source.num_polynomials(),
+                root_source
+                    .source_norms(inner.log_basis, inner.num_digits, d_a, source_len)?
+                    .fold_witness,
+            )
+        } else {
+            (
+                universal,
+                1,
+                FoldWitnessNorms::bounded(inner.log_basis, d_a),
+            )
+        };
+        Ok(Self {
+            params,
+            group,
+            policy,
+            challenge: group.opening.fold_challenge_config,
+            num_claims,
+            witness_norms,
+        })
+    }
+
+    /// The level's scheduled parameters.
+    #[must_use]
+    pub const fn params(&self) -> &'a CommittedGroupParams {
+        self.params
+    }
+
+    /// The group's honest-fold policy.
+    #[must_use]
+    pub const fn policy(&self) -> &HonestFoldPolicySpec {
+        &self.policy
+    }
+
+    /// The group's scheduled parameters.
+    #[must_use]
+    pub const fn group(&self) -> &'a GroupOpenPhaseParams {
+        self.group
+    }
+
+    /// The sizing query for `failure_target`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AkitaError::InvalidSetup`] when the response size overflows.
+    pub fn query(
+        &self,
+        failure_target: FoldFailureTarget,
+    ) -> Result<HonestFoldSizingQuery<'_>, AkitaError> {
+        let group = self.group;
+        let d_a = group.profile.inner.matrix.ring_dimension();
+        HonestFoldSizingQuery::new(
+            d_a,
+            match group.opening.opening_method {
+                OpeningMethod::EvaluationTrace => d_a,
+                OpeningMethod::SubringCoefficientPacking {
+                    challenge_subring_dimension,
+                } => challenge_subring_dimension,
+            },
+            self.num_claims,
+            group.profile.blocks,
+            self.params.witness_chunk.num_chunks,
+            group.profile.inner.matrix.input_width(),
+            self.witness_norms,
+            group.opening.log_basis_open,
+            &self.challenge,
+            failure_target,
+        )
+    }
+
+    /// The fold digit count the group's policy derives for `failure_target`.
+    pub fn num_digits_fold(&self, failure_target: FoldFailureTarget) -> Result<usize, AkitaError> {
+        self.policy.num_digits_fold(self.query(failure_target)?)
+    }
+}
+
+/// The parameters of nonterminal fold `level` of `schedule`.
+fn level_params(
+    schedule: &FoldSchedule,
+    level: usize,
+) -> Result<&CommittedGroupParams, AkitaError> {
+    match level.checked_sub(1) {
+        None => Ok(&schedule.root.params),
+        Some(index) => schedule
+            .recursive_folds
+            .get(index)
+            .map(|fold| &fold.params)
+            .ok_or_else(|| {
+                AkitaError::UnsupportedSchedule("a masked level must be a nonterminal fold".into())
+            }),
+    }
+}
+
+/// A schedule that passed [`ZkOpeningSchedule::admit`], with its bound
+/// [`ZkOpeningSchedule`]: the only input [`ResidualGeometry`](super::ResidualGeometry)
+/// is built from.
+#[derive(Clone, Copy, Debug)]
+pub struct AdmittedZkSchedule<'a> {
+    schedule: &'a FoldSchedule,
+    zk: ZkOpeningSchedule,
+}
+
+impl<'a> AdmittedZkSchedule<'a> {
+    /// Admit `schedule` via [`ZkOpeningSchedule::admit`].
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`ZkOpeningSchedule::admit`].
+    pub fn new(
+        schedule: &'a FoldSchedule,
+        root_source: CommittedSourceContract,
+        claim_extension_degree: usize,
+    ) -> Result<Self, AkitaError> {
+        let zk = ZkOpeningSchedule::admit(schedule, root_source, claim_extension_degree)?;
+        Ok(Self { schedule, zk })
+    }
+
+    /// Borrow the admitted [`FoldSchedule`].
+    #[must_use]
+    pub const fn schedule(self) -> &'a FoldSchedule {
+        self.schedule
+    }
+
+    /// The admitted [`ZkOpeningSchedule`].
+    #[must_use]
+    pub const fn zk(self) -> ZkOpeningSchedule {
+        self.zk
+    }
+}
