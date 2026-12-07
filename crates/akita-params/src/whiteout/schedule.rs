@@ -348,8 +348,9 @@ impl ZkOpeningSchedule {
     }
 }
 
-/// Check that `A_a` and `[B_a | B′_a]` of the residual commitment `own` use
-/// the ℓ∞ route and meet the certified Module-SIS Σ-binding rank for `config`.
+/// Check that a recursive or residual level's inner commitment uses a single
+/// valid digit plane whose signed balanced alphabet covers its predecessor's
+/// outgoing witness basis.
 fn validate_single_plane_predecessor_alphabet(
     inner: GadgetDigits,
     predecessor_log_basis: u32,
@@ -373,6 +374,8 @@ fn validate_single_plane_predecessor_alphabet(
     Ok(())
 }
 
+/// Check that `A_a` and `[B_a | B′_a]` of the residual commitment `own` use
+/// the ℓ∞ route and meet the certified Module-SIS Σ-binding rank for `config`.
 fn residual_binding(own: &GroupOpenPhaseParams, config: WhiteoutConfig) -> Result<(), String> {
     let inner = &own.profile.inner.matrix;
     if !matches!(inner.security_route(), InnerCommitSecurityRoute::Linf(_)) {
