@@ -520,20 +520,57 @@ impl<T: Copy + Default, const N: usize> Drop for WipingArray<T, N> {
     }
 }
 
-/// Secret-handling counterpart of [`pack_tensor_base_lift_i8_digits`] that
-/// writes directly into a caller-owned wiping output buffer (`out`) and keeps
-/// intermediate coordinate and ring staging arrays inside volatile-wiping drop
-/// guards before reading the first digit.
+fn volatile_wipe_i8_slice(slice: &mut [i8]) {
+    for slot in slice.iter_mut() {
+        // SAFETY: `slot` points to a valid, aligned `i8` element.
+        unsafe {
+            core::ptr::write_volatile(slot, 0i8);
+        }
+    }
+    core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+}
+
+/// Guard that volatile-zeros a caller-owned output slice if packing exits via
+/// an error or unwind before [`Self::commit`].
+struct OutputSliceGuard<'a> {
+    out: &'a mut [i8],
+    committed: bool,
+}
+
+impl<'a> OutputSliceGuard<'a> {
+    #[inline]
+    fn new(out: &'a mut [i8]) -> Self {
+        Self {
+            out,
+            committed: false,
+        }
+    }
+
+    #[inline]
+    fn commit(mut self) {
+        self.committed = true;
+    }
+}
+
+impl Drop for OutputSliceGuard<'_> {
+    fn drop(&mut self) {
+        if !self.committed {
+            volatile_wipe_i8_slice(self.out);
+        }
+    }
+}
+
+/// Checked output coefficient length for
+/// [`pack_tensor_base_lift_i8_digits_secret_into`].
 ///
-/// The caller is responsible for wrapping `out` in a wiping owner (such as
-/// `zeroize::Zeroizing<Vec<i8>>`) before calling so partial prefixes are wiped
-/// on both error and unwind exits.
-pub fn pack_tensor_base_lift_i8_digits_secret_into<const D: usize>(
-    digits: impl ExactSizeIterator<Item = i8>,
+/// Validates `width`, `extension_degree`, `SubfieldParams::<D, K>`,
+/// divisibility of `digit_count` by `width`, and checked multiplication of the
+/// output ring count by `D` before allocating or mutating secret storage.
+pub fn tensor_base_lift_packed_len<const D: usize>(
+    digit_count: usize,
     extension_degree: usize,
     width: usize,
-    out: &mut Vec<i8>,
-) -> Result<(), AkitaError> {
+) -> Result<usize, AkitaError> {
     if width == 0 || width > extension_degree {
         return Err(AkitaError::InvalidInput(
             "tensor pack width must be in 1..=extension_degree".to_string(),
@@ -545,33 +582,88 @@ pub fn pack_tensor_base_lift_i8_digits_secret_into<const D: usize>(
                 "degree-one tensor pack must have width 1".to_string(),
             ));
         }
-        out.clear();
-        out.reserve_exact(digits.len());
-        out.extend(digits);
-        return Ok(());
+        return Ok(digit_count);
     }
-    let digit_count = digits.len();
     if !digit_count.is_multiple_of(width) {
         return Err(AkitaError::InvalidSize {
             expected: width,
             actual: digit_count,
         });
     }
+    let packed_len = match extension_degree {
+        2 => {
+            SubfieldParams::<D, 2>::new()?;
+            D / 2
+        }
+        4 => {
+            SubfieldParams::<D, 4>::new()?;
+            D / 4
+        }
+        8 => {
+            SubfieldParams::<D, 8>::new()?;
+            D / 8
+        }
+        _ => {
+            return Err(AkitaError::InvalidInput(format!(
+                "unsupported ring-subfield extension degree {extension_degree}"
+            )));
+        }
+    };
+    let tail_len = digit_count / width;
+    let ring_count = tail_len.div_ceil(packed_len);
+    ring_count
+        .checked_mul(D)
+        .ok_or_else(|| AkitaError::InvalidInput("packed tensor output length overflow".to_string()))
+}
+
+/// Secret-handling counterpart of [`pack_tensor_base_lift_i8_digits`] that
+/// writes into an exact-sized, caller-owned output slice (`out`) and keeps
+/// intermediate coordinate and ring staging arrays inside volatile-wiping drop
+/// guards before reading the first digit.
+///
+/// Accepting `&mut [i8]` guarantees the helper never reallocates or releases a
+/// prior heap buffer when callers reuse a wiping owner. Callers should size
+/// `out` with [`tensor_base_lift_packed_len`] and back it with a wiping owner
+/// (such as `zeroize::Zeroizing<Vec<i8>>`). On any mid-loop error or unwind,
+/// `out` is volatile-zeroed before returning.
+pub fn pack_tensor_base_lift_i8_digits_secret_into<const D: usize>(
+    digits: impl ExactSizeIterator<Item = i8>,
+    extension_degree: usize,
+    width: usize,
+    out: &mut [i8],
+) -> Result<(), AkitaError> {
+    let digit_count = digits.len();
+    let required_len = tensor_base_lift_packed_len::<D>(digit_count, extension_degree, width)?;
+    if out.len() != required_len {
+        return Err(AkitaError::InvalidSize {
+            expected: required_len,
+            actual: out.len(),
+        });
+    }
+
+    let out_guard = OutputSliceGuard::new(out);
+    if extension_degree == 1 {
+        let mut digits = digits;
+        for slot in out_guard.out.iter_mut() {
+            *slot = digits
+                .next()
+                .ok_or_else(|| AkitaError::Internal("tensor digit iterator ended early".into()))?;
+        }
+        out_guard.commit();
+        return Ok(());
+    }
 
     macro_rules! arm {
         ($k:expr) => {{
-            SubfieldParams::<D, $k>::new()?;
             let packed_len = D / $k;
             let half = D / (2 * $k);
             let step = D / (2 * $k);
             let tail_len = digit_count / width;
-            out.clear();
-            out.reserve_exact(tail_len.div_ceil(packed_len) * D);
             let mut digits = digits;
             let mut packed = WipingArray::<i16, D>::zeroed();
             let mut coordinates = WipingArray::<i8, $k>::zeroed();
 
-            for tail_start in (0..tail_len).step_by(packed_len) {
+            for (ring_index, tail_start) in (0..tail_len).step_by(packed_len).enumerate() {
                 packed.wipe();
                 for idx in 0..packed_len {
                     let tail = tail_start + idx;
@@ -631,13 +723,17 @@ pub fn pack_tensor_base_lift_i8_digits_secret_into<const D: usize>(
                         }
                     }
                 }
-                for &coeff in packed.iter() {
-                    let coeff = i8::try_from(coeff).map_err(|_| {
+                let ring_start = ring_index * D;
+                for (dst, &coeff) in out_guard.out[ring_start..ring_start + D]
+                    .iter_mut()
+                    .zip(packed.iter())
+                {
+                    *dst = i8::try_from(coeff).map_err(|_| {
                         AkitaError::InvalidInput("packed tensor digit overflow".to_string())
                     })?;
-                    out.push(coeff);
                 }
             }
+            out_guard.commit();
             Ok(())
         }};
     }

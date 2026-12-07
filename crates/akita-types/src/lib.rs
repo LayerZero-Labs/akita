@@ -26,7 +26,7 @@ pub use field_reduction::{
     check_trace_inner_product, dispatch_trace_inner_product_check, embed_ring_subfield_scalar,
     embed_ring_subfield_vector, embed_subfield, pack_tensor_base_lift_i8_digits,
     pack_tensor_base_lift_i8_digits_secret_into, psi_embed, recover_ring_subfield_inner_product,
-    trace_h, FpExtEncoding, SubfieldParams,
+    tensor_base_lift_packed_len, trace_h, FpExtEncoding, SubfieldParams,
 };
 pub use fold_sites::{bind_fold_openings, FoldSite};
 pub use instance_descriptor::{
