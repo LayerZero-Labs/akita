@@ -70,26 +70,24 @@ impl<'a, E: Field, H: CommitmentHandleMetadata, F: Field> SelectedProverOpeningD
                 "final group was committed under a different producer contract".into(),
             ));
         }
-        let groups = claims
+        let digests = claims
             .groups()
             .iter()
+            .map(|group| *group.commitment().digest())
+            .collect();
+        let groups = claims
+            .into_groups()
+            .into_iter()
             .map(|g| {
-                PolynomialGroupClaims::new(
-                    g.point().to_vec(),
-                    g.evaluations().to_vec(),
-                    g.commitment().commitment().clone(),
-                )
+                let (point, evaluations, committed) = g.into_parts();
+                PolynomialGroupClaims::new(point, evaluations, committed.commitment().clone())
             })
             .collect::<Result<Vec<_>, _>>()?;
         Ok(Self {
             setup_batch: None,
             profile,
             selection,
-            digests: claims
-                .groups()
-                .iter()
-                .map(|group| *group.commitment().digest())
-                .collect(),
+            digests,
             opening_data: ProverOpeningData::from_parts(
                 OpeningClaims::from_groups(groups)?,
                 opening_layout,
@@ -201,6 +199,85 @@ impl<'a, PointF: Clone, G, CommitF: Field> ProverOpeningData<'a, PointF, G, Comm
             .map(PolynomialGroupClaims::commitment)
             .collect()
     }
+
+    pub(crate) fn zeroize_evaluations(&mut self)
+    where
+        PointF: Copy,
+    {
+        self.opening_claims.zeroize_evaluations();
+    }
+
+    pub(crate) fn as_borrowed(&self) -> BorrowedOpeningData<'_, 'a, PointF, G, CommitF> {
+        BorrowedOpeningData {
+            opening_claims: &self.opening_claims,
+            opening_layout: &self.opening_layout,
+            groups: &self.groups,
+        }
+    }
+}
+
+/// Borrowed view of [`ProverOpeningData`] so root and recursive folds never
+/// deep-clone opening claims or their evaluation vectors.
+#[derive(Clone, Copy)]
+pub(crate) struct BorrowedOpeningData<'view, 'claims, E: Clone, G, F: Field> {
+    opening_claims: &'view OpeningClaims<'claims, E, Commitment<F>>,
+    opening_layout: &'view OpeningClaimsLayout,
+    groups: &'view [G],
+}
+
+impl<'view, 'claims, PointF: Clone, G, CommitF: Field>
+    BorrowedOpeningData<'view, 'claims, PointF, G, CommitF>
+{
+    pub(crate) fn new(
+        opening_claims: &'view OpeningClaims<'claims, PointF, Commitment<CommitF>>,
+        opening_layout: &'view OpeningClaimsLayout,
+        groups: &'view [G],
+    ) -> Result<Self, AkitaError> {
+        if opening_claims.num_groups() != groups.len()
+            || groups.len() != opening_layout.num_groups()
+        {
+            return Err(AkitaError::Internal(
+                "assembled opening claims, handles, and layout have different group counts".into(),
+            ));
+        }
+        for (claims, layout) in opening_claims.groups().iter().zip(opening_layout.groups()) {
+            if claims.point().len() > layout.num_vars()
+                || claims.evaluations().len() != layout.num_polynomials()
+            {
+                return Err(AkitaError::Internal(
+                    "assembled opening claim shape differs from group layout".into(),
+                ));
+            }
+        }
+        Ok(Self {
+            opening_claims,
+            opening_layout,
+            groups,
+        })
+    }
+
+    pub(crate) fn opening_claims(&self) -> &OpeningClaims<'claims, PointF, Commitment<CommitF>> {
+        self.opening_claims
+    }
+
+    pub(crate) fn opening_layout(&self) -> &OpeningClaimsLayout {
+        self.opening_layout
+    }
+
+    pub(crate) fn group(&self, index: usize) -> Result<&G, AkitaError> {
+        self.groups.get(index).ok_or_else(|| {
+            AkitaError::Internal("assembled opening has no handle for the requested group".into())
+        })
+    }
+
+    pub(crate) fn commitments(&self) -> Vec<&Commitment<CommitF>> {
+        self.opening_claims
+            .groups()
+            .iter()
+            .map(PolynomialGroupClaims::commitment)
+            .collect()
+    }
+
     /// Bind the root statement: each group's commitment digest, then each
     /// group's opening point.
     pub(crate) fn append_to<C>(

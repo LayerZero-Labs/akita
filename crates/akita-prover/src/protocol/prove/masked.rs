@@ -99,6 +99,16 @@ impl<E: Copy> Drop for WipingValuesDomain<E> {
     }
 }
 
+/// Drop guard around [`ProverOpeningData`] that wipes private opening
+/// evaluations on normal return, early error, and panic unwind.
+struct WipingOpeningData<'a, E: Copy, G, F: Field>(ProverOpeningData<'a, E, G, F>);
+
+impl<E: Copy, G, F: Field> Drop for WipingOpeningData<'_, E, G, F> {
+    fn drop(&mut self) {
+        self.0.zeroize_evaluations();
+    }
+}
+
 /// The masked levels' successor payloads: `u` itself before the cut, and
 /// `cm(u_a)` under `compression` at it.
 struct CutPayload<'a, F: Field> {
@@ -114,6 +124,11 @@ impl<F: Field> SuccessorPayload<F> for CutPayload<'_, F> {
             return Ok(Cow::Borrowed(u));
         }
         let expected_payload_len = self.compression.payload_len(u.len())?;
+        if expected_payload_len > akita_types::MAX_UNTRUSTED_COMMITMENT_COEFFICIENTS {
+            return Err(AkitaError::InvalidSetup(
+                "compressed residual payload exceeds maximum commitment coefficient bound".into(),
+            ));
+        }
         let expected_witness_len = self.compression.witness_len(u.len())?;
         let compressed = self.compression.compress(u)?;
         let witness = Zeroizing::new(compressed.witness);
@@ -197,8 +212,9 @@ where
             root::resolve_root::<Cfg, B::CommitmentHandle>(
                 expanded, schedules, opening, basis, None,
             )?;
+        let claims = WipingOpeningData(claims);
         let schedule = resolved.schedule();
-        let layout = claims.opening_layout();
+        let layout = claims.0.opening_layout();
         let admitted =
             AdmittedZkSchedule::new(schedule, Cfg::committed_source_contract()?, Cfg::EXT_DEGREE)?;
         let cut_level = admitted.zk().cut_level();
@@ -207,6 +223,15 @@ where
         if cut_level == 0 {
             return Err(AkitaError::UnsupportedSchedule(
                 "a zero-knowledge cut at the root".into(),
+            ));
+        }
+        let geometry =
+            ResidualGeometry::new(admitted, <Cfg::Field as CanonicalEncoding>::MODULUS_BITS)?;
+        let image_len = geometry.commitment_len()?;
+        let expected_payload_len = compression.payload_len(image_len)?;
+        if expected_payload_len > akita_types::MAX_UNTRUSTED_COMMITMENT_COEFFICIENTS {
+            return Err(AkitaError::InvalidSetup(
+                "compressed residual payload exceeds maximum commitment coefficient bound".into(),
             ));
         }
         let base_pads = pads.layout().auxiliary.start;
@@ -238,7 +263,7 @@ where
         let matches_claims = decoded.len() == layout.num_total_polynomials()
             && decoded
                 .iter()
-                .zip(claims.opening_claims().flat_evaluations_iter())
+                .zip(claims.0.opening_claims().flat_evaluations_iter())
                 .all(|(lhs, rhs)| lhs == rhs);
         if !matches_claims {
             return Err(AkitaError::InvalidInput(
@@ -271,10 +296,10 @@ where
             expanded,
             prefixes,
             backend,
-            claims.opening_claims(),
+            claims.0.opening_claims(),
             &digests,
             layout,
-            &claims.groups,
+            &claims.0.groups,
             schedule,
             scope.session(),
             &mut grinding,
@@ -283,6 +308,7 @@ where
             |_, _, _, _, _| Ok(()),
             &mut payload,
         )?;
+        drop(claims);
         let mut auxiliary = WipingValuesDomain::with_capacity(
             (cut_level as usize)
                 .checked_add(1)
@@ -317,8 +343,6 @@ where
             witness_handle,
             commitment_material,
         } = level.next_state;
-        let geometry =
-            ResidualGeometry::new(admitted, <Cfg::Field as CanonicalEncoding>::MODULUS_BITS)?;
         let successor = schedule
             .recursive_folds
             .get(cut_level as usize)

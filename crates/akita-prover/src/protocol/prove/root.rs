@@ -164,11 +164,11 @@ where
     B: ProverBackend<Cfg::Field, Cfg::ExtField> + 'static,
     C: akita_types::ProverGrindingChannel + akita_transcript::PrivateProofChannel<Cfg::Field>,
 {
-    let root_claims = ProverOpeningData::from_parts(
-        claims.clone(),
-        layout.clone(),
-        handles.iter().map(OpeningSource::Commitment).collect(),
-    )?;
+    let sources = handles
+        .iter()
+        .map(OpeningSource::Commitment)
+        .collect::<Vec<_>>();
+    let root_claims = crate::opening::BorrowedOpeningData::new(claims, layout, &sources)?;
     let context = backend.proof_context(proof_session, 0)?;
     let mut material = Vec::with_capacity(layout.num_groups());
     for (index, handle) in handles.iter().enumerate() {

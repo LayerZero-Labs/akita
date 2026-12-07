@@ -840,13 +840,17 @@ fn masked_prefix_prove_verify_count_and_residual_roundtrip() {
         }
 
         // (e) An oversized `ImageCompression::payload_len` must return a clean
-        //     `InvalidSetup` error and never panic or allocate in `count_masked_prefix`
-        //     or `verify_masked_prefix`.
+        //     `InvalidSetup` error and never panic, allocate, emit bytes, or
+        //     call `compress` in `count_masked_prefix`, `verify_masked_prefix`,
+        //     or `prove_masked_prefix`.
         {
-            struct OversizedPayloadCodec(usize);
+            struct OversizedPayloadCodec {
+                reported_len: usize,
+                compress_calls: std::sync::atomic::AtomicUsize,
+            }
             impl ImageCompression<F> for OversizedPayloadCodec {
                 fn payload_len(&self, _: usize) -> Result<usize, AkitaError> {
-                    Ok(self.0)
+                    Ok(self.reported_len)
                 }
                 fn witness_len(&self, _: usize) -> Result<usize, AkitaError> {
                     Ok(0)
@@ -861,8 +865,22 @@ fn masked_prefix_prove_verify_count_and_residual_roundtrip() {
                     Ok(())
                 }
             }
-            for huge_len in [(isize::MAX as usize / 16) + 1, (usize::MAX / 16) + 1] {
-                let codec = OversizedPayloadCodec(huge_len);
+            impl ImageCompressor<F> for OversizedPayloadCodec {
+                fn compress(&self, _: &[F]) -> Result<CompressedImage<F>, AkitaError> {
+                    self.compress_calls
+                        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    panic!("compress must not be called when payload_len exceeds maximum bound");
+                }
+            }
+            for huge_len in [
+                akita_types::MAX_UNTRUSTED_COMMITMENT_COEFFICIENTS + 1,
+                (isize::MAX as usize / 16) + 1,
+                (usize::MAX / 16) + 1,
+            ] {
+                let codec = OversizedPayloadCodec {
+                    reported_len: huge_len,
+                    compress_calls: std::sync::atomic::AtomicUsize::new(0),
+                };
                 let mut huge_count_view = CommittedPadsView::counting();
                 huge_count_view.take(NUM_POLYS).unwrap();
                 let err = verifier
@@ -896,6 +914,40 @@ fn masked_prefix_prove_verify_count_and_residual_roundtrip() {
                 assert!(
                     matches!(err, AkitaError::InvalidSetup(_)),
                     "expected InvalidSetup for oversized verify payload_len={huge_len}, got {err}"
+                );
+
+                let mut huge_ppads =
+                    CommittedPads::uncommitted(layout.clone(), pads.pads().to_vec()).unwrap();
+                let _ = huge_ppads.mask(&evaluations).unwrap();
+                let mut huge_pstate = new_prover_channel(DOMAIN);
+                let err = prove_masked_prefix::<TestZkOneHot, _, _>(
+                    setup.expanded.descriptor(),
+                    &catalog,
+                    &backend,
+                    &prefixes,
+                    make_opening(),
+                    &masked_openings,
+                    &mut huge_ppads,
+                    &mut huge_pstate,
+                    &codec,
+                    BasisMode::Lagrange,
+                )
+                .err()
+                .expect("prover must reject oversized payload_len before compress");
+                assert!(
+                    matches!(err, AkitaError::InvalidSetup(_)),
+                    "expected InvalidSetup for oversized prover payload_len={huge_len}, got {err}"
+                );
+                assert_eq!(
+                    codec
+                        .compress_calls
+                        .load(std::sync::atomic::Ordering::SeqCst),
+                    0,
+                    "prover must reject oversized payload_len before invoking compress"
+                );
+                assert!(
+                    huge_pstate.narg_string().is_empty(),
+                    "prover must emit zero proof bytes when preflight rejects oversized payload_len"
                 );
             }
         }

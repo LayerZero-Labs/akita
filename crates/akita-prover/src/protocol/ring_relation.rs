@@ -2,7 +2,6 @@
 //!
 //! Coordinates public relation messages while private witness storage stays in the backend.
 use crate::backend::OperationCtx;
-use crate::ProverOpeningData;
 #[cfg(test)]
 use akita_challenges::Challenges;
 use akita_error::AkitaError;
@@ -136,11 +135,12 @@ impl RingRelationProver {
     #[allow(private_bounds)]
     #[tracing::instrument(skip_all, name = "RingRelationProver::prepare")]
     #[inline(never)]
-    pub(in crate::protocol) fn prepare<'claims, 'source, F, PointF, B, C>(
+    pub(in crate::protocol) fn prepare<'view, 'claims, 'source, F, PointF, B, C>(
         opening_ctx: &OperationCtx<'_, F, B>,
         prepared_group_openings: Vec<PreparedGroupOpening<PointF, B::PreparedOpeningHandle>>,
         commitment_material: Vec<B::CommitmentMaterialHandle>,
-        block_claims: &ProverOpeningData<
+        block_claims: crate::opening::BorrowedOpeningData<
+            'view,
             'claims,
             PointF,
             crate::backend::OpeningSource<'source, B::CommitmentHandle, B::WitnessHandle>,
@@ -171,9 +171,16 @@ impl RingRelationProver {
         B: crate::backend::ProverBackend<F, PointF>,
     {
         let consumer = opening_ctx.backend();
+        let is_masked = grinding.state_mut().masks();
         let prepared_opening_handles = prepared_group_openings
             .into_iter()
-            .map(PreparedGroupOpening::into_opening_handle)
+            .map(|opening| {
+                if is_masked {
+                    opening.into_opening_handle_zeroizing()
+                } else {
+                    opening.into_opening_handle()
+                }
+            })
             .collect::<Vec<_>>();
         let prepare_span = tracing::info_span!("ring_relation_prepare_inputs").entered();
         validate_i8_setup_log_basis(

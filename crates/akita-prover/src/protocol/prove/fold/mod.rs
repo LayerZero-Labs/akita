@@ -57,6 +57,115 @@ struct Stage2ProveOutput<E: Field> {
     witness_evaluation: E,
 }
 
+/// Scratch buffer for fold scalar openings: plain `Vec` on clear folds (zero
+/// wipe overhead) and a wiping `SecretFieldVec` on masked folds.
+enum FoldScalarOpenings<E: Copy> {
+    Clear(Vec<E>),
+    Secret(akita_types::SecretFieldVec<E>),
+}
+
+impl<E: Copy> FoldScalarOpenings<E> {
+    fn with_capacity(capacity: usize, is_masked: bool) -> Self {
+        if is_masked {
+            Self::Secret(akita_types::SecretFieldVec::with_capacity(capacity))
+        } else {
+            Self::Clear(Vec::with_capacity(capacity))
+        }
+    }
+
+    fn extend_from_slice(&mut self, values: &[E]) {
+        match self {
+            Self::Clear(buf) => buf.extend_from_slice(values),
+            Self::Secret(buf) => {
+                for &v in values {
+                    buf.push(v);
+                }
+            }
+        }
+    }
+
+    fn as_slice(&self) -> &[E] {
+        match self {
+            Self::Clear(buf) => buf.as_slice(),
+            Self::Secret(buf) => buf.as_slice(),
+        }
+    }
+}
+
+/// Drop guard that wipes `PreparedGroupOpening::scalar_openings` on error or
+/// unwind when proving on a masked channel.
+struct WipingPreparedOpenings<E: Field, H> {
+    openings: Vec<PreparedGroupOpening<E, H>>,
+    is_masked: bool,
+}
+
+impl<E: Field, H> WipingPreparedOpenings<E, H> {
+    fn new(openings: Vec<PreparedGroupOpening<E, H>>, is_masked: bool) -> Self {
+        Self {
+            openings,
+            is_masked,
+        }
+    }
+
+    fn as_slice(&self) -> &[PreparedGroupOpening<E, H>] {
+        &self.openings
+    }
+
+    fn into_inner(mut self) -> Vec<PreparedGroupOpening<E, H>> {
+        std::mem::take(&mut self.openings)
+    }
+}
+
+impl<E: Field, H> Drop for WipingPreparedOpenings<E, H> {
+    fn drop(&mut self) {
+        if self.is_masked {
+            for opening in &mut self.openings {
+                opening.zeroize_scalar_openings();
+            }
+        }
+    }
+}
+
+/// Drop guard that wipes `PreparedRelationGroupPublic::scalar_openings` when
+/// the fold runs on a masked channel (zero overhead on clear folds).
+pub(in crate::protocol::prove) struct FoldRelationGroups<F: Field, E: Field> {
+    groups: Vec<crate::backend::PreparedRelationGroupPublic<F, E>>,
+    is_masked: bool,
+}
+
+impl<F: Field, E: Field> FoldRelationGroups<F, E> {
+    fn new(
+        groups: Vec<crate::backend::PreparedRelationGroupPublic<F, E>>,
+        is_masked: bool,
+    ) -> Self {
+        Self { groups, is_masked }
+    }
+
+    pub(in crate::protocol::prove) fn as_slice(
+        &self,
+    ) -> &[crate::backend::PreparedRelationGroupPublic<F, E>] {
+        &self.groups
+    }
+}
+
+impl<F: Field, E: Field> std::ops::Deref for FoldRelationGroups<F, E> {
+    type Target = [crate::backend::PreparedRelationGroupPublic<F, E>];
+
+    fn deref(&self) -> &Self::Target {
+        &self.groups
+    }
+}
+
+impl<F: Field, E: Field> Drop for FoldRelationGroups<F, E> {
+    fn drop(&mut self) {
+        if self.is_masked {
+            for group in &mut self.groups {
+                group.zeroize_scalar_openings();
+            }
+        }
+    }
+}
+
 pub(in crate::protocol::prove) struct PreparedFold<
     F: Field + CanonicalEncoding,
     E: Field,
@@ -65,8 +174,7 @@ pub(in crate::protocol::prove) struct PreparedFold<
     pub(in crate::protocol::prove) instance: RingRelationInstance<F>,
     pub(in crate::protocol::prove) witness_handle: WitnessHandle,
     pub(in crate::protocol::prove) evaluation_trace_claim: E,
-    pub(in crate::protocol::prove) relation_groups:
-        Vec<crate::backend::PreparedRelationGroupPublic<F, E>>,
+    pub(in crate::protocol::prove) relation_groups: FoldRelationGroups<F, E>,
     pub(in crate::protocol::prove) evaluation_trace_claim_coefficients: Vec<E>,
     pub(in crate::protocol::prove) evaluation_trace_basis: BasisMode,
     pub(in crate::protocol::prove) row_coefficients: Option<Vec<E>>,
@@ -78,9 +186,10 @@ pub(in crate::protocol::prove) struct PreparedFold<
     clippy::too_many_arguments,
     clippy::type_complexity
 )]
-pub(super) fn prepare_fold<'claims, 'source, F, E, B, C>(
+pub(super) fn prepare_fold<'view, 'claims, 'source, F, E, B, C>(
     backend: &B,
-    block_claims: ProverOpeningData<
+    block_claims: crate::opening::BorrowedOpeningData<
+        'view,
         'claims,
         E,
         OpeningSource<'source, B::CommitmentHandle, B::WitnessHandle>,
@@ -230,15 +339,18 @@ where
             plan,
         });
     }
-    let prepared_group_openings = backend.prepare_openings(session, &requests)?;
-    if prepared_group_openings.len() != requests.len() {
+    let is_masked = grinding.state_mut().masks();
+    let prepared_group_openings =
+        WipingPreparedOpenings::new(backend.prepare_openings(session, &requests)?, is_masked);
+    if prepared_group_openings.as_slice().len() != requests.len() {
         return Err(AkitaError::InvalidSize {
             expected: requests.len(),
-            actual: prepared_group_openings.len(),
+            actual: prepared_group_openings.as_slice().len(),
         });
     }
-    let mut scalar_openings = Vec::with_capacity(opening_batch.num_total_polynomials());
-    for (group_index, prepared) in prepared_group_openings.iter().enumerate() {
+    let mut scalar_openings =
+        FoldScalarOpenings::with_capacity(opening_batch.num_total_polynomials(), is_masked);
+    for (group_index, prepared) in prepared_group_openings.as_slice().iter().enumerate() {
         if prepared.scalar_openings().len()
             != opening_batch.group_layout(group_index)?.num_polynomials()
         {
@@ -305,18 +417,20 @@ where
         row_coefficients,
     } = RingRelationProver::prepare::<F, E, B, C>(
         opening,
-        prepared_group_openings,
+        prepared_group_openings.into_inner(),
         commitment_material,
-        &block_claims,
+        block_claims,
         level_params.clone(),
         grinding,
         level,
         &reduction,
-        &scalar_openings,
+        scalar_openings.as_slice(),
         trace_opening_batch,
         expected_witness_len,
         commitment_ring_dimension,
     )?;
+    drop(scalar_openings);
+    let relation_groups = FoldRelationGroups::new(relation_groups, is_masked);
     let evaluation_trace_claim_coefficients = trace_claim.claim_coefficients;
     // Recursive suffixes still omit the public row coefficients from ring-switch
     // finalization. Evaluation-trace coefficients are normalized independently and
@@ -763,7 +877,7 @@ where
         next_opening_ring_dim,
         row_coefficients.as_deref(),
         &evaluation_trace_claim_coefficients,
-        &relation_groups,
+        relation_groups.as_slice(),
     )?;
     let mut rs = ring_switch.output;
     let (stage1_stages, stage1_norm) = akita_params::DigitRangePlan::new(rs.b)?

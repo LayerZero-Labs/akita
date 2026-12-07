@@ -105,6 +105,14 @@ impl<F: Field, E: Field> PreparedRelationGroupPublic<F, E> {
         &self.scalar_openings
     }
 
+    /// Overwrite and clear the retained scalar opening evaluations across
+    /// their full capacity.
+    pub(crate) fn zeroize_scalar_openings(&mut self) {
+        use zeroize::Zeroize;
+        self.scalar_openings.clear();
+        self.scalar_openings.spare_capacity_mut().zeroize();
+    }
+
     pub(crate) fn coefficient_packing_tables(
         &self,
     ) -> Option<&akita_types::SubringCoefficientPackingTables<E>> {

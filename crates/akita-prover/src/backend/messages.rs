@@ -78,6 +78,21 @@ impl<E: Field, OpeningHandle> PreparedGroupOpening<E, OpeningHandle> {
         self.opening_handle
     }
 
+    /// Overwrite and clear the scalar opening evaluations across their full
+    /// capacity.
+    pub(crate) fn zeroize_scalar_openings(&mut self) {
+        use zeroize::Zeroize;
+        self.scalar_openings.clear();
+        self.scalar_openings.spare_capacity_mut().zeroize();
+    }
+
+    /// Consume the message after wiping its scalar openings, returning its
+    /// private handle.
+    pub(crate) fn into_opening_handle_zeroizing(mut self) -> OpeningHandle {
+        self.zeroize_scalar_openings();
+        self.opening_handle
+    }
+
     pub fn into_parts(self) -> (Vec<E>, OpeningHandle) {
         (self.scalar_openings, self.opening_handle)
     }
