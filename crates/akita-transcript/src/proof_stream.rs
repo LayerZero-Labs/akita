@@ -838,14 +838,14 @@ impl FoldWork {
 
 #[cfg(feature = "prover")]
 impl FoldPreview {
-    /// Copy the public state and absorb one candidate nonce's word, as the
-    /// live channel will when it sends the nonce.
+    /// Copy the public state and absorb one candidate counter's word, as the
+    /// live channel will when it sends the counter.
     #[must_use]
-    pub fn new(state: &ProverChannel, nonce: u32) -> Self {
-        let mut preview = Self::detached(state, nonce);
+    pub fn new(state: &ProverChannel, counter: u32) -> Self {
+        let mut preview = Self::detached(state, counter);
         preview
             .state
-            .public_message_as(&NonceAtom::new(nonce), |nonce| nonce.word());
+            .public_message_as(&NonceAtom::new(counter), |atom| atom.word());
         preview
     }
 

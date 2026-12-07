@@ -405,6 +405,19 @@ fn validate_query(query: HonestFoldSizingQuery<'_>) -> Result<(), AkitaError> {
             "honest fold coefficient count must cover equally sized chunk responses".to_string(),
         ));
     }
+    if let FoldFailureTarget::OneShot { masked_folds, .. } = query.failure_target {
+        if masked_folds == 0 {
+            return Err(AkitaError::InvalidSetup(
+                "one-shot fold sizing requires at least one masked fold".to_string(),
+            ));
+        }
+        if query.log_basis_response <= 1 {
+            return Err(AkitaError::InvalidSetup(
+                "one-shot fold sizing requires log_basis_response >= 2 to represent positive coefficients"
+                    .to_string(),
+            ));
+        }
+    }
     query
         .challenge_config
         .validate_for_ring_dim(query.challenge_dimension)
@@ -752,5 +765,44 @@ mod tests {
             ),
             (Some(2_254), Some(5_866))
         );
+    }
+
+    #[test]
+    fn one_shot_sizing_rejects_zero_masked_folds_and_base_two() {
+        let balanced = BalancedSignedDigitFoldPolicy::universal(128);
+        let one_hot = UnitOneHotFoldPolicy::canonical(128, DEFAULT_UNIT_ONEHOT_SOURCE_CHUNK_SIZE);
+
+        let challenge_512 = SparseChallengeConfig::production_for_ring_dim(512).unwrap();
+        let base_balanced = headline_level1(&challenge_512);
+        let challenge_64 = SparseChallengeConfig::production_for_ring_dim(64).unwrap();
+        let base_one_hot = headline_root(&challenge_64);
+
+        let zero_folds_balanced = HonestFoldSizingQuery {
+            failure_target: FoldFailureTarget::OneShot {
+                security_bits: 136,
+                masked_folds: 0,
+            },
+            ..base_balanced
+        };
+        let zero_folds_one_hot = HonestFoldSizingQuery {
+            failure_target: FoldFailureTarget::OneShot {
+                security_bits: 136,
+                masked_folds: 0,
+            },
+            ..base_one_hot
+        };
+        assert!(balanced.num_digits_fold(zero_folds_balanced).is_err());
+        assert!(one_hot.num_digits_fold(zero_folds_one_hot).is_err());
+
+        let base_two_balanced = HonestFoldSizingQuery {
+            log_basis_response: 1,
+            ..base_balanced
+        };
+        let base_two_one_hot = HonestFoldSizingQuery {
+            log_basis_response: 1,
+            ..base_one_hot
+        };
+        assert!(balanced.num_digits_fold(base_two_balanced).is_err());
+        assert!(one_hot.num_digits_fold(base_two_one_hot).is_err());
     }
 }
