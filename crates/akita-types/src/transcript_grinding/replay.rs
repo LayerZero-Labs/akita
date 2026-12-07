@@ -6,9 +6,10 @@ use akita_params::{FoldResponseSearch, GrindingPlan, GrindingQueryKind, Grinding
 use akita_sumcheck::SumcheckProverChannel;
 use akita_sumcheck::{SumcheckRole, SumcheckVerifierChannel};
 use akita_transcript::{
-    ext_challenges, nonce_max_bytes, receive_nonce, reject, verifier_context, ChallengeCodec,
-    ProofChannel, ProtocolContextRecord, ProtocolMessageKind, ProtocolSiteId, VerifierChannel,
-    VerifierTranscript, GRINDING_CHECK_BYTES, GRINDING_NONCE_SLACK_BITS, SITE_FAMILY_SUMCHECK,
+    check_channel, ext_challenges, nonce_max_bytes, receive_nonce, reject, verifier_context,
+    ChallengeCodec, ProofChannel, ProtocolContextRecord, ProtocolMessageKind, ProtocolSiteId,
+    VerifierChannel, VerifierTranscript, GRINDING_CHECK_BYTES, GRINDING_NONCE_SLACK_BITS,
+    SITE_FAMILY_SUMCHECK,
 };
 #[cfg(feature = "prover")]
 use akita_transcript::{
@@ -752,7 +753,10 @@ impl<'proof, 'plan, C: VerifierGrindingChannel<'proof>> VerifierGrinding<'proof,
     ///
     /// Returns [`AkitaError::InvalidProof`] and rejects the state otherwise.
     pub fn finish_through(mut self, cut_level: u32) -> Result<(), AkitaError> {
-        if self.invalid || !self.cursor.is_finished_through(cut_level) {
+        if self.invalid
+            || !self.cursor.is_finished_through(cut_level)
+            || check_channel(self.state.clear_state()).is_err()
+        {
             self.poison();
             return Err(AkitaError::InvalidProof);
         }

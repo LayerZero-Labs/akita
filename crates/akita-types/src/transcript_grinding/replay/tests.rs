@@ -509,6 +509,20 @@ fn finish_through_requires_exactly_the_levels_up_to_the_cut() {
         Err(AkitaError::InvalidProof)
     ));
     assert!(state.check_eof().is_err());
+
+    // A channel rejected directly via `state_mut()` (without calling `poison`)
+    // must also be rejected by `finish_through`.
+    let mut state = new_verifier_channel(b"finish-through", &proof_level_0);
+    let mut verifier = VerifierGrinding::new(&mut state, &plan);
+    verifier
+        .grinded_ext_challenge::<F>(GrindingSite::EvaluationBatch { level: 0 })
+        .unwrap();
+    let _ = reject(verifier.state_mut());
+    assert!(matches!(
+        verifier.finish_through(0),
+        Err(AkitaError::InvalidProof)
+    ));
+    assert!(state.check_eof().is_err());
 }
 
 #[test]

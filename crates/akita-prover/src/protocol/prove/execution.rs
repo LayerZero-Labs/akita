@@ -298,6 +298,11 @@ where
         + 'static,
     H: CommitmentHandleMetadata + 'static,
 {
+    if Cfg::IS_ZK {
+        return Err(AkitaError::InvalidSetup(
+            "clear prover does not support zero-knowledge configurations".into(),
+        ));
+    }
     let setup_batch = opening.setup_batch;
     let (resolved, digests, claims, grinding_plan, descriptor_bytes) = root::resolve_root::<Cfg, H>(
         expanded,
