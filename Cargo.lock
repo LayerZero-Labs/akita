@@ -300,6 +300,7 @@ dependencies = [
  "criterion",
  "jolt-field",
  "jolt-poly",
+ "jolt-transcript",
  "rayon",
  "tracing",
 ]

@@ -250,6 +250,7 @@ dependencies = [
  "akita-transcript",
  "jolt-field",
  "jolt-poly",
+ "jolt-transcript",
  "rand_core",
  "shake",
  "tracing",
@@ -270,6 +271,7 @@ dependencies = [
  "akita-types",
  "jolt-field",
  "jolt-poly",
+ "jolt-transcript",
  "rayon",
  "tracing",
 ]
