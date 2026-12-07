@@ -520,7 +520,7 @@ impl akita_types::WitnessCoefficientSink for PackedSignedDigitWriter {
 }
 
 /// A logical zero-padded view without a second allocation of the witness.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub(crate) struct PackedSignedDigitView<'a> {
     storage: &'a [u8],
     stored_len: usize,
@@ -530,6 +530,31 @@ pub(crate) struct PackedSignedDigitView<'a> {
     secret: bool,
     start: usize,
     len: usize,
+}
+
+impl core::fmt::Debug for PackedSignedDigitView<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        if self.secret {
+            f.debug_struct("PackedSignedDigitView")
+                .field("stored_len", &self.stored_len)
+                .field("bit_width", &self.bit_width)
+                .field("start", &self.start)
+                .field("len", &self.len)
+                .field("secret", &true)
+                .finish_non_exhaustive()
+        } else {
+            f.debug_struct("PackedSignedDigitView")
+                .field("storage", &self.storage)
+                .field("stored_len", &self.stored_len)
+                .field("bit_width", &self.bit_width)
+                .field("bounds", &self.bounds)
+                .field("vector_safe", &self.vector_safe)
+                .field("secret", &false)
+                .field("start", &self.start)
+                .field("len", &self.len)
+                .finish()
+        }
+    }
 }
 
 impl<'a> PackedSignedDigitView<'a> {
@@ -776,6 +801,7 @@ impl<'a> PackedSignedDigitView<'a> {
                 self.storage,
                 self.bit_width,
                 self.vector_safe,
+                self.secret,
                 block_start / DIGITS_PER_BLOCK + offset,
                 block,
             );
@@ -901,7 +927,14 @@ fn decode_full_block(
     block_index: usize,
     output: &mut [i8; DIGITS_PER_BLOCK],
 ) {
-    decode_full_block_view(&digits.storage, digits.bit_width, true, block_index, output);
+    decode_full_block_view(
+        &digits.storage,
+        digits.bit_width,
+        true,
+        digits.storage.is_secret(),
+        block_index,
+        output,
+    );
 }
 
 #[inline]
@@ -909,6 +942,7 @@ fn decode_full_block_view(
     storage: &[u8],
     bit_width: u8,
     vector_safe: bool,
+    secret: bool,
     block_index: usize,
     output: &mut [i8; DIGITS_PER_BLOCK],
 ) {
@@ -919,6 +953,13 @@ fn decode_full_block_view(
         return;
     }
     debug_assert!(encoded.len() >= usize::from(bit_width) * 8 + VECTOR_LOAD_PADDING);
+    if secret {
+        // Write secret digits directly into the caller's guarded output buffer
+        // without staging through plain SIMD scratch arrays (e.g. x86 BMI2/AVX2
+        // `[u64; 4]`).
+        scalar::decode_full_block(encoded, bit_width, output);
+        return;
+    }
 
     #[cfg(target_arch = "x86_64")]
     if x86_64::try_decode_full_block(encoded, bit_width, output) {

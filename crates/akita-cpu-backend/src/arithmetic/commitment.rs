@@ -403,13 +403,23 @@ impl<F: Field, E> CpuBackend<F, E> {
         };
         let secret = digits.is_secret();
         if num_digits_inner == 1 {
-            let (kernel, check_zero, policy) = if secret {
-                // Packed recursive digits are always i8, so secret single-plane
-                // commitments stay on the LUT-free, fixed-traversal i8 CT path
-                // even when the successor's inner basis exceeds 8 bits.
-                (SignedDigitKernel::I8, false, I8CommitPolicy::ConstantTime)
+            let (commit_shape, kernel, check_zero, policy) = if secret {
+                // Packed recursive digits are always i8-backed (1..=8 bits), so
+                // secret single-plane commitments size the constant-time i8 NTT
+                // kernel from the public packed carrier width even when the
+                // protocol's declared inner basis exceeds 8 bits.
+                (
+                    DigitShape {
+                        num_digits: 1,
+                        log_basis: u32::from(digits.bit_width()),
+                    },
+                    SignedDigitKernel::I8,
+                    false,
+                    I8CommitPolicy::ConstantTime,
+                )
             } else {
                 (
+                    shape,
                     signed_digit_kernel,
                     true,
                     I8CommitPolicy::Recursive {
@@ -423,7 +433,7 @@ impl<F: Field, E> CpuBackend<F, E> {
                 row_width,
                 &source,
                 &block_ranges,
-                shape,
+                commit_shape,
                 kernel,
                 check_zero,
                 policy,

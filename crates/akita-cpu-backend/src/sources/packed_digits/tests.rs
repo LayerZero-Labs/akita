@@ -509,4 +509,42 @@ fn secrecy_propagates_through_views_and_secret_bounds_ignore_observed_extrema() 
         <PackedDigits<'_> as BlockDigits<64>>::digit_abs_bound(&secret_src, shape),
         8
     );
+
+    // Low 1: Debug formatting on secret views redacts raw storage bytes and
+    // observed extrema while printing public geometry.
+    let secret_nonzero =
+        PackedSignedDigits::from_i8_digits_with_secrecy(&[-7, 5, -3, 2, 7, -8, 1, 0], 4, true)
+            .unwrap();
+    let secret_debug = format!("{:?}", secret_nonzero.view());
+    assert!(secret_debug.contains("secret: true"));
+    assert!(secret_debug.contains("bit_width: 4"));
+    assert!(!secret_debug.contains("storage:"));
+    assert!(!secret_debug.contains("bounds:"));
+    let clear_debug = format!("{:?}", clear.view());
+    assert!(clear_debug.contains("storage:"));
+    assert!(clear_debug.contains("secret: false"));
+
+    // Major 2A: Secret direct-scalar full-block decoding matches clear SIMD
+    // decoding identically across all supported widths 1..=8.
+    let mut rng = StdRng::seed_from_u64(0x5ec7_e700);
+    for bit_width in 1..=8 {
+        let digits = random_digits(&mut rng, 200, bit_width);
+        let clear_packed =
+            PackedSignedDigits::from_i8_digits_with_secrecy(&digits, bit_width, false).unwrap();
+        let secret_packed =
+            PackedSignedDigits::from_i8_digits_with_secrecy(&digits, bit_width, true).unwrap();
+        let mut clear_out = vec![0i8; 256];
+        let mut secret_out = vec![0i8; 256];
+        clear_packed
+            .zero_padded(256)
+            .unwrap()
+            .decode_range(0, &mut clear_out)
+            .unwrap();
+        secret_packed
+            .zero_padded(256)
+            .unwrap()
+            .decode_range(0, &mut secret_out)
+            .unwrap();
+        assert_eq!(secret_out, clear_out, "bit_width={bit_width}");
+    }
 }

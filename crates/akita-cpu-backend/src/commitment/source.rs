@@ -212,17 +212,32 @@ pub(crate) enum DenseType {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct ShortNormType {
     signed_bit_width: u8,
+    secret: bool,
 }
 
 impl ShortNormType {
-    /// Describe a checked packed signed width.
+    /// Describe a checked packed signed width for a clear source.
+    #[cfg(test)]
     pub(crate) fn new(signed_bit_width: u8) -> Result<Self, AkitaError> {
+        Self::new_with_secrecy(signed_bit_width, false)
+    }
+
+    /// Describe a checked packed signed width and secrecy flag.
+    pub(crate) fn new_with_secrecy(signed_bit_width: u8, secret: bool) -> Result<Self, AkitaError> {
         if !(1..=8).contains(&signed_bit_width) {
             return Err(AkitaError::InvalidInput(format!(
                 "packed short-norm signed width {signed_bit_width} is outside 1..=8"
             )));
         }
-        Ok(Self { signed_bit_width })
+        Ok(Self {
+            signed_bit_width,
+            secret,
+        })
+    }
+
+    /// Whether the packed carrier holds secret hiding digits.
+    pub(crate) const fn is_secret(self) -> bool {
+        self.secret
     }
 }
 
@@ -569,9 +584,12 @@ impl<'a, F: Field> PolynomialRepresentation<'a, F> {
             Self::Dense(DenseRepresentation::SignedBlocks(_)) => {
                 Ok(PolynomialType::Dense(DenseType::SignedBlocks))
             }
-            Self::ShortNorm(representation) => Ok(PolynomialType::ShortNorm(ShortNormType::new(
-                representation.signed_bit_width(),
-            )?)),
+            Self::ShortNorm(representation) => {
+                Ok(PolynomialType::ShortNorm(ShortNormType::new_with_secrecy(
+                    representation.signed_bit_width(),
+                    representation.packed_view().is_secret(),
+                )?))
+            }
             Self::OneHot(representation) => {
                 let width = match representation.positions {
                     UnitPositionSlice::U8(_) => OneHotIndexWidth::U8,

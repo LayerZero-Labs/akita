@@ -833,3 +833,31 @@ fn psi_trace_inner_product_identity_fp_ext2() {
     assert_psi_trace_inner_product_identity_fp_ext2::<64>();
     assert_psi_trace_inner_product_identity_fp_ext2::<128>();
 }
+
+#[test]
+fn secret_tensor_pack_matches_clear_and_rejects_overflow() {
+    let logical: Vec<i8> = (0..64).map(|i| ((i % 7) as i8) - 3).collect();
+    for k in [1usize, 2, 4, 8] {
+        let clear = pack_tensor_base_lift_i8_digits::<64>(logical.iter().copied(), k, k).unwrap();
+        let mut secret_out = vec![99i8; 5];
+        pack_tensor_base_lift_i8_digits_secret_into::<64>(
+            logical.iter().copied(),
+            k,
+            k,
+            &mut secret_out,
+        )
+        .unwrap();
+        assert_eq!(secret_out, clear, "extension_degree={k}");
+    }
+
+    // Overflowing i8 combination returns Err cleanly on the secret path.
+    let overflow_input = [100i8; 64];
+    let mut out = Vec::new();
+    assert!(pack_tensor_base_lift_i8_digits_secret_into::<64>(
+        overflow_input.iter().copied(),
+        2,
+        2,
+        &mut out,
+    )
+    .is_err());
+}

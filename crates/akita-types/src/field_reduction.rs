@@ -476,6 +476,182 @@ pub fn pack_tensor_base_lift_i8_digits<const D: usize>(
     }
 }
 
+/// Stack drop-guard that volatile-zeros a fixed-size integer array on both
+/// normal return and error/unwind exits.
+struct WipingArray<T: Copy + Default, const N: usize>([T; N]);
+
+impl<T: Copy + Default, const N: usize> WipingArray<T, N> {
+    #[inline]
+    fn zeroed() -> Self {
+        Self([T::default(); N])
+    }
+
+    #[inline]
+    fn wipe(&mut self) {
+        for slot in self.0.iter_mut() {
+            // SAFETY: `slot` points to a valid, aligned plain integer element.
+            unsafe {
+                core::ptr::write_volatile(slot, T::default());
+            }
+        }
+        core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+impl<T: Copy + Default, const N: usize> core::ops::Deref for WipingArray<T, N> {
+    type Target = [T; N];
+
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl<T: Copy + Default, const N: usize> core::ops::DerefMut for WipingArray<T, N> {
+    #[inline]
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
+impl<T: Copy + Default, const N: usize> Drop for WipingArray<T, N> {
+    fn drop(&mut self) {
+        self.wipe();
+    }
+}
+
+/// Secret-handling counterpart of [`pack_tensor_base_lift_i8_digits`] that
+/// writes directly into a caller-owned wiping output buffer (`out`) and keeps
+/// intermediate coordinate and ring staging arrays inside volatile-wiping drop
+/// guards before reading the first digit.
+///
+/// The caller is responsible for wrapping `out` in a wiping owner (such as
+/// `zeroize::Zeroizing<Vec<i8>>`) before calling so partial prefixes are wiped
+/// on both error and unwind exits.
+pub fn pack_tensor_base_lift_i8_digits_secret_into<const D: usize>(
+    digits: impl ExactSizeIterator<Item = i8>,
+    extension_degree: usize,
+    width: usize,
+    out: &mut Vec<i8>,
+) -> Result<(), AkitaError> {
+    if width == 0 || width > extension_degree {
+        return Err(AkitaError::InvalidInput(
+            "tensor pack width must be in 1..=extension_degree".to_string(),
+        ));
+    }
+    if extension_degree == 1 {
+        if width != 1 {
+            return Err(AkitaError::InvalidInput(
+                "degree-one tensor pack must have width 1".to_string(),
+            ));
+        }
+        out.clear();
+        out.reserve_exact(digits.len());
+        out.extend(digits);
+        return Ok(());
+    }
+    let digit_count = digits.len();
+    if !digit_count.is_multiple_of(width) {
+        return Err(AkitaError::InvalidSize {
+            expected: width,
+            actual: digit_count,
+        });
+    }
+
+    macro_rules! arm {
+        ($k:expr) => {{
+            SubfieldParams::<D, $k>::new()?;
+            let packed_len = D / $k;
+            let half = D / (2 * $k);
+            let step = D / (2 * $k);
+            let tail_len = digit_count / width;
+            out.clear();
+            out.reserve_exact(tail_len.div_ceil(packed_len) * D);
+            let mut digits = digits;
+            let mut packed = WipingArray::<i16, D>::zeroed();
+            let mut coordinates = WipingArray::<i8, $k>::zeroed();
+
+            for tail_start in (0..tail_len).step_by(packed_len) {
+                packed.wipe();
+                for idx in 0..packed_len {
+                    let tail = tail_start + idx;
+                    if tail >= tail_len {
+                        break;
+                    }
+                    coordinates.wipe();
+                    for coordinate in coordinates.iter_mut().take(width) {
+                        *coordinate = digits.next().ok_or_else(|| {
+                            AkitaError::Internal("tensor digit iterator ended early".into())
+                        })?;
+                    }
+                    if idx < half {
+                        let shift = idx;
+                        let coord0 = i16::from(coordinates[0]);
+                        packed[shift] = packed[shift].checked_add(coord0).ok_or_else(|| {
+                            AkitaError::InvalidInput("packed tensor digit overflow".to_string())
+                        })?;
+                        for j in 1..width {
+                            let cj = i16::from(coordinates[j]);
+                            let pos_offset = j * step;
+                            packed[shift + pos_offset] =
+                                packed[shift + pos_offset].checked_add(cj).ok_or_else(|| {
+                                    AkitaError::InvalidInput(
+                                        "packed tensor digit overflow".to_string(),
+                                    )
+                                })?;
+                            packed[shift + D - pos_offset] = packed[shift + D - pos_offset]
+                                .checked_sub(cj)
+                                .ok_or_else(|| {
+                                    AkitaError::InvalidInput(
+                                        "packed tensor digit overflow".to_string(),
+                                    )
+                                })?;
+                        }
+                    } else {
+                        let shift = idx - half + D / 2;
+                        let coord0 = i16::from(coordinates[0]);
+                        packed[shift] = packed[shift].checked_add(coord0).ok_or_else(|| {
+                            AkitaError::InvalidInput("packed tensor digit overflow".to_string())
+                        })?;
+                        for j in 1..width {
+                            let cj = i16::from(coordinates[j]);
+                            let pos_offset = j * step;
+                            packed[shift + pos_offset] =
+                                packed[shift + pos_offset].checked_add(cj).ok_or_else(|| {
+                                    AkitaError::InvalidInput(
+                                        "packed tensor digit overflow".to_string(),
+                                    )
+                                })?;
+                            packed[shift - pos_offset] =
+                                packed[shift - pos_offset].checked_add(cj).ok_or_else(|| {
+                                    AkitaError::InvalidInput(
+                                        "packed tensor digit overflow".to_string(),
+                                    )
+                                })?;
+                        }
+                    }
+                }
+                for &coeff in packed.iter() {
+                    let coeff = i8::try_from(coeff).map_err(|_| {
+                        AkitaError::InvalidInput("packed tensor digit overflow".to_string())
+                    })?;
+                    out.push(coeff);
+                }
+            }
+            Ok(())
+        }};
+    }
+
+    match extension_degree {
+        2 => arm!(2),
+        4 => arm!(4),
+        8 => arm!(8),
+        _ => Err(AkitaError::InvalidInput(format!(
+            "unsupported ring-subfield extension degree {extension_degree}"
+        ))),
+    }
+}
+
 /// Recover one ring-subfield inner product from two ψ-packed rings.
 ///
 /// This is the value-level counterpart of [`check_trace_inner_product`]. It is

@@ -1,6 +1,6 @@
 use crate::opaque::RecursiveWitnessFlat;
 use akita_error::{checked, AkitaError};
-use akita_types::pack_tensor_base_lift_i8_digits;
+use akita_types::{pack_tensor_base_lift_i8_digits, pack_tensor_base_lift_i8_digits_secret_into};
 use jolt_field::{ExtField, Field};
 
 fn tensor_extension_split<F, E>(context: &'static str) -> Result<(usize, usize), AkitaError>
@@ -30,9 +30,14 @@ where
 {
     let (_split_bits, width) = tensor_extension_split::<F, E>("packing")?;
     let secret = logical_w.packed_digits().is_secret();
-    let packed = pack_tensor_base_lift_i8_digits::<D>(logical_w.digits(), E::DEGREE, width)?;
     if secret {
-        let packed = zeroize::Zeroizing::new(packed);
+        let mut packed = zeroize::Zeroizing::new(Vec::new());
+        pack_tensor_base_lift_i8_digits_secret_into::<D>(
+            logical_w.digits(),
+            E::DEGREE,
+            width,
+            &mut packed,
+        )?;
         // Each tensor-packed slot combines at most two logical digits for
         // E::DEGREE >= 2 (sum/difference of two b-bit signed integers lies in
         // [-2^b, 2^b - 1], i.e., exact (b + 1)-bit signed width, capped at i8).
@@ -49,6 +54,7 @@ where
         )?
         .align_for_commitment_ring_dim(D)
     } else {
+        let packed = pack_tensor_base_lift_i8_digits::<D>(logical_w.digits(), E::DEGREE, width)?;
         RecursiveWitnessFlat::from_tensor_packed_i8_digits_with_secrecy(
             &packed,
             logical_w.live_coeff_len(),

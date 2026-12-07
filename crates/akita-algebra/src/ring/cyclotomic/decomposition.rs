@@ -267,11 +267,11 @@ impl<F: Field + CanonicalEncoding> BalancedDecomposePow2Params<F> {
         let half_b = (1u32 << (self.log_basis - 1)) as u16;
         for (coefficient, value) in ring.iter().copied().enumerate() {
             let value = value.widen();
-            let canonical = if value >= 0 {
-                value as u128
-            } else {
-                self.q - u128::from(value.unsigned_abs())
-            };
+            // Branch-free canonical lift into `[0, q)`: add `q` under a
+            // sign-derived mask for negative values so secret digits never
+            // branch on sign.
+            let neg_mask = (value >> 31) as i128 as u128;
+            let canonical = (self.q & neg_mask).wrapping_add(value as i128 as u128);
             let words = self.biased(canonical);
             for (level, plane) in out.iter_mut().enumerate() {
                 let shift = level as u32 * self.log_basis;

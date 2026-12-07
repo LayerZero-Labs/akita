@@ -663,10 +663,27 @@ fn quotient_lift_hiding_b_and_d_finalize_and_match_direct_ring_oracle() {
         let exec_plan = CommitmentExecutionPlan::for_terminal(&terminal, 1).unwrap();
         let source = witness.commitment_source();
 
-        // Confirm the ShortNorm representation carries the exact secrecy bit.
+        // Confirm the ShortNorm representation carries the exact secrecy bit
+        // and plans the matching NTT transform domain (secret single-plane uses
+        // Negacyclic even at wide protocol bases like log_basis = 11, while
+        // clear wide bases use ExactNegacyclicI16).
         let available =
             CommitmentSource::<DF>::available_polynomial_types(&source, exec_plan.inner()).unwrap();
         let selected = available.select(0).unwrap();
+        let planned_domain = exec_plan
+            .inner_ntt_requirement(selected.polynomial_type())
+            .unwrap()
+            .unwrap()
+            .key()
+            .domain;
+        if expected_secret && num_digits_inner == 1 {
+            assert_eq!(planned_domain, akita_types::NttTransformDomain::Negacyclic);
+        } else if !expected_secret && num_digits_inner == 1 && log_basis_inner > 8 {
+            assert!(matches!(
+                planned_domain,
+                akita_types::NttTransformDomain::ExactNegacyclicI16 { .. }
+            ));
+        }
         let rep =
             CommitmentSource::<DF>::represent_as(&source, selected, exec_plan.inner()).unwrap();
         let crate::commitment::PolynomialRepresentation::ShortNorm(short) = rep else {
@@ -692,16 +709,20 @@ fn quotient_lift_hiding_b_and_d_finalize_and_match_direct_ring_oracle() {
         assert_eq!(rows[0].as_ring_slice::<D>().unwrap(), expected.as_slice());
     };
 
-    // 1. Tiled CT path (< 16 blocks): single-plane (num_digits_inner = 1) and
-    //    multi-plane (num_digits_inner = 2) on the finalized hidden witness.
+    // 1. Tiled CT path (< 16 blocks): single-plane (narrow and wide basis 11)
+    //    and multi-plane on the finalized hidden witness.
     check_terminal_successor(&w_cached, true, 4, 1, OPEN_LOG_BASIS);
+    check_terminal_successor(&w_cached, true, 4, 1, 11);
     check_terminal_successor(&w_cached, true, 4, 2, 2);
-    // 2. Block-parallel CT path (>= 16 blocks): single-plane and multi-plane
-    //    on the finalized hidden witness.
+    // 2. Block-parallel CT path (>= 16 blocks): single-plane (narrow and wide
+    //    basis 11) and multi-plane on the finalized hidden witness.
     check_terminal_successor(&w_cached, true, 1, 1, OPEN_LOG_BASIS);
+    check_terminal_successor(&w_cached, true, 1, 1, 11);
     check_terminal_successor(&w_cached, true, 1, 2, 2);
-    // 3. Clear witness continues on the non-secret path and agrees with direct oracle.
+    // 3. Clear witness continues on the non-secret path (including exact-i16
+    //    at wide basis 11) and agrees with direct oracle.
     check_terminal_successor(&w_clear, false, 4, 1, OPEN_LOG_BASIS);
+    check_terminal_successor(&w_clear, false, 4, 1, 11);
     check_terminal_successor(&w_clear, false, 1, 2, 2);
 
     // 4. Uncompressed recursive successor WITHOUT B masks (randomness_width == 0)
@@ -792,16 +813,21 @@ fn quotient_lift_hiding_b_and_d_finalize_and_match_direct_ring_oracle() {
         );
     }
 
-    // 5. Tensor-packing a secret recursive witness preserves secrecy and uses
-    //    the public worst-case bit width (base_width + 1 for degree >= 2,
-    //    never shrinking bit_width to observed digit extrema).
+    // 5. Tensor-packing a secret recursive witness preserves secrecy and public
+    //    worst-case bit width (base_width + 1 for degree >= 2), and committing
+    //    the tensor-packed handle through the CPU successor executor matches
+    //    direct ring multiplication at both narrow and wide single-plane bases.
     {
         type E = jolt_field::Ext2<DF>;
-        let tensor_packed =
-            crate::opaque::tensor_pack_recursive_witness::<DF, E, D>(&w_cached.logical).unwrap();
-        assert!(tensor_packed.packed_digits().is_secret());
+        let mut tensor_witness = w_cached
+            .snapshot()
+            .align_for_commitment_ring_dim(D)
+            .unwrap();
+        tensor_witness.tensor_pack::<DF, E, D>().unwrap();
+        let committed_flat = tensor_witness.committed.as_ref().unwrap();
+        assert!(committed_flat.packed_digits().is_secret());
         assert_eq!(
-            tensor_packed.packed_digits().bit_width(),
+            committed_flat.packed_digits().bit_width(),
             w_cached
                 .logical
                 .packed_digits()
@@ -809,5 +835,52 @@ fn quotient_lift_hiding_b_and_d_finalize_and_match_direct_ring_oracle() {
                 .saturating_add(1)
                 .min(8)
         );
+        let tensor_digits = committed_flat.to_i8_digits();
+        let live_rings = tensor_witness.live_coeff_len().div_ceil(D);
+        for (positions_per_block, log_basis_inner) in [(4, 4), (4, 11), (1, 11)] {
+            let live_blocks = live_rings.div_ceil(positions_per_block);
+            let mut succ_params = CommittedGroupParams::params_only(
+                SisModulusProfileId::Q64Offset59,
+                D,
+                2,
+                1,
+                1,
+                1,
+                SparseChallengeConfig::pm1_only(1),
+            )
+            .with_decomp(positions_per_block, live_rings, 1, 2, 2)
+            .unwrap();
+            succ_params.own_group_mut().profile.inner.digits.log_basis = log_basis_inner;
+            let terminal = akita_params::TerminalFoldParams::from_expanded_group(succ_params);
+            let exec_plan = CommitmentExecutionPlan::for_terminal(&terminal, 1).unwrap();
+            let source = tensor_witness.commitment_source();
+            let available =
+                CommitmentSource::<DF>::available_polynomial_types(&source, exec_plan.inner())
+                    .unwrap();
+            let selected = available.select(0).unwrap();
+            assert_eq!(
+                exec_plan
+                    .inner_ntt_requirement(selected.polynomial_type())
+                    .unwrap()
+                    .unwrap()
+                    .key()
+                    .domain,
+                akita_types::NttTransformDomain::Negacyclic
+            );
+            let sources: [&dyn CommitmentSource<DF>; 1] = [&source];
+            let state = successor_executor
+                .execute_inner(&exec_plan, &sources)
+                .unwrap();
+            let rows = state.inner_rows().unwrap();
+            let expected = direct_inner_a(
+                &tensor_digits,
+                exec_plan.inner().n_a,
+                positions_per_block,
+                live_blocks,
+                1,
+                log_basis_inner,
+            );
+            assert_eq!(rows[0].as_ring_slice::<D>().unwrap(), expected.as_slice());
+        }
     }
 }
