@@ -726,6 +726,13 @@ where
                         )
                     })?;
                 let mut b_cyclic = Vec::with_capacity(n_b);
+                let b_secret = (slice_geometry.randomness_columns() != 0).then_some(
+                    crate::kernels::linear::SecretDigitSpanSpec::split(
+                        slice_geometry.message_input_width(),
+                        log_basis_outer,
+                        log_basis_open,
+                    ),
+                );
                 for_each_outer_slice_input::<D_B>(
                     t_hat_planes.chunks(planes_per_claim),
                     &crate::arithmetic::randomness_planes::<D_B>(&group.outer_randomness)?,
@@ -744,6 +751,8 @@ where
                                 n_a: 0,
                                 log_basis_open,
                                 log_basis_outer,
+                                d_secret: false,
+                                b_secret,
                             },
                         )?;
                         if b_rows.b_cyclic.len() != physical_n_b

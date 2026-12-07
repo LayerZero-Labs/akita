@@ -57,7 +57,7 @@ pub(crate) struct CommitmentExecutor<
     pub(super) state_policy: SP,
     /// Source of B hiding randomness; sourceless unless the executor belongs
     /// to a backend.
-    pub(super) hiding_coins: Arc<crate::hiding::HidingCoins>,
+    pub(super) hiding_coins: Option<Arc<crate::hiding::HidingCoins>>,
 }
 
 impl<'a, F, SP> CommitmentExecutor<'a, F, SP>
@@ -166,9 +166,8 @@ where
             CompressionOperationCapabilities::cpu::<F>(),
             Some(compression_operation.portable_exporter()),
         ))?;
-        let mut executor = builder.build()?;
-        executor.hiding_coins = backend.hiding_coins.clone();
-        Ok(executor)
+        builder.set_hiding_coins(backend.hiding_coins.clone());
+        builder.build()
     }
 
     /// Draw B hiding randomness from `hiding_coins` instead of the backend's
@@ -177,7 +176,7 @@ where
         mut self,
         hiding_coins: Arc<crate::hiding::HidingCoins>,
     ) -> Self {
-        self.hiding_coins = hiding_coins;
+        self.hiding_coins = Some(hiding_coins);
         self
     }
 }
@@ -548,7 +547,13 @@ where
                         "hiding commitment has no consuming opening alphabet".into(),
                     )
                 })?;
-                self.hiding_coins.sample(len, log_basis)?
+                let coins = self.hiding_coins.as_ref().ok_or_else(|| {
+                    AkitaError::UnsupportedSchedule(
+                        "schedule declares hiding randomness, but commitment executor has no coin source"
+                            .into(),
+                    )
+                })?;
+                coins.sample(len, log_basis)?
             }
         };
         if let Some(fused) = self.fused_for_plan(plan) {

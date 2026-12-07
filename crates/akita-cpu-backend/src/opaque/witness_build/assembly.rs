@@ -172,6 +172,29 @@ pub(crate) fn finish_cpu_recursive_witness<F, E>(
 where
     F: Field + CanonicalEncoding + AkitaSerialize + Ring + Send + Sync + 'static,
 {
+    finish_cpu_recursive_witness_with_geometry(
+        backend,
+        prepared,
+        build_handle,
+        fold_inputs,
+        relation,
+        plan.logical_len(),
+        plan.commitment_ring_dimension(),
+    )
+}
+
+pub(super) fn finish_cpu_recursive_witness_with_geometry<F, E>(
+    backend: &crate::opaque::CpuBackend<F, E>,
+    prepared: &crate::opaque::CpuPreparedSetup<F>,
+    build_handle: crate::opaque::CpuWitnessBuildHandle<F>,
+    fold_inputs: Vec<crate::opaque::RecursiveWitnessFoldInput<crate::opaque::CpuAcceptedFold<F>>>,
+    relation: &RingRelationInstance<F>,
+    expected_logical_len: usize,
+    commitment_ring_dimension: usize,
+) -> Result<crate::opaque::CpuWitnessHandle, AkitaError>
+where
+    F: Field + CanonicalEncoding + AkitaSerialize + Ring + Send + Sync + 'static,
+{
     for (group_index, fold_input) in fold_inputs.iter().enumerate() {
         let group_params = build_handle
             .level
@@ -237,7 +260,7 @@ where
             "backend relation RHS disagrees with the transcript-bound relation".into(),
         ));
     }
-    if relation.segment_layout(&level, None)?.live_coeff_len() != plan.logical_len() {
+    if relation.segment_layout(&level, None)?.live_coeff_len() != expected_logical_len {
         return Err(AkitaError::InvalidInput(
             "recursive witness plan disagrees with its relation instance".into(),
         ));
@@ -250,7 +273,7 @@ where
         &ctx,
         &ctx,
         &level,
-        plan.commitment_ring_dimension(),
+        commitment_ring_dimension,
         binding,
     )?;
     Ok(witness_handle)

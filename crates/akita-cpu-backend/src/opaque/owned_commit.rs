@@ -113,6 +113,15 @@ where
     /// declared committed-source contract that admits the source. The handle
     /// records that contract. One backend can commit groups from different
     /// families that share `F` and `E`.
+    ///
+    /// # Panics
+    ///
+    /// On a hiding profile with the default OS-seeded coin source (when
+    /// [`with_hiding_coins`](Self::with_hiding_coins) was not configured), the
+    /// first nonzero randomness draw initializes
+    /// `jolt_transcript::OwnedCoins::from_os_entropy`, which panics if OS
+    /// entropy is unavailable (without poisoning the backend lock). Clear
+    /// profiles draw zero randomness and never touch OS entropy.
     pub fn commit<Cfg>(
         &self,
         family: &TrustedScheduleCatalog<Cfg>,
@@ -129,10 +138,13 @@ where
     /// [`HidingRandomness`] it was made with, under the same `family` and
     /// `context` as [`commit`](Self::commit).
     ///
-    /// Succeeds only when the rebuilt commitment equals `expected`, so this
-    /// both checks a commitment against (source, randomness) and returns a
-    /// handle that opens it. It never yields a commitment other than
-    /// `expected` under `randomness` (see [`HidingRandomness`]).
+    /// Each call clones `randomness` into a fresh per-call single-draw replay
+    /// source, consumes it once to recompute the commitment, and succeeds only
+    /// when the rebuilt commitment's serialized coefficients equal `expected`.
+    /// This check prevents reusing `randomness` on a changed source only when
+    /// the caller supplies the authenticated original `expected` commitment
+    /// along with the original profile (`family`, `context`) and backend setup
+    /// (see [`HidingRandomness`]).
     ///
     /// # Errors
     ///

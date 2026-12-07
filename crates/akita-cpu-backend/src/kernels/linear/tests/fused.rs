@@ -165,7 +165,7 @@ fn fused_split_eq_q128_cyclic_i8_chunks_before_crt_wrap() {
     let e_hat = vec![[-32i8; D]; cols];
 
     let d_rows = crate::kernels::linear::digit_relation_rows_cached_prover_bounds::<F, D>(
-        &slot, &slot, 1, &e_hat, 6,
+        &slot, &slot, 1, &e_hat, 6, false,
     )
     .expect("D relation rows")
     .cyclic;
@@ -365,7 +365,7 @@ fn assert_fused_quotient_runs_match_schoolbook<F: Field + CanonicalEncoding, con
     assert_eq!(fused.a_quotients, expected_a);
 
     let streamed = crate::kernels::linear::fused_split_eq_quotients_streamed_prover_bounds::<F, D>(
-        &flat_rows, n_b, n_a, &t_hat, &z_pre, z_max_abs, 6,
+        &flat_rows, n_b, n_a, &t_hat, &z_pre, z_max_abs, 6, None,
     )
     .expect("streamed fused rows");
     assert_eq!(streamed.b_cyclic, expected_b);
@@ -540,7 +540,7 @@ fn fused_quotient_q128_wide_one_shot_runs_match_schoolbook() {
     assert_eq!(fused.a_quotients, vec![expected_a]);
 
     let streamed = crate::kernels::linear::fused_split_eq_quotients_streamed_prover_bounds::<F, D>(
-        &flat_rows, 1, 1, &t_hat, &z_pre, 32_768, 6,
+        &flat_rows, 1, 1, &t_hat, &z_pre, 32_768, 6, None,
     )
     .expect("streamed fused rows");
     assert_eq!(streamed.b_cyclic, vec![expected_b]);

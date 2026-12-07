@@ -112,6 +112,12 @@ impl<F: Field, E> CpuBackend<F, E> {
     pub const DEFAULT_MAX_CACHED_RING_SWITCH_ELEMENTS: usize = 1 << 21;
 
     /// Own a setup.
+    ///
+    /// Hiding schedules default to a lazily initialized OS-seeded
+    /// `jolt_transcript::OwnedCoins::from_os_entropy` source unless overridden
+    /// with [`with_hiding_coins`](Self::with_hiding_coins). Clear schedules
+    /// never touch OS entropy; on a hiding schedule, OS entropy failure panics
+    /// on the first nonzero draw without poisoning the backend lock.
     pub fn new(expanded: Arc<AkitaExpandedSetup<F>>) -> Result<Self, AkitaError>
     where
         F: CanonicalEncoding,
@@ -123,6 +129,11 @@ impl<F: Field, E> CpuBackend<F, E> {
     ///
     /// Zero streams every supported operation; `usize::MAX` retains all of
     /// them. Commitment scratch is sized automatically for each operation.
+    ///
+    /// Like [`new`](Self::new), hiding schedules default to lazy OS entropy
+    /// initialization (`OwnedCoins::from_os_entropy`), which panics if OS
+    /// entropy is unavailable on the first nonzero draw without poisoning the
+    /// backend lock.
     pub fn with_ring_switch_cache_limit(
         expanded: Arc<AkitaExpandedSetup<F>>,
         max_cached_ring_switch_elements: usize,

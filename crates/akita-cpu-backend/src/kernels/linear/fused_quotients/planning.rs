@@ -15,6 +15,7 @@ pub(super) struct FusedQuotientPlan {
     pub(super) z_len: usize,
     pub(super) max_col: usize,
     pub(super) t_digit_abs_bound: u64,
+    pub(super) b_secret: bool,
     pub(super) z_bounds: CenteredRhsBounds,
     pub(super) t_chunk_width: Option<usize>,
     pub(super) z_chunk_width: Option<usize>,
@@ -67,15 +68,22 @@ pub(super) fn plan_fused_quotients<
     n_a: usize,
     z_folded_max_abs: u32,
     t_digit_abs_bound: u64,
+    b_secret: Option<SecretDigitSpanSpec>,
     params: &CrtNttParamSet<W, K, D>,
 ) -> Result<FusedQuotientPlan, AkitaError> {
     let t_len = if n_b != 0 { t_hat.len() } else { 0 };
     let z_len = if n_a != 0 { z_folded_rings.len() } else { 0 };
-    if !digit_rows_within_digit_bound::<D>(t_hat, t_len, t_digit_abs_bound) {
-        return Err(AkitaError::InvalidInput(
-            "fused quotient t_hat contains digits outside its log_basis range".to_string(),
-        ));
-    }
+    let (t_digit_abs_bound, is_b_secret) = if let Some(spec) = b_secret {
+        validate_secret_digit_rows_for_spans(t_hat, t_len, spec, "for fused quotient B")?;
+        (balanced_digit_abs_bound(spec.effective_log_basis()), true)
+    } else {
+        if !digit_rows_within_digit_bound::<D>(t_hat, t_len, t_digit_abs_bound) {
+            return Err(AkitaError::InvalidInput(
+                "fused quotient t_hat contains digits outside its log_basis range".to_string(),
+            ));
+        }
+        (t_digit_abs_bound, false)
+    };
 
     let actual_z_abs_bound = centered_rows_abs_bound(z_folded_rings, z_len);
     let z_bounds = CenteredRhsBounds {
@@ -97,6 +105,7 @@ pub(super) fn plan_fused_quotients<
         z_len,
         max_col: t_len.max(z_len),
         t_digit_abs_bound,
+        b_secret: is_b_secret,
         z_bounds,
         t_chunk_width,
         z_chunk_width,
@@ -134,6 +143,7 @@ pub(in crate::kernels::linear) fn fused_test_plan_route<
                 n_a,
                 z_folded_max_abs,
                 fused_quotient_digit_bound(log_basis_outer).expect("valid digit bound"),
+                None,
                 &params,
             )
             .expect("valid fused quotient plan");

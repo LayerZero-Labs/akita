@@ -15,13 +15,45 @@ pub(crate) fn mat_vec_mul_ntt_single_i8<F: Field + CanonicalEncoding, const D: u
     vec: &[[i8; D]],
     log_basis: u32,
 ) -> Result<Vec<CyclotomicRing<F, D>>, AkitaError> {
+    mat_vec_mul_ntt_single_i8_with_policy(slot, num_rows, num_cols, vec, log_basis, false)
+}
+
+/// Constant-time counterpart of [`mat_vec_mul_ntt_single_i8`] for secret inputs.
+#[tracing::instrument(skip_all, name = "mat_vec_mul_ntt_single_i8_ct")]
+pub(crate) fn mat_vec_mul_ntt_single_i8_ct<F: Field + CanonicalEncoding, const D: usize>(
+    slot: &PreparedNttCache<D>,
+    num_rows: usize,
+    num_cols: usize,
+    vec: &[[i8; D]],
+    log_basis: u32,
+) -> Result<Vec<CyclotomicRing<F, D>>, AkitaError> {
+    mat_vec_mul_ntt_single_i8_with_policy(slot, num_rows, num_cols, vec, log_basis, true)
+}
+
+fn mat_vec_mul_ntt_single_i8_with_policy<F: Field + CanonicalEncoding, const D: usize>(
+    slot: &PreparedNttCache<D>,
+    num_rows: usize,
+    num_cols: usize,
+    vec: &[[i8; D]],
+    log_basis: u32,
+    constant_time: bool,
+) -> Result<Vec<CyclotomicRing<F, D>>, AkitaError> {
     validate_i8_log_basis(log_basis)?;
-    validate_digit_rows_for_log_basis(
-        vec,
-        num_cols.min(vec.len()),
-        log_basis,
-        "for single predecomposed digit mat-vec",
-    )?;
+    if constant_time {
+        validate_secret_digit_rows_for_spans(
+            vec,
+            num_cols.min(vec.len()),
+            SecretDigitSpanSpec::uniform(log_basis),
+            "for single secret predecomposed digit mat-vec",
+        )?;
+    } else {
+        validate_digit_rows_for_log_basis(
+            vec,
+            num_cols.min(vec.len()),
+            log_basis,
+            "for single predecomposed digit mat-vec",
+        )?;
+    }
     if const { crt_profile_selectable::<F>(CrtNttProfile::Q32) } {
         if let Some(base) = slot.q32_base() {
             let neg = base.negacyclic().ok_or_else(|| {
@@ -30,7 +62,13 @@ pub(crate) fn mat_vec_mul_ntt_single_i8<F: Field + CanonicalEncoding, const D: u
             let rows: Vec<&[_]> = (0..num_rows)
                 .map(|i| &neg[i * num_cols..(i + 1) * num_cols])
                 .collect();
-            return mat_vec_mul_single_i8_with_params(&rows, vec, log_basis, base.params());
+            return mat_vec_mul_single_i8_with_params(
+                &rows,
+                vec,
+                log_basis,
+                constant_time,
+                base.params(),
+            );
         }
     }
     if const { crt_profile_selectable::<F>(CrtNttProfile::Q64) } {
@@ -41,7 +79,13 @@ pub(crate) fn mat_vec_mul_ntt_single_i8<F: Field + CanonicalEncoding, const D: u
             let rows: Vec<&[_]> = (0..num_rows)
                 .map(|i| &neg[i * num_cols..(i + 1) * num_cols])
                 .collect();
-            return mat_vec_mul_single_i8_with_params(&rows, vec, log_basis, base.params());
+            return mat_vec_mul_single_i8_with_params(
+                &rows,
+                vec,
+                log_basis,
+                constant_time,
+                base.params(),
+            );
         }
     }
     if const { crt_profile_selectable::<F>(CrtNttProfile::Q128) } {
@@ -52,7 +96,13 @@ pub(crate) fn mat_vec_mul_ntt_single_i8<F: Field + CanonicalEncoding, const D: u
             let rows: Vec<&[_]> = (0..num_rows)
                 .map(|i| &neg[i * num_cols..(i + 1) * num_cols])
                 .collect();
-            return mat_vec_mul_single_i8_with_params(&rows, vec, log_basis, base.params());
+            return mat_vec_mul_single_i8_with_params(
+                &rows,
+                vec,
+                log_basis,
+                constant_time,
+                base.params(),
+            );
         }
     }
     Err(AkitaError::InvalidSetup(
@@ -69,13 +119,45 @@ pub(crate) fn mat_vec_mul_ntt_single_i8_cyclic<F: Field + CanonicalEncoding, con
     vec: &[[i8; D]],
     log_basis: u32,
 ) -> Result<Vec<CyclotomicRing<F, D>>, AkitaError> {
+    mat_vec_mul_ntt_single_i8_cyclic_with_policy(slot, num_rows, num_cols, vec, log_basis, false)
+}
+
+/// Constant-time counterpart of [`mat_vec_mul_ntt_single_i8_cyclic`] for secret inputs.
+#[tracing::instrument(skip_all, name = "mat_vec_mul_ntt_single_i8_cyclic_ct")]
+pub(crate) fn mat_vec_mul_ntt_single_i8_cyclic_ct<F: Field + CanonicalEncoding, const D: usize>(
+    slot: &PreparedNttCache<D>,
+    num_rows: usize,
+    num_cols: usize,
+    vec: &[[i8; D]],
+    log_basis: u32,
+) -> Result<Vec<CyclotomicRing<F, D>>, AkitaError> {
+    mat_vec_mul_ntt_single_i8_cyclic_with_policy(slot, num_rows, num_cols, vec, log_basis, true)
+}
+
+fn mat_vec_mul_ntt_single_i8_cyclic_with_policy<F: Field + CanonicalEncoding, const D: usize>(
+    slot: &PreparedNttCache<D>,
+    num_rows: usize,
+    num_cols: usize,
+    vec: &[[i8; D]],
+    log_basis: u32,
+    constant_time: bool,
+) -> Result<Vec<CyclotomicRing<F, D>>, AkitaError> {
     validate_i8_log_basis(log_basis)?;
-    validate_digit_rows_for_log_basis(
-        vec,
-        num_cols.min(vec.len()),
-        log_basis,
-        "for cyclic single predecomposed digit mat-vec",
-    )?;
+    if constant_time {
+        validate_secret_digit_rows_for_spans(
+            vec,
+            num_cols.min(vec.len()),
+            SecretDigitSpanSpec::uniform(log_basis),
+            "for cyclic single secret predecomposed digit mat-vec",
+        )?;
+    } else {
+        validate_digit_rows_for_log_basis(
+            vec,
+            num_cols.min(vec.len()),
+            log_basis,
+            "for cyclic single predecomposed digit mat-vec",
+        )?;
+    }
     if const { crt_profile_selectable::<F>(CrtNttProfile::Q32) } {
         if let Some(base) = slot.q32_base() {
             let cyc = base
@@ -84,7 +166,13 @@ pub(crate) fn mat_vec_mul_ntt_single_i8_cyclic<F: Field + CanonicalEncoding, con
             let rows: Vec<&[_]> = (0..num_rows)
                 .map(|i| &cyc[i * num_cols..(i + 1) * num_cols])
                 .collect();
-            return mat_vec_mul_single_i8_cyclic_with_params(&rows, vec, log_basis, base.params());
+            return mat_vec_mul_single_i8_cyclic_with_params(
+                &rows,
+                vec,
+                log_basis,
+                constant_time,
+                base.params(),
+            );
         }
     }
     if const { crt_profile_selectable::<F>(CrtNttProfile::Q64) } {
@@ -95,7 +183,13 @@ pub(crate) fn mat_vec_mul_ntt_single_i8_cyclic<F: Field + CanonicalEncoding, con
             let rows: Vec<&[_]> = (0..num_rows)
                 .map(|i| &cyc[i * num_cols..(i + 1) * num_cols])
                 .collect();
-            return mat_vec_mul_single_i8_cyclic_with_params(&rows, vec, log_basis, base.params());
+            return mat_vec_mul_single_i8_cyclic_with_params(
+                &rows,
+                vec,
+                log_basis,
+                constant_time,
+                base.params(),
+            );
         }
     }
     if const { crt_profile_selectable::<F>(CrtNttProfile::Q128) } {
@@ -106,7 +200,13 @@ pub(crate) fn mat_vec_mul_ntt_single_i8_cyclic<F: Field + CanonicalEncoding, con
             let rows: Vec<&[_]> = (0..num_rows)
                 .map(|i| &cyc[i * num_cols..(i + 1) * num_cols])
                 .collect();
-            return mat_vec_mul_single_i8_cyclic_with_params(&rows, vec, log_basis, base.params());
+            return mat_vec_mul_single_i8_cyclic_with_params(
+                &rows,
+                vec,
+                log_basis,
+                constant_time,
+                base.params(),
+            );
         }
     }
     Err(AkitaError::InvalidSetup(
@@ -123,6 +223,7 @@ pub(super) fn mat_vec_mul_single_i8_with_params<
     ntt_mat: &[&[CyclotomicCrtNtt<W, K, D>]],
     vec: &[[i8; D]],
     log_basis: u32,
+    constant_time: bool,
     params: &CrtNttParamSet<W, K, D>,
 ) -> Result<Vec<CyclotomicRing<F, D>>, AkitaError> {
     let n_a = ntt_mat.len();
@@ -136,7 +237,8 @@ pub(super) fn mat_vec_mul_single_i8_with_params<
         return Ok(vec![CyclotomicRing::<F, D>::zero(); n_a]);
     }
     let digit_bound = balanced_digit_abs_bound(log_basis);
-    let lut = DigitMontLut::<W, K>::new_with_digit_bound(params, digit_bound);
+    let lut =
+        (!constant_time).then(|| DigitMontLut::<W, K>::new_with_digit_bound(params, digit_bound));
     debug_assert!(
         digit_rows_within_digit_bound::<D>(vec, vec_len, digit_bound),
         "single digit vector contains digits outside its log_basis range"
@@ -151,20 +253,36 @@ pub(super) fn mat_vec_mul_single_i8_with_params<
         chunk_width,
         base_tile_width::<W, K, D>(n_a),
         chunk_width,
+        constant_time,
         params,
         |accs, start, end| {
-            let mut ntt_d = CyclotomicCrtNtt::<W, K, D>::zero();
-            for (j, digit) in vec[start..end].iter().enumerate() {
-                if is_zero_plane(digit) {
-                    continue;
+            let mut ntt_d = WipingNtt::<W, K, D>::zero(constant_time);
+            if let Some(lut) = lut.as_ref() {
+                for (j, digit) in vec[start..end].iter().enumerate() {
+                    if is_zero_plane(digit) {
+                        continue;
+                    }
+                    ntt_d.assign_i8_with_lut(digit, params, lut);
+                    for (acc, mat_row) in accs.iter_mut().zip(ntt_mat.iter()) {
+                        accumulate_pointwise_product_into(acc, &mat_row[start + j], &ntt_d, params);
+                    }
                 }
-                ntt_d.assign_i8_with_lut(digit, params, &lut);
-                for (acc, mat_row) in accs.iter_mut().zip(ntt_mat.iter()) {
-                    accumulate_pointwise_product_into(acc, &mat_row[start + j], &ntt_d, params);
+            } else {
+                for (j, digit) in vec[start..end].iter().enumerate() {
+                    ntt_d.assign_i8_with_params(digit, params);
+                    for (acc, mat_row) in accs.iter_mut().zip(ntt_mat.iter()) {
+                        accumulate_pointwise_product_into(acc, &mat_row[start + j], &ntt_d, params);
+                    }
                 }
             }
         },
-        |acc, params| acc.to_ring(params),
+        |acc, params| {
+            if constant_time {
+                acc.to_ring_ct(params)
+            } else {
+                acc.to_ring(params)
+            }
+        },
     ))
 }
 
@@ -177,6 +295,7 @@ pub(super) fn mat_vec_mul_single_i8_cyclic_with_params<
     ntt_mat: &[&[CyclotomicCrtNtt<W, K, D>]],
     vec: &[[i8; D]],
     log_basis: u32,
+    constant_time: bool,
     params: &CrtNttParamSet<W, K, D>,
 ) -> Result<Vec<CyclotomicRing<F, D>>, AkitaError> {
     let n_a = ntt_mat.len();
@@ -190,7 +309,8 @@ pub(super) fn mat_vec_mul_single_i8_cyclic_with_params<
         return Ok(vec![CyclotomicRing::<F, D>::zero(); n_a]);
     }
     let digit_bound = balanced_digit_abs_bound(log_basis);
-    let lut = DigitMontLut::<W, K>::new_with_digit_bound(params, digit_bound);
+    let lut =
+        (!constant_time).then(|| DigitMontLut::<W, K>::new_with_digit_bound(params, digit_bound));
     debug_assert!(
         digit_rows_within_digit_bound::<D>(vec, vec_len, digit_bound),
         "single cyclic digit vector contains digits outside its log_basis range"
@@ -205,19 +325,35 @@ pub(super) fn mat_vec_mul_single_i8_cyclic_with_params<
         chunk_width,
         base_tile_width::<W, K, D>(n_a),
         chunk_width,
+        constant_time,
         params,
         |accs, start, end| {
-            let mut ntt_d = CyclotomicCrtNtt::<W, K, D>::zero();
-            for (j, digit) in vec[start..end].iter().enumerate() {
-                if is_zero_plane(digit) {
-                    continue;
+            let mut ntt_d = WipingNtt::<W, K, D>::zero(constant_time);
+            if let Some(lut) = lut.as_ref() {
+                for (j, digit) in vec[start..end].iter().enumerate() {
+                    if is_zero_plane(digit) {
+                        continue;
+                    }
+                    ntt_d.assign_i8_cyclic_with_lut(digit, params, lut);
+                    for (acc, mat_row) in accs.iter_mut().zip(ntt_mat.iter()) {
+                        accumulate_pointwise_product_into(acc, &mat_row[start + j], &ntt_d, params);
+                    }
                 }
-                ntt_d.assign_i8_cyclic_with_lut(digit, params, &lut);
-                for (acc, mat_row) in accs.iter_mut().zip(ntt_mat.iter()) {
-                    accumulate_pointwise_product_into(acc, &mat_row[start + j], &ntt_d, params);
+            } else {
+                for (j, digit) in vec[start..end].iter().enumerate() {
+                    ntt_d.assign_i8_cyclic_with_params(digit, params);
+                    for (acc, mat_row) in accs.iter_mut().zip(ntt_mat.iter()) {
+                        accumulate_pointwise_product_into(acc, &mat_row[start + j], &ntt_d, params);
+                    }
                 }
             }
         },
-        |acc, params| acc.to_ring_cyclic(params),
+        |acc, params| {
+            if constant_time {
+                acc.to_ring_cyclic_ct(params)
+            } else {
+                acc.to_ring_cyclic(params)
+            }
+        },
     ))
 }

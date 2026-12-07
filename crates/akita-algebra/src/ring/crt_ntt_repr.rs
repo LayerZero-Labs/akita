@@ -140,4 +140,34 @@ impl<W: PrimeWidth, const K: usize, const D: usize> CrtNttParamSet<W, K, D> {
                 .digits_to_field(&from_fn(|limb| digits[limb][index]), &weights)
         })
     }
+
+    /// Constant-time CRT reconstruction sharing [`GarnerData`]'s precomputed
+    /// inverse, Shoup quotient, and lift tables.
+    ///
+    /// Uses biased field lifts (`(digit as u64) ^ (1 << 63)`) so neither
+    /// control flow nor multiplier operands depend on zero or sign bits of
+    /// secret digits, and wipes the intermediate mixed-radix digit buffer
+    /// before returning.
+    fn reconstruct_ct<F: CrtNttConvertibleField>(&self, canonical: &[[W; D]; K]) -> [F; D] {
+        const LIFT_BIAS: u64 = 1 << 63;
+        let (weights, _) = self.garner.field_weights::<F>();
+        let mut digits = canonical.map(|limb| limb.map(|residue| residue.to_i64()));
+        self.garner.centered_mixed_radix(&mut digits);
+        let bias =
+            weights.iter().fold(F::zero(), |sum, &weight| sum + weight) * F::from_u64(LIFT_BIAS);
+        let coeffs = from_fn(|index| {
+            digits
+                .iter()
+                .zip(&weights)
+                .fold(-bias, |sum, (limb, &weight)| {
+                    sum + F::from_u64((limb[index] as u64) ^ LIFT_BIAS) * weight
+                })
+        });
+        // SAFETY: `digits` is a valid, aligned `[[i64; D]; K]` stack buffer.
+        unsafe {
+            core::ptr::write_volatile(&mut digits, [[0i64; D]; K]);
+        }
+        core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+        coeffs
+    }
 }

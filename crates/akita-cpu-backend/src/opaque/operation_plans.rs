@@ -296,6 +296,10 @@ pub(crate) struct RingSwitchRelationPlan {
     pub log_basis_open: u32,
     /// Logarithm of the B/outer gadget basis used to produce `t_hat`.
     pub log_basis_outer: u32,
+    /// Whether `e_hat` carries hiding masks and must use constant-time D kernels.
+    pub d_secret: bool,
+    /// Secret mixed-basis span specification when `t_hat` carries hiding masks.
+    pub b_secret: Option<crate::kernels::linear::SecretDigitSpanSpec>,
 }
 
 /// Scalar operation parameters for an inner Ajtai commit.

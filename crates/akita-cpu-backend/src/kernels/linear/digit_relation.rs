@@ -19,7 +19,8 @@ pub(crate) fn digit_relation_matrix_extent(
 ///
 /// Keep the two specialized mat-vec kernels separate: each is faster on the
 /// cached route than reconstructing both products through the general fused
-/// B/A machinery.
+/// B/A machinery. When `secret` is true, both domains run on constant-time,
+/// LUT-free, fixed-traversal kernels with wiping scratch.
 pub(crate) fn digit_relation_rows_cached_prover_bounds<
     F: Field + CanonicalEncoding,
     const D: usize,
@@ -29,11 +30,37 @@ pub(crate) fn digit_relation_rows_cached_prover_bounds<
     num_rows: usize,
     digits: &[[i8; D]],
     log_basis: u32,
+    secret: bool,
 ) -> Result<DigitRelationRows<F, D>, AkitaError> {
-    let negacyclic =
-        mat_vec_mul_ntt_single_i8(negacyclic_slot, num_rows, digits.len(), digits, log_basis)?;
-    let cyclic =
-        mat_vec_mul_ntt_single_i8_cyclic(cyclic_slot, num_rows, digits.len(), digits, log_basis)?;
+    let (negacyclic, cyclic) = if secret {
+        (
+            mat_vec_mul_ntt_single_i8_ct(
+                negacyclic_slot,
+                num_rows,
+                digits.len(),
+                digits,
+                log_basis,
+            )?,
+            mat_vec_mul_ntt_single_i8_cyclic_ct(
+                cyclic_slot,
+                num_rows,
+                digits.len(),
+                digits,
+                log_basis,
+            )?,
+        )
+    } else {
+        (
+            mat_vec_mul_ntt_single_i8(negacyclic_slot, num_rows, digits.len(), digits, log_basis)?,
+            mat_vec_mul_ntt_single_i8_cyclic(
+                cyclic_slot,
+                num_rows,
+                digits.len(),
+                digits,
+                log_basis,
+            )?,
+        )
+    };
     Ok(DigitRelationRows { negacyclic, cyclic })
 }
 
@@ -46,6 +73,7 @@ pub(crate) fn digit_relation_rows_streamed_prover_bounds<
     num_rows: usize,
     digits: &[[i8; D]],
     log_basis: u32,
+    secret: bool,
 ) -> Result<DigitRelationRows<F, D>, AkitaError> {
     validate_i8_log_basis(log_basis)?;
     let width = digits.len();
@@ -62,7 +90,14 @@ pub(crate) fn digit_relation_rows_streamed_prover_bounds<
         )));
     }
     let digit_abs_bound = balanced_digit_abs_bound(log_basis);
-    if !digit_rows_within_digit_bound::<D>(digits, width, digit_abs_bound) {
+    if secret {
+        validate_secret_digit_rows_for_spans(
+            digits,
+            width,
+            SecretDigitSpanSpec::uniform(log_basis),
+            "for D-role digits",
+        )?;
+    } else if !digit_rows_within_digit_bound::<D>(digits, width, digit_abs_bound) {
         return Err(AkitaError::InvalidInput(
             "D-role digits exceed the configured opening basis".into(),
         ));
@@ -70,7 +105,14 @@ pub(crate) fn digit_relation_rows_streamed_prover_bounds<
 
     macro_rules! run {
         ($params:expr) => {{
-            digit_relation_rows_with_params(source, num_rows, digits, digit_abs_bound, &$params)
+            digit_relation_rows_with_params(
+                source,
+                num_rows,
+                digits,
+                digit_abs_bound,
+                secret,
+                &$params,
+            )
         }};
     }
     match select_crt_ntt_params::<F, D>()? {
@@ -103,6 +145,7 @@ fn digit_relation_rows_with_params<
     num_rows: usize,
     digits: &[[i8; D]],
     digit_abs_bound: u64,
+    secret: bool,
     params: &CrtNttParamSet<W, K, D>,
 ) -> Result<DigitRelationRows<F, D>, AkitaError> {
     if num_rows == 0 {
@@ -117,7 +160,8 @@ fn digit_relation_rows_with_params<
             AkitaError::InvalidSetup("CRT parameters cannot represent one D-role digit term".into())
         })?;
     let num_chunks = width.div_ceil(chunk_width);
-    let lut = DigitMontLut::<W, K>::new_with_digit_bound(params, digit_abs_bound);
+    let lut =
+        (!secret).then(|| DigitMontLut::<W, K>::new_with_digit_bound(params, digit_abs_bound));
 
     let (negacyclic, cyclic) = cfg_fold_reduce!(
         0..num_chunks,
@@ -128,41 +172,74 @@ fn digit_relation_rows_with_params<
         |mut out: (Vec<CyclotomicRing<F, D>>, Vec<CyclotomicRing<F, D>>), chunk_idx| {
             let start = chunk_idx * chunk_width;
             let end = (start + chunk_width).min(width);
-            let mut neg_accs = vec![CyclotomicCrtNtt::<W, K, D>::zero(); num_rows];
-            let mut cyc_accs = vec![CyclotomicCrtNtt::<W, K, D>::zero(); num_rows];
-            let mut rhs_neg = CyclotomicCrtNtt::<W, K, D>::zero();
-            let mut rhs_cyc = CyclotomicCrtNtt::<W, K, D>::zero();
+            let mut neg_accs = WipingNttVec::<W, K, D>::zeroed(num_rows, secret);
+            let mut cyc_accs = WipingNttVec::<W, K, D>::zeroed(num_rows, secret);
+            let mut rhs_neg = WipingNtt::<W, K, D>::zero(secret);
+            let mut rhs_cyc = WipingNtt::<W, K, D>::zero(secret);
 
-            for (column, digit) in digits.iter().enumerate().take(end).skip(start) {
-                if is_zero_plane(digit) {
-                    continue;
+            if let Some(lut) = lut.as_ref() {
+                for (column, digit) in digits.iter().enumerate().take(end).skip(start) {
+                    if is_zero_plane(digit) {
+                        continue;
+                    }
+                    rhs_neg.assign_i8_with_lut(digit, params, lut);
+                    rhs_cyc.assign_i8_cyclic_with_lut(digit, params, lut);
+                    for row in 0..num_rows {
+                        let index = row * width + column;
+                        let (matrix_neg, matrix_cyc) =
+                            CyclotomicCrtNtt::from_ring_pair_with_params(&source[index], params);
+                        accumulate_pointwise_product_into(
+                            &mut neg_accs[row],
+                            &matrix_neg,
+                            &rhs_neg,
+                            params,
+                        );
+                        accumulate_pointwise_product_into(
+                            &mut cyc_accs[row],
+                            &matrix_cyc,
+                            &rhs_cyc,
+                            params,
+                        );
+                    }
                 }
-                rhs_neg.assign_i8_with_lut(digit, params, &lut);
-                rhs_cyc.assign_i8_cyclic_with_lut(digit, params, &lut);
-                for row in 0..num_rows {
-                    let index = row * width + column;
-                    let (matrix_neg, matrix_cyc) =
-                        CyclotomicCrtNtt::from_ring_pair_with_params(&source[index], params);
-                    accumulate_pointwise_product_into(
-                        &mut neg_accs[row],
-                        &matrix_neg,
-                        &rhs_neg,
-                        params,
-                    );
-                    accumulate_pointwise_product_into(
-                        &mut cyc_accs[row],
-                        &matrix_cyc,
-                        &rhs_cyc,
-                        params,
-                    );
+            } else {
+                for (column, digit) in digits.iter().enumerate().take(end).skip(start) {
+                    rhs_neg.assign_i8_with_params(digit, params);
+                    rhs_cyc.assign_i8_cyclic_with_params(digit, params);
+                    for row in 0..num_rows {
+                        let index = row * width + column;
+                        let (matrix_neg, matrix_cyc) =
+                            CyclotomicCrtNtt::from_ring_pair_with_params(&source[index], params);
+                        accumulate_pointwise_product_into(
+                            &mut neg_accs[row],
+                            &matrix_neg,
+                            &rhs_neg,
+                            params,
+                        );
+                        accumulate_pointwise_product_into(
+                            &mut cyc_accs[row],
+                            &matrix_cyc,
+                            &rhs_cyc,
+                            params,
+                        );
+                    }
                 }
             }
 
-            for (dst, acc) in out.0.iter_mut().zip(neg_accs) {
-                *dst += acc.to_ring(params);
-            }
-            for (dst, acc) in out.1.iter_mut().zip(cyc_accs) {
-                *dst += acc.to_ring_cyclic(params);
+            if secret {
+                for (dst, acc) in out.0.iter_mut().zip(neg_accs.iter()) {
+                    *dst += acc.to_ring_ct(params);
+                }
+                for (dst, acc) in out.1.iter_mut().zip(cyc_accs.iter()) {
+                    *dst += acc.to_ring_cyclic_ct(params);
+                }
+            } else {
+                for (dst, acc) in out.0.iter_mut().zip(neg_accs.iter()) {
+                    *dst += acc.to_ring(params);
+                }
+                for (dst, acc) in out.1.iter_mut().zip(cyc_accs.iter()) {
+                    *dst += acc.to_ring_cyclic(params);
+                }
             }
             out
         },

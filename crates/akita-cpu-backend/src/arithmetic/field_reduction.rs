@@ -29,9 +29,24 @@ where
     E: ExtField<F>,
 {
     let (_split_bits, width) = tensor_extension_split::<F, E>("packing")?;
+    let secret = logical_w.packed_digits().is_secret();
     let packed = pack_tensor_base_lift_i8_digits::<D>(logical_w.digits(), E::DEGREE, width)?;
-    RecursiveWitnessFlat::from_tensor_packed_i8_digits(packed, logical_w.live_coeff_len())?
+    if secret {
+        let packed = zeroize::Zeroizing::new(packed);
+        RecursiveWitnessFlat::from_tensor_packed_i8_digits_with_secrecy(
+            &packed,
+            logical_w.live_coeff_len(),
+            true,
+        )?
         .align_for_commitment_ring_dim(D)
+    } else {
+        RecursiveWitnessFlat::from_tensor_packed_i8_digits_with_secrecy(
+            &packed,
+            logical_w.live_coeff_len(),
+            false,
+        )?
+        .align_for_commitment_ring_dim(D)
+    }
 }
 
 #[cfg(test)]

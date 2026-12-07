@@ -139,8 +139,10 @@ impl<F: Field + CanonicalEncoding> RingRelationWitness<F> {
 pub(crate) struct CpuRecursiveWitnessBuilder(PackedSignedDigitWriter);
 
 impl CpuRecursiveWitnessBuilder {
-    fn new(len: usize, width: u8) -> Result<Self, AkitaError> {
-        Ok(Self(PackedSignedDigitWriter::new(len, width)?))
+    fn new_with_secrecy(len: usize, width: u8, secret: bool) -> Result<Self, AkitaError> {
+        Ok(Self(PackedSignedDigitWriter::new_with_secrecy(
+            len, width, secret,
+        )?))
     }
 
     fn finish(self) -> Result<crate::sources::packed_digits::PackedSignedDigits, AkitaError> {
@@ -686,9 +688,17 @@ where
     let packed_width = u8::try_from(known_balanced_log_basis).map_err(|_| {
         AkitaError::Internal("recursive witness basis does not fit i8 storage".into())
     })?;
+    let has_hiding_randomness = !witness_layout.randomness().outer_spans().is_empty()
+        || !witness_layout.randomness().opening().is_empty()
+        || !d_randomness.is_empty()
+        || owned.iter().any(|group| !group.outer_randomness.is_empty());
     let mut out = {
         let _span = tracing::info_span!("ring_switch_allocate_output").entered();
-        CpuRecursiveWitnessBuilder::new(witness_layout.live_coeff_len(), packed_width)?
+        CpuRecursiveWitnessBuilder::new_with_secrecy(
+            witness_layout.live_coeff_len(),
+            packed_width,
+            has_hiding_randomness,
+        )?
     };
     for unit in witness_layout.units() {
         let group_index = unit.group_index();

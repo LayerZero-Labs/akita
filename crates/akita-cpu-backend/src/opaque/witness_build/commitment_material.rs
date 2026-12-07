@@ -134,6 +134,17 @@ where
         source_count: usize,
     ) -> Result<Self, AkitaError> {
         inner.validate_relation_material(plan.inner(), source_count)?;
+        let expected_b_randomness = plan
+            .uncompressed()
+            .map(|uncompressed| uncompressed.outer().randomness_coefficient_len())
+            .transpose()?
+            .unwrap_or(0);
+        if inner.outer_randomness().len() != expected_b_randomness {
+            return Err(AkitaError::InvalidInput(format!(
+                "retained B hiding randomness length mismatch: expected {expected_b_randomness}, actual {}",
+                inner.outer_randomness().len(),
+            )));
+        }
         match (&compression, plan.compression(), plan.relation_mode()) {
             (Some(material), Some(chain), Some(mode)) => {
                 material.validate_compression_material(chain, mode)?

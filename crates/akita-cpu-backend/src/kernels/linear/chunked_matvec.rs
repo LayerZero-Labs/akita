@@ -44,6 +44,7 @@ pub(super) fn drive_block_chunked_matvec<
     safe_width: usize,
     tile_width: usize,
     chunk_width: usize,
+    wipe_accs: bool,
     params: &CrtNttParamSet<W, K, D>,
     scratch: Init,
     accumulate: Acc,
@@ -54,23 +55,20 @@ where
     W: PrimeWidth,
     Scratch: Send,
     Init: Fn() -> Scratch + Sync,
-    Acc: Fn(
-            &mut [Vec<CyclotomicCrtNtt<W, K, D>>],
-            &mut Scratch,
-            usize,
-            usize,
-        ) -> Result<(), AkitaError>
+    Acc: Fn(&mut [WipingNttVec<W, K, D>], &mut Scratch, usize, usize) -> Result<(), AkitaError>
         + Sync,
     Fin: Fn(&CyclotomicCrtNtt<W, K, D>, &CrtNttParamSet<W, K, D>) -> CyclotomicRing<F, D> + Sync,
 {
+    let new_accs = || {
+        (0..num_live_blocks)
+            .map(|_| WipingNttVec::<W, K, D>::zeroed(n_a, wipe_accs))
+            .collect::<Vec<_>>()
+    };
     if inner_width <= safe_width {
         let num_tiles = inner_width.div_ceil(tile_width);
         let (final_accs, _) = cfg_try_fold_reduce!(
             0..num_tiles,
-            || (
-                vec![vec![CyclotomicCrtNtt::<W, K, D>::zero(); n_a]; num_live_blocks],
-                scratch()
-            ),
+            || (new_accs(), scratch()),
             |(mut accs, mut scratch), tile_idx| {
                 let tile_start = tile_idx * tile_width;
                 let tile_end = (tile_start + tile_width).min(inner_width);
@@ -87,12 +85,7 @@ where
             }
         )?;
         return Ok(cfg_into_iter!(final_accs)
-            .map(|row_accs| {
-                row_accs
-                    .into_iter()
-                    .map(|acc| finalize(&acc, params))
-                    .collect()
-            })
+            .map(|row_accs| row_accs.iter().map(|acc| finalize(acc, params)).collect())
             .collect());
     }
 
@@ -101,7 +94,7 @@ where
         0..num_chunks,
         || (
             vec![vec![CyclotomicRing::<F, D>::zero(); n_a]; num_live_blocks],
-            vec![vec![CyclotomicCrtNtt::<W, K, D>::zero(); n_a]; num_live_blocks],
+            new_accs(),
             scratch()
         ),
         |(mut out, mut accs, mut scratch), chunk_idx| {
@@ -112,7 +105,7 @@ where
             }
             accumulate(&mut accs, &mut scratch, tile_start, tile_end)?;
             for (out_block, acc_block) in out.iter_mut().zip(&accs) {
-                for (dst, acc) in out_block.iter_mut().zip(acc_block) {
+                for (dst, acc) in out_block.iter_mut().zip(acc_block.iter()) {
                     *dst += finalize(acc, params);
                 }
             }
@@ -144,6 +137,7 @@ pub(super) fn drive_single_chunked_matvec<F, W, const K: usize, const D: usize, 
     safe_width: usize,
     tile_width: usize,
     chunk_width: usize,
+    wipe_accs: bool,
     params: &CrtNttParamSet<W, K, D>,
     accumulate: Acc,
     finalize: Fin,
@@ -156,16 +150,16 @@ where
 {
     if inner_width <= safe_width {
         let num_tiles = inner_width.div_ceil(tile_width);
-        let final_accs: Vec<CyclotomicCrtNtt<W, K, D>> = cfg_fold_reduce!(
+        let final_accs: WipingNttVec<W, K, D> = cfg_fold_reduce!(
             0..num_tiles,
-            || vec![CyclotomicCrtNtt::<W, K, D>::zero(); n_a],
-            |mut accs: Vec<CyclotomicCrtNtt<W, K, D>>, tile_idx| {
+            || WipingNttVec::<W, K, D>::zeroed(n_a, wipe_accs),
+            |mut accs: WipingNttVec<W, K, D>, tile_idx| {
                 let tile_start = tile_idx * tile_width;
                 let tile_end = (tile_start + tile_width).min(inner_width);
                 accumulate(&mut accs, tile_start, tile_end);
                 accs
             },
-            |mut a: Vec<CyclotomicCrtNtt<W, K, D>>, b| {
+            |mut a: WipingNttVec<W, K, D>, b| {
                 for row in 0..n_a {
                     add_ntt_into(&mut a[row], &b[row], params);
                 }
@@ -183,9 +177,9 @@ where
         |mut out: Vec<CyclotomicRing<F, D>>, chunk_idx| {
             let tile_start = chunk_idx * chunk_width;
             let tile_end = (tile_start + chunk_width).min(inner_width);
-            let mut accs = vec![CyclotomicCrtNtt::<W, K, D>::zero(); n_a];
+            let mut accs = WipingNttVec::<W, K, D>::zeroed(n_a, wipe_accs);
             accumulate(&mut accs, tile_start, tile_end);
-            for (dst, acc) in out.iter_mut().zip(&accs) {
+            for (dst, acc) in out.iter_mut().zip(accs.iter()) {
                 *dst += finalize(acc, params);
             }
             out

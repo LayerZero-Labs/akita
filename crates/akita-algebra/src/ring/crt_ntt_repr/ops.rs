@@ -23,6 +23,18 @@ impl<W: PrimeWidth, const K: usize, const D: usize> CyclotomicCrtNtt<W, K, D> {
         }
     }
 
+    /// Overwrite every residue limb with zero using a volatile write so the
+    /// compiler cannot elide clearing secret transform scratch.
+    #[inline]
+    pub fn wipe(&mut self) {
+        // SAFETY: `self.limbs` is a valid, aligned `[[MontCoeff<W>; D]; K]`
+        // of plain integer residues.
+        unsafe {
+            core::ptr::write_volatile(&mut self.limbs, [[MontCoeff::from_raw(W::default()); D]; K]);
+        }
+        core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+    }
+
     /// Multiply a row-major prepared matrix by one signed-i16 ring vector.
     ///
     /// The caller must select this CRT profile from an exact bound covering

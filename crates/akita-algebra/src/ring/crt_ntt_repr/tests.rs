@@ -633,3 +633,59 @@ fn fused_signed_digit_transform_preserves_coefficients() {
         ntt: CyclotomicCrtNtt<i32, 6, 64>,
     }
 }
+
+#[test]
+fn constant_time_i8_transforms_and_crt_reconstructions_match_clear() {
+    use jolt_field::{Prime128Offset275, Prime32Offset99};
+
+    fn check<F: Field + CanonicalEncoding, W: PrimeWidth, const K: usize>(
+        params: &CrtNttParamSet<W, K, 64>,
+    ) {
+        let lut = DigitMontLut::<W, K>::new_with_digit_bound(params, 128);
+        let digits: [i8; 64] = std::array::from_fn(|i| match i % 5 {
+            0 => 0,
+            1 => i8::MIN,
+            2 => i8::MAX,
+            3 => -4,
+            _ => 3,
+        });
+
+        let mut neg_lut = CyclotomicCrtNtt::zero();
+        neg_lut.assign_i8_with_lut(&digits, params, &lut);
+        let neg_ct = CyclotomicCrtNtt::from_i8_with_params(&digits, params);
+        assert_eq!(neg_ct.to_ring::<F>(params), neg_lut.to_ring::<F>(params));
+        assert_eq!(neg_ct.to_ring_ct::<F>(params), neg_ct.to_ring::<F>(params));
+
+        let mut cyc_lut = CyclotomicCrtNtt::zero();
+        cyc_lut.assign_i8_cyclic_with_lut(&digits, params, &lut);
+        let cyc_ct = CyclotomicCrtNtt::from_i8_cyclic_with_params(&digits, params);
+        assert_eq!(
+            cyc_ct.to_ring_cyclic::<F>(params),
+            cyc_lut.to_ring_cyclic::<F>(params),
+        );
+        assert_eq!(
+            cyc_ct.to_ring_cyclic_ct::<F>(params),
+            cyc_ct.to_ring_cyclic::<F>(params),
+        );
+
+        let mut wiped = cyc_ct.clone();
+        wiped.wipe();
+        assert_eq!(wiped, CyclotomicCrtNtt::zero());
+    }
+
+    let q32 = CrtNttParamSet::<i32, 2, 64>::new([
+        NttPrime::compute(Q128_RAW_PRIMES[0]),
+        NttPrime::compute(Q128_RAW_PRIMES[1]),
+    ]);
+    check::<Prime32Offset99, i32, 2>(&q32);
+
+    let q64 = CrtNttParamSet::<i32, 3, 64>::new([
+        NttPrime::compute(Q128_RAW_PRIMES[0]),
+        NttPrime::compute(Q128_RAW_PRIMES[1]),
+        NttPrime::compute(Q128_RAW_PRIMES[2]),
+    ]);
+    check::<Prime64Offset59, i32, 3>(&q64);
+
+    let q128 = CrtNttParamSet::<i32, 6, 64>::new(Q128_RAW_PRIMES.map(NttPrime::compute));
+    check::<Prime128Offset275, i32, 6>(&q128);
+}

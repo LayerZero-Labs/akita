@@ -177,13 +177,14 @@ where
 
     /// [`digit_rows`](Self::digit_rows) in time and with memory addresses
     /// independent of the digits, for inputs that carry secret digits (a
-    /// hiding commitment's witness and randomness). Same output.
+    /// hiding commitment's witness and randomness). Validates message and
+    /// mask spans per `spec` without disclosing secret values or offsets.
     fn digit_rows_secret<const D: usize>(
         &self,
         prepared: &Self::PreparedSetup,
         row_len: usize,
         digit_vectors: &[&[[i8; D]]],
-        log_basis: u32,
+        spec: crate::kernels::linear::SecretDigitSpanSpec,
     ) -> Result<Vec<Vec<CyclotomicRing<F, D>>>, AkitaError>;
 }
 

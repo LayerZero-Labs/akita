@@ -97,6 +97,21 @@ impl OuterCommitPlan {
         self.randomness_log_basis
     }
 
+    /// Consuming opening alphabet for hiding randomness when this plan has
+    /// nonzero randomness columns, or `None` for a clear plan.
+    pub(crate) fn effective_randomness_log_basis(&self) -> Result<Option<u32>, AkitaError> {
+        if self.geometry.randomness_columns() == 0 {
+            return Ok(None);
+        }
+        self.randomness_log_basis
+            .ok_or_else(|| {
+                AkitaError::UnsupportedSchedule(
+                    "hiding commitment has no consuming opening alphabet".into(),
+                )
+            })
+            .map(Some)
+    }
+
     /// Hiding-randomness coefficients across every slice.
     pub(crate) fn randomness_coefficient_len(&self) -> Result<usize, AkitaError> {
         self.geometry
@@ -196,12 +211,13 @@ impl CommitmentExecutionPlan {
         fold_level: usize,
     ) -> Result<Self, AkitaError> {
         let group = params.group_params(opening_batch, group_index)?;
-        Self::from_profile(
+        Ok(Self::from_profile(
             fold_level,
             &group.profile,
             params.payload_mode,
             params.ring_relation_mode,
-        )
+        )?
+        .with_randomness_log_basis(group.opening.log_basis_open))
     }
 
     /// Build a recursive plan for the predecessor fold whose stack performs

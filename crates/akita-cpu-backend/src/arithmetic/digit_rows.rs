@@ -1,6 +1,8 @@
 use super::prepared::{validate_digit_row_request, CpuPreparedSetup};
 use super::CpuBackend;
-use crate::kernels::linear::{mat_vec_mul_ntt_digits_i8, mat_vec_mul_ntt_digits_i8_ct};
+use crate::kernels::linear::{
+    mat_vec_mul_ntt_digits_i8, mat_vec_mul_ntt_digits_i8_ct, SecretDigitSpanSpec,
+};
 use crate::opaque::DigitRowsComputeBackend;
 use akita_algebra::CyclotomicRing;
 use akita_error::AkitaError;
@@ -18,7 +20,7 @@ where
         digit_vectors: &[&[[i8; D]]],
         log_basis: u32,
     ) -> Result<Vec<Vec<CyclotomicRing<F, D>>>, AkitaError> {
-        digit_rows_with(prepared, row_len, digit_vectors, log_basis, false)
+        digit_rows_with(prepared, row_len, digit_vectors, log_basis, None)
     }
 
     fn digit_rows_secret<const D: usize>(
@@ -26,9 +28,15 @@ where
         prepared: &Self::PreparedSetup,
         row_len: usize,
         digit_vectors: &[&[[i8; D]]],
-        log_basis: u32,
+        spec: SecretDigitSpanSpec,
     ) -> Result<Vec<Vec<CyclotomicRing<F, D>>>, AkitaError> {
-        digit_rows_with(prepared, row_len, digit_vectors, log_basis, true)
+        digit_rows_with(
+            prepared,
+            row_len,
+            digit_vectors,
+            spec.effective_log_basis(),
+            Some(spec),
+        )
     }
 }
 
@@ -37,7 +45,7 @@ fn digit_rows_with<F, const D: usize>(
     row_len: usize,
     digit_vectors: &[&[[i8; D]]],
     log_basis: u32,
-    constant_time: bool,
+    secret: Option<SecretDigitSpanSpec>,
 ) -> Result<Vec<Vec<CyclotomicRing<F, D>>>, AkitaError>
 where
     F: Field + CanonicalEncoding,
@@ -59,8 +67,8 @@ where
     prepared.with_shared_ntt::<D, _>(
         NttCacheKey::from_matrix_shape(D, row_len, row_width, NttTransformDomain::Negacyclic)?,
         |ntt| {
-            if constant_time {
-                mat_vec_mul_ntt_digits_i8_ct(ntt, row_len, row_width, digit_vectors, log_basis)
+            if let Some(spec) = secret {
+                mat_vec_mul_ntt_digits_i8_ct(ntt, row_len, row_width, digit_vectors, spec)
             } else {
                 mat_vec_mul_ntt_digits_i8(ntt, row_len, row_width, digit_vectors, log_basis)
             }

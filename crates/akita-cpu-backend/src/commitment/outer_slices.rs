@@ -1,7 +1,31 @@
 use akita_error::AkitaError;
 #[cfg(test)]
 use akita_types::DigitBlocks;
-use zeroize::Zeroizing;
+use zeroize::Zeroize;
+
+/// Reusable physical-width B slice buffer that wipes on drop only for secret
+/// hiding slices, keeping clear commitments free of wipe writes.
+struct SliceInputBuffer<const D: usize> {
+    data: Vec<[i8; D]>,
+    wipe_on_drop: bool,
+}
+
+impl<const D: usize> SliceInputBuffer<D> {
+    fn with_capacity(capacity: usize, wipe_on_drop: bool) -> Self {
+        Self {
+            data: Vec::with_capacity(capacity),
+            wipe_on_drop,
+        }
+    }
+}
+
+impl<const D: usize> Drop for SliceInputBuffer<D> {
+    fn drop(&mut self) {
+        if self.wipe_on_drop {
+            self.data.zeroize();
+        }
+    }
+}
 
 /// Validate one committed group's per-polynomial plane counts, then stream its
 /// canonical B slices through one reusable physical-width buffer.
@@ -42,11 +66,11 @@ pub(crate) fn for_each_outer_slice_input<'a, const D_B: usize>(
 
     let max_blocks = geometry.max_blocks_per_slice();
     let expected_width = geometry.physical_input_width();
-    // Holds digits of the witness and of the hiding randomness: wiped on drop.
-    let mut input = Zeroizing::new(Vec::with_capacity(expected_width));
+    // Wipe only when hiding randomness is present so clear slices pay no wipe cost.
+    let mut input = SliceInputBuffer::with_capacity(expected_width, !randomness.is_empty());
     let mut slice_randomness = randomness.chunks(geometry.randomness_columns().max(1));
     for range in geometry.block_ranges() {
-        input.clear();
+        input.data.clear();
         let plane_start = range
             .start
             .checked_mul(per_block)
@@ -56,13 +80,16 @@ pub(crate) fn for_each_outer_slice_input<'a, const D_B: usize>(
             .checked_mul(per_block)
             .ok_or_else(|| AkitaError::Internal("B slice input end offset overflow".into()))?;
         for planes in &polynomial_planes {
-            input.extend_from_slice(planes.get(plane_start..plane_end).ok_or_else(|| {
-                AkitaError::Internal("B slice plane range exceeds frozen digit storage".into())
-            })?);
+            input
+                .data
+                .extend_from_slice(planes.get(plane_start..plane_end).ok_or_else(|| {
+                    AkitaError::Internal("B slice plane range exceeds frozen digit storage".into())
+                })?);
             let padding = (max_blocks - range.len())
                 .checked_mul(per_block)
                 .ok_or_else(|| AkitaError::Internal("B slice padding overflow".into()))?;
             let padded_len = input
+                .data
                 .len()
                 .checked_add(padding)
                 .filter(|len| *len <= geometry.message_input_width())
@@ -71,19 +98,21 @@ pub(crate) fn for_each_outer_slice_input<'a, const D_B: usize>(
                         "padded B slice input exceeds physical matrix width".into(),
                     )
                 })?;
-            input.resize(padded_len, [0i8; D_B]);
+            input.data.resize(padded_len, [0i8; D_B]);
         }
         if geometry.randomness_columns() != 0 {
-            input.extend_from_slice(slice_randomness.next().ok_or_else(|| {
-                AkitaError::Internal("B slice randomness is missing a slice".into())
-            })?);
+            input
+                .data
+                .extend_from_slice(slice_randomness.next().ok_or_else(|| {
+                    AkitaError::Internal("B slice randomness is missing a slice".into())
+                })?);
         }
-        if input.len() != expected_width {
+        if input.data.len() != expected_width {
             return Err(AkitaError::Internal(
                 "assembled B slice input width differs from physical matrix width".into(),
             ));
         }
-        consume(&input)?;
+        consume(&input.data)?;
     }
     Ok(())
 }

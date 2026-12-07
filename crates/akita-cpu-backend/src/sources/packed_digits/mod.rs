@@ -13,6 +13,7 @@ use std::{iter::FusedIterator, ops::Range};
 use akita_error::{checked, AkitaError};
 #[cfg(feature = "parallel")]
 use rayon::prelude::*;
+use zeroize::{Zeroize, Zeroizing};
 
 const DIGITS_PER_BLOCK: usize = 64;
 const VECTOR_LOAD_PADDING: usize = 16;
@@ -58,6 +59,85 @@ impl SignedDigitBounds {
     }
 }
 
+/// Backing byte buffer for packed signed digits.
+///
+/// Clear witnesses keep a plain `Arc<Vec<u8>>` with zero wipe overhead on drop.
+/// Hidden witnesses carry `Arc<Zeroizing<Vec<u8>>>` so packed bytes are wiped
+/// when the final shared owner drops (including on error exits).
+#[derive(Clone)]
+enum PackedStorage {
+    Clear(Arc<Vec<u8>>),
+    Secret(Arc<Zeroizing<Vec<u8>>>),
+}
+
+impl PackedStorage {
+    fn allocate_zeroed(len: usize, secret: bool) -> Self {
+        if secret {
+            Self::Secret(Arc::new(Zeroizing::new(vec![0; len])))
+        } else {
+            Self::Clear(Arc::new(vec![0; len]))
+        }
+    }
+
+    #[inline]
+    fn is_secret(&self) -> bool {
+        matches!(self, Self::Secret(_))
+    }
+
+    #[inline]
+    fn as_slice(&self) -> &[u8] {
+        match self {
+            Self::Clear(bytes) => bytes.as_slice(),
+            Self::Secret(bytes) => bytes.as_slice(),
+        }
+    }
+
+    #[inline]
+    fn get_mut(&mut self) -> Option<&mut [u8]> {
+        match self {
+            Self::Clear(bytes) => Arc::get_mut(bytes).map(Vec::as_mut_slice),
+            Self::Secret(bytes) => Arc::get_mut(bytes).map(|buf| buf.as_mut_slice()),
+        }
+    }
+
+    #[inline]
+    fn make_mut(&mut self) -> &mut [u8] {
+        match self {
+            Self::Clear(bytes) => Arc::make_mut(bytes).as_mut_slice(),
+            Self::Secret(bytes) => Arc::make_mut(bytes).as_mut_slice(),
+        }
+    }
+}
+
+impl core::ops::Deref for PackedStorage {
+    type Target = [u8];
+
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        self.as_slice()
+    }
+}
+
+impl core::fmt::Debug for PackedStorage {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Clear(bytes) => f.debug_tuple("Clear").field(bytes).finish(),
+            Self::Secret(bytes) => f
+                .debug_struct("Secret")
+                .field("len", &bytes.len())
+                .finish_non_exhaustive(),
+        }
+    }
+}
+
+impl PartialEq for PackedStorage {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_slice() == other.as_slice()
+    }
+}
+
+impl Eq for PackedStorage {}
+
 /// Immutable exact-width two's-complement packed signed digits.
 ///
 /// Every group of 64 digits starts on a byte boundary because a block occupies
@@ -66,7 +146,7 @@ impl SignedDigitBounds {
 /// vector loads that extend past the final payload byte.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct PackedSignedDigits {
-    storage: Arc<Vec<u8>>,
+    storage: PackedStorage,
     encoded_len: usize,
     len: usize,
     bit_width: u8,
@@ -76,7 +156,7 @@ pub(crate) struct PackedSignedDigits {
 impl Default for PackedSignedDigits {
     fn default() -> Self {
         Self {
-            storage: Arc::new(vec![0; VECTOR_LOAD_PADDING]),
+            storage: PackedStorage::allocate_zeroed(VECTOR_LOAD_PADDING, false),
             encoded_len: 0,
             len: 0,
             bit_width: 1,
@@ -94,19 +174,18 @@ impl From<Arc<[i8]>> for PackedSignedDigits {
 
 impl PackedSignedDigits {
     pub(crate) fn from_i8_digits_auto(digits: Vec<i8>) -> Self {
+        Self::from_i8_digits_auto_with_secrecy(&digits, false)
+    }
+
+    pub(crate) fn from_i8_digits_auto_with_secrecy(digits: &[i8], secret: bool) -> Self {
         let bounds = signed_digit_bounds(digits.iter().copied());
         let bit_width = minimum_signed_bit_width(bounds);
         let len = digits.len();
         let encoded_len = encoded_byte_len(len, bit_width);
-        // A Vec<i8> has at most isize::MAX elements. Payload bytes are at
+        // A slice has at most isize::MAX elements. Payload bytes are at
         // most len, so adding the fixed padding cannot overflow usize.
-        let mut storage =
-            PackedSignedDigitWriter::allocate_zeroed_storage(encoded_len + VECTOR_LOAD_PADDING);
-        encode_digits(
-            &digits,
-            bit_width,
-            &mut Arc::make_mut(&mut storage)[..encoded_len],
-        );
+        let mut storage = PackedStorage::allocate_zeroed(encoded_len + VECTOR_LOAD_PADDING, secret);
+        encode_digits(digits, bit_width, &mut storage.make_mut()[..encoded_len]);
         Self {
             storage,
             encoded_len,
@@ -118,9 +197,24 @@ impl PackedSignedDigits {
 
     #[cfg(test)]
     pub(crate) fn from_i8_digits(digits: Vec<i8>, bit_width: u8) -> Result<Self, AkitaError> {
-        let mut writer = PackedSignedDigitWriter::new(digits.len(), bit_width)?;
-        writer.write_at(0, &digits)?;
+        Self::from_i8_digits_with_secrecy(&digits, bit_width, false)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn from_i8_digits_with_secrecy(
+        digits: &[i8],
+        bit_width: u8,
+        secret: bool,
+    ) -> Result<Self, AkitaError> {
+        let mut writer =
+            PackedSignedDigitWriter::new_with_secrecy(digits.len(), bit_width, secret)?;
+        writer.write_at(0, digits)?;
         writer.finish()
+    }
+
+    /// Whether this buffer carries secret hiding digits and wipes on final drop.
+    pub(crate) fn is_secret(&self) -> bool {
+        self.storage.is_secret()
     }
 
     /// Adopt an owned encoded payload and append local vector-load padding.
@@ -158,7 +252,7 @@ impl PackedSignedDigits {
             0,
         );
         let mut packed = Self {
-            storage: Arc::new(bytes),
+            storage: PackedStorage::Clear(Arc::new(bytes)),
             encoded_len,
             len,
             bit_width,
@@ -185,7 +279,7 @@ impl PackedSignedDigits {
     }
 
     pub(crate) fn encoded_bytes(&self) -> &[u8] {
-        &self.storage[..self.encoded_len]
+        &self.storage.as_slice()[..self.encoded_len]
     }
 
     pub(crate) fn iter(&self) -> impl ExactSizeIterator<Item = i8> + '_ {
@@ -194,7 +288,7 @@ impl PackedSignedDigits {
 
     pub(crate) fn view(&self) -> PackedSignedDigitView<'_> {
         PackedSignedDigitView {
-            storage: &self.storage,
+            storage: self.storage.as_slice(),
             stored_len: self.len,
             bit_width: self.bit_width,
             bounds: self.bounds,
@@ -212,7 +306,7 @@ impl PackedSignedDigits {
             });
         }
         Ok(PackedSignedDigitView {
-            storage: &self.storage,
+            storage: self.storage.as_slice(),
             stored_len: self.len,
             bit_width: self.bit_width,
             bounds: self.bounds,
@@ -250,7 +344,7 @@ impl PackedSignedDigits {
 /// directly into storage; only the block split by the current position waits
 /// in `pending` until a later write or [`Self::finish`] completes it.
 pub(crate) struct PackedSignedDigitWriter {
-    storage: Arc<Vec<u8>>,
+    storage: PackedStorage,
     encoded_len: usize,
     len: usize,
     bit_width: u8,
@@ -261,17 +355,28 @@ pub(crate) struct PackedSignedDigitWriter {
     bounds: SignedDigitBounds,
 }
 
+impl Drop for PackedSignedDigitWriter {
+    fn drop(&mut self) {
+        if self.storage.is_secret() {
+            self.pending.zeroize();
+        }
+    }
+}
+
 /// Conservative byte-allocation cap, leaving room for local SIMD padding.
 const MAX_STORAGE_LEN: usize = isize::MAX as usize - VECTOR_LOAD_PADDING;
 
 impl PackedSignedDigitWriter {
-    // The Arc is fresh and has no weak references, so make_mut never copies.
-    fn allocate_zeroed_storage(storage_len: usize) -> Arc<Vec<u8>> {
-        // Initialize gaps and vector-load padding before encoders run.
-        Arc::new(vec![0; storage_len])
+    #[cfg(test)]
+    pub(crate) fn new(len: usize, bit_width: u8) -> Result<Self, AkitaError> {
+        Self::new_with_secrecy(len, bit_width, false)
     }
 
-    pub(crate) fn new(len: usize, bit_width: u8) -> Result<Self, AkitaError> {
+    pub(crate) fn new_with_secrecy(
+        len: usize,
+        bit_width: u8,
+        secret: bool,
+    ) -> Result<Self, AkitaError> {
         validate_bit_width(bit_width)?;
         let encoded_len = encoded_byte_len(len, bit_width);
         // Byte allocations are capped at isize::MAX; reject larger layouts
@@ -282,7 +387,7 @@ impl PackedSignedDigitWriter {
                 AkitaError::InvalidInput("packed signed-digit storage length overflow".into())
             })?;
         Ok(Self {
-            storage: Self::allocate_zeroed_storage(storage_len),
+            storage: PackedStorage::allocate_zeroed(storage_len, secret),
             encoded_len,
             len,
             bit_width,
@@ -334,7 +439,7 @@ impl PackedSignedDigitWriter {
         if whole != 0 {
             let encoded_start = encoded_byte_len(self.position, self.bit_width);
             let encoded_end = encoded_start + encoded_byte_len(whole, self.bit_width);
-            let storage = Arc::get_mut(&mut self.storage).ok_or_else(|| {
+            let storage = self.storage.get_mut().ok_or_else(|| {
                 AkitaError::Internal("packed write storage is not uniquely owned".into())
             })?;
             let bounds = encode_digits(
@@ -361,8 +466,15 @@ impl PackedSignedDigitWriter {
             self.flush_pending(self.position - split)?;
         }
         validate_bounds(self.bounds, self.bit_width)?;
+        let storage = std::mem::replace(
+            &mut self.storage,
+            PackedStorage::Clear(Arc::new(Vec::new())),
+        );
+        if storage.is_secret() {
+            self.pending.zeroize();
+        }
         Ok(PackedSignedDigits {
-            storage: self.storage,
+            storage,
             encoded_len: self.encoded_len,
             len: self.len,
             bit_width: self.bit_width,
@@ -375,7 +487,8 @@ impl PackedSignedDigitWriter {
         let block_len = (self.len - block_start).min(DIGITS_PER_BLOCK);
         let encoded_start = encoded_byte_len(block_start, self.bit_width);
         let encoded_end = encoded_start + encoded_byte_len(block_len, self.bit_width);
-        let storage = Arc::get_mut(&mut self.storage).ok_or_else(|| {
+        let secret = self.storage.is_secret();
+        let storage = self.storage.get_mut().ok_or_else(|| {
             AkitaError::Internal("packed flush storage is not uniquely owned".into())
         })?;
         let bounds = encode_digits(
@@ -388,7 +501,11 @@ impl PackedSignedDigitWriter {
             })?,
         );
         self.bounds.include_bounds(bounds);
-        self.pending = [0; DIGITS_PER_BLOCK];
+        if secret {
+            self.pending.zeroize();
+        } else {
+            self.pending = [0; DIGITS_PER_BLOCK];
+        }
         Ok(())
     }
 }

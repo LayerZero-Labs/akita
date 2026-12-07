@@ -294,6 +294,8 @@ impl<F: Field> CpuAcceptedFold<F> {
                 n_a,
                 log_basis_open,
                 log_basis_outer,
+                d_secret: false,
+                b_secret: None,
             },
         )?;
         if !rows.b_cyclic.is_empty() || rows.a_quotients.len() != n_a {

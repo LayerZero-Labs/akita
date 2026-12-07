@@ -416,8 +416,16 @@ impl<W: PrimeWidth, const K: usize, const D: usize> CyclotomicCrtNtt<W, K, D> {
     /// Convert small integer coefficients (e.g. gadget digits) into
     /// negacyclic CRT+NTT domain, bypassing Fp128 centering entirely.
     pub fn from_i8_with_params(digits: &[i8; D], params: &CrtNttParamSet<W, K, D>) -> Self {
-        let mut limbs = [[MontCoeff::from_raw(W::default()); D]; K];
-        for ((limb, prime), tw) in limbs
+        let mut out = Self::zero();
+        out.assign_i8_with_params(digits, params);
+        out
+    }
+
+    /// Overwrite `self` with the negacyclic CRT+NTT image of small digits
+    /// without a digit-indexed lookup table.
+    pub fn assign_i8_with_params(&mut self, digits: &[i8; D], params: &CrtNttParamSet<W, K, D>) {
+        for ((limb, prime), tw) in self
+            .limbs
             .iter_mut()
             .zip(params.primes.iter())
             .zip(params.twiddles.iter())
@@ -427,7 +435,34 @@ impl<W: PrimeWidth, const K: usize, const D: usize> CyclotomicCrtNtt<W, K, D> {
             }
             forward_ntt(limb, *prime, tw, params.kernel_plan);
         }
-        Self { limbs }
+    }
+
+    /// Convert small integer coefficients into the cyclic CRT+NTT domain
+    /// without a digit-indexed lookup table.
+    pub fn from_i8_cyclic_with_params(digits: &[i8; D], params: &CrtNttParamSet<W, K, D>) -> Self {
+        let mut out = Self::zero();
+        out.assign_i8_cyclic_with_params(digits, params);
+        out
+    }
+
+    /// Overwrite `self` with the cyclic CRT+NTT image of small digits without
+    /// a digit-indexed lookup table.
+    pub fn assign_i8_cyclic_with_params(
+        &mut self,
+        digits: &[i8; D],
+        params: &CrtNttParamSet<W, K, D>,
+    ) {
+        for ((limb, prime), tw) in self
+            .limbs
+            .iter_mut()
+            .zip(params.primes.iter())
+            .zip(params.twiddles.iter())
+        {
+            for (dst, &digit) in limb.iter_mut().zip(digits.iter()) {
+                *dst = prime.from_canonical(W::from_i64(i64::from(digit)));
+            }
+            forward_ntt_cyclic(limb, *prime, tw, params.kernel_plan);
+        }
     }
 
     /// Overwrite `self` with the negacyclic CRT+NTT image of centered i32
@@ -571,6 +606,22 @@ impl<W: PrimeWidth, const K: usize, const D: usize> CyclotomicCrtNtt<W, K, D> {
         CyclotomicRing::from_coefficients(coefficients)
     }
 
+    /// Constant-time counterpart of [`Self::to_ring`], sharing [`CrtNttParamSet`]'s
+    /// precomputed Garner constants and wiping intermediate residue buffers.
+    pub fn to_ring_ct<F: CrtNttConvertibleField>(
+        &self,
+        params: &CrtNttParamSet<W, K, D>,
+    ) -> CyclotomicRing<F, D> {
+        let mut canonical = self.centered_coefficients_with_params(params);
+        let coefficients = params.reconstruct_ct::<F>(&canonical);
+        // SAFETY: `canonical` is a valid, aligned `[[W; D]; K]` buffer of integers.
+        unsafe {
+            core::ptr::write_volatile(&mut canonical, [[W::default(); D]; K]);
+        }
+        core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+        CyclotomicRing::from_coefficients(coefficients)
+    }
+
     /// Convert a coefficient-form ring element into CRT+**cyclic** NTT domain
     /// using a bundled parameter set.
     pub fn from_ring_cyclic<F: CrtNttConvertibleField>(
@@ -611,6 +662,23 @@ impl<W: PrimeWidth, const K: usize, const D: usize> CyclotomicCrtNtt<W, K, D> {
             }
         }
         let coeffs = params.reconstruct::<F>(&canonical);
+        CyclotomicRing::from_coefficients(coeffs)
+    }
+
+    /// Constant-time counterpart of [`Self::to_ring_cyclic`], sharing
+    /// [`CrtNttParamSet`]'s precomputed Garner constants and wiping
+    /// intermediate residue buffers.
+    pub fn to_ring_cyclic_ct<F: CrtNttConvertibleField>(
+        &self,
+        params: &CrtNttParamSet<W, K, D>,
+    ) -> CyclotomicRing<F, D> {
+        let mut canonical = self.centered_cyclic_coefficients_with_params(params);
+        let coeffs = params.reconstruct_ct::<F>(&canonical);
+        // SAFETY: `canonical` is a valid, aligned `[[W; D]; K]` buffer of integers.
+        unsafe {
+            core::ptr::write_volatile(&mut canonical, [[W::default(); D]; K]);
+        }
+        core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
         CyclotomicRing::from_coefficients(coeffs)
     }
 }

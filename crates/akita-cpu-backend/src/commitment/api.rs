@@ -383,9 +383,64 @@ where
             // catalog rejects any randomness, and every other level's groups
             // are committed by the opening itself, not here. The masked root
             // opens every group at base 8, so that is the alphabet its
-            // randomness is drawn from.
-            let randomness_log_basis = (commit_params.randomness_columns != 0)
-                .then_some(akita_params::whiteout::MASKED_LOG_BASIS);
+            // randomness is drawn from. Admit the profile's randomness width
+            // and certified B bound against that alphabet and setup field
+            // before publishing any commitment.
+            let randomness_log_basis = if commit_params.randomness_columns != 0 {
+                let open_log_basis = akita_params::whiteout::MASKED_LOG_BASIS;
+                let outer = &commit_params.outer.matrix;
+                let field_modulus = akita_params::field_modulus::<Cfg::Field>()?;
+                if outer.sis_modulus_profile().modulus() != field_modulus {
+                    return Err(AkitaError::InvalidSetup(
+                        "explicit hiding commit profile modulus profile disagrees with setup field"
+                            .into(),
+                    ));
+                }
+                if commit_params.outer.digits.log_basis > open_log_basis {
+                    return Err(AkitaError::InvalidSetup(
+                        "explicit hiding commit profile outer basis exceeds the masked opening basis"
+                            .into(),
+                    ));
+                }
+                let required_columns = akita_params::whiteout::hiding_randomness_columns(
+                    akita_params::whiteout::HiddenImage {
+                        rows: outer.output_rank(),
+                        ring_dim: outer.ring_dimension(),
+                        modulus: outer.sis_modulus_profile(),
+                        hidden: akita_params::whiteout::HiddenRows::None,
+                    },
+                    akita_params::whiteout::DigitAlphabet {
+                        log_basis: open_log_basis,
+                    },
+                )?;
+                if commit_params.randomness_columns != required_columns {
+                    return Err(AkitaError::InvalidSetup(format!(
+                        "explicit hiding commit profile has {} B randomness columns, expected {required_columns}",
+                        commit_params.randomness_columns,
+                    )));
+                }
+                let required_b_bound = akita_params::sis::rounded_up_collision_inf_norm(
+                    outer.security_policy(),
+                    outer.sis_modulus_profile(),
+                    akita_params::SisMatrixRole::Outer,
+                    outer.ring_dimension(),
+                    open_log_basis,
+                )
+                .ok_or_else(|| {
+                    AkitaError::InvalidSetup(
+                        "explicit hiding commit profile has no certified B-role norm".into(),
+                    )
+                })?;
+                if outer.coeff_linf_bound() < required_b_bound {
+                    return Err(AkitaError::InvalidSetup(
+                        "explicit hiding commit profile B bound does not cover the masked opening basis"
+                            .into(),
+                    ));
+                }
+                Some(open_log_basis)
+            } else {
+                None
+            };
             (*commit_params, randomness_log_basis)
         } else {
             let key = ScheduleLookupKey {

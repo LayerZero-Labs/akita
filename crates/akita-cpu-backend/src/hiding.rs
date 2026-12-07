@@ -28,10 +28,14 @@ use zeroize::Zeroizing;
 /// as secret as the source: the digits are wiped on drop and never printed.
 ///
 /// WARNING: committing other data under the same randomness would publish
-/// the commitment to the difference of the two messages. The only consumer,
-/// `recommit_hiding`, therefore accepts it only when the rebuilt commitment
-/// equals an expected one, so it never yields a second commitment under
-/// this randomness.
+/// the commitment to the difference of the two messages. Each call to
+/// `recommit_hiding` therefore clones these digits into a fresh per-call
+/// single-draw replay source, draws them once for that call, and returns a
+/// handle only when the rebuilt commitment matches the caller-supplied
+/// `expected` commitment. That check prevents reusing randomness on a changed
+/// source only when the caller supplies the authenticated original `expected`
+/// commitment together with the original profile (`family`, `context`) and
+/// backend setup.
 pub struct HidingRandomness {
     digits: Zeroizing<Vec<i8>>,
 }
@@ -95,15 +99,14 @@ impl HidingRandomness {
         if u64::from_le_bytes(*count) != payload.len() as u64 {
             return Err(invalid("coefficient count disagrees with the payload"));
         }
-        let digits = Zeroizing::new(
-            payload
-                .iter()
-                .map(|&byte| i8::from_le_bytes([byte]))
-                .collect::<Vec<_>>(),
-        );
-        if digits.is_empty() {
+        if payload.is_empty() {
             return Err(invalid("no coefficients"));
         }
+        let mut digits = Zeroizing::new(Vec::new());
+        digits
+            .try_reserve_exact(payload.len())
+            .map_err(|_| AkitaError::InvalidInput("hiding randomness allocation failed".into()))?;
+        digits.extend(payload.iter().map(|&byte| i8::from_le_bytes([byte])));
         Ok(Self { digits })
     }
 }
@@ -153,6 +156,7 @@ pub(crate) fn sample_box_digits(
 /// Where a backend draws hiding randomness from.
 enum Draw {
     /// No source: drawing any randomness is an error.
+    #[cfg(test)]
     None,
     /// Lazily OS-seeded private SHAKE128 sponge (`OwnedCoins::from_os_entropy`).
     /// Deferred until the first non-zero draw so clear schedules never touch OS
@@ -177,6 +181,7 @@ impl HidingCoins {
     }
 
     /// No source: drawing any randomness is an error.
+    #[cfg(test)]
     pub(crate) fn sourceless() -> Self {
         Self(Mutex::new(Draw::None))
     }
@@ -186,7 +191,8 @@ impl HidingCoins {
         Self(Mutex::new(Draw::Owned(coins)))
     }
 
-    /// A source that yields `randomness` as its one draw.
+    /// A fresh per-call replay source that clones `randomness` and yields it
+    /// for at most one draw within a single `recommit_hiding` call.
     pub(crate) fn replay(randomness: &HidingRandomness) -> Self {
         Self(Mutex::new(Draw::Replay(Some(randomness.digits.clone()))))
     }
@@ -197,6 +203,13 @@ impl HidingCoins {
     ///
     /// When `len == 0`, returns immediately without touching the coin source
     /// or OS entropy.
+    ///
+    /// # Panics
+    ///
+    /// On the default OS-seeded source (`Draw::Os`), the first nonzero draw
+    /// initializes [`OwnedCoins::from_os_entropy`] outside the internal lock,
+    /// which panics if the operating system fails to supply entropy without
+    /// poisoning the lock for later callers.
     ///
     /// # Errors
     ///
@@ -212,50 +225,45 @@ impl HidingCoins {
         if len == 0 {
             return Ok(Zeroizing::new(Vec::new()));
         }
+        {
+            let mut draw = self
+                .0
+                .lock()
+                .map_err(|_| AkitaError::Internal("hiding randomness source is poisoned".into()))?;
+            match &mut *draw {
+                #[cfg(test)]
+                Draw::None => {
+                    return Err(AkitaError::UnsupportedSchedule(
+                        "schedule declares hiding randomness, but commitment executor has no coin source"
+                            .into(),
+                    ));
+                }
+                Draw::Os(Some(owned)) | Draw::Owned(owned) => {
+                    let mut coins = owned.coins();
+                    return sample_box_digits(&mut coins, len, log_basis);
+                }
+                Draw::Os(None) => {}
+                Draw::Replay(digits) => {
+                    return sample_replayed_digits(digits, len, log_basis);
+                }
+            }
+        }
+        // Initialize OS entropy outside the mutex so an upstream panic in
+        // `OwnedCoins::from_os_entropy` does not poison the backend lock.
+        let fresh = OwnedCoins::from_os_entropy();
         let mut draw = self
             .0
             .lock()
             .map_err(|_| AkitaError::Internal("hiding randomness source is poisoned".into()))?;
         match &mut *draw {
-            Draw::None => Err(AkitaError::UnsupportedSchedule(
-                "schedule declares hiding randomness, but commitment executor has no coin source"
-                    .into(),
-            )),
             Draw::Os(slot) => {
-                let owned = slot.get_or_insert_with(OwnedCoins::from_os_entropy);
+                let owned = slot.get_or_insert(fresh);
                 let mut coins = owned.coins();
                 sample_box_digits(&mut coins, len, log_basis)
             }
-            Draw::Owned(owned) => {
-                let mut coins = owned.coins();
-                sample_box_digits(&mut coins, len, log_basis)
-            }
-            Draw::Replay(digits) => {
-                let digits = digits.take().ok_or_else(|| {
-                    AkitaError::InvalidInput("replayed hiding randomness drawn twice".into())
-                })?;
-                if digits.len() != len {
-                    return Err(AkitaError::InvalidInput(format!(
-                        "hiding randomness has {} coefficients; the commitment's profile draws {len}",
-                        digits.len()
-                    )));
-                }
-                if !(1..=8).contains(&log_basis) {
-                    return Err(AkitaError::InvalidInput(format!(
-                        "hiding randomness needs log_basis in 1..=8, got {log_basis}"
-                    )));
-                }
-                let half = 1i16 << (log_basis - 1);
-                if digits
-                    .iter()
-                    .any(|&digit| !(-half..half).contains(&i16::from(digit)))
-                {
-                    return Err(AkitaError::InvalidInput(
-                        "hiding randomness lies outside the profile's digit alphabet".into(),
-                    ));
-                }
-                Ok(digits)
-            }
+            _ => Err(AkitaError::Internal(
+                "hiding randomness source changed kind during initialization".into(),
+            )),
         }
     }
 
@@ -270,9 +278,44 @@ impl HidingCoins {
             Draw::Replay(Some(_)) => Err(AkitaError::InvalidInput(
                 "the commitment's profile draws no hiding randomness".into(),
             )),
-            Draw::None | Draw::Os(_) | Draw::Owned(_) | Draw::Replay(None) => Ok(()),
+            #[cfg(test)]
+            Draw::None => Ok(()),
+            Draw::Os(_) | Draw::Owned(_) | Draw::Replay(None) => Ok(()),
         }
     }
+}
+
+fn sample_replayed_digits(
+    slot: &mut Option<Zeroizing<Vec<i8>>>,
+    len: usize,
+    log_basis: u32,
+) -> Result<Zeroizing<Vec<i8>>, AkitaError> {
+    let digits = slot
+        .take()
+        .ok_or_else(|| AkitaError::InvalidInput("replayed hiding randomness drawn twice".into()))?;
+    if digits.len() != len {
+        return Err(AkitaError::InvalidInput(format!(
+            "hiding randomness has {} coefficients; the commitment's profile draws {len}",
+            digits.len()
+        )));
+    }
+    if !(1..=8).contains(&log_basis) {
+        return Err(AkitaError::InvalidInput(format!(
+            "hiding randomness needs log_basis in 1..=8, got {log_basis}"
+        )));
+    }
+    let half = 1i16 << (log_basis - 1);
+    let (low, high) = digits
+        .iter()
+        .fold((i8::MAX, i8::MIN), |(low, high), &digit| {
+            (low.min(digit), high.max(digit))
+        });
+    if i16::from(low) < -half || i16::from(high) >= half {
+        return Err(AkitaError::InvalidInput(
+            "hiding randomness lies outside the profile's digit alphabet".into(),
+        ));
+    }
+    Ok(digits)
 }
 
 /// Deterministic private SHAKE128 coin stream for unit tests.

@@ -47,6 +47,7 @@ impl CpuPacketDescriptor {
         &self,
         plan: &ValidatedSuccessorHandoffPlan<'_, F>,
     ) -> Result<(), AkitaError> {
+        reject_hiding_successor_plan(plan)?;
         plan.validate_metadata(&self.metadata)?;
         let compression = plan.compression()?;
         let maps = compression.as_ref().map_or(&[][..], |(p, _)| p.maps());
@@ -328,6 +329,31 @@ fn execution<F: Field + CanonicalEncoding>(
     }
 }
 
+fn reject_hiding_successor_geometry(
+    exec_plan: &CommitmentExecutionPlan,
+    witness_layout: &akita_params::WitnessLayout,
+) -> Result<(), AkitaError> {
+    let has_b_randomness = exec_plan
+        .uncompressed()
+        .map(|uncompressed| uncompressed.outer().randomness_coefficient_len())
+        .transpose()?
+        .is_some_and(|len| len != 0);
+    let has_witness_randomness = !witness_layout.randomness().outer_spans().is_empty()
+        || !witness_layout.randomness().opening().is_empty();
+    if has_b_randomness || has_witness_randomness {
+        return Err(AkitaError::UnsupportedSchedule(
+            "successor transfer does not carry hiding randomness".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn reject_hiding_successor_plan<F: Field + CanonicalEncoding>(
+    plan: &ValidatedSuccessorHandoffPlan<'_, F>,
+) -> Result<(), AkitaError> {
+    reject_hiding_successor_geometry(&execution(plan)?, plan.witness_layout())
+}
+
 impl CpuWitnessHandle {
     fn from_imported_successor<F: Field + CanonicalEncoding>(
         logical: RecursiveWitnessFlat,
@@ -403,6 +429,7 @@ where
                 "export belongs to another admitted proof".into(),
             ));
         }
+        reject_hiding_successor_plan(plan)?;
         match plan.binding() {
             SuccessorPublicBinding::Outer(rows) => material.validate_public_commitment(rows)?,
             SuccessorPublicBinding::Terminal(fields) => {
@@ -501,6 +528,7 @@ where
                 "import belongs to another admitted proof".into(),
             ));
         }
+        reject_hiding_successor_plan(plan)?;
         packet.descriptor.validate(plan)?;
         let (logical, mut committed, inner, compression) =
             if let Some(native) = packet.native.take() {

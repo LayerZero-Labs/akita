@@ -387,7 +387,7 @@ fn writer_stays_in_the_final_partial_block_at_the_index_boundary() {
     let mut pending = [0; DIGITS_PER_BLOCK];
     pending[(usize::MAX - 3) % DIGITS_PER_BLOCK] = -1;
     let mut writer = PackedSignedDigitWriter {
-        storage: Arc::new(vec![0u8; VECTOR_LOAD_PADDING]),
+        storage: PackedStorage::allocate_zeroed(VECTOR_LOAD_PADDING, false),
         encoded_len: 0,
         len: usize::MAX,
         bit_width: 2,

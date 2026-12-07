@@ -45,25 +45,34 @@ pub(crate) fn build_w_evals_compact(
         ));
     }
     let half = d / (2 * extension_degree);
+    let secret = w.is_secret();
     let mut compact = vec![0i8; live_physical_cols * packed_len];
     let mut ring = vec![0i8; d];
-    for physical_index in 0..live_physical_cols {
-        w.view()
-            .slice(physical_index * d..(physical_index + 1) * d)?
-            .decode_range(0, &mut ring)?;
-        let opening_index =
-            akita_params::checked_opening_source_index(opening_source_len, physical_index)?;
-        let dst = &mut compact[opening_index * packed_len..(opening_index + 1) * packed_len];
-        dst[..half].copy_from_slice(&ring[..half]);
-        for (slot, low) in (half..packed_len).enumerate() {
-            dst[half + slot] = ring[d / 2 + low - half];
+    let repack = |compact: &mut [i8], ring: &mut [i8]| -> Result<(), AkitaError> {
+        for physical_index in 0..live_physical_cols {
+            w.view()
+                .slice(physical_index * d..(physical_index + 1) * d)?
+                .decode_range(0, ring)?;
+            let opening_index =
+                akita_params::checked_opening_source_index(opening_source_len, physical_index)?;
+            let dst = &mut compact[opening_index * packed_len..(opening_index + 1) * packed_len];
+            dst[..half].copy_from_slice(&ring[..half]);
+            for (slot, low) in (half..packed_len).enumerate() {
+                dst[half + slot] = ring[d / 2 + low - half];
+            }
         }
-    }
-    Ok((
-        PackedSignedDigits::from_i8_digits_auto(compact),
-        col_bits,
-        packed_len.trailing_zeros() as usize,
-    ))
+        Ok(())
+    };
+    let packed = if secret {
+        let mut compact = zeroize::Zeroizing::new(compact);
+        let mut ring = zeroize::Zeroizing::new(ring);
+        repack(&mut compact, &mut ring)?;
+        PackedSignedDigits::from_i8_digits_auto_with_secrecy(&compact, true)
+    } else {
+        repack(&mut compact, &mut ring)?;
+        PackedSignedDigits::from_i8_digits_auto(compact)
+    };
+    Ok((packed, col_bits, packed_len.trailing_zeros() as usize))
 }
 
 #[cfg(test)]

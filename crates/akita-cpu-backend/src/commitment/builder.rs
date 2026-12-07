@@ -20,6 +20,7 @@ where
     outer: Option<PreparedOuterCommitment<'a, F>>,
     compression: Option<PreparedCompression<'a, F>>,
     fused: Option<PreparedFusedCommitment<'a, F>>,
+    hiding_coins: Option<std::sync::Arc<crate::hiding::HidingCoins>>,
 }
 
 impl<'a, F, SP> CommitmentExecutorBuilder<'a, F, SP>
@@ -36,7 +37,17 @@ where
             outer: None,
             compression: None,
             fused: None,
+            hiding_coins: None,
         }
+    }
+
+    /// Supply the hiding-randomness coin source used when a plan has nonzero B
+    /// randomness columns.
+    pub(crate) fn set_hiding_coins(
+        &mut self,
+        hiding_coins: std::sync::Arc<crate::hiding::HidingCoins>,
+    ) {
+        self.hiding_coins = Some(hiding_coins);
     }
 
     /// Issue an opaque identity shared by registrations on one backend instance.
@@ -168,7 +179,7 @@ where
             route,
             compression: self.compression,
             state_policy: self.state_policy,
-            hiding_coins: std::sync::Arc::new(crate::hiding::HidingCoins::sourceless()),
+            hiding_coins: self.hiding_coins,
         })
     }
 }

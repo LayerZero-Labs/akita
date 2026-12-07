@@ -40,8 +40,8 @@ use block_parallel::*;
 use capacity::*;
 pub(crate) use capacity::{selected_crt_i8_capacity_profile, CrtI8CapacityProfile};
 use chunked_matvec::*;
-pub(crate) use common::centered_rows_abs_bound;
 use common::*;
+pub(crate) use common::{centered_rows_abs_bound, SecretDigitSpanSpec};
 pub(crate) use compression::validate_compression_batch_shape;
 #[cfg(test)]
 use crt_matvec::precompute_dense_mat_ntt_with_params;
@@ -62,9 +62,13 @@ pub use fused_quotients::{
     centered_quotient_rows_with_i16_tail, fused_split_eq_quotients_prover_bounds, FusedQuotientRows,
 };
 pub(crate) use fused_quotients::{
-    fused_quotient_matrix_extent, fused_split_eq_quotients_streamed_prover_bounds,
+    fused_quotient_matrix_extent, fused_split_eq_quotients_prover_bounds_with_policy,
+    fused_split_eq_quotients_streamed_prover_bounds,
 };
 pub(crate) use ntt_matvec::mat_vec_mul_ntt_blocks_i8;
 pub use ntt_matvec::mat_vec_mul_ntt_digits_i8;
 pub(crate) use ntt_matvec::mat_vec_mul_ntt_digits_i8_ct;
-pub(crate) use single_cyclic::{mat_vec_mul_ntt_single_i8, mat_vec_mul_ntt_single_i8_cyclic};
+pub(crate) use single_cyclic::{
+    mat_vec_mul_ntt_single_i8, mat_vec_mul_ntt_single_i8_ct, mat_vec_mul_ntt_single_i8_cyclic,
+    mat_vec_mul_ntt_single_i8_cyclic_ct,
+};
