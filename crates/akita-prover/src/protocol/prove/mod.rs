@@ -45,9 +45,9 @@ mod registry;
 mod root;
 mod suffix;
 
-pub use execution::{batched_prove, batched_prove_embedded, catch_prover_panic};
+pub(crate) use execution::catch_prover_panic;
+pub use execution::{batched_prove, batched_prove_embedded};
 pub(in crate::protocol::prove) use fold::{prepare_fold, prove_fold, PreparedFold};
-pub use fold::{prove_digit_range, DigitRangeOutput};
 pub(in crate::protocol) use fold_kernels::*;
 pub use masked::{prove_masked_prefix, ResidualOpening};
 pub(crate) use opening_reduction::*;

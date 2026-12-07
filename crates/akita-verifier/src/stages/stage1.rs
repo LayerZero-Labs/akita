@@ -16,18 +16,17 @@ use akita_serialization::AkitaSerialize;
 use akita_transcript::ChallengeCodec;
 use akita_types::DigitRangeEqualityPoint;
 use akita_types::RangeLeaf;
+#[cfg(test)]
 use akita_types::VerifierGrinding;
 use akita_types::{
     batch_l2_virtual_evaluations, FpExtEncoding, PhysicalResponsePlan, RelationRangeImagePlan,
 };
 use jolt_field::{CanonicalEncoding, ExtField, Field, Ring};
 
-/// A replayed Stage 1: its point, the range image there, and the L2 route's
-/// virtual evaluations.
-pub struct Stage1VerifyOutput<E: Field, V = E> {
-    pub point: Vec<E>,
-    pub range_image_evaluation: V,
-    pub physical_l2_virtual_evaluations: Option<Vec<E>>,
+pub(crate) struct Stage1VerifyOutput<E: Field, V = E> {
+    pub(crate) point: Vec<E>,
+    pub(crate) range_image_evaluation: V,
+    pub(crate) physical_l2_virtual_evaluations: Option<Vec<E>>,
 }
 
 pub(crate) struct RangeLeafVerifierInput<E: Field> {
@@ -132,7 +131,8 @@ impl<E: Field + Ring + AkitaSerialize> Stage1Verifier<E> {
 
     /// Replay a stage-1 proof in the clear, on the physical L2 route when
     /// `physical_l2` is given and the L∞ route otherwise.
-    pub fn verify_clear<F>(
+    #[cfg(test)]
+    pub(crate) fn verify_clear<F>(
         &self,
         grinding: &mut VerifierGrinding<'_, '_>,
         physical_l2: Option<(

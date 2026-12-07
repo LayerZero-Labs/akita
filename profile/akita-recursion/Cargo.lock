@@ -57,6 +57,7 @@ dependencies = [
  "rand_core",
  "rayon",
  "tracing",
+ "zeroize",
 ]
 
 [[package]]
@@ -353,6 +354,7 @@ dependencies = [
  "rand_core",
  "shake",
  "tracing",
+ "zeroize",
 ]
 
 [[package]]

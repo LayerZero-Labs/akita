@@ -26,6 +26,9 @@ akita-transcript = { version = "0.1.0", path = "../akita-transcript", default-fe
 rand_core = "0.6"
 shake = "0.1.0"
 tracing = "0.1"
+zeroize = { version = "1.8", default-features = false, features = [
+  "alloc",
+], optional = true }
 
 [features]
 default = ["transcript-keccak"]
@@ -35,6 +38,7 @@ prover = [
   "akita-transcript/prover",
   "akita-challenges/prover",
   "jolt-zk/masking-prover",
+  "dep:zeroize",
 ]
 transcript-blake2b = [
   "akita-challenges/transcript-blake2b",

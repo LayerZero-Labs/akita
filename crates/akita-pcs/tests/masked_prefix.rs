@@ -21,14 +21,15 @@ use akita_prover::{
     batched_prove_embedded, prove_masked_prefix, BackendRegistry, FixedFoldRoute,
     SelectedProverOpeningData,
 };
-use akita_transcript::{check_channel, new_prover_channel, new_verifier_channel, ProtocolSiteId};
+use akita_transcript::{new_prover_channel, new_verifier_channel, PadSlots, ProtocolSiteId};
 use akita_types::zk::{CompressedImage, ImageCompression, ImageCompressor};
 use akita_types::{GroupBatchStatement, MaskedOpeningClaims, OpeningClaims, PolynomialGroupClaims};
-use akita_verifier::SetupPolicy;
+use akita_verifier::{MaskedPrefixLayout, SetupPolicy};
 use jolt_field::{CanonicalEncoding, One, Ring, Zero};
+use jolt_transcript::Transcript as JoltTranscript;
 use jolt_zk::masking::{
-    AffineRow, CommittedPads, CommittedPadsView, OperandShapeDomain, PadIndex, ResidualRelation,
-    ResidualRows,
+    AffineRow, CommittedPads, CommittedPadsView, OperandShapeDomain, PadIndex, PadLayout,
+    ResidualRelation, ResidualRows, ZkError,
 };
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
@@ -83,15 +84,20 @@ impl CommitmentConfig for TestZkOneHot {
     }
 }
 
-/// Deterministic linear stub compressor with a distinct payload length so the
-/// test proves both `CutPayload` and `MaskedReplay::successor_payload_len`
-/// route the cut level's `u_a` through `akita_types::zk::ImageCompressor`.
+/// Deterministic linear stub compressor with a distinct payload length and a
+/// genuine balanced radix-16 signed-digit witness (`33` digits per 128-bit
+/// field element, digits in `[-8, 8)`).
+///
+/// `reconstruct` recomposes each field element from its 33 digits, and `check`
+/// verifies digit bounds and the linear checksum between `(payload, witness)`.
 struct LinearCutStub {
     expected_image_len: usize,
     payload_len: usize,
 }
 
 impl LinearCutStub {
+    const DIGITS_PER_ELEM: usize = 33;
+
     fn check_len(&self, image_len: usize) -> Result<(), AkitaError> {
         if image_len != self.expected_image_len {
             return Err(AkitaError::InvalidSize {
@@ -100,6 +106,48 @@ impl LinearCutStub {
             });
         }
         Ok(())
+    }
+
+    fn payload_for_image(&self, image: &[F]) -> Vec<F> {
+        let mut payload = vec![F::zero(); self.payload_len];
+        for (idx, &coeff) in image.iter().enumerate() {
+            let slot = idx % self.payload_len;
+            payload[slot] += coeff * F::from_u64((idx as u64) + 1);
+        }
+        payload
+    }
+
+    fn decompose_field(value: F) -> Result<[i8; Self::DIGITS_PER_ELEM], AkitaError> {
+        let mut raw = value.to_u128_checked().ok_or(AkitaError::InvalidProof)?;
+        let mut out = [0i8; Self::DIGITS_PER_ELEM];
+        let mut carry = 0i128;
+        for slot in &mut out {
+            let low = ((raw & 0xF) as i128) + carry;
+            raw >>= 4;
+            let rem = low.rem_euclid(16);
+            let (digit, next_carry) = if rem >= 8 {
+                (rem - 16, (low - (rem - 16)) / 16)
+            } else {
+                (rem, (low - rem) / 16)
+            };
+            *slot = digit as i8;
+            carry = next_carry;
+        }
+        if raw != 0 || carry != 0 {
+            return Err(AkitaError::InvalidProof);
+        }
+        Ok(out)
+    }
+
+    fn recompose_chunk(chunk: &[i8]) -> F {
+        let mut acc = F::zero();
+        let mut power = F::one();
+        let radix = F::from_u64(16);
+        for &digit in chunk {
+            acc += F::from_i64(i64::from(digit)) * power;
+            power *= radix;
+        }
+        acc
     }
 }
 
@@ -111,18 +159,22 @@ impl ImageCompression<F> for LinearCutStub {
 
     fn witness_len(&self, image_len: usize) -> Result<usize, AkitaError> {
         self.check_len(image_len)?;
-        Ok(image_len)
+        Ok(image_len * Self::DIGITS_PER_ELEM)
     }
 
     fn reconstruct(&self, image_len: usize, witness: &[i8]) -> Result<Vec<F>, AkitaError> {
         self.check_len(image_len)?;
-        if witness.len() != image_len {
+        let expected = image_len * Self::DIGITS_PER_ELEM;
+        if witness.len() != expected {
             return Err(AkitaError::InvalidSize {
-                expected: image_len,
+                expected,
                 actual: witness.len(),
             });
         }
-        Ok(witness.iter().map(|&d| F::from_i64(i64::from(d))).collect())
+        Ok(witness
+            .chunks_exact(Self::DIGITS_PER_ELEM)
+            .map(Self::recompose_chunk)
+            .collect())
     }
 
     fn reconstruct_transpose(&self, image_len: usize, weights: &[F]) -> Result<Vec<F>, AkitaError> {
@@ -133,12 +185,28 @@ impl ImageCompression<F> for LinearCutStub {
                 actual: weights.len(),
             });
         }
-        Ok(weights.to_vec())
+        let radix = F::from_u64(16);
+        let mut out = Vec::with_capacity(image_len * Self::DIGITS_PER_ELEM);
+        for &weight in weights {
+            let mut power = F::one();
+            for _ in 0..Self::DIGITS_PER_ELEM {
+                out.push(weight * power);
+                power *= radix;
+            }
+        }
+        Ok(out)
     }
 
     fn check(&self, image_len: usize, payload: &[F], witness: &[i8]) -> Result<(), AkitaError> {
         self.check_len(image_len)?;
-        if payload.len() != self.payload_len || witness.len() != image_len {
+        if payload.len() != self.payload_len || witness.len() != image_len * Self::DIGITS_PER_ELEM {
+            return Err(AkitaError::InvalidProof);
+        }
+        if witness.iter().any(|&d| !(-8..8).contains(&d)) {
+            return Err(AkitaError::InvalidProof);
+        }
+        let reconstructed = self.reconstruct(image_len, witness)?;
+        if payload != self.payload_for_image(&reconstructed) {
             return Err(AkitaError::InvalidProof);
         }
         Ok(())
@@ -148,15 +216,12 @@ impl ImageCompression<F> for LinearCutStub {
 impl ImageCompressor<F> for LinearCutStub {
     fn compress(&self, image: &[F]) -> Result<CompressedImage<F>, AkitaError> {
         self.check_len(image.len())?;
-        let mut payload = vec![F::zero(); self.payload_len];
-        for (idx, &coeff) in image.iter().enumerate() {
-            let slot = idx % self.payload_len;
-            payload[slot] += coeff * F::from_u64((idx as u64) + 1);
+        let mut witness = Vec::with_capacity(image.len() * Self::DIGITS_PER_ELEM);
+        for &coeff in image {
+            witness.extend_from_slice(&Self::decompose_field(coeff)?);
         }
-        Ok(CompressedImage {
-            payload,
-            witness: vec![0i8; image.len()],
-        })
+        let payload = self.payload_for_image(image);
+        Ok(CompressedImage { payload, witness })
     }
 }
 
@@ -333,9 +398,8 @@ fn masked_prefix_prove_verify_count_and_residual_roundtrip() {
         };
         assert_ne!(image_len, compressor.payload_len);
 
-        // 1. Pad-layout derivation via `count_masked_prefix` over zero bytes.
-        let zero_bytes = vec![0u8; 1 << 18];
-        let mut count_state = new_verifier_channel(DOMAIN, &zero_bytes);
+        // 1. Pad-layout derivation via `count_masked_prefix` (schedule-driven
+        // internal zero reader; returns layout-only `MaskedPrefixLayout`).
         let mut count_view = CommittedPadsView::counting();
         let claim_slots = count_view.take(NUM_POLYS).unwrap();
         assert_eq!((claim_slots.start, claim_slots.len), (0, NUM_POLYS));
@@ -353,9 +417,8 @@ fn masked_prefix_prove_verify_count_and_residual_roundtrip() {
             .unwrap(),
         )
         .unwrap();
-        let count_prefix = verifier
+        let count_layout: MaskedPrefixLayout<F> = verifier
             .count_masked_prefix(
-                &mut count_state,
                 &mut count_view,
                 count_statement,
                 placeholder_openings,
@@ -363,16 +426,19 @@ fn masked_prefix_prove_verify_count_and_residual_roundtrip() {
                 BasisMode::Lagrange,
             )
             .expect("count_masked_prefix");
+        assert_eq!(NUM_POLYS + count_layout.prefix_pads(), count_view.used());
         let mut shape = OperandShapeDomain::new(count_view.used());
-        count_prefix.shape(&mut shape).expect("shape");
+        count_layout.shape(&mut shape).expect("shape");
         let layout = shape.layout().expect("pad layout");
         assert_eq!(layout.auxiliary.len(), (zk_cfg.cut_level() + 1) as usize);
 
-        // 2. Sample pads and run `prove_masked_prefix`.
+        // 2. Sample pads, bind the pad commitment and masked claims on the SAME
+        // transcript, and run `prove_masked_prefix`.
         let mut rng = StdRng::seed_from_u64(0x5eed_cafe_1234_5678);
         let pad_values: Vec<F> = (0..layout.num_pads)
             .map(|_| F::from_u128_reduced(rng.gen::<u128>()))
             .collect();
+        let pad_commitment = [0x42u8; 32];
         let mut pads = CommittedPads::uncommitted(layout.clone(), pad_values).unwrap();
         let (prover_claim_slots, masked_evals) = pads.mask(&evaluations).unwrap();
         assert_eq!(prover_claim_slots, claim_slots);
@@ -383,36 +449,102 @@ fn masked_prefix_prove_verify_count_and_residual_roundtrip() {
             .collect();
 
         let mut prover_state = new_prover_channel(DOMAIN);
-        // Caller binds the masked statement claims before `prove_masked_prefix`.
+        // Same-transcript binding: pad commitment first, then masked claims.
+        JoltTranscript::append(&mut prover_state, &pad_commitment);
         akita_transcript::public_extensions::<F, F, _>(
             &mut prover_state,
             ProtocolSiteId::default(),
             &masked_evals,
         )
         .unwrap();
-        let (residual, auxiliary) = prove_masked_prefix::<TestZkOneHot, _, _>(
-            setup.expanded.descriptor(),
-            &catalog,
-            &backend,
-            &prefixes,
-            opening_data,
-            &masked_openings,
-            &mut pads,
-            &mut prover_state,
-            &compressor,
-            BasisMode::Lagrange,
-        )
+        // Verify that masked proving emits zero witness-energy or response-model
+        // diagnostics, even under an INFO subscriber.
+        let energy_events = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        struct EnergyLeakGuard(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+        impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for EnergyLeakGuard {
+            fn on_event(
+                &self,
+                event: &tracing::Event<'_>,
+                _ctx: tracing_subscriber::layer::Context<'_, S>,
+            ) {
+                let meta = event.metadata();
+                if meta.target() == "akita_prover::protocol::fold_response_model"
+                    || meta
+                        .fields()
+                        .iter()
+                        .any(|f| matches!(f.name(), "response_l2_sq" | "source_l2_sq"))
+                {
+                    self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                }
+            }
+        }
+        use tracing_subscriber::layer::SubscriberExt;
+        let subscriber =
+            tracing_subscriber::registry().with(EnergyLeakGuard(energy_events.clone()));
+        let (residual, auxiliary) = tracing::subscriber::with_default(subscriber, || {
+            prove_masked_prefix::<TestZkOneHot, _, _>(
+                setup.expanded.descriptor(),
+                &catalog,
+                &backend,
+                &prefixes,
+                opening_data,
+                &masked_openings,
+                &mut pads,
+                &mut prover_state,
+                &compressor,
+                BasisMode::Lagrange,
+            )
+        })
         .expect("prove_masked_prefix");
+        assert_eq!(
+            energy_events.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "masked proving must never emit response or witness energy diagnostics"
+        );
         assert_eq!(residual.cut_level, zk_cfg.cut_level());
         assert_eq!(auxiliary.len(), layout.auxiliary.len());
         assert_eq!(residual.residual_commitment.len(), image_len);
         assert_eq!(residual.residual_payload.len(), compressor.payload_len);
         assert_eq!(
-            residual.residual_payload,
+            residual.u_a_compression_witness.len(),
+            compressor.witness_len(image_len).unwrap()
+        );
+        compressor
+            .check(
+                image_len,
+                &residual.residual_payload,
+                &residual.u_a_compression_witness,
+            )
+            .expect("cut compression witness must verify against sent payload");
+        assert_eq!(
             compressor
-                .compress(&residual.residual_commitment)
-                .unwrap()
-                .payload
+                .reconstruct(image_len, &residual.u_a_compression_witness)
+                .unwrap(),
+            residual.residual_commitment,
+            "cut compression witness must reconstruct u_a"
+        );
+        // Perturbing the witness or the payload must fail `ImageCompression::check`.
+        let mut perturbed_witness = residual.u_a_compression_witness.to_vec();
+        perturbed_witness[0] = if perturbed_witness[0] == 7 {
+            -8
+        } else {
+            perturbed_witness[0] + 1
+        };
+        assert_eq!(
+            compressor.check(image_len, &residual.residual_payload, &perturbed_witness),
+            Err(AkitaError::InvalidProof),
+            "perturbed compression witness must be rejected"
+        );
+        let mut perturbed_payload = residual.residual_payload.clone();
+        perturbed_payload[0] += F::one();
+        assert_eq!(
+            compressor.check(
+                image_len,
+                &perturbed_payload,
+                &residual.u_a_compression_witness
+            ),
+            Err(AkitaError::InvalidProof),
+            "perturbed compression payload must be rejected"
         );
 
         let (_aux_slots, masked_auxiliary) = pads.mask(&auxiliary).unwrap();
@@ -420,11 +552,24 @@ fn masked_prefix_prove_verify_count_and_residual_roundtrip() {
             .expect("every scheduled pad consumed by prover");
         let proof_bytes = prover_state.narg_string().to_vec();
 
-        // 3. Replay on the verifier with `verify_masked_prefix`.
+        // 3. Replay on the verifier with `verify_masked_prefix` on the same
+        // transcript ordering (pad commitment first, then masked claims).
+        let make_verify_statement = || {
+            GroupBatchStatement::new(
+                selection,
+                OpeningClaims::from_groups(vec![PolynomialGroupClaims::new(
+                    point.clone(),
+                    vec![F::zero(); NUM_POLYS],
+                    &committed_group,
+                )
+                .unwrap()])
+                .unwrap(),
+            )
+            .unwrap()
+        };
         let mut verifier_state = new_verifier_channel(DOMAIN, &proof_bytes);
-        let mut dummy_pad_transcript = new_verifier_channel(b"pad-commit", &[]);
         let mut pads_view =
-            CommittedPadsView::receive(layout.clone(), [0u8; 32], &mut dummy_pad_transcript);
+            CommittedPadsView::receive(layout.clone(), pad_commitment, &mut verifier_state);
         let verifier_claim_slots = pads_view.take(NUM_POLYS).unwrap();
         assert_eq!(verifier_claim_slots, prover_claim_slots);
         akita_transcript::public_extensions::<F, F, _>(
@@ -433,27 +578,18 @@ fn masked_prefix_prove_verify_count_and_residual_roundtrip() {
             &masked_evals,
         )
         .unwrap();
-        let verify_statement = GroupBatchStatement::new(
-            selection,
-            OpeningClaims::from_groups(vec![PolynomialGroupClaims::new(
-                point.clone(),
-                vec![F::zero(); NUM_POLYS],
-                &committed_group,
-            )
-            .unwrap()])
-            .unwrap(),
-        )
-        .unwrap();
         let verified_prefix = verifier
             .verify_masked_prefix(
                 &mut verifier_state,
                 &mut pads_view,
-                verify_statement,
-                masked_openings,
+                make_verify_statement(),
+                masked_openings.clone(),
                 &compressor,
                 BasisMode::Lagrange,
             )
             .expect("verify_masked_prefix");
+        assert_eq!(verified_prefix.layout(), &layout);
+        assert_eq!(verified_prefix.consumed_base_pads(), layout.auxiliary.start);
         let verifier_aux_slots = pads_view.take(auxiliary.len()).unwrap();
         assert_eq!(
             verifier_aux_slots.start..verifier_aux_slots.start + verifier_aux_slots.len,
@@ -462,7 +598,9 @@ fn masked_prefix_prove_verify_count_and_residual_roundtrip() {
         pads_view
             .finish()
             .expect("every scheduled pad consumed by verifier");
-        check_channel(&mut verifier_state).expect("no trailing bytes after masked prefix");
+        verifier_state
+            .check_eof()
+            .expect("exact EOF with zero trailing bytes after masked prefix");
 
         // 4. Cross-check ResidualClaim, auxiliary values, ResidualRelation, and MLE of w_k.
         let claim = verified_prefix.residual_claim();
@@ -471,7 +609,7 @@ fn masked_prefix_prove_verify_count_and_residual_roundtrip() {
         assert_eq!(claim.commitment(), residual.residual_payload.as_slice());
 
         let verifier_aux = verified_prefix.auxiliary_values(pads.pads()).unwrap();
-        assert_eq!(verifier_aux, auxiliary);
+        assert_eq!(verifier_aux.as_slice(), auxiliary.as_slice());
 
         let mut relation = ResidualRelation::new(layout.clone(), 1);
         verified_prefix
@@ -502,6 +640,112 @@ fn masked_prefix_prove_verify_count_and_residual_roundtrip() {
                 .is_some(),
             "perturbing Witness(0) must violate the cut row"
         );
+
+        // 5. Negative boundary checks:
+        // (a) Shifting `auxiliary.start` one slot earlier while preserving
+        //     `num_pads` must reject inside `verify_masked_prefix` rather than
+        //     letting the final masked evaluation borrow an auxiliary pad.
+        {
+            let mut shifted_layout = layout.clone();
+            shifted_layout.auxiliary.start -= 1;
+            let mut bad_state = new_verifier_channel(DOMAIN, &proof_bytes);
+            let mut bad_pads =
+                CommittedPadsView::receive(shifted_layout, pad_commitment, &mut bad_state);
+            bad_pads.take(NUM_POLYS).unwrap();
+            akita_transcript::public_extensions::<F, F, _>(
+                &mut bad_state,
+                ProtocolSiteId::default(),
+                &masked_evals,
+            )
+            .unwrap();
+            let err = verifier
+                .verify_masked_prefix(
+                    &mut bad_state,
+                    &mut bad_pads,
+                    make_verify_statement(),
+                    masked_openings.clone(),
+                    &compressor,
+                    BasisMode::Lagrange,
+                )
+                .unwrap_err();
+            assert!(
+                matches!(err, AkitaError::InvalidSetup(_)),
+                "expected InvalidSetup when auxiliary.start overlaps prefix pads, got {err}"
+            );
+        }
+
+        // (b) `MaskedPrefix::rows` must reject a mismatched `PadLayout` or an
+        //     auxiliary slot range overlapping the consumed base pads.
+        {
+            let wrong_layout = PadLayout::new(layout.auxiliary.start + 1, layout.auxiliary.len())
+                .expect("wrong layout");
+            let mut wrong_relation = ResidualRelation::new(wrong_layout, 1);
+            let err = verified_prefix
+                .rows(&masked_auxiliary, verifier_aux_slots)
+                .append_rows(&mut wrong_relation)
+                .unwrap_err();
+            assert!(
+                matches!(err, ZkError::InvalidLayout { .. }),
+                "expected InvalidLayout on mismatched relation layout, got {err}"
+            );
+
+            let mut overlap_relation = ResidualRelation::new(layout.clone(), 1);
+            let bad_aux_slots = PadSlots {
+                start: verified_prefix.consumed_base_pads() - 1,
+                len: masked_auxiliary.len(),
+            };
+            let err = verified_prefix
+                .rows(&masked_auxiliary, bad_aux_slots)
+                .append_rows(&mut overlap_relation)
+                .unwrap_err();
+            assert!(
+                matches!(err, ZkError::InvalidLayout { .. }),
+                "expected InvalidLayout on overlapping auxiliary slots, got {err}"
+            );
+        }
+
+        // (c) Mutating a masked wire byte must cause either prefix replay or
+        //     the lowered residual relation to reject.
+        {
+            let mut mutated = proof_bytes.clone();
+            let last = mutated.len() - 1;
+            mutated[last] ^= 0x01;
+            let mut mut_state = new_verifier_channel(DOMAIN, &mutated);
+            let mut mut_pads =
+                CommittedPadsView::receive(layout.clone(), pad_commitment, &mut mut_state);
+            mut_pads.take(NUM_POLYS).unwrap();
+            akita_transcript::public_extensions::<F, F, _>(
+                &mut mut_state,
+                ProtocolSiteId::default(),
+                &masked_evals,
+            )
+            .unwrap();
+            match verifier.verify_masked_prefix(
+                &mut mut_state,
+                &mut mut_pads,
+                make_verify_statement(),
+                masked_openings,
+                &compressor,
+                BasisMode::Lagrange,
+            ) {
+                Err(_) => {}
+                Ok(mut_prefix) => {
+                    let mut_aux_slots = mut_pads.take(auxiliary.len()).unwrap();
+                    let mut mut_relation = ResidualRelation::new(layout.clone(), 1);
+                    mut_prefix
+                        .rows(&masked_auxiliary, mut_aux_slots)
+                        .append_rows(&mut mut_relation)
+                        .expect("lower mutated prefix rows");
+                    assert!(
+                        mut_relation
+                            .first_violation(pads.pads(), &[residual.witness_eval])
+                            .unwrap()
+                            .is_some(),
+                        "mutated masked wire must violate the residual relation"
+                    );
+                }
+            }
+        }
 
         let direct_mle = evaluate_mle_high_to_low(&residual.w_k, residual.point.as_slice());
         assert_eq!(

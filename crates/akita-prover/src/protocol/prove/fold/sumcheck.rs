@@ -364,7 +364,7 @@ where
         final_point = leaf.point;
         (leaf.range_image, None)
     };
-    let range_leaf = if norm_proof.is_none() {
+    let range_leaf = if norm_proof.is_none() && grinding.state_mut().masks() {
         let leaf = akita_types::RangeLeaf::new(
             digit_range,
             &digit_range.batch_leaf_polynomials(&leaf_weights, &digit_range.leaf_coeffs::<E>())?,
@@ -583,42 +583,6 @@ where
         claim: output_claim,
         point,
         range_image: range_image_evaluation,
-    })
-}
-
-/// The output of [`prove_digit_range`]: the reduction's point and the range
-/// image `Σ_j eq(point, j)·w_j(w_j + 1)` there.
-pub struct DigitRangeOutput<E> {
-    pub point: Vec<E>,
-    pub range_image: E,
-}
-
-/// Akita's Stage 1 digit-range reduction outside a fold, on the L∞ route:
-/// the product stages and the range leaf from `equality_point` (low to high),
-/// then the range image, exactly as a fold's Stage 1 sends them.
-/// `grinding`'s plan must schedule this reduction's sites at `level`.
-pub fn prove_digit_range<F, E, S>(
-    steps: &mut S,
-    plan: DigitRangePlan,
-    equality_point: Vec<E>,
-    grinding: &mut ProverGrinding<'_>,
-    level: u32,
-) -> Result<DigitRangeOutput<E>, AkitaError>
-where
-    F: Field + CanonicalEncoding,
-    E: ExtField<F> + ChallengeCodec,
-    S: DigitRangeSteps<E>,
-{
-    let (claim, equality_coordinates, _) =
-        prove_stage1_products::<F, E, _, _>(steps, plan, equality_point, grinding, level)?;
-    let leaf =
-        prove_stage1_leaf::<F, E, _, _>(steps, plan, claim, equality_coordinates, grinding, level)?;
-    let stage = u32::try_from(plan.product_stage_arities().len())
-        .map_err(|_| AkitaError::Internal("stage 1 range-image stage index exceeds u32".into()))?;
-    akita_types::stage1_range_image::<F, E, _>(grinding, level, stage, leaf.range_image)?;
-    Ok(DigitRangeOutput {
-        point: leaf.point,
-        range_image: leaf.range_image,
     })
 }
 

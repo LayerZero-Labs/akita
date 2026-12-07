@@ -86,10 +86,6 @@ where
     /// differs from the residual commitment's.
     fn successor_payload_len(&self, level: u32, image_len: usize) -> Result<usize, AkitaError>;
 
-    /// Records fold `level`'s `EvaluationBatch` coefficients, one per opening.
-    #[cfg(feature = "test-support")]
-    fn record_batch_coefficients(&mut self, _level: u32, _coefficients: &[E]) {}
-
     /// Receives the digest of a terminal `t` state's last block
     /// ([`akita_transcript::receive_field_digest`]).
     ///

@@ -745,7 +745,15 @@ where
     #[cfg(test)]
     let out = super::alignment_gap_tests::fill_alignment_gaps(out, &witness_layout)?;
     #[cfg(feature = "response-model-diagnostics")]
-    trace_witness_source_moments(&out, &witness_layout, lp);
+    {
+        let is_zk = binding
+            .scope_lease()
+            .proof_plan()
+            .is_ok_and(|(schedule, _)| schedule.zk.is_some());
+        if !has_hiding_randomness && !is_zk {
+            trace_witness_source_moments(&out, &witness_layout, lp);
+        }
+    }
     crate::opaque::CpuWitnessHandle::from_cpu(
         RecursiveWitnessFlat::from_witness_layout(out, &witness_layout, known_balanced_log_basis)?,
         commitment_ring_dimension,

@@ -147,7 +147,12 @@ where
                 #[cfg(feature = "response-model-diagnostics")]
                 let opening = {
                     let mut opening = opening;
-                    if crate::opaque::fold::response_model_diagnostics_enabled() {
+                    let is_zk = opening
+                        .operation_binding()
+                        .scope_lease()
+                        .proof_plan()
+                        .is_ok_and(|(schedule, _)| schedule.zk.is_some());
+                    if !is_zk && crate::opaque::fold::response_model_diagnostics_enabled() {
                         let source_l2_sq = match opening.source()? {
                             RetainedOpeningSource::Commitment(source) => {
                                 source.source.source_l2_sq()
@@ -171,6 +176,15 @@ where
         let binding = opening.operation_binding();
         self.validate_binding(&binding)?;
         binding.scope_lease().validate_context(context)?;
+        let is_zk = binding
+            .scope_lease()
+            .proof_plan()
+            .is_ok_and(|(schedule, _)| schedule.zk.is_some());
+        if is_zk && !plan.acceptance().suppress_diagnostics() {
+            return Err(AkitaError::InvalidInput(
+                "zero-knowledge fold probes must suppress response diagnostics".into(),
+            ));
+        }
         let (parameters, chunks) = self.admitted_group(&binding)?;
         let (negative, positive) = akita_params::sis::balanced_digit_representable_bounds(
             parameters.log_basis_open(),
@@ -233,7 +247,11 @@ where
                 // alone would permit combining different openings of one source.
                 fold_handle.bind(binding);
                 #[cfg(feature = "response-model-diagnostics")]
-                let diagnostics = diagnostics.with_source_l2_sq(opening.source_l2_sq());
+                let diagnostics = if !is_zk && !plan.acceptance().suppress_diagnostics() {
+                    diagnostics.with_source_l2_sq(opening.source_l2_sq())
+                } else {
+                    diagnostics
+                };
                 FoldProbeOutcome::Accepted {
                     fold_handle,
                     diagnostics,

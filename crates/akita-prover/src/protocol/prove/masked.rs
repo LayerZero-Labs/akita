@@ -16,7 +16,7 @@ use crate::SelectedProverOpeningData;
 use akita_config::TrustedScheduleCatalog;
 use akita_params::whiteout::{AdmittedZkSchedule, ResidualGeometry};
 use akita_transcript::ProverChannel;
-use akita_types::zk::ImageCompressor;
+use akita_types::zk::{ImageCompressor, SecretFieldVec};
 use akita_types::{
     check_range_leaf, AkitaSetupDescriptor, MaskedOpeningClaims, MaskedProverChannel,
     ProverGrinding,
@@ -24,7 +24,8 @@ use akita_types::{
 use jolt_field::AdditiveGroup;
 use jolt_poly::{Point, HIGH_TO_LOW};
 use jolt_zk::masking::{CommittedPads, ValuesDomain};
-use zeroize::Zeroizing;
+use std::borrow::Cow;
+use zeroize::{Zeroize, Zeroizing};
 
 /// What the masked prefix hands the residual back end at the cut: the opening
 /// of the residual commitment `u_a`, `[B | B′](t̂_a, r_a) = u_a` with
@@ -46,6 +47,9 @@ pub struct ResidualOpening<F, E> {
     pub residual_commitment: Vec<F>,
     /// `cm(u_a)`, the cut level's message for `u_a`.
     pub residual_payload: Vec<F>,
+    /// The short signed witness returned by the same `compression.compress(u_a)`
+    /// call that produced [`Self::residual_payload`].
+    pub u_a_compression_witness: Zeroizing<Vec<i8>>,
     /// `w_k`'s digits.
     pub w_k: Zeroizing<Vec<i8>>,
     /// Base-two logarithm of `w_k`'s balanced digit alphabet: the cut level's
@@ -62,23 +66,71 @@ pub struct ResidualOpening<F, E> {
     pub r_a_log_basis: u32,
 }
 
+/// Drop guard around `jolt_zk::masking::ValuesDomain` so accumulated secret
+/// auxiliary values wipe on early error and unwind as well as normal drop.
+struct WipingValuesDomain<E: Copy> {
+    inner: ValuesDomain<E>,
+}
+
+impl<E: Copy> WipingValuesDomain<E> {
+    fn with_capacity(capacity: usize) -> Self
+    where
+        E: Default,
+    {
+        let mut inner = ValuesDomain::default();
+        inner.auxiliary.reserve_exact(capacity);
+        Self { inner }
+    }
+
+    fn domain_mut(&mut self) -> &mut ValuesDomain<E> {
+        &mut self.inner
+    }
+
+    fn into_secret(mut self) -> SecretFieldVec<E> {
+        let values = std::mem::take(&mut self.inner.auxiliary);
+        SecretFieldVec::from_vec(values)
+    }
+}
+
+impl<E: Copy> Drop for WipingValuesDomain<E> {
+    fn drop(&mut self) {
+        self.inner.auxiliary.clear();
+        self.inner.auxiliary.spare_capacity_mut().zeroize();
+    }
+}
+
 /// The masked levels' successor payloads: `u` itself before the cut, and
 /// `cm(u_a)` under `compression` at it.
 struct CutPayload<'a, F: Field> {
     cut_level: u32,
     compression: &'a dyn ImageCompressor<F>,
-    /// `cm(u_a)`, once sent.
-    sent: Option<Vec<F>>,
+    /// `(cm(u_a), witness)` from the exact cut-level `compress(u_a)` call.
+    sent: Option<(Vec<F>, Zeroizing<Vec<i8>>)>,
 }
 
 impl<F: Field> SuccessorPayload<F> for CutPayload<'_, F> {
-    fn payload(&mut self, level: u32, u: &[F]) -> Result<Vec<F>, AkitaError> {
+    fn payload<'a>(&mut self, level: u32, u: &'a [F]) -> Result<Cow<'a, [F]>, AkitaError> {
         if level != self.cut_level {
-            return Ok(u.to_vec());
+            return Ok(Cow::Borrowed(u));
         }
-        let payload = self.compression.compress(u)?.payload;
-        self.sent = Some(payload.clone());
-        Ok(payload)
+        let expected_payload_len = self.compression.payload_len(u.len())?;
+        let expected_witness_len = self.compression.witness_len(u.len())?;
+        let compressed = self.compression.compress(u)?;
+        let witness = Zeroizing::new(compressed.witness);
+        if compressed.payload.len() != expected_payload_len {
+            return Err(AkitaError::InvalidSize {
+                expected: expected_payload_len,
+                actual: compressed.payload.len(),
+            });
+        }
+        if witness.len() != expected_witness_len {
+            return Err(AkitaError::InvalidSize {
+                expected: expected_witness_len,
+                actual: witness.len(),
+            });
+        }
+        self.sent = Some((compressed.payload.clone(), witness));
+        Ok(Cow::Owned(compressed.payload))
     }
 }
 
@@ -88,8 +140,9 @@ impl<F: Field> SuccessorPayload<F> for CutPayload<'_, F> {
 ///
 /// `openings` are the statement claims as affine forms over the pads, in
 /// group order; each must decode under `pads` to the claim in `opening`. The
-/// result is the cut's [`ResidualOpening`] and Akita's auxiliary values, in
-/// slot order: the Stage-1 leaf check's one auxiliary slot per masked level.
+/// result is the cut's [`ResidualOpening`] and Akita's auxiliary values in a
+/// wiping [`SecretFieldVec`], in slot order: the Stage-1 leaf check's one
+/// auxiliary slot per masked level.
 ///
 /// The cut level sends `u_a` as its compression under `compression`, the
 /// response proof's chain.
@@ -117,7 +170,7 @@ pub fn prove_masked_prefix<Cfg, B, O>(
 ) -> Result<
     (
         ResidualOpening<Cfg::Field, Cfg::ExtField>,
-        Vec<Cfg::ExtField>,
+        SecretFieldVec<Cfg::ExtField>,
     ),
     AkitaError,
 >
@@ -156,15 +209,16 @@ where
                 "a zero-knowledge cut at the root".into(),
             ));
         }
-        let decoded = openings
-            .iter()
-            .map(|form| form.evaluate(pads.pads(), &[]))
-            .collect::<Result<Vec<_>, _>>()?;
-        if decoded != claims.opening_claims().flat_evaluations() {
+        let mut decoded = SecretFieldVec::with_capacity(openings.len());
+        for form in openings {
+            decoded.push(form.evaluate(pads.pads(), &[])?);
+        }
+        if decoded.as_slice() != claims.opening_claims().flat_evaluations() {
             return Err(AkitaError::InvalidInput(
                 "masked statement claims do not decode to the opening's claims".into(),
             ));
         }
+        drop(decoded);
 
         let scope = ProofScope::admitted(
             backend,
@@ -202,9 +256,13 @@ where
             |_, _, _, _, _| Ok(()),
             &mut payload,
         )?;
-        let mut auxiliary = ValuesDomain::default();
+        let mut auxiliary = WipingValuesDomain::with_capacity(
+            (cut_level as usize)
+                .checked_add(1)
+                .ok_or_else(|| AkitaError::InvalidSetup("cut level overflow".into()))?,
+        );
         for index in 0..cut_level as usize {
-            level.lower_range_leaf(&mut auxiliary)?;
+            level.lower_range_leaf(auxiliary.domain_mut())?;
             level = suffix::prove_recursive_level::<Cfg, B, _>(
                 expanded,
                 prefixes,
@@ -219,7 +277,7 @@ where
                 &mut payload,
             )?;
         }
-        level.lower_range_leaf(&mut auxiliary)?;
+        level.lower_range_leaf(auxiliary.domain_mut())?;
         grinding.finish_through(cut_level)?;
 
         let SuffixProverState {
@@ -243,7 +301,7 @@ where
                 "the cut level's successor is not a recursive commitment".into(),
             ));
         };
-        let residual_payload = payload
+        let (residual_payload, u_a_compression_witness) = payload
             .sent
             .ok_or_else(|| AkitaError::Internal("the cut level sent no payload".into()))?;
         Ok((
@@ -253,6 +311,7 @@ where
                 witness_eval: public.opening,
                 residual_commitment: residual_commitment.coeffs().to_vec(),
                 residual_payload,
+                u_a_compression_witness,
                 w_k,
                 w_k_log_basis: geometry.witness_log_basis,
                 t_hat_a: t_hat,
@@ -260,7 +319,7 @@ where
                 r_a,
                 r_a_log_basis: geometry.randomness_log_basis,
             },
-            auxiliary.auxiliary,
+            auxiliary.into_secret(),
         ))
     })
 }

@@ -1,11 +1,11 @@
 //! Exports the residual witness at a zero-knowledge opening's cut.
 
-use crate::kernels::linear::decompose_commit_blocks_into;
+use akita_algebra::ring::cyclotomic::BalancedDecomposePow2Params;
 use akita_error::AkitaError;
 use akita_params::{dispatch_for_field, CommitmentSliceCount, CommittedGroupParams};
 use akita_prover::backend::{ResidualExportKernel, ResidualWitness};
 use jolt_field::{CanonicalEncoding, ExtField, Field};
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::Zeroizing;
 
 impl<F, E> ResidualExportKernel<F, E> for crate::opaque::CpuBackend<F, E>
 where
@@ -45,6 +45,8 @@ where
                 "residual material differs from the cut successor's parameters".into(),
             ));
         }
+        let num_digits = profile.outer.digits.num_digits;
+        let log_basis = profile.outer.digits.log_basis;
         let t_hat = dispatch_for_field!(
             akita_params::ProtocolDispatchSlot::Role(akita_params::RingRole::Inner),
             F,
@@ -53,14 +55,21 @@ where
                 let rings = rows.as_ring_slice::<D>().map_err(|_| {
                     AkitaError::Internal("residual inner rows are not whole rings".into())
                 })?;
-                let blocks = rings.chunks_exact(n_a).collect::<Vec<_>>();
-                let mut digits = decompose_commit_blocks_into::<F, D, D>(
-                    &blocks,
-                    profile.outer.digits.num_digits,
-                    profile.outer.digits.log_basis,
-                )?;
-                let t_hat = Zeroizing::new(digits.typed_planes::<D>()?.as_flattened().to_vec());
-                digits.typed_planes_mut::<D>()?.as_flattened_mut().zeroize();
+                let row_digits = num_digits.checked_mul(D).ok_or_else(|| {
+                    AkitaError::InvalidSetup("residual digit width overflow".into())
+                })?;
+                let total_digits = rings.len().checked_mul(row_digits).ok_or_else(|| {
+                    AkitaError::InvalidSetup("residual digit length overflow".into())
+                })?;
+                let mut t_hat = Zeroizing::new(vec![0i8; total_digits]);
+                let decompose = BalancedDecomposePow2Params::<F>::new(num_digits, log_basis);
+                for (ring, dst) in rings.iter().zip(t_hat.chunks_exact_mut(row_digits)) {
+                    akita_algebra::balanced_decompose_coefficients_pow2_i8_secret_into(
+                        ring.coefficients(),
+                        dst,
+                        &decompose,
+                    );
+                }
                 Ok::<_, AkitaError>(t_hat)
             }
         )?;

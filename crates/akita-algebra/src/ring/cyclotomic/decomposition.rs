@@ -382,6 +382,44 @@ pub fn balanced_decompose_coefficients_pow2_i8_into<F: Field + CanonicalEncoding
     balanced_decompose_coefficients_pow2_signed_into(coefficients, out, params);
 }
 
+/// Secret-wiping counterpart to [`balanced_decompose_coefficients_pow2_i8_into`].
+///
+/// Uses the portable kernel and wipes staged stack chunks before returning and
+/// on unwind so secret field coefficients do not remain in stack scratch.
+///
+/// # Panics
+///
+/// Panics if `out.len() != coefficients.len() * params.levels`, or if the
+/// precomputed parameters use a basis wider than signed `i8` digits.
+#[inline]
+pub fn balanced_decompose_coefficients_pow2_i8_secret_into<F: Field + CanonicalEncoding>(
+    coefficients: &[F],
+    out: &mut [i8],
+    params: &BalancedDecomposePow2Params<F>,
+) {
+    let expected_len = coefficients
+        .len()
+        .checked_mul(params.levels)
+        .expect("flat digit output length overflow");
+    assert_eq!(
+        out.len(),
+        expected_len,
+        "flat digit output length must match coefficients * levels",
+    );
+    assert!(
+        params.log_basis <= <i8 as BalancedSignedDigit>::MAX_LOG_BASIS,
+        "log_basis must be in 1..=8 for i8 output"
+    );
+    if coefficients.is_empty() || params.levels == 0 {
+        return;
+    }
+    match params.digit_bits().div_ceil(64) {
+        0 | 1 => balanced_decompose_biased_words::<F, i8, 1, true>(coefficients, out, params),
+        2 => balanced_decompose_biased_words::<F, i8, 2, true>(coefficients, out, params),
+        _ => balanced_decompose_biased_words::<F, i8, 3, true>(coefficients, out, params),
+    }
+}
+
 /// Coefficients staged per pass. Their biased words stay in L1 while every
 /// digit plane is written.
 const BIASED_CHUNK: usize = 64;
@@ -455,9 +493,27 @@ fn balanced_decompose_coefficients_pow2_signed_kernel<
     params: &BalancedDecomposePow2Params<F>,
 ) {
     match params.digit_bits().div_ceil(64) {
-        0 | 1 => balanced_decompose_biased_words::<F, T, 1>(coefficients, out, params),
-        2 => balanced_decompose_biased_words::<F, T, 2>(coefficients, out, params),
-        _ => balanced_decompose_biased_words::<F, T, 3>(coefficients, out, params),
+        0 | 1 => balanced_decompose_biased_words::<F, T, 1, false>(coefficients, out, params),
+        2 => balanced_decompose_biased_words::<F, T, 2, false>(coefficients, out, params),
+        _ => balanced_decompose_biased_words::<F, T, 3, false>(coefficients, out, params),
+    }
+}
+
+/// Stack staging array for [`balanced_decompose_biased_words`] that wipes its
+/// contents on drop when `WIPE_SCRATCH` is true.
+struct StagedBiasedWords<const WORDS: usize, const WIPE_SCRATCH: bool>(
+    [[u64; BIASED_CHUNK]; WORDS],
+);
+
+impl<const WORDS: usize, const WIPE_SCRATCH: bool> Drop for StagedBiasedWords<WORDS, WIPE_SCRATCH> {
+    #[inline(always)]
+    fn drop(&mut self) {
+        if WIPE_SCRATCH {
+            use zeroize::Zeroize;
+            for row in &mut self.0 {
+                row.zeroize();
+            }
+        }
     }
 }
 
@@ -470,6 +526,7 @@ fn balanced_decompose_biased_words<
     F: Field + CanonicalEncoding,
     T: BalancedSignedDigit,
     const WORDS: usize,
+    const WIPE_SCRATCH: bool,
 >(
     coefficients: &[F],
     out: &mut [T],
@@ -479,7 +536,7 @@ fn balanced_decompose_biased_words<
     let log_basis = params.log_basis;
     let mask = ((1u32 << log_basis) - 1) as u16;
     let half_b = (1u32 << (log_basis - 1)) as u16;
-    let mut words = [[0u64; BIASED_CHUNK]; WORDS];
+    let mut words = StagedBiasedWords::<WORDS, WIPE_SCRATCH>([[0u64; BIASED_CHUNK]; WORDS]);
     for (chunk_index, chunk) in coefficients.chunks(BIASED_CHUNK).enumerate() {
         // `chunks` never yields more than `BIASED_CHUNK` coefficients, but
         // LLVM cannot see that. Without the explicit bound, the row stores
@@ -492,7 +549,7 @@ fn balanced_decompose_biased_words<
                     .to_u128_checked()
                     .expect("Akita field element must fit in u128"),
             );
-            for (row, word) in words.iter_mut().zip(biased) {
+            for (row, word) in words.0.iter_mut().zip(biased) {
                 row[lane] = word;
             }
         }
@@ -504,7 +561,7 @@ fn balanced_decompose_biased_words<
             let bit = shift % 64;
             let digits = &mut plane[start..start + len];
             if bit + log_basis <= 64 {
-                for (digit, &low) in digits.iter_mut().zip(&words[word][..len]) {
+                for (digit, &low) in digits.iter_mut().zip(&words.0[word][..len]) {
                     *digit = T::from_biased_field((low >> bit) as u16, mask, half_b);
                 }
             } else {
@@ -512,8 +569,8 @@ fn balanced_decompose_biased_words<
                 // `word + 1 < WORDS`.
                 for ((digit, &low), &high) in digits
                     .iter_mut()
-                    .zip(&words[word][..len])
-                    .zip(&words[word + 1][..len])
+                    .zip(&words.0[word][..len])
+                    .zip(&words.0[word + 1][..len])
                 {
                     let field = (low >> bit) | (high << (64 - bit));
                     *digit = T::from_biased_field(field as u16, mask, half_b);

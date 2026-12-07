@@ -101,12 +101,18 @@ where
         site: ProtocolSiteId,
         values: &mut [E],
     ) -> Result<PadSlots, AkitaError> {
-        let coordinates = values
-            .iter()
-            .flat_map(|value| (0..E::DEGREE).map(|index| value.base_coefficient(index)))
-            .map(same_field::<F, P>)
-            .collect::<Result<Vec<P>, AkitaError>>()?;
+        let coord_len = values
+            .len()
+            .checked_mul(E::DEGREE)
+            .ok_or_else(|| AkitaError::InvalidSetup("masked message length overflow".into()))?;
+        let mut coordinates = crate::zk::SecretFieldVec::with_capacity(coord_len);
+        for value in values.iter() {
+            for index in 0..E::DEGREE {
+                coordinates.push(same_field::<F, P>(value.base_coefficient(index))?);
+            }
+        }
         let (slots, masked) = self.pads.mask(&coordinates)?;
+        drop(coordinates);
         let masked = masked
             .into_iter()
             .map(same_field::<P, F>)

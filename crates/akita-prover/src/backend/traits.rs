@@ -211,10 +211,8 @@ where
     ) -> Result<crate::backend::RelationWitnessFinalClaims<E>, AkitaError>;
 }
 
-/// A Stage 1 digit-range session, stepped by the fold's Stage 1 and by
-/// [`crate::prove_digit_range`]: the fold's backend session, or a standalone
-/// one.
-pub trait DigitRangeSteps<E: Field> {
+/// A Stage 1 digit-range session, stepped by the fold's Stage 1.
+pub(crate) trait DigitRangeSteps<E: Field> {
     fn round_polynomial(
         &mut self,
         step: crate::backend::Stage1Step,

@@ -20,6 +20,7 @@ akita-serialization = { version = "0.1.0", path = "../akita-serialization" }
 rand_core = "0.6"
 rayon = { version = "1.10", optional = true }
 tracing = "0.1"
+zeroize = { version = "1.8", default-features = false }
 
 [dev-dependencies]
 criterion = { version = "0.8", features = ["html_reports"] }

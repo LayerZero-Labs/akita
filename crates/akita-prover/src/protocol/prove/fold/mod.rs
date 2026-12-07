@@ -12,21 +12,28 @@ use akita_types::{
 };
 
 /// What a fold sends for its successor's outer commitment `u`.
-pub(in crate::protocol::prove) trait SuccessorPayload<F> {
+pub(in crate::protocol::prove) trait SuccessorPayload<F: Clone> {
     /// The coefficients fold `level` sends for `u`.
+    ///
+    /// Borrows `u` directly on every clear fold and pre-cut masked level so
+    /// clear proving does not allocate or copy the commitment buffer.
     ///
     /// # Errors
     ///
     /// The payload's own errors (a compression's).
-    fn payload(&mut self, level: u32, u: &[F]) -> Result<Vec<F>, AkitaError>;
+    fn payload<'a>(
+        &mut self,
+        level: u32,
+        u: &'a [F],
+    ) -> Result<std::borrow::Cow<'a, [F]>, AkitaError>;
 }
 
 /// `u` itself: every clear fold, and every masked level before the cut.
 pub(in crate::protocol::prove) struct RawPayload;
 
 impl<F: Clone> SuccessorPayload<F> for RawPayload {
-    fn payload(&mut self, _: u32, u: &[F]) -> Result<Vec<F>, AkitaError> {
-        Ok(u.to_vec())
+    fn payload<'a>(&mut self, _: u32, u: &'a [F]) -> Result<std::borrow::Cow<'a, [F]>, AkitaError> {
+        Ok(std::borrow::Cow::Borrowed(u))
     }
 }
 
@@ -581,10 +588,11 @@ where
         ) => {
             // Public in both modes: at the cut level this is cm(u_a), u_a
             // being hidden by its own randomness r_a.
+            let coeffs = payload.payload(level, public_commitment.coeffs())?;
             akita_transcript::send_field_group(
                 grinding.state_mut().clear_state(),
                 akita_types::FoldSite::NextWitnessPayload { level }.id()?,
-                &payload.payload(level, public_commitment.coeffs())?,
+                &coeffs,
             )?;
             NextWitnessState::OuterPayload(public_commitment)
         }
@@ -903,5 +911,4 @@ where
 }
 
 mod sumcheck;
-pub use sumcheck::{prove_digit_range, DigitRangeOutput};
 use sumcheck::{prove_stage1, prove_stage2, prove_stage3};

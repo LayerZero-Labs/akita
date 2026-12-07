@@ -53,8 +53,6 @@ pub(crate) struct MaskedReplay<'g, G, F> {
     checks: Vec<MaskedCheck<F>>,
     cut: CompressedCut,
     base_pads: usize,
-    #[cfg(feature = "test-support")]
-    batch_coefficients: Vec<F>,
 }
 
 impl<'g, G, F> MaskedReplay<'g, G, F> {
@@ -64,11 +62,17 @@ impl<'g, G, F> MaskedReplay<'g, G, F> {
             checks: Vec::new(),
             cut,
             base_pads,
-            #[cfg(feature = "test-support")]
-            batch_coefficients: Vec::new(),
         }
     }
+
+    pub(crate) fn into_checks(self) -> RecordedMaskedChecks<F> {
+        RecordedMaskedChecks(self.checks)
+    }
 }
+
+/// Recorded stage checks of a masked prefix replay.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RecordedMaskedChecks<F>(Vec<MaskedCheck<F>>);
 
 /// The cut level's successor message: `u_a`, an image of `image_len`
 /// coefficients, sent as its `payload_len`-coefficient compression.
@@ -79,13 +83,33 @@ pub(crate) struct CompressedCut {
     pub(crate) payload_len: usize,
 }
 
-/// The masked value received in `slots`: one value of the pad field, one pad.
-fn masked_claim<F: Field>(masked: F, slots: PadSlots) -> Result<AffineRow<F>, AkitaError> {
+/// Ensure `slots` lies entirely within the prefix's base pad range `0..base_pads`.
+fn check_base_slots(slots: PadSlots, base_pads: usize) -> Result<(), AkitaError> {
+    if slots
+        .start
+        .checked_add(slots.len)
+        .is_none_or(|end| end > base_pads)
+    {
+        return Err(AkitaError::InvalidSetup(
+            "masked prefix exceeded its base pad range".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// The masked value received in `slots`: one value of the pad field, one pad,
+/// strictly inside `0..base_pads`.
+fn masked_claim<F: Field>(
+    masked: F,
+    slots: PadSlots,
+    base_pads: usize,
+) -> Result<AffineRow<F>, AkitaError> {
     if slots.len != 1 {
         return Err(AkitaError::InvalidSetup(
             "a masked claim takes exactly one pad".into(),
         ));
     }
+    check_base_slots(slots, base_pads)?;
     Ok(AffineRow::masked(masked, PadIndex(slots.start)))
 }
 
@@ -199,13 +223,6 @@ where
         clear_only()
     }
 
-    #[cfg(feature = "test-support")]
-    fn record_batch_coefficients(&mut self, level: u32, coefficients: &[E]) {
-        if level == 0 {
-            self.batch_coefficients = coefficients.to_vec();
-        }
-    }
-
     /// The openings bind nothing on a masked channel: the masked messages
     /// they derive from already do. The setup-prefix evaluation stays
     /// public.
@@ -238,6 +255,7 @@ where
                 grinding_sumcheck_body_site(protocol, level, stage, instance.invocation, round_id),
                 &mut wire,
             )?;
+            check_base_slots(slots, self.base_pads)?;
             let challenge = self.grinding.grinded_ext_challenge::<E>(
                 akita_params::GrindingSite::SumcheckRound {
                     protocol,
@@ -288,13 +306,13 @@ where
     fn range_image(&mut self, level: u32, stage: u32) -> Result<AffineRow<E>, AkitaError> {
         let (masked, slots) =
             akita_types::stage1_range_image::<F, E, _>(self.grinding, level, stage, E::zero())?;
-        masked_claim(masked, slots)
+        masked_claim(masked, slots, self.base_pads)
     }
 
     fn witness_eval(&mut self, level: u32) -> Result<AffineRow<E>, AkitaError> {
         let (masked, slots) =
             akita_types::stage2_w_eval::<F, E, _>(self.grinding, level, E::zero())?;
-        masked_claim(masked, slots)
+        masked_claim(masked, slots, self.base_pads)
     }
 
     /// Both claims are formed from the same openings with public
@@ -406,6 +424,67 @@ impl<F: Field, B> ResidualClaim<F, B> {
     }
 }
 
+fn lower_checks<F: Field, D: ClaimDomain<F>>(
+    checks: &[MaskedCheck<F>],
+    domain: &mut D,
+    mut lift: impl FnMut(&AffineRow<F>) -> Result<D::Value, D::Error>,
+) -> Result<(), D::Error> {
+    for check in checks {
+        match check {
+            MaskedCheck::RangeLeaf {
+                leaf,
+                range_image,
+                claim,
+            } => check_range_leaf(domain, leaf, lift(range_image)?, lift(claim)?)?,
+            MaskedCheck::Stage2Oracle {
+                weights,
+                witness_eval,
+                claim,
+            } => check_stage2_oracle(domain, weights, lift(witness_eval)?, lift(claim)?)?,
+        }
+    }
+    Ok(())
+}
+
+/// The pad-layout summary produced by [`AkitaVerifier::count_masked_prefix`].
+///
+/// Exposes only the base pads consumed by the masked prefix and its
+/// stage-check operand shape. It carries no residual claim, no decoded values,
+/// and no residual rows, so a counting replay cannot be mistaken for a
+/// verified opening.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MaskedPrefixLayout<F> {
+    checks: Vec<MaskedCheck<F>>,
+    prefix_pads: usize,
+}
+
+impl<F: Field> MaskedPrefixLayout<F> {
+    pub(crate) fn new(checks: RecordedMaskedChecks<F>, prefix_pads: usize) -> Self {
+        Self {
+            checks: checks.0,
+            prefix_pads,
+        }
+    }
+
+    /// Number of base message pads consumed by the masked prefix itself.
+    #[must_use]
+    pub const fn prefix_pads(&self) -> usize {
+        self.prefix_pads
+    }
+
+    /// Counts the auxiliary slots and records the product operands of the
+    /// stage checks in the pad layout's shape routine.
+    ///
+    /// # Errors
+    ///
+    /// As [`OperandShapeDomain`].
+    pub fn shape(&self, shape: &mut OperandShapeDomain) -> Result<(), ZkError> {
+        lower_checks(&self.checks, shape, |form| {
+            Ok(form.as_masked_operand().map(|operand| operand.pad))
+        })
+    }
+}
+
 /// The masked prefix of a zero-knowledge opening, after the replay of levels
 /// `0..=cut_level`: the stage checks of every masked level, in transcript
 /// order, and the [`ResidualClaim`] at the cut.
@@ -420,25 +499,35 @@ impl<F: Field, B> ResidualClaim<F, B> {
 pub struct MaskedPrefix<F, B> {
     checks: Vec<MaskedCheck<F>>,
     claim: ResidualClaim<F, B>,
-    #[cfg(feature = "test-support")]
-    batch_coefficients: Vec<F>,
+    layout: PadLayout,
+    consumed_base_pads: usize,
 }
 
 impl<F: Field, B> MaskedPrefix<F, B> {
-    pub(crate) fn new<G>(replay: MaskedReplay<'_, G, F>, claim: ResidualClaim<F, B>) -> Self {
+    pub(crate) fn new(
+        checks: RecordedMaskedChecks<F>,
+        claim: ResidualClaim<F, B>,
+        layout: PadLayout,
+        consumed_base_pads: usize,
+    ) -> Self {
         Self {
-            checks: replay.checks,
+            checks: checks.0,
             claim,
-            #[cfg(feature = "test-support")]
-            batch_coefficients: replay.batch_coefficients,
+            layout,
+            consumed_base_pads,
         }
     }
 
-    /// The root fold's `EvaluationBatch` coefficients, one per opening claim,
-    /// in claim order: the challenges that batch the masked openings.
-    #[cfg(feature = "test-support")]
-    pub fn batch_coefficients(&self) -> &[F] {
-        &self.batch_coefficients
+    /// The pad layout validated during prefix replay.
+    #[must_use]
+    pub fn layout(&self) -> &PadLayout {
+        &self.layout
+    }
+
+    /// The pad cursor position immediately after prefix replay finished.
+    #[must_use]
+    pub const fn consumed_base_pads(&self) -> usize {
+        self.consumed_base_pads
     }
 
     /// The hand-off at the cut.
@@ -455,23 +544,9 @@ impl<F: Field, B> MaskedPrefix<F, B> {
     pub fn lower<D: ClaimDomain<F>>(
         &self,
         domain: &mut D,
-        mut lift: impl FnMut(&AffineRow<F>) -> Result<D::Value, D::Error>,
+        lift: impl FnMut(&AffineRow<F>) -> Result<D::Value, D::Error>,
     ) -> Result<(), D::Error> {
-        for check in &self.checks {
-            match check {
-                MaskedCheck::RangeLeaf {
-                    leaf,
-                    range_image,
-                    claim,
-                } => check_range_leaf(domain, leaf, lift(range_image)?, lift(claim)?)?,
-                MaskedCheck::Stage2Oracle {
-                    weights,
-                    witness_eval,
-                    claim,
-                } => check_stage2_oracle(domain, weights, lift(witness_eval)?, lift(claim)?)?,
-            }
-        }
-        Ok(())
+        lower_checks(&self.checks, domain, lift)
     }
 
     /// Counts the auxiliary slots and records the product operands of the
@@ -530,10 +605,101 @@ impl<F: Field, B> ResidualRows<F> for MaskedPrefixRows<'_, F, B> {
     /// `Witness(0) − w̃_k(r₂) = 0`, which hands the cut level's witness
     /// evaluation to the residual commitment's evaluation claim at `r₂`.
     fn append_rows(&self, relation: &mut ResidualRelation<F>) -> Result<(), ZkError> {
+        if relation.layout != self.prefix.layout {
+            return Err(ZkError::InvalidLayout {
+                reason: "residual relation pad layout differs from the verified masked prefix",
+            });
+        }
+        if self.auxiliary_slots.start < self.prefix.consumed_base_pads {
+            return Err(ZkError::InvalidLayout {
+                reason: "auxiliary pad slots overlap the verified masked prefix's base pads",
+            });
+        }
         let mut rows = RowsDomain::new(relation, self.masked_auxiliary, self.auxiliary_slots)?;
         self.prefix.lower(&mut rows, |form| Ok(form.clone()))?;
         rows.finish()?;
         relation.affine.push(self.prefix.claim.row());
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use jolt_field::{One, Prime128Offset6A23801F as F, Zero};
+
+    #[test]
+    fn base_slot_checks_forbid_crossing_into_auxiliary_range() {
+        assert!(masked_claim(F::one(), PadSlots { start: 3, len: 1 }, 4).is_ok());
+        assert!(matches!(
+            masked_claim(F::one(), PadSlots { start: 4, len: 1 }, 4),
+            Err(AkitaError::InvalidSetup(_))
+        ));
+        assert!(matches!(
+            masked_claim(F::one(), PadSlots { start: 0, len: 2 }, 4),
+            Err(AkitaError::InvalidSetup(_))
+        ));
+        assert!(check_base_slots(PadSlots { start: 2, len: 2 }, 4).is_ok());
+        assert!(matches!(
+            check_base_slots(PadSlots { start: 3, len: 2 }, 4),
+            Err(AkitaError::InvalidSetup(_))
+        ));
+        assert!(matches!(
+            check_base_slots(
+                PadSlots {
+                    start: usize::MAX,
+                    len: 1
+                },
+                usize::MAX
+            ),
+            Err(AkitaError::InvalidSetup(_))
+        ));
+    }
+
+    /// Type-level isolation: `MaskedPrefixLayout` is distinct from `MaskedPrefix`
+    /// and exposes only pad-layout shape, never a `ResidualClaim` or `ResidualRows`.
+    #[test]
+    fn counting_layout_is_distinct_from_verified_prefix() {
+        assert_ne!(
+            std::any::TypeId::of::<MaskedPrefixLayout<F>>(),
+            std::any::TypeId::of::<MaskedPrefix<F, F>>()
+        );
+        let layout_summary = MaskedPrefixLayout::<F>::new(RecordedMaskedChecks(Vec::new()), 7);
+        assert_eq!(layout_summary.prefix_pads(), 7);
+        let mut shape = OperandShapeDomain::new(9);
+        layout_summary.shape(&mut shape).unwrap();
+        let pad_layout = shape.layout().unwrap();
+        assert_eq!(pad_layout.num_pads, 9);
+        assert_eq!(pad_layout.auxiliary, 9..9);
+    }
+
+    #[test]
+    fn masked_prefix_rows_rejects_layout_or_cursor_mismatch() {
+        let layout = PadLayout::new(4, 1).unwrap();
+        let claim = ResidualClaim::new(
+            1,
+            vec![F::zero()],
+            2,
+            AffineRow::masked(F::one(), PadIndex(3)),
+            vec![F::zero()],
+        );
+        let prefix = MaskedPrefix::new(RecordedMaskedChecks(Vec::new()), claim, layout.clone(), 4);
+
+        let wrong_layout = PadLayout::new(5, 1).unwrap();
+        let mut wrong_relation = ResidualRelation::new(wrong_layout, 1);
+        assert!(matches!(
+            prefix
+                .rows(&[], PadSlots { start: 4, len: 0 })
+                .append_rows(&mut wrong_relation),
+            Err(ZkError::InvalidLayout { .. })
+        ));
+
+        let mut overlap_relation = ResidualRelation::new(layout, 1);
+        assert!(matches!(
+            prefix
+                .rows(&[], PadSlots { start: 3, len: 0 })
+                .append_rows(&mut overlap_relation),
+            Err(ZkError::InvalidLayout { .. })
+        ));
     }
 }

@@ -148,7 +148,9 @@ where
     #[cfg(not(feature = "response-model-diagnostics"))]
     let _ = (nonce, diagnostics);
     #[cfg(feature = "response-model-diagnostics")]
-    if response_model_diagnostics_enabled() {
+    if !akita_types::ProverGrindingChannel::masks(grinding.state_mut())
+        && response_model_diagnostics_enabled()
+    {
         let sparse = &params.fold_challenge_config;
         let source_l2_sq = diagnostics.source_l2_sq();
         let conditional_mean_l2_sq =
@@ -249,6 +251,7 @@ where
         ));
     }
     let site = akita_params::GrindingSite::FoldResponse { level };
+    let is_masked = grinding.state_mut().masks();
     let search = grinding.fold_response_search(site)?;
     let (counter, (work, mut candidate_outputs)) =
         accepted_fold_response(search, level, max_grind_attempts, |counter| {
@@ -295,7 +298,9 @@ where
                                 group.params.num_digits_inner(),
                                 group.params.log_basis_inner(),
                                 group.params.opening_method(),
-                                prepared_group.acceptance,
+                                prepared_group
+                                    .acceptance
+                                    .with_suppress_diagnostics(is_masked),
                             )?;
                             opening_ctx.backend().probe_opening_fold(
                                 context.proof_context(),
@@ -351,54 +356,58 @@ where
                 .checked_mul(group.num_polynomials)
                 .ok_or_else(|| AkitaError::Internal("fold coordinate count overflow".into()))?;
             grinding.record_fold_challenges(level, group_index, coordinate_count)?;
-            tracing::info!(
-                group_index = group.group_index,
-                nonce = counter,
-                attempts = counter + 1,
-                response_l2_sq = ?output.diagnostics.observed_l2_sq(),
-                response_l2_sq_cap = ?prepared_group.acceptance.response_l2_sq_cap(),
-                "selected physical fold response"
-            );
-            #[cfg(feature = "response-model-diagnostics")]
-            if response_model_diagnostics_enabled() {
-                if let Some(response_l2_sq) = output.diagnostics.observed_l2_sq() {
-                    let challenge_config = group.params.fold_challenge_config();
-                    let source_l2_sq = output.diagnostics.source_l2_sq();
-                    let conditional_mean_l2_sq = source_l2_sq.and_then(|energy| {
-                        energy.checked_mul(challenge_config.challenge_l2_sq_max())
-                    });
-                    let metadata = output.fold_handle.metadata();
-                    let response_coeffs = metadata
-                        .response_coordinate_count()
-                        .checked_mul(metadata.num_chunks())
-                        .ok_or_else(|| {
-                            AkitaError::Internal("fold diagnostic response size overflow".into())
-                        })?;
-                    tracing::info!(
-                        target: "akita_prover::protocol::fold_response_model",
-                        group_index = group.group_index,
-                        nonce = counter,
-                        attempts = counter + 1,
-                        ring_dimension = metadata.ring_dimension(),
-                        num_polynomials = group.num_polynomials,
-                        num_live_blocks = group.params.num_live_blocks(),
-                        num_positions_per_block = group.params.num_positions_per_block(),
-                        num_chunks = metadata.num_chunks(),
-                        response_coeffs,
-                        log_basis_inner = group.params.log_basis_inner(),
-                        num_digits_inner = group.params.num_digits_inner(),
-                        log_basis_response = group.params.log_basis_open(),
-                        num_digits_response = group.params.num_digits_fold(),
-                        challenge_weight = challenge_config.weight(),
-                        challenge_l1 = challenge_config.l1_norm(),
-                        challenge_l2_sq = challenge_config.challenge_l2_sq_max(),
-                        challenge_linf = challenge_config.infinity_norm(),
-                        source_l2_sq = ?source_l2_sq,
-                        conditional_mean_l2_sq = ?conditional_mean_l2_sq,
-                        response_l2_sq,
-                        response_l2_sq_cap = ?prepared_group.acceptance.response_l2_sq_cap(),
-                        "fold response model sample"
-                    );
+            if !is_masked {
+                tracing::info!(
+                    group_index = group.group_index,
+                    nonce = counter,
+                    attempts = counter + 1,
+                    response_l2_sq = ?output.diagnostics.observed_l2_sq(),
+                    response_l2_sq_cap = ?prepared_group.acceptance.response_l2_sq_cap(),
+                    "selected physical fold response"
+                );
+                #[cfg(feature = "response-model-diagnostics")]
+                if response_model_diagnostics_enabled() {
+                    if let Some(response_l2_sq) = output.diagnostics.observed_l2_sq() {
+                        let challenge_config = group.params.fold_challenge_config();
+                        let source_l2_sq = output.diagnostics.source_l2_sq();
+                        let conditional_mean_l2_sq = source_l2_sq.and_then(|energy| {
+                            energy.checked_mul(challenge_config.challenge_l2_sq_max())
+                        });
+                        let metadata = output.fold_handle.metadata();
+                        let response_coeffs = metadata
+                            .response_coordinate_count()
+                            .checked_mul(metadata.num_chunks())
+                            .ok_or_else(|| {
+                                AkitaError::Internal(
+                                    "fold diagnostic response size overflow".into(),
+                                )
+                            })?;
+                        tracing::info!(
+                            target: "akita_prover::protocol::fold_response_model",
+                            group_index = group.group_index,
+                            nonce = counter,
+                            attempts = counter + 1,
+                            ring_dimension = metadata.ring_dimension(),
+                            num_polynomials = group.num_polynomials,
+                            num_live_blocks = group.params.num_live_blocks(),
+                            num_positions_per_block = group.params.num_positions_per_block(),
+                            num_chunks = metadata.num_chunks(),
+                            response_coeffs,
+                            log_basis_inner = group.params.log_basis_inner(),
+                            num_digits_inner = group.params.num_digits_inner(),
+                            log_basis_response = group.params.log_basis_open(),
+                            num_digits_response = group.params.num_digits_fold(),
+                            challenge_weight = challenge_config.weight(),
+                            challenge_l1 = challenge_config.l1_norm(),
+                            challenge_l2_sq = challenge_config.challenge_l2_sq_max(),
+                            challenge_linf = challenge_config.infinity_norm(),
+                            source_l2_sq = ?source_l2_sq,
+                            conditional_mean_l2_sq = ?conditional_mean_l2_sq,
+                            response_l2_sq,
+                            response_l2_sq_cap = ?prepared_group.acceptance.response_l2_sq_cap(),
+                            "fold response model sample"
+                        );
+                    }
                 }
             }
         }

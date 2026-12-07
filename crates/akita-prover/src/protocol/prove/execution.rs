@@ -277,7 +277,7 @@ where
 /// have bound every commitment it opens, through its digest, before this call.
 ///
 /// A panic anywhere in the prover, including a backend kernel, is returned as
-/// [`AkitaError::Internal`] through [`catch_prover_panic`]. A zero-knowledge
+/// [`AkitaError::Internal`]. A zero-knowledge
 /// configuration is refused ([`akita_config::require_clear_opening`]).
 pub fn batched_prove_embedded<'a, Cfg, H>(
     expanded: &AkitaSetupDescriptor,
@@ -439,7 +439,7 @@ where
 /// `ResidentCommitmentState` mutexes); later operations on that commitment then
 /// fail closed with [`AkitaError::Internal`] rather than proceeding on partial
 /// state.
-pub fn catch_prover_panic<T>(
+pub(crate) fn catch_prover_panic<T>(
     prove: impl FnOnce() -> Result<T, AkitaError>,
 ) -> Result<T, AkitaError> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(prove)).unwrap_or_else(|payload| {
