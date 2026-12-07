@@ -27,6 +27,7 @@ mod transcript_grinding;
 mod transcript_grinding_plan;
 pub mod wire_limits;
 pub mod witness;
+pub mod zk;
 pub use commitment_slicing::{CommitmentSliceCount, CommitmentSliceGeometry};
 pub use compression::{
     compression_ring_dimensions, CommitmentPayloadGeometry, CommitmentPayloadMode,
@@ -86,10 +87,12 @@ pub use signed_digit::{
     MIN_SIGNED_DIGIT_LOG_BASIS,
 };
 pub use sis::{
+    sigma_binding_min_rank, sigma_binding_min_rank_for_digits, sigma_binding_radius,
     InnerCommitMatrixParams, InnerCommitSecurityRoute, OpenCommitMatrixParams,
     OuterCommitMatrixParams, PhysicalL2NormProofShape, ScalarCutoff, SisL2TableDigest,
     SisL2TableKey, SisMatrixRole, SisModulusProfileId, SisRoleCell, SisSecurityPolicyId,
-    SisTableDigest, SisTableKey, DEFAULT_SIS_SECURITY_POLICY,
+    SisTableDigest, SisTableKey, DEFAULT_SIS_SECURITY_POLICY, SIGMA_BINDING_TABLE_DIGEST_D7,
+    SIGMA_BINDING_TABLE_DIGEST_D8, SIGMA_CHALLENGE_L1_NORM, SIGMA_RESPONSE_LOG_BASIS,
 };
 pub use tail_golomb_rice_low_bits::{rice_low_bits_for_cap, wire_rice_low_bits};
 pub use transcript_grinding::{
@@ -112,6 +115,11 @@ pub use witness::{
     QuotientCoefficientBreakdown, RelationQuotientLayout, RelationQuotientPlan, WitnessChunkShape,
     WitnessLayout, WitnessQuotientRowLayout, WitnessRandomnessLayout, WitnessTailShape,
     WitnessUnitLayout, MAX_WITNESS_CHUNKS,
+};
+pub use zk::{
+    WhiteoutConfig, DEFAULT_REJ1_ALPHA, DEFAULT_RESIDUAL_RING_DIMENSION, DEFAULT_RESPONSE_DIGITS,
+    DEFAULT_ZK_CUT_LEVEL, MAX_REJ1_ALPHA, MAX_ZK_CUT_LEVEL, MIN_REJ1_ALPHA, MIN_ZK_CUT_LEVEL,
+    ZK_FOLD_SECURITY_BITS,
 };
 
 #[cfg(any(test, feature = "test-support"))]

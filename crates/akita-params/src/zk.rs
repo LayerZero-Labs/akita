@@ -1,0 +1,346 @@
+//! Validated zero-knowledge (Whiteout) configuration parameters.
+//!
+//! Extension seam: zero knowledge (akita#120). Holds the tunable Phase 1
+//! operating point and derives the exact Σ-binding radius, certified minimum
+//! rank, and one-shot fold failure target without pulling any prover or RNG
+//! dependencies into `akita-params`.
+
+use akita_error::AkitaError;
+
+use crate::sis::{
+    sigma_binding_min_rank_for_digits, sigma_binding_radius, FoldFailureTarget, SisModulusProfileId,
+};
+
+/// Minimum supported zero-knowledge cut level (3 masked levels `0..=2`).
+pub const MIN_ZK_CUT_LEVEL: u32 = 2;
+
+/// Maximum supported zero-knowledge cut level (4 masked levels `0..=3`).
+pub const MAX_ZK_CUT_LEVEL: u32 = 3;
+
+/// Default locked Phase 1 cut level (4 masked levels `0..=3`).
+pub const DEFAULT_ZK_CUT_LEVEL: u32 = 3;
+
+/// Default locked Phase 1 balanced radix-16 Σ-response digit count.
+pub const DEFAULT_RESPONSE_DIGITS: u32 = 7;
+
+/// Minimum supported Rej1 scaling factor `α`.
+pub const MIN_REJ1_ALPHA: u32 = 1;
+
+/// Maximum supported Rej1 scaling factor `α`.
+pub const MAX_REJ1_ALPHA: u32 = 4096;
+
+/// Default locked Phase 1 Rej1 scaling factor `α`.
+pub const DEFAULT_REJ1_ALPHA: u32 = 80;
+
+/// Default locked Phase 1 residual ring dimension `d`.
+pub const DEFAULT_RESIDUAL_RING_DIMENSION: usize = 128;
+
+/// Target one-shot fold failure security level in bits (`2^-136`).
+pub const ZK_FOLD_SECURITY_BITS: u32 = 136;
+
+// Compile-time check that every validated `response_digits` value has a defined radius.
+const _: () = {
+    assert!(sigma_binding_radius(7).is_some());
+    assert!(sigma_binding_radius(8).is_some());
+};
+
+/// Tunable, validated zero-knowledge configuration for Whiteout.
+///
+/// Every constructor and `serde::Deserialize` path validates all fields, so an
+/// invalid configuration cannot be instantiated or deserialized.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "WhiteoutConfigEncoding")]
+pub struct WhiteoutConfig {
+    cut_level: u32,
+    response_digits: u32,
+    rej1_alpha: u32,
+    residual_ring_dimension: usize,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WhiteoutConfigEncoding {
+    cut_level: u32,
+    response_digits: u32,
+    rej1_alpha: u32,
+    residual_ring_dimension: usize,
+}
+
+impl TryFrom<WhiteoutConfigEncoding> for WhiteoutConfig {
+    type Error = AkitaError;
+
+    fn try_from(raw: WhiteoutConfigEncoding) -> Result<Self, Self::Error> {
+        Self::new(
+            raw.cut_level,
+            raw.response_digits,
+            raw.rej1_alpha,
+            raw.residual_ring_dimension,
+        )
+    }
+}
+
+impl Default for WhiteoutConfig {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+impl WhiteoutConfig {
+    /// Locked Phase 1 default operating point (`cut_level = 3, D = 7, α = 80, d = 128`).
+    pub const DEFAULT: Self = Self {
+        cut_level: DEFAULT_ZK_CUT_LEVEL,
+        response_digits: DEFAULT_RESPONSE_DIGITS,
+        rej1_alpha: DEFAULT_REJ1_ALPHA,
+        residual_ring_dimension: DEFAULT_RESIDUAL_RING_DIMENSION,
+    };
+
+    /// Construct a validated [`WhiteoutConfig`].
+    ///
+    /// Admits `cut_level ∈ {2, 3}`, `response_digits ∈ {7, 8}`,
+    /// `rej1_alpha ∈ 1..=4096`, and `residual_ring_dimension ∈ {128, 256}`.
+    pub fn new(
+        cut_level: u32,
+        response_digits: u32,
+        rej1_alpha: u32,
+        residual_ring_dimension: usize,
+    ) -> Result<Self, AkitaError> {
+        if !(MIN_ZK_CUT_LEVEL..=MAX_ZK_CUT_LEVEL).contains(&cut_level) {
+            return Err(AkitaError::InvalidSetup(format!(
+                "whiteout cut_level {cut_level} is outside {MIN_ZK_CUT_LEVEL}..={MAX_ZK_CUT_LEVEL}"
+            )));
+        }
+        if !matches!(response_digits, 7 | 8) {
+            return Err(AkitaError::InvalidSetup(format!(
+                "whiteout response_digits {response_digits} must be 7 or 8"
+            )));
+        }
+        if !(MIN_REJ1_ALPHA..=MAX_REJ1_ALPHA).contains(&rej1_alpha) {
+            return Err(AkitaError::InvalidSetup(format!(
+                "whiteout rej1_alpha {rej1_alpha} is outside {MIN_REJ1_ALPHA}..={MAX_REJ1_ALPHA}"
+            )));
+        }
+        if !matches!(residual_ring_dimension, 128 | 256) {
+            return Err(AkitaError::InvalidSetup(format!(
+                "whiteout residual_ring_dimension {residual_ring_dimension} must be 128 or 256"
+            )));
+        }
+        Ok(Self {
+            cut_level,
+            response_digits,
+            rej1_alpha,
+            residual_ring_dimension,
+        })
+    }
+
+    /// Last masked fold level (`0..=cut_level`).
+    #[must_use]
+    pub const fn cut_level(&self) -> u32 {
+        self.cut_level
+    }
+
+    /// Balanced radix-16 Σ-response digit count `D` (`7` or `8`).
+    #[must_use]
+    pub const fn response_digits(&self) -> u32 {
+        self.response_digits
+    }
+
+    /// Rejection-sampling scaling parameter `α` (`1..=4096`).
+    #[must_use]
+    pub const fn rej1_alpha(&self) -> u32 {
+        self.rej1_alpha
+    }
+
+    /// Residual ring dimension `d` (`128` or `256`).
+    #[must_use]
+    pub const fn residual_ring_dimension(&self) -> usize {
+        self.residual_ring_dimension
+    }
+
+    /// Number of masked levels (`cut_level + 1`).
+    #[must_use]
+    pub const fn masked_level_count(&self) -> u32 {
+        self.cut_level + 1
+    }
+
+    /// Exact Σ-binding collision radius `4 * Γ_Δ * B(D)` for this configuration.
+    #[must_use]
+    pub const fn sigma_binding_radius(&self) -> u128 {
+        match sigma_binding_radius(self.response_digits) {
+            Some(radius) => radius,
+            None => 0,
+        }
+    }
+
+    /// Minimum certified 1-based Module-SIS rank for a Σ-binding matrix of ring
+    /// dimension `d` and module width `width` at this configuration's digit count.
+    #[must_use]
+    pub fn sigma_binding_min_rank(
+        &self,
+        profile: SisModulusProfileId,
+        d: usize,
+        width: usize,
+    ) -> Option<usize> {
+        sigma_binding_min_rank_for_digits(profile, d, width, self.response_digits)
+    }
+
+    /// One-shot fold failure target covering `(cut_level + 1) * witness_groups`
+    /// masked folds at [`ZK_FOLD_SECURITY_BITS`] bits of security.
+    pub fn one_shot_fold_target(
+        &self,
+        witness_groups: usize,
+    ) -> Result<FoldFailureTarget, AkitaError> {
+        if witness_groups == 0 {
+            return Err(AkitaError::InvalidSetup(
+                "one-shot fold target requires at least one witness group".into(),
+            ));
+        }
+        let witness_groups_u32 = u32::try_from(witness_groups).map_err(|_| {
+            AkitaError::InvalidSetup("witness_groups exceeds u32 for one-shot fold target".into())
+        })?;
+        let masked_folds = self
+            .masked_level_count()
+            .checked_mul(witness_groups_u32)
+            .ok_or_else(|| {
+                AkitaError::InvalidSetup("masked_folds overflow for one-shot fold target".into())
+            })?;
+        Ok(FoldFailureTarget::OneShot {
+            security_bits: ZK_FOLD_SECURITY_BITS,
+            masked_folds,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_matches_locked_phase1_operating_point() {
+        let cfg = WhiteoutConfig::default();
+        assert_eq!(cfg, WhiteoutConfig::DEFAULT);
+        assert_eq!(cfg.cut_level(), 3);
+        assert_eq!(cfg.response_digits(), 7);
+        assert_eq!(cfg.rej1_alpha(), 80);
+        assert_eq!(cfg.residual_ring_dimension(), 128);
+        assert_eq!(cfg.masked_level_count(), 4);
+        assert_eq!(cfg.sigma_binding_radius(), 60_702_204_224);
+        assert_eq!(
+            cfg.one_shot_fold_target(1).unwrap(),
+            FoldFailureTarget::OneShot {
+                security_bits: ZK_FOLD_SECURITY_BITS,
+                masked_folds: 4,
+            }
+        );
+
+        let json = serde_json::to_string(&cfg).unwrap();
+        let roundtrip: WhiteoutConfig = serde_json::from_str(&json).unwrap();
+        assert_eq!(roundtrip, cfg);
+    }
+
+    #[test]
+    fn valid_non_default_tuning_points_succeed() {
+        let cfg = WhiteoutConfig::new(2, 8, 512, 256).unwrap();
+        assert_eq!(cfg.cut_level(), 2);
+        assert_eq!(cfg.response_digits(), 8);
+        assert_eq!(cfg.rej1_alpha(), 512);
+        assert_eq!(cfg.residual_ring_dimension(), 256);
+        assert_eq!(cfg.masked_level_count(), 3);
+        assert_eq!(cfg.sigma_binding_radius(), 971_235_270_976);
+        assert_eq!(
+            cfg.one_shot_fold_target(3).unwrap(),
+            FoldFailureTarget::OneShot {
+                security_bits: ZK_FOLD_SECURITY_BITS,
+                masked_folds: 9,
+            }
+        );
+        assert_eq!(
+            cfg.sigma_binding_min_rank(SisModulusProfileId::Q128Offset6A23801F, 256, 613),
+            Some(4)
+        );
+        assert_eq!(
+            WhiteoutConfig::DEFAULT.sigma_binding_min_rank(
+                SisModulusProfileId::Q128Offset6A23801F,
+                128,
+                6_149
+            ),
+            Some(7)
+        );
+
+        // Boundary alpha values are accepted.
+        assert!(WhiteoutConfig::new(2, 7, 1, 128).is_ok());
+        assert!(WhiteoutConfig::new(3, 8, 4096, 256).is_ok());
+
+        let json = serde_json::to_string(&cfg).unwrap();
+        let roundtrip: WhiteoutConfig = serde_json::from_str(&json).unwrap();
+        assert_eq!(roundtrip, cfg);
+    }
+
+    #[test]
+    fn invalid_values_are_rejected_by_constructor_and_serde() {
+        let cases = [
+            // Invalid cut_level: 0, 1, 4
+            (0, 7, 80, 128),
+            (1, 7, 80, 128),
+            (4, 7, 80, 128),
+            // Invalid response_digits: 0, 6, 9
+            (3, 0, 80, 128),
+            (3, 6, 80, 128),
+            (3, 9, 80, 128),
+            // Invalid rej1_alpha: 0, 4097
+            (3, 7, 0, 128),
+            (3, 7, 4097, 128),
+            // Invalid residual_ring_dimension: 64, 512
+            (3, 7, 80, 64),
+            (3, 7, 80, 512),
+        ];
+
+        for (cut_level, response_digits, rej1_alpha, residual_ring_dimension) in cases {
+            assert!(
+                WhiteoutConfig::new(
+                    cut_level,
+                    response_digits,
+                    rej1_alpha,
+                    residual_ring_dimension,
+                )
+                .is_err(),
+                "constructor accepted invalid ({cut_level}, {response_digits}, {rej1_alpha}, {residual_ring_dimension})"
+            );
+
+            let json = format!(
+                r#"{{"cut_level":{cut_level},"response_digits":{response_digits},"rej1_alpha":{rej1_alpha},"residual_ring_dimension":{residual_ring_dimension}}}"#
+            );
+            assert!(
+                serde_json::from_str::<WhiteoutConfig>(&json).is_err(),
+                "serde accepted invalid {json}"
+            );
+        }
+    }
+
+    #[test]
+    fn one_shot_fold_target_validates_witness_groups_and_computes_product() {
+        let default_cfg = WhiteoutConfig::DEFAULT;
+        assert!(default_cfg.one_shot_fold_target(0).is_err());
+        assert_eq!(
+            default_cfg.one_shot_fold_target(5).unwrap(),
+            FoldFailureTarget::OneShot {
+                security_bits: ZK_FOLD_SECURITY_BITS,
+                masked_folds: 20,
+            }
+        );
+
+        let cut2 = WhiteoutConfig::new(2, 7, 80, 128).unwrap();
+        assert!(cut2.one_shot_fold_target(0).is_err());
+        assert_eq!(
+            cut2.one_shot_fold_target(4).unwrap(),
+            FoldFailureTarget::OneShot {
+                security_bits: ZK_FOLD_SECURITY_BITS,
+                masked_folds: 12,
+            }
+        );
+
+        // Overflow on `masked_level_count * witness_groups` is rejected.
+        assert!(default_cfg
+            .one_shot_fold_target((u32::MAX / 4) as usize + 1)
+            .is_err());
+    }
+}

@@ -35,6 +35,7 @@ mod l2_table;
 pub mod norm_bound;
 mod onehot_source;
 mod physical_l2;
+pub mod sigma_binding;
 
 pub use ajtai_key::{
     ceil_supported_linf_bound, min_secure_rank, sis_table_key_for_linf_bound,
@@ -76,3 +77,8 @@ pub use norm_bound::{
     TERMINAL_RESPONSE_WIRE_LINF_LIMIT,
 };
 pub use physical_l2::{InnerCommitSecurityRoute, LimbGramLayout, PhysicalL2NormProofShape};
+pub use sigma_binding::{
+    sigma_binding_min_rank, sigma_binding_min_rank_for_digits, sigma_binding_radius,
+    SIGMA_BINDING_TABLE_DIGEST_D7, SIGMA_BINDING_TABLE_DIGEST_D8, SIGMA_CHALLENGE_L1_NORM,
+    SIGMA_RESPONSE_LOG_BASIS,
+};

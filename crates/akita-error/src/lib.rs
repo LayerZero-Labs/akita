@@ -58,6 +58,14 @@ pub enum AkitaError {
         level: u32,
     },
 
+    /// A bounded retry loop exhausted its attempt budget without producing an
+    /// accepted response.
+    ///
+    /// Extension seam: zero knowledge (akita#120). Paired with
+    /// [`Self::FoldOverflow`] for rejection-sampling and one-shot prover retries.
+    #[error("Prover attempts exhausted")]
+    AttemptsExhausted,
+
     /// An invariant that Akita maintains itself failed after the inputs were
     /// admitted. This reports a bug in Akita or in a custom backend, not a
     /// rejected proof and not a caller mistake. The message names the failed
