@@ -470,3 +470,43 @@ fn scanned_bounds_match_scalar_oracle_for_slices_and_zero_padding() {
         }
     }
 }
+
+#[test]
+fn secrecy_propagates_through_views_and_secret_bounds_ignore_observed_extrema() {
+    use crate::sources::block_digits::{BlockDigits, DigitShape, PackedDigits};
+
+    let zeros = vec![0i8; 64];
+    let clear = PackedSignedDigits::from_i8_digits_with_secrecy(&zeros, 4, false).unwrap();
+    let secret = PackedSignedDigits::from_i8_digits_with_secrecy(&zeros, 4, true).unwrap();
+
+    assert!(!clear.is_secret());
+    assert!(!clear.view().is_secret());
+    assert!(!clear.zero_padded(128).unwrap().is_secret());
+    assert!(!clear.view().slice(0..32).unwrap().is_secret());
+
+    assert!(secret.is_secret());
+    assert!(secret.view().is_secret());
+    assert!(secret.zero_padded(128).unwrap().is_secret());
+    assert!(secret.view().slice(0..32).unwrap().is_secret());
+
+    let shape = DigitShape {
+        num_digits: 1,
+        log_basis: 4,
+    };
+    let clear_src = PackedDigits {
+        digits: clear.view(),
+        num_rings: 1,
+    };
+    let secret_src = PackedDigits {
+        digits: secret.view(),
+        num_rings: 1,
+    };
+    assert_eq!(
+        <PackedDigits<'_> as BlockDigits<64>>::digit_abs_bound(&clear_src, shape),
+        0
+    );
+    assert_eq!(
+        <PackedDigits<'_> as BlockDigits<64>>::digit_abs_bound(&secret_src, shape),
+        8
+    );
+}

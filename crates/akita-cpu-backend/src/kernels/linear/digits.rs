@@ -245,6 +245,20 @@ pub(super) fn mat_vec_mul_blocks_i8_with_params_impl<
             params,
         );
     }
+    if matches!(policy, I8CommitPolicy::ConstantTime)
+        && num_live_blocks >= DENSE_I8_BLOCK_PARALLEL_MIN_BLOCKS
+        && inner_width == max_data_width
+    {
+        return mat_vec_mul_digits_i8_block_parallel_chunked_ct::<F, S, W, K, D>(
+            ntt_mat,
+            source,
+            blocks,
+            shape,
+            inner_width,
+            chunk_width,
+            params,
+        );
+    }
     let constant_time = matches!(policy, I8CommitPolicy::ConstantTime);
     let lut = (!constant_time).then(|| {
         let lut_bound = if matches!(policy, I8CommitPolicy::Tiled { raw: true, .. }) {

@@ -101,7 +101,13 @@ where
             let tile_start = chunk_idx * chunk_width;
             let tile_end = (tile_start + chunk_width).min(inner_width);
             for block in &mut accs {
-                block.fill(CyclotomicCrtNtt::zero());
+                if wipe_accs {
+                    for acc in block.iter_mut() {
+                        acc.wipe();
+                    }
+                } else {
+                    block.fill(CyclotomicCrtNtt::zero());
+                }
             }
             accumulate(&mut accs, &mut scratch, tile_start, tile_end)?;
             for (out_block, acc_block) in out.iter_mut().zip(&accs) {

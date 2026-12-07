@@ -17,6 +17,7 @@ use crate::ring::cyclotomic::CyclotomicRing;
 use super::lut::{balanced_limbs, CenteredMontReducer};
 use super::{
     CenteredMontLut, CrtNttConvertibleField, CrtNttParamSet, CyclotomicCrtNtt, DigitMontLut,
+    WipingBuf,
 };
 
 enum CenteredI16NttStrategy<W: PrimeWidth, const K: usize> {
@@ -336,6 +337,48 @@ impl<W: PrimeWidth, const K: usize, const D: usize> CyclotomicCrtNtt<W, K, D> {
         canonical
     }
 
+    fn centered_coefficients_with_params_ct(
+        &self,
+        params: &CrtNttParamSet<W, K, D>,
+        canonical: &mut [[W; D]; K],
+    ) {
+        let mut limb = WipingBuf::new([MontCoeff::from_raw(W::default()); D]);
+        for (k, ((coefficients, prime), twiddles)) in canonical
+            .iter_mut()
+            .zip(params.primes.iter())
+            .zip(params.twiddles.iter())
+            .enumerate()
+        {
+            *limb = self.limbs[k];
+            inverse_ntt(&mut limb, *prime, twiddles, params.kernel_plan);
+            for (dst, src) in coefficients.iter_mut().zip(limb.iter()) {
+                *dst = prime.center(prime.to_canonical(*src));
+            }
+            limb.wipe();
+        }
+    }
+
+    fn centered_cyclic_coefficients_with_params_ct(
+        &self,
+        params: &CrtNttParamSet<W, K, D>,
+        canonical: &mut [[W; D]; K],
+    ) {
+        let mut limb = WipingBuf::new([MontCoeff::from_raw(W::default()); D]);
+        for (k, ((coefficients, prime), twiddles)) in canonical
+            .iter_mut()
+            .zip(params.primes.iter())
+            .zip(params.twiddles.iter())
+            .enumerate()
+        {
+            *limb = self.limbs[k];
+            inverse_ntt_cyclic(&mut limb, *prime, twiddles, params.kernel_plan);
+            for (dst, src) in coefficients.iter_mut().zip(limb.iter()) {
+                *dst = prime.center(prime.to_canonical(*src));
+            }
+            limb.wipe();
+        }
+    }
+
     /// Convert a coefficient-form ring element into CRT+NTT domain.
     pub fn from_ring<F: CrtNttConvertibleField>(
         ring: &CyclotomicRing<F, D>,
@@ -607,18 +650,15 @@ impl<W: PrimeWidth, const K: usize, const D: usize> CyclotomicCrtNtt<W, K, D> {
     }
 
     /// Constant-time counterpart of [`Self::to_ring`], sharing [`CrtNttParamSet`]'s
-    /// precomputed Garner constants and wiping intermediate residue buffers.
+    /// precomputed Garner constants and wiping inverse-transform limb copies
+    /// and intermediate residue buffers on both normal and unwind exits.
     pub fn to_ring_ct<F: CrtNttConvertibleField>(
         &self,
         params: &CrtNttParamSet<W, K, D>,
     ) -> CyclotomicRing<F, D> {
-        let mut canonical = self.centered_coefficients_with_params(params);
+        let mut canonical = WipingBuf::new([[W::default(); D]; K]);
+        self.centered_coefficients_with_params_ct(params, &mut canonical);
         let coefficients = params.reconstruct_ct::<F>(&canonical);
-        // SAFETY: `canonical` is a valid, aligned `[[W; D]; K]` buffer of integers.
-        unsafe {
-            core::ptr::write_volatile(&mut canonical, [[W::default(); D]; K]);
-        }
-        core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
         CyclotomicRing::from_coefficients(coefficients)
     }
 
@@ -667,18 +707,15 @@ impl<W: PrimeWidth, const K: usize, const D: usize> CyclotomicCrtNtt<W, K, D> {
 
     /// Constant-time counterpart of [`Self::to_ring_cyclic`], sharing
     /// [`CrtNttParamSet`]'s precomputed Garner constants and wiping
-    /// intermediate residue buffers.
+    /// inverse-transform limb copies and intermediate residue buffers on both
+    /// normal and unwind exits.
     pub fn to_ring_cyclic_ct<F: CrtNttConvertibleField>(
         &self,
         params: &CrtNttParamSet<W, K, D>,
     ) -> CyclotomicRing<F, D> {
-        let mut canonical = self.centered_cyclic_coefficients_with_params(params);
+        let mut canonical = WipingBuf::new([[W::default(); D]; K]);
+        self.centered_cyclic_coefficients_with_params_ct(params, &mut canonical);
         let coeffs = params.reconstruct_ct::<F>(&canonical);
-        // SAFETY: `canonical` is a valid, aligned `[[W; D]; K]` buffer of integers.
-        unsafe {
-            core::ptr::write_volatile(&mut canonical, [[W::default(); D]; K]);
-        }
-        core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
         CyclotomicRing::from_coefficients(coeffs)
     }
 }

@@ -325,7 +325,8 @@ fn quotient_lift_hiding_b_and_d_finalize_and_match_direct_ring_oracle() {
     let required_setup = akita_params::active_setup_field_len(&hiding_level, &opening_batch)
         .unwrap()
         .max(hiding_level.open().matrix.input_width() * D * 4)
-        .max(hiding_level.own_group().profile.outer.matrix.input_width() * D * 4);
+        .max(hiding_level.own_group().profile.outer.matrix.input_width() * D * 4)
+        .max(8192);
     let setup = AkitaProverSetup::<DF>::generate_with_capacity(
         num_vars,
         1,
@@ -567,5 +568,246 @@ fn quotient_lift_hiding_b_and_d_finalize_and_match_direct_ring_oracle() {
         .unwrap();
     for (idx, expected) in expected_d_q.iter().enumerate().take(n_d) {
         assert_eq!(recompose_r_row(d_start + idx), *expected);
+    }
+
+    // Now drive the ACTUAL finalized hidden witness (carrying real B and D
+    // masks) through the real CPU successor commitment executor — including
+    // successors WITHOUT B masks — across single-plane, multi-plane, tiled
+    // (< 16 blocks), block-parallel (>= 16 blocks), and uncompressed paths.
+    // Every committed inner A row (and outer B row for uncompressed) must
+    // match direct negacyclic ring multiplication over the decoded witness.
+    let direct_inner_a = |witness_digits: &[i8],
+                          n_a: usize,
+                          positions_per_block: usize,
+                          num_live_blocks: usize,
+                          num_digits_inner: usize,
+                          log_basis_inner: u32|
+     -> Vec<CyclotomicRing<DF, D>> {
+        let padded_rings = witness_digits.len().div_ceil(D);
+        let row_width = positions_per_block * num_digits_inner;
+        let a_mat = setup
+            .expanded
+            .shared_matrix()
+            .ring_view::<D>(n_a, row_width)
+            .unwrap();
+        let decomp_params = akita_algebra::ring::cyclotomic::BalancedDecomposePow2Params::<DF>::new(
+            num_digits_inner,
+            log_basis_inner,
+        );
+        let mut expected = Vec::with_capacity(num_live_blocks * n_a);
+        for block in 0..num_live_blocks {
+            let ring_start = block * positions_per_block;
+            let ring_end = (ring_start + positions_per_block).min(padded_rings);
+            let mut planes = Vec::with_capacity((ring_end - ring_start) * num_digits_inner);
+            for ring_idx in ring_start..ring_end {
+                let mut ring = [0i8; D];
+                let coeff_start = ring_idx * D;
+                let live = witness_digits.len().saturating_sub(coeff_start).min(D);
+                ring[..live].copy_from_slice(&witness_digits[coeff_start..coeff_start + live]);
+                if num_digits_inner == 1 {
+                    planes.push(ring);
+                } else {
+                    let mut split = vec![[0i8; D]; num_digits_inner];
+                    decomp_params.decompose_small_signed_into(&ring, &mut split);
+                    planes.extend(split);
+                }
+            }
+            let (block_rows, _) =
+                direct_neg_and_quotient(a_mat.as_slice(), n_a, row_width, &planes);
+            expected.extend(block_rows);
+        }
+        expected
+    };
+
+    // Build a successor backend with NO hiding coins at all: committing a
+    // hidden witness into a successor without B masks must still succeed and
+    // run the secret CT A-commitment path.
+    let successor_backend = CpuBackend::<DF, DF>::new(setup.expanded.clone()).unwrap();
+    let successor_prepared = successor_backend.prepared().unwrap();
+    let successor_executor = CommitmentExecutor::cpu(
+        &successor_backend,
+        successor_prepared,
+        setup.expanded.as_ref(),
+        Vec::new(),
+        crate::commitment::PortableStatePolicy,
+    )
+    .unwrap();
+
+    let hidden_live_rings = w_cached.live_coeff_len().div_ceil(D);
+    assert!(
+        hidden_live_rings >= 16,
+        "test fixture must have >= 16 live rings ({hidden_live_rings}) to cover both tiled and block-parallel CT paths"
+    );
+
+    let check_terminal_successor = |witness: &crate::opaque::CpuWitnessHandle,
+                                    expected_secret: bool,
+                                    positions_per_block: usize,
+                                    num_digits_inner: usize,
+                                    log_basis_inner: u32| {
+        let witness = witness.snapshot().align_for_commitment_ring_dim(D).unwrap();
+        let live_rings = witness.live_coeff_len().div_ceil(D);
+        let live_blocks = live_rings.div_ceil(positions_per_block);
+        let mut succ_params = CommittedGroupParams::params_only(
+            SisModulusProfileId::Q64Offset59,
+            D,
+            2,
+            1,
+            1,
+            1,
+            SparseChallengeConfig::pm1_only(1),
+        )
+        .with_decomp(positions_per_block, live_rings, num_digits_inner, 2, 2)
+        .unwrap();
+        succ_params.own_group_mut().profile.inner.digits.log_basis = log_basis_inner;
+        let terminal = akita_params::TerminalFoldParams::from_expanded_group(succ_params);
+        let exec_plan = CommitmentExecutionPlan::for_terminal(&terminal, 1).unwrap();
+        let source = witness.commitment_source();
+
+        // Confirm the ShortNorm representation carries the exact secrecy bit.
+        let available =
+            CommitmentSource::<DF>::available_polynomial_types(&source, exec_plan.inner()).unwrap();
+        let selected = available.select(0).unwrap();
+        let rep =
+            CommitmentSource::<DF>::represent_as(&source, selected, exec_plan.inner()).unwrap();
+        let crate::commitment::PolynomialRepresentation::ShortNorm(short) = rep else {
+            panic!("recursive witness must offer ShortNorm representation");
+        };
+        assert_eq!(short.packed_view().is_secret(), expected_secret);
+
+        let sources: [&dyn CommitmentSource<DF>; 1] = [&source];
+        let state = successor_executor
+            .execute_inner(&exec_plan, &sources)
+            .unwrap();
+        assert!(state.outer_randomness().is_empty());
+        let rows = state.inner_rows().unwrap();
+        assert_eq!(rows.len(), 1);
+        let expected = direct_inner_a(
+            &witness.to_i8_digits(),
+            exec_plan.inner().n_a,
+            positions_per_block,
+            live_blocks,
+            num_digits_inner,
+            log_basis_inner,
+        );
+        assert_eq!(rows[0].as_ring_slice::<D>().unwrap(), expected.as_slice());
+    };
+
+    // 1. Tiled CT path (< 16 blocks): single-plane (num_digits_inner = 1) and
+    //    multi-plane (num_digits_inner = 2) on the finalized hidden witness.
+    check_terminal_successor(&w_cached, true, 4, 1, OPEN_LOG_BASIS);
+    check_terminal_successor(&w_cached, true, 4, 2, 2);
+    // 2. Block-parallel CT path (>= 16 blocks): single-plane and multi-plane
+    //    on the finalized hidden witness.
+    check_terminal_successor(&w_cached, true, 1, 1, OPEN_LOG_BASIS);
+    check_terminal_successor(&w_cached, true, 1, 2, 2);
+    // 3. Clear witness continues on the non-secret path and agrees with direct oracle.
+    check_terminal_successor(&w_clear, false, 4, 1, OPEN_LOG_BASIS);
+    check_terminal_successor(&w_clear, false, 1, 2, 2);
+
+    // 4. Uncompressed recursive successor WITHOUT B masks (randomness_width == 0)
+    //    committing the finalized hidden witness through A and B.
+    {
+        let witness = w_cached
+            .snapshot()
+            .align_for_commitment_ring_dim(D)
+            .unwrap();
+        let positions_per_block = 4;
+        let live_rings = witness.live_coeff_len().div_ceil(D);
+        let live_blocks = live_rings.div_ceil(positions_per_block);
+        let mut succ_params = CommittedGroupParams::params_only(
+            SisModulusProfileId::Q64Offset59,
+            D,
+            2,
+            1,
+            1,
+            1,
+            SparseChallengeConfig::pm1_only(1),
+        )
+        .with_decomp(positions_per_block, live_rings, 1, 2, 2)
+        .unwrap();
+        succ_params.payload_mode = CommitmentPayloadMode::Raw;
+        succ_params.ring_relation_mode = RingRelationMode::QuotientLift;
+        succ_params.own_group_mut().profile.inner.digits.log_basis = OPEN_LOG_BASIS;
+        succ_params.own_group_mut().profile.outer.digits.log_basis = 4;
+        succ_params.own_group_mut().opening.log_basis_open = 4;
+
+        let succ_opening_batch =
+            OpeningClaimsLayout::new(succ_params.own_group().profile.group.num_vars(), 1).unwrap();
+        let exec_plan =
+            CommitmentExecutionPlan::for_relation_group(&succ_params, &succ_opening_batch, 0, 1)
+                .unwrap();
+        assert_eq!(
+            exec_plan
+                .uncompressed()
+                .unwrap()
+                .outer()
+                .randomness_coefficient_len()
+                .unwrap(),
+            0
+        );
+        let source = witness.commitment_source();
+        let sources: [&dyn CommitmentSource<DF>; 1] = [&source];
+        let (public_u_succ, state_succ) = successor_executor
+            .execute_uncompressed(&exec_plan, &sources)
+            .unwrap()
+            .into_parts();
+        assert!(state_succ.outer_randomness().is_empty());
+        let inner_rows = state_succ.inner_rows().unwrap();
+        let expected_t = direct_inner_a(
+            &witness.to_i8_digits(),
+            exec_plan.inner().n_a,
+            positions_per_block,
+            live_blocks,
+            1,
+            OPEN_LOG_BASIS,
+        );
+        assert_eq!(
+            inner_rows[0].as_ring_slice::<D>().unwrap(),
+            expected_t.as_slice()
+        );
+        // Verify the uncompressed successor's public outer commitment u = B * decomp(t)
+        // matches direct ring multiplication with zero B masks.
+        let n_b_succ = succ_params.own_group().profile.outer.matrix.output_rank();
+        let outer_digits = succ_params.own_group().profile.outer.digits;
+        let decomp_outer = akita_algebra::ring::cyclotomic::BalancedDecomposePow2Params::<DF>::new(
+            outer_digits.num_digits,
+            outer_digits.log_basis,
+        );
+        let mut t_planes = Vec::with_capacity(expected_t.len() * outer_digits.num_digits);
+        for ring in &expected_t {
+            let mut split = vec![[0i8; D]; outer_digits.num_digits];
+            ring.balanced_decompose_pow2_i8_into_with_params(&mut split, &decomp_outer);
+            t_planes.extend(split);
+        }
+        let b_succ_mat = setup
+            .expanded
+            .shared_matrix()
+            .ring_view::<D>(n_b_succ, t_planes.len())
+            .unwrap();
+        let (expected_u_succ, _) =
+            direct_neg_and_quotient(b_succ_mat.as_slice(), n_b_succ, t_planes.len(), &t_planes);
+        assert_eq!(
+            public_u_succ.as_ring_slice::<D>().unwrap(),
+            expected_u_succ.as_slice()
+        );
+    }
+
+    // 5. Tensor-packing a secret recursive witness preserves secrecy and uses
+    //    the public worst-case bit width (base_width + 1 for degree >= 2,
+    //    never shrinking bit_width to observed digit extrema).
+    {
+        type E = jolt_field::Ext2<DF>;
+        let tensor_packed =
+            crate::opaque::tensor_pack_recursive_witness::<DF, E, D>(&w_cached.logical).unwrap();
+        assert!(tensor_packed.packed_digits().is_secret());
+        assert_eq!(
+            tensor_packed.packed_digits().bit_width(),
+            w_cached
+                .logical
+                .packed_digits()
+                .bit_width()
+                .saturating_add(1)
+                .min(8)
+        );
     }
 }

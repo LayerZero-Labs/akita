@@ -67,7 +67,7 @@ pub(crate) fn build_w_evals_compact(
         let mut compact = zeroize::Zeroizing::new(compact);
         let mut ring = zeroize::Zeroizing::new(ring);
         repack(&mut compact, &mut ring)?;
-        PackedSignedDigits::from_i8_digits_auto_with_secrecy(&compact, true)
+        PackedSignedDigits::from_i8_digits_with_secrecy(&compact, w.bit_width(), true)?
     } else {
         repack(&mut compact, &mut ring)?;
         PackedSignedDigits::from_i8_digits_auto(compact)

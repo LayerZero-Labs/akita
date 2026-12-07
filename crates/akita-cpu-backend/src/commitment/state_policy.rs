@@ -393,7 +393,7 @@ pub(crate) struct ResidentCommitmentState<F: Field> {
     mode: CommitmentExecutionMode,
     inner: Arc<Mutex<ResidentInnerState<F>>>,
     compression: Option<Arc<Mutex<ResidentCompressionState<F>>>>,
-    outer_randomness: Arc<Zeroizing<Vec<i8>>>,
+    outer_randomness: Option<Arc<Zeroizing<Vec<i8>>>>,
     exporters: CommitmentStateExporters<F>,
 }
 
@@ -487,7 +487,7 @@ impl<F: Field> ResidentCommitmentState<F> {
             })?
             .consume_inner_rows(self.binding.inner_plan(), image)?;
         let material = InnerRelationStateMaterial::from_binding(&self.binding, rows)?
-            .with_outer_randomness(self.outer_randomness.as_ref().clone());
+            .with_shared_outer_randomness(self.outer_randomness.clone());
         *inner = ResidentInnerState::Material(material.clone());
         Ok(material)
     }
@@ -557,8 +557,9 @@ pub(crate) struct InnerRelationStateMaterial<F: Field> {
     source_count: usize,
     rows: Arc<Vec<RingVec<F>>>,
     /// Slice-major B hiding-randomness coefficients the commitment used;
-    /// empty for a clear commitment.
-    outer_randomness: Arc<Zeroizing<Vec<i8>>>,
+    /// `None` for a clear commitment so clear states avoid an empty `Arc`
+    /// allocation.
+    outer_randomness: Option<Arc<Zeroizing<Vec<i8>>>>,
 }
 
 impl<F: Field> InnerRelationStateMaterial<F> {
@@ -584,19 +585,29 @@ impl<F: Field> InnerRelationStateMaterial<F> {
             plan: *plan,
             source_count,
             rows: Arc::new(rows),
-            outer_randomness: Arc::new(Zeroizing::new(Vec::new())),
+            outer_randomness: None,
         })
     }
 
     /// Attach the B hiding randomness the commitment was made with.
     pub(crate) fn with_outer_randomness(mut self, outer_randomness: Zeroizing<Vec<i8>>) -> Self {
-        self.outer_randomness = Arc::new(outer_randomness);
+        self.outer_randomness = (!outer_randomness.is_empty()).then(|| Arc::new(outer_randomness));
+        self
+    }
+
+    fn with_shared_outer_randomness(
+        mut self,
+        outer_randomness: Option<Arc<Zeroizing<Vec<i8>>>>,
+    ) -> Self {
+        self.outer_randomness = outer_randomness.filter(|masks| !masks.is_empty());
         self
     }
 
     /// Slice-major B hiding-randomness coefficients; empty when clear.
     pub(crate) fn outer_randomness(&self) -> &[i8] {
-        self.outer_randomness.as_slice()
+        self.outer_randomness
+            .as_deref()
+            .map_or(&[], |masks| masks.as_slice())
     }
 
     /// Validate and freeze rows exported for one exact commitment request.
@@ -793,10 +804,13 @@ impl<F: Field + 'static> InnerRelationState<F> for PortableCommitmentHandle<F> {
         plan: &CommitInnerPlan,
         source_count: usize,
     ) -> Result<InnerRelationStateMaterial<F>, AkitaError> {
-        Ok(
-            InnerRelationStateMaterial::new(plan, source_count, self.inner_rows()?.into_owned())?
-                .with_outer_randomness(Zeroizing::new(self.outer_randomness().to_vec())),
-        )
+        let material =
+            InnerRelationStateMaterial::new(plan, source_count, self.inner_rows()?.into_owned())?;
+        if self.outer_randomness().is_empty() {
+            Ok(material)
+        } else {
+            Ok(material.with_outer_randomness(Zeroizing::new(self.outer_randomness().to_vec())))
+        }
     }
 }
 
@@ -980,7 +994,7 @@ impl<F: Field> CommitmentStatePolicy<F> for ResidentStatePolicy {
             inner: Arc::new(Mutex::new(ResidentInnerState::Image(image))),
             compression: compression
                 .map(|state| Arc::new(Mutex::new(ResidentCompressionState::Image(state)))),
-            outer_randomness: Arc::new(outer_randomness),
+            outer_randomness: (!outer_randomness.is_empty()).then(|| Arc::new(outer_randomness)),
             exporters,
         })
     }
@@ -1132,7 +1146,7 @@ mod tests {
             mode: CommitmentExecutionMode::InnerOnly,
             inner: Arc::new(Mutex::new(ResidentInnerState::Image(image))),
             compression: None,
-            outer_randomness: Arc::new(Zeroizing::new(Vec::new())),
+            outer_randomness: None,
             exporters: CommitmentStateExporters {
                 inner: Some(Arc::new(FailingInnerExport)),
                 compression: None,

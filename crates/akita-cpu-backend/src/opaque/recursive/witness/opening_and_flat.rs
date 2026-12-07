@@ -149,7 +149,7 @@ impl RecursiveWitnessFlat {
     pub(crate) fn from_tensor_packed_i8_digits_with_secrecy(
         digits: &[i8],
         live_coeff_len: usize,
-        secret: bool,
+        secret_bit_width: Option<u8>,
     ) -> Result<Self, AkitaError> {
         if live_coeff_len > digits.len() {
             return Err(AkitaError::InvalidSize {
@@ -157,8 +157,14 @@ impl RecursiveWitnessFlat {
                 actual: live_coeff_len,
             });
         }
+        let packed = match secret_bit_width {
+            Some(bit_width) => {
+                PackedSignedDigits::from_i8_digits_with_secrecy(digits, bit_width, true)?
+            }
+            None => PackedSignedDigits::from_i8_digits_auto_with_secrecy(digits, false),
+        };
         Ok(Self {
-            digits: PackedSignedDigits::from_i8_digits_auto_with_secrecy(digits, secret),
+            digits: packed,
             live_coeff_len,
             committed_coeff_len: None,
             commitment_ring_dim: None,

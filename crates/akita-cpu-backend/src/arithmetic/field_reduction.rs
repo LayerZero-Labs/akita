@@ -33,17 +33,26 @@ where
     let packed = pack_tensor_base_lift_i8_digits::<D>(logical_w.digits(), E::DEGREE, width)?;
     if secret {
         let packed = zeroize::Zeroizing::new(packed);
+        // Each tensor-packed slot combines at most two logical digits for
+        // E::DEGREE >= 2 (sum/difference of two b-bit signed integers lies in
+        // [-2^b, 2^b - 1], i.e., exact (b + 1)-bit signed width, capped at i8).
+        let base_width = logical_w.packed_digits().bit_width();
+        let public_width = if E::DEGREE == 1 {
+            base_width
+        } else {
+            base_width.saturating_add(1).min(8)
+        };
         RecursiveWitnessFlat::from_tensor_packed_i8_digits_with_secrecy(
             &packed,
             logical_w.live_coeff_len(),
-            true,
+            Some(public_width),
         )?
         .align_for_commitment_ring_dim(D)
     } else {
         RecursiveWitnessFlat::from_tensor_packed_i8_digits_with_secrecy(
             &packed,
             logical_w.live_coeff_len(),
-            false,
+            None,
         )?
         .align_for_commitment_ring_dim(D)
     }

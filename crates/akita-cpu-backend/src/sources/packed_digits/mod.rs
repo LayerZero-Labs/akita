@@ -66,6 +66,7 @@ impl SignedDigitBounds {
 /// when the final shared owner drops (including on error exits).
 #[derive(Clone)]
 enum PackedStorage {
+    Empty,
     Clear(Arc<Vec<u8>>),
     Secret(Arc<Zeroizing<Vec<u8>>>),
 }
@@ -87,6 +88,7 @@ impl PackedStorage {
     #[inline]
     fn as_slice(&self) -> &[u8] {
         match self {
+            Self::Empty => &[],
             Self::Clear(bytes) => bytes.as_slice(),
             Self::Secret(bytes) => bytes.as_slice(),
         }
@@ -95,6 +97,7 @@ impl PackedStorage {
     #[inline]
     fn get_mut(&mut self) -> Option<&mut [u8]> {
         match self {
+            Self::Empty => None,
             Self::Clear(bytes) => Arc::get_mut(bytes).map(Vec::as_mut_slice),
             Self::Secret(bytes) => Arc::get_mut(bytes).map(|buf| buf.as_mut_slice()),
         }
@@ -103,6 +106,7 @@ impl PackedStorage {
     #[inline]
     fn make_mut(&mut self) -> &mut [u8] {
         match self {
+            Self::Empty => &mut [],
             Self::Clear(bytes) => Arc::make_mut(bytes).as_mut_slice(),
             Self::Secret(bytes) => Arc::make_mut(bytes).as_mut_slice(),
         }
@@ -121,6 +125,7 @@ impl core::ops::Deref for PackedStorage {
 impl core::fmt::Debug for PackedStorage {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
+            Self::Empty => f.write_str("Empty"),
             Self::Clear(bytes) => f.debug_tuple("Clear").field(bytes).finish(),
             Self::Secret(bytes) => f
                 .debug_struct("Secret")
@@ -200,7 +205,6 @@ impl PackedSignedDigits {
         Self::from_i8_digits_with_secrecy(&digits, bit_width, false)
     }
 
-    #[cfg(test)]
     pub(crate) fn from_i8_digits_with_secrecy(
         digits: &[i8],
         bit_width: u8,
@@ -293,6 +297,7 @@ impl PackedSignedDigits {
             bit_width: self.bit_width,
             bounds: self.bounds,
             vector_safe: true,
+            secret: self.storage.is_secret(),
             start: 0,
             len: self.len,
         }
@@ -311,6 +316,7 @@ impl PackedSignedDigits {
             bit_width: self.bit_width,
             bounds: self.bounds,
             vector_safe: true,
+            secret: self.storage.is_secret(),
             start: 0,
             len,
         })
@@ -466,10 +472,7 @@ impl PackedSignedDigitWriter {
             self.flush_pending(self.position - split)?;
         }
         validate_bounds(self.bounds, self.bit_width)?;
-        let storage = std::mem::replace(
-            &mut self.storage,
-            PackedStorage::Clear(Arc::new(Vec::new())),
-        );
+        let storage = std::mem::replace(&mut self.storage, PackedStorage::Empty);
         if storage.is_secret() {
             self.pending.zeroize();
         }
@@ -524,6 +527,7 @@ pub(crate) struct PackedSignedDigitView<'a> {
     bit_width: u8,
     bounds: SignedDigitBounds,
     vector_safe: bool,
+    secret: bool,
     start: usize,
     len: usize,
 }
@@ -646,6 +650,7 @@ impl<'a> PackedSignedDigitView<'a> {
             bit_width,
             bounds,
             vector_safe: false,
+            secret: false,
             start: 0,
             len: physical_len,
         })
@@ -653,6 +658,14 @@ impl<'a> PackedSignedDigitView<'a> {
 
     pub(crate) fn len(self) -> usize {
         self.len
+    }
+
+    pub(crate) const fn bit_width(self) -> u8 {
+        self.bit_width
+    }
+
+    pub(crate) const fn is_secret(self) -> bool {
+        self.secret
     }
 
     #[cfg(test)]
@@ -699,6 +712,7 @@ impl<'a> PackedSignedDigitView<'a> {
             bit_width: self.bit_width,
             bounds: self.bounds,
             vector_safe: self.vector_safe,
+            secret: self.secret,
             start: self.start + range.start,
             len: range.len(),
         })
@@ -804,6 +818,14 @@ pub(crate) struct PackedSignedDigitIter<'a> {
     decoded_start: usize,
     decoded_len: usize,
     decoded: [i8; DIGITS_PER_BLOCK],
+}
+
+impl Drop for PackedSignedDigitIter<'_> {
+    fn drop(&mut self) {
+        if self.view.is_secret() {
+            self.decoded.zeroize();
+        }
+    }
 }
 
 impl Iterator for PackedSignedDigitIter<'_> {
