@@ -3,7 +3,8 @@
 // - crates/akita-sis-estimator/data/sigma_binding_infinity_width_d7.csv
 // - crates/akita-sis-estimator/data/sigma_binding_infinity_width_d8.csv
 // Largest Module-SIS-hard width per rank at the Σ collision radius, coefficient
-// L-infinity, ADPS16 quantum model (169-bit), modulus profile Q128Offset6A23801F.
+// L-infinity, ADPS16 quantum model (169-bit), modulus profile Q128Offset6A23801F
+// (exact modulus q = 2^128 - 1780711455 = 340282366920938463463374607429987500001).
 
 use super::super::ajtai_key::SisModulusProfileId;
 

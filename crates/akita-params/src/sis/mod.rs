@@ -78,7 +78,6 @@ pub use norm_bound::{
 };
 pub use physical_l2::{InnerCommitSecurityRoute, LimbGramLayout, PhysicalL2NormProofShape};
 pub use sigma_binding::{
-    sigma_binding_min_rank, sigma_binding_min_rank_for_digits, sigma_binding_radius,
-    SIGMA_BINDING_TABLE_DIGEST_D7, SIGMA_BINDING_TABLE_DIGEST_D8, SIGMA_CHALLENGE_L1_NORM,
-    SIGMA_RESPONSE_LOG_BASIS,
+    sigma_binding_min_rank_for_digits, sigma_binding_radius, SIGMA_BINDING_TABLE_DIGEST_D7,
+    SIGMA_BINDING_TABLE_DIGEST_D8, SIGMA_CHALLENGE_L1_NORM, SIGMA_RESPONSE_LOG_BASIS,
 };

@@ -45,27 +45,52 @@ pub trait ImageCompressor<F: Field>: ImageCompression<F> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use jolt_field::{Prime128Offset6A23801F as F, Ring, Zero};
+    use jolt_field::{CanonicalEncoding, One, Prime128Offset6A23801F as F, Ring, Zero};
 
-    /// Small linear stub representing a fixed `image_len × witness_len`
-    /// reconstruction matrix `R` and a 1-row checksum `payload[0] = sum_j c_j * w_j`.
+    /// Small linear stub whose `image_len × witness_len` reconstruction matrix
+    /// is `R = L * G`, where `L` is unit lower-triangular over `Z` and
+    /// `G = I_{image_len} ⊗ [1, 16, ..., 16^(digits_per_elem - 1)]`, paired with
+    /// a 1-row checksum `payload[0] = sum_j c_j * w_j`.
     struct LinearStub {
         image_len: usize,
+        digits_per_elem: usize,
         witness_len: usize,
-        /// Row-major `image_len × witness_len` reconstruction matrix.
+        /// Unit lower-triangular `image_len × image_len` integer mixing matrix `L`.
+        mix_lower: Vec<Vec<i64>>,
+        /// Row-major `image_len × witness_len` reconstruction matrix `R = L * G`.
         reconstruct_rows: Vec<Vec<F>>,
         /// Compression checksum weights of length `witness_len`.
         payload_weights: Vec<F>,
     }
 
     impl LinearStub {
-        fn new(reconstruct_rows: Vec<Vec<F>>, payload_weights: Vec<F>) -> Self {
-            let image_len = reconstruct_rows.len();
-            let witness_len = payload_weights.len();
-            assert!(reconstruct_rows.iter().all(|row| row.len() == witness_len));
+        fn new(mix_lower: Vec<Vec<i64>>, digits_per_elem: usize, payload_weights: Vec<F>) -> Self {
+            let image_len = mix_lower.len();
+            let witness_len = image_len * digits_per_elem;
+            assert!(digits_per_elem > 0);
+            assert_eq!(payload_weights.len(), witness_len);
+            for (i, row) in mix_lower.iter().enumerate() {
+                assert_eq!(row.len(), image_len);
+                assert_eq!(row[i], 1);
+                assert!(row[(i + 1)..].iter().all(|&entry| entry == 0));
+            }
+            let mut reconstruct_rows = Vec::with_capacity(image_len);
+            for row in &mix_lower {
+                let mut expanded = vec![F::zero(); witness_len];
+                for (col_group, &mix) in row.iter().enumerate() {
+                    let mut weight = mix;
+                    for digit_idx in 0..digits_per_elem {
+                        expanded[col_group * digits_per_elem + digit_idx] = F::from_i64(weight);
+                        weight *= 16;
+                    }
+                }
+                reconstruct_rows.push(expanded);
+            }
             Self {
                 image_len,
+                digits_per_elem,
                 witness_len,
+                mix_lower,
                 reconstruct_rows,
                 payload_weights,
             }
@@ -88,6 +113,38 @@ mod tests {
                 .fold(F::zero(), |acc, (&weight, &digit)| {
                     acc + weight * F::from_i64(i64::from(digit))
                 })
+        }
+
+        fn small_signed_field_to_i64(value: F) -> Result<i64, AkitaError> {
+            let modulus = (-F::one())
+                .to_u128_checked()
+                .ok_or(AkitaError::InvalidProof)?
+                + 1;
+            let raw = value.to_u128_checked().ok_or(AkitaError::InvalidProof)?;
+            if raw <= modulus / 2 {
+                i64::try_from(raw).map_err(|_| AkitaError::InvalidProof)
+            } else {
+                let mag = i64::try_from(modulus - raw).map_err(|_| AkitaError::InvalidProof)?;
+                Ok(-mag)
+            }
+        }
+
+        fn balanced_radix16_digits(mut value: i64, digits: usize) -> Result<Vec<i8>, AkitaError> {
+            let mut out = Vec::with_capacity(digits);
+            for _ in 0..digits {
+                let rem = value.rem_euclid(16);
+                let (digit, next) = if rem >= 8 {
+                    (rem - 16, (value - (rem - 16)) / 16)
+                } else {
+                    (rem, (value - rem) / 16)
+                };
+                out.push(digit as i8);
+                value = next;
+            }
+            if value != 0 {
+                return Err(AkitaError::InvalidProof);
+            }
+            Ok(out)
         }
     }
 
@@ -159,10 +216,23 @@ mod tests {
     impl ImageCompressor<F> for LinearStub {
         fn compress(&self, image: &[F]) -> Result<CompressedImage<F>, AkitaError> {
             self.check_image_len(image.len())?;
-            // Deterministic test witness whose image is reconstructed via `reconstruct`.
-            let witness: Vec<i8> = (0..self.witness_len)
-                .map(|idx| if idx % 2 == 0 { 3 } else { -2 })
-                .collect();
+            let ys: Vec<i64> = image
+                .iter()
+                .map(|&entry| Self::small_signed_field_to_i64(entry))
+                .collect::<Result<_, _>>()?;
+            let mut pre_gadget = vec![0i64; self.image_len];
+            for i in 0..self.image_len {
+                let mut acc = ys[i];
+                for (&coeff, &prev) in self.mix_lower[i][..i].iter().zip(pre_gadget[..i].iter()) {
+                    let prod = coeff.checked_mul(prev).ok_or(AkitaError::InvalidProof)?;
+                    acc = acc.checked_sub(prod).ok_or(AkitaError::InvalidProof)?;
+                }
+                pre_gadget[i] = acc;
+            }
+            let mut witness = Vec::with_capacity(self.witness_len);
+            for value in pre_gadget {
+                witness.extend(Self::balanced_radix16_digits(value, self.digits_per_elem)?);
+            }
             let payload = vec![self.payload_for_witness(&witness)];
             Ok(CompressedImage { payload, witness })
         }
@@ -171,31 +241,18 @@ mod tests {
     #[test]
     fn traits_are_object_safe_and_satisfy_adjoint_identity() {
         let stub = LinearStub::new(
-            vec![
-                vec![
-                    F::from_u64(1),
-                    F::from_u64(4),
-                    F::from_u64(9),
-                    F::from_u64(16),
-                ],
-                vec![
-                    F::from_i64(-3),
-                    F::from_u64(7),
-                    F::from_i64(-11),
-                    F::from_u64(5),
-                ],
-                vec![
-                    F::from_u64(2),
-                    F::from_i64(-6),
-                    F::from_u64(13),
-                    F::from_i64(-8),
-                ],
-            ],
+            vec![vec![1, 0, 0], vec![-2, 1, 0], vec![3, -1, 1]],
+            3,
             vec![
                 F::from_u64(17),
                 F::from_u64(19),
                 F::from_u64(23),
                 F::from_u64(29),
+                F::from_u64(31),
+                F::from_u64(37),
+                F::from_u64(41),
+                F::from_u64(43),
+                F::from_u64(47),
             ],
         );
 
@@ -203,15 +260,15 @@ mod tests {
         let compressor: &dyn ImageCompressor<F> = &stub;
 
         assert_eq!(compression.payload_len(3).unwrap(), 1);
-        assert_eq!(compression.witness_len(3).unwrap(), 4);
+        assert_eq!(compression.witness_len(3).unwrap(), 9);
 
-        let witness = [-5i8, 7, -1, 4];
+        let witness = [-5i8, 7, -1, 4, -6, 2, 3, -4, 1];
         let image = compression.reconstruct(3, &witness).unwrap();
         assert_eq!(image.len(), 3);
 
         let weights = [F::from_u64(101), F::from_i64(-37), F::from_u64(83)];
         let transpose = compression.reconstruct_transpose(3, &weights).unwrap();
-        assert_eq!(transpose.len(), 4);
+        assert_eq!(transpose.len(), 9);
 
         let lhs = weights
             .iter()
@@ -229,11 +286,37 @@ mod tests {
         compression
             .check(3, &compressed.payload, &compressed.witness)
             .unwrap();
+        let reconstructed = compression.reconstruct(3, &compressed.witness).unwrap();
+        assert_eq!(reconstructed, image);
+
+        let explicit_image = vec![F::from_i64(78), F::from_i64(95), F::from_i64(-97)];
+        let compressed_explicit = compressor.compress(&explicit_image).unwrap();
+        compression
+            .check(
+                3,
+                &compressed_explicit.payload,
+                &compressed_explicit.witness,
+            )
+            .unwrap();
+        assert_eq!(
+            compression
+                .reconstruct(3, &compressed_explicit.witness)
+                .unwrap(),
+            explicit_image
+        );
+        assert_ne!(compressed_explicit.witness, compressed.witness);
 
         let mut tampered_payload = compressed.payload.clone();
         tampered_payload[0] += F::from_u64(1);
         assert_eq!(
             compression.check(3, &tampered_payload, &compressed.witness),
+            Err(AkitaError::InvalidProof)
+        );
+
+        let mut tampered_witness = compressed.witness.clone();
+        tampered_witness[0] = tampered_witness[0].wrapping_add(1);
+        assert_eq!(
+            compression.check(3, &compressed.payload, &tampered_witness),
             Err(AkitaError::InvalidProof)
         );
     }

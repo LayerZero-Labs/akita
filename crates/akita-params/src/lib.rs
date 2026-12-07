@@ -25,9 +25,9 @@ pub mod tail_golomb_rice_low_bits;
 mod transcript_grinding;
 #[path = "transcript_grinding/plan.rs"]
 mod transcript_grinding_plan;
+pub mod whiteout;
 pub mod wire_limits;
 pub mod witness;
-pub mod zk;
 pub use commitment_slicing::{CommitmentSliceCount, CommitmentSliceGeometry};
 pub use compression::{
     compression_ring_dimensions, CommitmentPayloadGeometry, CommitmentPayloadMode,
@@ -87,12 +87,12 @@ pub use signed_digit::{
     MIN_SIGNED_DIGIT_LOG_BASIS,
 };
 pub use sis::{
-    sigma_binding_min_rank, sigma_binding_min_rank_for_digits, sigma_binding_radius,
-    InnerCommitMatrixParams, InnerCommitSecurityRoute, OpenCommitMatrixParams,
-    OuterCommitMatrixParams, PhysicalL2NormProofShape, ScalarCutoff, SisL2TableDigest,
-    SisL2TableKey, SisMatrixRole, SisModulusProfileId, SisRoleCell, SisSecurityPolicyId,
-    SisTableDigest, SisTableKey, DEFAULT_SIS_SECURITY_POLICY, SIGMA_BINDING_TABLE_DIGEST_D7,
-    SIGMA_BINDING_TABLE_DIGEST_D8, SIGMA_CHALLENGE_L1_NORM, SIGMA_RESPONSE_LOG_BASIS,
+    sigma_binding_min_rank_for_digits, sigma_binding_radius, InnerCommitMatrixParams,
+    InnerCommitSecurityRoute, OpenCommitMatrixParams, OuterCommitMatrixParams,
+    PhysicalL2NormProofShape, ScalarCutoff, SisL2TableDigest, SisL2TableKey, SisMatrixRole,
+    SisModulusProfileId, SisRoleCell, SisSecurityPolicyId, SisTableDigest, SisTableKey,
+    DEFAULT_SIS_SECURITY_POLICY, SIGMA_BINDING_TABLE_DIGEST_D7, SIGMA_BINDING_TABLE_DIGEST_D8,
+    SIGMA_CHALLENGE_L1_NORM, SIGMA_RESPONSE_LOG_BASIS,
 };
 pub use tail_golomb_rice_low_bits::{rice_low_bits_for_cap, wire_rice_low_bits};
 pub use transcript_grinding::{
@@ -109,17 +109,13 @@ pub use transcript_grinding_plan::{
     derive_setup_batch_grinding_plan, derive_transcript_grinding_plan_from_public_shape,
     fold_challenge_runs, transcript_grinding_cost_for_planner_edge,
 };
+pub use whiteout::*;
 pub use witness::{
     dyadic_block_ranges, grouped_witness_body_coefficients, ChunkedWitnessCfg,
     CompressionWitnessLayerLayout, CompressionWitnessSpan, MultiChunkProfileId,
     QuotientCoefficientBreakdown, RelationQuotientLayout, RelationQuotientPlan, WitnessChunkShape,
     WitnessLayout, WitnessQuotientRowLayout, WitnessRandomnessLayout, WitnessTailShape,
     WitnessUnitLayout, MAX_WITNESS_CHUNKS,
-};
-pub use zk::{
-    WhiteoutConfig, DEFAULT_REJ1_ALPHA, DEFAULT_RESIDUAL_RING_DIMENSION, DEFAULT_RESPONSE_DIGITS,
-    DEFAULT_ZK_CUT_LEVEL, MAX_REJ1_ALPHA, MAX_ZK_CUT_LEVEL, MIN_REJ1_ALPHA, MIN_ZK_CUT_LEVEL,
-    ZK_FOLD_SECURITY_BITS,
 };
 
 #[cfg(any(test, feature = "test-support"))]

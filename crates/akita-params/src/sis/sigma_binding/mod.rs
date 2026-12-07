@@ -7,7 +7,6 @@
 mod generated;
 
 use super::ajtai_key::SisModulusProfileId;
-use crate::zk::WhiteoutConfig;
 
 pub use generated::{SIGMA_BINDING_TABLE_DIGEST_D7, SIGMA_BINDING_TABLE_DIGEST_D8};
 
@@ -83,21 +82,11 @@ pub fn sigma_binding_min_rank_for_digits(
         .map(|rank_index| rank_index + 1)
 }
 
-/// Minimum certified 1-based Module-SIS rank for the default Whiteout response
-/// digit depth ([`WhiteoutConfig::DEFAULT`]).
-#[must_use]
-pub fn sigma_binding_min_rank(
-    profile: SisModulusProfileId,
-    d: usize,
-    width: usize,
-) -> Option<usize> {
-    sigma_binding_min_rank_for_digits(profile, d, width, WhiteoutConfig::DEFAULT.response_digits())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::sis::balanced_digit_representable_bounds;
+    use crate::whiteout::WhiteoutConfig;
     use sha3::{Digest, Sha3_256};
 
     const PROFILE: SisModulusProfileId = SisModulusProfileId::Q128Offset6A23801F;
@@ -228,7 +217,10 @@ mod tests {
             for width in probe_widths {
                 let r7 = sigma_binding_min_rank_for_digits(PROFILE, d, width, 7);
                 let r8 = sigma_binding_min_rank_for_digits(PROFILE, d, width, 8);
-                assert_eq!(r7, sigma_binding_min_rank(PROFILE, d, width));
+                assert_eq!(
+                    r7,
+                    WhiteoutConfig::DEFAULT.sigma_binding_min_rank(PROFILE, d, width)
+                );
 
                 if let (Some(p), Some(curr)) = (prev_r7, r7) {
                     assert!(curr >= p, "d={d} width={width}: d7 rank decreased");
