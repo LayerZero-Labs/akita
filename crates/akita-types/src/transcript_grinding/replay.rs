@@ -201,8 +201,8 @@ impl ProverGrindingChannel for ProverChannel {
     }
 }
 
-/// A verifier channel Akita runs its grinding plan over. As
-/// [`ProverGrindingChannel`].
+/// A verifier channel Akita runs its grinding plan over. Mirrors
+/// `ProverGrindingChannel` (behind the `prover` feature).
 pub trait VerifierGrindingChannel<'proof>: ProofChannel {
     /// The clear channel underneath.
     fn clear_state(&mut self) -> &mut VerifierChannel<'proof>;
