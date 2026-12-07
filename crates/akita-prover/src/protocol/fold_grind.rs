@@ -8,6 +8,7 @@ use crate::backend::{
 };
 use akita_challenges::{FoldDraw, PreviewFoldDraw, ProverFoldDraw};
 use akita_error::AkitaError;
+use akita_params::FoldResponseSearch;
 #[cfg(test)]
 use akita_params::OpeningMethod;
 use akita_params::{
@@ -203,6 +204,25 @@ fn first_jointly_accepted_nonce<T>(
     )))
 }
 
+/// The accepted counter and probe output of one scheduled fold response.
+///
+/// A grinding search returns the first accepted counter. A one-shot response
+/// probes counter 0 once, and a rejection there is
+/// [`AkitaError::FoldOverflow`], never a retry at another counter.
+fn accepted_fold_response<T>(
+    search: FoldResponseSearch,
+    level: u32,
+    max_grind_attempts: u32,
+    mut probe: impl FnMut(u32) -> Result<Option<T>, AkitaError>,
+) -> Result<(u32, T), AkitaError> {
+    match search {
+        FoldResponseSearch::Grind => first_jointly_accepted_nonce(max_grind_attempts, probe),
+        FoldResponseSearch::OneShot => probe(0)?
+            .map(|value| (0, value))
+            .ok_or(AkitaError::FoldOverflow { level }),
+    }
+}
+
 /// Probe every group at its native A dimension as one transcript transaction
 /// for each candidate nonce.
 #[allow(clippy::too_many_arguments)]
@@ -229,11 +249,12 @@ where
         ));
     }
     let site = akita_params::GrindingSite::FoldResponse { level };
-    let (nonce, (work, mut candidate_outputs)) =
-        first_jointly_accepted_nonce(max_grind_attempts, |nonce| {
+    let search = grinding.fold_response_search(site)?;
+    let (counter, (work, mut candidate_outputs)) =
+        accepted_fold_response(search, level, max_grind_attempts, |counter| {
             let mut candidate_outputs = Vec::with_capacity(groups.len());
             let work = {
-                let mut preview_state = grinding.preview_fold_response(site, nonce)?;
+                let mut preview_state = grinding.preview_fold_response(site, counter)?;
                 let work = preview_state.take_work()?;
                 let mut preview = PreviewFoldDraw::new(&mut preview_state);
                 for prepared_group in groups {
@@ -332,8 +353,8 @@ where
             grinding.record_fold_challenges(level, group_index, coordinate_count)?;
             tracing::info!(
                 group_index = group.group_index,
-                nonce,
-                attempts = nonce + 1,
+                nonce = counter,
+                attempts = counter + 1,
                 response_l2_sq = ?output.diagnostics.observed_l2_sq(),
                 response_l2_sq_cap = ?prepared_group.acceptance.response_l2_sq_cap(),
                 "selected physical fold response"
@@ -356,8 +377,8 @@ where
                     tracing::info!(
                         target: "akita_prover::protocol::fold_response_model",
                         group_index = group.group_index,
-                        nonce,
-                        attempts = nonce + 1,
+                        nonce = counter,
+                        attempts = counter + 1,
                         ring_dimension = metadata.ring_dimension(),
                         num_polynomials = group.num_polynomials,
                         num_live_blocks = group.params.num_live_blocks(),
@@ -563,6 +584,31 @@ mod tests {
             );
             assert_eq!(draw.draws, 0);
         }
+    }
+
+    #[test]
+    fn one_shot_response_probes_counter_zero_once_and_overflows() {
+        let mut probed = Vec::new();
+        let rejected = accepted_fold_response(FoldResponseSearch::OneShot, 1, 4, |counter| {
+            probed.push(counter);
+            Ok((counter == 1).then_some(()))
+        });
+        assert_eq!(rejected, Err(AkitaError::FoldOverflow { level: 1 }));
+        assert_eq!(probed, vec![0]);
+
+        let mut probed = Vec::new();
+        let accepted = accepted_fold_response(FoldResponseSearch::OneShot, 1, 4, |counter| {
+            probed.push(counter);
+            Ok(Some(counter))
+        });
+        assert_eq!(accepted, Ok((0, 0)));
+        assert_eq!(probed, vec![0]);
+
+        // The same probe under a grinding search retries and accepts counter 1.
+        let grind = accepted_fold_response(FoldResponseSearch::Grind, 1, 4, |counter| {
+            Ok((counter == 1).then_some(()))
+        });
+        assert_eq!(grind, Ok((1, ())));
     }
 
     #[test]

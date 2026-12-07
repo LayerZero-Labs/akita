@@ -775,7 +775,7 @@ pub fn verifier_context(_state: &mut VerifierChannel<'_>, record: ProtocolContex
 #[cfg(feature = "prover")]
 pub struct FoldPreview {
     state: ProverChannel,
-    nonce: u32,
+    counter: u32,
     work: Option<FoldWork>,
 }
 
@@ -784,7 +784,7 @@ pub struct FoldPreview {
 /// argument bytes the work sent.
 #[cfg(feature = "prover")]
 pub struct FoldWork {
-    nonce: u32,
+    counter: u32,
     start: [u8; 32],
     sponge: crate::TranscriptSponge,
     argument: Vec<u8>,
@@ -803,7 +803,7 @@ impl FoldWork {
     /// The fold-response nonce this work follows.
     #[must_use]
     pub const fn nonce(&self) -> u32 {
-        self.nonce
+        self.counter
     }
 
     /// Carry the work to the live channel, which has just sent the same
@@ -842,6 +842,25 @@ impl FoldPreview {
     /// live channel will when it sends the nonce.
     #[must_use]
     pub fn new(state: &ProverChannel, nonce: u32) -> Self {
+        let mut preview = Self::detached(state, nonce);
+        preview
+            .state
+            .public_message_as(&NonceAtom::new(nonce), |nonce| nonce.word());
+        preview
+    }
+
+    /// Copy the public state for a one-shot fold response, which sends no
+    /// nonce: its counter is 0 and nothing is absorbed before the proof of
+    /// work.
+    ///
+    /// Extension seam: zero knowledge (akita#120). Only a run with `nonce_bits = 0`
+    /// previews this way, and `main` schedules none.
+    #[must_use]
+    pub fn one_shot(state: &ProverChannel) -> Self {
+        Self::detached(state, 0)
+    }
+
+    fn detached(state: &ProverChannel, counter: u32) -> Self {
         // The preview draws no private randomness and its sponge is replaced
         // by the live one, so it takes a fixed seed instead of OS entropy and
         // derives the session identifier once.
@@ -849,11 +868,9 @@ impl FoldPreview {
         let mut detached =
             ProverChannel::new_with_seed(&PREVIEW_SESSION, &BytesMsg(Vec::new()), [0; 32]);
         detached.duplex_sponge_state = state.duplex_sponge_state.clone();
-        let mut state = detached;
-        state.public_message_as(&NonceAtom::new(nonce), |nonce| nonce.word());
         Self {
-            state,
-            nonce,
+            state: detached,
+            counter,
             work: None,
         }
     }
@@ -876,7 +893,7 @@ impl FoldPreview {
         jolt_transcript::ProverTranscript::grind(&mut self.state, bits)
             .map_err(|_| AkitaError::InvalidSetup("fold preview proof of work failed".into()))?;
         self.work = Some(FoldWork {
-            nonce: self.nonce,
+            counter: self.counter,
             start,
             sponge: self.state.duplex_sponge_state.clone(),
             argument: self.state.narg_string().to_vec(),
