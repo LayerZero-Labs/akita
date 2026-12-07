@@ -20,20 +20,14 @@ use jolt_field::solinas::parallel::*;
 const PARALLEL_SAMPLING_WORK_THRESHOLD: usize = 1 << 14;
 
 struct IndexedChallengeWorker {
-    prefix: IndexedXofPrefix,
     cursor: XofCursor,
     scratch: SignedSparseScratch,
     policy: ChallengePolicy,
 }
 
 impl IndexedChallengeWorker {
-    fn new(
-        prefix: &IndexedXofPrefix,
-        cfg: &SparseChallengeConfig,
-        policy: &ChallengePolicy,
-    ) -> Result<Self, AkitaError> {
+    fn new(cfg: &SparseChallengeConfig, policy: &ChallengePolicy) -> Result<Self, AkitaError> {
         Ok(Self {
-            prefix: prefix.clone(),
             cursor: XofCursor::new(),
             scratch: SignedSparseScratch::try_new(cfg.weight())?,
             policy: policy.clone(),
@@ -45,9 +39,9 @@ impl IndexedChallengeWorker {
         coordinate_index: u64,
         ring_d: usize,
         cfg: &SparseChallengeConfig,
+        reset_cursor: &impl Fn(&mut XofCursor, u64),
     ) -> Result<SparseChallenge, AkitaError> {
-        self.cursor
-            .reset_indexed_prefix(&self.prefix, coordinate_index);
+        reset_cursor(&mut self.cursor, coordinate_index);
         let ChallengePolicy::OperatorNorm { threshold, table } = &self.policy else {
             self.scratch
                 .sample(&mut self.cursor, ring_d, cfg.count_pm1, cfg.count_pm2)?;
@@ -68,6 +62,19 @@ impl IndexedChallengeWorker {
             "operator-norm rejection exceeded {MAX_OP_NORM_ATTEMPTS} attempts at coordinate {coordinate_index}"
         )))
     }
+
+    #[cfg(test)]
+    fn sample_from_prefix(
+        &mut self,
+        prefix: &IndexedXofPrefix,
+        coordinate_index: u64,
+        ring_d: usize,
+        cfg: &SparseChallengeConfig,
+    ) -> Result<SparseChallenge, AkitaError> {
+        self.sample(coordinate_index, ring_d, cfg, &|cursor, index| {
+            cursor.reset_indexed_prefix(prefix, index);
+        })
+    }
 }
 
 /// Sample `n` sparse challenges, coordinate `i` from its own SHAKE256 stream
@@ -85,8 +92,9 @@ impl IndexedChallengeWorker {
 ///
 /// Rejects dimensions above 2048, invalid configurations or norm policies,
 /// roots of the wrong length, unrepresentable output sizes, failed allocation,
-/// and exhausted norm-filter attempts. An empty draw validates the dimension
-/// and configuration, then returns without consuming or checking the root.
+/// and exhausted norm-filter attempts. An empty draw validates the dimension,
+/// configuration, and norm policy, then returns without consuming or checking
+/// the root.
 pub fn sample_indexed_challenges_from_seed(
     seed: &[u8],
     ring_d: usize,
@@ -102,15 +110,30 @@ pub fn sample_indexed_challenges_from_seed(
     cfg.validate_dyn(ring_d).map_err(|error| {
         AkitaError::InvalidInput(format!("invalid sparse challenge config: {error}"))
     })?;
+    let policy = ChallengePolicy::new(ring_d, cfg, rejection)?;
     if n == 0 {
         return Ok(Vec::new());
     }
     let _: u64 = u64::try_from(n - 1).map_err(|_| {
         AkitaError::InvalidSetup("sparse challenge coordinate index exceeds u64".into())
     })?;
-    let policy = ChallengePolicy::new(ring_d, cfg, rejection)?;
     let prefix =
         IndexedXofPrefix::new(seed).map_err(|message| AkitaError::InvalidSetup(message.into()))?;
+    sample_indexed_challenges_with_streams(ring_d, n, cfg, &policy, |cursor, coordinate_index| {
+        cursor.reset_indexed_prefix(&prefix, coordinate_index);
+    })
+}
+
+fn sample_indexed_challenges_with_streams<F>(
+    ring_d: usize,
+    n: usize,
+    cfg: &SparseChallengeConfig,
+    policy: &ChallengePolicy,
+    reset_cursor: F,
+) -> Result<Vec<SparseChallenge>, AkitaError>
+where
+    F: Fn(&mut XofCursor, u64) + Sync,
+{
     let mut challenges = Vec::new();
     challenges.try_reserve_exact(n).map_err(|_| {
         AkitaError::InvalidInput("indexed sparse challenge allocation failed".into())
@@ -130,26 +153,26 @@ pub fn sample_indexed_challenges_from_seed(
                 |worker, (index, challenge)| {
                     let worker = match worker {
                         Some(worker) => worker,
-                        None => worker.insert(IndexedChallengeWorker::new(&prefix, cfg, &policy)?),
+                        None => worker.insert(IndexedChallengeWorker::new(cfg, policy)?),
                     };
                     let coordinate_index = u64::try_from(index).map_err(|_| {
                         AkitaError::InvalidSetup(
                             "sparse challenge coordinate index exceeds u64".into(),
                         )
                     })?;
-                    *challenge = worker.sample(coordinate_index, ring_d, cfg)?;
+                    *challenge = worker.sample(coordinate_index, ring_d, cfg, &reset_cursor)?;
                     Ok::<_, AkitaError>(())
                 },
             )?;
             return Ok(challenges);
         }
     }
-    let mut worker = IndexedChallengeWorker::new(&prefix, cfg, &policy)?;
+    let mut worker = IndexedChallengeWorker::new(cfg, policy)?;
     for index in 0..n {
         let coordinate_index = u64::try_from(index).map_err(|_| {
             AkitaError::InvalidSetup("sparse challenge coordinate index exceeds u64".into())
         })?;
-        challenges.push(worker.sample(coordinate_index, ring_d, cfg)?);
+        challenges.push(worker.sample(coordinate_index, ring_d, cfg, &reset_cursor)?);
     }
     Ok(challenges)
 }
@@ -287,9 +310,9 @@ mod tests {
         let prefix = IndexedXofPrefix::new(&seed).unwrap();
         let expected = (0..challenge_count)
             .map(|index| {
-                IndexedChallengeWorker::new(&prefix, &cfg, &policy)
+                IndexedChallengeWorker::new(&cfg, &policy)
                     .unwrap()
-                    .sample(index as u64, ring_d, &cfg)
+                    .sample_from_prefix(&prefix, index as u64, ring_d, &cfg)
                     .unwrap()
             })
             .collect::<Vec<_>>();
@@ -299,36 +322,65 @@ mod tests {
 
     #[test]
     fn reprogramming_one_coordinate_leaves_every_other_coordinate_unchanged() {
-        let ring_d = 64;
-        let cfg = SparseChallengeConfig::production_for_ring_dim(ring_d).unwrap();
         let seed = [23u8; 32];
         let alternate_seed = [29u8; 32];
-        let before = sample_indexed_challenges_from_seed(&seed, ring_d, 12, &cfg, None).unwrap();
-        let policy = ChallengePolicy::new(ring_d, &cfg, None).unwrap();
         let prefix = IndexedXofPrefix::new(&seed).unwrap();
         let alternate_prefix = IndexedXofPrefix::new(&alternate_seed).unwrap();
-        let alternate_answer = IndexedChallengeWorker::new(&alternate_prefix, &cfg, &policy)
-            .unwrap()
-            .sample(7, ring_d, &cfg)
-            .unwrap();
-        assert_ne!(alternate_answer, before[7]);
+        let reprogrammed = 7usize;
 
-        let mut worker = IndexedChallengeWorker::new(&prefix, &cfg, &policy).unwrap();
-        let forked = (0..before.len())
-            .map(|index| {
-                if index == 7 {
-                    Ok(alternate_answer.clone())
-                } else {
-                    worker.sample(index as u64, ring_d, &cfg)
+        let batch_sizes: &[usize] = if cfg!(feature = "parallel") {
+            &[12, 400]
+        } else {
+            &[12]
+        };
+
+        for (ring_d, cfg, rejection) in [
+            (
+                64,
+                SparseChallengeConfig::production_for_ring_dim(64).unwrap(),
+                None,
+            ),
+            (
+                64,
+                D64_SELECTIVE_L2_CHALLENGE_CONFIG,
+                Some(OperatorNormRejection::D64_SELECTIVE_L2),
+            ),
+        ] {
+            let policy = ChallengePolicy::new(ring_d, &cfg, rejection).unwrap();
+            let expected_reprogrammed = IndexedChallengeWorker::new(&cfg, &policy)
+                .unwrap()
+                .sample_from_prefix(&alternate_prefix, reprogrammed as u64, ring_d, &cfg)
+                .unwrap();
+
+            for &batch_size in batch_sizes {
+                let before =
+                    sample_indexed_challenges_from_seed(&seed, ring_d, batch_size, &cfg, rejection)
+                        .unwrap();
+                let forked = sample_indexed_challenges_with_streams(
+                    ring_d,
+                    before.len(),
+                    &cfg,
+                    &policy,
+                    |cursor, coordinate_index| {
+                        let chosen = if coordinate_index == reprogrammed as u64 {
+                            &alternate_prefix
+                        } else {
+                            &prefix
+                        };
+                        cursor.reset_indexed_prefix(chosen, coordinate_index);
+                    },
+                )
+                .unwrap();
+
+                assert_eq!(forked.len(), before.len());
+                for index in 0..forked.len() {
+                    if index == reprogrammed {
+                        assert_ne!(forked[index], before[index]);
+                        assert_eq!(forked[index], expected_reprogrammed);
+                    } else {
+                        assert_eq!(forked[index], before[index]);
+                    }
                 }
-            })
-            .collect::<Result<Vec<_>, AkitaError>>()
-            .unwrap();
-        for index in 0..forked.len() {
-            if index == 7 {
-                assert_ne!(forked[index], before[index]);
-            } else {
-                assert_eq!(forked[index], before[index]);
             }
         }
     }
@@ -355,9 +407,9 @@ mod tests {
             let prefix = IndexedXofPrefix::new(&seed).unwrap();
             let individual = (0..8)
                 .map(|index| {
-                    IndexedChallengeWorker::new(&prefix, &cfg, &policy)
+                    IndexedChallengeWorker::new(&cfg, &policy)
                         .unwrap()
-                        .sample(index, ring_d, &cfg)
+                        .sample_from_prefix(&prefix, index, ring_d, &cfg)
                         .unwrap()
                 })
                 .collect::<Vec<_>>();
@@ -382,9 +434,9 @@ mod tests {
                 .unwrap();
         let policy = ChallengePolicy::new(ring_d, &cfg, None).unwrap();
         let prefix = IndexedXofPrefix::new(&seed).unwrap();
-        let mut worker = IndexedChallengeWorker::new(&prefix, &cfg, &policy).unwrap();
+        let mut worker = IndexedChallengeWorker::new(&cfg, &policy).unwrap();
         let sequential = (0..challenge_count)
-            .map(|index| worker.sample(index as u64, ring_d, &cfg))
+            .map(|index| worker.sample_from_prefix(&prefix, index as u64, ring_d, &cfg))
             .collect::<Result<Vec<_>, _>>()
             .unwrap();
         assert_eq!(parallel, sequential);
@@ -421,14 +473,20 @@ mod tests {
                 Err(AkitaError::InvalidSetup(_))
             ));
         }
-        assert!(sample_indexed_challenges_from_seed(
-            &[0; 32],
-            64,
-            1,
-            &cfg,
-            Some(OperatorNormRejection::D128_SELECTIVE_L2)
-        )
-        .is_err());
+        for n in [0, 1] {
+            for mismatched_cfg in [&cfg, &D64_SELECTIVE_L2_CHALLENGE_CONFIG] {
+                assert!(matches!(
+                    sample_indexed_challenges_from_seed(
+                        &[0; 32],
+                        64,
+                        n,
+                        mismatched_cfg,
+                        Some(OperatorNormRejection::D128_SELECTIVE_L2),
+                    ),
+                    Err(AkitaError::InvalidSetup(_))
+                ));
+            }
+        }
         assert!(sample_indexed_challenges_from_seed(&[0; 32], 64, usize::MAX, &cfg, None).is_err());
         let overflow = SparseChallengeConfig {
             count_pm1: usize::MAX,
@@ -438,5 +496,14 @@ mod tests {
         assert!(sample_indexed_challenges_from_seed(&[], 64, 0, &cfg, None)
             .unwrap()
             .is_empty());
+        assert!(sample_indexed_challenges_from_seed(
+            &[],
+            64,
+            0,
+            &D64_SELECTIVE_L2_CHALLENGE_CONFIG,
+            Some(OperatorNormRejection::D64_SELECTIVE_L2),
+        )
+        .unwrap()
+        .is_empty());
     }
 }
