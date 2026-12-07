@@ -405,3 +405,228 @@ fn randomness_columns_sit_at_hand_computed_offsets() {
         expected
     );
 }
+
+fn hiding_test_setup(required_rings: usize) -> (AkitaExpandedSetup<F>, usize) {
+    let len = (required_rings * TEST_D).next_power_of_two();
+    let setup = AkitaExpandedSetup::from_trusted_seed_derived_parts_unchecked(
+        AkitaSetupDescriptor {
+            max_num_vars: 0,
+            max_num_batched_polys: 0,
+            num_field_elements: len,
+            setup_seed: [0u8; 32].into(),
+        },
+        FlatMatrix::from_flat_data((0..len).map(|idx| test_scalar(211 + idx as u128)).collect()),
+    );
+    (setup, len)
+}
+
+fn boolean_point(bits: usize, index: usize) -> Vec<F> {
+    (0..bits)
+        .map(|bit| {
+            if (index >> bit) & 1 == 1 {
+                F::one()
+            } else {
+                F::zero()
+            }
+        })
+        .collect()
+}
+
+/// Reduced `SetupQuery::native_terms` matches reduced direct scans for both B
+/// and D hiding randomness, including one-hot randomness lanes and descriptor
+/// round-trips.
+#[test]
+fn reduced_native_setup_query_matches_direct_scan_with_hiding_randomness() {
+    use akita_types::setup_claims::{
+        SetupBatchStatement, SetupClaim, SetupPolynomialId, SetupQuery,
+    };
+
+    let alpha = test_scalar(3);
+    let coeff_bits = TEST_D.trailing_zeros() as usize;
+    let coeff_point = (0..coeff_bits)
+        .map(|bit| test_scalar(401 + bit as u128))
+        .collect::<Vec<_>>();
+    let b_lane = |bits: usize, _: &WitnessLayout| boolean_point(bits, 60);
+    let d_lane = |bits: usize, _: &WitnessLayout| boolean_point(bits, 63);
+
+    for (label, relation_point) in [
+        ("generic", None),
+        ("B-lane-60", Some(&b_lane as RelationPointFn<'_>)),
+        ("D-lane-63", Some(&d_lane as RelationPointFn<'_>)),
+    ] {
+        let make_plan = || multi_claim_hiding_plan(relation_point).0;
+        let plan = make_plan();
+        let (setup, len) = hiding_test_setup(plan.required());
+        let domain = SetupPolynomialId::new::<F, F>(&setup, len).unwrap();
+        let functional = PreparedCoefficientFunctional::ReducedEvaluation {
+            alpha,
+            coefficient_point: coeff_point.clone().into(),
+        };
+        let direct = DirectScan::new(make_plan(), functional.clone())
+            .unwrap()
+            .evaluate_direct(&setup)
+            .unwrap();
+        assert_ne!(direct, F::zero(), "{label} direct scan must be nonzero");
+
+        let query = SetupQuery::contribution(make_plan(), functional).unwrap();
+        let required = query.compilation_bytes(&domain, TEST_D).unwrap();
+        let mut budget = required;
+        let compiled = query.compile(&domain, TEST_D, Some(&mut budget)).unwrap();
+        assert_eq!(budget, 0);
+        let compiled_eval = (0..len).fold(F::zero(), |sum, flat| {
+            let weight = compiled.iter().fold(F::zero(), |acc, term| {
+                acc + term.coefficient()[flat % TEST_D] * term.index_weight(flat / TEST_D)
+            });
+            sum + weight * setup.shared_matrix().as_field_slice()[flat]
+        });
+        assert_eq!(compiled_eval, direct, "{label} compiled native terms");
+
+        let batch = SetupBatchStatement::new(
+            domain.clone(),
+            TEST_D,
+            vec![SetupClaim::new(domain.clone(), query.clone(), direct).unwrap()],
+        )
+        .unwrap();
+        crate::setup_batch::decide_setup_batch(&setup, &batch, &[F::one()]).unwrap();
+        let bytes = batch.descriptor_bytes::<F>().unwrap();
+        let decoded =
+            SetupBatchStatement::<F>::from_descriptor_bytes::<F>(&bytes, &domain).unwrap();
+        crate::setup_batch::decide_setup_batch(&setup, &decoded, &[F::one()]).unwrap();
+
+        let eval_point = (0..domain.num_variables())
+            .map(|bit| test_scalar(701 + bit as u128))
+            .collect::<Vec<_>>();
+        let expected_weight = query.evaluate_weight(&domain, &eval_point).unwrap();
+        assert_eq!(
+            decoded.claims()[0]
+                .query()
+                .evaluate_weight(&domain, &eval_point)
+                .unwrap(),
+            expected_weight,
+            "{label} reduced descriptor round-trip"
+        );
+        if label == "D-lane-63" {
+            let (d_row, &row_weight) = plan
+                .d_weights()
+                .iter()
+                .enumerate()
+                .find(|(_, weight)| !weight.is_zero())
+                .unwrap();
+            let flat = (d_row * 10 + 8) * TEST_D;
+            let point = boolean_point(domain.num_variables(), flat);
+            let reduced_coeff0 = akita_types::prepare_reduced_role_coefficient_state(
+                &plan,
+                TEST_D,
+                alpha,
+                &coeff_point,
+            )
+            .unwrap()
+            .functional[0];
+            let expected = row_weight * reduced_coeff0;
+            assert_ne!(expected, F::zero());
+            assert_eq!(query.evaluate_weight(&domain, &point).unwrap(), expected);
+            assert_eq!(
+                decoded.claims()[0]
+                    .query()
+                    .evaluate_weight(&domain, &point)
+                    .unwrap(),
+                expected
+            );
+        }
+    }
+}
+
+/// Lifted `SetupQuery` round-trips through a canonical `SetupBatchStatement`
+/// descriptor without losing either B or D hiding randomness terms.
+#[test]
+fn lifted_setup_query_descriptor_round_trip_preserves_hiding_randomness() {
+    use akita_types::setup_claims::{
+        SetupBatchStatement, SetupClaim, SetupPolynomialId, SetupQuery,
+    };
+
+    let alpha = test_scalar(3);
+    let b_lane = |bits: usize, _: &WitnessLayout| boolean_point(bits, 60);
+    let d_lane = |bits: usize, _: &WitnessLayout| boolean_point(bits, 63);
+
+    for (label, relation_point) in [
+        ("generic", None),
+        ("B-lane-60", Some(&b_lane as RelationPointFn<'_>)),
+        ("D-lane-63", Some(&d_lane as RelationPointFn<'_>)),
+    ] {
+        let make_plan = || multi_claim_hiding_plan(relation_point).0;
+        let plan = make_plan();
+        let (setup, len) = hiding_test_setup(plan.required());
+        let domain = SetupPolynomialId::new::<F, F>(&setup, len).unwrap();
+        let functional = PreparedCoefficientFunctional::LiftedPower { alpha };
+        let direct = DirectScan::new(make_plan(), functional.clone())
+            .unwrap()
+            .evaluate_direct(&setup)
+            .unwrap();
+        assert_ne!(
+            direct,
+            F::zero(),
+            "{label} lifted direct scan must be nonzero"
+        );
+
+        let lifted_query = SetupQuery::contribution(make_plan(), functional).unwrap();
+        let batch = SetupBatchStatement::new(
+            domain.clone(),
+            TEST_D,
+            vec![SetupClaim::new(domain.clone(), lifted_query.clone(), direct).unwrap()],
+        )
+        .unwrap();
+        let bytes = batch.descriptor_bytes::<F>().unwrap();
+        let decoded =
+            SetupBatchStatement::<F>::from_descriptor_bytes::<F>(&bytes, &domain).unwrap();
+        crate::setup_batch::decide_setup_batch(&setup, &decoded, &[F::one()]).unwrap();
+        let decoded_query = decoded.claims()[0].query();
+
+        let eval_point = (0..domain.num_variables())
+            .map(|bit| test_scalar(901 + bit as u128))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            decoded_query.evaluate_weight(&domain, &eval_point).unwrap(),
+            lifted_query.evaluate_weight(&domain, &eval_point).unwrap(),
+            "{label} lifted descriptor round-trip weight"
+        );
+
+        if label == "D-lane-63" {
+            let (d_row, &row_weight) = plan
+                .d_weights()
+                .iter()
+                .enumerate()
+                .find(|(_, weight)| !weight.is_zero())
+                .unwrap();
+            let point = boolean_point(domain.num_variables(), (d_row * 10 + 8) * TEST_D);
+            assert_eq!(
+                lifted_query.evaluate_weight(&domain, &point).unwrap(),
+                row_weight
+            );
+            assert_eq!(
+                decoded_query.evaluate_weight(&domain, &point).unwrap(),
+                row_weight
+            );
+        }
+        if label == "B-lane-60" {
+            let physical_b = plan.groups()[0].physical_b();
+            let (b_row, &row_weight) = physical_b
+                .logical_row_weights()
+                .iter()
+                .enumerate()
+                .find(|(_, weight)| !weight.is_zero())
+                .unwrap();
+            let width = physical_b.physical_input_width();
+            let col = physical_b.geometry().message_input_width();
+            assert_eq!((width, col), (19, 16));
+            let point = boolean_point(domain.num_variables(), (b_row * width + col) * TEST_D);
+            assert_eq!(
+                lifted_query.evaluate_weight(&domain, &point).unwrap(),
+                row_weight
+            );
+            assert_eq!(
+                decoded_query.evaluate_weight(&domain, &point).unwrap(),
+                row_weight
+            );
+        }
+    }
+}

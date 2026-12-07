@@ -509,24 +509,65 @@ fn inherited_chunks_keep_the_entire_tail_in_the_last_owner() {
     let mut shape = WitnessChunkShape {
         body_lengths: [0; MAX_WITNESS_CHUNKS],
         num_chunks: 2,
-        tail_prefix_len: 0,
-        tail_alignment: 1,
-        tail_len: 5,
-        tail_suffix_alignment: 1,
+        tail: WitnessTailShape::from_len(5),
     };
     shape.body_lengths[..2].copy_from_slice(&[7, 10]);
     assert_eq!(shape.align(8, 2).unwrap(), (29, vec![1, 4]));
     assert_eq!(shape.align(8, 1).unwrap(), (29, vec![]));
     assert!(shape.align(8, 4).is_err());
     assert!(shape.align(0, 2).is_err());
-    shape.tail_prefix_len = 3;
-    shape.tail_alignment = 16;
-    shape.tail_len = 8;
+    let mut tail = WitnessTailShape::default();
+    tail.push_len(3).unwrap();
+    tail.push_step(16, 8).unwrap();
+    shape.tail = tail;
     assert_eq!(shape.align(8, 2).unwrap(), (40, vec![1, 5]));
-    shape.tail_suffix_alignment = 32;
+    shape.tail.push_align(32).unwrap();
     assert_eq!(shape.align(8, 2).unwrap(), (64, vec![1, 8]));
+    // Replaying a second, larger alignment (e.g. randomness after compression)
+    // realigns at the repositioned cursor rather than freezing compact padding.
+    let mut multi_align = WitnessTailShape::default();
+    multi_align.push_step(64, 16).unwrap();
+    multi_align.push_step(128, 128).unwrap();
+    assert_eq!(multi_align.apply(0).unwrap(), 256);
+    assert_eq!(multi_align.apply(64).unwrap(), 256);
+    assert_eq!(multi_align.apply(128).unwrap(), 384);
     shape.body_lengths[0] = usize::MAX;
     assert!(shape.align(8, 2).is_err());
+}
+
+fn set_group_b_randomness(group: &mut crate::GroupOpenPhaseParams, randomness_columns: usize) {
+    group.profile.randomness_columns = randomness_columns;
+    let width = group
+        .profile
+        .derive_slice_geometry()
+        .unwrap()
+        .physical_input_width();
+    let outer = group.profile.outer.matrix;
+    group.profile.outer.matrix = crate::OuterCommitMatrixParams::new_unchecked(
+        outer.security_policy(),
+        outer.sis_table_key().table_digest,
+        outer.sis_modulus_profile(),
+        outer.output_rank(),
+        width,
+        outer.coeff_linf_bound(),
+        outer.ring_dimension(),
+    );
+}
+
+fn set_level_d_randomness(params: &mut CommittedGroupParams, randomness_columns: usize) {
+    let old = params.open_randomness_columns;
+    params.open_randomness_columns = randomness_columns;
+    let open = params.open().matrix;
+    let base_width = open.input_width() - old;
+    params.open_matrix = crate::OpenCommitMatrixParams::new_unchecked(
+        open.security_policy(),
+        open.sis_table_key().table_digest,
+        open.sis_modulus_profile(),
+        open.output_rank(),
+        base_width + randomness_columns,
+        open.coeff_linf_bound(),
+        open.ring_dimension(),
+    );
 }
 
 #[test]
@@ -549,30 +590,214 @@ fn pending_chunk_shape_matches_grouped_successor_alignment() {
                 akita_challenges::SparseChallengeConfig::production_for_ring_dim(64).unwrap();
         }
         params.set_precommitted_groups(preceding).unwrap();
-        for chunks in [1, 2, 8] {
-            params.successor_block_len = None;
-            let geometry = RelationWitnessGeometry::for_level(&params, &opening, 1).unwrap();
-            let plan = RelationQuotientPlan::quotient_lift(3).unwrap();
-            let compact = WitnessLayout::new(&params, &opening, &geometry, chunks, plan).unwrap();
-            for block_len in [1, 64, 128, 256, 512, 1024, 4096] {
-                params.successor_block_len = (chunks > 1).then_some(block_len);
-                let padded =
-                    WitnessLayout::new(&params, &opening, &geometry, chunks, plan).unwrap();
-                padded.validate_internal_ranges().unwrap();
-                if groups == 2 && chunks == 2 && block_len == 4096 {
-                    assert_ne!(padded.tail_range().len(), compact.tail_range().len());
+        for (b_rand_pre, b_rand_own, d_rand) in [(0, 0, 0), (1, 2, 0), (0, 1, 3), (2, 1, 2)] {
+            if b_rand_pre != 0 && groups == 1 {
+                continue;
+            }
+            let mut params = params.clone();
+            if groups > 1 {
+                set_group_b_randomness(params.preceding_group_mut_for_test(0).unwrap(), b_rand_pre);
+            }
+            set_group_b_randomness(params.own_group_mut(), b_rand_own);
+            set_level_d_randomness(&mut params, d_rand);
+            for payload_mode in [
+                crate::CommitmentPayloadMode::Compressed,
+                crate::CommitmentPayloadMode::Raw,
+            ] {
+                params.payload_mode = payload_mode;
+                for chunks in [1, 2, 8] {
+                    params.successor_block_len = None;
+                    let geometry =
+                        RelationWitnessGeometry::for_level(&params, &opening, 1).unwrap();
+                    let plan = RelationQuotientPlan::quotient_lift(3).unwrap();
+                    let compact =
+                        WitnessLayout::new(&params, &opening, &geometry, chunks, plan).unwrap();
+                    for block_len in [1, 64, 128, 256, 512, 1024, 4096] {
+                        params.successor_block_len = (chunks > 1).then_some(block_len);
+                        let padded =
+                            WitnessLayout::new(&params, &opening, &geometry, chunks, plan).unwrap();
+                        padded.validate_internal_ranges().unwrap();
+                        if b_rand_pre == 0
+                            && b_rand_own == 0
+                            && d_rand == 0
+                            && payload_mode == crate::CommitmentPayloadMode::Compressed
+                            && groups == 2
+                            && chunks == 2
+                            && block_len == 4096
+                        {
+                            assert_ne!(padded.tail_range().len(), compact.tail_range().len());
+                        }
+                        assert_eq!(
+                            compact
+                                .chunk_shape()
+                                .unwrap()
+                                .align(block_len, chunks)
+                                .unwrap()
+                                .0,
+                            padded.live_coeff_len(),
+                            "groups={groups}, rand=({b_rand_pre},{b_rand_own},{d_rand}), mode={payload_mode:?}, chunks={chunks}, block={block_len}"
+                        );
+                    }
                 }
-                assert_eq!(
-                    compact
-                        .chunk_shape()
-                        .unwrap()
-                        .align(block_len, chunks)
-                        .unwrap()
-                        .0,
-                    padded.live_coeff_len(),
-                    "groups={groups}, chunks={chunks}, block={block_len}"
-                );
             }
         }
+    }
+}
+
+/// Regression for compressed q128 two-group layout where moving `first_f`
+/// changes the alignment padding before a 128-coefficient B randomness ring:
+/// both compact and padded pre-randomness endpoints round to the same B
+/// boundary, so `chunk_shape().align(...)` must replay randomness alignment
+/// rather than adding the compact tail length.
+#[test]
+fn chunk_shape_replays_randomness_alignment_on_compressed_q128_two_group_boundary() {
+    use crate::{
+        GroupCommitPhaseParams, GroupOpenPhaseParams, GroupOpeningPlan, OpeningClaimsLayout,
+        OuterCommitMatrixParams, PolynomialGroupLayout, SisModulusProfileId,
+    };
+    use akita_challenges::SparseChallengeConfig;
+
+    let build_group = |d_a: usize, d_b: usize, depth_open: usize| {
+        let mut lp = CommittedGroupParams::params_only(
+            SisModulusProfileId::Q128Offset6A23801F,
+            d_a,
+            1,
+            1,
+            1,
+            3,
+            SparseChallengeConfig::production_for_ring_dim(d_a).unwrap(),
+        )
+        .with_decomp(2, 2, 1, 1, 2)
+        .unwrap();
+        lp.own_group_mut().opening.num_digits_open = depth_open;
+        let inner = lp.inner().matrix;
+        let inner_bound = crate::sis::rounded_up_role_a_inf_norm(
+            inner.security_policy(),
+            inner.sis_table_key().unwrap().table_digest,
+            inner.sis_modulus_profile(),
+            d_a,
+            lp.open().digits.log_basis,
+            &lp.fold_challenge_config(),
+            lp.num_digits_fold(),
+            lp.witness_chunk.num_chunks,
+        )
+        .unwrap();
+        lp.own_group_mut().profile.inner.matrix = crate::InnerCommitMatrixParams::new_unchecked(
+            inner.security_policy(),
+            inner.sis_table_key().unwrap().table_digest,
+            inner.sis_modulus_profile(),
+            inner.output_rank(),
+            inner.input_width(),
+            inner_bound,
+            d_a,
+        );
+        let outer = lp.outer().matrix;
+        lp.own_group_mut().profile.outer.matrix = OuterCommitMatrixParams::new_unchecked(
+            outer.security_policy(),
+            outer.sis_table_key().table_digest,
+            outer.sis_modulus_profile(),
+            outer.output_rank(),
+            outer.input_width() * (d_a / d_b),
+            3,
+            d_b,
+        );
+        let open = lp.open().matrix;
+        lp.open_matrix = crate::OpenCommitMatrixParams::new_unchecked(
+            open.security_policy(),
+            open.sis_table_key().table_digest,
+            open.sis_modulus_profile(),
+            open.output_rank(),
+            depth_open * (d_a / 64),
+            open.coeff_linf_bound(),
+            64,
+        );
+        lp
+    };
+
+    let precommit_lp = build_group(64, 64, 2);
+    let precommit = GroupOpenPhaseParams {
+        setup_natural_len: None,
+        profile: GroupCommitPhaseParams::from_params_unchecked_for_test(
+            PolynomialGroupLayout::new(4, 1),
+            &precommit_lp,
+        ),
+        opening: GroupOpeningPlan::evaluation_trace(
+            precommit_lp.fold_challenge_config(),
+            precommit_lp.open().digits.log_basis,
+            precommit_lp.open().digits.num_digits,
+            precommit_lp.num_digits_fold(),
+        ),
+    };
+
+    let mut params = build_group(128, 128, 1);
+    params.payload_mode = crate::CommitmentPayloadMode::Compressed;
+    params.set_precommitted_groups(vec![precommit]).unwrap();
+    set_group_b_randomness(params.own_group_mut(), 1);
+    let open = params.open().matrix;
+    params.open_matrix = crate::OpenCommitMatrixParams::new_unchecked(
+        open.security_policy(),
+        open.sis_table_key().table_digest,
+        open.sis_modulus_profile(),
+        open.output_rank(),
+        params.open().digits.num_digits * (128 / 64) + precommit_lp.open().digits.num_digits,
+        open.coeff_linf_bound(),
+        64,
+    );
+
+    let opening = OpeningClaimsLayout::from_root_groups(
+        &[PolynomialGroupLayout::new(4, 1)],
+        PolynomialGroupLayout::new(4, 1),
+    )
+    .unwrap();
+    let geometry = RelationWitnessGeometry::for_level(&params, &opening, 1).unwrap();
+    let plan = RelationQuotientPlan::quotient_lift(5).unwrap();
+
+    params.successor_block_len = None;
+    let compact = WitnessLayout::new(&params, &opening, &geometry, 2, plan).unwrap();
+    let compact_b_start = compact.randomness().outer(1).start;
+    assert_eq!(compact.randomness().outer(1).len(), 128);
+
+    for block_len in [64, 128, 256, 512, 1024, 4096] {
+        params.successor_block_len = Some(block_len);
+        let padded = WitnessLayout::new(&params, &opening, &geometry, 2, plan).unwrap();
+        padded.validate_internal_ranges().unwrap();
+        let (predicted_len, predicted_ends) =
+            compact.chunk_shape().unwrap().align(block_len, 2).unwrap();
+        assert_eq!(
+            predicted_len,
+            padded.live_coeff_len(),
+            "block_len={block_len}"
+        );
+        assert_eq!(
+            predicted_ends.last().copied(),
+            Some(padded.live_coeff_len().div_ceil(block_len))
+        );
+        if block_len == 128 {
+            // Both compact and padded pre-randomness endpoints round to the
+            // same 128-coefficient B randomness boundary.
+            assert_eq!(padded.randomness().outer(1).start, compact_b_start);
+            assert_eq!(padded.live_coeff_len(), compact.live_coeff_len());
+        }
+    }
+
+    // Also verify with nonzero D randomness alongside the B randomness ring.
+    set_level_d_randomness(&mut params, 2);
+    let geometry = RelationWitnessGeometry::for_level(&params, &opening, 1).unwrap();
+    params.successor_block_len = None;
+    let compact = WitnessLayout::new(&params, &opening, &geometry, 2, plan).unwrap();
+    for block_len in [64, 128, 256, 512, 1024, 4096] {
+        params.successor_block_len = Some(block_len);
+        let padded = WitnessLayout::new(&params, &opening, &geometry, 2, plan).unwrap();
+        padded.validate_internal_ranges().unwrap();
+        assert_eq!(
+            compact
+                .chunk_shape()
+                .unwrap()
+                .align(block_len, 2)
+                .unwrap()
+                .0,
+            padded.live_coeff_len(),
+            "with D randomness, block_len={block_len}"
+        );
     }
 }

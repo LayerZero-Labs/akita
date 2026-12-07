@@ -189,15 +189,29 @@ impl<E: Field> SetupIndexWeightMle<E> {
     }
 }
 
-fn append_d_tensors<E: Field>(
+pub(crate) struct RoleSetupTensors<E: Field> {
+    pub(crate) message: Vec<EqPairTensorFamily<E>>,
+    pub(crate) randomness: Vec<EqPairTensorFamily<E>>,
+}
+
+impl<E: Field> RoleSetupTensors<E> {
+    pub(crate) fn into_all(mut self) -> Vec<EqPairTensorFamily<E>> {
+        self.message.extend(self.randomness);
+        self.message
+    }
+}
+
+pub(crate) fn build_group_d_setup_tensors<E: Field>(
     plan: &SetupContributionPlan<E>,
     group: &SetupContributionGroupPlan<E>,
-    batches: &mut Vec<ProjectedEqPairTensor<E>>,
-) -> Result<(), AkitaError> {
+) -> Result<RoleSetupTensors<E>, AkitaError> {
     if plan.d_rows() == 0 || plan.d_physical_cols() == 0 {
-        return Ok(());
+        return Ok(RoleSetupTensors {
+            message: Vec::new(),
+            randomness: Vec::new(),
+        });
     }
-    let lifted = group
+    let message = group
         .d_tensors()
         .iter()
         .map(|tensor| {
@@ -221,7 +235,38 @@ fn append_d_tensors<E: Field>(
             )
         })
         .collect::<Result<Vec<_>, _>>()?;
-    for tensor in compact_affine_unit_families(lifted, group.num_claims())?
+    Ok(RoleSetupTensors {
+        message,
+        randomness,
+    })
+}
+
+pub(crate) fn build_group_a_setup_tensors<E: Field>(
+    group: &SetupContributionGroupPlan<E>,
+) -> Result<Vec<EqPairTensorFamily<E>>, AkitaError> {
+    if group.n_a() == 0 {
+        return Ok(Vec::new());
+    }
+    group
+        .a_tensors()
+        .iter()
+        .map(|tensor| lift_role_tensor(tensor, 0, group.z_cols(), group.a_row_weights()))
+        .collect()
+}
+
+fn append_d_tensors<E: Field>(
+    plan: &SetupContributionPlan<E>,
+    group: &SetupContributionGroupPlan<E>,
+    batches: &mut Vec<ProjectedEqPairTensor<E>>,
+) -> Result<(), AkitaError> {
+    let RoleSetupTensors {
+        message,
+        randomness,
+    } = build_group_d_setup_tensors(plan, group)?;
+    if message.is_empty() && randomness.is_empty() {
+        return Ok(());
+    }
+    for tensor in compact_affine_unit_families(message, group.num_claims())?
         .into_iter()
         .chain(randomness)
     {
@@ -239,21 +284,21 @@ fn append_b_tensors<E: Field>(
     group: &SetupContributionGroupPlan<E>,
     batches: &mut Vec<ProjectedEqPairTensor<E>>,
 ) -> Result<(), AkitaError> {
-    if group.physical_b().physical_rows() == 0 {
+    let RoleSetupTensors {
+        message,
+        randomness,
+    } = build_group_b_setup_tensors(plan.relation_address_geometry(), group)?;
+    if message.is_empty() && randomness.is_empty() {
         return Ok(());
     }
-    let setup_tensors = build_group_b_setup_tensors(plan.relation_address_geometry(), group)?;
     let tensors = if group.physical_b().geometry().slice_count().is_sliced() {
-        setup_tensors
+        message
     } else {
-        compact_affine_unit_families(setup_tensors, group.num_claims())?
+        compact_affine_unit_families(message, group.num_claims())?
     };
     // The randomness families are not unit-major over claims, so they join
     // after compaction, as the D randomness does.
-    for tensor in tensors
-        .into_iter()
-        .chain(build_group_b_randomness_tensors(group)?)
-    {
+    for tensor in tensors.into_iter().chain(randomness) {
         push_projected_tensor(
             batches,
             group.b_ratio(),
@@ -268,14 +313,10 @@ fn append_a_tensors<E: Field>(
     group: &SetupContributionGroupPlan<E>,
     batches: &mut Vec<ProjectedEqPairTensor<E>>,
 ) -> Result<(), AkitaError> {
-    if group.n_a() == 0 {
+    let lifted = build_group_a_setup_tensors(group)?;
+    if lifted.is_empty() {
         return Ok(());
     }
-    let lifted = group
-        .a_tensors()
-        .iter()
-        .map(|tensor| lift_role_tensor(tensor, 0, group.z_cols(), group.a_row_weights()))
-        .collect::<Result<Vec<_>, _>>()?;
     for tensor in compact_affine_unit_families(lifted, 1)? {
         push_projected_tensor(
             batches,
@@ -289,8 +330,14 @@ fn append_a_tensors<E: Field>(
 pub(crate) fn build_group_b_setup_tensors<E: Field>(
     relation_geometry: RelationAddressGeometry,
     group: &SetupContributionGroupPlan<E>,
-) -> Result<Vec<EqPairTensorFamily<E>>, AkitaError> {
+) -> Result<RoleSetupTensors<E>, AkitaError> {
     let physical_b = &group.physical_b();
+    if physical_b.physical_rows() == 0 {
+        return Ok(RoleSetupTensors {
+            message: Vec::new(),
+            randomness: Vec::new(),
+        });
+    }
     let geometry = physical_b.geometry();
     let (b_subcolumns, _) =
         SetupProjectionGeometry::native_role_subcolumn_counts(group.role_dims())?;
@@ -405,7 +452,10 @@ pub(crate) fn build_group_b_setup_tensors<E: Field>(
             }
         }
     }
-    Ok(tensors)
+    Ok(RoleSetupTensors {
+        message: tensors,
+        randomness: build_group_b_randomness_tensors(group)?,
+    })
 }
 
 /// Setup tensors of the B hiding randomness: slice `s` reads its columns
@@ -478,7 +528,7 @@ fn rebase_relation_tensor<E: Field>(
     )
 }
 
-pub(crate) fn lift_role_tensor<E: Field>(
+fn lift_role_tensor<E: Field>(
     tensor: &EqPairTensorFamily<E>,
     left_offset: usize,
     row_stride: usize,

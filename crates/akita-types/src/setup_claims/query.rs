@@ -2,7 +2,8 @@ mod compilation;
 
 use super::{point_domain, SetupPolynomialId};
 use crate::setup_contribution::setup_index_weight::{
-    build_group_b_setup_tensors, compact_affine_unit_families, lift_role_tensor,
+    build_group_a_setup_tensors, build_group_b_setup_tensors, build_group_d_setup_tensors,
+    compact_affine_unit_families,
 };
 use crate::{
     factor_aligned_role_tensors, prepare_reduced_role_coefficient_state, project_role_tensors,
@@ -235,36 +236,10 @@ impl<E: Field> SetupQuery<E> {
         let mut terms = Vec::new();
         let mut coefficient_cache: Vec<(usize, Vec<E>)> = Vec::new();
         for group in plan.groups() {
-            let d = if plan.d_rows() == 0 || plan.d_physical_cols() == 0 {
-                Vec::new()
-            } else {
-                group
-                    .d_tensors()
-                    .iter()
-                    .map(|t| {
-                        lift_role_tensor(
-                            t,
-                            group.d_col_range().start,
-                            plan.d_physical_cols(),
-                            plan.d_weights(),
-                        )
-                    })
-                    .collect::<Result<Vec<_>, _>>()?
-            };
-            let b = if group.physical_b().physical_rows() == 0 {
-                Vec::new()
-            } else {
-                build_group_b_setup_tensors(plan.relation_address_geometry(), group)?
-            };
-            let a = if group.n_a() == 0 {
-                Vec::new()
-            } else {
-                group
-                    .a_tensors()
-                    .iter()
-                    .map(|t| lift_role_tensor(t, 0, group.z_cols(), group.a_row_weights()))
-                    .collect::<Result<Vec<_>, _>>()?
-            };
+            let d = build_group_d_setup_tensors(plan, group)?.into_all();
+            let b =
+                build_group_b_setup_tensors(plan.relation_address_geometry(), group)?.into_all();
+            let a = build_group_a_setup_tensors(group)?;
             for (dim, ratio, mut tensors) in [
                 (group.role_dims().d_d(), group.d_relation_ratio(), d),
                 (group.role_dims().d_b(), group.b_relation_ratio(), b),

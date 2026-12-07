@@ -94,3 +94,72 @@ fn opening_batch_validation_checks_every_distinct_group_in_a_repeated_run() {
         );
     }
 }
+
+#[test]
+fn precommitted_group_with_b_randomness_validates_and_rejects_mismatched_widths() {
+    const B_RANDOMNESS: usize = 3;
+    let (mut lp, batch) = address_oracle_fixture(2);
+    {
+        let precommitted = lp.preceding_group_mut_for_test(0).unwrap();
+        precommitted.profile.randomness_columns = B_RANDOMNESS;
+        let expected_b_width = precommitted
+            .profile
+            .derive_slice_geometry()
+            .unwrap()
+            .physical_input_width();
+        let outer = precommitted.profile.outer.matrix;
+        precommitted.profile.outer.matrix = crate::OuterCommitMatrixParams::new_unchecked(
+            outer.security_policy(),
+            outer.sis_table_key().table_digest,
+            outer.sis_modulus_profile(),
+            outer.output_rank(),
+            expected_b_width,
+            outer.coeff_linf_bound(),
+            outer.ring_dimension(),
+        );
+    }
+
+    assert_eq!(lp.validate_opening_batch(&batch).unwrap(), 1);
+    crate::RelationWitnessGeometry::for_level(&lp, &batch, 1).unwrap();
+
+    for delta in [-1isize, 1isize, -(B_RANDOMNESS as isize)] {
+        let mut bad = lp.clone();
+        let precommitted = bad.preceding_group_mut_for_test(0).unwrap();
+        let outer = precommitted.profile.outer.matrix;
+        let bad_width = outer.input_width().checked_add_signed(delta).unwrap();
+        precommitted.profile.outer.matrix = crate::OuterCommitMatrixParams::new_unchecked(
+            outer.security_policy(),
+            outer.sis_table_key().table_digest,
+            outer.sis_modulus_profile(),
+            outer.output_rank(),
+            bad_width,
+            outer.coeff_linf_bound(),
+            outer.ring_dimension(),
+        );
+        assert!(matches!(
+            precommitted.validate(),
+            Err(AkitaError::InvalidSetup(_))
+        ));
+        assert!(matches!(
+            bad.validate_opening_batch(&batch),
+            Err(AkitaError::InvalidSetup(_))
+        ));
+    }
+
+    let mut bad_a = lp.clone();
+    let precommitted = bad_a.preceding_group_mut_for_test(0).unwrap();
+    let inner = precommitted.profile.inner.matrix;
+    precommitted.profile.inner.matrix = crate::InnerCommitMatrixParams::new_unchecked(
+        inner.security_policy(),
+        inner.sis_table_key().unwrap().table_digest,
+        inner.sis_modulus_profile(),
+        inner.output_rank(),
+        inner.input_width() + 1,
+        inner.coeff_linf_bound().unwrap(),
+        inner.ring_dimension(),
+    );
+    assert!(matches!(
+        bad_a.validate_opening_batch(&batch),
+        Err(AkitaError::InvalidSetup(_))
+    ));
+}

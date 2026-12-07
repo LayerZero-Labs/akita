@@ -19,7 +19,7 @@ mod quotient_breakdown;
 mod scalar_len;
 mod tail;
 
-pub use chunk_partition::{dyadic_block_ranges, WitnessChunkShape};
+pub use chunk_partition::{dyadic_block_ranges, WitnessChunkShape, WitnessTailShape};
 pub use quotient_breakdown::QuotientCoefficientBreakdown;
 pub use tail::RelationQuotientPlan;
 
@@ -98,8 +98,7 @@ pub struct WitnessLayout {
     opening_batch: Option<OpeningClaimsLayout>,
     extension_degree: usize,
     num_chunks: usize,
-    compression_alignment: usize,
-    tail_suffix_alignment: usize,
+    tail_shape: WitnessTailShape,
     units: Vec<WitnessUnitLayout>,
     compression_layers: Vec<CompressionWitnessLayerLayout>,
     compression_alignment_ranges: Vec<Range<usize>>,
@@ -507,8 +506,7 @@ impl WitnessLayout {
             opening_batch: None,
             extension_degree: 0,
             num_chunks: 0,
-            compression_alignment: 1,
-            tail_suffix_alignment: 1,
+            tail_shape: WitnessTailShape::from_len(r_end.saturating_sub(r_start)),
             units,
             compression_layers: Vec::new(),
             compression_alignment_ranges: Vec::new(),
@@ -538,6 +536,7 @@ impl WitnessLayout {
             .unwrap_or(self.tail_range.end);
         self.randomness = WitnessRandomnessLayout { outer, opening };
         self.tail_range.end = end;
+        self.tail_shape = WitnessTailShape::from_len(self.tail_range.len());
         self
     }
 
@@ -774,10 +773,7 @@ impl WitnessLayout {
             opening_batch: Some(opening_batch.clone()),
             extension_degree: relation_geometry.extension_degree(),
             num_chunks,
-            compression_alignment: relation_geometry
-                .rhs_layout()
-                .relation_coefficient_block_len()?,
-            tail_suffix_alignment: successor_a_alignment,
+            tail_shape: tail.tail_shape,
             units,
             compression_layers: tail.compression_layers,
             compression_alignment_ranges: alignment_ranges,
@@ -822,10 +818,7 @@ impl WitnessLayout {
         let mut shape = WitnessChunkShape {
             body_lengths: [0; MAX_WITNESS_CHUNKS],
             num_chunks: self.num_chunks,
-            tail_prefix_len: 0,
-            tail_alignment: 1,
-            tail_len: self.tail_range.len(),
-            tail_suffix_alignment: 1,
+            tail: self.tail_shape,
         };
         for unit in &self.units {
             let len = unit
@@ -842,49 +835,6 @@ impl WitnessLayout {
             *body = body
                 .checked_add(len)
                 .ok_or_else(|| AkitaError::Internal("witness body overflow".into()))?;
-        }
-        if let Some(layer) = self.compression_layers.first() {
-            let first_f = layer
-                .f_spans
-                .first()
-                .ok_or_else(|| AkitaError::Internal("compression layer has no F spans".into()))?
-                .1
-                .range
-                .start;
-            shape.tail_prefix_len = checked::sum(
-                self.r_rows()
-                    .iter()
-                    .filter(|row| row.range.end <= first_f)
-                    .map(|row| row.range.len()),
-            )
-            .ok_or_else(|| AkitaError::Internal("witness quotient width overflow".into()))?;
-            shape.tail_alignment = layer
-                .f_spans
-                .iter()
-                .map(|(_, span)| span.map.ring_dimension())
-                .chain([
-                    layer.h_span.map.ring_dimension(),
-                    self.compression_alignment,
-                ])
-                .max()
-                .unwrap_or(1);
-            shape.tail_suffix_alignment = self.tail_suffix_alignment;
-            shape.tail_len = self
-                .r_rows()
-                .iter()
-                .map(|row| row.range.end)
-                .chain(
-                    self.compression_layers
-                        .iter()
-                        .map(|layer| layer.h_span.range.end),
-                )
-                .chain(self.randomness.ranges().map(|range| range.end))
-                .max()
-                .ok_or_else(|| AkitaError::Internal("witness compression tail is empty".into()))?
-                .checked_sub(first_f)
-                .ok_or_else(|| {
-                    AkitaError::Internal("witness compression tail is reversed".into())
-                })?;
         }
         Ok(shape)
     }

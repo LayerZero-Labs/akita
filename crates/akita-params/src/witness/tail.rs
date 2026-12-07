@@ -5,7 +5,7 @@ use akita_error::AkitaError;
 use super::{
     align_witness_offset, collect_quotient_rows, witness_range, CompressionWitnessLayerLayout,
     CompressionWitnessSpan, RelationQuotientLayout, WitnessQuotientRowLayout,
-    WitnessRandomnessLayout,
+    WitnessRandomnessLayout, WitnessTailShape,
 };
 use crate::{
     CommittedGroupParams, CompressionMapPlan, RelationRhsLayout, RelationRowFamily,
@@ -73,6 +73,7 @@ pub(super) struct MaterializedWitnessTail {
     pub(super) compression_alignment_ranges: Vec<std::ops::Range<usize>>,
     pub(super) relation_quotients: RelationQuotientLayout,
     pub(super) randomness: WitnessRandomnessLayout,
+    pub(super) tail_shape: WitnessTailShape,
     pub(super) end: usize,
 }
 
@@ -117,6 +118,7 @@ trait TailSink: Sized {
 
 struct MaterializingTailSink {
     cursor: usize,
+    tail_shape: WitnessTailShape,
     compression_layers: Vec<CompressionWitnessLayerLayout>,
     compression_alignment_ranges: Vec<std::ops::Range<usize>>,
     quotient_rows: Vec<Option<WitnessQuotientRowLayout>>,
@@ -130,6 +132,7 @@ impl MaterializingTailSink {
     fn new(start: usize) -> Self {
         Self {
             cursor: start,
+            tail_shape: WitnessTailShape::default(),
             compression_layers: Vec::new(),
             compression_alignment_ranges: Vec::new(),
             quotient_rows: Vec::new(),
@@ -150,6 +153,7 @@ impl TailSink for MaterializingTailSink {
 
     fn align(&mut self, alignment: usize, overflow: &'static str) -> Result<(), AkitaError> {
         let aligned = align_witness_offset(self.cursor, alignment, overflow)?;
+        self.tail_shape.push_align(alignment)?;
         if aligned != self.cursor {
             self.compression_alignment_ranges.push(self.cursor..aligned);
             self.cursor = aligned;
@@ -162,11 +166,9 @@ impl TailSink for MaterializingTailSink {
         group_index: usize,
         map: CompressionMapPlan,
     ) -> Result<(), AkitaError> {
-        let range = witness_range(
-            self.cursor,
-            map.padded_digit_count(),
-            "witness F range overflow",
-        )?;
+        let len = map.padded_digit_count();
+        let range = witness_range(self.cursor, len, "witness F range overflow")?;
+        self.tail_shape.push_len(len)?;
         self.cursor = range.end;
         self.current_f_spans
             .push((group_index, CompressionWitnessSpan { map, range }));
@@ -174,11 +176,9 @@ impl TailSink for MaterializingTailSink {
     }
 
     fn place_h_span(&mut self, map: CompressionMapPlan) -> Result<(), AkitaError> {
-        let range = witness_range(
-            self.cursor,
-            map.padded_digit_count(),
-            "witness H range overflow",
-        )?;
+        let len = map.padded_digit_count();
+        let range = witness_range(self.cursor, len, "witness H range overflow")?;
+        self.tail_shape.push_len(len)?;
         self.cursor = range.end;
         self.current_h_span = Some(CompressionWitnessSpan { map, range });
         Ok(())
@@ -197,6 +197,7 @@ impl TailSink for MaterializingTailSink {
             .checked_mul(geometry.physical_coefficient_width())
             .ok_or_else(|| AkitaError::InvalidSetup(width_overflow.into()))?;
         let range = witness_range(self.cursor, len, range_overflow)?;
+        self.tail_shape.push_len(len)?;
         self.cursor = range.end;
         let slot = self.quotient_rows.get_mut(row_index).ok_or_else(|| {
             AkitaError::InvalidSetup("witness quotient row index is invalid".into())
@@ -211,6 +212,7 @@ impl TailSink for MaterializingTailSink {
 
     fn place_randomness(&mut self, owner: RandomnessOwner, len: usize) -> Result<(), AkitaError> {
         let range = witness_range(self.cursor, len, "witness randomness range overflow")?;
+        self.tail_shape.push_len(len)?;
         self.cursor = range.end;
         match owner {
             RandomnessOwner::Outer { group_index } => {
@@ -248,7 +250,12 @@ impl TailSink for MaterializingTailSink {
         Ok(())
     }
 
-    fn finish(self, _start: usize, plan: RelationQuotientPlan) -> Result<Self::Output, AkitaError> {
+    fn finish(self, start: usize, plan: RelationQuotientPlan) -> Result<Self::Output, AkitaError> {
+        if self.tail_shape.apply(start)? != self.cursor {
+            return Err(AkitaError::Internal(
+                "witness tail shape disagrees with materialized tail end".into(),
+            ));
+        }
         let relation_quotients = match plan {
             RelationQuotientPlan::QuotientLift { quotient_depth } => {
                 RelationQuotientLayout::QuotientLift {
@@ -263,6 +270,7 @@ impl TailSink for MaterializingTailSink {
             compression_alignment_ranges: self.compression_alignment_ranges,
             relation_quotients,
             randomness: self.randomness,
+            tail_shape: self.tail_shape,
             end: self.cursor,
         })
     }
