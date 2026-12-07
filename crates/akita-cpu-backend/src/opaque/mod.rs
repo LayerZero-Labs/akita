@@ -696,11 +696,7 @@ where
                 )
             }
         )?;
-        let (scalar_openings, opening_handle) = opening.into_parts();
-        Ok(crate::opaque::PreparedGroupOpening::new(
-            scalar_openings,
-            opening_handle,
-        ))
+        Ok(opening)
     }
 
     fn terminal_native_witness_opening(

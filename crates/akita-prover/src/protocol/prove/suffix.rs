@@ -347,12 +347,13 @@ where
                         witness_source,
                         &opening_plan,
                     )?;
-                let (scalar_openings, opening_handle) = prepared.into_parts();
-                if scalar_openings.len() != 1 {
+                let [scalar_opening] = *prepared.scalar_openings() else {
                     return Err(AkitaError::Internal(
                         "terminal backend scalar opening count differs from one".into(),
                     ));
-                }
+                };
+                let scalar_openings = [scalar_opening];
+                let opening_handle = prepared.into_opening_handle();
                 let folded_by_claim =
                     crate::backend::OpaqueWitnessOpeningKernel::terminal_native_witness_opening(
                         consumer,

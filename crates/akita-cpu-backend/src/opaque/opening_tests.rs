@@ -326,7 +326,7 @@ fn nonterminal_opening_cannot_publish_terminal_rows() {
     );
     let error = <CpuBackend as OpaqueWitnessOpeningKernel<F, E>>::terminal_native_witness_opening(
         &backend,
-        prepared.into_parts().1,
+        prepared.into_opening_handle(),
     )
     .unwrap_err();
     assert!(error

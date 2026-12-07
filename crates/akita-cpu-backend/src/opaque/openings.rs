@@ -143,23 +143,23 @@ where
                         )?
                     }
                 };
-                let (messages, opening) = opening.into_parts();
                 #[cfg(feature = "response-model-diagnostics")]
                 let opening = {
                     let mut opening = opening;
-                    let is_zk = opening.operation_binding().scope_lease().is_zk_schedule();
+                    let handle = opening.opening_handle_mut();
+                    let is_zk = handle.operation_binding().scope_lease().is_zk_schedule();
                     if !is_zk && crate::opaque::fold::response_model_diagnostics_enabled() {
-                        let source_l2_sq = match opening.source()? {
+                        let source_l2_sq = match handle.source()? {
                             RetainedOpeningSource::Commitment(source) => {
                                 source.source.source_l2_sq()
                             }
                             RetainedOpeningSource::Witness(witness) => witness.source_l2_sq::<F>(),
                         };
-                        opening.set_source_l2_sq(source_l2_sq);
+                        handle.set_source_l2_sq(source_l2_sq);
                     }
                     opening
                 };
-                Ok(PreparedGroupOpening::new(messages, opening))
+                Ok(opening)
             })
             .collect()
     }

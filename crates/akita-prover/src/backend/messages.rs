@@ -108,13 +108,6 @@ impl<E: Copy> ScalarOpeningsBuf<E> {
             }
         }
     }
-
-    fn into_vec(self) -> Vec<E> {
-        match self {
-            Self::Clear(values) => values,
-            Self::Secret(values) => values.to_vec(),
-        }
-    }
 }
 
 /// Public scalar openings paired with a private prepared-opening handle.
@@ -144,6 +137,29 @@ impl<E: Field, OpeningHandle> PreparedGroupOpening<E, OpeningHandle> {
         self.scalar_openings.as_slice()
     }
 
+    /// Whether the scalar openings use wiping secret storage.
+    pub const fn is_secret(&self) -> bool {
+        matches!(self.scalar_openings, ScalarOpeningsBuf::Secret(_))
+    }
+
+    /// Borrow the private opening handle mutably without taking apart or
+    /// cloning the scalar openings buffer.
+    pub fn opening_handle_mut(&mut self) -> &mut OpeningHandle {
+        &mut self.opening_handle
+    }
+
+    /// Map the private opening handle while keeping scalar opening storage
+    /// (clear or wiping secret) intact without cloning.
+    pub fn map_opening_handle<T>(
+        self,
+        f: impl FnOnce(OpeningHandle) -> T,
+    ) -> PreparedGroupOpening<E, T> {
+        PreparedGroupOpening {
+            scalar_openings: self.scalar_openings,
+            opening_handle: f(self.opening_handle),
+        }
+    }
+
     /// Consume the message and return its private handle.
     pub fn into_opening_handle(self) -> OpeningHandle {
         self.opening_handle
@@ -160,10 +176,6 @@ impl<E: Field, OpeningHandle> PreparedGroupOpening<E, OpeningHandle> {
     pub(crate) fn into_opening_handle_zeroizing(mut self) -> OpeningHandle {
         self.zeroize_scalar_openings();
         self.opening_handle
-    }
-
-    pub fn into_parts(self) -> (Vec<E>, OpeningHandle) {
-        (self.scalar_openings.into_vec(), self.opening_handle)
     }
 }
 

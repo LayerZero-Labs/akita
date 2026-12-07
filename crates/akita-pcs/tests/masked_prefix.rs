@@ -5,6 +5,7 @@
 //! rejection for `IS_ZK = true` configurations.
 
 use crate::common;
+mod secret_checking_backend;
 use akita_config::proof_optimized::fp128::OneHot;
 use akita_config::{policy_of, CommitmentConfig, TrustedScheduleCatalog};
 use akita_cpu_backend::{CpuBackend, GroupContext, OneHotPoly};
@@ -33,6 +34,7 @@ use jolt_zk::masking::{
 };
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
+use secret_checking_backend::SecretCheckingBackend;
 
 type F = <OneHot as CommitmentConfig>::Field;
 type E = <OneHot as CommitmentConfig>::ExtField;
@@ -481,6 +483,7 @@ fn masked_prefix_prove_verify_count_and_residual_roundtrip() {
         use tracing_subscriber::layer::SubscriberExt;
         let subscriber =
             tracing_subscriber::registry().with(EnergyLeakGuard(energy_events.clone()));
+        let backend = SecretCheckingBackend::new(backend);
         let (residual, auxiliary) = tracing::subscriber::with_default(subscriber, || {
             prove_masked_prefix::<TestZkOneHot, _, _>(
                 setup.expanded.descriptor(),
@@ -500,6 +503,18 @@ fn masked_prefix_prove_verify_count_and_residual_roundtrip() {
             energy_events.load(std::sync::atomic::Ordering::SeqCst),
             0,
             "masked proving must never emit response or witness energy diagnostics"
+        );
+        assert!(
+            backend.secret_openings_seen() >= (zk_cfg.cut_level() as usize + 1),
+            "prepare_openings must preserve secret wiping storage at every masked prefix level"
+        );
+        assert!(
+            backend.commitment_mid_batch_checked(),
+            "prepare_openings mid-batch failure on commitment openings must be exercised"
+        );
+        assert!(
+            backend.witness_mid_batch_checked(),
+            "prepare_openings mid-batch failure on witness openings must be exercised"
         );
         assert_eq!(residual.cut_level, zk_cfg.cut_level());
         assert_eq!(auxiliary.len(), layout.auxiliary.len());
