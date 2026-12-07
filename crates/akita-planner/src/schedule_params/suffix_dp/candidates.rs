@@ -546,6 +546,12 @@ impl<'a> CandidateDomain<'a> {
         }
 
         for inner_lb in self.inner_basis_range.clone() {
+            // Masked recursive folds and the residual edge commit their
+            // predecessor's outgoing witness in one inner digit plane, so the
+            // inner alphabet must cover the predecessor's witness basis.
+            if (masking.hiding() || masking.opens_residual()) && inner_lb < state.current_lb {
+                continue;
+            }
             for work in &self.opening_work {
                 for &payload_mode in state
                     .topology

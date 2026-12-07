@@ -233,6 +233,17 @@ impl ZkOpeningSchedule {
                 if params.witness_chunk.num_chunks != 1 {
                     return Err(invalid("is masked across several witness chunks"));
                 }
+                if level > 0 {
+                    let predecessor_witness_log_basis =
+                        level_params(schedule, level - 1)?.witness_log_basis();
+                    validate_single_plane_predecessor_alphabet(
+                        params.own_group().profile.inner.digits,
+                        predecessor_witness_log_basis,
+                        field_bits,
+                        "masked witness",
+                    )
+                    .map_err(|what| invalid(&what))?;
+                }
                 let target = zk.fold_failure_target(witness_group_count(params))?;
                 for (index, group) in params.groups().iter().enumerate() {
                     let sizing = MaskedFoldSizing::for_group(schedule, level, index, root_source)?;
@@ -306,15 +317,13 @@ impl ZkOpeningSchedule {
                 if own.profile.randomness_columns != b_randomness_columns(own)? {
                     return Err(invalid("has the wrong residual randomness r_a"));
                 }
-                if own.profile.inner.digits.num_digits != 1 {
-                    return Err(invalid("commits w_k in more than one inner digit plane"));
-                }
-                if own.profile.inner.digits.log_basis < cut_witness_log_basis {
-                    return Err(invalid(&format!(
-                        "commits w_k in one inner digit plane of log_basis {}, below cut witness log_basis {cut_witness_log_basis}",
-                        own.profile.inner.digits.log_basis
-                    )));
-                }
+                validate_single_plane_predecessor_alphabet(
+                    own.profile.inner.digits,
+                    cut_witness_log_basis,
+                    field_bits,
+                    "w_k",
+                )
+                .map_err(|what| invalid(&what))?;
                 residual_binding(own, config).map_err(|what| invalid(&what))?;
                 continue;
             } else {
@@ -341,6 +350,29 @@ impl ZkOpeningSchedule {
 
 /// Check that `A_a` and `[B_a | B′_a]` of the residual commitment `own` use
 /// the ℓ∞ route and meet the certified Module-SIS Σ-binding rank for `config`.
+fn validate_single_plane_predecessor_alphabet(
+    inner: GadgetDigits,
+    predecessor_log_basis: u32,
+    field_bits: u32,
+    subject: &str,
+) -> Result<(), String> {
+    inner
+        .validate(field_bits)
+        .map_err(|error| format!("has invalid {subject} inner digits: {error}"))?;
+    if inner.num_digits != 1 {
+        return Err(format!(
+            "commits {subject} in more than one inner digit plane"
+        ));
+    }
+    if inner.log_basis < predecessor_log_basis {
+        return Err(format!(
+            "commits {subject} in one inner digit plane of log_basis {}, below predecessor witness log_basis {predecessor_log_basis}",
+            inner.log_basis
+        ));
+    }
+    Ok(())
+}
+
 fn residual_binding(own: &GroupOpenPhaseParams, config: WhiteoutConfig) -> Result<(), String> {
     let inner = &own.profile.inner.matrix;
     if !matches!(inner.security_route(), InnerCommitSecurityRoute::Linf(_)) {

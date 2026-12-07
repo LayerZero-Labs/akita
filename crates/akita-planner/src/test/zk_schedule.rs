@@ -504,21 +504,50 @@ fn admission_and_catalog_reject_narrowed_residual_inner_log_basis() {
     let standalone = ZkOpeningSchedule::admit(&narrowed, source, policy.claim_ext_degree)
         .expect_err("narrowed residual inner log_basis must fail standalone admission");
     assert!(
-        matches!(standalone, AkitaError::InvalidSetup(ref msg) if msg.contains("below cut witness log_basis")),
+        matches!(standalone, AkitaError::InvalidSetup(ref msg) if msg.contains("below predecessor witness log_basis")),
         "unexpected standalone error: {standalone:?}"
     );
 
     let catalog_err = ValidatedScheduleCatalog::try_new_admitting(
         "fp128_onehot_zk_residual_basis",
-        [(profiles, narrowed)],
+        [(profiles.clone(), narrowed)],
         &policy,
         OneHot::ring_challenge_config,
         ScheduleAdmission::ZeroKnowledge(source),
     )
     .expect_err("narrowed residual inner log_basis must fail catalog admission");
     assert!(
-        matches!(catalog_err, AkitaError::InvalidSetup(ref msg) if msg.contains("below cut witness log_basis")),
+        matches!(catalog_err, AkitaError::InvalidSetup(ref msg) if msg.contains("below predecessor witness log_basis")),
         "unexpected catalog error: {catalog_err:?}"
+    );
+
+    // Narrow ONLY masked recursive level 1's own inner `log_basis` from 3 to 2,
+    // leaving `num_digits = 1`, widths, and one-shot fold depth valid.
+    let mut narrowed_masked = zk;
+    let level1_own = narrowed_masked.recursive_folds[0].params.own_group_mut();
+    assert_eq!(level1_own.profile.inner.digits.num_digits, 1);
+    assert!(level1_own.profile.inner.digits.log_basis >= MASKED_LOG_BASIS);
+    level1_own.profile.inner.digits.log_basis = MASKED_LOG_BASIS - 1;
+
+    let masked_standalone =
+        ZkOpeningSchedule::admit(&narrowed_masked, source, policy.claim_ext_degree)
+            .expect_err("narrowed masked recursive inner log_basis must fail standalone admission");
+    assert!(
+        matches!(masked_standalone, AkitaError::InvalidSetup(ref msg) if msg.contains("below predecessor witness log_basis")),
+        "unexpected masked standalone error: {masked_standalone:?}"
+    );
+
+    let masked_catalog_err = ValidatedScheduleCatalog::try_new_admitting(
+        "fp128_onehot_zk_masked_basis",
+        [(profiles, narrowed_masked)],
+        &policy,
+        OneHot::ring_challenge_config,
+        ScheduleAdmission::ZeroKnowledge(source),
+    )
+    .expect_err("narrowed masked recursive inner log_basis must fail catalog admission");
+    assert!(
+        matches!(masked_catalog_err, AkitaError::InvalidSetup(ref msg) if msg.contains("below predecessor witness log_basis")),
+        "unexpected masked catalog error: {masked_catalog_err:?}"
     );
 }
 
