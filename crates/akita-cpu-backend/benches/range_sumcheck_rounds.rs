@@ -6,7 +6,9 @@ use akita_cpu_backend::benchmark_support::{
     RelationRangeImageProver, RelationWeightOracle,
 };
 use akita_params::DigitRangePlan;
-use akita_sumcheck::{EqFactoredSumcheckInstanceProver, SumcheckInstanceProver};
+use akita_sumcheck::{
+    advance_eq_factored_claim, EqFactoredSumcheckInstanceProver, SumcheckInstanceProver,
+};
 use criterion::{criterion_group, criterion_main, BatchSize, Criterion};
 use jolt_field::{Field, One, Prime128Offset6A23801F as F, Ring, Zero};
 use rand::{rngs::StdRng, Rng, SeedableRng};
@@ -96,22 +98,43 @@ impl Fixture {
 
 fn rounds(c: &mut Criterion) {
     let fixture = Fixture::new();
-    // Check each first-round identity before timing the arithmetic kernel.
+    // Check each first-round identity at a non-Boolean point before timing the
+    // arithmetic kernels.
+    let r = F::from_u64(3);
+    let fold = |lo, hi| lo + r * (hi - lo);
+    let eq_suffix = EqPolynomial::evals(&fixture.point[1..]).unwrap();
+
     let mut digit = fixture.digit();
     let q = digit.compute_round_eq_factored(0, F::zero());
     assert_eq!(q.nonconstant_term_sum_at_one(), F::zero());
+    let q_at_r = advance_eq_factored_claim(F::zero(), fixture.point[0], &q, r);
+    // Fold each pair's range image w(w + 1) at r, then sum eq * Q(folded) over
+    // the remaining Boolean coordinates.
+    let range_image = |d: i8| {
+        let w = F::from_i64(i64::from(d));
+        w * (w + F::one())
+    };
+    let mut expected_digit = F::zero();
+    for (pair, &eq) in fixture.digits.chunks_exact(2).zip(&eq_suffix) {
+        let folded = fold(range_image(pair[0]), range_image(pair[1]));
+        let poly_val = (0..BASIS / 2).fold(F::one(), |prod, k| {
+            let k = k as i64;
+            prod * (folded - F::from_i64(k * (k + 1)))
+        });
+        expected_digit += eq * poly_val;
+    }
+    assert_ne!(expected_digit, F::zero());
+    assert_eq!(q_at_r, expected_digit);
+
     let mut relation = fixture.relation();
     let claim = relation.input_claim();
     let p = relation.compute_round_univariate(0, claim);
     // Fold the witness and linear weights at r, then sum the relation and
     // range terms over the remaining Boolean coordinates.
-    let r = F::from_u64(3);
-    let fold = |lo, hi| lo + r * (hi - lo);
     let range_at_r =
         F::from_u64(RELATION_BATCHING) * fold(F::one() - fixture.point[0], fixture.point[0]);
-    let eq_suffix = EqPolynomial::evals(&fixture.point[1..]).unwrap();
-    let mut expected = F::zero();
-    for (i, (pair, eq)) in fixture.digits.chunks_exact(2).zip(eq_suffix).enumerate() {
+    let mut expected_relation = F::zero();
+    for (i, (pair, &eq)) in fixture.digits.chunks_exact(2).zip(&eq_suffix).enumerate() {
         let w = fold(
             F::from_i64(i64::from(pair[0])),
             F::from_i64(i64::from(pair[1])),
@@ -119,9 +142,10 @@ fn rounds(c: &mut Criterion) {
         let lane_weight = fixture.lanes[2 * i / fixture.common.len()];
         let coeff = 2 * i % fixture.common.len();
         let linear = lane_weight * fold(fixture.common[coeff], fixture.common[coeff + 1]);
-        expected += w * linear + range_at_r * eq * w * (w + F::one());
+        expected_relation += w * linear + range_at_r * eq * w * (w + F::one());
     }
-    assert_eq!(p.evaluate(r), expected);
+    assert_ne!(expected_relation, F::zero());
+    assert_eq!(p.evaluate(r), expected_relation);
 
     let mut group = c.benchmark_group("range_sumcheck_rounds");
     group.bench_function("digit_range/direct_leaf_round_0", |b| {

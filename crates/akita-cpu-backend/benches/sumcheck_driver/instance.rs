@@ -2,7 +2,8 @@
 
 use akita_error::AkitaError;
 use akita_sumcheck::{
-    EqFactoredSumcheckKernel, SumcheckProverChannel, SumcheckRole, SumcheckVerifierChannel,
+    prove_eq_factored_sumcheck, verify_eq_factored_sumcheck, EqFactoredSumcheckKernel,
+    SumcheckProverChannel, SumcheckRole, SumcheckShape, SumcheckVerifierChannel,
 };
 use akita_transcript::{
     ext_challenge, ProtocolSiteId, ProverChannel, VerifierChannel, SITE_FAMILY_SUMCHECK,
@@ -148,4 +149,29 @@ impl<'a, E: ExtField<F>> SumcheckVerifierChannel<'a, E> for Verifier<'a> {
         )
         .map(E::lift_base)
     }
+}
+
+pub(super) fn prove<E: ExtField<F>>(
+    instance: &mut Instance<E>,
+    channel: &mut Prover,
+) -> (Vec<E>, E) {
+    prove_eq_factored_sumcheck::<F, E, _, _>(
+        instance,
+        channel,
+        SumcheckShape::new(ROUNDS, WIDTH).unwrap(),
+        0,
+    )
+    .unwrap()
+}
+
+pub(super) fn verify<E: ExtField<F>>(instance: &Instance<E>, channel: &mut Verifier<'_>) -> Vec<E> {
+    verify_eq_factored_sumcheck::<F, E, _, _>(
+        &instance.tau,
+        instance.claim(),
+        SumcheckShape::new(ROUNDS, WIDTH).unwrap(),
+        channel,
+        0,
+        |point| Ok(instance.expected(point)),
+    )
+    .unwrap()
 }

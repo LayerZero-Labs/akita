@@ -113,5 +113,9 @@ harness = false
 name = "sumcheck_driver"
 harness = false
 
+[[bench]]
+name = "sumcheck_driver_counts"
+harness = false
+
 [lints]
 workspace = true
