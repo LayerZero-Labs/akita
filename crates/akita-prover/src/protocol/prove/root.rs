@@ -113,6 +113,7 @@ where
                 material,
             )
         },
+        &mut fold::RawPayload,
     )
 }
 
@@ -143,6 +144,7 @@ pub(super) fn prove_root_with<Cfg, B, C>(
         &B::WitnessHandle,
         &B::CommitmentMaterialHandle,
     ) -> Result<(), AkitaError>,
+    payload: &mut impl fold::SuccessorPayload<Cfg::Field>,
 ) -> Result<
     ProveLevelOutput<Cfg::Field, Cfg::ExtField, B::CommitmentMaterialHandle, B::WitnessHandle>,
     AkitaError,
@@ -220,5 +222,6 @@ where
         prepared,
         setup_batch,
         handoff,
+        payload,
     )
 }

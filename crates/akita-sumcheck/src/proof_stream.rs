@@ -86,9 +86,9 @@ pub trait SumcheckProverChannel<E> {
     /// Apply scheduled work and draw the challenge for `round`.
     fn round_challenge(&mut self, invocation: u32, round: u32) -> Result<E, AkitaError>;
 
-    /// Absorbs the input claim as a public value on a clear channel.
-    /// Extension seam: zero knowledge (akita#120). A masked claim is
-    /// already bound by the masked messages it derives from.
+    /// Binds the instance's input claim. A clear channel absorbs it as a
+    /// public value; a masked channel binds nothing, since the masked
+    /// messages it derives from already do.
     fn bind_input_claim<F>(&mut self, site: ProtocolSiteId, claim: &E) -> Result<(), AkitaError>
     where
         F: Field + CanonicalEncoding,
@@ -97,9 +97,7 @@ pub trait SumcheckProverChannel<E> {
         public_extensions::<F, E, _>(self.state_mut(), site, slice::from_ref(claim))
     }
 
-    /// Sends one round's coefficients.
-    ///
-    /// Extension seam: zero knowledge (akita#120). A masking channel masks them.
+    /// Sends one round's coefficients. A masked channel sends them masked.
     fn exchange_round_body<F>(
         &mut self,
         site: ProtocolSiteId,

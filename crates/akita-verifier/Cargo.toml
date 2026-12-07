@@ -23,7 +23,9 @@ jolt-field = { version = "=0.1.0", git = "https://github.com/a16z/jolt", rev = "
   "solinas",
 ] }
 jolt-poly = { version = "=0.1.0", git = "https://github.com/a16z/jolt", rev = "f94109969312c6bdc07b51ba652e059c97b55ddf", default-features = false }
+jolt-sumcheck = { version = "=0.1.0", git = "https://github.com/a16z/jolt", rev = "f94109969312c6bdc07b51ba652e059c97b55ddf", default-features = false }
 jolt-transcript = { version = "=0.1.0", git = "https://github.com/a16z/jolt", rev = "f94109969312c6bdc07b51ba652e059c97b55ddf", default-features = false }
+jolt-zk = { version = "=0.1.0", git = "https://github.com/a16z/jolt", rev = "f94109969312c6bdc07b51ba652e059c97b55ddf", default-features = false }
 akita-serialization = { version = "0.1.0", path = "../akita-serialization" }
 akita-sumcheck = { version = "0.1.0", path = "../akita-sumcheck", default-features = false }
 akita-transcript = { version = "0.1.0", path = "../akita-transcript", default-features = false }
@@ -51,6 +53,7 @@ transcript-keccak = [
   "akita-params/transcript-keccak",
 ]
 benchmark-support = []
+test-support = []
 # Optional (default off): the setup scan's cached structured
 # E, T and Z contractions sum their two-factor products through
 # `Field::sum_of_products` / `Field::dot_product` (same field values; one

@@ -39,14 +39,17 @@ pub(crate) struct ExtensionOpeningReduction<E: Field> {
 pub mod execution;
 mod fold;
 mod fold_kernels;
+mod masked;
 mod opening_reduction;
 mod registry;
 mod root;
 mod suffix;
 
-pub use execution::{batched_prove, batched_prove_embedded};
+pub use execution::{batched_prove, batched_prove_embedded, catch_prover_panic};
 pub(in crate::protocol::prove) use fold::{prepare_fold, prove_fold, PreparedFold};
+pub use fold::{prove_digit_range, DigitRangeOutput};
 pub(in crate::protocol) use fold_kernels::*;
+pub use masked::{prove_masked_prefix, ResidualOpening};
 pub(crate) use opening_reduction::*;
 pub(crate) use suffix::FoldPublicState;
 pub use suffix::SuffixProverState;
@@ -55,6 +58,18 @@ pub use suffix::SuffixProverState;
 pub struct ProveLevelOutput<F: Field, E: Field, MaterialHandle, WitnessHandle> {
     /// Suffix prover state for the next level.
     pub next_state: SuffixProverState<F, E, MaterialHandle, WitnessHandle>,
+    /// The Stage-1 leaf check's inputs, on the ℓ∞ route.
+    pub(crate) range_leaf: Option<RangeLeafClaim<E>>,
+}
+
+/// The decoded inputs of one level's Stage-1 leaf check
+/// (`akita_types::check_range_leaf`): the batched leaf, the range image, and
+/// Stage 1's running output claim. A zero-knowledge opening lowers the check
+/// on them into its auxiliary values.
+pub(crate) struct RangeLeafClaim<E> {
+    pub(crate) leaf: akita_types::RangeLeaf<E>,
+    pub(crate) range_image: E,
+    pub(crate) claim: E,
 }
 
 pub(in crate::protocol::prove) struct Stage3ProveOutput<E: Field> {

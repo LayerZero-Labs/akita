@@ -73,6 +73,7 @@ dependencies = [
 name = "akita-error"
 version = "0.1.0"
 dependencies = [
+ "jolt-zk",
  "thiserror",
 ]
 
@@ -178,7 +179,10 @@ dependencies = [
  "akita-types",
  "jolt-field",
  "jolt-poly",
+ "jolt-transcript",
+ "jolt-zk",
  "tracing",
+ "zeroize",
 ]
 
 [[package]]
@@ -235,6 +239,7 @@ version = "0.1.0"
 dependencies = [
  "akita-error",
  "jolt-field",
+ "jolt-sumcheck",
  "jolt-transcript",
  "sha3",
  "spongefish",
@@ -254,6 +259,7 @@ dependencies = [
  "jolt-field",
  "jolt-poly",
  "jolt-transcript",
+ "jolt-zk",
  "rand_core",
  "shake",
  "tracing",
@@ -274,7 +280,9 @@ dependencies = [
  "akita-types",
  "jolt-field",
  "jolt-poly",
+ "jolt-sumcheck",
  "jolt-transcript",
+ "jolt-zk",
  "rayon",
  "tracing",
 ]
@@ -703,6 +711,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "jolt-claim-expr"
+version = "0.1.0"
+source = "git+https://github.com/a16z/jolt?rev=f94109969312c6bdc07b51ba652e059c97b55ddf#f94109969312c6bdc07b51ba652e059c97b55ddf"
+dependencies = [
+ "jolt-algebra",
+ "serde",
+ "thiserror",
+]
+
+[[package]]
 name = "jolt-field"
 version = "0.1.0"
 source = "git+https://github.com/a16z/jolt?rev=f94109969312c6bdc07b51ba652e059c97b55ddf#f94109969312c6bdc07b51ba652e059c97b55ddf"
@@ -720,6 +738,19 @@ dependencies = [
  "num-traits",
  "rand_core",
  "rayon",
+ "serde",
+ "thiserror",
+ "tracing",
+]
+
+[[package]]
+name = "jolt-sumcheck"
+version = "0.1.0"
+source = "git+https://github.com/a16z/jolt?rev=f94109969312c6bdc07b51ba652e059c97b55ddf#f94109969312c6bdc07b51ba652e059c97b55ddf"
+dependencies = [
+ "jolt-field",
+ "jolt-poly",
+ "jolt-transcript",
  "serde",
  "thiserror",
  "tracing",
@@ -745,6 +776,22 @@ version = "0.1.0"
 source = "git+https://github.com/a16z/jolt?rev=f94109969312c6bdc07b51ba652e059c97b55ddf#f94109969312c6bdc07b51ba652e059c97b55ddf"
 dependencies = [
  "num-traits",
+]
+
+[[package]]
+name = "jolt-zk"
+version = "0.1.0"
+source = "git+https://github.com/a16z/jolt?rev=f94109969312c6bdc07b51ba652e059c97b55ddf#f94109969312c6bdc07b51ba652e059c97b55ddf"
+dependencies = [
+ "jolt-claim-expr",
+ "jolt-field",
+ "jolt-poly",
+ "jolt-sumcheck",
+ "jolt-transcript",
+ "rand_core",
+ "serde",
+ "thiserror",
+ "zeroize",
 ]
 
 [[package]]

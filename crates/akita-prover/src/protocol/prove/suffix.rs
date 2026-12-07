@@ -87,6 +87,7 @@ where
                 material,
             )
         },
+        &mut fold::RawPayload,
     )?;
     Ok(output.next_state)
 }
@@ -120,6 +121,7 @@ pub(super) fn prove_recursive_level<Cfg, B, C>(
         &B::WitnessHandle,
         &B::CommitmentMaterialHandle,
     ) -> Result<(), AkitaError>,
+    payload: &mut impl fold::SuccessorPayload<Cfg::Field>,
 ) -> Result<
     ProveLevelOutput<Cfg::Field, Cfg::ExtField, B::CommitmentMaterialHandle, B::WitnessHandle>,
     AkitaError,
@@ -191,6 +193,7 @@ where
         prepared,
         setup_batch,
         handoff,
+        payload,
     )
 }
 

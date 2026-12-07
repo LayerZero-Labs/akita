@@ -9,6 +9,7 @@ repository = "https://github.com/LayerZero-Labs/akita"
 readme = "../../README.md"
 
 [dependencies]
+jolt-zk = { version = "=0.1.0", git = "https://github.com/a16z/jolt", rev = "f94109969312c6bdc07b51ba652e059c97b55ddf", default-features = false }
 thiserror = "2.0"
 
 [lints]

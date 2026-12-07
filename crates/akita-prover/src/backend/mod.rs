@@ -8,6 +8,7 @@ mod messages;
 mod metadata;
 mod opening;
 mod plans;
+mod residual;
 mod scope;
 mod stage3;
 mod traits;
@@ -47,12 +48,14 @@ pub use plans::{
     ValidatedStage1Plan, ValidatedTerminalFoldProbePlan, ValidatedTerminalZEncodingPlan,
     WitnessCommitmentParameters,
 };
+pub use residual::{ResidualExportKernel, ResidualWitness};
 pub use scope::{ProofScope, ProofScopeConsumer, ProofScopeId};
 pub use stage3::{OpaqueStage3Kernel, Stage3Request};
 pub use traits::{
-    OpaqueProverConsumer, OpaqueRecursiveWitnessBuildKernel, OpaqueRelationWitnessKernel,
-    OpaqueResourceReleaseKernel, OpaqueStage1Kernel, OpaqueStage2Kernel, OpaqueTerminalFoldKernel,
-    OpaqueWitnessCommitKernel, OpaqueWitnessOpeningKernel, ProverHandleFamily,
+    DigitRangeSteps, OpaqueProverConsumer, OpaqueRecursiveWitnessBuildKernel,
+    OpaqueRelationWitnessKernel, OpaqueResourceReleaseKernel, OpaqueStage1Kernel,
+    OpaqueStage2Kernel, OpaqueTerminalFoldKernel, OpaqueWitnessCommitKernel,
+    OpaqueWitnessOpeningKernel, ProverHandleFamily,
 };
 
 /// Complete protocol capability implemented by a concrete prover backend.

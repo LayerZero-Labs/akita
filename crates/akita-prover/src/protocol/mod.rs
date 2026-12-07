@@ -9,7 +9,10 @@ pub use akita_types::RingRelationInstance;
 
 pub use prove::execution;
 
-pub use prove::{batched_prove, batched_prove_embedded, ProveLevelOutput, SuffixProverState};
+pub use prove::{
+    batched_prove, batched_prove_embedded, catch_prover_panic, prove_digit_range,
+    prove_masked_prefix, DigitRangeOutput, ProveLevelOutput, ResidualOpening, SuffixProverState,
+};
 pub use ring_relation::{
     validate_chunked_witness_cfg, validate_prepared_relation_groups, RingRelationProver,
 };

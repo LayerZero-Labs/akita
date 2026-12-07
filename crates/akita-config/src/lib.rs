@@ -140,6 +140,25 @@ pub fn schedule_admission_of<Cfg: CommitmentConfig>(
     }
 }
 
+/// Guard for clear opening entry points on both prover and verifier: a
+/// zero-knowledge configuration opens only through the masked prefix and the
+/// Σ-protocol, since the clear opening would send its private messages
+/// unmasked.
+///
+/// # Errors
+///
+/// [`AkitaError::UnsupportedSchedule`] when `Cfg::IS_ZK`.
+pub fn require_clear_opening<Cfg: CommitmentConfig>() -> Result<(), AkitaError> {
+    if Cfg::IS_ZK {
+        return Err(AkitaError::UnsupportedSchedule(
+            "a zero-knowledge configuration opens only through the masked prefix, never in \
+             the clear"
+                .into(),
+        ));
+    }
+    Ok(())
+}
+
 /// A validated catalog bound to a concrete [`CommitmentConfig`] and chunking policy.
 ///
 /// The underlying catalog remains ordinary caller-owned data. This handle is
@@ -190,6 +209,34 @@ impl<Cfg: CommitmentConfig> TrustedScheduleCatalog<Cfg> {
             &policy,
             Cfg::ring_challenge_config,
             admission,
+        )?;
+        Ok(Self::from_validated(catalog))
+    }
+
+    /// Build a catalog of `rows` admitted as `Cfg` admits them
+    /// ([`schedule_admission_of`]): clear rows for a clear configuration, and
+    /// rows that pass [`akita_params::whiteout::ZkOpeningSchedule::admit`]
+    /// against `Cfg`'s committed-source contract for a zero-knowledge one.
+    ///
+    /// # Errors
+    ///
+    /// Rejects invalid chunking or any row admission refuses.
+    pub fn try_from_rows(
+        rows: impl IntoIterator<
+            Item = (
+                akita_params::CommittedGroupBatchProfile,
+                akita_params::FoldSchedule,
+            ),
+        >,
+        chunking: ChunkedWitnessCfg,
+    ) -> Result<Self, AkitaError> {
+        validate_config_policy::<Cfg>(chunking)?;
+        let catalog = ValidatedScheduleCatalog::try_new_admitting(
+            Cfg::schedule_family_name(),
+            rows,
+            &policy_of::<Cfg>(chunking),
+            Cfg::ring_challenge_config,
+            schedule_admission_of::<Cfg>()?,
         )?;
         Ok(Self::from_validated(catalog))
     }
@@ -519,17 +566,12 @@ pub trait CommitmentConfig: Clone + Send + Sync + 'static {
     fn schedule_family_name() -> &'static str;
 
     /// Whether this configuration proves in zero knowledge. It is bound into
-    /// every proof's descriptor (`SetupSection::protocol_features`).
-    ///
-    /// Extension seam: zero knowledge (akita#120). It is `false` for every configuration
-    /// on `main`.
+    /// every proof's descriptor (`SetupSection::protocol_features`) and
+    /// selects the catalog's admission.
     const IS_ZK: bool = false;
 
-    /// The family of this configuration's zero-knowledge schedules, if it has
-    /// one.
-    ///
-    /// Extension seam: zero knowledge (akita#120). It is `None` for every configuration on
-    /// `main`, which ships no zero-knowledge schedule artifacts.
+    /// The family of this configuration's zero-knowledge schedules, if it
+    /// has one.
     const ZK_SCHEDULE_FAMILY_NAME: Option<&'static str> = None;
 }
 

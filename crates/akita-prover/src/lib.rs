@@ -29,19 +29,21 @@ mod setup;
 
 pub use backend::{
     AcceptedFoldHandle, CommitmentHandleMetadata, CommitmentMaterialMetadata,
-    CommitmentRelationMaterial, NextWitnessBindingMessage, OpaqueEorKernel, OpaqueOpeningKernel,
-    OpaqueProverConsumer, OpaqueRecursiveWitnessBuildKernel, OpaqueRelationWitnessKernel,
-    OpaqueResourceReleaseKernel, OpaqueStage1Kernel, OpaqueStage2Kernel, OpaqueStage3Kernel,
-    OpaqueTerminalFoldKernel, OpaqueWitnessCommitKernel, OpaqueWitnessOpeningKernel, OpeningSource,
-    OperationCtx, PreparedGroupOpening, PreparedRelationHandle, ProofAdmission, ProofContext,
-    ProofScope, ProofScopeConsumer, ProofScopeId, ProverBackend, ProverHandleFamily,
-    RecursiveWitnessBuildStart, RecursiveWitnessFoldInput, RecursiveWitnessHandle,
-    RecursiveWitnessManifest, RelationWitnessMetadata, SourceMetadata,
+    CommitmentRelationMaterial, DigitRangeSteps, NextWitnessBindingMessage, OpaqueEorKernel,
+    OpaqueOpeningKernel, OpaqueProverConsumer, OpaqueRecursiveWitnessBuildKernel,
+    OpaqueRelationWitnessKernel, OpaqueResourceReleaseKernel, OpaqueStage1Kernel,
+    OpaqueStage2Kernel, OpaqueStage3Kernel, OpaqueTerminalFoldKernel, OpaqueWitnessCommitKernel,
+    OpaqueWitnessOpeningKernel, OpeningSource, OperationCtx, PreparedGroupOpening,
+    PreparedRelationHandle, ProofAdmission, ProofContext, ProofScope, ProofScopeConsumer,
+    ProofScopeId, ProverBackend, ProverHandleFamily, RecursiveWitnessBuildStart,
+    RecursiveWitnessFoldInput, RecursiveWitnessHandle, RecursiveWitnessManifest,
+    RelationWitnessMetadata, ResidualExportKernel, ResidualWitness, SourceMetadata,
     TerminalCommitmentMaterialKernel, TerminalTFieldsMessage, WitnessCommitmentOutput,
 };
 pub use opening::{ProverOpeningData, SelectedProverOpeningData};
 pub use protocol::{
-    batched_prove, batched_prove_embedded, ProveLevelOutput, RingRelationInstance,
+    batched_prove, batched_prove_embedded, catch_prover_panic, prove_digit_range,
+    prove_masked_prefix, DigitRangeOutput, ProveLevelOutput, ResidualOpening, RingRelationInstance,
     RingRelationProver, RingSwitchOutput, SuffixProverState,
 };
 pub use setup::{PreparedSetupPrefix, SetupPrefixProverRegistry};

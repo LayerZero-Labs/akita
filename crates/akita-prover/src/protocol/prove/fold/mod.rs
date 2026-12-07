@@ -11,6 +11,25 @@ use akita_types::{
     OpeningFamily, PhysicalResponsePlan, RelationRangeImagePlan,
 };
 
+/// What a fold sends for its successor's outer commitment `u`.
+pub(in crate::protocol::prove) trait SuccessorPayload<F> {
+    /// The coefficients fold `level` sends for `u`.
+    ///
+    /// # Errors
+    ///
+    /// The payload's own errors (a compression's).
+    fn payload(&mut self, level: u32, u: &[F]) -> Result<Vec<F>, AkitaError>;
+}
+
+/// `u` itself: every clear fold, and every masked level before the cut.
+pub(in crate::protocol::prove) struct RawPayload;
+
+impl<F: Clone> SuccessorPayload<F> for RawPayload {
+    fn payload(&mut self, _: u32, u: &[F]) -> Result<Vec<F>, AkitaError> {
+        Ok(u.to_vec())
+    }
+}
+
 pub(in crate::protocol::prove) struct PhysicalL2ProverReplay<E: Field> {
     plan: PhysicalResponsePlan,
     point: Vec<E>,
@@ -23,6 +42,7 @@ struct Stage1ProveOutput<E: Field> {
     point: Vec<E>,
     range_image_evaluation: E,
     physical_l2: Option<PhysicalL2ProverReplay<E>>,
+    range_leaf: Option<RangeLeafClaim<E>>,
 }
 
 struct Stage2ProveOutput<E: Field> {
@@ -512,6 +532,7 @@ fn commit_next_witness<F, E, B, C>(
     expected_output_witness_len: usize,
     next_witness_binding: akita_params::NextWitnessBindingPolicy,
     witness_handle: B::WitnessHandle,
+    payload: &mut impl SuccessorPayload<F>,
 ) -> Result<CommittedNextWitness<F, B::WitnessHandle, B::CommitmentMaterialHandle>, AkitaError>
 where
     C: akita_types::ProverGrindingChannel + akita_transcript::PrivateProofChannel<F>,
@@ -558,11 +579,12 @@ where
             crate::backend::NextWitnessBindingMessage::OuterPayload(public_commitment),
             akita_params::NextWitnessBindingPolicy::OuterPayload,
         ) => {
-            // The outer commitment is public in both modes.
+            // Public in both modes: at the cut level this is cm(u_a), u_a
+            // being hidden by its own randomness r_a.
             akita_transcript::send_field_group(
                 grinding.state_mut().clear_state(),
                 akita_types::FoldSite::NextWitnessPayload { level }.id()?,
-                public_commitment.coeffs(),
+                &payload.payload(level, public_commitment.coeffs())?,
             )?;
             NextWitnessState::OuterPayload(public_commitment)
         }
@@ -577,6 +599,11 @@ where
             };
             // The scheduled prefix stops before the last block, which travels
             // as a digest.
+            if grinding.state_mut().masks() {
+                return Err(AkitaError::UnsupportedSchedule(
+                    "a masked level hands no inner state to a terminal fold".into(),
+                ));
+            }
             let (sent, last_block) = terminal.split_last_t_block(message.fields())?;
             akita_transcript::send_field_group(
                 grinding.state_mut().clear_state(),
@@ -638,6 +665,7 @@ pub(in crate::protocol::prove) fn prove_fold<F, E, B, C>(
         &B::WitnessHandle,
         &B::CommitmentMaterialHandle,
     ) -> Result<(), AkitaError>,
+    payload: &mut impl SuccessorPayload<F>,
 ) -> Result<ProveLevelOutput<F, E, B::CommitmentMaterialHandle, B::WitnessHandle>, AkitaError>
 where
     C: akita_types::ProverGrindingChannel + akita_transcript::PrivateProofChannel<F>,
@@ -700,6 +728,7 @@ where
         expected_output_witness_len,
         next_witness_binding,
         witness_handle,
+        payload,
     )?;
     handoff(
         &instance,
@@ -765,6 +794,7 @@ where
         point: stage1_point,
         range_image_evaluation,
         physical_l2,
+        range_leaf,
     } = prove_stage1::<F, E, _, C>(
         &consumer_ctx,
         grinding,
@@ -857,6 +887,7 @@ where
     crate::backend::OpaqueWitnessCommitKernel::advance_witness_level(consumer, &mut next_witness)?;
 
     Ok(ProveLevelOutput {
+        range_leaf,
         next_state: SuffixProverState {
             witness_handle: next_witness,
             commitment_material: commitment_material_handle,
@@ -872,4 +903,5 @@ where
 }
 
 mod sumcheck;
+pub use sumcheck::{prove_digit_range, DigitRangeOutput};
 use sumcheck::{prove_stage1, prove_stage2, prove_stage3};

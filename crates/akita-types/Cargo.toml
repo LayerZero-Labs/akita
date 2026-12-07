@@ -19,6 +19,7 @@ jolt-field = { version = "=0.1.0", git = "https://github.com/a16z/jolt", rev = "
 ] }
 jolt-poly = { version = "=0.1.0", git = "https://github.com/a16z/jolt", rev = "f94109969312c6bdc07b51ba652e059c97b55ddf", default-features = false }
 jolt-transcript = { version = "=0.1.0", git = "https://github.com/a16z/jolt", rev = "f94109969312c6bdc07b51ba652e059c97b55ddf", default-features = false }
+jolt-zk = { version = "=0.1.0", git = "https://github.com/a16z/jolt", rev = "f94109969312c6bdc07b51ba652e059c97b55ddf", default-features = false }
 akita-serialization = { version = "0.1.0", path = "../akita-serialization" }
 akita-sumcheck = { version = "0.1.0", path = "../akita-sumcheck", default-features = false }
 akita-transcript = { version = "0.1.0", path = "../akita-transcript", default-features = false }
@@ -30,7 +31,11 @@ tracing = "0.1"
 default = ["transcript-keccak"]
 test-support = ["akita-params/test-support"]
 # Prover-side grinding replay, which searches on a copy of the sponge state.
-prover = ["akita-transcript/prover", "akita-challenges/prover"]
+prover = [
+  "akita-transcript/prover",
+  "akita-challenges/prover",
+  "jolt-zk/masking-prover",
+]
 transcript-blake2b = [
   "akita-challenges/transcript-blake2b",
   "akita-sumcheck/transcript-blake2b",
@@ -63,6 +68,10 @@ akita-params = { version = "0.1.0", path = "../akita-params", default-features =
   "test-support",
 ] }
 criterion = { version = "0.8", features = ["html_reports"] }
+# Test-only: `CommittedPads::uncommitted` and masked claim domains for unit tests.
+jolt-zk = { version = "=0.1.0", git = "https://github.com/a16z/jolt", rev = "f94109969312c6bdc07b51ba652e059c97b55ddf", default-features = false, features = [
+  "test-support",
+] }
 rand = "0.8"
 spongefish = { version = "=0.8.0", default-features = false }
 
