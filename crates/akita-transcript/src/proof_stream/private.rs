@@ -96,28 +96,6 @@ where
     })
 }
 
-/// A schedule-fixed group of base-field proof atoms that is public in both
-/// modes: [`send_field_group`](super::send_field_group) and
-/// [`receive_field_group`](super::receive_field_group) on a clear channel,
-/// sent unmasked on any channel.
-///
-/// # Errors
-///
-/// As [`PrivateProofChannel::exchange_public`].
-pub fn exchange_public_field_group<F, S>(
-    state: &mut S,
-    site: ProtocolSiteId,
-    values: &mut [F],
-) -> Result<(), AkitaError>
-where
-    F: Field + CanonicalEncoding,
-    S: PrivateProofChannel<F>,
-{
-    exchange_field_atoms::<F, S>(state, site, values, |state, atoms| {
-        state.exchange_public(atoms)
-    })
-}
-
 /// Absorb a fixed-count group of public extension-field values.
 pub fn public_extensions<F, E, S>(
     state: &mut S,
@@ -223,57 +201,6 @@ where
     exchange_extension_atoms::<F, E, S>(state, site, values, |state, atoms| state.exchange(atoms))
 }
 
-/// Exchange a schedule-fixed group of base-field proof values in place, as
-/// [`send_field_group`] and [`receive_field_group`] do on their channels.
-///
-/// # Errors
-///
-/// As [`exchange_extension_group`].
-pub fn exchange_field_group<F, S>(
-    state: &mut S,
-    site: ProtocolSiteId,
-    values: &mut [F],
-) -> Result<(), AkitaError>
-where
-    F: CanonicalEncoding + Copy,
-    S: ProofChannel,
-{
-    exchange_field_atoms::<F, S>(state, site, values, |state, atoms| state.exchange(atoms))
-}
-
-/// One group of base-field atoms, exchanged by `exchange`: the shared body of
-/// [`exchange_field_group`] and [`exchange_public_field_group`].
-fn exchange_field_atoms<F, S>(
-    state: &mut S,
-    site: ProtocolSiteId,
-    values: &mut [F],
-    exchange: impl FnOnce(&mut S, &mut [FieldAtom<F>]) -> Result<(), AkitaError>,
-) -> Result<(), AkitaError>
-where
-    F: CanonicalEncoding + Copy,
-    S: ProofChannel,
-{
-    let record = group_record(
-        site,
-        ProtocolMessageKind::ProofAtoms,
-        Some(values.len()),
-        F::NUM_BYTES,
-    );
-    let record = state.guard(record)?;
-    state.context(record);
-    let mut atoms = Vec::new();
-    let reserved = atoms
-        .try_reserve_exact(values.len())
-        .map_err(|_| AkitaError::InvalidProof);
-    state.guard(reserved)?;
-    atoms.extend(values.iter().copied().map(FieldAtom::new));
-    exchange(state, &mut atoms)?;
-    for (value, atom) in values.iter_mut().zip(atoms) {
-        *value = atom.into_inner();
-    }
-    Ok(())
-}
-
 /// One group of extension atoms, exchanged by `exchange`: the shared body of
 /// [`exchange_extension_group`] and [`exchange_public_extension_group`].
 fn exchange_extension_atoms<F, E, S>(
@@ -295,10 +222,12 @@ where
     );
     let record = state.guard(record)?;
     state.context(record);
-    let mut atoms: Vec<ExtensionAtom<F, E>> = values
-        .iter()
-        .map(|&value| ExtensionAtom::new(value))
-        .collect();
+    let mut atoms = Vec::new();
+    let reserved = atoms
+        .try_reserve_exact(values.len())
+        .map_err(|_| AkitaError::InvalidProof);
+    state.guard(reserved)?;
+    atoms.extend(values.iter().copied().map(ExtensionAtom::new));
     exchange(state, &mut atoms)?;
     for (value, atom) in values.iter_mut().zip(atoms) {
         *value = atom.into_inner();

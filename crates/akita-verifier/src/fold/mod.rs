@@ -273,31 +273,21 @@ where
                     "native successor payload disagrees with the level grammar".into(),
                 ));
             }
-            let mut payload =
-                akita_transcript::extension_slots::<F, _>(grinding.state_mut(), coefficient_count)?;
-            akita_transcript::exchange_public_field_group::<F, _>(
-                grinding.state_mut(),
+            grinding.receive_public_field_group(
                 akita_types::FoldSite::NextWitnessPayload {
                     level: prepared.level,
                 }
                 .id()?,
-                &mut payload,
-            )?;
-            payload
+                coefficient_count,
+            )?
         }
-        NextWitnessPlan::TerminalT { coefficient_count } => {
-            let mut payload =
-                akita_transcript::extension_slots::<F, _>(grinding.state_mut(), coefficient_count)?;
-            akita_transcript::exchange_field_group::<F, _>(
-                grinding.state_mut(),
-                akita_types::FoldSite::NextWitnessInnerState {
-                    level: prepared.level,
-                }
-                .id()?,
-                &mut payload,
-            )?;
-            payload
-        }
+        NextWitnessPlan::TerminalT { coefficient_count } => grinding.receive_field_group(
+            akita_types::FoldSite::NextWitnessInnerState {
+                level: prepared.level,
+            }
+            .id()?,
+            coefficient_count,
+        )?,
     };
     let witness = RingVec::from_coeffs(witness);
     if prepared.next_witness_ring_dim == 0 {
@@ -333,18 +323,14 @@ where
     F: Field + CanonicalEncoding,
     E: ExtField<F> + ChallengeCodec,
 {
-    let mut payload = akita_transcript::extension_slots::<F, _>(
-        grinding.state_mut(),
-        geometry.transmitted_coefficients(),
-    )?;
-    akita_transcript::exchange_public_field_group::<F, _>(
-        grinding.state_mut(),
-        akita_types::FoldSite::OpeningPayload {
-            level,
-            ring_dimension: geometry.transcript_ring_dimension(),
-        }
-        .id()?,
-        &mut payload,
-    )?;
-    Ok(RingVec::from_coeffs(payload))
+    grinding
+        .receive_public_field_group(
+            akita_types::FoldSite::OpeningPayload {
+                level,
+                ring_dimension: geometry.transcript_ring_dimension(),
+            }
+            .id()?,
+            geometry.transmitted_coefficients(),
+        )
+        .map(RingVec::from_coeffs)
 }

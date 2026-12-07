@@ -27,9 +27,8 @@ pub use channel::ProofChannel;
 pub use digest::{field_digest, receive_field_digest, send_field_digest, FIELD_DIGEST_BYTES};
 pub use nonce::{nonce_encoded_len, nonce_max_bytes, receive_nonce, send_nonce, NonceAtom};
 pub use private::{
-    exchange_extension_group, exchange_field_group, exchange_public_extension_group,
-    exchange_public_field_group, extension_slots, public_extensions, receive_field_group,
-    send_field_group, PrivateProofChannel,
+    exchange_extension_group, exchange_public_extension_group, extension_slots, public_extensions,
+    receive_field_group, send_field_group, PrivateProofChannel,
 };
 
 /// Proof channel and proof-stream format version, named by [`PROTOCOL_TAG`].

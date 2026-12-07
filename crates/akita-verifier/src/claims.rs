@@ -85,6 +85,30 @@ where
         site: ProtocolSiteId,
     ) -> Result<[u8; FIELD_DIGEST_BYTES], AkitaError>;
 
+    /// Receives a schedule-fixed group of base-field proof atoms that is public
+    /// in both modes ([`akita_transcript::receive_field_group`]).
+    ///
+    /// # Errors
+    ///
+    /// The transcript's error.
+    fn receive_public_field_group(
+        &mut self,
+        site: ProtocolSiteId,
+        value_count: usize,
+    ) -> Result<Vec<F>, AkitaError>;
+
+    /// Receives a schedule-fixed group of base-field proof atoms
+    /// ([`akita_transcript::receive_field_group`]).
+    ///
+    /// # Errors
+    ///
+    /// The transcript's error.
+    fn receive_field_group(
+        &mut self,
+        site: ProtocolSiteId,
+        value_count: usize,
+    ) -> Result<Vec<F>, AkitaError>;
+
     /// Binds a fold level's openings at its `Openings` site
     /// (`akita_types::bind_fold_openings`).
     ///
@@ -184,6 +208,22 @@ where
         site: ProtocolSiteId,
     ) -> Result<[u8; FIELD_DIGEST_BYTES], AkitaError> {
         akita_transcript::receive_field_digest(self.state_mut(), site)
+    }
+
+    fn receive_public_field_group(
+        &mut self,
+        site: ProtocolSiteId,
+        value_count: usize,
+    ) -> Result<Vec<F>, AkitaError> {
+        akita_transcript::receive_field_group(self.state_mut(), site, value_count)
+    }
+
+    fn receive_field_group(
+        &mut self,
+        site: ProtocolSiteId,
+        value_count: usize,
+    ) -> Result<Vec<F>, AkitaError> {
+        akita_transcript::receive_field_group(self.state_mut(), site, value_count)
     }
 
     fn bind_openings(

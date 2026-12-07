@@ -89,6 +89,11 @@ where
     let trace_opening_batch = &trace_opening_batch;
     let context = backend.proof_context(session, level)?;
     let (protocol_points, reduction) = if run_eor {
+        if grinding.state_mut().is_masked() {
+            return Err(AkitaError::InvalidInput(
+                "extension opening reduction requires a clear channel".into(),
+            ));
+        }
         let groups = (0..trace_opening_batch.num_groups())
             .map(|index| {
                 Ok(crate::backend::EorGroupRequest {

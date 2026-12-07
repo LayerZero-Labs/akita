@@ -197,6 +197,13 @@ where
         rs.digit_range_equality_low_variable_count,
     )?;
     let physical_plan = PhysicalResponsePlan::new(lp, plan)?;
+    if physical_plan.is_some()
+        && akita_transcript::PrivateProofChannel::is_masked(grinding.state_mut())
+    {
+        return Err(AkitaError::InvalidInput(
+            "physical L2 norm requires a clear channel".into(),
+        ));
+    }
     let mut equality_coordinates = equality_point.clone().into_coordinates();
     let stage1_plan = crate::backend::ValidatedStage1Plan::new(
         plan.digit_range_plan(),

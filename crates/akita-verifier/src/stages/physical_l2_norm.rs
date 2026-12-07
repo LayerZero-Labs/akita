@@ -220,6 +220,11 @@ where
     E: ExtField<F> + FpExtEncoding<F> + Ring + AkitaSerialize + ChallengeCodec,
     G: ClaimReplay<F, E>,
 {
+    if akita_transcript::PrivateProofChannel::is_masked(grinding.state_mut()) {
+        return Err(AkitaError::InvalidInput(
+            "physical L2 norm requires a clear channel".into(),
+        ));
+    }
     if range.equality_point.len() != plan.domain().num_vars() || range.leaf_coefficients.len() < 3 {
         return Err(AkitaError::InvalidSetup(
             "fused Stage-1 leaf has inconsistent range geometry".into(),

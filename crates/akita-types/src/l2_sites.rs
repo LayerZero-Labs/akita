@@ -38,8 +38,12 @@ where
 {
     let state = grinding.state_mut();
     // The integer goes out through a plain exchange, which a masking channel
-    // would publish: a zero-knowledge opening must not take the L2 route at a
-    // masked level. The subclaims below go through the private exchange.
+    // would publish, so physical L2 is only admitted on a clear channel.
+    if state.is_masked() {
+        return Err(AkitaError::InvalidInput(
+            "physical L2 norm requires a clear channel".into(),
+        ));
+    }
     state.context(ProtocolContextRecord::new(
         site(level, ROLE_INTEGER).to_bytes(),
         ProtocolMessageKind::ProofAtoms as u32,
@@ -64,9 +68,13 @@ where
     E: ExtField<F>,
     G: GrindingReplay<State: PrivateProofChannel<F>>,
 {
-    grinding
-        .state_mut()
-        .exchange_private_extension_group(site(level, ROLE_VIRTUAL_EVALUATIONS), evaluations)?;
+    let state = grinding.state_mut();
+    if state.is_masked() {
+        return Err(AkitaError::InvalidInput(
+            "physical L2 norm requires a clear channel".into(),
+        ));
+    }
+    state.exchange_private_extension_group(site(level, ROLE_VIRTUAL_EVALUATIONS), evaluations)?;
     Ok(())
 }
 
@@ -109,5 +117,126 @@ mod tests {
         l2_virtual_evaluations::<F, E, _>(&mut verifier, 4, &mut received_virtuals).unwrap();
         assert_eq!(received_virtuals, virtuals);
         verifier.finish().unwrap().check_eof(state).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod masked_tests {
+    use super::*;
+    use akita_params::GrindingSite;
+    use akita_transcript::ChallengeCodec;
+    use jolt_field::{FpExt4, Prime32Offset99, Ring};
+
+    type F = Prime32Offset99;
+    type E = FpExt4<F>;
+
+    struct MaskedMockChannel {
+        touched: bool,
+    }
+
+    impl ProofChannel for MaskedMockChannel {
+        fn context(&mut self, _record: ProtocolContextRecord) {
+            self.touched = true;
+        }
+
+        fn public(&mut self, _bytes: &[u8]) {
+            self.touched = true;
+        }
+
+        fn exchange<T: spongefish::Encoding + spongefish::FromNarg + Copy>(
+            &mut self,
+            _messages: &mut [T],
+        ) -> Result<(), AkitaError> {
+            self.touched = true;
+            Ok(())
+        }
+
+        fn challenges<C: ChallengeCodec>(&mut self, _len: usize) -> Result<Vec<C>, AkitaError> {
+            self.touched = true;
+            Err(AkitaError::InvalidProof)
+        }
+
+        fn challenge_message<T>(
+            &mut self,
+            _len: usize,
+            _decode: impl FnOnce(&[u8]) -> Result<T, AkitaError>,
+        ) -> Result<T, AkitaError> {
+            self.touched = true;
+            Err(AkitaError::InvalidProof)
+        }
+
+        fn guard<T>(&mut self, result: Result<T, AkitaError>) -> Result<T, AkitaError> {
+            self.touched = true;
+            result
+        }
+    }
+
+    impl<Base: Field + CanonicalEncoding> PrivateProofChannel<Base> for MaskedMockChannel {
+        fn exchange_private_extension_group<Ext: ExtField<Base>>(
+            &mut self,
+            _site: ProtocolSiteId,
+            _values: &mut [Ext],
+        ) -> Result<(), AkitaError> {
+            self.touched = true;
+            Ok(())
+        }
+
+        fn exchange_public<T: spongefish::Encoding + spongefish::FromNarg + Copy>(
+            &mut self,
+            _messages: &mut [T],
+        ) -> Result<(), AkitaError> {
+            self.touched = true;
+            Ok(())
+        }
+
+        fn is_masked(&self) -> bool {
+            true
+        }
+    }
+
+    struct MaskedMockReplay {
+        channel: MaskedMockChannel,
+        grinding_touched: bool,
+    }
+
+    impl GrindingReplay for MaskedMockReplay {
+        type State = MaskedMockChannel;
+
+        fn state_mut(&mut self) -> &mut Self::State {
+            &mut self.channel
+        }
+
+        fn poison(&mut self) {
+            self.grinding_touched = true;
+        }
+
+        fn grind_query(&mut self, _site: GrindingSite) -> Result<(), AkitaError> {
+            self.grinding_touched = true;
+            Err(AkitaError::InvalidProof)
+        }
+    }
+
+    #[test]
+    fn physical_l2_rejects_masked_channel_before_touching_channel() {
+        let mut subclaims = [E::from_u64(3), E::from_u64(5)];
+        let mut virtuals = [E::from_u64(8), E::from_u64(13)];
+        let mut replay = MaskedMockReplay {
+            channel: MaskedMockChannel { touched: false },
+            grinding_touched: false,
+        };
+
+        assert!(matches!(
+            l2_prefix::<F, E, _>(&mut replay, 4, 42, &mut subclaims),
+            Err(AkitaError::InvalidInput(msg)) if msg.contains("clear channel")
+        ));
+        assert!(!replay.channel.touched);
+        assert!(!replay.grinding_touched);
+
+        assert!(matches!(
+            l2_virtual_evaluations::<F, E, _>(&mut replay, 4, &mut virtuals),
+            Err(AkitaError::InvalidInput(msg)) if msg.contains("clear channel")
+        ));
+        assert!(!replay.channel.touched);
+        assert!(!replay.grinding_touched);
     }
 }

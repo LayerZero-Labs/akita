@@ -1,5 +1,6 @@
 use super::*;
 use akita_transcript::ChallengeCodec;
+use akita_types::GrindingReplay;
 use jolt_poly::UnivariatePoly;
 pub(crate) struct ProvedExtensionOpeningReduction<E: Field> {
     pub(crate) reduction: ExtensionOpeningReduction<E>,
@@ -36,6 +37,11 @@ where
         + ChallengeCodec,
     B: crate::backend::OpaqueEorKernel<F, E>,
 {
+    if grinding.state_mut().is_masked() {
+        return Err(AkitaError::InvalidInput(
+            "extension opening reduction requires a clear channel".into(),
+        ));
+    }
     let (split_bits, width) = tensor_opening_split::<F, E>()?;
     let max_tail_vars = opening_batch
         .max_num_vars()
