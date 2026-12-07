@@ -201,7 +201,32 @@ fn parse_csv(csv: &str, digits: u32, expected_radius: u64) -> Vec<InfinityWidthR
             "D={digits}: certificate validation failed: {error}"
         ))
     });
+    validate_contiguous_ranks(&rows, digits).unwrap_or_else(|error| fatal(&error));
     rows
+}
+
+fn validate_contiguous_ranks(rows: &[InfinityWidthRow], digits: u32) -> Result<(), String> {
+    if rows.is_empty() {
+        return Err(format!("D={digits}: table has no rows"));
+    }
+    let mut dims = rows.iter().map(|row| row.d).collect::<Vec<_>>();
+    dims.sort_unstable();
+    dims.dedup();
+    for d in dims {
+        let mut ranks = rows
+            .iter()
+            .filter(|row| row.d == d)
+            .map(|row| row.rank)
+            .collect::<Vec<_>>();
+        ranks.sort_unstable();
+        let expected: Vec<u32> = (1..=MAX_RANK).collect();
+        if ranks != expected {
+            return Err(format!(
+                "D={digits}, d={d}: expected exactly one row per rank in 1..={MAX_RANK}, got {ranks:?}"
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn format_grouped_u64(value: u64) -> String {
@@ -228,6 +253,7 @@ fn hex_digest(bytes: &[u8]) -> String {
 
 fn append_width_fn(output: &mut String, depth: &CertifiedDepth) {
     let digits = depth.digits;
+    validate_contiguous_ranks(&depth.rows, digits).unwrap_or_else(|error| fatal(&error));
     let mut dims = depth.rows.iter().map(|row| row.d).collect::<Vec<_>>();
     dims.sort_unstable();
     dims.dedup();
@@ -351,4 +377,40 @@ fn usage(code: i32) -> ! {
 fn fatal(message: &str) -> ! {
     eprintln!("error: {message}");
     process::exit(2);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn contiguous_rank_check_accepts_certified_csvs_and_rejects_duplicate_replacing_missing() {
+        let d7_csv = include_str!("../data/sigma_binding_infinity_width_d7.csv");
+        let d8_csv = include_str!("../data/sigma_binding_infinity_width_d8.csv");
+        let d7_radius = u64::try_from(sigma_binding_radius(7).unwrap()).unwrap();
+        let d8_radius = u64::try_from(sigma_binding_radius(8).unwrap()).unwrap();
+
+        let d7_rows = parse_csv(d7_csv, 7, d7_radius);
+        let d8_rows = parse_csv(d8_csv, 8, d8_radius);
+        assert!(validate_contiguous_ranks(&d7_rows, 7).is_ok());
+        assert!(validate_contiguous_ranks(&d8_rows, 8).is_ok());
+
+        // Replace d=64, rank=1 with a duplicate of d=64, rank=2.
+        let mut tampered = d7_rows.clone();
+        let rank2 = tampered
+            .iter()
+            .find(|row| row.d == 64 && row.rank == 2)
+            .cloned()
+            .unwrap();
+        let rank1_slot = tampered
+            .iter_mut()
+            .find(|row| row.d == 64 && row.rank == 1)
+            .unwrap();
+        *rank1_slot = rank2;
+
+        // `validate_infinity_width_rows` alone allows the duplicate-for-missing swap,
+        // so `validate_contiguous_ranks` must reject it before positional emission.
+        assert!(validate_infinity_width_rows(&tampered).is_ok());
+        assert!(validate_contiguous_ranks(&tampered, 7).is_err());
+    }
 }
