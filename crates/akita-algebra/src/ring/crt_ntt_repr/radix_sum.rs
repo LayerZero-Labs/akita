@@ -31,8 +31,10 @@ impl<W: PrimeWidth, const K: usize, const D: usize> CyclotomicCrtNtt<W, K, D> {
     /// WARNING: every `X_l` must satisfy `|X_l| < P/4`. `u` is rounded in
     /// `f64`, and the margin keeps `Σ_k y_k/p_k` within `1/4` of it; a plane
     /// past the bound yields a wrong value, not an error. Size the planes
-    /// with [`CrtCapacity::supports`](crate::CrtCapacity::supports) at four
-    /// times their coefficient bound.
+    /// with [`CrtCapacity::supports`](crate::CrtCapacity::supports) at twice
+    /// their coefficient bound (`supports` already doubles the bound it
+    /// receives, so passing twice the bound checks `4·B < P` for a plane
+    /// bound `B`).
     ///
     /// Not constant time: the residues are read through `f64` rounding.
     /// The planes must be public.
