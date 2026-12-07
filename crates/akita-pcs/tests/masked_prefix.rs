@@ -523,6 +523,24 @@ fn masked_prefix_prove_verify_count_and_residual_roundtrip() {
             residual.residual_commitment,
             "cut compression witness must reconstruct u_a"
         );
+        // Cross-check the adjoint identity for `reconstruct_transpose`.
+        let transpose_weights: Vec<F> = (0..image_len)
+            .map(|idx| F::from_u64((idx as u64) + 11))
+            .collect();
+        let transposed = compressor
+            .reconstruct_transpose(image_len, &transpose_weights)
+            .expect("reconstruct_transpose");
+        let lhs = transpose_weights
+            .iter()
+            .zip(residual.residual_commitment.iter())
+            .fold(F::zero(), |acc, (&w, &y)| acc + w * y);
+        let rhs = transposed
+            .iter()
+            .zip(residual.u_a_compression_witness.iter())
+            .fold(F::zero(), |acc, (&t, &d)| {
+                acc + t * F::from_i64(i64::from(d))
+            });
+        assert_eq!(lhs, rhs, "reconstruct_transpose must be the exact adjoint");
         // Perturbing the witness or the payload must fail `ImageCompression::check`.
         let mut perturbed_witness = residual.u_a_compression_witness.to_vec();
         perturbed_witness[0] = if perturbed_witness[0] == 7 {
@@ -724,7 +742,7 @@ fn masked_prefix_prove_verify_count_and_residual_roundtrip() {
                 &mut mut_state,
                 &mut mut_pads,
                 make_verify_statement(),
-                masked_openings,
+                masked_openings.clone(),
                 &compressor,
                 BasisMode::Lagrange,
             ) {
@@ -744,6 +762,141 @@ fn masked_prefix_prove_verify_count_and_residual_roundtrip() {
                         "mutated masked wire must violate the residual relation"
                     );
                 }
+            }
+        }
+
+        // (d) Statement-to-prefix pad reuse must be rejected on both prover
+        //     and verifier (and counting) when a statement form references
+        //     `PadIndex(cursor)` (the next unconsumed pad) or beyond.
+        {
+            // Prover: only advance cursor by 1 while `masked_openings` references
+            // PadIndex(0) and PadIndex(1); prover must reject before emitting any byte.
+            let mut reuse_pads =
+                CommittedPads::uncommitted(layout.clone(), pads.pads().to_vec()).unwrap();
+            let _ = reuse_pads.mask(&evaluations[..1]).unwrap();
+            let mut reuse_prover_state = new_prover_channel(DOMAIN);
+            let err = prove_masked_prefix::<TestZkOneHot, _, _>(
+                setup.expanded.descriptor(),
+                &catalog,
+                &backend,
+                &prefixes,
+                make_opening(),
+                &masked_openings,
+                &mut reuse_pads,
+                &mut reuse_prover_state,
+                &compressor,
+                BasisMode::Lagrange,
+            )
+            .err()
+            .expect("prover must reject statement form referencing unconsumed pad");
+            assert!(
+                matches!(err, AkitaError::InvalidSetup(_)),
+                "expected InvalidSetup on prover pad reuse, got {err}"
+            );
+            assert!(
+                reuse_prover_state.narg_string().is_empty(),
+                "prover must not emit any proof bytes on pad-reuse rejection"
+            );
+
+            // Verifier: only consume 1 pad while `masked_openings` references PadIndex(1).
+            let mut reuse_verifier_state = new_verifier_channel(DOMAIN, &proof_bytes);
+            let mut reuse_view = CommittedPadsView::receive(
+                layout.clone(),
+                pad_commitment,
+                &mut reuse_verifier_state,
+            );
+            reuse_view.take(1).unwrap();
+            let err = verifier
+                .verify_masked_prefix(
+                    &mut reuse_verifier_state,
+                    &mut reuse_view,
+                    make_verify_statement(),
+                    masked_openings.clone(),
+                    &compressor,
+                    BasisMode::Lagrange,
+                )
+                .unwrap_err();
+            assert!(
+                matches!(err, AkitaError::InvalidSetup(_)),
+                "expected InvalidSetup on verifier pad reuse, got {err}"
+            );
+
+            // Counting: only consume 1 pad while `masked_openings` references PadIndex(1).
+            let mut reuse_count_view = CommittedPadsView::counting();
+            reuse_count_view.take(1).unwrap();
+            let err = verifier
+                .count_masked_prefix(
+                    &mut reuse_count_view,
+                    make_verify_statement(),
+                    masked_openings.clone(),
+                    &compressor,
+                    BasisMode::Lagrange,
+                )
+                .unwrap_err();
+            assert!(
+                matches!(err, AkitaError::InvalidSetup(_)),
+                "expected InvalidSetup on counting pad reuse, got {err}"
+            );
+        }
+
+        // (e) An oversized `ImageCompression::payload_len` must return a clean
+        //     `InvalidSetup` error and never panic or allocate in `count_masked_prefix`
+        //     or `verify_masked_prefix`.
+        {
+            struct OversizedPayloadCodec(usize);
+            impl ImageCompression<F> for OversizedPayloadCodec {
+                fn payload_len(&self, _: usize) -> Result<usize, AkitaError> {
+                    Ok(self.0)
+                }
+                fn witness_len(&self, _: usize) -> Result<usize, AkitaError> {
+                    Ok(0)
+                }
+                fn reconstruct(&self, _: usize, _: &[i8]) -> Result<Vec<F>, AkitaError> {
+                    Ok(Vec::new())
+                }
+                fn reconstruct_transpose(&self, _: usize, _: &[F]) -> Result<Vec<F>, AkitaError> {
+                    Ok(Vec::new())
+                }
+                fn check(&self, _: usize, _: &[F], _: &[i8]) -> Result<(), AkitaError> {
+                    Ok(())
+                }
+            }
+            for huge_len in [(isize::MAX as usize / 16) + 1, (usize::MAX / 16) + 1] {
+                let codec = OversizedPayloadCodec(huge_len);
+                let mut huge_count_view = CommittedPadsView::counting();
+                huge_count_view.take(NUM_POLYS).unwrap();
+                let err = verifier
+                    .count_masked_prefix(
+                        &mut huge_count_view,
+                        make_verify_statement(),
+                        masked_openings.clone(),
+                        &codec,
+                        BasisMode::Lagrange,
+                    )
+                    .unwrap_err();
+                assert!(
+                    matches!(err, AkitaError::InvalidSetup(_)),
+                    "expected InvalidSetup for oversized payload_len={huge_len}, got {err}"
+                );
+
+                let mut huge_vstate = new_verifier_channel(DOMAIN, &proof_bytes);
+                let mut huge_vpads =
+                    CommittedPadsView::receive(layout.clone(), pad_commitment, &mut huge_vstate);
+                huge_vpads.take(NUM_POLYS).unwrap();
+                let err = verifier
+                    .verify_masked_prefix(
+                        &mut huge_vstate,
+                        &mut huge_vpads,
+                        make_verify_statement(),
+                        masked_openings.clone(),
+                        &codec,
+                        BasisMode::Lagrange,
+                    )
+                    .unwrap_err();
+                assert!(
+                    matches!(err, AkitaError::InvalidSetup(_)),
+                    "expected InvalidSetup for oversized verify payload_len={huge_len}, got {err}"
+                );
             }
         }
 

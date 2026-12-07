@@ -147,11 +147,7 @@ where
                 #[cfg(feature = "response-model-diagnostics")]
                 let opening = {
                     let mut opening = opening;
-                    let is_zk = opening
-                        .operation_binding()
-                        .scope_lease()
-                        .proof_plan()
-                        .is_ok_and(|(schedule, _)| schedule.zk.is_some());
+                    let is_zk = opening.operation_binding().scope_lease().is_zk_schedule();
                     if !is_zk && crate::opaque::fold::response_model_diagnostics_enabled() {
                         let source_l2_sq = match opening.source()? {
                             RetainedOpeningSource::Commitment(source) => {
@@ -176,10 +172,7 @@ where
         let binding = opening.operation_binding();
         self.validate_binding(&binding)?;
         binding.scope_lease().validate_context(context)?;
-        let is_zk = binding
-            .scope_lease()
-            .proof_plan()
-            .is_ok_and(|(schedule, _)| schedule.zk.is_some());
+        let is_zk = binding.scope_lease().is_zk_schedule();
         if is_zk && !plan.acceptance().suppress_diagnostics() {
             return Err(AkitaError::InvalidInput(
                 "zero-knowledge fold probes must suppress response diagnostics".into(),

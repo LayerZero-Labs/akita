@@ -12,7 +12,10 @@
 
 use crate::claims::{clear_sumcheck, ClaimReplay, SumcheckFormat, SumcheckInstance};
 use akita_error::AkitaError;
-use akita_transcript::{ChallengeCodec, PrivateProofChannel, ProtocolSiteId};
+use akita_transcript::{
+    new_verifier_channel, ChallengeCodec, Encoding, FromNarg, PrivateProofChannel, ProofChannel,
+    ProtocolContextRecord, ProtocolSiteId, VerifierChannel,
+};
 use akita_types::{
     check_range_leaf, check_stage2_oracle, grinding_sumcheck_body_site, FoldResponseReplay,
     GrindingReplay, RangeLeaf, Stage2OracleWeights, VerifierGrindingChannel, FIELD_DIGEST_BYTES,
@@ -22,9 +25,91 @@ use jolt_poly::{Point, HIGH_TO_LOW, LOW_TO_HIGH};
 use jolt_sumcheck::{DegreeSchedule, MaskedRound, PadSlots};
 use jolt_transcript::ClaimDomain;
 use jolt_zk::masking::{
-    sumcheck_rows, AffineRow, OperandShapeDomain, PadIndex, PadLayout, ResidualRelation,
-    ResidualRows, ResidualVar, RoundFormat, RowsDomain, ValuesDomain, ZkError,
+    sumcheck_rows, AffineRow, CommittedPadsView, OperandShapeDomain, PadIndex, PadLayout,
+    ResidualRelation, ResidualRows, ResidualVar, RoundFormat, RowsDomain, ValuesDomain, ZkError,
 };
+
+/// Domain tag for [`CountingChannel`]'s internal sponge.
+const COUNT_MASKED_PREFIX_DOMAIN: &[u8] = b"akita-masked-prefix-count";
+
+/// Zero-buffer counting channel for [`crate::AkitaVerifier::count_masked_prefix`].
+///
+/// Squeezes public challenges from an internal empty-proof sponge and advances
+/// `view` on every private exchange without allocating or reading any proof
+/// byte buffer.
+pub(crate) struct CountingChannel<'a> {
+    sponge: VerifierChannel<'static>,
+    view: &'a mut CommittedPadsView<()>,
+}
+
+impl<'a> CountingChannel<'a> {
+    pub(crate) fn new(view: &'a mut CommittedPadsView<()>) -> Self {
+        Self {
+            sponge: new_verifier_channel(COUNT_MASKED_PREFIX_DOMAIN, &[]),
+            view,
+        }
+    }
+}
+
+impl ProofChannel for CountingChannel<'_> {
+    fn context(&mut self, _record: ProtocolContextRecord) {}
+
+    fn public(&mut self, bytes: &[u8]) {
+        self.sponge.public(bytes);
+    }
+
+    fn exchange<T: Encoding + FromNarg + Copy>(&mut self, _: &mut [T]) -> Result<(), AkitaError> {
+        Err(AkitaError::UnsupportedSchedule(
+            "a clear message was sent on a masked counting channel".into(),
+        ))
+    }
+
+    fn challenges<E: ChallengeCodec>(&mut self, len: usize) -> Result<Vec<E>, AkitaError> {
+        self.sponge.challenges(len)
+    }
+
+    fn challenge_message<T>(
+        &mut self,
+        len: usize,
+        decode: impl FnOnce(&[u8]) -> Result<T, AkitaError>,
+    ) -> Result<T, AkitaError> {
+        self.sponge.challenge_message(len, decode)
+    }
+
+    fn guard<T>(&mut self, result: Result<T, AkitaError>) -> Result<T, AkitaError> {
+        result
+    }
+}
+
+impl<F: Field + CanonicalEncoding> PrivateProofChannel<F> for CountingChannel<'_> {
+    fn exchange_private_extension_group<E: ExtField<F>>(
+        &mut self,
+        _site: ProtocolSiteId,
+        values: &mut [E],
+    ) -> Result<PadSlots, AkitaError> {
+        values.fill(E::zero());
+        self.view
+            .take_ext(values.len(), E::DEGREE)
+            .map_err(AkitaError::from)
+    }
+
+    fn exchange_public<T: Encoding + FromNarg + Copy>(
+        &mut self,
+        _messages: &mut [T],
+    ) -> Result<(), AkitaError> {
+        Ok(())
+    }
+
+    fn is_masked(&self) -> bool {
+        true
+    }
+}
+
+impl VerifierGrindingChannel<'static> for CountingChannel<'_> {
+    fn clear_state(&mut self) -> &mut VerifierChannel<'static> {
+        &mut self.sponge
+    }
+}
 
 /// One stage check of a masked level, on claims held as affine forms over
 /// the pads.
@@ -197,6 +282,11 @@ where
                 "the cut's successor image differs from the residual commitment".into(),
             ));
         }
+        // Counting never uses the cut payload and must not allocate
+        // proportionally to the codec's reported width.
+        if G::COUNTS_ONLY {
+            return Ok(0);
+        }
         Ok(self.cut.payload_len)
     }
 
@@ -212,6 +302,14 @@ where
         site: ProtocolSiteId,
         value_count: usize,
     ) -> Result<Vec<F>, AkitaError> {
+        if G::COUNTS_ONLY {
+            let mut values = Vec::new();
+            values
+                .try_reserve_exact(value_count)
+                .map_err(|_| AkitaError::InvalidProof)?;
+            values.resize(value_count, F::zero());
+            return Ok(values);
+        }
         akita_transcript::receive_field_group(
             self.grinding.state_mut().clear_state(),
             site,
@@ -300,6 +398,21 @@ where
         instance: SumcheckInstance<E>,
         input: E,
     ) -> Result<(Vec<E>, E), AkitaError> {
+        if G::COUNTS_ONLY {
+            let mut challenges = Vec::with_capacity(instance.rounds);
+            for round in 0..instance.rounds {
+                let round_id = u32::try_from(round).map_err(|_| AkitaError::InvalidProof)?;
+                challenges.push(self.grinding.grinded_ext_challenge::<E>(
+                    akita_params::GrindingSite::SumcheckRound {
+                        protocol,
+                        level,
+                        stage,
+                        round: round_id,
+                    },
+                )?);
+            }
+            return Ok((challenges, E::zero()));
+        }
         clear_sumcheck::<F, E, _>(self.grinding, protocol, level, stage, instance, input)
     }
 

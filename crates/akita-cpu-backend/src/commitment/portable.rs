@@ -1,4 +1,4 @@
-use super::shared_inner::{InnerRowPool, InnerRows};
+use super::shared_inner::{InnerRowPool, InnerRows, ZeroizingRingRows};
 use akita_error::AkitaError;
 use akita_params::{
     CompressionChainPlan, CompressionChainWitness, PackedNegativeBinary, RingRelationMode,
@@ -13,6 +13,7 @@ use jolt_field::CanonicalEncoding;
 use jolt_field::Field;
 use std::borrow::Cow;
 use std::io::{Read, Write};
+use std::sync::Arc;
 use zeroize::Zeroizing;
 
 fn validate_compression_stage_count(stage_count: usize) -> Result<(), SerializationError> {
@@ -66,8 +67,8 @@ pub(crate) struct PortableCommitmentHandle<F: Field> {
     ring_dim: usize,
     outer_compression_stages: Vec<Vec<u8>>,
     outer_compression_quotients: Vec<RingVec<F>>,
-    /// Slice-major B hiding-randomness coefficients; empty when clear.
-    outer_randomness: Zeroizing<Vec<i8>>,
+    /// Slice-major B hiding-randomness coefficients; `None` when clear.
+    outer_randomness: Option<Arc<Zeroizing<Vec<i8>>>>,
 }
 
 impl<F: Field> core::fmt::Debug for PortableCommitmentHandle<F> {
@@ -92,7 +93,7 @@ impl<F: Field> PortableCommitmentHandle<F> {
             ring_dim,
             outer_compression_stages: Vec::new(),
             outer_compression_quotients: Vec::new(),
-            outer_randomness: Zeroizing::new(Vec::new()),
+            outer_randomness: None,
         };
         hint.validate_shape()
             .map_err(|error| AkitaError::InvalidInput(error.to_string()))?;
@@ -121,7 +122,7 @@ impl<F: Field> PortableCommitmentHandle<F> {
                 .map(|stage| stage.bytes().to_vec())
                 .collect(),
             outer_compression_quotients: quotients.to_vec(),
-            outer_randomness: Zeroizing::new(Vec::new()),
+            outer_randomness: None,
         };
         hint.validate_shape()
             .map_err(|error| AkitaError::InvalidInput(error.to_string()))?;
@@ -158,22 +159,40 @@ impl<F: Field> PortableCommitmentHandle<F> {
                 .map(|stage| stage.bytes().to_vec())
                 .collect(),
             outer_compression_quotients: Vec::new(),
-            outer_randomness: Zeroizing::new(Vec::new()),
+            outer_randomness: None,
         };
         hint.validate_shape()
             .map_err(|error| AkitaError::InvalidInput(error.to_string()))?;
         Ok(hint)
     }
 
-    /// Attach the B hiding randomness the commitment was made with.
+    /// Attach the B hiding randomness the commitment was made with, and move
+    /// the retained inner rows into a wiping owner in place (zero copy).
     pub(crate) fn with_outer_randomness(mut self, outer_randomness: Zeroizing<Vec<i8>>) -> Self {
-        self.outer_randomness = outer_randomness;
+        if !outer_randomness.is_empty() {
+            self.inner_rows = self.inner_rows.into_secret();
+            self.outer_randomness = Some(Arc::new(outer_randomness));
+        } else {
+            self.outer_randomness = None;
+        }
         self
     }
 
     /// Slice-major B hiding-randomness coefficients; empty when clear.
     pub(crate) fn outer_randomness(&self) -> &[i8] {
-        &self.outer_randomness
+        self.outer_randomness
+            .as_deref()
+            .map_or(&[], |masks| masks.as_slice())
+    }
+
+    /// Shared handle to hiding randomness, avoiding a copy on handoff.
+    pub(crate) fn shared_outer_randomness(&self) -> Option<Arc<Zeroizing<Vec<i8>>>> {
+        self.outer_randomness.clone()
+    }
+
+    /// Shared handle to secret wiping inner rows, avoiding a copy on handoff.
+    pub(crate) fn secret_inner_rows(&self) -> Option<Arc<ZeroizingRingRows<F>>> {
+        self.inner_rows.secret_arc()
     }
 
     /// Shared A ring dimension.
@@ -397,7 +416,7 @@ impl<F: Field + AkitaSerialize> PortableCommitmentHandle<F> {
         compress: Compress,
     ) -> Result<(), SerializationError> {
         self.validate_shape()?;
-        if !self.outer_randomness.is_empty() {
+        if !self.outer_randomness().is_empty() {
             // The persisted hint format predates hiding randomness, so a
             // hiding commitment's hint is not persisted.
             return Err(SerializationError::InvalidData(
@@ -617,7 +636,7 @@ where
             ring_dim,
             outer_compression_stages,
             outer_compression_quotients,
-            outer_randomness: Zeroizing::new(Vec::new()),
+            outer_randomness: None,
         };
         hint.validate_shape()?;
         if validate == Validate::Yes {

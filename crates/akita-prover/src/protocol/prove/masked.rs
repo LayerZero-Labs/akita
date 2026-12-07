@@ -209,11 +209,38 @@ where
                 "a zero-knowledge cut at the root".into(),
             ));
         }
+        let base_pads = pads.layout().auxiliary.start;
+        let entry_cursor = pads.mask(&[])?.0.start;
+        if entry_cursor > base_pads {
+            return Err(AkitaError::InvalidSetup(
+                "pad cursor already crossed into the auxiliary pad range".into(),
+            ));
+        }
+        if openings.len() != layout.num_total_polynomials() {
+            return Err(AkitaError::InvalidInput(
+                "masked statement claims differ from the opening layout".into(),
+            ));
+        }
+        for form in openings {
+            if form.terms.iter().any(|(var, _)| match var {
+                jolt_zk::masking::ResidualVar::Pad(pad) => pad.0 >= entry_cursor,
+                jolt_zk::masking::ResidualVar::Witness(_) => true,
+            }) {
+                return Err(AkitaError::InvalidSetup(
+                    "masked statement claim references an unconsumed or invalid pad".into(),
+                ));
+            }
+        }
         let mut decoded = SecretFieldVec::with_capacity(openings.len());
         for form in openings {
             decoded.push(form.evaluate(pads.pads(), &[])?);
         }
-        if decoded.as_slice() != claims.opening_claims().flat_evaluations() {
+        let matches_claims = decoded.len() == layout.num_total_polynomials()
+            && decoded
+                .iter()
+                .zip(claims.opening_claims().flat_evaluations_iter())
+                .all(|(lhs, rhs)| lhs == rhs);
+        if !matches_claims {
             return Err(AkitaError::InvalidInput(
                 "masked statement claims do not decode to the opening's claims".into(),
             ));
@@ -279,6 +306,11 @@ where
         }
         level.lower_range_leaf(auxiliary.domain_mut())?;
         grinding.finish_through(cut_level)?;
+        if pads.mask(&[])?.0.start > base_pads {
+            return Err(AkitaError::InvalidSetup(
+                "masked prefix exceeded its base pad range".into(),
+            ));
+        }
 
         let SuffixProverState {
             public,

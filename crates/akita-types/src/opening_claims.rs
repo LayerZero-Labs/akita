@@ -243,6 +243,13 @@ impl<'a, F: Clone, C> OpeningClaims<'a, F, C> {
         &self.groups
     }
 
+    /// Borrowed iterator over claimed openings in canonical claim order.
+    pub fn flat_evaluations_iter(&self) -> impl Iterator<Item = &F> {
+        self.groups
+            .iter()
+            .flat_map(|group| group.evaluations.iter())
+    }
+
     /// Structural view for setup, planner, and config code.
     pub fn layout(&self) -> Result<OpeningClaimsLayout, AkitaError> {
         self.check()?;

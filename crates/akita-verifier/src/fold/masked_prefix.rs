@@ -7,28 +7,44 @@ use super::suffix::{verify_suffix_level, SuffixVerifierState};
 use super::verify::OpeningPlan;
 use super::NextWitness;
 use crate::masked::{
-    CompressedCut, MaskedPrefix, MaskedPrefixLayout, MaskedReplay, RecordedMaskedChecks,
-    ResidualClaim,
+    CompressedCut, CountingChannel, MaskedPrefix, MaskedPrefixLayout, MaskedReplay,
+    RecordedMaskedChecks, ResidualClaim,
 };
 use crate::AkitaVerifier;
 use akita_config::CommitmentConfig;
 use akita_error::AkitaError;
 use akita_params::whiteout::{AdmittedZkSchedule, ResidualGeometry};
-use akita_params::{BasisMode, OpeningClaimsLayout, SetupContributionMode, SETUP_SUMCHECK_DEGREE};
+use akita_params::BasisMode;
 use akita_serialization::{AkitaSerialize, Valid};
-use akita_transcript::{new_verifier_channel, PrivateProofChannel, VerifierChannel};
+use akita_transcript::{PrivateProofChannel, VerifierChannel};
 use akita_types::zk::ImageCompression;
 use akita_types::{
     CommittedGroup, CountingGrinding, FoldResponseReplay, FpExtEncoding, GroupBatchStatement,
     MaskedOpeningClaims, MaskedVerifierChannel, OpeningClaims, VerifierGrinding,
-    VerifierGrindingChannel,
+    VerifierGrindingChannel, MAX_UNTRUSTED_COMMITMENT_COEFFICIENTS,
 };
 use jolt_field::{CanonicalEncoding, ExtField, Field, PseudoMersenne, Ring};
 use jolt_zk::masking::{CommittedPadsView, ResidualVar};
 
-/// Domain tag for the internal zero-byte channel used by
-/// [`AkitaVerifier::count_masked_prefix`].
-const COUNT_MASKED_PREFIX_DOMAIN: &[u8] = b"akita-masked-prefix-count";
+/// Ensure every masked statement form references only pads strictly before the
+/// entry cursor `entry_cursor` (never the next unconsumed pad, any later base
+/// pad, any auxiliary pad, or a residual witness variable).
+fn validate_statement_pads<F>(
+    openings: &MaskedOpeningClaims<F>,
+    entry_cursor: usize,
+) -> Result<(), AkitaError> {
+    for form in openings {
+        if form.terms.iter().any(|(var, _)| match var {
+            ResidualVar::Pad(pad) => pad.0 >= entry_cursor,
+            ResidualVar::Witness(_) => true,
+        }) {
+            return Err(AkitaError::InvalidSetup(
+                "masked statement claim references an unconsumed or invalid pad".into(),
+            ));
+        }
+    }
+    Ok(())
+}
 
 impl<Cfg> AkitaVerifier<Cfg>
 where
@@ -43,12 +59,12 @@ where
     ///
     /// `statement` supplies the commitments, points, and schedule selection;
     /// its evaluations are not read. The claims are `openings`, affine forms
-    /// over the pads in group order.
+    /// over pads strictly before `pads.used()` in group order.
     ///
     /// WARNING: this replay binds neither the pad commitment nor the masked
     /// statement claims the forms are built from. The caller must absorb both
-    /// into `state` before this call, with the pad commitment first. A caller
-    /// that skips this leaves the claims unbound by the transcript.
+    /// into `state` before this call, with the pad commitment first, and must
+    /// consume the statement pads from `pads` before calling this method.
     ///
     /// The cut level sends `u_a` as its compression under `compression`, the
     /// response proof's chain; the [`ResidualClaim`] holds that payload.
@@ -57,8 +73,10 @@ where
     ///
     /// [`AkitaError::InvalidSetup`] or [`AkitaError::UnsupportedSchedule`] if
     /// the selected schedule is not an admitted zero-knowledge schedule
-    /// (`ZkOpeningSchedule::admit`) or if any private exchange crosses into the
-    /// auxiliary pad range, and the fold verifier's errors otherwise.
+    /// (`ZkOpeningSchedule::admit`), if any statement claim references a pad at
+    /// or beyond `pads.used()`, if any private exchange crosses into the
+    /// auxiliary pad range, or if `compression` reports an oversized payload
+    /// width; and the fold verifier's errors otherwise.
     #[tracing::instrument(skip_all, name = "AkitaVerifier::verify_masked_prefix")]
     pub fn verify_masked_prefix<C>(
         &self,
@@ -75,21 +93,13 @@ where
             self.plan_masked_opening(selection, &claims, &openings, compression, basis)?;
         let layout = pads.layout().clone();
         let base_pads = layout.auxiliary.start;
-        if pads.used() > base_pads {
+        let entry_cursor = pads.used();
+        if entry_cursor > base_pads {
             return Err(AkitaError::InvalidSetup(
                 "pad cursor already crossed into the auxiliary pad range".into(),
             ));
         }
-        for form in &openings {
-            if form.terms.iter().any(|(var, _)| match var {
-                ResidualVar::Pad(pad) => pad.0 >= base_pads,
-                ResidualVar::Witness(_) => true,
-            }) {
-                return Err(AkitaError::InvalidSetup(
-                    "masked statement claim references a pad outside the base pad range".into(),
-                ));
-            }
-        }
+        validate_statement_pads(&openings, entry_cursor)?;
         let result = (|| {
             akita_transcript::bind_instance(state, &opening.descriptor_bytes)?;
             let (checks, claim) = {
@@ -123,8 +133,8 @@ where
 
     /// Derives the pad-layout contribution of levels `0..=cut_level` over
     /// `view`, a counting view of the pad schedule
-    /// (`CommittedPadsView::counting`), using an internal schedule-sized
-    /// zero-byte stream.
+    /// (`CommittedPadsView::counting`), without allocating or reading a
+    /// synthetic proof byte stream.
     ///
     /// Returns a [`MaskedPrefixLayout`] that exposes only the prefix's pad
     /// count and [`MaskedPrefixLayout::shape`]; it carries no residual claim
@@ -147,13 +157,17 @@ where
         let claims = statement.into_claims();
         let (opening, cut) =
             self.plan_masked_opening(selection, &claims, &openings, compression, basis)?;
-        let zero_bytes = vec![0u8; self.counting_buffer_len(&opening, cut)?];
-        let mut state = new_verifier_channel(COUNT_MASKED_PREFIX_DOMAIN, &zero_bytes);
         let base_pads = view.layout().auxiliary.start;
         let start_pads = view.used();
-        akita_transcript::bind_instance(&mut state, &opening.descriptor_bytes)?;
+        if start_pads > base_pads {
+            return Err(AkitaError::InvalidSetup(
+                "pad cursor already crossed into the auxiliary pad range".into(),
+            ));
+        }
+        validate_statement_pads(&openings, start_pads)?;
         let checks = {
-            let mut channel = MaskedVerifierChannel::new(&mut state, view);
+            let mut channel = CountingChannel::new(view);
+            akita_transcript::bind_instance(&mut channel, &opening.descriptor_bytes)?;
             let mut grinding = CountingGrinding::new(&mut channel, &opening.grinding_plan);
             let (checks, _dummy_claim) = self.replay_masked_levels(
                 &mut grinding,
@@ -171,96 +185,6 @@ where
             AkitaError::Internal("pad cursor moved backwards during counting".into())
         })?;
         Ok(MaskedPrefixLayout::new(checks, prefix_pads))
-    }
-
-    fn counting_buffer_len(
-        &self,
-        opening: &OpeningPlan<'_>,
-        cut: CompressedCut,
-    ) -> Result<usize, AkitaError> {
-        let schedule = opening.schedule;
-        let base_field_bits = Cfg::Field::MODULUS_BITS;
-        let ext_degree = u32::try_from(<Cfg::ExtField as ExtField<Cfg::Field>>::DEGREE)
-            .map_err(|_| AkitaError::InvalidSetup("extension degree overflow".into()))?;
-        let challenge_field_bits = base_field_bits
-            .checked_mul(ext_degree)
-            .ok_or_else(|| AkitaError::InvalidSetup("challenge field width overflow".into()))?;
-        let base_field_bytes = (base_field_bits as usize).div_ceil(8);
-        let challenge_field_bytes = base_field_bytes
-            .checked_mul(<Cfg::ExtField as ExtField<Cfg::Field>>::DEGREE)
-            .ok_or_else(|| {
-                AkitaError::InvalidSetup("challenge field byte length overflow".into())
-            })?;
-        // A Stage-3 setup sumcheck has at most 64 rounds of degree
-        // `SETUP_SUMCHECK_DEGREE` plus its two scalar claims.
-        let stage3_max_bytes = (2usize + 64usize * SETUP_SUMCHECK_DEGREE)
-            .checked_mul(challenge_field_bytes)
-            .ok_or_else(|| AkitaError::InvalidSetup("stage-3 counting buffer overflow".into()))?;
-
-        let mut total_bytes = 0usize;
-        for level in 0..=cut.level as usize {
-            let (lp, output_witness_len, opening_batch) = if level == 0 {
-                (
-                    &schedule.root.params,
-                    schedule.root.output_witness_len,
-                    opening.opening_batch.clone(),
-                )
-            } else {
-                let fold = schedule
-                    .recursive_folds
-                    .get(level - 1)
-                    .ok_or_else(|| AkitaError::InvalidSetup("missing recursive fold".into()))?;
-                let batch = OpeningClaimsLayout::from_groups(
-                    fold.params
-                        .groups()
-                        .iter()
-                        .map(|group| group.profile.group)
-                        .collect(),
-                )?;
-                (&fold.params, fold.output_witness_len, batch)
-            };
-            let next = schedule
-                .recursive_folds
-                .get(level)
-                .ok_or_else(|| AkitaError::InvalidSetup("missing cut successor fold".into()))?;
-            let relation_geometry = lp.relation_address_geometry(
-                &opening_batch,
-                <Cfg::ExtField as ExtField<Cfg::Field>>::DEGREE,
-                next.params.d_a(),
-                output_witness_len,
-            )?;
-            let level_layout = akita_params::nonterminal_level_layout(
-                base_field_bits,
-                challenge_field_bits,
-                lp,
-                relation_geometry,
-                Some(&next.params),
-            )?;
-            let mut level_bytes = level_layout.clone().encoded_len()?;
-            if level == cut.level as usize
-                && cut.payload_len > level_layout.next_outer_payload_coeffs()
-            {
-                let extra_coeffs = cut.payload_len - level_layout.next_outer_payload_coeffs();
-                let extra_bytes = extra_coeffs
-                    .checked_mul(base_field_bytes)
-                    .ok_or_else(|| AkitaError::InvalidSetup("cut payload byte overflow".into()))?;
-                level_bytes = level_bytes
-                    .checked_add(extra_bytes)
-                    .ok_or_else(|| AkitaError::InvalidSetup("counting buffer overflow".into()))?;
-            }
-            if matches!(
-                next.predecessor_setup_contribution_mode(),
-                SetupContributionMode::Recursive
-            ) {
-                level_bytes = level_bytes
-                    .checked_add(stage3_max_bytes)
-                    .ok_or_else(|| AkitaError::InvalidSetup("counting buffer overflow".into()))?;
-            }
-            total_bytes = total_bytes
-                .checked_add(level_bytes)
-                .ok_or_else(|| AkitaError::InvalidSetup("counting buffer overflow".into()))?;
-        }
-        Ok(total_bytes)
     }
 
     fn plan_masked_opening(
@@ -284,10 +208,16 @@ where
         }
         let image_len =
             ResidualGeometry::new(admitted, Cfg::Field::MODULUS_BITS)?.commitment_len()?;
+        let payload_len = compression.payload_len(image_len)?;
+        if payload_len > MAX_UNTRUSTED_COMMITMENT_COEFFICIENTS {
+            return Err(AkitaError::InvalidSetup(
+                "compressed residual payload exceeds maximum commitment coefficient bound".into(),
+            ));
+        }
         let cut = CompressedCut {
             level: admitted.zk().cut_level(),
             image_len,
-            payload_len: compression.payload_len(image_len)?,
+            payload_len,
         };
         Ok((opening, cut))
     }

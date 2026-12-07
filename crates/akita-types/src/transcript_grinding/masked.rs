@@ -113,6 +113,15 @@ where
         }
         let (slots, masked) = self.pads.mask(&coordinates)?;
         drop(coordinates);
+        if slots
+            .start
+            .checked_add(slots.len)
+            .is_none_or(|end| end > self.pads.layout().auxiliary.start)
+        {
+            return Err(AkitaError::InvalidSetup(
+                "masked prover channel exceeded its base pad range".into(),
+            ));
+        }
         let masked = masked
             .into_iter()
             .map(same_field::<P, F>)
