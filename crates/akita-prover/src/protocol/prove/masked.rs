@@ -208,11 +208,18 @@ where
     B::CommitmentHandle: crate::CommitmentHandleMetadata,
 {
     catch_prover_panic(move || {
-        let (resolved, digests, claims, grinding_plan, descriptor_bytes) =
-            root::resolve_root::<Cfg, B::CommitmentHandle>(
-                expanded, schedules, opening, basis, None,
-            )?;
+        // Install the wiping guard on `claims` immediately at entry, before any
+        // fallible schedule lookup, layout check, or descriptor binding.
+        let (selection, digests, claims) = opening.into_low_level_parts();
         let claims = WipingOpeningData(claims);
+        let (resolved, grinding_plan, descriptor_bytes) = root::resolve_root_plan::<Cfg>(
+            expanded,
+            schedules,
+            selection,
+            claims.0.opening_layout(),
+            basis,
+            None,
+        )?;
         let schedule = resolved.schedule();
         let layout = claims.0.opening_layout();
         let admitted =

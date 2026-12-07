@@ -242,21 +242,26 @@ impl RingRelationProver {
                 &group_commitments,
             )?;
         let (
-            prepared_relation_groups,
+            mut prepared_relation_groups,
             opening_payload,
             opening_payload_ring_dimension,
             build_handle,
         ) = build_start.into_parts();
+        // Install wiping ownership immediately before any fallible check or
+        // fold-response search (including one-shot FoldOverflow).
+        if is_masked {
+            for group in &mut prepared_relation_groups {
+                group.mark_secret();
+            }
+        }
         let payload_geometry = relation_rhs_layout.opening_payload_geometry()?;
         if opening_payload.coeff_len() != payload_geometry.transmitted_coefficients()
             || opening_payload_ring_dimension != payload_geometry.transcript_ring_dimension()
             || prepared_relation_groups.len() != num_groups
-            || prepared_relation_groups
+            || !prepared_relation_groups
                 .iter()
                 .flat_map(|group| group.scalar_openings())
-                .copied()
-                .collect::<Vec<_>>()
-                != scalar_openings
+                .eq(scalar_openings.iter())
         {
             return Err(AkitaError::Internal(
                 "recursive witness build output differs from scheduled payload or scalar openings"

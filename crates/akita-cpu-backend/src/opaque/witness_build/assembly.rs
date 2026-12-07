@@ -93,10 +93,12 @@ where
             )
         )?;
         group_openings.push(opening);
-        public_groups.push(crate::opaque::PreparedRelationGroupPublic::new(
-            public_kind,
-            scalar_openings,
-        ));
+        let public_group = if binding.scope_lease().is_zk_schedule() {
+            crate::opaque::PreparedRelationGroupPublic::new_secret(public_kind, scalar_openings)
+        } else {
+            crate::opaque::PreparedRelationGroupPublic::new(public_kind, scalar_openings)
+        };
+        public_groups.push(public_group);
     }
     crate::arithmetic::requirements::warm_relation_ntt_cache(backend, prepared, level)?;
     let dims = level.role_dims();

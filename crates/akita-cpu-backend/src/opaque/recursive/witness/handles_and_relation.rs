@@ -14,13 +14,35 @@ enum OpaquePreparedGroupOpeningKind<F: Field, E: Field> {
     },
 }
 
+enum CpuScalarOpenings<E: Field> {
+    Clear(Vec<E>),
+    Secret(akita_types::SecretFieldVec<E>),
+}
+
+impl<E: Field> CpuScalarOpenings<E> {
+    fn new(values: Vec<E>, is_zk: bool) -> Self {
+        if is_zk {
+            Self::Secret(akita_types::SecretFieldVec::from_vec(values))
+        } else {
+            Self::Clear(values)
+        }
+    }
+
+    fn as_slice(&self) -> &[E] {
+        match self {
+            Self::Clear(values) => values.as_slice(),
+            Self::Secret(values) => values.as_slice(),
+        }
+    }
+}
+
 /// Consumer-private prepared opening state. Its witness-derived rows never
 /// appear in a protocol-facing carrier.
 #[doc(hidden)]
 pub struct CpuPreparedOpeningHandle<F: Field + CanonicalEncoding, E: Field> {
     binding: crate::opaque::OperationBinding,
     kind: OpaquePreparedGroupOpeningKind<F, E>,
-    scalar_openings: Vec<E>,
+    scalar_openings: CpuScalarOpenings<E>,
     source: crate::opaque::openings::PreparedOpeningSource<F, E>,
     #[cfg(feature = "response-model-diagnostics")]
     source_l2_sq: Option<u128>,
@@ -63,13 +85,14 @@ where
         folded_by_claim: Vec<akita_types::RingVec<F>>,
         scalar_openings: Vec<E>,
     ) -> Self {
+        let is_zk = binding.scope_lease().is_zk_schedule();
         Self {
             binding,
             kind: OpaquePreparedGroupOpeningKind::EvaluationTrace {
                 point,
                 folded_by_claim,
             },
-            scalar_openings,
+            scalar_openings: CpuScalarOpenings::new(scalar_openings, is_zk),
             source,
             #[cfg(feature = "response-model-diagnostics")]
             source_l2_sq: None,
@@ -83,13 +106,14 @@ where
         partials_by_claim: Vec<crate::opaque::SubringCoefficientPackingPartials<F>>,
         scalar_openings: Vec<E>,
     ) -> Self {
+        let is_zk = binding.scope_lease().is_zk_schedule();
         Self {
             binding,
             kind: OpaquePreparedGroupOpeningKind::CoefficientPacking {
                 tables,
                 partials_by_claim,
             },
-            scalar_openings,
+            scalar_openings: CpuScalarOpenings::new(scalar_openings, is_zk),
             source,
             #[cfg(feature = "response-model-diagnostics")]
             source_l2_sq: None,
@@ -110,7 +134,7 @@ where
     }
 
     pub(crate) fn scalar_openings(&self) -> &[E] {
-        &self.scalar_openings
+        self.scalar_openings.as_slice()
     }
 
     pub(crate) fn operation_binding(&self) -> crate::opaque::OperationBinding {

@@ -16,6 +16,7 @@ where
     F: Field + CanonicalEncoding,
     E: Field,
 {
+    let is_zk = binding.scope_lease().is_zk_schedule();
     let handle = CpuPreparedOpeningHandle::evaluation_trace(
         binding,
         source,
@@ -23,7 +24,11 @@ where
         folded_by_claim,
         scalar_openings.clone(),
     );
-    PreparedGroupOpening::new(scalar_openings, handle)
+    if is_zk {
+        PreparedGroupOpening::new_secret(scalar_openings, handle)
+    } else {
+        PreparedGroupOpening::new(scalar_openings, handle)
+    }
 }
 
 pub(in crate::opaque) fn coefficient_packing<F, E>(
@@ -37,6 +42,7 @@ where
     F: Field + CanonicalEncoding,
     E: Field,
 {
+    let is_zk = binding.scope_lease().is_zk_schedule();
     let handle = CpuPreparedOpeningHandle::coefficient_packing(
         binding,
         source,
@@ -44,5 +50,9 @@ where
         partials_by_claim,
         scalar_openings.clone(),
     );
-    PreparedGroupOpening::new(scalar_openings, handle)
+    if is_zk {
+        PreparedGroupOpening::new_secret(scalar_openings, handle)
+    } else {
+        PreparedGroupOpening::new(scalar_openings, handle)
+    }
 }
