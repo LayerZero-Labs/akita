@@ -36,9 +36,13 @@ pub(crate) enum LevelMasking {
     /// The level's witness-carrying B slices and its D image carry hiding
     /// randomness, every group's fold response is one-shot and sized for the
     /// carried target, and it uses the ℓ∞ route, the quotient relation, and
-    /// base 8. A setup prefix it consumes is public and carries no
-    /// randomness.
-    Masked(FoldFailureTarget),
+    /// base 8. A setup prefix it consumes (when allowed by
+    /// [`akita_params::WhiteoutConfig::allows_setup_prefix_at`]) is public and
+    /// carries no randomness.
+    Masked {
+        target: FoldFailureTarget,
+        allows_setup_prefix: bool,
+    },
     /// The clear level after the cut: it opens the residual commitment
     /// (`d_A = d_B = config.residual_ring_dimension()`, one outer slice, base
     /// 16, hidden by `r_a`, Σ-binding for `config.response_digits()`) and
@@ -55,24 +59,34 @@ impl LevelMasking {
         witness_groups: usize,
     ) -> Result<Self, AkitaError> {
         Ok(match zk {
-            Some(zk) if zk.masks(level) => Self::Masked(zk.fold_failure_target(witness_groups)?),
+            Some(zk) if zk.masks(level) => Self::Masked {
+                target: zk.fold_failure_target(witness_groups)?,
+                allows_setup_prefix: zk.config().allows_setup_prefix_at(level),
+            },
             Some(zk) if level == zk.cut_level() as usize + 1 => Self::AfterCut(zk.config()),
             _ => Self::Clear,
         })
     }
 
     pub(crate) const fn hiding(self) -> bool {
-        matches!(self, Self::Masked(_))
+        matches!(self, Self::Masked { .. })
     }
 
     pub(crate) const fn allows_setup_prefix(self) -> bool {
-        !matches!(self, Self::AfterCut(_))
+        match self {
+            Self::Clear => true,
+            Self::Masked {
+                allows_setup_prefix,
+                ..
+            } => allows_setup_prefix,
+            Self::AfterCut(_) => false,
+        }
     }
 
     pub(crate) const fn residual_config(self) -> Option<akita_params::WhiteoutConfig> {
         match self {
             Self::AfterCut(config) => Some(config),
-            Self::Clear | Self::Masked(_) => None,
+            Self::Clear | Self::Masked { .. } => None,
         }
     }
 
@@ -90,13 +104,13 @@ impl LevelMasking {
     /// randomness: every masked level's, and at the level after the cut the
     /// residual commitment's `r_a`, at the residual alphabet.
     pub(crate) const fn hides_outer(self) -> bool {
-        matches!(self, Self::Masked(_) | Self::AfterCut(_))
+        matches!(self, Self::Masked { .. } | Self::AfterCut(_))
     }
 
     pub(crate) const fn failure_target(self) -> FoldFailureTarget {
         match self {
             Self::Clear | Self::AfterCut(_) => FoldFailureTarget::PerAttempt,
-            Self::Masked(target) => target,
+            Self::Masked { target, .. } => target,
         }
     }
 }

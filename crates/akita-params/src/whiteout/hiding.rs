@@ -172,6 +172,7 @@ pub fn b_randomness_columns(group: &GroupOpenPhaseParams) -> Result<usize, Akita
 ///
 /// Returns the sizing errors of [`hiding_randomness_columns`].
 pub fn d_randomness_columns(params: &CommittedGroupParams) -> Result<usize, AkitaError> {
+    params.validate_group_topology()?;
     let open = params.open();
     hiding_randomness_columns(
         HiddenImage {

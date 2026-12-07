@@ -418,14 +418,6 @@ impl ZkSearch {
     pub(crate) fn forces_offload_from(self, level: usize) -> bool {
         matches!(self.root_offload, RootOffload::Forced) && level == 0
     }
-
-    /// Whether the edge from `level` into the next one must stay direct:
-    /// neither the cut level nor the residual level after the cut consumes a
-    /// setup prefix.
-    pub(crate) fn forbids_offload_from(self, level: usize) -> bool {
-        let cut = self.schedule.cut_level() as usize;
-        level + 1 == cut || level == cut
-    }
 }
 
 /// Whether the root edge may stay direct.

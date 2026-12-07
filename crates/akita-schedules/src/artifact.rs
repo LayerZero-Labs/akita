@@ -426,13 +426,42 @@ impl ValidatedScheduleCatalog {
         self.catalog_digest
     }
 
-    /// Check that this catalog belongs to the expected family and runtime policy.
+    /// Check that this clear catalog belongs to the expected family and runtime policy.
     pub fn validate_binding(
         &self,
         expected_family_name: &str,
         policy: &PlannerPolicy,
         ring_challenge_config: impl Fn(usize) -> Result<SparseChallengeConfig, AkitaError>,
     ) -> Result<(), AkitaError> {
+        self.validate_binding_admitting(
+            expected_family_name,
+            policy,
+            ring_challenge_config,
+            ScheduleAdmission::Clear,
+        )
+    }
+
+    /// Check that this catalog matches `expected_admission`, the expected
+    /// family, and the runtime policy.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AkitaError::InvalidSetup`] when the catalog's admission mode
+    /// (including a zero-knowledge catalog's root producer contract), family
+    /// name, policy digest, or challenge hooks disagree.
+    pub fn validate_binding_admitting(
+        &self,
+        expected_family_name: &str,
+        policy: &PlannerPolicy,
+        ring_challenge_config: impl Fn(usize) -> Result<SparseChallengeConfig, AkitaError>,
+        expected_admission: ScheduleAdmission,
+    ) -> Result<(), AkitaError> {
+        if self.admission != expected_admission {
+            return Err(AkitaError::InvalidSetup(format!(
+                "trusted schedule admission {:?} does not match expected admission {:?}",
+                self.admission, expected_admission
+            )));
+        }
         if self.family_name != expected_family_name {
             return Err(AkitaError::InvalidSetup(format!(
                 "trusted schedule family {:?} does not match expected family {:?}",

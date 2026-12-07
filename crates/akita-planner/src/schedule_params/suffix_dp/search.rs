@@ -122,9 +122,9 @@ fn plan_candidate_children(
     .filter(|_| {
         guided_successor_is_offloaded != Some(false)
             && offload_search_enabled
-            && !ctx
+            && ctx
                 .zk
-                .is_some_and(|zk| zk.forbids_offload_from(state.level))
+                .is_none_or(|zk| zk.schedule.config().allows_setup_prefix_at(state.level + 1))
     })
     .map(|topology| {
         derive_selected_suffix_schedule(

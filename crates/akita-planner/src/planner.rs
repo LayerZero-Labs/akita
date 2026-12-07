@@ -637,7 +637,7 @@ fn find_zk_schedule_with(
     ring_challenge_config: impl Fn(usize) -> Result<akita_challenges::SparseChallengeConfig, AkitaError>,
     zk: super::schedule_params::ZkSearch,
 ) -> Result<PlannedFoldSchedule, AkitaError> {
-    let mut planned = find_schedule_in_relation_order(
+    let planned = find_schedule_in_relation_order(
         key,
         final_source_contract,
         precommitted_source_contracts,
@@ -648,7 +648,6 @@ fn find_zk_schedule_with(
             ..ScheduleSearchOptions::canonical()
         },
     )?;
-    planned.schedule.zk = Some(zk.schedule);
     akita_params::whiteout::ZkOpeningSchedule::admit(
         &planned.schedule,
         final_source_contract,
@@ -871,7 +870,19 @@ pub(crate) fn find_schedule_in_relation_order(
     if let (Some(diagnostics), Some(started)) = (diagnostics, materialization_started) {
         diagnostics.add_final_materialization_time(started.elapsed());
     }
-    planned
+    let mut planned = planned?;
+    if let Some(zk) = options.zk {
+        planned.schedule.zk = Some(zk.schedule);
+        let grinding_plan = akita_params::derive_transcript_grinding_plan_from_public_shape(
+            &planned.schedule,
+            &root_layout,
+            policy.transcript_grinding_order()?,
+            policy.claim_ext_degree,
+            None,
+        )?;
+        planned.estimate.nonce_max_bytes = grinding_plan.nonce_max_bytes();
+    }
+    Ok(planned)
 }
 
 #[cfg(all(test, feature = "catalog-gen"))]

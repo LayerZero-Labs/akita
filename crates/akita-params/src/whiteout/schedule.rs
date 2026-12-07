@@ -133,8 +133,10 @@ impl ZkOpeningSchedule {
     ///   precedes the last nonterminal fold, so the terminal witness is sent
     ///   in the clear;
     /// - claims in the base field (`claim_extension_degree == 1`);
-    /// - no setup prefix at the level after the cut, so the cut level runs no
-    ///   Stage 3;
+    /// - every fold level has nonempty, canonically ordered groups;
+    /// - no setup prefix at any level forbidden by
+    ///   [`WhiteoutConfig::allows_setup_prefix_at`] (root, `cut_level`, and
+    ///   `cut_level + 1`);
     /// - the residual commitment (the level after the cut) has
     ///   `d_A == d_B == config.residual_ring_dimension()`;
     /// - every masked level uses the ℓ∞ route, the quotient relation, open
@@ -147,8 +149,9 @@ impl ZkOpeningSchedule {
     /// - the level after the cut opens at [`RESIDUAL_RANDOMNESS_LOG_BASIS`] in
     ///   one outer slice with a raw payload, carries [`b_randomness_columns`] B
     ///   columns (`r_a`) and no D randomness, takes `w_k` in one inner digit
-    ///   plane on the ℓ∞ route, and both `A_a` and `[B_a | B′_a]` meet
-    ///   `config.sigma_binding_min_rank(...)`;
+    ///   plane whose alphabet covers the cut level's outgoing witness alphabet
+    ///   (`witness_log_basis`) on the ℓ∞ route, and both `A_a` and `[B_a | B′_a]`
+    ///   meet `config.sigma_binding_min_rank(...)`;
     /// - every group of every later level carries no randomness.
     ///
     /// # Errors
@@ -176,11 +179,15 @@ impl ZkOpeningSchedule {
                 "zero knowledge needs claims in the base field".into(),
             ));
         }
-        if after_cut.params.setup_prefix().is_some() {
-            return Err(AkitaError::InvalidSetup(
-                "the cut level must not run Stage 3".into(),
-            ));
+        for (level, params) in std::iter::once(&schedule.root.params)
+            .chain(schedule.recursive_folds.iter().map(|fold| &fold.params))
+            .enumerate()
+        {
+            params.validate_group_topology().map_err(|error| {
+                AkitaError::InvalidSetup(format!("level {level} has invalid groups: {error}"))
+            })?;
         }
+        let cut_witness_log_basis = level_params(schedule, cut)?.witness_log_basis();
         let residual = after_cut.params.role_dims();
         if residual.d_a() != residual.d_b() {
             return Err(AkitaError::InvalidSetup(
@@ -198,6 +205,11 @@ impl ZkOpeningSchedule {
             .chain(schedule.recursive_folds.iter().map(|fold| &fold.params));
         for (level, params) in levels.enumerate() {
             let invalid = |what: &str| AkitaError::InvalidSetup(format!("level {level} {what}"));
+            if params.setup_prefix().is_some() && !config.allows_setup_prefix_at(level) {
+                return Err(invalid(
+                    "cannot consume a setup prefix at a forbidden zero-knowledge cut boundary",
+                ));
+            }
             let own_index = params.groups().len() - 1;
             let expected_d = if zk.masks(level) {
                 if !matches!(
@@ -269,6 +281,12 @@ impl ZkOpeningSchedule {
                 }
                 if own.profile.inner.digits.num_digits != 1 {
                     return Err(invalid("commits w_k in more than one inner digit plane"));
+                }
+                if own.profile.inner.digits.log_basis < cut_witness_log_basis {
+                    return Err(invalid(&format!(
+                        "commits w_k in one inner digit plane of log_basis {}, below cut witness log_basis {cut_witness_log_basis}",
+                        own.profile.inner.digits.log_basis
+                    )));
                 }
                 residual_binding(own, config).map_err(|what| invalid(&what))?;
                 continue;
@@ -377,7 +395,9 @@ impl<'a> MaskedFoldSizing<'a> {
         level: usize,
         root_source: CommittedSourceContract,
     ) -> Result<Self, AkitaError> {
-        let own_index = level_params(schedule, level)?.groups().len() - 1;
+        let params = level_params(schedule, level)?;
+        params.validate_group_topology()?;
+        let own_index = params.groups().len() - 1;
         Self::for_group(schedule, level, own_index, root_source)
     }
 
@@ -387,7 +407,8 @@ impl<'a> MaskedFoldSizing<'a> {
     /// # Errors
     ///
     /// Returns [`AkitaError::UnsupportedSchedule`] for a level that is not a
-    /// nonterminal fold or a missing group.
+    /// nonterminal fold or a missing group, and [`AkitaError::InvalidSetup`]
+    /// when the fold's group topology is malformed.
     pub fn for_group(
         schedule: &'a FoldSchedule,
         level: usize,
@@ -396,6 +417,7 @@ impl<'a> MaskedFoldSizing<'a> {
     ) -> Result<Self, AkitaError> {
         let field_bits = root_source.decomposition().field_bits();
         let params = level_params(schedule, level)?;
+        params.validate_group_topology()?;
         let group = params.groups().get(group_index).ok_or_else(|| {
             AkitaError::UnsupportedSchedule(format!("level {level} has no group {group_index}"))
         })?;
@@ -544,5 +566,131 @@ impl<'a> AdmittedZkSchedule<'a> {
     #[must_use]
     pub const fn zk(self) -> ZkOpeningSchedule {
         self.zk
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sis::CommittedSourceClass;
+    use crate::test_fixtures::sample_level_params;
+    use crate::whiteout::ResidualGeometry;
+    use crate::{
+        BlockGeometry, DecompositionParams, FoldParams, GadgetDigits, InnerRoleParams,
+        TailSegmentLayout, TerminalFoldParams, TerminalResponseShape,
+    };
+
+    fn synthetic_zk_schedule_for_topology_test() -> FoldSchedule {
+        let lp = sample_level_params();
+        let fold = FoldParams {
+            params: lp.clone(),
+            input_witness_len: 1024,
+            output_witness_len: 1024,
+        };
+        let terminal = TerminalFoldParams {
+            blocks: BlockGeometry::new(16, 16, 1),
+            inner: InnerRoleParams::new(GadgetDigits::new(4, 1), lp.inner().matrix),
+            fold: GadgetDigits::new(4, 3),
+            fold_challenge_config: lp.fold_challenge_config(),
+            response_shape: TerminalResponseShape {
+                layout: TailSegmentLayout {
+                    ring_dimension: lp.d_a(),
+                    groups: Vec::new(),
+                    logical_num_elems: 0,
+                },
+            },
+            input_witness_len: 1024,
+        };
+        FoldSchedule {
+            root_accumulated_setup_prefix_len: 0,
+            root: fold.clone(),
+            recursive_folds: vec![fold; 4],
+            terminal,
+            zk: Some(ZkOpeningSchedule::DEFAULT),
+        }
+    }
+
+    #[test]
+    fn empty_deserialized_fold_groups_return_invalid_setup_without_panicking() {
+        let base = synthetic_zk_schedule_for_topology_test();
+        let source = CommittedSourceContract::try_new(
+            CommittedSourceClass::BalancedSignedDigit,
+            DecompositionParams {
+                log_basis: 4,
+                log_commit_bound: 64,
+                log_open_bound: Some(64),
+            },
+        )
+        .expect("source contract");
+        let cut = ZkOpeningSchedule::DEFAULT.cut_level() as usize;
+
+        // Mutate serialized JSON to empty `groups.entries` at the root fold and
+        // at the residual fold (`recursive_folds[cut]`).
+        let mut root_empty_json = serde_json::to_value(&base).expect("serialize schedule");
+        root_empty_json["root"]["params"]["groups"]["entries"] = serde_json::json!([]);
+        let root_empty: FoldSchedule =
+            serde_json::from_value(root_empty_json).expect("deserialize empty root groups");
+
+        let mut residual_empty_json = serde_json::to_value(&base).expect("serialize schedule");
+        residual_empty_json["recursive_folds"][cut]["params"]["groups"]["entries"] =
+            serde_json::json!([]);
+        let residual_empty: FoldSchedule =
+            serde_json::from_value(residual_empty_json).expect("deserialize empty residual groups");
+
+        for (label, malformed, sizing_level) in [
+            ("root", &root_empty, 0usize),
+            ("residual", &residual_empty, cut + 1),
+        ] {
+            let admit = std::panic::catch_unwind(|| ZkOpeningSchedule::admit(malformed, source, 1));
+            assert!(
+                matches!(admit, Ok(Err(AkitaError::InvalidSetup(_)))),
+                "{label}: ZkOpeningSchedule::admit must return Err(InvalidSetup), got {admit:?}"
+            );
+
+            let admitted =
+                std::panic::catch_unwind(|| AdmittedZkSchedule::new(malformed, source, 1));
+            assert!(
+                matches!(admitted, Ok(Err(AkitaError::InvalidSetup(_)))),
+                "{label}: AdmittedZkSchedule::new must return Err(InvalidSetup), got {admitted:?}"
+            );
+
+            let residual = std::panic::catch_unwind(|| {
+                AdmittedZkSchedule::new(malformed, source, 1)
+                    .and_then(|adm| ResidualGeometry::new(adm, 64))
+            });
+            assert!(
+                matches!(residual, Ok(Err(AkitaError::InvalidSetup(_)))),
+                "{label}: ResidualGeometry path must return Err(InvalidSetup), got {residual:?}"
+            );
+
+            let sizing = std::panic::catch_unwind(|| {
+                MaskedFoldSizing::new(malformed, sizing_level, source).map(|_| ())
+            });
+            assert!(
+                matches!(sizing, Ok(Err(AkitaError::InvalidSetup(_)))),
+                "{label}: MaskedFoldSizing::new must return Err(InvalidSetup), got {sizing:?}"
+            );
+
+            let sizing_group = std::panic::catch_unwind(|| {
+                MaskedFoldSizing::for_group(malformed, sizing_level, 0, source).map(|_| ())
+            });
+            assert!(
+                matches!(sizing_group, Ok(Err(AkitaError::InvalidSetup(_)))),
+                "{label}: MaskedFoldSizing::for_group must return Err(InvalidSetup), got {sizing_group:?}"
+            );
+
+            let d_rand = std::panic::catch_unwind(|| {
+                let params = if sizing_level == 0 {
+                    &malformed.root.params
+                } else {
+                    &malformed.recursive_folds[sizing_level - 1].params
+                };
+                d_randomness_columns(params)
+            });
+            assert!(
+                matches!(d_rand, Ok(Err(AkitaError::InvalidSetup(_)))),
+                "{label}: d_randomness_columns must return Err(InvalidSetup), got {d_rand:?}"
+            );
+        }
     }
 }
