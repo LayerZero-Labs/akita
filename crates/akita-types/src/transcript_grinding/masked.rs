@@ -245,7 +245,7 @@ impl<'proof, C> VerifierGrindingChannel<'proof> for MaskedVerifierChannel<'_, 'p
 mod tests {
     use super::*;
     use akita_transcript::{new_verifier_channel, FieldAtom};
-    use jolt_field::{One, Prime128Offset6A23801F as F, Zero};
+    use jolt_field::{Prime128Offset6A23801F as F, Zero};
 
     /// A clear `exchange` on a masked channel would send a private value
     /// unmasked; both roles refuse it before any byte moves.
@@ -269,6 +269,7 @@ mod tests {
     #[test]
     fn masked_prover_channel_refuses_a_clear_message() {
         use akita_transcript::new_prover_channel;
+        use jolt_field::One;
         use jolt_zk::masking::PadLayout;
 
         let mut state = new_prover_channel(b"masked-refusal");
