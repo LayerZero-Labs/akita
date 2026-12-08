@@ -28,6 +28,22 @@ impl<W: PrimeWidth, const K: usize, const D: usize> CyclotomicCrtNtt<W, K, D> {
         }
     }
 
+    /// Largest subplane bit-width in `1..=RADIX_SUM_BITS` whose unsigned digit
+    /// maximum `2^b - 1` keeps every [`Self::radix_sum_to_ring`] plane below
+    /// `P / 4`.
+    fn transposed_subplane_bits(
+        rows: usize,
+        modulus: u128,
+        params: &CrtNttParamSet<W, K, D>,
+    ) -> Option<u32> {
+        let capacity = params.crt_capacity();
+        // `supports_modulus` already doubles `rhs_abs_bound` (`2B < P`).
+        // Passing `2 * (2^b - 1)` checks the required `4B < P` once.
+        (1..=RADIX_SUM_BITS)
+            .rev()
+            .find(|&bits| capacity.supports_modulus(rows, D, modulus, 2 * ((1u64 << bits) - 1)))
+    }
+
     /// Public transposed product: `out[col] = Σ_row rows[row][col] * weights[row]`.
     ///
     /// All row slices must have equal width. Unsigned 32-bit weight planes are
@@ -63,10 +79,7 @@ impl<W: PrimeWidth, const K: usize, const D: usize> CyclotomicCrtNtt<W, K, D> {
             .ok_or_else(|| {
                 AkitaError::InvalidInput("transposed field modulus exceeds 128 bits".into())
             })?;
-        let capacity = params.crt_capacity();
-        let subplane_bits = (1..=RADIX_SUM_BITS)
-            .rev()
-            .find(|&bits| capacity.supports_modulus(rows.len(), D, modulus, 1 << (bits + 2)))
+        let subplane_bits = Self::transposed_subplane_bits(rows.len(), modulus, params)
             .ok_or_else(|| {
                 AkitaError::InvalidSetup("CRT capacity cannot hold a transposed column".into())
             })?;
