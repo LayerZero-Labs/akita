@@ -1,19 +1,11 @@
 //! x86-64 AVX2 kernels for `i32 -> i64` (Layer 0) and `i64 -> i64` (Layers 1..L).
 
-use alloc::vec;
 use core::arch::x86_64::*;
 
 /// Whether AVX2 is available on the current CPU.
 #[inline]
 pub(crate) fn available() -> bool {
-    #[cfg(feature = "std")]
-    {
-        std::arch::is_x86_feature_detected!("avx2")
-    }
-    #[cfg(not(feature = "std"))]
-    {
-        cfg!(target_feature = "avx2")
-    }
+    std::arch::is_x86_feature_detected!("avx2")
 }
 
 /// Compute `(sum_a z_a^2, max_a |z_a|)` using AVX2 `_mm256_mul_epu32`.
@@ -360,5 +352,73 @@ unsafe fn dense_layer_i64_group_inner(
             out_group[o * next + rem] = sum;
         }
         rem += 1;
+    }
+}
+
+#[target_feature(enable = "avx2")]
+pub(crate) unsafe fn accum_selector_limb_rows(
+    acc: &mut [[u64; 4]],
+    mut bytes: &[u8],
+    stride: usize,
+    start: usize,
+    luts: &[super::SelectorLimbLut],
+    mut first: bool,
+) {
+    let (batches, tail) = luts.as_chunks::<4>();
+    for batch in batches {
+        accum_selector_batch4_inner(acc, bytes, stride, start, batch, first);
+        bytes = &bytes[4 * stride..];
+        first = false;
+    }
+    super::portable::accum_selector_limb_rows(acc, bytes, stride, start, tail, first);
+}
+
+/// Widen and add four rows while holding four columns in YMM registers.
+#[target_feature(enable = "avx2")]
+fn accum_selector_batch4_inner(
+    acc: &mut [[u64; 4]],
+    bytes: &[u8],
+    stride: usize,
+    start: usize,
+    luts: &[super::SelectorLimbLut; 4],
+    first: bool,
+) {
+    let width = acc.len();
+    let rows: [*const u8; 4] =
+        core::array::from_fn(|j| bytes[j * stride + start..][..width].as_ptr());
+    let (columns, tail) = acc.as_chunks_mut::<4>();
+    for (tile, columns) in columns.iter_mut().enumerate() {
+        // SAFETY: Every row was sliced to `width`, so the four selectors at
+        // `4 * tile` are in bounds. Each selector indexes a full four-limb
+        // LUT entry. Each unaligned vector load or store fits its array.
+        unsafe {
+            let mut sums = columns.each_ref().map(|column| {
+                if first {
+                    _mm256_setzero_si256()
+                } else {
+                    _mm256_loadu_si256(column.as_ptr().cast())
+                }
+            });
+            for (row, lut) in rows.into_iter().zip(luts) {
+                let selectors = row.add(4 * tile).cast::<[u8; 4]>().read_unaligned();
+                for (sum, selector) in sums.iter_mut().zip(selectors) {
+                    let entry = _mm_loadu_si128(lut[usize::from(selector)].as_ptr().cast());
+                    *sum = _mm256_add_epi64(*sum, _mm256_cvtepu32_epi64(entry));
+                }
+            }
+            for (column, sum) in columns.iter_mut().zip(sums) {
+                _mm256_storeu_si256(column.as_mut_ptr().cast(), sum);
+            }
+        }
+    }
+    if !tail.is_empty() {
+        super::portable::accum_selector_limb_rows(
+            tail,
+            bytes,
+            stride,
+            start + 4 * columns.len(),
+            luts,
+            first,
+        );
     }
 }

@@ -1,9 +1,9 @@
 //! Integer projection kernels and SIMD backend dispatch.
 //!
 //! All kernels compute exact `i64` results with zero overflow whenever inputs
-//! satisfy [`crate::ProjectionPlan::z_abs_cap`]. The portable backend compiles
-//! under `#![no_std]` + `alloc`; NEON, AVX2, and AVX-512 accelerate the hot
-//! loops when `feature = "simd"` is enabled.
+//! satisfy [`crate::ProjectionPlan::z_abs_cap`]. The portable backend is always
+//! available. NEON, AVX2, and AVX-512 accelerate the hot loops on supported
+//! CPUs when the `simd` feature is enabled.
 
 #[cfg(all(feature = "simd", target_arch = "x86_64"))]
 pub(crate) mod avx2;
@@ -16,7 +16,7 @@ pub(crate) mod portable;
 /// Kernel execution backend for integer projection layers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Backend {
-    /// Portable tiled Rust implementation (always available, `no_std`-compatible).
+    /// Portable tiled Rust implementation (always available).
     Portable,
     /// AArch64 NEON SIMD kernels (`vmlal_s32` / `vaddq_s64`).
     Neon,
@@ -45,10 +45,7 @@ impl Backend {
             }
             Self::Portable
         }
-        #[cfg(not(all(
-            feature = "simd",
-            any(target_arch = "aarch64", target_arch = "x86_64")
-        )))]
+        #[cfg(not(all(feature = "simd", any(target_arch = "aarch64", target_arch = "x86_64"))))]
         {
             Self::Portable
         }
@@ -218,5 +215,34 @@ pub(crate) fn dense_layer_i64_group(
                 out_group,
             );
         }
+    }
+}
+
+pub(crate) type SelectorLimbLut = [[u32; 4]; 256];
+
+/// Accumulate one selector row per LUT, reading columns `start..start + acc.len()`.
+/// With `first`, start each sum at zero. The caller bounds the total number
+/// of rows across all calls so the four limb sums fit in `u64`.
+pub(crate) fn accum_selector_limb_rows(
+    backend: Backend,
+    acc: &mut [[u64; 4]],
+    bytes: &[u8],
+    stride: usize,
+    start: usize,
+    luts: &[SelectorLimbLut],
+    first: bool,
+) {
+    match backend {
+        #[cfg(all(feature = "simd", target_arch = "aarch64"))]
+        Backend::Neon => neon::accum_selector_limb_rows(acc, bytes, stride, start, luts, first),
+        // Both x86 backends use the AVX2 selector kernel.
+        #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+        Backend::Avx2 | Backend::Avx512 if avx2::available() => {
+            // SAFETY: AVX2 support was checked above.
+            unsafe {
+                avx2::accum_selector_limb_rows(acc, bytes, stride, start, luts, first);
+            }
+        }
+        _ => portable::accum_selector_limb_rows(acc, bytes, stride, start, luts, first),
     }
 }

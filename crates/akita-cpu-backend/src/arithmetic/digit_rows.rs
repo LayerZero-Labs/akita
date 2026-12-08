@@ -9,6 +9,12 @@ use akita_error::AkitaError;
 use akita_types::{NttCacheKey, NttTransformDomain};
 use jolt_field::{CanonicalEncoding, Field};
 
+#[cfg(test)]
+std::thread_local! {
+    pub(crate) static DIGIT_ROW_POLICIES: std::cell::RefCell<Option<Vec<Option<SecretDigitSpanSpec>>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 impl<F, E> DigitRowsComputeBackend<F> for CpuBackend<F, E>
 where
     F: Field + CanonicalEncoding,
@@ -50,6 +56,13 @@ fn digit_rows_with<F, const D: usize>(
 where
     F: Field + CanonicalEncoding,
 {
+    #[cfg(test)]
+    DIGIT_ROW_POLICIES.with_borrow_mut(|trace| {
+        if let Some(trace) = trace {
+            trace.push(secret);
+        }
+    });
+
     let row_width = digit_vectors
         .first()
         .ok_or_else(|| AkitaError::InvalidInput("digit row batch must be nonempty".into()))?

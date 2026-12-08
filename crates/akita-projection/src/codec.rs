@@ -12,8 +12,6 @@
 //! - any group squared norm `sum_j y_{g,j}^2 > C_z`, or
 //! - `b_z > H_z`.
 
-use alloc::vec;
-use alloc::vec::Vec;
 use akita_error::AkitaError;
 
 use crate::plan::ProjectionPlan;
@@ -161,11 +159,7 @@ impl BitWriter {
             let bit_off = self.bit_pos % 8;
             let avail = (8 - bit_off) as u32;
             let take = bits.min(avail);
-            let mask = if take == 8 {
-                0xFFu8
-            } else {
-                (1u8 << take) - 1
-            };
+            let mask = if take == 8 { 0xFFu8 } else { (1u8 << take) - 1 };
             self.bytes[byte_idx] |= ((value as u8) & mask) << bit_off;
             value >>= take;
             self.bit_pos += take as usize;
@@ -197,11 +191,7 @@ impl<'a> BitReader<'a> {
             let bit_off = self.bit_pos % 8;
             let avail = (8 - bit_off) as u32;
             let take = bits.min(avail);
-            let mask = if take == 8 {
-                0xFFu8
-            } else {
-                (1u8 << take) - 1
-            };
+            let mask = if take == 8 { 0xFFu8 } else { (1u8 << take) - 1 };
             let chunk = (self.bytes[byte_idx] >> bit_off) & mask;
             out |= u128::from(chunk) << out_shift;
             out_shift += take;

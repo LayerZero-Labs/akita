@@ -202,12 +202,14 @@ pub(crate) trait OuterCommitOperation<F: Field>: Send + Sync {
     /// Decompose the inner image and apply canonical B slicing.
     ///
     /// `randomness` holds the slice-major hiding-randomness coefficients
-    /// appended to every slice; it is empty for a clear commitment.
+    /// appended to every slice. `source_is_secret` applies even when no
+    /// fresh randomness is appended.
     fn commit_outer(
         &self,
         plan: &UncompressedCommitPlan,
         inner: InnerImageInput<'_, F>,
         randomness: &[i8],
+        source_is_secret: bool,
     ) -> Result<RingVec<F>, AkitaError>;
 }
 
@@ -226,6 +228,7 @@ pub(crate) trait CompressionOperation<F: Field>: Send + Sync {
 /// Explicitly fused inner-plus-outer operation.
 pub(crate) trait FusedInnerOuterOperation<F: Field>: Send + Sync {
     /// Execute both stages from the same resolved source representations.
+    /// Secret representations require secret handling in both stages.
     fn commit_inner_outer(
         &self,
         binding: &CommitmentStateBinding,

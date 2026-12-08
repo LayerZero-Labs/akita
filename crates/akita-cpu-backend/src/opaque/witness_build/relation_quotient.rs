@@ -737,6 +737,7 @@ where
                     t_hat_planes.chunks(planes_per_claim),
                     &crate::arithmetic::randomness_planes::<D_B>(&group.outer_randomness)?,
                     &slice_geometry,
+                    b_secret.is_some(),
                     |slice_input| {
                         let b_rows = RingSwitchRelationKernel::relation_rows(
                             backend,

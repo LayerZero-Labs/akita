@@ -26,7 +26,7 @@ pub fn prove_fused_sumcheck<F, T>(
     transcript: &mut T,
 ) -> Result<(FusedSumcheckProof<F>, FusedSumcheckVerification<F>), AkitaError>
 where
-    F: Field + CanonicalEncoding + Encoding,
+    F: Field + CanonicalEncoding + Encoding + 'static,
     T: FieldTranscript<F> + ProverTranscript,
 {
     instance.validate()?;

@@ -46,7 +46,7 @@ rand_chacha = "0.3"
 
 [features]
 default = ["std", "prover", "parallel", "simd"]
-std = ["akita-projection/std"]
+std = []
 prover = [
   "std",
   "dep:akita-prover",

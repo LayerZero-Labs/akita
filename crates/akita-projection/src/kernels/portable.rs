@@ -1,6 +1,4 @@
-//! Portable (`no_std` + `alloc`) tiled integer projection kernels.
-
-use alloc::vec;
+//! Portable tiled integer projection kernels.
 
 /// Compute `(sum_a z_a^2, max_a |z_a|)` in portable Rust.
 #[inline]
@@ -201,5 +199,27 @@ pub(crate) fn dense_layer_i64_group(
             out_group[o * next + rem] = acc;
         }
         rem += 1;
+    }
+}
+
+pub(crate) fn accum_selector_limb_rows(
+    acc: &mut [[u64; 4]],
+    bytes: &[u8],
+    stride: usize,
+    start: usize,
+    luts: &[super::SelectorLimbLut],
+    first: bool,
+) {
+    if first {
+        acc.fill([0; 4]);
+    }
+    let width = acc.len();
+    for (row_index, lut) in luts.iter().enumerate() {
+        let row = &bytes[row_index * stride + start..][..width];
+        for (slot, &selector) in acc.iter_mut().zip(row) {
+            for (sum, limb) in slot.iter_mut().zip(lut[usize::from(selector)]) {
+                *sum += u64::from(limb);
+            }
+        }
     }
 }

@@ -1,25 +1,13 @@
 //! x86-64 AVX-512 kernels for `i32 -> i64` (Layer 0) and `i64 -> i64` (Layers 1..L).
 
-use alloc::vec;
 use core::arch::x86_64::*;
 
 /// Whether AVX-512F + AVX-512DQ + AVX-512VL are available on the current CPU.
 #[inline]
 pub(crate) fn available() -> bool {
-    #[cfg(feature = "std")]
-    {
-        std::arch::is_x86_feature_detected!("avx512f")
-            && std::arch::is_x86_feature_detected!("avx512dq")
-            && std::arch::is_x86_feature_detected!("avx512vl")
-    }
-    #[cfg(not(feature = "std"))]
-    {
-        cfg!(all(
-            target_feature = "avx512f",
-            target_feature = "avx512dq",
-            target_feature = "avx512vl"
-        ))
-    }
+    std::arch::is_x86_feature_detected!("avx512f")
+        && std::arch::is_x86_feature_detected!("avx512dq")
+        && std::arch::is_x86_feature_detected!("avx512vl")
 }
 
 /// Compute `(sum_a z_a^2, max_a |z_a|)` using AVX-512 `_mm512_mul_epu32`.

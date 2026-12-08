@@ -95,26 +95,27 @@ where
     cfg_into_iter!(dst_blocks)
         .zip(cfg_iter!(rows))
         .for_each(|(dst, &block_rows)| {
-            decompose_commit_block_rows_into(block_rows, dst, &params);
+            decompose_commit_block_rows_into(block_rows, dst, &params, false);
         });
     #[cfg(not(feature = "parallel"))]
     dst_blocks
         .into_iter()
         .zip(rows.iter())
         .for_each(|(dst, &block_rows)| {
-            decompose_commit_block_rows_into(block_rows, dst, &params);
+            decompose_commit_block_rows_into(block_rows, dst, &params, false);
         });
     Ok(out)
 }
 
-fn decompose_commit_block_rows_into<F, const D_A: usize, const D_ROLE: usize>(
+pub(crate) fn decompose_commit_block_rows_into<F, const D_A: usize, const D_ROLE: usize>(
     block_rows: &[CyclotomicRing<F, D_A>],
     dst: &mut [[i8; D_ROLE]],
     params: &BalancedDecomposePow2Params<F>,
+    secret: bool,
 ) where
     F: Field + CanonicalEncoding,
 {
-    if block_rows.iter().all(CyclotomicRing::is_zero) {
+    if !secret && block_rows.iter().all(CyclotomicRing::is_zero) {
         debug_assert!(dst.iter().all(|plane| plane.iter().all(|&d| d == 0)));
         return;
     }

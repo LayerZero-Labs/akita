@@ -768,10 +768,20 @@ fn quotient_lift_hiding_b_and_d_finalize_and_match_direct_ring_oracle() {
         );
         let source = witness.commitment_source();
         let sources: [&dyn CommitmentSource<DF>; 1] = [&source];
+        use crate::arithmetic::DIGIT_ROW_POLICIES;
+        use crate::kernels::linear::SecretDigitSpanSpec;
+
+        DIGIT_ROW_POLICIES.set(Some(Vec::new()));
         let (public_u_succ, state_succ) = successor_executor
             .execute_uncompressed(&exec_plan, &sources)
             .unwrap()
             .into_parts();
+        assert_eq!(
+            DIGIT_ROW_POLICIES.take().unwrap(),
+            [Some(SecretDigitSpanSpec::uniform(
+                exec_plan.uncompressed().unwrap().outer().log_basis_outer(),
+            ))],
+        );
         assert!(state_succ.outer_randomness().is_empty());
         let inner_rows = state_succ.inner_rows().unwrap();
         let expected_t = direct_inner_a(

@@ -20,9 +20,15 @@
 //! 6. **Deterministic `i64` non-overflow:** starting from `|z_a| <= z_abs_cap`,
 //!    `det_l = z_abs_cap * prod_{j < l} (c_in_j * radix_j) <= i64::MAX` at every
 //!    layer `l = 1..=L`.
+//!
+//! The construction and exact-rational `fastbool-params` certifier come from
+//! Quang Dao's [FastBool]. [Projection Certificates] formalizes the
+//! construction's soundness and completeness proofs in Lean.
+//!
+//! [FastBool]: https://github.com/quangvdao/fast-bool
+//! [Projection Certificates]: https://github.com/quangvdao/projection-certificates
 
 use akita_error::AkitaError;
-use alloc::format;
 use serde::{Deserialize, Serialize};
 
 use crate::arith::U256;
@@ -283,6 +289,13 @@ impl ProjectionPlan {
     /// Uses 3-layer `FB 4g × (43, 43, 40)` with radices `[2^(nu_z - 12), 64, 64]`
     /// for `nu_z ∈ 14..=26`, and 2-layer `FB 4g × (43, 40)` with radices
     /// `[2^(nu_z - 6), 64]` for `nu_z ∈ 10..=13`.
+    ///
+    /// The three-layer first-stage radix is `r_0 = 2^(nu_z - 12) <= 2^14 <= 2^15`.
+    /// The two-layer radix is at most `2^7`. Both satisfy FastBool's
+    /// `DEFAULT_MAX_FIRST_EXP = 15` cap, which bounds layer-0 fan-in and helps
+    /// keep verification under a millisecond. Layer-0 forward prefixes use
+    /// `i64` because Akita projects general `i32` coordinates. FastBool's
+    /// Boolean inputs permit `i16` prefixes.
     ///
     /// # Errors
     ///

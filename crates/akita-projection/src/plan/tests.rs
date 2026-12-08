@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn headline_operating_points_certify_cleanly() {
-    // Table 4A headline operating points from whiteout-l2-option-a-params.md:
+    // Representative projection plans and their certified coordinate bounds.
     // 1. T24, k=3, a=32, full: nu_z=22, log2(H_z)~67.02, z_max~72.1M
     let p_k3_a32 = ProjectionPlan::select(22, 1u128 << 67, 73_000_000, 40).unwrap();
     assert_eq!(p_k3_a32.num_layers(), 3);
@@ -87,7 +87,7 @@ fn rejects_invalid_inputs_and_overflow_conditions() {
 fn exact_rational_constants_verified_by_big_integer_arithmetic() {
     // Verify rho_lb_num / 2^64 <= (1/1024)^L * (33/32)^e directly via exact
     // multiprecision (base-10^9 limbs) multiplication!
-    fn mul_small(digits: &mut alloc::vec::Vec<u64>, factor: u64) {
+    fn mul_small(digits: &mut Vec<u64>, factor: u64) {
         const BASE: u64 = 1_000_000_000;
         let mut carry = 0u128;
         for d in digits.iter_mut() {
@@ -100,9 +100,9 @@ fn exact_rational_constants_verified_by_big_integer_arithmetic() {
             carry /= u128::from(BASE);
         }
     }
-    fn from_u128(mut v: u128) -> alloc::vec::Vec<u64> {
+    fn from_u128(mut v: u128) -> Vec<u64> {
         const BASE: u128 = 1_000_000_000;
-        let mut out = alloc::vec::Vec::new();
+        let mut out = Vec::new();
         while v > 0 {
             out.push((v % BASE) as u64);
             v /= BASE;
@@ -153,9 +153,9 @@ fn exact_rational_constants_verified_by_big_integer_arithmetic() {
         for tier in topo.honest_tiers {
             let p = tier.moment_order;
             // Compute lhs = mult_num^p via big mul by splitting into 30-bit chunks? Easier: mul_u128!
-            fn mul_big(a: &[u64], b: &[u64]) -> alloc::vec::Vec<u64> {
+            fn mul_big(a: &[u64], b: &[u64]) -> Vec<u64> {
                 const BASE: u128 = 1_000_000_000;
-                let mut out = alloc::vec![0u64; a.len() + b.len()];
+                let mut out = vec![0u64; a.len() + b.len()];
                 for (i, &da) in a.iter().enumerate() {
                     let mut carry = 0u128;
                     for (j, &db) in b.iter().enumerate() {
@@ -179,7 +179,7 @@ fn exact_rational_constants_verified_by_big_integer_arithmetic() {
                 }
                 out
             }
-            fn pow_big(base: u128, mut exp: u32) -> alloc::vec::Vec<u64> {
+            fn pow_big(base: u128, mut exp: u32) -> Vec<u64> {
                 let mut acc = from_u128(1);
                 let mut cur = from_u128(base);
                 while exp > 0 {

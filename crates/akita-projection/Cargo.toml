@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2021"
 rust-version.workspace = true
 license = "Apache-2.0 OR MIT"
-description = "Structured ternary integer projections, exact-rational certificates, and transpose evaluators for Whiteout"
+description = "Structured ternary integer projections, exact-rational certificates, and streaming transpose evaluators for Akita"
 repository = "https://github.com/LayerZero-Labs/akita"
 readme = "../../README.md"
 
@@ -15,14 +15,16 @@ jolt-field = { version = "=0.1.0", git = "https://github.com/a16z/jolt", rev = "
   "solinas",
 ] }
 rayon = { version = "1.10", optional = true }
-serde = { version = "1", default-features = false, features = ["alloc", "derive"] }
+serde = { version = "1", default-features = false, features = [
+  "alloc",
+  "derive",
+] }
 shake = { version = "0.1.0", default-features = false }
 
 [features]
-default = ["std", "simd"]
-std = []
+default = ["simd"]
 simd = []
-parallel = ["std", "dep:rayon", "jolt-field/parallel"]
+parallel = ["simd", "dep:rayon", "jolt-field/parallel"]
 
 [lints]
 workspace = true

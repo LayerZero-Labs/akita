@@ -1,9 +1,7 @@
 //! AArch64 NEON kernels for `i32 -> i64` (Layer 0) and `i64 -> i64` (Layers 1..L).
 //!
-//! NEON is part of the AArch64 baseline ISA and uses `core::arch::aarch64`, so
-//! these kernels work in both `std` and `#![no_std]` builds.
+//! NEON is part of the AArch64 baseline ISA.
 
-use alloc::vec;
 use core::arch::aarch64::*;
 
 /// Compute `(sum_a z_a^2, max_a |z_a|)` using NEON `vabsq_s32` + `vmull_u32`.
@@ -489,5 +487,82 @@ pub(crate) fn dense_layer_i64_group(
             o += 1;
         }
         rem += 1;
+    }
+}
+
+pub(crate) fn accum_selector_limb_rows(
+    acc: &mut [[u64; 4]],
+    mut bytes: &[u8],
+    stride: usize,
+    start: usize,
+    luts: &[super::SelectorLimbLut],
+    mut first: bool,
+) {
+    let (batches, tail) = luts.as_chunks::<8>();
+    for batch in batches {
+        accum_selector_batch_neon(acc, bytes, stride, start, batch, first);
+        bytes = &bytes[8 * stride..];
+        first = false;
+    }
+    let (batches, tail) = tail.as_chunks::<4>();
+    for batch in batches {
+        accum_selector_batch_neon(acc, bytes, stride, start, batch, first);
+        bytes = &bytes[4 * stride..];
+        first = false;
+    }
+    super::portable::accum_selector_limb_rows(acc, bytes, stride, start, tail, first);
+}
+
+/// Widen and add eight or four rows while holding four columns in eight NEON registers.
+fn accum_selector_batch_neon<const B: usize>(
+    acc: &mut [[u64; 4]],
+    bytes: &[u8],
+    stride: usize,
+    start: usize,
+    luts: &[super::SelectorLimbLut; B],
+    first: bool,
+) {
+    let width = acc.len();
+    let rows: [*const u8; B] =
+        core::array::from_fn(|j| bytes[j * stride + start..][..width].as_ptr());
+    let (columns, tail) = acc.as_chunks_mut::<4>();
+    for (tile, columns) in columns.iter_mut().enumerate() {
+        // SAFETY: NEON is available on AArch64. Every row was sliced to
+        // `width`, so the four selectors at `4 * tile` are in bounds.
+        // Each selector indexes a full four-limb LUT entry. Each load or
+        // store of two accumulator limbs fits within its four-limb column.
+        unsafe {
+            let mut sums = columns.each_ref().map(|column| {
+                if first {
+                    (vdupq_n_u64(0), vdupq_n_u64(0))
+                } else {
+                    let ptr = column.as_ptr();
+                    (vld1q_u64(ptr), vld1q_u64(ptr.add(2)))
+                }
+            });
+            for (row, lut) in rows.into_iter().zip(luts) {
+                let selectors = row.add(4 * tile).cast::<[u8; 4]>().read_unaligned();
+                for ((lo, hi), selector) in sums.iter_mut().zip(selectors) {
+                    let limbs = vld1q_u32(lut[usize::from(selector)].as_ptr());
+                    *lo = vaddw_u32(*lo, vget_low_u32(limbs));
+                    *hi = vaddw_high_u32(*hi, limbs);
+                }
+            }
+            for (column, (lo, hi)) in columns.iter_mut().zip(sums) {
+                let ptr = column.as_mut_ptr();
+                vst1q_u64(ptr, lo);
+                vst1q_u64(ptr.add(2), hi);
+            }
+        }
+    }
+    if !tail.is_empty() {
+        super::portable::accum_selector_limb_rows(
+            tail,
+            bytes,
+            stride,
+            start + 4 * columns.len(),
+            luts,
+            first,
+        );
     }
 }

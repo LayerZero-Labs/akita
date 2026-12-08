@@ -1,6 +1,6 @@
 //! Exact unsigned 256-bit arithmetic helpers for certificate verification.
 //!
-//! All operations are `no_std`, deterministic, and overflow-checked so
+//! All operations are deterministic and overflow-checked so
 //! [`crate::ProjectionPlan::select`] verifies every exact-rational lift and
 //! comparison-chain inequality without floating-point rounding.
 
@@ -148,7 +148,11 @@ mod tests {
             (u128::MAX, 1, 1),
             (u128::MAX, 2, 2),
             (u128::MAX, u128::MAX, u128::MAX),
-            ((1u128 << 100) + 12345, (1u128 << 80) + 6789, (1u128 << 64) + 7),
+            (
+                (1u128 << 100) + 12345,
+                (1u128 << 80) + 6789,
+                (1u128 << 64) + 7,
+            ),
             (
                 (1u128 << 127) + 999_999_999,
                 (1u128 << 64) + 333,
@@ -168,17 +172,8 @@ mod tests {
                 assert_eq!(recon, prod);
             }
         }
-        assert_eq!(
-            U256::mul_div_ceil_u128(10, 3, 4),
-            Some(8)
-        );
-        assert_eq!(
-            U256::mul_div_ceil_u128(10, 4, 4),
-            Some(10)
-        );
-        assert_eq!(
-            U256::mul_div_ceil_u128(u128::MAX, 2, 1),
-            None
-        );
+        assert_eq!(U256::mul_div_ceil_u128(10, 3, 4), Some(8));
+        assert_eq!(U256::mul_div_ceil_u128(10, 4, 4), Some(10));
+        assert_eq!(U256::mul_div_ceil_u128(u128::MAX, 2, 1), None);
     }
 }

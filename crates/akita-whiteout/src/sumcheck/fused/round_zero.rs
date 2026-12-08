@@ -7,7 +7,7 @@ use jolt_field::{CanonicalEncoding, Field};
 #[cfg(feature = "parallel")]
 use rayon::prelude::*;
 
-pub(super) fn eval_round_zero<F: Field + CanonicalEncoding>(
+pub(super) fn eval_round_zero<F: Field + CanonicalEncoding + 'static>(
     instance: &FusedSumcheckInstance<F>,
     projection: &Projection,
     z: &[i32],

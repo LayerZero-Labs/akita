@@ -268,7 +268,7 @@ pub fn verify_fused_sumcheck<F, T, E>(
     eval_linear_weights: E,
 ) -> Result<FusedSumcheckVerification<F>, AkitaError>
 where
-    F: Field + CanonicalEncoding + Encoding,
+    F: Field + CanonicalEncoding + Encoding + 'static,
     T: FieldTranscript<F> + CheckedTranscript,
     E: FnOnce(&[F], &[F]) -> Result<(F, F), AkitaError>,
 {

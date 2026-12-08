@@ -19,10 +19,8 @@
 //! `coeff(j) = bit(2j) - bit(2j + 1) ∈ {-1, 0, +1}` (`P(+1) = P(-1) = 1/4`,
 //! `P(0) = 1/2`). Unused lanes in the final partial block are ignored.
 
-use alloc::vec;
-use alloc::vec::Vec;
 use shake::digest::{ExtendableOutput, Update, XofReader};
-use shake::Shake128;
+use shake::{Shake128, Shake128Reader};
 
 use crate::plan::ProjectionPlan;
 
@@ -87,14 +85,8 @@ impl TernaryCore {
     ) -> Self {
         let blocks = c_out.div_ceil(4);
         let len = groups * blocks * c_in * radix;
-        let mut hasher = Shake128::default();
-        hasher.update(CORE_DOMAIN_TAG);
-        hasher.update(seed);
-        for field in [layer, groups, c_out, c_in, radix] {
-            hasher.update(&(field as u64).to_le_bytes());
-        }
         let mut bytes = vec![0u8; len];
-        hasher.finalize_xof().read(&mut bytes);
+        Self::xof(seed, layer, groups, c_out, c_in, radix).read(&mut bytes);
         Self {
             groups,
             c_out,
@@ -102,6 +94,25 @@ impl TernaryCore {
             radix,
             bytes,
         }
+    }
+
+    /// Start the SHAKE128 stream of selector bytes in
+    /// `[group][block][input][address]` order for the given core dimensions.
+    pub fn xof(
+        seed: &[u8; 32],
+        layer: usize,
+        groups: usize,
+        c_out: usize,
+        c_in: usize,
+        radix: usize,
+    ) -> Shake128Reader {
+        let mut hasher = Shake128::default();
+        hasher.update(CORE_DOMAIN_TAG);
+        hasher.update(seed);
+        for field in [layer, groups, c_out, c_in, radix] {
+            hasher.update(&(field as u64).to_le_bytes());
+        }
+        hasher.finalize_xof()
     }
 
     /// Number of 4-output selector blocks per group.
@@ -154,11 +165,7 @@ impl Projection {
     pub fn sample(plan: ProjectionPlan, seed: [u8; 32]) -> Self {
         let mut c_in = 1usize;
         let mut cores = Vec::with_capacity(plan.num_layers());
-        for (layer, (&c_out, &radix)) in plan
-            .widths()
-            .iter()
-            .zip(plan.radices().iter())
-            .enumerate()
+        for (layer, (&c_out, &radix)) in plan.widths().iter().zip(plan.radices().iter()).enumerate()
         {
             cores.push(TernaryCore::sample(
                 &seed,
@@ -216,6 +223,26 @@ impl Projection {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn xof_matches_the_sampled_core_and_shake128_fixture() {
+        let seed = [0x53; 32];
+        let mut xof = TernaryCore::xof(&seed, 1, 4, 43, 43, 64);
+        let mut bytes = vec![0; 4 * 11 * 43 * 64];
+        for chunk in bytes.chunks_mut(173) {
+            xof.read(chunk);
+        }
+        // SHAKE128 of the domain tag, seed, and five little-endian u64 values.
+        assert_eq!(
+            bytes[..32],
+            [
+                0x65, 0x13, 0xd1, 0x99, 0x24, 0x22, 0x9d, 0x13, 0xed, 0x22, 0x13, 0xf5, 0x18, 0xad,
+                0x1c, 0x82, 0xcc, 0x23, 0x07, 0xb6, 0x9f, 0x70, 0xd2, 0x79, 0xe0, 0x34, 0x39, 0x09,
+                0x72, 0x9f, 0x35, 0x0e,
+            ],
+        );
+        assert_eq!(bytes, TernaryCore::sample(&seed, 1, 4, 43, 43, 64).bytes);
+    }
 
     #[test]
     fn sampled_core_is_balanced_ternary_and_seed_sensitive() {

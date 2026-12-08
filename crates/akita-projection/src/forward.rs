@@ -6,9 +6,6 @@
 //! Subsequent layers execute exact `i64 -> i64` dense ternary contractions,
 //! provably overflow-free under [`ProjectionPlan::select`].
 
-use alloc::format;
-use alloc::vec;
-use alloc::vec::Vec;
 use akita_error::AkitaError;
 
 use crate::core::Projection;
@@ -251,8 +248,7 @@ fn run_layer0_i32(
             max_abs_total = max_abs_chunk;
         }
         for row in 0..rows {
-            out[row * fibers + f_start..][..len]
-                .copy_from_slice(&local[row * len..][..len]);
+            out[row * fibers + f_start..][..len].copy_from_slice(&local[row * len..][..len]);
         }
     }
 
@@ -377,7 +373,9 @@ mod tests {
         let span = (2i64 * i64::from(cap) + 1) as u64;
         (0..len)
             .map(|_| {
-                state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                state = state
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
                 let v = (state % span) as i64 - i64::from(cap);
                 v as i32
             })
@@ -392,7 +390,7 @@ mod tests {
             (10, 777, 50_000),
             (10, 0, 50_000),
             (12, 3001, 500_000),
-            // 3-layer exact and partial inputs with realistic Whiteout magnitudes (~70M)
+            // Three-layer exact and partial inputs with magnitudes near 70 million.
             (14, 16_384, 70_000_000),
             (14, 11_111, 70_000_000),
             (15, 25_003, 70_000_000),
@@ -413,10 +411,21 @@ mod tests {
             assert_eq!(port_y, ref_y_i64, "portable y mismatch at case {case_idx}");
             assert_eq!(port_bz, ref_bz, "portable B_z mismatch at case {case_idx}");
 
-            let best = Backend::best_available();
-            let (simd_y, simd_bz) = proj.project_and_l2_sq_i32_with_backend(&z, best).unwrap();
-            assert_eq!(simd_y, ref_y_i64, "{best:?} y mismatch at case {case_idx}");
-            assert_eq!(simd_bz, ref_bz, "{best:?} B_z mismatch at case {case_idx}");
+            for backend in [
+                Backend::Portable,
+                Backend::Neon,
+                Backend::Avx2,
+                Backend::Avx512,
+            ]
+            .into_iter()
+            .filter(|b| b.is_available())
+            {
+                let (y, bz) = proj
+                    .project_and_l2_sq_i32_with_backend(&z, backend)
+                    .unwrap();
+                assert_eq!(y, port_y, "{backend:?} y mismatch at case {case_idx}");
+                assert_eq!(bz, port_bz, "{backend:?} B_z mismatch at case {case_idx}");
+            }
 
             // Also verify free function matches.
             let (free_y, free_bz) = project_and_l2_sq_i32(&plan, seed, &z).unwrap();
@@ -428,11 +437,23 @@ mod tests {
     #[test]
     fn l2_sq_and_max_abs_handles_i32_min_cleanly() {
         let z = [i32::MIN, i32::MAX, 0, -1, 1, i32::MIN, 42, -999, i32::MIN];
-        let (p_sum, p_max) = kernels::l2_sq_and_max_abs_i32(Backend::Portable, &z);
-        let (s_sum, s_max) = kernels::l2_sq_and_max_abs_i32(Backend::best_available(), &z);
-        assert_eq!(p_max, 1u32 << 31);
-        assert_eq!(s_max, p_max);
-        assert_eq!(s_sum, p_sum);
+        let expected = kernels::l2_sq_and_max_abs_i32(Backend::Portable, &z);
+        assert_eq!(expected.1, 1u32 << 31);
+        for backend in [
+            Backend::Portable,
+            Backend::Neon,
+            Backend::Avx2,
+            Backend::Avx512,
+        ]
+        .into_iter()
+        .filter(|b| b.is_available())
+        {
+            assert_eq!(
+                kernels::l2_sq_and_max_abs_i32(backend, &z),
+                expected,
+                "{backend:?} norm mismatch",
+            );
+        }
     }
 
     #[test]
@@ -475,7 +496,6 @@ mod tests {
         assert_eq!(y, expected_i64);
     }
 
-    #[cfg(feature = "std")]
     #[test]
     #[ignore = "manual M4 Max release benchmark; run with --release -- --ignored --nocapture"]
     fn bench_m4_max_nu22_and_nu24() {

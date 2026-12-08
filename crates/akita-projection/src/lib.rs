@@ -1,5 +1,4 @@
-//! Structured ternary integer projections, exact-rational certificates, and
-//! transpose evaluators for Whiteout Option A.
+//! Akita's structured ternary integer projection stack.
 //!
 //! This crate provides the complete projection stack over Akita's 128-bit
 //! production prime `Q128Offset6A23801F`:
@@ -9,9 +8,8 @@
 //!   for `nu_z >= 14` and `FB 4g × (43, 40)` for `nu_z ∈ 10..=13`) with
 //!   136-bit integer-lift soundness and deterministic layer-by-layer `i64`
 //!   non-overflow certification.
-//! - [`project_and_l2_sq_i32`]: SIMD-accelerated (`NEON`, `AVX2`, `AVX-512`,
-//!   plus portable `no_std` fallback) and optionally Rayon-parallel forward
-//!   pass directly on raw `&[i32]` inputs fused with exact `B_z = sum z_a^2`.
+//! - [`project_and_l2_sq_i32`]: forward pass directly on raw `&[i32]` inputs
+//!   fused with exact `B_z = sum z_a^2`.
 //! - [`TransposeEvaluator`], [`eval_transpose_slab`], and
 //!   [`eval_transpose_at_point`]: zero-`O(2^nu_z)` streaming transpose evaluator
 //!   for fused sumchecks and sub-millisecond verifier tensor evaluation in
@@ -19,13 +17,21 @@
 //! - [`ProjectionResponse`]: canonical minimal-width packed `(y_Pi, B_z)` codec
 //!   with fail-fast integer bound checks.
 //!
-//! With `default-features = false`, the crate compiles under `#![no_std]` + `alloc`.
+//! The projection construction, `fastbool-params` exact-rational certifier,
+//! and streaming SIMD selector contraction come from Quang Dao's
+//! [FastBool: Efficient Booleanity Checking via Structured Modular Projections].
+//! [Projection Certificates] formalizes projection soundness and completeness in Lean.
+//!
+//! The crate uses the Rust standard library. The default `simd` feature enables
+//! NEON, AVX2, and AVX-512 kernels on supported CPUs. The portable backend is
+//! always available. The optional `parallel` feature enables SIMD and Rayon
+//! parallelism for the forward pass.
+//!
+//! [FastBool: Efficient Booleanity Checking via Structured Modular Projections]: https://github.com/quangvdao/fast-bool
+//! [Projection Certificates]: https://github.com/quangvdao/projection-certificates
 
-#![cfg_attr(not(feature = "std"), no_std)]
 #![warn(missing_docs)]
 #![warn(unreachable_pub)]
-
-extern crate alloc;
 
 mod arith;
 pub mod codec;
