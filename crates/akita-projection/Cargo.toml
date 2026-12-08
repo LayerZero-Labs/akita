@@ -1,0 +1,28 @@
+[package]
+name = "akita-projection"
+version = "0.1.0"
+edition = "2021"
+rust-version.workspace = true
+license = "Apache-2.0 OR MIT"
+description = "Structured ternary integer projections, exact-rational certificates, and transpose evaluators for Whiteout"
+repository = "https://github.com/LayerZero-Labs/akita"
+readme = "../../README.md"
+
+[dependencies]
+akita-error = { version = "0.1.0", path = "../akita-error" }
+jolt-field = { version = "=0.1.0", git = "https://github.com/a16z/jolt", rev = "aa6b9bd24272057680699bda07dbe7c2efd7ba0d", default-features = false, features = [
+  "asm",
+  "solinas",
+] }
+rayon = { version = "1.10", optional = true }
+serde = { version = "1", default-features = false, features = ["alloc", "derive"] }
+shake = { version = "0.1.0", default-features = false }
+
+[features]
+default = ["std", "simd"]
+std = []
+simd = []
+parallel = ["std", "dep:rayon", "jolt-field/parallel"]
+
+[lints]
+workspace = true

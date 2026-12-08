@@ -119,6 +119,7 @@ dependencies = [
  "akita-algebra",
  "akita-challenges",
  "akita-error",
+ "akita-projection",
  "akita-serialization",
  "akita-sumcheck",
  "akita-transcript",
@@ -184,6 +185,17 @@ dependencies = [
  "akita-schedules",
  "akita-sis-estimator",
  "libm",
+]
+
+[[package]]
+name = "akita-projection"
+version = "0.1.0"
+dependencies = [
+ "akita-error",
+ "jolt-field",
+ "rayon",
+ "serde",
+ "shake",
 ]
 
 [[package]]

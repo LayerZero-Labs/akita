@@ -9,12 +9,17 @@
 //! `akita-params`.
 
 mod hiding;
+pub mod l2_plan;
 mod residual;
 mod schedule;
 
 pub use hiding::{
     b_randomness_columns, d_randomness_columns, hiding_randomness_columns, DigitAlphabet,
     HiddenImage, HiddenRows, HIDING_SECURITY_BITS,
+};
+pub use l2_plan::{
+    WhiteoutL2Input, WhiteoutL2Plan, DEFAULT_BOX_CAP_FAILURE_BITS, DEFAULT_CHALLENGE_OP_NORM,
+    DEFAULT_PROJECTION_HONEST_ABORT_BITS, DEFAULT_WEAK_OPENING_FACTOR,
 };
 pub use residual::ResidualGeometry;
 pub use schedule::{
