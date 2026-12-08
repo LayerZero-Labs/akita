@@ -31,7 +31,10 @@
 //! unfiltered family and at the sizing rate below the measured predicate rate
 //! for an operator-norm one.
 
+mod checked_advice;
+
 use super::ChallengePolicy;
+use crate::checked_hint::Advice;
 use crate::{OperatorNormRejection, SparseChallenge, SparseChallengeConfig};
 use akita_error::AkitaError;
 #[cfg(feature = "parallel")]
@@ -390,14 +393,15 @@ impl SparseChallengeStream {
     /// length, and [`AkitaError::InvalidSetup`] when the predicate table is
     /// unavailable.
     pub fn decode(&self, message: &[u8]) -> Result<Option<Vec<SparseChallenge>>, AkitaError> {
-        self.decode_with(message, false)
+        self.decode_with(message, Advice::Off)
     }
 
-    /// Fold drawing selects position advice explicitly; generic decoding never consumes it.
+    /// Fold drawing selects position advice explicitly; generic decoding never
+    /// consumes or records it.
     pub(crate) fn decode_with(
         &self,
         message: &[u8],
-        position_hints: bool,
+        advice: Advice,
     ) -> Result<Option<Vec<SparseChallenge>>, AkitaError> {
         if message.len() != self.message_len() {
             return Err(AkitaError::InvalidInput(
@@ -428,7 +432,7 @@ impl SparseChallengeStream {
             self.shell.config.count_pm1.max(self.shell.config.count_pm2),
         )?;
         let decoder = CandidateDecoder {
-            position_hints,
+            advice,
             stream: self,
             message,
             binomials: &binomials,
@@ -448,78 +452,16 @@ impl SparseChallengeStream {
                     .then_some(challenge)),
             }
         };
-        self.first_accepted(position_hints, accept)
-    }
-
-    /// Shared eligibility rule for quartet advice and host position-tape capture.
-    pub(crate) const fn uses_checked_quartets(&self) -> bool {
-        self.count >= 1024
-            && self.shell.ring_d == 64
-            && self.shell.config.count_pm1 == 31
-            && self.shell.config.count_pm2 == 10
-            && self.shell.rejection.is_none()
-    }
-
-    /// Check one quartet record per accepted candidate, in candidate order.
-    ///
-    /// A candidate whose rank word is rejected consumes no record. Running out
-    /// of candidates before `count` are accepted rejects, as the verifier does
-    /// on the unhinted path.
-    pub(crate) fn decode_checked_hints(&self, message: &[u8]) -> Result<Vec<[u64; 4]>, AkitaError> {
-        if message.len() != self.message_len || !self.uses_checked_quartets() {
-            return Err(AkitaError::InvalidProof);
-        }
-        let weight = self.shell.config.weight();
-        let candidate_bits = self.shell.candidate_bits;
-        crate::checked_hint::take(
-            crate::checked_hint::HintTape::Quartets,
-            self.count,
-            |hints| {
-                let mut output = Vec::new();
-                output
-                    .try_reserve_exact(self.count)
-                    .map_err(|_| AkitaError::InvalidProof)?;
-                let mut index = 0;
-                while output.len() < self.count {
-                    if index == self.candidates {
-                        return Err(AkitaError::InvalidProof);
-                    }
-                    let start = index * candidate_bits;
-                    index += 1;
-                    let word = read_bits(message, start + weight, self.shell.rank_bits)
-                        .map_err(|_| AkitaError::InvalidProof)?;
-                    let Some(rank) = lemire_rank(
-                        word,
-                        self.shell.rank_space,
-                        self.shell.rank_bits,
-                        self.shell.reject_below,
-                    ) else {
-                        continue;
-                    };
-                    let signs = read_bits(message, start, weight as u32)
-                        .map_err(|_| AkitaError::InvalidProof)?
-                        as u64;
-                    let pos = output.len() * 4;
-                    let words = [hints[pos], hints[pos + 1], hints[pos + 2], hints[pos + 3]];
-                    // Upper padding is a canonical zero, so unused bits cannot carry unchecked state.
-                    if (words[0] | words[1] | words[2] | words[3]) >> 40 != 0 {
-                        return Err(AkitaError::InvalidProof);
-                    }
-                    crate::checked_hint::validate(&words, rank, self.shell.pm1_rank_space, signs)?;
-                    output.push(words);
-                }
-                Ok(output)
-            },
-        )
+        self.first_accepted(advice, accept)
     }
 
     fn first_accepted(
         &self,
-        position_hints: bool,
+        advice: Advice,
         accept: impl Fn(usize) -> Result<Option<SparseChallenge>, AkitaError> + Sync,
     ) -> Result<Option<Vec<SparseChallenge>>, AkitaError> {
         #[cfg(not(feature = "parallel"))]
-        let _ = position_hints;
+        let _ = advice;
         let mut accepted = Vec::new();
         accepted
             .try_reserve_exact(self.count)
@@ -527,7 +469,7 @@ impl SparseChallengeStream {
         // In parallel, decode the pool in order in chunks of twice the
         // challenge count and stop after the chunk that fills the count.
         #[cfg(feature = "parallel")]
-        if !position_hints && self.parallel() {
+        if advice == Advice::Off && self.parallel() {
             let chunk = self.count.saturating_mul(2);
             let mut start = 0;
             while accepted.len() < self.count && start < self.candidates {
@@ -893,7 +835,7 @@ impl BinomialTable {
 }
 
 struct CandidateDecoder<'a> {
-    position_hints: bool,
+    advice: Advice,
     stream: &'a SparseChallengeStream,
     message: &'a [u8],
     binomials: &'a BinomialTable,
@@ -926,7 +868,9 @@ impl CandidateDecoder<'_> {
         };
         let pm1_rank = rank - pm2_rank * stream.shell.pm1_rank_space;
         #[cfg(all(not(target_arch = "riscv64"), feature = "experiment-capture"))]
-        if capture_enabled() && !stream.uses_checked_quartets() {
+        if capture_enabled()
+            && stream.advice_encoding() == crate::checked_hint::AdviceEncoding::Positions
+        {
             eprintln!(
                 "EXPERIMENT_RANK {} {} {} {} {}",
                 stream.shell.ring_d, a, b, pm1_rank, pm2_rank
@@ -934,9 +878,9 @@ impl CandidateDecoder<'_> {
         }
         let mut positions = crate::SparseChallengePositions::from_elem(0, weight);
         let (pm1, pm2) = positions.split_at_mut(a);
-        if self.position_hints {
+        if self.advice == Advice::Verify {
             let width = weight.div_ceil(4);
-            crate::checked_hint::take(crate::checked_hint::HintTape::Positions, width, |words| {
+            crate::checked_hint::take(width, |words| {
                 if !weight.is_multiple_of(4)
                     && words.last().is_some_and(|&w| w >> (16 * (weight % 4)) != 0)
                 {
@@ -955,7 +899,16 @@ impl CandidateDecoder<'_> {
                     .unrank(pm2_rank, stream.shell.ring_d - a, b, pm2)?;
             }
         }
+        if self.advice == Advice::Record {
+            // Record ±2 complement indices before mapping to ring positions.
+            crate::checked_hint::record(positions.chunks(4).map(|lanes| {
+                lanes.iter().enumerate().fold(0, |word, (lane, &position)| {
+                    word | (u64::from(position) << (16 * lane))
+                })
+            }))?;
+        }
         if b > 0 {
+            let (pm1, pm2) = positions.split_at_mut(a);
             map_to_complement(pm1, pm2, stream.shell.ring_d)?;
         }
         if weight <= 48 {
