@@ -17,6 +17,7 @@ use akita_error::AkitaError;
 use akita_projection::{eval_transpose_at_point, ProjectionPlan};
 #[cfg(feature = "prover")]
 use akita_projection::{Projection, TransposeEvaluator};
+use alloc::{format, vec, vec::Vec};
 use jolt_field::{CanonicalEncoding, Field};
 #[cfg(feature = "prover")]
 use jolt_transcript::ProverTranscript;

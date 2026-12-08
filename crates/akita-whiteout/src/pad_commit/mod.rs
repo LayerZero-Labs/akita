@@ -30,8 +30,11 @@ use akita_params::whiteout::{
     hiding_randomness_columns, DigitAlphabet, HiddenImage, HiddenRows, WhiteoutL2Plan,
     MIN_RESIDUAL_SIGMA_BINDING_RANK, RESIDUAL_RANDOMNESS_LOG_BASIS,
 };
-use akita_params::{CompressionMapPlan, PackedNegativeBinary, SisModulusProfileId};
+use akita_params::{CompressionMapPlan, SisModulusProfileId};
 use akita_types::zk::{CompressedImage, ImageCompression, ImageCompressor};
+#[cfg(feature = "prover")]
+use alloc::boxed::Box;
+use alloc::{format, vec, vec::Vec};
 #[cfg(feature = "prover")]
 use jolt_transcript::ProverTranscript;
 use jolt_transcript::Transcript as JoltTranscript;
@@ -89,7 +92,7 @@ fn sample_uniform_fields_xof<F: Field + CanonicalEncoding>(
 mod compression;
 pub use compression::TwoLevelBinaryCompression;
 mod setup;
-pub use setup::{PadCommitmentParams, PadCommitmentSetup, PadOpeningConstraints, PadSlotLocation};
+pub use setup::{PadCommitmentParams, PadCommitmentSetup, PadSlotLocation};
 mod adjoint;
 pub(crate) use adjoint::{eval_ring_mat_transpose_mle_le, eval_ring_mat_transpose_ntt};
 mod matrix;

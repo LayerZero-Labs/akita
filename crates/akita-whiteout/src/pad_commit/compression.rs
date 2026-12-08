@@ -243,7 +243,7 @@ impl<F: Field + CanonicalEncoding> TwoLevelBinaryCompression<F> {
         weights: &[F; COMPRESSION_D1],
         offset: usize,
         r: &[F],
-    ) -> F {
+    ) -> Result<F, AkitaError> {
         eval_ring_mat_transpose_mle_le(&self.k1_rings, 1, self.k1_rings.len(), weights, offset, r)
     }
 
@@ -254,7 +254,7 @@ impl<F: Field + CanonicalEncoding> TwoLevelBinaryCompression<F> {
         weights: &[F; COMPRESSION_D2],
         offset: usize,
         r: &[F],
-    ) -> F {
+    ) -> Result<F, AkitaError> {
         eval_ring_mat_transpose_mle_le(&self.k2_rings, 1, self.k2_rings.len(), weights, offset, r)
     }
 
@@ -334,23 +334,17 @@ impl<F: Field + CanonicalEncoding> ImageCompression<F> for TwoLevelBinaryCompres
 impl<F: Field + CanonicalEncoding> ImageCompressor<F> for TwoLevelBinaryCompression<F> {
     fn compress(&self, image: &[F]) -> Result<CompressedImage<F>, AkitaError> {
         self.check_image_len(image.len())?;
-        let packed1 = PackedNegativeBinary::from_coefficients(self.map1, image)?;
-        let rows1 = packed1.expand_rows::<COMPRESSION_D1>()?;
-        let mut xi1 = Vec::with_capacity(self.xi1_len());
-        for row in &rows1 {
-            xi1.extend_from_slice(row);
-        }
+        let xi1 = crate::sigma::encode_negative_binary_bit_major(image)?;
+        #[cfg(feature = "prover")]
+        let xi1 = zeroize::Zeroizing::new(xi1);
         let j = self.apply_k1(&xi1)?;
-
-        let packed2 = PackedNegativeBinary::from_coefficients(self.map2, &j)?;
-        let rows2 = packed2.expand_rows::<COMPRESSION_D2>()?;
-        let mut xi2 = Vec::with_capacity(self.xi2_len());
-        for row in &rows2 {
-            xi2.extend_from_slice(row);
-        }
+        #[cfg(feature = "prover")]
+        let j = crate::secret::SecretFields::new(j);
+        let xi2 = crate::sigma::encode_negative_binary_bit_major(&j[..])?;
+        #[cfg(feature = "prover")]
+        let xi2 = zeroize::Zeroizing::new(xi2);
         let cm = self.apply_k2(&xi2)?;
-
-        let mut witness = Vec::with_capacity(self.xi1_len() + self.xi2_len());
+        let mut witness = Vec::with_capacity(xi1.len() + xi2.len());
         witness.extend_from_slice(&xi1);
         witness.extend_from_slice(&xi2);
         Ok(CompressedImage {

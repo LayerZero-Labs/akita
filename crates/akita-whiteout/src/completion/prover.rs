@@ -350,7 +350,6 @@ where
             x_vec.push(xv);
             y_vec.push(yv);
         }
-        transcript.append_values(&[t_prod]);
         let (p_proof, p_verif) = prove_product_sumcheck(
             a,
             &mu_vec,

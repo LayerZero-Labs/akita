@@ -152,20 +152,25 @@ impl AkitaCompletionCommitment {
     where
         F: Field + CanonicalEncoding + AkitaSerialize + AkitaDeserialize<Context = ()> + Valid,
     {
+        let mut z_slice = self.cm_z_bytes.as_slice();
+        let mut aux_slice = self.cm_aux_bytes.as_slice();
         let cm_z = CommittedGroup::<F>::deserialize_with_mode(
-            &mut self.cm_z_bytes.as_slice(),
+            &mut z_slice,
             Compress::Yes,
             Validate::Yes,
             &(),
         )
         .map_err(|_| AkitaError::InvalidProof)?;
         let cm_aux = CommittedGroup::<F>::deserialize_with_mode(
-            &mut self.cm_aux_bytes.as_slice(),
+            &mut aux_slice,
             Compress::Yes,
             Validate::Yes,
             &(),
         )
         .map_err(|_| AkitaError::InvalidProof)?;
+        if !z_slice.is_empty() || !aux_slice.is_empty() {
+            return Err(AkitaError::InvalidProof);
+        }
         Ok((cm_z, cm_aux))
     }
 }

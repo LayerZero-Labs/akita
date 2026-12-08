@@ -1,4 +1,10 @@
 use super::*;
+use akita_params::sis::{
+    min_secure_rank, sis_table_key_for_linf_bound, SisMatrixRole, SisModulusProfileId,
+    SisTableDigest, DEFAULT_SIS_SECURITY_POLICY,
+};
+
+const MAX_FIRST_MSG_V_LEN: usize = 1 << 16;
 
 /// Domain tag for deterministic derivation of `A_D`.
 const FIRST_MSG_MATRIX_DOMAIN_TAG: &[u8] = b"akita.whiteout.first_msg_matrix.v1";
@@ -48,9 +54,23 @@ impl<F: Field + CanonicalEncoding> FirstMessageCommitSetup<F> {
     /// Deterministically derive `A_D` and its 2-level binary compressor from
     /// `seed` and `v_len`.
     pub fn new(seed: [u8; 32], v_len: usize) -> Result<Self, AkitaError> {
-        if v_len == 0 {
+        let profile = SisModulusProfileId::Q128Offset6A23801F;
+        let key = sis_table_key_for_linf_bound(
+            DEFAULT_SIS_SECURITY_POLICY,
+            SisTableDigest::CURRENT,
+            profile,
+            SisMatrixRole::Open,
+            FIRST_MSG_RING_DIM as u32,
+            2,
+        );
+        if !(1..=MAX_FIRST_MSG_V_LEN).contains(&v_len)
+            || (-F::one()).to_u128_checked() != Some(akita_projection::Q128_MODULUS - 1)
+            || !key
+                .and_then(|key| min_secure_rank(key, v_len as u64))
+                .is_some_and(|rank| rank <= FIRST_MSG_RANK)
+        {
             return Err(AkitaError::InvalidSetup(
-                "first-message witness length v_len must be positive".into(),
+                "first-message matrix dimensions fail the SIS certificate".into(),
             ));
         }
         let num_cols = v_len; // 128 * v_len bits / 128 = v_len columns of R_128.
@@ -206,13 +226,13 @@ impl<F: Field + CanonicalEncoding> FirstMessageCommitSetup<F> {
                 actual: row_weights.len(),
             });
         }
-        Ok(eval_ring_mat_transpose_mle_le(
+        eval_ring_mat_transpose_mle_le(
             &self.a_d_rings,
             FIRST_MSG_RANK,
             self.num_cols,
             row_weights,
             offset,
             r,
-        ))
+        )
     }
 }

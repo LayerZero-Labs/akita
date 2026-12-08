@@ -47,14 +47,10 @@ pub struct CompiledResidualQuadratic<F: Field> {
     pub scalarity_multipliers: Vec<CyclotomicRing<F, CHALLENGE_RING_DIM>>,
 }
 
-/// Local 128-bit work-policy PoW bits for `\ell` aggregation challenges (`2^{-g} \ell / q <= 2^{-128}`).
+/// Local 128-bit work-policy PoW bits for `\ell` aggregation challenges (`2^{-g} \ell / q < 2^{-128}`).
 #[must_use]
 pub fn aggregation_rho_pow_bits(ell: usize) -> u32 {
-    if ell <= 1 {
-        1
-    } else {
-        (usize::BITS - (ell - 1).leading_zeros()).max(1)
-    }
+    usize::BITS - ell.leading_zeros()
 }
 
 /// Compute `\ell` (number of `\rho` coordinates) for a [`ResidualRelation`].
@@ -265,9 +261,7 @@ pub(crate) fn eval_const_op_poly_i32<F: Field + CanonicalEncoding>(
         let mut power = F::one();
         for h in 0..PAD_DIGITS_PER_SCALAR {
             let val = v_p[params.const_op_scalar_offset(op_index, h, t)];
-            if val != 0 {
-                acc += F::from_i64(i64::from(val)) * power;
-            }
+            acc += super::ring::field_from_i32_ct::<F>(val) * power;
             power *= radix;
         }
         *dst = acc;
@@ -289,9 +283,7 @@ pub(crate) fn eval_mask_g_poly_i32<F: Field + CanonicalEncoding>(
         let mut power = F::one();
         for h in 0..PAD_DIGITS_PER_SCALAR {
             let val = v_p[params.mask_g_scalar_offset(h, t)];
-            if val != 0 {
-                acc += F::from_i64(i64::from(val)) * power;
-            }
+            acc += super::ring::field_from_i32_ct::<F>(val) * power;
             power *= radix;
         }
         *dst = acc;
@@ -354,9 +346,7 @@ pub(crate) fn eval_pad_terms_r64_i32<F: Field + CanonicalEncoding>(
         let mut u_coeffs = [F::zero(); CHALLENGE_RING_DIM];
         for (t, dst) in u_coeffs.iter_mut().enumerate() {
             let val = v_p[col * d_p + t * stride + r];
-            if val != 0 {
-                *dst = F::from_i64(i64::from(val));
-            }
+            *dst = super::ring::field_from_i32_ct::<F>(val);
         }
         let beta_conj = CyclotomicRing::from_coefficients(beta_coeffs).sigma_m1();
         acc += beta_conj * CyclotomicRing::from_coefficients(u_coeffs);
@@ -398,9 +388,7 @@ pub(crate) fn eval_anchor_mle_r64_i32<F: Field + CanonicalEncoding>(
                     }
                 }
                 let val = v_w[idx];
-                if val != 0 {
-                    u_coeffs[t] = F::from_i64(i64::from(val));
-                }
+                u_coeffs[t] = super::ring::field_from_i32_ct::<F>(val);
             }
             if any_beta {
                 let beta_conj = CyclotomicRing::from_coefficients(beta_coeffs).sigma_m1();
@@ -468,4 +456,20 @@ pub(crate) fn eval_lambda_tot_r64<F: Field + CanonicalEncoding>(
     }
     acc += eval_mask_g_poly_i32(pad_setup, v_p);
     acc
+}
+
+#[cfg(test)]
+mod pow_tests {
+    use super::aggregation_rho_pow_bits;
+
+    #[test]
+    fn aggregation_prices_a_strict_128_bit_bound() {
+        assert_eq!(aggregation_rho_pow_bits(0), 0);
+        let q = akita_projection::Q128_MODULUS;
+        for ell in 1..=32 {
+            let g = aggregation_rho_pow_bits(ell);
+            // Divide ell*2^128 < q*2^g by 2^g, exactly for this range.
+            assert!((ell as u128) << (128 - g) < q);
+        }
+    }
 }

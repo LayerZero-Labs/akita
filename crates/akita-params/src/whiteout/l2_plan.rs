@@ -114,7 +114,11 @@ pub struct WhiteoutL2Plan {
     pub n_z: usize,
     /// Common Gaussian standard deviation `σ = α · Γ_op · ||s_priv||_2`.
     pub gaussian_sigma: f64,
-    /// Laurent–Massart `2^-128` $\chi^2$ squared-norm cap `H_z` (including public term).
+    /// Laurent–Massart `2^-128` private squared-norm cap.
+    pub h_priv_bound: u128,
+    /// Deterministic squared-norm allowance for the public response.
+    pub h_pub_bound: u128,
+    /// Total squared-norm cap `H_z = H_priv + H_pub`.
     pub h_z_bound: u128,
     /// Weak-opening Euclidean squared collision norm `(4 * Γ_Δ)^2 * H_z`.
     pub collision_l2_sq: u128,
@@ -338,9 +342,7 @@ fn solve_for_dimension(input: &WhiteoutL2Input, d: usize) -> Result<WhiteoutL2Pl
         let w_pub_sq = (input.residual_witness_pub_len as u128)
             .checked_mul(b_w_sq)
             .ok_or_else(overflow)?;
-        let t_pub_sq = (t_pub as u128)
-            .checked_mul(b_out_sq)
-            .ok_or_else(overflow)?;
+        let t_pub_sq = (t_pub as u128).checked_mul(b_out_sq).ok_or_else(overflow)?;
         let pub_l2_sq = w_pub_sq
             .checked_add(t_pub_sq)
             .and_then(|v| v.checked_mul(gamma_sq))
@@ -349,10 +351,12 @@ fn solve_for_dimension(input: &WhiteoutL2Input, d: usize) -> Result<WhiteoutL2Pl
         // Common Gaussian width sigma = alpha * Gamma_op * sqrt(s_priv_l2_sq)
         // and Laurent-Massart 2^-128 chi^2 cap H_z.
         let n_priv_f = n_priv as f64;
-        let sigma =
-            f64::from(input.rej1_alpha) * (input.challenge_op_norm as f64) * (s_priv_l2_sq as f64).sqrt();
-        let chi_mult =
-            1.0 + 2.0 * (LAURENT_MASSART_T_CHI / n_priv_f).sqrt() + 2.0 * (LAURENT_MASSART_T_CHI / n_priv_f);
+        let sigma = f64::from(input.rej1_alpha)
+            * (input.challenge_op_norm as f64)
+            * (s_priv_l2_sq as f64).sqrt();
+        let chi_mult = 1.0
+            + 2.0 * (LAURENT_MASSART_T_CHI / n_priv_f).sqrt()
+            + 2.0 * (LAURENT_MASSART_T_CHI / n_priv_f);
         // Apply a tiny conservative 1 + 1e-12 factor before ceil to guard against f64 rounding down.
         let h_z_priv_f = (chi_mult * n_priv_f * sigma * sigma * (1.0 + 1e-12)).ceil();
         if !h_z_priv_f.is_finite() || h_z_priv_f <= 0.0 || h_z_priv_f >= (u128::MAX as f64) {
@@ -428,6 +432,8 @@ fn solve_for_dimension(input: &WhiteoutL2Input, d: usize) -> Result<WhiteoutL2Pl
                 n_pub,
                 n_z,
                 sigma,
+                h_z_priv_f as u128,
+                pub_l2_sq,
                 h_z_bound,
                 collision_l2_sq,
                 sis_l2_key,
@@ -451,6 +457,8 @@ fn solve_for_dimension(input: &WhiteoutL2Input, d: usize) -> Result<WhiteoutL2Pl
         n_pub,
         n_z,
         gaussian_sigma,
+        h_priv_bound,
+        h_pub_bound,
         h_z_bound,
         collision_l2_sq,
         sis_l2_key,
@@ -458,17 +466,7 @@ fn solve_for_dimension(input: &WhiteoutL2Input, d: usize) -> Result<WhiteoutL2Pl
         AkitaError::Internal("converged whiteout L2 fixed-point missing state".into())
     })?;
 
-    // Honest Gaussian box cap: L_box = ceil(sigma * sqrt(2 * ln(2 * N_priv * 2^b_box))).
-    let ln_arg = (2.0 * (n_priv as f64)).ln()
-        + f64::from(input.box_cap_failure_bits) * core::f64::consts::LN_2;
-    let tau_box = (2.0 * ln_arg).sqrt();
-    let l_box_f = (tau_box * gaussian_sigma * (1.0 + 1e-12)).ceil();
-    if !l_box_f.is_finite() || l_box_f <= 0.0 || l_box_f > (i32::MAX as f64) {
-        return Err(AkitaError::InvalidSetup(format!(
-            "whiteout L2 Gaussian box cap {l_box_f} exceeds raw i32 range"
-        )));
-    }
-    let l_box_cap = l_box_f as u64;
+    let l_box_cap = gaussian_box_cap(gaussian_sigma, n_priv, input.box_cap_failure_bits)?;
 
     // Power-of-two projection domain size nu_z = max(MIN_NU_Z, ceil(log2(n_z))).
     let nu_z = if n_z <= 1 {
@@ -494,6 +492,8 @@ fn solve_for_dimension(input: &WhiteoutL2Input, d: usize) -> Result<WhiteoutL2Pl
         n_pub,
         n_z,
         gaussian_sigma,
+        h_priv_bound,
+        h_pub_bound,
         h_z_bound,
         collision_l2_sq,
         sis_l2_key,
@@ -503,123 +503,47 @@ fn solve_for_dimension(input: &WhiteoutL2Input, d: usize) -> Result<WhiteoutL2Pl
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
+mod tests;
 
-    /// Headline operating-point input approximating `T = 2^24, k = 3` from
-    /// `whiteout-l2-option-a-params.md` Table 1A.
-    fn headline_k3_input(alpha: u32, ring_dimension: Option<usize>) -> WhiteoutL2Input {
-        WhiteoutL2Input {
-            modulus: SisModulusProfileId::Q128Offset6A23801F,
-            rej1_alpha: alpha,
-            ring_dimension,
-            residual_witness_priv_len: 1_736_324,
-            residual_witness_pub_len: 0,
-            residual_witness_abs_bound: 8,
-            residual_block_count: 13,
-            residual_block_cells: 131_072,
-            residual_pub_block_count: 0,
-            min_inner_rows: 256,
-            outer_slices: 1,
-            outer_digits: 32,
-            outer_digit_abs_bound: 8,
-            pad_cells: 24_576,
-            const_ops_cells: 16 * 16 * 64,
-            const_ops_l2_sq: 16 * 16 * 128 * 128,
-            challenge_op_norm: DEFAULT_CHALLENGE_OP_NORM,
-            weak_opening_factor: DEFAULT_WEAK_OPENING_FACTOR,
-            projection_honest_abort_bits: DEFAULT_PROJECTION_HONEST_ABORT_BITS,
-            box_cap_failure_bits: DEFAULT_BOX_CAP_FAILURE_BITS,
-        }
+/// Upper bound on `sigma * sqrt(2 * ln(2 * n_priv * 2^failure_bits))`.
+///
+/// Computes the bound from the exact binary64 width and the rational
+/// upper bound ln(2) < 355/512, using only integer arithmetic.
+///
+/// # Errors
+///
+/// Returns an error for an unsupported width, empty private witness,
+/// arithmetic overflow, or a cap that reaches the i16 limb limit.
+pub fn gaussian_box_cap(sigma: f64, n_priv: usize, failure_bits: u32) -> Result<u64, AkitaError> {
+    let invalid_cap =
+        || AkitaError::InvalidSetup("Gaussian box cap must be positive and < 2^30".into());
+    let bits = sigma.to_bits();
+    let exp = (bits >> 52) as i32;
+    if n_priv == 0 || !(1..=1050).contains(&exp) || sigma > MAX_GAUSSIAN_SIGMA {
+        return Err(invalid_cap());
     }
-
-    #[test]
-    fn auto_dimension_selects_d256_for_headline_k3_points() {
-        // alpha = 16 -> 3 x R_256 (768 rows beats 2 x R_512 = 1024 rows)
-        let plan16 = WhiteoutL2Plan::select(&headline_k3_input(16, None)).unwrap();
-        assert_eq!(plan16.ring_dimension, 256);
-        assert_eq!((plan16.rank_a, plan16.rank_b, plan16.rank_p), (3, 3, 3));
-        assert_eq!(plan16.anchor_salt_columns, 97);
-        assert_eq!(plan16.pad_salt_columns, 105);
-        assert_eq!(plan16.projection.nu_z(), 22);
-        assert_eq!(plan16.projection.num_layers(), 3);
-        assert!(plan16.l_box_cap < 50_000_000);
-
-        // alpha = 32 -> 4 x R_256 (ties 2 x R_512 on 1024 rows, wins on smaller n_z and d)
-        let plan32 = WhiteoutL2Plan::select(&headline_k3_input(32, None)).unwrap();
-        assert_eq!(plan32.ring_dimension, 256);
-        assert_eq!((plan32.rank_a, plan32.rank_b, plan32.rank_p), (4, 4, 4));
-        assert_eq!(plan32.anchor_salt_columns, 129);
-        assert_eq!(plan32.pad_salt_columns, 137);
-        assert_eq!(plan32.projection.nu_z(), 22);
-        assert!(plan32.l_box_cap < 100_000_000);
-
-        // Explicit d = 512 enforces MIN_RESIDUAL_SIGMA_BINDING_RANK >= 2 -> 2 x R_512
-        let plan512 = WhiteoutL2Plan::select(&headline_k3_input(32, Some(512))).unwrap();
-        assert_eq!(plan512.ring_dimension, 512);
-        assert_eq!((plan512.rank_a, plan512.rank_b, plan512.rank_p), (2, 2, 2));
-        assert_eq!(plan512.anchor_salt_columns, 65);
-        assert_eq!(plan512.pad_salt_columns, 69);
-        assert_eq!(plan512.projection.nu_z(), 22);
-
-        // Explicit d = 128 also works (7 x R_128 at alpha = 32).
-        let plan128 = WhiteoutL2Plan::select(&headline_k3_input(32, Some(128))).unwrap();
-        assert_eq!(plan128.ring_dimension, 128);
-        assert!(plan128.rank_a >= 6 && plan128.rank_b >= 6 && plan128.rank_p >= 6);
+    // ceil(log2(2*n_priv)), without overflowing when doubling n_priv.
+    let log2 = 1 + usize::BITS - (n_priv - 1).leading_zeros();
+    let tail_bits = u128::from(log2) + u128::from(failure_bits);
+    let mantissa = u128::from((1 << 52) | (bits & ((1 << 52) - 1)));
+    // ln(2) = 2*atanh(1/3). Three series terms plus a geometric
+    // bound on the remaining positive terms give ln(2) < 355/512.
+    let numerator = (mantissa * mantissa)
+        .checked_mul(355 * tail_bits)
+        .ok_or_else(invalid_cap)?;
+    let shift = (8 + 2 * (1075 - exp)) as u32;
+    let square = if shift >= 128 {
+        1
+    } else {
+        (numerator >> shift) + u128::from(numerator.trailing_zeros() < shift)
+    };
+    let floor = square.isqrt();
+    let cap = floor + u128::from(floor * floor != square);
+    if cap >= 1 << 30 {
+        return Err(invalid_cap());
     }
-
-    #[test]
-    fn small_synthetic_instance_selects_valid_plan() {
-        let input = WhiteoutL2Input {
-            modulus: SisModulusProfileId::Q128Offset6A23801F,
-            rej1_alpha: 16,
-            ring_dimension: None,
-            residual_witness_priv_len: 1024,
-            residual_witness_pub_len: 0,
-            residual_witness_abs_bound: 8,
-            residual_block_count: 1,
-            residual_block_cells: 1024,
-            residual_pub_block_count: 0,
-            min_inner_rows: 256,
-            outer_slices: 1,
-            outer_digits: 32,
-            outer_digit_abs_bound: 8,
-            pad_cells: 1024,
-            const_ops_cells: 1024,
-            const_ops_l2_sq: 16 * 128 * 128,
-            challenge_op_norm: DEFAULT_CHALLENGE_OP_NORM,
-            weak_opening_factor: DEFAULT_WEAK_OPENING_FACTOR,
-            projection_honest_abort_bits: 129,
-            box_cap_failure_bits: 40,
-        };
-        let plan = WhiteoutL2Plan::select(&input).unwrap();
-        assert!(matches!(plan.ring_dimension, 256 | 512));
-        assert!(plan.rank_a >= MIN_RESIDUAL_SIGMA_BINDING_RANK);
-        assert!(plan.rank_b >= MIN_RESIDUAL_SIGMA_BINDING_RANK);
-        assert!(plan.rank_p >= MIN_RESIDUAL_SIGMA_BINDING_RANK);
-        assert!(plan.n_z <= plan.projection.domain_len());
-    }
-
-    #[test]
-    fn rejects_invalid_modulus_dimension_and_excessive_alpha() {
-        let mut bad_mod = headline_k3_input(16, None);
-        bad_mod.modulus = SisModulusProfileId::Q64Offset59;
-        assert!(matches!(
-            WhiteoutL2Plan::select(&bad_mod),
-            Err(AkitaError::InvalidSetup(_))
-        ));
-
-        let bad_dim = headline_k3_input(16, Some(64));
-        assert!(matches!(
-            WhiteoutL2Plan::select(&bad_dim),
-            Err(AkitaError::InvalidSetup(_))
-        ));
-
-        // Huge alpha blows past the 2^84 L2 SIS table ceiling and fails closed.
-        let huge_alpha = headline_k3_input(2048, None);
-        assert!(matches!(
-            WhiteoutL2Plan::select(&huge_alpha),
-            Err(AkitaError::InvalidSetup(_))
-        ));
-    }
+    Ok(cap as u64)
 }
+
+/// Maximum Gaussian width compatible with the i32 sampler's tail budget.
+pub const MAX_GAUSSIAN_SIGMA: f64 = (1u64 << 26) as f64;

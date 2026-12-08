@@ -18,9 +18,7 @@ pub fn encode_negative_binary_bit_major<F: Field + CanonicalEncoding>(
             .to_u128_checked()
             .ok_or_else(|| AkitaError::InvalidSetup("field element exceeds u128".into()))?;
         for bit in 0..field_bits {
-            if ((neg_raw >> bit) & 1) == 1 {
-                out[bit * n + idx] = -1;
-            }
+            out[bit * n + idx] = -(((neg_raw >> bit) & 1) as i8);
         }
     }
     Ok(out)
@@ -187,4 +185,10 @@ pub fn r64_eval_adjoint_weights<F: Field>(
     alpha_pows: CyclotomicRing<F, CHALLENGE_RING_DIM>,
 ) -> [F; CHALLENGE_RING_DIM] {
     *(a.sigma_m1() * alpha_pows).coefficients()
+}
+
+#[cfg(feature = "prover")]
+pub(super) fn field_from_i32_ct<F: Field>(value: i32) -> F {
+    let biased = (value as u32) ^ (1 << 31);
+    F::from_u64(u64::from(biased)) - F::from_u64(1 << 31)
 }

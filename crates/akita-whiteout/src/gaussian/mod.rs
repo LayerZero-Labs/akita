@@ -6,20 +6,39 @@
 //! range reduction and polynomial evaluation for `exp(-x)`, and zero
 //! secret-indexed memory accesses or secret-dependent floating-point branches.
 
+// Precision budget for an admitted Sigma proof (66 attempts, N_priv <= 2^26).
+// Each CDT has at most 100 entries. Rounding its survival probabilities,
+// including the first omitted tail, costs at most 101 * 2^-193 in TV.
+// Before those roundings, a joint trial draws each coset with probability
+// 1/S and accepts with probability Z_sigma / (2*S*Z_half_prop). Poisson
+// summation and the integral bound give Z_sigma >= sqrt(2*pi)*sigma and
+// Z_half_prop <= 1 + sqrt(pi/2)*sigma_prop. Since sigma_prop <= 2*sigma/S,
+// acceptance exceeds 1/4. The i32 tail bound at 32 sigma leaves that
+// inequality strict and adds less than 2^-700 to the target distance.
+// The two Q192 exponent truncations and the Bernoulli approximation add
+// less than 2^-189 per trial. Conditioning multiplies the sum by at most
+// 8, giving < 2^-182 TV per returned coordinate. Rej1 adds < 2^-189 per
+// attempt, including its two ln(M) divisions and the reciprocal scaling.
+// Hence the total numerical error is below 66*(2^26*2^-182 + 2^-189),
+// which is < 2^-148.
+
 use akita_constant_time::run_secret;
-use rand_chacha::ChaCha20Rng;
-use rand_core::{CryptoRng, RngCore, SeedableRng};
+use rand_core::{CryptoRng, RngCore};
 #[cfg(feature = "parallel")]
 use rayon::prelude::*;
 
 use crate::error::WhiteoutProverError;
 
+mod cdt_tables;
 mod exp_ct;
-use exp_ct::{
-    ber_exp_ct, ct_ge_u128, ct_le_u128, ct_le_u32, ct_lt_u128, ct_max_u32, ct_select_u128,
-    mul_u128_u64_shr64, ONE_Q64,
-};
+mod exp_tables;
+#[cfg(test)]
+mod exp_vectors;
+mod fixed;
+mod secret_rng;
+use exp_ct::ber_exp_ct;
 pub use exp_ct::{exp_neg_ct_to_f64, exp_neg_mantissa_shift_ct};
+pub(crate) use secret_rng::SecretRng;
 mod sampler;
 pub use sampler::{
     sample_gaussian_i32_vec, BASE_SIGMA_155, MAX_GAUSSIAN_SIGMA, MIN_GAUSSIAN_SIGMA,

@@ -40,6 +40,7 @@ use akita_types::{
     CommittedGroup, FpExtEncoding, GroupBatchStatement, OpeningClaims, PolynomialGroupClaims,
 };
 use akita_verifier::{AkitaVerifier, SetupPolicy};
+use alloc::{format, sync::Arc, vec, vec::Vec};
 use core::fmt::Debug;
 use jolt_field::{ExtField, PseudoMersenne, Ring};
 #[cfg(feature = "prover")]
@@ -47,7 +48,6 @@ use jolt_transcript::ProverTranscript;
 use jolt_transcript::{CheckedTranscript, FieldTranscript, Transcript};
 use serde::{Deserialize, Serialize};
 use spongefish::Encoding;
-use std::sync::Arc;
 
 use crate::pad_commit::{
     PadCommitmentSetup, PadSlotLocation, TwoLevelBinaryCompression, CHALLENGE_RING_DIM,

@@ -4,6 +4,7 @@
 //! `akita-verifier` remain untouched and free of prover concepts.
 
 use akita_error::AkitaError;
+use alloc::{boxed::Box, string::String};
 use jolt_zk::masking::ZkError;
 use thiserror::Error;
 

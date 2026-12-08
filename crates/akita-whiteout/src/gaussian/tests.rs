@@ -1,5 +1,8 @@
 use super::*;
 use rand_chacha::ChaCha20Rng;
+use rand_core::SeedableRng;
+
+const ONE_Q64: u128 = 1 << 64;
 
 #[test]
 fn exp_neg_ct_matches_f64_across_0_to_44() {
@@ -259,4 +262,61 @@ fn rej1_rejects_norm_and_box_violations() {
     assert!(!rej1_decide_ct(&z, &v, sigma, 32.0, 12.0, norm_sq - 1, 100, &mut rng).unwrap());
     // Box cap violated:
     assert!(!rej1_decide_ct(&z, &v, sigma, 32.0, 12.0, norm_sq, 39, &mut rng).unwrap());
+}
+
+#[test]
+fn exp_q192_matches_decimal_vectors() {
+    use super::fixed::sub;
+
+    for (x, expected, expected_shift) in super::exp_vectors::EXP_CASES {
+        let (got, shift) = exp_neg_mantissa_shift_ct(x);
+        assert_eq!(shift, expected_shift, "range reduction at {x:x?}");
+        let (forward, borrow) = sub(got, expected);
+        let diff = if borrow == 0 {
+            forward
+        } else {
+            sub(expected, got).0
+        };
+        // 2 ulps is stricter than 2^-180 relative error for normalized mantissas.
+        assert!(
+            diff[2] == 0 && diff[1] == 0 && diff[0] <= 2,
+            "{x:x?}: {diff:x?}"
+        );
+    }
+    assert_eq!(exp_neg_mantissa_shift_ct([0, 0, 0, 178]), ([0; 3], 256));
+}
+
+#[test]
+fn cdt_order_and_exact_sampler_boundaries() {
+    use super::cdt_tables::*;
+    use super::fixed::{sub, ExactInvTwoSigmaSq};
+    use super::sampler::SamplerPlan;
+
+    for table in [&CDF_155[..], &CDF_310, &CDF_440, &CDF_620] {
+        assert_ne!(*table.last().unwrap(), [0; 3]);
+        assert!(table.windows(2).all(|w| sub(w[1], w[0]).1 == 1));
+    }
+    for (sigma, shift) in [
+        (1.55, 0),
+        (1.55 + 1e-13, 0),
+        (3.10, 0),
+        (3.10 + 1e-13, 0),
+        (4.40, 0),
+        (6.20, 1),
+    ] {
+        let plan = SamplerPlan::for_sigma(sigma).unwrap();
+        assert_eq!(plan.shift_m, shift);
+        assert_eq!(
+            plan.inv_base,
+            ExactInvTwoSigmaSq::from_f64(sigma)
+                .unwrap()
+                .base_q256(shift)
+        );
+        assert_eq!(sub(plan.inv_base, plan.inv_prop).1, 0);
+    }
+    for sigma in [1.55, 3.10] {
+        let a = SamplerPlan::for_sigma(sigma).unwrap();
+        let b = SamplerPlan::for_sigma(sigma + 1e-13).unwrap();
+        assert_ne!(a.inv_base, b.inv_base);
+    }
 }

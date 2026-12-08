@@ -50,7 +50,7 @@ fn eval_verifier_linear_weights<F: Field + CanonicalEncoding>(
         &l_weights,
         layout.pad_offset + pad_setup.params().salt_digit_offset(),
         r_z,
-    );
+    )?;
 
     // Lambda_tot(z) lift weights on pads:
     a_z_eval += eval_pad_terms_adjoint_mle_le(
@@ -153,14 +153,16 @@ fn eval_verifier_linear_weights<F: Field + CanonicalEncoding>(
                           base_offset: usize,
                           xi1_g1_w: &[F],
                           l1_start: usize,
-                          l2_start: usize| {
+                          l2_start: usize|
+     -> Result<(), AkitaError> {
         let xi1_len = comp.xi1_len();
         a_aux_eval += eval_g1_transpose_mle_le(base_offset, xi1_g1_w, r_aux);
         let w_l1: [F; COMPRESSION_D1] = core::array::from_fn(|i| batch.eta_w[l1_start + i]);
         let w_l2: [F; COMPRESSION_D2] = core::array::from_fn(|i| batch.eta_w[l2_start + i]);
-        a_aux_eval += comp.eval_k1_transpose_mle_le(&w_l1, base_offset, r_aux);
+        a_aux_eval += comp.eval_k1_transpose_mle_le(&w_l1, base_offset, r_aux)?;
         a_aux_eval -= eval_g1_transpose_mle_le(base_offset + xi1_len, &w_l1, r_aux);
-        a_aux_eval += comp.eval_k2_transpose_mle_le(&w_l2, base_offset + xi1_len, r_aux);
+        a_aux_eval += comp.eval_k2_transpose_mle_le(&w_l2, base_offset + xi1_len, r_aux)?;
+        Ok(())
     };
 
     if let Some(a_setup) = anchor_setup {
@@ -170,7 +172,7 @@ fn eval_verifier_linear_weights<F: Field + CanonicalEncoding>(
             &batch.xi_a1_g1_weights,
             rows.xi_a_l1_start,
             rows.xi_a_l2_start,
-        );
+        )?;
     }
     eval_chain(
         pad_setup.compression(),
@@ -178,14 +180,14 @@ fn eval_verifier_linear_weights<F: Field + CanonicalEncoding>(
         &batch.xi_p1_g1_weights,
         rows.xi_p_l1_start,
         rows.xi_p_l2_start,
-    );
+    )?;
     eval_chain(
         first_msg_setup.compression(),
         layout.xi_d_offset,
         &batch.xi_d1_g1_weights,
         rows.xi_d_l1_start,
         rows.xi_d_l2_start,
-    );
+    )?;
 
     Ok((a_z_eval, a_aux_eval))
 }
@@ -252,7 +254,6 @@ where
         if a > MAX_PRODUCT_SUMCHECK_VARS {
             return Err(AkitaError::InvalidProof);
         }
-        transcript.append_values(&[*t_prod]);
         let pv =
             verify_product_sumcheck(a, *t_prod, PRODUCT_SUMCHECK_POW_BITS, p_proof, transcript)?;
         // Since Z_p = 0 identically in our product sumcheck, v_eval MUST be 0!

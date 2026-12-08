@@ -22,8 +22,14 @@
 //!   [`jolt_zk::masking::ZkBackend`] and [`jolt_zk::masking::ZkBackendProver`],
 //!   plus standalone Akita ZK polynomial opening drivers.
 
+#![cfg_attr(not(feature = "std"), no_std)]
 #![warn(missing_docs)]
 #![warn(unreachable_pub)]
+
+extern crate alloc;
+
+#[cfg(feature = "prover")]
+mod secret;
 
 pub mod backend;
 pub mod completion;
@@ -66,9 +72,8 @@ pub use pad_commit::{
 };
 pub use pad_commit::{
     receive_pad_commitment, receive_pad_payload, PadCommitmentParams, PadCommitmentSetup,
-    PadOpeningConstraints, PadSlotLocation, TwoLevelBinaryCompression, WhiteoutPadCommitment,
-    CHALLENGE_RING_DIM, COMPRESSED_PAYLOAD_LEN, COMPRESSION_D1, COMPRESSION_D2,
-    PAD_DIGITS_PER_SCALAR,
+    PadSlotLocation, TwoLevelBinaryCompression, WhiteoutPadCommitment, CHALLENGE_RING_DIM,
+    COMPRESSED_PAYLOAD_LEN, COMPRESSION_D1, COMPRESSION_D2, PAD_DIGITS_PER_SCALAR,
 };
 pub use sigma::{
     aggregation_rho_pow_bits, alpha_powers_r64, compute_aggregation_ell,

@@ -306,6 +306,21 @@ fn standalone_akita_zk_opening_e2e_real_akita_completion() {
         )
         .expect("verify_standalone_zk_opening must pass!");
 
+        let honest_commitment = &zk_proof.whiteout_proof.completion.root_commitment;
+        assert!(honest_commitment.to_groups::<F>().is_ok());
+        for trailing_aux in [false, true] {
+            let mut commitment = honest_commitment.clone();
+            if trailing_aux {
+                commitment.cm_aux_bytes.push(0);
+            } else {
+                commitment.cm_z_bytes.push(0);
+            }
+            assert!(matches!(
+                commitment.to_groups::<F>(),
+                Err(AkitaError::InvalidProof)
+            ));
+        }
+
         // Tamper masked evaluation claim -> must reject!
         let mut bad_proof = zk_proof.clone();
         bad_proof.masked_evals[0] += F::one();

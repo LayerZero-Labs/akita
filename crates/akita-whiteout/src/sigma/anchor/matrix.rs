@@ -130,13 +130,6 @@ impl<F: Field + CanonicalEncoding, const D: usize> AnchorMatrixFixed<F, D> {
                 actual: row_weights.len(),
             });
         }
-        Ok(eval_ring_mat_transpose_mle_le(
-            mat_rings,
-            rows,
-            cols,
-            row_weights,
-            offset,
-            r,
-        ))
+        eval_ring_mat_transpose_mle_le(mat_rings, rows, cols, row_weights, offset, r)
     }
 }

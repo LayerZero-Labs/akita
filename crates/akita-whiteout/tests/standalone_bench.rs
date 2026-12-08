@@ -598,6 +598,10 @@ fn bench_case(num_vars: usize, num_polys: usize, cut_level: u32, alpha: f64, rin
 #[test]
 #[ignore = "release benchmark comparing standalone Clear Akita vs Whiteout ZK"]
 fn bench_standalone_clear_vs_whiteout_zk() {
+    run_benchmark();
+}
+
+pub(crate) fn run_benchmark() {
     std::thread::Builder::new()
         .stack_size(64 * 1024 * 1024)
         .spawn(|| {

@@ -128,7 +128,11 @@ impl PadCommitmentParams {
     /// Derive pad commitment geometry directly from a planner-selected [`WhiteoutL2Plan`].
     pub fn from_l2_plan(plan: &WhiteoutL2Plan, layout: &PadLayout) -> Result<Self, AkitaError> {
         let params = Self::new(plan.ring_dimension, plan.rank_p, layout)?;
-        debug_assert_eq!(params.salt_ring_cols, plan.pad_salt_columns);
+        if params.salt_ring_cols != plan.pad_salt_columns {
+            return Err(AkitaError::InvalidSetup(
+                "pad salt geometry differs from the Whiteout L2 plan".into(),
+            ));
+        }
         Ok(params)
     }
 
@@ -458,19 +462,12 @@ impl<F: Field + CanonicalEncoding> PadCommitmentSetup<F> {
         r64_weights: &[F; CHALLENGE_RING_DIM],
         offset: usize,
         r: &[F],
-    ) -> F {
+    ) -> Result<F, AkitaError> {
         match &self.matrix {
             PadMatrixImpl::D128(m) => m.eval_l_transpose_mle_le(r64_weights, offset, r),
             PadMatrixImpl::D256(m) => m.eval_l_transpose_mle_le(r64_weights, offset, r),
             PadMatrixImpl::D512(m) => m.eval_l_transpose_mle_le(r64_weights, offset, r),
         }
-    }
-
-    /// Linear-constraint bundle describing the pad opening and its 2-level binary
-    /// compression equations for plugging into Phase 2B's residual relation.
-    #[must_use]
-    pub fn opening_constraints(&self) -> PadOpeningConstraints<'_, F> {
-        PadOpeningConstraints { setup: self }
     }
 
     pub(super) fn validate_layout(&self, layout: &PadLayout) -> Result<(), ZkError> {
@@ -481,105 +478,6 @@ impl<F: Field + CanonicalEncoding> PadCommitmentSetup<F> {
         }
         if layout.operand_pads != self.operand_pads {
             return Err(ZkError::OperandPadsMismatch);
-        }
-        Ok(())
-    }
-}
-
-/// Linear-constraint view of a pad commitment (`A_p`, `L`, `G_1`, `K_1`, `K_2`)
-/// for assembling the residual relation and fused sumcheck weights.
-#[derive(Clone, Copy)]
-pub struct PadOpeningConstraints<'a, F: Field + CanonicalEncoding> {
-    setup: &'a PadCommitmentSetup<F>,
-}
-
-impl<'a, F: Field + CanonicalEncoding> PadOpeningConstraints<'a, F> {
-    /// Checked pad commitment geometry.
-    #[inline]
-    #[must_use]
-    pub const fn params(&self) -> PadCommitmentParams {
-        self.setup.params
-    }
-
-    /// Combined adjoint of the pad opening constraint `A_p s_p - G_1 xi_1 = 0`:
-    /// given `image_weights` of length `rank_p * d_p`, returns
-    /// `(s_p_weights = A_p^T w, xi1_weights = -G_1^T w)`.
-    pub fn opening_equation_transpose(
-        &self,
-        image_weights: &[F],
-    ) -> Result<(Vec<F>, Vec<F>), AkitaError> {
-        let s_p_weights = self.setup.eval_a_p_transpose(image_weights)?;
-        let mut xi1_weights = TwoLevelBinaryCompression::<F>::apply_g1_transpose(image_weights)?;
-        for w in &mut xi1_weights {
-            *w = -*w;
-        }
-        Ok((s_p_weights, xi1_weights))
-    }
-
-    /// Adjoint of the hidden cross-term map `L r_p` over the `r_p` salt columns.
-    #[must_use]
-    pub fn cross_term_transpose(&self, r64_weights: &[F; CHALLENGE_RING_DIM]) -> Vec<F> {
-        self.setup.eval_l_transpose(r64_weights)
-    }
-
-    /// Combined adjoint of the level-1 compression link `K_1 xi_1 - G_1 xi_2 = 0`:
-    /// given `j_weights` of length 32, returns `(xi1_weights = K_1^T w, xi2_weights = -G_1^T w)`.
-    pub fn compression_level1_transpose(
-        &self,
-        j_weights: &[F; COMPRESSION_D1],
-    ) -> Result<(Vec<F>, Vec<F>), AkitaError> {
-        let xi1_weights = self.setup.compression.apply_k1_transpose(j_weights);
-        let mut xi2_weights = TwoLevelBinaryCompression::<F>::apply_g1_transpose(j_weights)?;
-        for w in &mut xi2_weights {
-            *w = -*w;
-        }
-        Ok((xi1_weights, xi2_weights))
-    }
-
-    /// Adjoint of the level-2 compression target `K_2 xi_2 = cm(t_p)`:
-    /// given `cm_weights` of length 16, returns `xi2_weights = K_2^T w`.
-    #[must_use]
-    pub fn compression_level2_transpose(&self, cm_weights: &[F; COMPRESSION_D2]) -> Vec<F> {
-        self.setup.compression.apply_k2_transpose(cm_weights)
-    }
-
-    /// Recompose a pad scalar from its 32 balanced base-16 digits (`sum d_j * 16^j`).
-    #[must_use]
-    pub fn recompose_pad_digits(digits: &[i8]) -> F {
-        let mut acc = F::zero();
-        let mut power = F::one();
-        let radix = F::from_u64(16);
-        for &d in digits {
-            acc += F::from_i64(i64::from(d)) * power;
-            power *= radix;
-        }
-        acc
-    }
-
-    /// Verify all opening and 2-level binary compression equations on concrete
-    /// witness slices `(s_p, xi_1, xi_2, cm(t_p), L r_p)`.
-    pub fn verify_concrete(
-        &self,
-        witness_digits: &[i8],
-        compression_witness: &[i8],
-        payload: &[F],
-        expected_cross_term: &[F; CHALLENGE_RING_DIM],
-    ) -> Result<(), AkitaError> {
-        let t_p = self.setup.apply_a_p_i8(witness_digits)?;
-        self.setup
-            .compression
-            .check(self.setup.params.image_len, payload, compression_witness)?;
-        let reconstructed = self
-            .setup
-            .compression
-            .reconstruct(self.setup.params.image_len, compression_witness)?;
-        if reconstructed != t_p {
-            return Err(AkitaError::InvalidProof);
-        }
-        let salt_slice = &witness_digits[self.setup.params.salt_digit_offset()..];
-        let cross_term = self.setup.apply_l_i8(salt_slice)?;
-        if &cross_term != expected_cross_term {
-            return Err(AkitaError::InvalidProof);
         }
         Ok(())
     }

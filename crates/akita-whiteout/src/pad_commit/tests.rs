@@ -5,6 +5,12 @@ use jolt_transcript::FieldTranscript;
 use rand_chacha::ChaCha20Rng;
 use rand_core::SeedableRng;
 
+fn recompose_pad_digits(digits: &[i8]) -> F {
+    digits.iter().rev().fold(F::zero(), |acc, &digit| {
+        acc * F::from_u64(16) + F::from_i64(i64::from(digit))
+    })
+}
+
 #[test]
 fn pad_commit_roundtrip_d256_and_d512_and_exact_equations() {
     for (ring_dim, rank_p, num_pads) in [(256usize, 3usize, 137usize), (512, 2, 211)] {
@@ -35,40 +41,44 @@ fn pad_commit_roundtrip_d256_and_d512_and_exact_equations() {
         for (i, &pad) in committed.pads().iter().enumerate() {
             let digits = &opening.pad_digits()[i * 32..(i + 1) * 32];
             assert!(digits.iter().all(|&d| (-8..8).contains(&d)));
-            assert_eq!(
-                PadOpeningConstraints::<F>::recompose_pad_digits(digits),
-                pad
-            );
+            assert_eq!(recompose_pad_digits(digits), pad);
         }
         for (i, &g_coeff) in opening.mask_g().iter().enumerate() {
             let digits: Vec<i8> = (0..PAD_DIGITS_PER_SCALAR)
                 .map(|h| opening.witness_digits()[params.mask_g_scalar_offset(h, i)])
                 .collect();
             assert!(digits.iter().all(|&d| (-8..8).contains(&d)));
-            assert_eq!(
-                PadOpeningConstraints::<F>::recompose_pad_digits(&digits),
-                g_coeff
-            );
+            assert_eq!(recompose_pad_digits(&digits), g_coeff);
         }
         assert!(opening.salt_digits().iter().all(|&d| (-8..8).contains(&d)));
 
         // Check exact opening equation A_p s_p == t_p and 2-level binary chain:
         //   G_1 xi_1 == t_p, K_1 xi_1 == G_1 xi_2, K_2 xi_2 == cm(t_p), L r_p == cross_term.
-        let constraints = setup.opening_constraints();
-        constraints
-            .verify_concrete(
-                opening.witness_digits(),
-                &opening.compressed().witness,
-                &commitment.payload,
-                opening.cross_term_image(),
-            )
+        let comp = setup.compression();
+        let compression_witness = &opening.compressed().witness;
+        let t_p = setup.apply_a_p_i8(opening.witness_digits()).unwrap();
+        comp.check(params.image_len, &commitment.payload, compression_witness)
             .unwrap();
+        assert_eq!(
+            comp.reconstruct(params.image_len, compression_witness)
+                .unwrap(),
+            t_p
+        );
+        assert_eq!(
+            setup.apply_l_i8(opening.salt_digits()).unwrap(),
+            *opening.cross_term_image()
+        );
 
         // Verify adjoint identities for A_p^T, L^T, G_1^T, K_1^T, K_2^T!
         let img_w: Vec<F> = (0..params.image_len)
             .map(|i| F::from_u64((i as u64) * 37 + 13))
             .collect();
-        let (sp_w, xi1_neg_w) = constraints.opening_equation_transpose(&img_w).unwrap();
+        let sp_w = setup.eval_a_p_transpose(&img_w).unwrap();
+        let xi1_neg_w = TwoLevelBinaryCompression::<F>::apply_g1_transpose(&img_w)
+            .unwrap()
+            .into_iter()
+            .map(core::ops::Neg::neg)
+            .collect::<Vec<_>>();
         let lhs_ap: F = img_w
             .iter()
             .zip(opening.raw_image())
@@ -89,7 +99,7 @@ fn pad_commit_roundtrip_d256_and_d512_and_exact_equations() {
         assert_eq!(lhs_open_zero, F::zero(), "A_p s_p - G_1 xi_1 != 0");
 
         let r64_w: [F; 64] = core::array::from_fn(|i| F::from_u64((i as u64) * 19 + 7));
-        let l_t_w = constraints.cross_term_transpose(&r64_w);
+        let l_t_w = setup.eval_l_transpose(&r64_w);
         let lhs_l: F = r64_w
             .iter()
             .zip(opening.cross_term_image())
@@ -101,7 +111,12 @@ fn pad_commit_roundtrip_d256_and_d512_and_exact_equations() {
         assert_eq!(lhs_l, rhs_l, "L adjoint mismatch at d={ring_dim}");
 
         let j_w: [F; 32] = core::array::from_fn(|i| F::from_u64((i as u64) * 23 + 5));
-        let (k1_t, g1_neg_t) = constraints.compression_level1_transpose(&j_w).unwrap();
+        let k1_t = comp.apply_k1_transpose(&j_w);
+        let g1_neg_t = TwoLevelBinaryCompression::<F>::apply_g1_transpose(&j_w)
+            .unwrap()
+            .into_iter()
+            .map(core::ops::Neg::neg)
+            .collect::<Vec<_>>();
         let link_zero: F = k1_t
             .iter()
             .zip(xi1)
@@ -113,7 +128,7 @@ fn pad_commit_roundtrip_d256_and_d512_and_exact_equations() {
         assert_eq!(link_zero, F::zero(), "K_1 xi_1 - G_1 xi_2 != 0");
 
         let cm_w: [F; 16] = core::array::from_fn(|i| F::from_u64((i as u64) * 29 + 11));
-        let k2_t = constraints.compression_level2_transpose(&cm_w);
+        let k2_t = comp.apply_k2_transpose(&cm_w);
         let lhs_cm: F = cm_w
             .iter()
             .zip(&commitment.payload)
@@ -266,7 +281,7 @@ fn operand_pads_and_mask_g_are_r64_linear_and_i32_apply_matches_ring() {
                 let digits: Vec<i8> = (0..PAD_DIGITS_PER_SCALAR)
                     .map(|h| opening.witness_digits()[params.const_op_scalar_offset(op_idx, h, t)])
                     .collect();
-                let val = PadOpeningConstraints::<F>::recompose_pad_digits(&digits);
+                let val = recompose_pad_digits(&digits);
                 if t == 0 {
                     assert_eq!(val, committed.pads()[pad_index.0]);
                 } else {

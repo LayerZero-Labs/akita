@@ -252,9 +252,7 @@ impl<F: Field + CanonicalEncoding> ResidualAnchorSetup<F> {
             for h in 0..self.outer_digits {
                 let plane = &row_src[h * self.ring_dim..(h + 1) * self.ring_dim];
                 for (dst, &val) in row_dst.iter_mut().zip(plane.iter()) {
-                    if val != 0 {
-                        *dst += F::from_i64(i64::from(val)) * power;
-                    }
+                    *dst += super::ring::field_from_i32_ct::<F>(val) * power;
                 }
                 power *= basis;
             }

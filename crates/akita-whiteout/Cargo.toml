@@ -80,5 +80,9 @@ required-features = ["prover"]
 name = "standalone_bench"
 required-features = ["prover"]
 
+[[example]]
+name = "standalone_bench"
+required-features = ["prover"]
+
 [lints]
 workspace = true

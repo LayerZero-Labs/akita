@@ -37,6 +37,7 @@ use akita_projection::ProjectionPlan;
 #[cfg(feature = "prover")]
 use akita_types::zk::ImageCompressor;
 use akita_types::AkitaExpandedSetup;
+use alloc::{boxed::Box, format, vec, vec::Vec};
 use core::ops::Range;
 #[cfg(feature = "prover")]
 use jolt_transcript::{ChallengeCodec, ProverTranscript};

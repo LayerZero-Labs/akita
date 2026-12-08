@@ -24,6 +24,9 @@ pub struct SigmaParams {
     pub projection_plan: ProjectionPlan,
     /// Public 32-byte seed deriving `A_D` and its 2-level binary compressor.
     pub first_msg_seed: [u8; 32],
+    pub(crate) n_priv: usize,
+    pub(crate) n_pub: usize,
+    pub(crate) sis_l2_key: Option<akita_params::sis::SisL2TableKey>,
 }
 
 impl SigmaParams {
@@ -44,13 +47,16 @@ impl SigmaParams {
             sigma: plan.gaussian_sigma,
             alpha,
             tau_rej: DEFAULT_REJ1_TAU,
-            h_priv: plan.h_z_bound,
-            h_pub: 0,
+            h_priv: plan.h_priv_bound,
+            h_pub: plan.h_pub_bound,
             h_z: plan.h_z_bound,
             l_box,
             max_attempts: DEFAULT_MAX_SIGMA_ATTEMPTS,
             projection_plan: plan.projection,
             first_msg_seed,
+            n_priv: plan.n_priv,
+            n_pub: plan.n_pub,
+            sis_l2_key: Some(plan.sis_l2_key),
         })
     }
 
@@ -88,15 +94,14 @@ impl SigmaParams {
             .checked_add(h_pub)
             .ok_or_else(|| AkitaError::InvalidSetup("H_z overflow".into()))?;
 
-        let ln_arg = (2.0 * n_priv_f).ln() + 40.0 * core::f64::consts::LN_2;
-        let l_box_f = ((2.0 * ln_arg).sqrt() * sigma * (1.0 + 1e-12)).ceil();
-        if !l_box_f.is_finite() || l_box_f <= 0.0 || l_box_f >= ((1u64 << 30) as f64) {
-            return Err(AkitaError::InvalidSetup(format!(
-                "L_box {l_box_f} exceeds 2^30 limit"
-            )));
-        }
-        let l_box = l_box_f as u32;
-        let n_z = n_priv + n_pub;
+        let l_box = akita_params::whiteout::l2_plan::gaussian_box_cap(
+            sigma,
+            n_priv,
+            akita_params::whiteout::DEFAULT_BOX_CAP_FAILURE_BITS,
+        )? as u32;
+        let n_z = n_priv
+            .checked_add(n_pub)
+            .ok_or_else(|| AkitaError::InvalidSetup("response length overflows usize".into()))?;
         let nu_z = if n_z <= 1 {
             akita_projection::MIN_NU_Z
         } else {
@@ -114,6 +119,9 @@ impl SigmaParams {
             max_attempts: DEFAULT_MAX_SIGMA_ATTEMPTS,
             projection_plan,
             first_msg_seed,
+            n_priv,
+            n_pub,
+            sis_l2_key: None,
         })
     }
 }

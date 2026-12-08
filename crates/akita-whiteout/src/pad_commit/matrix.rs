@@ -192,14 +192,14 @@ impl<F: Field + CanonicalEncoding, const D: usize> PadMatrixFixed<F, D> {
         }
         let log_d = D.trailing_zeros() as usize;
         if offset.is_multiple_of(D) && r.len() >= log_d {
-            Ok(eval_ring_mat_transpose_mle_le(
+            eval_ring_mat_transpose_mle_le(
                 &self.a_p_rings,
                 self.rank_p,
                 self.total_cols,
                 row_weights,
                 offset,
                 r,
-            ))
+            )
         } else {
             let dense = self.eval_a_p_transpose(row_weights)?;
             Ok(crate::completion::eval_segment_mle_le(offset, &dense, r))
@@ -226,7 +226,7 @@ impl<F: Field + CanonicalEncoding, const D: usize> PadMatrixFixed<F, D> {
         r64_weights: &[F; CHALLENGE_RING_DIM],
         offset: usize,
         r: &[F],
-    ) -> F {
+    ) -> Result<F, AkitaError> {
         let stride = D / CHALLENGE_RING_DIM;
         let mut embedded = [F::zero(); D];
         for (t, &w) in r64_weights.iter().enumerate() {
@@ -244,7 +244,7 @@ impl<F: Field + CanonicalEncoding, const D: usize> PadMatrixFixed<F, D> {
             )
         } else {
             let dense = self.eval_l_transpose(r64_weights);
-            crate::completion::eval_segment_mle_le(offset, &dense, r)
+            Ok(crate::completion::eval_segment_mle_le(offset, &dense, r))
         }
     }
 }

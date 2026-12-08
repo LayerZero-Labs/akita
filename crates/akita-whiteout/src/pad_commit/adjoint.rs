@@ -95,12 +95,22 @@ pub(crate) fn eval_ring_mat_transpose_mle_le<F: Field, const D: usize>(
     row_weights: &[F],
     offset: usize,
     r: &[F],
-) -> F {
-    debug_assert_eq!(m_rings.len(), rows * cols);
-    debug_assert_eq!(row_weights.len(), rows * D);
+) -> Result<F, AkitaError> {
     let log_d = D.trailing_zeros() as usize;
-    debug_assert_eq!(1usize << log_d, D);
-    debug_assert!(offset.is_multiple_of(D) && r.len() >= log_d);
+    if !D.is_power_of_two()
+        || !offset.is_multiple_of(D)
+        || r.len() < log_d
+        || rows.checked_mul(cols) != Some(m_rings.len())
+        || rows.checked_mul(D) != Some(row_weights.len())
+        || cols
+            .checked_mul(D)
+            .and_then(|n| n.checked_add(offset))
+            .is_none()
+    {
+        return Err(AkitaError::InvalidInput(
+            "invalid ring adjoint dimensions or offset".into(),
+        ));
+    }
 
     let e_lo = CyclotomicRing::<F, D>::from_slice(&crate::sumcheck::eq_table_le(&r[..log_d]));
     let e_lo_conj = e_lo.sigma_m1();
@@ -122,5 +132,25 @@ pub(crate) fn eval_ring_mat_transpose_mle_le<F: Field, const D: usize>(
         }
         *dot = acc;
     }
-    crate::completion::eval_segment_mle_le(offset >> log_d, &col_dots, &r[log_d..])
+    Ok(crate::completion::eval_segment_mle_le(
+        offset >> log_d,
+        &col_dots,
+        &r[log_d..],
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use jolt_field::{Prime128Offset6A23801F as F, Zero};
+
+    #[test]
+    fn succinct_adjoint_rejects_invalid_geometry() {
+        let rows = [CyclotomicRing::<F, 16>::zero()];
+        let weights = [F::zero(); 16];
+        let point = [F::zero(); 4];
+        assert!(eval_ring_mat_transpose_mle_le(&rows, 1, 1, &weights, 0, &point).is_ok());
+        assert!(eval_ring_mat_transpose_mle_le(&rows, 1, 1, &weights, 1, &point).is_err());
+        assert!(eval_ring_mat_transpose_mle_le(&rows, 1, 1, &weights, 0, &point[..3]).is_err());
+    }
 }

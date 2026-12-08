@@ -157,16 +157,10 @@ impl<F: Field + CanonicalEncoding> Drop for PadOpening<F> {
         use zeroize::Zeroize;
         self.witness_digits.zeroize();
         self.compressed.witness.zeroize();
-        // Overwrite secret field buffers via volatile writes without requiring `F: Zeroize`.
-        for elem in &mut self.mask_g {
-            *elem = F::zero();
-        }
-        for elem in &mut self.raw_image {
-            *elem = F::zero();
-        }
-        for elem in &mut self.cross_term_image {
-            *elem = F::zero();
-        }
+        use crate::secret::wipe_fields;
+        wipe_fields(&mut self.mask_g);
+        wipe_fields(&mut self.raw_image);
+        wipe_fields(&mut self.cross_term_image);
     }
 }
 
@@ -233,15 +227,13 @@ where
             ZkError::Whiteout(Box::new(AkitaError::InvalidSetup("modulus > u128".into())))
         })?;
 
-    let mut seed = [0u8; 32];
-    rng.fill_bytes(&mut seed);
+    let mut seed = zeroize::Zeroizing::new([0u8; 32]);
+    rng.fill_bytes(&mut *seed);
 
     // Run secret sampling, balanced decomposition, Ajtai commitment, and compression
     // inside the constant-time secret-work pool.
     run_secret(move || -> Result<RawPadCommitResult<F>, ZkError> {
-        use rand_chacha::ChaCha20Rng;
-        use rand_core::SeedableRng;
-        let mut local_rng = ChaCha20Rng::from_seed(seed);
+        let mut local_rng = crate::gaussian::SecretRng::from_seed(&seed);
 
         // 1. Sample uniform one-time pads p ∈ F^P.
         let mut pads = Vec::with_capacity(params.num_pads);
