@@ -87,8 +87,9 @@ pub enum AkitaError {
 /// Classify a masked-channel failure from `jolt-zk`.
 ///
 /// Transcript and tape failures reject the proof; pad schedule and round-shape
-/// mismatches report setup errors; relation, claim, and sumcheck invariant
-/// failures report internal errors.
+/// mismatches report setup errors; retryable prover rejections map to their
+/// matching retryable `AkitaError` variants; relation, claim, sumcheck, and
+/// opaque backend invariant failures report internal errors.
 impl From<jolt_zk::masking::ZkError> for AkitaError {
     fn from(error: jolt_zk::masking::ZkError) -> Self {
         use jolt_zk::masking::ZkError;
@@ -103,9 +104,12 @@ impl From<jolt_zk::masking::ZkError> for AkitaError {
             | ZkError::OperandPadsMismatch
             | ZkError::RoundWidthMismatch { .. }
             | ZkError::RoundCountMismatch { .. } => Self::InvalidSetup(error.to_string()),
-            ZkError::InvalidRelation { .. } | ZkError::ClaimMismatch(_) | ZkError::Sumcheck(_) => {
-                Self::Internal(error.to_string())
-            }
+            ZkError::FoldOverflow { level } => Self::FoldOverflow { level },
+            ZkError::AttemptsExhausted => Self::AttemptsExhausted,
+            ZkError::InvalidRelation { .. }
+            | ZkError::ClaimMismatch(_)
+            | ZkError::Sumcheck(_)
+            | ZkError::Whiteout(_) => Self::Internal(error.to_string()),
         }
     }
 }
@@ -172,6 +176,18 @@ mod tests {
         ));
         assert!(matches!(
             AkitaError::from(ZkError::InvalidRelation { reason: "bad" }),
+            AkitaError::Internal(_)
+        ));
+        assert_eq!(
+            AkitaError::from(ZkError::FoldOverflow { level: 2 }),
+            AkitaError::FoldOverflow { level: 2 }
+        );
+        assert_eq!(
+            AkitaError::from(ZkError::AttemptsExhausted),
+            AkitaError::AttemptsExhausted
+        );
+        assert!(matches!(
+            AkitaError::from(ZkError::Whiteout(Box::new(AkitaError::InvalidProof))),
             AkitaError::Internal(_)
         ));
     }

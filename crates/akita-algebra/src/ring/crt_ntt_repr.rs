@@ -148,24 +148,23 @@ impl<W: PrimeWidth, const K: usize, const D: usize> CrtNttParamSet<W, K, D> {
     /// Constant-time CRT reconstruction sharing [`GarnerData`]'s precomputed
     /// inverse, Shoup quotient, and lift tables.
     ///
-    /// Uses biased field lifts (`(digit as u64) ^ (1 << 63)`) so neither
-    /// control flow nor multiplier operands depend on zero or sign bits of
-    /// secret digits, and wipes the intermediate mixed-radix digit buffer on
-    /// both normal return and unwind exits.
+    /// Uses masked centering and Garner mixed-radix reduction with biased field
+    /// lifts ([`crate::lift_biased`]) so neither control flow nor multiplier
+    /// operands depend on zero or sign bits of secret digits, and wipes the
+    /// intermediate mixed-radix digit buffer on both normal return and unwind
+    /// exits.
     fn reconstruct_ct<F: CrtNttConvertibleField>(&self, canonical: &[[W; D]; K]) -> [F; D] {
-        const LIFT_BIAS: u64 = 1 << 63;
         let (weights, _) = self.garner.field_weights::<F>();
         let mut digits = WipingBuf::new(canonical.map(|limb| limb.map(|residue| residue.to_i64())));
-        self.garner.centered_mixed_radix(&mut digits);
-        let bias =
-            weights.iter().fold(F::zero(), |sum, &weight| sum + weight) * F::from_u64(LIFT_BIAS);
+        self.garner.centered_mixed_radix_ct(&mut digits);
+        let bias = weights.iter().fold(F::zero(), |sum, &weight| sum + weight)
+            * F::from_u64(crate::LIFT_BIAS);
         from_fn(|index| {
-            digits
-                .iter()
-                .zip(&weights)
-                .fold(-bias, |sum, (limb, &weight)| {
-                    sum + F::from_u64((limb[index] as u64) ^ LIFT_BIAS) * weight
-                })
+            crate::ntt::crt::digits_to_field_ct(
+                &from_fn(|limb| digits[limb][index]),
+                &weights,
+                bias,
+            )
         })
     }
 }

@@ -701,7 +701,7 @@ dependencies = [
 [[package]]
 name = "jolt-algebra"
 version = "0.1.0"
-source = "git+https://github.com/a16z/jolt?rev=f94109969312c6bdc07b51ba652e059c97b55ddf#f94109969312c6bdc07b51ba652e059c97b55ddf"
+source = "git+https://github.com/a16z/jolt?rev=aa6b9bd24272057680699bda07dbe7c2efd7ba0d#aa6b9bd24272057680699bda07dbe7c2efd7ba0d"
 dependencies = [
  "cc",
  "jolt-utils",
@@ -716,7 +716,7 @@ dependencies = [
 [[package]]
 name = "jolt-claim-expr"
 version = "0.1.0"
-source = "git+https://github.com/a16z/jolt?rev=f94109969312c6bdc07b51ba652e059c97b55ddf#f94109969312c6bdc07b51ba652e059c97b55ddf"
+source = "git+https://github.com/a16z/jolt?rev=aa6b9bd24272057680699bda07dbe7c2efd7ba0d#aa6b9bd24272057680699bda07dbe7c2efd7ba0d"
 dependencies = [
  "jolt-algebra",
  "serde",
@@ -726,7 +726,7 @@ dependencies = [
 [[package]]
 name = "jolt-field"
 version = "0.1.0"
-source = "git+https://github.com/a16z/jolt?rev=f94109969312c6bdc07b51ba652e059c97b55ddf#f94109969312c6bdc07b51ba652e059c97b55ddf"
+source = "git+https://github.com/a16z/jolt?rev=aa6b9bd24272057680699bda07dbe7c2efd7ba0d#aa6b9bd24272057680699bda07dbe7c2efd7ba0d"
 dependencies = [
  "jolt-algebra",
 ]
@@ -734,7 +734,7 @@ dependencies = [
 [[package]]
 name = "jolt-poly"
 version = "0.1.0"
-source = "git+https://github.com/a16z/jolt?rev=f94109969312c6bdc07b51ba652e059c97b55ddf#f94109969312c6bdc07b51ba652e059c97b55ddf"
+source = "git+https://github.com/a16z/jolt?rev=aa6b9bd24272057680699bda07dbe7c2efd7ba0d#aa6b9bd24272057680699bda07dbe7c2efd7ba0d"
 dependencies = [
  "jolt-field",
  "jolt-utils",
@@ -749,7 +749,7 @@ dependencies = [
 [[package]]
 name = "jolt-sumcheck"
 version = "0.1.0"
-source = "git+https://github.com/a16z/jolt?rev=f94109969312c6bdc07b51ba652e059c97b55ddf#f94109969312c6bdc07b51ba652e059c97b55ddf"
+source = "git+https://github.com/a16z/jolt?rev=aa6b9bd24272057680699bda07dbe7c2efd7ba0d#aa6b9bd24272057680699bda07dbe7c2efd7ba0d"
 dependencies = [
  "jolt-field",
  "jolt-poly",
@@ -762,7 +762,7 @@ dependencies = [
 [[package]]
 name = "jolt-transcript"
 version = "0.1.0"
-source = "git+https://github.com/a16z/jolt?rev=f94109969312c6bdc07b51ba652e059c97b55ddf#f94109969312c6bdc07b51ba652e059c97b55ddf"
+source = "git+https://github.com/a16z/jolt?rev=aa6b9bd24272057680699bda07dbe7c2efd7ba0d#aa6b9bd24272057680699bda07dbe7c2efd7ba0d"
 dependencies = [
  "getrandom",
  "jolt-field",
@@ -776,7 +776,7 @@ dependencies = [
 [[package]]
 name = "jolt-utils"
 version = "0.1.0"
-source = "git+https://github.com/a16z/jolt?rev=f94109969312c6bdc07b51ba652e059c97b55ddf#f94109969312c6bdc07b51ba652e059c97b55ddf"
+source = "git+https://github.com/a16z/jolt?rev=aa6b9bd24272057680699bda07dbe7c2efd7ba0d#aa6b9bd24272057680699bda07dbe7c2efd7ba0d"
 dependencies = [
  "num-traits",
 ]
@@ -784,7 +784,7 @@ dependencies = [
 [[package]]
 name = "jolt-zk"
 version = "0.1.0"
-source = "git+https://github.com/a16z/jolt?rev=f94109969312c6bdc07b51ba652e059c97b55ddf#f94109969312c6bdc07b51ba652e059c97b55ddf"
+source = "git+https://github.com/a16z/jolt?rev=aa6b9bd24272057680699bda07dbe7c2efd7ba0d#aa6b9bd24272057680699bda07dbe7c2efd7ba0d"
 dependencies = [
  "jolt-claim-expr",
  "jolt-field",
@@ -793,6 +793,7 @@ dependencies = [
  "jolt-transcript",
  "rand_core",
  "serde",
+ "spongefish",
  "thiserror",
  "zeroize",
 ]
