@@ -69,7 +69,7 @@ pub(super) fn prepare_fold<'claims, 'source, F, E, B, C>(
     expected_witness_len: usize,
     commitment_ring_dimension: usize,
     run_eor: bool,
-) -> Result<PreparedFold<F, E, B::WitnessHandle>, AkitaError>
+) -> Result<PreparedFold<F, E, B::WitnessHandle>, crate::FoldResponseError>
 where
     C: akita_types::ProverGrindingChannel + akita_transcript::PrivateProofChannel<F>,
     F: Field + CanonicalEncoding + AkitaSerialize + Ring + Unreduced + PseudoMersenne + 'static,
@@ -92,7 +92,8 @@ where
         if grinding.state_mut().is_masked() {
             return Err(AkitaError::InvalidInput(
                 "extension opening reduction requires a clear channel".into(),
-            ));
+            )
+            .into());
         }
         let groups = (0..trace_opening_batch.num_groups())
             .map(|index| {
@@ -146,7 +147,8 @@ where
     {
         return Err(AkitaError::Internal(
             "coefficient packing cannot consume an extension-opening reduction".into(),
-        ));
+        )
+        .into());
     }
     let final_group_index = level_params.validate_opening_batch(&opening_batch)?;
     let mut requests = Vec::with_capacity(opening_batch.num_groups());
@@ -173,7 +175,8 @@ where
                 return Err(AkitaError::Internal(format!(
                     "fold protocol point dimension mismatch: expected {target_len}, actual {}",
                     group_protocol_point.len(),
-                )));
+                ))
+                .into());
             }
         }
         let source = *block_claims.group(group_index)?;
@@ -208,7 +211,8 @@ where
         return Err(AkitaError::InvalidSize {
             expected: requests.len(),
             actual: prepared_group_openings.len(),
-        });
+        }
+        .into());
     }
     let mut scalar_openings = Vec::with_capacity(opening_batch.num_total_polynomials());
     for (group_index, prepared) in prepared_group_openings.iter().enumerate() {
@@ -217,7 +221,8 @@ where
         {
             return Err(AkitaError::Internal(
                 "fold backend scalar opening count differs from group layout".into(),
-            ));
+            )
+            .into());
         }
         if reduction.is_none() {
             let claims = block_claims
@@ -237,7 +242,8 @@ where
                     AkitaError::Internal(
                         "fold scalar opening differs from the generated recursive claim".into(),
                     )
-                });
+                }
+                .into());
             }
         }
         if pad_base_evals {
@@ -261,7 +267,8 @@ where
             (Some(_), []) => {
                 return Err(AkitaError::Internal(
                     "fold with a setup prefix has no opening groups".into(),
-                ))
+                )
+                .into())
             }
             (None, derived) => (None, derived),
         };
