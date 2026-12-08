@@ -42,6 +42,12 @@ impl<F: Field, const D: usize> RingValues<F, D> for [i16; D] {
     }
 }
 
+impl<F: Field, const D: usize> RingValues<F, D> for [i32; D] {
+    fn coeff(&self, k: usize) -> F {
+        F::from_i32(self[k])
+    }
+}
+
 pub(crate) trait RingValueSource<F: Field, const D: usize>: Sync {
     type Values<'a>: RingValues<F, D> + Sync
     where

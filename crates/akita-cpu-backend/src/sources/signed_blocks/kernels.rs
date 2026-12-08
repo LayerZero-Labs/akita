@@ -1,4 +1,4 @@
-use super::{Decoded, I16Slice, I8Slice, SignedBlockDigits, SignedStorage};
+use super::{Decoded, I16Slice, I32Slice, I8Slice, SignedBlockDigits, SignedStorage};
 use crate::arithmetic::coefficient_packing::FusedPackingWeights;
 use crate::commitment::{SignedBlocks, SignedValues};
 use crate::opaque::{
@@ -33,6 +33,16 @@ macro_rules! with_source {
             SignedValues::I16(values) => {
                 let $source = SignedBlockDigits::<F, _, D>::new(
                     I16Slice(values),
+                    blocks.num_vars(),
+                    blocks.len(),
+                    None,
+                    None,
+                )?;
+                $body
+            }
+            SignedValues::I32(values) => {
+                let $source = SignedBlockDigits::<F, _, D>::new(
+                    I32Slice(values),
                     blocks.num_vars(),
                     blocks.len(),
                     None,

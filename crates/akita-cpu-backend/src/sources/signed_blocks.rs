@@ -21,6 +21,7 @@ pub use owned::SignedBlockPoly;
 
 pub(crate) struct I8Slice<'a>(pub(crate) &'a [i8]);
 pub(crate) struct I16Slice<'a>(pub(crate) &'a [i16]);
+pub(crate) struct I32Slice<'a>(pub(crate) &'a [i32]);
 pub(crate) struct Decoded<'a>(pub(crate) &'a dyn SignedBlockDecoder);
 
 pub(crate) trait SignedStorage: Sync {
@@ -76,6 +77,7 @@ pub(crate) fn signed_extrema(values: SignedValues<'_>, len: usize) -> (i64, i64)
     match values {
         SignedValues::I8(values) => slice_extrema(&values[..len]),
         SignedValues::I16(values) => slice_extrema(&values[..len]),
+        SignedValues::I32(values) => slice_extrema(&values[..len]),
         SignedValues::DecodedI8(decoder) => {
             let chunk = |index: usize| {
                 let mut buffer = [0i8; EXTREMA_CHUNK];
@@ -187,10 +189,11 @@ macro_rules! slice_storage {
             self.0.as_chunks::<D>().0.get(rings)
         }
     };
-    (@borrow i16) => {};
+    (@borrow $other:tt) => {};
 }
 slice_storage!(I8Slice, i8, 128, 127);
 slice_storage!(I16Slice, i16, 32768, 32767);
+slice_storage!(I32Slice, i32, 1u128 << 31, i32::MAX as u128);
 
 impl SignedStorage for Decoded<'_> {
     type Value = i8;

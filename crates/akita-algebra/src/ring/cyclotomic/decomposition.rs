@@ -92,12 +92,12 @@ macro_rules! small_signed_value {
 
             #[inline(always)]
             fn widen(self) -> i32 {
-                i32::from(self)
+                self.into()
             }
         }
     )*};
 }
-small_signed_value!(i8, i16);
+small_signed_value!(i8, i16, i32);
 
 /// Precomputed parameters for balanced power-of-two signed decomposition.
 ///
@@ -268,12 +268,27 @@ impl<F: Field + CanonicalEncoding> BalancedDecomposePow2Params<F> {
     {
         let mask = ((1u32 << self.log_basis) - 1) as u16;
         let half_b = (1u32 << (self.log_basis - 1)) as u16;
+        let carrier_fits = self.q > T::MIN.unsigned_abs() as u128;
+        let q = self.q as u64;
+        let bias_residue = if carrier_fits { 0 } else { (1u64 << 31) % q };
         for (coefficient, value) in ring.iter().copied().enumerate() {
             let value = value.widen();
-            let canonical = if value >= 0 {
-                value as u128
+            let canonical = if carrier_fits {
+                // Add q under the sign mask for negative values.
+                let neg_mask = (value >> 31) as i128 as u128;
+                (self.q & neg_mask).wrapping_add(value as i128 as u128)
             } else {
-                self.q - u128::from(value.unsigned_abs())
+                // Reduce the sign-biased word in a fixed scan, then subtract
+                // the public bias modulo q. Each step needs at most one subtraction.
+                let biased = (value as u32) ^ (1 << 31);
+                let mut residue = 0u64;
+                for bit in (0..32).rev() {
+                    let next = (residue << 1) | u64::from((biased >> bit) & 1);
+                    let (diff, under) = next.overflowing_sub(q);
+                    residue = diff.wrapping_add(q & u64::from(under).wrapping_neg());
+                }
+                let (diff, under) = residue.overflowing_sub(bias_residue);
+                u128::from(diff.wrapping_add(q & u64::from(under).wrapping_neg()))
             };
             let words = self.biased(canonical);
             for (level, plane) in out.iter_mut().enumerate() {
