@@ -191,9 +191,11 @@ fn sigma_bound_linf_matrix<M>(
     config: akita_params::WhiteoutConfig,
     build: impl Fn(akita_params::SisTableKey, usize, usize) -> Result<M, AkitaError>,
 ) -> Result<Option<M>, AkitaError> {
-    let Some(binding) =
-        config.sigma_binding_min_rank(key.modulus_profile, key.ring_dimension as usize, width)
-    else {
+    let Some(binding) = config.residual_sigma_binding_min_rank(
+        key.modulus_profile,
+        key.ring_dimension as usize,
+        width,
+    ) else {
         return Ok(None);
     };
     Ok(build(key, floor_rank.max(binding), width).ok())

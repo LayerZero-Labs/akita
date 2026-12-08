@@ -52,6 +52,11 @@ pub const DEFAULT_REJ1_ALPHA: u32 = 80;
 /// Default locked Phase 1 residual ring dimension `d`.
 pub const DEFAULT_RESIDUAL_RING_DIMENSION: usize = 128;
 
+/// Minimum Module-SIS output rank enforced on residual Σ-binding matrices
+/// (`A_a` and `[B_a | B′_a]`), preventing degenerate rank-1 Ring-SIS at
+/// `d = 512` on narrow widths.
+pub const MIN_RESIDUAL_SIGMA_BINDING_RANK: usize = 2;
+
 /// Target one-shot fold failure security level in bits (`2^-136`).
 pub const ZK_FOLD_SECURITY_BITS: u32 = 136;
 
@@ -114,7 +119,7 @@ impl WhiteoutConfig {
     /// Construct a validated [`WhiteoutConfig`].
     ///
     /// Admits `cut_level ∈ {2, 3}`, `response_digits ∈ {7, 8}`,
-    /// `rej1_alpha ∈ 1..=4096`, and `residual_ring_dimension ∈ {128, 256}`.
+    /// `rej1_alpha ∈ 1..=4096`, and `residual_ring_dimension ∈ {128, 256, 512}`.
     pub fn new(
         cut_level: u32,
         response_digits: u32,
@@ -136,9 +141,9 @@ impl WhiteoutConfig {
                 "whiteout rej1_alpha {rej1_alpha} is outside {MIN_REJ1_ALPHA}..={MAX_REJ1_ALPHA}"
             )));
         }
-        if !matches!(residual_ring_dimension, 128 | 256) {
+        if !matches!(residual_ring_dimension, 128 | 256 | 512) {
             return Err(AkitaError::InvalidSetup(format!(
-                "whiteout residual_ring_dimension {residual_ring_dimension} must be 128 or 256"
+                "whiteout residual_ring_dimension {residual_ring_dimension} must be 128, 256, or 512"
             )));
         }
         Ok(Self {
@@ -167,7 +172,7 @@ impl WhiteoutConfig {
         self.rej1_alpha
     }
 
-    /// Residual ring dimension `d` (`128` or `256`).
+    /// Residual ring dimension `d` (`128`, `256`, or `512`).
     #[must_use]
     pub const fn residual_ring_dimension(&self) -> usize {
         self.residual_ring_dimension
@@ -211,6 +216,21 @@ impl WhiteoutConfig {
         width: usize,
     ) -> Option<usize> {
         sigma_binding_min_rank_for_digits(profile, d, width, self.response_digits)
+    }
+
+    /// Minimum certified Module-SIS rank for a residual Σ-binding commitment
+    /// matrix (`A_a` or `[B_a | B′_a]`), floored at
+    /// [`MIN_RESIDUAL_SIGMA_BINDING_RANK`] (`2`) so `d = 512` keeps Module-SIS
+    /// rank `>= 2` instead of collapsing to rank-1 Ring-SIS on narrow widths.
+    #[must_use]
+    pub fn residual_sigma_binding_min_rank(
+        &self,
+        profile: SisModulusProfileId,
+        d: usize,
+        width: usize,
+    ) -> Option<usize> {
+        self.sigma_binding_min_rank(profile, d, width)
+            .map(|rank| rank.max(MIN_RESIDUAL_SIGMA_BINDING_RANK))
     }
 
     /// One-shot fold failure target covering `(cut_level + 1) * witness_groups`
@@ -296,13 +316,78 @@ mod tests {
             Some(7)
         );
 
-        // Boundary alpha values are accepted.
+        // Boundary alpha values and d = 512 are accepted.
         assert!(WhiteoutConfig::new(2, 7, 1, 128).is_ok());
         assert!(WhiteoutConfig::new(3, 8, 4096, 256).is_ok());
 
-        let json = serde_json::to_string(&cfg).unwrap();
-        let roundtrip: WhiteoutConfig = serde_json::from_str(&json).unwrap();
-        assert_eq!(roundtrip, cfg);
+        let cfg_512_d7 = WhiteoutConfig::new(3, 7, 80, 512).unwrap();
+        assert_eq!(cfg_512_d7.residual_ring_dimension(), 512);
+        // Raw table gives rank 1 at narrow width 4, while residual rank enforces >= 2.
+        assert_eq!(
+            cfg_512_d7.sigma_binding_min_rank(SisModulusProfileId::Q128Offset6A23801F, 512, 4),
+            Some(1)
+        );
+        assert_eq!(
+            cfg_512_d7.residual_sigma_binding_min_rank(
+                SisModulusProfileId::Q128Offset6A23801F,
+                512,
+                4
+            ),
+            Some(2)
+        );
+        assert_eq!(
+            cfg_512_d7.residual_sigma_binding_min_rank(
+                SisModulusProfileId::Q128Offset6A23801F,
+                512,
+                157_102
+            ),
+            Some(2)
+        );
+        assert_eq!(
+            cfg_512_d7.residual_sigma_binding_min_rank(
+                SisModulusProfileId::Q128Offset6A23801F,
+                512,
+                157_103
+            ),
+            Some(3)
+        );
+
+        let cfg_512_d8 = WhiteoutConfig::new(2, 8, 512, 512).unwrap();
+        assert_eq!(cfg_512_d8.residual_ring_dimension(), 512);
+        assert_eq!(
+            cfg_512_d8.sigma_binding_min_rank(SisModulusProfileId::Q128Offset6A23801F, 512, 3),
+            Some(1)
+        );
+        assert_eq!(
+            cfg_512_d8.residual_sigma_binding_min_rank(
+                SisModulusProfileId::Q128Offset6A23801F,
+                512,
+                3
+            ),
+            Some(2)
+        );
+        assert_eq!(
+            cfg_512_d8.residual_sigma_binding_min_rank(
+                SisModulusProfileId::Q128Offset6A23801F,
+                512,
+                306
+            ),
+            Some(2)
+        );
+        assert_eq!(
+            cfg_512_d8.residual_sigma_binding_min_rank(
+                SisModulusProfileId::Q128Offset6A23801F,
+                512,
+                307
+            ),
+            Some(3)
+        );
+
+        for sample in [cfg, cfg_512_d7, cfg_512_d8] {
+            let json = serde_json::to_string(&sample).unwrap();
+            let roundtrip: WhiteoutConfig = serde_json::from_str(&json).unwrap();
+            assert_eq!(roundtrip, sample);
+        }
     }
 
     #[test]
@@ -319,9 +404,9 @@ mod tests {
             // Invalid rej1_alpha: 0, 4097
             (3, 7, 0, 128),
             (3, 7, 4097, 128),
-            // Invalid residual_ring_dimension: 64, 512
+            // Invalid residual_ring_dimension: 64, 1024
             (3, 7, 80, 64),
-            (3, 7, 80, 512),
+            (3, 7, 80, 1024),
         ];
 
         for (cut_level, response_digits, rej1_alpha, residual_ring_dimension) in cases {

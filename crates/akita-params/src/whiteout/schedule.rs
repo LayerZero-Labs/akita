@@ -95,7 +95,7 @@ impl ZkOpeningSchedule {
         self.config.rej1_alpha()
     }
 
-    /// Configured residual commitment ring dimension `d` (`128` or `256`).
+    /// Configured residual commitment ring dimension `d` (`128`, `256`, or `512`).
     #[must_use]
     pub const fn residual_ring_dimension(self) -> usize {
         self.config.residual_ring_dimension()
@@ -151,7 +151,7 @@ impl ZkOpeningSchedule {
     ///   columns (`r_a`) and no D randomness, takes `w_k` in one inner digit
     ///   plane whose alphabet covers the cut level's outgoing witness alphabet
     ///   (`witness_log_basis`) on the ℓ∞ route, and both `A_a` and `[B_a | B′_a]`
-    ///   meet `config.sigma_binding_min_rank(...)`;
+    ///   meet `config.residual_sigma_binding_min_rank(...)` (at least rank 2);
     /// - every group of every later level carries no randomness.
     ///
     /// # Errors
@@ -399,7 +399,7 @@ fn residual_binding(own: &GroupOpenPhaseParams, config: WhiteoutConfig) -> Resul
         ),
     ] {
         let binding = config
-            .sigma_binding_min_rank(modulus, ring_dim, width)
+            .residual_sigma_binding_min_rank(modulus, ring_dim, width)
             .ok_or_else(|| {
                 format!(
                     "has no Σ-binding rank for residual {name} (D {}, d {ring_dim}, width {width})",
@@ -760,11 +760,15 @@ mod tests {
         }
     }
 
-    fn admissible_synthetic_zk_schedule() -> (FoldSchedule, CommittedSourceContract) {
+    fn admissible_synthetic_zk_schedule_for_config(
+        config: WhiteoutConfig,
+        residual_rank: usize,
+        residual_inner_width: usize,
+    ) -> (FoldSchedule, CommittedSourceContract) {
         let modulus = crate::SisModulusProfileId::Q128Offset6A23801F;
-        let ring_dim = WhiteoutConfig::DEFAULT.residual_ring_dimension();
+        let ring_dim = config.residual_ring_dimension();
         let challenge = SparseChallengeConfig::production_for_ring_dim(ring_dim)
-            .expect("production challenge for d=128");
+            .expect("production challenge for configured ring_dim");
         let source = CommittedSourceContract::try_new(
             CommittedSourceClass::BalancedSignedDigit,
             DecompositionParams {
@@ -801,12 +805,12 @@ mod tests {
             modulus,
             ring_dim,
             RESIDUAL_RANDOMNESS_LOG_BASIS,
-            32,
-            32,
-            32,
+            residual_rank,
+            residual_rank,
+            residual_rank,
             challenge,
         )
-        .with_decomp(16, 32, 1, 2, 2)
+        .with_decomp(residual_inner_width, 32, 1, 2, 2)
         .expect("residual level params");
         residual_lp.payload_mode = CommitmentPayloadMode::Raw;
         residual_lp.own_group_mut().profile.outer_slice_count = CommitmentSliceCount::ONE;
@@ -835,27 +839,23 @@ mod tests {
             input_witness_len: 4096,
         };
 
+        let zk = ZkOpeningSchedule::from_config(config);
+        let mut recursive_folds = vec![masked_fold.clone(); config.cut_level() as usize];
+        recursive_folds.push(residual_fold);
         let mut schedule = FoldSchedule {
             root_accumulated_setup_prefix_len: 0,
-            root: masked_fold.clone(),
-            recursive_folds: vec![
-                masked_fold.clone(),
-                masked_fold.clone(),
-                masked_fold,
-                residual_fold,
-            ],
+            root: masked_fold,
+            recursive_folds,
             terminal,
-            zk: Some(ZkOpeningSchedule::DEFAULT),
+            zk: Some(zk),
         };
-        let target = ZkOpeningSchedule::DEFAULT
-            .fold_failure_target(1)
-            .expect("one-shot fold target");
+        let target = zk.fold_failure_target(1).expect("one-shot fold target");
         let root_digits = MaskedFoldSizing::new(&schedule, 0, source)
             .expect("root sizing")
             .num_digits_fold(target)
             .expect("root fold digits");
         schedule.root.params.own_group_mut().opening.num_digits_fold = root_digits;
-        for level in 1..=(WhiteoutConfig::DEFAULT.cut_level() as usize) {
+        for level in 1..=(config.cut_level() as usize) {
             let digits = MaskedFoldSizing::new(&schedule, level, source)
                 .expect("recursive sizing")
                 .num_digits_fold(target)
@@ -866,12 +866,43 @@ mod tests {
                 .opening
                 .num_digits_fold = digits;
         }
+        (schedule, source)
+    }
 
+    fn admissible_synthetic_zk_schedule() -> (FoldSchedule, CommittedSourceContract) {
+        let (schedule, source) =
+            admissible_synthetic_zk_schedule_for_config(WhiteoutConfig::DEFAULT, 32, 16);
         let admitted = AdmittedZkSchedule::new(&schedule, source, 1)
             .expect("synthetic ZK schedule must pass admission before mutation");
         ResidualGeometry::new(admitted, source.decomposition().field_bits())
             .expect("synthetic ZK schedule must build residual geometry");
         (schedule, source)
+    }
+
+    #[test]
+    fn admits_d512_residual_schedule_and_enforces_rank_at_least_two() {
+        let cfg = WhiteoutConfig::new(3, 7, 80, 512).unwrap();
+        // Width 4 at d = 512 has raw sigma-binding rank 1, but admission
+        // requires residual Module-SIS rank >= 2.
+        let (rank2_schedule, source) = admissible_synthetic_zk_schedule_for_config(cfg, 2, 4);
+        let admitted =
+            AdmittedZkSchedule::new(&rank2_schedule, source, 1).expect("d=512 rank-2 must admit");
+        let geometry = ResidualGeometry::new(admitted, source.decomposition().field_bits())
+            .expect("d=512 residual geometry");
+        assert_eq!(geometry.config, cfg);
+        assert_eq!(geometry.profile.inner.matrix.ring_dimension(), 512);
+        assert_eq!(geometry.profile.outer.matrix.ring_dimension(), 512);
+        assert_eq!(geometry.profile.inner.matrix.output_rank(), 2);
+        assert_eq!(geometry.profile.outer.matrix.output_rank(), 2);
+        assert_eq!(geometry.commitment_len().unwrap(), 1024);
+
+        let (rank1_schedule, _) = admissible_synthetic_zk_schedule_for_config(cfg, 1, 4);
+        let err = ZkOpeningSchedule::admit(&rank1_schedule, source, 1)
+            .expect_err("rank-1 residual at d=512 must be rejected");
+        assert!(
+            matches!(err, AkitaError::InvalidSetup(ref msg) if msg.contains("Σ-binding rank 2")),
+            "expected Σ-binding rank 2 rejection, got {err:?}"
+        );
     }
 
     #[test]

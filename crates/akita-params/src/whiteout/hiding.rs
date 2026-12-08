@@ -100,6 +100,14 @@ pub fn hiding_randomness_columns(
             image.modulus.name(),
         )));
     }
+    if matches!(image.hidden, HiddenRows::StrideZero) && image.ring_dim < image.hidden.coefficients()
+    {
+        return Err(AkitaError::InvalidSetup(format!(
+            "StrideZero hiding requires ring dimension at least {}, got {}",
+            image.hidden.coefficients(),
+            image.ring_dim,
+        )));
+    }
     let max_difference = (1u128 << alphabet.log_basis) - 1;
     // Compare (sqrt(k) * max_difference)^k = (k * max_difference^2)^(k/2) with q
     // using checked u128 arithmetic. If the power overflows u128, it exceeds q.
@@ -208,6 +216,31 @@ mod tests {
         let alphabet = DigitAlphabet { log_basis: 4 };
         assert_eq!(hiding_randomness_columns(pad, alphabet).unwrap(), 105);
         assert_eq!(hiding_randomness_columns(residual, alphabet).unwrap(), 97);
+
+        // Residual commitment over R_512 at rank 2 (minimum residual rank):
+        // (2 * 512 * 128 + 264) / (512 * 4) = ceil(131336 / 2048) = 65 columns.
+        // With StrideZero (+64 coeffs): ceil(139528 / 2048) = 69 columns.
+        let residual_512 = HiddenImage {
+            rows: 2,
+            ring_dim: 512,
+            modulus: SisModulusProfileId::Q128Offset6A23801F,
+            hidden: HiddenRows::None,
+        };
+        assert_eq!(
+            hiding_randomness_columns(residual_512, alphabet).unwrap(),
+            65
+        );
+        assert_eq!(
+            hiding_randomness_columns(
+                HiddenImage {
+                    hidden: HiddenRows::StrideZero,
+                    ..residual_512
+                },
+                alphabet,
+            )
+            .unwrap(),
+            69
+        );
     }
 
     #[test]
@@ -259,7 +292,7 @@ mod tests {
             (SisModulusProfileId::Q128Offset6A23801F, 6),
         ] {
             for (hidden, extra) in [(HiddenRows::None, 0), (HiddenRows::StrideZero, 64)] {
-                for ring_dim in [64, 128, 256] {
+                for ring_dim in [64, 128, 256, 512] {
                     for rows in [0, 1, 3, 8] {
                         for log_basis in 1..=max_log_basis {
                             let columns = hiding_randomness_columns(

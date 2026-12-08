@@ -101,23 +101,25 @@ fn plans_and_admits_default_and_alternate_whiteout_configs() {
                 assert!(
                     a.output_rank()
                         >= cfg
-                            .sigma_binding_min_rank(
+                            .residual_sigma_binding_min_rank(
                                 a.sis_modulus_profile(),
                                 a.ring_dimension(),
                                 a.input_width(),
                             )
                             .unwrap()
                 );
+                assert!(a.output_rank() >= akita_params::whiteout::MIN_RESIDUAL_SIGMA_BINDING_RANK);
                 assert!(
                     b.output_rank()
                         >= cfg
-                            .sigma_binding_min_rank(
+                            .residual_sigma_binding_min_rank(
                                 b.sis_modulus_profile(),
                                 b.ring_dimension(),
                                 b.input_width(),
                             )
                             .unwrap()
                 );
+                assert!(b.output_rank() >= akita_params::whiteout::MIN_RESIDUAL_SIGMA_BINDING_RANK);
             } else {
                 assert_eq!(own.profile.randomness_columns, 0);
                 assert_eq!(params.open_randomness_columns, 0);
