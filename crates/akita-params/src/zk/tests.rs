@@ -148,8 +148,7 @@ fn rejects_invalid_dimensions_alphabets_and_overflow() {
         },
         // Overflow while adding the hidden output coefficients.
         HiddenImage {
-            rows: usize::MAX / 2 - 30,
-            ring_dim: 2,
+            rows: usize::MAX / 64,
             hidden: HiddenRows::StrideZero,
             ..image
         },
@@ -176,5 +175,77 @@ fn rejects_invalid_dimensions_alphabets_and_overflow() {
             hiding_randomness_columns(invalid, alphabet),
             Err(AkitaError::InvalidSetup(message)) if message.contains("overflows usize")
         ));
+    }
+}
+
+#[test]
+fn stride_zero_requires_at_least_sixty_four_coefficients() {
+    let alphabet = DigitAlphabet { log_basis: 4 };
+    for modulus in [
+        SisModulusProfileId::Q32Offset99,
+        SisModulusProfileId::Q64Offset59,
+        SisModulusProfileId::Q128Offset6A23801F,
+    ] {
+        // Covers the Q128 rows = 1, ring_dim = 16, log_basis = 4 boundary and ring_dim = 32.
+        for ring_dim in [16, 32] {
+            let image = HiddenImage {
+                rows: 1,
+                ring_dim,
+                modulus,
+                hidden: HiddenRows::StrideZero,
+            };
+            assert!(matches!(
+                hiding_randomness_columns(image, alphabet),
+                Err(AkitaError::InvalidSetup(message)) if message.contains("StrideZero")
+            ));
+            assert!(hiding_randomness_columns(
+                HiddenImage {
+                    hidden: HiddenRows::None,
+                    ..image
+                },
+                alphabet,
+            )
+            .is_ok());
+        }
+
+        let boundary = HiddenImage {
+            rows: 1,
+            ring_dim: 64,
+            modulus,
+            hidden: HiddenRows::StrideZero,
+        };
+        assert!(hiding_randomness_columns(boundary, alphabet).is_ok());
+    }
+
+    assert_eq!(
+        hiding_randomness_columns(
+            HiddenImage {
+                rows: 1,
+                ring_dim: 64,
+                modulus: SisModulusProfileId::Q128Offset6A23801F,
+                hidden: HiddenRows::StrideZero,
+            },
+            alphabet,
+        )
+        .unwrap(),
+        66
+    );
+
+    for modulus in [
+        SisModulusProfileId::Q32Offset99,
+        SisModulusProfileId::Q64Offset59,
+    ] {
+        for ring_dim in [2, 4, 8] {
+            let image = HiddenImage {
+                rows: 1,
+                ring_dim,
+                modulus,
+                hidden: HiddenRows::StrideZero,
+            };
+            assert!(matches!(
+                hiding_randomness_columns(image, alphabet),
+                Err(AkitaError::InvalidSetup(message)) if message.contains("StrideZero")
+            ));
+        }
     }
 }
