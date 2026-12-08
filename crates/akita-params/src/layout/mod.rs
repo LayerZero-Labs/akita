@@ -12,9 +12,11 @@ pub mod digit_math;
 pub mod digit_range;
 pub mod flat_matrix;
 pub mod geometry;
+pub mod matrix_window;
 pub mod opening_layout;
 pub mod opening_point;
 pub mod params;
+pub mod prefix;
 pub mod proof_size;
 pub mod relation_address;
 pub mod relation_layout;
@@ -34,6 +36,7 @@ pub use flat_matrix::{FlatMatrix, RingMatrixView};
 pub use geometry::{
     BlockGeometry, GadgetDigits, InnerRoleParams, OpenRoleParams, OuterRoleParams, RoleParams,
 };
+pub use matrix_window::{AjtaiLevelShape, MatrixWindow};
 pub use opening_layout::{OpeningClaimsLayout, PolynomialGroupLayout};
 pub use opening_point::{
     basis_weights, basis_weights_prefix, checked_opening_source_index, lagrange_weights,
@@ -45,6 +48,7 @@ pub use params::{
     GroupOpeningPlan, InnerCommitMatrixParams, OpenCommitMatrixParams, OpeningMethod,
     OuterCommitMatrixParams, PrecommittedGroupAdmissionPolicy, SisModulusProfileId,
 };
+pub use prefix::NttPrefixRequirement;
 pub use proof_size::{
     extension_opening_reduction_level_bytes, extension_opening_reduction_proof_bytes, field_bytes,
     padded_boolean_opening_vars, sumcheck_rounds, terminal_response_max_bytes,

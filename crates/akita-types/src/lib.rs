@@ -48,7 +48,7 @@ pub use ntt_cache::{
     unselectable_crt_profile_error, view_riscv64_scalar_q128_cache, CrtNttProfile, NttCacheKey,
     NttCacheMode, NttPrefixRequirement, NttTransformDomain, PreparedNttCache,
     PreparedNttTailPairView, PreparedVerifierNttCacheBinding, PreparedVerifierNttCacheMetadata,
-    ProtocolCrtNttParams, PREPARED_VERIFIER_NTT_CACHE_MAX_BYTES,
+    PreparedWindow, ProtocolCrtNttParams, PREPARED_VERIFIER_NTT_CACHE_MAX_BYTES,
 };
 pub use proof::{
     assemble_compressed_relation_rhs, assemble_relation_rhs, build_compression_relation_weights,

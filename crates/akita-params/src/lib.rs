@@ -28,6 +28,7 @@ mod transcript_grinding_plan;
 pub mod whiteout;
 pub mod wire_limits;
 pub mod witness;
+pub mod zk;
 pub use commitment_slicing::{CommitmentSliceCount, CommitmentSliceGeometry};
 pub use compression::{
     compression_ring_dimensions, CommitmentPayloadGeometry, CommitmentPayloadMode,
@@ -57,19 +58,19 @@ pub use layout::{
     terminal_response_planner_bytes, terminal_sent_blocks,
     try_extension_opening_reduction_level_bytes, validate_role_dims, validate_schedule_ring_dims,
     validate_setup_prefix_domain, verifier_setup_matrix_capacity_for_schedule,
-    witness_commitment_domain_len, BasisMode, BlockGeometry, CommitmentRingDims,
+    witness_commitment_domain_len, AjtaiLevelShape, BasisMode, BlockGeometry, CommitmentRingDims,
     CommitmentSetupMatrixShape, CommittedGroupParams, CompressionRelationAddressGeometry,
     DigitRangePlan, FlatBooleanDomain, FlatMatrix, GadgetDigits, GroupOpenPhaseParams,
-    GroupOpeningPlan, InnerRoleParams, OpenRoleParams, OpeningClaimsLayout, OpeningMethod,
-    OuterRoleParams, PolynomialGroupLayout, PrecommittedGroupAdmissionPolicy,
-    RelationAddressGeometry, RelationGroupRows, RelationRhsLayout, RelationRowFamily,
-    RelationRowGeometry, RelationWitnessGeometry, RingMatrixView, RingOpeningPoint, RingRole,
-    RoleParams, SetupMatrixCapacity, SetupPrefixSlotId, SetupProjectionGeometry, Stage1StageShape,
-    SubringCoefficientPackingGeometry, TailSegmentGroupLayout, TailSegmentLayout,
-    TerminalResponseShape, EXTENSION_OPENING_REDUCTION_DEGREE, MAX_FOLD_LEVELS,
-    MIN_A_ROLE_FOLD_CHALLENGE_RING_D, SETUP_PREFIX_CONTENT_TAG, SETUP_SUMCHECK_DEGREE,
-    STAGE2_SUMCHECK_DEGREE, SUPPORTED_CHALLENGE_RING_DIMS, SUPPORTED_COMMITMENT_RING_DIMS,
-    TERMINAL_BLOCK_DIGEST_BYTES,
+    GroupOpeningPlan, InnerRoleParams, MatrixWindow, NttPrefixRequirement, OpenRoleParams,
+    OpeningClaimsLayout, OpeningMethod, OuterRoleParams, PolynomialGroupLayout,
+    PrecommittedGroupAdmissionPolicy, RelationAddressGeometry, RelationGroupRows,
+    RelationRhsLayout, RelationRowFamily, RelationRowGeometry, RelationWitnessGeometry,
+    RingMatrixView, RingOpeningPoint, RingRole, RoleParams, SetupMatrixCapacity, SetupPrefixSlotId,
+    SetupProjectionGeometry, Stage1StageShape, SubringCoefficientPackingGeometry,
+    TailSegmentGroupLayout, TailSegmentLayout, TerminalResponseShape,
+    EXTENSION_OPENING_REDUCTION_DEGREE, MAX_FOLD_LEVELS, MIN_A_ROLE_FOLD_CHALLENGE_RING_D,
+    SETUP_PREFIX_CONTENT_TAG, SETUP_SUMCHECK_DEGREE, STAGE2_SUMCHECK_DEGREE,
+    SUPPORTED_CHALLENGE_RING_DIMS, SUPPORTED_COMMITMENT_RING_DIMS, TERMINAL_BLOCK_DIGEST_BYTES,
 };
 pub use proof_size::{nonterminal_level_layout, NonterminalLevelLayout};
 pub use ring_relation_mode::{RelationCandidateTopology, RingRelationMode, RingRelationPhase};
