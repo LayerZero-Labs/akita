@@ -37,15 +37,9 @@ impl<F: Field + CanonicalEncoding, const D: usize> AnchorMatrixFixed<F, D> {
         #[cfg(feature = "prover")]
         let crt_params = CrtNttParamSet::<i32, Q128_NUM_PRIMES, D>::new(q128_primes());
         #[cfg(feature = "prover")]
-        let a_ntt: Vec<_> = a_rings
-            .iter()
-            .map(|r| CyclotomicCrtNtt::from_ring(r, &crt_params))
-            .collect();
+        let a_ntt = crate::pad_commit::prepare_ring_matrix(&a_rings, &crt_params);
         #[cfg(feature = "prover")]
-        let b_ntt: Vec<_> = b_rings
-            .iter()
-            .map(|r| CyclotomicCrtNtt::from_ring(r, &crt_params))
-            .collect();
+        let b_ntt = crate::pad_commit::prepare_ring_matrix(&b_rings, &crt_params);
         Ok(Self {
             n_a,
             cols_a,

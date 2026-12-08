@@ -1,4 +1,4 @@
-use super::exp_tables::{EXP_Q256, REDUCTION_Q256, TAYLOR_Q256};
+use super::exp_tables::{EXP_COARSE_Q256, EXP_FINE_Q256, REDUCTION_Q256, TAYLOR_Q256};
 use super::fixed::{mul, select, sub, U192, U256};
 use super::RngCore;
 
@@ -22,14 +22,28 @@ fn mul_q256(a: U256, b: U256) -> U256 {
     [p[4], p[5], p[6], p[7]]
 }
 
+#[inline(always)]
+fn select_exp(idx: u64, table: &[[u64; 4]; 16]) -> U256 {
+    let mut factor = [0; 4];
+    for (i, &entry) in table.iter().enumerate() {
+        // Keep the selection opaque to the optimizer so the public scan
+        // cannot become a load indexed by the secret grid digit.
+        let hit = core::hint::black_box(sub([idx ^ i as u64], [1]).1);
+        factor = select(hit, entry, factor);
+    }
+    factor
+}
+
 /// Approximate exp(-x) for unsigned Q64.192 input. The result is
 /// mantissa * 2^(-192 - shift). At x = 0 the mantissa saturates by one ulp.
 /// Above 256 ln(2), the absolute cutoff error is at most 2^-256.
 ///
 /// Each range-reduction step loses less than 2^-256. The remaining argument
-/// is bounded by ln(2)/32 plus 13 ulps. The degree-22 alternating Taylor
-/// remainder is below 2^-201 there. The 192-bit output contributes less
-/// than 2^-191 relative error.
+/// is bounded by ln(2)/256 plus 16 Q256 ulps. The degree-17 Taylor
+/// remainder is below 2^-200 there. The two table factors and Horner
+/// rounding contribute fewer than 2^6 Q256 ulps. Including reduction
+/// and truncation to Q192, the relative error below the cutoff is less
+/// than 2^-190.
 #[must_use]
 pub fn exp_neg_mantissa_shift_ct(x_q192: U256) -> (U192, u32) {
     let [x0, x1, x2, x3] = x_q192;
@@ -43,12 +57,9 @@ pub fn exp_neg_mantissa_shift_ct(x_q192: U256) -> (U192, u32) {
         grid = (grid << 1) | (1 ^ borrow);
     }
     let r = [rem[0], rem[1], rem[2], rem[3]];
-    let idx = grid & 31;
-    let mut factor = [0; 4];
-    for (i, &entry) in EXP_Q256.iter().enumerate() {
-        let hit = sub([idx ^ i as u64], [1]).1;
-        factor = select(hit, entry, factor);
-    }
+    let coarse = select_exp((grid >> 4) & 15, &EXP_COARSE_Q256);
+    let fine = select_exp(grid & 15, &EXP_FINE_Q256);
+    let factor = mul_q256(coarse, fine);
 
     // Alternating Taylor coefficients decrease in magnitude. Horner's
     // recurrence c_j - r*acc stays nonnegative. The two unit coefficients
@@ -61,7 +72,7 @@ pub fn exp_neg_mantissa_shift_ct(x_q192: U256) -> (U192, u32) {
     acc = mul_q256(r, acc).map(|w| !w);
     let scaled = mul_q256(acc, factor);
     let mant = [scaled[1], scaled[2], scaled[3]];
-    let shift = (grid >> 5) as u32;
+    let shift = (grid >> 8) as u32;
     (
         select(overflow, [0; 3], mant),
         shift + (256 - shift) * overflow as u32,

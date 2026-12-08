@@ -33,30 +33,53 @@ pub fn mul_r64_challenge_on_rd_i8(
     ring_dim: usize,
     digits: &[i8],
 ) -> Vec<i32> {
+    let mut out = vec![0; digits.len()];
+    let taps = core::array::from_fn::<_, CHALLENGE_RING_DIM, _>(|k| (k as u8, c_dense[k]));
+    mul_challenge_into(&taps, ring_dim, digits, &mut out);
+    out
+}
+
+/// Taps may omit zero coefficients when the challenge is public.
+#[cfg(feature = "prover")]
+pub(super) fn mul_challenge_into(
+    taps: &[(u8, i8)],
+    ring_dim: usize,
+    digits: &[i8],
+    out: &mut [i32],
+) {
     debug_assert_eq!(ring_dim % CHALLENGE_RING_DIM, 0);
     debug_assert_eq!(digits.len() % ring_dim, 0);
+    debug_assert_eq!(digits.len(), out.len());
     let stride = ring_dim / CHALLENGE_RING_DIM;
-    let num_cols = digits.len() / ring_dim;
-    let mut out = vec![0i32; digits.len()];
-    // Constant-time dense scan over all 64 challenge entries (no secret branches on c_dense).
-    for col in 0..num_cols {
-        let src = &digits[col * ring_dim..(col + 1) * ring_dim];
-        let dst = &mut out[col * ring_dim..(col + 1) * ring_dim];
-        for (k, &ck) in c_dense.iter().enumerate() {
-            let ck_i32 = i32::from(ck);
-            let shift = k * stride;
-            for (j, &s_val) in src.iter().enumerate() {
-                let prod = ck_i32 * i32::from(s_val);
-                let idx = j + shift;
-                if idx < ring_dim {
-                    dst[idx] += prod;
-                } else {
-                    dst[idx - ring_dim] -= prod;
-                }
+    let apply = |(src, dst): (&[i8], &mut [i32])| {
+        for &(pos, sign) in taps {
+            let shift = usize::from(pos) * stride;
+            let sign = i32::from(sign);
+            // Split at the public wrap point for two contiguous vectorizable loops.
+            let (head, tail) = src.split_at(ring_dim - shift);
+            let (wrapped, straight) = dst.split_at_mut(shift);
+            for (dest, &value) in straight.iter_mut().zip(head) {
+                *dest += sign * i32::from(value);
+            }
+            for (dest, &value) in wrapped.iter_mut().zip(tail) {
+                *dest -= sign * i32::from(value);
             }
         }
+    };
+    #[cfg(feature = "parallel")]
+    if digits.len() >= 32 * ring_dim && akita_constant_time::in_secret_pool() {
+        use rayon::prelude::*;
+        digits
+            .par_chunks_exact(ring_dim)
+            .zip(out.par_chunks_exact_mut(ring_dim))
+            .with_min_len(16)
+            .for_each(apply);
+        return;
     }
-    out
+    digits
+        .chunks_exact(ring_dim)
+        .zip(out.chunks_exact_mut(ring_dim))
+        .for_each(apply);
 }
 
 /// Convert a [`SparseChallenge`] in `R_64` into dense `[i8; 64]` coefficients.
@@ -143,9 +166,6 @@ pub(super) fn add_unreduced_r64_poly_mul<F: Field>(
     }
     for (i, &ai) in a.iter().enumerate() {
         let sai = scale * ai;
-        if sai.is_zero() {
-            continue;
-        }
         for (j, &bj) in b.iter().enumerate() {
             acc[i + j] += sai * bj;
         }

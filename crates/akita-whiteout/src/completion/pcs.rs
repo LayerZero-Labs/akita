@@ -2,61 +2,69 @@ use super::*;
 
 use akita_config::proof_optimized::fp128::DenseBounded;
 
-/// Clear completion preset for balanced signed 16-bit source coefficients.
-///
-/// Both response limbs use the full `i16` interval. The auxiliary group fits
-/// the same source interval and separately proves its `{-1, 0}` constraint in
-/// the fused sumcheck. The clear PCS opening coefficients retain field width.
+/// Clear completion preset for the signed 31-bit response polynomial.
 #[derive(Clone, Copy, Debug, Default)]
-pub struct CompletionI16;
+pub struct CompletionZ31;
 
-impl CommitmentConfig for CompletionI16 {
-    type Field = <DenseBounded as CommitmentConfig>::Field;
-    type ExtField = <DenseBounded as CommitmentConfig>::ExtField;
+/// Clear completion preset for the auxiliary polynomial, jointly opened with Z.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CompletionAux2;
 
-    const RING_DIMENSION_SCHEDULE: akita_config::RingDimensionSchedule =
-        DenseBounded::RING_DIMENSION_SCHEDULE;
+macro_rules! completion_config {
+    ($name:ident, $family:literal, $bound:literal) => {
+        impl CommitmentConfig for $name {
+            type Field = <DenseBounded as CommitmentConfig>::Field;
+            type ExtField = <DenseBounded as CommitmentConfig>::ExtField;
 
-    fn schedule_family_name() -> &'static str {
-        "fp128_whiteout_completion_i16"
-    }
+            const RING_DIMENSION_SCHEDULE: akita_config::RingDimensionSchedule =
+                DenseBounded::RING_DIMENSION_SCHEDULE;
+            const IS_ZK: bool = false;
 
-    fn decomposition() -> akita_params::DecompositionParams {
-        akita_params::DecompositionParams {
-            log_commit_bound: i16::BITS,
-            ..DenseBounded::decomposition()
+            fn schedule_family_name() -> &'static str {
+                $family
+            }
+
+            fn decomposition() -> akita_params::DecompositionParams {
+                akita_params::DecompositionParams {
+                    log_commit_bound: $bound,
+                    ..DenseBounded::decomposition()
+                }
+            }
+
+            fn ring_challenge_config(
+                d: usize,
+            ) -> Result<akita_challenges::SparseChallengeConfig, AkitaError> {
+                DenseBounded::ring_challenge_config(d)
+            }
+
+            fn sis_modulus_profile() -> akita_params::SisModulusProfileId {
+                DenseBounded::sis_modulus_profile()
+            }
+
+            fn inner_basis_range() -> (u32, u32) {
+                DenseBounded::inner_basis_range()
+            }
+
+            fn opening_basis_range() -> (u32, u32) {
+                DenseBounded::opening_basis_range()
+            }
+
+            fn committed_source_class() -> akita_params::sis::CommittedSourceClass {
+                akita_params::sis::CommittedSourceClass::BalancedSignedDigit
+            }
         }
-    }
-
-    fn ring_challenge_config(
-        d: usize,
-    ) -> Result<akita_challenges::SparseChallengeConfig, AkitaError> {
-        DenseBounded::ring_challenge_config(d)
-    }
-
-    fn sis_modulus_profile() -> akita_params::SisModulusProfileId {
-        DenseBounded::sis_modulus_profile()
-    }
-
-    fn inner_basis_range() -> (u32, u32) {
-        DenseBounded::inner_basis_range()
-    }
-
-    fn opening_basis_range() -> (u32, u32) {
-        DenseBounded::opening_basis_range()
-    }
-
-    fn committed_source_class() -> akita_params::sis::CommittedSourceClass {
-        DenseBounded::committed_source_class()
-    }
+    };
 }
 
+completion_config!(CompletionZ31, "fp128_whiteout_completion_z31", 31);
+completion_config!(CompletionAux2, "fp128_whiteout_completion_aux2", 2);
+
 /// Verifier-side polynomial commitment scheme interface for Whiteout's clear
-/// two-group completion (`Group 0: (Z_lo, Z_hi)` of `2^{nu_z}`, `Group 1: Aux` of `2^{nu_aux}`).
+/// two-group completion (`Group 0: Z` of `2^{nu_z}`, `Group 1: Aux` of `2^{nu_aux}`).
 pub trait CompletionPcsVerifier<F: Field> {
     /// Serialized completion root commitments `(cm_z, cm_aux)`.
     type Commitment: Clone + Debug + PartialEq + Eq + Serialize + for<'de> Deserialize<'de>;
-    /// Serialized unified opening proof for `(Z_lo(r_z), Z_hi(r_z), Aux(r_aux))`.
+    /// Serialized unified opening proof for `(Z(r_z), Aux(r_aux))`.
     type OpeningProof: Clone + Debug + PartialEq + Eq + Serialize + for<'de> Deserialize<'de>;
 
     /// Validate and absorb `(cm_z, cm_aux)` into `transcript` **before** drawing `seed_Pi`.
@@ -74,8 +82,7 @@ pub trait CompletionPcsVerifier<F: Field> {
         nu_z: usize,
         nu_aux: usize,
         r_z: &[F],
-        v_z_lo: F,
-        v_z_hi: F,
+        v_z: F,
         r_aux: &[F],
         v_aux: F,
         proof: &Self::OpeningProof,
@@ -90,17 +97,16 @@ pub trait CompletionPcsProver<F: Field>: CompletionPcsVerifier<F> {
     /// Prover-side private opening hint for `(cm_z, cm_aux)`.
     type OpeningHint;
 
-    /// Commit Group 0 `(Z_lo, Z_hi)` (`2^{nu_z}` each) and Group 1 `Aux` (`2^{nu_aux}`).
+    /// Commit Group 0 `Z` (`2^{nu_z}`) and Group 1 `Aux` (`2^{nu_aux}`).
     fn commit_completion_groups(
         &self,
-        z_lo: Vec<i16>,
-        z_hi: Vec<i16>,
+        z: Vec<i32>,
         aux: Vec<i8>,
         nu_z: usize,
         nu_aux: usize,
     ) -> Result<(Self::Commitment, Self::OpeningHint), AkitaError>;
 
-    /// Prove ONE unified clear opening for `(Z_lo(r_z) = v_z_lo, Z_hi(r_z) = v_z_hi, Aux(r_aux) = v_aux)`
+    /// Prove ONE unified clear opening for `(Z(r_z) = v_z, Aux(r_aux) = v_aux)`
     /// under `session_tag`.
     #[allow(clippy::too_many_arguments)]
     fn prove_opening(
@@ -108,18 +114,17 @@ pub trait CompletionPcsProver<F: Field>: CompletionPcsVerifier<F> {
         commitment: &Self::Commitment,
         hint: Self::OpeningHint,
         r_z: &[F],
-        v_z_lo: F,
-        v_z_hi: F,
+        v_z: F,
         r_aux: &[F],
         v_aux: F,
         session_tag: &[u8; 32],
     ) -> Result<Self::OpeningProof, AkitaError>;
 }
 
-/// Canonical serialized Akita commitments for Group 0 (`(Z_lo, Z_hi)`) and Group 1 (`Aux`).
+/// Canonical serialized Akita commitments for Group 0 (`Z`) and Group 1 (`Aux`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AkitaCompletionCommitment {
-    /// Canonical `AkitaSerialize` bytes of Group 0's [`CommittedGroup`] (`Z_lo`, `Z_hi`).
+    /// Canonical `AkitaSerialize` bytes of Group 0's [`CommittedGroup`] (`Z`).
     pub cm_z_bytes: Vec<u8>,
     /// Canonical `AkitaSerialize` bytes of Group 1's [`CommittedGroup`] (`Aux`).
     pub cm_aux_bytes: Vec<u8>,
@@ -244,8 +249,7 @@ where
         nu_z: usize,
         nu_aux: usize,
         r_z: &[F],
-        v_z_lo: F,
-        v_z_hi: F,
+        v_z: F,
         r_aux: &[F],
         v_aux: F,
         proof: &Self::OpeningProof,
@@ -263,7 +267,7 @@ where
             .resolve_profiles(&batch_profiles, 0)?
             .selection();
         let claims = OpeningClaims::from_groups(vec![
-            PolynomialGroupClaims::new(r_z.to_vec(), vec![v_z_lo, v_z_hi], &cm_z)?,
+            PolynomialGroupClaims::new(r_z.to_vec(), vec![v_z], &cm_z)?,
             PolynomialGroupClaims::new(r_aux.to_vec(), vec![v_aux], &cm_aux)?,
         ])?;
         let statement = GroupBatchStatement::new(selection, claims)?;
@@ -363,8 +367,7 @@ where
         nu_z: usize,
         nu_aux: usize,
         r_z: &[F],
-        v_z_lo: F,
-        v_z_hi: F,
+        v_z: F,
         r_aux: &[F],
         v_aux: F,
         proof: &Self::OpeningProof,
@@ -375,8 +378,7 @@ where
             nu_z,
             nu_aux,
             r_z,
-            v_z_lo,
-            v_z_hi,
+            v_z,
             r_aux,
             v_aux,
             proof,
@@ -388,7 +390,7 @@ where
 /// Private opening hints returned by [`AkitaCompletionProver::commit_completion_groups`].
 #[cfg(feature = "prover")]
 pub struct AkitaCompletionHint<F: Field, H> {
-    /// Group 0 (`Z_lo, Z_hi`) committed group.
+    /// Group 0 (`Z`) committed group.
     pub cm_z: CommittedGroup<F>,
     /// Group 0 private handle.
     pub handle_z: H,
@@ -419,8 +421,7 @@ where
     B: akita_prover::ProverBackend<F, F> + 'static,
     B::CommitmentHandle: akita_prover::CommitmentHandleMetadata + 'static,
     CommitFn: Fn(
-        Vec<i16>,
-        Vec<i16>,
+        Vec<i32>,
         Vec<i8>,
         usize,
         usize,
@@ -430,13 +431,12 @@ where
 
     fn commit_completion_groups(
         &self,
-        z_lo: Vec<i16>,
-        z_hi: Vec<i16>,
+        z: Vec<i32>,
         aux: Vec<i8>,
         nu_z: usize,
         nu_aux: usize,
     ) -> Result<(Self::Commitment, Self::OpeningHint), AkitaError> {
-        let hint = (self.commit_fn)(z_lo, z_hi, aux, nu_z, nu_aux)?;
+        let hint = (self.commit_fn)(z, aux, nu_z, nu_aux)?;
         let commitment = AkitaCompletionCommitment::from_groups(&hint.cm_z, &hint.cm_aux)?;
         Ok((commitment, hint))
     }
@@ -446,14 +446,13 @@ where
         _commitment: &Self::Commitment,
         hint: Self::OpeningHint,
         r_z: &[F],
-        v_z_lo: F,
-        v_z_hi: F,
+        v_z: F,
         r_aux: &[F],
         v_aux: F,
         session_tag: &[u8; 32],
     ) -> Result<Self::OpeningProof, AkitaError> {
         let claims = OpeningClaims::from_groups(vec![
-            PolynomialGroupClaims::new(r_z.to_vec(), vec![v_z_lo, v_z_hi], hint.cm_z)?,
+            PolynomialGroupClaims::new(r_z.to_vec(), vec![v_z], hint.cm_z)?,
             PolynomialGroupClaims::new(r_aux.to_vec(), vec![v_aux], hint.cm_aux)?,
         ])?;
         let opening = akita_prover::SelectedProverOpeningData::from_committed_claims::<Cfg>(

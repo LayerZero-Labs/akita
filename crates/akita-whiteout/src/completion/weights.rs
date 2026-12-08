@@ -380,73 +380,104 @@ pub(super) fn add_pad_terms_adjoint_into<F: Field + CanonicalEncoding>(
     }
 }
 
-/// Evaluate the MLE at `r_z` of the `pad_terms` adjoint placed at `pad_offset`
-/// without allocating `O(pad_len)` dense arrays!
-pub(super) fn eval_pad_terms_adjoint_mle_le<F: Field + CanonicalEncoding>(
-    pad_setup: &PadCommitmentSetup<F>,
-    pad_offset: usize,
-    pad_terms: &[(PadIndex, F)],
-    w_r64: CyclotomicRing<F, CHALLENGE_RING_DIM>,
-    r_z: &[F],
-) -> F {
-    let params = pad_setup.params();
-    let d_p = params.ring_dim;
-    let stride = params.stride_to_r64();
-    let radix = F::from_u64(16);
+/// Tensor factors of the verifier point over pad columns, slots and R_64 lanes.
+pub(super) struct PadAdjoint<F: Field> {
+    col_point: crate::sumcheck::SplitEqLe<F>,
+    lane: [F; CHALLENGE_RING_DIM],
+    slot: Vec<F>,
+    radix_powers: [F; PAD_DIGITS_PER_SCALAR],
+    base_col: usize,
+    ring_dim: usize,
+}
 
-    let num_reg_slices = params.pad_ring_cols * stride;
-    let mut reg_betas: Vec<Option<[F; CHALLENGE_RING_DIM]>> = vec![None; num_reg_slices];
-    let mut total = F::zero();
-
-    for &(pad, coeff) in pad_terms {
-        if coeff.is_zero() {
-            continue;
-        }
-        match pad_setup.pad_location(pad).expect("validated pad index") {
-            PadSlotLocation::ConstOp { op_index } => {
-                let mut power = F::one();
-                for h in 0..PAD_DIGITS_PER_SCALAR {
-                    let scale = coeff * power;
-                    let mut plane_sum = F::zero();
-                    for t in 0..CHALLENGE_RING_DIM {
-                        let idx = pad_offset + params.const_op_scalar_offset(op_index, h, t);
-                        plane_sum += w_r64.coefficients()[t] * eq_eval_le_index(r_z, idx);
-                    }
-                    total += scale * plane_sum;
-                    power *= radix;
-                }
-            }
-            PadSlotLocation::Regular { regular_slot } => {
-                let base_idx = regular_slot * PAD_DIGITS_PER_SCALAR;
-                let mut power = F::one();
-                for h in 0..PAD_DIGITS_PER_SCALAR {
-                    let scalar_idx = base_idx + h;
-                    let col = scalar_idx / d_p;
-                    let in_col = scalar_idx % d_p;
-                    let t = in_col / stride;
-                    let r = in_col % stride;
-                    let slice_id = col * stride + r;
-                    let entry =
-                        reg_betas[slice_id].get_or_insert_with(|| [F::zero(); CHALLENGE_RING_DIM]);
-                    entry[t] += coeff * power;
-                    power *= radix;
-                }
-            }
+impl<F: Field> PadAdjoint<F> {
+    pub(super) fn new(
+        params: crate::pad_commit::PadCommitmentParams,
+        offset: usize,
+        r: &[F],
+    ) -> Self {
+        let d = params.ring_dim;
+        let log_d = d.trailing_zeros() as usize;
+        let log_stride = log_d - CHALLENGE_RING_DIM.trailing_zeros() as usize;
+        debug_assert_eq!(offset % d, 0);
+        let mut power = F::one();
+        Self {
+            col_point: crate::sumcheck::SplitEqLe::new(&r[log_d..]),
+            lane: eq_table_le(&r[log_stride..log_d])
+                .try_into()
+                .expect("64 lanes"),
+            slot: eq_table_le(&r[..log_stride]),
+            radix_powers: core::array::from_fn(|_| {
+                let current = power;
+                power *= F::from_u64(16);
+                current
+            }),
+            base_col: offset / d,
+            ring_dim: d,
         }
     }
-    for (slice_id, maybe_beta) in reg_betas.into_iter().enumerate() {
-        let Some(beta_coeffs) = maybe_beta else {
-            continue;
+
+    /// Scalar factor of a radix-16 polynomial starting at an aligned pad offset.
+    pub(super) fn scalar_radix(&self, base: usize) -> F {
+        let stride = self.slot.len();
+        self.radix_powers
+            .iter()
+            .enumerate()
+            .fold(F::zero(), |acc, (h, &power)| {
+                let col = self.base_col + base / self.ring_dim + h / stride;
+                (power * self.slot[h % stride]).mul_add(self.col_point.eval(col), acc)
+            })
+    }
+
+    pub(super) fn lane_dot(&self, weights: &[F; CHALLENGE_RING_DIM]) -> F {
+        F::dot_product(&self.lane, weights)
+    }
+
+    pub(super) fn eval_terms(
+        &self,
+        pad_setup: &PadCommitmentSetup<F>,
+        terms: &[(PadIndex, F)],
+        weights: CyclotomicRing<F, CHALLENGE_RING_DIM>,
+    ) -> F
+    where
+        F: CanonicalEncoding,
+    {
+        if terms.is_empty() {
+            return F::zero();
+        }
+        let params = pad_setup.params();
+        let stride = self.slot.len();
+        let const_dot = self.lane_dot(weights.coefficients());
+        // Move the R_64 multiplication onto the common lane tensor by adjointness.
+        let regular = CyclotomicRing::from_coefficients(self.lane) * weights.sigma_m1();
+        let eval_term = |&(pad, coeff): &(PadIndex, F)| {
+            let value = match pad_setup.pad_location(pad).expect("validated pad index") {
+                PadSlotLocation::ConstOp { op_index } => {
+                    let base = params.const_op_scalar_offset(op_index, 0, 0);
+                    const_dot * self.scalar_radix(base)
+                }
+                PadSlotLocation::Regular { regular_slot } => {
+                    let base = regular_slot * PAD_DIGITS_PER_SCALAR;
+                    let col = self.col_point.eval(self.base_col + base / self.ring_dim);
+                    let dot = |h: usize| {
+                        let idx = (base + h) % self.ring_dim;
+                        self.slot[idx % stride] * regular.coefficients()[idx / stride]
+                    };
+                    let lanes: [F; PAD_DIGITS_PER_SCALAR] = core::array::from_fn(dot);
+                    col * F::dot_product(&self.radix_powers, &lanes)
+                }
+            };
+            coeff * value
         };
-        let col = slice_id / stride;
-        let r = slice_id % stride;
-        let prod = CyclotomicRing::from_coefficients(beta_coeffs) * w_r64;
-        for (t, &val) in prod.coefficients().iter().enumerate() {
-            if !val.is_zero() {
-                let idx = pad_offset + col * d_p + t * stride + r;
-                total += val * eq_eval_le_index(r_z, idx);
-            }
+        #[cfg(feature = "parallel")]
+        if terms.len() >= 128 {
+            use rayon::prelude::*;
+            return terms
+                .par_iter()
+                .with_min_len(64)
+                .map(eval_term)
+                .reduce(F::zero, |a, b| a + b);
         }
+        terms.iter().map(eval_term).fold(F::zero(), |a, b| a + b)
     }
-    total
 }

@@ -121,6 +121,7 @@ pub struct SignedBlocks<'a> {
 pub(crate) enum SignedValues<'a> {
     I8(&'a [i8]),
     I16(&'a [i16]),
+    I32(&'a [i32]),
     DecodedI8(&'a dyn SignedBlockDecoder),
 }
 
@@ -133,6 +134,11 @@ impl<'a> SignedBlocks<'a> {
     /// Borrow signed sixteen-bit coefficients, zero-extended past their length.
     pub fn i16(values: &'a [i16], num_vars: usize) -> Result<Self, AkitaError> {
         Self::new(SignedValues::I16(values), values.len(), num_vars)
+    }
+
+    /// Borrow signed thirty-two-bit coefficients, zero-extended past their length.
+    pub fn i32(values: &'a [i32], num_vars: usize) -> Result<Self, AkitaError> {
+        Self::new(SignedValues::I32(values), values.len(), num_vars)
     }
 
     /// Borrow a deterministic decoder for `len` signed eight-bit coefficients.

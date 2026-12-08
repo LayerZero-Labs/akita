@@ -1,6 +1,5 @@
 use super::{combine_aux_sums_with_tau, FusedSumcheckInstance};
-#[cfg(feature = "parallel")]
-use crate::sumcheck::PARALLEL_PAIR_THRESHOLD;
+use crate::secret::field_from_i64_ct;
 use crate::sumcheck::{eq::SplitEqLe, SLAB_PAIRS};
 use akita_error::AkitaError;
 use akita_projection::{Projection, TransposeEvaluator};
@@ -17,24 +16,16 @@ pub(super) fn eval_round_zero<F: Field + CanonicalEncoding>(
     eval_aaux_raw: impl Fn(usize) -> F + Sync,
 ) -> Result<[F; 4], AkitaError> {
     let nu_aux = instance.nu_aux;
-    let half_z = 1usize << (instance.nu_z() - 1);
     let gamma_lin = instance.gamma_lin;
-    let num_z_slabs = half_z.div_ceil(SLAB_PAIRS);
+    let chunk_len = 2 * SLAB_PAIRS;
 
     let eval_z_slab_r0 = |eval: &mut TransposeEvaluator<F>,
                           pi_buf: &mut [F],
-                          slab_idx: usize|
+                          slab_idx: usize,
+                          slab: &[i32]|
      -> Result<[F; 3], AkitaError> {
-        let pair_start = slab_idx * SLAB_PAIRS;
-        let pair_end = (pair_start + SLAB_PAIRS).min(half_z);
-        let pairs = pair_end - pair_start;
-        let elem_start = pair_start * 2;
-        if elem_start >= z.len() {
-            // Every entry in this slab has z == 0, so Z(t) * (Z(t) + L_z(t)) == 0 identically.
-            return Ok([F::zero(); 3]);
-        }
-        let elem_len = pairs * 2;
-
+        let elem_start = slab_idx * chunk_len;
+        let elem_len = slab.len().next_multiple_of(2);
         eval.eval_slab(elem_start, &mut pi_buf[..elem_len])?;
 
         // Accumulate pure integer Z(t)^2 terms in u128 (zero field muls!) and
@@ -46,51 +37,21 @@ pub(super) fn eval_round_zero<F: Field + CanonicalEncoding>(
         let mut zl1 = F::zero();
         let mut zl2 = F::zero();
 
-        for local in 0..pairs {
+        for (local, pair) in slab.chunks(2).enumerate() {
             let idx0 = elem_start + 2 * local;
-            let idx1 = idx0 + 1;
-            let z0_i = if idx0 < z.len() {
-                i64::from(z[idx0])
-            } else {
-                0
-            };
-            let z1_i = if idx1 < z.len() {
-                i64::from(z[idx1])
-            } else {
-                0
-            };
-            if z0_i == 0 && z1_i == 0 {
-                continue;
-            }
+            let z0_i = i64::from(pair[0]);
+            let z1_i = i64::from(pair.get(1).copied().unwrap_or(0));
             let z2_i = 2 * z1_i - z0_i;
-
             zsq0 += (z0_i * z0_i) as u128;
             zsq1 += (z1_i * z1_i) as u128;
-            zsq2 += (z2_i * z2_i) as u128;
+            zsq2 += (i128::from(z2_i) * i128::from(z2_i)) as u128;
 
-            let az0 = eval_az_raw(idx0);
-            let az1 = eval_az_raw(idx1);
-            let l0 = if az0.is_zero() {
-                pi_buf[2 * local]
-            } else {
-                pi_buf[2 * local] + gamma_lin * az0
-            };
-            let l1 = if az1.is_zero() {
-                pi_buf[2 * local + 1]
-            } else {
-                pi_buf[2 * local + 1] + gamma_lin * az1
-            };
+            let l0 = gamma_lin.mul_add(eval_az_raw(idx0), pi_buf[2 * local]);
+            let l1 = gamma_lin.mul_add(eval_az_raw(idx0 + 1), pi_buf[2 * local + 1]);
             let l2 = l1 + l1 - l0;
-
-            if z0_i != 0 {
-                zl0 += F::from_i64(z0_i) * l0;
-            }
-            if z1_i != 0 {
-                zl1 += F::from_i64(z1_i) * l1;
-            }
-            if z2_i != 0 {
-                zl2 += F::from_i64(z2_i) * l2;
-            }
+            zl0 = field_from_i64_ct::<F>(z0_i).mul_add(l0, zl0);
+            zl1 = field_from_i64_ct::<F>(z1_i).mul_add(l1, zl1);
+            zl2 = field_from_i64_ct::<F>(z2_i).mul_add(l2, zl2);
         }
         Ok([
             F::from_u128_reduced(zsq0) + zl0,
@@ -100,8 +61,9 @@ pub(super) fn eval_round_zero<F: Field + CanonicalEncoding>(
     };
 
     #[cfg(feature = "parallel")]
-    let z_r0: [F; 3] = (0..num_z_slabs)
-        .into_par_iter()
+    let z_r0: [F; 3] = z
+        .par_chunks(chunk_len)
+        .enumerate()
         .map_init(
             || {
                 let eval = TransposeEvaluator::new(projection.clone(), &instance.lambda)
@@ -109,7 +71,7 @@ pub(super) fn eval_round_zero<F: Field + CanonicalEncoding>(
                 let pi_buf = vec![F::zero(); 2 * SLAB_PAIRS];
                 (eval, pi_buf)
             },
-            |(eval, pi_buf), slab_idx| eval_z_slab_r0(eval, pi_buf, slab_idx),
+            |(eval, pi_buf), (slab_idx, slab)| eval_z_slab_r0(eval, pi_buf, slab_idx, slab),
         )
         .try_reduce(
             || [F::zero(); 3],
@@ -121,8 +83,8 @@ pub(super) fn eval_round_zero<F: Field + CanonicalEncoding>(
         let mut eval = TransposeEvaluator::new(projection.clone(), &instance.lambda)?;
         let mut pi_buf = vec![F::zero(); 2 * SLAB_PAIRS];
         let mut acc = [F::zero(); 3];
-        for slab_idx in 0..num_z_slabs {
-            let s = eval_z_slab_r0(&mut eval, &mut pi_buf, slab_idx)?;
+        for (slab_idx, slab) in z.chunks(chunk_len).enumerate() {
+            let s = eval_z_slab_r0(&mut eval, &mut pi_buf, slab_idx, slab)?;
             acc[0] += s[0];
             acc[1] += s[1];
             acc[2] += s[2];
@@ -133,146 +95,49 @@ pub(super) fn eval_round_zero<F: Field + CanonicalEncoding>(
     // Z part has degree 2, so g_z(3) = 3*g_z(2) - 3*g_z(1) + g_z(0).
     let z_r0_t3 = (z_r0[2] + z_r0[2] + z_r0[2]) - (z_r0[1] + z_r0[1] + z_r0[1]) + z_r0[0];
 
-    // Round 0 Aux part over 0..half_aux (using SplitEqLe for tau_aux[1..]).
-    let half_aux = 1usize << (nu_aux - 1);
     let split_eq_aux_r0 = SplitEqLe::new(&instance.tau_aux[1..nu_aux]);
-    let eq_scale_init = instance.zeta;
-
-    let eval_aux_pair_r0 = |pair: usize| -> ([F; 4], [F; 4]) {
-        let idx0 = 2 * pair;
-        let idx1 = idx0 + 1;
-        let a0_i = if idx0 < aux.len() {
-            i64::from(aux[idx0])
-        } else {
-            0
-        };
-        let a1_i = if idx1 < aux.len() {
-            i64::from(aux[idx1])
-        } else {
-            0
-        };
-        let a2_i = 2 * a1_i - a0_i;
-        let a3_i = 3 * a1_i - 2 * a0_i;
-
-        let la0 = gamma_lin * eval_aaux_raw(idx0);
-        let la1 = gamma_lin * eval_aaux_raw(idx1);
-        let d_la = la1 - la0;
-        let la2 = la1 + d_la;
-        let la3 = la2 + d_la;
-
-        let lin = [
-            if a0_i == 0 {
-                F::zero()
-            } else {
-                F::from_i64(a0_i) * la0
-            },
-            if a1_i == 0 {
-                F::zero()
-            } else {
-                F::from_i64(a1_i) * la1
-            },
-            if a2_i == 0 {
-                F::zero()
-            } else {
-                F::from_i64(a2_i) * la2
-            },
-            if a3_i == 0 {
-                F::zero()
-            } else {
-                F::from_i64(a3_i) * la3
-            },
-        ];
-
-        let e_base = eq_scale_init * split_eq_aux_r0.eval(pair);
-        let q0 = a0_i * (a0_i + 1);
-        let q1 = a1_i * (a1_i + 1);
-        let q2 = a2_i * (a2_i + 1);
-        let q3 = a3_i * (a3_i + 1);
-        let bin = [
-            if q0 == 0 {
-                F::zero()
-            } else {
-                F::from_i64(q0) * e_base
-            },
-            if q1 == 0 {
-                F::zero()
-            } else {
-                F::from_i64(q1) * e_base
-            },
-            if q2 == 0 {
-                F::zero()
-            } else {
-                F::from_i64(q2) * e_base
-            },
-            if q3 == 0 {
-                F::zero()
-            } else {
-                F::from_i64(q3) * e_base
-            },
-        ];
-        (lin, bin)
+    let eval_aux_slab = |(slab_idx, slab): (usize, &[i8])| {
+        let mut linear = [F::zero(); 4];
+        let mut binary = [F::zero(); 4];
+        for (local, pair) in slab.chunks(2).enumerate() {
+            let pair_idx = slab_idx * SLAB_PAIRS + local;
+            let idx = 2 * pair_idx;
+            let mut value = i64::from(pair[0]);
+            let delta = i64::from(pair.get(1).copied().unwrap_or(0)) - value;
+            let mut lin = eval_aaux_raw(idx);
+            let delta_lin = eval_aaux_raw(idx + 1) - lin;
+            let eq = split_eq_aux_r0.eval(pair_idx);
+            for (linear, binary) in linear.iter_mut().zip(&mut binary) {
+                *linear = field_from_i64_ct::<F>(value).mul_add(lin, *linear);
+                *binary = F::from_u64((value * (value + 1)) as u64).mul_add(eq, *binary);
+                value += delta;
+                lin += delta_lin;
+            }
+        }
+        (
+            linear.map(|v| v * gamma_lin),
+            binary.map(|v| v * instance.zeta),
+        )
     };
-
+    let zero = || ([F::zero(); 4], [F::zero(); 4]);
+    let merge = |(lin, bin): ([F; 4], [F; 4]), (other_lin, other_bin): ([F; 4], [F; 4])| {
+        (
+            core::array::from_fn(|j| lin[j] + other_lin[j]),
+            core::array::from_fn(|j| bin[j] + other_bin[j]),
+        )
+    };
     #[cfg(feature = "parallel")]
-    let (aux_lin_r0, aux_bin_r0) = if half_aux >= PARALLEL_PAIR_THRESHOLD {
-        (0..half_aux)
-            .into_par_iter()
-            .fold(
-                || ([F::zero(); 4], [F::zero(); 4]),
-                |(mut lin_acc, mut bin_acc), p| {
-                    let (l, b) = eval_aux_pair_r0(p);
-                    for j in 0..4 {
-                        lin_acc[j] += l[j];
-                        bin_acc[j] += b[j];
-                    }
-                    (lin_acc, bin_acc)
-                },
-            )
-            .reduce(
-                || ([F::zero(); 4], [F::zero(); 4]),
-                |(linear, binary), (other_linear, other_binary)| {
-                    (
-                        [
-                            linear[0] + other_linear[0],
-                            linear[1] + other_linear[1],
-                            linear[2] + other_linear[2],
-                            linear[3] + other_linear[3],
-                        ],
-                        [
-                            binary[0] + other_binary[0],
-                            binary[1] + other_binary[1],
-                            binary[2] + other_binary[2],
-                            binary[3] + other_binary[3],
-                        ],
-                    )
-                },
-            )
-    } else {
-        let mut lin_acc = [F::zero(); 4];
-        let mut bin_acc = [F::zero(); 4];
-        for p in 0..half_aux {
-            let (l, b) = eval_aux_pair_r0(p);
-            for j in 0..4 {
-                lin_acc[j] += l[j];
-                bin_acc[j] += b[j];
-            }
-        }
-        (lin_acc, bin_acc)
-    };
-
+    let (aux_lin_r0, aux_bin_r0) = aux
+        .par_chunks(chunk_len)
+        .enumerate()
+        .map(eval_aux_slab)
+        .reduce(zero, merge);
     #[cfg(not(feature = "parallel"))]
-    let (aux_lin_r0, aux_bin_r0) = {
-        let mut lin_acc = [F::zero(); 4];
-        let mut bin_acc = [F::zero(); 4];
-        for p in 0..half_aux {
-            let (l, b) = eval_aux_pair_r0(p);
-            for j in 0..4 {
-                lin_acc[j] += l[j];
-                bin_acc[j] += b[j];
-            }
-        }
-        (lin_acc, bin_acc)
-    };
+    let (aux_lin_r0, aux_bin_r0) = aux
+        .chunks(chunk_len)
+        .enumerate()
+        .map(eval_aux_slab)
+        .fold(zero(), merge);
 
     let aux_r0 = combine_aux_sums_with_tau(aux_lin_r0, aux_bin_r0, instance.tau_aux[0]);
     let y0 = z_r0[0] + aux_r0[0];

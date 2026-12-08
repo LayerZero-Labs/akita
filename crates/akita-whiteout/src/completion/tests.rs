@@ -23,19 +23,15 @@ struct DirectCommit {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct DirectProof {
-    z_lo: Vec<i16>,
-    z_hi: Vec<i16>,
+    z: Vec<i32>,
     aux: Vec<i8>,
 }
 
-fn hash_direct_commit(z_lo: &[i16], z_hi: &[i16], aux: &[i8]) -> [u8; 32] {
+fn hash_direct_commit(z: &[i32], aux: &[i8]) -> [u8; 32] {
     use shake::digest::{ExtendableOutput, Update, XofReader};
     let mut h = shake::Shake256::default();
     h.update(b"direct-unit-pcs");
-    for &v in z_lo {
-        h.update(&v.to_le_bytes());
-    }
-    for &v in z_hi {
+    for &v in z {
         h.update(&v.to_le_bytes());
     }
     for &v in aux {
@@ -65,25 +61,20 @@ impl CompletionPcsVerifier<F> for DirectUnitPcs {
         nu_z: usize,
         nu_aux: usize,
         r_z: &[F],
-        v_z_lo: F,
-        v_z_hi: F,
+        v_z: F,
         r_aux: &[F],
         v_aux: F,
         proof: &Self::OpeningProof,
         _session_tag: &[u8; 32],
     ) -> Result<(), AkitaError> {
-        if proof.z_lo.len() != (1usize << nu_z)
-            || proof.z_hi.len() != (1usize << nu_z)
-            || proof.aux.len() != (1usize << nu_aux)
-        {
+        if proof.z.len() != (1usize << nu_z) || proof.aux.len() != (1usize << nu_aux) {
             return Err(AkitaError::InvalidProof);
         }
-        if hash_direct_commit(&proof.z_lo, &proof.z_hi, &proof.aux) != commitment.digest {
+        if hash_direct_commit(&proof.z, &proof.aux) != commitment.digest {
             return Err(AkitaError::InvalidProof);
         }
-        if eval_i16_mle_le(&proof.z_lo, r_z) != v_z_lo
-            || eval_i16_mle_le(&proof.z_hi, r_z) != v_z_hi
-        {
+        let z_f: Vec<_> = proof.z.iter().copied().map(F::from_i32).collect();
+        if multilinear_eval(&z_f, r_z) != Ok(v_z) {
             return Err(AkitaError::InvalidProof);
         }
         let aux_f: Vec<F> = proof
@@ -103,14 +94,16 @@ impl CompletionPcsProver<F> for DirectUnitPcs {
 
     fn commit_completion_groups(
         &self,
-        z_lo: Vec<i16>,
-        z_hi: Vec<i16>,
-        aux: Vec<i8>,
-        _nu_z: usize,
-        _nu_aux: usize,
+        mut z: Vec<i32>,
+        mut aux: Vec<i8>,
+        nu_z: usize,
+        nu_aux: usize,
     ) -> Result<(Self::Commitment, Self::OpeningHint), AkitaError> {
-        let digest = hash_direct_commit(&z_lo, &z_hi, &aux);
-        Ok((DirectCommit { digest }, DirectProof { z_lo, z_hi, aux }))
+        assert!(z.len() <= 1 << nu_z && aux.len() <= 1 << nu_aux);
+        z.resize(1 << nu_z, 0);
+        aux.resize(1 << nu_aux, 0);
+        let digest = hash_direct_commit(&z, &aux);
+        Ok((DirectCommit { digest }, DirectProof { z, aux }))
     }
 
     fn prove_opening(
@@ -118,8 +111,7 @@ impl CompletionPcsProver<F> for DirectUnitPcs {
         _commitment: &Self::Commitment,
         hint: Self::OpeningHint,
         _r_z: &[F],
-        _v_z_lo: F,
-        _v_z_hi: F,
+        _v_z: F,
         _r_aux: &[F],
         _v_aux: F,
         _session_tag: &[u8; 32],
@@ -129,9 +121,16 @@ impl CompletionPcsProver<F> for DirectUnitPcs {
 }
 
 #[test]
-fn limb_split_exact_across_boundaries() {
-    for val in [
-        0i32,
+fn completion_sources_cover_signed_response_and_auxiliary_bounds() {
+    let z = CompletionZ31::committed_source_contract().unwrap();
+    let aux = CompletionAux2::committed_source_contract().unwrap();
+    const CAP: i32 = (1 << 30) - 1;
+    assert_eq!(z.decomposition().log_commit_bound, 31);
+    assert_eq!(aux.decomposition().log_commit_bound, 2);
+    assert_eq!(z.class(), aux.class());
+
+    let values = [
+        0,
         1,
         -1,
         32767,
@@ -143,17 +142,27 @@ fn limb_split_exact_across_boundaries() {
         -65536,
         100_000_000,
         -100_000_000,
-        (1 << 30) - 1,
-        -((1 << 30) - 1),
-    ] {
-        let (lo, hi) = split_i32_to_i16_limbs(val).unwrap();
-        assert_eq!(i32::from(lo) + (i32::from(hi) << 16), val);
-        let f_recon =
-            F::from_i64(i64::from(lo)) + F::from_u64(LIMB_RADIX_U64) * F::from_i64(i64::from(hi));
-        assert_eq!(f_recon, F::from_i64(i64::from(val)));
+        CAP,
+        -CAP,
+    ];
+    for &value in &values {
+        assert_eq!(
+            crate::secret::field_from_i64_ct::<F>(i64::from(value)),
+            F::from_i32(value)
+        );
     }
-    assert!(split_i32_to_i16_limbs(1 << 30).is_err());
-    assert!(split_i32_to_i16_limbs(-(1 << 30)).is_err());
+    let projection = akita_projection::ProjectionPlan::select(10, 1 << 62, CAP as u64, 40).unwrap();
+    let (_, squared_norm) = project_and_l2_sq_i32(&projection, [0; 32], &values).unwrap();
+    assert_eq!(
+        squared_norm,
+        values
+            .iter()
+            .map(|&v| i64::from(v).pow(2) as u128)
+            .sum::<u128>()
+    );
+    for outside in [CAP + 1, -CAP - 1] {
+        assert!(project_and_l2_sq_i32(&projection, [0; 32], &[outside]).is_err());
+    }
 }
 
 #[test]
@@ -438,9 +447,7 @@ fn ct_g_violation_is_rejected_by_completion_verifier() {
     };
     verify(&proof).expect("honest proof");
     let g0_idx = wit_layout.pad_offset + pad_setup.params().mask_g_scalar_offset(0, 0);
-    let (lo, hi) = split_i32_to_i16_limbs(sigma_out.z[g0_idx] + 1).unwrap();
-    proof.opening_proof.z_lo[g0_idx] = lo;
-    proof.opening_proof.z_hi[g0_idx] = hi;
+    proof.opening_proof.z[g0_idx] += 1;
     assert!(matches!(verify(&proof), Err(AkitaError::InvalidProof)));
 
     // The changed response also fails the fused polynomial identity when the

@@ -22,17 +22,37 @@ pub(super) fn apply_linear_map_n_i32<F: Field + CanonicalEncoding>(
     if let Some(a) = anchor {
         let block_w_len = a.cols_a() * a.ring_dim();
         let block_t_len = a.n_a() * a.outer_digits() * a.ring_dim();
-        for blk in 0..a.live_blocks() {
-            let w_blk = &v_full[layout.w_k_offset + blk * block_w_len
-                ..layout.w_k_offset + (blk + 1) * block_w_len];
-            let t_blk = &v_full[layout.t_hat_a_offset + blk * block_t_len
-                ..layout.t_hat_a_offset + (blk + 1) * block_t_len];
-            let aw = SecretFields::new(a.apply_a_a_block_i32(w_blk)?);
-            let gt = SecretFields::new(a.apply_g_outer_block_i32(t_blk)?);
-            for (&lhs, &rhs) in aw.iter().zip(gt.iter()) {
-                f.push(lhs - rhs);
+        let image_len = a.n_a() * a.ring_dim();
+        f.resize(layout.f_a_len, F::zero());
+        let apply_block = |(blk, dst): (usize, &mut [F])| -> Result<(), AkitaError> {
+            let w_start = layout.w_k_offset + blk * block_w_len;
+            let t_start = layout.t_hat_a_offset + blk * block_t_len;
+            let aw =
+                SecretFields::new(a.apply_a_a_block_i32(&v_full[w_start..w_start + block_w_len])?);
+            let gt = SecretFields::new(
+                a.apply_g_outer_block_i32(&v_full[t_start..t_start + block_t_len])?,
+            );
+            for ((dest, &lhs), &rhs) in dst.iter_mut().zip(aw.iter()).zip(gt.iter()) {
+                *dest = lhs - rhs;
             }
+            Ok(())
+        };
+        #[cfg(feature = "parallel")]
+        if a.live_blocks() > 1 && akita_constant_time::in_secret_pool() {
+            use rayon::prelude::*;
+            f.par_chunks_exact_mut(image_len)
+                .enumerate()
+                .try_for_each(apply_block)?;
+        } else {
+            f.chunks_exact_mut(image_len)
+                .enumerate()
+                .try_for_each(apply_block)?;
         }
+        #[cfg(not(feature = "parallel"))]
+        f.chunks_exact_mut(image_len)
+            .enumerate()
+            .try_for_each(apply_block)?;
+
         let b_input = &v_full[layout.t_hat_a_offset..layout.pad_offset];
         let b_out = SecretFields::new(a.apply_b_a_i32(b_input)?);
         f.extend_from_slice(&b_out);
@@ -176,6 +196,8 @@ where
                 _ => zero_r64,
             });
 
+            let pads_s =
+                PadRingValues::new(pad_setup, &s_i32[layout.pad_offset..][..layout.pad_len]);
             let mut xs_one = SecretRings(Vec::with_capacity(quadratic.product_pairs.len()));
             let mut ys_one = SecretRings(Vec::with_capacity(quadratic.product_pairs.len()));
             let mut h_ring = SecretRing(
@@ -186,29 +208,14 @@ where
                 }),
             );
             for pair in &quadratic.product_pairs {
-                let (x_s, y_s) = eval_pair_xy_r64(
-                    pair,
-                    one_r64,
-                    &s_i32,
-                    layout,
-                    anchor_setup,
-                    anchor_mle_s.0,
-                    pad_setup,
-                );
+                let (x_s, y_s) = eval_pair_xy_r64(pair, one_r64, anchor_mle_s.0, &pads_s);
                 let prod = SecretRing(x_s * y_s);
                 h_ring.0 +=
                     CyclotomicRing::from_coefficients(prod.0.coefficients().map(|v| v * pair.mu));
                 xs_one.0.push(x_s);
                 ys_one.0.push(y_s);
             }
-            h_ring.0 += eval_lambda_tot_r64(
-                &quadratic,
-                &s_i32,
-                layout,
-                anchor_setup,
-                anchor_mle_s.0,
-                pad_setup,
-            );
+            h_ring.0 += eval_lambda_tot_r64(&quadratic, anchor_mle_s.0, &pads_s);
 
             let valid_relation = h_ring.0.coefficients()[0].is_zero();
             let l_s_ring = SecretRing(CyclotomicRing::<F, CHALLENGE_RING_DIM>::from_coefficients(
@@ -283,18 +290,12 @@ where
                 _ => zero_r64,
             });
 
+            let pads_y =
+                PadRingValues::new(pad_setup, &y_full[layout.pad_offset..][..layout.pad_len]);
             let mut e0_ring = SecretRing(l_y_ring);
             let mut e1_ring = SecretRing(l_s_ring.0);
             for (idx, pair) in quadratic.product_pairs.iter().enumerate() {
-                let (x_y, y_y) = eval_pair_xy_r64(
-                    pair,
-                    zero_r64,
-                    &y_full,
-                    layout,
-                    anchor_setup,
-                    anchor_mle_y.0,
-                    pad_setup,
-                );
+                let (x_y, y_y) = eval_pair_xy_r64(pair, zero_r64, anchor_mle_y.0, &pads_y);
                 let x_y = SecretRing(x_y);
                 let y_y = SecretRing(y_y);
                 let q0_term = SecretRing(x_y.0 * y_y.0);
@@ -305,14 +306,7 @@ where
                 e1_ring.0 +=
                     CyclotomicRing::from_coefficients(b_term.0.coefficients().map(|v| v * pair.mu));
             }
-            e1_ring.0 += eval_lambda_tot_r64(
-                &quadratic,
-                &y_full,
-                layout,
-                anchor_setup,
-                anchor_mle_y.0,
-                pad_setup,
-            );
+            e1_ring.0 += eval_lambda_tot_r64(&quadratic, anchor_mle_y.0, &pads_y);
 
             // 3. Form V = (f, E_0, E_1, h), Bin(V), t_D = A_D Bin(V), and cm(t_D).
             let mut v_first_msg = SecretFields::new(Vec::with_capacity(layout.v_len));
@@ -380,25 +374,34 @@ where
             continue;
         };
 
+        // Challenge taps are public after the Fiat-Shamir work gate.
+        let taps: Vec<_> = challenge
+            .positions
+            .iter()
+            .map(|&pos| pos as u8)
+            .zip(challenge.coeffs.iter().copied())
+            .filter(|&(_, sign)| sign != 0)
+            .collect();
         let accepted = run_secret(|| -> Result<_, WhiteoutProverError> {
             let (y_full, _e0_ring, _e1_ring, v_first_msg, bin_v, compression_witness) =
                 attempt_secrets;
-            let c_dense = sparse_challenge_to_dense_r64(&challenge);
             let mut shift_full = Zeroizing::new(vec![0i32; layout.n_z]);
+            let (anchor_digits, pad_digits) = s_i8.split_at(layout.pad_offset);
+            let (anchor_shift, pad_shift) = shift_full.split_at_mut(layout.pad_offset);
             if let Some(a_setup) = anchor_setup {
-                let anchor_shift = Zeroizing::new(mul_r64_challenge_on_rd_i8(
-                    &c_dense,
+                super::ring::mul_challenge_into(
+                    &taps,
                     a_setup.ring_dim(),
-                    &s_i8[..layout.pad_offset],
-                ));
-                shift_full[..layout.pad_offset].copy_from_slice(&anchor_shift);
+                    anchor_digits,
+                    anchor_shift,
+                );
             }
-            let pad_shift = Zeroizing::new(mul_r64_challenge_on_rd_i8(
-                &c_dense,
+            super::ring::mul_challenge_into(
+                &taps,
                 pad_setup.params().ring_dim,
-                &s_i8[layout.pad_offset..],
-            ));
-            shift_full[layout.pad_offset..].copy_from_slice(&pad_shift);
+                pad_digits,
+                pad_shift,
+            );
 
             // Gaussian output is bounded by the finite proposal support and
             // sigma <= 2^26. The shift is bounded by 128 times the challenge L1 norm.
@@ -449,17 +452,10 @@ where
                 ),
                 _ => zero_r64,
             });
+            let pads_z = PadRingValues::new(pad_setup, &z[layout.pad_offset..][..layout.pad_len]);
             let mut unreduced_lhs = SecretFields::new([F::zero(); 2 * CHALLENGE_RING_DIM - 1]);
             for pair in &quadratic.product_pairs {
-                let (x_z, y_z) = eval_pair_xy_r64(
-                    pair,
-                    c_ring,
-                    &z,
-                    layout,
-                    anchor_setup,
-                    anchor_mle_z.0,
-                    pad_setup,
-                );
+                let (x_z, y_z) = eval_pair_xy_r64(pair, c_ring, anchor_mle_z.0, &pads_z);
                 let x_z = SecretRing(x_z);
                 let y_z = SecretRing(y_z);
                 add_unreduced_r64_poly_mul(
@@ -487,14 +483,7 @@ where
                 let l_z = CyclotomicRing::<F, CHALLENGE_RING_DIM>::from_coefficients(
                     pad_setup.apply_l_i32(z_salt)?,
                 );
-                let lam_z = eval_lambda_tot_r64(
-                    &quadratic,
-                    &z,
-                    layout,
-                    anchor_setup,
-                    anchor_mle_z.0,
-                    pad_setup,
-                );
+                let lam_z = eval_lambda_tot_r64(&quadratic, anchor_mle_z.0, &pads_z);
                 let c_sq = c_ring * c_ring;
                 let kappa_c_sq = CyclotomicRing::from_coefficients(
                     c_sq.coefficients().map(|v| v * quadratic.kappa_const),

@@ -1,6 +1,6 @@
 use super::*;
 #[cfg(feature = "prover")]
-use crate::pad_commit::apply_ring_mat_i32;
+use crate::pad_commit::apply_ring_matrix;
 
 mod matrix;
 use matrix::{AnchorMatrixFixed, AnchorMatrixImpl};
@@ -220,13 +220,13 @@ impl<F: Field + CanonicalEncoding> ResidualAnchorSetup<F> {
     pub fn apply_a_a_block_i32(&self, block: &[i32]) -> Result<Vec<F>, AkitaError> {
         match &self.matrix {
             AnchorMatrixImpl::D128(m) => {
-                apply_ring_mat_i32(&m.a_ntt, m.n_a, m.cols_a, &m.crt_params, block)
+                apply_ring_matrix(&m.a_ntt, m.n_a, m.cols_a, &m.crt_params, block)
             }
             AnchorMatrixImpl::D256(m) => {
-                apply_ring_mat_i32(&m.a_ntt, m.n_a, m.cols_a, &m.crt_params, block)
+                apply_ring_matrix(&m.a_ntt, m.n_a, m.cols_a, &m.crt_params, block)
             }
             AnchorMatrixImpl::D512(m) => {
-                apply_ring_mat_i32(&m.a_ntt, m.n_a, m.cols_a, &m.crt_params, block)
+                apply_ring_matrix(&m.a_ntt, m.n_a, m.cols_a, &m.crt_params, block)
             }
         }
     }
@@ -266,13 +266,13 @@ impl<F: Field + CanonicalEncoding> ResidualAnchorSetup<F> {
     pub fn apply_b_a_i32(&self, t_hat_and_r_a: &[i32]) -> Result<Vec<F>, AkitaError> {
         match &self.matrix {
             AnchorMatrixImpl::D128(m) => {
-                apply_ring_mat_i32(&m.b_ntt, m.n_b, m.cols_b, &m.crt_params, t_hat_and_r_a)
+                apply_ring_matrix(&m.b_ntt, m.n_b, m.cols_b, &m.crt_params, t_hat_and_r_a)
             }
             AnchorMatrixImpl::D256(m) => {
-                apply_ring_mat_i32(&m.b_ntt, m.n_b, m.cols_b, &m.crt_params, t_hat_and_r_a)
+                apply_ring_matrix(&m.b_ntt, m.n_b, m.cols_b, &m.crt_params, t_hat_and_r_a)
             }
             AnchorMatrixImpl::D512(m) => {
-                apply_ring_mat_i32(&m.b_ntt, m.n_b, m.cols_b, &m.crt_params, t_hat_and_r_a)
+                apply_ring_matrix(&m.b_ntt, m.n_b, m.cols_b, &m.crt_params, t_hat_and_r_a)
             }
         }
     }
@@ -471,7 +471,7 @@ pub struct ResidualAnchorCommitment<F> {
 
 /// Prover-side secret witness data for the Akita cut-level residual anchor.
 #[cfg(feature = "prover")]
-pub struct ResidualAnchorWitness<F> {
+pub struct ResidualAnchorWitness<F: Field> {
     /// Cut-level witness `w_k` digits.
     pub w_k: Zeroizing<Vec<i8>>,
     /// Inner commitment digits `t_hat_a`.
@@ -496,5 +496,12 @@ impl<F: Field + CanonicalEncoding> ResidualAnchorWitness<F> {
             u_a_raw: opening.residual_commitment,
             u_a_compression_witness: opening.u_a_compression_witness,
         }
+    }
+}
+
+#[cfg(feature = "prover")]
+impl<F: Field> Drop for ResidualAnchorWitness<F> {
+    fn drop(&mut self) {
+        crate::secret::wipe_fields(&mut self.u_a_raw);
     }
 }

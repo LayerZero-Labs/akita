@@ -25,17 +25,31 @@ fn eval_verifier_linear_weights<F: Field + CanonicalEncoding>(
         let block_w_len = a_setup.cols_a() * a_setup.ring_dim();
         let block_t_len = a_setup.n_a() * a_setup.outer_digits() * a_setup.ring_dim();
         let block_fa_len = a_setup.n_a() * a_setup.ring_dim();
-        for blk in 0..a_setup.live_blocks() {
+        let eval_block = |blk| -> Result<F, AkitaError> {
             let w_fa_blk = &batch.eta_w
                 [rows.fa_start + blk * block_fa_len..rows.fa_start + (blk + 1) * block_fa_len];
-            a_z_eval += a_setup.eval_a_a_transpose_mle_le(
+            let inner = a_setup.eval_a_a_transpose_mle_le(
                 w_fa_blk,
                 layout.w_k_offset + blk * block_w_len,
                 r_z,
             )?;
             let g_t = a_setup.eval_g_outer_transpose(w_fa_blk)?;
-            a_z_eval -= eval_segment_mle_le(layout.t_hat_a_offset + blk * block_t_len, &g_t, r_z);
-        }
+            Ok(inner - eval_segment_mle_le(layout.t_hat_a_offset + blk * block_t_len, &g_t, r_z))
+        };
+        let blocks = 0..a_setup.live_blocks();
+        #[cfg(feature = "parallel")]
+        let block_sum = {
+            use rayon::prelude::*;
+            blocks
+                .into_par_iter()
+                .map(eval_block)
+                .try_reduce(F::zero, |a, b| Ok(a + b))?
+        };
+        #[cfg(not(feature = "parallel"))]
+        let block_sum = blocks
+            .map(eval_block)
+            .try_fold(F::zero(), |a, b| b.map(|b| a + b))?;
+        a_z_eval += block_sum;
         let w_fb = &batch.eta_w[rows.fb_start..rows.fb_start + layout.f_b_len];
         a_z_eval += a_setup.eval_b_a_transpose_mle_le(w_fb, layout.t_hat_a_offset, r_z)?;
     }
@@ -52,74 +66,39 @@ fn eval_verifier_linear_weights<F: Field + CanonicalEncoding>(
         r_z,
     )?;
 
-    // Lambda_tot(z) lift weights on pads:
-    a_z_eval += eval_pad_terms_adjoint_mle_le(
-        pad_setup,
-        layout.pad_offset,
-        &quadratic.total_pad_weights,
-        batch.w_lam_r64,
-        r_z,
-    );
-    // Mask g(z_p):
-    let radix = F::from_u64(16);
-    {
-        let mut power = F::one();
-        for h in 0..PAD_DIGITS_PER_SCALAR {
-            let mut plane = F::zero();
-            for t in 0..CHALLENGE_RING_DIM {
-                let idx = layout.pad_offset + pad_setup.params().mask_g_scalar_offset(h, t);
-                plane += batch.w_lam_r64.coefficients()[t] * eq_eval_le_index(r_z, idx);
-            }
-            a_z_eval += power * plane;
-            power *= radix;
-        }
-    }
-    // Scalarity rows:
-    let c_ring = sparse_challenge_to_ring::<F>(challenge);
-    let neg_c = CyclotomicRing::from_coefficients(c_ring.coefficients().map(|v| -v));
-    for (op_idx, scal_mult) in quadratic.scalarity_multipliers.iter().enumerate() {
-        let adj = r64_eval_adjoint_weights(neg_c * *scal_mult, batch.alpha_pows);
-        let mut power = F::one();
-        for h in 0..PAD_DIGITS_PER_SCALAR {
-            let scale = batch.w_lift * power;
-            let mut plane = F::zero();
-            for (t, &weight) in adj.iter().enumerate() {
-                let idx =
-                    layout.pad_offset + pad_setup.params().const_op_scalar_offset(op_idx, h, t);
-                plane += weight * eq_eval_le_index(r_z, idx);
-            }
-            a_z_eval += scale * plane;
-            power *= radix;
-        }
-    }
-    // Product Row U on const_ops:
-    for (op_idx, &op_scale) in batch.u_const_op_scales.iter().enumerate() {
-        if op_scale.is_zero() {
-            continue;
-        }
-        let mut power = F::one();
-        for h in 0..PAD_DIGITS_PER_SCALAR {
-            let scale = op_scale * power;
-            let mut plane = F::zero();
-            for t in 0..CHALLENGE_RING_DIM {
-                let idx =
-                    layout.pad_offset + pad_setup.params().const_op_scalar_offset(op_idx, h, t);
-                plane += batch.alpha_pows.coefficients()[t] * eq_eval_le_index(r_z, idx);
-            }
-            a_z_eval += scale * plane;
-            power *= radix;
-        }
-    }
-    // Product Row W on pads:
-    if !batch.y_pad_weights.is_empty() {
-        a_z_eval += eval_pad_terms_adjoint_mle_le(
-            pad_setup,
-            layout.pad_offset,
-            &batch.y_pad_weights,
-            batch.w_y_r64,
-            r_z,
-        );
-    }
+    let pad = pad_setup.params();
+    let pad_adjoint = PadAdjoint::new(pad, layout.pad_offset, r_z);
+    a_z_eval += pad_adjoint.eval_terms(pad_setup, &quadratic.total_pad_weights, batch.w_lam_r64);
+    a_z_eval += pad_adjoint.scalar_radix(pad.mask_g_scalar_offset(0, 0))
+        * pad_adjoint.lane_dot(batch.w_lam_r64.coefficients());
+
+    let neg_c = -sparse_challenge_to_ring::<F>(challenge);
+    let u_dot = pad_adjoint.lane_dot(batch.alpha_pows.coefficients());
+    let eval_operand = |(op_idx, &multiplier): (usize, &CyclotomicRing<F, CHALLENGE_RING_DIM>)| {
+        let adj = r64_eval_adjoint_weights(neg_c * multiplier, batch.alpha_pows);
+        let scalar = pad_adjoint.scalar_radix(pad.const_op_scalar_offset(op_idx, 0, 0));
+        scalar
+            * (batch.w_lift * pad_adjoint.lane_dot(&adj) + batch.u_const_op_scales[op_idx] * u_dot)
+    };
+    let operands = &quadratic.scalarity_multipliers;
+    #[cfg(feature = "parallel")]
+    let operands = {
+        use rayon::prelude::*;
+        operands
+            .par_iter()
+            .enumerate()
+            .with_min_len(4)
+            .map(eval_operand)
+            .reduce(F::zero, |a, b| a + b)
+    };
+    #[cfg(not(feature = "parallel"))]
+    let operands = operands
+        .iter()
+        .enumerate()
+        .map(eval_operand)
+        .fold(F::zero(), |a, b| a + b);
+    a_z_eval += operands;
+    a_z_eval += pad_adjoint.eval_terms(pad_setup, &batch.y_pad_weights, batch.w_y_r64);
 
     // Anchor w_k evaluation claims (O(nu_z + d_a)!):
     if let (Some(a_setup), Some(a_cm)) = (anchor_setup, anchor_cm) {
@@ -196,7 +175,7 @@ fn eval_verifier_linear_weights<F: Field + CanonicalEncoding>(
 ///
 /// Enforces the exact Fiat-Shamir transcript order, fail-fast integer projection
 /// bounds, succinct verifier evaluation of `(A_z_lin(r_z), A_aux_lin(r_aux))`,
-/// exact limb recombination `v_z == v_z_lo + 2^16 * v_z_hi`, and unified clear
+/// and unified clear
 /// Akita multi-group opening verification.
 #[allow(clippy::too_many_arguments)]
 pub fn verify_completion<F, T, Pcs>(
@@ -363,21 +342,14 @@ where
         },
     )?;
 
-    // 6. Absorb and check exact limb recombination v_z == v_z_lo + 2^16 * v_z_hi!
-    transcript.append_values(&[proof.v_z_lo, proof.v_z_hi]);
-    if proof.v_z_lo + F::from_u64(LIMB_RADIX_U64) * proof.v_z_hi != fused_verif.v_z {
-        return Err(AkitaError::InvalidProof);
-    }
-
-    // 7. Derive 32-byte session tag and verify ONE unified clear Akita opening!
+    // 6. Open the evaluations already absorbed by the fused sumcheck.
     let session_tag = derive_32_byte_seed::<F, _>(transcript)?;
     pcs.verify_opening(
         &proof.root_commitment,
         nu_z,
         nu_aux,
         &fused_verif.r_z,
-        proof.v_z_lo,
-        proof.v_z_hi,
+        fused_verif.v_z,
         &fused_verif.r_aux,
         fused_verif.v_aux,
         &proof.opening_proof,

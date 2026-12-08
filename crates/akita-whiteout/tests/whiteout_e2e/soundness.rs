@@ -142,12 +142,12 @@ fn tampering_soundness_every_check_rejects() {
         p.completion.fused_sumcheck.round_polys[0][0] += F::one();
         assert!(try_verify(&pad_cm, &relation, &p).is_err());
 
-        // 9. Tamper v_z_lo and v_z_hi
+        // 9. Tamper the two fused terminal evaluations
         let mut p = honest_proof.clone();
-        p.completion.v_z_lo += F::one();
+        p.completion.fused_sumcheck.v_z += F::one();
         assert!(try_verify(&pad_cm, &relation, &p).is_err());
         let mut p = honest_proof.clone();
-        p.completion.v_z_hi += F::one();
+        p.completion.fused_sumcheck.v_aux += F::one();
         assert!(try_verify(&pad_cm, &relation, &p).is_err());
 
         // 10. Tamper completion opening proof bytes

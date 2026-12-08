@@ -1,5 +1,5 @@
 use super::*;
-#[cfg(all(feature = "parallel", feature = "prover"))]
+#[cfg(feature = "parallel")]
 use rayon::prelude::*;
 
 /// Dimension-dispatched storage for `A_p` (`rank_p × total_cols`) and
@@ -40,19 +40,13 @@ impl<F: Field + CanonicalEncoding, const D: usize> PadMatrixFixed<F, D> {
             .chunks_exact(D)
             .map(CyclotomicRing::from_slice)
             .collect();
-        let a_p_ntt: Vec<_> = a_p_rings
-            .iter()
-            .map(|r| CyclotomicCrtNtt::from_ring(r, &crt_params))
-            .collect();
+        let a_p_ntt = prepare_ring_matrix(&a_p_rings, &crt_params);
 
         let a_extra_rings: Vec<CyclotomicRing<F, D>> = a_extra_flat
             .chunks_exact(D)
             .map(CyclotomicRing::from_slice)
             .collect();
-        let a_extra_ntt: Vec<_> = a_extra_rings
-            .iter()
-            .map(|r| CyclotomicCrtNtt::from_ring(r, &crt_params))
-            .collect();
+        let a_extra_ntt = prepare_ring_matrix(&a_extra_rings, &crt_params);
 
         Ok(Self {
             rank_p,
@@ -67,39 +61,17 @@ impl<F: Field + CanonicalEncoding, const D: usize> PadMatrixFixed<F, D> {
     }
 
     pub(super) fn apply_a_p_i8(&self, witness_digits: &[i8]) -> Result<Vec<F>, AkitaError> {
-        let expected = self.total_cols * D;
-        if witness_digits.len() != expected {
-            return Err(AkitaError::InvalidSize {
-                expected,
-                actual: witness_digits.len(),
-            });
-        }
-        let mut accumulators =
-            vec![CyclotomicCrtNtt::<i32, Q128_NUM_PRIMES, D>::zero(); self.rank_p];
-        let mut col_ntt = CyclotomicCrtNtt::<i32, Q128_NUM_PRIMES, D>::zero();
-        for (col_idx, chunk) in witness_digits.chunks_exact(D).enumerate() {
-            let coeffs: [i32; D] = core::array::from_fn(|i| i32::from(chunk[i]));
-            col_ntt.assign_centered_i32_ct(&coeffs, &self.crt_params);
-            for (row_idx, acc) in accumulators.iter_mut().enumerate() {
-                acc.add_assign_pointwise_mul(
-                    &self.a_p_ntt[row_idx * self.total_cols + col_idx],
-                    &col_ntt,
-                    &self.crt_params,
-                );
-            }
-        }
-        let mut out = Vec::with_capacity(self.rank_p * D);
-        for acc in &mut accumulators {
-            let ring = acc.to_ring_ct::<F>(&self.crt_params);
-            out.extend_from_slice(ring.coefficients());
-            acc.wipe();
-        }
-        col_ntt.wipe();
-        Ok(out)
+        apply_ring_matrix(
+            &self.a_p_ntt,
+            self.rank_p,
+            self.total_cols,
+            &self.crt_params,
+            witness_digits,
+        )
     }
 
     pub(super) fn apply_a_p_i32(&self, witness_coords: &[i32]) -> Result<Vec<F>, AkitaError> {
-        apply_ring_mat_i32(
+        apply_ring_matrix(
             &self.a_p_ntt,
             self.rank_p,
             self.total_cols,
@@ -112,52 +84,31 @@ impl<F: Field + CanonicalEncoding, const D: usize> PadMatrixFixed<F, D> {
         &self,
         salt_coords: &[i32],
     ) -> Result<[F; CHALLENGE_RING_DIM], AkitaError> {
-        let expected = self.salt_cols * D;
-        if salt_coords.len() != expected {
-            return Err(AkitaError::InvalidSize {
-                expected,
-                actual: salt_coords.len(),
-            });
-        }
-        let mut acc = CyclotomicCrtNtt::<i32, Q128_NUM_PRIMES, D>::zero();
-        let mut col_ntt = CyclotomicCrtNtt::<i32, Q128_NUM_PRIMES, D>::zero();
-        for (col_idx, chunk) in salt_coords.chunks_exact(D).enumerate() {
-            let coeffs: [i32; D] = core::array::from_fn(|i| chunk[i]);
-            col_ntt.assign_centered_i32_ct(&coeffs, &self.crt_params);
-            acc.add_assign_pointwise_mul(&self.a_extra_ntt[col_idx], &col_ntt, &self.crt_params);
-        }
-        let full = acc.to_ring_ct::<F>(&self.crt_params);
-        acc.wipe();
-        col_ntt.wipe();
-        let stride = D / CHALLENGE_RING_DIM;
-        let coeffs = full.coefficients();
-        Ok(core::array::from_fn(|t| coeffs[t * stride]))
+        self.apply_l(salt_coords)
     }
 
     pub(super) fn apply_l_i8(
         &self,
         salt_digits: &[i8],
     ) -> Result<[F; CHALLENGE_RING_DIM], AkitaError> {
-        let expected = self.salt_cols * D;
-        if salt_digits.len() != expected {
-            return Err(AkitaError::InvalidSize {
-                expected,
-                actual: salt_digits.len(),
-            });
-        }
-        let mut acc = CyclotomicCrtNtt::<i32, Q128_NUM_PRIMES, D>::zero();
-        let mut col_ntt = CyclotomicCrtNtt::<i32, Q128_NUM_PRIMES, D>::zero();
-        for (col_idx, chunk) in salt_digits.chunks_exact(D).enumerate() {
-            let coeffs: [i32; D] = core::array::from_fn(|i| i32::from(chunk[i]));
-            col_ntt.assign_centered_i32_ct(&coeffs, &self.crt_params);
-            acc.add_assign_pointwise_mul(&self.a_extra_ntt[col_idx], &col_ntt, &self.crt_params);
-        }
-        let full = acc.to_ring_ct::<F>(&self.crt_params);
-        acc.wipe();
-        col_ntt.wipe();
+        self.apply_l(salt_digits)
+    }
+
+    fn apply_l<T: Copy + Into<i32> + Sync>(
+        &self,
+        coords: &[T],
+    ) -> Result<[F; CHALLENGE_RING_DIM], AkitaError> {
+        let full = apply_ring_matrix::<F, _, D>(
+            &self.a_extra_ntt,
+            1,
+            self.salt_cols,
+            &self.crt_params,
+            coords,
+        )?;
+        #[cfg(feature = "prover")]
+        let full = crate::secret::SecretFields::new(full);
         let stride = D / CHALLENGE_RING_DIM;
-        let coeffs = full.coefficients();
-        Ok(core::array::from_fn(|t| coeffs[t * stride]))
+        Ok(core::array::from_fn(|t| full[t * stride]))
     }
 
     pub(super) fn eval_a_p_transpose(&self, row_weights: &[F]) -> Result<Vec<F>, AkitaError> {
@@ -249,14 +200,31 @@ impl<F: Field + CanonicalEncoding, const D: usize> PadMatrixFixed<F, D> {
     }
 }
 
+/// Prepare each public matrix entry independently, preserving row-major order.
+pub(crate) fn prepare_ring_matrix<F: Field + CanonicalEncoding, const D: usize>(
+    rings: &[CyclotomicRing<F, D>],
+    params: &CrtNttParamSet<i32, Q128_NUM_PRIMES, D>,
+) -> Vec<CyclotomicCrtNtt<i32, Q128_NUM_PRIMES, D>> {
+    let prepare = |ring: &CyclotomicRing<F, D>| CyclotomicCrtNtt::from_ring(ring, params);
+    #[cfg(feature = "parallel")]
+    if rings.len() >= 32 {
+        return rings.par_iter().with_min_len(16).map(prepare).collect();
+    }
+    rings.iter().map(prepare).collect()
+}
+
 /// Multiply a row-major ring matrix by signed coordinates using constant-time
 /// NTT transforms and centered reconstruction.
-pub(crate) fn apply_ring_mat_i32<F: Field + CanonicalEncoding, const D: usize>(
+pub(crate) fn apply_ring_matrix<
+    F: Field + CanonicalEncoding,
+    T: Copy + Into<i32> + Sync,
+    const D: usize,
+>(
     matrix: &[CyclotomicCrtNtt<i32, Q128_NUM_PRIMES, D>],
     rows: usize,
     cols: usize,
     params: &CrtNttParamSet<i32, Q128_NUM_PRIMES, D>,
-    coords: &[i32],
+    coords: &[T],
 ) -> Result<Vec<F>, AkitaError> {
     let expected = cols * D;
     if coords.len() != expected {
@@ -266,12 +234,19 @@ pub(crate) fn apply_ring_mat_i32<F: Field + CanonicalEncoding, const D: usize>(
         });
     }
 
-    let accumulate = |start_col: usize, input: &[i32]| {
+    let accumulate = |start_col: usize, input: &[T]| {
         let mut accs = vec![CyclotomicCrtNtt::<i32, Q128_NUM_PRIMES, D>::zero(); rows];
         let mut col_ntt = CyclotomicCrtNtt::<i32, Q128_NUM_PRIMES, D>::zero();
         for (col, chunk) in (start_col..).zip(input.chunks_exact(D)) {
-            let coeffs = core::array::from_fn(|i| chunk[i]);
+            let mut coeffs = core::array::from_fn(|i| chunk[i].into());
             col_ntt.assign_centered_i32_ct(&coeffs, params);
+            #[cfg(feature = "prover")]
+            {
+                use zeroize::Zeroize;
+                coeffs.zeroize();
+            }
+            #[cfg(not(feature = "prover"))]
+            let _ = &mut coeffs;
             for (row, acc) in accs.iter_mut().enumerate() {
                 acc.add_assign_pointwise_mul(&matrix[row * cols + col], &col_ntt, params);
             }

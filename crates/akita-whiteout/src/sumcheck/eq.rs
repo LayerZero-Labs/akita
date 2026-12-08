@@ -78,17 +78,15 @@ pub fn eval_suffix_eq_mle<F: Field>(num_vars: usize, active_len: usize, tau: &[F
 
 /// Split-equality table representing `eq_LE(point, idx) = lo[idx & mask] * hi[idx >> lo_bits]`
 /// using `O(2^{n/2})` memory (never `O(2^n)`).
-#[cfg(feature = "prover")]
-pub(super) struct SplitEqLe<F: Field> {
+pub(crate) struct SplitEqLe<F: Field> {
     lo_bits: usize,
     lo_mask: usize,
     lo: Vec<F>,
     hi: Vec<F>,
 }
 
-#[cfg(feature = "prover")]
 impl<F: Field> SplitEqLe<F> {
-    pub(super) fn new(point: &[F]) -> Self {
+    pub(crate) fn new(point: &[F]) -> Self {
         let lo_bits = point.len() / 2;
         let lo = eq_table_le(&point[..lo_bits]);
         let hi = eq_table_le(&point[lo_bits..]);
@@ -101,7 +99,7 @@ impl<F: Field> SplitEqLe<F> {
     }
 
     #[inline(always)]
-    pub(super) fn eval(&self, idx: usize) -> F {
+    pub(crate) fn eval(&self, idx: usize) -> F {
         self.lo[idx & self.lo_mask] * self.hi[idx >> self.lo_bits]
     }
 }

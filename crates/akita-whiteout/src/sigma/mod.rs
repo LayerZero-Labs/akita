@@ -114,7 +114,7 @@ pub use quadratic::{
     CompiledResidualQuadratic,
 };
 #[cfg(feature = "prover")]
-pub(crate) use quadratic::{eval_anchor_mle_r64_i32, eval_pair_xy_r64};
+pub(crate) use quadratic::{eval_anchor_mle_r64_i32, eval_pair_xy_r64, PadRingValues};
 #[cfg(feature = "prover")]
 mod prover;
 #[cfg(feature = "prover")]

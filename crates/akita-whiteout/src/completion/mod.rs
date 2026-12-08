@@ -5,10 +5,9 @@
 //! specification with the exact Fiat-Shamir transcript order required by
 //! Theorem `wo:thm:aerie-proj` and Lemma `wo:lem:response-reduction`:
 //!
-//! 1. **Pre-seed commitment fixation**: split raw `z: &[i32]` losslessly into
-//!    balanced `i16` limbs `(Z_lo, Z_hi)` (`z = Z_lo + 2^16 * Z_hi`), commit
-//!    Group 0 `(Z_lo, Z_hi)` (`2^{nu_z}`) and Group 1 `Aux ∈ {-1, 0}` (`2^{nu_aux}`),
-//!    and absorb both root commitments **before** drawing `seed_Pi`.
+//! 1. **Pre-seed commitment fixation**: commit Group 0 `Z` (`2^{nu_z}`)
+//!    and Group 1 `Aux ∈ {-1, 0}` (`2^{nu_aux}`), and absorb both root
+//!    commitments before drawing `seed_Pi`.
 //! 2. **Structured ternary projection & exact squared norm**: draw 32-byte
 //!    `seed_Pi` (0 PoW bits), evaluate `(y_Pi, B_z) = project_and_l2_sq_i32`,
 //!    pack canonically, absorb into transcript, and verify immediately via
@@ -23,10 +22,9 @@
 //!    [`verify_fused_sumcheck`] (2-bit PoW/round), where the verifier evaluates
 //!    `(A_z_lin(r_z), A_aux_lin(r_aux))` succinctly via structured matrix
 //!    adjoints without materializing `O(2^nu)` tables.
-//! 5. **Limb recombination & unified clear Akita opening**: send `(v_z_lo, v_z_hi)`,
-//!    check `v_z == v_z_lo + 2^16 * v_z_hi`, derive a transcript-bound 32-byte
-//!    session tag, and prove/verify ONE unified clear Akita multi-group opening
-//!    for `(Z_lo(r_z) = v_z_lo, Z_hi(r_z) = v_z_hi, Aux(r_aux) = v_aux)`.
+//! 5. **Unified clear Akita opening**: derive a transcript-bound session tag
+//!    after absorbing the fused sumcheck evaluations, then open
+//!    `(Z(r_z) = v_z, Aux(r_aux) = v_aux)`.
 
 use akita_algebra::{CanonicalEncoding, CyclotomicRing, Field};
 use akita_config::CommitmentConfig;
@@ -60,7 +58,7 @@ use crate::sigma::{
     ResidualAnchorSetup, SigmaParams, SigmaWitnessLayout, FIRST_MSG_IMAGE_LEN, QUOTIENT_THETA_LEN,
 };
 #[cfg(feature = "prover")]
-use crate::sigma::{eval_anchor_mle_r64_i32, eval_pair_xy_r64, SigmaProverOutput};
+use crate::sigma::{eval_anchor_mle_r64_i32, eval_pair_xy_r64, PadRingValues, SigmaProverOutput};
 use crate::sumcheck::{
     eq_eval_le, eq_table_le, eval_suffix_eq_mle, verify_fused_sumcheck, verify_product_sumcheck,
     FusedSumcheckInstance, FusedSumcheckProof, ProductSumcheckProof, FUSED_SUMCHECK_POW_BITS,
@@ -123,23 +121,17 @@ pub struct CompletionProof<F, C, P> {
     pub gamma_zeta_nonce: Option<u64>,
     /// Single fused `nu`-round degree-3 sumcheck proof.
     pub fused_sumcheck: FusedSumcheckProof<F>,
-    /// Low `i16` limb evaluation `v_z_lo = Z_lo(r_z)`.
-    pub v_z_lo: F,
-    /// High `i16` limb evaluation `v_z_hi = Z_hi(r_z)`.
-    pub v_z_hi: F,
-    /// Unified clear Akita multi-group opening proof for `(Z_lo, Z_hi, Aux)`.
+    /// Unified clear Akita multi-group opening proof for `(Z, Aux)`.
     pub opening_proof: P,
 }
 
-mod limbs;
-pub(crate) use limbs::eq_eval_le_index;
-#[cfg(feature = "prover")]
-pub use limbs::{eval_i16_mle_le, split_z_to_i16_limbs};
-pub use limbs::{eval_segment_mle_le, split_i32_to_i16_limbs, LIMB_RADIX_U64};
+mod mle;
+pub(crate) use mle::eq_eval_le_index;
+pub use mle::eval_segment_mle_le;
 mod pcs;
 pub use pcs::{
-    AkitaCompletionCommitment, AkitaCompletionProof, AkitaCompletionVerifier, CompletionI16,
-    CompletionPcsVerifier,
+    AkitaCompletionCommitment, AkitaCompletionProof, AkitaCompletionVerifier, CompletionAux2,
+    CompletionPcsVerifier, CompletionZ31,
 };
 #[cfg(feature = "prover")]
 pub use pcs::{AkitaCompletionHint, AkitaCompletionProver, CompletionPcsProver};
@@ -147,8 +139,8 @@ mod weights;
 #[cfg(feature = "prover")]
 use weights::add_pad_terms_adjoint_into;
 use weights::{
-    compute_affine_batch_weights, eval_pad_terms_adjoint_mle_le, AffineBatchWeights,
-    AffineRowLayout, ProdTerminalClaims,
+    compute_affine_batch_weights, AffineBatchWeights, AffineRowLayout, PadAdjoint,
+    ProdTerminalClaims,
 };
 mod adjoint;
 #[cfg(feature = "prover")]

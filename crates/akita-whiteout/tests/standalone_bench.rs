@@ -7,19 +7,17 @@
 //!
 //! Measures real Clear Akita (`OneHot`) vs Whiteout ZK (`TestZkOneHot` +
 //! `TwoLevelBinaryCompression` + `WhiteoutBackend` + real clear Akita
-//! multi-group `CompletionI16` completion):
+//! multi-group completion):
 //! - Proof size in bytes (Clear vs Whiteout ZK with component breakdown),
 //! - Prover wall time (with per-stage breakdown: pad commit, masked prefix,
 //!   Σ-protocol + attempts, completion root commit, projection, product sumcheck,
 //!   linear weights, fused sumcheck, clear Akita opening),
-//! - Single-threaded verifier wall time (Clear vs Whiteout ZK).
+//! - Single-threaded verifier wall time for both proofs and parallel Whiteout verification.
 
-use std::sync::Arc;
 use std::time::Instant;
 
 use akita_config::proof_optimized::fp128::OneHot;
 use akita_config::{policy_of, CommitmentConfig, TrustedScheduleCatalog};
-use akita_cpu_backend::custom_source::SignedBlockPoly;
 use akita_cpu_backend::{CpuBackend, GroupContext, OneHotPoly};
 use akita_error::AkitaError;
 use akita_params::sis::CommittedSourceClass;
@@ -28,7 +26,7 @@ use akita_params::whiteout::{
 };
 use akita_params::{
     BasisMode, ChunkedWitnessCfg, CommittedGroupBatchProfile, PolynomialGroupLayout,
-    PrecommittedGroupProfiles, ScheduleLookupKey,
+    ScheduleLookupKey,
 };
 use akita_pcs::AkitaCommitmentScheme;
 use akita_planner::{find_schedule, find_zk_schedule};
@@ -39,14 +37,15 @@ use akita_whiteout::backend::{
     prove_standalone_zk_opening, verify_standalone_zk_opening, StandaloneZkOpeningProof,
     WhiteoutSetup,
 };
-use akita_whiteout::completion::{
-    AkitaCompletionCommitment, AkitaCompletionHint, AkitaCompletionProof, AkitaCompletionProver,
-    AkitaCompletionVerifier, CompletionI16,
-};
+use akita_whiteout::completion::{AkitaCompletionCommitment, AkitaCompletionProof};
+
+#[path = "support/completion.rs"]
+mod completion_fixture;
 use akita_whiteout::pad_commit::PadCommitmentSetup;
 use akita_whiteout::sigma::{
     FirstMessageCommitSetup, ResidualAnchorSetup, SigmaParams, SigmaWitnessLayout,
 };
+use completion_fixture::{plan_aux_catalog, plan_z_catalog, RealAkitaCompletionHarness};
 use jolt_field::{CanonicalEncoding, Prime128Offset6A23801F as F, Zero};
 use jolt_zk::masking::{AffineRow, CommittedPadsView, OperandShapeDomain, PadIndex};
 use rand_chacha::ChaCha20Rng;
@@ -137,8 +136,7 @@ fn standalone_zk_proof_wire_bytes(
     .filter(|n| n.is_some())
     .count()
         * 8;
-    let proj_and_sc_b =
-        c.packed_projection.len() + prod_sc_b + fused_sc_b + pow_nonces_b + 2 * f_bytes;
+    let proj_and_sc_b = c.packed_projection.len() + prod_sc_b + fused_sc_b + pow_nonces_b;
     let akita_comp_b = c.root_commitment.cm_z_bytes.len()
         + c.root_commitment.cm_aux_bytes.len()
         + c.opening_proof.proof_bytes.len();
@@ -406,100 +404,11 @@ fn bench_case(num_vars: usize, num_polys: usize, cut_level: u32, alpha: f64, rin
     let nu_z = sigma_params.projection_plan.nu_z() as usize;
     let nu_aux = wit_layout.nu_aux;
 
-    // Build real clear Akita completion PCS for (nu_z, nu_aux).
-    let comp_policy = policy_of::<CompletionI16>(chunking);
-    let comp_contract = CompletionI16::committed_source_contract().unwrap();
-    let pre_layout = PolynomialGroupLayout::new(nu_z, 2);
-    let pre_planned = find_schedule(
-        &ScheduleLookupKey::single(pre_layout),
-        comp_contract,
-        &[],
-        &comp_policy,
-        CompletionI16::ring_challenge_config,
-    )
-    .unwrap();
-    let pre_profile = pre_planned.schedule.root.params.own_group().profile;
-    let pre_profiles = CommittedGroupBatchProfile::from_profiles(vec![pre_profile]).unwrap();
-    let joint_planned = find_schedule(
-        &ScheduleLookupKey {
-            root_accumulated_setup_prefix_len: 0,
-            final_group: PolynomialGroupLayout::new(nu_aux, 1),
-            precommitteds: vec![pre_profile],
-        },
-        comp_contract,
-        &[comp_contract],
-        &comp_policy,
-        CompletionI16::ring_challenge_config,
-    )
-    .unwrap();
-    let final_profile = joint_planned.schedule.root.params.own_group().profile;
-    let joint_profiles =
-        CommittedGroupBatchProfile::from_profiles(vec![pre_profile, final_profile]).unwrap();
-    let comp_catalog = TrustedScheduleCatalog::<CompletionI16>::try_from_rows(
-        [
-            (pre_profiles, pre_planned.schedule),
-            (joint_profiles, joint_planned.schedule.clone()),
-        ],
-        chunking,
-    )
-    .unwrap();
-    let comp_scheme = AkitaCommitmentScheme::<CompletionI16>::new(comp_catalog.clone());
-    let comp_setup = comp_scheme.setup_prover(nu_z.max(nu_aux), 3).unwrap();
-    let comp_backend = CpuBackend::<F, F>::new(comp_setup.expanded.clone()).unwrap();
-    let joint_opening_layout = akita_params::OpeningClaimsLayout::from_groups(vec![
-        pre_layout,
-        PolynomialGroupLayout::new(nu_aux, 1),
-    ])
-    .unwrap();
-    let comp_prefix_ids = akita_config::required_setup_prefix_slot_ids_for_schedule(
-        &joint_planned.schedule,
-        &joint_opening_layout,
-    )
-    .unwrap();
-    let comp_prefixes = comp_backend
-        .import_setup_prefixes(&comp_setup.prefix_slots, &comp_prefix_ids)
-        .unwrap();
-    let comp_verifier = Arc::new(
-        comp_scheme
-            .verifier(comp_scheme.setup_verifier(&comp_setup).unwrap())
-            .unwrap(),
-    );
-
-    let comp_cat_clone = comp_catalog.clone();
-    let comp_backend_ref = &comp_backend;
-    let comp_prover_pcs = AkitaCompletionProver::new(
-        Arc::clone(&comp_verifier),
-        comp_setup.expanded.descriptor().clone(),
-        comp_catalog,
-        &comp_backend,
-        &comp_prefixes,
-        move |z_lo, z_hi, aux, nz, na| {
-            let src_z = comp_backend_ref.import_source(vec![
-                SignedBlockPoly::i16(z_lo, nz)?,
-                SignedBlockPoly::i16(z_hi, nz)?,
-            ])?;
-            let out_z = comp_backend_ref.commit(
-                &comp_cat_clone,
-                &src_z,
-                GroupContext::scheduler_without_precommitted_groups(),
-            )?;
-            let pre_p =
-                PrecommittedGroupProfiles::from_profiles(vec![*out_z.committed_group.profile()])?;
-            let src_aux = comp_backend_ref.import_source(vec![SignedBlockPoly::i8(aux, na)?])?;
-            let out_aux = comp_backend_ref.commit(
-                &comp_cat_clone,
-                &src_aux,
-                GroupContext::scheduler_with_precommitted_groups(&pre_p),
-            )?;
-            Ok(AkitaCompletionHint {
-                cm_z: out_z.committed_group,
-                handle_z: out_z.private_handle,
-                cm_aux: out_aux.committed_group,
-                handle_aux: out_aux.private_handle,
-            })
-        },
-    );
-    let comp_verifier_pcs = AkitaCompletionVerifier::new(Arc::clone(&comp_verifier));
+    let cat_z = plan_z_catalog(nu_z, chunking);
+    let cat_aux = plan_aux_catalog(nu_z, nu_aux, chunking, &cat_z);
+    let completion = RealAkitaCompletionHarness::new(nu_z, nu_aux, cat_z, cat_aux);
+    let comp_prover_pcs = completion.prover_pcs();
+    let comp_verifier_pcs = completion.verifier_pcs();
 
     let wo_setup_p = WhiteoutSetup::new(
         pad_setup_p,
@@ -548,6 +457,8 @@ fn bench_case(num_vars: usize, num_polys: usize, cut_level: u32, alpha: f64, rin
     };
     #[cfg(feature = "parallel")]
     let zk_verify_ms = verifier_pool.install(verify_zk);
+    #[cfg(feature = "parallel")]
+    let zk_verify_parallel_ms = verify_zk();
     #[cfg(not(feature = "parallel"))]
     let zk_verify_ms = verify_zk();
 
@@ -575,6 +486,12 @@ fn bench_case(num_vars: usize, num_polys: usize, cut_level: u32, alpha: f64, rin
         zk_total_b as f64 / 1024.0,
         zk_prove_ms,
         zk_verify_ms,
+    );
+    #[cfg(feature = "parallel")]
+    println!(
+        "    ZK verify ({}T)    : {:.2} ms",
+        rayon::current_num_threads(),
+        zk_verify_parallel_ms,
     );
     println!(
         "    ZK proof breakdown : pad_cm+masked={} B, prefix_narg={} B, sigma={} B, proj+sumchecks={} B, completion_akita={} B",

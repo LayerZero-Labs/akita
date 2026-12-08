@@ -1,5 +1,6 @@
 use super::round_zero::eval_round_zero;
 use super::*;
+use crate::secret::field_from_i64_ct;
 
 /// Prove the single fused `nu`-round degree-3 sumcheck using multi-threaded
 /// streaming [`TransposeEvaluator::eval_slab`] in Round 0 (zero `O(2^nu_z)`
@@ -83,8 +84,10 @@ where
         val
     };
 
-    let [y0, y1, y2, y3] =
-        eval_round_zero(instance, &projection, z, aux, eval_az_raw, eval_aaux_raw)?;
+    let [y0, y1, y2, y3] = akita_constant_time::run_secret(|| {
+        eval_round_zero(instance, &projection, z, aux, eval_az_raw, eval_aaux_raw)
+    })
+    .map_err(|err| AkitaError::InvalidSetup(format!("fused sumcheck secret pool: {err}")))??;
     if y0 + y1 != initial_claim {
         return Err(AkitaError::InvalidInput(
             "fused sumcheck round-0 polynomial does not match initial claim".into(),
@@ -142,24 +145,13 @@ where
             } else {
                 0
             };
-            z_dst[local] = if z0_i == 0 && z1_i == 0 {
-                F::zero()
-            } else {
-                F::from_i64(z0_i) + r0 * F::from_i64(z1_i - z0_i)
-            };
+            z_dst[local] = r0.mul_add(
+                field_from_i64_ct::<F>(z1_i - z0_i),
+                field_from_i64_ct::<F>(z0_i),
+            );
 
-            let az0 = eval_az_raw(idx0);
-            let az1 = eval_az_raw(idx1);
-            let l0 = if az0.is_zero() {
-                pi_buf[2 * local]
-            } else {
-                pi_buf[2 * local] + gamma_lin * az0
-            };
-            let l1 = if az1.is_zero() {
-                pi_buf[2 * local + 1]
-            } else {
-                pi_buf[2 * local + 1] + gamma_lin * az1
-            };
+            let l0 = gamma_lin.mul_add(eval_az_raw(idx0), pi_buf[2 * local]);
+            let l1 = gamma_lin.mul_add(eval_az_raw(idx1), pi_buf[2 * local + 1]);
             lz_dst[local] = l0 + r0 * (l1 - l0);
         }
         Ok(())
@@ -216,7 +208,7 @@ where
                 } else {
                     0
                 };
-                *ad = F::from_i64(a0_i) + r0 * F::from_i64(a1_i - a0_i);
+                *ad = field_from_i64_ct::<F>(a0_i) + r0 * field_from_i64_ct::<F>(a1_i - a0_i);
 
                 let la0 = gamma_lin * eval_aaux_raw(idx0);
                 let la1 = gamma_lin * eval_aaux_raw(idx1);
@@ -236,7 +228,7 @@ where
             } else {
                 0
             };
-            aux_f[p] = F::from_i64(a0_i) + r0 * F::from_i64(a1_i - a0_i);
+            aux_f[p] = field_from_i64_ct::<F>(a0_i) + r0 * field_from_i64_ct::<F>(a1_i - a0_i);
 
             let la0 = gamma_lin * eval_aaux_raw(idx0);
             let la1 = gamma_lin * eval_aaux_raw(idx1);
@@ -257,7 +249,7 @@ where
         } else {
             0
         };
-        aux_f[p] = F::from_i64(a0_i) + r0 * F::from_i64(a1_i - a0_i);
+        aux_f[p] = field_from_i64_ct::<F>(a0_i) + r0 * field_from_i64_ct::<F>(a1_i - a0_i);
 
         let la0 = gamma_lin * eval_aaux_raw(idx0);
         let la1 = gamma_lin * eval_aaux_raw(idx1);

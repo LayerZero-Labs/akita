@@ -246,112 +246,106 @@ impl<F: Field + CanonicalEncoding> CompiledResidualQuadratic<F> {
         })
     }
 }
-/// Evaluate the `R_64` polynomial `P_{op_index}(v_p)` on an `s_p`-sized `i32` vector `v_p`.
+/// Radix-16 reconstruction of a stride-aligned pad polynomial.
 #[cfg(feature = "prover")]
-pub(crate) fn eval_const_op_poly_i32<F: Field + CanonicalEncoding>(
-    pad_setup: &PadCommitmentSetup<F>,
+fn eval_pad_poly<F: Field>(
     v_p: &[i32],
-    op_index: usize,
+    offset: impl Fn(usize, usize) -> usize,
 ) -> CyclotomicRing<F, CHALLENGE_RING_DIM> {
-    let params = pad_setup.params();
-    let mut coeffs = [F::zero(); CHALLENGE_RING_DIM];
     let radix = F::from_u64(16);
-    for (t, dst) in coeffs.iter_mut().enumerate() {
-        let mut acc = F::zero();
-        let mut power = F::one();
-        for h in 0..PAD_DIGITS_PER_SCALAR {
-            let val = v_p[params.const_op_scalar_offset(op_index, h, t)];
-            acc += super::ring::field_from_i32_ct::<F>(val) * power;
-            power *= radix;
-        }
-        *dst = acc;
-    }
-    CyclotomicRing::from_coefficients(coeffs)
+    CyclotomicRing::from_coefficients(core::array::from_fn(|t| {
+        (0..PAD_DIGITS_PER_SCALAR).rev().fold(F::zero(), |acc, h| {
+            acc.mul_add(
+                radix,
+                super::ring::field_from_i32_ct::<F>(v_p[offset(h, t)]),
+            )
+        })
+    }))
 }
 
-/// Evaluate the `R_64` mask polynomial `g(v_p)` on an `s_p`-sized `i32` vector `v_p`.
+/// Reuse lifted operand pads and converted regular slices across all product rows.
 #[cfg(feature = "prover")]
-pub(crate) fn eval_mask_g_poly_i32<F: Field + CanonicalEncoding>(
-    pad_setup: &PadCommitmentSetup<F>,
-    v_p: &[i32],
-) -> CyclotomicRing<F, CHALLENGE_RING_DIM> {
-    let params = pad_setup.params();
-    let mut coeffs = [F::zero(); CHALLENGE_RING_DIM];
-    let radix = F::from_u64(16);
-    for (t, dst) in coeffs.iter_mut().enumerate() {
-        let mut acc = F::zero();
-        let mut power = F::one();
-        for h in 0..PAD_DIGITS_PER_SCALAR {
-            let val = v_p[params.mask_g_scalar_offset(h, t)];
-            acc += super::ring::field_from_i32_ct::<F>(val) * power;
-            power *= radix;
-        }
-        *dst = acc;
-    }
-    CyclotomicRing::from_coefficients(coeffs)
+pub(crate) struct PadRingValues<'a, F: Field + CanonicalEncoding> {
+    setup: &'a PadCommitmentSetup<F>,
+    const_ops: Vec<CyclotomicRing<F, CHALLENGE_RING_DIM>>,
+    regular: Vec<CyclotomicRing<F, CHALLENGE_RING_DIM>>,
+    mask: CyclotomicRing<F, CHALLENGE_RING_DIM>,
+    radix_powers: [F; PAD_DIGITS_PER_SCALAR],
 }
 
-/// Lift a scalar linear functional on `s_p` (`pad_terms`) to `R_64` and evaluate on `v_p: &[i32]`.
 #[cfg(feature = "prover")]
-pub(crate) fn eval_pad_terms_r64_i32<F: Field + CanonicalEncoding>(
-    pad_setup: &PadCommitmentSetup<F>,
-    v_p: &[i32],
-    pad_terms: &[(PadIndex, F)],
-) -> CyclotomicRing<F, CHALLENGE_RING_DIM> {
-    let params = pad_setup.params();
-    let d_p = params.ring_dim;
-    let stride = params.stride_to_r64();
-    let radix = F::from_u64(16);
-    let mut acc = CyclotomicRing::<F, CHALLENGE_RING_DIM>::zero();
-
-    // Group regular pad contributions into dense per-slice beta polynomials so each
-    // touched R_64 stride slice is multiplied only once.
-    let num_reg_slices = params.pad_ring_cols * stride;
-    let mut reg_betas: Vec<Option<[F; CHALLENGE_RING_DIM]>> = vec![None; num_reg_slices];
-    for &(pad, coeff) in pad_terms {
-        if coeff.is_zero() {
-            continue;
+impl<'a, F: Field + CanonicalEncoding> PadRingValues<'a, F> {
+    pub(crate) fn new(setup: &'a PadCommitmentSetup<F>, v_p: &[i32]) -> Self {
+        let params = setup.params();
+        let stride = params.stride_to_r64();
+        let regular = (0..params.pad_ring_cols * stride)
+            .map(|slice| {
+                CyclotomicRing::from_coefficients(core::array::from_fn(|t| {
+                    let idx = slice / stride * params.ring_dim + t * stride + slice % stride;
+                    super::ring::field_from_i32_ct(v_p[idx])
+                }))
+            })
+            .collect();
+        let const_ops = (0..params.num_operand_pads)
+            .map(|op| eval_pad_poly(v_p, |h, t| params.const_op_scalar_offset(op, h, t)))
+            .collect();
+        let mask = eval_pad_poly(v_p, |h, t| params.mask_g_scalar_offset(h, t));
+        let mut power = F::one();
+        let radix_powers = core::array::from_fn(|_| {
+            let current = power;
+            power *= F::from_u64(16);
+            current
+        });
+        Self {
+            setup,
+            const_ops,
+            regular,
+            mask,
+            radix_powers,
         }
-        match pad_setup.pad_location(pad).expect("validated pad index") {
-            PadSlotLocation::ConstOp { op_index } => {
-                let p_poly = eval_const_op_poly_i32(pad_setup, v_p, op_index);
-                let scaled =
-                    CyclotomicRing::from_coefficients(p_poly.coefficients().map(|c| c * coeff));
-                acc += scaled;
-            }
-            PadSlotLocation::Regular { regular_slot } => {
-                let base_idx = regular_slot * PAD_DIGITS_PER_SCALAR;
-                let mut power = F::one();
-                for h in 0..PAD_DIGITS_PER_SCALAR {
-                    let scalar_idx = base_idx + h;
-                    let col = scalar_idx / d_p;
-                    let in_col = scalar_idx % d_p;
-                    let t = in_col / stride;
-                    let r = in_col % stride;
-                    let slice_id = col * stride + r;
-                    let entry =
-                        reg_betas[slice_id].get_or_insert_with(|| [F::zero(); CHALLENGE_RING_DIM]);
-                    entry[t] += coeff * power;
-                    power *= radix;
+    }
+
+    fn eval_terms(&self, terms: &[(PadIndex, F)]) -> CyclotomicRing<F, CHALLENGE_RING_DIM> {
+        let d = self.setup.params().ring_dim;
+        let stride = d / CHALLENGE_RING_DIM;
+        let mut betas = alloc::collections::BTreeMap::new();
+        let mut acc = CyclotomicRing::<F, CHALLENGE_RING_DIM>::zero();
+        for &(pad, coeff) in terms {
+            match self.setup.pad_location(pad).expect("validated pad index") {
+                PadSlotLocation::ConstOp { op_index } => {
+                    acc += CyclotomicRing::from_coefficients(
+                        self.const_ops[op_index].coefficients().map(|c| c * coeff),
+                    );
+                }
+                PadSlotLocation::Regular { regular_slot } => {
+                    let base = regular_slot * PAD_DIGITS_PER_SCALAR;
+                    for (h, &power) in self.radix_powers.iter().enumerate() {
+                        let idx = base + h;
+                        let lane = idx % d;
+                        let slice = idx / d * stride + lane % stride;
+                        let beta = betas
+                            .entry(slice)
+                            .or_insert([F::zero(); CHALLENGE_RING_DIM]);
+                        beta[lane / stride] += coeff * power;
+                    }
                 }
             }
         }
-    }
-    for (slice_id, maybe_beta) in reg_betas.into_iter().enumerate() {
-        let Some(beta_coeffs) = maybe_beta else {
-            continue;
-        };
-        let col = slice_id / stride;
-        let r = slice_id % stride;
-        let mut u_coeffs = [F::zero(); CHALLENGE_RING_DIM];
-        for (t, dst) in u_coeffs.iter_mut().enumerate() {
-            let val = v_p[col * d_p + t * stride + r];
-            *dst = super::ring::field_from_i32_ct::<F>(val);
+        for (slice, beta) in betas {
+            acc += CyclotomicRing::from_coefficients(beta).sigma_m1() * self.regular[slice];
         }
-        let beta_conj = CyclotomicRing::from_coefficients(beta_coeffs).sigma_m1();
-        acc += beta_conj * CyclotomicRing::from_coefficients(u_coeffs);
+        acc
     }
-    acc
+}
+
+#[cfg(feature = "prover")]
+impl<F: Field + CanonicalEncoding> Drop for PadRingValues<'_, F> {
+    fn drop(&mut self) {
+        for ring in self.const_ops.iter_mut().chain(&mut self.regular) {
+            crate::secret::wipe_fields(ring.coefficients_mut());
+        }
+        crate::secret::wipe_fields(self.mask.coefficients_mut());
+    }
 }
 
 /// Lift the `HIGH_TO_LOW` multilinear evaluation functional `w̃_k(eval_point_htl)` to `R_64`
@@ -362,38 +356,48 @@ pub(crate) fn eval_anchor_mle_r64_i32<F: Field + CanonicalEncoding>(
     eval_point_htl: &[F],
     v_w: &[i32],
 ) -> CyclotomicRing<F, CHALLENGE_RING_DIM> {
-    let d_a = anchor.ring_dim();
-    let stride = d_a / CHALLENGE_RING_DIM;
-    let w_k_len = anchor.w_k_len();
-    // Reverse HIGH_TO_LOW point into little-endian bit order for eq_table_le.
-    let mut rev_point = eval_point_htl.to_vec();
-    rev_point.reverse();
-    let eq_weights = crate::sumcheck::eq_table_le(&rev_point);
+    let d = anchor.ring_dim();
+    let log_d = d.trailing_zeros() as usize;
+    let stride = d / CHALLENGE_RING_DIM;
+    let log_stride = stride.trailing_zeros() as usize;
+    let mut point: Vec<_> = eval_point_htl.iter().rev().copied().collect();
+    let live = anchor.w_k_len().min(1 << point.len());
+    point.resize(point.len().max(log_d), F::zero());
+    let eq_hi = crate::sumcheck::eq_table_le(&point[log_d..]);
+    let eq_t = crate::sumcheck::eq_table_le(&point[log_stride..log_d]);
+    let eq_r = crate::sumcheck::eq_table_le(&point[..log_stride]);
 
-    let num_rings = w_k_len.div_ceil(d_a);
-    let mut acc = CyclotomicRing::<F, CHALLENGE_RING_DIM>::zero();
-    for ring_idx in 0..num_rings {
-        let ring_base = ring_idx * d_a;
-        for r in 0..stride {
-            let mut beta_coeffs = [F::zero(); CHALLENGE_RING_DIM];
-            let mut u_coeffs = [F::zero(); CHALLENGE_RING_DIM];
-            let mut any_beta = false;
-            for t in 0..CHALLENGE_RING_DIM {
-                let idx = ring_base + t * stride + r;
-                if idx < w_k_len && idx < eq_weights.len() {
-                    let w = eq_weights[idx];
-                    if !w.is_zero() {
-                        beta_coeffs[t] = w;
-                        any_beta = true;
-                    }
+    // Factor the tensor weights across complete rings before multiplying in R_64.
+    let full = live / d;
+    let mut contracted = crate::secret::SecretFields::new([F::zero(); CHALLENGE_RING_DIM]);
+    for (&weight, ring) in eq_hi.iter().zip(v_w.chunks_exact(d)).take(full) {
+        for t in 0..CHALLENGE_RING_DIM {
+            let mut lane = F::zero();
+            for (&value, &r_weight) in ring[t * stride..][..stride].iter().zip(&eq_r) {
+                lane = super::ring::field_from_i32_ct::<F>(value).mul_add(r_weight, lane);
+            }
+            contracted[t] = lane.mul_add(weight, contracted[t]);
+        }
+    }
+    let beta = CyclotomicRing::from_slice(&eq_t).sigma_m1();
+    let mut acc = beta * CyclotomicRing::from_coefficients(*contracted);
+    // The last ring has a truncated weight table but still acts on a full input ring.
+    let rem = live % d;
+    if rem != 0 {
+        let tail = &v_w[full * d..][..d];
+        for (r, &weight) in eq_r.iter().enumerate() {
+            let beta = CyclotomicRing::from_coefficients(core::array::from_fn(|t| {
+                if t * stride + r < rem {
+                    eq_hi[full] * eq_t[t] * weight
+                } else {
+                    F::zero()
                 }
-                let val = v_w[idx];
-                u_coeffs[t] = super::ring::field_from_i32_ct::<F>(val);
-            }
-            if any_beta {
-                let beta_conj = CyclotomicRing::from_coefficients(beta_coeffs).sigma_m1();
-                acc += beta_conj * CyclotomicRing::from_coefficients(u_coeffs);
-            }
+            }))
+            .sigma_m1();
+            let values = crate::secret::SecretFields::new(core::array::from_fn(|t| {
+                super::ring::field_from_i32_ct(tail[t * stride + r])
+            }));
+            acc += beta * CyclotomicRing::from_coefficients(*values);
         }
     }
     acc
@@ -404,24 +408,20 @@ pub(crate) fn eval_anchor_mle_r64_i32<F: Field + CanonicalEncoding>(
 pub(crate) fn eval_pair_xy_r64<F: Field + CanonicalEncoding>(
     pair: &CompiledProductPair<F>,
     u: CyclotomicRing<F, CHALLENGE_RING_DIM>,
-    v_full: &[i32],
-    layout: &SigmaWitnessLayout,
-    anchor: Option<&ResidualAnchorSetup<F>>,
     anchor_mle_val: CyclotomicRing<F, CHALLENGE_RING_DIM>,
-    pad_setup: &PadCommitmentSetup<F>,
+    pads: &PadRingValues<'_, F>,
 ) -> (
     CyclotomicRing<F, CHALLENGE_RING_DIM>,
     CyclotomicRing<F, CHALLENGE_RING_DIM>,
 ) {
-    let v_p = &v_full[layout.pad_offset..layout.pad_offset + layout.pad_len];
-    let p_x = eval_const_op_poly_i32(pad_setup, v_p, pair.x_op_index);
+    let p_x = pads.const_ops[pair.x_op_index];
     let u_x = CyclotomicRing::from_coefficients(u.coefficients().map(|c| c * pair.x_masked));
     let x_val = u_x - p_x;
 
     let mut y_val =
         CyclotomicRing::from_coefficients(u.coefficients().map(|c| c * pair.y_form.constant));
-    y_val += eval_pad_terms_r64_i32(pad_setup, v_p, &pair.y_form.pad_terms);
-    if anchor.is_some() && !pair.y_form.witness_coeff.is_zero() {
+    y_val += pads.eval_terms(&pair.y_form.pad_terms);
+    if !pair.y_form.witness_coeff.is_zero() {
         y_val += CyclotomicRing::from_coefficients(
             anchor_mle_val
                 .coefficients()
@@ -431,19 +431,15 @@ pub(crate) fn eval_pair_xy_r64<F: Field + CanonicalEncoding>(
     (x_val, y_val)
 }
 
-/// Evaluate `\Lambda_tot(v)` in `R_64` on a full Group-0 vector `v_full: &[i32]`.
+/// Evaluate `\Lambda_tot(v)` in `R_64` on a full Group-0 vector the cached pad rings.
 #[cfg(feature = "prover")]
 pub(crate) fn eval_lambda_tot_r64<F: Field + CanonicalEncoding>(
     quad: &CompiledResidualQuadratic<F>,
-    v_full: &[i32],
-    layout: &SigmaWitnessLayout,
-    anchor: Option<&ResidualAnchorSetup<F>>,
     anchor_mle_val: CyclotomicRing<F, CHALLENGE_RING_DIM>,
-    pad_setup: &PadCommitmentSetup<F>,
+    pads: &PadRingValues<'_, F>,
 ) -> CyclotomicRing<F, CHALLENGE_RING_DIM> {
-    let v_p = &v_full[layout.pad_offset..layout.pad_offset + layout.pad_len];
-    let mut acc = eval_pad_terms_r64_i32(pad_setup, v_p, &quad.total_pad_weights);
-    if anchor.is_some() && !quad.total_witness_weight.is_zero() {
+    let mut acc = pads.eval_terms(&quad.total_pad_weights);
+    if !quad.total_witness_weight.is_zero() {
         acc += CyclotomicRing::from_coefficients(
             anchor_mle_val
                 .coefficients()
@@ -451,10 +447,10 @@ pub(crate) fn eval_lambda_tot_r64<F: Field + CanonicalEncoding>(
         );
     }
     for (op_idx, scal_mult) in quad.scalarity_multipliers.iter().enumerate() {
-        let p_op = eval_const_op_poly_i32(pad_setup, v_p, op_idx);
+        let p_op = pads.const_ops[op_idx];
         acc += *scal_mult * p_op;
     }
-    acc += eval_mask_g_poly_i32(pad_setup, v_p);
+    acc += pads.mask;
     acc
 }
 

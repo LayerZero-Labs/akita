@@ -134,6 +134,7 @@ impl<F: Field + CanonicalEncoding, Pcs> WhiteoutSetup<F, Pcs> {
         }
         if sigma_params.h_priv.checked_add(sigma_params.h_pub) != Some(sigma_params.h_z)
             || sigma_params.projection_plan.h_z_bound() != sigma_params.h_z
+            || sigma_params.l_box >= (1 << 30)
             || sigma_params.projection_plan.z_abs_cap() != u64::from(sigma_params.l_box)
         {
             return Err(AkitaError::InvalidSetup(
@@ -249,7 +250,7 @@ impl<F> WhiteoutResidualCommitment<F> {
 
 /// Prover-side residual witness handed into [`WhiteoutBackend::prove`].
 #[cfg(feature = "prover")]
-pub struct WhiteoutResidualWitness<F> {
+pub struct WhiteoutResidualWitness<F: Field> {
     /// Optional Akita cut-level anchor witness (`None` for pad-only residual relations).
     pub anchor: Option<ResidualAnchorWitness<F>>,
 }
@@ -301,15 +302,15 @@ pub struct WhiteoutProveTimingsNs {
 ///
 /// ```compile_fail,E0277
 /// use akita_whiteout::backend::{WhiteoutBackend, WhiteoutProof, WhiteoutResidualCommitment, WhiteoutSetup};
-/// use akita_whiteout::completion::{AkitaCompletionCommitment, AkitaCompletionProof, AkitaCompletionVerifier, CompletionI16};
+/// use akita_whiteout::completion::{AkitaCompletionCommitment, AkitaCompletionProof, AkitaCompletionVerifier, CompletionAux2};
 /// use jolt_field::Prime128Offset6A23801F as F;
 /// use jolt_transcript::{Keccak, ShapeTranscript};
 /// use jolt_zk::masking::{MaskedSession, ResidualRelation, ZkBackend};
 ///
-/// type B = WhiteoutBackend<AkitaCompletionVerifier<CompletionI16>>;
+/// type B = WhiteoutBackend<AkitaCompletionVerifier<CompletionAux2>>;
 ///
 /// fn reject_shape(
-///     setup: &WhiteoutSetup<F, AkitaCompletionVerifier<CompletionI16>>,
+///     setup: &WhiteoutSetup<F, AkitaCompletionVerifier<CompletionAux2>>,
 ///     relation: &ResidualRelation<F>,
 ///     session: MaskedSession<'_, F, <B as ZkBackend<F>>::PadCommitment>,
 ///     residual: &WhiteoutResidualCommitment<F>,

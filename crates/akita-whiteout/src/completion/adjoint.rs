@@ -7,46 +7,46 @@ pub(super) fn eval_g1_transpose_mle_le<F: Field + CanonicalEncoding>(
     w: &[F],
     r: &[F],
 ) -> F {
-    let n = w.len();
-    if n == 0 {
+    if w.is_empty() {
         return F::zero();
     }
-    let field_bits = F::MODULUS_BITS as usize;
-    let lo_bits = r.len().min(10);
-    let lo_mask = (1usize << lo_bits) - 1;
-    let eq_lo = eq_table_le(&r[..lo_bits]);
-    let hi_point = &r[lo_bits..];
-
-    let mut total = F::zero();
+    // All bit planes share the low tensor on their common alignment.
+    let lo_bits = (offset | w.len()).trailing_zeros().min(r.len() as u32) as usize;
+    let width = 1usize << lo_bits;
+    let lo = eq_table_le(&r[..lo_bits]);
+    let hi = crate::sumcheck::SplitEqLe::new(&r[lo_bits..]);
+    let groups = w.len() / width;
+    let start = offset / width;
     let mut power = F::one();
-    for bit in 0..field_bits {
-        let base = offset + bit * n;
-        let mut bit_sum = F::zero();
-        let mut cur_hi = usize::MAX;
-        let mut block_acc = F::zero();
-        for (k, &wk) in w.iter().enumerate() {
-            if wk.is_zero() {
-                continue;
-            }
-            let idx = base + k;
-            let hi = idx >> lo_bits;
-            if hi != cur_hi {
-                if cur_hi != usize::MAX && !block_acc.is_zero() {
-                    bit_sum += eq_eval_le_index(hi_point, cur_hi) * block_acc;
-                }
-                cur_hi = hi;
-                block_acc = F::zero();
-            }
-            block_acc += wk * eq_lo[idx & lo_mask];
-        }
-        if cur_hi != usize::MAX && !block_acc.is_zero() {
-            bit_sum += eq_eval_le_index(hi_point, cur_hi) * block_acc;
-        }
-        total += power * bit_sum;
+    let mut powers = vec![F::zero(); F::MODULUS_BITS as usize];
+    for slot in &mut powers {
+        *slot = power;
         power += power;
     }
-    total
+    let group_value = |(group, weights): (usize, &[F])| {
+        let mut tensor = [F::zero(); 128];
+        let tensor = &mut tensor[..powers.len()];
+        for (bit, slot) in tensor.iter_mut().enumerate() {
+            *slot = hi.eval(start + bit * groups + group);
+        }
+        F::dot_product(weights, &lo) * F::dot_product(&powers, tensor)
+    };
+    #[cfg(feature = "parallel")]
+    if groups >= 64 {
+        use rayon::prelude::*;
+        return w
+            .par_chunks_exact(width)
+            .enumerate()
+            .with_min_len(16)
+            .map(group_value)
+            .reduce(F::zero, |a, b| a + b);
+    }
+    w.chunks_exact(width)
+        .enumerate()
+        .map(group_value)
+        .fold(F::zero(), |a, b| a + b)
 }
+
 /// Add the adjoint weights of `scale * w̃_k(eval_point_htl)` lifted via `w_r64`
 /// into `dst_w_k` (length `w_k_padded_len`).
 #[cfg(feature = "prover")]
@@ -65,30 +65,53 @@ pub(super) fn add_anchor_mle_adjoint_into<F: Field + CanonicalEncoding>(
     let w_k_len = anchor.w_k_len();
     let mut rev_point = eval_point_htl.to_vec();
     rev_point.reverse();
-    let eq_weights = eq_table_le(&rev_point);
+    let log_d = d_a.trailing_zeros() as usize;
+    let log_s = stride.trailing_zeros() as usize;
+    let live = w_k_len.min(1 << rev_point.len());
+    rev_point.resize(rev_point.len().max(log_d), F::zero());
+    let eq_hi = eq_table_le(&rev_point[log_d..]);
+    let eq_t = eq_table_le(&rev_point[log_s..log_d]);
+    let eq_s = eq_table_le(&rev_point[..log_s]);
     let scaled_w = CyclotomicRing::from_coefficients(w_r64.coefficients().map(|v| v * scale));
+    let full = live / d_a;
+    let prod = CyclotomicRing::from_slice(&eq_t) * scaled_w;
+    let low: Vec<_> = (0..d_a)
+        .map(|i| eq_s[i % stride] * prod.coefficients()[i / stride])
+        .collect();
+    let (complete, tail) = dst_w_k.split_at_mut(full * d_a);
+    let add_ring = |(dst, &hi): (&mut [F], &F)| {
+        for (slot, &weight) in dst.iter_mut().zip(&low) {
+            *slot = weight.mul_add(hi, *slot);
+        }
+    };
+    #[cfg(feature = "parallel")]
+    {
+        use rayon::prelude::*;
+        complete
+            .par_chunks_exact_mut(d_a)
+            .zip(&eq_hi[..full])
+            .with_min_len(16)
+            .for_each(add_ring);
+    }
+    #[cfg(not(feature = "parallel"))]
+    complete
+        .chunks_exact_mut(d_a)
+        .zip(&eq_hi[..full])
+        .for_each(add_ring);
 
-    let num_rings = w_k_len.div_ceil(d_a);
-    for ring_idx in 0..num_rings {
-        let ring_base = ring_idx * d_a;
-        for r in 0..stride {
-            let mut beta_coeffs = [F::zero(); CHALLENGE_RING_DIM];
-            let mut any = false;
-            for (t, beta) in beta_coeffs.iter_mut().enumerate() {
-                let idx = ring_base + t * stride + r;
-                if idx < w_k_len && idx < eq_weights.len() {
-                    let w = eq_weights[idx];
-                    if !w.is_zero() {
-                        *beta = w;
-                        any = true;
-                    }
+    let rem = live % d_a;
+    if rem != 0 {
+        for (r, &slot_weight) in eq_s.iter().enumerate() {
+            let beta = CyclotomicRing::from_coefficients(core::array::from_fn(|t| {
+                if t * stride + r < rem {
+                    eq_t[t] * slot_weight * eq_hi[full]
+                } else {
+                    F::zero()
                 }
-            }
-            if any {
-                let prod = CyclotomicRing::from_coefficients(beta_coeffs) * scaled_w;
-                for (t, &val) in prod.coefficients().iter().enumerate() {
-                    dst_w_k[ring_base + t * stride + r] += val;
-                }
+            }));
+            let prod = beta * scaled_w;
+            for (t, &val) in prod.coefficients().iter().enumerate() {
+                tail[t * stride + r] += val;
             }
         }
     }
@@ -173,11 +196,7 @@ pub(super) fn eval_anchor_mle_adjoint_inner<F: Field>(
         let eq_cut_t = eq_table_le(&cut_t);
         let eq_rz_t = eq_table_le(&r_z[log_s..log_d]);
         let prod_t = CyclotomicRing::<F, CHALLENGE_RING_DIM>::from_slice(&eq_cut_t) * w_r64;
-        let t_sum = prod_t
-            .coefficients()
-            .iter()
-            .zip(eq_rz_t.iter())
-            .fold(F::zero(), |acc, (&a, &b)| acc + a * b);
+        let t_sum = F::dot_product(prod_t.coefficients(), &eq_rz_t);
 
         // sum_{ring=0}^{full_rings-1} eq_LE(cut_hi, ring) * eq_LE(r_z[log_d..], ring)
         //   = eq_eval_le(cut_hi, r_z[log_d..]) - eval_suffix_eq_mle(hi_vars, full_rings, cut_hi, r_z[log_d..])

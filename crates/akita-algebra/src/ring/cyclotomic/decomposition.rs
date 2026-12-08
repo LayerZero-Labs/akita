@@ -97,7 +97,7 @@ macro_rules! small_signed_value {
         }
     )*};
 }
-small_signed_value!(i8, i16);
+small_signed_value!(i8, i16, i32);
 
 /// Precomputed parameters for balanced power-of-two signed decomposition.
 ///
@@ -273,8 +273,23 @@ impl<F: Field + CanonicalEncoding> BalancedDecomposePow2Params<F> {
             // Branch-free canonical lift into `[0, q)`: add `q` under a
             // sign-derived mask for negative values so secret digits never
             // branch on sign.
-            let neg_mask = (value >> 31) as i128 as u128;
-            let canonical = (self.q & neg_mask).wrapping_add(value as i128 as u128);
+            let canonical = if self.q > T::MIN.unsigned_abs() as u128 {
+                let neg_mask = (value >> 31) as i128 as u128;
+                (self.q & neg_mask).wrapping_add(value as i128 as u128)
+            } else {
+                // For smaller moduli, reduce the sign-biased word in a fixed
+                // scan, then subtract its public bias modulo q.
+                let q = self.q as u64;
+                let biased = (value as u32) ^ (1 << 31);
+                let mut residue = 0u64;
+                for bit in (0..32).rev() {
+                    let next = (residue << 1) | u64::from((biased >> bit) & 1);
+                    let (diff, under) = next.overflowing_sub(q);
+                    residue = diff.wrapping_add(q & u64::from(under).wrapping_neg());
+                }
+                let (diff, under) = residue.overflowing_sub((1u64 << 31) % q);
+                u128::from(diff.wrapping_add(q & u64::from(under).wrapping_neg()))
+            };
             let words = self.biased(canonical);
             for (level, plane) in out.iter_mut().enumerate() {
                 let shift = level as u32 * self.log_basis;

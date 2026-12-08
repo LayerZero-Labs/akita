@@ -114,29 +114,50 @@ pub(crate) fn eval_ring_mat_transpose_mle_le<F: Field, const D: usize>(
 
     let e_lo = CyclotomicRing::<F, D>::from_slice(&crate::sumcheck::eq_table_le(&r[..log_d]));
     let e_lo_conj = e_lo.sigma_m1();
-    let u_rows: Vec<CyclotomicRing<F, D>> = (0..rows)
-        .map(|row| {
-            let w_ring = CyclotomicRing::<F, D>::from_slice(&row_weights[row * D..(row + 1) * D]);
-            w_ring * e_lo_conj
-        })
+    // Sliding length-D windows give the negacyclic convolution against a
+    // reversed row. Both operands of each dot product are contiguous.
+    let kernel = e_lo_conj.coefficients();
+    let windows: Vec<_> = kernel[1..]
+        .iter()
+        .map(|&v| -v)
+        .chain(kernel.iter().copied())
         .collect();
+    let convolve = |row: &[F]| {
+        let reversed: [F; D] = core::array::from_fn(|i| row[D - 1 - i]);
+        core::array::from_fn::<_, D, _>(|i| F::dot_product(&reversed, &windows[i..i + D]))
+    };
+    let u_rows: Vec<_> = row_weights.chunks_exact(D).map(convolve).collect();
 
-    let mut col_dots = vec![F::zero(); cols];
-    for (col, dot) in col_dots.iter_mut().enumerate() {
-        let mut acc = F::zero();
-        for (row, u_ring) in u_rows.iter().enumerate() {
-            let m_c = m_rings[row * cols + col].coefficients();
-            for (&u, &m) in u_ring.coefficients().iter().zip(m_c.iter()) {
-                acc = u.mul_add(m, acc);
-            }
-        }
-        *dot = acc;
+    let hi = &r[log_d..];
+    let start = offset >> log_d;
+    let Some(domain) = 1usize.checked_shl(hi.len() as u32) else {
+        return Err(AkitaError::InvalidInput(
+            "invalid ring adjoint point dimension".into(),
+        ));
+    };
+    if start > domain || cols > domain - start {
+        return Err(AkitaError::InvalidInput(
+            "ring adjoint exceeds evaluation domain".into(),
+        ));
     }
-    Ok(crate::completion::eval_segment_mle_le(
-        offset >> log_d,
-        &col_dots,
-        &r[log_d..],
-    ))
+    let eq_hi = crate::sumcheck::SplitEqLe::new(hi);
+    // Contract each entry with the low tensor before applying the column weight.
+    let eval_column = |col: usize| {
+        let dot = u_rows.iter().enumerate().fold(F::zero(), |acc, (row, u)| {
+            let m = &m_rings[row * cols + col];
+            acc + F::dot_product(u, m.coefficients())
+        });
+        dot * eq_hi.eval(start + col)
+    };
+    #[cfg(feature = "parallel")]
+    if cols >= 32 {
+        return Ok((0..cols)
+            .into_par_iter()
+            .with_min_len(16)
+            .map(eval_column)
+            .reduce(F::zero, |a, b| a + b));
+    }
+    Ok((0..cols).map(eval_column).fold(F::zero(), |a, b| a + b))
 }
 
 #[cfg(test)]

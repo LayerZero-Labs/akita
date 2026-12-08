@@ -14,8 +14,7 @@
 //! - [`sigma`]: residual relation aggregation (`\rho \in \mathbb{F}_q^\ell`)
 //!   and single-challenge $\ell_2$ $\Sigma$-protocol with staged `Rej1` and
 //!   binding first-message commitment `cm(t_D)`.
-//! - [`completion`]: unexpanded two-group clear completion with lossless `i16`
-//!   limb split, pre-seed fixation, fail-fast structured ternary projection,
+//! - [`completion`]: unexpanded two-group clear completion with pre-seed fixation, fail-fast structured ternary projection,
 //!   succinct verifier linear weight evaluation, and unified clear Akita
 //!   multi-group opening.
 //! - [`backend`]: [`WhiteoutBackend`] implementing
@@ -49,16 +48,16 @@ pub use backend::{
     verify_standalone_zk_opening, StandaloneZkOpeningProof, WhiteoutBackend, WhiteoutField,
     WhiteoutProof, WhiteoutResidualCommitment, WhiteoutSetup,
 };
+pub use completion::{
+    eval_segment_mle_le, verify_completion, AkitaCompletionCommitment, AkitaCompletionProof,
+    AkitaCompletionVerifier, CompletionAux2, CompletionPcsVerifier, CompletionProof, CompletionZ31,
+    ALPHA_EVAL_POW_BITS, ETA_TAU_PAD_POW_BITS, GAMMA_ZETA_POW_BITS, LAMBDA_POW_BITS,
+    MAX_AFFINE_ROW_BITS, TAU_AUX_POW_BITS,
+};
 #[cfg(feature = "prover")]
 pub use completion::{
-    eval_i16_mle_le, prove_completion, split_z_to_i16_limbs, AkitaCompletionHint,
-    AkitaCompletionProver, CompletionPcsProver, CompletionTimingsNs,
-};
-pub use completion::{
-    eval_segment_mle_le, split_i32_to_i16_limbs, verify_completion, AkitaCompletionCommitment,
-    AkitaCompletionProof, AkitaCompletionVerifier, CompletionI16, CompletionPcsVerifier,
-    CompletionProof, ALPHA_EVAL_POW_BITS, ETA_TAU_PAD_POW_BITS, GAMMA_ZETA_POW_BITS,
-    LAMBDA_POW_BITS, LIMB_RADIX_U64, MAX_AFFINE_ROW_BITS, TAU_AUX_POW_BITS,
+    prove_completion, AkitaCompletionHint, AkitaCompletionProver, CompletionPcsProver,
+    CompletionTimingsNs,
 };
 pub use error::WhiteoutProverError;
 #[cfg(feature = "prover")]

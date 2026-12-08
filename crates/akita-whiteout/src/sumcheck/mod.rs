@@ -49,8 +49,7 @@ const SLAB_PAIRS: usize = 1 << 14;
 const PARALLEL_PAIR_THRESHOLD: usize = 4096;
 
 mod eq;
-#[cfg(feature = "prover")]
-use eq::SplitEqLe;
+pub(crate) use eq::SplitEqLe;
 pub use eq::{eq_eval_le, eq_table_le, eval_suffix_eq_mle};
 mod product;
 #[cfg(feature = "prover")]

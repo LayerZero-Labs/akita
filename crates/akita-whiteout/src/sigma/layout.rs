@@ -40,7 +40,7 @@ impl SigmaParams {
             .map_err(|_| AkitaError::InvalidSetup("l_box_cap exceeds u32".into()))?;
         if l_box >= (1u32 << 30) {
             return Err(AkitaError::InvalidSetup(format!(
-                "l_box {l_box} must be < 2^30 for lossless i16 limb split"
+                "l_box {l_box} must be < 2^30 for signed response completion"
             )));
         }
         Ok(Self {

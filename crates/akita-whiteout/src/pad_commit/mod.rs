@@ -97,7 +97,7 @@ mod adjoint;
 pub(crate) use adjoint::{eval_ring_mat_transpose_mle_le, eval_ring_mat_transpose_ntt};
 mod matrix;
 #[cfg(feature = "prover")]
-pub(crate) use matrix::apply_ring_mat_i32;
+pub(crate) use matrix::{apply_ring_matrix, prepare_ring_matrix};
 use matrix::{PadMatrixFixed, PadMatrixImpl};
 mod opening;
 #[cfg(feature = "prover")]

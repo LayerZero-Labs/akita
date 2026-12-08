@@ -93,10 +93,7 @@ impl<F: Field + CanonicalEncoding> FirstMessageCommitSetup<F> {
         let crt_params =
             CrtNttParamSet::<i32, Q128_NUM_PRIMES, FIRST_MSG_RING_DIM>::new(q128_primes());
         #[cfg(feature = "prover")]
-        let a_d_ntt: Vec<_> = a_d_rings
-            .iter()
-            .map(|r| CyclotomicCrtNtt::from_ring(r, &crt_params))
-            .collect();
+        let a_d_ntt = crate::pad_commit::prepare_ring_matrix(&a_d_rings, &crt_params);
 
         let mut c_hasher = Shake256::default();
         c_hasher.update(FIRST_MSG_COMPRESS_DOMAIN_TAG);
@@ -142,37 +139,13 @@ impl<F: Field + CanonicalEncoding> FirstMessageCommitSetup<F> {
     /// Compute `t_D = A_D * bin_v` (length `256`) on `bin_v ∈ {-1, 0}^{128 * v_len}`.
     #[cfg(feature = "prover")]
     pub fn apply_a_d_i8(&self, bin_v: &[i8]) -> Result<Vec<F>, AkitaError> {
-        let expected = self.bin_v_len();
-        if bin_v.len() != expected {
-            return Err(AkitaError::InvalidSize {
-                expected,
-                actual: bin_v.len(),
-            });
-        }
-        let mut accs = vec![
-            CyclotomicCrtNtt::<i32, Q128_NUM_PRIMES, FIRST_MSG_RING_DIM>::zero();
-            FIRST_MSG_RANK
-        ];
-        let mut col_ntt = CyclotomicCrtNtt::<i32, Q128_NUM_PRIMES, FIRST_MSG_RING_DIM>::zero();
-        for (col_idx, chunk) in bin_v.chunks_exact(FIRST_MSG_RING_DIM).enumerate() {
-            let coeffs: [i32; FIRST_MSG_RING_DIM] = core::array::from_fn(|i| i32::from(chunk[i]));
-            col_ntt.assign_centered_i32_ct(&coeffs, &self.crt_params);
-            for (row_idx, acc) in accs.iter_mut().enumerate() {
-                acc.add_assign_pointwise_mul(
-                    &self.a_d_ntt[row_idx * self.num_cols + col_idx],
-                    &col_ntt,
-                    &self.crt_params,
-                );
-            }
-        }
-        let mut out = Vec::with_capacity(FIRST_MSG_IMAGE_LEN);
-        for acc in &mut accs {
-            let ring = acc.to_ring_ct::<F>(&self.crt_params);
-            out.extend_from_slice(ring.coefficients());
-            acc.wipe();
-        }
-        col_ntt.wipe();
-        Ok(out)
+        crate::pad_commit::apply_ring_matrix(
+            &self.a_d_ntt,
+            FIRST_MSG_RANK,
+            self.num_cols,
+            &self.crt_params,
+            bin_v,
+        )
     }
 
     /// Apply `A_D^T` to `row_weights` (length `256`), returning length `128 * v_len` weights.
