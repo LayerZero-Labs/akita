@@ -510,16 +510,31 @@ fn secrecy_propagates_through_views_and_secret_bounds_ignore_observed_extrema() 
         8
     );
 
-    // Low 1: Debug formatting on secret views redacts raw storage bytes and
-    // observed extrema while printing public geometry.
-    let secret_nonzero =
-        PackedSignedDigits::from_i8_digits_with_secrecy(&[-7, 5, -3, 2, 7, -8, 1, 0], 4, true)
-            .unwrap();
-    let secret_debug = format!("{:?}", secret_nonzero.view());
-    assert!(secret_debug.contains("secret: true"));
-    assert!(secret_debug.contains("bit_width: 4"));
-    assert!(!secret_debug.contains("storage:"));
-    assert!(!secret_debug.contains("bounds:"));
+    let digits = [-7, 5, -3, 2, 7, -8, 1, 0];
+    let secret_nonzero = PackedSignedDigits::from_i8_digits_with_secrecy(&digits, 4, true).unwrap();
+    let witness = crate::opaque::RecursiveWitnessFlat::from_tensor_packed_i8_digits_with_secrecy(
+        &digits,
+        digits.len(),
+        Some(4),
+    )
+    .unwrap();
+    let witness_debug = format!("{witness:?}");
+    assert!(witness_debug.contains("RecursiveWitnessFlat"));
+    for secret_debug in [
+        format!("{:?}", secret_nonzero.view()),
+        format!("{secret_nonzero:?}"),
+        witness_debug,
+    ] {
+        assert!(secret_debug.contains("secret: true"));
+        assert!(secret_debug.contains("bit_width: 4"));
+        assert!(!secret_debug.contains("storage:"));
+        assert!(!secret_debug.contains("bounds:"));
+        assert!(!secret_debug.contains("negative_abs_max"));
+        assert!(!secret_debug.contains("positive_max"));
+    }
+    let clear_owner_debug = format!("{clear:?}");
+    assert!(clear_owner_debug.contains("storage:"));
+    assert!(clear_owner_debug.contains("bounds:"));
     let clear_debug = format!("{:?}", clear.view());
     assert!(clear_debug.contains("storage:"));
     assert!(clear_debug.contains("secret: false"));

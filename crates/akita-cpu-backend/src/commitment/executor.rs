@@ -4,7 +4,7 @@ use super::{
     CommitmentSource, CommitmentStateBinding, CommitmentStatePolicy, CompiledCommitmentRequest,
     CompressionOperationCapabilities, FullCommitmentOutput, InnerCommitOutput, PolynomialType,
     PreparedCommitmentResources, PreparedCompression, PreparedFusedCommitment,
-    PreparedInnerCommitment, PreparedOuterCommitment, ResidentStatePolicy,
+    PreparedInnerCommitment, PreparedOuterCommitment, ResidentStatePolicy, ResolvedCommitSource,
     StageDimensionCapabilities, StageResources, UncompressedCommitmentOutput,
 };
 use super::{InnerRelationStateMaterial, PortableCommitmentHandle, PortableStatePolicy};
@@ -583,6 +583,7 @@ where
             &resolved,
         )?;
         Self::validate_output_state(&binding, inner.image(), &inner_registration.owner, "inner")?;
+        let source_is_secret = resolved.iter().any(ResolvedCommitSource::is_secret);
         let u = if inner_registration
             .owner
             .same_owner(&outer_registration.owner)
@@ -591,6 +592,7 @@ where
                 uncompressed,
                 super::InnerImageInput::Owned(inner.image()),
                 &randomness,
+                source_is_secret,
             )?
         } else {
             let rows = self
@@ -607,6 +609,7 @@ where
                 uncompressed,
                 super::InnerImageInput::HostRows(&rows),
                 &randomness,
+                source_is_secret,
             )?
         };
         UncompressedCommitmentOutput::new(inner.into_image(), u, uncompressed)?
@@ -1020,6 +1023,7 @@ mod tests {
             plan: &super::super::UncompressedCommitPlan,
             inner: super::super::InnerImageInput<'_, F>,
             _randomness: &[i8],
+            _source_is_secret: bool,
         ) -> Result<akita_types::RingVec<F>, AkitaError> {
             if !matches!(inner, super::super::InnerImageInput::HostRows(_)) {
                 return Err(AkitaError::InvalidInput(

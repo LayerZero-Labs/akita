@@ -49,7 +49,7 @@ use crt_matvec::precompute_dense_mat_ntt_with_params;
 pub(crate) use crt_matvec::{mat_vec_mul_crt_ntt, mat_vec_mul_crt_ntt_many, mat_vec_mul_unchecked};
 #[cfg(test)]
 pub(crate) use decompose::decompose_block_i8;
-pub(crate) use decompose::decompose_commit_blocks_into;
+pub(crate) use decompose::{decompose_commit_block_rows_into, decompose_commit_blocks_into};
 pub(crate) use digit_relation::{
     digit_relation_matrix_extent, digit_relation_rows_cached_prover_bounds,
     digit_relation_rows_streamed_prover_bounds, DigitRelationRows,
