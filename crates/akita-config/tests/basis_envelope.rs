@@ -98,6 +98,7 @@ fn adaptive_onehot_schedule_stays_within_basis_envelope() {
                 num_live_blocks: root.blocks().live_blocks,
 
                 num_chunks: root.witness_chunk.num_chunks,
+                num_inner_digit_planes: root.inner().digits.num_digits,
                 num_fold_coeffs,
                 witness_norms: Cfg::committed_source_contract()
                     .unwrap()

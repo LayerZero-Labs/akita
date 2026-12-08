@@ -108,6 +108,7 @@ impl SetupPrefixCandidateContext<'_> {
             num_live_blocks: split.num_live_blocks,
 
             num_chunks: self.num_chunks,
+            num_inner_digit_planes: split.num_digits_inner,
             witness_norms: FoldWitnessNorms::bounded(split.log_basis_inner, d_a),
             log_basis_open: self.log_basis_open,
             width_s: split.width_s,
