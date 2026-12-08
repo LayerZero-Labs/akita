@@ -68,7 +68,10 @@ pub mod custom_source {
     pub use crate::sources::signed_blocks::SignedBlockPoly;
 }
 
-/// Arithmetic entry points exercised by the crate's standalone kernel benchmarks.
+/// Arithmetic and sumcheck entry points for the crate's standalone benchmarks.
+///
+/// These exports are available with default features disabled, including in
+/// the serial and parallel release Clippy lanes.
 #[doc(hidden)]
 pub mod benchmark_support {
     pub use crate::arithmetic::extension_opening_reduction::tensor_column_partials_from_base_evals;
@@ -76,6 +79,12 @@ pub mod benchmark_support {
         centered_quotient_rows_with_i16_tail, fused_split_eq_quotients_prover_bounds,
         mat_vec_mul_ntt_digits_i8, FusedQuotientRows,
     };
+    pub use crate::opaque::sumcheck::digit_range::LowBasisRangeCheckProver;
+    pub use crate::opaque::sumcheck::relation_range_image::{
+        DenseRelationWeights, PreparedProverLinearTerms, RelationRangeImageProver,
+        RelationWeightOracle,
+    };
+    pub use crate::sources::packed_digits::PackedSignedDigits;
     pub use crate::sources::poly_helpers::balanced_ring_decompose_fold_partitioned;
 }
 

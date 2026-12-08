@@ -150,7 +150,7 @@ impl Eq for PackedStorage {}
 /// not to the encoded payload: architecture decoders may issue bounded word
 /// vector loads that extend past the final payload byte.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct PackedSignedDigits {
+pub struct PackedSignedDigits {
     storage: PackedStorage,
     encoded_len: usize,
     len: usize,
@@ -178,7 +178,8 @@ impl From<Arc<[i8]>> for PackedSignedDigits {
 }
 
 impl PackedSignedDigits {
-    pub(crate) fn from_i8_digits_auto(digits: Vec<i8>) -> Self {
+    /// Pack signed `i8` digits using the minimum two's-complement bit width.
+    pub fn from_i8_digits_auto(digits: Vec<i8>) -> Self {
         Self::from_i8_digits_auto_with_secrecy(&digits, false)
     }
 
