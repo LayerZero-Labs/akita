@@ -559,7 +559,7 @@ fn lower_checks<F: Field, D: ClaimDomain<F>>(
     Ok(())
 }
 
-/// The pad-layout summary produced by [`AkitaVerifier::count_masked_prefix`].
+/// The pad-layout summary produced by [`crate::AkitaVerifier::count_masked_prefix`].
 ///
 /// Exposes only the base pads consumed by the masked prefix and its
 /// stage-check operand shape. It carries no residual claim, no decoded values,
