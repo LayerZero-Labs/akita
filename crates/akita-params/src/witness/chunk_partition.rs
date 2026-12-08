@@ -5,25 +5,137 @@ use akita_error::{checked, AkitaError};
 
 use super::MAX_WITNESS_CHUNKS;
 
+/// Maximum number of strictly increasing power-of-two alignment steps in one
+/// canonical witness tail. Any sequence of power-of-two alignments folds into
+/// strictly increasing alignments because every smaller alignment divides every
+/// larger one.
+const MAX_WITNESS_TAIL_STEPS: usize = 16;
+
+/// One alignment-then-advance step in the canonical witness tail.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+struct WitnessTailStep {
+    alignment: usize,
+    len: usize,
+}
+
+/// Canonical alignment-and-advance schedule of a witness tail.
+///
+/// Any sequence of power-of-two alignments and length advances folds into
+/// strictly increasing alignments without losing dependence on the starting
+/// cursor: when `a <= b` are powers of two, `align_up(align_up(c, b) + x, a)`
+/// equals `align_up(c, b) + align_up(x, a)`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WitnessTailShape {
+    steps: [WitnessTailStep; MAX_WITNESS_TAIL_STEPS],
+    num_steps: usize,
+}
+
+impl std::hash::Hash for WitnessTailShape {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.steps[..self.num_steps.min(MAX_WITNESS_TAIL_STEPS)].hash(state);
+    }
+}
+
+impl WitnessTailShape {
+    /// Tail shape with a single unaligned span of `len` coefficients.
+    #[must_use]
+    pub const fn from_len(len: usize) -> Self {
+        let mut steps = [WitnessTailStep {
+            alignment: 0,
+            len: 0,
+        }; MAX_WITNESS_TAIL_STEPS];
+        if len == 0 {
+            Self {
+                steps,
+                num_steps: 0,
+            }
+        } else {
+            steps[0] = WitnessTailStep { alignment: 1, len };
+            Self {
+                steps,
+                num_steps: 1,
+            }
+        }
+    }
+
+    /// Record a power-of-two alignment step.
+    pub fn push_align(&mut self, alignment: usize) -> Result<(), AkitaError> {
+        self.push_step(alignment, 0)
+    }
+
+    /// Record an unaligned length advance.
+    pub fn push_len(&mut self, len: usize) -> Result<(), AkitaError> {
+        self.push_step(1, len)
+    }
+
+    /// Record aligning the cursor up to `alignment` and then advancing by `len`.
+    pub fn push_step(&mut self, alignment: usize, len: usize) -> Result<(), AkitaError> {
+        if !alignment.is_power_of_two() {
+            return Err(AkitaError::InvalidSetup(
+                "witness tail alignment must be a power of two".into(),
+            ));
+        }
+        if alignment == 1 && len == 0 {
+            return Ok(());
+        }
+        if self.num_steps > 0 {
+            let last = &mut self.steps[self.num_steps - 1];
+            if alignment <= last.alignment {
+                last.len = checked::align_up(last.len, alignment)
+                    .and_then(|aligned| aligned.checked_add(len))
+                    .ok_or_else(|| AkitaError::InvalidSetup("witness tail overflow".into()))?;
+                return Ok(());
+            }
+            if last.len == 0 {
+                last.alignment = alignment;
+                last.len = len;
+                return Ok(());
+            }
+        }
+        if self.num_steps >= MAX_WITNESS_TAIL_STEPS {
+            return Err(AkitaError::InvalidSetup(
+                "witness tail exceeded alignment step cap".into(),
+            ));
+        }
+        self.steps[self.num_steps] = WitnessTailStep { alignment, len };
+        self.num_steps += 1;
+        Ok(())
+    }
+
+    /// Replay the canonical tail schedule starting at `cursor`.
+    pub fn apply(self, mut cursor: usize) -> Result<usize, AkitaError> {
+        if self.num_steps > MAX_WITNESS_TAIL_STEPS {
+            return Err(AkitaError::InvalidSetup(
+                "invalid witness tail shape".into(),
+            ));
+        }
+        for step in &self.steps[..self.num_steps] {
+            if !step.alignment.is_power_of_two() {
+                return Err(AkitaError::InvalidSetup(
+                    "invalid witness tail alignment".into(),
+                ));
+            }
+            cursor = checked::align_up(cursor, step.alignment)
+                .and_then(|aligned| aligned.checked_add(step.len))
+                .ok_or_else(|| AkitaError::InvalidSetup("witness tail overflow".into()))?;
+        }
+        Ok(cursor)
+    }
+}
+
 /// Chunk-major body lengths and shared tail before successor alignment.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WitnessChunkShape {
     pub body_lengths: [usize; MAX_WITNESS_CHUNKS],
     pub num_chunks: usize,
-    pub tail_prefix_len: usize,
-    pub tail_alignment: usize,
-    pub tail_len: usize,
-    pub tail_suffix_alignment: usize,
+    pub tail: WitnessTailShape,
 }
 
 impl std::hash::Hash for WitnessChunkShape {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
         self.num_chunks.hash(state);
         self.body_lengths[..self.num_chunks.min(MAX_WITNESS_CHUNKS)].hash(state);
-        self.tail_prefix_len.hash(state);
-        self.tail_alignment.hash(state);
-        self.tail_len.hash(state);
-        self.tail_suffix_alignment.hash(state);
+        self.tail.hash(state);
     }
 }
 
@@ -35,9 +147,7 @@ impl WitnessChunkShape {
         block_len: usize,
         num_chunks: usize,
     ) -> Result<(usize, Vec<usize>), AkitaError> {
-        if !self.tail_alignment.is_power_of_two()
-            || !self.tail_suffix_alignment.is_power_of_two()
-            || !block_len.is_power_of_two()
+        if !block_len.is_power_of_two()
             || num_chunks == 0
             || !num_chunks.is_power_of_two()
             || !self.num_chunks.is_power_of_two()
@@ -60,12 +170,7 @@ impl WitnessChunkShape {
                 ends.push(cursor / block_len);
             }
         }
-        let len = cursor
-            .checked_add(self.tail_prefix_len)
-            .and_then(|len| checked::align_up(len, self.tail_alignment))
-            .and_then(|len| len.checked_add(self.tail_len))
-            .and_then(|len| checked::align_up(len, self.tail_suffix_alignment))
-            .ok_or_else(|| AkitaError::InvalidSetup("witness tail overflow".into()))?;
+        let len = self.tail.apply(cursor)?;
         if let Some(last) = ends.last_mut() {
             *last = len.div_ceil(block_len);
         }

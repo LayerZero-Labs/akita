@@ -202,10 +202,7 @@ fn memo_cache_pressure() {
                 Arc::new(akita_params::WitnessChunkShape {
                     body_lengths,
                     num_chunks: 8,
-                    tail_prefix_len: 0,
-                    tail_alignment: 1,
-                    tail_len: 5,
-                    tail_suffix_alignment: 1,
+                    tail: akita_params::WitnessTailShape::from_len(5),
                 })
             });
             memo.insert(

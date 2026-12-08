@@ -463,10 +463,7 @@ fn memo_ownership_is_shared_but_compared_by_value() {
     let shape = akita_params::WitnessChunkShape {
         body_lengths: [64; akita_params::MAX_WITNESS_CHUNKS],
         num_chunks: 2,
-        tail_prefix_len: 0,
-        tail_alignment: 1,
-        tail_len: 5,
-        tail_suffix_alignment: 1,
+        tail: akita_params::WitnessTailShape::from_len(5),
     };
     let policy = policy_of::<OneHot>(akita_params::ChunkedWitnessCfg::default_non_chunked());
     let shared = Arc::new(shape);
