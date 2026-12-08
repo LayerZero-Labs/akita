@@ -333,7 +333,7 @@ pub(crate) struct WipingRingDigits<T: DefaultIsZeroes + Copy, const D: usize> {
 
 impl<T: DefaultIsZeroes + Copy, const D: usize> WipingRingDigits<T, D> {
     #[inline]
-    fn zeroed(zero: T, len: usize, wipe_on_drop: bool) -> Self {
+    pub(crate) fn zeroed(zero: T, len: usize, wipe_on_drop: bool) -> Self {
         Self {
             rows: vec![[zero; D]; len],
             wipe_on_drop,

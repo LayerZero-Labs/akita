@@ -796,6 +796,7 @@ fn mixed_basis_hiding_b_commit_replay_and_cyclic_quotient_match_oracle() {
                             [msg_digits.typed_planes::<D_B>().unwrap()],
                             &mask_planes,
                             &geom,
+                            true,
                             |slice| {
                                 slices.push(slice.to_vec());
                                 Ok(())

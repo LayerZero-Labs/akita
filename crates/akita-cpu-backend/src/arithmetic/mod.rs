@@ -41,6 +41,8 @@ pub(crate) use commitment_stage::{
     randomness_planes, CpuInnerCommitOperation, CpuOuterCommitOperation,
 };
 pub(crate) use compression_stage::CpuCompressionOperation;
+#[cfg(test)]
+pub(crate) use digit_rows::DIGIT_ROW_POLICIES;
 pub(crate) use field_reduction::tensor_pack_recursive_witness;
 pub use prepared::CpuPreparedSetup;
 pub use prepared::{PreparedCrtNttProfile, PreparedNttCacheMetric};

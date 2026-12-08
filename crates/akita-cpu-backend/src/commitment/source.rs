@@ -732,6 +732,11 @@ impl<'a, F: Field> ResolvedCommitSource<'a, F> {
         }
     }
 
+    /// Whether the selected representation requires secret arithmetic.
+    pub(crate) const fn is_secret(&self) -> bool {
+        matches!(self.selected_type(), Some(PolynomialType::ShortNorm(short)) if short.is_secret())
+    }
+
     /// Borrow the selected representation.
     pub(crate) const fn representation(&self) -> Option<&PolynomialRepresentation<'a, F>> {
         match &self.path {
