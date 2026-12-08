@@ -33,7 +33,8 @@ impl<W: PrimeWidth, const K: usize, const D: usize> CyclotomicCrtNtt<W, K, D> {
     /// past the bound yields a wrong value, not an error. Size the planes
     /// with [`CrtCapacity::supports`](crate::CrtCapacity::supports) at twice
     /// their coefficient bound (`supports` already doubles the bound it
-    /// receives, so passing `2B` checks `4B < P`).
+    /// receives, so passing twice the bound checks `4·B < P` for a plane
+    /// bound `B`).
     ///
     /// Not constant time: the residues are read through `f64` rounding.
     /// The planes must be public.
