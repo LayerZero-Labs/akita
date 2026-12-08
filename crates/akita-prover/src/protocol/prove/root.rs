@@ -155,6 +155,7 @@ where
         },
         &mut fold::RawPayload,
     )
+    .map_err(crate::FoldResponseError::into_clear_akita_error)
 }
 
 /// Proves the root fold on any prover channel and hands the successor witness
@@ -187,7 +188,7 @@ pub(super) fn prove_root_with<Cfg, B, C>(
     payload: &mut impl fold::SuccessorPayload<Cfg::Field>,
 ) -> Result<
     ProveLevelOutput<Cfg::Field, Cfg::ExtField, B::CommitmentMaterialHandle, B::WitnessHandle>,
-    AkitaError,
+    crate::FoldResponseError,
 >
 where
     Cfg: CommitmentConfig,
@@ -248,7 +249,7 @@ where
         next_params.inner_ring_dimension(),
         false,
     )?;
-    prove_fold::<Cfg::Field, Cfg::ExtField, B, C>(
+    Ok(prove_fold::<Cfg::Field, Cfg::ExtField, B, C>(
         expanded,
         prefix_slots,
         backend,
@@ -263,5 +264,5 @@ where
         setup_batch,
         handoff,
         payload,
-    )
+    )?)
 }

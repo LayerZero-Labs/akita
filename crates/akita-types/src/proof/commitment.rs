@@ -5,7 +5,9 @@ use akita_params::sis::{
     InnerCommitMatrixParams, OuterCommitMatrixParams, SisMatrixRole, SisModulusProfileId,
     SisSecurityPolicyId, SisTableDigest,
 };
-use akita_params::{CommitmentSliceCount, GroupCommitPhaseParams, PolynomialGroupLayout};
+use akita_params::{
+    CommitmentSliceCount, CommitmentSliceGeometry, GroupCommitPhaseParams, PolynomialGroupLayout,
+};
 
 type MatrixFields = (
     SisSecurityPolicyId,
@@ -361,8 +363,28 @@ where
             ));
         }
 
+        let message_b_width = CommitmentSliceGeometry::try_new(
+            outer_slice_count,
+            num_live_blocks,
+            group.num_polynomials(),
+            inner_commit_matrix.output_rank(),
+            num_digits_outer,
+            inner_commit_matrix.ring_dimension(),
+            outer_commit_matrix.ring_dimension(),
+        )
+        .map_err(|err| SerializationError::InvalidData(err.to_string()))?
+        .message_input_width();
+        let randomness_columns = outer_commit_matrix
+            .input_width()
+            .checked_sub(message_b_width)
+            .ok_or_else(|| {
+                SerializationError::InvalidData(
+                    "committed-group B matrix width is smaller than message slice width".into(),
+                )
+            })?;
+
         let descriptor = GroupCommitPhaseParams {
-            randomness_columns: 0,
+            randomness_columns,
             version,
             group,
 
@@ -453,6 +475,13 @@ mod committed_group_tests {
 
     /// One nv11 group whose A and B matrices share `ring_dimension`.
     fn group_parts(ring_dimension: usize) -> (GroupCommitPhaseParams, Commitment<F>) {
+        group_parts_with_randomness(ring_dimension, 0)
+    }
+
+    fn group_parts_with_randomness(
+        ring_dimension: usize,
+        randomness_columns: usize,
+    ) -> (GroupCommitPhaseParams, Commitment<F>) {
         let ring_dimension_u32 = u32::try_from(ring_dimension).unwrap();
         let positions = (1 << 11) / ring_dimension;
         let a_bound = *akita_params::sis::inner_coeff_linf_bounds(
@@ -473,7 +502,7 @@ mod committed_group_tests {
             positions,
         )
         .expect("audited A profile");
-        let outer_width = inner_commit_matrix.output_rank();
+        let outer_width = inner_commit_matrix.output_rank() + randomness_columns;
         let outer_commit_matrix = OuterCommitMatrixParams::try_new_with_min_rank(
             akita_params::SisTableKey {
                 policy: akita_params::sis::DEFAULT_SIS_SECURITY_POLICY,
@@ -487,7 +516,7 @@ mod committed_group_tests {
         )
         .expect("audited B profile");
         let profile = GroupCommitPhaseParams {
-            randomness_columns: 0,
+            randomness_columns,
             version: GroupCommitPhaseParams::VERSION,
             group: PolynomialGroupLayout::new(11, 1),
             blocks: akita_params::BlockGeometry::new(positions, positions, 1),
@@ -793,5 +822,53 @@ mod committed_group_tests {
                 .serialize_with_mode(Vec::new(), Compress::Yes)
                 .is_err());
         }
+    }
+
+    #[test]
+    fn committed_group_round_trips_nonzero_randomness_columns_and_rejects_underflow() {
+        let (profile, commitment) = group_parts_with_randomness(128, 1);
+        let widened = CommittedGroup::new(profile, commitment)
+            .expect("valid committed group with one randomness column");
+        assert_eq!(widened.profile().randomness_columns, 1);
+
+        for compress in [Compress::No, Compress::Yes] {
+            let mut bytes = Vec::new();
+            widened
+                .serialize_with_mode(&mut bytes, compress)
+                .expect("serialize widened committed group");
+            assert_eq!(bytes.len(), widened.serialized_size(compress));
+            let decoded = CommittedGroup::<F>::deserialize_with_mode(
+                bytes.as_slice(),
+                compress,
+                Validate::Yes,
+                &(),
+            )
+            .expect("deserialize widened committed group");
+            assert_eq!(decoded, widened);
+            assert_eq!(decoded.profile().randomness_columns, 1);
+            assert_eq!(decoded.digest(), widened.digest());
+        }
+
+        // Decoding must reject an outer matrix narrower than the message slice width.
+        let baseline = group();
+        let message_b_width = baseline.profile().outer.matrix.input_width();
+        assert!(message_b_width > 1);
+        let mut narrow_b = canonical_bytes(&baseline);
+        const MATRIX_SIZE: usize = 1 + 1 + 1 + 32 + 4 + 8 + 8 + 16;
+        const OUTER_WIDTH_OFFSET: usize =
+            1 + 16 + 32 + 4 + 8 + MATRIX_SIZE + 4 + 8 + 1 + 1 + 1 + 32 + 4 + 8;
+        let encoded_width = u64::from_le_bytes(
+            narrow_b[OUTER_WIDTH_OFFSET..OUTER_WIDTH_OFFSET + 8]
+                .try_into()
+                .unwrap(),
+        );
+        assert_eq!(encoded_width, message_b_width as u64);
+        narrow_b[OUTER_WIDTH_OFFSET..OUTER_WIDTH_OFFSET + 8]
+            .copy_from_slice(&((message_b_width - 1) as u64).to_le_bytes());
+        let err = decode(&narrow_b).expect_err("underflowing B width must be rejected");
+        assert!(
+            matches!(err, SerializationError::InvalidData(ref msg) if msg.contains("smaller than message slice width")),
+            "unexpected error for underflowing B width: {err:?}"
+        );
     }
 }

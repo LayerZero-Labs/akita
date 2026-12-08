@@ -88,7 +88,8 @@ where
             )
         },
         &mut fold::RawPayload,
-    )?;
+    )
+    .map_err(crate::FoldResponseError::into_clear_akita_error)?;
     Ok(output.next_state)
 }
 
@@ -124,7 +125,7 @@ pub(super) fn prove_recursive_level<Cfg, B, C>(
     payload: &mut impl fold::SuccessorPayload<Cfg::Field>,
 ) -> Result<
     ProveLevelOutput<Cfg::Field, Cfg::ExtField, B::CommitmentMaterialHandle, B::WitnessHandle>,
-    AkitaError,
+    crate::FoldResponseError,
 >
 where
     Cfg: CommitmentConfig,
@@ -149,12 +150,14 @@ where
     if current_state.public.level != level {
         return Err(AkitaError::InvalidInput(
             "suffix continuation belongs to another level".into(),
-        ));
+        )
+        .into());
     }
     if current_state.witness_handle.manifest().logical_len() != step.input_witness_len {
         return Err(AkitaError::Internal(
             "recursive suffix witness length differs from scheduled input".into(),
-        ));
+        )
+        .into());
     }
     let (next_params, next_binding) = schedule.recursive_folds.get(index + 1).map_or(
         (
@@ -179,7 +182,7 @@ where
         step.output_witness_len,
         next_params.inner_ring_dimension(),
     )?;
-    prove_fold::<Cfg::Field, Cfg::ExtField, B, C>(
+    Ok(prove_fold::<Cfg::Field, Cfg::ExtField, B, C>(
         expanded,
         prefix_slots,
         backend,
@@ -194,7 +197,7 @@ where
         setup_batch,
         handoff,
         payload,
-    )
+    )?)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -458,7 +461,7 @@ fn prepare_suffix<F, E, B, C>(
     session: &B::ProofSessionHandle,
     expected_witness_len: usize,
     commitment_ring_dimension: usize,
-) -> Result<PreparedFold<F, E, B::WitnessHandle>, AkitaError>
+) -> Result<PreparedFold<F, E, B::WitnessHandle>, crate::FoldResponseError>
 where
     C: akita_types::ProverGrindingChannel + akita_transcript::PrivateProofChannel<F>,
     F: Field + CanonicalEncoding + AkitaSerialize + Ring + Unreduced + PseudoMersenne + 'static,
@@ -496,7 +499,8 @@ where
         _ => {
             return Err(AkitaError::Internal(
                 "recursive suffix binding differs from scheduled outer payload".into(),
-            ))
+            )
+            .into())
         }
     };
     let fold_level = u32::try_from(level)
@@ -539,7 +543,8 @@ where
             return Err(AkitaError::Internal(
                 "recursive suffix setup-prefix opening differs from scheduled prefix presence"
                     .into(),
-            ))
+            )
+            .into())
         }
     }
     let witness_index = groups.len();
@@ -578,7 +583,8 @@ where
         let OpeningSource::Commitment(handle) = *claims.data.group(0)? else {
             return Err(AkitaError::Internal(
                 "recursive suffix setup-prefix source is not a commitment".into(),
-            ));
+            )
+            .into());
         };
         let params = level_params.group_params(claims.data.opening_layout(), 0)?;
         materials.push(backend.validate_commitment(

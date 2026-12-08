@@ -164,12 +164,13 @@ impl<F: Field> SuccessorPayload<F> for CutPayload<'_, F> {
 ///
 /// # Errors
 ///
+/// [`crate::FoldResponseError::FoldOverflow`] if a one-shot fold response
+/// overflows, and [`crate::FoldResponseError::Akita`] carrying
 /// [`AkitaError::InvalidSetup`] or [`AkitaError::UnsupportedSchedule`] if the
 /// selected schedule is not an admitted zero-knowledge schedule,
 /// [`AkitaError::InvalidInput`] if `openings` do not decode to the claims,
-/// [`AkitaError::FoldOverflow`] if a one-shot fold response overflows, and
-/// the fold prover's errors otherwise. A panic is returned as
-/// [`AkitaError::Internal`].
+/// [`AkitaError::Internal`] on a caught prover panic, and the fold prover's
+/// errors otherwise.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn prove_masked_prefix<Cfg, B, O>(
     expanded: &AkitaSetupDescriptor,
@@ -187,7 +188,7 @@ pub fn prove_masked_prefix<Cfg, B, O>(
         ResidualOpening<Cfg::Field, Cfg::ExtField>,
         SecretFieldVec<Cfg::ExtField>,
     ),
-    AkitaError,
+    crate::FoldResponseError,
 >
 where
     Cfg: CommitmentConfig,
@@ -230,7 +231,8 @@ where
         if cut_level == 0 {
             return Err(AkitaError::UnsupportedSchedule(
                 "a zero-knowledge cut at the root".into(),
-            ));
+            )
+            .into());
         }
         let geometry =
             ResidualGeometry::new(admitted, <Cfg::Field as CanonicalEncoding>::MODULUS_BITS)?;
@@ -239,19 +241,22 @@ where
         if expected_payload_len > akita_types::MAX_UNTRUSTED_COMMITMENT_COEFFICIENTS {
             return Err(AkitaError::InvalidSetup(
                 "compressed residual payload exceeds maximum commitment coefficient bound".into(),
-            ));
+            )
+            .into());
         }
         let base_pads = pads.layout().auxiliary.start;
         let entry_cursor = pads.mask(&[])?.0.start;
         if entry_cursor > base_pads {
             return Err(AkitaError::InvalidSetup(
                 "pad cursor already crossed into the auxiliary pad range".into(),
-            ));
+            )
+            .into());
         }
         if openings.len() != layout.num_total_polynomials() {
             return Err(AkitaError::InvalidInput(
                 "masked statement claims differ from the opening layout".into(),
-            ));
+            )
+            .into());
         }
         for form in openings {
             if form.terms.iter().any(|(var, _)| match var {
@@ -260,7 +265,8 @@ where
             }) {
                 return Err(AkitaError::InvalidSetup(
                     "masked statement claim references an unconsumed or invalid pad".into(),
-                ));
+                )
+                .into());
             }
         }
         let mut decoded = SecretFieldVec::with_capacity(openings.len());
@@ -275,7 +281,8 @@ where
         if !matches_claims {
             return Err(AkitaError::InvalidInput(
                 "masked statement claims do not decode to the opening's claims".into(),
-            ));
+            )
+            .into());
         }
         drop(decoded);
 
@@ -342,7 +349,8 @@ where
         if pads.mask(&[])?.0.start > base_pads {
             return Err(AkitaError::InvalidSetup(
                 "masked prefix exceeded its base pad range".into(),
-            ));
+            )
+            .into());
         }
 
         let SuffixProverState {
@@ -362,7 +370,8 @@ where
         let NextWitnessState::OuterPayload(residual_commitment) = public.binding else {
             return Err(AkitaError::Internal(
                 "the cut level's successor is not a recursive commitment".into(),
-            ));
+            )
+            .into());
         };
         let (residual_payload, u_a_compression_witness) = payload
             .sent

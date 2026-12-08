@@ -20,7 +20,7 @@ use akita_pcs::AkitaCommitmentScheme;
 use akita_planner::find_zk_schedule;
 use akita_prover::{
     batched_prove_embedded, prove_masked_prefix, BackendRegistry, FixedFoldRoute,
-    SelectedProverOpeningData,
+    FoldResponseError, SelectedProverOpeningData,
 };
 use akita_transcript::{new_prover_channel, new_verifier_channel, PadSlots, ProtocolSiteId};
 use akita_types::zk::{CompressedImage, ImageCompression, ImageCompressor};
@@ -805,7 +805,7 @@ fn masked_prefix_prove_verify_count_and_residual_roundtrip() {
             .err()
             .expect("prover must reject statement form referencing unconsumed pad");
             assert!(
-                matches!(err, AkitaError::InvalidSetup(_)),
+                matches!(err, FoldResponseError::Akita(AkitaError::InvalidSetup(_))),
                 "expected InvalidSetup on prover pad reuse, got {err}"
             );
             assert!(
@@ -950,7 +950,7 @@ fn masked_prefix_prove_verify_count_and_residual_roundtrip() {
                 .err()
                 .expect("prover must reject oversized payload_len before compress");
                 assert!(
-                    matches!(err, AkitaError::InvalidSetup(_)),
+                    matches!(err, FoldResponseError::Akita(AkitaError::InvalidSetup(_))),
                     "expected InvalidSetup for oversized prover payload_len={huge_len}, got {err}"
                 );
                 assert_eq!(

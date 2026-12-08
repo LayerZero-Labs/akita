@@ -46,26 +46,6 @@ pub enum AkitaError {
     #[error("Invalid or missing setup file: {0}")]
     InvalidSetup(String),
 
-    /// The one-shot fold response at `level` fell outside its digit range.
-    ///
-    /// Extension seam: zero knowledge (akita#120). Only a fold-response run with
-    /// `nonce_bits = 0` probes its response once, and `main` schedules none.
-    /// The event has probability at most the fold's one-shot failure target;
-    /// a caller that resamples the prover's randomness may rerun the proof.
-    #[error("Fold response overflowed its digit range at level {level}")]
-    FoldOverflow {
-        /// Fold level of the rejected response.
-        level: u32,
-    },
-
-    /// A bounded retry loop exhausted its attempt budget without producing an
-    /// accepted response.
-    ///
-    /// Extension seam: zero knowledge (akita#120). Paired with
-    /// [`Self::FoldOverflow`] for rejection-sampling and one-shot prover retries.
-    #[error("Prover attempts exhausted")]
-    AttemptsExhausted,
-
     /// An invariant that Akita maintains itself failed after the inputs were
     /// admitted. This reports a bug in Akita or in a custom backend, not a
     /// rejected proof and not a caller mistake. The message names the failed
@@ -87,9 +67,9 @@ pub enum AkitaError {
 /// Classify a masked-channel failure from `jolt-zk`.
 ///
 /// Transcript and tape failures reject the proof; pad schedule and round-shape
-/// mismatches report setup errors; retryable prover rejections map to their
-/// matching retryable `AkitaError` variants; relation, claim, sumcheck, and
-/// opaque backend invariant failures report internal errors.
+/// mismatches report setup errors; prover-only retry signals, relation, claim,
+/// sumcheck, and opaque backend invariant failures report internal errors on
+/// this shared verifier/clear-prover error type.
 impl From<jolt_zk::masking::ZkError> for AkitaError {
     fn from(error: jolt_zk::masking::ZkError) -> Self {
         use jolt_zk::masking::ZkError;
@@ -104,9 +84,9 @@ impl From<jolt_zk::masking::ZkError> for AkitaError {
             | ZkError::OperandPadsMismatch
             | ZkError::RoundWidthMismatch { .. }
             | ZkError::RoundCountMismatch { .. } => Self::InvalidSetup(error.to_string()),
-            ZkError::FoldOverflow { level } => Self::FoldOverflow { level },
-            ZkError::AttemptsExhausted => Self::AttemptsExhausted,
-            ZkError::InvalidRelation { .. }
+            ZkError::FoldOverflow { .. }
+            | ZkError::AttemptsExhausted
+            | ZkError::InvalidRelation { .. }
             | ZkError::ClaimMismatch(_)
             | ZkError::Sumcheck(_)
             | ZkError::Whiteout(_) => Self::Internal(error.to_string()),
@@ -178,14 +158,14 @@ mod tests {
             AkitaError::from(ZkError::InvalidRelation { reason: "bad" }),
             AkitaError::Internal(_)
         ));
-        assert_eq!(
+        assert!(matches!(
             AkitaError::from(ZkError::FoldOverflow { level: 2 }),
-            AkitaError::FoldOverflow { level: 2 }
-        );
-        assert_eq!(
+            AkitaError::Internal(_)
+        ));
+        assert!(matches!(
             AkitaError::from(ZkError::AttemptsExhausted),
-            AkitaError::AttemptsExhausted
-        );
+            AkitaError::Internal(_)
+        ));
         assert!(matches!(
             AkitaError::from(ZkError::Whiteout(Box::new(AkitaError::InvalidProof))),
             AkitaError::Internal(_)

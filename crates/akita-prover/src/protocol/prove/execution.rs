@@ -439,16 +439,16 @@ where
 /// `ResidentCommitmentState` mutexes); later operations on that commitment then
 /// fail closed with [`AkitaError::Internal`] rather than proceeding on partial
 /// state.
-pub(crate) fn catch_prover_panic<T>(
-    prove: impl FnOnce() -> Result<T, AkitaError>,
-) -> Result<T, AkitaError> {
+pub(crate) fn catch_prover_panic<T, E: From<AkitaError>>(
+    prove: impl FnOnce() -> Result<T, E>,
+) -> Result<T, E> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(prove)).unwrap_or_else(|payload| {
         let message = payload
             .downcast_ref::<&str>()
             .map(|message| (*message).to_owned())
             .or_else(|| payload.downcast_ref::<String>().cloned())
             .unwrap_or_else(|| "non-string panic payload".into());
-        Err(AkitaError::Internal(format!("prover panicked: {message}")))
+        Err(AkitaError::Internal(format!("prover panicked: {message}")).into())
     })
 }
 

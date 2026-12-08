@@ -6,6 +6,7 @@ use crate::backend::{
     FoldProbeDiagnostics, FoldProbeGeometry, FoldProbeOutcome, ValidatedFoldAcceptancePlan,
     ValidatedFoldProbePlan, ValidatedTerminalFoldProbePlan,
 };
+use crate::FoldResponseError;
 use akita_challenges::{FoldDraw, PreviewFoldDraw, ProverFoldDraw};
 use akita_error::AkitaError;
 use akita_params::FoldResponseSearch;
@@ -210,18 +211,18 @@ fn first_jointly_accepted_nonce<T>(
 ///
 /// A grinding search returns the first accepted counter. A one-shot response
 /// probes counter 0 once, and a rejection there is
-/// [`AkitaError::FoldOverflow`], never a retry at another counter.
+/// [`FoldResponseError::FoldOverflow`], never a retry at another counter.
 fn accepted_fold_response<T>(
     search: FoldResponseSearch,
     level: u32,
     max_grind_attempts: u32,
     mut probe: impl FnMut(u32) -> Result<Option<T>, AkitaError>,
-) -> Result<(u32, T), AkitaError> {
+) -> Result<(u32, T), FoldResponseError> {
     match search {
-        FoldResponseSearch::Grind => first_jointly_accepted_nonce(max_grind_attempts, probe),
+        FoldResponseSearch::Grind => Ok(first_jointly_accepted_nonce(max_grind_attempts, probe)?),
         FoldResponseSearch::OneShot => probe(0)?
             .map(|value| (0, value))
-            .ok_or(AkitaError::FoldOverflow { level }),
+            .ok_or(FoldResponseError::FoldOverflow { level }),
     }
 }
 
@@ -235,7 +236,7 @@ fn replay_multi_group_fold_decompose_witnesses<F, E, B, C>(
     root_lp: &CommittedGroupParams,
     groups: &[PreparedFoldGrindGroup<'_, B::PreparedOpeningHandle>],
     max_grind_attempts: u32,
-) -> Result<Vec<FoldProbeOutput<B::AcceptedFoldHandle>>, AkitaError>
+) -> Result<Vec<FoldProbeOutput<B::AcceptedFoldHandle>>, FoldResponseError>
 where
     C: akita_types::ProverGrindingChannel,
     F: Field + CanonicalEncoding + akita_serialization::AkitaSerialize + Ring + Unreduced + 'static,
@@ -246,9 +247,7 @@ where
     B: crate::backend::OpaqueOpeningKernel<F, E>,
 {
     if groups.is_empty() {
-        return Err(AkitaError::Internal(
-            "fold grind batch has no groups".to_string(),
-        ));
+        return Err(AkitaError::Internal("fold grind batch has no groups".to_string()).into());
     }
     let site = akita_params::GrindingSite::FoldResponse { level };
     let is_masked = grinding.state_mut().masks();
@@ -346,7 +345,8 @@ where
             if challenges.as_ref() != Some(&output.challenges) {
                 return Err(AkitaError::Internal(
                     "fold grind preview did not match live transcript replay".to_string(),
-                ));
+                )
+                .into());
             }
             let group_index = u32::try_from(group.group_index)
                 .map_err(|_| AkitaError::Internal("fold group index exceeds u32".into()))?;
@@ -429,7 +429,7 @@ pub(crate) fn sample_multi_group_fold_decompose_witnesses<F, E, B, C>(
     opening_batch: &OpeningClaimsLayout,
     groups: &[FoldGrindGroup<'_, B::PreparedOpeningHandle>],
     _tail_t_vectors: Option<usize>,
-) -> Result<Vec<FoldProbeOutput<B::AcceptedFoldHandle>>, AkitaError>
+) -> Result<Vec<FoldProbeOutput<B::AcceptedFoldHandle>>, FoldResponseError>
 where
     C: akita_types::ProverGrindingChannel,
     F: Field + CanonicalEncoding + akita_serialization::AkitaSerialize + Ring + Unreduced + 'static,
@@ -442,7 +442,8 @@ where
     if groups.len() != opening_batch.num_groups() {
         return Err(AkitaError::Internal(
             "fold grind groups do not match the opening batch".to_string(),
-        ));
+        )
+        .into());
     }
     let mut prepared_groups = Vec::with_capacity(groups.len());
     for (expected_group_index, group) in groups.iter().enumerate() {
@@ -455,7 +456,8 @@ where
         {
             return Err(AkitaError::Internal(
                 "fold grind group descriptor is malformed".to_string(),
-            ));
+            )
+            .into());
         }
         let delta_fold = group.params.num_digits_fold();
         let (digit_negative_abs_bound, digit_positive_bound) =
@@ -471,7 +473,8 @@ where
                 if groups.len() != 1 || group.group_index != 0 {
                     return Err(AkitaError::InvalidSetup(
                         "L2 fold grinding requires one scalar group".into(),
-                    ));
+                    )
+                    .into());
                 }
                 Some(response_l2_sq_cap)
             }
@@ -602,7 +605,7 @@ mod tests {
             probed.push(counter);
             Ok((counter == 1).then_some(()))
         });
-        assert_eq!(rejected, Err(AkitaError::FoldOverflow { level: 1 }));
+        assert_eq!(rejected, Err(FoldResponseError::FoldOverflow { level: 1 }));
         assert_eq!(probed, vec![0]);
 
         let mut probed = Vec::new();

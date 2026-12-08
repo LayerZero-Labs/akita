@@ -3,8 +3,10 @@
 //! Arithmetic implementations own their source storage and mutable proof state.
 //! This crate exchanges opaque handles and scheduled public messages with them.
 //!
-//! Protocol sequencing reports every failure as an `AkitaError`. Outside tests
-//! the crate has no explicit panic, and the lints below keep it that way.
+//! Protocol sequencing reports clear-prover failures as `AkitaError`, while
+//! one-shot fold-response paths use `FoldResponseError` so `AkitaError` stays
+//! free of prover-only variants. Outside tests the crate has no explicit panic,
+//! and the lints below keep it that way.
 
 #![cfg_attr(
     not(test),
@@ -19,7 +21,9 @@
 )]
 
 pub mod backend;
+mod error;
 
+pub use error::FoldResponseError;
 pub use execution::{BackendId, BackendRegistry, FixedFoldRoute, FoldExecutionPolicy};
 
 pub use protocol::execution;
