@@ -1,0 +1,360 @@
+use super::*;
+
+/// Checked public parameters for the Whiteout $\ell_2$ $\Sigma$-protocol and
+/// structured projection norm bound.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SigmaParams {
+    /// Common Gaussian standard deviation `\sigma = \alpha \Gamma_op ||s_priv||_2`.
+    pub sigma: f64,
+    /// Rejection-sampling scaling parameter `\alpha`.
+    pub alpha: f64,
+    /// Rejection-sampling tail parameter `\tau_rej` (default [`DEFAULT_REJ1_TAU`]).
+    pub tau_rej: f64,
+    /// Private chi-square squared-norm cap `H_priv`.
+    pub h_priv: u128,
+    /// Public squared-norm allowance `H_pub`.
+    pub h_pub: u128,
+    /// Total squared-norm cap `H_z = H_priv + H_pub < q`.
+    pub h_z: u128,
+    /// Optional high-probability coordinate box cap `L_box` (`< 2^30`).
+    pub l_box: u32,
+    /// Maximum Σ-protocol attempts before returning [`WhiteoutProverError::AttemptsExhausted`].
+    pub max_attempts: usize,
+    /// Certified structured ternary projection plan for Group 0 (`[z]`).
+    pub projection_plan: ProjectionPlan,
+    /// Public 32-byte seed deriving `A_D` and its 2-level binary compressor.
+    pub first_msg_seed: [u8; 32],
+}
+
+impl SigmaParams {
+    /// Construct [`SigmaParams`] directly from a planner-selected [`WhiteoutL2Plan`].
+    pub fn from_l2_plan(
+        plan: &WhiteoutL2Plan,
+        alpha: f64,
+        first_msg_seed: [u8; 32],
+    ) -> Result<Self, AkitaError> {
+        let l_box = u32::try_from(plan.l_box_cap)
+            .map_err(|_| AkitaError::InvalidSetup("l_box_cap exceeds u32".into()))?;
+        if l_box >= (1u32 << 30) {
+            return Err(AkitaError::InvalidSetup(format!(
+                "l_box {l_box} must be < 2^30 for lossless i16 limb split"
+            )));
+        }
+        Ok(Self {
+            sigma: plan.gaussian_sigma,
+            alpha,
+            tau_rej: DEFAULT_REJ1_TAU,
+            h_priv: plan.h_z_bound,
+            h_pub: 0,
+            h_z: plan.h_z_bound,
+            l_box,
+            max_attempts: DEFAULT_MAX_SIGMA_ATTEMPTS,
+            projection_plan: plan.projection,
+            first_msg_seed,
+        })
+    }
+
+    /// Build exact [`SigmaParams`] for any `(n_priv, s_priv_l2_sq_bound, n_pub, s_pub_l2_sq_bound, alpha)`.
+    ///
+    /// Uses the Laurent–Massart `2^-128` chi-square tail bound for `H_priv`,
+    /// `2^-40` union-bound Gaussian box cap `L_box`, and `ProjectionPlan::select`.
+    pub fn from_bounds(
+        n_priv: usize,
+        s_priv_l2_sq_bound: u128,
+        n_pub: usize,
+        s_pub_l2_sq_bound: u128,
+        alpha: f64,
+        first_msg_seed: [u8; 32],
+    ) -> Result<Self, AkitaError> {
+        if n_priv == 0 || !alpha.is_finite() || alpha <= 0.0 {
+            return Err(AkitaError::InvalidSetup(
+                "invalid n_priv or alpha for SigmaParams".into(),
+            ));
+        }
+        let gamma_op = 18.0_f64;
+        let sigma = (alpha * gamma_op * (s_priv_l2_sq_bound.max(1) as f64).sqrt()).max(1.55);
+        let n_priv_f = n_priv as f64;
+        let t_chi = 128.0 * core::f64::consts::LN_2;
+        let chi_mult = 1.0 + 2.0 * (t_chi / n_priv_f).sqrt() + 2.0 * (t_chi / n_priv_f);
+        let h_priv_f = (chi_mult * n_priv_f * sigma * sigma * (1.0 + 1e-12)).ceil();
+        if !h_priv_f.is_finite() || h_priv_f <= 0.0 || h_priv_f >= (u128::MAX as f64) {
+            return Err(AkitaError::InvalidSetup("H_priv overflow".into()));
+        }
+        let h_priv = h_priv_f as u128;
+        let h_pub = 324u128
+            .checked_mul(s_pub_l2_sq_bound)
+            .ok_or_else(|| AkitaError::InvalidSetup("H_pub overflow".into()))?;
+        let h_z = h_priv
+            .checked_add(h_pub)
+            .ok_or_else(|| AkitaError::InvalidSetup("H_z overflow".into()))?;
+
+        let ln_arg = (2.0 * n_priv_f).ln() + 40.0 * core::f64::consts::LN_2;
+        let l_box_f = ((2.0 * ln_arg).sqrt() * sigma * (1.0 + 1e-12)).ceil();
+        if !l_box_f.is_finite() || l_box_f <= 0.0 || l_box_f >= ((1u64 << 30) as f64) {
+            return Err(AkitaError::InvalidSetup(format!(
+                "L_box {l_box_f} exceeds 2^30 limit"
+            )));
+        }
+        let l_box = l_box_f as u32;
+        let n_z = n_priv + n_pub;
+        let nu_z = if n_z <= 1 {
+            akita_projection::MIN_NU_Z
+        } else {
+            (usize::BITS - (n_z - 1).leading_zeros()).max(akita_projection::MIN_NU_Z)
+        };
+        let projection_plan = ProjectionPlan::select(nu_z, h_z, u64::from(l_box), 40)?;
+        Ok(Self {
+            sigma,
+            alpha,
+            tau_rej: DEFAULT_REJ1_TAU,
+            h_priv,
+            h_pub,
+            h_z,
+            l_box,
+            max_attempts: DEFAULT_MAX_SIGMA_ATTEMPTS,
+            projection_plan,
+            first_msg_seed,
+        })
+    }
+}
+
+/// Exact public offset map of Group 0 (`[z]`) and Group 1 (`[aux]`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SigmaWitnessLayout {
+    /// Whether an Akita residual anchor is present.
+    pub has_anchor: bool,
+    /// Offset of `w_k` inside `[z]` (always `0`).
+    pub w_k_offset: usize,
+    /// Padded length of `w_k` inside `[z]` (`0` when `!has_anchor`).
+    pub w_k_padded_len: usize,
+    /// Offset of `t_hat_a` inside `[z]`.
+    pub t_hat_a_offset: usize,
+    /// Length of `t_hat_a` inside `[z]`.
+    pub t_hat_a_len: usize,
+    /// Offset of `r_a` inside `[z]`.
+    pub r_a_offset: usize,
+    /// Length of `r_a` inside `[z]`.
+    pub r_a_len: usize,
+    /// Offset of `s_p` inside `[z]`.
+    pub pad_offset: usize,
+    /// Length of `s_p` inside `[z]`.
+    pub pad_len: usize,
+    /// Total active length `N_z` of Group 0 (`[z]`).
+    pub n_z: usize,
+    /// Public coordinate spans inside `0..w_k_padded_len` (disjoint, ascending).
+    pub public_spans: Vec<Range<usize>>,
+    /// Number of private coordinates `N_priv`.
+    pub n_priv: usize,
+    /// Number of public coordinates `N_pub`.
+    pub n_pub: usize,
+    /// Scalar length of `f_A` (inner anchor equations, `0` if `!has_anchor`).
+    pub f_a_len: usize,
+    /// Scalar length of `f_B` (outer anchor equation, `0` if `!has_anchor`).
+    pub f_b_len: usize,
+    /// Scalar length of `f_p` (`rank_p * d_p`).
+    pub f_p_len: usize,
+    /// Total length of `V = (f_A || f_B || f_p || E_0 || E_1 || h)`.
+    pub v_len: usize,
+    /// Offset of `Bin(V)` inside `[aux]` (always `0`).
+    pub bin_v_offset: usize,
+    /// Length of `Bin(V)` inside `[aux]` (`128 * v_len`).
+    pub bin_v_len: usize,
+    /// Offset of `Bin(theta)` inside `[aux]`.
+    pub bin_theta_offset: usize,
+    /// Length of `Bin(theta)` inside `[aux]` (`128 * 63 = 8064`).
+    pub bin_theta_len: usize,
+    /// Offset of `xi_a` inside `[aux]` (empty when `!has_anchor`).
+    pub xi_a_offset: usize,
+    /// Length of `xi_{a,1}` inside `xi_a`.
+    pub xi_a1_len: usize,
+    /// Length of `xi_{a,2}` inside `xi_a`.
+    pub xi_a2_len: usize,
+    /// Offset of `xi_p` inside `[aux]`.
+    pub xi_p_offset: usize,
+    /// Length of `xi_{p,1}` inside `xi_p`.
+    pub xi_p1_len: usize,
+    /// Length of `xi_{p,2}` inside `xi_p`.
+    pub xi_p2_len: usize,
+    /// Offset of `xi_D` inside `[aux]`.
+    pub xi_d_offset: usize,
+    /// Length of `xi_{D,1}` inside `xi_D`.
+    pub xi_d1_len: usize,
+    /// Length of `xi_{D,2}` inside `xi_D`.
+    pub xi_d2_len: usize,
+    /// Total active length `N_aux` of Group 1 (`[aux]`).
+    pub n_aux: usize,
+    /// Log2 domain size `nu_aux >= 10` for Group 1 (`[aux]`).
+    pub nu_aux: usize,
+}
+
+impl SigmaWitnessLayout {
+    /// Compute the deterministic Group 0 and Group 1 layout from the setups.
+    pub fn compute<F: Field + CanonicalEncoding>(
+        anchor: Option<&ResidualAnchorSetup<F>>,
+        pad_setup: &PadCommitmentSetup<F>,
+        first_msg_setup: &FirstMessageCommitSetup<F>,
+    ) -> Result<Self, AkitaError> {
+        let (
+            has_anchor,
+            w_k_padded_len,
+            t_hat_a_len,
+            r_a_len,
+            public_spans,
+            f_a_len,
+            f_b_len,
+            xi_a1_len,
+            xi_a2_len,
+        ) = if let Some(a) = anchor {
+            (
+                true,
+                a.w_k_padded_len(),
+                a.t_hat_a_len(),
+                a.r_a_len(),
+                a.geometry().public_spans.clone(),
+                a.inner_image_len(),
+                a.outer_image_len(),
+                a.u_a_compression().xi1_len(),
+                a.u_a_compression().xi2_len(),
+            )
+        } else {
+            (false, 0, 0, 0, Vec::new(), 0, 0, 0, 0)
+        };
+
+        let w_k_offset = 0;
+        let t_hat_a_offset = w_k_padded_len;
+        let r_a_offset = t_hat_a_offset + t_hat_a_len;
+        let pad_offset = r_a_offset + r_a_len;
+        let pad_len = pad_setup.params().total_digits();
+        let n_z = pad_offset + pad_len;
+
+        let mut n_pub = 0usize;
+        for span in &public_spans {
+            if span.start > span.end || span.end > w_k_padded_len {
+                return Err(AkitaError::InvalidSetup(
+                    "public_span out of range of w_k_padded_len".into(),
+                ));
+            }
+            n_pub += span.end - span.start;
+        }
+        let n_priv = n_z - n_pub;
+
+        let f_p_len = pad_setup.params().image_len;
+        let v_len = f_a_len + f_b_len + f_p_len + 3 * CHALLENGE_RING_DIM;
+        if first_msg_setup.v_len() != v_len {
+            return Err(AkitaError::InvalidSetup(format!(
+                "first_msg_setup v_len {} disagrees with layout v_len {v_len}",
+                first_msg_setup.v_len()
+            )));
+        }
+
+        let field_bits = usize::try_from(F::MODULUS_BITS)
+            .map_err(|_| AkitaError::InvalidSetup("field bit width overflow".into()))?;
+        let bin_v_offset = 0;
+        let bin_v_len = v_len * field_bits;
+        let bin_theta_offset = bin_v_offset + bin_v_len;
+        let bin_theta_len = QUOTIENT_THETA_LEN * field_bits;
+        let xi_a_offset = bin_theta_offset + bin_theta_len;
+        let xi_p_offset = xi_a_offset + xi_a1_len + xi_a2_len;
+        let xi_p1_len = pad_setup.compression().xi1_len();
+        let xi_p2_len = pad_setup.compression().xi2_len();
+        let xi_d_offset = xi_p_offset + xi_p1_len + xi_p2_len;
+        let xi_d1_len = first_msg_setup.compression().xi1_len();
+        let xi_d2_len = first_msg_setup.compression().xi2_len();
+        let n_aux = xi_d_offset + xi_d1_len + xi_d2_len;
+
+        let nu_aux = if n_aux <= 1 {
+            10
+        } else {
+            (usize::BITS - (n_aux - 1).leading_zeros()).max(10) as usize
+        };
+        if nu_aux > MAX_FUSED_SUMCHECK_VARS {
+            return Err(AkitaError::InvalidSetup(format!(
+                "nu_aux {nu_aux} exceeds MAX_FUSED_SUMCHECK_VARS ({MAX_FUSED_SUMCHECK_VARS})"
+            )));
+        }
+
+        Ok(Self {
+            has_anchor,
+            w_k_offset,
+            w_k_padded_len,
+            t_hat_a_offset,
+            t_hat_a_len,
+            r_a_offset,
+            r_a_len,
+            pad_offset,
+            pad_len,
+            n_z,
+            public_spans,
+            n_priv,
+            n_pub,
+            f_a_len,
+            f_b_len,
+            f_p_len,
+            v_len,
+            bin_v_offset,
+            bin_v_len,
+            bin_theta_offset,
+            bin_theta_len,
+            xi_a_offset,
+            xi_a1_len,
+            xi_a2_len,
+            xi_p_offset,
+            xi_p1_len,
+            xi_p2_len,
+            xi_d_offset,
+            xi_d1_len,
+            xi_d2_len,
+            n_aux,
+            nu_aux,
+        })
+    }
+
+    /// Offset of `E_0` inside `V` (in field elements).
+    #[inline]
+    #[must_use]
+    pub const fn v_e0_offset(&self) -> usize {
+        self.f_a_len + self.f_b_len + self.f_p_len
+    }
+
+    /// Offset of `E_1` inside `V` (in field elements).
+    #[inline]
+    #[must_use]
+    pub const fn v_e1_offset(&self) -> usize {
+        self.v_e0_offset() + CHALLENGE_RING_DIM
+    }
+
+    /// Offset of `h` inside `V` (in field elements).
+    #[inline]
+    #[must_use]
+    pub const fn v_h_offset(&self) -> usize {
+        self.v_e1_offset() + CHALLENGE_RING_DIM
+    }
+
+    /// Compute `v_len` directly from `(anchor, pad_setup)` before constructing [`FirstMessageCommitSetup`].
+    #[must_use]
+    pub fn compute_v_len<F: Field + CanonicalEncoding>(
+        anchor: Option<&ResidualAnchorSetup<F>>,
+        pad_setup: &PadCommitmentSetup<F>,
+    ) -> usize {
+        let anchor_f = anchor.map_or(0, |a| a.inner_image_len() + a.outer_image_len());
+        anchor_f + pad_setup.params().image_len + 3 * CHALLENGE_RING_DIM
+    }
+
+    /// Whether coordinate `idx ∈ 0..n_z` lies in a public span.
+    #[inline]
+    #[must_use]
+    pub fn is_public(&self, idx: usize) -> bool {
+        self.public_spans.iter().any(|s| s.contains(&idx))
+    }
+}
+
+/// Serialized wire proof fragment emitted by the $\Sigma$-protocol before completion.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SigmaProofMessage<F> {
+    /// Optional PoW nonce protecting `\rho` (length `ell` aggregation challenges).
+    pub rho_pow_nonce: Option<u64>,
+    /// Compressed first-message commitment `cm(t_D)` (16 field elements).
+    pub cm_t_d: Vec<F>,
+    /// 32-byte accepted attempt nonce `n` passing the 1-bit work gate `W = 0`.
+    pub attempt_nonce: [u8; 32],
+}

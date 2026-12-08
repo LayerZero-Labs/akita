@@ -11,12 +11,13 @@ readme = "../../README.md"
 [dependencies]
 akita-algebra = { version = "0.1.0", path = "../akita-algebra" }
 akita-challenges = { version = "0.1.0", path = "../akita-challenges" }
+akita-config = { version = "0.1.0", path = "../akita-config" }
 akita-constant-time = { version = "0.1.0", path = "../akita-constant-time", optional = true }
 akita-error = { version = "0.1.0", path = "../akita-error" }
 akita-params = { version = "0.1.0", path = "../akita-params" }
 akita-projection = { version = "0.1.0", path = "../akita-projection", default-features = false }
 akita-prover = { version = "0.1.0", path = "../akita-prover", optional = true }
-akita-sumcheck = { version = "0.1.0", path = "../akita-sumcheck" }
+akita-serialization = { version = "0.1.0", path = "../akita-serialization" }
 akita-transcript = { version = "0.1.0", path = "../akita-transcript" }
 akita-types = { version = "0.1.0", path = "../akita-types" }
 akita-verifier = { version = "0.1.0", path = "../akita-verifier" }
@@ -33,10 +34,14 @@ serde = { version = "1", features = ["derive"] }
 shake = { version = "0.1.0", default-features = false }
 spongefish = { version = "=0.8.0", default-features = false }
 thiserror = "2"
-zeroize = { version = "1.8", default-features = false, features = ["alloc"], optional = true }
+zeroize = { version = "1.8", default-features = false, features = [
+  "alloc",
+], optional = true }
 
 [dev-dependencies]
-rand = "0.8"
+akita-cpu-backend = { version = "0.1.0", path = "../akita-cpu-backend" }
+akita-pcs = { version = "0.1.0", path = "../akita-pcs" }
+akita-planner = { version = "0.1.0", path = "../akita-planner" }
 rand_chacha = "0.3"
 
 [features]
@@ -60,11 +65,20 @@ parallel = [
   "akita-algebra/parallel",
   "akita-params/parallel",
   "akita-projection/parallel",
-  "akita-sumcheck/parallel",
+  "akita-prover?/parallel",
+  "akita-verifier/parallel",
   "akita-types/parallel",
   "jolt-field/parallel",
 ]
 simd = ["akita-projection/simd"]
+
+[[test]]
+name = "whiteout_e2e"
+required-features = ["prover"]
+
+[[test]]
+name = "standalone_bench"
+required-features = ["prover"]
 
 [lints]
 workspace = true

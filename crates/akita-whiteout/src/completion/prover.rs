@@ -1,0 +1,510 @@
+use super::*;
+
+/// `(layout.n_z, layout.n_aux)` from [`AffineBatchWeights`].
+#[cfg(feature = "prover")]
+#[allow(clippy::too_many_arguments)]
+pub(super) fn build_prover_linear_weights<F: Field + CanonicalEncoding>(
+    batch: &AffineBatchWeights<F>,
+    layout: &SigmaWitnessLayout,
+    pad_setup: &PadCommitmentSetup<F>,
+    anchor_setup: Option<&ResidualAnchorSetup<F>>,
+    anchor_cm: Option<&ResidualAnchorCommitment<F>>,
+    first_msg_setup: &FirstMessageCommitSetup<F>,
+    quadratic: &CompiledResidualQuadratic<F>,
+    challenge: &SparseChallenge,
+) -> Result<(Vec<F>, Vec<F>), AkitaError> {
+    let mut a_z = vec![F::zero(); layout.n_z];
+    let mut a_aux = vec![F::zero(); layout.n_aux];
+    let rows = batch.rows;
+
+    // --- Group 0 ([z]) weights ---
+    // 1. Anchor inner + outer equations.
+    if let Some(a_setup) = anchor_setup {
+        let block_w_len = a_setup.cols_a() * a_setup.ring_dim();
+        let block_t_len = a_setup.n_a() * a_setup.outer_digits() * a_setup.ring_dim();
+        let block_fa_len = a_setup.n_a() * a_setup.ring_dim();
+        for blk in 0..a_setup.live_blocks() {
+            let w_fa_blk = &batch.eta_w
+                [rows.fa_start + blk * block_fa_len..rows.fa_start + (blk + 1) * block_fa_len];
+            let a_t = a_setup.eval_a_a_transpose(w_fa_blk)?;
+            let g_t = a_setup.eval_g_outer_transpose(w_fa_blk)?;
+            for (dst, &val) in a_z
+                [layout.w_k_offset + blk * block_w_len..layout.w_k_offset + (blk + 1) * block_w_len]
+                .iter_mut()
+                .zip(a_t.iter())
+            {
+                *dst += val;
+            }
+            for (dst, &val) in a_z[layout.t_hat_a_offset + blk * block_t_len
+                ..layout.t_hat_a_offset + (blk + 1) * block_t_len]
+                .iter_mut()
+                .zip(g_t.iter())
+            {
+                *dst -= val;
+            }
+        }
+        let w_fb = &batch.eta_w[rows.fb_start..rows.fb_start + layout.f_b_len];
+        let b_t = a_setup.eval_b_a_transpose(w_fb)?;
+        for (dst, &val) in a_z[layout.t_hat_a_offset..layout.pad_offset]
+            .iter_mut()
+            .zip(b_t.iter())
+        {
+            *dst += val;
+        }
+    }
+
+    // 2. Pad A_p^T and -w_lift * L^T(alpha_pows).
+    let w_fp = &batch.eta_w[rows.fp_start..rows.fp_start + layout.f_p_len];
+    let ap_t = pad_setup.eval_a_p_transpose(w_fp)?;
+    let z_p_slice = &mut a_z[layout.pad_offset..layout.pad_offset + layout.pad_len];
+    for (dst, &val) in z_p_slice.iter_mut().zip(ap_t.iter()) {
+        *dst += val;
+    }
+
+    let l_weights: [F; CHALLENGE_RING_DIM] =
+        core::array::from_fn(|t| -(batch.w_lift * batch.alpha_pows.coefficients()[t]));
+    let l_t = pad_setup.eval_l_transpose(&l_weights);
+    let salt_off = pad_setup.params().salt_digit_offset();
+    for (dst, &val) in z_p_slice[salt_off..].iter_mut().zip(l_t.iter()) {
+        *dst += val;
+    }
+
+    // 3. Lambda_tot(z) lift weights (-c * Lambda_tot(z) at alpha_eval).
+    add_pad_terms_adjoint_into(
+        pad_setup,
+        &quadratic.total_pad_weights,
+        batch.w_lam_r64,
+        z_p_slice,
+    );
+    // Mask g(z_p):
+    let radix = F::from_u64(16);
+    {
+        let mut power = F::one();
+        for h in 0..PAD_DIGITS_PER_SCALAR {
+            for t in 0..CHALLENGE_RING_DIM {
+                let idx = pad_setup.params().mask_g_scalar_offset(h, t);
+                z_p_slice[idx] += power * batch.w_lam_r64.coefficients()[t];
+            }
+            power *= radix;
+        }
+    }
+    // Scalarity rows: (-c) * scal_mult[op] * P_{op}(z_p):
+    let c_ring = sparse_challenge_to_ring::<F>(challenge);
+    let neg_c = CyclotomicRing::from_coefficients(c_ring.coefficients().map(|v| -v));
+    for (op_idx, scal_mult) in quadratic.scalarity_multipliers.iter().enumerate() {
+        let adj = r64_eval_adjoint_weights(neg_c * *scal_mult, batch.alpha_pows);
+        let mut power = F::one();
+        for h in 0..PAD_DIGITS_PER_SCALAR {
+            let scale = batch.w_lift * power;
+            for (t, &weight) in adj.iter().enumerate() {
+                let idx = pad_setup.params().const_op_scalar_offset(op_idx, h, t);
+                z_p_slice[idx] += scale * weight;
+            }
+            power *= radix;
+        }
+    }
+    // Product Row U on const_ops:
+    for (op_idx, &op_scale) in batch.u_const_op_scales.iter().enumerate() {
+        if op_scale.is_zero() {
+            continue;
+        }
+        let mut power = F::one();
+        for h in 0..PAD_DIGITS_PER_SCALAR {
+            let scale = op_scale * power;
+            for t in 0..CHALLENGE_RING_DIM {
+                let idx = pad_setup.params().const_op_scalar_offset(op_idx, h, t);
+                z_p_slice[idx] += scale * batch.alpha_pows.coefficients()[t];
+            }
+            power *= radix;
+        }
+    }
+    // Product Row W on pads:
+    if !batch.y_pad_weights.is_empty() {
+        add_pad_terms_adjoint_into(pad_setup, &batch.y_pad_weights, batch.w_y_r64, z_p_slice);
+    }
+
+    // Anchor w_k evaluation claims (from Lambda_tot and Product Row W):
+    if let (Some(a_setup), Some(a_cm)) = (anchor_setup, anchor_cm) {
+        let w_k_dst = &mut a_z[layout.w_k_offset..layout.w_k_offset + layout.w_k_padded_len];
+        add_anchor_mle_adjoint_into(
+            a_setup,
+            &a_cm.eval_point_htl,
+            quadratic.total_witness_weight,
+            batch.w_lam_r64,
+            w_k_dst,
+        );
+        add_anchor_mle_adjoint_into(
+            a_setup,
+            &a_cm.eval_point_htl,
+            batch.y_witness_weight,
+            batch.w_y_r64,
+            w_k_dst,
+        );
+    }
+
+    // --- Group 1 ([aux]) weights ---
+    // 1. Bin(V): G_1^T v_weights + A_D^T w_ad.
+    let g1_v = TwoLevelBinaryCompression::<F>::apply_g1_transpose(&batch.v_weights)?;
+    let w_ad = &batch.eta_w[rows.ad_start..rows.ad_start + FIRST_MSG_IMAGE_LEN];
+    let ad_t = first_msg_setup.eval_a_d_transpose(w_ad)?;
+    for ((dst, &gv), &av) in a_aux[layout.bin_v_offset..layout.bin_v_offset + layout.bin_v_len]
+        .iter_mut()
+        .zip(g1_v.iter())
+        .zip(ad_t.iter())
+    {
+        *dst += gv + av;
+    }
+
+    // 2. Bin(theta): G_1^T theta_weights.
+    let g1_theta = TwoLevelBinaryCompression::<F>::apply_g1_transpose(&batch.theta_weights)?;
+    for (dst, &val) in a_aux
+        [layout.bin_theta_offset..layout.bin_theta_offset + layout.bin_theta_len]
+        .iter_mut()
+        .zip(g1_theta.iter())
+    {
+        *dst += val;
+    }
+
+    // 3. Compression chain helper for (xi_1, xi_2) at `base_offset`.
+    let mut fill_chain = |comp: &TwoLevelBinaryCompression<F>,
+                          base_offset: usize,
+                          xi1_g1_w: &[F],
+                          l1_start: usize,
+                          l2_start: usize|
+     -> Result<(), AkitaError> {
+        let xi1_len = comp.xi1_len();
+        let xi2_len = comp.xi2_len();
+        let g1_xi1 = TwoLevelBinaryCompression::<F>::apply_g1_transpose(xi1_g1_w)?;
+        let w_l1: [F; COMPRESSION_D1] = core::array::from_fn(|i| batch.eta_w[l1_start + i]);
+        let w_l2: [F; COMPRESSION_D2] = core::array::from_fn(|i| batch.eta_w[l2_start + i]);
+        let k1_t = comp.apply_k1_transpose(&w_l1);
+        let g1_l1 = TwoLevelBinaryCompression::<F>::apply_g1_transpose(&w_l1)?;
+        let k2_t = comp.apply_k2_transpose(&w_l2);
+
+        for ((dst, &g), &k1) in a_aux[base_offset..base_offset + xi1_len]
+            .iter_mut()
+            .zip(g1_xi1.iter())
+            .zip(k1_t.iter())
+        {
+            *dst += g + k1;
+        }
+        for ((dst, &g), &k2) in a_aux[base_offset + xi1_len..base_offset + xi1_len + xi2_len]
+            .iter_mut()
+            .zip(g1_l1.iter())
+            .zip(k2_t.iter())
+        {
+            *dst += k2 - g;
+        }
+        Ok(())
+    };
+
+    if let Some(a_setup) = anchor_setup {
+        fill_chain(
+            a_setup.u_a_compression(),
+            layout.xi_a_offset,
+            &batch.xi_a1_g1_weights,
+            rows.xi_a_l1_start,
+            rows.xi_a_l2_start,
+        )?;
+    }
+    fill_chain(
+        pad_setup.compression(),
+        layout.xi_p_offset,
+        &batch.xi_p1_g1_weights,
+        rows.xi_p_l1_start,
+        rows.xi_p_l2_start,
+    )?;
+    fill_chain(
+        first_msg_setup.compression(),
+        layout.xi_d_offset,
+        &batch.xi_d1_g1_weights,
+        rows.xi_d_l1_start,
+        rows.xi_d_l2_start,
+    )?;
+
+    Ok((a_z, a_aux))
+}
+
+/// Optional per-stage wall-clock timing breakdown (nanoseconds) for benchmarking.
+#[cfg(feature = "prover")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CompletionTimingsNs {
+    /// Limb split + Akita completion root commitment (`(Z_lo, Z_hi, Aux)`).
+    pub commit_ns: u64,
+    /// Forward structured ternary projection + exact `B_z = ||z||_2^2`.
+    pub projection_ns: u64,
+    /// Small degree-2 product sumcheck.
+    pub product_sumcheck_ns: u64,
+    /// Affine batch weight construction.
+    pub linear_weights_ns: u64,
+    /// Single fused `nu`-round degree-3 sumcheck.
+    pub fused_sumcheck_ns: u64,
+    /// Unified clear Akita multi-group opening proof.
+    pub akita_opening_ns: u64,
+}
+
+/// Execute the prover side of Whiteout's unexpanded two-group clear completion
+/// (Section 4.3) in the exact Fiat-Shamir transcript order.
+#[cfg(feature = "prover")]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub fn prove_completion<F, T, Pcs>(
+    sigma_out: &SigmaProverOutput<F>,
+    pad_setup: &PadCommitmentSetup<F>,
+    pad_cm_payload: &[F],
+    anchor_setup: Option<&ResidualAnchorSetup<F>>,
+    anchor_cm: Option<&ResidualAnchorCommitment<F>>,
+    first_msg_setup: &FirstMessageCommitSetup<F>,
+    layout: &SigmaWitnessLayout,
+    params: &SigmaParams,
+    pcs: &Pcs,
+    transcript: &mut T,
+) -> Result<
+    (
+        CompletionProof<F, Pcs::Commitment, Pcs::OpeningProof>,
+        CompletionTimingsNs,
+    ),
+    AkitaError,
+>
+where
+    F: Field + CanonicalEncoding + Encoding,
+    T: FieldTranscript<F> + ProverTranscript,
+    Pcs: CompletionPcsProver<F>,
+{
+    use std::time::Instant;
+    let mut timings = CompletionTimingsNs::default();
+
+    let nu_z = params.projection_plan.nu_z() as usize;
+    let nu_aux = layout.nu_aux;
+    let nu = nu_z.max(nu_aux);
+
+    // 1. Pre-seed commitment fixation: split z -> (z_lo, z_hi), commit (Z_lo, Z_hi, Aux),
+    //    and absorb root commitments BEFORE drawing seed_Pi!
+    let t0 = Instant::now();
+    let (z_lo, z_hi) = split_z_to_i16_limbs(&sigma_out.z, nu_z)?;
+    let mut aux_padded = vec![0i8; 1usize << nu_aux];
+    aux_padded[..sigma_out.aux.len()].copy_from_slice(&sigma_out.aux);
+    let (root_commitment, hint) =
+        pcs.commit_completion_groups(z_lo.clone(), z_hi.clone(), aux_padded, nu_z, nu_aux)?;
+    pcs.absorb_commitment(&root_commitment, transcript)?;
+    timings.commit_ns = t0.elapsed().as_nanos() as u64;
+
+    // 2. Draw seed_Pi (0 PoW bits!), compute (y_Pi, B_z), pack & absorb.
+    let t1 = Instant::now();
+    let seed_pi = derive_32_byte_seed::<F, _>(transcript)?;
+    let (y_pi, b_z) = project_and_l2_sq_i32(&params.projection_plan, seed_pi, &sigma_out.z)?;
+    let proj_resp = ProjectionResponse::new(y_pi, b_z);
+    let packed_projection = proj_resp.encode_packed(&params.projection_plan)?;
+    transcript.append_bytes(&packed_projection);
+    timings.projection_ns = t1.elapsed().as_nanos() as u64;
+
+    // 3. Draw alpha_eval (7-bit PoW) and run product sumcheck if n_prod > 0.
+    let t2 = Instant::now();
+    let alpha_eval_nonce = transcript
+        .public_grind(ALPHA_EVAL_POW_BITS)
+        .map_err(|_| AkitaError::InvalidProof)?;
+    let alpha_eval: F = transcript
+        .challenge()
+        .map_err(|_| AkitaError::InvalidProof)?;
+
+    let n_prod = sigma_out.quadratic.product_pairs.len();
+    let (product_sumcheck, prod_verif) = if n_prod > 0 {
+        let a = if n_prod <= 1 {
+            0
+        } else {
+            (usize::BITS - (n_prod - 1).leading_zeros()) as usize
+        };
+        if a > MAX_PRODUCT_SUMCHECK_VARS {
+            return Err(AkitaError::InvalidSetup(
+                "product sumcheck variable count exceeds max".into(),
+            ));
+        }
+        let c_ring = sparse_challenge_to_ring::<F>(&sigma_out.challenge);
+        let zero_r64 = CyclotomicRing::<F, CHALLENGE_RING_DIM>::zero();
+        let anchor_mle_z = match (anchor_setup, anchor_cm) {
+            (Some(a_setup), Some(a_cm)) => eval_anchor_mle_r64_i32(
+                a_setup,
+                &a_cm.eval_point_htl,
+                &sigma_out.z[..layout.w_k_padded_len],
+            ),
+            _ => zero_r64,
+        };
+        let mut mu_vec = Vec::with_capacity(n_prod);
+        let mut x_vec = Vec::with_capacity(n_prod);
+        let mut y_vec = Vec::with_capacity(n_prod);
+        let z_vec = vec![F::zero(); n_prod];
+        let mut t_prod = F::zero();
+        for pair in &sigma_out.quadratic.product_pairs {
+            let (x_z, y_z) = eval_pair_xy_r64(
+                pair,
+                c_ring,
+                &sigma_out.z,
+                layout,
+                anchor_setup,
+                anchor_mle_z,
+                pad_setup,
+            );
+            let xv = eval_poly_at(x_z.coefficients(), alpha_eval);
+            let yv = eval_poly_at(y_z.coefficients(), alpha_eval);
+            t_prod += pair.mu * xv * yv;
+            mu_vec.push(pair.mu);
+            x_vec.push(xv);
+            y_vec.push(yv);
+        }
+        transcript.append_values(&[t_prod]);
+        let (p_proof, p_verif) = prove_product_sumcheck(
+            a,
+            &mu_vec,
+            &x_vec,
+            &y_vec,
+            &z_vec,
+            t_prod,
+            PRODUCT_SUMCHECK_POW_BITS,
+            transcript,
+        )?;
+        debug_assert!(p_verif.v_eval.is_zero());
+        (Some((t_prod, p_proof)), Some((t_prod, p_verif)))
+    } else {
+        (None, None)
+    };
+    timings.product_sumcheck_ns = t2.elapsed().as_nanos() as u64;
+
+    // 4. Draw fused-sumcheck batching challenges with exact Table 1 PoW bits.
+    let m_pi = params.projection_plan.num_outputs();
+    let lambda_nonce = transcript
+        .public_grind(LAMBDA_POW_BITS)
+        .map_err(|_| AkitaError::InvalidProof)?;
+    let lambda = transcript
+        .challenge_vector(m_pi)
+        .map_err(|_| AkitaError::InvalidProof)?;
+
+    let row_layout = AffineRowLayout::compute(layout, n_prod > 0)?;
+    let eta_tau_pad_nonce = transcript
+        .public_grind(ETA_TAU_PAD_POW_BITS)
+        .map_err(|_| AkitaError::InvalidProof)?;
+    let eta_and_pad = transcript
+        .challenge_vector(row_layout.b_row + 1 + nu)
+        .map_err(|_| AkitaError::InvalidProof)?;
+    let eta = &eta_and_pad[..row_layout.b_row];
+    let tau_grp = eta_and_pad[row_layout.b_row];
+    let tau_pad = eta_and_pad[row_layout.b_row + 1..].to_vec();
+
+    let tau_aux_nonce = transcript
+        .public_grind(TAU_AUX_POW_BITS)
+        .map_err(|_| AkitaError::InvalidProof)?;
+    let tau_aux = transcript
+        .challenge_vector(nu_aux)
+        .map_err(|_| AkitaError::InvalidProof)?;
+
+    let gamma_zeta_nonce = transcript
+        .public_grind(GAMMA_ZETA_POW_BITS)
+        .map_err(|_| AkitaError::InvalidProof)?;
+    let gz = transcript
+        .challenge_vector(2)
+        .map_err(|_| AkitaError::InvalidProof)?;
+    let gamma_lin = gz[0];
+    let zeta = gz[1];
+
+    // 5. Build exact batched affine weights (a_z_lin, a_aux_lin, b_eta).
+    let t3 = Instant::now();
+    let prod_claims = prod_verif.as_ref().map(|(t_prod, pv)| ProdTerminalClaims {
+        t_prod: *t_prod,
+        r_prod: &pv.r_prod,
+        u_eval: pv.u_eval,
+        w_eval: pv.w_eval,
+    });
+    let batch = compute_affine_batch_weights(
+        layout,
+        pad_setup,
+        anchor_setup,
+        anchor_cm,
+        pad_cm_payload,
+        &sigma_out.message.cm_t_d,
+        &sigma_out.quadratic,
+        &sigma_out.challenge,
+        alpha_eval,
+        prod_claims,
+        eta,
+    )?;
+    let (a_z_lin, a_aux_lin) = build_prover_linear_weights(
+        &batch,
+        layout,
+        pad_setup,
+        anchor_setup,
+        anchor_cm,
+        first_msg_setup,
+        &sigma_out.quadratic,
+        &sigma_out.challenge,
+    )?;
+    timings.linear_weights_ns = t3.elapsed().as_nanos() as u64;
+
+    // 6. Run single fused nu-round degree-3 sumcheck.
+    let t4 = Instant::now();
+    let fused_instance = FusedSumcheckInstance {
+        projection_plan: params.projection_plan,
+        seed_pi,
+        active_z_len: layout.n_z,
+        nu_aux,
+        active_aux_len: layout.n_aux,
+        b_z: proj_resp.b_z,
+        y_pi: proj_resp.y,
+        b_eta: batch.b_eta,
+        lambda,
+        tau_grp,
+        tau_pad,
+        tau_aux,
+        gamma_lin,
+        zeta,
+        pow_bits_per_round: FUSED_SUMCHECK_POW_BITS,
+    };
+    let (fused_sumcheck, fused_verif) = prove_fused_sumcheck(
+        &fused_instance,
+        &sigma_out.z,
+        &sigma_out.aux,
+        &a_z_lin,
+        &a_aux_lin,
+        transcript,
+    )?;
+    timings.fused_sumcheck_ns = t4.elapsed().as_nanos() as u64;
+
+    // 7. Compute and send (v_z_lo, v_z_hi) verifying v_z == v_z_lo + 2^16 * v_z_hi.
+    let t5 = Instant::now();
+    let v_z_lo = eval_i16_mle_le(&z_lo, &fused_verif.r_z);
+    let v_z_hi = eval_i16_mle_le(&z_hi, &fused_verif.r_z);
+    debug_assert_eq!(
+        v_z_lo + F::from_u64(LIMB_RADIX_U64) * v_z_hi,
+        fused_verif.v_z
+    );
+    transcript.append_values(&[v_z_lo, v_z_hi]);
+
+    // 8. Derive 32-byte transcript-bound session tag and run ONE unified clear Akita opening!
+    let session_tag = derive_32_byte_seed::<F, _>(transcript)?;
+    let opening_proof = pcs.prove_opening(
+        &root_commitment,
+        hint,
+        &fused_verif.r_z,
+        v_z_lo,
+        v_z_hi,
+        &fused_verif.r_aux,
+        fused_verif.v_aux,
+        &session_tag,
+    )?;
+    timings.akita_opening_ns = t5.elapsed().as_nanos() as u64;
+
+    Ok((
+        CompletionProof {
+            root_commitment,
+            packed_projection,
+            alpha_eval_nonce,
+            product_sumcheck,
+            lambda_nonce,
+            eta_tau_pad_nonce,
+            tau_aux_nonce,
+            gamma_zeta_nonce,
+            fused_sumcheck,
+            v_z_lo,
+            v_z_hi,
+            opening_proof,
+        },
+        timings,
+    ))
+}

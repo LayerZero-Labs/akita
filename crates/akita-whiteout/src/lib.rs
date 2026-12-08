@@ -1,25 +1,59 @@
-//! Whiteout Option A foundational engines:
+//! Whiteout Option A statistical zero-knowledge engine for Akita and Jolt:
 //!
 //! - [`gaussian`] (`feature = "prover"`): constant-time discrete Gaussian
 //!   sampling (`σ >= 1.55`) and constant-time one-sided joint `Rej1`.
 //! - [`pad_commit`]: statistically hiding pad commitment (`A_p`), hidden
 //!   `R_64` cross-term row (`L`, [`akita_params::whiteout::HiddenRows::StrideZero`]),
-//!   and 2-level negative-binary Ajtai compression implementing
-//!   [`akita_types::zk::ImageCompression`] / [`akita_types::zk::ImageCompressor`].
+//!   constant-operand pad storage, and 2-level negative-binary Ajtai compression
+//!   implementing [`akita_types::zk::ImageCompression`] /
+//!   [`akita_types::zk::ImageCompressor`].
 //! - [`sumcheck`]: small degree-2 product sumcheck and single fused `nu`-round
 //!   degree-3 sumcheck proving exact `ℓ_2` norm, structured ternary projection,
 //!   affine linear claims, canonical zero-padding, and binary `[aux] ∈ {-1, 0}`
 //!   in Akita's little-endian bit order.
+//! - [`sigma`]: residual relation aggregation (`\rho \in \mathbb{F}_q^\ell`)
+//!   and single-challenge $\ell_2$ $\Sigma$-protocol with staged `Rej1` and
+//!   binding first-message commitment `cm(t_D)`.
+//! - [`completion`]: unexpanded two-group clear completion with lossless `i16`
+//!   limb split, pre-seed fixation, fail-fast structured ternary projection,
+//!   succinct verifier linear weight evaluation, and unified clear Akita
+//!   multi-group opening.
+//! - [`backend`]: [`WhiteoutBackend`] implementing
+//!   [`jolt_zk::masking::ZkBackend`] and [`jolt_zk::masking::ZkBackendProver`],
+//!   plus standalone Akita ZK polynomial opening drivers.
 
 #![warn(missing_docs)]
 #![warn(unreachable_pub)]
 
+pub mod backend;
+pub mod completion;
 pub mod error;
 #[cfg(feature = "prover")]
 pub mod gaussian;
 pub mod pad_commit;
+pub mod sigma;
 pub mod sumcheck;
 
+#[cfg(feature = "prover")]
+pub use backend::{
+    prove_standalone_zk_opening, StandaloneZkOpeningTimingsNs, WhiteoutProveTimingsNs,
+    WhiteoutResidualWitness,
+};
+pub use backend::{
+    verify_standalone_zk_opening, StandaloneZkOpeningProof, WhiteoutBackend, WhiteoutField,
+    WhiteoutProof, WhiteoutResidualCommitment, WhiteoutSetup,
+};
+#[cfg(feature = "prover")]
+pub use completion::{
+    eval_i16_mle_le, prove_completion, split_z_to_i16_limbs, AkitaCompletionHint,
+    AkitaCompletionProver, CompletionPcsProver, CompletionTimingsNs,
+};
+pub use completion::{
+    eval_segment_mle_le, split_i32_to_i16_limbs, verify_completion, AkitaCompletionCommitment,
+    AkitaCompletionProof, AkitaCompletionVerifier, CompletionI16, CompletionPcsVerifier,
+    CompletionProof, ALPHA_EVAL_POW_BITS, ETA_TAU_PAD_POW_BITS, GAMMA_ZETA_POW_BITS,
+    LAMBDA_POW_BITS, LIMB_RADIX_U64, MAX_AFFINE_ROW_BITS, TAU_AUX_POW_BITS,
+};
 pub use error::WhiteoutProverError;
 #[cfg(feature = "prover")]
 pub use gaussian::{
@@ -32,14 +66,30 @@ pub use pad_commit::{
 };
 pub use pad_commit::{
     receive_pad_commitment, receive_pad_payload, PadCommitmentParams, PadCommitmentSetup,
-    PadOpeningConstraints, TwoLevelBinaryCompression, WhiteoutPadCommitment, CHALLENGE_RING_DIM,
-    COMPRESSED_PAYLOAD_LEN, COMPRESSION_D1, COMPRESSION_D2, PAD_DIGITS_PER_SCALAR,
+    PadOpeningConstraints, PadSlotLocation, TwoLevelBinaryCompression, WhiteoutPadCommitment,
+    CHALLENGE_RING_DIM, COMPRESSED_PAYLOAD_LEN, COMPRESSION_D1, COMPRESSION_D2,
+    PAD_DIGITS_PER_SCALAR,
+};
+pub use sigma::{
+    aggregation_rho_pow_bits, alpha_powers_r64, compute_aggregation_ell,
+    encode_negative_binary_bit_major, eval_poly_at, mul_r64_challenge_on_rd_field,
+    mul_r64_challenge_transpose_on_rd_field, r64_eval_adjoint_weights,
+    sparse_challenge_to_dense_r64, sparse_challenge_to_ring, verify_sigma_transcript,
+    CompiledAffineForm, CompiledProductPair, CompiledResidualQuadratic, FirstMessageCommitSetup,
+    ResidualAnchorCommitment, ResidualAnchorSetup, SigmaParams, SigmaProofMessage,
+    SigmaVerifierState, SigmaWitnessLayout, DEFAULT_MAX_SIGMA_ATTEMPTS, DEFAULT_REJ1_TAU,
+    FIRST_MSG_IMAGE_LEN, FIRST_MSG_RANK, FIRST_MSG_RING_DIM, MAX_ATTEMPT_NONCE_TRIALS,
+    QUOTIENT_THETA_LEN,
 };
 #[cfg(feature = "prover")]
-pub use sumcheck::{prove_fused_sumcheck, prove_product_sumcheck};
+pub use sigma::{
+    mul_r64_challenge_on_rd_i8, prove_sigma, ResidualAnchorWitness, SigmaProverOutput,
+};
 pub use sumcheck::{
     eq_eval_le, eq_table_le, eval_suffix_eq_mle, verify_fused_sumcheck, verify_product_sumcheck,
     FusedSumcheckInstance, FusedSumcheckProof, FusedSumcheckVerification, ProductSumcheckProof,
     ProductSumcheckVerification, FUSED_SUMCHECK_POW_BITS, MAX_FUSED_SUMCHECK_VARS,
     MAX_PRODUCT_SUMCHECK_VARS, PRODUCT_SUMCHECK_POW_BITS,
 };
+#[cfg(feature = "prover")]
+pub use sumcheck::{prove_fused_sumcheck, prove_product_sumcheck};

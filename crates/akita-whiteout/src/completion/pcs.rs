@@ -1,0 +1,478 @@
+use super::*;
+
+use akita_config::proof_optimized::fp128::DenseBounded;
+
+/// Clear completion preset for balanced signed 16-bit source coefficients.
+///
+/// Both response limbs use the full `i16` interval. The auxiliary group fits
+/// the same source interval and separately proves its `{-1, 0}` constraint in
+/// the fused sumcheck. The clear PCS opening coefficients retain field width.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CompletionI16;
+
+impl CommitmentConfig for CompletionI16 {
+    type Field = <DenseBounded as CommitmentConfig>::Field;
+    type ExtField = <DenseBounded as CommitmentConfig>::ExtField;
+
+    const RING_DIMENSION_SCHEDULE: akita_config::RingDimensionSchedule =
+        DenseBounded::RING_DIMENSION_SCHEDULE;
+
+    fn schedule_family_name() -> &'static str {
+        "fp128_whiteout_completion_i16"
+    }
+
+    fn decomposition() -> akita_params::DecompositionParams {
+        akita_params::DecompositionParams {
+            log_commit_bound: i16::BITS,
+            ..DenseBounded::decomposition()
+        }
+    }
+
+    fn ring_challenge_config(
+        d: usize,
+    ) -> Result<akita_challenges::SparseChallengeConfig, AkitaError> {
+        DenseBounded::ring_challenge_config(d)
+    }
+
+    fn sis_modulus_profile() -> akita_params::SisModulusProfileId {
+        DenseBounded::sis_modulus_profile()
+    }
+
+    fn inner_basis_range() -> (u32, u32) {
+        DenseBounded::inner_basis_range()
+    }
+
+    fn opening_basis_range() -> (u32, u32) {
+        DenseBounded::opening_basis_range()
+    }
+
+    fn committed_source_class() -> akita_params::sis::CommittedSourceClass {
+        DenseBounded::committed_source_class()
+    }
+}
+
+/// Verifier-side polynomial commitment scheme interface for Whiteout's clear
+/// two-group completion (`Group 0: (Z_lo, Z_hi)` of `2^{nu_z}`, `Group 1: Aux` of `2^{nu_aux}`).
+pub trait CompletionPcsVerifier<F: Field> {
+    /// Serialized completion root commitments `(cm_z, cm_aux)`.
+    type Commitment: Clone + Debug + PartialEq + Eq + Serialize + for<'de> Deserialize<'de>;
+    /// Serialized unified opening proof for `(Z_lo(r_z), Z_hi(r_z), Aux(r_aux))`.
+    type OpeningProof: Clone + Debug + PartialEq + Eq + Serialize + for<'de> Deserialize<'de>;
+
+    /// Validate and absorb `(cm_z, cm_aux)` into `transcript` **before** drawing `seed_Pi`.
+    fn absorb_commitment<T: Transcript>(
+        &self,
+        commitment: &Self::Commitment,
+        transcript: &mut T,
+    ) -> Result<(), AkitaError>;
+
+    /// Verify the unified clear opening proof bound to `session_tag` (derived from `transcript`).
+    #[allow(clippy::too_many_arguments)]
+    fn verify_opening(
+        &self,
+        commitment: &Self::Commitment,
+        nu_z: usize,
+        nu_aux: usize,
+        r_z: &[F],
+        v_z_lo: F,
+        v_z_hi: F,
+        r_aux: &[F],
+        v_aux: F,
+        proof: &Self::OpeningProof,
+        session_tag: &[u8; 32],
+    ) -> Result<(), AkitaError>;
+}
+
+/// Prover-side polynomial commitment scheme interface for Whiteout's clear
+/// two-group completion.
+#[cfg(feature = "prover")]
+pub trait CompletionPcsProver<F: Field>: CompletionPcsVerifier<F> {
+    /// Prover-side private opening hint for `(cm_z, cm_aux)`.
+    type OpeningHint;
+
+    /// Commit Group 0 `(Z_lo, Z_hi)` (`2^{nu_z}` each) and Group 1 `Aux` (`2^{nu_aux}`).
+    fn commit_completion_groups(
+        &self,
+        z_lo: Vec<i16>,
+        z_hi: Vec<i16>,
+        aux: Vec<i8>,
+        nu_z: usize,
+        nu_aux: usize,
+    ) -> Result<(Self::Commitment, Self::OpeningHint), AkitaError>;
+
+    /// Prove ONE unified clear opening for `(Z_lo(r_z) = v_z_lo, Z_hi(r_z) = v_z_hi, Aux(r_aux) = v_aux)`
+    /// under `session_tag`.
+    #[allow(clippy::too_many_arguments)]
+    fn prove_opening(
+        &self,
+        commitment: &Self::Commitment,
+        hint: Self::OpeningHint,
+        r_z: &[F],
+        v_z_lo: F,
+        v_z_hi: F,
+        r_aux: &[F],
+        v_aux: F,
+        session_tag: &[u8; 32],
+    ) -> Result<Self::OpeningProof, AkitaError>;
+}
+
+/// Canonical serialized Akita commitments for Group 0 (`(Z_lo, Z_hi)`) and Group 1 (`Aux`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AkitaCompletionCommitment {
+    /// Canonical `AkitaSerialize` bytes of Group 0's [`CommittedGroup`] (`Z_lo`, `Z_hi`).
+    pub cm_z_bytes: Vec<u8>,
+    /// Canonical `AkitaSerialize` bytes of Group 1's [`CommittedGroup`] (`Aux`).
+    pub cm_aux_bytes: Vec<u8>,
+}
+
+impl AkitaCompletionCommitment {
+    /// Serialize `(cm_z, cm_aux)` into canonical wire bytes.
+    pub fn from_groups<F>(
+        cm_z: &CommittedGroup<F>,
+        cm_aux: &CommittedGroup<F>,
+    ) -> Result<Self, AkitaError>
+    where
+        F: Field + CanonicalEncoding + AkitaSerialize + Valid,
+    {
+        let mut cm_z_bytes = Vec::new();
+        cm_z.serialize_with_mode(&mut cm_z_bytes, Compress::Yes)
+            .map_err(|_| AkitaError::InvalidInput("failed to serialize cm_z".into()))?;
+        let mut cm_aux_bytes = Vec::new();
+        cm_aux
+            .serialize_with_mode(&mut cm_aux_bytes, Compress::Yes)
+            .map_err(|_| AkitaError::InvalidInput("failed to serialize cm_aux".into()))?;
+        Ok(Self {
+            cm_z_bytes,
+            cm_aux_bytes,
+        })
+    }
+
+    /// Deserialize and validate `(cm_z, cm_aux)`.
+    pub fn to_groups<F>(&self) -> Result<(CommittedGroup<F>, CommittedGroup<F>), AkitaError>
+    where
+        F: Field + CanonicalEncoding + AkitaSerialize + AkitaDeserialize<Context = ()> + Valid,
+    {
+        let cm_z = CommittedGroup::<F>::deserialize_with_mode(
+            &mut self.cm_z_bytes.as_slice(),
+            Compress::Yes,
+            Validate::Yes,
+            &(),
+        )
+        .map_err(|_| AkitaError::InvalidProof)?;
+        let cm_aux = CommittedGroup::<F>::deserialize_with_mode(
+            &mut self.cm_aux_bytes.as_slice(),
+            Compress::Yes,
+            Validate::Yes,
+            &(),
+        )
+        .map_err(|_| AkitaError::InvalidProof)?;
+        Ok((cm_z, cm_aux))
+    }
+}
+
+/// Serialized unified clear Akita multi-group opening proof.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AkitaCompletionProof {
+    /// Raw Akita Spongefish NARG proof bytes for the unified 2-group opening.
+    pub proof_bytes: Vec<u8>,
+}
+
+/// Real clear Akita multi-group verifier implementing [`CompletionPcsVerifier`]
+/// directly on top of [`AkitaVerifier`].
+pub struct AkitaCompletionVerifier<Cfg: CommitmentConfig> {
+    verifier: Arc<AkitaVerifier<Cfg>>,
+}
+
+impl<Cfg: CommitmentConfig> Clone for AkitaCompletionVerifier<Cfg> {
+    fn clone(&self) -> Self {
+        Self {
+            verifier: Arc::clone(&self.verifier),
+        }
+    }
+}
+
+impl<Cfg: CommitmentConfig> AkitaCompletionVerifier<Cfg> {
+    /// Wrap a prepared [`AkitaVerifier`] for clear two-group completion.
+    #[must_use]
+    pub fn new(verifier: Arc<AkitaVerifier<Cfg>>) -> Self {
+        Self { verifier }
+    }
+
+    /// Borrow the underlying [`AkitaVerifier`].
+    #[inline]
+    #[must_use]
+    pub fn verifier(&self) -> &AkitaVerifier<Cfg> {
+        &self.verifier
+    }
+}
+
+impl<F, Cfg> CompletionPcsVerifier<F> for AkitaCompletionVerifier<Cfg>
+where
+    Cfg: CommitmentConfig<Field = F, ExtField = F>,
+    F: Field
+        + CanonicalEncoding
+        + AkitaSerialize
+        + AkitaDeserialize<Context = ()>
+        + PseudoMersenne
+        + Ring
+        + Valid
+        + FpExtEncoding<F>
+        + ExtField<F>,
+{
+    type Commitment = AkitaCompletionCommitment;
+    type OpeningProof = AkitaCompletionProof;
+
+    fn absorb_commitment<T: Transcript>(
+        &self,
+        commitment: &Self::Commitment,
+        transcript: &mut T,
+    ) -> Result<(), AkitaError> {
+        let (cm_z, cm_aux) = commitment.to_groups::<F>()?;
+        transcript.append(cm_z.digest().as_bytes());
+        transcript.append(cm_aux.digest().as_bytes());
+        Ok(())
+    }
+
+    fn verify_opening(
+        &self,
+        commitment: &Self::Commitment,
+        nu_z: usize,
+        nu_aux: usize,
+        r_z: &[F],
+        v_z_lo: F,
+        v_z_hi: F,
+        r_aux: &[F],
+        v_aux: F,
+        proof: &Self::OpeningProof,
+        session_tag: &[u8; 32],
+    ) -> Result<(), AkitaError> {
+        if r_z.len() != nu_z || r_aux.len() != nu_aux {
+            return Err(AkitaError::InvalidProof);
+        }
+        let (cm_z, cm_aux) = commitment.to_groups::<F>()?;
+        let batch_profiles =
+            CommittedGroupBatchProfile::from_profiles(vec![*cm_z.profile(), *cm_aux.profile()])?;
+        let selection = self
+            .verifier
+            .schedules()
+            .resolve_profiles(&batch_profiles, 0)?
+            .selection();
+        let claims = OpeningClaims::from_groups(vec![
+            PolynomialGroupClaims::new(r_z.to_vec(), vec![v_z_lo, v_z_hi], &cm_z)?,
+            PolynomialGroupClaims::new(r_aux.to_vec(), vec![v_aux], &cm_aux)?,
+        ])?;
+        let statement = GroupBatchStatement::new(selection, claims)?;
+        self.verifier.batched_verify(
+            &proof.proof_bytes,
+            session_tag,
+            statement,
+            BasisMode::Lagrange,
+            SetupPolicy::Check(None),
+        )
+    }
+}
+
+/// Real clear Akita multi-group prover + verifier implementing both
+/// [`CompletionPcsVerifier`] and [`CompletionPcsProver`] directly on top of
+/// [`akita_prover::batched_prove`] and [`AkitaVerifier::batched_verify`].
+///
+/// Generic over any [`akita_prover::ProverBackend`] `B` and a group-commitment
+/// callback `CommitFn` so `akita-whiteout` remains decoupled from concrete CPU
+/// or GPU backend crates.
+#[cfg(feature = "prover")]
+pub struct AkitaCompletionProver<'a, Cfg, B, CommitFn>
+where
+    Cfg: CommitmentConfig,
+    B: akita_prover::ProverBackend<Cfg::Field, Cfg::ExtField>,
+{
+    verifier: AkitaCompletionVerifier<Cfg>,
+    expanded_descriptor: akita_types::AkitaSetupDescriptor,
+    schedules: akita_config::TrustedScheduleCatalog<Cfg>,
+    backend: &'a B,
+    prefixes: &'a akita_prover::SetupPrefixProverRegistry<Cfg::Field, B::CommitmentHandle>,
+    commit_fn: CommitFn,
+}
+
+#[cfg(feature = "prover")]
+impl<'a, Cfg, B, CommitFn> AkitaCompletionProver<'a, Cfg, B, CommitFn>
+where
+    Cfg: CommitmentConfig,
+    B: akita_prover::ProverBackend<Cfg::Field, Cfg::ExtField>,
+{
+    /// Construct a real clear Akita completion prover/verifier pair.
+    pub fn new(
+        verifier: Arc<AkitaVerifier<Cfg>>,
+        expanded_descriptor: akita_types::AkitaSetupDescriptor,
+        schedules: akita_config::TrustedScheduleCatalog<Cfg>,
+        backend: &'a B,
+        prefixes: &'a akita_prover::SetupPrefixProverRegistry<Cfg::Field, B::CommitmentHandle>,
+        commit_fn: CommitFn,
+    ) -> Self {
+        Self {
+            verifier: AkitaCompletionVerifier::new(verifier),
+            expanded_descriptor,
+            schedules,
+            backend,
+            prefixes,
+            commit_fn,
+        }
+    }
+
+    /// Borrow the verifier half.
+    #[inline]
+    #[must_use]
+    pub fn as_verifier(&self) -> &AkitaCompletionVerifier<Cfg> {
+        &self.verifier
+    }
+}
+
+#[cfg(feature = "prover")]
+impl<F, Cfg, B, CommitFn> CompletionPcsVerifier<F> for AkitaCompletionProver<'_, Cfg, B, CommitFn>
+where
+    Cfg: CommitmentConfig<Field = F, ExtField = F>,
+    F: Field
+        + CanonicalEncoding
+        + AkitaSerialize
+        + AkitaDeserialize<Context = ()>
+        + PseudoMersenne
+        + Ring
+        + Valid
+        + FpExtEncoding<F>
+        + ExtField<F>,
+    B: akita_prover::ProverBackend<F, F>,
+{
+    type Commitment = AkitaCompletionCommitment;
+    type OpeningProof = AkitaCompletionProof;
+
+    fn absorb_commitment<T: Transcript>(
+        &self,
+        commitment: &Self::Commitment,
+        transcript: &mut T,
+    ) -> Result<(), AkitaError> {
+        self.verifier.absorb_commitment(commitment, transcript)
+    }
+
+    fn verify_opening(
+        &self,
+        commitment: &Self::Commitment,
+        nu_z: usize,
+        nu_aux: usize,
+        r_z: &[F],
+        v_z_lo: F,
+        v_z_hi: F,
+        r_aux: &[F],
+        v_aux: F,
+        proof: &Self::OpeningProof,
+        session_tag: &[u8; 32],
+    ) -> Result<(), AkitaError> {
+        self.verifier.verify_opening(
+            commitment,
+            nu_z,
+            nu_aux,
+            r_z,
+            v_z_lo,
+            v_z_hi,
+            r_aux,
+            v_aux,
+            proof,
+            session_tag,
+        )
+    }
+}
+
+/// Private opening hints returned by [`AkitaCompletionProver::commit_completion_groups`].
+#[cfg(feature = "prover")]
+pub struct AkitaCompletionHint<F: Field, H> {
+    /// Group 0 (`Z_lo, Z_hi`) committed group.
+    pub cm_z: CommittedGroup<F>,
+    /// Group 0 private handle.
+    pub handle_z: H,
+    /// Group 1 (`Aux`) committed group.
+    pub cm_aux: CommittedGroup<F>,
+    /// Group 1 private handle.
+    pub handle_aux: H,
+}
+
+#[cfg(feature = "prover")]
+impl<F, Cfg, B, CommitFn> CompletionPcsProver<F> for AkitaCompletionProver<'_, Cfg, B, CommitFn>
+where
+    Cfg: CommitmentConfig<Field = F, ExtField = F>,
+    F: Field
+        + CanonicalEncoding
+        + AkitaSerialize
+        + AkitaDeserialize<Context = ()>
+        + jolt_field::Unreduced
+        + jolt_field::Fold
+        + jolt_field::MulBaseUnreduced<F>
+        + PseudoMersenne
+        + Ring
+        + Valid
+        + FpExtEncoding<F>
+        + ExtField<F>
+        + 'static,
+    <F as jolt_field::Unreduced>::Wide: From<F> + jolt_field::AdditiveGroup,
+    B: akita_prover::ProverBackend<F, F> + 'static,
+    B::CommitmentHandle: akita_prover::CommitmentHandleMetadata + 'static,
+    CommitFn: Fn(
+        Vec<i16>,
+        Vec<i16>,
+        Vec<i8>,
+        usize,
+        usize,
+    ) -> Result<AkitaCompletionHint<F, B::CommitmentHandle>, AkitaError>,
+{
+    type OpeningHint = AkitaCompletionHint<F, B::CommitmentHandle>;
+
+    fn commit_completion_groups(
+        &self,
+        z_lo: Vec<i16>,
+        z_hi: Vec<i16>,
+        aux: Vec<i8>,
+        nu_z: usize,
+        nu_aux: usize,
+    ) -> Result<(Self::Commitment, Self::OpeningHint), AkitaError> {
+        let hint = (self.commit_fn)(z_lo, z_hi, aux, nu_z, nu_aux)?;
+        let commitment = AkitaCompletionCommitment::from_groups(&hint.cm_z, &hint.cm_aux)?;
+        Ok((commitment, hint))
+    }
+
+    fn prove_opening(
+        &self,
+        _commitment: &Self::Commitment,
+        hint: Self::OpeningHint,
+        r_z: &[F],
+        v_z_lo: F,
+        v_z_hi: F,
+        r_aux: &[F],
+        v_aux: F,
+        session_tag: &[u8; 32],
+    ) -> Result<Self::OpeningProof, AkitaError> {
+        let claims = OpeningClaims::from_groups(vec![
+            PolynomialGroupClaims::new(r_z.to_vec(), vec![v_z_lo, v_z_hi], hint.cm_z)?,
+            PolynomialGroupClaims::new(r_aux.to_vec(), vec![v_aux], hint.cm_aux)?,
+        ])?;
+        let opening = akita_prover::SelectedProverOpeningData::from_committed_claims::<Cfg>(
+            claims,
+            vec![hint.handle_z, hint.handle_aux],
+            &self.schedules,
+        )?;
+        let resolved = self.schedules.resolve_selection(opening.selection())?;
+        let mut registry = akita_prover::BackendRegistry::<Cfg>::new()?;
+        let backend_id = registry.register(self.backend, self.prefixes)?;
+        let mut route =
+            akita_prover::FixedFoldRoute::new(vec![
+                backend_id;
+                resolved.schedule().num_fold_levels()
+            ]);
+        let proof_bytes = akita_prover::batched_prove(
+            &self.expanded_descriptor,
+            &self.schedules,
+            &registry,
+            opening,
+            session_tag,
+            BasisMode::Lagrange,
+            &mut route,
+        )?;
+        Ok(AkitaCompletionProof { proof_bytes })
+    }
+}

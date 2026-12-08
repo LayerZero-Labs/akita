@@ -1,0 +1,452 @@
+use super::*;
+
+/// Exact row-count metadata for the batched affine system `H_z z + H_aux aux = b`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct AffineRowLayout {
+    pub(super) fa_start: usize,
+    pub(super) fb_start: usize,
+    pub(super) fp_start: usize,
+    ct_h_row: usize,
+    pub(super) ad_start: usize,
+    pub(super) xi_a_l1_start: usize,
+    pub(super) xi_a_l2_start: usize,
+    pub(super) xi_p_l1_start: usize,
+    pub(super) xi_p_l2_start: usize,
+    pub(super) xi_d_l1_start: usize,
+    pub(super) xi_d_l2_start: usize,
+    lift_row: usize,
+    prod_u_row: Option<usize>,
+    prod_w_row: Option<usize>,
+    num_rows: usize,
+    pub(super) b_row: usize,
+}
+
+impl AffineRowLayout {
+    pub(super) fn compute(
+        layout: &SigmaWitnessLayout,
+        has_products: bool,
+    ) -> Result<Self, AkitaError> {
+        let mut cursor = 0usize;
+        let fa_start = cursor;
+        cursor += layout.f_a_len;
+        let fb_start = cursor;
+        cursor += layout.f_b_len;
+        let fp_start = cursor;
+        cursor += layout.f_p_len;
+        let ct_h_row = cursor;
+        cursor += 1;
+        let ad_start = cursor;
+        cursor += FIRST_MSG_IMAGE_LEN;
+
+        let xi_a_l1_start = cursor;
+        if layout.has_anchor {
+            cursor += COMPRESSION_D1;
+        }
+        let xi_a_l2_start = cursor;
+        if layout.has_anchor {
+            cursor += COMPRESSION_D2;
+        }
+
+        let xi_p_l1_start = cursor;
+        cursor += COMPRESSION_D1;
+        let xi_p_l2_start = cursor;
+        cursor += COMPRESSION_D2;
+
+        let xi_d_l1_start = cursor;
+        cursor += COMPRESSION_D1;
+        let xi_d_l2_start = cursor;
+        cursor += COMPRESSION_D2;
+
+        let lift_row = cursor;
+        cursor += 1;
+
+        let (prod_u_row, prod_w_row) = if has_products {
+            let u = cursor;
+            cursor += 1;
+            let w = cursor;
+            cursor += 1;
+            (Some(u), Some(w))
+        } else {
+            (None, None)
+        };
+
+        let num_rows = cursor;
+        let b_row = if num_rows <= 1 {
+            1
+        } else {
+            (usize::BITS - (num_rows - 1).leading_zeros()) as usize
+        };
+        if b_row > MAX_AFFINE_ROW_BITS {
+            return Err(AkitaError::InvalidSetup(format!(
+                "affine row bits {b_row} exceeds MAX_AFFINE_ROW_BITS ({MAX_AFFINE_ROW_BITS})"
+            )));
+        }
+        Ok(Self {
+            fa_start,
+            fb_start,
+            fp_start,
+            ct_h_row,
+            ad_start,
+            xi_a_l1_start,
+            xi_a_l2_start,
+            xi_p_l1_start,
+            xi_p_l2_start,
+            xi_d_l1_start,
+            xi_d_l2_start,
+            lift_row,
+            prod_u_row,
+            prod_w_row,
+            num_rows,
+            b_row,
+        })
+    }
+}
+
+/// Shared row-weight breakdown computed from `eta` (small, `O(num_rows)` where `num_rows ~ 2000..5000`).
+pub(super) struct AffineBatchWeights<F: Field> {
+    pub(super) rows: AffineRowLayout,
+    pub(super) eta_w: Vec<F>,
+    pub(super) b_eta: F,
+    /// Combined weights on `V` (`f_A || f_B || f_p || E_0 || E_1 || h`), length `layout.v_len`.
+    pub(super) v_weights: Vec<F>,
+    /// Combined weights on `theta[0..63]`.
+    pub(super) theta_weights: [F; QUOTIENT_THETA_LEN],
+    /// Combined weights on `u_a` reconstructed image (`xi_{a,1}`) from outer `B_a` equation.
+    pub(super) xi_a1_g1_weights: Vec<F>,
+    /// Combined weights on `t_p` reconstructed image (`xi_{p,1}`) from `A_p` equation.
+    pub(super) xi_p1_g1_weights: Vec<F>,
+    /// Combined weights on `t_D` reconstructed image (`xi_{D,1}`) from `A_D` equation.
+    pub(super) xi_d1_g1_weights: Vec<F>,
+    /// Combined `R_64` adjoint weight `w_lift * r64_eval_adjoint_weights(-c, alpha_pows)`.
+    pub(super) w_lam_r64: CyclotomicRing<F, CHALLENGE_RING_DIM>,
+    /// Combined `R_64` adjoint weight on `Y` from product sumcheck (`w_w * alpha_pows`, zero if no products).
+    pub(super) w_y_r64: CyclotomicRing<F, CHALLENGE_RING_DIM>,
+    /// Combined per-pad weights for `Y` from product sumcheck (empty if no products).
+    pub(super) y_pad_weights: Vec<(PadIndex, F)>,
+    /// Combined witness weight for `Y` from product sumcheck.
+    pub(super) y_witness_weight: F,
+    /// Per-const-op extra `R_64` weight from Row U (`-w_u * sum_p eq(r_prod, p) * mu_p * alpha_pows`).
+    pub(super) u_const_op_scales: Vec<F>,
+    /// Scalar weight `w_lift` on the ring-product lift row.
+    pub(super) w_lift: F,
+    /// `[1, alpha_eval, ..., alpha_eval^63]`.
+    pub(super) alpha_pows: CyclotomicRing<F, CHALLENGE_RING_DIM>,
+}
+
+/// Product sumcheck terminal summary passed into affine batching.
+pub(super) struct ProdTerminalClaims<'a, F> {
+    pub(super) t_prod: F,
+    pub(super) r_prod: &'a [F],
+    pub(super) u_eval: F,
+    pub(super) w_eval: F,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn compute_affine_batch_weights<F: Field + CanonicalEncoding>(
+    layout: &SigmaWitnessLayout,
+    pad_setup: &PadCommitmentSetup<F>,
+    anchor_setup: Option<&ResidualAnchorSetup<F>>,
+    anchor_cm: Option<&ResidualAnchorCommitment<F>>,
+    pad_cm_payload: &[F],
+    cm_t_d_payload: &[F],
+    quadratic: &CompiledResidualQuadratic<F>,
+    challenge: &SparseChallenge,
+    alpha_eval: F,
+    prod_claims: Option<ProdTerminalClaims<'_, F>>,
+    eta: &[F],
+) -> Result<AffineBatchWeights<F>, AkitaError> {
+    let has_products = prod_claims.is_some();
+    let rows = AffineRowLayout::compute(layout, has_products)?;
+    if eta.len() != rows.b_row {
+        return Err(AkitaError::InvalidPointDimension {
+            expected: rows.b_row,
+            actual: eta.len(),
+        });
+    }
+    let eta_full = eq_table_le(eta);
+    let eta_w = eta_full[..rows.num_rows].to_vec();
+
+    let c_dense = sparse_challenge_to_dense_r64(challenge);
+    let c_ring = sparse_challenge_to_ring::<F>(challenge);
+    let c_sq = c_ring * c_ring;
+    let alpha_pows = alpha_powers_r64(alpha_eval);
+
+    let mut b_eta = F::zero();
+    let mut v_weights = vec![F::zero(); layout.v_len];
+
+    // 1. Inner anchor rows: A_a z_w - G_outer z_t_hat - V_fA = 0.
+    for i in 0..layout.f_a_len {
+        v_weights[i] -= eta_w[rows.fa_start + i];
+    }
+
+    // 2. Outer anchor rows: B_a (z_t_hat, z_r_a) - V_fB - M_c G_1 xi_{a,1} = 0.
+    let xi_a1_g1_weights = if let Some(a_setup) = anchor_setup {
+        let w_fb = &eta_w[rows.fb_start..rows.fb_start + layout.f_b_len];
+        for (i, &w) in w_fb.iter().enumerate() {
+            v_weights[layout.f_a_len + i] -= w;
+        }
+        let mut mc_t = mul_r64_challenge_transpose_on_rd_field(&c_dense, a_setup.ring_dim(), w_fb);
+        for val in &mut mc_t {
+            *val = -*val;
+        }
+        mc_t
+    } else {
+        Vec::new()
+    };
+
+    // 3. Pad opening rows: A_p z_{s_p} - V_fp - M_c G_1 xi_{p,1} = 0.
+    let w_fp = &eta_w[rows.fp_start..rows.fp_start + layout.f_p_len];
+    for (i, &w) in w_fp.iter().enumerate() {
+        v_weights[layout.f_a_len + layout.f_b_len + i] -= w;
+    }
+    let mut xi_p1_g1_weights =
+        mul_r64_challenge_transpose_on_rd_field(&c_dense, pad_setup.params().ring_dim, w_fp);
+    for val in &mut xi_p1_g1_weights {
+        *val = -*val;
+    }
+
+    // 4. ct(h) = 0 -> V[v_h_offset] = 0.
+    v_weights[layout.v_h_offset()] += eta_w[rows.ct_h_row];
+
+    // 5. A_D Bin(V) - G_1 xi_{D,1} = 0.
+    let w_ad = &eta_w[rows.ad_start..rows.ad_start + FIRST_MSG_IMAGE_LEN];
+    let xi_d1_g1_weights: Vec<F> = w_ad.iter().map(|&w| -w).collect();
+
+    // 6-8. Compression chain RHS targets (K_2 xi_2 = cm(...)).
+    if let Some(a_cm) = anchor_cm {
+        let w_a2 = &eta_w[rows.xi_a_l2_start..rows.xi_a_l2_start + COMPRESSION_D2];
+        for (&w, &c) in w_a2.iter().zip(a_cm.cm_u_a.iter()) {
+            b_eta += w * c;
+        }
+    }
+    let w_p2 = &eta_w[rows.xi_p_l2_start..rows.xi_p_l2_start + COMPRESSION_D2];
+    for (&w, &c) in w_p2.iter().zip(pad_cm_payload.iter()) {
+        b_eta += w * c;
+    }
+    let w_d2 = &eta_w[rows.xi_d_l2_start..rows.xi_d_l2_start + COMPRESSION_D2];
+    for (&w, &c) in w_d2.iter().zip(cm_t_d_payload.iter()) {
+        b_eta += w * c;
+    }
+
+    // 9. Ring-product lift equation at alpha_eval:
+    //   [c^2 h + c E_1 + E_0 - L z_salt - c Lambda_tot(z)](alpha) + (alpha^64 + 1) theta(alpha)
+    //     = t_prod + [c^2](alpha) * kappa_const.
+    let w_lift = eta_w[rows.lift_row];
+    let t_prod = prod_claims.as_ref().map_or(F::zero(), |p| p.t_prod);
+    let c_sq_at_alpha = eval_poly_at(c_sq.coefficients(), alpha_eval);
+    b_eta += w_lift * (t_prod + c_sq_at_alpha * quadratic.kappa_const);
+
+    // E_0, E_1, h weights inside V:
+    let e0_off = layout.v_e0_offset();
+    let e1_off = layout.v_e1_offset();
+    let h_off = layout.v_h_offset();
+    let adj_c = r64_eval_adjoint_weights(c_ring, alpha_pows);
+    let adj_c_sq = r64_eval_adjoint_weights(c_sq, alpha_pows);
+    for t in 0..CHALLENGE_RING_DIM {
+        v_weights[e0_off + t] += w_lift * alpha_pows.coefficients()[t];
+        v_weights[e1_off + t] += w_lift * adj_c[t];
+        v_weights[h_off + t] += w_lift * adj_c_sq[t];
+    }
+
+    // theta weights: w_lift * (alpha^64 + 1) * alpha^k for k in 0..63.
+    let alpha_64_plus_1 = alpha_pows.coefficients()[CHALLENGE_RING_DIM - 1] * alpha_eval + F::one();
+    let theta_scale = w_lift * alpha_64_plus_1;
+    let theta_weights: [F; QUOTIENT_THETA_LEN] =
+        core::array::from_fn(|k| theta_scale * alpha_pows.coefficients()[k]);
+
+    // w_lam_r64 = w_lift * r64_eval_adjoint_weights(-c, alpha_pows) = -w_lift * adj_c.
+    let w_lam_r64 = CyclotomicRing::from_coefficients(adj_c.map(|v| -(w_lift * v)));
+
+    // 10. Product sumcheck terminal rows U and W (when n_prod > 0).
+    let num_ops = pad_setup.params().num_operand_pads;
+    let mut u_const_op_scales = vec![F::zero(); num_ops];
+    let mut y_pad_accum = vec![F::zero(); pad_setup.params().num_pads];
+    let mut y_witness_weight = F::zero();
+    let mut w_y_r64 = CyclotomicRing::<F, CHALLENGE_RING_DIM>::zero();
+
+    if let Some(p_claims) = prod_claims {
+        let w_u = eta_w[rows.prod_u_row.expect("prod_u_row present")];
+        let w_w = eta_w[rows.prod_w_row.expect("prod_w_row present")];
+        let eq_rp = eq_table_le(p_claims.r_prod);
+        let c_at_alpha = eval_poly_at(c_ring.coefficients(), alpha_eval);
+
+        let mut u_const_sum = F::zero();
+        let mut w_const_sum = F::zero();
+        for (p_idx, pair) in quadratic.product_pairs.iter().enumerate() {
+            let e_p = eq_rp[p_idx];
+            if e_p.is_zero() {
+                continue;
+            }
+            let e_mu = e_p * pair.mu;
+            u_const_sum += e_mu * pair.x_masked;
+            u_const_op_scales[pair.x_op_index] -= w_u * e_mu;
+
+            w_const_sum += e_p * pair.y_form.constant;
+            for &(pad, coeff) in &pair.y_form.pad_terms {
+                y_pad_accum[pad.0] += e_p * coeff;
+            }
+            y_witness_weight += e_p * pair.y_form.witness_coeff;
+        }
+        b_eta += w_u * (p_claims.u_eval - c_at_alpha * u_const_sum);
+        b_eta += w_w * (p_claims.w_eval - c_at_alpha * w_const_sum);
+        w_y_r64 = CyclotomicRing::from_coefficients(alpha_pows.coefficients().map(|v| w_w * v));
+    }
+
+    let y_pad_weights: Vec<(PadIndex, F)> = y_pad_accum
+        .into_iter()
+        .enumerate()
+        .filter(|&(_, c)| !c.is_zero())
+        .map(|(idx, c)| (PadIndex(idx), c))
+        .collect();
+
+    Ok(AffineBatchWeights {
+        rows,
+        eta_w,
+        b_eta,
+        v_weights,
+        theta_weights,
+        xi_a1_g1_weights,
+        xi_p1_g1_weights,
+        xi_d1_g1_weights,
+        w_lam_r64,
+        w_y_r64,
+        y_pad_weights,
+        y_witness_weight,
+        u_const_op_scales,
+        w_lift,
+        alpha_pows,
+    })
+}
+/// Add the adjoint weights of `pad_terms` lifted via `w_r64` into a dense `s_p` buffer
+/// (length `pad_setup.params().total_digits()`).
+#[cfg(feature = "prover")]
+pub(super) fn add_pad_terms_adjoint_into<F: Field + CanonicalEncoding>(
+    pad_setup: &PadCommitmentSetup<F>,
+    pad_terms: &[(PadIndex, F)],
+    w_r64: CyclotomicRing<F, CHALLENGE_RING_DIM>,
+    dst_s_p: &mut [F],
+) {
+    let params = pad_setup.params();
+    let d_p = params.ring_dim;
+    let stride = params.stride_to_r64();
+    let radix = F::from_u64(16);
+
+    let num_reg_slices = params.pad_ring_cols * stride;
+    let mut reg_betas: Vec<Option<[F; CHALLENGE_RING_DIM]>> = vec![None; num_reg_slices];
+    for &(pad, coeff) in pad_terms {
+        if coeff.is_zero() {
+            continue;
+        }
+        match pad_setup.pad_location(pad).expect("validated pad index") {
+            PadSlotLocation::ConstOp { op_index } => {
+                let mut power = F::one();
+                for h in 0..PAD_DIGITS_PER_SCALAR {
+                    let scale = coeff * power;
+                    for t in 0..CHALLENGE_RING_DIM {
+                        let dst_idx = params.const_op_scalar_offset(op_index, h, t);
+                        dst_s_p[dst_idx] += scale * w_r64.coefficients()[t];
+                    }
+                    power *= radix;
+                }
+            }
+            PadSlotLocation::Regular { regular_slot } => {
+                let base_idx = regular_slot * PAD_DIGITS_PER_SCALAR;
+                let mut power = F::one();
+                for h in 0..PAD_DIGITS_PER_SCALAR {
+                    let scalar_idx = base_idx + h;
+                    let col = scalar_idx / d_p;
+                    let in_col = scalar_idx % d_p;
+                    let t = in_col / stride;
+                    let r = in_col % stride;
+                    let slice_id = col * stride + r;
+                    let entry =
+                        reg_betas[slice_id].get_or_insert_with(|| [F::zero(); CHALLENGE_RING_DIM]);
+                    entry[t] += coeff * power;
+                    power *= radix;
+                }
+            }
+        }
+    }
+    for (slice_id, maybe_beta) in reg_betas.into_iter().enumerate() {
+        let Some(beta_coeffs) = maybe_beta else {
+            continue;
+        };
+        let col = slice_id / stride;
+        let r = slice_id % stride;
+        let prod = CyclotomicRing::from_coefficients(beta_coeffs) * w_r64;
+        for (t, &val) in prod.coefficients().iter().enumerate() {
+            dst_s_p[col * d_p + t * stride + r] += val;
+        }
+    }
+}
+
+/// Evaluate the MLE at `r_z` of the `pad_terms` adjoint placed at `pad_offset`
+/// without allocating `O(pad_len)` dense arrays!
+pub(super) fn eval_pad_terms_adjoint_mle_le<F: Field + CanonicalEncoding>(
+    pad_setup: &PadCommitmentSetup<F>,
+    pad_offset: usize,
+    pad_terms: &[(PadIndex, F)],
+    w_r64: CyclotomicRing<F, CHALLENGE_RING_DIM>,
+    r_z: &[F],
+) -> F {
+    let params = pad_setup.params();
+    let d_p = params.ring_dim;
+    let stride = params.stride_to_r64();
+    let radix = F::from_u64(16);
+
+    let num_reg_slices = params.pad_ring_cols * stride;
+    let mut reg_betas: Vec<Option<[F; CHALLENGE_RING_DIM]>> = vec![None; num_reg_slices];
+    let mut total = F::zero();
+
+    for &(pad, coeff) in pad_terms {
+        if coeff.is_zero() {
+            continue;
+        }
+        match pad_setup.pad_location(pad).expect("validated pad index") {
+            PadSlotLocation::ConstOp { op_index } => {
+                let mut power = F::one();
+                for h in 0..PAD_DIGITS_PER_SCALAR {
+                    let scale = coeff * power;
+                    let mut plane_sum = F::zero();
+                    for t in 0..CHALLENGE_RING_DIM {
+                        let idx = pad_offset + params.const_op_scalar_offset(op_index, h, t);
+                        plane_sum += w_r64.coefficients()[t] * eq_eval_le_index(r_z, idx);
+                    }
+                    total += scale * plane_sum;
+                    power *= radix;
+                }
+            }
+            PadSlotLocation::Regular { regular_slot } => {
+                let base_idx = regular_slot * PAD_DIGITS_PER_SCALAR;
+                let mut power = F::one();
+                for h in 0..PAD_DIGITS_PER_SCALAR {
+                    let scalar_idx = base_idx + h;
+                    let col = scalar_idx / d_p;
+                    let in_col = scalar_idx % d_p;
+                    let t = in_col / stride;
+                    let r = in_col % stride;
+                    let slice_id = col * stride + r;
+                    let entry =
+                        reg_betas[slice_id].get_or_insert_with(|| [F::zero(); CHALLENGE_RING_DIM]);
+                    entry[t] += coeff * power;
+                    power *= radix;
+                }
+            }
+        }
+    }
+    for (slice_id, maybe_beta) in reg_betas.into_iter().enumerate() {
+        let Some(beta_coeffs) = maybe_beta else {
+            continue;
+        };
+        let col = slice_id / stride;
+        let r = slice_id % stride;
+        let prod = CyclotomicRing::from_coefficients(beta_coeffs) * w_r64;
+        for (t, &val) in prod.coefficients().iter().enumerate() {
+            if !val.is_zero() {
+                let idx = pad_offset + col * d_p + t * stride + r;
+                total += val * eq_eval_le_index(r_z, idx);
+            }
+        }
+    }
+    total
+}

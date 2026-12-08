@@ -1,0 +1,467 @@
+use super::adjoint::eval_anchor_mle_adjoint_inner;
+use super::*;
+use crate::pad_commit::{commit_pads, receive_pad_commitment};
+use crate::sigma::{prove_sigma, verify_sigma_transcript};
+use akita_algebra::poly::multilinear_eval;
+use akita_transcript::{new_prover_channel, new_verifier_channel};
+use jolt_field::{One, Prime128Offset6A23801F as F, Ring, Zero};
+use jolt_zk::masking::{
+    AffineRow, MaskedOperand, PadIndex, PadLayout, ProductOperand, ProductPair, ProductRow,
+    ResidualRelation,
+};
+use rand_chacha::ChaCha20Rng;
+use rand_core::SeedableRng;
+
+/// Lightweight unit-test PCS checking exact polynomial evaluations directly
+/// (real Akita PCS E2E tests live in `tests/`).
+struct DirectUnitPcs;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct DirectCommit {
+    digest: [u8; 32],
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct DirectProof {
+    z_lo: Vec<i16>,
+    z_hi: Vec<i16>,
+    aux: Vec<i8>,
+}
+
+fn hash_direct_commit(z_lo: &[i16], z_hi: &[i16], aux: &[i8]) -> [u8; 32] {
+    use shake::digest::{ExtendableOutput, Update, XofReader};
+    let mut h = shake::Shake256::default();
+    h.update(b"direct-unit-pcs");
+    for &v in z_lo {
+        h.update(&v.to_le_bytes());
+    }
+    for &v in z_hi {
+        h.update(&v.to_le_bytes());
+    }
+    for &v in aux {
+        h.update(&[v as u8]);
+    }
+    let mut out = [0u8; 32];
+    h.finalize_xof().read(&mut out);
+    out
+}
+
+impl CompletionPcsVerifier<F> for DirectUnitPcs {
+    type Commitment = DirectCommit;
+    type OpeningProof = DirectProof;
+
+    fn absorb_commitment<T: Transcript>(
+        &self,
+        commitment: &Self::Commitment,
+        transcript: &mut T,
+    ) -> Result<(), AkitaError> {
+        transcript.append(&commitment.digest);
+        Ok(())
+    }
+
+    fn verify_opening(
+        &self,
+        commitment: &Self::Commitment,
+        nu_z: usize,
+        nu_aux: usize,
+        r_z: &[F],
+        v_z_lo: F,
+        v_z_hi: F,
+        r_aux: &[F],
+        v_aux: F,
+        proof: &Self::OpeningProof,
+        _session_tag: &[u8; 32],
+    ) -> Result<(), AkitaError> {
+        if proof.z_lo.len() != (1usize << nu_z)
+            || proof.z_hi.len() != (1usize << nu_z)
+            || proof.aux.len() != (1usize << nu_aux)
+        {
+            return Err(AkitaError::InvalidProof);
+        }
+        if hash_direct_commit(&proof.z_lo, &proof.z_hi, &proof.aux) != commitment.digest {
+            return Err(AkitaError::InvalidProof);
+        }
+        if eval_i16_mle_le(&proof.z_lo, r_z) != v_z_lo
+            || eval_i16_mle_le(&proof.z_hi, r_z) != v_z_hi
+        {
+            return Err(AkitaError::InvalidProof);
+        }
+        let aux_f: Vec<F> = proof
+            .aux
+            .iter()
+            .map(|&d| F::from_i64(i64::from(d)))
+            .collect();
+        if multilinear_eval(&aux_f, r_aux) != Ok(v_aux) {
+            return Err(AkitaError::InvalidProof);
+        }
+        Ok(())
+    }
+}
+
+impl CompletionPcsProver<F> for DirectUnitPcs {
+    type OpeningHint = DirectProof;
+
+    fn commit_completion_groups(
+        &self,
+        z_lo: Vec<i16>,
+        z_hi: Vec<i16>,
+        aux: Vec<i8>,
+        _nu_z: usize,
+        _nu_aux: usize,
+    ) -> Result<(Self::Commitment, Self::OpeningHint), AkitaError> {
+        let digest = hash_direct_commit(&z_lo, &z_hi, &aux);
+        Ok((DirectCommit { digest }, DirectProof { z_lo, z_hi, aux }))
+    }
+
+    fn prove_opening(
+        &self,
+        _commitment: &Self::Commitment,
+        hint: Self::OpeningHint,
+        _r_z: &[F],
+        _v_z_lo: F,
+        _v_z_hi: F,
+        _r_aux: &[F],
+        _v_aux: F,
+        _session_tag: &[u8; 32],
+    ) -> Result<Self::OpeningProof, AkitaError> {
+        Ok(hint)
+    }
+}
+
+#[test]
+fn limb_split_exact_across_boundaries() {
+    for val in [
+        0i32,
+        1,
+        -1,
+        32767,
+        32768,
+        -32768,
+        -32769,
+        65535,
+        65536,
+        -65536,
+        100_000_000,
+        -100_000_000,
+        (1 << 30) - 1,
+        -((1 << 30) - 1),
+    ] {
+        let (lo, hi) = split_i32_to_i16_limbs(val).unwrap();
+        assert_eq!(i32::from(lo) + (i32::from(hi) << 16), val);
+        let f_recon =
+            F::from_i64(i64::from(lo)) + F::from_u64(LIMB_RADIX_U64) * F::from_i64(i64::from(hi));
+        assert_eq!(f_recon, F::from_i64(i64::from(val)));
+    }
+    assert!(split_i32_to_i16_limbs(1 << 30).is_err());
+    assert!(split_i32_to_i16_limbs(-(1 << 30)).is_err());
+}
+
+#[test]
+fn full_sigma_plus_completion_roundtrip_and_succinct_weights_match_dense() {
+    for (ring_dim, rank_p) in [(256usize, 3usize), (512, 2)] {
+        let mut layout = PadLayout::new(6, 2).unwrap();
+        layout.operand_pads = vec![PadIndex(0), PadIndex(2)];
+        let pad_setup =
+            PadCommitmentSetup::<F>::for_layout([0x41u8; 32], ring_dim, rank_p, &layout).unwrap();
+        let v_len = SigmaWitnessLayout::compute_v_len(None, &pad_setup);
+        let first_msg_setup = FirstMessageCommitSetup::<F>::new([0x42u8; 32], v_len).unwrap();
+        let wit_layout = SigmaWitnessLayout::compute(None, &pad_setup, &first_msg_setup).unwrap();
+
+        let mut rng = ChaCha20Rng::from_seed([0x43u8; 32]);
+        let mut p_tr = new_prover_channel(b"whiteout-completion-unit");
+        let (committed, pad_cm) = commit_pads(&pad_setup, &layout, &mut p_tr, &mut rng).unwrap();
+        let pads = committed.pads();
+
+        let x0 = F::from_u64(5);
+        let x1 = F::from_u64(9);
+        let x2 = F::from_u64(13);
+        let x3 = F::from_u64(17);
+        let x4 = F::from_u64(21);
+        let m0 = x0 + pads[0];
+        let m1 = x1 + pads[1];
+        let m2 = x2 + pads[2];
+        let m3 = x3 + pads[3];
+        let m4 = x4 + pads[4];
+        let m6 = (x0 + F::from_u64(2) * x1) + pads[6];
+        let m7 = (x0 * x3 + x2 * x4) + pads[7];
+
+        let mut relation = ResidualRelation::new(layout.clone(), 0);
+        relation.affine.push(
+            AffineRow::masked(m0, PadIndex(0))
+                .add_scaled(&AffineRow::masked(m1, PadIndex(1)), F::from_u64(2))
+                .add_scaled(&AffineRow::masked(m6, PadIndex(6)), -F::one()),
+        );
+        relation.products.push(ProductRow {
+            first: ProductPair {
+                x: ProductOperand::Masked(MaskedOperand {
+                    masked: m0,
+                    pad: PadIndex(0),
+                }),
+                y: AffineRow::masked(m3, PadIndex(3)),
+            },
+            rest: vec![ProductPair {
+                x: ProductOperand::Masked(MaskedOperand {
+                    masked: m2,
+                    pad: PadIndex(2),
+                }),
+                y: AffineRow::masked(m4, PadIndex(4)),
+            }],
+            z: AffineRow::masked(m7, PadIndex(7)),
+        });
+
+        let s_priv_l2_sq = (wit_layout.n_priv as u128) * 64;
+        let sigma_params =
+            SigmaParams::from_bounds(wit_layout.n_priv, s_priv_l2_sq, 0, 0, 16.0, [0x42u8; 32])
+                .unwrap();
+
+        let sigma_out = prove_sigma(
+            &relation,
+            &pad_setup,
+            committed.opening(),
+            None,
+            None,
+            None,
+            &first_msg_setup,
+            &wit_layout,
+            &sigma_params,
+            &mut p_tr,
+            &mut rng,
+        )
+        .expect("sigma prove");
+
+        #[cfg(feature = "parallel")]
+        {
+            let rows = AffineRowLayout::compute(&wit_layout, true).unwrap();
+            let eta: Vec<F> = (0..rows.b_row).map(|i| F::from_u64(i as u64 + 2)).collect();
+            let prod_claims = ProdTerminalClaims {
+                t_prod: F::from_u64(3),
+                r_prod: &[F::from_u64(13)],
+                u_eval: F::from_u64(5),
+                w_eval: F::from_u64(7),
+            };
+            let batch = compute_affine_batch_weights(
+                &wit_layout,
+                &pad_setup,
+                None,
+                None,
+                &pad_cm.payload,
+                &sigma_out.message.cm_t_d,
+                &sigma_out.quadratic,
+                &sigma_out.challenge,
+                F::from_u64(11),
+                Some(prod_claims),
+                &eta,
+            )
+            .unwrap();
+            let weights = |threads| {
+                rayon::ThreadPoolBuilder::new()
+                    .num_threads(threads)
+                    .build()
+                    .unwrap()
+                    .install(|| {
+                        prover::build_prover_linear_weights(
+                            &batch,
+                            &wit_layout,
+                            &pad_setup,
+                            None,
+                            None,
+                            &first_msg_setup,
+                            &sigma_out.quadratic,
+                            &sigma_out.challenge,
+                        )
+                        .unwrap()
+                    })
+            };
+            assert_eq!(weights(1), weights(4));
+        }
+
+        let (comp_proof, _timings) = prove_completion(
+            &sigma_out,
+            &pad_setup,
+            &pad_cm.payload,
+            None,
+            None,
+            &first_msg_setup,
+            &wit_layout,
+            &sigma_params,
+            &DirectUnitPcs,
+            &mut p_tr,
+        )
+        .expect("completion prove");
+
+        // Replay full verification on verifier channel!
+        let mut v_tr = new_verifier_channel(b"whiteout-completion-unit", p_tr.narg_string());
+        let _view = receive_pad_commitment(&pad_setup, &layout, pad_cm.clone(), &mut v_tr).unwrap();
+        let v_sigma =
+            verify_sigma_transcript(&relation, &pad_setup, false, &sigma_out.message, &mut v_tr)
+                .expect("sigma verify");
+        verify_completion(
+            &v_sigma.quadratic,
+            &v_sigma.challenge,
+            &sigma_out.message.cm_t_d,
+            &pad_setup,
+            &pad_cm.payload,
+            None,
+            None,
+            &first_msg_setup,
+            &wit_layout,
+            &sigma_params,
+            &DirectUnitPcs,
+            &comp_proof,
+            &mut v_tr,
+        )
+        .expect("completion verify must pass!");
+    }
+}
+
+#[test]
+fn succinct_anchor_mle_adjoint_matches_dense_including_non_pow2_tail_rings() {
+    let r_z: Vec<F> = (0..11).map(|i| F::from_u64(13 + i * 7)).collect();
+    let eval_htl: Vec<F> = (0..10).map(|i| F::from_u64(3 + i * 5)).collect();
+    let w_r64 =
+        CyclotomicRing::<F, CHALLENGE_RING_DIM>::from_coefficients(core::array::from_fn(|t| {
+            F::from_u64(101 + t as u64 * 3)
+        }));
+    let scale = F::from_u64(19);
+
+    for d_a in [128usize, 256, 512] {
+        let stride = d_a / CHALLENGE_RING_DIM;
+        for w_k_len in [d_a, d_a + 1, d_a + 73, 2 * d_a + 127, 3 * d_a] {
+            let padded = w_k_len.div_ceil(d_a) * d_a;
+            let mut dense = vec![F::zero(); 1usize << r_z.len()];
+            let mut rev_point = eval_htl.clone();
+            rev_point.reverse();
+            let eq_weights = eq_table_le(&rev_point);
+            let scaled_w =
+                CyclotomicRing::from_coefficients(w_r64.coefficients().map(|v| v * scale));
+            for ring_idx in 0..padded / d_a {
+                let ring_base = ring_idx * d_a;
+                for r in 0..stride {
+                    let mut beta = [F::zero(); CHALLENGE_RING_DIM];
+                    let mut any = false;
+                    for (t, beta_coeff) in beta.iter_mut().enumerate() {
+                        let idx = ring_base + t * stride + r;
+                        if idx < w_k_len && idx < eq_weights.len() {
+                            *beta_coeff = eq_weights[idx];
+                            any = true;
+                        }
+                    }
+                    if any {
+                        let prod = CyclotomicRing::from_coefficients(beta) * scaled_w;
+                        for (t, &val) in prod.coefficients().iter().enumerate() {
+                            dense[ring_base + t * stride + r] += val;
+                        }
+                    }
+                }
+            }
+            let expected = multilinear_eval(&dense, &r_z).unwrap();
+            let succinct =
+                eval_anchor_mle_adjoint_inner(d_a, w_k_len, &eval_htl, scale, w_r64, &r_z);
+            assert_eq!(
+                succinct, expected,
+                "succinct anchor MLE mismatch for d_a={d_a}, w_k_len={w_k_len}"
+            );
+        }
+    }
+}
+
+#[test]
+fn ct_g_violation_is_rejected_by_completion_verifier() {
+    let mut layout = PadLayout::new(4, 1).unwrap();
+    layout.operand_pads = vec![PadIndex(0)];
+    let pad_setup = PadCommitmentSetup::<F>::for_layout([0x44u8; 32], 128, 2, &layout).unwrap();
+    let v_len = SigmaWitnessLayout::compute_v_len(None, &pad_setup);
+    let first_msg_setup = FirstMessageCommitSetup::<F>::new([0x45u8; 32], v_len).unwrap();
+    let wit_layout = SigmaWitnessLayout::compute(None, &pad_setup, &first_msg_setup).unwrap();
+    let s_priv_l2_sq = (wit_layout.n_priv as u128) * 64;
+    let sigma_params =
+        SigmaParams::from_bounds(wit_layout.n_priv, s_priv_l2_sq, 0, 0, 16.0, [0x45u8; 32])
+            .unwrap();
+
+    let mut rng = ChaCha20Rng::from_seed([0x46u8; 32]);
+    let mut p_tr = new_prover_channel(b"whiteout-ct-g-tamper");
+    let (pads, pad_cm) = commit_pads(&pad_setup, &layout, &mut p_tr, &mut rng).unwrap();
+    let p = pads.pads();
+    let mut relation = ResidualRelation::new(layout.clone(), 0);
+    relation.affine.push(
+        AffineRow::masked(p[0], PadIndex(0))
+            .add_scaled(&AffineRow::masked(p[1], PadIndex(1)), -F::one()),
+    );
+    let mut sigma_out = prove_sigma(
+        &relation,
+        &pad_setup,
+        pads.opening(),
+        None,
+        None,
+        None,
+        &first_msg_setup,
+        &wit_layout,
+        &sigma_params,
+        &mut p_tr,
+        &mut rng,
+    )
+    .unwrap();
+    let (mut proof, _) = prove_completion(
+        &sigma_out,
+        &pad_setup,
+        &pad_cm.payload,
+        None,
+        None,
+        &first_msg_setup,
+        &wit_layout,
+        &sigma_params,
+        &DirectUnitPcs,
+        &mut p_tr,
+    )
+    .unwrap();
+    let verify = |proof: &CompletionProof<_, _, _>| {
+        let mut v_tr = new_verifier_channel(b"whiteout-ct-g-tamper", p_tr.narg_string());
+        receive_pad_commitment(&pad_setup, &layout, pad_cm.clone(), &mut v_tr).unwrap();
+        let state =
+            verify_sigma_transcript(&relation, &pad_setup, false, &sigma_out.message, &mut v_tr)
+                .unwrap();
+        verify_completion(
+            &state.quadratic,
+            &state.challenge,
+            &sigma_out.message.cm_t_d,
+            &pad_setup,
+            &pad_cm.payload,
+            None,
+            None,
+            &first_msg_setup,
+            &wit_layout,
+            &sigma_params,
+            &DirectUnitPcs,
+            proof,
+            &mut v_tr,
+        )
+    };
+    verify(&proof).expect("honest proof");
+    let g0_idx = wit_layout.pad_offset + pad_setup.params().mask_g_scalar_offset(0, 0);
+    let (lo, hi) = split_i32_to_i16_limbs(sigma_out.z[g0_idx] + 1).unwrap();
+    proof.opening_proof.z_lo[g0_idx] = lo;
+    proof.opening_proof.z_hi[g0_idx] = hi;
+    assert!(matches!(verify(&proof), Err(AkitaError::InvalidProof)));
+
+    // The changed response also fails the fused polynomial identity when the
+    // prover commits to it and recomputes the projection.
+    sigma_out.z[g0_idx] += 1;
+    let mut bad_tr = new_prover_channel(b"whiteout-ct-g-tamper");
+    let res = prove_completion(
+        &sigma_out,
+        &pad_setup,
+        &pad_cm.payload,
+        None,
+        None,
+        &first_msg_setup,
+        &wit_layout,
+        &sigma_params,
+        &DirectUnitPcs,
+        &mut bad_tr,
+    );
+    assert!(matches!(
+        res,
+        Err(AkitaError::InvalidInput(message))
+            if message == "fused sumcheck round-0 polynomial does not match initial claim"
+    ));
+}
