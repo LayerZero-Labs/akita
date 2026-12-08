@@ -7,8 +7,8 @@ use jolt_field::AdditiveGroup;
 
 use akita_params::{InnerCommitSecurityRoute, OpeningClaimsLayout};
 use akita_types::{
-    batch_l2_virtual_evaluations, CoefficientPackingBatchSemantics, DigitRangeEqualityPoint,
-    OpeningFamily, PhysicalResponsePlan, RelationRangeImagePlan,
+    batch_l2_virtual_evaluations, CoefficientPackingBatchSemantics, OpeningFamily,
+    PhysicalResponsePlan, RelationRangeImagePlan,
 };
 
 /// What a fold sends for its successor's outer commitment `u`.
@@ -984,5 +984,7 @@ where
     })
 }
 
+mod stage1_sumcheck;
 mod sumcheck;
-use sumcheck::{prove_stage1, prove_stage2, prove_stage3};
+use stage1_sumcheck::prove_stage1;
+use sumcheck::{prove_stage2, prove_stage3};

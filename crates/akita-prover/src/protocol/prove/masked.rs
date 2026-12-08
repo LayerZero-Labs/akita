@@ -15,7 +15,8 @@ use crate::backend::{
 use crate::SelectedProverOpeningData;
 use akita_config::TrustedScheduleCatalog;
 use akita_params::whiteout::{AdmittedZkSchedule, ResidualGeometry};
-use akita_transcript::ProverChannel;
+use akita_params::OpeningScheduleSelection;
+use akita_transcript::{CommitmentDigest, ProverChannel};
 use akita_types::zk::{ImageCompressor, SecretFieldVec};
 use akita_types::{
     check_range_leaf, AkitaSetupDescriptor, MaskedOpeningClaims, MaskedProverChannel,
@@ -109,6 +110,28 @@ impl<E: Copy, G, F: Field> Drop for WipingOpeningData<'_, E, G, F> {
     }
 }
 
+/// Admit the opening before handing it to code that can change the transcript.
+fn with_masked_opening<'a, E: Field, H: CommitmentHandleMetadata, F: Field, T>(
+    opening: SelectedProverOpeningData<'a, E, H, F>,
+    prove: impl FnOnce(
+        OpeningScheduleSelection,
+        Vec<CommitmentDigest>,
+        WipingOpeningData<'a, E, H, F>,
+    ) -> Result<T, AkitaError>,
+) -> Result<T, AkitaError> {
+    catch_prover_panic(move || {
+        let has_setup_batch = opening.setup_batch.is_some();
+        let (selection, digests, claims) = opening.into_low_level_parts();
+        let claims = WipingOpeningData(claims);
+        if has_setup_batch {
+            return Err(AkitaError::InvalidInput(
+                "masked openings do not support accumulated setup claims".into(),
+            ));
+        }
+        prove(selection, digests, claims)
+    })
+}
+
 /// The masked levels' successor payloads: `u` itself before the cut, and
 /// `cm(u_a)` under `compression` at it.
 struct CutPayload<'a, F: Field> {
@@ -166,7 +189,8 @@ impl<F: Field> SuccessorPayload<F> for CutPayload<'_, F> {
 ///
 /// [`AkitaError::InvalidSetup`] or [`AkitaError::UnsupportedSchedule`] if the
 /// selected schedule is not an admitted zero-knowledge schedule,
-/// [`AkitaError::InvalidInput`] if `openings` do not decode to the claims,
+/// [`AkitaError::InvalidInput`] if `opening` carries a nonempty setup batch
+/// or `openings` do not decode to the claims,
 /// [`AkitaError::FoldOverflow`] if a one-shot fold response overflows, and
 /// the fold prover's errors otherwise. A panic is returned as
 /// [`AkitaError::Internal`].
@@ -207,11 +231,7 @@ where
         + 'static,
     B::CommitmentHandle: crate::CommitmentHandleMetadata,
 {
-    catch_prover_panic(move || {
-        // Install the wiping guard on `claims` immediately at entry, before any
-        // fallible schedule lookup, layout check, or descriptor binding.
-        let (selection, digests, claims) = opening.into_low_level_parts();
-        let claims = WipingOpeningData(claims);
+    with_masked_opening(opening, move |selection, digests, claims| {
         let (resolved, grinding_plan, descriptor_bytes) = root::resolve_root_plan::<Cfg>(
             expanded,
             schedules,
@@ -402,3 +422,6 @@ impl<F: Field, E: Field, M, W> ProveLevelOutput<F, E, M, W> {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests;
