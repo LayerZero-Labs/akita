@@ -85,6 +85,14 @@ where
         .ok_or(ZkError::InvalidRelation {
             reason: "standalone ZK opening requires an Akita residual anchor setup",
         })?;
+    if anchor_setup.expanded().descriptor().setup_seed != expanded_descriptor.setup_seed
+        || anchor_setup.expanded().descriptor().setup_seed
+            != verifier_for_rows.setup().expanded().descriptor().setup_seed
+    {
+        return Err(ZkError::InvalidRelation {
+            reason: "Akita ZK tail and masked prefix use different public setup seeds",
+        });
+    }
     let compressor = anchor_setup.u_a_compression();
     let mut timings = StandaloneZkOpeningTimingsNs::default();
 
@@ -235,6 +243,13 @@ where
         .ok_or(ZkError::InvalidRelation {
             reason: "standalone ZK opening requires an Akita residual anchor setup",
         })?;
+    if anchor_setup.expanded().descriptor().setup_seed
+        != verifier.setup().expanded().descriptor().setup_seed
+    {
+        return Err(ZkError::InvalidRelation {
+            reason: "Akita ZK tail and masked prefix use different public setup seeds",
+        });
+    }
     let compressor = anchor_setup.u_a_compression();
     if proof.masked_evals.len() != num_polys {
         return Err(ZkError::InvalidLayout {

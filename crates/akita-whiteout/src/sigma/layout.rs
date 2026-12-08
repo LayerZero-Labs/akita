@@ -22,8 +22,6 @@ pub struct SigmaParams {
     pub max_attempts: usize,
     /// Certified structured ternary projection plan for Group 0 (`[z]`).
     pub projection_plan: ProjectionPlan,
-    /// Public 32-byte seed deriving `A_D` and its 2-level binary compressor.
-    pub first_msg_seed: [u8; 32],
     pub(crate) n_priv: usize,
     pub(crate) n_pub: usize,
     pub(crate) sis_l2_key: Option<akita_params::sis::SisL2TableKey>,
@@ -31,11 +29,7 @@ pub struct SigmaParams {
 
 impl SigmaParams {
     /// Construct [`SigmaParams`] directly from a planner-selected [`WhiteoutL2Plan`].
-    pub fn from_l2_plan(
-        plan: &WhiteoutL2Plan,
-        alpha: f64,
-        first_msg_seed: [u8; 32],
-    ) -> Result<Self, AkitaError> {
+    pub fn from_l2_plan(plan: &WhiteoutL2Plan, alpha: f64) -> Result<Self, AkitaError> {
         let l_box = u32::try_from(plan.l_box_cap)
             .map_err(|_| AkitaError::InvalidSetup("l_box_cap exceeds u32".into()))?;
         if l_box >= (1u32 << 30) {
@@ -53,7 +47,6 @@ impl SigmaParams {
             l_box,
             max_attempts: DEFAULT_MAX_SIGMA_ATTEMPTS,
             projection_plan: plan.projection,
-            first_msg_seed,
             n_priv: plan.n_priv,
             n_pub: plan.n_pub,
             sis_l2_key: Some(plan.sis_l2_key),
@@ -70,7 +63,6 @@ impl SigmaParams {
         n_pub: usize,
         s_pub_l2_sq_bound: u128,
         alpha: f64,
-        first_msg_seed: [u8; 32],
     ) -> Result<Self, AkitaError> {
         if n_priv == 0 || !alpha.is_finite() || alpha <= 0.0 {
             return Err(AkitaError::InvalidSetup(
@@ -118,7 +110,6 @@ impl SigmaParams {
             l_box,
             max_attempts: DEFAULT_MAX_SIGMA_ATTEMPTS,
             projection_plan,
-            first_msg_seed,
             n_priv,
             n_pub,
             sis_l2_key: None,
@@ -346,6 +337,28 @@ impl SigmaWitnessLayout {
     ) -> usize {
         let anchor_f = anchor.map_or(0, |a| a.inner_image_len() + a.outer_image_len());
         anchor_f + pad_setup.params().image_len + 3 * CHALLENGE_RING_DIM
+    }
+
+    /// Compute the first-message length before expanding the public matrix.
+    pub fn required_v_len(
+        anchor: Option<&ResidualGeometry>,
+        pad: &crate::PadCommitmentParams,
+    ) -> Result<usize, AkitaError> {
+        use akita_error::checked::{product, sum};
+        let overflow = || AkitaError::InvalidSetup("first-message length overflow".into());
+        let (inner, outer) = if let Some(anchor) = anchor {
+            let profile = &anchor.profile;
+            let inner = product([
+                profile.blocks.live_blocks,
+                profile.inner.matrix.output_rank(),
+                profile.inner.matrix.ring_dimension(),
+            ])
+            .ok_or_else(overflow)?;
+            (inner, anchor.commitment_len()?)
+        } else {
+            (0, 0)
+        };
+        sum([inner, outer, pad.image_len, 3 * CHALLENGE_RING_DIM]).ok_or_else(overflow)
     }
 
     /// Whether coordinate `idx ∈ 0..n_z` lies in a public span.

@@ -150,6 +150,7 @@ use adjoint::{eval_anchor_mle_adjoint_at_r_z, eval_g1_transpose_mle_le};
 mod prover;
 #[cfg(feature = "prover")]
 pub use prover::{prove_completion, CompletionTimingsNs};
+mod side_scan;
 mod verifier;
 pub use verifier::verify_completion;
 #[cfg(all(test, feature = "prover"))]

@@ -38,6 +38,13 @@ pub mod gaussian;
 pub mod pad_commit;
 pub mod sigma;
 pub mod sumcheck;
+#[cfg(feature = "std")]
+pub mod zk_schedule_manifest;
+
+#[cfg(feature = "std")]
+pub use zk_schedule_manifest::{
+    compute_zk_tail_digest, AkitaZkScheduleManifest, ZkTailManifestEntry,
+};
 
 #[cfg(feature = "prover")]
 pub use backend::{
@@ -45,8 +52,8 @@ pub use backend::{
     WhiteoutResidualWitness,
 };
 pub use backend::{
-    verify_standalone_zk_opening, StandaloneZkOpeningProof, WhiteoutBackend, WhiteoutField,
-    WhiteoutProof, WhiteoutResidualCommitment, WhiteoutSetup,
+    required_zk_shared_matrix_elements, verify_standalone_zk_opening, StandaloneZkOpeningProof,
+    WhiteoutBackend, WhiteoutField, WhiteoutProof, WhiteoutResidualCommitment, WhiteoutSetup,
 };
 pub use completion::{
     eval_segment_mle_le, verify_completion, AkitaCompletionCommitment, AkitaCompletionProof,

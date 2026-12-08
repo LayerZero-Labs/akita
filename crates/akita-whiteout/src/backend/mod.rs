@@ -5,12 +5,6 @@
 
 use akita_algebra::{CanonicalEncoding, Field};
 use akita_config::CommitmentConfig;
-use akita_error::AkitaError;
-use akita_params::sis::{
-    min_secure_l2_rank, sis_l2_table_key_for_collision_sq, SisL2TableDigest, SisModulusProfileId,
-    DEFAULT_SIS_SECURITY_POLICY,
-};
-use akita_params::whiteout::{DEFAULT_WEAK_OPENING_FACTOR, MIN_RESIDUAL_SIGMA_BINDING_RANK};
 use akita_params::BasisMode;
 #[cfg(feature = "prover")]
 use akita_prover::{
@@ -26,7 +20,7 @@ use akita_transcript::{new_verifier_channel, ProtocolSiteId};
 use akita_types::AkitaSetupDescriptor;
 use akita_types::{GroupBatchStatement, MaskedOpeningClaims};
 use akita_verifier::{AkitaVerifier, ResidualClaim};
-use alloc::{boxed::Box, format, vec::Vec};
+use alloc::{boxed::Box, vec::Vec};
 use core::marker::PhantomData;
 use jolt_field::Prime128Offset6A23801F;
 #[cfg(feature = "prover")]
@@ -53,163 +47,16 @@ use crate::completion::{verify_completion, CompletionPcsVerifier, CompletionProo
 use crate::error::WhiteoutProverError;
 #[cfg(feature = "prover")]
 use crate::pad_commit::{commit_pads, PadOpening};
-use crate::pad_commit::{
-    receive_pad_commitment, PadCommitmentSetup, WhiteoutPadCommitment, COMPRESSED_PAYLOAD_LEN,
-};
+use crate::pad_commit::{receive_pad_commitment, WhiteoutPadCommitment, COMPRESSED_PAYLOAD_LEN};
 #[cfg(feature = "prover")]
 use crate::sigma::{prove_sigma, ResidualAnchorWitness};
-use crate::sigma::{
-    verify_sigma_transcript, FirstMessageCommitSetup, ResidualAnchorCommitment,
-    ResidualAnchorSetup, SigmaParams, SigmaProofMessage, SigmaWitnessLayout,
-};
+use crate::sigma::{verify_sigma_transcript, ResidualAnchorCommitment, SigmaProofMessage};
 
 /// Production 128-bit field targeted by [`WhiteoutBackend`].
 pub type WhiteoutField = Prime128Offset6A23801F;
 
-/// Complete public setup for [`WhiteoutBackend<Pcs>`].
-pub struct WhiteoutSetup<F: Field + CanonicalEncoding, Pcs> {
-    pad_setup: PadCommitmentSetup<F>,
-    anchor_setup: Option<ResidualAnchorSetup<F>>,
-    first_msg_setup: FirstMessageCommitSetup<F>,
-    layout: SigmaWitnessLayout,
-    sigma_params: SigmaParams,
-    completion_pcs: Pcs,
-}
-
-impl<F: Field + CanonicalEncoding, Pcs> WhiteoutSetup<F, Pcs> {
-    /// Construct and validate a complete [`WhiteoutSetup`] from its components.
-    ///
-    /// Deterministically derives `A_D` ([`FirstMessageCommitSetup`]) and the
-    /// exact Group 0 / Group 1 [`SigmaWitnessLayout`], checking that `N_z <= 2^{nu_z}`.
-    pub fn new(
-        pad_setup: PadCommitmentSetup<F>,
-        anchor_setup: Option<ResidualAnchorSetup<F>>,
-        sigma_params: SigmaParams,
-        completion_pcs: Pcs,
-    ) -> Result<Self, AkitaError> {
-        let invalid_binding = || {
-            AkitaError::InvalidSetup(
-                "Whiteout residual binding parameters fail the SIS certificate".into(),
-            )
-        };
-        let pad = pad_setup.params();
-        let collision = u128::from(DEFAULT_WEAK_OPENING_FACTOR)
-            .pow(2)
-            .checked_mul(sigma_params.h_z)
-            .ok_or_else(invalid_binding)?;
-        let key = sis_l2_table_key_for_collision_sq(
-            DEFAULT_SIS_SECURITY_POLICY,
-            SisL2TableDigest::CURRENT,
-            SisModulusProfileId::Q128Offset6A23801F,
-            pad.ring_dim as u32,
-            collision,
-        )
-        .ok_or_else(invalid_binding)?;
-        let key = if let Some(plan_key) = sigma_params.sis_l2_key {
-            if plan_key.ring_dimension != key.ring_dimension
-                || plan_key.modulus_profile != key.modulus_profile
-                || plan_key.collision_l2_sq < key.collision_l2_sq
-            {
-                return Err(invalid_binding());
-            }
-            plan_key
-        } else {
-            key
-        };
-        let check_rank = |rank, cols| {
-            rank >= MIN_RESIDUAL_SIGMA_BINDING_RANK
-                && min_secure_l2_rank(key, cols).is_some_and(|needed| rank >= needed)
-        };
-        if !check_rank(pad.rank_p, pad.total_cols as u64) {
-            return Err(invalid_binding());
-        }
-        if let Some(anchor) = &anchor_setup {
-            let outer_width = (anchor.t_hat_a_len() + anchor.r_a_len()) / anchor.ring_dim();
-            if anchor.ring_dim() != pad.ring_dim
-                || !check_rank(anchor.n_a(), anchor.cols_a() as u64)
-                || !check_rank(anchor.n_b(), outer_width as u64)
-            {
-                return Err(invalid_binding());
-            }
-        }
-        if sigma_params.h_priv.checked_add(sigma_params.h_pub) != Some(sigma_params.h_z)
-            || sigma_params.projection_plan.h_z_bound() != sigma_params.h_z
-            || sigma_params.l_box >= (1 << 30)
-            || sigma_params.projection_plan.z_abs_cap() != u64::from(sigma_params.l_box)
-        {
-            return Err(AkitaError::InvalidSetup(
-                "inconsistent Whiteout response bounds".into(),
-            ));
-        }
-        let v_len = SigmaWitnessLayout::compute_v_len(anchor_setup.as_ref(), &pad_setup);
-        let first_msg_setup = FirstMessageCommitSetup::new(sigma_params.first_msg_seed, v_len)?;
-        let layout =
-            SigmaWitnessLayout::compute(anchor_setup.as_ref(), &pad_setup, &first_msg_setup)?;
-        if layout.n_priv > sigma_params.n_priv || layout.n_pub != sigma_params.n_pub {
-            return Err(AkitaError::InvalidSetup(
-                "Whiteout witness layout exceeds the certified response geometry".into(),
-            ));
-        }
-        let dom_z = 1usize << sigma_params.projection_plan.nu_z();
-        if layout.n_z > dom_z {
-            return Err(AkitaError::InvalidSetup(format!(
-                "active witness length N_z={} exceeds projection domain 2^{}={dom_z}",
-                layout.n_z,
-                sigma_params.projection_plan.nu_z()
-            )));
-        }
-        Ok(Self {
-            pad_setup,
-            anchor_setup,
-            first_msg_setup,
-            layout,
-            sigma_params,
-            completion_pcs,
-        })
-    }
-
-    /// Pad commitment setup (`A_p`, `L`, 2-level binary compression).
-    #[inline]
-    #[must_use]
-    pub fn pad_setup(&self) -> &PadCommitmentSetup<F> {
-        &self.pad_setup
-    }
-
-    /// Optional Akita cut-level residual anchor setup (`A_a`, `[B_a | B'_a]`, `u_a` compression).
-    #[inline]
-    #[must_use]
-    pub fn anchor_setup(&self) -> Option<&ResidualAnchorSetup<F>> {
-        self.anchor_setup.as_ref()
-    }
-
-    /// Binding first-message commitment setup (`A_D`, 2-level binary compression).
-    #[inline]
-    #[must_use]
-    pub fn first_msg_setup(&self) -> &FirstMessageCommitSetup<F> {
-        &self.first_msg_setup
-    }
-
-    /// Deterministic Group 0 / Group 1 witness offset layout.
-    #[inline]
-    #[must_use]
-    pub fn layout(&self) -> &SigmaWitnessLayout {
-        &self.layout
-    }
-
-    /// Checked Σ-protocol and structured projection parameters.
-    #[inline]
-    #[must_use]
-    pub fn sigma_params(&self) -> &SigmaParams {
-        &self.sigma_params
-    }
-
-    /// Underlying clear completion PCS verifier/prover.
-    #[inline]
-    #[must_use]
-    pub fn completion_pcs(&self) -> &Pcs {
-        &self.completion_pcs
-    }
-}
+mod setup;
+pub use setup::{required_zk_shared_matrix_elements, WhiteoutSetup};
 
 /// Public residual commitment handed into [`WhiteoutBackend::prove`] / [`WhiteoutBackend::verify`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

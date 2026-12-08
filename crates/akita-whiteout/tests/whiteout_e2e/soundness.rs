@@ -6,17 +6,23 @@ fn tampering_soundness_every_check_rejects() {
         let mut layout = PadLayout::new(6, 2).unwrap();
         layout.operand_pads = vec![PadIndex(0), PadIndex(2)];
 
-        let pad_setup_p =
-            PadCommitmentSetup::<F>::for_layout([0x71u8; 32], 256, 3, &layout).unwrap();
-        let pad_setup_v =
-            PadCommitmentSetup::<F>::for_layout([0x71u8; 32], 256, 3, &layout).unwrap();
-        let v_len = SigmaWitnessLayout::compute_v_len(None, &pad_setup_p);
-        let first_msg = FirstMessageCommitSetup::<F>::new([0x72u8; 32], v_len).unwrap();
+        let params = PadCommitmentParams::new(256, 3, &layout).unwrap();
+        let v_len = SigmaWitnessLayout::required_v_len(None, &params).unwrap();
+        let required = required_zk_shared_matrix_elements(None, &params, v_len).unwrap();
+        let expanded =
+            Arc::new(AkitaExpandedSetup::<F>::derive_stream([0x71; 32].into(), required).unwrap());
+        let pad_setup_p = PadCommitmentSetup::from_expanded(
+            Arc::clone(&expanded),
+            params,
+            layout.operand_pads.clone(),
+        )
+        .unwrap();
+        let first_msg =
+            FirstMessageCommitSetup::from_expanded(Arc::clone(&expanded), v_len).unwrap();
         let wit_layout = SigmaWitnessLayout::compute(None, &pad_setup_p, &first_msg).unwrap();
         let s_priv_l2_sq = (wit_layout.n_priv as u128) * 64;
         let sigma_params =
-            SigmaParams::from_bounds(wit_layout.n_priv, s_priv_l2_sq, 0, 0, 16.0, [0x72u8; 32])
-                .unwrap();
+            SigmaParams::from_bounds(wit_layout.n_priv, s_priv_l2_sq, 0, 0, 16.0).unwrap();
         let nu_z = sigma_params.projection_plan.nu_z() as usize;
         let nu_aux = wit_layout.nu_aux;
 
@@ -26,6 +32,12 @@ fn tampering_soundness_every_check_rejects() {
             None,
             sigma_params.clone(),
             harness.prover_pcs(),
+        )
+        .unwrap();
+        let pad_setup_v = PadCommitmentSetup::from_expanded(
+            Arc::clone(&expanded),
+            params,
+            layout.operand_pads.clone(),
         )
         .unwrap();
         let verifier_setup = WhiteoutSetup::new(
@@ -263,17 +275,23 @@ fn statistical_independence_zk_two_distinct_witnesses() {
         let mut layout = PadLayout::new(6, 2).unwrap();
         layout.operand_pads = vec![PadIndex(0), PadIndex(2)];
 
-        let pad_setup_p =
-            PadCommitmentSetup::<F>::for_layout([0x91u8; 32], 256, 3, &layout).unwrap();
-        let pad_setup_v =
-            PadCommitmentSetup::<F>::for_layout([0x91u8; 32], 256, 3, &layout).unwrap();
-        let v_len = SigmaWitnessLayout::compute_v_len(None, &pad_setup_p);
-        let first_msg = FirstMessageCommitSetup::<F>::new([0x92u8; 32], v_len).unwrap();
+        let params = PadCommitmentParams::new(256, 3, &layout).unwrap();
+        let v_len = SigmaWitnessLayout::required_v_len(None, &params).unwrap();
+        let required = required_zk_shared_matrix_elements(None, &params, v_len).unwrap();
+        let expanded =
+            Arc::new(AkitaExpandedSetup::<F>::derive_stream([0x91; 32].into(), required).unwrap());
+        let pad_setup_p = PadCommitmentSetup::from_expanded(
+            Arc::clone(&expanded),
+            params,
+            layout.operand_pads.clone(),
+        )
+        .unwrap();
+        let first_msg =
+            FirstMessageCommitSetup::from_expanded(Arc::clone(&expanded), v_len).unwrap();
         let wit_layout = SigmaWitnessLayout::compute(None, &pad_setup_p, &first_msg).unwrap();
         let s_priv_l2_sq = (wit_layout.n_priv as u128) * 64;
         let sigma_params =
-            SigmaParams::from_bounds(wit_layout.n_priv, s_priv_l2_sq, 0, 0, 16.0, [0x92u8; 32])
-                .unwrap();
+            SigmaParams::from_bounds(wit_layout.n_priv, s_priv_l2_sq, 0, 0, 16.0).unwrap();
         let nu_z = sigma_params.projection_plan.nu_z() as usize;
         let nu_aux = wit_layout.nu_aux;
 
@@ -283,6 +301,12 @@ fn statistical_independence_zk_two_distinct_witnesses() {
             None,
             sigma_params.clone(),
             harness.prover_pcs(),
+        )
+        .unwrap();
+        let pad_setup_v = PadCommitmentSetup::from_expanded(
+            Arc::clone(&expanded),
+            params,
+            layout.operand_pads.clone(),
         )
         .unwrap();
         let verifier_setup = WhiteoutSetup::new(

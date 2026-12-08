@@ -19,11 +19,6 @@
 //!    before forming `z_pub = c s_pub`, the exact polynomial quotient `\theta`,
 //!    and Group 1 (`[aux]`).
 
-#[cfg(feature = "prover")]
-use akita_algebra::{
-    tables::{q128_primes, Q128_NUM_PRIMES},
-    CrtNttParamSet, CyclotomicCrtNtt,
-};
 use akita_algebra::{CanonicalEncoding, CyclotomicRing, Field};
 #[cfg(feature = "prover")]
 use akita_challenges::sample_challenge_ct;
@@ -36,7 +31,8 @@ use akita_params::whiteout::{ResidualGeometry, WhiteoutL2Plan};
 use akita_projection::ProjectionPlan;
 #[cfg(feature = "prover")]
 use akita_types::zk::ImageCompressor;
-use akita_types::AkitaExpandedSetup;
+use akita_types::{AkitaExpandedSetup, AkitaSetupSeed};
+use alloc::sync::Arc;
 use alloc::{boxed::Box, format, vec, vec::Vec};
 use core::ops::Range;
 #[cfg(feature = "prover")]
@@ -45,8 +41,6 @@ use jolt_transcript::{CheckedTranscript, FieldTranscript};
 #[cfg(feature = "prover")]
 use rand_core::{CryptoRng, RngCore};
 use serde::{Deserialize, Serialize};
-use shake::digest::{ExtendableOutput, Update, XofReader};
-use shake::Shake256;
 use spongefish::Encoding;
 #[cfg(feature = "prover")]
 use zeroize::Zeroizing;
@@ -55,12 +49,16 @@ use zeroize::Zeroizing;
 use crate::error::WhiteoutProverError;
 #[cfg(feature = "prover")]
 use crate::gaussian::{rej1_decide_with_stats_ct, sample_gaussian_i32_vec};
+#[cfg(not(feature = "prover"))]
+use crate::pad_commit::eval_ring_mat_transpose;
 use crate::pad_commit::{
     eval_ring_mat_transpose_mle_le, PadCommitmentSetup, PadSlotLocation, TwoLevelBinaryCompression,
     CHALLENGE_RING_DIM, COMPRESSED_PAYLOAD_LEN,
 };
 #[cfg(feature = "prover")]
-use crate::pad_commit::{eval_ring_mat_transpose_ntt, PadOpening, PAD_DIGITS_PER_SCALAR};
+use crate::pad_commit::{
+    eval_ring_mat_transpose_ntt, PadOpening, PreparedMatrix, PAD_DIGITS_PER_SCALAR,
+};
 use crate::sumcheck::{MAX_FUSED_SUMCHECK_VARS, MAX_PRODUCT_SUMCHECK_VARS};
 use jolt_zk::masking::{
     AffineRow, PadIndex, ProductOperand, ResidualRelation, ResidualVar, ZkError,
@@ -93,6 +91,8 @@ mod anchor;
 pub use anchor::ResidualAnchorWitness;
 pub use anchor::{ResidualAnchorCommitment, ResidualAnchorSetup};
 mod first_message;
+pub(crate) use anchor::anchor_matrix_elements;
+pub(crate) use first_message::first_message_matrix_elements;
 pub use first_message::FirstMessageCommitSetup;
 mod ring;
 #[cfg(feature = "prover")]

@@ -19,10 +19,12 @@
 use akita_algebra::balanced_decompose_coefficients_pow2_i8_into_ct;
 #[cfg(feature = "prover")]
 use akita_algebra::ring::cyclotomic::BalancedDecomposePow2Params;
+#[cfg(feature = "prover")]
 use akita_algebra::{
     tables::{q128_primes, Q128_NUM_PRIMES},
-    CanonicalEncoding, CrtNttParamSet, CyclotomicCrtNtt, CyclotomicRing, Field,
+    CrtNttParamSet, CyclotomicCrtNtt,
 };
+use akita_algebra::{CanonicalEncoding, CyclotomicRing, Field};
 #[cfg(feature = "prover")]
 use akita_constant_time::run_secret;
 use akita_error::AkitaError;
@@ -31,9 +33,13 @@ use akita_params::whiteout::{
     MIN_RESIDUAL_SIGMA_BINDING_RANK, RESIDUAL_RANDOMNESS_LOG_BASIS,
 };
 use akita_params::{CompressionMapPlan, SisModulusProfileId};
-use akita_types::zk::{CompressedImage, ImageCompression, ImageCompressor};
+use akita_types::zk::ImageCompression;
+#[cfg(feature = "prover")]
+use akita_types::zk::{CompressedImage, ImageCompressor};
+use akita_types::{AkitaExpandedSetup, AkitaSetupSeed};
 #[cfg(feature = "prover")]
 use alloc::boxed::Box;
+use alloc::sync::Arc;
 use alloc::{format, vec, vec::Vec};
 #[cfg(feature = "prover")]
 use jolt_transcript::ProverTranscript;
@@ -45,8 +51,6 @@ use jolt_zk::masking::{CommittedPadsView, PadIndex, PadLayout, PadPayload, ZkErr
 #[cfg(feature = "prover")]
 use rand_core::{CryptoRng, RngCore};
 use serde::{Deserialize, Serialize};
-use shake::digest::{ExtendableOutput, Update, XofReader};
-use shake::Shake256;
 use spongefish::Encoding;
 
 /// Challenge ring dimension for the zero-constant-term mask `g ∈ R_64` and cross-term `L`.
@@ -64,40 +68,20 @@ pub const COMPRESSION_D2: usize = 16;
 /// Terminal compressed commitment length in `Fp128` elements (`16 * 16 = 256` bytes).
 pub const COMPRESSED_PAYLOAD_LEN: usize = COMPRESSION_D2;
 
-/// Domain tag for deterministic derivation of `A_p` and `A_{p,extra}`.
-const PAD_MATRIX_DOMAIN_TAG: &[u8] = b"akita.whiteout.pad_matrix.v1";
-/// Deterministically sample `count` uniform field elements from a SHAKE256 XOF
-/// reader via unbiased rejection sampling.
-fn sample_uniform_fields_xof<F: Field + CanonicalEncoding>(
-    reader: &mut impl XofReader,
-    count: usize,
-) -> Result<Vec<F>, AkitaError> {
-    let modulus = (-F::one())
-        .to_u128_checked()
-        .and_then(|v| v.checked_add(1))
-        .ok_or_else(|| AkitaError::InvalidSetup("field modulus exceeds u128".into()))?;
-    let mut out = Vec::with_capacity(count);
-    let mut buf = [0u8; 16];
-    while out.len() < count {
-        reader.read(&mut buf);
-        let raw = u128::from_le_bytes(buf);
-        if raw < modulus {
-            let elem = F::from_u128_reduced(raw);
-            out.push(elem);
-        }
-    }
-    Ok(out)
-}
-
 mod compression;
+pub(crate) use compression::compression_matrix_elements;
 pub use compression::TwoLevelBinaryCompression;
 mod setup;
 pub use setup::{PadCommitmentParams, PadCommitmentSetup, PadSlotLocation};
 mod adjoint;
-pub(crate) use adjoint::{eval_ring_mat_transpose_mle_le, eval_ring_mat_transpose_ntt};
+#[cfg(feature = "prover")]
+pub(crate) use adjoint::eval_ring_mat_transpose_ntt;
+pub(crate) use adjoint::{
+    eval_ring_mat_transpose, eval_ring_mat_transpose_mle_le, RingAdjointKernel,
+};
 mod matrix;
 #[cfg(feature = "prover")]
-pub(crate) use matrix::{apply_ring_matrix, prepare_ring_matrix};
+pub(crate) use matrix::{apply_ring_matrix, PreparedMatrix};
 use matrix::{PadMatrixFixed, PadMatrixImpl};
 mod opening;
 #[cfg(feature = "prover")]

@@ -14,7 +14,7 @@
 //!   linear weights, fused sumcheck, clear Akita opening),
 //! - Single-threaded verifier wall time for both proofs and parallel Whiteout verification.
 
-use std::time::Instant;
+use std::{sync::Arc, time::Instant};
 
 use akita_config::proof_optimized::fp128::OneHot;
 use akita_config::{policy_of, CommitmentConfig, TrustedScheduleCatalog};
@@ -31,7 +31,10 @@ use akita_params::{
 use akita_pcs::AkitaCommitmentScheme;
 use akita_planner::{find_schedule, find_zk_schedule};
 use akita_prover::SelectedProverOpeningData;
-use akita_types::{GroupBatchStatement, MaskedOpeningClaims, OpeningClaims, PolynomialGroupClaims};
+use akita_types::{
+    AkitaExpandedSetup, GroupBatchStatement, MaskedOpeningClaims, OpeningClaims,
+    PolynomialGroupClaims,
+};
 use akita_verifier::SetupPolicy;
 use akita_whiteout::backend::{
     prove_standalone_zk_opening, verify_standalone_zk_opening, StandaloneZkOpeningProof,
@@ -41,9 +44,12 @@ use akita_whiteout::completion::{AkitaCompletionCommitment, AkitaCompletionProof
 
 #[path = "support/completion.rs"]
 mod completion_fixture;
-use akita_whiteout::pad_commit::PadCommitmentSetup;
 use akita_whiteout::sigma::{
     FirstMessageCommitSetup, ResidualAnchorSetup, SigmaParams, SigmaWitnessLayout,
+};
+use akita_whiteout::{
+    required_zk_shared_matrix_elements, PadCommitmentParams, PadCommitmentSetup,
+    TwoLevelBinaryCompression,
 };
 use completion_fixture::{plan_aux_catalog, plan_z_catalog, RealAkitaCompletionHarness};
 use jolt_field::{CanonicalEncoding, Prime128Offset6A23801F as F, Zero};
@@ -64,7 +70,7 @@ impl CommitmentConfig for BenchZkOneHot {
     const IS_ZK: bool = true;
 
     fn schedule_family_name() -> &'static str {
-        "bench_zk_onehot_whiteout"
+        "bench_zk_onehot"
     }
 
     fn decomposition() -> akita_params::DecompositionParams {
@@ -340,11 +346,11 @@ fn bench_case(num_vars: usize, num_polys: usize, cut_level: u32, alpha: f64, rin
     .unwrap();
     let geometry = ResidualGeometry::new(admitted, <F as CanonicalEncoding>::MODULUS_BITS).unwrap();
     let w_k_len = zk_resolved.schedule().recursive_folds[cut_level as usize - 1].output_witness_len;
-    let anchor_p =
-        ResidualAnchorSetup::<F>::new(geometry.clone(), &zk_setup.expanded, w_k_len, [0xa1u8; 32])
-            .unwrap();
-    let anchor_v =
-        ResidualAnchorSetup::<F>::new(geometry, &zk_setup.expanded, w_k_len, [0xa1u8; 32]).unwrap();
+    let count_compression = TwoLevelBinaryCompression::from_expanded(
+        Arc::clone(&zk_setup.expanded),
+        geometry.commitment_len().unwrap(),
+    )
+    .unwrap();
 
     let make_zk_stmt = || {
         GroupBatchStatement::new(
@@ -370,7 +376,7 @@ fn bench_case(num_vars: usize, num_polys: usize, cut_level: u32, alpha: f64, rin
             &mut count_view,
             make_zk_stmt(),
             placeholder,
-            anchor_p.u_a_compression(),
+            &count_compression,
             BasisMode::Lagrange,
         )
         .unwrap();
@@ -379,12 +385,36 @@ fn bench_case(num_vars: usize, num_polys: usize, cut_level: u32, alpha: f64, rin
     let pad_layout = shape.layout().unwrap();
 
     let rank_p = if ring_dim == 512 { 2 } else { 3 };
-    let pad_setup_p =
-        PadCommitmentSetup::<F>::for_layout([0xa2u8; 32], ring_dim, rank_p, &pad_layout).unwrap();
-    let pad_setup_v =
-        PadCommitmentSetup::<F>::for_layout([0xa2u8; 32], ring_dim, rank_p, &pad_layout).unwrap();
-    let v_len = SigmaWitnessLayout::compute_v_len(Some(&anchor_p), &pad_setup_p);
-    let first_msg = FirstMessageCommitSetup::<F>::new([0xa3u8; 32], v_len).unwrap();
+    let pad_params = PadCommitmentParams::new(ring_dim, rank_p, &pad_layout).unwrap();
+    let v_len = SigmaWitnessLayout::required_v_len(Some(&geometry), &pad_params).unwrap();
+    let required = required_zk_shared_matrix_elements(Some(&geometry), &pad_params, v_len).unwrap();
+    let expanded = if zk_setup.expanded.shared_matrix().num_field_elements() >= required {
+        Arc::clone(&zk_setup.expanded)
+    } else {
+        Arc::new(
+            AkitaExpandedSetup::derive_stream(
+                zk_setup.expanded.descriptor().setup_seed.clone(),
+                required,
+            )
+            .unwrap(),
+        )
+    };
+    let anchor_p =
+        ResidualAnchorSetup::new(geometry.clone(), Arc::clone(&expanded), w_k_len).unwrap();
+    let anchor_v = ResidualAnchorSetup::new(geometry, Arc::clone(&expanded), w_k_len).unwrap();
+    let pad_setup_p = PadCommitmentSetup::from_expanded(
+        Arc::clone(&expanded),
+        pad_params,
+        pad_layout.operand_pads.clone(),
+    )
+    .unwrap();
+    let pad_setup_v = PadCommitmentSetup::from_expanded(
+        Arc::clone(&expanded),
+        pad_params,
+        pad_layout.operand_pads.clone(),
+    )
+    .unwrap();
+    let first_msg = FirstMessageCommitSetup::from_expanded(expanded, v_len).unwrap();
     let wit_layout =
         SigmaWitnessLayout::compute(Some(&anchor_p), &pad_setup_p, &first_msg).unwrap();
     let w_half = 1u128 << (anchor_p.geometry().witness_log_basis - 1);
@@ -392,15 +422,9 @@ fn bench_case(num_vars: usize, num_polys: usize, cut_level: u32, alpha: f64, rin
     let s_priv_l2_sq = (anchor_p.w_k_len() as u128) * (w_half * w_half)
         + (anchor_p.t_hat_a_len() as u128) * (t_half * t_half)
         + ((anchor_p.r_a_len() + wit_layout.pad_len) as u128) * 64;
-    let sigma_params = SigmaParams::from_bounds(
-        wit_layout.n_priv,
-        s_priv_l2_sq,
-        wit_layout.n_pub,
-        0,
-        alpha,
-        [0xa3u8; 32],
-    )
-    .unwrap();
+    let sigma_params =
+        SigmaParams::from_bounds(wit_layout.n_priv, s_priv_l2_sq, wit_layout.n_pub, 0, alpha)
+            .unwrap();
     let nu_z = sigma_params.projection_plan.nu_z() as usize;
     let nu_aux = wit_layout.nu_aux;
 
@@ -420,6 +444,7 @@ fn bench_case(num_vars: usize, num_polys: usize, cut_level: u32, alpha: f64, rin
     let wo_setup_v =
         WhiteoutSetup::new(pad_setup_v, Some(anchor_v), sigma_params, comp_verifier_pcs).unwrap();
 
+    wo_setup_p.prepare_prover();
     let mut rng = ChaCha20Rng::from_seed([0xa4u8; 32]);
     let t_zk_p = Instant::now();
     let (zk_proof, timings) = prove_standalone_zk_opening::<BenchZkOneHot, _, _, _>(
@@ -458,7 +483,12 @@ fn bench_case(num_vars: usize, num_polys: usize, cut_level: u32, alpha: f64, rin
     #[cfg(feature = "parallel")]
     let zk_verify_ms = verifier_pool.install(verify_zk);
     #[cfg(feature = "parallel")]
-    let zk_verify_parallel_ms = verify_zk();
+    let zk_verify_parallel_ms = rayon::ThreadPoolBuilder::new()
+        .num_threads(10)
+        .stack_size(64 * 1024 * 1024)
+        .build()
+        .unwrap()
+        .install(verify_zk);
     #[cfg(not(feature = "parallel"))]
     let zk_verify_ms = verify_zk();
 
@@ -488,11 +518,7 @@ fn bench_case(num_vars: usize, num_polys: usize, cut_level: u32, alpha: f64, rin
         zk_verify_ms,
     );
     #[cfg(feature = "parallel")]
-    println!(
-        "    ZK verify ({}T)    : {:.2} ms",
-        rayon::current_num_threads(),
-        zk_verify_parallel_ms,
-    );
+    println!("    ZK verify (10T)   : {:.2} ms", zk_verify_parallel_ms,);
     println!(
         "    ZK proof breakdown : pad_cm+masked={} B, prefix_narg={} B, sigma={} B, proj+sumchecks={} B, completion_akita={} B",
         pad_b, prefix_b, sigma_b, proj_sc_b, comp_akita_b

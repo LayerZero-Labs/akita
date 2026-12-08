@@ -1,5 +1,6 @@
 use super::*;
 use crate::sigma::{aggregation_rho_pow_bits, compute_aggregation_ell};
+use crate::PadCommitmentSetup;
 use jolt_field::{One, Zero};
 use spongefish::Encoding;
 

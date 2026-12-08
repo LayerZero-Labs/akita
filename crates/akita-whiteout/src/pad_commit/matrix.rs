@@ -1,5 +1,5 @@
 use super::*;
-#[cfg(feature = "parallel")]
+#[cfg(all(feature = "parallel", feature = "prover"))]
 use rayon::prelude::*;
 
 /// Dimension-dispatched storage for `A_p` (`rank_p × total_cols`) and
@@ -10,76 +10,97 @@ pub(super) enum PadMatrixImpl<F: Field + CanonicalEncoding> {
     D512(PadMatrixFixed<F, 512>),
 }
 
+type PadRingRows<'a, F, const D: usize> = (&'a [CyclotomicRing<F, D>], &'a [CyclotomicRing<F, D>]);
+
 pub(super) struct PadMatrixFixed<F: Field + CanonicalEncoding, const D: usize> {
     rank_p: usize,
     total_cols: usize,
     salt_cols: usize,
-    /// Row-major `rank_p × total_cols` matrix `A_p` over `R_D`.
-    a_p_rings: Vec<CyclotomicRing<F, D>>,
-    /// Prepared CRT+NTT form of `A_p`.
-    a_p_ntt: Vec<CyclotomicCrtNtt<i32, Q128_NUM_PRIMES, D>>,
-    /// Extra independent row `A_{p,extra}` of length `salt_cols` over `R_D`.
-    a_extra_rings: Vec<CyclotomicRing<F, D>>,
-    /// Prepared CRT+NTT form of `A_{p,extra}`.
-    a_extra_ntt: Vec<CyclotomicCrtNtt<i32, Q128_NUM_PRIMES, D>>,
-    crt_params: CrtNttParamSet<i32, Q128_NUM_PRIMES, D>,
+    expanded: Arc<AkitaExpandedSetup<F>>,
+    #[cfg(feature = "prover")]
+    a_p_ntt: std::sync::OnceLock<PreparedMatrix<D>>,
+    #[cfg(feature = "prover")]
+    a_extra_ntt: std::sync::OnceLock<PreparedMatrix<D>>,
 }
 
 impl<F: Field + CanonicalEncoding, const D: usize> PadMatrixFixed<F, D> {
-    pub(super) fn from_reader(
-        reader: &mut impl XofReader,
+    pub(super) fn from_expanded(
+        expanded: Arc<AkitaExpandedSetup<F>>,
         rank_p: usize,
         total_cols: usize,
         salt_cols: usize,
     ) -> Result<Self, AkitaError> {
-        let a_p_flat = sample_uniform_fields_xof::<F>(reader, rank_p * total_cols * D)?;
-        let a_extra_flat = sample_uniform_fields_xof::<F>(reader, salt_cols * D)?;
-        let crt_params = CrtNttParamSet::<i32, Q128_NUM_PRIMES, D>::new(q128_primes());
-
-        let a_p_rings: Vec<CyclotomicRing<F, D>> = a_p_flat
-            .chunks_exact(D)
-            .map(CyclotomicRing::from_slice)
-            .collect();
-        let a_p_ntt = prepare_ring_matrix(&a_p_rings, &crt_params);
-
-        let a_extra_rings: Vec<CyclotomicRing<F, D>> = a_extra_flat
-            .chunks_exact(D)
-            .map(CyclotomicRing::from_slice)
-            .collect();
-        let a_extra_ntt = prepare_ring_matrix(&a_extra_rings, &crt_params);
-
+        let rows = rank_p
+            .checked_add(1)
+            .ok_or_else(|| AkitaError::InvalidSetup("pad rank overflow".into()))?;
+        expanded.shared_matrix().ring_view::<D>(rows, total_cols)?;
+        if salt_cols > total_cols {
+            return Err(AkitaError::InvalidSetup(
+                "pad salt exceeds matrix width".into(),
+            ));
+        }
         Ok(Self {
             rank_p,
             total_cols,
             salt_cols,
-            a_p_rings,
-            a_p_ntt,
-            a_extra_rings,
-            a_extra_ntt,
-            crt_params,
+            expanded,
+            #[cfg(feature = "prover")]
+            a_p_ntt: std::sync::OnceLock::new(),
+            #[cfg(feature = "prover")]
+            a_extra_ntt: std::sync::OnceLock::new(),
         })
     }
 
+    fn rings(&self) -> Result<PadRingRows<'_, F, D>, AkitaError> {
+        let view = self
+            .expanded
+            .shared_matrix()
+            .ring_view::<D>(self.rank_p + 1, self.total_cols)?;
+        let (main, extra) = view.as_slice().split_at(self.rank_p * self.total_cols);
+        Ok((main, &extra[..self.salt_cols]))
+    }
+
+    #[cfg(feature = "prover")]
+    fn a_p_ntt(&self) -> &PreparedMatrix<D> {
+        self.a_p_ntt
+            .get_or_init(|| PreparedMatrix::new(self.rings().expect("validated pad view").0))
+    }
+
+    #[cfg(feature = "prover")]
+    fn a_extra_ntt(&self) -> &PreparedMatrix<D> {
+        self.a_extra_ntt
+            .get_or_init(|| PreparedMatrix::new(self.rings().expect("validated pad view").1))
+    }
+
+    #[cfg(feature = "prover")]
+    pub(super) fn prepare_prover(&self) {
+        self.a_p_ntt();
+        self.a_extra_ntt();
+    }
+
+    #[cfg(feature = "prover")]
     pub(super) fn apply_a_p_i8(&self, witness_digits: &[i8]) -> Result<Vec<F>, AkitaError> {
         apply_ring_matrix(
-            &self.a_p_ntt,
+            &self.a_p_ntt().rings,
             self.rank_p,
             self.total_cols,
-            &self.crt_params,
+            &self.a_p_ntt().params,
             witness_digits,
         )
     }
 
+    #[cfg(feature = "prover")]
     pub(super) fn apply_a_p_i32(&self, witness_coords: &[i32]) -> Result<Vec<F>, AkitaError> {
         apply_ring_matrix(
-            &self.a_p_ntt,
+            &self.a_p_ntt().rings,
             self.rank_p,
             self.total_cols,
-            &self.crt_params,
+            &self.a_p_ntt().params,
             witness_coords,
         )
     }
 
+    #[cfg(feature = "prover")]
     pub(super) fn apply_l_i32(
         &self,
         salt_coords: &[i32],
@@ -87,6 +108,7 @@ impl<F: Field + CanonicalEncoding, const D: usize> PadMatrixFixed<F, D> {
         self.apply_l(salt_coords)
     }
 
+    #[cfg(feature = "prover")]
     pub(super) fn apply_l_i8(
         &self,
         salt_digits: &[i8],
@@ -94,15 +116,16 @@ impl<F: Field + CanonicalEncoding, const D: usize> PadMatrixFixed<F, D> {
         self.apply_l(salt_digits)
     }
 
+    #[cfg(feature = "prover")]
     fn apply_l<T: Copy + Into<i32> + Sync>(
         &self,
         coords: &[T],
     ) -> Result<[F; CHALLENGE_RING_DIM], AkitaError> {
         let full = apply_ring_matrix::<F, _, D>(
-            &self.a_extra_ntt,
+            &self.a_extra_ntt().rings,
             1,
             self.salt_cols,
-            &self.crt_params,
+            &self.a_extra_ntt().params,
             coords,
         )?;
         #[cfg(feature = "prover")]
@@ -119,11 +142,18 @@ impl<F: Field + CanonicalEncoding, const D: usize> PadMatrixFixed<F, D> {
                 actual: row_weights.len(),
             });
         }
-        Ok(eval_ring_mat_transpose_ntt(
-            &self.a_p_ntt,
+        #[cfg(feature = "prover")]
+        return Ok(eval_ring_mat_transpose_ntt(
+            &self.a_p_ntt().rings,
             self.rank_p,
             self.total_cols,
-            &self.crt_params,
+            &self.a_p_ntt().params,
+            row_weights,
+        ));
+        #[cfg(not(feature = "prover"))]
+        Ok(eval_ring_mat_transpose(
+            self.rings()?.0,
+            self.total_cols,
             row_weights,
         ))
     }
@@ -144,7 +174,7 @@ impl<F: Field + CanonicalEncoding, const D: usize> PadMatrixFixed<F, D> {
         let log_d = D.trailing_zeros() as usize;
         if offset.is_multiple_of(D) && r.len() >= log_d {
             eval_ring_mat_transpose_mle_le(
-                &self.a_p_rings,
+                self.rings()?.0,
                 self.rank_p,
                 self.total_cols,
                 row_weights,
@@ -152,7 +182,7 @@ impl<F: Field + CanonicalEncoding, const D: usize> PadMatrixFixed<F, D> {
                 r,
             )
         } else {
-            let dense = self.eval_a_p_transpose(row_weights)?;
+            let dense = eval_ring_mat_transpose(self.rings()?.0, self.total_cols, row_weights);
             Ok(crate::completion::eval_segment_mle_le(offset, &dense, r))
         }
     }
@@ -163,12 +193,18 @@ impl<F: Field + CanonicalEncoding, const D: usize> PadMatrixFixed<F, D> {
         for (t, &w) in r64_weights.iter().enumerate() {
             embedded[t * stride] = w;
         }
-        eval_ring_mat_transpose_ntt(
-            &self.a_extra_ntt,
+        #[cfg(feature = "prover")]
+        return eval_ring_mat_transpose_ntt(
+            &self.a_extra_ntt().rings,
             1,
             self.salt_cols,
-            &self.crt_params,
+            &self.a_extra_ntt().params,
             &embedded,
+        );
+        #[cfg(not(feature = "prover"))]
+        self.rings().map_or_else(
+            |_| Vec::new(),
+            |(_, extra)| eval_ring_mat_transpose(extra, self.salt_cols, &embedded),
         )
     }
 
@@ -185,36 +221,38 @@ impl<F: Field + CanonicalEncoding, const D: usize> PadMatrixFixed<F, D> {
         }
         let log_d = D.trailing_zeros() as usize;
         if offset.is_multiple_of(D) && r.len() >= log_d {
-            eval_ring_mat_transpose_mle_le(
-                &self.a_extra_rings,
-                1,
-                self.salt_cols,
-                &embedded,
-                offset,
-                r,
-            )
+            eval_ring_mat_transpose_mle_le(self.rings()?.1, 1, self.salt_cols, &embedded, offset, r)
         } else {
-            let dense = self.eval_l_transpose(r64_weights);
+            let dense = eval_ring_mat_transpose(self.rings()?.1, self.salt_cols, &embedded);
             Ok(crate::completion::eval_segment_mle_le(offset, &dense, r))
         }
     }
 }
 
-/// Prepare each public matrix entry independently, preserving row-major order.
-pub(crate) fn prepare_ring_matrix<F: Field + CanonicalEncoding, const D: usize>(
-    rings: &[CyclotomicRing<F, D>],
-    params: &CrtNttParamSet<i32, Q128_NUM_PRIMES, D>,
-) -> Vec<CyclotomicCrtNtt<i32, Q128_NUM_PRIMES, D>> {
-    let prepare = |ring: &CyclotomicRing<F, D>| CyclotomicCrtNtt::from_ring(ring, params);
-    #[cfg(feature = "parallel")]
-    if rings.len() >= 32 {
-        return rings.par_iter().with_min_len(16).map(prepare).collect();
+#[cfg(feature = "prover")]
+pub(crate) struct PreparedMatrix<const D: usize> {
+    pub(crate) rings: Vec<CyclotomicCrtNtt<i32, Q128_NUM_PRIMES, D>>,
+    pub(crate) params: CrtNttParamSet<i32, Q128_NUM_PRIMES, D>,
+}
+
+#[cfg(feature = "prover")]
+impl<const D: usize> PreparedMatrix<D> {
+    pub(crate) fn new<F: Field + CanonicalEncoding>(rings: &[CyclotomicRing<F, D>]) -> Self {
+        let params = CrtNttParamSet::new(q128_primes());
+        let prepare = |ring: &CyclotomicRing<F, D>| CyclotomicCrtNtt::from_ring(ring, &params);
+        #[cfg(feature = "parallel")]
+        if rings.len() >= 32 {
+            let rings = rings.par_iter().with_min_len(16).map(prepare).collect();
+            return Self { rings, params };
+        }
+        let rings = rings.iter().map(prepare).collect();
+        Self { rings, params }
     }
-    rings.iter().map(prepare).collect()
 }
 
 /// Multiply a row-major ring matrix by signed coordinates using constant-time
 /// NTT transforms and centered reconstruction.
+#[cfg(feature = "prover")]
 pub(crate) fn apply_ring_matrix<
     F: Field + CanonicalEncoding,
     T: Copy + Into<i32> + Sync,

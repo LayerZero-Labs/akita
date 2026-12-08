@@ -8,6 +8,7 @@ use rayon::prelude::*;
 /// Exact identity: `sum_r sigma_{-1}(M_{r,c}) * w_r = sigma_{-1}(sum_r M_{r,c} * sigma_{-1}(w_r))`.
 /// Each 26-bit limb product stays far below `P_CRT / 2 > 2^{178}` (`rows * D * 2^{154}`),
 /// avoiding `O(D^2)` schoolbook field multiplication.
+#[cfg(feature = "prover")]
 pub(crate) fn eval_ring_mat_transpose_ntt<F: Field + CanonicalEncoding, const D: usize>(
     m_ntt: &[CyclotomicCrtNtt<i32, Q128_NUM_PRIMES, D>],
     rows: usize,
@@ -83,6 +84,53 @@ pub(crate) fn eval_ring_mat_transpose_ntt<F: Field + CanonicalEncoding, const D:
     out
 }
 
+/// Coefficient weights for contracting a matrix ring with the low equality tensor.
+pub(crate) struct RingAdjointKernel<F, const D: usize>(Vec<F>);
+
+impl<F: Field, const D: usize> RingAdjointKernel<F, D> {
+    pub(crate) fn new(low_point: &[F]) -> Self {
+        let eq = CyclotomicRing::<F, D>::from_slice(&crate::sumcheck::eq_table_le(low_point));
+        let conjugate = eq.sigma_m1();
+        let kernel = conjugate.coefficients();
+        // Sliding windows encode the negacyclic convolution against a reversed row.
+        Self(
+            kernel[1..]
+                .iter()
+                .map(|&v| -v)
+                .chain(kernel.iter().copied())
+                .collect(),
+        )
+    }
+
+    pub(crate) fn convolve(&self, row: &[F]) -> [F; D] {
+        let reversed: [F; D] = core::array::from_fn(|i| row[D - 1 - i]);
+        core::array::from_fn(|i| F::dot_product(&reversed, &self.0[i..i + D]))
+    }
+}
+
+/// Coefficient-domain adjoint for public inputs, including verifier fallback.
+pub(crate) fn eval_ring_mat_transpose<F: Field, const D: usize>(
+    rings: &[CyclotomicRing<F, D>],
+    cols: usize,
+    row_weights: &[F],
+) -> Vec<F> {
+    let weights: Vec<_> = row_weights
+        .chunks_exact(D)
+        .map(CyclotomicRing::from_slice)
+        .collect();
+    (0..cols)
+        .flat_map(|col| {
+            let sum = rings
+                .chunks_exact(cols)
+                .zip(&weights)
+                .fold(CyclotomicRing::zero(), |acc, (row, &weight)| {
+                    acc + row[col].sigma_m1() * weight
+                });
+            *sum.coefficients()
+        })
+        .collect()
+}
+
 /// Succinctly evaluate the MLE at `r` of `M^T w` placed at a `D`-aligned `offset`
 /// (`offset % D == 0`) with only `rows` ring multiplications and `O(cols)` memory.
 ///
@@ -112,21 +160,11 @@ pub(crate) fn eval_ring_mat_transpose_mle_le<F: Field, const D: usize>(
         ));
     }
 
-    let e_lo = CyclotomicRing::<F, D>::from_slice(&crate::sumcheck::eq_table_le(&r[..log_d]));
-    let e_lo_conj = e_lo.sigma_m1();
-    // Sliding length-D windows give the negacyclic convolution against a
-    // reversed row. Both operands of each dot product are contiguous.
-    let kernel = e_lo_conj.coefficients();
-    let windows: Vec<_> = kernel[1..]
-        .iter()
-        .map(|&v| -v)
-        .chain(kernel.iter().copied())
+    let kernel = RingAdjointKernel::<F, D>::new(&r[..log_d]);
+    let u_rows: Vec<_> = row_weights
+        .chunks_exact(D)
+        .map(|row| kernel.convolve(row))
         .collect();
-    let convolve = |row: &[F]| {
-        let reversed: [F; D] = core::array::from_fn(|i| row[D - 1 - i]);
-        core::array::from_fn::<_, D, _>(|i| F::dot_product(&reversed, &windows[i..i + D]))
-    };
-    let u_rows: Vec<_> = row_weights.chunks_exact(D).map(convolve).collect();
 
     let hi = &r[log_d..];
     let start = offset >> log_d;

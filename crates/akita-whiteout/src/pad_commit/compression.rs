@@ -1,7 +1,5 @@
 use super::*;
 
-/// Domain tag for deterministic derivation of `K_1` and `K_2`.
-const COMPRESSION_MATRIX_DOMAIN_TAG: &[u8] = b"akita.whiteout.bin_compress.v1";
 /// Two-level negative-binary Ajtai compression chain for a `Q128Offset6A23801F`
 /// image of length `image_len`:
 ///
@@ -13,16 +11,11 @@ pub struct TwoLevelBinaryCompression<F: Field + CanonicalEncoding> {
     image_len: usize,
     map1: CompressionMapPlan,
     map2: CompressionMapPlan,
-    /// `K_1`: length `map1.input_width()` over `R_32`.
-    k1_rings: Vec<CyclotomicRing<F, COMPRESSION_D1>>,
-    /// Prepared CRT+NTT form of `K_1`.
-    k1_ntt: Vec<CyclotomicCrtNtt<i32, Q128_NUM_PRIMES, COMPRESSION_D1>>,
-    /// `K_2`: length `map2.input_width()` (`256`) over `R_16`.
-    k2_rings: Vec<CyclotomicRing<F, COMPRESSION_D2>>,
-    /// Prepared CRT+NTT form of `K_2`.
-    k2_ntt: Vec<CyclotomicCrtNtt<i32, Q128_NUM_PRIMES, COMPRESSION_D2>>,
-    params_d1: CrtNttParamSet<i32, Q128_NUM_PRIMES, COMPRESSION_D1>,
-    params_d2: CrtNttParamSet<i32, Q128_NUM_PRIMES, COMPRESSION_D2>,
+    expanded: Arc<AkitaExpandedSetup<F>>,
+    #[cfg(feature = "prover")]
+    k1_ntt: std::sync::OnceLock<PreparedMatrix<COMPRESSION_D1>>,
+    #[cfg(feature = "prover")]
+    k2_ntt: std::sync::OnceLock<PreparedMatrix<COMPRESSION_D2>>,
 }
 
 impl<F: Field + CanonicalEncoding> TwoLevelBinaryCompression<F> {
@@ -34,58 +27,53 @@ impl<F: Field + CanonicalEncoding> TwoLevelBinaryCompression<F> {
     /// Returns [`AkitaError::InvalidSetup`] if `image_len` is zero, not a multiple
     /// of `32`, or exceeds the 169-bit ADPS16 compression width cap (`15,115` elements).
     pub fn new(seed: [u8; 32], image_len: usize) -> Result<Self, AkitaError> {
-        if image_len == 0 || !image_len.is_multiple_of(COMPRESSION_D1) {
-            return Err(AkitaError::InvalidSetup(format!(
-                "2-level binary compression requires nonempty multiple of {COMPRESSION_D1}, got {image_len}"
-            )));
-        }
-        let profile = SisModulusProfileId::Q128Offset6A23801F;
-        let map1 = CompressionMapPlan::new(profile, image_len, COMPRESSION_D1, 1)?;
-        let map2 = CompressionMapPlan::new(profile, COMPRESSION_D1, COMPRESSION_D2, 1)?;
+        let required = compression_matrix_elements(image_len)?;
+        let expanded =
+            AkitaExpandedSetup::derive_stream(AkitaSetupSeed::shake256_paged_v1(seed), required)?;
+        Self::from_expanded(Arc::new(expanded), image_len)
+    }
 
-        let mut hasher = Shake256::default();
-        hasher.update(COMPRESSION_MATRIX_DOMAIN_TAG);
-        hasher.update(&seed);
-        hasher.update(&(image_len as u64).to_le_bytes());
-        let mut reader = hasher.finalize_xof();
-
-        let k1_flat =
-            sample_uniform_fields_xof::<F>(&mut reader, map1.input_width() * COMPRESSION_D1)?;
-        let k2_flat =
-            sample_uniform_fields_xof::<F>(&mut reader, map2.input_width() * COMPRESSION_D2)?;
-
-        let params_d1 = CrtNttParamSet::<i32, Q128_NUM_PRIMES, COMPRESSION_D1>::new(q128_primes());
-        let params_d2 = CrtNttParamSet::<i32, Q128_NUM_PRIMES, COMPRESSION_D2>::new(q128_primes());
-
-        let k1_rings: Vec<CyclotomicRing<F, COMPRESSION_D1>> = k1_flat
-            .chunks_exact(COMPRESSION_D1)
-            .map(CyclotomicRing::from_slice)
-            .collect();
-        let k1_ntt: Vec<_> = k1_rings
-            .iter()
-            .map(|r| CyclotomicCrtNtt::from_ring(r, &params_d1))
-            .collect();
-
-        let k2_rings: Vec<CyclotomicRing<F, COMPRESSION_D2>> = k2_flat
-            .chunks_exact(COMPRESSION_D2)
-            .map(CyclotomicRing::from_slice)
-            .collect();
-        let k2_ntt: Vec<_> = k2_rings
-            .iter()
-            .map(|r| CyclotomicCrtNtt::from_ring(r, &params_d2))
-            .collect();
-
+    /// Borrow the certified compression matrices from the regular setup prefix.
+    pub fn from_expanded(
+        expanded: Arc<AkitaExpandedSetup<F>>,
+        image_len: usize,
+    ) -> Result<Self, AkitaError> {
+        let (map1, map2) = compression_maps(image_len)?;
+        expanded
+            .shared_matrix()
+            .ring_view::<COMPRESSION_D1>(1, map1.input_width())?;
+        expanded
+            .shared_matrix()
+            .ring_view::<COMPRESSION_D2>(1, map2.input_width())?;
         Ok(Self {
             image_len,
             map1,
             map2,
-            k1_rings,
-            k1_ntt,
-            k2_rings,
-            k2_ntt,
-            params_d1,
-            params_d2,
+            expanded,
+            #[cfg(feature = "prover")]
+            k1_ntt: std::sync::OnceLock::new(),
+            #[cfg(feature = "prover")]
+            k2_ntt: std::sync::OnceLock::new(),
         })
+    }
+
+    #[cfg(feature = "prover")]
+    fn k1_ntt(&self) -> &PreparedMatrix<COMPRESSION_D1> {
+        self.k1_ntt
+            .get_or_init(|| PreparedMatrix::new(self.k1_rings()))
+    }
+
+    #[cfg(feature = "prover")]
+    fn k2_ntt(&self) -> &PreparedMatrix<COMPRESSION_D2> {
+        self.k2_ntt
+            .get_or_init(|| PreparedMatrix::new(self.k2_rings()))
+    }
+
+    /// Prepare both compression matrices for the prover.
+    #[cfg(feature = "prover")]
+    pub fn prepare_prover(&self) {
+        self.k1_ntt();
+        self.k2_ntt();
     }
 
     /// Level-1 compression map plan (`R_32`, rank 1).
@@ -106,14 +94,20 @@ impl<F: Field + CanonicalEncoding> TwoLevelBinaryCompression<F> {
     #[inline]
     #[must_use]
     pub fn k1_rings(&self) -> &[CyclotomicRing<F, COMPRESSION_D1>] {
-        &self.k1_rings
+        self.expanded
+            .shared_matrix()
+            .ring_view::<COMPRESSION_D1>(1, self.map1.input_width())
+            .map_or(&[], |view| view.as_slice())
     }
 
     /// Level-2 Ajtai compression matrix `K_2` (`1 × 256` over `R_16`).
     #[inline]
     #[must_use]
     pub fn k2_rings(&self) -> &[CyclotomicRing<F, COMPRESSION_D2>] {
-        &self.k2_rings
+        self.expanded
+            .shared_matrix()
+            .ring_view::<COMPRESSION_D2>(1, self.map2.input_width())
+            .map_or(&[], |view| view.as_slice())
     }
 
     /// Length of `xi_1` in `{-1, 0}` digits (`128 * image_len`).
@@ -132,6 +126,7 @@ impl<F: Field + CanonicalEncoding> TwoLevelBinaryCompression<F> {
 
     /// Apply `K_1` to `xi_1` (length `128 * image_len`, entries in `{-1, 0}`),
     /// returning `j ∈ R_32` as 32 field elements.
+    #[cfg(feature = "prover")]
     pub fn apply_k1(&self, xi1: &[i8]) -> Result<[F; COMPRESSION_D1], AkitaError> {
         let expected = self.map1.real_digit_count();
         if xi1.len() != expected {
@@ -140,21 +135,11 @@ impl<F: Field + CanonicalEncoding> TwoLevelBinaryCompression<F> {
                 actual: xi1.len(),
             });
         }
-        let mut acc = CyclotomicCrtNtt::<i32, Q128_NUM_PRIMES, COMPRESSION_D1>::zero();
-        let mut col_ntt = CyclotomicCrtNtt::<i32, Q128_NUM_PRIMES, COMPRESSION_D1>::zero();
-        for (col_idx, chunk) in xi1.chunks_exact(COMPRESSION_D1).enumerate() {
-            let coeffs: [i32; COMPRESSION_D1] = core::array::from_fn(|i| i32::from(chunk[i]));
-            col_ntt.assign_centered_i32_ct(&coeffs, &self.params_d1);
-            acc.add_assign_pointwise_mul(&self.k1_ntt[col_idx], &col_ntt, &self.params_d1);
-        }
-        let out = acc.to_ring_ct::<F>(&self.params_d1);
-        col_ntt.wipe();
-        acc.wipe();
-        Ok(*out.coefficients())
+        apply_binary_ntt(self.k1_ntt(), xi1)
     }
 
-    /// Apply `K_2` to `xi_2` (length `4096`, entries in `{-1, 0}`),
-    /// returning `cm(t_p) ∈ R_16` as 16 field elements.
+    /// Apply `K_2` to `xi_2` (length `4096`, entries in `{-1, 0}`).
+    #[cfg(feature = "prover")]
     pub fn apply_k2(&self, xi2: &[i8]) -> Result<[F; COMPRESSION_D2], AkitaError> {
         let expected = self.map2.real_digit_count();
         if xi2.len() != expected {
@@ -163,17 +148,7 @@ impl<F: Field + CanonicalEncoding> TwoLevelBinaryCompression<F> {
                 actual: xi2.len(),
             });
         }
-        let mut acc = CyclotomicCrtNtt::<i32, Q128_NUM_PRIMES, COMPRESSION_D2>::zero();
-        let mut col_ntt = CyclotomicCrtNtt::<i32, Q128_NUM_PRIMES, COMPRESSION_D2>::zero();
-        for (col_idx, chunk) in xi2.chunks_exact(COMPRESSION_D2).enumerate() {
-            let coeffs: [i32; COMPRESSION_D2] = core::array::from_fn(|i| i32::from(chunk[i]));
-            col_ntt.assign_centered_i32_ct(&coeffs, &self.params_d2);
-            acc.add_assign_pointwise_mul(&self.k2_ntt[col_idx], &col_ntt, &self.params_d2);
-        }
-        let out = acc.to_ring_ct::<F>(&self.params_d2);
-        col_ntt.wipe();
-        acc.wipe();
-        Ok(*out.coefficients())
+        apply_binary_ntt(self.k2_ntt(), xi2)
     }
 
     /// Reconstruct `G_1 * digits` for a bit-major negative-binary slice of length
@@ -227,13 +202,31 @@ impl<F: Field + CanonicalEncoding> TwoLevelBinaryCompression<F> {
     /// Apply the transpose of `K_1` (`1 × w_1` over `R_32`) to 32 field weights,
     /// returning length `xi1_len` weights over `F`.
     pub fn apply_k1_transpose(&self, weights: &[F; COMPRESSION_D1]) -> Vec<F> {
-        eval_ring_mat_transpose_ntt(&self.k1_ntt, 1, self.k1_ntt.len(), &self.params_d1, weights)
+        #[cfg(feature = "prover")]
+        return eval_ring_mat_transpose_ntt(
+            &self.k1_ntt().rings,
+            1,
+            self.map1.input_width(),
+            &self.k1_ntt().params,
+            weights,
+        );
+        #[cfg(not(feature = "prover"))]
+        eval_ring_mat_transpose(self.k1_rings(), self.map1.input_width(), weights)
     }
 
     /// Apply the transpose of `K_2` (`1 × 256` over `R_16`) to 16 field weights,
     /// returning length `xi2_len` weights over `F`.
     pub fn apply_k2_transpose(&self, weights: &[F; COMPRESSION_D2]) -> Vec<F> {
-        eval_ring_mat_transpose_ntt(&self.k2_ntt, 1, self.k2_ntt.len(), &self.params_d2, weights)
+        #[cfg(feature = "prover")]
+        return eval_ring_mat_transpose_ntt(
+            &self.k2_ntt().rings,
+            1,
+            self.map2.input_width(),
+            &self.k2_ntt().params,
+            weights,
+        );
+        #[cfg(not(feature = "prover"))]
+        eval_ring_mat_transpose(self.k2_rings(), self.map2.input_width(), weights)
     }
 
     /// Succinct verifier MLE evaluation of `K_1^T weights` placed at `offset`
@@ -244,7 +237,14 @@ impl<F: Field + CanonicalEncoding> TwoLevelBinaryCompression<F> {
         offset: usize,
         r: &[F],
     ) -> Result<F, AkitaError> {
-        eval_ring_mat_transpose_mle_le(&self.k1_rings, 1, self.k1_rings.len(), weights, offset, r)
+        eval_ring_mat_transpose_mle_le(
+            self.k1_rings(),
+            1,
+            self.map1.input_width(),
+            weights,
+            offset,
+            r,
+        )
     }
 
     /// Succinct verifier MLE evaluation of `K_2^T weights` placed at `offset`
@@ -255,7 +255,14 @@ impl<F: Field + CanonicalEncoding> TwoLevelBinaryCompression<F> {
         offset: usize,
         r: &[F],
     ) -> Result<F, AkitaError> {
-        eval_ring_mat_transpose_mle_le(&self.k2_rings, 1, self.k2_rings.len(), weights, offset, r)
+        eval_ring_mat_transpose_mle_le(
+            self.k2_rings(),
+            1,
+            self.map2.input_width(),
+            weights,
+            offset,
+            r,
+        )
     }
 
     fn check_image_len(&self, image_len: usize) -> Result<(), AkitaError> {
@@ -317,13 +324,13 @@ impl<F: Field + CanonicalEncoding> ImageCompression<F> for TwoLevelBinaryCompres
         }
         let (xi1, xi2) = witness.split_at(xi1_len);
         // Level 1: K_1 * xi_1 == G_1 * xi_2
-        let j_k1 = self.apply_k1(xi1)?;
+        let j_k1 = apply_binary_public(self.k1_rings(), xi1);
         let j_g1 = Self::apply_g1(COMPRESSION_D1, xi2)?;
         if j_k1.as_slice() != j_g1.as_slice() {
             return Err(AkitaError::InvalidProof);
         }
         // Level 2: K_2 * xi_2 == payload
-        let cm_k2 = self.apply_k2(xi2)?;
+        let cm_k2 = apply_binary_public(self.k2_rings(), xi2);
         if cm_k2.as_slice() != payload {
             return Err(AkitaError::InvalidProof);
         }
@@ -331,17 +338,15 @@ impl<F: Field + CanonicalEncoding> ImageCompression<F> for TwoLevelBinaryCompres
     }
 }
 
+#[cfg(feature = "prover")]
 impl<F: Field + CanonicalEncoding> ImageCompressor<F> for TwoLevelBinaryCompression<F> {
     fn compress(&self, image: &[F]) -> Result<CompressedImage<F>, AkitaError> {
         self.check_image_len(image.len())?;
         let xi1 = crate::sigma::encode_negative_binary_bit_major(image)?;
-        #[cfg(feature = "prover")]
         let xi1 = zeroize::Zeroizing::new(xi1);
         let j = self.apply_k1(&xi1)?;
-        #[cfg(feature = "prover")]
         let j = crate::secret::SecretFields::new(j);
         let xi2 = crate::sigma::encode_negative_binary_bit_major(&j[..])?;
-        #[cfg(feature = "prover")]
         let xi2 = zeroize::Zeroizing::new(xi2);
         let cm = self.apply_k2(&xi2)?;
         let mut witness = Vec::with_capacity(xi1.len() + xi2.len());
@@ -352,4 +357,56 @@ impl<F: Field + CanonicalEncoding> ImageCompressor<F> for TwoLevelBinaryCompress
             witness,
         })
     }
+}
+
+fn compression_maps(
+    image_len: usize,
+) -> Result<(CompressionMapPlan, CompressionMapPlan), AkitaError> {
+    if image_len == 0 || !image_len.is_multiple_of(COMPRESSION_D1) {
+        return Err(AkitaError::InvalidSetup(format!(
+            "2-level binary compression requires nonempty multiple of {COMPRESSION_D1}, got {image_len}"
+        )));
+    }
+    let profile = SisModulusProfileId::Q128Offset6A23801F;
+    Ok((
+        CompressionMapPlan::new(profile, image_len, COMPRESSION_D1, 1)?,
+        CompressionMapPlan::new(profile, COMPRESSION_D1, COMPRESSION_D2, 1)?,
+    ))
+}
+
+pub(crate) fn compression_matrix_elements(image_len: usize) -> Result<usize, AkitaError> {
+    let (map1, map2) = compression_maps(image_len)?;
+    Ok(map1.padded_digit_count().max(map2.padded_digit_count()))
+}
+
+fn apply_binary_public<F: Field, const D: usize>(
+    rings: &[CyclotomicRing<F, D>],
+    digits: &[i8],
+) -> [F; D] {
+    let result = rings.iter().zip(digits.chunks_exact(D)).fold(
+        CyclotomicRing::zero(),
+        |acc, (ring, digits)| {
+            let input = CyclotomicRing::from_coefficients(core::array::from_fn(|i| {
+                F::from_i64(i64::from(digits[i]))
+            }));
+            acc + *ring * input
+        },
+    );
+    *result.coefficients()
+}
+
+#[cfg(feature = "prover")]
+fn apply_binary_ntt<F: Field + CanonicalEncoding, const D: usize>(
+    matrix: &PreparedMatrix<D>,
+    digits: &[i8],
+) -> Result<[F; D], AkitaError> {
+    let out = crate::secret::SecretFields::new(apply_ring_matrix(
+        &matrix.rings,
+        1,
+        matrix.rings.len(),
+        &matrix.params,
+        digits,
+    )?);
+    <[F; D]>::try_from(&out[..])
+        .map_err(|_| AkitaError::InvalidSetup("invalid compression output size".into()))
 }

@@ -56,8 +56,8 @@ macro_rules! completion_config {
     };
 }
 
-completion_config!(CompletionZ31, "fp128_whiteout_completion_z31", 31);
-completion_config!(CompletionAux2, "fp128_whiteout_completion_aux2", 2);
+completion_config!(CompletionZ31, "fp128_zk_completion_z31", 31);
+completion_config!(CompletionAux2, "fp128_zk_completion_aux2", 2);
 
 /// Verifier-side polynomial commitment scheme interface for Whiteout's clear
 /// two-group completion (`Group 0: Z` of `2^{nu_z}`, `Group 1: Aux` of `2^{nu_aux}`).

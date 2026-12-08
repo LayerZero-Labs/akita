@@ -7,16 +7,24 @@ fn whiteout_backend_e2e_d256_and_d512_real_akita_completion() {
             let mut layout = PadLayout::new(6, 2).unwrap();
             layout.operand_pads = vec![PadIndex(0), PadIndex(2)];
 
-            let pad_setup_p =
-                PadCommitmentSetup::<F>::for_layout([0x51u8; 32], ring_dim, rank_p, &layout)
-                    .unwrap();
-            let v_len = SigmaWitnessLayout::compute_v_len(None, &pad_setup_p);
-            let first_msg = FirstMessageCommitSetup::<F>::new([0x52u8; 32], v_len).unwrap();
+            let params = PadCommitmentParams::new(ring_dim, rank_p, &layout).unwrap();
+            let v_len = SigmaWitnessLayout::required_v_len(None, &params).unwrap();
+            let required = required_zk_shared_matrix_elements(None, &params, v_len).unwrap();
+            let expanded = Arc::new(
+                AkitaExpandedSetup::<F>::derive_stream([0x51; 32].into(), required).unwrap(),
+            );
+            let pad_setup_p = PadCommitmentSetup::from_expanded(
+                Arc::clone(&expanded),
+                params,
+                layout.operand_pads.clone(),
+            )
+            .unwrap();
+            let first_msg =
+                FirstMessageCommitSetup::from_expanded(Arc::clone(&expanded), v_len).unwrap();
             let wit_layout = SigmaWitnessLayout::compute(None, &pad_setup_p, &first_msg).unwrap();
             let s_priv_l2_sq = (wit_layout.n_priv as u128) * 64;
             let sigma_params =
-                SigmaParams::from_bounds(wit_layout.n_priv, s_priv_l2_sq, 0, 0, 16.0, [0x52u8; 32])
-                    .unwrap();
+                SigmaParams::from_bounds(wit_layout.n_priv, s_priv_l2_sq, 0, 0, 16.0).unwrap();
             let nu_z = sigma_params.projection_plan.nu_z() as usize;
             let nu_aux = wit_layout.nu_aux;
 
@@ -29,9 +37,12 @@ fn whiteout_backend_e2e_d256_and_d512_real_akita_completion() {
             )
             .unwrap();
 
-            let pad_setup_v =
-                PadCommitmentSetup::<F>::for_layout([0x51u8; 32], ring_dim, rank_p, &layout)
-                    .unwrap();
+            let pad_setup_v = PadCommitmentSetup::from_expanded(
+                Arc::clone(&expanded),
+                params,
+                layout.operand_pads.clone(),
+            )
+            .unwrap();
             let verifier_setup = WhiteoutSetup::new(
                 pad_setup_v,
                 None,
@@ -190,12 +201,11 @@ fn standalone_akita_zk_opening_e2e_real_akita_completion() {
             ResidualGeometry::new(admitted, <F as CanonicalEncoding>::MODULUS_BITS).unwrap();
         let cut_level_idx = zk_cfg.cut_level() as usize;
         let w_k_len = resolved.schedule().recursive_folds[cut_level_idx - 1].output_witness_len;
-        let anchor_setup_p =
-            ResidualAnchorSetup::<F>::new(geometry.clone(), &setup.expanded, w_k_len, [0x61u8; 32])
-                .expect("anchor setup");
-        let anchor_setup_v =
-            ResidualAnchorSetup::<F>::new(geometry, &setup.expanded, w_k_len, [0x61u8; 32])
-                .expect("anchor setup verifier");
+        let count_compression = TwoLevelBinaryCompression::from_expanded(
+            Arc::clone(&setup.expanded),
+            geometry.commitment_len().unwrap(),
+        )
+        .unwrap();
 
         // 1. Count masked prefix pads & operand_pads using the REAL 2-level binary compressor!
         let mut count_view = CommittedPadsView::counting();
@@ -221,7 +231,7 @@ fn standalone_akita_zk_opening_e2e_real_akita_completion() {
                 &mut count_view,
                 make_statement(),
                 placeholder_openings,
-                anchor_setup_p.u_a_compression(),
+                &count_compression,
                 BasisMode::Lagrange,
             )
             .expect("count_masked_prefix");
@@ -230,12 +240,38 @@ fn standalone_akita_zk_opening_e2e_real_akita_completion() {
         let pad_layout = shape.layout().expect("pad layout");
 
         // 2. Build Whiteout setups + real Akita completion harness.
-        let pad_setup_p =
-            PadCommitmentSetup::<F>::for_layout([0x62u8; 32], 256, 3, &pad_layout).unwrap();
-        let pad_setup_v =
-            PadCommitmentSetup::<F>::for_layout([0x62u8; 32], 256, 3, &pad_layout).unwrap();
-        let v_len = SigmaWitnessLayout::compute_v_len(Some(&anchor_setup_p), &pad_setup_p);
-        let first_msg = FirstMessageCommitSetup::<F>::new([0x63u8; 32], v_len).unwrap();
+        let pad_params = PadCommitmentParams::new(256, 3, &pad_layout).unwrap();
+        let v_len = SigmaWitnessLayout::required_v_len(Some(&geometry), &pad_params).unwrap();
+        let required =
+            required_zk_shared_matrix_elements(Some(&geometry), &pad_params, v_len).unwrap();
+        let expanded = if setup.expanded.shared_matrix().num_field_elements() >= required {
+            Arc::clone(&setup.expanded)
+        } else {
+            Arc::new(
+                AkitaExpandedSetup::derive_stream(
+                    setup.expanded.descriptor().setup_seed.clone(),
+                    required,
+                )
+                .unwrap(),
+            )
+        };
+        let anchor_setup_p =
+            ResidualAnchorSetup::new(geometry.clone(), Arc::clone(&expanded), w_k_len).unwrap();
+        let anchor_setup_v =
+            ResidualAnchorSetup::new(geometry, Arc::clone(&expanded), w_k_len).unwrap();
+        let pad_setup_p = PadCommitmentSetup::from_expanded(
+            Arc::clone(&expanded),
+            pad_params,
+            pad_layout.operand_pads.clone(),
+        )
+        .unwrap();
+        let pad_setup_v = PadCommitmentSetup::from_expanded(
+            Arc::clone(&expanded),
+            pad_params,
+            pad_layout.operand_pads.clone(),
+        )
+        .unwrap();
+        let first_msg = FirstMessageCommitSetup::from_expanded(expanded, v_len).unwrap();
         let wit_layout =
             SigmaWitnessLayout::compute(Some(&anchor_setup_p), &pad_setup_p, &first_msg).unwrap();
         // Exact honest s_priv_l2_sq upper bound: w_k digits in [-2^(b-1), 2^(b-1)), t_hat/r_a/s_p in [-8, 7].
@@ -244,15 +280,9 @@ fn standalone_akita_zk_opening_e2e_real_akita_completion() {
         let s_priv_l2_sq = (anchor_setup_p.w_k_len() as u128) * (w_half * w_half)
             + (anchor_setup_p.t_hat_a_len() as u128) * (t_half * t_half)
             + ((anchor_setup_p.r_a_len() + wit_layout.pad_len) as u128) * 64;
-        let sigma_params = SigmaParams::from_bounds(
-            wit_layout.n_priv,
-            s_priv_l2_sq,
-            wit_layout.n_pub,
-            0,
-            16.0,
-            [0x63u8; 32],
-        )
-        .unwrap();
+        let sigma_params =
+            SigmaParams::from_bounds(wit_layout.n_priv, s_priv_l2_sq, wit_layout.n_pub, 0, 16.0)
+                .unwrap();
 
         let nu_z = sigma_params.projection_plan.nu_z() as usize;
         let nu_aux = wit_layout.nu_aux;

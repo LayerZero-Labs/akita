@@ -100,8 +100,7 @@ fn sigma_prove_and_verify_transcript_on_product_and_affine_rows() {
     // Compute exact s_priv_l2_sq_bound: digits in [-8, 7] => <= 64 per coord.
     let s_priv_l2_sq = (wit_layout.n_priv as u128) * 64;
     let sigma_params =
-        SigmaParams::from_bounds(wit_layout.n_priv, s_priv_l2_sq, 0, 0, 16.0, [0x22u8; 32])
-            .unwrap();
+        SigmaParams::from_bounds(wit_layout.n_priv, s_priv_l2_sq, 0, 0, 16.0).unwrap();
 
     let out = prove_sigma(
         &relation,

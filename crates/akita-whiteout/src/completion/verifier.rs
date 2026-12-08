@@ -4,7 +4,7 @@ use super::*;
 /// structured matrix adjoints and `O(nu)` tensor MLE evaluation (NEVER allocating
 /// `O(2^nu_z)` or `O(2^nu_aux)` tables).
 #[allow(clippy::too_many_arguments)]
-fn eval_verifier_linear_weights<F: Field + CanonicalEncoding>(
+pub(super) fn eval_verifier_linear_weights<F: Field + CanonicalEncoding>(
     batch: &AffineBatchWeights<F>,
     layout: &SigmaWitnessLayout,
     pad_setup: &PadCommitmentSetup<F>,
@@ -17,8 +17,16 @@ fn eval_verifier_linear_weights<F: Field + CanonicalEncoding>(
     r_aux: &[F],
 ) -> Result<(F, F), AkitaError> {
     let rows = batch.rows;
-    let mut a_z_eval = F::zero();
-    let mut a_aux_eval = F::zero();
+    let shared = super::side_scan::eval_shared_matrix_terms(
+        batch,
+        layout,
+        pad_setup,
+        anchor_setup,
+        first_msg_setup,
+        r_z,
+        r_aux,
+    )?;
+    let (mut a_z_eval, mut a_aux_eval) = shared.unwrap_or_else(|| (F::zero(), F::zero()));
 
     // --- Group 0 ([z]) MLE at r_z ---
     if let Some(a_setup) = anchor_setup {
@@ -28,11 +36,15 @@ fn eval_verifier_linear_weights<F: Field + CanonicalEncoding>(
         let eval_block = |blk| -> Result<F, AkitaError> {
             let w_fa_blk = &batch.eta_w
                 [rows.fa_start + blk * block_fa_len..rows.fa_start + (blk + 1) * block_fa_len];
-            let inner = a_setup.eval_a_a_transpose_mle_le(
-                w_fa_blk,
-                layout.w_k_offset + blk * block_w_len,
-                r_z,
-            )?;
+            let inner = if shared.is_none() {
+                a_setup.eval_a_a_transpose_mle_le(
+                    w_fa_blk,
+                    layout.w_k_offset + blk * block_w_len,
+                    r_z,
+                )?
+            } else {
+                F::zero()
+            };
             let g_t = a_setup.eval_g_outer_transpose(w_fa_blk)?;
             Ok(inner - eval_segment_mle_le(layout.t_hat_a_offset + blk * block_t_len, &g_t, r_z))
         };
@@ -50,21 +62,23 @@ fn eval_verifier_linear_weights<F: Field + CanonicalEncoding>(
             .map(eval_block)
             .try_fold(F::zero(), |a, b| b.map(|b| a + b))?;
         a_z_eval += block_sum;
-        let w_fb = &batch.eta_w[rows.fb_start..rows.fb_start + layout.f_b_len];
-        a_z_eval += a_setup.eval_b_a_transpose_mle_le(w_fb, layout.t_hat_a_offset, r_z)?;
+        if shared.is_none() {
+            let w_fb = &batch.eta_w[rows.fb_start..rows.fb_start + layout.f_b_len];
+            a_z_eval += a_setup.eval_b_a_transpose_mle_le(w_fb, layout.t_hat_a_offset, r_z)?;
+        }
     }
 
-    // Pad A_p^T and -w_lift * L^T(alpha_pows).
-    let w_fp = &batch.eta_w[rows.fp_start..rows.fp_start + layout.f_p_len];
-    a_z_eval += pad_setup.eval_a_p_transpose_mle_le(w_fp, layout.pad_offset, r_z)?;
-
-    let l_weights: [F; CHALLENGE_RING_DIM] =
-        core::array::from_fn(|t| -(batch.w_lift * batch.alpha_pows.coefficients()[t]));
-    a_z_eval += pad_setup.eval_l_transpose_mle_le(
-        &l_weights,
-        layout.pad_offset + pad_setup.params().salt_digit_offset(),
-        r_z,
-    )?;
+    if shared.is_none() {
+        let w_fp = &batch.eta_w[rows.fp_start..rows.fp_start + layout.f_p_len];
+        a_z_eval += pad_setup.eval_a_p_transpose_mle_le(w_fp, layout.pad_offset, r_z)?;
+        let l_weights =
+            core::array::from_fn(|t| -(batch.w_lift * batch.alpha_pows.coefficients()[t]));
+        a_z_eval += pad_setup.eval_l_transpose_mle_le(
+            &l_weights,
+            layout.pad_offset + pad_setup.params().salt_digit_offset(),
+            r_z,
+        )?;
+    }
 
     let pad = pad_setup.params();
     let pad_adjoint = PadAdjoint::new(pad, layout.pad_offset, r_z);
@@ -121,8 +135,11 @@ fn eval_verifier_linear_weights<F: Field + CanonicalEncoding>(
     // --- Group 1 ([aux]) MLE at r_aux ---
     // 1. Bin(V): G_1^T v_weights + A_D^T w_ad.
     a_aux_eval += eval_g1_transpose_mle_le(layout.bin_v_offset, &batch.v_weights, r_aux);
-    let w_ad = &batch.eta_w[rows.ad_start..rows.ad_start + FIRST_MSG_IMAGE_LEN];
-    a_aux_eval += first_msg_setup.eval_a_d_transpose_mle_le(w_ad, layout.bin_v_offset, r_aux)?;
+    if shared.is_none() {
+        let w_ad = &batch.eta_w[rows.ad_start..rows.ad_start + FIRST_MSG_IMAGE_LEN];
+        a_aux_eval +=
+            first_msg_setup.eval_a_d_transpose_mle_le(w_ad, layout.bin_v_offset, r_aux)?;
+    }
 
     // 2. Bin(theta): G_1^T theta_weights.
     a_aux_eval += eval_g1_transpose_mle_le(layout.bin_theta_offset, &batch.theta_weights, r_aux);
@@ -137,10 +154,12 @@ fn eval_verifier_linear_weights<F: Field + CanonicalEncoding>(
         let xi1_len = comp.xi1_len();
         a_aux_eval += eval_g1_transpose_mle_le(base_offset, xi1_g1_w, r_aux);
         let w_l1: [F; COMPRESSION_D1] = core::array::from_fn(|i| batch.eta_w[l1_start + i]);
-        let w_l2: [F; COMPRESSION_D2] = core::array::from_fn(|i| batch.eta_w[l2_start + i]);
-        a_aux_eval += comp.eval_k1_transpose_mle_le(&w_l1, base_offset, r_aux)?;
         a_aux_eval -= eval_g1_transpose_mle_le(base_offset + xi1_len, &w_l1, r_aux);
-        a_aux_eval += comp.eval_k2_transpose_mle_le(&w_l2, base_offset + xi1_len, r_aux)?;
+        if shared.is_none() {
+            let w_l2 = core::array::from_fn(|i| batch.eta_w[l2_start + i]);
+            a_aux_eval += comp.eval_k1_transpose_mle_le(&w_l1, base_offset, r_aux)?;
+            a_aux_eval += comp.eval_k2_transpose_mle_le(&w_l2, base_offset + xi1_len, r_aux)?;
+        }
         Ok(())
     };
 

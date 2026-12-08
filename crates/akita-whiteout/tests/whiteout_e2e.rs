@@ -30,17 +30,23 @@ use akita_pcs::AkitaCommitmentScheme;
 use akita_planner::find_zk_schedule;
 use akita_projection::ProjectionResponse;
 use akita_transcript::{new_prover_channel, new_verifier_channel};
-use akita_types::{GroupBatchStatement, MaskedOpeningClaims, OpeningClaims, PolynomialGroupClaims};
+use akita_types::{
+    AkitaExpandedSetup, GroupBatchStatement, MaskedOpeningClaims, OpeningClaims,
+    PolynomialGroupClaims,
+};
 use akita_whiteout::backend::{
     prove_standalone_zk_opening, verify_standalone_zk_opening, WhiteoutBackend,
     WhiteoutResidualCommitment, WhiteoutResidualWitness, WhiteoutSetup,
 };
-use akita_whiteout::pad_commit::PadCommitmentSetup;
 use akita_whiteout::sigma::{
     prove_sigma, FirstMessageCommitSetup, ResidualAnchorSetup, SigmaParams, SigmaWitnessLayout,
 };
 use akita_whiteout::sumcheck::{
     prove_fused_sumcheck, FusedSumcheckInstance, FUSED_SUMCHECK_POW_BITS,
+};
+use akita_whiteout::{
+    required_zk_shared_matrix_elements, PadCommitmentParams, PadCommitmentSetup,
+    TwoLevelBinaryCompression,
 };
 use jolt_field::{CanonicalEncoding, One, Prime128Offset6A23801F as F, Ring, Zero};
 use jolt_zk::masking::{
@@ -135,7 +141,7 @@ impl CommitmentConfig for TestZkOneHot {
     const IS_ZK: bool = true;
 
     fn schedule_family_name() -> &'static str {
-        "test_zk_onehot_whiteout_e2e"
+        "test_zk_onehot_e2e"
     }
 
     fn decomposition() -> akita_params::DecompositionParams {

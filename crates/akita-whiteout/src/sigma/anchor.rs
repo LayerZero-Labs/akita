@@ -1,9 +1,61 @@
 use super::*;
-#[cfg(feature = "prover")]
-use crate::pad_commit::apply_ring_matrix;
+use akita_error::checked::{mul_add, product};
 
 mod matrix;
 use matrix::{AnchorMatrixFixed, AnchorMatrixImpl};
+
+macro_rules! dispatch_anchor_matrix {
+    ($matrix:expr, $method:ident($($arg:expr),*)) => {
+        match $matrix {
+            AnchorMatrixImpl::D128(matrix) => matrix.$method($($arg),*),
+            AnchorMatrixImpl::D256(matrix) => matrix.$method($($arg),*),
+            AnchorMatrixImpl::D512(matrix) => matrix.$method($($arg),*),
+        }
+    };
+}
+
+fn anchor_outer_width(geometry: &ResidualGeometry) -> Result<usize, AkitaError> {
+    let profile = &geometry.profile;
+    let columns_per_block = product([
+        profile.inner.matrix.output_rank(),
+        profile.outer.digits.num_digits,
+    ]);
+    columns_per_block
+        .and_then(|columns| {
+            mul_add(
+                profile.blocks.live_blocks,
+                columns,
+                profile.randomness_columns,
+            )
+        })
+        .ok_or_else(|| AkitaError::InvalidSetup("residual B column count overflow".into()))
+}
+
+pub(crate) fn anchor_matrix_elements(geometry: &ResidualGeometry) -> Result<usize, AkitaError> {
+    let profile = &geometry.profile;
+    let inner = &profile.inner.matrix;
+    let outer = &profile.outer.matrix;
+    let dims = [
+        product([
+            inner.output_rank(),
+            inner.input_width(),
+            inner.ring_dimension(),
+        ]),
+        product([
+            outer.output_rank(),
+            anchor_outer_width(geometry)?,
+            outer.ring_dimension(),
+        ]),
+    ];
+    let [Some(a), Some(b)] = dims else {
+        return Err(AkitaError::InvalidSetup(
+            "anchor matrix footprint overflow".into(),
+        ));
+    };
+    Ok(a.max(b).max(crate::pad_commit::compression_matrix_elements(
+        geometry.commitment_len()?,
+    )?))
+}
 
 /// Public setup for an Akita cut-level residual commitment anchor (`A_a`,
 /// `[B_a | B'_a]`, and `u_a` 2-level binary compression).
@@ -19,19 +71,18 @@ pub struct ResidualAnchorSetup<F: Field + CanonicalEncoding> {
     randomness_columns: usize,
     /// Actual logical coefficient length of `w_k` (`<= live_blocks * cols_a * ring_dim`).
     w_k_len: usize,
+    expanded: Arc<AkitaExpandedSetup<F>>,
     matrix: AnchorMatrixImpl<F>,
     u_a_compression: TwoLevelBinaryCompression<F>,
 }
 
 impl<F: Field + CanonicalEncoding> ResidualAnchorSetup<F> {
     /// Construct the residual anchor setup from an admitted [`ResidualGeometry`],
-    /// Akita's expanded setup matrix, the logical length `w_k_len` of `w_k`, and
-    /// the 2-level binary compressor seed used for `cm(u_a)`.
+    /// Akita's expanded setup matrix and the logical length `w_k_len` of `w_k`.
     pub fn new(
         geometry: ResidualGeometry,
-        expanded: &AkitaExpandedSetup<F>,
+        expanded: Arc<AkitaExpandedSetup<F>>,
         w_k_len: usize,
-        u_a_compress_seed: [u8; 32],
     ) -> Result<Self, AkitaError> {
         let profile = &geometry.profile;
         let ring_dim = profile.inner.matrix.ring_dimension();
@@ -47,11 +98,9 @@ impl<F: Field + CanonicalEncoding> ResidualAnchorSetup<F> {
         let outer_digits = profile.outer.digits.num_digits;
         let outer_log_basis = profile.outer.digits.log_basis;
         let randomness_columns = profile.randomness_columns;
-        let cols_b = live_blocks
-            .checked_mul(n_a)
-            .and_then(|v| v.checked_mul(outer_digits))
-            .and_then(|v| v.checked_add(randomness_columns))
-            .ok_or_else(|| AkitaError::InvalidSetup("residual B column count overflow".into()))?;
+        let cols_b = anchor_outer_width(&geometry)?;
+        let a_shape = (n_a, cols_a);
+        let b_shape = (n_b, cols_b);
         let w_k_padded = live_blocks
             .checked_mul(cols_a)
             .and_then(|v| v.checked_mul(ring_dim))
@@ -64,13 +113,19 @@ impl<F: Field + CanonicalEncoding> ResidualAnchorSetup<F> {
 
         let matrix = match ring_dim {
             128 => AnchorMatrixImpl::D128(AnchorMatrixFixed::<F, 128>::from_expanded(
-                expanded, n_a, cols_a, n_b, cols_b,
+                Arc::clone(&expanded),
+                a_shape,
+                b_shape,
             )?),
             256 => AnchorMatrixImpl::D256(AnchorMatrixFixed::<F, 256>::from_expanded(
-                expanded, n_a, cols_a, n_b, cols_b,
+                Arc::clone(&expanded),
+                a_shape,
+                b_shape,
             )?),
             512 => AnchorMatrixImpl::D512(AnchorMatrixFixed::<F, 512>::from_expanded(
-                expanded, n_a, cols_a, n_b, cols_b,
+                Arc::clone(&expanded),
+                a_shape,
+                b_shape,
             )?),
             other => {
                 return Err(AkitaError::InvalidSetup(format!(
@@ -79,7 +134,8 @@ impl<F: Field + CanonicalEncoding> ResidualAnchorSetup<F> {
             }
         };
         let u_a_len = geometry.commitment_len()?;
-        let u_a_compression = TwoLevelBinaryCompression::new(u_a_compress_seed, u_a_len)?;
+        let u_a_compression =
+            TwoLevelBinaryCompression::from_expanded(Arc::clone(&expanded), u_a_len)?;
         Ok(Self {
             geometry,
             ring_dim,
@@ -91,9 +147,23 @@ impl<F: Field + CanonicalEncoding> ResidualAnchorSetup<F> {
             outer_log_basis,
             randomness_columns,
             w_k_len,
+            expanded,
             matrix,
             u_a_compression,
         })
+    }
+
+    /// Shared public setup backing the anchor and its compressor.
+    #[must_use]
+    pub fn expanded(&self) -> &Arc<AkitaExpandedSetup<F>> {
+        &self.expanded
+    }
+
+    /// Prepare both anchor matrices and the compressor for the prover.
+    #[cfg(feature = "prover")]
+    pub fn prepare_prover(&self) {
+        dispatch_anchor_matrix!(&self.matrix, prepare_prover());
+        self.u_a_compression.prepare_prover();
     }
 
     /// Underlying [`ResidualGeometry`].
@@ -218,17 +288,7 @@ impl<F: Field + CanonicalEncoding> ResidualAnchorSetup<F> {
     /// Apply `A_a` to one block (`cols_a * ring_dim` signed `i32` entries), returning `n_a * ring_dim`.
     #[cfg(feature = "prover")]
     pub fn apply_a_a_block_i32(&self, block: &[i32]) -> Result<Vec<F>, AkitaError> {
-        match &self.matrix {
-            AnchorMatrixImpl::D128(m) => {
-                apply_ring_matrix(&m.a_ntt, m.n_a, m.cols_a, &m.crt_params, block)
-            }
-            AnchorMatrixImpl::D256(m) => {
-                apply_ring_matrix(&m.a_ntt, m.n_a, m.cols_a, &m.crt_params, block)
-            }
-            AnchorMatrixImpl::D512(m) => {
-                apply_ring_matrix(&m.a_ntt, m.n_a, m.cols_a, &m.crt_params, block)
-            }
-        }
+        dispatch_anchor_matrix!(&self.matrix, apply(false, block))
     }
 
     /// Apply outer gadget `G_outer` to one block of `t_hat_a` (`n_a * outer_digits * ring_dim`),
@@ -264,61 +324,12 @@ impl<F: Field + CanonicalEncoding> ResidualAnchorSetup<F> {
     /// returning `n_b * ring_dim` field elements.
     #[cfg(feature = "prover")]
     pub fn apply_b_a_i32(&self, t_hat_and_r_a: &[i32]) -> Result<Vec<F>, AkitaError> {
-        match &self.matrix {
-            AnchorMatrixImpl::D128(m) => {
-                apply_ring_matrix(&m.b_ntt, m.n_b, m.cols_b, &m.crt_params, t_hat_and_r_a)
-            }
-            AnchorMatrixImpl::D256(m) => {
-                apply_ring_matrix(&m.b_ntt, m.n_b, m.cols_b, &m.crt_params, t_hat_and_r_a)
-            }
-            AnchorMatrixImpl::D512(m) => {
-                apply_ring_matrix(&m.b_ntt, m.n_b, m.cols_b, &m.crt_params, t_hat_and_r_a)
-            }
-        }
+        dispatch_anchor_matrix!(&self.matrix, apply(true, t_hat_and_r_a))
     }
 
     /// Apply `A_a^T` to `row_weights` (`n_a * ring_dim`), returning `cols_a * ring_dim` weights.
     pub fn eval_a_a_transpose(&self, row_weights: &[F]) -> Result<Vec<F>, AkitaError> {
-        #[cfg(feature = "prover")]
-        {
-            match &self.matrix {
-                AnchorMatrixImpl::D128(m) => AnchorMatrixFixed::eval_mat_transpose_ntt(
-                    &m.a_ntt,
-                    m.n_a,
-                    m.cols_a,
-                    &m.crt_params,
-                    row_weights,
-                ),
-                AnchorMatrixImpl::D256(m) => AnchorMatrixFixed::eval_mat_transpose_ntt(
-                    &m.a_ntt,
-                    m.n_a,
-                    m.cols_a,
-                    &m.crt_params,
-                    row_weights,
-                ),
-                AnchorMatrixImpl::D512(m) => AnchorMatrixFixed::eval_mat_transpose_ntt(
-                    &m.a_ntt,
-                    m.n_a,
-                    m.cols_a,
-                    &m.crt_params,
-                    row_weights,
-                ),
-            }
-        }
-        #[cfg(not(feature = "prover"))]
-        {
-            match &self.matrix {
-                AnchorMatrixImpl::D128(m) => {
-                    AnchorMatrixFixed::eval_mat_transpose(&m.a_rings, m.n_a, m.cols_a, row_weights)
-                }
-                AnchorMatrixImpl::D256(m) => {
-                    AnchorMatrixFixed::eval_mat_transpose(&m.a_rings, m.n_a, m.cols_a, row_weights)
-                }
-                AnchorMatrixImpl::D512(m) => {
-                    AnchorMatrixFixed::eval_mat_transpose(&m.a_rings, m.n_a, m.cols_a, row_weights)
-                }
-            }
-        }
+        dispatch_anchor_matrix!(&self.matrix, transpose(false, row_weights))
     }
 
     /// Succinct verifier MLE evaluation of `A_a^T row_weights` placed at `offset`.
@@ -328,32 +339,7 @@ impl<F: Field + CanonicalEncoding> ResidualAnchorSetup<F> {
         offset: usize,
         r: &[F],
     ) -> Result<F, AkitaError> {
-        match &self.matrix {
-            AnchorMatrixImpl::D128(m) => AnchorMatrixFixed::eval_mat_transpose_mle_le(
-                &m.a_rings,
-                m.n_a,
-                m.cols_a,
-                row_weights,
-                offset,
-                r,
-            ),
-            AnchorMatrixImpl::D256(m) => AnchorMatrixFixed::eval_mat_transpose_mle_le(
-                &m.a_rings,
-                m.n_a,
-                m.cols_a,
-                row_weights,
-                offset,
-                r,
-            ),
-            AnchorMatrixImpl::D512(m) => AnchorMatrixFixed::eval_mat_transpose_mle_le(
-                &m.a_rings,
-                m.n_a,
-                m.cols_a,
-                row_weights,
-                offset,
-                r,
-            ),
-        }
+        dispatch_anchor_matrix!(&self.matrix, transpose_mle(false, row_weights, offset, r))
     }
 
     /// Apply `G_outer^T` to `row_weights` (`n_a * ring_dim`), returning `n_a * outer_digits * ring_dim`.
@@ -382,46 +368,7 @@ impl<F: Field + CanonicalEncoding> ResidualAnchorSetup<F> {
 
     /// Apply `[B_a | B'_a]^T` to `row_weights` (`n_b * ring_dim`), returning `t_hat_a_len + r_a_len`.
     pub fn eval_b_a_transpose(&self, row_weights: &[F]) -> Result<Vec<F>, AkitaError> {
-        #[cfg(feature = "prover")]
-        {
-            match &self.matrix {
-                AnchorMatrixImpl::D128(m) => AnchorMatrixFixed::eval_mat_transpose_ntt(
-                    &m.b_ntt,
-                    m.n_b,
-                    m.cols_b,
-                    &m.crt_params,
-                    row_weights,
-                ),
-                AnchorMatrixImpl::D256(m) => AnchorMatrixFixed::eval_mat_transpose_ntt(
-                    &m.b_ntt,
-                    m.n_b,
-                    m.cols_b,
-                    &m.crt_params,
-                    row_weights,
-                ),
-                AnchorMatrixImpl::D512(m) => AnchorMatrixFixed::eval_mat_transpose_ntt(
-                    &m.b_ntt,
-                    m.n_b,
-                    m.cols_b,
-                    &m.crt_params,
-                    row_weights,
-                ),
-            }
-        }
-        #[cfg(not(feature = "prover"))]
-        {
-            match &self.matrix {
-                AnchorMatrixImpl::D128(m) => {
-                    AnchorMatrixFixed::eval_mat_transpose(&m.b_rings, m.n_b, m.cols_b, row_weights)
-                }
-                AnchorMatrixImpl::D256(m) => {
-                    AnchorMatrixFixed::eval_mat_transpose(&m.b_rings, m.n_b, m.cols_b, row_weights)
-                }
-                AnchorMatrixImpl::D512(m) => {
-                    AnchorMatrixFixed::eval_mat_transpose(&m.b_rings, m.n_b, m.cols_b, row_weights)
-                }
-            }
-        }
+        dispatch_anchor_matrix!(&self.matrix, transpose(true, row_weights))
     }
 
     /// Succinct verifier MLE evaluation of `[B_a | B'_a]^T row_weights` placed at `offset`.
@@ -431,32 +378,7 @@ impl<F: Field + CanonicalEncoding> ResidualAnchorSetup<F> {
         offset: usize,
         r: &[F],
     ) -> Result<F, AkitaError> {
-        match &self.matrix {
-            AnchorMatrixImpl::D128(m) => AnchorMatrixFixed::eval_mat_transpose_mle_le(
-                &m.b_rings,
-                m.n_b,
-                m.cols_b,
-                row_weights,
-                offset,
-                r,
-            ),
-            AnchorMatrixImpl::D256(m) => AnchorMatrixFixed::eval_mat_transpose_mle_le(
-                &m.b_rings,
-                m.n_b,
-                m.cols_b,
-                row_weights,
-                offset,
-                r,
-            ),
-            AnchorMatrixImpl::D512(m) => AnchorMatrixFixed::eval_mat_transpose_mle_le(
-                &m.b_rings,
-                m.n_b,
-                m.cols_b,
-                row_weights,
-                offset,
-                r,
-            ),
-        }
+        dispatch_anchor_matrix!(&self.matrix, transpose_mle(true, row_weights, offset, r))
     }
 }
 

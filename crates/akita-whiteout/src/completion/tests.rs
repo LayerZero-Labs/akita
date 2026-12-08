@@ -220,8 +220,7 @@ fn full_sigma_plus_completion_roundtrip_and_succinct_weights_match_dense() {
 
         let s_priv_l2_sq = (wit_layout.n_priv as u128) * 64;
         let sigma_params =
-            SigmaParams::from_bounds(wit_layout.n_priv, s_priv_l2_sq, 0, 0, 16.0, [0x42u8; 32])
-                .unwrap();
+            SigmaParams::from_bounds(wit_layout.n_priv, s_priv_l2_sq, 0, 0, 16.0).unwrap();
 
         let sigma_out = prove_sigma(
             &relation,
@@ -384,8 +383,7 @@ fn ct_g_violation_is_rejected_by_completion_verifier() {
     let wit_layout = SigmaWitnessLayout::compute(None, &pad_setup, &first_msg_setup).unwrap();
     let s_priv_l2_sq = (wit_layout.n_priv as u128) * 64;
     let sigma_params =
-        SigmaParams::from_bounds(wit_layout.n_priv, s_priv_l2_sq, 0, 0, 16.0, [0x45u8; 32])
-            .unwrap();
+        SigmaParams::from_bounds(wit_layout.n_priv, s_priv_l2_sq, 0, 0, 16.0).unwrap();
 
     let mut rng = ChaCha20Rng::from_seed([0x46u8; 32]);
     let mut p_tr = new_prover_channel(b"whiteout-ct-g-tamper");
@@ -471,4 +469,151 @@ fn ct_g_violation_is_rejected_by_completion_verifier() {
         Err(AkitaError::InvalidInput(message))
             if message == "fused sumcheck round-0 polynomial does not match initial claim"
     ));
+}
+
+#[test]
+fn fused_shared_side_scan_matches_individual_adjoints_at_both_ring_sizes() {
+    use crate::{required_zk_shared_matrix_elements, PadCommitmentParams};
+    use akita_params::sis::{SisModulusProfileId, SisTableDigest, DEFAULT_SIS_SECURITY_POLICY};
+    use akita_params::whiteout::{ResidualGeometry, WhiteoutConfig};
+    use akita_params::{
+        BlockGeometry, CommitmentSliceCount, GadgetDigits, GroupCommitPhaseParams,
+        InnerCommitMatrixParams, OuterCommitMatrixParams, PolynomialGroupLayout, RoleParams,
+    };
+    use akita_types::AkitaExpandedSetup;
+
+    for (d, cols) in [(256, 4), (512, 3)] {
+        let policy = DEFAULT_SIS_SECURITY_POLICY;
+        let profile = SisModulusProfileId::Q128Offset6A23801F;
+        let inner = InnerCommitMatrixParams::new_unchecked(
+            policy,
+            SisTableDigest::CURRENT,
+            profile,
+            2,
+            cols,
+            8,
+            d,
+        );
+        let outer = OuterCommitMatrixParams::new_unchecked(
+            policy,
+            SisTableDigest::CURRENT,
+            profile,
+            2,
+            200,
+            8,
+            d,
+        );
+        let geometry = ResidualGeometry {
+            config: WhiteoutConfig::new(2, 7, 80, d).unwrap(),
+            cut_level: 2,
+            witness_log_basis: 4,
+            profile: GroupCommitPhaseParams {
+                version: GroupCommitPhaseParams::VERSION,
+                group: PolynomialGroupLayout::new(10, 1),
+                blocks: BlockGeometry::new(3 * cols * d, cols * d, 3),
+                outer_slice_count: CommitmentSliceCount::ONE,
+                inner: RoleParams::new(GadgetDigits::new(4, 1), inner),
+                outer: RoleParams::new(GadgetDigits::new(4, 32), outer),
+                randomness_columns: 8,
+            },
+            randomness_log_basis: 4,
+            public_spans: Vec::new(),
+        };
+        let mut pads = PadLayout::new(5, 1).unwrap();
+        pads.operand_pads = vec![PadIndex(0)];
+        let params = PadCommitmentParams::new(d, 2, &pads).unwrap();
+        let v_len = SigmaWitnessLayout::required_v_len(Some(&geometry), &params).unwrap();
+        let required = required_zk_shared_matrix_elements(Some(&geometry), &params, v_len).unwrap();
+        let seed = [0x52; 32];
+        let expanded =
+            Arc::new(AkitaExpandedSetup::<F>::derive_stream(seed.into(), required).unwrap());
+        let anchor =
+            ResidualAnchorSetup::new(geometry, Arc::clone(&expanded), 3 * cols * d - 5).unwrap();
+        let pad = PadCommitmentSetup::from_expanded(
+            Arc::clone(&expanded),
+            params,
+            pads.operand_pads.clone(),
+        )
+        .unwrap();
+        let first = FirstMessageCommitSetup::from_expanded(Arc::clone(&expanded), v_len).unwrap();
+        let mixed_first = FirstMessageCommitSetup::new(seed, v_len).unwrap();
+        let layout = SigmaWitnessLayout::compute(Some(&anchor), &pad, &first).unwrap();
+        let anchor_commitment = ResidualAnchorCommitment {
+            cm_u_a: vec![F::from_u64(7); COMPRESSION_D2],
+            eval_point_htl: vec![F::from_u64(13); 10],
+        };
+        let quadratic = CompiledResidualQuadratic {
+            ell: 0,
+            rho_pow_bits: 0,
+            product_pairs: Vec::new(),
+            kappa_const: F::from_u64(19),
+            total_pad_weights: vec![(PadIndex(1), F::from_u64(10))],
+            total_witness_weight: F::from_u64(23),
+            scalarity_multipliers: vec![CyclotomicRing::one()],
+        };
+        let challenge = SparseChallenge {
+            positions: [1, 3].into_iter().collect(),
+            coeffs: [1, -1].into_iter().collect(),
+        };
+        let rows = AffineRowLayout::compute(&layout, false).unwrap();
+        let eta: Vec<_> = (0..rows.b_row).map(|i| F::from_u64(i as u64 + 3)).collect();
+        let batch = compute_affine_batch_weights(
+            &layout,
+            &pad,
+            Some(&anchor),
+            Some(&anchor_commitment),
+            &[F::from_u64(5); COMPRESSION_D2],
+            &[F::from_u64(9); COMPRESSION_D2],
+            &quadratic,
+            &challenge,
+            F::from_u64(11),
+            None,
+            &eta,
+        )
+        .unwrap();
+        let r_z: Vec<_> = (0..layout.n_z.next_power_of_two().trailing_zeros())
+            .map(|i| F::from_u64(u64::from(i) + 17))
+            .collect();
+        let r_aux: Vec<_> = (0..layout.nu_aux)
+            .map(|i| F::from_u64(i as u64 + 37))
+            .collect();
+        let eval = |first| {
+            verifier::eval_verifier_linear_weights(
+                &batch,
+                &layout,
+                &pad,
+                Some(&anchor),
+                Some(&anchor_commitment),
+                first,
+                &quadratic,
+                &challenge,
+                &r_z,
+                &r_aux,
+            )
+            .unwrap()
+        };
+        assert!(side_scan::eval_shared_matrix_terms(
+            &batch,
+            &layout,
+            &pad,
+            Some(&anchor),
+            &first,
+            &r_z,
+            &r_aux
+        )
+        .unwrap()
+        .is_some());
+        assert!(side_scan::eval_shared_matrix_terms(
+            &batch,
+            &layout,
+            &pad,
+            Some(&anchor),
+            &mixed_first,
+            &r_z,
+            &r_aux
+        )
+        .unwrap()
+        .is_none());
+        assert_eq!(eval(&first), eval(&mixed_first), "d = {d}");
+    }
 }

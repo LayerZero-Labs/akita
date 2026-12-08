@@ -1,6 +1,5 @@
 use super::*;
 
-/// Dimension-dispatched matrix storage for an Akita cut-level residual anchor.
 pub(super) enum AnchorMatrixImpl<F: Field + CanonicalEncoding> {
     D128(AnchorMatrixFixed<F, 128>),
     D256(AnchorMatrixFixed<F, 256>),
@@ -8,122 +7,112 @@ pub(super) enum AnchorMatrixImpl<F: Field + CanonicalEncoding> {
 }
 
 pub(super) struct AnchorMatrixFixed<F: Field + CanonicalEncoding, const D: usize> {
-    pub(super) n_a: usize,
-    pub(super) cols_a: usize,
-    pub(super) n_b: usize,
-    pub(super) cols_b: usize,
-    pub(super) a_rings: Vec<CyclotomicRing<F, D>>,
+    expanded: Arc<AkitaExpandedSetup<F>>,
+    a_shape: (usize, usize),
+    b_shape: (usize, usize),
     #[cfg(feature = "prover")]
-    pub(super) a_ntt: Vec<CyclotomicCrtNtt<i32, Q128_NUM_PRIMES, D>>,
-    pub(super) b_rings: Vec<CyclotomicRing<F, D>>,
+    a_ntt: std::sync::OnceLock<PreparedMatrix<D>>,
     #[cfg(feature = "prover")]
-    pub(super) b_ntt: Vec<CyclotomicCrtNtt<i32, Q128_NUM_PRIMES, D>>,
-    #[cfg(feature = "prover")]
-    pub(super) crt_params: CrtNttParamSet<i32, Q128_NUM_PRIMES, D>,
+    b_ntt: std::sync::OnceLock<PreparedMatrix<D>>,
 }
 
 impl<F: Field + CanonicalEncoding, const D: usize> AnchorMatrixFixed<F, D> {
     pub(super) fn from_expanded(
-        expanded: &AkitaExpandedSetup<F>,
-        n_a: usize,
-        cols_a: usize,
-        n_b: usize,
-        cols_b: usize,
+        expanded: Arc<AkitaExpandedSetup<F>>,
+        a_shape: (usize, usize),
+        b_shape: (usize, usize),
     ) -> Result<Self, AkitaError> {
-        let a_view = expanded.shared_matrix().ring_view::<D>(n_a, cols_a)?;
-        let b_view = expanded.shared_matrix().ring_view::<D>(n_b, cols_b)?;
-        let a_rings = a_view.as_slice().to_vec();
-        let b_rings = b_view.as_slice().to_vec();
-        #[cfg(feature = "prover")]
-        let crt_params = CrtNttParamSet::<i32, Q128_NUM_PRIMES, D>::new(q128_primes());
-        #[cfg(feature = "prover")]
-        let a_ntt = crate::pad_commit::prepare_ring_matrix(&a_rings, &crt_params);
-        #[cfg(feature = "prover")]
-        let b_ntt = crate::pad_commit::prepare_ring_matrix(&b_rings, &crt_params);
+        expanded
+            .shared_matrix()
+            .ring_view::<D>(a_shape.0, a_shape.1)?;
+        expanded
+            .shared_matrix()
+            .ring_view::<D>(b_shape.0, b_shape.1)?;
         Ok(Self {
-            n_a,
-            cols_a,
-            n_b,
-            cols_b,
-            a_rings,
+            expanded,
+            a_shape,
+            b_shape,
             #[cfg(feature = "prover")]
-            a_ntt,
-            b_rings,
+            a_ntt: std::sync::OnceLock::new(),
             #[cfg(feature = "prover")]
-            b_ntt,
-            #[cfg(feature = "prover")]
-            crt_params,
+            b_ntt: std::sync::OnceLock::new(),
         })
     }
 
-    #[cfg(not(feature = "prover"))]
-    pub(super) fn eval_mat_transpose(
-        mat_rings: &[CyclotomicRing<F, D>],
-        rows: usize,
-        cols: usize,
-        row_weights: &[F],
-    ) -> Result<Vec<F>, AkitaError> {
-        let expected = rows * D;
-        if row_weights.len() != expected {
-            return Err(AkitaError::InvalidSize {
-                expected,
-                actual: row_weights.len(),
-            });
+    fn shape(&self, outer: bool) -> (usize, usize) {
+        if outer {
+            self.b_shape
+        } else {
+            self.a_shape
         }
-        let w_rings: Vec<CyclotomicRing<F, D>> = row_weights
-            .chunks_exact(D)
-            .map(CyclotomicRing::from_slice)
-            .collect();
-        let mut out = vec![F::zero(); cols * D];
-        for col_idx in 0..cols {
-            let mut sum = CyclotomicRing::<F, D>::zero();
-            for (row_idx, w_ring) in w_rings.iter().enumerate() {
-                sum += mat_rings[row_idx * cols + col_idx].sigma_m1() * *w_ring;
-            }
-            out[col_idx * D..(col_idx + 1) * D].copy_from_slice(sum.coefficients());
-        }
-        Ok(out)
+    }
+
+    fn rings(&self, rows: usize, cols: usize) -> Result<&[CyclotomicRing<F, D>], AkitaError> {
+        Ok(self
+            .expanded
+            .shared_matrix()
+            .ring_view::<D>(rows, cols)?
+            .as_slice())
     }
 
     #[cfg(feature = "prover")]
-    pub(super) fn eval_mat_transpose_ntt(
-        mat_ntt: &[CyclotomicCrtNtt<i32, Q128_NUM_PRIMES, D>],
-        rows: usize,
-        cols: usize,
-        crt_params: &CrtNttParamSet<i32, Q128_NUM_PRIMES, D>,
-        row_weights: &[F],
-    ) -> Result<Vec<F>, AkitaError> {
+    fn prepared(&self, outer: bool) -> &PreparedMatrix<D> {
+        let (rows, cols) = self.shape(outer);
+        let cache = if outer { &self.b_ntt } else { &self.a_ntt };
+        cache.get_or_init(|| {
+            PreparedMatrix::new(self.rings(rows, cols).expect("validated anchor view"))
+        })
+    }
+
+    #[cfg(feature = "prover")]
+    pub(super) fn prepare_prover(&self) {
+        self.prepared(false);
+        self.prepared(true);
+    }
+
+    #[cfg(feature = "prover")]
+    pub(super) fn apply(&self, outer: bool, coords: &[i32]) -> Result<Vec<F>, AkitaError> {
+        let (rows, cols) = self.shape(outer);
+        let ntt = self.prepared(outer);
+        crate::pad_commit::apply_ring_matrix(&ntt.rings, rows, cols, &ntt.params, coords)
+    }
+
+    pub(super) fn transpose(&self, outer: bool, weights: &[F]) -> Result<Vec<F>, AkitaError> {
+        let (rows, cols) = self.shape(outer);
         let expected = rows * D;
-        if row_weights.len() != expected {
+        if weights.len() != expected {
             return Err(AkitaError::InvalidSize {
                 expected,
-                actual: row_weights.len(),
+                actual: weights.len(),
             });
         }
-        Ok(eval_ring_mat_transpose_ntt(
-            mat_ntt,
-            rows,
+        #[cfg(feature = "prover")]
+        {
+            let ntt = self.prepared(outer);
+            Ok(eval_ring_mat_transpose_ntt(
+                &ntt.rings,
+                rows,
+                cols,
+                &ntt.params,
+                weights,
+            ))
+        }
+        #[cfg(not(feature = "prover"))]
+        Ok(eval_ring_mat_transpose(
+            self.rings(rows, cols)?,
             cols,
-            crt_params,
-            row_weights,
+            weights,
         ))
     }
 
-    pub(super) fn eval_mat_transpose_mle_le(
-        mat_rings: &[CyclotomicRing<F, D>],
-        rows: usize,
-        cols: usize,
-        row_weights: &[F],
+    pub(super) fn transpose_mle(
+        &self,
+        outer: bool,
+        weights: &[F],
         offset: usize,
-        r: &[F],
+        point: &[F],
     ) -> Result<F, AkitaError> {
-        let expected = rows * D;
-        if row_weights.len() != expected {
-            return Err(AkitaError::InvalidSize {
-                expected,
-                actual: row_weights.len(),
-            });
-        }
-        eval_ring_mat_transpose_mle_le(mat_rings, rows, cols, row_weights, offset, r)
+        let (rows, cols) = self.shape(outer);
+        eval_ring_mat_transpose_mle_le(self.rings(rows, cols)?, rows, cols, weights, offset, point)
     }
 }
