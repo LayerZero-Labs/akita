@@ -52,6 +52,9 @@ else
     akita-setup)
       forbidden=(akita-verifier akita-pcs)
       ;;
+    akita-whiteout)
+      forbidden=(akita-planner akita-setup akita-pcs akita-cpu-backend)
+      ;;
     *)
       echo "no default forbidden dependency set for ${pkg}; pass forbidden packages explicitly" >&2
       exit 2

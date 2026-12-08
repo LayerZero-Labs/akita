@@ -1,0 +1,70 @@
+[package]
+name = "akita-whiteout"
+version = "0.1.0"
+edition = "2021"
+rust-version.workspace = true
+license = "Apache-2.0 OR MIT"
+description = "Whiteout Option A statistical zero-knowledge engines: constant-time Gaussian/Rej1, hiding pad commitments, and fused degree-3 sumcheck"
+repository = "https://github.com/LayerZero-Labs/akita"
+readme = "../../README.md"
+
+[dependencies]
+akita-algebra = { version = "0.1.0", path = "../akita-algebra" }
+akita-challenges = { version = "0.1.0", path = "../akita-challenges" }
+akita-constant-time = { version = "0.1.0", path = "../akita-constant-time", optional = true }
+akita-error = { version = "0.1.0", path = "../akita-error" }
+akita-params = { version = "0.1.0", path = "../akita-params" }
+akita-projection = { version = "0.1.0", path = "../akita-projection", default-features = false }
+akita-prover = { version = "0.1.0", path = "../akita-prover", optional = true }
+akita-sumcheck = { version = "0.1.0", path = "../akita-sumcheck" }
+akita-transcript = { version = "0.1.0", path = "../akita-transcript" }
+akita-types = { version = "0.1.0", path = "../akita-types" }
+akita-verifier = { version = "0.1.0", path = "../akita-verifier" }
+jolt-field = { version = "=0.1.0", git = "https://github.com/a16z/jolt", rev = "aa6b9bd24272057680699bda07dbe7c2efd7ba0d", default-features = false, features = [
+  "asm",
+  "solinas",
+] }
+jolt-transcript = { version = "=0.1.0", git = "https://github.com/a16z/jolt", rev = "aa6b9bd24272057680699bda07dbe7c2efd7ba0d", default-features = false }
+jolt-zk = { version = "=0.1.0", git = "https://github.com/a16z/jolt", rev = "aa6b9bd24272057680699bda07dbe7c2efd7ba0d", default-features = false }
+rand_chacha = { version = "0.3", optional = true }
+rand_core = "0.6"
+rayon = { version = "1.10", optional = true }
+serde = { version = "1", features = ["derive"] }
+shake = { version = "0.1.0", default-features = false }
+spongefish = { version = "=0.8.0", default-features = false }
+thiserror = "2"
+zeroize = { version = "1.8", default-features = false, features = ["alloc"], optional = true }
+
+[dev-dependencies]
+rand = "0.8"
+rand_chacha = "0.3"
+
+[features]
+default = ["std", "prover", "parallel", "simd"]
+std = ["akita-projection/std"]
+prover = [
+  "std",
+  "dep:akita-prover",
+  "dep:akita-constant-time",
+  "dep:rand_chacha",
+  "dep:zeroize",
+  "akita-challenges/prover",
+  "akita-transcript/prover",
+  "akita-types/prover",
+  "jolt-transcript/prover-grinding",
+  "jolt-zk/masking-prover",
+]
+parallel = [
+  "std",
+  "dep:rayon",
+  "akita-algebra/parallel",
+  "akita-params/parallel",
+  "akita-projection/parallel",
+  "akita-sumcheck/parallel",
+  "akita-types/parallel",
+  "jolt-field/parallel",
+]
+simd = ["akita-projection/simd"]
+
+[lints]
+workspace = true

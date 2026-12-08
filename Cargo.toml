@@ -14,6 +14,7 @@ members = [
   "crates/akita-types",
   "crates/akita-params",
   "crates/akita-projection",
+  "crates/akita-whiteout",
   "crates/akita-verifier",
   "crates/akita-prover",
   "crates/akita-planner",
@@ -35,6 +36,7 @@ rust-version = "1.99.1"
 
 [workspace.dependencies]
 akita-constant-time = { version = "0.1.0", path = "crates/akita-constant-time" }
+akita-whiteout = { version = "0.1.0", path = "crates/akita-whiteout" }
 rayon = "1.10"
 tracing = "0.1"
 
