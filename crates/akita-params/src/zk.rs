@@ -77,8 +77,9 @@ pub struct DigitAlphabet {
 /// # Errors
 ///
 /// Returns [`AkitaError::InvalidSetup`] when the dimension or digit alphabet
-/// fails the short-difference prerequisite, `log_basis` is outside `1..=8`,
-/// or the size overflows.
+/// fails the short-difference prerequisite, [`HiddenRows::StrideZero`] is
+/// paired with `ring_dim < 64`, `log_basis` is outside `1..=8`, or the size
+/// overflows.
 pub fn hiding_randomness_columns(
     image: HiddenImage,
     alphabet: DigitAlphabet,
@@ -99,6 +100,18 @@ pub fn hiding_randomness_columns(
             "LS18 hiding requires a power-of-two ring dimension at least {k} for {}",
             image.modulus.name(),
         )));
+    }
+    match image.hidden {
+        HiddenRows::None => {}
+        HiddenRows::StrideZero => {
+            let required = image.hidden.coefficients();
+            if image.ring_dim < required {
+                return Err(AkitaError::InvalidSetup(format!(
+                    "StrideZero hiding requires ring dimension at least {required}, got {}",
+                    image.ring_dim,
+                )));
+            }
+        }
     }
     let max_difference = (1u128 << alphabet.log_basis) - 1;
     // Compare (sqrt(k) * max_difference)^k with q using integer arithmetic.
