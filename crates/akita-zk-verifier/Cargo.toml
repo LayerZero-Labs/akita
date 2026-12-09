@@ -1,0 +1,38 @@
+[package]
+name = "akita-zk-verifier"
+version = "0.1.0"
+edition = "2021"
+rust-version.workspace = true
+license = "Apache-2.0 OR MIT"
+description = "Verifier for the Akita ZK polynomial commitment scheme"
+repository = "https://github.com/LayerZero-Labs/akita"
+readme = "../../README.md"
+
+[dependencies]
+akita-algebra = { version = "0.1.0", path = "../akita-algebra" }
+akita-challenges = { version = "0.1.0", path = "../akita-challenges" }
+akita-config = { version = "0.1.0", path = "../akita-config" }
+akita-error = { version = "0.1.0", path = "../akita-error" }
+akita-params = { version = "0.1.0", path = "../akita-params" }
+akita-projection = { version = "0.1.0", path = "../akita-projection", default-features = false }
+akita-serialization = { version = "0.1.0", path = "../akita-serialization" }
+akita-transcript = { version = "0.1.0", path = "../akita-transcript" }
+akita-types = { version = "0.1.0", path = "../akita-types" }
+akita-verifier = { version = "0.1.0", path = "../akita-verifier" }
+jolt-field = { version = "=0.1.0", git = "https://github.com/a16z/jolt", rev = "aa6b9bd24272057680699bda07dbe7c2efd7ba0d", default-features = false, features = [
+  "asm",
+  "solinas",
+] }
+jolt-transcript = { version = "=0.1.0", git = "https://github.com/a16z/jolt", rev = "aa6b9bd24272057680699bda07dbe7c2efd7ba0d", default-features = false }
+jolt-zk = { version = "=0.1.0", git = "https://github.com/a16z/jolt", rev = "aa6b9bd24272057680699bda07dbe7c2efd7ba0d", default-features = false }
+spongefish = { version = "=0.8.0", default-features = false }
+akita-zk-common.workspace = true
+
+rayon = { version = "1.10", optional = true }
+
+[features]
+default = ["parallel"]
+parallel = ["dep:rayon", "akita-zk-common/parallel", "akita-verifier/parallel"]
+
+[lints]
+workspace = true

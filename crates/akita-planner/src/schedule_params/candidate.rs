@@ -37,7 +37,7 @@ pub(crate) enum LevelMasking {
     /// randomness, every group's fold response is one-shot and sized for the
     /// carried target, and it uses the ℓ∞ route, the quotient relation, and
     /// base 8. A setup prefix it consumes (when allowed by
-    /// [`akita_params::WhiteoutConfig::allows_setup_prefix_at`]) is public and
+    /// [`akita_params::AkitaZkConfig::allows_setup_prefix_at`]) is public and
     /// carries no randomness.
     Masked {
         target: FoldFailureTarget,
@@ -47,14 +47,14 @@ pub(crate) enum LevelMasking {
     /// (`d_A = d_B = config.residual_ring_dimension()`, one outer slice, base
     /// 16, hidden by `r_a`, Σ-binding for `config.response_digits()`) and
     /// consumes no setup prefix, so the cut runs no Stage 3.
-    AfterCut(akita_params::WhiteoutConfig),
+    AfterCut(akita_params::AkitaZkConfig),
 }
 
 impl LevelMasking {
     /// The masking of fold `level` under `zk`, folding `witness_groups`
     /// groups that carry witness data.
     pub(crate) fn at(
-        zk: Option<akita_params::whiteout::ZkOpeningSchedule>,
+        zk: Option<akita_params::zk::ZkOpeningSchedule>,
         level: usize,
         witness_groups: usize,
     ) -> Result<Self, AkitaError> {
@@ -83,7 +83,7 @@ impl LevelMasking {
         }
     }
 
-    pub(crate) const fn residual_config(self) -> Option<akita_params::WhiteoutConfig> {
+    pub(crate) const fn residual_config(self) -> Option<akita_params::AkitaZkConfig> {
         match self {
             Self::AfterCut(config) => Some(config),
             Self::Clear | Self::Masked { .. } => None,
@@ -159,8 +159,8 @@ pub(super) struct OuterCommitmentCandidateRequest<'a> {
     inner_output_rank: usize,
     hiding: bool,
     /// The residual commitment after a zero-knowledge cut: B is priced at its
-    /// Σ-binding rank for this [`akita_params::WhiteoutConfig`] too.
-    sigma_binding: Option<akita_params::WhiteoutConfig>,
+    /// Σ-binding rank for this [`akita_params::AkitaZkConfig`] too.
+    sigma_binding: Option<akita_params::AkitaZkConfig>,
 }
 
 /// Hiding-randomness columns for an image of `rows` rings of `ring_dim`
@@ -171,14 +171,14 @@ fn hiding_columns(
     modulus: akita_params::SisModulusProfileId,
     log_basis: u32,
 ) -> Result<usize, AkitaError> {
-    akita_params::whiteout::hiding_randomness_columns(
-        akita_params::whiteout::HiddenImage {
+    akita_params::zk::hiding_randomness_columns(
+        akita_params::zk::HiddenImage {
             rows,
             ring_dim,
             modulus,
-            hidden: akita_params::whiteout::HiddenRows::None,
+            hidden: akita_params::zk::HiddenRows::None,
         },
-        akita_params::whiteout::DigitAlphabet { log_basis },
+        akita_params::zk::DigitAlphabet { log_basis },
     )
 }
 
@@ -188,7 +188,7 @@ fn sigma_bound_linf_matrix<M>(
     key: akita_params::SisTableKey,
     width: usize,
     floor_rank: usize,
-    config: akita_params::WhiteoutConfig,
+    config: akita_params::AkitaZkConfig,
     build: impl Fn(akita_params::SisTableKey, usize, usize) -> Result<M, AkitaError>,
 ) -> Result<Option<M>, AkitaError> {
     let Some(binding) = config.residual_sigma_binding_min_rank(
@@ -206,7 +206,7 @@ fn sigma_bound_linf_matrix<M>(
 /// the ℓ2 route is not a candidate.
 pub(crate) fn sigma_bound_inner_matrix(
     matrix: InnerCommitMatrixParams,
-    config: akita_params::WhiteoutConfig,
+    config: akita_params::AkitaZkConfig,
 ) -> Result<Option<InnerCommitMatrixParams>, AkitaError> {
     let akita_params::InnerCommitSecurityRoute::Linf(key) = matrix.security_route() else {
         return Ok(None);

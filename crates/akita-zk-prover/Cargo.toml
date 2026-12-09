@@ -1,0 +1,60 @@
+[package]
+name = "akita-zk-prover"
+version = "0.1.0"
+edition = "2021"
+rust-version.workspace = true
+license = "Apache-2.0 OR MIT"
+description = "Prover for the Akita ZK polynomial commitment scheme"
+repository = "https://github.com/LayerZero-Labs/akita"
+readme = "../../README.md"
+
+[dependencies]
+akita-algebra = { version = "0.1.0", path = "../akita-algebra" }
+akita-challenges = { version = "0.1.0", path = "../akita-challenges", features = [
+  "prover",
+] }
+akita-config = { version = "0.1.0", path = "../akita-config" }
+akita-constant-time = { version = "0.1.0", path = "../akita-constant-time" }
+akita-error = { version = "0.1.0", path = "../akita-error" }
+akita-params = { version = "0.1.0", path = "../akita-params" }
+akita-projection = { version = "0.1.0", path = "../akita-projection", default-features = false }
+akita-prover = { version = "0.1.0", path = "../akita-prover" }
+akita-serialization = { version = "0.1.0", path = "../akita-serialization" }
+akita-transcript = { version = "0.1.0", path = "../akita-transcript", features = [
+  "prover",
+] }
+akita-types = { version = "0.1.0", path = "../akita-types", features = [
+  "prover",
+] }
+jolt-field = { version = "=0.1.0", git = "https://github.com/a16z/jolt", rev = "aa6b9bd24272057680699bda07dbe7c2efd7ba0d", default-features = false, features = [
+  "asm",
+  "solinas",
+] }
+jolt-transcript = { version = "=0.1.0", git = "https://github.com/a16z/jolt", rev = "aa6b9bd24272057680699bda07dbe7c2efd7ba0d", default-features = false, features = [
+  "prover-grinding",
+] }
+jolt-zk = { version = "=0.1.0", git = "https://github.com/a16z/jolt", rev = "aa6b9bd24272057680699bda07dbe7c2efd7ba0d", default-features = false, features = [
+  "masking-prover",
+] }
+rand_chacha = { version = "0.3" }
+rand_core = "0.6"
+rayon = { version = "1.10", optional = true }
+spongefish = { version = "=0.8.0", default-features = false }
+thiserror = "2"
+zeroize = { version = "1.8", default-features = false, features = ["alloc"] }
+akita-zk-common.workspace = true
+
+[features]
+default = ["parallel", "simd"]
+parallel = [
+  "dep:rayon",
+  "akita-zk-common/parallel",
+  "akita-projection/parallel",
+  "akita-prover/parallel",
+  "akita-types/parallel",
+  "jolt-field/parallel",
+]
+simd = ["akita-projection/simd"]
+
+[lints]
+workspace = true

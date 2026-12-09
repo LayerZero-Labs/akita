@@ -1,0 +1,93 @@
+[package]
+name = "akita-zk"
+version = "0.1.0"
+edition = "2021"
+rust-version.workspace = true
+license = "Apache-2.0 OR MIT"
+description = "Statistical zero-knowledge polynomial commitments for Akita and Jolt"
+repository = "https://github.com/LayerZero-Labs/akita"
+readme = "../../README.md"
+
+[dependencies]
+akita-params = { version = "0.1.0", path = "../akita-params" }
+akita-config = { version = "0.1.0", path = "../akita-config", optional = true }
+akita-types = { version = "0.1.0", path = "../akita-types", optional = true }
+akita-prover = { version = "0.1.0", path = "../akita-prover", optional = true }
+akita-verifier = { version = "0.1.0", path = "../akita-verifier", optional = true }
+jolt-field = { version = "=0.1.0", git = "https://github.com/a16z/jolt", rev = "aa6b9bd24272057680699bda07dbe7c2efd7ba0d", default-features = false, features = [
+  "asm",
+  "solinas",
+] }
+jolt-transcript = { version = "=0.1.0", git = "https://github.com/a16z/jolt", rev = "aa6b9bd24272057680699bda07dbe7c2efd7ba0d", default-features = false }
+jolt-zk = { version = "=0.1.0", git = "https://github.com/a16z/jolt", rev = "aa6b9bd24272057680699bda07dbe7c2efd7ba0d", default-features = false }
+rand_core = { version = "0.6", optional = true }
+akita-serialization = { version = "0.1.0", path = "../akita-serialization", optional = true }
+akita-transcript = { version = "0.1.0", path = "../akita-transcript", optional = true }
+akita-zk-common.workspace = true
+akita-zk-prover = { workspace = true, optional = true }
+akita-zk-verifier.workspace = true
+
+[dev-dependencies]
+akita-cpu-backend = { version = "0.1.0", path = "../akita-cpu-backend" }
+akita-pcs = { version = "0.1.0", path = "../akita-pcs" }
+akita-planner = { version = "0.1.0", path = "../akita-planner" }
+rand_chacha = "0.3"
+akita-algebra = { version = "0.1.0", path = "../akita-algebra" }
+akita-challenges = { version = "0.1.0", path = "../akita-challenges" }
+akita-constant-time = { version = "0.1.0", path = "../akita-constant-time" }
+akita-error = { version = "0.1.0", path = "../akita-error" }
+akita-projection = { version = "0.1.0", path = "../akita-projection" }
+akita-serialization = { version = "0.1.0", path = "../akita-serialization" }
+akita-transcript = { version = "0.1.0", path = "../akita-transcript" }
+rand_core = "0.6"
+rayon = "1.10"
+serde = { version = "1", features = ["derive"] }
+shake = { version = "0.1.0", default-features = false }
+spongefish = { version = "=0.8.0", default-features = false }
+
+zeroize = { version = "1.8", default-features = false, features = ["alloc"] }
+
+[features]
+default = ["std", "prover", "parallel", "simd"]
+std = ["akita-zk-common/std"]
+prover = [
+  "std",
+  "dep:akita-zk-prover",
+  "dep:akita-prover",
+  "dep:akita-verifier",
+  "dep:akita-config",
+  "dep:akita-types",
+  "dep:rand_core",
+  "dep:akita-serialization",
+  "dep:akita-transcript",
+  "jolt-zk/masking-prover",
+  "jolt-transcript/prover-grinding",
+]
+parallel = [
+  "std",
+  "akita-zk-common/parallel",
+  "akita-zk-prover?/parallel",
+  "akita-zk-verifier/parallel",
+  "akita-prover?/parallel",
+  "akita-verifier?/parallel",
+]
+simd = ["akita-zk-prover?/simd"]
+
+[[test]]
+name = "akita_zk_e2e"
+required-features = ["prover"]
+
+[[test]]
+name = "engine"
+required-features = ["prover"]
+
+[[test]]
+name = "standalone_bench"
+required-features = ["prover"]
+
+[[example]]
+name = "standalone_bench"
+required-features = ["prover"]
+
+[lints]
+workspace = true

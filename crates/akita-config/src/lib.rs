@@ -215,7 +215,7 @@ impl<Cfg: CommitmentConfig> TrustedScheduleCatalog<Cfg> {
 
     /// Build a catalog of `rows` admitted as `Cfg` admits them
     /// ([`schedule_admission_of`]): clear rows for a clear configuration, and
-    /// rows that pass [`akita_params::whiteout::ZkOpeningSchedule::admit`]
+    /// rows that pass [`akita_params::zk::ZkOpeningSchedule::admit`]
     /// against `Cfg`'s committed-source contract for a zero-knowledge one.
     ///
     /// # Errors

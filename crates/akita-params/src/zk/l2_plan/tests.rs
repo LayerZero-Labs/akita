@@ -1,0 +1,134 @@
+use super::*;
+
+/// Headline operating-point input approximating `T = 2^24, k = 3` from
+/// `whiteout-l2-option-a-params.md` Table 1A.
+fn headline_k3_input(alpha: u32, ring_dimension: Option<usize>) -> AkitaZkL2Input {
+    AkitaZkL2Input {
+        modulus: SisModulusProfileId::Q128Offset6A23801F,
+        rej1_alpha: alpha,
+        ring_dimension,
+        residual_witness_priv_len: 1_736_324,
+        residual_witness_pub_len: 0,
+        residual_witness_abs_bound: 8,
+        residual_block_count: 13,
+        residual_block_cells: 131_072,
+        residual_pub_block_count: 0,
+        min_inner_rows: 256,
+        outer_slices: 1,
+        outer_digits: 32,
+        outer_digit_abs_bound: 8,
+        pad_cells: 24_576,
+        const_ops_cells: 16 * 16 * 64,
+        const_ops_l2_sq: 16 * 16 * 128 * 128,
+        challenge_op_norm: DEFAULT_CHALLENGE_OP_NORM,
+        weak_opening_factor: DEFAULT_WEAK_OPENING_FACTOR,
+        projection_honest_abort_bits: DEFAULT_PROJECTION_HONEST_ABORT_BITS,
+        box_cap_failure_bits: DEFAULT_BOX_CAP_FAILURE_BITS,
+    }
+}
+
+#[test]
+fn auto_dimension_selects_d256_for_headline_k3_points() {
+    // alpha = 16 -> 3 x R_256 (768 rows beats 2 x R_512 = 1024 rows)
+    let plan16 = AkitaZkL2Plan::select(&headline_k3_input(16, None)).unwrap();
+    assert_eq!(plan16.ring_dimension, 256);
+    assert_eq!((plan16.rank_a, plan16.rank_b, plan16.rank_p), (3, 3, 3));
+    assert_eq!(plan16.anchor_salt_columns, 97);
+    assert_eq!(plan16.pad_salt_columns, 105);
+    assert_eq!(plan16.projection.nu_z(), 22);
+    assert_eq!(plan16.projection.num_layers(), 3);
+    assert!(plan16.l_box_cap < 50_000_000);
+
+    // alpha = 32 -> 4 x R_256 (ties 2 x R_512 on 1024 rows, wins on smaller n_z and d)
+    let plan32 = AkitaZkL2Plan::select(&headline_k3_input(32, None)).unwrap();
+    assert_eq!(plan32.ring_dimension, 256);
+    assert_eq!((plan32.rank_a, plan32.rank_b, plan32.rank_p), (4, 4, 4));
+    assert_eq!(plan32.anchor_salt_columns, 129);
+    assert_eq!(plan32.pad_salt_columns, 137);
+    assert_eq!(plan32.projection.nu_z(), 22);
+    assert!(plan32.l_box_cap < 100_000_000);
+
+    // Explicit d = 512 enforces MIN_RESIDUAL_SIGMA_BINDING_RANK >= 2 -> 2 x R_512
+    let plan512 = AkitaZkL2Plan::select(&headline_k3_input(32, Some(512))).unwrap();
+    assert_eq!(plan512.ring_dimension, 512);
+    assert_eq!((plan512.rank_a, plan512.rank_b, plan512.rank_p), (2, 2, 2));
+    assert_eq!(plan512.anchor_salt_columns, 65);
+    assert_eq!(plan512.pad_salt_columns, 69);
+    assert_eq!(plan512.projection.nu_z(), 22);
+
+    // Explicit d = 128 also works (7 x R_128 at alpha = 32).
+    let plan128 = AkitaZkL2Plan::select(&headline_k3_input(32, Some(128))).unwrap();
+    assert_eq!(plan128.ring_dimension, 128);
+    assert!(plan128.rank_a >= 6 && plan128.rank_b >= 6 && plan128.rank_p >= 6);
+}
+
+#[test]
+fn small_synthetic_instance_selects_valid_plan() {
+    let input = AkitaZkL2Input {
+        modulus: SisModulusProfileId::Q128Offset6A23801F,
+        rej1_alpha: 16,
+        ring_dimension: None,
+        residual_witness_priv_len: 1024,
+        residual_witness_pub_len: 0,
+        residual_witness_abs_bound: 8,
+        residual_block_count: 1,
+        residual_block_cells: 1024,
+        residual_pub_block_count: 0,
+        min_inner_rows: 256,
+        outer_slices: 1,
+        outer_digits: 32,
+        outer_digit_abs_bound: 8,
+        pad_cells: 1024,
+        const_ops_cells: 1024,
+        const_ops_l2_sq: 16 * 128 * 128,
+        challenge_op_norm: DEFAULT_CHALLENGE_OP_NORM,
+        weak_opening_factor: DEFAULT_WEAK_OPENING_FACTOR,
+        projection_honest_abort_bits: 129,
+        box_cap_failure_bits: 40,
+    };
+    let plan = AkitaZkL2Plan::select(&input).unwrap();
+    assert!(matches!(plan.ring_dimension, 256 | 512));
+    assert!(plan.rank_a >= MIN_RESIDUAL_SIGMA_BINDING_RANK);
+    assert!(plan.rank_b >= MIN_RESIDUAL_SIGMA_BINDING_RANK);
+    assert!(plan.rank_p >= MIN_RESIDUAL_SIGMA_BINDING_RANK);
+    assert!(plan.n_z <= plan.projection.domain_len());
+}
+
+#[test]
+fn rejects_invalid_modulus_dimension_and_excessive_alpha() {
+    let mut bad_mod = headline_k3_input(16, None);
+    bad_mod.modulus = SisModulusProfileId::Q64Offset59;
+    assert!(matches!(
+        AkitaZkL2Plan::select(&bad_mod),
+        Err(AkitaError::InvalidSetup(_))
+    ));
+
+    let bad_dim = headline_k3_input(16, Some(64));
+    assert!(matches!(
+        AkitaZkL2Plan::select(&bad_dim),
+        Err(AkitaError::InvalidSetup(_))
+    ));
+
+    // Huge alpha blows past the 2^84 L2 SIS table ceiling and fails closed.
+    let huge_alpha = headline_k3_input(2048, None);
+    assert!(matches!(
+        AkitaZkL2Plan::select(&huge_alpha),
+        Err(AkitaError::InvalidSetup(_))
+    ));
+}
+
+#[test]
+fn exact_box_cap_and_private_public_split() {
+    // At sigma = 16 and n=3, ceil(log2(2*n)) = 3. The exact
+    // squared-cap argument is 355 * (3 + 40) before the square root.
+    let cap = gaussian_box_cap(16.0, 3, 40).unwrap();
+    assert_eq!(cap, 124);
+    assert!(gaussian_box_cap(MAX_GAUSSIAN_SIGMA, 1 << 26, 200).is_err());
+
+    let mut input = headline_k3_input(16, Some(256));
+    input.residual_witness_pub_len = 128;
+    let plan = AkitaZkL2Plan::select(&input).unwrap();
+    assert!(plan.h_priv_bound > 0);
+    assert!(plan.h_pub_bound > 0);
+    assert_eq!(plan.h_priv_bound + plan.h_pub_bound, plan.h_z_bound);
+}

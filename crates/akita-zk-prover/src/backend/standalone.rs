@@ -1,0 +1,185 @@
+use super::*;
+use crate::{commit_pads, PreparedCompression};
+use akita_config::CommitmentConfig;
+use akita_params::BasisMode;
+use akita_prover::{
+    prove_masked_prefix, CommitmentHandleMetadata, FoldResponseError, ProverBackend,
+    ResidualExportKernel, SelectedProverOpeningData, SetupPrefixProverRegistry,
+};
+use akita_serialization::AkitaSerialize;
+use akita_transcript::{new_prover_channel, ProtocolSiteId};
+use akita_types::{AkitaSetupDescriptor, AkitaSetupSeed, MaskedOpeningClaims};
+use jolt_field::{
+    AdditiveGroup, ExtField, Fold, MulBaseUnreduced, PseudoMersenne, Ring, Unreduced,
+};
+use jolt_zk::masking::{AffineRow, PadIndex};
+
+/// Per-stage prover timings for [`prove_standalone_zk_opening`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StandaloneZkOpeningTimingsNs {
+    /// Statistically hiding pad sampling, commitment, and 2-level compression.
+    pub pad_commit_ns: u64,
+    /// Masked Akita prefix (`0..=cut_level`).
+    pub masked_prefix_ns: u64,
+    /// Whiteout Σ-protocol + completion breakdown.
+    pub akita_zk: AkitaZkProveTimingsNs,
+}
+
+/// Prove a standalone Akita ZK polynomial opening end-to-end:
+///
+/// 1. Commit one-time pads via [`commit_pads`].
+/// 2. Mask the opening evaluation claims and absorb them into the transcript.
+/// 3. Run [`prove_masked_prefix`] through cut level `k` using the anchor setup's
+///    certified 2-level binary compressor for `cm(u_a)`.
+/// 4. Mask the auxiliary values, absorb them, finish the pad cursor, build the
+///    lowered [`ResidualRelation`], and run [`prove_with_timings`].
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub fn prove_standalone_zk_opening<Cfg, B, Pcs, R>(
+    domain: &[u8],
+    expanded_descriptor: &AkitaSetupDescriptor,
+    schedules: &akita_config::TrustedScheduleCatalog<Cfg>,
+    verifier_seed: &AkitaSetupSeed,
+    backend: &B,
+    prefixes: &SetupPrefixProverRegistry<AkitaZkField, B::CommitmentHandle>,
+    opening: SelectedProverOpeningData<'_, AkitaZkField, B::CommitmentHandle, AkitaZkField>,
+    evaluations: &[AkitaZkField],
+    pad_layout: &PadLayout,
+    akita_zk_setup: &AkitaZkSetup<AkitaZkField, Pcs>,
+    basis: BasisMode,
+    rng: &mut R,
+    replay: impl FnOnce(
+        &StandaloneZkPrefix<'_, AkitaZkField>,
+    ) -> Result<
+        (
+            ResidualRelation<AkitaZkField>,
+            AkitaZkResidualCommitment<AkitaZkField>,
+        ),
+        ZkError,
+    >,
+) -> Result<
+    (
+        StandaloneZkOpeningProof<AkitaZkField, Pcs::Commitment, Pcs::OpeningProof>,
+        StandaloneZkOpeningTimingsNs,
+    ),
+    ZkError,
+>
+where
+    Cfg: CommitmentConfig<Field = AkitaZkField, ExtField = AkitaZkField>,
+    AkitaZkField: CanonicalEncoding
+        + AkitaSerialize
+        + Unreduced
+        + PseudoMersenne
+        + Ring
+        + ExtField<AkitaZkField>
+        + Fold
+        + MulBaseUnreduced<AkitaZkField>
+        + 'static,
+    <AkitaZkField as Unreduced>::Wide: From<AkitaZkField> + AdditiveGroup,
+    B: ProverBackend<AkitaZkField, AkitaZkField>
+        + ResidualExportKernel<AkitaZkField, AkitaZkField>
+        + 'static,
+    B::CommitmentHandle: CommitmentHandleMetadata,
+    Pcs: CompletionPcsProver<AkitaZkField>,
+    R: RngCore + CryptoRng,
+{
+    use std::time::Instant;
+
+    let anchor_setup = akita_zk_setup
+        .anchor_setup()
+        .ok_or(ZkError::InvalidRelation {
+            reason: "standalone ZK opening requires an Akita residual anchor setup",
+        })?;
+    if anchor_setup.expanded().descriptor().setup_seed != expanded_descriptor.setup_seed
+        || anchor_setup.expanded().descriptor().setup_seed != *verifier_seed
+    {
+        return Err(ZkError::InvalidRelation {
+            reason: "Akita ZK tail and masked prefix use different public setup seeds",
+        });
+    }
+    prepare_prover(akita_zk_setup);
+    let compressor = PreparedCompression(anchor_setup.u_a_compression());
+    let mut timings = StandaloneZkOpeningTimingsNs::default();
+
+    // 1. Commit pads on the shared transcript.
+    let mut p_tr = new_prover_channel(domain);
+    let t0 = Instant::now();
+    let (mut pads, pad_commitment) =
+        commit_pads(akita_zk_setup.pad_setup(), pad_layout, &mut p_tr, rng)?;
+    timings.pad_commit_ns = t0.elapsed().as_nanos() as u64;
+
+    // 2. Mask polynomial evaluations and bind on the same transcript.
+    let (claim_slots, masked_evals) = pads.mask(evaluations)?;
+    let masked_openings: MaskedOpeningClaims<AkitaZkField> = masked_evals
+        .iter()
+        .enumerate()
+        .map(|(i, &m)| AffineRow::masked(m, PadIndex(claim_slots.start + i)))
+        .collect();
+    akita_transcript::public_extensions::<AkitaZkField, AkitaZkField, _>(
+        &mut p_tr,
+        ProtocolSiteId::default(),
+        &masked_evals,
+    )
+    .map_err(|e| ZkError::Whiteout(Box::new(e)))?;
+
+    // 3. Run masked Akita prefix through cut level k.
+    let t1 = Instant::now();
+    let (residual_opening, auxiliary) = prove_masked_prefix::<Cfg, _, _>(
+        expanded_descriptor,
+        schedules,
+        backend,
+        prefixes,
+        opening,
+        &masked_openings,
+        &mut pads,
+        &mut p_tr,
+        &compressor,
+        basis,
+    )
+    .map_err(|err| match err {
+        FoldResponseError::FoldOverflow { level } => ZkError::FoldOverflow { level },
+        FoldResponseError::Akita(e) => ZkError::Whiteout(Box::new(e)),
+    })?;
+    timings.masked_prefix_ns = t1.elapsed().as_nanos() as u64;
+
+    // 4. Mask auxiliary values, absorb them, and snapshot prefix NARG bytes.
+    let (_, masked_auxiliary) = pads.mask(&auxiliary)?;
+    akita_transcript::public_extensions::<AkitaZkField, AkitaZkField, _>(
+        &mut p_tr,
+        ProtocolSiteId::default(),
+        &masked_auxiliary,
+    )
+    .map_err(|e| ZkError::Whiteout(Box::new(e)))?;
+    let masked_prefix_narg = p_tr.narg_string().to_vec();
+
+    let prefix = StandaloneZkPrefix {
+        pad_commitment: &pad_commitment,
+        masked_evals: &masked_evals,
+        masked_prefix_narg: &masked_prefix_narg,
+        masked_auxiliary: &masked_auxiliary,
+    };
+    let (relation, residual_cm) = replay(&prefix)?;
+    let residual_wit = AkitaZkResidualWitness::from_residual_opening(residual_opening);
+
+    // 5. Run Whiteout Σ-protocol + two-group completion on the SAME live transcript `p_tr`!
+    let (akita_zk_proof, zk_timings) = prove_with_timings(
+        akita_zk_setup,
+        &relation,
+        pads,
+        &residual_cm,
+        &residual_wit,
+        &mut p_tr,
+        rng,
+    )?;
+    timings.akita_zk = zk_timings;
+
+    Ok((
+        StandaloneZkOpeningProof {
+            pad_commitment,
+            masked_evals,
+            masked_prefix_narg,
+            masked_auxiliary,
+            akita_zk_proof,
+        },
+        timings,
+    ))
+}

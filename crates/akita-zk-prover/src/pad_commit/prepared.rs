@@ -1,0 +1,63 @@
+use super::*;
+
+/// Signed-coordinate operations for the prepared pad matrix.
+pub trait ProverPad<F: Field> {
+    fn apply_a_p_i8(&self, witness: &[i8]) -> Result<Vec<F>, AkitaError>;
+    fn apply_a_p_i32(&self, witness: &[i32]) -> Result<Vec<F>, AkitaError>;
+    fn apply_l_i8(&self, salt: &[i8]) -> Result<[F; CHALLENGE_RING_DIM], AkitaError>;
+    fn apply_l_i32(&self, salt: &[i32]) -> Result<[F; CHALLENGE_RING_DIM], AkitaError>;
+}
+macro_rules! dispatch_pad_matrix {
+    ($matrix:expr, $apply:ident, $coords:expr) => {
+        match $matrix {
+            PadMatrixImpl::D128(matrix) => $apply(matrix, $coords),
+            PadMatrixImpl::D256(matrix) => $apply(matrix, $coords),
+            PadMatrixImpl::D512(matrix) => $apply(matrix, $coords),
+        }
+    };
+}
+impl<F: Field + CanonicalEncoding> ProverPad<F> for PadCommitmentSetup<F> {
+    fn apply_a_p_i8(&self, witness: &[i8]) -> Result<Vec<F>, AkitaError> {
+        dispatch_pad_matrix!(self.matrix(), apply_a_p, witness)
+    }
+
+    fn apply_a_p_i32(&self, witness: &[i32]) -> Result<Vec<F>, AkitaError> {
+        dispatch_pad_matrix!(self.matrix(), apply_a_p, witness)
+    }
+
+    fn apply_l_i8(&self, salt: &[i8]) -> Result<[F; CHALLENGE_RING_DIM], AkitaError> {
+        dispatch_pad_matrix!(self.matrix(), apply_l, salt)
+    }
+
+    fn apply_l_i32(&self, salt: &[i32]) -> Result<[F; CHALLENGE_RING_DIM], AkitaError> {
+        dispatch_pad_matrix!(self.matrix(), apply_l, salt)
+    }
+}
+fn apply_a_p<F: Field + CanonicalEncoding, T: ntt::CrtNttCoordinates, const D: usize>(
+    matrix: &PadMatrixFixed<F, D>,
+    witness: &[T],
+) -> Result<Vec<F>, AkitaError> {
+    let ntt = matrix.a_p_ntt();
+    apply_ring_matrix(
+        &ntt.rings,
+        matrix.rank_p,
+        matrix.total_cols,
+        &ntt.params,
+        witness,
+    )
+}
+fn apply_l<F: Field + CanonicalEncoding, T: ntt::CrtNttCoordinates, const D: usize>(
+    matrix: &PadMatrixFixed<F, D>,
+    salt: &[T],
+) -> Result<[F; CHALLENGE_RING_DIM], AkitaError> {
+    let ntt = matrix.a_extra_ntt();
+    let full = crate::secret::SecretFields::new(apply_ring_matrix(
+        &ntt.rings,
+        1,
+        matrix.salt_cols,
+        &ntt.params,
+        salt,
+    )?);
+    let stride = D / CHALLENGE_RING_DIM;
+    Ok(core::array::from_fn(|i| full[i * stride]))
+}

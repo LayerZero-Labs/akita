@@ -408,7 +408,7 @@ pub(crate) struct SuffixCtx<'a> {
 /// treats a setup prefix.
 #[derive(Clone, Copy)]
 pub(crate) struct ZkSearch {
-    pub(crate) schedule: akita_params::whiteout::ZkOpeningSchedule,
+    pub(crate) schedule: akita_params::zk::ZkOpeningSchedule,
     pub(crate) root_offload: RootOffload,
 }
 

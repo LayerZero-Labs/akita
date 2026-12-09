@@ -345,7 +345,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "akita-whiteout"
+name = "akita-zk"
 version = "0.1.0"
 dependencies = [
  "akita-algebra",
@@ -363,6 +363,9 @@ dependencies = [
  "akita-transcript",
  "akita-types",
  "akita-verifier",
+ "akita-zk-common",
+ "akita-zk-prover",
+ "akita-zk-verifier",
  "jolt-field",
  "jolt-transcript",
  "jolt-zk",
@@ -372,8 +375,76 @@ dependencies = [
  "serde",
  "shake",
  "spongefish",
+ "zeroize",
+]
+
+[[package]]
+name = "akita-zk-common"
+version = "0.1.0"
+dependencies = [
+ "akita-algebra",
+ "akita-challenges",
+ "akita-config",
+ "akita-error",
+ "akita-params",
+ "akita-projection",
+ "akita-serialization",
+ "akita-types",
+ "jolt-field",
+ "jolt-transcript",
+ "jolt-zk",
+ "rayon",
+ "serde",
+ "spongefish",
+]
+
+[[package]]
+name = "akita-zk-prover"
+version = "0.1.0"
+dependencies = [
+ "akita-algebra",
+ "akita-challenges",
+ "akita-config",
+ "akita-constant-time",
+ "akita-error",
+ "akita-params",
+ "akita-projection",
+ "akita-prover",
+ "akita-serialization",
+ "akita-transcript",
+ "akita-types",
+ "akita-zk-common",
+ "jolt-field",
+ "jolt-transcript",
+ "jolt-zk",
+ "rand_chacha 0.3.1",
+ "rand_core 0.6.4",
+ "rayon",
+ "spongefish",
  "thiserror",
  "zeroize",
+]
+
+[[package]]
+name = "akita-zk-verifier"
+version = "0.1.0"
+dependencies = [
+ "akita-algebra",
+ "akita-challenges",
+ "akita-config",
+ "akita-error",
+ "akita-params",
+ "akita-projection",
+ "akita-serialization",
+ "akita-transcript",
+ "akita-types",
+ "akita-verifier",
+ "akita-zk-common",
+ "jolt-field",
+ "jolt-transcript",
+ "jolt-zk",
+ "rayon",
+ "spongefish",
 ]
 
 [[package]]
