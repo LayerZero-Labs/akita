@@ -259,7 +259,7 @@ where
         session: &mut session_handle,
         field: std::marker::PhantomData,
     };
-    let (mut claim, equality_coordinates, leaf_weights) = prove_stage1_products::<F, E, _, _>(
+    let (mut claim, equality_coordinates) = prove_stage1_products::<F, E, _, _>(
         &mut steps,
         digit_range,
         equality_coordinates,
@@ -365,9 +365,10 @@ where
         (leaf.range_image, None)
     };
     let range_leaf = if norm_proof.is_none() && grinding.state_mut().masks() {
+        // Masked admission requires basis 8, which has no product stages.
         let leaf = akita_types::RangeLeaf::new(
             digit_range,
-            &digit_range.batch_leaf_polynomials(&leaf_weights, &digit_range.leaf_coeffs::<E>())?,
+            &digit_range.batch_leaf_polynomials(&[E::one()], &digit_range.leaf_coeffs::<E>())?,
         )?;
         akita_types::check_range_leaf(
             &mut jolt_transcript::ClearDomain,
@@ -444,15 +445,14 @@ where
 }
 
 /// Stage 1's product stages: each an eq-factored sumcheck, its child claims,
-/// and their batch. Returns the leaf's input claim, its equality point, and
-/// the last batch's weights on the leaf polynomials.
+/// and their batch. Returns the leaf's input claim and its equality point.
 fn prove_stage1_products<F, E, S, C>(
     steps: &mut S,
     plan: DigitRangePlan,
     mut equality_coordinates: Vec<E>,
     grinding: &mut ProverGrinding<'_, C>,
     level: u32,
-) -> Result<(E, Vec<E>, Vec<E>), AkitaError>
+) -> Result<(E, Vec<E>), AkitaError>
 where
     F: Field + CanonicalEncoding,
     E: ExtField<F> + ChallengeCodec,
@@ -461,7 +461,6 @@ where
 {
     let rounds = equality_coordinates.len();
     let mut claim = E::zero();
-    let mut leaf_weights = vec![E::one()];
     for stage_index in 0..plan.product_stage_arities().len() {
         let shape = plan
             .stage_shape(rounds, stage_index)
@@ -507,14 +506,13 @@ where
         )?;
         let weights = plan.interstage_batch_weights(gamma, child_claims.len());
         claim = plan.batch_claims(&weights, &child_claims)?;
-        leaf_weights.clone_from(&weights);
         steps.bind_batch_challenge(
             crate::backend::Stage1Transition::ProductBatch(stage_index),
             gamma,
         )?;
         equality_coordinates = challenges;
     }
-    Ok((claim, equality_coordinates, leaf_weights))
+    Ok((claim, equality_coordinates))
 }
 
 /// The L∞ range leaf's output claim, point, and range image.
