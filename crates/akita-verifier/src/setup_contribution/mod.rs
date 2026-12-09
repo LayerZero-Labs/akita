@@ -22,6 +22,7 @@
 //! dimensions onto one base ring dimension and fuses overlapping group views
 //! into one base-dimension scan.
 
+mod chunk_z;
 mod direct_scan;
 mod kernels;
 mod scan;

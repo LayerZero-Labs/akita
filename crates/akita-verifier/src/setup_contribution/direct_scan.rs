@@ -293,6 +293,17 @@ fn materialize_lifted_direct_scan_weights<E: Field>(
     };
     let evaluate_z = || {
         let _span = tracing::info_span!("setup_materialize_z_weights").entered();
+        if let Some(weights) = super::chunk_z::chunk_z_weights(
+            plan.relation_address().point(),
+            group.a_tensors(),
+            group.z_cols(),
+            group.a_relation_ratio(),
+            alpha,
+            plan.relation_address_geometry()
+                .relation_coefficient_block_len(),
+        )? {
+            return Ok(weights);
+        }
         plan.materialize_role_tensor_weights(
             group.a_relation_ratio(),
             group.a_tensors(),
