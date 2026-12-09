@@ -14,7 +14,7 @@ use crate::backend::{
 };
 use crate::SelectedProverOpeningData;
 use akita_config::TrustedScheduleCatalog;
-use akita_params::whiteout::{AdmittedZkSchedule, ResidualGeometry};
+use akita_params::zk::{AdmittedZkSchedule, ResidualGeometry};
 use akita_params::OpeningScheduleSelection;
 use akita_transcript::{CommitmentDigest, ProverChannel};
 use akita_types::zk::{ImageCompressor, SecretFieldVec};
@@ -63,7 +63,7 @@ pub struct ResidualOpening<F, E> {
     /// The hiding randomness `r_a`.
     pub r_a: Zeroizing<Vec<i8>>,
     /// Base-two logarithm of `r_a`'s alphabet
-    /// (`akita_params::whiteout::RESIDUAL_RANDOMNESS_LOG_BASIS`).
+    /// (`akita_params::zk::RESIDUAL_RANDOMNESS_LOG_BASIS`).
     pub r_a_log_basis: u32,
 }
 

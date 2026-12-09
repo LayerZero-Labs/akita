@@ -3,7 +3,7 @@ use std::sync::LazyLock;
 use akita_config::{policy_of, proof_optimized::fp128::OneHot, CommitmentConfig};
 use akita_error::AkitaError;
 use akita_params::sis::{CommittedSourceClass, CommittedSourceContract};
-use akita_params::whiteout::ZkOpeningSchedule;
+use akita_params::zk::ZkOpeningSchedule;
 use akita_params::{
     ChunkedWitnessCfg, CommittedGroupBatchProfile, FoldSchedule, PolynomialGroupLayout,
     ScheduleLookupKey,

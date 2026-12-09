@@ -900,13 +900,13 @@ pub(crate) fn derive_fold_candidates(
     if let Some(config) = masking.residual_config() {
         if request.dimensions.d_a() != request.dimensions.d_b()
             || request.dimensions.d_a() != config.residual_ring_dimension()
-            || request.log_basis_open != akita_params::whiteout::RESIDUAL_RANDOMNESS_LOG_BASIS
+            || request.log_basis_open != akita_params::zk::RESIDUAL_RANDOMNESS_LOG_BASIS
         {
             return Ok(Vec::new());
         }
     }
     let relation_domain = if masking.hiding() {
-        if request.log_basis_open != akita_params::whiteout::MASKED_LOG_BASIS {
+        if request.log_basis_open != akita_params::zk::MASKED_LOG_BASIS {
             return Ok(Vec::new());
         }
         match relation_domain {

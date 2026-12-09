@@ -11,7 +11,7 @@ use akita_config::{policy_of, CommitmentConfig, TrustedScheduleCatalog};
 use akita_cpu_backend::{CpuBackend, GroupContext, OneHotPoly};
 use akita_error::AkitaError;
 use akita_params::sis::CommittedSourceClass;
-use akita_params::whiteout::{WhiteoutConfig, ZkOpeningSchedule};
+use akita_params::zk::{AkitaZkConfig, ZkOpeningSchedule};
 use akita_params::{
     BasisMode, ChunkedWitnessCfg, CommittedGroupBatchProfile, PolynomialGroupLayout,
     ScheduleLookupKey,
@@ -257,7 +257,7 @@ fn masked_prefix_prove_verify_count_and_residual_roundtrip() {
         let chunking = ChunkedWitnessCfg::default_non_chunked();
         let policy = policy_of::<TestZkOneHot>(chunking);
         let source_contract = TestZkOneHot::committed_source_contract().unwrap();
-        let zk_cfg = WhiteoutConfig::new(2, 7, 80, 128).unwrap();
+        let zk_cfg = AkitaZkConfig::new(2, 7, 80, 128).unwrap();
         let zk_schedule = ZkOpeningSchedule::from_config(zk_cfg);
         let key = ScheduleLookupKey::single(PolynomialGroupLayout::new(NUM_VARS, NUM_POLYS));
         let planned = find_zk_schedule(
@@ -382,13 +382,13 @@ fn masked_prefix_prove_verify_count_and_residual_roundtrip() {
         }
 
         // Compute the residual commitment image length to build the cut compressor.
-        let admitted = akita_params::whiteout::AdmittedZkSchedule::new(
+        let admitted = akita_params::zk::AdmittedZkSchedule::new(
             resolved.schedule(),
             source_contract,
             TestZkOneHot::EXT_DEGREE,
         )
         .unwrap();
-        let geometry = akita_params::whiteout::ResidualGeometry::new(
+        let geometry = akita_params::zk::ResidualGeometry::new(
             admitted,
             <F as akita_pcs::CanonicalEncoding>::MODULUS_BITS,
         )

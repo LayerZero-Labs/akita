@@ -13,6 +13,10 @@ if [ "$#" -gt 0 ]; then
   forbidden=("$@")
 else
   case "${pkg}" in
+    akita-error)
+      # Shared protocol errors must stay below the rest of the Akita crates.
+      forbidden=(akita-algebra akita-challenges akita-config akita-cpu-backend akita-params akita-pcs akita-planner akita-prover akita-schedules akita-serialization akita-setup akita-sis-estimator akita-sumcheck akita-transcript akita-types akita-verifier)
+      ;;
     akita-params)
       forbidden=(akita-types akita-prover akita-verifier akita-cpu-backend akita-pcs akita-setup akita-config akita-schedules akita-planner)
       ;;

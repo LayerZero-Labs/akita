@@ -225,7 +225,7 @@ fn materialize_precommitted_group_for_open_basis(
     // A frozen precommit is committed before planning, so a masked root can
     // only use one whose hiding randomness admission accepts.
     if masking.hiding()
-        && group.profile.randomness_columns != akita_params::whiteout::b_randomness_columns(&group)?
+        && group.profile.randomness_columns != akita_params::zk::b_randomness_columns(&group)?
     {
         return Ok(None);
     }
@@ -562,18 +562,18 @@ pub fn find_schedule_for_test_relation_mode(
 }
 
 /// Plan a zero-knowledge schedule bound to `zk`'s validated
-/// [`akita_params::WhiteoutConfig`].
+/// [`akita_params::AkitaZkConfig`].
 ///
 /// At every masked level (`0..=zk.cut_level()`), the planner sizes each group's
-/// fold digits for [`akita_params::whiteout::ZkOpeningSchedule::fold_failure_target`]
+/// fold digits for [`akita_params::zk::ZkOpeningSchedule::fold_failure_target`]
 /// with no modeled cap, gives the level's witness-carrying B slices and its D
 /// image hiding randomness sized by
-/// [`akita_params::whiteout::hiding_randomness_columns`], and admits only the
+/// [`akita_params::zk::hiding_randomness_columns`], and admits only the
 /// ℓ∞ route. At the residual level (`zk.cut_level() + 1`), it selects uniform
 /// ring dimension `zk.residual_ring_dimension()`, raw payload, single outer
 /// slice, base-16 hiding randomness `r_a`, and Σ-binding ranks for
 /// `zk.response_digits()`. The result carries `zk` and passes
-/// [`akita_params::whiteout::ZkOpeningSchedule::admit`].
+/// [`akita_params::zk::ZkOpeningSchedule::admit`].
 ///
 /// The search prices every fold response at the clear nonce width, so it may
 /// rank candidates by up to two nonce bytes per masked level more than the
@@ -584,7 +584,7 @@ pub fn find_zk_schedule(
     precommitted_source_contracts: &[CommittedSourceContract],
     policy: &PlannerPolicy,
     ring_challenge_config: impl Fn(usize) -> Result<akita_challenges::SparseChallengeConfig, AkitaError>,
-    zk: akita_params::whiteout::ZkOpeningSchedule,
+    zk: akita_params::zk::ZkOpeningSchedule,
 ) -> Result<PlannedFoldSchedule, AkitaError> {
     find_zk_schedule_with(
         key,
@@ -614,7 +614,7 @@ pub fn find_zk_schedule_offloading_the_root_for_test(
     precommitted_source_contracts: &[CommittedSourceContract],
     policy: &PlannerPolicy,
     ring_challenge_config: impl Fn(usize) -> Result<akita_challenges::SparseChallengeConfig, AkitaError>,
-    zk: akita_params::whiteout::ZkOpeningSchedule,
+    zk: akita_params::zk::ZkOpeningSchedule,
 ) -> Result<PlannedFoldSchedule, AkitaError> {
     find_zk_schedule_with(
         key,
@@ -648,7 +648,7 @@ fn find_zk_schedule_with(
             ..ScheduleSearchOptions::canonical()
         },
     )?;
-    akita_params::whiteout::ZkOpeningSchedule::admit(
+    akita_params::zk::ZkOpeningSchedule::admit(
         &planned.schedule,
         final_source_contract,
         policy.claim_ext_degree,

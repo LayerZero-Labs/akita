@@ -1,8 +1,8 @@
 use akita_config::{proof_optimized::fp128::OneHot, CommitmentConfig, RecursiveCommitmentConfig};
 use akita_error::AkitaError;
-use akita_params::whiteout::{
-    b_randomness_columns, d_randomness_columns, AdmittedZkSchedule, ResidualGeometry,
-    WhiteoutConfig, ZkOpeningSchedule, MASKED_LOG_BASIS, RESIDUAL_RANDOMNESS_LOG_BASIS,
+use akita_params::zk::{
+    b_randomness_columns, d_randomness_columns, AdmittedZkSchedule, AkitaZkConfig,
+    ResidualGeometry, ZkOpeningSchedule, MASKED_LOG_BASIS, RESIDUAL_RANDOMNESS_LOG_BASIS,
 };
 use akita_params::{
     derive_transcript_grinding_plan_from_public_shape, CommitmentPayloadMode, CommitmentSliceCount,
@@ -18,15 +18,15 @@ use crate::planner::{find_zk_schedule, find_zk_schedule_offloading_the_root_for_
 use super::fixtures::{catalog_row, zk_policy_for};
 
 #[test]
-fn plans_and_admits_default_and_alternate_whiteout_configs() {
+fn plans_and_admits_default_and_alternate_zk_configs() {
     let policy = zk_policy_for::<OneHot>();
     let source = OneHot::committed_source_contract().unwrap();
     let key = ScheduleLookupKey::single(PolynomialGroupLayout::singleton(24));
     let configs = [
-        WhiteoutConfig::DEFAULT,
-        WhiteoutConfig::new(2, 7, 80, 128).unwrap(),
-        WhiteoutConfig::new(2, 8, 512, 256).unwrap(),
-        WhiteoutConfig::new(3, 8, 80, 256).unwrap(),
+        AkitaZkConfig::DEFAULT,
+        AkitaZkConfig::new(2, 7, 80, 128).unwrap(),
+        AkitaZkConfig::new(2, 8, 512, 256).unwrap(),
+        AkitaZkConfig::new(3, 8, 80, 256).unwrap(),
     ];
 
     let mut descriptors = Vec::new();
@@ -151,7 +151,7 @@ fn plans_and_admits_default_and_alternate_whiteout_configs() {
         descriptors.push(schedule.canonical_descriptor_bytes());
     }
 
-    // Distinct WhiteoutConfig parameters yield distinct descriptors.
+    // Distinct AkitaZkConfig parameters yield distinct descriptors.
     let unique: std::collections::BTreeSet<_> = descriptors.iter().collect();
     assert_eq!(unique.len(), configs.len());
 }
@@ -201,11 +201,11 @@ fn zk_schedule_with_forced_root_offload_keeps_setup_prefix_unmasked() {
 
     // (b) A setup prefix consumed at `cut_level` and (c) at `cut_level + 1`
     // are both rejected by standalone admission and catalog admission.
-    let cut = WhiteoutConfig::DEFAULT.cut_level() as usize;
+    let cut = AkitaZkConfig::DEFAULT.cut_level() as usize;
     let zero_rand_prefix = *prefix;
     assert_eq!(zero_rand_prefix.profile.randomness_columns, 0);
 
-    for (label, recursive_index, expect_whiteout_in_catalog) in
+    for (label, recursive_index, expect_zk_in_catalog) in
         [("cut_level", cut - 1, true), ("cut_level + 1", cut, false)]
     {
         let mut mutated = planned.schedule.clone();
@@ -238,7 +238,7 @@ fn zk_schedule_with_forced_root_offload_keeps_setup_prefix_unmasked() {
             ScheduleAdmission::ZeroKnowledge(source),
         )
         .expect_err("forbidden cut-boundary setup prefix must fail catalog admission");
-        if expect_whiteout_in_catalog {
+        if expect_zk_in_catalog {
             assert!(
                 matches!(catalog_err, AkitaError::InvalidSetup(ref msg) if msg.contains("forbidden zero-knowledge cut boundary")),
                 "{label}: unexpected catalog error {catalog_err:?}"
@@ -259,7 +259,7 @@ fn zk_schedule_estimate_matches_bound_grinding_plan_and_expanded_estimator() {
     let key = ScheduleLookupKey::single(PolynomialGroupLayout::singleton(24));
 
     for cut_level in [2, 3] {
-        let cfg = WhiteoutConfig::new(cut_level, 7, 80, 128).unwrap();
+        let cfg = AkitaZkConfig::new(cut_level, 7, 80, 128).unwrap();
         let planned = find_zk_schedule(
             &key,
             source,

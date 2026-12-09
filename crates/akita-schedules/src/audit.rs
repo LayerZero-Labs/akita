@@ -541,7 +541,7 @@ fn audit_terminal(
 
 /// Which rows a catalog admits: a clear catalog admits only clear rows, and a
 /// zero-knowledge catalog only rows that pass
-/// [`akita_params::whiteout::ZkOpeningSchedule::admit`] for its root source.
+/// [`akita_params::zk::ZkOpeningSchedule::admit`] for its root source.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScheduleAdmission {
     /// Clear rows only: no zero-knowledge cut and no hiding randomness.
@@ -591,7 +591,7 @@ pub(crate) fn audit_resolved_schedule(
             ));
         }
         (ScheduleAdmission::ZeroKnowledge(root_source), Some(_)) => {
-            akita_params::whiteout::ZkOpeningSchedule::admit(
+            akita_params::zk::ZkOpeningSchedule::admit(
                 schedule,
                 root_source,
                 policy.claim_ext_degree,

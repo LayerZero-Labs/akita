@@ -13,7 +13,7 @@ use crate::masked::{
 use crate::AkitaVerifier;
 use akita_config::CommitmentConfig;
 use akita_error::AkitaError;
-use akita_params::whiteout::{AdmittedZkSchedule, ResidualGeometry};
+use akita_params::zk::{AdmittedZkSchedule, ResidualGeometry};
 use akita_params::BasisMode;
 use akita_serialization::{AkitaSerialize, Valid};
 use akita_transcript::{PrivateProofChannel, VerifierChannel};
