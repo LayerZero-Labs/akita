@@ -412,13 +412,13 @@ pub struct FoldSchedule {
     pub recursive_folds: Vec<FoldParams>,
     pub terminal: TerminalFoldParams,
     /// Zero-knowledge cut: `Some` masks the levels up to its cut and binds the
-    /// validated [`crate::whiteout::WhiteoutConfig`]. Clear schedules carry
+    /// validated [`crate::zk::AkitaZkConfig`]. Clear schedules carry
     /// `None`, which neither the text artifact encoding nor the descriptor
     /// bytes record.
     ///
     /// Extension seam: Whiteout zero knowledge (akita#120).
     #[serde(default)]
-    pub zk: Option<crate::whiteout::ZkOpeningSchedule>,
+    pub zk: Option<crate::zk::ZkOpeningSchedule>,
 }
 
 /// Text formats omit a clear schedule's `zk`, so clear JSON catalog rows keep

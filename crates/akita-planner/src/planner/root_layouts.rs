@@ -26,8 +26,7 @@ impl PreparedRootFinalGroup {
         dimensions.validate_role_projection()?;
         // A masked root opens every group at base 8; admission refuses anything
         // else.
-        if masking.hiding() && candidate_log_basis_open != akita_params::whiteout::MASKED_LOG_BASIS
-        {
+        if masking.hiding() && candidate_log_basis_open != akita_params::zk::MASKED_LOG_BASIS {
             return Ok(Self {
                 candidates_by_split: Vec::new(),
                 opening_batch: key.opening_layout()?,

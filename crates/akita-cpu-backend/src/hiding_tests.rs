@@ -18,9 +18,7 @@ use akita_config::proof_optimized::fp64;
 use akita_config::CommitmentConfig;
 use akita_error::AkitaError;
 use akita_params::{
-    whiteout::{
-        hiding_randomness_columns, DigitAlphabet, HiddenImage, HiddenRows, MASKED_LOG_BASIS,
-    },
+    zk::{hiding_randomness_columns, DigitAlphabet, HiddenImage, HiddenRows, MASKED_LOG_BASIS},
     GadgetDigits, GroupCommitPhaseParams, OpeningClaimsLayout, OuterCommitMatrixParams,
     ScheduleLookupKey, SetupMatrixCapacity, SisMatrixRole,
 };
@@ -426,7 +424,7 @@ fn clear_commitment_stays_deterministic_and_draws_no_coins() {
             let err = sourceless_executor.execute_full_via_outer_image(
                 &os_backend,
                 hiding_profile,
-                Some(akita_params::whiteout::MASKED_LOG_BASIS),
+                Some(akita_params::zk::MASKED_LOG_BASIS),
                 &sources,
                 None,
             );

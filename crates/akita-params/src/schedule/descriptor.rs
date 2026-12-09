@@ -26,7 +26,7 @@ impl FoldSchedule {
         bytes: &mut Vec<u8>,
         mut folds: impl ExactSizeIterator<Item = FoldScheduleDescriptorStep<'a>>,
         terminal: &TerminalFoldParams,
-        zk: Option<crate::whiteout::ZkOpeningSchedule>,
+        zk: Option<crate::zk::ZkOpeningSchedule>,
     ) -> Result<(), AkitaError> {
         let root = folds.next().ok_or_else(|| {
             AkitaError::UnsupportedSchedule(
@@ -109,9 +109,9 @@ impl FoldSchedule {
 }
 
 /// A zero-knowledge schedule appends a tag and all four validated
-/// [`crate::whiteout::WhiteoutConfig`] parameters after the terminal fold; a
+/// [`crate::zk::AkitaZkConfig`] parameters after the terminal fold; a
 /// clear schedule appends nothing, so its bytes are unchanged.
-fn append_zk_descriptor_bytes(bytes: &mut Vec<u8>, zk: Option<crate::whiteout::ZkOpeningSchedule>) {
+fn append_zk_descriptor_bytes(bytes: &mut Vec<u8>, zk: Option<crate::zk::ZkOpeningSchedule>) {
     if let Some(zk) = zk {
         let cfg = zk.config();
         bytes.push(ZK_CUT_DESCRIPTOR_TAG);

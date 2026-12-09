@@ -1,6 +1,6 @@
 use akita_config::{proof_optimized::fp128::OneHot, CommitmentConfig};
 use akita_error::AkitaError;
-use akita_params::whiteout::{WhiteoutConfig, ZkOpeningSchedule, MASKED_LOG_BASIS};
+use akita_params::zk::{AkitaZkConfig, ZkOpeningSchedule, MASKED_LOG_BASIS};
 use akita_schedules::{ScheduleAdmission, ValidatedScheduleCatalog};
 
 use super::fixtures::{catalog_row, zk_policy_for, DEFAULT_ZK_SCHEDULE};
@@ -39,7 +39,7 @@ fn admit_rejects_tampered_zk_schedules() {
     // Residual ring dimension mismatch rejected.
     let mut wrong_dim = zk.clone();
     wrong_dim.zk = Some(ZkOpeningSchedule::from_config(
-        WhiteoutConfig::new(3, 7, 80, 256).unwrap(),
+        AkitaZkConfig::new(3, 7, 80, 256).unwrap(),
     ));
     assert!(ZkOpeningSchedule::admit(&wrong_dim, source, 1).is_err());
 
@@ -60,7 +60,7 @@ fn admission_and_catalog_reject_narrowed_residual_inner_log_basis() {
     let source = OneHot::committed_source_contract().unwrap();
     // Narrow ONLY the residual inner `log_basis` from 3 to 2, leaving
     // `num_digits = 1`, matrix widths, and Σ-binding ranks valid.
-    let cut = WhiteoutConfig::DEFAULT.cut_level() as usize;
+    let cut = AkitaZkConfig::DEFAULT.cut_level() as usize;
     let mut narrowed = DEFAULT_ZK_SCHEDULE.clone();
     let residual_own = narrowed.recursive_folds[cut].params.own_group_mut();
     assert_eq!(residual_own.profile.inner.digits.num_digits, 1);

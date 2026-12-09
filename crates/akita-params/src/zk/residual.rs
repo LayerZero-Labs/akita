@@ -1,6 +1,6 @@
 //! Residual commitment geometry at a zero-knowledge schedule's cut.
 
-use super::{AdmittedZkSchedule, WhiteoutConfig};
+use super::{AdmittedZkSchedule, AkitaZkConfig};
 use crate::{GadgetDigits, GroupCommitPhaseParams};
 use akita_error::AkitaError;
 use core::ops::Range;
@@ -11,7 +11,7 @@ use core::ops::Range;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ResidualGeometry {
     /// Validated Whiteout configuration bound by the admitted schedule.
-    pub config: WhiteoutConfig,
+    pub config: AkitaZkConfig,
     /// The last masked level (`config.cut_level()`).
     pub cut_level: u32,
     /// Base-two logarithm of `w_k`'s canonical balanced alphabet

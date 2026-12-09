@@ -1,7 +1,7 @@
 use akita_config::{proof_optimized::fp128::OneHot, CommitmentConfig, TrustedScheduleCatalog};
 use akita_error::AkitaError;
 use akita_params::sis::{CommittedSourceClass, CommittedSourceContract};
-use akita_params::whiteout::{WhiteoutConfig, ZkOpeningSchedule};
+use akita_params::zk::{AkitaZkConfig, ZkOpeningSchedule};
 use akita_schedules::{ScheduleAdmission, ValidatedScheduleCatalog};
 
 use super::fixtures::{
@@ -37,7 +37,7 @@ fn catalog_admission_separates_clear_and_zk_and_roundtrips_artifacts() {
     // Changing only `rej1_alpha` changes canonical descriptor bytes.
     let mut alt_alpha = zk.clone();
     alt_alpha.zk = Some(ZkOpeningSchedule::from_config(
-        WhiteoutConfig::new(3, 7, 160, 128).unwrap(),
+        AkitaZkConfig::new(3, 7, 160, 128).unwrap(),
     ));
     assert_ne!(
         zk.canonical_descriptor_bytes(),

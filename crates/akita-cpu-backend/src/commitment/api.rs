@@ -387,7 +387,7 @@ where
             // and certified B bound against that alphabet and setup field
             // before publishing any commitment.
             let randomness_log_basis = if commit_params.randomness_columns != 0 {
-                let open_log_basis = akita_params::whiteout::MASKED_LOG_BASIS;
+                let open_log_basis = akita_params::zk::MASKED_LOG_BASIS;
                 let outer = &commit_params.outer.matrix;
                 let field_modulus = akita_params::field_modulus::<Cfg::Field>()?;
                 if outer.sis_modulus_profile().modulus() != field_modulus {
@@ -402,14 +402,14 @@ where
                             .into(),
                     ));
                 }
-                let required_columns = akita_params::whiteout::hiding_randomness_columns(
-                    akita_params::whiteout::HiddenImage {
+                let required_columns = akita_params::zk::hiding_randomness_columns(
+                    akita_params::zk::HiddenImage {
                         rows: outer.output_rank(),
                         ring_dim: outer.ring_dimension(),
                         modulus: outer.sis_modulus_profile(),
-                        hidden: akita_params::whiteout::HiddenRows::None,
+                        hidden: akita_params::zk::HiddenRows::None,
                     },
-                    akita_params::whiteout::DigitAlphabet {
+                    akita_params::zk::DigitAlphabet {
                         log_basis: open_log_basis,
                     },
                 )?;
@@ -453,7 +453,7 @@ where
             // row samples hiding randomness below, so recheck it in release
             // builds first. Catalog admission already ran the same check.
             if scheduled_row.schedule().zk.is_some() {
-                akita_params::whiteout::ZkOpeningSchedule::admit(
+                akita_params::zk::ZkOpeningSchedule::admit(
                     scheduled_row.schedule(),
                     Cfg::committed_source_contract()?,
                     Cfg::EXT_DEGREE,
