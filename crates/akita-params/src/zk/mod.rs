@@ -2,7 +2,7 @@
 //! hiding-randomness sizing, and residual commitment geometry.
 //!
 //! Extension seam: zero knowledge (akita#120). Holds the tunable Phase 1
-//! operating point ([`WhiteoutConfig`]), schedule admission
+//! operating point ([`AkitaZkConfig`]), schedule admission
 //! ([`ZkOpeningSchedule`]), leftover-hash-lemma randomness sizing
 //! ([`hiding_randomness_columns`]), and residual geometry
 //! ([`ResidualGeometry`]) without pulling any prover or RNG dependencies into
@@ -66,8 +66,8 @@ const _: () = {
 /// Every constructor and `serde::Deserialize` path validates all fields, so an
 /// invalid configuration cannot be instantiated or deserialized.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
-#[serde(try_from = "WhiteoutConfigEncoding")]
-pub struct WhiteoutConfig {
+#[serde(try_from = "AkitaZkConfigEncoding")]
+pub struct AkitaZkConfig {
     cut_level: u32,
     response_digits: u32,
     rej1_alpha: u32,
@@ -76,17 +76,17 @@ pub struct WhiteoutConfig {
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-struct WhiteoutConfigEncoding {
+struct AkitaZkConfigEncoding {
     cut_level: u32,
     response_digits: u32,
     rej1_alpha: u32,
     residual_ring_dimension: usize,
 }
 
-impl TryFrom<WhiteoutConfigEncoding> for WhiteoutConfig {
+impl TryFrom<AkitaZkConfigEncoding> for AkitaZkConfig {
     type Error = AkitaError;
 
-    fn try_from(raw: WhiteoutConfigEncoding) -> Result<Self, Self::Error> {
+    fn try_from(raw: AkitaZkConfigEncoding) -> Result<Self, Self::Error> {
         Self::new(
             raw.cut_level,
             raw.response_digits,
@@ -96,13 +96,13 @@ impl TryFrom<WhiteoutConfigEncoding> for WhiteoutConfig {
     }
 }
 
-impl Default for WhiteoutConfig {
+impl Default for AkitaZkConfig {
     fn default() -> Self {
         Self::DEFAULT
     }
 }
 
-impl WhiteoutConfig {
+impl AkitaZkConfig {
     /// Locked Phase 1 default operating point (`cut_level = 3, D = 7, α = 80, d = 128`).
     pub const DEFAULT: Self = Self {
         cut_level: DEFAULT_ZK_CUT_LEVEL,
@@ -111,7 +111,7 @@ impl WhiteoutConfig {
         residual_ring_dimension: DEFAULT_RESIDUAL_RING_DIMENSION,
     };
 
-    /// Construct a validated [`WhiteoutConfig`].
+    /// Construct a validated [`AkitaZkConfig`].
     ///
     /// Admits `cut_level ∈ {2, 3}`, `response_digits ∈ {7, 8}`,
     /// `rej1_alpha ∈ 1..=4096`, and `residual_ring_dimension ∈ {128, 256}`.
@@ -246,8 +246,8 @@ mod tests {
 
     #[test]
     fn default_matches_locked_phase1_operating_point() {
-        let cfg = WhiteoutConfig::default();
-        assert_eq!(cfg, WhiteoutConfig::DEFAULT);
+        let cfg = AkitaZkConfig::default();
+        assert_eq!(cfg, AkitaZkConfig::DEFAULT);
         assert_eq!(cfg.cut_level(), 3);
         assert_eq!(cfg.response_digits(), 7);
         assert_eq!(cfg.rej1_alpha(), 80);
@@ -263,13 +263,13 @@ mod tests {
         );
 
         let json = serde_json::to_string(&cfg).unwrap();
-        let roundtrip: WhiteoutConfig = serde_json::from_str(&json).unwrap();
+        let roundtrip: AkitaZkConfig = serde_json::from_str(&json).unwrap();
         assert_eq!(roundtrip, cfg);
     }
 
     #[test]
     fn valid_non_default_tuning_points_succeed() {
-        let cfg = WhiteoutConfig::new(2, 8, 512, 256).unwrap();
+        let cfg = AkitaZkConfig::new(2, 8, 512, 256).unwrap();
         assert_eq!(cfg.cut_level(), 2);
         assert_eq!(cfg.response_digits(), 8);
         assert_eq!(cfg.rej1_alpha(), 512);
@@ -288,7 +288,7 @@ mod tests {
             Some(4)
         );
         assert_eq!(
-            WhiteoutConfig::DEFAULT.sigma_binding_min_rank(
+            AkitaZkConfig::DEFAULT.sigma_binding_min_rank(
                 SisModulusProfileId::Q128Offset6A23801F,
                 128,
                 6_149
@@ -297,11 +297,11 @@ mod tests {
         );
 
         // Boundary alpha values are accepted.
-        assert!(WhiteoutConfig::new(2, 7, 1, 128).is_ok());
-        assert!(WhiteoutConfig::new(3, 8, 4096, 256).is_ok());
+        assert!(AkitaZkConfig::new(2, 7, 1, 128).is_ok());
+        assert!(AkitaZkConfig::new(3, 8, 4096, 256).is_ok());
 
         let json = serde_json::to_string(&cfg).unwrap();
-        let roundtrip: WhiteoutConfig = serde_json::from_str(&json).unwrap();
+        let roundtrip: AkitaZkConfig = serde_json::from_str(&json).unwrap();
         assert_eq!(roundtrip, cfg);
     }
 
@@ -326,7 +326,7 @@ mod tests {
 
         for (cut_level, response_digits, rej1_alpha, residual_ring_dimension) in cases {
             assert!(
-                WhiteoutConfig::new(
+                AkitaZkConfig::new(
                     cut_level,
                     response_digits,
                     rej1_alpha,
@@ -340,7 +340,7 @@ mod tests {
                 r#"{{"cut_level":{cut_level},"response_digits":{response_digits},"rej1_alpha":{rej1_alpha},"residual_ring_dimension":{residual_ring_dimension}}}"#
             );
             assert!(
-                serde_json::from_str::<WhiteoutConfig>(&json).is_err(),
+                serde_json::from_str::<AkitaZkConfig>(&json).is_err(),
                 "serde accepted invalid {json}"
             );
         }
@@ -348,7 +348,7 @@ mod tests {
 
     #[test]
     fn one_shot_fold_target_validates_witness_groups_and_computes_product() {
-        let default_cfg = WhiteoutConfig::DEFAULT;
+        let default_cfg = AkitaZkConfig::DEFAULT;
         assert!(default_cfg.one_shot_fold_target(0).is_err());
         assert_eq!(
             default_cfg.one_shot_fold_target(5).unwrap(),
@@ -358,7 +358,7 @@ mod tests {
             }
         );
 
-        let cut2 = WhiteoutConfig::new(2, 7, 80, 128).unwrap();
+        let cut2 = AkitaZkConfig::new(2, 7, 80, 128).unwrap();
         assert!(cut2.one_shot_fold_target(0).is_err());
         assert_eq!(
             cut2.one_shot_fold_target(4).unwrap(),
@@ -376,14 +376,14 @@ mod tests {
 
     #[test]
     fn allows_setup_prefix_at_forbids_root_cut_and_cut_successor() {
-        let cut2 = WhiteoutConfig::new(2, 7, 80, 128).unwrap();
+        let cut2 = AkitaZkConfig::new(2, 7, 80, 128).unwrap();
         assert!(!cut2.allows_setup_prefix_at(0));
         assert!(cut2.allows_setup_prefix_at(1));
         assert!(!cut2.allows_setup_prefix_at(2));
         assert!(!cut2.allows_setup_prefix_at(3));
         assert!(cut2.allows_setup_prefix_at(4));
 
-        let cut3 = WhiteoutConfig::DEFAULT;
+        let cut3 = AkitaZkConfig::DEFAULT;
         assert!(!cut3.allows_setup_prefix_at(0));
         assert!(cut3.allows_setup_prefix_at(1));
         assert!(cut3.allows_setup_prefix_at(2));

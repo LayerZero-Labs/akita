@@ -1,7 +1,7 @@
 //! Zero-knowledge opening schedules, admission, and one-shot fold sizing.
 //!
 //! A zero-knowledge schedule carries a [`ZkOpeningSchedule`] binding a
-//! validated [`WhiteoutConfig`] whose cut masks levels `0..=cut_level`. At
+//! validated [`AkitaZkConfig`] whose cut masks levels `0..=cut_level`. At
 //! each masked level:
 //!
 //! - the fold response of every group is one-shot: the grinding plan schedules
@@ -17,7 +17,7 @@
 //! [`ZkOpeningSchedule::admit`] checks all of this in release builds. Catalog
 //! admission and the prover both run it.
 
-use super::{b_randomness_columns, d_randomness_columns, WhiteoutConfig};
+use super::{b_randomness_columns, d_randomness_columns, AkitaZkConfig};
 use crate::sis::{
     BalancedSignedDigitFoldPolicy, CommittedSourceContract, FoldFailureTarget, FoldWitnessNorms,
     HonestFoldPolicy, HonestFoldPolicySpec, HonestFoldSizingQuery,
@@ -39,17 +39,17 @@ pub const MASKED_LOG_BASIS: u32 = 3;
 /// residual randomness segment declares.
 pub const RESIDUAL_RANDOMNESS_LOG_BASIS: u32 = 4;
 
-/// The zero-knowledge part of a fold schedule: the validated [`WhiteoutConfig`]
+/// The zero-knowledge part of a fold schedule: the validated [`AkitaZkConfig`]
 /// whose cut masks levels `0..=cut_level`.
 ///
 /// A [`FoldSchedule`] stores it, its descriptor bytes bind every parameter in
 /// the configuration, and its grinding plan makes the masked fold responses
 /// one-shot. Deserializing one validates the configuration via
-/// [`WhiteoutConfig`].
+/// [`AkitaZkConfig`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(transparent)]
 pub struct ZkOpeningSchedule {
-    config: WhiteoutConfig,
+    config: AkitaZkConfig,
 }
 
 impl Default for ZkOpeningSchedule {
@@ -62,18 +62,18 @@ impl ZkOpeningSchedule {
     /// Default locked Phase 1 zero-knowledge schedule configuration
     /// (`cut_level = 3, D = 7, α = 80, d = 128`).
     pub const DEFAULT: Self = Self {
-        config: WhiteoutConfig::DEFAULT,
+        config: AkitaZkConfig::DEFAULT,
     };
 
-    /// Construct a [`ZkOpeningSchedule`] from a validated [`WhiteoutConfig`].
+    /// Construct a [`ZkOpeningSchedule`] from a validated [`AkitaZkConfig`].
     #[must_use]
-    pub const fn from_config(config: WhiteoutConfig) -> Self {
+    pub const fn from_config(config: AkitaZkConfig) -> Self {
         Self { config }
     }
 
-    /// Validated [`WhiteoutConfig`] bound by this schedule.
+    /// Validated [`AkitaZkConfig`] bound by this schedule.
     #[must_use]
-    pub const fn config(self) -> WhiteoutConfig {
+    pub const fn config(self) -> AkitaZkConfig {
         self.config
     }
 
@@ -129,13 +129,13 @@ impl ZkOpeningSchedule {
     /// and `claim_extension_degree` the degree of the claim field over the
     /// base field. The check requires:
     ///
-    /// - `schedule.zk` carries a validated [`WhiteoutConfig`] whose cut
+    /// - `schedule.zk` carries a validated [`AkitaZkConfig`] whose cut
     ///   precedes the last nonterminal fold, so the terminal witness is sent
     ///   in the clear;
     /// - claims in the base field (`claim_extension_degree == 1`);
     /// - every fold level has nonempty, canonically ordered groups;
     /// - no setup prefix at any level forbidden by
-    ///   [`WhiteoutConfig::allows_setup_prefix_at`] (root, `cut_level`, and
+    ///   [`AkitaZkConfig::allows_setup_prefix_at`] (root, `cut_level`, and
     ///   `cut_level + 1`);
     /// - the residual commitment (the level after the cut) has
     ///   `d_A == d_B == config.residual_ring_dimension()`;
@@ -376,7 +376,7 @@ fn validate_single_plane_predecessor_alphabet(
 
 /// Check that `A_a` and `[B_a | B′_a]` of the residual commitment `own` use
 /// the ℓ∞ route and meet the certified Module-SIS Σ-binding rank for `config`.
-fn residual_binding(own: &GroupOpenPhaseParams, config: WhiteoutConfig) -> Result<(), String> {
+fn residual_binding(own: &GroupOpenPhaseParams, config: AkitaZkConfig) -> Result<(), String> {
     let inner = &own.profile.inner.matrix;
     if !matches!(inner.security_route(), InnerCommitSecurityRoute::Linf(_)) {
         return Err("commits the residual on an L2 route".into());
@@ -640,7 +640,7 @@ mod tests {
     use super::*;
     use crate::sis::CommittedSourceClass;
     use crate::test_fixtures::sample_level_params;
-    use crate::whiteout::ResidualGeometry;
+    use crate::zk::ResidualGeometry;
     use crate::{
         BlockGeometry, DecompositionParams, FoldParams, GadgetDigits, InnerRoleParams,
         TailSegmentLayout, TerminalFoldParams, TerminalResponseShape,
@@ -762,7 +762,7 @@ mod tests {
 
     fn admissible_synthetic_zk_schedule() -> (FoldSchedule, CommittedSourceContract) {
         let modulus = crate::SisModulusProfileId::Q128Offset6A23801F;
-        let ring_dim = WhiteoutConfig::DEFAULT.residual_ring_dimension();
+        let ring_dim = AkitaZkConfig::DEFAULT.residual_ring_dimension();
         let challenge = SparseChallengeConfig::production_for_ring_dim(ring_dim)
             .expect("production challenge for d=128");
         let source = CommittedSourceContract::try_new(
@@ -855,7 +855,7 @@ mod tests {
             .num_digits_fold(target)
             .expect("root fold digits");
         schedule.root.params.own_group_mut().opening.num_digits_fold = root_digits;
-        for level in 1..=(WhiteoutConfig::DEFAULT.cut_level() as usize) {
+        for level in 1..=(AkitaZkConfig::DEFAULT.cut_level() as usize) {
             let digits = MaskedFoldSizing::new(&schedule, level, source)
                 .expect("recursive sizing")
                 .num_digits_fold(target)
