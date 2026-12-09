@@ -86,7 +86,7 @@ pub fn sigma_binding_min_rank_for_digits(
 mod tests {
     use super::*;
     use crate::sis::balanced_digit_representable_bounds;
-    use crate::whiteout::WhiteoutConfig;
+    use crate::zk::AkitaZkConfig;
     use sha3::{Digest, Sha3_256};
 
     const PROFILE: SisModulusProfileId = SisModulusProfileId::Q128Offset6A23801F;
@@ -219,7 +219,7 @@ mod tests {
                 let r8 = sigma_binding_min_rank_for_digits(PROFILE, d, width, 8);
                 assert_eq!(
                     r7,
-                    WhiteoutConfig::DEFAULT.sigma_binding_min_rank(PROFILE, d, width)
+                    AkitaZkConfig::DEFAULT.sigma_binding_min_rank(PROFILE, d, width)
                 );
 
                 if let (Some(p), Some(curr)) = (prev_r7, r7) {

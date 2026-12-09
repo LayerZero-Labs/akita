@@ -25,9 +25,9 @@ pub mod tail_golomb_rice_low_bits;
 mod transcript_grinding;
 #[path = "transcript_grinding/plan.rs"]
 mod transcript_grinding_plan;
-pub mod whiteout;
 pub mod wire_limits;
 pub mod witness;
+pub mod zk;
 pub use commitment_slicing::{CommitmentSliceCount, CommitmentSliceGeometry};
 pub use compression::{
     compression_ring_dimensions, CommitmentPayloadGeometry, CommitmentPayloadMode,
@@ -109,7 +109,6 @@ pub use transcript_grinding_plan::{
     derive_setup_batch_grinding_plan, derive_transcript_grinding_plan_from_public_shape,
     fold_challenge_runs, transcript_grinding_cost_for_planner_edge,
 };
-pub use whiteout::*;
 pub use witness::{
     dyadic_block_ranges, grouped_witness_body_coefficients, ChunkedWitnessCfg,
     CompressionWitnessLayerLayout, CompressionWitnessSpan, MultiChunkProfileId,
@@ -117,6 +116,7 @@ pub use witness::{
     WitnessLayout, WitnessQuotientRowLayout, WitnessRandomnessLayout, WitnessTailShape,
     WitnessUnitLayout, MAX_WITNESS_CHUNKS,
 };
+pub use zk::*;
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_fixtures;
