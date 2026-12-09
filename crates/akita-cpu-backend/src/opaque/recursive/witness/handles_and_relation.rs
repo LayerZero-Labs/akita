@@ -1,16 +1,19 @@
+use crate::opaque::opening_data::OpeningData;
+use crate::opaque::SubringCoefficientPackingPartials;
 use crate::sources::packed_digits::PackedSignedDigits;
 use akita_error::AkitaError;
+use akita_types::RingVec;
 use jolt_field::{CanonicalEncoding, Field};
 use std::sync::Arc;
 
 enum OpaquePreparedGroupOpeningKind<F: Field, E: Field> {
     EvaluationTrace {
         point: akita_types::PreparedOpeningPoint<F, E>,
-        folded_by_claim: Vec<akita_types::RingVec<F>>,
+        folded_by_claim: OpeningData<Vec<RingVec<F>>>,
     },
     CoefficientPacking {
         tables: akita_types::SubringCoefficientPackingTables<E>,
-        partials_by_claim: Vec<crate::opaque::SubringCoefficientPackingPartials<F>>,
+        partials_by_claim: OpeningData<Vec<SubringCoefficientPackingPartials<F>>>,
     },
 }
 
@@ -82,7 +85,7 @@ where
         binding: crate::opaque::OperationBinding,
         source: crate::opaque::openings::PreparedOpeningSource<F, E>,
         point: akita_types::PreparedOpeningPoint<F, E>,
-        folded_by_claim: Vec<akita_types::RingVec<F>>,
+        folded_by_claim: Vec<RingVec<F>>,
         scalar_openings: Vec<E>,
     ) -> Self {
         let is_zk = binding.scope_lease().is_zk_schedule();
@@ -90,7 +93,7 @@ where
             binding,
             kind: OpaquePreparedGroupOpeningKind::EvaluationTrace {
                 point,
-                folded_by_claim,
+                folded_by_claim: OpeningData::evaluation_rows(folded_by_claim, is_zk),
             },
             scalar_openings: CpuScalarOpenings::new(scalar_openings, is_zk),
             source,
@@ -103,7 +106,7 @@ where
         binding: crate::opaque::OperationBinding,
         source: crate::opaque::openings::PreparedOpeningSource<F, E>,
         tables: akita_types::SubringCoefficientPackingTables<E>,
-        partials_by_claim: Vec<crate::opaque::SubringCoefficientPackingPartials<F>>,
+        partials_by_claim: OpeningData<Vec<SubringCoefficientPackingPartials<F>>>,
         scalar_openings: Vec<E>,
     ) -> Self {
         let is_zk = binding.scope_lease().is_zk_schedule();
@@ -126,7 +129,7 @@ where
         match self.kind {
             OpaquePreparedGroupOpeningKind::EvaluationTrace {
                 folded_by_claim, ..
-            } => Ok(folded_by_claim),
+            } => Ok(folded_by_claim.into_terminal_rows()),
             OpaquePreparedGroupOpeningKind::CoefficientPacking { .. } => Err(AkitaError::Internal(
                 "terminal-native opening unexpectedly uses coefficient packing".into(),
             )),

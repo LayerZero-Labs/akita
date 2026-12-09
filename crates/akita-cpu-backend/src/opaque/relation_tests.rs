@@ -154,14 +154,25 @@ fn reduced_group_witness(
             1,
             params.witness_chunk.num_chunks,
         ),
-        DigitBlocks::new(
-            vec![-1; e_planes * REDUCED_D],
-            vec![group_params.num_digits_open(); blocks],
-            REDUCED_D,
-        )
-        .expect("E digits"),
-        RingVec::from_coeffs_with_ring_dim(vec![ReducedF::zero(); blocks * REDUCED_D], REDUCED_D)
+        super::opening_data::OpeningData::new(
+            DigitBlocks::new(
+                vec![-1; e_planes * REDUCED_D],
+                vec![group_params.num_digits_open(); blocks],
+                REDUCED_D,
+            )
+            .expect("E digits"),
+            false,
+            DigitBlocks::zeroize_digits,
+        ),
+        super::opening_data::OpeningData::new(
+            RingVec::from_coeffs_with_ring_dim(
+                vec![ReducedF::zero(); blocks * REDUCED_D],
+                REDUCED_D,
+            )
             .expect("folded opening"),
+            false,
+            RingVec::zeroize_coeffs,
+        ),
         crate::opaque::OpaqueInnerRelationState::new(
             crate::commitment::InnerRelationStateMaterial::new(
                 &crate::opaque::CommitInnerPlan::from_profile(&group_params.profile),

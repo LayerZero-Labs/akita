@@ -1,6 +1,6 @@
 //! Construction of fully bound CPU prepared-opening handles.
 
-use crate::opaque::openings::PreparedOpeningSource;
+use crate::opaque::{opening_data::OpeningData, openings::PreparedOpeningSource};
 use crate::opaque::{CpuPreparedOpeningHandle, OperationBinding};
 use akita_prover::backend::PreparedGroupOpening;
 use jolt_field::{CanonicalEncoding, Field};
@@ -35,7 +35,7 @@ pub(in crate::opaque) fn coefficient_packing<F, E>(
     binding: OperationBinding,
     source: PreparedOpeningSource<F, E>,
     tables: akita_types::SubringCoefficientPackingTables<E>,
-    partials_by_claim: Vec<crate::opaque::SubringCoefficientPackingPartials<F>>,
+    partials_by_claim: OpeningData<Vec<crate::opaque::SubringCoefficientPackingPartials<F>>>,
     scalar_openings: Vec<E>,
 ) -> PreparedGroupOpening<E, CpuPreparedOpeningHandle<F, E>>
 where

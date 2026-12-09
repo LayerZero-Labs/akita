@@ -3,7 +3,7 @@
 use crate::arithmetic::coefficient_packing_fold::{
     fold_coefficient_packing_partials, CoefficientPackingFoldProduct,
 };
-use crate::opaque::SubringCoefficientPackingPartials;
+use crate::opaque::{opening_data::OpeningData, SubringCoefficientPackingPartials};
 use crate::validation::validate_i8_setup_log_basis;
 use akita_algebra::ring::cyclotomic::BalancedDecomposePow2Params;
 use akita_algebra::CyclotomicRing;
@@ -21,6 +21,7 @@ pub(crate) fn fold_coefficient_packing_group<F: Field + jolt_field::Ring>(
     geometry: SubringCoefficientPackingGeometry,
     partials_by_claim: &[SubringCoefficientPackingPartials<F>],
     challenges: &Challenges,
+    secret: bool,
 ) -> Result<CoefficientPackingFoldProduct<F>, AkitaError> {
     if partials_by_claim.len() != challenges.num_claims()
         || partials_by_claim.is_empty()
@@ -46,7 +47,11 @@ pub(crate) fn fold_coefficient_packing_group<F: Field + jolt_field::Ring>(
     let expected_coordinates = expected_challenges
         .checked_mul(geometry.partial_base_field_width())
         .ok_or_else(|| AkitaError::InvalidInput("packing partial length overflow".into()))?;
-    let mut coordinates = Vec::new();
+    let mut coordinates = OpeningData::new(Vec::new(), secret, |coordinates: &mut Vec<F>| {
+        use zeroize::Zeroize;
+        coordinates.clear();
+        coordinates.spare_capacity_mut().zeroize();
+    });
     coordinates
         .try_reserve_exact(expected_coordinates)
         .map_err(|_| AkitaError::InvalidInput("packing partial fold allocation failed".into()))?;
@@ -107,7 +112,8 @@ pub(crate) fn materialize_coefficient_packing_d_input<
     relation_geometry: &RelationWitnessGeometry,
     group_index: usize,
     partials_by_claim: &[SubringCoefficientPackingPartials<F>],
-) -> Result<DigitBlocks, AkitaError> {
+    secret: bool,
+) -> Result<OpeningData<DigitBlocks>, AkitaError> {
     let group_params = level_params.group_params_geometry(opening_batch, group_index)?;
     let group_layout = opening_batch.group_layout(group_index)?;
     let d_a = group_params.inner_commit_matrix_params().ring_dimension();
@@ -182,7 +188,11 @@ pub(crate) fn materialize_coefficient_packing_d_input<
         .ok_or_else(|| {
             AkitaError::Internal("coefficient-packing digit plane count overflow".into())
         })?;
-    let mut digits = DigitBlocks::zeroed(vec![planes_per_block; semantic_blocks], D_D)?;
+    let mut digits = OpeningData::new(
+        DigitBlocks::zeroed(vec![planes_per_block; semantic_blocks], D_D)?,
+        secret,
+        DigitBlocks::zeroize_digits,
+    );
     let params = BalancedDecomposePow2Params::new(num_digits_open, log_basis_open);
     let typed_planes = digits.typed_planes_mut::<D_D>()?;
 
@@ -304,7 +314,7 @@ mod tests {
             },
         ];
         let challenges = Challenges::from_sparse(sparse.clone(), 2, 2).unwrap();
-        let got = fold_coefficient_packing_group(geometry, &partials, &challenges).unwrap();
+        let got = fold_coefficient_packing_group(geometry, &partials, &challenges, false).unwrap();
         assert_eq!(got.geometry(), geometry);
         let flat = partials
             .iter()
@@ -364,6 +374,7 @@ mod tests {
             &relation_geometry,
             0,
             &partials,
+            false,
         )
         .unwrap();
         assert_eq!(digits.block_sizes(), &[2, 2]);
@@ -392,6 +403,7 @@ mod tests {
             &relation_geometry,
             0,
             &[partial.clone(), partial.clone()],
+            false,
         )
         .is_ok());
         let wrong_extension = SubringCoefficientPackingPartials::new(
@@ -406,6 +418,7 @@ mod tests {
             &relation_geometry,
             0,
             &[wrong_extension.clone(), wrong_extension],
+            false,
         )
         .is_err());
         assert!(materialize_coefficient_packing_d_input::<F, 128>(
@@ -414,6 +427,7 @@ mod tests {
             &relation_geometry,
             0,
             &[partial],
+            false,
         )
         .is_err());
     }
@@ -432,6 +446,7 @@ mod tests {
             &relation_geometry,
             0,
             &[wrong_ambient.clone(), wrong_ambient],
+            false,
         )
         .is_err());
 
@@ -445,6 +460,7 @@ mod tests {
             &relation_geometry,
             0,
             &[wrong_blocks.clone(), wrong_blocks],
+            false,
         )
         .is_err());
     }
@@ -499,6 +515,7 @@ mod tests {
             &relation_geometry,
             0,
             &partials,
+            false,
         )
         .unwrap();
         assert_eq!(digits.block_sizes(), &[4, 4, 4, 4]);

@@ -465,6 +465,13 @@ impl DigitBlocks {
         &self.digits
     }
 
+    /// Overwrite and clear the digit allocation, including spare capacity.
+    #[cfg(feature = "prover")]
+    pub fn zeroize_digits(&mut self) {
+        use zeroize::Zeroize;
+        self.digits.zeroize();
+    }
+
     /// Borrow the digit slice for plane index `plane`
     /// (`digit_stride` digits), or `None` if out of range.
     pub fn plane(&self, plane: usize) -> Option<&[i8]> {
