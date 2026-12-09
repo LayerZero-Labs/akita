@@ -521,8 +521,10 @@ impl<F: Field + CanonicalEncoding> PadCommitmentSetup<F> {
 
     /// Apply `L^T` to 64 `R_64` weights, returning length `salt_ring_cols * d_p`
     /// linear-constraint weights on `r_p`.
-    #[must_use]
-    pub fn eval_l_transpose(&self, r64_weights: &[F; CHALLENGE_RING_DIM]) -> Vec<F> {
+    pub fn eval_l_transpose(
+        &self,
+        r64_weights: &[F; CHALLENGE_RING_DIM],
+    ) -> Result<Vec<F>, AkitaError> {
         match &self.matrix {
             PadMatrixImpl::D128(m) => m.eval_l_transpose(r64_weights),
             PadMatrixImpl::D256(m) => m.eval_l_transpose(r64_weights),

@@ -1,6 +1,5 @@
 use super::exp_tables::{EXP_COARSE_Q256, EXP_FINE_Q256, REDUCTION_Q256, TAYLOR_Q256};
 use super::fixed::{mul, select, sub, U192, U256};
-use super::RngCore;
 
 // floor(256 * ln(2) * 2^256) = 2 * REDUCTION_Q256[0] up to one ulp.
 const fn cutoff() -> [u64; 5] {
@@ -86,37 +85,50 @@ pub fn exp_neg_ct_to_f64(x_q64: u128) -> f64 {
     (mantissa[2] as f64) * 2.0_f64.powi(-(64 + shift as i32))
 }
 
-#[inline(always)]
-fn shifted_one(shift: u32) -> U256 {
-    let mut one = [1, 0, 0, 0];
-    // These shifts are public constants. Only the selections depend on shift.
-    for bits in [1, 2, 4, 8, 16, 32] {
-        let [a, b, c, d] = one;
-        let new = [
-            a << bits,
-            (b << bits) | (a >> (64 - bits)),
-            (c << bits) | (b >> (64 - bits)),
-            (d << bits) | (c >> (64 - bits)),
-        ];
-        one = select(u64::from((shift & bits) != 0), new, one);
-    }
-    one = select(
-        u64::from((shift >> 6) & 1),
-        [0, one[0], one[1], one[2]],
-        one,
-    );
-    select(u64::from((shift >> 7) & 1), [0, 0, one[0], one[1]], one)
-}
+/// Four words for the shift coin and three words for the mantissa coin.
+pub(super) const BER_EXP_COIN_BYTES: usize = 56;
 
 #[inline]
-pub(super) fn ber_exp_ct(x_q192: U256, rng: &mut impl RngCore) -> u64 {
+pub(super) fn ber_exp_ct(x_q192: U256, coins: &[u8; BER_EXP_COIN_BYTES]) -> u64 {
     let (mant, shift) = exp_neg_mantissa_shift_ct(x_q192);
-    let w_shift: U256 = core::array::from_fn(|_| rng.next_u64());
-    let w_mant = core::array::from_fn(|_| rng.next_u64());
-    let (mask, _) = sub(shifted_one(shift), [1, 0, 0, 0]);
-    let low_bits = core::array::from_fn(|i| w_shift[i] & mask[i]);
-    let pow2_ok = sub::<4>(low_bits, [1, 0, 0, 0]).1;
+    let (shift_bytes, mantissa_bytes) = coins.split_at(32);
+    let shift_words = shift_bytes.as_chunks::<8>().0;
+    let mantissa_words = mantissa_bytes.as_chunks::<8>().0;
+    let whole = u64::from(shift >> 6);
+    let partial_mask = (1u64 << (shift & 63)).wrapping_sub(1);
+    let mut low_bits = 0;
+    for (i, word) in shift_words.iter().enumerate() {
+        let i = i as u64;
+        let full = i.wrapping_sub(whole) >> 63;
+        let partial = sub([i ^ whole], [1]).1;
+        let mask = 0u64.wrapping_sub(full) | (0u64.wrapping_sub(partial) & partial_mask);
+        low_bits |= u64::from_le_bytes(*word) & mask;
+    }
+    let w_mant = core::array::from_fn(|i| u64::from_le_bytes(mantissa_words[i]));
+    let pow2_ok = sub([low_bits], [1]).1;
     let mant_ok = sub(w_mant, mant).1;
     let zero = sub(x_q192, [1, 0, 0, 0]).1;
     (pow2_ok & mant_ok) | zero
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bernoulli_shift_coin_checks_each_limb_boundary() {
+        for shift in [0, 1, 63, 64, 65, 127, 128, 129, 191, 192, 193, 255, 256] {
+            let x = (f64::from(shift) + 0.25) * core::f64::consts::LN_2;
+            let raw = (x * (1u128 << 64) as f64) as u128;
+            let x_q192 = [0, 0, raw as u64, (raw >> 64) as u64];
+            assert_eq!(exp_neg_mantissa_shift_ct(x_q192).1, shift);
+            let mut coins = [0u8; BER_EXP_COIN_BYTES];
+            assert_eq!(ber_exp_ct(x_q192, &coins), u64::from(shift < 256));
+            for bit in 0..256 {
+                coins[bit / 8] = 1 << (bit % 8);
+                assert_eq!(ber_exp_ct(x_q192, &coins), u64::from(bit >= shift as usize));
+                coins[bit / 8] = 0;
+            }
+        }
+    }
 }

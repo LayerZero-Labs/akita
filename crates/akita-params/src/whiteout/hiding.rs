@@ -100,7 +100,8 @@ pub fn hiding_randomness_columns(
             image.modulus.name(),
         )));
     }
-    if matches!(image.hidden, HiddenRows::StrideZero) && image.ring_dim < image.hidden.coefficients()
+    if matches!(image.hidden, HiddenRows::StrideZero)
+        && image.ring_dim < image.hidden.coefficients()
     {
         return Err(AkitaError::InvalidSetup(format!(
             "StrideZero hiding requires ring dimension at least {}, got {}",

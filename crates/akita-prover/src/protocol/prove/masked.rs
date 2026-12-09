@@ -229,10 +229,9 @@ where
         // The root sends its successor raw (`prove_root`), so u_a must come
         // from a recursive level.
         if cut_level == 0 {
-            return Err(AkitaError::UnsupportedSchedule(
-                "a zero-knowledge cut at the root".into(),
-            )
-            .into());
+            return Err(
+                AkitaError::UnsupportedSchedule("a zero-knowledge cut at the root".into()).into(),
+            );
         }
         let geometry =
             ResidualGeometry::new(admitted, <Cfg::Field as CanonicalEncoding>::MODULUS_BITS)?;

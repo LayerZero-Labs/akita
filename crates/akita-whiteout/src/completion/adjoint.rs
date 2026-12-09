@@ -47,17 +47,16 @@ pub(super) fn eval_g1_transpose_mle_le<F: Field + CanonicalEncoding>(
         .fold(F::zero(), |a, b| a + b)
 }
 
-/// Add the adjoint weights of `scale * w̃_k(eval_point_htl)` lifted via `w_r64`
+/// Add the adjoint weights of `w̃_k(eval_point_htl)` lifted via `w_r64`
 /// into `dst_w_k` (length `w_k_padded_len`).
 #[cfg(feature = "prover")]
 pub(super) fn add_anchor_mle_adjoint_into<F: Field + CanonicalEncoding>(
     anchor: &ResidualAnchorSetup<F>,
     eval_point_htl: &[F],
-    scale: F,
     w_r64: CyclotomicRing<F, CHALLENGE_RING_DIM>,
     dst_w_k: &mut [F],
 ) {
-    if scale.is_zero() {
+    if w_r64.coefficients().iter().all(|v| v.is_zero()) {
         return;
     }
     let d_a = anchor.ring_dim();
@@ -72,9 +71,8 @@ pub(super) fn add_anchor_mle_adjoint_into<F: Field + CanonicalEncoding>(
     let eq_hi = eq_table_le(&rev_point[log_d..]);
     let eq_t = eq_table_le(&rev_point[log_s..log_d]);
     let eq_s = eq_table_le(&rev_point[..log_s]);
-    let scaled_w = CyclotomicRing::from_coefficients(w_r64.coefficients().map(|v| v * scale));
     let full = live / d_a;
-    let prod = CyclotomicRing::from_slice(&eq_t) * scaled_w;
+    let prod = CyclotomicRing::from_slice(&eq_t) * w_r64;
     let low: Vec<_> = (0..d_a)
         .map(|i| eq_s[i % stride] * prod.coefficients()[i / stride])
         .collect();
@@ -109,7 +107,7 @@ pub(super) fn add_anchor_mle_adjoint_into<F: Field + CanonicalEncoding>(
                     F::zero()
                 }
             }));
-            let prod = beta * scaled_w;
+            let prod = beta * w_r64;
             for (t, &val) in prod.coefficients().iter().enumerate() {
                 tail[t * stride + r] += val;
             }

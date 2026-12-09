@@ -4,13 +4,61 @@ use super::*;
 pub fn encode_negative_binary_bit_major<F: Field + CanonicalEncoding>(
     values: &[F],
 ) -> Result<Vec<i8>, AkitaError> {
+    #[cfg(feature = "prover")]
+    let mut out = zeroize::Zeroizing::new(Vec::new());
+    #[cfg(not(feature = "prover"))]
+    let mut out = Vec::new();
+    encode_negative_binary_bit_major_into(values, &mut out)?;
+    #[cfg(feature = "prover")]
+    let out = core::mem::take(&mut *out);
+    Ok(out)
+}
+
+pub(super) fn encode_negative_binary_bit_major_into<F: Field + CanonicalEncoding>(
+    values: &[F],
+    out: &mut Vec<i8>,
+) -> Result<(), AkitaError> {
     let field_bits = usize::try_from(F::MODULUS_BITS)
         .map_err(|_| AkitaError::InvalidSetup("field bit width overflow".into()))?;
     let n = values.len();
     let total = n
         .checked_mul(field_bits)
         .ok_or_else(|| AkitaError::InvalidSetup("negative-binary length overflow".into()))?;
-    let mut out = vec![0i8; total];
+    if field_bits > u128::BITS as usize {
+        return Err(AkitaError::InvalidSetup(
+            "field bit width exceeds u128".into(),
+        ));
+    }
+    out.resize(total, 0);
+    // Each worker owns a contiguous panel of output bit planes. Decode
+    // canonical field values once for the workers to share.
+    #[cfg(all(feature = "parallel", feature = "prover"))]
+    if n >= 2048 && akita_constant_time::in_secret_pool() {
+        use rayon::prelude::*;
+        let mut words = zeroize::Zeroizing::new(vec![0u128; n]);
+        words
+            .par_iter_mut()
+            .with_min_len(512)
+            .zip(values)
+            .try_for_each(|(word, &value)| {
+                *word = (-value)
+                    .to_u128_checked()
+                    .ok_or_else(|| AkitaError::InvalidSetup("field element exceeds u128".into()))?;
+                Ok::<_, AkitaError>(())
+            })?;
+        const PANEL_BITS: usize = 8;
+        out.par_chunks_mut(PANEL_BITS * n)
+            .enumerate()
+            .for_each(|(panel, dst)| {
+                for (bit, plane) in dst.chunks_exact_mut(n).enumerate() {
+                    let shift = panel * PANEL_BITS + bit;
+                    for (dst, &word) in plane.iter_mut().zip(words.iter()) {
+                        *dst = -(((word >> shift) & 1) as i8);
+                    }
+                }
+            });
+        return Ok(());
+    }
     for (idx, &val) in values.iter().enumerate() {
         // (-val) in [0, q-1] has unsigned bits b_k ∈ {0, 1}; setting d_k = -b_k ∈ {-1, 0}
         // gives sum_k 2^k d_k = -(-val) = val (mod q).
@@ -21,7 +69,7 @@ pub fn encode_negative_binary_bit_major<F: Field + CanonicalEncoding>(
             out[bit * n + idx] = -(((neg_raw >> bit) & 1) as i8);
         }
     }
-    Ok(out)
+    Ok(())
 }
 
 /// Multiply an `R_D` vector of `num_cols` columns (length `num_cols * ring_dim`,
@@ -34,15 +82,17 @@ pub fn mul_r64_challenge_on_rd_i8(
     digits: &[i8],
 ) -> Vec<i32> {
     let mut out = vec![0; digits.len()];
-    let taps = core::array::from_fn::<_, CHALLENGE_RING_DIM, _>(|k| (k as u8, c_dense[k]));
-    mul_challenge_into(&taps, ring_dim, digits, &mut out);
+    let positions = core::array::from_fn::<_, CHALLENGE_RING_DIM, _>(|k| k as u8);
+    mul_challenge_into(&positions, c_dense, ring_dim, digits, &mut out);
     out
 }
 
-/// Taps may omit zero coefficients when the challenge is public.
+/// Tap positions determine slice boundaries and must be public. For an
+/// unpublished challenge, use all positions in order, including zero taps.
 #[cfg(feature = "prover")]
 pub(super) fn mul_challenge_into(
-    taps: &[(u8, i8)],
+    positions: &[u8],
+    coefficients: &[i8],
     ring_dim: usize,
     digits: &[i8],
     out: &mut [i32],
@@ -50,9 +100,17 @@ pub(super) fn mul_challenge_into(
     debug_assert_eq!(ring_dim % CHALLENGE_RING_DIM, 0);
     debug_assert_eq!(digits.len() % ring_dim, 0);
     debug_assert_eq!(digits.len(), out.len());
+    assert_eq!(positions.len(), coefficients.len());
+    let mut seen = 0u64;
+    for &pos in positions {
+        assert!(usize::from(pos) < CHALLENGE_RING_DIM);
+        let bit = 1u64 << pos;
+        assert_eq!(seen & bit, 0, "challenge tap positions must be distinct");
+        seen |= bit;
+    }
     let stride = ring_dim / CHALLENGE_RING_DIM;
     let apply = |(src, dst): (&[i8], &mut [i32])| {
-        for &(pos, sign) in taps {
+        for (&pos, &sign) in positions.iter().zip(coefficients) {
             let shift = usize::from(pos) * stride;
             let sign = i32::from(sign);
             // Split at the public wrap point for two contiguous vectorizable loops.

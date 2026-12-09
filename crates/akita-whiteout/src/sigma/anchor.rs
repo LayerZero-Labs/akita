@@ -111,6 +111,9 @@ impl<F: Field + CanonicalEncoding> ResidualAnchorSetup<F> {
             )));
         }
 
+        // The inner block equations apply A_A to w_k, and the outer equation
+        // applies B_A to (t_hat_a, r_a). They link through the outer gadget;
+        // no equation sums both offset-zero maps on independent inputs.
         let matrix = match ring_dim {
             128 => AnchorMatrixImpl::D128(AnchorMatrixFixed::<F, 128>::from_expanded(
                 Arc::clone(&expanded),

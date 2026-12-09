@@ -93,6 +93,7 @@ where
             reason: "Akita ZK tail and masked prefix use different public setup seeds",
         });
     }
+    whiteout_setup.prepare_prover();
     let compressor = anchor_setup.u_a_compression();
     let mut timings = StandaloneZkOpeningTimingsNs::default();
 

@@ -471,54 +471,59 @@ fn ct_g_violation_is_rejected_by_completion_verifier() {
     ));
 }
 
-#[test]
-fn fused_shared_side_scan_matches_individual_adjoints_at_both_ring_sizes() {
-    use crate::{required_zk_shared_matrix_elements, PadCommitmentParams};
+fn multiblock_anchor_geometry(d: usize, cols: usize) -> akita_params::whiteout::ResidualGeometry {
     use akita_params::sis::{SisModulusProfileId, SisTableDigest, DEFAULT_SIS_SECURITY_POLICY};
     use akita_params::whiteout::{ResidualGeometry, WhiteoutConfig};
     use akita_params::{
         BlockGeometry, CommitmentSliceCount, GadgetDigits, GroupCommitPhaseParams,
         InnerCommitMatrixParams, OuterCommitMatrixParams, PolynomialGroupLayout, RoleParams,
     };
+
+    let policy = DEFAULT_SIS_SECURITY_POLICY;
+    let profile = SisModulusProfileId::Q128Offset6A23801F;
+    let inner = InnerCommitMatrixParams::new_unchecked(
+        policy,
+        SisTableDigest::CURRENT,
+        profile,
+        2,
+        cols,
+        8,
+        d,
+    );
+    let outer = OuterCommitMatrixParams::new_unchecked(
+        policy,
+        SisTableDigest::CURRENT,
+        profile,
+        2,
+        200,
+        8,
+        d,
+    );
+    ResidualGeometry {
+        config: WhiteoutConfig::new(2, 7, 80, d).unwrap(),
+        cut_level: 2,
+        witness_log_basis: 4,
+        profile: GroupCommitPhaseParams {
+            version: GroupCommitPhaseParams::VERSION,
+            group: PolynomialGroupLayout::new(10, 1),
+            blocks: BlockGeometry::new(3 * cols * d, cols * d, 3),
+            outer_slice_count: CommitmentSliceCount::ONE,
+            inner: RoleParams::new(GadgetDigits::new(4, 1), inner),
+            outer: RoleParams::new(GadgetDigits::new(4, 32), outer),
+            randomness_columns: 8,
+        },
+        randomness_log_basis: 4,
+        public_spans: Vec::new(),
+    }
+}
+
+#[test]
+fn fused_shared_side_scan_matches_individual_adjoints() {
+    use crate::{required_zk_shared_matrix_elements, PadCommitmentParams};
     use akita_types::AkitaExpandedSetup;
 
-    for (d, cols) in [(256, 4), (512, 3)] {
-        let policy = DEFAULT_SIS_SECURITY_POLICY;
-        let profile = SisModulusProfileId::Q128Offset6A23801F;
-        let inner = InnerCommitMatrixParams::new_unchecked(
-            policy,
-            SisTableDigest::CURRENT,
-            profile,
-            2,
-            cols,
-            8,
-            d,
-        );
-        let outer = OuterCommitMatrixParams::new_unchecked(
-            policy,
-            SisTableDigest::CURRENT,
-            profile,
-            2,
-            200,
-            8,
-            d,
-        );
-        let geometry = ResidualGeometry {
-            config: WhiteoutConfig::new(2, 7, 80, d).unwrap(),
-            cut_level: 2,
-            witness_log_basis: 4,
-            profile: GroupCommitPhaseParams {
-                version: GroupCommitPhaseParams::VERSION,
-                group: PolynomialGroupLayout::new(10, 1),
-                blocks: BlockGeometry::new(3 * cols * d, cols * d, 3),
-                outer_slice_count: CommitmentSliceCount::ONE,
-                inner: RoleParams::new(GadgetDigits::new(4, 1), inner),
-                outer: RoleParams::new(GadgetDigits::new(4, 32), outer),
-                randomness_columns: 8,
-            },
-            randomness_log_basis: 4,
-            public_spans: Vec::new(),
-        };
+    for (d, cols) in [(128, 5), (256, 4), (512, 3)] {
+        let geometry = multiblock_anchor_geometry(d, cols);
         let mut pads = PadLayout::new(5, 1).unwrap();
         pads.operand_pads = vec![PadIndex(0)];
         let params = PadCommitmentParams::new(d, 2, &pads).unwrap();
@@ -616,4 +621,100 @@ fn fused_shared_side_scan_matches_individual_adjoints_at_both_ring_sizes() {
         .is_none());
         assert_eq!(eval(&first), eval(&mixed_first), "d = {d}");
     }
+}
+
+#[test]
+fn verify_completion_with_mixed_anchor_and_pad_ring_dimensions() {
+    use crate::{required_zk_shared_matrix_elements, PadCommitmentParams, ResidualAnchorWitness};
+    use akita_types::AkitaExpandedSetup;
+    use zeroize::Zeroizing;
+
+    let geometry = multiblock_anchor_geometry(256, 16);
+    let pads = PadLayout::new(1, 0).unwrap();
+    let params = PadCommitmentParams::new(128, 2, &pads).unwrap();
+    let v_len = SigmaWitnessLayout::required_v_len(Some(&geometry), &params).unwrap();
+    let required = required_zk_shared_matrix_elements(Some(&geometry), &params, v_len).unwrap();
+    let expanded =
+        Arc::new(AkitaExpandedSetup::derive_stream([0x66; 32].into(), required).unwrap());
+    let anchor = ResidualAnchorSetup::new(geometry, Arc::clone(&expanded), 1024).unwrap();
+    assert!(anchor.live_blocks() > 1);
+    assert!(anchor.n_a() * anchor.cols_a() >= 32);
+    let pad = PadCommitmentSetup::from_expanded(Arc::clone(&expanded), params, Vec::new()).unwrap();
+    let first = FirstMessageCommitSetup::from_expanded(expanded, v_len).unwrap();
+    let layout = SigmaWitnessLayout::compute(Some(&anchor), &pad, &first).unwrap();
+
+    let compression = anchor.u_a_compression();
+    let anchor_cm = ResidualAnchorCommitment {
+        cm_u_a: vec![F::zero(); COMPRESSION_D2],
+        eval_point_htl: vec![F::from_u64(7); 10],
+    };
+    let anchor_witness = ResidualAnchorWitness {
+        w_k: Zeroizing::new(vec![0; anchor.w_k_len()]),
+        t_hat_a: Zeroizing::new(vec![0; anchor.t_hat_a_len()]),
+        r_a: Zeroizing::new(vec![0; anchor.r_a_len()]),
+        u_a_raw: vec![F::zero(); anchor.n_b() * anchor.ring_dim()],
+        u_a_compression_witness: Zeroizing::new(vec![
+            0;
+            compression.xi1_len() + compression.xi2_len()
+        ]),
+    };
+
+    let domain = b"whiteout-completion-mixed-ring";
+    let mut rng = ChaCha20Rng::from_seed([0x67; 32]);
+    let mut p_tr = new_prover_channel(domain);
+    let (committed, pad_cm) = commit_pads(&pad, &pads, &mut p_tr, &mut rng).unwrap();
+    let mut relation = ResidualRelation::new(pads.clone(), 1);
+    relation
+        .affine
+        .push(AffineRow::masked(committed.pads()[0], PadIndex(0)));
+    let sigma_params =
+        SigmaParams::from_bounds(layout.n_priv, layout.n_priv as u128 * 64, 0, 0, 16.0).unwrap();
+    let sigma_out = prove_sigma(
+        &relation,
+        &pad,
+        committed.opening(),
+        Some(&anchor),
+        Some(&anchor_cm),
+        Some(&anchor_witness),
+        &first,
+        &layout,
+        &sigma_params,
+        &mut p_tr,
+        &mut rng,
+    )
+    .unwrap();
+    let (proof, _) = prove_completion(
+        &sigma_out,
+        &pad,
+        &pad_cm.payload,
+        Some(&anchor),
+        Some(&anchor_cm),
+        &first,
+        &layout,
+        &sigma_params,
+        &DirectUnitPcs,
+        &mut p_tr,
+    )
+    .unwrap();
+
+    let mut v_tr = new_verifier_channel(domain, p_tr.narg_string());
+    receive_pad_commitment(&pad, &pads, pad_cm.clone(), &mut v_tr).unwrap();
+    let sigma =
+        verify_sigma_transcript(&relation, &pad, true, &sigma_out.message, &mut v_tr).unwrap();
+    verify_completion(
+        &sigma.quadratic,
+        &sigma.challenge,
+        &sigma_out.message.cm_t_d,
+        &pad,
+        &pad_cm.payload,
+        Some(&anchor),
+        Some(&anchor_cm),
+        &first,
+        &layout,
+        &sigma_params,
+        &DirectUnitPcs,
+        &proof,
+        &mut v_tr,
+    )
+    .unwrap();
 }

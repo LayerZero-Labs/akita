@@ -244,7 +244,9 @@ pub(super) fn eval_shared_matrix_terms<F: Field + CanonicalEncoding>(
 ) -> Result<Option<(F, F)>, AkitaError> {
     let expanded = pad.expanded();
     if !Arc::ptr_eq(expanded, first.expanded())
-        || anchor.is_some_and(|anchor| !Arc::ptr_eq(expanded, anchor.expanded()))
+        || anchor.is_some_and(|anchor| {
+            !Arc::ptr_eq(expanded, anchor.expanded()) || anchor.ring_dim() != pad.params().ring_dim
+        })
     {
         return Ok(None);
     }

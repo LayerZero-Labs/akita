@@ -296,6 +296,7 @@ where
             });
         }
 
+        setup.prepare_prover();
         let pad_cm_payload = &pads.opening().compressed().payload;
         absorb_sigma_statement(transcript, pad_cm_payload, residual.anchor.as_ref());
         let t_sigma = Instant::now();

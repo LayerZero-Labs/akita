@@ -1,3 +1,4 @@
+use super::exp_ct::BER_EXP_COIN_BYTES;
 use super::fixed::{add, ct_le_u32, ct_max_u32, ln_m_q192, select, sub, ExactInvTwoSigmaSq};
 use super::*;
 use zeroize::Zeroizing;
@@ -106,7 +107,9 @@ pub fn rej1_decide_with_stats_ct<R: RngCore + CryptoRng>(
         );
 
         let mut local_rng = SecretRng::from_seed(&seed);
-        let ber_ok = ber_exp_ct(x, &mut local_rng) as u32;
+        let mut coins = Zeroizing::new([0; BER_EXP_COIN_BYTES]);
+        local_rng.fill_bytes(&mut *coins);
+        let ber_ok = ber_exp_ct(x, &coins) as u32;
         let norm_ok = 1 ^ h_priv.overflowing_sub(norm_z_sq).1 as u32;
         let box_ok = ct_le_u32(max_abs_z, l_box);
         let accepted = (ber_ok & norm_ok & box_ok) != 0;

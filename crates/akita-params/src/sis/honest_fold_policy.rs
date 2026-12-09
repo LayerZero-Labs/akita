@@ -6,6 +6,7 @@
 use akita_challenges::SparseChallengeConfig;
 use akita_error::AkitaError;
 
+use super::fold_linf_cap::fold_witness_linf_one_shot_union_ln;
 #[cfg(test)]
 use super::onehot_source::{canonical_source_classes, SourceClass};
 use super::onehot_source::{deterministic_convolution_cap, ln_upper, max_log_mgf_upper, round_up};
@@ -13,6 +14,7 @@ use super::{
     fold_witness_linf_cap, num_digits_for_linf_cap, FoldChallengeNorms, FoldWitnessLinfCapConfig,
     FoldWitnessNorms,
 };
+use crate::layout::digit_math::isqrt_ceil;
 
 /// Failure probability a fold's digit range must meet for an honest prover.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -310,6 +312,65 @@ impl UnitOneHotFoldPolicy {
     fn digit_depth_for_cap(&self, cap: u128, log_basis: u32) -> usize {
         num_digits_for_linf_cap(cap, self.field_bits, log_basis)
     }
+
+    /// Support-independent Rademacher tail cap for one-shot unit one-hot folds.
+    ///
+    /// Conditioned on any fixed challenge support (no position-exchangeability
+    /// assumption needed for the unfiltered colex-prefix decoder), the low `w`
+    /// bits of each sampled challenge are independent uniform Rademacher `±1`
+    /// signs. Each ring element of dimension `D` and chunk size `K` has at most
+    /// `m = (D / K).max(1)` nonzeros (each `1`), so one independent challenge
+    /// group contributes at most `4 * pm2_hits + pm1_hits` to the conditional
+    /// variance proxy `sigma^2`, where `pm2_hits = min(m, count_pm2)` and
+    /// `pm1_hits = min(m - pm2_hits, count_pm1)`. Summing across all
+    /// `independent_challenge_groups` independent groups gives a Hoeffding/
+    /// sub-Gaussian tail `t*` for failure target `2^-security_bits / masked_folds`
+    /// over all `num_fold_coeffs` physical response coefficients, bounded above
+    /// by the worst-case `deterministic_cap`.
+    fn one_shot_rademacher_cap(
+        &self,
+        query: HonestFoldSizingQuery<'_>,
+        security_bits: u32,
+        masked_folds: u32,
+    ) -> Result<u128, AkitaError> {
+        let det_cap = self.deterministic_cap(query).ok_or_else(|| {
+            AkitaError::InvalidSetup(
+                "unit one-hot source geometry is unsupported or overflows".into(),
+            )
+        })?;
+        let groups = self.independent_challenge_groups(query).ok_or_else(|| {
+            AkitaError::InvalidSetup(
+                "unit one-hot source geometry is unsupported or overflows".into(),
+            )
+        })? as u128;
+        let max_nonzeros_per_ring = (query.ring_dimension / self.source_chunk_size).max(1);
+        let pm2_hits = max_nonzeros_per_ring.min(query.challenge_config.count_pm2);
+        let pm1_hits = max_nonzeros_per_ring
+            .saturating_sub(pm2_hits)
+            .min(query.challenge_config.count_pm1);
+        let per_group_l2_sq = (pm2_hits as u128)
+            .checked_mul(4)
+            .and_then(|value| value.checked_add(pm1_hits as u128))
+            .ok_or_else(|| {
+                AkitaError::InvalidSetup("unit one-hot per-group l2 bound overflows u128".into())
+            })?;
+        if groups == 0 || per_group_l2_sq == 0 {
+            return Ok(det_cap.max(1));
+        }
+        let ln_term = fold_witness_linf_one_shot_union_ln(
+            query.num_fold_coeffs as u128,
+            security_bits,
+            masked_folds,
+        )?;
+        let Some(t_sq) = 2u128
+            .checked_mul(groups)
+            .and_then(|value| value.checked_mul(per_group_l2_sq))
+            .and_then(|value| value.checked_mul(ln_term))
+        else {
+            return Ok(det_cap.max(1));
+        };
+        Ok(isqrt_ceil(t_sq).min(det_cap).max(1))
+    }
 }
 
 /// Maximum number of distinct logical K-chunks reached by one response row.
@@ -370,19 +431,17 @@ impl HonestFoldPolicy for UnitOneHotFoldPolicy {
         let cap = match query.failure_target {
             FoldFailureTarget::PerAttempt => self
                 .exact_threshold(query)
-                .or_else(|| self.deterministic_cap(query)),
-            // One-shot sizing requires a strict abort upper bound under the
-            // unfiltered colex-prefix decoder, which is not
-            // position-exchangeable. Use the deterministic worst-case cap
-            // unconditionally until full-shell sampling (akita#371) or an
-            // exact colex-prefix MGF bound lands.
-            FoldFailureTarget::OneShot { .. } => self.deterministic_cap(query),
+                .or_else(|| self.deterministic_cap(query))
+                .ok_or_else(|| {
+                    AkitaError::InvalidSetup(
+                        "unit one-hot source geometry is unsupported or overflows".into(),
+                    )
+                })?,
+            FoldFailureTarget::OneShot {
+                security_bits,
+                masked_folds,
+            } => self.one_shot_rademacher_cap(query, security_bits, masked_folds)?,
         }
-        .ok_or_else(|| {
-            AkitaError::InvalidSetup(
-                "unit one-hot source geometry is unsupported or overflows".into(),
-            )
-        })?
         .max(1);
         Ok(self.digit_depth_for_cap(cap, query.log_basis_response))
     }
@@ -795,10 +854,10 @@ mod tests {
     }
 
     /// Per-attempt sizing keeps its frozen Chernoff threshold, while one-shot
-    /// one-hot sizing uses the deterministic worst-case cap unconditionally
-    /// because the unfiltered colex-prefix decoder is not position-exchangeable.
+    /// one-hot sizing uses the support-independent Rademacher sign tail cap
+    /// bounded above by the deterministic worst-case cap.
     #[test]
-    fn one_shot_headline_onehot_uses_deterministic_cap() {
+    fn one_shot_headline_onehot_meets_rademacher_target() {
         let challenge = SparseChallengeConfig::production_for_ring_dim(64).unwrap();
         assert_eq!((challenge.count_pm1, challenge.count_pm2), (31, 10));
         let policy = UnitOneHotFoldPolicy::canonical(128, DEFAULT_UNIT_ONEHOT_SOURCE_CHUNK_SIZE);
@@ -809,11 +868,38 @@ mod tests {
         };
         assert_eq!(policy.exact_threshold(per_attempt), Some(2_254));
         assert_eq!(policy.exact_threshold(one_shot), None);
-        let det_cap = policy.deterministic_cap(one_shot).unwrap();
-        assert_eq!(
-            policy.num_digits_fold(one_shot).unwrap(),
-            policy.digit_depth_for_cap(det_cap.max(1), one_shot.log_basis_response)
-        );
+
+        let check_one_shot = |q: HonestFoldSizingQuery<'_>| {
+            let FoldFailureTarget::OneShot {
+                security_bits,
+                masked_folds,
+            } = q.failure_target
+            else {
+                panic!("expected OneShot");
+            };
+            let digits = policy.num_digits_fold(q).unwrap();
+            let det_cap = policy.deterministic_cap(q).unwrap();
+            let (negative, positive) =
+                crate::sis::balanced_digit_representable_bounds(q.log_basis_response, digits);
+            let reach = negative.min(positive);
+            assert!(digits <= policy.digit_depth_for_cap(det_cap.max(1), q.log_basis_response));
+            if reach < det_cap {
+                let m = (q.ring_dimension / DEFAULT_UNIT_ONEHOT_SOURCE_CHUNK_SIZE).max(1);
+                let pm2_hits = m.min(q.challenge_config.count_pm2);
+                let pm1_hits = m.saturating_sub(pm2_hits).min(q.challenge_config.count_pm1);
+                let per_group_l2_sq = 4 * pm2_hits as u128 + pm1_hits as u128;
+                let groups = policy.independent_challenge_groups(q).unwrap() as u128;
+                let bits = ceil_log2(2 * q.num_fold_coeffs as u128)
+                    + u128::from(security_bits)
+                    + ceil_log2(u128::from(masked_folds));
+                assert!(
+                    reach * reach * 10_000 >= 2 * groups * per_group_l2_sq * bits * 6_932,
+                    "reach^2 failed 2^-({security_bits})/{masked_folds} bound"
+                );
+            }
+        };
+
+        check_one_shot(one_shot);
 
         // Also check D = 512, K = 16 (the non-exchangeable colex-prefix case).
         let challenge_512 = SparseChallengeConfig::production_for_ring_dim(512).unwrap();
@@ -822,11 +908,49 @@ mod tests {
             ..query(&challenge_512, 512, 64, 16)
         };
         assert_eq!(policy.exact_threshold(d512_one_shot), None);
-        let d512_det_cap = policy.deterministic_cap(d512_one_shot).unwrap();
-        assert_eq!(
-            policy.num_digits_fold(d512_one_shot).unwrap(),
-            policy.digit_depth_for_cap(d512_det_cap.max(1), d512_one_shot.log_basis_response)
-        );
+        check_one_shot(d512_one_shot);
+    }
+
+    /// At T = 2^21 and 2^22 with K=16, D=512, Subring(128) (39 polynomials, 16 blocks),
+    /// the support-independent Rademacher tail keeps base-8 fold depth at 5 so
+    /// n_a = 1 remains admissible without falling back to D = 256, n_a = 2.
+    #[test]
+    fn one_shot_k16_d512_large_trace_keeps_five_digits() {
+        let challenge_128 = SparseChallengeConfig::production_for_ring_dim(128).unwrap();
+        let policy = UnitOneHotFoldPolicy::canonical(128, DEFAULT_UNIT_ONEHOT_SOURCE_CHUNK_SIZE);
+        for positions in [4096usize, 8192usize] {
+            let live_blocks = 16usize;
+            let blocks = crate::BlockGeometry::new(live_blocks * positions, positions, live_blocks);
+            let q = HonestFoldSizingQuery::new(
+                512,
+                128,
+                39,
+                blocks,
+                1,
+                positions,
+                FoldWitnessNorms::new(1, 32),
+                3,
+                &challenge_128,
+                FoldFailureTarget::OneShot {
+                    security_bits: 128,
+                    masked_folds: 3,
+                },
+            )
+            .unwrap();
+            let digits = policy.num_digits_fold(q).unwrap();
+            assert_eq!(digits, 5);
+            let norm_a = crate::sis::rounded_up_role_a_inf_norm(
+                crate::sis::DEFAULT_SIS_SECURITY_POLICY,
+                crate::sis::SisTableDigest::CURRENT,
+                crate::sis::SisModulusProfileId::Q128Offset6A23801F,
+                512,
+                3,
+                &challenge_128,
+                digits,
+                1,
+            );
+            assert_eq!(norm_a, Some(4_063_108));
+        }
     }
 
     #[test]

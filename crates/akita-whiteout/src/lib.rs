@@ -21,7 +21,6 @@
 //!   [`jolt_zk::masking::ZkBackend`] and [`jolt_zk::masking::ZkBackendProver`],
 //!   plus standalone Akita ZK polynomial opening drivers.
 
-#![cfg_attr(not(feature = "std"), no_std)]
 #![warn(missing_docs)]
 #![warn(unreachable_pub)]
 

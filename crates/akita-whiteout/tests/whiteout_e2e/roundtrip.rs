@@ -105,7 +105,7 @@ fn whiteout_backend_e2e_d256_and_d512_real_akita_completion() {
 }
 
 #[test]
-fn standalone_akita_zk_opening_e2e_real_akita_completion() {
+fn standalone_akita_zk_opening_e2e_with_cold_multiblock_anchor() {
     run_on_large_stack(|| {
         const NUM_VARS: usize = 16;
         const NUM_POLYS: usize = 2;
@@ -303,7 +303,8 @@ fn standalone_akita_zk_opening_e2e_real_akita_completion() {
         )
         .unwrap();
 
-        // 3. Prove standalone ZK opening end-to-end!
+        // Exercise the prover's own preparation with a cold multi-block anchor.
+        assert!(wo_setup_p.anchor_setup().unwrap().live_blocks() > 1);
         let mut rng = ChaCha20Rng::from_seed([0x64u8; 32]);
         let (zk_proof, timings) = prove_standalone_zk_opening::<TestZkOneHot, _, _, _>(
             DOMAIN,

@@ -367,17 +367,30 @@ pub(super) fn add_pad_terms_adjoint_into<F: Field + CanonicalEncoding>(
             }
         }
     }
-    for (slice_id, maybe_beta) in reg_betas.into_iter().enumerate() {
-        let Some(beta_coeffs) = maybe_beta else {
-            continue;
-        };
-        let col = slice_id / stride;
-        let r = slice_id % stride;
-        let prod = CyclotomicRing::from_coefficients(beta_coeffs) * w_r64;
-        for (t, &val) in prod.coefficients().iter().enumerate() {
-            dst_s_p[col * d_p + t * stride + r] += val;
+    let add_column = |(dst, betas): (&mut [F], &[Option<[F; CHALLENGE_RING_DIM]>])| {
+        for (r, beta) in betas.iter().enumerate() {
+            let Some(coefficients) = beta else { continue };
+            let prod = CyclotomicRing::from_coefficients(*coefficients) * w_r64;
+            for (t, &val) in prod.coefficients().iter().enumerate() {
+                dst[t * stride + r] += val;
+            }
         }
+    };
+    let regular = &mut dst_s_p[..params.pad_ring_cols * d_p];
+    #[cfg(feature = "parallel")]
+    if params.pad_ring_cols >= 16 {
+        use rayon::prelude::*;
+        regular
+            .par_chunks_exact_mut(d_p)
+            .zip(reg_betas.par_chunks_exact(stride))
+            .with_min_len(4)
+            .for_each(add_column);
+        return;
     }
+    regular
+        .chunks_exact_mut(d_p)
+        .zip(reg_betas.chunks_exact(stride))
+        .for_each(add_column);
 }
 
 /// Tensor factors of the verifier point over pad columns, slots and R_64 lanes.
@@ -395,13 +408,21 @@ impl<F: Field> PadAdjoint<F> {
         params: crate::pad_commit::PadCommitmentParams,
         offset: usize,
         r: &[F],
-    ) -> Self {
+    ) -> Result<Self, AkitaError> {
         let d = params.ring_dim;
         let log_d = d.trailing_zeros() as usize;
+        if !d.is_power_of_two()
+            || d < CHALLENGE_RING_DIM
+            || !offset.is_multiple_of(d)
+            || r.len() < log_d
+        {
+            return Err(AkitaError::InvalidSetup(
+                "invalid pad adjoint geometry or offset".into(),
+            ));
+        }
         let log_stride = log_d - CHALLENGE_RING_DIM.trailing_zeros() as usize;
-        debug_assert_eq!(offset % d, 0);
         let mut power = F::one();
-        Self {
+        Ok(Self {
             col_point: crate::sumcheck::SplitEqLe::new(&r[log_d..]),
             lane: eq_table_le(&r[log_stride..log_d])
                 .try_into()
@@ -414,7 +435,7 @@ impl<F: Field> PadAdjoint<F> {
             }),
             base_col: offset / d,
             ring_dim: d,
-        }
+        })
     }
 
     /// Scalar factor of a radix-16 polynomial starting at an aligned pad offset.

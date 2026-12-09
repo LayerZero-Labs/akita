@@ -48,7 +48,7 @@ use zeroize::Zeroizing;
 #[cfg(feature = "prover")]
 use crate::error::WhiteoutProverError;
 #[cfg(feature = "prover")]
-use crate::gaussian::{rej1_decide_with_stats_ct, sample_gaussian_i32_vec};
+use crate::gaussian::rej1_decide_with_stats_ct;
 #[cfg(not(feature = "prover"))]
 use crate::pad_commit::eval_ring_mat_transpose;
 use crate::pad_commit::{

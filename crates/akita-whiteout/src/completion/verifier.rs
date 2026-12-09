@@ -81,7 +81,7 @@ pub(super) fn eval_verifier_linear_weights<F: Field + CanonicalEncoding>(
     }
 
     let pad = pad_setup.params();
-    let pad_adjoint = PadAdjoint::new(pad, layout.pad_offset, r_z);
+    let pad_adjoint = PadAdjoint::new(pad, layout.pad_offset, r_z)?;
     a_z_eval += pad_adjoint.eval_terms(pad_setup, &quadratic.total_pad_weights, batch.w_lam_r64);
     a_z_eval += pad_adjoint.scalar_radix(pad.mask_g_scalar_offset(0, 0))
         * pad_adjoint.lane_dot(batch.w_lam_r64.coefficients());

@@ -1,4 +1,6 @@
 use super::*;
+#[cfg(feature = "parallel")]
+use rayon::prelude::*;
 
 /// `(layout.n_z, layout.n_aux)` from [`AffineBatchWeights`].
 #[cfg(feature = "prover")]
@@ -16,191 +18,206 @@ pub(super) fn build_prover_linear_weights<F: Field + CanonicalEncoding>(
     let rows = batch.rows;
     let build_z = || -> Result<Vec<F>, AkitaError> {
         let mut a_z = vec![F::zero(); layout.n_z];
-        // --- Group 0 ([z]) weights ---
-        // 1. Anchor inner + outer equations.
-        if let Some(a_setup) = anchor_setup {
-            let block_w_len = a_setup.cols_a() * a_setup.ring_dim();
-            let block_t_len = a_setup.n_a() * a_setup.outer_digits() * a_setup.ring_dim();
-            let block_fa_len = a_setup.n_a() * a_setup.ring_dim();
-            let (w_dst, rest) = a_z.split_at_mut(layout.t_hat_a_offset);
-            let w_dst = &mut w_dst[layout.w_k_offset..][..a_setup.live_blocks() * block_w_len];
-            let t_dst = &mut rest[..a_setup.live_blocks() * block_t_len];
-            let fill_block = |(blk, (w_dst, t_dst)): (usize, (&mut [F], &mut [F]))| {
-                let w_fa_blk = &batch.eta_w
-                    [rows.fa_start + blk * block_fa_len..rows.fa_start + (blk + 1) * block_fa_len];
-                let a_t = a_setup.eval_a_a_transpose(w_fa_blk)?;
-                let g_t = a_setup.eval_g_outer_transpose(w_fa_blk)?;
-                w_dst.copy_from_slice(&a_t);
-                for (dst, val) in t_dst.iter_mut().zip(g_t) {
-                    *dst = -val;
+        let (anchor_dst, z_p_slice) = a_z.split_at_mut(layout.pad_offset);
+        #[cfg_attr(feature = "parallel", allow(unused_mut))]
+        let mut build_anchor = move || -> Result<(), AkitaError> {
+            // --- Group 0 ([z]) weights ---
+            // 1. Anchor inner + outer equations.
+            if let Some(a_setup) = anchor_setup {
+                let block_w_len = a_setup.cols_a() * a_setup.ring_dim();
+                let block_t_len = a_setup.n_a() * a_setup.outer_digits() * a_setup.ring_dim();
+                let block_fa_len = a_setup.n_a() * a_setup.ring_dim();
+                let (w_dst, rest) = anchor_dst.split_at_mut(layout.t_hat_a_offset);
+                let w_dst = &mut w_dst[layout.w_k_offset..][..a_setup.live_blocks() * block_w_len];
+                let t_dst = &mut rest[..a_setup.live_blocks() * block_t_len];
+                let fill_block = |(blk, (w_dst, t_dst)): (usize, (&mut [F], &mut [F]))| {
+                    let w_fa_blk = &batch.eta_w[rows.fa_start + blk * block_fa_len
+                        ..rows.fa_start + (blk + 1) * block_fa_len];
+                    let a_t = a_setup.eval_a_a_transpose(w_fa_blk)?;
+                    let g_t = a_setup.eval_g_outer_transpose(w_fa_blk)?;
+                    w_dst.copy_from_slice(&a_t);
+                    for (dst, val) in t_dst.iter_mut().zip(g_t) {
+                        *dst = -val;
+                    }
+                    Ok::<_, AkitaError>(())
+                };
+                #[cfg(feature = "parallel")]
+                {
+                    w_dst
+                        .par_chunks_exact_mut(block_w_len)
+                        .zip(t_dst.par_chunks_exact_mut(block_t_len))
+                        .enumerate()
+                        .try_for_each(fill_block)?;
                 }
-                Ok::<_, AkitaError>(())
-            };
-            #[cfg(feature = "parallel")]
-            {
-                use rayon::prelude::*;
+                #[cfg(not(feature = "parallel"))]
                 w_dst
-                    .par_chunks_exact_mut(block_w_len)
-                    .zip(t_dst.par_chunks_exact_mut(block_t_len))
+                    .chunks_exact_mut(block_w_len)
+                    .zip(t_dst.chunks_exact_mut(block_t_len))
                     .enumerate()
                     .try_for_each(fill_block)?;
+                let w_fb = &batch.eta_w[rows.fb_start..rows.fb_start + layout.f_b_len];
+                let b_t = a_setup.eval_b_a_transpose(w_fb)?;
+                for (dst, &val) in anchor_dst[layout.t_hat_a_offset..layout.pad_offset]
+                    .iter_mut()
+                    .zip(b_t.iter())
+                {
+                    *dst += val;
+                }
             }
-            #[cfg(not(feature = "parallel"))]
-            w_dst
-                .chunks_exact_mut(block_w_len)
-                .zip(t_dst.chunks_exact_mut(block_t_len))
-                .enumerate()
-                .try_for_each(fill_block)?;
-            let w_fb = &batch.eta_w[rows.fb_start..rows.fb_start + layout.f_b_len];
-            let b_t = a_setup.eval_b_a_transpose(w_fb)?;
-            for (dst, &val) in a_z[layout.t_hat_a_offset..layout.pad_offset]
-                .iter_mut()
-                .zip(b_t.iter())
-            {
+
+            // Anchor w_k evaluation claims (from Lambda_tot and Product Row W):
+            if let (Some(a_setup), Some(a_cm)) = (anchor_setup, anchor_cm) {
+                let w_k_dst =
+                    &mut anchor_dst[layout.w_k_offset..layout.w_k_offset + layout.w_k_padded_len];
+                let weights = batch.w_lam_r64.scale(&quadratic.total_witness_weight)
+                    + batch.w_y_r64.scale(&batch.y_witness_weight);
+                add_anchor_mle_adjoint_into(a_setup, &a_cm.eval_point_htl, weights, w_k_dst);
+            }
+
+            Ok(())
+        };
+        #[cfg_attr(feature = "parallel", allow(unused_mut))]
+        let mut build_pad = move || -> Result<(), AkitaError> {
+            // 2. Pad A_p^T and -w_lift * L^T(alpha_pows).
+            let w_fp = &batch.eta_w[rows.fp_start..rows.fp_start + layout.f_p_len];
+            let ap_t = pad_setup.eval_a_p_transpose(w_fp)?;
+            z_p_slice.copy_from_slice(&ap_t);
+
+            let l_weights: [F; CHALLENGE_RING_DIM] =
+                core::array::from_fn(|t| -(batch.w_lift * batch.alpha_pows.coefficients()[t]));
+            let l_t = pad_setup.eval_l_transpose(&l_weights)?;
+            let salt_off = pad_setup.params().salt_digit_offset();
+            for (dst, &val) in z_p_slice[salt_off..].iter_mut().zip(l_t.iter()) {
                 *dst += val;
             }
-        }
 
-        // 2. Pad A_p^T and -w_lift * L^T(alpha_pows).
-        let w_fp = &batch.eta_w[rows.fp_start..rows.fp_start + layout.f_p_len];
-        let ap_t = pad_setup.eval_a_p_transpose(w_fp)?;
-        let z_p_slice = &mut a_z[layout.pad_offset..layout.pad_offset + layout.pad_len];
-        for (dst, &val) in z_p_slice.iter_mut().zip(ap_t.iter()) {
-            *dst += val;
-        }
-
-        let l_weights: [F; CHALLENGE_RING_DIM] =
-            core::array::from_fn(|t| -(batch.w_lift * batch.alpha_pows.coefficients()[t]));
-        let l_t = pad_setup.eval_l_transpose(&l_weights);
-        let salt_off = pad_setup.params().salt_digit_offset();
-        for (dst, &val) in z_p_slice[salt_off..].iter_mut().zip(l_t.iter()) {
-            *dst += val;
-        }
-
-        // 3. Lambda_tot(z) lift weights (-c * Lambda_tot(z) at alpha_eval).
-        add_pad_terms_adjoint_into(
-            pad_setup,
-            &quadratic.total_pad_weights,
-            batch.w_lam_r64,
-            z_p_slice,
-        );
-        // Mask g(z_p):
-        let radix = F::from_u64(16);
-        {
-            let mut power = F::one();
-            for h in 0..PAD_DIGITS_PER_SCALAR {
-                for t in 0..CHALLENGE_RING_DIM {
-                    let idx = pad_setup.params().mask_g_scalar_offset(h, t);
-                    z_p_slice[idx] += power * batch.w_lam_r64.coefficients()[t];
-                }
-                power *= radix;
-            }
-        }
-        // Scalarity rows: (-c) * scal_mult[op] * P_{op}(z_p):
-        let c_ring = sparse_challenge_to_ring::<F>(challenge);
-        let neg_c = CyclotomicRing::from_coefficients(c_ring.coefficients().map(|v| -v));
-        for (op_idx, scal_mult) in quadratic.scalarity_multipliers.iter().enumerate() {
-            let adj = r64_eval_adjoint_weights(neg_c * *scal_mult, batch.alpha_pows);
-            let mut power = F::one();
-            for h in 0..PAD_DIGITS_PER_SCALAR {
-                let scale = batch.w_lift * power;
-                for (t, &weight) in adj.iter().enumerate() {
-                    let idx = pad_setup.params().const_op_scalar_offset(op_idx, h, t);
-                    z_p_slice[idx] += scale * weight;
-                }
-                power *= radix;
-            }
-        }
-        // Product Row U on const_ops:
-        for (op_idx, &op_scale) in batch.u_const_op_scales.iter().enumerate() {
-            if op_scale.is_zero() {
-                continue;
-            }
-            let mut power = F::one();
-            for h in 0..PAD_DIGITS_PER_SCALAR {
-                let scale = op_scale * power;
-                for t in 0..CHALLENGE_RING_DIM {
-                    let idx = pad_setup.params().const_op_scalar_offset(op_idx, h, t);
-                    z_p_slice[idx] += scale * batch.alpha_pows.coefficients()[t];
-                }
-                power *= radix;
-            }
-        }
-        // Product Row W on pads:
-        if !batch.y_pad_weights.is_empty() {
-            add_pad_terms_adjoint_into(pad_setup, &batch.y_pad_weights, batch.w_y_r64, z_p_slice);
-        }
-
-        // Anchor w_k evaluation claims (from Lambda_tot and Product Row W):
-        if let (Some(a_setup), Some(a_cm)) = (anchor_setup, anchor_cm) {
-            let w_k_dst = &mut a_z[layout.w_k_offset..layout.w_k_offset + layout.w_k_padded_len];
-            add_anchor_mle_adjoint_into(
-                a_setup,
-                &a_cm.eval_point_htl,
-                quadratic.total_witness_weight,
+            // 3. Lambda_tot(z) lift weights (-c * Lambda_tot(z) at alpha_eval).
+            add_pad_terms_adjoint_into(
+                pad_setup,
+                &quadratic.total_pad_weights,
                 batch.w_lam_r64,
-                w_k_dst,
+                z_p_slice,
             );
-            add_anchor_mle_adjoint_into(
-                a_setup,
-                &a_cm.eval_point_htl,
-                batch.y_witness_weight,
-                batch.w_y_r64,
-                w_k_dst,
-            );
-        }
+            // Mask g(z_p):
+            let radix = F::from_u64(16);
+            {
+                let mut power = F::one();
+                for h in 0..PAD_DIGITS_PER_SCALAR {
+                    for t in 0..CHALLENGE_RING_DIM {
+                        let idx = pad_setup.params().mask_g_scalar_offset(h, t);
+                        z_p_slice[idx] += power * batch.w_lam_r64.coefficients()[t];
+                    }
+                    power *= radix;
+                }
+            }
+            // Scalarity rows: (-c) * scal_mult[op] * P_{op}(z_p):
+            let c_ring = sparse_challenge_to_ring::<F>(challenge);
+            let neg_c = CyclotomicRing::from_coefficients(c_ring.coefficients().map(|v| -v));
+            for (op_idx, scal_mult) in quadratic.scalarity_multipliers.iter().enumerate() {
+                let adj = r64_eval_adjoint_weights(neg_c * *scal_mult, batch.alpha_pows);
+                let mut power = F::one();
+                for h in 0..PAD_DIGITS_PER_SCALAR {
+                    let scale = batch.w_lift * power;
+                    for (t, &weight) in adj.iter().enumerate() {
+                        let idx = pad_setup.params().const_op_scalar_offset(op_idx, h, t);
+                        z_p_slice[idx] += scale * weight;
+                    }
+                    power *= radix;
+                }
+            }
+            // Product Row U on const_ops:
+            for (op_idx, &op_scale) in batch.u_const_op_scales.iter().enumerate() {
+                if op_scale.is_zero() {
+                    continue;
+                }
+                let mut power = F::one();
+                for h in 0..PAD_DIGITS_PER_SCALAR {
+                    let scale = op_scale * power;
+                    for t in 0..CHALLENGE_RING_DIM {
+                        let idx = pad_setup.params().const_op_scalar_offset(op_idx, h, t);
+                        z_p_slice[idx] += scale * batch.alpha_pows.coefficients()[t];
+                    }
+                    power *= radix;
+                }
+            }
+            // Product Row W on pads:
+            if !batch.y_pad_weights.is_empty() {
+                add_pad_terms_adjoint_into(
+                    pad_setup,
+                    &batch.y_pad_weights,
+                    batch.w_y_r64,
+                    z_p_slice,
+                );
+            }
 
+            Ok(())
+        };
+        #[cfg(feature = "parallel")]
+        let (anchor_result, pad_result) = rayon::join(build_anchor, build_pad);
+        #[cfg(not(feature = "parallel"))]
+        let (anchor_result, pad_result) = (build_anchor(), build_pad());
+        anchor_result?;
+        pad_result?;
         Ok(a_z)
     };
     let build_aux = || -> Result<Vec<F>, AkitaError> {
         let mut a_aux = vec![F::zero(); layout.n_aux];
-        // --- Group 1 ([aux]) weights ---
-        // 1. Bin(V): G_1^T v_weights + A_D^T w_ad.
-        let g1_v = TwoLevelBinaryCompression::<F>::apply_g1_transpose(&batch.v_weights)?;
-        let w_ad = &batch.eta_w[rows.ad_start..rows.ad_start + FIRST_MSG_IMAGE_LEN];
-        let ad_t = first_msg_setup.eval_a_d_transpose(w_ad)?;
-        for ((dst, &gv), &av) in a_aux[layout.bin_v_offset..layout.bin_v_offset + layout.bin_v_len]
-            .iter_mut()
-            .zip(g1_v.iter())
-            .zip(ad_t.iter())
-        {
-            *dst += gv + av;
-        }
+        let (first_dst, compression_dst) = a_aux.split_at_mut(layout.xi_a_offset);
+        let (anchor_dst, compression_dst) =
+            compression_dst.split_at_mut(layout.xi_p_offset - layout.xi_a_offset);
+        let (pad_dst, first_cm_dst) =
+            compression_dst.split_at_mut(layout.xi_d_offset - layout.xi_p_offset);
+        #[cfg_attr(feature = "parallel", allow(unused_mut))]
+        let mut build_first = move || -> Result<(), AkitaError> {
+            // --- Group 1 ([aux]) weights ---
+            // 1. Bin(V): G_1^T v_weights + A_D^T w_ad.
+            let g1_v = TwoLevelBinaryCompression::<F>::apply_g1_transpose(&batch.v_weights)?;
+            let w_ad = &batch.eta_w[rows.ad_start..rows.ad_start + FIRST_MSG_IMAGE_LEN];
+            let ad_t = first_msg_setup.eval_a_d_transpose(w_ad)?;
+            for ((dst, &gv), &av) in first_dst[..layout.bin_v_len]
+                .iter_mut()
+                .zip(g1_v.iter())
+                .zip(ad_t.iter())
+            {
+                *dst += gv + av;
+            }
 
-        // 2. Bin(theta): G_1^T theta_weights.
-        let g1_theta = TwoLevelBinaryCompression::<F>::apply_g1_transpose(&batch.theta_weights)?;
-        for (dst, &val) in a_aux
-            [layout.bin_theta_offset..layout.bin_theta_offset + layout.bin_theta_len]
-            .iter_mut()
-            .zip(g1_theta.iter())
-        {
-            *dst += val;
-        }
+            // 2. Bin(theta): G_1^T theta_weights.
+            let g1_theta =
+                TwoLevelBinaryCompression::<F>::apply_g1_transpose(&batch.theta_weights)?;
+            for (dst, &val) in first_dst[layout.bin_theta_offset..]
+                .iter_mut()
+                .zip(g1_theta.iter())
+            {
+                *dst += val;
+            }
 
-        // 3. Compression chain helper for (xi_1, xi_2) at `base_offset`.
-        let mut fill_chain = |comp: &TwoLevelBinaryCompression<F>,
-                              base_offset: usize,
-                              xi1_g1_w: &[F],
-                              l1_start: usize,
-                              l2_start: usize|
+            Ok(())
+        };
+        // Fill the two digit segments of each compression chain.
+        let fill_chain = |comp: &TwoLevelBinaryCompression<F>,
+                          dst: &mut [F],
+                          xi1_g1_w: &[F],
+                          l1_start: usize,
+                          l2_start: usize|
          -> Result<(), AkitaError> {
             let xi1_len = comp.xi1_len();
             let xi2_len = comp.xi2_len();
             let g1_xi1 = TwoLevelBinaryCompression::<F>::apply_g1_transpose(xi1_g1_w)?;
             let w_l1: [F; COMPRESSION_D1] = core::array::from_fn(|i| batch.eta_w[l1_start + i]);
             let w_l2: [F; COMPRESSION_D2] = core::array::from_fn(|i| batch.eta_w[l2_start + i]);
-            let k1_t = comp.apply_k1_transpose(&w_l1);
+            let k1_t = comp.apply_k1_transpose(&w_l1)?;
             let g1_l1 = TwoLevelBinaryCompression::<F>::apply_g1_transpose(&w_l1)?;
-            let k2_t = comp.apply_k2_transpose(&w_l2);
+            let k2_t = comp.apply_k2_transpose(&w_l2)?;
 
-            for ((dst, &g), &k1) in a_aux[base_offset..base_offset + xi1_len]
+            for ((dst, &g), &k1) in dst[..xi1_len]
                 .iter_mut()
                 .zip(g1_xi1.iter())
                 .zip(k1_t.iter())
             {
                 *dst += g + k1;
             }
-            for ((dst, &g), &k2) in a_aux[base_offset + xi1_len..base_offset + xi1_len + xi2_len]
+            for ((dst, &g), &k2) in dst[xi1_len..xi1_len + xi2_len]
                 .iter_mut()
                 .zip(g1_l1.iter())
                 .zip(k2_t.iter())
@@ -210,30 +227,45 @@ pub(super) fn build_prover_linear_weights<F: Field + CanonicalEncoding>(
             Ok(())
         };
 
-        if let Some(a_setup) = anchor_setup {
-            fill_chain(
-                a_setup.u_a_compression(),
-                layout.xi_a_offset,
-                &batch.xi_a1_g1_weights,
-                rows.xi_a_l1_start,
-                rows.xi_a_l2_start,
-            )?;
-        }
-        fill_chain(
-            pad_setup.compression(),
-            layout.xi_p_offset,
-            &batch.xi_p1_g1_weights,
-            rows.xi_p_l1_start,
-            rows.xi_p_l2_start,
-        )?;
-        fill_chain(
-            first_msg_setup.compression(),
-            layout.xi_d_offset,
-            &batch.xi_d1_g1_weights,
-            rows.xi_d_l1_start,
-            rows.xi_d_l2_start,
-        )?;
-
+        let build_compression = || -> Result<(), AkitaError> {
+            let chains = [
+                anchor_setup.map(|anchor| {
+                    (
+                        anchor.u_a_compression(),
+                        anchor_dst,
+                        &batch.xi_a1_g1_weights[..],
+                        rows.xi_a_l1_start,
+                        rows.xi_a_l2_start,
+                    )
+                }),
+                Some((
+                    pad_setup.compression(),
+                    pad_dst,
+                    &batch.xi_p1_g1_weights[..],
+                    rows.xi_p_l1_start,
+                    rows.xi_p_l2_start,
+                )),
+                Some((
+                    first_msg_setup.compression(),
+                    first_cm_dst,
+                    &batch.xi_d1_g1_weights[..],
+                    rows.xi_d_l1_start,
+                    rows.xi_d_l2_start,
+                )),
+            ];
+            #[cfg(feature = "parallel")]
+            let chains = chains.into_par_iter().flatten();
+            #[cfg(not(feature = "parallel"))]
+            let mut chains = chains.into_iter().flatten();
+            chains
+                .try_for_each(|(comp, dst, weights, l1, l2)| fill_chain(comp, dst, weights, l1, l2))
+        };
+        #[cfg(feature = "parallel")]
+        let (first_result, compression_result) = rayon::join(build_first, build_compression);
+        #[cfg(not(feature = "parallel"))]
+        let (first_result, compression_result) = (build_first(), build_compression());
+        first_result?;
+        compression_result?;
         Ok(a_aux)
     };
     #[cfg(feature = "parallel")]

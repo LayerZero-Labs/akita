@@ -102,6 +102,10 @@ impl<F: Field + CanonicalEncoding, Pcs> WhiteoutSetup<F, Pcs> {
                 "inconsistent Whiteout response bounds".into(),
             ));
         }
+        // Each equation block applies one offset-zero shared matrix to one
+        // witness segment. It links to other segments through an image or a
+        // gadget. No block takes M*x + M*y on independent inputs, so aliasing
+        // the public storage does not add an (e_i, -e_i) cancellation kernel.
         let expanded = pad_setup.expanded();
         if anchor_setup
             .as_ref()

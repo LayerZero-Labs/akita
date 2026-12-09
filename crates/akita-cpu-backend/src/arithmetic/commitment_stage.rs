@@ -43,6 +43,11 @@ where
         )));
     }
     let geometry = outer_plan.geometry();
+    if inner_plan.num_live_blocks != geometry.num_live_blocks() {
+        return Err(AkitaError::Internal(
+            "inner commitment block count disagrees with frozen outer geometry".into(),
+        ));
+    }
     let log_basis = outer_plan.log_basis_outer();
     let secret_span = match (
         randomness.is_empty(),

@@ -42,6 +42,8 @@ impl<F: Field + CanonicalEncoding> FirstMessageCommitSetup<F> {
         expanded
             .shared_matrix()
             .ring_view::<FIRST_MSG_RING_DIM>(FIRST_MSG_RANK, v_len)?;
+        // A_D acts on Bin(V). The compression equations act on their own
+        // digit segments, linked to the output of A_D through G_1.
         let compression =
             TwoLevelBinaryCompression::from_expanded(Arc::clone(&expanded), FIRST_MSG_IMAGE_LEN)?;
         Ok(Self {
@@ -122,13 +124,13 @@ impl<F: Field + CanonicalEncoding> FirstMessageCommitSetup<F> {
         }
         #[cfg(feature = "prover")]
         {
-            Ok(eval_ring_mat_transpose_ntt(
+            eval_ring_mat_transpose_ntt(
                 &self.a_d_ntt().rings,
                 FIRST_MSG_RANK,
                 self.v_len,
                 &self.a_d_ntt().params,
                 row_weights,
-            ))
+            )
         }
         #[cfg(not(feature = "prover"))]
         {

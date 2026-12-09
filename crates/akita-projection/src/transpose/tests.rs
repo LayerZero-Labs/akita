@@ -121,6 +121,36 @@ fn transpose_inner_product_and_verifier_mle_identities_hold() {
 }
 
 #[test]
+fn transpose_point_matches_second_tile_at_nu_z_22() {
+    let plan = ProjectionPlan::select(22, 1u128 << 60, 1_000_000, 40).unwrap();
+    let seed = [0x73; 32];
+    let lambda = deterministic_field_vec(plan.num_outputs(), 22);
+    let tile = super::selectors::TILE;
+    let low_radix = plan.radices()[0];
+    assert!(low_radix >= 2 * tile);
+
+    // Fix the high bits to select the second tile and evaluate at a
+    // non-Boolean point inside that tile.
+    let mut point = vec![F::zero(); 22];
+    let low_bits = tile.trailing_zeros() as usize;
+    point[..low_bits].copy_from_slice(&deterministic_field_vec(low_bits, 256));
+    point[low_bits] = F::one();
+    let mut slab = vec![F::zero(); tile];
+    eval_transpose_slab(&plan, seed, &lambda, tile, &mut slab).unwrap();
+    let expected = mle_eval_le_reference(&slab, &point[..low_bits]);
+    assert_eq!(
+        eval_transpose_at_point(&plan, seed, &lambda, &point).unwrap(),
+        expected,
+    );
+    assert_eq!(
+        Projection::sample(plan, seed)
+            .eval_transpose_at_point(&lambda, &point)
+            .unwrap(),
+        expected,
+    );
+}
+
+#[test]
 fn transpose_supports_other_fields() {
     use jolt_field::Prime64Offset59 as G;
 

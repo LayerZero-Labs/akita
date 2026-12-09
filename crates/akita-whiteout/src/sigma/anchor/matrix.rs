@@ -89,13 +89,7 @@ impl<F: Field + CanonicalEncoding, const D: usize> AnchorMatrixFixed<F, D> {
         #[cfg(feature = "prover")]
         {
             let ntt = self.prepared(outer);
-            Ok(eval_ring_mat_transpose_ntt(
-                &ntt.rings,
-                rows,
-                cols,
-                &ntt.params,
-                weights,
-            ))
+            eval_ring_mat_transpose_ntt(&ntt.rings, rows, cols, &ntt.params, weights)
         }
         #[cfg(not(feature = "prover"))]
         Ok(eval_ring_mat_transpose(

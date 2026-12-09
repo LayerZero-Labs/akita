@@ -30,6 +30,8 @@ impl<F: Field + CanonicalEncoding, const D: usize> PadMatrixFixed<F, D> {
         total_cols: usize,
         salt_cols: usize,
     ) -> Result<Self, AkitaError> {
+        // A_p uses the first rank_p rows. The extra salt map L uses the next
+        // row, with no second copy of the A_p map on another variable in a row.
         let rows = rank_p
             .checked_add(1)
             .ok_or_else(|| AkitaError::InvalidSetup("pad rank overflow".into()))?;
@@ -143,13 +145,13 @@ impl<F: Field + CanonicalEncoding, const D: usize> PadMatrixFixed<F, D> {
             });
         }
         #[cfg(feature = "prover")]
-        return Ok(eval_ring_mat_transpose_ntt(
+        return eval_ring_mat_transpose_ntt(
             &self.a_p_ntt().rings,
             self.rank_p,
             self.total_cols,
             &self.a_p_ntt().params,
             row_weights,
-        ));
+        );
         #[cfg(not(feature = "prover"))]
         Ok(eval_ring_mat_transpose(
             self.rings()?.0,
@@ -187,7 +189,10 @@ impl<F: Field + CanonicalEncoding, const D: usize> PadMatrixFixed<F, D> {
         }
     }
 
-    pub(super) fn eval_l_transpose(&self, r64_weights: &[F; CHALLENGE_RING_DIM]) -> Vec<F> {
+    pub(super) fn eval_l_transpose(
+        &self,
+        r64_weights: &[F; CHALLENGE_RING_DIM],
+    ) -> Result<Vec<F>, AkitaError> {
         let stride = D / CHALLENGE_RING_DIM;
         let mut embedded = [F::zero(); D];
         for (t, &w) in r64_weights.iter().enumerate() {
@@ -202,10 +207,11 @@ impl<F: Field + CanonicalEncoding, const D: usize> PadMatrixFixed<F, D> {
             &embedded,
         );
         #[cfg(not(feature = "prover"))]
-        self.rings().map_or_else(
-            |_| Vec::new(),
-            |(_, extra)| eval_ring_mat_transpose(extra, self.salt_cols, &embedded),
-        )
+        Ok(eval_ring_mat_transpose(
+            self.rings()?.1,
+            self.salt_cols,
+            &embedded,
+        ))
     }
 
     pub(super) fn eval_l_transpose_mle_le(
@@ -240,11 +246,8 @@ impl<const D: usize> PreparedMatrix<D> {
     pub(crate) fn new<F: Field + CanonicalEncoding>(rings: &[CyclotomicRing<F, D>]) -> Self {
         let params = CrtNttParamSet::new(q128_primes());
         let prepare = |ring: &CyclotomicRing<F, D>| CyclotomicCrtNtt::from_ring(ring, &params);
-        #[cfg(feature = "parallel")]
-        if rings.len() >= 32 {
-            let rings = rings.par_iter().with_min_len(16).map(prepare).collect();
-            return Self { rings, params };
-        }
+        // This runs under OnceLock::get_or_init. Yielding to Rayon could
+        // steal a task that needs the same cache and wait on this initializer.
         let rings = rings.iter().map(prepare).collect();
         Self { rings, params }
     }

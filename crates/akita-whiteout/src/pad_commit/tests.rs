@@ -99,7 +99,7 @@ fn pad_commit_roundtrip_d256_and_d512_and_exact_equations() {
         assert_eq!(lhs_open_zero, F::zero(), "A_p s_p - G_1 xi_1 != 0");
 
         let r64_w: [F; 64] = core::array::from_fn(|i| F::from_u64((i as u64) * 19 + 7));
-        let l_t_w = setup.eval_l_transpose(&r64_w);
+        let l_t_w = setup.eval_l_transpose(&r64_w).unwrap();
         let lhs_l: F = r64_w
             .iter()
             .zip(opening.cross_term_image())
@@ -111,7 +111,7 @@ fn pad_commit_roundtrip_d256_and_d512_and_exact_equations() {
         assert_eq!(lhs_l, rhs_l, "L adjoint mismatch at d={ring_dim}");
 
         let j_w: [F; 32] = core::array::from_fn(|i| F::from_u64((i as u64) * 23 + 5));
-        let k1_t = comp.apply_k1_transpose(&j_w);
+        let k1_t = comp.apply_k1_transpose(&j_w).unwrap();
         let g1_neg_t = TwoLevelBinaryCompression::<F>::apply_g1_transpose(&j_w)
             .unwrap()
             .into_iter()
@@ -128,7 +128,7 @@ fn pad_commit_roundtrip_d256_and_d512_and_exact_equations() {
         assert_eq!(link_zero, F::zero(), "K_1 xi_1 - G_1 xi_2 != 0");
 
         let cm_w: [F; 16] = core::array::from_fn(|i| F::from_u64((i as u64) * 29 + 11));
-        let k2_t = comp.apply_k2_transpose(&cm_w);
+        let k2_t = comp.apply_k2_transpose(&cm_w).unwrap();
         let lhs_cm: F = cm_w
             .iter()
             .zip(&commitment.payload)

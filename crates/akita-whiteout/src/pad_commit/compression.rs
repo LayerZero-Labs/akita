@@ -39,6 +39,9 @@ impl<F: Field + CanonicalEncoding> TwoLevelBinaryCompression<F> {
         image_len: usize,
     ) -> Result<Self, AkitaError> {
         let (map1, map2) = compression_maps(image_len)?;
+        // K_1 and K_2 each view the prefix at offset zero. Separate equations
+        // apply them to disjoint digit segments, linked by G_1; no row allows
+        // cancellation between two inputs to the same aliased matrix.
         expanded
             .shared_matrix()
             .ring_view::<COMPRESSION_D1>(1, map1.input_width())?;
@@ -59,14 +62,16 @@ impl<F: Field + CanonicalEncoding> TwoLevelBinaryCompression<F> {
 
     #[cfg(feature = "prover")]
     fn k1_ntt(&self) -> &PreparedMatrix<COMPRESSION_D1> {
-        self.k1_ntt
-            .get_or_init(|| PreparedMatrix::new(self.k1_rings()))
+        self.k1_ntt.get_or_init(|| {
+            PreparedMatrix::new(self.k1_rings().expect("validated compression view"))
+        })
     }
 
     #[cfg(feature = "prover")]
     fn k2_ntt(&self) -> &PreparedMatrix<COMPRESSION_D2> {
-        self.k2_ntt
-            .get_or_init(|| PreparedMatrix::new(self.k2_rings()))
+        self.k2_ntt.get_or_init(|| {
+            PreparedMatrix::new(self.k2_rings().expect("validated compression view"))
+        })
     }
 
     /// Prepare both compression matrices for the prover.
@@ -92,22 +97,20 @@ impl<F: Field + CanonicalEncoding> TwoLevelBinaryCompression<F> {
 
     /// Level-1 Ajtai compression matrix `K_1` (`1 × w_1` over `R_32`).
     #[inline]
-    #[must_use]
-    pub fn k1_rings(&self) -> &[CyclotomicRing<F, COMPRESSION_D1>] {
+    pub fn k1_rings(&self) -> Result<&[CyclotomicRing<F, COMPRESSION_D1>], AkitaError> {
         self.expanded
             .shared_matrix()
             .ring_view::<COMPRESSION_D1>(1, self.map1.input_width())
-            .map_or(&[], |view| view.as_slice())
+            .map(|view| view.as_slice())
     }
 
     /// Level-2 Ajtai compression matrix `K_2` (`1 × 256` over `R_16`).
     #[inline]
-    #[must_use]
-    pub fn k2_rings(&self) -> &[CyclotomicRing<F, COMPRESSION_D2>] {
+    pub fn k2_rings(&self) -> Result<&[CyclotomicRing<F, COMPRESSION_D2>], AkitaError> {
         self.expanded
             .shared_matrix()
             .ring_view::<COMPRESSION_D2>(1, self.map2.input_width())
-            .map_or(&[], |view| view.as_slice())
+            .map(|view| view.as_slice())
     }
 
     /// Length of `xi_1` in `{-1, 0}` digits (`128 * image_len`).
@@ -189,19 +192,21 @@ impl<F: Field + CanonicalEncoding> TwoLevelBinaryCompression<F> {
             .checked_mul(field_bits)
             .ok_or_else(|| AkitaError::InvalidSetup("gadget transpose length overflow".into()))?;
         let mut out = Vec::with_capacity(out_len);
-        let mut power = F::one();
-        for _ in 0..field_bits {
-            for &w in weights {
-                out.push(w * power);
+        if field_bits > 0 {
+            out.extend_from_slice(weights);
+        }
+        for _ in 1..field_bits {
+            let start = out.len() - weights.len();
+            for i in start..out.len() {
+                out.push(out[i] + out[i]);
             }
-            power += power;
         }
         Ok(out)
     }
 
     /// Apply the transpose of `K_1` (`1 × w_1` over `R_32`) to 32 field weights,
     /// returning length `xi1_len` weights over `F`.
-    pub fn apply_k1_transpose(&self, weights: &[F; COMPRESSION_D1]) -> Vec<F> {
+    pub fn apply_k1_transpose(&self, weights: &[F; COMPRESSION_D1]) -> Result<Vec<F>, AkitaError> {
         #[cfg(feature = "prover")]
         return eval_ring_mat_transpose_ntt(
             &self.k1_ntt().rings,
@@ -211,12 +216,16 @@ impl<F: Field + CanonicalEncoding> TwoLevelBinaryCompression<F> {
             weights,
         );
         #[cfg(not(feature = "prover"))]
-        eval_ring_mat_transpose(self.k1_rings(), self.map1.input_width(), weights)
+        Ok(eval_ring_mat_transpose(
+            self.k1_rings()?,
+            self.map1.input_width(),
+            weights,
+        ))
     }
 
     /// Apply the transpose of `K_2` (`1 × 256` over `R_16`) to 16 field weights,
     /// returning length `xi2_len` weights over `F`.
-    pub fn apply_k2_transpose(&self, weights: &[F; COMPRESSION_D2]) -> Vec<F> {
+    pub fn apply_k2_transpose(&self, weights: &[F; COMPRESSION_D2]) -> Result<Vec<F>, AkitaError> {
         #[cfg(feature = "prover")]
         return eval_ring_mat_transpose_ntt(
             &self.k2_ntt().rings,
@@ -226,7 +235,11 @@ impl<F: Field + CanonicalEncoding> TwoLevelBinaryCompression<F> {
             weights,
         );
         #[cfg(not(feature = "prover"))]
-        eval_ring_mat_transpose(self.k2_rings(), self.map2.input_width(), weights)
+        Ok(eval_ring_mat_transpose(
+            self.k2_rings()?,
+            self.map2.input_width(),
+            weights,
+        ))
     }
 
     /// Succinct verifier MLE evaluation of `K_1^T weights` placed at `offset`
@@ -238,7 +251,7 @@ impl<F: Field + CanonicalEncoding> TwoLevelBinaryCompression<F> {
         r: &[F],
     ) -> Result<F, AkitaError> {
         eval_ring_mat_transpose_mle_le(
-            self.k1_rings(),
+            self.k1_rings()?,
             1,
             self.map1.input_width(),
             weights,
@@ -256,7 +269,7 @@ impl<F: Field + CanonicalEncoding> TwoLevelBinaryCompression<F> {
         r: &[F],
     ) -> Result<F, AkitaError> {
         eval_ring_mat_transpose_mle_le(
-            self.k2_rings(),
+            self.k2_rings()?,
             1,
             self.map2.input_width(),
             weights,
@@ -324,13 +337,13 @@ impl<F: Field + CanonicalEncoding> ImageCompression<F> for TwoLevelBinaryCompres
         }
         let (xi1, xi2) = witness.split_at(xi1_len);
         // Level 1: K_1 * xi_1 == G_1 * xi_2
-        let j_k1 = apply_binary_public(self.k1_rings(), xi1);
+        let j_k1 = apply_binary_public(self.k1_rings()?, xi1);
         let j_g1 = Self::apply_g1(COMPRESSION_D1, xi2)?;
         if j_k1.as_slice() != j_g1.as_slice() {
             return Err(AkitaError::InvalidProof);
         }
         // Level 2: K_2 * xi_2 == payload
-        let cm_k2 = apply_binary_public(self.k2_rings(), xi2);
+        let cm_k2 = apply_binary_public(self.k2_rings()?, xi2);
         if cm_k2.as_slice() != payload {
             return Err(AkitaError::InvalidProof);
         }

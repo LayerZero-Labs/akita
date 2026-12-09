@@ -1,7 +1,7 @@
 use super::*;
 use jolt_field::{
-    Fp64, Prime128Offset275, Prime128Offset6A23801F, Prime32Offset99, Prime40Offset195,
-    Prime64Offset59,
+    Fp64, Prime128Offset275, Prime128Offset6A23801F, Prime31Offset19, Prime32Offset99,
+    Prime40Offset195, Prime64Offset59,
 };
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
@@ -397,6 +397,12 @@ fn decompose_i32_matches_field_all_accepted_shapes() {
     check_i32_signed_decompose::<Prime32Offset99>();
     check_i32_signed_decompose::<Prime64Offset59>();
     check_i32_signed_decompose::<Prime128Offset6A23801F>();
+}
+
+#[test]
+fn decompose_i32_reduces_full_carrier_for_small_modulus() {
+    assert!(modulus::<Prime31Offset19>() <= 1 << 31);
+    check_i32_signed_decompose::<Prime31Offset19>();
 }
 
 #[test]
