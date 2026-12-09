@@ -1,4 +1,5 @@
 use super::*;
+use crate::backend::telemetry::VerifyTimer;
 
 /// Succinct verifier evaluation of `(A_z_lin(r_z), A_aux_lin(r_aux))` using
 /// structured matrix adjoints and `O(nu)` tensor MLE evaluation (NEVER allocating
@@ -17,6 +18,7 @@ pub(super) fn eval_verifier_linear_weights<F: Field + CanonicalEncoding>(
     r_aux: &[F],
 ) -> Result<(F, F), AkitaError> {
     let rows = batch.rows;
+    let side_timer = VerifyTimer::start(|t| &mut t.side_scan);
     let shared = super::side_scan::eval_shared_matrix_terms(
         batch,
         layout,
@@ -26,6 +28,7 @@ pub(super) fn eval_verifier_linear_weights<F: Field + CanonicalEncoding>(
         r_z,
         r_aux,
     )?;
+    drop(side_timer);
     let (mut a_z_eval, mut a_aux_eval) = shared.unwrap_or_else(|| (F::zero(), F::zero()));
 
     // --- Group 0 ([z]) MLE at r_z ---
@@ -80,6 +83,7 @@ pub(super) fn eval_verifier_linear_weights<F: Field + CanonicalEncoding>(
         )?;
     }
 
+    let pad_timer = VerifyTimer::start(|t| &mut t.pad_adjoint_eval);
     let pad = pad_setup.params();
     let pad_adjoint = PadAdjoint::new(pad, layout.pad_offset, r_z)?;
     a_z_eval += pad_adjoint.eval_terms(pad_setup, &quadratic.total_pad_weights, batch.w_lam_r64);
@@ -113,6 +117,7 @@ pub(super) fn eval_verifier_linear_weights<F: Field + CanonicalEncoding>(
         .fold(F::zero(), |a, b| a + b);
     a_z_eval += operands;
     a_z_eval += pad_adjoint.eval_terms(pad_setup, &batch.y_pad_weights, batch.w_y_r64);
+    drop(pad_timer);
 
     // Anchor w_k evaluation claims (O(nu_z + d_a)!):
     if let (Some(a_setup), Some(a_cm)) = (anchor_setup, anchor_cm) {
@@ -222,13 +227,15 @@ where
     let nu = nu_z.max(nu_aux);
 
     // 1. Absorb pre-seed completion root commitments BEFORE drawing seed_Pi.
-    pcs.absorb_commitment(&proof.root_commitment, transcript)?;
+    let verify_opening = pcs.prepare_opening(&proof.root_commitment, nu_z, nu_aux, transcript)?;
 
     // 2. Draw seed_Pi (0 PoW bits), absorb packed_projection, and fail-fast verify (y_Pi, B_z).
+    let projection_timer = VerifyTimer::start(|t| &mut t.projection);
     let seed_pi = derive_32_byte_seed::<F, _>(transcript)?;
     transcript.append_bytes(&proof.packed_projection);
     let proj_resp =
         ProjectionResponse::decode_packed(&params.projection_plan, &proof.packed_projection)?;
+    drop(projection_timer);
 
     // 3. Replay alpha_eval (7-bit PoW) and product sumcheck (when n_prod > 0).
     transcript
@@ -238,6 +245,7 @@ where
         .challenge()
         .map_err(|_| AkitaError::InvalidProof)?;
 
+    let product_timer = VerifyTimer::start(|t| &mut t.product_sumcheck);
     let n_prod = quadratic.product_pairs.len();
     let prod_verif = if n_prod > 0 {
         let (t_prod, p_proof) = proof
@@ -265,6 +273,7 @@ where
         }
         None
     };
+    drop(product_timer);
 
     // 4. Replay fused-sumcheck batching challenges with exact PoW verification.
     let m_pi = params.projection_plan.num_outputs();
@@ -321,6 +330,7 @@ where
         alpha_eval,
         prod_claims,
         eta,
+        F::one(),
     )?;
 
     let fused_instance = FusedSumcheckInstance {
@@ -341,6 +351,7 @@ where
         pow_bits_per_round: FUSED_SUMCHECK_POW_BITS,
     };
 
+    let fused_timer = VerifyTimer::start(|t| &mut t.fused_sumcheck);
     let fused_verif = verify_fused_sumcheck(
         &fused_instance,
         &proof.fused_sumcheck,
@@ -360,18 +371,10 @@ where
             )
         },
     )?;
+    drop(fused_timer);
 
     // 6. Open the evaluations already absorbed by the fused sumcheck.
     let session_tag = derive_32_byte_seed::<F, _>(transcript)?;
-    pcs.verify_opening(
-        &proof.root_commitment,
-        nu_z,
-        nu_aux,
-        &fused_verif.r_z,
-        fused_verif.v_z,
-        &fused_verif.r_aux,
-        fused_verif.v_aux,
-        &proof.opening_proof,
-        &session_tag,
-    )
+    let _opening_timer = VerifyTimer::start(|t| &mut t.completion_opening);
+    verify_opening(&fused_verif, &proof.opening_proof, &session_tag)
 }

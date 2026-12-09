@@ -7,7 +7,9 @@ use akita_params::sis::{
 use akita_params::whiteout::{
     ResidualGeometry, DEFAULT_WEAK_OPENING_FACTOR, MIN_RESIDUAL_SIGMA_BINDING_RANK,
 };
+use akita_types::{AkitaExpandedSetup, AkitaSetupSeed};
 use alloc::{format, sync::Arc};
+use jolt_zk::masking::PadLayout;
 
 use crate::pad_commit::{PadCommitmentParams, PadCommitmentSetup};
 use crate::sigma::{
@@ -38,13 +40,45 @@ pub struct WhiteoutSetup<F: Field + CanonicalEncoding, Pcs> {
 }
 
 impl<F: Field + CanonicalEncoding, Pcs> WhiteoutSetup<F, Pcs> {
+    /// Derive only the public tail's required setup prefix for verification.
+    ///
+    /// The caller provides the completion verifier for its selected row.
+    /// This constructor derives the coefficient matrices from the seed and
+    /// leaves the prover's CRT-NTT caches uninitialized.
+    pub fn new_verifier_only(
+        seed: AkitaSetupSeed,
+        pad_params: PadCommitmentParams,
+        pad_layout: &PadLayout,
+        anchor: Option<(ResidualGeometry, usize)>,
+        sigma_params: SigmaParams,
+        completion_pcs: Pcs,
+    ) -> Result<Self, AkitaError> {
+        let geometry = anchor.as_ref().map(|(geometry, _)| geometry);
+        let v_len = SigmaWitnessLayout::required_v_len(geometry, &pad_params)?;
+        let required = required_zk_shared_matrix_elements(geometry, &pad_params, v_len)?;
+        let expanded = Arc::new(AkitaExpandedSetup::derive_stream(seed, required)?);
+        let pad = PadCommitmentSetup::from_expanded(
+            Arc::clone(&expanded),
+            pad_params,
+            pad_layout.operand_pads.clone(),
+        )?;
+        let anchor = anchor
+            .map(|(geometry, w_k_len)| ResidualAnchorSetup::new(geometry, expanded, w_k_len))
+            .transpose()?;
+        Self::new(pad, anchor, sigma_params, completion_pcs)
+    }
+
     /// Construct and validate a complete [`WhiteoutSetup`] from its components.
     ///
     /// Deterministically derives `A_D` ([`FirstMessageCommitSetup`]) and the
     /// exact Group 0 / Group 1 [`SigmaWitnessLayout`], checking that `N_z <= 2^{nu_z}`.
     pub fn new(
-        pad_setup: PadCommitmentSetup<F>,
-        anchor_setup: Option<ResidualAnchorSetup<F>>,
+        #[cfg_attr(not(feature = "prover"), allow(unused_mut))] mut pad_setup: PadCommitmentSetup<
+            F,
+        >,
+        #[cfg_attr(not(feature = "prover"), allow(unused_mut))] mut anchor_setup: Option<
+            ResidualAnchorSetup<F>,
+        >,
         sigma_params: SigmaParams,
         completion_pcs: Pcs,
     ) -> Result<Self, AkitaError> {
@@ -123,7 +157,9 @@ impl<F: Field + CanonicalEncoding, Pcs> WhiteoutSetup<F, Pcs> {
                 "Akita ZK tail requires {required} shared matrix elements"
             )));
         }
-        let first_msg_setup = FirstMessageCommitSetup::from_expanded(Arc::clone(expanded), v_len)?;
+        #[cfg_attr(not(feature = "prover"), allow(unused_mut))]
+        let mut first_msg_setup =
+            FirstMessageCommitSetup::from_expanded(Arc::clone(expanded), v_len)?;
         let layout =
             SigmaWitnessLayout::compute(anchor_setup.as_ref(), &pad_setup, &first_msg_setup)?;
         if layout.n_priv > sigma_params.n_priv || layout.n_pub != sigma_params.n_pub {
@@ -138,6 +174,15 @@ impl<F: Field + CanonicalEncoding, Pcs> WhiteoutSetup<F, Pcs> {
                 layout.n_z,
                 sigma_params.projection_plan.nu_z()
             )));
+        }
+        #[cfg(feature = "prover")]
+        {
+            let mut compressors =
+                vec![&mut pad_setup.compression, &mut first_msg_setup.compression];
+            if let Some(anchor) = &mut anchor_setup {
+                compressors.push(&mut anchor.u_a_compression);
+            }
+            crate::pad_commit::TwoLevelBinaryCompression::share_prover_tables(&mut compressors);
         }
         Ok(Self {
             pad_setup,

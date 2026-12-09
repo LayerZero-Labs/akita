@@ -36,8 +36,8 @@ use crate::sis::{
 /// Minimum supported zero-knowledge cut level (3 masked levels `0..=2`).
 pub const MIN_ZK_CUT_LEVEL: u32 = 2;
 
-/// Maximum supported zero-knowledge cut level (4 masked levels `0..=3`).
-pub const MAX_ZK_CUT_LEVEL: u32 = 3;
+/// Maximum supported zero-knowledge cut level (5 masked levels `0..=4`).
+pub const MAX_ZK_CUT_LEVEL: u32 = 4;
 
 /// Default locked Phase 1 cut level (4 masked levels `0..=3`).
 pub const DEFAULT_ZK_CUT_LEVEL: u32 = 3;
@@ -123,7 +123,7 @@ impl WhiteoutConfig {
 
     /// Construct a validated [`WhiteoutConfig`].
     ///
-    /// Admits `cut_level ∈ {2, 3}`, `response_digits ∈ {7, 8}`,
+    /// Admits `cut_level ∈ {2, 3, 4}`, `response_digits ∈ {7, 8}`,
     /// `rej1_alpha ∈ 1..=4096`, and `residual_ring_dimension ∈ {128, 256, 512}`.
     pub fn new(
         cut_level: u32,
@@ -398,10 +398,10 @@ mod tests {
     #[test]
     fn invalid_values_are_rejected_by_constructor_and_serde() {
         let cases = [
-            // Invalid cut_level: 0, 1, 4
+            // Invalid cut_level: 0, 1, 5
             (0, 7, 80, 128),
             (1, 7, 80, 128),
-            (4, 7, 80, 128),
+            (5, 7, 80, 128),
             // Invalid response_digits: 0, 6, 9
             (3, 0, 80, 128),
             (3, 6, 80, 128),
@@ -433,6 +433,25 @@ mod tests {
                 serde_json::from_str::<WhiteoutConfig>(&json).is_err(),
                 "serde accepted invalid {json}"
             );
+        }
+    }
+
+    #[test]
+    fn cut_three_and_four_price_every_masked_fold_for_sweep_parameters() {
+        for cut in [3, 4] {
+            for alpha in [24, 32, 80] {
+                for d in [128, 256] {
+                    let cfg = WhiteoutConfig::new(cut, 7, alpha, d).unwrap();
+                    assert_eq!(cfg.masked_level_count(), cut + 1);
+                    assert_eq!(
+                        cfg.one_shot_fold_target(2).unwrap(),
+                        FoldFailureTarget::OneShot {
+                            security_bits: ZK_FOLD_SECURITY_BITS,
+                            masked_folds: 2 * (cut + 1),
+                        },
+                    );
+                }
+            }
         }
     }
 

@@ -18,7 +18,7 @@
 //!    [`verify_product_sumcheck`] (2-bit PoW/round) when `n_prod > 0`.
 //! 4. **Single fused degree-3 sumcheck**: draw `lambda` (1-bit PoW),
 //!    `(eta, tau_grp, tau_pad)` (6-bit PoW), `tau_aux` (5-bit PoW),
-//!    `(gamma_lin, zeta)` (2-bit PoW), and run [`prove_fused_sumcheck`] /
+//!    `(gamma_lin, zeta)` (2-bit PoW), and run [`crate::sumcheck::prove_fused_sumcheck`] /
 //!    [`verify_fused_sumcheck`] (2-bit PoW/round), where the verifier evaluates
 //!    `(A_z_lin(r_z), A_aux_lin(r_aux))` succinctly via structured matrix
 //!    adjoints without materializing `O(2^nu)` tables.
@@ -30,8 +30,6 @@ use akita_algebra::{CanonicalEncoding, CyclotomicRing, Field};
 use akita_config::CommitmentConfig;
 use akita_error::AkitaError;
 use akita_params::{BasisMode, CommittedGroupBatchProfile};
-#[cfg(feature = "prover")]
-use akita_projection::project_and_l2_sq_i32;
 use akita_projection::ProjectionResponse;
 use akita_serialization::{AkitaDeserialize, AkitaSerialize, Compress, Valid, Validate};
 use akita_types::{
@@ -51,6 +49,8 @@ use crate::pad_commit::{
     PadCommitmentSetup, PadSlotLocation, TwoLevelBinaryCompression, CHALLENGE_RING_DIM,
     COMPRESSION_D1, COMPRESSION_D2, PAD_DIGITS_PER_SCALAR,
 };
+#[cfg(feature = "prover")]
+use crate::sigma::SigmaProverOutput;
 use crate::sigma::{
     alpha_powers_r64, eval_poly_at, mul_r64_challenge_transpose_on_rd_field,
     r64_eval_adjoint_weights, sparse_challenge_to_dense_r64, sparse_challenge_to_ring,
@@ -58,14 +58,12 @@ use crate::sigma::{
     ResidualAnchorSetup, SigmaParams, SigmaWitnessLayout, FIRST_MSG_IMAGE_LEN, QUOTIENT_THETA_LEN,
 };
 #[cfg(feature = "prover")]
-use crate::sigma::{eval_anchor_mle_r64_i32, eval_pair_xy_r64, PadRingValues, SigmaProverOutput};
+use crate::sumcheck::prove_product_sumcheck;
 use crate::sumcheck::{
     eq_eval_le, eq_table_le, eval_suffix_eq_mle, verify_fused_sumcheck, verify_product_sumcheck,
-    FusedSumcheckInstance, FusedSumcheckProof, ProductSumcheckProof, FUSED_SUMCHECK_POW_BITS,
-    MAX_PRODUCT_SUMCHECK_VARS, PRODUCT_SUMCHECK_POW_BITS,
+    FusedSumcheckInstance, FusedSumcheckProof, FusedSumcheckVerification, ProductSumcheckProof,
+    FUSED_SUMCHECK_POW_BITS, MAX_PRODUCT_SUMCHECK_VARS, PRODUCT_SUMCHECK_POW_BITS,
 };
-#[cfg(feature = "prover")]
-use crate::sumcheck::{prove_fused_sumcheck, prove_product_sumcheck};
 use akita_challenges::SparseChallenge;
 use jolt_zk::masking::PadIndex;
 
@@ -131,7 +129,7 @@ pub use mle::eval_segment_mle_le;
 mod pcs;
 pub use pcs::{
     AkitaCompletionCommitment, AkitaCompletionProof, AkitaCompletionVerifier, CompletionAux2,
-    CompletionPcsVerifier, CompletionZ31,
+    CompletionPcsVerifier, CompletionZ30, CompletionZ31,
 };
 #[cfg(feature = "prover")]
 pub use pcs::{AkitaCompletionHint, AkitaCompletionProver, CompletionPcsProver};

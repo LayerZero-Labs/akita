@@ -210,8 +210,66 @@ pub fn mul_r64_challenge_transpose_on_rd_field<F: Field>(
     mul_r64_challenge_on_rd_field(&c_conj, ring_dim, weights)
 }
 
-/// Compute the `R_64` polynomial product `[a](X) * [b](X)` in `F[X]` (unreduced,
-/// degree `<= 126`), accumulating into `unreduced_acc: &mut [F; 127]`.
+/// Fixed-size Karatsuba with an eight-coefficient schoolbook base case.
+#[cfg(feature = "prover")]
+fn multiply_polynomials<F: Field>(a: &[F], b: &[F], out: &mut [F], scratch: &mut [F]) {
+    let n = a.len();
+    if n <= 8 {
+        out.fill(F::zero());
+        for (i, &ai) in a.iter().enumerate() {
+            for (dst, &bj) in out[i..].iter_mut().zip(b) {
+                *dst = ai.mul_add(bj, *dst);
+            }
+        }
+        return;
+    }
+
+    let half = n / 2;
+    let (a0, a1) = a.split_at(half);
+    let (b0, b1) = b.split_at(half);
+    let (cross, rest) = scratch.split_at_mut(n);
+    let (sums, next) = rest.split_at_mut(n);
+    let (a_sum, b_sum) = sums.split_at_mut(half);
+    let (lo, hi) = out.split_at_mut(n);
+    multiply_polynomials(a0, b0, lo, next);
+    multiply_polynomials(a1, b1, hi, next);
+    for i in 0..half {
+        a_sum[i] = a0[i] + a1[i];
+        b_sum[i] = b0[i] + b1[i];
+    }
+    multiply_polynomials(a_sum, b_sum, cross, next);
+    for i in 0..n {
+        cross[i] -= lo[i] + hi[i];
+    }
+    for (dst, &v) in out[half..][..n].iter_mut().zip(cross.iter()) {
+        *dst += v;
+    }
+}
+
+#[cfg(feature = "prover")]
+fn r64_polynomial_product<F: Field>(
+    a: &[F; CHALLENGE_RING_DIM],
+    b: &[F; CHALLENGE_RING_DIM],
+) -> crate::secret::SecretFields<F, [F; 2 * CHALLENGE_RING_DIM]> {
+    use crate::secret::SecretFields;
+    let mut out = SecretFields::new([F::zero(); 2 * CHALLENGE_RING_DIM]);
+    let mut scratch = SecretFields::new([F::zero(); 4 * CHALLENGE_RING_DIM]);
+    multiply_polynomials(a, b, &mut out[..], &mut scratch[..]);
+    out
+}
+
+#[cfg(feature = "prover")]
+pub(super) fn mul_r64<F: Field>(
+    a: CyclotomicRing<F, CHALLENGE_RING_DIM>,
+    b: CyclotomicRing<F, CHALLENGE_RING_DIM>,
+) -> CyclotomicRing<F, CHALLENGE_RING_DIM> {
+    let out = r64_polynomial_product(a.coefficients(), b.coefficients());
+    CyclotomicRing::from_coefficients(core::array::from_fn(|i| {
+        out[i] - out[i + CHALLENGE_RING_DIM]
+    }))
+}
+
+/// Accumulate the degree-at-most-126 product before reduction by X^64 + 1.
 #[cfg(feature = "prover")]
 pub(super) fn add_unreduced_r64_poly_mul<F: Field>(
     scale: F,
@@ -219,14 +277,9 @@ pub(super) fn add_unreduced_r64_poly_mul<F: Field>(
     b: &[F; CHALLENGE_RING_DIM],
     acc: &mut [F; 2 * CHALLENGE_RING_DIM - 1],
 ) {
-    if scale.is_zero() {
-        return;
-    }
-    for (i, &ai) in a.iter().enumerate() {
-        let sai = scale * ai;
-        for (j, &bj) in b.iter().enumerate() {
-            acc[i + j] += sai * bj;
-        }
+    let out = r64_polynomial_product(a, b);
+    for (dst, &value) in acc.iter_mut().zip(out.iter()) {
+        *dst = scale.mul_add(value, *dst);
     }
 }
 

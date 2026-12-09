@@ -57,6 +57,8 @@ pub type WhiteoutField = Prime128Offset6A23801F;
 
 mod setup;
 pub use setup::{required_zk_shared_matrix_elements, WhiteoutSetup};
+pub(crate) mod telemetry;
+pub use telemetry::{measure_verification, VerifyTimings};
 
 /// Public residual commitment handed into [`WhiteoutBackend::prove`] / [`WhiteoutBackend::verify`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -136,6 +138,8 @@ pub struct WhiteoutProveTimingsNs {
     pub sigma_ns: u64,
     /// Number of Σ-protocol attempts executed before acceptance.
     pub sigma_attempts: usize,
+    /// Sigma subphase timings across all attempts.
+    pub sigma: crate::sigma::SigmaTimings,
     /// Per-stage breakdown of the two-group clear completion.
     pub completion: CompletionTimingsNs,
 }
@@ -227,6 +231,7 @@ where
             &pad_commitment.payload,
             residual.anchor.as_ref(),
         );
+        let sigma_timer = telemetry::VerifyTimer::start(|t| &mut t.sigma_verify);
         let v_sigma = verify_sigma_transcript(
             relation,
             &setup.pad_setup,
@@ -234,6 +239,7 @@ where
             &proof.sigma,
             transcript,
         )?;
+        drop(sigma_timer);
 
         verify_completion(
             &v_sigma.quadratic,
@@ -333,6 +339,7 @@ where
         let timings = WhiteoutProveTimingsNs {
             sigma_ns,
             sigma_attempts: sigma_out.attempts_used,
+            sigma: sigma_out.timings,
             completion: comp_timings,
         };
         Ok((

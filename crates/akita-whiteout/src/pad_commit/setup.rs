@@ -236,7 +236,7 @@ pub struct PadCommitmentSetup<F: Field + CanonicalEncoding> {
     operand_pads: Vec<PadIndex>,
     pub(super) pad_locations: Vec<PadSlotLocation>,
     matrix: PadMatrixImpl<F>,
-    compression: TwoLevelBinaryCompression<F>,
+    pub(crate) compression: TwoLevelBinaryCompression<F>,
 }
 
 fn build_pad_locations(

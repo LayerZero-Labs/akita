@@ -1,5 +1,6 @@
 use super::*;
 use akita_constant_time::run_secret;
+use std::time::Instant;
 use zeroize::Zeroize;
 
 use crate::gaussian::{SamplerPlan, SecretRng};
@@ -7,6 +8,27 @@ use crate::gaussian::{SamplerPlan, SecretRng};
 mod secret;
 use crate::secret::{wipe_fields, SecretFields};
 use secret::{SecretRing, SecretRings};
+
+/// Sigma proving subphase timings, summed across attempts in nanoseconds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SigmaTimings {
+    /// ChaCha20 coin generation, summed across sampler workers.
+    pub coins_ns: u64,
+    /// CDT comparisons, summed across sampler workers.
+    pub cdt_ns: u64,
+    /// Bernoulli correction, summed across sampler workers.
+    pub exp_ns: u64,
+    /// Linear first-message map.
+    pub map_ns: u64,
+    /// Quadratic first-message evaluation.
+    pub quadratic_ns: u64,
+    /// First-message binary encoding.
+    pub bin_ns: u64,
+    /// First-message commitment and compression.
+    pub commit_ns: u64,
+    /// Response construction, Rej1, and accepted quotient.
+    pub response_ns: u64,
+}
 
 /// Compute `f = N * v_full` (`f_A || f_B || f_p`) on a full Group-0 vector `v_full: &[i32]`.
 #[cfg(feature = "prover")]
@@ -83,6 +105,8 @@ pub struct SigmaProverOutput<F: Field + CanonicalEncoding> {
     pub v_first_msg: Vec<F>,
     /// Number of attempts executed before acceptance (`1..=max_attempts`).
     pub attempts_used: usize,
+    pub(crate) timings: SigmaTimings,
+    pub(crate) response_pairs: (SecretRings<F>, SecretRings<F>),
 }
 impl<F: Field + CanonicalEncoding> Drop for SigmaProverOutput<F> {
     fn drop(&mut self) {
@@ -134,6 +158,12 @@ where
         )));
     }
 
+    if layout.n_priv > params.projection_plan.domain_len() {
+        return Err(WhiteoutProverError::InvalidParameters(
+            "private response length exceeds the admitted Gaussian precision budget".into(),
+        ));
+    }
+
     // Step 1: Combine — draw rho with local PoW pricing.
     let ell = compute_aggregation_ell(relation, pad_setup.params().num_operand_pads)?;
     let rho_pow_bits = aggregation_rho_pow_bits(ell);
@@ -146,7 +176,7 @@ where
     let quadratic = CompiledResidualQuadratic::compile(relation, pad_setup, has_anchor, &rho)?;
 
     let zero_r64 = CyclotomicRing::<F, CHALLENGE_RING_DIM>::zero();
-    let (s_i8, xs_one, ys_one, h_ring, l_s_ring, valid_relation) =
+    let (s_i8, xs_one, ys_one, h_ring, l_s_ring, _anchor_mle_s, valid_relation) =
         run_secret(|| -> Result<_, WhiteoutProverError> {
             // Assemble the exact full residual witness s (in i8 and i32 forms).
             let mut s_i8 = Zeroizing::new(vec![0i8; layout.n_z]);
@@ -209,7 +239,7 @@ where
             );
             for pair in &quadratic.product_pairs {
                 let (x_s, y_s) = eval_pair_xy_r64(pair, one_r64, anchor_mle_s.0, &pads_s);
-                let prod = SecretRing(x_s * y_s);
+                let prod = SecretRing(super::ring::mul_r64(x_s, y_s));
                 h_ring.0 +=
                     CyclotomicRing::from_coefficients(prod.0.coefficients().map(|v| v * pair.mu));
                 xs_one.0.push(x_s);
@@ -221,7 +251,15 @@ where
             let l_s_ring = SecretRing(CyclotomicRing::<F, CHALLENGE_RING_DIM>::from_coefficients(
                 *pad_opening.cross_term_image(),
             ));
-            Ok((s_i8, xs_one, ys_one, h_ring, l_s_ring, valid_relation))
+            Ok((
+                s_i8,
+                xs_one,
+                ys_one,
+                h_ring,
+                l_s_ring,
+                anchor_mle_s,
+                valid_relation,
+            ))
         })
         .map_err(|err| WhiteoutProverError::SecretPool(err.to_string()))??;
 
@@ -264,11 +302,15 @@ where
     let mut z = Zeroizing::new(vec![0i32; layout.n_z]);
     let mut z_priv = Zeroizing::new(vec![0i32; priv_indices.len()]);
     let mut v_priv = Zeroizing::new(vec![0i32; priv_indices.len()]);
+    let mut timings = SigmaTimings::default();
 
     'attempts: for attempt in 1..=params.max_attempts {
         let (cm_t_d, attempt_secrets) = run_secret(|| -> Result<_, WhiteoutProverError> {
             // 1. Sample y_priv ← D_sigma^{N_priv}, y_pub = 0.
-            sampler.sample_into(&mut y_priv, &mut attempt_rng)?;
+            let sampler_timing = sampler.sample_into(&mut y_priv, &mut attempt_rng)?;
+            timings.coins_ns += sampler_timing.coins_ns;
+            timings.cdt_ns += sampler_timing.cdt_ns;
+            timings.exp_ns += sampler_timing.exp_ns;
             let y_full = if has_public_spans {
                 for (&idx, &val) in priv_indices.iter().zip(y_priv.iter()) {
                     y_with_public[idx] = val;
@@ -279,11 +321,19 @@ where
             };
 
             // 2. Compute f = N y, E_0 = L y + Q_mu(0, y), E_1 = L s + B_mu((1, s), (0, y)).
-            let linear = || {
-                apply_linear_map_n_i32(y_full, layout, anchor_setup, pad_setup)
-                    .map(SecretFields::new)
+            let map_ns = &mut timings.map_ns;
+            #[cfg_attr(feature = "parallel", allow(unused_mut))]
+            let mut linear = || {
+                let start = Instant::now();
+                let out = apply_linear_map_n_i32(y_full, layout, anchor_setup, pad_setup)
+                    .map(SecretFields::new);
+                *map_ns += start.elapsed().as_nanos() as u64;
+                out
             };
-            let quadratic_terms = || -> Result<_, AkitaError> {
+            let quadratic_ns = &mut timings.quadratic_ns;
+            #[cfg_attr(feature = "parallel", allow(unused_mut))]
+            let mut quadratic_terms = || -> Result<_, AkitaError> {
+                let start = Instant::now();
                 let y_salt = &y_full[layout.pad_offset + pad_setup.params().salt_digit_offset()..];
                 let l_y_ring = CyclotomicRing::<F, CHALLENGE_RING_DIM>::from_coefficients(
                     pad_setup.apply_l_i32(y_salt)?,
@@ -301,29 +351,37 @@ where
                     PadRingValues::new(pad_setup, &y_full[layout.pad_offset..][..layout.pad_len]);
                 let mut e0_ring = SecretRing(l_y_ring);
                 let mut e1_ring = SecretRing(l_s_ring.0);
+                let mut xs = SecretRings(Vec::with_capacity(quadratic.product_pairs.len()));
+                let mut ys = SecretRings(Vec::with_capacity(quadratic.product_pairs.len()));
                 for (idx, pair) in quadratic.product_pairs.iter().enumerate() {
                     let (x_y, y_y) = eval_pair_xy_r64(pair, zero_r64, anchor_mle_y.0, &pads_y);
                     let x_y = SecretRing(x_y);
                     let y_y = SecretRing(y_y);
-                    let q0_term = SecretRing(x_y.0 * y_y.0);
-                    let b_term = SecretRing(xs_one.0[idx] * y_y.0 + x_y.0 * ys_one.0[idx]);
+                    let q0_term = SecretRing(super::ring::mul_r64(x_y.0, y_y.0));
+                    let b_term = SecretRing(
+                        super::ring::mul_r64(xs_one.0[idx], y_y.0)
+                            + super::ring::mul_r64(x_y.0, ys_one.0[idx]),
+                    );
                     e0_ring.0 += CyclotomicRing::from_coefficients(
                         q0_term.0.coefficients().map(|v| v * pair.mu),
                     );
                     e1_ring.0 += CyclotomicRing::from_coefficients(
                         b_term.0.coefficients().map(|v| v * pair.mu),
                     );
+                    xs.0.push(x_y.0);
+                    ys.0.push(y_y.0);
                 }
                 e1_ring.0 += eval_lambda_tot_r64(&quadratic, anchor_mle_y.0, &pads_y);
+                *quadratic_ns += start.elapsed().as_nanos() as u64;
 
-                Ok((e0_ring, e1_ring))
+                Ok((e0_ring, e1_ring, anchor_mle_y, xs, ys))
             };
             #[cfg(feature = "parallel")]
             let (f, e) = rayon::join(linear, quadratic_terms);
             #[cfg(not(feature = "parallel"))]
             let (f, e) = (linear(), quadratic_terms());
             let f = f?;
-            let (e0_ring, e1_ring) = e?;
+            let (e0_ring, e1_ring, anchor_mle_y, xs, ys) = e?;
 
             // 3. Form V = (f, E_0, E_1, h), Bin(V), t_D = A_D Bin(V), and cm(t_D).
             let mut v_first_msg = SecretFields::new(Vec::with_capacity(layout.v_len));
@@ -333,9 +391,13 @@ where
             v_first_msg.extend_from_slice(h_ring.0.coefficients());
             debug_assert_eq!(v_first_msg.len(), layout.v_len);
 
+            let start = Instant::now();
             super::ring::encode_negative_binary_bit_major_into(&v_first_msg, &mut bin_v)?;
+            timings.bin_ns += start.elapsed().as_nanos() as u64;
+            let start = Instant::now();
             let t_d = SecretFields::new(first_msg_setup.apply_a_d_i8(&bin_v)?);
             let compressed_d = first_msg_setup.compression().compress(&t_d)?;
+            timings.commit_ns += start.elapsed().as_nanos() as u64;
             debug_assert_eq!(compressed_d.payload.len(), COMPRESSED_PAYLOAD_LEN);
 
             Ok((
@@ -345,6 +407,9 @@ where
                     e1_ring,
                     v_first_msg,
                     Zeroizing::new(compressed_d.witness),
+                    anchor_mle_y,
+                    xs,
+                    ys,
                 ),
             ))
         })
@@ -389,8 +454,17 @@ where
             continue;
         };
 
+        let start = Instant::now();
         let accepted = run_secret(|| -> Result<_, WhiteoutProverError> {
-            let (_e0_ring, _e1_ring, v_first_msg, compression_witness) = attempt_secrets;
+            let (
+                _e0_ring,
+                _e1_ring,
+                v_first_msg,
+                compression_witness,
+                _anchor_mle_y,
+                mut xs,
+                mut ys,
+            ) = attempt_secrets;
             // This challenge has yet to pass Rej1. Scan every input tap when
             // forming each coefficient and apply it at a fixed ring position.
             let coefficients =
@@ -472,24 +546,18 @@ where
             // Compute exact polynomial quotient theta (deg <= 62):
             //   sum_p mu_p [X_p(c, z)](X) [Y_p(c, z)](X) = [H_{z, aux}](X) + (X^64 + 1) theta(X).
             let c_ring = sparse_challenge_to_ring::<F>(&challenge);
-            let anchor_mle_z = SecretRing(match (anchor_setup, anchor_commitment) {
-                (Some(a_setup), Some(a_cm)) => eval_anchor_mle_r64_i32(
-                    a_setup,
-                    &a_cm.eval_point_htl,
-                    &z[..layout.w_k_padded_len],
-                ),
-                _ => zero_r64,
-            });
-            let pads_z = PadRingValues::new(pad_setup, &z[layout.pad_offset..][..layout.pad_len]);
             let mut unreduced_lhs = SecretFields::new([F::zero(); 2 * CHALLENGE_RING_DIM - 1]);
-            for pair in &quadratic.product_pairs {
-                let (x_z, y_z) = eval_pair_xy_r64(pair, c_ring, anchor_mle_z.0, &pads_z);
-                let x_z = SecretRing(x_z);
-                let y_z = SecretRing(y_z);
+            // Each pair is R_64-linear in (u, v), including the anchor MLE.
+            // Reuse its evaluations on (0, y) and (1, s) for (c, y + c s).
+            for (idx, pair) in quadratic.product_pairs.iter().enumerate() {
+                let x_z = &mut xs.0[idx];
+                let y_z = &mut ys.0[idx];
+                *x_z += super::ring::mul_r64(c_ring, xs_one.0[idx]);
+                *y_z += super::ring::mul_r64(c_ring, ys_one.0[idx]);
                 add_unreduced_r64_poly_mul(
                     pair.mu,
-                    x_z.0.coefficients(),
-                    y_z.0.coefficients(),
+                    x_z.coefficients(),
+                    y_z.coefficients(),
                     &mut unreduced_lhs,
                 );
             }
@@ -502,6 +570,9 @@ where
             // Debug sanity check: verify [LHS mod (X^64 + 1)] == H_{z, aux}!
             #[cfg(debug_assertions)]
             {
+                let anchor_mle_z = SecretRing(_anchor_mle_y.0 + c_ring * _anchor_mle_s.0);
+                let pads_z =
+                    PadRingValues::new(pad_setup, &z[layout.pad_offset..][..layout.pad_len]);
                 let mut reduced_lhs = SecretFields::new([F::zero(); CHALLENGE_RING_DIM]);
                 reduced_lhs.copy_from_slice(&unreduced_lhs[..CHALLENGE_RING_DIM]);
                 for k in 0..QUOTIENT_THETA_LEN {
@@ -541,10 +612,11 @@ where
             aux.extend_from_slice(&compression_witness);
             debug_assert_eq!(aux.len(), layout.n_aux);
 
-            Ok(Some((aux, theta, v_first_msg)))
+            Ok(Some((aux, theta, v_first_msg, (xs, ys))))
         })
         .map_err(|err| WhiteoutProverError::SecretPool(err.to_string()))??;
-        let Some((mut aux, theta, mut v_first_msg)) = accepted else {
+        timings.response_ns += start.elapsed().as_nanos() as u64;
+        let Some((mut aux, theta, mut v_first_msg, response_pairs)) = accepted else {
             continue;
         };
 
@@ -568,6 +640,8 @@ where
             theta: *theta,
             v_first_msg: core::mem::take(&mut *v_first_msg),
             attempts_used: attempt,
+            timings,
+            response_pairs,
         });
     }
 

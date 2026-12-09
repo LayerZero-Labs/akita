@@ -119,7 +119,7 @@ impl<F: Field + CanonicalEncoding, const D: usize> PadMatrixFixed<F, D> {
     }
 
     #[cfg(feature = "prover")]
-    fn apply_l<T: Copy + Into<i32> + Sync>(
+    fn apply_l<T: CrtNttCoordinates>(
         &self,
         coords: &[T],
     ) -> Result<[F; CHALLENGE_RING_DIM], AkitaError> {
@@ -253,12 +253,43 @@ impl<const D: usize> PreparedMatrix<D> {
     }
 }
 
+#[cfg(feature = "prover")]
+pub(crate) trait CrtNttCoordinates: Sync + Sized {
+    fn assign<const D: usize>(
+        input: &[Self; D],
+        output: &mut CyclotomicCrtNtt<i32, Q128_NUM_PRIMES, D>,
+        params: &CrtNttParamSet<i32, Q128_NUM_PRIMES, D>,
+    );
+}
+
+#[cfg(feature = "prover")]
+impl CrtNttCoordinates for i8 {
+    fn assign<const D: usize>(
+        input: &[Self; D],
+        output: &mut CyclotomicCrtNtt<i32, Q128_NUM_PRIMES, D>,
+        params: &CrtNttParamSet<i32, Q128_NUM_PRIMES, D>,
+    ) {
+        output.assign_i8_with_params(input, params);
+    }
+}
+
+#[cfg(feature = "prover")]
+impl CrtNttCoordinates for i32 {
+    fn assign<const D: usize>(
+        input: &[Self; D],
+        output: &mut CyclotomicCrtNtt<i32, Q128_NUM_PRIMES, D>,
+        params: &CrtNttParamSet<i32, Q128_NUM_PRIMES, D>,
+    ) {
+        output.assign_centered_i32_ct(input, params);
+    }
+}
+
 /// Multiply a row-major ring matrix by signed coordinates using constant-time
 /// NTT transforms and centered reconstruction.
 #[cfg(feature = "prover")]
 pub(crate) fn apply_ring_matrix<
     F: Field + CanonicalEncoding,
-    T: Copy + Into<i32> + Sync,
+    T: CrtNttCoordinates,
     const D: usize,
 >(
     matrix: &[CyclotomicCrtNtt<i32, Q128_NUM_PRIMES, D>],
@@ -279,15 +310,11 @@ pub(crate) fn apply_ring_matrix<
         let mut accs = vec![CyclotomicCrtNtt::<i32, Q128_NUM_PRIMES, D>::zero(); rows];
         let mut col_ntt = CyclotomicCrtNtt::<i32, Q128_NUM_PRIMES, D>::zero();
         for (col, chunk) in (start_col..).zip(input.chunks_exact(D)) {
-            let mut coeffs = core::array::from_fn(|i| chunk[i].into());
-            col_ntt.assign_centered_i32_ct(&coeffs, params);
-            #[cfg(feature = "prover")]
-            {
-                use zeroize::Zeroize;
-                coeffs.zeroize();
-            }
-            #[cfg(not(feature = "prover"))]
-            let _ = &mut coeffs;
+            T::assign(
+                chunk.try_into().expect("exact ring width"),
+                &mut col_ntt,
+                params,
+            );
             for (row, acc) in accs.iter_mut().enumerate() {
                 acc.add_assign_pointwise_mul(&matrix[row * cols + col], &col_ntt, params);
             }

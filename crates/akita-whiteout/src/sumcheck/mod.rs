@@ -39,8 +39,7 @@ pub const MAX_PRODUCT_SUMCHECK_VARS: usize = 10;
 /// Maximum admitted fused sumcheck variable count (`nu <= 27`).
 pub const MAX_FUSED_SUMCHECK_VARS: usize = 27;
 
-/// Cache-sized pair slab (`16,384` pairs = `32,768` entries) for Round-0 streaming
-/// evaluation of `(Pi^T lambda)` with zero `O(2^nu_z)` allocation.
+/// Cache-sized round-zero slab of 16,384 pairs (32,768 entries).
 #[cfg(feature = "prover")]
 const SLAB_PAIRS: usize = 1 << 14;
 
@@ -49,8 +48,8 @@ const SLAB_PAIRS: usize = 1 << 14;
 const PARALLEL_PAIR_THRESHOLD: usize = 4096;
 
 mod eq;
-pub(crate) use eq::SplitEqLe;
 pub use eq::{eq_eval_le, eq_table_le, eval_suffix_eq_mle};
+pub(crate) use eq::{eq_table_le_scaled, SplitEqLe};
 mod product;
 #[cfg(feature = "prover")]
 pub use product::prove_product_sumcheck;
@@ -58,6 +57,8 @@ pub use product::{verify_product_sumcheck, ProductSumcheckProof, ProductSumcheck
 mod fused;
 #[cfg(feature = "prover")]
 pub use fused::prove_fused_sumcheck;
+#[cfg(feature = "prover")]
+pub(crate) use fused::prove_fused_sumcheck_with_weights;
 pub use fused::{
     verify_fused_sumcheck, FusedSumcheckInstance, FusedSumcheckProof, FusedSumcheckVerification,
 };

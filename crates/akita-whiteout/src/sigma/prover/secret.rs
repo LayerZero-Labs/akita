@@ -9,7 +9,7 @@ impl<F: Field> Drop for SecretRing<F> {
     }
 }
 
-pub(super) struct SecretRings<F: Field>(pub Vec<CyclotomicRing<F, CHALLENGE_RING_DIM>>);
+pub(crate) struct SecretRings<F: Field>(pub(crate) Vec<CyclotomicRing<F, CHALLENGE_RING_DIM>>);
 
 impl<F: Field> Drop for SecretRings<F> {
     fn drop(&mut self) {

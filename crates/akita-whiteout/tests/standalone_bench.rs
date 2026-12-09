@@ -35,12 +35,14 @@ use akita_types::{
     AkitaExpandedSetup, GroupBatchStatement, MaskedOpeningClaims, OpeningClaims,
     PolynomialGroupClaims,
 };
-use akita_verifier::SetupPolicy;
+use akita_verifier::{AkitaVerifier, SetupMode, SetupPolicy};
 use akita_whiteout::backend::{
-    prove_standalone_zk_opening, verify_standalone_zk_opening, StandaloneZkOpeningProof,
-    WhiteoutSetup,
+    measure_verification, prove_standalone_zk_opening, verify_standalone_zk_opening,
+    StandaloneZkOpeningProof, VerifyTimings, WhiteoutSetup,
 };
-use akita_whiteout::completion::{AkitaCompletionCommitment, AkitaCompletionProof};
+use akita_whiteout::completion::{
+    AkitaCompletionCommitment, AkitaCompletionProof, CompletionZ30, CompletionZ31,
+};
 
 #[path = "support/completion.rs"]
 mod completion_fixture;
@@ -51,7 +53,9 @@ use akita_whiteout::{
     required_zk_shared_matrix_elements, PadCommitmentParams, PadCommitmentSetup,
     TwoLevelBinaryCompression,
 };
-use completion_fixture::{plan_aux_catalog, plan_z_catalog, RealAkitaCompletionHarness};
+use completion_fixture::{
+    plan_aux_catalog, plan_z_catalog, RealAkitaCompletionHarness, ResponseCatalog,
+};
 use jolt_field::{CanonicalEncoding, Prime128Offset6A23801F as F, Zero};
 use jolt_zk::masking::{AffineRow, CommittedPadsView, OperandShapeDomain, PadIndex};
 use rand_chacha::ChaCha20Rng;
@@ -157,7 +161,60 @@ fn standalone_zk_proof_wire_bytes(
     )
 }
 
-fn bench_case(num_vars: usize, num_polys: usize, cut_level: u32, alpha: f64, ring_dim: usize) {
+fn repetitions(name: &str, default: usize) -> usize {
+    std::env::var(name).ok().map_or(default, |value| {
+        let count: usize = value.parse().expect("positive benchmark repetition count");
+        assert!(count > 0);
+        count
+    })
+}
+
+fn min_median(durations: impl Iterator<Item = f64>) -> (f64, f64) {
+    let mut samples: Vec<_> = durations.collect();
+    samples.sort_unstable_by(f64::total_cmp);
+    let middle = samples.len() / 2;
+    (
+        samples[0],
+        (samples[(samples.len() - 1) / 2] + samples[middle]) / 2.0,
+    )
+}
+
+fn report_verification(threads: usize, samples: &[(f64, VerifyTimings)]) {
+    let (min, median) = min_median(samples.iter().map(|sample| sample.0));
+    println!("    ZK verify ({threads}T) min/median: {min:.2}/{median:.2} ms");
+    type Phase = (&'static str, fn(&VerifyTimings) -> u64);
+    let phases: [Phase; 9] = [
+        ("pad_check", |t| t.pad_check),
+        ("masked_prefix", |t| t.masked_prefix),
+        ("sigma_verify", |t| t.sigma_verify),
+        ("projection", |t| t.projection),
+        ("product_sumcheck", |t| t.product_sumcheck),
+        ("fused_sumcheck", |t| t.fused_sumcheck),
+        ("side_scan", |t| t.side_scan),
+        ("pad_adjoint_eval", |t| t.pad_adjoint_eval),
+        ("completion_opening", |t| t.completion_opening),
+    ];
+    print!("    Verifier phases ({threads}T min/median ms)");
+    for (name, phase) in phases {
+        let (min, median) = min_median(samples.iter().map(|sample| phase(&sample.1) as f64 / 1e6));
+        print!(" | {name}={min:.2}/{median:.2}");
+    }
+    println!();
+}
+
+fn bench_case(num_vars: usize, num_polys: usize, cut_level: u32, alpha: u32, ring_dim: usize) {
+    #[cfg(feature = "parallel")]
+    let pool = |threads| {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .stack_size(64 * 1024 * 1024)
+            .build()
+            .unwrap()
+    };
+    #[cfg(feature = "parallel")]
+    let (verifier_pool, verifier_pool_10) = (pool(1), pool(10));
+    let verify_reps = repetitions("WHITEOUT_BENCH_VERIFY_REPS", 10);
+    let prove_reps = repetitions("WHITEOUT_BENCH_PROVE_REPS", 3);
     let domain = b"akita-whiteout-standalone-bench";
     let chunking = ChunkedWitnessCfg::default_non_chunked();
     let chunk_size = akita_config::unit_onehot_source_chunk_size::<OneHot>().unwrap();
@@ -237,47 +294,45 @@ fn bench_case(num_vars: usize, num_polys: usize, cut_level: u32, alpha: f64, rin
         .expect("clear batched_prove");
     let clear_prove_ms = t_clear_p.elapsed().as_secs_f64() * 1e3;
 
-    let clear_statement = GroupBatchStatement::new(
-        clear_selection,
-        OpeningClaims::from_groups(vec![PolynomialGroupClaims::new(
-            point.clone(),
-            evaluations.clone(),
-            &clear_commit.committed_group,
-        )
-        .unwrap()])
-        .unwrap(),
-    )
-    .unwrap();
-    #[cfg(feature = "parallel")]
-    let verifier_pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(1)
-        .stack_size(64 * 1024 * 1024)
-        .build()
-        .unwrap();
     let verify_clear = || {
-        let t_clear_v = Instant::now();
+        let statement = GroupBatchStatement::new(
+            clear_selection,
+            OpeningClaims::from_groups(vec![PolynomialGroupClaims::new(
+                point.clone(),
+                evaluations.clone(),
+                &clear_commit.committed_group,
+            )
+            .unwrap()])
+            .unwrap(),
+        )
+        .unwrap();
+        let start = Instant::now();
         clear_verifier
             .batched_verify(
                 &clear_proof,
                 domain,
-                clear_statement,
+                statement,
                 BasisMode::Lagrange,
                 SetupPolicy::Check(None),
             )
             .expect("clear batched_verify");
-        t_clear_v.elapsed().as_secs_f64() * 1e3
+        start.elapsed().as_secs_f64() * 1e3
     };
-    #[cfg(feature = "parallel")]
-    let clear_verify_ms = verifier_pool.install(verify_clear);
-    #[cfg(not(feature = "parallel"))]
-    let clear_verify_ms = verify_clear();
+    let verify_clear_1 = || {
+        #[cfg(feature = "parallel")]
+        return verifier_pool.install(verify_clear);
+        #[cfg(not(feature = "parallel"))]
+        verify_clear()
+    };
+    verify_clear_1();
+    let (clear_min, clear_median) = min_median((0..verify_reps).map(|_| verify_clear_1()));
 
     // =========================================================================
     // 2. WHITEOUT ZK (`BenchZkOneHot` + `WhiteoutBackend` + Clear Completion)
     // =========================================================================
     let zk_policy = policy_of::<BenchZkOneHot>(chunking);
     let zk_contract = BenchZkOneHot::committed_source_contract().unwrap();
-    let zk_cfg = WhiteoutConfig::new(cut_level, 7, 80, ring_dim).unwrap();
+    let zk_cfg = WhiteoutConfig::new(cut_level, 7, alpha, ring_dim).unwrap();
     let zk_planned = find_zk_schedule(
         &clear_key,
         zk_contract,
@@ -312,18 +367,21 @@ fn bench_case(num_vars: usize, num_polys: usize, cut_level: u32, alpha: f64, rin
             GroupContext::scheduler_without_precommitted_groups(),
         )
         .unwrap();
-    let zk_opening = SelectedProverOpeningData::from_committed_claims::<BenchZkOneHot>(
-        OpeningClaims::from_groups(vec![PolynomialGroupClaims::new(
-            point.clone(),
-            evaluations.clone(),
-            zk_commit.committed_group.clone(),
+    let make_zk_opening = || {
+        SelectedProverOpeningData::from_committed_claims::<BenchZkOneHot>(
+            OpeningClaims::from_groups(vec![PolynomialGroupClaims::new(
+                point.clone(),
+                evaluations.clone(),
+                zk_commit.committed_group.clone(),
+            )
+            .unwrap()])
+            .unwrap(),
+            vec![zk_commit.private_handle.clone()],
+            &zk_catalog,
         )
-        .unwrap()])
-        .unwrap(),
-        vec![zk_commit.private_handle],
-        &zk_catalog,
-    )
-    .unwrap();
+        .unwrap()
+    };
+    let zk_opening = make_zk_opening();
     let zk_selection = zk_opening.selection();
     let zk_resolved = zk_catalog.resolve_selection(zk_selection).unwrap();
     let zk_prefix_ids = akita_config::required_setup_prefix_slot_ids_for_schedule(
@@ -334,9 +392,14 @@ fn bench_case(num_vars: usize, num_polys: usize, cut_level: u32, alpha: f64, rin
     let zk_prefixes = zk_backend
         .import_setup_prefixes(&zk_setup.prefix_slots, &zk_prefix_ids)
         .unwrap();
-    let zk_verifier = zk_scheme
-        .verifier(zk_scheme.setup_verifier(&zk_setup).unwrap())
-        .unwrap();
+    let zk_verifier = AkitaVerifier::for_selection(
+        zk_scheme.setup_verifier(&zk_setup).unwrap(),
+        zk_catalog.clone(),
+        zk_selection,
+        None,
+        SetupMode::Check,
+    )
+    .unwrap();
 
     let admitted = AdmittedZkSchedule::new(
         zk_resolved.schedule(),
@@ -401,14 +464,7 @@ fn bench_case(num_vars: usize, num_polys: usize, cut_level: u32, alpha: f64, rin
     };
     let anchor_p =
         ResidualAnchorSetup::new(geometry.clone(), Arc::clone(&expanded), w_k_len).unwrap();
-    let anchor_v = ResidualAnchorSetup::new(geometry, Arc::clone(&expanded), w_k_len).unwrap();
     let pad_setup_p = PadCommitmentSetup::from_expanded(
-        Arc::clone(&expanded),
-        pad_params,
-        pad_layout.operand_pads.clone(),
-    )
-    .unwrap();
-    let pad_setup_v = PadCommitmentSetup::from_expanded(
         Arc::clone(&expanded),
         pad_params,
         pad_layout.operand_pads.clone(),
@@ -422,14 +478,28 @@ fn bench_case(num_vars: usize, num_polys: usize, cut_level: u32, alpha: f64, rin
     let s_priv_l2_sq = (anchor_p.w_k_len() as u128) * (w_half * w_half)
         + (anchor_p.t_hat_a_len() as u128) * (t_half * t_half)
         + ((anchor_p.r_a_len() + wit_layout.pad_len) as u128) * 64;
-    let sigma_params =
-        SigmaParams::from_bounds(wit_layout.n_priv, s_priv_l2_sq, wit_layout.n_pub, 0, alpha)
-            .unwrap();
+    let sigma_params = SigmaParams::from_bounds(
+        wit_layout.n_priv,
+        s_priv_l2_sq,
+        wit_layout.n_pub,
+        0,
+        f64::from(alpha),
+    )
+    .unwrap();
     let nu_z = sigma_params.projection_plan.nu_z() as usize;
     let nu_aux = wit_layout.nu_aux;
 
-    let cat_z = plan_z_catalog(nu_z, chunking);
-    let cat_aux = plan_aux_catalog(nu_z, nu_aux, chunking, &cat_z);
+    let l_box = sigma_params.l_box;
+    let narrow_response = CompletionZ30::covers_response_box(l_box);
+    let (cat_z, cat_aux): (ResponseCatalog, _) = if narrow_response {
+        let cat_z = plan_z_catalog::<CompletionZ30>(nu_z, chunking);
+        let cat_aux = plan_aux_catalog(nu_z, nu_aux, chunking, &cat_z);
+        (cat_z.into(), cat_aux)
+    } else {
+        let cat_z = plan_z_catalog::<CompletionZ31>(nu_z, chunking);
+        let cat_aux = plan_aux_catalog(nu_z, nu_aux, chunking, &cat_z);
+        (cat_z.into(), cat_aux)
+    };
     let completion = RealAkitaCompletionHarness::new(nu_z, nu_aux, cat_z, cat_aux);
     let comp_prover_pcs = completion.prover_pcs();
     let comp_verifier_pcs = completion.verifier_pcs();
@@ -441,84 +511,135 @@ fn bench_case(num_vars: usize, num_polys: usize, cut_level: u32, alpha: f64, rin
         comp_prover_pcs,
     )
     .unwrap();
-    let wo_setup_v =
-        WhiteoutSetup::new(pad_setup_v, Some(anchor_v), sigma_params, comp_verifier_pcs).unwrap();
+    let setup_start = Instant::now();
+    let expected_attempts =
+        (sigma_params.tau_rej / sigma_params.alpha + 0.5 / sigma_params.alpha.powi(2)).exp();
+    let wo_setup_v = WhiteoutSetup::new_verifier_only(
+        zk_setup.expanded.descriptor().setup_seed.clone(),
+        pad_params,
+        &pad_layout,
+        Some((geometry, w_k_len)),
+        sigma_params,
+        comp_verifier_pcs,
+    )
+    .unwrap();
+    let tail_setup_ms = setup_start.elapsed().as_secs_f64() * 1e3;
 
     wo_setup_p.prepare_prover();
-    let mut rng = ChaCha20Rng::from_seed([0xa4u8; 32]);
-    let t_zk_p = Instant::now();
-    let (zk_proof, timings) = prove_standalone_zk_opening::<BenchZkOneHot, _, _, _>(
-        domain,
-        zk_setup.expanded.descriptor(),
-        &zk_catalog,
-        &zk_verifier,
-        &zk_backend,
-        &zk_prefixes,
-        zk_opening,
-        make_zk_stmt(),
-        &evaluations,
-        &pad_layout,
-        &wo_setup_p,
-        BasisMode::Lagrange,
-        &mut rng,
-    )
-    .expect("ZK prove");
-    let zk_prove_ms = t_zk_p.elapsed().as_secs_f64() * 1e3;
+    let prove = |seed| {
+        let opening = make_zk_opening();
+        let statement = make_zk_stmt();
+        let mut rng = ChaCha20Rng::from_seed([seed; 32]);
+        let start = Instant::now();
+        let (proof, timings) = prove_standalone_zk_opening::<BenchZkOneHot, _, _, _>(
+            domain,
+            zk_setup.expanded.descriptor(),
+            &zk_catalog,
+            &zk_verifier,
+            &zk_backend,
+            &zk_prefixes,
+            opening,
+            statement,
+            &evaluations,
+            &pad_layout,
+            &wo_setup_p,
+            BasisMode::Lagrange,
+            &mut rng,
+        )
+        .expect("ZK prove");
+        (proof, timings, start.elapsed().as_secs_f64() * 1e3)
+    };
+    let (zk_proof, timings, zk_prove_ms) = prove(0xa4);
+    let mut attempts = vec![timings.whiteout.sigma_attempts];
+    for rep in 1..prove_reps {
+        attempts.push(
+            prove(0xa4u8.wrapping_add(rep as u8))
+                .1
+                .whiteout
+                .sigma_attempts,
+        );
+    }
 
     let verify_zk = || {
-        let t_zk_v = Instant::now();
-        verify_standalone_zk_opening::<BenchZkOneHot, _>(
-            domain,
-            &zk_verifier,
-            make_zk_stmt(),
-            num_polys,
-            &pad_layout,
-            &wo_setup_v,
-            &zk_proof,
-            BasisMode::Lagrange,
-        )
-        .expect("ZK verify");
-        t_zk_v.elapsed().as_secs_f64() * 1e3
+        let statement = make_zk_stmt();
+        let start = Instant::now();
+        let (result, timings) = measure_verification(|| {
+            verify_standalone_zk_opening::<BenchZkOneHot, _>(
+                domain,
+                &zk_verifier,
+                statement,
+                num_polys,
+                &pad_layout,
+                &wo_setup_v,
+                &zk_proof,
+                BasisMode::Lagrange,
+            )
+        });
+        result.expect("ZK verify");
+        (start.elapsed().as_secs_f64() * 1e3, timings)
+    };
+    let verify_1 = || {
+        #[cfg(feature = "parallel")]
+        return verifier_pool.install(verify_zk);
+        #[cfg(not(feature = "parallel"))]
+        verify_zk()
     };
     #[cfg(feature = "parallel")]
-    let zk_verify_ms = verifier_pool.install(verify_zk);
+    let verify_10 = || verifier_pool_10.install(verify_zk);
+    verify_1();
     #[cfg(feature = "parallel")]
-    let zk_verify_parallel_ms = rayon::ThreadPoolBuilder::new()
-        .num_threads(10)
-        .stack_size(64 * 1024 * 1024)
-        .build()
-        .unwrap()
-        .install(verify_zk);
-    #[cfg(not(feature = "parallel"))]
-    let zk_verify_ms = verify_zk();
+    verify_10();
+    let mut verify_samples_1 = Vec::with_capacity(verify_reps);
+    #[cfg(feature = "parallel")]
+    let mut verify_samples_10 = Vec::with_capacity(verify_reps);
+    for _rep in 0..verify_reps {
+        #[cfg(feature = "parallel")]
+        if _rep % 2 == 1 {
+            verify_samples_10.push(verify_10());
+        }
+        verify_samples_1.push(verify_1());
+        #[cfg(feature = "parallel")]
+        if _rep % 2 == 0 {
+            verify_samples_10.push(verify_10());
+        }
+    }
 
     let (zk_total_b, pad_b, prefix_b, sigma_b, proj_sc_b, comp_akita_b) =
         standalone_zk_proof_wire_bytes(&zk_proof);
 
     println!("\n=== Standalone Akita Clear vs Whiteout ZK (num_vars={num_vars}, num_polys={num_polys}, cut={cut_level}, d={ring_dim}, alpha={alpha}) ===");
     println!(
-        "  Witness sizes: N_z={} (nu_z={nu_z}), N_aux={} (nu_aux={nu_aux}), pads={}, const_ops={}",
+        "  Witness sizes: w_k={w_k_len}, N_z={} (nu_z={nu_z}), N_aux={} (nu_aux={nu_aux}), pads={}, const_ops={}",
         wit_layout.n_z,
         wit_layout.n_aux,
         pad_layout.num_pads,
         pad_layout.operand_pads.len(),
     );
     println!(
-        "  Clear Akita : proof = {:>7} B ({:.2} KiB) | prove = {:>8.2} ms | verify (1T) = {:>6.2} ms",
+        "  Clear Akita : proof = {:>7} B ({:.2} KiB) | prove = {:>8.2} ms | verify (1T) min/median = {clear_min:.2}/{clear_median:.2} ms",
         clear_proof.len(),
         clear_proof.len() as f64 / 1024.0,
         clear_prove_ms,
-        clear_verify_ms,
     );
     println!(
-        "  Whiteout ZK : proof = {:>7} B ({:.2} KiB) | prove = {:>8.2} ms | verify (1T) = {:>6.2} ms",
+        "  Whiteout ZK : proof = {:>7} B ({:.2} KiB) | prove = {:>8.2} ms",
         zk_total_b,
         zk_total_b as f64 / 1024.0,
         zk_prove_ms,
-        zk_verify_ms,
     );
+    report_verification(1, &verify_samples_1);
     #[cfg(feature = "parallel")]
-    println!("    ZK verify (10T)   : {:.2} ms", zk_verify_parallel_ms,);
+    report_verification(10, &verify_samples_10);
+    let response_bits = if narrow_response { 30 } else { 31 };
+    println!("    Completion response: signed {response_bits} bits, L_box={l_box}");
+    println!("    Sigma attempts: expected {expected_attempts:.3}, observed {attempts:?}");
+    println!("    Verifier-only tail setup: {tail_setup_ms:.2} ms");
+    let sigma = timings.whiteout.sigma;
+    println!("    Sigma subphases (ms, sampler phases summed across workers): coins={:.2} | cdt={:.2} | exp={:.2} | map={:.2} | quadratic={:.2} | bin={:.2} | commit={:.2} | response={:.2}",
+        sigma.coins_ns as f64 / 1e6, sigma.cdt_ns as f64 / 1e6, sigma.exp_ns as f64 / 1e6,
+        sigma.map_ns as f64 / 1e6, sigma.quadratic_ns as f64 / 1e6, sigma.bin_ns as f64 / 1e6,
+        sigma.commit_ns as f64 / 1e6, sigma.response_ns as f64 / 1e6,
+    );
     println!(
         "    ZK proof breakdown : pad_cm+masked={} B, prefix_narg={} B, sigma={} B, proj+sumchecks={} B, completion_akita={} B",
         pad_b, prefix_b, sigma_b, proj_sc_b, comp_akita_b
@@ -548,8 +669,10 @@ pub(crate) fn run_benchmark() {
     std::thread::Builder::new()
         .stack_size(64 * 1024 * 1024)
         .spawn(|| {
-            bench_case(16, 2, 2, 16.0, 256);
-            bench_case(18, 2, 2, 16.0, 256);
+            bench_case(16, 2, 2, 16, 256);
+            bench_case(18, 2, 2, 16, 256);
+            bench_case(18, 2, 3, 24, 256);
+            bench_case(18, 2, 4, 32, 256);
         })
         .unwrap()
         .join()

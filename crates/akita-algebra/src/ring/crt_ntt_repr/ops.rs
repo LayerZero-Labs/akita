@@ -17,6 +17,7 @@ use crate::cfg_into_iter;
 use jolt_field::solinas::parallel::*;
 
 use super::convert::CenteredI16NttConverter;
+use super::radix_sum::RadixReconstruction;
 use super::{CrtNttParamSet, CyclotomicCrtNtt, DigitMontLut};
 use super::{RADIX_SUM_BITS, RADIX_SUM_PLANES};
 
@@ -131,6 +132,7 @@ impl<W: PrimeWidth, const K: usize, const D: usize> CyclotomicCrtNtt<W, K, D> {
                 (F::from_u128_reduced(1u128 << sub_shift), planes)
             })
             .collect();
+        let recon = RadixReconstruction::new(params);
         cfg_into_iter!(0..width)
             .map(|column| {
                 let mut output = None;
@@ -141,7 +143,7 @@ impl<W: PrimeWidth, const K: usize, const D: usize> CyclotomicCrtNtt<W, K, D> {
                             sum.add_assign_pointwise_mul(&row[column], weight, params);
                         }
                     }
-                    let result = Self::radix_sum_to_ring(&sums[..plane_count], params)?;
+                    let result = Self::radix_sum_prepared(&sums[..plane_count], params, &recon);
                     output = Some(match output {
                         None => result,
                         Some(accumulator) => accumulator + result.scale(scale),

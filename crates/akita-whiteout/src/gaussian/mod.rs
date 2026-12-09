@@ -19,8 +19,17 @@
 // less than 2^-189 per trial. Conditioning multiplies the sum by at most
 // 8, giving < 2^-182 TV per returned coordinate. Rej1 adds < 2^-189 per
 // attempt, including its two ln(M) divisions and the reciprocal scaling.
-// Hence the total numerical error is below 66*(2^26*2^-182 + 2^-189),
-// which is < 2^-148.
+//
+// The fast Bernoulli decision agrees with the reference outside 16 Q64
+// ulps of its approximation. Conditional on every exponent, its independent
+// uniform high word puts at most 33 values in that band, so p <= 33/2^64
+// (< 2^-58.9). Four slots resolve the first four band lanes exactly, with
+// independent low words. Masked rejection of any excess can change the
+// coupled output only with probability C(2^14, 5) * p^5 < 2^-231 per batch.
+// Stop the coupling at its first overflow. Under the reference process a
+// batch consumes at least one trial and fewer than 4*N_priv trials occur in
+// expectation, so the union bound adds less than 66 * 4 * 2^26 * 2^-231.
+// In total, 66*(2^26*2^-182 + 2^-189 + 4*2^26*2^-231) < 2^-148.
 
 use akita_constant_time::run_secret;
 use rand_core::{CryptoRng, RngCore};
@@ -29,6 +38,7 @@ use rayon::prelude::*;
 
 use crate::error::WhiteoutProverError;
 
+mod cdt;
 mod cdt_tables;
 mod exp_ct;
 mod exp_tables;

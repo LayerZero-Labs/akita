@@ -13,9 +13,11 @@ pub struct TwoLevelBinaryCompression<F: Field + CanonicalEncoding> {
     map2: CompressionMapPlan,
     expanded: Arc<AkitaExpandedSetup<F>>,
     #[cfg(feature = "prover")]
-    k1_ntt: std::sync::OnceLock<PreparedMatrix<COMPRESSION_D1>>,
+    k1_ntt: Arc<std::sync::OnceLock<PreparedMatrix<COMPRESSION_D1>>>,
     #[cfg(feature = "prover")]
-    k2_ntt: std::sync::OnceLock<PreparedMatrix<COMPRESSION_D2>>,
+    k1_prefix_width: usize,
+    #[cfg(feature = "prover")]
+    k2_ntt: Arc<std::sync::OnceLock<PreparedMatrix<COMPRESSION_D2>>>,
 }
 
 impl<F: Field + CanonicalEncoding> TwoLevelBinaryCompression<F> {
@@ -54,16 +56,23 @@ impl<F: Field + CanonicalEncoding> TwoLevelBinaryCompression<F> {
             map2,
             expanded,
             #[cfg(feature = "prover")]
-            k1_ntt: std::sync::OnceLock::new(),
+            k1_ntt: Arc::default(),
             #[cfg(feature = "prover")]
-            k2_ntt: std::sync::OnceLock::new(),
+            k1_prefix_width: map1.input_width(),
+            #[cfg(feature = "prover")]
+            k2_ntt: Arc::default(),
         })
     }
 
     #[cfg(feature = "prover")]
     fn k1_ntt(&self) -> &PreparedMatrix<COMPRESSION_D1> {
         self.k1_ntt.get_or_init(|| {
-            PreparedMatrix::new(self.k1_rings().expect("validated compression view"))
+            let prefix = self
+                .expanded
+                .shared_matrix()
+                .ring_view::<COMPRESSION_D1>(1, self.k1_prefix_width)
+                .expect("validated shared compression prefix");
+            PreparedMatrix::new(prefix.as_slice())
         })
     }
 
@@ -72,6 +81,23 @@ impl<F: Field + CanonicalEncoding> TwoLevelBinaryCompression<F> {
         self.k2_ntt.get_or_init(|| {
             PreparedMatrix::new(self.k2_rings().expect("validated compression view"))
         })
+    }
+
+    /// The compression maps all view the same offset-zero coefficient stream.
+    /// Share the longest prepared K1 prefix and the common K2 matrix.
+    #[cfg(feature = "prover")]
+    pub(crate) fn share_prover_tables(compressors: &mut [&mut Self]) {
+        let Some(widest) = compressors.iter().max_by_key(|c| c.k1_prefix_width) else {
+            return;
+        };
+        let k1 = Arc::clone(&widest.k1_ntt);
+        let k2 = Arc::clone(&widest.k2_ntt);
+        let width = widest.k1_prefix_width;
+        for c in compressors {
+            c.k1_prefix_width = width;
+            c.k1_ntt = Arc::clone(&k1);
+            c.k2_ntt = Arc::clone(&k2);
+        }
     }
 
     /// Prepare both compression matrices for the prover.
@@ -138,7 +164,7 @@ impl<F: Field + CanonicalEncoding> TwoLevelBinaryCompression<F> {
                 actual: xi1.len(),
             });
         }
-        apply_binary_ntt(self.k1_ntt(), xi1)
+        apply_binary_ntt(self.k1_ntt(), self.map1.input_width(), xi1)
     }
 
     /// Apply `K_2` to `xi_2` (length `4096`, entries in `{-1, 0}`).
@@ -151,7 +177,7 @@ impl<F: Field + CanonicalEncoding> TwoLevelBinaryCompression<F> {
                 actual: xi2.len(),
             });
         }
-        apply_binary_ntt(self.k2_ntt(), xi2)
+        apply_binary_ntt(self.k2_ntt(), self.map2.input_width(), xi2)
     }
 
     /// Reconstruct `G_1 * digits` for a bit-major negative-binary slice of length
@@ -173,9 +199,8 @@ impl<F: Field + CanonicalEncoding> TwoLevelBinaryCompression<F> {
         for bit in 0..field_bits {
             let row = &digits[bit * output_len..(bit + 1) * output_len];
             for (dst, &d) in out.iter_mut().zip(row.iter()) {
-                if d != 0 {
-                    *dst += F::from_i64(i64::from(d)) * power;
-                }
+                let digit = F::from_u64(u64::from((d as u8) ^ 128)) - F::from_u64(128);
+                *dst = power.mul_add(digit, *dst);
             }
             power += power;
         }
@@ -191,6 +216,35 @@ impl<F: Field + CanonicalEncoding> TwoLevelBinaryCompression<F> {
             .len()
             .checked_mul(field_bits)
             .ok_or_else(|| AkitaError::InvalidSetup("gadget transpose length overflow".into()))?;
+        #[cfg(feature = "parallel")]
+        if out_len >= (1 << 15) {
+            use rayon::prelude::*;
+            const PANEL_BITS: usize = 8;
+            let mut out = vec![F::zero(); out_len];
+            let mut powers = Vec::with_capacity(field_bits.div_ceil(PANEL_BITS));
+            let mut power = F::one();
+            let panel_scale = F::from_u64(1 << PANEL_BITS);
+            for _ in (0..field_bits).step_by(PANEL_BITS) {
+                powers.push(power);
+                power *= panel_scale;
+            }
+            out.par_chunks_mut(PANEL_BITS * weights.len())
+                .zip(powers)
+                .for_each(|(panel, scale)| {
+                    let (first, rest) = panel.split_at_mut(weights.len());
+                    for (dst, &weight) in first.iter_mut().zip(weights) {
+                        *dst = weight * scale;
+                    }
+                    let mut prev = first;
+                    for plane in rest.chunks_exact_mut(weights.len()) {
+                        for (dst, &value) in plane.iter_mut().zip(prev.iter()) {
+                            *dst = value + value;
+                        }
+                        prev = plane;
+                    }
+                });
+            return Ok(out);
+        }
         let mut out = Vec::with_capacity(out_len);
         if field_bits > 0 {
             out.extend_from_slice(weights);
@@ -209,7 +263,7 @@ impl<F: Field + CanonicalEncoding> TwoLevelBinaryCompression<F> {
     pub fn apply_k1_transpose(&self, weights: &[F; COMPRESSION_D1]) -> Result<Vec<F>, AkitaError> {
         #[cfg(feature = "prover")]
         return eval_ring_mat_transpose_ntt(
-            &self.k1_ntt().rings,
+            &self.k1_ntt().rings[..self.map1.input_width()],
             1,
             self.map1.input_width(),
             &self.k1_ntt().params,
@@ -411,12 +465,13 @@ fn apply_binary_public<F: Field, const D: usize>(
 #[cfg(feature = "prover")]
 fn apply_binary_ntt<F: Field + CanonicalEncoding, const D: usize>(
     matrix: &PreparedMatrix<D>,
+    cols: usize,
     digits: &[i8],
 ) -> Result<[F; D], AkitaError> {
     let out = crate::secret::SecretFields::new(apply_ring_matrix(
-        &matrix.rings,
+        &matrix.rings[..cols],
         1,
-        matrix.rings.len(),
+        cols,
         &matrix.params,
         digits,
     )?);

@@ -259,12 +259,14 @@ where
     }
 
     let mut v_tr = new_verifier_channel(domain, &proof.masked_prefix_narg);
+    let pad_timer = telemetry::VerifyTimer::start(|t| &mut t.pad_check);
     let mut pads_view = WhiteoutBackend::<Pcs>::receive_pad_commitment(
         whiteout_setup,
         pad_layout,
         proof.pad_commitment.clone(),
         &mut v_tr,
     )?;
+    drop(pad_timer);
     let claim_slots = pads_view.take(num_polys)?;
     let masked_openings: MaskedOpeningClaims<WhiteoutField> = proof
         .masked_evals
@@ -279,6 +281,7 @@ where
     )
     .map_err(|e| ZkError::Whiteout(Box::new(e)))?;
 
+    let prefix_timer = telemetry::VerifyTimer::start(|t| &mut t.masked_prefix);
     let verified_prefix = verifier
         .verify_masked_prefix(
             &mut v_tr,
@@ -289,6 +292,7 @@ where
             basis,
         )
         .map_err(|e| ZkError::Whiteout(Box::new(e)))?;
+    drop(prefix_timer);
 
     let aux_slots = pads_view.take(proof.masked_auxiliary.len())?;
     akita_transcript::public_extensions::<WhiteoutField, WhiteoutField, _>(

@@ -4,17 +4,14 @@ use super::*;
 /// from evaluations at 0, 1, 2, and 3.
 #[cfg(feature = "prover")]
 #[inline]
-fn interpolate_deg3_omitting_linear<F: Field>(y0: F, y1: F, y2: F, y3: F) -> [F; 3] {
+fn interpolate_deg3_omitting_linear<F: Field>(
+    [y0, y1, y2, y3]: [F; 4],
+    [inv2, inv6]: [F; 2],
+) -> [F; 3] {
     let d2 = y2 - y1 - y1 + y0;
     let three_y2 = y2 + y2 + y2;
     let three_y1 = y1 + y1 + y1;
     let d3 = y3 - three_y2 + three_y1 - y0;
-    let inv2 = F::from_u64(2)
-        .inverse()
-        .expect("odd prime has inverse of 2");
-    let inv6 = F::from_u64(6)
-        .inverse()
-        .expect("odd prime has inverse of 6");
     let c3 = d3 * inv6;
     let c2 = (d2 - d3) * inv2;
     [y0, c2, c3]
@@ -177,33 +174,22 @@ pub struct FusedSumcheckVerification<F> {
     pub v_aux: F,
 }
 
-/// Helper: evaluate `s_aux` contribution at `t = 0, 1, 2, 3` for a folded `(aux0, aux1, laux0, laux1)`
-/// pair with base equality weight `e_base` (pulling `(1 - tau_k), tau_k, (2*tau_k - 1), (3*tau_k - 2)`
-/// outside the loop!).
+/// Evaluate the two quadratic Aux terms before multiplication by the
+/// per-round equality factor.
 #[cfg(feature = "prover")]
 #[inline(always)]
-fn eval_aux_pair_t0123<F: Field>(
-    aux0: F,
-    aux1: F,
-    laux0: F,
-    laux1: F,
-    e_base: F,
-) -> ([F; 4], [F; 4]) {
-    let d_aux = aux1 - aux0;
-    let d_laux = laux1 - laux0;
-    let aux2 = aux1 + d_aux;
-    let aux3 = aux2 + d_aux;
-    let laux2 = laux1 + d_laux;
-    let laux3 = laux2 + d_laux;
-
-    let lin = [laux0 * aux0, laux1 * aux1, laux2 * aux2, laux3 * aux3];
-    let bin = [
-        e_base * aux0 * (aux0 + F::one()),
-        e_base * aux1 * (aux1 + F::one()),
-        e_base * aux2 * (aux2 + F::one()),
-        e_base * aux3 * (aux3 + F::one()),
-    ];
+fn eval_aux_pair<F: Field>(aux0: F, aux1: F, laux0: F, laux1: F, e_base: F) -> ([F; 3], [F; 3]) {
+    let aux2 = aux1 + aux1 - aux0;
+    let laux2 = laux1 + laux1 - laux0;
+    let lin = [laux0 * aux0, laux1 * aux1, laux2 * aux2];
+    let bin = [aux0, aux1, aux2].map(|a| e_base * a * (a + F::one()));
     (lin, bin)
+}
+
+#[cfg(feature = "prover")]
+#[inline]
+fn quadratic_at_0123<F: Field>([a, b, c]: [F; 3]) -> [F; 4] {
+    [a, b, c, c + c + c - b - b - b + a]
 }
 
 /// Combine linear `[t0..t3]` and `tau_k`-unweighted binary `[t0..t3]` sums into total `[t0..t3]`.
@@ -226,6 +212,8 @@ fn combine_aux_sums_with_tau<F: Field>(lin: [F; 4], bin_unweighted: [F; 4], tau_
 
 #[cfg(feature = "prover")]
 mod prover;
+#[cfg(feature = "prover")]
+pub(crate) use prover::prove_fused_sumcheck_with_weights;
 #[cfg(feature = "prover")]
 mod round_zero;
 #[cfg(feature = "prover")]

@@ -3,6 +3,7 @@ use super::*;
 use crate::pad_commit::{commit_pads, receive_pad_commitment};
 use crate::sigma::{prove_sigma, verify_sigma_transcript};
 use akita_algebra::poly::multilinear_eval;
+use akita_projection::project_and_l2_sq_i32;
 use akita_transcript::{new_prover_channel, new_verifier_channel};
 use jolt_field::{One, Prime128Offset6A23801F as F, Ring, Zero};
 use jolt_zk::masking::{
@@ -123,9 +124,17 @@ impl CompletionPcsProver<F> for DirectUnitPcs {
 #[test]
 fn completion_sources_cover_signed_response_and_auxiliary_bounds() {
     let z = CompletionZ31::committed_source_contract().unwrap();
+    let z30 = CompletionZ30::committed_source_contract().unwrap();
     let aux = CompletionAux2::committed_source_contract().unwrap();
     const CAP: i32 = (1 << 30) - 1;
     assert_eq!(z.decomposition().log_commit_bound, 31);
+    assert_eq!(z30.decomposition().log_commit_bound, 30);
+    assert_eq!(z30.class(), z.class());
+    assert_eq!(z30.declared_bounds(), (Some(1 << 29), Some((1 << 29) - 1)));
+    assert!(CompletionZ30::covers_response_box((1 << 29) - 1));
+    assert!(!CompletionZ30::covers_response_box(1 << 29));
+    assert!(!CompletionZ30::covers_response_box(CAP as u32));
+    assert_eq!(z.declared_bounds().1, Some(CAP as u128));
     assert_eq!(aux.decomposition().log_commit_bound, 2);
     assert_eq!(z.class(), aux.class());
 
@@ -259,6 +268,7 @@ fn full_sigma_plus_completion_roundtrip_and_succinct_weights_match_dense() {
                 F::from_u64(11),
                 Some(prod_claims),
                 &eta,
+                F::one(),
             )
             .unwrap();
             let weights = |threads| {
@@ -574,6 +584,7 @@ fn fused_shared_side_scan_matches_individual_adjoints() {
             F::from_u64(11),
             None,
             &eta,
+            F::one(),
         )
         .unwrap();
         let r_z: Vec<_> = (0..layout.n_z.next_power_of_two().trailing_zeros())

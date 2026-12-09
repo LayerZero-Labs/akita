@@ -106,6 +106,10 @@ impl AffineRowLayout {
 pub(super) struct AffineBatchWeights<F: Field> {
     pub(super) rows: AffineRowLayout,
     pub(super) eta_w: Vec<F>,
+    #[cfg(feature = "prover")]
+    pub(super) eta_point: Vec<F>,
+    #[cfg(feature = "prover")]
+    pub(super) eta_scale: F,
     pub(super) b_eta: F,
     /// Combined weights on `V` (`f_A || f_B || f_p || E_0 || E_1 || h`), length `layout.v_len`.
     pub(super) v_weights: Vec<F>,
@@ -154,6 +158,7 @@ pub(super) fn compute_affine_batch_weights<F: Field + CanonicalEncoding>(
     alpha_eval: F,
     prod_claims: Option<ProdTerminalClaims<'_, F>>,
     eta: &[F],
+    eta_scale: F,
 ) -> Result<AffineBatchWeights<F>, AkitaError> {
     let has_products = prod_claims.is_some();
     let rows = AffineRowLayout::compute(layout, has_products)?;
@@ -163,7 +168,7 @@ pub(super) fn compute_affine_batch_weights<F: Field + CanonicalEncoding>(
             actual: eta.len(),
         });
     }
-    let eta_full = eq_table_le(eta);
+    let eta_full = crate::sumcheck::eq_table_le_scaled(eta, eta_scale);
     let eta_w = eta_full[..rows.num_rows].to_vec();
 
     let c_dense = sparse_challenge_to_dense_r64(challenge);
@@ -302,6 +307,10 @@ pub(super) fn compute_affine_batch_weights<F: Field + CanonicalEncoding>(
     Ok(AffineBatchWeights {
         rows,
         eta_w,
+        #[cfg(feature = "prover")]
+        eta_point: eta.to_vec(),
+        #[cfg(feature = "prover")]
+        eta_scale,
         b_eta,
         v_weights,
         theta_weights,

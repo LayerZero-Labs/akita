@@ -261,16 +261,7 @@ impl SigmaWitnessLayout {
         let xi_d2_len = first_msg_setup.compression().xi2_len();
         let n_aux = xi_d_offset + xi_d1_len + xi_d2_len;
 
-        let nu_aux = if n_aux <= 1 {
-            10
-        } else {
-            (usize::BITS - (n_aux - 1).leading_zeros()).max(10) as usize
-        };
-        if nu_aux > MAX_FUSED_SUMCHECK_VARS {
-            return Err(AkitaError::InvalidSetup(format!(
-                "nu_aux {nu_aux} exceeds MAX_FUSED_SUMCHECK_VARS ({MAX_FUSED_SUMCHECK_VARS})"
-            )));
-        }
+        let nu_aux = aux_domain_exponent(n_aux)?;
 
         Ok(Self {
             has_anchor,
@@ -378,4 +369,31 @@ pub struct SigmaProofMessage<F> {
     pub cm_t_d: Vec<F>,
     /// 32-byte accepted attempt nonce `n` passing the 1-bit work gate `W = 0`.
     pub attempt_nonce: [u8; 32],
+}
+
+/// Price the smallest completion domain that carries the entire binary
+/// witness. Unused domain coordinates are constrained to zero by completion.
+fn aux_domain_exponent(n_aux: usize) -> Result<usize, AkitaError> {
+    akita_error::checked::ceil_log2(n_aux.max(1 << 10))
+        .filter(|&nu| nu <= MAX_FUSED_SUMCHECK_VARS)
+        .ok_or_else(|| {
+            AkitaError::InvalidSetup(format!(
+                "Aux length {n_aux} exceeds the fused sumcheck domain"
+            ))
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn aux_domain_uses_twenty_bits_only_when_the_entire_witness_fits() {
+        assert_eq!(aux_domain_exponent(1).unwrap(), 10);
+        assert_eq!(aux_domain_exponent((1 << 20) - 1).unwrap(), 20);
+        assert_eq!(aux_domain_exponent(1 << 20).unwrap(), 20);
+        assert_eq!(aux_domain_exponent((1 << 20) + 1).unwrap(), 21);
+        assert_eq!(aux_domain_exponent(1_060_736).unwrap(), 21);
+        assert!(aux_domain_exponent(usize::MAX).is_err());
+    }
 }

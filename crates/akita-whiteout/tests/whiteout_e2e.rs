@@ -86,7 +86,7 @@ impl RealAkitaCompletionHarness {
         Arc::clone(entry.get_or_init(|| {
             let chunking = ChunkedWitnessCfg::default_non_chunked();
             let cat_z = test_catalog(&format!("completion-z-{nu_z}"), chunking, || {
-                plan_z_catalog(nu_z, chunking)
+                plan_z_catalog::<akita_whiteout::CompletionZ31>(nu_z, chunking)
             });
             let cat_aux =
                 test_catalog(&format!("completion-aux-{nu_z}-{nu_aux}"), chunking, || {

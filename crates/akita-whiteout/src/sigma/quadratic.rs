@@ -332,7 +332,10 @@ impl<'a, F: Field + CanonicalEncoding> PadRingValues<'a, F> {
             }
         }
         for (slice, beta) in betas {
-            acc += CyclotomicRing::from_coefficients(beta).sigma_m1() * self.regular[slice];
+            acc += super::ring::mul_r64(
+                CyclotomicRing::from_coefficients(beta).sigma_m1(),
+                self.regular[slice],
+            );
         }
         acc
     }
@@ -351,7 +354,7 @@ impl<F: Field + CanonicalEncoding> Drop for PadRingValues<'_, F> {
 /// Lift the `HIGH_TO_LOW` multilinear evaluation functional `w̃_k(eval_point_htl)` to `R_64`
 /// and evaluate on `v_w: &[i32]` (length `w_k_padded_len`, with active prefix `w_k_len`).
 #[cfg(feature = "prover")]
-pub(crate) fn eval_anchor_mle_r64_i32<F: Field + CanonicalEncoding>(
+pub(crate) fn eval_anchor_mle_r64_i32<F: Field + CanonicalEncoding + 'static>(
     anchor: &ResidualAnchorSetup<F>,
     eval_point_htl: &[F],
     v_w: &[i32],
@@ -369,18 +372,47 @@ pub(crate) fn eval_anchor_mle_r64_i32<F: Field + CanonicalEncoding>(
 
     // Factor the tensor weights across complete rings before multiplying in R_64.
     let full = live / d;
-    let mut contracted = crate::secret::SecretFields::new([F::zero(); CHALLENGE_RING_DIM]);
-    for (&weight, ring) in eq_hi.iter().zip(v_w.chunks_exact(d)).take(full) {
-        for t in 0..CHALLENGE_RING_DIM {
-            let mut lane = F::zero();
-            for (&value, &r_weight) in ring[t * stride..][..stride].iter().zip(&eq_r) {
-                lane = super::ring::field_from_i32_ct::<F>(value).mul_add(r_weight, lane);
+    let contract = |start: usize, rings: &[i32]| {
+        use crate::secret::{SecretFields, SmallSignedDot};
+        let mut sums: [_; CHALLENGE_RING_DIM] =
+            core::array::from_fn(|_| SmallSignedDot::<F, 31>::new());
+        for (&weight, ring) in eq_hi[start..].iter().zip(rings.chunks_exact(d)) {
+            let radial = core::array::from_fn::<_, 8, _>(|i| {
+                eq_r.get(i).copied().unwrap_or_else(F::zero) * weight
+            });
+            for (sum, lane) in sums.iter_mut().zip(ring.chunks_exact(stride)) {
+                for (&value, &w) in lane.iter().zip(radial.iter()) {
+                    sum.add(i64::from(value), w);
+                }
             }
-            contracted[t] = lane.mul_add(weight, contracted[t]);
         }
-    }
+        SecretFields::new(sums.map(SmallSignedDot::reduce))
+    };
+    let whole_rings = &v_w[..full * d];
+    #[cfg(feature = "parallel")]
+    let contracted = if akita_constant_time::in_secret_pool() && full >= 128 {
+        use rayon::prelude::*;
+        let shard = 32.max(full.div_ceil(rayon::current_num_threads()));
+        whole_rings
+            .par_chunks(shard * d)
+            .enumerate()
+            .map(|(i, rings)| contract(i * shard, rings))
+            .reduce(
+                || crate::secret::SecretFields::new([F::zero(); CHALLENGE_RING_DIM]),
+                |mut a, b| {
+                    for (dst, &src) in a.iter_mut().zip(b.iter()) {
+                        *dst += src;
+                    }
+                    a
+                },
+            )
+    } else {
+        contract(0, whole_rings)
+    };
+    #[cfg(not(feature = "parallel"))]
+    let contracted = contract(0, whole_rings);
     let beta = CyclotomicRing::from_slice(&eq_t).sigma_m1();
-    let mut acc = beta * CyclotomicRing::from_coefficients(*contracted);
+    let mut acc = super::ring::mul_r64(beta, CyclotomicRing::from_coefficients(*contracted));
     // The last ring has a truncated weight table but still acts on a full input ring.
     let rem = live % d;
     if rem != 0 {
@@ -397,7 +429,7 @@ pub(crate) fn eval_anchor_mle_r64_i32<F: Field + CanonicalEncoding>(
             let values = crate::secret::SecretFields::new(core::array::from_fn(|t| {
                 super::ring::field_from_i32_ct(tail[t * stride + r])
             }));
-            acc += beta * CyclotomicRing::from_coefficients(*values);
+            acc += super::ring::mul_r64(beta, CyclotomicRing::from_coefficients(*values));
         }
     }
     acc
@@ -448,7 +480,7 @@ pub(crate) fn eval_lambda_tot_r64<F: Field + CanonicalEncoding>(
     }
     for (op_idx, scal_mult) in quad.scalarity_multipliers.iter().enumerate() {
         let p_op = pads.const_ops[op_idx];
-        acc += *scal_mult * p_op;
+        acc += super::ring::mul_r64(*scal_mult, p_op);
     }
     acc += pads.mask;
     acc

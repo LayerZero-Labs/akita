@@ -38,22 +38,30 @@ pub(crate) struct RingAdjointKernel<F, const D: usize>(Vec<F>);
 
 impl<F: Field, const D: usize> RingAdjointKernel<F, D> {
     pub(crate) fn new(low_point: &[F]) -> Self {
-        let eq = CyclotomicRing::<F, D>::from_slice(&crate::sumcheck::eq_table_le(low_point));
-        let conjugate = eq.sigma_m1();
-        let kernel = conjugate.coefficients();
-        // Sliding windows encode the negacyclic convolution against a reversed row.
-        Self(
-            kernel[1..]
-                .iter()
-                .map(|&v| -v)
-                .chain(kernel.iter().copied())
-                .collect(),
-        )
+        Self(low_point.to_vec())
     }
 
     pub(crate) fn convolve(&self, row: &[F]) -> [F; D] {
-        let reversed: [F; D] = core::array::from_fn(|i| row[D - 1 - i]);
-        core::array::from_fn(|i| F::dot_product(&reversed, &self.0[i..i + D]))
+        let mut current = core::array::from_fn(|i| row[i]);
+        let mut next = [F::zero(); D];
+        // The conjugated equality tensor factors as
+        // Π_b (1 - r_b + r_b X^(-2^b)) in F[X]/(X^D + 1).
+        for (bit, &r) in self.0.iter().enumerate() {
+            let shift = 1 << bit;
+            let (plain, wrapped) = next.split_at_mut(D - shift);
+            for ((out, &src), &rotated) in plain.iter_mut().zip(&current).zip(&current[shift..]) {
+                *out = r.mul_add(rotated - src, src);
+            }
+            for ((out, &src), &rotated) in wrapped
+                .iter_mut()
+                .zip(&current[D - shift..])
+                .zip(&current[..shift])
+            {
+                *out = r.mul_add(-rotated - src, src);
+            }
+            core::mem::swap(&mut current, &mut next);
+        }
+        current
     }
 }
 
@@ -150,7 +158,40 @@ pub(crate) fn eval_ring_mat_transpose_mle_le<F: Field, const D: usize>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use jolt_field::{Prime128Offset6A23801F as F, Zero};
+    use jolt_field::{Prime128Offset6A23801F as F, Ring, Zero};
+
+    #[test]
+    fn factored_adjoint_matches_schoolbook_convolution() {
+        fn check<const D: usize>() {
+            let point: Vec<_> = (0..D.trailing_zeros())
+                .map(|i| F::from_u64(11 + u64::from(i) * 7))
+                .collect();
+            let row: [F; D] = core::array::from_fn(|i| F::from_u64((i * i + 1) as u64));
+            let eq = crate::sumcheck::eq_table_le(&point);
+            let mut schoolbook = [F::zero(); D];
+            for (i, &value) in row.iter().enumerate() {
+                for (j, &weight) in eq.iter().enumerate() {
+                    let term = value * weight;
+                    if i >= j {
+                        schoolbook[i - j] += term;
+                    } else {
+                        schoolbook[D + i - j] -= term;
+                    }
+                }
+            }
+            assert_eq!(
+                RingAdjointKernel::<_, D>::new(&point).convolve(&row),
+                schoolbook
+            );
+        }
+
+        check::<16>();
+        check::<32>();
+        check::<64>();
+        check::<128>();
+        check::<256>();
+        check::<512>();
+    }
 
     #[test]
     fn succinct_adjoint_rejects_invalid_geometry() {

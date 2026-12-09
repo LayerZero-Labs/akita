@@ -56,8 +56,8 @@ pub use backend::{
 };
 pub use completion::{
     eval_segment_mle_le, verify_completion, AkitaCompletionCommitment, AkitaCompletionProof,
-    AkitaCompletionVerifier, CompletionAux2, CompletionPcsVerifier, CompletionProof, CompletionZ31,
-    ALPHA_EVAL_POW_BITS, ETA_TAU_PAD_POW_BITS, GAMMA_ZETA_POW_BITS, LAMBDA_POW_BITS,
+    AkitaCompletionVerifier, CompletionAux2, CompletionPcsVerifier, CompletionProof, CompletionZ30,
+    CompletionZ31, ALPHA_EVAL_POW_BITS, ETA_TAU_PAD_POW_BITS, GAMMA_ZETA_POW_BITS, LAMBDA_POW_BITS,
     MAX_AFFINE_ROW_BITS, TAU_AUX_POW_BITS,
 };
 #[cfg(feature = "prover")]

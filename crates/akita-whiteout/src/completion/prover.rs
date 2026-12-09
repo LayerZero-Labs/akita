@@ -26,19 +26,37 @@ pub(super) fn build_prover_linear_weights<F: Field + CanonicalEncoding>(
             if let Some(a_setup) = anchor_setup {
                 let block_w_len = a_setup.cols_a() * a_setup.ring_dim();
                 let block_t_len = a_setup.n_a() * a_setup.outer_digits() * a_setup.ring_dim();
-                let block_fa_len = a_setup.n_a() * a_setup.ring_dim();
+                let d = a_setup.ring_dim();
+                let rank = a_setup.n_a();
+                let block_fa_len = rank * d;
+                let log_d = d.trailing_zeros() as usize;
+                let (lo, hi) = batch.eta_point.split_at(log_d);
+                let eq_lo = eq_table_le(lo);
+                let eq_hi = crate::sumcheck::eq_table_le_scaled(hi, batch.eta_scale);
+                // The row index starts at zero; the low log2(d) bits
+                // are shared by every row of every inner anchor block.
+                let mut basis = vec![F::zero(); block_fa_len];
+                let mut column_basis = vec![F::zero(); block_w_len * rank];
+                for row in 0..rank {
+                    basis[row * d..][..d].copy_from_slice(&eq_lo);
+                    let image = a_setup.eval_a_a_transpose(&basis)?;
+                    for (column, value) in column_basis.chunks_exact_mut(rank).zip(image) {
+                        column[row] = value;
+                    }
+                    basis[row * d..][..d].fill(F::zero());
+                }
                 let (w_dst, rest) = anchor_dst.split_at_mut(layout.t_hat_a_offset);
                 let w_dst = &mut w_dst[layout.w_k_offset..][..a_setup.live_blocks() * block_w_len];
                 let t_dst = &mut rest[..a_setup.live_blocks() * block_t_len];
                 let fill_block = |(blk, (w_dst, t_dst)): (usize, (&mut [F], &mut [F]))| {
                     let w_fa_blk = &batch.eta_w[rows.fa_start + blk * block_fa_len
                         ..rows.fa_start + (blk + 1) * block_fa_len];
-                    let a_t = a_setup.eval_a_a_transpose(w_fa_blk)?;
-                    let g_t = a_setup.eval_g_outer_transpose(w_fa_blk)?;
-                    w_dst.copy_from_slice(&a_t);
-                    for (dst, val) in t_dst.iter_mut().zip(g_t) {
-                        *dst = -val;
+                    let row_weights = &eq_hi[blk * rank..][..rank];
+                    for (out, column) in w_dst.iter_mut().zip(column_basis.chunks_exact(rank)) {
+                        *out = F::dot_product(column, row_weights);
                     }
+                    a_setup.eval_g_outer_transpose_into(w_fa_blk, t_dst)?;
+                    t_dst.iter_mut().for_each(|value| *value = -*value);
                     Ok::<_, AkitaError>(())
                 };
                 #[cfg(feature = "parallel")]
@@ -337,7 +355,8 @@ where
     // 2. Draw seed_Pi (0 PoW bits!), compute (y_Pi, B_z), pack & absorb.
     let t1 = Instant::now();
     let seed_pi = derive_32_byte_seed::<F, _>(transcript)?;
-    let (y_pi, b_z) = project_and_l2_sq_i32(&params.projection_plan, seed_pi, &sigma_out.z)?;
+    let projection = akita_projection::Projection::sample(params.projection_plan, seed_pi);
+    let (y_pi, b_z) = projection.project_and_l2_sq_i32(&sigma_out.z)?;
     let proj_resp = ProjectionResponse::new(y_pi, b_z);
     let packed_projection = proj_resp.encode_packed(&params.projection_plan)?;
     transcript.append_bytes(&packed_projection);
@@ -365,30 +384,17 @@ where
             ));
         }
         let (mu_vec, x_vec, y_vec, t_prod) = akita_constant_time::run_secret(|| {
-            let c_ring = sparse_challenge_to_ring::<F>(&sigma_out.challenge);
-            let anchor_mle_z = match (anchor_setup, anchor_cm) {
-                (Some(a_setup), Some(a_cm)) => eval_anchor_mle_r64_i32(
-                    a_setup,
-                    &a_cm.eval_point_htl,
-                    &sigma_out.z[..layout.w_k_padded_len],
-                ),
-                _ => CyclotomicRing::zero(),
-            };
-            let pads = PadRingValues::new(
-                pad_setup,
-                &sigma_out.z[layout.pad_offset..][..layout.pad_len],
-            );
+            let (xs, ys) = &sigma_out.response_pairs;
             let alpha = alpha_powers_r64(alpha_eval);
             let mut mu_vec = Vec::with_capacity(n_prod);
             let mut x_vec = crate::secret::SecretFields::new(Vec::with_capacity(n_prod));
             let mut y_vec = crate::secret::SecretFields::new(Vec::with_capacity(n_prod));
             let mut t_prod = F::zero();
-            for pair in &sigma_out.quadratic.product_pairs {
-                let (mut x_z, mut y_z) = eval_pair_xy_r64(pair, c_ring, anchor_mle_z, &pads);
+            for (idx, pair) in sigma_out.quadratic.product_pairs.iter().enumerate() {
+                let x_z = &xs.0[idx];
+                let y_z = &ys.0[idx];
                 let xv = F::dot_product(x_z.coefficients(), alpha.coefficients());
                 let yv = F::dot_product(y_z.coefficients(), alpha.coefficients());
-                crate::secret::wipe_fields(x_z.coefficients_mut());
-                crate::secret::wipe_fields(y_z.coefficients_mut());
                 t_prod += pair.mu * xv * yv;
                 mu_vec.push(pair.mu);
                 x_vec.push(xv);
@@ -471,6 +477,7 @@ where
         alpha_eval,
         prod_claims,
         eta,
+        gamma_lin,
     )?;
     let (a_z_lin, a_aux_lin) = build_prover_linear_weights(
         &batch,
@@ -499,18 +506,21 @@ where
         tau_grp,
         tau_pad,
         tau_aux,
-        gamma_lin,
+        gamma_lin: F::one(),
         zeta,
         pow_bits_per_round: FUSED_SUMCHECK_POW_BITS,
     };
-    let (fused_sumcheck, fused_verif) = prove_fused_sumcheck(
-        &fused_instance,
-        &sigma_out.z,
-        &sigma_out.aux,
-        &a_z_lin,
-        &a_aux_lin,
-        transcript,
-    )?;
+    let (fused_sumcheck, fused_verif) =
+        crate::sumcheck::prove_fused_sumcheck_with_weights::<F, T, true>(
+            &fused_instance,
+            &projection,
+            gamma_lin,
+            &sigma_out.z,
+            &sigma_out.aux,
+            &a_z_lin,
+            &a_aux_lin,
+            transcript,
+        )?;
     timings.fused_sumcheck_ns = t4.elapsed().as_nanos() as u64;
 
     // 7. Open the evaluations already absorbed by the fused sumcheck.

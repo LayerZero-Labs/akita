@@ -75,10 +75,12 @@ where
         });
     }
 
+    use crate::secret::{wipe_fields, SecretFields};
+
     // Fold mu into U_j = mu_j * X_j and V_j = mu_j * Z_j so U*W - V has degree 2.
-    let mut u = vec![F::zero(); domain];
-    let mut w = vec![F::zero(); domain];
-    let mut v = vec![F::zero(); domain];
+    let mut u = SecretFields::new(vec![F::zero(); domain]);
+    let mut w = SecretFields::new(vec![F::zero(); domain]);
+    let mut v = SecretFields::new(vec![F::zero(); domain]);
     for i in 0..x.len() {
         u[i] = mu[i] * x[i];
         w[i] = y[i];
@@ -140,9 +142,10 @@ where
             w[i] = w[2 * i] + r_k * (w[2 * i + 1] - w[2 * i]);
             v[i] = v[2 * i] + r_k * (v[2 * i + 1] - v[2 * i]);
         }
-        u.truncate(half);
-        w.truncate(half);
-        v.truncate(half);
+        for values in [&mut u, &mut w, &mut v] {
+            wipe_fields(&mut values[half..]);
+            values.truncate(half);
+        }
     }
 
     let u_eval = u[0];

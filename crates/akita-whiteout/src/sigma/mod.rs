@@ -118,7 +118,7 @@ pub(crate) use quadratic::{eval_anchor_mle_r64_i32, eval_pair_xy_r64, PadRingVal
 #[cfg(feature = "prover")]
 mod prover;
 #[cfg(feature = "prover")]
-pub use prover::{prove_sigma, SigmaProverOutput};
+pub use prover::{prove_sigma, SigmaProverOutput, SigmaTimings};
 mod verifier;
 pub use verifier::{verify_sigma_transcript, SigmaVerifierState};
 #[cfg(all(test, feature = "prover"))]

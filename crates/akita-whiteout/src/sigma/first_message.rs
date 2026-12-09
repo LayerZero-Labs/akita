@@ -15,7 +15,7 @@ pub struct FirstMessageCommitSetup<F: Field + CanonicalEncoding> {
     #[cfg(feature = "prover")]
     a_d_ntt: std::sync::OnceLock<PreparedMatrix<FIRST_MSG_RING_DIM>>,
     /// 2-level binary compression chain compressing `t_D ∈ F^{256}` to 16 field elements.
-    compression: TwoLevelBinaryCompression<F>,
+    pub(crate) compression: TwoLevelBinaryCompression<F>,
 }
 
 impl<F: Field + CanonicalEncoding> FirstMessageCommitSetup<F> {

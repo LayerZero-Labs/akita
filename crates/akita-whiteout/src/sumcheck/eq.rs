@@ -15,9 +15,13 @@ pub fn eq_eval_le<F: Field>(a: &[F], b: &[F]) -> F {
 /// Build the little-endian equality table `table[idx] = eq_LE(point, idx)` of length `1 << point.len()`.
 #[must_use]
 pub fn eq_table_le<F: Field>(point: &[F]) -> Vec<F> {
+    eq_table_le_scaled(point, F::one())
+}
+
+pub(crate) fn eq_table_le_scaled<F: Field>(point: &[F], seed: F) -> Vec<F> {
     let n = 1usize << point.len();
     let mut table = vec![F::zero(); n];
-    table[0] = F::one();
+    table[0] = seed;
     for (k, &rk) in point.iter().enumerate() {
         let half = 1usize << k;
         for i in 0..half {

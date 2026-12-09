@@ -5,6 +5,34 @@ use rand_core::SeedableRng;
 const ONE_Q64: u128 = 1 << 64;
 
 #[test]
+fn cdt_matches_scalar_at_all_thresholds() {
+    use super::cdt::CdtKernel;
+    use super::cdt_tables::{CDF_155, CDF_310, CDF_440, CDF_620};
+
+    let kernel = CdtKernel::detect();
+    let mut rng = ChaCha20Rng::from_seed([0xcdu8; 32]);
+    for table in [&CDF_155[..], &CDF_310, &CDF_440, &CDF_620] {
+        let check = |coin| {
+            assert_eq!(
+                kernel.sample(table, coin),
+                CdtKernel::Scalar.sample(table, coin)
+            );
+        };
+        check([0; 3]);
+        check([u64::MAX; 3]);
+        for &entry in table {
+            check(entry);
+            check(super::fixed::sub(entry, [1, 0, 0]).0);
+            let successor = super::fixed::sub(entry.map(|word| !word), [1, 0, 0]).0;
+            check(successor.map(|word| !word));
+        }
+        for _ in 0..4096 {
+            check(core::array::from_fn(|_| rng.next_u64()));
+        }
+    }
+}
+
+#[test]
 fn exp_neg_ct_matches_f64_across_0_to_44() {
     let mut max_rel_err = 0.0_f64;
     // Dense grid across [0, 44], including exact multiples of ln(2) and tiny values.

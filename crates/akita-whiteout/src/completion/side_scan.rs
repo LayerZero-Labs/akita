@@ -99,29 +99,13 @@ impl<F: Field> MatrixTerm<F> {
 }
 
 fn eval_tile<F: Field>(terms: &[MatrixTerm<F>], start: usize, values: &[F]) -> F {
-    let mut active = terms
+    terms
         .iter()
-        .filter(|term| term.start < start + values.len() && start < term.end);
-    let Some(first) = active.next() else {
-        return F::zero();
-    };
-    let Some(second) = active.next() else {
-        return first.rings_in_tile(start, values.len()).fold(
-            F::zero(),
-            |acc, (offset, row, col)| {
-                F::dot_product(row, &values[offset..offset + row.len()]).mul_add(col, acc)
-            },
-        );
-    };
-    let mut coefficients = [F::zero(); TILE_ELEMS];
-    for term in [first, second].into_iter().chain(active) {
-        for (offset, row, col) in term.rings_in_tile(start, values.len()) {
-            for (dst, &weight) in coefficients[offset..offset + row.len()].iter_mut().zip(row) {
-                *dst = weight.mul_add(col, *dst);
-            }
-        }
-    }
-    F::dot_product(&coefficients[..values.len()], values)
+        .filter(|term| term.start < start + values.len() && start < term.end)
+        .flat_map(|term| term.rings_in_tile(start, values.len()))
+        .fold(F::zero(), |acc, (offset, row, col)| {
+            F::dot_product(row, &values[offset..offset + row.len()]).mul_add(col, acc)
+        })
 }
 
 /// The block index occupies independent high bits when the block stride is a

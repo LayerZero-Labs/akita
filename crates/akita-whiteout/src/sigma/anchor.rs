@@ -73,7 +73,7 @@ pub struct ResidualAnchorSetup<F: Field + CanonicalEncoding> {
     w_k_len: usize,
     expanded: Arc<AkitaExpandedSetup<F>>,
     matrix: AnchorMatrixImpl<F>,
-    u_a_compression: TwoLevelBinaryCompression<F>,
+    pub(crate) u_a_compression: TwoLevelBinaryCompression<F>,
 }
 
 impl<F: Field + CanonicalEncoding> ResidualAnchorSetup<F> {
@@ -305,19 +305,37 @@ impl<F: Field + CanonicalEncoding> ResidualAnchorSetup<F> {
                 actual: t_hat_block.len(),
             });
         }
-        let basis = F::from_u64(1u64 << self.outer_log_basis);
+        // A group of g planes has magnitude < 2^(32 + log_basis*(g-1)).
+        // Keep each group within i128, then combine the groups in the field.
+        let log_basis = self.outer_log_basis;
+        if !(1..64).contains(&log_basis) {
+            return Err(AkitaError::InvalidSetup(
+                "invalid outer gadget radix".into(),
+            ));
+        }
+        let group_planes = 1 + 94 / log_basis as usize;
+        let radix = 1i128 << log_basis;
+        let field_basis = F::from_u64(1u64 << log_basis);
+        let limb_basis = F::from_u128_reduced(1u128 << 64);
+        let group_basis = (0..group_planes).fold(F::one(), |acc, _| acc * field_basis);
         let mut out = vec![F::zero(); self.n_a * self.ring_dim];
-        for row in 0..self.n_a {
-            let row_src = &t_hat_block[row * self.outer_digits * self.ring_dim
-                ..(row + 1) * self.outer_digits * self.ring_dim];
-            let row_dst = &mut out[row * self.ring_dim..(row + 1) * self.ring_dim];
-            let mut power = F::one();
-            for h in 0..self.outer_digits {
-                let plane = &row_src[h * self.ring_dim..(h + 1) * self.ring_dim];
-                for (dst, &val) in row_dst.iter_mut().zip(plane.iter()) {
-                    *dst += super::ring::field_from_i32_ct::<F>(val) * power;
+        let mut wide = zeroize::Zeroizing::new([0i128; 512]);
+        for (row_src, row_dst) in t_hat_block
+            .chunks_exact(self.outer_digits * self.ring_dim)
+            .zip(out.chunks_exact_mut(self.ring_dim))
+        {
+            for group in row_src.chunks(group_planes * self.ring_dim).rev() {
+                wide.fill(0);
+                for plane in group.chunks_exact(self.ring_dim).rev() {
+                    for (acc, &v) in wide.iter_mut().zip(plane) {
+                        *acc = acc.wrapping_mul(radix).wrapping_add(i128::from(v));
+                    }
                 }
-                power *= basis;
+                for (dst, &v) in row_dst.iter_mut().zip(wide.iter()) {
+                    let lo = F::from_u64(v as u64);
+                    let hi = crate::secret::field_from_i64_ct::<F>((v >> 64) as i64);
+                    *dst = group_basis.mul_add(*dst, limb_basis.mul_add(hi, lo));
+                }
             }
         }
         Ok(out)
@@ -347,6 +365,16 @@ impl<F: Field + CanonicalEncoding> ResidualAnchorSetup<F> {
 
     /// Apply `G_outer^T` to `row_weights` (`n_a * ring_dim`), returning `n_a * outer_digits * ring_dim`.
     pub fn eval_g_outer_transpose(&self, row_weights: &[F]) -> Result<Vec<F>, AkitaError> {
+        let mut out = vec![F::zero(); self.n_a * self.outer_digits * self.ring_dim];
+        self.eval_g_outer_transpose_into(row_weights, &mut out)?;
+        Ok(out)
+    }
+
+    pub(crate) fn eval_g_outer_transpose_into(
+        &self,
+        row_weights: &[F],
+        out: &mut [F],
+    ) -> Result<(), AkitaError> {
         let expected = self.n_a * self.ring_dim;
         if row_weights.len() != expected {
             return Err(AkitaError::InvalidSize {
@@ -354,19 +382,26 @@ impl<F: Field + CanonicalEncoding> ResidualAnchorSetup<F> {
                 actual: row_weights.len(),
             });
         }
+        if out.len() != expected * self.outer_digits {
+            return Err(AkitaError::InvalidSize {
+                expected: expected * self.outer_digits,
+                actual: out.len(),
+            });
+        }
         let basis = F::from_u64(1u64 << self.outer_log_basis);
-        let mut out = Vec::with_capacity(self.n_a * self.outer_digits * self.ring_dim);
-        for row in 0..self.n_a {
-            let row_w = &row_weights[row * self.ring_dim..(row + 1) * self.ring_dim];
+        for (row, dest) in row_weights
+            .chunks_exact(self.ring_dim)
+            .zip(out.chunks_exact_mut(self.outer_digits * self.ring_dim))
+        {
             let mut power = F::one();
-            for _ in 0..self.outer_digits {
-                for &w in row_w {
-                    out.push(w * power);
+            for plane in dest.chunks_exact_mut(self.ring_dim) {
+                for (dst, &w) in plane.iter_mut().zip(row) {
+                    *dst = w * power;
                 }
                 power *= basis;
             }
         }
-        Ok(out)
+        Ok(())
     }
 
     /// Apply `[B_a | B'_a]^T` to `row_weights` (`n_b * ring_dim`), returning `t_hat_a_len + r_a_len`.

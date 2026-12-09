@@ -6,6 +6,10 @@ use akita_config::proof_optimized::fp128::DenseBounded;
 #[derive(Clone, Copy, Debug, Default)]
 pub struct CompletionZ31;
 
+/// Clear completion preset for the signed 30-bit response polynomial.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CompletionZ30;
+
 /// Clear completion preset for the auxiliary polynomial, jointly opened with Z.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct CompletionAux2;
@@ -57,7 +61,22 @@ macro_rules! completion_config {
 }
 
 completion_config!(CompletionZ31, "fp128_zk_completion_z31", 31);
+completion_config!(CompletionZ30, "fp128_zk_completion_z30", 30);
 completion_config!(CompletionAux2, "fp128_zk_completion_aux2", 2);
+
+impl CompletionZ30 {
+    /// Whether the symmetric response box fits the declared commitment range.
+    /// A false result requires the wider [`CompletionZ31`] catalog.
+    #[must_use]
+    pub fn covers_response_box(l_box: u32) -> bool {
+        Self::committed_source_contract().is_ok_and(|contract| {
+            contract
+                .declared_bounds()
+                .1
+                .is_some_and(|max_positive| u128::from(l_box) <= max_positive)
+        })
+    }
+}
 
 /// Verifier-side polynomial commitment scheme interface for Whiteout's clear
 /// two-group completion (`Group 0: Z` of `2^{nu_z}`, `Group 1: Aux` of `2^{nu_aux}`).
@@ -73,6 +92,43 @@ pub trait CompletionPcsVerifier<F: Field> {
         commitment: &Self::Commitment,
         transcript: &mut T,
     ) -> Result<(), AkitaError>;
+
+    /// Absorb the commitment and retain any parsed state until the evaluation points are known.
+    #[allow(clippy::type_complexity)]
+    fn prepare_opening<'a, T: Transcript>(
+        &'a self,
+        commitment: &'a Self::Commitment,
+        nu_z: usize,
+        nu_aux: usize,
+        transcript: &mut T,
+    ) -> Result<
+        impl FnOnce(
+                &FusedSumcheckVerification<F>,
+                &Self::OpeningProof,
+                &[u8; 32],
+            ) -> Result<(), AkitaError>
+            + 'a,
+        AkitaError,
+    > {
+        self.absorb_commitment(commitment, transcript)?;
+        Ok(
+            move |claims: &FusedSumcheckVerification<F>,
+                  proof: &Self::OpeningProof,
+                  tag: &[u8; 32]| {
+                self.verify_opening(
+                    commitment,
+                    nu_z,
+                    nu_aux,
+                    &claims.r_z,
+                    claims.v_z,
+                    &claims.r_aux,
+                    claims.v_aux,
+                    proof,
+                    tag,
+                )
+            },
+        )
+    }
 
     /// Verify the unified clear opening proof bound to `session_tag` (derived from `transcript`).
     #[allow(clippy::too_many_arguments)]
@@ -214,6 +270,51 @@ impl<Cfg: CommitmentConfig> AkitaCompletionVerifier<Cfg> {
     pub fn verifier(&self) -> &AkitaVerifier<Cfg> {
         &self.verifier
     }
+
+    #[allow(clippy::too_many_arguments)]
+    fn verify_groups<F>(
+        &self,
+        cm_z: &CommittedGroup<F>,
+        cm_aux: &CommittedGroup<F>,
+        r_z: &[F],
+        v_z: F,
+        r_aux: &[F],
+        v_aux: F,
+        proof: &AkitaCompletionProof,
+        session_tag: &[u8; 32],
+    ) -> Result<(), AkitaError>
+    where
+        Cfg: CommitmentConfig<Field = F, ExtField = F>,
+        F: Field
+            + CanonicalEncoding
+            + AkitaSerialize
+            + AkitaDeserialize<Context = ()>
+            + PseudoMersenne
+            + Ring
+            + Valid
+            + FpExtEncoding<F>
+            + ExtField<F>,
+    {
+        let batch_profiles =
+            CommittedGroupBatchProfile::from_profiles(vec![*cm_z.profile(), *cm_aux.profile()])?;
+        let selection = self
+            .verifier
+            .schedules()
+            .resolve_profiles(&batch_profiles, 0)?
+            .selection();
+        let claims = OpeningClaims::from_groups(vec![
+            PolynomialGroupClaims::new(r_z.to_vec(), vec![v_z], cm_z)?,
+            PolynomialGroupClaims::new(r_aux.to_vec(), vec![v_aux], cm_aux)?,
+        ])?;
+        let statement = GroupBatchStatement::new(selection, claims)?;
+        self.verifier.batched_verify(
+            &proof.proof_bytes,
+            session_tag,
+            statement,
+            BasisMode::Lagrange,
+            SetupPolicy::Check(None),
+        )
+    }
 }
 
 impl<F, Cfg> CompletionPcsVerifier<F> for AkitaCompletionVerifier<Cfg>
@@ -259,24 +360,45 @@ where
             return Err(AkitaError::InvalidProof);
         }
         let (cm_z, cm_aux) = commitment.to_groups::<F>()?;
-        let batch_profiles =
-            CommittedGroupBatchProfile::from_profiles(vec![*cm_z.profile(), *cm_aux.profile()])?;
-        let selection = self
-            .verifier
-            .schedules()
-            .resolve_profiles(&batch_profiles, 0)?
-            .selection();
-        let claims = OpeningClaims::from_groups(vec![
-            PolynomialGroupClaims::new(r_z.to_vec(), vec![v_z], &cm_z)?,
-            PolynomialGroupClaims::new(r_aux.to_vec(), vec![v_aux], &cm_aux)?,
-        ])?;
-        let statement = GroupBatchStatement::new(selection, claims)?;
-        self.verifier.batched_verify(
-            &proof.proof_bytes,
-            session_tag,
-            statement,
-            BasisMode::Lagrange,
-            SetupPolicy::Check(None),
+        self.verify_groups(&cm_z, &cm_aux, r_z, v_z, r_aux, v_aux, proof, session_tag)
+    }
+
+    fn prepare_opening<'a, T: Transcript>(
+        &'a self,
+        commitment: &'a Self::Commitment,
+        nu_z: usize,
+        nu_aux: usize,
+        transcript: &mut T,
+    ) -> Result<
+        impl FnOnce(
+                &FusedSumcheckVerification<F>,
+                &Self::OpeningProof,
+                &[u8; 32],
+            ) -> Result<(), AkitaError>
+            + 'a,
+        AkitaError,
+    > {
+        let (cm_z, cm_aux) = commitment.to_groups::<F>()?;
+        transcript.append(cm_z.digest().as_bytes());
+        transcript.append(cm_aux.digest().as_bytes());
+        Ok(
+            move |claims: &FusedSumcheckVerification<F>,
+                  proof: &Self::OpeningProof,
+                  tag: &[u8; 32]| {
+                if claims.r_z.len() != nu_z || claims.r_aux.len() != nu_aux {
+                    return Err(AkitaError::InvalidProof);
+                }
+                self.verify_groups(
+                    &cm_z,
+                    &cm_aux,
+                    &claims.r_z,
+                    claims.v_z,
+                    &claims.r_aux,
+                    claims.v_aux,
+                    proof,
+                    tag,
+                )
+            },
         )
     }
 }
@@ -359,6 +481,25 @@ where
         transcript: &mut T,
     ) -> Result<(), AkitaError> {
         self.verifier.absorb_commitment(commitment, transcript)
+    }
+
+    fn prepare_opening<'b, T: Transcript>(
+        &'b self,
+        commitment: &'b Self::Commitment,
+        nu_z: usize,
+        nu_aux: usize,
+        transcript: &mut T,
+    ) -> Result<
+        impl FnOnce(
+                &FusedSumcheckVerification<F>,
+                &Self::OpeningProof,
+                &[u8; 32],
+            ) -> Result<(), AkitaError>
+            + 'b,
+        AkitaError,
+    > {
+        self.verifier
+            .prepare_opening(commitment, nu_z, nu_aux, transcript)
     }
 
     fn verify_opening(
