@@ -145,6 +145,7 @@ fn materialize_precommitted_group_for_open_basis(
         num_live_blocks: layout.blocks.live_blocks,
 
         num_chunks,
+        num_inner_digit_planes: layout.inner.digits.num_digits,
         num_fold_coeffs,
         witness_norms: source_contract
             .source_norms(
