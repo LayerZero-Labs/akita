@@ -28,69 +28,41 @@ pub(super) fn accumulate_i8_columns<
     lut: &DigitMontLut<W, K>,
     scratch: &mut I8ColumnScratch<W, K, D>,
 ) {
-    let batch_size = params.pointwise_dot_batch_size();
-    if batch_size == 1 {
-        for (offset, digit) in digits.iter().enumerate() {
-            if CHECK_ZERO && is_zero_plane(digit) {
-                continue;
-            }
-            CyclotomicCrtNtt::add_assign_col_pointwise_mul_i8_multi_with_lut_scratch(
-                accs,
-                ntt_mat,
-                column_start + offset,
-                digit,
-                params,
-                lut,
-                &mut scratch.rhs,
-            );
-        }
-        return;
-    }
-
-    for batch_start in (0..digits.len()).step_by(batch_size) {
-        let batch_end = (batch_start + batch_size).min(digits.len());
-        let batch = &digits[batch_start..batch_end];
-        if CHECK_ZERO && batch.iter().any(is_zero_plane) {
-            for (offset, digit) in batch.iter().enumerate() {
-                if is_zero_plane(digit) {
-                    continue;
-                }
+    // A zero plane has a zero transform and adds zero to every accumulator, so
+    // leaving it out changes no residue. Zero planes therefore only cut the
+    // columns into runs of nonzero planes. A run is at most one lazy-dot batch
+    // wide, which is the bound the batched kernel reduces under, and every
+    // kernel call leaves the accumulators range-reduced, so runs of any length
+    // may follow one another. Without the zero test the runs are the batches
+    // counted from the first column.
+    for_each_nonzero_column_run(
+        0..digits.len(),
+        params.pointwise_dot_batch_size(),
+        |column| CHECK_ZERO && is_zero_plane(&digits[column]),
+        |run| {
+            if run.len() == 1 {
                 CyclotomicCrtNtt::add_assign_col_pointwise_mul_i8_multi_with_lut_scratch(
                     accs,
                     ntt_mat,
-                    column_start + batch_start + offset,
-                    digit,
+                    column_start + run.start,
+                    &digits[run.start],
                     params,
                     lut,
                     &mut scratch.rhs,
                 );
+            } else {
+                CyclotomicCrtNtt::add_assign_col_pointwise_dot_i8_multi_with_lut_scratch(
+                    accs,
+                    ntt_mat,
+                    column_start + run.start,
+                    &digits[run],
+                    params,
+                    lut,
+                    &mut scratch.lazy_dot,
+                );
             }
-            continue;
-        }
-
-        if batch.len() == 1 {
-            CyclotomicCrtNtt::add_assign_col_pointwise_mul_i8_multi_with_lut_scratch(
-                accs,
-                ntt_mat,
-                column_start + batch_start,
-                &batch[0],
-                params,
-                lut,
-                &mut scratch.rhs,
-            );
-            continue;
-        }
-
-        CyclotomicCrtNtt::add_assign_col_pointwise_dot_i8_multi_with_lut_scratch(
-            accs,
-            ntt_mat,
-            column_start + batch_start,
-            batch,
-            params,
-            lut,
-            &mut scratch.lazy_dot,
-        );
-    }
+        },
+    );
 }
 
 /// Block-parallel fast path for small `n_a` and many blocks.
