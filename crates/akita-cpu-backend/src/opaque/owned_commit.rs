@@ -1,11 +1,12 @@
 //! Commitment execution and persistence admission at the owning backend boundary.
 use super::owned::{CommitOutput, CommitmentHandle, CommittedSource, SourceHandle};
 use crate::commitment::{AcceptedReach, CommitmentExecutor, GroupContext, PortableStatePolicy};
+use crate::hiding::{HidingCoins, HidingRandomness};
 use crate::opaque::CpuBackend;
 use akita_config::{CommitmentConfig, TrustedScheduleCatalog};
 use akita_error::AkitaError;
 use akita_serialization::AkitaSerialize;
-use akita_types::FpExtEncoding;
+use akita_types::{Commitment, FpExtEncoding};
 use jolt_field::{CanonicalEncoding, Field, Unreduced, WithCommitAccumulator};
 use std::sync::Arc;
 
@@ -58,8 +59,19 @@ where
             Vec::new(),
             PortableStatePolicy,
         )?;
-        let (recomputed, retained) =
-            executor.execute_full_via_outer_image(self, committed.parameters, &sources, None)?;
+        if committed.parameters.randomness_columns != 0 {
+            // Recomputing would draw fresh randomness, never the original.
+            return Err(AkitaError::UnsupportedSchedule(
+                "hiding commitments cannot be imported".into(),
+            ));
+        }
+        let (recomputed, retained) = executor.execute_full_via_outer_image(
+            self,
+            committed.parameters,
+            None,
+            &sources,
+            None,
+        )?;
         if *recomputed.commitment() != committed.public || retained != committed.retained {
             return Err(AkitaError::InvalidInput(
                 "transferred commitment does not match backend setup".into(),
@@ -101,11 +113,76 @@ where
     /// declared committed-source contract that admits the source. The handle
     /// records that contract. One backend can commit groups from different
     /// families that share `F` and `E`.
+    ///
+    /// # Panics
+    ///
+    /// On a hiding profile with the default OS-seeded coin source (when
+    /// [`with_hiding_coins`](Self::with_hiding_coins) was not configured), the
+    /// first nonzero randomness draw initializes
+    /// `jolt_transcript::OwnedCoins::from_os_entropy`, which panics if OS
+    /// entropy is unavailable (without poisoning the backend lock). Clear
+    /// profiles draw zero randomness and never touch OS entropy.
     pub fn commit<Cfg>(
         &self,
         family: &TrustedScheduleCatalog<Cfg>,
         source: &SourceHandle<F, E>,
         context: GroupContext<'_>,
+    ) -> Result<CommitOutput<F, E>, AkitaError>
+    where
+        Cfg: CommitmentConfig<Field = F, ExtField = E>,
+    {
+        self.commit_drawing(family, source, context, self.hiding_coins.clone())
+    }
+
+    /// Rebuild a hiding commitment from its source and the
+    /// [`HidingRandomness`] it was made with, under the same `family` and
+    /// `context` as [`commit`](Self::commit).
+    ///
+    /// Each call clones `randomness` into a fresh per-call single-draw replay
+    /// source, consumes it once to recompute the commitment, and succeeds only
+    /// when the rebuilt commitment's serialized coefficients equal `expected`.
+    /// This check prevents reusing `randomness` on a changed source only when
+    /// the caller supplies the authenticated original `expected` commitment
+    /// along with the original profile (`family`, `context`) and backend setup
+    /// (see [`HidingRandomness`]).
+    ///
+    /// # Errors
+    ///
+    /// [`AkitaError::InvalidInput`] when the randomness does not fit the
+    /// profile (another length, a digit outside its alphabet, or a clear
+    /// profile), or when the rebuilt commitment differs from `expected`;
+    /// and [`commit`](Self::commit)'s errors.
+    pub fn recommit_hiding<Cfg>(
+        &self,
+        family: &TrustedScheduleCatalog<Cfg>,
+        source: &SourceHandle<F, E>,
+        context: GroupContext<'_>,
+        randomness: &HidingRandomness,
+        expected: &Commitment<F>,
+    ) -> Result<CommitOutput<F, E>, AkitaError>
+    where
+        Cfg: CommitmentConfig<Field = F, ExtField = E>,
+    {
+        let replay = Arc::new(HidingCoins::replay(randomness));
+        let output = self.commit_drawing(family, source, context, Arc::clone(&replay))?;
+        replay.ensure_replayed()?;
+        // The commitment's identity is its wire form, the coefficients: a
+        // decoded commitment carries no ring dimension.
+        if output.committed_group.commitment().rows().coeffs() != expected.rows().coeffs() {
+            return Err(AkitaError::InvalidInput(
+                "the source and hiding randomness do not open the expected commitment".into(),
+            ));
+        }
+        Ok(output)
+    }
+
+    /// [`commit`](Self::commit), drawing B hiding randomness from `hiding_coins`.
+    fn commit_drawing<Cfg>(
+        &self,
+        family: &TrustedScheduleCatalog<Cfg>,
+        source: &SourceHandle<F, E>,
+        context: GroupContext<'_>,
+        hiding_coins: Arc<HidingCoins>,
     ) -> Result<CommitOutput<F, E>, AkitaError>
     where
         Cfg: CommitmentConfig<Field = F, ExtField = E>,
@@ -122,15 +199,17 @@ where
             &prepared.expanded,
             Vec::new(),
             PortableStatePolicy,
-        )?;
+        )?
+        .with_hiding_coins(hiding_coins);
         let sources = source.storage.commitment_sources();
         executor.validate_setup(&prepared.expanded)?;
-        let (profile, producer_contract) = crate::commitment::resolve_commit_params::<Cfg, _>(
-            &sources,
-            &prepared.expanded,
-            family,
-            context,
-        )?;
+        let (profile, randomness_log_basis, producer_contract) =
+            crate::commitment::resolve_commit_params::<Cfg, _>(
+                &sources,
+                &prepared.expanded,
+                family,
+                context,
+            )?;
         let (negative_abs, positive) = producer_contract.accepted_bounds(
             profile.inner.digits.log_basis,
             profile.inner.digits.num_digits,
@@ -147,8 +226,13 @@ where
             negative_abs,
             positive,
         };
-        let (committed_group, prover_state) =
-            executor.execute_full_via_outer_image(self, profile, &sources, Some(accepted))?;
+        let (committed_group, prover_state) = executor.execute_full_via_outer_image(
+            self,
+            profile,
+            randomness_log_basis,
+            &sources,
+            Some(accepted),
+        )?;
         let private_handle = CommitmentHandle {
             owner: source.owner,
             committed: Arc::new(CommittedSource {

@@ -9,6 +9,13 @@ use akita_error::{checked, AkitaError};
 use akita_serialization::Valid;
 use jolt_field::{Ext2, ExtField, Field, FpExt4, FpExt8, PseudoMersenne, Ring};
 
+mod tensor_pack;
+
+pub use tensor_pack::{
+    pack_tensor_base_lift_i8_digits, pack_tensor_base_lift_i8_digits_secret_into,
+    tensor_base_lift_packed_len,
+};
+
 /// Extension fields whose `ExtField::to_base_vec` coordinates are the
 /// ring-subfield coordinates consumed by [`psi_embed`] and [`embed_subfield`].
 pub trait FpExtEncoding<F: Field>: ExtField<F> {
@@ -341,138 +348,6 @@ where
         4 => arm!(4),
         8 => arm!(8),
         _ => Err(error),
-    }
-}
-
-/// Pack a base-field digit evaluation table into the canonical tensor
-/// extension ring-subfield representation.
-///
-/// The logical table is ordered with the packed head variables fastest:
-/// `digits[tail * width + head]`. For each tail slot this constructs the
-/// extension value whose first `width` canonical basis coordinates are those
-/// head digits, then applies the same `psi` layout as
-/// [`embed_ring_subfield_vector`]. For `width = K = [L:F]`, the physical
-/// output length matches the logical input length.
-///
-/// # Errors
-///
-/// Returns an error if the width is invalid for the extension degree, if the
-/// input is not whole head-slices, or if a packed coefficient would overflow
-/// `i8`.
-pub fn pack_tensor_base_lift_i8_digits<const D: usize>(
-    digits: impl ExactSizeIterator<Item = i8>,
-    extension_degree: usize,
-    width: usize,
-) -> Result<Vec<i8>, AkitaError> {
-    if width == 0 || width > extension_degree {
-        return Err(AkitaError::InvalidInput(
-            "tensor pack width must be in 1..=extension_degree".to_string(),
-        ));
-    }
-    if extension_degree == 1 {
-        if width != 1 {
-            return Err(AkitaError::InvalidInput(
-                "degree-one tensor pack must have width 1".to_string(),
-            ));
-        }
-        return Ok(digits.collect());
-    }
-    let digit_count = digits.len();
-    if !digit_count.is_multiple_of(width) {
-        return Err(AkitaError::InvalidSize {
-            expected: width,
-            actual: digit_count,
-        });
-    }
-
-    macro_rules! arm {
-        ($k:expr) => {{
-            SubfieldParams::<D, $k>::new()?;
-            let packed_len = D / $k;
-            let half = D / (2 * $k);
-            let step = D / (2 * $k);
-            let tail_len = digit_count / width;
-            let mut out = Vec::with_capacity(tail_len.div_ceil(packed_len) * D);
-            let mut digits = digits;
-
-            for tail_start in (0..tail_len).step_by(packed_len) {
-                let mut packed = [0i16; D];
-                for idx in 0..packed_len {
-                    let tail = tail_start + idx;
-                    if tail >= tail_len {
-                        break;
-                    }
-                    let mut coordinates = [0i8; $k];
-                    for coordinate in coordinates.iter_mut().take(width) {
-                        *coordinate = digits.next().ok_or_else(|| {
-                            AkitaError::Internal("tensor digit iterator ended early".into())
-                        })?;
-                    }
-                    if idx < half {
-                        let shift = idx;
-                        let coord0 = i16::from(coordinates[0]);
-                        packed[shift] = packed[shift].checked_add(coord0).ok_or_else(|| {
-                            AkitaError::InvalidInput("packed tensor digit overflow".to_string())
-                        })?;
-                        for j in 1..width {
-                            let cj = i16::from(coordinates[j]);
-                            let pos_offset = j * step;
-                            packed[shift + pos_offset] =
-                                packed[shift + pos_offset].checked_add(cj).ok_or_else(|| {
-                                    AkitaError::InvalidInput(
-                                        "packed tensor digit overflow".to_string(),
-                                    )
-                                })?;
-                            packed[shift + D - pos_offset] = packed[shift + D - pos_offset]
-                                .checked_sub(cj)
-                                .ok_or_else(|| {
-                                    AkitaError::InvalidInput(
-                                        "packed tensor digit overflow".to_string(),
-                                    )
-                                })?;
-                        }
-                    } else {
-                        let shift = idx - half + D / 2;
-                        let coord0 = i16::from(coordinates[0]);
-                        packed[shift] = packed[shift].checked_add(coord0).ok_or_else(|| {
-                            AkitaError::InvalidInput("packed tensor digit overflow".to_string())
-                        })?;
-                        for j in 1..width {
-                            let cj = i16::from(coordinates[j]);
-                            let pos_offset = j * step;
-                            packed[shift + pos_offset] =
-                                packed[shift + pos_offset].checked_add(cj).ok_or_else(|| {
-                                    AkitaError::InvalidInput(
-                                        "packed tensor digit overflow".to_string(),
-                                    )
-                                })?;
-                            packed[shift - pos_offset] =
-                                packed[shift - pos_offset].checked_add(cj).ok_or_else(|| {
-                                    AkitaError::InvalidInput(
-                                        "packed tensor digit overflow".to_string(),
-                                    )
-                                })?;
-                        }
-                    }
-                }
-                for coeff in packed {
-                    let coeff = i8::try_from(coeff).map_err(|_| {
-                        AkitaError::InvalidInput("packed tensor digit overflow".to_string())
-                    })?;
-                    out.push(coeff);
-                }
-            }
-            Ok(out)
-        }};
-    }
-
-    match extension_degree {
-        2 => arm!(2),
-        4 => arm!(4),
-        8 => arm!(8),
-        _ => Err(AkitaError::InvalidInput(format!(
-            "unsupported ring-subfield extension degree {extension_degree}"
-        ))),
     }
 }
 

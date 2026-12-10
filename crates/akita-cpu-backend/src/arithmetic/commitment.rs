@@ -323,6 +323,13 @@ impl<F: Field, E> CpuBackend<F, E> {
         F: Field + CanonicalEncoding,
         S: I8Rows<D> + I16Rows<D>,
     {
+        if matches!(policy, I8CommitPolicy::ConstantTime)
+            && signed_digit_kernel != SignedDigitKernel::I8
+        {
+            return Err(AkitaError::UnsupportedSchedule(
+                "constant-time commitment requires the i8 digit kernel".into(),
+            ));
+        }
         let use_exact_ifma52 = matches!(policy, I8CommitPolicy::Dense)
             && signed_digit_kernel == SignedDigitKernel::I8
             && dense_i8_exact_ifma52_preferred::<F, D>(row_width, shape.log_basis)?;
@@ -394,9 +401,31 @@ impl<F: Field, E> CpuBackend<F, E> {
             num_digits: num_digits_inner,
             log_basis: log_basis_inner,
         };
+        let secret = digits.is_secret();
         if num_digits_inner == 1 {
-            let policy = I8CommitPolicy::Recursive {
-                raw: !digits.bounds().fits_balanced_log_basis(log_basis_inner),
+            let (commit_shape, kernel, check_zero, policy) = if secret {
+                // Packed recursive digits are always i8-backed (1..=8 bits), so
+                // secret single-plane commitments size the constant-time i8 NTT
+                // kernel from the public packed carrier width even when the
+                // protocol's declared inner basis exceeds 8 bits.
+                (
+                    DigitShape {
+                        num_digits: 1,
+                        log_basis: u32::from(digits.bit_width()),
+                    },
+                    SignedDigitKernel::I8,
+                    false,
+                    I8CommitPolicy::ConstantTime,
+                )
+            } else {
+                (
+                    shape,
+                    signed_digit_kernel,
+                    true,
+                    I8CommitPolicy::Recursive {
+                        raw: !digits.bounds().fits_balanced_log_basis(log_basis_inner),
+                    },
+                )
             };
             self.commit_rows(
                 prepared,
@@ -404,12 +433,23 @@ impl<F: Field, E> CpuBackend<F, E> {
                 row_width,
                 &source,
                 &block_ranges,
-                shape,
-                signed_digit_kernel,
-                true,
+                commit_shape,
+                kernel,
+                check_zero,
                 policy,
             )
         } else {
+            let (check_zero, policy) = if secret {
+                if signed_digit_kernel != SignedDigitKernel::I8 {
+                    return Err(AkitaError::UnsupportedSchedule(
+                        "secret multi-plane recursive commitment requires the i8 inner digit kernel"
+                            .into(),
+                    ));
+                }
+                (false, I8CommitPolicy::ConstantTime)
+            } else {
+                (true, I8CommitPolicy::Recursive { raw: false })
+            };
             let source = DecomposedPackedDigits::<F> {
                 packed: source,
                 params: BalancedDecomposePow2Params::new(num_digits_inner, log_basis_inner),
@@ -422,8 +462,8 @@ impl<F: Field, E> CpuBackend<F, E> {
                 &block_ranges,
                 shape,
                 signed_digit_kernel,
-                true,
-                I8CommitPolicy::Recursive { raw: false },
+                check_zero,
+                policy,
             )
         }
     }

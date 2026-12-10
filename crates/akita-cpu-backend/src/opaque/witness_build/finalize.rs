@@ -21,6 +21,7 @@ use akita_types::{
     emit_witness_e_planes, emit_witness_t_planes, DigitBlocks, RingRelationInstance, RingVec,
 };
 use jolt_field::{CanonicalEncoding, Field, Ring};
+use zeroize::Zeroizing;
 
 /// Consumer-owned per-group inputs retained for recursive witness construction.
 pub(crate) struct RingRelationGroupWitness<F: Field + CanonicalEncoding> {
@@ -111,7 +112,7 @@ pub(crate) struct RingRelationWitness<F: Field + CanonicalEncoding> {
     d_quotients: RelationDQuotientWitness<F>,
     compression: Option<CompressionWitnessMaterialization<F>>,
     /// D hiding randomness the opening payload was computed with.
-    d_randomness: Vec<i8>,
+    d_randomness: Zeroizing<Vec<i8>>,
 }
 
 impl<F: Field + CanonicalEncoding> RingRelationWitness<F> {
@@ -124,12 +125,12 @@ impl<F: Field + CanonicalEncoding> RingRelationWitness<F> {
             groups,
             d_quotients,
             compression,
-            d_randomness: Vec::new(),
+            d_randomness: Zeroizing::new(Vec::new()),
         }
     }
 
     /// Attach the D hiding randomness the opening payload was computed with.
-    pub(crate) fn with_d_randomness(mut self, d_randomness: Vec<i8>) -> Self {
+    pub(crate) fn with_d_randomness(mut self, d_randomness: Zeroizing<Vec<i8>>) -> Self {
         self.d_randomness = d_randomness;
         self
     }
@@ -138,8 +139,10 @@ impl<F: Field + CanonicalEncoding> RingRelationWitness<F> {
 pub(crate) struct CpuRecursiveWitnessBuilder(PackedSignedDigitWriter);
 
 impl CpuRecursiveWitnessBuilder {
-    fn new(len: usize, width: u8) -> Result<Self, AkitaError> {
-        Ok(Self(PackedSignedDigitWriter::new(len, width)?))
+    fn new_with_secrecy(len: usize, width: u8, secret: bool) -> Result<Self, AkitaError> {
+        Ok(Self(PackedSignedDigitWriter::new_with_secrecy(
+            len, width, secret,
+        )?))
     }
 
     fn finish(self) -> Result<crate::sources::packed_digits::PackedSignedDigits, AkitaError> {
@@ -228,7 +231,7 @@ pub(crate) struct PreparedRingSwitchGroup<F: Field + CanonicalEncoding> {
     pub(crate) e_hat: DigitBlocks,
     pub(crate) t_hat: DigitBlocks,
     /// Slice-major B hiding randomness of the consumed commitment.
-    pub(crate) outer_randomness: Vec<i8>,
+    pub(crate) outer_randomness: Zeroizing<Vec<i8>>,
     /// Block-major native-A rows: `[block][A row][coefficient]`.
     pub(crate) recomposed_inner_rows: RingVec<F>,
     pub(crate) folded_opening: GroupFoldedOpening<F>,
@@ -605,7 +608,7 @@ where
         }
         let recomposed_inner_rows =
             RingVec::from_coeffs_with_ring_dim(inner_coefficients, group_dims.d_a())?;
-        let outer_randomness = inner_relation.outer_randomness().to_vec();
+        let outer_randomness = Zeroizing::new(inner_relation.outer_randomness().to_vec());
         let expected_randomness = group_lp
             .profile
             .derive_slice_geometry()?
@@ -685,9 +688,17 @@ where
     let packed_width = u8::try_from(known_balanced_log_basis).map_err(|_| {
         AkitaError::Internal("recursive witness basis does not fit i8 storage".into())
     })?;
+    let has_hiding_randomness = !witness_layout.randomness().outer_spans().is_empty()
+        || !witness_layout.randomness().opening().is_empty()
+        || !d_randomness.is_empty()
+        || owned.iter().any(|group| !group.outer_randomness.is_empty());
     let mut out = {
         let _span = tracing::info_span!("ring_switch_allocate_output").entered();
-        CpuRecursiveWitnessBuilder::new(witness_layout.live_coeff_len(), packed_width)?
+        CpuRecursiveWitnessBuilder::new_with_secrecy(
+            witness_layout.live_coeff_len(),
+            packed_width,
+            has_hiding_randomness,
+        )?
     };
     for unit in witness_layout.units() {
         let group_index = unit.group_index();

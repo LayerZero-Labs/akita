@@ -1,19 +1,30 @@
 use akita_error::AkitaError;
 #[cfg(test)]
 use akita_types::DigitBlocks;
+use zeroize::Zeroize;
 
-/// View flat slice-major randomness coefficients as `D`-coefficient rings.
-pub(crate) fn randomness_planes<const D: usize>(
-    randomness: &[i8],
-) -> Result<Vec<[i8; D]>, AkitaError> {
-    randomness
-        .chunks(D)
-        .map(|ring| {
-            <[i8; D]>::try_from(ring).map_err(|_| {
-                AkitaError::Internal("hiding randomness is not a whole number of rings".into())
-            })
-        })
-        .collect()
+/// Reusable physical-width B slice buffer that wipes on drop only for secret
+/// hiding slices, keeping clear commitments free of wipe writes.
+struct SliceInputBuffer<const D: usize> {
+    data: Vec<[i8; D]>,
+    wipe_on_drop: bool,
+}
+
+impl<const D: usize> SliceInputBuffer<D> {
+    fn with_capacity(capacity: usize, wipe_on_drop: bool) -> Self {
+        Self {
+            data: Vec::with_capacity(capacity),
+            wipe_on_drop,
+        }
+    }
+}
+
+impl<const D: usize> Drop for SliceInputBuffer<D> {
+    fn drop(&mut self) {
+        if self.wipe_on_drop {
+            self.data.zeroize();
+        }
+    }
 }
 
 /// Validate one committed group's per-polynomial plane counts, then stream its
@@ -21,11 +32,13 @@ pub(crate) fn randomness_planes<const D: usize>(
 ///
 /// `randomness` holds the slice-major hiding randomness, `randomness_columns`
 /// rings per slice, appended after each slice's padded message columns. It is
-/// empty for a clear commitment.
+/// empty when no fresh randomness is requested. Secret inputs require wiping
+/// storage even if this suffix is empty.
 pub(crate) fn for_each_outer_slice_input<'a, const D_B: usize>(
     polynomial_planes: impl IntoIterator<Item = &'a [[i8; D_B]]>,
     randomness: &[[i8; D_B]],
     geometry: &akita_params::CommitmentSliceGeometry,
+    secret: bool,
     mut consume: impl FnMut(&[[i8; D_B]]) -> Result<(), AkitaError>,
 ) -> Result<(), AkitaError> {
     if randomness.len() != geometry.total_randomness_columns()? {
@@ -55,10 +68,10 @@ pub(crate) fn for_each_outer_slice_input<'a, const D_B: usize>(
 
     let max_blocks = geometry.max_blocks_per_slice();
     let expected_width = geometry.physical_input_width();
-    let mut input = Vec::with_capacity(expected_width);
+    let mut input = SliceInputBuffer::with_capacity(expected_width, secret);
     let mut slice_randomness = randomness.chunks(geometry.randomness_columns().max(1));
     for range in geometry.block_ranges() {
-        input.clear();
+        input.data.clear();
         let plane_start = range
             .start
             .checked_mul(per_block)
@@ -68,13 +81,16 @@ pub(crate) fn for_each_outer_slice_input<'a, const D_B: usize>(
             .checked_mul(per_block)
             .ok_or_else(|| AkitaError::Internal("B slice input end offset overflow".into()))?;
         for planes in &polynomial_planes {
-            input.extend_from_slice(planes.get(plane_start..plane_end).ok_or_else(|| {
-                AkitaError::Internal("B slice plane range exceeds frozen digit storage".into())
-            })?);
+            input
+                .data
+                .extend_from_slice(planes.get(plane_start..plane_end).ok_or_else(|| {
+                    AkitaError::Internal("B slice plane range exceeds frozen digit storage".into())
+                })?);
             let padding = (max_blocks - range.len())
                 .checked_mul(per_block)
                 .ok_or_else(|| AkitaError::Internal("B slice padding overflow".into()))?;
             let padded_len = input
+                .data
                 .len()
                 .checked_add(padding)
                 .filter(|len| *len <= geometry.message_input_width())
@@ -83,19 +99,21 @@ pub(crate) fn for_each_outer_slice_input<'a, const D_B: usize>(
                         "padded B slice input exceeds physical matrix width".into(),
                     )
                 })?;
-            input.resize(padded_len, [0i8; D_B]);
+            input.data.resize(padded_len, [0i8; D_B]);
         }
         if geometry.randomness_columns() != 0 {
-            input.extend_from_slice(slice_randomness.next().ok_or_else(|| {
-                AkitaError::Internal("B slice randomness is missing a slice".into())
-            })?);
+            input
+                .data
+                .extend_from_slice(slice_randomness.next().ok_or_else(|| {
+                    AkitaError::Internal("B slice randomness is missing a slice".into())
+                })?);
         }
-        if input.len() != expected_width {
+        if input.data.len() != expected_width {
             return Err(AkitaError::Internal(
                 "assembled B slice input width differs from physical matrix width".into(),
             ));
         }
-        consume(&input)?;
+        consume(&input.data)?;
     }
     Ok(())
 }
@@ -134,7 +152,7 @@ fn outer_slice_inputs<const D_B: usize>(
     let mut inputs = Vec::with_capacity(geometry.slice_count().get());
     let polynomial_planes =
         validate_outer_slice_digits::<D_B>(polynomial_digits.iter().copied(), geometry)?;
-    for_each_outer_slice_input::<D_B>(polynomial_planes, &[], geometry, |input| {
+    for_each_outer_slice_input::<D_B>(polynomial_planes, &[], geometry, false, |input| {
         inputs.push(input.to_vec());
         Ok(())
     })?;
@@ -190,10 +208,16 @@ mod tests {
         let planes = digits.typed_planes::<1>().expect("typed planes");
         let randomness = [[-4], [3], [-1], [0]];
         let mut inputs = Vec::new();
-        for_each_outer_slice_input::<1>(std::iter::once(planes), &randomness, &geometry, |input| {
-            inputs.push(input.to_vec());
-            Ok(())
-        })
+        for_each_outer_slice_input::<1>(
+            std::iter::once(planes),
+            &randomness,
+            &geometry,
+            true,
+            |input| {
+                inputs.push(input.to_vec());
+                Ok(())
+            },
+        )
         .expect("stream slices");
         assert_eq!(
             inputs,
@@ -206,6 +230,7 @@ mod tests {
             std::iter::once(planes),
             &randomness[..3],
             &geometry,
+            true,
             |_| Ok(()),
         )
         .is_err());
@@ -227,7 +252,7 @@ mod tests {
         let planes = digits.typed_planes::<1>().expect("typed planes");
         let mut addresses = Vec::new();
 
-        for_each_outer_slice_input::<1>(std::iter::once(planes), &[], &geometry, |input| {
+        for_each_outer_slice_input::<1>(std::iter::once(planes), &[], &geometry, false, |input| {
             assert_eq!(input.len(), geometry.physical_input_width());
             addresses.push(input.as_ptr());
             Ok(())

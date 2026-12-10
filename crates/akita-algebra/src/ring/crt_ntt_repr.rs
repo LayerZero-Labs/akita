@@ -140,4 +140,113 @@ impl<W: PrimeWidth, const K: usize, const D: usize> CrtNttParamSet<W, K, D> {
                 .digits_to_field(&from_fn(|limb| digits[limb][index]), &weights)
         })
     }
+
+    /// Constant-time CRT reconstruction sharing [`GarnerData`]'s precomputed
+    /// inverse, Shoup quotient, and lift tables.
+    ///
+    /// Uses biased field lifts (`(digit as u64) ^ (1 << 63)`) so neither
+    /// control flow nor multiplier operands depend on zero or sign bits of
+    /// secret digits, and wipes the intermediate mixed-radix digit buffer on
+    /// both normal return and unwind exits.
+    fn reconstruct_ct<F: CrtNttConvertibleField>(&self, canonical: &[[W; D]; K]) -> [F; D] {
+        const LIFT_BIAS: u64 = 1 << 63;
+        let (weights, _) = self.garner.field_weights::<F>();
+        let mut digits = WipingBuf::new(canonical.map(|limb| limb.map(|residue| residue.to_i64())));
+        self.garner.centered_mixed_radix(&mut digits);
+        let bias =
+            weights.iter().fold(F::zero(), |sum, &weight| sum + weight) * F::from_u64(LIFT_BIAS);
+        from_fn(|index| {
+            digits
+                .iter()
+                .zip(&weights)
+                .fold(-bias, |sum, (limb, &weight)| {
+                    sum + F::from_u64((limb[index] as u64) ^ LIFT_BIAS) * weight
+                })
+        })
+    }
+}
+
+pub(super) trait WipeBuffer {
+    fn wipe_buffer(&mut self);
+}
+
+impl<W: PrimeWidth, const D: usize> WipeBuffer for [MontCoeff<W>; D] {
+    #[inline]
+    fn wipe_buffer(&mut self) {
+        for slot in self.iter_mut() {
+            // SAFETY: `slot` points to a valid, aligned `MontCoeff<W>`.
+            unsafe {
+                core::ptr::write_volatile(slot, MontCoeff::from_raw(W::default()));
+            }
+        }
+        core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+impl<W: PrimeWidth, const K: usize, const D: usize> WipeBuffer for [[W; D]; K] {
+    #[inline]
+    fn wipe_buffer(&mut self) {
+        for limb in self.iter_mut() {
+            for slot in limb.iter_mut() {
+                // SAFETY: `slot` points to a valid, aligned prime-width integer.
+                unsafe {
+                    core::ptr::write_volatile(slot, W::default());
+                }
+            }
+        }
+        core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+impl<const K: usize, const D: usize> WipeBuffer for [[i64; D]; K] {
+    #[inline]
+    fn wipe_buffer(&mut self) {
+        for limb in self.iter_mut() {
+            for slot in limb.iter_mut() {
+                // SAFETY: `slot` points to a valid, aligned `i64`.
+                unsafe {
+                    core::ptr::write_volatile(slot, 0i64);
+                }
+            }
+        }
+        core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// Stack drop-guard that volatile-zeros a secret buffer on both normal return
+/// and unwind exits.
+pub(super) struct WipingBuf<T: WipeBuffer>(T);
+
+impl<T: WipeBuffer> WipingBuf<T> {
+    #[inline]
+    pub(super) fn new(value: T) -> Self {
+        Self(value)
+    }
+
+    #[inline]
+    pub(super) fn wipe(&mut self) {
+        self.0.wipe_buffer();
+    }
+}
+
+impl<T: WipeBuffer> core::ops::Deref for WipingBuf<T> {
+    type Target = T;
+
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl<T: WipeBuffer> core::ops::DerefMut for WipingBuf<T> {
+    #[inline]
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
+impl<T: WipeBuffer> Drop for WipingBuf<T> {
+    fn drop(&mut self) {
+        self.0.wipe_buffer();
+    }
 }

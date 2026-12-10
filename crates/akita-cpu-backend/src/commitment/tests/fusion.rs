@@ -177,9 +177,12 @@ impl FusedInnerOuterOperation<F> for RecordingFused<'_> {
         let inner = self.inner.commit_inner(state, plan.inner(), sources)?;
         self.record(FusedEvent::DeviceAComplete)?;
         self.record(FusedEvent::DeviceBBegin)?;
-        let u = self
-            .outer
-            .commit_outer(plan, InnerImageInput::Owned(inner.image()))?;
+        let u = self.outer.commit_outer(
+            plan,
+            InnerImageInput::Owned(inner.image()),
+            &[],
+            sources.iter().any(ResolvedCommitSource::is_secret),
+        )?;
         let output = UncompressedCommitmentOutput::new(inner.into_image(), u, plan)?;
         self.record(FusedEvent::HostResult)?;
         Ok(output)

@@ -1,26 +1,25 @@
 //! Exact packed storage for bounded signed prover digits.
 
-mod scalar;
-
 #[cfg(target_arch = "aarch64")]
 mod aarch64;
+mod scalar;
+mod storage;
+mod writer;
 #[cfg(target_arch = "x86_64")]
 mod x86_64;
 
-use std::sync::Arc;
+pub(crate) use writer::PackedSignedDigitWriter;
+
 use std::{iter::FusedIterator, ops::Range};
 
 use akita_error::{checked, AkitaError};
 #[cfg(feature = "parallel")]
-use rayon::prelude::*;
+use rayon::prelude::{IntoParallelIterator, ParallelIterator};
+use zeroize::Zeroize;
+
+use storage::{PackedStorage, VECTOR_LOAD_PADDING};
 
 const DIGITS_PER_BLOCK: usize = 64;
-const VECTOR_LOAD_PADDING: usize = 16;
-/// Avoid Rayon scheduling for the small recursive tails where serial packing
-/// is cheaper. Large ring-switch outputs cross this threshold by orders of
-/// magnitude and encode independent 64-digit blocks in parallel.
-#[cfg(feature = "parallel")]
-const PARALLEL_ENCODE_THRESHOLD: usize = 1 << 16;
 
 /// Exact signed extrema observed while packing a digit buffer.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -64,19 +63,38 @@ impl SignedDigitBounds {
 /// exactly `8 * bit_width` bytes. The zero suffix belongs to storage safety,
 /// not to the encoded payload: architecture decoders may issue bounded word
 /// vector loads that extend past the final payload byte.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Eq, PartialEq)]
 pub(crate) struct PackedSignedDigits {
-    storage: Arc<Vec<u8>>,
+    storage: PackedStorage,
     encoded_len: usize,
     len: usize,
     bit_width: u8,
     bounds: SignedDigitBounds,
 }
 
+impl core::fmt::Debug for PackedSignedDigits {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let mut debug = f.debug_struct("PackedSignedDigits");
+        debug
+            .field("encoded_len", &self.encoded_len)
+            .field("len", &self.len)
+            .field("bit_width", &self.bit_width)
+            .field("secret", &self.is_secret());
+        if self.is_secret() {
+            debug.finish_non_exhaustive()
+        } else {
+            debug
+                .field("storage", &self.storage)
+                .field("bounds", &self.bounds)
+                .finish()
+        }
+    }
+}
+
 impl Default for PackedSignedDigits {
     fn default() -> Self {
         Self {
-            storage: Arc::new(vec![0; VECTOR_LOAD_PADDING]),
+            storage: PackedStorage::allocate_zeroed(VECTOR_LOAD_PADDING, false),
             encoded_len: 0,
             len: 0,
             bit_width: 1,
@@ -85,49 +103,17 @@ impl Default for PackedSignedDigits {
     }
 }
 
-#[cfg(test)]
-impl From<Arc<[i8]>> for PackedSignedDigits {
-    fn from(digits: Arc<[i8]>) -> Self {
-        Self::from_i8_digits_auto(digits.as_ref().to_vec())
-    }
-}
-
 impl PackedSignedDigits {
-    pub(crate) fn from_i8_digits_auto(digits: Vec<i8>) -> Self {
-        let bounds = signed_digit_bounds(digits.iter().copied());
-        let bit_width = minimum_signed_bit_width(bounds);
-        let len = digits.len();
-        let encoded_len = encoded_byte_len(len, bit_width);
-        // A Vec<i8> has at most isize::MAX elements. Payload bytes are at
-        // most len, so adding the fixed padding cannot overflow usize.
-        let mut storage =
-            PackedSignedDigitWriter::allocate_zeroed_storage(encoded_len + VECTOR_LOAD_PADDING);
-        encode_digits(
-            &digits,
-            bit_width,
-            &mut Arc::make_mut(&mut storage)[..encoded_len],
-        );
-        Self {
-            storage,
-            encoded_len,
-            len,
-            bit_width,
-            bounds,
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn from_i8_digits(digits: Vec<i8>, bit_width: u8) -> Result<Self, AkitaError> {
-        let mut writer = PackedSignedDigitWriter::new(digits.len(), bit_width)?;
-        writer.write_at(0, &digits)?;
-        writer.finish()
+    /// Whether this buffer carries secret hiding digits and wipes on final drop.
+    pub(crate) fn is_secret(&self) -> bool {
+        self.storage.is_secret()
     }
 
     /// Adopt an owned encoded payload and append local vector-load padding.
     pub(crate) fn import_encoded(
         len: usize,
         bit_width: u8,
-        mut bytes: Vec<u8>,
+        bytes: Vec<u8>,
     ) -> Result<Self, AkitaError> {
         validate_bit_width(bit_width)?;
         let encoded_len = encoded_byte_len(len, bit_width);
@@ -148,17 +134,8 @@ impl PackedSignedDigits {
                 "imported packed digits have nonzero tail bits".into(),
             ));
         }
-        bytes.try_reserve_exact(VECTOR_LOAD_PADDING).map_err(|_| {
-            AkitaError::InvalidInput("packed signed-digit allocation failed".into())
-        })?;
-        bytes.resize(
-            checked::sum([encoded_len, VECTOR_LOAD_PADDING]).ok_or_else(|| {
-                AkitaError::InvalidInput("packed signed-digit storage length overflow".into())
-            })?,
-            0,
-        );
         let mut packed = Self {
-            storage: Arc::new(bytes),
+            storage: PackedStorage::adopt_encoded(bytes)?,
             encoded_len,
             len,
             bit_width,
@@ -185,7 +162,7 @@ impl PackedSignedDigits {
     }
 
     pub(crate) fn encoded_bytes(&self) -> &[u8] {
-        &self.storage[..self.encoded_len]
+        &self.storage.as_slice()[..self.encoded_len]
     }
 
     pub(crate) fn iter(&self) -> impl ExactSizeIterator<Item = i8> + '_ {
@@ -194,11 +171,12 @@ impl PackedSignedDigits {
 
     pub(crate) fn view(&self) -> PackedSignedDigitView<'_> {
         PackedSignedDigitView {
-            storage: &self.storage,
+            storage: self.storage.as_slice(),
             stored_len: self.len,
             bit_width: self.bit_width,
             bounds: self.bounds,
             vector_safe: true,
+            secret: self.storage.is_secret(),
             start: 0,
             len: self.len,
         }
@@ -212,11 +190,12 @@ impl PackedSignedDigits {
             });
         }
         Ok(PackedSignedDigitView {
-            storage: &self.storage,
+            storage: self.storage.as_slice(),
             stored_len: self.len,
             bit_width: self.bit_width,
             bounds: self.bounds,
             vector_safe: true,
+            secret: self.storage.is_secret(),
             start: 0,
             len,
         })
@@ -243,172 +222,42 @@ impl PackedSignedDigits {
     }
 }
 
-/// Builder for a packed digit stream emitted in physical order.
-///
-/// Writes must be monotonic. Gaps are zeroes, which the zeroed storage already
-/// holds, so alignment padding costs nothing. Whole 64-digit blocks encode
-/// directly into storage; only the block split by the current position waits
-/// in `pending` until a later write or [`Self::finish`] completes it.
-pub(crate) struct PackedSignedDigitWriter {
-    storage: Arc<Vec<u8>>,
-    encoded_len: usize,
-    len: usize,
-    bit_width: u8,
-    position: usize,
-    /// Digits of the block containing `position`; those at or past `position`
-    /// are zero.
-    pending: [i8; DIGITS_PER_BLOCK],
-    bounds: SignedDigitBounds,
-}
-
-/// Conservative byte-allocation cap, leaving room for local SIMD padding.
-const MAX_STORAGE_LEN: usize = isize::MAX as usize - VECTOR_LOAD_PADDING;
-
-impl PackedSignedDigitWriter {
-    // The Arc is fresh and has no weak references, so make_mut never copies.
-    fn allocate_zeroed_storage(storage_len: usize) -> Arc<Vec<u8>> {
-        // Initialize gaps and vector-load padding before encoders run.
-        Arc::new(vec![0; storage_len])
-    }
-
-    pub(crate) fn new(len: usize, bit_width: u8) -> Result<Self, AkitaError> {
-        validate_bit_width(bit_width)?;
-        let encoded_len = encoded_byte_len(len, bit_width);
-        // Byte allocations are capped at isize::MAX; reject larger layouts
-        // before the allocator can panic.
-        let storage_len = checked::sum([encoded_len, VECTOR_LOAD_PADDING])
-            .filter(|&storage_len| storage_len <= MAX_STORAGE_LEN)
-            .ok_or_else(|| {
-                AkitaError::InvalidInput("packed signed-digit storage length overflow".into())
-            })?;
-        Ok(Self {
-            storage: Self::allocate_zeroed_storage(storage_len),
-            encoded_len,
-            len,
-            bit_width,
-            position: 0,
-            pending: [0; DIGITS_PER_BLOCK],
-            bounds: SignedDigitBounds::ZERO,
-        })
-    }
-
-    pub(crate) fn position(&self) -> usize {
-        self.position
-    }
-
-    pub(crate) fn write_at(&mut self, start: usize, mut digits: &[i8]) -> Result<(), AkitaError> {
-        if start < self.position {
-            return Err(AkitaError::InvalidInput(
-                "packed signed-digit writes must be in physical order".into(),
-            ));
-        }
-        let end = start.checked_add(digits.len()).ok_or_else(|| {
-            AkitaError::InvalidInput("packed signed-digit write length overflow".into())
-        })?;
-        if end > self.len {
-            return Err(AkitaError::InvalidSize {
-                expected: self.len,
-                actual: end,
-            });
-        }
-        // Skip the gap, completing the split block first if the write starts
-        // past it. Compare block indices: the end of the final partial block
-        // need not be representable.
-        let split = self.position % DIGITS_PER_BLOCK;
-        if split != 0 && start / DIGITS_PER_BLOCK > self.position / DIGITS_PER_BLOCK {
-            self.flush_pending(self.position - split)?;
-        }
-        self.position = start;
-
-        let offset = self.position % DIGITS_PER_BLOCK;
-        if offset != 0 {
-            let take = (DIGITS_PER_BLOCK - offset).min(digits.len());
-            self.pending[offset..offset + take].copy_from_slice(&digits[..take]);
-            self.position += take;
-            digits = &digits[take..];
-            if self.position.is_multiple_of(DIGITS_PER_BLOCK) {
-                self.flush_pending(self.position - DIGITS_PER_BLOCK)?;
-            }
-        }
-        let whole = digits.len() - digits.len() % DIGITS_PER_BLOCK;
-        if whole != 0 {
-            let encoded_start = encoded_byte_len(self.position, self.bit_width);
-            let encoded_end = encoded_start + encoded_byte_len(whole, self.bit_width);
-            let storage = Arc::get_mut(&mut self.storage).ok_or_else(|| {
-                AkitaError::Internal("packed write storage is not uniquely owned".into())
-            })?;
-            let bounds = encode_digits(
-                &digits[..whole],
-                self.bit_width,
-                storage.get_mut(encoded_start..encoded_end).ok_or_else(|| {
-                    AkitaError::Internal(
-                        "streaming digit encoder whole-block range is outside its storage".into(),
-                    )
-                })?,
-            );
-            self.bounds.include_bounds(bounds);
-            self.position += whole;
-            digits = &digits[whole..];
-        }
-        self.pending[..digits.len()].copy_from_slice(digits);
-        self.position += digits.len();
-        Ok(())
-    }
-
-    pub(crate) fn finish(mut self) -> Result<PackedSignedDigits, AkitaError> {
-        let split = self.position % DIGITS_PER_BLOCK;
-        if split != 0 {
-            self.flush_pending(self.position - split)?;
-        }
-        validate_bounds(self.bounds, self.bit_width)?;
-        Ok(PackedSignedDigits {
-            storage: self.storage,
-            encoded_len: self.encoded_len,
-            len: self.len,
-            bit_width: self.bit_width,
-            bounds: self.bounds,
-        })
-    }
-
-    /// Encode the pending block starting at digit `block_start` and clear it.
-    fn flush_pending(&mut self, block_start: usize) -> Result<(), AkitaError> {
-        let block_len = (self.len - block_start).min(DIGITS_PER_BLOCK);
-        let encoded_start = encoded_byte_len(block_start, self.bit_width);
-        let encoded_end = encoded_start + encoded_byte_len(block_len, self.bit_width);
-        let storage = Arc::get_mut(&mut self.storage).ok_or_else(|| {
-            AkitaError::Internal("packed flush storage is not uniquely owned".into())
-        })?;
-        let bounds = encode_digits(
-            &self.pending[..block_len],
-            self.bit_width,
-            storage.get_mut(encoded_start..encoded_end).ok_or_else(|| {
-                AkitaError::Internal(
-                    "streaming digit encoder pending-block range is outside its storage".into(),
-                )
-            })?,
-        );
-        self.bounds.include_bounds(bounds);
-        self.pending = [0; DIGITS_PER_BLOCK];
-        Ok(())
-    }
-}
-
-impl akita_types::WitnessCoefficientSink for PackedSignedDigitWriter {
-    fn write_coefficients(&mut self, start: usize, coefficients: &[i8]) -> Result<(), AkitaError> {
-        self.write_at(start, coefficients)
-    }
-}
-
 /// A logical zero-padded view without a second allocation of the witness.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub(crate) struct PackedSignedDigitView<'a> {
     storage: &'a [u8],
     stored_len: usize,
     bit_width: u8,
     bounds: SignedDigitBounds,
     vector_safe: bool,
+    secret: bool,
     start: usize,
     len: usize,
+}
+
+impl core::fmt::Debug for PackedSignedDigitView<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        if self.secret {
+            f.debug_struct("PackedSignedDigitView")
+                .field("stored_len", &self.stored_len)
+                .field("bit_width", &self.bit_width)
+                .field("start", &self.start)
+                .field("len", &self.len)
+                .field("secret", &true)
+                .finish_non_exhaustive()
+        } else {
+            f.debug_struct("PackedSignedDigitView")
+                .field("storage", &self.storage)
+                .field("stored_len", &self.stored_len)
+                .field("bit_width", &self.bit_width)
+                .field("bounds", &self.bounds)
+                .field("vector_safe", &self.vector_safe)
+                .field("secret", &false)
+                .field("start", &self.start)
+                .field("len", &self.len)
+                .finish()
+        }
+    }
 }
 
 impl<'a> PackedSignedDigitView<'a> {
@@ -529,6 +378,7 @@ impl<'a> PackedSignedDigitView<'a> {
             bit_width,
             bounds,
             vector_safe: false,
+            secret: false,
             start: 0,
             len: physical_len,
         })
@@ -536,6 +386,14 @@ impl<'a> PackedSignedDigitView<'a> {
 
     pub(crate) fn len(self) -> usize {
         self.len
+    }
+
+    pub(crate) const fn bit_width(self) -> u8 {
+        self.bit_width
+    }
+
+    pub(crate) const fn is_secret(self) -> bool {
+        self.secret
     }
 
     #[cfg(test)]
@@ -582,6 +440,7 @@ impl<'a> PackedSignedDigitView<'a> {
             bit_width: self.bit_width,
             bounds: self.bounds,
             vector_safe: self.vector_safe,
+            secret: self.secret,
             start: self.start + range.start,
             len: range.len(),
         })
@@ -645,6 +504,7 @@ impl<'a> PackedSignedDigitView<'a> {
                 self.storage,
                 self.bit_width,
                 self.vector_safe,
+                self.secret,
                 block_start / DIGITS_PER_BLOCK + offset,
                 block,
             );
@@ -687,6 +547,14 @@ pub(crate) struct PackedSignedDigitIter<'a> {
     decoded_start: usize,
     decoded_len: usize,
     decoded: [i8; DIGITS_PER_BLOCK],
+}
+
+impl Drop for PackedSignedDigitIter<'_> {
+    fn drop(&mut self) {
+        if self.view.is_secret() {
+            self.decoded.zeroize();
+        }
+    }
 }
 
 impl Iterator for PackedSignedDigitIter<'_> {
@@ -762,7 +630,14 @@ fn decode_full_block(
     block_index: usize,
     output: &mut [i8; DIGITS_PER_BLOCK],
 ) {
-    decode_full_block_view(&digits.storage, digits.bit_width, true, block_index, output);
+    decode_full_block_view(
+        &digits.storage,
+        digits.bit_width,
+        true,
+        digits.storage.is_secret(),
+        block_index,
+        output,
+    );
 }
 
 #[inline]
@@ -770,6 +645,7 @@ fn decode_full_block_view(
     storage: &[u8],
     bit_width: u8,
     vector_safe: bool,
+    secret: bool,
     block_index: usize,
     output: &mut [i8; DIGITS_PER_BLOCK],
 ) {
@@ -780,6 +656,13 @@ fn decode_full_block_view(
         return;
     }
     debug_assert!(encoded.len() >= usize::from(bit_width) * 8 + VECTOR_LOAD_PADDING);
+    if secret {
+        // Write secret digits directly into the caller's guarded output buffer
+        // without staging through plain SIMD scratch arrays (e.g. x86 BMI2/AVX2
+        // `[u64; 4]`).
+        scalar::decode_full_block(encoded, bit_width, output);
+        return;
+    }
 
     #[cfg(target_arch = "x86_64")]
     if x86_64::try_decode_full_block(encoded, bit_width, output) {
@@ -835,49 +718,6 @@ fn signed_digit_bounds(digits: impl Iterator<Item = i8>) -> SignedDigitBounds {
         negative_abs_max: min.unsigned_abs(),
         positive_max: max as u8,
     }
-}
-
-fn minimum_signed_bit_width(bounds: SignedDigitBounds) -> u8 {
-    // SignedDigitBounds is built only from i8 extrema. Eight bits therefore
-    // cover the remaining case after testing the seven narrower widths.
-    for bit_width in 1..8 {
-        let half = 1u16 << (bit_width - 1);
-        if u16::from(bounds.negative_abs_max) <= half && u16::from(bounds.positive_max) < half {
-            return bit_width;
-        }
-    }
-    8
-}
-
-/// Encode `digits` from a block boundary and return their bounds.
-fn encode_digits(digits: &[i8], bit_width: u8, output: &mut [u8]) -> SignedDigitBounds {
-    debug_assert_eq!(output.len(), encoded_byte_len(digits.len(), bit_width));
-    let block_bytes = usize::from(bit_width) * 8;
-    let encode = |output: &mut [u8], digits: &[i8]| {
-        output
-            .chunks_mut(block_bytes)
-            .zip(digits.chunks(DIGITS_PER_BLOCK))
-            .for_each(|(encoded, source)| scalar::encode_block(source, bit_width, encoded));
-        signed_digit_bounds(digits.iter().copied())
-    };
-
-    #[cfg(feature = "parallel")]
-    if digits.len() >= PARALLEL_ENCODE_THRESHOLD {
-        const TASK_BLOCKS: usize = 64;
-        return output
-            .par_chunks_mut(block_bytes * TASK_BLOCKS)
-            .zip(digits.par_chunks(DIGITS_PER_BLOCK * TASK_BLOCKS))
-            .map(|(output, digits)| encode(output, digits))
-            .reduce(
-                || SignedDigitBounds::ZERO,
-                |mut bounds, task| {
-                    bounds.include_bounds(task);
-                    bounds
-                },
-            );
-    }
-
-    encode(output, digits)
 }
 
 #[cfg(test)]

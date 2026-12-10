@@ -100,11 +100,12 @@ fn i8_kernels_reject_crt_parameters_too_small_for_the_field() {
         Vec::<Vec<CyclotomicRing<F, D>>>::new(),
     );
     rejected(
-        mat_vec_mul_single_i8_with_params::<F, _, 1, D>(&matrix, &digits, 4, &params).map(drop),
+        mat_vec_mul_single_i8_with_params::<F, _, 1, D>(&matrix, &digits, 4, false, &params)
+            .map(drop),
         "single i8 CRT capacity cannot fit a single term",
     );
     rejected(
-        mat_vec_mul_single_i8_cyclic_with_params::<F, _, 1, D>(&matrix, &digits, 4, &params)
+        mat_vec_mul_single_i8_cyclic_with_params::<F, _, 1, D>(&matrix, &digits, 4, false, &params)
             .map(drop),
         "cyclic i8 CRT capacity cannot fit a single term",
     );

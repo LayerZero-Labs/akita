@@ -77,6 +77,8 @@ fn configured_ring_switch_routes_preserve_relation_rows() {
         n_a: 0,
         log_basis_open: 2,
         log_basis_outer: 3,
+        d_secret: false,
+        b_secret: None,
     };
 
     let cached = cached_backend
@@ -119,6 +121,8 @@ fn configured_ring_switch_routes_reject_malformed_active_roles() {
                 n_a: 0,
                 log_basis_open: 2,
                 log_basis_outer: 2,
+                d_secret: false,
+                b_secret: None,
             },
         ),
         (
@@ -132,6 +136,8 @@ fn configured_ring_switch_routes_reject_malformed_active_roles() {
                 n_a: 0,
                 log_basis_open: 2,
                 log_basis_outer: 2,
+                d_secret: false,
+                b_secret: None,
             },
         ),
         (
@@ -145,6 +151,8 @@ fn configured_ring_switch_routes_reject_malformed_active_roles() {
                 n_a: 1,
                 log_basis_open: 2,
                 log_basis_outer: 2,
+                d_secret: false,
+                b_secret: None,
             },
         ),
     ];
@@ -166,6 +174,8 @@ fn configured_ring_switch_routes_reject_malformed_active_roles() {
         n_a: 0,
         log_basis_open: 2,
         log_basis_outer: 2,
+        d_secret: false,
+        b_secret: None,
     };
     assert_eq!(
         streamed_backend
@@ -199,6 +209,8 @@ fn cached_and_streamed_routes_share_acceptance_across_crt_bounds() {
         n_a: 0,
         log_basis_open: 1,
         log_basis_outer: 1,
+        d_secret: false,
+        b_secret: None,
     };
     for centered_bound in [1, 5, u16::MAX as u32, u32::MAX] {
         let source: RingSwitchRelationView<'_, D> = RingSwitchRelationView {
@@ -243,6 +255,7 @@ fn streamed_relation_rows_match_cached_kernel() {
         &z_segment,
         5,
         3,
+        None,
     )
     .expect("streamed rows");
     let cached = prepared
@@ -287,6 +300,7 @@ fn streamed_relation_rows_match_cached_q32_kernel() {
         &z_segment,
         5,
         3,
+        None,
     )
     .expect("streamed rows");
     let cached = prepared
@@ -319,11 +333,13 @@ fn cached_and_streamed_reject_the_same_short_matrix_shape() {
         .shared_matrix()
         .ring_view::<D>(1, 1)
         .expect("one-element field view");
-    let streamed = digit_relation_rows_streamed_prover_bounds(view.as_slice(), 1, &e_hat, 2);
+    let streamed = digit_relation_rows_streamed_prover_bounds(view.as_slice(), 1, &e_hat, 2, false);
     assert!(streamed.is_err());
 
     let cached = prepared.with_shared_ntt::<D, _>(cyclic_key(1), |cyclic_ntt| {
-        digit_relation_rows_cached_prover_bounds::<F, D>(cyclic_ntt, cyclic_ntt, 1, &e_hat, 2)
+        digit_relation_rows_cached_prover_bounds::<F, D>(
+            cyclic_ntt, cyclic_ntt, 1, &e_hat, 2, false,
+        )
     });
     assert!(cached.is_err());
 }
@@ -350,6 +366,7 @@ fn streamed_chunked_z_quotient_matches_cached_kernel() {
         &z_segment,
         z_bound,
         1,
+        None,
     )
     .expect("streamed rows");
     let cached = prepared
@@ -401,6 +418,7 @@ fn streamed_chunked_t_rows_match_cached_kernel() {
         &z_segment,
         3,
         8,
+        None,
     )
     .expect("streamed rows");
     let cached = prepared

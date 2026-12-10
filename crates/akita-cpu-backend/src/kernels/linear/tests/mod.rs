@@ -309,7 +309,7 @@ fn raw_block_bound_uses_bounded_scratch_and_live_columns() {
         log_basis: 3,
     };
     let mut scratch = <PackedDigits as I8Rows<D>>::i8_scratch(&source, shape, 4);
-    let bound = |width, scratch: &mut Vec<[i8; D]>| {
+    let bound = |width, scratch: &mut <PackedDigits as I8Rows<D>>::I8Scratch| {
         super::i8_block_abs_bound(&source, 2, &(5..23), shape, width, 4, scratch).unwrap()
     };
     assert_eq!(bound(11, &mut scratch), 1);

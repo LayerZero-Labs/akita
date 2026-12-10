@@ -307,3 +307,177 @@ fn check_malformed_digits(
         }
     }
 }
+
+#[test]
+fn hiding_successor_plan_and_missing_b_masks_are_rejected_at_import_and_admission() {
+    use akita_params::{
+        OpeningClaimsLayout, OuterCommitMatrixParams, RelationQuotientPlan, RelationWitnessGeometry,
+    };
+    use jolt_field::{CanonicalBytes, Zero};
+    use std::num::NonZeroUsize;
+
+    let nv = 14;
+    let catalog =
+        workspace_schedule_catalog::<Cfg>(akita_params::ChunkedWitnessCfg::default_non_chunked())
+            .unwrap();
+    let row = catalog
+        .resolve_key(&ScheduleLookupKey::single(
+            PolynomialGroupLayout::singleton(nv),
+        ))
+        .unwrap();
+    let clear_level = row.schedule().recursive_folds[0].params.clone();
+    let d_a = clear_level
+        .own_group()
+        .profile
+        .inner
+        .matrix
+        .ring_dimension();
+    let d_b = clear_level
+        .own_group()
+        .profile
+        .outer
+        .matrix
+        .ring_dimension();
+
+    let mut hiding_level = clear_level.clone();
+    const B_RAND_COLS: usize = 2;
+    hiding_level.own_group_mut().profile.randomness_columns = B_RAND_COLS;
+    let outer = hiding_level.own_group().profile.outer.matrix;
+    hiding_level.own_group_mut().profile.outer.matrix = OuterCommitMatrixParams::new_unchecked(
+        outer.security_policy(),
+        outer.sis_table_key().table_digest,
+        outer.sis_modulus_profile(),
+        outer.output_rank(),
+        outer.input_width() + B_RAND_COLS,
+        outer.coeff_linf_bound(),
+        d_b,
+    );
+
+    let blocks = hiding_level.own_group().profile.blocks;
+    let level_nv = hiding_level.own_group().profile.group.num_vars();
+    let opening_batch = OpeningClaimsLayout::new(level_nv, 1).unwrap();
+    let quotient_depth = NonZeroUsize::new(akita_params::r_decomp_levels::<F>(
+        clear_level.open().digits.log_basis,
+    ))
+    .unwrap();
+    let clear_geom = RelationWitnessGeometry::for_level(&clear_level, &opening_batch, 1).unwrap();
+    let hiding_geom = RelationWitnessGeometry::for_level(&hiding_level, &opening_batch, 1).unwrap();
+    let clear_layout = akita_params::WitnessLayout::new(
+        &clear_level,
+        &opening_batch,
+        &clear_geom,
+        1,
+        RelationQuotientPlan::QuotientLift { quotient_depth },
+    )
+    .unwrap();
+    let hiding_layout = akita_params::WitnessLayout::new(
+        &hiding_level,
+        &opening_batch,
+        &hiding_geom,
+        1,
+        RelationQuotientPlan::QuotientLift { quotient_depth },
+    )
+    .unwrap();
+
+    let clear_exec = CommitmentExecutionPlan::for_recursive(&clear_level, 0, 1).unwrap();
+    let hiding_exec = CommitmentExecutionPlan::for_recursive(&hiding_level, 0, 1).unwrap();
+
+    // Clear plan passes the hiding successor check.
+    reject_hiding_successor_geometry(&clear_exec, &clear_layout).unwrap();
+
+    // Well-shaped encoded packet (LogicalDigits + InnerRows, no mask section)
+    // constructs cleanly via `CpuImportPacket::new`, and hiding successor
+    // geometry rejects it BEFORE decoding any private sections (both when the
+    // successor commitment carries B randomness and when the witness layout
+    // carries hiding randomness).
+    let logical_len = hiding_layout.live_coeff_len();
+    let inner_coeffs = blocks.live_blocks * hiding_exec.inner().n_a * d_a;
+    let descriptor = CpuPacketDescriptor {
+        metadata: HandoffMetadata {
+            handoff: 7,
+            manifest: RecursiveWitnessManifest::try_new(
+                logical_len,
+                logical_len.next_power_of_two(),
+                d_a,
+            )
+            .unwrap(),
+        },
+        sections: vec![
+            SuccessorSectionDescriptor {
+                section: SuccessorSection::LogicalDigits,
+                encoding: SuccessorEncoding::SignedI8,
+                coefficients: logical_len,
+                bytes: logical_len,
+            },
+            SuccessorSectionDescriptor {
+                section: SuccessorSection::InnerRows,
+                encoding: SuccessorEncoding::CanonicalField,
+                coefficients: inner_coeffs,
+                bytes: inner_coeffs * F::NUM_BYTES,
+            },
+        ],
+    };
+    let packet = CpuImportPacket::<F>::new(
+        descriptor,
+        vec![
+            (SuccessorSection::LogicalDigits, vec![0u8; logical_len]),
+            (
+                SuccessorSection::InnerRows,
+                vec![0u8; inner_coeffs * F::NUM_BYTES],
+            ),
+        ],
+    )
+    .unwrap();
+    assert_eq!(packet.metadata().handoff, 7);
+
+    assert!(matches!(
+        reject_hiding_successor_geometry(&hiding_exec, &clear_layout),
+        Err(AkitaError::UnsupportedSchedule(_))
+    ));
+    assert!(matches!(
+        reject_hiding_successor_geometry(&clear_exec, &hiding_layout),
+        Err(AkitaError::UnsupportedSchedule(_))
+    ));
+    assert!(matches!(
+        reject_hiding_successor_geometry(&hiding_exec, &hiding_layout),
+        Err(AkitaError::UnsupportedSchedule(_))
+    ));
+
+    // Material admission rejects missing or wrong-length retained B masks
+    // immediately instead of letting a handle reach finalization.
+    let expected_b_rand = hiding_exec
+        .uncompressed()
+        .unwrap()
+        .outer()
+        .randomness_coefficient_len()
+        .unwrap();
+    assert!(expected_b_rand > 0);
+    let inner_rows =
+        vec![RingVec::from_coeffs_with_ring_dim(vec![F::zero(); inner_coeffs], d_a).unwrap()];
+    let missing_masks =
+        InnerRelationStateMaterial::new(hiding_exec.inner(), 1, inner_rows.clone()).unwrap();
+    assert!(matches!(
+        CpuCommitmentMaterialHandle::from_material(missing_masks, None, &hiding_exec, 1),
+        Err(AkitaError::InvalidInput(_))
+    ));
+
+    let wrong_len_masks =
+        InnerRelationStateMaterial::new(hiding_exec.inner(), 1, inner_rows.clone())
+            .unwrap()
+            .with_outer_randomness(zeroize::Zeroizing::new(vec![0i8; expected_b_rand - 1]));
+    assert!(matches!(
+        CpuCommitmentMaterialHandle::from_material(wrong_len_masks, None, &hiding_exec, 1),
+        Err(AkitaError::InvalidInput(_))
+    ));
+
+    let exact_masks = InnerRelationStateMaterial::new(hiding_exec.inner(), 1, inner_rows)
+        .unwrap()
+        .with_outer_randomness(zeroize::Zeroizing::new(vec![0i8; expected_b_rand]));
+    // Passing `compression = None` on a compressed plan fails compression check,
+    // not the B randomness length check; build an uncompressed hiding exec plan
+    // to verify full admission succeeds with exact masks.
+    let mut raw_hiding_level = hiding_level;
+    raw_hiding_level.payload_mode = akita_params::CommitmentPayloadMode::Raw;
+    let raw_hiding_exec = CommitmentExecutionPlan::for_recursive(&raw_hiding_level, 0, 1).unwrap();
+    CpuCommitmentMaterialHandle::from_material(exact_masks, None, &raw_hiding_exec, 1).unwrap();
+}

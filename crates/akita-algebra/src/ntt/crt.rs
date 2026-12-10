@@ -322,12 +322,13 @@ impl<const K: usize> GarnerData<K> {
     pub(crate) fn centered_mixed_radix<const D: usize>(&self, limbs: &mut [[i64; D]; K]) {
         for index in 0..K {
             let modulus = self.moduli[index];
+            let half = (modulus / 2) as i64;
             let (prior_limbs, rest) = limbs.split_at_mut(index);
             let Some(column) = rest.first_mut() else {
                 return;
             };
             for value in column.iter_mut() {
-                *value += i64::from(*value < 0) * modulus as i64;
+                *value += (*value >> 63) & modulus as i64;
             }
             for (prior, prior_digits) in prior_limbs.iter().enumerate() {
                 let (gamma, gamma_shoup) =
@@ -342,11 +343,14 @@ impl<const K: usize> GarnerData<K> {
                     let digit = shifted
                         .wrapping_mul(gamma)
                         .wrapping_sub(quotient.wrapping_mul(modulus));
-                    *value = (digit - u64::from(digit >= modulus) * modulus) as i64;
+                    let reduced = digit.wrapping_sub(modulus);
+                    let below = 0u64.wrapping_sub(reduced >> 63);
+                    *value = reduced.wrapping_add(modulus & below) as i64;
                 }
             }
             for value in column.iter_mut() {
-                *value -= i64::from(*value > (modulus / 2) as i64) * modulus as i64;
+                let above_half = ((half - *value) >> 63) as u64;
+                *value -= (modulus & above_half) as i64;
             }
         }
     }

@@ -205,18 +205,29 @@ where
                 "prepared opening relation has no first or concatenated E digit input".into(),
             )
         })?;
-    // The D hiding randomness is one trailing block after every group's
-    // opening columns, matching the widened D view.
-    let hidden = (!randomness.is_empty())
-        .then(|| {
-            let mut digits = e_hat.digits().to_vec();
-            digits.extend_from_slice(randomness);
-            let mut block_sizes = e_hat.block_sizes().to_vec();
-            block_sizes.push(randomness.len() / D);
-            DigitBlocks::new(digits, block_sizes, D)
+    // The D hiding randomness is appended as trailing ring columns after every
+    // group's opening columns, matching the widened D view. When masks are
+    // present, assemble the combined D input inside a wiping owner so secret
+    // mask digits never enter a non-wiping `DigitBlocks` allocation.
+    let base_planes = e_hat.typed_planes::<D>()?;
+    let secret = !randomness.is_empty();
+    let hidden = secret
+        .then(|| -> Result<zeroize::Zeroizing<Vec<[i8; D]>>, AkitaError> {
+            let mask_planes = crate::arithmetic::randomness_planes::<D>(randomness)?;
+            let total = base_planes
+                .len()
+                .checked_add(mask_planes.len())
+                .ok_or_else(|| AkitaError::Internal("D-role plane count overflow".into()))?;
+            let mut combined = zeroize::Zeroizing::new(Vec::new());
+            combined.try_reserve_exact(total).map_err(|_| {
+                AkitaError::Internal("D-role secret buffer allocation failed".into())
+            })?;
+            combined.extend_from_slice(base_planes);
+            combined.extend_from_slice(&mask_planes);
+            Ok(combined)
         })
         .transpose()?;
-    let e_hat = hidden.as_ref().unwrap_or(e_hat);
+    let d_planes: &[[i8; D]] = hidden.as_deref().map_or(base_planes, Vec::as_slice);
     if d_row_len == 0 {
         let quotients = match relation_mode {
             akita_params::RingRelationMode::QuotientLift => {
@@ -232,8 +243,9 @@ where
         ring_switch_ctx,
         d_row_len,
         log_basis,
-        e_hat,
+        d_planes,
         relation_mode,
+        secret,
     )? {
         d_rows::RelationDRows::QuotientLift { reduced, quotients } => Ok((
             RingVec::from_ring_elems(&reduced),
