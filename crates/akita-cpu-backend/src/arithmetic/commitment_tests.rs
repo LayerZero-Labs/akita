@@ -306,6 +306,68 @@ fn signed_block_commit_matches_field_full_and_short_all_storage() {
     }
 }
 
+fn commit_signed(
+    prepared: &CpuPreparedSetup<F>,
+    plan: CommitInnerPlan,
+    sources: &[&dyn CommitmentSource<F>],
+) -> Vec<akita_types::RingVec<F>> {
+    let accepted = crate::commitment::AcceptedReach {
+        modulus: (-F::from_u64(1)).to_u128_checked().unwrap() + 1,
+        centering_threshold: akita_params::field_modulus::<F>().unwrap() / 2,
+        negative_abs: None,
+        positive: None,
+    };
+    let resolved = compile_commitment_request(
+        &plan,
+        sources,
+        &capabilities(vec![PolynomialType::Dense(DenseType::SignedBlocks)]),
+    )
+    .unwrap()
+    .materialize(Some(accepted))
+    .unwrap();
+    CpuBackend::<F, F>::for_arithmetic_tests()
+        .commit_resolved_inner_host::<D>(prepared, &resolved, plan)
+        .unwrap()
+}
+
+#[test]
+fn signed_block_group_commits_sources_in_order_with_one_slot_build() {
+    use crate::commitment::SignedBlocks;
+    let plan = CommitInnerPlan {
+        log_basis_inner: 3,
+        num_positions_per_block: 4,
+        num_live_blocks: 2,
+        ..plan()
+    };
+    let tables: Vec<Vec<i8>> = (0..5)
+        .map(|shift| (0..512).map(|i| ((i + shift) % 7) as i8 - 3).collect())
+        .collect();
+    let decoders: Vec<_> = tables
+        .iter()
+        .map(|table| SignedTestDecoder(table.as_slice()))
+        .collect();
+    let sources: Vec<_> = decoders
+        .iter()
+        .map(|decoder| SignedCommitSource(SignedBlocks::decoded_i8(decoder, 512, 9).unwrap()))
+        .collect();
+    let refs: Vec<&dyn CommitmentSource<F>> = sources
+        .iter()
+        .map(|source| source as &dyn CommitmentSource<F>)
+        .collect();
+    let (_group_setup, group_prepared) = prepared();
+    let group = commit_signed(&group_prepared, plan, &refs);
+    let (_single_setup, single_prepared) = prepared();
+    let single: Vec<_> = refs
+        .iter()
+        .flat_map(|source| commit_signed(&single_prepared, plan, &[*source]))
+        .collect();
+    assert_eq!(group, single);
+    // Every source asks for the same transform prefix: the first commit
+    // builds its slot and the others find it.
+    assert_eq!(group_prepared.ntt_slot_build_count(), 1);
+    assert_eq!(single_prepared.ntt_slot_build_count(), 1);
+}
+
 #[test]
 fn signed_block_dispatch_requires_accepted_reach_and_rejects_outside_bound() {
     use crate::commitment::{AcceptedReach, SignedBlocks};
