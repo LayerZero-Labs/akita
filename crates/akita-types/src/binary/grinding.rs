@@ -18,6 +18,14 @@ pub use multigroup::{BinaryColumnGroupPlan, BinaryColumnPlan};
 /// the root Stage 3, and all subsequent folds. Every proof-of-work run is
 /// priced against the root profile's exact challenge order, which the ordinary
 /// suffix plan must share.
+///
+/// The ring-switch challenge is priced for `maximum_native_degree`, which must
+/// be at least [`MIXED_ROOT_MAX_NATIVE_DEGREE`](super::MIXED_ROOT_MAX_NATIVE_DEGREE):
+/// a caller's root may evaluate a residual of the `X^648` trinomial there.
+///
+/// The prover, the verifier and the `binary_full_size` example plan a root
+/// through `OpeningClaims::root_grinding_plan`, which does not call this
+/// function; in this repository only the tests of this module call it.
 pub fn binary_root_grinding_plan(
     ordinary: &GrindingPlan,
     field: BinaryFieldProfile,
@@ -25,10 +33,34 @@ pub fn binary_root_grinding_plan(
     domain_len: usize,
     maximum_native_degree: usize,
 ) -> Result<GrindingPlan, AkitaError> {
-    if fold_coordinates.is_empty()
-        || fold_coordinates.contains(&0)
-        || !domain_len.is_power_of_two()
-        || maximum_native_degree < super::MIXED_ROOT_MAX_NATIVE_DEGREE
+    if maximum_native_degree < super::MIXED_ROOT_MAX_NATIVE_DEGREE {
+        return Err(AkitaError::InvalidSetup(
+            "invalid native root grinding geometry".into(),
+        ));
+    }
+    root_grinding_plan_for_degree(
+        ordinary,
+        field,
+        fold_coordinates,
+        domain_len,
+        maximum_native_degree,
+    )
+}
+
+/// [`binary_root_grinding_plan`] with the ring-switch challenge priced for
+/// rows of degree at most `ring_switch_degree` in it.
+///
+/// A degree below the mixed root's is sound only for a root whose every row
+/// has that degree, so the opening claims choose it from the root they open
+/// and no public entry accepts one.
+pub(crate) fn root_grinding_plan_for_degree(
+    ordinary: &GrindingPlan,
+    field: BinaryFieldProfile,
+    fold_coordinates: &[usize],
+    domain_len: usize,
+    ring_switch_degree: usize,
+) -> Result<GrindingPlan, AkitaError> {
+    if fold_coordinates.is_empty() || fold_coordinates.contains(&0) || !domain_len.is_power_of_two()
     {
         return Err(AkitaError::InvalidSetup(
             "invalid native root grinding geometry".into(),
@@ -65,7 +97,7 @@ pub fn binary_root_grinding_plan(
     for (site, loss) in [
         (
             GrindingSite::RingSwitchAlpha { level: 0 },
-            polynomial_identity_loss_factor(maximum_native_degree)?,
+            polynomial_identity_loss_factor(ring_switch_degree)?,
         ),
         (
             GrindingSite::Tau0Point { level: 0 },
