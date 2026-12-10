@@ -119,8 +119,13 @@ fn tensor(point: &[[u8; 21]]) -> Result<Vec<BinaryField162>, AkitaError> {
     Ok(weights)
 }
 
+/// Degree of the binary scalar ring `Z[Z]/(Z^162 + Z^81 + 1)`, whose residue
+/// field is [`BinaryField162`]. The parity, value and prime ring rows of a
+/// binary root are residuals in this ring.
+pub const BINARY_SCALAR_RING_DEGREE: usize = BinaryField162::DEGREE;
+
 /// Canonical integer lift of a binary scalar into the degree-162 scalar ring.
-pub fn binary_scalar_lift(value: BinaryField162) -> [i128; 162] {
+pub fn binary_scalar_lift(value: BinaryField162) -> [i128; BINARY_SCALAR_RING_DEGREE] {
     let [low, middle, high] = value.to_words();
     std::array::from_fn(|index| {
         let word = match index / 64 {

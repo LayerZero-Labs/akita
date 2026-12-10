@@ -25,6 +25,27 @@ use crate::{derive_public_matrix_prefix, AkitaSetupDescriptor};
 /// every ordinary A, B and compression ring degree must be at most this.
 pub const MIXED_ROOT_MAX_NATIVE_DEGREE: usize = 648;
 
+/// Largest degree in the ring-switch challenge of any row of a P64 binary
+/// root that authenticates no ordinary group. Its parity, value and prime ring
+/// rows are reduced residuals of the scalar ring and its B and D rows of the
+/// smaller digit commitment ring; its coefficient and prime reading rows do
+/// not read the challenge. No row of such a root evaluates a residual of the
+/// `X^648` trinomial at the challenge, so its grinding plan prices the
+/// challenge for this degree. A root with an ordinary group, and the generic
+/// `NativeRootRelation::ring_switch` compiler, keep
+/// [`MIXED_ROOT_MAX_NATIVE_DEGREE`].
+///
+/// The two constants follow two conventions: this one is the largest degree
+/// of a reduced residual, the scalar ring degree minus one, while
+/// [`MIXED_ROOT_MAX_NATIVE_DEGREE`] is the ring degree itself and so one above
+/// the largest degree of a reduced residual of that ring. Both are safe
+/// charges; the mixed one is loose by one.
+pub(crate) const PURE_P64_ROOT_MAX_NATIVE_DEGREE: usize = super::BINARY_SCALAR_RING_DEGREE - 1;
+
+// The B and D rows are residuals of the digit commitment ring, so the scalar
+// ring bounds every row only while it is the larger of the two.
+const _: () = assert!(super::BINARY_DIGIT_COMMITMENT_DEGREE <= super::BINARY_SCALAR_RING_DEGREE);
+
 /// Ring dimension of the ordinary B image that a mixed root authenticates.
 pub const MIXED_ROOT_ORDINARY_B_DIMENSION: usize = 64;
 

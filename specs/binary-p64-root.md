@@ -209,6 +209,11 @@ example's `binary-claim`, `binary-and-prime-claims` and
 | 2^23 | plus-ordinary | P128 | 84,613 | 295 | 1,049 | 13.1 | 5.17 | 174 |
 | 2^23 | plus-ordinary | P64 | 83,671 | 296 | 1,249 | 16.7 | 4.33 | 112 |
 
+The P64 rows of the two shapes without an ordinary group (`binary-claim` and
+`binary-and-prime-claims`, at `2^22` and `2^23` carriers) were measured before
+the ring-switch challenge of such a root was charged 161 in place of 648
+(see "Security accounting"), and their byte counts predate that charge.
+
 P64 proofs are 1.0 to 4.3 percent smaller, and P64 peak memory is 16 to 32
 percent lower on the prover and 10 to 47 percent lower on the verifier.
 At this load, the timing differences are within run-to-run noise.
@@ -702,8 +707,8 @@ It is not a whole-protocol security claim.
 | Event | Algebraic charge over E64 |
 | --- | --- |
 | Independent coefficient and other root relation batch | At most `1/e`, charged once for the common vector |
-| Conservative root ring switch | `648/e` |
-| Prime-polynomial check | `161/e`, already covered by the conservative root ring-switch charge |
+| Root ring switch | `161/e` for a root with one P64 binary group, whose rows all have degree at most 161 in alpha; `648/e` with an ordinary group in the same root |
+| Prime-polynomial check | `161/e`, already covered by the root ring-switch charge |
 | Other independent range/linear binding batches | Their actual independent batch losses over e |
 | Stage 1 range proof | Its actual stage degrees, round counts and interstage batching losses over e |
 | Fused Stage 2 with r rounds | `3r/e` |
@@ -728,8 +733,8 @@ Allocation: every root site is ground to a `2^-128` per-query rate against
 `|E| = p^2`, as the P128 root is against `|E| = P`. Each site takes the least
 `g` with `L * 2^128 <= p^2 * 2^g`. Because `p^2 < 2^128`, loss one needs one
 bit. The column-challenge entry keeps its `2^136` denominator (see below).
-The table is the level-0 plan that `binary_root_grinding_plan` returns for
-the `binary-and-prime-claims` fixture
+The table is the level-0 plan that `OpeningClaims::root_grinding_plan`
+returns for the `binary-and-prime-claims` fixture, the plan its proof uses
 (`scripts/binary-full-size.sh --plan-only --field p64`):
 
 | Site | Loss L | g at 2^10 | g at 2^22 |
@@ -737,7 +742,7 @@ the `binary-and-prime-claims` fixture
 | Fold response | 0 | 0 | 0 |
 | Column-challenge work (`2^136` denominator) | 2 at 2^10, 256 at 2^22 | 0 | 0 |
 | Fold challenge group | 0 | 0 | 0 |
-| Ring-switch alpha | 648 | 10 | 10 |
+| Ring-switch alpha | 161 | 8 | 8 |
 | Tau0 point | 21 at 2^10, 25 at 2^22 | 5 | 5 |
 | Tau1 point | 1 | 1 | 1 |
 | Stage 1 round (21 at 2^10, 25 at 2^22) | 5 | 3 | 3 |
@@ -745,9 +750,28 @@ the `binary-and-prime-claims` fixture
 | Stage 2 round (21 at 2^10, 25 at 2^22) | 3 | 2 | 2 |
 | Stage 3 round (19 at 2^10, 25 at 2^22) | 2 | 2 | 2 |
 
+An opening is planned by `OpeningClaims::root_grinding_plan`
+(`crates/akita-types/src/opening_claims/root_schedule.rs`). When its claims
+hold one P64 binary group and nothing else, as this fixture's do, that plan
+charges loss 161 and `g = 8` at the ring-switch site. With an ordinary group
+in the same root, whose rows may be residuals of rings of dimension up to
+648, the charge is loss 648 and `g = 10`; the public function
+`binary_root_grinding_plan` always charges 648. Every row of a root with one
+P64 binary group has degree at most
+161 in alpha: the parity, value and prime ring rows are reduced residuals of
+the degree-162 scalar ring, the B and D rows of the degree-64 digit ring, and
+the coefficient and prime reading rows do not read alpha
+(`PURE_P64_ROOT_MAX_NATIVE_DEGREE` in
+`crates/akita-types/src/binary/ordinary_root.rs`; the row degrees are tested
+in `crates/akita-types/src/binary/root_degree_tests.rs`). The other rows of
+the table are the same in both plans. `--plan-only` prints the plan of the
+claims its shape opens, the plan the proof of that shape uses: 161 and
+`g = 8` at this site for the `binary-claim` and `binary-and-prime-claims`
+shapes, 648 and `g = 10` for the shape with an ordinary group.
+
 The ordinary suffix is planned under the same order; a suffix planned under
-another order is rejected (`binary_root_grinding_plan` in
-`crates/akita-types/src/binary/grinding.rs`).
+another order is rejected (`OpeningClaims::root_grinding_plan`, through the
+plan builder in `crates/akita-types/src/binary/grinding.rs`).
 Two independent coefficient tests on the same fixed witness would give
 `1/e^2 < 2^-255` for that step if both are authenticated.
 Batching their results back to one scalar would restore a `1/e` bottleneck.
@@ -922,8 +946,9 @@ Closed in stage 6:
   `crates/akita-pcs/tests/binary_end_to_end/p64.rs`, which open the word and
   mixed shapes through the public grouped entry points.
 - Security allocation: every root site is ground to `2^-128` against
-  `|E| = p^2`, as for P128 (`binary_root_grinding_plan` in
-  `crates/akita-types/src/binary/grinding.rs`); see "Security accounting".
+  `|E| = p^2`, as for P128 (`OpeningClaims::root_grinding_plan`, through the
+  plan builder in `crates/akita-types/src/binary/grinding.rs`); see
+  "Security accounting".
 - B and D ranks: they are separate, each the least q64 rank for its own width
   (`BinaryFieldProfile::digit_commitment_rank` in
   `crates/akita-params/src/binary_setup.rs`).

@@ -417,3 +417,7 @@ impl BinaryRootPublic {
 #[cfg(test)]
 #[path = "reference_weights.rs"]
 pub(crate) mod reference;
+
+#[cfg(test)]
+#[path = "root_degree_tests.rs"]
+mod degree_tests;

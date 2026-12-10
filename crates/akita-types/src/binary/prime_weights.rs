@@ -7,7 +7,7 @@ use jolt_field::{ExtField, Field};
 
 use super::{
     BinaryScalarChallengeSource, BinarySourceDescriptor, PreparedBinaryScalarChallenges,
-    PrimePlaneManifest, ScalarChallengeSupport,
+    PrimePlaneManifest, ScalarChallengeSupport, BINARY_SCALAR_RING_DEGREE,
 };
 use crate::native_root_relation::{
     weigh_units, NativeRootWeights, ProfileBuilder, RootEq, RootWeightFamily, SegmentLanes,
@@ -59,7 +59,7 @@ pub fn prime_plane_relation_weights<F: Field, E: ExtField<F>>(
             plane_segment,
             checked::product([manifest.planes().len(), columns]),
             manifest.field_profile().prime_plane_digits(),
-            RelationPolynomial::plus_trinomial(162)?,
+            RelationPolynomial::plus_trinomial(BINARY_SCALAR_RING_DEGREE)?,
         ),
     ] {
         let shape = repacking

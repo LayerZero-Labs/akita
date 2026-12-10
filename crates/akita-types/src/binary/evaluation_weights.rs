@@ -10,7 +10,7 @@ use jolt_field::Field;
 
 use super::{
     binary_scalar_lift, BinaryEvaluationBounds, BinarySourceDescriptor, BinaryTerminalClaim,
-    BINARY_PARITY_CARRY_DIGITS, BINARY_VALUE_CARRY_DIGITS,
+    BINARY_PARITY_CARRY_DIGITS, BINARY_SCALAR_RING_DEGREE, BINARY_VALUE_CARRY_DIGITS,
 };
 use crate::native_root_relation::{
     weigh_units, NativeRootWeights, ProfileBuilder, RootEq, RootWeightFamily, SegmentLanes,
@@ -161,7 +161,8 @@ impl BinaryTerminalClaim {
                 .ok_or(AkitaError::InvalidProof)?;
             if shape.elements != elements
                 || shape.digits != digits
-                || shape.geometry.polynomial() != RelationPolynomial::plus_trinomial(162)?
+                || shape.geometry.polynomial()
+                    != RelationPolynomial::plus_trinomial(BINARY_SCALAR_RING_DEGREE)?
                 || shape.geometry.coordinate_plane_count() != 1
             {
                 return Err(AkitaError::InvalidProof);
