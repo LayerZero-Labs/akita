@@ -21,10 +21,15 @@ use crate::{ProverChannel, VerifierChannel};
 mod channel;
 mod digest;
 mod nonce;
+mod private;
 mod site;
 pub use channel::ProofChannel;
 pub use digest::{field_digest, receive_field_digest, send_field_digest, FIELD_DIGEST_BYTES};
 pub use nonce::{nonce_encoded_len, nonce_max_bytes, receive_nonce, send_nonce, NonceAtom};
+pub use private::{
+    exchange_extension_group, exchange_public_extension_group, extension_slots, public_extensions,
+    receive_field_group, send_field_group, PrivateProofChannel,
+};
 
 /// Proof channel and proof-stream format version, named by [`PROTOCOL_TAG`].
 ///
@@ -677,127 +682,6 @@ where
     Ok(())
 }
 
-/// Absorb a fixed-count group of public extension-field values.
-pub fn public_extensions<F, E, S>(
-    state: &mut S,
-    site: ProtocolSiteId,
-    values: &[E],
-) -> Result<(), AkitaError>
-where
-    F: Field + CanonicalEncoding,
-    E: ExtField<F>,
-    S: ProofChannel,
-{
-    let record = group_record(
-        site,
-        ProtocolMessageKind::PublicValue,
-        values.len().checked_mul(E::DEGREE),
-        F::NUM_BYTES,
-    );
-    let record = state.guard(record)?;
-    state.context(record);
-    state.public(&encode_atoms(
-        values
-            .iter()
-            .map(|&value| ExtensionAtom::<F, E>::new(value)),
-    ));
-    Ok(())
-}
-
-/// Emit a fixed-count group of canonical base-field proof atoms.
-pub fn send_field_group<F: CanonicalEncoding>(
-    state: &mut ProverChannel,
-    site: ProtocolSiteId,
-    values: &[F],
-) -> Result<(), AkitaError> {
-    prover_context(
-        state,
-        group_record(
-            site,
-            ProtocolMessageKind::ProofAtoms,
-            Some(values.len()),
-            F::NUM_BYTES,
-        )?,
-    );
-    send_atoms(state, values.iter().map(|&value| FieldAtom::new(value)));
-    Ok(())
-}
-
-/// Receive a schedule-fixed group of canonical base-field proof atoms.
-pub fn receive_field_group<F: CanonicalEncoding>(
-    state: &mut VerifierChannel<'_>,
-    site: ProtocolSiteId,
-    value_count: usize,
-) -> Result<Vec<F>, AkitaError> {
-    let record = group_record(
-        site,
-        ProtocolMessageKind::ProofAtoms,
-        Some(value_count),
-        F::NUM_BYTES,
-    );
-    let record = state.guard(record)?;
-    verifier_context(state, record);
-    let atoms = receive_atoms::<FieldAtom<F>>(state, value_count)?;
-    Ok(atoms.into_iter().map(FieldAtom::into_inner).collect())
-}
-
-/// Allocate `count` zeroed extension slots for an in-place exchange.
-///
-/// # Errors
-///
-/// Returns [`AkitaError::InvalidProof`] when the allocation cannot be
-/// reserved; a verifier transcript is rejected.
-pub fn extension_slots<E: Field, S: ProofChannel>(
-    state: &mut S,
-    count: usize,
-) -> Result<Vec<E>, AkitaError> {
-    let mut values = Vec::new();
-    let reserved = values
-        .try_reserve_exact(count)
-        .map_err(|_| AkitaError::InvalidProof);
-    state.guard(reserved)?;
-    values.resize(count, E::zero());
-    Ok(values)
-}
-
-/// Exchange a schedule-fixed group of extension-field proof values in place.
-///
-/// The prover emits `values`; the verifier overwrites them with the received
-/// atoms. The group length is public and comes from the schedule.
-///
-/// # Errors
-///
-/// Returns [`AkitaError::InvalidInput`] when the group record size overflows,
-/// or [`AkitaError::InvalidProof`] when the verifier cannot decode an atom.
-pub fn exchange_extension_group<F, E, S>(
-    state: &mut S,
-    site: ProtocolSiteId,
-    values: &mut [E],
-) -> Result<(), AkitaError>
-where
-    F: Field + CanonicalEncoding,
-    E: ExtField<F>,
-    S: ProofChannel,
-{
-    let record = group_record(
-        site,
-        ProtocolMessageKind::ProofAtoms,
-        values.len().checked_mul(E::DEGREE),
-        F::NUM_BYTES,
-    );
-    let record = state.guard(record)?;
-    state.context(record);
-    let mut atoms: Vec<ExtensionAtom<F, E>> = values
-        .iter()
-        .map(|&value| ExtensionAtom::new(value))
-        .collect();
-    state.exchange(&mut atoms)?;
-    for (value, atom) in values.iter_mut().zip(atoms) {
-        *value = atom.into_inner();
-    }
-    Ok(())
-}
-
 /// Draw one challenge message of `count` field elements at `site`.
 ///
 /// The whole message shares one bias budget: Jolt's codec for `E` squeezes a
@@ -891,7 +775,7 @@ pub fn verifier_context(_state: &mut VerifierChannel<'_>, record: ProtocolContex
 #[cfg(feature = "prover")]
 pub struct FoldPreview {
     state: ProverChannel,
-    nonce: u32,
+    counter: u32,
     work: Option<FoldWork>,
 }
 
@@ -900,7 +784,7 @@ pub struct FoldPreview {
 /// argument bytes the work sent.
 #[cfg(feature = "prover")]
 pub struct FoldWork {
-    nonce: u32,
+    counter: u32,
     start: [u8; 32],
     sponge: crate::TranscriptSponge,
     argument: Vec<u8>,
@@ -919,7 +803,7 @@ impl FoldWork {
     /// The fold-response nonce this work follows.
     #[must_use]
     pub const fn nonce(&self) -> u32 {
-        self.nonce
+        self.counter
     }
 
     /// Carry the work to the live channel, which has just sent the same
@@ -954,10 +838,29 @@ impl FoldWork {
 
 #[cfg(feature = "prover")]
 impl FoldPreview {
-    /// Copy the public state and absorb one candidate nonce's word, as the
-    /// live channel will when it sends the nonce.
+    /// Copy the public state and absorb one candidate counter's word, as the
+    /// live channel will when it sends the counter.
     #[must_use]
-    pub fn new(state: &ProverChannel, nonce: u32) -> Self {
+    pub fn new(state: &ProverChannel, counter: u32) -> Self {
+        let mut preview = Self::detached(state, counter);
+        preview
+            .state
+            .public_message_as(&NonceAtom::new(counter), |atom| atom.word());
+        preview
+    }
+
+    /// Copy the public state for a one-shot fold response, which sends no
+    /// nonce: its counter is 0 and nothing is absorbed before the proof of
+    /// work.
+    ///
+    /// Extension seam: zero knowledge (akita#120). Only a run with `nonce_bits = 0`
+    /// previews this way, and `main` schedules none.
+    #[must_use]
+    pub fn one_shot(state: &ProverChannel) -> Self {
+        Self::detached(state, 0)
+    }
+
+    fn detached(state: &ProverChannel, counter: u32) -> Self {
         // The preview draws no private randomness and its sponge is replaced
         // by the live one, so it takes a fixed seed instead of OS entropy and
         // derives the session identifier once.
@@ -965,11 +868,9 @@ impl FoldPreview {
         let mut detached =
             ProverChannel::new_with_seed(&PREVIEW_SESSION, &BytesMsg(Vec::new()), [0; 32]);
         detached.duplex_sponge_state = state.duplex_sponge_state.clone();
-        let mut state = detached;
-        state.public_message_as(&NonceAtom::new(nonce), |nonce| nonce.word());
         Self {
-            state,
-            nonce,
+            state: detached,
+            counter,
             work: None,
         }
     }
@@ -992,7 +893,7 @@ impl FoldPreview {
         jolt_transcript::ProverTranscript::grind(&mut self.state, bits)
             .map_err(|_| AkitaError::InvalidSetup("fold preview proof of work failed".into()))?;
         self.work = Some(FoldWork {
-            nonce: self.nonce,
+            counter: self.counter,
             start,
             sponge: self.state.duplex_sponge_state.clone(),
             argument: self.state.narg_string().to_vec(),

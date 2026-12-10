@@ -83,6 +83,8 @@ jobs:
           scripts/check-rust-version.sh
       - name: Crate dependency hygiene
         run: |
+          scripts/check-crate-deps.sh akita-error
+          scripts/check-crate-deps.sh akita-types
           scripts/check-crate-deps.sh akita-verifier
           scripts/check-crate-deps.sh akita-prover
           scripts/check-crate-deps.sh akita-cpu-backend

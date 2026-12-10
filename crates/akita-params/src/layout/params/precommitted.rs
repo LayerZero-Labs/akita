@@ -415,38 +415,9 @@ impl GroupOpenPhaseParams {
                 "certified opening basis must dominate the precommitted outer basis".to_string(),
             ));
         }
-        let expected_a_width = self
-            .profile
-            .blocks
-            .positions_per_block
-            .checked_mul(self.profile.inner.digits.num_digits)
-            .ok_or_else(|| AkitaError::InvalidSetup("precommitted A width overflow".to_string()))?;
-        let inner_ring_dimension = self.profile.inner.matrix.ring_dimension();
-        let outer_ring_dimension = self.profile.outer.matrix.ring_dimension();
-        if outer_ring_dimension == 0 || !inner_ring_dimension.is_multiple_of(outer_ring_dimension) {
-            return Err(AkitaError::InvalidSetup(
-                "precommitted A-native source rings do not decompose into B-native subcolumns"
-                    .to_string(),
-            ));
-        }
-        let expected_b_width = crate::CommitmentSliceGeometry::try_new(
-            self.profile.outer_slice_count,
-            self.profile.blocks.live_blocks,
-            self.profile.group.num_polynomials(),
-            self.profile.inner.matrix.output_rank(),
-            self.profile.outer.digits.num_digits,
-            inner_ring_dimension,
-            outer_ring_dimension,
-        )?
-        .physical_input_width();
-        if self.profile.inner.matrix.input_width() != expected_a_width
-            || self.profile.outer.matrix.input_width() != expected_b_width
-        {
-            return Err(AkitaError::InvalidSetup(
-                "precommitted A/B keys do not match frozen ranks, bounds, or digit depths"
-                    .to_string(),
-            ));
-        }
+        // A/B ring-dimension divisibility and exact physical widths (including
+        // B randomness via `profile.derive_slice_geometry`) are already checked
+        // by `self.profile.validate(field_bits)` above.
         if let Ok(mut entries) = VALIDATED.try_lock() {
             // A concurrent call may have stored an equal value since the lookup.
             if !entries.iter().flatten().any(|entry| entry == self) {
