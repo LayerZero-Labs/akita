@@ -35,7 +35,7 @@ pub struct FusedSumcheckInstance<F> {
     /// Active length `N_aux <= 2^nu_aux` of Group 1 (`[aux]`); indices `[N_aux, 2^nu_aux)` are zero-checked.
     pub active_aux_len: usize,
     /// Claimed exact squared Euclidean norm `B_z = ||z||_2^2 < q`.
-    pub b_z: u128,
+    pub sum_sq_z: u128,
     /// Claimed clear structured projection output `y_Pi = Pi z` (length `projection_plan.num_outputs()`).
     pub y_pi: Vec<i64>,
     /// Batched affine linear target `b_eta`.
@@ -113,7 +113,7 @@ impl<F: Field> FusedSumcheckInstance<F> {
                 "projection and sumcheck characteristics differ".into(),
             ));
         }
-        if self.b_z >= modulus || self.b_z > self.projection_plan.h_z_bound() {
+        if self.sum_sq_z >= modulus || self.sum_sq_z > self.projection_plan.h_z_bound() {
             return Err(AkitaError::InvalidProof);
         }
         Ok(())
@@ -127,7 +127,7 @@ impl<F: Field> FusedSumcheckInstance<F> {
             .iter()
             .zip(self.y_pi.iter())
             .fold(F::zero(), |acc, (&l, &y)| acc + l * F::from_i64(y));
-        F::from_u128(self.b_z) + proj_dot + self.gamma_lin * self.b_eta
+        F::from_u128(self.sum_sq_z) + proj_dot + self.gamma_lin * self.b_eta
     }
 }
 

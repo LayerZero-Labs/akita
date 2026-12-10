@@ -77,7 +77,7 @@ impl Projection {
         let active_fibers = z.len().div_ceil(r0);
         let coeffs0 = core0.expand_coeffs();
 
-        let (mut current, b_z, max_abs) =
+        let (mut current, sum_sq_z, max_abs) =
             run_layer0_i32(backend, &coeffs0, rows0, r0, fibers, active_fibers, z);
 
         if u64::from(max_abs) > plan.z_abs_cap() {
@@ -109,7 +109,7 @@ impl Projection {
         }
         debug_assert_eq!(remaining, 1);
         debug_assert_eq!(current.len(), plan.num_outputs());
-        Ok((current, b_z))
+        Ok((current, sum_sq_z))
     }
 }
 
@@ -216,10 +216,10 @@ fn run_layer0_i32(
     #[cfg(not(feature = "parallel"))]
     let chunk_results: Vec<_> = (0..num_chunks).map(process_chunk).collect();
 
-    let mut b_z_total = 0u128;
+    let mut sum_sq_z_total = 0u128;
     let mut max_abs_total = 0u32;
-    for (f_start, len, local, b_z_chunk, max_abs_chunk) in chunk_results {
-        b_z_total += b_z_chunk;
+    for (f_start, len, local, sum_sq_z_chunk, max_abs_chunk) in chunk_results {
+        sum_sq_z_total += sum_sq_z_chunk;
         if max_abs_chunk > max_abs_total {
             max_abs_total = max_abs_chunk;
         }
@@ -228,7 +228,7 @@ fn run_layer0_i32(
         }
     }
 
-    (out, b_z_total, max_abs_total)
+    (out, sum_sq_z_total, max_abs_total)
 }
 
 /// Execute a dense `i64 -> i64` ternary layer across all groups.
@@ -348,14 +348,14 @@ mod tests {
             cur = next_layer;
             remaining = next;
         }
-        let b_z: u128 = z
+        let sum_sq_z: u128 = z
             .iter()
             .map(|&v| {
                 let a = u128::from(v.unsigned_abs());
                 a * a
             })
             .sum();
-        (cur, b_z)
+        (cur, sum_sq_z)
     }
 
     fn deterministic_z(len: usize, cap: i32, seed: u64) -> Vec<i32> {

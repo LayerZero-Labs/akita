@@ -117,7 +117,7 @@ fn standalone_zk_proof_wire_bytes(
     let pad_cm_b = p.pad_commitment.payload.len() * f_bytes;
     let masked_claims_b = (p.masked_evals.len() + p.masked_auxiliary.len()) * f_bytes;
     let prefix_b = p.masked_prefix_narg.len();
-    let sigma_b = p.akita_zk_proof.sigma.cm_t_d.len() * f_bytes
+    let sigma_b = p.akita_zk_proof.sigma.cm_t_fm.len() * f_bytes
         + 32
         + usize::from(p.akita_zk_proof.sigma.rho_pow_nonce.is_some()) * 8;
     let c = &p.akita_zk_proof.completion;
@@ -464,8 +464,9 @@ fn bench_case(num_vars: usize, num_polys: usize, cut_level: u32, alpha: u32, rin
         &pad_layout,
     )
     .unwrap();
-    let v_len = SigmaWitnessLayout::required_v_len(Some(&geometry), &pad_params).unwrap();
-    let required = required_zk_shared_matrix_elements(Some(&geometry), &pad_params, v_len).unwrap();
+    let first_msg_len = SigmaWitnessLayout::required_v_len(Some(&geometry), &pad_params).unwrap();
+    let required =
+        required_zk_shared_matrix_elements(Some(&geometry), &pad_params, first_msg_len).unwrap();
     let expanded = if zk_setup.expanded.shared_matrix().num_field_elements() >= required {
         Arc::clone(&zk_setup.expanded)
     } else {
@@ -486,7 +487,8 @@ fn bench_case(num_vars: usize, num_polys: usize, cut_level: u32, alpha: u32, rin
     )
     .unwrap();
     let first_msg = FirstMessageCommitSetup::<_, 128, 32, 16, 6, FIRST_MSG_SLICES>::from_expanded(
-        expanded, v_len,
+        expanded,
+        first_msg_len,
     )
     .unwrap();
     let wit_layout =

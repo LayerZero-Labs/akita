@@ -83,9 +83,9 @@ fn check_sigma<
     layout.operand_pads = vec![PadIndex(0), PadIndex(2)];
     let pad_setup =
         PadCommitmentSetup::<B, E, D1, D2, N>::for_layout([0x11u8; 32], 256, 3, &layout).unwrap();
-    let v_len = SigmaWitnessLayout::compute_v_len(None, &pad_setup);
+    let first_msg_len = SigmaWitnessLayout::compute_first_msg_len(None, &pad_setup);
     let first_msg_setup =
-        FirstMessageCommitSetup::<B, D, D1, D2, N, S>::new([0x22u8; 32], v_len).unwrap();
+        FirstMessageCommitSetup::<B, D, D1, D2, N, S>::new([0x22u8; 32], first_msg_len).unwrap();
     let wit_layout = SigmaWitnessLayout::compute(None, &pad_setup, &first_msg_setup).unwrap();
 
     let mut rng = ChaCha20Rng::from_seed([0x33u8; 32]);
@@ -183,10 +183,12 @@ fn parallel_sigma_linear_map_matches_sequential() {
     pad_layout.operand_pads = vec![PadIndex(0), PadIndex(1)];
     let pad_setup = PadCommitmentSetup::<F>::for_layout([0x51; 32], 128, 2, &pad_layout).unwrap();
     assert!(pad_setup.params().total_cols > 16);
-    let v_len = SigmaWitnessLayout::compute_v_len(None, &pad_setup);
-    let first_message =
-        FirstMessageCommitSetup::<_, 128, 32, 16, 6, FIRST_MSG_SLICES>::new([0x52; 32], v_len)
-            .unwrap();
+    let first_msg_len = SigmaWitnessLayout::compute_first_msg_len(None, &pad_setup);
+    let first_message = FirstMessageCommitSetup::<_, 128, 32, 16, 6, FIRST_MSG_SLICES>::new(
+        [0x52; 32],
+        first_msg_len,
+    )
+    .unwrap();
     let layout = SigmaWitnessLayout::compute(None, &pad_setup, &first_message).unwrap();
     let coords: Vec<i32> = (0..layout.n_z)
         .map(|i| (i as i32).wrapping_mul(1_234_567) >> 3)

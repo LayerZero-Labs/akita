@@ -169,12 +169,12 @@ pub struct SigmaWitnessLayout {
     pub f_b_len: usize,
     /// Scalar length of `f_p` (`rank_p * d_p`).
     pub f_p_len: usize,
-    /// Total length of `V = (f_A || f_B || f_p || E_0 || E_1 || h)`.
-    pub v_len: usize,
-    /// Offset of `Bin(V)` inside `[aux]` (always `0`).
-    pub bin_v_offset: usize,
-    /// Length of `Bin(V)` inside `[aux]` (`128 * v_len`).
-    pub bin_v_len: usize,
+    /// Total length of `first_msg = (f_A || f_B || f_p || e0 || e1 || e2)`.
+    pub first_msg_len: usize,
+    /// Offset of `Bin(first_msg)` inside `[aux]` (always `0`).
+    pub bin_first_msg_offset: usize,
+    /// Length of `Bin(first_msg)` inside `[aux]` (`128 * first_msg_len`).
+    pub bin_first_msg_len: usize,
     /// Offset of `Bin(theta)` inside `[aux]`.
     pub bin_theta_offset: usize,
     /// Length of `Bin(theta)` inside `[aux]` (`128 * 63 = 8064`).
@@ -191,12 +191,12 @@ pub struct SigmaWitnessLayout {
     pub xi_p1_len: usize,
     /// Length of `xi_{p,2}` inside `xi_p`.
     pub xi_p2_len: usize,
-    /// Offset of `xi_D` inside `[aux]`.
-    pub xi_d_offset: usize,
-    /// Length of `xi_{D,1}` inside `xi_D`.
-    pub xi_d1_len: usize,
-    /// Length of `xi_{D,2}` inside `xi_D`.
-    pub xi_d2_len: usize,
+    /// Offset of `xi_fm` inside `[aux]`.
+    pub xi_fm_offset: usize,
+    /// Length of `xi_{fm,1}` inside `xi_fm`.
+    pub xi_fm1_len: usize,
+    /// Length of `xi_{fm,2}` inside `xi_fm`.
+    pub xi_fm2_len: usize,
     /// Total active length `N_aux` of Group 1 (`[aux]`).
     pub n_aux: usize,
     /// Log2 domain size `nu_aux >= 10` for Group 1 (`[aux]`).
@@ -264,29 +264,29 @@ impl SigmaWitnessLayout {
 
         let f_p_len = pad_setup.params().image_len;
         let claim_extension_degree = pad_setup.params().claim_extension_degree();
-        let v_len = Self::compute_v_len(residual, pad_setup);
-        if first_msg_setup.v_len() != v_len {
+        let first_msg_len = Self::compute_first_msg_len(residual, pad_setup);
+        if first_msg_setup.first_msg_len() != first_msg_len {
             return Err(AkitaError::InvalidSetup(format!(
-                "first_msg_setup v_len {} disagrees with layout v_len {v_len}",
-                first_msg_setup.v_len()
+                "first_msg_setup first_msg_len {} disagrees with layout first_msg_len {first_msg_len}",
+                first_msg_setup.first_msg_len()
             )));
         }
 
         let field_bits = usize::try_from(F::MODULUS_BITS)
             .map_err(|_| AkitaError::InvalidSetup("field bit width overflow".into()))?;
-        let bin_v_offset = 0usize;
-        debug_assert!(bin_v_offset.is_multiple_of(S * D));
-        let bin_v_len = v_len * field_bits;
-        let bin_theta_offset = bin_v_offset + bin_v_len;
+        let bin_first_msg_offset = 0usize;
+        debug_assert!(bin_first_msg_offset.is_multiple_of(S * D));
+        let bin_first_msg_len = first_msg_len * field_bits;
+        let bin_theta_offset = bin_first_msg_offset + bin_first_msg_len;
         let bin_theta_len = QUOTIENT_THETA_LEN * claim_extension_degree * field_bits;
         let xi_res_offset = bin_theta_offset + bin_theta_len;
         let xi_p_offset = xi_res_offset + xi_a1_len + xi_a2_len;
         let xi_p1_len = pad_setup.compression().xi1_len();
         let xi_p2_len = pad_setup.compression().xi2_len();
-        let xi_d_offset = xi_p_offset + xi_p1_len + xi_p2_len;
-        let xi_d1_len = first_msg_setup.compression().xi1_len();
-        let xi_d2_len = first_msg_setup.compression().xi2_len();
-        let n_aux = xi_d_offset + xi_d1_len + xi_d2_len;
+        let xi_fm_offset = xi_p_offset + xi_p1_len + xi_p2_len;
+        let xi_fm1_len = first_msg_setup.compression().xi1_len();
+        let xi_fm2_len = first_msg_setup.compression().xi2_len();
+        let n_aux = xi_fm_offset + xi_fm1_len + xi_fm2_len;
 
         let nu_aux = aux_domain_exponent(n_aux)?;
 
@@ -311,9 +311,9 @@ impl SigmaWitnessLayout {
             f_a_len,
             f_b_len,
             f_p_len,
-            v_len,
-            bin_v_offset,
-            bin_v_len,
+            first_msg_len,
+            bin_first_msg_offset,
+            bin_first_msg_len,
             bin_theta_offset,
             bin_theta_len,
             xi_res_offset,
@@ -322,38 +322,38 @@ impl SigmaWitnessLayout {
             xi_p_offset,
             xi_p1_len,
             xi_p2_len,
-            xi_d_offset,
-            xi_d1_len,
-            xi_d2_len,
+            xi_fm_offset,
+            xi_fm1_len,
+            xi_fm2_len,
             n_aux,
             nu_aux,
         })
     }
 
-    /// Offset of `E_0` inside `V` (in field elements).
+    /// Offset of `e0` inside `first_msg` (in field elements).
     #[inline]
     #[must_use]
-    pub const fn v_e0_offset(&self) -> usize {
+    pub const fn e0_offset(&self) -> usize {
         self.f_a_len + self.f_b_len + self.f_p_len
     }
 
-    /// Offset of `E_1` inside `V` (in field elements).
+    /// Offset of `e1` inside `first_msg` (in field elements).
     #[inline]
     #[must_use]
-    pub const fn v_e1_offset(&self) -> usize {
-        self.v_e0_offset() + self.claim_extension_degree * CHALLENGE_RING_DIM
+    pub const fn e1_offset(&self) -> usize {
+        self.e0_offset() + self.claim_extension_degree * CHALLENGE_RING_DIM
     }
 
-    /// Offset of `h` inside `V` (in field elements).
+    /// Offset of `e2` inside `first_msg` (in field elements).
     #[inline]
     #[must_use]
-    pub const fn v_h_offset(&self) -> usize {
-        self.v_e1_offset() + self.claim_extension_degree * CHALLENGE_RING_DIM
+    pub const fn e2_offset(&self) -> usize {
+        self.e1_offset() + self.claim_extension_degree * CHALLENGE_RING_DIM
     }
 
-    /// Compute `v_len` directly from `(residual, pad_setup)` before constructing [`FirstMessageCommitSetup`].
+    /// Compute `first_msg_len` directly from `(residual, pad_setup)` before constructing [`FirstMessageCommitSetup`].
     #[must_use]
-    pub fn compute_v_len<
+    pub fn compute_first_msg_len<
         F: Field + CanonicalEncoding,
         E,
         const D1: usize,
@@ -410,8 +410,8 @@ impl SigmaWitnessLayout {
 pub struct SigmaProofMessage<F> {
     /// Optional PoW nonce protecting `\rho` (length `ell` aggregation challenges).
     pub rho_pow_nonce: Option<u64>,
-    /// Compressed first-message commitment `cm(t_D)` (16 field elements).
-    pub cm_t_d: Vec<F>,
+    /// Compressed first-message commitment `cm(t_fm)` (16 field elements).
+    pub cm_t_fm: Vec<F>,
     /// 32-byte accepted attempt nonce `n` passing the 1-bit work gate `W = 0`.
     pub attempt_nonce: [u8; 32],
 }

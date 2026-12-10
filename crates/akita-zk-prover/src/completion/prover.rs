@@ -214,19 +214,21 @@ pub fn build_prover_linear_weights<
         let (residual_dst, compression_dst) =
             compression_dst.split_at_mut(layout.xi_p_offset - layout.xi_res_offset);
         let (pad_dst, first_cm_dst) =
-            compression_dst.split_at_mut(layout.xi_d_offset - layout.xi_p_offset);
+            compression_dst.split_at_mut(layout.xi_fm_offset - layout.xi_p_offset);
         #[cfg_attr(feature = "parallel", allow(unused_mut))]
         let mut build_first = move || -> Result<(), AkitaError> {
             // --- Group 1 ([aux]) weights ---
-            // 1. Bin(V): G_1^T v_weights + A_D^T w_ad.
-            let g1_v =
-                TwoLevelBinaryCompression::<B, D1, D2, N>::apply_g1_transpose(&batch.v_weights)?;
-            let w_ad = &batch.eta_w[rows.ad_start..rows.ad_start + layout.first_msg_image_len];
-            let ad_t = apply_base_adjoint(w_ad, |w| first_msg_setup.eval_a_d_transpose(w))?;
-            for ((dst, &gv), &av) in first_dst[..layout.bin_v_len]
+            // 1. Bin(first_msg): G_1^T first_msg_weights + A_fm^T w_a_fm.
+            let g1_v = TwoLevelBinaryCompression::<B, D1, D2, N>::apply_g1_transpose(
+                &batch.first_msg_weights,
+            )?;
+            let w_a_fm = &batch.eta_w
+                [rows.a_fm_rows_start..rows.a_fm_rows_start + layout.first_msg_image_len];
+            let a_fm_t = apply_base_adjoint(w_a_fm, |w| first_msg_setup.eval_a_fm_transpose(w))?;
+            for ((dst, &gv), &av) in first_dst[..layout.bin_first_msg_len]
                 .iter_mut()
                 .zip(g1_v.iter())
-                .zip(ad_t.iter())
+                .zip(a_fm_t.iter())
             {
                 *dst += gv + av;
             }
@@ -302,9 +304,9 @@ pub fn build_prover_linear_weights<
                 Some((
                     first_msg_setup.compression(),
                     first_cm_dst,
-                    &batch.xi_d1_g1_weights[..],
-                    rows.xi_d_l1_start,
-                    rows.xi_d_l2_start,
+                    &batch.xi_fm1_g1_weights[..],
+                    rows.xi_fm_l1_start,
+                    rows.xi_fm_l2_start,
                 )),
             ];
             #[cfg(feature = "parallel")]
@@ -405,8 +407,8 @@ where
     let t1 = Instant::now();
     let seed_pi = derive_32_byte_seed::<F, _>(transcript)?;
     let projection = akita_projection::Projection::sample(params.projection_plan, seed_pi);
-    let (y_pi, b_z) = projection.project_and_l2_sq_i32(&sigma_out.z)?;
-    let proj_resp = ProjectionResponse::new(y_pi, b_z);
+    let (y_pi, sum_sq_z) = projection.project_and_l2_sq_i32(&sigma_out.z)?;
+    let proj_resp = ProjectionResponse::new(y_pi, sum_sq_z);
     let packed_projection = proj_resp.encode_packed(&params.projection_plan)?;
     transcript.append_bytes(&packed_projection);
     timings.projection_ns = t1.elapsed().as_nanos() as u64;
@@ -526,7 +528,7 @@ where
         residual_setup,
         residual_cm,
         pad_cm_payload,
-        &sigma_out.message.cm_t_d,
+        &sigma_out.message.cm_t_fm,
         &sigma_out.quadratic,
         &sigma_out.challenge,
         alpha_eval,
@@ -554,7 +556,7 @@ where
         active_z_len: layout.n_z,
         nu_aux,
         active_aux_len: layout.n_aux,
-        b_z: proj_resp.b_z,
+        sum_sq_z: proj_resp.sum_sq_z,
         y_pi: proj_resp.y,
         b_eta: batch.b_eta,
         lambda,

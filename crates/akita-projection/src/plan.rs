@@ -455,7 +455,7 @@ pub struct ProjectionPlan {
     m_cap: u64,
     q_z_upper: u128,
     elem_bits: u32,
-    b_z_bits: u32,
+    sum_sq_z_bits: u32,
     layer_det_abs_bounds: [i64; MAX_LAYERS],
 }
 
@@ -743,7 +743,7 @@ impl ProjectionPlan {
         //    y_{g,j} in [-m_cap, +m_cap] -> u = y + m_cap in 0..=(2 * m_cap) (range size 2 * m_cap + 1).
         let elem_range = 2u128 * m_cap_u128 + 1;
         let elem_bits = u128::BITS - elem_range.leading_zeros();
-        let b_z_bits = (u128::BITS - h_z_bound.leading_zeros()).max(1);
+        let sum_sq_z_bits = (u128::BITS - h_z_bound.leading_zeros()).max(1);
 
         Ok(Self {
             modulus,
@@ -758,7 +758,7 @@ impl ProjectionPlan {
             m_cap,
             q_z_upper,
             elem_bits,
-            b_z_bits,
+            sum_sq_z_bits,
             layer_det_abs_bounds,
         })
     }
@@ -889,18 +889,18 @@ impl ProjectionPlan {
         self.elem_bits
     }
 
-    /// Minimal canonical bit width for `b_z ∈ 0..=H_z`.
+    /// Minimal canonical bit width for `sum_sq_z ∈ 0..=H_z`.
     #[inline]
     #[must_use]
-    pub const fn b_z_bits(&self) -> u32 {
-        self.b_z_bits
+    pub const fn sum_sq_z_bits(&self) -> u32 {
+        self.sum_sq_z_bits
     }
 
     /// Exact total packed bit count for `(y_Pi, B_z)`.
     #[inline]
     #[must_use]
     pub const fn packed_response_bits(&self) -> usize {
-        self.num_outputs() * (self.elem_bits as usize) + (self.b_z_bits as usize)
+        self.num_outputs() * (self.elem_bits as usize) + (self.sum_sq_z_bits as usize)
     }
 
     /// Exact canonical packed byte length for `(y_Pi, B_z)`.

@@ -8,8 +8,8 @@ fn q64_ext2_real_pcs_pad_only_alpha_13_and_16() {
         let layout = PadLayout::new(1, 0).unwrap();
         let params =
             PadCommitmentParams::new(Q64Ext2Profile::MODULUS_PROFILE, 256, 6, &layout).unwrap();
-        let v_len = SigmaWitnessLayout::required_v_len(None, &params).unwrap();
-        let required = required_zk_shared_matrix_elements(None, &params, v_len).unwrap();
+        let first_msg_len = SigmaWitnessLayout::required_v_len(None, &params).unwrap();
+        let required = required_zk_shared_matrix_elements(None, &params, first_msg_len).unwrap();
         let seed = [0xc3; 32];
         let expanded =
             Arc::new(AkitaExpandedSetup::<B>::derive_stream(seed.into(), required).unwrap());
@@ -17,9 +17,11 @@ fn q64_ext2_real_pcs_pad_only_alpha_13_and_16() {
             PadCommitmentSetup::<B, E, 64, 32, 4>::from_expanded(expanded.clone(), params, vec![])
                 .unwrap()
         };
-        let first =
-            FirstMessageCommitSetup::<B, 64, 64, 32, 4>::from_expanded(expanded.clone(), v_len)
-                .unwrap();
+        let first = FirstMessageCommitSetup::<B, 64, 64, 32, 4>::from_expanded(
+            expanded.clone(),
+            first_msg_len,
+        )
+        .unwrap();
         let shape = SigmaWitnessLayout::compute(None, &pad(), &first).unwrap();
         let bounds = |alpha| {
             SigmaParams::from_bounds::<Q64Ext2Profile>(

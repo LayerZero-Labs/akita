@@ -12,14 +12,14 @@ pub fn eval_verifier_linear_weights<
     const D2: usize,
     const N: usize,
     const S: usize,
-    const AD: usize,
+    const A_FM: usize,
 >(
     batch: &AffineBatchWeights<F>,
     layout: &SigmaWitnessLayout,
     pad_setup: &PadCommitmentSetup<B, F, D1, D2, N>,
     residual_setup: Option<&ResidualCommitmentSetup<B, D1, D2, N>>,
     residual_cm: Option<&ResidualCommitment<B, F>>,
-    first_msg_setup: &FirstMessageCommitSetup<B, AD, D1, D2, N, S>,
+    first_msg_setup: &FirstMessageCommitSetup<B, A_FM, D1, D2, N, S>,
     quadratic: &CompiledResidualQuadratic<F>,
     challenge: &SparseChallenge,
     r_z: &[F],
@@ -141,19 +141,27 @@ pub fn eval_verifier_linear_weights<
     }
 
     // --- Group 1 ([aux]) MLE at r_aux ---
-    // 1. Bin(V): G_1^T v_weights + A_D^T w_ad.
-    a_aux_eval += eval_g1_transpose_mle_le::<B, _>(layout.bin_v_offset, &batch.v_weights, r_aux);
+    // 1. Bin(first_msg): G_1^T first_msg_weights + A_fm^T w_a_fm.
+    a_aux_eval += eval_g1_transpose_mle_le::<B, _>(
+        layout.bin_first_msg_offset,
+        &batch.first_msg_weights,
+        r_aux,
+    );
     if shared.is_none() {
-        let w_ad = &batch.eta_w[rows.ad_start..rows.ad_start + layout.first_msg_image_len];
-        a_aux_eval +=
-            first_msg_setup.eval_a_d_transpose_mle_le(w_ad, layout.bin_v_offset, r_aux)?;
+        let w_a_fm =
+            &batch.eta_w[rows.a_fm_rows_start..rows.a_fm_rows_start + layout.first_msg_image_len];
+        a_aux_eval += first_msg_setup.eval_a_fm_transpose_mle_le(
+            w_a_fm,
+            layout.bin_first_msg_offset,
+            r_aux,
+        )?;
     }
 
     // 2. Bin(theta): G_1^T theta_weights.
     a_aux_eval +=
         eval_g1_transpose_mle_le::<B, _>(layout.bin_theta_offset, &batch.theta_weights, r_aux);
 
-    // 3. Compression chains (xi_res, xi_p, xi_D).
+    // 3. Compression chains (xi_res, xi_p, xi_fm).
     let mut eval_chain = |comp: &TwoLevelBinaryCompression<B, D1, D2, N>,
                           base_offset: usize,
                           xi1_g1_w: &[F],
@@ -190,10 +198,10 @@ pub fn eval_verifier_linear_weights<
     )?;
     eval_chain(
         first_msg_setup.compression(),
-        layout.xi_d_offset,
-        &batch.xi_d1_g1_weights,
-        rows.xi_d_l1_start,
-        rows.xi_d_l2_start,
+        layout.xi_fm_offset,
+        &batch.xi_fm1_g1_weights,
+        rows.xi_fm_l1_start,
+        rows.xi_fm_l2_start,
     )?;
 
     Ok((a_z_eval, a_aux_eval))
@@ -211,7 +219,7 @@ pub fn verify_completion<
     F,
     T,
     Pcs,
-    const AD: usize,
+    const A_FM: usize,
     const D1: usize,
     const D2: usize,
     const N: usize,
@@ -219,12 +227,12 @@ pub fn verify_completion<
 >(
     quadratic: &CompiledResidualQuadratic<F>,
     challenge: &SparseChallenge,
-    cm_t_d_payload: &[B],
+    cm_t_fm_payload: &[B],
     pad_setup: &PadCommitmentSetup<B, F, D1, D2, N>,
     pad_cm_payload: &[B],
     residual_setup: Option<&ResidualCommitmentSetup<B, D1, D2, N>>,
     residual_cm: Option<&ResidualCommitment<B, F>>,
-    first_msg_setup: &FirstMessageCommitSetup<B, AD, D1, D2, N, S>,
+    first_msg_setup: &FirstMessageCommitSetup<B, A_FM, D1, D2, N, S>,
     layout: &SigmaWitnessLayout,
     params: &SigmaParams,
     pcs: &Pcs,
@@ -339,7 +347,7 @@ where
         residual_setup,
         residual_cm,
         pad_cm_payload,
-        cm_t_d_payload,
+        cm_t_fm_payload,
         quadratic,
         challenge,
         alpha_eval,
@@ -354,7 +362,7 @@ where
         active_z_len: layout.n_z,
         nu_aux,
         active_aux_len: layout.n_aux,
-        b_z: proj_resp.b_z,
+        sum_sq_z: proj_resp.sum_sq_z,
         y_pi: proj_resp.y,
         b_eta: batch.b_eta,
         lambda,

@@ -2,7 +2,7 @@
 //!
 //! Each projection coordinate `y_{g,j} ∈ [-m_cap, +m_cap]` (with `m_cap = floor(sqrt(C_z))`)
 //! is offset-encoded as `u = (y_{g,j} + m_cap) ∈ 0..=(2 * m_cap)` in `plan.elem_bits()`
-//! LSB-first bits, followed immediately by `b_z ∈ 0..=H_z` in `plan.b_z_bits()` LSB-first
+//! LSB-first bits, followed immediately by `sum_sq_z ∈ 0..=H_z` in `plan.sum_sq_z_bits()` LSB-first
 //! bits, padded to the final byte boundary with mandatory zero bits.
 //!
 //! [`ProjectionResponse::decode_packed`] fails closed with [`AkitaError::InvalidProof`] on:
@@ -10,7 +10,7 @@
 //! - non-zero trailing padding bits,
 //! - any coordinate exceeding `floor(sqrt(C_z))`,
 //! - any group squared norm `sum_j y_{g,j}^2 > C_z`, or
-//! - `b_z > H_z`.
+//! - `sum_sq_z > H_z`.
 
 use akita_error::AkitaError;
 
@@ -22,20 +22,20 @@ pub struct ProjectionResponse {
     /// Projected coordinates `y_Pi = Pi z`, laid out `[group][output]` (`plan.num_outputs()`).
     pub y: Vec<i64>,
     /// Exact squared Euclidean norm `B_z = sum_a z_a^2`.
-    pub b_z: u128,
+    pub sum_sq_z: u128,
 }
 
 impl ProjectionResponse {
     /// Construct a new [`ProjectionResponse`] without running verification checks.
     #[must_use]
-    pub fn new(y: Vec<i64>, b_z: u128) -> Self {
-        Self { y, b_z }
+    pub fn new(y: Vec<i64>, sum_sq_z: u128) -> Self {
+        Self { y, sum_sq_z }
     }
 
     /// Run all fail-fast verifier integer checks on `(y_Pi, B_z)`:
     ///
     /// 1. `y.len() == plan.num_outputs()`
-    /// 2. `b_z <= plan.h_z_bound()`
+    /// 2. `sum_sq_z <= plan.h_z_bound()`
     /// 3. For every coordinate, `|y_{g,j}| <= plan.m_cap()` (`floor(sqrt(C_z))`)
     /// 4. For every group `g`, `sum_j y_{g,j}^2 <= plan.c_z_cap()`
     ///
@@ -46,7 +46,7 @@ impl ProjectionResponse {
         if self.y.len() != plan.num_outputs() {
             return Err(AkitaError::InvalidProof);
         }
-        if self.b_z > plan.h_z_bound() {
+        if self.sum_sq_z > plan.h_z_bound() {
             return Err(AkitaError::InvalidProof);
         }
         let m_cap = plan.m_cap();
@@ -81,13 +81,13 @@ impl ProjectionResponse {
         self.verify(plan)?;
         let m_cap = i128::from(plan.m_cap());
         let elem_bits = plan.elem_bits();
-        let b_z_bits = plan.b_z_bits();
+        let sum_sq_z_bits = plan.sum_sq_z_bits();
         let mut writer = BitWriter::with_capacity_bytes(plan.packed_response_bytes());
         for &coord in &self.y {
             let shifted = (i128::from(coord) + m_cap) as u128;
             writer.write_bits(shifted, elem_bits);
         }
-        writer.write_bits(self.b_z, b_z_bits);
+        writer.write_bits(self.sum_sq_z, sum_sq_z_bits);
         let bytes = writer.finish();
         debug_assert_eq!(bytes.len(), plan.packed_response_bytes());
         Ok(bytes)
@@ -99,7 +99,7 @@ impl ProjectionResponse {
     ///
     /// Returns [`AkitaError::InvalidProof`] on wrong byte length, non-zero
     /// trailing padding bits, out-of-range coordinates, group norm violations,
-    /// or `b_z > H_z`.
+    /// or `sum_sq_z > H_z`.
     pub fn decode_packed(plan: &ProjectionPlan, bytes: &[u8]) -> Result<Self, AkitaError> {
         if bytes.len() != plan.packed_response_bytes() {
             return Err(AkitaError::InvalidProof);
@@ -115,7 +115,7 @@ impl ProjectionResponse {
         }
 
         let elem_bits = plan.elem_bits();
-        let b_z_bits = plan.b_z_bits();
+        let sum_sq_z_bits = plan.sum_sq_z_bits();
         let m_cap_u128 = u128::from(plan.m_cap());
         let max_shifted = 2u128 * m_cap_u128;
         let m_cap_i128 = i128::from(plan.m_cap());
@@ -132,8 +132,8 @@ impl ProjectionResponse {
             let coord = i64::try_from(signed).map_err(|_| AkitaError::InvalidProof)?;
             y.push(coord);
         }
-        let b_z = reader.read_bits(b_z_bits);
-        let resp = Self { y, b_z };
+        let sum_sq_z = reader.read_bits(sum_sq_z_bits);
+        let resp = Self { y, sum_sq_z };
         resp.verify(plan)?;
         Ok(resp)
     }
@@ -289,7 +289,7 @@ mod tests {
         for _ in 1..plan.num_outputs() {
             writer.write_bits(u128::from(plan.m_cap()), plan.elem_bits());
         }
-        writer.write_bits(0, plan.b_z_bits());
+        writer.write_bits(0, plan.sum_sq_z_bits());
         let raw = writer.finish();
         assert_eq!(
             ProjectionResponse::decode_packed(&plan, &raw),
@@ -315,7 +315,7 @@ mod tests {
         for &coord in &y {
             writer.write_bits((i128::from(coord) + m_cap_i128) as u128, plan.elem_bits());
         }
-        writer.write_bits(0, plan.b_z_bits());
+        writer.write_bits(0, plan.sum_sq_z_bits());
         let raw = writer.finish();
         assert_eq!(
             ProjectionResponse::decode_packed(&plan, &raw),
@@ -325,7 +325,7 @@ mod tests {
 
     #[test]
     fn rejects_b_z_exceeding_h_z_bound() {
-        // Choose H_z = (1 << 66) + 7 so H_z + 1 fits in b_z_bits = 67.
+        // Choose H_z = (1 << 66) + 7 so H_z + 1 fits in sum_sq_z_bits = 67.
         let h_z = (1u128 << 66) + 7;
         let plan = ProjectionPlan::select(22, h_z, 73_000_000, 40).unwrap();
         let bad = ProjectionResponse::new(vec![0i64; plan.num_outputs()], h_z + 1);
@@ -336,7 +336,7 @@ mod tests {
         for _ in 0..plan.num_outputs() {
             writer.write_bits(m_cap_u128, plan.elem_bits());
         }
-        writer.write_bits(h_z + 1, plan.b_z_bits());
+        writer.write_bits(h_z + 1, plan.sum_sq_z_bits());
         let raw = writer.finish();
         assert_eq!(
             ProjectionResponse::decode_packed(&plan, &raw),

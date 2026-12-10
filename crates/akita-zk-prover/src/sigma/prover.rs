@@ -31,7 +31,7 @@ pub struct SigmaTimings {
     pub response_ns: u64,
 }
 
-/// Compute `f = N * v_full` (`f_A || f_B || f_p`) on a full Group-0 vector `v_full: &[i32]`.
+/// Compute `f = opening_matrix * v_full` (`f_A || f_B || f_p`) on a full Group-0 vector `v_full: &[i32]`.
 pub fn apply_linear_map_n_i32<
     F: Field + CanonicalEncoding,
     E: jolt_field::ExtField<F>,
@@ -95,7 +95,7 @@ pub fn apply_linear_map_n_i32<
 /// Output of [`prove_sigma`]: accepted wire message, derived public state, and
 /// unexpanded Group 0 (`[z]`) + binary Group 1 (`[aux]`) witnesses for completion.
 pub struct SigmaProverOutput<F: Field + CanonicalEncoding, E: Field = F> {
-    /// Wire proof fragment (`rho_pow_nonce`, `cm(t_D)`, `attempt_nonce`).
+    /// Wire proof fragment (`rho_pow_nonce`, `cm(t_fm)`, `attempt_nonce`).
     pub message: SigmaProofMessage<F>,
     /// Compiled residual quadratic `Q_\mu` for the drawn `\rho`.
     pub quadratic: CompiledResidualQuadratic<E>,
@@ -107,8 +107,8 @@ pub struct SigmaProverOutput<F: Field + CanonicalEncoding, E: Field = F> {
     pub aux: SharedCompletionCoordinates<i8>,
     /// Exact polynomial quotient `\theta` (`deg <= 62`, 63 coefficients).
     pub theta: [E; QUOTIENT_THETA_LEN],
-    /// First-message witness `V = (f, E_0, E_1, h)`.
-    pub v_first_msg: Vec<F>,
+    /// First-message witness `first_msg = (f, e0, e1, e2)`.
+    pub first_msg: Vec<F>,
     /// Number of attempts executed before acceptance (`1..=max_attempts`).
     pub attempts_used: usize,
     pub(crate) timings: SigmaTimings,
@@ -117,11 +117,11 @@ pub struct SigmaProverOutput<F: Field + CanonicalEncoding, E: Field = F> {
 impl<F: Field + CanonicalEncoding, E: Field> Drop for SigmaProverOutput<F, E> {
     fn drop(&mut self) {
         wipe_fields(&mut self.theta);
-        wipe_fields(&mut self.v_first_msg);
+        wipe_fields(&mut self.first_msg);
     }
 }
 
-/// Apply the same matrix to the disjoint strided slices of `Bin(V)`.
+/// Apply the same matrix to the disjoint strided slices of `Bin(first_msg)`.
 fn apply_sliced_first_message<
     F: Field + CanonicalEncoding,
     const D: usize,
@@ -131,24 +131,24 @@ fn apply_sliced_first_message<
     const S: usize,
 >(
     setup: &FirstMessageCommitSetup<F, D, D1, D2, N, S>,
-    bin_v: &[i8],
+    bin_first_msg: &[i8],
     slice: &mut [i8],
-    t_d: &mut [F],
+    t_fm: &mut [F],
 ) -> Result<(), AkitaError> {
-    if bin_v.len() != setup.bin_v_len() {
+    if bin_first_msg.len() != setup.bin_first_msg_len() {
         return Err(AkitaError::InvalidSize {
-            expected: setup.bin_v_len(),
-            actual: bin_v.len(),
+            expected: setup.bin_first_msg_len(),
+            actual: bin_first_msg.len(),
         });
     }
-    let matrix = setup.a_d_ntt();
-    for (s, output) in t_d.chunks_exact_mut(FIRST_MSG_RANK * D).enumerate() {
+    let matrix = setup.a_fm_ntt();
+    for (s, output) in t_fm.chunks_exact_mut(FIRST_MSG_RANK * D).enumerate() {
         let coords: &[i8] = if S == 1 {
-            bin_v
+            bin_first_msg
         } else {
             for (dest, src) in slice
                 .chunks_exact_mut(D)
-                .zip(bin_v.chunks_exact(D).skip(s).step_by(S))
+                .zip(bin_first_msg.chunks_exact(D).skip(s).step_by(S))
             {
                 dest.copy_from_slice(src);
             }
@@ -166,10 +166,10 @@ fn apply_sliced_first_message<
     Ok(())
 }
 
-/// Precomputes `h = Q_\mu(1, s)` and `L s = L r_p` once, then runs up to
+/// Precomputes `e2 = Q_\mu(1, s)` and `L s = L r_p` once, then runs up to
 /// `params.max_attempts` constant-time Gaussian + `Rej1` attempts using a
 /// non-mutating transcript oracle before committing only the accepted
-/// `(cm(t_D), attempt_nonce)` to `transcript`.
+/// `(cm(t_fm), attempt_nonce)` to `transcript`.
 ///
 /// # Errors
 ///
@@ -236,7 +236,7 @@ where
     let quadratic = CompiledResidualQuadratic::compile(relation, pad_setup, has_residual, &rho)?;
 
     let zero_r64 = CyclotomicRing::<E, CHALLENGE_RING_DIM>::zero();
-    let (s_i8, xs_one, ys_one, h_ring, l_s_ring, _residual_mle_s, valid_relation) =
+    let (s_i8, xs_one, ys_one, e2, l_s_ring, _residual_mle_s, valid_relation) =
         run_secret(|| -> Result<_, AkitaZkProverError> {
             // Assemble the exact full residual witness s (in i8 and i32 forms).
             let mut s_i8 = Zeroizing::new(vec![0i8; layout.n_z]);
@@ -275,7 +275,7 @@ where
             let s_i32 = Zeroizing::new(s_i8.iter().map(|&d| i32::from(d)).collect::<Vec<_>>());
 
             // Precompute witness-only R_64 quantities ONCE before the attempt loop:
-            //   h = Q_mu(1, s), L s = L r_p, X_p(1, s), Y_p(1, s).
+            //   e2 = Q_mu(1, s), L s = L r_p, X_p(1, s), Y_p(1, s).
             let one_r64 = CyclotomicRing::<E, CHALLENGE_RING_DIM>::one();
             let residual_mle_s = SecretRing(match (residual_setup, residual_commitment) {
                 (Some(a_setup), Some(a_cm)) => eval_residual_mle_r64_i32(
@@ -290,24 +290,24 @@ where
                 PadRingValues::new(pad_setup, &s_i32[layout.pad_offset..][..layout.pad_len]);
             let mut xs_one = SecretRings(Vec::with_capacity(quadratic.product_pairs.len()));
             let mut ys_one = SecretRings(Vec::with_capacity(quadratic.product_pairs.len()));
-            let mut h_ring = SecretRing(
-                CyclotomicRing::<E, CHALLENGE_RING_DIM>::from_coefficients({
+            let mut e2 = SecretRing(CyclotomicRing::<E, CHALLENGE_RING_DIM>::from_coefficients(
+                {
                     let mut c = [E::zero(); CHALLENGE_RING_DIM];
                     c[0] = quadratic.kappa_const;
                     c
-                }),
-            );
+                },
+            ));
             for pair in &quadratic.product_pairs {
                 let (x_s, y_s) = eval_pair_xy_r64(pair, one_r64, residual_mle_s.0, &pads_s);
                 let prod = SecretRing(super::ring::mul_r64(x_s, y_s));
-                h_ring.0 +=
+                e2.0 +=
                     CyclotomicRing::from_coefficients(prod.0.coefficients().map(|v| v * pair.mu));
                 xs_one.0.push(x_s);
                 ys_one.0.push(y_s);
             }
-            h_ring.0 += eval_lambda_tot_r64(&quadratic, residual_mle_s.0, &pads_s);
+            e2.0 += eval_lambda_tot_r64(&quadratic, residual_mle_s.0, &pads_s);
 
-            let valid_relation = h_ring.0.coefficients()[0].is_zero();
+            let valid_relation = e2.0.coefficients()[0].is_zero();
             let l_s_ring = SecretRing(CyclotomicRing::<E, CHALLENGE_RING_DIM>::from_coefficients(
                 *pad_opening.cross_term_image(),
             ));
@@ -315,7 +315,7 @@ where
                 s_i8,
                 xs_one,
                 ys_one,
-                h_ring,
+                e2,
                 l_s_ring,
                 residual_mle_s,
                 valid_relation,
@@ -357,13 +357,13 @@ where
     } else {
         Vec::new()
     });
-    let mut bin_v = Zeroizing::new(Vec::new());
+    let mut bin_first_msg = Zeroizing::new(Vec::new());
     let mut bin_slice = Zeroizing::new(if S == 1 {
         Vec::new()
     } else {
         vec![0i8; first_msg_setup.slice_cols() * D]
     });
-    let mut t_d = SecretFields::new(vec![
+    let mut t_fm = SecretFields::new(vec![
         F::zero();
         FirstMessageCommitSetup::<F, D, D1, D2, N, S>::IMAGE_LEN
     ]);
@@ -374,7 +374,7 @@ where
     let mut timings = SigmaTimings::default();
 
     'attempts: for attempt in 1..=params.max_attempts {
-        let (cm_t_d, attempt_secrets) = run_secret(|| -> Result<_, AkitaZkProverError> {
+        let (cm_t_fm, attempt_secrets) = run_secret(|| -> Result<_, AkitaZkProverError> {
             // 1. Sample y_priv ← D_sigma^{N_priv}, y_pub = 0.
             let sampler_timing = sampler.sample_into(&mut y_priv, &mut attempt_rng)?;
             timings.coins_ns += sampler_timing.coins_ns;
@@ -389,7 +389,7 @@ where
                 y_priv.as_slice()
             };
 
-            // 2. Compute f = N y, E_0 = L y + Q_mu(0, y), E_1 = L s + B_mu((1, s), (0, y)).
+            // 2. Compute f = opening_matrix * y, e0 = L y + Q_mu(0, y), e1 = L s + P_mu((1, s), (0, y)).
             let map_ns = &mut timings.map_ns;
             #[cfg_attr(feature = "parallel", allow(unused_mut))]
             let mut linear = || {
@@ -418,8 +418,8 @@ where
 
                 let pads_y =
                     PadRingValues::new(pad_setup, &y_full[layout.pad_offset..][..layout.pad_len]);
-                let mut e0_ring = SecretRing(l_y_ring);
-                let mut e1_ring = SecretRing(l_s_ring.0);
+                let mut e0 = SecretRing(l_y_ring);
+                let mut e1 = SecretRing(l_s_ring.0);
                 let mut xs = SecretRings(Vec::with_capacity(quadratic.product_pairs.len()));
                 let mut ys = SecretRings(Vec::with_capacity(quadratic.product_pairs.len()));
                 for (idx, pair) in quadratic.product_pairs.iter().enumerate() {
@@ -431,53 +431,54 @@ where
                         super::ring::mul_r64(xs_one.0[idx], y_y.0)
                             + super::ring::mul_r64(x_y.0, ys_one.0[idx]),
                     );
-                    e0_ring.0 += CyclotomicRing::from_coefficients(
+                    e0.0 += CyclotomicRing::from_coefficients(
                         q0_term.0.coefficients().map(|v| v * pair.mu),
                     );
-                    e1_ring.0 += CyclotomicRing::from_coefficients(
+                    e1.0 += CyclotomicRing::from_coefficients(
                         b_term.0.coefficients().map(|v| v * pair.mu),
                     );
                     xs.0.push(x_y.0);
                     ys.0.push(y_y.0);
                 }
-                e1_ring.0 += eval_lambda_tot_r64(&quadratic, residual_mle_y.0, &pads_y);
+                e1.0 += eval_lambda_tot_r64(&quadratic, residual_mle_y.0, &pads_y);
                 *quadratic_ns += start.elapsed().as_nanos() as u64;
 
-                Ok((e0_ring, e1_ring, residual_mle_y, xs, ys))
+                Ok((e0, e1, residual_mle_y, xs, ys))
             };
             #[cfg(feature = "parallel")]
             let (f, e) = rayon::join(linear, quadratic_terms);
             #[cfg(not(feature = "parallel"))]
             let (f, e) = (linear(), quadratic_terms());
             let f = f?;
-            let (e0_ring, e1_ring, residual_mle_y, xs, ys) = e?;
+            let (e0, e1, residual_mle_y, xs, ys) = e?;
 
-            // 3. Form V = (f, E_0, E_1, h), Bin(V), the sliced image t_D, and cm(t_D).
-            let mut v_first_msg = SecretFields::new(Vec::with_capacity(layout.v_len));
-            v_first_msg.extend_from_slice(&f);
-            for ring in [&e0_ring, &e1_ring, &h_ring] {
+            // 3. Form first_msg = (f, e0, e1, e2), Bin(first_msg), the sliced image t_fm, and cm(t_fm).
+            let mut first_msg = SecretFields::new(Vec::with_capacity(layout.first_msg_len));
+            first_msg.extend_from_slice(&f);
+            for ring in [&e0, &e1, &e2] {
                 for coeff in ring.0.coefficients() {
-                    v_first_msg.extend((0..E::DEGREE).map(|k| coeff.base_coefficient(k)));
+                    first_msg.extend((0..E::DEGREE).map(|k| coeff.base_coefficient(k)));
                 }
             }
-            debug_assert_eq!(v_first_msg.len(), layout.v_len);
+            debug_assert_eq!(first_msg.len(), layout.first_msg_len);
 
             let start = Instant::now();
-            super::ring::encode_negative_binary_bit_major_into(&v_first_msg, &mut bin_v)?;
+            super::ring::encode_negative_binary_bit_major_into(&first_msg, &mut bin_first_msg)?;
             timings.bin_ns += start.elapsed().as_nanos() as u64;
             let start = Instant::now();
-            apply_sliced_first_message(first_msg_setup, &bin_v, &mut bin_slice, &mut t_d)?;
-            let compressed_d = PreparedCompression(first_msg_setup.compression()).compress(&t_d)?;
+            apply_sliced_first_message(first_msg_setup, &bin_first_msg, &mut bin_slice, &mut t_fm)?;
+            let compressed_fm =
+                PreparedCompression(first_msg_setup.compression()).compress(&t_fm)?;
             timings.commit_ns += start.elapsed().as_nanos() as u64;
-            debug_assert_eq!(compressed_d.payload.len(), D2);
+            debug_assert_eq!(compressed_fm.payload.len(), D2);
 
             Ok((
-                compressed_d.payload,
+                compressed_fm.payload,
                 (
-                    e0_ring,
-                    e1_ring,
-                    v_first_msg,
-                    Zeroizing::new(compressed_d.witness),
+                    e0,
+                    e1,
+                    first_msg,
+                    Zeroizing::new(compressed_fm.witness),
                     residual_mle_y,
                     xs,
                     ys,
@@ -486,9 +487,9 @@ where
         })
         .map_err(|err| AkitaZkProverError::SecretPool(err.to_string()))??;
 
-        // Encode cm(t_D) once into the 288-byte trial buffer [cm(t_D) (256B) || nonce (32B)].
+        // Encode cm(t_fm) once into the 288-byte trial buffer [cm(t_fm) (256B) || nonce (32B)].
         let mut candidate = Zeroizing::new([0u8; 256 + 32]);
-        for (i, elem) in cm_t_d.iter().enumerate() {
+        for (i, elem) in cm_t_fm.iter().enumerate() {
             candidate[i * F::NUM_BYTES..(i + 1) * F::NUM_BYTES]
                 .copy_from_slice(elem.encode().as_ref());
         }
@@ -541,7 +542,7 @@ where
             let (
                 _e0_ring,
                 _e1_ring,
-                v_first_msg,
+                first_msg,
                 compression_witness,
                 _residual_mle_y,
                 mut xs,
@@ -670,7 +671,7 @@ where
                     c_sq.coefficients().map(|v| v * quadratic.kappa_const),
                 );
                 let h_rhs = SecretRing(
-                    (c_sq * h_ring.0 + c_ring * _e1_ring.0 + _e0_ring.0)
+                    (c_sq * e2.0 + c_ring * _e1_ring.0 + _e0_ring.0)
                         - l_z
                         - (c_ring * lam_z)
                         - kappa_c_sq,
@@ -682,7 +683,7 @@ where
                 debug_assert_eq!(mismatch, 0, "ring-product identity failed on accepted z!");
             }
 
-            // Pack Group 1 ([aux]) = Bin(V) || Bin(theta) || xi_res || xi_p || xi_D (all in {-1, 0}).
+            // Pack Group 1 ([aux]) = Bin(first_msg) || Bin(theta) || xi_res || xi_p || xi_fm (all in {-1, 0}).
             let theta_base = SecretFields::new(
                 theta
                     .iter()
@@ -691,7 +692,7 @@ where
             );
             let bin_theta = Zeroizing::new(encode_negative_binary_bit_major(&theta_base)?);
             let mut aux = Zeroizing::new(Vec::with_capacity(layout.n_aux));
-            aux.extend_from_slice(&bin_v);
+            aux.extend_from_slice(&bin_first_msg);
             aux.extend_from_slice(&bin_theta);
             if let Some(a_wit) = residual_witness {
                 aux.extend_from_slice(&a_wit.u_res_compression_witness);
@@ -700,15 +701,15 @@ where
             aux.extend_from_slice(&compression_witness);
             debug_assert_eq!(aux.len(), layout.n_aux);
 
-            Ok(Some((aux, theta, v_first_msg, (xs, ys))))
+            Ok(Some((aux, theta, first_msg, (xs, ys))))
         })
         .map_err(|err| AkitaZkProverError::SecretPool(err.to_string()))??;
         timings.response_ns += start.elapsed().as_nanos() as u64;
-        let Some((aux, theta, mut v_first_msg, response_pairs)) = accepted else {
+        let Some((aux, theta, mut first_msg, response_pairs)) = accepted else {
             continue;
         };
 
-        transcript.append_values(&cm_t_d);
+        transcript.append_values(&cm_t_fm);
         transcript.append(&attempt_nonce);
         let raw_commit = transcript
             .challenge_vector(3)
@@ -718,7 +719,7 @@ where
         return Ok(SigmaProverOutput {
             message: SigmaProofMessage {
                 rho_pow_nonce,
-                cm_t_d,
+                cm_t_fm,
                 attempt_nonce,
             },
             quadratic,
@@ -726,7 +727,7 @@ where
             z: z.into(),
             aux: aux.into(),
             theta: *theta,
-            v_first_msg: core::mem::take(&mut *v_first_msg),
+            first_msg: core::mem::take(&mut *first_msg),
             attempts_used: attempt,
             timings,
             response_pairs,
@@ -755,7 +756,7 @@ mod tests {
     >() {
         let setup = FirstMessageCommitSetup::<F, D, D1, D2, N, S>::new([17; 32], 24).unwrap();
         let mut rng = ChaCha20Rng::from_seed([19; 32]);
-        let x: Vec<_> = (0..setup.bin_v_len())
+        let x: Vec<_> = (0..setup.bin_first_msg_len())
             .map(|_| -((rng.next_u32() & 1) as i8))
             .collect();
         let cols = setup.slice_cols();
@@ -789,7 +790,7 @@ mod tests {
         let weights: Vec<_> = (0..image_len)
             .map(|_| F::from_u64(rng.next_u64()))
             .collect();
-        let adjoint = setup.eval_a_d_transpose(&weights).unwrap();
+        let adjoint = setup.eval_a_fm_transpose(&weights).unwrap();
         let x: Vec<_> = x
             .into_iter()
             .map(|digit| F::from_i64(i64::from(digit)))

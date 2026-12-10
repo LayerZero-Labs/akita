@@ -14,8 +14,8 @@ fn tampering_soundness_every_check_rejects() {
             &layout,
         )
         .unwrap();
-        let v_len = SigmaWitnessLayout::required_v_len(None, &params).unwrap();
-        let required = required_zk_shared_matrix_elements(None, &params, v_len).unwrap();
+        let first_msg_len = SigmaWitnessLayout::required_v_len(None, &params).unwrap();
+        let required = required_zk_shared_matrix_elements(None, &params, first_msg_len).unwrap();
         let expanded =
             Arc::new(AkitaExpandedSetup::<F>::derive_stream([0x71; 32].into(), required).unwrap());
         let pad_setup_p = PadCommitmentSetup::from_expanded(
@@ -27,7 +27,7 @@ fn tampering_soundness_every_check_rejects() {
         let first_msg =
             FirstMessageCommitSetup::<_, 128, 32, 16, 6, FIRST_MSG_SLICES>::from_expanded(
                 Arc::clone(&expanded),
-                v_len,
+                first_msg_len,
             )
             .unwrap();
         let wit_layout = SigmaWitnessLayout::compute(None, &pad_setup_p, &first_msg).unwrap();
@@ -123,9 +123,9 @@ fn tampering_soundness_every_check_rejects() {
         bad_pad_cm.payload[0] += F::one();
         assert!(try_verify(&bad_pad_cm, &relation, &honest_proof).is_err());
 
-        // 2. Tamper cm(t_D)
+        // 2. Tamper cm(t_fm)
         let mut p = honest_proof.clone();
-        p.sigma.cm_t_d[0] += F::one();
+        p.sigma.cm_t_fm[0] += F::one();
         assert!(try_verify(&pad_cm, &relation, &p).is_err());
 
         // 3. Tamper attempt_nonce
@@ -145,7 +145,7 @@ fn tampering_soundness_every_check_rejects() {
         )
         .unwrap();
         let mut p = honest_proof.clone();
-        let bad_bz_resp = ProjectionResponse::new(decoded.y.clone(), decoded.b_z + 1);
+        let bad_bz_resp = ProjectionResponse::new(decoded.y.clone(), decoded.sum_sq_z + 1);
         p.completion.packed_projection = bad_bz_resp
             .encode_packed(&sigma_params.projection_plan)
             .unwrap();
@@ -155,7 +155,7 @@ fn tampering_soundness_every_check_rejects() {
         let mut p = honest_proof.clone();
         let mut bad_y = decoded.y.clone();
         bad_y[0] += 1;
-        p.completion.packed_projection = ProjectionResponse::new(bad_y, decoded.b_z)
+        p.completion.packed_projection = ProjectionResponse::new(bad_y, decoded.sum_sq_z)
             .encode_packed(&sigma_params.projection_plan)
             .unwrap();
         assert!(try_verify(&pad_cm, &relation, &p).is_err());
@@ -252,7 +252,8 @@ fn tampering_soundness_every_check_rejects() {
             z[wit_layout.n_z] = 1; // illegal nonzero entry in zero-padding!
             aux[0] = -1;
             let seed_pi = [0x88u8; 32];
-            let (y_pi, b_z) = akita_projection::project_and_l2_sq_i32(&plan, seed_pi, &z).unwrap();
+            let (y_pi, sum_sq_z) =
+                akita_projection::project_and_l2_sq_i32(&plan, seed_pi, &z).unwrap();
             let nu = (plan.nu_z() as usize).max(nu_aux);
             let inst = FusedSumcheckInstance {
                 projection_plan: plan,
@@ -260,7 +261,7 @@ fn tampering_soundness_every_check_rejects() {
                 active_z_len: wit_layout.n_z,
                 nu_aux,
                 active_aux_len: wit_layout.n_aux,
-                b_z,
+                sum_sq_z,
                 y_pi,
                 b_eta: F::zero(),
                 lambda: vec![F::from_u64(3); plan.num_outputs()],
@@ -285,7 +286,7 @@ fn tampering_soundness_every_check_rejects() {
                 akita_projection::project_and_l2_sq_i32(&plan, seed_pi, &z).unwrap();
             let mut inst2 = inst;
             inst2.y_pi = y_pi2;
-            inst2.b_z = b_z2;
+            inst2.sum_sq_z = b_z2;
             let mut sc_tr2 = new_prover_channel(b"pad-violation-aux");
             let res2 = prove_fused_sumcheck(&inst2, &z, &aux, &[], &[], &mut sc_tr2);
             assert!(
@@ -309,8 +310,8 @@ fn statistical_independence_zk_two_distinct_witnesses() {
             &layout,
         )
         .unwrap();
-        let v_len = SigmaWitnessLayout::required_v_len(None, &params).unwrap();
-        let required = required_zk_shared_matrix_elements(None, &params, v_len).unwrap();
+        let first_msg_len = SigmaWitnessLayout::required_v_len(None, &params).unwrap();
+        let required = required_zk_shared_matrix_elements(None, &params, first_msg_len).unwrap();
         let expanded =
             Arc::new(AkitaExpandedSetup::<F>::derive_stream([0x91; 32].into(), required).unwrap());
         let pad_setup_p = PadCommitmentSetup::from_expanded(
@@ -322,7 +323,7 @@ fn statistical_independence_zk_two_distinct_witnesses() {
         let first_msg =
             FirstMessageCommitSetup::<_, 128, 32, 16, 6, FIRST_MSG_SLICES>::from_expanded(
                 Arc::clone(&expanded),
-                v_len,
+                first_msg_len,
             )
             .unwrap();
         let wit_layout = SigmaWitnessLayout::compute(None, &pad_setup_p, &first_msg).unwrap();

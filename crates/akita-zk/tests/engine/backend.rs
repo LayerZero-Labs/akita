@@ -41,8 +41,8 @@ fn standalone_sigma_transcript_rejects_residual_mutations() {
     prover.append_bytes(SIGMA_TRANSCRIPT_DOMAIN);
     let rho_pow_nonce = prover.public_grind(aggregation_rho_pow_bits(ell)).unwrap();
     let _: Vec<F> = prover.challenge_vector(ell).unwrap();
-    let cm_t_d = vec![F::zero(); COMPRESSED_PAYLOAD_LEN];
-    prover.append_values(&cm_t_d);
+    let cm_t_fm = vec![F::zero(); COMPRESSED_PAYLOAD_LEN];
+    prover.append_values(&cm_t_fm);
 
     let verify = |residual, message: &SigmaProofMessage<F>| {
         let mut verifier = new_verifier_channel(domain, &[]);
@@ -73,7 +73,7 @@ fn standalone_sigma_transcript_rejects_residual_mutations() {
         }
         let message = SigmaProofMessage {
             rho_pow_nonce,
-            cm_t_d: cm_t_d.clone(),
+            cm_t_fm: cm_t_fm.clone(),
             attempt_nonce,
         };
         assert!(verify(&residual, &message).is_ok());

@@ -10,7 +10,7 @@ pub struct SigmaVerifierState<F: Field> {
 }
 
 /// Replay and verify the Fiat-Shamir transcript steps of the $\Sigma$-protocol
-/// (`\rho`, PoW check, `cm(t_D)`, 1-bit work gate `W = 0`, and challenge `c`)
+/// (`\rho`, PoW check, `cm(t_fm)`, 1-bit work gate `W = 0`, and challenge `c`)
 /// over a [`CheckedTranscript`].
 ///
 /// # Errors
@@ -29,9 +29,9 @@ where
     E: jolt_field::ExtField<F> + Encoding,
     T: FieldTranscript<E> + CheckedTranscript,
 {
-    if message.cm_t_d.len() != D2 {
+    if message.cm_t_fm.len() != D2 {
         return Err(ZkError::InvalidRelation {
-            reason: "compressed cm(t_D) payload length mismatch",
+            reason: "compressed cm(t_fm) payload length mismatch",
         });
     }
 
@@ -47,8 +47,8 @@ where
         .map_err(|_| ZkError::ChallengeRejected)?;
     let quadratic = CompiledResidualQuadratic::compile(relation, pad_setup, has_residual, &rho)?;
 
-    // 2. Absorb cm(t_D) and attempt_nonce; verify 1-bit work gate W == 0 and decode c.
-    transcript.append_values(&message.cm_t_d);
+    // 2. Absorb cm(t_fm) and attempt_nonce; verify 1-bit work gate W == 0 and decode c.
+    transcript.append_values(&message.cm_t_fm);
     transcript.append(&message.attempt_nonce);
     let raw = transcript
         .challenge_vector(3)

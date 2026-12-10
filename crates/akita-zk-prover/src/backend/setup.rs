@@ -47,7 +47,7 @@ pub fn prepare_prover<
         prepare_compression(pad.compression());
     };
     let prepare_first = || {
-        first.a_d_ntt();
+        first.a_fm_ntt();
         prepare_compression(first.compression());
     };
     let prepare_residual = || {

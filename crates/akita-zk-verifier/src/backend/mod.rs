@@ -136,7 +136,7 @@ where
         verify_completion(
             &v_sigma.quadratic,
             &v_sigma.challenge,
-            &proof.sigma.cm_t_d,
+            &proof.sigma.cm_t_fm,
             setup.pad_setup(),
             &pad_commitment.payload,
             setup.residual_setup(),

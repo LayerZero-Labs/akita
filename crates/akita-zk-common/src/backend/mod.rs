@@ -15,7 +15,7 @@ pub type AkitaZkField = Prime128Offset6A23801F;
 /// Complete serialized Whiteout residual proof (`\Sigma`-protocol + two-group clear completion).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AkitaZkProof<F, C, P, E = F> {
-    /// $\Sigma$-protocol wire message (`rho_pow_nonce`, `cm(t_D)`, `attempt_nonce`).
+    /// $\Sigma$-protocol wire message (`rho_pow_nonce`, `cm(t_fm)`, `attempt_nonce`).
     pub sigma: SigmaProofMessage<F>,
     /// Unexpanded two-group clear completion proof.
     pub completion: CompletionProof<E, C, P>,

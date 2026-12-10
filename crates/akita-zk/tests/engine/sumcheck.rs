@@ -122,10 +122,10 @@ fn build_honest_fused_fixture(
     let plan = ProjectionPlan::select(nu_z, h_z_bound, 1000, 40).unwrap();
     let seed_pi = [seed_byte.wrapping_add(1); 32];
     let projection = Projection::sample(plan, seed_pi);
-    let (y_pi, b_z) = projection
+    let (y_pi, sum_sq_z) = projection
         .project_and_l2_sq_i32(&z[..active_z_len])
         .unwrap();
-    assert_eq!(b_z, b_z_exact);
+    assert_eq!(sum_sq_z, b_z_exact);
 
     let mut a_z_lin = vec![F::zero(); dom_z];
     for slot in &mut a_z_lin[..active_z_len] {
@@ -158,7 +158,7 @@ fn build_honest_fused_fixture(
         active_z_len,
         nu_aux,
         active_aux_len,
-        b_z,
+        sum_sq_z,
         y_pi,
         b_eta,
         lambda,
@@ -275,10 +275,10 @@ fn fused_sumcheck_negative_tampering_checks() {
     // Even if the cheater updates B_z and y_Pi to match the padded z, the canonical
     // zero-padding check inside A_z catches the nonzero padding entry!
     let proj = Projection::sample(instance.projection_plan, instance.seed_pi);
-    let (y_pi_bad, b_z_bad) = proj.project_and_l2_sq_i32(&z_pad_bad).unwrap();
+    let (y_pi_bad, sum_sq_z_bad) = proj.project_and_l2_sq_i32(&z_pad_bad).unwrap();
     let mut inst_pad_bad = instance.clone();
     inst_pad_bad.y_pi = y_pi_bad;
-    inst_pad_bad.b_z = b_z_bad;
+    inst_pad_bad.sum_sq_z = sum_sq_z_bad;
     let mut p_tr2 = new_prover_channel(b"akita-zk-tamper-2");
     assert!(prove_fused_sumcheck(
         &inst_pad_bad,
@@ -316,7 +316,7 @@ fn fused_sumcheck_negative_tampering_checks() {
 
     // (4) Tamper B_z by 1 -> verifier rejects!
     let mut inst_bz = instance.clone();
-    inst_bz.b_z += 1;
+    inst_bz.sum_sq_z += 1;
     let mut v_tr4 = new_verifier_channel(b"akita-zk-tamper-v", p_tr.narg_string());
     assert_eq!(
         verify_fused_sumcheck(&inst_bz, &proof, &mut v_tr4, |r_z, r_aux| {
@@ -402,7 +402,7 @@ fn bench_phase2a_m4_max_timings() {
         let projection = Projection::sample(plan, seed_pi);
 
         let t2 = Instant::now();
-        let (y_pi, b_z) = projection.project_and_l2_sq_i32(&z).unwrap();
+        let (y_pi, sum_sq_z) = projection.project_and_l2_sq_i32(&z).unwrap();
         let dt_proj = t2.elapsed();
 
         let aux: Vec<i8> = (0..active_aux)
@@ -422,7 +422,7 @@ fn bench_phase2a_m4_max_timings() {
             active_z_len: active_z,
             nu_aux,
             active_aux_len: active_aux,
-            b_z,
+            sum_sq_z,
             y_pi,
             b_eta: F::zero(),
             lambda,
@@ -469,7 +469,7 @@ fn q64_fused_sumcheck_authenticates_extension_claims() {
     let z = [3, -7, 2];
     let aux = [-1, 0, -1];
     let seed_pi = [0x41; 32];
-    let (y_pi, b_z) = Projection::sample(plan, seed_pi)
+    let (y_pi, sum_sq_z) = Projection::sample(plan, seed_pi)
         .project_and_l2_sq_i32(&z)
         .unwrap();
     let w = E::new(Base::from_u64(19), Base::from_u64(11));
@@ -479,7 +479,7 @@ fn q64_fused_sumcheck_authenticates_extension_claims() {
         active_z_len: z.len(),
         nu_aux: 2,
         active_aux_len: aux.len(),
-        b_z,
+        sum_sq_z,
         y_pi,
         b_eta: w * E::from_u64(3),
         lambda: vec![w; plan.num_outputs()],

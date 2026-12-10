@@ -287,8 +287,9 @@ fn run_standalone<
     // 2. Build Whiteout setups + real Akita completion harness.
     let pad_params =
         PadCommitmentParams::new(P::MODULUS_PROFILE, 256, pad_rank, &pad_layout).unwrap();
-    let v_len = SigmaWitnessLayout::required_v_len(Some(&geometry), &pad_params).unwrap();
-    let required = required_zk_shared_matrix_elements(Some(&geometry), &pad_params, v_len).unwrap();
+    let first_msg_len = SigmaWitnessLayout::required_v_len(Some(&geometry), &pad_params).unwrap();
+    let required =
+        required_zk_shared_matrix_elements(Some(&geometry), &pad_params, first_msg_len).unwrap();
     let expanded = if setup.expanded.shared_matrix().num_field_elements() >= required {
         Arc::clone(&setup.expanded)
     } else {
@@ -317,7 +318,8 @@ fn run_standalone<
     )
     .unwrap();
     let first_msg =
-        FirstMessageCommitSetup::<F, D, D1, D2, N, NS>::from_expanded(expanded, v_len).unwrap();
+        FirstMessageCommitSetup::<F, D, D1, D2, N, NS>::from_expanded(expanded, first_msg_len)
+            .unwrap();
     let wit_layout =
         SigmaWitnessLayout::compute(Some(&residual_setup_p), &pad_setup_p, &first_msg).unwrap();
     // Exact honest s_priv_l2_sq upper bound: w_k digits in [-2^(b-1), 2^(b-1)), t_hat/r_res/s_p in [-8, 7].

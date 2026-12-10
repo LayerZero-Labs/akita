@@ -5,16 +5,16 @@
 //! specification:
 //!
 //! 1. **Combine (`\rho \in \mathbb{F}_q^\ell`)**: assigns distinct nonzero
-//!    binary labels to every `ProductRow`, `AffineRow`, and scalarity row
+//!    binary labels `id_i` to each `ProductRow`, `AffineRow`, and scalarity row
 //!    `\ct(X^{-r} P_x) = 0` (`1 <= r < 64`), reserving `0^\ell` for `\ct(g)`,
 //!    draws `\rho` under Whiteout's local 128-bit PoW policy, and forms the
 //!    homogeneous `R_64`-quadratic `Q_\mu(u, s)`.
 //! 2. **Commit + Challenge + Staged `Rej1` Attempt Loop**: samples private
 //!    Gaussian mask `y_priv ← D_\sigma^{N_priv}` (`y_pub = 0`), computes
-//!    `f = N y`, `E_0 = L y + Q_\mu(0, y)`, `E_1 = L s + B_\mu((1, s), (0, y))`,
-//!    binds `V = (f, E_0, E_1, h)` by applying the same matrix `A_D'` to
-//!    each strided slice of `Bin(V)` and compressing the concatenated image
-//!    to `cm(t_D)`, queries the 1-bit work-gated `R_64`
+//!    `f = opening_matrix * y`, `e0 = L y + Q_\mu(0, y)`, `e1 = L s + P_\mu((1, s), (0, y))`,
+//!    binds `first_msg = (f, e0, e1, e2)` by applying the same matrix `A_fm'` to
+//!    each strided slice of `Bin(first_msg)` and compressing the concatenated image
+//!    to `cm(t_fm)`, queries the 1-bit work-gated `R_64`
 //!    `(31, 11)` challenge `c` (`\Gamma_op <= 18`) via a non-mutating trial
 //!    oracle, and evaluates constant-time `Rej1` on `z_priv = y_priv + c s_priv`
 //!    before forming `z_pub = c s_pub`, the exact polynomial quotient `\theta`,
@@ -41,10 +41,10 @@ use crate::pad_commit::{
 };
 use crate::sumcheck::{MAX_FUSED_SUMCHECK_VARS, MAX_PRODUCT_SUMCHECK_VARS};
 
-/// Native ring dimension for the binding first-message matrix `A_D`.
+/// Native ring dimension for the binding first-message matrix `A_fm`.
 pub const FIRST_MSG_RING_DIM: usize = 128;
 
-/// Module-SIS output rank for `A_D` (`2 × R_128` -> 256 field elements, 169-bit ADPS16 SIS
+/// Module-SIS output rank for `A_fm` (`2 × R_128` -> 256 field elements, 169-bit ADPS16 SIS
 /// for `{-1, 0, 1}` differences).
 pub const FIRST_MSG_RANK: usize = 2;
 

@@ -80,10 +80,10 @@ pub fn compute_aggregation_ell<F: Field>(
     Ok(ell)
 }
 
-fn eval_label_mu<F: Field>(rho: &[F], label: usize) -> F {
+fn eval_label_mu<F: Field>(rho: &[F], id_i: usize) -> F {
     let mut acc = F::one();
     for (bit, &r) in rho.iter().enumerate() {
-        if ((label >> bit) & 1) == 1 {
+        if ((id_i >> bit) & 1) == 1 {
             acc *= r;
         }
     }

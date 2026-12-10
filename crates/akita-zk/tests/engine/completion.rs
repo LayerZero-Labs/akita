@@ -235,9 +235,9 @@ fn check_completion<
     let pad_setup =
         PadCommitmentSetup::<B, F, D1, D2, N>::for_layout([0x41u8; 32], ring_dim, rank_p, &layout)
             .unwrap();
-    let v_len = SigmaWitnessLayout::compute_v_len(None, &pad_setup);
+    let first_msg_len = SigmaWitnessLayout::compute_first_msg_len(None, &pad_setup);
     let first_msg_setup =
-        FirstMessageCommitSetup::<B, D, D1, D2, N, S>::new([0x42u8; 32], v_len).unwrap();
+        FirstMessageCommitSetup::<B, D, D1, D2, N, S>::new([0x42u8; 32], first_msg_len).unwrap();
     let wit_layout = SigmaWitnessLayout::compute(None, &pad_setup, &first_msg_setup).unwrap();
 
     let mut rng = ChaCha20Rng::from_seed([0x43u8; 32]);
@@ -318,7 +318,7 @@ fn check_completion<
             None,
             None,
             &pad_cm.payload,
-            &sigma_out.message.cm_t_d,
+            &sigma_out.message.cm_t_fm,
             &sigma_out.quadratic,
             &sigma_out.challenge,
             F::from_u64(11),
@@ -372,7 +372,7 @@ fn check_completion<
     verify_completion(
         &v_sigma.quadratic,
         &v_sigma.challenge,
-        &sigma_out.message.cm_t_d,
+        &sigma_out.message.cm_t_fm,
         &pad_setup,
         &pad_cm.payload,
         None,
@@ -467,10 +467,12 @@ fn ct_g_violation_is_rejected_by_completion_verifier() {
     let mut layout = PadLayout::new(4, 1).unwrap();
     layout.operand_pads = vec![PadIndex(0)];
     let pad_setup = PadCommitmentSetup::<F>::for_layout([0x44u8; 32], 128, 2, &layout).unwrap();
-    let v_len = SigmaWitnessLayout::compute_v_len(None, &pad_setup);
-    let first_msg_setup =
-        FirstMessageCommitSetup::<F, 128, 32, 16, 6, FIRST_MSG_SLICES>::new([0x45u8; 32], v_len)
-            .unwrap();
+    let first_msg_len = SigmaWitnessLayout::compute_first_msg_len(None, &pad_setup);
+    let first_msg_setup = FirstMessageCommitSetup::<F, 128, 32, 16, 6, FIRST_MSG_SLICES>::new(
+        [0x45u8; 32],
+        first_msg_len,
+    )
+    .unwrap();
     let wit_layout = SigmaWitnessLayout::compute(None, &pad_setup, &first_msg_setup).unwrap();
     let s_priv_l2_sq = (wit_layout.n_priv as u128) * 64;
     let sigma_params =
@@ -522,7 +524,7 @@ fn ct_g_violation_is_rejected_by_completion_verifier() {
         verify_completion(
             &state.quadratic,
             &state.challenge,
-            &sigma_out.message.cm_t_d,
+            &sigma_out.message.cm_t_fm,
             &pad_setup,
             &pad_cm.payload,
             None,
@@ -625,8 +627,9 @@ fn fused_shared_side_scan_matches_individual_adjoints() {
             &pads,
         )
         .unwrap();
-        let v_len = SigmaWitnessLayout::required_v_len(Some(&geometry), &params).unwrap();
-        let required = required_zk_shared_matrix_elements(Some(&geometry), &params, v_len).unwrap();
+        let first_msg_len = SigmaWitnessLayout::required_v_len(Some(&geometry), &params).unwrap();
+        let required =
+            required_zk_shared_matrix_elements(Some(&geometry), &params, first_msg_len).unwrap();
         let seed = [0x52; 32];
         let expanded =
             Arc::new(AkitaExpandedSetup::<F>::derive_stream(seed.into(), required).unwrap());
@@ -641,12 +644,14 @@ fn fused_shared_side_scan_matches_individual_adjoints() {
         .unwrap();
         let first = FirstMessageCommitSetup::<_, 128, 32, 16, 6, FIRST_MSG_SLICES>::from_expanded(
             Arc::clone(&expanded),
-            v_len,
+            first_msg_len,
         )
         .unwrap();
-        let mixed_first =
-            FirstMessageCommitSetup::<_, 128, 32, 16, 6, FIRST_MSG_SLICES>::new(seed, v_len)
-                .unwrap();
+        let mixed_first = FirstMessageCommitSetup::<_, 128, 32, 16, 6, FIRST_MSG_SLICES>::new(
+            seed,
+            first_msg_len,
+        )
+        .unwrap();
         let layout = SigmaWitnessLayout::compute(Some(&residual), &pad, &first).unwrap();
         let residual_commitment = ResidualCommitment {
             cm_u_res: vec![F::from_u64(7); COMPRESSION_D2],
@@ -745,8 +750,9 @@ fn verify_completion_with_mixed_residual_and_pad_ring_dimensions() {
         &pads,
     )
     .unwrap();
-    let v_len = SigmaWitnessLayout::required_v_len(Some(&geometry), &params).unwrap();
-    let required = required_zk_shared_matrix_elements(Some(&geometry), &params, v_len).unwrap();
+    let first_msg_len = SigmaWitnessLayout::required_v_len(Some(&geometry), &params).unwrap();
+    let required =
+        required_zk_shared_matrix_elements(Some(&geometry), &params, first_msg_len).unwrap();
     let expanded =
         Arc::new(AkitaExpandedSetup::derive_stream([0x66; 32].into(), required).unwrap());
     let residual = ResidualCommitmentSetup::new(geometry, Arc::clone(&expanded), 1024).unwrap();
@@ -754,7 +760,8 @@ fn verify_completion_with_mixed_residual_and_pad_ring_dimensions() {
     assert!(residual.inner_rank() * residual.block_width() >= 32);
     let pad = PadCommitmentSetup::from_expanded(Arc::clone(&expanded), params, Vec::new()).unwrap();
     let first = FirstMessageCommitSetup::<_, 128, 32, 16, 6, FIRST_MSG_SLICES>::from_expanded(
-        expanded, v_len,
+        expanded,
+        first_msg_len,
     )
     .unwrap();
     let layout = SigmaWitnessLayout::compute(Some(&residual), &pad, &first).unwrap();
@@ -827,7 +834,7 @@ fn verify_completion_with_mixed_residual_and_pad_ring_dimensions() {
     verify_completion(
         &sigma.quadratic,
         &sigma.challenge,
-        &sigma_out.message.cm_t_d,
+        &sigma_out.message.cm_t_fm,
         &pad,
         &pad_cm.payload,
         Some(&residual),

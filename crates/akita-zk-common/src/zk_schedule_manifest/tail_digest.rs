@@ -12,7 +12,7 @@ pub fn compute_zk_tail_digest(
     plan: &AkitaZkL2Plan,
     pad: &PadCommitmentParams,
     sigma: &SigmaParams,
-    v_len: usize,
+    first_msg_len: usize,
     nu_z: usize,
     nu_aux: usize,
     required_stream_len: usize,
@@ -77,7 +77,7 @@ pub fn compute_zk_tail_digest(
     push_sizes(
         &mut bytes,
         [
-            v_len,
+            first_msg_len,
             slices_for_profile(pad.modulus_profile),
             nu_z,
             nu_aux,

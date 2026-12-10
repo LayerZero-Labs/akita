@@ -10,7 +10,7 @@ use crate::sumcheck::eq_table_le;
 
 const MAX_FIRST_MSG_V_LEN: usize = 1 << 16;
 
-/// Binding commitment matrix `A_D'` shared by `S` strided slices of `Bin(V)`,
+/// Binding commitment matrix `A_fm'` shared by `S` strided slices of `Bin(first_msg)`,
 /// and the 2-level negative-binary Ajtai compressor for their concatenated image.
 pub struct FirstMessageCommitSetup<
     F: Field + CanonicalEncoding,
@@ -20,11 +20,11 @@ pub struct FirstMessageCommitSetup<
     const N: usize = 6,
     const S: usize = 1,
 > {
-    /// Number of field elements in `V = (f, E_0, E_1, h)`.
-    v_len: usize,
+    /// Number of field elements in `first_msg = (f, e0, e1, e2)`.
+    first_msg_len: usize,
     expanded: Arc<AkitaExpandedSetup<F>>,
-    a_d_ntt: std::sync::OnceLock<PreparedMatrix<D, N>>,
-    /// 2-level binary compression chain compressing the image of `A_D` to `D2` base-field elements.
+    a_fm_ntt: std::sync::OnceLock<PreparedMatrix<D, N>>,
+    /// 2-level binary compression chain compressing the image of `A_fm` to `D2` base-field elements.
     pub(crate) compression: TwoLevelBinaryCompression<F, D1, D2, N>,
 }
 
@@ -45,23 +45,23 @@ impl<
         const S: usize,
     > FirstMessageCommitSetup<F, D, D1, D2, N, S>
 {
-    /// Deterministically derive `A_D` and its 2-level binary compressor from
-    /// `seed` and `v_len`.
-    pub fn new(seed: [u8; 32], v_len: usize) -> Result<Self, AkitaError> {
+    /// Deterministically derive `A_fm` and its 2-level binary compressor from
+    /// `seed` and `first_msg_len`.
+    pub fn new(seed: [u8; 32], first_msg_len: usize) -> Result<Self, AkitaError> {
         let required = first_message_matrix_elements(
             TwoLevelBinaryCompression::<F, D1, D2, N>::profile()?,
-            v_len,
+            first_msg_len,
             S,
         )?;
         let expanded =
             AkitaExpandedSetup::derive_stream(AkitaSetupSeed::shake256_paged_v1(seed), required)?;
-        Self::from_expanded(Arc::new(expanded), v_len)
+        Self::from_expanded(Arc::new(expanded), first_msg_len)
     }
 
     /// Borrow the first-message commitment and compression matrices from the regular setup.
     pub fn from_expanded(
         expanded: Arc<AkitaExpandedSetup<F>>,
-        v_len: usize,
+        first_msg_len: usize,
     ) -> Result<Self, AkitaError> {
         let profile = TwoLevelBinaryCompression::<F, D1, D2, N>::profile()?;
         if D != profile.field_bits() as usize {
@@ -69,16 +69,16 @@ impl<
                 "incorrect first-message ring dimension".into(),
             ));
         }
-        first_message_matrix_elements(profile, v_len, S)?;
+        first_message_matrix_elements(profile, first_msg_len, S)?;
         expanded
             .shared_matrix()
-            .ring_view::<D>(FIRST_MSG_RANK, v_len / S)?;
+            .ring_view::<D>(FIRST_MSG_RANK, first_msg_len / S)?;
         let compression =
             TwoLevelBinaryCompression::from_expanded(Arc::clone(&expanded), Self::IMAGE_LEN)?;
         Ok(Self {
-            v_len,
+            first_msg_len,
             expanded,
-            a_d_ntt: std::sync::OnceLock::new(),
+            a_fm_ntt: std::sync::OnceLock::new(),
             compression,
         })
     }
@@ -92,7 +92,7 @@ impl<
 
     /// Number of ring columns in the matrix shared by all slices.
     pub const fn slice_cols(&self) -> usize {
-        self.v_len / S
+        self.first_msg_len / S
     }
 
     fn rings(&self) -> Result<&[CyclotomicRing<F, D>], AkitaError> {
@@ -103,8 +103,8 @@ impl<
             .as_slice())
     }
 
-    pub fn a_d_ntt(&self) -> &PreparedMatrix<D, N> {
-        self.a_d_ntt.get_or_init(|| {
+    pub fn a_fm_ntt(&self) -> &PreparedMatrix<D, N> {
+        self.a_fm_ntt.get_or_init(|| {
             PreparedMatrix::new(
                 self.rings().expect("validated first-message view"),
                 self.compression.primes,
@@ -112,21 +112,21 @@ impl<
         })
     }
 
-    /// Number of field elements in `V`.
+    /// Number of field elements in `first_msg`.
     #[inline]
     #[must_use]
-    pub const fn v_len(&self) -> usize {
-        self.v_len
+    pub const fn first_msg_len(&self) -> usize {
+        self.first_msg_len
     }
 
-    /// Length of `Bin(V)` in `{-1, 0}` digits (`D * v_len`).
+    /// Length of `Bin(first_msg)` in `{-1, 0}` digits (`D * first_msg_len`).
     #[inline]
     #[must_use]
-    pub const fn bin_v_len(&self) -> usize {
-        self.v_len * D
+    pub const fn bin_first_msg_len(&self) -> usize {
+        self.first_msg_len * D
     }
 
-    /// Compress the concatenated `t_D` to `D2` base-field elements.
+    /// Compress the concatenated `t_fm` to `D2` base-field elements.
     #[inline]
     #[must_use]
     pub fn compression(&self) -> &TwoLevelBinaryCompression<F, D1, D2, N> {
@@ -134,15 +134,15 @@ impl<
     }
 
     /// Apply the sliced adjoint to the concatenated row weights, returning
-    /// `D * v_len` weights in the original `Bin(V)` column order.
-    pub fn eval_a_d_transpose(&self, row_weights: &[F]) -> Result<Vec<F>, AkitaError> {
+    /// `D * first_msg_len` weights in the original `Bin(first_msg)` column order.
+    pub fn eval_a_fm_transpose(&self, row_weights: &[F]) -> Result<Vec<F>, AkitaError> {
         if row_weights.len() != Self::IMAGE_LEN {
             return Err(AkitaError::InvalidSize {
                 expected: Self::IMAGE_LEN,
                 actual: row_weights.len(),
             });
         }
-        let matrix = self.a_d_ntt();
+        let matrix = self.a_fm_ntt();
         let eval_slice = |weights: &[F]| {
             eval_ring_mat_transpose_ntt(
                 &matrix.rings,
@@ -155,7 +155,7 @@ impl<
         if S == 1 {
             return eval_slice(row_weights);
         }
-        let mut out = vec![F::zero(); self.bin_v_len()];
+        let mut out = vec![F::zero(); self.bin_first_msg_len()];
         for (s, weights) in row_weights.chunks_exact(FIRST_MSG_RANK * D).enumerate() {
             let image = eval_slice(weights)?;
             for (dest, src) in out
@@ -191,7 +191,7 @@ impl<
         let log_s = S.trailing_zeros() as usize;
         if !offset.is_multiple_of(D * S)
             || point.len() < log_d + log_s
-            || offset.checked_add(self.bin_v_len()).is_none()
+            || offset.checked_add(self.bin_first_msg_len()).is_none()
         {
             return Err(invalid_geometry());
         }
@@ -224,7 +224,7 @@ impl<
     }
 
     /// Succinct verifier MLE of the sliced adjoint placed at an offset aligned to `S * D`.
-    pub fn eval_a_d_transpose_mle_le<W: crate::pad_commit::MatrixWeight<F>>(
+    pub fn eval_a_fm_transpose_mle_le<W: crate::pad_commit::MatrixWeight<F>>(
         &self,
         row_weights: &[W],
         offset: usize,
@@ -251,15 +251,15 @@ impl<
 
 pub(crate) fn first_message_matrix_elements(
     profile: SisModulusProfileId,
-    v_len: usize,
+    first_msg_len: usize,
     slices: usize,
 ) -> Result<usize, AkitaError> {
-    if !slices.is_power_of_two() || !v_len.is_multiple_of(slices) {
+    if !slices.is_power_of_two() || !first_msg_len.is_multiple_of(slices) {
         return Err(AkitaError::InvalidSetup(
-            "first-message slice count must be a power of two dividing v_len".into(),
+            "first-message slice count must be a power of two dividing first_msg_len".into(),
         ));
     }
-    let slice_cols = v_len / slices;
+    let slice_cols = first_msg_len / slices;
     let d = profile.field_bits() as usize;
     let key = sis_table_key_for_linf_bound(
         DEFAULT_SIS_SECURITY_POLICY,
@@ -269,7 +269,7 @@ pub(crate) fn first_message_matrix_elements(
         d as u32,
         2,
     );
-    if !(1..=MAX_FIRST_MSG_V_LEN).contains(&v_len)
+    if !(1..=MAX_FIRST_MSG_V_LEN).contains(&first_msg_len)
         || !key
             .and_then(|key| min_secure_rank(key, slice_cols as u64))
             .is_some_and(|rank| rank <= FIRST_MSG_RANK)
@@ -304,8 +304,8 @@ mod tests {
         assert_eq!(min_secure_rank(key, 2391), Some(2));
         assert!(first_message_matrix_elements(profile, MAX_FIRST_MSG_V_LEN, 1).is_ok());
         let setup = Setup::new([37; 32], 12).unwrap();
-        assert_eq!(setup.bin_v_len(), 12 * 64);
-        assert_eq!(setup.a_d_ntt().rings.len(), 2 * 12);
+        assert_eq!(setup.bin_first_msg_len(), 12 * 64);
+        assert_eq!(setup.a_fm_ntt().rings.len(), 2 * 12);
     }
 
     #[test]
@@ -313,17 +313,20 @@ mod tests {
         use jolt_field::Prime128Offset6A23801F as F;
         type Setup = FirstMessageCommitSetup<F, 128, 32, 16, 6, 8>;
         let profile = SisModulusProfileId::Q128Offset6A23801F;
-        for (v_len, slices) in [(64, 0), (64, 3), (63, 8), (0, 8)] {
-            assert!(first_message_matrix_elements(profile, v_len, slices).is_err());
+        for (first_msg_len, slices) in [(64, 0), (64, 3), (63, 8), (0, 8)] {
+            assert!(first_message_matrix_elements(profile, first_msg_len, slices).is_err());
         }
-        let v_len = 8192;
-        let setup = Setup::new([39; 32], v_len).unwrap();
-        assert_eq!(setup.rings().unwrap().len(), FIRST_MSG_RANK * (v_len / 8));
+        let first_msg_len = 8192;
+        let setup = Setup::new([39; 32], first_msg_len).unwrap();
+        assert_eq!(
+            setup.rings().unwrap().len(),
+            FIRST_MSG_RANK * (first_msg_len / 8)
+        );
         assert_eq!(setup.compression().xi1_len(), Setup::IMAGE_LEN * 128);
         assert_eq!(
-            first_message_matrix_elements(profile, v_len, 8).unwrap(),
-            FIRST_MSG_RANK * (v_len / 8) * 128,
+            first_message_matrix_elements(profile, first_msg_len, 8).unwrap(),
+            FIRST_MSG_RANK * (first_msg_len / 8) * 128,
         );
-        assert!(Setup::from_expanded(Arc::clone(setup.expanded()), v_len - 1).is_err());
+        assert!(Setup::from_expanded(Arc::clone(setup.expanded()), first_msg_len - 1).is_err());
     }
 }

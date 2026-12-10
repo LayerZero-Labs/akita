@@ -6,14 +6,14 @@ pub struct AffineRowLayout {
     pub fa_start: usize,
     pub fb_start: usize,
     pub fp_start: usize,
-    ct_h_row: usize,
-    pub ad_start: usize,
+    e2_constant_term_row: usize,
+    pub a_fm_rows_start: usize,
     pub xi_res_l1_start: usize,
     pub xi_res_l2_start: usize,
     pub xi_p_l1_start: usize,
     pub xi_p_l2_start: usize,
-    pub xi_d_l1_start: usize,
-    pub xi_d_l2_start: usize,
+    pub xi_fm_l1_start: usize,
+    pub xi_fm_l2_start: usize,
     lift_row: usize,
     prod_u_row: Option<usize>,
     prod_w_row: Option<usize>,
@@ -30,9 +30,9 @@ impl AffineRowLayout {
         cursor += layout.f_b_len;
         let fp_start = cursor;
         cursor += layout.f_p_len;
-        let ct_h_row = cursor;
+        let e2_constant_term_row = cursor;
         cursor += 1;
-        let ad_start = cursor;
+        let a_fm_rows_start = cursor;
         cursor += layout.first_msg_image_len;
 
         let xi_res_l1_start = cursor;
@@ -49,9 +49,9 @@ impl AffineRowLayout {
         let xi_p_l2_start = cursor;
         cursor += layout.compression_d2;
 
-        let xi_d_l1_start = cursor;
+        let xi_fm_l1_start = cursor;
         cursor += layout.compression_d1;
-        let xi_d_l2_start = cursor;
+        let xi_fm_l2_start = cursor;
         cursor += layout.compression_d2;
 
         let lift_row = cursor;
@@ -82,14 +82,14 @@ impl AffineRowLayout {
             fa_start,
             fb_start,
             fp_start,
-            ct_h_row,
-            ad_start,
+            e2_constant_term_row,
+            a_fm_rows_start,
             xi_res_l1_start,
             xi_res_l2_start,
             xi_p_l1_start,
             xi_p_l2_start,
-            xi_d_l1_start,
-            xi_d_l2_start,
+            xi_fm_l1_start,
+            xi_fm_l2_start,
             lift_row,
             prod_u_row,
             prod_w_row,
@@ -106,16 +106,16 @@ pub struct AffineBatchWeights<F: Field> {
     pub eta_point: Vec<F>,
     pub eta_scale: F,
     pub b_eta: F,
-    /// Combined weights on `V` (`f_A || f_B || f_p || E_0 || E_1 || h`), length `layout.v_len`.
-    pub v_weights: Vec<F>,
+    /// Combined weights on `first_msg` (`f_A || f_B || f_p || e0 || e1 || e2`), length `layout.first_msg_len`.
+    pub first_msg_weights: Vec<F>,
     /// Combined weights on `theta[0..63]`.
     pub theta_weights: Vec<F>,
     /// Combined weights on `u_res` reconstructed image (`xi_{res,1}`) from outer `B_res` equation.
     pub xi_a1_g1_weights: Vec<F>,
     /// Combined weights on `t_p` reconstructed image (`xi_{p,1}`) from `A_p` equation.
     pub xi_p1_g1_weights: Vec<F>,
-    /// Combined weights on `t_D` reconstructed image (`xi_{D,1}`) from `A_D` equation.
-    pub xi_d1_g1_weights: Vec<F>,
+    /// Combined weights on `t_fm` reconstructed image (`xi_{fm,1}`) from `A_fm` equation.
+    pub xi_fm1_g1_weights: Vec<F>,
     /// Combined `R_64` adjoint weight `w_lift * r64_eval_adjoint_weights(-c, alpha_pows)`.
     pub w_lam_r64: CyclotomicRing<F, CHALLENGE_RING_DIM>,
     /// Combined `R_64` adjoint weight on `Y` from product sumcheck (`w_w * alpha_pows`, zero if no products).
@@ -153,7 +153,7 @@ pub fn compute_affine_batch_weights<
     residual_setup: Option<&ResidualCommitmentSetup<B, D1, D2, N>>,
     residual_cm: Option<&ResidualCommitment<B, F>>,
     pad_cm_payload: &[B],
-    cm_t_d_payload: &[B],
+    cm_t_fm_payload: &[B],
     quadratic: &CompiledResidualQuadratic<F>,
     challenge: &SparseChallenge,
     alpha_eval: F,
@@ -178,18 +178,18 @@ pub fn compute_affine_batch_weights<
     let alpha_pows = alpha_powers_r64(alpha_eval);
 
     let mut b_eta = F::zero();
-    let mut v_weights = vec![F::zero(); layout.v_len];
+    let mut first_msg_weights = vec![F::zero(); layout.first_msg_len];
 
     // 1. Inner residual rows: A_res z_w - G_outer z_t_hat - V_fA = 0.
     for i in 0..layout.f_a_len {
-        v_weights[i] -= eta_w[rows.fa_start + i];
+        first_msg_weights[i] -= eta_w[rows.fa_start + i];
     }
 
     // 2. Outer residual rows: B_res (z_t_hat, z_r_res) - V_fB - M_c G_1 xi_{res,1} = 0.
     let xi_a1_g1_weights = if let Some(a_setup) = residual_setup {
         let w_fb = &eta_w[rows.fb_start..rows.fb_start + layout.f_b_len];
         for (i, &w) in w_fb.iter().enumerate() {
-            v_weights[layout.f_a_len + i] -= w;
+            first_msg_weights[layout.f_a_len + i] -= w;
         }
         let mut mc_t = mul_r64_challenge_transpose_on_rd_field(&c_dense, a_setup.ring_dim(), w_fb);
         for val in &mut mc_t {
@@ -203,7 +203,7 @@ pub fn compute_affine_batch_weights<
     // 3. Pad opening rows: A_p z_{s_p} - V_fp - M_c G_1 xi_{p,1} = 0.
     let w_fp = &eta_w[rows.fp_start..rows.fp_start + layout.f_p_len];
     for (i, &w) in w_fp.iter().enumerate() {
-        v_weights[layout.f_a_len + layout.f_b_len + i] -= w;
+        first_msg_weights[layout.f_a_len + layout.f_b_len + i] -= w;
     }
     let mut xi_p1_g1_weights =
         mul_r64_challenge_transpose_on_rd_field(&c_dense, pad_setup.params().ring_dim, w_fp);
@@ -211,17 +211,17 @@ pub fn compute_affine_batch_weights<
         *val = -*val;
     }
 
-    // 4. ct(h) = 0 -> V[v_h_offset] = 0.
+    // 4. ct(e2) = 0 -> first_msg[e2_offset] = 0.
     let basis: Vec<F> = (0..F::DEGREE)
         .map(|k| F::from_base_fn(|i| if i == k { B::one() } else { B::zero() }))
         .collect();
     for (k, &u) in basis.iter().enumerate() {
-        v_weights[layout.v_h_offset() + k] += eta_w[rows.ct_h_row] * u;
+        first_msg_weights[layout.e2_offset() + k] += eta_w[rows.e2_constant_term_row] * u;
     }
 
-    // 5. A_D Bin(V) - G_1 xi_{D,1} = 0.
-    let w_ad = &eta_w[rows.ad_start..rows.ad_start + layout.first_msg_image_len];
-    let xi_d1_g1_weights: Vec<F> = w_ad.iter().map(|&w| -w).collect();
+    // 5. A_fm Bin(first_msg) - G_1 xi_{fm,1} = 0.
+    let w_a_fm = &eta_w[rows.a_fm_rows_start..rows.a_fm_rows_start + layout.first_msg_image_len];
+    let xi_fm1_g1_weights: Vec<F> = w_a_fm.iter().map(|&w| -w).collect();
 
     // 6-8. Compression chain RHS targets (K_2 xi_2 = cm(...)).
     if let Some(a_cm) = residual_cm {
@@ -234,32 +234,32 @@ pub fn compute_affine_batch_weights<
     for (&w, &c) in w_p2.iter().zip(pad_cm_payload.iter()) {
         b_eta += w.mul_base(c);
     }
-    let w_d2 = &eta_w[rows.xi_d_l2_start..rows.xi_d_l2_start + layout.compression_d2];
-    for (&w, &c) in w_d2.iter().zip(cm_t_d_payload.iter()) {
+    let w_fm2 = &eta_w[rows.xi_fm_l2_start..rows.xi_fm_l2_start + layout.compression_d2];
+    for (&w, &c) in w_fm2.iter().zip(cm_t_fm_payload.iter()) {
         b_eta += w.mul_base(c);
     }
 
     // 9. Ring-product lift equation at alpha_eval:
-    //   [c^2 h + c E_1 + E_0 - L z_salt - c Lambda_tot(z)](alpha) + (alpha^64 + 1) theta(alpha)
+    //   [c^2 e2 + c e1 + e0 - L z_salt - c Lambda_tot(z)](alpha) + (alpha^64 + 1) theta(alpha)
     //     = t_prod + [c^2](alpha) * kappa_const.
     let w_lift = eta_w[rows.lift_row];
     let t_prod = prod_claims.as_ref().map_or(F::zero(), |p| p.t_prod);
     let c_sq_at_alpha = eval_poly_at(c_sq.coefficients(), alpha_eval);
     b_eta += w_lift * (t_prod + c_sq_at_alpha * quadratic.kappa_const);
 
-    // E_0, E_1, h weights inside V:
-    let e0_off = layout.v_e0_offset();
-    let e1_off = layout.v_e1_offset();
-    let h_off = layout.v_h_offset();
+    // e0, e1, e2 weights inside first_msg:
+    let e0_off = layout.e0_offset();
+    let e1_off = layout.e1_offset();
+    let e2_offset = layout.e2_offset();
     let adj_c = r64_eval_adjoint_weights(c_ring, alpha_pows);
     let adj_c_sq = r64_eval_adjoint_weights(c_sq, alpha_pows);
     for t in 0..CHALLENGE_RING_DIM {
         for (k, &u) in basis.iter().enumerate() {
             let idx = t * F::DEGREE + k;
             let w = w_lift * u;
-            v_weights[e0_off + idx] += w * alpha_pows.coefficients()[t];
-            v_weights[e1_off + idx] += w * adj_c[t];
-            v_weights[h_off + idx] += w * adj_c_sq[t];
+            first_msg_weights[e0_off + idx] += w * alpha_pows.coefficients()[t];
+            first_msg_weights[e1_off + idx] += w * adj_c[t];
+            first_msg_weights[e2_offset + idx] += w * adj_c_sq[t];
         }
     }
 
@@ -322,11 +322,11 @@ pub fn compute_affine_batch_weights<
         eta_point: eta.to_vec(),
         eta_scale,
         b_eta,
-        v_weights,
+        first_msg_weights,
         theta_weights,
         xi_a1_g1_weights,
         xi_p1_g1_weights,
-        xi_d1_g1_weights,
+        xi_fm1_g1_weights,
         w_lam_r64,
         w_y_r64,
         y_pad_weights,

@@ -21,7 +21,7 @@ use crate::sigma::{
 pub fn required_zk_shared_matrix_elements(
     residual: Option<&ResidualGeometry>,
     pad: &PadCommitmentParams,
-    v_len: usize,
+    first_msg_len: usize,
 ) -> Result<usize, AkitaError> {
     let residual_elements = residual
         .map(residual_matrix_elements)
@@ -31,7 +31,7 @@ pub fn required_zk_shared_matrix_elements(
         .max(pad.required_matrix_elements()?)
         .max(first_message_matrix_elements(
             pad.modulus_profile,
-            v_len,
+            first_msg_len,
             slices_for_profile(pad.modulus_profile),
         )?))
 }
@@ -83,8 +83,8 @@ impl<
         completion_pcs: Pcs,
     ) -> Result<Self, AkitaError> {
         let geometry = residual.as_ref().map(|(geometry, _)| geometry);
-        let v_len = SigmaWitnessLayout::required_v_len(geometry, &pad_params)?;
-        let required = required_zk_shared_matrix_elements(geometry, &pad_params, v_len)?;
+        let first_msg_len = SigmaWitnessLayout::required_v_len(geometry, &pad_params)?;
+        let required = required_zk_shared_matrix_elements(geometry, &pad_params, first_msg_len)?;
         let expanded = Arc::new(AkitaExpandedSetup::derive_stream(seed, required)?);
         let pad = PadCommitmentSetup::from_expanded(
             Arc::clone(&expanded),
@@ -99,7 +99,7 @@ impl<
 
     /// Construct and validate a complete [`AkitaZkSetup`] from its components.
     ///
-    /// Deterministically derives `A_D` ([`FirstMessageCommitSetup`]) and the
+    /// Deterministically derives `A_fm` ([`FirstMessageCommitSetup`]) and the
     /// exact Group 0 / Group 1 [`SigmaWitnessLayout`], checking that `N_z <= 2^{nu_z}`.
     pub fn new(
         mut pad_setup: PadCommitmentSetup<F, E, D1, D2, N>,
@@ -186,15 +186,15 @@ impl<
         let geometry = residual_setup
             .as_ref()
             .map(ResidualCommitmentSetup::geometry);
-        let v_len = SigmaWitnessLayout::required_v_len(geometry, &pad)?;
-        let required = required_zk_shared_matrix_elements(geometry, &pad, v_len)?;
+        let first_msg_len = SigmaWitnessLayout::required_v_len(geometry, &pad)?;
+        let required = required_zk_shared_matrix_elements(geometry, &pad, first_msg_len)?;
         if expanded.shared_matrix().num_field_elements() < required {
             return Err(AkitaError::InvalidSetup(format!(
                 "Akita ZK tail requires {required} shared matrix elements"
             )));
         }
         let mut first_msg_setup =
-            FirstMessageCommitSetup::from_expanded(Arc::clone(expanded), v_len)?;
+            FirstMessageCommitSetup::from_expanded(Arc::clone(expanded), first_msg_len)?;
         let layout =
             SigmaWitnessLayout::compute(residual_setup.as_ref(), &pad_setup, &first_msg_setup)?;
         if layout.n_priv > sigma_params.n_priv || layout.n_pub != sigma_params.n_pub {
@@ -253,7 +253,7 @@ impl<
         self.residual_setup.as_ref()
     }
 
-    /// Binding first-message commitment setup (`A_D`, 2-level binary compression).
+    /// Binding first-message commitment setup (`A_fm`, 2-level binary compression).
     #[inline]
     #[must_use]
     pub fn first_msg_setup(&self) -> &FirstMessageCommitSetup<F, D, D1, D2, N, S> {

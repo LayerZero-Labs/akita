@@ -15,8 +15,9 @@ fn akita_zk_backend_e2e_d256_and_d512_real_akita_completion() {
                 &layout,
             )
             .unwrap();
-            let v_len = SigmaWitnessLayout::required_v_len(None, &params).unwrap();
-            let required = required_zk_shared_matrix_elements(None, &params, v_len).unwrap();
+            let first_msg_len = SigmaWitnessLayout::required_v_len(None, &params).unwrap();
+            let required =
+                required_zk_shared_matrix_elements(None, &params, first_msg_len).unwrap();
             let expanded = Arc::new(
                 AkitaExpandedSetup::<F>::derive_stream([0x51; 32].into(), required).unwrap(),
             );
@@ -29,7 +30,7 @@ fn akita_zk_backend_e2e_d256_and_d512_real_akita_completion() {
             let first_msg =
                 FirstMessageCommitSetup::<_, 128, 32, 16, 6, FIRST_MSG_SLICES>::from_expanded(
                     Arc::clone(&expanded),
-                    v_len,
+                    first_msg_len,
                 )
                 .unwrap();
             let wit_layout = SigmaWitnessLayout::compute(None, &pad_setup_p, &first_msg).unwrap();
