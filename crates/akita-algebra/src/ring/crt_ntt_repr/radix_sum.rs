@@ -8,20 +8,32 @@ use super::{CrtNttConvertibleField, CrtNttParamSet, CyclotomicCrtNtt};
 use crate::ntt::butterfly::{inverse_ntt, NttTwiddles};
 use crate::{CyclotomicRing, MontCoeff, PrimeWidth};
 use akita_error::AkitaError;
+use std::sync::{Arc, OnceLock};
 
 /// Radix bits of [`CyclotomicCrtNtt::radix_sum_to_ring`] planes.
 pub const RADIX_SUM_BITS: u32 = 32;
 /// Maximum planes whose shifted residues fit in `u128`.
 pub const RADIX_SUM_PLANES: usize = 4;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct RadixCrt<const K: usize> {
+#[derive(Clone, Debug)]
+pub(super) struct RadixCrt<W: PrimeWidth, const K: usize, const D: usize> {
     cofactors: [[u64; K]; K],
     modulus: [u64; K],
     reciprocal_bits: [u64; K],
+    inverse: Arc<OnceLock<Box<[NttTwiddles<W, D>]>>>,
 }
 
-impl<const K: usize> RadixCrt<K> {
+impl<W: PrimeWidth, const K: usize, const D: usize> PartialEq for RadixCrt<W, K, D> {
+    fn eq(&self, other: &Self) -> bool {
+        self.cofactors == other.cofactors
+            && self.modulus == other.modulus
+            && self.reciprocal_bits == other.reciprocal_bits
+    }
+}
+
+impl<W: PrimeWidth, const K: usize, const D: usize> Eq for RadixCrt<W, K, D> {}
+
+impl<W: PrimeWidth, const K: usize, const D: usize> RadixCrt<W, K, D> {
     pub(super) fn new(moduli: &[u64; K]) -> Self {
         Self {
             cofactors: core::array::from_fn(|skip| {
@@ -35,6 +47,7 @@ impl<const K: usize> RadixCrt<K> {
             }),
             modulus: Self::product(moduli.iter().copied()),
             reciprocal_bits: moduli.map(|p| (1.0 / p as f64).to_bits()),
+            inverse: Arc::default(),
         }
     }
 
@@ -52,68 +65,67 @@ impl<const K: usize> RadixCrt<K> {
     }
 }
 
-pub(super) struct RadixReconstruction<F, W: PrimeWidth, const K: usize, const D: usize> {
-    weights: Vec<F>,
+pub(super) struct RadixReconstruction<'a, F, W: PrimeWidth, const K: usize, const D: usize> {
+    weights: [F; K],
+    modulus: F,
     reciprocals: [f64; K],
-    inverse: Box<[NttTwiddles<W, D>]>,
+    inverse: &'a [NttTwiddles<W, D>],
 }
 
-impl<F: CrtNttConvertibleField, W: PrimeWidth, const K: usize, const D: usize>
-    RadixReconstruction<F, W, K, D>
+impl<'a, F: CrtNttConvertibleField, W: PrimeWidth, const K: usize, const D: usize>
+    RadixReconstruction<'a, F, W, K, D>
 {
-    pub(super) fn new(params: &CrtNttParamSet<W, K, D>) -> Self {
+    pub(super) fn new(params: &'a CrtNttParamSet<W, K, D>) -> Self {
         let radix = F::from_u128_reduced(1 << 64);
         let lift = |words: &[u64; K]| {
             words.iter().rev().fold(F::zero(), |acc, &word| {
                 acc.mul_add(radix, F::from_u64(word))
             })
         };
-        let weights = params
-            .radix_crt
-            .cofactors
-            .iter()
-            .map(lift)
-            .chain(core::iter::once(-lift(&params.radix_crt.modulus)))
-            .collect();
-        let inverse = params
-            .twiddles
-            .iter()
-            .zip(params.primes)
-            .zip(params.garner.crt_inverse())
-            .map(|((twiddles, prime), &factor)| {
-                let mut inverse = twiddles.clone();
-                // Multiply the Montgomery table by the plain cofactor inverse.
-                // The final NTT multiplication then leaves a canonical residue.
-                let factor = MontCoeff::from_raw(W::from_i64(factor as i64));
-                inverse.d_inv_psi_inv = inverse.d_inv_psi_inv.map(|value| prime.mul(value, factor));
-                #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-                {
-                    inverse.quotients = crate::ntt::avx::MontQuotients::compute(
-                        prime,
-                        &inverse.fwd_twiddles,
-                        &inverse.inv_twiddles,
-                        &inverse.psi_pows,
-                        &inverse.psi_pows_r2,
-                        &inverse.d_inv_psi_inv,
-                        inverse.d_inv,
-                    );
-                }
-                #[cfg(target_arch = "aarch64")]
-                {
-                    inverse.barrett = W::neon_tables(
-                        prime,
-                        &inverse.fwd_twiddles,
-                        &inverse.inv_twiddles,
-                        &inverse.psi_pows,
-                        &inverse.d_inv_psi_inv,
-                        inverse.d_inv,
-                    );
-                }
-                inverse
-            })
-            .collect();
+        let weights = params.radix_crt.cofactors.each_ref().map(lift);
+        let inverse = params.radix_crt.inverse.get_or_init(|| {
+            params
+                .twiddles
+                .iter()
+                .zip(params.primes)
+                .zip(params.garner.crt_inverse())
+                .map(|((twiddles, prime), &factor)| {
+                    let mut inverse = twiddles.clone();
+                    // Multiply the Montgomery table by the plain cofactor inverse.
+                    // The final NTT multiplication then leaves a canonical residue.
+                    let factor = MontCoeff::from_raw(W::from_i64(factor as i64));
+                    inverse.d_inv_psi_inv =
+                        inverse.d_inv_psi_inv.map(|value| prime.mul(value, factor));
+                    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+                    {
+                        inverse.quotients = crate::ntt::avx::MontQuotients::compute(
+                            prime,
+                            &inverse.fwd_twiddles,
+                            &inverse.inv_twiddles,
+                            &inverse.psi_pows,
+                            &inverse.psi_pows_r2,
+                            &inverse.d_inv_psi_inv,
+                            inverse.d_inv,
+                        );
+                    }
+                    #[cfg(target_arch = "aarch64")]
+                    {
+                        inverse.barrett = W::neon_tables(
+                            prime,
+                            &inverse.fwd_twiddles,
+                            &inverse.inv_twiddles,
+                            &inverse.psi_pows,
+                            &inverse.d_inv_psi_inv,
+                            inverse.d_inv,
+                        );
+                    }
+                    inverse
+                })
+                .collect()
+        });
         Self {
             weights,
+            modulus: -lift(&params.radix_crt.modulus),
             reciprocals: params.radix_crt.reciprocal_bits.map(f64::from_bits),
             inverse,
         }
@@ -164,7 +176,7 @@ impl<W: PrimeWidth, const K: usize, const D: usize> CyclotomicCrtNtt<W, K, D> {
     pub(super) fn radix_sum_prepared<F: CrtNttConvertibleField>(
         planes: &[Self],
         params: &CrtNttParamSet<W, K, D>,
-        recon: &RadixReconstruction<F, W, K, D>,
+        recon: &RadixReconstruction<'_, F, W, K, D>,
     ) -> CyclotomicRing<F, D> {
         let mut sums = [[[0u32; RADIX_SUM_PLANES]; K]; D];
         let mut quotients = [[0u32; RADIX_SUM_PLANES]; D];
@@ -189,7 +201,14 @@ impl<W: PrimeWidth, const K: usize, const D: usize> CyclotomicCrtNtt<W, K, D> {
                 quotient[word] = fraction.round() as u32;
             }
         }
-        let mut digits = vec![F::zero(); K + 1];
+        let mut stack = [F::zero(); 8];
+        let mut overflow;
+        let digits = if let Some(digits) = stack.get_mut(..K + 1) {
+            digits
+        } else {
+            overflow = vec![F::zero(); K + 1];
+            &mut overflow
+        };
         CyclotomicRing::from_coefficients(std::array::from_fn(|index| {
             for (out, &[a, b, c, d]) in digits.iter_mut().zip(
                 sums[index]
@@ -200,7 +219,7 @@ impl<W: PrimeWidth, const K: usize, const D: usize> CyclotomicCrtNtt<W, K, D> {
                 let hi = u64::from(c) | (u64::from(d) << 32);
                 *out = F::from_u128_reduced(u128::from(lo) | (u128::from(hi) << 64));
             }
-            F::dot_product(&digits, &recon.weights)
+            digits[K].mul_add(recon.modulus, F::dot_product(&digits[..K], &recon.weights))
         }))
     }
 }

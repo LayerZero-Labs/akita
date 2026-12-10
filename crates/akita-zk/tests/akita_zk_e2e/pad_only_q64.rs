@@ -14,11 +14,11 @@ fn q64_ext2_real_pcs_pad_only_alpha_13_and_16() {
         let expanded =
             Arc::new(AkitaExpandedSetup::<B>::derive_stream(seed.into(), required).unwrap());
         let pad = || {
-            PadCommitmentSetup::<B, E, 64, 32, 3>::from_expanded(expanded.clone(), params, vec![])
+            PadCommitmentSetup::<B, E, 64, 32, 4>::from_expanded(expanded.clone(), params, vec![])
                 .unwrap()
         };
         let first =
-            FirstMessageCommitSetup::<B, 64, 64, 32, 3>::from_expanded(expanded.clone(), v_len)
+            FirstMessageCommitSetup::<B, 64, 64, 32, 4>::from_expanded(expanded.clone(), v_len)
                 .unwrap();
         let shape = SigmaWitnessLayout::compute(None, &pad(), &first).unwrap();
         let bounds = |alpha| {

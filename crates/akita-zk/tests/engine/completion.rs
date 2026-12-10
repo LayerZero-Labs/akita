@@ -196,7 +196,7 @@ fn full_sigma_plus_completion_roundtrip_and_succinct_weights_match_dense() {
 fn q64_ext2_pad_only_completion_with_product_claims() {
     use jolt_field::{Ext2, Prime64Offset59};
     for alpha in [13, 16] {
-        check_completion::<Prime64Offset59, Ext2<Prime64Offset59>, Q64Ext2Profile, 64, 64, 32, 3>(
+        check_completion::<Prime64Offset59, Ext2<Prime64Offset59>, Q64Ext2Profile, 64, 64, 32, 4>(
             256, 3, alpha,
         );
     }
@@ -213,6 +213,7 @@ fn check_completion<B, F, P, const D: usize, const D1: usize, const D2: usize, c
         + jolt_transcript::ChallengeCodec
         + spongefish::Encoding
         + MatrixWeight<B>
+        + jolt_field::Fold
         + 'static,
     P: AkitaZkProfile<Field = B, ExtField = F>,
     akita_transcript::ProverChannel: jolt_transcript::FieldTranscript<F>,
@@ -639,7 +640,8 @@ fn fused_shared_side_scan_matches_individual_adjoints() {
             kappa_const: F::from_u64(19),
             total_pad_weights: vec![(PadIndex(1), F::from_u64(10))],
             total_witness_weight: F::from_u64(23),
-            scalarity_multipliers: vec![CyclotomicRing::one()],
+            rho_scal_conj: CyclotomicRing::one(),
+            scalarity_scales: vec![F::one()],
         };
         let challenge = SparseChallenge {
             positions: [1, 3].into_iter().collect(),

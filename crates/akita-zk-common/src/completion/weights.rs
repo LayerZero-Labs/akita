@@ -413,13 +413,50 @@ pub fn add_pad_terms_adjoint_into<
         .for_each(add_column);
 }
 
+fn pad_radix_dot<B: Field, F: jolt_field::ExtField<B>>(
+    powers: &[F],
+    values: &[F],
+    start_digit: usize,
+) -> F {
+    let digits_per_coefficient = PAD_DIGITS_PER_SCALAR / F::DEGREE;
+    let mut sum = F::zero();
+    let mut offset = 0;
+    while offset < values.len() {
+        let digit = start_digit + offset;
+        let coefficient = digit / digits_per_coefficient;
+        let count =
+            (digits_per_coefficient - digit % digits_per_coefficient).min(values.len() - offset);
+        let range = offset..offset + count;
+        let scaled = values[range.clone()]
+            .iter()
+            .zip(&powers[range])
+            .fold(F::zero(), |sum, (&value, power)| {
+                sum + value.mul_base(power.base_coefficient(coefficient))
+            });
+        if coefficient == 0 {
+            sum += scaled;
+        } else {
+            let basis = F::from_base_fn(|i| {
+                if i == coefficient {
+                    B::one()
+                } else {
+                    B::zero()
+                }
+            });
+            sum += scaled * basis;
+        }
+        offset += count;
+    }
+    sum
+}
+
 /// Tensor factors of the verifier point over pad columns, slots and R_64 lanes.
 pub struct PadAdjoint<F: Field> {
-    col_point: crate::sumcheck::SplitEqLe<F>,
+    columns: Vec<F>,
     lane: [F; CHALLENGE_RING_DIM],
     slot: Vec<F>,
     radix_powers: [F; PAD_DIGITS_PER_SCALAR],
-    base_col: usize,
+    scalar_radix_columns: Vec<F>,
     ring_dim: usize,
 }
 
@@ -444,28 +481,43 @@ impl<F: Field> PadAdjoint<F> {
             ));
         }
         let log_stride = log_d - CHALLENGE_RING_DIM.trailing_zeros() as usize;
+        let base_col = offset / d;
+        let end_col = base_col
+            .checked_add(setup.params().total_cols)
+            .ok_or_else(|| AkitaError::InvalidSetup("pad adjoint column overflow".into()))?;
+        if Some(end_col) > 1usize.checked_shl((r.len() - log_d) as u32) {
+            return Err(AkitaError::InvalidSetup(
+                "pad adjoint exceeds the evaluation domain".into(),
+            ));
+        }
+        let slot = eq_table_le(&r[..log_stride]);
+        let col_point = crate::sumcheck::SplitEqLe::new(&r[log_d..]);
+        let columns = (base_col..end_col).map(|col| col_point.eval(col)).collect();
+        let radix_powers = setup.radix_weights();
+        let scalar_radix_columns = radix_powers
+            .chunks_exact(slot.len())
+            .enumerate()
+            .map(|(col, powers)| pad_radix_dot::<B, F>(powers, &slot, col * slot.len()))
+            .collect();
         Ok(Self {
-            col_point: crate::sumcheck::SplitEqLe::new(&r[log_d..]),
+            columns,
             lane: eq_table_le(&r[log_stride..log_d])
                 .try_into()
                 .expect("64 lanes"),
-            slot: eq_table_le(&r[..log_stride]),
-            radix_powers: setup.radix_weights(),
-            base_col: offset / d,
+            slot,
+            radix_powers,
+            scalar_radix_columns,
             ring_dim: d,
         })
     }
 
     /// Scalar factor of a radix-16 polynomial starting at an aligned pad offset.
     pub fn scalar_radix(&self, base: usize) -> F {
-        let stride = self.slot.len();
-        self.radix_powers
-            .iter()
-            .enumerate()
-            .fold(F::zero(), |acc, (h, &power)| {
-                let col = self.base_col + base / self.ring_dim + h / stride;
-                (power * self.slot[h % stride]).mul_add(self.col_point.eval(col), acc)
-            })
+        let col = base / self.ring_dim;
+        F::dot_product(
+            &self.scalar_radix_columns,
+            &self.columns[col..][..self.scalar_radix_columns.len()],
+        )
     }
 
     pub fn lane_dot(&self, weights: &[F; CHALLENGE_RING_DIM]) -> F {
@@ -482,7 +534,10 @@ impl<F: Field> PadAdjoint<F> {
         pad_setup: &PadCommitmentSetup<B, F, D1, D2, N>,
         terms: &[(PadIndex, F)],
         weights: CyclotomicRing<F, CHALLENGE_RING_DIM>,
-    ) -> F {
+    ) -> F
+    where
+        F: jolt_field::ExtField<B>,
+    {
         if terms.is_empty() {
             return F::zero();
         }
@@ -491,6 +546,17 @@ impl<F: Field> PadAdjoint<F> {
         let const_dot = self.lane_dot(weights.coefficients());
         // Move the R_64 multiplication onto the common lane tensor by adjointness.
         let regular = CyclotomicRing::from_coefficients(self.lane) * weights.sigma_m1();
+        // A ring holds eight regular pads at dimension 256 and at most 16.
+        let pads_per_col = self.ring_dim / PAD_DIGITS_PER_SCALAR;
+        let mut pad_weights = [F::zero(); 512 / PAD_DIGITS_PER_SCALAR];
+        for (i, weight) in pad_weights[..pads_per_col].iter_mut().enumerate() {
+            let base = i * PAD_DIGITS_PER_SCALAR;
+            let lanes: [F; PAD_DIGITS_PER_SCALAR] = core::array::from_fn(|h| {
+                let index = base + h;
+                self.slot[index % stride] * regular.coefficients()[index / stride]
+            });
+            *weight = pad_radix_dot::<B, F>(&self.radix_powers, &lanes, 0);
+        }
         let eval_term = |&(pad, coeff): &(PadIndex, F)| {
             let value = match pad_setup.pad_location(pad).expect("validated pad index") {
                 PadSlotLocation::ConstOp { op_index } => {
@@ -498,14 +564,8 @@ impl<F: Field> PadAdjoint<F> {
                     const_dot * self.scalar_radix(base)
                 }
                 PadSlotLocation::Regular { regular_slot } => {
-                    let base = regular_slot * PAD_DIGITS_PER_SCALAR;
-                    let col = self.col_point.eval(self.base_col + base / self.ring_dim);
-                    let dot = |h: usize| {
-                        let idx = (base + h) % self.ring_dim;
-                        self.slot[idx % stride] * regular.coefficients()[idx / stride]
-                    };
-                    let lanes: [F; PAD_DIGITS_PER_SCALAR] = core::array::from_fn(dot);
-                    col * F::dot_product(&self.radix_powers, &lanes)
+                    self.columns[regular_slot / pads_per_col]
+                        * pad_weights[regular_slot % pads_per_col]
                 }
             };
             coeff * value

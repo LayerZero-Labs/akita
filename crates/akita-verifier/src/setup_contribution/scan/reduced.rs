@@ -176,7 +176,7 @@ where
         ));
     }
     let setup_flat = setup_view.as_slice();
-    let job_rings = SETUP_SCAN_JOB_RINGS;
+    let job_rings = scan_job_rings(required);
     let num_jobs = required.div_ceil(job_rings);
     cfg_try_fold_reduce!(
         0..num_jobs,

@@ -5,13 +5,20 @@ use rayon::prelude::*;
 /// Apply a base-linear map to each coordinate of an extension-valued covector.
 fn apply_base_adjoint<B: Field, E: ExtField<B>>(
     weights: &[E],
-    mut apply: impl FnMut(&[B]) -> Result<Vec<B>, AkitaError>,
+    apply: impl Fn(&[B]) -> Result<Vec<B>, AkitaError> + Sync,
 ) -> Result<Vec<E>, AkitaError> {
+    let apply_coordinate = |k| {
+        let base: Vec<_> = weights.iter().map(|w| w.base_coefficient(k)).collect();
+        apply(&base)
+    };
+    #[cfg(feature = "parallel")]
     let coordinates = (0..E::DEGREE)
-        .map(|k| {
-            let base: Vec<_> = weights.iter().map(|w| w.base_coefficient(k)).collect();
-            apply(&base)
-        })
+        .into_par_iter()
+        .map(apply_coordinate)
+        .collect::<Result<Vec<_>, _>>()?;
+    #[cfg(not(feature = "parallel"))]
+    let coordinates = (0..E::DEGREE)
+        .map(apply_coordinate)
         .collect::<Result<Vec<_>, _>>()?;
     Ok((0..coordinates[0].len())
         .map(|i| E::from_base_fn(|k| coordinates[k][i]))
@@ -57,16 +64,7 @@ pub fn build_prover_linear_weights<
                 let eq_hi = eq_table_le_scaled(hi, batch.eta_scale);
                 // The row index starts at zero; the low log2(d) bits
                 // are shared by every row of every inner anchor block.
-                let mut basis = vec![F::zero(); block_fa_len];
-                let mut column_basis = vec![F::zero(); block_w_len * rank];
-                for row in 0..rank {
-                    basis[row * d..][..d].copy_from_slice(&eq_lo);
-                    let image = apply_base_adjoint(&basis, |w| a_setup.eval_a_a_transpose(w))?;
-                    for (column, value) in column_basis.chunks_exact_mut(rank).zip(image) {
-                        column[row] = value;
-                    }
-                    basis[row * d..][..d].fill(F::zero());
-                }
+                let row_bases = apply_base_adjoint(&eq_lo, |w| a_setup.eval_a_a_row_bases(w))?;
                 let (w_dst, rest) = anchor_dst.split_at_mut(layout.t_hat_a_offset);
                 let w_dst = &mut w_dst[layout.w_k_offset..][..a_setup.live_blocks() * block_w_len];
                 let t_dst = &mut rest[..a_setup.live_blocks() * block_t_len];
@@ -74,8 +72,10 @@ pub fn build_prover_linear_weights<
                     let w_fa_blk = &batch.eta_w[rows.fa_start + blk * block_fa_len
                         ..rows.fa_start + (blk + 1) * block_fa_len];
                     let row_weights = &eq_hi[blk * rank..][..rank];
-                    for (out, column) in w_dst.iter_mut().zip(column_basis.chunks_exact(rank)) {
-                        *out = F::dot_product(column, row_weights);
+                    for (basis, &weight) in row_bases.chunks_exact(block_w_len).zip(row_weights) {
+                        for (out, &value) in w_dst.iter_mut().zip(basis) {
+                            *out = value.mul_add(weight, *out);
+                        }
                     }
                     a_setup.eval_g_outer_transpose_into(w_fa_blk, t_dst)?;
                     t_dst.iter_mut().for_each(|value| *value = -*value);
@@ -156,16 +156,20 @@ pub fn build_prover_linear_weights<
                     }
                 }
             }
-            // Scalarity rows: (-c) * scal_mult[op] * P_{op}(z_p):
-            let c_ring = sparse_challenge_to_ring::<F>(challenge);
-            let neg_c = CyclotomicRing::from_coefficients(c_ring.coefficients().map(|v| -v));
-            for (op_idx, scal_mult) in quadratic.scalarity_multipliers.iter().enumerate() {
-                let adj = r64_eval_adjoint_weights(neg_c * *scal_mult, batch.alpha_pows);
+            // The ring factor in the scalarity adjoint is shared by all operands.
+            let common = if quadratic.scalarity_scales.is_empty() {
+                [F::zero(); CHALLENGE_RING_DIM]
+            } else {
+                let neg_c = -sparse_challenge_to_ring::<F>(challenge);
+                r64_eval_adjoint_weights(neg_c * quadratic.rho_scal_conj, batch.alpha_pows)
+                    .map(|w| w * batch.w_lift)
+            };
+            for (op_idx, &scalarity_scale) in quadratic.scalarity_scales.iter().enumerate() {
+                let adj = common.map(|w| w * scalarity_scale);
                 for (h, &power) in powers.iter().enumerate() {
-                    let scale = batch.w_lift * power;
                     for (t, &weight) in adj.iter().enumerate() {
                         let idx = pad_setup.params().const_op_scalar_offset(op_idx, h, t);
-                        z_p_slice[idx] += scale * weight;
+                        z_p_slice[idx] += power * weight;
                     }
                 }
             }
@@ -372,7 +376,7 @@ pub fn prove_completion<
 >
 where
     B: Field + CanonicalEncoding,
-    F: jolt_field::Unreduced + ExtField<B> + Encoding + 'static,
+    F: jolt_field::Unreduced + jolt_field::Fold + ExtField<B> + Encoding + 'static,
     T: FieldTranscript<F> + ProverTranscript,
     Pcs: CompletionPcsProver<B, F>,
 {
@@ -385,8 +389,12 @@ where
 
     // 1. Fix both commitments before drawing seed_Pi.
     let t0 = Instant::now();
-    let (root_commitment, hint) =
-        pcs.commit_completion_groups(sigma_out.z.clone(), sigma_out.aux.clone(), nu_z, nu_aux)?;
+    let (root_commitment, hint) = pcs.commit_shared_completion_groups(
+        sigma_out.z.clone(),
+        sigma_out.aux.clone(),
+        nu_z,
+        nu_aux,
+    )?;
     pcs.absorb_commitment(&root_commitment, transcript)?;
     timings.commit_ns = t0.elapsed().as_nanos() as u64;
 
@@ -431,8 +439,14 @@ where
             for (idx, pair) in sigma_out.quadratic.product_pairs.iter().enumerate() {
                 let x_z = &xs.0[idx];
                 let y_z = &ys.0[idx];
-                let xv = F::dot_product(x_z.coefficients(), alpha.coefficients());
-                let yv = F::dot_product(y_z.coefficients(), alpha.coefficients());
+                let xv = akita_projection::transpose::dot_product(
+                    x_z.coefficients(),
+                    alpha.coefficients(),
+                );
+                let yv = akita_projection::transpose::dot_product(
+                    y_z.coefficients(),
+                    alpha.coefficients(),
+                );
                 t_prod += pair.mu * xv * yv;
                 mu_vec.push(pair.mu);
                 x_vec.push(xv);

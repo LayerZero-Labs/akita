@@ -129,116 +129,92 @@ fn run_layer0_i32(
         return (out, 0, 0);
     }
 
-    // Process active fibers in chunks of 64 (multiple of 4) so each worker
-    // writes into an L1/L2-hot local tile of `rows * chunk_len` i64s (~88 KiB
-    // at rows = 172, chunk = 64) with zero false sharing or unsafe aliasing.
-    const CHUNK_FIBERS: usize = 64;
-    let process_chunk = |f_start: usize, f_end: usize| -> (usize, usize, Vec<i64>, u128, u32) {
-        let len = f_end - f_start;
-        let mut local = vec![0i64; rows * len];
-        let mut b_z_chunk = 0u128;
-        let mut max_abs_chunk = 0u32;
-
-        // Compute B_z and max_abs across the contiguous z slice covered by this fiber chunk.
-        let z_start = f_start * radix;
-        let z_end = (f_end * radix).min(z.len());
-        if z_start < z_end {
-            let (s, m) = kernels::l2_sq_and_max_abs_i32(backend, &z[z_start..z_end]);
-            b_z_chunk = s;
-            max_abs_chunk = m;
-        }
-
-        // Full 4-fiber tiles directly from `&z` (zero copy).
-        let mut f = f_start;
-        while f + 4 <= f_end && (f + 4) * radix <= z.len() {
-            let fibers4 = [
-                &z[f * radix..][..radix],
-                &z[(f + 1) * radix..][..radix],
-                &z[(f + 2) * radix..][..radix],
-                &z[(f + 3) * radix..][..radix],
-            ];
-            kernels::first_layer_i32_tile4(
-                backend,
-                coeffs_i8,
-                rows,
-                radix,
-                fibers4,
-                &mut local,
-                len,
-                f - f_start,
-            );
-            f += 4;
-        }
-
-        // Remaining full fibers + at most one partial boundary fiber.
-        let mut pad_buf = Vec::new();
-        while f < f_end {
-            let base = f * radix;
-            if base + radix <= z.len() {
-                kernels::first_layer_i32_single(
+    let tail_len = z.len() % radix;
+    let tail = if tail_len == 0 {
+        Vec::new()
+    } else {
+        let mut tail = vec![0; radix];
+        tail[..tail_len].copy_from_slice(&z[z.len() - tail_len..]);
+        tail
+    };
+    let project_tile =
+        |coeffs: &[i8], f_start: usize, f_end: usize, stride: usize, out: &mut [i64]| {
+            let rows = coeffs.len() / radix;
+            let mut fiber = f_start;
+            while fiber + 4 <= f_end && (fiber + 4) * radix <= z.len() {
+                let fibers4 = core::array::from_fn(|i| &z[(fiber + i) * radix..][..radix]);
+                kernels::first_layer_i32_tile4(
                     backend,
-                    coeffs_i8,
+                    coeffs,
                     rows,
                     radix,
-                    &z[base..base + radix],
-                    &mut local,
-                    len,
-                    f - f_start,
+                    fibers4,
+                    out,
+                    stride,
+                    fiber - f_start,
                 );
-            } else if base < z.len() {
-                pad_buf.clear();
-                pad_buf.resize(radix, 0i32);
-                let tail = z.len() - base;
-                pad_buf[..tail].copy_from_slice(&z[base..]);
+                fiber += 4;
+            }
+            for f in fiber..f_end {
+                let input = z.get(f * radix..(f + 1) * radix).unwrap_or(&tail);
                 kernels::first_layer_i32_single(
                     backend,
-                    coeffs_i8,
+                    coeffs,
                     rows,
                     radix,
-                    &pad_buf,
-                    &mut local,
-                    len,
+                    input,
+                    out,
+                    stride,
                     f - f_start,
                 );
             }
-            f += 1;
-        }
-        (f_start, len, local, b_z_chunk, max_abs_chunk)
-    };
+        };
 
-    let num_chunks = active_fibers.div_ceil(CHUNK_FIBERS);
+    #[cfg(feature = "parallel")]
+    let threads = rayon::current_num_threads();
+    #[cfg(not(feature = "parallel"))]
+    let threads = 1;
+
+    #[cfg(feature = "parallel")]
+    if threads > 1 && active_fibers < threads * 4 && rows >= threads * 4 {
+        use rayon::prelude::*;
+        let row_tile = rows.div_ceil(threads * 2);
+        let ((), (norm, max_abs)) = rayon::join(
+            || {
+                out.par_chunks_mut(row_tile * fibers)
+                    .zip(coeffs_i8.par_chunks(row_tile * radix))
+                    .for_each(|(out, coeffs)| project_tile(coeffs, 0, active_fibers, fibers, out))
+            },
+            || kernels::l2_sq_and_max_abs_i32(backend, z),
+        );
+        return (out, norm, max_abs);
+    }
+
+    // Keep at most 64 consecutive fibers in each temporary row-major tile.
+    let chunk_fibers = active_fibers.div_ceil(threads).clamp(4, 64);
+    let num_chunks = active_fibers.div_ceil(chunk_fibers);
+    let process_chunk = |c: usize| {
+        let start = c * chunk_fibers;
+        let end = (start + chunk_fibers).min(active_fibers);
+        let len = end - start;
+        let mut local = vec![0; rows * len];
+        project_tile(coeffs_i8, start, end, len, &mut local);
+        let (norm, max_abs) =
+            kernels::l2_sq_and_max_abs_i32(backend, &z[start * radix..(end * radix).min(z.len())]);
+        (start, len, local, norm, max_abs)
+    };
 
     #[cfg(feature = "parallel")]
     let chunk_results: Vec<_> = {
         use rayon::prelude::*;
-        if num_chunks > 1 && rayon::current_num_threads() > 1 {
-            (0..num_chunks)
-                .into_par_iter()
-                .map(|c| {
-                    let f_start = c * CHUNK_FIBERS;
-                    let f_end = (f_start + CHUNK_FIBERS).min(active_fibers);
-                    process_chunk(f_start, f_end)
-                })
-                .collect()
+        if num_chunks > 1 && threads > 1 {
+            (0..num_chunks).into_par_iter().map(process_chunk).collect()
         } else {
-            (0..num_chunks)
-                .map(|c| {
-                    let f_start = c * CHUNK_FIBERS;
-                    let f_end = (f_start + CHUNK_FIBERS).min(active_fibers);
-                    process_chunk(f_start, f_end)
-                })
-                .collect()
+            (0..num_chunks).map(process_chunk).collect()
         }
     };
-
     #[cfg(not(feature = "parallel"))]
-    let chunk_results: Vec<_> = (0..num_chunks)
-        .map(|c| {
-            let f_start = c * CHUNK_FIBERS;
-            let f_end = (f_start + CHUNK_FIBERS).min(active_fibers);
-            process_chunk(f_start, f_end)
-        })
-        .collect();
+    let chunk_results: Vec<_> = (0..num_chunks).map(process_chunk).collect();
 
     let mut b_z_total = 0u128;
     let mut max_abs_total = 0u32;
@@ -277,20 +253,34 @@ fn run_dense_layer_i64(
     #[cfg(feature = "parallel")]
     {
         use rayon::prelude::*;
-        if groups > 1 && rayon::current_num_threads() > 1 {
+        let threads = rayon::current_num_threads();
+        if threads > 1 {
+            let row_tile = c_out.div_ceil(threads.div_ceil(groups) * 2).max(1);
             out.par_chunks_exact_mut(out_group_stride)
                 .enumerate()
-                .for_each(|(g, out_group)| {
-                    kernels::dense_layer_i64_group(
-                        backend,
-                        c_in,
-                        c_out,
-                        radix,
-                        remaining,
-                        &coeffs_i8[g * coeff_group_stride..][..coeff_group_stride],
-                        &input[g * in_group_stride..][..in_group_stride],
-                        out_group,
-                    );
+                .for_each(|(group, out_group)| {
+                    let input = &input[group * in_group_stride..][..in_group_stride];
+                    let coeffs = &coeffs_i8[group * coeff_group_stride..][..coeff_group_stride];
+                    let eval_rows = |(out, coeffs): (&mut [i64], &[i8])| {
+                        kernels::dense_layer_i64_group(
+                            backend,
+                            c_in,
+                            out.len() / next,
+                            radix,
+                            remaining,
+                            coeffs,
+                            input,
+                            out,
+                        );
+                    };
+                    if groups < threads {
+                        out_group
+                            .par_chunks_mut(row_tile * next)
+                            .zip(coeffs.par_chunks(row_tile * k))
+                            .for_each(eval_rows);
+                    } else {
+                        eval_rows((out_group, coeffs));
+                    }
                 });
             return;
         }

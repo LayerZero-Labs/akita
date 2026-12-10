@@ -6,7 +6,8 @@ pub use akita_zk_common::backend::{
 };
 #[cfg(feature = "prover")]
 pub use akita_zk_prover::{
-    prepare_prover, AkitaZkProveTimingsNs, AkitaZkResidualWitness, StandaloneZkOpeningTimingsNs,
+    prepare_prover, residual_commitment_from_opening, AkitaZkProveTimingsNs,
+    AkitaZkResidualWitness, StandaloneZkOpeningTimingsNs,
 };
 pub use akita_zk_verifier::{
     measure_verification, verify_standalone_zk_opening, AkitaZkVerifierBackend,

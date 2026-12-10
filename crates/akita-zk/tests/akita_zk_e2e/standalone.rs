@@ -65,7 +65,7 @@ fn q64_ext2_masked_prefix_and_residual_anchor() {
             64,
             64,
             32,
-            3,
+            { Q64Ext2Profile::CRT_NUM_PRIMES },
         >(
             vec![poly],
             point,

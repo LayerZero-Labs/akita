@@ -47,12 +47,12 @@ impl AkitaZkProfile for Q128Profile {
 pub struct Q64Ext2Profile;
 impl sealed::Sealed for Q64Ext2Profile {}
 impl AkitaZkProfile for Q64Ext2Profile {
-    type Setup<Pcs> = crate::backend::ProfileSetup<Self::Field, Self::ExtField, Pcs, 64, 64, 32, 3>;
+    type Setup<Pcs> = crate::backend::ProfileSetup<Self::Field, Self::ExtField, Pcs, 64, 64, 32, 4>;
     type Field = Prime64Offset59;
     type ExtField = Ext2<Prime64Offset59>;
     const MODULUS_PROFILE: SisModulusProfileId = SisModulusProfileId::Q64Offset59;
     const EXT_DEGREE: usize = 2;
-    const CRT_NUM_PRIMES: usize = 3;
+    const CRT_NUM_PRIMES: usize = 4;
     const COMPRESSION_D1: usize = 64;
     const COMPRESSION_D2: usize = 32;
     const FIRST_MSG_RING_DIM: usize = 64;

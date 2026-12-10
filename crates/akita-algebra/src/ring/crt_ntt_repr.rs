@@ -48,7 +48,7 @@ pub struct CrtNttParamSet<W: PrimeWidth, const K: usize, const D: usize> {
     pub garner: GarnerData<K>,
     /// Per-prime constants for reducing field coefficients into residues.
     field_scales: [FieldLimbScales; K],
-    radix_crt: radix_sum::RadixCrt<K>,
+    radix_crt: radix_sum::RadixCrt<W, K, D>,
     /// Host arithmetic kernels selected when this parameter set was prepared.
     kernel_plan: NttKernelPlan,
 }

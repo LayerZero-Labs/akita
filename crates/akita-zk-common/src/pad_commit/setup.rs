@@ -549,6 +549,10 @@ impl<F: Field + CanonicalEncoding, E, const D1: usize, const D2: usize, const N:
         &self.matrix
     }
 
+    pub(crate) fn matrix_mut(&mut self) -> &mut PadMatrixImpl<F, N> {
+        &mut self.matrix
+    }
+
     /// `total_cols * d_p` linear-constraint weights on `s_p`.
     pub fn eval_a_p_transpose(&self, row_weights: &[F]) -> Result<Vec<F>, AkitaError> {
         match &self.matrix {

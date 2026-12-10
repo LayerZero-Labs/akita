@@ -193,6 +193,17 @@ impl<
                 sigma_params.projection_plan.nu_z()
             )));
         }
+        if let Some(anchor) = &mut anchor_setup {
+            use crate::pad_commit::matrix::PadMatrixImpl as Pad;
+            use crate::sigma::anchor::matrix::AnchorMatrixImpl as Anchor;
+
+            match (pad_setup.matrix_mut(), anchor.matrix_mut()) {
+                (Pad::D128(p), Anchor::D128(a)) => p.prefix.share(&mut a.prefix),
+                (Pad::D256(p), Anchor::D256(a)) => p.prefix.share(&mut a.prefix),
+                (Pad::D512(p), Anchor::D512(a)) => p.prefix.share(&mut a.prefix),
+                _ => return Err(invalid_binding()),
+            }
+        }
         {
             let mut compressors =
                 vec![&mut pad_setup.compression, &mut first_msg_setup.compression];

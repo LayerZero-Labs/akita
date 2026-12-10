@@ -136,15 +136,22 @@ pub(crate) struct MaskedReplay<'g, G, F> {
     checks: Vec<MaskedCheck<F>>,
     cut: CompressedCut,
     base_pads: usize,
+    proved_stage2: core::slice::Iter<'g, Stage2OracleWeights<F>>,
 }
 
 impl<'g, G, F> MaskedReplay<'g, G, F> {
-    pub(crate) fn new(grinding: &'g mut G, cut: CompressedCut, base_pads: usize) -> Self {
+    pub(crate) fn new(
+        grinding: &'g mut G,
+        cut: CompressedCut,
+        base_pads: usize,
+        proved_stage2: &'g [Stage2OracleWeights<F>],
+    ) -> Self {
         Self {
             grinding,
             checks: Vec::new(),
             cut,
             base_pads,
+            proved_stage2: proved_stage2.iter(),
         }
     }
 
@@ -453,6 +460,10 @@ where
             claim,
         });
         Ok(())
+    }
+
+    fn next_proved_stage2_weights(&mut self) -> Option<Stage2OracleWeights<E>> {
+        self.proved_stage2.next().copied()
     }
 
     fn check_stage2_oracle(

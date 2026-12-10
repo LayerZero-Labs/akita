@@ -55,8 +55,14 @@ pub fn eval_verifier_linear_weights<
             } else {
                 F::zero()
             };
-            let g_t = a_setup.eval_g_outer_transpose(w_fa_blk)?;
-            Ok(inner - eval_segment_mle_le(layout.t_hat_a_offset + blk * block_t_len, &g_t, r_z))
+            let g_t = a_setup.eval_g_outer_transpose_mle_le(
+                &batch.eta_point,
+                batch.eta_scale,
+                rows.fa_start + blk * block_fa_len,
+                layout.t_hat_a_offset + blk * block_t_len,
+                r_z,
+            )?;
+            Ok(inner - g_t)
         };
         let blocks = 0..a_setup.live_blocks();
         #[cfg(feature = "parallel")]
@@ -101,32 +107,17 @@ pub fn eval_verifier_linear_weights<
     a_z_eval += pad_adjoint.scalar_radix(pad.mask_g_scalar_offset(0, 0))
         * pad_adjoint.lane_dot(batch.w_lam_r64.coefficients());
 
-    let neg_c = -sparse_challenge_to_ring::<F>(challenge);
-    let u_dot = pad_adjoint.lane_dot(batch.alpha_pows.coefficients());
-    let eval_operand = |(op_idx, &multiplier): (usize, &CyclotomicRing<F, CHALLENGE_RING_DIM>)| {
-        let adj = r64_eval_adjoint_weights(neg_c * multiplier, batch.alpha_pows);
-        let scalar = pad_adjoint.scalar_radix(pad.const_op_scalar_offset(op_idx, 0, 0));
-        scalar
-            * (batch.w_lift * pad_adjoint.lane_dot(&adj) + batch.u_const_op_scales[op_idx] * u_dot)
-    };
-    let operands = &quadratic.scalarity_multipliers;
-    #[cfg(feature = "parallel")]
-    let operands = {
-        use rayon::prelude::*;
-        operands
-            .par_iter()
-            .enumerate()
-            .with_min_len(4)
-            .map(eval_operand)
-            .reduce(F::zero, |a, b| a + b)
-    };
-    #[cfg(not(feature = "parallel"))]
-    let operands = operands
-        .iter()
-        .enumerate()
-        .map(eval_operand)
-        .fold(F::zero(), |a, b| a + b);
-    a_z_eval += operands;
+    if !quadratic.scalarity_scales.is_empty() {
+        let neg_c = -sparse_challenge_to_ring::<F>(challenge);
+        let adj = r64_eval_adjoint_weights(neg_c * quadratic.rho_scal_conj, batch.alpha_pows);
+        let common_scal_dot = batch.w_lift * pad_adjoint.lane_dot(&adj);
+        let u_dot = pad_adjoint.lane_dot(batch.alpha_pows.coefficients());
+        for (op_idx, &scale) in quadratic.scalarity_scales.iter().enumerate() {
+            let scalar = pad_adjoint.scalar_radix(pad.const_op_scalar_offset(op_idx, 0, 0));
+            a_z_eval +=
+                scalar * (scale * common_scal_dot + batch.u_const_op_scales[op_idx] * u_dot);
+        }
+    }
     a_z_eval += pad_adjoint.eval_terms(pad_setup, &batch.y_pad_weights, batch.w_y_r64);
     drop(pad_timer);
 

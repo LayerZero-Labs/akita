@@ -21,7 +21,7 @@ pub struct PadMatrixFixed<
     pub extra_rows: usize,
     primes: [akita_algebra::ntt::NttPrime<i32>; N],
     expanded: Arc<AkitaExpandedSetup<F>>,
-    a_p_ntt: std::sync::OnceLock<PreparedMatrix<D, N>>,
+    pub(crate) prefix: PreparedPrefix<D, N>,
     a_extra_ntt: std::sync::OnceLock<PreparedMatrix<D, N>>,
 }
 
@@ -52,7 +52,7 @@ impl<F: Field + CanonicalEncoding, const D: usize, const N: usize> PadMatrixFixe
             extra_rows,
             primes,
             expanded,
-            a_p_ntt: std::sync::OnceLock::new(),
+            prefix: PreparedPrefix::new(rank_p * total_cols),
             a_extra_ntt: std::sync::OnceLock::new(),
         })
     }
@@ -67,9 +67,12 @@ impl<F: Field + CanonicalEncoding, const D: usize, const N: usize> PadMatrixFixe
     }
 
     pub fn a_p_ntt(&self) -> &PreparedMatrix<D, N> {
-        self.a_p_ntt.get_or_init(|| {
-            PreparedMatrix::new(self.rings().expect("validated pad view").0, self.primes)
-        })
+        self.prefix.get(&self.expanded, self.primes)
+    }
+
+    /// Prepare this shared prefix outside the cache initializer.
+    pub fn prepare_prefix(&self) {
+        self.prefix.prepare(&self.expanded, self.primes);
     }
 
     pub fn a_extra_ntt(&self) -> &PreparedMatrix<D, N> {
@@ -87,7 +90,7 @@ impl<F: Field + CanonicalEncoding, const D: usize, const N: usize> PadMatrixFixe
             });
         }
         eval_ring_mat_transpose_ntt(
-            &self.a_p_ntt().rings,
+            &self.a_p_ntt().rings[..self.rank_p * self.total_cols],
             self.rank_p,
             self.total_cols,
             &self.a_p_ntt().params,
@@ -177,6 +180,72 @@ impl<F: Field + CanonicalEncoding, const D: usize, const N: usize> PadMatrixFixe
             let dense = eval_ring_mat_transpose(&self.rings()?.1[row], self.salt_cols, &embedded);
             Ok(crate::completion::eval_segment_mle_le(offset, &dense, r))
         }
+    }
+}
+
+pub(crate) struct PreparedPrefix<const D: usize, const N: usize> {
+    len: usize,
+    cache: Arc<std::sync::OnceLock<PreparedMatrix<D, N>>>,
+}
+
+impl<const D: usize, const N: usize> PreparedPrefix<D, N> {
+    pub(crate) fn new(len: usize) -> Self {
+        Self {
+            len,
+            cache: Arc::default(),
+        }
+    }
+
+    pub(crate) fn share(&mut self, other: &mut Self) {
+        if self.len < other.len {
+            other.share(self);
+        } else {
+            other.len = self.len;
+            other.cache = Arc::clone(&self.cache);
+        }
+    }
+
+    fn rings<'a, F: Field + CanonicalEncoding>(
+        &self,
+        setup: &'a AkitaExpandedSetup<F>,
+    ) -> &'a [CyclotomicRing<F, D>] {
+        setup
+            .shared_matrix()
+            .ring_view::<D>(1, self.len)
+            .expect("validated shared matrix prefix")
+            .as_slice()
+    }
+
+    pub(crate) fn get<F: Field + CanonicalEncoding>(
+        &self,
+        setup: &AkitaExpandedSetup<F>,
+        primes: [akita_algebra::ntt::NttPrime<i32>; N],
+    ) -> &PreparedMatrix<D, N> {
+        self.cache
+            .get_or_init(|| PreparedMatrix::new(self.rings(setup), primes))
+    }
+
+    pub(crate) fn prepare<F: Field + CanonicalEncoding>(
+        &self,
+        setup: &AkitaExpandedSetup<F>,
+        primes: [akita_algebra::ntt::NttPrime<i32>; N],
+    ) {
+        #[cfg(feature = "parallel")]
+        {
+            use rayon::prelude::*;
+
+            if self.cache.get().is_none() {
+                let params = CrtNttParamSet::new(primes);
+                let rings = self
+                    .rings(setup)
+                    .par_iter()
+                    .map(|ring| CyclotomicCrtNtt::from_ring(ring, &params))
+                    .collect();
+                let _ = self.cache.set(PreparedMatrix { rings, params });
+            }
+        }
+        #[cfg(not(feature = "parallel"))]
+        self.get(setup, primes);
     }
 }
 

@@ -52,7 +52,7 @@ fn sigma_prove_and_verify_transcript_on_product_and_affine_rows() {
 fn q64_ext2_sigma_product_and_affine_transcript() {
     use jolt_field::{Ext2, Prime64Offset59};
     for alpha in [13, 16] {
-        check_sigma::<Prime64Offset59, Ext2<Prime64Offset59>, Q64Ext2Profile, 64, 64, 32, 3>(alpha);
+        check_sigma::<Prime64Offset59, Ext2<Prime64Offset59>, Q64Ext2Profile, 64, 64, 32, 4>(alpha);
     }
 }
 

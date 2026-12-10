@@ -606,7 +606,8 @@ impl<'a> CandidateDomain<'a> {
                             ctx.diagnostics,
                         )?
                         .filtered(ctx.relation_mode_filter)?;
-                    if work.purpose == OpeningPurpose::TerminalAndFold {
+                    if masking.allows_terminal() && work.purpose == OpeningPurpose::TerminalAndFold
+                    {
                         let views = derive_recursive_candidate_views(
                             request,
                             self.fold_policy,
@@ -640,7 +641,7 @@ impl<'a> CandidateDomain<'a> {
                         }
                         continue;
                     }
-                    if work.purpose.allows_terminal() {
+                    if masking.allows_terminal() && work.purpose.allows_terminal() {
                         terminal.extend(
                             derive_terminal_candidates(request)?
                                 .into_iter()
@@ -679,10 +680,6 @@ impl<'a> CandidateDomain<'a> {
                 }
             }
         }
-        if !masking.allows_terminal() {
-            terminal.clear();
-        }
-
         Ok(GeneratedCandidates { terminal, folds })
     }
 

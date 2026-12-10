@@ -43,8 +43,10 @@ pub struct CompiledResidualQuadratic<F: Field> {
     pub total_pad_weights: Vec<(PadIndex, F)>,
     /// Aggregated linear weight on `Witness(0) = w̃_k(r_2)`.
     pub total_witness_weight: F,
-    /// Per-operand-pad scalarity polynomial multiplier `\mu(base_{op}) * \sigma_{-1}(\rho_scal)`.
-    pub scalarity_multipliers: Vec<CyclotomicRing<F, CHALLENGE_RING_DIM>>,
+    /// Common factor `\sigma_{-1}(\rho_scal)` of the scalarity multipliers.
+    pub rho_scal_conj: CyclotomicRing<F, CHALLENGE_RING_DIM>,
+    /// Scalarity coefficient `\mu(base_{op})` for each operand pad.
+    pub scalarity_scales: Vec<F>,
 }
 
 /// Local 128-bit work-policy PoW bits for `\ell` aggregation challenges (`2^{-g} \ell / q < 2^{-128}`).
@@ -224,14 +226,9 @@ impl<F: Field> CompiledResidualQuadratic<F> {
             *slot = eval_label_mu(rho, r);
         }
         let rho_scal_conj = CyclotomicRing::from_coefficients(rho_scal_coeffs).sigma_m1();
-        let mut scalarity_multipliers = Vec::with_capacity(num_operand_pads);
-        for op_idx in 0..num_operand_pads {
-            let base_mu = eval_label_mu(rho, base_scal + op_idx * CHALLENGE_RING_DIM);
-            let scaled = CyclotomicRing::from_coefficients(
-                rho_scal_conj.coefficients().map(|c| c * base_mu),
-            );
-            scalarity_multipliers.push(scaled);
-        }
+        let scalarity_scales = (0..num_operand_pads)
+            .map(|op_idx| eval_label_mu(rho, base_scal + op_idx * CHALLENGE_RING_DIM))
+            .collect();
 
         let total_pad_weights: Vec<(PadIndex, F)> = pad_weight_accum
             .into_iter()
@@ -247,7 +244,8 @@ impl<F: Field> CompiledResidualQuadratic<F> {
             kappa_const,
             total_pad_weights,
             total_witness_weight,
-            scalarity_multipliers,
+            rho_scal_conj,
+            scalarity_scales,
         })
     }
 }

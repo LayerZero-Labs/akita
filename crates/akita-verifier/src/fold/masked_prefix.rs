@@ -20,8 +20,8 @@ use akita_transcript::{PrivateProofChannel, VerifierChannel};
 use akita_types::zk::ImageCompression;
 use akita_types::{
     CommittedGroup, CountingGrinding, FoldResponseReplay, FpExtEncoding, GroupBatchStatement,
-    MaskedOpeningClaims, MaskedVerifierChannel, OpeningClaims, VerifierGrinding,
-    VerifierGrindingChannel, MAX_UNTRUSTED_COMMITMENT_COEFFICIENTS,
+    MaskedOpeningClaims, MaskedVerifierChannel, OpeningClaims, Stage2OracleWeights,
+    VerifierGrinding, VerifierGrindingChannel, MAX_UNTRUSTED_COMMITMENT_COEFFICIENTS,
 };
 use jolt_field::{CanonicalEncoding, ExtField, Field, PseudoMersenne, Ring};
 use jolt_zk::masking::{CommittedPadsView, ResidualVar};
@@ -87,10 +87,38 @@ where
         compression: &dyn ImageCompression<Cfg::Field>,
         basis: BasisMode,
     ) -> Result<MaskedPrefix<Cfg::ExtField, Cfg::Field>, AkitaError> {
+        self.lower_proved_masked_prefix(state, pads, statement, openings, compression, basis, &[])
+    }
+
+    /// Lower masked rows for a prefix just produced by the local prover.
+    ///
+    /// The supplied weights come from the prover's folded Stage 2 tables, in
+    /// level order. An empty slice requests the normal setup scan. Verification
+    /// of a received proof must call [`Self::verify_masked_prefix`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for mismatched level counts or invalid prefix syntax.
+    #[allow(clippy::too_many_arguments)]
+    pub fn lower_proved_masked_prefix<C>(
+        &self,
+        state: &mut VerifierChannel<'_>,
+        pads: &mut CommittedPadsView<C>,
+        statement: GroupBatchStatement<'_, Cfg::ExtField, Cfg::Field>,
+        openings: MaskedOpeningClaims<Cfg::ExtField>,
+        compression: &dyn ImageCompression<Cfg::Field>,
+        basis: BasisMode,
+        proved_stage2: &[Stage2OracleWeights<Cfg::ExtField>],
+    ) -> Result<MaskedPrefix<Cfg::ExtField, Cfg::Field>, AkitaError> {
         let selection = statement.selection();
         let claims = statement.into_claims();
         let (opening, cut) =
             self.plan_masked_opening(selection, &claims, &openings, compression, basis)?;
+        if !proved_stage2.is_empty() && proved_stage2.len() != cut.level as usize + 1 {
+            return Err(AkitaError::InvalidInput(
+                "prover Stage 2 weight count differs from prefix levels".into(),
+            ));
+        }
         let layout = pads.layout().clone();
         let base_pads = layout.auxiliary.start;
         let entry_cursor = pads.used();
@@ -113,6 +141,7 @@ where
                     basis,
                     cut,
                     base_pads,
+                    proved_stage2,
                 )?;
                 grinding.finish_through(cut.level)?;
                 replayed
@@ -177,6 +206,7 @@ where
                 basis,
                 cut,
                 base_pads,
+                &[],
             )?;
             grinding.finish_through(cut.level)?;
             checks
@@ -232,6 +262,7 @@ where
         basis: BasisMode,
         cut: CompressedCut,
         base_pads: usize,
+        proved_stage2: &[Stage2OracleWeights<Cfg::ExtField>],
     ) -> Result<
         (
             RecordedMaskedChecks<Cfg::ExtField>,
@@ -247,7 +278,7 @@ where
         let setup = &self.setup;
         let schedule = opening.schedule;
         let raw_claims = opening.raw_claims(claims)?;
-        let mut replay = MaskedReplay::new(grinding, cut, base_pads);
+        let mut replay = MaskedReplay::new(grinding, cut, base_pads, proved_stage2);
         // A masked opening checks its setup contribution in full at every level.
         let mut setup_policy = crate::SetupPolicy::Check(None);
         let root_span = tracing::info_span!("masked_prefix_level", level = 0).entered();

@@ -47,6 +47,8 @@ pub struct ResidualOpening<F, E> {
     pub residual_commitment: Vec<F>,
     /// `cm(u_a)`, the cut level's message for `u_a`.
     pub residual_payload: Vec<F>,
+    /// Public Stage 2 oracle weights, in level order, if the backend exports them.
+    pub stage2_oracle_weights: Option<Vec<akita_types::Stage2OracleWeights<E>>>,
     /// The short signed witness returned by the same `compression.compress(u_a)`
     /// call that produced [`Self::residual_payload`].
     pub u_a_compression_witness: Zeroizing<Vec<i8>>,
@@ -326,7 +328,9 @@ where
                 .checked_add(1)
                 .ok_or_else(|| AkitaError::InvalidSetup("cut level overflow".into()))?,
         );
+        let mut oracle_weights = Vec::with_capacity(cut_level as usize + 1);
         for index in 0..cut_level as usize {
+            oracle_weights.push(level.stage2_oracle_weights);
             level.lower_range_leaf(auxiliary.domain_mut())?;
             level = suffix::prove_recursive_level::<Cfg, B, _>(
                 expanded,
@@ -342,6 +346,7 @@ where
                 &mut payload,
             )?;
         }
+        oracle_weights.push(level.stage2_oracle_weights);
         level.lower_range_leaf(auxiliary.domain_mut())?;
         grinding.finish_through(cut_level)?;
         if pads.mask(&[])?.0.start > base_pads {
@@ -381,6 +386,7 @@ where
                 witness_eval: public.opening,
                 residual_commitment: residual_commitment.coeffs().to_vec(),
                 residual_payload,
+                stage2_oracle_weights: oracle_weights.into_iter().collect(),
                 u_a_compression_witness,
                 w_k,
                 w_k_log_basis: geometry.witness_log_basis,

@@ -181,6 +181,15 @@ fn min_median(durations: impl Iterator<Item = f64>) -> (f64, f64) {
 fn report_verification(threads: usize, samples: &[(f64, AkitaZkVerifyTimingsNs)]) {
     let (min, median) = min_median(samples.iter().map(|sample| sample.0));
     println!("    ZK verify ({threads}T) min/median: {min:.2}/{median:.2} ms");
+    let (min, median) = min_median(samples.iter().map(|(_, t)| {
+        (t.sigma_verify
+            + t.projection
+            + t.product_sumcheck
+            + t.fused_sumcheck
+            + t.completion_opening) as f64
+            / 1e6
+    }));
+    println!("    ZK tail verify ({threads}T) min/median: {min:.3}/{median:.3} ms");
     type Phase = (&'static str, fn(&AkitaZkVerifyTimingsNs) -> u64);
     let phases: [Phase; 9] = [
         ("pad_check", |t| t.pad_check),
@@ -196,7 +205,7 @@ fn report_verification(threads: usize, samples: &[(f64, AkitaZkVerifyTimingsNs)]
     print!("    Verifier phases ({threads}T min/median ms)");
     for (name, phase) in phases {
         let (min, median) = min_median(samples.iter().map(|sample| phase(&sample.1) as f64 / 1e6));
-        print!(" | {name}={min:.2}/{median:.2}");
+        print!(" | {name}={min:.3}/{median:.3}");
     }
     println!();
 }
@@ -211,7 +220,7 @@ fn bench_case(num_vars: usize, num_polys: usize, cut_level: u32, alpha: u32, rin
             .unwrap()
     };
     #[cfg(feature = "parallel")]
-    let (verifier_pool, verifier_pool_10) = (pool(1), pool(10));
+    let (verifier_pool, verifier_pool_16) = (pool(1), pool(16));
     let verify_reps = repetitions("AKITA_ZK_BENCH_VERIFY_REPS", 10);
     let prove_reps = repetitions("AKITA_ZK_BENCH_PROVE_REPS", 3);
     let domain = b"akita-zk-standalone-bench";
@@ -592,22 +601,22 @@ fn bench_case(num_vars: usize, num_polys: usize, cut_level: u32, alpha: u32, rin
         verify_zk()
     };
     #[cfg(feature = "parallel")]
-    let verify_10 = || verifier_pool_10.install(verify_zk);
+    let verify_16 = || verifier_pool_16.install(verify_zk);
     verify_1();
     #[cfg(feature = "parallel")]
-    verify_10();
+    verify_16();
     let mut verify_samples_1 = Vec::with_capacity(verify_reps);
     #[cfg(feature = "parallel")]
-    let mut verify_samples_10 = Vec::with_capacity(verify_reps);
+    let mut verify_samples_16 = Vec::with_capacity(verify_reps);
     for _rep in 0..verify_reps {
         #[cfg(feature = "parallel")]
         if _rep % 2 == 1 {
-            verify_samples_10.push(verify_10());
+            verify_samples_16.push(verify_16());
         }
         verify_samples_1.push(verify_1());
         #[cfg(feature = "parallel")]
         if _rep % 2 == 0 {
-            verify_samples_10.push(verify_10());
+            verify_samples_16.push(verify_16());
         }
     }
 
@@ -636,7 +645,7 @@ fn bench_case(num_vars: usize, num_polys: usize, cut_level: u32, alpha: u32, rin
     );
     report_verification(1, &verify_samples_1);
     #[cfg(feature = "parallel")]
-    report_verification(10, &verify_samples_10);
+    report_verification(16, &verify_samples_16);
     let response_bits = if narrow_response { 30 } else { 31 };
     println!("    Completion response: signed {response_bits} bits, L_box={l_box}");
     println!("    Sigma attempts: expected {expected_attempts:.3}, observed {attempts:?}");
@@ -678,8 +687,10 @@ pub(crate) fn run_benchmark() {
         .spawn(|| {
             bench_case(16, 2, 2, 16, 256);
             bench_case(18, 2, 2, 16, 256);
-            bench_case(18, 2, 3, 24, 256);
-            bench_case(18, 2, 4, 32, 256);
+            if std::env::var_os("AKITA_ZK_BENCH_CUT2_ONLY").is_none() {
+                bench_case(18, 2, 3, 24, 256);
+                bench_case(18, 2, 4, 32, 256);
+            }
         })
         .unwrap()
         .join()

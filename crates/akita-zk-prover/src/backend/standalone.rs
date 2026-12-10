@@ -56,8 +56,9 @@ pub fn prove_standalone_zk_opening<
     akita_zk_setup: &ProfileSetup<Cfg::Field, Cfg::ExtField, Pcs, D, D1, D2, N>,
     basis: BasisMode,
     rng: &mut R,
-    replay: impl FnOnce(
+    lower_prefix: impl FnOnce(
         &StandaloneZkPrefix<'_, Cfg::Field, Cfg::ExtField>,
+        &[akita_types::Stage2OracleWeights<Cfg::ExtField>],
     ) -> Result<
         (
             ResidualRelation<Cfg::ExtField>,
@@ -173,7 +174,19 @@ where
         masked_prefix_narg: &masked_prefix_narg,
         masked_auxiliary: &masked_auxiliary,
     };
-    let (relation, residual_cm) = replay(&prefix)?;
+    let (relation, lowered_commitment) = lower_prefix(
+        &prefix,
+        residual_opening
+            .stage2_oracle_weights
+            .as_deref()
+            .unwrap_or_default(),
+    )?;
+    let residual_cm = residual_commitment_from_opening(&residual_opening);
+    if residual_cm != lowered_commitment {
+        return Err(ZkError::InvalidRelation {
+            reason: "prover commitment differs from the lowered cut commitment",
+        });
+    }
     let residual_wit = AkitaZkResidualWitness::from_residual_opening(residual_opening);
 
     // 5. Run Whiteout Σ-protocol + two-group completion on the SAME live transcript `p_tr`!

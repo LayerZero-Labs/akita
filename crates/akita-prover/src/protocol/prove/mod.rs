@@ -60,6 +60,7 @@ pub struct ProveLevelOutput<F: Field, E: Field, MaterialHandle, WitnessHandle> {
     pub next_state: SuffixProverState<F, E, MaterialHandle, WitnessHandle>,
     /// The Stage-1 leaf check's inputs, on the ℓ∞ route.
     pub(crate) range_leaf: Option<RangeLeafClaim<E>>,
+    pub(crate) stage2_oracle_weights: Option<akita_types::Stage2OracleWeights<E>>,
 }
 
 /// The decoded inputs of one level's Stage-1 leaf check

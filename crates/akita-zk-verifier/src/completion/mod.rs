@@ -1,7 +1,7 @@
 //! Verifier operations for Akita ZK completion.
 
 use crate::sumcheck::{verify_fused_sumcheck, verify_product_sumcheck};
-use akita_algebra::{CanonicalEncoding, CyclotomicRing, Field};
+use akita_algebra::{CanonicalEncoding, Field};
 use akita_challenges::SparseChallenge;
 use akita_config::CommitmentConfig;
 use akita_error::AkitaError;

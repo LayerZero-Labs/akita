@@ -189,7 +189,7 @@ mod tests {
     #[test]
     fn q64_first_message_uses_certified_open_rank() {
         use jolt_field::Prime64Offset59 as F;
-        type Setup = FirstMessageCommitSetup<F, 64, 64, 32, 3>;
+        type Setup = FirstMessageCommitSetup<F, 64, 64, 32, 4>;
         let profile = SisModulusProfileId::Q64Offset59;
         let key = sis_table_key_for_linf_bound(
             DEFAULT_SIS_SECURITY_POLICY,

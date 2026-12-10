@@ -8,19 +8,27 @@ const ONE_Q64: u128 = 1 << 64;
 fn cdt_matches_scalar_at_all_thresholds() {
     use super::cdt::CdtKernel;
     use super::cdt_tables::{CDF_155, CDF_310, CDF_440, CDF_620};
+    use super::sampler::{TABLE_155, TABLE_310, TABLE_440, TABLE_620};
 
     let kernel = CdtKernel::detect();
     let mut rng = ChaCha20Rng::from_seed([0xcdu8; 32]);
-    for table in [&CDF_155[..], &CDF_310, &CDF_440, &CDF_620] {
+    for (table, rows) in [
+        (TABLE_155.view(), &CDF_155[..]),
+        (TABLE_310.view(), &CDF_310),
+        (TABLE_440.view(), &CDF_440),
+        (TABLE_620.view(), &CDF_620),
+    ] {
         let check = |coin| {
-            assert_eq!(
-                kernel.sample(table, coin),
-                CdtKernel::Scalar.sample(table, coin)
-            );
+            let expected = rows
+                .iter()
+                .map(|&entry| super::fixed::sub(coin, entry).1 as u32)
+                .sum::<u32>();
+            assert_eq!(CdtKernel::Scalar.sample(table, coin), expected);
+            assert_eq!(kernel.sample(table, coin), expected);
         };
         check([0; 3]);
         check([u64::MAX; 3]);
-        for &entry in table {
+        for &entry in rows {
             check(entry);
             check(super::fixed::sub(entry, [1, 0, 0]).0);
             let successor = super::fixed::sub(entry.map(|word| !word), [1, 0, 0]).0;

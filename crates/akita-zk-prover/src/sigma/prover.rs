@@ -1,7 +1,8 @@
 use super::*;
 use akita_constant_time::run_secret;
 use std::time::Instant;
-use zeroize::Zeroize;
+
+use crate::completion::SharedCompletionCoordinates;
 
 use crate::gaussian::{SamplerPlan, SecretRng};
 
@@ -100,9 +101,9 @@ pub struct SigmaProverOutput<F: Field + CanonicalEncoding, E: Field = F> {
     /// Accepted sparse challenge `c ∈ R_64`.
     pub challenge: SparseChallenge,
     /// Accepted raw Group-0 response `z = y + c s` (length `layout.n_z`).
-    pub z: Vec<i32>,
+    pub z: SharedCompletionCoordinates<i32>,
     /// Accepted binary Group-1 auxiliary witness `[aux] ∈ {-1, 0}^{layout.n_aux}`.
-    pub aux: Vec<i8>,
+    pub aux: SharedCompletionCoordinates<i8>,
     /// Exact polynomial quotient `\theta` (`deg <= 62`, 63 coefficients).
     pub theta: [E; QUOTIENT_THETA_LEN],
     /// First-message witness `V = (f, E_0, E_1, h)`.
@@ -114,8 +115,6 @@ pub struct SigmaProverOutput<F: Field + CanonicalEncoding, E: Field = F> {
 }
 impl<F: Field + CanonicalEncoding, E: Field> Drop for SigmaProverOutput<F, E> {
     fn drop(&mut self) {
-        self.z.zeroize();
-        self.aux.zeroize();
         wipe_fields(&mut self.theta);
         wipe_fields(&mut self.v_first_msg);
     }
@@ -506,7 +505,7 @@ where
             let (anchor_digits, pad_digits) = s_i8.split_at(layout.pad_offset);
             let (anchor_shift, pad_shift) = shift_full.split_at_mut(layout.pad_offset);
             if let Some(a_setup) = anchor_setup {
-                super::ring::mul_challenge_into(
+                super::ring::mul_challenge_into::<true>(
                     &positions,
                     &*coefficients,
                     a_setup.ring_dim(),
@@ -514,7 +513,7 @@ where
                     anchor_shift,
                 );
             }
-            super::ring::mul_challenge_into(
+            super::ring::mul_challenge_into::<true>(
                 &positions,
                 &*coefficients,
                 pad_setup.params().ring_dim,
@@ -645,7 +644,7 @@ where
         })
         .map_err(|err| AkitaZkProverError::SecretPool(err.to_string()))??;
         timings.response_ns += start.elapsed().as_nanos() as u64;
-        let Some((mut aux, theta, mut v_first_msg, response_pairs)) = accepted else {
+        let Some((aux, theta, mut v_first_msg, response_pairs)) = accepted else {
             continue;
         };
 
@@ -664,8 +663,8 @@ where
             },
             quadratic,
             challenge,
-            z: core::mem::take(&mut *z),
-            aux: core::mem::take(&mut *aux),
+            z: z.into(),
+            aux: aux.into(),
             theta: *theta,
             v_first_msg: core::mem::take(&mut *v_first_msg),
             attempts_used: attempt,

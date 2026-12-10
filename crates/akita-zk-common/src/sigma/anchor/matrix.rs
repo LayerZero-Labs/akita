@@ -1,4 +1,5 @@
 use super::*;
+use crate::pad_commit::matrix::PreparedPrefix;
 
 pub enum AnchorMatrixImpl<F: Field + CanonicalEncoding, const N: usize = 6> {
     D128(AnchorMatrixFixed<F, 128, N>),
@@ -11,8 +12,7 @@ pub struct AnchorMatrixFixed<F: Field + CanonicalEncoding, const D: usize, const
     primes: [akita_algebra::ntt::NttPrime<i32>; N],
     a_shape: (usize, usize),
     b_shape: (usize, usize),
-    a_ntt: std::sync::OnceLock<PreparedMatrix<D, N>>,
-    b_ntt: std::sync::OnceLock<PreparedMatrix<D, N>>,
+    pub(crate) prefix: PreparedPrefix<D, N>,
 }
 
 impl<F: Field + CanonicalEncoding, const D: usize, const N: usize> AnchorMatrixFixed<F, D, N> {
@@ -33,8 +33,7 @@ impl<F: Field + CanonicalEncoding, const D: usize, const N: usize> AnchorMatrixF
             primes,
             a_shape,
             b_shape,
-            a_ntt: std::sync::OnceLock::new(),
-            b_ntt: std::sync::OnceLock::new(),
+            prefix: PreparedPrefix::new((a_shape.0 * a_shape.1).max(b_shape.0 * b_shape.1)),
         })
     }
 
@@ -54,15 +53,8 @@ impl<F: Field + CanonicalEncoding, const D: usize, const N: usize> AnchorMatrixF
             .as_slice())
     }
 
-    pub fn prepared(&self, outer: bool) -> &PreparedMatrix<D, N> {
-        let (rows, cols) = self.shape(outer);
-        let cache = if outer { &self.b_ntt } else { &self.a_ntt };
-        cache.get_or_init(|| {
-            PreparedMatrix::new(
-                self.rings(rows, cols).expect("validated anchor view"),
-                self.primes,
-            )
-        })
+    pub fn prepared(&self) -> &PreparedMatrix<D, N> {
+        self.prefix.get(&self.expanded, self.primes)
     }
 
     pub(super) fn transpose(&self, outer: bool, weights: &[F]) -> Result<Vec<F>, AkitaError> {
@@ -75,9 +67,18 @@ impl<F: Field + CanonicalEncoding, const D: usize, const N: usize> AnchorMatrixF
             });
         }
         {
-            let ntt = self.prepared(outer);
-            eval_ring_mat_transpose_ntt(&ntt.rings, rows, cols, &ntt.params, weights)
+            let ntt = self.prepared();
+            eval_ring_mat_transpose_ntt(&ntt.rings[..rows * cols], rows, cols, &ntt.params, weights)
         }
+    }
+
+    pub(super) fn transpose_inner_row_bases(&self, weights: &[F]) -> Result<Vec<F>, AkitaError> {
+        let (rows, cols) = self.a_shape;
+        let width = rows * cols;
+        let ntt = self.prepared();
+        // Treat each entry as its own output column so the same input ring is
+        // transformed once for every basis row.
+        eval_ring_mat_transpose_ntt(&ntt.rings[..width], 1, width, &ntt.params, weights)
     }
 
     pub(super) fn transpose_mle<E: crate::pad_commit::MatrixWeight<F>>(

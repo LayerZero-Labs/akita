@@ -147,8 +147,12 @@ where
             self.cat_aux.clone(),
             &self.backend,
             &self.prefixes,
-            move |z, aux, nu_z, nu_aux| {
-                let src_z = backend.import_source(vec![SignedBlockPoly::i32(z, nu_z)?])?;
+            move |z: akita_zk::completion::SharedCompletionCoordinates<i32>,
+                  aux: akita_zk::completion::SharedCompletionCoordinates<i8>,
+                  nu_z,
+                  nu_aux| {
+                let src_z = backend
+                    .import_source(vec![SignedBlockPoly::shared_i32(z.into_shared(), nu_z)?])?;
                 let context = GroupContext::scheduler_without_precommitted_groups();
                 let out_z = match cat_z {
                     ResponseCatalog::Z30(catalog) => backend.commit(catalog, &src_z, context),
@@ -157,7 +161,7 @@ where
                 let pre_profiles = PrecommittedGroupProfiles::from_profiles(vec![*out_z
                     .committed_group
                     .profile()])?;
-                let p_aux = SignedBlockPoly::i8(aux, nu_aux)?;
+                let p_aux = SignedBlockPoly::shared_i8(aux.into_shared(), nu_aux)?;
                 let src_aux = backend.import_source(vec![p_aux])?;
                 let out_aux = backend.commit(
                     cat_aux,

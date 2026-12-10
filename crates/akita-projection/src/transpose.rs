@@ -30,6 +30,7 @@
 //! [Projection Certificates]: https://github.com/quangvdao/projection-certificates
 
 use akita_error::AkitaError;
+use core::borrow::Borrow;
 use jolt_field::Field;
 
 use crate::core::{Projection, TernaryCore};
@@ -38,7 +39,7 @@ use crate::plan::ProjectionPlan;
 mod point;
 mod selectors;
 
-pub use point::eval_transpose_at_point;
+pub use point::{dot_product, eval_transpose_at_point};
 use selectors::SelectorLuts;
 
 /// Build the little-endian equality table `eq[a] = prod_k (bit_k(a) ? r[k] : 1 - r[k])`
@@ -83,11 +84,11 @@ fn contract_core_selectors<F: Field + 'static>(core: &TernaryCore, boundary: &[F
 /// Prover fused-sumcheck loops should construct one [`TransposeEvaluator`] and
 /// stream consecutive slabs through [`Self::eval_slab`] to reuse the sampled
 /// cores, collapsed upper-layer weights, and per-fiber LUTs.
-pub struct TransposeEvaluator<F: Field + 'static> {
-    projection: Projection,
+pub struct TransposeEvaluator<F: Field + 'static, P = Projection, W = Vec<F>> {
+    projection: P,
     /// For 2-layer: `w_1` of shape `[g][c_0][r_1]`.
     /// For 3-layer: `w_2` of shape `[g][c_1][r_2]`.
-    top_contracted: Vec<F>,
+    top_contracted: W,
     /// For 3-layer: cached `a_2` index currently expanded into `cached_w1_slice`.
     cached_a2: Option<usize>,
     /// For 3-layer: `w_1[:, :, a_2]` of shape `[g][c_0][r_1]`.
@@ -105,26 +106,8 @@ impl<F: Field + 'static> TransposeEvaluator<F> {
     ///
     /// Returns [`AkitaError::InvalidSize`] if `lambda.len() != projection.plan().num_outputs()`.
     pub fn new(projection: Projection, lambda: &[F]) -> Result<Self, AkitaError> {
-        let expected = projection.plan().num_outputs();
-        if lambda.len() != expected {
-            return Err(AkitaError::InvalidSize {
-                expected,
-                actual: lambda.len(),
-            });
-        }
-        let top_core = projection
-            .cores()
-            .last()
-            .ok_or_else(|| AkitaError::Internal("projection has no layers".into()))?;
-        let top_contracted = contract_core_selectors(top_core, lambda);
-        Ok(Self {
-            projection,
-            top_contracted,
-            cached_a2: None,
-            cached_w1_slice: Vec::new(),
-            cached_fiber: None,
-            cached_l0_luts: SelectorLuts::new(),
-        })
+        let top_contracted = prepare_top(&projection, lambda)?;
+        Ok(Self::with_top(projection, top_contracted))
     }
 
     /// Sample the projection from `seed` and create a [`TransposeEvaluator`].
@@ -146,14 +129,70 @@ impl<F: Field + 'static> TransposeEvaluator<F> {
     pub const fn plan(&self) -> ProjectionPlan {
         self.projection.plan()
     }
+}
+
+/// Public projection and upper-layer contraction shared by slab workers.
+pub struct PreparedTranspose<'a, F: Field + 'static> {
+    projection: &'a Projection,
+    top_contracted: Vec<F>,
+}
+
+impl<'a, F: Field + 'static> PreparedTranspose<'a, F> {
+    /// Contract the upper layer once for this projection and lambda.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when lambda has the wrong length.
+    pub fn new(projection: &'a Projection, lambda: &[F]) -> Result<Self, AkitaError> {
+        Ok(Self {
+            projection,
+            top_contracted: prepare_top(projection, lambda)?,
+        })
+    }
+
+    /// Create mutable worker scratch space borrowing the shared weights.
+    pub fn evaluator(&self) -> TransposeEvaluator<F, &Projection, &[F]> {
+        TransposeEvaluator::with_top(self.projection, self.top_contracted.as_slice())
+    }
+}
+
+fn prepare_top<F: Field + 'static>(
+    projection: &Projection,
+    lambda: &[F],
+) -> Result<Vec<F>, AkitaError> {
+    let expected = projection.plan().num_outputs();
+    if lambda.len() != expected {
+        return Err(AkitaError::InvalidSize {
+            expected,
+            actual: lambda.len(),
+        });
+    }
+    let top_core = projection
+        .cores()
+        .last()
+        .ok_or_else(|| AkitaError::Internal("projection has no layers".into()))?;
+    Ok(contract_core_selectors(top_core, lambda))
+}
+
+impl<F: Field + 'static, P: Borrow<Projection>, W: AsRef<[F]>> TransposeEvaluator<F, P, W> {
+    fn with_top(projection: P, top_contracted: W) -> Self {
+        Self {
+            projection,
+            top_contracted,
+            cached_a2: None,
+            cached_w1_slice: Vec::new(),
+            cached_fiber: None,
+            cached_l0_luts: SelectorLuts::new(),
+        }
+    }
 
     /// Ensure `self.cached_l0_luts` holds the layer-0 selector LUTs for `fiber = idx / r_0`.
     fn prepare_fiber_luts(&mut self, fiber: usize) {
         if self.cached_fiber == Some(fiber) {
             return;
         }
-        let cores = self.projection.cores();
-        let groups = self.projection.plan().groups();
+        let cores = self.projection.borrow().cores();
+        let groups = self.projection.borrow().plan().groups();
         let c0 = cores[0].c_out;
 
         let u_fiber: Vec<F> = if cores.len() == 2 {
@@ -163,7 +202,7 @@ impl<F: Field + 'static> TransposeEvaluator<F> {
             let mut u = Vec::with_capacity(groups * c0);
             for g in 0..groups {
                 for i1 in 0..c0 {
-                    u.push(self.top_contracted[(g * c0 + i1) * r1 + a1]);
+                    u.push(self.top_contracted.as_ref()[(g * c0 + i1) * r1 + a1]);
                 }
             }
             u
@@ -181,7 +220,7 @@ impl<F: Field + 'static> TransposeEvaluator<F> {
                 let mut b2 = Vec::with_capacity(groups * c1);
                 for g in 0..groups {
                     for i2 in 0..c1 {
-                        b2.push(self.top_contracted[(g * c1 + i2) * r2 + a2]);
+                        b2.push(self.top_contracted.as_ref()[(g * c1 + i2) * r2 + a2]);
                     }
                 }
                 self.cached_w1_slice = contract_core_selectors(&cores[1], &b2);
@@ -209,7 +248,7 @@ impl<F: Field + 'static> TransposeEvaluator<F> {
     ///
     /// Returns [`AkitaError::InvalidSize`] if `slab_start + out.len() > plan.domain_len()`.
     pub fn eval_slab(&mut self, slab_start: usize, out: &mut [F]) -> Result<(), AkitaError> {
-        let domain_len = self.projection.plan().domain_len();
+        let domain_len = self.projection.borrow().plan().domain_len();
         let slab_end = slab_start
             .checked_add(out.len())
             .ok_or(AkitaError::InvalidSize {
@@ -226,7 +265,7 @@ impl<F: Field + 'static> TransposeEvaluator<F> {
             return Ok(());
         }
 
-        let r0 = self.projection.cores()[0].radix;
+        let r0 = self.projection.borrow().cores()[0].radix;
         let mut written = 0usize;
         while written < out.len() {
             let idx = slab_start + written;
@@ -236,7 +275,7 @@ impl<F: Field + 'static> TransposeEvaluator<F> {
 
             self.prepare_fiber_luts(fiber);
             self.cached_l0_luts.contract(
-                &self.projection.cores()[0].bytes,
+                &self.projection.borrow().cores()[0].bytes,
                 r0,
                 a0_start,
                 &mut out[written..written + take],

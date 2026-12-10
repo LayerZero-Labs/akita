@@ -61,7 +61,7 @@ impl<const WIDTH: u32> CommitmentConfig for FalconSource<WIDTH> {
 
 type Budget = FalconSource<4>;
 type Verifier = akita_verifier::AkitaVerifier<Budget>;
-type Compression = TwoLevelBinaryCompression<B, 64, 32, 3>;
+type Compression = TwoLevelBinaryCompression<B, 64, 32, 4>;
 
 fn plan<Cfg: CommitmentConfig>(
     key: &ScheduleLookupKey,
@@ -484,24 +484,27 @@ fn falcon_q64_four_group_roundtrip() {
             .map(|out| (out.committed_group, out.private_handle))
             .unzip();
         let public_statement = || statement(selection, &points, &commitments, &[E::zero(); 9]);
-        let mut claim_values = evaluations.as_slice();
-        let claims = points
-            .iter()
-            .zip(ARITIES)
-            .zip(&commitments)
-            .map(|((point, arity), commitment)| {
-                let (evals, rest) = claim_values.split_at(arity);
-                claim_values = rest;
-                PolynomialGroupClaims::new(point.clone(), evals.to_vec(), commitment.clone())
-                    .unwrap()
-            })
-            .collect();
-        let opening = akita_prover::SelectedProverOpeningData::from_committed_claims::<Budget>(
-            OpeningClaims::from_groups(claims).unwrap(),
-            handles,
-            &catalog,
-        )
-        .unwrap();
+        let make_opening = || {
+            let mut claim_values = evaluations.as_slice();
+            let claims = points
+                .iter()
+                .zip(ARITIES)
+                .zip(&commitments)
+                .map(|((point, arity), commitment)| {
+                    let (evals, rest) = claim_values.split_at(arity);
+                    claim_values = rest;
+                    PolynomialGroupClaims::new(point.clone(), evals.to_vec(), commitment.clone())
+                        .unwrap()
+                })
+                .collect();
+            akita_prover::SelectedProverOpeningData::from_committed_claims::<Budget>(
+                OpeningClaims::from_groups(claims).unwrap(),
+                handles.clone(),
+                &catalog,
+            )
+            .unwrap()
+        };
+        let opening = make_opening();
         let prefix_ids = akita_config::required_setup_prefix_slot_ids_for_schedule(
             &schedule,
             opening.opening_layout(),
@@ -558,27 +561,33 @@ fn falcon_q64_four_group_roundtrip() {
         )
         .unwrap();
         let verifier_setup = make_setup(sigma.clone(), completion.verifier_pcs());
-        let mut rng = ChaCha20Rng::from_seed([23; 32]);
         let domain = b"akita-zk-falcon-512-16";
-        let (proof, timings) = prove_standalone_zk_opening(
-            domain,
-            setup.expanded.descriptor(),
-            &catalog,
-            &verifier,
-            &backend,
-            &prefixes,
-            opening,
-            public_statement(),
-            &evaluations,
-            &pad_layout,
-            &prover_setup,
-            BasisMode::Lagrange,
-            &mut rng,
-        )
-        .unwrap();
-        assert!(timings.akita_zk.sigma_attempts >= 1);
+        let prove = |opening| {
+            let mut rng = ChaCha20Rng::from_seed([23; 32]);
+            let start = std::time::Instant::now();
+            let (proof, timings) = prove_standalone_zk_opening(
+                domain,
+                setup.expanded.descriptor(),
+                &catalog,
+                &verifier,
+                &backend,
+                &prefixes,
+                opening,
+                public_statement(),
+                &evaluations,
+                &pad_layout,
+                &prover_setup,
+                BasisMode::Lagrange,
+                &mut rng,
+            )
+            .unwrap();
+            let nanos = start.elapsed().as_nanos();
+            assert!(timings.akita_zk.sigma_attempts >= 1);
+            (proof, nanos, timings)
+        };
+        let (proof, _prove_ns, _timings) = prove(opening);
 
-        let verify = |verifier, statement, setup, proof| {
+        let verify = |verifier, statement, setup, proof: &_| {
             verify_standalone_zk_opening(
                 domain,
                 verifier,
@@ -591,6 +600,41 @@ fn falcon_q64_four_group_roundtrip() {
             )
         };
         verify(&verifier, public_statement(), &verifier_setup, &proof).unwrap();
+        #[cfg(feature = "parallel")]
+        if std::env::var_os("AKITA_ZK_BENCH_FALCON").is_some() {
+            use akita_zk::backend::measure_verification;
+            use std::time::Instant;
+
+            println!("Falcon standalone prover: total_ns={_prove_ns}, {_timings:?}");
+            let reps = std::env::var("AKITA_ZK_BENCH_FALCON_PROVE_REPS")
+                .ok()
+                .and_then(|value| value.parse::<usize>().ok())
+                .unwrap_or(1);
+            for _ in 1..reps {
+                let (proof, prove_ns, timings) = prove(make_opening());
+                verify(&verifier, public_statement(), &verifier_setup, &proof).unwrap();
+                println!("Falcon standalone prover: total_ns={prove_ns}, {timings:?}");
+            }
+            for threads in [1, 16] {
+                let pool = rayon::ThreadPoolBuilder::new()
+                    .num_threads(threads)
+                    .build()
+                    .unwrap();
+                pool.install(|| {
+                    verify(&verifier, public_statement(), &verifier_setup, &proof).unwrap();
+                    for _ in 0..10 {
+                        let statement = public_statement();
+                        let start = Instant::now();
+                        let (result, phases) = measure_verification(|| {
+                            verify(&verifier, statement, &verifier_setup, &proof)
+                        });
+                        let total_ns = start.elapsed().as_nanos();
+                        result.unwrap();
+                        println!("Falcon standalone verifier ({threads}T): total_ns={total_ns}, {phases:?}");
+                    }
+                });
+            }
+        }
         let mut wrong_claim = proof.clone();
         wrong_claim.masked_evals[2] += E::from_base_fn(|_| B::one());
         assert!(verify(&verifier, public_statement(), &verifier_setup, &wrong_claim).is_err());

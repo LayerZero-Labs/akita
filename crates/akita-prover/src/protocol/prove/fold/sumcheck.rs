@@ -710,6 +710,7 @@ where
         )?;
     }
     Ok(Stage2ProveOutput {
+        oracle_weights: final_output.oracle_weights(),
         challenges: sumcheck_challenges,
         witness_evaluation,
     })

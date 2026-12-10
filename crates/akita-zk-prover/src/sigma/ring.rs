@@ -79,13 +79,13 @@ pub fn mul_r64_challenge_on_rd_i8(
 ) -> Vec<i32> {
     let mut out = vec![0; digits.len()];
     let positions = core::array::from_fn::<_, CHALLENGE_RING_DIM, _>(|k| k as u8);
-    mul_challenge_into(&positions, c_dense, ring_dim, digits, &mut out);
+    mul_challenge_into::<false>(&positions, c_dense, ring_dim, digits, &mut out);
     out
 }
 
 /// Tap positions determine slice boundaries and must be public. For an
 /// unpublished challenge, use all positions in order, including zero taps.
-pub(super) fn mul_challenge_into(
+pub(super) fn mul_challenge_into<const SMALL_TAPS: bool>(
     positions: &[u8],
     coefficients: &[i8],
     ring_dim: usize,
@@ -105,18 +105,17 @@ pub(super) fn mul_challenge_into(
     }
     let stride = ring_dim / CHALLENGE_RING_DIM;
     let apply = |(src, dst): (&[i8], &mut [i32])| {
-        for (&pos, &sign) in positions.iter().zip(coefficients) {
-            let shift = usize::from(pos) * stride;
-            let sign = i32::from(sign);
-            // Split at the public wrap point for two contiguous vectorizable loops.
-            let (head, tail) = src.split_at(ring_dim - shift);
-            let (wrapped, straight) = dst.split_at_mut(shift);
-            for (dest, &value) in straight.iter_mut().zip(head) {
-                *dest += sign * i32::from(value);
+        if SMALL_TAPS && ring_dim <= 512 {
+            // The sampled challenge has at most 64 taps of magnitude at most
+            // two, and each coordinate is an i8. The sum fits i16.
+            let mut scratch = zeroize::Zeroizing::new([0i16; 512]);
+            let acc = &mut scratch[..ring_dim];
+            accumulate_challenge(positions, coefficients, stride, src, acc);
+            for (slot, &value) in dst.iter_mut().zip(acc.iter()) {
+                *slot += i32::from(value);
             }
-            for (dest, &value) in wrapped.iter_mut().zip(tail) {
-                *dest -= sign * i32::from(value);
-            }
+        } else {
+            accumulate_challenge(positions, coefficients, stride, src, dst);
         }
     };
     #[cfg(feature = "parallel")]
@@ -133,6 +132,30 @@ pub(super) fn mul_challenge_into(
         .chunks_exact(ring_dim)
         .zip(out.chunks_exact_mut(ring_dim))
         .for_each(apply);
+}
+
+fn accumulate_challenge<T>(
+    positions: &[u8],
+    coefficients: &[i8],
+    stride: usize,
+    src: &[i8],
+    dst: &mut [T],
+) where
+    T: From<i8> + Copy + core::ops::Mul<Output = T> + core::ops::AddAssign + core::ops::SubAssign,
+{
+    for (&pos, &sign) in positions.iter().zip(coefficients) {
+        let shift = usize::from(pos) * stride;
+        let sign = T::from(sign);
+        // Split at the public wrap point for two contiguous vectorizable loops.
+        let (head, tail) = src.split_at(src.len() - shift);
+        let (wrapped, straight) = dst.split_at_mut(shift);
+        for (dest, &value) in straight.iter_mut().zip(head) {
+            *dest += sign * T::from(value);
+        }
+        for (dest, &value) in wrapped.iter_mut().zip(tail) {
+            *dest -= sign * T::from(value);
+        }
+    }
 }
 
 fn multiply_polynomials<F: Field>(a: &[F], b: &[F], out: &mut [F], scratch: &mut [F]) {

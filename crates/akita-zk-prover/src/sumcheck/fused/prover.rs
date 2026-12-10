@@ -1,7 +1,9 @@
 use super::round_zero::eval_round_zero;
 use super::*;
-use crate::secret::{field_from_i64_ct, wipe_fields, SecretFields};
+use crate::secret::{field_from_i64_ct, mask_field, wipe_fields, SecretFields};
+use akita_projection::transpose::PreparedTranspose;
 use akita_zk_common::completion::eval_segment_mle_le;
+use jolt_field::{Fold, Zero};
 
 /// Prove the single fused degree-3 sumcheck using cache-sized projection slabs.
 ///
@@ -24,7 +26,7 @@ pub fn prove_fused_sumcheck<F, T>(
     transcript: &mut T,
 ) -> Result<(FusedSumcheckProof<F>, FusedSumcheckVerification<F>), AkitaError>
 where
-    F: jolt_field::Unreduced + Encoding + 'static,
+    F: jolt_field::Unreduced + Fold + Encoding + 'static,
     T: FieldTranscript<F> + ProverTranscript,
 {
     let projection = Projection::sample(instance.projection_plan, instance.seed_pi);
@@ -52,7 +54,7 @@ pub fn prove_fused_sumcheck_with_weights<F, T, const PREWEIGHTED_BINARY: bool>(
     transcript: &mut T,
 ) -> Result<(FusedSumcheckProof<F>, FusedSumcheckVerification<F>), AkitaError>
 where
-    F: jolt_field::Unreduced + Encoding + 'static,
+    F: jolt_field::Unreduced + Fold + Encoding + 'static,
     T: FieldTranscript<F> + ProverTranscript,
 {
     instance.validate()?;
@@ -98,9 +100,11 @@ where
         val
     };
 
-    let mut z_lin = vec![F::zero(); dom_z];
-    let fill_z_lin = |eval: &mut TransposeEvaluator<F>, (slab, out): (usize, &mut [F])| {
-        let start = slab * 2 * SLAB_PAIRS;
+    let prepared = PreparedTranspose::new(projection, &instance.lambda)?;
+    let half_z = z.len().div_ceil(2).max(1);
+    let z_lin_len = 2 * half_z;
+    let mut z_lin = vec![F::zero(); z_lin_len];
+    let fill_z_lin = |eval: &mut TransposeEvaluator<F, &Projection, &[F]>, start, out: &mut [F]| {
         eval.eval_slab(start, out)?;
         for (local, slot) in out.iter_mut().enumerate() {
             let idx = start + local;
@@ -122,17 +126,14 @@ where
         .par_chunks_mut(2 * SLAB_PAIRS)
         .enumerate()
         .try_for_each_init(
-            || {
-                TransposeEvaluator::new(projection.clone(), &instance.lambda)
-                    .expect("validated projection and lambda")
-            },
-            fill_z_lin,
+            || prepared.evaluator(),
+            |eval, (slab, out)| fill_z_lin(eval, slab * 2 * SLAB_PAIRS, out),
         )?;
     #[cfg(not(feature = "parallel"))]
     {
-        let mut eval = TransposeEvaluator::new(projection.clone(), &instance.lambda)?;
-        for slab in z_lin.chunks_mut(2 * SLAB_PAIRS).enumerate() {
-            fill_z_lin(&mut eval, slab)?;
+        let mut eval = prepared.evaluator();
+        for (slab, out) in z_lin.chunks_mut(2 * SLAB_PAIRS).enumerate() {
+            fill_z_lin(&mut eval, slab * 2 * SLAB_PAIRS, out)?;
         }
     }
 
@@ -163,30 +164,63 @@ where
     round_nonces.push(nonce0);
     r_full.push(r0);
 
-    let half_z = dom_z / 2;
     let half_aux = aux.len().div_ceil(2).max(1);
     let mut z_f = SecretFields::new(vec![F::zero(); half_z]);
-    let mut lz_f = vec![F::zero(); half_z];
+    let mut lz_f = vec![F::zero(); dom_z / 2];
     let mut aux_f = SecretFields::new(vec![F::zero(); half_aux]);
     let mut laux_f = vec![F::zero(); half_aux];
 
+    let binary_table = [F::zero(), -r0, r0 - F::one(), -F::one()];
+    let fold_context = F::precompute(r0);
     secret(|| {
         let fold_z = |p: usize, value: &mut F, weight: &mut F| {
             let a = i64::from(z.get(2 * p).copied().unwrap_or(0));
             let b = i64::from(z.get(2 * p + 1).copied().unwrap_or(0));
             *value = r0.mul_add(field_from_i64_ct::<F>(b - a), field_from_i64_ct::<F>(a));
-            *weight = fold_pair(z_lin[2 * p], z_lin[2 * p + 1], r0);
+            *weight = F::fold_one(&fold_context, z_lin[2 * p], z_lin[2 * p + 1]);
         };
         let fold_aux = |p: usize, value: &mut F, weight: &mut F| {
             let a = i64::from(aux.get(2 * p).copied().unwrap_or(0));
             let b = i64::from(aux.get(2 * p + 1).copied().unwrap_or(0));
-            *value = r0.mul_add(field_from_i64_ct::<F>(b - a), field_from_i64_ct::<F>(a));
-            *weight = fold_pair(eval_aaux(2 * p), eval_aaux(2 * p + 1), r0);
+            *value = if PREWEIGHTED_BINARY {
+                let hi = (a & 1) as u64;
+                let lo = (b & 1) as u64;
+                mask_field(binary_table[1], (hi ^ 1) & lo)
+                    + mask_field(binary_table[2], hi & (lo ^ 1))
+                    + mask_field(binary_table[3], hi & lo)
+            } else {
+                r0.mul_add(field_from_i64_ct::<F>(b - a), field_from_i64_ct::<F>(a))
+            };
+            *weight = F::fold_one(&fold_context, eval_aaux(2 * p), eval_aaux(2 * p + 1));
         };
         fill_pairs(&mut z_f, &mut lz_f, fold_z);
         fill_pairs(&mut aux_f, &mut laux_f, fold_aux);
     })?;
     drop(z_lin);
+    // The zero extension has no witness terms, but its public weights are
+    // needed when a later round binds a pair across the live boundary.
+    let fold_padding =
+        |(eval, scratch): &mut (TransposeEvaluator<F, &Projection, &[F]>, Vec<F>),
+         (slab, out): (usize, &mut [F])| {
+            scratch.resize(2 * out.len(), F::zero());
+            fill_z_lin(eval, z_lin_len + slab * 2 * SLAB_PAIRS, scratch)?;
+            for (weight, pair) in out.iter_mut().zip(scratch.chunks_exact(2)) {
+                *weight = F::fold_one(&fold_context, pair[0], pair[1]);
+            }
+            Ok::<_, AkitaError>(())
+        };
+    #[cfg(feature = "parallel")]
+    lz_f[half_z..]
+        .par_chunks_mut(SLAB_PAIRS)
+        .enumerate()
+        .try_for_each_init(|| (prepared.evaluator(), Vec::new()), fold_padding)?;
+    #[cfg(not(feature = "parallel"))]
+    {
+        let mut scratch = (prepared.evaluator(), Vec::new());
+        for slab in lz_f[half_z..].chunks_mut(SLAB_PAIRS).enumerate() {
+            fold_padding(&mut scratch, slab)?;
+        }
+    }
     let mut next_values = SecretFields::new(Vec::new());
     let mut next_weights = Vec::new();
 
@@ -207,7 +241,12 @@ where
             let start = aux_f.len() << round;
             let remaining = a_aux_lin.get(start..).unwrap_or_default();
             let block = &remaining[..remaining.len().min(1 << round)];
-            let linear = gamma_lin * eval_segment_mle_le(0, block, &r_full);
+            let linear = eval_segment_mle_le(0, block, &r_full);
+            let linear = if PREWEIGHTED_BINARY {
+                linear
+            } else {
+                gamma_lin * linear
+            };
             let pad = &instance.tau_pad[..nu_aux];
             let high = SplitEqLe::new(&pad[round..]).eval(aux_f.len());
             linear
@@ -226,57 +265,35 @@ where
         let (z_evals, aux_evals) = secret(|| {
             // Z-part contribution at t = 0, 1, 2, 3.
             let z_evals: [F; 4] = if round < nu_z {
-                let half = z_f.len() / 2;
-                let z_pair_fn = |p: usize| -> [F; 3] {
+                let half = z_f.len().div_ceil(2);
+                let accumulate = |mut sums: [ProductSum<F>; 3], p: usize| {
                     let z0 = z_f[2 * p];
-                    let z1 = z_f[2 * p + 1];
+                    let z1 = z_f.get(2 * p + 1).copied().unwrap_or_else(F::zero);
                     let z2 = z1 + z1 - z0;
                     let l0 = lz_f[2 * p];
                     let l1 = lz_f[2 * p + 1];
                     let l2 = l1 + l1 - l0;
-                    [z0 * (z0 + l0), z1 * (z1 + l1), z2 * (z2 + l2)]
+                    for ((sum, value), weight) in
+                        sums.iter_mut().zip([z0, z1, z2]).zip([l0, l1, l2])
+                    {
+                        sum.add_product(value, value + weight);
+                    }
+                    sums
                 };
-
+                let zero = || [ProductSum::zero(); 3];
                 #[cfg(feature = "parallel")]
-                let s = if half >= PARALLEL_PAIR_THRESHOLD {
+                let sums = if half >= PARALLEL_PAIR_THRESHOLD {
                     (0..half)
                         .into_par_iter()
-                        .fold(
-                            || [F::zero(); 3],
-                            |mut acc, p| {
-                                let v = z_pair_fn(p);
-                                acc[0] += v[0];
-                                acc[1] += v[1];
-                                acc[2] += v[2];
-                                acc
-                            },
-                        )
-                        .reduce(
-                            || [F::zero(); 3],
-                            |a, b| [a[0] + b[0], a[1] + b[1], a[2] + b[2]],
-                        )
+                        .with_min_len(256)
+                        .fold(zero, accumulate)
+                        .reduce(zero, |a, b| core::array::from_fn(|i| a[i].merge(b[i])))
                 } else {
-                    let mut acc = [F::zero(); 3];
-                    for p in 0..half {
-                        let v = z_pair_fn(p);
-                        acc[0] += v[0];
-                        acc[1] += v[1];
-                        acc[2] += v[2];
-                    }
-                    acc
+                    (0..half).fold(zero(), accumulate)
                 };
-
                 #[cfg(not(feature = "parallel"))]
-                let s = {
-                    let mut acc = [F::zero(); 3];
-                    for p in 0..half {
-                        let v = z_pair_fn(p);
-                        acc[0] += v[0];
-                        acc[1] += v[1];
-                        acc[2] += v[2];
-                    }
-                    acc
-                };
+                let sums = (0..half).fold(zero(), accumulate);
+                let s = sums.map(ProductSum::finish);
 
                 quadratic_at_0123(s)
             } else {
@@ -291,31 +308,35 @@ where
             let aux_evals: [F; 4] = if round < nu_aux {
                 let half = aux_f.len().div_ceil(2);
                 let split_eq = SplitEqLe::new(&instance.tau_aux[round + 1..nu_aux]);
-                let aux_pair_fn = |p: usize| {
+                let accumulate = |mut sums: [ProductSum<F>; 6], p: usize| {
                     let e_base = eq_scale * split_eq.eval(p);
-                    eval_aux_pair(
-                        aux_f[2 * p],
-                        aux_f.get(2 * p + 1).copied().unwrap_or_else(F::zero),
-                        laux_f[2 * p],
-                        laux_f.get(2 * p + 1).copied().unwrap_or(missing_aux_weight),
-                        e_base,
-                    )
+                    let a0 = aux_f[2 * p];
+                    let a1 = aux_f.get(2 * p + 1).copied().unwrap_or_else(F::zero);
+                    let a2 = a1 + a1 - a0;
+                    let l0 = laux_f[2 * p];
+                    let l1 = laux_f.get(2 * p + 1).copied().unwrap_or(missing_aux_weight);
+                    let l2 = l1 + l1 - l0;
+                    for (i, (a, l)) in [a0, a1, a2].into_iter().zip([l0, l1, l2]).enumerate() {
+                        sums[i].add_product(a, l);
+                        sums[3 + i].add_product(e_base, a * (a + F::one()));
+                    }
+                    sums
                 };
-                let zero = || ([F::zero(); 3], [F::zero(); 3]);
-                let add = |(a, b): ([F; 3], [F; 3]), (c, d): ([F; 3], [F; 3])| {
-                    (
-                        core::array::from_fn(|i| a[i] + c[i]),
-                        core::array::from_fn(|i| b[i] + d[i]),
-                    )
-                };
+                let zero = || [ProductSum::zero(); 6];
                 #[cfg(feature = "parallel")]
-                let (lin, bin) = if half >= PARALLEL_PAIR_THRESHOLD {
-                    (0..half).into_par_iter().map(aux_pair_fn).reduce(zero, add)
+                let sums = if half >= PARALLEL_PAIR_THRESHOLD {
+                    (0..half)
+                        .into_par_iter()
+                        .with_min_len(256)
+                        .fold(zero, accumulate)
+                        .reduce(zero, |a, b| core::array::from_fn(|i| a[i].merge(b[i])))
                 } else {
-                    (0..half).map(aux_pair_fn).fold(zero(), add)
+                    (0..half).fold(zero(), accumulate)
                 };
                 #[cfg(not(feature = "parallel"))]
-                let (lin, bin) = (0..half).map(aux_pair_fn).fold(zero(), add);
+                let sums = (0..half).fold(zero(), accumulate);
+                let [l0, l1, l2, b0, b1, b2] = sums.map(ProductSum::finish);
+                let (lin, bin) = ([l0, l1, l2], [b0, b1, b2]);
 
                 combine_aux_sums_with_tau(
                     quadratic_at_0123(lin),
@@ -368,6 +389,7 @@ where
         round_nonces.push(nonce);
         r_full.push(r_k);
 
+        let fold_context = F::precompute(r_k);
         secret(|| {
             if round < nu_z {
                 fold_tables(
@@ -375,7 +397,7 @@ where
                     &mut lz_f,
                     &mut next_values,
                     &mut next_weights,
-                    r_k,
+                    &fold_context,
                     F::zero(),
                 );
                 if round + 1 == nu_z {
@@ -393,7 +415,7 @@ where
                     &mut laux_f,
                     &mut next_values,
                     &mut next_weights,
-                    r_k,
+                    &fold_context,
                     missing_aux_weight,
                 );
                 eq_scale *= (F::one() - instance.tau_aux[round]) * (F::one() - r_k)
@@ -446,8 +468,44 @@ fn secret<R: Send>(op: impl FnOnce() -> R + Send) -> Result<R, AkitaError> {
         .map_err(|err| AkitaError::InvalidSetup(format!("fused sumcheck secret pool: {err}")))
 }
 
-fn fold_pair<F: Field>(a: F, b: F, r: F) -> F {
-    r.mul_add(b - a, a)
+#[derive(Clone, Copy)]
+struct ProductSum<F: jolt_field::Unreduced> {
+    delayed: F::Product,
+    canonical: F,
+}
+
+impl<F: jolt_field::Unreduced> ProductSum<F> {
+    fn zero() -> Self {
+        Self {
+            delayed: F::Product::zero(),
+            canonical: F::zero(),
+        }
+    }
+
+    #[inline]
+    fn add_product(&mut self, lhs: F, rhs: F) {
+        if F::SUM_IS_EXACT {
+            self.delayed += lhs.mul_unreduced(rhs);
+        } else {
+            self.canonical = lhs.mul_add(rhs, self.canonical);
+        }
+    }
+
+    #[cfg(feature = "parallel")]
+    fn merge(self, other: Self) -> Self {
+        Self {
+            delayed: self.delayed + other.delayed,
+            canonical: self.canonical + other.canonical,
+        }
+    }
+
+    fn finish(self) -> F {
+        if F::SUM_IS_EXACT {
+            F::reduce_product(self.delayed)
+        } else {
+            self.canonical
+        }
+    }
 }
 
 fn fill_pairs<F: Field>(
@@ -469,7 +527,7 @@ fn fill_pairs<F: Field>(
     }
 }
 
-fn fold_tables<F: Field>(
+fn fold_tables<F: Field + Fold>(
     values: &mut SecretFields<F, Vec<F>>,
     weights: &mut Vec<F>,
     #[cfg_attr(not(feature = "parallel"), allow(unused_variables))] next_values: &mut SecretFields<
@@ -478,42 +536,58 @@ fn fold_tables<F: Field>(
     >,
     #[cfg_attr(not(feature = "parallel"), allow(unused_variables, clippy::ptr_arg))]
     next_weights: &mut Vec<F>,
-    challenge: F,
+    context: &F::Ctx,
     last_weight: F,
 ) {
     let half = values.len().div_ceil(2);
-    let fold = |values: &[F], weights: &[F], i: usize| {
-        let hi = 2 * i + 1;
-        (
-            fold_pair(
-                values[hi - 1],
-                values.get(hi).copied().unwrap_or_else(F::zero),
-                challenge,
-            ),
-            fold_pair(
-                weights[hi - 1],
-                weights.get(hi).copied().unwrap_or(last_weight),
-                challenge,
-            ),
+    let weight_half = weights.len().div_ceil(2);
+    let fold_value = |values: &[F], i: usize| {
+        F::fold_one(
+            context,
+            values[2 * i],
+            values.get(2 * i + 1).copied().unwrap_or_else(F::zero),
+        )
+    };
+    let fold_weight = |weights: &[F], i: usize| {
+        F::fold_one(
+            context,
+            weights[2 * i],
+            weights.get(2 * i + 1).copied().unwrap_or(last_weight),
         )
     };
     #[cfg(feature = "parallel")]
-    if half >= PARALLEL_PAIR_THRESHOLD {
+    if weight_half >= PARALLEL_PAIR_THRESHOLD {
         next_values.resize(half, F::zero());
-        next_weights.resize(half, F::zero());
-        fill_pairs(next_values, next_weights, |i, v, w| {
-            (*v, *w) = fold(values, weights, i)
-        });
-        wipe_fields(values);
+        next_weights.resize(weight_half, F::zero());
+        let (live_weights, padding_weights) = next_weights.split_at_mut(half);
+        next_values
+            .par_iter_mut()
+            .zip(live_weights)
+            .zip(values.par_chunks_mut(2))
+            .enumerate()
+            .with_min_len(256)
+            .for_each(|(i, ((value, weight), pair))| {
+                *value = fold_value(pair, 0);
+                *weight = fold_weight(weights, i);
+                wipe_fields(pair);
+            });
+        padding_weights
+            .par_iter_mut()
+            .enumerate()
+            .with_min_len(256)
+            .for_each(|(i, weight)| *weight = fold_weight(weights, half + i));
         core::mem::swap(values, next_values);
         core::mem::swap(weights, next_weights);
         return;
     }
 
     for i in 0..half {
-        (values[i], weights[i]) = fold(values, weights, i);
+        values[i] = fold_value(values, i);
+    }
+    for i in 0..weight_half {
+        weights[i] = fold_weight(weights, i);
     }
     wipe_fields(&mut values[half..]);
     values.truncate(half);
-    weights.truncate(half);
+    weights.truncate(weight_half);
 }

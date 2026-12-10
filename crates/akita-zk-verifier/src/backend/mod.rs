@@ -16,7 +16,9 @@ use jolt_zk::masking::{PadLayout, ResidualRelation, ZkError};
 pub(crate) mod telemetry;
 pub use telemetry::{measure_verification, AkitaZkVerifyTimingsNs};
 mod standalone;
-pub use standalone::{replay_standalone_prefix, verify_standalone_zk_opening};
+pub use standalone::{
+    lower_proved_standalone_prefix, replay_standalone_prefix, verify_standalone_zk_opening,
+};
 
 /// Convert the checked claim at the masked cut into the tail statement.
 pub fn residual_commitment_from_claim<F: Field, E: Field>(

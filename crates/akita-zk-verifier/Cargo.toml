@@ -31,8 +31,10 @@ akita-zk-common.workspace = true
 rayon = { version = "1.10", optional = true }
 
 [features]
-default = ["parallel", "transcript-keccak"]
+default = ["parallel", "simd", "transcript-keccak"]
+simd = ["akita-projection/simd"]
 transcript-blake2b = [
+  "simd",
   "akita-zk-common/transcript-blake2b",
   "akita-challenges/transcript-blake2b",
   "akita-config/transcript-blake2b",

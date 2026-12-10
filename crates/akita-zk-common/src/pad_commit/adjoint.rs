@@ -93,6 +93,10 @@ pub fn eval_ring_mat_transpose<F: Field, E: MatrixWeight<F>, const D: usize>(
 pub trait MatrixWeight<F: Field>: Field {
     fn embed(value: F) -> Self;
     fn dot_base(weights: &[Self], coefficients: &[F]) -> Self;
+
+    fn sum_weighted(products: impl Iterator<Item = (Self, Self)>) -> Self {
+        products.fold(Self::zero(), |sum, (left, right)| left.mul_add(right, sum))
+    }
 }
 
 impl<F: Field> MatrixWeight<F> for F {
@@ -108,14 +112,29 @@ impl MatrixWeight<jolt_field::Prime64Offset59> for jolt_field::Ext2<jolt_field::
     fn embed(value: jolt_field::Prime64Offset59) -> Self {
         jolt_field::ExtField::lift_base(value)
     }
+    #[inline]
     fn dot_base(weights: &[Self], coefficients: &[jolt_field::Prime64Offset59]) -> Self {
-        use jolt_field::{ExtField, Zero};
-        weights
-            .iter()
-            .zip(coefficients)
-            .fold(Self::zero(), |acc, (&weight, &base)| {
-                acc + weight.mul_base(base)
-            })
+        use jolt_field::{ExtField, Prime64Offset59 as Base, Unreduced, Zero};
+
+        let mut c0 = <Base as Unreduced>::Product::zero();
+        let mut c1 = <Base as Unreduced>::Product::zero();
+        for (&weight, &base) in weights.iter().zip(coefficients) {
+            c0 += weight.base_coefficient(0).mul_unreduced(base);
+            c1 += weight.base_coefficient(1).mul_unreduced(base);
+        }
+        let reduced = [Base::reduce_product(c0), Base::reduce_product(c1)];
+        Self::from_base_fn(|i| reduced[i])
+    }
+
+    #[inline]
+    fn sum_weighted(products: impl Iterator<Item = (Self, Self)>) -> Self {
+        use jolt_field::{Unreduced, Zero};
+
+        let sum = products.fold(<Self as Unreduced>::Product::zero(), |mut sum, (a, b)| {
+            sum += a.mul_unreduced(b);
+            sum
+        });
+        Self::reduce_product(sum)
     }
 }
 

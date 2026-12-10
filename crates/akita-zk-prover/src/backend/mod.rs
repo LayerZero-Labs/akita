@@ -20,6 +20,17 @@ pub use setup::prepare_prover;
 mod standalone;
 pub use standalone::{prove_standalone_zk_opening, StandaloneZkOpeningTimingsNs};
 
+/// Build the tail commitment from the masked prefix prover's cut payload.
+#[must_use]
+pub fn residual_commitment_from_opening<F: Field, E: Field>(
+    opening: &ResidualOpening<F, E>,
+) -> AkitaZkResidualCommitment<F, E> {
+    AkitaZkResidualCommitment::with_anchor(akita_zk_common::ResidualAnchorCommitment {
+        cm_u_a: opening.residual_payload.clone(),
+        eval_point_htl: opening.point.as_slice().to_vec(),
+    })
+}
+
 /// Prover-side residual witness handed into the Akita ZK prover.
 pub struct AkitaZkResidualWitness<F: Field> {
     /// Optional Akita cut-level anchor witness (`None` for pad-only residual relations).
@@ -87,6 +98,7 @@ where
     F: jolt_field::Field + jolt_field::CanonicalEncoding + spongefish::Encoding,
     E: jolt_field::ExtField<F>
         + jolt_field::Unreduced
+        + jolt_field::Fold
         + spongefish::Encoding
         + jolt_transcript::ChallengeCodec
         + 'static,

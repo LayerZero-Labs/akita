@@ -2,7 +2,7 @@ use super::*;
 use akita_config::CommitmentConfig;
 use akita_params::BasisMode;
 use akita_transcript::{new_verifier_channel, ProtocolSiteId, VerifierChannel};
-use akita_types::{GroupBatchStatement, MaskedOpeningClaims};
+use akita_types::{GroupBatchStatement, MaskedOpeningClaims, Stage2OracleWeights};
 use akita_verifier::AkitaVerifier;
 use jolt_zk::masking::{AffineRow, PadIndex, ResidualRows};
 
@@ -94,6 +94,48 @@ where
         + akita_zk_common::pad_commit::MatrixWeight<Cfg::Field>
         + 'static,
 {
+    lower_proved_standalone_prefix(
+        verifier,
+        statement,
+        num_polys,
+        pad_layout,
+        akita_zk_setup,
+        prefix,
+        basis,
+        transcript,
+        &[],
+    )
+}
+
+/// Lower the local prover's prefix using its folded Stage 2 oracle weights.
+#[allow(clippy::too_many_arguments)]
+pub fn lower_proved_standalone_prefix<
+    Cfg,
+    Pcs,
+    const D: usize,
+    const D1: usize,
+    const D2: usize,
+    const N: usize,
+>(
+    verifier: &AkitaVerifier<Cfg>,
+    statement: GroupBatchStatement<'_, Cfg::ExtField, Cfg::Field>,
+    num_polys: usize,
+    pad_layout: &PadLayout,
+    akita_zk_setup: &ProfileSetup<Cfg::Field, Cfg::ExtField, Pcs, D, D1, D2, N>,
+    prefix: &StandaloneZkPrefix<'_, Cfg::Field, Cfg::ExtField>,
+    basis: BasisMode,
+    transcript: &mut VerifierChannel<'_>,
+    proved_stage2: &[Stage2OracleWeights<Cfg::ExtField>],
+) -> Result<ResidualStatement<Cfg::Field, Cfg::ExtField>, ZkError>
+where
+    Cfg: CommitmentConfig,
+    Cfg::Field: jolt_field::PseudoMersenne + spongefish::Encoding,
+    Cfg::ExtField: akita_types::FpExtEncoding<Cfg::Field>
+        + akita_serialization::AkitaSerialize
+        + spongefish::Encoding
+        + akita_zk_common::pad_commit::MatrixWeight<Cfg::Field>
+        + 'static,
+{
     let anchor_setup = akita_zk_setup
         .anchor_setup()
         .ok_or(ZkError::InvalidRelation {
@@ -137,13 +179,14 @@ where
 
     let prefix_timer = telemetry::VerifyTimer::start(|t| &mut t.masked_prefix);
     let verified_prefix = verifier
-        .verify_masked_prefix(
+        .lower_proved_masked_prefix(
             transcript,
             &mut pads_view,
             statement,
             masked_openings,
             compressor,
             basis,
+            proved_stage2,
         )
         .map_err(|e| ZkError::Whiteout(Box::new(e)))?;
     drop(prefix_timer);

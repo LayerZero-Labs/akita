@@ -38,7 +38,7 @@ pub fn verify_fused_sumcheck<F, T, E>(
 where
     F: Field + Encoding + 'static,
     T: FieldTranscript<F> + CheckedTranscript,
-    E: FnOnce(&[F], &[F]) -> Result<(F, F), AkitaError>,
+    E: FnOnce(&[F], &[F]) -> Result<(F, F), AkitaError> + Send,
 {
     instance.validate()?;
     let nu_z = instance.nu_z();
@@ -82,15 +82,26 @@ where
     let z_tilde = z_hi_factor * proof.v_z;
     let aux_tilde = aux_hi_factor * proof.v_aux;
 
-    let pi_at_rz = eval_transpose_at_point(
-        &instance.projection_plan,
-        instance.seed_pi,
-        &instance.lambda,
-        r_z,
-    )?;
-    let pi_tilde = z_hi_factor * pi_at_rz;
-
-    let (a_z_lin_at_rz, a_aux_lin_at_raux) = eval_linear_weights(r_z, r_aux)?;
+    let projection = || {
+        eval_transpose_at_point(
+            &instance.projection_plan,
+            instance.seed_pi,
+            &instance.lambda,
+            r_z,
+        )
+    };
+    let linear = || eval_linear_weights(r_z, r_aux);
+    #[cfg(feature = "parallel")]
+    let (linear, projection) = if rayon::current_num_threads() > 1 {
+        // The first closure runs on this thread, where the verifier records timings.
+        rayon::join(linear, projection)
+    } else {
+        (linear(), projection())
+    };
+    #[cfg(not(feature = "parallel"))]
+    let (linear, projection) = (linear(), projection());
+    let pi_tilde = z_hi_factor * projection?;
+    let (a_z_lin_at_rz, a_aux_lin_at_raux) = linear?;
     let a_z_pad = (F::one() - instance.tau_grp)
         * eval_suffix_eq_mle(nu_z, instance.active_z_len, &instance.tau_pad[..nu_z], r_z);
     let a_aux_pad = instance.tau_grp

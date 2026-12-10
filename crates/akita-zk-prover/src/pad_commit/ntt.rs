@@ -3,8 +3,7 @@ use super::*;
 use rayon::prelude::*;
 
 pub(crate) trait CrtNttCoordinates: Sync + Sized {
-    const BYTES: usize;
-    fn signed_byte(&self, plane: usize) -> i32;
+    const ABS_BOUND: u64;
     fn assign<const D: usize, const N: usize>(
         input: &[Self; D],
         output: &mut CyclotomicCrtNtt<i32, N, D>,
@@ -13,10 +12,7 @@ pub(crate) trait CrtNttCoordinates: Sync + Sized {
 }
 
 impl CrtNttCoordinates for i8 {
-    const BYTES: usize = 1;
-    fn signed_byte(&self, _: usize) -> i32 {
-        i32::from(*self)
-    }
+    const ABS_BOUND: u64 = 1 << 7;
     fn assign<const D: usize, const N: usize>(
         input: &[Self; D],
         output: &mut CyclotomicCrtNtt<i32, N, D>,
@@ -27,15 +23,7 @@ impl CrtNttCoordinates for i8 {
 }
 
 impl CrtNttCoordinates for i32 {
-    const BYTES: usize = 4;
-    fn signed_byte(&self, plane: usize) -> i32 {
-        let byte = self.to_le_bytes()[plane];
-        if plane == 3 {
-            i32::from(byte as i8)
-        } else {
-            i32::from(byte)
-        }
-    }
+    const ABS_BOUND: u64 = 1 << 31;
     fn assign<const D: usize, const N: usize>(
         input: &[Self; D],
         output: &mut CyclotomicCrtNtt<i32, N, D>,
@@ -67,42 +55,15 @@ pub(crate) fn apply_ring_matrix<
         });
     }
 
-    if N == 3 {
-        // The Q64 CRT product exceeds 2^89. Each partial convolution sums at
-        // most 2^16 products of a 64-bit coefficient and an 8-bit digit,
-        // strictly below half the CRT product. Reduce to F before combining.
-        // These internal byte planes do not change the response or its opening.
-        let mut out = vec![F::zero(); rows * D];
-        let chunk_cols = (1usize << 16) / D;
-        let mut transformed = CyclotomicCrtNtt::<i32, N, D>::zero();
-        for plane in 0..T::BYTES {
-            let weight = F::from_u64(1u64 << (8 * plane));
-            for (block, chunk) in coords.chunks(chunk_cols * D).enumerate() {
-                let mut sums = vec![CyclotomicCrtNtt::<i32, N, D>::zero(); rows];
-                for (column, ring) in chunk.chunks_exact(D).enumerate() {
-                    let mut bytes: [i32; D] = core::array::from_fn(|j| ring[j].signed_byte(plane));
-                    transformed.assign_centered_i32_ct(&bytes, params);
-                    zeroize::Zeroize::zeroize(&mut bytes[..]);
-                    for (row, sum) in sums.iter_mut().enumerate() {
-                        sum.add_assign_pointwise_mul(
-                            &matrix[row * cols + block * chunk_cols + column],
-                            &transformed,
-                            params,
-                        );
-                    }
-                }
-                for (dest, sum) in out.chunks_exact_mut(D).zip(&mut sums) {
-                    let mut ring = sum.to_ring_ct::<F>(params);
-                    for (value, &partial) in dest.iter_mut().zip(ring.coefficients()) {
-                        *value += partial * weight;
-                    }
-                    crate::secret::wipe_fields(ring.coefficients_mut());
-                    sum.wipe();
-                }
-            }
-        }
-        transformed.wipe();
-        return Ok(out);
+    if rows.checked_mul(cols) != Some(matrix.len()) {
+        return Err(AkitaError::InvalidSetup(
+            "invalid prepared matrix dimensions".into(),
+        ));
+    }
+    if !params.crt_capacity().supports::<F, D>(cols, T::ABS_BOUND) {
+        return Err(AkitaError::InvalidSetup(
+            "CRT profile cannot reconstruct a full signed matrix product".into(),
+        ));
     }
 
     let accumulate = |start_col: usize, input: &[T]| {
@@ -161,7 +122,7 @@ pub(crate) fn apply_ring_matrix<
 #[cfg(test)]
 mod tests {
     use super::*;
-    use akita_algebra::{tables::Q64_PRIMES, CyclotomicRing};
+    use akita_algebra::{tables::q128_primes, CyclotomicRing};
     use jolt_field::{Prime64Offset59 as F, Ring};
 
     #[test]
@@ -173,7 +134,10 @@ mod tests {
             core::array::from_fn(|i| if i % 3 == 0 { i32::MIN } else { i32::MAX });
         let expected =
             matrix * CyclotomicRing::from_coefficients(coords.map(|x| F::from_i64(i64::from(x))));
-        let prepared = PreparedMatrix::new(&[matrix], Q64_PRIMES);
+        let prepared = PreparedMatrix::new(
+            &[matrix],
+            core::array::from_fn::<_, 4, _>(|i| q128_primes()[i]),
+        );
         let actual: Vec<F> =
             apply_ring_matrix(&prepared.rings, 1, 1, &prepared.params, &coords).unwrap();
         assert_eq!(actual.as_slice(), expected.coefficients());

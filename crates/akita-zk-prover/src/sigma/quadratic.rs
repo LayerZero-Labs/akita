@@ -241,9 +241,12 @@ pub(crate) fn eval_lambda_tot_r64<F: Field>(
                 .map(|c| c * quad.total_witness_weight),
         );
     }
-    for (op_idx, scal_mult) in quad.scalarity_multipliers.iter().enumerate() {
-        let p_op = pads.const_ops[op_idx];
-        acc += super::ring::mul_r64(*scal_mult, p_op);
+    if !quad.scalarity_scales.is_empty() {
+        let mut combined = CyclotomicRing::zero();
+        for (&scale, pad) in quad.scalarity_scales.iter().zip(&pads.const_ops) {
+            combined += pad.scale(&scale);
+        }
+        acc += super::ring::mul_r64(quad.rho_scal_conj, combined);
     }
     acc += pads.mask;
     acc

@@ -380,7 +380,7 @@ fn operand_pads_and_mask_g_are_r64_linear_and_i32_apply_matches_ring() {
 fn q64_compression_roundtrip_checks_both_binary_maps() {
     use akita_types::zk::ImageCompressor;
     use jolt_field::Prime64Offset59 as Base;
-    type Compressor = TwoLevelBinaryCompression<Base, 64, 32, 3>;
+    type Compressor = TwoLevelBinaryCompression<Base, 64, 32, 4>;
     let setup = Compressor::new([0xa7; 32], 128).unwrap();
     let image = (0..128).map(|i| -Base::from_u64(i + 1)).collect::<Vec<_>>();
     let mut proof = PreparedCompression(&setup).compress(&image).unwrap();
@@ -403,7 +403,7 @@ fn q64_compression_roundtrip_checks_both_binary_maps() {
 fn q64_ext2_pad_commitment_opens_both_components() {
     use jolt_field::{Ext2, ExtField, Prime64Offset59 as Base};
     type Claim = Ext2<Base>;
-    type Setup = PadCommitmentSetup<Base, Claim, 64, 32, 3>;
+    type Setup = PadCommitmentSetup<Base, Claim, 64, 32, 4>;
     let mut layout = PadLayout::new(3, 0).unwrap();
     layout.operand_pads = vec![PadIndex(1)];
     let setup = Setup::for_layout([82; 32], 256, 2, &layout).unwrap();

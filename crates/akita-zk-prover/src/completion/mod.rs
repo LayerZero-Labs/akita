@@ -2,7 +2,7 @@
 
 use crate::sigma::SigmaProverOutput;
 use crate::sumcheck::prove_product_sumcheck;
-use akita_algebra::{CanonicalEncoding, CyclotomicRing, Field};
+use akita_algebra::{CanonicalEncoding, Field};
 use akita_challenges::SparseChallenge;
 use akita_config::CommitmentConfig;
 use akita_error::AkitaError;
@@ -27,4 +27,6 @@ use spongefish::Encoding;
 mod prover;
 pub use prover::{build_prover_linear_weights, prove_completion, CompletionTimingsNs};
 mod pcs;
-pub use pcs::{AkitaCompletionHint, AkitaCompletionProver, CompletionPcsProver};
+pub use pcs::{
+    AkitaCompletionHint, AkitaCompletionProver, CompletionPcsProver, SharedCompletionCoordinates,
+};

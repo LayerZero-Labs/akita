@@ -53,6 +53,7 @@ struct Stage1ProveOutput<E: Field> {
 }
 
 struct Stage2ProveOutput<E: Field> {
+    oracle_weights: Option<akita_types::Stage2OracleWeights<E>>,
     challenges: Vec<E>,
     witness_evaluation: E,
 }
@@ -925,6 +926,7 @@ where
     let Stage2ProveOutput {
         challenges: sumcheck_challenges,
         witness_evaluation: w_eval,
+        oracle_weights: stage2_oracle_weights,
     } = prove_stage2::<F, E, _, C>(
         &consumer_ctx,
         level,
@@ -977,6 +979,7 @@ where
 
     Ok(ProveLevelOutput {
         range_leaf,
+        stage2_oracle_weights,
         next_state: SuffixProverState {
             witness_handle: next_witness,
             commitment_material: commitment_material_handle,

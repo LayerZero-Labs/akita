@@ -1,7 +1,7 @@
-use super::cdt::CdtKernel;
+use super::cdt::{CdtKernel, CdtTable, CdtView};
 use super::cdt_tables::{CDF_155, CDF_310, CDF_440, CDF_620};
 use super::exp_ct::{ber_exp_fast, ber_exp_packed};
-use super::fixed::{divide_pow2, mul, select, sub, Dyadic, ExactInvTwoSigmaSq, U192, U256};
+use super::fixed::{divide_pow2, mul, select, sub, Dyadic, ExactInvTwoSigmaSq, U256};
 use super::*;
 use std::time::Instant;
 use zeroize::Zeroizing;
@@ -18,6 +18,11 @@ const SAMPLE_CHUNK_LEN: usize = 1 << 14;
 const FAST_COIN_BYTES: usize = 36;
 const FALLBACK_SLOTS: usize = 4;
 const RESERVE_BYTES: usize = FALLBACK_SLOTS * 48;
+
+pub(super) static TABLE_155: CdtTable<25> = CdtTable::new(CDF_155);
+pub(super) static TABLE_310: CdtTable<50> = CdtTable::new(CDF_310);
+pub(super) static TABLE_440: CdtTable<71> = CdtTable::new(CDF_440);
+pub(super) static TABLE_620: CdtTable<100> = CdtTable::new(CDF_620);
 
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct SamplerTimings {
@@ -39,7 +44,7 @@ impl SamplerTimings {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct SamplerPlan {
     pub shift_m: u32,
-    table: &'static [U192],
+    table: CdtView,
     cdt: CdtKernel,
     pub inv_base: U256,
     pub inv_prop: U256,
@@ -60,14 +65,14 @@ impl SamplerPlan {
         }
         let inv_base = ExactInvTwoSigmaSq::from_f64(sigma)?.base_q256(shift_m);
         let (table, inv_prop) = if sigma.to_bits() == BASE_SIGMA_155.to_bits() {
-            (&CDF_155[..], inv_base)
+            (TABLE_155.view(), inv_base)
         } else {
             let (width, table) = if !base.cmp_hundredths(310).is_gt() {
-                (310u128, &CDF_310[..])
+                (310u128, TABLE_310.view())
             } else if !base.cmp_hundredths(440).is_gt() {
-                (440, &CDF_440[..])
+                (440, TABLE_440.view())
             } else {
-                (620, &CDF_620[..])
+                (620, TABLE_620.view())
             };
             (
                 table,
@@ -132,16 +137,18 @@ impl SamplerPlan {
 
             let start = Instant::now();
             let mut fallback = FallbackBatch::default();
+            let fallback_slots = FALLBACK_SLOTS.min(n);
             let lanes = &mut lanes[..n];
             for ((lane, coin), &magnitude) in lanes.iter_mut().zip(coins).zip(magnitudes.iter()) {
                 let bits = u32::from_le_bytes(coin[..4].try_into().expect("proposal word"));
                 let hi = u64::from_le_bytes(coin[28..].try_into().expect("fast Bernoulli word"));
                 let (value, fits, x) = self.proposal(bits, magnitude);
                 let (accept, band) = ber_exp_fast(x, hi);
-                let rank = fallback.gather(band, x, hi);
+                let rank = fallback.gather(fallback_slots, band, bits, magnitude, hi);
                 *lane = [value as u64, (fits << 2) | (band << 1) | accept, rank];
             }
-            let decisions = fallback.decisions(reserve.as_chunks::<48>().0);
+            let decisions =
+                fallback.decisions(self, &reserve.as_chunks::<48>().0[..fallback_slots]);
             for [_, flags, rank] in lanes.iter_mut() {
                 let fit = *flags >> 2;
                 let band = (*flags >> 1) & 1;
@@ -198,34 +205,40 @@ impl SamplerPlan {
 #[derive(Default)]
 struct FallbackBatch {
     count: u64,
-    exponents: Zeroizing<[U256; FALLBACK_SLOTS]>,
-    hi: Zeroizing<[u64; FALLBACK_SLOTS]>,
+    // First word packs the two 32-bit proposal inputs, second stores the coin.
+    candidates: Zeroizing<[[u64; 2]; FALLBACK_SLOTS]>,
 }
 
 impl FallbackBatch {
     #[inline]
-    fn gather(&mut self, band: u64, x: U256, hi: u64) -> u64 {
+    fn gather(&mut self, slots: usize, band: u64, bits: u32, magnitude: u32, hi: u64) -> u64 {
         let rank = self.count;
-        for (i, (slot, slot_hi)) in self
-            .exponents
-            .iter_mut()
-            .zip(self.hi.iter_mut())
-            .enumerate()
-        {
+        let packed = u64::from(bits) | (u64::from(magnitude) << 32);
+        for (i, slot) in self.candidates[..slots].iter_mut().enumerate() {
             let hit = band & core::hint::black_box(sub([rank ^ i as u64], [1]).1);
-            *slot = select(hit, x, *slot);
-            [*slot_hi] = select(hit, [hi], [*slot_hi]);
+            *slot = select(hit, [packed, hi], *slot);
         }
         self.count = self.count.wrapping_add(band);
         rank
     }
 
-    fn decisions(&self, reserve: &[[u8; 48]]) -> Zeroizing<[u64; FALLBACK_SLOTS]> {
-        Zeroizing::new(core::array::from_fn(|i| {
-            let words = reserve[i].as_chunks::<8>().0;
+    fn decisions(
+        &self,
+        plan: &SamplerPlan,
+        reserve: &[[u8; 48]],
+    ) -> Zeroizing<[u64; FALLBACK_SLOTS]> {
+        let mut decisions = Zeroizing::new([0; FALLBACK_SLOTS]);
+        for ((decision, &[packed, hi]), coin) in decisions
+            .iter_mut()
+            .zip(self.candidates.iter())
+            .zip(reserve)
+        {
+            let (_, _, x) = plan.proposal(packed as u32, (packed >> 32) as u32);
+            let words = coin.as_chunks::<8>().0;
             let low = Zeroizing::new(core::array::from_fn(|j| u64::from_le_bytes(words[j])));
-            ber_exp_packed(self.exponents[i], self.hi[i], *low)
-        }))
+            *decision = ber_exp_packed(x, hi, *low);
+        }
+        decisions
     }
 }
 
@@ -320,8 +333,11 @@ mod tests {
     fn fallback_masks_only_ambiguous_lanes_past_capacity() {
         let mut fallback = FallbackBatch::default();
         let sizes = [0, 1, 1, 0, 1, 1, 0, 1, 1, 0];
-        let ranks = sizes.map(|band| fallback.gather(band, [0; 4], u64::MAX));
-        let decisions = fallback.decisions(&[[0; 48]; FALLBACK_SLOTS]);
+        let ranks = sizes.map(|band| fallback.gather(FALLBACK_SLOTS, band, 0, 0, u64::MAX));
+        let decisions = fallback.decisions(
+            &SamplerPlan::for_sigma(BASE_SIGMA_155).unwrap(),
+            &[[0; 48]; FALLBACK_SLOTS],
+        );
         assert_eq!(*decisions, [1, 1, 1, 1]);
         let accepted = core::array::from_fn::<_, 10, _>(|i| {
             fallback_decision(1, sizes[i], ranks[i], &decisions)

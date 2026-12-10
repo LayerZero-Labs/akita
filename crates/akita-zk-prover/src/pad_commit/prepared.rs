@@ -51,7 +51,7 @@ fn apply_a_p<
 ) -> Result<Vec<F>, AkitaError> {
     let ntt = matrix.a_p_ntt();
     apply_ring_matrix(
-        &ntt.rings,
+        &ntt.rings[..matrix.rank_p * matrix.total_cols],
         matrix.rank_p,
         matrix.total_cols,
         &ntt.params,

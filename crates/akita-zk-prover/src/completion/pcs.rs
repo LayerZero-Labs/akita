@@ -1,4 +1,54 @@
 use super::*;
+use alloc::sync::Arc;
+use core::marker::PhantomData;
+use core::ops::{Deref, DerefMut};
+use zeroize::{Zeroize, Zeroizing};
+
+/// Signed witness coordinates shared with an opening backend.
+#[derive(Clone)]
+pub struct SharedCompletionCoordinates<T: Zeroize>(Arc<Zeroizing<Vec<T>>>);
+
+impl<T: Zeroize> SharedCompletionCoordinates<T> {
+    /// Transfer shared ownership to a backend that retains the source.
+    pub fn into_shared(self) -> Arc<Zeroizing<Vec<T>>> {
+        self.0
+    }
+}
+
+impl<T: Zeroize> From<Zeroizing<Vec<T>>> for SharedCompletionCoordinates<T> {
+    fn from(values: Zeroizing<Vec<T>>) -> Self {
+        Self(Arc::new(values))
+    }
+}
+
+impl<T: Zeroize> From<Vec<T>> for SharedCompletionCoordinates<T> {
+    fn from(values: Vec<T>) -> Self {
+        Self::from(Zeroizing::new(values))
+    }
+}
+
+impl<T: Zeroize + Clone> From<SharedCompletionCoordinates<T>> for Vec<T> {
+    fn from(values: SharedCompletionCoordinates<T>) -> Self {
+        match Arc::try_unwrap(values.0) {
+            Ok(mut values) => core::mem::take(&mut *values),
+            Err(values) => values.to_vec(),
+        }
+    }
+}
+
+impl<T: Zeroize> Deref for SharedCompletionCoordinates<T> {
+    type Target = [T];
+
+    fn deref(&self) -> &[T] {
+        self.0.as_slice()
+    }
+}
+
+impl<T: Zeroize + Clone> DerefMut for SharedCompletionCoordinates<T> {
+    fn deref_mut(&mut self) -> &mut [T] {
+        Arc::make_mut(&mut self.0).as_mut_slice()
+    }
+}
 
 /// Prover-side polynomial commitment scheme interface for Whiteout's clear
 /// two-group completion.
@@ -14,6 +64,17 @@ pub trait CompletionPcsProver<F: Field, E: Field = F>: CompletionPcsVerifier<F, 
         nu_z: usize,
         nu_aux: usize,
     ) -> Result<(Self::Commitment, Self::OpeningHint), AkitaError>;
+
+    /// Commit the groups, sharing storage when supported by the backend.
+    fn commit_shared_completion_groups(
+        &self,
+        z: SharedCompletionCoordinates<i32>,
+        aux: SharedCompletionCoordinates<i8>,
+        nu_z: usize,
+        nu_aux: usize,
+    ) -> Result<(Self::Commitment, Self::OpeningHint), AkitaError> {
+        self.commit_completion_groups(z.into(), aux.into(), nu_z, nu_aux)
+    }
 
     /// Prove ONE unified clear opening for `(Z(r_z) = v_z, Aux(r_aux) = v_aux)`
     /// under `session_tag`.
@@ -37,7 +98,7 @@ pub trait CompletionPcsProver<F: Field, E: Field = F>: CompletionPcsVerifier<F, 
 /// Generic over any [`akita_prover::ProverBackend`] `B` and a group-commitment
 /// callback `CommitFn` so the prover remains decoupled from concrete CPU
 /// or GPU backend crates.
-pub struct AkitaCompletionProver<'a, Cfg, B, CommitFn, V>
+pub struct AkitaCompletionProver<'a, Cfg, B, CommitFn, V, Z = Vec<i32>, A = Vec<i8>>
 where
     Cfg: CommitmentConfig,
     B: akita_prover::ProverBackend<Cfg::Field, Cfg::ExtField>,
@@ -48,9 +109,10 @@ where
     backend: &'a B,
     prefixes: &'a akita_prover::SetupPrefixProverRegistry<Cfg::Field, B::CommitmentHandle>,
     commit_fn: CommitFn,
+    coordinates: PhantomData<fn(Z, A)>,
 }
 
-impl<'a, Cfg, B, CommitFn, V> AkitaCompletionProver<'a, Cfg, B, CommitFn, V>
+impl<'a, Cfg, B, CommitFn, V, Z, A> AkitaCompletionProver<'a, Cfg, B, CommitFn, V, Z, A>
 where
     Cfg: CommitmentConfig,
     B: akita_prover::ProverBackend<Cfg::Field, Cfg::ExtField>,
@@ -63,7 +125,16 @@ where
         backend: &'a B,
         prefixes: &'a akita_prover::SetupPrefixProverRegistry<Cfg::Field, B::CommitmentHandle>,
         commit_fn: CommitFn,
-    ) -> Self {
+    ) -> Self
+    where
+        CommitFn: Fn(
+            Z,
+            A,
+            usize,
+            usize,
+        )
+            -> Result<AkitaCompletionHint<Cfg::Field, B::CommitmentHandle>, AkitaError>,
+    {
         Self {
             verifier,
             expanded_descriptor,
@@ -71,6 +142,7 @@ where
             backend,
             prefixes,
             commit_fn,
+            coordinates: PhantomData,
         }
     }
 
@@ -82,8 +154,8 @@ where
     }
 }
 
-impl<F, E, Cfg, B, CommitFn, V> CompletionPcsVerifier<F, E>
-    for AkitaCompletionProver<'_, Cfg, B, CommitFn, V>
+impl<F, E, Cfg, B, CommitFn, V, Z, A> CompletionPcsVerifier<F, E>
+    for AkitaCompletionProver<'_, Cfg, B, CommitFn, V, Z, A>
 where
     Cfg: CommitmentConfig<Field = F, ExtField = E>,
     F: Field
@@ -170,8 +242,8 @@ pub struct AkitaCompletionHint<F: Field, H> {
     pub handle_aux: H,
 }
 
-impl<F, E, Cfg, B, CommitFn, V> CompletionPcsProver<F, E>
-    for AkitaCompletionProver<'_, Cfg, B, CommitFn, V>
+impl<F, E, Cfg, B, CommitFn, V, Z, A> CompletionPcsProver<F, E>
+    for AkitaCompletionProver<'_, Cfg, B, CommitFn, V, Z, A>
 where
     Cfg: CommitmentConfig<Field = F, ExtField = E>,
     F: Field
@@ -199,12 +271,10 @@ where
     >,
     B: akita_prover::ProverBackend<F, E> + 'static,
     B::CommitmentHandle: akita_prover::CommitmentHandleMetadata + 'static,
-    CommitFn: Fn(
-        Vec<i32>,
-        Vec<i8>,
-        usize,
-        usize,
-    ) -> Result<AkitaCompletionHint<F, B::CommitmentHandle>, AkitaError>,
+    Z: From<SharedCompletionCoordinates<i32>>,
+    A: From<SharedCompletionCoordinates<i8>>,
+    CommitFn:
+        Fn(Z, A, usize, usize) -> Result<AkitaCompletionHint<F, B::CommitmentHandle>, AkitaError>,
 {
     type OpeningHint = AkitaCompletionHint<F, B::CommitmentHandle>;
 
@@ -215,7 +285,17 @@ where
         nu_z: usize,
         nu_aux: usize,
     ) -> Result<(Self::Commitment, Self::OpeningHint), AkitaError> {
-        let hint = (self.commit_fn)(z, aux, nu_z, nu_aux)?;
+        self.commit_shared_completion_groups(z.into(), aux.into(), nu_z, nu_aux)
+    }
+
+    fn commit_shared_completion_groups(
+        &self,
+        z: SharedCompletionCoordinates<i32>,
+        aux: SharedCompletionCoordinates<i8>,
+        nu_z: usize,
+        nu_aux: usize,
+    ) -> Result<(Self::Commitment, Self::OpeningHint), AkitaError> {
+        let hint = (self.commit_fn)(z.into(), aux.into(), nu_z, nu_aux)?;
         let commitment = AkitaCompletionCommitment::from_groups(&hint.cm_z, &hint.cm_aux)?;
         Ok((commitment, hint))
     }

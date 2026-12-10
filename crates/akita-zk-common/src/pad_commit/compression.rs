@@ -70,16 +70,18 @@ impl<F: Field + CanonicalEncoding, const D1: usize, const D2: usize, const N: us
     ) -> Result<Self, AkitaError> {
         let profile = Self::profile()?;
         let (map1, map2) = compression_maps(profile, image_len, D1, D2)?;
-        let q128;
-        let primes = match profile {
-            SisModulusProfileId::Q64Offset59 => akita_algebra::tables::Q64_PRIMES.as_slice(),
-            _ => {
-                q128 = q128_primes();
-                q128.as_slice()
-            }
-        }
-        .try_into()
-        .map_err(|_| AkitaError::InvalidSetup("invalid CRT prime count for compression".into()))?;
+        // The four-prime Q64 prover profile uses the same roots as the
+        // Q128 profile through all admitted tail ring dimensions (D <= 512).
+        let table = q128_primes();
+        let primes = table
+            .get(..N)
+            .ok_or_else(|| {
+                AkitaError::InvalidSetup("invalid CRT prime count for compression".into())
+            })?
+            .try_into()
+            .map_err(|_| {
+                AkitaError::InvalidSetup("invalid CRT prime count for compression".into())
+            })?;
         // K_1 and K_2 each view the prefix at offset zero. Separate equations
         // apply them to disjoint digit segments, linked by G_1; no row allows
         // cancellation between two inputs to the same aliased matrix.

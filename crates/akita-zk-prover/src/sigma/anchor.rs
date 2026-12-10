@@ -109,8 +109,8 @@ fn apply_anchor<F: Field + CanonicalEncoding, const N: usize>(
         coords: &[i32],
     ) -> Result<Vec<F>, AkitaError> {
         let (rows, cols) = matrix.shape(outer);
-        let ntt = matrix.prepared(outer);
-        apply_ring_matrix(&ntt.rings, rows, cols, &ntt.params, coords)
+        let ntt = matrix.prepared();
+        apply_ring_matrix(&ntt.rings[..rows * cols], rows, cols, &ntt.params, coords)
     }
 
     match matrix {

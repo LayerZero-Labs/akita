@@ -17,9 +17,27 @@ pub fn eval_g1_transpose_mle_le<B: Field + CanonicalEncoding, F: Field>(
     let hi = crate::sumcheck::SplitEqLe::new(&r[lo_bits..]);
     let groups = w.len() / width;
     let start = offset / width;
+    let planes = B::MODULUS_BITS as usize;
+    let hi_point = &r[lo_bits..];
+    if groups == 1 && planes.is_power_of_two() && start.is_multiple_of(planes) {
+        let plane_bits = planes.trailing_zeros() as usize;
+        if hi_point.len() >= plane_bits {
+            let (plane_point, row_point) = hi_point.split_at(plane_bits);
+            let mut radix = F::one() + F::one();
+            let mut plane_eval = F::one();
+            for &coordinate in plane_point {
+                plane_eval *= (radix - F::one()).mul_add(coordinate, F::one());
+                radix *= radix;
+            }
+            return F::dot_product(w, &lo)
+                * plane_eval
+                * eq_eval_le_index(row_point, start / planes);
+        }
+    }
     let mut power = F::one();
-    let mut powers = vec![F::zero(); B::MODULUS_BITS as usize];
-    for slot in &mut powers {
+    let mut powers = [F::zero(); 128];
+    let powers = &mut powers[..planes];
+    for slot in powers.iter_mut() {
         *slot = power;
         power += power;
     }
@@ -29,7 +47,7 @@ pub fn eval_g1_transpose_mle_le<B: Field + CanonicalEncoding, F: Field>(
         for (bit, slot) in tensor.iter_mut().enumerate() {
             *slot = hi.eval(start + bit * groups + group);
         }
-        F::dot_product(weights, &lo) * F::dot_product(&powers, tensor)
+        F::dot_product(weights, &lo) * F::dot_product(powers, tensor)
     };
     #[cfg(feature = "parallel")]
     if groups >= 64 {

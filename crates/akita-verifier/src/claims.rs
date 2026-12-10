@@ -198,6 +198,11 @@ where
         claim: Self::Claim,
     ) -> Result<(), AkitaError>;
 
+    /// Weights supplied by the local prover when lowering a proof it just made.
+    fn next_proved_stage2_weights(&mut self) -> Option<Stage2OracleWeights<E>> {
+        None
+    }
+
     /// The Stage-2 oracle check, [`check_stage2_oracle`].
     ///
     /// # Errors

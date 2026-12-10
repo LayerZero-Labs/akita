@@ -307,9 +307,18 @@ impl<F: Field + CanonicalEncoding, const D1: usize, const D2: usize, const N: us
         &self.matrix
     }
 
+    pub(crate) fn matrix_mut(&mut self) -> &mut AnchorMatrixImpl<F, N> {
+        &mut self.matrix
+    }
+
     /// Apply `A_a^T` to `row_weights` (`n_a * ring_dim`), returning `cols_a * ring_dim` weights.
     pub fn eval_a_a_transpose(&self, row_weights: &[F]) -> Result<Vec<F>, AkitaError> {
         dispatch_anchor_matrix!(&self.matrix, transpose(false, row_weights))
+    }
+
+    /// Apply each transposed inner anchor row to the same ring of weights.
+    pub fn eval_a_a_row_bases(&self, weights: &[F]) -> Result<Vec<F>, AkitaError> {
+        dispatch_anchor_matrix!(&self.matrix, transpose_inner_row_bases(weights))
     }
 
     /// Succinct verifier MLE evaluation of `A_a^T row_weights` placed at `offset`.
@@ -364,6 +373,45 @@ impl<F: Field + CanonicalEncoding, const D1: usize, const D2: usize, const N: us
             }
         }
         Ok(())
+    }
+
+    /// Evaluate the gadget adjoint for a block of the batched equality tensor.
+    pub fn eval_g_outer_transpose_mle_le<E: jolt_field::ExtField<F>>(
+        &self,
+        eta: &[E],
+        eta_scale: E,
+        row_offset: usize,
+        col_offset: usize,
+        point: &[E],
+    ) -> Result<E, AkitaError> {
+        use crate::completion::eq_eval_le_index;
+
+        let log_d = self.ring_dim.trailing_zeros() as usize;
+        if eta.len() < log_d
+            || point.len() < log_d
+            || !row_offset.is_multiple_of(self.ring_dim)
+            || !col_offset.is_multiple_of(self.ring_dim)
+        {
+            return Err(AkitaError::InvalidInput(
+                "invalid outer adjoint geometry".into(),
+            ));
+        }
+        let (eta_lo, eta_hi) = eta.split_at(log_d);
+        let (point_lo, point_hi) = point.split_at(log_d);
+        let row_base = row_offset / self.ring_dim;
+        let col_base = col_offset / self.ring_dim;
+        let basis = F::from_u64(1u64 << self.outer_log_basis);
+        let mut high = E::zero();
+        for row in 0..self.n_a {
+            let start = col_base + row * self.outer_digits;
+            let radix_eval = (start..start + self.outer_digits)
+                .rev()
+                .fold(E::zero(), |acc, col| {
+                    acc.mul_base(basis) + eq_eval_le_index(point_hi, col)
+                });
+            high = radix_eval.mul_add(eq_eval_le_index(eta_hi, row_base + row), high);
+        }
+        Ok(crate::sumcheck::eq_eval_le(eta_lo, point_lo) * eta_scale * high)
     }
 
     /// Apply `[B_a | B'_a]^T` to `row_weights` (`n_b * ring_dim`), returning `t_hat_a_len + r_a_len`.

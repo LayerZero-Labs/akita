@@ -25,6 +25,7 @@ where
     E: akita_zk_common::pad_commit::MatrixWeight<F>
         + jolt_field::ExtField<F>
         + jolt_field::Unreduced
+        + jolt_field::Fold
         + spongefish::Encoding
         + jolt_transcript::ChallengeCodec
         + 'static,
@@ -132,9 +133,9 @@ where
         akita_zk_setup,
         basis,
         rng,
-        |prefix| {
+        |prefix, proved_stage2| {
             let mut tr = akita_transcript::new_verifier_channel(domain, prefix.masked_prefix_narg);
-            let result = akita_zk_verifier::replay_standalone_prefix(
+            let result = akita_zk_verifier::lower_proved_standalone_prefix(
                 verifier,
                 statement,
                 evaluations.len(),
@@ -143,6 +144,7 @@ where
                 prefix,
                 basis,
                 &mut tr,
+                proved_stage2,
             )?;
             tr.check_eof().map_err(|_| ZkError::TranscriptRejected)?;
             Ok(result)

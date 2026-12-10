@@ -102,7 +102,7 @@ parallel = [
   "akita-prover?/parallel",
   "akita-verifier?/parallel",
 ]
-simd = ["akita-zk-prover?/simd"]
+simd = ["akita-zk-verifier/simd", "akita-zk-prover?/simd"]
 
 [[test]]
 name = "akita_zk_e2e"

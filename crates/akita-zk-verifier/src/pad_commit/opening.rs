@@ -54,7 +54,7 @@ mod tests {
     fn q64_pad_commitment_requires_32_base_coefficients() {
         let layout = PadLayout::new(1, 0).unwrap();
         let setup =
-            PadCommitmentSetup::<Base, Ext2<Base>, 64, 32, 3>::for_layout([0; 32], 256, 6, &layout)
+            PadCommitmentSetup::<Base, Ext2<Base>, 64, 32, 4>::for_layout([0; 32], 256, 6, &layout)
                 .unwrap();
         for len in [16, 31, 32, 33] {
             let cm = AkitaZkPadCommitment {

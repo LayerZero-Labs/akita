@@ -59,6 +59,7 @@ impl AcceptedFoldMetadata {
 pub struct RelationWitnessFinalClaims<E: Field> {
     witness_evaluation: E,
     final_claim: E,
+    oracle_weights: Option<akita_types::Stage2OracleWeights<E>>,
 }
 
 impl<E: Field> RelationWitnessFinalClaims<E> {
@@ -66,8 +67,20 @@ impl<E: Field> RelationWitnessFinalClaims<E> {
         Self {
             witness_evaluation,
             final_claim,
+            oracle_weights: None,
         }
     }
+    /// Attach the public polynomial weights folded by this session.
+    pub fn with_oracle_weights(mut self, weights: akita_types::Stage2OracleWeights<E>) -> Self {
+        self.oracle_weights = Some(weights);
+        self
+    }
+
+    /// The terminal weights, when exported by the prover backend.
+    pub fn oracle_weights(&self) -> Option<akita_types::Stage2OracleWeights<E>> {
+        self.oracle_weights
+    }
+
     pub fn witness_evaluation(&self) -> E {
         self.witness_evaluation
     }

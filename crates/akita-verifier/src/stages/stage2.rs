@@ -471,6 +471,8 @@ where
             binary: E::zero(),
             linear: E::zero(),
         }
+    } else if let Some(weights) = grinding.next_proved_stage2_weights() {
+        weights
     } else {
         stage2_verifier.oracle_weights(&replay.challenges)?
     };

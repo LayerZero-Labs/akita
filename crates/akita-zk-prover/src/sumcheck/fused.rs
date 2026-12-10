@@ -16,17 +16,6 @@ fn interpolate_deg3_omitting_linear<F: Field>(
     [y0, c2, c3]
 }
 
-/// Evaluate the two quadratic Aux terms before multiplication by the
-/// per-round equality factor.
-#[inline(always)]
-fn eval_aux_pair<F: Field>(aux0: F, aux1: F, laux0: F, laux1: F, e_base: F) -> ([F; 3], [F; 3]) {
-    let aux2 = aux1 + aux1 - aux0;
-    let laux2 = laux1 + laux1 - laux0;
-    let lin = [laux0 * aux0, laux1 * aux1, laux2 * aux2];
-    let bin = [aux0, aux1, aux2].map(|a| e_base * a * (a + F::one()));
-    (lin, bin)
-}
-
 #[inline]
 fn quadratic_at_0123<F: Field>([a, b, c]: [F; 3]) -> [F; 4] {
     [a, b, c, c + c + c - b - b - b + a]

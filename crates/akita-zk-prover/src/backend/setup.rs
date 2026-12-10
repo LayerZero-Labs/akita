@@ -1,6 +1,5 @@
 use super::*;
 use akita_zk_common::pad_commit::matrix::PadMatrixImpl;
-use akita_zk_common::sigma::anchor::matrix::AnchorMatrixImpl;
 use akita_zk_common::TwoLevelBinaryCompression;
 
 /// Prepare the public CRT-NTT matrices before starting a proof.
@@ -41,7 +40,7 @@ pub fn prepare_prover<
     let anchor = setup.anchor_setup();
     let prepare_pad = || {
         prepare_matrices!(pad.matrix(), PadMatrixImpl, |m| {
-            m.a_p_ntt();
+            m.prepare_prefix();
             m.a_extra_ntt();
         });
         prepare_compression(pad.compression());
@@ -52,10 +51,6 @@ pub fn prepare_prover<
     };
     let prepare_anchor = || {
         if let Some(anchor) = anchor {
-            prepare_matrices!(anchor.matrix(), AnchorMatrixImpl, |m| {
-                m.prepared(false);
-                m.prepared(true);
-            });
             prepare_compression(anchor.u_a_compression());
         }
     };

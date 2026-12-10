@@ -1,5 +1,5 @@
 use super::{combine_aux_sums_with_tau, quadratic_at_0123, FusedSumcheckInstance};
-use crate::secret::SmallSignedDot;
+use crate::secret::{field_from_i64_ct, mask_field, SmallSignedDot};
 use crate::sumcheck::{SplitEqLe, SLAB_PAIRS};
 #[cfg(feature = "parallel")]
 use rayon::prelude::*;
@@ -64,18 +64,19 @@ pub(super) fn eval_round_zero<F: jolt_field::Unreduced + 'static, const BINARY: 
             let l0 = eval_aaux(2 * p);
             let l1 = eval_aaux(2 * p + 1);
             let l2 = l1 + l1 - l0;
-            linear[0] = crate::secret::field_from_i64_ct::<F>(a0).mul_add(l0, linear[0]);
-            linear[1] = crate::secret::field_from_i64_ct::<F>(a1).mul_add(l1, linear[1]);
-            linear[2] = crate::secret::field_from_i64_ct::<F>(a2).mul_add(l2, linear[2]);
-
             let eq = split_eq_aux.eval(p);
             if BINARY {
-                // Over {-1, 0}, endpoint terms vanish and delta^2 is 1
-                // exactly when the two bits differ. A field product by
-                // this bit avoids a secret branch or gather.
-                let different = F::from_u64(((a0 ^ a1) & 1) as u64);
-                binary[2] = different.mul_add(eq, binary[2]);
+                let bit0 = (a0 & 1) as u64;
+                let bit1 = (a1 & 1) as u64;
+                linear[0] -= mask_field(l0, bit0);
+                linear[1] -= mask_field(l1, bit1);
+                let high = mask_field(l2, bit1);
+                linear[2] += mask_field(l2, bit0) - (high + high);
+                binary[2] += mask_field(eq, bit0 ^ bit1);
             } else {
+                for (slot, (a, l)) in linear.iter_mut().zip([(a0, l0), (a1, l1), (a2, l2)]) {
+                    *slot = field_from_i64_ct::<F>(a).mul_add(l, *slot);
+                }
                 for (slot, a) in binary.iter_mut().zip([a0, a1, a2]) {
                     *slot = F::from_u64((a * (a + 1)) as u64).mul_add(eq, *slot);
                 }
