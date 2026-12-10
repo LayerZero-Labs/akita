@@ -418,3 +418,112 @@ fn signed_block_full_width_base_two_commit_matches_dense() {
         );
     }
 }
+
+#[test]
+fn signed_i32_commit_and_open_match_dense() {
+    use crate::commitment::{AcceptedReach, SignedBlocks};
+    use crate::opaque::{DecomposeFoldPlan, OpeningFoldKernel, RootOpeningSource};
+    use crate::sources::signed_blocks::SignedBlockPoly;
+    use akita_algebra::ring::cyclotomic::decompose_centering_threshold;
+    use akita_challenges::SparseChallenge;
+
+    const CAP: i32 = (1 << 30) - 1;
+    const VARS: usize = 9;
+    let plan = CommitInnerPlan {
+        num_digits_inner: 5,
+        log_basis_inner: 8,
+        ..plan()
+    };
+    let modulus = akita_params::field_modulus::<F>().unwrap();
+    let accepted = AcceptedReach {
+        modulus,
+        centering_threshold: decompose_centering_threshold(
+            plan.num_digits_inner,
+            plan.log_basis_inner,
+            modulus,
+        ),
+        negative_abs: Some(1 << 31),
+        positive: Some(i32::MAX as u128),
+    };
+    let setup = AkitaProverSetup::generate_with_capacity(
+        VARS,
+        1,
+        SetupMatrixCapacity {
+            num_field_elements: plan.n_a * plan.num_positions_per_block * D * plan.num_digits_inner,
+        },
+    )
+    .unwrap();
+    let backend = CpuBackend::<F, F>::for_arithmetic_tests();
+    let prepared = backend.prepare_setup(&setup).unwrap();
+
+    let values: Vec<_> = [
+        i32::MIN,
+        -CAP,
+        -CAP + 1,
+        -32769,
+        -1,
+        0,
+        1,
+        32768,
+        CAP - 1,
+        CAP,
+        i32::MAX,
+    ]
+    .into_iter()
+    .cycle()
+    .take((1 << VARS) - 7)
+    .collect();
+    let mut fields: Vec<_> = values.iter().copied().map(F::from_i32).collect();
+    fields.resize(1 << VARS, F::zero());
+    let dense = DensePoly::from_field_evals(VARS, fields).unwrap();
+    let borrowed = SignedBlocks::i32(&values, VARS).unwrap();
+    let commit = |poly: &dyn CommitmentSource<F>, repr| {
+        let sources = [poly];
+        let resolved = compile_commitment_request(
+            &plan,
+            &sources,
+            &capabilities(vec![PolynomialType::Dense(repr)]),
+        )
+        .unwrap()
+        .materialize(Some(accepted))
+        .unwrap();
+        backend
+            .commit_resolved_inner_host::<D>(&prepared, &resolved, plan)
+            .unwrap()
+    };
+    let expected = commit(&dense, DenseType::Coefficients);
+    assert_eq!(
+        commit(&SignedCommitSource(borrowed), DenseType::SignedBlocks),
+        expected
+    );
+    let signed = SignedBlockPoly::i32(values, VARS).unwrap();
+    assert_eq!(commit(&signed, DenseType::SignedBlocks), expected);
+
+    let challenges = [SparseChallenge {
+        positions: vec![0, 7].into(),
+        coeffs: vec![1, -1].into(),
+    }];
+    let fold = DecomposeFoldPlan {
+        challenges: &challenges,
+        num_positions_per_block: plan.num_positions_per_block,
+        num_digits: plan.num_digits_inner,
+        log_basis: plan.log_basis_inner,
+    };
+    let dense_view = <DensePoly<F> as RootOpeningSource<F, D>>::opening_view(&dense).unwrap();
+    let signed_view = <SignedBlockPoly as RootOpeningSource<F, D>>::opening_view(&signed).unwrap();
+    let expected = <CpuBackend<F, F> as OpeningFoldKernel<_, F, D>>::decompose_fold(
+        &backend, None, dense_view, fold,
+    )
+    .unwrap();
+    let actual = <CpuBackend<F, F> as OpeningFoldKernel<_, F, D>>::decompose_fold(
+        &backend,
+        None,
+        signed_view,
+        fold,
+    )
+    .unwrap();
+    assert_eq!(
+        actual.centered_coeffs_flat(),
+        expected.centered_coeffs_flat()
+    );
+}

@@ -1,7 +1,7 @@
 use super::*;
 use jolt_field::{
-    Fp64, Prime128Offset275, Prime128Offset6A23801F, Prime32Offset99, Prime40Offset195,
-    Prime64Offset59,
+    Fp64, Prime128Offset275, Prime128Offset6A23801F, Prime31Offset19, Prime32Offset99,
+    Prime40Offset195, Prime64Offset59,
 };
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
@@ -356,6 +356,55 @@ fn decompose_small_signed_matches_field_all_accepted_shapes() {
     check_small_signed_decompose::<Prime64Offset59>();
     check_small_signed_decompose::<Prime128Offset275>();
     check_small_signed_decompose::<Prime128Offset6A23801F>();
+}
+
+fn check_i32_signed_decompose<F: Field + CanonicalEncoding>() {
+    const CAP: i32 = (1 << 30) - 1;
+    const Q31: i32 = i32::MAX - 18;
+    let ring = [
+        i32::MIN,
+        -Q31 - 1,
+        -Q31,
+        -Q31 + 1,
+        -CAP,
+        -CAP + 1,
+        -65537,
+        -1,
+        0,
+        1,
+        65537,
+        CAP - 1,
+        CAP,
+        Q31 - 1,
+        Q31,
+        Q31 + 1,
+        i32::MAX,
+    ];
+    let field_ring = CyclotomicRing::from_coefficients(ring.map(F::from_i32));
+    let field_bits = 128 - (modulus::<F>() - 1).leading_zeros();
+    for log_basis in 1..=16 {
+        let max_levels = if log_basis == 1 {
+            field_bits
+        } else {
+            (128 + log_basis) / log_basis
+        };
+        for levels in 0..=max_levels as usize {
+            let params = BalancedDecomposePow2Params::<F>::new(levels, log_basis);
+            let mut expected = vec![ring.map(|_| 0i16); levels];
+            field_ring.balanced_decompose_pow2_i16_into(&mut expected, &params);
+            let mut actual = vec![ring.map(|_| 1i16); levels];
+            params.decompose_small_signed_into(&ring, &mut actual);
+            assert_eq!(actual, expected, "i32: basis={log_basis} levels={levels}");
+        }
+    }
+}
+
+#[test]
+fn decompose_i32_matches_field_all_accepted_shapes() {
+    check_i32_signed_decompose::<Prime31Offset19>();
+    check_i32_signed_decompose::<Prime32Offset99>();
+    check_i32_signed_decompose::<Prime64Offset59>();
+    check_i32_signed_decompose::<Prime128Offset6A23801F>();
 }
 
 #[test]
