@@ -1,6 +1,10 @@
 use jolt_field::solinas::parallel::*;
 use jolt_field::Field;
 
+/// Pairs below which a dense left round stays on the calling thread: the last
+/// rounds of the sum-check read and bind tables of a few entries.
+const SEQUENTIAL_ROUND_PAIRS: usize = akita_algebra::round_grain::ROUND_TASK_MIN_ITEMS / 2;
+
 #[cfg(test)]
 pub(super) fn product_claim<E: Field>(table: &[E], left_factor: &[E], right_factor: &[E]) -> E {
     let right_len = right_factor.len();
@@ -58,23 +62,28 @@ pub(in crate::opaque::sumcheck) fn accumulate_left_round<E: Field>(
     right_weight: E,
 ) -> (E, E, E) {
     let half = left_factor.len() / 2;
-    cfg_fold_reduce!(
-        0..half,
-        || (E::zero(), E::zero(), E::zero()),
-        |(mut constant, mut linear, mut quadratic), pair_idx| {
-            let s0 = value(2 * pair_idx);
-            let s1 = value(2 * pair_idx + 1);
-            let f0 = left_factor[2 * pair_idx] * right_weight;
-            let f1 = left_factor[2 * pair_idx + 1] * right_weight;
-            let ds = s1 - s0;
-            let df = f1 - f0;
-            constant += s0 * f0;
-            linear += s0 * df + ds * f0;
-            quadratic += ds * df;
-            (constant, linear, quadratic)
-        },
-        |lhs, rhs| (lhs.0 + rhs.0, lhs.1 + rhs.1, lhs.2 + rhs.2)
-    )
+    let add_pair = |(mut constant, mut linear, mut quadratic): (E, E, E), pair_idx: usize| {
+        let s0 = value(2 * pair_idx);
+        let s1 = value(2 * pair_idx + 1);
+        let f0 = left_factor[2 * pair_idx] * right_weight;
+        let f1 = left_factor[2 * pair_idx + 1] * right_weight;
+        let ds = s1 - s0;
+        let df = f1 - f0;
+        constant += s0 * f0;
+        linear += s0 * df + ds * f0;
+        quadratic += ds * df;
+        (constant, linear, quadratic)
+    };
+    if half < SEQUENTIAL_ROUND_PAIRS {
+        (0..half).fold((E::zero(), E::zero(), E::zero()), add_pair)
+    } else {
+        cfg_fold_reduce!(
+            0..half,
+            || (E::zero(), E::zero(), E::zero()),
+            add_pair,
+            |lhs, rhs| (lhs.0 + rhs.0, lhs.1 + rhs.1, lhs.2 + rhs.2)
+        )
+    }
 }
 
 pub(super) fn fold_pair<E: Field>(left: E, right: E, challenge: E) -> E {
@@ -86,9 +95,12 @@ pub(in crate::opaque::sumcheck) fn fold_factor_in_place<E: Field>(
     challenge: E,
 ) {
     let half = factor.len() / 2;
-    *factor = cfg_into_iter!(0..half)
-        .map(|idx| fold_pair(factor[2 * idx], factor[2 * idx + 1], challenge))
-        .collect();
+    let fold = |idx: usize| fold_pair(factor[2 * idx], factor[2 * idx + 1], challenge);
+    *factor = if half < SEQUENTIAL_ROUND_PAIRS {
+        (0..half).map(fold).collect()
+    } else {
+        cfg_into_iter!(0..half).map(fold).collect()
+    };
 }
 
 #[cfg(test)]
@@ -137,7 +149,63 @@ pub(in crate::opaque::sumcheck) fn fold_dense_left_round<E: Field>(
     value: impl Fn(usize) -> E + Sync + Send,
     challenge: E,
 ) -> Vec<E> {
-    cfg_into_iter!(0..len / 2)
-        .map(|idx| fold_pair(value(2 * idx), value(2 * idx + 1), challenge))
-        .collect()
+    let half = len / 2;
+    let fold = |idx: usize| fold_pair(value(2 * idx), value(2 * idx + 1), challenge);
+    if half < SEQUENTIAL_ROUND_PAIRS {
+        (0..half).map(fold).collect()
+    } else {
+        cfg_into_iter!(0..half).map(fold).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use jolt_field::{Prime128Offset275 as F, Ring, Zero};
+
+    #[test]
+    fn left_round_helpers_agree_around_the_sequential_threshold() {
+        let challenge = F::from_u64(29);
+        let right_weight = F::from_u64(31);
+        for pairs in [
+            SEQUENTIAL_ROUND_PAIRS - 1,
+            SEQUENTIAL_ROUND_PAIRS,
+            2 * SEQUENTIAL_ROUND_PAIRS,
+        ] {
+            let table = (0..2 * pairs)
+                .map(|index| F::from_u64((index * 17 + 5) as u64))
+                .collect::<Vec<_>>();
+            let mut factor = (0..2 * pairs)
+                .map(|index| F::from_u64((index * index + 3) as u64))
+                .collect::<Vec<_>>();
+
+            let mut expected = (F::zero(), F::zero(), F::zero());
+            for pair in 0..pairs {
+                let (s0, s1) = (table[2 * pair], table[2 * pair + 1]);
+                let f0 = factor[2 * pair] * right_weight;
+                let f1 = factor[2 * pair + 1] * right_weight;
+                expected.0 += s0 * f0;
+                expected.1 += s0 * (f1 - f0) + (s1 - s0) * f0;
+                expected.2 += (s1 - s0) * (f1 - f0);
+            }
+            assert_eq!(
+                accumulate_left_round(|index| table[index], &factor, right_weight),
+                expected
+            );
+
+            let fold = |values: &[F]| {
+                values
+                    .chunks_exact(2)
+                    .map(|pair| fold_pair(pair[0], pair[1], challenge))
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(
+                fold_dense_left_round(table.len(), |index| table[index], challenge),
+                fold(&table)
+            );
+            let folded_factor = fold(&factor);
+            fold_factor_in_place(&mut factor, challenge);
+            assert_eq!(factor, folded_factor);
+        }
+    }
 }

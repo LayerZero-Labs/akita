@@ -20,6 +20,7 @@ pub mod ntt;
 pub mod offset_eq;
 pub mod poly;
 pub mod ring;
+pub mod round_grain;
 pub mod row_batch;
 pub mod split_eq;
 
