@@ -3,7 +3,7 @@ use jolt_field::Field;
 
 /// Pairs below which a dense left round stays on the calling thread: the last
 /// rounds of the sum-check read and bind tables of a few entries.
-const SEQUENTIAL_ROUND_PAIRS: usize = 1 << 9;
+const SEQUENTIAL_ROUND_PAIRS: usize = akita_algebra::round_grain::ROUND_TASK_MIN_ITEMS / 2;
 
 #[cfg(test)]
 pub(super) fn product_claim<E: Field>(table: &[E], left_factor: &[E], right_factor: &[E]) -> E {

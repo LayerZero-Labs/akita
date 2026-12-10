@@ -6,7 +6,7 @@ use jolt_field::{Field, Zero};
 /// Explicit pairs below which a split-equality round is summed on the calling
 /// thread. The late rounds of a sum-check have one pair per block, so a
 /// parallel traversal would hand each worker a few field products.
-const SPLIT_EQUALITY_SEQUENTIAL_PAIRS: usize = 1 << 9;
+const SPLIT_EQUALITY_SEQUENTIAL_PAIRS: usize = akita_algebra::round_grain::ROUND_TASK_MIN_ITEMS / 2;
 
 /// Sum `N` products over the explicit pairs of a split-equality round.
 ///
