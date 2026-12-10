@@ -136,7 +136,7 @@ impl RingRelationProver {
     #[allow(private_bounds)]
     #[tracing::instrument(skip_all, name = "RingRelationProver::prepare")]
     #[inline(never)]
-    pub(in crate::protocol) fn prepare<'claims, 'source, F, PointF, B>(
+    pub(in crate::protocol) fn prepare<'claims, 'source, F, PointF, B, C>(
         opening_ctx: &OperationCtx<'_, F, B>,
         prepared_group_openings: Vec<PreparedGroupOpening<PointF, B::PreparedOpeningHandle>>,
         commitment_material: Vec<B::CommitmentMaterialHandle>,
@@ -147,15 +147,16 @@ impl RingRelationProver {
             F,
         >,
         lp: CommittedGroupParams,
-        grinding: &mut akita_types::ProverGrinding<'_>,
+        grinding: &mut akita_types::ProverGrinding<'_, C>,
         level: u32,
         reduction: &Option<crate::protocol::prove::ExtensionOpeningReduction<PointF>>,
         scalar_openings: &[PointF],
         trace_opening_batch: &akita_params::OpeningClaimsLayout,
         expected_witness_len: usize,
         commitment_ring_dimension: usize,
-    ) -> Result<PreparedRingRelationOutput<F, PointF, B::WitnessHandle>, AkitaError>
+    ) -> Result<PreparedRingRelationOutput<F, PointF, B::WitnessHandle>, crate::FoldResponseError>
     where
+        C: akita_types::ProverGrindingChannel + akita_transcript::PrivateProofChannel<F>,
         F: Field
             + CanonicalEncoding
             + akita_serialization::AkitaSerialize
@@ -186,12 +187,14 @@ impl RingRelationProver {
         if prepared_opening_handles.len() != num_groups {
             return Err(AkitaError::Internal(
                 "ring relation prover prepared group count mismatch".to_string(),
-            ));
+            )
+            .into());
         }
         if commitment_material.len() != num_groups {
             return Err(AkitaError::Internal(
                 "prepared commitment material group count mismatch".into(),
-            ));
+            )
+            .into());
         }
         let relation_geometry =
             akita_params::RelationWitnessGeometry::for_level(&lp, &opening_batch, PointF::DEGREE)?;
@@ -208,7 +211,8 @@ impl RingRelationProver {
         if num_claims == 0 {
             return Err(AkitaError::Internal(
                 "batched prover requires at least one polynomial".to_string(),
-            ));
+            )
+            .into());
         }
         drop(prepare_span);
 
@@ -253,10 +257,12 @@ impl RingRelationProver {
             return Err(AkitaError::Internal(
                 "recursive witness build output differs from scheduled payload or scalar openings"
                     .into(),
-            ));
+            )
+            .into());
         }
+        // The opening payload is public in both modes.
         akita_transcript::send_field_group(
-            grinding.state_mut(),
+            grinding.state_mut().clear_state(),
             akita_types::FoldSite::OpeningPayload {
                 level,
                 ring_dimension: opening_payload_ring_dimension,
@@ -271,7 +277,7 @@ impl RingRelationProver {
         // Extension EOR supplies its already-bound coefficients because its
         // shared reduced point and final relation depend on that earlier batch.
         let (trace_claim, row_coefficients) =
-            crate::protocol::prove::prepare_evaluation_trace_claim::<F, PointF>(
+            crate::protocol::prove::prepare_evaluation_trace_claim::<F, PointF, C>(
                 reduction,
                 scalar_openings,
                 trace_opening_batch,
@@ -294,7 +300,8 @@ impl RingRelationProver {
         {
             return Err(AkitaError::Internal(
                 "batched prover row coefficient length does not match claim count".to_string(),
-            ));
+            )
+            .into());
         }
         let gamma = row_coefficient_rings
             .coeffs()
@@ -327,20 +334,22 @@ impl RingRelationProver {
             })
             .collect::<Result<Vec<_>, AkitaError>>()?;
         let _grind_span = tracing::info_span!("fold_grind_sample").entered();
-        let grind_outputs = fold_grind::sample_multi_group_fold_decompose_witnesses::<F, PointF, B>(
-            opening_ctx,
-            grinding,
-            level,
-            &lp,
-            &opening_batch,
-            &grind_groups,
-            None,
-        )?;
+        let grind_outputs =
+            fold_grind::sample_multi_group_fold_decompose_witnesses::<F, PointF, B, C>(
+                opening_ctx,
+                grinding,
+                level,
+                &lp,
+                &opening_batch,
+                &grind_groups,
+                None,
+            )?;
         drop(_grind_span);
         if grind_outputs.len() != num_groups {
             return Err(AkitaError::Internal(
                 "fold grind output count differs from opening group count".into(),
-            ));
+            )
+            .into());
         }
         let folds = grind_outputs
             .into_iter()
@@ -462,7 +471,8 @@ impl RingRelationProver {
         {
             return Err(AkitaError::Internal(
                 "recursive witness manifest differs from scheduled witness plan".into(),
-            ));
+            )
+            .into());
         }
         Ok(PreparedRingRelationOutput {
             relation: PreparedRingRelation {

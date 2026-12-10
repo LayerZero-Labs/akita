@@ -252,6 +252,7 @@ pub(super) fn root_final_group_level_params_candidate(
         num_live_blocks,
         num_positions_per_block,
         num_chunks,
+        num_inner_digit_planes: num_digits_inner,
         outer_slice_count,
         witness_norms,
         log_basis_open,
@@ -295,6 +296,7 @@ pub(super) fn root_final_group_level_params_candidate(
 
     let groups = vec![akita_params::GroupOpenPhaseParams {
         profile: akita_params::GroupCommitPhaseParams {
+            randomness_columns: 0,
             version: akita_params::GroupCommitPhaseParams::VERSION,
             group: akita_params::PolynomialGroupLayout::new(ctx.final_num_vars, ctx.main_num_polys),
             blocks: akita_params::BlockGeometry::new(

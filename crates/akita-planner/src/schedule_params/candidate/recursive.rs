@@ -248,6 +248,7 @@ impl RecursiveCandidateContext<'_, '_> {
                 num_live_blocks,
                 num_positions_per_block,
                 num_chunks,
+                num_inner_digit_planes: delta_commit,
                 witness_norms: FoldWitnessNorms::bounded(log_basis_inner, d_a),
                 log_basis_open,
                 width_s,
@@ -353,6 +354,7 @@ impl RecursiveCandidateContext<'_, '_> {
                     // new group is the whole list.
                     vec![akita_params::GroupOpenPhaseParams {
                         profile: akita_params::GroupCommitPhaseParams {
+                            randomness_columns: 0,
                             version: akita_params::GroupCommitPhaseParams::VERSION,
                             // It commits one polynomial over the witness arriving at
                             // its level.
