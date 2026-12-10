@@ -787,6 +787,196 @@ fn mat_vec_mul_digits_i8_ragged_sparse_batches_match_schoolbook() {
     assert_eq!(actual, expected);
 }
 
+// Zero planes cut the columns of the block-parallel path into runs of nonzero
+// planes. The result must equal the same path without its zero test and the
+// schoolbook product.
+#[test]
+fn mat_vec_mul_digits_i8_block_parallel_zero_runs_match_dense_and_schoolbook() {
+    type F = Fp64<4294967197>;
+    const D: usize = 64;
+    let width = 40;
+    let log_basis = 3;
+    let mat: Vec<Vec<CyclotomicRing<F, D>>> = (0..3)
+        .map(|row| {
+            (0..width)
+                .map(|col| {
+                    CyclotomicRing::from_coefficients(std::array::from_fn(|index| {
+                        F::from_i64(((row * 13 + col * 7 + index) % 9) as i64 - 4)
+                    }))
+                })
+                .collect()
+        })
+        .collect();
+    // Never zero: the first coefficient is one.
+    let plane = |seed: usize| -> [i8; D] {
+        let mut digits = std::array::from_fn(|index| (((seed + index) % 7) as i8) - 3);
+        digits[0] = 1;
+        digits
+    };
+    // Blocks 0 to 5 hold runs of five zero planes that start that many planes
+    // into a batch of six, block 6 one zero plane first and last, block 7 no
+    // zero plane, block 8 only zero planes.
+    let blocks: Vec<Vec<[i8; D]>> = (0..9usize)
+        .map(|block| {
+            (0..width)
+                .map(|col| {
+                    let zero = match block {
+                        0..=5 => (block..block + 5).contains(&(col % 12)),
+                        6 => col == 0 || col == width - 1,
+                        7 => false,
+                        _ => true,
+                    };
+                    if zero {
+                        [0; D]
+                    } else {
+                        plane(block * width + col)
+                    }
+                })
+                .collect()
+        })
+        .collect();
+    let block_slices = blocks.iter().map(Vec::as_slice).collect::<Vec<_>>();
+    let expected = schoolbook_digit_mat_vec(&mat, &blocks);
+    let params = match select_crt_ntt_params::<F, D>().unwrap() {
+        ProtocolCrtNttParams::Q32(params) => params,
+        _ => panic!("unexpected parameter family"),
+    };
+    let ntt_mat_vecs = precompute_dense_mat_ntt_with_params(&mat, &params);
+    let ntt_mat = ntt_mat_vecs.iter().map(Vec::as_slice).collect::<Vec<_>>();
+    let source = crate::sources::block_digits::DigitRows {
+        blocks: &block_slices,
+        digit_abs_bound: super::balanced_digit_abs_bound(log_basis),
+    };
+    let ranges = (0..blocks.len())
+        .map(|block| block * width..(block + 1) * width)
+        .collect::<Vec<_>>();
+    let shape = crate::sources::block_digits::DigitShape {
+        num_digits: 1,
+        log_basis,
+    };
+    let with_zero_test =
+        super::mat_vec_mul_digits_i8_block_parallel::<F, _, i32, Q32_NUM_PRIMES, D, true>(
+            &ntt_mat,
+            &source,
+            &ranges,
+            shape,
+            super::balanced_digit_abs_bound(log_basis),
+            &params,
+        )
+        .unwrap();
+    let without_zero_test =
+        super::mat_vec_mul_digits_i8_block_parallel::<F, _, i32, Q32_NUM_PRIMES, D, false>(
+            &ntt_mat,
+            &source,
+            &ranges,
+            shape,
+            super::balanced_digit_abs_bound(log_basis),
+            &params,
+        )
+        .unwrap();
+    assert_eq!(with_zero_test, without_zero_test);
+    assert_eq!(with_zero_test, expected);
+}
+
+// A window wider than one lazy-dot batch. With the zero test on, a run that
+// starts after a zero plane is cut at the batch width counted from its own
+// first plane, so the batched kernel takes groups that the batches counted
+// from the first column never form. The accumulators must convert to the same
+// ring elements as the one-column kernel applied plane by plane, with the zero
+// test on and off, and those must equal the schoolbook product.
+#[test]
+fn accumulate_i8_columns_runs_cut_at_batch_width_match_one_column_kernel() {
+    use crate::kernels::linear::block_parallel::{accumulate_i8_columns, I8ColumnScratch};
+
+    type F = Fp64<4294967197>;
+    const D: usize = 64;
+    const K: usize = Q32_NUM_PRIMES;
+    let log_basis = 3;
+    let column_start = 3;
+    // Never zero: the first coefficient is one.
+    let plane = |seed: usize| -> [i8; D] {
+        let mut digits = std::array::from_fn(|index| (((seed + index) % 7) as i8) - 3);
+        digits[0] = 1;
+        digits
+    };
+    // Two zero planes, eight nonzero planes, one zero plane, two nonzero
+    // planes. With a batch of six and the zero test on, the runs are planes
+    // 2 to 7, planes 8 and 9, and planes 11 and 12.
+    let mut digits: Vec<[i8; D]> = (0..13).map(plane).collect();
+    for zero in [0, 1, 10] {
+        digits[zero] = [0; D];
+    }
+    let mat: Vec<Vec<CyclotomicRing<F, D>>> = (0..3)
+        .map(|row| {
+            (0..column_start + digits.len())
+                .map(|col| {
+                    CyclotomicRing::from_coefficients(std::array::from_fn(|index| {
+                        F::from_i64(((row * 13 + col * 7 + index) % 9) as i64 - 4)
+                    }))
+                })
+                .collect()
+        })
+        .collect();
+    let params = match select_crt_ntt_params::<F, D>().unwrap() {
+        ProtocolCrtNttParams::Q32(params) => params,
+        _ => panic!("unexpected parameter family"),
+    };
+    let ntt_mat_vecs = precompute_dense_mat_ntt_with_params(&mat, &params);
+    let ntt_mat = ntt_mat_vecs.iter().map(Vec::as_slice).collect::<Vec<_>>();
+    let lut = akita_algebra::DigitMontLut::<i32, K>::new_with_digit_bound(
+        &params,
+        super::balanced_digit_abs_bound(log_basis),
+    );
+    let to_rings = |accs: &[CyclotomicCrtNtt<i32, K, D>]| -> Vec<CyclotomicRing<F, D>> {
+        accs.iter().map(|acc| acc.to_ring(&params)).collect()
+    };
+
+    let mut one_column_accs = vec![CyclotomicCrtNtt::<i32, K, D>::zero(); mat.len()];
+    let mut rhs = [[akita_algebra::ntt::MontCoeff::from_raw(0i32); D]; K];
+    for (offset, digit) in digits.iter().enumerate() {
+        CyclotomicCrtNtt::add_assign_col_pointwise_mul_i8_multi_with_lut_scratch(
+            &mut one_column_accs,
+            &ntt_mat,
+            column_start + offset,
+            digit,
+            &params,
+            &lut,
+            &mut rhs,
+        );
+    }
+    let one_column = to_rings(&one_column_accs);
+
+    let mut with_zero_test = vec![CyclotomicCrtNtt::<i32, K, D>::zero(); mat.len()];
+    accumulate_i8_columns::<i32, K, D, true>(
+        &mut with_zero_test,
+        &ntt_mat,
+        column_start,
+        &digits,
+        &params,
+        &lut,
+        &mut I8ColumnScratch::new(),
+    );
+    let mut without_zero_test = vec![CyclotomicCrtNtt::<i32, K, D>::zero(); mat.len()];
+    accumulate_i8_columns::<i32, K, D, false>(
+        &mut without_zero_test,
+        &ntt_mat,
+        column_start,
+        &digits,
+        &params,
+        &lut,
+        &mut I8ColumnScratch::new(),
+    );
+    assert_eq!(to_rings(&with_zero_test), one_column);
+    assert_eq!(to_rings(&without_zero_test), one_column);
+
+    let mat_window = mat
+        .iter()
+        .map(|row| row[column_start..].to_vec())
+        .collect::<Vec<_>>();
+    let schoolbook = schoolbook_digit_mat_vec(&mat_window, std::slice::from_ref(&digits));
+    assert_eq!(schoolbook, vec![one_column]);
+}
+
 #[test]
 fn mat_vec_mul_i8_block_parallel_path_matches_predecomposed_digits() {
     type F = Fp64<4294967197>;
