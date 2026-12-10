@@ -99,7 +99,11 @@ impl<T: Copy> ExactPrefixTable<T> {
         };
         if next_explicit_len >= EXACT_PREFIX_SEQUENTIAL_LEN {
             let explicit = &self.explicit;
-            self.explicit = cfg_into_iter!(0..next_explicit_len)
+            let pairs = cfg_into_iter!(0..next_explicit_len);
+            // A pool task folds at least this many pairs.
+            #[cfg(feature = "parallel")]
+            let pairs = pairs.with_min_len(akita_algebra::round_grain::ROUND_TASK_MIN_ITEMS);
+            self.explicit = pairs
                 .map(|pair_index| folded_pair(explicit, pair_index))
                 .collect();
         } else {

@@ -106,7 +106,9 @@ pub fn fold_evals_with_spare<E: Fold>(evals: &mut Vec<E>, spare: &mut Vec<E>, r:
     // A parallel in-place loop races because output `i` can clobber an input
     // needed by an earlier output. Large tables therefore use one parallel
     // pass into a separate destination; small and late-round prefixes stay
-    // serial and allocation-free to avoid Rayon and allocation overhead.
+    // serial and allocation-free to avoid Rayon and allocation overhead. A
+    // pool task folds at least `ROUND_TASK_MIN_ITEMS` outputs, so a table
+    // just above the threshold is cut into a few tasks, not one per thread.
     #[cfg(feature = "parallel")]
     {
         const PAR_FOLD_THRESHOLD: usize = 1 << 12;
@@ -114,6 +116,7 @@ pub fn fold_evals_with_spare<E: Fold>(evals: &mut Vec<E>, spare: &mut Vec<E>, r:
             let source: &[E] = evals;
             (0..next_len)
                 .into_par_iter()
+                .with_min_len(crate::round_grain::ROUND_TASK_MIN_ITEMS)
                 .map(|target| {
                     let source_index = 2 * target;
                     let left = source[source_index];
@@ -234,6 +237,33 @@ mod fold_tests {
 
                 assert_eq!(actual, expected, "length {len}");
                 assert!(spare.is_empty(), "length {len}");
+            }
+        }
+    }
+
+    #[test]
+    fn pooled_fold_matches_a_new_table_around_whole_tasks() {
+        use crate::round_grain::ROUND_TASK_MIN_ITEMS as TASK;
+        let challenge = F::from_u64(0x51ed_270b);
+        // Folded lengths of one task and a remainder, of whole tasks, and of
+        // an odd source, from the pooled threshold up to sixteen tasks.
+        for next_len in [
+            4 * TASK,
+            4 * TASK + 1,
+            5 * TASK - 1,
+            8 * TASK,
+            16 * TASK + 3,
+        ] {
+            for len in [2 * next_len - 1, 2 * next_len] {
+                let original = (0..len)
+                    .map(|index| F::from_u64(index as u64 * 0x2f1b + 9))
+                    .collect::<Vec<_>>();
+                let expected = folded_into_a_new_table(&original, challenge);
+                let mut actual = original;
+
+                fold_evals_in_place(&mut actual, challenge);
+
+                assert_eq!(actual, expected, "length {len}");
             }
         }
     }
