@@ -67,7 +67,7 @@ impl CommitmentConfig for BinaryTestSuffix64 {
     }
 }
 
-fn p64_catalog() -> TrustedScheduleCatalog<BinaryTestSuffix64> {
+pub(super) fn p64_catalog() -> TrustedScheduleCatalog<BinaryTestSuffix64> {
     static CATALOG: LazyLock<TrustedScheduleCatalog<BinaryTestSuffix64>> =
         LazyLock::new(stage3_catalog::plan::<BinaryTestSuffix64>);
     CATALOG.clone()

@@ -229,6 +229,12 @@ pub(crate) fn validate_canonical_transition_lengths(
     let mut producer_opening = root_layout.clone();
     for (index, step) in schedule.recursive_folds.iter().enumerate() {
         if index == 0 {
+            // A native root transition checks nothing here: its
+            // `validate_root` above audited the first successor on this same
+            // schedule, and the input length is compared with the value it
+            // returned just below. A caller that validates the first
+            // successor without that `validate_root` call on the same
+            // schedule would skip the audit.
             transition.validate_first_successor(
                 producer,
                 &producer_opening,
