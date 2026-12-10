@@ -164,7 +164,7 @@ fn q64_tries_topologies_in_order_with_balanced_radices() {
 
 #[test]
 fn q64_rejects_strict_lift_and_accumulator_overflow() {
-    let largest_h_z = 482_121_833_552_870_202;
+    let largest_h_z = 1_521_465_420_939_743_971;
     assert!(ProjectionPlan::select_for_modulus(Q64_MODULUS, 21, largest_h_z, 512, 40).is_ok());
     assert!(matches!(
         ProjectionPlan::select_for_modulus(Q64_MODULUS, 21, largest_h_z + 1, 512, 40),
@@ -295,6 +295,8 @@ fn exact_rational_constants_verified_by_big_integer_arithmetic() {
         &TOPOLOGY_2L_4X_64_64,
         &TOPOLOGY_3L_4X_56_56_56,
         &TOPOLOGY_2L_2X_128_128,
+        &TOPOLOGY_2L_1X_384_384,
+        &TOPOLOGY_2L_1X_512_512,
     ] {
         certificate::validate(topo).unwrap();
         // Check rho_lb_num * 1024^L * 32^e <= 2^64 * 33^e

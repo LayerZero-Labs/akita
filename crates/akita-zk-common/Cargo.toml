@@ -9,14 +9,14 @@ repository = "https://github.com/LayerZero-Labs/akita"
 readme = "../../README.md"
 
 [dependencies]
-akita-algebra = { version = "0.1.0", path = "../akita-algebra" }
-akita-challenges = { version = "0.1.0", path = "../akita-challenges" }
-akita-config = { version = "0.1.0", path = "../akita-config" }
-akita-error = { version = "0.1.0", path = "../akita-error" }
-akita-params = { version = "0.1.0", path = "../akita-params" }
+akita-algebra = { version = "0.1.0", path = "../akita-algebra", default-features = false }
+akita-challenges = { version = "0.1.0", path = "../akita-challenges", default-features = false }
+akita-config = { version = "0.1.0", path = "../akita-config", default-features = false }
+akita-error = { version = "0.1.0", path = "../akita-error", default-features = false }
+akita-params = { version = "0.1.0", path = "../akita-params", default-features = false }
 akita-projection = { version = "0.1.0", path = "../akita-projection", default-features = false }
-akita-serialization = { version = "0.1.0", path = "../akita-serialization" }
-akita-types = { version = "0.1.0", path = "../akita-types" }
+akita-serialization = { version = "0.1.0", path = "../akita-serialization", default-features = false }
+akita-types = { version = "0.1.0", path = "../akita-types", default-features = false }
 jolt-field = { version = "=0.1.0", git = "https://github.com/a16z/jolt", rev = "aa6b9bd24272057680699bda07dbe7c2efd7ba0d", default-features = false, features = [
   "asm",
   "solinas",
@@ -28,7 +28,19 @@ serde = { version = "1", features = ["derive"] }
 spongefish = { version = "=0.8.0", default-features = false }
 
 [features]
-default = ["std"]
+default = ["std", "transcript-keccak"]
+transcript-blake2b = [
+  "akita-challenges/transcript-blake2b",
+  "akita-config/transcript-blake2b",
+  "akita-params/transcript-blake2b",
+  "akita-types/transcript-blake2b",
+]
+transcript-keccak = [
+  "akita-challenges/transcript-keccak",
+  "akita-config/transcript-keccak",
+  "akita-params/transcript-keccak",
+  "akita-types/transcript-keccak",
+]
 std = []
 parallel = [
   "dep:rayon",

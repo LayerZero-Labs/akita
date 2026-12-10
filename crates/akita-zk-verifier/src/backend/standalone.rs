@@ -147,6 +147,11 @@ where
         )
         .map_err(|e| ZkError::Whiteout(Box::new(e)))?;
     drop(prefix_timer);
+    if verified_prefix.residual_claim().cut_level() != anchor_setup.geometry().cut_level {
+        return Err(ZkError::InvalidRelation {
+            reason: "Akita ZK tail cut differs from the masked prefix cut",
+        });
+    }
 
     let aux_slots = pads_view.take(prefix.masked_auxiliary.len())?;
     akita_transcript::public_extensions::<Cfg::Field, Cfg::ExtField, _>(

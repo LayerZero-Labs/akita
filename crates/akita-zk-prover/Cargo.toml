@@ -9,21 +9,21 @@ repository = "https://github.com/LayerZero-Labs/akita"
 readme = "../../README.md"
 
 [dependencies]
-akita-algebra = { version = "0.1.0", path = "../akita-algebra" }
-akita-challenges = { version = "0.1.0", path = "../akita-challenges", features = [
+akita-algebra = { version = "0.1.0", path = "../akita-algebra", default-features = false }
+akita-challenges = { version = "0.1.0", path = "../akita-challenges", default-features = false, features = [
   "prover",
 ] }
-akita-config = { version = "0.1.0", path = "../akita-config" }
-akita-constant-time = { version = "0.1.0", path = "../akita-constant-time" }
-akita-error = { version = "0.1.0", path = "../akita-error" }
-akita-params = { version = "0.1.0", path = "../akita-params" }
+akita-config = { version = "0.1.0", path = "../akita-config", default-features = false }
+akita-constant-time = { version = "0.1.0", path = "../akita-constant-time", default-features = false }
+akita-error = { version = "0.1.0", path = "../akita-error", default-features = false }
+akita-params = { version = "0.1.0", path = "../akita-params", default-features = false }
 akita-projection = { version = "0.1.0", path = "../akita-projection", default-features = false }
-akita-prover = { version = "0.1.0", path = "../akita-prover" }
-akita-serialization = { version = "0.1.0", path = "../akita-serialization" }
-akita-transcript = { version = "0.1.0", path = "../akita-transcript", features = [
+akita-prover = { version = "0.1.0", path = "../akita-prover", default-features = false }
+akita-serialization = { version = "0.1.0", path = "../akita-serialization", default-features = false }
+akita-transcript = { version = "0.1.0", path = "../akita-transcript", default-features = false, features = [
   "prover",
 ] }
-akita-types = { version = "0.1.0", path = "../akita-types", features = [
+akita-types = { version = "0.1.0", path = "../akita-types", default-features = false, features = [
   "prover",
 ] }
 jolt-field = { version = "=0.1.0", git = "https://github.com/a16z/jolt", rev = "aa6b9bd24272057680699bda07dbe7c2efd7ba0d", default-features = false, features = [
@@ -45,7 +45,25 @@ zeroize = { version = "1.8", default-features = false, features = ["alloc"] }
 akita-zk-common.workspace = true
 
 [features]
-default = ["parallel", "simd"]
+default = ["parallel", "simd", "transcript-keccak"]
+transcript-blake2b = [
+  "akita-zk-common/transcript-blake2b",
+  "akita-challenges/transcript-blake2b",
+  "akita-config/transcript-blake2b",
+  "akita-params/transcript-blake2b",
+  "akita-prover/transcript-blake2b",
+  "akita-transcript/transcript-blake2b",
+  "akita-types/transcript-blake2b",
+]
+transcript-keccak = [
+  "akita-zk-common/transcript-keccak",
+  "akita-challenges/transcript-keccak",
+  "akita-config/transcript-keccak",
+  "akita-params/transcript-keccak",
+  "akita-prover/transcript-keccak",
+  "akita-transcript/transcript-keccak",
+  "akita-types/transcript-keccak",
+]
 parallel = [
   "dep:rayon",
   "akita-zk-common/parallel",

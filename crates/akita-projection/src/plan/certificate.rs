@@ -12,6 +12,8 @@ pub(super) fn validate(topology: &CertifiedTopology) -> Result<(), AkitaError> {
         (4, 2, [64, 64, 0]) => 595,
         (4, 3, [56, 56, 56]) => 884,
         (2, 2, [128, 128, 0]) => 641,
+        (1, 2, [384, 384, 0]) => 727,
+        (1, 2, [512, 512, 0]) => 750,
         _ => return Err(invalid()),
     };
     if topology.rho_grid_exponent != exponent {

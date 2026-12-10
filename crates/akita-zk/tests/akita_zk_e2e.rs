@@ -248,3 +248,6 @@ fn build_pad_only_relation(
 mod roundtrip;
 #[path = "akita_zk_e2e/soundness.rs"]
 mod soundness;
+
+#[path = "akita_zk_e2e/falcon.rs"]
+mod falcon;

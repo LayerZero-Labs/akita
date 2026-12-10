@@ -57,7 +57,7 @@ pub const THREE_LAYER_MIN_NU_Z: u32 = 14;
 /// Maximum number of layers in any certified topology.
 pub const MAX_LAYERS: usize = 3;
 
-/// Certified soundness floor in bits (`<= 2^-136.039` for 3L, `<= 2^-136.058` for 2L).
+/// Certified soundness floor in bits for every admitted topology.
 pub const CERTIFIED_SOUNDNESS_BITS: u32 = 136;
 
 /// Maximum supported honest-abort security level in bits (`2^-129`).
@@ -329,6 +329,90 @@ pub const TOPOLOGY_2L_2X_128_128: CertifiedTopology = CertifiedTopology {
     ],
 };
 
+/// Q64 fallback for high-energy Whiteout responses. The FastBool certifier
+/// gives 137.35 bits at grid exponent 727 with a degree-768 Taylor bound.
+const TOPOLOGY_2L_1X_384_384: CertifiedTopology = CertifiedTopology {
+    name: "FB 1g x (384, 384)",
+    certificate_hash: "53cc43b0d638ec6fa1d3",
+    groups: 1,
+    num_layers: 2,
+    widths: [384, 384, 0],
+    rho_grid_exponent: 727,
+    rho_lb_num: 91_394_458_040_589_702_792_138,
+    soundness_bits: CERTIFIED_SOUNDNESS_BITS,
+    comparison_peak_num: 2_158_903_296,
+    comparison_peak_den: 250_000,
+    honest_tiers: &[
+        HonestCapTier {
+            abort_bits: 40,
+            moment_order: 82,
+            mult_num: 322_185_469_224_514,
+        },
+        HonestCapTier {
+            abort_bits: 64,
+            moment_order: 108,
+            mult_num: 384_010_886_213_873,
+        },
+        HonestCapTier {
+            abort_bits: 80,
+            moment_order: 122,
+            mult_num: 422_940_100_411_161,
+        },
+        HonestCapTier {
+            abort_bits: 128,
+            moment_order: 161,
+            mult_num: 535_055_244_698_229,
+        },
+        HonestCapTier {
+            abort_bits: 129,
+            moment_order: 162,
+            mult_num: 537_350_327_982_219,
+        },
+    ],
+};
+
+/// Wider Q64 fallback for Whiteout. The FastBool certifier gives 145.10 bits
+/// at grid exponent 750 with a degree-768 Taylor bound.
+const TOPOLOGY_2L_1X_512_512: CertifiedTopology = CertifiedTopology {
+    name: "FB 1g x (512, 512)",
+    certificate_hash: "a870d04b466b99e0e5b2",
+    groups: 1,
+    num_layers: 2,
+    widths: [512, 512, 0],
+    rho_grid_exponent: 750,
+    rho_lb_num: 185_477_390_742_217_875_034_231,
+    soundness_bits: CERTIFIED_SOUNDNESS_BITS,
+    comparison_peak_num: 3_838_050_304,
+    comparison_peak_den: 250_000,
+    honest_tiers: &[
+        HonestCapTier {
+            abort_bits: 40,
+            moment_order: 94,
+            mult_num: 523_586_699_915_463,
+        },
+        HonestCapTier {
+            abort_bits: 64,
+            moment_order: 122,
+            mult_num: 611_204_572_694_875,
+        },
+        HonestCapTier {
+            abort_bits: 80,
+            moment_order: 138,
+            mult_num: 665_677_206_872_828,
+        },
+        HonestCapTier {
+            abort_bits: 128,
+            moment_order: 181,
+            mult_num: 820_127_480_862_310,
+        },
+        HonestCapTier {
+            abort_bits: 129,
+            moment_order: 182,
+            mult_num: 823_257_323_484_168,
+        },
+    ],
+};
+
 mod certificate;
 
 impl CertifiedTopology {
@@ -479,7 +563,12 @@ impl ProjectionPlan {
         let (primary, fallbacks): (_, &[_]) = if nu_z < THREE_LAYER_MIN_NU_Z {
             (
                 &TOPOLOGY_2L_4X_43_40,
-                &[&TOPOLOGY_2L_4X_64_64, &TOPOLOGY_2L_2X_128_128],
+                &[
+                    &TOPOLOGY_2L_4X_64_64,
+                    &TOPOLOGY_2L_2X_128_128,
+                    &TOPOLOGY_2L_1X_384_384,
+                    &TOPOLOGY_2L_1X_512_512,
+                ],
             )
         } else {
             (
@@ -488,6 +577,8 @@ impl ProjectionPlan {
                     &TOPOLOGY_3L_4X_56_56_56,
                     &TOPOLOGY_2L_4X_64_64,
                     &TOPOLOGY_2L_2X_128_128,
+                    &TOPOLOGY_2L_1X_384_384,
+                    &TOPOLOGY_2L_1X_512_512,
                 ],
             )
         };
