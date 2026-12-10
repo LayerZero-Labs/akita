@@ -787,9 +787,10 @@ where
         }
     };
     let responses = backend.decompose_fold_batch(prepared, source, batch_plan)?;
-    let mut observed_l2_sq = (plan.acceptance().response_l2_sq_cap().is_some()
-        || response_model_diagnostics_enabled())
-    .then_some(0);
+    let collect_diagnostics =
+        !plan.acceptance().suppress_diagnostics() && response_model_diagnostics_enabled();
+    let mut observed_l2_sq =
+        (plan.acceptance().response_l2_sq_cap().is_some() || collect_diagnostics).then_some(0);
     let chunks = match responses.chunks {
         None => {
             if !admit_fold_response(&responses.global, plan, &mut observed_l2_sq)? {

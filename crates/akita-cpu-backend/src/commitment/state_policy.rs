@@ -550,12 +550,54 @@ pub(crate) trait IntoPortableCommitmentState<F: Field> {
     fn into_portable_hint(self) -> Result<PortableCommitmentHandle<F>, AkitaError>;
 }
 
+use super::shared_inner::ZeroizingRingRows;
+
+/// Retained inner rows: plain `Arc` for clear commitments (zero wipe
+/// overhead), and a wiping wrapper for hiding/secret commitments whose final
+/// owner zeroes every row's coefficients on drop.
+#[derive(Clone, PartialEq, Eq)]
+enum RetainedInnerRows<F: Field> {
+    Clear(Arc<Vec<RingVec<F>>>),
+    Secret(Arc<ZeroizingRingRows<F>>),
+}
+
+impl<F: Field> RetainedInnerRows<F> {
+    fn as_slice(&self) -> &[RingVec<F>] {
+        match self {
+            Self::Clear(rows) => rows.as_slice(),
+            Self::Secret(rows) => rows.as_slice(),
+        }
+    }
+
+    fn into_secret(self) -> Self {
+        match self {
+            Self::Clear(rows) => {
+                let owned = Arc::try_unwrap(rows).unwrap_or_else(|shared| shared.as_ref().clone());
+                Self::Secret(Arc::new(ZeroizingRingRows::new(owned)))
+            }
+            Self::Secret(rows) => Self::Secret(rows),
+        }
+    }
+
+    fn into_rows(self) -> Vec<RingVec<F>> {
+        match self {
+            Self::Clear(rows) => {
+                Arc::try_unwrap(rows).unwrap_or_else(|shared| shared.as_ref().clone())
+            }
+            Self::Secret(rows) => match Arc::try_unwrap(rows) {
+                Ok(mut secret) => secret.take_rows(),
+                Err(shared) => shared.as_slice().to_vec(),
+            },
+        }
+    }
+}
+
 /// Canonical inner rows derived for ring-relation construction.
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct InnerRelationStateMaterial<F: Field> {
     plan: CommitInnerPlan,
     source_count: usize,
-    rows: Arc<Vec<RingVec<F>>>,
+    rows: RetainedInnerRows<F>,
     /// Slice-major B hiding-randomness coefficients the commitment used;
     /// `None` for a clear commitment so clear states avoid an empty `Arc`
     /// allocation.
@@ -584,14 +626,48 @@ impl<F: Field> InnerRelationStateMaterial<F> {
         Ok(Self {
             plan: *plan,
             source_count,
-            rows: Arc::new(rows),
+            rows: RetainedInnerRows::Clear(Arc::new(rows)),
             outer_randomness: None,
         })
     }
 
+    /// Construct canonical secret rows sharing an existing wiping owner (zero
+    /// copy of secret coefficients or hiding randomness).
+    pub(crate) fn from_secret(
+        plan: &CommitInnerPlan,
+        source_count: usize,
+        rows: Arc<ZeroizingRingRows<F>>,
+        outer_randomness: Option<Arc<Zeroizing<Vec<i8>>>>,
+    ) -> Result<Self, AkitaError> {
+        let expected_coefficients =
+            akita_error::checked::product([plan.num_live_blocks, plan.n_a, plan.ring_dimension])
+                .ok_or_else(|| AkitaError::Internal("inner-relation row length overflow".into()))?;
+        if rows.as_slice().len() != source_count
+            || rows.as_slice().iter().any(|row| {
+                row.ring_dim() != plan.ring_dimension || row.coeff_len() != expected_coefficients
+            })
+        {
+            return Err(AkitaError::Internal(
+                "inner-relation rows do not match their commitment plan".into(),
+            ));
+        }
+        Ok(Self {
+            plan: *plan,
+            source_count,
+            rows: RetainedInnerRows::Secret(rows),
+            outer_randomness: outer_randomness.filter(|masks| !masks.is_empty()),
+        })
+    }
+
     /// Attach the B hiding randomness the commitment was made with.
+    #[cfg(test)]
     pub(crate) fn with_outer_randomness(mut self, outer_randomness: Zeroizing<Vec<i8>>) -> Self {
-        self.outer_randomness = (!outer_randomness.is_empty()).then(|| Arc::new(outer_randomness));
+        if !outer_randomness.is_empty() {
+            self.rows = self.rows.into_secret();
+            self.outer_randomness = Some(Arc::new(outer_randomness));
+        } else {
+            self.outer_randomness = None;
+        }
         self
     }
 
@@ -599,7 +675,11 @@ impl<F: Field> InnerRelationStateMaterial<F> {
         mut self,
         outer_randomness: Option<Arc<Zeroizing<Vec<i8>>>>,
     ) -> Self {
-        self.outer_randomness = outer_randomness.filter(|masks| !masks.is_empty());
+        let outer_randomness = outer_randomness.filter(|masks| !masks.is_empty());
+        if outer_randomness.is_some() {
+            self.rows = self.rows.into_secret();
+        }
+        self.outer_randomness = outer_randomness;
         self
     }
 
@@ -630,7 +710,7 @@ impl<F: Field> InnerRelationStateMaterial<F> {
 
     /// Consume the carrier and return the canonical rows.
     pub(crate) fn into_rows(self) -> Vec<RingVec<F>> {
-        Arc::try_unwrap(self.rows).unwrap_or_else(|rows| rows.as_ref().clone())
+        self.rows.into_rows()
     }
 
     /// Validate this material against the relation request that consumes it.
@@ -649,10 +729,11 @@ impl<F: Field> InnerRelationStateMaterial<F> {
 
     #[cfg(test)]
     fn retained_bytes(&self) -> Result<usize, AkitaError> {
-        let coefficients = akita_error::checked::sum(self.rows.iter().map(RingVec::coeff_len))
-            .ok_or_else(|| {
-                AkitaError::InvalidInput("inner-relation coefficient total overflow".into())
-            })?;
+        let coefficients =
+            akita_error::checked::sum(self.rows.as_slice().iter().map(RingVec::coeff_len))
+                .ok_or_else(|| {
+                    AkitaError::InvalidInput("inner-relation coefficient total overflow".into())
+                })?;
         akita_error::checked::product([coefficients, size_of::<F>()]).ok_or_else(|| {
             AkitaError::InvalidInput("inner-relation retained bytes overflow".into())
         })
@@ -804,12 +885,20 @@ impl<F: Field + 'static> InnerRelationState<F> for PortableCommitmentHandle<F> {
         plan: &CommitInnerPlan,
         source_count: usize,
     ) -> Result<InnerRelationStateMaterial<F>, AkitaError> {
+        if let Some(secret_rows) = self.secret_inner_rows() {
+            return InnerRelationStateMaterial::from_secret(
+                plan,
+                source_count,
+                secret_rows,
+                self.shared_outer_randomness(),
+            );
+        }
         let material =
             InnerRelationStateMaterial::new(plan, source_count, self.inner_rows()?.into_owned())?;
         if self.outer_randomness().is_empty() {
             Ok(material)
         } else {
-            Ok(material.with_outer_randomness(Zeroizing::new(self.outer_randomness().to_vec())))
+            Ok(material.with_shared_outer_randomness(self.shared_outer_randomness()))
         }
     }
 }

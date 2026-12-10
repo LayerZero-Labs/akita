@@ -75,12 +75,35 @@ impl<F: Field> CpuCommitmentMaterialHandle<F> {
         self.commitment_id
     }
 
+    pub(crate) fn validate_committed_witness(
+        &self,
+        binding: &crate::opaque::OperationBinding,
+    ) -> Result<(), AkitaError> {
+        self.binding.validate_computation(binding)?;
+        if self.commitment_id != Some(binding.operation_id()) {
+            return Err(AkitaError::InvalidInput(
+                "witness and commitment material are mispaired".into(),
+            ));
+        }
+        Ok(())
+    }
+
     pub(crate) fn binding(&self) -> crate::opaque::OperationBinding {
         self.binding.clone()
     }
 
     pub(crate) fn bind(&mut self, binding: crate::opaque::OperationBinding) {
         self.binding = binding;
+    }
+
+    /// The inner rows `t = A·G⁻¹(w)`, one per committed source.
+    pub(crate) fn inner_rows(&self) -> &[RingVec<F>] {
+        self.inner.rows()
+    }
+
+    /// Slice-major `B` hiding randomness the commitment used.
+    pub(crate) fn outer_randomness(&self) -> &[i8] {
+        self.inner.outer_randomness()
     }
 }
 

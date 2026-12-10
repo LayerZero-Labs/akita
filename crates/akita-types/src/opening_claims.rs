@@ -59,6 +59,23 @@ impl<'a, F: Clone, C> PolynomialGroupClaims<'a, F, C> {
     pub fn num_evaluations(&self) -> usize {
         self.evaluations.len()
     }
+
+    /// Consume this group into its opening point, evaluations, and commitment
+    /// without cloning.
+    pub fn into_parts(self) -> (OpeningPoints<'a, F>, Vec<F>, C) {
+        (self.point, self.evaluations, self.commitment)
+    }
+
+    /// Overwrite and clear the stored evaluations across their full capacity.
+    #[cfg(feature = "prover")]
+    pub fn zeroize_evaluations(&mut self)
+    where
+        F: Copy,
+    {
+        use zeroize::Zeroize;
+        self.evaluations.clear();
+        self.evaluations.spare_capacity_mut().zeroize();
+    }
 }
 
 /// Public opening claims: polynomial groups in transcript order.
@@ -241,6 +258,30 @@ impl<'a, F: Clone, C> OpeningClaims<'a, F, C> {
     /// Commitment groups in transcript order.
     pub fn groups(&self) -> &[PolynomialGroupClaims<'a, F, C>] {
         &self.groups
+    }
+
+    /// Borrowed iterator over claimed openings in canonical claim order.
+    pub fn flat_evaluations_iter(&self) -> impl Iterator<Item = &F> {
+        self.groups
+            .iter()
+            .flat_map(|group| group.evaluations.iter())
+    }
+
+    /// Consume the opening claims into their constituent groups without cloning.
+    pub fn into_groups(self) -> Vec<PolynomialGroupClaims<'a, F, C>> {
+        self.groups
+    }
+
+    /// Overwrite and clear every group's stored evaluations across their full
+    /// capacities.
+    #[cfg(feature = "prover")]
+    pub fn zeroize_evaluations(&mut self)
+    where
+        F: Copy,
+    {
+        for group in &mut self.groups {
+            group.zeroize_evaluations();
+        }
     }
 
     /// Structural view for setup, planner, and config code.

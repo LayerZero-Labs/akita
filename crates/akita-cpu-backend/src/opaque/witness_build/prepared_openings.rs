@@ -1,7 +1,7 @@
 use super::coefficient_packing;
 use super::d_rows;
 use super::finalize::{RelationDQuotientWitness, RingRelationGroupWitness};
-use crate::opaque::OperationCtx;
+use crate::opaque::{opening_data::OpeningData, OperationCtx, SubringCoefficientPackingPartials};
 use akita_algebra::ring::cyclotomic::BalancedDecomposePow2Params;
 use akita_error::AkitaError;
 use akita_params::CommittedGroupParams;
@@ -10,16 +10,16 @@ use jolt_field::{CanonicalEncoding, Field};
 
 enum ConsumerOpeningKind<F: Field> {
     EvaluationTrace {
-        e_folded: RingVec<F>,
+        e_folded: OpeningData<RingVec<F>>,
     },
     CoefficientPacking {
-        partials_by_claim: Vec<crate::opaque::SubringCoefficientPackingPartials<F>>,
+        partials_by_claim: OpeningData<Vec<SubringCoefficientPackingPartials<F>>>,
     },
 }
 
 /// Opaque consumer state joining prepared opening rows to their E digits.
 pub(crate) struct PreparedOpeningWitness<F: Field> {
-    e_hat: DigitBlocks,
+    e_hat: OpeningData<DigitBlocks>,
     kind: ConsumerOpeningKind<F>,
 }
 
@@ -28,7 +28,8 @@ fn decompose_opening_rows<F: Field + CanonicalEncoding, const D: usize>(
     role_subcolumns: usize,
     depth_open: usize,
     log_basis: u32,
-) -> Result<DigitBlocks, AkitaError> {
+    secret: bool,
+) -> Result<OpeningData<DigitBlocks>, AkitaError> {
     let params = BalancedDecomposePow2Params::new(depth_open, log_basis);
     let total_rows: usize = pre_folded_e.iter().map(|rows| rows.len()).sum();
     if role_subcolumns == 0 || !total_rows.is_multiple_of(role_subcolumns) {
@@ -39,8 +40,11 @@ fn decompose_opening_rows<F: Field + CanonicalEncoding, const D: usize>(
     let planes_per_semantic = role_subcolumns
         .checked_mul(depth_open)
         .ok_or_else(|| AkitaError::Internal("E digit block width overflow".into()))?;
-    let mut e_hat =
-        DigitBlocks::zeroed(vec![planes_per_semantic; total_rows / role_subcolumns], D)?;
+    let mut e_hat = OpeningData::new(
+        DigitBlocks::zeroed(vec![planes_per_semantic; total_rows / role_subcolumns], D)?,
+        secret,
+        DigitBlocks::zeroize_digits,
+    );
     let mut offset = 0usize;
     for folded_rows in pre_folded_e {
         for row in *folded_rows {
@@ -56,7 +60,7 @@ fn decompose_opening_rows<F: Field + CanonicalEncoding, const D: usize>(
 
 impl<F: Field + CanonicalEncoding> PreparedOpeningWitness<F> {
     pub(crate) fn evaluation_trace<const D: usize>(
-        folded_by_claim: &[RingVec<F>],
+        folded_by_claim: &OpeningData<Vec<RingVec<F>>>,
         role_subcolumns: usize,
         depth_open: usize,
         log_basis: u32,
@@ -69,12 +73,18 @@ impl<F: Field + CanonicalEncoding> PreparedOpeningWitness<F> {
                 })
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let e_hat = decompose_opening_rows::<F, D>(&typed, role_subcolumns, depth_open, log_basis)?;
-        let e_folded = RingVec::from_coeffs(
-            folded_by_claim
-                .iter()
-                .flat_map(|block| block.coeffs().iter().copied())
-                .collect(),
+        let secret = folded_by_claim.is_secret();
+        let e_hat =
+            decompose_opening_rows::<F, D>(&typed, role_subcolumns, depth_open, log_basis, secret)?;
+        let mut coefficients =
+            Vec::with_capacity(folded_by_claim.iter().map(RingVec::coeff_len).sum());
+        for rows in folded_by_claim.iter() {
+            coefficients.extend_from_slice(rows.coeffs());
+        }
+        let e_folded = OpeningData::new(
+            RingVec::from_coeffs(coefficients),
+            secret,
+            RingVec::zeroize_coeffs,
         );
         Ok(Self {
             e_hat,
@@ -87,7 +97,7 @@ impl<F: Field + CanonicalEncoding> PreparedOpeningWitness<F> {
         opening_batch: &akita_params::OpeningClaimsLayout,
         geometry: &akita_params::RelationWitnessGeometry,
         group_index: usize,
-        partials_by_claim: Vec<crate::opaque::SubringCoefficientPackingPartials<F>>,
+        partials_by_claim: OpeningData<Vec<SubringCoefficientPackingPartials<F>>>,
     ) -> Result<Self, AkitaError> {
         let e_hat = coefficient_packing::materialize_coefficient_packing_d_input::<F, D>(
             level,
@@ -95,6 +105,7 @@ impl<F: Field + CanonicalEncoding> PreparedOpeningWitness<F> {
             geometry,
             group_index,
             &partials_by_claim,
+            partials_by_claim.is_secret(),
         )?;
         Ok(Self {
             e_hat,
@@ -132,6 +143,7 @@ impl<F: Field + CanonicalEncoding> PreparedOpeningWitness<F> {
                     challenges.geometry(),
                     &partials_by_claim,
                     challenges.canonical(),
+                    partials_by_claim.is_secret(),
                 )?;
                 Ok(RingRelationGroupWitness::from_coefficient_packing_parts(
                     fold,

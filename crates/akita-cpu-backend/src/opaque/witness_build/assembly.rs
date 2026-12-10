@@ -7,7 +7,7 @@ use super::finalize::{cpu_recursive_witness_build, RelationDQuotientWitness, Rin
 use super::prepared_openings::{
     prepare_group_opening_witness, prepare_opening_relation_rows, PreparedOpeningWitness,
 };
-use crate::opaque::OperationCtx;
+use crate::opaque::{opening_data::OpeningData, OperationCtx};
 use akita_error::AkitaError;
 use akita_params::{dispatch_for_field, CommittedGroupParams};
 use akita_serialization::AkitaSerialize;
@@ -93,10 +93,12 @@ where
             )
         )?;
         group_openings.push(opening);
-        public_groups.push(crate::opaque::PreparedRelationGroupPublic::new(
-            public_kind,
-            scalar_openings,
-        ));
+        let public_group = if binding.scope_lease().is_zk_schedule() {
+            crate::opaque::PreparedRelationGroupPublic::new_secret(public_kind, scalar_openings)
+        } else {
+            crate::opaque::PreparedRelationGroupPublic::new(public_kind, scalar_openings)
+        };
+        public_groups.push(public_group);
     }
     crate::arithmetic::requirements::warm_relation_ntt_cache(backend, prepared, level)?;
     let dims = level.role_dims();
@@ -438,6 +440,6 @@ where
 }
 
 pub(super) type GroupFoldedOpening<F> = akita_types::OpeningFamily<
-    RingVec<F>,
+    OpeningData<RingVec<F>>,
     crate::arithmetic::coefficient_packing_fold::CoefficientPackingFoldProduct<F>,
 >;

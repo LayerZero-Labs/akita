@@ -1,12 +1,12 @@
 //! How a fold verifier holds the claims that depend on the witness.
 //!
-//! The fold verifier is written once over [`ClaimReplay`]. The clear verifier,
-//! [`VerifierGrinding`] on a [`VerifierChannel`], holds each claim as a field
-//! value and checks it on the spot.
-//!
-//! Extension seam: zero knowledge (akita#120). A masked verifier holds each
-//! witness-dependent claim as a form over its pads instead, and replays the
-//! same fold verifier through its own [`ClaimReplay`].
+//! The clear verifier holds each claim as a field value and checks it on the
+//! spot. The masked verifier of a zero-knowledge opening holds each claim as
+//! an affine form over the pads, records the stage checks on them, and lowers
+//! those checks into residual rows once the auxiliary block has arrived. Both
+//! run the same fold verifier, written once over [`ClaimReplay`], and both
+//! evaluate each check through the one formula in `akita-types`
+//! (`check_range_leaf`, `check_stage2_oracle`).
 
 use akita_error::AkitaError;
 use akita_transcript::FIELD_DIGEST_BYTES;
@@ -75,6 +75,16 @@ where
     ///
     /// As [`clear_path`](Self::clear_path).
     fn clear_values(claims: &[Self::Claim]) -> Result<&[E], AkitaError>;
+
+    /// The coefficients fold `level` sends for its successor commitment, an
+    /// image of `image_len` coefficients: the image itself, except at a
+    /// zero-knowledge opening's cut, which sends `u_a` compressed.
+    ///
+    /// # Errors
+    ///
+    /// A masked replay returns [`AkitaError::InvalidSetup`] if the cut's image
+    /// differs from the residual commitment's.
+    fn successor_payload_len(&self, level: u32, image_len: usize) -> Result<usize, AkitaError>;
 
     /// Receives the digest of a terminal `t` state's last block
     /// ([`akita_transcript::receive_field_digest`]).
@@ -229,6 +239,10 @@ where
         Ok(claims)
     }
 
+    fn successor_payload_len(&self, _: u32, image_len: usize) -> Result<usize, AkitaError> {
+        Ok(image_len)
+    }
+
     fn receive_field_digest(
         &mut self,
         site: ProtocolSiteId,
@@ -284,11 +298,11 @@ where
     }
 
     fn range_image(&mut self, level: u32, stage: u32) -> Result<E, AkitaError> {
-        akita_types::stage1_range_image::<F, E, _>(self, level, stage, E::zero())
+        Ok(akita_types::stage1_range_image::<F, E, _>(self, level, stage, E::zero())?.0)
     }
 
     fn witness_eval(&mut self, level: u32) -> Result<E, AkitaError> {
-        akita_types::stage2_w_eval::<F, E, _>(self, level, E::zero())
+        Ok(akita_types::stage2_w_eval::<F, E, _>(self, level, E::zero())?.0)
     }
 
     fn check_equal(&mut self, lhs: &E, rhs: &E) -> Result<(), AkitaError> {
@@ -320,8 +334,10 @@ where
     }
 }
 
-/// Replays one sumcheck whose rounds arrive clear on `grinding`'s channel.
-fn clear_sumcheck<'proof, F, E, G>(
+/// Replays one sumcheck whose rounds arrive clear on `grinding`'s channel:
+/// every sumcheck of the clear verifier, and the public ones of the masked
+/// verifier.
+pub(crate) fn clear_sumcheck<'proof, F, E, G>(
     grinding: &mut G,
     protocol: akita_params::SumcheckProtocol,
     level: u32,

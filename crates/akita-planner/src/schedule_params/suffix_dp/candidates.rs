@@ -171,13 +171,12 @@ fn opening_work_domain(
         let root_precommit_products = if !packing_domain.is_empty() {
             root_level_key
                 .map(|root_key| {
-                    let products = packing_precommit_opening_products(
+                    packing_precommit_opening_products(
                         policy,
                         dimensions,
                         root_key,
                         ctx.precommitted_source_contracts,
-                    )?;
-                    Ok(products)
+                    )
                 })
                 .transpose()?
         } else {

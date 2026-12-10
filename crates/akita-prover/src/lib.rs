@@ -27,6 +27,7 @@ mod opening;
 pub mod protocol;
 mod setup;
 
+pub use akita_types::SecretFieldVec;
 pub use backend::{
     AcceptedFoldHandle, CommitmentHandleMetadata, CommitmentMaterialMetadata,
     CommitmentRelationMaterial, NextWitnessBindingMessage, OpaqueEorKernel, OpaqueOpeningKernel,
@@ -36,13 +37,14 @@ pub use backend::{
     OperationCtx, PreparedGroupOpening, PreparedRelationHandle, ProofAdmission, ProofContext,
     ProofScope, ProofScopeConsumer, ProofScopeId, ProverBackend, ProverHandleFamily,
     RecursiveWitnessBuildStart, RecursiveWitnessFoldInput, RecursiveWitnessHandle,
-    RecursiveWitnessManifest, RelationWitnessMetadata, SourceMetadata,
-    TerminalCommitmentMaterialKernel, TerminalTFieldsMessage, WitnessCommitmentOutput,
+    RecursiveWitnessManifest, RelationWitnessMetadata, ResidualExportKernel, ResidualWitness,
+    SourceMetadata, TerminalCommitmentMaterialKernel, TerminalTFieldsMessage,
+    WitnessCommitmentOutput,
 };
 pub use opening::{ProverOpeningData, SelectedProverOpeningData};
 pub use protocol::{
-    batched_prove, batched_prove_embedded, ProveLevelOutput, RingRelationInstance,
-    RingRelationProver, RingSwitchOutput, SuffixProverState,
+    batched_prove, batched_prove_embedded, prove_masked_prefix, ProveLevelOutput, ResidualOpening,
+    RingRelationInstance, RingRelationProver, RingSwitchOutput, SuffixProverState,
 };
 pub use setup::{PreparedSetupPrefix, SetupPrefixProverRegistry};
 

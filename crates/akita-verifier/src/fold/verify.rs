@@ -74,6 +74,9 @@ where
     ///
     /// Returns an error when the statement does not match the setup or the
     /// selected schedule, or when the proof is invalid.
+    ///
+    /// A zero-knowledge configuration is refused before any transcript
+    /// operation ([`akita_config::require_clear_opening`]).
     #[inline(never)]
     #[tracing::instrument(skip_all, name = "AkitaVerifier::batched_verify_embedded")]
     pub fn batched_verify_embedded(
@@ -98,11 +101,7 @@ where
         setup_policy: &mut SetupPolicy<'_, '_, Cfg::ExtField>,
     ) -> Result<PendingEof, AkitaError> {
         let result = (|| {
-            if Cfg::IS_ZK {
-                return Err(AkitaError::InvalidSetup(
-                    "clear verifier does not support zero-knowledge configurations".into(),
-                ));
-            }
+            akita_config::require_clear_opening::<Cfg>()?;
             if self.setup_mode == crate::SetupMode::Defer
                 && matches!(setup_policy, SetupPolicy::Check(_))
             {

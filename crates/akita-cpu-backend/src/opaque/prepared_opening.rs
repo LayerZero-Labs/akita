@@ -1,6 +1,6 @@
 //! Construction of fully bound CPU prepared-opening handles.
 
-use crate::opaque::openings::PreparedOpeningSource;
+use crate::opaque::{opening_data::OpeningData, openings::PreparedOpeningSource};
 use crate::opaque::{CpuPreparedOpeningHandle, OperationBinding};
 use akita_prover::backend::PreparedGroupOpening;
 use jolt_field::{CanonicalEncoding, Field};
@@ -16,6 +16,7 @@ where
     F: Field + CanonicalEncoding,
     E: Field,
 {
+    let is_zk = binding.scope_lease().is_zk_schedule();
     let handle = CpuPreparedOpeningHandle::evaluation_trace(
         binding,
         source,
@@ -23,20 +24,25 @@ where
         folded_by_claim,
         scalar_openings.clone(),
     );
-    PreparedGroupOpening::new(scalar_openings, handle)
+    if is_zk {
+        PreparedGroupOpening::new_secret(scalar_openings, handle)
+    } else {
+        PreparedGroupOpening::new(scalar_openings, handle)
+    }
 }
 
 pub(in crate::opaque) fn coefficient_packing<F, E>(
     binding: OperationBinding,
     source: PreparedOpeningSource<F, E>,
     tables: akita_types::SubringCoefficientPackingTables<E>,
-    partials_by_claim: Vec<crate::opaque::SubringCoefficientPackingPartials<F>>,
+    partials_by_claim: OpeningData<Vec<crate::opaque::SubringCoefficientPackingPartials<F>>>,
     scalar_openings: Vec<E>,
 ) -> PreparedGroupOpening<E, CpuPreparedOpeningHandle<F, E>>
 where
     F: Field + CanonicalEncoding,
     E: Field,
 {
+    let is_zk = binding.scope_lease().is_zk_schedule();
     let handle = CpuPreparedOpeningHandle::coefficient_packing(
         binding,
         source,
@@ -44,5 +50,9 @@ where
         partials_by_claim,
         scalar_openings.clone(),
     );
-    PreparedGroupOpening::new(scalar_openings, handle)
+    if is_zk {
+        PreparedGroupOpening::new_secret(scalar_openings, handle)
+    } else {
+        PreparedGroupOpening::new(scalar_openings, handle)
+    }
 }

@@ -86,14 +86,22 @@ pub type PreparedRelationOpening<F, E> = akita_types::OpeningFamily<
 #[derive(Clone)]
 pub struct PreparedRelationGroupPublic<F: Field, E: Field> {
     kind: PreparedRelationOpening<F, E>,
-    scalar_openings: Vec<E>,
+    scalar_openings: crate::backend::messages::ScalarOpeningsBuf<E>,
 }
 
 impl<F: Field, E: Field> PreparedRelationGroupPublic<F, E> {
     pub fn new(kind: PreparedRelationOpening<F, E>, scalar_openings: Vec<E>) -> Self {
         Self {
             kind,
-            scalar_openings,
+            scalar_openings: crate::backend::messages::ScalarOpeningsBuf::clear(scalar_openings),
+        }
+    }
+
+    /// Construct relation-group metadata whose scalar openings wipe on drop.
+    pub fn new_secret(kind: PreparedRelationOpening<F, E>, scalar_openings: Vec<E>) -> Self {
+        Self {
+            kind,
+            scalar_openings: crate::backend::messages::ScalarOpeningsBuf::secret(scalar_openings),
         }
     }
 
@@ -102,7 +110,12 @@ impl<F: Field, E: Field> PreparedRelationGroupPublic<F, E> {
     }
 
     pub fn scalar_openings(&self) -> &[E] {
-        &self.scalar_openings
+        self.scalar_openings.as_slice()
+    }
+
+    /// Promote clear storage into wiping storage in place (zero copy).
+    pub(crate) fn mark_secret(&mut self) {
+        self.scalar_openings.mark_secret();
     }
 
     pub(crate) fn coefficient_packing_tables(

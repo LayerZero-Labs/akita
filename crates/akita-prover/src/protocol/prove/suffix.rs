@@ -87,6 +87,7 @@ where
                 material,
             )
         },
+        &mut fold::RawPayload,
     )?;
     Ok(output.next_state)
 }
@@ -120,6 +121,7 @@ pub(super) fn prove_recursive_level<Cfg, B, C>(
         &B::WitnessHandle,
         &B::CommitmentMaterialHandle,
     ) -> Result<(), AkitaError>,
+    payload: &mut impl fold::SuccessorPayload<Cfg::Field>,
 ) -> Result<
     ProveLevelOutput<Cfg::Field, Cfg::ExtField, B::CommitmentMaterialHandle, B::WitnessHandle>,
     AkitaError,
@@ -191,6 +193,7 @@ where
         prepared,
         setup_batch,
         handoff,
+        payload,
     )
 }
 
@@ -344,12 +347,13 @@ where
                         witness_source,
                         &opening_plan,
                     )?;
-                let (scalar_openings, opening_handle) = prepared.into_parts();
-                if scalar_openings.len() != 1 {
+                let [scalar_opening] = *prepared.scalar_openings() else {
                     return Err(AkitaError::Internal(
                         "terminal backend scalar opening count differs from one".into(),
                     ));
-                }
+                };
+                let scalar_openings = [scalar_opening];
+                let opening_handle = prepared.into_opening_handle();
                 let folded_by_claim =
                     crate::backend::OpaqueWitnessOpeningKernel::terminal_native_witness_opening(
                         consumer,
@@ -550,31 +554,46 @@ where
         commitment,
     )?);
     let layout = OpeningClaimsLayout::from_groups(layouts)?;
-    let claims = ProverOpeningData::from_parts(
-        akita_types::OpeningClaims::from_groups(claims)?,
-        layout,
-        groups,
-    )?;
+    struct WipingOpeningDataGuard<'a, E: Copy, G, F: Field> {
+        data: ProverOpeningData<'a, E, G, F>,
+        is_masked: bool,
+    }
+    impl<E: Copy, G, F: Field> Drop for WipingOpeningDataGuard<'_, E, G, F> {
+        fn drop(&mut self) {
+            if self.is_masked {
+                self.data.zeroize_evaluations();
+            }
+        }
+    }
+    let is_masked = grinding.state_mut().masks();
+    let claims = WipingOpeningDataGuard {
+        data: ProverOpeningData::from_parts(
+            akita_types::OpeningClaims::from_groups(claims)?,
+            layout,
+            groups,
+        )?,
+        is_masked,
+    };
     if witness_index > 0 {
-        let OpeningSource::Commitment(handle) = *claims.group(0)? else {
+        let OpeningSource::Commitment(handle) = *claims.data.group(0)? else {
             return Err(AkitaError::Internal(
                 "recursive suffix setup-prefix source is not a commitment".into(),
             ));
         };
-        let params = level_params.group_params(claims.opening_layout(), 0)?;
+        let params = level_params.group_params(claims.data.opening_layout(), 0)?;
         materials.push(backend.validate_commitment(
             session,
             &context.for_group(0),
             handle,
             &params.profile,
-            claims.opening_claims().group_commitment(0)?,
+            claims.data.opening_claims().group_commitment(0)?,
         )?);
     }
     materials.push(witness_material);
     // The outer payload was absorbed when it was sent as the next witness.
     let prepared = prepare_fold::<F, E, B, C>(
         backend,
-        claims,
+        claims.data.as_borrowed(),
         materials,
         true,
         grinding,
@@ -588,6 +607,7 @@ where
             .opening_method()
             .requires_extension_opening_reduction(E::DEGREE),
     )?;
+    drop(claims);
     backend.release_witness_handle(witness_handle)?;
     Ok(prepared)
 }

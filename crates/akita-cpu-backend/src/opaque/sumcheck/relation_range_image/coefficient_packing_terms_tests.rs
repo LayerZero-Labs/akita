@@ -734,6 +734,7 @@ fn recursive_packing_phases_share_one_relation_authority() {
         fixture.relation_plan.relation_witness_geometry(),
         0,
         &partials,
+        false,
     )
     .unwrap();
     assert_eq!(
@@ -754,7 +755,8 @@ fn recursive_packing_phases_share_one_relation_authority() {
         panic!("packing fixture changed method");
     };
     let product =
-        fold_coefficient_packing_group(geometry, &partials, canonical_subring_challenges).unwrap();
+        fold_coefficient_packing_group(geometry, &partials, canonical_subring_challenges, false)
+            .unwrap();
     assert_eq!(product.geometry(), geometry);
     assert_eq!(
         product.reduced_base_field_coordinates().len(),

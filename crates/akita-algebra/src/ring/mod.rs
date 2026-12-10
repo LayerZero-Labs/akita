@@ -12,7 +12,8 @@ pub use crt_ntt_repr::{
     I16TailParams,
 };
 pub use cyclotomic::{
-    balanced_decompose_coefficients_pow2_i8_into, CyclotomicRing, NegacyclicShiftWindows,
+    balanced_decompose_coefficients_pow2_i8_into,
+    balanced_decompose_coefficients_pow2_i8_secret_into, CyclotomicRing, NegacyclicShiftWindows,
     WideCyclotomicRing,
 };
 pub use eval::{

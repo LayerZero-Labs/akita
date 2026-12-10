@@ -238,6 +238,10 @@ where
                             batch,
                             SubringCoefficientPackingPlan { tables: &tables },
                         )?;
+                    let partials = super::opening_data::OpeningData::coefficient_partials(
+                        partials,
+                        binding.scope_lease().is_zk_schedule(),
+                    );
                     let openings = partials
                         .iter()
                         .map(|p| {

@@ -149,6 +149,12 @@ impl<F: Field> SubringCoefficientPackingPartials<F> {
     pub fn coordinates(&self) -> &[F] {
         &self.coordinates
     }
+
+    pub(super) fn zeroize_coordinates(&mut self) {
+        use zeroize::Zeroize;
+        self.coordinates.clear();
+        self.coordinates.spare_capacity_mut().zeroize();
+    }
 }
 
 impl<F: Field> AsRef<[F]> for SubringCoefficientPackingPartials<F> {

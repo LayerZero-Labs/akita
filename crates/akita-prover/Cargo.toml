@@ -20,6 +20,10 @@ jolt-field = { version = "=0.1.0", git = "https://github.com/a16z/jolt", rev = "
   "solinas",
 ] }
 jolt-poly = { version = "=0.1.0", git = "https://github.com/a16z/jolt", rev = "f94109969312c6bdc07b51ba652e059c97b55ddf", default-features = false }
+jolt-transcript = { version = "=0.1.0", git = "https://github.com/a16z/jolt", rev = "f94109969312c6bdc07b51ba652e059c97b55ddf", default-features = false }
+jolt-zk = { version = "=0.1.0", git = "https://github.com/a16z/jolt", rev = "f94109969312c6bdc07b51ba652e059c97b55ddf", default-features = false, features = [
+  "masking-prover",
+] }
 akita-serialization = { version = "0.1.0", path = "../akita-serialization" }
 akita-sumcheck = { version = "0.1.0", path = "../akita-sumcheck", default-features = false }
 akita-transcript = { version = "0.1.0", path = "../akita-transcript", default-features = false, features = [
@@ -30,6 +34,7 @@ akita-types = { version = "0.1.0", path = "../akita-types", default-features = f
 ] }
 akita-params = { version = "0.1.0", path = "../akita-params", default-features = false }
 tracing = "0.1"
+zeroize = { version = "1.8", default-features = false, features = ["alloc"] }
 
 [dev-dependencies]
 akita-config = { version = "0.1.0", path = "../akita-config", default-features = false, features = [

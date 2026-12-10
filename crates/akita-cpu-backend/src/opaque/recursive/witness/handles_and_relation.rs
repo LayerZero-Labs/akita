@@ -1,17 +1,42 @@
+use crate::opaque::opening_data::OpeningData;
+use crate::opaque::SubringCoefficientPackingPartials;
 use crate::sources::packed_digits::PackedSignedDigits;
 use akita_error::AkitaError;
+use akita_types::RingVec;
 use jolt_field::{CanonicalEncoding, Field};
 use std::sync::Arc;
 
 enum OpaquePreparedGroupOpeningKind<F: Field, E: Field> {
     EvaluationTrace {
         point: akita_types::PreparedOpeningPoint<F, E>,
-        folded_by_claim: Vec<akita_types::RingVec<F>>,
+        folded_by_claim: OpeningData<Vec<RingVec<F>>>,
     },
     CoefficientPacking {
         tables: akita_types::SubringCoefficientPackingTables<E>,
-        partials_by_claim: Vec<crate::opaque::SubringCoefficientPackingPartials<F>>,
+        partials_by_claim: OpeningData<Vec<SubringCoefficientPackingPartials<F>>>,
     },
+}
+
+enum CpuScalarOpenings<E: Field> {
+    Clear(Vec<E>),
+    Secret(akita_types::SecretFieldVec<E>),
+}
+
+impl<E: Field> CpuScalarOpenings<E> {
+    fn new(values: Vec<E>, is_zk: bool) -> Self {
+        if is_zk {
+            Self::Secret(akita_types::SecretFieldVec::from_vec(values))
+        } else {
+            Self::Clear(values)
+        }
+    }
+
+    fn as_slice(&self) -> &[E] {
+        match self {
+            Self::Clear(values) => values.as_slice(),
+            Self::Secret(values) => values.as_slice(),
+        }
+    }
 }
 
 /// Consumer-private prepared opening state. Its witness-derived rows never
@@ -20,7 +45,7 @@ enum OpaquePreparedGroupOpeningKind<F: Field, E: Field> {
 pub struct CpuPreparedOpeningHandle<F: Field + CanonicalEncoding, E: Field> {
     binding: crate::opaque::OperationBinding,
     kind: OpaquePreparedGroupOpeningKind<F, E>,
-    scalar_openings: Vec<E>,
+    scalar_openings: CpuScalarOpenings<E>,
     source: crate::opaque::openings::PreparedOpeningSource<F, E>,
     #[cfg(feature = "response-model-diagnostics")]
     source_l2_sq: Option<u128>,
@@ -60,16 +85,17 @@ where
         binding: crate::opaque::OperationBinding,
         source: crate::opaque::openings::PreparedOpeningSource<F, E>,
         point: akita_types::PreparedOpeningPoint<F, E>,
-        folded_by_claim: Vec<akita_types::RingVec<F>>,
+        folded_by_claim: Vec<RingVec<F>>,
         scalar_openings: Vec<E>,
     ) -> Self {
+        let is_zk = binding.scope_lease().is_zk_schedule();
         Self {
             binding,
             kind: OpaquePreparedGroupOpeningKind::EvaluationTrace {
                 point,
-                folded_by_claim,
+                folded_by_claim: OpeningData::evaluation_rows(folded_by_claim, is_zk),
             },
-            scalar_openings,
+            scalar_openings: CpuScalarOpenings::new(scalar_openings, is_zk),
             source,
             #[cfg(feature = "response-model-diagnostics")]
             source_l2_sq: None,
@@ -80,16 +106,17 @@ where
         binding: crate::opaque::OperationBinding,
         source: crate::opaque::openings::PreparedOpeningSource<F, E>,
         tables: akita_types::SubringCoefficientPackingTables<E>,
-        partials_by_claim: Vec<crate::opaque::SubringCoefficientPackingPartials<F>>,
+        partials_by_claim: OpeningData<Vec<SubringCoefficientPackingPartials<F>>>,
         scalar_openings: Vec<E>,
     ) -> Self {
+        let is_zk = binding.scope_lease().is_zk_schedule();
         Self {
             binding,
             kind: OpaquePreparedGroupOpeningKind::CoefficientPacking {
                 tables,
                 partials_by_claim,
             },
-            scalar_openings,
+            scalar_openings: CpuScalarOpenings::new(scalar_openings, is_zk),
             source,
             #[cfg(feature = "response-model-diagnostics")]
             source_l2_sq: None,
@@ -102,7 +129,7 @@ where
         match self.kind {
             OpaquePreparedGroupOpeningKind::EvaluationTrace {
                 folded_by_claim, ..
-            } => Ok(folded_by_claim),
+            } => Ok(folded_by_claim.into_terminal_rows()),
             OpaquePreparedGroupOpeningKind::CoefficientPacking { .. } => Err(AkitaError::Internal(
                 "terminal-native opening unexpectedly uses coefficient packing".into(),
             )),
@@ -110,7 +137,7 @@ where
     }
 
     pub(crate) fn scalar_openings(&self) -> &[E] {
-        &self.scalar_openings
+        self.scalar_openings.as_slice()
     }
 
     pub(crate) fn operation_binding(&self) -> crate::opaque::OperationBinding {

@@ -83,3 +83,96 @@ pub enum AkitaError {
     #[error("Internal error: {0}")]
     Internal(String),
 }
+
+/// Classify a masked-channel failure from `jolt-zk`.
+///
+/// Transcript and tape failures reject the proof; pad schedule and round-shape
+/// mismatches report setup errors; relation, claim, and sumcheck invariant
+/// failures report internal errors.
+impl From<jolt_zk::masking::ZkError> for AkitaError {
+    fn from(error: jolt_zk::masking::ZkError) -> Self {
+        use jolt_zk::masking::ZkError;
+        match error {
+            ZkError::TranscriptRejected
+            | ZkError::ChallengeRejected
+            | ZkError::MaskedTapeExhausted
+            | ZkError::MaskedTapeTrailing => Self::InvalidProof,
+            ZkError::PadsExhausted { .. }
+            | ZkError::PadCountMismatch { .. }
+            | ZkError::InvalidLayout { .. }
+            | ZkError::OperandPadsMismatch
+            | ZkError::RoundWidthMismatch { .. }
+            | ZkError::RoundCountMismatch { .. } => Self::InvalidSetup(error.to_string()),
+            ZkError::InvalidRelation { .. } | ZkError::ClaimMismatch(_) | ZkError::Sumcheck(_) => {
+                Self::Internal(error.to_string())
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use jolt_zk::masking::ZkError;
+
+    #[test]
+    fn zk_error_classification_matches_protocol_boundaries() {
+        assert_eq!(
+            AkitaError::from(ZkError::TranscriptRejected),
+            AkitaError::InvalidProof
+        );
+        assert_eq!(
+            AkitaError::from(ZkError::ChallengeRejected),
+            AkitaError::InvalidProof
+        );
+        assert_eq!(
+            AkitaError::from(ZkError::MaskedTapeExhausted),
+            AkitaError::InvalidProof
+        );
+        assert_eq!(
+            AkitaError::from(ZkError::MaskedTapeTrailing),
+            AkitaError::InvalidProof
+        );
+        assert!(matches!(
+            AkitaError::from(ZkError::PadsExhausted {
+                requested: 4,
+                remaining: 1,
+            }),
+            AkitaError::InvalidSetup(_)
+        ));
+        assert!(matches!(
+            AkitaError::from(ZkError::PadCountMismatch {
+                scheduled: 8,
+                used: 7,
+            }),
+            AkitaError::InvalidSetup(_)
+        ));
+        assert!(matches!(
+            AkitaError::from(ZkError::InvalidLayout { reason: "bad" }),
+            AkitaError::InvalidSetup(_)
+        ));
+        assert!(matches!(
+            AkitaError::from(ZkError::OperandPadsMismatch),
+            AkitaError::InvalidSetup(_)
+        ));
+        assert!(matches!(
+            AkitaError::from(ZkError::RoundWidthMismatch {
+                round: 0,
+                expected: 3,
+                got: 2,
+            }),
+            AkitaError::InvalidSetup(_)
+        ));
+        assert!(matches!(
+            AkitaError::from(ZkError::RoundCountMismatch {
+                expected: 4,
+                got: 3,
+            }),
+            AkitaError::InvalidSetup(_)
+        ));
+        assert!(matches!(
+            AkitaError::from(ZkError::InvalidRelation { reason: "bad" }),
+            AkitaError::Internal(_)
+        ));
+    }
+}

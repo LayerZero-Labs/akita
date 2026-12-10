@@ -171,6 +171,10 @@ where
                 batch,
                 crate::opaque::SubringCoefficientPackingPlan { tables: &tables },
             )?;
+        let partials_by_claim = crate::opaque::opening_data::OpeningData::coefficient_partials(
+            partials_by_claim,
+            binding.scope_lease().is_zk_schedule(),
+        );
         let [partials] = partials_by_claim.as_slice() else {
             return Err(AkitaError::Internal(
                 "singleton witness coefficient packing kernel returned a different batch count"
