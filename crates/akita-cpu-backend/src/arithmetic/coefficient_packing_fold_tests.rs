@@ -450,6 +450,81 @@ fn folded_product_returns_reduction_and_positive_divisibility_quotient() {
     assert_fold_product_and_divisibility::<Prime32Offset99, FpExt4<Prime32Offset99>>();
 }
 
+// The fold over sixty-four challenges against its terms added one by one, in
+// index order, into a single pair of sums, and its reduced half against the
+// independent product of every term.
+fn assert_fold_matches_terms_in_index_order<F, E>()
+where
+    F: Field + Ring,
+    E: ExtField<F>,
+{
+    let s = 64;
+    let geometry =
+        SubringCoefficientPackingGeometry::try_new(E::DEGREE, E::DEGREE * s, s).expect("geometry");
+    let width = geometry.partial_base_field_width();
+    // Positions never coincide: their difference is odd modulo `s`.
+    let challenges = (0..64usize)
+        .map(|term| SparseChallenge {
+            positions: vec![(term % s) as u32, ((term * 7 + 31) % s) as u32].into(),
+            coeffs: vec![[1i8, -1, 2, -2][term % 4], [-2i8, 3, -1, 1][(term / 4) % 4]].into(),
+        })
+        .collect::<Vec<_>>();
+    let partials = (0..challenges.len() * width)
+        .map(|index| field_value::<F>(index + 1_301))
+        .collect::<Vec<_>>();
+    let product =
+        fold_coefficient_packing_partials(geometry, &challenges, &partials).expect("fold product");
+
+    let mut reduced = vec![F::zero(); width];
+    let mut quotient = vec![F::zero(); width];
+    for (challenge, partial) in challenges.iter().zip(partials.chunks_exact(width)) {
+        accumulate_packing_term(geometry, challenge, partial, &mut reduced, &mut quotient)
+            .expect("term");
+    }
+    assert_eq!(product.reduced_base_field_coordinates(), reduced.as_slice());
+    assert_eq!(
+        product.quotient_high_half_base_field_coordinates(),
+        quotient.as_slice()
+    );
+
+    for extension_coordinate in 0..E::DEGREE {
+        let plane = extension_coordinate * s..(extension_coordinate + 1) * s;
+        let mut expected = vec![F::zero(); s];
+        for (challenge, partial) in challenges.iter().zip(partials.chunks_exact(width)) {
+            let term = independent_subring_product(s, challenge, &partial[plane.clone()]);
+            for (sum, value) in expected.iter_mut().zip(term) {
+                *sum += value;
+            }
+        }
+        assert_eq!(
+            &product.reduced_base_field_coordinates()[plane],
+            expected.as_slice()
+        );
+    }
+}
+
+#[test]
+fn fold_over_many_challenges_matches_terms_added_in_index_order() {
+    assert_fold_matches_terms_in_index_order::<Prime128OffsetA7F7, Prime128OffsetA7F7>();
+    assert_fold_matches_terms_in_index_order::<Prime64Offset59, Ext2<Prime64Offset59>>();
+    assert_fold_matches_terms_in_index_order::<Prime32Offset99, FpExt4<Prime32Offset99>>();
+}
+
+#[test]
+fn fold_of_no_challenges_returns_zero_sums() {
+    type F = Prime64Offset59;
+    let geometry = SubringCoefficientPackingGeometry::try_new(2, 128, 64).expect("geometry");
+    let zeros = vec![F::zero(); geometry.partial_base_field_width()];
+    assert!(!zeros.is_empty());
+    let product = fold_coefficient_packing_partials::<F>(geometry, &[], &[]).expect("empty fold");
+    assert_eq!(product.reduced_base_field_coordinates(), zeros.as_slice());
+    assert_eq!(
+        product.quotient_high_half_base_field_coordinates(),
+        zeros.as_slice()
+    );
+    assert!(fold_coefficient_packing_partials(geometry, &[], &[F::one()]).is_err());
+}
+
 #[test]
 fn malformed_reference_inputs_reject_without_panicking() {
     type F = Prime32Offset99;

@@ -1,6 +1,7 @@
 use akita_challenges::SparseChallenge;
 use akita_error::{checked, AkitaError};
 use akita_params::SubringCoefficientPackingGeometry;
+use jolt_field::solinas::parallel::*;
 use jolt_field::{ExtField, Field, Ring};
 use std::mem;
 
@@ -495,107 +496,144 @@ pub(crate) fn fold_coefficient_packing_partials<F: Field + Ring>(
         partial_len,
     )?;
 
-    let mut reduced = zero_vec::<F>(
-        "reduced packing product",
-        geometry.partial_base_field_width(),
-    )?;
-    let mut quotient = zero_vec::<F>("packing quotient", geometry.partial_base_field_width())?;
-    let s = geometry.challenge_subring_dimension();
-    for (term_index, challenge) in challenges.iter().enumerate() {
-        let partial_offset = term_index
-            .checked_mul(geometry.partial_base_field_width())
-            .ok_or_else(|| {
-                AkitaError::InvalidInput("subring packing fold offset overflow".into())
-            })?;
-        for extension_coordinate in 0..geometry.extension_degree() {
-            let coordinate_offset = extension_coordinate.checked_mul(s).ok_or_else(|| {
-                AkitaError::InvalidInput("subring packing plane offset overflow".into())
-            })?;
-            let plane_offset = partial_offset
-                .checked_add(coordinate_offset)
+    let width = geometry.partial_base_field_width();
+    // With the `parallel` feature each task folds its terms into its own pair
+    // of sums and the pairs are added in index order. Field addition is
+    // associative and elements are canonical, so both sums are the same
+    // elements as in one sequential fold.
+    let (reduced, quotient) = cfg_fold_reduce!(
+        0..challenges.len(),
+        || -> Result<PackingFoldSums<F>, AkitaError> {
+            Ok((
+                zero_vec::<F>("reduced packing product", width)?,
+                zero_vec::<F>("packing quotient", width)?,
+            ))
+        },
+        |acc: Result<PackingFoldSums<F>, AkitaError>,
+         term_index: usize|
+         -> Result<PackingFoldSums<F>, AkitaError> {
+            let (mut reduced, mut quotient) = acc?;
+            let partial = term_index
+                .checked_mul(width)
+                .and_then(|offset| partial_coordinates.get(offset..offset.checked_add(width)?))
                 .ok_or_else(|| {
-                    AkitaError::InvalidInput("subring packing source offset overflow".into())
+                    AkitaError::InvalidInput("subring packing fold term is out of bounds".into())
                 })?;
-            let plane_end = plane_offset.checked_add(s).ok_or_else(|| {
-                AkitaError::InvalidInput("subring packing source extent overflow".into())
-            })?;
-            let partial = partial_coordinates
-                .get(plane_offset..plane_end)
-                .ok_or_else(|| {
-                    AkitaError::InvalidInput("subring packing source plane is out of bounds".into())
-                })?;
-            let coordinate_end = coordinate_offset.checked_add(s).ok_or_else(|| {
-                AkitaError::InvalidInput("subring packing coordinate extent overflow".into())
-            })?;
-            let reduced_plane = reduced
-                .get_mut(coordinate_offset..coordinate_end)
-                .ok_or_else(|| {
-                    AkitaError::InvalidInput(
-                        "subring packing reduced plane is out of bounds".into(),
-                    )
-                })?;
-            let quotient_plane = quotient
-                .get_mut(coordinate_offset..coordinate_end)
-                .ok_or_else(|| {
-                    AkitaError::InvalidInput(
-                        "subring packing quotient plane is out of bounds".into(),
-                    )
-                })?;
-            for (&challenge_position, &challenge_coefficient) in
-                challenge.positions.iter().zip(&challenge.coeffs)
-            {
-                let challenge_index = challenge_position as usize;
-                for (partial_index, &partial_coefficient) in partial.iter().enumerate() {
-                    let ordinary_index =
-                        challenge_index.checked_add(partial_index).ok_or_else(|| {
-                            AkitaError::InvalidInput(
-                                "subring packing product index overflow".into(),
-                            )
-                        })?;
-                    let (output_index, wraps) = if ordinary_index >= s {
-                        (ordinary_index - s, true)
-                    } else {
-                        (ordinary_index, false)
-                    };
-                    let reduced_destination =
-                        reduced_plane.get_mut(output_index).ok_or_else(|| {
-                            AkitaError::InvalidInput(
-                                "subring packing reduced index is out of bounds".into(),
-                            )
-                        })?;
-                    if wraps {
-                        accumulate_small_signed_product(
-                            reduced_destination,
-                            -partial_coefficient,
-                            challenge_coefficient,
-                        );
-                        let quotient_destination =
-                            quotient_plane.get_mut(output_index).ok_or_else(|| {
-                                AkitaError::InvalidInput(
-                                    "subring packing quotient index is out of bounds".into(),
-                                )
-                            })?;
-                        accumulate_small_signed_product(
-                            quotient_destination,
-                            partial_coefficient,
-                            challenge_coefficient,
-                        );
-                    } else {
-                        accumulate_small_signed_product(
-                            reduced_destination,
-                            partial_coefficient,
-                            challenge_coefficient,
-                        );
-                    }
-                }
+            accumulate_packing_term(
+                geometry,
+                &challenges[term_index],
+                partial,
+                &mut reduced,
+                &mut quotient,
+            )?;
+            Ok((reduced, quotient))
+        },
+        |left: Result<PackingFoldSums<F>, AkitaError>,
+         right: Result<PackingFoldSums<F>, AkitaError>|
+         -> Result<PackingFoldSums<F>, AkitaError> {
+            let (mut reduced, mut quotient) = left?;
+            let (right_reduced, right_quotient) = right?;
+            for (destination, source) in reduced.iter_mut().zip(right_reduced) {
+                *destination += source;
             }
+            for (destination, source) in quotient.iter_mut().zip(right_quotient) {
+                *destination += source;
+            }
+            Ok((reduced, quotient))
         }
-    }
+    )?;
     Ok(CoefficientPackingFoldProduct {
         geometry,
         reduced_base_field_coordinates: reduced,
         quotient_high_half_base_field_coordinates: quotient,
     })
+}
+
+/// Reduced and quotient sums of a fold, each in layout
+/// `[extension coordinate][subring coefficient]`.
+type PackingFoldSums<F> = (Vec<F>, Vec<F>);
+
+/// Add the product of one sparse challenge and its partial to both sums.
+///
+/// `partial`, `reduced` and `quotient` each use
+/// `[extension coordinate][subring coefficient]`.
+fn accumulate_packing_term<F: Field + Ring>(
+    geometry: SubringCoefficientPackingGeometry,
+    challenge: &SparseChallenge,
+    partial: &[F],
+    reduced: &mut [F],
+    quotient: &mut [F],
+) -> Result<(), AkitaError> {
+    let s = geometry.challenge_subring_dimension();
+    for extension_coordinate in 0..geometry.extension_degree() {
+        let coordinate_offset = extension_coordinate.checked_mul(s).ok_or_else(|| {
+            AkitaError::InvalidInput("subring packing plane offset overflow".into())
+        })?;
+        let coordinate_end = coordinate_offset.checked_add(s).ok_or_else(|| {
+            AkitaError::InvalidInput("subring packing coordinate extent overflow".into())
+        })?;
+        let partial_plane = partial
+            .get(coordinate_offset..coordinate_end)
+            .ok_or_else(|| {
+                AkitaError::InvalidInput("subring packing source plane is out of bounds".into())
+            })?;
+        let reduced_plane = reduced
+            .get_mut(coordinate_offset..coordinate_end)
+            .ok_or_else(|| {
+                AkitaError::InvalidInput("subring packing reduced plane is out of bounds".into())
+            })?;
+        let quotient_plane = quotient
+            .get_mut(coordinate_offset..coordinate_end)
+            .ok_or_else(|| {
+                AkitaError::InvalidInput("subring packing quotient plane is out of bounds".into())
+            })?;
+        for (&challenge_position, &challenge_coefficient) in
+            challenge.positions.iter().zip(&challenge.coeffs)
+        {
+            let challenge_index = challenge_position as usize;
+            for (partial_index, &partial_coefficient) in partial_plane.iter().enumerate() {
+                let ordinary_index =
+                    challenge_index.checked_add(partial_index).ok_or_else(|| {
+                        AkitaError::InvalidInput("subring packing product index overflow".into())
+                    })?;
+                let (output_index, wraps) = if ordinary_index >= s {
+                    (ordinary_index - s, true)
+                } else {
+                    (ordinary_index, false)
+                };
+                let reduced_destination = reduced_plane.get_mut(output_index).ok_or_else(|| {
+                    AkitaError::InvalidInput(
+                        "subring packing reduced index is out of bounds".into(),
+                    )
+                })?;
+                if wraps {
+                    accumulate_small_signed_product(
+                        reduced_destination,
+                        -partial_coefficient,
+                        challenge_coefficient,
+                    );
+                    let quotient_destination =
+                        quotient_plane.get_mut(output_index).ok_or_else(|| {
+                            AkitaError::InvalidInput(
+                                "subring packing quotient index is out of bounds".into(),
+                            )
+                        })?;
+                    accumulate_small_signed_product(
+                        quotient_destination,
+                        partial_coefficient,
+                        challenge_coefficient,
+                    );
+                } else {
+                    accumulate_small_signed_product(
+                        reduced_destination,
+                        partial_coefficient,
+                        challenge_coefficient,
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
