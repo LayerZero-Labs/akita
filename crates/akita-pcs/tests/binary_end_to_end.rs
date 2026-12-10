@@ -7,6 +7,10 @@ mod common;
 #[cfg(feature = "transcript-keccak")]
 #[path = "binary_end_to_end/compatibility.rs"]
 mod compatibility;
+#[path = "binary_end_to_end/direct_setup_gate.rs"]
+mod direct_setup_gate;
+#[path = "binary_end_to_end/direct_setup_round_trip.rs"]
+mod direct_setup_round_trip;
 #[path = "binary_end_to_end/fault_backend.rs"]
 mod fault_backend;
 #[path = "binary_end_to_end/field_switch.rs"]

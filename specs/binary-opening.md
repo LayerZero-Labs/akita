@@ -158,7 +158,7 @@ identify the state transitions of the binary source opening contract.
 | 7 | Draw the shared ring-switch challenge, range-image point and independent relation-batching weights, whose first seven entries are the output scalars mu; form rho = sum_l mu_l J_l and compile the non-A public weights. | All tested tables, commitments and projection values. |
 | 8 | Run the ordinary Stage 1 range-image sumcheck with the base-eight digit alphabet. | The range-image terminal precedes Stage 2 batching. |
 | 9 | Run one fused Stage 2 for sum_l mu_l (<J_l, RA> - y_l) = 0, B/D authentication, selected parity/value and prime response/reading equations, and range-image binding; include ordinary relations when selected. No row reads a padding address, and the verifier's B/D weights move to order 10. | One final opening of the same outgoing witness. |
-| 10 | Bind the typed prefix identity; send one setup product claim for the A, B and D rows of the whole group; run one degree-two Stage 3 sumcheck; send one prefix evaluation. | Each round message precedes its challenge; the prefix claim joins the next ordinary grouped fold. |
+| 10 | Typed setup transition only: bind the typed prefix identity; send one setup product claim for the A, B and D rows of the whole group; run one degree-two Stage 3 sumcheck; send one prefix evaluation. In the direct setup transition this order is empty. | Each round message precedes its challenge; the prefix claim joins the next ordinary grouped fold. |
 | 11 | Continue ordinary grouped recursion and terminal verification. | Return the live caller transcript and, through the readings API, authenticated readings with the conditional-agreement contract; the caller checks exact proof exhaustion. |
 
 Order 1 is absent: application reductions happen before this opening. There
@@ -620,15 +620,113 @@ errors, including authentication of the typed prefix commitment. No numerical
 binding-security claim is made for the experimental fixture. No new integer no-wrap inequality is needed. This
 experimental path still makes no production SIS or Fiat-Shamir admission claim.
 
-Online verification constructs rank-many adjoints, evaluates the padded
-coefficient factor, and evaluates the row equality product in logarithmic work
-without expanding the source-row domain. It never materializes or reads A.
-It evaluates the B/D weight from the segment geometry and never reads a B/D
-setup entry.
+In the typed setup transition, online verification constructs rank-many
+adjoints, evaluates the padded coefficient factor, and evaluates the row
+equality product in logarithmic work without expanding the source-row domain.
+It never materializes or reads A. It evaluates the B/D weight from the segment
+geometry and never reads a B/D setup entry.
 Independent long-division differential tests include two-polynomial groups and
 odd row cutoffs, even though the public source descriptor currently
 requires power-of-two padded source geometry. A test-only accessor guard makes
-any root A materialization fail during complete successful verification.
+any root A materialization fail during complete successful verification of a
+root with a typed prefix.
+
+### Setup transitions
+
+The row selects how the setup contribution of the A, B and D rows reaches the
+root's final check, by one fact: whether its first recursive fold has a setup
+prefix group. No mode is stored, and no flag or caller argument selects it.
+
+The direct setup transition of a binary root is distinct from the direct
+setup contribution of an ordinary fold that the book describes
+(`book/src/how/verifying/setup_contribution.md`, "Direct Stage 2 mode").
+There the verifier scans the public setup prefix under the fold's
+`SetupContributionPlan` inside its Stage 2 relation evaluation. Here the
+verifier of a binary root derives the root's typed setup table from the seed
+and takes the inner product given below.
+
+**Typed.** The first fold has a setup prefix. Order 10 runs as above and the
+fold opens two groups, the typed prefix at the Stage 3 point and the outgoing
+witness at the Stage 2 point.
+
+**Direct.** The first fold has no setup prefix. The transition is admitted
+only for a root on the 64-bit field profile whose claims are the binary planes
+of one group, with any number of prime planes its witness plan admits, and no
+ordinary source; a 128-bit root and a root with an ordinary source are
+refused, because the argument below that the value equals the setup
+contribution, and the tests named at the end of this section, cover only that
+kind of root. The row must pass
+`audit_binary_root_direct_setup_row` for the claims in hand: the root is of
+the admitted kind, the root's output
+and the first fold's input equal the live span of the claims' witness plan,
+the first fold reads one chunk of single base-eight digits and adopts no
+group. The claims' plan function runs this audit before the instance
+descriptor is bound, and the root entries of the prover and of the verifier
+run it again. Orders 0 to
+9 are unchanged. Order 10 is empty: no typed prefix identity is absorbed, no
+setup product claim, Stage 3 round or prefix evaluation is sent, and no
+Stage 3 grinding step is scheduled. The verifier computes the setup
+contribution itself,
+
+```text
+sigma = binary_root_direct_setup_value(seed, manifest, plan, rho, r, alpha, [beta_B, beta_D])
+```
+
+where `seed` is the setup seed, `plan` is the root's witness plan, `rho` is
+the first output of `BinaryRootPublic::coefficient_inputs`, `r` is the Stage 2
+point and `beta_B`, `beta_D` are the B and D row batches. The final check of
+the root is the typed transition's with `sigma` in place of the Stage 3 claim:
+
+```text
+out_2 = (lambda(r) + sigma) * w + (nu(r) + gamma * eq(z_1, r)) * w * (w + 1)
+```
+
+with `out_2` the Stage 2 output claim, `lambda` the Stage 2 linear weight
+without the A and B/D setup weights, `nu` the negative-bit weight, `z_1` the
+Stage 1 point and `w` the witness evaluation. The first fold then opens one
+group, the outgoing witness at `(r, w)`, with no claim batching.
+
+`sigma` is the value at `r` of the multilinear extension of the weight that
+the A rows put on the response digits and the B and D commitment rows put on
+the image and opening digits. Every input that determines this weight is
+fixed before the first challenge: the seed through its digest and the row
+through the schedule digest, both in the instance descriptor, and the manifest
+and the prime manifest in the root statement. The typed layout is bookkeeping
+inside the evaluation and is not a protocol object of this transition, so
+nothing replaces the typed prefix identity in the transcript. A proof of one
+transition is not a proof of the other: the two rows have different schedule
+digests and grinding plans, hence different challenges from the first one on,
+and unread proof bytes are refused by the end-of-proof check.
+
+The direct transition gives up the no-read property above by design. In every
+verification the verifier derives the whole typed setup table from the seed,
+which reads A and every stored B and D setup column, and takes one inner
+product with the Stage 3 weight on the same cells. Its cost is linear in the
+table, where the typed transition's verifier work for the same contribution
+is logarithmic in it after a setup preparation that derives and commits the
+table once. In exchange the prover neither commits nor opens the table, and
+the proof holds no Stage 3. The verifier takes this table from the seed
+alone and reads no entry of the shared public matrix for it.
+
+The prover runs Stage 2 on the same weight in both transitions: it compiles
+the relation with the A operand and keeps the B and D weights. In the direct
+transition it sends nothing after the Stage 2 witness evaluation, looks up no
+prefix slot and no prepared prefix, and hands the first fold the outgoing
+witness alone. The typed setup table is then neither derived nor committed by
+anyone on the proving side.
+
+Tests of the direct transition:
+
+- `crates/akita-types/src/binary/direct_setup_tests.rs` compares `sigma` with
+  a dense reference that uses no typed layout, and the block weights it sums
+  with the formula the typed transition's verifier evaluates.
+- `crates/akita-cpu-backend/src/opaque/sumcheck/stage3/p64_root_transcript_tests.rs`
+  compares `sigma` with an accepted Stage 3 claim of the same root and replays
+  the direct transition.
+- `crates/akita-pcs/tests/binary_end_to_end/direct_setup_round_trip.rs` runs
+  the direct transition through the grouped prover and the grouped verifier.
+
+The last two run the direct transition only on the admitted kind of root.
 
 ### Typed prefix layout
 
@@ -943,7 +1041,7 @@ Typed Stage 3 acceptance coverage is explicit:
 | Every quadratic round coefficient, setup product claim, and prefix evaluation | `projection_binary_group_opens_once_inside_the_callers_transcript`; `binary_and_ordinary_groups_share_one_opening` |
 | A different typed prefix table; the ordinary stream's prefix commitment | `projection_binary_group_opens_once_inside_the_callers_transcript`, through `reject_foreign_prefixes` |
 | Same-geometry manifest swap; missing typed installation identity | `stage3_prefix_context_rejects_manifest_swap_and_missing_context_before_proof` |
-| No online A read, including an accessor negative control | Both successful binary-only and mixed openings |
+| No online A read in the typed setup transition, including an accessor negative control | Both successful binary-only and mixed openings |
 | Rank-one/rank-three differential, one/two polynomials, rows 1/2/3/5, independent signed reduction | `stage3_a_product_matches_independent_signed_remainder_and_response_digits` |
 | Zero equality coordinates, odd live-row cutoffs, larger padded prefixes | `stage3_a_product_terminal_matches_dense_factors_with_zero_coordinates_and_odd_cutoff` |
 | Malformed rho, point, and prefix geometry reject without panic | `stage3_a_product_rejects_malformed_rho_point_and_prefix_without_panic` |

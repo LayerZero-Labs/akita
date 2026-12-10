@@ -1,20 +1,20 @@
 //! Replay of the explicitly selected binary root inside the ordinary grouped proof.
 
-use super::FoldVerifyOutput;
+use super::{FoldVerifyOutput, SetupPrefixOpening};
 use crate::stages::stage1::Stage1Verifier;
 use akita_algebra::eq_poly::EqPolynomial;
 use akita_challenges::VerifierFoldDraw;
 use akita_error::AkitaError;
 use akita_params::{
-    CommittedGroupParams, DigitRangePlan, FoldParams, GrindingSite, OpeningClaimsLayout,
-    SetupContributionMode, SumcheckProtocol,
+    DigitRangePlan, FoldSchedule, GrindingSite, OpeningClaimsLayout, SetupContributionMode,
+    SetupPrefixSlotId, SumcheckProtocol,
 };
 use akita_serialization::AkitaSerialize;
 use akita_transcript::ChallengeCodec;
 use akita_types::binary::{
-    binary_projection_values, binary_root_batch_challenges, binary_root_challenges,
-    binary_root_p64_batch_challenges, binary_root_statement, BinaryProjectionRows,
-    BinaryRootPublic,
+    audit_binary_root_direct_setup_row, binary_projection_values, binary_root_batch_challenges,
+    binary_root_challenges, binary_root_direct_setup_value, binary_root_p64_batch_challenges,
+    binary_root_statement, BinaryProjectionRows, BinaryRootPublic, BinaryTypedPrefix,
 };
 use akita_types::opening_claims::GroupClaimKind;
 use akita_types::{
@@ -23,13 +23,36 @@ use akita_types::{
 };
 use jolt_field::{CanonicalEncoding, ExtField, Field, MulBaseUnreduced, Ring};
 
+/// What the typed setup transition holds besides the row: the first
+/// successor's prefix slot and the typed layout prepared in it.
+struct TypedSetup {
+    slot: SetupPrefixSlotId,
+    layout: BinaryTypedPrefix,
+    prefix_len: usize,
+    identity: Vec<u8>,
+}
+
+/// Replay the binary root that opens the first group of `claims` under
+/// `schedule`.
+///
+/// The row's first successor selects the root's setup transition, and
+/// nothing else does. With a setup prefix the transition is typed: the
+/// prover sends the setup contribution of the A, B and D rows as the claim of
+/// a Stage 3 sumcheck over the prepared typed prefix, and the successor opens
+/// that prefix. Without one the transition is direct: the row must pass
+/// [`audit_binary_root_direct_setup_row`] for these claims, the proof holds
+/// no Stage 3 message, and this verifier computes the contribution itself
+/// with [`binary_root_direct_setup_value`] at the Stage 2 point, from the
+/// setup seed, the manifest, the root's witness plan and challenges it has
+/// already drawn. Every message through the Stage 2 witness evaluation is the
+/// same in both transitions, and so is the final check, which reads the
+/// contribution from the one source or the other.
 pub(super) fn verify_root<F, E>(
     setup: &AkitaVerifierSetup<F>,
     grinding: &mut akita_types::VerifierGrinding<'_, '_>,
     claims: &OpeningClaims<'_, E, &CommittedGroup<F>>,
     opening_batch: &OpeningClaimsLayout,
-    root_params: &CommittedGroupParams,
-    next_fold: Option<&FoldParams>,
+    schedule: &FoldSchedule,
 ) -> Result<FoldVerifyOutput<F, E>, AkitaError>
 where
     F: Field + CanonicalEncoding + AkitaSerialize + Ring,
@@ -41,6 +64,7 @@ where
         + ChallengeCodec,
 {
     let _span = tracing::info_span!("binary_root_verify").entered();
+    let root_params = &schedule.root_fold().params;
     if !(1..=2).contains(&claims.num_groups()) {
         return Err(AkitaError::InvalidSetup(
             "binary root requires its admitted proof prime and at most one ordinary group".into(),
@@ -68,31 +92,45 @@ where
         Some(_) => return Err(AkitaError::InvalidProof),
         None => None,
     };
-    let next = next_fold.ok_or_else(|| {
+    let next = schedule.recursive_folds.first().ok_or_else(|| {
         AkitaError::InvalidSetup("binary root requires an ordinary successor fold".into())
     })?;
-    if next.predecessor_setup_contribution_mode() != SetupContributionMode::Recursive {
-        return Err(AkitaError::InvalidSetup(
-            "binary root requires a typed setup-prefix successor".into(),
-        ));
-    }
-    let typed_prefix = next
-        .params
-        .setup_prefix()
-        .and_then(|p| p.slot_id())
-        .ok_or(AkitaError::InvalidProof)?;
-    let typed = akita_types::binary::BinaryTypedPrefix::new(
-        manifest,
-        prime.planes().len(),
-        next.params.d_a(),
-    )?;
-    let typed_prefix_len = typed_prefix.n_prefix()?;
-    let typed_identity = typed.identity(manifest, &typed_prefix)?;
-    if setup.prefix_context(&typed_prefix) != Some(typed_identity.as_slice()) {
-        return Err(AkitaError::InvalidInput(
-            "binary statement differs from its prepared typed prefix".into(),
-        ));
-    }
+    let typed_setup = match next.predecessor_setup_contribution_mode() {
+        SetupContributionMode::Recursive => {
+            let slot = next
+                .params
+                .setup_prefix()
+                .and_then(|p| p.slot_id())
+                .ok_or(AkitaError::InvalidProof)?;
+            let layout = BinaryTypedPrefix::new(manifest, prime.planes().len(), next.params.d_a())?;
+            let prefix_len = slot.n_prefix()?;
+            let identity = layout.identity(manifest, &slot)?;
+            if setup.prefix_context(&slot) != Some(identity.as_slice()) {
+                return Err(AkitaError::InvalidInput(
+                    "binary statement differs from its prepared typed prefix".into(),
+                ));
+            }
+            Some(TypedSetup {
+                slot,
+                layout,
+                prefix_len,
+                identity,
+            })
+        }
+        SetupContributionMode::Direct => {
+            // The claims' plan function audits such a row before the
+            // instance descriptor is bound. This entry audits it again with
+            // the same function, so that no path to the direct transition
+            // depends on the caller's plan.
+            audit_binary_root_direct_setup_row(
+                schedule,
+                manifest,
+                prime.planes().len(),
+                ordinary_profile,
+            )?;
+            None
+        }
+    };
     // The trusted catalog validates this transition against its producer.
     // Native roots have their own coefficient geometry; recomputing an
     // ordinary root layout here would disagree with the selected prover row.
@@ -271,49 +309,72 @@ where
         E::zero(),
     )?
     .evaluate(&replay.challenges)?;
-    if setup.prefix_slots().get(&typed_prefix).is_none() {
-        return Err(AkitaError::InvalidProof);
-    }
-    let mut replay_stage3 = || {
+    // The setup contribution of the A, B and D rows at the Stage 2 point,
+    // and the prefix opening the successor owes for it. The typed transition
+    // reads the contribution from the proof and reduces it to that opening.
+    // The direct transition reads nothing from the proof and absorbs
+    // nothing: the seed's digest and the schedule are in the instance
+    // descriptor, the manifest and the prime manifest are in the root
+    // statement, and the remaining arguments are challenges.
+    let mut replay_setup = || -> Result<(E, Option<SetupPrefixOpening<E>>), AkitaError> {
+        let batches = [authentication[0].as_slice(), authentication[1].as_slice()];
+        let Some(typed) = &typed_setup else {
+            let _span = tracing::info_span!("binary_root_direct_setup").entered();
+            let value = binary_root_direct_setup_value::<F, E>(
+                &setup.expanded().descriptor.setup_seed.seed,
+                manifest,
+                public.plan(),
+                &rho,
+                &replay.challenges,
+                alpha,
+                batches,
+            )?;
+            return Ok((value, None));
+        };
+        if setup.prefix_slots().get(&typed.slot).is_none() {
+            return Err(AkitaError::InvalidProof);
+        }
         let _span = tracing::info_span!("binary_root_typed_stage3").entered();
         let product = akita_types::binary::BinaryAProduct::new(
             public.plan(),
             &rho,
             &replay.challenges,
-            typed_prefix_len,
+            typed.prefix_len,
         )?;
-        crate::stages::stage3::verify_stage3_session::<F, E>(
-            typed_prefix_len.trailing_zeros() as usize,
-            &typed_identity,
+        let stage3 = crate::stages::stage3::verify_stage3_session::<F, E>(
+            typed.prefix_len.trailing_zeros() as usize,
+            &typed.identity,
             grinding,
             0,
             |point| {
                 Ok(product.evaluate(point)?
-                    + typed.digit_weight(
-                        point,
-                        &replay.challenges,
-                        alpha,
-                        [&authentication[0], &authentication[1]],
-                    )?)
+                    + typed
+                        .layout
+                        .digit_weight(point, &replay.challenges, alpha, batches)?)
             },
-        )
+        )?;
+        Ok((
+            stage3.claim,
+            Some((stage3.challenges, stage3.setup_prefix_eval)),
+        ))
     };
     let evaluate_relation = || {
         let _span = tracing::info_span!("binary_root_relation_evaluate").entered();
         relation.evaluate(&replay.challenges)
     };
     // The relation evaluation reads only the Stage 2 point, so a pool task
-    // evaluates it while this thread replays Stage 3 on the transcript.
-    // Errors keep their order: a Stage 3 error is returned first.
+    // evaluates it while this thread replays Stage 3 on the transcript or
+    // computes the direct setup value. Errors keep their order: an error of
+    // the setup contribution is returned first.
     #[cfg(feature = "parallel")]
-    let (stage3, relation_evaluation) = if rayon::current_num_threads() > 1 {
+    let (setup_replay, relation_evaluation) = if rayon::current_num_threads() > 1 {
         let mut relation_evaluation = None;
-        let stage3 = rayon::in_place_scope(|scope| {
+        let setup_replay = rayon::in_place_scope(|scope| {
             scope.spawn(|_| relation_evaluation = Some(evaluate_relation()));
-            replay_stage3()
+            replay_setup()
         });
         (
-            stage3,
+            setup_replay,
             relation_evaluation.unwrap_or_else(|| {
                 Err(AkitaError::Internal(
                     "binary root relation evaluation did not run".into(),
@@ -321,13 +382,13 @@ where
             }),
         )
     } else {
-        (replay_stage3(), evaluate_relation())
+        (replay_setup(), evaluate_relation())
     };
     #[cfg(not(feature = "parallel"))]
-    let (stage3, relation_evaluation) = (replay_stage3(), evaluate_relation());
-    let stage3 = stage3?;
+    let (setup_replay, relation_evaluation) = (replay_setup(), evaluate_relation());
+    let (setup_contribution, setup_prefix_opening) = setup_replay?;
     let relation_evaluation = relation_evaluation?;
-    let expected = (relation_evaluation + stage3.claim) * witness_eval
+    let expected = (relation_evaluation + setup_contribution) * witness_eval
         + (negative_bit_weight + gamma * EqPolynomial::mle(&stage1.point, &replay.challenges)?)
             * witness_eval
             * (witness_eval + E::one());
@@ -337,7 +398,7 @@ where
     }
     Ok(FoldVerifyOutput {
         challenges: replay.challenges,
-        setup_prefix_opening: Some((stage3.challenges, stage3.setup_prefix_eval)),
+        setup_prefix_opening,
         next_witness: super::NextWitness::OuterPayload(next_witness),
         opening: witness_eval,
     })

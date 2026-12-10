@@ -5,9 +5,9 @@ use akita_params::{
     SetupContributionMode,
 };
 use akita_types::binary::{
-    binary_projection_values, binary_root_batch_challenges, binary_root_challenges,
-    binary_root_p64_batch_challenges, binary_root_statement, BinaryProjectionRequest,
-    BinaryProjectionRows, BinaryProjectionWitness, BinaryRootPublic,
+    audit_binary_root_direct_setup_row, binary_projection_values, binary_root_batch_challenges,
+    binary_root_challenges, binary_root_p64_batch_challenges, binary_root_statement,
+    BinaryProjectionRequest, BinaryProjectionRows, BinaryProjectionWitness, BinaryRootPublic,
 };
 use akita_types::opening_claims::GroupClaimKind;
 use akita_types::GrindingReplay;
@@ -72,11 +72,6 @@ where
         .recursive_folds
         .first()
         .ok_or(AkitaError::InvalidProof)?;
-    if next.predecessor_setup_contribution_mode() != SetupContributionMode::Recursive {
-        return Err(AkitaError::InvalidInput(
-            "binary root requires a typed setup-prefix successor".into(),
-        ));
-    }
     let ordinary_group = claims.groups().get(1);
     let ordinary_profile = if let Some(ordinary) = ordinary_group {
         if ordinary.kind() != &GroupClaimKind::Ordinary || ordinary.evaluations().len() != 1 {
@@ -85,6 +80,25 @@ where
         Some(schedule.root.params.group_params(layout, 1)?.profile)
     } else {
         None
+    };
+    // The row's first successor selects the root's setup transition, and
+    // nothing else does: typed with a setup prefix, direct without one.
+    let direct_setup = match next.predecessor_setup_contribution_mode() {
+        SetupContributionMode::Recursive => false,
+        SetupContributionMode::Direct => {
+            // The claims' plan function audits such a row before the
+            // instance descriptor is bound. This entry audits it again with
+            // the same function, as the verifier's entry does, so that no
+            // path to the direct setup transition depends on the caller's
+            // plan.
+            audit_binary_root_direct_setup_row(
+                schedule,
+                manifest,
+                prime.planes().len(),
+                ordinary_profile,
+            )?;
+            true
+        }
     };
     let logical_len = schedule.root.output_witness_len;
     let ordinary_statement = ordinary_group
@@ -386,59 +400,74 @@ where
         stage2.witness_evaluation,
     )?;
     drop(span);
-    let span = tracing::info_span!("binary_root_stage3").entered();
-    let prefix = next
-        .params
-        .setup_prefix()
-        .and_then(|p| p.slot_id())
-        .ok_or_else(|| AkitaError::InvalidInput("binary root has no typed prefix slot".into()))?;
-    let prepared_prefix = prefix_slots.get(&prefix).ok_or_else(|| {
-        AkitaError::InvalidInput("binary root typed prefix was not prepared".into())
-    })?;
-    let phase = tracing::info_span!("binary_root_stage3_layout").entered();
-    let typed = akita_types::binary::BinaryTypedPrefix::from_plan(manifest, public.plan())?;
-    let product = akita_types::binary::BinaryAProduct::new(
-        public.plan(),
-        &rho,
-        &stage2.challenges,
-        prefix.n_prefix()?,
-    )?;
-    drop(phase);
-    // A, B and D share one weight over the typed prefix. It stays in live
-    // 64-cell blocks: the six in-block rounds read only those blocks, and the
-    // remaining rounds run on the one-cell block values.
-    let phase = tracing::info_span!("binary_root_stage3_weights").entered();
-    let weights = typed.prover_weight_blocks(
-        &product,
-        &stage2.challenges,
-        alpha,
-        [&authentication[0], &authentication[1]],
-        prefix.n_prefix()?,
-    )?;
-    drop(phase);
-    let phase = tracing::info_span!("binary_root_stage3_begin").entered();
-    // The table is the one the prefix preparation committed.
-    let (claim, session) = backend.begin_typed_stage3(crate::backend::TypedStage3Request {
-        session: proof_session,
-        level: 0,
-        prefix: &prepared_prefix.commitment_handle,
-        weights,
-    })?;
-    drop(phase);
-    akita_types::stage3_public_slot(grinding, 0, &typed.identity(manifest, &prefix)?)?;
-    akita_types::stage3_claim::<Cfg::Field, Cfg::ExtField, _>(grinding, 0, claim)?;
-    let phase = tracing::info_span!("binary_root_stage3_rounds").entered();
-    let stage3 = fold::sumcheck::prove_stage3_session::<Cfg::Field, Cfg::ExtField, B>(
-        backend,
-        session,
-        claim,
-        prefix.n_prefix()?.trailing_zeros() as usize,
-        grinding,
-        0,
-    )?;
-    drop(phase);
+    // The setup contribution of the A, B and D rows is part of the Stage 2
+    // weight in both transitions: the relation above is compiled with the A
+    // operand and keeps the B and D weights. The typed transition sends that
+    // contribution as the claim of a Stage 3 sumcheck over the prepared typed
+    // prefix and owes the successor the prefix opening. The direct transition
+    // sends nothing and absorbs nothing here: the verifier computes the
+    // contribution at the Stage 2 point, and the successor opens the root's
+    // witness alone.
+    let setup_prefix_opening = if direct_setup {
+        None
+    } else {
+        let span = tracing::info_span!("binary_root_stage3").entered();
+        let prefix = next
+            .params
+            .setup_prefix()
+            .and_then(|p| p.slot_id())
+            .ok_or_else(|| {
+                AkitaError::InvalidInput("binary root has no typed prefix slot".into())
+            })?;
+        let prepared_prefix = prefix_slots.get(&prefix).ok_or_else(|| {
+            AkitaError::InvalidInput("binary root typed prefix was not prepared".into())
+        })?;
+        let phase = tracing::info_span!("binary_root_stage3_layout").entered();
+        let typed = akita_types::binary::BinaryTypedPrefix::from_plan(manifest, public.plan())?;
+        let product = akita_types::binary::BinaryAProduct::new(
+            public.plan(),
+            &rho,
+            &stage2.challenges,
+            prefix.n_prefix()?,
+        )?;
+        drop(phase);
+        // A, B and D share one weight over the typed prefix. It stays in live
+        // 64-cell blocks: the six in-block rounds read only those blocks, and
+        // the remaining rounds run on the one-cell block values.
+        let phase = tracing::info_span!("binary_root_stage3_weights").entered();
+        let weights = typed.prover_weight_blocks(
+            &product,
+            &stage2.challenges,
+            alpha,
+            [&authentication[0], &authentication[1]],
+            prefix.n_prefix()?,
+        )?;
+        drop(phase);
+        let phase = tracing::info_span!("binary_root_stage3_begin").entered();
+        // The table is the one the prefix preparation committed.
+        let (claim, session) = backend.begin_typed_stage3(crate::backend::TypedStage3Request {
+            session: proof_session,
+            level: 0,
+            prefix: &prepared_prefix.commitment_handle,
+            weights,
+        })?;
+        drop(phase);
+        akita_types::stage3_public_slot(grinding, 0, &typed.identity(manifest, &prefix)?)?;
+        akita_types::stage3_claim::<Cfg::Field, Cfg::ExtField, _>(grinding, 0, claim)?;
+        let phase = tracing::info_span!("binary_root_stage3_rounds").entered();
+        let stage3 = fold::sumcheck::prove_stage3_session::<Cfg::Field, Cfg::ExtField, B>(
+            backend,
+            session,
+            claim,
+            prefix.n_prefix()?.trailing_zeros() as usize,
+            grinding,
+            0,
+        )?;
+        drop(phase);
+        drop(span);
+        Some((stage3.setup_prefix_point, stage3.setup_prefix_eval))
+    };
     backend.advance_witness_level(&mut witness)?;
-    drop(span);
     Ok(ProveLevelOutput {
         next_state: SuffixProverState {
             witness_handle: witness,
@@ -448,7 +477,7 @@ where
                 binding: committed.binding,
                 sumcheck_challenges: stage2.challenges,
                 opening: stage2.witness_evaluation,
-                setup_prefix_opening: Some((stage3.setup_prefix_point, stage3.setup_prefix_eval)),
+                setup_prefix_opening,
             },
         },
     })

@@ -227,9 +227,7 @@ where
                 &raw_claims,
                 &opening_batch,
                 basis,
-                root_params,
-                schedule.recursive_folds.first(),
-                &schedule.terminal,
+                schedule,
                 setup_policy,
             )?;
             verify_suffix::<Cfg::Field, Cfg::ExtField>(

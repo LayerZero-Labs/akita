@@ -12,7 +12,9 @@ use akita_algebra::eq_poly::EqPolynomial;
 use akita_algebra::offset_eq::eq_eval_at_index;
 use akita_algebra::ring::ResidueKernelPoint;
 use akita_error::{checked, AkitaError};
-use jolt_field::Field;
+#[cfg(feature = "parallel")]
+use jolt_field::solinas::parallel::*;
+use jolt_field::{Field, MulBaseUnreduced};
 
 use super::{BinaryAProduct, BinaryTypedPrefix, A_DEGREE, A_STRIDE, SLOTS, SLOT_BITS};
 
@@ -87,6 +89,40 @@ impl<E: Field> TypedPrefixWeights<E> {
         Ok(())
     }
 
+    /// `sum_c table[c] * weight[c]` over the unbound prefix domain, for the
+    /// typed setup table `table` of that domain. The weight is zero outside
+    /// the live blocks, so only their cells are read. Each 64-cell product is
+    /// accumulated unreduced and reduced once.
+    pub fn setup_inner_product<F: Field>(&self, table: &[F]) -> Result<E, AkitaError>
+    where
+        E: MulBaseUnreduced<F>,
+    {
+        if self.width != SLOTS || table.len() != self.domain_len {
+            return Err(AkitaError::InvalidInput(
+                "the setup inner product needs unbound weights and the whole table".into(),
+            ));
+        }
+        jolt_field::cfg_try_fold_reduce!(
+            0..self.blocks.len(),
+            E::zero,
+            |mut sum: E, live: usize| -> Result<E, AkitaError> {
+                let block = *self.blocks.get(live).ok_or(AkitaError::InvalidProof)?;
+                let start = checked::product([block, SLOTS]).ok_or(AkitaError::InvalidProof)?;
+                let cells = table
+                    .get(start..)
+                    .and_then(|cells| cells.get(..SLOTS))
+                    .ok_or(AkitaError::InvalidProof)?;
+                for (scale, row) in self.block_terms(live)? {
+                    if scale != E::zero() {
+                        sum += scale * E::dot_base(row, cells);
+                    }
+                }
+                Ok(sum)
+            },
+            |left: E, right: E| Ok(left + right)
+        )
+    }
+
     fn row(&self, row: u32) -> Result<&[E], AkitaError> {
         let start = checked::product([row as usize, self.width]).ok_or(AkitaError::InvalidProof)?;
         self.pool
@@ -127,6 +163,15 @@ impl BinaryTypedPrefix {
     /// `batch_row * K(e)`, where `e` holds the root-point equality of the
     /// copy's digits and `K` is the residue kernel at alpha. Expanding the
     /// blocks gives the dense table exactly.
+    ///
+    /// Both roles read this table; the name dates from when only the prover
+    /// did. The prover of a typed transition binds it in Stage 3, where a
+    /// wrong table can only make an honest proof fail, because the verifier
+    /// evaluates the weight by its own formula,
+    /// [`BinaryAProduct::evaluate`] plus [`Self::digit_weight`].
+    /// The verifier of a direct setup transition sums this table against the
+    /// setup table in `binary_root_direct_setup_value`, so there it defines
+    /// the accepted value. A change here is a change to that verifier.
     pub fn prover_weight_blocks<E: Field>(
         &self,
         a: &BinaryAProduct<E>,
