@@ -1,13 +1,14 @@
 //! Akita ZK's Jolt masking backend and standalone opening entry points.
 
 pub use akita_zk_common::backend::{
-    required_zk_shared_matrix_elements, AkitaZkField, AkitaZkProof, AkitaZkResidualCommitment,
-    AkitaZkSetup, ProfileSetup, StandaloneZkOpeningProof,
+    required_zk_shared_matrix_elements, AkitaZkField, AkitaZkProof, AkitaZkSetup, ProfileSetup,
+    StandaloneZkOpeningProof,
 };
+pub use akita_zk_common::ResidualCommitment;
 #[cfg(feature = "prover")]
 pub use akita_zk_prover::{
-    prepare_prover, residual_commitment_from_opening, AkitaZkProveTimingsNs,
-    AkitaZkResidualWitness, StandaloneZkOpeningTimingsNs,
+    prepare_prover, residual_commitment_from_opening, AkitaZkProveTimingsNs, ResidualWitness,
+    StandaloneZkOpeningTimingsNs,
 };
 pub use akita_zk_verifier::{
     measure_verification, verify_standalone_zk_opening, AkitaZkVerifierBackend,
@@ -49,7 +50,7 @@ where
         relation: &ResidualRelation<E>,
         pad_layout: &PadLayout,
         pad_commitment: &AkitaZkPadCommitment<F>,
-        residual: &AkitaZkResidualCommitment<F, E>,
+        residual: Option<&ResidualCommitment<F, E>>,
         proof: &AkitaZkProof<F, Pcs::Commitment, Pcs::OpeningProof, E>,
         transcript: &mut T,
     ) -> Result<(), ZkError> {
@@ -84,7 +85,7 @@ where
 {
     type Setup = ProfileSetup<F, E, Pcs, D, D1, D2, N, S>;
     type PadCommitment = AkitaZkPadCommitment<F>;
-    type ResidualCommitment = AkitaZkResidualCommitment<F, E>;
+    type ResidualCommitment = Option<ResidualCommitment<F, E>>;
     type Proof = AkitaZkProof<F, Pcs::Commitment, Pcs::OpeningProof, E>;
 
     fn receive_pad_commitment<T: Transcript>(

@@ -8,8 +8,8 @@ pub struct AffineRowLayout {
     pub fp_start: usize,
     ct_h_row: usize,
     pub ad_start: usize,
-    pub xi_a_l1_start: usize,
-    pub xi_a_l2_start: usize,
+    pub xi_res_l1_start: usize,
+    pub xi_res_l2_start: usize,
     pub xi_p_l1_start: usize,
     pub xi_p_l2_start: usize,
     pub xi_d_l1_start: usize,
@@ -35,12 +35,12 @@ impl AffineRowLayout {
         let ad_start = cursor;
         cursor += layout.first_msg_image_len;
 
-        let xi_a_l1_start = cursor;
-        if layout.has_anchor {
+        let xi_res_l1_start = cursor;
+        if layout.has_residual {
             cursor += layout.compression_d1;
         }
-        let xi_a_l2_start = cursor;
-        if layout.has_anchor {
+        let xi_res_l2_start = cursor;
+        if layout.has_residual {
             cursor += layout.compression_d2;
         }
 
@@ -84,8 +84,8 @@ impl AffineRowLayout {
             fp_start,
             ct_h_row,
             ad_start,
-            xi_a_l1_start,
-            xi_a_l2_start,
+            xi_res_l1_start,
+            xi_res_l2_start,
             xi_p_l1_start,
             xi_p_l2_start,
             xi_d_l1_start,
@@ -110,7 +110,7 @@ pub struct AffineBatchWeights<F: Field> {
     pub v_weights: Vec<F>,
     /// Combined weights on `theta[0..63]`.
     pub theta_weights: Vec<F>,
-    /// Combined weights on `u_a` reconstructed image (`xi_{a,1}`) from outer `B_a` equation.
+    /// Combined weights on `u_res` reconstructed image (`xi_{res,1}`) from outer `B_res` equation.
     pub xi_a1_g1_weights: Vec<F>,
     /// Combined weights on `t_p` reconstructed image (`xi_{p,1}`) from `A_p` equation.
     pub xi_p1_g1_weights: Vec<F>,
@@ -150,8 +150,8 @@ pub fn compute_affine_batch_weights<
 >(
     layout: &SigmaWitnessLayout,
     pad_setup: &PadCommitmentSetup<B, F, D1, D2, N>,
-    anchor_setup: Option<&ResidualAnchorSetup<B, D1, D2, N>>,
-    anchor_cm: Option<&ResidualAnchorCommitment<B, F>>,
+    residual_setup: Option<&ResidualCommitmentSetup<B, D1, D2, N>>,
+    residual_cm: Option<&ResidualCommitment<B, F>>,
     pad_cm_payload: &[B],
     cm_t_d_payload: &[B],
     quadratic: &CompiledResidualQuadratic<F>,
@@ -180,13 +180,13 @@ pub fn compute_affine_batch_weights<
     let mut b_eta = F::zero();
     let mut v_weights = vec![F::zero(); layout.v_len];
 
-    // 1. Inner anchor rows: A_a z_w - G_outer z_t_hat - V_fA = 0.
+    // 1. Inner residual rows: A_res z_w - G_outer z_t_hat - V_fA = 0.
     for i in 0..layout.f_a_len {
         v_weights[i] -= eta_w[rows.fa_start + i];
     }
 
-    // 2. Outer anchor rows: B_a (z_t_hat, z_r_a) - V_fB - M_c G_1 xi_{a,1} = 0.
-    let xi_a1_g1_weights = if let Some(a_setup) = anchor_setup {
+    // 2. Outer residual rows: B_res (z_t_hat, z_r_res) - V_fB - M_c G_1 xi_{res,1} = 0.
+    let xi_a1_g1_weights = if let Some(a_setup) = residual_setup {
         let w_fb = &eta_w[rows.fb_start..rows.fb_start + layout.f_b_len];
         for (i, &w) in w_fb.iter().enumerate() {
             v_weights[layout.f_a_len + i] -= w;
@@ -224,9 +224,9 @@ pub fn compute_affine_batch_weights<
     let xi_d1_g1_weights: Vec<F> = w_ad.iter().map(|&w| -w).collect();
 
     // 6-8. Compression chain RHS targets (K_2 xi_2 = cm(...)).
-    if let Some(a_cm) = anchor_cm {
-        let w_a2 = &eta_w[rows.xi_a_l2_start..rows.xi_a_l2_start + layout.compression_d2];
-        for (&w, &c) in w_a2.iter().zip(a_cm.cm_u_a.iter()) {
+    if let Some(a_cm) = residual_cm {
+        let w_a2 = &eta_w[rows.xi_res_l2_start..rows.xi_res_l2_start + layout.compression_d2];
+        for (&w, &c) in w_a2.iter().zip(a_cm.cm_u_res.iter()) {
             b_eta += w.mul_base(c);
         }
     }

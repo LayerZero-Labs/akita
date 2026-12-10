@@ -201,7 +201,7 @@ fn response_terms<
     batch: &AffineBatchWeights<F>,
     layout: &SigmaWitnessLayout,
     pad: &PadCommitmentSetup<B, F, D1, D2, N>,
-    anchor: Option<&ResidualAnchorSetup<B, D1, D2, N>>,
+    residual: Option<&ResidualCommitmentSetup<B, D1, D2, N>>,
     point: &[F],
 ) -> Result<ResponseTerms<F>, AkitaError> {
     let log_d = D.trailing_zeros() as usize;
@@ -240,22 +240,22 @@ fn response_terms<
         }
         Ok(())
     };
-    if let Some(anchor) = anchor {
-        let cols = anchor.cols_a();
+    if let Some(residual) = residual {
+        let cols = residual.block_width();
         let stride = product([cols, D]).ok_or_else(invalid_geometry)?;
-        let block_rows = product([anchor.n_a(), D]).ok_or_else(invalid_geometry)?;
-        for block in 0..anchor.live_blocks() {
+        let block_rows = product([residual.inner_rank(), D]).ok_or_else(invalid_geometry)?;
+        for block in 0..residual.live_blocks() {
             let start = akita_error::checked::mul_add(block, block_rows, rows.fa_start)
                 .ok_or_else(invalid_geometry)?;
             let col = akita_error::checked::mul_add(block, stride, layout.w_k_offset)
                 .ok_or_else(invalid_geometry)?;
-            add_weights(start, anchor.n_a(), col, cols)?;
+            add_weights(start, residual.inner_rank(), col, cols)?;
         }
         add_weights(
             rows.fb_start,
             layout.f_b_len / D,
-            layout.t_hat_a_offset,
-            (layout.t_hat_a_len + layout.r_a_len) / D,
+            layout.t_hat_res_offset,
+            (layout.t_hat_res_len + layout.r_res_len) / D,
         )?;
     }
     let params = pad.params();
@@ -337,24 +337,25 @@ pub fn eval_shared_matrix_terms<
     batch: &AffineBatchWeights<F>,
     layout: &SigmaWitnessLayout,
     pad: &PadCommitmentSetup<B, F, D1, D2, N>,
-    anchor: Option<&ResidualAnchorSetup<B, D1, D2, N>>,
+    residual: Option<&ResidualCommitmentSetup<B, D1, D2, N>>,
     first: &FirstMessageCommitSetup<B, AD, D1, D2, N, S>,
     r_z: &[F],
     r_aux: &[F],
 ) -> Result<Option<(F, F)>, AkitaError> {
     let expanded = pad.expanded();
     if !Arc::ptr_eq(expanded, first.expanded())
-        || anchor.is_some_and(|anchor| {
-            !Arc::ptr_eq(expanded, anchor.expanded()) || anchor.ring_dim() != pad.params().ring_dim
+        || residual.is_some_and(|residual| {
+            !Arc::ptr_eq(expanded, residual.expanded())
+                || residual.ring_dim() != pad.params().ring_dim
         })
     {
         return Ok(None);
     }
 
     let z = match pad.params().ring_dim {
-        128 => response_terms::<B, F, D1, D2, N, 128>(batch, layout, pad, anchor, r_z)?,
-        256 => response_terms::<B, F, D1, D2, N, 256>(batch, layout, pad, anchor, r_z)?,
-        512 => response_terms::<B, F, D1, D2, N, 512>(batch, layout, pad, anchor, r_z)?,
+        128 => response_terms::<B, F, D1, D2, N, 128>(batch, layout, pad, residual, r_z)?,
+        256 => response_terms::<B, F, D1, D2, N, 256>(batch, layout, pad, residual, r_z)?,
+        512 => response_terms::<B, F, D1, D2, N, 512>(batch, layout, pad, residual, r_z)?,
         _ => return Err(invalid_geometry()),
     };
     let rows = batch.rows;
@@ -381,12 +382,12 @@ pub fn eval_shared_matrix_terms<
             )?);
             Ok(())
         };
-    if let Some(anchor) = anchor {
+    if let Some(residual) = residual {
         add_chain(
-            anchor.u_a_compression(),
-            layout.xi_a_offset,
-            rows.xi_a_l1_start,
-            rows.xi_a_l2_start,
+            residual.u_res_compression(),
+            layout.xi_res_offset,
+            rows.xi_res_l1_start,
+            rows.xi_res_l2_start,
         )?;
     }
     add_chain(

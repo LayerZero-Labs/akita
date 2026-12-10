@@ -41,22 +41,23 @@ pub fn apply_linear_map_n_i32<
 >(
     v_full: &[i32],
     layout: &SigmaWitnessLayout,
-    anchor: Option<&ResidualAnchorSetup<F, D1, D2, N>>,
+    residual: Option<&ResidualCommitmentSetup<F, D1, D2, N>>,
     pad_setup: &PadCommitmentSetup<F, E, D1, D2, N>,
 ) -> Result<Vec<F>, AkitaError> {
     let mut f = SecretFields::new(Vec::with_capacity(
         layout.f_a_len + layout.f_b_len + layout.f_p_len,
     ));
-    if let Some(a) = anchor {
-        let block_w_len = a.cols_a() * a.ring_dim();
-        let block_t_len = a.n_a() * a.outer_digits() * a.ring_dim();
-        let image_len = a.n_a() * a.ring_dim();
+    if let Some(a) = residual {
+        let block_w_len = a.block_width() * a.ring_dim();
+        let block_t_len = a.inner_rank() * a.outer_digits() * a.ring_dim();
+        let image_len = a.inner_rank() * a.ring_dim();
         f.resize(layout.f_a_len, F::zero());
         let apply_block = |(blk, dst): (usize, &mut [F])| -> Result<(), AkitaError> {
             let w_start = layout.w_k_offset + blk * block_w_len;
-            let t_start = layout.t_hat_a_offset + blk * block_t_len;
-            let aw =
-                SecretFields::new(a.apply_a_a_block_i32(&v_full[w_start..w_start + block_w_len])?);
+            let t_start = layout.t_hat_res_offset + blk * block_t_len;
+            let aw = SecretFields::new(
+                a.apply_a_res_block_i32(&v_full[w_start..w_start + block_w_len])?,
+            );
             let gt = SecretFields::new(
                 a.apply_g_outer_block_i32(&v_full[t_start..t_start + block_t_len])?,
             );
@@ -81,8 +82,8 @@ pub fn apply_linear_map_n_i32<
             .enumerate()
             .try_for_each(apply_block)?;
 
-        let b_input = &v_full[layout.t_hat_a_offset..layout.pad_offset];
-        let b_out = SecretFields::new(a.apply_b_a_i32(b_input)?);
+        let b_input = &v_full[layout.t_hat_res_offset..layout.pad_offset];
+        let b_out = SecretFields::new(a.apply_b_res_i32(b_input)?);
         f.extend_from_slice(&b_out);
     }
     let v_p = &v_full[layout.pad_offset..layout.pad_offset + layout.pad_len];
@@ -189,9 +190,9 @@ pub fn prove_sigma<
     relation: &ResidualRelation<E>,
     pad_setup: &PadCommitmentSetup<F, E, D1, D2, N>,
     pad_opening: &PadOpening<F, E>,
-    anchor_setup: Option<&ResidualAnchorSetup<F, D1, D2, N>>,
-    anchor_commitment: Option<&ResidualAnchorCommitment<F, E>>,
-    anchor_witness: Option<&ResidualAnchorWitness<F>>,
+    residual_setup: Option<&ResidualCommitmentSetup<F, D1, D2, N>>,
+    residual_commitment: Option<&ResidualCommitment<F, E>>,
+    residual_witness: Option<&ResidualWitness<F>>,
     first_msg_setup: &FirstMessageCommitSetup<F, D, D1, D2, N, S>,
     layout: &SigmaWitnessLayout,
     params: &SigmaParams,
@@ -204,10 +205,10 @@ where
     T: FieldTranscript<E> + ProverTranscript,
     R: RngCore + CryptoRng,
 {
-    let has_anchor = anchor_setup.is_some();
-    if has_anchor != anchor_commitment.is_some() || has_anchor != anchor_witness.is_some() {
+    let has_residual = residual_setup.is_some();
+    if has_residual != residual_commitment.is_some() || has_residual != residual_witness.is_some() {
         return Err(AkitaZkProverError::InvalidParameters(
-            "anchor setup, commitment, and witness presence must match".into(),
+            "residual setup, commitment, and witness presence must match".into(),
         ));
     }
     if !(1..=DEFAULT_MAX_SIGMA_ATTEMPTS).contains(&params.max_attempts) {
@@ -232,14 +233,14 @@ where
     let rho = transcript
         .challenge_vector(ell)
         .map_err(|_| AkitaError::InvalidProof)?;
-    let quadratic = CompiledResidualQuadratic::compile(relation, pad_setup, has_anchor, &rho)?;
+    let quadratic = CompiledResidualQuadratic::compile(relation, pad_setup, has_residual, &rho)?;
 
     let zero_r64 = CyclotomicRing::<E, CHALLENGE_RING_DIM>::zero();
-    let (s_i8, xs_one, ys_one, h_ring, l_s_ring, _anchor_mle_s, valid_relation) =
+    let (s_i8, xs_one, ys_one, h_ring, l_s_ring, _residual_mle_s, valid_relation) =
         run_secret(|| -> Result<_, AkitaZkProverError> {
             // Assemble the exact full residual witness s (in i8 and i32 forms).
             let mut s_i8 = Zeroizing::new(vec![0i8; layout.n_z]);
-            if let (Some(a_setup), Some(a_wit)) = (anchor_setup, anchor_witness) {
+            if let (Some(a_setup), Some(a_wit)) = (residual_setup, residual_witness) {
                 if a_wit.w_k.len() != a_setup.w_k_len() {
                     return Err(AkitaError::InvalidSize {
                         expected: a_setup.w_k_len(),
@@ -247,26 +248,26 @@ where
                     }
                     .into());
                 }
-                if a_wit.t_hat_a.len() != a_setup.t_hat_a_len() {
+                if a_wit.t_hat_res.len() != a_setup.t_hat_res_len() {
                     return Err(AkitaError::InvalidSize {
-                        expected: a_setup.t_hat_a_len(),
-                        actual: a_wit.t_hat_a.len(),
+                        expected: a_setup.t_hat_res_len(),
+                        actual: a_wit.t_hat_res.len(),
                     }
                     .into());
                 }
-                if a_wit.r_a.len() != a_setup.r_a_len() {
+                if a_wit.r_res.len() != a_setup.r_res_len() {
                     return Err(AkitaError::InvalidSize {
-                        expected: a_setup.r_a_len(),
-                        actual: a_wit.r_a.len(),
+                        expected: a_setup.r_res_len(),
+                        actual: a_wit.r_res.len(),
                     }
                     .into());
                 }
                 s_i8[layout.w_k_offset..layout.w_k_offset + a_wit.w_k.len()]
                     .copy_from_slice(&a_wit.w_k);
-                s_i8[layout.t_hat_a_offset..layout.t_hat_a_offset + a_wit.t_hat_a.len()]
-                    .copy_from_slice(&a_wit.t_hat_a);
-                s_i8[layout.r_a_offset..layout.r_a_offset + a_wit.r_a.len()]
-                    .copy_from_slice(&a_wit.r_a);
+                s_i8[layout.t_hat_res_offset..layout.t_hat_res_offset + a_wit.t_hat_res.len()]
+                    .copy_from_slice(&a_wit.t_hat_res);
+                s_i8[layout.r_res_offset..layout.r_res_offset + a_wit.r_res.len()]
+                    .copy_from_slice(&a_wit.r_res);
             }
             s_i8[layout.pad_offset..layout.pad_offset + layout.pad_len]
                 .copy_from_slice(pad_opening.witness_digits());
@@ -276,8 +277,8 @@ where
             // Precompute witness-only R_64 quantities ONCE before the attempt loop:
             //   h = Q_mu(1, s), L s = L r_p, X_p(1, s), Y_p(1, s).
             let one_r64 = CyclotomicRing::<E, CHALLENGE_RING_DIM>::one();
-            let anchor_mle_s = SecretRing(match (anchor_setup, anchor_commitment) {
-                (Some(a_setup), Some(a_cm)) => eval_anchor_mle_r64_i32(
+            let residual_mle_s = SecretRing(match (residual_setup, residual_commitment) {
+                (Some(a_setup), Some(a_cm)) => eval_residual_mle_r64_i32(
                     a_setup,
                     &a_cm.eval_point_htl,
                     &s_i32[..layout.w_k_padded_len],
@@ -297,14 +298,14 @@ where
                 }),
             );
             for pair in &quadratic.product_pairs {
-                let (x_s, y_s) = eval_pair_xy_r64(pair, one_r64, anchor_mle_s.0, &pads_s);
+                let (x_s, y_s) = eval_pair_xy_r64(pair, one_r64, residual_mle_s.0, &pads_s);
                 let prod = SecretRing(super::ring::mul_r64(x_s, y_s));
                 h_ring.0 +=
                     CyclotomicRing::from_coefficients(prod.0.coefficients().map(|v| v * pair.mu));
                 xs_one.0.push(x_s);
                 ys_one.0.push(y_s);
             }
-            h_ring.0 += eval_lambda_tot_r64(&quadratic, anchor_mle_s.0, &pads_s);
+            h_ring.0 += eval_lambda_tot_r64(&quadratic, residual_mle_s.0, &pads_s);
 
             let valid_relation = h_ring.0.coefficients()[0].is_zero();
             let l_s_ring = SecretRing(CyclotomicRing::<E, CHALLENGE_RING_DIM>::from_coefficients(
@@ -316,7 +317,7 @@ where
                 ys_one,
                 h_ring,
                 l_s_ring,
-                anchor_mle_s,
+                residual_mle_s,
                 valid_relation,
             ))
         })
@@ -393,7 +394,7 @@ where
             #[cfg_attr(feature = "parallel", allow(unused_mut))]
             let mut linear = || {
                 let start = Instant::now();
-                let out = apply_linear_map_n_i32(y_full, layout, anchor_setup, pad_setup)
+                let out = apply_linear_map_n_i32(y_full, layout, residual_setup, pad_setup)
                     .map(SecretFields::new);
                 *map_ns += start.elapsed().as_nanos() as u64;
                 out
@@ -406,8 +407,8 @@ where
                 let l_y_ring = CyclotomicRing::<E, CHALLENGE_RING_DIM>::from_coefficients(
                     pad_setup.apply_l_i32(y_salt)?,
                 );
-                let anchor_mle_y = SecretRing(match (anchor_setup, anchor_commitment) {
-                    (Some(a_setup), Some(a_cm)) => eval_anchor_mle_r64_i32(
+                let residual_mle_y = SecretRing(match (residual_setup, residual_commitment) {
+                    (Some(a_setup), Some(a_cm)) => eval_residual_mle_r64_i32(
                         a_setup,
                         &a_cm.eval_point_htl,
                         &y_full[..layout.w_k_padded_len],
@@ -422,7 +423,7 @@ where
                 let mut xs = SecretRings(Vec::with_capacity(quadratic.product_pairs.len()));
                 let mut ys = SecretRings(Vec::with_capacity(quadratic.product_pairs.len()));
                 for (idx, pair) in quadratic.product_pairs.iter().enumerate() {
-                    let (x_y, y_y) = eval_pair_xy_r64(pair, zero_r64, anchor_mle_y.0, &pads_y);
+                    let (x_y, y_y) = eval_pair_xy_r64(pair, zero_r64, residual_mle_y.0, &pads_y);
                     let x_y = SecretRing(x_y);
                     let y_y = SecretRing(y_y);
                     let q0_term = SecretRing(super::ring::mul_r64(x_y.0, y_y.0));
@@ -439,17 +440,17 @@ where
                     xs.0.push(x_y.0);
                     ys.0.push(y_y.0);
                 }
-                e1_ring.0 += eval_lambda_tot_r64(&quadratic, anchor_mle_y.0, &pads_y);
+                e1_ring.0 += eval_lambda_tot_r64(&quadratic, residual_mle_y.0, &pads_y);
                 *quadratic_ns += start.elapsed().as_nanos() as u64;
 
-                Ok((e0_ring, e1_ring, anchor_mle_y, xs, ys))
+                Ok((e0_ring, e1_ring, residual_mle_y, xs, ys))
             };
             #[cfg(feature = "parallel")]
             let (f, e) = rayon::join(linear, quadratic_terms);
             #[cfg(not(feature = "parallel"))]
             let (f, e) = (linear(), quadratic_terms());
             let f = f?;
-            let (e0_ring, e1_ring, anchor_mle_y, xs, ys) = e?;
+            let (e0_ring, e1_ring, residual_mle_y, xs, ys) = e?;
 
             // 3. Form V = (f, E_0, E_1, h), Bin(V), the sliced image t_D, and cm(t_D).
             let mut v_first_msg = SecretFields::new(Vec::with_capacity(layout.v_len));
@@ -477,7 +478,7 @@ where
                     e1_ring,
                     v_first_msg,
                     Zeroizing::new(compressed_d.witness),
-                    anchor_mle_y,
+                    residual_mle_y,
                     xs,
                     ys,
                 ),
@@ -542,7 +543,7 @@ where
                 _e1_ring,
                 v_first_msg,
                 compression_witness,
-                _anchor_mle_y,
+                _residual_mle_y,
                 mut xs,
                 mut ys,
             ) = attempt_secrets;
@@ -561,15 +562,15 @@ where
                 }));
             let positions = core::array::from_fn::<_, CHALLENGE_RING_DIM, _>(|pos| pos as u8);
             shift_full.fill(0);
-            let (anchor_digits, pad_digits) = s_i8.split_at(layout.pad_offset);
-            let (anchor_shift, pad_shift) = shift_full.split_at_mut(layout.pad_offset);
-            if let Some(a_setup) = anchor_setup {
+            let (residual_digits, pad_digits) = s_i8.split_at(layout.pad_offset);
+            let (residual_shift, pad_shift) = shift_full.split_at_mut(layout.pad_offset);
+            if let Some(a_setup) = residual_setup {
                 super::ring::mul_challenge_into::<true>(
                     &positions,
                     &*coefficients,
                     a_setup.ring_dim(),
-                    anchor_digits,
-                    anchor_shift,
+                    residual_digits,
+                    residual_shift,
                 );
             }
             super::ring::mul_challenge_into::<true>(
@@ -628,7 +629,7 @@ where
             //   sum_p mu_p [X_p(c, z)](X) [Y_p(c, z)](X) = [H_{z, aux}](X) + (X^64 + 1) theta(X).
             let c_ring = sparse_challenge_to_ring::<E>(&challenge);
             let mut unreduced_lhs = SecretFields::new([E::zero(); 2 * CHALLENGE_RING_DIM - 1]);
-            // Each pair is R_64-linear in (u, v), including the anchor MLE.
+            // Each pair is R_64-linear in (u, v), including the residual MLE.
             // Reuse its evaluations on (0, y) and (1, s) for (c, y + c s).
             for (idx, pair) in quadratic.product_pairs.iter().enumerate() {
                 let x_z = &mut xs.0[idx];
@@ -651,7 +652,7 @@ where
             // Debug sanity check: verify [LHS mod (X^64 + 1)] == H_{z, aux}!
             #[cfg(debug_assertions)]
             {
-                let anchor_mle_z = SecretRing(_anchor_mle_y.0 + c_ring * _anchor_mle_s.0);
+                let residual_mle_z = SecretRing(_residual_mle_y.0 + c_ring * _residual_mle_s.0);
                 let pads_z =
                     PadRingValues::new(pad_setup, &z[layout.pad_offset..][..layout.pad_len]);
                 let mut reduced_lhs = SecretFields::new([E::zero(); CHALLENGE_RING_DIM]);
@@ -663,7 +664,7 @@ where
                 let l_z = CyclotomicRing::<E, CHALLENGE_RING_DIM>::from_coefficients(
                     pad_setup.apply_l_i32(z_salt)?,
                 );
-                let lam_z = eval_lambda_tot_r64(&quadratic, anchor_mle_z.0, &pads_z);
+                let lam_z = eval_lambda_tot_r64(&quadratic, residual_mle_z.0, &pads_z);
                 let c_sq = c_ring * c_ring;
                 let kappa_c_sq = CyclotomicRing::from_coefficients(
                     c_sq.coefficients().map(|v| v * quadratic.kappa_const),
@@ -681,7 +682,7 @@ where
                 debug_assert_eq!(mismatch, 0, "ring-product identity failed on accepted z!");
             }
 
-            // Pack Group 1 ([aux]) = Bin(V) || Bin(theta) || xi_a || xi_p || xi_D (all in {-1, 0}).
+            // Pack Group 1 ([aux]) = Bin(V) || Bin(theta) || xi_res || xi_p || xi_D (all in {-1, 0}).
             let theta_base = SecretFields::new(
                 theta
                     .iter()
@@ -692,8 +693,8 @@ where
             let mut aux = Zeroizing::new(Vec::with_capacity(layout.n_aux));
             aux.extend_from_slice(&bin_v);
             aux.extend_from_slice(&bin_theta);
-            if let Some(a_wit) = anchor_witness {
-                aux.extend_from_slice(&a_wit.u_a_compression_witness);
+            if let Some(a_wit) = residual_witness {
+                aux.extend_from_slice(&a_wit.u_res_compression_witness);
             }
             aux.extend_from_slice(&pad_opening.compressed().witness);
             aux.extend_from_slice(&compression_witness);

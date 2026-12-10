@@ -89,8 +89,8 @@ fn akita_zk_backend_e2e_d256_and_d512_real_akita_completion() {
                 &prover_setup,
                 &relation,
                 pads,
-                &AkitaZkResidualCommitment::pad_only(),
-                &AkitaZkResidualWitness::pad_only(),
+                &None,
+                &None,
                 &mut p_tr,
                 &mut rng,
             )
@@ -116,7 +116,7 @@ fn akita_zk_backend_e2e_d256_and_d512_real_akita_completion() {
                 &verifier_setup,
                 &relation,
                 session,
-                &AkitaZkResidualCommitment::pad_only(),
+                &None,
                 &proof,
                 &mut v_tr,
             )

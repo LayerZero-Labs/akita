@@ -3,7 +3,7 @@
 use crate::{receive_pad_commitment, verify_completion, verify_sigma_transcript};
 use akita_algebra::Field;
 use akita_verifier::ResidualClaim;
-use akita_zk_common::{AkitaZkPadCommitment, CompletionPcsVerifier, ResidualAnchorCommitment};
+use akita_zk_common::{AkitaZkPadCommitment, CompletionPcsVerifier, ResidualCommitment};
 use core::marker::PhantomData;
 use jolt_transcript::CheckedTranscript;
 use jolt_zk::masking::{CommittedPadsView, FinishedMaskedSession, ZkBackend};
@@ -23,11 +23,11 @@ pub use standalone::{
 /// Convert the checked claim at the masked cut into the tail statement.
 pub fn residual_commitment_from_claim<F: Field, E: Field>(
     claim: &ResidualClaim<E, F>,
-) -> AkitaZkResidualCommitment<F, E> {
-    AkitaZkResidualCommitment::with_anchor(ResidualAnchorCommitment {
-        cm_u_a: claim.commitment().to_vec(),
+) -> ResidualCommitment<F, E> {
+    ResidualCommitment {
+        cm_u_res: claim.commitment().to_vec(),
         eval_point_htl: claim.point().as_slice().to_vec(),
-    })
+    }
 }
 
 /// Zero-sized Whiteout Option A ZK backend implementing [`ZkBackend`] over [`AkitaZkField`], parameterized by the
@@ -38,7 +38,7 @@ pub fn residual_commitment_from_claim<F: Field, E: Field>(
 ///
 /// ```compile_fail,E0277
 /// use akita_zk_verifier::AkitaZkVerifierBackend;
-/// use akita_zk_common::{AkitaZkProof, AkitaZkResidualCommitment, AkitaZkSetup};
+/// use akita_zk_common::{AkitaZkProof, ResidualCommitment, AkitaZkSetup};
 /// use akita_zk_common::{AkitaCompletionCommitment, AkitaCompletionProof, CompletionAux2};
 /// use akita_zk_verifier::AkitaCompletionVerifier;
 /// use jolt_field::Prime128Offset6A23801F as F;
@@ -51,7 +51,7 @@ pub fn residual_commitment_from_claim<F: Field, E: Field>(
 ///     setup: &AkitaZkSetup<akita_zk_common::Q128Profile, AkitaCompletionVerifier<CompletionAux2>>,
 ///     relation: &ResidualRelation<F>,
 ///     session: MaskedSession<'_, F, <B as ZkBackend<F>>::PadCommitment>,
-///     residual: &AkitaZkResidualCommitment<F>,
+///     residual: &Option<ResidualCommitment<F>>,
 ///     proof: &AkitaZkProof<F, AkitaCompletionCommitment, AkitaCompletionProof>,
 ///     tr: &mut ShapeTranscript<Keccak>,
 /// ) {
@@ -85,7 +85,7 @@ where
         relation: &ResidualRelation<E>,
         pad_layout: &PadLayout,
         pad_commitment: &AkitaZkPadCommitment<F>,
-        residual: &AkitaZkResidualCommitment<F, E>,
+        residual_commitment: Option<&ResidualCommitment<F, E>>,
         proof: &AkitaZkProof<F, Pcs::Commitment, Pcs::OpeningProof, E>,
         transcript: &mut T,
     ) -> Result<(), ZkError>
@@ -102,16 +102,16 @@ where
                 reason: "compressed pad commitment length mismatch",
             });
         }
-        let has_anchor = setup.anchor_setup().is_some();
-        if residual.anchor.is_some() != has_anchor {
+        let has_residual = setup.residual_setup().is_some();
+        if residual_commitment.is_some() != has_residual {
             return Err(ZkError::InvalidRelation {
-                reason: "residual commitment anchor presence disagrees with setup",
+                reason: "residual commitment presence disagrees with setup",
             });
         }
-        if let Some(anchor_cm) = &residual.anchor {
-            if anchor_cm.cm_u_a.len() != D2 {
+        if let Some(residual_cm) = residual_commitment {
+            if residual_cm.cm_u_res.len() != D2 {
                 return Err(ZkError::InvalidRelation {
-                    reason: "compressed residual anchor commitment length mismatch",
+                    reason: "compressed residual commitment length mismatch",
                 });
             }
         }
@@ -121,13 +121,13 @@ where
             &setup.pad_setup().seed(),
             setup.sigma_params().alpha,
             &pad_commitment.payload,
-            residual.anchor.as_ref(),
+            residual_commitment,
         );
         let sigma_timer = telemetry::VerifyTimer::start(|t| &mut t.sigma_verify);
         let v_sigma = verify_sigma_transcript(
             relation,
             setup.pad_setup(),
-            has_anchor,
+            has_residual,
             &proof.sigma,
             transcript,
         )?;
@@ -139,8 +139,8 @@ where
             &proof.sigma.cm_t_d,
             setup.pad_setup(),
             &pad_commitment.payload,
-            setup.anchor_setup(),
-            residual.anchor.as_ref(),
+            setup.residual_setup(),
+            residual_commitment,
             setup.first_msg_setup(),
             setup.layout(),
             setup.sigma_params(),
@@ -172,7 +172,7 @@ where
 {
     type Setup = ProfileSetup<F, E, Pcs, D, D1, D2, N, S>;
     type PadCommitment = AkitaZkPadCommitment<F>;
-    type ResidualCommitment = AkitaZkResidualCommitment<F, E>;
+    type ResidualCommitment = Option<ResidualCommitment<F, E>>;
     type Proof = AkitaZkProof<F, Pcs::Commitment, Pcs::OpeningProof, E>;
 
     fn receive_pad_commitment<T: Transcript>(
@@ -197,7 +197,7 @@ where
             relation,
             session.pads().layout(),
             session.pads().commitment(),
-            residual,
+            residual.as_ref(),
             proof,
             transcript,
         )

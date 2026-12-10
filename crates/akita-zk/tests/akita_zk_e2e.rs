@@ -6,7 +6,7 @@
 //! 2. Full standalone Akita ZK polynomial opening (`count_masked_prefix` ->
 //!    `commit_pads` -> `prove_masked_prefix` -> `AkitaZkBackend::prove` ->
 //!    `verify_masked_prefix` -> `AkitaZkBackend::verify`) with real 2-level
-//!    binary `cm(u_a)` compression and real clear Akita completion.
+//!    binary `cm(u_res)` compression and real clear Akita completion.
 //! 3. Exhaustive tampering & soundness tests verifying every single check rejects.
 //! 4. Statistical-independence zero-knowledge test comparing two completely
 //!    different witnesses (`w_0 != w_1`) on the same statement shape.
@@ -33,11 +33,10 @@ use akita_types::{
     PolynomialGroupClaims,
 };
 use akita_zk::backend::{
-    prove_standalone_zk_opening, verify_standalone_zk_opening, AkitaZkBackend,
-    AkitaZkResidualCommitment, AkitaZkResidualWitness, AkitaZkSetup,
+    prove_standalone_zk_opening, verify_standalone_zk_opening, AkitaZkBackend, AkitaZkSetup,
 };
 use akita_zk::sigma::{
-    prove_sigma, FirstMessageCommitSetup, ResidualAnchorSetup, SigmaParams, SigmaWitnessLayout,
+    prove_sigma, FirstMessageCommitSetup, ResidualCommitmentSetup, SigmaParams, SigmaWitnessLayout,
     FIRST_MSG_SLICES,
 };
 use akita_zk::sumcheck::{prove_fused_sumcheck, FusedSumcheckInstance, FUSED_SUMCHECK_POW_BITS};

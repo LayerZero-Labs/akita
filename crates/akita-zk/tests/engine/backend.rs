@@ -9,9 +9,9 @@ use jolt_zk::masking::{AffineRow, PadIndex, PadLayout, ResidualRelation};
 use spongefish::Encoding;
 
 #[test]
-fn standalone_sigma_transcript_rejects_anchor_mutations() {
+fn standalone_sigma_transcript_rejects_residual_mutations() {
     type F = AkitaZkField;
-    let domain = b"akita-zk-anchor-binding";
+    let domain = b"akita-zk-residual-binding";
     let layout = PadLayout::new(1, 0).unwrap();
     let pad_setup = PadCommitmentSetup::<F>::for_layout([0; 32], 128, 3, &layout).unwrap();
     let mut relation = ResidualRelation::new(layout, 1);
@@ -20,13 +20,13 @@ fn standalone_sigma_transcript_rejects_anchor_mutations() {
         .push(AffineRow::masked(F::one(), PadIndex(0)));
 
     let pad_payload = [F::one(); COMPRESSED_PAYLOAD_LEN];
-    let anchor = ResidualAnchorCommitment {
-        cm_u_a: vec![F::one(); COMPRESSED_PAYLOAD_LEN],
+    let residual = ResidualCommitment {
+        cm_u_res: vec![F::one(); COMPRESSED_PAYLOAD_LEN],
         eval_point_htl: vec![F::zero()],
     };
-    let mut bad_cm = anchor.clone();
-    bad_cm.cm_u_a[0] += F::one();
-    let mut bad_point = anchor.clone();
+    let mut bad_cm = residual.clone();
+    bad_cm.cm_u_res[0] += F::one();
+    let mut bad_point = residual.clone();
     bad_point.eval_point_htl[0] += F::one();
 
     let ell = compute_aggregation_ell(&relation, 0).unwrap();
@@ -36,7 +36,7 @@ fn standalone_sigma_transcript_rejects_anchor_mutations() {
         &pad_setup.seed(),
         16.0,
         &pad_payload,
-        Some(&anchor),
+        Some(&residual),
     );
     prover.append_bytes(SIGMA_TRANSCRIPT_DOMAIN);
     let rho_pow_nonce = prover.public_grind(aggregation_rho_pow_bits(ell)).unwrap();
@@ -44,20 +44,20 @@ fn standalone_sigma_transcript_rejects_anchor_mutations() {
     let cm_t_d = vec![F::zero(); COMPRESSED_PAYLOAD_LEN];
     prover.append_values(&cm_t_d);
 
-    let verify = |anchor, message: &SigmaProofMessage<F>| {
+    let verify = |residual, message: &SigmaProofMessage<F>| {
         let mut verifier = new_verifier_channel(domain, &[]);
         absorb_sigma_statement(
             &mut verifier,
             &pad_setup.seed(),
             16.0,
             &pad_payload,
-            Some(anchor),
+            Some(residual),
         );
         verify_sigma_transcript(&relation, &pad_setup, true, message, &mut verifier)
     };
 
     // Use the accepted nonce of an honest transcript and check both
-    // authenticated anchor components independently.
+    // authenticated residual components independently.
     let oracle = prover.verifier_message_oracle();
     let tape_size = <F as jolt_transcript::ChallengeCodec>::challenge_bytes(3).unwrap();
     let mut tape = vec![0; tape_size];
@@ -76,7 +76,7 @@ fn standalone_sigma_transcript_rejects_anchor_mutations() {
             cm_t_d: cm_t_d.clone(),
             attempt_nonce,
         };
-        assert!(verify(&anchor, &message).is_ok());
+        assert!(verify(&residual, &message).is_ok());
         verify(&bad_cm, &message).is_err() && verify(&bad_point, &message).is_err()
     });
     assert!(

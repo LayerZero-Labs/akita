@@ -50,16 +50,8 @@ fn q64_ext2_real_pcs_pad_only_alpha_13_and_16() {
                 .affine
                 .push(AffineRow::masked(pads.pads()[0], PadIndex(0)));
             pads.mask(&[E::zero()]).unwrap();
-            let proof = Backend::prove(
-                &prover,
-                &relation,
-                pads,
-                &AkitaZkResidualCommitment::pad_only(),
-                &AkitaZkResidualWitness::pad_only(),
-                &mut tr,
-                &mut rng,
-            )
-            .unwrap();
+            let proof =
+                Backend::prove(&prover, &relation, pads, &None, &None, &mut tr, &mut rng).unwrap();
             let verify = |seed: [u8; 32], sigma: SigmaParams, proof: &_| {
                 let setup = AkitaZkSetup::<Q64Ext2Profile, _>::new_verifier_only(
                     seed.into(),
@@ -82,7 +74,7 @@ fn q64_ext2_real_pcs_pad_only_alpha_13_and_16() {
                         pads: view,
                         tape: MaskedReader::new(&tape),
                     },
-                    &AkitaZkResidualCommitment::pad_only(),
+                    &None,
                     proof,
                     &mut vt,
                 )

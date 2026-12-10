@@ -1,6 +1,6 @@
 //! Public Akita ZK statement, proof, and setup types.
 
-use crate::{AkitaZkPadCommitment, CompletionProof, ResidualAnchorCommitment, SigmaProofMessage};
+use crate::{AkitaZkPadCommitment, CompletionProof, ResidualCommitment, SigmaProofMessage};
 use akita_algebra::{CanonicalEncoding, Field};
 use jolt_field::Prime128Offset6A23801F;
 use jolt_transcript::FieldTranscript;
@@ -12,29 +12,6 @@ pub use setup::{required_zk_shared_matrix_elements, AkitaZkSetup, ProfileSetup};
 /// Production 128-bit field for Akita ZK.
 pub type AkitaZkField = Prime128Offset6A23801F;
 
-/// Public residual commitment handed into the prover and verifier.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AkitaZkResidualCommitment<F, E = F> {
-    /// Optional Akita cut-level anchor claim (`None` for pad-only residual relations).
-    pub anchor: Option<ResidualAnchorCommitment<F, E>>,
-}
-
-impl<F, E> AkitaZkResidualCommitment<F, E> {
-    /// Pad-only residual statement (no Akita cut-level anchor, `relation.num_witness == 0`).
-    #[must_use]
-    pub const fn pad_only() -> Self {
-        Self { anchor: None }
-    }
-
-    /// Residual statement carrying an Akita cut-level anchor claim.
-    #[must_use]
-    pub fn with_anchor(anchor: ResidualAnchorCommitment<F, E>) -> Self {
-        Self {
-            anchor: Some(anchor),
-        }
-    }
-}
-
 /// Complete serialized Whiteout residual proof (`\Sigma`-protocol + two-group clear completion).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AkitaZkProof<F, C, P, E = F> {
@@ -44,7 +21,7 @@ pub struct AkitaZkProof<F, C, P, E = F> {
     pub completion: CompletionProof<E, C, P>,
 }
 
-/// Bind the pad payload and optional cut-level anchor to the Σ transcript.
+/// Bind the pad payload and optional cut-level residual to the Σ transcript.
 pub fn absorb_sigma_statement<
     F: Field + CanonicalEncoding + spongefish::Encoding,
     E: spongefish::Encoding,
@@ -53,14 +30,14 @@ pub fn absorb_sigma_statement<
     setup_seed: &[u8; 32],
     alpha: f64,
     pad_payload: &[F],
-    anchor: Option<&ResidualAnchorCommitment<F, E>>,
+    residual: Option<&ResidualCommitment<F, E>>,
 ) {
     transcript.append(setup_seed);
     transcript.append(&alpha.to_bits().to_le_bytes());
     transcript.append_values(pad_payload);
-    if let Some(anchor) = anchor {
-        transcript.append_values(&anchor.cm_u_a);
-        transcript.append_values(&anchor.eval_point_htl);
+    if let Some(residual) = residual {
+        transcript.append_values(&residual.cm_u_res);
+        transcript.append_values(&residual.eval_point_htl);
     }
 }
 

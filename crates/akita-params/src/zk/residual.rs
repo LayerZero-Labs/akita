@@ -18,9 +18,9 @@ pub struct ResidualGeometry {
     /// (`witness_log_basis` of the cut level).
     pub witness_log_basis: u32,
     /// The residual commitment to `w_k`: the cut successor's own group. Its
-    /// inner digits `t̂_a` are `profile.outer.digits`.
+    /// inner digits `t_hat_res` are `profile.outer.digits`.
     pub profile: GroupCommitPhaseParams,
-    /// Base-two logarithm of `r_a`'s alphabet: the cut successor's open basis
+    /// Base-two logarithm of `r_res`'s alphabet: the cut successor's open basis
     /// ([`RESIDUAL_RANDOMNESS_LOG_BASIS`](super::RESIDUAL_RANDOMNESS_LOG_BASIS)
     /// after admission).
     pub randomness_log_basis: u32,
@@ -91,7 +91,7 @@ impl ResidualGeometry {
         })
     }
 
-    /// Coefficients of `u_a`, the residual commitment's outer image.
+    /// Coefficients of `u_res`, the residual commitment's outer image.
     ///
     /// # Errors
     ///

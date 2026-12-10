@@ -107,7 +107,7 @@ pub struct AkitaZkL2Plan {
     /// Certified 169-bit $\ell_2$ Module-SIS output rank for `A_p` (`>= 2`).
     pub rank_p: usize,
     /// LHL hiding randomness columns per outer slice of `B_a`.
-    pub anchor_salt_columns: usize,
+    pub residual_blinding_cols: usize,
     /// LHL hiding randomness columns of `A_p` (hiding `A_p` image plus 64-coeff row `L`).
     pub pad_salt_columns: usize,
     /// Total private scalar coordinates `N_priv` in `[z]`.
@@ -267,7 +267,7 @@ fn solve_for_dimension(input: &AkitaZkL2Input, d: usize) -> Result<AkitaZkL2Plan
     let mut final_state = None;
 
     for _ in 0..MAX_FIXED_POINT_ITERS {
-        let anchor_salt_columns = hiding_randomness_columns(
+        let residual_blinding_cols = hiding_randomness_columns(
             HiddenImage {
                 rows: rank_b,
                 ring_dim: d,
@@ -288,7 +288,7 @@ fn solve_for_dimension(input: &AkitaZkL2Input, d: usize) -> Result<AkitaZkL2Plan
 
         let a_salt_cells = input
             .outer_slices
-            .checked_mul(anchor_salt_columns)
+            .checked_mul(residual_blinding_cols)
             .and_then(|v| v.checked_mul(d))
             .ok_or_else(overflow)?;
         let p_salt_cells = pad_salt_columns.checked_mul(d).ok_or_else(overflow)?;
@@ -438,7 +438,7 @@ fn solve_for_dimension(input: &AkitaZkL2Input, d: usize) -> Result<AkitaZkL2Plan
         if (new_rank_a, new_rank_b, new_rank_p) == (rank_a, rank_b, rank_p) {
             converged = true;
             final_state = Some((
-                anchor_salt_columns,
+                residual_blinding_cols,
                 pad_salt_columns,
                 n_priv,
                 n_pub,
@@ -463,7 +463,7 @@ fn solve_for_dimension(input: &AkitaZkL2Input, d: usize) -> Result<AkitaZkL2Plan
         )));
     }
     let (
-        anchor_salt_columns,
+        residual_blinding_cols,
         pad_salt_columns,
         n_priv,
         n_pub,
@@ -500,7 +500,7 @@ fn solve_for_dimension(input: &AkitaZkL2Input, d: usize) -> Result<AkitaZkL2Plan
         rank_a,
         rank_b,
         rank_p,
-        anchor_salt_columns,
+        residual_blinding_cols,
         pad_salt_columns,
         n_priv,
         n_pub,

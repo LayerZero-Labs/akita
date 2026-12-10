@@ -571,7 +571,7 @@ pub fn find_schedule_for_test_relation_mode(
 /// [`akita_params::zk::hiding_randomness_columns`], and admits only the
 /// ℓ∞ route. At the residual level (`zk.cut_level() + 1`), it selects uniform
 /// ring dimension `zk.residual_ring_dimension()`, raw payload, single outer
-/// slice, base-16 hiding randomness `r_a`, and Σ-binding ranks for
+/// slice, base-16 hiding randomness `r_res`, and Σ-binding ranks for
 /// `zk.response_digits()`. The result carries `zk` and passes
 /// [`akita_params::zk::ZkOpeningSchedule::admit`].
 ///

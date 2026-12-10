@@ -45,7 +45,7 @@ pub(crate) enum LevelMasking {
     },
     /// The clear level after the cut: it opens the residual commitment
     /// (`d_A = d_B = config.residual_ring_dimension()`, one outer slice, base
-    /// 16, hidden by `r_a`, Σ-binding for `config.response_digits()`) and
+    /// 16, hidden by `r_res`, Σ-binding for `config.response_digits()`) and
     /// consumes no setup prefix, so the cut runs no Stage 3.
     AfterCut(akita_params::AkitaZkConfig),
 }
@@ -102,7 +102,7 @@ impl LevelMasking {
 
     /// Whether the commitment this level consumes carries B hiding
     /// randomness: every masked level's, and at the level after the cut the
-    /// residual commitment's `r_a`, at the residual alphabet.
+    /// residual commitment's `r_res`, at the residual alphabet.
     pub(crate) const fn hides_outer(self) -> bool {
         matches!(self, Self::Masked { .. } | Self::AfterCut(_))
     }

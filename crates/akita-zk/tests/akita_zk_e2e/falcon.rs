@@ -169,8 +169,8 @@ fn response_plan(
     let d = p.inner.matrix.ring_dimension();
     let block_cells = p.inner.matrix.input_width() * d;
     let operand_pads = pad_layout.operand_pads.len();
-    let rank_a = p.inner.matrix.output_rank();
-    let rank_b = p.outer.matrix.output_rank();
+    let inner_rank = p.inner.matrix.output_rank();
+    let outer_rank = p.outer.matrix.output_rank();
     let pad_shape = PadCommitmentParams::new(q, d, 2, pad_layout)?;
     let mut input = AkitaZkL2Input {
         modulus: q,
@@ -183,7 +183,7 @@ fn response_plan(
         residual_block_count: p.blocks.live_blocks,
         residual_block_cells: block_cells,
         residual_pub_block_count: 0,
-        min_inner_rows: rank_a * d,
+        min_inner_rows: inner_rank * d,
         outer_slices: 1,
         outer_digits: p.outer.digits.num_digits,
         outer_digit_abs_bound: 1 << (p.outer.digits.log_basis - 1),
@@ -196,16 +196,16 @@ fn response_plan(
         box_cap_failure_bits: DEFAULT_BOX_CAP_FAILURE_BITS,
     };
     let unpadded_plan = AkitaZkL2Plan::select(&input)?;
-    // The admitted B_a can have a larger rank and salt segment than the
+    // The admitted B_res can have a larger rank and salt segment than the
     // response planner's minimum. Charge those extra salt digits as pads.
     input.pad_cells += p
         .randomness_columns
-        .saturating_sub(unpadded_plan.anchor_salt_columns)
+        .saturating_sub(unpadded_plan.residual_blinding_cols)
         * d;
     let plan = AkitaZkL2Plan::select(&input)?;
-    assert!(plan.rank_a <= rank_a && plan.rank_b <= rank_b);
+    assert!(plan.inner_rank <= inner_rank && plan.outer_rank <= outer_rank);
     assert!(
-        plan.anchor_salt_columns * d + input.pad_cells
+        plan.residual_blinding_cols * d + input.pad_cells
             >= (p.randomness_columns + pad_shape.pad_ring_cols + pad_shape.mask_g_ring_cols) * d
     );
     let pads = PadCommitmentParams::from_l2_plan(&plan, pad_layout)?;
@@ -289,7 +289,7 @@ fn admission(
             ))
             .collect::<Vec<_>>(),
     );
-    let (rank_a, rank_b) = (p.inner.matrix.output_rank(), p.outer.matrix.output_rank());
+    let (inner_rank, outer_rank) = (p.inner.matrix.output_rank(), p.outer.matrix.output_rank());
     let (plan, pad_params) = response_plan(&geometry, &pads)?;
     let sigma = SigmaParams::from_l2_plan(&plan, f64::from(cfg.rej1_alpha()))?;
     let (lo, hi) = CompletionFp64Z26::committed_source_contract()?.declared_bounds();
@@ -313,7 +313,7 @@ fn admission(
         layout.nu_aux,
         plan.projection.topology().name,
         plan.projection.radices(),
-        (rank_a, rank_b, pad_params.rank_p)
+        (inner_rank, outer_rank, pad_params.rank_p)
     );
     Ok(())
 }

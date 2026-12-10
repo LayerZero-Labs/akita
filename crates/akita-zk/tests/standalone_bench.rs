@@ -46,7 +46,8 @@ use akita_zk::completion::{
 #[path = "support/completion.rs"]
 mod completion_fixture;
 use akita_zk::sigma::{
-    FirstMessageCommitSetup, ResidualAnchorSetup, SigmaParams, SigmaWitnessLayout, FIRST_MSG_SLICES,
+    FirstMessageCommitSetup, ResidualCommitmentSetup, SigmaParams, SigmaWitnessLayout,
+    FIRST_MSG_SLICES,
 };
 use akita_zk::{
     required_zk_shared_matrix_elements, PadCommitmentParams, PadCommitmentSetup,
@@ -476,8 +477,8 @@ fn bench_case(num_vars: usize, num_polys: usize, cut_level: u32, alpha: u32, rin
             .unwrap(),
         )
     };
-    let anchor_p =
-        ResidualAnchorSetup::new(geometry.clone(), Arc::clone(&expanded), w_k_len).unwrap();
+    let residual_p =
+        ResidualCommitmentSetup::new(geometry.clone(), Arc::clone(&expanded), w_k_len).unwrap();
     let pad_setup_p = PadCommitmentSetup::from_expanded(
         Arc::clone(&expanded),
         pad_params,
@@ -489,12 +490,12 @@ fn bench_case(num_vars: usize, num_polys: usize, cut_level: u32, alpha: u32, rin
     )
     .unwrap();
     let wit_layout =
-        SigmaWitnessLayout::compute(Some(&anchor_p), &pad_setup_p, &first_msg).unwrap();
-    let w_half = 1u128 << (anchor_p.geometry().witness_log_basis - 1);
-    let t_half = 1u128 << (anchor_p.outer_log_basis() - 1);
-    let s_priv_l2_sq = (anchor_p.w_k_len() as u128) * (w_half * w_half)
-        + (anchor_p.t_hat_a_len() as u128) * (t_half * t_half)
-        + ((anchor_p.r_a_len() + wit_layout.pad_len) as u128) * 64;
+        SigmaWitnessLayout::compute(Some(&residual_p), &pad_setup_p, &first_msg).unwrap();
+    let w_half = 1u128 << (residual_p.geometry().witness_log_basis - 1);
+    let t_half = 1u128 << (residual_p.outer_log_basis() - 1);
+    let s_priv_l2_sq = (residual_p.w_k_len() as u128) * (w_half * w_half)
+        + (residual_p.t_hat_res_len() as u128) * (t_half * t_half)
+        + ((residual_p.r_res_len() + wit_layout.pad_len) as u128) * 64;
     let sigma_params = SigmaParams::from_bounds::<Q128Profile>(
         wit_layout.n_priv,
         s_priv_l2_sq,
@@ -525,7 +526,7 @@ fn bench_case(num_vars: usize, num_polys: usize, cut_level: u32, alpha: u32, rin
 
     let zk_setup_p = AkitaZkSetup::<Q128Profile, _>::new(
         pad_setup_p,
-        Some(anchor_p),
+        Some(residual_p),
         sigma_params.clone(),
         comp_prover_pcs,
     )

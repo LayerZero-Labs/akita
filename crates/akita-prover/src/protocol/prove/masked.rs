@@ -28,8 +28,8 @@ use std::borrow::Cow;
 use zeroize::{Zeroize, Zeroizing};
 
 /// What the masked prefix hands the residual back end at the cut: the opening
-/// of the residual commitment `u_a`, `[B | B′](t̂_a, r_a) = u_a` with
-/// `A·G⁻¹(w_k) = G·t̂_a`, and the evaluation claim `w̃_k(point) = witness_eval`
+/// of the residual commitment `u_res`, `[B | B′](t_hat_res, r_res) = u_res` with
+/// `A·G⁻¹(w_k) = G·t_hat_res`, and the evaluation claim `w̃_k(point) = witness_eval`
 /// that the residual relation's `Witness(0)` stands for. The digit orders are
 /// [`ResidualWitness`]'s.
 ///
@@ -43,29 +43,29 @@ pub struct ResidualOpening<F, E> {
     pub point: Point<HIGH_TO_LOW, E>,
     /// `w̃_k(point)`, the cut level's witness evaluation.
     pub witness_eval: E,
-    /// `u_a`, the raw outer commitment.
+    /// `u_res`, the raw outer commitment.
     pub residual_commitment: Vec<F>,
-    /// `cm(u_a)`, the cut level's message for `u_a`.
+    /// `cm(u_res)`, the cut level's message for `u_res`.
     pub residual_payload: Vec<F>,
     /// Public Stage 2 oracle weights, in level order, if the backend exports them.
     pub stage2_oracle_weights: Option<Vec<akita_types::Stage2OracleWeights<E>>>,
-    /// The short signed witness returned by the same `compression.compress(u_a)`
+    /// The short signed witness returned by the same `compression.compress(u_res)`
     /// call that produced [`Self::residual_payload`].
-    pub u_a_compression_witness: Zeroizing<Vec<i8>>,
+    pub u_res_compression_witness: Zeroizing<Vec<i8>>,
     /// `w_k`'s digits.
     pub w_k: Zeroizing<Vec<i8>>,
     /// Base-two logarithm of `w_k`'s balanced digit alphabet: the cut level's
     /// open basis, which its range check proves.
     pub w_k_log_basis: u32,
-    /// The inner digits `t̂_a`.
-    pub t_hat_a: Zeroizing<Vec<i8>>,
-    /// Base-two logarithm of `t̂_a`'s gadget basis.
+    /// The inner digits `t_hat_res`.
+    pub t_hat_res: Zeroizing<Vec<i8>>,
+    /// Base-two logarithm of `t_hat_res`'s gadget basis.
     pub t_hat_log_basis: u32,
-    /// The hiding randomness `r_a`.
-    pub r_a: Zeroizing<Vec<i8>>,
-    /// Base-two logarithm of `r_a`'s alphabet
+    /// The hiding randomness `r_res`.
+    pub r_res: Zeroizing<Vec<i8>>,
+    /// Base-two logarithm of `r_res`'s alphabet
     /// (`akita_params::zk::RESIDUAL_RANDOMNESS_LOG_BASIS`).
-    pub r_a_log_basis: u32,
+    pub r_res_log_basis: u32,
 }
 
 /// Drop guard around `jolt_zk::masking::ValuesDomain` so accumulated secret
@@ -112,11 +112,11 @@ impl<E: Copy, G, F: Field> Drop for WipingOpeningData<'_, E, G, F> {
 }
 
 /// The masked levels' successor payloads: `u` itself before the cut, and
-/// `cm(u_a)` under `compression` at it.
+/// `cm(u_res)` under `compression` at it.
 struct CutPayload<'a, F: Field> {
     cut_level: u32,
     compression: &'a dyn ImageCompressor<F>,
-    /// `(cm(u_a), witness)` from the exact cut-level `compress(u_a)` call.
+    /// `(cm(u_res), witness)` from the exact cut-level `compress(u_res)` call.
     sent: Option<(Vec<F>, Zeroizing<Vec<i8>>)>,
 }
 
@@ -161,7 +161,7 @@ impl<F: Field> SuccessorPayload<F> for CutPayload<'_, F> {
 /// wiping [`SecretFieldVec`], in slot order: the Stage-1 leaf check's one
 /// auxiliary slot per masked level.
 ///
-/// The cut level sends `u_a` as its compression under `compression`, the
+/// The cut level sends `u_res` as its compression under `compression`, the
 /// response proof's chain.
 ///
 /// # Errors
@@ -227,7 +227,7 @@ where
         let admitted =
             AdmittedZkSchedule::new(schedule, Cfg::committed_source_contract()?, Cfg::EXT_DEGREE)?;
         let cut_level = admitted.zk().cut_level();
-        // The root sends its successor raw (`prove_root`), so u_a must come
+        // The root sends its successor raw (`prove_root`), so u_res must come
         // from a recursive level.
         if cut_level == 0 {
             return Err(
@@ -365,7 +365,7 @@ where
             .recursive_folds
             .get(cut_level as usize)
             .ok_or_else(|| AkitaError::Internal("the cut has no successor level".into()))?;
-        let ResidualWitness { w_k, t_hat, r_a } =
+        let ResidualWitness { w_k, t_hat, r_res } =
             backend.export_residual(&witness_handle, &commitment_material, &successor.params)?;
         backend.release_witness_handle(witness_handle)?;
         drop(commitment_material);
@@ -376,7 +376,7 @@ where
             )
             .into());
         };
-        let (residual_payload, u_a_compression_witness) = payload
+        let (residual_payload, u_res_compression_witness) = payload
             .sent
             .ok_or_else(|| AkitaError::Internal("the cut level sent no payload".into()))?;
         Ok((
@@ -387,13 +387,13 @@ where
                 residual_commitment: residual_commitment.coeffs().to_vec(),
                 residual_payload,
                 stage2_oracle_weights: oracle_weights.into_iter().collect(),
-                u_a_compression_witness,
+                u_res_compression_witness,
                 w_k,
                 w_k_log_basis: geometry.witness_log_basis,
-                t_hat_a: t_hat,
+                t_hat_res: t_hat,
                 t_hat_log_basis: geometry.profile.outer.digits.log_basis,
-                r_a,
-                r_a_log_basis: geometry.randomness_log_basis,
+                r_res,
+                r_res_log_basis: geometry.randomness_log_basis,
             },
             auxiliary.into_secret(),
         ))

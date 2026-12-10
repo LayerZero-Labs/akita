@@ -15,13 +15,13 @@ pub fn eval_deg3_compressed<F: Field>(claim: F, coeffs: [F; 3], r: F) -> F {
 /// B_z + <lambda, y_Pi> + gamma_lin * b_eta
 ///   = sum_{x in {0,1}^nu} [
 ///       Z~(x) * (Z~(x) + (Pi^T lambda)~(x))
-///       + gamma_lin * (A_z~(x) * Z~(x) + A_aux~(x) * Aux~(x))
+///       + gamma_lin * (A_z~(x) * Z~(x) + A_resux~(x) * Aux~(x))
 ///       + zeta * eq_aux(tau_aux, x) * Aux~(x) * (Aux~(x) + 1)
 ///     ]
 /// ```
 ///
 /// where `A_z` includes `(1 - tau_grp) * 1_{j >= N_z} * eq_LE(tau_pad[..nu_z], j)`
-/// and `A_aux` includes `tau_grp * 1_{j >= N_aux} * eq_LE(tau_pad[..nu_aux], j)`.
+/// and `A_resux` includes `tau_grp * 1_{j >= N_aux} * eq_LE(tau_pad[..nu_aux], j)`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FusedSumcheckInstance<F> {
     /// Certified structured ternary projection plan (`nu_z = projection_plan.nu_z()`).

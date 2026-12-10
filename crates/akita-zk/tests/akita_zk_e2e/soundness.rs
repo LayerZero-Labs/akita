@@ -77,8 +77,8 @@ fn tampering_soundness_every_check_rejects() {
             &prover_setup,
             &relation,
             pads,
-            &AkitaZkResidualCommitment::pad_only(),
-            &AkitaZkResidualWitness::pad_only(),
+            &None,
+            &None,
             &mut p_tr,
             &mut rng,
         )
@@ -109,7 +109,7 @@ fn tampering_soundness_every_check_rejects() {
                 &verifier_setup,
                 rel,
                 session,
-                &AkitaZkResidualCommitment::pad_only(),
+                &None,
                 proof,
                 &mut v_tr,
             )
@@ -205,8 +205,8 @@ fn tampering_soundness_every_check_rejects() {
                 &prover_setup,
                 &rel2,
                 pads2,
-                &AkitaZkResidualCommitment::pad_only(),
-                &AkitaZkResidualWitness::pad_only(),
+                &None,
+                &None,
                 &mut p_tr2,
                 &mut rng,
             )
@@ -233,8 +233,8 @@ fn tampering_soundness_every_check_rejects() {
                 &prover_setup,
                 &rel3,
                 pads3,
-                &AkitaZkResidualCommitment::pad_only(),
-                &AkitaZkResidualWitness::pad_only(),
+                &None,
+                &None,
                 &mut p_tr3,
                 &mut rng,
             )
@@ -479,8 +479,8 @@ fn statistical_independence_zk_two_distinct_witnesses() {
                 &prover_setup,
                 &relation,
                 pads,
-                &AkitaZkResidualCommitment::pad_only(),
-                &AkitaZkResidualWitness::pad_only(),
+                &None,
+                &None,
                 &mut p_tr,
                 &mut rng,
             )
@@ -504,7 +504,7 @@ fn statistical_independence_zk_two_distinct_witnesses() {
                 &verifier_setup,
                 &relation,
                 session,
-                &AkitaZkResidualCommitment::pad_only(),
+                &None,
                 &proof,
                 &mut v_tr,
             )

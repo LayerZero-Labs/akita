@@ -13,18 +13,21 @@ use jolt_zk::masking::PadLayout;
 
 use crate::pad_commit::{PadCommitmentParams, PadCommitmentSetup};
 use crate::sigma::{
-    anchor_matrix_elements, first_message_matrix_elements, slices_for_profile,
-    FirstMessageCommitSetup, ResidualAnchorSetup, SigmaParams, SigmaWitnessLayout,
+    first_message_matrix_elements, residual_matrix_elements, slices_for_profile,
+    FirstMessageCommitSetup, ResidualCommitmentSetup, SigmaParams, SigmaWitnessLayout,
 };
 
 /// Exact public stream prefix length for the active Akita ZK tail matrices.
 pub fn required_zk_shared_matrix_elements(
-    anchor: Option<&ResidualGeometry>,
+    residual: Option<&ResidualGeometry>,
     pad: &PadCommitmentParams,
     v_len: usize,
 ) -> Result<usize, AkitaError> {
-    let anchor_elements = anchor.map(anchor_matrix_elements).transpose()?.unwrap_or(0);
-    Ok(anchor_elements
+    let residual_elements = residual
+        .map(residual_matrix_elements)
+        .transpose()?
+        .unwrap_or(0);
+    Ok(residual_elements
         .max(pad.required_matrix_elements()?)
         .max(first_message_matrix_elements(
             pad.modulus_profile,
@@ -48,7 +51,7 @@ pub struct ProfileSetup<
     const S: usize = 1,
 > {
     pad_setup: PadCommitmentSetup<F, E, D1, D2, N>,
-    anchor_setup: Option<ResidualAnchorSetup<F, D1, D2, N>>,
+    residual_setup: Option<ResidualCommitmentSetup<F, D1, D2, N>>,
     first_msg_setup: FirstMessageCommitSetup<F, D, D1, D2, N, S>,
     layout: SigmaWitnessLayout,
     sigma_params: SigmaParams,
@@ -75,11 +78,11 @@ impl<
         seed: AkitaSetupSeed,
         pad_params: PadCommitmentParams,
         pad_layout: &PadLayout,
-        anchor: Option<(ResidualGeometry, usize)>,
+        residual: Option<(ResidualGeometry, usize)>,
         sigma_params: SigmaParams,
         completion_pcs: Pcs,
     ) -> Result<Self, AkitaError> {
-        let geometry = anchor.as_ref().map(|(geometry, _)| geometry);
+        let geometry = residual.as_ref().map(|(geometry, _)| geometry);
         let v_len = SigmaWitnessLayout::required_v_len(geometry, &pad_params)?;
         let required = required_zk_shared_matrix_elements(geometry, &pad_params, v_len)?;
         let expanded = Arc::new(AkitaExpandedSetup::derive_stream(seed, required)?);
@@ -88,10 +91,10 @@ impl<
             pad_params,
             pad_layout.operand_pads.clone(),
         )?;
-        let anchor = anchor
-            .map(|(geometry, w_k_len)| ResidualAnchorSetup::new(geometry, expanded, w_k_len))
+        let residual = residual
+            .map(|(geometry, w_k_len)| ResidualCommitmentSetup::new(geometry, expanded, w_k_len))
             .transpose()?;
-        Self::new(pad, anchor, sigma_params, completion_pcs)
+        Self::new(pad, residual, sigma_params, completion_pcs)
     }
 
     /// Construct and validate a complete [`AkitaZkSetup`] from its components.
@@ -100,7 +103,7 @@ impl<
     /// exact Group 0 / Group 1 [`SigmaWitnessLayout`], checking that `N_z <= 2^{nu_z}`.
     pub fn new(
         mut pad_setup: PadCommitmentSetup<F, E, D1, D2, N>,
-        mut anchor_setup: Option<ResidualAnchorSetup<F, D1, D2, N>>,
+        mut residual_setup: Option<ResidualCommitmentSetup<F, D1, D2, N>>,
         sigma_params: SigmaParams,
         completion_pcs: Pcs,
     ) -> Result<Self, AkitaError> {
@@ -148,11 +151,12 @@ impl<
         if !check_rank(pad.rank_p, pad.total_cols as u64) {
             return Err(invalid_binding());
         }
-        if let Some(anchor) = &anchor_setup {
-            let outer_width = (anchor.t_hat_a_len() + anchor.r_a_len()) / anchor.ring_dim();
-            if anchor.ring_dim() != pad.ring_dim
-                || !check_rank(anchor.n_a(), anchor.cols_a() as u64)
-                || !check_rank(anchor.n_b(), outer_width as u64)
+        if let Some(residual) = &residual_setup {
+            let outer_width =
+                (residual.t_hat_res_len() + residual.r_res_len()) / residual.ring_dim();
+            if residual.ring_dim() != pad.ring_dim
+                || !check_rank(residual.inner_rank(), residual.block_width() as u64)
+                || !check_rank(residual.outer_rank(), outer_width as u64)
             {
                 return Err(invalid_binding());
             }
@@ -171,15 +175,17 @@ impl<
         // gadget. No block takes M*x + M*y on independent inputs, so aliasing
         // the public storage does not add an (e_i, -e_i) cancellation kernel.
         let expanded = pad_setup.expanded();
-        if anchor_setup
+        if residual_setup
             .as_ref()
-            .is_some_and(|anchor| !Arc::ptr_eq(expanded, anchor.expanded()))
+            .is_some_and(|residual| !Arc::ptr_eq(expanded, residual.expanded()))
         {
             return Err(AkitaError::InvalidSetup(
                 "Akita ZK tail requires one shared expanded setup".into(),
             ));
         }
-        let geometry = anchor_setup.as_ref().map(ResidualAnchorSetup::geometry);
+        let geometry = residual_setup
+            .as_ref()
+            .map(ResidualCommitmentSetup::geometry);
         let v_len = SigmaWitnessLayout::required_v_len(geometry, &pad)?;
         let required = required_zk_shared_matrix_elements(geometry, &pad, v_len)?;
         if expanded.shared_matrix().num_field_elements() < required {
@@ -190,7 +196,7 @@ impl<
         let mut first_msg_setup =
             FirstMessageCommitSetup::from_expanded(Arc::clone(expanded), v_len)?;
         let layout =
-            SigmaWitnessLayout::compute(anchor_setup.as_ref(), &pad_setup, &first_msg_setup)?;
+            SigmaWitnessLayout::compute(residual_setup.as_ref(), &pad_setup, &first_msg_setup)?;
         if layout.n_priv > sigma_params.n_priv || layout.n_pub != sigma_params.n_pub {
             return Err(AkitaError::InvalidSetup(
                 "Akita ZK witness layout exceeds the certified response geometry".into(),
@@ -204,28 +210,28 @@ impl<
                 sigma_params.projection_plan.nu_z()
             )));
         }
-        if let Some(anchor) = &mut anchor_setup {
+        if let Some(residual) = &mut residual_setup {
             use crate::pad_commit::matrix::PadMatrixImpl as Pad;
-            use crate::sigma::anchor::matrix::AnchorMatrixImpl as Anchor;
+            use crate::sigma::residual::matrix::ResidualMatrixImpl as Residual;
 
-            match (pad_setup.matrix_mut(), anchor.matrix_mut()) {
-                (Pad::D128(p), Anchor::D128(a)) => p.prefix.share(&mut a.prefix),
-                (Pad::D256(p), Anchor::D256(a)) => p.prefix.share(&mut a.prefix),
-                (Pad::D512(p), Anchor::D512(a)) => p.prefix.share(&mut a.prefix),
+            match (pad_setup.matrix_mut(), residual.matrix_mut()) {
+                (Pad::D128(p), Residual::D128(a)) => p.prefix.share(&mut a.prefix),
+                (Pad::D256(p), Residual::D256(a)) => p.prefix.share(&mut a.prefix),
+                (Pad::D512(p), Residual::D512(a)) => p.prefix.share(&mut a.prefix),
                 _ => return Err(invalid_binding()),
             }
         }
         {
             let mut compressors =
                 vec![&mut pad_setup.compression, &mut first_msg_setup.compression];
-            if let Some(anchor) = &mut anchor_setup {
-                compressors.push(&mut anchor.u_a_compression);
+            if let Some(residual) = &mut residual_setup {
+                compressors.push(&mut residual.u_res_compression);
             }
             crate::pad_commit::TwoLevelBinaryCompression::share_prepared_prefixes(&mut compressors);
         }
         Ok(Self {
             pad_setup,
-            anchor_setup,
+            residual_setup,
             first_msg_setup,
             layout,
             sigma_params,
@@ -240,11 +246,11 @@ impl<
         &self.pad_setup
     }
 
-    /// Optional Akita cut-level residual anchor setup (`A_a`, `[B_a | B'_a]`, `u_a` compression).
+    /// Optional Akita cut-level residual commitment setup (`A_res`, `[B_res | B'_res]`, `u_res` compression).
     #[inline]
     #[must_use]
-    pub fn anchor_setup(&self) -> Option<&ResidualAnchorSetup<F, D1, D2, N>> {
-        self.anchor_setup.as_ref()
+    pub fn residual_setup(&self) -> Option<&ResidualCommitmentSetup<F, D1, D2, N>> {
+        self.residual_setup.as_ref()
     }
 
     /// Binding first-message commitment setup (`A_D`, 2-level binary compression).

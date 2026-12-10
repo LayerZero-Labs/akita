@@ -76,7 +76,7 @@ where
         Ok(ResidualWitness {
             w_k: Zeroizing::new(witness.logical.digits().collect()),
             t_hat,
-            r_a: Zeroizing::new(randomness.to_vec()),
+            r_res: Zeroizing::new(randomness.to_vec()),
         })
     }
 }

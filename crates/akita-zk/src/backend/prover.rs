@@ -40,7 +40,7 @@ where
     Pcs: CompletionPcsProver<F, E>,
 {
     type PadOpening = PadOpening<F, E>;
-    type Witness = AkitaZkResidualWitness<F>;
+    type Witness = Option<ResidualWitness<F>>;
 
     fn commit_pads<T: Transcript, R: RngCore + CryptoRng>(
         setup: &Self::Setup,
@@ -64,7 +64,13 @@ where
         rng: &mut R,
     ) -> Result<Self::Proof, ZkError> {
         akita_zk_prover::prove_with_timings(
-            setup, relation, pads, residual, witness, transcript, rng,
+            setup,
+            relation,
+            pads,
+            residual.as_ref(),
+            witness.as_ref(),
+            transcript,
+            rng,
         )
         .map(|(proof, _)| proof)
     }

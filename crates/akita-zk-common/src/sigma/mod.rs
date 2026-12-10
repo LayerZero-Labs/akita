@@ -81,9 +81,9 @@ pub const DEFAULT_MAX_SIGMA_ATTEMPTS: usize = 66;
 pub const DEFAULT_REJ1_TAU: f64 = 13.8;
 
 #[doc(hidden)]
-pub mod anchor;
-pub(crate) use anchor::anchor_matrix_elements;
-pub use anchor::{ResidualAnchorCommitment, ResidualAnchorSetup};
+pub mod residual;
+pub(crate) use residual::residual_matrix_elements;
+pub use residual::{ResidualCommitment, ResidualCommitmentSetup};
 mod first_message;
 pub(crate) use first_message::first_message_matrix_elements;
 #[doc(hidden)]

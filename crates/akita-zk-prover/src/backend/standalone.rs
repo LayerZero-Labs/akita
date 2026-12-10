@@ -29,8 +29,8 @@ pub struct StandaloneZkOpeningTimingsNs {
 ///
 /// 1. Commit one-time pads via [`commit_pads`].
 /// 2. Mask the opening evaluation claims and absorb them into the transcript.
-/// 3. Run [`prove_masked_prefix`] through cut level `k` using the anchor setup's
-///    certified 2-level binary compressor for `cm(u_a)`.
+/// 3. Run [`prove_masked_prefix`] through cut level `k` using the residual setup's
+///    certified 2-level binary compressor for `cm(u_res)`.
 /// 4. Mask the auxiliary values, absorb them, finish the pad cursor, build the
 ///    lowered [`ResidualRelation`], and run [`prove_with_timings`].
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -63,7 +63,7 @@ pub fn prove_standalone_zk_opening<
     ) -> Result<
         (
             ResidualRelation<Cfg::ExtField>,
-            AkitaZkResidualCommitment<Cfg::Field, Cfg::ExtField>,
+            ResidualCommitment<Cfg::Field, Cfg::ExtField>,
         ),
         ZkError,
     >,
@@ -102,20 +102,20 @@ where
 {
     use std::time::Instant;
 
-    let anchor_setup = akita_zk_setup
-        .anchor_setup()
+    let residual_setup = akita_zk_setup
+        .residual_setup()
         .ok_or(ZkError::InvalidRelation {
-            reason: "standalone ZK opening requires an Akita residual anchor setup",
+            reason: "standalone ZK opening requires an Akita residual commitment setup",
         })?;
-    if anchor_setup.expanded().descriptor().setup_seed != expanded_descriptor.setup_seed
-        || anchor_setup.expanded().descriptor().setup_seed != *verifier_seed
+    if residual_setup.expanded().descriptor().setup_seed != expanded_descriptor.setup_seed
+        || residual_setup.expanded().descriptor().setup_seed != *verifier_seed
     {
         return Err(ZkError::InvalidRelation {
             reason: "Akita ZK tail and masked prefix use different public setup seeds",
         });
     }
     prepare_prover(akita_zk_setup);
-    let compressor = PreparedCompression(anchor_setup.u_a_compression());
+    let compressor = PreparedCompression(residual_setup.u_res_compression());
     let mut timings = StandaloneZkOpeningTimingsNs::default();
 
     // 1. Commit pads on the shared transcript.
@@ -188,15 +188,15 @@ where
             reason: "prover commitment differs from the lowered cut commitment",
         });
     }
-    let residual_wit = AkitaZkResidualWitness::from_residual_opening(residual_opening);
+    let residual_wit = ResidualWitness::from_residual_opening(residual_opening);
 
     // 5. Run Whiteout Σ-protocol + two-group completion on the SAME live transcript `p_tr`!
     let (akita_zk_proof, zk_timings) = prove_with_timings(
         akita_zk_setup,
         &relation,
         pads,
-        &residual_cm,
-        &residual_wit,
+        Some(&residual_cm),
+        Some(&residual_wit),
         &mut p_tr,
         rng,
     )?;

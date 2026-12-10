@@ -137,7 +137,7 @@ impl<F: Field> CompiledResidualQuadratic<F> {
     >(
         relation: &ResidualRelation<F>,
         pad_setup: &PadCommitmentSetup<Base, F, D1, D2, N>,
-        has_anchor: bool,
+        has_residual: bool,
         rho: &[F],
     ) -> Result<Self, ZkError> {
         let params = pad_setup.params();
@@ -149,10 +149,10 @@ impl<F: Field> CompiledResidualQuadratic<F> {
         if relation.layout.operand_pads != pad_setup.operand_pads() {
             return Err(ZkError::OperandPadsMismatch);
         }
-        let expected_witness = usize::from(has_anchor);
+        let expected_witness = usize::from(has_residual);
         if relation.num_witness != expected_witness {
             return Err(ZkError::InvalidRelation {
-                reason: "relation num_witness disagrees with anchor presence",
+                reason: "relation num_witness disagrees with residual presence",
             });
         }
 
@@ -186,7 +186,7 @@ impl<F: Field> CompiledResidualQuadratic<F> {
                 else {
                     return Err(ZkError::OperandPadsMismatch);
                 };
-                let y_form = compile_affine_row(&pair.y, params.num_pads, has_anchor)?;
+                let y_form = compile_affine_row(&pair.y, params.num_pads, has_residual)?;
                 product_pairs.push(CompiledProductPair {
                     mu: mu_i,
                     x_masked: op.masked,
@@ -194,7 +194,7 @@ impl<F: Field> CompiledResidualQuadratic<F> {
                     y_form,
                 });
             }
-            let z_form = compile_affine_row(&prow.z, params.num_pads, has_anchor)?;
+            let z_form = compile_affine_row(&prow.z, params.num_pads, has_residual)?;
             kappa_const -= mu_i * z_form.constant;
             for (pad, coeff) in z_form.pad_terms {
                 pad_weight_accum[pad.0] -= mu_i * coeff;
@@ -211,7 +211,7 @@ impl<F: Field> CompiledResidualQuadratic<F> {
         let k_prod = relation.products.len();
         for (j, arow) in relation.affine.iter().enumerate() {
             let mu_j = eval_label_mu(rho, k_prod + j + 1);
-            let form = compile_affine_row(arow, params.num_pads, has_anchor)?;
+            let form = compile_affine_row(arow, params.num_pads, has_residual)?;
             kappa_const += mu_j * form.constant;
             for (pad, coeff) in form.pad_terms {
                 pad_weight_accum[pad.0] += mu_j * coeff;

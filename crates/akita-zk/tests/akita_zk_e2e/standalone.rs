@@ -6,7 +6,7 @@ use akita_zk::{
 use jolt_field::ExtField;
 
 #[test]
-fn standalone_akita_zk_opening_e2e_with_cold_multiblock_anchor() {
+fn standalone_akita_zk_opening_e2e_with_cold_multiblock_residual() {
     run_on_large_stack(|| {
         const NUM_VARS: usize = 16;
         const NUM_POLYS: usize = 2;
@@ -49,7 +49,7 @@ fn standalone_akita_zk_opening_e2e_with_cold_multiblock_anchor() {
 }
 
 #[test]
-fn q64_ext2_masked_prefix_and_residual_anchor() {
+fn q64_ext2_masked_prefix_and_residual_residual() {
     use akita_config::proof_optimized::fp64::{ExtensionField as E, Field as B};
     run_on_large_stack(|| {
         const NV: usize = 12;
@@ -240,7 +240,7 @@ fn run_standalone<
         .verifier(scheme.setup_verifier(&setup).unwrap())
         .unwrap();
 
-    // Build real ResidualAnchorSetup using TwoLevelBinaryCompression for cm(u_a)!
+    // Build real ResidualCommitmentSetup using TwoLevelBinaryCompression for cm(u_res)!
     let admitted =
         AdmittedZkSchedule::new(resolved.schedule(), source_contract, Cfg::EXT_DEGREE).unwrap();
     let geometry = ResidualGeometry::new(admitted, <F as CanonicalEncoding>::MODULUS_BITS).unwrap();
@@ -300,10 +300,10 @@ fn run_standalone<
             .unwrap(),
         )
     };
-    let anchor_setup_p =
-        ResidualAnchorSetup::new(geometry.clone(), Arc::clone(&expanded), w_k_len).unwrap();
-    let anchor_setup_v =
-        ResidualAnchorSetup::new(geometry, Arc::clone(&expanded), w_k_len).unwrap();
+    let residual_setup_p =
+        ResidualCommitmentSetup::new(geometry.clone(), Arc::clone(&expanded), w_k_len).unwrap();
+    let residual_setup_v =
+        ResidualCommitmentSetup::new(geometry, Arc::clone(&expanded), w_k_len).unwrap();
     let pad_setup_p = PadCommitmentSetup::from_expanded(
         Arc::clone(&expanded),
         pad_params,
@@ -319,15 +319,15 @@ fn run_standalone<
     let first_msg =
         FirstMessageCommitSetup::<F, D, D1, D2, N, NS>::from_expanded(expanded, v_len).unwrap();
     let wit_layout =
-        SigmaWitnessLayout::compute(Some(&anchor_setup_p), &pad_setup_p, &first_msg).unwrap();
-    // Exact honest s_priv_l2_sq upper bound: w_k digits in [-2^(b-1), 2^(b-1)), t_hat/r_a/s_p in [-8, 7].
-    let w_half = 1u128 << (anchor_setup_p.geometry().witness_log_basis - 1);
-    let t_half = 1u128 << (anchor_setup_p.outer_log_basis() - 1);
+        SigmaWitnessLayout::compute(Some(&residual_setup_p), &pad_setup_p, &first_msg).unwrap();
+    // Exact honest s_priv_l2_sq upper bound: w_k digits in [-2^(b-1), 2^(b-1)), t_hat/r_res/s_p in [-8, 7].
+    let w_half = 1u128 << (residual_setup_p.geometry().witness_log_basis - 1);
+    let t_half = 1u128 << (residual_setup_p.outer_log_basis() - 1);
     let constant_operand_zeros = pad_params.num_operand_pads * 32 * 63;
     let live_pad_digits = wit_layout.pad_len - constant_operand_zeros;
-    let s_priv_l2_sq = (anchor_setup_p.w_k_len() as u128) * (w_half * w_half)
-        + (anchor_setup_p.t_hat_a_len() as u128) * (t_half * t_half)
-        + ((anchor_setup_p.r_a_len() + live_pad_digits) as u128) * 64;
+    let s_priv_l2_sq = (residual_setup_p.w_k_len() as u128) * (w_half * w_half)
+        + (residual_setup_p.t_hat_res_len() as u128) * (t_half * t_half)
+        + ((residual_setup_p.r_res_len() + live_pad_digits) as u128) * 64;
     let sigma_params = SigmaParams::from_bounds::<P>(
         wit_layout.n_priv,
         s_priv_l2_sq,
@@ -347,21 +347,21 @@ fn run_standalone<
 
     let zk_setup_p = ProfileSetup::<F, E, _, D, D1, D2, N, NS>::new(
         pad_setup_p,
-        Some(anchor_setup_p),
+        Some(residual_setup_p),
         sigma_params.clone(),
         comp_harness.prover_pcs(),
     )
     .unwrap();
     let zk_setup_v = ProfileSetup::<F, E, _, D, D1, D2, N, NS>::new(
         pad_setup_v,
-        Some(anchor_setup_v),
+        Some(residual_setup_v),
         sigma_params,
         comp_harness.verifier_pcs(),
     )
     .unwrap();
 
-    // Exercise the prover's own preparation with a cold multi-block anchor.
-    assert!(zk_setup_p.anchor_setup().unwrap().live_blocks() > 1);
+    // Exercise the prover's own preparation with a cold multi-block residual.
+    assert!(zk_setup_p.residual_setup().unwrap().live_blocks() > 1);
     let mut rng = ChaCha20Rng::from_seed([0x64u8; 32]);
     let (zk_proof, timings) = prove_standalone_zk_opening::<Cfg, _, _, _, _, _, _, _, _>(
         domain,

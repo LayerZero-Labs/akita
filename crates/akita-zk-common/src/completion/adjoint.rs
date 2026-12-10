@@ -67,14 +67,14 @@ pub fn eval_g1_transpose_mle_le<B: Field + CanonicalEncoding, F: Field>(
 
 /// Add the adjoint weights of `w̃_k(eval_point_htl)` lifted via `w_r64`
 /// into `dst_w_k` (length `w_k_padded_len`).
-pub fn add_anchor_mle_adjoint_into<
+pub fn add_residual_mle_adjoint_into<
     B: Field + CanonicalEncoding,
     F: Field,
     const D1: usize,
     const D2: usize,
     const N: usize,
 >(
-    anchor: &ResidualAnchorSetup<B, D1, D2, N>,
+    residual: &ResidualCommitmentSetup<B, D1, D2, N>,
     eval_point_htl: &[F],
     w_r64: CyclotomicRing<F, CHALLENGE_RING_DIM>,
     dst_w_k: &mut [F],
@@ -82,9 +82,9 @@ pub fn add_anchor_mle_adjoint_into<
     if w_r64.coefficients().iter().all(|v| v.is_zero()) {
         return;
     }
-    let d_a = anchor.ring_dim();
+    let d_a = residual.ring_dim();
     let stride = d_a / CHALLENGE_RING_DIM;
-    let w_k_len = anchor.w_k_len();
+    let w_k_len = residual.w_k_len();
     let mut rev_point = eval_point_htl.to_vec();
     rev_point.reverse();
     let log_d = d_a.trailing_zeros() as usize;
@@ -140,22 +140,22 @@ pub fn add_anchor_mle_adjoint_into<
 
 /// Succinctly evaluate the MLE at `r_z` of the `w_k` evaluation adjoint in
 /// `O(nu_z + d_a)` field operations (zero `O(w_k_len)` loop!).
-pub fn eval_anchor_mle_adjoint_at_r_z<
+pub fn eval_residual_mle_adjoint_at_r_z<
     B: Field + CanonicalEncoding,
     F: Field,
     const D1: usize,
     const D2: usize,
     const N: usize,
 >(
-    anchor: &ResidualAnchorSetup<B, D1, D2, N>,
+    residual: &ResidualCommitmentSetup<B, D1, D2, N>,
     eval_point_htl: &[F],
     scale: F,
     w_r64: CyclotomicRing<F, CHALLENGE_RING_DIM>,
     r_z: &[F],
 ) -> F {
-    eval_anchor_mle_adjoint_inner(
-        anchor.ring_dim(),
-        anchor.w_k_len(),
+    eval_residual_mle_adjoint_inner(
+        residual.ring_dim(),
+        residual.w_k_len(),
         eval_point_htl,
         scale,
         w_r64,
@@ -163,7 +163,7 @@ pub fn eval_anchor_mle_adjoint_at_r_z<
     )
 }
 
-pub fn eval_anchor_mle_adjoint_inner<F: Field>(
+pub fn eval_residual_mle_adjoint_inner<F: Field>(
     d_a: usize,
     w_k_len: usize,
     eval_point_htl: &[F],

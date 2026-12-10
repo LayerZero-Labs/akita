@@ -2,7 +2,7 @@
 
 use crate::{
     prove_completion, prove_sigma, AkitaZkProverError, CompletionPcsProver, CompletionTimingsNs,
-    PadOpening, ResidualAnchorWitness,
+    PadOpening, ResidualWitness,
 };
 use akita_algebra::{CanonicalEncoding, Field};
 use akita_prover::ResidualOpening;
@@ -10,7 +10,7 @@ use jolt_transcript::ProverTranscript;
 use jolt_zk::masking::CommittedPads;
 use rand_core::{CryptoRng, RngCore};
 
-use akita_zk_common::backend::*;
+use akita_zk_common::{backend::*, ResidualCommitment};
 use alloc::boxed::Box;
 use jolt_transcript::FieldTranscript;
 use jolt_zk::masking::{PadLayout, ResidualRelation, ZkError};
@@ -24,32 +24,10 @@ pub use standalone::{prove_standalone_zk_opening, StandaloneZkOpeningTimingsNs};
 #[must_use]
 pub fn residual_commitment_from_opening<F: Field, E: Field>(
     opening: &ResidualOpening<F, E>,
-) -> AkitaZkResidualCommitment<F, E> {
-    AkitaZkResidualCommitment::with_anchor(akita_zk_common::ResidualAnchorCommitment {
-        cm_u_a: opening.residual_payload.clone(),
+) -> ResidualCommitment<F, E> {
+    akita_zk_common::ResidualCommitment {
+        cm_u_res: opening.residual_payload.clone(),
         eval_point_htl: opening.point.as_slice().to_vec(),
-    })
-}
-
-/// Prover-side residual witness handed into the Akita ZK prover.
-pub struct AkitaZkResidualWitness<F: Field> {
-    /// Optional Akita cut-level anchor witness (`None` for pad-only residual relations).
-    pub anchor: Option<ResidualAnchorWitness<F>>,
-}
-
-impl<F: Field + CanonicalEncoding> AkitaZkResidualWitness<F> {
-    /// Pad-only residual witness (no Akita cut-level anchor).
-    #[must_use]
-    pub const fn pad_only() -> Self {
-        Self { anchor: None }
-    }
-
-    /// Construct directly from [`akita_prover::ResidualOpening`].
-    #[must_use]
-    pub fn from_residual_opening<E: Field>(opening: ResidualOpening<F, E>) -> Self {
-        Self {
-            anchor: Some(ResidualAnchorWitness::from_residual_opening(opening)),
-        }
     }
 }
 
@@ -84,8 +62,8 @@ pub fn prove_with_timings<
     setup: &ProfileSetup<F, E, Pcs, D, D1, D2, N, S>,
     relation: &ResidualRelation<E>,
     pads: CommittedPads<E, PadOpening<F, E>>,
-    residual: &AkitaZkResidualCommitment<F, E>,
-    witness: &AkitaZkResidualWitness<F>,
+    residual_commitment: Option<&ResidualCommitment<F, E>>,
+    residual_witness: Option<&ResidualWitness<F>>,
     transcript: &mut T,
     rng: &mut R,
 ) -> Result<
@@ -115,10 +93,10 @@ where
     }
     pads.finish()?;
 
-    let has_anchor = setup.anchor_setup().is_some();
-    if residual.anchor.is_some() != has_anchor || witness.anchor.is_some() != has_anchor {
+    let has_residual = setup.residual_setup().is_some();
+    if residual_commitment.is_some() != has_residual || residual_witness.is_some() != has_residual {
         return Err(ZkError::InvalidRelation {
-            reason: "residual commitment or witness anchor presence disagrees with setup",
+            reason: "residual commitment or witness presence disagrees with setup",
         });
     }
 
@@ -129,16 +107,16 @@ where
         &setup.pad_setup().seed(),
         setup.sigma_params().alpha,
         pad_cm_payload,
-        residual.anchor.as_ref(),
+        residual_commitment,
     );
     let t_sigma = Instant::now();
     let sigma_out = prove_sigma(
         relation,
         setup.pad_setup(),
         pads.opening(),
-        setup.anchor_setup(),
-        residual.anchor.as_ref(),
-        witness.anchor.as_ref(),
+        setup.residual_setup(),
+        residual_commitment,
+        residual_witness,
         setup.first_msg_setup(),
         setup.layout(),
         setup.sigma_params(),
@@ -152,8 +130,8 @@ where
         &sigma_out,
         setup.pad_setup(),
         pad_cm_payload,
-        setup.anchor_setup(),
-        residual.anchor.as_ref(),
+        setup.residual_setup(),
+        residual_commitment,
         setup.first_msg_setup(),
         setup.layout(),
         setup.sigma_params(),

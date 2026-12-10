@@ -38,7 +38,7 @@ pub fn prepare_prover<
 
     let pad = setup.pad_setup();
     let first = setup.first_msg_setup();
-    let anchor = setup.anchor_setup();
+    let residual = setup.residual_setup();
     let prepare_pad = || {
         prepare_matrices!(pad.matrix(), PadMatrixImpl, |m| {
             m.prepare_prefix();
@@ -50,17 +50,17 @@ pub fn prepare_prover<
         first.a_d_ntt();
         prepare_compression(first.compression());
     };
-    let prepare_anchor = || {
-        if let Some(anchor) = anchor {
-            prepare_compression(anchor.u_a_compression());
+    let prepare_residual = || {
+        if let Some(residual) = residual {
+            prepare_compression(residual.u_res_compression());
         }
     };
     #[cfg(feature = "parallel")]
-    rayon::join(prepare_pad, || rayon::join(prepare_first, prepare_anchor));
+    rayon::join(prepare_pad, || rayon::join(prepare_first, prepare_residual));
     #[cfg(not(feature = "parallel"))]
     {
         prepare_pad();
         prepare_first();
-        prepare_anchor();
+        prepare_residual();
     }
 }

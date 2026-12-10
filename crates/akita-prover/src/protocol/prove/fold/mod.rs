@@ -668,8 +668,8 @@ where
             crate::backend::NextWitnessBindingMessage::OuterPayload(public_commitment),
             akita_params::NextWitnessBindingPolicy::OuterPayload,
         ) => {
-            // Public in both modes: at the cut level this is cm(u_a), u_a
-            // being hidden by its own randomness r_a.
+            // Public in both modes: at the cut level this is cm(u_res), u_res
+            // being hidden by its own randomness r_res.
             let coeffs = payload.payload(level, public_commitment.coeffs())?;
             akita_transcript::send_field_group(
                 grinding.state_mut().clear_state(),

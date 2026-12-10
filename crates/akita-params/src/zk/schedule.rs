@@ -33,9 +33,9 @@ use akita_error::{checked, AkitaError};
 /// (b = 8: no Stage-1 product stages).
 pub const MASKED_LOG_BASIS: u32 = 3;
 
-/// Base-two logarithm of the alphabet of `r_a`, the residual commitment's
+/// Base-two logarithm of the alphabet of `r_res`, the residual commitment's
 /// hiding randomness (radix 16). The level after the cut opens at this basis,
-/// so [`b_randomness_columns`] sizes `r_a` at the alphabet the Σ-protocol's
+/// so [`b_randomness_columns`] sizes `r_res` at the alphabet the Σ-protocol's
 /// residual randomness segment declares.
 pub const RESIDUAL_RANDOMNESS_LOG_BASIS: u32 = 4;
 
@@ -155,7 +155,7 @@ impl ZkOpeningSchedule {
     ///   (zero for a setup prefix);
     /// - the level after the cut opens at [`RESIDUAL_RANDOMNESS_LOG_BASIS`] in
     ///   one outer slice with a raw payload, carries [`b_randomness_columns`] B
-    ///   columns (`r_a`) and no D randomness, takes `w_k` in one inner digit
+    ///   columns (`r_res`) and no D randomness, takes `w_k` in one inner digit
     ///   plane whose alphabet covers the cut level's outgoing witness alphabet
     ///   (`witness_log_basis`) on the ℓ∞ route, and both `A_a` and `[B_a | B′_a]`
     ///   meet `config.residual_sigma_binding_min_rank(...)` (at least rank 2);
@@ -304,7 +304,7 @@ impl ZkOpeningSchedule {
                 }
                 let own = params.own_group();
                 // The cut successor: its own group is the residual commitment
-                // to w_k, hidden by r_a, which the Σ-protocol consumes at the
+                // to w_k, hidden by r_res, which the Σ-protocol consumes at the
                 // residual alphabet; the level itself is never folded.
                 own.profile
                     .inner
@@ -340,7 +340,7 @@ impl ZkOpeningSchedule {
                     return Err(invalid("sends the residual commitment compressed"));
                 }
                 if own.profile.randomness_columns != b_randomness_columns(own)? {
-                    return Err(invalid("has the wrong residual randomness r_a"));
+                    return Err(invalid("has the wrong residual randomness r_res"));
                 }
                 validate_single_plane_predecessor_alphabet(
                     own.profile.inner.digits,

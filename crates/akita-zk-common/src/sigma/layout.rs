@@ -137,20 +137,20 @@ pub struct SigmaWitnessLayout {
     pub first_msg_image_len: usize,
     pub compression_d1: usize,
     pub compression_d2: usize,
-    /// Whether an Akita residual anchor is present.
-    pub has_anchor: bool,
+    /// Whether an Akita residual commitment is present.
+    pub has_residual: bool,
     /// Offset of `w_k` inside `[z]` (always `0`).
     pub w_k_offset: usize,
-    /// Padded length of `w_k` inside `[z]` (`0` when `!has_anchor`).
+    /// Padded length of `w_k` inside `[z]` (`0` when `!has_residual`).
     pub w_k_padded_len: usize,
-    /// Offset of `t_hat_a` inside `[z]`.
-    pub t_hat_a_offset: usize,
-    /// Length of `t_hat_a` inside `[z]`.
-    pub t_hat_a_len: usize,
-    /// Offset of `r_a` inside `[z]`.
-    pub r_a_offset: usize,
-    /// Length of `r_a` inside `[z]`.
-    pub r_a_len: usize,
+    /// Offset of `t_hat_res` inside `[z]`.
+    pub t_hat_res_offset: usize,
+    /// Length of `t_hat_res` inside `[z]`.
+    pub t_hat_res_len: usize,
+    /// Offset of `r_res` inside `[z]`.
+    pub r_res_offset: usize,
+    /// Length of `r_res` inside `[z]`.
+    pub r_res_len: usize,
     /// Offset of `s_p` inside `[z]`.
     pub pad_offset: usize,
     /// Length of `s_p` inside `[z]`.
@@ -163,9 +163,9 @@ pub struct SigmaWitnessLayout {
     pub n_priv: usize,
     /// Number of public coordinates `N_pub`.
     pub n_pub: usize,
-    /// Scalar length of `f_A` (inner anchor equations, `0` if `!has_anchor`).
+    /// Scalar length of `f_A` (inner residual equations, `0` if `!has_residual`).
     pub f_a_len: usize,
-    /// Scalar length of `f_B` (outer anchor equation, `0` if `!has_anchor`).
+    /// Scalar length of `f_B` (outer residual equation, `0` if `!has_residual`).
     pub f_b_len: usize,
     /// Scalar length of `f_p` (`rank_p * d_p`).
     pub f_p_len: usize,
@@ -179,11 +179,11 @@ pub struct SigmaWitnessLayout {
     pub bin_theta_offset: usize,
     /// Length of `Bin(theta)` inside `[aux]` (`128 * 63 = 8064`).
     pub bin_theta_len: usize,
-    /// Offset of `xi_a` inside `[aux]` (empty when `!has_anchor`).
-    pub xi_a_offset: usize,
-    /// Length of `xi_{a,1}` inside `xi_a`.
+    /// Offset of `xi_res` inside `[aux]` (empty when `!has_residual`).
+    pub xi_res_offset: usize,
+    /// Length of `xi_{res,1}` inside `xi_res`.
     pub xi_a1_len: usize,
-    /// Length of `xi_{a,2}` inside `xi_a`.
+    /// Length of `xi_{res,2}` inside `xi_res`.
     pub xi_a2_len: usize,
     /// Offset of `xi_p` inside `[aux]`.
     pub xi_p_offset: usize,
@@ -214,40 +214,40 @@ impl SigmaWitnessLayout {
         const N: usize,
         const S: usize,
     >(
-        anchor: Option<&ResidualAnchorSetup<F, D1, D2, N>>,
+        residual: Option<&ResidualCommitmentSetup<F, D1, D2, N>>,
         pad_setup: &PadCommitmentSetup<F, E, D1, D2, N>,
         first_msg_setup: &FirstMessageCommitSetup<F, D, D1, D2, N, S>,
     ) -> Result<Self, AkitaError> {
         let (
-            has_anchor,
+            has_residual,
             w_k_padded_len,
-            t_hat_a_len,
-            r_a_len,
+            t_hat_res_len,
+            r_res_len,
             public_spans,
             f_a_len,
             f_b_len,
             xi_a1_len,
             xi_a2_len,
-        ) = if let Some(a) = anchor {
+        ) = if let Some(a) = residual {
             (
                 true,
                 a.w_k_padded_len(),
-                a.t_hat_a_len(),
-                a.r_a_len(),
+                a.t_hat_res_len(),
+                a.r_res_len(),
                 a.geometry().public_spans.clone(),
                 a.inner_image_len(),
                 a.outer_image_len(),
-                a.u_a_compression().xi1_len(),
-                a.u_a_compression().xi2_len(),
+                a.u_res_compression().xi1_len(),
+                a.u_res_compression().xi2_len(),
             )
         } else {
             (false, 0, 0, 0, Vec::new(), 0, 0, 0, 0)
         };
 
         let w_k_offset = 0;
-        let t_hat_a_offset = w_k_padded_len;
-        let r_a_offset = t_hat_a_offset + t_hat_a_len;
-        let pad_offset = r_a_offset + r_a_len;
+        let t_hat_res_offset = w_k_padded_len;
+        let r_res_offset = t_hat_res_offset + t_hat_res_len;
+        let pad_offset = r_res_offset + r_res_len;
         let pad_len = pad_setup.params().total_digits();
         let n_z = pad_offset + pad_len;
 
@@ -264,7 +264,7 @@ impl SigmaWitnessLayout {
 
         let f_p_len = pad_setup.params().image_len;
         let claim_extension_degree = pad_setup.params().claim_extension_degree();
-        let v_len = Self::compute_v_len(anchor, pad_setup);
+        let v_len = Self::compute_v_len(residual, pad_setup);
         if first_msg_setup.v_len() != v_len {
             return Err(AkitaError::InvalidSetup(format!(
                 "first_msg_setup v_len {} disagrees with layout v_len {v_len}",
@@ -279,8 +279,8 @@ impl SigmaWitnessLayout {
         let bin_v_len = v_len * field_bits;
         let bin_theta_offset = bin_v_offset + bin_v_len;
         let bin_theta_len = QUOTIENT_THETA_LEN * claim_extension_degree * field_bits;
-        let xi_a_offset = bin_theta_offset + bin_theta_len;
-        let xi_p_offset = xi_a_offset + xi_a1_len + xi_a2_len;
+        let xi_res_offset = bin_theta_offset + bin_theta_len;
+        let xi_p_offset = xi_res_offset + xi_a1_len + xi_a2_len;
         let xi_p1_len = pad_setup.compression().xi1_len();
         let xi_p2_len = pad_setup.compression().xi2_len();
         let xi_d_offset = xi_p_offset + xi_p1_len + xi_p2_len;
@@ -295,13 +295,13 @@ impl SigmaWitnessLayout {
             first_msg_image_len: FirstMessageCommitSetup::<F, D, D1, D2, N, S>::IMAGE_LEN,
             compression_d1: D1,
             compression_d2: D2,
-            has_anchor,
+            has_residual,
             w_k_offset,
             w_k_padded_len,
-            t_hat_a_offset,
-            t_hat_a_len,
-            r_a_offset,
-            r_a_len,
+            t_hat_res_offset,
+            t_hat_res_len,
+            r_res_offset,
+            r_res_len,
             pad_offset,
             pad_len,
             n_z,
@@ -316,7 +316,7 @@ impl SigmaWitnessLayout {
             bin_v_len,
             bin_theta_offset,
             bin_theta_len,
-            xi_a_offset,
+            xi_res_offset,
             xi_a1_len,
             xi_a2_len,
             xi_p_offset,
@@ -351,7 +351,7 @@ impl SigmaWitnessLayout {
         self.v_e1_offset() + self.claim_extension_degree * CHALLENGE_RING_DIM
     }
 
-    /// Compute `v_len` directly from `(anchor, pad_setup)` before constructing [`FirstMessageCommitSetup`].
+    /// Compute `v_len` directly from `(residual, pad_setup)` before constructing [`FirstMessageCommitSetup`].
     #[must_use]
     pub fn compute_v_len<
         F: Field + CanonicalEncoding,
@@ -360,31 +360,31 @@ impl SigmaWitnessLayout {
         const D2: usize,
         const N: usize,
     >(
-        anchor: Option<&ResidualAnchorSetup<F, D1, D2, N>>,
+        residual: Option<&ResidualCommitmentSetup<F, D1, D2, N>>,
         pad_setup: &PadCommitmentSetup<F, E, D1, D2, N>,
     ) -> usize {
-        let anchor_f = anchor.map_or(0, |a| a.inner_image_len() + a.outer_image_len());
-        anchor_f
+        let residual_f = residual.map_or(0, |a| a.inner_image_len() + a.outer_image_len());
+        residual_f
             + pad_setup.params().image_len
             + 3 * pad_setup.params().claim_extension_degree() * CHALLENGE_RING_DIM
     }
 
     /// Compute the first-message length before expanding the public matrix.
     pub fn required_v_len(
-        anchor: Option<&ResidualGeometry>,
+        residual: Option<&ResidualGeometry>,
         pad: &crate::PadCommitmentParams,
     ) -> Result<usize, AkitaError> {
         use akita_error::checked::{product, sum};
         let overflow = || AkitaError::InvalidSetup("first-message length overflow".into());
-        let (inner, outer) = if let Some(anchor) = anchor {
-            let profile = &anchor.profile;
+        let (inner, outer) = if let Some(residual) = residual {
+            let profile = &residual.profile;
             let inner = product([
                 profile.blocks.live_blocks,
                 profile.inner.matrix.output_rank(),
                 profile.inner.matrix.ring_dimension(),
             ])
             .ok_or_else(overflow)?;
-            (inner, anchor.commitment_len()?)
+            (inner, residual.commitment_len()?)
         } else {
             (0, 0)
         };

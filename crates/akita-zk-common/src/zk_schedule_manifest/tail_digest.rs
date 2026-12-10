@@ -22,10 +22,10 @@ pub fn compute_zk_tail_digest(
         &mut bytes,
         [
             plan.ring_dimension,
-            plan.rank_a,
-            plan.rank_b,
+            plan.inner_rank,
+            plan.outer_rank,
             plan.rank_p,
-            plan.anchor_salt_columns,
+            plan.residual_blinding_cols,
             plan.pad_salt_columns,
             plan.n_priv,
             plan.n_pub,

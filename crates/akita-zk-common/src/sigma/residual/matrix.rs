@@ -1,13 +1,13 @@
 use super::*;
 use crate::pad_commit::matrix::PreparedPrefix;
 
-pub enum AnchorMatrixImpl<F: Field + CanonicalEncoding, const N: usize = 6> {
-    D128(AnchorMatrixFixed<F, 128, N>),
-    D256(AnchorMatrixFixed<F, 256, N>),
-    D512(AnchorMatrixFixed<F, 512, N>),
+pub enum ResidualMatrixImpl<F: Field + CanonicalEncoding, const N: usize = 6> {
+    D128(ResidualMatrixFixed<F, 128, N>),
+    D256(ResidualMatrixFixed<F, 256, N>),
+    D512(ResidualMatrixFixed<F, 512, N>),
 }
 
-pub struct AnchorMatrixFixed<F: Field + CanonicalEncoding, const D: usize, const N: usize = 6> {
+pub struct ResidualMatrixFixed<F: Field + CanonicalEncoding, const D: usize, const N: usize = 6> {
     expanded: Arc<AkitaExpandedSetup<F>>,
     primes: [akita_algebra::ntt::NttPrime<i32>; N],
     a_shape: (usize, usize),
@@ -15,7 +15,7 @@ pub struct AnchorMatrixFixed<F: Field + CanonicalEncoding, const D: usize, const
     pub(crate) prefix: PreparedPrefix<D, N>,
 }
 
-impl<F: Field + CanonicalEncoding, const D: usize, const N: usize> AnchorMatrixFixed<F, D, N> {
+impl<F: Field + CanonicalEncoding, const D: usize, const N: usize> ResidualMatrixFixed<F, D, N> {
     pub(super) fn from_expanded(
         expanded: Arc<AkitaExpandedSetup<F>>,
         primes: [akita_algebra::ntt::NttPrime<i32>; N],

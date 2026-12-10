@@ -113,23 +113,23 @@ impl<F: Field> Drop for PadRingValues<'_, F> {
 
 /// Lift the `HIGH_TO_LOW` multilinear evaluation functional `w̃_k(eval_point_htl)` to `R_64`
 /// and evaluate on `v_w: &[i32]` (length `w_k_padded_len`, with active prefix `w_k_len`).
-pub(crate) fn eval_anchor_mle_r64_i32<
+pub(crate) fn eval_residual_mle_r64_i32<
     B: Field + CanonicalEncoding,
     F: jolt_field::Unreduced,
     const D1: usize,
     const D2: usize,
     const N: usize,
 >(
-    anchor: &ResidualAnchorSetup<B, D1, D2, N>,
+    residual: &ResidualCommitmentSetup<B, D1, D2, N>,
     eval_point_htl: &[F],
     v_w: &[i32],
 ) -> CyclotomicRing<F, CHALLENGE_RING_DIM> {
-    let d = anchor.ring_dim();
+    let d = residual.ring_dim();
     let log_d = d.trailing_zeros() as usize;
     let stride = d / CHALLENGE_RING_DIM;
     let log_stride = stride.trailing_zeros() as usize;
     let mut point: Vec<_> = eval_point_htl.iter().rev().copied().collect();
-    let live = anchor.w_k_len().min(1 << point.len());
+    let live = residual.w_k_len().min(1 << point.len());
     point.resize(point.len().max(log_d), F::zero());
     let eq_hi = akita_zk_common::sumcheck::eq_table_le(&point[log_d..]);
     let eq_t = akita_zk_common::sumcheck::eq_table_le(&point[log_stride..log_d]);
@@ -204,7 +204,7 @@ pub(crate) fn eval_anchor_mle_r64_i32<
 pub(crate) fn eval_pair_xy_r64<F: Field>(
     pair: &CompiledProductPair<F>,
     u: CyclotomicRing<F, CHALLENGE_RING_DIM>,
-    anchor_mle_val: CyclotomicRing<F, CHALLENGE_RING_DIM>,
+    residual_mle_val: CyclotomicRing<F, CHALLENGE_RING_DIM>,
     pads: &PadRingValues<'_, F>,
 ) -> (
     CyclotomicRing<F, CHALLENGE_RING_DIM>,
@@ -219,7 +219,7 @@ pub(crate) fn eval_pair_xy_r64<F: Field>(
     y_val += pads.eval_terms(&pair.y_form.pad_terms);
     if !pair.y_form.witness_coeff.is_zero() {
         y_val += CyclotomicRing::from_coefficients(
-            anchor_mle_val
+            residual_mle_val
                 .coefficients()
                 .map(|c| c * pair.y_form.witness_coeff),
         );
@@ -230,13 +230,13 @@ pub(crate) fn eval_pair_xy_r64<F: Field>(
 /// Evaluate `\Lambda_tot(v)` in `R_64` on a full Group-0 vector the cached pad rings.
 pub(crate) fn eval_lambda_tot_r64<F: Field>(
     quad: &CompiledResidualQuadratic<F>,
-    anchor_mle_val: CyclotomicRing<F, CHALLENGE_RING_DIM>,
+    residual_mle_val: CyclotomicRing<F, CHALLENGE_RING_DIM>,
     pads: &PadRingValues<'_, F>,
 ) -> CyclotomicRing<F, CHALLENGE_RING_DIM> {
     let mut acc = pads.eval_terms(&quad.total_pad_weights);
     if !quad.total_witness_weight.is_zero() {
         acc += CyclotomicRing::from_coefficients(
-            anchor_mle_val
+            residual_mle_val
                 .coefficients()
                 .map(|c| c * quad.total_witness_weight),
         );

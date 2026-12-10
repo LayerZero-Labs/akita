@@ -57,7 +57,7 @@ where
         &relation,
         pad_layout,
         &proof.pad_commitment,
-        &residual_cm,
+        Some(&residual_cm),
         &proof.akita_zk_proof,
         &mut v_tr,
     )?;
@@ -65,7 +65,7 @@ where
     v_tr.check_eof().map_err(|_| ZkError::TranscriptRejected)
 }
 
-type ResidualStatement<F, E> = (ResidualRelation<E>, AkitaZkResidualCommitment<F, E>);
+type ResidualStatement<F, E> = (ResidualRelation<E>, ResidualCommitment<F, E>);
 
 /// Replay the masked clear prefix and lower its rows into the exact tail statement.
 #[allow(clippy::too_many_arguments)]
@@ -139,19 +139,19 @@ where
         + akita_zk_common::pad_commit::MatrixWeight<Cfg::Field>
         + 'static,
 {
-    let anchor_setup = akita_zk_setup
-        .anchor_setup()
+    let residual_setup = akita_zk_setup
+        .residual_setup()
         .ok_or(ZkError::InvalidRelation {
-            reason: "standalone ZK opening requires an Akita residual anchor setup",
+            reason: "standalone ZK opening requires an Akita residual commitment setup",
         })?;
-    if anchor_setup.expanded().descriptor().setup_seed
+    if residual_setup.expanded().descriptor().setup_seed
         != verifier.setup().expanded().descriptor().setup_seed
     {
         return Err(ZkError::InvalidRelation {
             reason: "Akita ZK tail and masked prefix use different public setup seeds",
         });
     }
-    let compressor = anchor_setup.u_a_compression();
+    let compressor = residual_setup.u_res_compression();
     if prefix.masked_evals.len() != num_polys {
         return Err(ZkError::InvalidLayout {
             reason: "masked evaluation count differs from num_polys",
@@ -193,7 +193,7 @@ where
         )
         .map_err(|e| ZkError::Whiteout(Box::new(e)))?;
     drop(prefix_timer);
-    if verified_prefix.residual_claim().cut_level() != anchor_setup.geometry().cut_level {
+    if verified_prefix.residual_claim().cut_level() != residual_setup.geometry().cut_level {
         return Err(ZkError::InvalidRelation {
             reason: "Akita ZK tail cut differs from the masked prefix cut",
         });

@@ -521,22 +521,22 @@ fn masked_prefix_prove_verify_count_and_residual_roundtrip() {
         assert_eq!(residual.residual_commitment.len(), image_len);
         assert_eq!(residual.residual_payload.len(), compressor.payload_len);
         assert_eq!(
-            residual.u_a_compression_witness.len(),
+            residual.u_res_compression_witness.len(),
             compressor.witness_len(image_len).unwrap()
         );
         compressor
             .check(
                 image_len,
                 &residual.residual_payload,
-                &residual.u_a_compression_witness,
+                &residual.u_res_compression_witness,
             )
             .expect("cut compression witness must verify against sent payload");
         assert_eq!(
             compressor
-                .reconstruct(image_len, &residual.u_a_compression_witness)
+                .reconstruct(image_len, &residual.u_res_compression_witness)
                 .unwrap(),
             residual.residual_commitment,
-            "cut compression witness must reconstruct u_a"
+            "cut compression witness must reconstruct u_res"
         );
         // Cross-check the adjoint identity for `reconstruct_transpose`.
         let transpose_weights: Vec<F> = (0..image_len)
@@ -551,13 +551,13 @@ fn masked_prefix_prove_verify_count_and_residual_roundtrip() {
             .fold(F::zero(), |acc, (&w, &y)| acc + w * y);
         let rhs = transposed
             .iter()
-            .zip(residual.u_a_compression_witness.iter())
+            .zip(residual.u_res_compression_witness.iter())
             .fold(F::zero(), |acc, (&t, &d)| {
                 acc + t * F::from_i64(i64::from(d))
             });
         assert_eq!(lhs, rhs, "reconstruct_transpose must be the exact adjoint");
         // Perturbing the witness or the payload must fail `ImageCompression::check`.
-        let mut perturbed_witness = residual.u_a_compression_witness.to_vec();
+        let mut perturbed_witness = residual.u_res_compression_witness.to_vec();
         perturbed_witness[0] = if perturbed_witness[0] == 7 {
             -8
         } else {
@@ -574,7 +574,7 @@ fn masked_prefix_prove_verify_count_and_residual_roundtrip() {
             compressor.check(
                 image_len,
                 &perturbed_payload,
-                &residual.u_a_compression_witness
+                &residual.u_res_compression_witness
             ),
             Err(AkitaError::InvalidProof),
             "perturbed compression payload must be rejected"
@@ -973,7 +973,7 @@ fn masked_prefix_prove_verify_count_and_residual_roundtrip() {
             "exported residual witness w_k must evaluate to witness_eval at residual.point"
         );
 
-        // Verify balanced digit alphabet bounds on w_k, t_hat_a, and r_a.
+        // Verify balanced digit alphabet bounds on w_k, t_hat_res, and r_res.
         let check_bounds = |digits: &[i8], log_basis: u32, label: &str| {
             let half = 1i16 << (log_basis - 1);
             assert!(!digits.is_empty(), "{label} must be non-empty");
@@ -985,7 +985,7 @@ fn masked_prefix_prove_verify_count_and_residual_roundtrip() {
             }
         };
         check_bounds(&residual.w_k, residual.w_k_log_basis, "w_k");
-        check_bounds(&residual.t_hat_a, residual.t_hat_log_basis, "t_hat_a");
-        check_bounds(&residual.r_a, residual.r_a_log_basis, "r_a");
+        check_bounds(&residual.t_hat_res, residual.t_hat_log_basis, "t_hat_res");
+        check_bounds(&residual.r_res, residual.r_res_log_basis, "r_res");
     });
 }

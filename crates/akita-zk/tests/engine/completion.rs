@@ -9,7 +9,7 @@ use akita_zk::completion::*;
 use akita_zk::pad_commit::{commit_pads, receive_pad_commitment};
 use akita_zk::sigma::{prove_sigma, verify_sigma_transcript};
 use akita_zk::*;
-use akita_zk_common::completion::adjoint::eval_anchor_mle_adjoint_inner;
+use akita_zk_common::completion::adjoint::eval_residual_mle_adjoint_inner;
 use akita_zk_common::completion::weights::*;
 use jolt_field::{One, Prime128Offset6A23801F as F, Ring, Zero};
 use jolt_transcript::Transcript;
@@ -412,7 +412,7 @@ fn check_completion<
     }
 }
 #[test]
-fn succinct_anchor_mle_adjoint_matches_dense_including_non_pow2_tail_rings() {
+fn succinct_residual_mle_adjoint_matches_dense_including_non_pow2_tail_rings() {
     let r_z: Vec<F> = (0..11).map(|i| F::from_u64(13 + i * 7)).collect();
     let eval_htl: Vec<F> = (0..10).map(|i| F::from_u64(3 + i * 5)).collect();
     let w_r64 =
@@ -453,10 +453,10 @@ fn succinct_anchor_mle_adjoint_matches_dense_including_non_pow2_tail_rings() {
             }
             let expected = multilinear_eval(&dense, &r_z).unwrap();
             let succinct =
-                eval_anchor_mle_adjoint_inner(d_a, w_k_len, &eval_htl, scale, w_r64, &r_z);
+                eval_residual_mle_adjoint_inner(d_a, w_k_len, &eval_htl, scale, w_r64, &r_z);
             assert_eq!(
                 succinct, expected,
-                "succinct anchor MLE mismatch for d_a={d_a}, w_k_len={w_k_len}"
+                "succinct residual MLE mismatch for d_a={d_a}, w_k_len={w_k_len}"
             );
         }
     }
@@ -563,7 +563,7 @@ fn ct_g_violation_is_rejected_by_completion_verifier() {
     ));
 }
 
-fn multiblock_anchor_geometry(d: usize, cols: usize) -> akita_params::zk::ResidualGeometry {
+fn multiblock_residual_geometry(d: usize, cols: usize) -> akita_params::zk::ResidualGeometry {
     use akita_params::sis::{SisModulusProfileId, SisTableDigest, DEFAULT_SIS_SECURITY_POLICY};
     use akita_params::zk::{AkitaZkConfig, ResidualGeometry};
     use akita_params::{
@@ -615,7 +615,7 @@ fn fused_shared_side_scan_matches_individual_adjoints() {
     use akita_zk::{required_zk_shared_matrix_elements, PadCommitmentParams};
 
     for (d, cols) in [(128, 5), (256, 4), (512, 3)] {
-        let geometry = multiblock_anchor_geometry(d, cols);
+        let geometry = multiblock_residual_geometry(d, cols);
         let mut pads = PadLayout::new(5, 1).unwrap();
         pads.operand_pads = vec![PadIndex(0)];
         let params = PadCommitmentParams::new(
@@ -630,8 +630,9 @@ fn fused_shared_side_scan_matches_individual_adjoints() {
         let seed = [0x52; 32];
         let expanded =
             Arc::new(AkitaExpandedSetup::<F>::derive_stream(seed.into(), required).unwrap());
-        let anchor =
-            ResidualAnchorSetup::new(geometry, Arc::clone(&expanded), 3 * cols * d - 5).unwrap();
+        let residual =
+            ResidualCommitmentSetup::new(geometry, Arc::clone(&expanded), 3 * cols * d - 5)
+                .unwrap();
         let pad = PadCommitmentSetup::from_expanded(
             Arc::clone(&expanded),
             params,
@@ -646,9 +647,9 @@ fn fused_shared_side_scan_matches_individual_adjoints() {
         let mixed_first =
             FirstMessageCommitSetup::<_, 128, 32, 16, 6, FIRST_MSG_SLICES>::new(seed, v_len)
                 .unwrap();
-        let layout = SigmaWitnessLayout::compute(Some(&anchor), &pad, &first).unwrap();
-        let anchor_commitment = ResidualAnchorCommitment {
-            cm_u_a: vec![F::from_u64(7); COMPRESSION_D2],
+        let layout = SigmaWitnessLayout::compute(Some(&residual), &pad, &first).unwrap();
+        let residual_commitment = ResidualCommitment {
+            cm_u_res: vec![F::from_u64(7); COMPRESSION_D2],
             eval_point_htl: vec![F::from_u64(13); 10],
         };
         let quadratic = CompiledResidualQuadratic {
@@ -670,8 +671,8 @@ fn fused_shared_side_scan_matches_individual_adjoints() {
         let batch = compute_affine_batch_weights(
             &layout,
             &pad,
-            Some(&anchor),
-            Some(&anchor_commitment),
+            Some(&residual),
+            Some(&residual_commitment),
             &[F::from_u64(5); COMPRESSION_D2],
             &[F::from_u64(9); COMPRESSION_D2],
             &quadratic,
@@ -693,8 +694,8 @@ fn fused_shared_side_scan_matches_individual_adjoints() {
                 &batch,
                 &layout,
                 &pad,
-                Some(&anchor),
-                Some(&anchor_commitment),
+                Some(&residual),
+                Some(&residual_commitment),
                 first,
                 &quadratic,
                 &challenge,
@@ -707,7 +708,7 @@ fn fused_shared_side_scan_matches_individual_adjoints() {
             &batch,
             &layout,
             &pad,
-            Some(&anchor),
+            Some(&residual),
             &first,
             &r_z,
             &r_aux
@@ -718,7 +719,7 @@ fn fused_shared_side_scan_matches_individual_adjoints() {
             &batch,
             &layout,
             &pad,
-            Some(&anchor),
+            Some(&residual),
             &mixed_first,
             &r_z,
             &r_aux
@@ -730,14 +731,12 @@ fn fused_shared_side_scan_matches_individual_adjoints() {
 }
 
 #[test]
-fn verify_completion_with_mixed_anchor_and_pad_ring_dimensions() {
+fn verify_completion_with_mixed_residual_and_pad_ring_dimensions() {
     use akita_types::AkitaExpandedSetup;
-    use akita_zk::{
-        required_zk_shared_matrix_elements, PadCommitmentParams, ResidualAnchorWitness,
-    };
+    use akita_zk::{required_zk_shared_matrix_elements, PadCommitmentParams, ResidualWitness};
     use zeroize::Zeroizing;
 
-    let geometry = multiblock_anchor_geometry(256, 16);
+    let geometry = multiblock_residual_geometry(256, 16);
     let pads = PadLayout::new(1, 0).unwrap();
     let params = PadCommitmentParams::new(
         akita_params::SisModulusProfileId::Q128Offset6A23801F,
@@ -750,29 +749,30 @@ fn verify_completion_with_mixed_anchor_and_pad_ring_dimensions() {
     let required = required_zk_shared_matrix_elements(Some(&geometry), &params, v_len).unwrap();
     let expanded =
         Arc::new(AkitaExpandedSetup::derive_stream([0x66; 32].into(), required).unwrap());
-    let anchor = ResidualAnchorSetup::new(geometry, Arc::clone(&expanded), 1024).unwrap();
-    assert!(anchor.live_blocks() > 1);
-    assert!(anchor.n_a() * anchor.cols_a() >= 32);
+    let residual = ResidualCommitmentSetup::new(geometry, Arc::clone(&expanded), 1024).unwrap();
+    assert!(residual.live_blocks() > 1);
+    assert!(residual.inner_rank() * residual.block_width() >= 32);
     let pad = PadCommitmentSetup::from_expanded(Arc::clone(&expanded), params, Vec::new()).unwrap();
     let first = FirstMessageCommitSetup::<_, 128, 32, 16, 6, FIRST_MSG_SLICES>::from_expanded(
         expanded, v_len,
     )
     .unwrap();
-    let layout = SigmaWitnessLayout::compute(Some(&anchor), &pad, &first).unwrap();
+    let layout = SigmaWitnessLayout::compute(Some(&residual), &pad, &first).unwrap();
 
-    let compression = anchor.u_a_compression();
-    let anchor_cm = ResidualAnchorCommitment {
-        cm_u_a: vec![F::zero(); COMPRESSION_D2],
+    let compression = residual.u_res_compression();
+    let residual_cm = ResidualCommitment {
+        cm_u_res: vec![F::zero(); COMPRESSION_D2],
         eval_point_htl: vec![F::from_u64(7); 10],
     };
-    let anchor_witness = ResidualAnchorWitness {
-        w_k: Zeroizing::new(vec![0; anchor.w_k_len()]),
-        t_hat_a: Zeroizing::new(vec![0; anchor.t_hat_a_len()]),
-        r_a: Zeroizing::new(vec![0; anchor.r_a_len()]),
-        u_a_raw: vec![F::zero(); anchor.n_b() * anchor.ring_dim()],
-        u_a_compression_witness: Zeroizing::new(vec![
+    let residual_witness = ResidualWitness {
+        w_k: Zeroizing::new(vec![0; residual.w_k_len()]),
+        t_hat_res: Zeroizing::new(vec![0; residual.t_hat_res_len()]),
+        r_res: Zeroizing::new(vec![0; residual.r_res_len()]),
+        u_res_raw: vec![F::zero(); residual.outer_rank() * residual.ring_dim()],
+        u_res_compression_witness: Zeroizing::new(vec![
             0;
-            compression.xi1_len() + compression.xi2_len()
+            compression.xi1_len()
+                + compression.xi2_len()
         ]),
     };
 
@@ -796,9 +796,9 @@ fn verify_completion_with_mixed_anchor_and_pad_ring_dimensions() {
         &relation,
         &pad,
         committed.opening(),
-        Some(&anchor),
-        Some(&anchor_cm),
-        Some(&anchor_witness),
+        Some(&residual),
+        Some(&residual_cm),
+        Some(&residual_witness),
         &first,
         &layout,
         &sigma_params,
@@ -810,8 +810,8 @@ fn verify_completion_with_mixed_anchor_and_pad_ring_dimensions() {
         &sigma_out,
         &pad,
         &pad_cm.payload,
-        Some(&anchor),
-        Some(&anchor_cm),
+        Some(&residual),
+        Some(&residual_cm),
         &first,
         &layout,
         &sigma_params,
@@ -830,8 +830,8 @@ fn verify_completion_with_mixed_anchor_and_pad_ring_dimensions() {
         &sigma_out.message.cm_t_d,
         &pad,
         &pad_cm.payload,
-        Some(&anchor),
-        Some(&anchor_cm),
+        Some(&residual),
+        Some(&residual_cm),
         &first,
         &layout,
         &sigma_params,

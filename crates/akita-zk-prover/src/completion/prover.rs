@@ -39,8 +39,8 @@ pub fn build_prover_linear_weights<
     batch: &AffineBatchWeights<F>,
     layout: &SigmaWitnessLayout,
     pad_setup: &PadCommitmentSetup<B, F, D1, D2, N>,
-    anchor_setup: Option<&ResidualAnchorSetup<B, D1, D2, N>>,
-    anchor_cm: Option<&ResidualAnchorCommitment<B, F>>,
+    residual_setup: Option<&ResidualCommitmentSetup<B, D1, D2, N>>,
+    residual_cm: Option<&ResidualCommitment<B, F>>,
     first_msg_setup: &FirstMessageCommitSetup<B, D, D1, D2, N, S>,
     quadratic: &CompiledResidualQuadratic<F>,
     challenge: &SparseChallenge,
@@ -48,25 +48,26 @@ pub fn build_prover_linear_weights<
     let rows = batch.rows;
     let build_z = || -> Result<Vec<F>, AkitaError> {
         let mut a_z = vec![F::zero(); layout.n_z];
-        let (anchor_dst, z_p_slice) = a_z.split_at_mut(layout.pad_offset);
+        let (residual_dst, z_p_slice) = a_z.split_at_mut(layout.pad_offset);
         #[cfg_attr(feature = "parallel", allow(unused_mut))]
-        let mut build_anchor = move || -> Result<(), AkitaError> {
+        let mut build_residual = move || -> Result<(), AkitaError> {
             // --- Group 0 ([z]) weights ---
-            // 1. Anchor inner + outer equations.
-            if let Some(a_setup) = anchor_setup {
-                let block_w_len = a_setup.cols_a() * a_setup.ring_dim();
-                let block_t_len = a_setup.n_a() * a_setup.outer_digits() * a_setup.ring_dim();
+            // 1. Residual inner + outer equations.
+            if let Some(a_setup) = residual_setup {
+                let block_w_len = a_setup.block_width() * a_setup.ring_dim();
+                let block_t_len =
+                    a_setup.inner_rank() * a_setup.outer_digits() * a_setup.ring_dim();
                 let d = a_setup.ring_dim();
-                let rank = a_setup.n_a();
+                let rank = a_setup.inner_rank();
                 let block_fa_len = rank * d;
                 let log_d = d.trailing_zeros() as usize;
                 let (lo, hi) = batch.eta_point.split_at(log_d);
                 let eq_lo = eq_table_le(lo);
                 let eq_hi = eq_table_le_scaled(hi, batch.eta_scale);
                 // The row index starts at zero; the low log2(d) bits
-                // are shared by every row of every inner anchor block.
+                // are shared by every row of every inner residual block.
                 let row_bases = apply_base_adjoint(&eq_lo, |w| a_setup.eval_a_a_row_bases(w))?;
-                let (w_dst, rest) = anchor_dst.split_at_mut(layout.t_hat_a_offset);
+                let (w_dst, rest) = residual_dst.split_at_mut(layout.t_hat_res_offset);
                 let w_dst = &mut w_dst[layout.w_k_offset..][..a_setup.live_blocks() * block_w_len];
                 let t_dst = &mut rest[..a_setup.live_blocks() * block_t_len];
                 let fill_block = |(blk, (w_dst, t_dst)): (usize, (&mut [F], &mut [F]))| {
@@ -98,7 +99,7 @@ pub fn build_prover_linear_weights<
                     .try_for_each(fill_block)?;
                 let w_fb = &batch.eta_w[rows.fb_start..rows.fb_start + layout.f_b_len];
                 let b_t = apply_base_adjoint(w_fb, |w| a_setup.eval_b_a_transpose(w))?;
-                for (dst, &val) in anchor_dst[layout.t_hat_a_offset..layout.pad_offset]
+                for (dst, &val) in residual_dst[layout.t_hat_res_offset..layout.pad_offset]
                     .iter_mut()
                     .zip(b_t.iter())
                 {
@@ -106,13 +107,13 @@ pub fn build_prover_linear_weights<
                 }
             }
 
-            // Anchor w_k evaluation claims (from Lambda_tot and Product Row W):
-            if let (Some(a_setup), Some(a_cm)) = (anchor_setup, anchor_cm) {
+            // Residual w_k evaluation claims (from Lambda_tot and Product Row W):
+            if let (Some(a_setup), Some(a_cm)) = (residual_setup, residual_cm) {
                 let w_k_dst =
-                    &mut anchor_dst[layout.w_k_offset..layout.w_k_offset + layout.w_k_padded_len];
+                    &mut residual_dst[layout.w_k_offset..layout.w_k_offset + layout.w_k_padded_len];
                 let weights = batch.w_lam_r64.scale(&quadratic.total_witness_weight)
                     + batch.w_y_r64.scale(&batch.y_witness_weight);
-                add_anchor_mle_adjoint_into(a_setup, &a_cm.eval_point_htl, weights, w_k_dst);
+                add_residual_mle_adjoint_into(a_setup, &a_cm.eval_point_htl, weights, w_k_dst);
             }
 
             Ok(())
@@ -200,18 +201,18 @@ pub fn build_prover_linear_weights<
             Ok(())
         };
         #[cfg(feature = "parallel")]
-        let (anchor_result, pad_result) = rayon::join(build_anchor, build_pad);
+        let (residual_result, pad_result) = rayon::join(build_residual, build_pad);
         #[cfg(not(feature = "parallel"))]
-        let (anchor_result, pad_result) = (build_anchor(), build_pad());
-        anchor_result?;
+        let (residual_result, pad_result) = (build_residual(), build_pad());
+        residual_result?;
         pad_result?;
         Ok(a_z)
     };
     let build_aux = || -> Result<Vec<F>, AkitaError> {
         let mut a_aux = vec![F::zero(); layout.n_aux];
-        let (first_dst, compression_dst) = a_aux.split_at_mut(layout.xi_a_offset);
-        let (anchor_dst, compression_dst) =
-            compression_dst.split_at_mut(layout.xi_p_offset - layout.xi_a_offset);
+        let (first_dst, compression_dst) = a_aux.split_at_mut(layout.xi_res_offset);
+        let (residual_dst, compression_dst) =
+            compression_dst.split_at_mut(layout.xi_p_offset - layout.xi_res_offset);
         let (pad_dst, first_cm_dst) =
             compression_dst.split_at_mut(layout.xi_d_offset - layout.xi_p_offset);
         #[cfg_attr(feature = "parallel", allow(unused_mut))]
@@ -282,13 +283,13 @@ pub fn build_prover_linear_weights<
 
         let build_compression = || -> Result<(), AkitaError> {
             let chains = [
-                anchor_setup.map(|anchor| {
+                residual_setup.map(|residual| {
                     (
-                        anchor.u_a_compression(),
-                        anchor_dst,
+                        residual.u_res_compression(),
+                        residual_dst,
                         &batch.xi_a1_g1_weights[..],
-                        rows.xi_a_l1_start,
-                        rows.xi_a_l2_start,
+                        rows.xi_res_l1_start,
+                        rows.xi_res_l2_start,
                     )
                 }),
                 Some((
@@ -362,8 +363,8 @@ pub fn prove_completion<
     sigma_out: &SigmaProverOutput<B, F>,
     pad_setup: &PadCommitmentSetup<B, F, D1, D2, N>,
     pad_cm_payload: &[B],
-    anchor_setup: Option<&ResidualAnchorSetup<B, D1, D2, N>>,
-    anchor_cm: Option<&ResidualAnchorCommitment<B, F>>,
+    residual_setup: Option<&ResidualCommitmentSetup<B, D1, D2, N>>,
+    residual_cm: Option<&ResidualCommitment<B, F>>,
     first_msg_setup: &FirstMessageCommitSetup<B, D, D1, D2, N, S>,
     layout: &SigmaWitnessLayout,
     params: &SigmaParams,
@@ -522,8 +523,8 @@ where
     let batch = compute_affine_batch_weights(
         layout,
         pad_setup,
-        anchor_setup,
-        anchor_cm,
+        residual_setup,
+        residual_cm,
         pad_cm_payload,
         &sigma_out.message.cm_t_d,
         &sigma_out.quadratic,
@@ -537,8 +538,8 @@ where
         &batch,
         layout,
         pad_setup,
-        anchor_setup,
-        anchor_cm,
+        residual_setup,
+        residual_cm,
         first_msg_setup,
         &sigma_out.quadratic,
         &sigma_out.challenge,

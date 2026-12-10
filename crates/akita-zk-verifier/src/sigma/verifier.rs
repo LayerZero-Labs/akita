@@ -20,7 +20,7 @@ pub struct SigmaVerifierState<F: Field> {
 pub fn verify_sigma_transcript<F, E, T, const D1: usize, const D2: usize, const N: usize>(
     relation: &ResidualRelation<E>,
     pad_setup: &PadCommitmentSetup<F, E, D1, D2, N>,
-    has_anchor: bool,
+    has_residual: bool,
     message: &SigmaProofMessage<F>,
     transcript: &mut T,
 ) -> Result<SigmaVerifierState<E>, ZkError>
@@ -45,7 +45,7 @@ where
     let rho = transcript
         .challenge_vector(ell)
         .map_err(|_| ZkError::ChallengeRejected)?;
-    let quadratic = CompiledResidualQuadratic::compile(relation, pad_setup, has_anchor, &rho)?;
+    let quadratic = CompiledResidualQuadratic::compile(relation, pad_setup, has_residual, &rho)?;
 
     // 2. Absorb cm(t_D) and attempt_nonce; verify 1-bit work gate W == 0 and decode c.
     transcript.append_values(&message.cm_t_d);

@@ -20,7 +20,7 @@
 //!    `(eta, tau_grp, tau_pad)` (6-bit PoW), `tau_aux` (5-bit PoW),
 //!    `(gamma_lin, zeta)` (2-bit PoW), and run `prove_fused_sumcheck` /
 //!    `verify_fused_sumcheck` (2-bit PoW/round), where the verifier evaluates
-//!    `(A_z_lin(r_z), A_aux_lin(r_aux))` succinctly via structured matrix
+//!    `(A_z_lin(r_z), A_resux_lin(r_aux))` succinctly via structured matrix
 //!    adjoints without materializing `O(2^nu)` tables.
 //! 5. **Unified clear Akita opening**: derive a transcript-bound session tag
 //!    after absorbing the fused sumcheck evaluations, then open
@@ -32,7 +32,7 @@ use crate::pad_commit::{
 use crate::sigma::{
     alpha_powers_r64, eval_poly_at, mul_r64_challenge_transpose_on_rd_field,
     r64_eval_adjoint_weights, sparse_challenge_to_dense_r64, sparse_challenge_to_ring,
-    CompiledResidualQuadratic, ResidualAnchorCommitment, ResidualAnchorSetup, SigmaWitnessLayout,
+    CompiledResidualQuadratic, ResidualCommitment, ResidualCommitmentSetup, SigmaWitnessLayout,
     QUOTIENT_THETA_LEN,
 };
 use crate::sumcheck::{
