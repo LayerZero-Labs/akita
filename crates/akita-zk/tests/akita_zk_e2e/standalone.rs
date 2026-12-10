@@ -23,7 +23,21 @@ fn standalone_akita_zk_opening_e2e_with_cold_multiblock_anchor() {
         let low_weights = akita_params::lagrange_weights(&point[..low_vars]).unwrap();
         let evaluations = low_weights[..NUM_POLYS].to_vec();
 
-        run_standalone::<_, _, Q128Profile, TestZkOneHot, _, _, _, _, 128, 32, 16, 6>(
+        run_standalone::<
+            _,
+            _,
+            Q128Profile,
+            TestZkOneHot,
+            _,
+            _,
+            _,
+            _,
+            128,
+            32,
+            16,
+            6,
+            { Q128Profile::FIRST_MSG_SLICES },
+        >(
             polys,
             point,
             evaluations,
@@ -66,6 +80,7 @@ fn q64_ext2_masked_prefix_and_residual_anchor() {
             64,
             32,
             { Q64Ext2Profile::CRT_NUM_PRIMES },
+            { Q64Ext2Profile::FIRST_MSG_SLICES },
         >(
             vec![poly],
             point,
@@ -112,6 +127,7 @@ fn run_standalone<
     const D1: usize,
     const D2: usize,
     const N: usize,
+    const NS: usize,
 >(
     polys: Vec<Poly>,
     point: Vec<E>,
@@ -301,7 +317,7 @@ fn run_standalone<
     )
     .unwrap();
     let first_msg =
-        FirstMessageCommitSetup::<F, D, D1, D2, N>::from_expanded(expanded, v_len).unwrap();
+        FirstMessageCommitSetup::<F, D, D1, D2, N, NS>::from_expanded(expanded, v_len).unwrap();
     let wit_layout =
         SigmaWitnessLayout::compute(Some(&anchor_setup_p), &pad_setup_p, &first_msg).unwrap();
     // Exact honest s_priv_l2_sq upper bound: w_k digits in [-2^(b-1), 2^(b-1)), t_hat/r_a/s_p in [-8, 7].
@@ -329,14 +345,14 @@ fn run_standalone<
     let nu_aux = wit_layout.nu_aux;
     let comp_harness = completion(nu_z, nu_aux);
 
-    let zk_setup_p = ProfileSetup::<F, E, _, D, D1, D2, N>::new(
+    let zk_setup_p = ProfileSetup::<F, E, _, D, D1, D2, N, NS>::new(
         pad_setup_p,
         Some(anchor_setup_p),
         sigma_params.clone(),
         comp_harness.prover_pcs(),
     )
     .unwrap();
-    let zk_setup_v = ProfileSetup::<F, E, _, D, D1, D2, N>::new(
+    let zk_setup_v = ProfileSetup::<F, E, _, D, D1, D2, N, NS>::new(
         pad_setup_v,
         Some(anchor_setup_v),
         sigma_params,
@@ -347,7 +363,7 @@ fn run_standalone<
     // Exercise the prover's own preparation with a cold multi-block anchor.
     assert!(zk_setup_p.anchor_setup().unwrap().live_blocks() > 1);
     let mut rng = ChaCha20Rng::from_seed([0x64u8; 32]);
-    let (zk_proof, timings) = prove_standalone_zk_opening::<Cfg, _, _, _, _, _, _, _>(
+    let (zk_proof, timings) = prove_standalone_zk_opening::<Cfg, _, _, _, _, _, _, _, _>(
         domain,
         setup.expanded.descriptor(),
         &catalog,
@@ -366,7 +382,7 @@ fn run_standalone<
     assert!(timings.akita_zk.sigma_attempts >= 1);
 
     // 4. Verify standalone ZK opening end-to-end!
-    verify_standalone_zk_opening::<Cfg, _, _, _, _, _>(
+    verify_standalone_zk_opening::<Cfg, _, _, _, _, _, _>(
         domain,
         &verifier,
         make_statement(),
@@ -397,7 +413,7 @@ fn run_standalone<
     let mut bad_proof = zk_proof.clone();
     bad_proof.masked_evals[0] += E::from_base_fn(|_| F::one());
     assert!(
-        verify_standalone_zk_opening::<Cfg, _, _, _, _, _>(
+        verify_standalone_zk_opening::<Cfg, _, _, _, _, _, _>(
             domain,
             &verifier,
             make_statement(),

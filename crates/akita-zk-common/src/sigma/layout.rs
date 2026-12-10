@@ -212,10 +212,11 @@ impl SigmaWitnessLayout {
         const D1: usize,
         const D2: usize,
         const N: usize,
+        const S: usize,
     >(
         anchor: Option<&ResidualAnchorSetup<F, D1, D2, N>>,
         pad_setup: &PadCommitmentSetup<F, E, D1, D2, N>,
-        first_msg_setup: &FirstMessageCommitSetup<F, D, D1, D2, N>,
+        first_msg_setup: &FirstMessageCommitSetup<F, D, D1, D2, N, S>,
     ) -> Result<Self, AkitaError> {
         let (
             has_anchor,
@@ -273,7 +274,8 @@ impl SigmaWitnessLayout {
 
         let field_bits = usize::try_from(F::MODULUS_BITS)
             .map_err(|_| AkitaError::InvalidSetup("field bit width overflow".into()))?;
-        let bin_v_offset = 0;
+        let bin_v_offset = 0usize;
+        debug_assert!(bin_v_offset.is_multiple_of(S * D));
         let bin_v_len = v_len * field_bits;
         let bin_theta_offset = bin_v_offset + bin_v_len;
         let bin_theta_len = QUOTIENT_THETA_LEN * claim_extension_degree * field_bits;
@@ -290,7 +292,7 @@ impl SigmaWitnessLayout {
 
         Ok(Self {
             claim_extension_degree,
-            first_msg_image_len: D * FIRST_MSG_RANK,
+            first_msg_image_len: FirstMessageCommitSetup::<F, D, D1, D2, N, S>::IMAGE_LEN,
             compression_d1: D1,
             compression_d2: D2,
             has_anchor,

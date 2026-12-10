@@ -25,7 +25,11 @@ fn tampering_soundness_every_check_rejects() {
         )
         .unwrap();
         let first_msg =
-            FirstMessageCommitSetup::<_>::from_expanded(Arc::clone(&expanded), v_len).unwrap();
+            FirstMessageCommitSetup::<_, 128, 32, 16, 6, FIRST_MSG_SLICES>::from_expanded(
+                Arc::clone(&expanded),
+                v_len,
+            )
+            .unwrap();
         let wit_layout = SigmaWitnessLayout::compute(None, &pad_setup_p, &first_msg).unwrap();
         let s_priv_l2_sq = (wit_layout.n_priv as u128) * 64;
         let sigma_params =
@@ -316,7 +320,11 @@ fn statistical_independence_zk_two_distinct_witnesses() {
         )
         .unwrap();
         let first_msg =
-            FirstMessageCommitSetup::<_>::from_expanded(Arc::clone(&expanded), v_len).unwrap();
+            FirstMessageCommitSetup::<_, 128, 32, 16, 6, FIRST_MSG_SLICES>::from_expanded(
+                Arc::clone(&expanded),
+                v_len,
+            )
+            .unwrap();
         let wit_layout = SigmaWitnessLayout::compute(None, &pad_setup_p, &first_msg).unwrap();
         let s_priv_l2_sq = (wit_layout.n_priv as u128) * 64;
         let sigma_params =

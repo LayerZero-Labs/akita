@@ -3,38 +3,47 @@ use super::fixed::{sub, U192};
 #[derive(Clone, Copy, Debug)]
 pub(super) struct CdtView {
     words: [&'static [u64]; 3],
+    #[cfg(all(feature = "simd", any(target_arch = "aarch64", target_arch = "x86_64")))]
     last_mid: usize,
+    #[cfg(all(feature = "simd", any(target_arch = "aarch64", target_arch = "x86_64")))]
     last_high: usize,
 }
 
 pub(super) struct CdtTable<const N: usize> {
     words: [[u64; N]; 3],
+    #[cfg(all(feature = "simd", any(target_arch = "aarch64", target_arch = "x86_64")))]
     last_mid: usize,
+    #[cfg(all(feature = "simd", any(target_arch = "aarch64", target_arch = "x86_64")))]
     last_high: usize,
 }
 
 impl<const N: usize> CdtTable<N> {
     pub(super) const fn new(rows: [U192; N]) -> Self {
         let mut words = [[0; N]; 3];
-        let mut last_mid = 0;
-        let mut last_high = 0;
+        #[cfg(all(feature = "simd", any(target_arch = "aarch64", target_arch = "x86_64")))]
+        let (mut last_mid, mut last_high) = (0, 0);
         let mut i = 0;
         while i < N {
             let [lo, mid, hi] = rows[i];
             words[0][i] = lo;
             words[1][i] = mid;
             words[2][i] = hi;
-            if mid != 0 {
-                last_mid = i + 1;
-            }
-            if hi != 0 {
-                last_high = i + 1;
+            #[cfg(all(feature = "simd", any(target_arch = "aarch64", target_arch = "x86_64")))]
+            {
+                if mid != 0 {
+                    last_mid = i + 1;
+                }
+                if hi != 0 {
+                    last_high = i + 1;
+                }
             }
             i += 1;
         }
         Self {
             words,
+            #[cfg(all(feature = "simd", any(target_arch = "aarch64", target_arch = "x86_64")))]
             last_mid,
+            #[cfg(all(feature = "simd", any(target_arch = "aarch64", target_arch = "x86_64")))]
             last_high,
         }
     }
@@ -42,7 +51,9 @@ impl<const N: usize> CdtTable<N> {
     pub(super) const fn view(&'static self) -> CdtView {
         CdtView {
             words: [&self.words[0], &self.words[1], &self.words[2]],
+            #[cfg(all(feature = "simd", any(target_arch = "aarch64", target_arch = "x86_64")))]
             last_mid: self.last_mid,
+            #[cfg(all(feature = "simd", any(target_arch = "aarch64", target_arch = "x86_64")))]
             last_high: self.last_high,
         }
     }

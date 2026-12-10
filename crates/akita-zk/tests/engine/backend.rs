@@ -1,5 +1,5 @@
 use akita_transcript::{new_prover_channel, new_verifier_channel};
-use akita_zk::sigma::{aggregation_rho_pow_bits, compute_aggregation_ell};
+use akita_zk::sigma::{aggregation_rho_pow_bits, compute_aggregation_ell, SIGMA_TRANSCRIPT_DOMAIN};
 use akita_zk::PadCommitmentSetup;
 use akita_zk::*;
 use akita_zk_common::backend::absorb_sigma_statement;
@@ -38,6 +38,7 @@ fn standalone_sigma_transcript_rejects_anchor_mutations() {
         &pad_payload,
         Some(&anchor),
     );
+    prover.append_bytes(SIGMA_TRANSCRIPT_DOMAIN);
     let rho_pow_nonce = prover.public_grind(aggregation_rho_pow_bits(ell)).unwrap();
     let _: Vec<F> = prover.challenge_vector(ell).unwrap();
     let cm_t_d = vec![F::zero(); COMPRESSED_PAYLOAD_LEN];

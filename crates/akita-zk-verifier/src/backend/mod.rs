@@ -61,8 +61,16 @@ pub fn residual_commitment_from_claim<F: Field, E: Field>(
 pub type AkitaZkVerifierBackend<P, Pcs> = VerifierBackend<AkitaZkSetup<P, Pcs>>;
 pub struct VerifierBackend<S>(PhantomData<fn() -> S>);
 
-impl<F, E, Pcs, const D: usize, const D1: usize, const D2: usize, const N: usize>
-    VerifierBackend<ProfileSetup<F, E, Pcs, D, D1, D2, N>>
+impl<
+        F,
+        E,
+        Pcs,
+        const D: usize,
+        const D1: usize,
+        const D2: usize,
+        const N: usize,
+        const S: usize,
+    > VerifierBackend<ProfileSetup<F, E, Pcs, D, D1, D2, N, S>>
 where
     F: jolt_field::Field + jolt_field::CanonicalEncoding + spongefish::Encoding,
     E: jolt_field::ExtField<F>
@@ -73,7 +81,7 @@ where
 {
     /// Core verification entry point used by [`ZkBackend::verify_residual`].
     pub fn verify_residual_inner<T>(
-        setup: &ProfileSetup<F, E, Pcs, D, D1, D2, N>,
+        setup: &ProfileSetup<F, E, Pcs, D, D1, D2, N, S>,
         relation: &ResidualRelation<E>,
         pad_layout: &PadLayout,
         pad_commitment: &AkitaZkPadCommitment<F>,
@@ -144,8 +152,16 @@ where
     }
 }
 
-impl<F, E, Pcs, const D: usize, const D1: usize, const D2: usize, const N: usize> ZkBackend<E>
-    for VerifierBackend<ProfileSetup<F, E, Pcs, D, D1, D2, N>>
+impl<
+        F,
+        E,
+        Pcs,
+        const D: usize,
+        const D1: usize,
+        const D2: usize,
+        const N: usize,
+        const S: usize,
+    > ZkBackend<E> for VerifierBackend<ProfileSetup<F, E, Pcs, D, D1, D2, N, S>>
 where
     F: jolt_field::Field + jolt_field::CanonicalEncoding + spongefish::Encoding,
     E: jolt_field::ExtField<F>
@@ -154,7 +170,7 @@ where
         + 'static,
     Pcs: CompletionPcsVerifier<F, E>,
 {
-    type Setup = ProfileSetup<F, E, Pcs, D, D1, D2, N>;
+    type Setup = ProfileSetup<F, E, Pcs, D, D1, D2, N, S>;
     type PadCommitment = AkitaZkPadCommitment<F>;
     type ResidualCommitment = AkitaZkResidualCommitment<F, E>;
     type Proof = AkitaZkProof<F, Pcs::Commitment, Pcs::OpeningProof, E>;

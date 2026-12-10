@@ -18,8 +18,16 @@ use jolt_zk::masking::{CommittedPads, CommittedPadsWith, ZkBackendProver};
 use rand_core::{CryptoRng, RngCore};
 
 #[cfg(feature = "prover")]
-impl<F, E, Pcs, const D: usize, const D1: usize, const D2: usize, const N: usize> ZkBackendProver<E>
-    for WhiteoutBackend<ProfileSetup<F, E, Pcs, D, D1, D2, N>>
+impl<
+        F,
+        E,
+        Pcs,
+        const D: usize,
+        const D1: usize,
+        const D2: usize,
+        const N: usize,
+        const S: usize,
+    > ZkBackendProver<E> for AkitaZkBackendImpl<ProfileSetup<F, E, Pcs, D, D1, D2, N, S>>
 where
     F: jolt_field::Field + jolt_field::CanonicalEncoding + spongefish::Encoding,
     E: akita_zk_common::pad_commit::MatrixWeight<F>
@@ -73,6 +81,7 @@ pub fn prove_standalone_zk_opening<
     const D1: usize,
     const D2: usize,
     const N: usize,
+    const S: usize,
 >(
     domain: &[u8],
     expanded_descriptor: &AkitaSetupDescriptor,
@@ -84,7 +93,7 @@ pub fn prove_standalone_zk_opening<
     statement: GroupBatchStatement<'_, Cfg::ExtField, Cfg::Field>,
     evaluations: &[Cfg::ExtField],
     pad_layout: &PadLayout,
-    akita_zk_setup: &ProfileSetup<Cfg::Field, Cfg::ExtField, Pcs, D, D1, D2, N>,
+    akita_zk_setup: &ProfileSetup<Cfg::Field, Cfg::ExtField, Pcs, D, D1, D2, N, S>,
     basis: BasisMode,
     rng: &mut R,
 ) -> Result<
@@ -120,7 +129,7 @@ where
     Pcs: CompletionPcsProver<Cfg::Field, Cfg::ExtField>,
     R: RngCore + CryptoRng,
 {
-    akita_zk_prover::prove_standalone_zk_opening::<Cfg, B, Pcs, R, D, D1, D2, N>(
+    akita_zk_prover::prove_standalone_zk_opening::<Cfg, B, Pcs, R, D, D1, D2, N, S>(
         domain,
         expanded_descriptor,
         schedules,

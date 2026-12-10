@@ -22,11 +22,19 @@ use jolt_zk::masking::{
 };
 
 /// Jolt masking backend for Akita's zero-knowledge polynomial commitments.
-pub type AkitaZkBackend<P, Pcs> = WhiteoutBackend<AkitaZkSetup<P, Pcs>>;
-pub struct WhiteoutBackend<S>(PhantomData<fn() -> S>);
+pub type AkitaZkBackend<P, Pcs> = AkitaZkBackendImpl<AkitaZkSetup<P, Pcs>>;
+pub struct AkitaZkBackendImpl<S>(PhantomData<fn() -> S>);
 
-impl<F, E, Pcs, const D: usize, const D1: usize, const D2: usize, const N: usize>
-    WhiteoutBackend<ProfileSetup<F, E, Pcs, D, D1, D2, N>>
+impl<
+        F,
+        E,
+        Pcs,
+        const D: usize,
+        const D1: usize,
+        const D2: usize,
+        const N: usize,
+        const S: usize,
+    > AkitaZkBackendImpl<ProfileSetup<F, E, Pcs, D, D1, D2, N, S>>
 where
     F: jolt_field::Field + jolt_field::CanonicalEncoding + spongefish::Encoding,
     E: jolt_field::ExtField<F>
@@ -37,7 +45,7 @@ where
 {
     /// Verify a proof against committed pads and a lowered residual relation.
     pub fn verify_residual_inner<T: FieldTranscript<E> + CheckedTranscript>(
-        setup: &ProfileSetup<F, E, Pcs, D, D1, D2, N>,
+        setup: &ProfileSetup<F, E, Pcs, D, D1, D2, N, S>,
         relation: &ResidualRelation<E>,
         pad_layout: &PadLayout,
         pad_commitment: &AkitaZkPadCommitment<F>,
@@ -56,8 +64,16 @@ where
         )
     }
 }
-impl<F, E, Pcs, const D: usize, const D1: usize, const D2: usize, const N: usize> ZkBackend<E>
-    for WhiteoutBackend<ProfileSetup<F, E, Pcs, D, D1, D2, N>>
+impl<
+        F,
+        E,
+        Pcs,
+        const D: usize,
+        const D1: usize,
+        const D2: usize,
+        const N: usize,
+        const S: usize,
+    > ZkBackend<E> for AkitaZkBackendImpl<ProfileSetup<F, E, Pcs, D, D1, D2, N, S>>
 where
     F: jolt_field::Field + jolt_field::CanonicalEncoding + spongefish::Encoding,
     E: jolt_field::ExtField<F>
@@ -66,7 +82,7 @@ where
         + 'static,
     Pcs: CompletionPcsVerifier<F, E>,
 {
-    type Setup = ProfileSetup<F, E, Pcs, D, D1, D2, N>;
+    type Setup = ProfileSetup<F, E, Pcs, D, D1, D2, N, S>;
     type PadCommitment = AkitaZkPadCommitment<F>;
     type ResidualCommitment = AkitaZkResidualCommitment<F, E>;
     type Proof = AkitaZkProof<F, Pcs::Commitment, Pcs::OpeningProof, E>;
@@ -77,7 +93,7 @@ where
         commitment: Self::PadCommitment,
         transcript: &mut T,
     ) -> Result<CommittedPadsView<Self::PadCommitment>, ZkError> {
-        akita_zk_verifier::backend::VerifierBackend::<ProfileSetup<F,E,Pcs,D,D1,D2,N>>::receive_pad_commitment(setup, layout, commitment, transcript)
+        akita_zk_verifier::backend::VerifierBackend::<ProfileSetup<F,E,Pcs,D,D1,D2,N, S>>::receive_pad_commitment(setup, layout, commitment, transcript)
     }
 
     fn verify_residual<T: FieldTranscript<E> + CheckedTranscript>(
@@ -88,7 +104,7 @@ where
         proof: &Self::Proof,
         transcript: &mut T,
     ) -> Result<(), ZkError> {
-        akita_zk_verifier::backend::VerifierBackend::<ProfileSetup<F,E,Pcs,D,D1,D2,N>>::verify_residual(
+        akita_zk_verifier::backend::VerifierBackend::<ProfileSetup<F,E,Pcs,D,D1,D2,N, S>>::verify_residual(
             setup, relation, session, residual, proof, transcript,
         )
     }

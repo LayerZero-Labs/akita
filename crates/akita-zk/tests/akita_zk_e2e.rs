@@ -38,6 +38,7 @@ use akita_zk::backend::{
 };
 use akita_zk::sigma::{
     prove_sigma, FirstMessageCommitSetup, ResidualAnchorSetup, SigmaParams, SigmaWitnessLayout,
+    FIRST_MSG_SLICES,
 };
 use akita_zk::sumcheck::{prove_fused_sumcheck, FusedSumcheckInstance, FUSED_SUMCHECK_POW_BITS};
 use akita_zk::{

@@ -13,8 +13,8 @@ use jolt_zk::masking::PadLayout;
 
 use crate::pad_commit::{PadCommitmentParams, PadCommitmentSetup};
 use crate::sigma::{
-    anchor_matrix_elements, first_message_matrix_elements, FirstMessageCommitSetup,
-    ResidualAnchorSetup, SigmaParams, SigmaWitnessLayout,
+    anchor_matrix_elements, first_message_matrix_elements, slices_for_profile,
+    FirstMessageCommitSetup, ResidualAnchorSetup, SigmaParams, SigmaWitnessLayout,
 };
 
 /// Exact public stream prefix length for the active Akita ZK tail matrices.
@@ -26,7 +26,11 @@ pub fn required_zk_shared_matrix_elements(
     let anchor_elements = anchor.map(anchor_matrix_elements).transpose()?.unwrap_or(0);
     Ok(anchor_elements
         .max(pad.required_matrix_elements()?)
-        .max(first_message_matrix_elements(pad.modulus_profile, v_len)?))
+        .max(first_message_matrix_elements(
+            pad.modulus_profile,
+            v_len,
+            slices_for_profile(pad.modulus_profile),
+        )?))
 }
 
 /// Complete public setup for the Akita ZK backend.
@@ -41,10 +45,11 @@ pub struct ProfileSetup<
     const D1: usize,
     const D2: usize,
     const N: usize,
+    const S: usize = 1,
 > {
     pad_setup: PadCommitmentSetup<F, E, D1, D2, N>,
     anchor_setup: Option<ResidualAnchorSetup<F, D1, D2, N>>,
-    first_msg_setup: FirstMessageCommitSetup<F, D, D1, D2, N>,
+    first_msg_setup: FirstMessageCommitSetup<F, D, D1, D2, N, S>,
     layout: SigmaWitnessLayout,
     sigma_params: SigmaParams,
     completion_pcs: Pcs,
@@ -58,7 +63,8 @@ impl<
         const D1: usize,
         const D2: usize,
         const N: usize,
-    > ProfileSetup<F, E, Pcs, D, D1, D2, N>
+        const S: usize,
+    > ProfileSetup<F, E, Pcs, D, D1, D2, N, S>
 {
     /// Derive only the public tail's required setup prefix for verification.
     ///
@@ -104,6 +110,11 @@ impl<
             )
         };
         let pad = pad_setup.params();
+        if S != slices_for_profile(pad.modulus_profile) {
+            return Err(AkitaError::InvalidSetup(
+                "incorrect first-message slice count for the modulus profile".into(),
+            ));
+        }
         if sigma_params.projection_plan.modulus() != pad.modulus_profile.modulus() {
             return Err(invalid_binding());
         }
@@ -239,7 +250,7 @@ impl<
     /// Binding first-message commitment setup (`A_D`, 2-level binary compression).
     #[inline]
     #[must_use]
-    pub fn first_msg_setup(&self) -> &FirstMessageCommitSetup<F, D, D1, D2, N> {
+    pub fn first_msg_setup(&self) -> &FirstMessageCommitSetup<F, D, D1, D2, N, S> {
         &self.first_msg_setup
     }
 

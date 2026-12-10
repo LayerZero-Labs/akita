@@ -46,7 +46,7 @@ use akita_zk::completion::{
 #[path = "support/completion.rs"]
 mod completion_fixture;
 use akita_zk::sigma::{
-    FirstMessageCommitSetup, ResidualAnchorSetup, SigmaParams, SigmaWitnessLayout,
+    FirstMessageCommitSetup, ResidualAnchorSetup, SigmaParams, SigmaWitnessLayout, FIRST_MSG_SLICES,
 };
 use akita_zk::{
     required_zk_shared_matrix_elements, PadCommitmentParams, PadCommitmentSetup,
@@ -484,7 +484,10 @@ fn bench_case(num_vars: usize, num_polys: usize, cut_level: u32, alpha: u32, rin
         pad_layout.operand_pads.clone(),
     )
     .unwrap();
-    let first_msg = FirstMessageCommitSetup::<_>::from_expanded(expanded, v_len).unwrap();
+    let first_msg = FirstMessageCommitSetup::<_, 128, 32, 16, 6, FIRST_MSG_SLICES>::from_expanded(
+        expanded, v_len,
+    )
+    .unwrap();
     let wit_layout =
         SigmaWitnessLayout::compute(Some(&anchor_p), &pad_setup_p, &first_msg).unwrap();
     let w_half = 1u128 << (anchor_p.geometry().witness_log_basis - 1);
@@ -547,22 +550,23 @@ fn bench_case(num_vars: usize, num_polys: usize, cut_level: u32, alpha: u32, rin
         let statement = make_zk_stmt();
         let mut rng = ChaCha20Rng::from_seed([seed; 32]);
         let start = Instant::now();
-        let (proof, timings) = prove_standalone_zk_opening::<BenchZkOneHot, _, _, _, _, _, _, _>(
-            domain,
-            zk_setup.expanded.descriptor(),
-            &zk_catalog,
-            &zk_verifier,
-            &zk_backend,
-            &zk_prefixes,
-            opening,
-            statement,
-            &evaluations,
-            &pad_layout,
-            &zk_setup_p,
-            BasisMode::Lagrange,
-            &mut rng,
-        )
-        .expect("ZK prove");
+        let (proof, timings) =
+            prove_standalone_zk_opening::<BenchZkOneHot, _, _, _, _, _, _, _, _>(
+                domain,
+                zk_setup.expanded.descriptor(),
+                &zk_catalog,
+                &zk_verifier,
+                &zk_backend,
+                &zk_prefixes,
+                opening,
+                statement,
+                &evaluations,
+                &pad_layout,
+                &zk_setup_p,
+                BasisMode::Lagrange,
+                &mut rng,
+            )
+            .expect("ZK prove");
         (proof, timings, start.elapsed().as_secs_f64() * 1e3)
     };
     let (zk_proof, timings, zk_prove_ms) = prove(0xa4);
@@ -580,7 +584,7 @@ fn bench_case(num_vars: usize, num_polys: usize, cut_level: u32, alpha: u32, rin
         let statement = make_zk_stmt();
         let start = Instant::now();
         let (result, timings) = measure_verification(|| {
-            verify_standalone_zk_opening::<BenchZkOneHot, _, _, _, _, _>(
+            verify_standalone_zk_opening::<BenchZkOneHot, _, _, _, _, _, _>(
                 domain,
                 &zk_verifier,
                 statement,

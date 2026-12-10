@@ -3,7 +3,7 @@ use akita_params::sis::SisL2TableKey;
 use akita_params::zk::AkitaZkL2Plan;
 use akita_projection::ProjectionPlan;
 
-use crate::{PadCommitmentParams, SigmaParams};
+use crate::{sigma::slices_for_profile, PadCommitmentParams, SigmaParams};
 
 /// Compute the canonical digest for an Akita ZK tail's plan, public geometry,
 /// response certificate, evaluation domains, and required public stream.
@@ -17,7 +17,7 @@ pub fn compute_zk_tail_digest(
     nu_aux: usize,
     required_stream_len: usize,
 ) -> [u8; 32] {
-    let mut bytes = b"akita/zk-schedule-tail/v1".to_vec();
+    let mut bytes = b"akita/zk-schedule-tail/v2".to_vec();
     push_sizes(
         &mut bytes,
         [
@@ -74,7 +74,16 @@ pub fn compute_zk_tail_digest(
     if let Some(key) = sigma.sis_l2_key {
         push_sis_key(&mut bytes, key);
     }
-    push_sizes(&mut bytes, [v_len, nu_z, nu_aux, required_stream_len]);
+    push_sizes(
+        &mut bytes,
+        [
+            v_len,
+            slices_for_profile(pad.modulus_profile),
+            nu_z,
+            nu_aux,
+            required_stream_len,
+        ],
+    );
     digest_descriptor_bytes(&bytes)
 }
 

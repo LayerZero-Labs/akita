@@ -188,7 +188,9 @@ fn completion_sources_cover_signed_response_and_auxiliary_bounds() {
 #[test]
 fn full_sigma_plus_completion_roundtrip_and_succinct_weights_match_dense() {
     for (ring_dim, rank_p) in [(256, 3), (512, 2)] {
-        check_completion::<F, F, Q128Profile, 128, 32, 16, 6>(ring_dim, rank_p, 16);
+        check_completion::<F, F, Q128Profile, 128, 32, 16, 6, FIRST_MSG_SLICES>(
+            ring_dim, rank_p, 16,
+        );
     }
 }
 
@@ -196,13 +198,22 @@ fn full_sigma_plus_completion_roundtrip_and_succinct_weights_match_dense() {
 fn q64_ext2_pad_only_completion_with_product_claims() {
     use jolt_field::{Ext2, Prime64Offset59};
     for alpha in [13, 16] {
-        check_completion::<Prime64Offset59, Ext2<Prime64Offset59>, Q64Ext2Profile, 64, 64, 32, 4>(
+        check_completion::<Prime64Offset59, Ext2<Prime64Offset59>, Q64Ext2Profile, 64, 64, 32, 4, 1>(
             256, 3, alpha,
         );
     }
 }
 
-fn check_completion<B, F, P, const D: usize, const D1: usize, const D2: usize, const N: usize>(
+fn check_completion<
+    B,
+    F,
+    P,
+    const D: usize,
+    const D1: usize,
+    const D2: usize,
+    const N: usize,
+    const S: usize,
+>(
     ring_dim: usize,
     rank_p: usize,
     alpha: u32,
@@ -226,7 +237,7 @@ fn check_completion<B, F, P, const D: usize, const D1: usize, const D2: usize, c
             .unwrap();
     let v_len = SigmaWitnessLayout::compute_v_len(None, &pad_setup);
     let first_msg_setup =
-        FirstMessageCommitSetup::<B, D, D1, D2, N>::new([0x42u8; 32], v_len).unwrap();
+        FirstMessageCommitSetup::<B, D, D1, D2, N, S>::new([0x42u8; 32], v_len).unwrap();
     let wit_layout = SigmaWitnessLayout::compute(None, &pad_setup, &first_msg_setup).unwrap();
 
     let mut rng = ChaCha20Rng::from_seed([0x43u8; 32]);
@@ -457,7 +468,9 @@ fn ct_g_violation_is_rejected_by_completion_verifier() {
     layout.operand_pads = vec![PadIndex(0)];
     let pad_setup = PadCommitmentSetup::<F>::for_layout([0x44u8; 32], 128, 2, &layout).unwrap();
     let v_len = SigmaWitnessLayout::compute_v_len(None, &pad_setup);
-    let first_msg_setup = FirstMessageCommitSetup::<F>::new([0x45u8; 32], v_len).unwrap();
+    let first_msg_setup =
+        FirstMessageCommitSetup::<F, 128, 32, 16, 6, FIRST_MSG_SLICES>::new([0x45u8; 32], v_len)
+            .unwrap();
     let wit_layout = SigmaWitnessLayout::compute(None, &pad_setup, &first_msg_setup).unwrap();
     let s_priv_l2_sq = (wit_layout.n_priv as u128) * 64;
     let sigma_params =
@@ -625,9 +638,14 @@ fn fused_shared_side_scan_matches_individual_adjoints() {
             pads.operand_pads.clone(),
         )
         .unwrap();
-        let first =
-            FirstMessageCommitSetup::<_>::from_expanded(Arc::clone(&expanded), v_len).unwrap();
-        let mixed_first = FirstMessageCommitSetup::<_>::new(seed, v_len).unwrap();
+        let first = FirstMessageCommitSetup::<_, 128, 32, 16, 6, FIRST_MSG_SLICES>::from_expanded(
+            Arc::clone(&expanded),
+            v_len,
+        )
+        .unwrap();
+        let mixed_first =
+            FirstMessageCommitSetup::<_, 128, 32, 16, 6, FIRST_MSG_SLICES>::new(seed, v_len)
+                .unwrap();
         let layout = SigmaWitnessLayout::compute(Some(&anchor), &pad, &first).unwrap();
         let anchor_commitment = ResidualAnchorCommitment {
             cm_u_a: vec![F::from_u64(7); COMPRESSION_D2],
@@ -736,7 +754,10 @@ fn verify_completion_with_mixed_anchor_and_pad_ring_dimensions() {
     assert!(anchor.live_blocks() > 1);
     assert!(anchor.n_a() * anchor.cols_a() >= 32);
     let pad = PadCommitmentSetup::from_expanded(Arc::clone(&expanded), params, Vec::new()).unwrap();
-    let first = FirstMessageCommitSetup::<_>::from_expanded(expanded, v_len).unwrap();
+    let first = FirstMessageCommitSetup::<_, 128, 32, 16, 6, FIRST_MSG_SLICES>::from_expanded(
+        expanded, v_len,
+    )
+    .unwrap();
     let layout = SigmaWitnessLayout::compute(Some(&anchor), &pad, &first).unwrap();
 
     let compression = anchor.u_a_compression();

@@ -45,18 +45,29 @@ fn r64_eval_adjoint_matches_direct_ring_product_eval() {
 
 #[test]
 fn sigma_prove_and_verify_transcript_on_product_and_affine_rows() {
-    check_sigma::<F, F, Q128Profile, 128, 32, 16, 6>(16);
+    check_sigma::<F, F, Q128Profile, 128, 32, 16, 6, FIRST_MSG_SLICES>(16);
 }
 
 #[test]
 fn q64_ext2_sigma_product_and_affine_transcript() {
     use jolt_field::{Ext2, Prime64Offset59};
     for alpha in [13, 16] {
-        check_sigma::<Prime64Offset59, Ext2<Prime64Offset59>, Q64Ext2Profile, 64, 64, 32, 4>(alpha);
+        check_sigma::<Prime64Offset59, Ext2<Prime64Offset59>, Q64Ext2Profile, 64, 64, 32, 4, 1>(
+            alpha,
+        );
     }
 }
 
-fn check_sigma<B, E, P, const D: usize, const D1: usize, const D2: usize, const N: usize>(
+fn check_sigma<
+    B,
+    E,
+    P,
+    const D: usize,
+    const D1: usize,
+    const D2: usize,
+    const N: usize,
+    const S: usize,
+>(
     alpha: u32,
 ) where
     B: jolt_field::Field + jolt_field::CanonicalEncoding + spongefish::Encoding,
@@ -74,7 +85,7 @@ fn check_sigma<B, E, P, const D: usize, const D1: usize, const D2: usize, const 
         PadCommitmentSetup::<B, E, D1, D2, N>::for_layout([0x11u8; 32], 256, 3, &layout).unwrap();
     let v_len = SigmaWitnessLayout::compute_v_len(None, &pad_setup);
     let first_msg_setup =
-        FirstMessageCommitSetup::<B, D, D1, D2, N>::new([0x22u8; 32], v_len).unwrap();
+        FirstMessageCommitSetup::<B, D, D1, D2, N, S>::new([0x22u8; 32], v_len).unwrap();
     let wit_layout = SigmaWitnessLayout::compute(None, &pad_setup, &first_msg_setup).unwrap();
 
     let mut rng = ChaCha20Rng::from_seed([0x33u8; 32]);
@@ -173,7 +184,9 @@ fn parallel_sigma_linear_map_matches_sequential() {
     let pad_setup = PadCommitmentSetup::<F>::for_layout([0x51; 32], 128, 2, &pad_layout).unwrap();
     assert!(pad_setup.params().total_cols > 16);
     let v_len = SigmaWitnessLayout::compute_v_len(None, &pad_setup);
-    let first_message = FirstMessageCommitSetup::<_>::new([0x52; 32], v_len).unwrap();
+    let first_message =
+        FirstMessageCommitSetup::<_, 128, 32, 16, 6, FIRST_MSG_SLICES>::new([0x52; 32], v_len)
+            .unwrap();
     let layout = SigmaWitnessLayout::compute(None, &pad_setup, &first_message).unwrap();
     let coords: Vec<i32> = (0..layout.n_z)
         .map(|i| (i as i32).wrapping_mul(1_234_567) >> 3)

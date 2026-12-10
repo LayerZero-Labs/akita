@@ -120,6 +120,51 @@ impl<F: Field + CanonicalEncoding, E: Field> Drop for SigmaProverOutput<F, E> {
     }
 }
 
+/// Apply the same matrix to the disjoint strided slices of `Bin(V)`.
+fn apply_sliced_first_message<
+    F: Field + CanonicalEncoding,
+    const D: usize,
+    const D1: usize,
+    const D2: usize,
+    const N: usize,
+    const S: usize,
+>(
+    setup: &FirstMessageCommitSetup<F, D, D1, D2, N, S>,
+    bin_v: &[i8],
+    slice: &mut [i8],
+    t_d: &mut [F],
+) -> Result<(), AkitaError> {
+    if bin_v.len() != setup.bin_v_len() {
+        return Err(AkitaError::InvalidSize {
+            expected: setup.bin_v_len(),
+            actual: bin_v.len(),
+        });
+    }
+    let matrix = setup.a_d_ntt();
+    for (s, output) in t_d.chunks_exact_mut(FIRST_MSG_RANK * D).enumerate() {
+        let coords: &[i8] = if S == 1 {
+            bin_v
+        } else {
+            for (dest, src) in slice
+                .chunks_exact_mut(D)
+                .zip(bin_v.chunks_exact(D).skip(s).step_by(S))
+            {
+                dest.copy_from_slice(src);
+            }
+            slice
+        };
+        let image = SecretFields::new(apply_ring_matrix(
+            &matrix.rings,
+            FIRST_MSG_RANK,
+            setup.slice_cols(),
+            &matrix.params,
+            coords,
+        )?);
+        output.copy_from_slice(&image);
+    }
+    Ok(())
+}
+
 /// Precomputes `h = Q_\mu(1, s)` and `L s = L r_p` once, then runs up to
 /// `params.max_attempts` constant-time Gaussian + `Rej1` attempts using a
 /// non-mutating transcript oracle before committing only the accepted
@@ -130,14 +175,24 @@ impl<F: Field + CanonicalEncoding, E: Field> Drop for SigmaProverOutput<F, E> {
 /// Returns [`AkitaZkProverError::AttemptsExhausted`] if all attempts reject
 /// (rerunnable with fresh coins), or a fatal error on invalid inputs/relations.
 #[allow(clippy::too_many_arguments)]
-pub fn prove_sigma<F, E, T, R, const D: usize, const D1: usize, const D2: usize, const N: usize>(
+pub fn prove_sigma<
+    F,
+    E,
+    T,
+    R,
+    const D: usize,
+    const D1: usize,
+    const D2: usize,
+    const N: usize,
+    const S: usize,
+>(
     relation: &ResidualRelation<E>,
     pad_setup: &PadCommitmentSetup<F, E, D1, D2, N>,
     pad_opening: &PadOpening<F, E>,
     anchor_setup: Option<&ResidualAnchorSetup<F, D1, D2, N>>,
     anchor_commitment: Option<&ResidualAnchorCommitment<F, E>>,
     anchor_witness: Option<&ResidualAnchorWitness<F>>,
-    first_msg_setup: &FirstMessageCommitSetup<F, D, D1, D2, N>,
+    first_msg_setup: &FirstMessageCommitSetup<F, D, D1, D2, N, S>,
     layout: &SigmaWitnessLayout,
     params: &SigmaParams,
     transcript: &mut T,
@@ -170,6 +225,7 @@ where
     // Step 1: Combine — draw rho with local PoW pricing.
     let ell = compute_aggregation_ell(relation, pad_setup.params().num_operand_pads)?;
     let rho_pow_bits = aggregation_rho_pow_bits(ell);
+    transcript.append_bytes(SIGMA_TRANSCRIPT_DOMAIN);
     let rho_pow_nonce = transcript
         .public_grind(rho_pow_bits)
         .map_err(|_| AkitaError::InvalidProof)?;
@@ -301,6 +357,15 @@ where
         Vec::new()
     });
     let mut bin_v = Zeroizing::new(Vec::new());
+    let mut bin_slice = Zeroizing::new(if S == 1 {
+        Vec::new()
+    } else {
+        vec![0i8; first_msg_setup.slice_cols() * D]
+    });
+    let mut t_d = SecretFields::new(vec![
+        F::zero();
+        FirstMessageCommitSetup::<F, D, D1, D2, N, S>::IMAGE_LEN
+    ]);
     let mut shift_full = Zeroizing::new(vec![0i32; layout.n_z]);
     let mut z = Zeroizing::new(vec![0i32; layout.n_z]);
     let mut z_priv = Zeroizing::new(vec![0i32; priv_indices.len()]);
@@ -386,7 +451,7 @@ where
             let f = f?;
             let (e0_ring, e1_ring, anchor_mle_y, xs, ys) = e?;
 
-            // 3. Form V = (f, E_0, E_1, h), Bin(V), t_D = A_D Bin(V), and cm(t_D).
+            // 3. Form V = (f, E_0, E_1, h), Bin(V), the sliced image t_D, and cm(t_D).
             let mut v_first_msg = SecretFields::new(Vec::with_capacity(layout.v_len));
             v_first_msg.extend_from_slice(&f);
             for ring in [&e0_ring, &e1_ring, &h_ring] {
@@ -400,13 +465,7 @@ where
             super::ring::encode_negative_binary_bit_major_into(&v_first_msg, &mut bin_v)?;
             timings.bin_ns += start.elapsed().as_nanos() as u64;
             let start = Instant::now();
-            let t_d = SecretFields::new(apply_ring_matrix(
-                &first_msg_setup.a_d_ntt().rings,
-                FIRST_MSG_RANK,
-                first_msg_setup.v_len(),
-                &first_msg_setup.a_d_ntt().params,
-                &bin_v,
-            )?);
+            apply_sliced_first_message(first_msg_setup, &bin_v, &mut bin_slice, &mut t_d)?;
             let compressed_d = PreparedCompression(first_msg_setup.compression()).compress(&t_d)?;
             timings.commit_ns += start.elapsed().as_nanos() as u64;
             debug_assert_eq!(compressed_d.payload.len(), D2);
@@ -676,4 +735,73 @@ where
     Err(AkitaZkProverError::AttemptsExhausted {
         attempts: params.max_attempts,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use jolt_field::{Prime128Offset6A23801F, Prime64Offset59};
+    use rand_chacha::ChaCha20Rng;
+    use rand_core::SeedableRng;
+
+    fn check_sliced_first_message<
+        F: Field + CanonicalEncoding,
+        const D: usize,
+        const D1: usize,
+        const D2: usize,
+        const N: usize,
+        const S: usize,
+    >() {
+        let setup = FirstMessageCommitSetup::<F, D, D1, D2, N, S>::new([17; 32], 24).unwrap();
+        let mut rng = ChaCha20Rng::from_seed([19; 32]);
+        let x: Vec<_> = (0..setup.bin_v_len())
+            .map(|_| -((rng.next_u32() & 1) as i8))
+            .collect();
+        let cols = setup.slice_cols();
+        let image_len = FirstMessageCommitSetup::<F, D, D1, D2, N, S>::IMAGE_LEN;
+        let mut actual = vec![F::zero(); image_len];
+        apply_sliced_first_message(&setup, &x, &mut vec![0; cols * D], &mut actual).unwrap();
+
+        let matrix = setup
+            .expanded()
+            .shared_matrix()
+            .ring_view::<D>(FIRST_MSG_RANK, cols)
+            .unwrap();
+        let mut expected = Vec::with_capacity(image_len);
+        for s in 0..S {
+            for row in matrix.as_slice().chunks_exact(cols) {
+                let product = row
+                    .iter()
+                    .enumerate()
+                    .fold(CyclotomicRing::zero(), |sum, (j, a)| {
+                        let x_col = (s + j * S) * D;
+                        let ring = CyclotomicRing::from_coefficients(core::array::from_fn(|k| {
+                            F::from_i64(i64::from(x[x_col + k]))
+                        }));
+                        sum + *a * ring
+                    });
+                expected.extend_from_slice(product.coefficients());
+            }
+        }
+        assert_eq!(actual, expected);
+
+        let weights: Vec<_> = (0..image_len)
+            .map(|_| F::from_u64(rng.next_u64()))
+            .collect();
+        let adjoint = setup.eval_a_d_transpose(&weights).unwrap();
+        let x: Vec<_> = x
+            .into_iter()
+            .map(|digit| F::from_i64(i64::from(digit)))
+            .collect();
+        assert_eq!(
+            F::dot_product(&weights, &actual),
+            F::dot_product(&adjoint, &x)
+        );
+    }
+
+    #[test]
+    fn sliced_first_message_matches_direct_products_and_adjoint() {
+        check_sliced_first_message::<Prime128Offset6A23801F, 128, 32, 16, 6, 8>();
+        check_sliced_first_message::<Prime64Offset59, 64, 64, 32, 4, 1>();
+    }
 }

@@ -43,6 +43,7 @@ pub fn prove_standalone_zk_opening<
     const D1: usize,
     const D2: usize,
     const N: usize,
+    const S: usize,
 >(
     domain: &[u8],
     expanded_descriptor: &AkitaSetupDescriptor,
@@ -53,7 +54,7 @@ pub fn prove_standalone_zk_opening<
     opening: SelectedProverOpeningData<'_, Cfg::ExtField, B::CommitmentHandle, Cfg::Field>,
     evaluations: &[Cfg::ExtField],
     pad_layout: &PadLayout,
-    akita_zk_setup: &ProfileSetup<Cfg::Field, Cfg::ExtField, Pcs, D, D1, D2, N>,
+    akita_zk_setup: &ProfileSetup<Cfg::Field, Cfg::ExtField, Pcs, D, D1, D2, N, S>,
     basis: BasisMode,
     rng: &mut R,
     lower_prefix: impl FnOnce(

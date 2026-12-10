@@ -297,6 +297,32 @@ fn response_terms<
     })
 }
 
+fn first_message_term<
+    B: Field + CanonicalEncoding,
+    F: Field,
+    const AD: usize,
+    const D1: usize,
+    const D2: usize,
+    const N: usize,
+    const S: usize,
+>(
+    first: &FirstMessageCommitSetup<B, AD, D1, D2, N, S>,
+    weights: &[F],
+    offset: usize,
+    point: &[F],
+) -> Result<MatrixTerm<F>, AkitaError> {
+    let factors = first.adjoint_factors(weights, offset, point)?;
+    let eq_hi = SplitEqLe::new(factors.high_point);
+    let columns = factors.columns.map(|col| eq_hi.eval(col)).collect();
+    // A_D' is stored row-major at the start of the common coefficient stream.
+    MatrixTerm::from_tensors(
+        0,
+        columns,
+        &factors.row_weights,
+        &RingAdjointKernel::<F, AD>::new(factors.low_point),
+    )
+}
+
 /// Matrix contributions to the terminal linear evaluations. Mixed setup
 /// instances use the independent adjoints in the caller.
 pub fn eval_shared_matrix_terms<
@@ -305,13 +331,14 @@ pub fn eval_shared_matrix_terms<
     const D1: usize,
     const D2: usize,
     const N: usize,
+    const S: usize,
     const AD: usize,
 >(
     batch: &AffineBatchWeights<F>,
     layout: &SigmaWitnessLayout,
     pad: &PadCommitmentSetup<B, F, D1, D2, N>,
     anchor: Option<&ResidualAnchorSetup<B, D1, D2, N>>,
-    first: &FirstMessageCommitSetup<B, AD, D1, D2, N>,
+    first: &FirstMessageCommitSetup<B, AD, D1, D2, N, S>,
     r_z: &[F],
     r_aux: &[F],
 ) -> Result<Option<(F, F)>, AkitaError> {
@@ -331,14 +358,9 @@ pub fn eval_shared_matrix_terms<
         _ => return Err(invalid_geometry()),
     };
     let rows = batch.rows;
-    let ad = &batch.eta_w[rows.ad_start..rows.ad_start + layout.first_msg_image_len];
-    let aux = [MatrixTerm::new::<AD>(
-        0,
-        first.v_len(),
-        ad,
-        layout.bin_v_offset,
-        r_aux,
-    )?];
+    let ad_rows = range(rows.ad_start, layout.first_msg_image_len).ok_or_else(invalid_geometry)?;
+    let ad = batch.eta_w.get(ad_rows).ok_or_else(invalid_geometry)?;
+    let aux = [first_message_term(first, ad, layout.bin_v_offset, r_aux)?];
     let mut k1 = ChainTerms::<F, D1>::new();
     let mut k2 = ChainTerms::<F, D2>::new();
     let mut add_chain =
@@ -414,4 +436,88 @@ pub fn eval_shared_matrix_terms<
             .map(scan_tile)
             .fold(zero(), add),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use akita_types::AkitaExpandedSetup;
+    use jolt_field::{Ext2, Prime128Offset6A23801F, Prime64Offset59};
+
+    fn check_first_message_mle<
+        B: Field + CanonicalEncoding,
+        F: ExtField<B> + MatrixWeight<B>,
+        const D: usize,
+        const D1: usize,
+        const D2: usize,
+        const N: usize,
+        const S: usize,
+    >() {
+        let first = FirstMessageCommitSetup::<B, D, D1, D2, N, S>::new([37; 32], 72).unwrap();
+        let image_len = FirstMessageCommitSetup::<B, D, D1, D2, N, S>::IMAGE_LEN;
+        let point_len = D.trailing_zeros() as usize + 7;
+        let sample = AkitaExpandedSetup::<B>::derive_stream(
+            [38; 32].into(),
+            (image_len + point_len) * F::DEGREE,
+        )
+        .unwrap();
+        let random: Vec<_> = sample
+            .shared_matrix()
+            .as_field_slice()
+            .chunks_exact(F::DEGREE)
+            .map(|coeffs| F::from_base_fn(|k| coeffs[k]))
+            .collect();
+        let (weights, point) = random.split_at(image_len);
+        let point = &point[..point_len];
+        let dense: Vec<_> = (0..F::DEGREE)
+            .map(|k| {
+                let coords: Vec<_> = weights.iter().map(|w| w.base_coefficient(k)).collect();
+                first.eval_a_d_transpose(&coords).unwrap()
+            })
+            .collect();
+        let eq = eq_table_le(point);
+
+        for offset in [0, 3 * S * D] {
+            let expected = (0..first.bin_v_len()).fold(F::zero(), |sum, i| {
+                sum + F::from_base_fn(|k| dense[k][i]) * eq[offset + i]
+            });
+            let term = first_message_term(&first, weights, offset, point).unwrap();
+            assert_eq!(term.start, 0);
+            assert_eq!(term.end, FIRST_MSG_RANK * first.slice_cols() * D);
+            let stream = first.expanded().shared_matrix().as_field_slice();
+            let scanned = stream[..term.end]
+                .chunks(TILE_ELEMS)
+                .enumerate()
+                .map(|(tile, values)| {
+                    eval_tile(core::slice::from_ref(&term), tile * TILE_ELEMS, values)
+                })
+                .fold(F::zero(), |sum, tile| sum + tile);
+            assert_eq!(scanned, expected, "shared scan, S={S}, offset={offset}");
+            let succinct = first
+                .eval_a_d_transpose_mle_le(weights, offset, point)
+                .unwrap();
+            assert_eq!(succinct, expected, "fallback, S={S}, offset={offset}");
+        }
+
+        let misaligned = if S == 1 { 1 } else { D };
+        assert!(first_message_term(&first, weights, misaligned, point).is_err());
+        assert!(first
+            .eval_a_d_transpose_mle_le(weights, misaligned, point)
+            .is_err());
+        let short_point = &point[..(D * S).trailing_zeros() as usize - 1];
+        assert!(first_message_term(&first, weights, 0, short_point).is_err());
+        assert!(first
+            .eval_a_d_transpose_mle_le(weights, 0, short_point)
+            .is_err());
+    }
+
+    #[test]
+    fn sliced_first_message_mle_matches_dense_adjoint() {
+        type Q128 = Prime128Offset6A23801F;
+        type Q64 = Prime64Offset59;
+        check_first_message_mle::<Q128, Q128, 128, 32, 16, 6, 1>();
+        check_first_message_mle::<Q128, Q128, 128, 32, 16, 6, 2>();
+        check_first_message_mle::<Q128, Q128, 128, 32, 16, 6, 8>();
+        check_first_message_mle::<Q64, Ext2<Q64>, 64, 64, 32, 4, 1>();
+    }
 }

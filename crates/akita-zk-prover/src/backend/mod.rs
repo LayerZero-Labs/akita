@@ -79,8 +79,9 @@ pub fn prove_with_timings<
     const D1: usize,
     const D2: usize,
     const N: usize,
+    const S: usize,
 >(
-    setup: &ProfileSetup<F, E, Pcs, D, D1, D2, N>,
+    setup: &ProfileSetup<F, E, Pcs, D, D1, D2, N, S>,
     relation: &ResidualRelation<E>,
     pads: CommittedPads<E, PadOpening<F, E>>,
     residual: &AkitaZkResidualCommitment<F, E>,

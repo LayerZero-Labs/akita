@@ -27,7 +27,11 @@ fn akita_zk_backend_e2e_d256_and_d512_real_akita_completion() {
             )
             .unwrap();
             let first_msg =
-                FirstMessageCommitSetup::<_>::from_expanded(Arc::clone(&expanded), v_len).unwrap();
+                FirstMessageCommitSetup::<_, 128, 32, 16, 6, FIRST_MSG_SLICES>::from_expanded(
+                    Arc::clone(&expanded),
+                    v_len,
+                )
+                .unwrap();
             let wit_layout = SigmaWitnessLayout::compute(None, &pad_setup_p, &first_msg).unwrap();
             let s_priv_l2_sq = (wit_layout.n_priv as u128) * 64;
             let sigma_params = SigmaParams::from_bounds::<Q128Profile>(

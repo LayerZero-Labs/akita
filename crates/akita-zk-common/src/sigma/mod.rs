@@ -12,8 +12,9 @@
 //! 2. **Commit + Challenge + Staged `Rej1` Attempt Loop**: samples private
 //!    Gaussian mask `y_priv ← D_\sigma^{N_priv}` (`y_pub = 0`), computes
 //!    `f = N y`, `E_0 = L y + Q_\mu(0, y)`, `E_1 = L s + B_\mu((1, s), (0, y))`,
-//!    binds `V = (f, E_0, E_1, h)` via `t_D = A_D Bin(V)` and its 2-level
-//!    binary compression `cm(t_D)`, queries the 1-bit work-gated `R_64`
+//!    binds `V = (f, E_0, E_1, h)` by applying the same matrix `A_D'` to
+//!    each strided slice of `Bin(V)` and compressing the concatenated image
+//!    to `cm(t_D)`, queries the 1-bit work-gated `R_64`
 //!    `(31, 11)` challenge `c` (`\Gamma_op <= 18`) via a non-mutating trial
 //!    oracle, and evaluates constant-time `Rej1` on `z_priv = y_priv + c s_priv`
 //!    before forming `z_pub = c s_pub`, the exact polynomial quotient `\theta`,
@@ -23,6 +24,7 @@ use akita_algebra::{CanonicalEncoding, CyclotomicRing, Field};
 use akita_challenges::SparseChallenge;
 use akita_error::AkitaError;
 use akita_params::zk::{AkitaZkL2Plan, ResidualGeometry};
+use akita_params::SisModulusProfileId;
 use akita_projection::ProjectionPlan;
 use akita_types::{AkitaExpandedSetup, AkitaSetupSeed};
 use alloc::sync::Arc;
@@ -46,8 +48,25 @@ pub const FIRST_MSG_RING_DIM: usize = 128;
 /// for `{-1, 0, 1}` differences).
 pub const FIRST_MSG_RANK: usize = 2;
 
-/// Uncompressed output length of `t_D = A_D Bin(V)` (`2 * 128 = 256` field elements).
-pub const FIRST_MSG_IMAGE_LEN: usize = FIRST_MSG_RANK * FIRST_MSG_RING_DIM;
+/// Number of first-message slices for the default Q128 profile.
+pub const FIRST_MSG_SLICES: usize = <crate::Q128Profile as crate::AkitaZkProfile>::FIRST_MSG_SLICES;
+
+/// Uncompressed first-message image length for Q128.
+pub const FIRST_MSG_IMAGE_LEN: usize = FIRST_MSG_SLICES * FIRST_MSG_RANK * FIRST_MSG_RING_DIM;
+
+pub(crate) const fn slices_for_profile(profile: SisModulusProfileId) -> usize {
+    match profile {
+        SisModulusProfileId::Q128Offset6A23801F => FIRST_MSG_SLICES,
+        SisModulusProfileId::Q64Offset59 => {
+            <crate::Q64Ext2Profile as crate::AkitaZkProfile>::FIRST_MSG_SLICES
+        }
+        SisModulusProfileId::Q32Offset99 => 1,
+    }
+}
+
+/// Transcript domain for the sliced Sigma first message and its challenges.
+#[doc(hidden)]
+pub const SIGMA_TRANSCRIPT_DOMAIN: &[u8] = b"akita/zk-sigma/v2";
 
 /// Degree-62 polynomial quotient `\theta` coefficient count (`d - 1 = 63`).
 pub const QUOTIENT_THETA_LEN: usize = CHALLENGE_RING_DIM - 1;
@@ -67,6 +86,8 @@ pub(crate) use anchor::anchor_matrix_elements;
 pub use anchor::{ResidualAnchorCommitment, ResidualAnchorSetup};
 mod first_message;
 pub(crate) use first_message::first_message_matrix_elements;
+#[doc(hidden)]
+pub use first_message::FirstMessageAdjoint;
 pub use first_message::FirstMessageCommitSetup;
 mod layout;
 pub use layout::{SigmaParams, SigmaProofMessage, SigmaWitnessLayout};

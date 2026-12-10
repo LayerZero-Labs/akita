@@ -11,6 +11,7 @@ pub fn eval_verifier_linear_weights<
     const D1: usize,
     const D2: usize,
     const N: usize,
+    const S: usize,
     const AD: usize,
 >(
     batch: &AffineBatchWeights<F>,
@@ -18,7 +19,7 @@ pub fn eval_verifier_linear_weights<
     pad_setup: &PadCommitmentSetup<B, F, D1, D2, N>,
     anchor_setup: Option<&ResidualAnchorSetup<B, D1, D2, N>>,
     anchor_cm: Option<&ResidualAnchorCommitment<B, F>>,
-    first_msg_setup: &FirstMessageCommitSetup<B, AD, D1, D2, N>,
+    first_msg_setup: &FirstMessageCommitSetup<B, AD, D1, D2, N, S>,
     quadratic: &CompiledResidualQuadratic<F>,
     challenge: &SparseChallenge,
     r_z: &[F],
@@ -214,6 +215,7 @@ pub fn verify_completion<
     const D1: usize,
     const D2: usize,
     const N: usize,
+    const S: usize,
 >(
     quadratic: &CompiledResidualQuadratic<F>,
     challenge: &SparseChallenge,
@@ -222,7 +224,7 @@ pub fn verify_completion<
     pad_cm_payload: &[B],
     anchor_setup: Option<&ResidualAnchorSetup<B, D1, D2, N>>,
     anchor_cm: Option<&ResidualAnchorCommitment<B, F>>,
-    first_msg_setup: &FirstMessageCommitSetup<B, AD, D1, D2, N>,
+    first_msg_setup: &FirstMessageCommitSetup<B, AD, D1, D2, N, S>,
     layout: &SigmaWitnessLayout,
     params: &SigmaParams,
     pcs: &Pcs,
