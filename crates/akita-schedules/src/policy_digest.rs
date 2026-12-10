@@ -118,7 +118,58 @@ fn write_u64(bytes: &mut Vec<u8>, value: u64) {
 
 #[cfg(test)]
 mod tests {
-    use crate::SelectionPolicyId;
+    use super::policy_digest;
+    use crate::{
+        PlannerCostModelId, PlannerPolicy, RecursiveSetupSearchPolicy, RecursiveSplitSearchPolicy,
+        RingDimensionSchedule, SelectionPolicyId, SelectiveL2ResponseModelId,
+    };
+
+    fn policy_with(selective_l2_response_model: SelectiveL2ResponseModelId) -> PlannerPolicy {
+        PlannerPolicy {
+            cost_model: PlannerCostModelId::NoncePayloadAndSetupEnvelopeV2,
+            selective_l2_response_model,
+            selection_policy: SelectionPolicyId::MinFirstDirectSetupThenExactProofAndWorkV5,
+            recursive_split_search_policy: RecursiveSplitSearchPolicy::Exhaustive,
+            recursive_setup_search_policy: RecursiveSetupSearchPolicy::Exhaustive,
+            setup_field_budget: None,
+            min_offloaded_witness_contraction: 3,
+            ring_dimension_schedule: RingDimensionSchedule {
+                num_search_levels: 2,
+                suffix_dimensions: &[64],
+                potential_a_dimensions: &[64, 512],
+                potential_b_dimensions: &[64],
+                potential_d_dimensions: &[64],
+            },
+            decomposition: akita_params::DecompositionParams {
+                log_basis: 3,
+                log_commit_bound: 1,
+                log_open_bound: Some(128),
+            },
+            sis_modulus_profile: akita_params::SisModulusProfileId::Q128OffsetA7F7,
+            sis_security_policy: akita_params::DEFAULT_SIS_SECURITY_POLICY,
+            sis_table_digest: akita_params::SisTableDigest::CURRENT,
+            sis_l2_table_digest: akita_params::SisL2TableDigest::CURRENT,
+            claim_ext_degree: 1,
+            chal_ext_degree: 1,
+            inner_basis_range: (3, 16),
+            opening_basis_range: (3, 6),
+            witness_chunk: akita_params::ChunkedWitnessCfg::default(),
+            recursive_setup_planning: false,
+        }
+    }
+
+    #[test]
+    fn policies_that_differ_only_in_the_response_model_have_distinct_digests() {
+        let digests = [
+            SelectiveL2ResponseModelId::Disabled,
+            SelectiveL2ResponseModelId::TypedProtocolMomentsV1,
+            SelectiveL2ResponseModelId::TypedProtocolMomentsUniversalLinfFoldDigitsV1,
+        ]
+        .map(|model| policy_digest(&policy_with(model)));
+        assert_ne!(digests[0], digests[1]);
+        assert_ne!(digests[0], digests[2]);
+        assert_ne!(digests[1], digests[2]);
+    }
 
     #[test]
     fn current_selection_objectives_do_not_reuse_retired_identity_tags() {
