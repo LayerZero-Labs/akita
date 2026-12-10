@@ -134,10 +134,10 @@ pub struct AffineBatchWeights<F: Field> {
 
 /// Product sumcheck terminal summary passed into affine batching.
 pub struct ProdTerminalClaims<'a, F> {
-    pub t_prod: F,
+    pub v_prod: F,
     pub r_prod: &'a [F],
-    pub u_eval: F,
-    pub w_eval: F,
+    pub v_u: F,
+    pub v_w: F,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -241,11 +241,11 @@ pub fn compute_affine_batch_weights<
 
     // 9. Ring-product lift equation at alpha_eval:
     //   [c^2 e2 + c e1 + e0 - L z_salt - c Lambda_tot(z)](alpha) + (alpha^64 + 1) theta(alpha)
-    //     = t_prod + [c^2](alpha) * kappa_const.
+    //     = v_prod + [c^2](alpha) * kappa_const.
     let w_lift = eta_w[rows.lift_row];
-    let t_prod = prod_claims.as_ref().map_or(F::zero(), |p| p.t_prod);
+    let v_prod = prod_claims.as_ref().map_or(F::zero(), |p| p.v_prod);
     let c_sq_at_alpha = eval_poly_at(c_sq.coefficients(), alpha_eval);
-    b_eta += w_lift * (t_prod + c_sq_at_alpha * quadratic.kappa_const);
+    b_eta += w_lift * (v_prod + c_sq_at_alpha * quadratic.kappa_const);
 
     // e0, e1, e2 weights inside first_msg:
     let e0_off = layout.e0_offset();
@@ -304,8 +304,8 @@ pub fn compute_affine_batch_weights<
             }
             y_witness_weight += e_p * pair.y_form.witness_coeff;
         }
-        b_eta += w_u * (p_claims.u_eval - c_at_alpha * u_const_sum);
-        b_eta += w_w * (p_claims.w_eval - c_at_alpha * w_const_sum);
+        b_eta += w_u * (p_claims.v_u - c_at_alpha * u_const_sum);
+        b_eta += w_w * (p_claims.v_w - c_at_alpha * w_const_sum);
         w_y_r64 = CyclotomicRing::from_coefficients(alpha_pows.coefficients().map(|v| w_w * v));
     }
 

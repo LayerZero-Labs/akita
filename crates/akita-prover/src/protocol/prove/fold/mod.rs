@@ -925,7 +925,7 @@ where
     };
     let Stage2ProveOutput {
         challenges: sumcheck_challenges,
-        witness_evaluation: w_eval,
+        witness_evaluation: witness_eval,
         oracle_weights: stage2_oracle_weights,
     } = prove_stage2::<F, E, _, C>(
         &consumer_ctx,
@@ -987,7 +987,7 @@ where
                 level: level + 1,
                 binding: next_commitment_binding,
                 sumcheck_challenges,
-                opening: w_eval,
+                opening: witness_eval,
                 setup_prefix_opening,
             },
         },

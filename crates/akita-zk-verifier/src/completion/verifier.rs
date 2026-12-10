@@ -271,25 +271,26 @@ where
     let product_timer = VerifyTimer::start(|t| &mut t.product_sumcheck);
     let n_prod = quadratic.product_pairs.len();
     let prod_verif = if n_prod > 0 {
-        let (t_prod, p_proof) = proof
+        let (v_prod, p_proof) = proof
             .product_sumcheck
             .as_ref()
             .ok_or(AkitaError::InvalidProof)?;
-        let a = if n_prod <= 1 {
+        let nu_prod = if n_prod <= 1 {
             0
         } else {
             (usize::BITS - (n_prod - 1).leading_zeros()) as usize
         };
-        if a > MAX_PRODUCT_SUMCHECK_VARS {
+        if nu_prod > MAX_PRODUCT_SUMCHECK_VARS {
             return Err(AkitaError::InvalidProof);
         }
-        let pv =
-            verify_product_sumcheck(a, *t_prod, PRODUCT_SUMCHECK_POW_BITS, p_proof, transcript)?;
-        // Since Z_p = 0 identically in our product sumcheck, v_eval MUST be 0!
-        if !pv.v_eval.is_zero() {
-            return Err(AkitaError::InvalidProof);
-        }
-        Some((*t_prod, pv))
+        let pv = verify_product_sumcheck(
+            nu_prod,
+            *v_prod,
+            PRODUCT_SUMCHECK_POW_BITS,
+            p_proof,
+            transcript,
+        )?;
+        Some((*v_prod, pv))
     } else {
         if proof.product_sumcheck.is_some() {
             return Err(AkitaError::InvalidProof);
@@ -335,11 +336,11 @@ where
     let zeta = gz[1];
 
     // 5. Compute small row weights and run succinct fused sumcheck verification.
-    let prod_claims = prod_verif.as_ref().map(|(t_prod, pv)| ProdTerminalClaims {
-        t_prod: *t_prod,
+    let prod_claims = prod_verif.as_ref().map(|(v_prod, pv)| ProdTerminalClaims {
+        v_prod: *v_prod,
         r_prod: &pv.r_prod,
-        u_eval: pv.u_eval,
-        w_eval: pv.w_eval,
+        v_u: pv.v_u,
+        v_w: pv.v_w,
     });
     let batch = compute_affine_batch_weights(
         layout,

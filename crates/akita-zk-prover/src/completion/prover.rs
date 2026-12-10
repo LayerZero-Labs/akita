@@ -424,23 +424,23 @@ where
 
     let n_prod = sigma_out.quadratic.product_pairs.len();
     let (product_sumcheck, prod_verif) = if n_prod > 0 {
-        let a = if n_prod <= 1 {
+        let nu_prod = if n_prod <= 1 {
             0
         } else {
             (usize::BITS - (n_prod - 1).leading_zeros()) as usize
         };
-        if a > MAX_PRODUCT_SUMCHECK_VARS {
+        if nu_prod > MAX_PRODUCT_SUMCHECK_VARS {
             return Err(AkitaError::InvalidSetup(
                 "product sumcheck variable count exceeds max".into(),
             ));
         }
-        let (mu_vec, x_vec, y_vec, t_prod) = akita_constant_time::run_secret(|| {
+        let (mu_vec, x_vec, y_vec, v_prod) = akita_constant_time::run_secret(|| {
             let (xs, ys) = &sigma_out.response_pairs;
             let alpha = alpha_powers_r64(alpha_eval);
             let mut mu_vec = Vec::with_capacity(n_prod);
             let mut x_vec = crate::secret::SecretFields::new(Vec::with_capacity(n_prod));
             let mut y_vec = crate::secret::SecretFields::new(Vec::with_capacity(n_prod));
-            let mut t_prod = F::zero();
+            let mut v_prod = F::zero();
             for (idx, pair) in sigma_out.quadratic.product_pairs.iter().enumerate() {
                 let x_z = &xs.0[idx];
                 let y_z = &ys.0[idx];
@@ -452,27 +452,24 @@ where
                     y_z.coefficients(),
                     alpha.coefficients(),
                 );
-                t_prod += pair.mu * xv * yv;
+                v_prod += pair.mu * xv * yv;
                 mu_vec.push(pair.mu);
                 x_vec.push(xv);
                 y_vec.push(yv);
             }
-            (mu_vec, x_vec, y_vec, t_prod)
+            (mu_vec, x_vec, y_vec, v_prod)
         })
         .map_err(|err| AkitaError::InvalidSetup(format!("product sumcheck secret pool: {err}")))?;
-        let z_vec = vec![F::zero(); n_prod];
         let (p_proof, p_verif) = prove_product_sumcheck(
-            a,
+            nu_prod,
             &mu_vec,
             &x_vec,
             &y_vec,
-            &z_vec,
-            t_prod,
+            v_prod,
             PRODUCT_SUMCHECK_POW_BITS,
             transcript,
         )?;
-        debug_assert!(p_verif.v_eval.is_zero());
-        (Some((t_prod, p_proof)), Some((t_prod, p_verif)))
+        (Some((v_prod, p_proof)), Some((v_prod, p_verif)))
     } else {
         (None, None)
     };
@@ -516,11 +513,11 @@ where
 
     // 5. Build exact batched affine weights (a_z_lin, a_aux_lin, b_eta).
     let t3 = Instant::now();
-    let prod_claims = prod_verif.as_ref().map(|(t_prod, pv)| ProdTerminalClaims {
-        t_prod: *t_prod,
+    let prod_claims = prod_verif.as_ref().map(|(v_prod, pv)| ProdTerminalClaims {
+        v_prod: *v_prod,
         r_prod: &pv.r_prod,
-        u_eval: pv.u_eval,
-        w_eval: pv.w_eval,
+        v_u: pv.v_u,
+        v_w: pv.v_w,
     });
     let batch = compute_affine_batch_weights(
         layout,

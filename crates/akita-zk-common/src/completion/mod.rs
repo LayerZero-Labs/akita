@@ -14,7 +14,7 @@
 //!    [`akita_projection::ProjectionResponse::decode_packed`] (failing fast if `B_z > H_z` or any
 //!    group norm `> C_z`).
 //! 3. **Ring-product lift & degree-2 product sumcheck**: draw `alpha_eval`
-//!    (7-bit PoW), send `t_prod`, and run `prove_product_sumcheck` /
+//!    (7-bit PoW), send `v_prod`, and run `prove_product_sumcheck` /
 //!    `verify_product_sumcheck` (2-bit PoW/round) when `n_prod > 0`.
 //! 4. **Single fused degree-3 sumcheck**: draw `lambda` (1-bit PoW),
 //!    `(eta, tau_grp, tau_pad)` (6-bit PoW), `tau_aux` (5-bit PoW),
@@ -114,7 +114,7 @@ pub struct CompletionProof<F, C, P> {
     pub packed_projection: Vec<u8>,
     /// PoW nonce protecting `alpha_eval` (7 bits).
     pub alpha_eval_nonce: Option<u64>,
-    /// Claimed product sumcheck value `t_prod` and proof (`None` when `n_prod == 0`).
+    /// Claimed product sumcheck value `v_prod` and proof (`None` when `n_prod == 0`).
     pub product_sumcheck: Option<(F, ProductSumcheckProof<F>)>,
     /// PoW nonce protecting `lambda` (1 bit).
     pub lambda_nonce: Option<u64>,

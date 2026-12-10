@@ -30,22 +30,20 @@ fn suffix_eq_mle_matches_brute_force_every_active_len() {
 
 #[test]
 fn product_sumcheck_completeness_and_tampering() {
-    for (num_vars, n_prod) in [(0usize, 1usize), (4, 11), (8, 197)] {
+    for (nu_prod, n_prod) in [(0usize, 1usize), (4, 11), (8, 197)] {
         let mut rng = ChaCha20Rng::from_seed([0x21u8; 32]);
         let mu: Vec<F> = (0..n_prod).map(|_| F::from_u64(rng.next_u64())).collect();
         let x: Vec<F> = (0..n_prod).map(|_| F::from_u64(rng.next_u64())).collect();
         let y: Vec<F> = (0..n_prod).map(|_| F::from_u64(rng.next_u64())).collect();
-        let z: Vec<F> = (0..n_prod).map(|_| F::from_u64(rng.next_u64())).collect();
-        let claim: F = (0..n_prod).fold(F::zero(), |acc, i| acc + mu[i] * (x[i] * y[i] - z[i]));
+        let v_prod: F = (0..n_prod).fold(F::zero(), |acc, i| acc + mu[i] * x[i] * y[i]);
 
         let mut p_tr = new_prover_channel(b"akita-zk-prod-sc-test");
         let (proof, p_out) = prove_product_sumcheck(
-            num_vars,
+            nu_prod,
             &mu,
             &x,
             &y,
-            &z,
-            claim,
+            v_prod,
             PRODUCT_SUMCHECK_POW_BITS,
             &mut p_tr,
         )
@@ -53,8 +51,8 @@ fn product_sumcheck_completeness_and_tampering() {
 
         let mut v_tr = new_verifier_channel(b"akita-zk-prod-sc-test", p_tr.narg_string());
         let v_out = verify_product_sumcheck(
-            num_vars,
-            claim,
+            nu_prod,
+            v_prod,
             PRODUCT_SUMCHECK_POW_BITS,
             &proof,
             &mut v_tr,
@@ -66,17 +64,29 @@ fn product_sumcheck_completeness_and_tampering() {
         let eq_r = eq_table_le(&v_out.r_prod);
         let exp_u: F = (0..n_prod).fold(F::zero(), |a, i| a + eq_r[i] * mu[i] * x[i]);
         let exp_w: F = (0..n_prod).fold(F::zero(), |a, i| a + eq_r[i] * y[i]);
-        let exp_v: F = (0..n_prod).fold(F::zero(), |a, i| a + eq_r[i] * mu[i] * z[i]);
-        assert_eq!(v_out.u_eval, exp_u);
-        assert_eq!(v_out.w_eval, exp_w);
-        assert_eq!(v_out.v_eval, exp_v);
+        assert_eq!(v_out.v_u, exp_u);
+        assert_eq!(v_out.v_w, exp_w);
 
-        // Tampering claim must reject.
+        let mut bad_terminal = proof.clone();
+        bad_terminal.v_w += F::one();
         let mut v_bad = new_verifier_channel(b"akita-zk-prod-sc-test", p_tr.narg_string());
         assert_eq!(
             verify_product_sumcheck(
-                num_vars,
-                claim + F::one(),
+                nu_prod,
+                v_prod,
+                PRODUCT_SUMCHECK_POW_BITS,
+                &bad_terminal,
+                &mut v_bad,
+            ),
+            Err(AkitaError::InvalidProof)
+        );
+
+        // Tampering with the initial claim must also fail.
+        let mut v_bad = new_verifier_channel(b"akita-zk-prod-sc-test", p_tr.narg_string());
+        assert_eq!(
+            verify_product_sumcheck(
+                nu_prod,
+                v_prod + F::one(),
                 PRODUCT_SUMCHECK_POW_BITS,
                 &proof,
                 &mut v_bad

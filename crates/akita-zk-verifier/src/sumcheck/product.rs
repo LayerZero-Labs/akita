@@ -20,8 +20,8 @@ use super::*;
 /// Returns [`AkitaError::InvalidProof`] on round-count mismatch, PoW verification
 /// failure, transcript error, or terminal identity failure.
 pub fn verify_product_sumcheck<F, T>(
-    num_vars: usize,
-    claim: F,
+    nu_prod: usize,
+    v_prod: F,
     pow_bits: u32,
     proof: &ProductSumcheckProof<F>,
     transcript: &mut T,
@@ -30,20 +30,20 @@ where
     F: Field + Encoding,
     T: FieldTranscript<F> + CheckedTranscript,
 {
-    if num_vars > MAX_PRODUCT_SUMCHECK_VARS {
+    if nu_prod > MAX_PRODUCT_SUMCHECK_VARS {
         return Err(AkitaError::InvalidSetup(format!(
-            "product sumcheck num_vars {num_vars} exceeds max {MAX_PRODUCT_SUMCHECK_VARS}"
+            "product sumcheck nu_prod {nu_prod} exceeds max {MAX_PRODUCT_SUMCHECK_VARS}"
         )));
     }
-    if proof.round_polys.len() != num_vars || proof.round_nonces.len() != num_vars {
+    if proof.round_polys.len() != nu_prod || proof.round_nonces.len() != nu_prod {
         return Err(AkitaError::InvalidProof);
     }
 
-    transcript.append_values(&[claim]);
+    transcript.append_values(&[v_prod]);
 
-    let mut cur_claim = claim;
-    let mut r_prod = Vec::with_capacity(num_vars);
-    for round in 0..num_vars {
+    let mut cur_claim = v_prod;
+    let mut r_prod = Vec::with_capacity(nu_prod);
+    for round in 0..nu_prod {
         let coeffs = proof.round_polys[round];
         transcript.append_values(&coeffs);
         transcript
@@ -56,15 +56,14 @@ where
         r_prod.push(r_k);
     }
 
-    transcript.append_values(&[proof.u_eval, proof.w_eval, proof.v_eval]);
-    if proof.u_eval * proof.w_eval - proof.v_eval != cur_claim {
+    transcript.append_values(&[proof.v_u, proof.v_w]);
+    if proof.v_u * proof.v_w != cur_claim {
         return Err(AkitaError::InvalidProof);
     }
 
     Ok(ProductSumcheckVerification {
         r_prod,
-        u_eval: proof.u_eval,
-        w_eval: proof.w_eval,
-        v_eval: proof.v_eval,
+        v_u: proof.v_u,
+        v_w: proof.v_w,
     })
 }

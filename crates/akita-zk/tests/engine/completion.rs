@@ -307,10 +307,10 @@ fn check_completion<
         let rows = AffineRowLayout::compute(&wit_layout, true).unwrap();
         let eta: Vec<F> = (0..rows.b_row).map(|i| F::from_u64(i as u64 + 2)).collect();
         let prod_claims = ProdTerminalClaims {
-            t_prod: F::from_u64(3),
+            v_prod: F::from_u64(3),
             r_prod: &[F::from_u64(13)],
-            u_eval: F::from_u64(5),
-            w_eval: F::from_u64(7),
+            v_u: F::from_u64(5),
+            v_w: F::from_u64(7),
         };
         let batch = compute_affine_batch_weights(
             &wit_layout,
