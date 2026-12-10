@@ -86,7 +86,7 @@
 //! the virtual, relation, and EvaluationTrace terms around the same local `w0` /
 //! `dw` scan so the witness-side work is shared.
 
-use akita_algebra::poly::trim_trailing_zeros;
+use akita_algebra::poly::{fold_evals_with_spare, release_fold_spare, trim_trailing_zeros};
 use akita_algebra::split_eq::{GruenSplitEq, PreparedLinearQRecovery};
 use akita_error::AkitaError;
 use akita_sumcheck::{
@@ -366,6 +366,9 @@ struct RelationRoundState<E: Field> {
     prev_norm_claim: E,
     prev_norm_poly: Option<UnivariatePoly<E>>,
     cached_round_message: Option<RoundMessage<E>>,
+    /// Empty allocation that the next pooled fold of the folded witness
+    /// writes into.
+    witness_spare: Vec<E>,
 
     rounds_completed: usize,
 }

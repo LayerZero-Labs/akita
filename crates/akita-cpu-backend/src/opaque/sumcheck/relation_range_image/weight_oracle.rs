@@ -1,12 +1,16 @@
 //! Typed relation-weight states at the ring-switch and Stage-2 boundaries.
 
 use crate::opaque::relation_weights::RelationWeightFactorization;
+use akita_algebra::poly::{fold_evals_with_spare, release_fold_spare};
 use akita_error::AkitaError;
 use jolt_field::Field;
 
 /// Complete padded relation weights for a quotient-free Stage-2 instance.
 pub(crate) struct DenseRelationWeights<E: Field> {
     evaluations: Vec<E>,
+    /// Empty allocation that the next pooled fold of `evaluations` writes
+    /// into.
+    spare: Vec<E>,
     live_len: usize,
 }
 
@@ -24,6 +28,7 @@ impl<E: Field> DenseRelationWeights<E> {
         }
         Ok(Self {
             evaluations,
+            spare: Vec::new(),
             live_len,
         })
     }
@@ -33,6 +38,7 @@ impl<E: Field> DenseRelationWeights<E> {
     }
 
     pub(crate) fn take_evaluations(&mut self) -> Vec<E> {
+        release_fold_spare(&mut self.evaluations, &mut self.spare);
         std::mem::take(&mut self.evaluations)
     }
 
@@ -44,7 +50,7 @@ impl<E: Field> DenseRelationWeights<E> {
     where
         E: jolt_field::Fold,
     {
-        akita_sumcheck::fold_evals_in_place(&mut self.evaluations, challenge);
+        fold_evals_with_spare(&mut self.evaluations, &mut self.spare, challenge);
         self.live_len = self.live_len.div_ceil(2);
     }
 
@@ -83,4 +89,38 @@ pub(crate) enum RelationWeightOracle<E: Field> {
     ReducedDense(DenseRelationWeights<E>),
     #[cfg_attr(not(any(test, feature = "binary")), allow(dead_code))]
     Structured(Box<dyn StructuredRelationWeights<E>>),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::DenseRelationWeights;
+    use jolt_field::{Prime64Offset59 as F, Ring};
+
+    /// A table large enough to fold on the pool is bound round after round
+    /// between its two retained allocations and equals a table folded into
+    /// a new vector every round, down to the terminal weight.
+    #[test]
+    fn dense_weights_bound_between_two_tables_match_a_new_table_each_round() {
+        let len = 1usize << 15;
+        let mut reference = (0..len)
+            .map(|index| F::from_u64(index as u64 * 31 + 5))
+            .collect::<Vec<_>>();
+        let mut weights = DenseRelationWeights::new(reference.clone(), len).unwrap();
+        let mut round = 0u64;
+        while reference.len() > 1 {
+            let challenge = F::from_u64(77 + round);
+            reference = reference
+                .chunks_exact(2)
+                .map(|pair| pair[0] + challenge * (pair[1] - pair[0]))
+                .collect();
+
+            weights.bind(challenge);
+
+            assert_eq!(weights.evaluations(), reference.as_slice(), "round {round}");
+            assert_eq!(weights.live_len(), reference.len(), "round {round}");
+            round += 1;
+        }
+        assert_eq!(weights.terminal_weight().unwrap(), reference[0]);
+        assert_eq!(weights.take_evaluations(), reference);
+    }
 }

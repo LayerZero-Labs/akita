@@ -268,6 +268,7 @@ impl<E: Field + Ring + Unreduced> RelationRangeImageProver<E> {
             prev_norm_claim: batching_coeff * range_image_evaluation,
             prev_norm_poly: None,
             cached_round_message: None,
+            witness_spare: Vec::new(),
             rounds_completed: 0,
         };
         state.advance_phase(&mut phase);
@@ -422,7 +423,10 @@ impl<E: Field + Ring + Unreduced> RelationRoundState<E> {
                     .iter()
                     .map(|digit| E::from_i64(i64::from(digit)))
                     .collect(),
-                WitnessState::FoldedSuffix(witness) => mem::take(witness),
+                WitnessState::FoldedSuffix(witness) => {
+                    release_fold_spare(witness, &mut self.witness_spare);
+                    mem::take(witness)
+                }
             };
             let weights = match relation {
                 CoefficientRelation::Factored(weights) => weights.take_lane_weights(),
