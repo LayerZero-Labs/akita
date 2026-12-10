@@ -125,7 +125,7 @@ mod tests {
     fn recursive_adapter_preserves_zk_mode_and_family() {
         type Wrapped = RecursiveCommitmentConfig<ZkInnerConfig>;
         const { assert!(Wrapped::IS_ZK) };
-        const { assert!(matches!(Wrapped::ZK_SCHEDULE_FAMILY_NAME, Some(_))) };
+        const { assert!(Wrapped::ZK_SCHEDULE_FAMILY_NAME.is_some()) };
         assert_eq!(Wrapped::ZK_SCHEDULE_FAMILY_NAME, Some("test_zk_family"));
         assert_eq!(Wrapped::schedule_family_name(), "test_recursive_family");
         assert!(Wrapped::recursive_setup_planning());
