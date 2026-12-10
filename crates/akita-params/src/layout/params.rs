@@ -124,23 +124,32 @@ pub struct CommittedGroupParams {
     /// Hiding-randomness ring columns appended to the shared D matrix after
     /// every group's opening segment.
     ///
-    /// Extension seam: outer hiding randomness columns, zero width on main (akita#120). No
-    /// schedule format carries it, so every decoded or planned schedule has
-    /// width 0 and the D matrix width is exactly the opening columns.
-    #[serde(skip)]
+    /// Clear schedules carry width 0, which text formats omit so clear JSON
+    /// catalog rows keep their exact bytes.
+    #[serde(default)]
     pub open_randomness_columns: usize,
 }
 
-/// Text formats omit the multi-chunk fields when they are unset, so
-/// single-chunk JSON catalog rows keep their bytes. Binary formats such as
-/// postcard carry no field names and cannot skip a field the decoder still
-/// reads, so they always carry both.
+/// Text formats omit the multi-chunk and hiding-randomness fields when they
+/// are unset, so clear single-chunk JSON catalog rows keep their bytes. Binary
+/// formats such as postcard carry no field names and cannot skip a field the
+/// decoder still reads, so they always carry them.
 impl serde::Serialize for CommittedGroupParams {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeStruct;
 
         let omit_unset = serializer.is_human_readable();
-        let mut state = serializer.serialize_struct("CommittedGroupParams", 8)?;
+        let mut field_count = 9usize;
+        if omit_unset && self.successor_block_len.is_none() {
+            field_count -= 1;
+        }
+        if omit_unset && self.witness_chunk_ends.is_empty() {
+            field_count -= 1;
+        }
+        if omit_unset && self.open_randomness_columns == 0 {
+            field_count -= 1;
+        }
+        let mut state = serializer.serialize_struct("CommittedGroupParams", field_count)?;
         state.serialize_field("groups", &self.groups)?;
         state.serialize_field("open_matrix", &self.open_matrix)?;
         state.serialize_field("payload_mode", &self.payload_mode)?;
@@ -156,6 +165,11 @@ impl serde::Serialize for CommittedGroupParams {
             state.skip_field("witness_chunk_ends")?;
         } else {
             state.serialize_field("witness_chunk_ends", &self.witness_chunk_ends)?;
+        }
+        if omit_unset && self.open_randomness_columns == 0 {
+            state.skip_field("open_randomness_columns")?;
+        } else {
+            state.serialize_field("open_randomness_columns", &self.open_randomness_columns)?;
         }
         state.end()
     }

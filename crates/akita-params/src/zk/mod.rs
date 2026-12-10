@@ -1,9 +1,26 @@
-//! Validated zero-knowledge (Whiteout) configuration parameters.
+//! Validated zero-knowledge (Whiteout) configuration, opening schedules,
+//! hiding-randomness sizing, and residual commitment geometry.
 //!
 //! Extension seam: zero knowledge (akita#120). Holds the tunable Phase 1
-//! operating point and derives the exact Σ-binding radius, certified minimum
-//! rank, and one-shot fold failure target without pulling any prover or RNG
-//! dependencies into `akita-params`.
+//! operating point ([`AkitaZkConfig`]), schedule admission
+//! ([`ZkOpeningSchedule`]), leftover-hash-lemma randomness sizing
+//! ([`hiding_randomness_columns`]), and residual geometry
+//! ([`ResidualGeometry`]) without pulling any prover or RNG dependencies into
+//! `akita-params`.
+
+mod hiding;
+mod residual;
+mod schedule;
+
+pub use hiding::{
+    b_randomness_columns, d_randomness_columns, hiding_randomness_columns, DigitAlphabet,
+    HiddenImage, HiddenRows, HIDING_SECURITY_BITS,
+};
+pub use residual::ResidualGeometry;
+pub use schedule::{
+    witness_group_count, AdmittedZkSchedule, MaskedFoldSizing, ZkOpeningSchedule, MASKED_LOG_BASIS,
+    RESIDUAL_RANDOMNESS_LOG_BASIS,
+};
 
 use akita_error::AkitaError;
 
@@ -160,6 +177,19 @@ impl AkitaZkConfig {
     #[must_use]
     pub const fn masked_level_count(&self) -> u32 {
         self.cut_level + 1
+    }
+
+    /// Whether fold `target_level` is allowed to consume an incoming setup
+    /// prefix under this Whiteout configuration.
+    ///
+    /// Neither the root (`0`), the cut level (`cut_level`), nor the residual
+    /// level after the cut (`cut_level + 1`) may consume a setup prefix: the
+    /// cut level cannot inject an offloaded prefix into the residual witness
+    /// `w_k`, and the residual level cannot force the cut level to run Stage 3.
+    #[must_use]
+    pub const fn allows_setup_prefix_at(&self, target_level: usize) -> bool {
+        let cut = self.cut_level as usize;
+        target_level > 0 && target_level != cut && target_level != cut + 1
     }
 
     /// Exact Σ-binding collision radius `4 * Γ_Δ * B(D)` for this configuration.
@@ -342,5 +372,23 @@ mod tests {
         assert!(default_cfg
             .one_shot_fold_target((u32::MAX / 4) as usize + 1)
             .is_err());
+    }
+
+    #[test]
+    fn allows_setup_prefix_at_forbids_root_cut_and_cut_successor() {
+        let cut2 = AkitaZkConfig::new(2, 7, 80, 128).unwrap();
+        assert!(!cut2.allows_setup_prefix_at(0));
+        assert!(cut2.allows_setup_prefix_at(1));
+        assert!(!cut2.allows_setup_prefix_at(2));
+        assert!(!cut2.allows_setup_prefix_at(3));
+        assert!(cut2.allows_setup_prefix_at(4));
+
+        let cut3 = AkitaZkConfig::DEFAULT;
+        assert!(!cut3.allows_setup_prefix_at(0));
+        assert!(cut3.allows_setup_prefix_at(1));
+        assert!(cut3.allows_setup_prefix_at(2));
+        assert!(!cut3.allows_setup_prefix_at(3));
+        assert!(!cut3.allows_setup_prefix_at(4));
+        assert!(cut3.allows_setup_prefix_at(5));
     }
 }

@@ -79,7 +79,7 @@ impl CommittedSourceEncoding {
 }
 
 /// Root layout metadata frozen when a standalone commitment group is created.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Deserialize)]
 pub struct GroupCommitPhaseParams {
     /// Version of the canonical committed-profile encoding.
     pub version: u8,
@@ -95,12 +95,38 @@ pub struct GroupCommitPhaseParams {
     pub outer: crate::OuterRoleParams,
     /// Hiding-randomness ring columns appended to every B slice.
     ///
-    /// Extension seam: outer hiding randomness columns, zero width on main (akita#120). No
-    /// schedule or descriptor format carries it, so every decoded or planned
-    /// profile has width 0 and the B matrix width is exactly the message
-    /// columns.
-    #[serde(skip)]
+    /// Clear schedules carry width 0, which text formats omit so clear JSON
+    /// catalog rows keep their exact bytes.
+    #[serde(default)]
     pub randomness_columns: usize,
+}
+
+/// Text formats omit `randomness_columns` when zero so clear JSON catalog rows
+/// keep their bytes. Binary formats such as postcard always carry it.
+impl serde::Serialize for GroupCommitPhaseParams {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+
+        let omit_unset = serializer.is_human_readable();
+        let field_count = if omit_unset && self.randomness_columns == 0 {
+            6
+        } else {
+            7
+        };
+        let mut state = serializer.serialize_struct("GroupCommitPhaseParams", field_count)?;
+        state.serialize_field("version", &self.version)?;
+        state.serialize_field("group", &self.group)?;
+        state.serialize_field("blocks", &self.blocks)?;
+        state.serialize_field("outer_slice_count", &self.outer_slice_count)?;
+        state.serialize_field("inner", &self.inner)?;
+        state.serialize_field("outer", &self.outer)?;
+        if omit_unset && self.randomness_columns == 0 {
+            state.skip_field("randomness_columns")?;
+        } else {
+            state.serialize_field("randomness_columns", &self.randomness_columns)?;
+        }
+        state.end()
+    }
 }
 
 impl GroupCommitPhaseParams {
@@ -247,6 +273,10 @@ impl GroupCommitPhaseParams {
         self.outer_slice_count.append_descriptor_bytes(bytes);
         self.inner.append_descriptor_bytes(bytes);
         self.outer.append_descriptor_bytes(bytes);
+        if self.randomness_columns != 0 {
+            bytes.push(0x52);
+            push_usize(bytes, self.randomness_columns);
+        }
     }
 
     /// Validate that this layout is a well-formed standalone commitment group.

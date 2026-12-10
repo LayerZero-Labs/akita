@@ -119,6 +119,27 @@ pub fn policy_of<Cfg: CommitmentConfig>(chunking: ChunkedWitnessCfg) -> PlannerP
     }
 }
 
+/// Expected schedule admission mode for `Cfg`.
+///
+/// Clear configurations admit only [`akita_schedules::ScheduleAdmission::Clear`].
+/// Zero-knowledge configurations (`Cfg::IS_ZK`) admit only zero-knowledge
+/// catalogs matching `Cfg::committed_source_contract()`.
+///
+/// # Errors
+///
+/// Returns [`AkitaError::InvalidSetup`] when a zero-knowledge configuration's
+/// committed source contract is invalid.
+pub fn schedule_admission_of<Cfg: CommitmentConfig>(
+) -> Result<akita_schedules::ScheduleAdmission, AkitaError> {
+    if Cfg::IS_ZK {
+        Ok(akita_schedules::ScheduleAdmission::ZeroKnowledge(
+            Cfg::committed_source_contract()?,
+        ))
+    } else {
+        Ok(akita_schedules::ScheduleAdmission::Clear)
+    }
+}
+
 /// A validated catalog bound to a concrete [`CommitmentConfig`] and chunking policy.
 ///
 /// The underlying catalog remains ordinary caller-owned data. This handle is
@@ -163,10 +184,12 @@ impl<Cfg: CommitmentConfig> TrustedScheduleCatalog<Cfg> {
     ) -> Result<Self, AkitaError> {
         validate_config_policy::<Cfg>(chunking)?;
         let policy = policy_of::<Cfg>(chunking);
-        catalog.validate_binding(
+        let admission = schedule_admission_of::<Cfg>()?;
+        catalog.validate_binding_admitting(
             Cfg::schedule_family_name(),
             &policy,
             Cfg::ring_challenge_config,
+            admission,
         )?;
         Ok(Self::from_validated(catalog))
     }
@@ -185,11 +208,13 @@ impl<Cfg: CommitmentConfig> TrustedScheduleCatalog<Cfg> {
     ) -> Result<Self, AkitaError> {
         validate_config_policy::<Cfg>(chunking)?;
         let policy = policy_of::<Cfg>(chunking);
-        let catalog = ValidatedScheduleCatalog::from_artifact_bytes(
+        let admission = schedule_admission_of::<Cfg>()?;
+        let catalog = ValidatedScheduleCatalog::from_artifact_bytes_admitting(
             bytes,
             Cfg::schedule_family_name(),
             &policy,
             Cfg::ring_challenge_config,
+            admission,
         )?;
         Ok(Self::from_validated(catalog))
     }
@@ -202,18 +227,20 @@ impl<Cfg: CommitmentConfig> TrustedScheduleCatalog<Cfg> {
     /// # Errors
     ///
     /// Returns [`AkitaError::InvalidSetup`] when the config policy is invalid
-    /// or the view is rejected by [`ValidatedScheduleCatalog::from_verifier_view`].
+    /// or the view is rejected by [`ValidatedScheduleCatalog::from_verifier_view_admitting`].
     pub fn from_verifier_view(
         bytes: &[u8],
         chunking: ChunkedWitnessCfg,
     ) -> Result<Self, AkitaError> {
         validate_config_policy::<Cfg>(chunking)?;
         let policy = policy_of::<Cfg>(chunking);
-        let catalog = ValidatedScheduleCatalog::from_verifier_view(
+        let admission = schedule_admission_of::<Cfg>()?;
+        let catalog = ValidatedScheduleCatalog::from_verifier_view_admitting(
             bytes,
             Cfg::schedule_family_name(),
             &policy,
             Cfg::ring_challenge_config,
+            admission,
         )?;
         Ok(Self::from_validated(catalog))
     }

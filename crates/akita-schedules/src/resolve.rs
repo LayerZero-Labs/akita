@@ -1,6 +1,6 @@
 //! Strict runtime schedule resolution.
 
-use crate::audit::audit_resolved_schedule;
+use crate::audit::{audit_resolved_schedule, ScheduleAdmission};
 use crate::runtime::planned_next_witness_len;
 use crate::PlannerPolicy;
 use akita_error::AkitaError;
@@ -35,8 +35,24 @@ impl ResolvedScheduleRow {
         schedule: FoldSchedule,
         policy: &PlannerPolicy,
     ) -> Result<Self, AkitaError> {
+        Self::try_new_admitting(profiles, schedule, policy, ScheduleAdmission::Clear)
+    }
+
+    /// Semantically audit one expanded row under `admission` and derive its
+    /// public identity.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AkitaError::InvalidSetup`] or [`AkitaError::UnsupportedSchedule`]
+    /// when the row fails structural, security, or admission checks.
+    pub fn try_new_admitting(
+        profiles: CommittedGroupBatchProfile,
+        schedule: FoldSchedule,
+        policy: &PlannerPolicy,
+        admission: ScheduleAdmission,
+    ) -> Result<Self, AkitaError> {
         schedule.validate_nonterminal_opening_execution(policy.claim_ext_degree)?;
-        audit_resolved_schedule(&profiles, &schedule, policy)?;
+        audit_resolved_schedule(&profiles, &schedule, policy, admission)?;
         validate_schedule_ring_dims(&schedule)?;
         validate_canonical_transition_lengths(&profiles.opening_layout()?, &schedule, policy)?;
         if let Some(prefix) = schedule

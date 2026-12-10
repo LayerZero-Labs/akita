@@ -44,7 +44,9 @@ pub use emit::{
 };
 #[cfg(feature = "test-support")]
 pub use planner::find_schedule_for_test_relation_mode;
-pub use planner::{find_adapted_schedule, find_schedule};
+#[cfg(any(test, feature = "test-support"))]
+pub use planner::find_zk_schedule_offloading_the_root_for_test;
+pub use planner::{find_adapted_schedule, find_schedule, find_zk_schedule};
 pub use policy::InnerBasisSource;
 pub use schedule_params::suffix_opening_layout;
 #[cfg(feature = "test-support")]

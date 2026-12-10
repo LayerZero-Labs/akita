@@ -10,19 +10,38 @@
 //! selected row.
 
 use super::{
-    catalog_digest, policy_digest, AkitaError, CatalogCoverage, PlannerPolicy,
+    catalog_digest, policy_digest, AkitaError, CatalogCoverage, PlannerPolicy, ScheduleAdmission,
     ScheduleCatalogArtifactRowV1, SparseChallengeConfig, ValidatedScheduleCatalog,
     AKITA_INSTANCE_DESCRIPTOR_VERSION, MAX_TRUSTED_CATALOG_ROWS,
     MAX_TRUSTED_SCHEDULE_ARTIFACT_ROW_BYTES,
 };
-use akita_params::{OpeningScheduleSelection, ScheduleRowDigest};
+use akita_params::sis::CommittedSourceContract;
+use akita_params::{
+    BlockGeometry, ChunkedWitnessCfg, CommitmentPayloadMode, CommitmentSliceCount,
+    CommittedGroupParams, CommittedSourceEncoding, FoldParams, FoldSchedule,
+    GroupCommitPhaseParams, GroupOpenPhaseParams, GroupOpeningPlan, InnerRoleParams,
+    OpenCommitMatrixParams, OpeningScheduleSelection, OuterRoleParams, PolynomialGroupLayout,
+    RingRelationMode, ScheduleRowDigest, TerminalFoldParams,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
-/// Format magic; its last byte is the binary view version. Version 2 added
-/// `FoldSchedule::root_accumulated_setup_prefix_len` to every carried row, so
-/// views written by an earlier version must be regenerated.
-const VERIFIER_MAGIC: [u8; 8] = *b"AKSCVFY2";
+/// Format magic for clear verifier views. Version 2 (`AKSCVFY2`) added
+/// `FoldSchedule::root_accumulated_setup_prefix_len` to every carried row and
+/// omits all zero-knowledge fields so clear views stay byte-identical across
+/// zero-knowledge extensions.
+const VERIFIER_MAGIC_CLEAR: [u8; 8] = *b"AKSCVFY2";
+
+/// Format magic for zero-knowledge verifier views, whose carried rows serialize
+/// the full [`FoldSchedule`] including `zk` and hiding-randomness column counts.
+const VERIFIER_MAGIC_ZK: [u8; 8] = *b"AKSCVFY3";
+
+const fn verifier_magic_for_admission(admission: ScheduleAdmission) -> [u8; 8] {
+    match admission {
+        ScheduleAdmission::Clear => VERIFIER_MAGIC_CLEAR,
+        ScheduleAdmission::ZeroKnowledge(_) => VERIFIER_MAGIC_ZK,
+    }
+}
 
 /// Byte bound for a view: the full identity list plus one JSON row's budget
 /// for the carried rows. It bounds decoding before any count check runs.
@@ -38,7 +57,7 @@ struct BinaryVerifierCatalogHeader {
 }
 
 #[derive(Serialize, Deserialize)]
-struct BinaryVerifierCatalog {
+struct BinaryVerifierCatalog<R> {
     magic: [u8; 8],
     protocol_epoch: u32,
     policy_digest: [u8; 32],
@@ -48,7 +67,314 @@ struct BinaryVerifierCatalog {
     /// every byte as its own element.
     #[serde(with = "serde_bytes")]
     row_digests: Vec<u8>,
+    rows: Vec<R>,
+}
+
+/// Wire layout of `AKSCVFY3` zero-knowledge verifier views, binding the
+/// canonical root producer contract alongside the full [`FoldSchedule`] rows.
+#[derive(Serialize, Deserialize)]
+struct BinaryZkVerifierCatalog {
+    magic: [u8; 8],
+    protocol_epoch: u32,
+    policy_digest: [u8; 32],
+    family_name: String,
+    zk_root_source: CommittedSourceContract,
+    #[serde(with = "serde_bytes")]
+    row_digests: Vec<u8>,
     rows: Vec<ScheduleCatalogArtifactRowV1>,
+}
+
+/// Wire layout of [`GroupCommitPhaseParams`] in `AKSCVFY2` clear verifier views.
+#[derive(Serialize, Deserialize)]
+struct ClearGroupCommitPhaseParamsV2 {
+    version: u8,
+    group: PolynomialGroupLayout,
+    blocks: BlockGeometry,
+    outer_slice_count: CommitmentSliceCount,
+    inner: InnerRoleParams,
+    outer: OuterRoleParams,
+}
+
+impl TryFrom<&GroupCommitPhaseParams> for ClearGroupCommitPhaseParamsV2 {
+    type Error = AkitaError;
+
+    fn try_from(profile: &GroupCommitPhaseParams) -> Result<Self, Self::Error> {
+        if profile.randomness_columns != 0 {
+            return Err(AkitaError::InvalidSetup(
+                "clear verifier view cannot encode nonzero B hiding randomness".into(),
+            ));
+        }
+        Ok(Self {
+            version: profile.version,
+            group: profile.group,
+            blocks: profile.blocks,
+            outer_slice_count: profile.outer_slice_count,
+            inner: profile.inner,
+            outer: profile.outer,
+        })
+    }
+}
+
+impl From<ClearGroupCommitPhaseParamsV2> for GroupCommitPhaseParams {
+    fn from(wire: ClearGroupCommitPhaseParamsV2) -> Self {
+        Self {
+            version: wire.version,
+            group: wire.group,
+            blocks: wire.blocks,
+            outer_slice_count: wire.outer_slice_count,
+            inner: wire.inner,
+            outer: wire.outer,
+            randomness_columns: 0,
+        }
+    }
+}
+
+/// Wire layout of [`GroupOpenPhaseParams`] in `AKSCVFY2` clear verifier views.
+#[derive(Serialize, Deserialize)]
+struct ClearGroupOpenPhaseParamsV2 {
+    profile: ClearGroupCommitPhaseParamsV2,
+    opening: GroupOpeningPlan,
+    setup_natural_len: Option<usize>,
+}
+
+impl TryFrom<&GroupOpenPhaseParams> for ClearGroupOpenPhaseParamsV2 {
+    type Error = AkitaError;
+
+    fn try_from(group: &GroupOpenPhaseParams) -> Result<Self, Self::Error> {
+        Ok(Self {
+            profile: ClearGroupCommitPhaseParamsV2::try_from(&group.profile)?,
+            opening: group.opening,
+            setup_natural_len: group.setup_natural_len,
+        })
+    }
+}
+
+impl From<ClearGroupOpenPhaseParamsV2> for GroupOpenPhaseParams {
+    fn from(wire: ClearGroupOpenPhaseParamsV2) -> Self {
+        Self {
+            profile: wire.profile.into(),
+            opening: wire.opening,
+            setup_natural_len: wire.setup_natural_len,
+        }
+    }
+}
+
+/// Wire layout of `FoldGroups` in `AKSCVFY2` clear verifier views.
+#[derive(Serialize, Deserialize)]
+struct ClearFoldGroupsV2 {
+    entries: Vec<ClearGroupOpenPhaseParamsV2>,
+}
+
+/// Wire layout of [`CommittedGroupParams`] in `AKSCVFY2` clear verifier views.
+#[derive(Serialize, Deserialize)]
+struct ClearCommittedGroupParamsV2 {
+    groups: ClearFoldGroupsV2,
+    open_matrix: OpenCommitMatrixParams,
+    payload_mode: CommitmentPayloadMode,
+    ring_relation_mode: RingRelationMode,
+    source_encoding: CommittedSourceEncoding,
+    witness_chunk: ChunkedWitnessCfg,
+    successor_block_len: Option<usize>,
+    witness_chunk_ends: Vec<usize>,
+}
+
+impl TryFrom<&CommittedGroupParams> for ClearCommittedGroupParamsV2 {
+    type Error = AkitaError;
+
+    fn try_from(params: &CommittedGroupParams) -> Result<Self, Self::Error> {
+        if params.open_randomness_columns != 0 {
+            return Err(AkitaError::InvalidSetup(
+                "clear verifier view cannot encode nonzero D hiding randomness".into(),
+            ));
+        }
+        let entries = params
+            .groups()
+            .iter()
+            .map(ClearGroupOpenPhaseParamsV2::try_from)
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(Self {
+            groups: ClearFoldGroupsV2 { entries },
+            open_matrix: params.open_matrix,
+            payload_mode: params.payload_mode,
+            ring_relation_mode: params.ring_relation_mode,
+            source_encoding: params.source_encoding,
+            witness_chunk: params.witness_chunk,
+            successor_block_len: params.successor_block_len,
+            witness_chunk_ends: params.witness_chunk_ends.clone(),
+        })
+    }
+}
+
+impl TryFrom<ClearCommittedGroupParamsV2> for CommittedGroupParams {
+    type Error = AkitaError;
+
+    fn try_from(wire: ClearCommittedGroupParamsV2) -> Result<Self, Self::Error> {
+        let groups = wire
+            .groups
+            .entries
+            .into_iter()
+            .map(GroupOpenPhaseParams::from)
+            .collect();
+        let mut params = Self::try_new(
+            groups,
+            wire.open_matrix,
+            wire.payload_mode,
+            wire.ring_relation_mode,
+            wire.source_encoding,
+            wire.witness_chunk,
+        )?;
+        params.successor_block_len = wire.successor_block_len;
+        params.witness_chunk_ends = wire.witness_chunk_ends;
+        Ok(params)
+    }
+}
+
+/// Wire layout of [`FoldParams`] in `AKSCVFY2` clear verifier views.
+#[derive(Serialize, Deserialize)]
+struct ClearFoldParamsV2 {
+    params: ClearCommittedGroupParamsV2,
+    input_witness_len: usize,
+    output_witness_len: usize,
+}
+
+impl TryFrom<&FoldParams> for ClearFoldParamsV2 {
+    type Error = AkitaError;
+
+    fn try_from(fold: &FoldParams) -> Result<Self, Self::Error> {
+        Ok(Self {
+            params: ClearCommittedGroupParamsV2::try_from(&fold.params)?,
+            input_witness_len: fold.input_witness_len,
+            output_witness_len: fold.output_witness_len,
+        })
+    }
+}
+
+impl TryFrom<ClearFoldParamsV2> for FoldParams {
+    type Error = AkitaError;
+
+    fn try_from(wire: ClearFoldParamsV2) -> Result<Self, Self::Error> {
+        Ok(Self {
+            params: CommittedGroupParams::try_from(wire.params)?,
+            input_witness_len: wire.input_witness_len,
+            output_witness_len: wire.output_witness_len,
+        })
+    }
+}
+
+/// Wire layout of [`FoldSchedule`] in `AKSCVFY2` clear verifier views.
+#[derive(Serialize, Deserialize)]
+struct ClearFoldScheduleV2 {
+    root_accumulated_setup_prefix_len: usize,
+    root: ClearFoldParamsV2,
+    recursive_folds: Vec<ClearFoldParamsV2>,
+    terminal: TerminalFoldParams,
+}
+
+impl TryFrom<&FoldSchedule> for ClearFoldScheduleV2 {
+    type Error = AkitaError;
+
+    fn try_from(schedule: &FoldSchedule) -> Result<Self, Self::Error> {
+        if schedule.zk.is_some() {
+            return Err(AkitaError::InvalidSetup(
+                "clear verifier view cannot encode a zero-knowledge schedule".into(),
+            ));
+        }
+        let recursive_folds = schedule
+            .recursive_folds
+            .iter()
+            .map(ClearFoldParamsV2::try_from)
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(Self {
+            root_accumulated_setup_prefix_len: schedule.root_accumulated_setup_prefix_len,
+            root: ClearFoldParamsV2::try_from(&schedule.root)?,
+            recursive_folds,
+            terminal: schedule.terminal.clone(),
+        })
+    }
+}
+
+impl TryFrom<ClearFoldScheduleV2> for FoldSchedule {
+    type Error = AkitaError;
+
+    fn try_from(wire: ClearFoldScheduleV2) -> Result<Self, Self::Error> {
+        let recursive_folds = wire
+            .recursive_folds
+            .into_iter()
+            .map(FoldParams::try_from)
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(Self {
+            root_accumulated_setup_prefix_len: wire.root_accumulated_setup_prefix_len,
+            root: FoldParams::try_from(wire.root)?,
+            recursive_folds,
+            terminal: wire.terminal,
+            zk: None,
+        })
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct ClearScheduleCatalogArtifactRowV2 {
+    schedule: ClearFoldScheduleV2,
+}
+
+struct DecodedVerifierViewPayload {
+    family_name: String,
+    policy_digest: [u8; 32],
+    admission: ScheduleAdmission,
+    row_digests: Vec<u8>,
+    rows: Vec<FoldSchedule>,
+}
+
+fn decode_verifier_view_payload(
+    bytes: &[u8],
+    admission: ScheduleAdmission,
+) -> Result<DecodedVerifierViewPayload, AkitaError> {
+    match admission {
+        ScheduleAdmission::Clear => {
+            let (artifact, rest): (
+                BinaryVerifierCatalog<ClearScheduleCatalogArtifactRowV2>,
+                &[u8],
+            ) = postcard::take_from_bytes(bytes).map_err(|error| {
+                AkitaError::InvalidSetup(format!("invalid verifier catalog: {error}"))
+            })?;
+            if !rest.is_empty() {
+                return Err(AkitaError::InvalidSetup(
+                    "verifier catalog has trailing bytes".into(),
+                ));
+            }
+            let rows = artifact
+                .rows
+                .into_iter()
+                .map(|row| FoldSchedule::try_from(row.schedule))
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(DecodedVerifierViewPayload {
+                family_name: artifact.family_name,
+                policy_digest: artifact.policy_digest,
+                admission: ScheduleAdmission::Clear,
+                row_digests: artifact.row_digests,
+                rows,
+            })
+        }
+        ScheduleAdmission::ZeroKnowledge(_) => {
+            let (artifact, rest): (BinaryZkVerifierCatalog, &[u8]) =
+                postcard::take_from_bytes(bytes).map_err(|error| {
+                    AkitaError::InvalidSetup(format!("invalid verifier catalog: {error}"))
+                })?;
+            if !rest.is_empty() {
+                return Err(AkitaError::InvalidSetup(
+                    "verifier catalog has trailing bytes".into(),
+                ));
+            }
+            let rows = artifact.rows.into_iter().map(|row| row.schedule).collect();
+            Ok(DecodedVerifierViewPayload {
+                family_name: artifact.family_name,
+                policy_digest: artifact.policy_digest,
+                admission: ScheduleAdmission::ZeroKnowledge(artifact.zk_root_source),
+                row_digests: artifact.row_digests,
+                rows,
+            })
+        }
+    }
 }
 
 impl ValidatedScheduleCatalog {
@@ -75,15 +401,6 @@ impl ValidatedScheduleCatalog {
             .iter()
             .map(|selection| selection.row_digest)
             .collect::<BTreeSet<_>>();
-        let rows = selected
-            .into_iter()
-            .map(|row_digest| {
-                self.resolve_selection(OpeningScheduleSelection { row_digest })
-                    .map(|row| ScheduleCatalogArtifactRowV1 {
-                        schedule: row.schedule().clone(),
-                    })
-            })
-            .collect::<Result<Vec<_>, _>>()?;
         let row_digests = match &self.coverage {
             CatalogCoverage::Complete => self
                 .rows()
@@ -92,15 +409,51 @@ impl ValidatedScheduleCatalog {
                 .concat(),
             CatalogCoverage::Selected { row_digests } => row_digests.concat(),
         };
-        let artifact = BinaryVerifierCatalog {
-            magic: VERIFIER_MAGIC,
-            protocol_epoch: AKITA_INSTANCE_DESCRIPTOR_VERSION,
-            policy_digest: self.policy_digest,
-            family_name: self.family_name.clone(),
-            row_digests,
-            rows,
-        };
-        let bytes = postcard::to_allocvec(&artifact).map_err(|error| {
+        let bytes = match self.admission {
+            ScheduleAdmission::Clear => {
+                let rows = selected
+                    .into_iter()
+                    .map(|row_digest| {
+                        let row =
+                            self.resolve_selection(OpeningScheduleSelection { row_digest })?;
+                        Ok(ClearScheduleCatalogArtifactRowV2 {
+                            schedule: ClearFoldScheduleV2::try_from(row.schedule())?,
+                        })
+                    })
+                    .collect::<Result<Vec<_>, AkitaError>>()?;
+                let artifact = BinaryVerifierCatalog {
+                    magic: VERIFIER_MAGIC_CLEAR,
+                    protocol_epoch: AKITA_INSTANCE_DESCRIPTOR_VERSION,
+                    policy_digest: self.policy_digest,
+                    family_name: self.family_name.clone(),
+                    row_digests,
+                    rows,
+                };
+                postcard::to_allocvec(&artifact)
+            }
+            ScheduleAdmission::ZeroKnowledge(zk_root_source) => {
+                let rows = selected
+                    .into_iter()
+                    .map(|row_digest| {
+                        self.resolve_selection(OpeningScheduleSelection { row_digest })
+                            .map(|row| ScheduleCatalogArtifactRowV1 {
+                                schedule: row.schedule().clone(),
+                            })
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                let artifact = BinaryZkVerifierCatalog {
+                    magic: VERIFIER_MAGIC_ZK,
+                    protocol_epoch: AKITA_INSTANCE_DESCRIPTOR_VERSION,
+                    policy_digest: self.policy_digest,
+                    family_name: self.family_name.clone(),
+                    zk_root_source,
+                    row_digests,
+                    rows,
+                };
+                postcard::to_allocvec(&artifact)
+            }
+        }
+        .map_err(|error| {
             AkitaError::InvalidSetup(format!("cannot encode verifier catalog: {error}"))
         })?;
         if bytes.len() > MAX_VERIFIER_VIEW_BYTES {
@@ -128,6 +481,29 @@ impl ValidatedScheduleCatalog {
         policy: &PlannerPolicy,
         ring_challenge_config: impl Fn(usize) -> Result<SparseChallengeConfig, AkitaError>,
     ) -> Result<Self, AkitaError> {
+        Self::from_verifier_view_admitting(
+            bytes,
+            expected_family_name,
+            policy,
+            ring_challenge_config,
+            ScheduleAdmission::Clear,
+        )
+    }
+
+    /// Load a verifier view whose carried rows `admission` accepts.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AkitaError::InvalidSetup`] for a malformed view, a
+    /// configuration mismatch, a row refused by `admission`, or a carried row
+    /// outside the commitment.
+    pub fn from_verifier_view_admitting(
+        bytes: &[u8],
+        expected_family_name: &str,
+        policy: &PlannerPolicy,
+        ring_challenge_config: impl Fn(usize) -> Result<SparseChallengeConfig, AkitaError>,
+        admission: ScheduleAdmission,
+    ) -> Result<Self, AkitaError> {
         if bytes.len() > MAX_VERIFIER_VIEW_BYTES {
             return Err(AkitaError::InvalidSetup(
                 "verifier catalog exceeds byte limit".into(),
@@ -137,7 +513,8 @@ impl ValidatedScheduleCatalog {
             .map_err(|error| {
                 AkitaError::InvalidSetup(format!("invalid verifier catalog header: {error}"))
             })?;
-        if header.magic != VERIFIER_MAGIC
+        let expected_magic = verifier_magic_for_admission(admission);
+        if header.magic != expected_magic
             || header.protocol_epoch != AKITA_INSTANCE_DESCRIPTOR_VERSION
         {
             return Err(AkitaError::InvalidSetup(
@@ -145,14 +522,12 @@ impl ValidatedScheduleCatalog {
                     .into(),
             ));
         }
-        let (artifact, rest): (BinaryVerifierCatalog, &[u8]) = postcard::take_from_bytes(bytes)
-            .map_err(|error| {
-                AkitaError::InvalidSetup(format!("invalid verifier catalog: {error}"))
-            })?;
-        if !rest.is_empty() {
-            return Err(AkitaError::InvalidSetup(
-                "verifier catalog has trailing bytes".into(),
-            ));
+        let artifact = decode_verifier_view_payload(bytes, admission)?;
+        if artifact.admission != admission {
+            return Err(AkitaError::InvalidSetup(format!(
+                "verifier catalog admission {:?} does not match expected admission {:?}",
+                artifact.admission, admission
+            )));
         }
         if artifact.family_name != expected_family_name
             || artifact.policy_digest != policy_digest(policy)
@@ -185,11 +560,17 @@ impl ValidatedScheduleCatalog {
         let rows = artifact
             .rows
             .into_iter()
-            .map(ScheduleCatalogArtifactRowV1::into_profile_and_schedule)
+            .map(|schedule| ScheduleCatalogArtifactRowV1 { schedule }.into_profile_and_schedule())
             .collect::<Result<Vec<_>, _>>()?;
         // The JSON catalog's semantic audit owns the carried rows. No supplied
         // identity can replace the digest computed from a row's validated contents.
-        let mut catalog = Self::try_new(artifact.family_name, rows, policy, ring_challenge_config)?;
+        let mut catalog = Self::try_new_admitting(
+            artifact.family_name,
+            rows,
+            policy,
+            ring_challenge_config,
+            admission,
+        )?;
         for row in catalog.rows() {
             if row_digests
                 .binary_search(row.selection().row_digest.as_bytes())
@@ -203,6 +584,7 @@ impl ValidatedScheduleCatalog {
         catalog.catalog_digest = catalog_digest(
             &catalog.family_name,
             catalog.policy_digest,
+            admission,
             row_digests
                 .iter()
                 .copied()

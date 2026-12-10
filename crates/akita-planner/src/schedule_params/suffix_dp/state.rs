@@ -399,6 +399,43 @@ pub(crate) struct SuffixCtx<'a> {
     pub(crate) level_zero_is_root: bool,
     pub(crate) relation_traversal_order: RelationTraversalOrder,
     pub(crate) relation_mode_filter: RelationModeFilter,
+    /// Zero-knowledge cut whose levels are planned masked; `None` plans a
+    /// clear schedule.
+    pub(crate) zk: Option<ZkSearch>,
+}
+
+/// A zero-knowledge search: the cut configuration, and how the root edge
+/// treats a setup prefix.
+#[derive(Clone, Copy)]
+pub(crate) struct ZkSearch {
+    pub(crate) schedule: akita_params::zk::ZkOpeningSchedule,
+    pub(crate) root_offload: RootOffload,
+}
+
+impl ZkSearch {
+    /// Whether the edge from `level` into the next one must offload the
+    /// parent's setup to a setup prefix.
+    pub(crate) fn forces_offload_from(self, level: usize) -> bool {
+        matches!(self.root_offload, RootOffload::Forced) && level == 0
+    }
+}
+
+/// Whether the root edge may stay direct.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RootOffload {
+    /// The search prices the direct and the offloaded root edge.
+    Priced,
+    /// Test support: the root edge is offloaded only (no direct candidate),
+    /// so a test can exercise masked level 1's setup prefix at a size where
+    /// the priced search keeps the root direct.
+    #[cfg_attr(
+        not(any(test, feature = "test-support")),
+        expect(
+            dead_code,
+            reason = "constructed only by the test-support planner entry"
+        )
+    )]
+    Forced,
 }
 
 #[derive(Clone, Copy)]
