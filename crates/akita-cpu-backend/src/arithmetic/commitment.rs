@@ -21,8 +21,29 @@ use akita_error::AkitaError;
 use akita_params::{balanced_signed_digit_abs_bound, field_modulus, SignedDigitKernel};
 use akita_types::RingVec;
 use akita_types::{dense_i8_commit_prefers_exact_ifma52, NttCacheKey, NttTransformDomain};
+use jolt_field::solinas::parallel::*;
 use jolt_field::{CanonicalEncoding, Field, Unreduced, WithCommitAccumulator};
 use std::ops::Range;
+
+/// Values, accepted interval and extrema of one signed-block source.
+type SignedGroupSource<'a> = (SignedBlocks<'a>, AcceptedReach, (i64, i64));
+
+/// Row scratch, in bytes, that the concurrently committed signed-block sources
+/// of one group may hold.
+const SIGNED_GROUP_SCRATCH_BYTES: usize = 1 << 30;
+
+/// Signed-block sources of one group committed at a time. A source holds at
+/// most one row scratch per live block: a carrier of at most two bytes and
+/// two bytes per digit row, for every coefficient of the block.
+fn concurrent_signed_sources(plan: CommitInnerPlan) -> usize {
+    let coefficients = plan
+        .num_live_blocks
+        .saturating_mul(plan.num_positions_per_block)
+        .saturating_mul(plan.ring_dimension);
+    let coefficient_bytes = plan.num_digits_inner.saturating_mul(2).saturating_add(2);
+    let source_bytes = coefficients.saturating_mul(coefficient_bytes).max(1);
+    (SIGNED_GROUP_SCRATCH_BYTES / source_bytes).max(1)
+}
 
 impl<F: Field, E> CpuBackend<F, E> {
     /// Execute the standard CPU inner stage over request-compiled sources.
@@ -102,27 +123,9 @@ impl<F: Field, E> CpuBackend<F, E> {
                     )?)
                 })
                 .collect(),
-            Some(PolynomialType::Dense(DenseType::SignedBlocks)) => sources
-                .iter()
-                .map(|source| {
-                    let Some(PolynomialRepresentation::Dense(DenseRepresentation::SignedBlocks(
-                        blocks,
-                    ))) = source.representation()
-                    else {
-                        return Err(AkitaError::Internal(
-                            "compiled signed-block group contains another representation".into(),
-                        ));
-                    };
-                    let accepted = source.accepted.ok_or_else(|| {
-                        AkitaError::InvalidInput(
-                            "signed blocks require accepted coefficient bounds".into(),
-                        )
-                    })?;
-                    crate::typed_inner_rows(
-                        self.signed_block_commit_rows::<D>(prepared, *blocks, accepted, plan)?,
-                    )
-                })
-                .collect(),
+            Some(PolynomialType::Dense(DenseType::SignedBlocks)) => {
+                self.commit_signed_block_group::<D>(prepared, sources, plan)
+            }
             Some(PolynomialType::ShortNorm(_)) => sources
                 .iter()
                 .map(|source| {
@@ -236,11 +239,66 @@ impl<F: Field, E> CpuBackend<F, E> {
         )
     }
 
+    /// Commit the signed-block sources of one group, in source order.
+    ///
+    /// The first source runs alone, so that a transform slot it builds is in
+    /// the cache before the others ask for it. The others run in runs of
+    /// [`concurrent_signed_sources`], concurrently with `parallel`.
+    fn commit_signed_block_group<const D: usize>(
+        &self,
+        prepared: &CpuPreparedSetup<F>,
+        sources: &[ResolvedCommitSource<'_, F>],
+        plan: CommitInnerPlan,
+    ) -> Result<Vec<RingVec<F>>, AkitaError>
+    where
+        F: Field + CanonicalEncoding,
+    {
+        // Extrema are read here: a source may fill its extrema cache with a
+        // parallel scan, which must not start inside another source's task.
+        let group = sources
+            .iter()
+            .map(|source| {
+                let Some(PolynomialRepresentation::Dense(DenseRepresentation::SignedBlocks(
+                    blocks,
+                ))) = source.representation()
+                else {
+                    return Err(AkitaError::Internal(
+                        "compiled signed-block group contains another representation".into(),
+                    ));
+                };
+                let accepted = source.accepted.ok_or_else(|| {
+                    AkitaError::InvalidInput(
+                        "signed blocks require accepted coefficient bounds".into(),
+                    )
+                })?;
+                Ok((*blocks, accepted, blocks.extrema()))
+            })
+            .collect::<Result<Vec<_>, AkitaError>>()?;
+        let commit = |&(blocks, accepted, extrema): &SignedGroupSource<'_>| {
+            crate::typed_inner_rows(
+                self.signed_block_commit_rows::<D>(prepared, blocks, accepted, extrema, plan)?,
+            )
+        };
+        let Some((first, rest)) = group.split_first() else {
+            return Ok(Vec::new());
+        };
+        let mut images = Vec::with_capacity(group.len());
+        images.push(commit(first)?);
+        for run in rest.chunks(concurrent_signed_sources(plan)) {
+            let committed = cfg_iter!(run)
+                .map(commit)
+                .collect::<Result<Vec<_>, AkitaError>>()?;
+            images.extend(committed);
+        }
+        Ok(images)
+    }
+
     pub(crate) fn signed_block_commit_rows<const D: usize>(
         &self,
         prepared: &CpuPreparedSetup<F>,
         blocks: SignedBlocks<'_>,
         accepted: AcceptedReach,
+        extrema: (i64, i64),
         plan: CommitInnerPlan,
     ) -> Result<Vec<Vec<CyclotomicRing<F, D>>>, AkitaError>
     where
@@ -282,7 +340,7 @@ impl<F: Field, E> CpuBackend<F, E> {
                     blocks.num_vars(),
                     blocks.len(),
                     Some(accepted),
-                    Some(blocks.extrema()),
+                    Some(extrema),
                 )?;
                 self.commit_rows(
                     prepared,
@@ -439,4 +497,35 @@ fn dense_i8_exact_ifma52_preferred<F: Field + CanonicalEncoding, const D: usize>
         row_width,
         rhs_abs_bound,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{concurrent_signed_sources, SIGNED_GROUP_SCRATCH_BYTES};
+    use crate::opaque::CommitInnerPlan;
+
+    /// Sources per run for a plan with one digit row, which is charged four
+    /// bytes per coefficient.
+    fn run(blocks: usize, positions: usize, ring_dimension: usize) -> usize {
+        concurrent_signed_sources(CommitInnerPlan {
+            ring_dimension,
+            num_live_blocks: blocks,
+            n_a: 1,
+            num_positions_per_block: positions,
+            num_digits_inner: 1,
+            log_basis_inner: 1,
+        })
+    }
+
+    #[test]
+    fn concurrent_signed_sources_follow_the_scratch_bound() {
+        // A plan without coefficients is charged one byte.
+        assert_eq!(run(0, 4, 64), SIGNED_GROUP_SCRATCH_BYTES);
+        // 2 * 4 * 64 coefficients: 2^11 bytes per source.
+        assert_eq!(run(2, 4, 64), SIGNED_GROUP_SCRATCH_BYTES >> 11);
+        // Half the bound, the bound, and one ring over it, per source.
+        assert_eq!(run(1, 1 << 17, 1024), 2);
+        assert_eq!(run(1, 1 << 18, 1024), 1);
+        assert_eq!(run(1, (1 << 18) + 1, 1024), 1);
+    }
 }
