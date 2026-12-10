@@ -33,6 +33,8 @@ pub struct RootWeightProfiles<E: Field> {
     width_bits: usize,
     blocks: Vec<BlockWeight<E>>,
     rows: Vec<E>,
+    /// Empty allocation that the next pooled fold of `rows` writes into.
+    spare: Vec<E>,
 }
 
 impl<E: Field> RootWeightProfiles<E> {
@@ -71,13 +73,14 @@ impl<E: Field> RootWeightProfiles<E> {
         E: Fold,
     {
         debug_assert!(self.width_bits > 0);
-        akita_algebra::poly::fold_evals_in_place(&mut self.rows, challenge);
+        akita_algebra::poly::fold_evals_with_spare(&mut self.rows, &mut self.spare, challenge);
         self.width_bits -= 1;
     }
 
     /// The partially bound table in dense form, leaving the profiles empty.
     pub fn take_dense(&mut self) -> Vec<E> {
         let bits = self.width_bits;
+        akita_algebra::poly::release_fold_spare(&mut self.rows, &mut self.spare);
         let rows = std::mem::take(&mut self.rows);
         let blocks = std::mem::take(&mut self.blocks);
         let entry = |index: usize| {
@@ -437,6 +440,7 @@ impl<E: Field> ProfileBuilder<E> {
             width_bits: self.block_bits,
             blocks: self.blocks,
             rows: self.rows,
+            spare: Vec::new(),
         }
     }
 }
