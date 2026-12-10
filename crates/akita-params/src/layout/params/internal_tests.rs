@@ -101,7 +101,7 @@ fn precommitted_group_with_b_randomness_validates_and_rejects_mismatched_widths(
     let (mut lp, batch) = address_oracle_fixture(2);
     {
         let precommitted = lp.preceding_group_mut_for_test(0).unwrap();
-        precommitted.profile.randomness_columns = B_RANDOMNESS;
+        precommitted.profile.blinding_cols = B_RANDOMNESS;
         let expected_b_width = precommitted
             .profile
             .derive_slice_geometry()

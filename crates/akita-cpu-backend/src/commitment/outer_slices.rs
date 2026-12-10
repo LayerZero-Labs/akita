@@ -30,7 +30,7 @@ impl<const D: usize> Drop for SliceInputBuffer<D> {
 /// Validate one committed group's per-polynomial plane counts, then stream its
 /// canonical B slices through one reusable physical-width buffer.
 ///
-/// `randomness` holds the slice-major hiding randomness, `randomness_columns`
+/// `randomness` holds the slice-major hiding randomness, `blinding_cols`
 /// rings per slice, appended after each slice's padded message columns. It is
 /// empty when no fresh randomness is requested. Secret inputs require wiping
 /// storage even if this suffix is empty.
@@ -41,7 +41,7 @@ pub(crate) fn for_each_outer_slice_input<'a, const D_B: usize>(
     secret: bool,
     mut consume: impl FnMut(&[[i8; D_B]]) -> Result<(), AkitaError>,
 ) -> Result<(), AkitaError> {
-    if randomness.len() != geometry.total_randomness_columns()? {
+    if randomness.len() != geometry.total_blinding_cols()? {
         return Err(AkitaError::Internal(
             "B slice randomness disagrees with the frozen randomness width".into(),
         ));
@@ -69,7 +69,7 @@ pub(crate) fn for_each_outer_slice_input<'a, const D_B: usize>(
     let max_blocks = geometry.max_blocks_per_slice();
     let expected_width = geometry.physical_input_width();
     let mut input = SliceInputBuffer::with_capacity(expected_width, secret);
-    let mut slice_randomness = randomness.chunks(geometry.randomness_columns().max(1));
+    let mut slice_randomness = randomness.chunks(geometry.blinding_cols().max(1));
     for range in geometry.block_ranges() {
         input.data.clear();
         let plane_start = range
@@ -101,7 +101,7 @@ pub(crate) fn for_each_outer_slice_input<'a, const D_B: usize>(
                 })?;
             input.data.resize(padded_len, [0i8; D_B]);
         }
-        if geometry.randomness_columns() != 0 {
+        if geometry.blinding_cols() != 0 {
             input
                 .data
                 .extend_from_slice(slice_randomness.next().ok_or_else(|| {
@@ -203,7 +203,7 @@ mod tests {
             1,
             1,
         )
-        .and_then(|geometry| geometry.with_randomness_columns(2))
+        .and_then(|geometry| geometry.with_blinding_cols(2))
         .expect("slice geometry");
         let planes = digits.typed_planes::<1>().expect("typed planes");
         let randomness = [[-4], [3], [-1], [0]];

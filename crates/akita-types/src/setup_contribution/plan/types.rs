@@ -404,7 +404,7 @@ impl<E: Field> PhysicalBSetupPlan<E> {
     pub fn column_len(&self) -> Result<usize, AkitaError> {
         self.geometry
             .logical_input_width()
-            .checked_add(self.geometry.total_randomness_columns()?)
+            .checked_add(self.geometry.total_blinding_cols()?)
             .ok_or_else(|| AkitaError::InvalidSetup("B column table overflow".into()))
     }
 

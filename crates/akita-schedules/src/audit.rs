@@ -301,10 +301,10 @@ fn audit_committed_params(
         dims.d_a(),
         dims.d_b(),
     )?
-    .with_randomness_columns(params.own_group().profile.randomness_columns)?
+    .with_blinding_cols(params.own_group().profile.blinding_cols)?
     .physical_input_width();
     let expected_d_width = expected_d_width(label, params, num_claims, policy.claim_ext_degree)?
-        .checked_add(params.open_randomness_columns)
+        .checked_add(params.eval_blinding_cols)
         .ok_or_else(|| invalid(label, "D width overflow"))?;
     if params.inner().matrix.input_width() != expected_a_width
         || params.outer().matrix.input_width() != expected_b_width
@@ -565,11 +565,11 @@ pub(crate) fn audit_resolved_schedule(
                 .chain(&schedule.recursive_folds)
                 .map(|fold| &fold.params);
             for params in levels {
-                if params.open_randomness_columns != 0
+                if params.eval_blinding_cols != 0
                     || params
                         .preceding_group_iter()
                         .chain(std::iter::once(params.own_group()))
-                        .any(|group| group.profile.randomness_columns != 0)
+                        .any(|group| group.profile.blinding_cols != 0)
                 {
                     return Err(invalid(
                         "schedule",

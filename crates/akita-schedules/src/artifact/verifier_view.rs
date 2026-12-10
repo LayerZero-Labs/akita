@@ -99,7 +99,7 @@ impl TryFrom<&GroupCommitPhaseParams> for ClearGroupCommitPhaseParamsV2 {
     type Error = AkitaError;
 
     fn try_from(profile: &GroupCommitPhaseParams) -> Result<Self, Self::Error> {
-        if profile.randomness_columns != 0 {
+        if profile.blinding_cols != 0 {
             return Err(AkitaError::InvalidSetup(
                 "clear verifier view cannot encode nonzero B hiding randomness".into(),
             ));
@@ -124,7 +124,7 @@ impl From<ClearGroupCommitPhaseParamsV2> for GroupCommitPhaseParams {
             outer_slice_count: wire.outer_slice_count,
             inner: wire.inner,
             outer: wire.outer,
-            randomness_columns: 0,
+            blinding_cols: 0,
         }
     }
 }
@@ -182,7 +182,7 @@ impl TryFrom<&CommittedGroupParams> for ClearCommittedGroupParamsV2 {
     type Error = AkitaError;
 
     fn try_from(params: &CommittedGroupParams) -> Result<Self, Self::Error> {
-        if params.open_randomness_columns != 0 {
+        if params.eval_blinding_cols != 0 {
             return Err(AkitaError::InvalidSetup(
                 "clear verifier view cannot encode nonzero D hiding randomness".into(),
             ));

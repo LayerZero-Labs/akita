@@ -11,13 +11,13 @@
 //!   [`ZkOpeningSchedule::fold_failure_target`] for the level's witness groups;
 //! - the B slices of every group that carries witness data, and the level's D
 //!   image, carry fresh hiding randomness columns sized by
-//!   [`hiding_randomness_columns`](super::hiding_randomness_columns); a setup
+//!   [`blinding_cols_for`](super::blinding_cols_for); a setup
 //!   prefix is public and carries none.
 //!
 //! [`ZkOpeningSchedule::admit`] checks all of this in release builds. Catalog
 //! admission and the prover both run it.
 
-use super::{b_randomness_columns, d_randomness_columns, AkitaZkConfig};
+use super::{eval_blinding_cols, outer_blinding_cols, AkitaZkConfig};
 use crate::sis::{
     BalancedSignedDigitFoldPolicy, CommittedSourceContract, FoldFailureTarget, FoldWitnessNorms,
     HonestFoldPolicy, HonestFoldPolicySpec, HonestFoldSizingQuery,
@@ -35,9 +35,9 @@ pub const MASKED_LOG_BASIS: u32 = 3;
 
 /// Base-two logarithm of the alphabet of `r_res`, the residual commitment's
 /// hiding randomness (radix 16). The level after the cut opens at this basis,
-/// so [`b_randomness_columns`] sizes `r_res` at the alphabet the Σ-protocol's
+/// so [`outer_blinding_cols`] sizes `r_res` at the alphabet the Σ-protocol's
 /// residual randomness segment declares.
-pub const RESIDUAL_RANDOMNESS_LOG_BASIS: u32 = 4;
+pub const BLINDING_LOG_BASIS: u32 = 4;
 
 /// The zero-knowledge part of a fold schedule: the validated [`AkitaZkConfig`]
 /// whose cut masks levels `0..=cut_level`.
@@ -148,13 +148,13 @@ impl ZkOpeningSchedule {
     ///   `d_A == d_B == config.residual_ring_dimension()`;
     /// - every masked level uses the ℓ∞ route, the quotient relation, open
     ///   basis `b = 8` for every group, one witness chunk, and exactly
-    ///   [`d_randomness_columns`] for its D image;
+    ///   [`eval_blinding_cols`] for its D image;
     /// - every group a masked level folds has at least the fold digits its
     ///   [`MaskedFoldSizing`] derives for [`Self::fold_failure_target`], and
-    ///   its B slices carry [`b_randomness_columns`] when carrying witness data
+    ///   its B slices carry [`outer_blinding_cols`] when carrying witness data
     ///   (zero for a setup prefix);
-    /// - the level after the cut opens at [`RESIDUAL_RANDOMNESS_LOG_BASIS`] in
-    ///   one outer slice with a raw payload, carries [`b_randomness_columns`] B
+    /// - the level after the cut opens at [`BLINDING_LOG_BASIS`] in
+    ///   one outer slice with a raw payload, carries [`outer_blinding_cols`] B
     ///   columns (`r_res`) and no D randomness, takes `w_k` in one inner digit
     ///   plane whose alphabet covers the cut level's outgoing witness alphabet
     ///   (`witness_log_basis`) on the ℓ∞ route, and both `A_a` and `[B_a | B′_a]`
@@ -283,9 +283,9 @@ impl ZkOpeningSchedule {
                     let expected_b = if group.setup_natural_len.is_some() {
                         0
                     } else {
-                        b_randomness_columns(group)?
+                        outer_blinding_cols(group)?
                     };
-                    if group.profile.randomness_columns != expected_b {
+                    if group.profile.blinding_cols != expected_b {
                         return Err(invalid(if index == own_index {
                             "has the wrong B hiding randomness"
                         } else {
@@ -293,7 +293,7 @@ impl ZkOpeningSchedule {
                         }));
                     }
                 }
-                d_randomness_columns(params)?
+                eval_blinding_cols(params)?
             } else if level == cut + 1 {
                 if params.source_encoding
                     != crate::CommittedSourceEncoding::CanonicalCoefficientTable
@@ -325,7 +325,7 @@ impl ZkOpeningSchedule {
                     .map_err(|error| {
                         invalid(&format!("has invalid residual opening digits: {error}"))
                     })?;
-                if own.opening.log_basis_open != RESIDUAL_RANDOMNESS_LOG_BASIS {
+                if own.opening.log_basis_open != BLINDING_LOG_BASIS {
                     return Err(invalid(
                         "opens the residual commitment at a basis other than 16",
                     ));
@@ -333,13 +333,13 @@ impl ZkOpeningSchedule {
                 if own.profile.outer_slice_count != CommitmentSliceCount::ONE {
                     return Err(invalid("commits the residual in more than one outer slice"));
                 }
-                if params.open_randomness_columns != 0 {
+                if params.eval_blinding_cols != 0 {
                     return Err(invalid("carries D hiding randomness after the cut"));
                 }
                 if params.payload_mode != CommitmentPayloadMode::Raw {
                     return Err(invalid("sends the residual commitment compressed"));
                 }
-                if own.profile.randomness_columns != b_randomness_columns(own)? {
+                if own.profile.blinding_cols != outer_blinding_cols(own)? {
                     return Err(invalid("has the wrong residual randomness r_res"));
                 }
                 validate_single_plane_predecessor_alphabet(
@@ -352,12 +352,12 @@ impl ZkOpeningSchedule {
                 residual_binding(own, config).map_err(|what| invalid(&what))?;
                 continue;
             } else {
-                if params.own_group().profile.randomness_columns != 0 {
+                if params.own_group().profile.blinding_cols != 0 {
                     return Err(invalid("has the wrong B hiding randomness"));
                 }
                 if params
                     .preceding_group_iter()
-                    .any(|group| group.profile.randomness_columns != 0)
+                    .any(|group| group.profile.blinding_cols != 0)
                 {
                     return Err(invalid(
                         "gives a preceding group the wrong B hiding randomness",
@@ -365,7 +365,7 @@ impl ZkOpeningSchedule {
                 }
                 0
             };
-            if params.open_randomness_columns != expected_d {
+            if params.eval_blinding_cols != expected_d {
                 return Err(invalid("has the wrong D hiding randomness"));
             }
         }
@@ -776,11 +776,11 @@ mod tests {
                 } else {
                     &malformed.recursive_folds[sizing_level - 1].params
                 };
-                d_randomness_columns(params)
+                eval_blinding_cols(params)
             });
             assert!(
                 matches!(d_rand, Ok(Err(AkitaError::InvalidSetup(_)))),
-                "{label}: d_randomness_columns must return Err(InvalidSetup), got {d_rand:?}"
+                "{label}: eval_blinding_cols must return Err(InvalidSetup), got {d_rand:?}"
             );
         }
     }
@@ -816,10 +816,9 @@ mod tests {
         .with_decomp(16, 32, 1, 2, 2)
         .expect("masked level params");
         masked_lp.own_group_mut().profile.group = crate::PolynomialGroupLayout::singleton(12);
-        masked_lp.own_group_mut().profile.randomness_columns =
-            b_randomness_columns(masked_lp.own_group()).expect("masked B randomness");
-        masked_lp.open_randomness_columns =
-            d_randomness_columns(&masked_lp).expect("masked D randomness");
+        masked_lp.own_group_mut().profile.blinding_cols =
+            outer_blinding_cols(masked_lp.own_group()).expect("masked B randomness");
+        masked_lp.eval_blinding_cols = eval_blinding_cols(&masked_lp).expect("masked D randomness");
         let masked_fold = FoldParams {
             params: masked_lp,
             input_witness_len: 4096,
@@ -829,7 +828,7 @@ mod tests {
         let mut residual_lp = CommittedGroupParams::params_only(
             modulus,
             ring_dim,
-            RESIDUAL_RANDOMNESS_LOG_BASIS,
+            BLINDING_LOG_BASIS,
             residual_rank,
             residual_rank,
             residual_rank,
@@ -840,9 +839,9 @@ mod tests {
         residual_lp.payload_mode = CommitmentPayloadMode::Raw;
         residual_lp.own_group_mut().profile.outer_slice_count = CommitmentSliceCount::ONE;
         residual_lp.own_group_mut().profile.inner.digits.log_basis = MASKED_LOG_BASIS;
-        residual_lp.own_group_mut().profile.randomness_columns =
-            b_randomness_columns(residual_lp.own_group()).expect("residual B randomness");
-        residual_lp.open_randomness_columns = 0;
+        residual_lp.own_group_mut().profile.blinding_cols =
+            outer_blinding_cols(residual_lp.own_group()).expect("residual B randomness");
+        residual_lp.eval_blinding_cols = 0;
         let residual_fold = FoldParams {
             params: residual_lp.clone(),
             input_witness_len: 4096,

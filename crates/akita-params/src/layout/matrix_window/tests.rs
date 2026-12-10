@@ -6,7 +6,7 @@ fn level_windows_share_one_width_and_cover_hidden_randomness() {
         ring_d: 128,
         rank: 8,
         message_columns: 384,
-        randomness_columns: 105,
+        blinding_cols: 105,
         hidden: HiddenRows::StrideZero(1),
     };
     assert_eq!(shape.width().unwrap(), 489);
@@ -31,7 +31,7 @@ fn level_windows_share_one_width_and_cover_hidden_randomness() {
         shape.prefix_requirement().unwrap(),
         commitment.prefix_requirement().unwrap()
     );
-    shape.randomness_columns = 0;
+    shape.blinding_cols = 0;
     assert_eq!(shape.width().unwrap(), 384);
 }
 
@@ -88,7 +88,7 @@ fn windows_reject_invalid_ranges_dimensions_and_overflows() {
         ring_d: 64,
         rank: 1,
         message_columns: usize::MAX,
-        randomness_columns: 1,
+        blinding_cols: 1,
         hidden: HiddenRows::StrideZero(1),
     };
     assert!(shape.width().is_err());

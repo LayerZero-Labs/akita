@@ -59,7 +59,7 @@ where
             Vec::new(),
             PortableStatePolicy,
         )?;
-        if committed.parameters.randomness_columns != 0 {
+        if committed.parameters.blinding_cols != 0 {
             // Recomputing would draw fresh randomness, never the original.
             return Err(AkitaError::UnsupportedSchedule(
                 "hiding commitments cannot be imported".into(),

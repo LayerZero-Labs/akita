@@ -127,7 +127,7 @@ pub struct CommittedGroupParams {
     /// Clear schedules carry width 0, which text formats omit so clear JSON
     /// catalog rows keep their exact bytes.
     #[serde(default)]
-    pub open_randomness_columns: usize,
+    pub eval_blinding_cols: usize,
 }
 
 /// Text formats omit the multi-chunk and hiding-randomness fields when they
@@ -146,7 +146,7 @@ impl serde::Serialize for CommittedGroupParams {
         if omit_unset && self.witness_chunk_ends.is_empty() {
             field_count -= 1;
         }
-        if omit_unset && self.open_randomness_columns == 0 {
+        if omit_unset && self.eval_blinding_cols == 0 {
             field_count -= 1;
         }
         let mut state = serializer.serialize_struct("CommittedGroupParams", field_count)?;
@@ -166,10 +166,10 @@ impl serde::Serialize for CommittedGroupParams {
         } else {
             state.serialize_field("witness_chunk_ends", &self.witness_chunk_ends)?;
         }
-        if omit_unset && self.open_randomness_columns == 0 {
-            state.skip_field("open_randomness_columns")?;
+        if omit_unset && self.eval_blinding_cols == 0 {
+            state.skip_field("eval_blinding_cols")?;
         } else {
-            state.serialize_field("open_randomness_columns", &self.open_randomness_columns)?;
+            state.serialize_field("eval_blinding_cols", &self.eval_blinding_cols)?;
         }
         state.end()
     }
@@ -194,7 +194,7 @@ impl CommittedGroupParams {
             witness_chunk,
             successor_block_len: None,
             witness_chunk_ends: Vec::new(),
-            open_randomness_columns: 0,
+            eval_blinding_cols: 0,
         })
     }
 

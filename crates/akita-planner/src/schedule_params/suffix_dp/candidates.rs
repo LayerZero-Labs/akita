@@ -541,7 +541,7 @@ impl<'a> CandidateDomain<'a> {
         // The level after a zero-knowledge cut opens the residual commitment
         // at the residual alphabet only; admission refuses any other basis
         // (and a compressed payload, below).
-        if masking.opens_residual() && open_lb != akita_params::zk::RESIDUAL_RANDOMNESS_LOG_BASIS {
+        if masking.opens_residual() && open_lb != akita_params::zk::BLINDING_LOG_BASIS {
             return Ok(GeneratedCandidates { terminal, folds });
         }
 

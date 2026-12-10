@@ -21,13 +21,7 @@ fn residual_outer_width(geometry: &ResidualGeometry) -> Result<usize, AkitaError
         profile.outer.digits.num_digits,
     ]);
     columns_per_block
-        .and_then(|columns| {
-            mul_add(
-                profile.blocks.live_blocks,
-                columns,
-                profile.randomness_columns,
-            )
-        })
+        .and_then(|columns| mul_add(profile.blocks.live_blocks, columns, profile.blinding_cols))
         .ok_or_else(|| AkitaError::InvalidSetup("residual B column count overflow".into()))
 }
 
@@ -74,7 +68,7 @@ pub struct ResidualCommitmentSetup<
     outer_rank: usize,
     outer_digits: usize,
     outer_log_basis: u32,
-    randomness_columns: usize,
+    blinding_cols: usize,
     /// Actual logical coefficient length of `w_k` (`<= live_blocks * block_width * ring_dim`).
     w_k_len: usize,
     expanded: Arc<AkitaExpandedSetup<F>>,
@@ -105,7 +99,7 @@ impl<F: Field + CanonicalEncoding, const D1: usize, const D2: usize, const N: us
         let outer_rank = profile.outer.matrix.output_rank();
         let outer_digits = profile.outer.digits.num_digits;
         let outer_log_basis = profile.outer.digits.log_basis;
-        let randomness_columns = profile.randomness_columns;
+        let blinding_cols = profile.blinding_cols;
         let cols_b = residual_outer_width(&geometry)?;
         let a_shape = (inner_rank, block_width);
         let b_shape = (outer_rank, cols_b);
@@ -169,7 +163,7 @@ impl<F: Field + CanonicalEncoding, const D1: usize, const D2: usize, const N: us
             outer_rank,
             outer_digits,
             outer_log_basis,
-            randomness_columns,
+            blinding_cols,
             w_k_len,
             expanded,
             matrix,
@@ -242,8 +236,8 @@ impl<F: Field + CanonicalEncoding, const D1: usize, const D2: usize, const N: us
     /// Number of outer hiding randomness columns (`r_res`).
     #[inline]
     #[must_use]
-    pub const fn randomness_columns(&self) -> usize {
-        self.randomness_columns
+    pub const fn blinding_cols(&self) -> usize {
+        self.blinding_cols
     }
 
     /// Logical length of `w_k` (before zero-padding to `w_k_padded_len`).
@@ -267,11 +261,11 @@ impl<F: Field + CanonicalEncoding, const D1: usize, const D2: usize, const N: us
         self.live_blocks * self.inner_rank * self.outer_digits * self.ring_dim
     }
 
-    /// Scalar length of `r_res` (`randomness_columns * ring_dim`).
+    /// Scalar length of `r_res` (`blinding_cols * ring_dim`).
     #[inline]
     #[must_use]
     pub const fn r_res_len(&self) -> usize {
-        self.randomness_columns * self.ring_dim
+        self.blinding_cols * self.ring_dim
     }
 
     /// Total scalar length of the residual segment `(w_k || t_hat_res || r_res)`.

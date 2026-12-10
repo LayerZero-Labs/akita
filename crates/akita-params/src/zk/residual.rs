@@ -21,7 +21,7 @@ pub struct ResidualGeometry {
     /// inner digits `t_hat_res` are `profile.outer.digits`.
     pub profile: GroupCommitPhaseParams,
     /// Base-two logarithm of `r_res`'s alphabet: the cut successor's open basis
-    /// ([`RESIDUAL_RANDOMNESS_LOG_BASIS`](super::RESIDUAL_RANDOMNESS_LOG_BASIS)
+    /// ([`BLINDING_LOG_BASIS`](super::BLINDING_LOG_BASIS)
     /// after admission).
     pub randomness_log_basis: u32,
     /// Coefficient ranges of `w_k` that hold only public data, ascending and

@@ -35,7 +35,7 @@ fn auto_dimension_selects_d256_for_headline_k3_points() {
     assert_eq!(plan16.ring_dimension, 256);
     assert_eq!((plan16.rank_a, plan16.rank_b, plan16.rank_p), (3, 3, 3));
     assert_eq!(plan16.residual_blinding_cols, 97);
-    assert_eq!(plan16.pad_salt_columns, 105);
+    assert_eq!(plan16.pad_blinding_cols, 105);
     assert_eq!(plan16.projection.nu_z(), 22);
     assert_eq!(plan16.projection.num_layers(), 3);
     assert!(plan16.l_box_cap < 50_000_000);
@@ -45,7 +45,7 @@ fn auto_dimension_selects_d256_for_headline_k3_points() {
     assert_eq!(plan32.ring_dimension, 256);
     assert_eq!((plan32.rank_a, plan32.rank_b, plan32.rank_p), (4, 4, 4));
     assert_eq!(plan32.residual_blinding_cols, 129);
-    assert_eq!(plan32.pad_salt_columns, 137);
+    assert_eq!(plan32.pad_blinding_cols, 137);
     assert_eq!(plan32.projection.nu_z(), 22);
     assert!(plan32.l_box_cap < 100_000_000);
 
@@ -54,7 +54,7 @@ fn auto_dimension_selects_d256_for_headline_k3_points() {
     assert_eq!(plan512.ring_dimension, 512);
     assert_eq!((plan512.rank_a, plan512.rank_b, plan512.rank_p), (2, 2, 2));
     assert_eq!(plan512.residual_blinding_cols, 65);
-    assert_eq!(plan512.pad_salt_columns, 69);
+    assert_eq!(plan512.pad_blinding_cols, 69);
     assert_eq!(plan512.projection.nu_z(), 22);
 
     // Explicit d = 128 also works (7 x R_128 at alpha = 32).
@@ -155,8 +155,8 @@ fn q64_extension_certifies_single_limb_response_at_each_dimension() {
             assert_eq!(plan.projection.modulus(), input.modulus.modulus());
             assert!(plan.h_z_bound < input.modulus.modulus());
             assert_eq!(
-                plan.pad_salt_columns,
-                hiding_randomness_columns(
+                plan.pad_blinding_cols,
+                blinding_cols_for(
                     HiddenImage {
                         rows: plan.rank_p,
                         ring_dim: d,

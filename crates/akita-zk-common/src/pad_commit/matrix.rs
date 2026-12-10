@@ -1,7 +1,7 @@
 use super::*;
 
 /// Dimension-dispatched storage for `A_p` (`rank_p × total_cols`) and
-/// `A_{p,extra}` (`1 × salt_ring_cols`) in both ring and prepared CRT+NTT form.
+/// `A_{p,extra}` (`1 × blinding_cols`) in both ring and prepared CRT+NTT form.
 pub enum PadMatrixImpl<F: Field + CanonicalEncoding, const N: usize = Q128_NUM_PRIMES> {
     D128(PadMatrixFixed<F, 128, N>),
     D256(PadMatrixFixed<F, 256, N>),
@@ -17,7 +17,7 @@ pub struct PadMatrixFixed<
 > {
     pub rank_p: usize,
     pub total_cols: usize,
-    pub salt_cols: usize,
+    pub blinding_cols: usize,
     pub extra_rows: usize,
     primes: [akita_algebra::ntt::NttPrime<i32>; N],
     expanded: Arc<AkitaExpandedSetup<F>>,
@@ -30,25 +30,25 @@ impl<F: Field + CanonicalEncoding, const D: usize, const N: usize> PadMatrixFixe
         expanded: Arc<AkitaExpandedSetup<F>>,
         rank_p: usize,
         total_cols: usize,
-        salt_cols: usize,
+        blinding_cols: usize,
         extra_rows: usize,
         primes: [akita_algebra::ntt::NttPrime<i32>; N],
     ) -> Result<Self, AkitaError> {
-        // A_p uses the first rank_p rows. The extra salt map L uses the next
+        // A_p uses the first rank_p rows. The extra blinding map L uses the next
         // row, with no second copy of the A_p map on another variable in a row.
         let rows = rank_p
             .checked_add(extra_rows)
             .ok_or_else(|| AkitaError::InvalidSetup("pad rank overflow".into()))?;
         expanded.shared_matrix().ring_view::<D>(rows, total_cols)?;
-        if salt_cols > total_cols {
+        if blinding_cols > total_cols {
             return Err(AkitaError::InvalidSetup(
-                "pad salt exceeds matrix width".into(),
+                "pad blinding exceeds matrix width".into(),
             ));
         }
         Ok(Self {
             rank_p,
             total_cols,
-            salt_cols,
+            blinding_cols,
             extra_rows,
             primes,
             expanded,
@@ -63,7 +63,7 @@ impl<F: Field + CanonicalEncoding, const D: usize, const N: usize> PadMatrixFixe
             .shared_matrix()
             .ring_view::<D>(self.rank_p + self.extra_rows, self.total_cols)?;
         let (main, extra) = view.as_slice().split_at(self.rank_p * self.total_cols);
-        Ok((main, &extra[..self.salt_cols * self.extra_rows]))
+        Ok((main, &extra[..self.blinding_cols * self.extra_rows]))
     }
 
     pub fn a_p_ntt(&self) -> &PreparedMatrix<D, N> {
@@ -133,9 +133,9 @@ impl<F: Field + CanonicalEncoding, const D: usize, const N: usize> PadMatrixFixe
         r64_weights: &[F; CHALLENGE_RING_DIM],
     ) -> Result<Vec<F>, AkitaError> {
         if component >= self.extra_rows {
-            return Err(AkitaError::InvalidInput("invalid pad salt row".into()));
+            return Err(AkitaError::InvalidInput("invalid pad blinding row".into()));
         }
-        let row = component * self.salt_cols..(component + 1) * self.salt_cols;
+        let row = component * self.blinding_cols..(component + 1) * self.blinding_cols;
         let stride = D / CHALLENGE_RING_DIM;
         let mut embedded = [F::zero(); D];
         for (t, &w) in r64_weights.iter().enumerate() {
@@ -144,7 +144,7 @@ impl<F: Field + CanonicalEncoding, const D: usize, const N: usize> PadMatrixFixe
         eval_ring_mat_transpose_ntt(
             &self.a_extra_ntt().rings[row],
             1,
-            self.salt_cols,
+            self.blinding_cols,
             &self.a_extra_ntt().params,
             &embedded,
         )
@@ -158,9 +158,9 @@ impl<F: Field + CanonicalEncoding, const D: usize, const N: usize> PadMatrixFixe
         r: &[W],
     ) -> Result<W, AkitaError> {
         if component >= self.extra_rows {
-            return Err(AkitaError::InvalidInput("invalid pad salt row".into()));
+            return Err(AkitaError::InvalidInput("invalid pad blinding row".into()));
         }
-        let row = component * self.salt_cols..(component + 1) * self.salt_cols;
+        let row = component * self.blinding_cols..(component + 1) * self.blinding_cols;
         let stride = D / CHALLENGE_RING_DIM;
         let mut embedded = [W::zero(); D];
         for (t, &w) in r64_weights.iter().enumerate() {
@@ -171,13 +171,14 @@ impl<F: Field + CanonicalEncoding, const D: usize, const N: usize> PadMatrixFixe
             eval_ring_mat_transpose_mle_le(
                 &self.rings()?.1[row],
                 1,
-                self.salt_cols,
+                self.blinding_cols,
                 &embedded,
                 offset,
                 r,
             )
         } else {
-            let dense = eval_ring_mat_transpose(&self.rings()?.1[row], self.salt_cols, &embedded);
+            let dense =
+                eval_ring_mat_transpose(&self.rings()?.1[row], self.blinding_cols, &embedded);
             Ok(crate::completion::eval_segment_mle_le(offset, &dense, r))
         }
     }

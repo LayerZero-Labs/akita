@@ -97,11 +97,11 @@ impl<E: Field> SetupContributionPlan<E> {
                 ));
             }
             let d_physical_cols = d_cursor
-                .checked_add(level_params.open_randomness_columns)
+                .checked_add(level_params.eval_blinding_cols)
                 .ok_or_else(|| AkitaError::InvalidSetup("setup D width overflow".into()))?;
             // Randomness columns sit right after the last opening column, so
             // a level with D randomness fixes the D width exactly.
-            if level_params.open_randomness_columns != 0
+            if level_params.eval_blinding_cols != 0
                 && d_physical_cols != level_params.open().matrix.input_width()
             {
                 return Err(AkitaError::InvalidSetup(
@@ -156,7 +156,7 @@ impl<E: Field> SetupContributionPlan<E> {
                         role_dims.d_a(),
                         role_dims.d_b(),
                     )?
-                    .with_randomness_columns(group_params.profile.randomness_columns)?;
+                    .with_blinding_cols(group_params.profile.blinding_cols)?;
                     if slice_geometry.logical_input_width() != expected_logical_t_cols {
                         return Err(AkitaError::InvalidSetup(
                             "logical B columns disagree with slice geometry".into(),
@@ -285,12 +285,12 @@ impl<E: Field> SetupContributionPlan<E> {
                 relation_base,
                 witness_layout.randomness().outer(group.group_id),
                 group.physical_b.geometry().slice_count().get(),
-                group.physical_b.geometry().randomness_columns(),
+                group.physical_b.geometry().blinding_cols(),
                 group.b_relation_ratio,
                 group.physical_b.logical_input_width(),
             )?;
         }
-        if level_params.open_randomness_columns != 0 {
+        if level_params.eval_blinding_cols != 0 {
             // The D randomness columns follow the last group's opening
             // columns, so that group's D window extends over them.
             let owner = dynamic_groups
@@ -303,11 +303,11 @@ impl<E: Field> SetupContributionPlan<E> {
                 relation_base,
                 witness_layout.randomness().opening(),
                 1,
-                level_params.open_randomness_columns,
+                level_params.eval_blinding_cols,
                 owner.d_relation_ratio,
                 owner.d_col_range.len(),
             )?;
-            owner.d_randomness_cols = level_params.open_randomness_columns;
+            owner.d_randomness_cols = level_params.eval_blinding_cols;
         }
         let plan = SetupContributionPlan {
             groups: dynamic_groups,
@@ -492,7 +492,7 @@ fn validate_static_inputs<E: Field>(
             role_dims.d_a(),
             role_dims.d_b(),
         )?
-        .with_randomness_columns(group_params.profile.randomness_columns)?
+        .with_blinding_cols(group_params.profile.blinding_cols)?
         .physical_input_width();
         if group_params.b_col_len() < expected_b_width {
             return Err(AkitaError::InvalidSetup(

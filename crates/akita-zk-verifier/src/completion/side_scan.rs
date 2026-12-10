@@ -162,12 +162,12 @@ struct ResponseTerms<F> {
     ring_dim: usize,
     low: Vec<F>,
     weights: Vec<F>,
-    salt: Vec<MatrixTerm<F>>,
+    blinding: Vec<MatrixTerm<F>>,
 }
 
 impl<F: Field> ResponseTerms<F> {
     fn end(&self) -> usize {
-        self.salt
+        self.blinding
             .iter()
             .map(|term| term.end)
             .fold(self.weights.len() * self.ring_dim, usize::max)
@@ -179,7 +179,7 @@ impl<F: Field> ResponseTerms<F> {
     {
         let first = start / self.ring_dim;
         let weights = self.weights.get(first..).unwrap_or_default();
-        eval_tile(&self.salt, start, values)
+        eval_tile(&self.blinding, start, values)
             + F::sum_weighted(
                 values
                     .chunks_exact(self.ring_dim)
@@ -270,9 +270,9 @@ fn response_terms<
     let low = kernel
         .convolve(&eq_table_le(&batch.eta_point[..log_d]))
         .to_vec();
-    let mut salt_terms = Vec::with_capacity(F::DEGREE);
-    let mut salt = [F::zero(); D];
-    for (slot, &weight) in salt
+    let mut blinding_terms = Vec::with_capacity(F::DEGREE);
+    let mut blinding = [F::zero(); D];
+    for (slot, &weight) in blinding
         .iter_mut()
         .step_by(D / CHALLENGE_RING_DIM)
         .zip(batch.alpha_pows.coefficients())
@@ -281,11 +281,11 @@ fn response_terms<
     }
     for k in 0..F::DEGREE {
         let u = F::from_base_fn(|i| if i == k { B::one() } else { B::zero() });
-        salt_terms.push(MatrixTerm::new::<D>(
-            params.rank_p * params.total_digits() + k * params.salt_ring_cols * D,
-            params.salt_ring_cols,
-            &salt.map(|w| w * u),
-            layout.pad_offset + params.salt_digit_offset(),
+        blinding_terms.push(MatrixTerm::new::<D>(
+            params.rank_p * params.total_digits() + k * params.blinding_cols * D,
+            params.blinding_cols,
+            &blinding.map(|w| w * u),
+            layout.pad_offset + params.blinding_digit_offset(),
             point,
         )?);
     }
@@ -293,7 +293,7 @@ fn response_terms<
         ring_dim: D,
         low,
         weights,
-        salt: salt_terms,
+        blinding: blinding_terms,
     })
 }
 

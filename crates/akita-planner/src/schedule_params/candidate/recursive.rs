@@ -161,7 +161,7 @@ struct RecursiveCandidateCore {
     num_digits_fold: usize,
     inner_commit_matrix: InnerCommitMatrixParams,
     open_commit_matrix: OpenCommitMatrixParams,
-    open_randomness_columns: usize,
+    eval_blinding_cols: usize,
 }
 
 impl RecursiveCandidateContext<'_, '_> {
@@ -300,7 +300,7 @@ impl RecursiveCandidateContext<'_, '_> {
         ) else {
             return Ok(None);
         };
-        let Some((open_commit_matrix, open_randomness_columns)) = price_with_hiding_randomness(
+        let Some((open_commit_matrix, eval_blinding_cols)) = price_with_hiding_randomness(
             request.masking.hiding(),
             width_w,
             dimensions.d_d(),
@@ -322,7 +322,7 @@ impl RecursiveCandidateContext<'_, '_> {
             num_digits_fold: inner_candidate.num_digits_fold,
             inner_commit_matrix: inner_candidate.inner_commit_matrix,
             open_commit_matrix,
-            open_randomness_columns,
+            eval_blinding_cols,
         }))
     }
 
@@ -366,7 +366,7 @@ impl RecursiveCandidateContext<'_, '_> {
             {
                 continue;
             }
-            let Some((outer_commit_matrix, outer_randomness_columns)) =
+            let Some((outer_commit_matrix, outer_blinding_cols)) =
                 derive_outer_commitment_candidate(OuterCommitmentCandidateRequest {
                     policy: request.policy,
                     dimensions: request.dimensions,
@@ -391,7 +391,7 @@ impl RecursiveCandidateContext<'_, '_> {
                     // new group is the whole list.
                     vec![akita_params::GroupOpenPhaseParams {
                         profile: akita_params::GroupCommitPhaseParams {
-                            randomness_columns: outer_randomness_columns,
+                            blinding_cols: outer_blinding_cols,
                             version: akita_params::GroupCommitPhaseParams::VERSION,
                             // It commits one polynomial over the witness arriving at
                             // its level.
@@ -443,7 +443,7 @@ impl RecursiveCandidateContext<'_, '_> {
                     request.policy.witness_chunk_at_level(request.fold_level),
                 )?;
                 params.witness_chunk_ends = core.witness_chunk_ends.clone();
-                params.open_randomness_columns = core.open_randomness_columns;
+                params.eval_blinding_cols = core.eval_blinding_cols;
                 candidates.push(params);
             }
         }
@@ -900,7 +900,7 @@ pub(crate) fn derive_fold_candidates(
     if let Some(config) = masking.residual_config() {
         if request.dimensions.d_a() != request.dimensions.d_b()
             || request.dimensions.d_a() != config.residual_ring_dimension()
-            || request.log_basis_open != akita_params::zk::RESIDUAL_RANDOMNESS_LOG_BASIS
+            || request.log_basis_open != akita_params::zk::BLINDING_LOG_BASIS
         {
             return Ok(Vec::new());
         }

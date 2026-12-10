@@ -240,7 +240,7 @@ pub fn compute_affine_batch_weights<
     }
 
     // 9. Ring-product lift equation at alpha_eval:
-    //   [c^2 e2 + c e1 + e0 - L z_salt - c Lambda_tot(z)](alpha) + (alpha^64 + 1) theta(alpha)
+    //   [c^2 e2 + c e1 + e0 - L z_blinding - c Lambda_tot(z)](alpha) + (alpha^64 + 1) theta(alpha)
     //     = v_prod + [c^2](alpha) * kappa_const.
     let w_lift = eta_w[rows.lift_row];
     let v_prod = prod_claims.as_ref().map_or(F::zero(), |p| p.v_prod);

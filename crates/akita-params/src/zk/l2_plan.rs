@@ -2,7 +2,7 @@
 //! structured ternary projection).
 //!
 //! [`AkitaZkL2Plan::select`] solves the exact fixed-point loop coupling:
-//! 1. Leftover-hash-lemma hiding columns ([`hiding_randomness_columns`]),
+//! 1. Leftover-hash-lemma hiding columns ([`blinding_cols_for`]),
 //! 2. Euclidean $\ell_2$ Module-SIS rank selection from Akita's generated
 //!    169-bit ADPS16 table (`generated_l2_sis_table/q128.rs`), enforcing
 //!    `rank >= MIN_RESIDUAL_SIGMA_BINDING_RANK` (`2`) and choosing between
@@ -16,8 +16,8 @@ use akita_error::AkitaError;
 use akita_projection::{ProjectionPlan, MIN_NU_Z};
 
 use super::{
-    hiding_randomness_columns, DigitAlphabet, HiddenImage, HiddenRows, MAX_REJ1_ALPHA,
-    MIN_REJ1_ALPHA, MIN_RESIDUAL_SIGMA_BINDING_RANK, RESIDUAL_RANDOMNESS_LOG_BASIS,
+    blinding_cols_for, DigitAlphabet, HiddenImage, HiddenRows, BLINDING_LOG_BASIS, MAX_REJ1_ALPHA,
+    MIN_REJ1_ALPHA, MIN_RESIDUAL_SIGMA_BINDING_RANK,
 };
 use crate::sis::{
     min_secure_l2_rank, sis_l2_table_key_for_collision_sq, SisL2TableDigest, SisL2TableKey,
@@ -109,7 +109,7 @@ pub struct AkitaZkL2Plan {
     /// LHL hiding randomness columns per outer slice of `B_a`.
     pub residual_blinding_cols: usize,
     /// LHL hiding randomness columns of `A_p` (hiding `A_p` image plus 64-coeff row `L`).
-    pub pad_salt_columns: usize,
+    pub pad_blinding_cols: usize,
     /// Total private scalar coordinates `N_priv` in `[z]`.
     pub n_priv: usize,
     /// Total public scalar coordinates `N_pub` in `[z]`.
@@ -251,7 +251,7 @@ fn validate_input(input: &AkitaZkL2Input) -> Result<(), AkitaError> {
 
 fn solve_for_dimension(input: &AkitaZkL2Input, d: usize) -> Result<AkitaZkL2Plan, AkitaError> {
     let alphabet = DigitAlphabet {
-        log_basis: RESIDUAL_RANDOMNESS_LOG_BASIS,
+        log_basis: BLINDING_LOG_BASIS,
     };
     let min_rank_a = input
         .min_inner_rows
@@ -267,7 +267,7 @@ fn solve_for_dimension(input: &AkitaZkL2Input, d: usize) -> Result<AkitaZkL2Plan
     let mut final_state = None;
 
     for _ in 0..MAX_FIXED_POINT_ITERS {
-        let residual_blinding_cols = hiding_randomness_columns(
+        let residual_blinding_cols = blinding_cols_for(
             HiddenImage {
                 rows: rank_b,
                 ring_dim: d,
@@ -276,7 +276,7 @@ fn solve_for_dimension(input: &AkitaZkL2Input, d: usize) -> Result<AkitaZkL2Plan
             },
             alphabet,
         )?;
-        let pad_salt_columns = hiding_randomness_columns(
+        let pad_blinding_cols = blinding_cols_for(
             HiddenImage {
                 rows: rank_p,
                 ring_dim: d,
@@ -286,12 +286,12 @@ fn solve_for_dimension(input: &AkitaZkL2Input, d: usize) -> Result<AkitaZkL2Plan
             alphabet,
         )?;
 
-        let a_salt_cells = input
+        let a_blinding_cells = input
             .outer_slices
             .checked_mul(residual_blinding_cols)
             .and_then(|v| v.checked_mul(d))
             .ok_or_else(overflow)?;
-        let p_salt_cells = pad_salt_columns.checked_mul(d).ok_or_else(overflow)?;
+        let p_blinding_cells = pad_blinding_cols.checked_mul(d).ok_or_else(overflow)?;
 
         let rows_a = rank_a.checked_mul(d).ok_or_else(overflow)?;
         let t_cells = input
@@ -309,10 +309,10 @@ fn solve_for_dimension(input: &AkitaZkL2Input, d: usize) -> Result<AkitaZkL2Plan
         let n_priv = input
             .residual_witness_priv_len
             .checked_add(t_priv)
-            .and_then(|v| v.checked_add(a_salt_cells))
+            .and_then(|v| v.checked_add(a_blinding_cells))
             .and_then(|v| v.checked_add(input.pad_cells))
             .and_then(|v| v.checked_add(input.const_ops_cells))
-            .and_then(|v| v.checked_add(p_salt_cells))
+            .and_then(|v| v.checked_add(p_blinding_cells))
             .ok_or_else(overflow)?;
         let n_pub = input
             .residual_witness_pub_len
@@ -327,7 +327,7 @@ fn solve_for_dimension(input: &AkitaZkL2Input, d: usize) -> Result<AkitaZkL2Plan
         let b_out_sq = u128::from(input.outer_digit_abs_bound)
             .checked_mul(u128::from(input.outer_digit_abs_bound))
             .ok_or_else(overflow)?;
-        let b_salt_sq: u128 = 64; // balanced radix-16 half-range = 8 -> 8^2 = 64
+        let b_blinding_sq: u128 = 64; // balanced radix-16 half-range = 8 -> 8^2 = 64
 
         let w_priv_sq = (input.residual_witness_priv_len as u128)
             .checked_mul(b_w_sq)
@@ -335,16 +335,16 @@ fn solve_for_dimension(input: &AkitaZkL2Input, d: usize) -> Result<AkitaZkL2Plan
         let t_priv_sq = (t_priv as u128)
             .checked_mul(b_out_sq)
             .ok_or_else(overflow)?;
-        let salt_and_pad_cells = (a_salt_cells as u128)
+        let blinding_and_pad_cells = (a_blinding_cells as u128)
             .checked_add(input.pad_cells as u128)
-            .and_then(|v| v.checked_add(p_salt_cells as u128))
+            .and_then(|v| v.checked_add(p_blinding_cells as u128))
             .ok_or_else(overflow)?;
-        let salt_and_pad_sq = salt_and_pad_cells
-            .checked_mul(b_salt_sq)
+        let blinding_and_pad_sq = blinding_and_pad_cells
+            .checked_mul(b_blinding_sq)
             .ok_or_else(overflow)?;
         let s_priv_l2_sq = w_priv_sq
             .checked_add(t_priv_sq)
-            .and_then(|v| v.checked_add(salt_and_pad_sq))
+            .and_then(|v| v.checked_add(blinding_and_pad_sq))
             .and_then(|v| v.checked_add(input.const_ops_l2_sq))
             .ok_or_else(overflow)?;
 
@@ -403,12 +403,12 @@ fn solve_for_dimension(input: &AkitaZkL2Input, d: usize) -> Result<AkitaZkL2Plan
         let b_cells = per_slice
             .checked_mul(rows_a)
             .and_then(|v| v.checked_mul(input.outer_digits))
-            .and_then(|v| v.checked_add(a_salt_cells))
+            .and_then(|v| v.checked_add(a_blinding_cells))
             .ok_or_else(overflow)?;
         let p_cells = input
             .pad_cells
             .checked_add(input.const_ops_cells)
-            .and_then(|v| v.checked_add(p_salt_cells))
+            .and_then(|v| v.checked_add(p_blinding_cells))
             .ok_or_else(overflow)?;
         let width_b = b_cells.div_ceil(d) as u64;
         let width_p = p_cells.div_ceil(d) as u64;
@@ -439,7 +439,7 @@ fn solve_for_dimension(input: &AkitaZkL2Input, d: usize) -> Result<AkitaZkL2Plan
             converged = true;
             final_state = Some((
                 residual_blinding_cols,
-                pad_salt_columns,
+                pad_blinding_cols,
                 n_priv,
                 n_pub,
                 n_z,
@@ -464,7 +464,7 @@ fn solve_for_dimension(input: &AkitaZkL2Input, d: usize) -> Result<AkitaZkL2Plan
     }
     let (
         residual_blinding_cols,
-        pad_salt_columns,
+        pad_blinding_cols,
         n_priv,
         n_pub,
         n_z,
@@ -501,7 +501,7 @@ fn solve_for_dimension(input: &AkitaZkL2Input, d: usize) -> Result<AkitaZkL2Plan
         rank_b,
         rank_p,
         residual_blinding_cols,
-        pad_salt_columns,
+        pad_blinding_cols,
         n_priv,
         n_pub,
         n_z,

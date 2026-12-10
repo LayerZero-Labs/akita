@@ -50,7 +50,7 @@ pub struct AjtaiLevelShape {
     /// Columns containing message digits.
     pub message_columns: usize,
     /// Columns containing hiding randomness.
-    pub randomness_columns: usize,
+    pub blinding_cols: usize,
     /// Additional rows whose images the same randomness must hide.
     pub hidden: HiddenRows,
 }
@@ -58,7 +58,7 @@ pub struct AjtaiLevelShape {
 impl AjtaiLevelShape {
     /// Full row width, in ring elements.
     pub fn width(&self) -> Result<usize, AkitaError> {
-        checked::sum([self.message_columns, self.randomness_columns])
+        checked::sum([self.message_columns, self.blinding_cols])
             .ok_or_else(|| AkitaError::InvalidSetup("Ajtai level width overflow".into()))
     }
 

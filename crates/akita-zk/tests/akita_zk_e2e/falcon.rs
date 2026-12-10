@@ -196,17 +196,17 @@ fn response_plan(
         box_cap_failure_bits: DEFAULT_BOX_CAP_FAILURE_BITS,
     };
     let unpadded_plan = AkitaZkL2Plan::select(&input)?;
-    // The admitted B_res can have a larger rank and salt segment than the
-    // response planner's minimum. Charge those extra salt digits as pads.
+    // The admitted B_res can have a larger rank and blinding segment than the
+    // response planner's minimum. Charge those extra blinding digits as pads.
     input.pad_cells += p
-        .randomness_columns
+        .blinding_cols
         .saturating_sub(unpadded_plan.residual_blinding_cols)
         * d;
     let plan = AkitaZkL2Plan::select(&input)?;
     assert!(plan.inner_rank <= inner_rank && plan.outer_rank <= outer_rank);
     assert!(
         plan.residual_blinding_cols * d + input.pad_cells
-            >= (p.randomness_columns + pad_shape.pad_ring_cols + pad_shape.mask_g_ring_cols) * d
+            >= (p.blinding_cols + pad_shape.pad_ring_cols + pad_shape.mask_g_ring_cols) * d
     );
     let pads = PadCommitmentParams::from_l2_plan(&plan, pad_layout)?;
     Ok((plan, pads))
@@ -271,7 +271,7 @@ fn admission(
     let p = &geometry.profile;
     let d = cfg.residual_ring_dimension();
     let t = p.blocks.live_blocks * p.inner.matrix.output_rank() * d * p.outer.digits.num_digits;
-    let r = p.randomness_columns * d;
+    let r = p.blinding_cols * d;
     eprintln!(
         "cut={} d={} alpha={} w_k={w_k_len} witness_lb={} t={t} r={r} pads={} ops={} folds={:?}",
         cfg.cut_level(),

@@ -105,7 +105,7 @@ pub struct RelationGroupRows {
     /// Number of logical B images stacked in canonical slice order.
     pub outer_slice_count: CommitmentSliceCount,
     /// Hiding-randomness ring columns appended to every B slice input.
-    pub randomness_columns: usize,
+    pub blinding_cols: usize,
 }
 
 impl RelationGroupRows {
@@ -127,7 +127,7 @@ pub struct RelationRhsLayout {
     pub n_d: usize,
     pub groups: Vec<RelationGroupRows>,
     /// Hiding-randomness ring columns appended to the shared D input.
-    pub d_randomness_columns: usize,
+    pub eval_blinding_cols: usize,
     pub(crate) compression: Option<RelationCompressionLayout>,
 }
 
@@ -142,7 +142,7 @@ impl RelationRhsLayout {
             d_ring_dimension,
             n_d,
             groups,
-            d_randomness_columns: 0,
+            eval_blinding_cols: 0,
             compression: None,
         }
     }

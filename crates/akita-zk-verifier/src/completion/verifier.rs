@@ -95,7 +95,7 @@ pub fn eval_verifier_linear_weights<
             a_z_eval += u * pad_setup.eval_l_transpose_mle_le(
                 k,
                 &l_weights,
-                layout.pad_offset + pad_setup.params().salt_digit_offset(),
+                layout.pad_offset + pad_setup.params().blinding_digit_offset(),
                 r_z,
             )?;
         }

@@ -34,7 +34,7 @@ impl<F: Field, E> CpuBackend<F, E> {
     where
         F: Field + CanonicalEncoding + Valid + AkitaSerialize + 'static,
     {
-        if profile.randomness_columns != 0 {
+        if profile.blinding_cols != 0 {
             return Err(AkitaError::UnsupportedSchedule(
                 "an external root outer image cannot carry hiding randomness".into(),
             ));

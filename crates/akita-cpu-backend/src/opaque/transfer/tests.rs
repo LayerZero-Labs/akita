@@ -341,7 +341,7 @@ fn hiding_successor_plan_and_missing_b_masks_are_rejected_at_import_and_admissio
 
     let mut hiding_level = clear_level.clone();
     const B_RAND_COLS: usize = 2;
-    hiding_level.own_group_mut().profile.randomness_columns = B_RAND_COLS;
+    hiding_level.own_group_mut().profile.blinding_cols = B_RAND_COLS;
     let outer = hiding_level.own_group().profile.outer.matrix;
     hiding_level.own_group_mut().profile.outer.matrix = OuterCommitMatrixParams::new_unchecked(
         outer.security_policy(),

@@ -10,8 +10,8 @@
 //! - `dig(g)`: balanced base-16 digits of the uniform zero-constant-term mask
 //!   `g ∈ R_64` (`ct(g) = 0`, `64 * 32 = 2048` digits stored as 32 stride-aligned
 //!   `R_64` digit planes so `g(c(Y^s) · s_p) = c(X) · g(s_p)` in `R_64`).
-//! - `r_p`: uniform balanced base-16 LHL hiding salt sized via
-//!   [`akita_params::zk::hiding_randomness_columns`] with [`akita_params::zk::HiddenRows::StrideZero`]
+//! - `r_p`: uniform balanced base-16 LHL hiding blinding sized via
+//!   [`akita_params::zk::blinding_cols_for`] with [`akita_params::zk::HiddenRows::StrideZero`]
 //!   so `(A_p s_p, L r_p)` is jointly statistically hidden (`<= 2^-128`).
 
 use akita_algebra::{
@@ -21,8 +21,8 @@ use akita_algebra::{
 use akita_algebra::{CanonicalEncoding, CyclotomicRing, Field};
 use akita_error::AkitaError;
 use akita_params::zk::{
-    hiding_randomness_columns, AkitaZkL2Plan, DigitAlphabet, HiddenImage, HiddenRows,
-    MIN_RESIDUAL_SIGMA_BINDING_RANK, RESIDUAL_RANDOMNESS_LOG_BASIS,
+    blinding_cols_for, AkitaZkL2Plan, DigitAlphabet, HiddenImage, HiddenRows, BLINDING_LOG_BASIS,
+    MIN_RESIDUAL_SIGMA_BINDING_RANK,
 };
 use akita_params::{CompressionMapPlan, SisModulusProfileId};
 use akita_types::zk::ImageCompression;

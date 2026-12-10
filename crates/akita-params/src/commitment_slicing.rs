@@ -183,7 +183,7 @@ pub struct CommitmentSliceGeometry {
     ring_elements_per_block_per_polynomial: usize,
     logical_input_width: usize,
     message_input_width: usize,
-    randomness_columns: usize,
+    blinding_cols: usize,
     physical_input_width: usize,
     outer_ring_dimension: usize,
 }
@@ -249,13 +249,13 @@ impl CommitmentSliceGeometry {
             ring_elements_per_block_per_polynomial,
             logical_input_width,
             message_input_width,
-            randomness_columns: 0,
+            blinding_cols: 0,
             physical_input_width: message_input_width,
             outer_ring_dimension,
         })
     }
 
-    /// Append `randomness_columns` hiding-randomness ring columns to every
+    /// Append `blinding_cols` hiding-randomness ring columns to every
     /// slice's physical B input, after its message columns.
     ///
     /// Extension seam: outer hiding randomness columns, zero width on main (akita#120). Zero
@@ -264,15 +264,12 @@ impl CommitmentSliceGeometry {
     /// # Errors
     ///
     /// Returns [`AkitaError::InvalidSetup`] when the widened width overflows.
-    pub fn with_randomness_columns(
-        mut self,
-        randomness_columns: usize,
-    ) -> Result<Self, AkitaError> {
+    pub fn with_blinding_cols(mut self, blinding_cols: usize) -> Result<Self, AkitaError> {
         self.physical_input_width = self
             .message_input_width
-            .checked_add(randomness_columns)
+            .checked_add(blinding_cols)
             .ok_or_else(|| AkitaError::InvalidSetup("physical B width overflow".into()))?;
-        self.randomness_columns = randomness_columns;
+        self.blinding_cols = blinding_cols;
         Ok(self)
     }
 
@@ -333,17 +330,17 @@ impl CommitmentSliceGeometry {
 
     /// Hiding-randomness ring columns appended to every slice's input.
     #[must_use]
-    pub const fn randomness_columns(&self) -> usize {
-        self.randomness_columns
+    pub const fn blinding_cols(&self) -> usize {
+        self.blinding_cols
     }
 
-    /// Randomness ring elements across all slices (`slice_count * randomness_columns`).
+    /// Randomness ring elements across all slices (`slice_count * blinding_cols`).
     ///
     /// # Errors
     ///
     /// Returns [`AkitaError::InvalidSetup`] when the count overflows.
-    pub fn total_randomness_columns(&self) -> Result<usize, AkitaError> {
-        self.randomness_columns
+    pub fn total_blinding_cols(&self) -> Result<usize, AkitaError> {
+        self.blinding_cols
             .checked_mul(self.slice_count.get())
             .ok_or_else(|| AkitaError::InvalidSetup("B randomness size overflow".into()))
     }

@@ -120,7 +120,7 @@ pub(crate) struct AbCommitmentCandidate {
     pub(crate) inner_commit_matrix: InnerCommitMatrixParams,
     pub(crate) outer_commit_matrix: OuterCommitMatrixParams,
     /// Hiding-randomness columns appended to every B slice.
-    pub(crate) outer_randomness_columns: usize,
+    pub(crate) outer_blinding_cols: usize,
 }
 
 pub(super) struct InnerCommitmentCandidateRequest<'a> {
@@ -171,7 +171,7 @@ fn hiding_columns(
     modulus: akita_params::SisModulusProfileId,
     log_basis: u32,
 ) -> Result<usize, AkitaError> {
-    akita_params::zk::hiding_randomness_columns(
+    akita_params::zk::blinding_cols_for(
         akita_params::zk::HiddenImage {
             rows,
             ring_dim,
@@ -311,7 +311,7 @@ pub(super) fn derive_outer_commitment_candidate(
         dimensions.d_b(),
         norm_t,
     );
-    let Some((outer_commit_matrix, randomness_columns)) = price_with_hiding_randomness(
+    let Some((outer_commit_matrix, blinding_cols)) = price_with_hiding_randomness(
         hiding,
         slice_geometry.physical_input_width(),
         dimensions.d_b(),
@@ -357,7 +357,7 @@ pub(super) fn derive_outer_commitment_candidate(
     {
         return Ok(None);
     }
-    Ok(Some((outer_commit_matrix, randomness_columns)))
+    Ok(Some((outer_commit_matrix, blinding_cols)))
 }
 
 /// Derive the slice-independent response digit count and A matrix.
@@ -489,7 +489,7 @@ pub(crate) fn derive_ab_commitment_candidate(
     };
     let num_digits_fold = inner_candidate.num_digits_fold;
     let inner_commit_matrix = inner_candidate.inner_commit_matrix;
-    let Some((outer_commit_matrix, outer_randomness_columns)) =
+    let Some((outer_commit_matrix, outer_blinding_cols)) =
         derive_outer_commitment_candidate(OuterCommitmentCandidateRequest {
             policy,
             dimensions,
@@ -510,7 +510,7 @@ pub(crate) fn derive_ab_commitment_candidate(
         num_digits_fold,
         inner_commit_matrix,
         outer_commit_matrix,
-        outer_randomness_columns,
+        outer_blinding_cols,
     }))
 }
 

@@ -305,7 +305,7 @@ pub(super) fn root_final_group_level_params_candidate(
     ) else {
         return Ok(None);
     };
-    let Some((open_commit_matrix, open_randomness_columns)) =
+    let Some((open_commit_matrix, eval_blinding_cols)) =
         crate::schedule_params::price_with_hiding_randomness(
             ctx.masking.hiding(),
             main_d_width,
@@ -321,7 +321,7 @@ pub(super) fn root_final_group_level_params_candidate(
 
     let groups = vec![akita_params::GroupOpenPhaseParams {
         profile: akita_params::GroupCommitPhaseParams {
-            randomness_columns: ab_candidate.outer_randomness_columns,
+            blinding_cols: ab_candidate.outer_blinding_cols,
             version: akita_params::GroupCommitPhaseParams::VERSION,
             group: akita_params::PolynomialGroupLayout::new(ctx.final_num_vars, ctx.main_num_polys),
             blocks: akita_params::BlockGeometry::new(
@@ -364,7 +364,7 @@ pub(super) fn root_final_group_level_params_candidate(
         // schedule-level chunk policy is applied.
         akita_params::ChunkedWitnessCfg::default(),
     )?;
-    params.open_randomness_columns = open_randomness_columns;
+    params.eval_blinding_cols = eval_blinding_cols;
 
     Ok(Some(params))
 }

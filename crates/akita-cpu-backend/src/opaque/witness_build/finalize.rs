@@ -612,7 +612,7 @@ where
         let expected_randomness = group_lp
             .profile
             .derive_slice_geometry()?
-            .total_randomness_columns()?
+            .total_blinding_cols()?
             .checked_mul(group_dims.d_b())
             .ok_or_else(|| AkitaError::Internal("B randomness length overflow".into()))?;
         if outer_randomness.len() != expected_randomness {

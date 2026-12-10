@@ -131,10 +131,10 @@ impl CommittedGroupParams {
         } else {
             bytes.push(0);
         }
-        if self.own_group().profile.randomness_columns != 0 || self.open_randomness_columns != 0 {
+        if self.own_group().profile.blinding_cols != 0 || self.eval_blinding_cols != 0 {
             bytes.push(0x52);
-            push_usize(bytes, self.own_group().profile.randomness_columns);
-            push_usize(bytes, self.open_randomness_columns);
+            push_usize(bytes, self.own_group().profile.blinding_cols);
+            push_usize(bytes, self.eval_blinding_cols);
         }
     }
 }

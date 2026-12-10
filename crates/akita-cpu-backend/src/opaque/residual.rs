@@ -39,7 +39,7 @@ where
         let randomness = material.outer_randomness();
         if rows.ring_dim() != ring_dim
             || rows.count() != live_blocks * n_a
-            || randomness.len() != profile.randomness_columns * ring_dim
+            || randomness.len() != profile.blinding_cols * ring_dim
         {
             return Err(AkitaError::InvalidInput(
                 "residual material differs from the cut successor's parameters".into(),

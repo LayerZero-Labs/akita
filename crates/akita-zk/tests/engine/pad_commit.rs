@@ -60,7 +60,10 @@ fn pad_commit_roundtrip_d256_and_d512_and_exact_equations() {
             assert!(digits.iter().all(|&d| (-8..8).contains(&d)));
             assert_eq!(recompose_pad_digits(&digits), g_coeff);
         }
-        assert!(opening.salt_digits().iter().all(|&d| (-8..8).contains(&d)));
+        assert!(opening
+            .blinding_digits()
+            .iter()
+            .all(|&d| (-8..8).contains(&d)));
 
         // Check exact opening equation A_p s_p == t_p and 2-level binary chain:
         //   G_1 xi_1 == t_p, K_1 xi_1 == G_1 xi_2, K_2 xi_2 == cm(t_p), L r_p == cross_term.
@@ -75,7 +78,7 @@ fn pad_commit_roundtrip_d256_and_d512_and_exact_equations() {
             t_p
         );
         assert_eq!(
-            setup.apply_l_i8(opening.salt_digits()).unwrap(),
+            setup.apply_l_i8(opening.blinding_digits()).unwrap(),
             *opening.cross_term_image()
         );
 
@@ -116,7 +119,7 @@ fn pad_commit_roundtrip_d256_and_d512_and_exact_equations() {
             .fold(F::zero(), |a, (&w, &y)| a + w * y);
         let rhs_l: F = l_t_w
             .iter()
-            .zip(opening.salt_digits())
+            .zip(opening.blinding_digits())
             .fold(F::zero(), |a, (&w, &d)| a + w * F::from_i64(i64::from(d)));
         assert_eq!(lhs_l, rhs_l, "L adjoint mismatch at d={ring_dim}");
 
@@ -177,7 +180,7 @@ fn pad_commit_l_row_is_r64_linear() {
         .unwrap();
         let setup = PadCommitmentSetup::<F>::new([0x33u8; 32], params).unwrap();
 
-        // Small challenge c in R_64 with entries in {-1, 0, 1} and small salt r_p in {-1, 0, 1}
+        // Small challenge c in R_64 with entries in {-1, 0, 1} and small blinding r_p in {-1, 0, 1}
         // so c * r_p fits in i8.
         let mut c_coeffs = [0i8; 64];
         c_coeffs[0] = 1;
@@ -186,7 +189,7 @@ fn pad_commit_l_row_is_r64_linear() {
         let c_ring =
             CyclotomicRing::<F, 64>::from_coefficients(c_coeffs.map(|v| F::from_i64(i64::from(v))));
 
-        let mut r_p = vec![0i8; params.salt_ring_cols * ring_dim];
+        let mut r_p = vec![0i8; params.blinding_cols * ring_dim];
         for (i, slot) in r_p.iter_mut().enumerate() {
             *slot = ((i % 3) as i8) - 1;
         }
@@ -198,7 +201,7 @@ fn pad_commit_l_row_is_r64_linear() {
         // Multiply each R_{ring_dim} column of r_p by c(Y^stride) in Z[Y]/(Y^{ring_dim} + 1).
         let stride = ring_dim / 64;
         let mut c_times_rp = vec![0i8; r_p.len()];
-        for col in 0..params.salt_ring_cols {
+        for col in 0..params.blinding_cols {
             let src = &r_p[col * ring_dim..(col + 1) * ring_dim];
             let dst = &mut c_times_rp[col * ring_dim..(col + 1) * ring_dim];
             for (k, &ck) in c_coeffs.iter().enumerate() {
@@ -369,8 +372,8 @@ fn operand_pads_and_mask_g_are_r64_linear_and_i32_apply_matches_ring() {
         let expected_img: Vec<F> = opening.raw_image().iter().map(|&v| v * f_scale).collect();
         assert_eq!(img_scaled, expected_img);
 
-        let salt_scaled = &scaled[params.salt_digit_offset()..];
-        let l_scaled = setup.apply_l_i32(salt_scaled).unwrap();
+        let blinding_scaled = &scaled[params.blinding_digit_offset()..];
+        let l_scaled = setup.apply_l_i32(blinding_scaled).unwrap();
         let expected_l: [F; 64] = core::array::from_fn(|i| opening.cross_term_image()[i] * f_scale);
         assert_eq!(l_scaled, expected_l);
     }
@@ -448,7 +451,7 @@ fn q64_ext2_pad_commitment_opens_both_components() {
             .sum::<Base>();
         let rhs = transpose
             .iter()
-            .zip(opening.salt_digits())
+            .zip(opening.blinding_digits())
             .map(|(&w, &s)| w * Base::from_i64(i64::from(s)))
             .sum::<Base>();
         assert_eq!(lhs, rhs);

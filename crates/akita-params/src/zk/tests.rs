@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn randomness_columns_match_the_headline_sizes() {
+fn blinding_cols_match_the_headline_sizes() {
     // Pad commitment: rank 3 over R_256 plus the 64-coefficient row L.
     // Residual commitment: the same published image without row L.
     let pad = HiddenImage {
@@ -15,8 +15,8 @@ fn randomness_columns_match_the_headline_sizes() {
         ..pad
     };
     let alphabet = DigitAlphabet { log_basis: 4 };
-    assert_eq!(hiding_randomness_columns(pad, alphabet).unwrap(), 105);
-    assert_eq!(hiding_randomness_columns(residual, alphabet).unwrap(), 97);
+    assert_eq!(blinding_cols_for(pad, alphabet).unwrap(), 105);
+    assert_eq!(blinding_cols_for(residual, alphabet).unwrap(), 97);
 }
 
 #[test]
@@ -28,13 +28,13 @@ fn pad_sizing_includes_the_stride_zero_image() {
         hidden: HiddenRows::StrideZero(1),
     };
     let alphabet = DigitAlphabet { log_basis: 4 };
-    assert_eq!(hiding_randomness_columns(pad, alphabet).unwrap(), 273);
+    assert_eq!(blinding_cols_for(pad, alphabet).unwrap(), 273);
     assert_eq!(
-        hiding_randomness_columns(HiddenImage { rows: 9, ..pad }, alphabet).unwrap(),
+        blinding_cols_for(HiddenImage { rows: 9, ..pad }, alphabet).unwrap(),
         305
     );
     assert_eq!(
-        hiding_randomness_columns(
+        blinding_cols_for(
             HiddenImage {
                 hidden: HiddenRows::None,
                 ..pad
@@ -55,7 +55,7 @@ fn headline_slice_needs_forty_five_columns() {
         hidden: HiddenRows::None,
     };
     assert_eq!(
-        hiding_randomness_columns(image, DigitAlphabet { log_basis: 3 }).unwrap(),
+        blinding_cols_for(image, DigitAlphabet { log_basis: 3 }).unwrap(),
         45
     );
 }
@@ -71,7 +71,7 @@ fn sizing_is_minimal_for_every_profile_and_alphabet() {
             for ring_dim in [64, 128, 256] {
                 for rows in [0, 1, 3, 8] {
                     for log_basis in 1..=max_log_basis {
-                        let columns = hiding_randomness_columns(
+                        let columns = blinding_cols_for(
                             HiddenImage {
                                 rows,
                                 ring_dim,
@@ -105,17 +105,17 @@ fn q128_short_difference_bound_includes_radix_64() {
         hidden: HiddenRows::None,
     };
     for log_basis in [3, 4, 6] {
-        assert!(hiding_randomness_columns(image, DigitAlphabet { log_basis }).is_ok());
+        assert!(blinding_cols_for(image, DigitAlphabet { log_basis }).is_ok());
     }
     for log_basis in [7, 8] {
         assert!(matches!(
-            hiding_randomness_columns(image, DigitAlphabet { log_basis }),
+            blinding_cols_for(image, DigitAlphabet { log_basis }),
             Err(AkitaError::InvalidSetup(message)) if message.contains("LS18 short-unit bound")
         ));
     }
     for ring_dim in [8, 48] {
         assert!(matches!(
-            hiding_randomness_columns(HiddenImage { ring_dim, ..image }, DigitAlphabet { log_basis: 4 }),
+            blinding_cols_for(HiddenImage { ring_dim, ..image }, DigitAlphabet { log_basis: 4 }),
             Err(AkitaError::InvalidSetup(message)) if message.contains("power-of-two ring dimension")
         ));
     }
@@ -131,9 +131,9 @@ fn rejects_invalid_dimensions_alphabets_and_overflow() {
     };
     let alphabet = DigitAlphabet { log_basis: 4 };
     for log_basis in [0, 9, u32::MAX] {
-        assert!(hiding_randomness_columns(image, DigitAlphabet { log_basis }).is_err());
+        assert!(blinding_cols_for(image, DigitAlphabet { log_basis }).is_err());
     }
-    assert!(hiding_randomness_columns(
+    assert!(blinding_cols_for(
         HiddenImage {
             ring_dim: 0,
             ..image
@@ -172,7 +172,7 @@ fn rejects_invalid_dimensions_alphabets_and_overflow() {
         },
     ] {
         assert!(matches!(
-            hiding_randomness_columns(invalid, alphabet),
+            blinding_cols_for(invalid, alphabet),
             Err(AkitaError::InvalidSetup(message)) if message.contains("overflows usize")
         ));
     }
@@ -195,10 +195,10 @@ fn stride_zero_requires_at_least_sixty_four_coefficients() {
                 hidden: HiddenRows::StrideZero(1),
             };
             assert!(matches!(
-                hiding_randomness_columns(image, alphabet),
+                blinding_cols_for(image, alphabet),
                 Err(AkitaError::InvalidSetup(message)) if message.contains("StrideZero")
             ));
-            assert!(hiding_randomness_columns(
+            assert!(blinding_cols_for(
                 HiddenImage {
                     hidden: HiddenRows::None,
                     ..image
@@ -214,11 +214,11 @@ fn stride_zero_requires_at_least_sixty_four_coefficients() {
             modulus,
             hidden: HiddenRows::StrideZero(1),
         };
-        assert!(hiding_randomness_columns(boundary, alphabet).is_ok());
+        assert!(blinding_cols_for(boundary, alphabet).is_ok());
     }
 
     assert_eq!(
-        hiding_randomness_columns(
+        blinding_cols_for(
             HiddenImage {
                 rows: 1,
                 ring_dim: 64,
@@ -243,7 +243,7 @@ fn stride_zero_requires_at_least_sixty_four_coefficients() {
                 hidden: HiddenRows::StrideZero(1),
             };
             assert!(matches!(
-                hiding_randomness_columns(image, alphabet),
+                blinding_cols_for(image, alphabet),
                 Err(AkitaError::InvalidSetup(message)) if message.contains("StrideZero")
             ));
         }

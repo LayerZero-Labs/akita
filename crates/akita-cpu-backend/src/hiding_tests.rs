@@ -18,7 +18,7 @@ use akita_config::proof_optimized::fp64;
 use akita_config::CommitmentConfig;
 use akita_error::AkitaError;
 use akita_params::{
-    zk::{hiding_randomness_columns, DigitAlphabet, HiddenImage, HiddenRows, MASKED_LOG_BASIS},
+    zk::{blinding_cols_for, DigitAlphabet, HiddenImage, HiddenRows, MASKED_LOG_BASIS},
     GadgetDigits, GroupCommitPhaseParams, OpeningClaimsLayout, OuterCommitMatrixParams,
     ScheduleLookupKey, SetupMatrixCapacity, SisMatrixRole,
 };
@@ -98,17 +98,17 @@ fn constant_time_digit_rows_matches_clear_across_crt_profiles() {
 
 fn hiding_profile_from(
     clear: GroupCommitPhaseParams,
-    randomness_columns: usize,
+    blinding_cols: usize,
 ) -> GroupCommitPhaseParams {
     let mut profile = clear;
-    profile.randomness_columns = randomness_columns;
+    profile.blinding_cols = blinding_cols;
     let outer = clear.outer.matrix;
     profile.outer.matrix = OuterCommitMatrixParams::new_unchecked(
         outer.security_policy(),
         outer.sis_table_key().table_digest,
         outer.sis_modulus_profile(),
         outer.output_rank(),
-        outer.input_width() + randomness_columns,
+        outer.input_width() + blinding_cols,
         outer.coeff_linf_bound(),
         outer.ring_dimension(),
     );
@@ -119,7 +119,7 @@ fn hiding_profile_from(
 /// `MASKED_LOG_BASIS` with a certified B bound covering that opening alphabet.
 fn sized_hiding_profile_from(clear: GroupCommitPhaseParams) -> GroupCommitPhaseParams {
     let outer = clear.outer.matrix;
-    let required_columns = hiding_randomness_columns(
+    let required_columns = blinding_cols_for(
         HiddenImage {
             rows: outer.output_rank(),
             ring_dim: outer.ring_dimension(),
@@ -141,7 +141,7 @@ fn sized_hiding_profile_from(clear: GroupCommitPhaseParams) -> GroupCommitPhaseP
     .unwrap()
     .max(outer.coeff_linf_bound());
     let mut profile = clear;
-    profile.randomness_columns = required_columns;
+    profile.blinding_cols = required_columns;
     profile.outer.matrix = OuterCommitMatrixParams::new_unchecked(
         outer.security_policy(),
         outer.sis_table_key().table_digest,
@@ -449,7 +449,7 @@ fn explicit_hiding_profile_rejects_undersized_columns_and_under_certified_bound(
             let key = ScheduleLookupKey::single(layout.root_final_group_layout().unwrap());
             let clear_profile = schedules.resolve_key(&key).unwrap().profiles().final_group;
             let sized = sized_hiding_profile_from(clear_profile);
-            let required_columns = sized.randomness_columns;
+            let required_columns = sized.blinding_cols;
             assert!(required_columns > 2);
 
             let undersized_two = hiding_profile_from(clear_profile, 2);
@@ -627,7 +627,7 @@ fn mixed_basis_hiding_b_commit_replay_and_cyclic_quotient_match_oracle() {
             // Build a valid mixed-basis hiding profile: outer message digits at
             // log_basis=2 ([-2, 1]), hiding mask digits at MASKED_LOG_BASIS=3
             // ([-4, 3]), with certified B bound covering MASKED_LOG_BASIS.
-            let required_columns = hiding_randomness_columns(
+            let required_columns = blinding_cols_for(
                 HiddenImage {
                     rows: outer.output_rank(),
                     ring_dim: d_b,
@@ -651,7 +651,7 @@ fn mixed_basis_hiding_b_commit_replay_and_cyclic_quotient_match_oracle() {
             let outer_num_digits = akita_params::r_decomp_levels::<F>(OUTER_LOG_BASIS);
             let mut mixed_profile = clear_profile;
             mixed_profile.outer.digits = GadgetDigits::new(OUTER_LOG_BASIS, outer_num_digits);
-            mixed_profile.randomness_columns = required_columns;
+            mixed_profile.blinding_cols = required_columns;
             let geom = mixed_profile.derive_slice_geometry().unwrap();
             mixed_profile.outer.matrix = OuterCommitMatrixParams::new_unchecked(
                 outer.security_policy(),
@@ -724,7 +724,7 @@ fn mixed_basis_hiding_b_commit_replay_and_cyclic_quotient_match_oracle() {
             // 3. Exercise explicit endpoint mask digits (-4 and 3) on both
             //    negacyclic B commitment and cached/streamed cyclic B quotient
             //    against an independent direct ring-product oracle.
-            let total_mask_coeffs = geom.total_randomness_columns().unwrap() * d_b;
+            let total_mask_coeffs = geom.total_blinding_cols().unwrap() * d_b;
             let endpoint_digits: Vec<i8> = (0..total_mask_coeffs)
                 .map(|i| match i % 4 {
                     0 => -4,

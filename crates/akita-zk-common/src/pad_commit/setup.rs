@@ -36,9 +36,9 @@ pub struct PadCommitmentParams {
     pub const_op_ring_cols: usize,
     /// Number of `R_{d_p}` columns holding `dig(g)` (`64 * 32 = 2048` digits).
     pub mask_g_ring_cols: usize,
-    /// Number of `R_{d_p}` columns holding the LHL hiding salt `r_p`.
-    pub salt_ring_cols: usize,
-    /// Total witness columns `w_p = pad_ring_cols + const_op_ring_cols + mask_g_ring_cols + salt_ring_cols`.
+    /// Number of `R_{d_p}` columns holding the LHL hiding blinding `r_p`.
+    pub blinding_cols: usize,
+    /// Total witness columns `w_p = pad_ring_cols + const_op_ring_cols + mask_g_ring_cols + blinding_cols`.
     pub total_cols: usize,
     /// Raw uncompressed image length `rank_p * d_p` in field elements.
     pub image_len: usize,
@@ -123,7 +123,7 @@ impl PadCommitmentParams {
                 ))
             }
         };
-        let salt_ring_cols = hiding_randomness_columns(
+        let blinding_cols = blinding_cols_for(
             HiddenImage {
                 rows: rank_p,
                 ring_dim,
@@ -131,14 +131,14 @@ impl PadCommitmentParams {
                 hidden: HiddenRows::StrideZero(hidden_rows),
             },
             DigitAlphabet {
-                log_basis: RESIDUAL_RANDOMNESS_LOG_BASIS,
+                log_basis: BLINDING_LOG_BASIS,
             },
         )?;
 
         let total_cols = pad_ring_cols
             .checked_add(const_op_ring_cols)
             .and_then(|v| v.checked_add(mask_g_ring_cols))
-            .and_then(|v| v.checked_add(salt_ring_cols))
+            .and_then(|v| v.checked_add(blinding_cols))
             .ok_or_else(|| AkitaError::InvalidSetup("pad witness column count overflow".into()))?;
         let image_len = rank_p
             .checked_mul(ring_dim)
@@ -153,7 +153,7 @@ impl PadCommitmentParams {
             pad_ring_cols,
             const_op_ring_cols,
             mask_g_ring_cols,
-            salt_ring_cols,
+            blinding_cols,
             total_cols,
             image_len,
         })
@@ -167,9 +167,9 @@ impl PadCommitmentParams {
             plan.rank_p,
             layout,
         )?;
-        if params.salt_ring_cols != plan.pad_salt_columns {
+        if params.blinding_cols != plan.pad_blinding_cols {
             return Err(AkitaError::InvalidSetup(
-                "pad salt geometry differs from the Akita ZK L2 plan".into(),
+                "pad blinding geometry differs from the Akita ZK L2 plan".into(),
             ));
         }
         Ok(params)
@@ -224,7 +224,7 @@ impl PadCommitmentParams {
     /// Scalar offset of `r_p` inside `s_p`.
     #[inline]
     #[must_use]
-    pub const fn salt_digit_offset(&self) -> usize {
+    pub const fn blinding_digit_offset(&self) -> usize {
         (self.pad_ring_cols + self.const_op_ring_cols + self.mask_g_ring_cols) * self.ring_dim
     }
 
@@ -415,7 +415,7 @@ impl<
                 Arc::clone(&expanded),
                 params.rank_p,
                 params.total_cols,
-                params.salt_ring_cols,
+                params.blinding_cols,
                 params.claim_extension_degree(),
                 compression.primes,
             )?),
@@ -423,7 +423,7 @@ impl<
                 Arc::clone(&expanded),
                 params.rank_p,
                 params.total_cols,
-                params.salt_ring_cols,
+                params.blinding_cols,
                 params.claim_extension_degree(),
                 compression.primes,
             )?),
@@ -431,7 +431,7 @@ impl<
                 Arc::clone(&expanded),
                 params.rank_p,
                 params.total_cols,
-                params.salt_ring_cols,
+                params.blinding_cols,
                 params.claim_extension_degree(),
                 compression.primes,
             )?),
@@ -576,7 +576,7 @@ impl<F: Field + CanonicalEncoding, E, const D1: usize, const D2: usize, const N:
         }
     }
 
-    /// Apply `L^T` to 64 `R_64` weights, returning length `salt_ring_cols * d_p`
+    /// Apply `L^T` to 64 `R_64` weights, returning length `blinding_cols * d_p`
     /// linear-constraint weights on `r_p`.
     pub fn eval_l_transpose(
         &self,

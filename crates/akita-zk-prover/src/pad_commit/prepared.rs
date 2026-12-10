@@ -4,8 +4,8 @@ use super::*;
 pub trait ProverPad<F: Field, E = F> {
     fn apply_a_p_i8(&self, witness: &[i8]) -> Result<Vec<F>, AkitaError>;
     fn apply_a_p_i32(&self, witness: &[i32]) -> Result<Vec<F>, AkitaError>;
-    fn apply_l_i8(&self, salt: &[i8]) -> Result<[E; CHALLENGE_RING_DIM], AkitaError>;
-    fn apply_l_i32(&self, salt: &[i32]) -> Result<[E; CHALLENGE_RING_DIM], AkitaError>;
+    fn apply_l_i8(&self, blinding: &[i8]) -> Result<[E; CHALLENGE_RING_DIM], AkitaError>;
+    fn apply_l_i32(&self, blinding: &[i32]) -> Result<[E; CHALLENGE_RING_DIM], AkitaError>;
 }
 macro_rules! dispatch_pad_matrix {
     ($matrix:expr, $apply:ident, $coords:expr) => {
@@ -32,12 +32,12 @@ impl<
         dispatch_pad_matrix!(self.matrix(), apply_a_p, witness)
     }
 
-    fn apply_l_i8(&self, salt: &[i8]) -> Result<[E; CHALLENGE_RING_DIM], AkitaError> {
-        dispatch_pad_matrix!(self.matrix(), apply_l, salt)
+    fn apply_l_i8(&self, blinding: &[i8]) -> Result<[E; CHALLENGE_RING_DIM], AkitaError> {
+        dispatch_pad_matrix!(self.matrix(), apply_l, blinding)
     }
 
-    fn apply_l_i32(&self, salt: &[i32]) -> Result<[E; CHALLENGE_RING_DIM], AkitaError> {
-        dispatch_pad_matrix!(self.matrix(), apply_l, salt)
+    fn apply_l_i32(&self, blinding: &[i32]) -> Result<[E; CHALLENGE_RING_DIM], AkitaError> {
+        dispatch_pad_matrix!(self.matrix(), apply_l, blinding)
     }
 }
 fn apply_a_p<
@@ -66,20 +66,20 @@ fn apply_l<
     const N: usize,
 >(
     matrix: &PadMatrixFixed<F, D, N>,
-    salt: &[T],
+    blinding: &[T],
 ) -> Result<[E; CHALLENGE_RING_DIM], AkitaError> {
     if matrix.extra_rows != E::DEGREE {
         return Err(AkitaError::InvalidSetup(
-            "salt row count differs from extension degree".into(),
+            "blinding row count differs from extension degree".into(),
         ));
     }
     let ntt = matrix.a_extra_ntt();
     let full = crate::secret::SecretFields::new(apply_ring_matrix(
         &ntt.rings,
         matrix.extra_rows,
-        matrix.salt_cols,
+        matrix.blinding_cols,
         &ntt.params,
-        salt,
+        blinding,
     )?);
     let stride = D / CHALLENGE_RING_DIM;
     Ok(core::array::from_fn(|i| {

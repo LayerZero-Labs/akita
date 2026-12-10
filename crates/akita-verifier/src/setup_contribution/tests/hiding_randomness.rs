@@ -77,10 +77,10 @@ fn multi_claim_hiding_plan(
         TEST_D,
     )
     .unwrap()
-    .with_randomness_columns(B_RANDOMNESS)
+    .with_blinding_cols(B_RANDOMNESS)
     .unwrap();
     let outer = lp.outer().matrix;
-    lp.own_group_mut().profile.randomness_columns = B_RANDOMNESS;
+    lp.own_group_mut().profile.blinding_cols = B_RANDOMNESS;
     lp.own_group_mut().profile.outer.matrix = akita_params::OuterCommitMatrixParams::new_unchecked(
         outer.security_policy(),
         outer.sis_table_key().table_digest,
@@ -91,7 +91,7 @@ fn multi_claim_hiding_plan(
         TEST_D,
     );
     let open = lp.open().matrix;
-    lp.open_randomness_columns = D_RANDOMNESS;
+    lp.eval_blinding_cols = D_RANDOMNESS;
     lp.open_matrix = akita_params::OpenCommitMatrixParams::new_unchecked(
         open.security_policy(),
         open.sis_table_key().table_digest,
@@ -252,7 +252,7 @@ fn d_randomness_follows_every_group_and_fixes_the_d_width() {
         // The fixture's two groups take D columns 0..2 and 2..3.
         let lp = &mut inputs.level_params;
         let open = lp.open().matrix;
-        lp.open_randomness_columns = D_RANDOMNESS;
+        lp.eval_blinding_cols = D_RANDOMNESS;
         lp.open_matrix = akita_params::OpenCommitMatrixParams::new_unchecked(
             open.security_policy(),
             open.sis_table_key().table_digest,
@@ -343,7 +343,7 @@ fn d_randomness_follows_every_group_and_fixes_the_d_width() {
 /// one-hot at that randomness column, and the dense setup weights are the D
 /// row weights at that column only.
 #[test]
-fn randomness_columns_sit_at_hand_computed_offsets() {
+fn blinding_cols_sit_at_hand_computed_offsets() {
     // Witness lanes of 64 coefficients: Z 8*2*2 = 32, E 2*2*2 = 8,
     // T 2*2*2*2 = 16, R 2*2 = 4, so B randomness starts at lane 60 and D
     // randomness at lane 63. B table: 2*2*2*2 = 16 message columns + 3, so

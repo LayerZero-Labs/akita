@@ -111,7 +111,7 @@ pub(super) fn attach_recursive_setup_prefix(
             // resized for the rank the widened D matrix selects.
             let key = candidate_params.open().matrix.sis_table_key();
             let message_width = total_d_width
-                .checked_sub(candidate_params.open_randomness_columns)
+                .checked_sub(candidate_params.eval_blinding_cols)
                 .ok_or_else(|| {
                     AkitaError::InvalidSetup("setup-prefix D randomness underflow".into())
                 })?;
@@ -130,7 +130,7 @@ pub(super) fn attach_recursive_setup_prefix(
                 ));
             };
             candidate_params.open_matrix = open_matrix;
-            candidate_params.open_randomness_columns = randomness;
+            candidate_params.eval_blinding_cols = randomness;
         }
     }
     Ok(candidate_params)

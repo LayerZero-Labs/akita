@@ -100,7 +100,7 @@ impl OuterCommitPlan {
     /// Consuming opening alphabet for hiding randomness when this plan has
     /// nonzero randomness columns, or `None` for a clear plan.
     pub(crate) fn effective_randomness_log_basis(&self) -> Result<Option<u32>, AkitaError> {
-        if self.geometry.randomness_columns() == 0 {
+        if self.geometry.blinding_cols() == 0 {
             return Ok(None);
         }
         self.randomness_log_basis
@@ -115,7 +115,7 @@ impl OuterCommitPlan {
     /// Hiding-randomness coefficients across every slice.
     pub(crate) fn randomness_coefficient_len(&self) -> Result<usize, AkitaError> {
         self.geometry
-            .total_randomness_columns()?
+            .total_blinding_cols()?
             .checked_mul(self.ring_dimension)
             .ok_or_else(|| AkitaError::InvalidSetup("B randomness length overflow".into()))
     }

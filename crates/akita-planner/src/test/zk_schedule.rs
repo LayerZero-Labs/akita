@@ -6,8 +6,8 @@ use akita_config::{
 };
 use akita_params::sis::{CommittedSourceClass, CommittedSourceContract};
 use akita_params::zk::{
-    b_randomness_columns, d_randomness_columns, AdmittedZkSchedule, AkitaZkConfig,
-    ResidualGeometry, ZkOpeningSchedule, MASKED_LOG_BASIS, RESIDUAL_RANDOMNESS_LOG_BASIS,
+    eval_blinding_cols, outer_blinding_cols, AdmittedZkSchedule, AkitaZkConfig, ResidualGeometry,
+    ZkOpeningSchedule, BLINDING_LOG_BASIS, MASKED_LOG_BASIS,
 };
 use akita_params::{
     derive_transcript_grinding_plan_from_public_shape, ChunkedWitnessCfg, CommitmentPayloadMode,
@@ -58,7 +58,7 @@ fn plans_and_admits_default_and_alternate_akita_zk_configs() {
         assert_eq!(residual.config, cfg);
         assert_eq!(residual.cut_level, cfg.cut_level());
         assert_eq!(residual.witness_log_basis, MASKED_LOG_BASIS);
-        assert_eq!(residual.randomness_log_basis, RESIDUAL_RANDOMNESS_LOG_BASIS);
+        assert_eq!(residual.randomness_log_basis, BLINDING_LOG_BASIS);
         assert_eq!(
             residual.profile.inner.matrix.ring_dimension(),
             cfg.residual_ring_dimension()
@@ -76,23 +76,17 @@ fn plans_and_admits_default_and_alternate_akita_zk_configs() {
         for (level, params) in levels.enumerate() {
             let own = params.own_group();
             if level <= cut {
+                assert_eq!(own.profile.blinding_cols, outer_blinding_cols(own).unwrap());
                 assert_eq!(
-                    own.profile.randomness_columns,
-                    b_randomness_columns(own).unwrap()
-                );
-                assert_eq!(
-                    params.open_randomness_columns,
-                    d_randomness_columns(params).unwrap()
+                    params.eval_blinding_cols,
+                    eval_blinding_cols(params).unwrap()
                 );
                 assert_eq!(params.open().digits.log_basis, MASKED_LOG_BASIS);
             } else if level == cut + 1 {
                 assert_eq!(params.payload_mode, CommitmentPayloadMode::Raw);
                 assert_eq!(own.profile.outer_slice_count, CommitmentSliceCount::ONE);
-                assert_eq!(params.open_randomness_columns, 0);
-                assert_eq!(
-                    own.profile.randomness_columns,
-                    b_randomness_columns(own).unwrap()
-                );
+                assert_eq!(params.eval_blinding_cols, 0);
+                assert_eq!(own.profile.blinding_cols, outer_blinding_cols(own).unwrap());
                 assert_eq!(own.profile.inner.digits.num_digits, 1);
                 assert_eq!(params.role_dims().d_a(), cfg.residual_ring_dimension());
                 assert_eq!(params.role_dims().d_b(), cfg.residual_ring_dimension());
@@ -121,8 +115,8 @@ fn plans_and_admits_default_and_alternate_akita_zk_configs() {
                 );
                 assert!(b.output_rank() >= akita_params::zk::MIN_RESIDUAL_SIGMA_BINDING_RANK);
             } else {
-                assert_eq!(own.profile.randomness_columns, 0);
-                assert_eq!(params.open_randomness_columns, 0);
+                assert_eq!(own.profile.blinding_cols, 0);
+                assert_eq!(params.eval_blinding_cols, 0);
             }
         }
 
@@ -344,17 +338,12 @@ fn admit_rejects_tampered_zk_schedules() {
 
     // Wrong D randomness rejected.
     let mut wrong_d = zk.clone();
-    wrong_d.root.params.open_randomness_columns = 0;
+    wrong_d.root.params.eval_blinding_cols = 0;
     assert!(ZkOpeningSchedule::admit(&wrong_d, source, 1).is_err());
 
     // Wrong B randomness rejected.
     let mut wrong_b = zk.clone();
-    wrong_b
-        .root
-        .params
-        .own_group_mut()
-        .profile
-        .randomness_columns = 0;
+    wrong_b.root.params.own_group_mut().profile.blinding_cols = 0;
     assert!(ZkOpeningSchedule::admit(&wrong_b, source, 1).is_err());
 
     // Residual ring dimension mismatch rejected.
@@ -396,14 +385,14 @@ fn zk_schedule_with_forced_root_offload_keeps_setup_prefix_unmasked() {
     let prefix = level1
         .setup_prefix()
         .expect("level 1 must consume root setup prefix");
-    assert_eq!(prefix.profile.randomness_columns, 0);
+    assert_eq!(prefix.profile.blinding_cols, 0);
     assert_eq!(
-        level1.own_group().profile.randomness_columns,
-        b_randomness_columns(level1.own_group()).unwrap()
+        level1.own_group().profile.blinding_cols,
+        outer_blinding_cols(level1.own_group()).unwrap()
     );
     assert_eq!(
-        level1.open_randomness_columns,
-        d_randomness_columns(level1).unwrap()
+        level1.eval_blinding_cols,
+        eval_blinding_cols(level1).unwrap()
     );
     ZkOpeningSchedule::admit(&planned.schedule, source, policy.claim_ext_degree)
         .expect("offloaded ZK schedule passes admission");
@@ -426,7 +415,7 @@ fn zk_schedule_with_forced_root_offload_keeps_setup_prefix_unmasked() {
     // are both rejected by standalone admission and catalog admission.
     let cut = AkitaZkConfig::DEFAULT.cut_level() as usize;
     let zero_rand_prefix = *prefix;
-    assert_eq!(zero_rand_prefix.profile.randomness_columns, 0);
+    assert_eq!(zero_rand_prefix.profile.blinding_cols, 0);
 
     for (label, recursive_index, expect_akita_zk_in_catalog) in
         [("cut_level", cut - 1, true), ("cut_level + 1", cut, false)]

@@ -133,7 +133,7 @@ pub fn build_prover_linear_weights<
                     pad_setup
                         .eval_l_transpose(k, w.try_into().map_err(|_| AkitaError::InvalidProof)?)
                 })?;
-                for (dst, val) in z_p_slice[pad_setup.params().salt_digit_offset()..]
+                for (dst, val) in z_p_slice[pad_setup.params().blinding_digit_offset()..]
                     .iter_mut()
                     .zip(l_t)
                 {

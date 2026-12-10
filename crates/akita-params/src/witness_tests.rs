@@ -535,8 +535,8 @@ fn inherited_chunks_keep_the_entire_tail_in_the_last_owner() {
     assert!(shape.align(8, 2).is_err());
 }
 
-fn set_group_b_randomness(group: &mut crate::GroupOpenPhaseParams, randomness_columns: usize) {
-    group.profile.randomness_columns = randomness_columns;
+fn set_group_b_randomness(group: &mut crate::GroupOpenPhaseParams, blinding_cols: usize) {
+    group.profile.blinding_cols = blinding_cols;
     let width = group
         .profile
         .derive_slice_geometry()
@@ -554,9 +554,9 @@ fn set_group_b_randomness(group: &mut crate::GroupOpenPhaseParams, randomness_co
     );
 }
 
-fn set_level_d_randomness(params: &mut CommittedGroupParams, randomness_columns: usize) {
-    let old = params.open_randomness_columns;
-    params.open_randomness_columns = randomness_columns;
+fn set_level_d_randomness(params: &mut CommittedGroupParams, blinding_cols: usize) {
+    let old = params.eval_blinding_cols;
+    params.eval_blinding_cols = blinding_cols;
     let open = params.open().matrix;
     let base_width = open.input_width() - old;
     params.open_matrix = crate::OpenCommitMatrixParams::new_unchecked(
@@ -564,7 +564,7 @@ fn set_level_d_randomness(params: &mut CommittedGroupParams, randomness_columns:
         open.sis_table_key().table_digest,
         open.sis_modulus_profile(),
         open.output_rank(),
-        base_width + randomness_columns,
+        base_width + blinding_cols,
         open.coeff_linf_bound(),
         open.ring_dimension(),
     );

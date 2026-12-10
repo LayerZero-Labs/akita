@@ -64,7 +64,7 @@ pub struct ResidualOpening<F, E> {
     /// The hiding randomness `r_res`.
     pub r_res: Zeroizing<Vec<i8>>,
     /// Base-two logarithm of `r_res`'s alphabet
-    /// (`akita_params::zk::RESIDUAL_RANDOMNESS_LOG_BASIS`).
+    /// (`akita_params::zk::BLINDING_LOG_BASIS`).
     pub r_res_log_basis: u32,
 }
 

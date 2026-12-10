@@ -225,7 +225,7 @@ fn materialize_precommitted_group_for_open_basis(
     // A frozen precommit is committed before planning, so a masked root can
     // only use one whose hiding randomness admission accepts.
     if masking.hiding()
-        && group.profile.randomness_columns != akita_params::zk::b_randomness_columns(&group)?
+        && group.profile.blinding_cols != akita_params::zk::outer_blinding_cols(&group)?
     {
         return Ok(None);
     }
@@ -357,13 +357,13 @@ impl PreparedRootProducers {
         let main_message_width = main
             .open_matrix
             .input_width()
-            .checked_sub(main.open_randomness_columns)
+            .checked_sub(main.eval_blinding_cols)
             .ok_or_else(|| AkitaError::InvalidSetup("root batch D randomness underflow".into()))?;
         let message_width = main_message_width
             .checked_add(self.d_width)
             .ok_or_else(|| AkitaError::InvalidSetup("root batch D width overflow".into()))?;
         let open_key = main.open_matrix.sis_table_key();
-        let Some((matrix, open_randomness_columns)) =
+        let Some((matrix, eval_blinding_cols)) =
             crate::schedule_params::price_with_hiding_randomness(
                 hiding,
                 message_width,
@@ -391,7 +391,7 @@ impl PreparedRootProducers {
             akita_params::ChunkedWitnessCfg::default(),
         )?;
         params.witness_chunk = main.witness_chunk;
-        params.open_randomness_columns = open_randomness_columns;
+        params.eval_blinding_cols = eval_blinding_cols;
         Ok(Some(params))
     }
 }
@@ -568,7 +568,7 @@ pub fn find_schedule_for_test_relation_mode(
 /// fold digits for [`akita_params::zk::ZkOpeningSchedule::fold_failure_target`]
 /// with no modeled cap, gives the level's witness-carrying B slices and its D
 /// image hiding randomness sized by
-/// [`akita_params::zk::hiding_randomness_columns`], and admits only the
+/// [`akita_params::zk::blinding_cols_for`], and admits only the
 /// ℓ∞ route. At the residual level (`zk.cut_level() + 1`), it selects uniform
 /// ring dimension `zk.residual_ring_dimension()`, raw payload, single outer
 /// slice, base-16 hiding randomness `r_res`, and Σ-binding ranks for

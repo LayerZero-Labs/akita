@@ -61,7 +61,7 @@ fn d_hiding_randomness_randomizes_witness_assembly_and_leaves_clear_untouched() 
 
     const D: usize = 64;
 
-    let make_level = |open_randomness_columns: usize| -> CommittedGroupParams {
+    let make_level = |eval_blinding_cols: usize| -> CommittedGroupParams {
         let mut params = CommittedGroupParams::params_only(
             SisModulusProfileId::Q64Offset59,
             D,
@@ -76,15 +76,15 @@ fn d_hiding_randomness_randomizes_witness_assembly_and_leaves_clear_untouched() 
         params.own_group_mut().opening.num_digits_fold = 3;
         params.payload_mode = CommitmentPayloadMode::Raw;
         params.ring_relation_mode = RingRelationMode::ReducedEvaluation;
-        params.open_randomness_columns = open_randomness_columns;
-        if open_randomness_columns != 0 {
+        params.eval_blinding_cols = eval_blinding_cols;
+        if eval_blinding_cols != 0 {
             let open = params.open().matrix;
             params.open_matrix = OpenCommitMatrixParams::new_unchecked(
                 open.security_policy(),
                 open.sis_table_key().table_digest,
                 open.sis_modulus_profile(),
                 open.output_rank(),
-                open.input_width() + open_randomness_columns,
+                open.input_width() + eval_blinding_cols,
                 open.coeff_linf_bound(),
                 D,
             );
@@ -189,7 +189,7 @@ fn d_hiding_randomness_randomizes_witness_assembly_and_leaves_clear_untouched() 
     assert_eq!(hiding_v_a1, hiding_v_a2);
     assert_ne!(hiding_v_a1, hiding_v_b);
 
-    // Clear level (`open_randomness_columns == 0`) stays deterministic and never draws coins.
+    // Clear level (`eval_blinding_cols == 0`) stays deterministic and never draws coins.
     let clear_seed = [0x44; 32];
     let (clear_v_1, clear_coins) = run_begin(&clear_level, clear_geom.rhs_layout(), clear_seed);
     let (clear_v_2, _) = run_begin(&clear_level, clear_geom.rhs_layout(), [0x99; 32]);
@@ -249,7 +249,7 @@ fn quotient_lift_hiding_b_and_d_finalize_and_match_direct_ring_oracle() {
         params.own_group_mut().opening.num_digits_fold = 3;
         params.payload_mode = CommitmentPayloadMode::Raw;
         params.ring_relation_mode = RingRelationMode::QuotientLift;
-        params.own_group_mut().profile.randomness_columns = b_rand_cols;
+        params.own_group_mut().profile.blinding_cols = b_rand_cols;
         if b_rand_cols != 0 {
             let outer = params.own_group().profile.outer.matrix;
             params.own_group_mut().profile.outer.matrix = OuterCommitMatrixParams::new_unchecked(
@@ -262,7 +262,7 @@ fn quotient_lift_hiding_b_and_d_finalize_and_match_direct_ring_oracle() {
                 D,
             );
         }
-        params.open_randomness_columns = d_rand_cols;
+        params.eval_blinding_cols = d_rand_cols;
         if d_rand_cols != 0 {
             let open = params.open().matrix;
             params.open_matrix = OpenCommitMatrixParams::new_unchecked(

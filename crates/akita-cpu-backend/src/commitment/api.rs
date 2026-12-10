@@ -386,7 +386,7 @@ where
             // randomness is drawn from. Admit the profile's randomness width
             // and certified B bound against that alphabet and setup field
             // before publishing any commitment.
-            let randomness_log_basis = if commit_params.randomness_columns != 0 {
+            let randomness_log_basis = if commit_params.blinding_cols != 0 {
                 let open_log_basis = akita_params::zk::MASKED_LOG_BASIS;
                 let outer = &commit_params.outer.matrix;
                 let field_modulus = akita_params::field_modulus::<Cfg::Field>()?;
@@ -402,7 +402,7 @@ where
                             .into(),
                     ));
                 }
-                let required_columns = akita_params::zk::hiding_randomness_columns(
+                let required_columns = akita_params::zk::blinding_cols_for(
                     akita_params::zk::HiddenImage {
                         rows: outer.output_rank(),
                         ring_dim: outer.ring_dimension(),
@@ -413,10 +413,10 @@ where
                         log_basis: open_log_basis,
                     },
                 )?;
-                if commit_params.randomness_columns != required_columns {
+                if commit_params.blinding_cols != required_columns {
                     return Err(AkitaError::InvalidSetup(format!(
                         "explicit hiding commit profile has {} B randomness columns, expected {required_columns}",
-                        commit_params.randomness_columns,
+                        commit_params.blinding_cols,
                     )));
                 }
                 let required_b_bound = akita_params::sis::rounded_up_collision_inf_norm(

@@ -604,7 +604,7 @@ fn multiblock_residual_geometry(d: usize, cols: usize) -> akita_params::zk::Resi
             outer_slice_count: CommitmentSliceCount::ONE,
             inner: RoleParams::new(GadgetDigits::new(4, 1), inner),
             outer: RoleParams::new(GadgetDigits::new(4, 32), outer),
-            randomness_columns: 8,
+            blinding_cols: 8,
         },
         randomness_log_basis: 4,
         public_spans: Vec::new(),

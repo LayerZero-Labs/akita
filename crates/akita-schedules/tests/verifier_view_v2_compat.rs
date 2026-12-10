@@ -252,8 +252,8 @@ fn clear_verifier_view_preserves_base_v2_wire_bytes_and_reencodes_identically() 
         base_v2_bytes
     );
 
-    // Confirm the clear v2 encoding omits `zk`, `open_randomness_columns`,
-    // and every group's `randomness_columns` compared to encoding `FoldSchedule` directly.
+    // Confirm the clear v2 encoding omits `zk`, `eval_blinding_cols`,
+    // and every group's `blinding_cols` compared to encoding `FoldSchedule` directly.
     let full_struct_bytes = postcard::to_allocvec(&FullStructCatalog {
         magic: *b"AKSCVFY3",
         protocol_epoch: AKITA_INSTANCE_DESCRIPTOR_VERSION,

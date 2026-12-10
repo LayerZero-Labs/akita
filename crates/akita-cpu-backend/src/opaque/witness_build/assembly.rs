@@ -104,7 +104,7 @@ where
     let dims = level.role_dims();
     let d_randomness = backend.hiding_coins.sample(
         level
-            .open_randomness_columns
+            .eval_blinding_cols
             .checked_mul(dims.d_d())
             .ok_or_else(|| AkitaError::InvalidSetup("D randomness length overflow".into()))?,
         level.shared_d_digit_log_basis(),

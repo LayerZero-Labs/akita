@@ -4,7 +4,7 @@
 //! Extension seam: zero knowledge (akita#120). Holds the tunable Phase 1
 //! operating point ([`AkitaZkConfig`]), schedule admission
 //! ([`ZkOpeningSchedule`]), leftover-hash-lemma randomness sizing
-//! ([`hiding_randomness_columns`]), and residual geometry
+//! ([`blinding_cols_for`]), and residual geometry
 //! ([`ResidualGeometry`]) without pulling any prover or RNG dependencies into
 //! `akita-params`.
 
@@ -14,8 +14,8 @@ mod residual;
 mod schedule;
 
 pub use hiding::{
-    b_randomness_columns, d_randomness_columns, hiding_randomness_columns, DigitAlphabet,
-    HiddenImage, HiddenRows, HIDING_SECURITY_BITS,
+    blinding_cols_for, eval_blinding_cols, outer_blinding_cols, DigitAlphabet, HiddenImage,
+    HiddenRows, HIDING_SECURITY_BITS,
 };
 pub use l2_plan::{
     AkitaZkL2Input, AkitaZkL2Plan, DEFAULT_BOX_CAP_FAILURE_BITS, DEFAULT_CHALLENGE_OP_NORM,
@@ -23,8 +23,8 @@ pub use l2_plan::{
 };
 pub use residual::ResidualGeometry;
 pub use schedule::{
-    witness_group_count, AdmittedZkSchedule, MaskedFoldSizing, ZkOpeningSchedule, MASKED_LOG_BASIS,
-    RESIDUAL_RANDOMNESS_LOG_BASIS,
+    witness_group_count, AdmittedZkSchedule, MaskedFoldSizing, ZkOpeningSchedule,
+    BLINDING_LOG_BASIS, MASKED_LOG_BASIS,
 };
 
 use akita_error::AkitaError;

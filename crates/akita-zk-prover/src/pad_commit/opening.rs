@@ -73,14 +73,14 @@ impl<F: Field + CanonicalEncoding, E: Field> PadOpening<F, E> {
     #[inline]
     #[must_use]
     pub fn mask_g_digits(&self) -> &[i8] {
-        &self.witness_digits[self.params.mask_g_digit_offset()..self.params.salt_digit_offset()]
+        &self.witness_digits[self.params.mask_g_digit_offset()..self.params.blinding_digit_offset()]
     }
 
-    /// Slice of `r_p` hiding salt digits (`salt_ring_cols * ring_dim`).
+    /// Slice of `r_p` hiding blinding digits (`blinding_cols * ring_dim`).
     #[inline]
     #[must_use]
-    pub fn salt_digits(&self) -> &[i8] {
-        &self.witness_digits[self.params.salt_digit_offset()..]
+    pub fn blinding_digits(&self) -> &[i8] {
+        &self.witness_digits[self.params.blinding_digit_offset()..]
     }
 
     /// Uncompressed commitment image `t_p = A_p s_p`.
@@ -263,18 +263,18 @@ where
             mask_g_elem_major.zeroize();
         }
 
-        // Uniform balanced base-16 LHL salt digits in [-8, 7]: two digits per byte.
-        let salt_slice = &mut witness_digits[params.salt_digit_offset()..];
-        let mut salt_bytes = vec![0u8; salt_slice.len().div_ceil(2)];
-        local_rng.fill_bytes(&mut salt_bytes);
-        for (i, dst) in salt_slice.iter_mut().enumerate() {
-            let byte = salt_bytes[i / 2];
+        // Uniform balanced base-16 LHL blinding digits in [-8, 7]: two digits per byte.
+        let blinding_slice = &mut witness_digits[params.blinding_digit_offset()..];
+        let mut blinding_bytes = vec![0u8; blinding_slice.len().div_ceil(2)];
+        local_rng.fill_bytes(&mut blinding_bytes);
+        for (i, dst) in blinding_slice.iter_mut().enumerate() {
+            let byte = blinding_bytes[i / 2];
             let nibble = if i % 2 == 0 { byte & 0x0f } else { byte >> 4 };
             *dst = (nibble as i8) - 8;
         }
         {
             use zeroize::Zeroize;
-            salt_bytes.zeroize();
+            blinding_bytes.zeroize();
         }
 
         // 4. Compute t_p = A_p s_p and hidden cross-term L r_p = stride_0(A_{p,extra} r_p).
@@ -282,7 +282,7 @@ where
             .apply_a_p_i8(&witness_digits)
             .map_err(|e| ZkError::Whiteout(Box::new(e)))?;
         let cross_term_image = setup
-            .apply_l_i8(&witness_digits[params.salt_digit_offset()..])
+            .apply_l_i8(&witness_digits[params.blinding_digit_offset()..])
             .map_err(|e| ZkError::Whiteout(Box::new(e)))?;
 
         // 5. Compress t_p through the 2-level binary Ajtai chain -> 16-element PadPayload.

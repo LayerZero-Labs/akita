@@ -99,17 +99,17 @@ pub struct GroupCommitPhaseParams {
     /// Clear schedules carry width 0, which text formats omit so clear JSON
     /// catalog rows keep their exact bytes.
     #[serde(default)]
-    pub randomness_columns: usize,
+    pub blinding_cols: usize,
 }
 
-/// Text formats omit `randomness_columns` when zero so clear JSON catalog rows
+/// Text formats omit `blinding_cols` when zero so clear JSON catalog rows
 /// keep their bytes. Binary formats such as postcard always carry it.
 impl serde::Serialize for GroupCommitPhaseParams {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeStruct;
 
         let omit_unset = serializer.is_human_readable();
-        let field_count = if omit_unset && self.randomness_columns == 0 {
+        let field_count = if omit_unset && self.blinding_cols == 0 {
             6
         } else {
             7
@@ -121,10 +121,10 @@ impl serde::Serialize for GroupCommitPhaseParams {
         state.serialize_field("outer_slice_count", &self.outer_slice_count)?;
         state.serialize_field("inner", &self.inner)?;
         state.serialize_field("outer", &self.outer)?;
-        if omit_unset && self.randomness_columns == 0 {
-            state.skip_field("randomness_columns")?;
+        if omit_unset && self.blinding_cols == 0 {
+            state.skip_field("blinding_cols")?;
         } else {
-            state.serialize_field("randomness_columns", &self.randomness_columns)?;
+            state.serialize_field("blinding_cols", &self.blinding_cols)?;
         }
         state.end()
     }
@@ -175,7 +175,7 @@ impl GroupCommitPhaseParams {
                 ),
                 params.outer().matrix,
             ),
-            randomness_columns: params.own_group().profile.randomness_columns,
+            blinding_cols: params.own_group().profile.blinding_cols,
         }
     }
 
@@ -217,7 +217,7 @@ impl GroupCommitPhaseParams {
             self.inner.matrix.ring_dimension(),
             self.outer.matrix.ring_dimension(),
         )?
-        .with_randomness_columns(self.randomness_columns)
+        .with_blinding_cols(self.blinding_cols)
     }
 
     /// Compression chain of this group's complete stacked B image.
@@ -274,9 +274,9 @@ impl GroupCommitPhaseParams {
         self.outer_slice_count.append_descriptor_bytes(bytes);
         self.inner.append_descriptor_bytes(bytes);
         self.outer.append_descriptor_bytes(bytes);
-        if self.randomness_columns != 0 {
+        if self.blinding_cols != 0 {
             bytes.push(0x52);
-            push_usize(bytes, self.randomness_columns);
+            push_usize(bytes, self.blinding_cols);
         }
     }
 

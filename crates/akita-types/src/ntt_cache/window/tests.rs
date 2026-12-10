@@ -35,7 +35,7 @@ fn identity_keeps_a_b_and_pad_hidden_row_separate() {
         ring_d: D,
         rank: 3,
         message_columns: 4,
-        randomness_columns: 3,
+        blinding_cols: 3,
         hidden: HiddenRows::StrideZero(1),
     };
     let first =

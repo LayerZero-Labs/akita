@@ -595,15 +595,15 @@ pub(crate) enum SignedCommitSource {
 }
 
 fn level_produces_secret_witness(params: &CommittedGroupParams) -> bool {
-    params.open_randomness_columns != 0
-        || params.own_group().profile.randomness_columns != 0
+    params.eval_blinding_cols != 0
+        || params.own_group().profile.blinding_cols != 0
         || params
             .precommitted_groups()
             .iter()
-            .any(|group| group.profile.randomness_columns != 0)
+            .any(|group| group.profile.blinding_cols != 0)
         || params
             .setup_prefix()
-            .is_some_and(|group| group.profile.randomness_columns != 0)
+            .is_some_and(|group| group.profile.blinding_cols != 0)
 }
 
 fn recursive_commit_source(

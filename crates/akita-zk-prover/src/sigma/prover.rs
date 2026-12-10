@@ -403,9 +403,10 @@ where
             #[cfg_attr(feature = "parallel", allow(unused_mut))]
             let mut quadratic_terms = || -> Result<_, AkitaError> {
                 let start = Instant::now();
-                let y_salt = &y_full[layout.pad_offset + pad_setup.params().salt_digit_offset()..];
+                let y_blinding =
+                    &y_full[layout.pad_offset + pad_setup.params().blinding_digit_offset()..];
                 let l_y_ring = CyclotomicRing::<E, CHALLENGE_RING_DIM>::from_coefficients(
-                    pad_setup.apply_l_i32(y_salt)?,
+                    pad_setup.apply_l_i32(y_blinding)?,
                 );
                 let residual_mle_y = SecretRing(match (residual_setup, residual_commitment) {
                     (Some(a_setup), Some(a_cm)) => eval_residual_mle_r64_i32(
@@ -661,9 +662,10 @@ where
                 for k in 0..QUOTIENT_THETA_LEN {
                     reduced_lhs[k] -= theta[k];
                 }
-                let z_salt = &z[layout.pad_offset + pad_setup.params().salt_digit_offset()..];
+                let z_blinding =
+                    &z[layout.pad_offset + pad_setup.params().blinding_digit_offset()..];
                 let l_z = CyclotomicRing::<E, CHALLENGE_RING_DIM>::from_coefficients(
-                    pad_setup.apply_l_i32(z_salt)?,
+                    pad_setup.apply_l_i32(z_blinding)?,
                 );
                 let lam_z = eval_lambda_tot_r64(&quadratic, residual_mle_z.0, &pads_z);
                 let c_sq = c_ring * c_ring;
