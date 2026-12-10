@@ -2,6 +2,16 @@ use crate::opaque::RecursiveWitnessFlat;
 use akita_error::{checked, AkitaError};
 use akita_types::pack_tensor_base_lift_i8_digits;
 use jolt_field::{ExtField, Field};
+#[cfg(feature = "parallel")]
+use rayon::prelude::*;
+
+/// Keep the short witnesses of the deep fold levels on one serial pass,
+/// without Rayon scheduling.
+#[cfg(feature = "parallel")]
+const PARALLEL_TENSOR_PACK_THRESHOLD: usize = 1 << 16;
+/// Output rings packed by one parallel task of [`tensor_pack_digits`].
+#[cfg(feature = "parallel")]
+const TENSOR_PACK_RINGS_PER_TASK: usize = 64;
 
 fn tensor_extension_split<F, E>(context: &'static str) -> Result<(usize, usize), AkitaError>
 where
@@ -29,9 +39,63 @@ where
     E: ExtField<F>,
 {
     let (_split_bits, width) = tensor_extension_split::<F, E>("packing")?;
-    let packed = pack_tensor_base_lift_i8_digits::<D>(logical_w.digits(), E::DEGREE, width)?;
+    let packed = tensor_pack_digits::<D>(logical_w, E::DEGREE, width)?;
     RecursiveWitnessFlat::from_tensor_packed_i8_digits(packed, logical_w.live_coeff_len())?
         .align_for_commitment_ring_dim(D)
+}
+
+/// [`pack_tensor_base_lift_i8_digits`] over the digits of `logical_w`, by
+/// independent runs of whole output rings when the table is long.
+///
+/// At full width one output ring reads exactly `D` consecutive digits and no
+/// other ring reads them, so packing a run of whole rings by itself gives the
+/// same coefficients as packing the whole table. Only the last run may end in
+/// a partial ring, which is zero-filled exactly as in the single pass.
+fn tensor_pack_digits<const D: usize>(
+    logical_w: &RecursiveWitnessFlat,
+    extension_degree: usize,
+    width: usize,
+) -> Result<Vec<i8>, AkitaError> {
+    #[cfg(feature = "parallel")]
+    {
+        let digits = logical_w.packed_digits().view();
+        let len = digits.len();
+        let task_digits = D.saturating_mul(TENSOR_PACK_RINGS_PER_TASK);
+        if extension_degree > 1
+            && width == extension_degree
+            && D != 0
+            && D.is_multiple_of(2 * extension_degree)
+            && len.is_multiple_of(width)
+            && len >= PARALLEL_TENSOR_PACK_THRESHOLD
+            && len > task_digits
+        {
+            let output_len = checked::product([len.div_ceil(D), D]).ok_or_else(|| {
+                AkitaError::InvalidInput("tensor packed witness length overflow".to_string())
+            })?;
+            let mut packed = vec![0i8; output_len];
+            packed
+                .par_chunks_mut(task_digits)
+                .enumerate()
+                .try_for_each(|(task, output)| -> Result<(), AkitaError> {
+                    let start = task * task_digits;
+                    let end = (start + task_digits).min(len);
+                    let run = pack_tensor_base_lift_i8_digits::<D>(
+                        digits.slice(start..end)?.iter(),
+                        extension_degree,
+                        width,
+                    )?;
+                    if run.len() != output.len() {
+                        return Err(AkitaError::Internal(
+                            "tensor pack run differs from its output rings".into(),
+                        ));
+                    }
+                    output.copy_from_slice(&run);
+                    Ok(())
+                })?;
+            return Ok(packed);
+        }
+    }
+    pack_tensor_base_lift_i8_digits::<D>(logical_w.digits(), extension_degree, width)
 }
 
 #[cfg(test)]
@@ -95,5 +159,99 @@ mod tests {
             positive,
         )
         .unwrap();
+    }
+
+    /// The full-width layout written one ring at a time from its definition.
+    fn tensor_pack_reference<const D: usize>(digits: &[i8], degree: usize) -> Vec<i8> {
+        let step = D / (2 * degree);
+        let mut packed = vec![0i8; digits.len().div_ceil(D) * D];
+        for (ring, source) in packed.chunks_mut(D).zip(digits.chunks(D)) {
+            for (slot, coordinates) in source.chunks(degree).enumerate() {
+                let lower = slot < step;
+                let shift = if lower { slot } else { slot - step + D / 2 };
+                ring[shift] += coordinates[0];
+                for (j, &coordinate) in coordinates.iter().enumerate().skip(1) {
+                    ring[shift + j * step] += coordinate;
+                    if lower {
+                        ring[shift + D - j * step] -= coordinate;
+                    } else {
+                        ring[shift - j * step] += coordinate;
+                    }
+                }
+            }
+        }
+        packed
+    }
+
+    const PACK_D: usize = 64;
+    const PACK_GUARD: usize = 1 << 16;
+    const PACK_TASK: usize = 64 * PACK_D;
+
+    #[test]
+    fn tensor_pack_runs_match_ring_by_ring_reference() {
+        #[cfg(feature = "parallel")]
+        {
+            assert_eq!(PACK_GUARD, PARALLEL_TENSOR_PACK_THRESHOLD);
+            assert_eq!(PACK_TASK, PACK_D * TENSOR_PACK_RINGS_PER_TASK);
+        }
+        for degree in [2usize, 4, 8] {
+            let lengths = [
+                0,
+                degree,
+                PACK_D,
+                PACK_D + degree,
+                PACK_TASK,
+                PACK_TASK + degree,
+                PACK_GUARD - PACK_D,
+                PACK_GUARD - degree,
+                PACK_GUARD,
+                PACK_GUARD + degree,
+                PACK_GUARD + PACK_D,
+                PACK_GUARD + 3 * PACK_TASK + 5 * PACK_D + degree,
+            ];
+            for len in lengths {
+                let digits: Vec<i8> = (0..len)
+                    .map(|index| ((index * 7 + index / 5) % 7) as i8 - 3)
+                    .collect();
+                let witness = RecursiveWitnessFlat::from_i8_digits(digits.clone());
+
+                let packed = tensor_pack_digits::<PACK_D>(&witness, degree, degree).unwrap();
+
+                assert_eq!(
+                    packed,
+                    tensor_pack_reference::<PACK_D>(&digits, degree),
+                    "degree {degree}, {len} digits"
+                );
+                assert_eq!(
+                    packed,
+                    pack_tensor_base_lift_i8_digits::<PACK_D>(
+                        digits.iter().copied(),
+                        degree,
+                        degree,
+                    )
+                    .unwrap(),
+                    "degree {degree}, {len} digits"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn tensor_pack_runs_report_single_pass_errors() {
+        let len = PACK_GUARD + 3 * PACK_TASK;
+        let mut overflowing = vec![0i8; len];
+        overflowing[len - PACK_D..].fill(i8::MAX);
+        let ragged = vec![1i8; len + 1];
+        for digits in [overflowing, ragged] {
+            let witness = RecursiveWitnessFlat::from_i8_digits(digits.clone());
+
+            let packed = tensor_pack_digits::<PACK_D>(&witness, 4, 4);
+
+            assert!(packed.is_err());
+            assert_eq!(
+                packed,
+                pack_tensor_base_lift_i8_digits::<PACK_D>(digits.iter().copied(), 4, 4)
+            );
+        }
     }
 }
