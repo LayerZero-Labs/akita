@@ -338,7 +338,7 @@ impl RecursiveCandidateContext<'_, '_> {
             request.policy.claim_ext_degree,
             d_a,
             self.search.current_witness_len.trailing_zeros() as usize,
-            false,
+            request.masking.opens_residual(),
         );
         if source_encoding.validate(d_a).is_err() {
             return Ok(Vec::new());

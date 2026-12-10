@@ -9,7 +9,7 @@ fn fixture() -> AkitaZkScheduleManifest {
         required_stream_len: 262_144,
         tail_digest: [4; 32],
     };
-    AkitaZkScheduleManifest::new(
+    AkitaZkScheduleManifest::new::<crate::Q128Profile>(
         [5; 32],
         &[6; 32].into(),
         AkitaZkConfig::DEFAULT,
@@ -22,7 +22,7 @@ fn fixture() -> AkitaZkScheduleManifest {
 }
 
 fn decode(bytes: &[u8]) -> Result<AkitaZkScheduleManifest, AkitaError> {
-    AkitaZkScheduleManifest::from_artifact_bytes(
+    AkitaZkScheduleManifest::from_artifact_bytes::<crate::Q128Profile>(
         bytes,
         &[6; 32].into(),
         [5; 32],
@@ -36,28 +36,34 @@ fn canonical_roundtrip_and_setup_binding() {
     let bytes = original.to_artifact_bytes().unwrap();
     assert_eq!(&bytes[..8], b"AKZKMD01");
     assert_eq!(decode(&bytes).unwrap(), original);
-    assert!(AkitaZkScheduleManifest::from_artifact_bytes(
-        &bytes,
-        &[42; 32].into(),
-        [5; 32],
-        AkitaZkConfig::DEFAULT,
-    )
-    .is_err());
-    assert!(AkitaZkScheduleManifest::from_artifact_bytes(
-        &bytes,
-        &[6; 32].into(),
-        [42; 32],
-        AkitaZkConfig::DEFAULT,
-    )
-    .is_err());
+    assert!(
+        AkitaZkScheduleManifest::from_artifact_bytes::<crate::Q128Profile>(
+            &bytes,
+            &[42; 32].into(),
+            [5; 32],
+            AkitaZkConfig::DEFAULT,
+        )
+        .is_err()
+    );
+    assert!(
+        AkitaZkScheduleManifest::from_artifact_bytes::<crate::Q128Profile>(
+            &bytes,
+            &[6; 32].into(),
+            [42; 32],
+            AkitaZkConfig::DEFAULT,
+        )
+        .is_err()
+    );
     let other_config = AkitaZkConfig::new(2, 8, 80, 256).unwrap();
-    assert!(AkitaZkScheduleManifest::from_artifact_bytes(
-        &bytes,
-        &[6; 32].into(),
-        [5; 32],
-        other_config,
-    )
-    .is_err());
+    assert!(
+        AkitaZkScheduleManifest::from_artifact_bytes::<crate::Q128Profile>(
+            &bytes,
+            &[6; 32].into(),
+            [5; 32],
+            other_config,
+        )
+        .is_err()
+    );
 }
 
 #[test]
@@ -96,4 +102,20 @@ fn rejects_unknown_fields_and_noncanonical_catalog_or_tail_order() {
     assert!(decode(&reordered).is_err());
     reordered[start + TAIL_BYTES..].copy_from_slice(&bytes[start + TAIL_BYTES..]);
     assert!(decode(&reordered).is_err());
+}
+
+#[test]
+fn q64_manifest_requires_the_expected_claim_profile() {
+    let mut manifest = fixture();
+    manifest.modulus_profile = SisModulusProfileId::Q64Offset59;
+    let bytes = manifest.to_artifact_bytes().unwrap();
+    assert!(decode(&bytes).is_err());
+    let decoded = AkitaZkScheduleManifest::from_artifact_bytes::<crate::Q64Ext2Profile>(
+        &bytes,
+        &[6; 32].into(),
+        [5; 32],
+        AkitaZkConfig::DEFAULT,
+    )
+    .unwrap();
+    assert_eq!(decoded, manifest);
 }

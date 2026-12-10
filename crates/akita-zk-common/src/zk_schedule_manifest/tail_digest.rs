@@ -92,8 +92,8 @@ fn push_sis_key(bytes: &mut Vec<u8>, key: SisL2TableKey) {
 }
 
 fn push_projection(bytes: &mut Vec<u8>, plan: ProjectionPlan) {
-    // The canonical ProjectionPlan serde representation encodes these four
-    // inputs. They fully determine its exact-rational certificate.
+    // Bind the characteristic used for the integer lift and the topology search.
+    bytes.extend(plan.modulus().to_le_bytes());
     bytes.extend(plan.nu_z().to_le_bytes());
     bytes.extend(plan.h_z_bound().to_le_bytes());
     bytes.extend(plan.z_abs_cap().to_le_bytes());

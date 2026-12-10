@@ -298,6 +298,7 @@ pub(super) fn find_schedule(
         0,
         selected.folds.to_vec(),
         selected.terminal.as_ref().clone(),
+        None,
     )?;
     if selected_descriptor != planned.schedule.canonical_descriptor_bytes() {
         return Err(AkitaError::InvalidSetup(

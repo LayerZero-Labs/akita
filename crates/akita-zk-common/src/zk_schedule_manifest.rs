@@ -86,7 +86,7 @@ pub struct AkitaZkScheduleManifest {
 
 impl AkitaZkScheduleManifest {
     /// Populate the envelope and canonicalize the supplied tails.
-    pub fn new(
+    pub fn new<P: crate::AkitaZkProfile>(
         policy_digest: [u8; 32],
         setup_seed: &AkitaSetupSeed,
         zk_config: AkitaZkConfig,
@@ -102,7 +102,7 @@ impl AkitaZkScheduleManifest {
             policy_digest,
             setup_seed_digest: seed_digest(setup_seed)?,
             matrix_map_version: MATRIX_MAP_VERSION,
-            modulus_profile: SisModulusProfileId::Q128Offset6A23801F,
+            modulus_profile: P::MODULUS_PROFILE,
             zk_config,
             opening_catalogs,
             completion_z31_digest,
@@ -125,7 +125,10 @@ impl AkitaZkScheduleManifest {
             || self.version != VERSION
             || self.protocol_epoch != AKITA_INSTANCE_DESCRIPTOR_VERSION
             || self.matrix_map_version != MATRIX_MAP_VERSION
-            || self.modulus_profile != SisModulusProfileId::Q128Offset6A23801F
+            || !matches!(
+                self.modulus_profile,
+                SisModulusProfileId::Q128Offset6A23801F | SisModulusProfileId::Q64Offset59
+            )
         {
             return Err(invalid("unsupported envelope"));
         }
@@ -209,7 +212,7 @@ impl AkitaZkScheduleManifest {
     }
 
     /// Decode a canonical artifact bound to the supplied setup, policy and ZK configuration.
-    pub fn from_artifact_bytes(
+    pub fn from_artifact_bytes<P: crate::AkitaZkProfile>(
         bytes: &[u8],
         expected_seed: &AkitaSetupSeed,
         expected_policy_digest: [u8; 32],
@@ -231,7 +234,7 @@ impl AkitaZkScheduleManifest {
             || version != VERSION
             || protocol_epoch != AKITA_INSTANCE_DESCRIPTOR_VERSION
             || matrix_map_version != MATRIX_MAP_VERSION
-            || modulus_profile != SisModulusProfileId::Q128Offset6A23801F
+            || modulus_profile != P::MODULUS_PROFILE
         {
             return Err(invalid("unsupported envelope"));
         }

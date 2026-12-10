@@ -4,7 +4,7 @@ use akita_error::AkitaError;
 use akita_projection::{Projection, TransposeEvaluator};
 use akita_zk_common::sumcheck::*;
 use alloc::{format, vec, vec::Vec};
-use jolt_field::{CanonicalEncoding, Field};
+use jolt_field::Field;
 use jolt_transcript::FieldTranscript;
 use jolt_transcript::ProverTranscript;
 #[cfg(feature = "parallel")]

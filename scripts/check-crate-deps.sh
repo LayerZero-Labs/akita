@@ -1,7 +1,18 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-pkg="${1:?usage: scripts/check-crate-deps.sh <package> [forbidden-package ...]}"
+# With no package argument, run every built-in dependency policy.
+if [[ $# -eq 0 ]]; then
+  for pkg in akita-error akita-projection akita-params akita-sis-estimator \
+    akita-verifier akita-types akita-prover akita-cpu-backend akita-config \
+    akita-schedules akita-planner akita-setup akita-zk-common akita-zk-verifier \
+    akita-zk-prover akita-zk; do
+    "$0" "$pkg"
+  done
+  exit 0
+fi
+
+pkg="$1"
 shift
 
 metadata="$(cargo metadata --format-version 1 --no-deps)"

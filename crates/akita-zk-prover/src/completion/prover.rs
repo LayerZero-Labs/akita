@@ -2,15 +2,38 @@ use super::*;
 #[cfg(feature = "parallel")]
 use rayon::prelude::*;
 
+/// Apply a base-linear map to each coordinate of an extension-valued covector.
+fn apply_base_adjoint<B: Field, E: ExtField<B>>(
+    weights: &[E],
+    mut apply: impl FnMut(&[B]) -> Result<Vec<B>, AkitaError>,
+) -> Result<Vec<E>, AkitaError> {
+    let coordinates = (0..E::DEGREE)
+        .map(|k| {
+            let base: Vec<_> = weights.iter().map(|w| w.base_coefficient(k)).collect();
+            apply(&base)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok((0..coordinates[0].len())
+        .map(|i| E::from_base_fn(|k| coordinates[k][i]))
+        .collect())
+}
+
 /// `(layout.n_z, layout.n_aux)` from [`AffineBatchWeights`].
 #[allow(clippy::too_many_arguments)]
-pub fn build_prover_linear_weights<F: Field + CanonicalEncoding>(
+pub fn build_prover_linear_weights<
+    B: Field + CanonicalEncoding,
+    F: ExtField<B>,
+    const D: usize,
+    const D1: usize,
+    const D2: usize,
+    const N: usize,
+>(
     batch: &AffineBatchWeights<F>,
     layout: &SigmaWitnessLayout,
-    pad_setup: &PadCommitmentSetup<F>,
-    anchor_setup: Option<&ResidualAnchorSetup<F>>,
-    anchor_cm: Option<&ResidualAnchorCommitment<F>>,
-    first_msg_setup: &FirstMessageCommitSetup<F>,
+    pad_setup: &PadCommitmentSetup<B, F, D1, D2, N>,
+    anchor_setup: Option<&ResidualAnchorSetup<B, D1, D2, N>>,
+    anchor_cm: Option<&ResidualAnchorCommitment<B, F>>,
+    first_msg_setup: &FirstMessageCommitSetup<B, D, D1, D2, N>,
     quadratic: &CompiledResidualQuadratic<F>,
     challenge: &SparseChallenge,
 ) -> Result<(Vec<F>, Vec<F>), AkitaError> {
@@ -38,7 +61,7 @@ pub fn build_prover_linear_weights<F: Field + CanonicalEncoding>(
                 let mut column_basis = vec![F::zero(); block_w_len * rank];
                 for row in 0..rank {
                     basis[row * d..][..d].copy_from_slice(&eq_lo);
-                    let image = a_setup.eval_a_a_transpose(&basis)?;
+                    let image = apply_base_adjoint(&basis, |w| a_setup.eval_a_a_transpose(w))?;
                     for (column, value) in column_basis.chunks_exact_mut(rank).zip(image) {
                         column[row] = value;
                     }
@@ -73,7 +96,7 @@ pub fn build_prover_linear_weights<F: Field + CanonicalEncoding>(
                     .enumerate()
                     .try_for_each(fill_block)?;
                 let w_fb = &batch.eta_w[rows.fb_start..rows.fb_start + layout.f_b_len];
-                let b_t = a_setup.eval_b_a_transpose(w_fb)?;
+                let b_t = apply_base_adjoint(w_fb, |w| a_setup.eval_b_a_transpose(w))?;
                 for (dst, &val) in anchor_dst[layout.t_hat_a_offset..layout.pad_offset]
                     .iter_mut()
                     .zip(b_t.iter())
@@ -97,15 +120,23 @@ pub fn build_prover_linear_weights<F: Field + CanonicalEncoding>(
         let mut build_pad = move || -> Result<(), AkitaError> {
             // 2. Pad A_p^T and -w_lift * L^T(alpha_pows).
             let w_fp = &batch.eta_w[rows.fp_start..rows.fp_start + layout.f_p_len];
-            let ap_t = pad_setup.eval_a_p_transpose(w_fp)?;
+            let ap_t = apply_base_adjoint(w_fp, |w| pad_setup.eval_a_p_transpose(w))?;
             z_p_slice.copy_from_slice(&ap_t);
 
             let l_weights: [F; CHALLENGE_RING_DIM] =
                 core::array::from_fn(|t| -(batch.w_lift * batch.alpha_pows.coefficients()[t]));
-            let l_t = pad_setup.eval_l_transpose(&l_weights)?;
-            let salt_off = pad_setup.params().salt_digit_offset();
-            for (dst, &val) in z_p_slice[salt_off..].iter_mut().zip(l_t.iter()) {
-                *dst += val;
+            for k in 0..F::DEGREE {
+                let u = F::from_base_fn(|i| if i == k { B::one() } else { B::zero() });
+                let l_t = apply_base_adjoint(&l_weights, |w| {
+                    pad_setup
+                        .eval_l_transpose(k, w.try_into().map_err(|_| AkitaError::InvalidProof)?)
+                })?;
+                for (dst, val) in z_p_slice[pad_setup.params().salt_digit_offset()..]
+                    .iter_mut()
+                    .zip(l_t)
+                {
+                    *dst += val * u;
+                }
             }
 
             // 3. Lambda_tot(z) lift weights (-c * Lambda_tot(z) at alpha_eval).
@@ -116,15 +147,13 @@ pub fn build_prover_linear_weights<F: Field + CanonicalEncoding>(
                 z_p_slice,
             );
             // Mask g(z_p):
-            let radix = F::from_u64(16);
+            let powers = pad_setup.radix_weights();
             {
-                let mut power = F::one();
-                for h in 0..PAD_DIGITS_PER_SCALAR {
+                for (h, &power) in powers.iter().enumerate() {
                     for t in 0..CHALLENGE_RING_DIM {
                         let idx = pad_setup.params().mask_g_scalar_offset(h, t);
                         z_p_slice[idx] += power * batch.w_lam_r64.coefficients()[t];
                     }
-                    power *= radix;
                 }
             }
             // Scalarity rows: (-c) * scal_mult[op] * P_{op}(z_p):
@@ -132,14 +161,12 @@ pub fn build_prover_linear_weights<F: Field + CanonicalEncoding>(
             let neg_c = CyclotomicRing::from_coefficients(c_ring.coefficients().map(|v| -v));
             for (op_idx, scal_mult) in quadratic.scalarity_multipliers.iter().enumerate() {
                 let adj = r64_eval_adjoint_weights(neg_c * *scal_mult, batch.alpha_pows);
-                let mut power = F::one();
-                for h in 0..PAD_DIGITS_PER_SCALAR {
+                for (h, &power) in powers.iter().enumerate() {
                     let scale = batch.w_lift * power;
                     for (t, &weight) in adj.iter().enumerate() {
                         let idx = pad_setup.params().const_op_scalar_offset(op_idx, h, t);
                         z_p_slice[idx] += scale * weight;
                     }
-                    power *= radix;
                 }
             }
             // Product Row U on const_ops:
@@ -147,14 +174,12 @@ pub fn build_prover_linear_weights<F: Field + CanonicalEncoding>(
                 if op_scale.is_zero() {
                     continue;
                 }
-                let mut power = F::one();
-                for h in 0..PAD_DIGITS_PER_SCALAR {
+                for (h, &power) in powers.iter().enumerate() {
                     let scale = op_scale * power;
                     for t in 0..CHALLENGE_RING_DIM {
                         let idx = pad_setup.params().const_op_scalar_offset(op_idx, h, t);
                         z_p_slice[idx] += scale * batch.alpha_pows.coefficients()[t];
                     }
-                    power *= radix;
                 }
             }
             // Product Row W on pads:
@@ -188,9 +213,10 @@ pub fn build_prover_linear_weights<F: Field + CanonicalEncoding>(
         let mut build_first = move || -> Result<(), AkitaError> {
             // --- Group 1 ([aux]) weights ---
             // 1. Bin(V): G_1^T v_weights + A_D^T w_ad.
-            let g1_v = TwoLevelBinaryCompression::<F>::apply_g1_transpose(&batch.v_weights)?;
-            let w_ad = &batch.eta_w[rows.ad_start..rows.ad_start + FIRST_MSG_IMAGE_LEN];
-            let ad_t = first_msg_setup.eval_a_d_transpose(w_ad)?;
+            let g1_v =
+                TwoLevelBinaryCompression::<B, D1, D2, N>::apply_g1_transpose(&batch.v_weights)?;
+            let w_ad = &batch.eta_w[rows.ad_start..rows.ad_start + layout.first_msg_image_len];
+            let ad_t = apply_base_adjoint(w_ad, |w| first_msg_setup.eval_a_d_transpose(w))?;
             for ((dst, &gv), &av) in first_dst[..layout.bin_v_len]
                 .iter_mut()
                 .zip(g1_v.iter())
@@ -200,8 +226,9 @@ pub fn build_prover_linear_weights<F: Field + CanonicalEncoding>(
             }
 
             // 2. Bin(theta): G_1^T theta_weights.
-            let g1_theta =
-                TwoLevelBinaryCompression::<F>::apply_g1_transpose(&batch.theta_weights)?;
+            let g1_theta = TwoLevelBinaryCompression::<B, D1, D2, N>::apply_g1_transpose(
+                &batch.theta_weights,
+            )?;
             for (dst, &val) in first_dst[layout.bin_theta_offset..]
                 .iter_mut()
                 .zip(g1_theta.iter())
@@ -212,7 +239,7 @@ pub fn build_prover_linear_weights<F: Field + CanonicalEncoding>(
             Ok(())
         };
         // Fill the two digit segments of each compression chain.
-        let fill_chain = |comp: &TwoLevelBinaryCompression<F>,
+        let fill_chain = |comp: &TwoLevelBinaryCompression<B, D1, D2, N>,
                           dst: &mut [F],
                           xi1_g1_w: &[F],
                           l1_start: usize,
@@ -220,12 +247,16 @@ pub fn build_prover_linear_weights<F: Field + CanonicalEncoding>(
          -> Result<(), AkitaError> {
             let xi1_len = comp.xi1_len();
             let xi2_len = comp.xi2_len();
-            let g1_xi1 = TwoLevelBinaryCompression::<F>::apply_g1_transpose(xi1_g1_w)?;
-            let w_l1: [F; COMPRESSION_D1] = core::array::from_fn(|i| batch.eta_w[l1_start + i]);
-            let w_l2: [F; COMPRESSION_D2] = core::array::from_fn(|i| batch.eta_w[l2_start + i]);
-            let k1_t = comp.apply_k1_transpose(&w_l1)?;
-            let g1_l1 = TwoLevelBinaryCompression::<F>::apply_g1_transpose(&w_l1)?;
-            let k2_t = comp.apply_k2_transpose(&w_l2)?;
+            let g1_xi1 = TwoLevelBinaryCompression::<B, D1, D2, N>::apply_g1_transpose(xi1_g1_w)?;
+            let w_l1: [F; D1] = core::array::from_fn(|i| batch.eta_w[l1_start + i]);
+            let w_l2: [F; D2] = core::array::from_fn(|i| batch.eta_w[l2_start + i]);
+            let k1_t = apply_base_adjoint(&w_l1, |w| {
+                comp.apply_k1_transpose(w.try_into().map_err(|_| AkitaError::InvalidProof)?)
+            })?;
+            let g1_l1 = TwoLevelBinaryCompression::<B, D1, D2, N>::apply_g1_transpose(&w_l1)?;
+            let k2_t = apply_base_adjoint(&w_l2, |w| {
+                comp.apply_k2_transpose(w.try_into().map_err(|_| AkitaError::InvalidProof)?)
+            })?;
 
             for ((dst, &g), &k1) in dst[..xi1_len]
                 .iter_mut()
@@ -312,13 +343,22 @@ pub struct CompletionTimingsNs {
 /// Execute the prover side of Whiteout's unexpanded two-group clear completion
 /// (Section 4.3) in the exact Fiat-Shamir transcript order.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
-pub fn prove_completion<F, T, Pcs>(
-    sigma_out: &SigmaProverOutput<F>,
-    pad_setup: &PadCommitmentSetup<F>,
-    pad_cm_payload: &[F],
-    anchor_setup: Option<&ResidualAnchorSetup<F>>,
-    anchor_cm: Option<&ResidualAnchorCommitment<F>>,
-    first_msg_setup: &FirstMessageCommitSetup<F>,
+pub fn prove_completion<
+    B,
+    F,
+    T,
+    Pcs,
+    const D: usize,
+    const D1: usize,
+    const D2: usize,
+    const N: usize,
+>(
+    sigma_out: &SigmaProverOutput<B, F>,
+    pad_setup: &PadCommitmentSetup<B, F, D1, D2, N>,
+    pad_cm_payload: &[B],
+    anchor_setup: Option<&ResidualAnchorSetup<B, D1, D2, N>>,
+    anchor_cm: Option<&ResidualAnchorCommitment<B, F>>,
+    first_msg_setup: &FirstMessageCommitSetup<B, D, D1, D2, N>,
     layout: &SigmaWitnessLayout,
     params: &SigmaParams,
     pcs: &Pcs,
@@ -331,9 +371,10 @@ pub fn prove_completion<F, T, Pcs>(
     AkitaError,
 >
 where
-    F: Field + CanonicalEncoding + Encoding,
+    B: Field + CanonicalEncoding,
+    F: jolt_field::Unreduced + ExtField<B> + Encoding + 'static,
     T: FieldTranscript<F> + ProverTranscript,
-    Pcs: CompletionPcsProver<F>,
+    Pcs: CompletionPcsProver<B, F>,
 {
     use std::time::Instant;
     let mut timings = CompletionTimingsNs::default();

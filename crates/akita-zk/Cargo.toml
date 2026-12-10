@@ -9,6 +9,7 @@ repository = "https://github.com/LayerZero-Labs/akita"
 readme = "../../README.md"
 
 [dependencies]
+spongefish = { version = "=0.8.0", default-features = false }
 akita-params = { version = "0.1.0", path = "../akita-params" }
 akita-config = { version = "0.1.0", path = "../akita-config", optional = true }
 akita-types = { version = "0.1.0", path = "../akita-types", optional = true }
@@ -43,7 +44,6 @@ rand_core = "0.6"
 rayon = "1.10"
 serde = { version = "1", features = ["derive"] }
 shake = { version = "0.1.0", default-features = false }
-spongefish = { version = "=0.8.0", default-features = false }
 
 zeroize = { version = "1.8", default-features = false, features = ["alloc"] }
 

@@ -18,29 +18,37 @@ use jolt_zk::masking::{CommittedPads, CommittedPadsWith, ZkBackendProver};
 use rand_core::{CryptoRng, RngCore};
 
 #[cfg(feature = "prover")]
-impl<Pcs> ZkBackendProver<AkitaZkField> for AkitaZkBackend<Pcs>
+impl<F, E, Pcs, const D: usize, const D1: usize, const D2: usize, const N: usize> ZkBackendProver<E>
+    for WhiteoutBackend<ProfileSetup<F, E, Pcs, D, D1, D2, N>>
 where
-    Pcs: CompletionPcsProver<AkitaZkField>,
+    F: jolt_field::Field + jolt_field::CanonicalEncoding + spongefish::Encoding,
+    E: akita_zk_common::pad_commit::MatrixWeight<F>
+        + jolt_field::ExtField<F>
+        + jolt_field::Unreduced
+        + spongefish::Encoding
+        + jolt_transcript::ChallengeCodec
+        + 'static,
+    Pcs: CompletionPcsProver<F, E>,
 {
-    type PadOpening = PadOpening<AkitaZkField>;
-    type Witness = AkitaZkResidualWitness<AkitaZkField>;
+    type PadOpening = PadOpening<F, E>;
+    type Witness = AkitaZkResidualWitness<F>;
 
     fn commit_pads<T: Transcript, R: RngCore + CryptoRng>(
         setup: &Self::Setup,
         layout: &PadLayout,
         transcript: &mut T,
         rng: &mut R,
-    ) -> Result<CommittedPadsWith<AkitaZkField, Self>, ZkError>
+    ) -> Result<CommittedPadsWith<E, Self>, ZkError>
     where
         Self: Sized,
     {
         akita_zk_prover::commit_pads(setup.pad_setup(), layout, transcript, rng)
     }
 
-    fn prove<T: FieldTranscript<AkitaZkField> + ProverTranscript, R: RngCore + CryptoRng>(
+    fn prove<T: FieldTranscript<E> + ProverTranscript, R: RngCore + CryptoRng>(
         setup: &Self::Setup,
-        relation: &ResidualRelation<AkitaZkField>,
-        pads: CommittedPads<AkitaZkField, Self::PadOpening>,
+        relation: &ResidualRelation<E>,
+        pads: CommittedPads<E, Self::PadOpening>,
         residual: &Self::ResidualCommitment,
         witness: &Self::Witness,
         transcript: &mut T,
@@ -55,47 +63,63 @@ where
 
 /// Prove a standalone Akita ZK opening against the supplied clear verifier.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
-pub fn prove_standalone_zk_opening<Cfg, B, Pcs, R>(
+pub fn prove_standalone_zk_opening<
+    Cfg,
+    B,
+    Pcs,
+    R,
+    const D: usize,
+    const D1: usize,
+    const D2: usize,
+    const N: usize,
+>(
     domain: &[u8],
     expanded_descriptor: &AkitaSetupDescriptor,
     schedules: &akita_config::TrustedScheduleCatalog<Cfg>,
     verifier: &AkitaVerifier<Cfg>,
     backend: &B,
-    prefixes: &SetupPrefixProverRegistry<AkitaZkField, B::CommitmentHandle>,
-    opening: SelectedProverOpeningData<'_, AkitaZkField, B::CommitmentHandle, AkitaZkField>,
-    statement: GroupBatchStatement<'_, AkitaZkField, AkitaZkField>,
-    evaluations: &[AkitaZkField],
+    prefixes: &SetupPrefixProverRegistry<Cfg::Field, B::CommitmentHandle>,
+    opening: SelectedProverOpeningData<'_, Cfg::ExtField, B::CommitmentHandle, Cfg::Field>,
+    statement: GroupBatchStatement<'_, Cfg::ExtField, Cfg::Field>,
+    evaluations: &[Cfg::ExtField],
     pad_layout: &PadLayout,
-    akita_zk_setup: &AkitaZkSetup<AkitaZkField, Pcs>,
+    akita_zk_setup: &ProfileSetup<Cfg::Field, Cfg::ExtField, Pcs, D, D1, D2, N>,
     basis: BasisMode,
     rng: &mut R,
 ) -> Result<
     (
-        StandaloneZkOpeningProof<AkitaZkField, Pcs::Commitment, Pcs::OpeningProof>,
+        StandaloneZkOpeningProof<Cfg::Field, Pcs::Commitment, Pcs::OpeningProof, Cfg::ExtField>,
         StandaloneZkOpeningTimingsNs,
     ),
     ZkError,
 >
 where
-    Cfg: CommitmentConfig<Field = AkitaZkField, ExtField = AkitaZkField>,
-    AkitaZkField: CanonicalEncoding
+    Cfg: CommitmentConfig,
+    Cfg::Field: CanonicalEncoding
         + AkitaSerialize
         + Unreduced
         + PseudoMersenne
         + Ring
-        + ExtField<AkitaZkField>
-        + Fold
-        + MulBaseUnreduced<AkitaZkField>
+        + spongefish::Encoding
         + 'static,
-    <AkitaZkField as Unreduced>::Wide: From<AkitaZkField> + AdditiveGroup,
-    B: ProverBackend<AkitaZkField, AkitaZkField>
-        + ResidualExportKernel<AkitaZkField, AkitaZkField>
+    Cfg::ExtField: akita_types::FpExtEncoding<Cfg::Field>
+        + ExtField<Cfg::Field>
+        + Unreduced
+        + Fold
+        + MulBaseUnreduced<Cfg::Field>
+        + AkitaSerialize
+        + spongefish::Encoding
+        + akita_zk_common::pad_commit::MatrixWeight<Cfg::Field>
+        + 'static,
+    <Cfg::Field as Unreduced>::Wide: From<Cfg::Field> + AdditiveGroup,
+    B: ProverBackend<Cfg::Field, Cfg::ExtField>
+        + ResidualExportKernel<Cfg::Field, Cfg::ExtField>
         + 'static,
     B::CommitmentHandle: CommitmentHandleMetadata,
-    Pcs: CompletionPcsProver<AkitaZkField>,
+    Pcs: CompletionPcsProver<Cfg::Field, Cfg::ExtField>,
     R: RngCore + CryptoRng,
 {
-    akita_zk_prover::prove_standalone_zk_opening::<Cfg, B, Pcs, R>(
+    akita_zk_prover::prove_standalone_zk_opening::<Cfg, B, Pcs, R, D, D1, D2, N>(
         domain,
         expanded_descriptor,
         schedules,

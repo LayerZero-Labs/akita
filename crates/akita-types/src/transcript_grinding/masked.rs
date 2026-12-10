@@ -77,42 +77,29 @@ impl<F, O> ProofChannel for MaskedProverChannel<'_, F, O> {
     }
 }
 
-/// Cast `value` from `S` to `T`: the pad field and the message's base field
-/// are one field, checked at run time because the channel's methods are
-/// generic over the message field.
-#[cfg(feature = "prover")]
-fn same_field<S: Copy + 'static, T: Copy + 'static>(value: S) -> Result<T, AkitaError> {
-    (&value as &dyn std::any::Any)
-        .downcast_ref::<T>()
-        .copied()
-        .ok_or_else(|| {
-            AkitaError::InvalidSetup("a masked message's field is not the pad field".into())
-        })
-}
-
 #[cfg(feature = "prover")]
 impl<F, P, O> PrivateProofChannel<F> for MaskedProverChannel<'_, P, O>
 where
     F: Field + CanonicalEncoding + 'static,
-    P: Field + 'static,
+    P: ExtField<F>,
 {
     fn exchange_private_extension_group<E: ExtField<F>>(
         &mut self,
         site: ProtocolSiteId,
         values: &mut [E],
     ) -> Result<PadSlots, AkitaError> {
-        let coord_len = values
-            .len()
-            .checked_mul(E::DEGREE)
-            .ok_or_else(|| AkitaError::InvalidSetup("masked message length overflow".into()))?;
-        let mut coordinates = crate::zk::SecretFieldVec::with_capacity(coord_len);
-        for value in values.iter() {
-            for index in 0..E::DEGREE {
-                coordinates.push(same_field::<F, P>(value.base_coefficient(index))?);
-            }
+        // One pad masks the whole claim, including every extension coordinate.
+        if E::DEGREE != P::DEGREE {
+            return Err(AkitaError::InvalidSetup(
+                "masked message and pad degrees differ".into(),
+            ));
         }
-        let (slots, masked) = self.pads.mask(&coordinates)?;
-        drop(coordinates);
+        let mut messages = crate::zk::SecretFieldVec::with_capacity(values.len());
+        for &value in values.iter() {
+            messages.push(P::from_base_fn(|i| value.base_coefficient(i)));
+        }
+        let (slots, masked) = self.pads.mask(&messages)?;
+        drop(messages);
         if slots
             .start
             .checked_add(slots.len)
@@ -122,18 +109,10 @@ where
                 "masked prover channel exceeded its base pad range".into(),
             ));
         }
-        let masked = masked
+        let mut masked = masked
             .into_iter()
-            .map(same_field::<P, F>)
-            .collect::<Result<Vec<F>, AkitaError>>()?;
-        #[expect(
-            clippy::indexing_slicing,
-            reason = "each chunk holds E::DEGREE coordinates and from_base_fn asks for 0..E::DEGREE"
-        )]
-        let mut masked: Vec<E> = masked
-            .chunks_exact(E::DEGREE)
-            .map(|chunk| E::from_base_fn(|index| chunk[index]))
-            .collect();
+            .map(|value| E::from_base_fn(|i| value.base_coefficient(i)))
+            .collect::<Vec<_>>();
         exchange_extension_group::<F, E, _>(self.state, site, &mut masked)?;
         #[cfg(feature = "logging-transcript")]
         akita_transcript::mark_masked(slots.start, slots.len);
@@ -219,7 +198,7 @@ impl<F: Field + CanonicalEncoding, C> PrivateProofChannel<F> for MaskedVerifierC
         values: &mut [E],
     ) -> Result<PadSlots, AkitaError> {
         exchange_extension_group::<F, E, _>(self.state, site, values)?;
-        let slots = self.view.take_ext(values.len(), E::DEGREE);
+        let slots = self.view.take(values.len());
         self.state.guard(slots.map_err(AkitaError::from))
     }
 
@@ -246,6 +225,33 @@ mod tests {
     use super::*;
     use akita_transcript::{new_verifier_channel, FieldAtom};
     use jolt_field::{Prime128Offset6A23801F as F, Zero};
+
+    #[cfg(feature = "prover")]
+    #[test]
+    fn masked_extension_message_consumes_one_extension_pad() {
+        use jolt_field::{Ext2, Prime64Offset59 as Base, Ring};
+        use jolt_zk::masking::PadLayout;
+        type E = Ext2<Base>;
+        let value = E::new(Base::from_u64(3), Base::from_u64(19));
+        let pad = E::new(Base::from_u64(17), Base::from_u64(23));
+        let layout = PadLayout::new(1, 0).unwrap();
+        let mut state = akita_transcript::new_prover_channel(b"masked-q64-ext2");
+        let mut pads = CommittedPads::uncommitted(layout, vec![pad]).unwrap();
+        let site = ProtocolSiteId::default();
+        let slots = PrivateProofChannel::<Base>::exchange_private_extension_group(
+            &mut MaskedProverChannel::new(&mut state, &mut pads),
+            site,
+            &mut [value],
+        )
+        .unwrap();
+        assert_eq!((slots.start, slots.len), (0, 1));
+        pads.finish().unwrap();
+        let mut replay = new_verifier_channel(b"masked-q64-ext2", state.narg_string());
+        let mut received = [E::zero()];
+        akita_transcript::exchange_extension_group::<Base, E, _>(&mut replay, site, &mut received)
+            .unwrap();
+        assert_eq!(received, [value + pad]);
+    }
 
     /// A clear `exchange` on a masked channel would send a private value
     /// unmasked; both roles refuse it before any byte moves.

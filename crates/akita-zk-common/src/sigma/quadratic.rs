@@ -125,11 +125,16 @@ fn compile_affine_row<F: Field>(
     })
 }
 
-impl<F: Field + CanonicalEncoding> CompiledResidualQuadratic<F> {
+impl<F: Field> CompiledResidualQuadratic<F> {
     /// Validate `relation` against `pad_setup` and compile `Q_\mu` from `rho`.
-    pub fn compile(
+    pub fn compile<
+        Base: Field + CanonicalEncoding,
+        const D1: usize,
+        const D2: usize,
+        const N: usize,
+    >(
         relation: &ResidualRelation<F>,
-        pad_setup: &PadCommitmentSetup<F>,
+        pad_setup: &PadCommitmentSetup<Base, F, D1, D2, N>,
         has_anchor: bool,
         rho: &[F],
     ) -> Result<Self, ZkError> {

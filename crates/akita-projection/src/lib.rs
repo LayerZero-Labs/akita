@@ -47,7 +47,7 @@ pub use forward::project_and_l2_sq_i32;
 pub use kernels::Backend;
 pub use plan::{
     CertifiedTopology, HonestCapTier, ProjectionPlan, CAP_MULT_SHIFT, CERTIFIED_SOUNDNESS_BITS,
-    HALF_Q128, MAX_HONEST_ABORT_BITS, MAX_LAYERS, MAX_NU_Z, MIN_NU_Z, Q128_MODULUS, RHO_LB_SHIFT,
-    THREE_LAYER_MIN_NU_Z, TOPOLOGY_2L_4X_43_40, TOPOLOGY_3L_4X_43_43_40,
+    HALF_Q128, MAX_HONEST_ABORT_BITS, MAX_LAYERS, MAX_NU_Z, MIN_NU_Z, Q128_MODULUS, Q64_MODULUS,
+    RHO_LB_SHIFT, THREE_LAYER_MIN_NU_Z, TOPOLOGY_2L_4X_43_40, TOPOLOGY_3L_4X_43_43_40,
 };
 pub use transpose::{eval_transpose_at_point, eval_transpose_slab, TransposeEvaluator};

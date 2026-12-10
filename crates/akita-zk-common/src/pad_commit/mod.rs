@@ -2,8 +2,7 @@
 //! and 2-level negative-binary Ajtai compression (`ImageCompression` / `ImageCompressor`).
 //!
 //! Layout of the pad commitment witness vector `s_p = (dig(p_reg) || const_ops || dig(g) || r_p)`:
-//! - `dig(p_reg)`: balanced base-16 digits (`[-8, 7]`, 32 digits per regular `Fp128`
-//!   pad scalar, stored contiguously and zero-padded to whole `R_{d_p}` ring columns).
+//! - `dig(p_reg)`: balanced base-16 digits (`[-8, 7]`, 32 digits per claim scalar, ordered by base-field coordinate, stored contiguously and zero-padded to whole `R_{d_p}` ring columns).
 //! - `const_ops`: for each scalar product operand pad in `layout.operand_pads`,
 //!   32 stride-aligned `R_64` constant digit polynomials (`64 * 32 = 2048` cells,
 //!   exact multiple of `d_p ∈ {128, 256, 512}`), so `P_x(c(Y^s) · s_p) = c(X) · P_x(s_p)`
@@ -37,7 +36,7 @@ use spongefish::Encoding;
 /// Challenge ring dimension for the zero-constant-term mask `g ∈ R_64` and cross-term `L`.
 pub const CHALLENGE_RING_DIM: usize = 64;
 
-/// Balanced base-16 digits per 128-bit field element (`16^32 = 2^128 > q`).
+/// Balanced radix-16 digits per claim scalar (32 for Q128 or two blocks of 16 for Q64).
 pub const PAD_DIGITS_PER_SCALAR: usize = 32;
 
 /// First-level binary compression ring dimension for `Q128Offset6A23801F`.
@@ -52,7 +51,7 @@ pub const COMPRESSED_PAYLOAD_LEN: usize = COMPRESSION_D2;
 mod adjoint;
 pub use adjoint::{
     eval_ring_mat_transpose, eval_ring_mat_transpose_mle_le, eval_ring_mat_transpose_ntt,
-    RingAdjointKernel,
+    MatrixWeight, RingAdjointKernel,
 };
 mod commitment;
 pub use commitment::AkitaZkPadCommitment;

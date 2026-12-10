@@ -98,6 +98,7 @@ fn assert_selected_grinding_edge_parity(
             challenge_order,
             extension_degree,
             u32::try_from(index).expect("selected fold level fits u32"),
+            schedule.zk.map(|zk| zk.cut_level()),
         )
         .expect("selected edge grinding cost");
         edge_sum.total_nonce_bits = edge_sum

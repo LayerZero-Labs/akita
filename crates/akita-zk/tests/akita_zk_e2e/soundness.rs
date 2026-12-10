@@ -1,4 +1,5 @@
 use super::*;
+use akita_zk::Q128Profile;
 
 #[test]
 fn tampering_soundness_every_check_rejects() {
@@ -6,7 +7,13 @@ fn tampering_soundness_every_check_rejects() {
         let mut layout = PadLayout::new(6, 2).unwrap();
         layout.operand_pads = vec![PadIndex(0), PadIndex(2)];
 
-        let params = PadCommitmentParams::new(256, 3, &layout).unwrap();
+        let params = PadCommitmentParams::new(
+            akita_params::SisModulusProfileId::Q128Offset6A23801F,
+            256,
+            3,
+            &layout,
+        )
+        .unwrap();
         let v_len = SigmaWitnessLayout::required_v_len(None, &params).unwrap();
         let required = required_zk_shared_matrix_elements(None, &params, v_len).unwrap();
         let expanded =
@@ -18,16 +25,17 @@ fn tampering_soundness_every_check_rejects() {
         )
         .unwrap();
         let first_msg =
-            FirstMessageCommitSetup::from_expanded(Arc::clone(&expanded), v_len).unwrap();
+            FirstMessageCommitSetup::<_>::from_expanded(Arc::clone(&expanded), v_len).unwrap();
         let wit_layout = SigmaWitnessLayout::compute(None, &pad_setup_p, &first_msg).unwrap();
         let s_priv_l2_sq = (wit_layout.n_priv as u128) * 64;
         let sigma_params =
-            SigmaParams::from_bounds(wit_layout.n_priv, s_priv_l2_sq, 0, 0, 16.0).unwrap();
+            SigmaParams::from_bounds::<Q128Profile>(wit_layout.n_priv, s_priv_l2_sq, 0, 0, 16.0)
+                .unwrap();
         let nu_z = sigma_params.projection_plan.nu_z() as usize;
         let nu_aux = wit_layout.nu_aux;
 
         let harness = RealAkitaCompletionHarness::cached(nu_z, nu_aux);
-        let prover_setup = AkitaZkSetup::new(
+        let prover_setup = AkitaZkSetup::<Q128Profile, _>::new(
             pad_setup_p,
             None,
             sigma_params.clone(),
@@ -40,7 +48,7 @@ fn tampering_soundness_every_check_rejects() {
             layout.operand_pads.clone(),
         )
         .unwrap();
-        let verifier_setup = AkitaZkSetup::new(
+        let verifier_setup = AkitaZkSetup::<Q128Profile, _>::new(
             pad_setup_v,
             None,
             sigma_params.clone(),
@@ -51,12 +59,17 @@ fn tampering_soundness_every_check_rejects() {
         let mut rng = ChaCha20Rng::from_seed([0x73u8; 32]);
         let domain = b"akita-zk-tampering-suite";
         let mut p_tr = new_prover_channel(domain);
-        let (mut pads, pad_cm) =
-            AkitaZkBackend::commit_pads(&prover_setup, &layout, &mut p_tr, &mut rng).unwrap();
+        let (mut pads, pad_cm) = AkitaZkBackend::<Q128Profile, _>::commit_pads(
+            &prover_setup,
+            &layout,
+            &mut p_tr,
+            &mut rng,
+        )
+        .unwrap();
         let saved_pads = pads.pads().to_vec();
         let relation = build_pad_only_relation(&layout, &saved_pads, 99);
         let _ = pads.mask(&vec![F::zero(); layout.num_pads]).unwrap();
-        let honest_proof = AkitaZkBackend::prove(
+        let honest_proof = AkitaZkBackend::<Q128Profile, _>::prove(
             &prover_setup,
             &relation,
             pads,
@@ -76,7 +89,7 @@ fn tampering_soundness_every_check_rejects() {
             akita_zk::AkitaCompletionProof,
         >| {
             let mut v_tr = new_verifier_channel(domain, &narg);
-            let mut v_pads = AkitaZkBackend::receive_pad_commitment(
+            let mut v_pads = AkitaZkBackend::<Q128Profile, _>::receive_pad_commitment(
                 &verifier_setup,
                 &layout,
                 cm.clone(),
@@ -88,7 +101,7 @@ fn tampering_soundness_every_check_rejects() {
                 pads: v_pads,
                 tape: MaskedReader::new(&empty_tape),
             };
-            AkitaZkBackend::verify(
+            AkitaZkBackend::<Q128Profile, _>::verify(
                 &verifier_setup,
                 rel,
                 session,
@@ -174,12 +187,17 @@ fn tampering_soundness_every_check_rejects() {
         assert!(try_verify(&pad_cm, &bad_prod_rel, &honest_proof).is_err());
         {
             let mut p_tr2 = new_prover_channel(domain);
-            let (mut pads2, _) =
-                AkitaZkBackend::commit_pads(&prover_setup, &layout, &mut p_tr2, &mut rng).unwrap();
+            let (mut pads2, _) = AkitaZkBackend::<Q128Profile, _>::commit_pads(
+                &prover_setup,
+                &layout,
+                &mut p_tr2,
+                &mut rng,
+            )
+            .unwrap();
             let mut rel2 = build_pad_only_relation(&layout, pads2.pads(), 99);
             rel2.products[0].z.constant += F::one();
             let _ = pads2.mask(&vec![F::zero(); layout.num_pads]).unwrap();
-            assert!(AkitaZkBackend::prove(
+            assert!(AkitaZkBackend::<Q128Profile, _>::prove(
                 &prover_setup,
                 &rel2,
                 pads2,
@@ -197,12 +215,17 @@ fn tampering_soundness_every_check_rejects() {
         assert!(try_verify(&pad_cm, &bad_aff_rel, &honest_proof).is_err());
         {
             let mut p_tr3 = new_prover_channel(domain);
-            let (mut pads3, _) =
-                AkitaZkBackend::commit_pads(&prover_setup, &layout, &mut p_tr3, &mut rng).unwrap();
+            let (mut pads3, _) = AkitaZkBackend::<Q128Profile, _>::commit_pads(
+                &prover_setup,
+                &layout,
+                &mut p_tr3,
+                &mut rng,
+            )
+            .unwrap();
             let mut rel3 = build_pad_only_relation(&layout, pads3.pads(), 99);
             rel3.affine[0].constant += F::one();
             let _ = pads3.mask(&vec![F::zero(); layout.num_pads]).unwrap();
-            assert!(AkitaZkBackend::prove(
+            assert!(AkitaZkBackend::<Q128Profile, _>::prove(
                 &prover_setup,
                 &rel3,
                 pads3,
@@ -275,7 +298,13 @@ fn statistical_independence_zk_two_distinct_witnesses() {
         let mut layout = PadLayout::new(6, 2).unwrap();
         layout.operand_pads = vec![PadIndex(0), PadIndex(2)];
 
-        let params = PadCommitmentParams::new(256, 3, &layout).unwrap();
+        let params = PadCommitmentParams::new(
+            akita_params::SisModulusProfileId::Q128Offset6A23801F,
+            256,
+            3,
+            &layout,
+        )
+        .unwrap();
         let v_len = SigmaWitnessLayout::required_v_len(None, &params).unwrap();
         let required = required_zk_shared_matrix_elements(None, &params, v_len).unwrap();
         let expanded =
@@ -287,16 +316,17 @@ fn statistical_independence_zk_two_distinct_witnesses() {
         )
         .unwrap();
         let first_msg =
-            FirstMessageCommitSetup::from_expanded(Arc::clone(&expanded), v_len).unwrap();
+            FirstMessageCommitSetup::<_>::from_expanded(Arc::clone(&expanded), v_len).unwrap();
         let wit_layout = SigmaWitnessLayout::compute(None, &pad_setup_p, &first_msg).unwrap();
         let s_priv_l2_sq = (wit_layout.n_priv as u128) * 64;
         let sigma_params =
-            SigmaParams::from_bounds(wit_layout.n_priv, s_priv_l2_sq, 0, 0, 16.0).unwrap();
+            SigmaParams::from_bounds::<Q128Profile>(wit_layout.n_priv, s_priv_l2_sq, 0, 0, 16.0)
+                .unwrap();
         let nu_z = sigma_params.projection_plan.nu_z() as usize;
         let nu_aux = wit_layout.nu_aux;
 
         let harness = RealAkitaCompletionHarness::cached(nu_z, nu_aux);
-        let prover_setup = AkitaZkSetup::new(
+        let prover_setup = AkitaZkSetup::<Q128Profile, _>::new(
             pad_setup_p,
             None,
             sigma_params.clone(),
@@ -309,7 +339,7 @@ fn statistical_independence_zk_two_distinct_witnesses() {
             layout.operand_pads.clone(),
         )
         .unwrap();
-        let verifier_setup = AkitaZkSetup::new(
+        let verifier_setup = AkitaZkSetup::<Q128Profile, _>::new(
             pad_setup_v,
             None,
             sigma_params.clone(),
@@ -325,8 +355,13 @@ fn statistical_independence_zk_two_distinct_witnesses() {
 
         for (w_idx, witness_seed) in [0u64, 0x00ff_ee11_2233_4455u64].into_iter().enumerate() {
             let mut p_tr = new_prover_channel(domain);
-            let (mut pads, pad_cm) =
-                AkitaZkBackend::commit_pads(&prover_setup, &layout, &mut p_tr, &mut rng).unwrap();
+            let (mut pads, pad_cm) = AkitaZkBackend::<Q128Profile, _>::commit_pads(
+                &prover_setup,
+                &layout,
+                &mut p_tr,
+                &mut rng,
+            )
+            .unwrap();
             let relation = if witness_seed == 0 {
                 // Exact all-zeros secret witness!
                 let p = pads.pads();
@@ -372,7 +407,7 @@ fn statistical_independence_zk_two_distinct_witnesses() {
 
             // Measure raw accepted z_priv moments via prove_sigma AND full AkitaZkBackend proof!
             let mut sigma_tr = new_prover_channel(domain);
-            let _ = AkitaZkBackend::receive_pad_commitment(
+            let _ = AkitaZkBackend::<Q128Profile, _>::receive_pad_commitment(
                 &verifier_setup,
                 &layout,
                 pad_cm.clone(),
@@ -432,7 +467,7 @@ fn statistical_independence_zk_two_distinct_witnesses() {
 
             // Full end-to-end AkitaZkBackend prove + verify for both witnesses!
             let _ = pads.mask(&vec![F::zero(); layout.num_pads]).unwrap();
-            let proof = AkitaZkBackend::prove(
+            let proof = AkitaZkBackend::<Q128Profile, _>::prove(
                 &prover_setup,
                 &relation,
                 pads,
@@ -444,16 +479,20 @@ fn statistical_independence_zk_two_distinct_witnesses() {
             .unwrap();
 
             let mut v_tr = new_verifier_channel(domain, p_tr.narg_string());
-            let mut v_pads =
-                AkitaZkBackend::receive_pad_commitment(&verifier_setup, &layout, pad_cm, &mut v_tr)
-                    .unwrap();
+            let mut v_pads = AkitaZkBackend::<Q128Profile, _>::receive_pad_commitment(
+                &verifier_setup,
+                &layout,
+                pad_cm,
+                &mut v_tr,
+            )
+            .unwrap();
             let _ = v_pads.take(layout.num_pads).unwrap();
             let empty_tape = jolt_zk::masking::MaskedMessages::<F>::default();
             let session = MaskedSession {
                 pads: v_pads,
                 tape: MaskedReader::new(&empty_tape),
             };
-            AkitaZkBackend::verify(
+            AkitaZkBackend::<Q128Profile, _>::verify(
                 &verifier_setup,
                 &relation,
                 session,

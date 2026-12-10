@@ -13,11 +13,13 @@ use akita_zk::completion::{
     AkitaCompletionCommitment, AkitaCompletionHint, AkitaCompletionProof, AkitaCompletionProver,
     AkitaCompletionVerifier, CompletionAux2, CompletionPcsProver, CompletionZ30, CompletionZ31,
 };
-use jolt_field::Prime128Offset6A23801F as F;
 
-pub(super) enum ResponseCatalog {
-    Z30(TrustedScheduleCatalog<CompletionZ30>),
-    Z31(TrustedScheduleCatalog<CompletionZ31>),
+pub(super) enum ResponseCatalog<
+    S: CommitmentConfig = CompletionZ30,
+    W: CommitmentConfig = CompletionZ31,
+> {
+    Z30(TrustedScheduleCatalog<S>),
+    Z31(TrustedScheduleCatalog<W>),
 }
 
 impl From<TrustedScheduleCatalog<CompletionZ30>> for ResponseCatalog {
@@ -33,21 +35,50 @@ impl From<TrustedScheduleCatalog<CompletionZ31>> for ResponseCatalog {
 }
 
 /// Real clear Akita multi-group completion PCS fixture for `(nu_z, nu_aux)`.
-pub(super) struct RealAkitaCompletionHarness {
-    cat_z: ResponseCatalog,
-    cat_aux: TrustedScheduleCatalog<CompletionAux2>,
-    setup: akita_cpu_backend::AkitaProverSetup<F>,
-    backend: CpuBackend<F, F>,
-    prefixes: akita_prover::SetupPrefixProverRegistry<F, akita_cpu_backend::CommitmentHandle<F, F>>,
-    verifier: Arc<akita_verifier::AkitaVerifier<CompletionAux2>>,
+pub(super) struct RealAkitaCompletionHarness<
+    S: CommitmentConfig = CompletionZ30,
+    W: CommitmentConfig = CompletionZ31,
+    A: CommitmentConfig = CompletionAux2,
+> {
+    cat_z: ResponseCatalog<S, W>,
+    cat_aux: TrustedScheduleCatalog<A>,
+    setup: akita_cpu_backend::AkitaProverSetup<A::Field>,
+    backend: CpuBackend<A::Field, A::ExtField>,
+    prefixes: akita_prover::SetupPrefixProverRegistry<
+        A::Field,
+        akita_cpu_backend::CommitmentHandle<A::Field, A::ExtField>,
+    >,
+    verifier: Arc<akita_verifier::AkitaVerifier<A>>,
 }
 
-impl RealAkitaCompletionHarness {
+impl<F, E, S, W, A> RealAkitaCompletionHarness<S, W, A>
+where
+    S: CommitmentConfig<Field = F, ExtField = E>,
+    W: CommitmentConfig<Field = F, ExtField = E>,
+    A: CommitmentConfig<Field = F, ExtField = E>,
+    F: jolt_field::Field
+        + jolt_field::CanonicalEncoding
+        + jolt_field::PseudoMersenne
+        + jolt_field::Fold
+        + jolt_field::Unreduced
+        + jolt_field::WithCommitAccumulator
+        + akita_serialization::AkitaSerialize
+        + akita_serialization::AkitaDeserialize<Context = ()>
+        + akita_serialization::Valid,
+    F::Wide: From<F> + jolt_field::AdditiveGroup,
+    E: akita_types::FpExtEncoding<F>
+        + jolt_field::MulBaseUnreduced<F>
+        + jolt_field::Unreduced
+        + jolt_field::Fold
+        + akita_serialization::AkitaSerialize
+        + akita_serialization::Valid
+        + 'static,
+{
     pub(super) fn new(
         nu_z: usize,
         nu_aux: usize,
-        cat_z: impl Into<ResponseCatalog>,
-        cat_aux: TrustedScheduleCatalog<CompletionAux2>,
+        cat_z: impl Into<ResponseCatalog<S, W>>,
+        cat_aux: TrustedScheduleCatalog<A>,
     ) -> Self {
         let pre_layout = PolynomialGroupLayout::new(nu_z, 1);
         let final_layout = PolynomialGroupLayout::new(nu_aux, 1);
@@ -63,11 +94,11 @@ impl RealAkitaCompletionHarness {
             })
             .expect("joint completion schedule");
 
-        let scheme = AkitaCommitmentScheme::<CompletionAux2>::new(cat_aux.clone());
+        let scheme = AkitaCommitmentScheme::<A>::new(cat_aux.clone());
         let setup = scheme
             .setup_prover(nu_z.max(nu_aux), 2)
             .expect("completion prover setup");
-        let backend = CpuBackend::<F, F>::new(setup.expanded.clone()).expect("completion backend");
+        let backend = CpuBackend::<F, E>::new(setup.expanded.clone()).expect("completion backend");
 
         let joint_opening_layout =
             akita_params::OpeningClaimsLayout::from_groups(vec![pre_layout, final_layout]).unwrap();
@@ -103,6 +134,7 @@ impl RealAkitaCompletionHarness {
         &self,
     ) -> impl CompletionPcsProver<
         F,
+        E,
         Commitment = AkitaCompletionCommitment,
         OpeningProof = AkitaCompletionProof,
     > + '_ {
@@ -142,12 +174,12 @@ impl RealAkitaCompletionHarness {
         )
     }
 
-    pub(super) fn verifier_pcs(&self) -> AkitaCompletionVerifier<CompletionAux2> {
+    pub(super) fn verifier_pcs(&self) -> AkitaCompletionVerifier<A> {
         AkitaCompletionVerifier::new(Arc::clone(&self.verifier))
     }
 }
 
-fn z_profile<Z: CommitmentConfig<Field = F, ExtField = F>>(
+fn z_profile<Z: CommitmentConfig>(
     catalog: &TrustedScheduleCatalog<Z>,
     layout: PolynomialGroupLayout,
 ) -> GroupCommitPhaseParams {
@@ -158,7 +190,7 @@ fn z_profile<Z: CommitmentConfig<Field = F, ExtField = F>>(
         .final_group
 }
 
-pub(super) fn plan_z_catalog<Z: CommitmentConfig<Field = F, ExtField = F>>(
+pub(super) fn plan_z_catalog<Z: CommitmentConfig>(
     nu_z: usize,
     chunking: ChunkedWitnessCfg,
 ) -> TrustedScheduleCatalog<Z> {
@@ -176,22 +208,25 @@ pub(super) fn plan_z_catalog<Z: CommitmentConfig<Field = F, ExtField = F>>(
         .expect("admit response commitment catalog")
 }
 
-pub(super) fn plan_aux_catalog<Z: CommitmentConfig<Field = F, ExtField = F>>(
+pub(super) fn plan_aux_catalog<
+    Z: CommitmentConfig,
+    A: CommitmentConfig<Field = Z::Field, ExtField = Z::ExtField>,
+>(
     nu_z: usize,
     nu_aux: usize,
     chunking: ChunkedWitnessCfg,
     cat_z: &TrustedScheduleCatalog<Z>,
-) -> TrustedScheduleCatalog<CompletionAux2> {
+) -> TrustedScheduleCatalog<A> {
     let pre_profile = z_profile(cat_z, PolynomialGroupLayout::new(nu_z, 1));
     let joint = find_schedule(
         &ScheduleLookupKey {
             precommitteds: vec![pre_profile],
             ..ScheduleLookupKey::single(PolynomialGroupLayout::new(nu_aux, 1))
         },
-        CompletionAux2::committed_source_contract().unwrap(),
+        A::committed_source_contract().unwrap(),
         &[Z::committed_source_contract().unwrap()],
-        &policy_of::<CompletionAux2>(chunking),
-        CompletionAux2::ring_challenge_config,
+        &policy_of::<A>(chunking),
+        A::ring_challenge_config,
     )
     .expect("plan joint completion schedule");
     let final_profile = joint.schedule.root.params.own_group().profile;

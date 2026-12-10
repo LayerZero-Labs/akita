@@ -2,7 +2,7 @@ use super::*;
 
 /// Prover-side polynomial commitment scheme interface for Whiteout's clear
 /// two-group completion.
-pub trait CompletionPcsProver<F: Field>: CompletionPcsVerifier<F> {
+pub trait CompletionPcsProver<F: Field, E: Field = F>: CompletionPcsVerifier<F, E> {
     /// Prover-side private opening hint for `(cm_z, cm_aux)`.
     type OpeningHint;
 
@@ -22,10 +22,10 @@ pub trait CompletionPcsProver<F: Field>: CompletionPcsVerifier<F> {
         &self,
         commitment: &Self::Commitment,
         hint: Self::OpeningHint,
-        r_z: &[F],
-        v_z: F,
-        r_aux: &[F],
-        v_aux: F,
+        r_z: &[E],
+        v_z: E,
+        r_aux: &[E],
+        v_aux: E,
         session_tag: &[u8; 32],
     ) -> Result<Self::OpeningProof, AkitaError>;
 }
@@ -82,25 +82,25 @@ where
     }
 }
 
-impl<F, Cfg, B, CommitFn, V> CompletionPcsVerifier<F>
+impl<F, E, Cfg, B, CommitFn, V> CompletionPcsVerifier<F, E>
     for AkitaCompletionProver<'_, Cfg, B, CommitFn, V>
 where
-    Cfg: CommitmentConfig<Field = F, ExtField = F>,
+    Cfg: CommitmentConfig<Field = F, ExtField = E>,
     F: Field
         + CanonicalEncoding
         + AkitaSerialize
         + AkitaDeserialize<Context = ()>
         + PseudoMersenne
         + Ring
-        + Valid
-        + FpExtEncoding<F>
-        + ExtField<F>,
+        + Valid,
+    E: FpExtEncoding<F> + ExtField<F> + AkitaSerialize + Valid,
     V: CompletionPcsVerifier<
         F,
+        E,
         Commitment = AkitaCompletionCommitment,
         OpeningProof = AkitaCompletionProof,
     >,
-    B: akita_prover::ProverBackend<F, F>,
+    B: akita_prover::ProverBackend<F, E>,
 {
     type Commitment = AkitaCompletionCommitment;
     type OpeningProof = AkitaCompletionProof;
@@ -121,7 +121,7 @@ where
         transcript: &mut T,
     ) -> Result<
         impl FnOnce(
-                &FusedSumcheckVerification<F>,
+                &FusedSumcheckVerification<E>,
                 &Self::OpeningProof,
                 &[u8; 32],
             ) -> Result<(), AkitaError>
@@ -137,10 +137,10 @@ where
         commitment: &Self::Commitment,
         nu_z: usize,
         nu_aux: usize,
-        r_z: &[F],
-        v_z: F,
-        r_aux: &[F],
-        v_aux: F,
+        r_z: &[E],
+        v_z: E,
+        r_aux: &[E],
+        v_aux: E,
         proof: &Self::OpeningProof,
         session_tag: &[u8; 32],
     ) -> Result<(), AkitaError> {
@@ -170,30 +170,34 @@ pub struct AkitaCompletionHint<F: Field, H> {
     pub handle_aux: H,
 }
 
-impl<F, Cfg, B, CommitFn, V> CompletionPcsProver<F>
+impl<F, E, Cfg, B, CommitFn, V> CompletionPcsProver<F, E>
     for AkitaCompletionProver<'_, Cfg, B, CommitFn, V>
 where
-    Cfg: CommitmentConfig<Field = F, ExtField = F>,
+    Cfg: CommitmentConfig<Field = F, ExtField = E>,
     F: Field
         + CanonicalEncoding
         + AkitaSerialize
         + AkitaDeserialize<Context = ()>
         + jolt_field::Unreduced
         + jolt_field::Fold
-        + jolt_field::MulBaseUnreduced<F>
         + PseudoMersenne
         + Ring
-        + Valid
+        + Valid,
+    E: jolt_field::Fold
+        + jolt_field::MulBaseUnreduced<F>
         + FpExtEncoding<F>
         + ExtField<F>
+        + AkitaSerialize
+        + Valid
         + 'static,
     <F as jolt_field::Unreduced>::Wide: From<F> + jolt_field::AdditiveGroup,
     V: CompletionPcsVerifier<
         F,
+        E,
         Commitment = AkitaCompletionCommitment,
         OpeningProof = AkitaCompletionProof,
     >,
-    B: akita_prover::ProverBackend<F, F> + 'static,
+    B: akita_prover::ProverBackend<F, E> + 'static,
     B::CommitmentHandle: akita_prover::CommitmentHandleMetadata + 'static,
     CommitFn: Fn(
         Vec<i32>,
@@ -220,10 +224,10 @@ where
         &self,
         _commitment: &Self::Commitment,
         hint: Self::OpeningHint,
-        r_z: &[F],
-        v_z: F,
-        r_aux: &[F],
-        v_aux: F,
+        r_z: &[E],
+        v_z: E,
+        r_aux: &[E],
+        v_aux: E,
         session_tag: &[u8; 32],
     ) -> Result<Self::OpeningProof, AkitaError> {
         let claims = OpeningClaims::from_groups(vec![

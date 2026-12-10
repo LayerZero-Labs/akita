@@ -3,7 +3,7 @@
 use super::*;
 use akita_error::checked::{pow2, product, range};
 use akita_zk_common::pad_commit::RingAdjointKernel;
-use akita_zk_common::sigma::FIRST_MSG_RING_DIM;
+
 use akita_zk_common::sumcheck::SplitEqLe;
 
 const TILE_ELEMS: usize = 8192;
@@ -98,13 +98,17 @@ impl<F: Field> MatrixTerm<F> {
     }
 }
 
-fn eval_tile<F: Field>(terms: &[MatrixTerm<F>], start: usize, values: &[F]) -> F {
+fn eval_tile<B: Field, F: MatrixWeight<B>>(
+    terms: &[MatrixTerm<F>],
+    start: usize,
+    values: &[B],
+) -> F {
     terms
         .iter()
         .filter(|term| term.start < start + values.len() && start < term.end)
         .flat_map(|term| term.rings_in_tile(start, values.len()))
         .fold(F::zero(), |acc, (offset, row, col)| {
-            F::dot_product(row, &values[offset..offset + row.len()]).mul_add(col, acc)
+            F::dot_base(row, &values[offset..offset + row.len()]).mul_add(col, acc)
         })
 }
 
@@ -159,11 +163,18 @@ fn add_anchor_inner<F: Field, const D: usize>(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn response_terms<F: Field + CanonicalEncoding, const D: usize>(
+fn response_terms<
+    B: Field + CanonicalEncoding,
+    F: ExtField<B> + MatrixWeight<B>,
+    const D1: usize,
+    const D2: usize,
+    const N: usize,
+    const D: usize,
+>(
     batch: &AffineBatchWeights<F>,
     layout: &SigmaWitnessLayout,
-    pad: &PadCommitmentSetup<F>,
-    anchor: Option<&ResidualAnchorSetup<F>>,
+    pad: &PadCommitmentSetup<B, F, D1, D2, N>,
+    anchor: Option<&ResidualAnchorSetup<B, D1, D2, N>>,
     point: &[F],
 ) -> Result<Vec<MatrixTerm<F>>, AkitaError> {
     let rows = batch.rows;
@@ -205,24 +216,34 @@ fn response_terms<F: Field + CanonicalEncoding, const D: usize>(
     {
         *slot = -(batch.w_lift * weight);
     }
-    terms.push(MatrixTerm::new::<D>(
-        params.rank_p * params.total_digits(),
-        params.salt_ring_cols,
-        &salt,
-        layout.pad_offset + params.salt_digit_offset(),
-        point,
-    )?);
+    for k in 0..F::DEGREE {
+        let u = F::from_base_fn(|i| if i == k { B::one() } else { B::zero() });
+        terms.push(MatrixTerm::new::<D>(
+            params.rank_p * params.total_digits() + k * params.salt_ring_cols * D,
+            params.salt_ring_cols,
+            &salt.map(|w| w * u),
+            layout.pad_offset + params.salt_digit_offset(),
+            point,
+        )?);
+    }
     Ok(terms)
 }
 
 /// Matrix contributions to the terminal linear evaluations. Mixed setup
 /// instances use the independent adjoints in the caller.
-pub fn eval_shared_matrix_terms<F: Field + CanonicalEncoding>(
+pub fn eval_shared_matrix_terms<
+    B: Field + CanonicalEncoding,
+    F: ExtField<B> + MatrixWeight<B>,
+    const D1: usize,
+    const D2: usize,
+    const N: usize,
+    const AD: usize,
+>(
     batch: &AffineBatchWeights<F>,
     layout: &SigmaWitnessLayout,
-    pad: &PadCommitmentSetup<F>,
-    anchor: Option<&ResidualAnchorSetup<F>>,
-    first: &FirstMessageCommitSetup<F>,
+    pad: &PadCommitmentSetup<B, F, D1, D2, N>,
+    anchor: Option<&ResidualAnchorSetup<B, D1, D2, N>>,
+    first: &FirstMessageCommitSetup<B, AD, D1, D2, N>,
     r_z: &[F],
     r_aux: &[F],
 ) -> Result<Option<(F, F)>, AkitaError> {
@@ -236,14 +257,14 @@ pub fn eval_shared_matrix_terms<F: Field + CanonicalEncoding>(
     }
 
     let z = match pad.params().ring_dim {
-        128 => response_terms::<F, 128>(batch, layout, pad, anchor, r_z)?,
-        256 => response_terms::<F, 256>(batch, layout, pad, anchor, r_z)?,
-        512 => response_terms::<F, 512>(batch, layout, pad, anchor, r_z)?,
+        128 => response_terms::<B, F, D1, D2, N, 128>(batch, layout, pad, anchor, r_z)?,
+        256 => response_terms::<B, F, D1, D2, N, 256>(batch, layout, pad, anchor, r_z)?,
+        512 => response_terms::<B, F, D1, D2, N, 512>(batch, layout, pad, anchor, r_z)?,
         _ => return Err(invalid_geometry()),
     };
     let rows = batch.rows;
-    let ad = &batch.eta_w[rows.ad_start..rows.ad_start + FIRST_MSG_IMAGE_LEN];
-    let mut aux = vec![MatrixTerm::new::<FIRST_MSG_RING_DIM>(
+    let ad = &batch.eta_w[rows.ad_start..rows.ad_start + layout.first_msg_image_len];
+    let mut aux = vec![MatrixTerm::new::<AD>(
         0,
         first.v_len(),
         ad,
@@ -251,18 +272,18 @@ pub fn eval_shared_matrix_terms<F: Field + CanonicalEncoding>(
         r_aux,
     )?];
     let mut add_chain =
-        |comp: &TwoLevelBinaryCompression<F>, base, l1, l2| -> Result<(), AkitaError> {
-            aux.push(MatrixTerm::new::<COMPRESSION_D1>(
+        |comp: &TwoLevelBinaryCompression<B, D1, D2, N>, base, l1, l2| -> Result<(), AkitaError> {
+            aux.push(MatrixTerm::new::<D1>(
                 0,
                 comp.map1().input_width(),
-                &batch.eta_w[l1..l1 + COMPRESSION_D1],
+                &batch.eta_w[l1..l1 + D1],
                 base,
                 r_aux,
             )?);
-            aux.push(MatrixTerm::new::<COMPRESSION_D2>(
+            aux.push(MatrixTerm::new::<D2>(
                 0,
                 comp.map2().input_width(),
-                &batch.eta_w[l2..l2 + COMPRESSION_D2],
+                &batch.eta_w[l2..l2 + D2],
                 base + comp.xi1_len(),
                 r_aux,
             )?);
@@ -295,7 +316,7 @@ pub fn eval_shared_matrix_terms<F: Field + CanonicalEncoding>(
         .as_field_slice()
         .get(..max_elems)
         .ok_or_else(invalid_geometry)?;
-    let scan_tile = |(tile, values): (usize, &[F])| {
+    let scan_tile = |(tile, values): (usize, &[B])| {
         let start = tile * TILE_ELEMS;
         (eval_tile(&z, start, values), eval_tile(&aux, start, values))
     };

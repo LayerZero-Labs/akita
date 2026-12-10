@@ -31,7 +31,13 @@ fn standalone_sigma_transcript_rejects_anchor_mutations() {
 
     let ell = compute_aggregation_ell(&relation, 0).unwrap();
     let mut prover = new_prover_channel(domain);
-    absorb_sigma_statement(&mut prover, &pad_payload, Some(&anchor));
+    absorb_sigma_statement(
+        &mut prover,
+        &pad_setup.seed(),
+        16.0,
+        &pad_payload,
+        Some(&anchor),
+    );
     let rho_pow_nonce = prover.public_grind(aggregation_rho_pow_bits(ell)).unwrap();
     let _: Vec<F> = prover.challenge_vector(ell).unwrap();
     let cm_t_d = vec![F::zero(); COMPRESSED_PAYLOAD_LEN];
@@ -39,7 +45,13 @@ fn standalone_sigma_transcript_rejects_anchor_mutations() {
 
     let verify = |anchor, message: &SigmaProofMessage<F>| {
         let mut verifier = new_verifier_channel(domain, &[]);
-        absorb_sigma_statement(&mut verifier, &pad_payload, Some(anchor));
+        absorb_sigma_statement(
+            &mut verifier,
+            &pad_setup.seed(),
+            16.0,
+            &pad_payload,
+            Some(anchor),
+        );
         verify_sigma_transcript(&relation, &pad_setup, true, message, &mut verifier)
     };
 

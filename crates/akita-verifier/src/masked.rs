@@ -88,9 +88,7 @@ impl<F: Field + CanonicalEncoding> PrivateProofChannel<F> for CountingChannel<'_
         values: &mut [E],
     ) -> Result<PadSlots, AkitaError> {
         values.fill(E::zero());
-        self.view
-            .take_ext(values.len(), E::DEGREE)
-            .map_err(AkitaError::from)
+        self.view.take(values.len()).map_err(AkitaError::from)
     }
 
     fn exchange_public<T: Encoding + FromNarg + Copy>(
@@ -243,8 +241,7 @@ impl<G: FoldResponseReplay, F> FoldResponseReplay for MaskedReplay<'_, G, F> {
 }
 
 /// The masked replay: claims are affine forms over the pads, and the stage
-/// checks are recorded for [`MaskedPrefix`]. Claims live in the base field
-/// (`E::DEGREE = 1`, which admission requires), so each takes one pad.
+/// checks are recorded for [`MaskedPrefix`]. Each claim consumes one pad in the claim field.
 impl<'proof, F, E, G> ClaimReplay<F, E> for MaskedReplay<'_, G, E>
 where
     F: Field + CanonicalEncoding,

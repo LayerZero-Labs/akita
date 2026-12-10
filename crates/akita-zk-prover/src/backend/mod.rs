@@ -35,7 +35,7 @@ impl<F: Field + CanonicalEncoding> AkitaZkResidualWitness<F> {
 
     /// Construct directly from [`akita_prover::ResidualOpening`].
     #[must_use]
-    pub fn from_residual_opening(opening: ResidualOpening<F, F>) -> Self {
+    pub fn from_residual_opening<E: Field>(opening: ResidualOpening<F, E>) -> Self {
         Self {
             anchor: Some(ResidualAnchorWitness::from_residual_opening(opening)),
         }
@@ -58,25 +58,41 @@ pub struct AkitaZkProveTimingsNs {
 /// Prove the residual relation and return both the [`AkitaZkProof`] and
 /// detailed per-stage timing telemetry.
 #[allow(clippy::type_complexity)]
-pub fn prove_with_timings<T, R, Pcs>(
-    setup: &AkitaZkSetup<AkitaZkField, Pcs>,
-    relation: &ResidualRelation<AkitaZkField>,
-    pads: CommittedPads<AkitaZkField, PadOpening<AkitaZkField>>,
-    residual: &AkitaZkResidualCommitment<AkitaZkField>,
-    witness: &AkitaZkResidualWitness<AkitaZkField>,
+pub fn prove_with_timings<
+    T,
+    R,
+    F,
+    E,
+    Pcs,
+    const D: usize,
+    const D1: usize,
+    const D2: usize,
+    const N: usize,
+>(
+    setup: &ProfileSetup<F, E, Pcs, D, D1, D2, N>,
+    relation: &ResidualRelation<E>,
+    pads: CommittedPads<E, PadOpening<F, E>>,
+    residual: &AkitaZkResidualCommitment<F, E>,
+    witness: &AkitaZkResidualWitness<F>,
     transcript: &mut T,
     rng: &mut R,
 ) -> Result<
     (
-        AkitaZkProof<AkitaZkField, Pcs::Commitment, Pcs::OpeningProof>,
+        AkitaZkProof<F, Pcs::Commitment, Pcs::OpeningProof, E>,
         AkitaZkProveTimingsNs,
     ),
     ZkError,
 >
 where
-    T: FieldTranscript<AkitaZkField> + ProverTranscript,
+    F: jolt_field::Field + jolt_field::CanonicalEncoding + spongefish::Encoding,
+    E: jolt_field::ExtField<F>
+        + jolt_field::Unreduced
+        + spongefish::Encoding
+        + jolt_transcript::ChallengeCodec
+        + 'static,
+    T: FieldTranscript<E> + ProverTranscript,
     R: RngCore + CryptoRng,
-    Pcs: CompletionPcsProver<AkitaZkField>,
+    Pcs: CompletionPcsProver<F, E>,
 {
     use std::time::Instant;
     if relation.layout != *pads.layout() {
@@ -95,7 +111,13 @@ where
 
     prepare_prover(setup);
     let pad_cm_payload = &pads.opening().compressed().payload;
-    absorb_sigma_statement(transcript, pad_cm_payload, residual.anchor.as_ref());
+    absorb_sigma_statement(
+        transcript,
+        &setup.pad_setup().seed(),
+        setup.sigma_params().alpha,
+        pad_cm_payload,
+        residual.anchor.as_ref(),
+    );
     let t_sigma = Instant::now();
     let sigma_out = prove_sigma(
         relation,

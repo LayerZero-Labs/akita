@@ -24,7 +24,7 @@ pub fn prove_fused_sumcheck<F, T>(
     transcript: &mut T,
 ) -> Result<(FusedSumcheckProof<F>, FusedSumcheckVerification<F>), AkitaError>
 where
-    F: Field + CanonicalEncoding + Encoding + 'static,
+    F: jolt_field::Unreduced + Encoding + 'static,
     T: FieldTranscript<F> + ProverTranscript,
 {
     let projection = Projection::sample(instance.projection_plan, instance.seed_pi);
@@ -52,7 +52,7 @@ pub fn prove_fused_sumcheck_with_weights<F, T, const PREWEIGHTED_BINARY: bool>(
     transcript: &mut T,
 ) -> Result<(FusedSumcheckProof<F>, FusedSumcheckVerification<F>), AkitaError>
 where
-    F: Field + CanonicalEncoding + Encoding + 'static,
+    F: jolt_field::Unreduced + Encoding + 'static,
     T: FieldTranscript<F> + ProverTranscript,
 {
     instance.validate()?;

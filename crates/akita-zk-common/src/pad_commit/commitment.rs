@@ -4,7 +4,7 @@ use super::*;
 /// [`spongefish::Encoding`] (256 canonical little-endian bytes for `Fp128`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AkitaZkPadCommitment<F> {
-    /// Compressed 16-element terminal payload (`cm(t_p)`).
+    /// Compressed terminal payload (`cm(t_p)`).
     pub payload: Vec<F>,
 }
 

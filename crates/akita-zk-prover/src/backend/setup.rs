@@ -4,9 +4,24 @@ use akita_zk_common::sigma::anchor::matrix::AnchorMatrixImpl;
 use akita_zk_common::TwoLevelBinaryCompression;
 
 /// Prepare the public CRT-NTT matrices before starting a proof.
-pub fn prepare_prover<F: Field + CanonicalEncoding, Pcs>(setup: &AkitaZkSetup<F, Pcs>) {
-    fn prepare_compression<F: Field + CanonicalEncoding>(
-        compression: &TwoLevelBinaryCompression<F>,
+pub fn prepare_prover<
+    F: Field + CanonicalEncoding,
+    E: jolt_field::ExtField<F>,
+    Pcs,
+    const D: usize,
+    const D1: usize,
+    const D2: usize,
+    const N: usize,
+>(
+    setup: &ProfileSetup<F, E, Pcs, D, D1, D2, N>,
+) {
+    fn prepare_compression<
+        F: Field + CanonicalEncoding,
+        const D1: usize,
+        const D2: usize,
+        const N: usize,
+    >(
+        compression: &TwoLevelBinaryCompression<F, D1, D2, N>,
     ) {
         compression.k1_ntt();
         compression.k2_ntt();

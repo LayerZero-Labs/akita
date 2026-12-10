@@ -220,6 +220,7 @@ impl IncomingWidthFixture {
             0,
             candidate.folds.to_vec(),
             candidate.terminal.as_ref().clone(),
+            None,
         )
         .unwrap();
         materialized

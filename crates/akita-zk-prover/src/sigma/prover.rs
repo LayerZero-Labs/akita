@@ -31,11 +31,17 @@ pub struct SigmaTimings {
 }
 
 /// Compute `f = N * v_full` (`f_A || f_B || f_p`) on a full Group-0 vector `v_full: &[i32]`.
-pub fn apply_linear_map_n_i32<F: Field + CanonicalEncoding>(
+pub fn apply_linear_map_n_i32<
+    F: Field + CanonicalEncoding,
+    E: jolt_field::ExtField<F>,
+    const D1: usize,
+    const D2: usize,
+    const N: usize,
+>(
     v_full: &[i32],
     layout: &SigmaWitnessLayout,
-    anchor: Option<&ResidualAnchorSetup<F>>,
-    pad_setup: &PadCommitmentSetup<F>,
+    anchor: Option<&ResidualAnchorSetup<F, D1, D2, N>>,
+    pad_setup: &PadCommitmentSetup<F, E, D1, D2, N>,
 ) -> Result<Vec<F>, AkitaError> {
     let mut f = SecretFields::new(Vec::with_capacity(
         layout.f_a_len + layout.f_b_len + layout.f_p_len,
@@ -86,11 +92,11 @@ pub fn apply_linear_map_n_i32<F: Field + CanonicalEncoding>(
 
 /// Output of [`prove_sigma`]: accepted wire message, derived public state, and
 /// unexpanded Group 0 (`[z]`) + binary Group 1 (`[aux]`) witnesses for completion.
-pub struct SigmaProverOutput<F: Field + CanonicalEncoding> {
+pub struct SigmaProverOutput<F: Field + CanonicalEncoding, E: Field = F> {
     /// Wire proof fragment (`rho_pow_nonce`, `cm(t_D)`, `attempt_nonce`).
     pub message: SigmaProofMessage<F>,
     /// Compiled residual quadratic `Q_\mu` for the drawn `\rho`.
-    pub quadratic: CompiledResidualQuadratic<F>,
+    pub quadratic: CompiledResidualQuadratic<E>,
     /// Accepted sparse challenge `c ∈ R_64`.
     pub challenge: SparseChallenge,
     /// Accepted raw Group-0 response `z = y + c s` (length `layout.n_z`).
@@ -98,15 +104,15 @@ pub struct SigmaProverOutput<F: Field + CanonicalEncoding> {
     /// Accepted binary Group-1 auxiliary witness `[aux] ∈ {-1, 0}^{layout.n_aux}`.
     pub aux: Vec<i8>,
     /// Exact polynomial quotient `\theta` (`deg <= 62`, 63 coefficients).
-    pub theta: [F; QUOTIENT_THETA_LEN],
+    pub theta: [E; QUOTIENT_THETA_LEN],
     /// First-message witness `V = (f, E_0, E_1, h)`.
     pub v_first_msg: Vec<F>,
     /// Number of attempts executed before acceptance (`1..=max_attempts`).
     pub attempts_used: usize,
     pub(crate) timings: SigmaTimings,
-    pub(crate) response_pairs: (SecretRings<F>, SecretRings<F>),
+    pub(crate) response_pairs: (SecretRings<E>, SecretRings<E>),
 }
-impl<F: Field + CanonicalEncoding> Drop for SigmaProverOutput<F> {
+impl<F: Field + CanonicalEncoding, E: Field> Drop for SigmaProverOutput<F, E> {
     fn drop(&mut self) {
         self.z.zeroize();
         self.aux.zeroize();
@@ -125,22 +131,23 @@ impl<F: Field + CanonicalEncoding> Drop for SigmaProverOutput<F> {
 /// Returns [`AkitaZkProverError::AttemptsExhausted`] if all attempts reject
 /// (rerunnable with fresh coins), or a fatal error on invalid inputs/relations.
 #[allow(clippy::too_many_arguments)]
-pub fn prove_sigma<F, T, R>(
-    relation: &ResidualRelation<F>,
-    pad_setup: &PadCommitmentSetup<F>,
-    pad_opening: &PadOpening<F>,
-    anchor_setup: Option<&ResidualAnchorSetup<F>>,
-    anchor_commitment: Option<&ResidualAnchorCommitment<F>>,
+pub fn prove_sigma<F, E, T, R, const D: usize, const D1: usize, const D2: usize, const N: usize>(
+    relation: &ResidualRelation<E>,
+    pad_setup: &PadCommitmentSetup<F, E, D1, D2, N>,
+    pad_opening: &PadOpening<F, E>,
+    anchor_setup: Option<&ResidualAnchorSetup<F, D1, D2, N>>,
+    anchor_commitment: Option<&ResidualAnchorCommitment<F, E>>,
     anchor_witness: Option<&ResidualAnchorWitness<F>>,
-    first_msg_setup: &FirstMessageCommitSetup<F>,
+    first_msg_setup: &FirstMessageCommitSetup<F, D, D1, D2, N>,
     layout: &SigmaWitnessLayout,
     params: &SigmaParams,
     transcript: &mut T,
     rng: &mut R,
-) -> Result<SigmaProverOutput<F>, AkitaZkProverError>
+) -> Result<SigmaProverOutput<F, E>, AkitaZkProverError>
 where
-    F: Field + CanonicalEncoding + Encoding + ChallengeCodec,
-    T: FieldTranscript<F> + ProverTranscript,
+    F: Field + CanonicalEncoding + Encoding,
+    E: jolt_field::ExtField<F> + jolt_field::Unreduced + Encoding + ChallengeCodec,
+    T: FieldTranscript<E> + ProverTranscript,
     R: RngCore + CryptoRng,
 {
     let has_anchor = anchor_setup.is_some();
@@ -172,7 +179,7 @@ where
         .map_err(|_| AkitaError::InvalidProof)?;
     let quadratic = CompiledResidualQuadratic::compile(relation, pad_setup, has_anchor, &rho)?;
 
-    let zero_r64 = CyclotomicRing::<F, CHALLENGE_RING_DIM>::zero();
+    let zero_r64 = CyclotomicRing::<E, CHALLENGE_RING_DIM>::zero();
     let (s_i8, xs_one, ys_one, h_ring, l_s_ring, _anchor_mle_s, valid_relation) =
         run_secret(|| -> Result<_, AkitaZkProverError> {
             // Assemble the exact full residual witness s (in i8 and i32 forms).
@@ -213,7 +220,7 @@ where
 
             // Precompute witness-only R_64 quantities ONCE before the attempt loop:
             //   h = Q_mu(1, s), L s = L r_p, X_p(1, s), Y_p(1, s).
-            let one_r64 = CyclotomicRing::<F, CHALLENGE_RING_DIM>::one();
+            let one_r64 = CyclotomicRing::<E, CHALLENGE_RING_DIM>::one();
             let anchor_mle_s = SecretRing(match (anchor_setup, anchor_commitment) {
                 (Some(a_setup), Some(a_cm)) => eval_anchor_mle_r64_i32(
                     a_setup,
@@ -228,8 +235,8 @@ where
             let mut xs_one = SecretRings(Vec::with_capacity(quadratic.product_pairs.len()));
             let mut ys_one = SecretRings(Vec::with_capacity(quadratic.product_pairs.len()));
             let mut h_ring = SecretRing(
-                CyclotomicRing::<F, CHALLENGE_RING_DIM>::from_coefficients({
-                    let mut c = [F::zero(); CHALLENGE_RING_DIM];
+                CyclotomicRing::<E, CHALLENGE_RING_DIM>::from_coefficients({
+                    let mut c = [E::zero(); CHALLENGE_RING_DIM];
                     c[0] = quadratic.kappa_const;
                     c
                 }),
@@ -245,7 +252,7 @@ where
             h_ring.0 += eval_lambda_tot_r64(&quadratic, anchor_mle_s.0, &pads_s);
 
             let valid_relation = h_ring.0.coefficients()[0].is_zero();
-            let l_s_ring = SecretRing(CyclotomicRing::<F, CHALLENGE_RING_DIM>::from_coefficients(
+            let l_s_ring = SecretRing(CyclotomicRing::<E, CHALLENGE_RING_DIM>::from_coefficients(
                 *pad_opening.cross_term_image(),
             ));
             Ok((
@@ -269,7 +276,7 @@ where
 
     // Non-mutating transcript oracle for trial attempts.
     let oracle = transcript.verifier_message_oracle();
-    let challenge_tape_len = <F as ChallengeCodec>::challenge_bytes(3)
+    let challenge_tape_len = <E as ChallengeCodec>::challenge_bytes(3)
         .ok_or_else(|| AkitaError::InvalidSetup("challenge_bytes(3) unsupported".into()))?;
     let mut challenge_tape = Zeroizing::new(vec![0u8; challenge_tape_len]);
 
@@ -332,7 +339,7 @@ where
             let mut quadratic_terms = || -> Result<_, AkitaError> {
                 let start = Instant::now();
                 let y_salt = &y_full[layout.pad_offset + pad_setup.params().salt_digit_offset()..];
-                let l_y_ring = CyclotomicRing::<F, CHALLENGE_RING_DIM>::from_coefficients(
+                let l_y_ring = CyclotomicRing::<E, CHALLENGE_RING_DIM>::from_coefficients(
                     pad_setup.apply_l_i32(y_salt)?,
                 );
                 let anchor_mle_y = SecretRing(match (anchor_setup, anchor_commitment) {
@@ -383,9 +390,11 @@ where
             // 3. Form V = (f, E_0, E_1, h), Bin(V), t_D = A_D Bin(V), and cm(t_D).
             let mut v_first_msg = SecretFields::new(Vec::with_capacity(layout.v_len));
             v_first_msg.extend_from_slice(&f);
-            v_first_msg.extend_from_slice(e0_ring.0.coefficients());
-            v_first_msg.extend_from_slice(e1_ring.0.coefficients());
-            v_first_msg.extend_from_slice(h_ring.0.coefficients());
+            for ring in [&e0_ring, &e1_ring, &h_ring] {
+                for coeff in ring.0.coefficients() {
+                    v_first_msg.extend((0..E::DEGREE).map(|k| coeff.base_coefficient(k)));
+                }
+            }
             debug_assert_eq!(v_first_msg.len(), layout.v_len);
 
             let start = Instant::now();
@@ -401,7 +410,7 @@ where
             )?);
             let compressed_d = PreparedCompression(first_msg_setup.compression()).compress(&t_d)?;
             timings.commit_ns += start.elapsed().as_nanos() as u64;
-            debug_assert_eq!(compressed_d.payload.len(), COMPRESSED_PAYLOAD_LEN);
+            debug_assert_eq!(compressed_d.payload.len(), D2);
 
             Ok((
                 compressed_d.payload,
@@ -419,9 +428,10 @@ where
         .map_err(|err| AkitaZkProverError::SecretPool(err.to_string()))??;
 
         // Encode cm(t_D) once into the 288-byte trial buffer [cm(t_D) (256B) || nonce (32B)].
-        let mut candidate = Zeroizing::new([0u8; COMPRESSED_PAYLOAD_LEN * 16 + 32]);
+        let mut candidate = Zeroizing::new([0u8; 256 + 32]);
         for (i, elem) in cm_t_d.iter().enumerate() {
-            candidate[i * 16..(i + 1) * 16].copy_from_slice(elem.encode().as_ref());
+            candidate[i * F::NUM_BYTES..(i + 1) * F::NUM_BYTES]
+                .copy_from_slice(elem.encode().as_ref());
         }
 
         // 4. Inner nonce loop for 1-bit work gate W = 0 + constant-time challenge draw.
@@ -429,18 +439,28 @@ where
         for _ in 0..MAX_ATTEMPT_NONCE_TRIALS {
             let mut nonce = [0u8; 32];
             rng.fill_bytes(&mut nonce);
-            candidate[COMPRESSED_PAYLOAD_LEN * 16..].copy_from_slice(&nonce);
+            candidate[256..].copy_from_slice(&nonce);
             oracle(&*candidate, &mut challenge_tape);
-            let Some(raw) = <F as ChallengeCodec>::decode_challenges(&challenge_tape, 3) else {
+            let Some(raw) = <E as ChallengeCodec>::decode_challenges(&challenge_tape, 3) else {
                 continue;
             };
             // 1-bit work gate W = 0.
-            if (raw[0].encode().as_ref()[0] & 1) != 0 {
+            let [gate, left, right] = raw.as_slice() else {
+                return Err(AkitaError::InvalidProof.into());
+            };
+            if gate
+                .encode()
+                .as_ref()
+                .first()
+                .ok_or(AkitaError::InvalidProof)?
+                & 1
+                != 0
+            {
                 continue;
             }
-            let mut c_seed = Zeroizing::new([0u8; 32]);
-            c_seed[..16].copy_from_slice(raw[1].encode().as_ref());
-            c_seed[16..].copy_from_slice(raw[2].encode().as_ref());
+            let c_seed = Zeroizing::new(akita_zk_common::completion::seed_from_challenge_pair(
+                left, right,
+            )?);
             let c = match run_secret(|| sample_challenge_ct(&*c_seed))
                 .map_err(|err| AkitaZkProverError::SecretPool(err.to_string()))?
             {
@@ -548,8 +568,8 @@ where
 
             // Compute exact polynomial quotient theta (deg <= 62):
             //   sum_p mu_p [X_p(c, z)](X) [Y_p(c, z)](X) = [H_{z, aux}](X) + (X^64 + 1) theta(X).
-            let c_ring = sparse_challenge_to_ring::<F>(&challenge);
-            let mut unreduced_lhs = SecretFields::new([F::zero(); 2 * CHALLENGE_RING_DIM - 1]);
+            let c_ring = sparse_challenge_to_ring::<E>(&challenge);
+            let mut unreduced_lhs = SecretFields::new([E::zero(); 2 * CHALLENGE_RING_DIM - 1]);
             // Each pair is R_64-linear in (u, v), including the anchor MLE.
             // Reuse its evaluations on (0, y) and (1, s) for (c, y + c s).
             for (idx, pair) in quadratic.product_pairs.iter().enumerate() {
@@ -576,13 +596,13 @@ where
                 let anchor_mle_z = SecretRing(_anchor_mle_y.0 + c_ring * _anchor_mle_s.0);
                 let pads_z =
                     PadRingValues::new(pad_setup, &z[layout.pad_offset..][..layout.pad_len]);
-                let mut reduced_lhs = SecretFields::new([F::zero(); CHALLENGE_RING_DIM]);
+                let mut reduced_lhs = SecretFields::new([E::zero(); CHALLENGE_RING_DIM]);
                 reduced_lhs.copy_from_slice(&unreduced_lhs[..CHALLENGE_RING_DIM]);
                 for k in 0..QUOTIENT_THETA_LEN {
                     reduced_lhs[k] -= theta[k];
                 }
                 let z_salt = &z[layout.pad_offset + pad_setup.params().salt_digit_offset()..];
-                let l_z = CyclotomicRing::<F, CHALLENGE_RING_DIM>::from_coefficients(
+                let l_z = CyclotomicRing::<E, CHALLENGE_RING_DIM>::from_coefficients(
                     pad_setup.apply_l_i32(z_salt)?,
                 );
                 let lam_z = eval_lambda_tot_r64(&quadratic, anchor_mle_z.0, &pads_z);
@@ -604,7 +624,13 @@ where
             }
 
             // Pack Group 1 ([aux]) = Bin(V) || Bin(theta) || xi_a || xi_p || xi_D (all in {-1, 0}).
-            let bin_theta = Zeroizing::new(encode_negative_binary_bit_major(&*theta)?);
+            let theta_base = SecretFields::new(
+                theta
+                    .iter()
+                    .flat_map(|e| (0..E::DEGREE).map(|k| e.base_coefficient(k)))
+                    .collect::<Vec<F>>(),
+            );
+            let bin_theta = Zeroizing::new(encode_negative_binary_bit_major(&theta_base)?);
             let mut aux = Zeroizing::new(Vec::with_capacity(layout.n_aux));
             aux.extend_from_slice(&bin_v);
             aux.extend_from_slice(&bin_theta);

@@ -1,16 +1,16 @@
-//! Exact-rational pre-certified projection plans over `Q128Offset6A23801F`.
+//! Exact-rational pre-certified projection plans over Akita's Q64 and Q128 primes.
 //!
-//! [`ProjectionPlan::select`] chooses a pre-certified structured ternary
+//! [`ProjectionPlan::select_for_modulus`] chooses a pre-certified structured ternary
 //! projection topology for any power-of-two domain `2^nu_z` (`nu_z ∈ 10..=26`)
-//! and arbitrary `(h_z_bound, z_abs_cap, honest_abort_bits)` in **O(1)** time,
+//! and bounds `(h_z_bound, z_abs_cap, honest_abort_bits)`,
 //! verifying every exact-rational soundness and deterministic `i64`
 //! non-overflow invariant before admitting the plan:
 //!
 //! 1. **Honest cap:** `C_z = ceil(H_z * M_num / 2^32)` from pre-certified
 //!    moment bounds at `honest_abort_bits ∈ 1..=129`.
-//! 2. **Integer lift (`Q_z < q`):** `Q_z = ceil((C_z + 1) * 2^64 / rho_lb_num) < q`,
-//!    where `rho_lb_num / 2^64 <= rho_exact` is a strict lower bound on the
-//!    certified `fastbool-params` rational `rho`.
+//! 2. **Integer lift:** `Q_z = ceil((C_z + 1) * 2^64 / rho_lb_num)` must satisfy
+//!    `Q_z < q` and `2^nu_z * Q_z < (q - Q_z)^2`. The fraction
+//!    `rho_lb_num / 2^64` is a lower bound on the certified `rho`.
 //! 3. **Lemma A (`2 * (tau_{i+1} - 1) < tau_i`):** exact strict inequality
 //!    across all stages with minimal `tau_i = (2 * floor(sqrt(C_z)) + 1) * 2^(L - i)`.
 //! 4. **Lemma B (`fan_in_i * (tau_i - 1) <= (q - 1) / 2`):** exact modular
@@ -39,6 +39,12 @@ pub const Q128_MODULUS: u128 = u128::MAX - 0x6A23_801E;
 /// Half-modulus `(Q128_MODULUS - 1) / 2` for centered integer lifts.
 pub const HALF_Q128: u128 = (Q128_MODULUS - 1) / 2;
 
+/// Production Akita 64-bit prime `Q64Offset59 = 2^64 - 59`.
+pub const Q64_MODULUS: u128 = (1u128 << 64) - 59;
+
+/// Half-modulus `(Q64_MODULUS - 1) / 2` for centered integer lifts.
+pub const HALF_Q64: u128 = (Q64_MODULUS - 1) / 2;
+
 /// Minimum supported log2 domain size (`2^10 = 1,024`).
 pub const MIN_NU_Z: u32 = 10;
 
@@ -65,7 +71,7 @@ pub const CAP_MULT_SHIFT: u32 = 32;
 
 /// Pre-certified honest-cap multiplier tier `(abort_bits, moment_order_p, mult_num)`
 /// where `(mult_num / 2^32)^p >= g * 2^abort_bits * prod_i (c_i / 2)_p`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct HonestCapTier {
     /// Certified honest-abort probability bound `2^-abort_bits`.
     pub abort_bits: u32,
@@ -76,11 +82,11 @@ pub struct HonestCapTier {
 }
 
 /// Static exact-rational certificate metadata for a structured ternary topology.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct CertifiedTopology {
     /// Human-readable topology name.
     pub name: &'static str,
-    /// Certificate digest emitted by `fastbool-params certify`.
+    /// Short digest identifying the pinned certificate.
     pub certificate_hash: &'static str,
     /// Number of independent groups `g`.
     pub groups: usize,
@@ -200,6 +206,129 @@ pub const TOPOLOGY_2L_4X_43_40: CertifiedTopology = CertifiedTopology {
     honest_tiers: TWO_LAYER_TIERS,
 };
 
+/// Q64 fallback topology `FB 4g × (64, 64)`.
+pub const TOPOLOGY_2L_4X_64_64: CertifiedTopology = CertifiedTopology {
+    name: "FB 4g x (64, 64)",
+    certificate_hash: "c50b4b884bbf808120fc",
+    groups: 4,
+    num_layers: 2,
+    widths: [64, 64, 0],
+    rho_grid_exponent: 595,
+    rho_lb_num: 1_573_536_916_251_643_566_847,
+    soundness_bits: CERTIFIED_SOUNDNESS_BITS,
+    comparison_peak_num: 59_969_536,
+    comparison_peak_den: 250_000,
+    honest_tiers: &[
+        HonestCapTier {
+            abort_bits: 40,
+            moment_order: 41,
+            mult_num: 22_372_835_684_455,
+        },
+        HonestCapTier {
+            abort_bits: 64,
+            moment_order: 55,
+            mult_num: 31_781_153_723_242,
+        },
+        HonestCapTier {
+            abort_bits: 80,
+            moment_order: 63,
+            mult_num: 38_387_050_661_537,
+        },
+        HonestCapTier {
+            abort_bits: 128,
+            moment_order: 87,
+            mult_num: 60_021_499_393_507,
+        },
+        HonestCapTier {
+            abort_bits: 129,
+            moment_order: 87,
+            mult_num: 60_501_613_266_105,
+        },
+    ],
+};
+
+/// Q64 fallback topology `FB 4g × (56, 56, 56)`.
+pub const TOPOLOGY_3L_4X_56_56_56: CertifiedTopology = CertifiedTopology {
+    name: "FB 4g x (56, 56, 56)",
+    certificate_hash: "eac6d3d52f86789936b4",
+    groups: 4,
+    num_layers: 3,
+    widths: [56, 56, 56],
+    rho_grid_exponent: 884,
+    rho_lb_num: 11_188_242_471_578_394_020_025,
+    soundness_bits: CERTIFIED_SOUNDNESS_BITS,
+    comparison_peak_num: 311_114_456_576,
+    comparison_peak_den: 125_000_000,
+    honest_tiers: &[
+        HonestCapTier {
+            abort_bits: 40,
+            moment_order: 30,
+            mult_num: 815_601_349_062_588,
+        },
+        HonestCapTier {
+            abort_bits: 64,
+            moment_order: 40,
+            mult_num: 1_315_321_197_492_959,
+        },
+        HonestCapTier {
+            abort_bits: 80,
+            moment_order: 46,
+            mult_num: 1_703_404_735_490_053,
+        },
+        HonestCapTier {
+            abort_bits: 128,
+            moment_order: 63,
+            mult_num: 3_152_495_240_423_714,
+        },
+        HonestCapTier {
+            abort_bits: 129,
+            moment_order: 63,
+            mult_num: 3_187_371_561_613_058,
+        },
+    ],
+};
+
+/// Q64 fallback topology `FB 2g × (128, 128)`.
+pub const TOPOLOGY_2L_2X_128_128: CertifiedTopology = CertifiedTopology {
+    name: "FB 2g x (128, 128)",
+    certificate_hash: "0010d51f4b3625176c37",
+    groups: 2,
+    num_layers: 2,
+    widths: [128, 128, 0],
+    rho_grid_exponent: 641,
+    rho_lb_num: 6_480_658_963_886_814_869_163,
+    soundness_bits: CERTIFIED_SOUNDNESS_BITS,
+    comparison_peak_num: 239_878_144,
+    comparison_peak_den: 250_000,
+    honest_tiers: &[
+        HonestCapTier {
+            abort_bits: 40,
+            moment_order: 52,
+            mult_num: 57_732_728_502_070,
+        },
+        HonestCapTier {
+            abort_bits: 64,
+            moment_order: 69,
+            mult_num: 75_917_986_654_652,
+        },
+        HonestCapTier {
+            abort_bits: 80,
+            moment_order: 80,
+            mult_num: 88_098_932_455_673,
+        },
+        HonestCapTier {
+            abort_bits: 128,
+            moment_order: 108,
+            mult_num: 125_853_941_803_002,
+        },
+        HonestCapTier {
+            abort_bits: 129,
+            moment_order: 108,
+            mult_num: 126_664_273_693_277,
+        },
+    ],
+};
+
 mod certificate;
 
 impl CertifiedTopology {
@@ -225,17 +354,14 @@ impl CertifiedTopology {
 
 /// Validated, pre-certified structured ternary projection plan.
 ///
-/// Constructed exclusively by [`ProjectionPlan::select`] (and validated on
-/// deserialization), so every instance is guaranteed to satisfy exact-rational
-/// 136-bit lift soundness over `Q128Offset6A23801F` and deterministic `i64`
-/// non-overflow at every layer.
+/// Selection and deserialization certify 136-bit lift soundness for the
+/// plan's modulus and deterministic `i64` non-overflow at every layer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(into = "ProjectionPlanWire", try_from = "ProjectionPlanWire")]
 pub struct ProjectionPlan {
+    modulus: u128,
     nu_z: u32,
-    groups: usize,
-    num_layers: usize,
-    widths: [usize; MAX_LAYERS],
+    topology: &'static CertifiedTopology,
     radices: [usize; MAX_LAYERS],
     h_z_bound: u128,
     z_abs_cap: u64,
@@ -244,15 +370,19 @@ pub struct ProjectionPlan {
     c_z_cap: u128,
     m_cap: u64,
     q_z_upper: u128,
-    soundness_bits: u32,
     elem_bits: u32,
     b_z_bits: u32,
     layer_det_abs_bounds: [i64; MAX_LAYERS],
 }
 
+/// Wire schema in serialization order: modulus (`u128`), domain exponent
+/// (`u32`), honest squared norm bound (`u128`), box cap (`u64`), and honest
+/// abort bits (`u32`). Deserialization validates the inputs and rederives
+/// the topology, radices, and all certified bounds.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ProjectionPlanWire {
+    modulus: u128,
     nu_z: u32,
     h_z_bound: u128,
     z_abs_cap: u64,
@@ -262,6 +392,7 @@ struct ProjectionPlanWire {
 impl From<ProjectionPlan> for ProjectionPlanWire {
     fn from(plan: ProjectionPlan) -> Self {
         Self {
+            modulus: plan.modulus,
             nu_z: plan.nu_z,
             h_z_bound: plan.h_z_bound,
             z_abs_cap: plan.z_abs_cap,
@@ -274,7 +405,8 @@ impl TryFrom<ProjectionPlanWire> for ProjectionPlan {
     type Error = AkitaError;
 
     fn try_from(wire: ProjectionPlanWire) -> Result<Self, Self::Error> {
-        Self::select(
+        Self::select_for_modulus(
+            wire.modulus,
             wire.nu_z,
             wire.h_z_bound,
             wire.z_abs_cap,
@@ -284,43 +416,52 @@ impl TryFrom<ProjectionPlanWire> for ProjectionPlan {
 }
 
 impl ProjectionPlan {
-    /// Select and certify a [`ProjectionPlan`] in **O(1)** time.
-    ///
-    /// Uses 3-layer `FB 4g × (43, 43, 40)` with radices `[2^(nu_z - 12), 64, 64]`
-    /// for `nu_z ∈ 14..=26`, and 2-layer `FB 4g × (43, 40)` with radices
-    /// `[2^(nu_z - 6), 64]` for `nu_z ∈ 10..=13`.
-    ///
-    /// The three-layer first-stage radix is `r_0 = 2^(nu_z - 12) <= 2^14 <= 2^15`.
-    /// The two-layer radix is at most `2^7`. Both satisfy FastBool's
-    /// `DEFAULT_MAX_FIRST_EXP = 15` cap, which bounds layer-0 fan-in and helps
-    /// keep verification under a millisecond. Layer-0 forward prefixes use
-    /// `i64` because Akita projects general `i32` coordinates. FastBool's
-    /// Boolean inputs permit `i16` prefixes.
+    /// Select the Q128 plan with the original topology and radix schedule.
     ///
     /// # Errors
     ///
-    /// Returns [`AkitaError::InvalidSetup`] if:
-    /// - `nu_z` is outside `10..=26`,
-    /// - `h_z_bound == 0` or `h_z_bound >= Q128_MODULUS`,
-    /// - `honest_abort_bits` is outside `1..=129`,
-    /// - `Q_z = ceil((C_z + 1) / rho_lb) >= Q128_MODULUS`,
-    /// - any exact-rational Lemma A, Lemma B, `9 * C_z < q^2`, or
-    ///   comparison-chain non-clipping inequality fails, or
-    /// - any layer's deterministic worst-case bound exceeds `i64::MAX`.
+    /// See [`Self::select_for_modulus`].
     pub fn select(
         nu_z: u32,
         h_z_bound: u128,
         z_abs_cap: u64,
         honest_abort_bits: u32,
     ) -> Result<Self, AkitaError> {
+        Self::select_for_modulus(Q128_MODULUS, nu_z, h_z_bound, z_abs_cap, honest_abort_bits)
+    }
+
+    /// Select and certify a plan for [`Q64_MODULUS`] or [`Q128_MODULUS`].
+    ///
+    /// Q128 keeps the original radices and uses either `(43, 40)` or
+    /// `(43, 43, 40)` according to the domain size. Q64 tries the eligible
+    /// topologies in verifier-work order and searches for radices that
+    /// minimize sampled coefficients plus retained prefix entries.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AkitaError::InvalidSetup`] for an unsupported modulus,
+    /// invalid domain exponent or bounds, or when no candidate satisfies
+    /// the integer lift, layer bounds, and comparison-chain checks.
+    pub fn select_for_modulus(
+        modulus: u128,
+        nu_z: u32,
+        h_z_bound: u128,
+        z_abs_cap: u64,
+        honest_abort_bits: u32,
+    ) -> Result<Self, AkitaError> {
+        if !matches!(modulus, Q64_MODULUS | Q128_MODULUS) {
+            return Err(AkitaError::InvalidSetup(format!(
+                "unsupported projection modulus {modulus}"
+            )));
+        }
         if !(MIN_NU_Z..=MAX_NU_Z).contains(&nu_z) {
             return Err(AkitaError::InvalidSetup(format!(
                 "projection nu_z {nu_z} is outside supported range {MIN_NU_Z}..={MAX_NU_Z}"
             )));
         }
-        if h_z_bound == 0 || h_z_bound >= Q128_MODULUS {
+        if h_z_bound == 0 || h_z_bound >= modulus {
             return Err(AkitaError::InvalidSetup(format!(
-                "projection h_z_bound {h_z_bound} must lie in 1..Q128_MODULUS"
+                "projection h_z_bound {h_z_bound} must lie in 1..{modulus}"
             )));
         }
         if z_abs_cap > (1u64 << 31) {
@@ -329,14 +470,59 @@ impl ProjectionPlan {
             )));
         }
 
-        let (topology, radices) = if nu_z >= THREE_LAYER_MIN_NU_Z {
-            (&TOPOLOGY_3L_4X_43_43_40, [1usize << (nu_z - 12), 64, 64])
+        if !(1..=MAX_HONEST_ABORT_BITS).contains(&honest_abort_bits) {
+            return Err(AkitaError::InvalidSetup(format!(
+                "projection honest_abort_bits {honest_abort_bits} is outside 1..={MAX_HONEST_ABORT_BITS}"
+            )));
+        }
+
+        let (primary, fallbacks): (_, &[_]) = if nu_z < THREE_LAYER_MIN_NU_Z {
+            (
+                &TOPOLOGY_2L_4X_43_40,
+                &[&TOPOLOGY_2L_4X_64_64, &TOPOLOGY_2L_2X_128_128],
+            )
         } else {
-            (&TOPOLOGY_2L_4X_43_40, [1usize << (nu_z - 6), 64, 0])
+            (
+                &TOPOLOGY_3L_4X_43_43_40,
+                &[
+                    &TOPOLOGY_3L_4X_56_56_56,
+                    &TOPOLOGY_2L_4X_64_64,
+                    &TOPOLOGY_2L_2X_128_128,
+                ],
+            )
         };
 
-        certificate::validate(topology, nu_z >= THREE_LAYER_MIN_NU_Z)?;
+        let certify = |topology| {
+            Self::certify(
+                topology,
+                modulus,
+                nu_z,
+                h_z_bound,
+                z_abs_cap,
+                honest_abort_bits,
+            )
+        };
+        let mut plan = certify(primary);
+        if modulus == Q64_MODULUS {
+            for &topology in fallbacks {
+                if plan.is_ok() {
+                    break;
+                }
+                plan = certify(topology);
+            }
+        }
+        plan
+    }
 
+    fn certify(
+        topology: &'static CertifiedTopology,
+        modulus: u128,
+        nu_z: u32,
+        h_z_bound: u128,
+        z_abs_cap: u64,
+        honest_abort_bits: u32,
+    ) -> Result<Self, AkitaError> {
+        certificate::validate(topology)?;
         let tier = topology.honest_tier(honest_abort_bits).ok_or_else(|| {
             AkitaError::InvalidSetup(format!(
                 "projection honest_abort_bits {honest_abort_bits} is outside 1..={MAX_HONEST_ABORT_BITS}"
@@ -358,10 +544,16 @@ impl ProjectionPlan {
             .ok_or_else(|| {
                 AkitaError::InvalidSetup("projection lift bound Q_z overflows u128".into())
             })?;
-        if q_z_upper >= Q128_MODULUS {
-            return Err(AkitaError::InvalidSetup(format!(
-                "projection integer lift fails: Q_z upper bound {q_z_upper} >= q ({Q128_MODULUS})"
-            )));
+        let lift_gap = modulus.checked_sub(q_z_upper).ok_or_else(|| {
+            AkitaError::InvalidSetup(format!(
+                "projection integer lift fails: Q_z upper bound {q_z_upper} exceeds q ({modulus})"
+            ))
+        })?;
+        if U256::mul_u128(1u128 << nu_z, q_z_upper) >= U256::mul_u128(lift_gap, lift_gap) {
+            return Err(AkitaError::InvalidSetup(
+                "projection integer lift fails: require Q_z < q and 2^nu_z * Q_z < (q - Q_z)^2"
+                    .into(),
+            ));
         }
 
         // 3. Per-coordinate bound m_cap = floor(sqrt(C_z)), must fit in i64 so
@@ -374,47 +566,58 @@ impl ProjectionPlan {
         }
         let m_cap = m_cap_u128 as u64;
 
-        // 4. Lemma A and Lemma B inequalities across all layers.
+        // 4. Lemma A fixes the tau schedule. Lemma B then gives a maximum
+        // radix at each layer, since fan_in_i = c_in * radix_i.
         let l = topology.num_layers;
-        let base_tau = 2u128
-            .checked_mul(m_cap_u128)
-            .and_then(|v| v.checked_add(1))
-            .ok_or_else(|| AkitaError::InvalidSetup("projection tau base overflows".into()))?;
-        let mut tau = [0u128; MAX_LAYERS + 1];
-        for (i, slot) in tau.iter_mut().enumerate().take(l + 1) {
-            *slot = base_tau
-                .checked_shl((l - i) as u32)
-                .ok_or_else(|| AkitaError::InvalidSetup("projection tau_i overflows".into()))?;
-        }
-
-        let mut c_in = 1usize;
-        let mut det = u128::from(z_abs_cap);
-        let mut layer_det_abs_bounds = [0i64; MAX_LAYERS];
-
-        for i in 0..l {
-            let fan_in = c_in.checked_mul(radices[i]).ok_or_else(|| {
-                AkitaError::InvalidSetup("projection fan-in overflows usize".into())
-            })?;
-            // Lemma A: 2 * (tau[i+1] - 1) < tau[i]
-            let lemma_a_lhs = 2u128
-                .checked_mul(tau[i + 1].saturating_sub(1))
-                .ok_or_else(|| AkitaError::InvalidSetup("projection Lemma A overflows".into()))?;
-            if lemma_a_lhs >= tau[i] {
+        let base_tau = 2 * m_cap_u128 + 1;
+        let half_modulus = (modulus - 1) / 2;
+        let mut radix_limits = [0; MAX_LAYERS];
+        let mut c_in = 1u128;
+        for (i, (&width, limit)) in topology
+            .active_widths()
+            .iter()
+            .zip(&mut radix_limits)
+            .enumerate()
+        {
+            // base_tau fits in u64 and the depth is at most three.
+            let next_tau = base_tau << (l - i - 1);
+            let tau = base_tau << (l - i);
+            if 2 * (next_tau - 1) >= tau {
                 return Err(AkitaError::InvalidSetup(format!(
                     "projection Lemma A fails at layer {i}"
                 )));
             }
-            // Lemma B: fan_in * (tau[i] - 1) <= HALF_Q128
-            let lemma_b_lhs = (fan_in as u128)
-                .checked_mul(tau[i].saturating_sub(1))
-                .ok_or_else(|| AkitaError::InvalidSetup("projection Lemma B overflows".into()))?;
-            if lemma_b_lhs > HALF_Q128 {
-                return Err(AkitaError::InvalidSetup(format!(
-                    "projection Lemma B fails at layer {i}: {lemma_b_lhs} > {HALF_Q128}"
-                )));
-            }
+            *limit = half_modulus / (c_in * (tau - 1));
+            c_in = width as u128;
+        }
+
+        let radices = if modulus == Q64_MODULUS {
+            balanced_radices(topology, nu_z, radix_limits)
+        } else {
+            let radices = if l == 3 {
+                [1usize << (nu_z - 12), 64, 64]
+            } else {
+                [1usize << (nu_z - 6), 64, 0]
+            };
+            radices_fit(radices, radix_limits).then_some(radices)
+        }
+        .ok_or_else(|| {
+            AkitaError::InvalidSetup("projection Lemma B admits no radix split".into())
+        })?;
+
+        let mut c_in = 1;
+        let mut det = u128::from(z_abs_cap);
+        let mut layer_det_abs_bounds = [0i64; MAX_LAYERS];
+        for (i, ((&width, &radix), bound)) in topology
+            .active_widths()
+            .iter()
+            .zip(&radices)
+            .zip(&mut layer_det_abs_bounds)
+            .enumerate()
+        {
+            let fan_in = c_in * radix as u128;
             // Deterministic i64 non-overflow: det_{i+1} = det_i * fan_in <= i64::MAX
-            det = det.checked_mul(fan_in as u128).ok_or_else(|| {
+            det = det.checked_mul(fan_in).ok_or_else(|| {
                 AkitaError::InvalidSetup(format!(
                     "projection deterministic bound overflows u128 at layer {i}"
                 ))
@@ -424,37 +627,22 @@ impl ProjectionPlan {
                     "projection deterministic i64 bound exceeded at layer {i}: {det} > i64::MAX"
                 )));
             }
-            layer_det_abs_bounds[i] = det as i64;
-            c_in = topology.widths[i];
+            *bound = det as i64;
+            c_in = width as u128;
         }
 
         // 5. 9 * C_z < q^2 and 9 * Q_z * peak <= q^2 (exact U256).
-        let q_sq = U256::mul_u128(Q128_MODULUS, Q128_MODULUS);
+        let q_sq = U256::mul_u128(modulus, modulus);
         let nine_c_z = U256::mul_u128(9, c_z_cap);
         if nine_c_z >= q_sq {
             return Err(AkitaError::InvalidSetup(
                 "projection fails 9 * C_z < q^2".into(),
             ));
         }
-        // Check ceil(9 * Q_z * peak_num / peak_den) <= q^2.
-        // Note: 9 * peak_num < 2^41 and Q_z < q < 2^128, so 9 * Q_z * peak_num < 2^169 fits in U256.
-        let nine_peak_num = 9u128
-            .checked_mul(topology.comparison_peak_num)
-            .ok_or_else(|| {
-                AkitaError::InvalidSetup("projection comparison peak overflows".into())
-            })?;
-        let clip_prod = U256::mul_u128(q_z_upper, nine_peak_num);
+        // Divide by the peak denominator to compare without multiplying q^2.
+        let clip_prod = U256::mul_u128(q_z_upper, 9 * topology.comparison_peak_num);
         let (clip_q, clip_r) = clip_prod.div_rem_u128(topology.comparison_peak_den);
-        let clip_ceil = if clip_r == 0 {
-            clip_q
-        } else {
-            let (lo, carry) = clip_q.lo.overflowing_add(1);
-            U256 {
-                hi: clip_q.hi + u128::from(carry),
-                lo,
-            }
-        };
-        if clip_ceil > q_sq {
+        if clip_q > q_sq || (clip_q == q_sq && clip_r != 0) {
             return Err(AkitaError::InvalidSetup(
                 "projection fails ComparisonChainNeverClips (9 * Q_z * peak <= q^2)".into(),
             ));
@@ -467,10 +655,9 @@ impl ProjectionPlan {
         let b_z_bits = (u128::BITS - h_z_bound.leading_zeros()).max(1);
 
         Ok(Self {
+            modulus,
             nu_z,
-            groups: topology.groups,
-            num_layers: topology.num_layers,
-            widths: topology.widths,
+            topology,
             radices,
             h_z_bound,
             z_abs_cap,
@@ -479,11 +666,17 @@ impl ProjectionPlan {
             c_z_cap,
             m_cap,
             q_z_upper,
-            soundness_bits: topology.soundness_bits,
             elem_bits,
             b_z_bits,
             layer_det_abs_bounds,
         })
+    }
+
+    /// Prime modulus used to certify the integer lifts.
+    #[inline]
+    #[must_use]
+    pub const fn modulus(&self) -> u128 {
+        self.modulus
     }
 
     /// Log2 domain size `nu_z` (`domain_len() == 1 << nu_z`).
@@ -500,46 +693,46 @@ impl ProjectionPlan {
         1usize << self.nu_z
     }
 
-    /// Number of independent projection groups (`4`).
+    /// Number of independent projection groups.
     #[inline]
     #[must_use]
     pub const fn groups(&self) -> usize {
-        self.groups
+        self.topology.groups
     }
 
-    /// Number of layers (`2` for `nu_z ∈ 10..=13`, `3` for `nu_z ∈ 14..=26`).
+    /// Number of active layers.
     #[inline]
     #[must_use]
     pub const fn num_layers(&self) -> usize {
-        self.num_layers
+        self.topology.num_layers
     }
 
     /// Active output channel widths per layer.
     #[inline]
     #[must_use]
     pub fn widths(&self) -> &[usize] {
-        &self.widths[..self.num_layers]
+        self.topology.active_widths()
     }
 
     /// Active address radices per layer (product equals `2^nu_z`).
     #[inline]
     #[must_use]
     pub fn radices(&self) -> &[usize] {
-        &self.radices[..self.num_layers]
+        &self.radices[..self.num_layers()]
     }
 
-    /// Number of output coordinates per group (`widths[num_layers - 1] = 40`).
+    /// Number of output coordinates per group.
     #[inline]
     #[must_use]
     pub const fn group_outputs(&self) -> usize {
-        self.widths[self.num_layers - 1]
+        self.topology.widths[self.num_layers() - 1]
     }
 
-    /// Total number of output coordinates (`groups * group_outputs = 160`).
+    /// Total number of output coordinates across all groups.
     #[inline]
     #[must_use]
     pub const fn num_outputs(&self) -> usize {
-        self.groups * self.group_outputs()
+        self.groups() * self.group_outputs()
     }
 
     /// Admitted squared L2 norm bound `H_z` on `z`.
@@ -584,7 +777,7 @@ impl ProjectionPlan {
         self.m_cap
     }
 
-    /// Conservative integer upper bound on `Q_z = (C_z + 1) / rho` (always `< Q128_MODULUS`).
+    /// Conservative integer upper bound on `Q_z = (C_z + 1) / rho` (always `< modulus`).
     #[inline]
     #[must_use]
     pub const fn q_z_upper(&self) -> u128 {
@@ -595,7 +788,7 @@ impl ProjectionPlan {
     #[inline]
     #[must_use]
     pub const fn soundness_bits(&self) -> u32 {
-        self.soundness_bits
+        self.topology.soundness_bits
     }
 
     /// Minimal canonical bit width per signed `y_{g,j}` coordinate.
@@ -630,19 +823,61 @@ impl ProjectionPlan {
     #[inline]
     #[must_use]
     pub fn layer_det_abs_bounds(&self) -> &[i64] {
-        &self.layer_det_abs_bounds[..self.num_layers]
+        &self.layer_det_abs_bounds[..self.num_layers()]
     }
 
     /// Static certified topology metadata selected for this plan.
     #[inline]
     #[must_use]
     pub const fn topology(&self) -> &'static CertifiedTopology {
-        if self.num_layers == 3 {
-            &TOPOLOGY_3L_4X_43_43_40
-        } else {
-            &TOPOLOGY_2L_4X_43_40
+        self.topology
+    }
+}
+
+fn radices_fit(radices: [usize; MAX_LAYERS], limits: [u128; MAX_LAYERS]) -> bool {
+    radices
+        .into_iter()
+        .zip(limits)
+        .all(|(radix, limit)| radix as u128 <= limit)
+}
+
+// Enumerate positive exponents summing to nu_z, with first exponent at most
+// 15. Compare (V + S, V, S, P, exponents) in the dense160 cost model.
+fn balanced_radices(
+    topology: &CertifiedTopology,
+    nu_z: u32,
+    limits: [u128; MAX_LAYERS],
+) -> Option<[usize; MAX_LAYERS]> {
+    let [c0, c1, c2] = topology.widths.map(|width| width as u64);
+    let g = topology.groups as u64;
+    let mut best = None;
+    for e0 in 1..=(nu_z - 1).min(15) {
+        let d0 = 1u64 << e0;
+        let remaining = nu_z - e0;
+        let e1_min = if c2 == 0 { remaining } else { 1 };
+        let e1_max = remaining - u32::from(c2 != 0);
+        for e1 in e1_min..=e1_max {
+            let d1 = 1u64 << e1;
+            let d2 = if c2 == 0 { 0 } else { 1u64 << (remaining - e1) };
+            let radices = [d0 as usize, d1 as usize, d2 as usize];
+            if !radices_fit(radices, limits) {
+                continue;
+            }
+
+            let v = g * (c0 * d0 + c0 * c1 * d1 + c1 * c2 * d2);
+            let mut s = g * c0 * (1u64 << remaining);
+            let mut p = d0 - 1 + (g * c0 * (d1 - 1)).min(d1 - 1 + g * c0 * c1);
+            if d2 != 0 {
+                s += g * c1 * d2;
+                p += (g * c1 * (d2 - 1)).min(d2 - 1 + g * c1 * c2);
+            }
+            let score = (v + s, v, s, p, radices);
+            if best.is_none_or(|best| score < best) {
+                best = Some(score);
+            }
         }
     }
+    best.map(|(_, _, _, _, radices)| radices)
 }
 
 #[cfg(test)]

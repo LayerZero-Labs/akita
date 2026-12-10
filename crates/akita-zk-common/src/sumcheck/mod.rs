@@ -3,7 +3,7 @@
 use akita_error::AkitaError;
 use akita_projection::ProjectionPlan;
 use alloc::{format, vec, vec::Vec};
-use jolt_field::{CanonicalEncoding, Field};
+use jolt_field::Field;
 use serde::{Deserialize, Serialize};
 
 /// Default local 128-bit work policy PoW bits per degree-2 product sumcheck round.

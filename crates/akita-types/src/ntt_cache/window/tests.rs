@@ -36,7 +36,7 @@ fn identity_keeps_a_b_and_pad_hidden_row_separate() {
         rank: 3,
         message_columns: 4,
         randomness_columns: 3,
-        hidden: HiddenRows::StrideZero,
+        hidden: HiddenRows::StrideZero(1),
     };
     let first =
         PreparedWindow::<F, D>::new(field.clone(), NttCacheMode::Negacyclic, a.clone()).unwrap();

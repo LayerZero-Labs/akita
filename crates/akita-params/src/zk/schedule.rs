@@ -107,6 +107,13 @@ impl ZkOpeningSchedule {
         level <= self.config.cut_level() as usize
     }
 
+    /// Extension opening reduction uses clear claims. Masked extension-field
+    /// folds instead carry their affine claims through coefficient packing.
+    #[must_use]
+    pub const fn requires_coefficient_packing(self, level: usize, claim_degree: usize) -> bool {
+        claim_degree > 1 && self.masks(level)
+    }
+
     /// Failure target of each one-shot group response at a masked level that
     /// folds `witness_groups` groups carrying witness data (every group but
     /// a setup prefix).
@@ -132,7 +139,7 @@ impl ZkOpeningSchedule {
     /// - `schedule.zk` carries a validated [`AkitaZkConfig`] whose cut
     ///   precedes the last nonterminal fold, so the terminal witness is sent
     ///   in the clear;
-    /// - claims in the base field (`claim_extension_degree == 1`);
+    /// - Q128 base-field claims or Q64 quadratic-extension claims;
     /// - every fold level has nonempty, canonically ordered groups;
     /// - no setup prefix at any level forbidden by
     ///   [`AkitaZkConfig::allows_setup_prefix_at`] (root, `cut_level`, and
@@ -175,11 +182,6 @@ impl ZkOpeningSchedule {
                 "zero-knowledge cut level {cut} reaches the terminal witness"
             ))
         })?;
-        if claim_extension_degree != 1 {
-            return Err(AkitaError::InvalidSetup(
-                "zero knowledge needs claims in the base field".into(),
-            ));
-        }
         for (level, params) in std::iter::once(&schedule.root.params)
             .chain(schedule.recursive_folds.iter().map(|fold| &fold.params))
             .enumerate()
@@ -187,6 +189,12 @@ impl ZkOpeningSchedule {
             params.validate_group_topology().map_err(|error| {
                 AkitaError::InvalidSetup(format!("level {level} has invalid groups: {error}"))
             })?;
+        }
+        let modulus = schedule.root.params.inner().matrix.sis_modulus_profile();
+        if !super::l2_plan::supported_claim_field(modulus, claim_extension_degree) {
+            return Err(AkitaError::InvalidSetup(
+                "unsupported zero-knowledge claim field for the root matrix".into(),
+            ));
         }
         let cut_witness_log_basis = level_params(schedule, cut)?.witness_log_basis();
         let residual = after_cut.params.role_dims();
@@ -206,6 +214,16 @@ impl ZkOpeningSchedule {
             .chain(schedule.recursive_folds.iter().map(|fold| &fold.params));
         for (level, params) in levels.enumerate() {
             let invalid = |what: &str| AkitaError::InvalidSetup(format!("level {level} {what}"));
+            if zk.requires_coefficient_packing(level, claim_extension_degree)
+                && params
+                    .groups()
+                    .iter()
+                    .any(|g| matches!(g.opening.opening_method, OpeningMethod::EvaluationTrace))
+            {
+                return Err(invalid(
+                    "requires coefficient packing for masked extension claims",
+                ));
+            }
             if params.setup_prefix().is_some() && !config.allows_setup_prefix_at(level) {
                 return Err(invalid(
                     "cannot consume a setup prefix at a forbidden zero-knowledge cut boundary",
@@ -277,6 +295,13 @@ impl ZkOpeningSchedule {
                 }
                 d_randomness_columns(params)?
             } else if level == cut + 1 {
+                if params.source_encoding
+                    != crate::CommittedSourceEncoding::CanonicalCoefficientTable
+                {
+                    return Err(invalid(
+                        "must commit to canonical residual witness coefficients",
+                    ));
+                }
                 let own = params.own_group();
                 // The cut successor: its own group is the residual commitment
                 // to w_k, hidden by r_a, which the Σ-protocol consumes at the

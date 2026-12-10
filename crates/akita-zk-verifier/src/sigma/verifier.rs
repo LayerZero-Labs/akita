@@ -2,7 +2,7 @@ use super::*;
 
 /// Verified public Σ-protocol state returned by [`verify_sigma_transcript`].
 #[derive(Clone, Debug)]
-pub struct SigmaVerifierState<F: Field + CanonicalEncoding> {
+pub struct SigmaVerifierState<F: Field> {
     /// Compiled residual quadratic `Q_\mu` for the replayed `\rho`.
     pub quadratic: CompiledResidualQuadratic<F>,
     /// Replayed sparse challenge `c ∈ R_64` passing the 1-bit work gate `W = 0`.
@@ -17,18 +17,19 @@ pub struct SigmaVerifierState<F: Field + CanonicalEncoding> {
 ///
 /// Returns [`ZkError`] if `relation` or `message` has invalid shape, PoW fails,
 /// `W != 0`, or challenge decoding fails.
-pub fn verify_sigma_transcript<F, T>(
-    relation: &ResidualRelation<F>,
-    pad_setup: &PadCommitmentSetup<F>,
+pub fn verify_sigma_transcript<F, E, T, const D1: usize, const D2: usize, const N: usize>(
+    relation: &ResidualRelation<E>,
+    pad_setup: &PadCommitmentSetup<F, E, D1, D2, N>,
     has_anchor: bool,
     message: &SigmaProofMessage<F>,
     transcript: &mut T,
-) -> Result<SigmaVerifierState<F>, ZkError>
+) -> Result<SigmaVerifierState<E>, ZkError>
 where
     F: Field + CanonicalEncoding + Encoding,
-    T: FieldTranscript<F> + CheckedTranscript,
+    E: jolt_field::ExtField<F> + Encoding,
+    T: FieldTranscript<E> + CheckedTranscript,
 {
-    if message.cm_t_d.len() != COMPRESSED_PAYLOAD_LEN {
+    if message.cm_t_d.len() != D2 {
         return Err(ZkError::InvalidRelation {
             reason: "compressed cm(t_D) payload length mismatch",
         });
@@ -51,12 +52,21 @@ where
     let raw = transcript
         .challenge_vector(3)
         .map_err(|_| ZkError::ChallengeRejected)?;
-    if (raw[0].encode().as_ref()[0] & 1) != 0 {
+    let [gate, left, right] = raw.as_slice() else {
+        return Err(ZkError::ChallengeRejected);
+    };
+    if gate
+        .encode()
+        .as_ref()
+        .first()
+        .ok_or(ZkError::ChallengeRejected)?
+        & 1
+        != 0
+    {
         return Err(ZkError::TranscriptRejected);
     }
-    let mut c_seed = [0u8; 32];
-    c_seed[..16].copy_from_slice(raw[1].encode().as_ref());
-    c_seed[16..].copy_from_slice(raw[2].encode().as_ref());
+    let c_seed = akita_zk_common::completion::seed_from_challenge_pair(left, right)
+        .map_err(|_| ZkError::ChallengeRejected)?;
     let challenges = sample_indexed_challenges_from_seed(
         &c_seed,
         CHALLENGE_RING_DIM,

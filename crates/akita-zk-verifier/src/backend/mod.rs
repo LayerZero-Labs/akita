@@ -3,9 +3,7 @@
 use crate::{receive_pad_commitment, verify_completion, verify_sigma_transcript};
 use akita_algebra::Field;
 use akita_verifier::ResidualClaim;
-use akita_zk_common::{
-    AkitaZkPadCommitment, CompletionPcsVerifier, ResidualAnchorCommitment, COMPRESSED_PAYLOAD_LEN,
-};
+use akita_zk_common::{AkitaZkPadCommitment, CompletionPcsVerifier, ResidualAnchorCommitment};
 use core::marker::PhantomData;
 use jolt_transcript::CheckedTranscript;
 use jolt_zk::masking::{CommittedPadsView, FinishedMaskedSession, ZkBackend};
@@ -21,9 +19,9 @@ mod standalone;
 pub use standalone::{replay_standalone_prefix, verify_standalone_zk_opening};
 
 /// Convert the checked claim at the masked cut into the tail statement.
-pub fn residual_commitment_from_claim<F: Field>(
-    claim: &ResidualClaim<F, F>,
-) -> AkitaZkResidualCommitment<F> {
+pub fn residual_commitment_from_claim<F: Field, E: Field>(
+    claim: &ResidualClaim<E, F>,
+) -> AkitaZkResidualCommitment<F, E> {
     AkitaZkResidualCommitment::with_anchor(ResidualAnchorCommitment {
         cm_u_a: claim.commitment().to_vec(),
         eval_point_htl: claim.point().as_slice().to_vec(),
@@ -45,10 +43,10 @@ pub fn residual_commitment_from_claim<F: Field>(
 /// use jolt_transcript::{Keccak, ShapeTranscript};
 /// use jolt_zk::masking::{MaskedSession, ResidualRelation, ZkBackend};
 ///
-/// type B = AkitaZkVerifierBackend<AkitaCompletionVerifier<CompletionAux2>>;
+/// type B = AkitaZkVerifierBackend<akita_zk_common::Q128Profile,AkitaCompletionVerifier<CompletionAux2>>;
 ///
 /// fn reject_shape(
-///     setup: &AkitaZkSetup<F, AkitaCompletionVerifier<CompletionAux2>>,
+///     setup: &AkitaZkSetup<akita_zk_common::Q128Profile, AkitaCompletionVerifier<CompletionAux2>>,
 ///     relation: &ResidualRelation<F>,
 ///     session: MaskedSession<'_, F, <B as ZkBackend<F>>::PadCommitment>,
 ///     residual: &AkitaZkResidualCommitment<F>,
@@ -58,31 +56,38 @@ pub fn residual_commitment_from_claim<F: Field>(
 ///     let _ = B::verify(setup, relation, session, residual, proof, tr);
 /// }
 /// ```
-pub struct AkitaZkVerifierBackend<Pcs>(PhantomData<fn() -> Pcs>);
+pub type AkitaZkVerifierBackend<P, Pcs> = VerifierBackend<AkitaZkSetup<P, Pcs>>;
+pub struct VerifierBackend<S>(PhantomData<fn() -> S>);
 
-impl<Pcs> AkitaZkVerifierBackend<Pcs>
+impl<F, E, Pcs, const D: usize, const D1: usize, const D2: usize, const N: usize>
+    VerifierBackend<ProfileSetup<F, E, Pcs, D, D1, D2, N>>
 where
-    Pcs: CompletionPcsVerifier<AkitaZkField>,
+    F: jolt_field::Field + jolt_field::CanonicalEncoding + spongefish::Encoding,
+    E: jolt_field::ExtField<F>
+        + akita_zk_common::pad_commit::MatrixWeight<F>
+        + spongefish::Encoding
+        + 'static,
+    Pcs: CompletionPcsVerifier<F, E>,
 {
     /// Core verification entry point used by [`ZkBackend::verify_residual`].
     pub fn verify_residual_inner<T>(
-        setup: &AkitaZkSetup<AkitaZkField, Pcs>,
-        relation: &ResidualRelation<AkitaZkField>,
+        setup: &ProfileSetup<F, E, Pcs, D, D1, D2, N>,
+        relation: &ResidualRelation<E>,
         pad_layout: &PadLayout,
-        pad_commitment: &AkitaZkPadCommitment<AkitaZkField>,
-        residual: &AkitaZkResidualCommitment<AkitaZkField>,
-        proof: &AkitaZkProof<AkitaZkField, Pcs::Commitment, Pcs::OpeningProof>,
+        pad_commitment: &AkitaZkPadCommitment<F>,
+        residual: &AkitaZkResidualCommitment<F, E>,
+        proof: &AkitaZkProof<F, Pcs::Commitment, Pcs::OpeningProof, E>,
         transcript: &mut T,
     ) -> Result<(), ZkError>
     where
-        T: FieldTranscript<AkitaZkField> + CheckedTranscript,
+        T: FieldTranscript<E> + CheckedTranscript,
     {
         if relation.layout != *pad_layout {
             return Err(ZkError::InvalidLayout {
                 reason: "relation pad layout differs from committed pad layout",
             });
         }
-        if pad_commitment.payload.len() != COMPRESSED_PAYLOAD_LEN {
+        if pad_commitment.payload.len() != D2 {
             return Err(ZkError::InvalidLayout {
                 reason: "compressed pad commitment length mismatch",
             });
@@ -94,7 +99,7 @@ where
             });
         }
         if let Some(anchor_cm) = &residual.anchor {
-            if anchor_cm.cm_u_a.len() != COMPRESSED_PAYLOAD_LEN {
+            if anchor_cm.cm_u_a.len() != D2 {
                 return Err(ZkError::InvalidRelation {
                     reason: "compressed residual anchor commitment length mismatch",
                 });
@@ -103,6 +108,8 @@ where
 
         absorb_sigma_statement(
             transcript,
+            &setup.pad_setup().seed(),
+            setup.sigma_params().alpha,
             &pad_commitment.payload,
             residual.anchor.as_ref(),
         );
@@ -135,14 +142,20 @@ where
     }
 }
 
-impl<Pcs> ZkBackend<AkitaZkField> for AkitaZkVerifierBackend<Pcs>
+impl<F, E, Pcs, const D: usize, const D1: usize, const D2: usize, const N: usize> ZkBackend<E>
+    for VerifierBackend<ProfileSetup<F, E, Pcs, D, D1, D2, N>>
 where
-    Pcs: CompletionPcsVerifier<AkitaZkField>,
+    F: jolt_field::Field + jolt_field::CanonicalEncoding + spongefish::Encoding,
+    E: jolt_field::ExtField<F>
+        + akita_zk_common::pad_commit::MatrixWeight<F>
+        + spongefish::Encoding
+        + 'static,
+    Pcs: CompletionPcsVerifier<F, E>,
 {
-    type Setup = AkitaZkSetup<AkitaZkField, Pcs>;
-    type PadCommitment = AkitaZkPadCommitment<AkitaZkField>;
-    type ResidualCommitment = AkitaZkResidualCommitment<AkitaZkField>;
-    type Proof = AkitaZkProof<AkitaZkField, Pcs::Commitment, Pcs::OpeningProof>;
+    type Setup = ProfileSetup<F, E, Pcs, D, D1, D2, N>;
+    type PadCommitment = AkitaZkPadCommitment<F>;
+    type ResidualCommitment = AkitaZkResidualCommitment<F, E>;
+    type Proof = AkitaZkProof<F, Pcs::Commitment, Pcs::OpeningProof, E>;
 
     fn receive_pad_commitment<T: Transcript>(
         setup: &Self::Setup,
@@ -153,9 +166,9 @@ where
         receive_pad_commitment(setup.pad_setup(), layout, commitment, transcript)
     }
 
-    fn verify_residual<T: FieldTranscript<AkitaZkField> + CheckedTranscript>(
+    fn verify_residual<T: FieldTranscript<E> + CheckedTranscript>(
         setup: &Self::Setup,
-        relation: &ResidualRelation<AkitaZkField>,
+        relation: &ResidualRelation<E>,
         session: &FinishedMaskedSession<Self::PadCommitment>,
         residual: &Self::ResidualCommitment,
         proof: &Self::Proof,

@@ -1,10 +1,12 @@
 use core::any::{Any, TypeId};
-use jolt_field::{Field, Prime128Offset6A23801F, PseudoMersenne, Zero};
+use jolt_field::{Ext2, Field, Prime128Offset6A23801F, Prime64Offset59, PseudoMersenne, Ring};
 
 use crate::core::SELECTOR_BASE3_INDEX;
 use crate::kernels::{accum_selector_limb_rows, Backend, SelectorLimbLut};
 
 pub(super) const TILE: usize = 256;
+
+type Q64Ext2 = Ext2<Prime64Offset59>;
 
 pub(super) enum SelectorLuts<F: Field + 'static> {
     Field(Vec<[F; 256]>),
@@ -13,7 +15,11 @@ pub(super) enum SelectorLuts<F: Field + 'static> {
 
 impl<F: Field + 'static> SelectorLuts<F> {
     pub(super) fn new() -> Self {
-        if TypeId::of::<F>() == TypeId::of::<Prime128Offset6A23801F>() {
+        let field = TypeId::of::<F>();
+        if field == TypeId::of::<Prime128Offset6A23801F>()
+            || field == TypeId::of::<Prime64Offset59>()
+            || field == TypeId::of::<Q64Ext2>()
+        {
             Self::Limbs(Vec::new())
         } else {
             Self::Field(Vec::new())
@@ -28,15 +34,26 @@ impl<F: Field + 'static> SelectorLuts<F> {
             .flat_map(|group| group.chunks(4));
         if let Self::Limbs(luts) = self {
             luts.clear();
-            let built: Option<()> = blocks.clone().try_for_each(|block| {
-                let mut weights = [Prime128Offset6A23801F::zero(); 4];
-                for (slot, value) in weights.iter_mut().zip(block) {
-                    *slot = *(value as &dyn Any).downcast_ref::<Prime128Offset6A23801F>()?;
-                }
-                luts.push(build_selector_lut(weights, |value| {
-                    let canonical = value.to_canonical_u128();
-                    core::array::from_fn(|j| (canonical >> (32 * j)) as u32)
-                }));
+            let built = blocks.clone().try_for_each(|block| {
+                let field = TypeId::of::<F>();
+                let lut = if field == TypeId::of::<Prime128Offset6A23801F>() {
+                    build_limb_lut(block, |value: Prime128Offset6A23801F| {
+                        let canonical = value.to_canonical_u128();
+                        core::array::from_fn(|j| (canonical >> (32 * j)) as u32)
+                    })
+                } else if field == TypeId::of::<Prime64Offset59>() {
+                    build_limb_lut(block, |value: Prime64Offset59| {
+                        let [lo, hi] = encode_q64(value);
+                        [lo, hi, 0, 0]
+                    })
+                } else {
+                    build_limb_lut(block, |value: Q64Ext2| {
+                        let [a0, a1] = encode_q64(value.c0());
+                        let [b0, b1] = encode_q64(value.c1());
+                        [a0, a1, b0, b1]
+                    })
+                };
+                luts.push(lut?);
                 Some(())
             });
             if built.is_some() {
@@ -85,6 +102,22 @@ impl<F: Field + 'static> SelectorLuts<F> {
     }
 }
 
+fn encode_q64(value: Prime64Offset59) -> [u32; 2] {
+    let canonical = value.to_canonical_u64();
+    [canonical as u32, (canonical >> 32) as u32]
+}
+
+fn build_limb_lut<F: Field + 'static, T: Field + 'static>(
+    block: &[F],
+    encode: impl FnMut(T) -> [u32; 4],
+) -> Option<SelectorLimbLut> {
+    let mut weights = [T::zero(); 4];
+    for (slot, value) in weights.iter_mut().zip(block) {
+        *slot = *(value as &dyn Any).downcast_ref::<T>()?;
+    }
+    Some(build_selector_lut(weights, encode))
+}
+
 /// An incremental base-3 table uses 80 field additions/subtractions and zero
 /// multiplications. Expand the 81 distinct signed sums to direct byte indices.
 fn build_selector_lut<F: Field, T: Copy>(weights: [F; 4], encode: impl FnMut(F) -> T) -> [T; 256] {
@@ -123,10 +156,25 @@ pub(super) fn accum_selector_field_rows<F: Field>(
     }
 }
 
-/// Carry and fold a sum of little-endian radix-`2^32` limbs. Callers use this
-/// only for the production prime. Even across all 44 rows of layer 0 each
-/// lane is at most `44 * u32::MAX < 2^38`. Upper layers sum at most 11 rows.
-pub(super) fn reduce_limbs<F: Field>(limbs: [u64; 4]) -> F {
+/// Reduce the independent limb sums from at most 64 selector rows. Prime128
+/// uses four little-endian limbs, and Q64 uses two per base-field coefficient.
+pub(super) fn reduce_limbs<F: Field + 'static>(limbs: [u64; 4]) -> F {
+    let [a0, a1, b0, b1] = limbs;
+    let pair = |lo, hi| u128::from(lo) + (u128::from(hi) << 32);
+    if TypeId::of::<F>() == TypeId::of::<Prime64Offset59>() {
+        return F::from_u128(pair(a0, a1));
+    }
+    if TypeId::of::<F>() == TypeId::of::<Q64Ext2>() {
+        let mut output = F::zero();
+        if let Some(ext) = (&mut output as &mut dyn Any).downcast_mut::<Q64Ext2>() {
+            *ext = Q64Ext2::new(
+                Prime64Offset59::from_u128(pair(a0, a1)),
+                Prime64Offset59::from_u128(pair(b0, b1)),
+            );
+            return output;
+        }
+    }
+
     const OFFSET: u128 = Prime128Offset6A23801F::OFFSET;
     let mut low = 0;
     let mut carry = 0;
@@ -147,8 +195,9 @@ pub(super) fn reduce_limbs<F: Field>(limbs: [u64; 4]) -> F {
 mod tests {
     use super::*;
     use crate::kernels::portable;
-    use crate::plan::Q128_MODULUS;
-    use jolt_field::{CanonicalEncoding, Ring};
+    use crate::plan::{ProjectionPlan, Q128_MODULUS, Q64_MODULUS};
+    use crate::{eval_transpose_at_point, Projection};
+    use jolt_field::{CanonicalEncoding, Prime31Offset19, Zero};
 
     #[test]
     fn production_field_uses_limb_luts_for_full_width_canonical_weights() {
@@ -186,6 +235,72 @@ mod tests {
         assert_eq!(
             reduce_limbs::<F>([max, max, max, max + (1 << 32)]).to_u128_checked(),
             Some(2 * F::OFFSET - 1),
+        );
+    }
+
+    #[test]
+    fn q64_limb_luts_match_generic_field_contraction() {
+        let q64 = |i| Prime64Offset59::from_u128(Q64_MODULUS - i);
+        let base: Vec<_> = (1..=254).map(q64).collect();
+        let extension: Vec<_> = (1..=254)
+            .map(|i| Q64Ext2::new(q64(i), q64(i * 3)))
+            .collect();
+        compare_limb_and_field_luts(&base);
+        compare_limb_and_field_luts(&extension);
+        assert!(matches!(
+            SelectorLuts::<Prime31Offset19>::new(),
+            SelectorLuts::Field(_)
+        ));
+    }
+
+    fn compare_limb_and_field_luts<F: Field + 'static>(boundary: &[F]) {
+        // Two groups with zero padding in their last selector blocks.
+        let c_out = 127usize;
+        let stride = TILE + 7;
+        let rows = 2 * c_out.div_ceil(4);
+        let selectors: Vec<_> = (0..rows * stride).map(|i| (i * 13) as u8).collect();
+        let mut fast = SelectorLuts::new();
+        fast.rebuild(c_out, boundary);
+        assert!(matches!(fast, SelectorLuts::Limbs(_)));
+        let mut generic = SelectorLuts::Field(Vec::new());
+        generic.rebuild(c_out, boundary);
+        let mut actual = vec![F::zero(); stride];
+        let mut expected = vec![F::zero(); stride];
+        fast.contract(&selectors, stride, 0, &mut actual);
+        generic.contract(&selectors, stride, 0, &mut expected);
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn q64_ext2_sampled_and_streamed_point_evaluation_match_dense_column() {
+        let seed = [73; 32];
+        let plan = ProjectionPlan::select_for_modulus(Q64_MODULUS, 14, 300_000, 512, 40).unwrap();
+        let projection = Projection::sample(plan, seed);
+        let index = 0x218a;
+        let r: Vec<_> = (0..plan.nu_z())
+            .map(|bit| Q64Ext2::from_u64((index >> bit) & 1))
+            .collect();
+        let lambda: Vec<_> = (0..plan.num_outputs() as u64)
+            .map(|i| {
+                Q64Ext2::new(
+                    -Prime64Offset59::from_u64(i),
+                    Prime64Offset59::from_u64(i + 1),
+                )
+            })
+            .collect();
+        let column: Vec<_> = projection
+            .column_i128(index as usize)
+            .into_iter()
+            .map(Q64Ext2::from_i128)
+            .collect();
+        let expected = Q64Ext2::dot_product(&lambda, &column);
+        assert_eq!(
+            projection.eval_transpose_at_point(&lambda, &r).unwrap(),
+            expected
+        );
+        assert_eq!(
+            eval_transpose_at_point(&plan, seed, &lambda, &r).unwrap(),
+            expected
         );
     }
 }

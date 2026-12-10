@@ -13,19 +13,32 @@ use jolt_zk::masking::{AffineRow, PadIndex, ResidualRows};
 /// [`ResidualRelation`] -> verifies the Whiteout Σ-protocol + two-group clear
 /// completion on the same live [`akita_transcript::VerifierChannel`].
 #[allow(clippy::too_many_arguments)]
-pub fn verify_standalone_zk_opening<Cfg, Pcs>(
+pub fn verify_standalone_zk_opening<
+    Cfg,
+    Pcs,
+    const D: usize,
+    const D1: usize,
+    const D2: usize,
+    const N: usize,
+>(
     domain: &[u8],
     verifier: &AkitaVerifier<Cfg>,
-    statement: GroupBatchStatement<'_, AkitaZkField, AkitaZkField>,
+    statement: GroupBatchStatement<'_, Cfg::ExtField, Cfg::Field>,
     num_polys: usize,
     pad_layout: &PadLayout,
-    akita_zk_setup: &AkitaZkSetup<AkitaZkField, Pcs>,
-    proof: &StandaloneZkOpeningProof<AkitaZkField, Pcs::Commitment, Pcs::OpeningProof>,
+    akita_zk_setup: &ProfileSetup<Cfg::Field, Cfg::ExtField, Pcs, D, D1, D2, N>,
+    proof: &StandaloneZkOpeningProof<Cfg::Field, Pcs::Commitment, Pcs::OpeningProof, Cfg::ExtField>,
     basis: BasisMode,
 ) -> Result<(), ZkError>
 where
-    Cfg: CommitmentConfig<Field = AkitaZkField, ExtField = AkitaZkField>,
-    Pcs: CompletionPcsVerifier<AkitaZkField>,
+    Cfg: CommitmentConfig,
+    Cfg::Field: jolt_field::PseudoMersenne + spongefish::Encoding,
+    Cfg::ExtField: akita_types::FpExtEncoding<Cfg::Field>
+        + akita_serialization::AkitaSerialize
+        + spongefish::Encoding
+        + akita_zk_common::pad_commit::MatrixWeight<Cfg::Field>
+        + 'static,
+    Pcs: CompletionPcsVerifier<Cfg::Field, Cfg::ExtField>,
 {
     let mut v_tr = new_verifier_channel(domain, &proof.masked_prefix_narg);
     let (relation, residual_cm) = replay_standalone_prefix(
@@ -38,7 +51,7 @@ where
         basis,
         &mut v_tr,
     )?;
-    AkitaZkVerifierBackend::<Pcs>::verify_residual_inner(
+    VerifierBackend::verify_residual_inner(
         akita_zk_setup,
         &relation,
         pad_layout,
@@ -51,26 +64,35 @@ where
     v_tr.check_eof().map_err(|_| ZkError::TranscriptRejected)
 }
 
+type ResidualStatement<F, E> = (ResidualRelation<E>, AkitaZkResidualCommitment<F, E>);
+
 /// Replay the masked clear prefix and lower its rows into the exact tail statement.
 #[allow(clippy::too_many_arguments)]
-pub fn replay_standalone_prefix<Cfg, Pcs>(
+pub fn replay_standalone_prefix<
+    Cfg,
+    Pcs,
+    const D: usize,
+    const D1: usize,
+    const D2: usize,
+    const N: usize,
+>(
     verifier: &AkitaVerifier<Cfg>,
-    statement: GroupBatchStatement<'_, AkitaZkField, AkitaZkField>,
+    statement: GroupBatchStatement<'_, Cfg::ExtField, Cfg::Field>,
     num_polys: usize,
     pad_layout: &PadLayout,
-    akita_zk_setup: &AkitaZkSetup<AkitaZkField, Pcs>,
-    prefix: &StandaloneZkPrefix<'_, AkitaZkField>,
+    akita_zk_setup: &ProfileSetup<Cfg::Field, Cfg::ExtField, Pcs, D, D1, D2, N>,
+    prefix: &StandaloneZkPrefix<'_, Cfg::Field, Cfg::ExtField>,
     basis: BasisMode,
     transcript: &mut VerifierChannel<'_>,
-) -> Result<
-    (
-        ResidualRelation<AkitaZkField>,
-        AkitaZkResidualCommitment<AkitaZkField>,
-    ),
-    ZkError,
->
+) -> Result<ResidualStatement<Cfg::Field, Cfg::ExtField>, ZkError>
 where
-    Cfg: CommitmentConfig<Field = AkitaZkField, ExtField = AkitaZkField>,
+    Cfg: CommitmentConfig,
+    Cfg::Field: jolt_field::PseudoMersenne + spongefish::Encoding,
+    Cfg::ExtField: akita_types::FpExtEncoding<Cfg::Field>
+        + akita_serialization::AkitaSerialize
+        + spongefish::Encoding
+        + akita_zk_common::pad_commit::MatrixWeight<Cfg::Field>
+        + 'static,
 {
     let anchor_setup = akita_zk_setup
         .anchor_setup()
@@ -100,13 +122,13 @@ where
     )?;
     drop(pad_timer);
     let claim_slots = pads_view.take(num_polys)?;
-    let masked_openings: MaskedOpeningClaims<AkitaZkField> = prefix
+    let masked_openings: MaskedOpeningClaims<Cfg::ExtField> = prefix
         .masked_evals
         .iter()
         .enumerate()
         .map(|(i, &m)| AffineRow::masked(m, PadIndex(claim_slots.start + i)))
         .collect();
-    akita_transcript::public_extensions::<AkitaZkField, AkitaZkField, _>(
+    akita_transcript::public_extensions::<Cfg::Field, Cfg::ExtField, _>(
         transcript,
         ProtocolSiteId::default(),
         prefix.masked_evals,
@@ -127,7 +149,7 @@ where
     drop(prefix_timer);
 
     let aux_slots = pads_view.take(prefix.masked_auxiliary.len())?;
-    akita_transcript::public_extensions::<AkitaZkField, AkitaZkField, _>(
+    akita_transcript::public_extensions::<Cfg::Field, Cfg::ExtField, _>(
         transcript,
         ProtocolSiteId::default(),
         prefix.masked_auxiliary,

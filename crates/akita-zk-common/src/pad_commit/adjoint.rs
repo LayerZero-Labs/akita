@@ -4,11 +4,11 @@ use rayon::prelude::*;
 
 /// Compute the public coefficient adjoint as
 /// `sigma_{-1}(M^T * sigma_{-1}(w))` with the batched CRT transpose.
-pub fn eval_ring_mat_transpose_ntt<F: Field + CanonicalEncoding, const D: usize>(
-    m_ntt: &[CyclotomicCrtNtt<i32, Q128_NUM_PRIMES, D>],
+pub fn eval_ring_mat_transpose_ntt<F: Field + CanonicalEncoding, const D: usize, const N: usize>(
+    m_ntt: &[CyclotomicCrtNtt<i32, N, D>],
     rows: usize,
     cols: usize,
-    crt_params: &CrtNttParamSet<i32, Q128_NUM_PRIMES, D>,
+    crt_params: &CrtNttParamSet<i32, N, D>,
     row_weights: &[F],
 ) -> Result<Vec<F>, AkitaError> {
     if cols == 0 {
@@ -65,26 +65,58 @@ impl<F: Field, const D: usize> RingAdjointKernel<F, D> {
 }
 
 /// Coefficient-domain adjoint for public inputs, including verifier fallback.
-pub fn eval_ring_mat_transpose<F: Field, const D: usize>(
+pub fn eval_ring_mat_transpose<F: Field, E: MatrixWeight<F>, const D: usize>(
     rings: &[CyclotomicRing<F, D>],
     cols: usize,
-    row_weights: &[F],
-) -> Vec<F> {
+    row_weights: &[E],
+) -> Vec<E> {
     let weights: Vec<_> = row_weights
         .chunks_exact(D)
         .map(CyclotomicRing::from_slice)
         .collect();
     (0..cols)
         .flat_map(|col| {
-            let sum = rings
-                .chunks_exact(cols)
-                .zip(&weights)
-                .fold(CyclotomicRing::zero(), |acc, (row, &weight)| {
-                    acc + row[col].sigma_m1() * weight
-                });
+            let sum = rings.chunks_exact(cols).zip(&weights).fold(
+                CyclotomicRing::zero(),
+                |acc, (row, &weight)| {
+                    acc + CyclotomicRing::from_coefficients(row[col].coefficients().map(E::embed))
+                        .sigma_m1()
+                        * weight
+                },
+            );
             *sum.coefficients()
         })
         .collect()
+}
+
+/// Dot product of claim-field weights with base-field matrix coefficients.
+pub trait MatrixWeight<F: Field>: Field {
+    fn embed(value: F) -> Self;
+    fn dot_base(weights: &[Self], coefficients: &[F]) -> Self;
+}
+
+impl<F: Field> MatrixWeight<F> for F {
+    fn embed(value: F) -> Self {
+        value
+    }
+    fn dot_base(weights: &[Self], coefficients: &[F]) -> Self {
+        Self::dot_product(weights, coefficients)
+    }
+}
+
+impl MatrixWeight<jolt_field::Prime64Offset59> for jolt_field::Ext2<jolt_field::Prime64Offset59> {
+    fn embed(value: jolt_field::Prime64Offset59) -> Self {
+        jolt_field::ExtField::lift_base(value)
+    }
+    fn dot_base(weights: &[Self], coefficients: &[jolt_field::Prime64Offset59]) -> Self {
+        use jolt_field::{ExtField, Zero};
+        weights
+            .iter()
+            .zip(coefficients)
+            .fold(Self::zero(), |acc, (&weight, &base)| {
+                acc + weight.mul_base(base)
+            })
+    }
 }
 
 /// Succinctly evaluate the MLE at `r` of `M^T w` placed at a `D`-aligned `offset`
@@ -92,14 +124,14 @@ pub fn eval_ring_mat_transpose<F: Field, const D: usize>(
 ///
 /// Exact identity: for `e_lo = eq_table_le(&r[..log_d])` and `u_r = w_r * sigma_{-1}(e_lo)`,
 /// `<sigma_{-1}(M_{r,c}) * w_r, e_lo> == <u_r, M_{r,c}>`.
-pub fn eval_ring_mat_transpose_mle_le<F: Field, const D: usize>(
+pub fn eval_ring_mat_transpose_mle_le<F: Field, E: MatrixWeight<F>, const D: usize>(
     m_rings: &[CyclotomicRing<F, D>],
     rows: usize,
     cols: usize,
-    row_weights: &[F],
+    row_weights: &[E],
     offset: usize,
-    r: &[F],
-) -> Result<F, AkitaError> {
+    r: &[E],
+) -> Result<E, AkitaError> {
     let log_d = D.trailing_zeros() as usize;
     if !D.is_power_of_two()
         || !offset.is_multiple_of(D)
@@ -116,7 +148,7 @@ pub fn eval_ring_mat_transpose_mle_le<F: Field, const D: usize>(
         ));
     }
 
-    let kernel = RingAdjointKernel::<F, D>::new(&r[..log_d]);
+    let kernel = RingAdjointKernel::<E, D>::new(&r[..log_d]);
     let u_rows: Vec<_> = row_weights
         .chunks_exact(D)
         .map(|row| kernel.convolve(row))
@@ -137,9 +169,9 @@ pub fn eval_ring_mat_transpose_mle_le<F: Field, const D: usize>(
     let eq_hi = crate::sumcheck::SplitEqLe::new(hi);
     // Contract each entry with the low tensor before applying the column weight.
     let eval_column = |col: usize| {
-        let dot = u_rows.iter().enumerate().fold(F::zero(), |acc, (row, u)| {
+        let dot = u_rows.iter().enumerate().fold(E::zero(), |acc, (row, u)| {
             let m = &m_rings[row * cols + col];
-            acc + F::dot_product(u, m.coefficients())
+            acc + E::dot_base(u, m.coefficients())
         });
         dot * eq_hi.eval(start + col)
     };
@@ -149,9 +181,9 @@ pub fn eval_ring_mat_transpose_mle_le<F: Field, const D: usize>(
             .into_par_iter()
             .with_min_len(16)
             .map(eval_column)
-            .reduce(F::zero, |a, b| a + b));
+            .reduce(E::zero, |a, b| a + b));
     }
-    Ok((0..cols).map(eval_column).fold(F::zero(), |a, b| a + b))
+    Ok((0..cols).map(eval_column).fold(E::zero(), |a, b| a + b))
 }
 
 #[cfg(test)]

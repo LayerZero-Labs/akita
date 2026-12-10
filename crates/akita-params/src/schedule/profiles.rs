@@ -25,16 +25,17 @@ pub enum CommittedSourceEncoding {
 
 impl CommittedSourceEncoding {
     /// Select the physical source representation when a producer creates a
-    /// commitment for one scheduled consumer.
+    /// commitment for one scheduled consumer. Root polynomials and Whiteout
+    /// residual anchors commit directly to the canonical coefficient table.
     #[must_use]
     pub fn for_producer(
         opening_method: crate::OpeningMethod,
         extension_degree: usize,
         _ring_dimension: usize,
         _source_num_vars: usize,
-        is_root: bool,
+        canonical_source: bool,
     ) -> Self {
-        if !is_root
+        if !canonical_source
             && matches!(opening_method, crate::OpeningMethod::EvaluationTrace)
             && extension_degree > 1
         {

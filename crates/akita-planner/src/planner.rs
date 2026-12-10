@@ -866,23 +866,12 @@ pub(crate) fn find_schedule_in_relation_order(
         key.root_accumulated_setup_prefix_len,
         best.folds.to_vec(),
         best.terminal.as_ref().clone(),
+        options.zk.map(|zk| zk.schedule),
     );
     if let (Some(diagnostics), Some(started)) = (diagnostics, materialization_started) {
         diagnostics.add_final_materialization_time(started.elapsed());
     }
-    let mut planned = planned?;
-    if let Some(zk) = options.zk {
-        planned.schedule.zk = Some(zk.schedule);
-        let grinding_plan = akita_params::derive_transcript_grinding_plan_from_public_shape(
-            &planned.schedule,
-            &root_layout,
-            policy.transcript_grinding_order()?,
-            policy.claim_ext_degree,
-            None,
-        )?;
-        planned.estimate.nonce_max_bytes = grinding_plan.nonce_max_bytes();
-    }
-    Ok(planned)
+    planned
 }
 
 #[cfg(all(test, feature = "catalog-gen"))]

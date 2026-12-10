@@ -236,6 +236,7 @@ fn parent_observable_key_tracks_grinding_successor_geometry() {
             policy.transcript_grinding_order().unwrap(),
             policy.claim_ext_degree,
             1,
+            None,
         )
         .unwrap()
     };
@@ -362,6 +363,7 @@ fn query_prefix_checks_cached_suffix_against_the_complete_root_path() {
     };
     let opening_layout = super::suffix_opening_layout(1_024, None).expect("opening layout");
     let incoming = super::PendingQueryEdge::new(
+        None,
         state,
         &opening_layout,
         &params,

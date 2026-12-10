@@ -108,7 +108,10 @@ fn opening_work_domain(
     let packing_required = akita_params::fold_requires_coefficient_packing(
         policy.chunks_at_level(state.level),
         state.level,
-    );
+    ) || ctx.zk.is_some_and(|zk| {
+        zk.schedule
+            .requires_coefficient_packing(state.level, policy.claim_ext_degree)
+    });
     let terminal_seed_is_relevant = state_allows_terminal_seed(
         root_level_key.is_some(),
         state.topology.incoming_setup_prefix().is_some(),

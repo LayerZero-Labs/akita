@@ -30,6 +30,11 @@ pub struct SigmaParams {
 impl SigmaParams {
     /// Construct [`SigmaParams`] directly from a planner-selected [`AkitaZkL2Plan`].
     pub fn from_l2_plan(plan: &AkitaZkL2Plan, alpha: f64) -> Result<Self, AkitaError> {
+        if alpha != f64::from(plan.rej1_alpha) {
+            return Err(AkitaError::InvalidSetup(
+                "Rej1 alpha differs from the response plan".into(),
+            ));
+        }
         let l_box = u32::try_from(plan.l_box_cap)
             .map_err(|_| AkitaError::InvalidSetup("l_box_cap exceeds u32".into()))?;
         if l_box >= (1u32 << 30) {
@@ -57,7 +62,7 @@ impl SigmaParams {
     ///
     /// Uses the Laurent–Massart `2^-128` chi-square tail bound for `H_priv`,
     /// `2^-40` union-bound Gaussian box cap `L_box`, and `ProjectionPlan::select`.
-    pub fn from_bounds(
+    pub fn from_bounds<P: crate::AkitaZkProfile>(
         n_priv: usize,
         s_priv_l2_sq_bound: u128,
         n_pub: usize,
@@ -90,7 +95,13 @@ impl SigmaParams {
             sigma,
             n_priv,
             akita_params::zk::DEFAULT_BOX_CAP_FAILURE_BITS,
-        )? as u32;
+        )?;
+        if l_box >= 1 << 30 {
+            return Err(AkitaError::InvalidSetup(
+                "response box exceeds signed completion capacity".into(),
+            ));
+        }
+        let l_box = l_box as u32;
         let n_z = n_priv
             .checked_add(n_pub)
             .ok_or_else(|| AkitaError::InvalidSetup("response length overflows usize".into()))?;
@@ -99,7 +110,8 @@ impl SigmaParams {
         } else {
             (usize::BITS - (n_z - 1).leading_zeros()).max(akita_projection::MIN_NU_Z)
         };
-        let projection_plan = ProjectionPlan::select(nu_z, h_z, u64::from(l_box), 40)?;
+        let projection_plan =
+            ProjectionPlan::select_for_modulus(P::MODULUS_U128, nu_z, h_z, u64::from(l_box), 40)?;
         Ok(Self {
             sigma,
             alpha,
@@ -120,6 +132,11 @@ impl SigmaParams {
 /// Exact public offset map of Group 0 (`[z]`) and Group 1 (`[aux]`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SigmaWitnessLayout {
+    /// Base coordinates per claim-field coefficient.
+    pub claim_extension_degree: usize,
+    pub first_msg_image_len: usize,
+    pub compression_d1: usize,
+    pub compression_d2: usize,
     /// Whether an Akita residual anchor is present.
     pub has_anchor: bool,
     /// Offset of `w_k` inside `[z]` (always `0`).
@@ -188,10 +205,17 @@ pub struct SigmaWitnessLayout {
 
 impl SigmaWitnessLayout {
     /// Compute the deterministic Group 0 and Group 1 layout from the setups.
-    pub fn compute<F: Field + CanonicalEncoding>(
-        anchor: Option<&ResidualAnchorSetup<F>>,
-        pad_setup: &PadCommitmentSetup<F>,
-        first_msg_setup: &FirstMessageCommitSetup<F>,
+    pub fn compute<
+        F: Field + CanonicalEncoding,
+        E,
+        const D: usize,
+        const D1: usize,
+        const D2: usize,
+        const N: usize,
+    >(
+        anchor: Option<&ResidualAnchorSetup<F, D1, D2, N>>,
+        pad_setup: &PadCommitmentSetup<F, E, D1, D2, N>,
+        first_msg_setup: &FirstMessageCommitSetup<F, D, D1, D2, N>,
     ) -> Result<Self, AkitaError> {
         let (
             has_anchor,
@@ -238,7 +262,8 @@ impl SigmaWitnessLayout {
         let n_priv = n_z - n_pub;
 
         let f_p_len = pad_setup.params().image_len;
-        let v_len = f_a_len + f_b_len + f_p_len + 3 * CHALLENGE_RING_DIM;
+        let claim_extension_degree = pad_setup.params().claim_extension_degree();
+        let v_len = Self::compute_v_len(anchor, pad_setup);
         if first_msg_setup.v_len() != v_len {
             return Err(AkitaError::InvalidSetup(format!(
                 "first_msg_setup v_len {} disagrees with layout v_len {v_len}",
@@ -251,7 +276,7 @@ impl SigmaWitnessLayout {
         let bin_v_offset = 0;
         let bin_v_len = v_len * field_bits;
         let bin_theta_offset = bin_v_offset + bin_v_len;
-        let bin_theta_len = QUOTIENT_THETA_LEN * field_bits;
+        let bin_theta_len = QUOTIENT_THETA_LEN * claim_extension_degree * field_bits;
         let xi_a_offset = bin_theta_offset + bin_theta_len;
         let xi_p_offset = xi_a_offset + xi_a1_len + xi_a2_len;
         let xi_p1_len = pad_setup.compression().xi1_len();
@@ -264,6 +289,10 @@ impl SigmaWitnessLayout {
         let nu_aux = aux_domain_exponent(n_aux)?;
 
         Ok(Self {
+            claim_extension_degree,
+            first_msg_image_len: D * FIRST_MSG_RANK,
+            compression_d1: D1,
+            compression_d2: D2,
             has_anchor,
             w_k_offset,
             w_k_padded_len,
@@ -310,24 +339,32 @@ impl SigmaWitnessLayout {
     #[inline]
     #[must_use]
     pub const fn v_e1_offset(&self) -> usize {
-        self.v_e0_offset() + CHALLENGE_RING_DIM
+        self.v_e0_offset() + self.claim_extension_degree * CHALLENGE_RING_DIM
     }
 
     /// Offset of `h` inside `V` (in field elements).
     #[inline]
     #[must_use]
     pub const fn v_h_offset(&self) -> usize {
-        self.v_e1_offset() + CHALLENGE_RING_DIM
+        self.v_e1_offset() + self.claim_extension_degree * CHALLENGE_RING_DIM
     }
 
     /// Compute `v_len` directly from `(anchor, pad_setup)` before constructing [`FirstMessageCommitSetup`].
     #[must_use]
-    pub fn compute_v_len<F: Field + CanonicalEncoding>(
-        anchor: Option<&ResidualAnchorSetup<F>>,
-        pad_setup: &PadCommitmentSetup<F>,
+    pub fn compute_v_len<
+        F: Field + CanonicalEncoding,
+        E,
+        const D1: usize,
+        const D2: usize,
+        const N: usize,
+    >(
+        anchor: Option<&ResidualAnchorSetup<F, D1, D2, N>>,
+        pad_setup: &PadCommitmentSetup<F, E, D1, D2, N>,
     ) -> usize {
         let anchor_f = anchor.map_or(0, |a| a.inner_image_len() + a.outer_image_len());
-        anchor_f + pad_setup.params().image_len + 3 * CHALLENGE_RING_DIM
+        anchor_f
+            + pad_setup.params().image_len
+            + 3 * pad_setup.params().claim_extension_degree() * CHALLENGE_RING_DIM
     }
 
     /// Compute the first-message length before expanding the public matrix.
@@ -349,7 +386,13 @@ impl SigmaWitnessLayout {
         } else {
             (0, 0)
         };
-        sum([inner, outer, pad.image_len, 3 * CHALLENGE_RING_DIM]).ok_or_else(overflow)
+        sum([
+            inner,
+            outer,
+            pad.image_len,
+            3 * pad.claim_extension_degree() * CHALLENGE_RING_DIM,
+        ])
+        .ok_or_else(overflow)
     }
 
     /// Whether coordinate `idx ∈ 0..n_z` lies in a public span.

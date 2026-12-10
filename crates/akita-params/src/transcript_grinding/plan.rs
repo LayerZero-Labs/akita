@@ -47,6 +47,7 @@ pub fn transcript_grinding_cost_for_planner_edge(
     challenge_order: ChallengeFieldOrder,
     claim_extension_degree: usize,
     level: u32,
+    one_shot_through: Option<u32>,
 ) -> Result<TranscriptGrindingCost, AkitaError> {
     layout.check()?;
     validate_claim_extension_degree(claim_extension_degree)?;
@@ -64,7 +65,7 @@ pub fn transcript_grinding_cost_for_planner_edge(
         &mut sink,
         challenge_order,
         claim_extension_degree,
-        None,
+        one_shot_through,
         level,
         params,
         relation_geometry.relation_point_variable_count(),
@@ -77,7 +78,7 @@ pub fn transcript_grinding_cost_for_planner_edge(
             &mut sink,
             challenge_order,
             claim_extension_degree,
-            None,
+            one_shot_through,
             level.checked_add(1).ok_or_else(|| {
                 AkitaError::InvalidSetup("terminal grinding level overflow".into())
             })?,

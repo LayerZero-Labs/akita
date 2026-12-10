@@ -2,11 +2,17 @@ use super::*;
 use akita_types::zk::{ImageCompression, ImageCompressor};
 
 /// Prover-side compressor using the shared prepared matrix prefix.
-pub struct PreparedCompression<'a, F: Field + CanonicalEncoding>(
-    pub &'a TwoLevelBinaryCompression<F>,
-);
+pub struct PreparedCompression<
+    'a,
+    F: Field + CanonicalEncoding,
+    const D1: usize = COMPRESSION_D1,
+    const D2: usize = COMPRESSION_D2,
+    const N: usize = Q128_NUM_PRIMES,
+>(pub &'a TwoLevelBinaryCompression<F, D1, D2, N>);
 
-impl<F: Field + CanonicalEncoding> ImageCompression<F> for PreparedCompression<'_, F> {
+impl<F: Field + CanonicalEncoding, const D1: usize, const D2: usize, const N: usize>
+    ImageCompression<F> for PreparedCompression<'_, F, D1, D2, N>
+{
     fn payload_len(&self, image_len: usize) -> Result<usize, AkitaError> {
         self.0.payload_len(image_len)
     }
@@ -24,7 +30,9 @@ impl<F: Field + CanonicalEncoding> ImageCompression<F> for PreparedCompression<'
     }
 }
 
-impl<F: Field + CanonicalEncoding> ImageCompressor<F> for PreparedCompression<'_, F> {
+impl<F: Field + CanonicalEncoding, const D1: usize, const D2: usize, const N: usize>
+    ImageCompressor<F> for PreparedCompression<'_, F, D1, D2, N>
+{
     fn compress(&self, image: &[F]) -> Result<CompressedImage<F>, AkitaError> {
         self.0.check_image_len(image.len())?;
         let xi1 = crate::sigma::encode_negative_binary_bit_major(image)?;
@@ -44,10 +52,12 @@ impl<F: Field + CanonicalEncoding> ImageCompressor<F> for PreparedCompression<'_
     }
 }
 
-impl<F: Field + CanonicalEncoding> PreparedCompression<'_, F> {
+impl<F: Field + CanonicalEncoding, const D1: usize, const D2: usize, const N: usize>
+    PreparedCompression<'_, F, D1, D2, N>
+{
     /// Apply `K_1` to `xi_1` (length `128 * image_len`, entries in `{-1, 0}`),
     /// returning `j ∈ R_32` as 32 field elements.
-    pub fn apply_k1(&self, xi1: &[i8]) -> Result<[F; COMPRESSION_D1], AkitaError> {
+    pub fn apply_k1(&self, xi1: &[i8]) -> Result<[F; D1], AkitaError> {
         let expected = self.0.map1().real_digit_count();
         if xi1.len() != expected {
             return Err(AkitaError::InvalidSize {
@@ -59,7 +69,7 @@ impl<F: Field + CanonicalEncoding> PreparedCompression<'_, F> {
     }
 
     /// Apply `K_2` to `xi_2` (length `4096`, entries in `{-1, 0}`).
-    pub fn apply_k2(&self, xi2: &[i8]) -> Result<[F; COMPRESSION_D2], AkitaError> {
+    pub fn apply_k2(&self, xi2: &[i8]) -> Result<[F; D2], AkitaError> {
         let expected = self.0.map2().real_digit_count();
         if xi2.len() != expected {
             return Err(AkitaError::InvalidSize {
@@ -71,8 +81,8 @@ impl<F: Field + CanonicalEncoding> PreparedCompression<'_, F> {
     }
 }
 
-fn apply_binary_ntt<F: Field + CanonicalEncoding, const D: usize>(
-    matrix: &PreparedMatrix<D>,
+fn apply_binary_ntt<F: Field + CanonicalEncoding, const D: usize, const N: usize>(
+    matrix: &PreparedMatrix<D, N>,
     cols: usize,
     digits: &[i8],
 ) -> Result<[F; D], AkitaError> {

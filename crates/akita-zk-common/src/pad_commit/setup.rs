@@ -20,6 +20,8 @@ pub enum PadSlotLocation {
 /// Checked geometry of a statistically hiding pad commitment.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PadCommitmentParams {
+    /// Base-field modulus used for hiding and compression.
+    pub modulus_profile: SisModulusProfileId,
     /// Native ring dimension `d_p ∈ {128, 256, 512}`.
     pub ring_dim: usize,
     /// Output module rank `rank_p >= 2`.
@@ -50,7 +52,12 @@ impl PadCommitmentParams {
     ///
     /// Returns [`AkitaError::InvalidSetup`] if `ring_dim` is unsupported, `rank_p < 2`,
     /// `layout.operand_pads` has out-of-range or duplicate entries, or LHL sizing fails.
-    pub fn new(ring_dim: usize, rank_p: usize, layout: &PadLayout) -> Result<Self, AkitaError> {
+    pub fn new(
+        modulus_profile: SisModulusProfileId,
+        ring_dim: usize,
+        rank_p: usize,
+        layout: &PadLayout,
+    ) -> Result<Self, AkitaError> {
         let num_pads = layout.num_pads;
         let mut seen = vec![false; num_pads];
         for &PadIndex(idx) in &layout.operand_pads {
@@ -67,10 +74,17 @@ impl PadCommitmentParams {
             seen[idx] = true;
         }
         let num_operand_pads = layout.operand_pads.len();
-        Self::from_counts(ring_dim, rank_p, num_pads, num_operand_pads)
+        Self::from_counts(
+            modulus_profile,
+            ring_dim,
+            rank_p,
+            num_pads,
+            num_operand_pads,
+        )
     }
 
     fn from_counts(
+        modulus_profile: SisModulusProfileId,
         ring_dim: usize,
         rank_p: usize,
         num_pads: usize,
@@ -100,12 +114,21 @@ impl PadCommitmentParams {
             .checked_mul(mask_g_ring_cols)
             .ok_or_else(|| AkitaError::InvalidSetup("const_op column count overflow".into()))?;
 
+        let hidden_rows = match modulus_profile {
+            SisModulusProfileId::Q64Offset59 => 2,
+            SisModulusProfileId::Q128Offset6A23801F => 1,
+            SisModulusProfileId::Q32Offset99 => {
+                return Err(AkitaError::InvalidSetup(
+                    "unsupported Whiteout pad field".into(),
+                ))
+            }
+        };
         let salt_ring_cols = hiding_randomness_columns(
             HiddenImage {
                 rows: rank_p,
                 ring_dim,
-                modulus: SisModulusProfileId::Q128Offset6A23801F,
-                hidden: HiddenRows::StrideZero,
+                modulus: modulus_profile,
+                hidden: HiddenRows::StrideZero(hidden_rows),
             },
             DigitAlphabet {
                 log_basis: RESIDUAL_RANDOMNESS_LOG_BASIS,
@@ -122,6 +145,7 @@ impl PadCommitmentParams {
             .ok_or_else(|| AkitaError::InvalidSetup("pad image length overflow".into()))?;
 
         Ok(Self {
+            modulus_profile,
             ring_dim,
             rank_p,
             num_pads,
@@ -137,7 +161,12 @@ impl PadCommitmentParams {
 
     /// Derive pad commitment geometry directly from a planner-selected [`AkitaZkL2Plan`].
     pub fn from_l2_plan(plan: &AkitaZkL2Plan, layout: &PadLayout) -> Result<Self, AkitaError> {
-        let params = Self::new(plan.ring_dimension, plan.rank_p, layout)?;
+        let params = Self::new(
+            plan.sis_l2_key.modulus_profile,
+            plan.ring_dimension,
+            plan.rank_p,
+            layout,
+        )?;
         if params.salt_ring_cols != plan.pad_salt_columns {
             return Err(AkitaError::InvalidSetup(
                 "pad salt geometry differs from the Akita ZK L2 plan".into(),
@@ -146,14 +175,22 @@ impl PadCommitmentParams {
         Ok(params)
     }
 
+    /// Number of base coordinates per claim for the admitted field pair.
+    pub const fn claim_extension_degree(&self) -> usize {
+        128usize.div_ceil(self.modulus_profile.field_bits() as usize)
+    }
+
     pub fn required_matrix_elements(&self) -> Result<usize, AkitaError> {
         let rows = self
             .rank_p
-            .checked_add(1)
+            .checked_add(self.claim_extension_degree())
             .ok_or_else(|| AkitaError::InvalidSetup("pad rank overflow".into()))?;
         let elements = akita_error::checked::product([rows, self.total_cols, self.ring_dim])
             .ok_or_else(|| AkitaError::InvalidSetup("pad matrix footprint overflow".into()))?;
-        Ok(elements.max(compression_matrix_elements(self.image_len)?))
+        Ok(elements.max(compression_matrix_elements(
+            self.modulus_profile,
+            self.image_len,
+        )?))
     }
 
     /// Total scalar digit entries in `s_p` (`total_cols * ring_dim`).
@@ -230,13 +267,20 @@ impl PadCommitmentParams {
 }
 /// Public setup for the statistically hiding pad commitment (`A_p`, `L`, and
 /// 2-level binary Ajtai compressor).
-pub struct PadCommitmentSetup<F: Field + CanonicalEncoding> {
+pub struct PadCommitmentSetup<
+    F: Field + CanonicalEncoding,
+    E = F,
+    const D1: usize = 32,
+    const D2: usize = 16,
+    const N: usize = 6,
+> {
+    claim: core::marker::PhantomData<E>,
     expanded: Arc<AkitaExpandedSetup<F>>,
     params: PadCommitmentParams,
     operand_pads: Vec<PadIndex>,
     pub(super) pad_locations: Vec<PadSlotLocation>,
-    matrix: PadMatrixImpl<F>,
-    pub(crate) compression: TwoLevelBinaryCompression<F>,
+    matrix: PadMatrixImpl<F, N>,
+    pub(crate) compression: TwoLevelBinaryCompression<F, D1, D2, N>,
 }
 
 fn build_pad_locations(
@@ -272,7 +316,14 @@ fn build_pad_locations(
     Ok(locations)
 }
 
-impl<F: Field + CanonicalEncoding> PadCommitmentSetup<F> {
+impl<
+        F: Field + CanonicalEncoding,
+        E: jolt_field::ExtField<F>,
+        const D1: usize,
+        const D2: usize,
+        const N: usize,
+    > PadCommitmentSetup<F, E, D1, D2, N>
+{
     /// Deterministically derive the complete pad commitment setup from a public
     /// 32-byte `seed` and [`PadCommitmentParams`] (requires `params.num_operand_pads == 0`;
     /// use [`Self::for_layout`] or [`Self::from_l2_plan`] when `layout.operand_pads` is nonempty).
@@ -298,7 +349,12 @@ impl<F: Field + CanonicalEncoding> PadCommitmentSetup<F> {
         rank_p: usize,
         layout: &PadLayout,
     ) -> Result<Self, AkitaError> {
-        let params = PadCommitmentParams::new(ring_dim, rank_p, layout)?;
+        let params = PadCommitmentParams::new(
+            TwoLevelBinaryCompression::<F, D1, D2, N>::profile()?,
+            ring_dim,
+            rank_p,
+            layout,
+        )?;
         Self::new_with_operand_pads(seed, params, layout.operand_pads.clone())
     }
 
@@ -319,12 +375,20 @@ impl<F: Field + CanonicalEncoding> PadCommitmentSetup<F> {
         params: PadCommitmentParams,
         operand_pads: Vec<PadIndex>,
     ) -> Result<Self, AkitaError> {
+        if E::DEGREE != params.claim_extension_degree()
+            || (-F::one()).to_u128_checked() != Some(params.modulus_profile.modulus() - 1)
+        {
+            return Err(AkitaError::InvalidSetup(
+                "pad field differs from certified geometry".into(),
+            ));
+        }
         if operand_pads.len() != params.num_operand_pads {
             return Err(AkitaError::InvalidSetup(
                 "operand_pads length disagrees with PadCommitmentParams".into(),
             ));
         }
         if PadCommitmentParams::from_counts(
+            params.modulus_profile,
             params.ring_dim,
             params.rank_p,
             params.num_pads,
@@ -342,24 +406,34 @@ impl<F: Field + CanonicalEncoding> PadCommitmentSetup<F> {
             ));
         }
         let pad_locations = build_pad_locations(params.num_pads, &operand_pads)?;
+        let compression = TwoLevelBinaryCompression::<F, D1, D2, N>::from_expanded(
+            Arc::clone(&expanded),
+            params.image_len,
+        )?;
         let matrix = match params.ring_dim {
-            128 => PadMatrixImpl::D128(PadMatrixFixed::<F, 128>::from_expanded(
+            128 => PadMatrixImpl::D128(PadMatrixFixed::<F, 128, N>::from_expanded(
                 Arc::clone(&expanded),
                 params.rank_p,
                 params.total_cols,
                 params.salt_ring_cols,
+                params.claim_extension_degree(),
+                compression.primes,
             )?),
-            256 => PadMatrixImpl::D256(PadMatrixFixed::<F, 256>::from_expanded(
+            256 => PadMatrixImpl::D256(PadMatrixFixed::<F, 256, N>::from_expanded(
                 Arc::clone(&expanded),
                 params.rank_p,
                 params.total_cols,
                 params.salt_ring_cols,
+                params.claim_extension_degree(),
+                compression.primes,
             )?),
-            512 => PadMatrixImpl::D512(PadMatrixFixed::<F, 512>::from_expanded(
+            512 => PadMatrixImpl::D512(PadMatrixFixed::<F, 512, N>::from_expanded(
                 Arc::clone(&expanded),
                 params.rank_p,
                 params.total_cols,
                 params.salt_ring_cols,
+                params.claim_extension_degree(),
+                compression.primes,
             )?),
             other => {
                 return Err(AkitaError::InvalidSetup(format!(
@@ -368,9 +442,8 @@ impl<F: Field + CanonicalEncoding> PadCommitmentSetup<F> {
             }
         };
 
-        let compression =
-            TwoLevelBinaryCompression::from_expanded(Arc::clone(&expanded), params.image_len)?;
         Ok(Self {
+            claim: core::marker::PhantomData,
             expanded,
             params,
             operand_pads,
@@ -402,7 +475,11 @@ impl<F: Field + CanonicalEncoding> PadCommitmentSetup<F> {
             layout.operand_pads.clone(),
         )
     }
+}
 
+impl<F: Field + CanonicalEncoding, E, const D1: usize, const D2: usize, const N: usize>
+    PadCommitmentSetup<F, E, D1, D2, N>
+{
     /// Shared public setup backing this commitment and its compressor.
     #[must_use]
     pub fn expanded(&self) -> &Arc<AkitaExpandedSetup<F>> {
@@ -440,8 +517,25 @@ impl<F: Field + CanonicalEncoding> PadCommitmentSetup<F> {
     /// Underlying 2-level binary Ajtai compression map.
     #[inline]
     #[must_use]
-    pub fn compression(&self) -> &TwoLevelBinaryCompression<F> {
+    pub fn compression(&self) -> &TwoLevelBinaryCompression<F, D1, D2, N> {
         &self.compression
+    }
+
+    /// Extension weights of the 32 balanced digits in one pad.
+    pub fn radix_weights(&self) -> [E; PAD_DIGITS_PER_SCALAR]
+    where
+        E: jolt_field::ExtField<F>,
+    {
+        let digits = PAD_DIGITS_PER_SCALAR / E::DEGREE;
+        core::array::from_fn(|h| {
+            E::from_base_fn(|k| {
+                if k == h / digits {
+                    F::from_u128_reduced(1u128 << (4 * (h % digits)))
+                } else {
+                    F::zero()
+                }
+            })
+        })
     }
 
     /// Pad locations in cursor order.
@@ -451,7 +545,7 @@ impl<F: Field + CanonicalEncoding> PadCommitmentSetup<F> {
 
     /// Dimension-dispatched public matrix and its lazy preparation cache.
     #[doc(hidden)]
-    pub fn matrix(&self) -> &PadMatrixImpl<F> {
+    pub fn matrix(&self) -> &PadMatrixImpl<F, N> {
         &self.matrix
     }
 
@@ -465,12 +559,12 @@ impl<F: Field + CanonicalEncoding> PadCommitmentSetup<F> {
     }
 
     /// Succinct verifier MLE evaluation of `A_p^T row_weights` placed at `offset`.
-    pub fn eval_a_p_transpose_mle_le(
+    pub fn eval_a_p_transpose_mle_le<W: crate::pad_commit::MatrixWeight<F>>(
         &self,
-        row_weights: &[F],
+        row_weights: &[W],
         offset: usize,
-        r: &[F],
-    ) -> Result<F, AkitaError> {
+        r: &[W],
+    ) -> Result<W, AkitaError> {
         match &self.matrix {
             PadMatrixImpl::D128(m) => m.eval_a_p_transpose_mle_le(row_weights, offset, r),
             PadMatrixImpl::D256(m) => m.eval_a_p_transpose_mle_le(row_weights, offset, r),
@@ -482,26 +576,28 @@ impl<F: Field + CanonicalEncoding> PadCommitmentSetup<F> {
     /// linear-constraint weights on `r_p`.
     pub fn eval_l_transpose(
         &self,
+        component: usize,
         r64_weights: &[F; CHALLENGE_RING_DIM],
     ) -> Result<Vec<F>, AkitaError> {
         match &self.matrix {
-            PadMatrixImpl::D128(m) => m.eval_l_transpose(r64_weights),
-            PadMatrixImpl::D256(m) => m.eval_l_transpose(r64_weights),
-            PadMatrixImpl::D512(m) => m.eval_l_transpose(r64_weights),
+            PadMatrixImpl::D128(m) => m.eval_l_transpose(component, r64_weights),
+            PadMatrixImpl::D256(m) => m.eval_l_transpose(component, r64_weights),
+            PadMatrixImpl::D512(m) => m.eval_l_transpose(component, r64_weights),
         }
     }
 
     /// Succinct verifier MLE evaluation of `L^T r64_weights` placed at `offset`.
-    pub fn eval_l_transpose_mle_le(
+    pub fn eval_l_transpose_mle_le<W: crate::pad_commit::MatrixWeight<F>>(
         &self,
-        r64_weights: &[F; CHALLENGE_RING_DIM],
+        component: usize,
+        r64_weights: &[W; CHALLENGE_RING_DIM],
         offset: usize,
-        r: &[F],
-    ) -> Result<F, AkitaError> {
+        r: &[W],
+    ) -> Result<W, AkitaError> {
         match &self.matrix {
-            PadMatrixImpl::D128(m) => m.eval_l_transpose_mle_le(r64_weights, offset, r),
-            PadMatrixImpl::D256(m) => m.eval_l_transpose_mle_le(r64_weights, offset, r),
-            PadMatrixImpl::D512(m) => m.eval_l_transpose_mle_le(r64_weights, offset, r),
+            PadMatrixImpl::D128(m) => m.eval_l_transpose_mle_le(component, r64_weights, offset, r),
+            PadMatrixImpl::D256(m) => m.eval_l_transpose_mle_le(component, r64_weights, offset, r),
+            PadMatrixImpl::D512(m) => m.eval_l_transpose_mle_le(component, r64_weights, offset, r),
         }
     }
 

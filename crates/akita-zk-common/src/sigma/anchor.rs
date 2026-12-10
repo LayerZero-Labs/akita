@@ -53,13 +53,19 @@ pub(crate) fn anchor_matrix_elements(geometry: &ResidualGeometry) -> Result<usiz
         ));
     };
     Ok(a.max(b).max(crate::pad_commit::compression_matrix_elements(
+        outer.sis_modulus_profile(),
         geometry.commitment_len()?,
     )?))
 }
 
 /// Public setup for an Akita cut-level residual commitment anchor (`A_a`,
 /// `[B_a | B'_a]`, and `u_a` 2-level binary compression).
-pub struct ResidualAnchorSetup<F: Field + CanonicalEncoding> {
+pub struct ResidualAnchorSetup<
+    F: Field + CanonicalEncoding,
+    const D1: usize = 32,
+    const D2: usize = 16,
+    const N: usize = 6,
+> {
     geometry: ResidualGeometry,
     ring_dim: usize,
     n_a: usize,
@@ -72,11 +78,13 @@ pub struct ResidualAnchorSetup<F: Field + CanonicalEncoding> {
     /// Actual logical coefficient length of `w_k` (`<= live_blocks * cols_a * ring_dim`).
     w_k_len: usize,
     expanded: Arc<AkitaExpandedSetup<F>>,
-    matrix: AnchorMatrixImpl<F>,
-    pub(crate) u_a_compression: TwoLevelBinaryCompression<F>,
+    matrix: AnchorMatrixImpl<F, N>,
+    pub(crate) u_a_compression: TwoLevelBinaryCompression<F, D1, D2, N>,
 }
 
-impl<F: Field + CanonicalEncoding> ResidualAnchorSetup<F> {
+impl<F: Field + CanonicalEncoding, const D1: usize, const D2: usize, const N: usize>
+    ResidualAnchorSetup<F, D1, D2, N>
+{
     /// Construct the residual anchor setup from an admitted [`ResidualGeometry`],
     /// Akita's expanded setup matrix and the logical length `w_k_len` of `w_k`.
     pub fn new(
@@ -114,19 +122,35 @@ impl<F: Field + CanonicalEncoding> ResidualAnchorSetup<F> {
         // The inner block equations apply A_A to w_k, and the outer equation
         // applies B_A to (t_hat_a, r_a). They link through the outer gadget;
         // no equation sums both offset-zero maps on independent inputs.
+        let modulus = TwoLevelBinaryCompression::<F, D1, D2, N>::profile()?;
+        if profile.outer.matrix.sis_modulus_profile() != modulus
+            || profile.inner.matrix.sis_modulus_profile() != modulus
+        {
+            return Err(AkitaError::InvalidSetup(
+                "residual matrix and field profiles disagree".into(),
+            ));
+        }
+        let u_a_len = geometry.commitment_len()?;
+        let u_a_compression = TwoLevelBinaryCompression::<F, D1, D2, N>::from_expanded(
+            Arc::clone(&expanded),
+            u_a_len,
+        )?;
         let matrix = match ring_dim {
-            128 => AnchorMatrixImpl::D128(AnchorMatrixFixed::<F, 128>::from_expanded(
+            128 => AnchorMatrixImpl::D128(AnchorMatrixFixed::<F, 128, N>::from_expanded(
                 Arc::clone(&expanded),
+                u_a_compression.primes,
                 a_shape,
                 b_shape,
             )?),
-            256 => AnchorMatrixImpl::D256(AnchorMatrixFixed::<F, 256>::from_expanded(
+            256 => AnchorMatrixImpl::D256(AnchorMatrixFixed::<F, 256, N>::from_expanded(
                 Arc::clone(&expanded),
+                u_a_compression.primes,
                 a_shape,
                 b_shape,
             )?),
-            512 => AnchorMatrixImpl::D512(AnchorMatrixFixed::<F, 512>::from_expanded(
+            512 => AnchorMatrixImpl::D512(AnchorMatrixFixed::<F, 512, N>::from_expanded(
                 Arc::clone(&expanded),
+                u_a_compression.primes,
                 a_shape,
                 b_shape,
             )?),
@@ -136,9 +160,6 @@ impl<F: Field + CanonicalEncoding> ResidualAnchorSetup<F> {
                 )));
             }
         };
-        let u_a_len = geometry.commitment_len()?;
-        let u_a_compression =
-            TwoLevelBinaryCompression::from_expanded(Arc::clone(&expanded), u_a_len)?;
         Ok(Self {
             geometry,
             ring_dim,
@@ -277,12 +298,12 @@ impl<F: Field + CanonicalEncoding> ResidualAnchorSetup<F> {
     /// The 2-level binary compressor for `u_a -> cm(u_a)`.
     #[inline]
     #[must_use]
-    pub fn u_a_compression(&self) -> &TwoLevelBinaryCompression<F> {
+    pub fn u_a_compression(&self) -> &TwoLevelBinaryCompression<F, D1, D2, N> {
         &self.u_a_compression
     }
 
     #[doc(hidden)]
-    pub fn matrix(&self) -> &AnchorMatrixImpl<F> {
+    pub fn matrix(&self) -> &AnchorMatrixImpl<F, N> {
         &self.matrix
     }
 
@@ -292,26 +313,29 @@ impl<F: Field + CanonicalEncoding> ResidualAnchorSetup<F> {
     }
 
     /// Succinct verifier MLE evaluation of `A_a^T row_weights` placed at `offset`.
-    pub fn eval_a_a_transpose_mle_le(
+    pub fn eval_a_a_transpose_mle_le<E: crate::pad_commit::MatrixWeight<F>>(
         &self,
-        row_weights: &[F],
+        row_weights: &[E],
         offset: usize,
-        r: &[F],
-    ) -> Result<F, AkitaError> {
+        r: &[E],
+    ) -> Result<E, AkitaError> {
         dispatch_anchor_matrix!(&self.matrix, transpose_mle(false, row_weights, offset, r))
     }
 
     /// Apply `G_outer^T` to `row_weights` (`n_a * ring_dim`), returning `n_a * outer_digits * ring_dim`.
-    pub fn eval_g_outer_transpose(&self, row_weights: &[F]) -> Result<Vec<F>, AkitaError> {
-        let mut out = vec![F::zero(); self.n_a * self.outer_digits * self.ring_dim];
+    pub fn eval_g_outer_transpose<E: Field>(
+        &self,
+        row_weights: &[E],
+    ) -> Result<Vec<E>, AkitaError> {
+        let mut out = vec![E::zero(); self.n_a * self.outer_digits * self.ring_dim];
         self.eval_g_outer_transpose_into(row_weights, &mut out)?;
         Ok(out)
     }
 
-    pub fn eval_g_outer_transpose_into(
+    pub fn eval_g_outer_transpose_into<E: Field>(
         &self,
-        row_weights: &[F],
-        out: &mut [F],
+        row_weights: &[E],
+        out: &mut [E],
     ) -> Result<(), AkitaError> {
         let expected = self.n_a * self.ring_dim;
         if row_weights.len() != expected {
@@ -326,12 +350,12 @@ impl<F: Field + CanonicalEncoding> ResidualAnchorSetup<F> {
                 actual: out.len(),
             });
         }
-        let basis = F::from_u64(1u64 << self.outer_log_basis);
+        let basis = E::from_u64(1u64 << self.outer_log_basis);
         for (row, dest) in row_weights
             .chunks_exact(self.ring_dim)
             .zip(out.chunks_exact_mut(self.outer_digits * self.ring_dim))
         {
-            let mut power = F::one();
+            let mut power = E::one();
             for plane in dest.chunks_exact_mut(self.ring_dim) {
                 for (dst, &w) in plane.iter_mut().zip(row) {
                     *dst = w * power;
@@ -348,21 +372,21 @@ impl<F: Field + CanonicalEncoding> ResidualAnchorSetup<F> {
     }
 
     /// Succinct verifier MLE evaluation of `[B_a | B'_a]^T row_weights` placed at `offset`.
-    pub fn eval_b_a_transpose_mle_le(
+    pub fn eval_b_a_transpose_mle_le<E: crate::pad_commit::MatrixWeight<F>>(
         &self,
-        row_weights: &[F],
+        row_weights: &[E],
         offset: usize,
-        r: &[F],
-    ) -> Result<F, AkitaError> {
+        r: &[E],
+    ) -> Result<E, AkitaError> {
         dispatch_anchor_matrix!(&self.matrix, transpose_mle(true, row_weights, offset, r))
     }
 }
 
 /// Public cut-level anchor claim (`cm(u_a)` and `w_k` evaluation point).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ResidualAnchorCommitment<F> {
+pub struct ResidualAnchorCommitment<F, E = F> {
     /// 16-element 2-level compressed residual commitment `cm(u_a)`.
     pub cm_u_a: Vec<F>,
     /// Evaluation point `r_2` of `w_k` in `HIGH_TO_LOW` order (matching `ResidualClaim::point`).
-    pub eval_point_htl: Vec<F>,
+    pub eval_point_htl: Vec<E>,
 }

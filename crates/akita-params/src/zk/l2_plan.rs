@@ -48,8 +48,10 @@ const LAURENT_MASSART_T_CHI: f64 = 128.0 * core::f64::consts::LN_2;
 /// specific proof system or trace size.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AkitaZkL2Input {
-    /// Modulus profile (currently [`SisModulusProfileId::Q128Offset6A23801F`]).
+    /// Base-field modulus profile.
     pub modulus: SisModulusProfileId,
+    /// Number of base-field coordinates in a claim.
+    pub claim_extension_degree: usize,
     /// Rej1 Gaussian scaling factor `α ∈ 1..=4096`.
     pub rej1_alpha: u32,
     /// Optional explicit residual ring dimension (`Some(128 | 256 | 512)`), or
@@ -94,6 +96,8 @@ pub struct AkitaZkL2Input {
 /// Complete, certified O(1) Whiteout Option A $\ell_2$ plan.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AkitaZkL2Plan {
+    /// Rejection scale used to derive the common Gaussian width and response bounds.
+    pub rej1_alpha: u32,
     /// Selected residual ring dimension `d ∈ {128, 256, 512}`.
     pub ring_dimension: usize,
     /// Certified 169-bit $\ell_2$ Module-SIS output rank for `A_a` (`>= 2`).
@@ -188,10 +192,18 @@ impl AkitaZkL2Plan {
     }
 }
 
+pub(super) fn supported_claim_field(modulus: SisModulusProfileId, degree: usize) -> bool {
+    matches!(
+        (modulus, degree),
+        (SisModulusProfileId::Q128Offset6A23801F, 1) | (SisModulusProfileId::Q64Offset59, 2)
+    )
+}
+
 fn validate_input(input: &AkitaZkL2Input) -> Result<(), AkitaError> {
-    if input.modulus != SisModulusProfileId::Q128Offset6A23801F {
+    if !supported_claim_field(input.modulus, input.claim_extension_degree) {
         return Err(AkitaError::InvalidSetup(format!(
-            "Akita ZK L2 plan requires Q128Offset6A23801F, got {}",
+            "unsupported Akita ZK L2 claim degree {} for {}",
+            input.claim_extension_degree,
             input.modulus.name()
         )));
     }
@@ -269,7 +281,7 @@ fn solve_for_dimension(input: &AkitaZkL2Input, d: usize) -> Result<AkitaZkL2Plan
                 rows: rank_p,
                 ring_dim: d,
                 modulus: input.modulus,
-                hidden: HiddenRows::StrideZero,
+                hidden: HiddenRows::StrideZero(input.claim_extension_degree),
             },
             alphabet,
         )?;
@@ -474,7 +486,8 @@ fn solve_for_dimension(input: &AkitaZkL2Input, d: usize) -> Result<AkitaZkL2Plan
     } else {
         (usize::BITS - (n_z - 1).leading_zeros()).max(MIN_NU_Z)
     };
-    let projection = ProjectionPlan::select(
+    let projection = ProjectionPlan::select_for_modulus(
+        input.modulus.modulus(),
         nu_z,
         h_z_bound,
         l_box_cap,
@@ -482,6 +495,7 @@ fn solve_for_dimension(input: &AkitaZkL2Input, d: usize) -> Result<AkitaZkL2Plan
     )?;
 
     Ok(AkitaZkL2Plan {
+        rej1_alpha: input.rej1_alpha,
         ring_dimension: d,
         rank_a,
         rank_b,

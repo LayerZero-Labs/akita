@@ -1,5 +1,6 @@
 use super::*;
 use akita_types::zk::ImageCompressor;
+use jolt_field::ExtField;
 
 /// Sample a uniform field element from a cryptographic RNG via unbiased rejection sampling.
 fn sample_uniform_field_rng<F: Field + CanonicalEncoding, R: RngCore + CryptoRng>(
@@ -7,30 +8,32 @@ fn sample_uniform_field_rng<F: Field + CanonicalEncoding, R: RngCore + CryptoRng
     modulus: u128,
 ) -> F {
     let mut buf = [0u8; 16];
+    let bits = u128::BITS - (modulus - 1).leading_zeros();
+    let mask = u128::MAX >> (u128::BITS - bits);
     loop {
-        rng.fill_bytes(&mut buf);
-        let raw = u128::from_le_bytes(buf);
+        rng.fill_bytes(&mut buf[..bits.div_ceil(8) as usize]);
+        let raw = u128::from_le_bytes(buf) & mask;
         if raw < modulus {
             return F::from_u128_reduced(raw);
         }
     }
 }
 /// Prover-side secret opening data for a committed pad vector, wiped on drop.
-pub struct PadOpening<F: Field + CanonicalEncoding> {
+pub struct PadOpening<F: Field + CanonicalEncoding, E: Field = F> {
     params: PadCommitmentParams,
     /// Uniform zero-constant-term mask `g ∈ R_64` (`mask_g[0] == 0`).
-    mask_g: [F; CHALLENGE_RING_DIM],
+    mask_g: [E; CHALLENGE_RING_DIM],
     /// Concatenated balanced base-16 witness digits `s_p = (dig(p) || dig(g) || r_p)`.
     witness_digits: Vec<i8>,
     /// Uncompressed commitment image `t_p = A_p s_p`.
     raw_image: Vec<F>,
     /// Hidden cross-term image `L r_p ∈ R_64`.
-    cross_term_image: [F; CHALLENGE_RING_DIM],
+    cross_term_image: [E; CHALLENGE_RING_DIM],
     /// 2-level negative-binary compressed image `(payload = cm(t_p), witness = [xi_1 || xi_2])`.
     compressed: CompressedImage<F>,
 }
 
-impl<F: Field + CanonicalEncoding> PadOpening<F> {
+impl<F: Field + CanonicalEncoding, E: Field> PadOpening<F, E> {
     /// Pad commitment geometry.
     #[inline]
     #[must_use]
@@ -41,7 +44,7 @@ impl<F: Field + CanonicalEncoding> PadOpening<F> {
     /// Zero-constant-term mask `g ∈ R_64` (`g[0] == 0`).
     #[inline]
     #[must_use]
-    pub const fn mask_g(&self) -> &[F; CHALLENGE_RING_DIM] {
+    pub const fn mask_g(&self) -> &[E; CHALLENGE_RING_DIM] {
         &self.mask_g
     }
 
@@ -90,7 +93,7 @@ impl<F: Field + CanonicalEncoding> PadOpening<F> {
     /// Hidden cross-term image `L r_p ∈ R_64`.
     #[inline]
     #[must_use]
-    pub const fn cross_term_image(&self) -> &[F; CHALLENGE_RING_DIM] {
+    pub const fn cross_term_image(&self) -> &[E; CHALLENGE_RING_DIM] {
         &self.cross_term_image
     }
 
@@ -102,7 +105,7 @@ impl<F: Field + CanonicalEncoding> PadOpening<F> {
     }
 }
 
-impl<F: Field + CanonicalEncoding> Drop for PadOpening<F> {
+impl<F: Field + CanonicalEncoding, E: Field> Drop for PadOpening<F, E> {
     fn drop(&mut self) {
         use zeroize::Zeroize;
         self.witness_digits.zeroize();
@@ -115,29 +118,36 @@ impl<F: Field + CanonicalEncoding> Drop for PadOpening<F> {
 }
 
 /// Decompose `scalars` into contiguous element-major balanced base-16 digits
-/// (`32` digits per scalar) in constant time.
-fn decompose_balanced_b16_element_major_ct<F: Field + CanonicalEncoding>(
-    scalars: &[F],
+/// in constant time, with one digit per four base-field bits.
+fn decompose_balanced_b16_element_major_ct<F: Field + CanonicalEncoding, E: ExtField<F>>(
+    scalars: &[E],
     out: &mut [i8],
 ) -> Result<(), AkitaError> {
     if scalars.is_empty() {
         return Ok(());
     }
-    let expected = scalars.len() * PAD_DIGITS_PER_SCALAR;
+    let digits_per_base = (F::MODULUS_BITS as usize).div_ceil(4);
+    let base = crate::secret::SecretFields::new(
+        scalars
+            .iter()
+            .flat_map(|s| (0..E::DEGREE).map(|i| s.base_coefficient(i)))
+            .collect::<Vec<F>>(),
+    );
+    let expected = base.len() * digits_per_base;
     if out.len() < expected {
         return Err(AkitaError::InvalidSize {
             expected,
             actual: out.len(),
         });
     }
-    let params = BalancedDecomposePow2Params::<F>::new(PAD_DIGITS_PER_SCALAR, 4);
+    let params = BalancedDecomposePow2Params::<F>::new(digits_per_base, 4);
     let mut digit_major = vec![0i8; expected];
-    balanced_decompose_coefficients_pow2_i8_into_ct(scalars, &mut digit_major, &params)?;
+    balanced_decompose_coefficients_pow2_i8_into_ct(&base, &mut digit_major, &params)?;
     // Transpose digit-major [level][idx] -> element-major [idx][level] (public indices).
-    let n = scalars.len();
-    for level in 0..PAD_DIGITS_PER_SCALAR {
+    let n = base.len();
+    for level in 0..digits_per_base {
         for idx in 0..n {
-            out[idx * PAD_DIGITS_PER_SCALAR + level] = digit_major[level * n + idx];
+            out[idx * digits_per_base + level] = digit_major[level * n + idx];
         }
     }
     use zeroize::Zeroize;
@@ -146,25 +156,38 @@ fn decompose_balanced_b16_element_major_ct<F: Field + CanonicalEncoding>(
 }
 
 /// Output of [`commit_pads`]: committed pads paired with their wire commitment.
-pub type CommittedPadOutput<F> = (CommittedPads<F, PadOpening<F>>, AkitaZkPadCommitment<F>);
+pub type CommittedPadOutput<F, E = F> =
+    (CommittedPads<E, PadOpening<F, E>>, AkitaZkPadCommitment<F>);
 
 /// Output of [`commit_pad_payload`]: committed pads paired with their NARG [`PadPayload`].
 pub type CommittedPadPayloadOutput<F> = (CommittedPads<F, PadOpening<F>>, PadPayload<F>);
 
-type RawPadCommitResult<F> = (Vec<F>, PadOpening<F>, PadPayload<F>);
+type RawPadCommitResult<F, E> = (Vec<E>, PadOpening<F, E>, PadPayload<F>);
 
 /// Core constant-time pad sampling, commitment, and 2-level binary compression.
-fn sample_and_commit_pads_inner<F, R>(
-    setup: &PadCommitmentSetup<F>,
+fn sample_and_commit_pads_inner<
+    F,
+    E: ExtField<F>,
+    R,
+    const D1: usize,
+    const D2: usize,
+    const N: usize,
+>(
+    setup: &PadCommitmentSetup<F, E, D1, D2, N>,
     layout: &PadLayout,
     rng: &mut R,
-) -> Result<RawPadCommitResult<F>, ZkError>
+) -> Result<RawPadCommitResult<F, E>, ZkError>
 where
     F: Field + CanonicalEncoding,
     R: RngCore + CryptoRng,
 {
     setup.validate_layout(layout)?;
     let params = setup.params();
+    if E::DEGREE != params.claim_extension_degree() {
+        return Err(ZkError::InvalidLayout {
+            reason: "pad field degree differs from the configured profile",
+        });
+    }
     let modulus = (-F::one())
         .to_u128_checked()
         .and_then(|v| v.checked_add(1))
@@ -177,19 +200,21 @@ where
 
     // Run secret sampling, balanced decomposition, Ajtai commitment, and compression
     // inside the constant-time secret-work pool.
-    run_secret(move || -> Result<RawPadCommitResult<F>, ZkError> {
+    run_secret(move || -> Result<RawPadCommitResult<F, E>, ZkError> {
         let mut local_rng = crate::gaussian::SecretRng::from_seed(&seed);
 
         // 1. Sample uniform one-time pads p ∈ F^P.
         let mut pads = Vec::with_capacity(params.num_pads);
         for _ in 0..params.num_pads {
-            pads.push(sample_uniform_field_rng::<F, _>(&mut local_rng, modulus));
+            pads.push(E::from_base_fn(|_| {
+                sample_uniform_field_rng::<F, _>(&mut local_rng, modulus)
+            }));
         }
 
         // 2. Sample uniform zero-constant-term mask g ∈ R_64 with ct(g) = 0.
-        let mut mask_g = [F::zero(); CHALLENGE_RING_DIM];
+        let mut mask_g = [E::zero(); CHALLENGE_RING_DIM];
         for slot in mask_g.iter_mut().skip(1) {
-            *slot = sample_uniform_field_rng::<F, _>(&mut local_rng, modulus);
+            *slot = E::from_base_fn(|_| sample_uniform_field_rng::<F, _>(&mut local_rng, modulus));
         }
 
         // 3. Build witness vector s_p = (dig(p_reg) || const_ops || dig(g) || r_p) in [-8, 7].
@@ -198,7 +223,7 @@ where
         // Decompose all pads once in constant time, then scatter into dig(p_reg) and const_ops
         // using public layout indices only.
         let mut all_pad_digits = vec![0i8; params.num_pads * PAD_DIGITS_PER_SCALAR];
-        decompose_balanced_b16_element_major_ct(&pads, &mut all_pad_digits)
+        decompose_balanced_b16_element_major_ct::<F, E>(&pads, &mut all_pad_digits)
             .map_err(|e| ZkError::Whiteout(Box::new(e)))?;
         for (pad_idx, loc) in setup.pad_locations().iter().enumerate() {
             let src = &all_pad_digits
@@ -225,7 +250,7 @@ where
         // Decompose mask g ∈ R_64 into 32 stride-aligned R_64 digit planes so that
         // g(c(Y^s) · s_p) = c(X) · g(s_p) identically in R_64.
         let mut mask_g_elem_major = vec![0i8; CHALLENGE_RING_DIM * PAD_DIGITS_PER_SCALAR];
-        decompose_balanced_b16_element_major_ct(&mask_g, &mut mask_g_elem_major)
+        decompose_balanced_b16_element_major_ct::<F, E>(&mask_g, &mut mask_g_elem_major)
             .map_err(|e| ZkError::Whiteout(Box::new(e)))?;
         for coeff_t in 0..CHALLENGE_RING_DIM {
             for digit_h in 0..PAD_DIGITS_PER_SCALAR {
@@ -286,12 +311,12 @@ where
 /// # Errors
 ///
 /// Returns [`ZkError::InvalidLayout`] if `layout` disagrees with `setup`.
-pub fn commit_pads<F, T, R>(
-    setup: &PadCommitmentSetup<F>,
+pub fn commit_pads<F, E: ExtField<F>, T, R, const D1: usize, const D2: usize, const N: usize>(
+    setup: &PadCommitmentSetup<F, E, D1, D2, N>,
     layout: &PadLayout,
     transcript: &mut T,
     rng: &mut R,
-) -> Result<CommittedPadOutput<F>, ZkError>
+) -> Result<CommittedPadOutput<F, E>, ZkError>
 where
     F: Field + CanonicalEncoding + Encoding,
     T: JoltTranscript,
@@ -313,10 +338,35 @@ pub fn commit_pad_payload<F, T, R>(
     rng: &mut R,
 ) -> Result<CommittedPadPayloadOutput<F>, ZkError>
 where
-    F: Field + CanonicalEncoding,
+    F: Field + CanonicalEncoding + ExtField<F>,
     T: ProverTranscript + ?Sized,
     R: RngCore + CryptoRng,
 {
     let (pads, opening, payload) = sample_and_commit_pads_inner(setup, layout, rng)?;
     CommittedPads::commit_payload(layout.clone(), pads, transcript, |_| Ok((payload, opening)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use jolt_field::Prime64Offset59;
+    use rand_chacha::ChaCha20Rng;
+    use rand_core::SeedableRng;
+
+    #[test]
+    fn q64_sampler_consumes_one_word_per_candidate() {
+        let q = akita_projection::Q64_MODULUS;
+        let mut rng = ChaCha20Rng::from_seed([7; 32]);
+        let mut reference = rng.clone();
+        for _ in 0..64 {
+            let value = loop {
+                let x = u128::from(reference.next_u64());
+                if x < q {
+                    break x;
+                }
+            };
+            let sampled = sample_uniform_field_rng::<Prime64Offset59, _>(&mut rng, q);
+            assert_eq!(sampled.to_u128_checked(), Some(value));
+        }
+    }
 }

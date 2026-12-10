@@ -1,11 +1,10 @@
 use super::{combine_aux_sums_with_tau, quadratic_at_0123, FusedSumcheckInstance};
 use crate::secret::SmallSignedDot;
 use crate::sumcheck::{SplitEqLe, SLAB_PAIRS};
-use jolt_field::{CanonicalEncoding, Field};
 #[cfg(feature = "parallel")]
 use rayon::prelude::*;
 
-pub(super) fn eval_round_zero<F: Field + CanonicalEncoding + 'static, const BINARY: bool>(
+pub(super) fn eval_round_zero<F: jolt_field::Unreduced + 'static, const BINARY: bool>(
     instance: &FusedSumcheckInstance<F>,
     z: &[i32],
     aux: &[i8],
@@ -37,7 +36,7 @@ pub(super) fn eval_round_zero<F: Field + CanonicalEncoding + 'static, const BINA
         }
         let [p0, p1] = products;
         let linear = [p0.reduce(), p1.reduce(), product_t2.reduce()];
-        core::array::from_fn(|i| F::from_u128_reduced(squares[i]) + linear[i])
+        core::array::from_fn(|i| F::from_u128(squares[i]) + linear[i])
     };
     let add_z = |a: [F; 3], b: [F; 3]| core::array::from_fn(|i| a[i] + b[i]);
     #[cfg(feature = "parallel")]

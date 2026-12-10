@@ -1,7 +1,7 @@
 use akita_algebra::{CanonicalEncoding, Field};
 use akita_error::AkitaError;
 use akita_params::sis::{
-    min_secure_l2_rank, sis_l2_table_key_for_collision_sq, SisL2TableDigest, SisModulusProfileId,
+    min_secure_l2_rank, sis_l2_table_key_for_collision_sq, SisL2TableDigest,
     DEFAULT_SIS_SECURITY_POLICY,
 };
 use akita_params::zk::{
@@ -26,20 +26,40 @@ pub fn required_zk_shared_matrix_elements(
     let anchor_elements = anchor.map(anchor_matrix_elements).transpose()?.unwrap_or(0);
     Ok(anchor_elements
         .max(pad.required_matrix_elements()?)
-        .max(first_message_matrix_elements(v_len)?))
+        .max(first_message_matrix_elements(pad.modulus_profile, v_len)?))
 }
 
 /// Complete public setup for the Akita ZK backend.
-pub struct AkitaZkSetup<F: Field + CanonicalEncoding, Pcs> {
-    pad_setup: PadCommitmentSetup<F>,
-    anchor_setup: Option<ResidualAnchorSetup<F>>,
-    first_msg_setup: FirstMessageCommitSetup<F>,
+pub type AkitaZkSetup<P, Pcs> = <P as crate::AkitaZkProfile>::Setup<Pcs>;
+
+/// Concrete matrices selected by a sealed Whiteout profile.
+pub struct ProfileSetup<
+    F: Field + CanonicalEncoding,
+    E,
+    Pcs,
+    const D: usize,
+    const D1: usize,
+    const D2: usize,
+    const N: usize,
+> {
+    pad_setup: PadCommitmentSetup<F, E, D1, D2, N>,
+    anchor_setup: Option<ResidualAnchorSetup<F, D1, D2, N>>,
+    first_msg_setup: FirstMessageCommitSetup<F, D, D1, D2, N>,
     layout: SigmaWitnessLayout,
     sigma_params: SigmaParams,
     completion_pcs: Pcs,
 }
 
-impl<F: Field + CanonicalEncoding, Pcs> AkitaZkSetup<F, Pcs> {
+impl<
+        F: Field + CanonicalEncoding,
+        E: jolt_field::ExtField<F>,
+        Pcs,
+        const D: usize,
+        const D1: usize,
+        const D2: usize,
+        const N: usize,
+    > ProfileSetup<F, E, Pcs, D, D1, D2, N>
+{
     /// Derive only the public tail's required setup prefix for verification.
     ///
     /// The caller provides the completion verifier for its selected row.
@@ -73,8 +93,8 @@ impl<F: Field + CanonicalEncoding, Pcs> AkitaZkSetup<F, Pcs> {
     /// Deterministically derives `A_D` ([`FirstMessageCommitSetup`]) and the
     /// exact Group 0 / Group 1 [`SigmaWitnessLayout`], checking that `N_z <= 2^{nu_z}`.
     pub fn new(
-        mut pad_setup: PadCommitmentSetup<F>,
-        mut anchor_setup: Option<ResidualAnchorSetup<F>>,
+        mut pad_setup: PadCommitmentSetup<F, E, D1, D2, N>,
+        mut anchor_setup: Option<ResidualAnchorSetup<F, D1, D2, N>>,
         sigma_params: SigmaParams,
         completion_pcs: Pcs,
     ) -> Result<Self, AkitaError> {
@@ -84,6 +104,9 @@ impl<F: Field + CanonicalEncoding, Pcs> AkitaZkSetup<F, Pcs> {
             )
         };
         let pad = pad_setup.params();
+        if sigma_params.projection_plan.modulus() != pad.modulus_profile.modulus() {
+            return Err(invalid_binding());
+        }
         let collision = u128::from(DEFAULT_WEAK_OPENING_FACTOR)
             .pow(2)
             .checked_mul(sigma_params.h_z)
@@ -91,7 +114,7 @@ impl<F: Field + CanonicalEncoding, Pcs> AkitaZkSetup<F, Pcs> {
         let key = sis_l2_table_key_for_collision_sq(
             DEFAULT_SIS_SECURITY_POLICY,
             SisL2TableDigest::CURRENT,
-            SisModulusProfileId::Q128Offset6A23801F,
+            pad.modulus_profile,
             pad.ring_dim as u32,
             collision,
         )
@@ -191,21 +214,21 @@ impl<F: Field + CanonicalEncoding, Pcs> AkitaZkSetup<F, Pcs> {
     /// Pad commitment setup (`A_p`, `L`, 2-level binary compression).
     #[inline]
     #[must_use]
-    pub fn pad_setup(&self) -> &PadCommitmentSetup<F> {
+    pub fn pad_setup(&self) -> &PadCommitmentSetup<F, E, D1, D2, N> {
         &self.pad_setup
     }
 
     /// Optional Akita cut-level residual anchor setup (`A_a`, `[B_a | B'_a]`, `u_a` compression).
     #[inline]
     #[must_use]
-    pub fn anchor_setup(&self) -> Option<&ResidualAnchorSetup<F>> {
+    pub fn anchor_setup(&self) -> Option<&ResidualAnchorSetup<F, D1, D2, N>> {
         self.anchor_setup.as_ref()
     }
 
     /// Binding first-message commitment setup (`A_D`, 2-level binary compression).
     #[inline]
     #[must_use]
-    pub fn first_msg_setup(&self) -> &FirstMessageCommitSetup<F> {
+    pub fn first_msg_setup(&self) -> &FirstMessageCommitSetup<F, D, D1, D2, N> {
         &self.first_msg_setup
     }
 

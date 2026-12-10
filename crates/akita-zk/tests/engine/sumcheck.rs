@@ -459,3 +459,48 @@ fn bench_phase2a_m4_max_timings() {
         );
     }
 }
+
+#[test]
+fn q64_fused_sumcheck_authenticates_extension_claims() {
+    use jolt_field::{Ext2, ExtField, Prime64Offset59 as Base};
+    type E = Ext2<Base>;
+    let plan = ProjectionPlan::select_for_modulus(akita_projection::Q64_MODULUS, 14, 1000, 10, 40)
+        .unwrap();
+    let z = [3, -7, 2];
+    let aux = [-1, 0, -1];
+    let seed_pi = [0x41; 32];
+    let (y_pi, b_z) = Projection::sample(plan, seed_pi)
+        .project_and_l2_sq_i32(&z)
+        .unwrap();
+    let w = E::new(Base::from_u64(19), Base::from_u64(11));
+    let instance = FusedSumcheckInstance {
+        projection_plan: plan,
+        seed_pi,
+        active_z_len: z.len(),
+        nu_aux: 2,
+        active_aux_len: aux.len(),
+        b_z,
+        y_pi,
+        b_eta: w * E::from_u64(3),
+        lambda: vec![w; plan.num_outputs()],
+        tau_grp: w,
+        tau_pad: vec![w; 14],
+        tau_aux: vec![w; 2],
+        gamma_lin: w,
+        zeta: w,
+        pow_bits_per_round: FUSED_SUMCHECK_POW_BITS,
+    };
+    let mut prover = new_prover_channel(b"q64-fused");
+    let (mut proof, claims) =
+        prove_fused_sumcheck(&instance, &z, &aux, &[w], &[], &mut prover).unwrap();
+    assert_ne!(claims.v_z.base_coefficient(1), Base::zero());
+    let verify = |proof: &_| {
+        let mut verifier = new_verifier_channel(b"q64-fused", prover.narg_string());
+        verify_fused_sumcheck(&instance, proof, &mut verifier, |rz, _| {
+            Ok((w * eq_table_le(rz)[0], E::zero()))
+        })
+    };
+    assert_eq!(verify(&proof).unwrap(), claims);
+    proof.v_z += E::new(Base::zero(), Base::one());
+    assert!(verify(&proof).is_err());
+}

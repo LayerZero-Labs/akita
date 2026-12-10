@@ -234,8 +234,26 @@ impl AkitaZkConfig {
         d: usize,
         width: usize,
     ) -> Option<usize> {
-        self.sigma_binding_min_rank(profile, d, width)
-            .map(|rank| rank.max(MIN_RESIDUAL_SIGMA_BINDING_RANK))
+        let rank = if profile == SisModulusProfileId::Q64Offset59 {
+            use crate::sis::{
+                min_secure_l2_rank, sis_l2_table_key_for_collision_sq, SisL2TableDigest,
+                DEFAULT_SIS_SECURITY_POLICY,
+            };
+            // The schedule precedes the response plan. Every admitted single-limb
+            // plan proves H_z < q, so this bucket covers every such plan.
+            let bound = u128::from(DEFAULT_WEAK_OPENING_FACTOR).pow(2) * (profile.modulus() - 1);
+            let key = sis_l2_table_key_for_collision_sq(
+                DEFAULT_SIS_SECURITY_POLICY,
+                SisL2TableDigest::CURRENT,
+                profile,
+                u32::try_from(d).ok()?,
+                bound,
+            )?;
+            min_secure_l2_rank(key, u64::try_from(width).ok()?)?
+        } else {
+            self.sigma_binding_min_rank(profile, d, width)?
+        };
+        Some(rank.max(MIN_RESIDUAL_SIGMA_BINDING_RANK))
     }
 
     /// One-shot fold failure target covering `(cut_level + 1) * witness_groups`

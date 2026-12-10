@@ -19,7 +19,13 @@ fn recompose_pad_digits(digits: &[i8]) -> F {
 fn pad_commit_roundtrip_d256_and_d512_and_exact_equations() {
     for (ring_dim, rank_p, num_pads) in [(256usize, 3usize, 137usize), (512, 2, 211)] {
         let layout = PadLayout::new(num_pads - 20, 20).unwrap();
-        let params = PadCommitmentParams::new(ring_dim, rank_p, &layout).unwrap();
+        let params = PadCommitmentParams::new(
+            akita_params::SisModulusProfileId::Q128Offset6A23801F,
+            ring_dim,
+            rank_p,
+            &layout,
+        )
+        .unwrap();
         let setup = PadCommitmentSetup::<F>::new([0x5au8; 32], params).unwrap();
 
         let mut rng = ChaCha20Rng::from_seed([0x77u8; 32]);
@@ -103,7 +109,7 @@ fn pad_commit_roundtrip_d256_and_d512_and_exact_equations() {
         assert_eq!(lhs_open_zero, F::zero(), "A_p s_p - G_1 xi_1 != 0");
 
         let r64_w: [F; 64] = core::array::from_fn(|i| F::from_u64((i as u64) * 19 + 7));
-        let l_t_w = setup.eval_l_transpose(&r64_w).unwrap();
+        let l_t_w = setup.eval_l_transpose(0, &r64_w).unwrap();
         let lhs_l: F = r64_w
             .iter()
             .zip(opening.cross_term_image())
@@ -162,7 +168,13 @@ fn pad_commit_l_row_is_r64_linear() {
     // Verify stride_0(A_{p,extra} * (c(Y^s) * r_p)) == c(X) * stride_0(A_{p,extra} * r_p) in R_64.
     for ring_dim in [128usize, 256, 512] {
         let layout = PadLayout::new(16, 4).unwrap();
-        let params = PadCommitmentParams::new(ring_dim, 2, &layout).unwrap();
+        let params = PadCommitmentParams::new(
+            akita_params::SisModulusProfileId::Q128Offset6A23801F,
+            ring_dim,
+            2,
+            &layout,
+        )
+        .unwrap();
         let setup = PadCommitmentSetup::<F>::new([0x33u8; 32], params).unwrap();
 
         // Small challenge c in R_64 with entries in {-1, 0, 1} and small salt r_p in {-1, 0, 1}
@@ -212,7 +224,13 @@ fn pad_commit_l_row_is_r64_linear() {
 #[test]
 fn pad_commit_rejects_shape_mismatch_and_tampering() {
     let layout = PadLayout::new(32, 8).unwrap();
-    let params = PadCommitmentParams::new(256, 3, &layout).unwrap();
+    let params = PadCommitmentParams::new(
+        akita_params::SisModulusProfileId::Q128Offset6A23801F,
+        256,
+        3,
+        &layout,
+    )
+    .unwrap();
     let setup = PadCommitmentSetup::<F>::new([0x22u8; 32], params).unwrap();
 
     let mut rng = ChaCha20Rng::from_seed([0x88u8; 32]);
@@ -356,4 +374,91 @@ fn operand_pads_and_mask_g_are_r64_linear_and_i32_apply_matches_ring() {
         let expected_l: [F; 64] = core::array::from_fn(|i| opening.cross_term_image()[i] * f_scale);
         assert_eq!(l_scaled, expected_l);
     }
+}
+
+#[test]
+fn q64_compression_roundtrip_checks_both_binary_maps() {
+    use akita_types::zk::ImageCompressor;
+    use jolt_field::Prime64Offset59 as Base;
+    type Compressor = TwoLevelBinaryCompression<Base, 64, 32, 3>;
+    let setup = Compressor::new([0xa7; 32], 128).unwrap();
+    let image = (0..128).map(|i| -Base::from_u64(i + 1)).collect::<Vec<_>>();
+    let mut proof = PreparedCompression(&setup).compress(&image).unwrap();
+    assert_eq!(proof.payload.len(), 32);
+    assert_eq!(proof.witness.len(), (128 + 64) * 64);
+    setup
+        .check(image.len(), &proof.payload, &proof.witness)
+        .unwrap();
+    assert_eq!(
+        setup.reconstruct(image.len(), &proof.witness).unwrap(),
+        image
+    );
+    proof.payload[0] += Base::one();
+    assert!(setup
+        .check(image.len(), &proof.payload, &proof.witness)
+        .is_err());
+}
+
+#[test]
+fn q64_ext2_pad_commitment_opens_both_components() {
+    use jolt_field::{Ext2, ExtField, Prime64Offset59 as Base};
+    type Claim = Ext2<Base>;
+    type Setup = PadCommitmentSetup<Base, Claim, 64, 32, 3>;
+    let mut layout = PadLayout::new(3, 0).unwrap();
+    layout.operand_pads = vec![PadIndex(1)];
+    let setup = Setup::for_layout([82; 32], 256, 2, &layout).unwrap();
+    let mut rng = ChaCha20Rng::from_seed([26; 32]);
+    let mut prover = new_prover_channel(b"q64-ext2-pad");
+    let (committed, commitment) = commit_pads(&setup, &layout, &mut prover, &mut rng).unwrap();
+    let wire = prover.narg_string().to_vec();
+    let mut verifier = new_verifier_channel(b"q64-ext2-pad", &wire);
+    receive_pad_commitment(&setup, &layout, commitment.clone(), &mut verifier).unwrap();
+    let p: Claim = prover.challenge().unwrap();
+    let v: Claim = verifier.challenge().unwrap();
+    assert_eq!(p, v);
+    assert_eq!(commitment.payload.len(), 32);
+    let opening = committed.opening();
+    let params = setup.params();
+    let digits = opening.witness_digits();
+    for (slot, &value) in committed.pads().iter().enumerate() {
+        assert_ne!(value.base_coefficient(1), Base::zero());
+        for k in 0..2 {
+            let mut rebuilt = Base::zero();
+            for h in (0..16).rev() {
+                let plane = k * 16 + h;
+                let pos = match setup.pad_location(PadIndex(slot)).unwrap() {
+                    PadSlotLocation::Regular { regular_slot } => regular_slot * 32 + plane,
+                    PadSlotLocation::ConstOp { op_index } => {
+                        params.const_op_scalar_offset(op_index, plane, 0)
+                    }
+                };
+                rebuilt = rebuilt * Base::from_u64(16) + Base::from_i64(i64::from(digits[pos]));
+            }
+            assert_eq!(value.base_coefficient(k), rebuilt);
+        }
+    }
+    assert_eq!(opening.mask_g()[0], Claim::zero());
+    for component in 0..2 {
+        let weights = core::array::from_fn(|i| Base::from_u64(7 + i as u64));
+        let transpose = setup.eval_l_transpose(component, &weights).unwrap();
+        let lhs = weights
+            .iter()
+            .zip(opening.cross_term_image())
+            .map(|(&w, l)| w * l.base_coefficient(component))
+            .sum::<Base>();
+        let rhs = transpose
+            .iter()
+            .zip(opening.salt_digits())
+            .map(|(&w, &s)| w * Base::from_i64(i64::from(s)))
+            .sum::<Base>();
+        assert_eq!(lhs, rhs);
+    }
+    setup
+        .compression()
+        .check(
+            params.image_len,
+            &commitment.payload,
+            &opening.compressed().witness,
+        )
+        .unwrap();
 }

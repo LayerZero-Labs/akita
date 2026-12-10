@@ -27,7 +27,7 @@ pub fn verify_product_sumcheck<F, T>(
     transcript: &mut T,
 ) -> Result<ProductSumcheckVerification<F>, AkitaError>
 where
-    F: Field + CanonicalEncoding + Encoding,
+    F: Field + Encoding,
     T: FieldTranscript<F> + CheckedTranscript,
 {
     if num_vars > MAX_PRODUCT_SUMCHECK_VARS {

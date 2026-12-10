@@ -5,6 +5,7 @@ use super::*;
 fn headline_k3_input(alpha: u32, ring_dimension: Option<usize>) -> AkitaZkL2Input {
     AkitaZkL2Input {
         modulus: SisModulusProfileId::Q128Offset6A23801F,
+        claim_extension_degree: 1,
         rej1_alpha: alpha,
         ring_dimension,
         residual_witness_priv_len: 1_736_324,
@@ -66,6 +67,7 @@ fn auto_dimension_selects_d256_for_headline_k3_points() {
 fn small_synthetic_instance_selects_valid_plan() {
     let input = AkitaZkL2Input {
         modulus: SisModulusProfileId::Q128Offset6A23801F,
+        claim_extension_degree: 1,
         rej1_alpha: 16,
         ring_dimension: None,
         residual_witness_priv_len: 1024,
@@ -131,4 +133,40 @@ fn exact_box_cap_and_private_public_split() {
     assert!(plan.h_priv_bound > 0);
     assert!(plan.h_pub_bound > 0);
     assert_eq!(plan.h_priv_bound + plan.h_pub_bound, plan.h_z_bound);
+}
+
+#[test]
+fn q64_extension_certifies_single_limb_response_at_each_dimension() {
+    for alpha in [13, 16] {
+        for d in [128, 256, 512] {
+            let input = AkitaZkL2Input {
+                modulus: SisModulusProfileId::Q64Offset59,
+                claim_extension_degree: 2,
+                residual_witness_priv_len: 2048,
+                residual_block_count: 1,
+                residual_block_cells: 2048,
+                outer_digits: 16,
+                const_ops_cells: 2048,
+                pad_cells: 2048,
+                ..headline_k3_input(alpha, Some(d))
+            };
+            let plan = AkitaZkL2Plan::select(&input).unwrap();
+            assert_eq!(plan.ring_dimension, d);
+            assert_eq!(plan.projection.modulus(), input.modulus.modulus());
+            assert!(plan.h_z_bound < input.modulus.modulus());
+            assert_eq!(
+                plan.pad_salt_columns,
+                hiding_randomness_columns(
+                    HiddenImage {
+                        rows: plan.rank_p,
+                        ring_dim: d,
+                        modulus: input.modulus,
+                        hidden: HiddenRows::StrideZero(2)
+                    },
+                    DigitAlphabet { log_basis: 4 }
+                )
+                .unwrap()
+            );
+        }
+    }
 }

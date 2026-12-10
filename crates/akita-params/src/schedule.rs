@@ -726,7 +726,7 @@ impl FoldSchedule {
                     extension_degree,
                     witness.d_a(),
                     0,
-                    false,
+                    self.zk.is_some_and(|zk| index == zk.cut_level() as usize),
                 )),
             });
             validate_level_opening_execution(

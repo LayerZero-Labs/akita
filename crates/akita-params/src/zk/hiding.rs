@@ -16,9 +16,10 @@ const HIDING_SLACK_BITS: usize = 8;
 pub enum HiddenRows {
     /// Only the published commitment image is hidden.
     None,
-    /// One additional row on the randomness columns, reduced to stride
-    /// component zero, with 64 output coefficients.
-    StrideZero,
+    /// `count` additional rows on the randomness columns, each reduced to
+    /// stride component zero with 64 base-field output coefficients (`1` for
+    /// base-field claims, `2` for quadratic extensions).
+    StrideZero(usize),
 }
 
 impl HiddenRows {
@@ -27,7 +28,7 @@ impl HiddenRows {
     pub const fn rows(self) -> usize {
         match self {
             Self::None => 0,
-            Self::StrideZero => 1,
+            Self::StrideZero(count) => count,
         }
     }
 
@@ -36,7 +37,7 @@ impl HiddenRows {
     pub const fn coefficients(self) -> usize {
         match self {
             Self::None => 0,
-            Self::StrideZero => 64,
+            Self::StrideZero(count) => count.saturating_mul(64),
         }
     }
 }
@@ -101,15 +102,6 @@ pub fn hiding_randomness_columns(
             image.modulus.name(),
         )));
     }
-    if matches!(image.hidden, HiddenRows::StrideZero)
-        && image.ring_dim < image.hidden.coefficients()
-    {
-        return Err(AkitaError::InvalidSetup(format!(
-            "StrideZero hiding requires ring dimension at least {}, got {}",
-            image.hidden.coefficients(),
-            image.ring_dim,
-        )));
-    }
     let max_difference = (1u128 << alphabet.log_basis) - 1;
     // Compare (sqrt(k) * max_difference)^k = (k * max_difference^2)^(k/2) with q
     // using checked u128 arithmetic. If the power overflows u128, it exceeds q.
@@ -123,6 +115,19 @@ pub fn hiding_randomness_columns(
             "digit difference {max_difference} fails the strict LS18 short-unit bound for {}",
             image.modulus.name(),
         )));
+    }
+    if let HiddenRows::StrideZero(count) = image.hidden {
+        if count == 0 {
+            return Err(AkitaError::InvalidSetup(
+                "StrideZero hiding requires at least one row".into(),
+            ));
+        }
+        if image.ring_dim < 64 {
+            return Err(AkitaError::InvalidSetup(format!(
+                "StrideZero hiding requires ring dimension at least 64, got {}",
+                image.ring_dim,
+            )));
+        }
     }
     let overflow = || AkitaError::InvalidSetup("hiding randomness size overflows usize".into());
     let coefficients = checked::mul_add(image.rows, image.ring_dim, image.hidden.coefficients())
@@ -196,7 +201,7 @@ mod tests {
             rows: 3,
             ring_dim: 256,
             modulus: SisModulusProfileId::Q128Offset6A23801F,
-            hidden: HiddenRows::StrideZero,
+            hidden: HiddenRows::StrideZero(1),
         };
         let residual = HiddenImage {
             hidden: HiddenRows::None,
@@ -222,7 +227,7 @@ mod tests {
         assert_eq!(
             hiding_randomness_columns(
                 HiddenImage {
-                    hidden: HiddenRows::StrideZero,
+                    hidden: HiddenRows::StrideZero(1),
                     ..residual_512
                 },
                 alphabet,
@@ -238,7 +243,7 @@ mod tests {
             rows: 8,
             ring_dim: 128,
             modulus: SisModulusProfileId::Q128Offset6A23801F,
-            hidden: HiddenRows::StrideZero,
+            hidden: HiddenRows::StrideZero(1),
         };
         let alphabet = DigitAlphabet { log_basis: 4 };
         assert_eq!(hiding_randomness_columns(pad, alphabet).unwrap(), 273);
@@ -280,7 +285,11 @@ mod tests {
             (SisModulusProfileId::Q64Offset59, 8),
             (SisModulusProfileId::Q128Offset6A23801F, 6),
         ] {
-            for (hidden, extra) in [(HiddenRows::None, 0), (HiddenRows::StrideZero, 64)] {
+            for (hidden, extra) in [
+                (HiddenRows::None, 0),
+                (HiddenRows::StrideZero(1), 64),
+                (HiddenRows::StrideZero(2), 128),
+            ] {
                 for ring_dim in [64, 128, 256, 512] {
                     for rows in [0, 1, 3, 8] {
                         for log_basis in 1..=max_log_basis {
@@ -363,6 +372,38 @@ mod tests {
             ),
             Err(AkitaError::InvalidSetup(message)) if message.contains("overflows usize")
         ));
+    }
+
+    #[test]
+    fn q64_ext2_stride_zero_two_hides_128_base_coefficients() {
+        let image = HiddenImage {
+            rows: 2,
+            ring_dim: 256,
+            modulus: SisModulusProfileId::Q64Offset59,
+            hidden: HiddenRows::StrideZero(2),
+        };
+        let alphabet = DigitAlphabet { log_basis: 4 };
+        // (2 * 256 + 128) * 64 + 264 = 41_224 bits; 41_224 / (256 * 4) = 40.26 -> 41 cols.
+        assert_eq!(image.hidden.rows(), 2);
+        assert_eq!(image.hidden.coefficients(), 128);
+        assert_eq!(hiding_randomness_columns(image, alphabet).unwrap(), 41);
+
+        assert!(hiding_randomness_columns(
+            HiddenImage {
+                hidden: HiddenRows::StrideZero(0),
+                ..image
+            },
+            alphabet,
+        )
+        .is_err());
+        assert!(hiding_randomness_columns(
+            HiddenImage {
+                ring_dim: 32,
+                ..image
+            },
+            alphabet,
+        )
+        .is_err());
     }
 }
 

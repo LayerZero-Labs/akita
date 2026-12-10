@@ -17,7 +17,7 @@ pub struct ResidualAnchorWitness<F: Field> {
 impl<F: Field + CanonicalEncoding> ResidualAnchorWitness<F> {
     /// Build directly from an [`akita_prover::ResidualOpening`].
     #[must_use]
-    pub fn from_residual_opening(opening: akita_prover::ResidualOpening<F, F>) -> Self {
+    pub fn from_residual_opening<E: Field>(opening: akita_prover::ResidualOpening<F, E>) -> Self {
         Self {
             w_k: opening.w_k,
             t_hat_a: opening.t_hat_a,
@@ -40,7 +40,9 @@ pub trait ProverAnchor<F: Field> {
     fn apply_b_a_i32(&self, coords: &[i32]) -> Result<Vec<F>, AkitaError>;
 }
 
-impl<F: Field + CanonicalEncoding> ProverAnchor<F> for ResidualAnchorSetup<F> {
+impl<F: Field + CanonicalEncoding, const D1: usize, const D2: usize, const N: usize> ProverAnchor<F>
+    for ResidualAnchorSetup<F, D1, D2, N>
+{
     fn apply_a_a_block_i32(&self, block: &[i32]) -> Result<Vec<F>, AkitaError> {
         apply_anchor(self.matrix(), false, block)
     }
@@ -96,13 +98,13 @@ impl<F: Field + CanonicalEncoding> ProverAnchor<F> for ResidualAnchorSetup<F> {
     }
 }
 
-fn apply_anchor<F: Field + CanonicalEncoding>(
-    matrix: &AnchorMatrixImpl<F>,
+fn apply_anchor<F: Field + CanonicalEncoding, const N: usize>(
+    matrix: &AnchorMatrixImpl<F, N>,
     outer: bool,
     coords: &[i32],
 ) -> Result<Vec<F>, AkitaError> {
-    fn apply<F: Field + CanonicalEncoding, const D: usize>(
-        matrix: &AnchorMatrixFixed<F, D>,
+    fn apply<F: Field + CanonicalEncoding, const D: usize, const N: usize>(
+        matrix: &AnchorMatrixFixed<F, D, N>,
         outer: bool,
         coords: &[i32],
     ) -> Result<Vec<F>, AkitaError> {

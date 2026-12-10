@@ -124,52 +124,62 @@ fn test_catalog<Cfg: CommitmentConfig>(
 }
 
 /// Test ZK OneHot configuration (`IS_ZK = true`) matching `masked_prefix.rs`.
-#[derive(Clone, Copy, Debug)]
-struct TestZkOneHot;
+macro_rules! zk_test_config {
+    ($name:ident,$preset:ty,$family:literal) => {
+        #[derive(Clone, Copy, Debug)]
+        struct $name;
 
-impl CommitmentConfig for TestZkOneHot {
-    type Field = F;
-    type ExtField = F;
+        impl CommitmentConfig for $name {
+            type Field = <$preset as CommitmentConfig>::Field;
+            type ExtField = <$preset as CommitmentConfig>::ExtField;
 
-    const RING_DIMENSION_SCHEDULE: akita_config::RingDimensionSchedule =
-        OneHot::RING_DIMENSION_SCHEDULE;
-    const EXT_DEGREE: usize = OneHot::EXT_DEGREE;
-    const IS_ZK: bool = true;
+            const RING_DIMENSION_SCHEDULE: akita_config::RingDimensionSchedule =
+                <$preset>::RING_DIMENSION_SCHEDULE;
+            const EXT_DEGREE: usize = <$preset>::EXT_DEGREE;
+            const IS_ZK: bool = true;
 
-    fn schedule_family_name() -> &'static str {
-        "test_zk_onehot_e2e"
-    }
+            fn schedule_family_name() -> &'static str {
+                $family
+            }
 
-    fn decomposition() -> akita_params::DecompositionParams {
-        OneHot::decomposition()
-    }
+            fn decomposition() -> akita_params::DecompositionParams {
+                <$preset>::decomposition()
+            }
 
-    fn ring_challenge_config(
-        d: usize,
-    ) -> Result<akita_challenges::SparseChallengeConfig, AkitaError> {
-        OneHot::ring_challenge_config(d)
-    }
+            fn ring_challenge_config(
+                d: usize,
+            ) -> Result<akita_challenges::SparseChallengeConfig, AkitaError> {
+                <$preset>::ring_challenge_config(d)
+            }
 
-    fn sis_modulus_profile() -> akita_params::SisModulusProfileId {
-        OneHot::sis_modulus_profile()
-    }
+            fn sis_modulus_profile() -> akita_params::SisModulusProfileId {
+                <$preset>::sis_modulus_profile()
+            }
 
-    fn opening_basis_range() -> (u32, u32) {
-        OneHot::opening_basis_range()
-    }
+            fn opening_basis_range() -> (u32, u32) {
+                <$preset>::opening_basis_range()
+            }
 
-    fn inner_basis_range() -> (u32, u32) {
-        OneHot::inner_basis_range()
-    }
+            fn inner_basis_range() -> (u32, u32) {
+                <$preset>::inner_basis_range()
+            }
 
-    fn committed_source_class() -> CommittedSourceClass {
-        OneHot::committed_source_class()
-    }
+            fn committed_source_class() -> CommittedSourceClass {
+                <$preset>::committed_source_class()
+            }
 
-    fn recursive_setup_planning() -> bool {
-        OneHot::recursive_setup_planning()
-    }
+            fn recursive_setup_planning() -> bool {
+                <$preset>::recursive_setup_planning()
+            }
+        }
+    };
 }
+zk_test_config!(TestZkOneHot, OneHot, "test_zk_onehot_e2e");
+zk_test_config!(
+    TestZkDense64,
+    akita_config::proof_optimized::fp64::Dense,
+    "test_zk_dense64_e2e"
+);
 
 /// Build a small pad-only residual relation with both `AffineRow`s and `ProductRow`s.
 fn build_pad_only_relation(

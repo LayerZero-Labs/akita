@@ -47,54 +47,38 @@ impl<F: Field, B: AsMut<[F]>> Drop for SecretFields<F, B> {
 }
 
 /// Delayed products of field weights and signed integers in [-2^BITS, 2^BITS).
-/// The field type is public and fixed at monomorphization. The Fp128 path
-/// multiplies the biased integer and subtracts the bias once per accumulator.
-pub(crate) struct SmallSignedDot<F: Field, const BITS: u32> {
-    limbs: <akita_zk_common::AkitaZkField as jolt_field::Unreduced>::SmallProduct,
+/// Bias each signed coefficient before multiplication and remove the total bias once.
+pub(crate) struct SmallSignedDot<F: jolt_field::Unreduced, const BITS: u32> {
+    limbs: F::SmallProduct,
     weight_sum: F,
-    reduced: F,
 }
 
-impl<F: Field + 'static, const BITS: u32> SmallSignedDot<F, BITS> {
+impl<F: jolt_field::Unreduced, const BITS: u32> SmallSignedDot<F, BITS> {
     pub(crate) fn new() -> Self {
         Self {
-            limbs: jolt_field::Fp128MulU64Accum::zero(),
+            limbs: F::SmallProduct::zero(),
             weight_sum: F::zero(),
-            reduced: F::zero(),
         }
     }
 
     #[inline]
     pub(crate) fn add(&mut self, signed: i64, weight: F) {
-        use jolt_field::Unreduced;
-        if let Some(&w) =
-            (&weight as &dyn core::any::Any).downcast_ref::<akita_zk_common::AkitaZkField>()
-        {
-            let biased = (signed as u64).wrapping_add(1 << BITS);
-            self.limbs += w.mul_u64_unreduced(biased);
-            self.weight_sum += weight;
-        } else {
-            self.reduced = field_from_i64_ct::<F>(signed).mul_add(weight, self.reduced);
-        }
+        let biased = (signed as u64).wrapping_add(1 << BITS);
+        self.limbs += weight.mul_u64_unreduced(biased);
+        self.weight_sum += weight;
     }
 
     pub(crate) fn reduce(self) -> F {
-        use jolt_field::Unreduced;
-        let value = akita_zk_common::AkitaZkField::reduce_small_product(self.limbs);
-        if let Some(&v) = (&value as &dyn core::any::Any).downcast_ref::<F>() {
-            v - F::from_u64(1 << BITS) * self.weight_sum
-        } else {
-            self.reduced
-        }
+        F::reduce_small_product(self.limbs) - F::from_u64(1 << BITS) * self.weight_sum
     }
 }
 
-impl<F: Field, const BITS: u32> Drop for SmallSignedDot<F, BITS> {
+impl<F: jolt_field::Unreduced, const BITS: u32> Drop for SmallSignedDot<F, BITS> {
     fn drop(&mut self) {
         // SAFETY: both fields are uniquely borrowed and initialized.
         unsafe {
-            core::ptr::write_volatile(&mut self.limbs, jolt_field::Fp128MulU64Accum::zero());
-            core::ptr::write_volatile(&mut self.reduced, F::zero());
+            core::ptr::write_volatile(&mut self.limbs, F::SmallProduct::zero());
+            core::ptr::write_volatile(&mut self.weight_sum, F::zero());
         }
         compiler_fence(Ordering::SeqCst);
     }

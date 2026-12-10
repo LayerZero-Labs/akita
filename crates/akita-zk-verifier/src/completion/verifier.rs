@@ -5,13 +5,20 @@ use crate::backend::telemetry::VerifyTimer;
 /// structured matrix adjoints and `O(nu)` tensor MLE evaluation (NEVER allocating
 /// `O(2^nu_z)` or `O(2^nu_aux)` tables).
 #[allow(clippy::too_many_arguments)]
-pub fn eval_verifier_linear_weights<F: Field + CanonicalEncoding>(
+pub fn eval_verifier_linear_weights<
+    B: Field + CanonicalEncoding,
+    F: ExtField<B> + MatrixWeight<B>,
+    const D1: usize,
+    const D2: usize,
+    const N: usize,
+    const AD: usize,
+>(
     batch: &AffineBatchWeights<F>,
     layout: &SigmaWitnessLayout,
-    pad_setup: &PadCommitmentSetup<F>,
-    anchor_setup: Option<&ResidualAnchorSetup<F>>,
-    anchor_cm: Option<&ResidualAnchorCommitment<F>>,
-    first_msg_setup: &FirstMessageCommitSetup<F>,
+    pad_setup: &PadCommitmentSetup<B, F, D1, D2, N>,
+    anchor_setup: Option<&ResidualAnchorSetup<B, D1, D2, N>>,
+    anchor_cm: Option<&ResidualAnchorCommitment<B, F>>,
+    first_msg_setup: &FirstMessageCommitSetup<B, AD, D1, D2, N>,
     quadratic: &CompiledResidualQuadratic<F>,
     challenge: &SparseChallenge,
     r_z: &[F],
@@ -76,16 +83,20 @@ pub fn eval_verifier_linear_weights<F: Field + CanonicalEncoding>(
         a_z_eval += pad_setup.eval_a_p_transpose_mle_le(w_fp, layout.pad_offset, r_z)?;
         let l_weights =
             core::array::from_fn(|t| -(batch.w_lift * batch.alpha_pows.coefficients()[t]));
-        a_z_eval += pad_setup.eval_l_transpose_mle_le(
-            &l_weights,
-            layout.pad_offset + pad_setup.params().salt_digit_offset(),
-            r_z,
-        )?;
+        for k in 0..F::DEGREE {
+            let u = F::from_base_fn(|i| if i == k { B::one() } else { B::zero() });
+            a_z_eval += u * pad_setup.eval_l_transpose_mle_le(
+                k,
+                &l_weights,
+                layout.pad_offset + pad_setup.params().salt_digit_offset(),
+                r_z,
+            )?;
+        }
     }
 
     let pad_timer = VerifyTimer::start(|t| &mut t.pad_adjoint_eval);
     let pad = pad_setup.params();
-    let pad_adjoint = PadAdjoint::new(pad, layout.pad_offset, r_z)?;
+    let pad_adjoint = PadAdjoint::new(pad_setup, layout.pad_offset, r_z)?;
     a_z_eval += pad_adjoint.eval_terms(pad_setup, &quadratic.total_pad_weights, batch.w_lam_r64);
     a_z_eval += pad_adjoint.scalar_radix(pad.mask_g_scalar_offset(0, 0))
         * pad_adjoint.lane_dot(batch.w_lam_r64.coefficients());
@@ -139,27 +150,28 @@ pub fn eval_verifier_linear_weights<F: Field + CanonicalEncoding>(
 
     // --- Group 1 ([aux]) MLE at r_aux ---
     // 1. Bin(V): G_1^T v_weights + A_D^T w_ad.
-    a_aux_eval += eval_g1_transpose_mle_le(layout.bin_v_offset, &batch.v_weights, r_aux);
+    a_aux_eval += eval_g1_transpose_mle_le::<B, _>(layout.bin_v_offset, &batch.v_weights, r_aux);
     if shared.is_none() {
-        let w_ad = &batch.eta_w[rows.ad_start..rows.ad_start + FIRST_MSG_IMAGE_LEN];
+        let w_ad = &batch.eta_w[rows.ad_start..rows.ad_start + layout.first_msg_image_len];
         a_aux_eval +=
             first_msg_setup.eval_a_d_transpose_mle_le(w_ad, layout.bin_v_offset, r_aux)?;
     }
 
     // 2. Bin(theta): G_1^T theta_weights.
-    a_aux_eval += eval_g1_transpose_mle_le(layout.bin_theta_offset, &batch.theta_weights, r_aux);
+    a_aux_eval +=
+        eval_g1_transpose_mle_le::<B, _>(layout.bin_theta_offset, &batch.theta_weights, r_aux);
 
     // 3. Compression chains (xi_a, xi_p, xi_D).
-    let mut eval_chain = |comp: &TwoLevelBinaryCompression<F>,
+    let mut eval_chain = |comp: &TwoLevelBinaryCompression<B, D1, D2, N>,
                           base_offset: usize,
                           xi1_g1_w: &[F],
                           l1_start: usize,
                           l2_start: usize|
      -> Result<(), AkitaError> {
         let xi1_len = comp.xi1_len();
-        a_aux_eval += eval_g1_transpose_mle_le(base_offset, xi1_g1_w, r_aux);
-        let w_l1: [F; COMPRESSION_D1] = core::array::from_fn(|i| batch.eta_w[l1_start + i]);
-        a_aux_eval -= eval_g1_transpose_mle_le(base_offset + xi1_len, &w_l1, r_aux);
+        a_aux_eval += eval_g1_transpose_mle_le::<B, _>(base_offset, xi1_g1_w, r_aux);
+        let w_l1: [F; D1] = core::array::from_fn(|i| batch.eta_w[l1_start + i]);
+        a_aux_eval -= eval_g1_transpose_mle_le::<B, _>(base_offset + xi1_len, &w_l1, r_aux);
         if shared.is_none() {
             let w_l2 = core::array::from_fn(|i| batch.eta_w[l2_start + i]);
             a_aux_eval += comp.eval_k1_transpose_mle_le(&w_l1, base_offset, r_aux)?;
@@ -202,15 +214,24 @@ pub fn eval_verifier_linear_weights<F: Field + CanonicalEncoding>(
 /// and unified clear
 /// Akita multi-group opening verification.
 #[allow(clippy::too_many_arguments)]
-pub fn verify_completion<F, T, Pcs>(
+pub fn verify_completion<
+    B,
+    F,
+    T,
+    Pcs,
+    const AD: usize,
+    const D1: usize,
+    const D2: usize,
+    const N: usize,
+>(
     quadratic: &CompiledResidualQuadratic<F>,
     challenge: &SparseChallenge,
-    cm_t_d_payload: &[F],
-    pad_setup: &PadCommitmentSetup<F>,
-    pad_cm_payload: &[F],
-    anchor_setup: Option<&ResidualAnchorSetup<F>>,
-    anchor_cm: Option<&ResidualAnchorCommitment<F>>,
-    first_msg_setup: &FirstMessageCommitSetup<F>,
+    cm_t_d_payload: &[B],
+    pad_setup: &PadCommitmentSetup<B, F, D1, D2, N>,
+    pad_cm_payload: &[B],
+    anchor_setup: Option<&ResidualAnchorSetup<B, D1, D2, N>>,
+    anchor_cm: Option<&ResidualAnchorCommitment<B, F>>,
+    first_msg_setup: &FirstMessageCommitSetup<B, AD, D1, D2, N>,
     layout: &SigmaWitnessLayout,
     params: &SigmaParams,
     pcs: &Pcs,
@@ -218,9 +239,10 @@ pub fn verify_completion<F, T, Pcs>(
     transcript: &mut T,
 ) -> Result<(), AkitaError>
 where
-    F: Field + CanonicalEncoding + Encoding,
+    B: Field + CanonicalEncoding,
+    F: ExtField<B> + MatrixWeight<B> + Encoding + 'static,
     T: FieldTranscript<F> + CheckedTranscript,
-    Pcs: CompletionPcsVerifier<F>,
+    Pcs: CompletionPcsVerifier<B, F>,
 {
     let nu_z = params.projection_plan.nu_z() as usize;
     let nu_aux = layout.nu_aux;

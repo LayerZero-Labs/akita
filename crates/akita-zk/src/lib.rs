@@ -1,6 +1,7 @@
 //! Akita's statistical zero-knowledge polynomial commitments based on Whiteout.
 
 pub mod backend;
+pub use akita_zk_common::{AkitaZkProfile, Q128Profile, Q64Ext2Profile};
 
 pub mod completion {
     //! Clear completion proof and engines.

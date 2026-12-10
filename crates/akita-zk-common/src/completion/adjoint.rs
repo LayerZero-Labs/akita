@@ -2,7 +2,7 @@ use super::*;
 
 /// Evaluate `sum_{k=0}^{w.len()-1} sum_{bit=0}^{127} (2^bit * w[k]) * eq_LE(r, offset + bit * w.len() + k)`
 /// with `O(1024)` memory without materializing the `128 * w.len()` vector.
-pub fn eval_g1_transpose_mle_le<F: Field + CanonicalEncoding>(
+pub fn eval_g1_transpose_mle_le<B: Field + CanonicalEncoding, F: Field>(
     offset: usize,
     w: &[F],
     r: &[F],
@@ -18,7 +18,7 @@ pub fn eval_g1_transpose_mle_le<F: Field + CanonicalEncoding>(
     let groups = w.len() / width;
     let start = offset / width;
     let mut power = F::one();
-    let mut powers = vec![F::zero(); F::MODULUS_BITS as usize];
+    let mut powers = vec![F::zero(); B::MODULUS_BITS as usize];
     for slot in &mut powers {
         *slot = power;
         power += power;
@@ -49,8 +49,14 @@ pub fn eval_g1_transpose_mle_le<F: Field + CanonicalEncoding>(
 
 /// Add the adjoint weights of `w̃_k(eval_point_htl)` lifted via `w_r64`
 /// into `dst_w_k` (length `w_k_padded_len`).
-pub fn add_anchor_mle_adjoint_into<F: Field + CanonicalEncoding>(
-    anchor: &ResidualAnchorSetup<F>,
+pub fn add_anchor_mle_adjoint_into<
+    B: Field + CanonicalEncoding,
+    F: Field,
+    const D1: usize,
+    const D2: usize,
+    const N: usize,
+>(
+    anchor: &ResidualAnchorSetup<B, D1, D2, N>,
     eval_point_htl: &[F],
     w_r64: CyclotomicRing<F, CHALLENGE_RING_DIM>,
     dst_w_k: &mut [F],
@@ -116,8 +122,14 @@ pub fn add_anchor_mle_adjoint_into<F: Field + CanonicalEncoding>(
 
 /// Succinctly evaluate the MLE at `r_z` of the `w_k` evaluation adjoint in
 /// `O(nu_z + d_a)` field operations (zero `O(w_k_len)` loop!).
-pub fn eval_anchor_mle_adjoint_at_r_z<F: Field + CanonicalEncoding>(
-    anchor: &ResidualAnchorSetup<F>,
+pub fn eval_anchor_mle_adjoint_at_r_z<
+    B: Field + CanonicalEncoding,
+    F: Field,
+    const D1: usize,
+    const D2: usize,
+    const N: usize,
+>(
+    anchor: &ResidualAnchorSetup<B, D1, D2, N>,
     eval_point_htl: &[F],
     scale: F,
     w_r64: CyclotomicRing<F, CHALLENGE_RING_DIM>,

@@ -5,6 +5,8 @@ extern crate alloc;
 pub mod backend;
 pub mod completion;
 pub mod pad_commit;
+mod profile;
+pub use profile::{AkitaZkProfile, Q128Profile, Q64Ext2Profile};
 pub mod sigma;
 pub mod sumcheck;
 #[cfg(feature = "std")]

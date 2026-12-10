@@ -34,52 +34,68 @@ pub struct StandaloneZkOpeningTimingsNs {
 /// 4. Mask the auxiliary values, absorb them, finish the pad cursor, build the
 ///    lowered [`ResidualRelation`], and run [`prove_with_timings`].
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
-pub fn prove_standalone_zk_opening<Cfg, B, Pcs, R>(
+pub fn prove_standalone_zk_opening<
+    Cfg,
+    B,
+    Pcs,
+    R,
+    const D: usize,
+    const D1: usize,
+    const D2: usize,
+    const N: usize,
+>(
     domain: &[u8],
     expanded_descriptor: &AkitaSetupDescriptor,
     schedules: &akita_config::TrustedScheduleCatalog<Cfg>,
     verifier_seed: &AkitaSetupSeed,
     backend: &B,
-    prefixes: &SetupPrefixProverRegistry<AkitaZkField, B::CommitmentHandle>,
-    opening: SelectedProverOpeningData<'_, AkitaZkField, B::CommitmentHandle, AkitaZkField>,
-    evaluations: &[AkitaZkField],
+    prefixes: &SetupPrefixProverRegistry<Cfg::Field, B::CommitmentHandle>,
+    opening: SelectedProverOpeningData<'_, Cfg::ExtField, B::CommitmentHandle, Cfg::Field>,
+    evaluations: &[Cfg::ExtField],
     pad_layout: &PadLayout,
-    akita_zk_setup: &AkitaZkSetup<AkitaZkField, Pcs>,
+    akita_zk_setup: &ProfileSetup<Cfg::Field, Cfg::ExtField, Pcs, D, D1, D2, N>,
     basis: BasisMode,
     rng: &mut R,
     replay: impl FnOnce(
-        &StandaloneZkPrefix<'_, AkitaZkField>,
+        &StandaloneZkPrefix<'_, Cfg::Field, Cfg::ExtField>,
     ) -> Result<
         (
-            ResidualRelation<AkitaZkField>,
-            AkitaZkResidualCommitment<AkitaZkField>,
+            ResidualRelation<Cfg::ExtField>,
+            AkitaZkResidualCommitment<Cfg::Field, Cfg::ExtField>,
         ),
         ZkError,
     >,
 ) -> Result<
     (
-        StandaloneZkOpeningProof<AkitaZkField, Pcs::Commitment, Pcs::OpeningProof>,
+        StandaloneZkOpeningProof<Cfg::Field, Pcs::Commitment, Pcs::OpeningProof, Cfg::ExtField>,
         StandaloneZkOpeningTimingsNs,
     ),
     ZkError,
 >
 where
-    Cfg: CommitmentConfig<Field = AkitaZkField, ExtField = AkitaZkField>,
-    AkitaZkField: CanonicalEncoding
+    Cfg: CommitmentConfig,
+    Cfg::Field: CanonicalEncoding
         + AkitaSerialize
         + Unreduced
         + PseudoMersenne
         + Ring
-        + ExtField<AkitaZkField>
-        + Fold
-        + MulBaseUnreduced<AkitaZkField>
+        + spongefish::Encoding
         + 'static,
-    <AkitaZkField as Unreduced>::Wide: From<AkitaZkField> + AdditiveGroup,
-    B: ProverBackend<AkitaZkField, AkitaZkField>
-        + ResidualExportKernel<AkitaZkField, AkitaZkField>
+    Cfg::ExtField: akita_types::FpExtEncoding<Cfg::Field>
+        + ExtField<Cfg::Field>
+        + Unreduced
+        + Fold
+        + MulBaseUnreduced<Cfg::Field>
+        + AkitaSerialize
+        + spongefish::Encoding
+        + akita_zk_common::pad_commit::MatrixWeight<Cfg::Field>
+        + 'static,
+    <Cfg::Field as Unreduced>::Wide: From<Cfg::Field> + AdditiveGroup,
+    B: ProverBackend<Cfg::Field, Cfg::ExtField>
+        + ResidualExportKernel<Cfg::Field, Cfg::ExtField>
         + 'static,
     B::CommitmentHandle: CommitmentHandleMetadata,
-    Pcs: CompletionPcsProver<AkitaZkField>,
+    Pcs: CompletionPcsProver<Cfg::Field, Cfg::ExtField>,
     R: RngCore + CryptoRng,
 {
     use std::time::Instant;
@@ -109,12 +125,12 @@ where
 
     // 2. Mask polynomial evaluations and bind on the same transcript.
     let (claim_slots, masked_evals) = pads.mask(evaluations)?;
-    let masked_openings: MaskedOpeningClaims<AkitaZkField> = masked_evals
+    let masked_openings: MaskedOpeningClaims<Cfg::ExtField> = masked_evals
         .iter()
         .enumerate()
         .map(|(i, &m)| AffineRow::masked(m, PadIndex(claim_slots.start + i)))
         .collect();
-    akita_transcript::public_extensions::<AkitaZkField, AkitaZkField, _>(
+    akita_transcript::public_extensions::<Cfg::Field, Cfg::ExtField, _>(
         &mut p_tr,
         ProtocolSiteId::default(),
         &masked_evals,
@@ -143,7 +159,7 @@ where
 
     // 4. Mask auxiliary values, absorb them, and snapshot prefix NARG bytes.
     let (_, masked_auxiliary) = pads.mask(&auxiliary)?;
-    akita_transcript::public_extensions::<AkitaZkField, AkitaZkField, _>(
+    akita_transcript::public_extensions::<Cfg::Field, Cfg::ExtField, _>(
         &mut p_tr,
         ProtocolSiteId::default(),
         &masked_auxiliary,

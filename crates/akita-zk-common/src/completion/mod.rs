@@ -27,14 +27,13 @@
 //!    `(Z(r_z) = v_z, Aux(r_aux) = v_aux)`.
 
 use crate::pad_commit::{
-    PadCommitmentSetup, PadSlotLocation, CHALLENGE_RING_DIM, COMPRESSION_D1, COMPRESSION_D2,
-    PAD_DIGITS_PER_SCALAR,
+    PadCommitmentSetup, PadSlotLocation, CHALLENGE_RING_DIM, PAD_DIGITS_PER_SCALAR,
 };
 use crate::sigma::{
     alpha_powers_r64, eval_poly_at, mul_r64_challenge_transpose_on_rd_field,
     r64_eval_adjoint_weights, sparse_challenge_to_dense_r64, sparse_challenge_to_ring,
     CompiledResidualQuadratic, ResidualAnchorCommitment, ResidualAnchorSetup, SigmaWitnessLayout,
-    FIRST_MSG_IMAGE_LEN, QUOTIENT_THETA_LEN,
+    QUOTIENT_THETA_LEN,
 };
 use crate::sumcheck::{
     eq_eval_le, eq_table_le, eval_suffix_eq_mle, FusedSumcheckProof, FusedSumcheckVerification,
@@ -53,35 +52,57 @@ use jolt_zk::masking::PadIndex;
 use serde::{Deserialize, Serialize};
 use spongefish::Encoding;
 
-/// Local 128-bit work-policy PoW bits for `alpha_eval` (`126 / q`).
+// For either profile, |E| >= (2^64 - 59)^2 > (127/128) * 2^128.
+// At each site the maximum loss k satisfies 128*k < 127*2^g:
+// alpha 126/128, lambda 1/2, eta 55/64 (27+27+1), tau 27/32,
+// gamma 2/4, and degree-two/three sumcheck rounds at most 3/4.
+// Thus k/(2^g |E|) < 2^-128 at each site.
+const _: () =
+    assert!(akita_projection::Q64_MODULUS * akita_projection::Q64_MODULUS > 127u128 << 121);
+
+/// Local 128-bit work-policy PoW bits for `alpha_eval` (`126 / |E|`).
 pub const ALPHA_EVAL_POW_BITS: u32 = 7;
 
-/// Local 128-bit work-policy PoW bits for `lambda` (`1 / q`).
+/// Local 128-bit work-policy PoW bits for `lambda` (`1 / |E|`).
 pub const LAMBDA_POW_BITS: u32 = 1;
 
-/// Local 128-bit work-policy PoW bits for `(eta, tau_grp, tau_pad)` (`(b_row + nu + 1) / q`).
+/// Local 128-bit work-policy PoW bits for `(eta, tau_grp, tau_pad)` (`(b_row + nu + 1) / |E|`).
 pub const ETA_TAU_PAD_POW_BITS: u32 = 6;
 
-/// Local 128-bit work-policy PoW bits for `tau_aux` (`nu_aux / q`).
+/// Local 128-bit work-policy PoW bits for `tau_aux` (`nu_aux / |E|`).
 pub const TAU_AUX_POW_BITS: u32 = 5;
 
-/// Local 128-bit work-policy PoW bits for `(gamma_lin, zeta)` (`2 / q`).
+/// Local 128-bit work-policy PoW bits for `(gamma_lin, zeta)` (`2 / |E|`).
 pub const GAMMA_ZETA_POW_BITS: u32 = 2;
 
 /// Maximum admitted `b_row = ceil(log2(num_rows))` for the batched affine system.
 pub const MAX_AFFINE_ROW_BITS: usize = 27;
 /// Derive a 32-byte deterministic seed/tag from `transcript` by drawing 2 field challenges.
-pub fn derive_32_byte_seed<F, T>(transcript: &mut T) -> Result<[u8; 32], AkitaError>
+pub fn derive_32_byte_seed<E, T>(transcript: &mut T) -> Result<[u8; 32], AkitaError>
 where
-    F: Field + CanonicalEncoding + Encoding,
-    T: FieldTranscript<F>,
+    E: Encoding,
+    T: FieldTranscript<E>,
 {
     let elems = transcript
         .challenge_vector(2)
         .map_err(|_| AkitaError::InvalidProof)?;
+    let [left, right] = elems.as_slice() else {
+        return Err(AkitaError::InvalidProof);
+    };
+    seed_from_challenge_pair(left, right)
+}
+
+/// Encode a pair of 128-bit claim-field elements in transcript order.
+pub fn seed_from_challenge_pair<E: Encoding>(left: &E, right: &E) -> Result<[u8; 32], AkitaError> {
     let mut out = [0u8; 32];
-    out[..16].copy_from_slice(elems[0].encode().as_ref());
-    out[16..].copy_from_slice(elems[1].encode().as_ref());
+    for (dst, challenge) in out.chunks_exact_mut(16).zip([left, right]) {
+        let bytes = challenge.encode();
+        let encoded: &[u8; 16] = bytes
+            .as_ref()
+            .try_into()
+            .map_err(|_| AkitaError::InvalidProof)?;
+        dst.copy_from_slice(encoded);
+    }
     Ok(out)
 }
 /// Serialized proof of the unexpanded two-group clear completion stage.
@@ -117,6 +138,6 @@ pub mod weights;
 pub use mle::{eq_eval_le_index, eval_segment_mle_le};
 mod pcs;
 pub use pcs::{
-    AkitaCompletionCommitment, AkitaCompletionProof, CompletionAux2, CompletionPcsVerifier,
-    CompletionZ30, CompletionZ31,
+    AkitaCompletionCommitment, AkitaCompletionProof, CompletionAux2, CompletionFp64Aux2,
+    CompletionFp64Z26, CompletionPcsVerifier, CompletionZ30, CompletionZ31,
 };

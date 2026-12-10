@@ -8,7 +8,7 @@ fn randomness_columns_match_the_headline_sizes() {
         rows: 3,
         ring_dim: 256,
         modulus: SisModulusProfileId::Q128Offset6A23801F,
-        hidden: HiddenRows::StrideZero,
+        hidden: HiddenRows::StrideZero(1),
     };
     let residual = HiddenImage {
         hidden: HiddenRows::None,
@@ -25,7 +25,7 @@ fn pad_sizing_includes_the_stride_zero_image() {
         rows: 8,
         ring_dim: 128,
         modulus: SisModulusProfileId::Q128Offset6A23801F,
-        hidden: HiddenRows::StrideZero,
+        hidden: HiddenRows::StrideZero(1),
     };
     let alphabet = DigitAlphabet { log_basis: 4 };
     assert_eq!(hiding_randomness_columns(pad, alphabet).unwrap(), 273);
@@ -67,7 +67,7 @@ fn sizing_is_minimal_for_every_profile_and_alphabet() {
         (SisModulusProfileId::Q64Offset59, 8),
         (SisModulusProfileId::Q128Offset6A23801F, 6),
     ] {
-        for (hidden, extra) in [(HiddenRows::None, 0), (HiddenRows::StrideZero, 64)] {
+        for (hidden, extra) in [(HiddenRows::None, 0), (HiddenRows::StrideZero(1), 64)] {
             for ring_dim in [64, 128, 256] {
                 for rows in [0, 1, 3, 8] {
                     for log_basis in 1..=max_log_basis {
@@ -149,7 +149,7 @@ fn rejects_invalid_dimensions_alphabets_and_overflow() {
         // Overflow while adding the hidden output coefficients.
         HiddenImage {
             rows: usize::MAX / 64,
-            hidden: HiddenRows::StrideZero,
+            hidden: HiddenRows::StrideZero(1),
             ..image
         },
         // Overflow while converting coefficients to bits.
@@ -192,7 +192,7 @@ fn stride_zero_requires_at_least_sixty_four_coefficients() {
                 rows: 1,
                 ring_dim,
                 modulus,
-                hidden: HiddenRows::StrideZero,
+                hidden: HiddenRows::StrideZero(1),
             };
             assert!(matches!(
                 hiding_randomness_columns(image, alphabet),
@@ -212,7 +212,7 @@ fn stride_zero_requires_at_least_sixty_four_coefficients() {
             rows: 1,
             ring_dim: 64,
             modulus,
-            hidden: HiddenRows::StrideZero,
+            hidden: HiddenRows::StrideZero(1),
         };
         assert!(hiding_randomness_columns(boundary, alphabet).is_ok());
     }
@@ -223,7 +223,7 @@ fn stride_zero_requires_at_least_sixty_four_coefficients() {
                 rows: 1,
                 ring_dim: 64,
                 modulus: SisModulusProfileId::Q128Offset6A23801F,
-                hidden: HiddenRows::StrideZero,
+                hidden: HiddenRows::StrideZero(1),
             },
             alphabet,
         )
@@ -240,7 +240,7 @@ fn stride_zero_requires_at_least_sixty_four_coefficients() {
                 rows: 1,
                 ring_dim,
                 modulus,
-                hidden: HiddenRows::StrideZero,
+                hidden: HiddenRows::StrideZero(1),
             };
             assert!(matches!(
                 hiding_randomness_columns(image, alphabet),

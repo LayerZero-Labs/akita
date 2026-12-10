@@ -29,28 +29,27 @@ impl<Cfg: CommitmentConfig> AkitaCompletionVerifier<Cfg> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn verify_groups<F>(
+    fn verify_groups<F, E>(
         &self,
         cm_z: &CommittedGroup<F>,
         cm_aux: &CommittedGroup<F>,
-        r_z: &[F],
-        v_z: F,
-        r_aux: &[F],
-        v_aux: F,
+        r_z: &[E],
+        v_z: E,
+        r_aux: &[E],
+        v_aux: E,
         proof: &AkitaCompletionProof,
         session_tag: &[u8; 32],
     ) -> Result<(), AkitaError>
     where
-        Cfg: CommitmentConfig<Field = F, ExtField = F>,
+        Cfg: CommitmentConfig<Field = F, ExtField = E>,
         F: Field
             + CanonicalEncoding
             + AkitaSerialize
             + AkitaDeserialize<Context = ()>
             + PseudoMersenne
             + Ring
-            + Valid
-            + FpExtEncoding<F>
-            + ExtField<F>,
+            + Valid,
+        E: FpExtEncoding<F> + ExtField<F> + AkitaSerialize + Valid,
     {
         let batch_profiles =
             CommittedGroupBatchProfile::from_profiles(vec![*cm_z.profile(), *cm_aux.profile()])?;
@@ -74,18 +73,17 @@ impl<Cfg: CommitmentConfig> AkitaCompletionVerifier<Cfg> {
     }
 }
 
-impl<F, Cfg> CompletionPcsVerifier<F> for AkitaCompletionVerifier<Cfg>
+impl<F, E, Cfg> CompletionPcsVerifier<F, E> for AkitaCompletionVerifier<Cfg>
 where
-    Cfg: CommitmentConfig<Field = F, ExtField = F>,
+    Cfg: CommitmentConfig<Field = F, ExtField = E>,
     F: Field
         + CanonicalEncoding
         + AkitaSerialize
         + AkitaDeserialize<Context = ()>
         + PseudoMersenne
         + Ring
-        + Valid
-        + FpExtEncoding<F>
-        + ExtField<F>,
+        + Valid,
+    E: FpExtEncoding<F> + ExtField<F> + AkitaSerialize + Valid,
 {
     type Commitment = AkitaCompletionCommitment;
     type OpeningProof = AkitaCompletionProof;
@@ -106,10 +104,10 @@ where
         commitment: &Self::Commitment,
         nu_z: usize,
         nu_aux: usize,
-        r_z: &[F],
-        v_z: F,
-        r_aux: &[F],
-        v_aux: F,
+        r_z: &[E],
+        v_z: E,
+        r_aux: &[E],
+        v_aux: E,
         proof: &Self::OpeningProof,
         session_tag: &[u8; 32],
     ) -> Result<(), AkitaError> {
@@ -128,7 +126,7 @@ where
         transcript: &mut T,
     ) -> Result<
         impl FnOnce(
-                &FusedSumcheckVerification<F>,
+                &FusedSumcheckVerification<E>,
                 &Self::OpeningProof,
                 &[u8; 32],
             ) -> Result<(), AkitaError>
@@ -139,7 +137,7 @@ where
         transcript.append(cm_z.digest().as_bytes());
         transcript.append(cm_aux.digest().as_bytes());
         Ok(
-            move |claims: &FusedSumcheckVerification<F>,
+            move |claims: &FusedSumcheckVerification<E>,
                   proof: &Self::OpeningProof,
                   tag: &[u8; 32]| {
                 if claims.r_z.len() != nu_z || claims.r_aux.len() != nu_aux {

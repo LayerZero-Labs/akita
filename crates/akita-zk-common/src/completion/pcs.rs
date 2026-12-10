@@ -1,6 +1,6 @@
 use super::*;
 
-use akita_config::proof_optimized::fp128::DenseBounded;
+use akita_config::proof_optimized::{fp128, fp64};
 
 /// Clear completion preset for the signed 31-bit response polynomial.
 #[derive(Clone, Copy, Debug, Default)]
@@ -15,13 +15,13 @@ pub struct CompletionZ30;
 pub struct CompletionAux2;
 
 macro_rules! completion_config {
-    ($name:ident, $family:literal, $bound:literal) => {
+    ($name:ident, $preset:ty, $family:literal, $bound:literal) => {
         impl CommitmentConfig for $name {
-            type Field = <DenseBounded as CommitmentConfig>::Field;
-            type ExtField = <DenseBounded as CommitmentConfig>::ExtField;
+            type Field = <$preset as CommitmentConfig>::Field;
+            type ExtField = <$preset as CommitmentConfig>::ExtField;
 
             const RING_DIMENSION_SCHEDULE: akita_config::RingDimensionSchedule =
-                DenseBounded::RING_DIMENSION_SCHEDULE;
+                <$preset>::RING_DIMENSION_SCHEDULE;
             const IS_ZK: bool = false;
 
             fn schedule_family_name() -> &'static str {
@@ -31,26 +31,26 @@ macro_rules! completion_config {
             fn decomposition() -> akita_params::DecompositionParams {
                 akita_params::DecompositionParams {
                     log_commit_bound: $bound,
-                    ..DenseBounded::decomposition()
+                    ..<$preset>::decomposition()
                 }
             }
 
             fn ring_challenge_config(
                 d: usize,
             ) -> Result<akita_challenges::SparseChallengeConfig, AkitaError> {
-                DenseBounded::ring_challenge_config(d)
+                <$preset>::ring_challenge_config(d)
             }
 
             fn sis_modulus_profile() -> akita_params::SisModulusProfileId {
-                DenseBounded::sis_modulus_profile()
+                <$preset>::sis_modulus_profile()
             }
 
             fn inner_basis_range() -> (u32, u32) {
-                DenseBounded::inner_basis_range()
+                <$preset>::inner_basis_range()
             }
 
             fn opening_basis_range() -> (u32, u32) {
-                DenseBounded::opening_basis_range()
+                <$preset>::opening_basis_range()
             }
 
             fn committed_source_class() -> akita_params::sis::CommittedSourceClass {
@@ -60,9 +60,45 @@ macro_rules! completion_config {
     };
 }
 
-completion_config!(CompletionZ31, "fp128_zk_completion_z31", 31);
-completion_config!(CompletionZ30, "fp128_zk_completion_z30", 30);
-completion_config!(CompletionAux2, "fp128_zk_completion_aux2", 2);
+completion_config!(
+    CompletionZ31,
+    fp128::DenseBounded,
+    "fp128_zk_completion_z31",
+    31
+);
+completion_config!(
+    CompletionZ30,
+    fp128::DenseBounded,
+    "fp128_zk_completion_z30",
+    30
+);
+completion_config!(
+    CompletionAux2,
+    fp128::DenseBounded,
+    "fp128_zk_completion_aux2",
+    2
+);
+
+/// Q64 response commitment with a signed 26-bit source.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CompletionFp64Z26;
+
+/// Q64 auxiliary commitment with a signed two-bit source.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CompletionFp64Aux2;
+
+completion_config!(
+    CompletionFp64Z26,
+    fp64::DenseBounded,
+    "fp64_zk_completion_z26",
+    26
+);
+completion_config!(
+    CompletionFp64Aux2,
+    fp64::DenseBounded,
+    "fp64_zk_completion_aux2",
+    2
+);
 
 impl CompletionZ30 {
     /// Whether the symmetric response box fits the declared commitment range.
@@ -80,7 +116,7 @@ impl CompletionZ30 {
 
 /// Verifier-side polynomial commitment scheme interface for Whiteout's clear
 /// two-group completion (`Group 0: Z` of `2^{nu_z}`, `Group 1: Aux` of `2^{nu_aux}`).
-pub trait CompletionPcsVerifier<F: Field> {
+pub trait CompletionPcsVerifier<F: Field, E: Field = F> {
     /// Serialized completion root commitments `(cm_z, cm_aux)`.
     type Commitment: Clone + Debug + PartialEq + Eq + Serialize + for<'de> Deserialize<'de>;
     /// Serialized unified opening proof for `(Z(r_z), Aux(r_aux))`.
@@ -103,7 +139,7 @@ pub trait CompletionPcsVerifier<F: Field> {
         transcript: &mut T,
     ) -> Result<
         impl FnOnce(
-                &FusedSumcheckVerification<F>,
+                &FusedSumcheckVerification<E>,
                 &Self::OpeningProof,
                 &[u8; 32],
             ) -> Result<(), AkitaError>
@@ -112,7 +148,7 @@ pub trait CompletionPcsVerifier<F: Field> {
     > {
         self.absorb_commitment(commitment, transcript)?;
         Ok(
-            move |claims: &FusedSumcheckVerification<F>,
+            move |claims: &FusedSumcheckVerification<E>,
                   proof: &Self::OpeningProof,
                   tag: &[u8; 32]| {
                 self.verify_opening(
@@ -137,10 +173,10 @@ pub trait CompletionPcsVerifier<F: Field> {
         commitment: &Self::Commitment,
         nu_z: usize,
         nu_aux: usize,
-        r_z: &[F],
-        v_z: F,
-        r_aux: &[F],
-        v_aux: F,
+        r_z: &[E],
+        v_z: E,
+        r_aux: &[E],
+        v_aux: E,
         proof: &Self::OpeningProof,
         session_tag: &[u8; 32],
     ) -> Result<(), AkitaError>;

@@ -7,7 +7,7 @@ fn level_windows_share_one_width_and_cover_hidden_randomness() {
         rank: 8,
         message_columns: 384,
         randomness_columns: 105,
-        hidden: HiddenRows::StrideZero,
+        hidden: HiddenRows::StrideZero(1),
     };
     assert_eq!(shape.width().unwrap(), 489);
     let commitment = shape.commitment_window().unwrap();
@@ -89,7 +89,7 @@ fn windows_reject_invalid_ranges_dimensions_and_overflows() {
         rank: 1,
         message_columns: usize::MAX,
         randomness_columns: 1,
-        hidden: HiddenRows::StrideZero,
+        hidden: HiddenRows::StrideZero(1),
     };
     assert!(shape.width().is_err());
     shape.message_columns = 1;

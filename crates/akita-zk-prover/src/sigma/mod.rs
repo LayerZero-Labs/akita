@@ -9,9 +9,7 @@ use akita_challenges::SparseChallenge;
 use akita_error::AkitaError;
 use akita_types::zk::ImageCompressor;
 use akita_zk_common::pad_commit::PAD_DIGITS_PER_SCALAR;
-use akita_zk_common::pad_commit::{
-    PadCommitmentSetup, PadSlotLocation, CHALLENGE_RING_DIM, COMPRESSED_PAYLOAD_LEN,
-};
+use akita_zk_common::pad_commit::{PadCommitmentSetup, PadSlotLocation, CHALLENGE_RING_DIM};
 use akita_zk_common::sigma::anchor::matrix::{AnchorMatrixFixed, AnchorMatrixImpl};
 use akita_zk_common::sigma::*;
 use alloc::{format, vec, vec::Vec};

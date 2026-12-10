@@ -56,7 +56,7 @@ pub struct FusedSumcheckInstance<F> {
     pub pow_bits_per_round: u32,
 }
 
-impl<F: Field + CanonicalEncoding> FusedSumcheckInstance<F> {
+impl<F: Field> FusedSumcheckInstance<F> {
     /// Domain exponent `nu_z` of Group 0 (`[z]`).
     #[inline]
     #[must_use]
@@ -107,11 +107,13 @@ impl<F: Field + CanonicalEncoding> FusedSumcheckInstance<F> {
                 actual: self.tau_aux.len(),
             });
         }
-        let modulus = (-F::one())
-            .to_u128_checked()
-            .and_then(|v| v.checked_add(1))
-            .ok_or_else(|| AkitaError::InvalidSetup("field modulus exceeds u128".into()))?;
-        if self.b_z >= modulus {
+        let modulus = self.projection_plan.modulus();
+        if F::from_u128(modulus) != F::zero() {
+            return Err(AkitaError::InvalidSetup(
+                "projection and sumcheck characteristics differ".into(),
+            ));
+        }
+        if self.b_z >= modulus || self.b_z > self.projection_plan.h_z_bound() {
             return Err(AkitaError::InvalidProof);
         }
         Ok(())
@@ -125,7 +127,7 @@ impl<F: Field + CanonicalEncoding> FusedSumcheckInstance<F> {
             .iter()
             .zip(self.y_pi.iter())
             .fold(F::zero(), |acc, (&l, &y)| acc + l * F::from_i64(y));
-        F::from_u128_reduced(self.b_z) + proj_dot + self.gamma_lin * self.b_eta
+        F::from_u128(self.b_z) + proj_dot + self.gamma_lin * self.b_eta
     }
 }
 

@@ -302,6 +302,7 @@ pub(in crate::schedule_params) fn prepend_fold(
         policy.claim_ext_degree,
         u32::try_from(level)
             .map_err(|_| AkitaError::InvalidSetup("unpruned fold level exceeds u32".into()))?,
+        None,
     )?;
     let natural_setup_field_len = akita_params::active_setup_field_len(params, &opening_layout)?;
     let scan_work = crate::schedule_params::direct_setup_scan_work_elements(
@@ -396,6 +397,7 @@ pub(in crate::schedule_params) fn prepend_root(
         policy.transcript_grinding_order()?,
         policy.claim_ext_degree,
         0,
+        None,
     )?;
     let scan_work = crate::schedule_params::direct_setup_scan_work_elements(
         first_direct_setup_field_len.get(),

@@ -201,7 +201,6 @@ where
         + Ring
         + MulBaseUnreduced<Cfg::Field>
         + AkitaSerialize
-        + CanonicalEncoding
         + 'static,
     B: ProverBackend<Cfg::Field, Cfg::ExtField>
         + ResidualExportKernel<Cfg::Field, Cfg::ExtField>

@@ -84,6 +84,7 @@ struct ChildEdge<'a> {
     diagnostics: Option<&'a crate::diagnostics::PlannerDiagnostics>,
     opening_layout: &'a OpeningClaimsLayout,
     level: u32,
+    one_shot_through: Option<u32>,
     candidate_params: Arc<CommittedGroupParams>,
     fold_cost: akita_params::FoldChallengeCost,
     current_witness_len: usize,
@@ -114,6 +115,7 @@ impl ChildEdge<'_> {
             self.challenge_order,
             self.policy.claim_ext_degree,
             self.level,
+            self.one_shot_through,
         )
     }
 }
@@ -126,16 +128,19 @@ struct PendingQueryEdge {
     fold_cost: akita_params::FoldChallengeCost,
     opening_layout: Arc<OpeningClaimsLayout>,
     level: u32,
+    one_shot_through: Option<u32>,
 }
 
 impl PendingQueryEdge {
     fn new(
+        one_shot_through: Option<u32>,
         state: SuffixState<'_>,
         opening_layout: &OpeningClaimsLayout,
         params: &CommittedGroupParams,
         fold_cost: akita_params::FoldChallengeCost,
     ) -> Result<Self, AkitaError> {
         Ok(Self {
+            one_shot_through,
             params: Arc::new(params.clone()),
             fold_cost,
             opening_layout: Arc::new(opening_layout.clone()),
@@ -176,6 +181,7 @@ impl PendingQueryEdge {
             challenge_order,
             policy.claim_ext_degree,
             self.level,
+            self.one_shot_through,
         )
     }
 
@@ -291,10 +297,22 @@ impl QuerySearch {
             Self::Unconstrained => Ok(Some(Self::Unconstrained)),
             Self::Root(finalized_query_count) => Ok(Some(Self::Restricted(QueryPrefix {
                 finalized_query_count: *finalized_query_count,
-                incoming: PendingQueryEdge::new(state, opening_layout, params, fold_cost)?,
+                incoming: PendingQueryEdge::new(
+                    ctx.zk.map(|zk| zk.schedule.cut_level()),
+                    state,
+                    opening_layout,
+                    params,
+                    fold_cost,
+                )?,
             }))),
             Self::Restricted(prefix) => {
-                let incoming = PendingQueryEdge::new(state, opening_layout, params, fold_cost)?;
+                let incoming = PendingQueryEdge::new(
+                    ctx.zk.map(|zk| zk.schedule.cut_level()),
+                    state,
+                    opening_layout,
+                    params,
+                    fold_cost,
+                )?;
                 prefix
                     .advance(ctx.policy, ctx.challenge_order, params, incoming)
                     .map(|next| next.map(Self::Restricted))
@@ -850,6 +868,7 @@ fn price_level_candidate_with_children(
         challenge_order: ctx.challenge_order,
         diagnostics: ctx.diagnostics,
         opening_layout,
+        one_shot_through: ctx.zk.map(|zk| zk.schedule.cut_level()),
         level: u32::try_from(state.level)
             .map_err(|_| AkitaError::InvalidSetup("grinding level exceeds u32".into()))?,
         candidate_params: Arc::new(candidate_params.clone()),

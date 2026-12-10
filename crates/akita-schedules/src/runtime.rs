@@ -710,6 +710,7 @@ pub fn materialize_candidate_schedule(
     root_accumulated_setup_prefix_len: usize,
     folds: Vec<CandidateFoldStep>,
     terminal_response: CandidateTerminalResponse,
+    zk: Option<akita_params::zk::ZkOpeningSchedule>,
 ) -> Result<PlannedFoldSchedule, AkitaError> {
     let CandidateMaterializationCost {
         proof_bytes: cached_total,
@@ -742,7 +743,7 @@ pub fn materialize_candidate_schedule(
             input_witness_len: terminal_response.input_witness_len,
             ..terminal_response.params.clone()
         },
-        zk: None,
+        zk,
     };
     crate::resolve::validate_canonical_transition_lengths(root_layout, &schedule, policy)?;
     let mut estimate = FoldScheduleEstimate {

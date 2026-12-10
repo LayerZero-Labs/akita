@@ -14,8 +14,7 @@ use akita_zk_common::completion::adjoint::*;
 use akita_zk_common::completion::weights::*;
 use akita_zk_common::completion::*;
 use akita_zk_common::pad_commit::{
-    PadCommitmentSetup, TwoLevelBinaryCompression, CHALLENGE_RING_DIM, COMPRESSION_D1,
-    COMPRESSION_D2, PAD_DIGITS_PER_SCALAR,
+    PadCommitmentSetup, TwoLevelBinaryCompression, CHALLENGE_RING_DIM,
 };
 use akita_zk_common::sigma::*;
 use akita_zk_common::sumcheck::*;
