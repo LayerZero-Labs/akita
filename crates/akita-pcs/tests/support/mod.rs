@@ -65,6 +65,10 @@ where
         Envelope::selection_policy()
     }
 
+    fn selective_l2_response_model() -> akita_schedules::SelectiveL2ResponseModelId {
+        Envelope::selective_l2_response_model()
+    }
+
     fn schedule_family_name() -> &'static str {
         Envelope::schedule_family_name()
     }

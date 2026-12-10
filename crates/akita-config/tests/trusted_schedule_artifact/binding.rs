@@ -55,6 +55,10 @@ impl CommitmentConfig for CountingDense {
     fn recursive_setup_planning() -> bool {
         fp128::Dense::recursive_setup_planning()
     }
+
+    fn selective_l2_response_model() -> akita_schedules::SelectiveL2ResponseModelId {
+        fp128::Dense::selective_l2_response_model()
+    }
 }
 
 #[test]

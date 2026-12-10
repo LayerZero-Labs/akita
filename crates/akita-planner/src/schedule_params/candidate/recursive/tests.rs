@@ -237,6 +237,123 @@ fn guided_recursive_l2_survives_the_profitability_filter() {
 }
 
 #[test]
+fn universal_linf_fold_digit_model_sizes_recursive_linf_digits_by_the_universal_rule() {
+    use akita_config::{
+        policy_of, proof_optimized::fp128::OneHot, CommitmentConfig, RecursiveCommitmentConfig,
+    };
+
+    type Recursive = RecursiveCommitmentConfig<OneHot>;
+    let typed_policy =
+        policy_of::<Recursive>(akita_params::ChunkedWitnessCfg::default_non_chunked());
+    let universal_digit_policy = PlannerPolicy {
+        selective_l2_response_model:
+            crate::SelectiveL2ResponseModelId::TypedProtocolMomentsUniversalLinfFoldDigitsV1,
+        ..typed_policy
+    };
+    assert!(typed_policy.models_recursive_linf_fold_digits());
+    assert!(universal_digit_policy.selective_l2_response_model_enabled());
+    assert!(!universal_digit_policy.models_recursive_linf_fold_digits());
+
+    let sizing = |core: &Option<RecursiveCandidateCore>| {
+        core.as_ref()
+            .map(|core| (core.num_digits_fold, core.inner_commit_matrix.output_rank()))
+    };
+    let mut modeled_cap_lowered_a_digit_count = false;
+    for source_bound in [1_000, 1_000_000] {
+        let typed_request = RecursiveCandidateRequest {
+            input_chunks: None,
+            policy: &typed_policy,
+            payload_mode: akita_params::CommitmentPayloadMode::Compressed,
+            opening: PlannerOpeningCandidate::evaluation_trace(
+                Recursive::ring_challenge_config(64).expect("challenge config"),
+            ),
+            dimensions: CommitmentRingDims::uniform(64),
+            current_witness_len: 948_672,
+            source: crate::InnerBasisSource::BalancedDigits { log_basis: 4 },
+            log_basis_inner: 4,
+            log_basis_open: 4,
+            fold_level: 3,
+            source_moment: crate::response_model::SourceMomentEstimate::new(source_bound),
+            relation_traversal_order: RelationTraversalOrder::Canonical,
+            guide: None,
+        };
+        let universal_digit_request = RecursiveCandidateRequest {
+            policy: &universal_digit_policy,
+            ..typed_request
+        };
+        assert!(typed_request.source_moment.is_some());
+        let typed_search =
+            prepare_recursive_level_search(&typed_request, RecursiveSetupPrefix::None)
+                .expect("recursive search")
+                .expect("eligible recursive level");
+        let universal_digit_search =
+            prepare_recursive_level_search(&universal_digit_request, RecursiveSetupPrefix::None)
+                .expect("recursive search")
+                .expect("eligible recursive level");
+        assert_eq!(
+            typed_search.reduced_vars,
+            universal_digit_search.reduced_vars
+        );
+        assert_eq!(typed_search.num_chunks, universal_digit_search.num_chunks);
+        let num_chunks = typed_search.num_chunks;
+        let delta_commit = typed_request
+            .source
+            .num_digits_inner(typed_policy.decomposition, typed_request.log_basis_inner)
+            .expect("inner digit count");
+        let delta_open = num_digits_open(DecompositionParams {
+            log_basis: typed_request.log_basis_open,
+            ..typed_policy.decomposition
+        });
+        let typed_context = RecursiveCandidateContext {
+            request: &typed_request,
+            search: &typed_search,
+            source_moment: typed_request.source_moment,
+            successor_policy: SuccessorPolicy::RequireContraction,
+        };
+        let unmodeled_context = RecursiveCandidateContext {
+            source_moment: None,
+            ..typed_context
+        };
+        let universal_digit_context = RecursiveCandidateContext {
+            request: &universal_digit_request,
+            search: &universal_digit_search,
+            source_moment: universal_digit_request.source_moment,
+            successor_policy: SuccessorPolicy::RequireContraction,
+        };
+        for split in 1..typed_search.reduced_vars {
+            let modeled = typed_context
+                .candidate_core(split, num_chunks, delta_commit, delta_open)
+                .expect("modeled Linf core");
+            let unmodeled = unmodeled_context
+                .candidate_core(split, num_chunks, delta_commit, delta_open)
+                .expect("Linf core without a source moment");
+            let selected = universal_digit_context
+                .candidate_core(split, num_chunks, delta_commit, delta_open)
+                .expect("Linf core under the universal digit model");
+            assert_eq!(sizing(&selected), sizing(&unmodeled));
+            if let (Some(modeled), Some(selected)) = (&modeled, &selected) {
+                assert!(selected.num_digits_fold >= modeled.num_digits_fold);
+                modeled_cap_lowered_a_digit_count |=
+                    modeled.num_digits_fold < selected.num_digits_fold;
+            }
+
+            let typed_l2_core = typed_context
+                .selective_l2_candidate_core(split, num_chunks, delta_commit, delta_open)
+                .expect("selective L2 core");
+            let selected_l2_core = universal_digit_context
+                .selective_l2_candidate_core(split, num_chunks, delta_commit, delta_open)
+                .expect("selective L2 core under the universal digit model");
+            assert_eq!(sizing(&typed_l2_core), sizing(&modeled));
+            assert_eq!(sizing(&selected_l2_core), sizing(&modeled));
+        }
+    }
+    assert!(
+        modeled_cap_lowered_a_digit_count,
+        "the fixture must contain a split whose modeled digit count is below the universal one"
+    );
+}
+
+#[test]
 fn combined_relation_views_match_mode_specific_searches() {
     use akita_config::{
         policy_of, proof_optimized::fp128::OneHot, CommitmentConfig, RecursiveCommitmentConfig,

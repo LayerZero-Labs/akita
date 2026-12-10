@@ -54,6 +54,9 @@ macro_rules! impl_catalog_family {
             fn recursive_setup_planning() -> bool {
                 <$base as $crate::CommitmentConfig>::recursive_setup_planning()
             }
+            fn selective_l2_response_model() -> akita_schedules::SelectiveL2ResponseModelId {
+                <$base as $crate::CommitmentConfig>::selective_l2_response_model()
+            }
         }
     };
 }
@@ -92,8 +95,7 @@ pub fn policy_of<Cfg: CommitmentConfig>(chunking: ChunkedWitnessCfg) -> PlannerP
     let recursive_setup_planning = Cfg::recursive_setup_planning();
     PlannerPolicy {
         cost_model: akita_schedules::PlannerCostModelId::NoncePayloadAndSetupEnvelopeV2,
-        selective_l2_response_model:
-            akita_schedules::SelectiveL2ResponseModelId::TypedProtocolMomentsV1,
+        selective_l2_response_model: Cfg::selective_l2_response_model(),
         selection_policy: Cfg::selection_policy(),
         recursive_split_search_policy:
             akita_schedules::RecursiveSplitSearchPolicy::BoundedBalancedExtremesV1,
@@ -485,6 +487,23 @@ pub trait CommitmentConfig: Clone + Send + Sync + 'static {
         akita_schedules::SelectionPolicyId::for_policy(Self::recursive_setup_planning())
     }
 
+    /// Catalog-bound response model.
+    ///
+    /// The model decides whether source moments are propagated and selective
+    /// L2 candidates derived from them, and whether a source moment may lower
+    /// the fold digit count of a recursive level on the Linf route below the
+    /// count of the universal fold policy. Under every model that propagates
+    /// source moments, the selective L2 candidates and the cap of the direct
+    /// terminal response depend on them.
+    ///
+    /// The model is part of catalog identity: a catalog planned under one
+    /// model does not bind to a config that declares another. A config adapter
+    /// should forward the model of its base config, because the default
+    /// returns `TypedProtocolMomentsV1` whatever the base declares.
+    fn selective_l2_response_model() -> akita_schedules::SelectiveL2ResponseModelId {
+        akita_schedules::SelectiveL2ResponseModelId::TypedProtocolMomentsV1
+    }
+
     /// Stable trusted schedule family identity for external artifact loading.
     fn schedule_family_name() -> &'static str;
 }
@@ -492,6 +511,7 @@ pub trait CommitmentConfig: Clone + Send + Sync + 'static {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use akita_schedules::SelectiveL2ResponseModelId;
     use jolt_field::{FpExt4, Prime32Offset99};
 
     type Base = Prime32Offset99;
@@ -580,6 +600,79 @@ mod tests {
         fn committed_source_class() -> akita_params::sis::CommittedSourceClass {
             SingleExtensionConfig::committed_source_class()
         }
+    }
+
+    /// `SingleExtensionConfig` with another response model and family name.
+    #[derive(Clone)]
+    struct UniversalLinfFoldDigitsConfig;
+
+    impl CommitmentConfig for UniversalLinfFoldDigitsConfig {
+        type Field = Base;
+        type ExtField = BaseExt;
+
+        fn schedule_family_name() -> &'static str {
+            "test_universal_linf_fold_digits"
+        }
+
+        const RING_DIMENSION_SCHEDULE: RingDimensionSchedule =
+            SingleExtensionConfig::RING_DIMENSION_SCHEDULE;
+
+        fn decomposition() -> DecompositionParams {
+            SingleExtensionConfig::decomposition()
+        }
+
+        fn ring_challenge_config(d: usize) -> Result<FoldChallengeDistribution, AkitaError> {
+            SingleExtensionConfig::ring_challenge_config(d)
+        }
+
+        fn sis_modulus_profile() -> SisModulusProfileId {
+            SingleExtensionConfig::sis_modulus_profile()
+        }
+
+        fn opening_basis_range() -> (u32, u32) {
+            SingleExtensionConfig::opening_basis_range()
+        }
+
+        fn committed_source_class() -> akita_params::sis::CommittedSourceClass {
+            SingleExtensionConfig::committed_source_class()
+        }
+
+        fn selective_l2_response_model() -> SelectiveL2ResponseModelId {
+            SelectiveL2ResponseModelId::TypedProtocolMomentsUniversalLinfFoldDigitsV1
+        }
+    }
+
+    impl crate::recursive_commitment::RecursiveScheduleConfig for UniversalLinfFoldDigitsConfig {
+        const RECURSIVE_SCHEDULE_FAMILY_NAME: &'static str =
+            "test_universal_linf_fold_digits_recursive";
+    }
+
+    #[test]
+    fn config_response_model_selects_the_policy_response_model_and_digest() {
+        let chunking = akita_params::ChunkedWitnessCfg::default_non_chunked();
+        let default_policy = policy_of::<SingleExtensionConfig>(chunking);
+        let overriding_policy = policy_of::<UniversalLinfFoldDigitsConfig>(chunking);
+        let adapted_policy =
+            policy_of::<RecursiveCommitmentConfig<UniversalLinfFoldDigitsConfig>>(chunking);
+
+        assert_eq!(
+            default_policy.selective_l2_response_model,
+            SelectiveL2ResponseModelId::TypedProtocolMomentsV1
+        );
+        assert_eq!(
+            overriding_policy.selective_l2_response_model,
+            SelectiveL2ResponseModelId::TypedProtocolMomentsUniversalLinfFoldDigitsV1
+        );
+        assert_eq!(
+            adapted_policy.selective_l2_response_model,
+            overriding_policy.selective_l2_response_model,
+            "a config adapter must forward the response model of its base config"
+        );
+        assert_ne!(
+            akita_schedules::policy_digest(&default_policy),
+            akita_schedules::policy_digest(&overriding_policy),
+            "the response model must separate two otherwise identical policies"
+        );
     }
 
     #[test]

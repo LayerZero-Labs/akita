@@ -160,6 +160,10 @@ where
     fn selection_policy() -> akita_schedules::SelectionPolicyId {
         Base::selection_policy()
     }
+
+    fn selective_l2_response_model() -> akita_schedules::SelectiveL2ResponseModelId {
+        Base::selective_l2_response_model()
+    }
 }
 
 impl<Base, const LEVEL: usize> CommitmentConfig for UnsupportedEvaluationTraceConfig<Base, LEVEL>
@@ -207,5 +211,9 @@ where
 
     fn selection_policy() -> akita_schedules::SelectionPolicyId {
         Base::selection_policy()
+    }
+
+    fn selective_l2_response_model() -> akita_schedules::SelectiveL2ResponseModelId {
+        Base::selective_l2_response_model()
     }
 }
