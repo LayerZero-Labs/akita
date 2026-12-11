@@ -1,16 +1,16 @@
 use super::*;
 
-/// Location of a scheduled pad inside the pad witness `s_p`.
+/// Location of a scheduled pad inside the pad segment of `s`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PadSlotLocation {
     /// Regular pad stored contiguously at `regular_slot * 32 .. (regular_slot + 1) * 32`
-    /// in the packed `dig(p_reg)` prefix of `s_p`.
+    /// in the packed `dig(p_reg)` prefix of the pad segment of `s`.
     Regular {
         /// Compact index `0..num_regular_pads` in `dig(p_reg)`.
         regular_slot: usize,
     },
     /// Scalar product operand pad stored as 32 stride-aligned `R_64` constant
-    /// polynomials in the `const_ops` region of `s_p`.
+    /// polynomials in the `const_ops` region of the pad segment of `s`.
     ConstOp {
         /// Index `0..num_operand_pads` in `layout.operand_pads`.
         op_index: usize,
@@ -33,12 +33,12 @@ pub struct PadCommitmentParams {
     /// Number of `R_{d_p}` columns holding packed `dig(p_reg)` (32 digits per regular pad).
     pub pad_ring_cols: usize,
     /// Number of `R_{d_p}` columns holding `const_ops` (`num_operand_pads * 2048 / ring_dim`).
-    pub const_op_ring_cols: usize,
+    pub operand_pad_cols: usize,
     /// Number of `R_{d_p}` columns holding `dig(g)` (`64 * 32 = 2048` digits).
-    pub mask_g_ring_cols: usize,
+    pub g_mask_cols: usize,
     /// Number of `R_{d_p}` columns holding the LHL hiding blinding `r_p`.
     pub blinding_cols: usize,
-    /// Total witness columns `w_p = pad_ring_cols + const_op_ring_cols + mask_g_ring_cols + blinding_cols`.
+    /// Total witness columns `w_p = pad_ring_cols + operand_pad_cols + g_mask_cols + blinding_cols`.
     pub total_cols: usize,
     /// Raw uncompressed image length `rank_p * d_p` in field elements.
     pub image_len: usize,
@@ -104,14 +104,14 @@ impl PadCommitmentParams {
             .checked_sub(num_operand_pads)
             .ok_or_else(|| AkitaError::InvalidSetup("operand pad count exceeds all pads".into()))?;
         let pad_digits = num_regular_pads
-            .checked_mul(PAD_DIGITS_PER_SCALAR)
+            .checked_mul(PAD_DIGITS_PER_FIELD_ELEMENT)
             .ok_or_else(|| AkitaError::InvalidSetup("pad digit count overflow".into()))?;
         let pad_ring_cols = pad_digits.div_ceil(ring_dim);
-        let mask_g_digits = CHALLENGE_RING_DIM * PAD_DIGITS_PER_SCALAR; // 2048
+        let mask_g_digits = CHALLENGE_RING_DIM * PAD_DIGITS_PER_FIELD_ELEMENT; // 2048
         debug_assert_eq!(mask_g_digits % ring_dim, 0);
-        let mask_g_ring_cols = mask_g_digits / ring_dim;
-        let const_op_ring_cols = num_operand_pads
-            .checked_mul(mask_g_ring_cols)
+        let g_mask_cols = mask_g_digits / ring_dim;
+        let operand_pad_cols = num_operand_pads
+            .checked_mul(g_mask_cols)
             .ok_or_else(|| AkitaError::InvalidSetup("const_op column count overflow".into()))?;
 
         let hidden_rows = match modulus_profile {
@@ -136,8 +136,8 @@ impl PadCommitmentParams {
         )?;
 
         let total_cols = pad_ring_cols
-            .checked_add(const_op_ring_cols)
-            .and_then(|v| v.checked_add(mask_g_ring_cols))
+            .checked_add(operand_pad_cols)
+            .and_then(|v| v.checked_add(g_mask_cols))
             .and_then(|v| v.checked_add(blinding_cols))
             .ok_or_else(|| AkitaError::InvalidSetup("pad witness column count overflow".into()))?;
         let image_len = rank_p
@@ -151,8 +151,8 @@ impl PadCommitmentParams {
             num_pads,
             num_operand_pads,
             pad_ring_cols,
-            const_op_ring_cols,
-            mask_g_ring_cols,
+            operand_pad_cols,
+            g_mask_cols,
             blinding_cols,
             total_cols,
             image_len,
@@ -193,7 +193,7 @@ impl PadCommitmentParams {
         )?))
     }
 
-    /// Total scalar digit entries in `s_p` (`total_cols * ring_dim`).
+    /// Total scalar digit entries in the pad segment of `s` (`total_cols * ring_dim`).
     #[inline]
     #[must_use]
     pub const fn total_digits(&self) -> usize {
@@ -207,25 +207,25 @@ impl PadCommitmentParams {
         self.num_pads - self.num_operand_pads
     }
 
-    /// Scalar offset of `const_ops` inside `s_p`.
+    /// Scalar offset of `const_ops` inside the pad segment of `s`.
     #[inline]
     #[must_use]
     pub const fn const_op_digit_offset(&self) -> usize {
         self.pad_ring_cols * self.ring_dim
     }
 
-    /// Scalar offset of `dig(g)` inside `s_p`.
+    /// Scalar offset of `dig(g)` inside the pad segment of `s`.
     #[inline]
     #[must_use]
     pub const fn mask_g_digit_offset(&self) -> usize {
-        (self.pad_ring_cols + self.const_op_ring_cols) * self.ring_dim
+        (self.pad_ring_cols + self.operand_pad_cols) * self.ring_dim
     }
 
-    /// Scalar offset of `r_p` inside `s_p`.
+    /// Scalar offset of `r_p` inside the pad segment of `s`.
     #[inline]
     #[must_use]
     pub const fn blinding_digit_offset(&self) -> usize {
-        (self.pad_ring_cols + self.const_op_ring_cols + self.mask_g_ring_cols) * self.ring_dim
+        (self.pad_ring_cols + self.operand_pad_cols + self.g_mask_cols) * self.ring_dim
     }
 
     /// Stride `d_p / 64` for projecting `R_{d_p}` onto its `R_64` stride-0 component.
@@ -235,7 +235,7 @@ impl PadCommitmentParams {
         self.ring_dim / CHALLENGE_RING_DIM
     }
 
-    /// Scalar index inside `s_p` for digit plane `digit_h ∈ 0..32`, `R_64`
+    /// Scalar index inside the pad segment of `s` for digit plane `digit_h ∈ 0..32`, `R_64`
     /// coefficient `coeff_t ∈ 0..64` of scalar product operand `op_index`.
     #[inline]
     #[must_use]
@@ -246,14 +246,14 @@ impl PadCommitmentParams {
         coeff_t: usize,
     ) -> usize {
         let s = self.stride_to_r64();
-        let block = CHALLENGE_RING_DIM * PAD_DIGITS_PER_SCALAR;
+        let block = CHALLENGE_RING_DIM * PAD_DIGITS_PER_FIELD_ELEMENT;
         let base = self.const_op_digit_offset() + op_index * block;
         let col = digit_h / s;
         let rem = digit_h % s;
         base + col * self.ring_dim + coeff_t * s + rem
     }
 
-    /// Scalar index inside `s_p` for digit plane `digit_h ∈ 0..32`, `R_64`
+    /// Scalar index inside the pad segment of `s` for digit plane `digit_h ∈ 0..32`, `R_64`
     /// coefficient `coeff_t ∈ 0..64` of zero-constant-term mask `g ∈ R_64`.
     #[inline]
     #[must_use]
@@ -507,7 +507,7 @@ impl<F: Field + CanonicalEncoding, E, const D1: usize, const D2: usize, const N:
         &self.operand_pads
     }
 
-    /// Look up the storage location of pad `pad` inside `s_p`.
+    /// Look up the storage location of pad `pad` inside the pad segment of `s`.
     #[inline]
     #[must_use]
     pub fn pad_location(&self, pad: PadIndex) -> Option<PadSlotLocation> {
@@ -522,11 +522,11 @@ impl<F: Field + CanonicalEncoding, E, const D1: usize, const D2: usize, const N:
     }
 
     /// Extension weights of the 32 balanced digits in one pad.
-    pub fn radix_weights(&self) -> [E; PAD_DIGITS_PER_SCALAR]
+    pub fn radix_weights(&self) -> [E; PAD_DIGITS_PER_FIELD_ELEMENT]
     where
         E: jolt_field::ExtField<F>,
     {
-        let digits = PAD_DIGITS_PER_SCALAR / E::DEGREE;
+        let digits = PAD_DIGITS_PER_FIELD_ELEMENT / E::DEGREE;
         core::array::from_fn(|h| {
             E::from_base_fn(|k| {
                 if k == h / digits {
@@ -553,7 +553,7 @@ impl<F: Field + CanonicalEncoding, E, const D1: usize, const D2: usize, const N:
         &mut self.matrix
     }
 
-    /// `total_cols * d_p` linear-constraint weights on `s_p`.
+    /// `total_cols * d_p` linear-constraint weights on the pad segment of `s`.
     pub fn eval_a_p_transpose(&self, row_weights: &[F]) -> Result<Vec<F>, AkitaError> {
         match &self.matrix {
             PadMatrixImpl::D128(m) => m.eval_a_p_transpose(row_weights),

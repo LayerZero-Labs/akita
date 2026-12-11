@@ -54,7 +54,7 @@ fn pad_commit_roundtrip_d256_and_d512_and_exact_equations() {
             assert_eq!(recompose_pad_digits(digits), pad);
         }
         for (i, &g_coeff) in opening.mask_g().iter().enumerate() {
-            let digits: Vec<i8> = (0..PAD_DIGITS_PER_SCALAR)
+            let digits: Vec<i8> = (0..PAD_DIGITS_PER_FIELD_ELEMENT)
                 .map(|h| opening.witness_digits()[params.mask_g_scalar_offset(h, i)])
                 .collect();
             assert!(digits.iter().all(|&d| (-8..8).contains(&d)));
@@ -65,7 +65,7 @@ fn pad_commit_roundtrip_d256_and_d512_and_exact_equations() {
             .iter()
             .all(|&d| (-8..8).contains(&d)));
 
-        // Check exact opening equation A_p s_p == t_p and 2-level binary chain:
+        // Check exact opening equation A_p applied to the pad segment of s equals t_p and 2-level binary chain:
         //   G_1 xi_1 == t_p, K_1 xi_1 == G_1 xi_2, K_2 xi_2 == cm(t_p), L r_p == cross_term.
         let comp = setup.compression();
         let compression_witness = &opening.compressed().witness;
@@ -109,7 +109,11 @@ fn pad_commit_roundtrip_d256_and_d512_and_exact_equations() {
                 .iter()
                 .zip(xi1)
                 .fold(F::zero(), |a, (&w, &d)| a + w * F::from_i64(i64::from(d)));
-        assert_eq!(lhs_open_zero, F::zero(), "A_p s_p - G_1 xi_1 != 0");
+        assert_eq!(
+            lhs_open_zero,
+            F::zero(),
+            "pad commitment opening equation failed"
+        );
 
         let r64_w: [F; 64] = core::array::from_fn(|i| F::from_u64((i as u64) * 19 + 7));
         let l_t_w = setup.eval_l_transpose(0, &r64_w).unwrap();
@@ -303,7 +307,7 @@ fn operand_pads_and_mask_g_are_r64_linear_and_i32_apply_matches_ring() {
                 Some(PadSlotLocation::ConstOp { op_index: op_idx })
             );
             for t in 0..CHALLENGE_RING_DIM {
-                let digits: Vec<i8> = (0..PAD_DIGITS_PER_SCALAR)
+                let digits: Vec<i8> = (0..PAD_DIGITS_PER_FIELD_ELEMENT)
                     .map(|h| opening.witness_digits()[params.const_op_scalar_offset(op_idx, h, t)])
                     .collect();
                 let val = recompose_pad_digits(&digits);
@@ -315,7 +319,7 @@ fn operand_pads_and_mask_g_are_r64_linear_and_i32_apply_matches_ring() {
             }
         }
 
-        // Multiply s_p by c(Y^stride) in i32 and check R_64 linearity on both const_ops and mask_g,
+        // Multiply the pad segment of s by c(Y^stride) in i32 and check R_64 linearity on both const_ops and mask_g,
         // AND verify apply_a_p_i32 at large i32 coordinates matches exact ring multiplication.
         let mut c_coeffs = [0i8; 64];
         c_coeffs[0] = 2;
@@ -345,14 +349,14 @@ fn operand_pads_and_mask_g_are_r64_linear_and_i32_apply_matches_ring() {
             }
         }
 
-        // Recompose g(c · s_p) and verify it equals c · g(s_p) in R_64!
+        // Verify that multiplication by c commutes with recomposition by g in R_64.
         let g_ring = CyclotomicRing::<F, 64>::from_coefficients(*opening.mask_g());
         let expected_cg = c_ring * g_ring;
         let mut actual_cg = [F::zero(); 64];
         for t in 0..64 {
             let mut acc = F::zero();
             let mut pow16 = F::one();
-            for h in 0..PAD_DIGITS_PER_SCALAR {
+            for h in 0..PAD_DIGITS_PER_FIELD_ELEMENT {
                 acc += F::from_i64(i64::from(c_sp[params.mask_g_scalar_offset(h, t)])) * pow16;
                 pow16 *= F::from_u64(16);
             }

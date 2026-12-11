@@ -187,9 +187,9 @@ fn response_plan(
         outer_slices: 1,
         outer_digits: p.outer.digits.num_digits,
         outer_digit_abs_bound: 1 << (p.outer.digits.log_basis - 1),
-        pad_cells: (pad_shape.pad_ring_cols + pad_shape.mask_g_ring_cols) * d,
-        const_ops_cells: pad_shape.const_op_ring_cols * d,
-        const_ops_l2_sq: (operand_pads * 32 * 64) as u128,
+        pad_cells: (pad_shape.pad_ring_cols + pad_shape.g_mask_cols) * d,
+        operand_pad_cells: pad_shape.operand_pad_cols * d,
+        operand_pad_l2_sq: (operand_pads * 32 * 64) as u128,
         challenge_op_norm: DEFAULT_CHALLENGE_OP_NORM,
         weak_opening_factor: DEFAULT_WEAK_OPENING_FACTOR,
         projection_honest_abort_bits: DEFAULT_PROJECTION_HONEST_ABORT_BITS,
@@ -206,7 +206,7 @@ fn response_plan(
     assert!(plan.inner_rank <= inner_rank && plan.outer_rank <= outer_rank);
     assert!(
         plan.residual_blinding_cols * d + input.pad_cells
-            >= (p.blinding_cols + pad_shape.pad_ring_cols + pad_shape.mask_g_ring_cols) * d
+            >= (p.blinding_cols + pad_shape.pad_ring_cols + pad_shape.g_mask_cols) * d
     );
     let pads = PadCommitmentParams::from_l2_plan(&plan, pad_layout)?;
     Ok((plan, pads))

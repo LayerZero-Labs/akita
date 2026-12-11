@@ -23,9 +23,9 @@ pub struct PadOpening<F: Field + CanonicalEncoding, E: Field = F> {
     params: PadCommitmentParams,
     /// Uniform zero-constant-term mask `g ∈ R_64` (`mask_g[0] == 0`).
     mask_g: [E; CHALLENGE_RING_DIM],
-    /// Concatenated balanced base-16 witness digits `s_p = (dig(p) || dig(g) || r_p)`.
+    /// Concatenated balanced base-16 witness digits in the pad segment of `s`.
     witness_digits: Vec<i8>,
-    /// Uncompressed commitment image `t_p = A_p s_p`.
+    /// Uncompressed image `t_p` of the pad segment of `s` under `A_p`.
     raw_image: Vec<F>,
     /// Hidden cross-term image `L r_p ∈ R_64`.
     cross_term_image: [E; CHALLENGE_RING_DIM],
@@ -48,7 +48,7 @@ impl<F: Field + CanonicalEncoding, E: Field> PadOpening<F, E> {
         &self.mask_g
     }
 
-    /// Full balanced base-16 witness digits `s_p = (dig(p) || dig(g) || r_p)`.
+    /// Full balanced base-16 witness digits in the pad segment of `s`.
     #[inline]
     #[must_use]
     pub fn witness_digits(&self) -> &[i8] {
@@ -62,14 +62,14 @@ impl<F: Field + CanonicalEncoding, E: Field> PadOpening<F, E> {
         &self.witness_digits[..self.params.const_op_digit_offset()]
     }
 
-    /// Slice of `const_ops` digits (`const_op_ring_cols * ring_dim`).
+    /// Slice of `const_ops` digits (`operand_pad_cols * ring_dim`).
     #[inline]
     #[must_use]
     pub fn const_op_digits(&self) -> &[i8] {
         &self.witness_digits[self.params.const_op_digit_offset()..self.params.mask_g_digit_offset()]
     }
 
-    /// Slice of `dig(g)` digits (`mask_g_ring_cols * ring_dim`).
+    /// Slice of `dig(g)` digits (`g_mask_cols * ring_dim`).
     #[inline]
     #[must_use]
     pub fn mask_g_digits(&self) -> &[i8] {
@@ -83,7 +83,7 @@ impl<F: Field + CanonicalEncoding, E: Field> PadOpening<F, E> {
         &self.witness_digits[self.params.blinding_digit_offset()..]
     }
 
-    /// Uncompressed commitment image `t_p = A_p s_p`.
+    /// Uncompressed image `t_p` of the pad segment of `s` under `A_p`.
     #[inline]
     #[must_use]
     pub fn raw_image(&self) -> &[F] {
@@ -217,21 +217,21 @@ where
             *slot = E::from_base_fn(|_| sample_uniform_field_rng::<F, _>(&mut local_rng, modulus));
         }
 
-        // 3. Build witness vector s_p = (dig(p_reg) || const_ops || dig(g) || r_p) in [-8, 7].
+        // 3. Fill the pad segment of s with balanced digits in [-8, 7].
         let mut witness_digits = vec![0i8; params.total_digits()];
 
         // Decompose all pads once in constant time, then scatter into dig(p_reg) and const_ops
         // using public layout indices only.
-        let mut all_pad_digits = vec![0i8; params.num_pads * PAD_DIGITS_PER_SCALAR];
+        let mut all_pad_digits = vec![0i8; params.num_pads * PAD_DIGITS_PER_FIELD_ELEMENT];
         decompose_balanced_b16_element_major_ct::<F, E>(&pads, &mut all_pad_digits)
             .map_err(|e| ZkError::Whiteout(Box::new(e)))?;
         for (pad_idx, loc) in setup.pad_locations().iter().enumerate() {
-            let src = &all_pad_digits
-                [pad_idx * PAD_DIGITS_PER_SCALAR..(pad_idx + 1) * PAD_DIGITS_PER_SCALAR];
+            let src = &all_pad_digits[pad_idx * PAD_DIGITS_PER_FIELD_ELEMENT
+                ..(pad_idx + 1) * PAD_DIGITS_PER_FIELD_ELEMENT];
             match *loc {
                 PadSlotLocation::Regular { regular_slot } => {
-                    let dst_start = regular_slot * PAD_DIGITS_PER_SCALAR;
-                    witness_digits[dst_start..dst_start + PAD_DIGITS_PER_SCALAR]
+                    let dst_start = regular_slot * PAD_DIGITS_PER_FIELD_ELEMENT;
+                    witness_digits[dst_start..dst_start + PAD_DIGITS_PER_FIELD_ELEMENT]
                         .copy_from_slice(src);
                 }
                 PadSlotLocation::ConstOp { op_index } => {
@@ -248,14 +248,15 @@ where
         }
 
         // Decompose mask g ∈ R_64 into 32 stride-aligned R_64 digit planes so that
-        // g(c(Y^s) · s_p) = c(X) · g(s_p) identically in R_64.
-        let mut mask_g_elem_major = vec![0i8; CHALLENGE_RING_DIM * PAD_DIGITS_PER_SCALAR];
+        // Evaluation by g on the pad segment of s commutes with multiplication by c in R_64.
+        let mut mask_g_elem_major = vec![0i8; CHALLENGE_RING_DIM * PAD_DIGITS_PER_FIELD_ELEMENT];
         decompose_balanced_b16_element_major_ct::<F, E>(&mask_g, &mut mask_g_elem_major)
             .map_err(|e| ZkError::Whiteout(Box::new(e)))?;
         for coeff_t in 0..CHALLENGE_RING_DIM {
-            for digit_h in 0..PAD_DIGITS_PER_SCALAR {
+            for digit_h in 0..PAD_DIGITS_PER_FIELD_ELEMENT {
                 let dst = params.mask_g_scalar_offset(digit_h, coeff_t);
-                witness_digits[dst] = mask_g_elem_major[coeff_t * PAD_DIGITS_PER_SCALAR + digit_h];
+                witness_digits[dst] =
+                    mask_g_elem_major[coeff_t * PAD_DIGITS_PER_FIELD_ELEMENT + digit_h];
             }
         }
         {
@@ -277,7 +278,7 @@ where
             blinding_bytes.zeroize();
         }
 
-        // 4. Compute t_p = A_p s_p and hidden cross-term L r_p = stride_0(A_{p,extra} r_p).
+        // 4. Compute the pad commitment image and the cross-term L r_p = stride_0(A_{p,extra} r_p).
         let raw_image = setup
             .apply_a_p_i8(&witness_digits)
             .map_err(|e| ZkError::Whiteout(Box::new(e)))?;

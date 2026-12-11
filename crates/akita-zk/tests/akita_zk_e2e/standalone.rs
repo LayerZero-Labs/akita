@@ -322,7 +322,7 @@ fn run_standalone<
             .unwrap();
     let wit_layout =
         SigmaWitnessLayout::compute(Some(&residual_setup_p), &pad_setup_p, &first_msg).unwrap();
-    // Exact honest s_priv_l2_sq upper bound: w_k digits in [-2^(b-1), 2^(b-1)), t_hat/r_res/s_p in [-8, 7].
+    // Exact honest s_priv_l2_sq upper bound: w_k digits in [-2^(b-1), 2^(b-1)), t_hat_res, r_res, and the pad segment of s in [-8, 7].
     let w_half = 1u128 << (residual_setup_p.geometry().witness_log_basis - 1);
     let t_half = 1u128 << (residual_setup_p.outer_log_basis() - 1);
     let constant_operand_zeros = pad_params.num_operand_pads * 32 * 63;

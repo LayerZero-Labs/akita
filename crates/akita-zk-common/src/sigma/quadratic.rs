@@ -21,7 +21,7 @@ pub struct CompiledProductPair<F> {
     pub mu: F,
     /// Public masked constant `\widehat{x}` in `X_p(u, s) = u * \widehat{x} - P_{op}(s)`.
     pub x_masked: F,
-    /// Constant-operand index `0..num_operand_pads` in `s_p`.
+    /// Constant-operand index `0..num_operand_pads` in the pad segment of `s`.
     pub x_op_index: usize,
     /// Compiled `Y_p(u, s)` affine form.
     pub y_form: CompiledAffineForm<F>,

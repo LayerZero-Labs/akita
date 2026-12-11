@@ -80,9 +80,9 @@ pub struct AkitaZkL2Input {
     /// Number of pad cells (`P_reg * 32`).
     pub pad_cells: usize,
     /// Number of constant-operand cells (`n_prod * 16 * 64`).
-    pub const_ops_cells: usize,
+    pub operand_pad_cells: usize,
     /// Squared Euclidean norm bound on the constant-operand segment.
-    pub const_ops_l2_sq: u128,
+    pub operand_pad_l2_sq: u128,
     /// Challenge operator norm bound `Γ_op` (`18` for `R_64` `(31, 11)`).
     pub challenge_op_norm: u64,
     /// Weak-opening collision factor `4 * Γ_Δ` (`144` for `R_64` `(31, 11)`).
@@ -311,7 +311,7 @@ fn solve_for_dimension(input: &AkitaZkL2Input, d: usize) -> Result<AkitaZkL2Plan
             .checked_add(t_priv)
             .and_then(|v| v.checked_add(a_blinding_cells))
             .and_then(|v| v.checked_add(input.pad_cells))
-            .and_then(|v| v.checked_add(input.const_ops_cells))
+            .and_then(|v| v.checked_add(input.operand_pad_cells))
             .and_then(|v| v.checked_add(p_blinding_cells))
             .ok_or_else(overflow)?;
         let n_pub = input
@@ -345,7 +345,7 @@ fn solve_for_dimension(input: &AkitaZkL2Input, d: usize) -> Result<AkitaZkL2Plan
         let s_priv_l2_sq = w_priv_sq
             .checked_add(t_priv_sq)
             .and_then(|v| v.checked_add(blinding_and_pad_sq))
-            .and_then(|v| v.checked_add(input.const_ops_l2_sq))
+            .and_then(|v| v.checked_add(input.operand_pad_l2_sq))
             .ok_or_else(overflow)?;
 
         let gamma_sq = u128::from(input.challenge_op_norm)
@@ -407,7 +407,7 @@ fn solve_for_dimension(input: &AkitaZkL2Input, d: usize) -> Result<AkitaZkL2Plan
             .ok_or_else(overflow)?;
         let p_cells = input
             .pad_cells
-            .checked_add(input.const_ops_cells)
+            .checked_add(input.operand_pad_cells)
             .and_then(|v| v.checked_add(p_blinding_cells))
             .ok_or_else(overflow)?;
         let width_b = b_cells.div_ceil(d) as u64;

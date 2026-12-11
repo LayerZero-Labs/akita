@@ -8,7 +8,7 @@ use akita_challenges::sample_challenge_ct;
 use akita_challenges::SparseChallenge;
 use akita_error::AkitaError;
 use akita_types::zk::ImageCompressor;
-use akita_zk_common::pad_commit::PAD_DIGITS_PER_SCALAR;
+use akita_zk_common::pad_commit::PAD_DIGITS_PER_FIELD_ELEMENT;
 use akita_zk_common::pad_commit::{PadCommitmentSetup, PadSlotLocation, CHALLENGE_RING_DIM};
 use akita_zk_common::sigma::residual::matrix::{ResidualMatrixFixed, ResidualMatrixImpl};
 use akita_zk_common::sigma::*;

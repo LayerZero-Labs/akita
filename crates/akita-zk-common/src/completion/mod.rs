@@ -27,7 +27,7 @@
 //!    `(Z(r_z) = v_z, Aux(r_aux) = v_aux)`.
 
 use crate::pad_commit::{
-    PadCommitmentSetup, PadSlotLocation, CHALLENGE_RING_DIM, PAD_DIGITS_PER_SCALAR,
+    PadCommitmentSetup, PadSlotLocation, CHALLENGE_RING_DIM, PAD_DIGITS_PER_FIELD_ELEMENT,
 };
 use crate::sigma::{
     alpha_powers_r64, eval_poly_at, mul_r64_challenge_transpose_on_rd_field,

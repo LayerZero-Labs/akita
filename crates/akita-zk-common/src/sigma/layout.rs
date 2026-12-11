@@ -151,9 +151,9 @@ pub struct SigmaWitnessLayout {
     pub r_res_offset: usize,
     /// Length of `r_res` inside `[z]`.
     pub r_res_len: usize,
-    /// Offset of `s_p` inside `[z]`.
+    /// Offset of the pad segment in `[z]`.
     pub pad_offset: usize,
-    /// Length of `s_p` inside `[z]`.
+    /// Length of the pad segment in `[z]`.
     pub pad_len: usize,
     /// Total active length `N_z` of Group 0 (`[z]`).
     pub n_z: usize,

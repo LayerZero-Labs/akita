@@ -200,7 +200,7 @@ pub fn compute_affine_batch_weights<
         Vec::new()
     };
 
-    // 3. Pad opening rows: A_p z_{s_p} - V_fp - M_c G_1 xi_{p,1} = 0.
+    // 3. Pad opening rows: A_p applied to the pad segment of z, minus f_p and M_c G_1 xi_{p,1}.
     let w_fp = &eta_w[rows.fp_start..rows.fp_start + layout.f_p_len];
     for (i, &w) in w_fp.iter().enumerate() {
         first_msg_weights[layout.f_a_len + layout.f_b_len + i] -= w;
@@ -336,7 +336,7 @@ pub fn compute_affine_batch_weights<
         alpha_pows,
     })
 }
-/// Add the adjoint weights of `pad_terms` lifted via `w_r64` into a dense `s_p` buffer
+/// Add the adjoint weights of `pad_terms` lifted via `w_r64` into the dense buffer for the pad segment of `s`
 /// (length `pad_setup.params().total_digits()`).
 pub fn add_pad_terms_adjoint_into<
     B: Field + CanonicalEncoding,
@@ -372,7 +372,7 @@ pub fn add_pad_terms_adjoint_into<
                 }
             }
             PadSlotLocation::Regular { regular_slot } => {
-                let base_idx = regular_slot * PAD_DIGITS_PER_SCALAR;
+                let base_idx = regular_slot * PAD_DIGITS_PER_FIELD_ELEMENT;
                 for (h, &power) in powers.iter().enumerate() {
                     let scalar_idx = base_idx + h;
                     let col = scalar_idx / d_p;
@@ -418,7 +418,7 @@ fn pad_radix_dot<B: Field, F: jolt_field::ExtField<B>>(
     values: &[F],
     start_digit: usize,
 ) -> F {
-    let digits_per_coefficient = PAD_DIGITS_PER_SCALAR / F::DEGREE;
+    let digits_per_coefficient = PAD_DIGITS_PER_FIELD_ELEMENT / F::DEGREE;
     let mut sum = F::zero();
     let mut offset = 0;
     while offset < values.len() {
@@ -455,7 +455,7 @@ pub struct PadAdjoint<F: Field> {
     columns: Vec<F>,
     lane: [F; CHALLENGE_RING_DIM],
     slot: Vec<F>,
-    radix_powers: [F; PAD_DIGITS_PER_SCALAR],
+    radix_powers: [F; PAD_DIGITS_PER_FIELD_ELEMENT],
     scalar_radix_columns: Vec<F>,
     ring_dim: usize,
 }
@@ -547,11 +547,11 @@ impl<F: Field> PadAdjoint<F> {
         // Move the R_64 multiplication onto the common lane tensor by adjointness.
         let regular = CyclotomicRing::from_coefficients(self.lane) * weights.sigma_m1();
         // A ring holds eight regular pads at dimension 256 and at most 16.
-        let pads_per_col = self.ring_dim / PAD_DIGITS_PER_SCALAR;
-        let mut pad_weights = [F::zero(); 512 / PAD_DIGITS_PER_SCALAR];
+        let pads_per_col = self.ring_dim / PAD_DIGITS_PER_FIELD_ELEMENT;
+        let mut pad_weights = [F::zero(); 512 / PAD_DIGITS_PER_FIELD_ELEMENT];
         for (i, weight) in pad_weights[..pads_per_col].iter_mut().enumerate() {
-            let base = i * PAD_DIGITS_PER_SCALAR;
-            let lanes: [F; PAD_DIGITS_PER_SCALAR] = core::array::from_fn(|h| {
+            let base = i * PAD_DIGITS_PER_FIELD_ELEMENT;
+            let lanes: [F; PAD_DIGITS_PER_FIELD_ELEMENT] = core::array::from_fn(|h| {
                 let index = base + h;
                 self.slot[index % stride] * regular.coefficients()[index / stride]
             });

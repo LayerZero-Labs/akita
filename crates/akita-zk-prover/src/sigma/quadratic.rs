@@ -5,7 +5,7 @@ fn eval_pad_poly<B: Field, E: jolt_field::ExtField<B>>(
     v_p: &[i32],
     offset: impl Fn(usize, usize) -> usize,
 ) -> CyclotomicRing<E, CHALLENGE_RING_DIM> {
-    let digits = PAD_DIGITS_PER_SCALAR / E::DEGREE;
+    let digits = PAD_DIGITS_PER_FIELD_ELEMENT / E::DEGREE;
     CyclotomicRing::from_coefficients(core::array::from_fn(|t| {
         E::from_base_fn(|k| {
             (0..digits).rev().fold(B::zero(), |acc, h| {
@@ -25,7 +25,7 @@ pub(crate) struct PadRingValues<'a, F: Field> {
     const_ops: Vec<CyclotomicRing<F, CHALLENGE_RING_DIM>>,
     regular: Vec<CyclotomicRing<F, CHALLENGE_RING_DIM>>,
     mask: CyclotomicRing<F, CHALLENGE_RING_DIM>,
-    radix_powers: [F; PAD_DIGITS_PER_SCALAR],
+    radix_powers: [F; PAD_DIGITS_PER_FIELD_ELEMENT],
 }
 
 impl<'a, F: Field> PadRingValues<'a, F> {
@@ -79,7 +79,7 @@ impl<'a, F: Field> PadRingValues<'a, F> {
                     );
                 }
                 PadSlotLocation::Regular { regular_slot } => {
-                    let base = regular_slot * PAD_DIGITS_PER_SCALAR;
+                    let base = regular_slot * PAD_DIGITS_PER_FIELD_ELEMENT;
                     for (h, &power) in self.radix_powers.iter().enumerate() {
                         let idx = base + h;
                         let lane = idx % d;
