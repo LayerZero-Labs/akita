@@ -156,7 +156,8 @@ pub fn receive_field_group<F: CanonicalEncoding>(
     );
     let record = state.guard(record)?;
     verifier_context(state, record);
-    let atoms = receive_atoms::<FieldAtom<F>>(state, value_count)?;
+    let atoms =
+        receive_atoms::<FieldAtom<F>>(state, value_count, value_count.checked_mul(F::NUM_BYTES))?;
     Ok(atoms.into_iter().map(FieldAtom::into_inner).collect())
 }
 
@@ -198,7 +199,9 @@ where
     E: ExtField<F>,
     S: ProofChannel,
 {
-    exchange_extension_atoms::<F, E, S>(state, site, values, |state, atoms| state.exchange(atoms))
+    exchange_extension_atoms::<F, E, S>(state, site, values, |state, atoms| {
+        state.exchange_extension_atoms(atoms)
+    })
 }
 
 /// One group of extension atoms, exchanged by `exchange`: the shared body of
