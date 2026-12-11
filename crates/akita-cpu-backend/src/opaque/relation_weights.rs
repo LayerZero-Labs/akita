@@ -467,8 +467,8 @@ where
             a_setup.as_ref(),
         )?;
     }
-    let d_randomness = &compilation.plan.eval_blinding_cols;
-    if !d_randomness.is_empty() {
+    let eval_blinding_cols = &compilation.plan.eval_blinding_cols;
+    if !eval_blinding_cols.is_empty() {
         let setup = compilation.setup_sources.as_ref().ok_or_else(|| {
             AkitaError::UnsupportedSchedule(
                 "hiding randomness needs direct setup contributions".into(),
@@ -476,7 +476,7 @@ where
         })?;
         let d_setup = contract_setup_columns(
             &setup.d,
-            d_randomness.clone(),
+            eval_blinding_cols.clone(),
             &compilation.plan.d_row_weights,
             1,
             1,
@@ -493,7 +493,7 @@ where
             d_d,
             relation_coefficient_block_len,
             &lane_alpha_powers,
-            (0..d_randomness.len()).map(|column| d_setup.get_scalar(0, column)),
+            (0..eval_blinding_cols.len()).map(|column| d_setup.get_scalar(0, column)),
         )?;
     }
     let r_gadget: Vec<E> = gadget_row_scalars::<F>(levels, lp.open().digits.log_basis)

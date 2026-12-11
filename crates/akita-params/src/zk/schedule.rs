@@ -771,7 +771,7 @@ mod tests {
                 "{label}: MaskedFoldSizing::for_group must return Err(InvalidSetup), got {sizing_group:?}"
             );
 
-            let d_rand = std::panic::catch_unwind(|| {
+            let eval_blinding_result = std::panic::catch_unwind(|| {
                 let params = if sizing_level == 0 {
                     &malformed.root.params
                 } else {
@@ -780,8 +780,8 @@ mod tests {
                 eval_blinding_cols(params)
             });
             assert!(
-                matches!(d_rand, Ok(Err(AkitaError::InvalidSetup(_)))),
-                "{label}: eval_blinding_cols must return Err(InvalidSetup), got {d_rand:?}"
+                matches!(eval_blinding_result, Ok(Err(AkitaError::InvalidSetup(_)))),
+                "{label}: eval_blinding_cols must return Err(InvalidSetup), got {eval_blinding_result:?}"
             );
         }
     }

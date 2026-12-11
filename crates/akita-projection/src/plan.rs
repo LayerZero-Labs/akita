@@ -57,7 +57,8 @@ pub const THREE_LAYER_MIN_NU_Z: u32 = 14;
 /// Maximum number of layers in any certified topology.
 pub const MAX_LAYERS: usize = 3;
 
-/// Certified soundness floor in bits for every admitted topology.
+/// Certified soundness floor in bits for every admitted topology. The primary
+/// three-layer and two-layer bounds are `2^-136.039` and `2^-136.058`, respectively.
 pub const CERTIFIED_SOUNDNESS_BITS: u32 = 136;
 
 /// Maximum supported honest-abort security level in bits (`2^-129`).
@@ -209,7 +210,7 @@ pub const TOPOLOGY_2L_4X_43_40: CertifiedTopology = CertifiedTopology {
 /// Q64 fallback topology `FB 4g × (64, 64)`.
 pub const TOPOLOGY_2L_4X_64_64: CertifiedTopology = CertifiedTopology {
     name: "FB 4g x (64, 64)",
-    certificate_hash: "c50b4b884bbf808120fc",
+    certificate_hash: "4c48cb2aefd83ff69cd8",
     groups: 4,
     num_layers: 2,
     widths: [64, 64, 0],
@@ -250,7 +251,7 @@ pub const TOPOLOGY_2L_4X_64_64: CertifiedTopology = CertifiedTopology {
 /// Q64 fallback topology `FB 4g × (56, 56, 56)`.
 pub const TOPOLOGY_3L_4X_56_56_56: CertifiedTopology = CertifiedTopology {
     name: "FB 4g x (56, 56, 56)",
-    certificate_hash: "eac6d3d52f86789936b4",
+    certificate_hash: "2e05739c6adcc387bd81",
     groups: 4,
     num_layers: 3,
     widths: [56, 56, 56],
@@ -291,7 +292,7 @@ pub const TOPOLOGY_3L_4X_56_56_56: CertifiedTopology = CertifiedTopology {
 /// Q64 fallback topology `FB 2g × (128, 128)`.
 pub const TOPOLOGY_2L_2X_128_128: CertifiedTopology = CertifiedTopology {
     name: "FB 2g x (128, 128)",
-    certificate_hash: "0010d51f4b3625176c37",
+    certificate_hash: "93325168a9bfa4b88718",
     groups: 2,
     num_layers: 2,
     widths: [128, 128, 0],

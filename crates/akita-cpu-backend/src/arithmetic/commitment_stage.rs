@@ -160,7 +160,7 @@ where
     Ok(u)
 }
 
-/// View flat slice-major randomness coefficients as `D`-coefficient rings.
+/// View flat slice-major blinding coefficients as `D`-coefficient rings.
 pub(crate) fn randomness_planes<const D: usize>(
     randomness: &[i8],
 ) -> Result<Zeroizing<Vec<[i8; D]>>, AkitaError> {

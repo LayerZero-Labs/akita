@@ -121,16 +121,17 @@ pub struct CommittedGroupParams {
     /// Endpoints of this fold's inherited own-group block partition.
     #[serde(default)]
     pub witness_chunk_ends: Vec<usize>,
-    /// Hiding-randomness ring columns appended to the shared D matrix after
+    /// Evaluation blinding ring columns appended to the shared D matrix after
     /// every group's opening segment.
     ///
-    /// Clear schedules carry width 0, which text formats omit so clear JSON
-    /// catalog rows keep their exact bytes.
+    /// Extension seam: evaluation blinding columns (akita#120). Clear text
+    /// schedules omit this field and decode it as zero, so the D matrix contains
+    /// only opening columns. Whiteout schedules can encode a nonzero width.
     #[serde(default)]
     pub eval_blinding_cols: usize,
 }
 
-/// Text formats omit the multi-chunk and hiding-randomness fields when they
+/// Text formats omit the multi-chunk and evaluation blinding fields when they
 /// are unset, so clear single-chunk JSON catalog rows keep their bytes. Binary
 /// formats such as postcard carry no field names and cannot skip a field the
 /// decoder still reads, so they always carry them.

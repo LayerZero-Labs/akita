@@ -151,10 +151,11 @@ fn transpose_point_matches_second_tile_at_nu_z_22() {
 }
 
 #[test]
-fn transpose_supports_other_fields() {
-    use jolt_field::Prime64Offset59 as G;
+fn transpose_supports_q64_and_ext2_fields() {
+    use jolt_field::{Ext2, Prime64Offset59 as G};
+    type G2 = Ext2<G>;
 
-    let plan = ProjectionPlan::select(10, 1u128 << 50, 1000, 40).unwrap();
+    let plan = ProjectionPlan::select_for_modulus(Q64_MODULUS, 10, 1u128 << 50, 1000, 40).unwrap();
     let seed = [0x39; 32];
     let projection = Projection::sample(plan, seed);
     let lambda: Vec<_> = (1..=plan.num_outputs())
@@ -175,6 +176,70 @@ fn transpose_supports_other_fields() {
         projection.eval_transpose_at_point(&lambda, &r).unwrap(),
         expected
     );
+
+    let lambda_ext: Vec<_> = (1..=plan.num_outputs() as u64)
+        .map(|i| G2::new(G::from_u64(i), G::from_u64(i * 3 + 1)))
+        .collect();
+    let r_ext: Vec<_> = (2..12)
+        .map(|i| G2::new(G::from_u64(i), G::from_u64(i + 5)))
+        .collect();
+    let mut slab_ext = vec![G2::zero(); plan.domain_len()];
+    eval_transpose_slab(&plan, seed, &lambda_ext, 0, &mut slab_ext).unwrap();
+    let expected_ext = mle_eval_le_reference(&slab_ext, &r_ext);
+    assert_eq!(
+        eval_transpose_at_point(&plan, seed, &lambda_ext, &r_ext).unwrap(),
+        expected_ext
+    );
+    assert_eq!(
+        projection
+            .eval_transpose_at_point(&lambda_ext, &r_ext)
+            .unwrap(),
+        expected_ext
+    );
+}
+
+#[test]
+fn transpose_rejects_mismatched_field_modulus() {
+    use jolt_field::{Ext2, Prime64Offset59};
+
+    fn check_paths<G: Field + 'static>(plan: ProjectionPlan) {
+        let seed = [0x42; 32];
+        let projection = Projection::sample(plan, seed);
+        let lambda = vec![G::one(); plan.num_outputs()];
+        let r = vec![G::one(); plan.nu_z() as usize];
+        let mut slab = [G::zero(); 8];
+        assert!(matches!(
+            eval_transpose_at_point(&plan, seed, &lambda, &r),
+            Err(AkitaError::InvalidSetup(_))
+        ));
+        assert!(matches!(
+            projection.eval_transpose_at_point(&lambda, &r),
+            Err(AkitaError::InvalidSetup(_))
+        ));
+        assert!(matches!(
+            eval_transpose_slab(&plan, seed, &lambda, 0, &mut slab),
+            Err(AkitaError::InvalidSetup(_))
+        ));
+        assert!(matches!(
+            PreparedTranspose::new(&projection, &lambda),
+            Err(AkitaError::InvalidSetup(_))
+        ));
+        assert!(matches!(
+            TransposeEvaluator::new(projection, &lambda),
+            Err(AkitaError::InvalidSetup(_))
+        ));
+        assert!(matches!(
+            TransposeEvaluator::from_seed(plan, seed, &lambda),
+            Err(AkitaError::InvalidSetup(_))
+        ));
+    }
+
+    let q128_plan = ProjectionPlan::select(10, 1u128 << 50, 1000, 40).unwrap();
+    let q64_plan =
+        ProjectionPlan::select_for_modulus(Q64_MODULUS, 10, 1u128 << 50, 1000, 40).unwrap();
+    check_paths::<Prime64Offset59>(q128_plan);
+    check_paths::<Ext2<Prime64Offset59>>(q128_plan);
+    check_paths::<F>(q64_plan);
 }
 
 #[test]

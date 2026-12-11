@@ -154,8 +154,9 @@ pub(super) fn accum_selector_field_rows<F: Field>(
     }
 }
 
-/// Reduce the independent limb sums from at most 64 selector rows. Prime128
-/// uses four little-endian limbs, and Q64 uses two per base-field coefficient.
+/// Reduce the independent limb sums. The widest certified layer uses 128
+/// selector rows. Prime128 uses four little-endian limbs, and Q64 uses two per
+/// base-field coefficient.
 pub(super) fn reduce_limbs<F: Field + 'static>(sums: &[[u64; 4]], dst: &mut [F]) {
     let pair = |lo, hi| u128::from(lo) + (u128::from(hi) << 32);
     if TypeId::of::<F>() == TypeId::of::<Prime64Offset59>() {
@@ -203,7 +204,7 @@ mod tests {
     use crate::kernels::portable;
     use crate::plan::{ProjectionPlan, Q128_MODULUS, Q64_MODULUS};
     use crate::{eval_transpose_at_point, Projection};
-    use jolt_field::{CanonicalEncoding, Prime31Offset19, Zero};
+    use jolt_field::{CanonicalEncoding, FpExt4, Prime31Offset19, Zero};
 
     #[test]
     fn production_field_uses_limb_luts_for_full_width_canonical_weights() {
@@ -312,9 +313,10 @@ mod tests {
 
     #[test]
     fn wide_generic_field_stream_matches_sampled_and_dense_column() {
-        type F = Prime31Offset19;
-        let plan = ProjectionPlan::select(24, 1u128 << 50, 1000, 40).unwrap();
-        assert_eq!(plan.radices()[0], 4096);
+        type F = FpExt4<Prime64Offset59>;
+        let plan = ProjectionPlan::select_for_modulus(Q64_MODULUS, 24, 300_000, 512, 40).unwrap();
+        assert!(plan.radices()[0] >= 4096);
+        assert!(matches!(SelectorLuts::<F>::new(), SelectorLuts::Field(_)));
         let seed = [0x57; 32];
         let projection = Projection::sample(plan, seed);
         let index = 0x76_b5db;

@@ -62,7 +62,7 @@ pub struct DigitAlphabet {
     pub log_basis: u32,
 }
 
-/// Fewest whole randomness ring columns whose entropy is at least
+/// Fewest whole blinding ring columns whose entropy is at least
 /// `(image.rows * image.ring_dim + image.hidden.coefficients()) * ceil(log₂ q)
 /// + 2λ + 8` bits.
 ///
