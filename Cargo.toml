@@ -9,10 +9,10 @@ members = [
   "crates/akita-pcs",
   "crates/akita-serialization",
   "crates/akita-setup",
-  "crates/akita-sumcheck",
   "crates/akita-transcript",
   "crates/akita-types",
   "crates/akita-params",
+  "crates/akita-projection",
   "crates/akita-verifier",
   "crates/akita-prover",
   "crates/akita-planner",
@@ -33,6 +33,7 @@ resolver = "2"
 rust-version = "1.99.1"
 
 [workspace.dependencies]
+jolt-sumcheck = { version = "=0.1.0", git = "https://github.com/a16z/jolt", rev = "e81e51a9a784528cafac5e177839c81c947fe582", default-features = false }
 akita-constant-time = { version = "0.1.0", path = "crates/akita-constant-time" }
 rayon = "1.10"
 tracing = "0.1"

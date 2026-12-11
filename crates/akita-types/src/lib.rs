@@ -13,8 +13,13 @@ pub mod setup_contribution;
 mod stage1_sites;
 mod stage2_sites;
 mod stage3_sites;
+mod stage_checks;
 mod subring_coefficient_packing;
+pub mod sumcheck;
 pub mod trace_weight;
+pub use akita_transcript::{
+    field_digest, receive_field_digest, send_field_digest, FIELD_DIGEST_BYTES,
+};
 mod transcript_grinding;
 pub use eor_sites::{eor_final_claims, eor_prefix, EorPrefix, EOR_SUMCHECK_INVOCATION};
 pub use extension_opening_reduction::{
@@ -43,7 +48,7 @@ pub use ntt_cache::{
     unselectable_crt_profile_error, view_riscv64_scalar_q128_cache, CrtNttProfile, NttCacheKey,
     NttCacheMode, NttPrefixRequirement, NttTransformDomain, PreparedNttCache,
     PreparedNttTailPairView, PreparedVerifierNttCacheBinding, PreparedVerifierNttCacheMetadata,
-    ProtocolCrtNttParams, PREPARED_VERIFIER_NTT_CACHE_MAX_BYTES,
+    PreparedWindow, ProtocolCrtNttParams, PREPARED_VERIFIER_NTT_CACHE_MAX_BYTES,
 };
 pub use proof::{
     assemble_compressed_relation_rhs, assemble_relation_rhs, build_compression_relation_weights,
@@ -95,8 +100,16 @@ pub use setup_contribution::{
 pub use stage1_sites::{stage1_child_claims, stage1_range_image};
 pub use stage2_sites::stage2_w_eval;
 pub use stage3_sites::{stage3_claim, stage3_prefix_eval, stage3_public_slot};
+pub use stage_checks::{check_range_leaf, check_stage2_oracle, RangeLeaf, Stage2OracleWeights};
 pub use subring_coefficient_packing::{
     PreparedSubringCoefficientPackingPoint, SubringCoefficientPackingTables,
+};
+pub use sumcheck::{
+    uniform_sumcheck_shape, verifier_sumcheck_error, verify_eq_factored_sumcheck,
+    verify_eq_factored_sumcheck_rounds, verify_sumcheck, verify_sumcheck_rounds,
+    EqFactoredSumcheckProof, EqFactoredSumcheckProofShape, SumcheckInstanceVerifier, SumcheckProof,
+    SumcheckProofShape, SumcheckProverChannel, SumcheckRole, SumcheckRoundResult, SumcheckShape,
+    SumcheckVerifierChannel, MAX_SUMCHECK_DEGREE, MAX_SUMCHECK_ROUNDS,
 };
 pub use trace_weight::{
     ensure_trace_stage2_supported, prepare_evaluation_trace_group_parameters,
@@ -129,3 +142,5 @@ pub use setup_contribution::{
     PreparedCoefficientFunctional, ReducedRoleCoefficientState, SetupIndexWeightMle,
 };
 pub mod setup_claims;
+pub mod zk;
+pub use zk::{CompressedImage, ImageCompression, ImageCompressor};

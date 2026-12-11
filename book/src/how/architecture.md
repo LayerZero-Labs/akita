@@ -17,7 +17,7 @@ orchestration lives in `akita-pcs`.
 | `akita-algebra` | Modules, vectors, NTTs, cyclotomic rings, sparse challenges, polynomials |
 | `akita-transcript` | Spongefish-backed Fiat-Shamir transcript, descriptor preamble, logging checks |
 | `akita-challenges` | Fiat-Shamir challenge sampling helpers |
-| `akita-sumcheck` | Sumcheck proofs, drivers, compact folding, batching, accumulation |
+| `jolt-sumcheck` (external) | Shared single-instance sumcheck verifier traversal and shapes (`visit_single_rounds`, `SingleReduction`, `SumcheckShape`) |
 | `akita-params` | Parameter geometry, sizing, SIS tables, schedules, compression plans, witness layout, dispatch, and grinding plans |
 | `akita-types` | Proof, setup, and claim wire values, shared protocol math, and native transcript replay |
 | `akita-planner` | `Cfg`-free offline schedule search and artifact emission |

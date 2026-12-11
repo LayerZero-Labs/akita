@@ -21,6 +21,7 @@ mod setup_mode;
 pub use setup_mode::SetupMode;
 pub mod signed_digit;
 pub mod sis;
+pub mod sumcheck;
 pub mod tail_golomb_rice_low_bits;
 mod transcript_grinding;
 #[path = "transcript_grinding/plan.rs"]
@@ -57,18 +58,19 @@ pub use layout::{
     terminal_response_planner_bytes, terminal_sent_blocks,
     try_extension_opening_reduction_level_bytes, validate_role_dims, validate_schedule_ring_dims,
     validate_setup_prefix_domain, verifier_setup_matrix_capacity_for_schedule,
-    witness_commitment_domain_len, BasisMode, BlockGeometry, CommitmentRingDims,
+    witness_commitment_domain_len, AjtaiLevelShape, BasisMode, BlockGeometry, CommitmentRingDims,
     CommitmentSetupMatrixShape, CommittedGroupParams, CompressionRelationAddressGeometry,
     DigitRangePlan, FlatBooleanDomain, FlatMatrix, GadgetDigits, GroupOpenPhaseParams,
-    GroupOpeningPlan, InnerRoleParams, NttPrefixRequirement, OpenRoleParams, OpeningClaimsLayout,
-    OpeningMethod, OuterRoleParams, PolynomialGroupLayout, PrecommittedGroupAdmissionPolicy,
-    RelationAddressGeometry, RelationGroupRows, RelationRhsLayout, RelationRowFamily,
-    RelationRowGeometry, RelationWitnessGeometry, RingMatrixView, RingOpeningPoint, RingRole,
-    RoleParams, SetupMatrixCapacity, SetupPrefixSlotId, SetupProjectionGeometry, Stage1StageShape,
-    SubringCoefficientPackingGeometry, TailSegmentGroupLayout, TailSegmentLayout,
-    TerminalResponseShape, EXTENSION_OPENING_REDUCTION_DEGREE, MAX_FOLD_LEVELS,
-    MIN_A_ROLE_FOLD_CHALLENGE_RING_D, SETUP_PREFIX_CONTENT_TAG, SETUP_SUMCHECK_DEGREE,
-    SUPPORTED_CHALLENGE_RING_DIMS, SUPPORTED_COMMITMENT_RING_DIMS, TERMINAL_BLOCK_DIGEST_BYTES,
+    GroupOpeningPlan, InnerRoleParams, MatrixWindow, NttPrefixRequirement, OpenRoleParams,
+    OpeningClaimsLayout, OpeningMethod, OuterRoleParams, PolynomialGroupLayout,
+    PrecommittedGroupAdmissionPolicy, RelationAddressGeometry, RelationGroupRows,
+    RelationRhsLayout, RelationRowFamily, RelationRowGeometry, RelationWitnessGeometry,
+    RingMatrixView, RingOpeningPoint, RingRole, RoleParams, SetupMatrixCapacity, SetupPrefixSlotId,
+    SetupProjectionGeometry, Stage1StageShape, SubringCoefficientPackingGeometry,
+    TailSegmentGroupLayout, TailSegmentLayout, TerminalResponseShape,
+    EXTENSION_OPENING_REDUCTION_DEGREE, MAX_FOLD_LEVELS, MIN_A_ROLE_FOLD_CHALLENGE_RING_D,
+    SETUP_PREFIX_CONTENT_TAG, SETUP_SUMCHECK_DEGREE, SUPPORTED_CHALLENGE_RING_DIMS,
+    SUPPORTED_COMMITMENT_RING_DIMS, TERMINAL_BLOCK_DIGEST_BYTES,
 };
 pub use proof_size::{nonterminal_level_layout, NonterminalLevelLayout};
 pub use ring_relation_mode::{RelationCandidateTopology, RingRelationMode, RingRelationPhase};
@@ -87,10 +89,16 @@ pub use signed_digit::{
     MIN_SIGNED_DIGIT_LOG_BASIS,
 };
 pub use sis::{
-    InnerCommitMatrixParams, InnerCommitSecurityRoute, OpenCommitMatrixParams,
-    OuterCommitMatrixParams, PhysicalL2NormProofShape, ScalarCutoff, SisL2TableDigest,
-    SisL2TableKey, SisMatrixRole, SisModulusProfileId, SisRoleCell, SisSecurityPolicyId,
-    SisTableDigest, SisTableKey, DEFAULT_SIS_SECURITY_POLICY,
+    sigma_binding_min_rank_for_digits, sigma_binding_radius, InnerCommitMatrixParams,
+    InnerCommitSecurityRoute, OpenCommitMatrixParams, OuterCommitMatrixParams,
+    PhysicalL2NormProofShape, ScalarCutoff, SisL2TableDigest, SisL2TableKey, SisMatrixRole,
+    SisModulusProfileId, SisRoleCell, SisSecurityPolicyId, SisTableDigest, SisTableKey,
+    DEFAULT_SIS_SECURITY_POLICY, SIGMA_BINDING_TABLE_DIGEST_D7, SIGMA_BINDING_TABLE_DIGEST_D8,
+    SIGMA_CHALLENGE_L1_NORM, SIGMA_RESPONSE_LOG_BASIS,
+};
+pub use sumcheck::{
+    try_alloc_sumcheck_vec, uniform_sumcheck_shape, EqFactoredSumcheckProofShape, SumcheckBuffers,
+    SumcheckProofShape, SumcheckShape, MAX_SUMCHECK_DEGREE, MAX_SUMCHECK_ROUNDS,
 };
 pub use tail_golomb_rice_low_bits::{rice_low_bits_for_cap, wire_rice_low_bits};
 pub use transcript_grinding::{
@@ -114,6 +122,7 @@ pub use witness::{
     WitnessLayout, WitnessQuotientRowLayout, WitnessRandomnessLayout, WitnessTailShape,
     WitnessUnitLayout, MAX_WITNESS_CHUNKS,
 };
+pub use zk::*;
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_fixtures;

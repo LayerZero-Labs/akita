@@ -203,8 +203,7 @@ impl<'a, E: Field> SplitEqualitySuffixMass<'a, E> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use akita_algebra::eq_poly::EqPolynomial;
-    use akita_algebra::split_eq::GruenSplitEq;
+    use akita_algebra::{eq_evals, gruen_split_eq};
     use jolt_field::{Prime128Offset275, Ring, Zero};
 
     type F = Prime128Offset275;
@@ -320,8 +319,8 @@ mod tests {
             F::from_u64(5),
             F::from_u64(7),
         ];
-        let first = EqPolynomial::evals(&point[..2]).unwrap();
-        let second = EqPolynomial::evals(&point[2..]).unwrap();
+        let first = eq_evals(&point[..2]).unwrap();
+        let second = eq_evals(&point[2..]).unwrap();
         let suffix = SplitEqualitySuffixMass::new(&first, &second).unwrap();
         let dense = (0..first.len() * second.len())
             .map(|pair_index| first[pair_index % first.len()] * second[pair_index / first.len()])
@@ -344,9 +343,9 @@ mod tests {
             F::from_u64(7),
             F::from_u64(11),
         ];
-        let mut split_eq = GruenSplitEq::new(&point).unwrap();
+        let mut split_eq = gruen_split_eq(&point, None).unwrap();
         for round in 0..point.len() {
-            let (first, second) = split_eq.remaining_eq_tables();
+            let (first, second) = (split_eq.e_in_current(), split_eq.e_out_current());
             let suffix = SplitEqualitySuffixMass::new(first, second).unwrap();
             let dense = (0..first.len() * second.len())
                 .map(|pair_index| {
@@ -360,7 +359,10 @@ mod tests {
                     .fold(F::zero(), |sum, value| sum + value);
                 assert_eq!(suffix.weight_from(first_implicit_pair).unwrap(), expected);
             }
-            split_eq.bind(F::from_u64(round as u64 + 13));
+            split_eq
+                .round_mut()
+                .unwrap()
+                .bind(F::from_u64(round as u64 + 13));
         }
     }
 }

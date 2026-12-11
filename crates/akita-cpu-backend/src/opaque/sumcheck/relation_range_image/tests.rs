@@ -5,7 +5,7 @@ mod trace_prefix;
 
 use super::*;
 use crate::opaque::pad_compact_witness;
-use akita_algebra::eq_poly::EqPolynomial;
+use akita_algebra::eq_evals;
 use jolt_field::{One, Prime128Offset275};
 use jolt_poly::UnivariatePoly;
 
@@ -56,7 +56,7 @@ fn direct_relation_range_image_evaluation(
             params.coefficient_bits,
         )
     };
-    let equality_weights = EqPolynomial::evals(params.stage1_point).unwrap();
+    let equality_weights = eq_evals(params.stage1_point).unwrap();
     assert_eq!(equality_weights.len(), padded.len());
 
     let mut range_image = F::zero();
@@ -367,11 +367,11 @@ fn relation_round_reference(
 }
 
 fn virtual_round_reference(
-    split_eq: &GruenSplitEq<F>,
+    split_eq: &GruenSplitEqPolynomial<F>,
     compact_witness: &[i8],
 ) -> UnivariatePoly<F> {
     let half = compact_witness.len() / 2;
-    let (e_first, e_second) = split_eq.remaining_eq_tables();
+    let (e_first, e_second) = (split_eq.e_in_current(), split_eq.e_out_current());
     let num_first = e_first.len();
     let first_bits = num_first.trailing_zeros();
     let mut evals = [F::zero(); 3];
@@ -388,7 +388,10 @@ fn virtual_round_reference(
     }
     let mut polynomial = UnivariatePoly::from_evals(&evals);
     polynomial.trim_trailing_zeros();
-    split_eq.gruen_mul(&polynomial)
+    split_eq
+        .round()
+        .unwrap()
+        .gruen_mul(polynomial.coefficients())
 }
 
 fn materialize_compact_witness_reference(compact_witness: &[i8], r: F) -> Vec<F> {

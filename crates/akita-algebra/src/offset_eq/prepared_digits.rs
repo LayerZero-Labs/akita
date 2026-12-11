@@ -10,7 +10,7 @@
 use akita_error::{checked, AkitaError};
 
 use super::{AffineWeight, AffineWeightSource, OffsetEqWindow, MAX_COMPACT_STRIDE_TERMS};
-use crate::{eq_poly::EqPolynomial, Field};
+use crate::{eq_evals, Field};
 
 /// Widest prepared row; wider rows keep the general affine contraction.
 pub const MAX_PREPARED_STRIDE: usize = 512;
@@ -99,7 +99,7 @@ impl<F: Field, A: AffineWeight<F>> PreparedDigits<F, A> {
         if bits as usize > challenges.len() {
             return Ok(None);
         }
-        let equality = EqPolynomial::evals(&challenges[..bits as usize])?;
+        let equality = eq_evals(&challenges[..bits as usize])?;
         let mut tables = match low.first() {
             None => Tables::Unit {
                 no_carry: vec![F::zero(); width],

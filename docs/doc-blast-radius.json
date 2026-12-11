@@ -60,7 +60,7 @@
     {
       "id": "prover-protocol",
       "description": "Prove pipeline, folds, sumcheck stages",
-      "code": ["crates/akita-prover/src/protocol/**", "crates/akita-sumcheck/**"],
+      "code": ["crates/akita-prover/src/protocol/**", "crates/akita-prover/src/sumcheck/**", "crates/akita-types/src/sumcheck.rs"],
       "consider_updating": [
         "book/src/how/proving/**",
         "book/src/how/recursion.md",

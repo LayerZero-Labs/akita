@@ -20,7 +20,7 @@ struct Stage1EqSumcheck<
 }
 
 impl<F: Field + CanonicalEncoding, E: Field, B: crate::backend::OpaqueStage1Kernel<F, E>>
-    akita_sumcheck::EqFactoredSumcheckKernel<E> for Stage1EqSumcheck<'_, F, E, B>
+    crate::sumcheck::EqFactoredSumcheckKernel<E> for Stage1EqSumcheck<'_, F, E, B>
 {
     fn num_rounds(&self) -> usize {
         self.equality_point.len()
@@ -97,7 +97,7 @@ struct Stage1StandardSumcheck<
 }
 
 impl<F: Field + CanonicalEncoding, E: Field, B: crate::backend::OpaqueStage1Kernel<F, E>>
-    akita_sumcheck::SumcheckKernel<E> for Stage1StandardSumcheck<'_, F, E, B>
+    crate::sumcheck::SumcheckKernel<E> for Stage1StandardSumcheck<'_, F, E, B>
 {
     fn num_rounds(&self) -> usize {
         self.rounds
@@ -244,10 +244,11 @@ where
             level,
             stage,
         );
-        let (challenges, _output_claim) = akita_sumcheck::prove_eq_factored_sumcheck::<F, E, _, _>(
+        let (challenges, _output_claim) = crate::sumcheck::prove_eq_factored_sumcheck::<F, E, _, _>(
             &mut kernel,
+            &equality_coordinates,
             &mut channel,
-            akita_sumcheck::SumcheckShape::new(rounds, shape.sumcheck_proof.1)?,
+            crate::sumcheck::SumcheckShape::new(rounds, shape.sumcheck_proof.1)?,
             0,
         )?;
         let crate::backend::Stage1PublicTransition::ProductChildClaims(mut child_claims) =
@@ -358,10 +359,10 @@ where
             level,
             0,
         );
-        let (point, output_claim) = akita_sumcheck::prove_sumcheck::<F, E, _, _>(
+        let (point, output_claim) = crate::sumcheck::prove_sumcheck::<F, E, _, _>(
             &mut kernel,
             &mut channel,
-            akita_sumcheck::SumcheckShape::new(rounds, plan.digit_range_plan().leaf_degree() + 1)?,
+            crate::sumcheck::SumcheckShape::new(rounds, plan.digit_range_plan().leaf_degree() + 1)?,
             0,
         )?;
         claim = output_claim;
@@ -409,10 +410,11 @@ where
             level,
             stage,
         );
-        let (point, output_claim) = akita_sumcheck::prove_eq_factored_sumcheck::<F, E, _, _>(
+        let (point, output_claim) = crate::sumcheck::prove_eq_factored_sumcheck::<F, E, _, _>(
             &mut kernel,
+            &equality_coordinates,
             &mut channel,
-            akita_sumcheck::SumcheckShape::new(rounds, plan.digit_range_plan().leaf_degree())?,
+            crate::sumcheck::SumcheckShape::new(rounds, plan.digit_range_plan().leaf_degree())?,
             0,
         )?;
         claim = output_claim;
@@ -594,10 +596,10 @@ where
         level,
         0,
     );
-    let (sumcheck_challenges, claim) = akita_sumcheck::prove_sumcheck::<F, E, _, _>(
+    let (sumcheck_challenges, claim) = crate::sumcheck::prove_sumcheck::<F, E, _, _>(
         &mut kernel,
         &mut channel,
-        akita_sumcheck::SumcheckShape::new(num_rounds, 3)?,
+        crate::sumcheck::SumcheckShape::new(num_rounds, 3)?,
         0,
     )?;
     let final_output =
@@ -808,10 +810,10 @@ where
         level,
         0,
     );
-    let (setup_prefix_point, _) = akita_sumcheck::prove_sumcheck::<F, E, _, _>(
+    let (setup_prefix_point, _) = crate::sumcheck::prove_sumcheck::<F, E, _, _>(
         &mut kernel,
         &mut channel,
-        akita_sumcheck::SumcheckShape::new(rounds, akita_params::SETUP_SUMCHECK_DEGREE)?,
+        crate::sumcheck::SumcheckShape::new(rounds, akita_params::SETUP_SUMCHECK_DEGREE)?,
         0,
     )?;
     let setup_prefix_eval = backend.finish_stage3(stage3)?;
@@ -837,7 +839,7 @@ pub(super) struct Stage3Sumcheck<
 }
 
 impl<F: Field, E: Field, B: crate::backend::OpaqueStage3Kernel<F, E>>
-    akita_sumcheck::SumcheckKernel<E> for Stage3Sumcheck<'_, F, E, B>
+    crate::sumcheck::SumcheckKernel<E> for Stage3Sumcheck<'_, F, E, B>
 {
     fn num_rounds(&self) -> usize {
         self.rounds
@@ -885,7 +887,7 @@ struct Stage2Sumcheck<
     field: std::marker::PhantomData<F>,
 }
 impl<F: Field + CanonicalEncoding, E: Field, B: crate::backend::OpaqueStage2Kernel<F, E>>
-    akita_sumcheck::SumcheckKernel<E> for Stage2Sumcheck<'_, F, E, B>
+    crate::sumcheck::SumcheckKernel<E> for Stage2Sumcheck<'_, F, E, B>
 {
     fn num_rounds(&self) -> usize {
         self.rounds
