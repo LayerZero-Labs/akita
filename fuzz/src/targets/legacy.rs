@@ -3,12 +3,12 @@
 
 use akita_error::AkitaError;
 use akita_serialization::{AkitaDeserialize, AkitaSerialize};
-use akita_sumcheck::{
-    verify_sumcheck_rounds, SumcheckRole, SumcheckShape, SumcheckVerifierChannel,
-};
 use akita_transcript::{
     ext_challenge, new_prover_channel, new_verifier_channel, public_bytes, ProtocolSiteId,
     VerifierChannel, SITE_FAMILY_SUMCHECK,
+};
+use akita_types::sumcheck::{
+    verify_sumcheck_rounds, SumcheckRole, SumcheckShape, SumcheckVerifierChannel,
 };
 use jolt_field::{CanonicalBytes, Prime128Offset275 as F, Ring};
 

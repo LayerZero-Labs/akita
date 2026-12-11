@@ -17,7 +17,7 @@ use crate::opaque::{
 use super::DecomposeFoldWitness;
 use crate::opaque::{RelationDQuotientWitness, RingRelationGroupWitness, RingRelationWitness};
 use crate::AkitaProverSetup;
-use akita_algebra::{poly::multilinear_eval, CyclotomicRing, EqPolynomial};
+use akita_algebra::{eq_evals_prefix, poly::multilinear_eval, CyclotomicRing};
 use akita_challenges::{Challenges, SparseChallenge, SparseChallengeConfig};
 use akita_params::{
     active_setup_field_len, CommitmentPayloadMode, CommittedGroupParams, CompressionWitnessSpan,
@@ -277,7 +277,7 @@ fn structured_reduced_evaluation(
     let row_count = params
         .relation_matrix_row_count(opening_batch.num_groups())
         .expect("relation rows");
-    let eq_tau1 = EqPolynomial::evals_prefix(&fixture.tau1, row_count)
+    let eq_tau1 = eq_evals_prefix(&fixture.tau1, row_count)
         .expect("row equality")
         .into();
     let group_params = params.group_params(opening_batch, 0).expect("group params");
