@@ -258,7 +258,7 @@ impl CommitmentSliceGeometry {
     /// Append `blinding_cols` blinding ring columns to every
     /// slice's physical B input, after its message columns.
     ///
-    /// Extension seam for outer blinding columns (akita#120). Zero
+    /// Extension seam: outer blinding columns (akita#120). Zero
     /// leaves the geometry, and every view cut from it, unchanged.
     ///
     /// # Errors

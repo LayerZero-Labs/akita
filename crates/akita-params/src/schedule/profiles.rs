@@ -95,9 +95,17 @@ pub struct GroupCommitPhaseParams {
     pub outer: crate::OuterRoleParams,
     /// Outer blinding ring columns appended to every B slice.
     ///
-    /// Extension seam (akita#120). Schedule and descriptor formats omit this
-    /// field. Decoded and planned profiles use zero blinding columns, so the
-    /// B matrix contains only the message columns.
+    /// Extension seam: outer blinding columns (akita#120). Schedule and
+    /// descriptor formats omit this field, and two decoders set it differently.
+    ///
+    /// - Clear schedule decoding skips the field and defaults it to zero.
+    ///   Decoded and planned profiles then use zero blinding columns, so the
+    ///   B matrix contains only the message columns.
+    /// - `CommittedGroup` decoding recovers the width as the physical B matrix
+    ///   width minus the message width, and rejects a B matrix narrower than
+    ///   the message width. The round-trip test
+    ///   `committed_group_round_trips_nonzero_blinding_cols_and_rejects_underflow`
+    ///   recovers a width of one.
     #[serde(skip)]
     pub blinding_cols: usize,
 }

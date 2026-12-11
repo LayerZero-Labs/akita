@@ -124,9 +124,9 @@ pub struct CommittedGroupParams {
     /// Evaluation blinding ring columns appended to the shared D matrix after
     /// every group's opening segment.
     ///
-    /// Extension seam (akita#120). Schedule formats omit this field. Decoded
-    /// and planned schedules use zero blinding columns, so the D matrix
-    /// contains only the opening columns.
+    /// Extension seam: evaluation blinding columns (akita#120). Schedule
+    /// formats omit this field. Decoded and planned schedules use zero
+    /// blinding columns, so the D matrix contains only the opening columns.
     #[serde(skip)]
     pub eval_blinding_cols: usize,
 }
