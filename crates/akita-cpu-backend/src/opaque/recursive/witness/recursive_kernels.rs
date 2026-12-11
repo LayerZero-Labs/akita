@@ -169,7 +169,7 @@ where
                 backend,
                 Some(prepared),
                 batch,
-                crate::opaque::SubringCoefficientPackingPlan { tables: &tables },
+                crate::opaque::SubringCoefficientPackingPlan { tables: &tables, secret: binding.scope_lease().is_zk_schedule() },
             )?;
         let [partials] = partials_by_claim.as_slice() else {
             return Err(AkitaError::Internal(
@@ -185,6 +185,7 @@ where
                 &[E::one()],
                 tables.live_block_weights(),
                 tables.tail_weights(),
+                partials.is_secret(),
             )?;
         return Ok(crate::opaque::prepared_opening::coefficient_packing(
             binding,

@@ -1,3 +1,4 @@
+use crate::opaque::opening_data::OpeningData;
 use akita_challenges::SparseChallenge;
 use akita_error::{checked, AkitaError};
 use akita_params::SubringCoefficientPackingGeometry;
@@ -249,6 +250,7 @@ pub(crate) fn coefficient_packing_scalar_opening<F, E>(
     claim_weights: &[E],
     block_weights: &[E],
     tail_weights: &[E],
+    secret: bool,
 ) -> Result<E, AkitaError>
 where
     F: Field,
@@ -283,7 +285,10 @@ where
     }
 
     let mut opening = E::zero();
-    let mut coordinates = zero_vec::<F>("extension coefficient", geometry.extension_degree())?;
+    let mut coordinates = OpeningData::coordinates(
+        zero_vec::<F>("extension coefficient", geometry.extension_degree())?,
+        secret,
+    );
     for (claim_index, (partial_coordinates, &claim_weight)) in partial_coordinates_by_claim
         .iter()
         .zip(claim_weights)
@@ -419,8 +424,8 @@ pub(crate) fn multiply_a_ring_by_subring_challenge<F: Field + Ring>(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CoefficientPackingFoldProduct<F: Field> {
     geometry: SubringCoefficientPackingGeometry,
-    reduced_base_field_coordinates: Vec<F>,
-    quotient_high_half_base_field_coordinates: Vec<F>,
+    reduced_base_field_coordinates: OpeningData<Vec<F>>,
+    quotient_high_half_base_field_coordinates: OpeningData<Vec<F>>,
 }
 
 impl<F: Field> CoefficientPackingFoldProduct<F> {
@@ -481,6 +486,7 @@ pub(crate) fn fold_coefficient_packing_partials<F: Field + Ring>(
     geometry: SubringCoefficientPackingGeometry,
     challenges: &[SparseChallenge],
     partial_coordinates: &[F],
+    secret: bool,
 ) -> Result<CoefficientPackingFoldProduct<F>, AkitaError> {
     for challenge in challenges {
         challenge.validate_dyn(geometry.challenge_subring_dimension())?;
@@ -495,11 +501,10 @@ pub(crate) fn fold_coefficient_packing_partials<F: Field + Ring>(
         partial_len,
     )?;
 
-    let mut reduced = zero_vec::<F>(
-        "reduced packing product",
-        geometry.partial_base_field_width(),
-    )?;
-    let mut quotient = zero_vec::<F>("packing quotient", geometry.partial_base_field_width())?;
+    let width = geometry.partial_base_field_width();
+    let mut reduced =
+        OpeningData::coordinates(zero_vec::<F>("reduced packing product", width)?, secret);
+    let mut quotient = OpeningData::coordinates(zero_vec::<F>("packing quotient", width)?, secret);
     let s = geometry.challenge_subring_dimension();
     for (term_index, challenge) in challenges.iter().enumerate() {
         let partial_offset = term_index

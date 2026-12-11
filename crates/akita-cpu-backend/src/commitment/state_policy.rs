@@ -690,6 +690,10 @@ impl<F: Field> InnerRelationStateMaterial<F> {
             .map_or(&[], |masks| masks.as_slice())
     }
 
+    pub(crate) const fn rows_are_secret(&self) -> bool {
+        matches!(self.rows, RetainedInnerRows::Secret(_))
+    }
+
     /// Validate and freeze rows exported for one exact commitment request.
     pub(crate) fn from_binding(
         binding: &CommitmentStateBinding,

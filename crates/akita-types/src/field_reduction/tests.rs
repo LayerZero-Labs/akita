@@ -835,6 +835,34 @@ fn psi_trace_inner_product_identity_fp_ext2() {
 }
 
 #[test]
+fn tensor_pack_partial_width_and_tail_match_psi_embedding() {
+    const D: usize = 64;
+    const K: usize = 4;
+    const WIDTH: usize = 3;
+    let digits: Vec<_> = (0..21 * WIDTH).map(|i| (i % 13) as i8 - 6).collect();
+    let packed = pack_tensor_base_lift_i8_digits::<D>(digits.iter().copied(), K, WIDTH).unwrap();
+    let params = SubfieldParams::<D, K>::new().unwrap();
+    assert_eq!(packed.len(), 2 * D);
+
+    for (input, ring) in digits.chunks(D / K * WIDTH).zip(packed.chunks_exact(D)) {
+        let mut coordinates = [AkitaF32::zero(); D];
+        for (slot, head) in coordinates
+            .chunks_exact_mut(K)
+            .zip(input.chunks_exact(WIDTH))
+        {
+            for (coordinate, &digit) in slot.iter_mut().zip(head) {
+                *coordinate = AkitaF32::from_i64(i64::from(digit));
+            }
+        }
+        let expected = psi_embed(params, &coordinates).unwrap();
+        assert!(ring
+            .iter()
+            .zip(expected.coefficients())
+            .all(|(&digit, &coefficient)| { AkitaF32::from_i64(i64::from(digit)) == coefficient }));
+    }
+}
+
+#[test]
 fn secret_tensor_pack_matches_clear_and_rejects_overflow() {
     let logical: Vec<i8> = (0..64).map(|i| ((i % 7) as i8) - 3).collect();
     for k in [1usize, 2, 4, 8] {

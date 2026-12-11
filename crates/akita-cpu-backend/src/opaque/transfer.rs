@@ -413,14 +413,9 @@ where
                 "export requires the pending committed successor in this scope".into(),
             ));
         }
-        material
-            .binding()
-            .validate_computation(&parent.for_level_operation(successor, parent.operation_id()))?;
-        if material.commitment_id() != Some(parent.operation_id()) {
-            return Err(AkitaError::InvalidInput(
-                "export witness and material are mispaired".into(),
-            ));
-        }
+        material.validate_committed_witness(
+            &parent.for_level_operation(successor, parent.operation_id()),
+        )?;
         let (schedule, _) = scope.proof_plan()?;
         if schedule.as_ref() != plan.schedule()
             || &self.prepared()?.expanded.descriptor != plan.setup()

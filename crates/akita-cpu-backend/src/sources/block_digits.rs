@@ -378,16 +378,24 @@ pub(crate) struct PackedDigits<'a> {
     pub(crate) num_rings: usize,
 }
 
+impl<F: Field, const D: usize> RingValues<F, D> for WipingRingDigit<D> {
+    fn coeff(&self, k: usize) -> F {
+        F::from_i8(self.row[k])
+    }
+}
+
 impl<F: Field, const D: usize> RingValueSource<F, D> for PackedDigits<'_> {
     type Values<'a>
-        = [i8; D]
+        = WipingRingDigit<D>
     where
         Self: 'a;
     fn num_rings(&self) -> usize {
         self.num_rings
     }
     fn values(&self, ring: usize) -> Result<Self::Values<'_>, AkitaError> {
-        self.digits.decode_array(ring * D)
+        let mut scratch = WipingRingDigit::zeroed(self.digits.is_secret());
+        self.digits.decode_range(ring * D, &mut scratch.row)?;
+        Ok(scratch)
     }
 }
 

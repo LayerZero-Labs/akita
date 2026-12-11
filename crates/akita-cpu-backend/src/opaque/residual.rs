@@ -7,6 +7,9 @@ use akita_prover::backend::{ResidualExportKernel, ResidualWitness};
 use jolt_field::{CanonicalEncoding, ExtField, Field};
 use zeroize::Zeroizing;
 
+#[cfg(test)]
+mod tests;
+
 impl<F, E> ResidualExportKernel<F, E> for crate::opaque::CpuBackend<F, E>
 where
     F: Field + CanonicalEncoding + akita_serialization::AkitaSerialize + 'static,
@@ -18,8 +21,22 @@ where
         material: &Self::CommitmentMaterialHandle,
         params: &CommittedGroupParams,
     ) -> Result<ResidualWitness, AkitaError> {
-        self.validate_binding(&witness.operation_binding())?;
+        let binding = witness.operation_binding();
+        self.validate_binding(&binding)?;
         self.validate_binding(&material.binding())?;
+        material.validate_committed_witness(&binding)?;
+        let level = binding.fold_level();
+        let schedule = binding.scope_lease().fold_schedule()?;
+        let successor = (level as usize)
+            .checked_sub(1)
+            .and_then(|index| schedule.recursive_folds.get(index));
+        if witness.phase != crate::opaque::WitnessPhase::ReadyInput(level)
+            || successor.is_none_or(|fold| &fold.params != params)
+        {
+            return Err(AkitaError::InvalidInput(
+                "residual export requires the admitted recursive successor".into(),
+            ));
+        }
         let profile = &params.own_group().profile;
         let ring_dim = profile.inner.matrix.ring_dimension();
         let n_a = profile.inner.matrix.output_rank();

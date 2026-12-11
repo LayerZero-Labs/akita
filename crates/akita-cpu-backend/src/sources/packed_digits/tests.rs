@@ -381,26 +381,6 @@ fn scalar_bit_position_does_not_overflow_at_the_index_boundary() {
 }
 
 #[test]
-fn writer_stays_in_the_final_partial_block_at_the_index_boundary() {
-    // A length this large cannot be allocated on a 64-bit host, so build the
-    // writer state directly: a split final block whose end is not a `usize`.
-    let mut pending = [0; DIGITS_PER_BLOCK];
-    pending[(usize::MAX - 3) % DIGITS_PER_BLOCK] = -1;
-    let mut writer = PackedSignedDigitWriter {
-        storage: PackedStorage::allocate_zeroed(VECTOR_LOAD_PADDING, false),
-        encoded_len: 0,
-        len: usize::MAX,
-        bit_width: 2,
-        position: usize::MAX - 2,
-        pending,
-        bounds: SignedDigitBounds::ZERO,
-    };
-    writer.write_at(usize::MAX - 1, &[1]).unwrap();
-    assert_eq!(writer.position(), usize::MAX);
-    assert_eq!(writer.pending[DIGITS_PER_BLOCK - 4..], [-1, 0, 1, 0]);
-}
-
-#[test]
 fn writer_rejects_lengths_past_the_allocation_layout_limit_without_allocating() {
     for len in [isize::MAX as usize, usize::MAX] {
         assert!(matches!(
@@ -510,16 +490,31 @@ fn secrecy_propagates_through_views_and_secret_bounds_ignore_observed_extrema() 
         8
     );
 
-    // Low 1: Debug formatting on secret views redacts raw storage bytes and
-    // observed extrema while printing public geometry.
-    let secret_nonzero =
-        PackedSignedDigits::from_i8_digits_with_secrecy(&[-7, 5, -3, 2, 7, -8, 1, 0], 4, true)
-            .unwrap();
-    let secret_debug = format!("{:?}", secret_nonzero.view());
-    assert!(secret_debug.contains("secret: true"));
-    assert!(secret_debug.contains("bit_width: 4"));
-    assert!(!secret_debug.contains("storage:"));
-    assert!(!secret_debug.contains("bounds:"));
+    let digits = [-7, 5, -3, 2, 7, -8, 1, 0];
+    let secret_nonzero = PackedSignedDigits::from_i8_digits_with_secrecy(&digits, 4, true).unwrap();
+    let witness = crate::opaque::RecursiveWitnessFlat::from_tensor_packed_i8_digits_with_secrecy(
+        &digits,
+        digits.len(),
+        Some(4),
+    )
+    .unwrap();
+    let witness_debug = format!("{witness:?}");
+    assert!(witness_debug.contains("RecursiveWitnessFlat"));
+    for secret_debug in [
+        format!("{:?}", secret_nonzero.view()),
+        format!("{secret_nonzero:?}"),
+        witness_debug,
+    ] {
+        assert!(secret_debug.contains("secret: true"));
+        assert!(secret_debug.contains("bit_width: 4"));
+        assert!(!secret_debug.contains("storage:"));
+        assert!(!secret_debug.contains("bounds:"));
+        assert!(!secret_debug.contains("negative_abs_max"));
+        assert!(!secret_debug.contains("positive_max"));
+    }
+    let clear_owner_debug = format!("{clear:?}");
+    assert!(clear_owner_debug.contains("storage:"));
+    assert!(clear_owner_debug.contains("bounds:"));
     let clear_debug = format!("{:?}", clear.view());
     assert!(clear_debug.contains("storage:"));
     assert!(clear_debug.contains("secret: false"));

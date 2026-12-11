@@ -780,13 +780,14 @@ fn mixed_basis_hiding_b_commit_replay_and_cyclic_quotient_match_oracle() {
                         let inner_typed = inner_mat.rows()[0].as_ring_slice::<D_A>().unwrap();
                         let inner_blocks: Vec<&_> =
                             inner_typed.chunks_exact(mixed_plan.inner().n_a).collect();
-                        let msg_digits =
-                            crate::kernels::linear::decompose_commit_blocks_into::<F, D_A, D_B>(
-                                &inner_blocks,
-                                outer_num_digits,
-                                OUTER_LOG_BASIS,
-                            )
-                            .unwrap();
+                        let msg_digits = crate::kernels::linear::decompose_commit_blocks_into::<
+                            F,
+                            D_A,
+                            D_B,
+                        >(
+                            &inner_blocks, outer_num_digits, OUTER_LOG_BASIS, true
+                        )
+                        .unwrap();
                         let mask_planes =
                             crate::arithmetic::randomness_planes::<D_B>(&endpoint_digits).unwrap();
                         let mut slices = Vec::new();

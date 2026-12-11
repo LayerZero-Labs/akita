@@ -75,6 +75,19 @@ impl<F: Field> CpuCommitmentMaterialHandle<F> {
         self.commitment_id
     }
 
+    pub(crate) fn validate_committed_witness(
+        &self,
+        binding: &crate::opaque::OperationBinding,
+    ) -> Result<(), AkitaError> {
+        self.binding.validate_computation(binding)?;
+        if self.commitment_id != Some(binding.operation_id()) {
+            return Err(AkitaError::InvalidInput(
+                "witness and commitment material are mispaired".into(),
+            ));
+        }
+        Ok(())
+    }
+
     pub(crate) fn binding(&self) -> crate::opaque::OperationBinding {
         self.binding.clone()
     }
@@ -247,6 +260,10 @@ impl<F: Field> OpaqueInnerRelationState<F> {
 
     pub(crate) fn rows(&self) -> &[RingVec<F>] {
         self.material.rows()
+    }
+
+    pub(crate) const fn rows_are_secret(&self) -> bool {
+        self.material.rows_are_secret()
     }
 
     /// Slice-major B hiding randomness of the consumed commitment.
