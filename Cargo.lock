@@ -193,6 +193,7 @@ version = "0.1.0"
 dependencies = [
  "akita-error",
  "jolt-field",
+ "rand_chacha 0.3.1",
  "rayon",
  "serde",
  "shake",

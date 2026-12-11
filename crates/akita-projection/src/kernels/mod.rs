@@ -9,6 +9,7 @@
 pub(crate) mod avx2;
 #[cfg(all(feature = "simd", target_arch = "x86_64"))]
 pub(crate) mod avx512;
+pub mod chacha;
 #[cfg(all(feature = "simd", target_arch = "aarch64"))]
 pub(crate) mod neon;
 pub(crate) mod portable;

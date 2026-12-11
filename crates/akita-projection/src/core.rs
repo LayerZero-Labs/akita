@@ -1,10 +1,10 @@
 //! Deterministic ternary core sampling and selector decoding.
 //!
-//! Each core `layer` of a [`Projection`] is deterministically expanded from a
-//! 32-byte seed using SHAKE128 with explicit domain separation:
+//! Each core layer of a [`Projection`] takes its ChaCha12 key from the first
+//! 32 bytes of SHAKE128 over:
 //!
 //! ```text
-//! "akita.projection.core.v1"
+//! "akita.projection.core.v2"
 //!   || seed (32 bytes)
 //!   || u64le(layer)
 //!   || u64le(groups)
@@ -13,19 +13,29 @@
 //!   || u64le(radix)
 //! ```
 //!
-//! The resulting selector bytes are laid out `[group][block][input][address]`
-//! with `blocks = ceil(c_out / 4)` bytes per `(group, input, address)`. Each
-//! selector byte encodes four i.i.d. balanced ternary coefficients via
+//! The stream uses a zero nonce and a 64-bit block counter starting at zero.
+//! Selector bytes are laid out `[group][block][input][address]` with
+//! `blocks = ceil(c_out / 4)` bytes per `(group, input, address)`. A uniform
+//! selector byte encodes four independent balanced ternary coefficients via
 //! `coeff(j) = bit(2j) - bit(2j + 1) ∈ {-1, 0, +1}` (`P(+1) = P(-1) = 1/4`,
 //! `P(0) = 1/2`). Unused lanes in the final partial block are ignored.
 
+use crate::kernels::{
+    chacha::{fill_at, ChaChaScratch},
+    Backend,
+};
+#[cfg(feature = "parallel")]
+use rayon::prelude::*;
 use shake::digest::{ExtendableOutput, Update, XofReader};
-use shake::{Shake128, Shake128Reader};
+use shake::Shake128;
 
 use crate::plan::ProjectionPlan;
 
 /// Domain-separation prefix for deterministic ternary core expansion.
-pub const CORE_DOMAIN_TAG: &[u8] = b"akita.projection.core.v1";
+pub const CORE_DOMAIN_TAG: &[u8] = b"akita.projection.core.v2";
+
+/// Number of ChaCha rounds used to expand a projection layer key.
+pub const PROJECTION_CHACHA_ROUNDS: usize = 12;
 
 /// Decode ternary coefficient `j ∈ 0..4` from a selector byte:
 /// `bit(2j) - bit(2j + 1) ∈ {-1, 0, +1}`.
@@ -73,7 +83,7 @@ pub struct TernaryCore {
 }
 
 impl TernaryCore {
-    /// Sample core `layer` deterministically from `seed` via SHAKE128.
+    /// Sample core `layer` deterministically from its SHAKE128-derived key.
     #[must_use]
     pub fn sample(
         seed: &[u8; 32],
@@ -86,7 +96,32 @@ impl TernaryCore {
         let blocks = c_out.div_ceil(4);
         let len = groups * blocks * c_in * radix;
         let mut bytes = vec![0u8; len];
-        Self::xof(seed, layer, groups, c_out, c_in, radix).read(&mut bytes);
+        let key = Self::layer_key(seed, layer, groups, c_out, c_in, radix);
+        let backend = Backend::best_available();
+        #[cfg(feature = "parallel")]
+        {
+            const CHUNK_BYTES: usize = 64 * 1024;
+            bytes
+                .par_chunks_mut(CHUNK_BYTES)
+                .enumerate()
+                .for_each(|(i, dst)| {
+                    fill_at::<PROJECTION_CHACHA_ROUNDS>(
+                        backend,
+                        &key,
+                        (i * CHUNK_BYTES) as u64,
+                        dst,
+                        &mut ChaChaScratch::default(),
+                    );
+                });
+        }
+        #[cfg(not(feature = "parallel"))]
+        fill_at::<PROJECTION_CHACHA_ROUNDS>(
+            backend,
+            &key,
+            0,
+            &mut bytes,
+            &mut ChaChaScratch::default(),
+        );
         Self {
             groups,
             c_out,
@@ -96,23 +131,25 @@ impl TernaryCore {
         }
     }
 
-    /// Start the SHAKE128 stream of selector bytes in
-    /// `[group][block][input][address]` order for the given core dimensions.
-    pub fn xof(
+    /// Derive the layer-specific ChaCha key from the seed and core dimensions.
+    #[must_use]
+    pub fn layer_key(
         seed: &[u8; 32],
         layer: usize,
         groups: usize,
         c_out: usize,
         c_in: usize,
         radix: usize,
-    ) -> Shake128Reader {
+    ) -> [u8; 32] {
         let mut hasher = Shake128::default();
         hasher.update(CORE_DOMAIN_TAG);
         hasher.update(seed);
         for field in [layer, groups, c_out, c_in, radix] {
             hasher.update(&(field as u64).to_le_bytes());
         }
-        hasher.finalize_xof()
+        let mut key = [0; 32];
+        hasher.finalize_xof().read(&mut key);
+        key
     }
 
     /// Number of 4-output selector blocks per group.
@@ -138,16 +175,21 @@ impl TernaryCore {
         let blocks = self.output_blocks();
         let row_len = self.c_in * self.radix;
         let mut coeffs = vec![0i8; self.groups * self.c_out * row_len];
-        for g in 0..self.groups {
-            for o in 0..self.c_out {
-                let (block, lane) = (o / 4, o % 4);
-                let src = &self.bytes[(g * blocks + block) * row_len..][..row_len];
-                let dst = &mut coeffs[(g * self.c_out + o) * row_len..][..row_len];
-                for (d, &b) in dst.iter_mut().zip(src) {
-                    *d = selector_coefficient(b, lane);
-                }
-            }
+        if coeffs.is_empty() {
+            return coeffs;
         }
+        #[cfg(feature = "parallel")]
+        let rows = coeffs.par_chunks_mut(row_len);
+        #[cfg(not(feature = "parallel"))]
+        let rows = coeffs.chunks_mut(row_len);
+        rows.enumerate().for_each(|(row, dst)| {
+            let g = row / self.c_out;
+            let o = row % self.c_out;
+            let src = &self.bytes[(g * blocks + o / 4) * row_len..][..row_len];
+            for (d, &b) in dst.iter_mut().zip(src) {
+                *d = selector_coefficient(b, o % 4);
+            }
+        });
         coeffs
     }
 }
@@ -225,21 +267,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn xof_matches_the_sampled_core_and_shake128_fixture() {
+    fn sought_stream_matches_sampled_core_and_v2_fixture() {
         let seed = [0x53; 32];
-        let mut xof = TernaryCore::xof(&seed, 1, 4, 43, 43, 64);
+        let key = TernaryCore::layer_key(&seed, 1, 4, 43, 43, 64);
         let mut bytes = vec![0; 4 * 11 * 43 * 64];
-        for chunk in bytes.chunks_mut(173) {
-            xof.read(chunk);
+        let mut scratch = ChaChaScratch::default();
+        for (i, chunk) in bytes.chunks_mut(173).enumerate() {
+            fill_at::<PROJECTION_CHACHA_ROUNDS>(
+                Backend::Portable,
+                &key,
+                i as u64 * 173,
+                chunk,
+                &mut scratch,
+            );
         }
-        // SHAKE128 of the domain tag, seed, and five little-endian u64 values.
         assert_eq!(
             bytes[..32],
             [
-                0x65, 0x13, 0xd1, 0x99, 0x24, 0x22, 0x9d, 0x13, 0xed, 0x22, 0x13, 0xf5, 0x18, 0xad,
-                0x1c, 0x82, 0xcc, 0x23, 0x07, 0xb6, 0x9f, 0x70, 0xd2, 0x79, 0xe0, 0x34, 0x39, 0x09,
-                0x72, 0x9f, 0x35, 0x0e,
-            ],
+                0x05, 0xd1, 0x75, 0x57, 0x7c, 0x6a, 0xe0, 0xa9, 0x5d, 0x18, 0x7b, 0x22, 0xc3, 0x02,
+                0x2d, 0x10, 0x2a, 0xd8, 0x1d, 0x33, 0x3b, 0xc2, 0x63, 0x38, 0xae, 0x7d, 0xe4, 0x90,
+                0xa4, 0xb0, 0x48, 0x21
+            ]
         );
         assert_eq!(bytes, TernaryCore::sample(&seed, 1, 4, 43, 43, 64).bytes);
     }

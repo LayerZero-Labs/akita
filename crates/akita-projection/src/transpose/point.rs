@@ -1,14 +1,13 @@
 use akita_error::AkitaError;
-use core::any::{Any, TypeId};
+use core::any::Any;
 use jolt_field::{Ext2, Field, Prime64Offset59, Unreduced, Zero};
 #[cfg(feature = "parallel")]
 use rayon::prelude::*;
-use shake::digest::XofReader;
-use shake::Shake128Reader;
 
 use super::eq_table_le;
 use super::selectors::{accum_selector_field_rows, reduce_limbs, SelectorLuts, TILE};
-use crate::core::{Projection, TernaryCore};
+use crate::core::{Projection, TernaryCore, PROJECTION_CHACHA_ROUNDS};
+use crate::kernels::chacha::{fill_at, ChaChaScratch};
 use crate::kernels::{accum_selector_limb_rows, Backend};
 use crate::plan::ProjectionPlan;
 
@@ -18,21 +17,21 @@ const BATCH_ROWS: usize = 16;
 #[inline]
 pub fn dot_product<F: Field + 'static>(a: &[F], b: &[F]) -> F {
     type Ext = Ext2<Prime64Offset59>;
-    if TypeId::of::<F>() == TypeId::of::<Ext>() {
+    let mut result = F::zero();
+    if let Some(output) = (&mut result as &mut dyn Any).downcast_mut::<Ext>() {
         let mut sum = <Ext as Unreduced>::Product::zero();
+        // SAFETY: the successful downcast proves F is Ext. Keep each
+        // slice's original length and borrow both inputs only for this loop.
+        let (a, b) = unsafe {
+            (
+                std::slice::from_raw_parts(a.as_ptr().cast::<Ext>(), a.len()),
+                std::slice::from_raw_parts(b.as_ptr().cast::<Ext>(), b.len()),
+            )
+        };
         for (a, b) in a.iter().zip(b) {
-            let a = (a as &dyn Any)
-                .downcast_ref::<Ext>()
-                .expect("Q64 extension");
-            let b = (b as &dyn Any)
-                .downcast_ref::<Ext>()
-                .expect("Q64 extension");
             sum += a.mul_unreduced(*b);
         }
-        let mut result = F::zero();
-        *(&mut result as &mut dyn Any)
-            .downcast_mut::<Ext>()
-            .expect("Q64 extension") = Ext::reduce_product(sum);
+        *output = Ext::reduce_product(sum);
         result
     } else {
         F::dot_product(a, b)
@@ -81,18 +80,13 @@ enum CoreSource<'a> {
 
 enum LayerSelectors<'a> {
     Sampled(&'a [u8]),
-    Stream(&'a mut Shake128Reader),
+    Stream([u8; 32]),
 }
 
 impl CoreSource<'_> {
-    fn layer<'a>(
-        &'a self,
-        plan: &ProjectionPlan,
-        layer: usize,
-        reader: &'a mut Option<Shake128Reader>,
-    ) -> LayerSelectors<'a> {
+    fn layer<'a>(&'a self, plan: &ProjectionPlan, layer: usize) -> LayerSelectors<'a> {
         match self {
-            Self::Seed(seed) => LayerSelectors::Stream(reader.insert(TernaryCore::xof(
+            Self::Seed(seed) => LayerSelectors::Stream(TernaryCore::layer_key(
                 seed,
                 layer,
                 plan.groups(),
@@ -103,7 +97,7 @@ impl CoreSource<'_> {
                     plan.widths()[layer - 1]
                 },
                 plan.radices()[layer],
-            ))),
+            )),
             Self::Sampled(cores) => LayerSelectors::Sampled(&cores[layer].bytes),
         }
     }
@@ -133,8 +127,6 @@ fn eval_point<F: Field + 'static>(
     // The validated plan fixes every core dimension and partitions the point
     // into contiguous digits, starting with the least significant layer.
     let mut luts = SelectorLuts::new();
-    let mut reader = None;
-    let mut bytes = Vec::new();
     let mut field_acc = Vec::new();
     let mut limb_acc = Vec::new();
     let mut boundary = lambda.to_vec();
@@ -150,7 +142,7 @@ fn eval_point<F: Field + 'static>(
         remaining = rest;
         let eq = eq_table_le(digit);
 
-        let mut selectors = source.layer(plan, layer, &mut reader);
+        let selectors = source.layer(plan, layer);
         next_boundary.clear();
         let mut tile = [F::zero(); TILE];
         for (group, weights) in boundary.chunks_exact(c_out).enumerate() {
@@ -166,18 +158,18 @@ fn eval_point<F: Field + 'static>(
                     sum
                 }));
             };
-            match &mut selectors {
+            match &selectors {
                 LayerSelectors::Sampled(core) => {
                     let group_selectors = &core[group * group_bytes..][..group_bytes];
                     fold(&mut |start, dst| luts.contract(group_selectors, width, start, dst));
                 }
-                LayerSelectors::Stream(reader) => match &luts {
+                LayerSelectors::Stream(key) => match &luts {
                     SelectorLuts::Limbs(luts) => {
                         limb_acc.resize(width, [0; 4]);
                         let kernel = Backend::best_available();
                         stream_batches(
-                            reader,
-                            &mut bytes,
+                            key,
+                            group * group_bytes,
                             &mut limb_acc,
                             luts,
                             |dst, bytes, stride, start, luts, first| {
@@ -187,16 +179,14 @@ fn eval_point<F: Field + 'static>(
                             },
                         );
                         fold(&mut |start, dst| {
-                            for (slot, &sum) in dst.iter_mut().zip(&limb_acc[start..]) {
-                                *slot = reduce_limbs(sum);
-                            }
+                            reduce_limbs(&limb_acc[start..][..dst.len()], dst);
                         });
                     }
                     SelectorLuts::Field(luts) => {
                         field_acc.resize(width, F::zero());
                         stream_batches(
-                            reader,
-                            &mut bytes,
+                            key,
+                            group * group_bytes,
                             &mut field_acc,
                             luts,
                             accum_selector_field_rows,
@@ -216,17 +206,16 @@ fn eval_point<F: Field + 'static>(
     let eq_hi = eq_table_le(hi);
     let radix = plan.radices()[0];
     luts.rebuild(plan.widths()[0], &boundary);
-    let value = match source.layer(plan, 0, &mut reader) {
+    let value = match source.layer(plan, 0) {
         LayerSelectors::Sampled(core) => dot_tiles(&eq_lo, &eq_hi, |start, out| {
             luts.contract(core, radix, start, out)
         }),
-        LayerSelectors::Stream(reader) => match luts {
+        LayerSelectors::Stream(key) => match luts {
             SelectorLuts::Limbs(luts) => {
                 let mut acc = vec![[0; 4]; radix];
                 let backend = Backend::best_available();
                 stream_dot(
-                    reader,
-                    &mut bytes,
+                    &key,
                     &mut acc,
                     &luts,
                     |columns, rows, stride, start, luts, first| {
@@ -235,18 +224,13 @@ fn eval_point<F: Field + 'static>(
                         );
                     },
                     (&eq_lo, &eq_hi),
-                    |columns, dst| {
-                        for (slot, &sum) in dst.iter_mut().zip(columns) {
-                            *slot = reduce_limbs(sum);
-                        }
-                    },
+                    reduce_limbs,
                 )
             }
             SelectorLuts::Field(luts) => {
                 let mut acc = vec![F::zero(); radix];
                 stream_dot(
-                    reader,
-                    &mut bytes,
+                    &key,
                     &mut acc,
                     &luts,
                     accum_selector_field_rows,
@@ -259,18 +243,17 @@ fn eval_point<F: Field + 'static>(
     Ok(value)
 }
 
-/// Read whole selector rows in SHAKE order. A batch updates every column
-/// before the next read, so each column keeps its sum across all groups.
+/// Accumulate selector rows for the group beginning at `base`.
 fn stream_batches<A: Send, L: Sync>(
-    reader: &mut Shake128Reader,
-    bytes: &mut Vec<u8>,
+    key: &[u8; 32],
+    base: usize,
     acc: &mut [A],
     luts: &[L],
     add_rows: impl Fn(&mut [A], &[u8], usize, usize, &[L], bool) + Sync,
 ) {
     stream_with_tail(
-        reader,
-        bytes,
+        key,
+        base,
         acc,
         luts,
         add_rows,
@@ -282,8 +265,7 @@ fn stream_batches<A: Send, L: Sync>(
 
 #[allow(clippy::too_many_arguments)]
 fn stream_dot<A: Send, L: Sync, F: Field + 'static>(
-    reader: &mut Shake128Reader,
-    bytes: &mut Vec<u8>,
+    key: &[u8; 32],
     acc: &mut [A],
     luts: &[L],
     add_rows: impl Fn(&mut [A], &[u8], usize, usize, &[L], bool) + Sync,
@@ -291,8 +273,8 @@ fn stream_dot<A: Send, L: Sync, F: Field + 'static>(
     decode: impl Fn(&[A], &mut [F]) + Sync,
 ) -> F {
     stream_with_tail(
-        reader,
-        bytes,
+        key,
+        0,
         acc,
         luts,
         add_rows,
@@ -309,8 +291,8 @@ fn stream_dot<A: Send, L: Sync, F: Field + 'static>(
 
 #[allow(clippy::too_many_arguments)]
 fn stream_with_tail<A: Send, L: Sync, R: Send>(
-    reader: &mut Shake128Reader,
-    bytes: &mut Vec<u8>,
+    key: &[u8; 32],
+    base: usize,
     acc: &mut [A],
     luts: &[L],
     add_rows: impl Fn(&mut [A], &[u8], usize, usize, &[L], bool) + Sync,
@@ -319,43 +301,41 @@ fn stream_with_tail<A: Send, L: Sync, R: Send>(
     merge: impl Fn(R, R) -> R + Sync + Send,
 ) -> R {
     let width = acc.len();
-    bytes.resize(BATCH_ROWS.min(luts.len()) * width, 0);
-    let batches = luts.chunks(BATCH_ROWS);
-    let last = batches.len().saturating_sub(1);
-    for (batch, luts) in batches.enumerate() {
-        let rows = &mut bytes[..luts.len() * width];
-        reader.read(rows);
-        let update = |(tile, columns): (usize, &mut [A])| {
-            add_rows(columns, rows, width, tile * TILE, luts, batch == 0);
-            if batch == last {
-                finish(tile, columns)
-            } else {
-                zero()
+    let backend = Backend::best_available();
+    let update = |(tile, columns): (usize, &mut [A])| {
+        let mut bytes = [0; BATCH_ROWS * TILE];
+        let mut scratch = ChaChaScratch::default();
+        // Rows are four-output blocks. At layer zero the rows of successive
+        // groups are adjacent, so the batch index also accounts for the group.
+        for (batch, luts) in luts.chunks(BATCH_ROWS).enumerate() {
+            for (r, dst) in bytes.chunks_mut(TILE).take(luts.len()).enumerate() {
+                let row = batch * BATCH_ROWS + r;
+                let offset = base + row * width + tile * TILE;
+                fill_at::<PROJECTION_CHACHA_ROUNDS>(
+                    backend,
+                    key,
+                    offset as u64,
+                    &mut dst[..columns.len()],
+                    &mut scratch,
+                );
             }
-        };
-        #[cfg(feature = "parallel")]
-        if width >= 4096 && rayon::current_num_threads() > 1 {
-            let value = acc
-                .par_chunks_mut(TILE)
-                .enumerate()
-                .with_min_len(4)
-                .map(update)
-                .reduce(&zero, &merge);
-            if batch == last {
-                return value;
-            }
-            continue;
+            add_rows(columns, &bytes, TILE, 0, luts, batch == 0);
         }
-        let value = acc
-            .chunks_mut(TILE)
+        finish(tile, columns)
+    };
+    #[cfg(feature = "parallel")]
+    if width >= 4096 && rayon::current_num_threads() > 1 {
+        return acc
+            .par_chunks_mut(TILE)
             .enumerate()
+            .with_min_len(4)
             .map(update)
-            .fold(zero(), &merge);
-        if batch == last {
-            return value;
-        }
+            .reduce(zero, merge);
     }
-    zero()
+    acc.chunks_mut(TILE)
+        .enumerate()
+        .map(update)
+        .fold(zero(), merge)
 }
 
 fn dot_tiles<F: Field + 'static>(

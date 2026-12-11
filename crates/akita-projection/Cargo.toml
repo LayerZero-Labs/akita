@@ -21,6 +21,9 @@ serde = { version = "1", default-features = false, features = [
 ] }
 shake = { version = "0.1.0", default-features = false }
 
+[dev-dependencies]
+rand_chacha = "0.3"
+
 [features]
 default = ["simd"]
 simd = []

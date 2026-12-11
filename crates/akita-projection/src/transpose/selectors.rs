@@ -93,9 +93,7 @@ impl<F: Field + 'static> SelectorLuts<F> {
                         luts,
                         true,
                     );
-                    for (slot, &sum) in dst.iter_mut().zip(acc.iter()) {
-                        *slot = reduce_limbs(sum);
-                    }
+                    reduce_limbs(acc, dst);
                 }
             }
         }
@@ -158,23 +156,31 @@ pub(super) fn accum_selector_field_rows<F: Field>(
 
 /// Reduce the independent limb sums from at most 64 selector rows. Prime128
 /// uses four little-endian limbs, and Q64 uses two per base-field coefficient.
-pub(super) fn reduce_limbs<F: Field + 'static>(limbs: [u64; 4]) -> F {
-    let [a0, a1, b0, b1] = limbs;
+pub(super) fn reduce_limbs<F: Field + 'static>(sums: &[[u64; 4]], dst: &mut [F]) {
     let pair = |lo, hi| u128::from(lo) + (u128::from(hi) << 32);
     if TypeId::of::<F>() == TypeId::of::<Prime64Offset59>() {
-        return F::from_u128(pair(a0, a1));
-    }
-    if TypeId::of::<F>() == TypeId::of::<Q64Ext2>() {
-        let mut output = F::zero();
-        if let Some(ext) = (&mut output as &mut dyn Any).downcast_mut::<Q64Ext2>() {
-            *ext = Q64Ext2::new(
+        for (slot, &[lo, hi, _, _]) in dst.iter_mut().zip(sums) {
+            *slot = F::from_u128(pair(lo, hi));
+        }
+    } else if TypeId::of::<F>() == TypeId::of::<Q64Ext2>() {
+        // SAFETY: F is exactly Q64Ext2 and dst is exclusively borrowed.
+        let dst = unsafe {
+            std::slice::from_raw_parts_mut(dst.as_mut_ptr().cast::<Q64Ext2>(), dst.len())
+        };
+        for (slot, &[a0, a1, b0, b1]) in dst.iter_mut().zip(sums) {
+            *slot = Q64Ext2::new(
                 Prime64Offset59::from_u128(pair(a0, a1)),
                 Prime64Offset59::from_u128(pair(b0, b1)),
             );
-            return output;
+        }
+    } else {
+        for (slot, &limbs) in dst.iter_mut().zip(sums) {
+            *slot = F::from_u128(reduce_prime128(limbs));
         }
     }
+}
 
+fn reduce_prime128(limbs: [u64; 4]) -> u128 {
     const OFFSET: u128 = Prime128Offset6A23801F::OFFSET;
     let mut low = 0;
     let mut carry = 0;
@@ -188,7 +194,7 @@ pub(super) fn reduce_limbs<F: Field + 'static>(limbs: [u64; 4]) -> F {
     // low word is less than carry * OFFSET, so folding again fits in u128.
     let (folded, overflow) = low.overflowing_add(carry * OFFSET);
     // The production field's Ring::from_u128 calls from_u128_reduced.
-    F::from_u128(folded + u128::from(overflow) * OFFSET)
+    folded + u128::from(overflow) * OFFSET
 }
 
 #[cfg(test)]
@@ -228,14 +234,14 @@ mod tests {
             };
         }
         assert_eq!(acc[0], [44 * u64::from(u32::MAX); 4]);
-        assert_eq!(reduce_limbs::<F>(acc[0]).to_u128_checked(), Some(expected));
+        let mut output = [F::zero()];
+        reduce_limbs(&acc, &mut output);
+        assert_eq!(output[0].to_u128_checked(), Some(expected));
 
         // 2 * 2^128 - 1 has a low word of u128::MAX and overflows the first fold.
         let max = u64::from(u32::MAX);
-        assert_eq!(
-            reduce_limbs::<F>([max, max, max, max + (1 << 32)]).to_u128_checked(),
-            Some(2 * F::OFFSET - 1),
-        );
+        reduce_limbs(&[[max, max, max, max + (1 << 32)]], &mut output);
+        assert_eq!(output[0].to_u128_checked(), Some(2 * F::OFFSET - 1),);
     }
 
     #[test]
@@ -300,6 +306,34 @@ mod tests {
         );
         assert_eq!(
             eval_transpose_at_point(&plan, seed, &lambda, &r).unwrap(),
+            expected
+        );
+    }
+
+    #[test]
+    fn wide_generic_field_stream_matches_sampled_and_dense_column() {
+        type F = Prime31Offset19;
+        let plan = ProjectionPlan::select(24, 1u128 << 50, 1000, 40).unwrap();
+        assert_eq!(plan.radices()[0], 4096);
+        let seed = [0x57; 32];
+        let projection = Projection::sample(plan, seed);
+        let index = 0x76_b5db;
+        let point: Vec<_> = (0..plan.nu_z())
+            .map(|bit| F::from_u64((index >> bit) & 1))
+            .collect();
+        let lambda: Vec<_> = (1..=plan.num_outputs() as u64).map(F::from_u64).collect();
+        let column: Vec<_> = projection
+            .column_i128(index as usize)
+            .into_iter()
+            .map(F::from_i128)
+            .collect();
+        let expected = F::dot_product(&lambda, &column);
+        assert_eq!(
+            projection.eval_transpose_at_point(&lambda, &point).unwrap(),
+            expected
+        );
+        assert_eq!(
+            eval_transpose_at_point(&plan, seed, &lambda, &point).unwrap(),
             expected
         );
     }
