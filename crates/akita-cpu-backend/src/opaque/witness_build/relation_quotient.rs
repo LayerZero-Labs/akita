@@ -631,7 +631,7 @@ where
             group_dims.d_a(),
             group_dims.d_b(),
         )?
-        .with_randomness_columns(group.params.profile.randomness_columns)?;
+        .with_blinding_cols(group.params.profile.blinding_cols)?;
 
         let (consistency_quotient, a_quotients) = akita_params::dispatch_for_field!(
             ProtocolDispatchSlot::Role(RingRole::Inner),

@@ -404,7 +404,7 @@ impl<E: Field> PhysicalBSetupPlan<E> {
     pub fn column_len(&self) -> Result<usize, AkitaError> {
         self.geometry
             .logical_input_width()
-            .checked_add(self.geometry.total_randomness_columns()?)
+            .checked_add(self.geometry.total_blinding_cols()?)
             .ok_or_else(|| AkitaError::InvalidSetup("B column table overflow".into()))
     }
 
@@ -474,7 +474,7 @@ pub struct SetupContributionGroupPlan<E: Field> {
     pub(crate) d_tensors: Vec<EqPairTensorFamily<E>>,
     /// D hiding-randomness columns this group's D window extends over; only
     /// the group whose columns end the D message carries them.
-    pub(crate) d_randomness_cols: usize,
+    pub(crate) eval_blinding_cols: usize,
     pub(crate) d_randomness_tensors: Vec<EqPairTensorFamily<E>>,
     pub(crate) a_tensors: Vec<EqPairTensorFamily<E>>,
 }
@@ -521,7 +521,7 @@ impl<E: Field> SetupContributionGroupPlan<E> {
             active_units: Vec::new().into(),
             num_physical_units: 0,
             d_tensors: Vec::new(),
-            d_randomness_cols: 0,
+            eval_blinding_cols: 0,
             d_randomness_tensors: Vec::new(),
             a_tensors: Vec::new(),
         }
@@ -696,7 +696,7 @@ impl<E: Field> SetupContributionGroupPlan<E> {
     /// then any D hiding-randomness columns it carries.
     #[must_use]
     pub fn d_column_len(&self) -> usize {
-        self.d_col_range.len() + self.d_randomness_cols
+        self.d_col_range.len() + self.eval_blinding_cols
     }
 
     /// Relation tensors of the D hiding-randomness columns this group carries.

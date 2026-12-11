@@ -19,16 +19,16 @@ pub(crate) fn randomness_planes<const D: usize>(
 /// Validate one committed group's per-polynomial plane counts, then stream its
 /// canonical B slices through one reusable physical-width buffer.
 ///
-/// `randomness` holds the slice-major hiding randomness, `randomness_columns`
-/// rings per slice, appended after each slice's padded message columns. It is
-/// empty for a clear commitment.
+/// `randomness` holds the slice-major blinding rings, with
+/// `geometry.blinding_cols()` rings after each slice's padded message columns.
+/// It is empty for a clear commitment.
 pub(crate) fn for_each_outer_slice_input<'a, const D_B: usize>(
     polynomial_planes: impl IntoIterator<Item = &'a [[i8; D_B]]>,
     randomness: &[[i8; D_B]],
     geometry: &akita_params::CommitmentSliceGeometry,
     mut consume: impl FnMut(&[[i8; D_B]]) -> Result<(), AkitaError>,
 ) -> Result<(), AkitaError> {
-    if randomness.len() != geometry.total_randomness_columns()? {
+    if randomness.len() != geometry.total_blinding_cols()? {
         return Err(AkitaError::Internal(
             "B slice randomness disagrees with the frozen randomness width".into(),
         ));
@@ -56,7 +56,7 @@ pub(crate) fn for_each_outer_slice_input<'a, const D_B: usize>(
     let max_blocks = geometry.max_blocks_per_slice();
     let expected_width = geometry.physical_input_width();
     let mut input = Vec::with_capacity(expected_width);
-    let mut slice_randomness = randomness.chunks(geometry.randomness_columns().max(1));
+    let mut slice_randomness = randomness.chunks(geometry.blinding_cols().max(1));
     for range in geometry.block_ranges() {
         input.clear();
         let plane_start = range
@@ -85,7 +85,7 @@ pub(crate) fn for_each_outer_slice_input<'a, const D_B: usize>(
                 })?;
             input.resize(padded_len, [0i8; D_B]);
         }
-        if geometry.randomness_columns() != 0 {
+        if geometry.blinding_cols() != 0 {
             input.extend_from_slice(slice_randomness.next().ok_or_else(|| {
                 AkitaError::Internal("B slice randomness is missing a slice".into())
             })?);
@@ -185,7 +185,7 @@ mod tests {
             1,
             1,
         )
-        .and_then(|geometry| geometry.with_randomness_columns(2))
+        .and_then(|geometry| geometry.with_blinding_cols(2))
         .expect("slice geometry");
         let planes = digits.typed_planes::<1>().expect("typed planes");
         let randomness = [[-4], [3], [-1], [0]];

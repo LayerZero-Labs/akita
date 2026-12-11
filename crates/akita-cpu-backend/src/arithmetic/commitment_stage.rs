@@ -89,7 +89,7 @@ where
 }
 
 /// Commit every B slice of one group, appending `randomness` (slice-major,
-/// `geometry.randomness_columns()` rings per slice) after each slice's
+/// `geometry.blinding_cols()` rings per slice) after each slice's
 /// message columns.
 fn commit_outer_slices<'a, F, B, const D_B: usize>(
     backend: &B,

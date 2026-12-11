@@ -364,17 +364,17 @@ where
             )?;
         }
         let slice_geometry = &group_plan.witness.slice_geometry;
-        let randomness_columns = slice_geometry.randomness_columns();
-        if randomness_columns != 0 {
+        let blinding_cols = slice_geometry.blinding_cols();
+        if blinding_cols != 0 {
             let message_width = slice_geometry.message_input_width();
             scatter_randomness_kernels(
                 &mut dense,
                 compilation.witness_layout.randomness().outer(group_index),
                 group_plan.roles.d_b,
-                (0..slice_geometry.total_randomness_columns()?).map(|column| {
+                (0..slice_geometry.total_blinding_cols()?).map(|column| {
                     b_setup_kernels.get(
-                        column / randomness_columns,
-                        message_width + column % randomness_columns,
+                        column / blinding_cols,
+                        message_width + column % blinding_cols,
                     )
                 }),
             )?;
@@ -417,12 +417,12 @@ where
         }
     }
 
-    let d_randomness = &compilation.plan.d_randomness_columns;
-    if !d_randomness.is_empty() {
+    let eval_blinding_cols = &compilation.plan.eval_blinding_cols;
+    if !eval_blinding_cols.is_empty() {
         let d_d = lp.role_dims().d_d();
         let d_kernels = contract_setup_residue_columns(
             &setup_sources.d,
-            d_randomness.clone(),
+            eval_blinding_cols.clone(),
             &compilation.plan.d_row_weights,
             1,
             &ResidueKernelPoint::new(alpha, d_d)?,
@@ -431,7 +431,7 @@ where
             &mut dense,
             compilation.witness_layout.randomness().opening(),
             d_d,
-            (0..d_randomness.len()).map(|column| d_kernels.get(0, column)),
+            (0..eval_blinding_cols.len()).map(|column| d_kernels.get(0, column)),
         )?;
     }
 

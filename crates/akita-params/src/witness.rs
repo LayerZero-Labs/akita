@@ -523,7 +523,7 @@ impl WitnessLayout {
     /// Append hiding-randomness spans after the tail of a test layout.
     #[cfg(any(test, feature = "test-support"))]
     #[must_use]
-    pub fn with_randomness_for_test(
+    pub fn with_blinding_for_test(
         mut self,
         outer: Vec<(usize, Range<usize>)>,
         opening: Range<usize>,

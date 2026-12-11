@@ -101,7 +101,7 @@ where
     let dims = level.role_dims();
     // Extension seam: outer hiding randomness columns, zero width on main (akita#120). No route
     // samples D randomness, so a level that declares it cannot be opened.
-    if level.open_randomness_columns != 0 {
+    if level.eval_blinding_cols != 0 {
         return Err(AkitaError::UnsupportedSchedule(
             "D hiding randomness has no sampler".into(),
         ));
