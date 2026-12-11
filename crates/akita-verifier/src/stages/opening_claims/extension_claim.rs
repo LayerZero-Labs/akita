@@ -461,38 +461,13 @@ where
 mod tests {
     use super::*;
 
+    use crate::claims::emit_zero_sumcheck_rounds;
     use akita_params::{PolynomialGroupLayout, EXTENSION_OPENING_REDUCTION_DEGREE};
-    use akita_sumcheck::SumcheckInstanceProver;
     use akita_transcript::{new_prover_channel, new_verifier_channel};
     use jolt_field::{FpExt4, Prime32Offset99, Zero};
-    use jolt_poly::UnivariatePoly;
 
     type F = Prime32Offset99;
     type E = FpExt4<F>;
-
-    struct ZeroEorProver {
-        rounds: usize,
-    }
-
-    impl SumcheckInstanceProver<E> for ZeroEorProver {
-        fn num_rounds(&self) -> usize {
-            self.rounds
-        }
-
-        fn degree_bound(&self) -> usize {
-            EXTENSION_OPENING_REDUCTION_DEGREE
-        }
-
-        fn input_claim(&self) -> E {
-            E::zero()
-        }
-
-        fn compute_round_univariate(&mut self, _round: usize, _claim: E) -> UnivariatePoly<E> {
-            UnivariatePoly::new(vec![E::zero(); EXTENSION_OPENING_REDUCTION_DEGREE + 1])
-        }
-
-        fn ingest_challenge(&mut self, _round: usize, _challenge: E) {}
-    }
 
     fn extension_point(num_vars: usize, offset: u64) -> Vec<E> {
         (0..num_vars)
@@ -558,7 +533,6 @@ mod tests {
             level,
         )
         .unwrap();
-        let mut sumcheck = ZeroEorProver { rounds };
         let mut channel = akita_types::GrindingSumcheckProver::<F, E>::new(
             &mut prover,
             akita_params::SumcheckProtocol::ExtensionOpeningReduction,
@@ -566,11 +540,10 @@ mod tests {
             0,
         );
         let shape =
-            akita_sumcheck::SumcheckShape::new(sumcheck.num_rounds(), sumcheck.degree_bound())
-                .unwrap();
-        akita_sumcheck::prove_sumcheck::<F, E, _, _>(
-            &mut akita_sumcheck::InfallibleSumcheck(&mut sumcheck),
+            akita_types::SumcheckShape::new(rounds, EXTENSION_OPENING_REDUCTION_DEGREE).unwrap();
+        emit_zero_sumcheck_rounds::<F, E, _>(
             &mut channel,
+            E::zero(),
             shape,
             akita_types::EOR_SUMCHECK_INVOCATION,
         )

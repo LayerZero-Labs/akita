@@ -48,7 +48,7 @@ pub struct NonterminalLevelLayout {
     challenge_field_bytes: usize,
     opening_payload_coeffs: usize,
     stage1_shape: DigitRangeRouteShape,
-    stage2_sumcheck: akita_sumcheck::SumcheckShape,
+    stage2_sumcheck: crate::SumcheckShape,
     next_outer_payload_coeffs: usize,
     next_witness_evaluations: usize,
 }
@@ -79,7 +79,7 @@ impl NonterminalLevelLayout {
 
     /// Fixed Stage-2 sumcheck shape.
     #[must_use]
-    pub const fn stage2_sumcheck(&self) -> akita_sumcheck::SumcheckShape {
+    pub const fn stage2_sumcheck(&self) -> crate::SumcheckShape {
         self.stage2_sumcheck
     }
 
@@ -188,7 +188,7 @@ pub fn nonterminal_level_layout(
         challenge_field_bytes,
         opening_payload_coeffs: lp.opening_payload_geometry()?.transmitted_coefficients(),
         stage1_shape,
-        stage2_sumcheck: akita_sumcheck::SumcheckShape::new(rounds, 3)?,
+        stage2_sumcheck: crate::SumcheckShape::new(rounds, 3)?,
         next_outer_payload_coeffs,
         next_witness_evaluations: 1,
     })

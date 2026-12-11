@@ -112,11 +112,13 @@ No inverse or accumulated claim scale appears, and the formula remains valid
 when $\tau_j=0$ or when an earlier equality evaluation vanishes. The final
 verifier check compares $T_n$ directly with the expected folded oracle value.
 
-The public function `advance_eq_factored_claim` in
-`akita-sumcheck/src/single.rs` implements these equations directly. The direct
-`prove_eq_factored_sumcheck` and `verify_eq_factored_sumcheck` functions both
-call it, so transcript replay and proof generation cannot drift onto different
-update rules.
+The `OmittedConstantPoly::evaluate_from_claim` method in `jolt-poly` (backed by
+`jolt_poly::eval_round_wire`) implements these equations directly. Both
+`prove_eq_factored_sumcheck` in `akita-prover/src/sumcheck/mod.rs` and
+`verify_eq_factored_sumcheck` in `akita-types/src/sumcheck.rs` share
+`jolt_poly::eval_round_wire` and Akita's checked `SumcheckShape` (with verifier
+round traversal via `jolt-sumcheck::single::visit_single_rounds`), so transcript
+replay and proof generation cannot drift onto different update rules.
 
 ## Avoiding a full equality table
 
@@ -171,9 +173,9 @@ matching verifier equation.
 | Rule | Implementation |
 | --- | --- |
 | Equality polynomial definition, tables, and split state | `jolt-poly/src/eq/` and `jolt-poly/src/split_eq/` (Akita entry points in `akita-algebra/src/eq.rs`) |
-| Factored prover interface | `akita-sumcheck/src/traits.rs` |
-| Factored round message and proof encoding | `akita-sumcheck/src/types.rs` |
-| Direct prover/verifier functions and normalized claim update | `akita-sumcheck/src/single.rs` |
+| Factored prover interface and driver | `akita-prover/src/sumcheck/mod.rs` (over `jolt_poly::eval_round_wire`) |
+| Factored round message, proof encoding, and verifier driver | `akita-types/src/sumcheck.rs` (over `jolt_sumcheck::single::visit_single_rounds` and `jolt_poly::eval_round_wire`) |
+| Normalized claim update | `jolt-poly/src/omitted_constant.rs` (`OmittedConstantPoly::evaluate_from_claim`) |
 
 For a review, check these facts together:
 

@@ -1,8 +1,8 @@
 //! Integrated outer setup checks and optional standalone reductions.
 use akita_algebra::{eq_evals, eq_table_error, tensor_eq_table, EQ_TABLE_BUDGET};
 use akita_error::{checked, AkitaError};
-use akita_sumcheck::{verify_sumcheck_rounds, SumcheckShape};
 use akita_transcript::ChallengeCodec;
+use akita_types::sumcheck::{verify_sumcheck_rounds, SumcheckShape};
 use akita_types::{
     setup_claims::{
         transcript::{
