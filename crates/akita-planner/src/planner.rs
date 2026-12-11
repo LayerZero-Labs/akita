@@ -885,5 +885,5 @@ mod setup_prefix_challenge_hook_tests;
 #[path = "test/planner_totality.rs"]
 mod totality_tests;
 #[cfg(test)]
-#[path = "test/zk_schedule.rs"]
+#[path = "test/zk_schedule/mod.rs"]
 mod zk_schedule_tests;
