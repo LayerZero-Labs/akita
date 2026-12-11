@@ -5,8 +5,8 @@ use akita_algebra::{eq_mle, eq_prefix_sum};
 use akita_error::AkitaError;
 use akita_params::{PhysicalL2NormProofShape, SisModulusProfileId};
 use akita_serialization::AkitaSerialize;
-use akita_sumcheck::SumcheckInstanceVerifier;
 use akita_transcript::ChallengeCodec;
+use akita_types::SumcheckInstanceVerifier;
 use akita_types::{reconstruct_l2_sq_from_gram, FpExtEncoding, PhysicalResponsePlan};
 use jolt_field::{CanonicalEncoding, ExtField, Field, Ring};
 

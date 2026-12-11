@@ -24,7 +24,7 @@ folded and accumulated one element at a time (the only "vectorization" is the wi
 SIMD representation that now lives in `jolt-field`
 (`PackedField` / `HasPacking`, and the production-quartic `PackedRingSubfieldFp4`) is
 **not connected** to any Akita prover loop (confirmed: zero `Packing` /
-`PackedField` / `pack_slice` hits in `akita-prover`, `akita-sumcheck`, or non-NTT
+`PackedField` / `pack_slice` hits in `akita-prover`, `akita-cpu-backend`, or non-NTT
 `akita-algebra`).
 
 This spec threads the packed representation through the **data-parallel prover loops**.

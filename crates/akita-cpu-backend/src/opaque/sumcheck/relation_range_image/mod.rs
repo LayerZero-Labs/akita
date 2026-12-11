@@ -84,12 +84,12 @@
 //! the virtual, relation, and EvaluationTrace terms around the same local `w0` /
 //! `dw` scan so the witness-side work is shared.
 
+use crate::opaque::sumcheck::{reduce_signed_accum, CompactPairFoldLut};
+use akita_algebra::poly::fold_evals_in_place;
 use akita_algebra::poly::trim_trailing_zeros;
 use akita_algebra::{gruen_split_eq, GruenSplitEqPolynomial, PreparedLinearRecovery};
 use akita_error::AkitaError;
-use akita_sumcheck::{
-    fold_evals_in_place, reduce_signed_accum, CompactPairFoldLut, SumcheckInstanceProver,
-};
+use akita_prover::sumcheck::SumcheckInstanceProver;
 use jolt_field::solinas::parallel::*;
 use jolt_field::{Field, Ring, Zero};
 use jolt_field::{Fold, Unreduced};

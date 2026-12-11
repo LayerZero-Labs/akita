@@ -45,10 +45,11 @@ use super::range_poly::{
     LinearSum, OctetClassTerms, RangePoly, TaylorSums, MAX_DIRECT_RANGE_COEFFICIENTS,
 };
 use crate::opaque::sumcheck::fold_prefix_pair_with_zero_padding;
+use akita_algebra::poly::fold_evals_in_place;
 use akita_algebra::{gruen_split_eq, GruenSplitEqPolynomial};
 use akita_error::AkitaError;
 use akita_params::DigitRangePlan;
-use akita_sumcheck::{fold_evals_in_place, EqFactoredSumcheckInstanceProver};
+use akita_prover::sumcheck::EqFactoredSumcheckInstanceProver;
 use jolt_field::solinas::parallel::*;
 use jolt_field::{Field, Ring, Zero};
 use jolt_field::{Fold, Unreduced};

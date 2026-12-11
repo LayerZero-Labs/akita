@@ -6,9 +6,7 @@ use akita_cpu_backend::benchmark_support::{
     RelationRangeImageProver, RelationWeightOracle,
 };
 use akita_params::DigitRangePlan;
-use akita_sumcheck::{
-    advance_eq_factored_claim, EqFactoredSumcheckInstanceProver, SumcheckInstanceProver,
-};
+use akita_prover::sumcheck::{EqFactoredSumcheckInstanceProver, SumcheckInstanceProver};
 use criterion::{criterion_group, criterion_main, BatchSize, Criterion};
 use jolt_field::{Field, One, Prime128Offset6A23801F as F, Ring, Zero};
 use rand::{rngs::StdRng, Rng, SeedableRng};
@@ -107,7 +105,7 @@ fn rounds(c: &mut Criterion) {
     let mut digit = fixture.digit();
     let q = digit.compute_round_eq_factored(0, F::zero());
     assert_eq!(q.nonconstant_term_sum_at_one(), F::zero());
-    let q_at_r = advance_eq_factored_claim(F::zero(), fixture.point[0], &q, r);
+    let q_at_r = q.evaluate_from_claim(F::zero(), fixture.point[0], r);
     // Fold each pair's range image w(w + 1) at r, then sum eq * Q(folded) over
     // the remaining Boolean coordinates.
     let range_image = |d: i8| {

@@ -334,17 +334,17 @@ where
     E: ExtField<F> + ChallengeCodec,
     G: GrindingReplay<State: VerifierGrindingChannel<'proof>>,
 {
-    let shape = akita_sumcheck::SumcheckShape::new(instance.rounds, instance.degree)?;
+    let shape = akita_types::SumcheckShape::new(instance.rounds, instance.degree)?;
     let mut channel = GrindingSumcheckVerifier::<F, E, _>::new(grinding, protocol, level, stage);
     let replay = match instance.format {
-        SumcheckFormat::Compressed => akita_sumcheck::verify_sumcheck_rounds::<F, E, _>(
+        SumcheckFormat::Compressed => akita_types::verify_sumcheck_rounds::<F, E, _>(
             &mut channel,
             instance.invocation,
             input,
             shape,
         )?,
         SumcheckFormat::EqFactored { equality_point } => {
-            akita_sumcheck::verify_eq_factored_sumcheck_rounds::<F, E, _>(
+            akita_types::verify_eq_factored_sumcheck_rounds::<F, E, _>(
                 &equality_point,
                 input,
                 shape,
@@ -354,4 +354,31 @@ where
         }
     };
     Ok((replay.challenges, replay.output_claim))
+}
+
+#[cfg(test)]
+pub(crate) fn emit_zero_sumcheck_rounds<F, E, C>(
+    channel: &mut C,
+    input_claim: E,
+    shape: akita_types::SumcheckShape,
+    invocation: u32,
+) -> Result<Vec<E>, AkitaError>
+where
+    F: Field + CanonicalEncoding,
+    E: ExtField<F>,
+    C: akita_types::SumcheckProverChannel<E>,
+{
+    let claim_site = channel.sumcheck_site(invocation, 0, akita_types::SumcheckRole::Claim);
+    channel.bind_input_claim::<F>(claim_site, &input_claim)?;
+    let mut challenges = Vec::with_capacity(shape.num_rounds());
+    let mut zero_body = vec![E::zero(); shape.degree_bound()];
+    for round in 0..shape.num_rounds() {
+        let round_id = u32::try_from(round).map_err(|_| AkitaError::InvalidProof)?;
+        let body_site =
+            channel.sumcheck_site(invocation, round_id, akita_types::SumcheckRole::RoundBody);
+        zero_body.fill(E::zero());
+        channel.exchange_round_body::<F>(body_site, &mut zero_body)?;
+        challenges.push(channel.round_challenge(invocation, round_id)?);
+    }
+    Ok(challenges)
 }

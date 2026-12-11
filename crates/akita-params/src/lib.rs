@@ -21,6 +21,7 @@ mod setup_mode;
 pub use setup_mode::SetupMode;
 pub mod signed_digit;
 pub mod sis;
+pub mod sumcheck;
 pub mod tail_golomb_rice_low_bits;
 mod transcript_grinding;
 #[path = "transcript_grinding/plan.rs"]
@@ -91,6 +92,10 @@ pub use sis::{
     OuterCommitMatrixParams, PhysicalL2NormProofShape, ScalarCutoff, SisL2TableDigest,
     SisL2TableKey, SisMatrixRole, SisModulusProfileId, SisRoleCell, SisSecurityPolicyId,
     SisTableDigest, SisTableKey, DEFAULT_SIS_SECURITY_POLICY,
+};
+pub use sumcheck::{
+    try_alloc_sumcheck_vec, uniform_sumcheck_shape, EqFactoredSumcheckProofShape, SumcheckBuffers,
+    SumcheckProofShape, SumcheckShape, MAX_SUMCHECK_DEGREE, MAX_SUMCHECK_ROUNDS,
 };
 pub use tail_golomb_rice_low_bits::{rice_low_bits_for_cap, wire_rice_low_bits};
 pub use transcript_grinding::{
