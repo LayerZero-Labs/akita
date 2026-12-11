@@ -4,12 +4,17 @@ version = "0.1.0"
 edition = "2021"
 rust-version.workspace = true
 license = "Apache-2.0 OR MIT"
-description = "Structured ternary integer projections, exact-rational certificates and seekable selector streams for Akita"
+description = "Structured ternary integer projections, exact-rational certificates, and streaming transpose evaluators for Akita"
 repository = "https://github.com/LayerZero-Labs/akita"
 readme = "../../README.md"
 
 [dependencies]
+akita-algebra = { version = "0.1.0", path = "../akita-algebra", default-features = false }
 akita-error = { version = "0.1.0", path = "../akita-error" }
+jolt-field = { version = "=0.1.0", git = "https://github.com/a16z/jolt", rev = "e81e51a9a784528cafac5e177839c81c947fe582", default-features = false, features = [
+  "asm",
+  "solinas",
+] }
 rayon = { version = "1.10", optional = true }
 serde = { version = "1", default-features = false, features = [
   "alloc",
@@ -23,7 +28,7 @@ rand_chacha = "0.3"
 [features]
 default = ["simd"]
 simd = []
-parallel = ["simd", "dep:rayon"]
+parallel = ["simd", "dep:rayon", "jolt-field/parallel"]
 
 [lints]
 workspace = true
