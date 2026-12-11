@@ -1,7 +1,7 @@
 //! Multilinear polynomial evaluation utilities.
 
 #[cfg(feature = "parallel")]
-use super::eq_poly::EqPolynomial;
+use crate::eq_evals;
 use crate::Field;
 use akita_error::AkitaError;
 #[allow(unused_imports)]
@@ -46,7 +46,7 @@ pub fn multilinear_eval<E: Field>(evals: &[E], point: &[E]) -> Result<E, AkitaEr
         if point.len() > PARALLEL_THRESHOLD
             && evals.len() <= akita_serialization::DEFAULT_MAX_SEQUENCE_LEN
         {
-            let eq_table = EqPolynomial::evals_parallel(point, None)?;
+            let eq_table = eq_evals(point)?;
             return Ok(evals
                 .par_iter()
                 .zip(eq_table.par_iter())

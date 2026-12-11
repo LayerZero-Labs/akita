@@ -478,11 +478,11 @@ mod tests {
     #[test]
     fn stack_signatures_use_akita_frames() {
         let report = lines(
-            "==1== ERROR: libFuzzer: timeout after 60 seconds\n    #0 0x1 in __sanitizer_print_stack_trace\n    #1 0x2 in akita_fuzz::targets::pcs::run::h0123456789abcdef\n    #2 0x3 in akita_prover::protocol::prove::h0123456789abcdef /x.rs:1\n    #3 0x4 in akita_sumcheck::native::verify /y.rs:2",
+            "==1== ERROR: libFuzzer: timeout after 60 seconds\n    #0 0x1 in __sanitizer_print_stack_trace\n    #1 0x2 in akita_fuzz::targets::pcs::run::h0123456789abcdef\n    #2 0x3 in akita_prover::protocol::prove::h0123456789abcdef /x.rs:1\n    #3 0x4 in akita_types::sumcheck::verify /y.rs:2",
         );
         let (_, text) = signature("timeout", "pcs_dense", &report);
         assert!(
-            text.ends_with("akita_prover::protocol::prove <- akita_sumcheck::native::verify"),
+            text.ends_with("akita_prover::protocol::prove <- akita_types::sumcheck::verify"),
             "{text}"
         );
     }

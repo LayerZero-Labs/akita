@@ -40,7 +40,7 @@ carried by the proof. The verifier checks
 
 The terms have separate owners:
 
-- `EqPolynomial` evaluates the range image equality factor.
+- `eq_mle` evaluates the range image equality factor.
 - `RelationMatrixEvaluator` evaluates the ordinary relation matrix.
 - `CompressionRelationWeights` and `NegativeBinarySupport` evaluate the F and
   H compression relations and their digit constraints.

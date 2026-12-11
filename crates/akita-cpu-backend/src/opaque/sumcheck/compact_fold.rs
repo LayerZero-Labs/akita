@@ -2,8 +2,7 @@
 //!
 //! Used by Akita stage sumchecks for compact-witness folding.
 
-use jolt_field::Unreduced;
-use jolt_field::{Field, Ring};
+use jolt_field::{Field, Ring, Unreduced};
 
 /// Precomputed lookup table for folding pairs of small integer values at a
 /// fixed challenge `r`.
@@ -12,7 +11,7 @@ use jolt_field::{Field, Ring};
 /// stage-2 sumchecks: the table entries are small integers, the fold formula is
 /// always `left + r * (right - left)`, and the set of possible `(left, right)`
 /// pairs is tiny.
-pub struct CompactPairFoldLut<E: Field> {
+pub(crate) struct CompactPairFoldLut<E: Field> {
     min_value: i16,
     value_to_index: Vec<usize>,
     pair_values: Vec<E>,
@@ -26,7 +25,7 @@ impl<E: Field + Ring + Unreduced> CompactPairFoldLut<E> {
     /// # Panics
     ///
     /// Panics if `allowed_values` is empty.
-    pub fn from_allowed_values(allowed_values: &[i16], r: E) -> Self {
+    pub(crate) fn from_allowed_values(allowed_values: &[i16], r: E) -> Self {
         assert!(
             !allowed_values.is_empty(),
             "allowed_values must be non-empty"
@@ -73,7 +72,7 @@ impl<E: Field + Ring + Unreduced> CompactPairFoldLut<E> {
     /// # Panics
     ///
     /// Panics if `min_value > max_value`.
-    pub fn from_contiguous_range(min_value: i16, max_value: i16, r: E) -> Self {
+    pub(crate) fn from_contiguous_range(min_value: i16, max_value: i16, r: E) -> Self {
         assert!(min_value <= max_value, "invalid compact fold range");
         let allowed_values: Vec<i16> = (min_value..=max_value).collect();
         Self::from_allowed_values(&allowed_values, r)
@@ -92,7 +91,7 @@ impl<E: Field> CompactPairFoldLut<E> {
     /// Fold the pair `(left, right)` at the challenge used to construct this
     /// table.
     #[inline]
-    pub fn fold(&self, left: i16, right: i16) -> E {
+    pub(crate) fn fold(&self, left: i16, right: i16) -> E {
         let left_idx = self.index_of(left);
         let right_idx = self.index_of(right);
         self.pair_values[left_idx * self.num_values + right_idx]

@@ -3,7 +3,7 @@ use super::*;
 use crate::opaque::{
     Stage1FinalClaims, Stage1PublicTransition, Stage1RoundPolynomial, Stage1Step, Stage1Transition,
 };
-use akita_sumcheck::{EqFactoredSumcheckInstanceProver, SumcheckInstanceProver};
+use akita_prover::sumcheck::{EqFactoredSumcheckInstanceProver, SumcheckInstanceProver};
 use jolt_field::{Fold, Unreduced};
 use jolt_poly::UnivariatePolynomial;
 
@@ -396,14 +396,13 @@ impl<E: Field + Ring + Fold + Unreduced> DigitRangeSession<E> {
             AkitaError::InvalidInput("Stage 1 challenge arrived before its polynomial".into())
         })?;
         self.claim = match &pending.polynomial {
-            Stage1RoundPolynomial::EqFactored(poly) => akita_sumcheck::advance_eq_factored_claim(
+            Stage1RoundPolynomial::EqFactored(poly) => poly.evaluate_from_claim(
                 self.claim,
                 pending.tau.ok_or_else(|| {
                     AkitaError::Internal(
                         "stage 1 eq-factored round has no equality challenge".into(),
                     )
                 })?,
-                poly,
                 challenge,
             ),
             Stage1RoundPolynomial::Standard(poly) => poly.evaluate(challenge),

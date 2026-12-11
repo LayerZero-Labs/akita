@@ -10,7 +10,7 @@ use crate::relation::{PreparedRelationGroups, RelationMatrixEvaluator};
 use crate::stages::ring_switch::RingSwitchVerifyOutput;
 use crate::stages::stage1::Stage1Replay;
 use akita_algebra::{
-    eq_poly::EqPolynomial,
+    eq_mle,
     offset_eq::{eval_boolean_pair_tensor_families, EqPairTensorFamily},
 };
 use akita_error::AkitaError;
@@ -340,7 +340,7 @@ where
             E::zero()
         } else {
             let _span = tracing::info_span!("stage2_virtual_oracle").entered();
-            self.batching_coeff * EqPolynomial::mle(&self.stage1_point, challenges)?
+            self.batching_coeff * eq_mle(&self.stage1_point, challenges)?
         };
         Ok(Stage2OracleWeights {
             binary: virtual_weight + compression.binary,
@@ -375,7 +375,7 @@ pub(crate) fn replay_stage2<F, E, G: ClaimReplay<F, E>>(
     stage1: &Stage1Replay<'_, E, G::Claim>,
     relation_claim: E,
     opening_semantics: &Stage2OpeningSemantics<'_, E, G::Claim>,
-    shape: akita_sumcheck::SumcheckShape,
+    shape: akita_types::SumcheckShape,
 ) -> Result<Stage2RoundReplay<E, G::Claim>, AkitaError>
 where
     F: Field + CanonicalEncoding,
