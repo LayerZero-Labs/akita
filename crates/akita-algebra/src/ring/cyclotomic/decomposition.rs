@@ -268,18 +268,20 @@ impl<F: Field + CanonicalEncoding> BalancedDecomposePow2Params<F> {
     {
         let mask = ((1u32 << self.log_basis) - 1) as u16;
         let half_b = (1u32 << (self.log_basis - 1)) as u16;
+        let carrier_fits = self.q > T::MIN.unsigned_abs() as u128;
+        let q = self.q as u64;
+        let bias_residue = if carrier_fits { 0 } else { (1u64 << 31) % q };
         for (coefficient, value) in ring.iter().copied().enumerate() {
             let value = value.widen();
             // Branch-free canonical lift into `[0, q)`: add `q` under a
             // sign-derived mask for negative values so secret digits never
             // branch on sign.
-            let canonical = if self.q > T::MIN.unsigned_abs() as u128 {
+            let canonical = if carrier_fits {
                 let neg_mask = (value >> 31) as i128 as u128;
                 (self.q & neg_mask).wrapping_add(value as i128 as u128)
             } else {
                 // For smaller moduli, reduce the sign-biased word in a fixed
                 // scan, then subtract its public bias modulo q.
-                let q = self.q as u64;
                 let biased = (value as u32) ^ (1 << 31);
                 let mut residue = 0u64;
                 for bit in (0..32).rev() {
@@ -287,7 +289,7 @@ impl<F: Field + CanonicalEncoding> BalancedDecomposePow2Params<F> {
                     let (diff, under) = next.overflowing_sub(q);
                     residue = diff.wrapping_add(q & u64::from(under).wrapping_neg());
                 }
-                let (diff, under) = residue.overflowing_sub((1u64 << 31) % q);
+                let (diff, under) = residue.overflowing_sub(bias_residue);
                 u128::from(diff.wrapping_add(q & u64::from(under).wrapping_neg()))
             };
             let words = self.biased(canonical);

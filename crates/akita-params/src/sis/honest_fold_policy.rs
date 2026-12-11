@@ -4,7 +4,7 @@
 //! are not runtime protocol metadata and are never evaluated by the verifier.
 
 use akita_challenges::SparseChallengeConfig;
-use akita_error::AkitaError;
+use akita_error::{checked, AkitaError};
 
 use super::fold_linf_cap::fold_witness_linf_one_shot_union_ln;
 #[cfg(test)]
@@ -44,7 +44,9 @@ pub struct HonestFoldSizingQuery<'a> {
     pub num_positions_per_block: usize,
     /// Number of physical response windows emitted for this fold.
     pub num_chunks: usize,
-    /// Total coefficients emitted across all physical response windows.
+    /// Digit planes per source ring after the selected inner decomposition.
+    pub num_inner_digit_planes: usize,
+    /// Total response coefficients across all windows and inner digit planes.
     pub num_fold_coeffs: usize,
     /// Exact source-plane norms after the selected inner decomposition.
     pub witness_norms: FoldWitnessNorms,
@@ -57,6 +59,7 @@ pub struct HonestFoldSizingQuery<'a> {
 impl<'a> HonestFoldSizingQuery<'a> {
     /// The query of a fold over `blocks` whose response has `width_s` rings
     /// per block in each of `num_chunks` windows of a `ring_dimension` ring.
+    /// Each position has `num_inner_digit_planes` digit planes.
     ///
     /// # Errors
     ///
@@ -68,15 +71,14 @@ impl<'a> HonestFoldSizingQuery<'a> {
         num_claims: usize,
         blocks: crate::BlockGeometry,
         num_chunks: usize,
+        num_inner_digit_planes: usize,
         width_s: usize,
         witness_norms: FoldWitnessNorms,
         log_basis_response: u32,
         challenge_config: &'a SparseChallengeConfig,
         failure_target: FoldFailureTarget,
     ) -> Result<Self, AkitaError> {
-        let num_fold_coeffs = width_s
-            .checked_mul(ring_dimension)
-            .and_then(|count| count.checked_mul(num_chunks))
+        let num_fold_coeffs = checked::product([width_s, ring_dimension, num_chunks])
             .ok_or_else(|| AkitaError::InvalidSetup("fold response width overflow".into()))?;
         Ok(Self {
             ring_dimension,
@@ -86,6 +88,7 @@ impl<'a> HonestFoldSizingQuery<'a> {
             num_live_blocks: blocks.live_blocks,
             num_positions_per_block: blocks.positions_per_block,
             num_chunks,
+            num_inner_digit_planes,
             num_fold_coeffs,
             witness_norms,
             log_basis_response,
@@ -264,9 +267,8 @@ impl UnitOneHotFoldPolicy {
         let FoldFailureTarget::PerAttempt = query.failure_target else {
             // `max_log_mgf_upper` assumes exchangeable challenge support
             // positions, which does not hold for the unfiltered colex-prefix
-            // decoder. One-shot sizing therefore uses `deterministic_cap`
-            // until full-shell sampling (akita#371) or an exact colex-prefix
-            // MGF upper bound is available.
+            // decoder. One-shot sizing instead uses the support-independent
+            // sign tail bound, capped by the deterministic worst case.
             return None;
         };
         let cfg = query.challenge_config;
@@ -415,17 +417,9 @@ impl HonestFoldPolicy for UnitOneHotFoldPolicy {
                 "unit one-hot source chunk size must be a nonzero power of two".into(),
             ));
         }
-        let expected_fold_coeffs = query
-            .num_chunks
-            .checked_mul(query.num_positions_per_block)
-            .and_then(|count| count.checked_mul(query.ring_dimension))
-            .ok_or_else(|| {
-                AkitaError::InvalidSetup("unit one-hot response size overflow".into())
-            })?;
-        if query.num_fold_coeffs != expected_fold_coeffs {
+        if query.num_inner_digit_planes != 1 {
             return Err(AkitaError::InvalidSetup(
-                "unit one-hot response union must count each physical window, row, and ring coefficient exactly once"
-                    .into(),
+                "unit one-hot fold sizing requires exactly one inner digit plane".into(),
             ));
         }
         let cap = match query.failure_target {
@@ -471,6 +465,7 @@ fn validate_query(query: HonestFoldSizingQuery<'_>) -> Result<(), AkitaError> {
         || query.num_live_blocks == 0
         || query.num_positions_per_block == 0
         || query.num_chunks == 0
+        || query.num_inner_digit_planes == 0
         || query.num_fold_coeffs == 0
         || query.log_basis_response == 0
     {
@@ -496,20 +491,17 @@ fn validate_query(query: HonestFoldSizingQuery<'_>) -> Result<(), AkitaError> {
         ));
     }
     query.witness_norms.validate()?;
-    let single_plane_fold_coeffs = query
-        .num_chunks
-        .checked_mul(query.num_positions_per_block)
-        .and_then(|count| count.checked_mul(query.ring_dimension))
-        .ok_or_else(|| {
-            AkitaError::InvalidSetup("honest fold response size overflow".to_string())
-        })?;
-    if !query
-        .num_fold_coeffs
-        .is_multiple_of(single_plane_fold_coeffs)
-    {
+    let expected_fold_coeffs = checked::product([
+        query.num_chunks,
+        query.num_inner_digit_planes,
+        query.num_positions_per_block,
+        query.ring_dimension,
+    ])
+    .ok_or_else(|| AkitaError::InvalidSetup("honest fold response size overflow".into()))?;
+    if query.num_fold_coeffs != expected_fold_coeffs {
         return Err(AkitaError::InvalidSetup(
-            "honest fold coefficient count must be a positive multiple of chunks * positions_per_block * ring_dimension"
-                .to_string(),
+            "honest fold coefficient count must equal chunks * inner digit planes * positions per block * ring dimension"
+                .into(),
         ));
     }
     if let FoldFailureTarget::OneShot { masked_folds, .. } = query.failure_target {
@@ -551,6 +543,7 @@ mod tests {
             num_live_blocks: blocks,
 
             num_chunks: 1,
+            num_inner_digit_planes: 1,
             num_fold_coeffs: positions_per_block * ring_dimension,
             witness_norms: FoldWitnessNorms::new(1, 1),
             log_basis_response: 3,
@@ -697,6 +690,7 @@ mod tests {
             num_live_blocks: 8,
 
             num_chunks: 2,
+            num_inner_digit_planes: 1,
             num_fold_coeffs: 2 * 64,
             witness_norms: FoldWitnessNorms::new(1, 1),
             log_basis_response: 3,
@@ -721,6 +715,7 @@ mod tests {
             num_live_blocks: 3,
 
             num_chunks: 1,
+            num_inner_digit_planes: 1,
             num_fold_coeffs: 3 * 64,
             witness_norms: FoldWitnessNorms::new(1, 1),
             log_basis_response: 3,
@@ -749,6 +744,7 @@ mod tests {
             num_positions_per_block: 1 << 15,
             num_live_blocks: 1 << 12,
             num_chunks: 1,
+            num_inner_digit_planes: 1,
             num_fold_coeffs: (1 << 15) * 512,
             witness_norms: FoldWitnessNorms::new(1, 2),
             log_basis_response: 3,
@@ -768,6 +764,7 @@ mod tests {
             num_positions_per_block: 8_192,
             num_live_blocks: 41,
             num_chunks: 1,
+            num_inner_digit_planes: 1,
             num_fold_coeffs: 8_192 * 512,
             witness_norms: FoldWitnessNorms::bounded(3, 512),
             log_basis_response: 3,
@@ -911,6 +908,47 @@ mod tests {
         check_one_shot(d512_one_shot);
     }
 
+    #[test]
+    fn one_shot_headline_onehot_uses_deterministic_cap() {
+        let challenge = SparseChallengeConfig::production_for_ring_dim(64).unwrap();
+        assert_eq!((challenge.count_pm1, challenge.count_pm2), (31, 10));
+        let policy = UnitOneHotFoldPolicy::canonical(128, DEFAULT_UNIT_ONEHOT_SOURCE_CHUNK_SIZE);
+        // At this failure target the deterministic cap is tighter than the
+        // sign-tail bound for both challenge geometries below.
+        let failure_target = FoldFailureTarget::OneShot {
+            security_bits: u32::MAX,
+            masked_folds: 2,
+        };
+        let one_shot = HonestFoldSizingQuery {
+            failure_target,
+            ..headline_root(&challenge)
+        };
+        let per_attempt = HonestFoldSizingQuery {
+            failure_target: FoldFailureTarget::PerAttempt,
+            ..one_shot
+        };
+        assert_eq!(policy.exact_threshold(per_attempt), Some(2_254));
+        assert_eq!(policy.exact_threshold(one_shot), None);
+        let det_cap = policy.deterministic_cap(one_shot).unwrap();
+        assert_eq!(
+            policy.num_digits_fold(one_shot).unwrap(),
+            policy.digit_depth_for_cap(det_cap.max(1), one_shot.log_basis_response)
+        );
+
+        // Also check D = 512, K = 16 (the non-exchangeable colex-prefix case).
+        let challenge_512 = SparseChallengeConfig::production_for_ring_dim(512).unwrap();
+        let d512_one_shot = HonestFoldSizingQuery {
+            failure_target,
+            ..query(&challenge_512, 512, 64, 16)
+        };
+        assert_eq!(policy.exact_threshold(d512_one_shot), None);
+        let d512_det_cap = policy.deterministic_cap(d512_one_shot).unwrap();
+        assert_eq!(
+            policy.num_digits_fold(d512_one_shot).unwrap(),
+            policy.digit_depth_for_cap(d512_det_cap.max(1), d512_one_shot.log_basis_response)
+        );
+    }
+
     /// At T = 2^21 and 2^22 with K=16, D=512, Subring(128) (39 polynomials, 16 blocks),
     /// the support-independent Rademacher tail keeps base-8 fold depth at 5 so
     /// n_a = 1 remains admissible without falling back to D = 256, n_a = 2.
@@ -926,6 +964,7 @@ mod tests {
                 128,
                 39,
                 blocks,
+                1,
                 1,
                 positions,
                 FoldWitnessNorms::new(1, 32),
@@ -965,6 +1004,7 @@ mod tests {
             num_positions_per_block: 8_192,
             num_live_blocks: 47,
             num_chunks: 1,
+            num_inner_digit_planes: 1,
             num_fold_coeffs: 8_192 * 512,
             witness_norms: FoldWitnessNorms::bounded(3, 512),
             log_basis_response: 3,
@@ -996,10 +1036,37 @@ mod tests {
 
         // Multiple inner digit planes (here 2) remain valid for balanced folds.
         let two_inner_planes = HonestFoldSizingQuery {
+            num_inner_digit_planes: 2,
             num_fold_coeffs: 2 * valid.num_fold_coeffs,
             ..valid
         };
         assert!(policy.num_digits_fold(two_inner_planes).is_ok());
+    }
+
+    #[test]
+    fn one_shot_balanced_sizing_rejects_an_omitted_inner_digit_plane() {
+        let challenge = SparseChallengeConfig::production_for_ring_dim(512).unwrap();
+        let policy = BalancedSignedDigitFoldPolicy::universal(128);
+        let two_planes = HonestFoldSizingQuery {
+            num_inner_digit_planes: 2,
+            num_fold_coeffs: 2 * 8_192 * 512,
+            witness_norms: FoldWitnessNorms::bounded(3, 512),
+            failure_target: FoldFailureTarget::OneShot {
+                security_bits: 128,
+                masked_folds: 2,
+            },
+            ..query(&challenge, 512, 2_976, 8_192)
+        };
+        assert_eq!(policy.num_digits_fold(two_planes).unwrap(), 6);
+
+        let missing_plane = HonestFoldSizingQuery {
+            num_fold_coeffs: 8_192 * 512,
+            ..two_planes
+        };
+        assert!(matches!(
+            policy.num_digits_fold(missing_plane),
+            Err(AkitaError::InvalidSetup(_))
+        ));
     }
 
     #[test]

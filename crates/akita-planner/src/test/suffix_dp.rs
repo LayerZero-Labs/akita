@@ -527,6 +527,7 @@ fn restricted_search_recovers_pruned_query_tradeoff() {
     let child_candidate = child.payload_candidates().next().unwrap();
     let edge_queries = |candidate: &super::PlannedFoldCandidate| {
         super::PendingQueryEdge::new(
+            ctx.zk.map(|zk| zk.schedule.cut_level()),
             state,
             &domain.opening_layout,
             &candidate.params,
@@ -541,6 +542,7 @@ fn restricted_search_recovers_pruned_query_tradeoff() {
     assert!(edge_queries(high_query) > edge_queries(low_query));
     let root_layout = key.opening_layout().unwrap();
     let incoming = super::PendingQueryEdge::new(
+        ctx.zk.map(|zk| zk.schedule.cut_level()),
         super::SuffixState { level: 0, ..state },
         &root_layout,
         &root.params,

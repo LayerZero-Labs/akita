@@ -251,6 +251,7 @@ impl RecursiveCandidateContext<'_, '_> {
                 num_live_blocks,
                 num_positions_per_block,
                 num_chunks,
+                num_inner_digit_planes: delta_commit,
                 witness_norms: FoldWitnessNorms::bounded(log_basis_inner, d_a),
                 log_basis_open,
                 width_s,

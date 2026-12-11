@@ -592,6 +592,7 @@ impl<'a> MaskedFoldSizing<'a> {
             self.num_claims,
             group.profile.blocks,
             self.params.witness_chunk.num_chunks,
+            group.profile.inner.digits.num_digits,
             group.profile.inner.matrix.input_width(),
             self.witness_norms,
             group.opening.log_basis_open,

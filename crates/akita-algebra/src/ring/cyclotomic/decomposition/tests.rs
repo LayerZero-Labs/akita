@@ -373,6 +373,12 @@ fn check_i32_signed_decompose<F: Field + CanonicalEncoding>() {
         CAP,
         i32::MAX,
     ];
+    const Q31: i32 = i32::MAX - 18;
+    check_i32_signed_ring::<F, 11>(ring);
+    check_i32_signed_ring::<F, 6>([-Q31 - 1, -Q31, -Q31 + 1, Q31 - 1, Q31, Q31 + 1]);
+}
+
+fn check_i32_signed_ring<F: Field + CanonicalEncoding, const D: usize>(ring: [i32; D]) {
     let field_ring = CyclotomicRing::from_coefficients(ring.map(F::from_i32));
     let field_bits = 128 - (modulus::<F>() - 1).leading_zeros();
     for log_basis in 1..=16 {
@@ -383,9 +389,9 @@ fn check_i32_signed_decompose<F: Field + CanonicalEncoding>() {
         };
         for levels in 0..=max_levels as usize {
             let params = BalancedDecomposePow2Params::<F>::new(levels, log_basis);
-            let mut expected = vec![[0i16; 11]; levels];
+            let mut expected = vec![[0i16; D]; levels];
             field_ring.balanced_decompose_pow2_i16_into(&mut expected, &params);
-            let mut actual = vec![[1i16; 11]; levels];
+            let mut actual = vec![[1i16; D]; levels];
             params.decompose_small_signed_into(&ring, &mut actual);
             assert_eq!(actual, expected, "i32: basis={log_basis} levels={levels}");
         }

@@ -269,6 +269,7 @@ pub(super) fn root_final_group_level_params_candidate(
         num_live_blocks,
         num_positions_per_block,
         num_chunks,
+        num_inner_digit_planes: num_digits_inner,
         outer_slice_count,
         witness_norms,
         log_basis_open,

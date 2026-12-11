@@ -421,16 +421,53 @@ fn signed_block_full_width_base_two_commit_matches_dense() {
 
 #[test]
 fn signed_i32_commit_and_open_match_dense() {
-    use crate::commitment::AcceptedReach;
+    const CAP: i32 = (1 << 30) - 1;
+    check_signed_i32_commit_and_open(
+        &[-CAP, -CAP + 1, -32769, -1, 0, 1, 32768, CAP - 1, CAP],
+        4,
+        1 << 30,
+        CAP as u128,
+    );
+}
+
+#[test]
+fn signed_i32_full_range_commit_and_open_match_dense() {
+    const CAP: i32 = (1 << 30) - 1;
+    check_signed_i32_commit_and_open(
+        &[
+            i32::MIN,
+            -CAP,
+            -CAP + 1,
+            -32769,
+            -1,
+            0,
+            1,
+            32768,
+            CAP - 1,
+            CAP,
+            i32::MAX,
+        ],
+        5,
+        1 << 31,
+        i32::MAX as u128,
+    );
+}
+
+fn check_signed_i32_commit_and_open(
+    coefficients: &[i32],
+    num_digits_inner: usize,
+    negative_abs: u128,
+    positive: u128,
+) {
+    use crate::commitment::{AcceptedReach, SignedBlocks};
     use crate::opaque::{DecomposeFoldPlan, OpeningFoldKernel, RootOpeningSource};
     use crate::sources::signed_blocks::SignedBlockPoly;
     use akita_algebra::ring::cyclotomic::decompose_centering_threshold;
     use akita_challenges::SparseChallenge;
 
-    const CAP: i32 = (1 << 30) - 1;
     const VARS: usize = 9;
     let plan = CommitInnerPlan {
-        num_digits_inner: 4,
+        num_digits_inner,
         log_basis_inner: 8,
         ..plan()
     };
@@ -442,8 +479,8 @@ fn signed_i32_commit_and_open_match_dense() {
             plan.log_basis_inner,
             modulus,
         ),
-        negative_abs: Some(1 << 30),
-        positive: Some(CAP as u128),
+        negative_abs: Some(negative_abs),
+        positive: Some(positive),
     };
     let setup = AkitaProverSetup::generate_with_capacity(
         VARS,
@@ -456,15 +493,15 @@ fn signed_i32_commit_and_open_match_dense() {
     let backend = CpuBackend::<F, F>::for_arithmetic_tests();
     let prepared = backend.prepare_setup(&setup).unwrap();
 
-    let values: Vec<_> = [-CAP, -CAP + 1, -32769, -1, 0, 1, 32768, CAP - 1, CAP]
-        .into_iter()
+    let values: Vec<_> = coefficients
+        .iter()
+        .copied()
         .cycle()
         .take((1 << VARS) - 7)
         .collect();
     let mut fields: Vec<_> = values.iter().copied().map(F::from_i32).collect();
     fields.resize(1 << VARS, F::zero());
     let dense = DensePoly::from_field_evals(VARS, fields).unwrap();
-    let signed = SignedBlockPoly::i32(values, VARS).unwrap();
     let commit = |poly: &dyn CommitmentSource<F>, repr| {
         let sources = [poly];
         let resolved = compile_commitment_request(
@@ -479,10 +516,14 @@ fn signed_i32_commit_and_open_match_dense() {
             .commit_resolved_inner_host::<D>(&prepared, &resolved, plan)
             .unwrap()
     };
+    let expected = commit(&dense, DenseType::Coefficients);
+    let borrowed = SignedBlocks::i32(&values, VARS).unwrap();
     assert_eq!(
-        commit(&signed, DenseType::SignedBlocks),
-        commit(&dense, DenseType::Coefficients)
+        commit(&SignedCommitSource(borrowed), DenseType::SignedBlocks),
+        expected
     );
+    let signed = SignedBlockPoly::i32(values, VARS).unwrap();
+    assert_eq!(commit(&signed, DenseType::SignedBlocks), expected);
 
     let challenges = [SparseChallenge {
         positions: vec![0, 7].into(),

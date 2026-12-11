@@ -32,6 +32,7 @@ fn raw_candidate_is_not_subject_to_the_compression_source_cap() {
         num_live_blocks: 8,
 
         num_chunks: 1,
+        num_inner_digit_planes: 1,
         outer_slice_count: akita_params::CommitmentSliceCount::ONE,
         witness_norms: FoldWitnessNorms::bounded(3, dimensions.d_a()),
         log_basis_open: 3,
