@@ -142,3 +142,5 @@ pub use setup_contribution::{
     PreparedCoefficientFunctional, ReducedRoleCoefficientState, SetupIndexWeightMle,
 };
 pub mod setup_claims;
+pub mod zk;
+pub use zk::{CompressedImage, ImageCompression, ImageCompressor};
