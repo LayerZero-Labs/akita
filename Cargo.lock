@@ -179,6 +179,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "akita-projection"
+version = "0.1.0"
+dependencies = [
+ "akita-error",
+ "rand_chacha 0.3.1",
+ "rayon",
+ "serde",
+ "shake",
+]
+
+[[package]]
 name = "akita-prover"
 version = "0.1.0"
 dependencies = [

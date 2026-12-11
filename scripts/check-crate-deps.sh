@@ -3,9 +3,9 @@ set -euo pipefail
 
 # With no package argument, run every built-in dependency policy.
 if [[ $# -eq 0 ]]; then
-  for pkg in akita-error akita-params akita-sis-estimator akita-verifier \
-    akita-types akita-prover akita-cpu-backend akita-config akita-schedules \
-    akita-planner akita-setup; do
+  for pkg in akita-error akita-projection akita-params akita-sis-estimator \
+    akita-verifier akita-types akita-prover akita-cpu-backend akita-config \
+    akita-schedules akita-planner akita-setup; do
     "$0" "$pkg"
   done
   exit 0
@@ -25,6 +25,9 @@ else
   case "${pkg}" in
     akita-error)
       forbidden=(akita-constant-time)
+      ;;
+    akita-projection)
+      forbidden=(akita-params akita-types akita-prover akita-verifier akita-cpu-backend akita-pcs akita-setup akita-config akita-schedules akita-planner akita-constant-time)
       ;;
     akita-params)
       forbidden=(akita-types akita-prover akita-verifier akita-cpu-backend akita-pcs akita-setup akita-config akita-schedules akita-planner akita-constant-time)
