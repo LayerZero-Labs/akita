@@ -35,26 +35,17 @@ where
             "product sumcheck nu_prod {nu_prod} exceeds max {MAX_PRODUCT_SUMCHECK_VARS}"
         )));
     }
-    if proof.round_polys.len() != nu_prod || proof.round_nonces.len() != nu_prod {
-        return Err(AkitaError::InvalidProof);
-    }
-
-    transcript.append_values(&[v_prod]);
-
-    let mut cur_claim = v_prod;
-    let mut r_prod = Vec::with_capacity(nu_prod);
-    for round in 0..nu_prod {
-        let coeffs = proof.round_polys[round];
-        transcript.append_values(&coeffs);
-        transcript
-            .check_public_grind(pow_bits, proof.round_nonces[round])
-            .map_err(|_| AkitaError::InvalidProof)?;
-        let r_k = transcript
-            .challenge()
-            .map_err(|_| AkitaError::InvalidProof)?;
-        cur_claim = eval_deg2_compressed(cur_claim, coeffs, r_k);
-        r_prod.push(r_k);
-    }
+    let SingleReduction {
+        challenges: r_prod,
+        output_claim: cur_claim,
+    } = replay_whiteout_rounds(
+        transcript,
+        nu_prod,
+        v_prod,
+        pow_bits,
+        &proof.round_polys,
+        &proof.round_nonces,
+    )?;
 
     transcript.append_values(&[proof.v_u, proof.v_w]);
     if proof.v_u * proof.v_w != cur_claim {

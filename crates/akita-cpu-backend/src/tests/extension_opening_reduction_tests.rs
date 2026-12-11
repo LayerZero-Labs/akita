@@ -95,7 +95,7 @@ fn tensor_row_reduction_matches_dense_sumcheck_claim() {
         E::from_base_slice(&[B::from_u64(47), B::from_u64(53)]),
     ];
     assert_eq!(
-        akita_sumcheck::multilinear_eval(&factor_evals, &rho).unwrap(),
+        akita_algebra::poly::multilinear_eval(&factor_evals, &rho).unwrap(),
         tensor_equality_factor_eval_at_point::<B, E>(&point[1..], &eta, &rho).unwrap()
     );
 }

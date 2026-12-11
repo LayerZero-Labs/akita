@@ -1,8 +1,8 @@
 //! Sparse compact-geometry relation and restricted-binary terms.
 
+use crate::opaque::sumcheck::reduce_signed_accum;
 use akita_algebra::{eq_evals, offset_eq::OffsetEqWindow};
 use akita_error::AkitaError;
-use akita_sumcheck::reduce_signed_accum;
 use jolt_field::solinas::parallel::*;
 use jolt_field::Unreduced;
 use jolt_field::{Field, Ring, Zero};

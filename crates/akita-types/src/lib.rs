@@ -15,6 +15,7 @@ mod stage2_sites;
 mod stage3_sites;
 mod stage_checks;
 mod subring_coefficient_packing;
+pub mod sumcheck;
 pub mod trace_weight;
 pub use akita_transcript::{
     field_digest, receive_field_digest, send_field_digest, FIELD_DIGEST_BYTES,
@@ -103,6 +104,13 @@ pub use stage3_sites::{stage3_claim, stage3_prefix_eval, stage3_public_slot};
 pub use stage_checks::{check_range_leaf, check_stage2_oracle, RangeLeaf, Stage2OracleWeights};
 pub use subring_coefficient_packing::{
     PreparedSubringCoefficientPackingPoint, SubringCoefficientPackingTables,
+};
+pub use sumcheck::{
+    uniform_sumcheck_shape, verifier_sumcheck_error, verify_eq_factored_sumcheck,
+    verify_eq_factored_sumcheck_rounds, verify_sumcheck, verify_sumcheck_rounds,
+    EqFactoredSumcheckProof, EqFactoredSumcheckProofShape, SumcheckInstanceVerifier, SumcheckProof,
+    SumcheckProofShape, SumcheckProverChannel, SumcheckRole, SumcheckRoundResult, SumcheckShape,
+    SumcheckVerifierChannel, MAX_SUMCHECK_DEGREE, MAX_SUMCHECK_ROUNDS,
 };
 pub use trace_weight::{
     ensure_trace_stage2_supported, prepare_evaluation_trace_group_parameters,

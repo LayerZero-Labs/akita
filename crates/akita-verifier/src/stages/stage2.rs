@@ -375,7 +375,7 @@ pub(crate) fn replay_stage2<F, E, G: ClaimReplay<F, E>>(
     stage1: &Stage1Replay<'_, E, G::Claim>,
     relation_claim: E,
     opening_semantics: &Stage2OpeningSemantics<'_, E, G::Claim>,
-    shape: akita_sumcheck::SumcheckShape,
+    shape: akita_types::SumcheckShape,
 ) -> Result<Stage2RoundReplay<E, G::Claim>, AkitaError>
 where
     F: Field + CanonicalEncoding,

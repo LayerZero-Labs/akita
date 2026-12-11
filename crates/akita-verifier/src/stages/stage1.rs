@@ -376,7 +376,7 @@ mod tests {
             family: akita_transcript::SITE_FAMILY_SUMCHECK,
             invocation: SumcheckProtocol::Stage1.tag(),
             level,
-            detail: akita_sumcheck::SumcheckRole::Claim as u32,
+            detail: akita_types::sumcheck::SumcheckRole::Claim as u32,
             ..akita_transcript::ProtocolSiteId::default()
         };
         public_extensions::<F, E, _>(prover.state_mut(), claim_site, &[E::zero()]).unwrap();
