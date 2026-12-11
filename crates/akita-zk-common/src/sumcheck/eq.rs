@@ -1,15 +1,14 @@
 use super::*;
+use akita_algebra::{eq_table_error, tensor_eq_table, TensorEqTable, EQ_TABLE_BUDGET};
+use jolt_poly::{EqPolynomial, PointRef};
 
 /// Evaluate the little-endian equality polynomial `eq_LE(a, b) = prod_k ((1 - a_k)(1 - b_k) + a_k b_k)`.
 #[must_use]
 pub fn eq_eval_le<F: Field>(a: &[F], b: &[F]) -> F {
     debug_assert_eq!(a.len(), b.len());
-    let mut acc = F::one();
-    for (&ai, &bi) in a.iter().zip(b.iter()) {
-        let term = (F::one() - ai) * (F::one() - bi) + ai * bi;
-        acc *= term;
-    }
-    acc
+    // Keep the public helper's zip semantics for unequal lengths in release builds.
+    let len = a.len().min(b.len());
+    EqPolynomial::<F>::mle(&a[..len], &b[..len])
 }
 
 /// Build the little-endian equality table `table[idx] = eq_LE(point, idx)` of length `1 << point.len()`.
@@ -19,10 +18,8 @@ pub fn eq_table_le<F: Field>(point: &[F]) -> Vec<F> {
 }
 
 pub fn eq_table_le_scaled<F: Field>(point: &[F], seed: F) -> Vec<F> {
-    let n = 1usize << point.len();
-    let mut table = vec![F::zero(); n];
-    fill_eq_table_le_scaled(point, seed, &mut table);
-    table
+    EqPolynomial::evals_in(&PointRef::low_to_high(point), Some(seed), EQ_TABLE_BUDGET)
+        .expect("equality table dimensions are bounded by the caller")
 }
 
 /// Build the first `prefix_len` scaled little-endian equality weights.
@@ -34,42 +31,13 @@ pub(crate) fn eq_table_le_prefix_scaled<F: Field>(
     if prefix_len == 0 {
         return Ok(Vec::new());
     }
-    let domain = akita_error::checked::pow2(point.len())
-        .ok_or_else(|| AkitaError::InvalidInput("equality table domain overflows usize".into()))?;
-    if prefix_len > domain {
-        return Err(AkitaError::InvalidSize {
-            expected: domain,
-            actual: prefix_len,
-        });
-    }
-    let mut table = Vec::new();
-    table
-        .try_reserve_exact(prefix_len)
-        .map_err(|_| AkitaError::InvalidInput("unable to allocate equality table prefix".into()))?;
-    table.resize(prefix_len, F::zero());
-    fill_eq_table_le_scaled(point, scale, &mut table);
-    Ok(table)
-}
-
-fn fill_eq_table_le_scaled<F: Field>(point: &[F], seed: F, table: &mut [F]) {
-    // Every index in the prefix has zero bits above its largest index.
-    let active_bits = (usize::BITS - (table.len() - 1).leading_zeros()) as usize;
-    let (active, fixed_zero) = point.split_at(active_bits);
-    table[0] = fixed_zero.iter().fold(seed, |v, &r| v - v * r);
-
-    for (k, &r) in active.iter().enumerate() {
-        let half = 1usize << k;
-        let end = (2 * half).min(table.len());
-        let (low, high) = table[..end].split_at_mut(half);
-        let (paired, unpaired) = low.split_at_mut(high.len());
-        for (lo, hi) in paired.iter_mut().zip(high) {
-            *hi = *lo * r;
-            *lo -= *hi;
-        }
-        for lo in unpaired {
-            *lo -= *lo * r;
-        }
-    }
+    EqPolynomial::evals_prefix_in(
+        &PointRef::low_to_high(point),
+        Some(scale),
+        prefix_len,
+        EQ_TABLE_BUDGET,
+    )
+    .map_err(eq_table_error)
 }
 
 /// Evaluate the multilinear extension of the canonical zero-padding indicator
@@ -120,29 +88,19 @@ pub fn eval_suffix_eq_mle<F: Field>(num_vars: usize, active_len: usize, tau: &[F
 
 /// Split-equality table representing `eq_LE(point, idx) = lo[idx & mask] * hi[idx >> lo_bits]`
 /// using `O(2^{n/2})` memory (never `O(2^n)`).
-pub struct SplitEqLe<F: Field> {
-    lo_bits: usize,
-    lo_mask: usize,
-    lo: Vec<F>,
-    hi: Vec<F>,
-}
+pub struct SplitEqLe<F: Field>(TensorEqTable<F>);
 
 impl<F: Field> SplitEqLe<F> {
     pub fn new(point: &[F]) -> Self {
-        let lo_bits = point.len() / 2;
-        let lo = eq_table_le(&point[..lo_bits]);
-        let hi = eq_table_le(&point[lo_bits..]);
-        Self {
-            lo_bits,
-            lo_mask: (1usize << lo_bits) - 1,
-            lo,
-            hi,
-        }
+        Self(
+            tensor_eq_table(point)
+                .expect("split equality table dimensions are bounded by the caller"),
+        )
     }
 
     #[inline(always)]
     pub fn eval(&self, idx: usize) -> F {
-        self.lo[idx & self.lo_mask] * self.hi[idx >> self.lo_bits]
+        self.0.evaluate_index(idx)
     }
 }
 

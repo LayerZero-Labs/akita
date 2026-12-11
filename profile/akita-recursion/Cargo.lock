@@ -192,6 +192,7 @@ dependencies = [
 name = "akita-projection"
 version = "0.1.0"
 dependencies = [
+ "akita-algebra",
  "akita-error",
  "jolt-field",
  "serde",

@@ -9,6 +9,7 @@ repository = "https://github.com/LayerZero-Labs/akita"
 readme = "../../README.md"
 
 [dependencies]
+jolt-poly = { version = "=0.1.0", git = "https://github.com/a16z/jolt", rev = "e81e51a9a784528cafac5e177839c81c947fe582", default-features = false }
 akita-algebra = { version = "0.1.0", path = "../akita-algebra", default-features = false }
 akita-challenges = { version = "0.1.0", path = "../akita-challenges", default-features = false }
 akita-config = { version = "0.1.0", path = "../akita-config", default-features = false }

@@ -1,6 +1,7 @@
 use super::round_zero::eval_round_zero;
 use super::*;
 use crate::secret::{field_from_i64_ct, mask_field, wipe_fields, SecretFields};
+use akita_algebra::tensor_eq_table;
 use akita_projection::transpose::PreparedTranspose;
 use akita_zk_common::completion::{eq_eval_le_index, eval_segment_mle_le};
 use jolt_field::{Fold, Zero};
@@ -163,8 +164,8 @@ fn prove_rounds<F: jolt_field::Unreduced + Fold + 'static, const PREWEIGHTED_BIN
 
     let pad_z_scale = pad_gamma * (F::one() - instance.tau_grp);
     let pad_aux_scale = pad_gamma * instance.tau_grp;
-    let split_pad_z = SplitEqLe::new(&instance.tau_pad[..nu_z]);
-    let split_pad_aux = SplitEqLe::new(&instance.tau_pad[..nu_aux]);
+    let split_pad_z = tensor_eq_table(&instance.tau_pad[..nu_z])?;
+    let split_pad_aux = tensor_eq_table(&instance.tau_pad[..nu_aux])?;
     let gamma_lin = instance.gamma_lin;
     let active_z_len = instance.active_z_len;
     let active_aux_len = instance.active_aux_len;
@@ -177,7 +178,7 @@ fn prove_rounds<F: jolt_field::Unreduced + Fold + 'static, const PREWEIGHTED_BIN
             gamma_lin * weight
         };
         if idx >= active_aux_len {
-            val += pad_aux_scale * split_pad_aux.eval(idx);
+            val += pad_aux_scale * split_pad_aux.evaluate_index(idx);
         }
         val
     };
@@ -197,7 +198,7 @@ fn prove_rounds<F: jolt_field::Unreduced + Fold + 'static, const PREWEIGHTED_BIN
                 }
             }
             if idx >= active_z_len {
-                *slot += pad_z_scale * split_pad_z.eval(idx);
+                *slot += pad_z_scale * split_pad_z.evaluate_index(idx);
             }
         }
         Ok::<_, AkitaError>(())
@@ -224,7 +225,7 @@ fn prove_rounds<F: jolt_field::Unreduced + Fold + 'static, const PREWEIGHTED_BIN
     fill_serial(&mut lz_f)?;
 
     let [y0, y1, y2, y3] =
-        eval_round_zero::<F, PREWEIGHTED_BINARY>(instance, z, aux, &lz_f, eval_aaux);
+        eval_round_zero::<F, PREWEIGHTED_BINARY>(instance, z, aux, &lz_f, eval_aaux)?;
     if y0 + y1 != initial_claim {
         return Err(AkitaError::InvalidInput(
             "fused sumcheck round-0 polynomial does not match initial claim".into(),
@@ -402,9 +403,9 @@ fn prove_rounds<F: jolt_field::Unreduced + Fold + 'static, const PREWEIGHTED_BIN
         // Aux-part contribution at t = 0, 1, 2, 3.
         let aux_evals: [F; 4] = if round < nu_aux {
             let half = aux_f.len().div_ceil(2);
-            let split_eq = SplitEqLe::new(&instance.tau_aux[round + 1..nu_aux]);
+            let split_eq = tensor_eq_table(&instance.tau_aux[round + 1..nu_aux])?;
             let accumulate = |mut sums: [ProductSum<F>; 6], p: usize| {
-                let e_base = eq_scale * split_eq.eval(p);
+                let e_base = eq_scale * split_eq.evaluate_index(p);
                 let a0 = aux_f[2 * p];
                 let a1 = aux_f.get(2 * p + 1).copied().unwrap_or_else(F::zero);
                 let a2 = a1 + a1 - a0;

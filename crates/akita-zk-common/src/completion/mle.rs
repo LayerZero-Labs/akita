@@ -1,17 +1,11 @@
 use super::*;
+use jolt_poly::{eq_index, PointRef};
 
 /// Evaluate `eq_LE(point, idx)` in `O(point.len())` field ops.
 #[inline]
 pub fn eq_eval_le_index<F: Field>(point: &[F], idx: usize) -> F {
-    let mut acc = F::one();
-    for (bit, &rk) in point.iter().enumerate() {
-        if ((idx >> bit) & 1) == 1 {
-            acc *= rk;
-        } else {
-            acc *= F::one() - rk;
-        }
-    }
-    acc
+    let mask = akita_error::checked::pow2(point.len()).map_or(usize::MAX, |size| size - 1);
+    eq_index(&PointRef::low_to_high(point), (idx & mask) as u128)
 }
 
 /// Evaluate `sum_{k=0}^{seg.len()-1} seg[k] * eq_LE(r, offset + k)` in `O(seg.len())`

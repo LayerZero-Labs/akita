@@ -71,7 +71,7 @@ this operation a **fold**.
 
 `multilinear_eval` in `akita-algebra/src/poly.rs` evaluates a table this way.
 `fold_evals_in_place` provides the mutable fold used throughout prover code.
-`EqPolynomial` in `akita-algebra/src/eq_poly.rs` builds the equality selectors
+`akita-algebra/src/eq.rs` builds the equality selectors via `jolt-poly`'s `EqPolynomial`
 in the same index order.
 
 ## What sum-check proves
@@ -265,7 +265,7 @@ rule in `batched_sumcheck.rs`.
 | Rule | Implementation |
 | --- | --- |
 | Evaluate a multilinear table | `akita-algebra/src/poly.rs` |
-| Build equality-polynomial tables | `akita-algebra/src/eq_poly.rs` |
+| Build equality-polynomial tables | `jolt-poly/src/eq/` (Akita entry points in `akita-algebra/src/eq.rs`) |
 | Represent and compress round polynomials | `jolt-poly/src/univariate.rs` and `jolt-poly/src/compressed_univariate.rs` |
 | Define prover and verifier instance contracts | `akita-sumcheck/src/traits.rs` |
 | Encode proofs and verify ordinary rounds | `akita-sumcheck/src/types.rs` |

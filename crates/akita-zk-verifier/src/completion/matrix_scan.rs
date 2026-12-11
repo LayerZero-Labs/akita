@@ -4,7 +4,7 @@ use super::*;
 use akita_error::checked::{pow2, product, range};
 use akita_zk_common::pad_commit::RingAdjointKernel;
 
-use akita_zk_common::sumcheck::SplitEqLe;
+use akita_algebra::{eq_evals, tensor_eq_table};
 
 const TILE_ELEMS: usize = 8192;
 
@@ -39,8 +39,10 @@ impl<F: Field> MatrixTerm<F> {
         if column_range.end > pow2(point.len() - log_d).ok_or_else(invalid_geometry)? {
             return Err(invalid_geometry());
         }
-        let high = SplitEqLe::new(high);
-        let columns = column_range.map(|index| high.eval(index)).collect();
+        let high = tensor_eq_table(high)?;
+        let columns = column_range
+            .map(|index| high.evaluate_index(index))
+            .collect();
         Self::from_tensors(
             start,
             columns,
@@ -209,8 +211,8 @@ fn response_terms<
         return Err(invalid_geometry());
     }
     let rows = batch.rows;
-    let row_eq = SplitEqLe::new(&batch.eta_point[log_d..]);
-    let col_eq = SplitEqLe::new(&point[log_d..]);
+    let row_eq = tensor_eq_table(&batch.eta_point[log_d..])?;
+    let col_eq = tensor_eq_table(&point[log_d..])?;
     let row_domain = pow2(batch.eta_point.len() - log_d).ok_or_else(invalid_geometry)?;
     let col_domain = pow2(point.len() - log_d).ok_or_else(invalid_geometry)?;
     let mut weights = Vec::new();
@@ -231,9 +233,9 @@ fn response_terms<
         if weights.len() < len {
             weights.resize(len, F::zero());
         }
-        let columns: Vec<_> = col_range.map(|col| col_eq.eval(col)).collect();
+        let columns: Vec<_> = col_range.map(|col| col_eq.evaluate_index(col)).collect();
         for (row, dst) in row_range.zip(weights.chunks_exact_mut(cols)) {
-            let scale = row_eq.eval(row) * batch.eta_scale;
+            let scale = row_eq.evaluate_index(row) * batch.eta_scale;
             for (weight, &column) in dst.iter_mut().zip(&columns) {
                 *weight = scale.mul_add(column, *weight);
             }
@@ -268,7 +270,7 @@ fn response_terms<
 
     let kernel = RingAdjointKernel::<F, D>::new(&point[..log_d]);
     let low = kernel
-        .convolve(&eq_table_le(&batch.eta_point[..log_d]))
+        .convolve(&eq_evals(&batch.eta_point[..log_d])?)
         .to_vec();
     let mut blinding_terms = Vec::with_capacity(F::DEGREE);
     let mut blinding = [F::zero(); D];
@@ -312,8 +314,11 @@ fn first_message_term<
     point: &[F],
 ) -> Result<MatrixTerm<F>, AkitaError> {
     let factors = first.adjoint_factors(weights, offset, point)?;
-    let eq_hi = SplitEqLe::new(factors.high_point);
-    let columns = factors.columns.map(|col| eq_hi.eval(col)).collect();
+    let eq_hi = tensor_eq_table(factors.high_point)?;
+    let columns = factors
+        .columns
+        .map(|col| eq_hi.evaluate_index(col))
+        .collect();
     // A_fm' is stored row-major at the start of the common coefficient stream.
     MatrixTerm::from_tensors(
         0,

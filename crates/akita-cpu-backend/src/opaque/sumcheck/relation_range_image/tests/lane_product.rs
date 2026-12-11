@@ -70,7 +70,7 @@ fn stage2_rounds_reach_the_direct_final_evaluation() {
             challenges.push(challenge);
         }
 
-        let eq = EqPolynomial::evals(&challenges).unwrap();
+        let eq = eq_evals(&challenges).unwrap();
         let padded = pad_compact_witness(
             &compact_witness,
             live_lane_count,

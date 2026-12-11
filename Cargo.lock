@@ -191,6 +191,7 @@ dependencies = [
 name = "akita-projection"
 version = "0.1.0"
 dependencies = [
+ "akita-algebra",
  "akita-error",
  "jolt-field",
  "rand_chacha 0.3.1",
@@ -393,6 +394,7 @@ dependencies = [
  "akita-serialization",
  "akita-types",
  "jolt-field",
+ "jolt-poly",
  "jolt-transcript",
  "jolt-zk",
  "rayon",
