@@ -29,6 +29,7 @@ impl<Cfg: CommitmentConfig> AkitaCompletionVerifier<Cfg> {
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[tracing::instrument(skip_all, name = "completion_opening")]
     fn verify_groups<F, E>(
         &self,
         cm_z: &CommittedGroup<F>,
@@ -51,6 +52,7 @@ impl<Cfg: CommitmentConfig> AkitaCompletionVerifier<Cfg> {
             + Valid,
         E: FpExtEncoding<F> + ExtField<F> + AkitaSerialize + Valid,
     {
+        let profiles_span = tracing::info_span!("completion_resolve_profiles").entered();
         let batch_profiles =
             CommittedGroupBatchProfile::from_profiles(vec![*cm_z.profile(), *cm_aux.profile()])?;
         let selection = self
@@ -58,6 +60,7 @@ impl<Cfg: CommitmentConfig> AkitaCompletionVerifier<Cfg> {
             .schedules()
             .resolve_profiles(&batch_profiles, 0)?
             .selection();
+        drop(profiles_span);
         let claims = OpeningClaims::from_groups(vec![
             PolynomialGroupClaims::new(r_z.to_vec(), vec![v_z], cm_z)?,
             PolynomialGroupClaims::new(r_aux.to_vec(), vec![v_aux], cm_aux)?,
@@ -93,7 +96,8 @@ where
         commitment: &Self::Commitment,
         transcript: &mut T,
     ) -> Result<(), AkitaError> {
-        let (cm_z, cm_aux) = commitment.to_groups::<F>()?;
+        let (cm_z, cm_aux) =
+            tracing::info_span!("completion_to_groups").in_scope(|| commitment.to_groups::<F>())?;
         transcript.append(cm_z.digest().as_bytes());
         transcript.append(cm_aux.digest().as_bytes());
         Ok(())
@@ -114,7 +118,8 @@ where
         if r_z.len() != nu_z || r_aux.len() != nu_aux {
             return Err(AkitaError::InvalidProof);
         }
-        let (cm_z, cm_aux) = commitment.to_groups::<F>()?;
+        let (cm_z, cm_aux) =
+            tracing::info_span!("completion_to_groups").in_scope(|| commitment.to_groups::<F>())?;
         self.verify_groups(&cm_z, &cm_aux, r_z, v_z, r_aux, v_aux, proof, session_tag)
     }
 
@@ -133,7 +138,8 @@ where
             + 'a,
         AkitaError,
     > {
-        let (cm_z, cm_aux) = commitment.to_groups::<F>()?;
+        let (cm_z, cm_aux) =
+            tracing::info_span!("completion_to_groups").in_scope(|| commitment.to_groups::<F>())?;
         transcript.append(cm_z.digest().as_bytes());
         transcript.append(cm_aux.digest().as_bytes());
         Ok(

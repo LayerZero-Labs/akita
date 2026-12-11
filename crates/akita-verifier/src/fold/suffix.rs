@@ -98,6 +98,7 @@ where
 }
 
 #[allow(clippy::too_many_arguments)]
+#[tracing::instrument(skip_all, fields(level = level))]
 fn prepare_fold_replay<'a, F, E, G: ClaimReplay<F, E>>(
     setup: &'a AkitaVerifierSetup<F>,
     grinding: &mut G,
@@ -331,6 +332,7 @@ where
         + MulBaseUnreduced<F>
         + ChallengeCodec,
 {
+    let _span = tracing::info_span!("suffix_level", level = offset + 1).entered();
     let step = schedule
         .recursive_folds
         .get(offset)
@@ -361,6 +363,7 @@ where
     })
 }
 
+#[tracing::instrument(skip_all, name = "verify_suffix_loop")]
 pub(super) fn verify_suffix<F, E>(
     setup: &AkitaVerifierSetup<F>,
     terminal_ntt: &TerminalNttCache,

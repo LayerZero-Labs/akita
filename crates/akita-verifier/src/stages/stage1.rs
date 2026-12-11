@@ -150,6 +150,7 @@ impl<E: Field + Ring + AkitaSerialize> Stage1Verifier<E> {
     }
 
     /// Replay the stage-1 proof directly from Spongefish.
+    #[tracing::instrument(skip_all, name = "stage1_sumcheck_replay", fields(level = level))]
     pub(crate) fn verify<F, G>(
         &self,
         grinding: &mut G,
@@ -231,6 +232,7 @@ pub(crate) struct Stage1Replay<'a, E: Field, V = E> {
     pub(crate) physical_l2_families: Vec<EqPairTensorFamily<E>>,
 }
 
+#[tracing::instrument(skip_all, name = "stage1_verify", fields(level = level))]
 pub(crate) fn verify_stage1<'a, F, E, G>(
     rs: &'a RingSwitchVerifyOutput<E>,
     lp: &CommittedGroupParams,

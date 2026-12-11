@@ -14,12 +14,11 @@
 //!   linear weights, fused sumcheck, clear Akita opening),
 //! - Single-threaded verifier wall time for both proofs and parallel Akita ZK verification.
 
-use akita_zk::Q128Profile;
 use std::{sync::Arc, time::Instant};
 
-use akita_config::proof_optimized::fp128::OneHot;
+use akita_config::proof_optimized::{fp128::OneHot, fp64::Dense};
 use akita_config::{policy_of, CommitmentConfig, TrustedScheduleCatalog};
-use akita_cpu_backend::{CpuBackend, GroupContext, OneHotPoly};
+use akita_cpu_backend::{CpuBackend, CpuSource, DensePoly, GroupContext, OneHotPoly};
 use akita_error::AkitaError;
 use akita_params::sis::CommittedSourceClass;
 use akita_params::zk::{AdmittedZkSchedule, AkitaZkConfig, ResidualGeometry, ZkOpeningSchedule};
@@ -36,105 +35,114 @@ use akita_types::{
 };
 use akita_verifier::{AkitaVerifier, SetupMode, SetupPolicy};
 use akita_zk::backend::{
-    measure_verification, prove_standalone_zk_opening, verify_standalone_zk_opening, AkitaZkSetup,
+    measure_verification, prove_standalone_zk_opening, verify_standalone_zk_opening,
     AkitaZkVerifyTimingsNs, StandaloneZkOpeningProof,
 };
 use akita_zk::completion::{
-    AkitaCompletionCommitment, AkitaCompletionProof, CompletionZ30, CompletionZ31,
+    AkitaCompletionCommitment, AkitaCompletionProof, CompletionAux2, CompletionFp64Aux2,
+    CompletionFp64Z26, CompletionZ30, CompletionZ31,
 };
 
 #[path = "support/completion.rs"]
 mod completion_fixture;
+#[path = "support/span_profile.rs"]
+mod span_profile;
 use akita_zk::sigma::{
     FirstMessageCommitSetup, ResidualCommitmentSetup, SigmaParams, SigmaWitnessLayout,
-    FIRST_MSG_SLICES,
 };
 use akita_zk::{
-    required_zk_shared_matrix_elements, PadCommitmentParams, PadCommitmentSetup,
-    TwoLevelBinaryCompression,
+    required_zk_shared_matrix_elements, AkitaZkProfile, MatrixWeight, PadCommitmentParams,
+    PadCommitmentSetup, ProfileSetup, Q128Profile, Q64Ext2Profile, TwoLevelBinaryCompression,
 };
 use completion_fixture::{
     plan_aux_catalog, plan_z_catalog, RealAkitaCompletionHarness, ResponseCatalog,
 };
-use jolt_field::{CanonicalEncoding, Prime128Offset6A23801F as F, Zero};
+use jolt_field::{CanonicalEncoding, ExtField, Field, Prime128Offset6A23801F as F, Ring, Zero};
 use jolt_zk::masking::{AffineRow, CommittedPadsView, OperandShapeDomain, PadIndex};
 use rand_chacha::ChaCha20Rng;
 use rand_core::SeedableRng;
 
-#[derive(Clone, Copy, Debug)]
-struct BenchZkOneHot;
+macro_rules! bench_zk_config {
+    ($name:ident, $preset:ty, $family:literal) => {
+        #[derive(Clone, Copy, Debug)]
+        struct $name;
 
-impl CommitmentConfig for BenchZkOneHot {
-    type Field = F;
-    type ExtField = F;
+        impl CommitmentConfig for $name {
+            type Field = <$preset as CommitmentConfig>::Field;
+            type ExtField = <$preset as CommitmentConfig>::ExtField;
 
-    const RING_DIMENSION_SCHEDULE: akita_config::RingDimensionSchedule =
-        OneHot::RING_DIMENSION_SCHEDULE;
-    const EXT_DEGREE: usize = OneHot::EXT_DEGREE;
-    const IS_ZK: bool = true;
+            const RING_DIMENSION_SCHEDULE: akita_config::RingDimensionSchedule =
+                <$preset>::RING_DIMENSION_SCHEDULE;
+            const EXT_DEGREE: usize = <$preset>::EXT_DEGREE;
+            const IS_ZK: bool = true;
 
-    fn schedule_family_name() -> &'static str {
-        "bench_zk_onehot"
-    }
+            fn schedule_family_name() -> &'static str {
+                $family
+            }
 
-    fn decomposition() -> akita_params::DecompositionParams {
-        OneHot::decomposition()
-    }
+            fn decomposition() -> akita_params::DecompositionParams {
+                <$preset>::decomposition()
+            }
 
-    fn ring_challenge_config(
-        d: usize,
-    ) -> Result<akita_challenges::SparseChallengeConfig, AkitaError> {
-        OneHot::ring_challenge_config(d)
-    }
+            fn ring_challenge_config(
+                d: usize,
+            ) -> Result<akita_challenges::SparseChallengeConfig, AkitaError> {
+                <$preset>::ring_challenge_config(d)
+            }
 
-    fn sis_modulus_profile() -> akita_params::SisModulusProfileId {
-        OneHot::sis_modulus_profile()
-    }
+            fn sis_modulus_profile() -> akita_params::SisModulusProfileId {
+                <$preset>::sis_modulus_profile()
+            }
 
-    fn opening_basis_range() -> (u32, u32) {
-        OneHot::opening_basis_range()
-    }
+            fn opening_basis_range() -> (u32, u32) {
+                <$preset>::opening_basis_range()
+            }
 
-    fn inner_basis_range() -> (u32, u32) {
-        OneHot::inner_basis_range()
-    }
+            fn inner_basis_range() -> (u32, u32) {
+                <$preset>::inner_basis_range()
+            }
 
-    fn committed_source_class() -> CommittedSourceClass {
-        OneHot::committed_source_class()
-    }
+            fn committed_source_class() -> CommittedSourceClass {
+                <$preset>::committed_source_class()
+            }
 
-    fn recursive_setup_planning() -> bool {
-        OneHot::recursive_setup_planning()
-    }
+            fn recursive_setup_planning() -> bool {
+                <$preset>::recursive_setup_planning()
+            }
+        }
+    };
 }
+bench_zk_config!(BenchZkOneHot, OneHot, "bench_zk_onehot");
+bench_zk_config!(BenchZkDense64, Dense, "bench_zk_dense64");
 
 /// Measure canonical wire byte length of a `StandaloneZkOpeningProof` (exact
-/// field elements * 16 bytes + raw byte buffers + nonces, zero JSON overhead).
-fn standalone_zk_proof_wire_bytes(
-    p: &StandaloneZkOpeningProof<F, AkitaCompletionCommitment, AkitaCompletionProof>,
+/// field elements, raw byte buffers, and nonces).
+fn standalone_zk_proof_wire_bytes<B: Field + CanonicalEncoding, E: ExtField<B>>(
+    p: &StandaloneZkOpeningProof<B, AkitaCompletionCommitment, AkitaCompletionProof, E>,
 ) -> (usize, usize, usize, usize, usize, usize) {
-    let f_bytes = 16usize;
+    let f_bytes = (B::MODULUS_BITS as usize).div_ceil(8);
+    let e_bytes = f_bytes * E::DEGREE;
     let pad_cm_b = p.pad_commitment.payload.len() * f_bytes;
-    let masked_claims_b = (p.masked_evals.len() + p.masked_auxiliary.len()) * f_bytes;
+    let masked_claims_b = (p.masked_evals.len() + p.masked_auxiliary.len()) * e_bytes;
     let prefix_b = p.masked_prefix_narg.len();
     let sigma_b = p.akita_zk_proof.sigma.cm_t_fm.len() * f_bytes
         + 32
         + usize::from(p.akita_zk_proof.sigma.rho_pow_nonce.is_some()) * 8;
     let c = &p.akita_zk_proof.completion;
     let prod_sc_b = c.product_sumcheck.as_ref().map_or(0, |(_, sc)| {
-        f_bytes
-            + sc.round_polys.len() * 2 * f_bytes
+        e_bytes
+            + sc.round_polys.len() * 2 * e_bytes
             + sc.round_nonces.iter().filter(|n| n.is_some()).count() * 8
-            + 2 * f_bytes
+            + 2 * e_bytes
     });
-    let fused_sc_b = c.fused_sumcheck.round_polys.len() * 3 * f_bytes
+    let fused_sc_b = c.fused_sumcheck.round_polys.len() * 3 * e_bytes
         + c.fused_sumcheck
             .round_nonces
             .iter()
             .filter(|n| n.is_some())
             .count()
             * 8
-        + 2 * f_bytes;
+        + 2 * e_bytes;
     let pow_nonces_b = [
         c.alpha_eval_nonce,
         c.lambda_nonce,
@@ -211,19 +219,35 @@ fn report_verification(threads: usize, samples: &[(f64, AkitaZkVerifyTimingsNs)]
     println!();
 }
 
-fn bench_case(num_vars: usize, num_polys: usize, cut_level: u32, alpha: u32, ring_dim: usize) {
+#[cfg(feature = "parallel")]
+const FULL_POOL_THREADS: usize = 16;
+
+#[cfg(feature = "parallel")]
+fn verifier_pool_builder(threads: usize) -> rayon::ThreadPoolBuilder {
+    rayon::ThreadPoolBuilder::new()
+        .num_threads(threads)
+        .stack_size(64 * 1024 * 1024)
+}
+
+#[derive(Clone, Copy, Debug)]
+struct BenchParameters {
+    cut_level: u32,
+    alpha: u32,
+    ring_dim: usize,
+    pad_rank: usize,
+}
+
+fn bench_case(
+    num_vars: usize,
+    num_polys: usize,
+    cut_level: u32,
+    alpha: u32,
+    ring_dim: usize,
+    profile_spans: bool,
+) {
     #[cfg(feature = "parallel")]
-    let pool = |threads| {
-        rayon::ThreadPoolBuilder::new()
-            .num_threads(threads)
-            .stack_size(64 * 1024 * 1024)
-            .build()
-            .unwrap()
-    };
-    #[cfg(feature = "parallel")]
-    let (verifier_pool, verifier_pool_16) = (pool(1), pool(16));
+    let verifier_pool = verifier_pool_builder(1).build().unwrap();
     let verify_reps = repetitions("AKITA_ZK_BENCH_VERIFY_REPS", 10);
-    let prove_reps = repetitions("AKITA_ZK_BENCH_PROVE_REPS", 3);
     let domain = b"akita-zk-standalone-bench";
     let chunking = ChunkedWitnessCfg::default_non_chunked();
     let chunk_size = akita_config::unit_onehot_source_chunk_size::<OneHot>().unwrap();
@@ -336,18 +360,151 @@ fn bench_case(num_vars: usize, num_polys: usize, cut_level: u32, alpha: u32, rin
     verify_clear_1();
     let (clear_min, clear_median) = min_median((0..verify_reps).map(|_| verify_clear_1()));
 
-    // =========================================================================
-    // 2. AKITA ZK (`BenchZkOneHot` + `AkitaZkBackend` + Clear Completion)
-    // =========================================================================
-    let zk_policy = policy_of::<BenchZkOneHot>(chunking);
-    let zk_contract = BenchZkOneHot::committed_source_contract().unwrap();
+    println!("\n=== Standalone Akita Clear vs Akita ZK (num_vars={num_vars}, num_polys={num_polys}, cut={cut_level}, d={ring_dim}, alpha={alpha}) ===");
+    println!(
+        "  Clear Akita : proof = {:>7} B ({:.2} KiB) | prove = {:>8.2} ms | verify (1T) min/median = {clear_min:.2}/{clear_median:.2} ms",
+        clear_proof.len(), clear_proof.len() as f64 / 1024.0, clear_prove_ms,
+    );
+    drop((
+        clear_setup,
+        clear_backend,
+        clear_src,
+        clear_verifier,
+        clear_proof,
+    ));
+
+    let polys = (0..num_polys)
+        .map(|p| OneHotPoly::<F, u8>::new(chunk_size, vec![Some(p as u8); chunks_per_poly]))
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    bench_zk::<
+        _,
+        _,
+        Q128Profile,
+        BenchZkOneHot,
+        _,
+        _,
+        _,
+        _,
+        128,
+        32,
+        16,
+        6,
+        { Q128Profile::FIRST_MSG_SLICES },
+    >(
+        polys,
+        point,
+        evaluations,
+        BenchParameters {
+            cut_level,
+            alpha,
+            ring_dim,
+            pad_rank: if ring_dim == 512 { 2 } else { 3 },
+        },
+        profile_spans,
+        |nu_z, nu_aux, l_box, chunking| {
+            let (cat_z, cat_aux, bits): (ResponseCatalog, _, _) =
+                if CompletionZ30::covers_response_box(l_box) {
+                    let cat_z = plan_z_catalog::<CompletionZ30>(nu_z, chunking);
+                    let cat_aux =
+                        plan_aux_catalog::<_, CompletionAux2>(nu_z, nu_aux, chunking, &cat_z);
+                    (cat_z.into(), cat_aux, 30)
+                } else {
+                    let cat_z = plan_z_catalog::<CompletionZ31>(nu_z, chunking);
+                    let cat_aux =
+                        plan_aux_catalog::<_, CompletionAux2>(nu_z, nu_aux, chunking, &cat_z);
+                    (cat_z.into(), cat_aux, 31)
+                };
+            (
+                RealAkitaCompletionHarness::new(nu_z, nu_aux, cat_z, cat_aux),
+                bits,
+            )
+        },
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn bench_zk<
+    B,
+    E,
+    P,
+    Cfg,
+    Poly,
+    S,
+    W,
+    A,
+    const D: usize,
+    const D1: usize,
+    const D2: usize,
+    const N: usize,
+    const NS: usize,
+>(
+    polys: Vec<Poly>,
+    point: Vec<E>,
+    evaluations: Vec<E>,
+    params: BenchParameters,
+    profile_spans: bool,
+    completion: impl FnOnce(
+        usize,
+        usize,
+        u32,
+        ChunkedWitnessCfg,
+    ) -> (RealAkitaCompletionHarness<S, W, A>, u32),
+) where
+    P: AkitaZkProfile<Field = B, ExtField = E>,
+    Cfg: CommitmentConfig<Field = B, ExtField = E>,
+    S: CommitmentConfig<Field = B, ExtField = E>,
+    W: CommitmentConfig<Field = B, ExtField = E>,
+    A: CommitmentConfig<Field = B, ExtField = E>,
+    B: jolt_field::Field
+        + CanonicalEncoding
+        + jolt_field::PseudoMersenne
+        + jolt_field::Fold
+        + spongefish::Encoding
+        + jolt_field::Unreduced
+        + jolt_field::WithCommitAccumulator
+        + akita_serialization::AkitaSerialize
+        + akita_serialization::AkitaDeserialize<Context = ()>
+        + akita_serialization::Valid,
+    B::Wide: From<B> + jolt_field::AdditiveGroup,
+    E: akita_types::FpExtEncoding<B>
+        + jolt_field::MulBaseUnreduced<B>
+        + jolt_field::Unreduced
+        + jolt_field::Fold
+        + akita_serialization::AkitaSerialize
+        + akita_serialization::Valid
+        + spongefish::Encoding
+        + MatrixWeight<B>
+        + 'static,
+    Poly: CpuSource<B, E>,
+{
+    let BenchParameters {
+        cut_level,
+        alpha,
+        ring_dim,
+        pad_rank,
+    } = params;
+    let num_vars = point.len();
+    let num_polys = polys.len();
+    let verify_reps = repetitions("AKITA_ZK_BENCH_VERIFY_REPS", 10);
+    let prove_reps = repetitions("AKITA_ZK_BENCH_PROVE_REPS", 3);
+    let domain = b"akita-zk-standalone-bench";
+    let chunking = ChunkedWitnessCfg::default_non_chunked();
+    let key = ScheduleLookupKey::single(PolynomialGroupLayout::new(num_vars, num_polys));
+    #[cfg(feature = "parallel")]
+    let (verifier_pool, verifier_pool_full) = (
+        verifier_pool_builder(1).build().unwrap(),
+        verifier_pool_builder(FULL_POOL_THREADS).build().unwrap(),
+    );
+    let zk_policy = policy_of::<Cfg>(chunking);
+    let zk_contract = Cfg::committed_source_contract().unwrap();
     let zk_cfg = AkitaZkConfig::new(cut_level, 7, alpha, ring_dim).unwrap();
     let zk_planned = find_zk_schedule(
-        &clear_key,
+        &key,
         zk_contract,
         &[],
         &zk_policy,
-        BenchZkOneHot::ring_challenge_config,
+        Cfg::ring_challenge_config,
         ZkOpeningSchedule::from_config(zk_cfg),
     )
     .expect("plan ZK schedule");
@@ -356,19 +513,15 @@ fn bench_case(num_vars: usize, num_polys: usize, cut_level: u32, alpha: u32, rin
         zk_schedule.root.params.own_group().profile,
     ])
     .unwrap();
-    let zk_catalog = TrustedScheduleCatalog::<BenchZkOneHot>::try_from_rows(
+    let zk_catalog = TrustedScheduleCatalog::<Cfg>::try_from_rows(
         [(zk_profiles, zk_schedule.clone())],
         chunking,
     )
     .unwrap();
-    let zk_scheme = AkitaCommitmentScheme::<BenchZkOneHot>::new(zk_catalog.clone());
+    let zk_scheme = AkitaCommitmentScheme::<Cfg>::new(zk_catalog.clone());
     let zk_setup = zk_scheme.setup_prover(num_vars, num_polys).unwrap();
-    let zk_backend = CpuBackend::<F, F>::new(zk_setup.expanded.clone()).unwrap();
-    let zk_polys = (0..num_polys)
-        .map(|p| OneHotPoly::<F, u8>::new(chunk_size, vec![Some(p as u8); chunks_per_poly]))
-        .collect::<Result<Vec<_>, _>>()
-        .unwrap();
-    let zk_src = zk_backend.import_source(zk_polys).unwrap();
+    let zk_backend = CpuBackend::<B, E>::new(zk_setup.expanded.clone()).unwrap();
+    let zk_src = zk_backend.import_source(polys).unwrap();
     let zk_commit = zk_backend
         .commit(
             &zk_catalog,
@@ -377,7 +530,7 @@ fn bench_case(num_vars: usize, num_polys: usize, cut_level: u32, alpha: u32, rin
         )
         .unwrap();
     let make_zk_opening = || {
-        SelectedProverOpeningData::from_committed_claims::<BenchZkOneHot>(
+        SelectedProverOpeningData::from_committed_claims::<Cfg>(
             OpeningClaims::from_groups(vec![PolynomialGroupClaims::new(
                 point.clone(),
                 evaluations.clone(),
@@ -410,15 +563,11 @@ fn bench_case(num_vars: usize, num_polys: usize, cut_level: u32, alpha: u32, rin
     )
     .unwrap();
 
-    let admitted = AdmittedZkSchedule::new(
-        zk_resolved.schedule(),
-        zk_contract,
-        BenchZkOneHot::EXT_DEGREE,
-    )
-    .unwrap();
-    let geometry = ResidualGeometry::new(admitted, <F as CanonicalEncoding>::MODULUS_BITS).unwrap();
+    let admitted =
+        AdmittedZkSchedule::new(zk_resolved.schedule(), zk_contract, Cfg::EXT_DEGREE).unwrap();
+    let geometry = ResidualGeometry::new(admitted, <B as CanonicalEncoding>::MODULUS_BITS).unwrap();
     let w_k_len = zk_resolved.schedule().recursive_folds[cut_level as usize - 1].output_witness_len;
-    let count_compression = TwoLevelBinaryCompression::<_>::from_expanded(
+    let count_compression = TwoLevelBinaryCompression::<B, D1, D2, N>::from_expanded(
         Arc::clone(&zk_setup.expanded),
         geometry.commitment_len().unwrap(),
     )
@@ -429,7 +578,7 @@ fn bench_case(num_vars: usize, num_polys: usize, cut_level: u32, alpha: u32, rin
             zk_selection,
             OpeningClaims::from_groups(vec![PolynomialGroupClaims::new(
                 point.clone(),
-                vec![F::zero(); num_polys],
+                vec![E::zero(); num_polys],
                 &zk_commit.committed_group,
             )
             .unwrap()])
@@ -440,8 +589,8 @@ fn bench_case(num_vars: usize, num_polys: usize, cut_level: u32, alpha: u32, rin
 
     let mut count_view = CommittedPadsView::counting();
     let _ = count_view.take(num_polys).unwrap();
-    let placeholder: MaskedOpeningClaims<F> = (0..num_polys)
-        .map(|i| AffineRow::masked(F::zero(), PadIndex(i)))
+    let placeholder: MaskedOpeningClaims<E> = (0..num_polys)
+        .map(|i| AffineRow::masked(E::zero(), PadIndex(i)))
         .collect();
     let count_layout = zk_verifier
         .count_masked_prefix(
@@ -456,14 +605,8 @@ fn bench_case(num_vars: usize, num_polys: usize, cut_level: u32, alpha: u32, rin
     count_layout.shape(&mut shape).unwrap();
     let pad_layout = shape.layout().unwrap();
 
-    let rank_p = if ring_dim == 512 { 2 } else { 3 };
-    let pad_params = PadCommitmentParams::new(
-        akita_params::SisModulusProfileId::Q128Offset6A23801F,
-        ring_dim,
-        rank_p,
-        &pad_layout,
-    )
-    .unwrap();
+    let pad_params =
+        PadCommitmentParams::new(P::MODULUS_PROFILE, ring_dim, pad_rank, &pad_layout).unwrap();
     let first_msg_len = SigmaWitnessLayout::required_v_len(Some(&geometry), &pad_params).unwrap();
     let required =
         required_zk_shared_matrix_elements(Some(&geometry), &pad_params, first_msg_len).unwrap();
@@ -486,23 +629,32 @@ fn bench_case(num_vars: usize, num_polys: usize, cut_level: u32, alpha: u32, rin
         pad_layout.operand_pads.clone(),
     )
     .unwrap();
-    let first_msg = FirstMessageCommitSetup::<_, 128, 32, 16, 6, FIRST_MSG_SLICES>::from_expanded(
-        expanded,
-        first_msg_len,
-    )
-    .unwrap();
+    let first_msg =
+        FirstMessageCommitSetup::<B, D, D1, D2, N, NS>::from_expanded(expanded, first_msg_len)
+            .unwrap();
     let wit_layout =
         SigmaWitnessLayout::compute(Some(&residual_p), &pad_setup_p, &first_msg).unwrap();
     let w_half = 1u128 << (residual_p.geometry().witness_log_basis - 1);
     let t_half = 1u128 << (residual_p.outer_log_basis() - 1);
+    let pad_digits = if P::EXT_DEGREE == 2 {
+        // Each operand pad has one live digit position per ring.
+        wit_layout.pad_len
+            - pad_params.num_operand_pads * P::PAD_DIGITS_PER_BASE * P::EXT_DEGREE * 63
+    } else {
+        wit_layout.pad_len
+    };
     let s_priv_l2_sq = (residual_p.w_k_len() as u128) * (w_half * w_half)
         + (residual_p.t_hat_res_len() as u128) * (t_half * t_half)
-        + ((residual_p.r_res_len() + wit_layout.pad_len) as u128) * 64;
-    let sigma_params = SigmaParams::from_bounds::<Q128Profile>(
+        + ((residual_p.r_res_len() + pad_digits) as u128) * 64;
+    let sigma_params = SigmaParams::from_bounds::<P>(
         wit_layout.n_priv,
         s_priv_l2_sq,
         wit_layout.n_pub,
-        0,
+        if P::EXT_DEGREE == 2 {
+            wit_layout.n_pub as u128 * w_half * w_half
+        } else {
+            0
+        },
         f64::from(alpha),
     )
     .unwrap();
@@ -510,23 +662,11 @@ fn bench_case(num_vars: usize, num_polys: usize, cut_level: u32, alpha: u32, rin
     let nu_aux = wit_layout.nu_aux;
 
     let l_box = sigma_params.l_box;
-    let narrow_response = CompletionZ30::covers_response_box(l_box);
-    let (cat_z, cat_aux): (ResponseCatalog, _) = if narrow_response {
-        let cat_z = plan_z_catalog::<CompletionZ30>(nu_z, chunking);
-        let cat_aux =
-            plan_aux_catalog::<_, akita_zk::CompletionAux2>(nu_z, nu_aux, chunking, &cat_z);
-        (cat_z.into(), cat_aux)
-    } else {
-        let cat_z = plan_z_catalog::<CompletionZ31>(nu_z, chunking);
-        let cat_aux =
-            plan_aux_catalog::<_, akita_zk::CompletionAux2>(nu_z, nu_aux, chunking, &cat_z);
-        (cat_z.into(), cat_aux)
-    };
-    let completion = RealAkitaCompletionHarness::new(nu_z, nu_aux, cat_z, cat_aux);
+    let (completion, response_bits) = completion(nu_z, nu_aux, l_box, chunking);
     let comp_prover_pcs = completion.prover_pcs();
     let comp_verifier_pcs = completion.verifier_pcs();
 
-    let zk_setup_p = AkitaZkSetup::<Q128Profile, _>::new(
+    let zk_setup_p = ProfileSetup::<B, E, _, D, D1, D2, N, NS>::new(
         pad_setup_p,
         Some(residual_p),
         sigma_params.clone(),
@@ -536,7 +676,7 @@ fn bench_case(num_vars: usize, num_polys: usize, cut_level: u32, alpha: u32, rin
     let setup_start = Instant::now();
     let expected_attempts =
         (sigma_params.tau_rej / sigma_params.alpha + 0.5 / sigma_params.alpha.powi(2)).exp();
-    let zk_setup_v = AkitaZkSetup::<Q128Profile, _>::new_verifier_only(
+    let zk_setup_v = ProfileSetup::<B, E, _, D, D1, D2, N, NS>::new_verifier_only(
         zk_setup.expanded.descriptor().setup_seed.clone(),
         pad_params,
         &pad_layout,
@@ -553,30 +693,30 @@ fn bench_case(num_vars: usize, num_polys: usize, cut_level: u32, alpha: u32, rin
         let statement = make_zk_stmt();
         let mut rng = ChaCha20Rng::from_seed([seed; 32]);
         let start = Instant::now();
-        let (proof, timings) =
-            prove_standalone_zk_opening::<BenchZkOneHot, _, _, _, _, _, _, _, _>(
-                domain,
-                zk_setup.expanded.descriptor(),
-                &zk_catalog,
-                &zk_verifier,
-                &zk_backend,
-                &zk_prefixes,
-                opening,
-                statement,
-                &evaluations,
-                &pad_layout,
-                &zk_setup_p,
-                BasisMode::Lagrange,
-                &mut rng,
-            )
-            .expect("ZK prove");
+        let (proof, timings) = prove_standalone_zk_opening::<Cfg, _, _, _, _, _, _, _, _>(
+            domain,
+            zk_setup.expanded.descriptor(),
+            &zk_catalog,
+            &zk_verifier,
+            &zk_backend,
+            &zk_prefixes,
+            opening,
+            statement,
+            &evaluations,
+            &pad_layout,
+            &zk_setup_p,
+            BasisMode::Lagrange,
+            &mut rng,
+        )
+        .expect("ZK prove");
         (proof, timings, start.elapsed().as_secs_f64() * 1e3)
     };
-    let (zk_proof, timings, zk_prove_ms) = prove(0xa4);
+    let seed = if P::EXT_DEGREE == 2 { 0x64u8 } else { 0xa4u8 };
+    let (zk_proof, timings, zk_prove_ms) = prove(seed);
     let mut attempts = vec![timings.akita_zk.sigma_attempts];
     for rep in 1..prove_reps {
         attempts.push(
-            prove(0xa4u8.wrapping_add(rep as u8))
+            prove(seed.wrapping_add(rep as u8))
                 .1
                 .akita_zk
                 .sigma_attempts,
@@ -587,7 +727,7 @@ fn bench_case(num_vars: usize, num_polys: usize, cut_level: u32, alpha: u32, rin
         let statement = make_zk_stmt();
         let start = Instant::now();
         let (result, timings) = measure_verification(|| {
-            verify_standalone_zk_opening::<BenchZkOneHot, _, _, _, _, _, _>(
+            verify_standalone_zk_opening::<Cfg, _, _, _, _, _, _>(
                 domain,
                 &zk_verifier,
                 statement,
@@ -608,41 +748,34 @@ fn bench_case(num_vars: usize, num_polys: usize, cut_level: u32, alpha: u32, rin
         verify_zk()
     };
     #[cfg(feature = "parallel")]
-    let verify_16 = || verifier_pool_16.install(verify_zk);
+    let verify_full = || verifier_pool_full.install(verify_zk);
     verify_1();
     #[cfg(feature = "parallel")]
-    verify_16();
+    verify_full();
     let mut verify_samples_1 = Vec::with_capacity(verify_reps);
     #[cfg(feature = "parallel")]
-    let mut verify_samples_16 = Vec::with_capacity(verify_reps);
+    let mut verify_samples_full = Vec::with_capacity(verify_reps);
     for _rep in 0..verify_reps {
         #[cfg(feature = "parallel")]
         if _rep % 2 == 1 {
-            verify_samples_16.push(verify_16());
+            verify_samples_full.push(verify_full());
         }
         verify_samples_1.push(verify_1());
         #[cfg(feature = "parallel")]
         if _rep % 2 == 0 {
-            verify_samples_16.push(verify_16());
+            verify_samples_full.push(verify_full());
         }
     }
 
     let (zk_total_b, pad_b, prefix_b, sigma_b, proj_sc_b, comp_akita_b) =
         standalone_zk_proof_wire_bytes(&zk_proof);
 
-    println!("\n=== Standalone Akita Clear vs Akita ZK (num_vars={num_vars}, num_polys={num_polys}, cut={cut_level}, d={ring_dim}, alpha={alpha}) ===");
     println!(
         "  Witness sizes: w_k={w_k_len}, N_z={} (nu_z={nu_z}), N_aux={} (nu_aux={nu_aux}), pads={}, const_ops={}",
         wit_layout.n_z,
         wit_layout.n_aux,
         pad_layout.num_pads,
         pad_layout.operand_pads.len(),
-    );
-    println!(
-        "  Clear Akita : proof = {:>7} B ({:.2} KiB) | prove = {:>8.2} ms | verify (1T) min/median = {clear_min:.2}/{clear_median:.2} ms",
-        clear_proof.len(),
-        clear_proof.len() as f64 / 1024.0,
-        clear_prove_ms,
     );
     println!(
         "  Akita ZK : proof = {:>7} B ({:.2} KiB) | prove = {:>8.2} ms",
@@ -652,8 +785,7 @@ fn bench_case(num_vars: usize, num_polys: usize, cut_level: u32, alpha: u32, rin
     );
     report_verification(1, &verify_samples_1);
     #[cfg(feature = "parallel")]
-    report_verification(16, &verify_samples_16);
-    let response_bits = if narrow_response { 30 } else { 31 };
+    report_verification(FULL_POOL_THREADS, &verify_samples_full);
     println!("    Completion response: signed {response_bits} bits, L_box={l_box}");
     println!("    Sigma attempts: expected {expected_attempts:.3}, observed {attempts:?}");
     println!("    Verifier-only tail setup: {tail_setup_ms:.2} ms");
@@ -680,6 +812,72 @@ fn bench_case(num_vars: usize, num_polys: usize, cut_level: u32, alpha: u32, rin
         timings.akita_zk.completion.fused_sumcheck_ns as f64 / 1e6,
         timings.akita_zk.completion.akita_opening_ns as f64 / 1e6,
     );
+    if profile_spans {
+        span_profile::report::<P>(1, &verify_samples_1, verify_zk);
+        #[cfg(feature = "parallel")]
+        span_profile::report::<P>(FULL_POOL_THREADS, &verify_samples_full, verify_zk);
+    }
+}
+
+fn bench_q64_spans() {
+    use akita_config::proof_optimized::fp64::{ExtensionField as E, Field as B};
+
+    const NUM_VARS: usize = 12;
+    let evals: Vec<_> = (0..1usize << NUM_VARS)
+        .map(|i| B::from_u64((i & 1) as u64))
+        .collect();
+    let poly = DensePoly::from_field_evals(NUM_VARS, &evals).unwrap();
+    let point: Vec<_> = (0..NUM_VARS)
+        .map(|i| E::from_base_fn(|k| B::from_u64((i + k + 3) as u64)))
+        .collect();
+    let evaluation: E = akita_params::lagrange_weights(&point)
+        .unwrap()
+        .into_iter()
+        .skip(1)
+        .step_by(2)
+        .fold(E::zero(), |sum, weight| sum + weight);
+    let params = BenchParameters {
+        cut_level: 2,
+        alpha: 8,
+        ring_dim: 256,
+        pad_rank: 5,
+    };
+    println!("\n=== Standalone Akita ZK Q64Ext2Profile (num_vars={NUM_VARS}, num_polys=1, {params:?}) ===");
+    bench_zk::<
+        _,
+        _,
+        Q64Ext2Profile,
+        BenchZkDense64,
+        _,
+        CompletionFp64Z26,
+        CompletionFp64Z26,
+        CompletionFp64Aux2,
+        64,
+        64,
+        32,
+        { Q64Ext2Profile::CRT_NUM_PRIMES },
+        { Q64Ext2Profile::FIRST_MSG_SLICES },
+    >(
+        vec![poly],
+        point,
+        vec![evaluation],
+        params,
+        true,
+        |nu_z, nu_aux, l_box, chunking| {
+            let response_max = CompletionFp64Z26::committed_source_contract()
+                .unwrap()
+                .declared_bounds()
+                .1
+                .unwrap();
+            assert!(u128::from(l_box) <= response_max);
+            let cat_z = plan_z_catalog::<CompletionFp64Z26>(nu_z, chunking);
+            let cat_aux = plan_aux_catalog(nu_z, nu_aux, chunking, &cat_z);
+            (
+                RealAkitaCompletionHarness::new(nu_z, nu_aux, ResponseCatalog::Z30(cat_z), cat_aux),
+                26,
+            )
+        },
+    );
 }
 
 #[test]
@@ -692,11 +890,15 @@ pub(crate) fn run_benchmark() {
     std::thread::Builder::new()
         .stack_size(64 * 1024 * 1024)
         .spawn(|| {
-            bench_case(16, 2, 2, 16, 256);
-            bench_case(18, 2, 2, 16, 256);
+            let profile_spans = std::env::var("AKITA_ZK_BENCH_SPANS").as_deref() == Ok("1");
+            bench_case(16, 2, 2, 16, 256, profile_spans);
+            if profile_spans {
+                bench_q64_spans();
+            }
+            bench_case(18, 2, 2, 16, 256, false);
             if std::env::var_os("AKITA_ZK_BENCH_CUT2_ONLY").is_none() {
-                bench_case(18, 2, 3, 24, 256);
-                bench_case(18, 2, 4, 32, 256);
+                bench_case(18, 2, 3, 24, 256, false);
+                bench_case(18, 2, 4, 32, 256, false);
             }
         })
         .unwrap()

@@ -375,6 +375,7 @@ dependencies = [
  "serde",
  "shake",
  "spongefish",
+ "tracing",
  "zeroize",
 ]
 
@@ -445,6 +446,7 @@ dependencies = [
  "jolt-zk",
  "rayon",
  "spongefish",
+ "tracing",
 ]
 
 [[package]]

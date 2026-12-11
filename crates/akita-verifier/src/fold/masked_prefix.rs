@@ -100,6 +100,7 @@ where
     ///
     /// Returns an error for mismatched level counts or invalid prefix syntax.
     #[allow(clippy::too_many_arguments)]
+    #[tracing::instrument(skip_all, name = "masked_prefix")]
     pub fn lower_proved_masked_prefix<C>(
         &self,
         state: &mut VerifierChannel<'_>,
@@ -129,7 +130,8 @@ where
         }
         validate_statement_pads(&openings, entry_cursor)?;
         let result = (|| {
-            akita_transcript::bind_instance(state, &opening.descriptor_bytes)?;
+            tracing::info_span!("verify_bind_instance")
+                .in_scope(|| akita_transcript::bind_instance(state, &opening.descriptor_bytes))?;
             let (checks, claim) = {
                 let mut channel = MaskedVerifierChannel::new(state, pads);
                 let mut grinding = VerifierGrinding::new(&mut channel, &opening.grinding_plan);
@@ -217,6 +219,7 @@ where
         Ok(MaskedPrefixLayout::new(checks, prefix_pads))
     }
 
+    #[tracing::instrument(skip_all)]
     fn plan_masked_opening(
         &self,
         selection: akita_params::OpeningScheduleSelection,

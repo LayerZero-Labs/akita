@@ -29,6 +29,7 @@ spongefish = { version = "=0.8.0", default-features = false }
 akita-zk-common.workspace = true
 
 rayon = { version = "1.10", optional = true }
+tracing = "0.1"
 
 [features]
 default = ["parallel", "simd", "transcript-keccak"]
