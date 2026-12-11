@@ -456,6 +456,7 @@ impl<'a> PackedSignedDigitView<'a> {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn decode_array<const N: usize>(self, start: usize) -> Result<[i8; N], AkitaError> {
         let mut output = [0i8; N];
         self.decode_range(start, &mut output)?;

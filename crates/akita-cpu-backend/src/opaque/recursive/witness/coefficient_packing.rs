@@ -12,6 +12,7 @@ use jolt_field::{CanonicalEncoding, ExtField, Field, MulBaseUnreduced};
 pub(crate) fn suffix_witness_coefficient_packing_partials<F, E, const D: usize>(
     witness: &RecursiveWitnessFlat,
     fused_weights: &FusedPackingWeights<'_, E>,
+    secret: bool,
 ) -> Result<SubringCoefficientPackingPartials<F>, AkitaError>
 where
     F: Field + CanonicalEncoding,
@@ -33,8 +34,13 @@ where
         view.live_coeff_len,
         view.num_vars(),
         fused_weights,
+        secret || view.digits.is_secret(),
     )?;
-    SubringCoefficientPackingPartials::new(point.geometry(), point.num_live_blocks(), coordinates)
+    SubringCoefficientPackingPartials::from_coordinates(
+        point.geometry(),
+        point.num_live_blocks(),
+        coordinates,
+    )
 }
 
 impl<F, E, const D: usize>
@@ -55,7 +61,11 @@ where
             .polys
             .iter()
             .map(|witness| {
-                suffix_witness_coefficient_packing_partials::<F, E, D>(witness, &fused_weights)
+                suffix_witness_coefficient_packing_partials::<F, E, D>(
+                    witness,
+                    &fused_weights,
+                    plan.secret,
+                )
             })
             .collect()
     }

@@ -230,8 +230,8 @@ where
         let point = plan.tables.point();
         source.into_iter().map(|blocks| {
             if num_rings::<D>(blocks)? != point.num_live_positions() { return Err(AkitaError::InvalidSize { expected: point.num_live_positions(), actual: num_rings::<D>(blocks)? }); }
-            let coordinates = with_source!(blocks, storage => seam_packing_partials::<F, E, _, D>(&storage, blocks.len(), blocks.num_vars(), &fused_weights))?;
-            SubringCoefficientPackingPartials::new(point.geometry(), point.num_live_blocks(), coordinates)
+            let coordinates = with_source!(blocks, storage => seam_packing_partials::<F, E, _, D>(&storage, blocks.len(), blocks.num_vars(), &fused_weights, plan.secret))?;
+            SubringCoefficientPackingPartials::from_coordinates(point.geometry(), point.num_live_blocks(), coordinates)
         }).collect()
     }
 }

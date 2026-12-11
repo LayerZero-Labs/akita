@@ -87,6 +87,8 @@ impl<F: Field> OpeningFoldPlan<'_, F> {
 pub struct SubringCoefficientPackingPlan<'a, E: Field> {
     /// Prover tables built once from the canonically split public opening point.
     pub tables: &'a SubringCoefficientPackingTables<E>,
+    /// Wipe the partial and intermediate coordinate buffers on drop.
+    pub secret: bool,
 }
 
 impl<E: Field> SubringCoefficientPackingPlan<'_, E> {
@@ -107,7 +109,7 @@ impl<E: Field> SubringCoefficientPackingPlan<'_, E> {
 pub struct SubringCoefficientPackingPartials<F: Field> {
     geometry: SubringCoefficientPackingGeometry,
     num_live_blocks: usize,
-    coordinates: Vec<F>,
+    coordinates: super::opening_data::OpeningData<Vec<F>>,
 }
 
 impl<F: Field> SubringCoefficientPackingPartials<F> {
@@ -116,6 +118,18 @@ impl<F: Field> SubringCoefficientPackingPartials<F> {
         geometry: SubringCoefficientPackingGeometry,
         num_live_blocks: usize,
         coordinates: Vec<F>,
+    ) -> Result<Self, AkitaError> {
+        Self::from_coordinates(
+            geometry,
+            num_live_blocks,
+            super::opening_data::OpeningData::coordinates(coordinates, false),
+        )
+    }
+
+    pub(crate) fn from_coordinates(
+        geometry: SubringCoefficientPackingGeometry,
+        num_live_blocks: usize,
+        coordinates: super::opening_data::OpeningData<Vec<F>>,
     ) -> Result<Self, AkitaError> {
         let expected = num_live_blocks
             .checked_mul(geometry.partial_base_field_width())
@@ -148,6 +162,10 @@ impl<F: Field> SubringCoefficientPackingPartials<F> {
     /// Canonical `[block][extension coordinate][subring coefficient]` data.
     pub fn coordinates(&self) -> &[F] {
         &self.coordinates
+    }
+
+    pub(crate) fn is_secret(&self) -> bool {
+        self.coordinates.is_secret()
     }
 }
 

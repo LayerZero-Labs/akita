@@ -100,7 +100,7 @@ fn residual_export_rejects_mispaired_commitments_and_unadmitted_params() {
         ));
     }
     let mut wrong_params = params.clone();
-    wrong_params.open_randomness_columns += 1;
+    wrong_params.eval_blinding_cols += 1;
     assert!(matches!(
         backend.export_residual(&witness_a, &material_a, &wrong_params),
         Err(AkitaError::InvalidInput(_))

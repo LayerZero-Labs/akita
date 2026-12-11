@@ -233,6 +233,7 @@ where
         &claim_weights,
         &block_weights,
         &tail_weights,
+        false,
     )
     .expect("scalar opening");
 
@@ -315,6 +316,7 @@ fn prepared_point_matches_direct_opening_in_both_bases() {
             &[E::one()],
             prepared.live_block_weights(),
             prepared.tail_weights(),
+            false,
         )
         .unwrap();
 
@@ -382,8 +384,8 @@ where
     let partials = (0..challenges.len() * geometry.partial_base_field_width())
         .map(|index| field_value::<F>(index + 809))
         .collect::<Vec<_>>();
-    let product =
-        fold_coefficient_packing_partials(geometry, &challenges, &partials).expect("fold product");
+    let product = fold_coefficient_packing_partials(geometry, &challenges, &partials, false)
+        .expect("fold product");
 
     let mut packed_quotient = vec![E::zero(); s];
     for extension_coordinate in 0..E::DEGREE {
@@ -551,6 +553,7 @@ fn malformed_reference_inputs_reject_without_panicking() {
         &[],
         &block_weights,
         &tail_weights,
+        false,
     )
     .is_err());
     assert!(coefficient_packing_scalar_opening::<F, E>(
@@ -560,6 +563,7 @@ fn malformed_reference_inputs_reject_without_panicking() {
         &claim_weights,
         &[],
         &tail_weights,
+        false,
     )
     .is_err());
     for malformed_claim in [
@@ -574,6 +578,7 @@ fn malformed_reference_inputs_reject_without_panicking() {
             &claim_weights,
             &block_weights,
             &tail_weights,
+            false,
         )
         .is_err());
     }
@@ -588,6 +593,7 @@ fn malformed_reference_inputs_reject_without_panicking() {
             malformed_claim_weights,
             &block_weights,
             &tail_weights,
+            false,
         )
         .is_err());
     }
@@ -602,6 +608,7 @@ fn malformed_reference_inputs_reject_without_panicking() {
             &claim_weights,
             malformed_block_weights,
             &tail_weights,
+            false,
         )
         .is_err());
     }
@@ -616,6 +623,7 @@ fn malformed_reference_inputs_reject_without_panicking() {
             &claim_weights,
             &block_weights,
             malformed_tail_weights,
+            false,
         )
         .is_err());
     }
@@ -626,6 +634,7 @@ fn malformed_reference_inputs_reject_without_panicking() {
         &[F::one(); 2],
         &[F::one(); 2],
         &[F::one(); 64],
+        false,
     )
     .is_err());
 
@@ -662,6 +671,7 @@ fn malformed_reference_inputs_reject_without_panicking() {
             geometry,
             &[malformed],
             &vec![F::one(); geometry.partial_base_field_width()],
+            false,
         )
         .is_err());
     }
@@ -673,6 +683,7 @@ fn malformed_reference_inputs_reject_without_panicking() {
             geometry,
             std::slice::from_ref(&valid),
             &malformed_partials,
+            false,
         )
         .is_err());
     }
@@ -713,7 +724,8 @@ mod packing_relation {
         let partials = (0..geometry.partial_base_field_width())
             .map(|index| F4::from_u64((index + 3) as u64))
             .collect::<Vec<_>>();
-        let product = fold_coefficient_packing_partials(geometry, challenge, &partials).unwrap();
+        let product =
+            fold_coefficient_packing_partials(geometry, challenge, &partials, false).unwrap();
         let alpha = E4::from_u64(43);
         let alpha_powers = scalar_powers(alpha, geometry.challenge_subring_dimension());
         let challenge_eval = challenge[0].eval_at_pows::<F4, E4>(&alpha_powers).unwrap();

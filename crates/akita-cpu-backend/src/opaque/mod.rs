@@ -11,6 +11,7 @@ mod eor_plans;
 mod fold_kernels;
 mod handles;
 pub(crate) mod lifecycle;
+pub(crate) mod opening_data;
 mod openings;
 pub(crate) mod operation_plans;
 mod owned;

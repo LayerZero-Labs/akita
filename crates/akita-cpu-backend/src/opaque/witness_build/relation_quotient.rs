@@ -726,13 +726,19 @@ where
                         )
                     })?;
                 let mut b_cyclic = Vec::with_capacity(n_b);
-                let b_secret = (slice_geometry.blinding_cols() != 0).then_some(
-                    crate::kernels::linear::SecretDigitSpanSpec::split(
+                use crate::kernels::linear::SecretDigitSpanSpec;
+                let b_secret = if slice_geometry.blinding_cols() != 0 {
+                    Some(SecretDigitSpanSpec::split(
                         slice_geometry.message_input_width(),
                         log_basis_outer,
                         log_basis_open,
-                    ),
-                );
+                    ))
+                } else {
+                    group
+                        .t_hat
+                        .is_secret()
+                        .then(|| SecretDigitSpanSpec::uniform(log_basis_outer))
+                };
                 for_each_outer_slice_input::<D_B>(
                     t_hat_planes.chunks(planes_per_claim),
                     &crate::arithmetic::randomness_planes::<D_B>(&group.outer_randomness)?,

@@ -231,16 +231,23 @@ where
                     )
                     .and_then(SubringCoefficientPackingTables::new)?;
                     let batch = <P as RootOpeningSource<F, D>>::opening_batch(&polys)?;
+                    let secret = binding.scope_lease().is_zk_schedule();
                     let partials =
                         SubringCoefficientPackingBatchKernel::coefficient_packing_partials_batch(
                             backend,
                             prepared,
                             batch,
-                            SubringCoefficientPackingPlan { tables: &tables },
+                            SubringCoefficientPackingPlan {
+                                tables: &tables,
+                                secret,
+                            },
                         )?;
-                    let openings = partials
-                        .iter()
-                        .map(|p| {
+                    let mut openings = super::opening_data::OpeningData::coordinates(
+                        Vec::with_capacity(partials.len()),
+                        secret,
+                    );
+                    for p in &partials {
+                        openings.push(
                             crate::arithmetic::coefficient_packing_fold::coefficient_packing_scalar_opening::<F, E>(
                                 geometry,
                                 tables.point().num_live_blocks(),
@@ -248,15 +255,16 @@ where
                                 &[E::one()],
                                 tables.live_block_weights(),
                                 tables.tail_weights(),
+                                secret,
                             )
-                        })
-                        .collect::<Result<Vec<_>, _>>()?;
+                            ?);
+                    }
                     return Ok(crate::opaque::prepared_opening::coefficient_packing(
                         binding.clone(),
                         source,
                         tables,
                         partials,
-                        openings,
+                        openings.take_coordinates(),
                     ));
                 }
                 let (point, (folded, by_claim)) =

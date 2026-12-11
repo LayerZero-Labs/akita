@@ -112,7 +112,7 @@ fn signed_block_opening_and_packing_match_field_dense() {
                     &backend,
                     None,
                     dense_batch,
-                    SubringCoefficientPackingPlan { tables: &tables },
+                    SubringCoefficientPackingPlan { tables: &tables, secret: false },
                 )
                 .unwrap();
             let actual = <CpuBackend<F, F> as SubringCoefficientPackingBatchKernel<
@@ -124,7 +124,7 @@ fn signed_block_opening_and_packing_match_field_dense() {
                     &backend,
                     None,
                     vec![block],
-                    SubringCoefficientPackingPlan { tables: &tables },
+                    SubringCoefficientPackingPlan { tables: &tables, secret: false },
                 )
                 .unwrap();
             assert_eq!(actual[0].coordinates(), expected[0].coordinates());

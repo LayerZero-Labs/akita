@@ -262,6 +262,10 @@ impl<F: Field> OpaqueInnerRelationState<F> {
         self.material.rows()
     }
 
+    pub(crate) const fn rows_are_secret(&self) -> bool {
+        self.material.rows_are_secret()
+    }
+
     /// Slice-major B hiding randomness of the consumed commitment.
     pub(crate) fn outer_randomness(&self) -> &[i8] {
         self.material.outer_randomness()
