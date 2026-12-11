@@ -18,12 +18,12 @@
 //! - Layer `1` (`a_1`): `&r[b_0 .. b_0 + b_1]`
 //! - Layer `2` (`a_2`, 3-layer): `&r[b_0 + b_1 .. nu_z]`
 //!
-//! Hence `eq_LE(r, idx) = prod_{l=0}^{L-1} eq_LE(r_l, a_l)`, allowing the
-//! verifier to contract `lambda` backwards through the `L` small ternary cores
-//! without materializing any `O(2^nu_z)` vector.
+//! Since `eq_LE(r, idx) = prod_{l=0}^{L-1} eq_LE(r_l, a_l)`, the verifier
+//! contracts `lambda` backwards through the `L` ternary cores and avoids
+//! allocating a full-domain vector.
 //!
 //! The streaming SIMD selector contraction adapts Quang Dao's [FastBool]
-//! to Akita's SHAKE128 sampler and production prime. [Projection Certificates]
+//! to Akita's ChaCha12 sampler and production primes. [Projection Certificates]
 //! contains the Lean soundness and completeness proofs for the construction.
 //!
 //! [FastBool]: https://github.com/quangvdao/fast-bool
@@ -34,13 +34,25 @@ use core::borrow::Borrow;
 use jolt_field::Field;
 
 use crate::core::{Projection, TernaryCore};
-use crate::plan::ProjectionPlan;
+use crate::plan::{ProjectionPlan, Q128_MODULUS, Q64_MODULUS};
 
 mod point;
 mod selectors;
 
 pub use point::{dot_product, eval_transpose_at_point};
 use selectors::SelectorLuts;
+
+fn check_eval_field<F: Field>(plan: &ProjectionPlan) -> Result<(), AkitaError> {
+    let modulus = plan.modulus();
+    // Each certified modulus is prime. Its image is zero in F exactly when
+    // F has that characteristic, including when F is an extension field.
+    if !matches!(modulus, Q64_MODULUS | Q128_MODULUS) || F::from_u128(modulus) != F::zero() {
+        return Err(AkitaError::InvalidSetup(format!(
+            "projection plan modulus {modulus} does not match evaluation field characteristic"
+        )));
+    }
+    Ok(())
+}
 
 /// Build the little-endian equality table `eq[a] = prod_k (bit_k(a) ? r[k] : 1 - r[k])`
 /// of length `1 << r.len()`.
@@ -104,7 +116,9 @@ impl<F: Field + 'static> TransposeEvaluator<F> {
     ///
     /// # Errors
     ///
-    /// Returns [`AkitaError::InvalidSize`] if `lambda.len() != projection.plan().num_outputs()`.
+    /// - Returns [`AkitaError::InvalidSetup`] if the characteristic of `F` differs
+    ///   from the projection plan's modulus.
+    /// - Returns [`AkitaError::InvalidSize`] if `lambda.len() != projection.plan().num_outputs()`.
     pub fn new(projection: Projection, lambda: &[F]) -> Result<Self, AkitaError> {
         let top_contracted = prepare_top(&projection, lambda)?;
         Ok(Self::with_top(projection, top_contracted))
@@ -114,7 +128,9 @@ impl<F: Field + 'static> TransposeEvaluator<F> {
     ///
     /// # Errors
     ///
-    /// Returns [`AkitaError::InvalidSize`] if `lambda.len() != plan.num_outputs()`.
+    /// - Returns [`AkitaError::InvalidSetup`] if the characteristic of `F` differs
+    ///   from the plan's modulus.
+    /// - Returns [`AkitaError::InvalidSize`] if `lambda.len() != plan.num_outputs()`.
     pub fn from_seed(
         plan: ProjectionPlan,
         seed: [u8; 32],
@@ -142,7 +158,9 @@ impl<'a, F: Field + 'static> PreparedTranspose<'a, F> {
     ///
     /// # Errors
     ///
-    /// Returns an error when lambda has the wrong length.
+    /// - Returns [`AkitaError::InvalidSetup`] if the characteristic of `F` differs
+    ///   from the projection plan's modulus.
+    /// - Returns [`AkitaError::InvalidSize`] if `lambda.len() != projection.plan().num_outputs()`.
     pub fn new(projection: &'a Projection, lambda: &[F]) -> Result<Self, AkitaError> {
         Ok(Self {
             projection,
@@ -160,7 +178,9 @@ fn prepare_top<F: Field + 'static>(
     projection: &Projection,
     lambda: &[F],
 ) -> Result<Vec<F>, AkitaError> {
-    let expected = projection.plan().num_outputs();
+    let plan = projection.plan();
+    check_eval_field::<F>(&plan)?;
+    let expected = plan.num_outputs();
     if lambda.len() != expected {
         return Err(AkitaError::InvalidSize {
             expected,
@@ -241,8 +261,8 @@ impl<F: Field + 'static, P: Borrow<Projection>, W: AsRef<[F]>> TransposeEvaluato
 
     /// Fill `out` with `(Pi^T lambda)[slab_start..slab_start + out.len()]`.
     ///
-    /// Supports arbitrary aligned or unaligned `slab_start` and `out.len()`,
-    /// allocating zero `O(2^nu_z)` buffers.
+    /// The evaluator supports aligned and unaligned slabs and avoids allocating
+    /// a full-domain vector.
     ///
     /// # Errors
     ///
@@ -288,7 +308,7 @@ impl<F: Field + 'static, P: Borrow<Projection>, W: AsRef<[F]>> TransposeEvaluato
 }
 
 /// Evaluate a slab `(Pi^T lambda)[slab_start..slab_start + out.len()]` directly
-/// from `seed`, with zero `O(2^nu_z)` allocation.
+/// from `seed`. The evaluator avoids allocating a full-domain vector.
 ///
 /// For streaming many consecutive slabs in a fused sumcheck, prefer reusing a
 /// single [`TransposeEvaluator`] so cores and upper-layer contractions are not
@@ -296,8 +316,10 @@ impl<F: Field + 'static, P: Borrow<Projection>, W: AsRef<[F]>> TransposeEvaluato
 ///
 /// # Errors
 ///
-/// Returns [`AkitaError::InvalidSize`] if `lambda.len() != plan.num_outputs()`
-/// or `slab_start + out.len() > plan.domain_len()`.
+/// - Returns [`AkitaError::InvalidSetup`] if the characteristic of `F` differs
+///   from the plan's modulus.
+/// - Returns [`AkitaError::InvalidSize`] if `lambda.len() != plan.num_outputs()`
+///   or `slab_start + out.len() > plan.domain_len()`.
 pub fn eval_transpose_slab<F: Field + 'static>(
     plan: &ProjectionPlan,
     seed: [u8; 32],

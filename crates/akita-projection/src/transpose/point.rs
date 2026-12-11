@@ -4,8 +4,8 @@ use jolt_field::{Ext2, Field, Prime64Offset59, Unreduced, Zero};
 #[cfg(feature = "parallel")]
 use rayon::prelude::*;
 
-use super::eq_table_le;
 use super::selectors::{accum_selector_field_rows, reduce_limbs, SelectorLuts, TILE};
+use super::{check_eval_field, eq_table_le};
 use crate::core::{Projection, TernaryCore, PROJECTION_CHACHA_ROUNDS};
 use crate::kernels::chacha::{fill_at, ChaChaScratch};
 use crate::kernels::{accum_selector_limb_rows, Backend};
@@ -42,8 +42,16 @@ pub fn dot_product<F: Field + 'static>(a: &[F], b: &[F]) -> F {
 /// The point uses Akita's little-endian bit order (`r[0]` binds the least
 /// significant bit).
 ///
+/// The verifier avoids allocating a full-domain vector. The first-layer limb
+/// accumulator uses 32 bytes per radix entry, in addition to the selector
+/// buffers and lookup tables. For a Q128 three-layer plan, the first radix is
+/// `2^nu_z / 4096`. At `nu_z = 24`, the radix is 4096 and the accumulator uses
+/// 128 KiB.
+///
 /// # Errors
 ///
+/// - Returns [`AkitaError::InvalidSetup`] if the characteristic of `F` differs
+///   from the plan's modulus.
 /// - Returns [`AkitaError::InvalidSize`] if `lambda.len() != plan.num_outputs()`.
 /// - Returns [`AkitaError::InvalidPointDimension`] if `r.len() != plan.nu_z() as usize`.
 pub fn eval_transpose_at_point<F: Field + 'static>(
@@ -60,8 +68,12 @@ impl Projection {
     /// The point uses Akita's little-endian bit order (`r[0]` binds the least
     /// significant bit).
     ///
+    /// This evaluator avoids allocating a full-domain vector.
+    ///
     /// # Errors
     ///
+    /// - Returns [`AkitaError::InvalidSetup`] if the characteristic of `F` differs
+    ///   from the projection plan's modulus.
     /// - Returns [`AkitaError::InvalidSize`] if `lambda.len() != self.plan().num_outputs()`.
     /// - Returns [`AkitaError::InvalidPointDimension`] if `r.len() != self.plan().nu_z() as usize`.
     pub fn eval_transpose_at_point<F: Field + 'static>(
@@ -109,6 +121,7 @@ fn eval_point<F: Field + 'static>(
     lambda: &[F],
     r: &[F],
 ) -> Result<F, AkitaError> {
+    check_eval_field::<F>(plan)?;
     let expected = plan.num_outputs();
     if lambda.len() != expected {
         return Err(AkitaError::InvalidSize {

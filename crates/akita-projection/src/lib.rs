@@ -1,19 +1,16 @@
 //! Akita's structured ternary integer projection stack.
 //!
-//! This crate provides the complete projection stack over Akita's 128-bit
-//! production prime `Q128Offset6A23801F`:
+//! This crate provides projections over Akita's Q64 and Q128 production primes.
 //!
 //! - [`ProjectionPlan`]: O(1) pre-certified exact-rational topology planner
-//!   supporting arbitrary power-of-two domains `nu_z ∈ 10..=26` (`FB 4g × (43, 43, 40)`
-//!   for `nu_z >= 14` and `FB 4g × (43, 40)` for `nu_z ∈ 10..=13`) with
-//!   136-bit integer-lift soundness and deterministic layer-by-layer `i64`
-//!   non-overflow certification.
+//!   supporting power-of-two domains with `nu_z ∈ 10..=26`, with 136-bit
+//!   integer-lift soundness and deterministic layer-by-layer `i64` bounds.
 //! - [`project_and_l2_sq_i32`]: forward pass directly on raw `&[i32]` inputs
 //!   fused with exact `B_z = sum z_a^2`.
 //! - [`TransposeEvaluator`], [`eval_transpose_slab`], and
-//!   [`eval_transpose_at_point`]: zero-`O(2^nu_z)` streaming transpose evaluator
-//!   for fused sumchecks and sub-millisecond verifier tensor evaluation in
-//!   Akita's little-endian multilinear bit order.
+//!   [`eval_transpose_at_point`]: streaming transpose evaluation for fused
+//!   sumchecks and verifier point evaluation in Akita's little-endian
+//!   multilinear bit order. The verifier avoids allocating a full-domain vector.
 //! - [`ProjectionResponse`]: canonical minimal-width packed `(y_Pi, B_z)` codec
 //!   with fail-fast integer bound checks.
 //!
@@ -21,6 +18,10 @@
 //! and streaming SIMD selector contraction come from Quang Dao's
 //! [FastBool: Efficient Booleanity Checking via Structured Modular Projections].
 //! [Projection Certificates] formalizes projection soundness and completeness in Lean.
+//!
+//! SHAKE128 derives a key for each layer from the projection seed and layer
+//! parameters. ChaCha12 expands that key into selector bytes, and projection
+//! soundness assumes ChaCha12 is a secure pseudorandom generator for those bytes.
 //!
 //! The crate uses the Rust standard library. The default `simd` feature enables
 //! NEON, AVX2, and AVX-512 kernels on supported CPUs. The portable backend is
