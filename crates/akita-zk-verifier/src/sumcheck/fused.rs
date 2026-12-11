@@ -45,27 +45,17 @@ where
     let nu_aux = instance.nu_aux;
     let nu = instance.nu();
 
-    if proof.round_polys.len() != nu || proof.round_nonces.len() != nu {
-        return Err(AkitaError::InvalidProof);
-    }
-
-    let initial_claim = instance.input_claim();
-    transcript.append_values(&[initial_claim]);
-
-    let mut cur_claim = initial_claim;
-    let mut r_full = Vec::with_capacity(nu);
-    for round in 0..nu {
-        let coeffs = proof.round_polys[round];
-        transcript.append_values(&coeffs);
-        transcript
-            .check_public_grind(instance.pow_bits_per_round, proof.round_nonces[round])
-            .map_err(|_| AkitaError::InvalidProof)?;
-        let r_k = transcript
-            .challenge()
-            .map_err(|_| AkitaError::InvalidProof)?;
-        cur_claim = eval_deg3_compressed(cur_claim, coeffs, r_k);
-        r_full.push(r_k);
-    }
+    let SingleReduction {
+        challenges: r_full,
+        output_claim: cur_claim,
+    } = replay_whiteout_rounds(
+        transcript,
+        nu,
+        instance.input_claim(),
+        instance.pow_bits_per_round,
+        &proof.round_polys,
+        &proof.round_nonces,
+    )?;
 
     transcript.append_values(&[proof.v_z, proof.v_aux]);
 

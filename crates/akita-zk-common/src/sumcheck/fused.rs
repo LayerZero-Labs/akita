@@ -1,12 +1,11 @@
 use super::*;
+use jolt_poly::{eval_round_wire, WireFormat};
 
 /// Evaluate a degree-3 compressed round polynomial `[c0, c2, c3]` (omitting `c1`) at `r`
 /// given `g(0) + g(1) = claim`.
 #[inline]
 pub fn eval_deg3_compressed<F: Field>(claim: F, coeffs: [F; 3], r: F) -> F {
-    let [c0, c2, c3] = coeffs;
-    let c1 = claim - c0 - c0 - c2 - c3;
-    c0 + r * (c1 + r * (c2 + r * c3))
+    eval_round_wire(WireFormat::Compressed, &coeffs, claim, r)
 }
 /// Public statement for the single fused `nu`-round degree-3 sumcheck
 /// (`nu = max(nu_z, nu_aux)`):

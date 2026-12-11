@@ -13,15 +13,15 @@ akita-params = { version = "0.1.0", path = "../akita-params", default-features =
 akita-error = { version = "0.1.0", path = "../akita-error" }
 akita-algebra = { version = "0.1.0", path = "../akita-algebra" }
 akita-challenges = { version = "0.1.0", path = "../akita-challenges", default-features = false }
-jolt-field = { version = "=0.1.0", git = "https://github.com/a16z/jolt", rev = "aa6b9bd24272057680699bda07dbe7c2efd7ba0d", default-features = false, features = [
+jolt-field = { version = "=0.1.0", git = "https://github.com/a16z/jolt", rev = "e81e51a9a784528cafac5e177839c81c947fe582", default-features = false, features = [
   "asm",
   "solinas",
 ] }
-jolt-poly = { version = "=0.1.0", git = "https://github.com/a16z/jolt", rev = "aa6b9bd24272057680699bda07dbe7c2efd7ba0d", default-features = false }
-jolt-transcript = { version = "=0.1.0", git = "https://github.com/a16z/jolt", rev = "aa6b9bd24272057680699bda07dbe7c2efd7ba0d", default-features = false }
-jolt-zk = { version = "=0.1.0", git = "https://github.com/a16z/jolt", rev = "aa6b9bd24272057680699bda07dbe7c2efd7ba0d", default-features = false }
+jolt-poly = { version = "=0.1.0", git = "https://github.com/a16z/jolt", rev = "e81e51a9a784528cafac5e177839c81c947fe582", default-features = false }
+jolt-transcript = { version = "=0.1.0", git = "https://github.com/a16z/jolt", rev = "e81e51a9a784528cafac5e177839c81c947fe582", default-features = false }
+jolt-zk = { version = "=0.1.0", git = "https://github.com/a16z/jolt", rev = "e81e51a9a784528cafac5e177839c81c947fe582", default-features = false }
 akita-serialization = { version = "0.1.0", path = "../akita-serialization" }
-akita-sumcheck = { version = "0.1.0", path = "../akita-sumcheck", default-features = false }
+jolt-sumcheck = { workspace = true }
 akita-transcript = { version = "0.1.0", path = "../akita-transcript", default-features = false }
 rand_core = "0.6"
 shake = "0.1.0"
@@ -42,13 +42,11 @@ prover = [
 ]
 transcript-blake2b = [
   "akita-challenges/transcript-blake2b",
-  "akita-sumcheck/transcript-blake2b",
   "akita-transcript/transcript-blake2b",
   "akita-params/transcript-blake2b",
 ]
 transcript-keccak = [
   "akita-challenges/transcript-keccak",
-  "akita-sumcheck/transcript-keccak",
   "akita-transcript/transcript-keccak",
   "akita-params/transcript-keccak",
 ]
@@ -73,7 +71,7 @@ akita-params = { version = "0.1.0", path = "../akita-params", default-features =
 ] }
 criterion = { version = "0.8", features = ["html_reports"] }
 # Test-only: `CommittedPads::uncommitted` and masked claim domains for unit tests.
-jolt-zk = { version = "=0.1.0", git = "https://github.com/a16z/jolt", rev = "aa6b9bd24272057680699bda07dbe7c2efd7ba0d", default-features = false, features = [
+jolt-zk = { version = "=0.1.0", git = "https://github.com/a16z/jolt", rev = "e81e51a9a784528cafac5e177839c81c947fe582", default-features = false, features = [
   "test-support",
 ] }
 rand = "0.8"

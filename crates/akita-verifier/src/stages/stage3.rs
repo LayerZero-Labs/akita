@@ -5,9 +5,9 @@ use crate::claims::{ClaimReplay, SumcheckFormat, SumcheckInstance};
 use crate::fold::FoldSetup;
 use crate::stages::ring_switch::RingSwitchVerifyOutput;
 #[cfg(test)]
-use akita_algebra::eq_poly::{EqPolynomial, SplitEqEvals};
-#[cfg(test)]
 use akita_algebra::row_batch::WeightedRowBatch;
+#[cfg(test)]
+use akita_algebra::{eq_evals, tensor_eq_table, EQ_TABLE_BUDGET};
 use akita_error::AkitaError;
 use akita_params::{CommittedGroupParams, SETUP_SUMCHECK_DEGREE};
 use akita_serialization::AkitaSerialize;
@@ -186,7 +186,7 @@ fn ring_eq_table<E: Field, const D: usize>(rho_y: &[E]) -> Result<Vec<E>, AkitaE
     if rho_y.len() != D.trailing_zeros() as usize {
         return Err(AkitaError::InvalidProof);
     }
-    let eq_y = EqPolynomial::evals(rho_y)?;
+    let eq_y = eq_evals(rho_y)?;
     if eq_y.len() != D {
         return Err(AkitaError::InvalidSize {
             expected: D,
@@ -213,7 +213,7 @@ where
             "setup prefix is too small for selected verifier layout".into(),
         ));
     }
-    let eq_setup_idx = SplitEqEvals::new(rho_setup_idx)?;
+    let eq_setup_idx = tensor_eq_table(rho_setup_idx)?;
     if eq_setup_idx.len() != source_rows {
         return Err(AkitaError::InvalidSize {
             expected: source_rows,
@@ -233,7 +233,7 @@ where
     // `eq_y` and the setup-index equality; the scan is `O(source_rows · D)` and
     // is the dominant recursive-mode verifier cost, so evaluate it in parallel.
     let _span = tracing::info_span!("stage3_setup_mle_scan", source_rows).entered();
-    let inner_len = eq_setup_idx.in_len();
+    let inner_len = eq_setup_idx.e_in().len();
     let required_outer = source_rows.div_ceil(inner_len);
     cfg_fold_reduce!(
         0..required_outer,
@@ -247,7 +247,7 @@ where
                 .get(start..end)
                 .ok_or(AkitaError::InvalidProof)?;
             let inner_weights = eq_setup_idx
-                .e_in
+                .e_in()
                 .get(..entries.len())
                 .ok_or(AkitaError::InvalidProof)?;
             let mut inner = WeightedRowBatch::new(eq_y);
@@ -256,7 +256,7 @@ where
             }
             let inner = inner.finish();
             let outer_weight = eq_setup_idx
-                .e_out
+                .e_out()
                 .get(outer_idx)
                 .ok_or(AkitaError::InvalidProof)?;
             Ok(acc? + *outer_weight * inner)
@@ -301,7 +301,7 @@ mod tests {
         let rho_setup = (0..required.next_power_of_two().trailing_zeros() as usize)
             .map(|index| F::from_u64(201 + index as u64))
             .collect::<Vec<_>>();
-        let eq_setup = SplitEqEvals::new(&rho_setup).expect("setup equality");
+        let eq_setup = tensor_eq_table(&rho_setup).expect("setup equality");
         let rings = setup
             .shared_matrix()
             .ring_view::<RING_D>(1, setup_eval_len)
@@ -312,7 +312,9 @@ mod tests {
             .take(source_rows)
             .enumerate()
             .map(|(index, ring)| {
-                eq_setup.eval_at(index).expect("setup equality entry")
+                eq_setup
+                    .evaluate_index_in(index, EQ_TABLE_BUDGET)
+                    .expect("setup equality entry")
                     * MulBaseUnreduced::dot_base(&eq_y, ring.coefficients())
             })
             .sum::<F>();
@@ -331,40 +333,13 @@ mod tests {
 
     #[test]
     fn stage3_checks_the_terminal_equation_even_without_rounds() {
+        use crate::claims::emit_zero_sumcheck_rounds;
         use akita_params::{ChallengeFieldOrder, GrindingPlan};
-        use akita_sumcheck::SumcheckKernel;
         use akita_types::setup_claims::{
             SetupBatchStatement, SetupClaim, SetupPolynomialId, SetupQuery,
         };
         use akita_types::{ProverGrinding, VerifierGrinding};
         use jolt_field::One;
-        use jolt_poly::UnivariatePoly;
-
-        struct ConstantClaim(F);
-        impl SumcheckKernel<F> for ConstantClaim {
-            fn num_rounds(&self) -> usize {
-                0
-            }
-            fn degree_bound(&self) -> usize {
-                SETUP_SUMCHECK_DEGREE
-            }
-            fn input_claim(&self) -> F {
-                self.0
-            }
-            fn round_polynomial(
-                &mut self,
-                _: usize,
-                _: F,
-            ) -> Result<UnivariatePoly<F>, AkitaError> {
-                Err(AkitaError::InvalidProof)
-            }
-            fn bind_challenge(&mut self, _: usize, _: F) -> Result<(), AkitaError> {
-                Err(AkitaError::InvalidProof)
-            }
-            fn finish(&mut self) -> Result<(), AkitaError> {
-                Ok(())
-            }
-        }
         let setup = AkitaExpandedSetup::from_trusted_seed_derived_parts_unchecked(
             AkitaSetupDescriptor {
                 max_num_vars: 0,
@@ -401,10 +376,10 @@ mod tests {
                     0,
                     0,
                 );
-                akita_sumcheck::prove_sumcheck::<F, F, _, _>(
-                    &mut ConstantClaim(coefficient * value),
+                emit_zero_sumcheck_rounds::<F, F, _>(
                     &mut channel,
-                    akita_sumcheck::SumcheckShape::new(0, SETUP_SUMCHECK_DEGREE).unwrap(),
+                    coefficient * value,
+                    akita_types::SumcheckShape::new(0, SETUP_SUMCHECK_DEGREE).unwrap(),
                     0,
                 )
                 .unwrap();

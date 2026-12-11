@@ -8,14 +8,17 @@
 use crate::input::Reader;
 use crate::oracle::{self, index_weight};
 use crate::{gen, stats};
-use akita_algebra::{EqPolynomial, GruenSplitEq, SplitEqEvals};
+use akita_algebra::{
+    eq_evals, eq_evals_mapped, eq_evals_prefix, eq_mle, eq_prefix_sum, gruen_split_eq,
+    tensor_eq_table, EQ_TABLE_BUDGET,
+};
 use akita_config::proof_optimized::{fp128, fp32, fp64};
 use akita_error::AkitaError;
 use akita_params::{
     basis_weights, basis_weights_prefix, lagrange_weights, monomial_weights, BasisMode,
 };
 use jolt_field::{CanonicalEncoding, ExtField, Field, Fold};
-use jolt_poly::UnivariatePoly;
+use jolt_poly::{EqPolynomial, PointRef, UnivariatePoly};
 
 pub fn run(data: &[u8]) {
     let mut reader = Reader::new(data);
@@ -90,58 +93,41 @@ where
 
     let scale = gen::ext_scalar::<F, E>(reader);
     let scaled: Vec<E> = lagrange.iter().map(|&weight| weight * scale).collect();
+    let le_point = PointRef::low_to_high(&point);
+    assert_eq!(eq_evals(&point).expect("eq"), lagrange, "eq_evals");
     assert_eq!(
-        EqPolynomial::evals(&point).expect("eq"),
-        lagrange,
-        "EqPolynomial::evals"
-    );
-    assert_eq!(
-        EqPolynomial::evals_serial(&point, Some(scale)).expect("eq"),
+        EqPolynomial::evals_in(&le_point, Some(scale), EQ_TABLE_BUDGET).expect("eq"),
         scaled,
-        "evals_serial"
+        "EqPolynomial::evals_in scaled"
     );
-    // Only compiled with Rayon; the sequential feature graph lacks it.
-    #[cfg(feature = "parallel")]
-    assert_eq!(
-        EqPolynomial::evals_parallel(&point, Some(scale)).expect("eq"),
-        scaled,
-        "evals_parallel"
-    );
-    assert_eq!(
-        EqPolynomial::evals_with_scaling(&point, Some(scale)).expect("eq"),
-        scaled,
-        "evals_with_scaling"
-    );
-    let mapped = EqPolynomial::evals_mapped(&point, |weight| weight + scale).expect("eq");
+    let mapped = eq_evals_mapped(&point, |weight| weight + scale).expect("eq");
     assert_eq!(
         mapped,
         lagrange.iter().map(|&w| w + scale).collect::<Vec<_>>(),
-        "evals_mapped"
+        "eq_evals_mapped"
     );
-    // The implementation and its only caller (`GruenSplitEq`) use suffix
-    // tables, `result[j] = eq(r[n-j..], ·)`, although the doc comment says
-    // prefixes. The behavior callers rely on is asserted.
-    let cached = EqPolynomial::evals_cached(&point).expect("eq");
-    assert_eq!(cached.len(), num_vars + 1, "evals_cached depth");
+    let cached =
+        EqPolynomial::<E>::evals_cached_msb_in(&le_point, None, EQ_TABLE_BUDGET).expect("eq");
+    assert_eq!(cached.len(), num_vars + 1, "evals_cached_msb_in depth");
     for (depth, table) in cached.iter().enumerate() {
         let suffix = &point[num_vars - depth..];
         let expected: Vec<E> = (0..1usize << depth)
             .map(|index| index_weight(suffix, index, true))
             .collect();
-        assert_eq!(*table, expected, "evals_cached[{depth}]");
+        assert_eq!(*table, expected, "evals_cached_msb_in[{depth}]");
     }
     assert_eq!(
-        EqPolynomial::evals_prefix(&point, live).expect("eq"),
+        eq_evals_prefix(&point, live).expect("eq"),
         lagrange[..live],
-        "evals_prefix"
+        "eq_evals_prefix"
     );
     assert_eq!(
-        EqPolynomial::prefix_sum(&point, live).expect("eq"),
+        eq_prefix_sum(&point, live).expect("eq"),
         lagrange[..live].iter().fold(E::zero(), |acc, &w| acc + w),
-        "prefix_sum"
+        "eq_prefix_sum"
     );
-    let split = SplitEqEvals::new(&point).expect("split eq");
-    assert_eq!(split.len(), size, "SplitEqEvals::len");
+    let split = tensor_eq_table(&point).expect("split eq");
+    assert_eq!(split.len(), size, "TensorEqTable::len");
     for index in [
         0,
         live.min(size - 1),
@@ -149,9 +135,11 @@ where
         reader.u32() as usize % size,
     ] {
         assert_eq!(
-            split.eval_at(index).expect("in range"),
+            split
+                .evaluate_index_in(index, EQ_TABLE_BUDGET)
+                .expect("in range"),
             lagrange[index],
-            "SplitEqEvals::eval_at"
+            "TensorEqTable::evaluate_index_in"
         );
     }
 
@@ -164,7 +152,7 @@ where
         .zip(&other_weights)
         .fold(E::zero(), |acc, (&a, &b)| acc + a * b);
     assert_eq!(
-        EqPolynomial::mle(&point, &other).expect("same length"),
+        eq_mle(&point, &other).expect("same length"),
         inner,
         "eq(x, y) = Σ_b eq(x, b) eq(y, b)"
     );
@@ -207,7 +195,7 @@ where
     F: Field + CanonicalEncoding,
     E: ExtField<F>,
 {
-    let mut split = GruenSplitEq::with_initial_scalar(tau, initial).expect("nonempty tau");
+    let mut split = gruen_split_eq(tau, Some(initial)).expect("nonempty tau");
     let mut scalar = initial;
     for round in 0..tau.len() {
         assert_eq!(
@@ -215,12 +203,13 @@ where
             scalar,
             "current scalar at round {round}"
         );
-        assert_eq!(split.current_tau(), tau[round], "current tau");
-        let (l0, l1) = split.linear_factor_evals();
+        let active = split.round().expect("active round");
+        assert_eq!(active.coordinate(), tau[round], "current tau");
+        let (l0, l1) = active.linear_evals();
         assert_eq!(l0, scalar * (E::one() - tau[round]), "l(0)");
         assert_eq!(l1, scalar * tau[round], "l(1)");
         let rest = &tau[round + 1..];
-        let (first, second) = split.remaining_eq_tables();
+        let (first, second) = (split.e_in_current(), split.e_out_current());
         assert_eq!(
             first.len() * second.len(),
             1usize << rest.len(),
@@ -241,12 +230,12 @@ where
         let q = UnivariatePoly::new(coefficients);
         let x = gen::ext_scalar::<F, E>(reader);
         assert_eq!(
-            split.gruen_mul(&q).evaluate(x),
+            active.gruen_mul(q.coefficients()).evaluate(x),
             (l0 + x * (l1 - l0)) * q.evaluate(x),
             "gruen_mul is l(X) · q(X)"
         );
         let r = gen::ext_scalar::<F, E>(reader);
-        split.bind(r);
+        split.round_mut().expect("active round").bind(r);
         scalar *= tau[round] * r + (E::one() - tau[round]) * (E::one() - r);
     }
     assert_eq!(split.current_scalar(), scalar, "final scalar");

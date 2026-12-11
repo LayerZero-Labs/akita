@@ -1,10 +1,9 @@
 use super::*;
+use jolt_poly::{eval_round_wire, WireFormat};
 
 #[inline]
 pub fn eval_deg2_compressed<F: Field>(claim: F, coeffs: [F; 2], r: F) -> F {
-    let [c0, c2] = coeffs;
-    let c1 = claim - c0 - c0 - c2;
-    c0 + r * (c1 + r * c2)
+    eval_round_wire(WireFormat::Compressed, &coeffs, claim, r)
 }
 
 /// Serialized proof of the degree-2 product sumcheck

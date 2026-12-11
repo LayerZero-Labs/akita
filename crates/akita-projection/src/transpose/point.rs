@@ -4,12 +4,13 @@ use jolt_field::{Ext2, Field, Prime64Offset59, Unreduced, Zero};
 #[cfg(feature = "parallel")]
 use rayon::prelude::*;
 
+use super::check_eval_field;
 use super::selectors::{accum_selector_field_rows, reduce_limbs, SelectorLuts, TILE};
-use super::{check_eval_field, eq_table_le};
 use crate::core::{Projection, TernaryCore, PROJECTION_CHACHA_ROUNDS};
 use crate::kernels::chacha::{fill_at, ChaChaScratch};
 use crate::kernels::{accum_selector_limb_rows, Backend};
 use crate::plan::ProjectionPlan;
+use akita_algebra::eq_evals;
 
 const BATCH_ROWS: usize = 16;
 
@@ -153,7 +154,7 @@ fn eval_point<F: Field + 'static>(
         let group_bytes = c_out.div_ceil(4) * width;
         let (rest, digit) = remaining.split_at(remaining.len() - radix.trailing_zeros() as usize);
         remaining = rest;
-        let eq = eq_table_le(digit);
+        let eq = eq_evals(digit)?;
 
         let selectors = source.layer(plan, layer);
         next_boundary.clear();
@@ -215,8 +216,8 @@ fn eval_point<F: Field + 'static>(
     }
 
     let (lo, hi) = remaining.split_at(remaining.len().min(TILE.trailing_zeros() as usize));
-    let eq_lo = eq_table_le(lo);
-    let eq_hi = eq_table_le(hi);
+    let eq_lo = eq_evals(lo)?;
+    let eq_hi = eq_evals(hi)?;
     let radix = plan.radices()[0];
     luts.rebuild(plan.widths()[0], &boundary);
     let value = match source.layer(plan, 0) {

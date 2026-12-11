@@ -27,7 +27,6 @@ parallel = [
   "akita-cpu-backend/parallel",
   "akita-pcs/parallel",
   "akita-prover/parallel",
-  "akita-sumcheck/parallel",
   "akita-types/parallel",
   "akita-verifier/parallel",
   "jolt-field/parallel",
@@ -59,9 +58,6 @@ akita-schedules = { path = "../crates/akita-schedules", default-features = false
   "transcript-keccak",
 ] }
 akita-serialization = { path = "../crates/akita-serialization" }
-akita-sumcheck = { path = "../crates/akita-sumcheck", default-features = false, features = [
-  "transcript-keccak",
-] }
 akita-challenges = { path = "../crates/akita-challenges", default-features = false, features = [
   "transcript-keccak",
 ] }
@@ -74,11 +70,11 @@ akita-types = { path = "../crates/akita-types", default-features = false, featur
 akita-verifier = { path = "../crates/akita-verifier", default-features = false, features = [
   "transcript-keccak",
 ] }
-jolt-field = { version = "=0.1.0", git = "https://github.com/a16z/jolt", rev = "aa6b9bd24272057680699bda07dbe7c2efd7ba0d", default-features = false, features = [
+jolt-field = { version = "=0.1.0", git = "https://github.com/a16z/jolt", rev = "e81e51a9a784528cafac5e177839c81c947fe582", default-features = false, features = [
   "asm",
   "solinas",
 ] }
-jolt-poly = { version = "=0.1.0", git = "https://github.com/a16z/jolt", rev = "aa6b9bd24272057680699bda07dbe7c2efd7ba0d", default-features = false }
+jolt-poly = { version = "=0.1.0", git = "https://github.com/a16z/jolt", rev = "e81e51a9a784528cafac5e177839c81c947fe582", default-features = false }
 libfuzzer-sys = "0.4.12"
 num-bigint = "0.4"
 rayon = "1.10"

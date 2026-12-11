@@ -3,7 +3,7 @@
 //!
 //! ## Multilinear Bit-Order Convention (Akita Little-Endian)
 //!
-//! Consistent with `akita_algebra::EqPolynomial` and `akita_algebra::poly::multilinear_eval`,
+//! Consistent with `akita_algebra::eq_evals` and `akita_algebra::poly::multilinear_eval`,
 //! all multilinear evaluation points `r = [r_0, r_1, ..., r_{nu_z - 1}]` use
 //! **little-endian** bit order:
 //!
@@ -52,24 +52,6 @@ fn check_eval_field<F: Field>(plan: &ProjectionPlan) -> Result<(), AkitaError> {
         )));
     }
     Ok(())
-}
-
-/// Build the little-endian equality table `eq[a] = prod_k (bit_k(a) ? r[k] : 1 - r[k])`
-/// of length `1 << r.len()`.
-pub(crate) fn eq_table_le<F: Field>(r: &[F]) -> Vec<F> {
-    let n = 1usize << r.len();
-    let mut table = vec![F::zero(); n];
-    table[0] = F::one();
-    for (k, &rk) in r.iter().enumerate() {
-        let half = 1usize << k;
-        for i in 0..half {
-            let v = table[i];
-            let hi = v * rk;
-            table[i] = v - hi;
-            table[i + half] = hi;
-        }
-    }
-    table
 }
 
 /// Contract each group's boundary through its selector rows to produce

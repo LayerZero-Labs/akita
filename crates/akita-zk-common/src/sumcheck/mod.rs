@@ -2,7 +2,7 @@
 
 use akita_error::AkitaError;
 use akita_projection::ProjectionPlan;
-use alloc::{format, vec, vec::Vec};
+use alloc::{format, vec::Vec};
 use jolt_field::Field;
 use serde::{Deserialize, Serialize};
 

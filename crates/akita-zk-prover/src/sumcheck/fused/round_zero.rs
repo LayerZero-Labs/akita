@@ -1,6 +1,8 @@
 use super::{combine_aux_sums_with_tau, quadratic_at_0123, FusedSumcheckInstance};
 use crate::secret::{field_from_i64_ct, mask_field, SmallSignedDot};
-use crate::sumcheck::{SplitEqLe, SLAB_PAIRS};
+use crate::sumcheck::SLAB_PAIRS;
+use akita_algebra::tensor_eq_table;
+use akita_error::AkitaError;
 #[cfg(feature = "parallel")]
 use rayon::prelude::*;
 
@@ -10,7 +12,7 @@ pub(super) fn eval_round_zero<F: jolt_field::Unreduced + 'static, const BINARY: 
     aux: &[i8],
     z_lin: &[F],
     eval_aaux: impl Fn(usize) -> F + Sync,
-) -> [F; 4] {
+) -> Result<[F; 4], AkitaError> {
     let chunk_len = 2 * SLAB_PAIRS;
 
     // At every interpolation point, a pair beyond the supplied witness
@@ -60,7 +62,7 @@ pub(super) fn eval_round_zero<F: jolt_field::Unreduced + 'static, const BINARY: 
     #[cfg(not(feature = "parallel"))]
     let z_sums = serial_z();
 
-    let split_eq_aux = SplitEqLe::new(&instance.tau_aux[1..]);
+    let split_eq_aux = tensor_eq_table(&instance.tau_aux[1..])?;
     let eval_aux_slab = |(slab, values): (usize, &[i8])| {
         let mut linear = [F::zero(); 3];
         let mut binary = [F::zero(); 3];
@@ -72,7 +74,7 @@ pub(super) fn eval_round_zero<F: jolt_field::Unreduced + 'static, const BINARY: 
             let l0 = eval_aaux(2 * p);
             let l1 = eval_aaux(2 * p + 1);
             let l2 = l1 + l1 - l0;
-            let eq = split_eq_aux.eval(p);
+            let eq = split_eq_aux.evaluate_index(p);
             if BINARY {
                 let bit0 = (a0 & 1) as u64;
                 let bit1 = (a1 & 1) as u64;
@@ -124,5 +126,5 @@ pub(super) fn eval_round_zero<F: jolt_field::Unreduced + 'static, const BINARY: 
         instance.tau_aux[0],
     );
     let z_sums = quadratic_at_0123(z_sums);
-    core::array::from_fn(|i| z_sums[i] + aux_sums[i])
+    Ok(core::array::from_fn(|i| z_sums[i] + aux_sums[i]))
 }
