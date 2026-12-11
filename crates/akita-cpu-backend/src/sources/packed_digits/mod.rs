@@ -149,13 +149,32 @@ impl Eq for PackedStorage {}
 /// exactly `8 * bit_width` bytes. The zero suffix belongs to storage safety,
 /// not to the encoded payload: architecture decoders may issue bounded word
 /// vector loads that extend past the final payload byte.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Eq, PartialEq)]
 pub struct PackedSignedDigits {
     storage: PackedStorage,
     encoded_len: usize,
     len: usize,
     bit_width: u8,
     bounds: SignedDigitBounds,
+}
+
+impl core::fmt::Debug for PackedSignedDigits {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let mut debug = f.debug_struct("PackedSignedDigits");
+        debug
+            .field("encoded_len", &self.encoded_len)
+            .field("len", &self.len)
+            .field("bit_width", &self.bit_width)
+            .field("secret", &self.is_secret());
+        if self.is_secret() {
+            debug.finish_non_exhaustive()
+        } else {
+            debug
+                .field("storage", &self.storage)
+                .field("bounds", &self.bounds)
+                .finish()
+        }
+    }
 }
 
 impl Default for PackedSignedDigits {

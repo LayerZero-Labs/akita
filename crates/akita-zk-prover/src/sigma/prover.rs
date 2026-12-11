@@ -121,7 +121,7 @@ impl<F: Field + CanonicalEncoding, E: Field> Drop for SigmaProverOutput<F, E> {
     }
 }
 
-/// Apply the same matrix to the disjoint strided slices of `Bin(first_msg)`.
+/// Apply the secret matrix kernel to the disjoint strided slices of `Bin(first_msg)`.
 fn apply_sliced_first_message<
     F: Field + CanonicalEncoding,
     const D: usize,
@@ -139,6 +139,20 @@ fn apply_sliced_first_message<
         return Err(AkitaError::InvalidSize {
             expected: setup.bin_first_msg_len(),
             actual: bin_first_msg.len(),
+        });
+    }
+    let expected_image_len = FirstMessageCommitSetup::<F, D, D1, D2, N, S>::IMAGE_LEN;
+    if t_fm.len() != expected_image_len {
+        return Err(AkitaError::InvalidSize {
+            expected: expected_image_len,
+            actual: t_fm.len(),
+        });
+    }
+    let slice_len = setup.slice_cols() * D;
+    if S != 1 && slice.len() != slice_len {
+        return Err(AkitaError::InvalidSize {
+            expected: slice_len,
+            actual: slice.len(),
         });
     }
     let matrix = setup.a_fm_ntt();
@@ -807,5 +821,6 @@ mod tests {
     fn sliced_first_message_matches_direct_products_and_adjoint() {
         check_sliced_first_message::<Prime128Offset6A23801F, 128, 32, 16, 6, 8>();
         check_sliced_first_message::<Prime64Offset59, 64, 64, 32, 4, 1>();
+        check_sliced_first_message::<Prime64Offset59, 64, 64, 32, 4, 8>();
     }
 }
