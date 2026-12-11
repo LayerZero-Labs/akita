@@ -142,32 +142,38 @@ impl<
                 actual: row_weights.len(),
             });
         }
+        let len = akita_error::checked::product([D, self.first_msg_len()]).ok_or_else(|| {
+            AkitaError::InvalidSetup("first-message adjoint size overflow".into())
+        })?;
+        let mut out = vec![F::zero(); len];
         let matrix = self.a_fm_ntt();
-        let eval_slice = |weights: &[F]| {
-            eval_ring_mat_transpose_ntt(
-                &matrix.rings,
-                FIRST_MSG_RANK,
-                self.slice_cols(),
-                &matrix.params,
-                weights,
-            )
-        };
-        if S == 1 {
-            return eval_slice(row_weights);
-        }
-        let mut out = vec![F::zero(); self.bin_first_msg_len()];
-        for (s, weights) in row_weights.chunks_exact(FIRST_MSG_RANK * D).enumerate() {
-            let image = eval_slice(weights)?;
-            for (dest, src) in out
-                .chunks_exact_mut(D)
-                .skip(s)
-                .step_by(S)
-                .zip(image.chunks_exact(D))
-            {
-                dest.copy_from_slice(src);
-            }
-        }
+        matrix.add_transpose_with(
+            0..matrix.rings.len(),
+            self.slice_cols(),
+            S,
+            1,
+            row_weights,
+            &mut out,
+            |&value, _| value,
+            |planes, column| planes[0][column],
+        )?;
         Ok(out)
+    }
+
+    /// Add the sliced adjoint to the original `Bin(first_msg)` column order.
+    pub fn eval_a_fm_transpose_into<E: jolt_field::ExtField<F>>(
+        &self,
+        row_weights: &[E],
+        out: &mut [E],
+    ) -> Result<(), AkitaError> {
+        let matrix = self.a_fm_ntt();
+        matrix.add_transpose::<F, E>(
+            0..matrix.rings.len(),
+            self.slice_cols(),
+            S,
+            row_weights,
+            out,
+        )
     }
 
     /// Fold slice weights using the bits immediately above the ring coefficient

@@ -19,6 +19,22 @@ const FAST_COIN_BYTES: usize = 36;
 const FALLBACK_SLOTS: usize = 4;
 const RESERVE_BYTES: usize = FALLBACK_SLOTS * 48;
 
+struct SamplerScratch {
+    coins: Zeroizing<Vec<u8>>,
+    magnitudes: Zeroizing<Vec<u32>>,
+    lanes: Zeroizing<Vec<[u64; 3]>>,
+}
+
+impl SamplerScratch {
+    fn new(len: usize) -> Self {
+        Self {
+            coins: Zeroizing::new(vec![0; len * FAST_COIN_BYTES + RESERVE_BYTES]),
+            magnitudes: Zeroizing::new(vec![0; len]),
+            lanes: Zeroizing::new(vec![[0; 3]; len]),
+        }
+    }
+}
+
 pub(super) static TABLE_155: CdtTable<25> = CdtTable::new(CDF_155);
 pub(super) static TABLE_310: CdtTable<50> = CdtTable::new(CDF_310);
 pub(super) static TABLE_440: CdtTable<71> = CdtTable::new(CDF_440);
@@ -113,21 +129,24 @@ impl SamplerPlan {
         (val as i32, sub([fits], [1]).1, select(under, [0; 4], x))
     }
 
-    fn sample_chunk(&self, mut chunk: &mut [i32], seed: &[u8; 32]) -> SamplerTimings {
+    fn sample_chunk(
+        &self,
+        scratch: &mut SamplerScratch,
+        mut chunk: &mut [i32],
+        seed: &[u8; 32],
+    ) -> SamplerTimings {
         let mut rng = SecretRng::from_seed(seed);
-        let mut coins = Zeroizing::new(vec![0; chunk.len() * FAST_COIN_BYTES + RESERVE_BYTES]);
-        let mut magnitudes = Zeroizing::new(vec![0; chunk.len()]);
-        let mut lanes = Zeroizing::new(vec![[0; 3]; chunk.len()]);
         let mut timings = SamplerTimings::default();
         while !chunk.is_empty() {
             let n = chunk.len();
             let start = Instant::now();
-            let coins = &mut coins[..n * FAST_COIN_BYTES + RESERVE_BYTES];
+            let coins = &mut scratch.coins[..n * FAST_COIN_BYTES + RESERVE_BYTES];
             rng.fill_bytes(coins);
             timings.coins_ns += start.elapsed().as_nanos() as u64;
             let (coins, reserve) = coins.split_at(n * FAST_COIN_BYTES);
             let coins = coins.as_chunks::<FAST_COIN_BYTES>().0;
             let start = Instant::now();
+            let magnitudes = &mut scratch.magnitudes[..n];
             for (magnitude, coin) in magnitudes.iter_mut().zip(coins) {
                 let words = coin[4..28].as_chunks::<8>().0;
                 let uniform = core::array::from_fn(|i| u64::from_le_bytes(words[i]));
@@ -138,7 +157,7 @@ impl SamplerPlan {
             let start = Instant::now();
             let mut fallback = FallbackBatch::default();
             let fallback_slots = FALLBACK_SLOTS.min(n);
-            let lanes = &mut lanes[..n];
+            let lanes = &mut scratch.lanes[..n];
             for ((lane, coin), &magnitude) in lanes.iter_mut().zip(coins).zip(magnitudes.iter()) {
                 let bits = u32::from_le_bytes(coin[..4].try_into().expect("proposal word"));
                 let hi = u64::from_le_bytes(coin[28..].try_into().expect("fast Bernoulli word"));
@@ -181,20 +200,28 @@ impl SamplerPlan {
             rng.fill_bytes(seed);
         }
         run_secret(|| {
-            let sample_chunk =
-                |(chunk, seed): (&mut [i32], &[u8; 32])| self.sample_chunk(chunk, seed);
+            let scratch_len = out.len().min(SAMPLE_CHUNK_LEN);
             #[cfg(feature = "parallel")]
             {
+                // Rayon initializes scratch per job. Bound splitting so each
+                // job can reuse its buffers across multiple seeded chunks.
+                let jobs = rayon::current_num_threads().next_power_of_two();
+                let chunks_per_job = (chunk_seeds.len() / jobs).max(1);
                 out.par_chunks_mut(SAMPLE_CHUNK_LEN)
                     .zip(chunk_seeds.par_iter())
-                    .map(sample_chunk)
+                    .with_min_len(chunks_per_job)
+                    .map_init(
+                        || SamplerScratch::new(scratch_len),
+                        |scratch, (chunk, seed)| self.sample_chunk(scratch, chunk, seed),
+                    )
                     .reduce(SamplerTimings::default, SamplerTimings::merge)
             }
             #[cfg(not(feature = "parallel"))]
             {
+                let mut scratch = SamplerScratch::new(scratch_len);
                 out.chunks_mut(SAMPLE_CHUNK_LEN)
                     .zip(chunk_seeds.iter())
-                    .map(sample_chunk)
+                    .map(|(chunk, seed)| self.sample_chunk(&mut scratch, chunk, seed))
                     .fold(SamplerTimings::default(), SamplerTimings::merge)
             }
         })
@@ -319,14 +346,26 @@ mod tests {
         // Exercise all four CDT tables as well as a wide coset scale.
         // This checks 64 full chunks (1,048,576 returned coordinates).
         let sigmas = [BASE_SIGMA_155, 2.25, 4.0, 5.5, MAX_GAUSSIAN_SIGMA];
+        let mut scratch = SamplerScratch::new(SAMPLE_CHUNK_LEN);
         for i in 0..64 {
             let plan = SamplerPlan::for_sigma(sigmas[i % sigmas.len()]).unwrap();
             let mut seed = [0; 32];
             seeds.fill_bytes(&mut seed);
             let mut sampled = vec![0; SAMPLE_CHUNK_LEN];
-            run_secret(|| plan.sample_chunk(&mut sampled, &seed)).unwrap();
+            run_secret(|| plan.sample_chunk(&mut scratch, &mut sampled, &seed)).unwrap();
             assert_eq!(sampled, reference_chunk(&plan, &seed, SAMPLE_CHUNK_LEN));
         }
+
+        // Reuse the same scratch for a partial chunk with fewer fallback slots.
+        let plan = SamplerPlan::for_sigma(MAX_GAUSSIAN_SIGMA).unwrap();
+        let mut seed = [0; 32];
+        seeds.fill_bytes(&mut seed);
+        let mut sampled = [0; FALLBACK_SLOTS - 1];
+        run_secret(|| plan.sample_chunk(&mut scratch, &mut sampled, &seed)).unwrap();
+        assert_eq!(
+            sampled.as_slice(),
+            reference_chunk(&plan, &seed, sampled.len())
+        );
     }
 
     #[test]

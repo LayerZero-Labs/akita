@@ -1,4 +1,7 @@
 use super::*;
+use akita_error::checked::{exact_div, product};
+use core::ops::Range;
+use jolt_field::ExtField;
 #[cfg(feature = "parallel")]
 use rayon::prelude::*;
 
@@ -14,22 +17,144 @@ pub fn eval_ring_mat_transpose_ntt<F: Field + CanonicalEncoding, const D: usize,
     if cols == 0 {
         return Ok(Vec::new());
     }
-    if rows.checked_mul(cols) != Some(m_ntt.len()) || rows.checked_mul(D) != Some(row_weights.len())
+    if D == 0
+        || rows.checked_mul(cols) != Some(m_ntt.len())
+        || rows.checked_mul(D) != Some(row_weights.len())
     {
         return Err(AkitaError::InvalidSetup(
             "invalid prepared ring adjoint dimensions".into(),
         ));
     }
     let matrix: Vec<_> = m_ntt.chunks_exact(cols).collect();
-    let weights: Vec<_> = row_weights
-        .chunks_exact(D)
-        .map(|row| CyclotomicRing::from_slice(row).sigma_m1())
-        .collect();
-    let out = CyclotomicCrtNtt::mat_vec_transposed(&matrix, &weights, crt_params)?;
+    let out = transpose_ntt_rings(&matrix, crt_params, row_weights, |&value| value)?;
     Ok(out
         .into_iter()
         .flat_map(|ring| *ring.sigma_m1().coefficients())
         .collect())
+}
+
+fn transpose_ntt_rings<F: Field + CanonicalEncoding, W, const D: usize, const N: usize>(
+    matrix: &[&[CyclotomicCrtNtt<i32, N, D>]],
+    params: &CrtNttParamSet<i32, N, D>,
+    row_weights: &[W],
+    coefficient: impl Fn(&W) -> F,
+) -> Result<Vec<CyclotomicRing<F, D>>, AkitaError> {
+    let weights: Vec<_> = row_weights
+        .chunks_exact(D)
+        .map(|row| {
+            CyclotomicRing::from_coefficients(core::array::from_fn(|i| coefficient(&row[i])))
+                .sigma_m1()
+        })
+        .collect();
+    CyclotomicCrtNtt::mat_vec_transposed(matrix, &weights, params)
+}
+
+impl<const D: usize, const N: usize> PreparedMatrix<D, N> {
+    /// Accumulate a coefficient adjoint over a row-major matrix view.
+    /// Each slice uses the same matrix. The input is slice-major and the
+    /// destination is column-major, with slices consecutive within a column.
+    #[doc(hidden)]
+    pub fn add_transpose<B: Field + CanonicalEncoding, E: ExtField<B>>(
+        &self,
+        matrix_range: Range<usize>,
+        cols: usize,
+        slices: usize,
+        row_weights: &[E],
+        out: &mut [E],
+    ) -> Result<(), AkitaError> {
+        self.add_transpose_with(
+            matrix_range,
+            cols,
+            slices,
+            E::DEGREE,
+            row_weights,
+            out,
+            |value, k| value.base_coefficient(k),
+            |planes, column| {
+                if let [base] = planes {
+                    CyclotomicRing::from_coefficients(base[column].coefficients().map(E::lift_base))
+                } else {
+                    CyclotomicRing::from_coefficients(core::array::from_fn(|i| {
+                        E::from_base_fn(|k| planes[k][column].coefficients()[i])
+                    }))
+                }
+            },
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn add_transpose_with<B: Field + CanonicalEncoding, E: Field>(
+        &self,
+        matrix_range: Range<usize>,
+        cols: usize,
+        slices: usize,
+        degree: usize,
+        row_weights: &[E],
+        out: &mut [E],
+        coefficient: impl Fn(&E, usize) -> B + Sync,
+        reconstruct: impl Fn(&[Vec<CyclotomicRing<B, D>>], usize) -> CyclotomicRing<E, D> + Sync,
+    ) -> Result<(), AkitaError> {
+        let invalid_geometry =
+            || AkitaError::InvalidInput("invalid prepared ring adjoint geometry".into());
+        let matrix = self.rings.get(matrix_range).ok_or_else(invalid_geometry)?;
+        let rows = exact_div(matrix.len(), cols).ok_or_else(invalid_geometry)?;
+        let weights_per_slice = rows.checked_mul(D).ok_or_else(invalid_geometry)?;
+        let column_len = slices.checked_mul(D).ok_or_else(invalid_geometry)?;
+        if column_len == 0
+            || cols.checked_mul(column_len) != Some(out.len())
+            || slices.checked_mul(weights_per_slice) != Some(row_weights.len())
+        {
+            return Err(invalid_geometry());
+        }
+        if rows == 0 {
+            return Ok(());
+        }
+        let jobs = product([slices, degree])
+            .filter(|&jobs| jobs != 0)
+            .ok_or_else(invalid_geometry)?;
+        let matrix: Vec<_> = matrix.chunks_exact(cols).collect();
+        let apply = |job: usize| {
+            let slice = job / degree;
+            let k = job % degree;
+            let weights = &row_weights[slice * weights_per_slice..][..weights_per_slice];
+            transpose_ntt_rings(&matrix, &self.params, weights, |value| {
+                coefficient(value, k)
+            })
+        };
+        let single;
+        let multiple;
+        let images = if jobs == 1 {
+            single = apply(0)?;
+            core::slice::from_ref(&single)
+        } else {
+            #[cfg(feature = "parallel")]
+            let jobs = (0..jobs).into_par_iter();
+            #[cfg(not(feature = "parallel"))]
+            let jobs = 0..jobs;
+            multiple = jobs.map(apply).collect::<Result<Vec<_>, _>>()?;
+            &multiple
+        };
+        let add_column = |(column, dst): (usize, &mut [E])| {
+            for (planes, dst) in images.chunks_exact(degree).zip(dst.chunks_exact_mut(D)) {
+                let ring = reconstruct(planes, column).sigma_m1();
+                for (out, &coefficient) in dst.iter_mut().zip(ring.coefficients()) {
+                    *out += coefficient;
+                }
+            }
+        };
+        #[cfg(feature = "parallel")]
+        if cols >= 32 {
+            out.par_chunks_exact_mut(column_len)
+                .enumerate()
+                .with_min_len(16)
+                .for_each(add_column);
+            return Ok(());
+        }
+        out.chunks_exact_mut(column_len)
+            .enumerate()
+            .for_each(add_column);
+        Ok(())
+    }
 }
 
 /// Coefficient weights for contracting a matrix ring with the low equality tensor.
@@ -241,6 +366,72 @@ mod tests {
         check::<128>();
         check::<256>();
         check::<512>();
+    }
+
+    #[test]
+    fn prepared_transpose_accumulates_slices_and_extension_coordinates() {
+        use jolt_field::{Ext2, Prime64Offset59 as Q64};
+
+        fn check<B: Field + CanonicalEncoding, E: ExtField<B>, const D: usize, const N: usize>(
+            cols: usize,
+            slices: usize,
+        ) {
+            const ROWS: usize = 2;
+            let rings: Vec<_> = (0..ROWS * cols)
+                .map(|j| {
+                    CyclotomicRing::from_coefficients(core::array::from_fn(|i| {
+                        B::from_i64(((j * 593 + i * 13) % 257) as i64 - 128)
+                    }))
+                })
+                .collect();
+            let primes = q128_primes();
+            let matrix = PreparedMatrix::<D, N>::new(&rings, core::array::from_fn(|i| primes[i]));
+            let weights: Vec<E> = (0..slices * ROWS * D)
+                .map(|i| E::from_base_fn(|k| B::from_i64((i * 79 + k * 313) as i64 - 700)))
+                .collect();
+            let offset = E::from_u64(63);
+            let mut out = vec![offset; cols * slices * D];
+            matrix
+                .add_transpose::<B, E>(0..ROWS * cols, cols, slices, &weights, &mut out)
+                .unwrap();
+
+            for (slice, weights) in weights.chunks_exact(ROWS * D).enumerate() {
+                let reference: Vec<_> = (0..E::DEGREE)
+                    .map(|k| {
+                        let base: Vec<_> = weights.iter().map(|w| w.base_coefficient(k)).collect();
+                        eval_ring_mat_transpose_ntt(
+                            &matrix.rings,
+                            ROWS,
+                            cols,
+                            &matrix.params,
+                            &base,
+                        )
+                        .unwrap()
+                    })
+                    .collect();
+                for (column, dest) in out.chunks_exact(slices * D).enumerate() {
+                    for (i, &value) in dest[slice * D..][..D].iter().enumerate() {
+                        assert_eq!(
+                            value,
+                            offset + E::from_base_fn(|k| reference[k][column * D + i])
+                        );
+                    }
+                }
+            }
+            assert!(matrix
+                .add_transpose::<B, E>(0..ROWS * cols, 0, slices, &weights, &mut out)
+                .is_err());
+            assert!(matrix
+                .add_transpose::<B, E>(0..ROWS * cols, cols, usize::MAX, &weights, &mut out)
+                .is_err());
+            assert!(matrix
+                .add_transpose::<B, E>(0..ROWS * cols + 1, cols, slices, &weights, &mut out)
+                .is_err());
+        }
+
+        check::<F, F, 128, 6>(1024, 8);
+        check::<Q64, Ext2<Q64>, 64, 4>(1952, 8);
+        check::<Q64, Ext2<Q64>, 64, 4>(1952 * 8, 1);
     }
 
     #[test]

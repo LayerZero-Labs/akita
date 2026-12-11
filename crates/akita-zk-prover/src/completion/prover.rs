@@ -2,27 +2,77 @@ use super::*;
 #[cfg(feature = "parallel")]
 use rayon::prelude::*;
 
-/// Apply a base-linear map to each coordinate of an extension-valued covector.
-fn apply_base_adjoint<B: Field, E: ExtField<B>>(
+use akita_error::checked::product;
+use akita_zk_common::pad_commit::matrix::{PadMatrixFixed, PadMatrixImpl};
+use akita_zk_common::sigma::residual::matrix::{ResidualMatrixFixed, ResidualMatrixImpl};
+
+fn add_residual_transpose<B: Field + CanonicalEncoding, E: ExtField<B>, const N: usize>(
+    matrix: &ResidualMatrixImpl<B, N>,
+    outer: bool,
     weights: &[E],
-    apply: impl Fn(&[B]) -> Result<Vec<B>, AkitaError> + Sync,
-) -> Result<Vec<E>, AkitaError> {
-    let apply_coordinate = |k| {
-        let base: Vec<_> = weights.iter().map(|w| w.base_coefficient(k)).collect();
-        apply(&base)
-    };
-    #[cfg(feature = "parallel")]
-    let coordinates = (0..E::DEGREE)
-        .into_par_iter()
-        .map(apply_coordinate)
-        .collect::<Result<Vec<_>, _>>()?;
-    #[cfg(not(feature = "parallel"))]
-    let coordinates = (0..E::DEGREE)
-        .map(apply_coordinate)
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok((0..coordinates[0].len())
-        .map(|i| E::from_base_fn(|k| coordinates[k][i]))
-        .collect())
+    out: &mut [E],
+) -> Result<(), AkitaError> {
+    fn add<B: Field + CanonicalEncoding, E: ExtField<B>, const D: usize, const N: usize>(
+        matrix: &ResidualMatrixFixed<B, D, N>,
+        outer: bool,
+        weights: &[E],
+        out: &mut [E],
+    ) -> Result<(), AkitaError> {
+        let (rows, cols) = matrix.shape(outer);
+        let width = product([rows, cols])
+            .ok_or_else(|| AkitaError::InvalidSetup("residual matrix size overflow".into()))?;
+        // For the inner bases, contract each row with the same single weight ring.
+        let cols = if outer { cols } else { width };
+        matrix
+            .prepared()
+            .add_transpose::<B, E>(0..width, cols, 1, weights, out)
+    }
+
+    match matrix {
+        ResidualMatrixImpl::D128(matrix) => add(matrix, outer, weights, out),
+        ResidualMatrixImpl::D256(matrix) => add(matrix, outer, weights, out),
+        ResidualMatrixImpl::D512(matrix) => add(matrix, outer, weights, out),
+    }
+}
+
+fn add_pad_matrix_adjoints<
+    B: Field + CanonicalEncoding,
+    E: ExtField<B>,
+    const D: usize,
+    const N: usize,
+>(
+    matrix: &PadMatrixFixed<B, D, N>,
+    weights: &[E],
+    lift_weights: &[E; CHALLENGE_RING_DIM],
+    blinding_offset: usize,
+    out: &mut [E],
+) -> Result<(), AkitaError> {
+    let width = product([matrix.rank_p, matrix.total_cols])
+        .ok_or_else(|| AkitaError::InvalidSetup("pad matrix size overflow".into()))?;
+    matrix
+        .a_p_ntt()
+        .add_transpose::<B, E>(0..width, matrix.total_cols, 1, weights, out)?;
+
+    let stride = D / CHALLENGE_RING_DIM;
+    let blinding = &mut out[blinding_offset..];
+    for component in 0..E::DEGREE {
+        // The blinding row is base-linear. Multiply its weights by the basis
+        // element up front, then transpose directly into the destination.
+        let basis = E::from_base_fn(|i| if i == component { B::one() } else { B::zero() });
+        let mut embedded = [E::zero(); D];
+        for (t, &weight) in lift_weights.iter().enumerate() {
+            embedded[t * stride] = basis * weight;
+        }
+        let row = component * matrix.blinding_cols..(component + 1) * matrix.blinding_cols;
+        matrix.a_extra_ntt().add_transpose::<B, E>(
+            row,
+            matrix.blinding_cols,
+            1,
+            &embedded,
+            blinding,
+        )?;
+    }
+    Ok(())
 }
 
 /// `(layout.n_z, layout.n_aux)` from [`AffineBatchWeights`].
@@ -66,7 +116,9 @@ pub fn build_prover_linear_weights<
                 let eq_hi = eq_table_le_scaled(hi, batch.eta_scale);
                 // The row index starts at zero; the low log2(d) bits
                 // are shared by every row of every inner residual block.
-                let row_bases = apply_base_adjoint(&eq_lo, |w| a_setup.eval_a_a_row_bases(w))?;
+                let mut row_bases = vec![F::zero(); rank * block_w_len];
+                add_residual_transpose(a_setup.matrix(), false, &eq_lo, &mut row_bases)?;
+                let row_bases: Vec<_> = row_bases.chunks_exact(block_w_len).collect();
                 let (w_dst, rest) = residual_dst.split_at_mut(layout.t_hat_res_offset);
                 let w_dst = &mut w_dst[layout.w_k_offset..][..a_setup.live_blocks() * block_w_len];
                 let t_dst = &mut rest[..a_setup.live_blocks() * block_t_len];
@@ -74,11 +126,43 @@ pub fn build_prover_linear_weights<
                     let w_fa_blk = &batch.eta_w[rows.res_inner_rows_start + blk * block_fa_len
                         ..rows.res_inner_rows_start + (blk + 1) * block_fa_len];
                     let row_weights = &eq_hi[blk * rank..][..rank];
-                    for (basis, &weight) in row_bases.chunks_exact(block_w_len).zip(row_weights) {
-                        for (out, &value) in w_dst.iter_mut().zip(basis) {
-                            *out = value.mul_add(weight, *out);
+                    const CHUNK_LEN: usize = 2048;
+                    let fill_columns = |(chunk, out): (usize, &mut [F])| {
+                        let start = chunk * CHUNK_LEN;
+                        match (row_bases.as_slice(), row_weights) {
+                            ([a, b, c, d], &[w0, w1, w2, w3]) => {
+                                let len = out.len();
+                                let a = &a[start..][..len];
+                                let b = &b[start..][..len];
+                                let c = &c[start..][..len];
+                                let d = &d[start..][..len];
+                                for i in 0..len {
+                                    out[i] = d[i]
+                                        .mul_add(w3, c[i].mul_add(w2, b[i].mul_add(w1, a[i] * w0)));
+                                }
+                            }
+                            _ => {
+                                for (i, dst) in out.iter_mut().enumerate() {
+                                    *dst = row_bases
+                                        .iter()
+                                        .zip(row_weights)
+                                        .fold(F::zero(), |acc, (row, &w)| {
+                                            row[start + i].mul_add(w, acc)
+                                        });
+                                }
+                            }
                         }
-                    }
+                    };
+                    #[cfg(feature = "parallel")]
+                    w_dst
+                        .par_chunks_mut(CHUNK_LEN)
+                        .enumerate()
+                        .for_each(fill_columns);
+                    #[cfg(not(feature = "parallel"))]
+                    w_dst
+                        .chunks_mut(CHUNK_LEN)
+                        .enumerate()
+                        .for_each(fill_columns);
                     a_setup.eval_g_outer_transpose_into(w_fa_blk, t_dst)?;
                     t_dst.iter_mut().for_each(|value| *value = -*value);
                     Ok::<_, AkitaError>(())
@@ -99,13 +183,12 @@ pub fn build_prover_linear_weights<
                     .try_for_each(fill_block)?;
                 let w_fb = &batch.eta_w
                     [rows.res_outer_rows_start..rows.res_outer_rows_start + layout.f_res_outer_len];
-                let b_t = apply_base_adjoint(w_fb, |w| a_setup.eval_b_a_transpose(w))?;
-                for (dst, &val) in residual_dst[layout.t_hat_res_offset..layout.pad_offset]
-                    .iter_mut()
-                    .zip(b_t.iter())
-                {
-                    *dst += val;
-                }
+                add_residual_transpose(
+                    a_setup.matrix(),
+                    true,
+                    w_fb,
+                    &mut residual_dst[layout.t_hat_res_offset..],
+                )?;
             }
 
             // Residual w_k evaluation claims (from Lambda_tot and Product Row W):
@@ -123,24 +206,20 @@ pub fn build_prover_linear_weights<
         let mut build_pad = move || -> Result<(), AkitaError> {
             // 2. Pad A_p^T and -w_lift * L^T(alpha_pows).
             let w_fp = &batch.eta_w[rows.pad_rows_start..rows.pad_rows_start + layout.f_pad_len];
-            let ap_t = apply_base_adjoint(w_fp, |w| pad_setup.eval_a_p_transpose(w))?;
-            z_p_slice.copy_from_slice(&ap_t);
-
-            let l_weights: [F; CHALLENGE_RING_DIM] =
+            let lift_weights: [F; CHALLENGE_RING_DIM] =
                 core::array::from_fn(|t| -(batch.w_lift * batch.alpha_pows.coefficients()[t]));
-            for k in 0..F::DEGREE {
-                let u = F::from_base_fn(|i| if i == k { B::one() } else { B::zero() });
-                let l_t = apply_base_adjoint(&l_weights, |w| {
-                    pad_setup
-                        .eval_l_transpose(k, w.try_into().map_err(|_| AkitaError::InvalidProof)?)
-                })?;
-                for (dst, val) in z_p_slice[pad_setup.params().blinding_digit_offset()..]
-                    .iter_mut()
-                    .zip(l_t)
-                {
-                    *dst += val * u;
+            let offset = pad_setup.params().blinding_digit_offset();
+            match pad_setup.matrix() {
+                PadMatrixImpl::D128(matrix) => {
+                    add_pad_matrix_adjoints(matrix, w_fp, &lift_weights, offset, z_p_slice)
                 }
-            }
+                PadMatrixImpl::D256(matrix) => {
+                    add_pad_matrix_adjoints(matrix, w_fp, &lift_weights, offset, z_p_slice)
+                }
+                PadMatrixImpl::D512(matrix) => {
+                    add_pad_matrix_adjoints(matrix, w_fp, &lift_weights, offset, z_p_slice)
+                }
+            }?;
 
             // 3. Lambda_tot(z) lift weights (-c * Lambda_tot(z) at alpha_eval).
             add_pad_terms_adjoint_into(
@@ -220,30 +299,22 @@ pub fn build_prover_linear_weights<
         let mut build_first = move || -> Result<(), AkitaError> {
             // --- Group 1 ([aux]) weights ---
             // 1. Bin(first_msg): G_1^T first_msg_weights + A_fm^T w_a_fm.
-            let g1_v = TwoLevelBinaryCompression::<B, D1, D2, N>::apply_g1_transpose(
+            let first = &mut first_dst[..layout.bin_first_msg_len];
+            TwoLevelBinaryCompression::<B, D1, D2, N>::add_g1_transpose(
                 &batch.first_msg_weights,
+                F::one(),
+                first,
             )?;
             let w_a_fm = &batch.eta_w
                 [rows.a_fm_rows_start..rows.a_fm_rows_start + layout.first_msg_commitment_len];
-            let a_fm_t = apply_base_adjoint(w_a_fm, |w| first_msg_setup.eval_a_fm_transpose(w))?;
-            for ((dst, &gv), &av) in first_dst[..layout.bin_first_msg_len]
-                .iter_mut()
-                .zip(g1_v.iter())
-                .zip(a_fm_t.iter())
-            {
-                *dst += gv + av;
-            }
+            first_msg_setup.eval_a_fm_transpose_into(w_a_fm, first)?;
 
             // 2. Bin(theta): G_1^T theta_weights.
-            let g1_theta = TwoLevelBinaryCompression::<B, D1, D2, N>::apply_g1_transpose(
+            TwoLevelBinaryCompression::<B, D1, D2, N>::add_g1_transpose(
                 &batch.theta_weights,
+                F::one(),
+                &mut first_dst[layout.bin_theta_offset..],
             )?;
-            for (dst, &val) in first_dst[layout.bin_theta_offset..]
-                .iter_mut()
-                .zip(g1_theta.iter())
-            {
-                *dst += val;
-            }
 
             Ok(())
         };
@@ -254,33 +325,17 @@ pub fn build_prover_linear_weights<
                           l1_start: usize,
                           l2_start: usize|
          -> Result<(), AkitaError> {
-            let xi1_len = comp.xi1_len();
-            let xi2_len = comp.xi2_len();
-            let g1_xi1 = TwoLevelBinaryCompression::<B, D1, D2, N>::apply_g1_transpose(xi1_g1_w)?;
-            let w_l1: [F; D1] = core::array::from_fn(|i| batch.eta_w[l1_start + i]);
-            let w_l2: [F; D2] = core::array::from_fn(|i| batch.eta_w[l2_start + i]);
-            let k1_t = apply_base_adjoint(&w_l1, |w| {
-                comp.apply_k1_transpose(w.try_into().map_err(|_| AkitaError::InvalidProof)?)
-            })?;
-            let g1_l1 = TwoLevelBinaryCompression::<B, D1, D2, N>::apply_g1_transpose(&w_l1)?;
-            let k2_t = apply_base_adjoint(&w_l2, |w| {
-                comp.apply_k2_transpose(w.try_into().map_err(|_| AkitaError::InvalidProof)?)
-            })?;
-
-            for ((dst, &g), &k1) in dst[..xi1_len]
-                .iter_mut()
-                .zip(g1_xi1.iter())
-                .zip(k1_t.iter())
-            {
-                *dst += g + k1;
-            }
-            for ((dst, &g), &k2) in dst[xi1_len..xi1_len + xi2_len]
-                .iter_mut()
-                .zip(g1_l1.iter())
-                .zip(k2_t.iter())
-            {
-                *dst += k2 - g;
-            }
+            let (xi1, xi2) = dst.split_at_mut(comp.xi1_len());
+            let w_l1 = &batch.eta_w[l1_start..][..D1];
+            let w_l2 = &batch.eta_w[l2_start..][..D2];
+            TwoLevelBinaryCompression::<B, D1, D2, N>::add_g1_transpose(xi1_g1_w, F::one(), xi1)?;
+            TwoLevelBinaryCompression::<B, D1, D2, N>::add_g1_transpose(w_l1, -F::one(), xi2)?;
+            let k1_cols = comp.map1().input_width();
+            let k2_cols = comp.map2().input_width();
+            comp.k1_ntt()
+                .add_transpose::<B, F>(0..k1_cols, k1_cols, 1, w_l1, xi1)?;
+            comp.k2_ntt()
+                .add_transpose::<B, F>(0..k2_cols, k2_cols, 1, w_l2, xi2)?;
             Ok(())
         };
 

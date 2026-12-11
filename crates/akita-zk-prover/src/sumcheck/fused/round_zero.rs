@@ -13,6 +13,9 @@ pub(super) fn eval_round_zero<F: jolt_field::Unreduced + 'static, const BINARY: 
 ) -> [F; 4] {
     let chunk_len = 2 * SLAB_PAIRS;
 
+    // At every interpolation point, a pair beyond the supplied witness
+    // gives 0 * (0 + weight), even when its projection or padding weight
+    // is nonzero. An odd final pair still uses both weight coefficients.
     let eval_z_slab = |(slab, values): (usize, &[i32])| {
         let start = slab * chunk_len;
         let mut squares = [0u128; 3];
@@ -39,18 +42,23 @@ pub(super) fn eval_round_zero<F: jolt_field::Unreduced + 'static, const BINARY: 
         core::array::from_fn(|i| F::from_u128(squares[i]) + linear[i])
     };
     let add_z = |a: [F; 3], b: [F; 3]| core::array::from_fn(|i| a[i] + b[i]);
+    let serial_z = || {
+        z.chunks(chunk_len)
+            .enumerate()
+            .map(eval_z_slab)
+            .fold([F::zero(); 3], add_z)
+    };
     #[cfg(feature = "parallel")]
-    let z_sums = z
-        .par_chunks(chunk_len)
-        .enumerate()
-        .map(eval_z_slab)
-        .reduce(|| [F::zero(); 3], add_z);
+    let z_sums = if z.len() > chunk_len {
+        z.par_chunks(chunk_len)
+            .enumerate()
+            .map(eval_z_slab)
+            .reduce(|| [F::zero(); 3], add_z)
+    } else {
+        serial_z()
+    };
     #[cfg(not(feature = "parallel"))]
-    let z_sums = z
-        .chunks(chunk_len)
-        .enumerate()
-        .map(eval_z_slab)
-        .fold([F::zero(); 3], add_z);
+    let z_sums = serial_z();
 
     let split_eq_aux = SplitEqLe::new(&instance.tau_aux[1..]);
     let eval_aux_slab = |(slab, values): (usize, &[i8])| {
@@ -86,18 +94,23 @@ pub(super) fn eval_round_zero<F: jolt_field::Unreduced + 'static, const BINARY: 
     };
     let zero = || ([F::zero(); 3], [F::zero(); 3]);
     let merge = |(lin, bin), (other_lin, other_bin)| (add_z(lin, other_lin), add_z(bin, other_bin));
+    let serial_aux = || {
+        aux.chunks(chunk_len)
+            .enumerate()
+            .map(eval_aux_slab)
+            .fold(zero(), merge)
+    };
     #[cfg(feature = "parallel")]
-    let (lin, bin) = aux
-        .par_chunks(chunk_len)
-        .enumerate()
-        .map(eval_aux_slab)
-        .reduce(zero, merge);
+    let (lin, bin) = if aux.len() > chunk_len {
+        aux.par_chunks(chunk_len)
+            .enumerate()
+            .map(eval_aux_slab)
+            .reduce(zero, merge)
+    } else {
+        serial_aux()
+    };
     #[cfg(not(feature = "parallel"))]
-    let (lin, bin) = aux
-        .chunks(chunk_len)
-        .enumerate()
-        .map(eval_aux_slab)
-        .fold(zero(), merge);
+    let (lin, bin) = serial_aux();
 
     let binary = if BINARY {
         let twice = bin[2] + bin[2];

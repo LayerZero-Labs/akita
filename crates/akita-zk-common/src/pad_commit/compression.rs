@@ -263,6 +263,56 @@ impl<F: Field + CanonicalEncoding, const D1: usize, const D2: usize, const N: us
         Ok(out)
     }
 
+    /// Add the scaled transpose of `G_1` in bit-major order.
+    pub fn add_g1_transpose<E: Field>(
+        weights: &[E],
+        scale: E,
+        out: &mut [E],
+    ) -> Result<(), AkitaError> {
+        let field_bits = usize::try_from(F::MODULUS_BITS)
+            .map_err(|_| AkitaError::InvalidSetup("field bit width overflow".into()))?;
+        let width = weights.len();
+        let expected = akita_error::checked::product([width, field_bits])
+            .ok_or_else(|| AkitaError::InvalidSetup("gadget transpose length overflow".into()))?;
+        if expected != out.len() {
+            return Err(AkitaError::InvalidSize {
+                expected,
+                actual: out.len(),
+            });
+        }
+        if out.is_empty() {
+            return Ok(());
+        }
+        const PANEL_BITS: usize = 8;
+        let panel_len = PANEL_BITS.min(field_bits) * width;
+        let panel_radix = E::from_u64(1 << PANEL_BITS);
+        let mut powers = Vec::with_capacity(field_bits.div_ceil(PANEL_BITS));
+        let mut power = scale;
+        for _ in (0..field_bits).step_by(PANEL_BITS) {
+            powers.push(power);
+            power *= panel_radix;
+        }
+        let add_panel = |(panel, power): (&mut [E], E)| {
+            for (i, &weight) in weights.iter().enumerate() {
+                let mut value = weight * power;
+                for plane in panel.chunks_exact_mut(width) {
+                    plane[i] += value;
+                    value += value;
+                }
+            }
+        };
+        #[cfg(feature = "parallel")]
+        if out.len() >= 1 << 15 {
+            use rayon::prelude::*;
+            out.par_chunks_mut(panel_len)
+                .zip(powers)
+                .for_each(add_panel);
+            return Ok(());
+        }
+        out.chunks_mut(panel_len).zip(powers).for_each(add_panel);
+        Ok(())
+    }
+
     /// Apply the transpose of `K_1` (`1 × w_1` over `R_32`) to 32 field weights,
     /// returning length `xi1_len` weights over `F`.
     pub fn apply_k1_transpose(&self, weights: &[F; D1]) -> Result<Vec<F>, AkitaError> {
