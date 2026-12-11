@@ -17,7 +17,7 @@ pub struct AkitaZkVerifyTimingsNs {
     /// Fused sumcheck, including terminal adjoints.
     pub fused_sumcheck: u64,
     /// Shared matrix adjoints (part of the fused sumcheck).
-    pub side_scan: u64,
+    pub matrix_scan: u64,
     /// Pad-slot adjoints (part of the fused sumcheck).
     pub pad_adjoint_eval: u64,
     /// Clear two-group opening verification.

@@ -18,6 +18,7 @@ use crate::sigma::{
 };
 
 /// Exact public stream prefix length for the active Akita ZK tail matrices.
+/// The matrix views overlap at offset zero, so the required length is the maximum.
 pub fn required_zk_shared_matrix_elements(
     residual: Option<&ResidualGeometry>,
     pad: &PadCommitmentParams,

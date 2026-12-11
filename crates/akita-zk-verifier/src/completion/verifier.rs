@@ -26,8 +26,8 @@ pub fn eval_verifier_linear_weights<
     r_aux: &[F],
 ) -> Result<(F, F), AkitaError> {
     let rows = batch.rows;
-    let side_timer = VerifyTimer::start(|t| &mut t.side_scan);
-    let shared = super::side_scan::eval_shared_matrix_terms(
+    let side_timer = VerifyTimer::start(|t| &mut t.matrix_scan);
+    let shared = super::matrix_scan::eval_tail_matrix_terms(
         batch,
         layout,
         pad_setup,

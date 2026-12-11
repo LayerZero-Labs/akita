@@ -19,7 +19,7 @@ struct MatrixTerm<F> {
 }
 
 fn invalid_geometry() -> AkitaError {
-    AkitaError::InvalidInput("invalid Akita ZK side scan geometry".into())
+    AkitaError::InvalidInput("invalid Akita ZK matrix scan geometry".into())
 }
 
 impl<F: Field> MatrixTerm<F> {
@@ -325,7 +325,7 @@ fn first_message_term<
 
 /// Matrix contributions to the terminal linear evaluations. Mixed setup
 /// instances use the independent adjoints in the caller.
-pub fn eval_shared_matrix_terms<
+pub fn eval_tail_matrix_terms<
     B: Field + CanonicalEncoding,
     F: ExtField<B> + MatrixWeight<B>,
     const D1: usize,

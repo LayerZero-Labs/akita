@@ -26,10 +26,10 @@ use jolt_transcript::{CheckedTranscript, FieldTranscript, Transcript};
 use spongefish::Encoding;
 mod pcs;
 pub use pcs::AkitaCompletionVerifier;
-mod side_scan;
+mod matrix_scan;
 mod verifier;
 #[doc(hidden)]
-pub use side_scan::eval_shared_matrix_terms;
+pub use matrix_scan::eval_tail_matrix_terms;
 #[doc(hidden)]
 pub use verifier::eval_verifier_linear_weights;
 pub use verifier::verify_completion;

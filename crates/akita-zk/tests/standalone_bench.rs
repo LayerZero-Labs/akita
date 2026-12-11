@@ -199,7 +199,7 @@ fn report_verification(threads: usize, samples: &[(f64, AkitaZkVerifyTimingsNs)]
         ("projection", |t| t.projection),
         ("product_sumcheck", |t| t.product_sumcheck),
         ("fused_sumcheck", |t| t.fused_sumcheck),
-        ("side_scan", |t| t.side_scan),
+        ("matrix_scan", |t| t.matrix_scan),
         ("pad_adjoint_eval", |t| t.pad_adjoint_eval),
         ("completion_opening", |t| t.completion_opening),
     ];

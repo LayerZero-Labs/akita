@@ -1,4 +1,7 @@
 //! Public data and deterministic arithmetic shared by the Akita ZK engines.
+//!
+//! The tail is everything after the cut in the masked opening. It consists of
+//! the Sigma-protocol and the completion proof.
 
 extern crate alloc;
 

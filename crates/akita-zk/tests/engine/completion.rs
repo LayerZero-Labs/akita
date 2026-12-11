@@ -612,7 +612,7 @@ fn multiblock_residual_geometry(d: usize, cols: usize) -> akita_params::zk::Resi
 }
 
 #[test]
-fn fused_shared_side_scan_matches_individual_adjoints() {
+fn fused_shared_matrix_scan_matches_individual_adjoints() {
     use akita_types::AkitaExpandedSetup;
     use akita_zk::{required_zk_shared_matrix_elements, PadCommitmentParams};
 
@@ -709,7 +709,7 @@ fn fused_shared_side_scan_matches_individual_adjoints() {
             )
             .unwrap()
         };
-        assert!(eval_shared_matrix_terms(
+        assert!(eval_tail_matrix_terms(
             &batch,
             &layout,
             &pad,
@@ -720,7 +720,7 @@ fn fused_shared_side_scan_matches_individual_adjoints() {
         )
         .unwrap()
         .is_some());
-        assert!(eval_shared_matrix_terms(
+        assert!(eval_tail_matrix_terms(
             &batch,
             &layout,
             &pad,
