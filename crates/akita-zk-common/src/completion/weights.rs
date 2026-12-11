@@ -3,9 +3,9 @@ use super::*;
 /// Exact row-count metadata for the batched affine system `H_z z + H_aux aux = b`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AffineRowLayout {
-    pub fa_start: usize,
-    pub fb_start: usize,
-    pub fp_start: usize,
+    pub res_inner_rows_start: usize,
+    pub res_outer_rows_start: usize,
+    pub pad_rows_start: usize,
     e2_constant_term_row: usize,
     pub a_fm_rows_start: usize,
     pub xi_res_l1_start: usize,
@@ -24,16 +24,16 @@ pub struct AffineRowLayout {
 impl AffineRowLayout {
     pub fn compute(layout: &SigmaWitnessLayout, has_products: bool) -> Result<Self, AkitaError> {
         let mut cursor = 0usize;
-        let fa_start = cursor;
-        cursor += layout.f_a_len;
-        let fb_start = cursor;
-        cursor += layout.f_b_len;
-        let fp_start = cursor;
-        cursor += layout.f_p_len;
+        let res_inner_rows_start = cursor;
+        cursor += layout.f_res_inner_len;
+        let res_outer_rows_start = cursor;
+        cursor += layout.f_res_outer_len;
+        let pad_rows_start = cursor;
+        cursor += layout.f_pad_len;
         let e2_constant_term_row = cursor;
         cursor += 1;
         let a_fm_rows_start = cursor;
-        cursor += layout.first_msg_image_len;
+        cursor += layout.first_msg_commitment_len;
 
         let xi_res_l1_start = cursor;
         if layout.has_residual {
@@ -79,9 +79,9 @@ impl AffineRowLayout {
             )));
         }
         Ok(Self {
-            fa_start,
-            fb_start,
-            fp_start,
+            res_inner_rows_start,
+            res_outer_rows_start,
+            pad_rows_start,
             e2_constant_term_row,
             a_fm_rows_start,
             xi_res_l1_start,
@@ -106,7 +106,7 @@ pub struct AffineBatchWeights<F: Field> {
     pub eta_point: Vec<F>,
     pub eta_scale: F,
     pub b_eta: F,
-    /// Combined weights on `first_msg` (`f_A || f_B || f_p || e0 || e1 || e2`), length `layout.first_msg_len`.
+    /// Combined weights on `first_msg` (`f_res_inner || f_res_outer || f_pad || e0 || e1 || e2`), length `layout.first_msg_len`.
     pub first_msg_weights: Vec<F>,
     /// Combined weights on `theta[0..63]`.
     pub theta_weights: Vec<F>,
@@ -180,16 +180,17 @@ pub fn compute_affine_batch_weights<
     let mut b_eta = F::zero();
     let mut first_msg_weights = vec![F::zero(); layout.first_msg_len];
 
-    // 1. Inner residual rows: A_res z_w - G_outer z_t_hat - V_fA = 0.
-    for i in 0..layout.f_a_len {
-        first_msg_weights[i] -= eta_w[rows.fa_start + i];
+    // 1. Inner residual rows: A_res z_w - G_outer z_t_hat - first_msg_res_inner = 0.
+    for i in 0..layout.f_res_inner_len {
+        first_msg_weights[i] -= eta_w[rows.res_inner_rows_start + i];
     }
 
-    // 2. Outer residual rows: B_res (z_t_hat, z_r_res) - V_fB - M_c G_1 xi_{res,1} = 0.
+    // 2. Outer residual rows: B_res (z_t_hat, z_r_res) - first_msg_res_outer - M_c G_1 xi_{res,1} = 0.
     let xi_a1_g1_weights = if let Some(a_setup) = residual_setup {
-        let w_fb = &eta_w[rows.fb_start..rows.fb_start + layout.f_b_len];
+        let w_fb =
+            &eta_w[rows.res_outer_rows_start..rows.res_outer_rows_start + layout.f_res_outer_len];
         for (i, &w) in w_fb.iter().enumerate() {
-            first_msg_weights[layout.f_a_len + i] -= w;
+            first_msg_weights[layout.f_res_inner_len + i] -= w;
         }
         let mut mc_t = mul_r64_challenge_transpose_on_rd_field(&c_dense, a_setup.ring_dim(), w_fb);
         for val in &mut mc_t {
@@ -200,10 +201,10 @@ pub fn compute_affine_batch_weights<
         Vec::new()
     };
 
-    // 3. Pad opening rows: A_p applied to the pad segment of z, minus f_p and M_c G_1 xi_{p,1}.
-    let w_fp = &eta_w[rows.fp_start..rows.fp_start + layout.f_p_len];
+    // 3. Pad opening rows: A_p applied to the pad segment of z, minus f_pad and M_c G_1 xi_{p,1}.
+    let w_fp = &eta_w[rows.pad_rows_start..rows.pad_rows_start + layout.f_pad_len];
     for (i, &w) in w_fp.iter().enumerate() {
-        first_msg_weights[layout.f_a_len + layout.f_b_len + i] -= w;
+        first_msg_weights[layout.f_res_inner_len + layout.f_res_outer_len + i] -= w;
     }
     let mut xi_p1_g1_weights =
         mul_r64_challenge_transpose_on_rd_field(&c_dense, pad_setup.params().ring_dim, w_fp);
@@ -220,7 +221,8 @@ pub fn compute_affine_batch_weights<
     }
 
     // 5. A_fm Bin(first_msg) - G_1 xi_{fm,1} = 0.
-    let w_a_fm = &eta_w[rows.a_fm_rows_start..rows.a_fm_rows_start + layout.first_msg_image_len];
+    let w_a_fm =
+        &eta_w[rows.a_fm_rows_start..rows.a_fm_rows_start + layout.first_msg_commitment_len];
     let xi_fm1_g1_weights: Vec<F> = w_a_fm.iter().map(|&w| -w).collect();
 
     // 6-8. Compression chain RHS targets (K_2 xi_2 = cm(...)).

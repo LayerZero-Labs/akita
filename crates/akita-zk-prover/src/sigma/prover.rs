@@ -31,7 +31,7 @@ pub struct SigmaTimings {
     pub response_ns: u64,
 }
 
-/// Compute `f = opening_matrix * v_full` (`f_A || f_B || f_p`) on a full Group-0 vector `v_full: &[i32]`.
+/// Compute `f = opening_matrix * v_full` (`f_res_inner || f_res_outer || f_pad`) on a full Group-0 vector `v_full: &[i32]`.
 pub fn apply_linear_map_n_i32<
     F: Field + CanonicalEncoding,
     E: jolt_field::ExtField<F>,
@@ -45,13 +45,13 @@ pub fn apply_linear_map_n_i32<
     pad_setup: &PadCommitmentSetup<F, E, D1, D2, N>,
 ) -> Result<Vec<F>, AkitaError> {
     let mut f = SecretFields::new(Vec::with_capacity(
-        layout.f_a_len + layout.f_b_len + layout.f_p_len,
+        layout.f_res_inner_len + layout.f_res_outer_len + layout.f_pad_len,
     ));
     if let Some(a) = residual {
         let block_w_len = a.block_width() * a.ring_dim();
         let block_t_len = a.inner_rank() * a.outer_digits() * a.ring_dim();
         let image_len = a.inner_rank() * a.ring_dim();
-        f.resize(layout.f_a_len, F::zero());
+        f.resize(layout.f_res_inner_len, F::zero());
         let apply_block = |(blk, dst): (usize, &mut [F])| -> Result<(), AkitaError> {
             let w_start = layout.w_k_offset + blk * block_w_len;
             let t_start = layout.t_hat_res_offset + blk * block_t_len;
@@ -87,8 +87,8 @@ pub fn apply_linear_map_n_i32<
         f.extend_from_slice(&b_out);
     }
     let v_p = &v_full[layout.pad_offset..layout.pad_offset + layout.pad_len];
-    let f_p = SecretFields::new(pad_setup.apply_a_p_i32(v_p)?);
-    f.extend_from_slice(&f_p);
+    let f_pad = SecretFields::new(pad_setup.apply_a_p_i32(v_p)?);
+    f.extend_from_slice(&f_pad);
     Ok(core::mem::take(&mut *f))
 }
 

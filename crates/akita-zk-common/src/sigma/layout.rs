@@ -134,7 +134,7 @@ impl SigmaParams {
 pub struct SigmaWitnessLayout {
     /// Base coordinates per claim-field coefficient.
     pub claim_extension_degree: usize,
-    pub first_msg_image_len: usize,
+    pub first_msg_commitment_len: usize,
     pub compression_d1: usize,
     pub compression_d2: usize,
     /// Whether an Akita residual commitment is present.
@@ -163,13 +163,13 @@ pub struct SigmaWitnessLayout {
     pub n_priv: usize,
     /// Number of public coordinates `N_pub`.
     pub n_pub: usize,
-    /// Scalar length of `f_A` (inner residual equations, `0` if `!has_residual`).
-    pub f_a_len: usize,
-    /// Scalar length of `f_B` (outer residual equation, `0` if `!has_residual`).
-    pub f_b_len: usize,
-    /// Scalar length of `f_p` (`rank_p * d_p`).
-    pub f_p_len: usize,
-    /// Total length of `first_msg = (f_A || f_B || f_p || e0 || e1 || e2)`.
+    /// Scalar length of `f_res_inner` (inner residual equations, `0` if `!has_residual`).
+    pub f_res_inner_len: usize,
+    /// Scalar length of `f_res_outer` (outer residual equation, `0` if `!has_residual`).
+    pub f_res_outer_len: usize,
+    /// Scalar length of `f_pad` (`rank_p * d_p`).
+    pub f_pad_len: usize,
+    /// Total length of `first_msg = (f_res_inner || f_res_outer || f_pad || e0 || e1 || e2)`.
     pub first_msg_len: usize,
     /// Offset of `Bin(first_msg)` inside `[aux]` (always `0`).
     pub bin_first_msg_offset: usize,
@@ -224,8 +224,8 @@ impl SigmaWitnessLayout {
             t_hat_res_len,
             r_res_len,
             public_spans,
-            f_a_len,
-            f_b_len,
+            f_res_inner_len,
+            f_res_outer_len,
             xi_a1_len,
             xi_a2_len,
         ) = if let Some(a) = residual {
@@ -262,7 +262,7 @@ impl SigmaWitnessLayout {
         }
         let n_priv = n_z - n_pub;
 
-        let f_p_len = pad_setup.params().image_len;
+        let f_pad_len = pad_setup.params().image_len;
         let claim_extension_degree = pad_setup.params().claim_extension_degree();
         let first_msg_len = Self::compute_first_msg_len(residual, pad_setup);
         if first_msg_setup.first_msg_len() != first_msg_len {
@@ -292,7 +292,7 @@ impl SigmaWitnessLayout {
 
         Ok(Self {
             claim_extension_degree,
-            first_msg_image_len: FirstMessageCommitSetup::<F, D, D1, D2, N, S>::IMAGE_LEN,
+            first_msg_commitment_len: FirstMessageCommitSetup::<F, D, D1, D2, N, S>::IMAGE_LEN,
             compression_d1: D1,
             compression_d2: D2,
             has_residual,
@@ -308,9 +308,9 @@ impl SigmaWitnessLayout {
             public_spans,
             n_priv,
             n_pub,
-            f_a_len,
-            f_b_len,
-            f_p_len,
+            f_res_inner_len,
+            f_res_outer_len,
+            f_pad_len,
             first_msg_len,
             bin_first_msg_offset,
             bin_first_msg_len,
@@ -334,7 +334,7 @@ impl SigmaWitnessLayout {
     #[inline]
     #[must_use]
     pub const fn e0_offset(&self) -> usize {
-        self.f_a_len + self.f_b_len + self.f_p_len
+        self.f_res_inner_len + self.f_res_outer_len + self.f_pad_len
     }
 
     /// Offset of `e1` inside `first_msg` (in field elements).

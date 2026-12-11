@@ -245,22 +245,22 @@ fn response_terms<
         let stride = product([cols, D]).ok_or_else(invalid_geometry)?;
         let block_rows = product([residual.inner_rank(), D]).ok_or_else(invalid_geometry)?;
         for block in 0..residual.live_blocks() {
-            let start = akita_error::checked::mul_add(block, block_rows, rows.fa_start)
+            let start = akita_error::checked::mul_add(block, block_rows, rows.res_inner_rows_start)
                 .ok_or_else(invalid_geometry)?;
             let col = akita_error::checked::mul_add(block, stride, layout.w_k_offset)
                 .ok_or_else(invalid_geometry)?;
             add_weights(start, residual.inner_rank(), col, cols)?;
         }
         add_weights(
-            rows.fb_start,
-            layout.f_b_len / D,
+            rows.res_outer_rows_start,
+            layout.f_res_outer_len / D,
             layout.t_hat_res_offset,
             (layout.t_hat_res_len + layout.r_res_len) / D,
         )?;
     }
     let params = pad.params();
     add_weights(
-        rows.fp_start,
+        rows.pad_rows_start,
         params.rank_p,
         layout.pad_offset,
         params.total_cols,
@@ -359,8 +359,8 @@ pub fn eval_shared_matrix_terms<
         _ => return Err(invalid_geometry()),
     };
     let rows = batch.rows;
-    let a_fm_rows =
-        range(rows.a_fm_rows_start, layout.first_msg_image_len).ok_or_else(invalid_geometry)?;
+    let a_fm_rows = range(rows.a_fm_rows_start, layout.first_msg_commitment_len)
+        .ok_or_else(invalid_geometry)?;
     let a_fm_weights = batch.eta_w.get(a_fm_rows).ok_or_else(invalid_geometry)?;
     let aux = [first_message_term(
         first,

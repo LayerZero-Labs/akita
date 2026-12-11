@@ -45,8 +45,8 @@ pub fn eval_verifier_linear_weights<
         let block_t_len = a_setup.inner_rank() * a_setup.outer_digits() * a_setup.ring_dim();
         let block_fa_len = a_setup.inner_rank() * a_setup.ring_dim();
         let eval_block = |blk| -> Result<F, AkitaError> {
-            let w_fa_blk = &batch.eta_w
-                [rows.fa_start + blk * block_fa_len..rows.fa_start + (blk + 1) * block_fa_len];
+            let w_fa_blk = &batch.eta_w[rows.res_inner_rows_start + blk * block_fa_len
+                ..rows.res_inner_rows_start + (blk + 1) * block_fa_len];
             let inner = if shared.is_none() {
                 a_setup.eval_a_a_transpose_mle_le(
                     w_fa_blk,
@@ -59,7 +59,7 @@ pub fn eval_verifier_linear_weights<
             let g_t = a_setup.eval_g_outer_transpose_mle_le(
                 &batch.eta_point,
                 batch.eta_scale,
-                rows.fa_start + blk * block_fa_len,
+                rows.res_inner_rows_start + blk * block_fa_len,
                 layout.t_hat_res_offset + blk * block_t_len,
                 r_z,
             )?;
@@ -80,13 +80,14 @@ pub fn eval_verifier_linear_weights<
             .try_fold(F::zero(), |a, b| b.map(|b| a + b))?;
         a_z_eval += block_sum;
         if shared.is_none() {
-            let w_fb = &batch.eta_w[rows.fb_start..rows.fb_start + layout.f_b_len];
+            let w_fb = &batch.eta_w
+                [rows.res_outer_rows_start..rows.res_outer_rows_start + layout.f_res_outer_len];
             a_z_eval += a_setup.eval_b_a_transpose_mle_le(w_fb, layout.t_hat_res_offset, r_z)?;
         }
     }
 
     if shared.is_none() {
-        let w_fp = &batch.eta_w[rows.fp_start..rows.fp_start + layout.f_p_len];
+        let w_fp = &batch.eta_w[rows.pad_rows_start..rows.pad_rows_start + layout.f_pad_len];
         a_z_eval += pad_setup.eval_a_p_transpose_mle_le(w_fp, layout.pad_offset, r_z)?;
         let l_weights =
             core::array::from_fn(|t| -(batch.w_lift * batch.alpha_pows.coefficients()[t]));
@@ -148,8 +149,8 @@ pub fn eval_verifier_linear_weights<
         r_aux,
     );
     if shared.is_none() {
-        let w_a_fm =
-            &batch.eta_w[rows.a_fm_rows_start..rows.a_fm_rows_start + layout.first_msg_image_len];
+        let w_a_fm = &batch.eta_w
+            [rows.a_fm_rows_start..rows.a_fm_rows_start + layout.first_msg_commitment_len];
         a_aux_eval += first_msg_setup.eval_a_fm_transpose_mle_le(
             w_a_fm,
             layout.bin_first_msg_offset,

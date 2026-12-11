@@ -388,7 +388,7 @@ fn check_completion<
     if F::DEGREE == 2 && alpha == 13 {
         // Flip a bit of the u component in each of E_0, E_1 and h. Even when
         // the prover recommits to the modified Aux, the fused identity fails.
-        let start = wit_layout.f_a_len + wit_layout.f_b_len + wit_layout.f_p_len;
+        let start = wit_layout.f_res_inner_len + wit_layout.f_res_outer_len + wit_layout.f_pad_len;
         for ring in 0..3 {
             let bit = start + ring * CHALLENGE_RING_DIM * F::DEGREE + 1;
             sigma_out.aux[bit] = -1 - sigma_out.aux[bit];

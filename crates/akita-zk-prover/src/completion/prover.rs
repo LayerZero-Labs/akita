@@ -71,8 +71,8 @@ pub fn build_prover_linear_weights<
                 let w_dst = &mut w_dst[layout.w_k_offset..][..a_setup.live_blocks() * block_w_len];
                 let t_dst = &mut rest[..a_setup.live_blocks() * block_t_len];
                 let fill_block = |(blk, (w_dst, t_dst)): (usize, (&mut [F], &mut [F]))| {
-                    let w_fa_blk = &batch.eta_w[rows.fa_start + blk * block_fa_len
-                        ..rows.fa_start + (blk + 1) * block_fa_len];
+                    let w_fa_blk = &batch.eta_w[rows.res_inner_rows_start + blk * block_fa_len
+                        ..rows.res_inner_rows_start + (blk + 1) * block_fa_len];
                     let row_weights = &eq_hi[blk * rank..][..rank];
                     for (basis, &weight) in row_bases.chunks_exact(block_w_len).zip(row_weights) {
                         for (out, &value) in w_dst.iter_mut().zip(basis) {
@@ -97,7 +97,8 @@ pub fn build_prover_linear_weights<
                     .zip(t_dst.chunks_exact_mut(block_t_len))
                     .enumerate()
                     .try_for_each(fill_block)?;
-                let w_fb = &batch.eta_w[rows.fb_start..rows.fb_start + layout.f_b_len];
+                let w_fb = &batch.eta_w
+                    [rows.res_outer_rows_start..rows.res_outer_rows_start + layout.f_res_outer_len];
                 let b_t = apply_base_adjoint(w_fb, |w| a_setup.eval_b_a_transpose(w))?;
                 for (dst, &val) in residual_dst[layout.t_hat_res_offset..layout.pad_offset]
                     .iter_mut()
@@ -121,7 +122,7 @@ pub fn build_prover_linear_weights<
         #[cfg_attr(feature = "parallel", allow(unused_mut))]
         let mut build_pad = move || -> Result<(), AkitaError> {
             // 2. Pad A_p^T and -w_lift * L^T(alpha_pows).
-            let w_fp = &batch.eta_w[rows.fp_start..rows.fp_start + layout.f_p_len];
+            let w_fp = &batch.eta_w[rows.pad_rows_start..rows.pad_rows_start + layout.f_pad_len];
             let ap_t = apply_base_adjoint(w_fp, |w| pad_setup.eval_a_p_transpose(w))?;
             z_p_slice.copy_from_slice(&ap_t);
 
@@ -223,7 +224,7 @@ pub fn build_prover_linear_weights<
                 &batch.first_msg_weights,
             )?;
             let w_a_fm = &batch.eta_w
-                [rows.a_fm_rows_start..rows.a_fm_rows_start + layout.first_msg_image_len];
+                [rows.a_fm_rows_start..rows.a_fm_rows_start + layout.first_msg_commitment_len];
             let a_fm_t = apply_base_adjoint(w_a_fm, |w| first_msg_setup.eval_a_fm_transpose(w))?;
             for ((dst, &gv), &av) in first_dst[..layout.bin_first_msg_len]
                 .iter_mut()
