@@ -36,13 +36,15 @@ jolt-transcript = { version = "=0.1.0", git = "https://github.com/a16z/jolt", re
 jolt-zk = { version = "=0.1.0", git = "https://github.com/a16z/jolt", rev = "aa6b9bd24272057680699bda07dbe7c2efd7ba0d", default-features = false, features = [
   "masking-prover",
 ] }
-rand_chacha = { version = "0.3" }
 rand_core = "0.6"
 rayon = { version = "1.10", optional = true }
 spongefish = { version = "=0.8.0", default-features = false }
 thiserror = "2"
 zeroize = { version = "1.8", default-features = false, features = ["alloc"] }
 akita-zk-common.workspace = true
+
+[dev-dependencies]
+rand_chacha = { version = "0.3" }
 
 [features]
 default = ["parallel", "simd", "transcript-keccak"]
