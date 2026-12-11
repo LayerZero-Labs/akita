@@ -94,10 +94,19 @@ pub struct GroupCommitPhaseParams {
     pub inner: crate::InnerRoleParams,
     /// B/`t_hat` role: gadget decomposition and audited matrix identity.
     pub outer: crate::OuterRoleParams,
-    /// Hiding-randomness ring columns appended to every B slice.
+    /// Outer blinding ring columns appended to every B slice.
     ///
-    /// Clear schedules carry width 0, which text formats omit so clear JSON
-    /// catalog rows keep their exact bytes.
+    /// Extension seam: outer blinding columns (akita#120). Decoding depends on
+    /// the format.
+    ///
+    /// - Clear text schedules omit the field and default it to zero. Compact
+    ///   clear schedules also decode it as zero. Their B matrices contain
+    ///   only message columns. Whiteout schedules can encode a nonzero width.
+    /// - `CommittedGroup` descriptors omit the field. The decoder subtracts
+    ///   the message width from the physical B matrix width and rejects a B
+    ///   matrix narrower than the message width. The round-trip test
+    ///   `committed_group_round_trips_nonzero_blinding_cols_and_rejects_underflow`
+    ///   recovers a width of one.
     #[serde(default)]
     pub blinding_cols: usize,
 }

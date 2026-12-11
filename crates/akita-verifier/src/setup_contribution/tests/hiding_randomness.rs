@@ -1,7 +1,7 @@
 use super::*;
 
-const B_RANDOMNESS: usize = 3;
-const D_RANDOMNESS: usize = 2;
+const OUTER_BLINDING: usize = 3;
+const EVAL_BLINDING: usize = 2;
 
 /// Builds a relation point from its bit count and the witness layout.
 type RelationPointFn<'a> = &'a dyn Fn(usize, &WitnessLayout) -> Vec<F>;
@@ -45,10 +45,10 @@ fn multi_claim_hiding_plan(
             )
         })
         .collect();
-    let outer_span = cursor..cursor + B_RANDOMNESS * TEST_D;
-    let opening_span = outer_span.end..outer_span.end + D_RANDOMNESS * TEST_D;
+    let outer_span = cursor..cursor + OUTER_BLINDING * TEST_D;
+    let opening_span = outer_span.end..outer_span.end + EVAL_BLINDING * TEST_D;
     let layout = WitnessLayout::new_for_test(vec![unit], r_rows, depth_fold)
-        .with_randomness_for_test(vec![(0, outer_span)], opening_span);
+        .with_blinding_for_test(vec![(0, outer_span)], opening_span);
 
     let tau1 = (0..4)
         .map(|idx| test_scalar(31 + idx as u128))
@@ -77,10 +77,10 @@ fn multi_claim_hiding_plan(
         TEST_D,
     )
     .unwrap()
-    .with_blinding_cols(B_RANDOMNESS)
+    .with_blinding_cols(OUTER_BLINDING)
     .unwrap();
     let outer = lp.outer().matrix;
-    lp.own_group_mut().profile.blinding_cols = B_RANDOMNESS;
+    lp.own_group_mut().profile.blinding_cols = OUTER_BLINDING;
     lp.own_group_mut().profile.outer.matrix = akita_params::OuterCommitMatrixParams::new_unchecked(
         outer.security_policy(),
         outer.sis_table_key().table_digest,
@@ -91,13 +91,13 @@ fn multi_claim_hiding_plan(
         TEST_D,
     );
     let open = lp.open().matrix;
-    lp.eval_blinding_cols = D_RANDOMNESS;
+    lp.eval_blinding_cols = EVAL_BLINDING;
     lp.open_matrix = akita_params::OpenCommitMatrixParams::new_unchecked(
         open.security_policy(),
         open.sis_table_key().table_digest,
         open.sis_modulus_profile(),
         open.output_rank(),
-        num_claims * num_live_blocks * depth_open + D_RANDOMNESS,
+        num_claims * num_live_blocks * depth_open + EVAL_BLINDING,
         open.coeff_linf_bound(),
         TEST_D,
     );
@@ -149,7 +149,7 @@ fn multi_claim_hiding_randomness_setup_index_mle_matches_dense_weights() {
     assert_eq!(group.physical_b().randomness_tensors().len(), 1);
     assert_eq!(
         group.d_column_len(),
-        group.d_col_range().len() + D_RANDOMNESS
+        group.d_col_range().len() + EVAL_BLINDING
     );
 
     let alpha = test_scalar(3);
@@ -240,7 +240,7 @@ fn shifting_one_randomness_digit_changes_the_relation_residual() {
 /// D randomness follows the opening columns of every group, preceding groups
 /// (setup prefixes, precommitted groups) included, and fixes the D width.
 #[test]
-fn d_randomness_follows_every_group_and_fixes_the_d_width() {
+fn eval_blinding_follows_every_group_and_fixes_the_d_width() {
     let plan_with_width = |extra: usize| {
         let HeterogeneousSetupFixture {
             mut inputs,
@@ -252,13 +252,13 @@ fn d_randomness_follows_every_group_and_fixes_the_d_width() {
         // The fixture's two groups take D columns 0..2 and 2..3.
         let lp = &mut inputs.level_params;
         let open = lp.open().matrix;
-        lp.eval_blinding_cols = D_RANDOMNESS;
+        lp.eval_blinding_cols = EVAL_BLINDING;
         lp.open_matrix = akita_params::OpenCommitMatrixParams::new_unchecked(
             open.security_policy(),
             open.sis_table_key().table_digest,
             open.sis_modulus_profile(),
             open.output_rank(),
-            3 + D_RANDOMNESS + extra,
+            3 + EVAL_BLINDING + extra,
             open.coeff_linf_bound(),
             open.ring_dimension(),
         );
@@ -303,13 +303,13 @@ fn d_randomness_follows_every_group_and_fixes_the_d_width() {
         )
     };
     let plan = plan_with_width(0).unwrap();
-    assert_eq!(plan.d_physical_cols(), 3 + D_RANDOMNESS);
+    assert_eq!(plan.d_physical_cols(), 3 + EVAL_BLINDING);
     let owner = plan
         .groups()
         .iter()
         .find(|group| group.d_col_range() == (2..3))
         .unwrap();
-    assert_eq!(owner.d_column_len(), 1 + D_RANDOMNESS);
+    assert_eq!(owner.d_column_len(), 1 + EVAL_BLINDING);
     assert!(plan
         .groups()
         .iter()

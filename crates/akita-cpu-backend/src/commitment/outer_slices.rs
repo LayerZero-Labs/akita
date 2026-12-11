@@ -30,9 +30,9 @@ impl<const D: usize> Drop for SliceInputBuffer<D> {
 /// Validate one committed group's per-polynomial plane counts, then stream its
 /// canonical B slices through one reusable physical-width buffer.
 ///
-/// `randomness` holds the slice-major hiding randomness, `blinding_cols`
-/// rings per slice, appended after each slice's padded message columns. It is
-/// empty when no fresh randomness is requested. Secret inputs require wiping
+/// `randomness` holds the slice-major blinding rings, with
+/// `geometry.blinding_cols()` rings after each slice's padded message columns.
+/// It is empty when no fresh randomness is requested. Secret inputs require wiping
 /// storage even if this suffix is empty.
 pub(crate) fn for_each_outer_slice_input<'a, const D_B: usize>(
     polynomial_planes: impl IntoIterator<Item = &'a [[i8; D_B]]>,

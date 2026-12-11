@@ -535,7 +535,7 @@ fn inherited_chunks_keep_the_entire_tail_in_the_last_owner() {
     assert!(shape.align(8, 2).is_err());
 }
 
-fn set_group_b_randomness(group: &mut crate::GroupOpenPhaseParams, blinding_cols: usize) {
+fn set_group_outer_blinding(group: &mut crate::GroupOpenPhaseParams, blinding_cols: usize) {
     group.profile.blinding_cols = blinding_cols;
     let width = group
         .profile
@@ -554,9 +554,9 @@ fn set_group_b_randomness(group: &mut crate::GroupOpenPhaseParams, blinding_cols
     );
 }
 
-fn set_level_d_randomness(params: &mut CommittedGroupParams, blinding_cols: usize) {
+fn set_level_eval_blinding(params: &mut CommittedGroupParams, eval_blinding_cols: usize) {
     let old = params.eval_blinding_cols;
-    params.eval_blinding_cols = blinding_cols;
+    params.eval_blinding_cols = eval_blinding_cols;
     let open = params.open().matrix;
     let base_width = open.input_width() - old;
     params.open_matrix = crate::OpenCommitMatrixParams::new_unchecked(
@@ -564,7 +564,7 @@ fn set_level_d_randomness(params: &mut CommittedGroupParams, blinding_cols: usiz
         open.sis_table_key().table_digest,
         open.sis_modulus_profile(),
         open.output_rank(),
-        base_width + blinding_cols,
+        base_width + eval_blinding_cols,
         open.coeff_linf_bound(),
         open.ring_dimension(),
     );
@@ -590,16 +590,21 @@ fn pending_chunk_shape_matches_grouped_successor_alignment() {
                 akita_challenges::SparseChallengeConfig::production_for_ring_dim(64).unwrap();
         }
         params.set_precommitted_groups(preceding).unwrap();
-        for (b_rand_pre, b_rand_own, d_rand) in [(0, 0, 0), (1, 2, 0), (0, 1, 3), (2, 1, 2)] {
-            if b_rand_pre != 0 && groups == 1 {
+        for (pre_blinding_cols, own_blinding_cols, eval_blinding_cols) in
+            [(0, 0, 0), (1, 2, 0), (0, 1, 3), (2, 1, 2)]
+        {
+            if pre_blinding_cols != 0 && groups == 1 {
                 continue;
             }
             let mut params = params.clone();
             if groups > 1 {
-                set_group_b_randomness(params.preceding_group_mut_for_test(0).unwrap(), b_rand_pre);
+                set_group_outer_blinding(
+                    params.preceding_group_mut_for_test(0).unwrap(),
+                    pre_blinding_cols,
+                );
             }
-            set_group_b_randomness(params.own_group_mut(), b_rand_own);
-            set_level_d_randomness(&mut params, d_rand);
+            set_group_outer_blinding(params.own_group_mut(), own_blinding_cols);
+            set_level_eval_blinding(&mut params, eval_blinding_cols);
             for payload_mode in [
                 crate::CommitmentPayloadMode::Compressed,
                 crate::CommitmentPayloadMode::Raw,
@@ -617,9 +622,9 @@ fn pending_chunk_shape_matches_grouped_successor_alignment() {
                         let padded =
                             WitnessLayout::new(&params, &opening, &geometry, chunks, plan).unwrap();
                         padded.validate_internal_ranges().unwrap();
-                        if b_rand_pre == 0
-                            && b_rand_own == 0
-                            && d_rand == 0
+                        if pre_blinding_cols == 0
+                            && own_blinding_cols == 0
+                            && eval_blinding_cols == 0
                             && payload_mode == crate::CommitmentPayloadMode::Compressed
                             && groups == 2
                             && chunks == 2
@@ -635,7 +640,7 @@ fn pending_chunk_shape_matches_grouped_successor_alignment() {
                                 .unwrap()
                                 .0,
                             padded.live_coeff_len(),
-                            "groups={groups}, rand=({b_rand_pre},{b_rand_own},{d_rand}), mode={payload_mode:?}, chunks={chunks}, block={block_len}"
+                            "groups={groups}, rand=({pre_blinding_cols},{own_blinding_cols},{eval_blinding_cols}), mode={payload_mode:?}, chunks={chunks}, block={block_len}"
                         );
                     }
                 }
@@ -732,7 +737,7 @@ fn chunk_shape_replays_randomness_alignment_on_compressed_q128_two_group_boundar
     let mut params = build_group(128, 128, 1);
     params.payload_mode = crate::CommitmentPayloadMode::Compressed;
     params.set_precommitted_groups(vec![precommit]).unwrap();
-    set_group_b_randomness(params.own_group_mut(), 1);
+    set_group_outer_blinding(params.own_group_mut(), 1);
     let open = params.open().matrix;
     params.open_matrix = crate::OpenCommitMatrixParams::new_unchecked(
         open.security_policy(),
@@ -781,7 +786,7 @@ fn chunk_shape_replays_randomness_alignment_on_compressed_q128_two_group_boundar
     }
 
     // Also verify with nonzero D randomness alongside the B randomness ring.
-    set_level_d_randomness(&mut params, 2);
+    set_level_eval_blinding(&mut params, 2);
     let geometry = RelationWitnessGeometry::for_level(&params, &opening, 1).unwrap();
     params.successor_block_len = None;
     let compact = WitnessLayout::new(&params, &opening, &geometry, 2, plan).unwrap();

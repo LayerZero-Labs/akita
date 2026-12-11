@@ -247,7 +247,7 @@ impl<E: Field> SetupContributionPlan<E> {
                         active_units,
                         num_physical_units,
                         d_tensors: Vec::new(),
-                        d_randomness_cols: 0,
+                        eval_blinding_cols: 0,
                         d_randomness_tensors: Vec::new(),
                         a_tensors: Vec::new(),
                     })
@@ -307,7 +307,7 @@ impl<E: Field> SetupContributionPlan<E> {
                 owner.d_relation_ratio,
                 owner.d_col_range.len(),
             )?;
-            owner.d_randomness_cols = level_params.eval_blinding_cols;
+            owner.eval_blinding_cols = level_params.eval_blinding_cols;
         }
         let plan = SetupContributionPlan {
             groups: dynamic_groups,

@@ -417,12 +417,12 @@ where
         }
     }
 
-    let d_randomness = &compilation.plan.eval_blinding_cols;
-    if !d_randomness.is_empty() {
+    let eval_blinding_cols = &compilation.plan.eval_blinding_cols;
+    if !eval_blinding_cols.is_empty() {
         let d_d = lp.role_dims().d_d();
         let d_kernels = contract_setup_residue_columns(
             &setup_sources.d,
-            d_randomness.clone(),
+            eval_blinding_cols.clone(),
             &compilation.plan.d_row_weights,
             1,
             &ResidueKernelPoint::new(alpha, d_d)?,
@@ -431,7 +431,7 @@ where
             &mut dense,
             compilation.witness_layout.randomness().opening(),
             d_d,
-            (0..d_randomness.len()).map(|column| d_kernels.get(0, column)),
+            (0..eval_blinding_cols.len()).map(|column| d_kernels.get(0, column)),
         )?;
     }
 

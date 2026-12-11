@@ -255,10 +255,10 @@ impl CommitmentSliceGeometry {
         })
     }
 
-    /// Append `blinding_cols` hiding-randomness ring columns to every
+    /// Append `blinding_cols` blinding ring columns to every
     /// slice's physical B input, after its message columns.
     ///
-    /// Extension seam: outer hiding randomness columns, zero width on main (akita#120). Zero
+    /// Extension seam: outer blinding columns (akita#120). Zero
     /// leaves the geometry, and every view cut from it, unchanged.
     ///
     /// # Errors
@@ -316,7 +316,7 @@ impl CommitmentSliceGeometry {
     }
 
     /// Input width of the one physical B matrix: message columns, then the
-    /// hiding-randomness columns.
+    /// blinding columns.
     #[must_use]
     pub const fn physical_input_width(&self) -> usize {
         self.physical_input_width
@@ -328,13 +328,13 @@ impl CommitmentSliceGeometry {
         self.message_input_width
     }
 
-    /// Hiding-randomness ring columns appended to every slice's input.
+    /// Blinding ring columns appended to every slice's input.
     #[must_use]
     pub const fn blinding_cols(&self) -> usize {
         self.blinding_cols
     }
 
-    /// Randomness ring elements across all slices (`slice_count * blinding_cols`).
+    /// Blinding ring columns across all slices (`slice_count * blinding_cols`).
     ///
     /// # Errors
     ///
