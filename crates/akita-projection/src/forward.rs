@@ -502,7 +502,7 @@ mod tests {
             let seed = [0x42; 32];
             let z = deterministic_z(active_len, 10_000_000, 0xCAFE_BABE);
 
-            // Warmup + measure end-to-end (including SHAKE128 sampling).
+            // Warmup + measure end-to-end (including ChaCha12 sampling).
             let _ = project_and_l2_sq_i32(&plan, seed, &z).unwrap();
             let iters = 5;
             let t0 = Instant::now();
@@ -513,7 +513,7 @@ mod tests {
             }
             let fwd_ms = t0.elapsed().as_secs_f64() * 1e3 / (iters as f64);
 
-            // Measure verifier eval_transpose_at_point (1T, including SHAKE128 sampling).
+            // Measure verifier eval_transpose_at_point (1T, including ChaCha12 sampling).
             let lambda: Vec<F> = (0..plan.num_outputs())
                 .map(|i| F::from_u64(3 + 17 * (i as u64)))
                 .collect();
@@ -529,7 +529,7 @@ mod tests {
             }
             let vfy_ms = tv0.elapsed().as_secs_f64() * 1e3 / (v_iters as f64);
 
-            // Also measure eval_transpose_at_point excluding SHAKE128 core sampling.
+            // Also measure eval_transpose_at_point with pre-sampled cores.
             let proj = Projection::sample(plan, seed);
             let tv1 = Instant::now();
             for _ in 0..v_iters {
