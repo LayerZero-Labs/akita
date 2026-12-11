@@ -312,6 +312,12 @@ pub fn reject(state: &mut VerifierChannel<'_>) -> AkitaError {
     AkitaError::InvalidProof
 }
 
+/// Return [`AkitaError::InvalidProof`] if `state` has already been rejected,
+/// without consuming any proof bytes.
+pub fn check_channel(state: &mut VerifierChannel<'_>) -> Result<(), AkitaError> {
+    Transcript::check(state, || true).map_err(invalid_proof)
+}
+
 const fn invalid_proof(_: VerificationError) -> AkitaError {
     AkitaError::InvalidProof
 }

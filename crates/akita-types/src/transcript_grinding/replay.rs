@@ -6,9 +6,10 @@ use akita_params::{FoldResponseSearch, GrindingPlan, GrindingQueryKind, Grinding
 use akita_sumcheck::SumcheckProverChannel;
 use akita_sumcheck::{SumcheckRole, SumcheckVerifierChannel};
 use akita_transcript::{
-    ext_challenges, nonce_max_bytes, receive_nonce, reject, verifier_context, ChallengeCodec,
-    ProofChannel, ProtocolContextRecord, ProtocolMessageKind, ProtocolSiteId, VerifierChannel,
-    VerifierTranscript, GRINDING_CHECK_BYTES, GRINDING_NONCE_SLACK_BITS, SITE_FAMILY_SUMCHECK,
+    check_channel, ext_challenges, nonce_max_bytes, receive_nonce, reject, verifier_context,
+    ChallengeCodec, ProofChannel, ProtocolContextRecord, ProtocolMessageKind, ProtocolSiteId,
+    VerifierChannel, VerifierTranscript, GRINDING_CHECK_BYTES, GRINDING_NONCE_SLACK_BITS,
+    SITE_FAMILY_SUMCHECK,
 };
 #[cfg(feature = "prover")]
 use akita_transcript::{
@@ -108,6 +109,19 @@ impl<'a> GrindingPlanCursor<'a> {
 
     fn is_finished(&self) -> bool {
         self.run_index == self.plan.runs().len() && self.run_offset == 0
+    }
+
+    /// Whether every consumed entry belongs to a level up to `cut_level` and
+    /// every unconsumed entry belongs to a level after `cut_level`.
+    fn is_finished_through(&self, cut_level: u32) -> bool {
+        if self.run_offset != 0 {
+            return false;
+        }
+        let Some((consumed, rest)) = self.plan.runs().split_at_checked(self.run_index) else {
+            return false;
+        };
+        consumed.iter().all(|run| run.site().level() <= cut_level)
+            && rest.iter().all(|run| run.site().level() > cut_level)
     }
 }
 
@@ -561,6 +575,26 @@ impl<'plan, C: ProverGrindingChannel> ProverGrinding<'plan, C> {
         result
     }
 
+    /// Require that replay consumed exactly the grinding plan of levels
+    /// `0..=cut_level` without error.
+    ///
+    /// Extension seam: zero knowledge (akita#120). An opening that stops at a cut ends
+    /// its replay here instead of at [`finish`](Self::finish).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AkitaError::InvalidInput`] when an earlier step failed, an
+    /// entry of a level up to `cut_level` is unconsumed, or replay already
+    /// consumed an entry past `cut_level`.
+    pub fn finish_through(self, cut_level: u32) -> Result<(), AkitaError> {
+        if self.invalid || !self.cursor.is_finished_through(cut_level) {
+            return Err(AkitaError::InvalidInput(
+                "the grinding replay did not stop exactly at the cut".into(),
+            ));
+        }
+        Ok(())
+    }
+
     /// Finish plan replay. Akita's messages are now in the borrowed channel's
     /// argument string.
     pub fn finish(self) -> Result<(), AkitaError> {
@@ -706,6 +740,27 @@ impl<'proof, 'plan, C: VerifierGrindingChannel<'proof>> VerifierGrinding<'proof,
             return Err(AkitaError::InvalidProof);
         }
         Ok(PendingEof { _private: () })
+    }
+
+    /// Require that replay consumed exactly the grinding plan of levels
+    /// `0..=cut_level` without error. The end of the argument string is the
+    /// caller's to check: its tail follows the cut.
+    ///
+    /// Extension seam: zero knowledge (akita#120). An opening that stops at a cut ends
+    /// its replay here instead of at [`finish`](Self::finish).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AkitaError::InvalidProof`] and rejects the state otherwise.
+    pub fn finish_through(mut self, cut_level: u32) -> Result<(), AkitaError> {
+        if self.invalid
+            || !self.cursor.is_finished_through(cut_level)
+            || check_channel(self.state.clear_state()).is_err()
+        {
+            self.poison();
+            return Err(AkitaError::InvalidProof);
+        }
+        Ok(())
     }
 }
 

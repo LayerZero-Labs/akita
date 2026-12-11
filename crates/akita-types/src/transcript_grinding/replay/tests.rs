@@ -390,6 +390,141 @@ fn grinding_preview_rejects_exhausted_plan_without_mutating_replay() {
     prover.finish().unwrap();
 }
 
+/// A replay stopped after level 0 of a two-level plan ends at a cut at level 0,
+/// but not at a cut at level 1, not before it consumed level 0, not after it
+/// already consumed level 1, and not when poisoned by an earlier error.
+#[test]
+fn finish_through_requires_exactly_the_levels_up_to_the_cut() {
+    let order = ChallengeFieldOrder::from_full_capacity(128).unwrap();
+    let batch = |level| {
+        GrindingRun::proof_of_work(GrindingSite::EvaluationBatch { level }, 3, order).unwrap()
+    };
+    let plan = GrindingPlan::new(vec![batch(0), batch(1)], order).unwrap();
+    let replay_level_0 = |cut_level| {
+        let mut state = new_prover_channel(b"finish-through");
+        let mut prover = ProverGrinding::new(&mut state, &plan);
+        prover
+            .grinded_ext_challenge::<F>(GrindingSite::EvaluationBatch { level: 0 })
+            .unwrap();
+        prover.finish_through(cut_level)
+    };
+    assert!(replay_level_0(0).is_ok());
+    assert!(matches!(
+        replay_level_0(1),
+        Err(AkitaError::InvalidInput(_))
+    ));
+
+    // Already past level 0: consuming level 1 must be rejected for cut_level = 0
+    // and accepted for cut_level = 1.
+    let replay_both_levels = |cut_level| {
+        let mut state = new_prover_channel(b"finish-through-both");
+        let mut prover = ProverGrinding::new(&mut state, &plan);
+        prover
+            .grinded_ext_challenge::<F>(GrindingSite::EvaluationBatch { level: 0 })
+            .unwrap();
+        prover
+            .grinded_ext_challenge::<F>(GrindingSite::EvaluationBatch { level: 1 })
+            .unwrap();
+        prover.finish_through(cut_level)
+    };
+    assert!(matches!(
+        replay_both_levels(0),
+        Err(AkitaError::InvalidInput(_))
+    ));
+    assert!(replay_both_levels(1).is_ok());
+
+    // Poisoned prover replay is rejected even when cursor sits at the cut boundary.
+    {
+        let mut state = new_prover_channel(b"finish-through-poison");
+        let mut prover = ProverGrinding::new(&mut state, &plan);
+        prover
+            .grinded_ext_challenge::<F>(GrindingSite::EvaluationBatch { level: 0 })
+            .unwrap();
+        prover.poison();
+        assert!(matches!(
+            prover.finish_through(0),
+            Err(AkitaError::InvalidInput(_))
+        ));
+    }
+
+    let mut state = new_prover_channel(b"finish-through");
+    let proof_level_0 = {
+        let mut prover = ProverGrinding::new(&mut state, &plan);
+        prover
+            .grinded_ext_challenge::<F>(GrindingSite::EvaluationBatch { level: 0 })
+            .unwrap();
+        prover.finish_through(0).unwrap();
+        state.narg_string().to_vec()
+    };
+    let mut state = new_verifier_channel(b"finish-through", &proof_level_0);
+    assert!(matches!(
+        VerifierGrinding::new(&mut state, &plan).finish_through(0),
+        Err(AkitaError::InvalidProof)
+    ));
+    assert!(state.check_eof().is_err());
+
+    let mut state = new_verifier_channel(b"finish-through", &proof_level_0);
+    let mut verifier = VerifierGrinding::new(&mut state, &plan);
+    verifier
+        .grinded_ext_challenge::<F>(GrindingSite::EvaluationBatch { level: 0 })
+        .unwrap();
+    verifier.finish_through(0).unwrap();
+
+    // Verifier already past cut_level = 0 must reject and poison the channel.
+    let mut state = new_prover_channel(b"finish-through-full");
+    let proof_full = {
+        let mut prover = ProverGrinding::new(&mut state, &plan);
+        prover
+            .grinded_ext_challenge::<F>(GrindingSite::EvaluationBatch { level: 0 })
+            .unwrap();
+        prover
+            .grinded_ext_challenge::<F>(GrindingSite::EvaluationBatch { level: 1 })
+            .unwrap();
+        prover.finish_through(1).unwrap();
+        state.narg_string().to_vec()
+    };
+    let mut state = new_verifier_channel(b"finish-through-full", &proof_full);
+    let mut verifier = VerifierGrinding::new(&mut state, &plan);
+    verifier
+        .grinded_ext_challenge::<F>(GrindingSite::EvaluationBatch { level: 0 })
+        .unwrap();
+    verifier
+        .grinded_ext_challenge::<F>(GrindingSite::EvaluationBatch { level: 1 })
+        .unwrap();
+    assert!(matches!(
+        verifier.finish_through(0),
+        Err(AkitaError::InvalidProof)
+    ));
+    assert!(state.check_eof().is_err());
+
+    // Poisoned verifier replay at the cut boundary must reject and stay poisoned.
+    let mut state = new_verifier_channel(b"finish-through", &proof_level_0);
+    let mut verifier = VerifierGrinding::new(&mut state, &plan);
+    verifier
+        .grinded_ext_challenge::<F>(GrindingSite::EvaluationBatch { level: 0 })
+        .unwrap();
+    verifier.poison();
+    assert!(matches!(
+        verifier.finish_through(0),
+        Err(AkitaError::InvalidProof)
+    ));
+    assert!(state.check_eof().is_err());
+
+    // A channel rejected directly via `state_mut()` (without calling `poison`)
+    // must also be rejected by `finish_through`.
+    let mut state = new_verifier_channel(b"finish-through", &proof_level_0);
+    let mut verifier = VerifierGrinding::new(&mut state, &plan);
+    verifier
+        .grinded_ext_challenge::<F>(GrindingSite::EvaluationBatch { level: 0 })
+        .unwrap();
+    let _ = reject(verifier.state_mut());
+    assert!(matches!(
+        verifier.finish_through(0),
+        Err(AkitaError::InvalidProof)
+    ));
+    assert!(state.check_eof().is_err());
+}
+
 #[test]
 fn grinding_finish_rejects_unconsumed_plan() {
     let plan = plan();
