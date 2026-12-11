@@ -4,7 +4,7 @@ use super::SuffixWitnessView;
 use crate::arithmetic::extension_opening_reduction::{
     tensor_column_partials_split_fold, TensorColumnSource,
 };
-use akita_algebra::SplitEqEvals;
+use akita_algebra::tensor_eq_table;
 use akita_error::{checked, AkitaError};
 use akita_types::tensor_opening_split;
 #[cfg(feature = "parallel")]
@@ -74,7 +74,7 @@ where
                 "extension-opening tensor split exceeds recursive witness arity".to_string(),
             ));
         }
-        let split = SplitEqEvals::new(&logical_point[split_bits..])?;
+        let split = tensor_eq_table(&logical_point[split_bits..])?;
         Ok(tensor_column_partials_split_fold::<F, E, _>(
             &split, width, self,
         ))

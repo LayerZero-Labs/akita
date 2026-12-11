@@ -54,7 +54,10 @@ impl<E: Field + Ring + Unreduced> RelationRoundState<E> {
         live_pairs: usize,
         relation_pair: impl Fn(usize) -> (E, E) + Sync,
     ) -> (NormRoundTerms<'_, E>, RoundMessage<E>) {
-        let recovery = self.split_eq.prepare_linear_q_recovery();
+        let recovery = self
+            .split_eq
+            .round()
+            .and_then(|round| round.prepare_linear_q_recovery());
         let (norm, relation) = if recovery.is_some() {
             self.compute_round_compact_dense_terms_with_skip_linear::<true>(
                 compact_witness,
@@ -77,7 +80,7 @@ impl<E: Field + Ring + Unreduced> RelationRoundState<E> {
         live_pairs: usize,
         relation_pair: impl Fn(usize) -> (E, E) + Sync,
     ) -> ([E; 3], RoundMessage<E>) {
-        let (e_first, e_second) = self.split_eq.remaining_eq_tables();
+        let (e_first, e_second) = (self.split_eq.e_in_current(), self.split_eq.e_out_current());
         let num_first = e_first.len();
         let num_second = e_second.len();
         debug_assert!(live_pairs <= num_first * num_second);
@@ -193,7 +196,10 @@ impl<E: Field + Ring + Unreduced> RelationRoundState<E> {
         live_pairs: usize,
         relation_pair: impl Fn(usize) -> (E, E) + Sync,
     ) -> (NormRoundTerms<'_, E>, RoundMessage<E>) {
-        let recovery = self.split_eq.prepare_linear_q_recovery();
+        let recovery = self
+            .split_eq
+            .round()
+            .and_then(|round| round.prepare_linear_q_recovery());
         let (norm, relation) = if recovery.is_some() {
             self.compute_folded_dense_round_terms_with_skip_linear::<true>(
                 folded_witness,
@@ -216,7 +222,7 @@ impl<E: Field + Ring + Unreduced> RelationRoundState<E> {
         live_pairs: usize,
         relation_pair: impl Fn(usize) -> (E, E) + Sync,
     ) -> ([E; 3], RoundMessage<E>) {
-        let (e_first, e_second) = self.split_eq.remaining_eq_tables();
+        let (e_first, e_second) = (self.split_eq.e_in_current(), self.split_eq.e_out_current());
         let num_first = e_first.len();
         let num_second = e_second.len();
         debug_assert!(live_pairs <= num_first * num_second);

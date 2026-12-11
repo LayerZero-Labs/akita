@@ -174,7 +174,7 @@ impl<E: Field + Ring + Unreduced> RelationRangeImageProver<E> {
         }
 
         let input_claim = batching_coeff * range_image_evaluation + relation_linear_claim;
-        let split_eq = GruenSplitEq::with_initial_scalar(stage1_point, batching_coeff)?;
+        let split_eq = gruen_split_eq(stage1_point, Some(batching_coeff))?;
         let mut phase = match relation_weights {
             RelationWeightOracle::QuotientFactored(weights) => {
                 let engine = CompactQuotientPrefix::new(
@@ -336,7 +336,9 @@ impl<E: Field + Ring + Unreduced> RelationRoundState<E> {
                 let (folded, norm) = engine.materialize(
                     witness.view(),
                     &self.split_eq,
-                    self.split_eq.prepare_linear_q_recovery(),
+                    self.split_eq
+                        .round()
+                        .and_then(|round| round.prepare_linear_q_recovery()),
                 );
                 let mut relation =
                     engine.relation_message(weights.common_alpha_factor(), &self.linear_terms);
@@ -427,11 +429,15 @@ impl<E: Field + Ring + Unreduced> RelationRoundState<E> {
         virt_terms: NormRoundTerms<'_, E>,
     ) -> UnivariatePoly<E> {
         match virt_terms {
-            NormRoundTerms::Full(virt_q_coeffs) => {
-                self.split_eq.gruen_mul(&coeffs_to_poly(virt_q_coeffs))
-            }
+            NormRoundTerms::Full(virt_q_coeffs) => self
+                .split_eq
+                .round()
+                .expect("active stage-2 round")
+                .gruen_mul(coeffs_to_poly(virt_q_coeffs).coefficients()),
             NormRoundTerms::SkipLinear([constant, quadratic], recovery) => {
-                recovery.gruen_poly_deg_3(constant, quadratic, self.prev_norm_claim)
+                let mut poly = recovery.gruen_poly_deg_3(constant, quadratic, self.prev_norm_claim);
+                poly.trim_trailing_zeros();
+                poly
             }
         }
     }
