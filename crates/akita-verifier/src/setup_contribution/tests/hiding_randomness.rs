@@ -64,7 +64,7 @@ fn multi_claim_hiding_plan(
         depth_commit,
         depth_fold,
         log_basis,
-        EqPolynomial::evals(&tau1).unwrap(),
+        eq_evals(&tau1).unwrap(),
     );
     let lp = &mut inputs.level_params;
     let geometry = akita_params::CommitmentSliceGeometry::try_new(

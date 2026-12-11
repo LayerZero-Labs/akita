@@ -372,7 +372,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use akita_algebra::{poly::multilinear_eval, split_eq::GruenSplitEq};
+    use akita_algebra::{gruen_split_eq, poly::multilinear_eval, GruenSplitEqPolynomial};
     use akita_transcript::{
         ext_challenge, new_prover_channel, new_verifier_channel, send_field_group,
         SITE_FAMILY_SUMCHECK,
@@ -441,7 +441,7 @@ mod tests {
 
     struct OneRoundEq {
         tau: F,
-        split: GruenSplitEq<F>,
+        split: GruenSplitEqPolynomial<F>,
         coefficients: Vec<F>,
     }
 
@@ -449,7 +449,7 @@ mod tests {
         fn new(tau: F, coefficients: Vec<F>) -> Self {
             Self {
                 tau,
-                split: GruenSplitEq::new(&[tau]).unwrap(),
+                split: gruen_split_eq(&[tau], None).unwrap(),
                 coefficients,
             }
         }
@@ -477,7 +477,7 @@ mod tests {
         }
 
         fn current_tau(&self) -> F {
-            self.split.current_tau()
+            self.split.round().unwrap().coordinate()
         }
 
         fn compute_round_eq_factored(
@@ -489,7 +489,7 @@ mod tests {
         }
 
         fn ingest_challenge(&mut self, _round: usize, challenge: F) {
-            self.split.bind(challenge);
+            self.split.round_mut().unwrap().bind(challenge);
         }
     }
 
@@ -589,7 +589,7 @@ mod tests {
 
     struct TwoRoundEq {
         equality: [F; 2],
-        split: GruenSplitEq<F>,
+        split: GruenSplitEqPolynomial<F>,
         coefficients: [F; 4],
         first_challenge: Option<F>,
     }
@@ -598,7 +598,7 @@ mod tests {
         fn new(equality: [F; 2], coefficients: [F; 4]) -> Self {
             Self {
                 equality,
-                split: GruenSplitEq::new(&equality).unwrap(),
+                split: gruen_split_eq(&equality, None).unwrap(),
                 coefficients,
                 first_challenge: None,
             }
@@ -624,7 +624,7 @@ mod tests {
         }
 
         fn current_tau(&self) -> F {
-            self.split.current_tau()
+            self.split.round().unwrap().coordinate()
         }
 
         fn compute_round_eq_factored(&mut self, round: usize, _claim: F) -> OmittedConstantPoly<F> {
@@ -642,7 +642,7 @@ mod tests {
             if round == 0 {
                 self.first_challenge = Some(challenge);
             }
-            self.split.bind(challenge);
+            self.split.round_mut().unwrap().bind(challenge);
         }
     }
 

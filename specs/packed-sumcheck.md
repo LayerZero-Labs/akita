@@ -122,8 +122,8 @@ Both converge on the same five moves; copy them.
 |------|-----------|-------|
 | EOR dense fold and accumulation | `extension_opening_reduction/dense.rs` (`accumulate_dense_round_with`, `fused_fold_and_accumulate_with`) | scalar `E::fold_one`, scalar `Deg2RoundAccum` |
 | EOR factor fold | `extension_opening_reduction/tables.rs` (`DenseEorFactor::fold_in_place`) and the fused path above | scalar `Vec<E>` |
-| EOR partials | `akita-cpu-backend/src/arithmetic/extension_opening_reduction.rs` (`tensor_column_partials_split_fold`) | scalar base by extension contraction through `SplitEqEvals` |
-| equality table | `akita-algebra/src/eq_poly.rs` (`EqPolynomial::evals_mapped`) | scalar `Vec<E>` with parallel mapped construction |
+| EOR partials | `akita-cpu-backend/src/arithmetic/extension_opening_reduction.rs` (`tensor_column_partials_split_fold`) | scalar base by extension contraction through `TensorEqTable` |
+| equality table | `akita-algebra/src/eq.rs` (`akita_algebra::eq_evals_mapped`) | scalar `Vec<E>` with parallel mapped construction |
 | digit-range round + fold | `digit_range/direct_range_leaf/`, `digit_range/class_indexed_product.rs`, `digit_range/class_indexed_range_leaf.rs` | basis-specialized compact and class-indexed kernels |
 | stage2 round + fold | `akita_stage2/dense_terms.rs:189-216`, `round_flow.rs:234` | scalar |
 | generic fold | `akita-algebra/src/poly.rs:225-228` (`fold_evals_in_place`) | scalar `E::fold_one` |
@@ -310,7 +310,7 @@ Order within the pilot:
 2. **Dense accumulate** — packed unreduced accumulator (D1, the committed end-state).
 3. **Factor fold** of the materialized residual — same packed fold; free after step 1.
 4. **Partials** (`tensor_column_partials_split_fold`) — packed base×ext contraction; the
-   `SplitEqEvals` tables become packed-aware (`Vec<PackedRingSubfieldFp4>` views).
+   `TensorEqTable` factors become packed-aware (`Vec<PackedRingSubfieldFp4>` views).
 5. ~~**Sparse one-hot** accumulate/query~~ — historical root-only path, removed.
 
 ## Rollout: stage1 / stage2
@@ -406,7 +406,7 @@ on mul-heavy univariate; net EOR prove-time reduction concentrated in the measur
   accumulate for now. Byte-identical proofs; first measured win; validates the plumbing.
 - **Slice 2 — packed unreduced accumulator (D1) + EOR dense accumulate + factor fold +
   partials.** Build `PackedHasUnreducedOps`; route the univariate accumulate, the factor
-  fold, and the `SplitEqEvals`/partials contraction through it.
+  fold, and the `TensorEqTable`/partials contraction through it.
 - **Slice 3 — stage1 / stage2 folds.** Roll the recipe into stage1/stage2 round+fold.
 - **Slice 4 — removed.** Sparse one-hot root EOR no longer exists.
 - **Slice 5 — fold-order / lane alignment (D2), if measured to matter.** Storage
