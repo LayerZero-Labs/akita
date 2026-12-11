@@ -21,17 +21,55 @@ pub fn eq_table_le<F: Field>(point: &[F]) -> Vec<F> {
 pub fn eq_table_le_scaled<F: Field>(point: &[F], seed: F) -> Vec<F> {
     let n = 1usize << point.len();
     let mut table = vec![F::zero(); n];
-    table[0] = seed;
-    for (k, &rk) in point.iter().enumerate() {
+    fill_eq_table_le_scaled(point, seed, &mut table);
+    table
+}
+
+/// Build the first `prefix_len` scaled little-endian equality weights.
+pub(crate) fn eq_table_le_prefix_scaled<F: Field>(
+    point: &[F],
+    prefix_len: usize,
+    scale: F,
+) -> Result<Vec<F>, AkitaError> {
+    if prefix_len == 0 {
+        return Ok(Vec::new());
+    }
+    let domain = akita_error::checked::pow2(point.len())
+        .ok_or_else(|| AkitaError::InvalidInput("equality table domain overflows usize".into()))?;
+    if prefix_len > domain {
+        return Err(AkitaError::InvalidSize {
+            expected: domain,
+            actual: prefix_len,
+        });
+    }
+    let mut table = Vec::new();
+    table
+        .try_reserve_exact(prefix_len)
+        .map_err(|_| AkitaError::InvalidInput("unable to allocate equality table prefix".into()))?;
+    table.resize(prefix_len, F::zero());
+    fill_eq_table_le_scaled(point, scale, &mut table);
+    Ok(table)
+}
+
+fn fill_eq_table_le_scaled<F: Field>(point: &[F], seed: F, table: &mut [F]) {
+    // Every index in the prefix has zero bits above its largest index.
+    let active_bits = (usize::BITS - (table.len() - 1).leading_zeros()) as usize;
+    let (active, fixed_zero) = point.split_at(active_bits);
+    table[0] = fixed_zero.iter().fold(seed, |v, &r| v - v * r);
+
+    for (k, &r) in active.iter().enumerate() {
         let half = 1usize << k;
-        for i in 0..half {
-            let v = table[i];
-            let hi = v * rk;
-            table[i] = v - hi;
-            table[i + half] = hi;
+        let end = (2 * half).min(table.len());
+        let (low, high) = table[..end].split_at_mut(half);
+        let (paired, unpaired) = low.split_at_mut(high.len());
+        for (lo, hi) in paired.iter_mut().zip(high) {
+            *hi = *lo * r;
+            *lo -= *hi;
+        }
+        for lo in unpaired {
+            *lo -= *lo * r;
         }
     }
-    table
 }
 
 /// Evaluate the multilinear extension of the canonical zero-padding indicator
@@ -105,5 +143,59 @@ impl<F: Field> SplitEqLe<F> {
     #[inline(always)]
     pub fn eval(&self, idx: usize) -> F {
         self.lo[idx & self.lo_mask] * self.hi[idx >> self.lo_bits]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use jolt_field::{Prime64Offset59, Ring};
+
+    #[test]
+    fn equality_prefix_matches_full_table() {
+        for (bits, prefix_len) in [
+            (0, 0),
+            (0, 1),
+            (6, 1),
+            (6, 32),
+            (6, 64),
+            (14, 9_108),
+            (14, 15_652),
+            (15, 16_548),
+        ] {
+            let point: Vec<_> = (0..bits)
+                .map(|i| Prime64Offset59::from_u64(i + 2))
+                .collect();
+            let scale = Prime64Offset59::from_u64(19);
+            let prefix = eq_table_le_prefix_scaled(&point, prefix_len, scale).unwrap();
+            assert_eq!(prefix, eq_table_le_scaled(&point, scale)[..prefix_len]);
+            for (index, &weight) in prefix.iter().enumerate() {
+                let expected = point.iter().enumerate().fold(scale, |acc, (bit, &r)| {
+                    acc * if index & (1 << bit) == 0 {
+                        Prime64Offset59::from_u64(1) - r
+                    } else {
+                        r
+                    }
+                });
+                assert_eq!(weight, expected);
+            }
+        }
+    }
+
+    #[test]
+    fn equality_prefix_checks_the_domain_before_allocating() {
+        let scale = Prime64Offset59::from_u64(19);
+        assert!(eq_table_le_prefix_scaled(&[scale], 3, scale).is_err());
+        let point = [scale; usize::BITS as usize];
+        assert!(eq_table_le_prefix_scaled(&point, 0, scale)
+            .unwrap()
+            .is_empty());
+        assert!(eq_table_le_prefix_scaled(&point, 1, scale).is_err());
+        assert!(eq_table_le_prefix_scaled(
+            &point[..point.len() - 1],
+            1 << (usize::BITS - 1),
+            scale
+        )
+        .is_err());
     }
 }

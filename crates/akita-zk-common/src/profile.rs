@@ -75,5 +75,5 @@ impl AkitaZkProfile for Q64Ext2Profile {
     const COMPRESSION_D1: usize = 64;
     const COMPRESSION_D2: usize = 32;
     const FIRST_MSG_RING_DIM: usize = 64;
-    const FIRST_MSG_SLICES: usize = 1;
+    const FIRST_MSG_SLICES: usize = 8;
 }

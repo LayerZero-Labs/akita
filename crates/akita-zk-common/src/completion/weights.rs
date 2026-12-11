@@ -169,8 +169,7 @@ pub fn compute_affine_batch_weights<
             actual: eta.len(),
         });
     }
-    let eta_full = crate::sumcheck::eq_table_le_scaled(eta, eta_scale);
-    let eta_w = eta_full[..rows.num_rows].to_vec();
+    let eta_w = crate::sumcheck::eq_table_le_prefix_scaled(eta, rows.num_rows, eta_scale)?;
 
     let c_dense = sparse_challenge_to_dense_r64(challenge);
     let c_ring = sparse_challenge_to_ring::<F>(challenge);

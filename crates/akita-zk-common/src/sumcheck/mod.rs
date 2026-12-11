@@ -19,6 +19,7 @@ pub const MAX_PRODUCT_SUMCHECK_VARS: usize = 10;
 pub const MAX_FUSED_SUMCHECK_VARS: usize = 27;
 
 mod eq;
+pub(crate) use eq::eq_table_le_prefix_scaled;
 pub use eq::{eq_eval_le, eq_table_le, eq_table_le_scaled, eval_suffix_eq_mle, SplitEqLe};
 mod fused;
 pub use fused::{

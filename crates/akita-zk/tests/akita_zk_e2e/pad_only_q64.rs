@@ -17,12 +17,18 @@ fn q64_ext2_real_pcs_pad_only_alpha_13_and_16() {
             PadCommitmentSetup::<B, E, 64, 32, 4>::from_expanded(expanded.clone(), params, vec![])
                 .unwrap()
         };
-        let first = FirstMessageCommitSetup::<B, 64, 64, 32, 4>::from_expanded(
-            expanded.clone(),
-            first_msg_len,
-        )
+        let first = FirstMessageCommitSetup::<
+            B,
+            64,
+            64,
+            32,
+            4,
+            { Q64Ext2Profile::FIRST_MSG_SLICES },
+        >::from_expanded(expanded.clone(), first_msg_len)
         .unwrap();
         let shape = SigmaWitnessLayout::compute(None, &pad(), &first).unwrap();
+        assert_eq!(shape.n_aux, 302_976);
+        assert_eq!(shape.nu_aux, 19);
         let bounds = |alpha| {
             SigmaParams::from_bounds::<Q64Ext2Profile>(
                 shape.n_priv,
@@ -54,6 +60,14 @@ fn q64_ext2_real_pcs_pad_only_alpha_13_and_16() {
             pads.mask(&[E::zero()]).unwrap();
             let proof =
                 Backend::prove(&prover, &relation, pads, &None, &None, &mut tr, &mut rng).unwrap();
+            assert_eq!(
+                proof.sigma.cm_t_fm.len() * <B as jolt_field::CanonicalBytes>::NUM_BYTES,
+                256
+            );
+            assert_eq!(
+                proof.completion.fused_sumcheck.round_polys.len(),
+                shape.nu_aux
+            );
             let verify = |seed: [u8; 32], sigma: SigmaParams, proof: &_| {
                 let setup = AkitaZkSetup::<Q64Ext2Profile, _>::new_verifier_only(
                     seed.into(),

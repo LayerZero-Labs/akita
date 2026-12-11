@@ -302,10 +302,36 @@ mod tests {
         )
         .unwrap();
         assert_eq!(min_secure_rank(key, 2391), Some(2));
+        let aerie_slice_cols = 15_616 / 8;
+        assert!(min_secure_rank(key, aerie_slice_cols).is_some_and(|rank| rank <= FIRST_MSG_RANK));
+        assert!(first_message_matrix_elements(profile, 15_616, 8).is_ok());
         assert!(first_message_matrix_elements(profile, MAX_FIRST_MSG_V_LEN, 1).is_ok());
         let setup = Setup::new([37; 32], 12).unwrap();
         assert_eq!(setup.bin_first_msg_len(), 12 * 64);
         assert_eq!(setup.a_fm_ntt().rings.len(), 2 * 12);
+    }
+
+    #[test]
+    fn q64_aerie_sliced_first_message_fits_auxiliary_domain() {
+        use crate::{AkitaZkProfile, Q64Ext2Profile};
+        use jolt_field::Prime64Offset59 as F;
+        type Setup =
+            FirstMessageCommitSetup<F, 64, 64, 32, 4, { Q64Ext2Profile::FIRST_MSG_SLICES }>;
+
+        // The Aerie shape's pad and residual compression witnesses total 196,608 digits.
+        let pad_and_residual_len = 196_608;
+        let setup = Setup::new([38; 32], 15_616).unwrap();
+        assert_eq!(setup.slice_cols(), 1_952);
+        let theta_len =
+            QUOTIENT_THETA_LEN * Q64Ext2Profile::EXT_DEGREE * Q64Ext2Profile::FIRST_MSG_RING_DIM;
+        let aux_len = setup.bin_first_msg_len()
+            + theta_len
+            + pad_and_residual_len
+            + setup.compression().xi1_len()
+            + setup.compression().xi2_len();
+        assert_eq!(aux_len, 1_273_728);
+        assert!(aux_len > 1 << 20);
+        assert!(aux_len < 1 << 21);
     }
 
     #[test]
