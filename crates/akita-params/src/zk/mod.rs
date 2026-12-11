@@ -58,7 +58,7 @@ pub const DEFAULT_REJ1_ALPHA: u32 = 80;
 pub const DEFAULT_RESIDUAL_RING_DIMENSION: usize = 128;
 
 /// Minimum Module-SIS output rank enforced on residual Σ-binding matrices
-/// (`A_a` and `[B_a | B′_a]`), preventing degenerate rank-1 Ring-SIS at
+/// (`A_res` and `[B_a | B′_a]`), preventing degenerate rank-1 Ring-SIS at
 /// `d = 512` on narrow widths.
 pub const MIN_RESIDUAL_SIGMA_BINDING_RANK: usize = 2;
 
@@ -224,7 +224,7 @@ impl AkitaZkConfig {
     }
 
     /// Minimum certified Module-SIS rank for a residual Σ-binding commitment
-    /// matrix (`A_a` or `[B_a | B′_a]`), floored at
+    /// matrix (`A_res` or `[B_a | B′_a]`), floored at
     /// [`MIN_RESIDUAL_SIGMA_BINDING_RANK`] (`2`) so `d = 512` keeps Module-SIS
     /// rank `>= 2` instead of collapsing to rank-1 Ring-SIS on narrow widths.
     #[must_use]

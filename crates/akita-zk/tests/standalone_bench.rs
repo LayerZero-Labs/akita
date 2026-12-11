@@ -125,7 +125,7 @@ fn standalone_zk_proof_wire_bytes(
         f_bytes
             + sc.round_polys.len() * 2 * f_bytes
             + sc.round_nonces.iter().filter(|n| n.is_some()).count() * 8
-            + 3 * f_bytes
+            + 2 * f_bytes
     });
     let fused_sc_b = c.fused_sumcheck.round_polys.len() * 3 * f_bytes
         + c.fused_sumcheck

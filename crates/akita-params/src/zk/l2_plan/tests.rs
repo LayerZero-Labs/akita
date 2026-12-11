@@ -33,7 +33,10 @@ fn auto_dimension_selects_d256_for_headline_k3_points() {
     // alpha = 16 -> 3 x R_256 (768 rows beats 2 x R_512 = 1024 rows)
     let plan16 = AkitaZkL2Plan::select(&headline_k3_input(16, None)).unwrap();
     assert_eq!(plan16.ring_dimension, 256);
-    assert_eq!((plan16.rank_a, plan16.rank_b, plan16.rank_p), (3, 3, 3));
+    assert_eq!(
+        (plan16.inner_rank, plan16.outer_rank, plan16.rank_p),
+        (3, 3, 3)
+    );
     assert_eq!(plan16.residual_blinding_cols, 97);
     assert_eq!(plan16.pad_blinding_cols, 105);
     assert_eq!(plan16.projection.nu_z(), 22);
@@ -43,7 +46,10 @@ fn auto_dimension_selects_d256_for_headline_k3_points() {
     // alpha = 32 -> 4 x R_256 (ties 2 x R_512 on 1024 rows, wins on smaller n_z and d)
     let plan32 = AkitaZkL2Plan::select(&headline_k3_input(32, None)).unwrap();
     assert_eq!(plan32.ring_dimension, 256);
-    assert_eq!((plan32.rank_a, plan32.rank_b, plan32.rank_p), (4, 4, 4));
+    assert_eq!(
+        (plan32.inner_rank, plan32.outer_rank, plan32.rank_p),
+        (4, 4, 4)
+    );
     assert_eq!(plan32.residual_blinding_cols, 129);
     assert_eq!(plan32.pad_blinding_cols, 137);
     assert_eq!(plan32.projection.nu_z(), 22);
@@ -52,7 +58,10 @@ fn auto_dimension_selects_d256_for_headline_k3_points() {
     // Explicit d = 512 enforces MIN_RESIDUAL_SIGMA_BINDING_RANK >= 2 -> 2 x R_512
     let plan512 = AkitaZkL2Plan::select(&headline_k3_input(32, Some(512))).unwrap();
     assert_eq!(plan512.ring_dimension, 512);
-    assert_eq!((plan512.rank_a, plan512.rank_b, plan512.rank_p), (2, 2, 2));
+    assert_eq!(
+        (plan512.inner_rank, plan512.outer_rank, plan512.rank_p),
+        (2, 2, 2)
+    );
     assert_eq!(plan512.residual_blinding_cols, 65);
     assert_eq!(plan512.pad_blinding_cols, 69);
     assert_eq!(plan512.projection.nu_z(), 22);
@@ -60,7 +69,7 @@ fn auto_dimension_selects_d256_for_headline_k3_points() {
     // Explicit d = 128 also works (7 x R_128 at alpha = 32).
     let plan128 = AkitaZkL2Plan::select(&headline_k3_input(32, Some(128))).unwrap();
     assert_eq!(plan128.ring_dimension, 128);
-    assert!(plan128.rank_a >= 6 && plan128.rank_b >= 6 && plan128.rank_p >= 6);
+    assert!(plan128.inner_rank >= 6 && plan128.outer_rank >= 6 && plan128.rank_p >= 6);
 }
 
 #[test]
@@ -90,8 +99,8 @@ fn small_synthetic_instance_selects_valid_plan() {
     };
     let plan = AkitaZkL2Plan::select(&input).unwrap();
     assert!(matches!(plan.ring_dimension, 256 | 512));
-    assert!(plan.rank_a >= MIN_RESIDUAL_SIGMA_BINDING_RANK);
-    assert!(plan.rank_b >= MIN_RESIDUAL_SIGMA_BINDING_RANK);
+    assert!(plan.inner_rank >= MIN_RESIDUAL_SIGMA_BINDING_RANK);
+    assert!(plan.outer_rank >= MIN_RESIDUAL_SIGMA_BINDING_RANK);
     assert!(plan.rank_p >= MIN_RESIDUAL_SIGMA_BINDING_RANK);
     assert!(plan.n_z <= plan.projection.domain_len());
 }

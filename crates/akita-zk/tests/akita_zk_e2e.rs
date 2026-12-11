@@ -1,4 +1,4 @@
-//! End-to-end integration tests for Whiteout Option A:
+//! End-to-end tests for Akita ZK proofs with an $\ell_2$ response check.
 //!
 //! 1. Direct `AkitaZkBackend` (`ZkBackend` + `ZkBackendProver`) completeness
 //!    at both `d = 256 (3 × R_256)` and `d = 512 (2 × R_512)` with real clear

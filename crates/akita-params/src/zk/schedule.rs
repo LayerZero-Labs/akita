@@ -157,7 +157,7 @@ impl ZkOpeningSchedule {
     ///   one outer slice with a raw payload, carries [`outer_blinding_cols`] B
     ///   columns (`r_res`) and no D randomness, takes `w_k` in one inner digit
     ///   plane whose alphabet covers the cut level's outgoing witness alphabet
-    ///   (`witness_log_basis`) on the ℓ∞ route, and both `A_a` and `[B_a | B′_a]`
+    ///   (`witness_log_basis`) on the ℓ∞ route, and both `A_res` and `[B_a | B′_a]`
     ///   meet `config.residual_sigma_binding_min_rank(...)` (at least rank 2);
     /// - every group of every later level carries no randomness.
     ///
@@ -399,7 +399,7 @@ fn validate_single_plane_predecessor_alphabet(
     Ok(())
 }
 
-/// Check that `A_a` and `[B_a | B′_a]` of the residual commitment `own` use
+/// Check that `A_res` and `[B_a | B′_a]` of the residual commitment `own` use
 /// the ℓ∞ route and meet the certified Module-SIS Σ-binding rank for `config`.
 fn residual_binding(own: &GroupOpenPhaseParams, config: AkitaZkConfig) -> Result<(), String> {
     let inner = &own.profile.inner.matrix;

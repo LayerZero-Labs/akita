@@ -30,8 +30,8 @@ pub fn residual_commitment_from_claim<F: Field, E: Field>(
     }
 }
 
-/// Zero-sized Whiteout Option A ZK backend implementing [`ZkBackend`] over [`AkitaZkField`], parameterized by the
-/// clear completion PCS `Pcs`.
+/// Verifies the Sigma-protocol and completion proof using the profile
+/// field and the clear completion PCS `Pcs`.
 ///
 /// Compile-time enforcement that `AkitaZkVerifierBackend::verify` and
 /// `AkitaZkVerifierBackend::verify_residual` reject [`jolt_transcript::ShapeTranscript`]:

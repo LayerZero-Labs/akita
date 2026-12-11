@@ -1,8 +1,9 @@
-//! Canonical `AKZKMD01` artifacts for Akita ZK schedule tails.
+//! Canonical `AKZKMD02` artifacts for Akita ZK schedule tails.
 //!
 //! The binary envelope uses little-endian integers, length-prefixed ASCII
 //! catalog keys, and fixed-width tail entries. Its version fixes the entire
-//! field layout. Decoding requires the expected public setup and policy.
+//! field layout and tail wire protocol. Decoding requires the expected public
+//! setup and policy.
 
 mod tail_digest;
 
@@ -17,8 +18,8 @@ use std::collections::BTreeMap;
 
 use crate::sumcheck::MAX_FUSED_SUMCHECK_VARS;
 
-const MAGIC: [u8; 8] = *b"AKZKMD01";
-const VERSION: u32 = 1;
+const MAGIC: [u8; 8] = *b"AKZKMD02";
+const VERSION: u32 = 2;
 const MATRIX_MAP_VERSION: u32 = 1;
 const MAX_KEY_BYTES: usize = 128;
 const TAIL_BYTES: usize = 120;

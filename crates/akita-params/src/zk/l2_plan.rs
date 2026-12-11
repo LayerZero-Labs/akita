@@ -1,5 +1,4 @@
-//! O(1) planner seam for Whiteout Option A ($\ell_2$ response check +
-//! structured ternary projection).
+//! O(1) planner seam for the $\ell_2$ response check with structured ternary projection.
 //!
 //! [`AkitaZkL2Plan::select`] solves the exact fixed-point loop coupling:
 //! 1. Leftover-hash-lemma hiding columns ([`blinding_cols_for`]),
@@ -36,7 +35,7 @@ pub const DEFAULT_PROJECTION_HONEST_ABORT_BITS: u32 = 40;
 /// Default union-bound failure probability bits for the honest Gaussian box cap (`2^-40`).
 pub const DEFAULT_BOX_CAP_FAILURE_BITS: u32 = 40;
 
-/// Maximum fixed-point iterations for coupling LHL salts, `H_z`, and $\ell_2$ MSIS ranks.
+/// Maximum fixed-point iterations for coupling blinding widths, `H_z`, and $\ell_2$ MSIS ranks.
 const MAX_FIXED_POINT_ITERS: usize = 16;
 
 /// Laurent–Massart $\chi^2$ tail parameter `t = 128 * ln(2)`.
@@ -63,9 +62,9 @@ pub struct AkitaZkL2Input {
     pub residual_witness_pub_len: usize,
     /// Coordinate magnitude bound `B_w` on residual witness entries (`|w_i| <= B_w`).
     pub residual_witness_abs_bound: u64,
-    /// Number of residual witness blocks committed by `A_a`.
+    /// Number of residual witness blocks committed by `A_res`.
     pub residual_block_count: usize,
-    /// Scalar cells per residual witness block (`columns * d_A` of `A_a`).
+    /// Scalar cells per residual witness block (`columns * d_A` of `A_res`).
     pub residual_block_cells: usize,
     /// Number of public residual witness blocks (`0` when no setup prefix enters the cut).
     pub residual_pub_block_count: usize,
@@ -93,20 +92,20 @@ pub struct AkitaZkL2Input {
     pub box_cap_failure_bits: u32,
 }
 
-/// Complete, certified O(1) Whiteout Option A $\ell_2$ plan.
+/// Certified $\ell_2$ response plan selected in constant time.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AkitaZkL2Plan {
     /// Rejection scale used to derive the common Gaussian width and response bounds.
     pub rej1_alpha: u32,
     /// Selected residual ring dimension `d ∈ {128, 256, 512}`.
     pub ring_dimension: usize,
-    /// Certified 169-bit $\ell_2$ Module-SIS output rank for `A_a` (`>= 2`).
-    pub rank_a: usize,
-    /// Certified 169-bit $\ell_2$ Module-SIS output rank for `B_a` (`>= 2`).
-    pub rank_b: usize,
+    /// Certified 169-bit $\ell_2$ Module-SIS output rank for `A_res` (`>= 2`).
+    pub inner_rank: usize,
+    /// Certified 169-bit $\ell_2$ Module-SIS output rank for `B_res` (`>= 2`).
+    pub outer_rank: usize,
     /// Certified 169-bit $\ell_2$ Module-SIS output rank for `A_p` (`>= 2`).
     pub rank_p: usize,
-    /// LHL hiding randomness columns per outer slice of `B_a`.
+    /// LHL hiding randomness columns per outer slice of `B_res`.
     pub residual_blinding_cols: usize,
     /// LHL hiding randomness columns of `A_p` (hiding `A_p` image plus 64-coeff row `L`).
     pub pad_blinding_cols: usize,
@@ -126,7 +125,7 @@ pub struct AkitaZkL2Plan {
     pub h_z_bound: u128,
     /// Weak-opening Euclidean squared collision norm `(4 * Γ_Δ)^2 * H_z`.
     pub collision_l2_sq: u128,
-    /// Generated 169-bit Euclidean SIS table key used to certify `(rank_a, rank_b, rank_p)`.
+    /// Generated 169-bit Euclidean SIS table key used to certify `(inner_rank, outer_rank, rank_p)`.
     pub sis_l2_key: SisL2TableKey,
     /// High-probability Gaussian box cap `L_box = ceil(tau * sigma)` on `|z_a|`.
     pub l_box_cap: u64,
@@ -183,7 +182,7 @@ impl AkitaZkL2Plan {
     #[inline]
     #[must_use]
     pub const fn total_scalar_rows(&self) -> usize {
-        (self.rank_a + self.rank_b + self.rank_p) * self.ring_dimension
+        (self.inner_rank + self.outer_rank + self.rank_p) * self.ring_dimension
     }
 
     #[inline]
@@ -253,12 +252,12 @@ fn solve_for_dimension(input: &AkitaZkL2Input, d: usize) -> Result<AkitaZkL2Plan
     let alphabet = DigitAlphabet {
         log_basis: BLINDING_LOG_BASIS,
     };
-    let min_rank_a = input
+    let min_inner_rank = input
         .min_inner_rows
         .div_ceil(d)
         .max(MIN_RESIDUAL_SIGMA_BINDING_RANK);
-    let mut rank_a = min_rank_a;
-    let mut rank_b = MIN_RESIDUAL_SIGMA_BINDING_RANK;
+    let mut inner_rank = min_inner_rank;
+    let mut outer_rank = MIN_RESIDUAL_SIGMA_BINDING_RANK;
     let mut rank_p = MIN_RESIDUAL_SIGMA_BINDING_RANK;
 
     let overflow = || AkitaError::InvalidSetup("Akita ZK L2 plan arithmetic overflow".into());
@@ -269,7 +268,7 @@ fn solve_for_dimension(input: &AkitaZkL2Input, d: usize) -> Result<AkitaZkL2Plan
     for _ in 0..MAX_FIXED_POINT_ITERS {
         let residual_blinding_cols = blinding_cols_for(
             HiddenImage {
-                rows: rank_b,
+                rows: outer_rank,
                 ring_dim: d,
                 modulus: input.modulus,
                 hidden: HiddenRows::None,
@@ -293,7 +292,7 @@ fn solve_for_dimension(input: &AkitaZkL2Input, d: usize) -> Result<AkitaZkL2Plan
             .ok_or_else(overflow)?;
         let p_blinding_cells = pad_blinding_cols.checked_mul(d).ok_or_else(overflow)?;
 
-        let rows_a = rank_a.checked_mul(d).ok_or_else(overflow)?;
+        let rows_a = inner_rank.checked_mul(d).ok_or_else(overflow)?;
         let t_cells = input
             .residual_block_count
             .checked_mul(rows_a)
@@ -413,14 +412,14 @@ fn solve_for_dimension(input: &AkitaZkL2Input, d: usize) -> Result<AkitaZkL2Plan
         let width_b = b_cells.div_ceil(d) as u64;
         let width_p = p_cells.div_ceil(d) as u64;
 
-        let new_rank_a = min_secure_l2_rank(sis_l2_key, width_a)
+        let new_inner_rank = min_secure_l2_rank(sis_l2_key, width_a)
             .ok_or_else(|| {
                 AkitaError::InvalidSetup(format!(
                     "no 169-bit L2 SIS rank for A_a width {width_a} at d={d}"
                 ))
             })?
-            .max(min_rank_a);
-        let new_rank_b = min_secure_l2_rank(sis_l2_key, width_b)
+            .max(min_inner_rank);
+        let new_outer_rank = min_secure_l2_rank(sis_l2_key, width_b)
             .ok_or_else(|| {
                 AkitaError::InvalidSetup(format!(
                     "no 169-bit L2 SIS rank for B_a width {width_b} at d={d}"
@@ -435,7 +434,7 @@ fn solve_for_dimension(input: &AkitaZkL2Input, d: usize) -> Result<AkitaZkL2Plan
             })?
             .max(MIN_RESIDUAL_SIGMA_BINDING_RANK);
 
-        if (new_rank_a, new_rank_b, new_rank_p) == (rank_a, rank_b, rank_p) {
+        if (new_inner_rank, new_outer_rank, new_rank_p) == (inner_rank, outer_rank, rank_p) {
             converged = true;
             final_state = Some((
                 residual_blinding_cols,
@@ -452,8 +451,8 @@ fn solve_for_dimension(input: &AkitaZkL2Input, d: usize) -> Result<AkitaZkL2Plan
             ));
             break;
         }
-        rank_a = new_rank_a;
-        rank_b = new_rank_b;
+        inner_rank = new_inner_rank;
+        outer_rank = new_outer_rank;
         rank_p = new_rank_p;
     }
 
@@ -497,8 +496,8 @@ fn solve_for_dimension(input: &AkitaZkL2Input, d: usize) -> Result<AkitaZkL2Plan
     Ok(AkitaZkL2Plan {
         rej1_alpha: input.rej1_alpha,
         ring_dimension: d,
-        rank_a,
-        rank_b,
+        inner_rank,
+        outer_rank,
         rank_p,
         residual_blinding_cols,
         pad_blinding_cols,

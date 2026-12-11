@@ -34,7 +34,7 @@ fn decode(bytes: &[u8]) -> Result<AkitaZkScheduleManifest, AkitaError> {
 fn canonical_roundtrip_and_setup_binding() {
     let original = fixture();
     let bytes = original.to_artifact_bytes().unwrap();
-    assert_eq!(&bytes[..8], b"AKZKMD01");
+    assert_eq!(&bytes[..8], b"AKZKMD02");
     assert_eq!(decode(&bytes).unwrap(), original);
     assert!(
         AkitaZkScheduleManifest::from_artifact_bytes::<crate::Q128Profile>(

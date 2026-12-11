@@ -17,7 +17,7 @@ pub fn compute_zk_tail_digest(
     nu_aux: usize,
     required_stream_len: usize,
 ) -> [u8; 32] {
-    let mut bytes = b"akita/zk-schedule-tail/v2".to_vec();
+    let mut bytes = b"akita/zk-schedule-tail/v3".to_vec();
     push_sizes(
         &mut bytes,
         [
