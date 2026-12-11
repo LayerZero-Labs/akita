@@ -61,7 +61,7 @@ pub struct DigitAlphabet {
     pub log_basis: u32,
 }
 
-/// Fewest whole randomness ring columns whose entropy is at least
+/// Fewest whole blinding ring columns whose entropy is at least
 /// `(image.rows * image.ring_dim + image.hidden.coefficients()) * ceil(log₂ q)
 /// + 2λ + 8` bits.
 ///
@@ -80,10 +80,7 @@ pub struct DigitAlphabet {
 /// fails the short-difference prerequisite, [`HiddenRows::StrideZero`] is
 /// paired with `ring_dim < 64`, `log_basis` is outside `1..=8`, or the size
 /// overflows.
-pub fn hiding_randomness_columns(
-    image: HiddenImage,
-    alphabet: DigitAlphabet,
-) -> Result<usize, AkitaError> {
+pub fn blinding_cols_for(image: HiddenImage, alphabet: DigitAlphabet) -> Result<usize, AkitaError> {
     if !(1..=8).contains(&alphabet.log_basis) {
         return Err(AkitaError::InvalidSetup(
             "hiding randomness needs log_basis in 1..=8".into(),

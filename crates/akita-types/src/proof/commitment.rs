@@ -374,7 +374,7 @@ where
         )
         .map_err(|err| SerializationError::InvalidData(err.to_string()))?
         .message_input_width();
-        let randomness_columns = outer_commit_matrix
+        let blinding_cols = outer_commit_matrix
             .input_width()
             .checked_sub(message_b_width)
             .ok_or_else(|| {
@@ -384,7 +384,7 @@ where
             })?;
 
         let descriptor = GroupCommitPhaseParams {
-            randomness_columns,
+            blinding_cols,
             version,
             group,
 
@@ -480,7 +480,7 @@ mod committed_group_tests {
 
     fn group_parts_with_randomness(
         ring_dimension: usize,
-        randomness_columns: usize,
+        blinding_cols: usize,
     ) -> (GroupCommitPhaseParams, Commitment<F>) {
         let ring_dimension_u32 = u32::try_from(ring_dimension).unwrap();
         let positions = (1 << 11) / ring_dimension;
@@ -502,7 +502,7 @@ mod committed_group_tests {
             positions,
         )
         .expect("audited A profile");
-        let outer_width = inner_commit_matrix.output_rank() + randomness_columns;
+        let outer_width = inner_commit_matrix.output_rank() + blinding_cols;
         let outer_commit_matrix = OuterCommitMatrixParams::try_new_with_min_rank(
             akita_params::SisTableKey {
                 policy: akita_params::sis::DEFAULT_SIS_SECURITY_POLICY,
@@ -516,7 +516,7 @@ mod committed_group_tests {
         )
         .expect("audited B profile");
         let profile = GroupCommitPhaseParams {
-            randomness_columns,
+            blinding_cols,
             version: GroupCommitPhaseParams::VERSION,
             group: PolynomialGroupLayout::new(11, 1),
             blocks: akita_params::BlockGeometry::new(positions, positions, 1),
@@ -825,11 +825,11 @@ mod committed_group_tests {
     }
 
     #[test]
-    fn committed_group_round_trips_nonzero_randomness_columns_and_rejects_underflow() {
+    fn committed_group_round_trips_nonzero_blinding_cols_and_rejects_underflow() {
         let (profile, commitment) = group_parts_with_randomness(128, 1);
         let widened = CommittedGroup::new(profile, commitment)
             .expect("valid committed group with one randomness column");
-        assert_eq!(widened.profile().randomness_columns, 1);
+        assert_eq!(widened.profile().blinding_cols, 1);
 
         for compress in [Compress::No, Compress::Yes] {
             let mut bytes = Vec::new();
@@ -845,7 +845,7 @@ mod committed_group_tests {
             )
             .expect("deserialize widened committed group");
             assert_eq!(decoded, widened);
-            assert_eq!(decoded.profile().randomness_columns, 1);
+            assert_eq!(decoded.profile().blinding_cols, 1);
             assert_eq!(decoded.digest(), widened.digest());
         }
 

@@ -136,7 +136,7 @@ impl CommittedGroupParams {
             .outer()
             .matrix
             .input_width()
-            .checked_sub(self.own_group().profile.randomness_columns)
+            .checked_sub(self.own_group().profile.blinding_cols)
             .ok_or_else(|| {
                 AkitaError::InvalidSetup(
                     "commitment B width is narrower than its randomness columns".into(),

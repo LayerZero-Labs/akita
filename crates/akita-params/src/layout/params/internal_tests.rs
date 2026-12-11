@@ -96,12 +96,12 @@ fn opening_batch_validation_checks_every_distinct_group_in_a_repeated_run() {
 }
 
 #[test]
-fn precommitted_group_with_b_randomness_validates_and_rejects_mismatched_widths() {
-    const B_RANDOMNESS: usize = 3;
+fn precommitted_group_with_outer_blinding_validates_and_rejects_mismatched_widths() {
+    const OUTER_BLINDING: usize = 3;
     let (mut lp, batch) = address_oracle_fixture(2);
     {
         let precommitted = lp.preceding_group_mut_for_test(0).unwrap();
-        precommitted.profile.randomness_columns = B_RANDOMNESS;
+        precommitted.profile.blinding_cols = OUTER_BLINDING;
         let expected_b_width = precommitted
             .profile
             .derive_slice_geometry()
@@ -122,7 +122,7 @@ fn precommitted_group_with_b_randomness_validates_and_rejects_mismatched_widths(
     assert_eq!(lp.validate_opening_batch(&batch).unwrap(), 1);
     crate::RelationWitnessGeometry::for_level(&lp, &batch, 1).unwrap();
 
-    for delta in [-1isize, 1isize, -(B_RANDOMNESS as isize)] {
+    for delta in [-1isize, 1isize, -(OUTER_BLINDING as isize)] {
         let mut bad = lp.clone();
         let precommitted = bad.preceding_group_mut_for_test(0).unwrap();
         let outer = precommitted.profile.outer.matrix;

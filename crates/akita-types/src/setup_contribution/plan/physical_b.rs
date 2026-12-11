@@ -103,8 +103,8 @@ pub(super) fn build_physical_b_weight_segments<E: Field>(
         // Hiding-randomness columns follow the message columns of every
         // physical row; slice `s` reads its own randomness from the column
         // table after the logical message columns.
-        let randomness_columns = geometry.randomness_columns();
-        if randomness_columns != 0 {
+        let blinding_cols = geometry.blinding_cols();
+        if blinding_cols != 0 {
             let terms = (0..geometry.slice_count().get())
                 .map(|slice_index| {
                     let logical_row =
@@ -115,7 +115,7 @@ pub(super) fn build_physical_b_weight_segments<E: Field>(
                         )
                     })?;
                     let logical_start = slice_index
-                        .checked_mul(randomness_columns)
+                        .checked_mul(blinding_cols)
                         .and_then(|offset| offset.checked_add(geometry.logical_input_width()))
                         .ok_or_else(|| {
                             AkitaError::InvalidSetup("B randomness column offset overflow".into())
@@ -132,7 +132,7 @@ pub(super) fn build_physical_b_weight_segments<E: Field>(
                     .ok_or_else(|| {
                         AkitaError::InvalidSetup("physical B randomness offset overflow".into())
                     })?,
-                len: randomness_columns,
+                len: blinding_cols,
                 terms: terms.into(),
             });
         }

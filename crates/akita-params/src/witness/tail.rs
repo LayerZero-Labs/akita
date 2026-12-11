@@ -546,7 +546,7 @@ fn place_randomness<S: TailSink>(
 ) -> Result<(), AkitaError> {
     for group in &relation_layout.groups {
         let len = group
-            .randomness_columns
+            .blinding_cols
             .checked_mul(group.outer_slice_count.get())
             .and_then(|columns| columns.checked_mul(group.role_dims.d_b()))
             .ok_or_else(|| AkitaError::InvalidSetup("witness B randomness size overflow".into()))?;
@@ -564,7 +564,7 @@ fn place_randomness<S: TailSink>(
         }
     }
     let len = relation_layout
-        .d_randomness_columns
+        .eval_blinding_cols
         .checked_mul(relation_layout.d_ring_dimension)
         .ok_or_else(|| AkitaError::InvalidSetup("witness D randomness size overflow".into()))?;
     if len != 0 {

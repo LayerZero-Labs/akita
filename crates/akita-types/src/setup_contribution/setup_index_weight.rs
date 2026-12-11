@@ -466,7 +466,7 @@ fn build_group_b_randomness_tensors<E: Field>(
 ) -> Result<Vec<EqPairTensorFamily<E>>, AkitaError> {
     let physical_b = group.physical_b();
     let geometry = physical_b.geometry();
-    let randomness_columns = geometry.randomness_columns();
+    let blinding_cols = geometry.blinding_cols();
     physical_b
         .randomness_tensors()
         .iter()
@@ -487,7 +487,7 @@ fn build_group_b_randomness_tensors<E: Field>(
                 randomness.right_offset,
                 E::one(),
                 vec![
-                    EqPairTensorAxis::unit(randomness_columns, 1, group.b_relation_ratio()),
+                    EqPairTensorAxis::unit(blinding_cols, 1, group.b_relation_ratio()),
                     EqPairTensorAxis::dense(physical_b.physical_input_width(), 0, row_weights),
                 ],
             )

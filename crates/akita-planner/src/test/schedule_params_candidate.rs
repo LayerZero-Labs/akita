@@ -11,7 +11,7 @@ fn synthetic_profile(
     params: &CommittedGroupParams,
 ) -> GroupCommitPhaseParams {
     GroupCommitPhaseParams {
-        randomness_columns: 0,
+        blinding_cols: 0,
         version: GroupCommitPhaseParams::VERSION,
         group,
         blocks: params.blocks(),

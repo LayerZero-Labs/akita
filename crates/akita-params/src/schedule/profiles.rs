@@ -93,14 +93,13 @@ pub struct GroupCommitPhaseParams {
     pub inner: crate::InnerRoleParams,
     /// B/`t_hat` role: gadget decomposition and audited matrix identity.
     pub outer: crate::OuterRoleParams,
-    /// Hiding-randomness ring columns appended to every B slice.
+    /// Outer blinding ring columns appended to every B slice.
     ///
-    /// Extension seam: outer hiding randomness columns, zero width on main (akita#120). No
-    /// schedule or descriptor format carries it, so every decoded or planned
-    /// profile has width 0 and the B matrix width is exactly the message
-    /// columns.
+    /// Extension seam (akita#120). Schedule and descriptor formats omit this
+    /// field. Decoded and planned profiles use zero blinding columns, so the
+    /// B matrix contains only the message columns.
     #[serde(skip)]
-    pub randomness_columns: usize,
+    pub blinding_cols: usize,
 }
 
 impl GroupCommitPhaseParams {
@@ -148,7 +147,7 @@ impl GroupCommitPhaseParams {
                 ),
                 params.outer().matrix,
             ),
-            randomness_columns: params.own_group().profile.randomness_columns,
+            blinding_cols: params.own_group().profile.blinding_cols,
         }
     }
 
@@ -190,7 +189,7 @@ impl GroupCommitPhaseParams {
             self.inner.matrix.ring_dimension(),
             self.outer.matrix.ring_dimension(),
         )?
-        .with_randomness_columns(self.randomness_columns)
+        .with_blinding_cols(self.blinding_cols)
     }
 
     /// Compression chain of this group's complete stacked B image.
