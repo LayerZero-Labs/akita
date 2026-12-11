@@ -20,7 +20,8 @@ use akita_params::sis::sigma_binding::sigma_binding_radius;
 use akita_sis_estimator::{
     width_table::{
         generate_infinity_width_rows, validate_infinity_width_rows, InfinityWidthOrigin,
-        InfinityWidthRow, InfinityWidthTableConfig, DEFAULT_MAX_RANK, INFINITY_WIDTH_EVALUATOR_ID,
+        InfinityWidthProfile, InfinityWidthRow, InfinityWidthTableConfig, DEFAULT_MAX_RANK,
+        INFINITY_WIDTH_EVALUATOR_ID,
     },
     AkitaModulusProfileId,
 };
@@ -59,17 +60,7 @@ fn main() {
     let radius_d8 = checked_radius(8);
 
     if args.from_csv {
-        let d7 = load_from_csv(7, CSV_NAME_D7, &args.csv_d7, radius_d7);
-        let d8 = load_from_csv(8, CSV_NAME_D8, &args.csv_d8, radius_d8);
-        write_file(&args.rust_output, &runtime_table(&d7, &d8));
-        eprintln!(
-            "rewrote {} from CSVs (D=7: {} rows, sha3={}; D=8: {} rows, sha3={})",
-            args.rust_output.display(),
-            d7.rows.len(),
-            hex_digest(&d7.csv_bytes),
-            d8.rows.len(),
-            hex_digest(&d8.csv_bytes),
-        );
+        import_from_csv(&args, radius_d7, radius_d8).unwrap_or_else(|error| fatal(&error));
         return;
     }
 
@@ -142,67 +133,94 @@ fn generate_depth(
     }
 }
 
+fn import_from_csv(args: &Args, radius_d7: u64, radius_d8: u64) -> Result<(), String> {
+    let d7 = load_from_csv(7, CSV_NAME_D7, &args.csv_d7, radius_d7)?;
+    let d8 = load_from_csv(8, CSV_NAME_D8, &args.csv_d8, radius_d8)?;
+    write_file(&args.rust_output, &runtime_table(&d7, &d8));
+    eprintln!(
+        "rewrote {} from CSVs (D=7: {} rows, sha3={}; D=8: {} rows, sha3={})",
+        args.rust_output.display(),
+        d7.rows.len(),
+        hex_digest(&d7.csv_bytes),
+        d8.rows.len(),
+        hex_digest(&d8.csv_bytes),
+    );
+    Ok(())
+}
+
 fn load_from_csv(
     digits: u32,
     csv_name: &'static str,
     csv_path: &Path,
     expected_radius: u64,
-) -> CertifiedDepth {
-    let csv_bytes = fs::read(csv_path)
-        .unwrap_or_else(|error| fatal(&format!("read {}: {error}", csv_path.display())));
+) -> Result<CertifiedDepth, String> {
+    let csv_bytes =
+        fs::read(csv_path).map_err(|error| format!("read {}: {error}", csv_path.display()))?;
     let rows = parse_csv(
         &String::from_utf8_lossy(&csv_bytes),
         digits,
         expected_radius,
-    );
-    CertifiedDepth {
+    )?;
+    Ok(CertifiedDepth {
         digits,
         csv_name,
         radius: expected_radius,
         rows,
         csv_bytes,
-    }
+    })
 }
 
-fn parse_csv(csv: &str, digits: u32, expected_radius: u64) -> Vec<InfinityWidthRow> {
+fn parse_csv(
+    csv: &str,
+    digits: u32,
+    expected_radius: u64,
+) -> Result<Vec<InfinityWidthRow>, String> {
     let mut lines = csv.lines();
     let expected = format!("estimator_id,{}", InfinityWidthRow::csv_header());
     if lines.next() != Some(expected.as_str()) {
-        fatal(&format!("D={digits}: unexpected CSV header"));
+        return Err(format!("D={digits}: unexpected CSV header"));
     }
+    let estimator_prefix = format!("{INFINITY_WIDTH_EVALUATOR_ID},");
     let rows = lines
         .map(|line| {
             let record = line
-                .strip_prefix(&format!("{INFINITY_WIDTH_EVALUATOR_ID},"))
-                .unwrap_or_else(|| fatal(&format!("D={digits}: CSV row has another estimator id")));
+                .strip_prefix(&estimator_prefix)
+                .ok_or_else(|| format!("D={digits}: CSV row has another estimator id"))?;
             InfinityWidthRow::from_csv_record(record)
-                .unwrap_or_else(|error| fatal(&format!("D={digits}: invalid CSV row: {error}")))
+                .map_err(|error| format!("D={digits}: invalid CSV row: {error}"))
         })
-        .collect::<Vec<_>>();
+        .collect::<Result<Vec<_>, _>>()?;
     if rows.is_empty() {
-        fatal(&format!("D={digits}: CSV has no rows"));
+        return Err(format!("D={digits}: CSV has no rows"));
     }
+    let required_profile = InfinityWidthProfile::LocalMinimum;
     for row in &rows {
+        if row.profile != required_profile {
+            return Err(format!(
+                "D={digits}, d={}, rank={}: CSV row uses profile {} (expected {})",
+                row.d,
+                row.rank,
+                row.profile.label(),
+                required_profile.label()
+            ));
+        }
         if row.modulus_profile != MODULUS_PROFILE {
-            fatal(&format!(
+            return Err(format!(
                 "D={digits}: unexpected modulus profile {:?}",
                 row.modulus_profile
             ));
         }
         if row.coeff_linf_bound != expected_radius {
-            fatal(&format!(
+            return Err(format!(
                 "D={digits}: row radius {} does not match expected {expected_radius}",
                 row.coeff_linf_bound
             ));
         }
     }
-    validate_infinity_width_rows(&rows).unwrap_or_else(|error| {
-        fatal(&format!(
-            "D={digits}: certificate validation failed: {error}"
-        ))
-    });
-    validate_contiguous_ranks(&rows, digits).unwrap_or_else(|error| fatal(&error));
-    rows
+    validate_infinity_width_rows(&rows)
+        .map_err(|error| format!("D={digits}: certificate validation failed: {error}"))?;
+    validate_contiguous_ranks(&rows, digits)?;
+    Ok(rows)
 }
 
 fn validate_contiguous_ranks(rows: &[InfinityWidthRow], digits: u32) -> Result<(), String> {
@@ -390,8 +408,8 @@ mod tests {
         let d7_radius = u64::try_from(sigma_binding_radius(7).unwrap()).unwrap();
         let d8_radius = u64::try_from(sigma_binding_radius(8).unwrap()).unwrap();
 
-        let d7_rows = parse_csv(d7_csv, 7, d7_radius);
-        let d8_rows = parse_csv(d8_csv, 8, d8_radius);
+        let d7_rows = parse_csv(d7_csv, 7, d7_radius).unwrap();
+        let d8_rows = parse_csv(d8_csv, 8, d8_radius).unwrap();
         assert!(validate_contiguous_ranks(&d7_rows, 7).is_ok());
         assert!(validate_contiguous_ranks(&d8_rows, 8).is_ok());
 
@@ -412,5 +430,38 @@ mod tests {
         // so `validate_contiguous_ranks` must reject it before positional emission.
         assert!(validate_infinity_width_rows(&tampered).is_ok());
         assert!(validate_contiguous_ranks(&tampered, 7).is_err());
+    }
+
+    #[test]
+    fn csv_import_rejects_comparison_profile_before_overwriting_generated_rust() {
+        let root = env::temp_dir().join(format!("akita-sigma-csv-import-{}", process::id()));
+        fs::create_dir(&root).unwrap();
+        let args = Args {
+            csv_d7: root.join(CSV_NAME_D7),
+            csv_d8: root.join(CSV_NAME_D8),
+            rust_output: root.join("generated.rs"),
+            from_csv: true,
+            dims: vec![],
+        };
+        let d7_csv = include_str!("../data/sigma_binding_infinity_width_d7.csv");
+        let d8_csv = include_str!("../data/sigma_binding_infinity_width_d8.csv");
+        let (earlier_rows, last_row) = d8_csv.trim_end().rsplit_once('\n').unwrap();
+        let last_row = last_row.replace(
+            InfinityWidthProfile::LocalMinimum.label(),
+            "lattice-estimator-local-minimum",
+        );
+        fs::write(&args.csv_d7, d7_csv).unwrap();
+        fs::write(&args.csv_d8, format!("{earlier_rows}\n{last_row}\n")).unwrap();
+        let original_output = b"// existing generated table\n";
+        fs::write(&args.rust_output, original_output).unwrap();
+
+        let result = import_from_csv(&args, checked_radius(7), checked_radius(8));
+        let output = fs::read(&args.rust_output);
+        fs::remove_dir_all(root).unwrap();
+
+        assert!(result
+            .unwrap_err()
+            .contains("CSV row uses profile lattice-estimator-local-minimum"));
+        assert_eq!(output.unwrap(), original_output);
     }
 }
