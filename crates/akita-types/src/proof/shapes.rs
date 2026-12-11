@@ -1,7 +1,7 @@
 use super::*;
 use akita_params::wire_limits::{checked_shape_len, checked_shape_sequence_len};
 use akita_params::OpeningClaimsLayout;
-use akita_sumcheck::SumcheckProofShape;
+use akita_params::SumcheckProofShape;
 
 /// Public shape of the native extension-opening-reduction messages.
 #[derive(Debug, Clone, PartialEq, Eq)]

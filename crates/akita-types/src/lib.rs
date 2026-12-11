@@ -15,7 +15,11 @@ mod stage2_sites;
 mod stage3_sites;
 mod stage_checks;
 mod subring_coefficient_packing;
+pub mod sumcheck;
 pub mod trace_weight;
+pub use akita_transcript::{
+    field_digest, receive_field_digest, send_field_digest, FIELD_DIGEST_BYTES,
+};
 mod transcript_grinding;
 pub use eor_sites::{eor_final_claims, eor_prefix, EorPrefix, EOR_SUMCHECK_INVOCATION};
 pub use extension_opening_reduction::{
@@ -100,6 +104,13 @@ pub use stage_checks::{check_range_leaf, check_stage2_oracle, RangeLeaf, Stage2O
 pub use subring_coefficient_packing::{
     PreparedSubringCoefficientPackingPoint, SubringCoefficientPackingTables,
 };
+pub use sumcheck::{
+    uniform_sumcheck_shape, verifier_sumcheck_error, verify_eq_factored_sumcheck,
+    verify_eq_factored_sumcheck_rounds, verify_sumcheck, verify_sumcheck_rounds,
+    EqFactoredSumcheckProof, EqFactoredSumcheckProofShape, SumcheckInstanceVerifier, SumcheckProof,
+    SumcheckProofShape, SumcheckProverChannel, SumcheckRole, SumcheckRoundResult, SumcheckShape,
+    SumcheckVerifierChannel, MAX_SUMCHECK_DEGREE, MAX_SUMCHECK_ROUNDS,
+};
 pub use trace_weight::{
     ensure_trace_stage2_supported, prepare_evaluation_trace_group_parameters,
     EvaluationTraceGroupParameters, EvaluationTraceInputs,
@@ -131,3 +142,5 @@ pub use setup_contribution::{
     PreparedCoefficientFunctional, ReducedRoleCoefficientState, SetupIndexWeightMle,
 };
 pub mod setup_claims;
+pub mod zk;
+pub use zk::{CompressedImage, ImageCompression, ImageCompressor};

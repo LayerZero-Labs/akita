@@ -1,7 +1,7 @@
 //! Shared protocol relation helpers.
 
 use crate::proof::RingVec;
-use akita_algebra::eq_poly::EqPolynomial;
+use akita_algebra::eq_evals_prefix;
 use akita_algebra::offset_eq::eq_eval_at_index;
 use akita_algebra::ring::{eval_ring_at, scalar_powers};
 use akita_algebra::row_batch::WeightedRowBatch;
@@ -410,7 +410,7 @@ pub fn relation_claim_from_rows<F: Field + CanonicalEncoding, const D: usize>(
         .and_then(|count| count.checked_add(u.len()))
         .and_then(|count| count.checked_add(v.len()))
         .ok_or_else(|| AkitaError::InvalidSetup("relation row count overflow".into()))?;
-    let eq_tau1 = EqPolynomial::evals_prefix(tau1, row_count)?;
+    let eq_tau1 = eq_evals_prefix(tau1, row_count)?;
     let mut acc = F::zero();
     let mut row_idx = 1usize + n_a;
 
@@ -452,7 +452,7 @@ where
         .and_then(|count| count.checked_add(u.len()))
         .and_then(|count| count.checked_add(v.len()))
         .ok_or_else(|| AkitaError::InvalidSetup("relation row count overflow".into()))?;
-    let eq_tau1 = EqPolynomial::evals_prefix(tau1, row_count)?;
+    let eq_tau1 = eq_evals_prefix(tau1, row_count)?;
     let mut acc = E::zero();
     let mut row_idx = 1usize + n_a;
     let alpha_pows = scalar_powers(alpha, D);
@@ -518,7 +518,7 @@ where
             })
         })
         .ok_or_else(|| AkitaError::InvalidSetup("relation row count overflow".into()))?;
-    let eq_tau1 = EqPolynomial::evals_prefix(tau1, row_count)?;
+    let eq_tau1 = eq_evals_prefix(tau1, row_count)?;
     let mut acc = E::zero();
     let mut row_idx = 0usize;
     let uniform_outer_dim = layout.groups.first().and_then(|first| {
@@ -662,7 +662,7 @@ where
             actual: rhs.coeff_len(),
         });
     }
-    let row_weights = EqPolynomial::evals_prefix(tau1, row_families.len())?;
+    let row_weights = eq_evals_prefix(tau1, row_families.len())?;
     let mut alpha_powers = Vec::<(usize, Vec<E>)>::new();
     let mut offset = 0usize;
     let mut claim = E::zero();

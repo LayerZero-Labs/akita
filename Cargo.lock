@@ -88,7 +88,6 @@ dependencies = [
  "akita-params",
  "akita-prover",
  "akita-serialization",
- "akita-sumcheck",
  "akita-transcript",
  "akita-types",
  "akita-verifier",
@@ -115,12 +114,13 @@ dependencies = [
  "akita-challenges",
  "akita-error",
  "akita-serialization",
- "akita-sumcheck",
  "akita-transcript",
  "jolt-field",
+ "jolt-sumcheck",
  "jolt-transcript",
  "rand 0.8.8",
  "serde",
+ "serde_json",
  "sha3",
 ]
 
@@ -180,6 +180,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "akita-projection"
+version = "0.1.0"
+dependencies = [
+ "akita-algebra",
+ "akita-error",
+ "jolt-field",
+ "rand_chacha 0.3.1",
+ "rayon",
+ "serde",
+ "shake",
+]
+
+[[package]]
 name = "akita-prover"
 version = "0.1.0"
 dependencies = [
@@ -189,7 +202,6 @@ dependencies = [
  "akita-error",
  "akita-params",
  "akita-serialization",
- "akita-sumcheck",
  "akita-transcript",
  "akita-types",
  "jolt-field",
@@ -251,18 +263,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "akita-sumcheck"
-version = "0.1.0"
-dependencies = [
- "akita-algebra",
- "akita-error",
- "akita-serialization",
- "akita-transcript",
- "jolt-field",
- "jolt-poly",
-]
-
-[[package]]
 name = "akita-transcript"
 version = "0.1.0"
 dependencies = [
@@ -283,11 +283,11 @@ dependencies = [
  "akita-error",
  "akita-params",
  "akita-serialization",
- "akita-sumcheck",
  "akita-transcript",
  "criterion",
  "jolt-field",
  "jolt-poly",
+ "jolt-sumcheck",
  "jolt-transcript",
  "rand 0.8.8",
  "rand_core 0.6.4",
@@ -306,12 +306,10 @@ dependencies = [
  "akita-error",
  "akita-params",
  "akita-serialization",
- "akita-sumcheck",
  "akita-transcript",
  "akita-types",
  "criterion",
  "jolt-field",
- "jolt-poly",
  "jolt-transcript",
  "rayon",
  "tracing",
@@ -976,6 +974,19 @@ dependencies = [
  "num-traits",
  "rand_core 0.6.4",
  "rayon",
+ "serde",
+ "thiserror",
+ "tracing",
+]
+
+[[package]]
+name = "jolt-sumcheck"
+version = "0.1.0"
+source = "git+https://github.com/a16z/jolt?rev=e81e51a9a784528cafac5e177839c81c947fe582#e81e51a9a784528cafac5e177839c81c947fe582"
+dependencies = [
+ "jolt-field",
+ "jolt-poly",
+ "jolt-transcript",
  "serde",
  "thiserror",
  "tracing",

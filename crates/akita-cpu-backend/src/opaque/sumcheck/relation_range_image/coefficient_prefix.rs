@@ -17,7 +17,10 @@ impl<E: Field + Ring + Unreduced> RelationRoundState<E> {
             self.live_lane_count * weights.common_alpha_factor().len()
         );
 
-        let recovery = self.split_eq.prepare_linear_q_recovery();
+        let recovery = self
+            .split_eq
+            .round()
+            .and_then(|round| round.prepare_linear_q_recovery());
         let (norm, relation) = if recovery.is_some() {
             self.compute_compact_partial_lane_coefficient_round_terms_skip_linear::<true, false>(
                 compact_witness,
@@ -37,7 +40,10 @@ impl<E: Field + Ring + Unreduced> RelationRoundState<E> {
         compact_witness: PackedSignedDigitView<'_>,
         weights: &RelationWeightFactorization<E>,
     ) -> NormRoundTerms<'_, E> {
-        let recovery = self.split_eq.prepare_linear_q_recovery();
+        let recovery = self
+            .split_eq
+            .round()
+            .and_then(|round| round.prepare_linear_q_recovery());
         let (norm, _) = if recovery.is_some() {
             self.compute_compact_partial_lane_coefficient_round_terms_skip_linear::<true, true>(
                 compact_witness,
@@ -60,7 +66,7 @@ impl<E: Field + Ring + Unreduced> RelationRoundState<E> {
         compact_witness: PackedSignedDigitView<'_>,
         weights: &RelationWeightFactorization<E>,
     ) -> ([E; 3], RoundMessage<E>) {
-        let (e_first, e_second) = self.split_eq.remaining_eq_tables();
+        let (e_first, e_second) = (self.split_eq.e_in_current(), self.split_eq.e_out_current());
         let num_first = e_first.len();
         let first_bits = num_first.trailing_zeros() as usize;
         let current_coefficient_half = 1usize << (self.current_coefficient_width() - 1);
@@ -166,7 +172,10 @@ impl<E: Field + Ring + Unreduced> RelationRoundState<E> {
             self.live_lane_count * weights.common_alpha_factor().len()
         );
 
-        let recovery = self.split_eq.prepare_linear_q_recovery();
+        let recovery = self
+            .split_eq
+            .round()
+            .and_then(|round| round.prepare_linear_q_recovery());
         let (norm, relation) = if recovery.is_some() {
             self.compute_folded_partial_lane_coefficient_round_terms_skip_linear::<true, false>(
                 folded_witness,
@@ -186,7 +195,10 @@ impl<E: Field + Ring + Unreduced> RelationRoundState<E> {
         folded_witness: &[E],
         weights: &RelationWeightFactorization<E>,
     ) -> NormRoundTerms<'_, E> {
-        let recovery = self.split_eq.prepare_linear_q_recovery();
+        let recovery = self
+            .split_eq
+            .round()
+            .and_then(|round| round.prepare_linear_q_recovery());
         let (norm, _) = if recovery.is_some() {
             self.compute_folded_partial_lane_coefficient_round_terms_skip_linear::<true, true>(
                 folded_witness,
@@ -209,7 +221,7 @@ impl<E: Field + Ring + Unreduced> RelationRoundState<E> {
         folded_witness: &[E],
         weights: &RelationWeightFactorization<E>,
     ) -> ([E; 3], RoundMessage<E>) {
-        let (e_first, e_second) = self.split_eq.remaining_eq_tables();
+        let (e_first, e_second) = (self.split_eq.e_in_current(), self.split_eq.e_out_current());
         let num_first = e_first.len();
         let first_bits = num_first.trailing_zeros() as usize;
         let current_coefficient_half = 1usize << (self.current_coefficient_width() - 1);

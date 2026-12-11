@@ -58,6 +58,8 @@ jobs:
           cargo test --release -p akita-cpu-backend --lib wide_mass::tests
           cargo test --release -p akita-cpu-backend --lib windowed_accum::tests
           cargo test --release -p akita-cpu-backend --lib poly_helpers::tests::partitioned_fold
+      - name: Run NEON projection tests
+        run: cargo test --release -p akita-projection --features simd --lib
       - name: Run constant-time worker and DIT tests
         run: cargo test --release -p akita-constant-time --lib
 
@@ -103,6 +105,9 @@ jobs:
         run: |
           cargo test --release -p akita-cpu-backend --lib windowed_accum::tests
           cargo test --release -p akita-cpu-backend --lib poly_helpers::tests::partitioned_fold
+      - name: Run AVX2 projection tests
+        if: steps.cpu.outputs.avx2 == 'true'
+        run: cargo test --release -p akita-projection --features simd --lib
 
   avx512-ifma:
     name: AVX-512 IFMA exact NTT (emulated)
@@ -127,6 +132,7 @@ jobs:
           cargo test --profile ci-test --target x86_64-unknown-linux-gnu -p akita-algebra --lib ntt::avx -- --include-ignored
           cargo test --profile ci-test --target x86_64-unknown-linux-gnu -p akita-types --lib ifma -- --include-ignored
           cargo test --profile ci-test --target x86_64-unknown-linux-gnu -p akita-verifier --lib terminal::ntt::
+          cargo test --profile ci-test --target x86_64-unknown-linux-gnu -p akita-projection --features simd --lib
       # The emulated CPU always has AVX-512BW, which the two-window gather is
       # compiled for, so this step never depends on the runner's hardware.
       - name: Run AVX-512BW window-gather tests under emulation

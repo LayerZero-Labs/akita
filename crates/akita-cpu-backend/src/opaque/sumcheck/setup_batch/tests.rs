@@ -1,5 +1,5 @@
 use super::*;
-use akita_algebra::eq_poly::EqPolynomial;
+use akita_algebra::eq_evals;
 use akita_types::{
     derive_public_matrix_prefix, setup_claims::SetupClaim, AkitaExpandedSetup, AkitaSetupDescriptor,
 };
@@ -64,8 +64,8 @@ where
             .copied()
             .map(E::lift_base)
             .collect(),
-        EqPolynomial::evals(&point[3..]).unwrap(),
-        EqPolynomial::evals(&point[..3]).unwrap(),
+        eq_evals(&point[3..]).unwrap(),
+        eq_evals(&point[..3]).unwrap(),
     )
     .unwrap();
     let mut claim = value;
