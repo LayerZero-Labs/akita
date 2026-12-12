@@ -122,6 +122,67 @@ impl CompletionZ30 {
     }
 }
 
+macro_rules! response_presets {
+    ($(($preset:ident, $family:literal, $bits:literal)),+ $(,)?) => {
+        $(
+            #[doc = concat!("Fp128 completion with a signed ", stringify!($bits), "-bit response.")]
+            #[derive(Clone, Copy, Debug, Default)]
+            pub struct $preset;
+
+            completion_config!($preset, fp128::DenseBounded, $family, $bits);
+
+            impl $preset {
+                /// Whether both endpoints fit the declared signed source range.
+                #[must_use]
+                pub fn covers_response_box(l_box: u32) -> bool {
+                    Self::committed_source_contract().is_ok_and(|contract| {
+                        contract.declared_bounds().1.is_some_and(|max| u128::from(l_box) <= max)
+                    })
+                }
+            }
+        )+
+
+        /// Signed width of the narrowest available fp128 Z preset covering
+        /// `[-l_box, l_box]`, or `None` if even CompletionZ31 is too narrow.
+        #[must_use]
+        pub fn completion_z_width(l_box: u32) -> Option<u32> {
+            $(if $preset::covers_response_box(l_box) {
+                return Some($bits);
+            })+
+            if CompletionZ30::covers_response_box(l_box) {
+                return Some(30);
+            }
+            CompletionZ31::committed_source_contract().ok()?
+                .declared_bounds().1.filter(|&max| u128::from(l_box) <= max).map(|_| 31)
+        }
+    };
+}
+
+response_presets!(
+    (CompletionZ24, "fp128_zk_completion_z24", 24),
+    (CompletionZ25, "fp128_zk_completion_z25", 25),
+    (CompletionZ26, "fp128_zk_completion_z26", 26),
+    (CompletionZ27, "fp128_zk_completion_z27", 27),
+    (CompletionZ28, "fp128_zk_completion_z28", 28),
+    (CompletionZ29, "fp128_zk_completion_z29", 29),
+);
+
+#[cfg(test)]
+mod width_tests {
+    #[test]
+    fn symmetric_box_needs_the_positive_endpoint() {
+        assert_eq!(super::completion_z_width(0), Some(24));
+        for bits in 24..=31 {
+            let edge = 1 << (bits - 1);
+            assert_eq!(super::completion_z_width(edge - 1), Some(bits));
+            assert_eq!(
+                super::completion_z_width(edge),
+                (bits < 31).then_some(bits + 1)
+            );
+        }
+    }
+}
+
 /// Verifier-side polynomial commitment scheme interface for Whiteout's clear
 /// two-group completion (`Group 0: Z` of `2^{nu_z}`, `Group 1: Aux` of `2^{nu_aux}`).
 pub trait CompletionPcsVerifier<F: Field, E: Field = F> {
