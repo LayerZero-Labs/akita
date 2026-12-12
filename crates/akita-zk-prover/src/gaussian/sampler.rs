@@ -156,11 +156,7 @@ impl SamplerPlan {
             let coins = coins.as_chunks::<FAST_COIN_BYTES>().0;
             let start = Instant::now();
             let magnitudes = &mut scratch.magnitudes[..n];
-            for (magnitude, coin) in magnitudes.iter_mut().zip(coins) {
-                let words = coin[4..28].as_chunks::<8>().0;
-                let uniform = core::array::from_fn(|i| u64::from_le_bytes(words[i]));
-                *magnitude = self.cdt.sample(self.table, uniform);
-            }
+            self.cdt.sample_many(self.table, coins, magnitudes);
             timings.cdt_ns += start.elapsed().as_nanos() as u64;
 
             let start = Instant::now();
@@ -312,6 +308,25 @@ mod tests {
     use rand_core::SeedableRng;
 
     #[test]
+    fn seeded_vectors_match_scalar_across_chunks() {
+        let widths = std::iter::once(BASE_SIGMA_155).chain(
+            PROPOSALS
+                .windows(2)
+                .map(|w| (w[0].0 + w[1].0) as f64 / 200.0),
+        );
+        for sigma in widths {
+            let mut plan = SamplerPlan::for_sigma(sigma).unwrap();
+            let mut actual = vec![0; SAMPLE_CHUNK_LEN + 7];
+            let mut expected = vec![0; actual.len()];
+            let mut rng = ChaCha20Rng::from_seed([0x17; 32]);
+            plan.sample_into(&mut actual, &mut rng.clone()).unwrap();
+            plan.cdt = CdtKernel::Scalar;
+            plan.sample_into(&mut expected, &mut rng).unwrap();
+            assert_eq!(actual, expected, "sigma={sigma}");
+        }
+    }
+
+    #[test]
     fn sampled_gaussians_match_scalar_cdt_and_q256_reference() {
         fn reference_chunk(plan: &SamplerPlan, seed: &[u8; 32], len: usize) -> Vec<i32> {
             let mut proposals = SecretRng::from_seed(seed);
@@ -331,7 +346,7 @@ mod tests {
                         u64::from_le_bytes(trial[start..start + 8].try_into().unwrap())
                     });
                     let hi = u64::from_le_bytes(trial[28..].try_into().unwrap());
-                    let k = CdtKernel::Scalar.sample(plan.table, cdt_coin);
+                    let k = plan.table.scalar(0, cdt_coin);
                     let (value, fits, exponent) = plan.proposal(bits, k);
                     let (_, band) = ber_exp_fast(exponent, hi);
                     let mut low = core::array::from_fn(|_| low_coins.next_u64());
