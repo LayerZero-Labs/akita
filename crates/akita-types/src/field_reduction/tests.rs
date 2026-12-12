@@ -833,3 +833,132 @@ fn psi_trace_inner_product_identity_fp_ext2() {
     assert_psi_trace_inner_product_identity_fp_ext2::<64>();
     assert_psi_trace_inner_product_identity_fp_ext2::<128>();
 }
+
+#[test]
+fn tensor_pack_partial_width_and_tail_match_psi_embedding() {
+    const D: usize = 64;
+    const K: usize = 4;
+    const WIDTH: usize = 3;
+    let digits: Vec<_> = (0..21 * WIDTH).map(|i| (i % 13) as i8 - 6).collect();
+    let packed = pack_tensor_base_lift_i8_digits::<D>(digits.iter().copied(), K, WIDTH).unwrap();
+    let params = SubfieldParams::<D, K>::new().unwrap();
+    assert_eq!(packed.len(), 2 * D);
+
+    for (input, ring) in digits.chunks(D / K * WIDTH).zip(packed.chunks_exact(D)) {
+        let mut coordinates = [AkitaF32::zero(); D];
+        for (slot, head) in coordinates
+            .chunks_exact_mut(K)
+            .zip(input.chunks_exact(WIDTH))
+        {
+            for (coordinate, &digit) in slot.iter_mut().zip(head) {
+                *coordinate = AkitaF32::from_i64(i64::from(digit));
+            }
+        }
+        let expected = psi_embed(params, &coordinates).unwrap();
+        assert!(ring
+            .iter()
+            .zip(expected.coefficients())
+            .all(|(&digit, &coefficient)| { AkitaF32::from_i64(i64::from(digit)) == coefficient }));
+    }
+}
+
+#[test]
+fn secret_tensor_pack_matches_clear_and_rejects_overflow() {
+    let logical: Vec<i8> = (0..64).map(|i| ((i % 7) as i8) - 3).collect();
+    for k in [1usize, 2, 4, 8] {
+        let clear = pack_tensor_base_lift_i8_digits::<64>(logical.iter().copied(), k, k).unwrap();
+        let required = tensor_base_lift_packed_len::<64>(logical.len(), k, k).unwrap();
+        assert_eq!(required, clear.len(), "extension_degree={k}");
+
+        // Exact-sized buffer reuse overwrites in place without reallocating.
+        let mut secret_out = vec![99i8; required];
+        let ptr_before = secret_out.as_ptr();
+        pack_tensor_base_lift_i8_digits_secret_into::<64>(
+            logical.iter().copied(),
+            k,
+            k,
+            &mut secret_out[..],
+        )
+        .unwrap();
+        assert_eq!(secret_out.as_ptr(), ptr_before);
+        assert_eq!(secret_out, clear, "extension_degree={k}");
+
+        // Reusing the same exact-sized slice with different digits keeps the
+        // exact same allocation and replaces every byte cleanly.
+        let flipped: Vec<i8> = logical.iter().map(|&d| -d).collect();
+        let clear_flipped =
+            pack_tensor_base_lift_i8_digits::<64>(flipped.iter().copied(), k, k).unwrap();
+        pack_tensor_base_lift_i8_digits_secret_into::<64>(
+            flipped.iter().copied(),
+            k,
+            k,
+            &mut secret_out[..],
+        )
+        .unwrap();
+        assert_eq!(secret_out.as_ptr(), ptr_before);
+        assert_eq!(secret_out, clear_flipped, "reused extension_degree={k}");
+    }
+
+    // Mismatched output slice length fails before consuming any input digits
+    // or mutating the slice.
+    let mut short = [42i8; 63];
+    let mut iter = logical.iter().copied();
+    let err = pack_tensor_base_lift_i8_digits_secret_into::<64>(&mut iter, 2, 2, &mut short[..])
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        AkitaError::InvalidSize {
+            expected: 64,
+            actual: 63
+        }
+    ));
+    assert_eq!(iter.len(), logical.len());
+    assert!(short.iter().all(|&b| b == 42));
+
+    // Unrepresentable input counts return a checked error without panicking.
+    assert!(tensor_base_lift_packed_len::<64>(usize::MAX - 1, 2, 2).is_err());
+    assert!(tensor_base_lift_packed_len::<64>(usize::MAX, 2, 2).is_err());
+    struct HugeEmptyIter(usize);
+    impl Iterator for HugeEmptyIter {
+        type Item = i8;
+        fn next(&mut self) -> Option<i8> {
+            None
+        }
+        fn size_hint(&self) -> (usize, Option<usize>) {
+            (self.0, Some(self.0))
+        }
+    }
+    impl ExactSizeIterator for HugeEmptyIter {
+        fn len(&self) -> usize {
+            self.0
+        }
+    }
+    let mut empty = [];
+    assert!(pack_tensor_base_lift_i8_digits_secret_into::<64>(
+        HugeEmptyIter(usize::MAX - 1),
+        2,
+        2,
+        &mut empty,
+    )
+    .is_err());
+
+    // Mid-loop i8 overflow wipes the entire output slice (including already
+    // populated prefix rings) to all zeros on error return.
+    let mut overflow_two_rings = [1i8; 128];
+    for slot in &mut overflow_two_rings[64..] {
+        *slot = 100;
+    }
+    let required = tensor_base_lift_packed_len::<64>(overflow_two_rings.len(), 2, 2).unwrap();
+    let mut out = vec![77i8; required];
+    assert!(pack_tensor_base_lift_i8_digits_secret_into::<64>(
+        overflow_two_rings.iter().copied(),
+        2,
+        2,
+        &mut out[..],
+    )
+    .is_err());
+    assert!(
+        out.iter().all(|&b| b == 0),
+        "mid-loop error must volatile-wipe output slice"
+    );
+}
