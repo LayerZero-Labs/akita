@@ -117,7 +117,9 @@ where
     )?;
     let relation_instance =
         assemble_relation_instance(&prepared, &relation_geometry, group_challenges)?;
-    let next_witness = receive_next_witness(grinding, &prepared)?;
+    let next_witness = tracing::info_span!("receive_successor")
+        .in_scope(|| receive_next_witness(grinding, &prepared))?;
+    let ring_timer = tracing::info_span!("verify_ring").entered();
     let rs = ring_switch_verifier::<F, E, _>(
         &RingSwitchReplay {
             setup: setup.expanded(),
@@ -138,6 +140,7 @@ where
         &prepared.prefix,
         &rs,
     )?;
+    drop(ring_timer);
     let stage1 = verify_stage1::<F, E, _>(
         &rs,
         prepared.lp,

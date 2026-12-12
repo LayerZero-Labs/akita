@@ -159,7 +159,14 @@ impl<F: Field> SuccessorPayload<F> for CutPayload<'_, F> {
             ));
         }
         let expected_witness_len = self.compression.witness_len(u.len())?;
-        let compressed = self.compression.compress(u)?;
+        let compressed =
+            tracing::info_span!("compress_residual").in_scope(|| self.compression.compress(u))?;
+        tracing::info!(
+            raw = u.len(),
+            sent = compressed.payload.len(),
+            witness = compressed.witness.len(),
+            "residual sizes"
+        );
         let witness = Zeroizing::new(compressed.witness);
         if compressed.payload.len() != expected_payload_len {
             return Err(AkitaError::InvalidSize {
@@ -237,6 +244,7 @@ where
         + 'static,
     B::CommitmentHandle: crate::CommitmentHandleMetadata,
 {
+    let _prefix = tracing::info_span!("prove_masked_prefix").entered();
     with_masked_opening(opening, move |selection, digests, claims| {
         let (resolved, grinding_plan, descriptor_bytes) = root::resolve_root_plan::<Cfg>(
             expanded,
@@ -330,6 +338,7 @@ where
         };
         // One backend proves every masked level, so a committed successor
         // stays where it is: no handoff.
+        let root_timer = tracing::info_span!("prove_masked_level", level = 0).entered();
         let mut level = root::prove_root_with::<Cfg, B, _>(
             expanded,
             prefixes,
@@ -346,6 +355,7 @@ where
             |_, _, _, _, _| Ok(()),
             &mut payload,
         )?;
+        drop(root_timer);
         drop(claims);
         let mut auxiliary = WipingValuesDomain::with_capacity(
             (cut_level as usize)
@@ -354,6 +364,7 @@ where
         );
         let mut oracle_weights = Vec::with_capacity(cut_level as usize + 1);
         for index in 0..cut_level as usize {
+            let _timer = tracing::info_span!("prove_masked_level", level = index + 1).entered();
             oracle_weights.push(level.stage2_oracle_weights);
             level.lower_range_leaf(auxiliary.domain_mut())?;
             level = suffix::prove_recursive_level::<Cfg, B, _>(
@@ -373,6 +384,9 @@ where
         oracle_weights.push(level.stage2_oracle_weights);
         level.lower_range_leaf(auxiliary.domain_mut())?;
         grinding.finish_through(cut_level)?;
+        #[cfg(feature = "logging-transcript")]
+        akita_transcript::finish_proof_ranges(state);
+        let _export = tracing::info_span!("residual_export").entered();
         if pads.mask(&[])?.0.start > base_pads {
             return Err(AkitaError::InvalidSetup(
                 "masked prefix exceeded its base pad range".into(),

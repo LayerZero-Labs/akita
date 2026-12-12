@@ -341,6 +341,7 @@ where
     /// `sumcheck_rows`: the omitted coefficient of each round is solved from
     /// the running claim, so the rounds add no row and the running claim is an
     /// affine form over the pads.
+    #[tracing::instrument(skip_all, name = "masked_rounds")]
     fn single_sumcheck(
         &mut self,
         protocol: akita_params::SumcheckProtocol,
@@ -379,6 +380,7 @@ where
             },
         };
         let mut unused = ResidualRelation::new(PadLayout::new(self.base_pads, 0)?, 0);
+        let _timer = tracing::info_span!("affine_rows").entered();
         let output = sumcheck_rows(
             &mut unused,
             input,

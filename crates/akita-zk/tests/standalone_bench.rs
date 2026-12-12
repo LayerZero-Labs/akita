@@ -55,6 +55,8 @@ use akita_zk::completion::{
 
 #[path = "support/completion.rs"]
 mod completion_fixture;
+#[path = "support/levels.rs"]
+mod levels;
 #[path = "support/span_profile.rs"]
 mod span_profile;
 use akita_zk::sigma::{
@@ -313,7 +315,11 @@ fn report_verification(threads: usize, samples: &[(f64, AkitaZkVerifyTimingsNs)]
 }
 
 #[cfg(feature = "parallel")]
-const FULL_POOL_THREADS: usize = 16;
+const FULL_POOL_THREADS: usize = if option_env!("AKITA_PROFILE_12").is_some() {
+    12
+} else {
+    16
+};
 
 #[cfg(feature = "parallel")]
 fn verifier_pool_builder(threads: usize) -> rayon::ThreadPoolBuilder {
@@ -367,6 +373,7 @@ fn bench_case<A: CommitmentConfig<Field = F, ExtField = F>>(
         OneHot::ring_challenge_config,
     )
     .expect("plan clear schedule");
+    levels::schedule("clear", &clear_planned.schedule);
     let clear_profiles = CommittedGroupBatchProfile::from_profiles(vec![
         clear_planned.schedule.root.params.own_group().profile,
     ])
@@ -459,6 +466,11 @@ fn bench_case<A: CommitmentConfig<Field = F, ExtField = F>>(
         verify_clear()
     };
     verify_clear_1();
+    if levels::enabled() {
+        let proof = levels::trace("clear_p", || prove_clear(true).0);
+        levels::bytes(&[proof.len()]);
+        levels::trace("clear_v", verify_clear);
+    }
     let (clear_min, clear_median) = min_median((0..verify_reps).map(|_| verify_clear_1()));
 
     println!("\n=== Standalone Akita Clear vs Akita ZK (num_vars={num_vars}, num_polys={num_polys}, cut={cut_level}, d={ring_dim}, alpha={alpha}) ===");
@@ -540,6 +552,7 @@ fn bench_case<A: CommitmentConfig<Field = F, ExtField = F>>(
 }
 
 #[allow(clippy::too_many_arguments)]
+#[allow(unexpected_cfgs)]
 fn bench_zk<
     B,
     E,
@@ -627,6 +640,7 @@ fn bench_zk<
     )
     .expect("plan ZK schedule");
     let zk_schedule = zk_planned.schedule;
+    levels::schedule("prefix", &zk_schedule);
     let zk_profiles = CommittedGroupBatchProfile::from_profiles(vec![
         zk_schedule.root.params.own_group().profile,
     ])
@@ -785,6 +799,23 @@ fn bench_zk<
         A::recursive_setup_planning()
     );
     let (completion, response_bits) = completion(nu_z, nu_aux, l_box, chunking, required);
+    if levels::enabled() {
+        use akita_types::ImageCompression;
+        let n = geometry.commitment_len().unwrap();
+        println!(
+            "RES {n} {} {}",
+            count_compression.payload_len(n).unwrap(),
+            count_compression.witness_len(n).unwrap()
+        );
+        levels::schedule(
+            "joint",
+            completion
+                .cat_aux
+                .resolve_selection(completion.selection)
+                .unwrap()
+                .schedule(),
+        );
+    }
     let comp_prover_pcs = completion.prover_pcs();
     let comp_verifier_pcs = completion.verifier_pcs();
 
@@ -851,7 +882,12 @@ fn bench_zk<
         .map(|(_, t)| t.akita_zk.sigma_attempts)
         .collect();
 
-    let verify_zk = || {
+    let verify_proof = |proof: &StandaloneZkOpeningProof<
+        B,
+        AkitaCompletionCommitment,
+        AkitaCompletionProof,
+        E,
+    >| {
         let statement = make_zk_stmt();
         let start = Instant::now();
         let (result, timings) = measure_verification(|| {
@@ -862,13 +898,14 @@ fn bench_zk<
                 num_polys,
                 &pad_layout,
                 &zk_setup_v,
-                &zk_proof,
+                proof,
                 BasisMode::Lagrange,
             )
         });
         result.expect("ZK verify");
         (start.elapsed().as_secs_f64() * 1e3, timings)
     };
+    let verify_zk = || verify_proof(&zk_proof);
     let verify_1 = || {
         #[cfg(feature = "parallel")]
         return verifier_pool.install(verify_zk);
@@ -895,6 +932,86 @@ fn bench_zk<
         }
     }
 
+    if levels::enabled() {
+        let (p, t, _) = levels::trace("zk_p", || prove(seed, true));
+        println!(
+            "PROFILE_WIRE {:?} OPEN_NS {}",
+            standalone_zk_proof_wire_bytes(&p),
+            t.akita_zk.completion.akita_opening_ns
+        );
+        let c = &p.akita_zk_proof.completion;
+        println!(
+            "CM {} {}",
+            c.root_commitment.cm_z_bytes.len(),
+            c.root_commitment.cm_aux_bytes.len()
+        );
+        // Offload prepends the two setup answers outside the native NARG.
+        let answers = if A::recursive_setup_planning() {
+            2 * E::DEGREE * B::NUM_BYTES
+        } else {
+            0
+        };
+        println!("ANSWERS {answers}");
+        levels::bytes(&[
+            p.masked_prefix_narg.len(),
+            c.opening_proof.proof_bytes.len() - answers,
+        ]);
+        #[cfg(pc_ranges)]
+        {
+            use akita_transcript::{new_prover_channel, PrivateProofChannel, ProtocolSiteId};
+            let mut groups = std::collections::BTreeMap::<u32, Vec<_>>::new();
+            for r in akita_transcript::thread_proof_ranges() {
+                if let Some((_, n)) = r.pads {
+                    let site = ProtocolSiteId::from_bytes(r.context.site_id);
+                    groups
+                        .entry(site.level)
+                        .or_default()
+                        .push((site, vec![E::zero(); n]));
+                }
+            }
+            // Isolate pad addition, allocation and wiping with identical group
+            // sizes. The two fresh channels never touch the benchmark proof.
+            for rep in 0..5 {
+                let mut rng = ChaCha20Rng::from_seed([rep; 32]);
+                let mut masked = new_prover_channel(domain);
+                let mut clear = new_prover_channel(domain);
+                let (mut pads, _) = levels::trace("pad_commit", || {
+                    akita_zk::commit_pads(
+                        zk_setup_p.pad_setup(),
+                        &pad_layout,
+                        &mut masked,
+                        &mut rng,
+                    )
+                    .unwrap()
+                });
+                let mut channel = akita_types::MaskedProverChannel::new(&mut masked, &mut pads);
+                for (&level, rows) in &mut groups {
+                    let start = levels::cpu_us();
+                    for (site, values) in &mut *rows {
+                        PrivateProofChannel::<B>::exchange_private_extension_group(
+                            &mut channel,
+                            *site,
+                            values,
+                        )
+                        .unwrap();
+                    }
+                    let middle = levels::cpu_us();
+                    for (site, values) in &mut *rows {
+                        akita_transcript::exchange_extension_group::<B, E, _>(
+                            &mut clear, *site, values,
+                        )
+                        .unwrap();
+                    }
+                    println!(
+                        "MASK {level} {} {}",
+                        middle - start,
+                        levels::cpu_us() - middle
+                    );
+                }
+            }
+        }
+        levels::trace("zk_v", || verify_proof(&p));
+    }
     let (zk_total_b, pad_b, prefix_b, sigma_b, proj_sc_b, comp_akita_b) =
         standalone_zk_proof_wire_bytes(&zk_proof);
 
@@ -1022,6 +1139,10 @@ pub(crate) fn run_benchmark() {
     std::thread::Builder::new()
         .stack_size(64 * 1024 * 1024)
         .spawn(|| {
+            if std::env::var_os("AKITA_JOLT_SHAPE").is_some() {
+                levels::jolt();
+                return;
+            }
             let profile_spans = std::env::var("AKITA_ZK_BENCH_SPANS").as_deref() == Ok("1");
             if let Ok(mode) = std::env::var("AKITA_ZK_BENCH_TAIL") {
                 match mode.as_str() {

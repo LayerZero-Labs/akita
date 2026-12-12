@@ -41,7 +41,7 @@ pub(super) struct RealAkitaCompletionHarness<
     A: CommitmentConfig = CompletionAux2,
 > {
     cat_z: ResponseCatalog<S, W>,
-    cat_aux: TrustedScheduleCatalog<A>,
+    pub(super) cat_aux: TrustedScheduleCatalog<A>,
     setup: akita_cpu_backend::AkitaProverSetup<A::Field>,
     backend: CpuBackend<A::Field, A::ExtField>,
     prefixes: akita_prover::SetupPrefixProverRegistry<
@@ -49,7 +49,7 @@ pub(super) struct RealAkitaCompletionHarness<
         akita_cpu_backend::CommitmentHandle<A::Field, A::ExtField>,
     >,
     pub(super) verifier: Arc<akita_verifier::AkitaVerifier<A>>,
-    selection: akita_params::OpeningScheduleSelection,
+    pub(super) selection: akita_params::OpeningScheduleSelection,
 }
 
 impl<F, E, S, W, A> RealAkitaCompletionHarness<S, W, A>
@@ -179,6 +179,7 @@ where
                   aux: akita_zk::completion::SharedCompletionCoordinates<i8>,
                   nu_z,
                   nu_aux| {
+                let timer = tracing::info_span!("commit_z").entered();
                 let src_z = backend
                     .import_source(vec![SignedBlockPoly::shared_i32(z.into_shared(), nu_z)?])?;
                 let context = GroupContext::scheduler_without_precommitted_groups();
@@ -189,6 +190,8 @@ where
                 let pre_profiles = PrecommittedGroupProfiles::from_profiles(vec![*out_z
                     .committed_group
                     .profile()])?;
+                drop(timer);
+                let _timer = tracing::info_span!("commit_aux").entered();
                 let p_aux = SignedBlockPoly::shared_i8(aux.into_shared(), nu_aux)?;
                 let src_aux = backend.import_source(vec![p_aux])?;
                 let out_aux = backend.commit(
