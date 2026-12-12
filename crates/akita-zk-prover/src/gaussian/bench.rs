@@ -64,3 +64,51 @@ fn bench_jolt_k16() {
         }
     }
 }
+
+#[test]
+#[ignore = "Whiteout sampler timings"]
+fn bench_whiteout_cdt() {
+    // K16 at log_t 20 and 24. Add the admitted prefix's 8192 extra
+    // radix-16 blinding digits to the isolated planner's norm bound.
+    for (n, norm) in [(1_309_952, 32_403_456u128), (1_806_592, 39_022_592)] {
+        for alpha in [16, 32] {
+            let params = SigmaParams::from_bounds::<Q128Profile>(
+                n,
+                norm + 8192 * 64,
+                0,
+                0,
+                f64::from(alpha),
+            )
+            .unwrap();
+            let plan = SamplerPlan::for_sigma(params.sigma).unwrap();
+            let mut samples = vec![0; n];
+            let mut rng = SecretRng::from_seed(&[0x42; 32]);
+            plan.sample_into(&mut samples, &mut rng).unwrap();
+            let start_load = load();
+            #[cfg(target_os = "macos")]
+            let cpu = || {
+                unsafe extern "C" {
+                    fn clock_gettime_nsec_np(id: u32) -> u64;
+                }
+                // SAFETY: Darwin CLOCK_PROCESS_CPUTIME_ID is 12 and takes no pointers.
+                unsafe { clock_gettime_nsec_np(12) }
+            };
+            #[cfg(target_os = "macos")]
+            let before = cpu();
+            let start = Instant::now();
+            for _ in 0..3 {
+                plan.sample_into(&mut samples, &mut rng).unwrap();
+                std::hint::black_box(&samples);
+            }
+            let ms = start.elapsed().as_secs_f64() * 1000.0 / 3.0;
+            #[cfg(target_os = "macos")]
+            let cpu_ms = (cpu() - before) as f64 / 3e6;
+            #[cfg(not(target_os = "macos"))]
+            let cpu_ms = f64::NAN;
+            println!(
+                "Z={n} alpha={alpha} ms={ms:.3} cpu={cpu_ms:.3} loads={start_load} {}",
+                load()
+            );
+        }
+    }
+}

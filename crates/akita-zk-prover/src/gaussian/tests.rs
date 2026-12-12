@@ -12,13 +12,19 @@ fn cdt_matches_scalar_at_all_thresholds() {
     let mut rng = ChaCha20Rng::from_seed([0xcdu8; 32]);
     assert_eq!(PROPOSALS.len(), ROWS.len());
     for (&(_, table), &rows) in PROPOSALS.iter().zip(ROWS) {
-        let check = |coin| {
+        let mut coins = Vec::new();
+        let mut magnitudes = Vec::new();
+        let mut check = |coin: [u64; 3]| {
             let expected = rows
                 .iter()
                 .map(|&entry| super::fixed::sub(coin, entry).1 as u32)
                 .sum::<u32>();
-            assert_eq!(CdtKernel::Scalar.sample(table, coin), expected);
-            assert_eq!(kernel.sample(table, coin), expected);
+            let mut bytes = [0; 36];
+            for (dst, word) in bytes[4..28].chunks_exact_mut(8).zip(coin) {
+                dst.copy_from_slice(&word.to_le_bytes());
+            }
+            coins.push(bytes);
+            magnitudes.push(expected);
         };
         check([0; 3]);
         check([u64::MAX; 3]);
@@ -30,6 +36,17 @@ fn cdt_matches_scalar_at_all_thresholds() {
         }
         for _ in 0..4096 {
             check(core::array::from_fn(|_| rng.next_u64()));
+        }
+        let mut out = vec![u32::MAX; coins.len()];
+        for implementation in [CdtKernel::Scalar, kernel] {
+            out.fill(u32::MAX);
+            implementation.sample_many(table, &coins, &mut out);
+            assert_eq!(out, magnitudes);
+            for n in 1..=15 {
+                out[..n].fill(u32::MAX);
+                implementation.sample_many(table, &coins[..n], &mut out[..n]);
+                assert_eq!(out[..n], magnitudes[..n]);
+            }
         }
     }
 }
