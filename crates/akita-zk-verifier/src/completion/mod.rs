@@ -15,9 +15,7 @@ use akita_verifier::{AkitaVerifier, SetupPolicy};
 use akita_zk_common::completion::adjoint::*;
 use akita_zk_common::completion::weights::*;
 use akita_zk_common::completion::*;
-use akita_zk_common::pad_commit::{
-    MatrixWeight, PadCommitmentSetup, TwoLevelBinaryCompression, CHALLENGE_RING_DIM,
-};
+use akita_zk_common::pad_commit::{MatrixWeight, PadCommitmentSetup, TwoLevelBinaryCompression};
 use akita_zk_common::sigma::*;
 use akita_zk_common::sumcheck::*;
 use alloc::{sync::Arc, vec, vec::Vec};

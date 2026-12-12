@@ -14,7 +14,7 @@ pub struct AffineRowLayout {
     pub xi_p_l2_start: usize,
     pub xi_fm_l1_start: usize,
     pub xi_fm_l2_start: usize,
-    lift_row: usize,
+    pub(super) lift_row: usize,
     prod_u_row: Option<usize>,
     prod_w_row: Option<usize>,
     num_rows: usize,

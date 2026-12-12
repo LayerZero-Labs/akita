@@ -280,6 +280,7 @@ fn incoming_width_guard_preserves_the_unpruned_complete_winner() {
         relation_traversal_order: RelationTraversalOrder::Canonical,
         relation_mode_filter: RelationModeFilter::All,
         zk: None,
+        root_offload: crate::schedule_params::RootOffload::Priced,
     };
     let state = SuffixState {
         level: 1,
@@ -659,6 +660,7 @@ fn contracting_chunk_pruning_preserves_consumer_widths_in_both_orders() {
             relation_traversal_order: RelationTraversalOrder::Canonical,
             relation_mode_filter: RelationModeFilter::All,
             zk: None,
+            root_offload: crate::schedule_params::RootOffload::Priced,
         };
         let state = SuffixState {
             level: 1,

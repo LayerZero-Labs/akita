@@ -210,22 +210,21 @@ fn response_terms<
     if point.len() < log_d || batch.eta_point.len() < log_d {
         return Err(invalid_geometry());
     }
-    let rows = batch.rows;
     let row_eq = tensor_eq_table(&batch.eta_point[log_d..])?;
     let col_eq = tensor_eq_table(&point[log_d..])?;
     let row_domain = pow2(batch.eta_point.len() - log_d).ok_or_else(invalid_geometry)?;
     let col_domain = pow2(point.len() - log_d).ok_or_else(invalid_geometry)?;
     let mut weights = Vec::new();
-    let mut add_weights = |row_offset: usize,
-                           row_count: usize,
-                           col_offset: usize,
-                           cols: usize|
+    let add_weights = |row_offset: usize,
+                       row_count: usize,
+                       col_offset: usize,
+                       cols: usize|
      -> Result<(), AkitaError> {
-        if !row_offset.is_multiple_of(D) || !col_offset.is_multiple_of(D) || cols == 0 {
+        if cols == 0 {
             return Err(invalid_geometry());
         }
-        let row_range = range(row_offset / D, row_count).ok_or_else(invalid_geometry)?;
-        let col_range = range(col_offset / D, cols).ok_or_else(invalid_geometry)?;
+        let row_range = range(row_offset, row_count).ok_or_else(invalid_geometry)?;
+        let col_range = range(col_offset, cols).ok_or_else(invalid_geometry)?;
         if row_range.end > row_domain || col_range.end > col_domain {
             return Err(invalid_geometry());
         }
@@ -242,55 +241,29 @@ fn response_terms<
         }
         Ok(())
     };
-    if let Some(residual) = residual {
-        let cols = residual.block_width();
-        let stride = product([cols, D]).ok_or_else(invalid_geometry)?;
-        let block_rows = product([residual.inner_rank(), D]).ok_or_else(invalid_geometry)?;
-        for block in 0..residual.live_blocks() {
-            let start = akita_error::checked::mul_add(block, block_rows, rows.res_inner_rows_start)
-                .ok_or_else(invalid_geometry)?;
-            let col = akita_error::checked::mul_add(block, stride, layout.w_k_offset)
-                .ok_or_else(invalid_geometry)?;
-            add_weights(start, residual.inner_rank(), col, cols)?;
-        }
-        add_weights(
-            rows.res_outer_rows_start,
-            layout.f_res_outer_len / D,
-            layout.t_hat_res_offset,
-            (layout.t_hat_res_len + layout.r_res_len) / D,
-        )?;
-    }
+    visit_response_rectangles(batch, layout, pad, residual, add_weights)?;
     let params = pad.params();
-    add_weights(
-        rows.pad_rows_start,
-        params.rank_p,
-        layout.pad_offset,
-        params.total_cols,
-    )?;
-
     let kernel = RingAdjointKernel::<F, D>::new(&point[..log_d]);
     let low = kernel
         .convolve(&eq_evals(&batch.eta_point[..log_d])?)
         .to_vec();
     let mut blinding_terms = Vec::with_capacity(F::DEGREE);
-    let mut blinding = [F::zero(); D];
-    for (slot, &weight) in blinding
-        .iter_mut()
-        .step_by(D / CHALLENGE_RING_DIM)
-        .zip(batch.alpha_pows.coefficients())
-    {
-        *slot = -(batch.w_lift * weight);
-    }
-    for k in 0..F::DEGREE {
-        let u = F::from_base_fn(|i| if i == k { B::one() } else { B::zero() });
-        blinding_terms.push(MatrixTerm::new::<D>(
-            params.rank_p * params.total_digits() + k * params.blinding_cols * D,
-            params.blinding_cols,
-            &blinding.map(|w| w * u),
-            layout.pad_offset + params.blinding_digit_offset(),
-            point,
-        )?);
-    }
+    visit_blinding_rows::<B, F, D>(
+        batch,
+        layout,
+        params,
+        batch.w_lift,
+        |start, offset, weights| {
+            blinding_terms.push(MatrixTerm::new::<D>(
+                product([start, D]).ok_or_else(invalid_geometry)?,
+                params.blinding_cols,
+                weights,
+                offset,
+                point,
+            )?);
+            Ok(())
+        },
+    )?;
     Ok(ResponseTerms {
         ring_dim: D,
         low,

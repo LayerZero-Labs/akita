@@ -60,6 +60,7 @@ pub(crate) struct ScheduleSearchOptions<'a> {
     pub(crate) root_main_constraint: Option<&'a CommittedGroupParams>,
     pub(crate) adaptation_guide: Option<&'a akita_params::FoldSchedule>,
     pub(crate) zk: Option<super::schedule_params::ZkSearch>,
+    pub(crate) root_offload: super::schedule_params::RootOffload,
     #[cfg(test)]
     pub(crate) query_prefix_count: u64,
 }
@@ -72,6 +73,7 @@ impl ScheduleSearchOptions<'_> {
             root_main_constraint: None,
             adaptation_guide: None,
             zk: None,
+            root_offload: super::schedule_params::RootOffload::Priced,
             #[cfg(test)]
             query_prefix_count: 0,
         }
@@ -422,6 +424,44 @@ pub fn find_schedule(
     )
 }
 
+/// Plan a clear opening whose root and inherited claims share one setup
+/// prefix. Constrain the root before committing so its natural padded slot
+/// covers the inherited stream. The same zero-accumulation row then serves
+/// both commitment lookup and opening, without a second profile or catalog row.
+///
+/// # Errors
+///
+/// Reject nonrecursive policies, nonzero accumulation keys and empty domains.
+/// Return an unsupported schedule if no admissible root covers the stream.
+pub fn find_root_setup_batch_schedule(
+    key: &ScheduleLookupKey,
+    required_elements: usize,
+    final_source_contract: CommittedSourceContract,
+    precommitted_source_contracts: &[CommittedSourceContract],
+    policy: &PlannerPolicy,
+    ring_challenge_config: impl Fn(usize) -> Result<akita_challenges::SparseChallengeConfig, AkitaError>,
+) -> Result<PlannedFoldSchedule, AkitaError> {
+    if !policy.recursive_setup_planning
+        || key.root_accumulated_setup_prefix_len != 0
+        || required_elements == 0
+    {
+        return Err(AkitaError::InvalidInput(
+            "root setup batch needs recursive planning, a base key and a nonempty stream".into(),
+        ));
+    }
+    find_schedule_in_relation_order(
+        key,
+        final_source_contract,
+        precommitted_source_contracts,
+        policy,
+        ring_challenge_config,
+        ScheduleSearchOptions {
+            root_offload: super::schedule_params::RootOffload::Forced { required_elements },
+            ..ScheduleSearchOptions::canonical()
+        },
+    )
+}
+
 /// Adapt a validated scalar main row to an exact grouped-root key.
 ///
 /// The main row's root A/B geometry and opening plan are frozen. Its recursive
@@ -593,10 +633,8 @@ pub fn find_zk_schedule(
         precommitted_source_contracts,
         policy,
         ring_challenge_config,
-        super::schedule_params::ZkSearch {
-            schedule: zk,
-            root_offload: super::schedule_params::RootOffload::Priced,
-        },
+        super::schedule_params::ZkSearch { schedule: zk },
+        super::schedule_params::RootOffload::Priced,
     )
 }
 
@@ -623,9 +661,9 @@ pub fn find_zk_schedule_offloading_the_root_for_test(
         precommitted_source_contracts,
         policy,
         ring_challenge_config,
-        super::schedule_params::ZkSearch {
-            schedule: zk,
-            root_offload: super::schedule_params::RootOffload::Forced,
+        super::schedule_params::ZkSearch { schedule: zk },
+        super::schedule_params::RootOffload::Forced {
+            required_elements: 0,
         },
     )
 }
@@ -637,6 +675,7 @@ fn find_zk_schedule_with(
     policy: &PlannerPolicy,
     ring_challenge_config: impl Fn(usize) -> Result<akita_challenges::SparseChallengeConfig, AkitaError>,
     zk: super::schedule_params::ZkSearch,
+    root_offload: super::schedule_params::RootOffload,
 ) -> Result<PlannedFoldSchedule, AkitaError> {
     let planned = find_schedule_in_relation_order(
         key,
@@ -646,6 +685,7 @@ fn find_zk_schedule_with(
         ring_challenge_config,
         ScheduleSearchOptions {
             zk: Some(zk),
+            root_offload,
             ..ScheduleSearchOptions::canonical()
         },
     )?;
@@ -750,6 +790,7 @@ pub(crate) fn find_schedule_in_relation_order(
             relation_traversal_order: options.relation_traversal_order,
             relation_mode_filter: options.relation_mode_filter,
             zk: options.zk,
+            root_offload: options.root_offload,
         };
         let mut memo = ScheduleMemo::new();
         let suffix_started = diagnostics.map(|_| Instant::now());

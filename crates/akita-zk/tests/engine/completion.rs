@@ -126,6 +126,7 @@ impl<B: jolt_field::Field, F: jolt_field::ExtField<B>> CompletionPcsProver<B, F>
         _v_z: F,
         _r_aux: &[F],
         _v_aux: F,
+        _tail: Option<TailSetupQueries<F>>,
         _session_tag: &[u8; 32],
     ) -> Result<Self::OpeningProof, AkitaError> {
         Ok(hint)
@@ -565,8 +566,12 @@ fn ct_g_violation_is_rejected_by_completion_verifier() {
     ));
 }
 
-fn multiblock_residual_geometry(d: usize, cols: usize) -> akita_params::zk::ResidualGeometry {
-    use akita_params::sis::{SisModulusProfileId, SisTableDigest, DEFAULT_SIS_SECURITY_POLICY};
+fn multiblock_residual_geometry(
+    d: usize,
+    cols: usize,
+    profile: akita_params::SisModulusProfileId,
+) -> akita_params::zk::ResidualGeometry {
+    use akita_params::sis::{SisTableDigest, DEFAULT_SIS_SECURITY_POLICY};
     use akita_params::zk::{AkitaZkConfig, ResidualGeometry};
     use akita_params::{
         BlockGeometry, CommitmentSliceCount, GadgetDigits, GroupCommitPhaseParams,
@@ -574,7 +579,6 @@ fn multiblock_residual_geometry(d: usize, cols: usize) -> akita_params::zk::Resi
     };
 
     let policy = DEFAULT_SIS_SECURITY_POLICY;
-    let profile = SisModulusProfileId::Q128Offset6A23801F;
     let inner = InnerCommitMatrixParams::new_unchecked(
         policy,
         SisTableDigest::CURRENT,
@@ -617,7 +621,7 @@ fn fused_shared_matrix_scan_matches_individual_adjoints() {
     use akita_zk::{required_zk_shared_matrix_elements, PadCommitmentParams};
 
     for (d, cols) in [(128, 5), (256, 4), (512, 3)] {
-        let geometry = multiblock_residual_geometry(d, cols);
+        let geometry = multiblock_residual_geometry(d, cols, Q128Profile::MODULUS_PROFILE);
         let mut pads = PadLayout::new(5, 1).unwrap();
         pads.operand_pads = vec![PadIndex(0)];
         let params = PadCommitmentParams::new(
@@ -706,6 +710,7 @@ fn fused_shared_matrix_scan_matches_individual_adjoints() {
                 &challenge,
                 &r_z,
                 &r_aux,
+                None,
             )
             .unwrap()
         };
@@ -741,7 +746,7 @@ fn verify_completion_with_mixed_residual_and_pad_ring_dimensions() {
     use akita_zk::{required_zk_shared_matrix_elements, PadCommitmentParams, ResidualWitness};
     use zeroize::Zeroizing;
 
-    let geometry = multiblock_residual_geometry(256, 16);
+    let geometry = multiblock_residual_geometry(256, 16, Q128Profile::MODULUS_PROFILE);
     let pads = PadLayout::new(1, 0).unwrap();
     let params = PadCommitmentParams::new(
         akita_params::SisModulusProfileId::Q128Offset6A23801F,
@@ -847,4 +852,155 @@ fn verify_completion_with_mixed_residual_and_pad_ring_dimensions() {
         &mut v_tr,
     )
     .unwrap();
+}
+
+#[test]
+fn offloaded_tail_matches_shared_scan_q128_and_ext2() {
+    use jolt_field::{Ext2, Prime64Offset59};
+    check_tail_queries::<F, F, 128, 32, 16, 6, 8>(Q128Profile::MODULUS_PROFILE);
+    check_tail_queries::<Prime64Offset59, Ext2<Prime64Offset59>, 64, 64, 32, 4, 8>(
+        Q64Ext2Profile::MODULUS_PROFILE,
+    );
+}
+
+fn check_tail_queries<
+    B,
+    E,
+    const D: usize,
+    const D1: usize,
+    const D2: usize,
+    const N: usize,
+    const S: usize,
+>(
+    profile: akita_params::SisModulusProfileId,
+) where
+    B: jolt_field::Field
+        + jolt_field::CanonicalEncoding
+        + akita_serialization::AkitaSerialize
+        + akita_serialization::Valid,
+    E: akita_types::FpExtEncoding<B> + MatrixWeight<B> + jolt_field::MulBaseUnreduced<B>,
+{
+    use akita_prover::backend::SetupBatchBackend;
+    use akita_types::{
+        setup_claims::{SetupBatchMemory, SetupPolynomialId},
+        AkitaExpandedSetup,
+    };
+    use rand_core::RngCore;
+    let geometry = multiblock_residual_geometry(256, 4, profile);
+    let mut pads = PadLayout::new(5, 1).unwrap();
+    pads.operand_pads = vec![PadIndex(0)];
+    let params = PadCommitmentParams::new(profile, 256, 3, &pads).unwrap();
+    let len = SigmaWitnessLayout::required_v_len(Some(&geometry), &params).unwrap();
+    let domain = required_zk_shared_matrix_elements(Some(&geometry), &params, len)
+        .unwrap()
+        .next_power_of_two();
+    let expanded =
+        Arc::new(AkitaExpandedSetup::<B>::derive_stream([42; 32].into(), domain).unwrap());
+    let residual =
+        ResidualCommitmentSetup::new(geometry, expanded.clone(), 3 * 4 * 256 - 5).unwrap();
+    let pad =
+        PadCommitmentSetup::from_expanded(expanded.clone(), params, pads.operand_pads).unwrap();
+    let first = FirstMessageCommitSetup::<_, D, D1, D2, N, S>::from_expanded(expanded.clone(), len)
+        .unwrap();
+    let layout = SigmaWitnessLayout::compute(Some(&residual), &pad, &first).unwrap();
+    let rows = AffineRowLayout::compute(&layout, false).unwrap();
+    let polynomial = SetupPolynomialId::new::<B, E>(&expanded, domain).unwrap();
+    let backend = akita_cpu_backend::CpuBackend::<B, E>::new(expanded).unwrap();
+    let quadratic = CompiledResidualQuadratic {
+        ell: 0,
+        rho_pow_bits: 0,
+        product_pairs: vec![],
+        kappa_const: E::zero(),
+        total_pad_weights: vec![],
+        total_witness_weight: E::one(),
+        rho_scal_conj: CyclotomicRing::one(),
+        scalarity_scales: vec![],
+    };
+    let challenge = SparseChallenge {
+        positions: [1, 3].into_iter().collect(),
+        coeffs: [1, -1].into_iter().collect(),
+    };
+    let mut rng = ChaCha20Rng::from_seed([29; 32]);
+    for _ in 0..3 {
+        let mut random = || {
+            let a = rng.next_u64();
+            let b = rng.next_u64();
+            E::from_base_fn(|i| B::from_u64(if i == 0 { a } else { b }))
+        };
+        let eta: Vec<_> = (0..rows.b_row).map(|_| random()).collect();
+        let rz: Vec<_> = (0..layout.n_z.next_power_of_two().trailing_zeros())
+            .map(|_| random())
+            .collect();
+        let ra: Vec<_> = (0..layout.nu_aux).map(|_| random()).collect();
+        let batch = compute_affine_batch_weights(
+            &layout,
+            &pad,
+            Some(&residual),
+            None,
+            &[B::one(); D2],
+            &[B::one(); D2],
+            &quadratic,
+            &challenge,
+            random(),
+            None,
+            &eta,
+            E::one(),
+        )
+        .unwrap();
+        let (z, aux) =
+            eval_tail_matrix_terms(&batch, &layout, &pad, Some(&residual), &first, &rz, &ra)
+                .unwrap()
+                .unwrap();
+        let queries = TailSetupQueries::new(
+            polynomial.clone(),
+            &batch,
+            &layout,
+            &pad,
+            Some(&residual),
+            &first,
+            &rz,
+            &ra,
+        )
+        .unwrap();
+        for (query, expected) in queries.queries.iter().zip([z, aux]) {
+            let (value, _) = backend
+                .prepare_setup_query(
+                    &polynomial,
+                    query,
+                    queries.coefficient_len,
+                    SetupBatchMemory::Retain,
+                )
+                .unwrap();
+            assert_eq!(value, expected);
+        }
+    }
+}
+
+#[test]
+fn rectangular_setup_query_checks_both_index_domains() {
+    use akita_algebra::offset_eq::{EqPairTensorAxis, EqPairTensorFamily};
+    use akita_types::{
+        setup_claims::{SetupPolynomialId, SetupQuery},
+        AkitaExpandedSetup,
+    };
+
+    let setup = AkitaExpandedSetup::<F>::derive_stream([42; 32].into(), 256).unwrap();
+    let polynomial = SetupPolynomialId::new::<F, F>(&setup, 256).unwrap();
+    let rectangle = |d, left_offset, right_offset, stride| {
+        let family = EqPairTensorFamily {
+            left_offset,
+            right_offset,
+            scalar: F::one(),
+            axes: vec![EqPairTensorAxis::unit(2, stride, 1)],
+        };
+        SetupQuery::from_rectangles(
+            &polynomial,
+            vec![(vec![F::one(); d], vec![F::one(); 3], vec![family])],
+        )
+    };
+    assert!(rectangle(16, 13, 6, 2).is_ok());
+    assert!(rectangle(15, 13, 6, 2).is_err());
+    assert!(rectangle(16, 14, 6, 2).is_err());
+    assert!(rectangle(16, 13, 7, 2).is_err());
+    assert!(rectangle(16, 13, 6, usize::MAX).is_err());
 }

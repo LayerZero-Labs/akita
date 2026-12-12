@@ -24,18 +24,22 @@ pub fn eval_verifier_linear_weights<
     challenge: &SparseChallenge,
     r_z: &[F],
     r_aux: &[F],
+    matrix_answers: Option<[F; 2]>,
 ) -> Result<(F, F), AkitaError> {
     let rows = batch.rows;
     let side_timer = VerifyTimer::start(|t| &mut t.matrix_scan);
-    let shared = super::matrix_scan::eval_tail_matrix_terms(
-        batch,
-        layout,
-        pad_setup,
-        residual_setup,
-        first_msg_setup,
-        r_z,
-        r_aux,
-    )?;
+    let shared = match matrix_answers {
+        Some([z, aux]) => Some((z, aux)),
+        None => super::matrix_scan::eval_tail_matrix_terms(
+            batch,
+            layout,
+            pad_setup,
+            residual_setup,
+            first_msg_setup,
+            r_z,
+            r_aux,
+        )?,
+    };
     drop(side_timer);
     let (mut a_z_eval, mut a_aux_eval) = shared.unwrap_or_else(|| (F::zero(), F::zero()));
 
@@ -376,6 +380,11 @@ where
         pow_bits_per_round: FUSED_SUMCHECK_POW_BITS,
     };
 
+    let polynomial = pcs.tail_polynomial(pad_setup.expanded())?;
+    let answers = polynomial
+        .as_ref()
+        .map(|_| pcs.tail_values(&proof.opening_proof))
+        .transpose()?;
     let fused_timer = VerifyTimer::start(|t| &mut t.fused_sumcheck);
     let fused_verif = verify_fused_sumcheck(
         &fused_instance,
@@ -393,6 +402,7 @@ where
                 challenge,
                 r_z,
                 r_aux,
+                answers,
             )
         },
     )?;
@@ -401,5 +411,22 @@ where
     // 6. Open the evaluations already absorbed by the fused sumcheck.
     let session_tag = derive_32_byte_seed::<F, _>(transcript)?;
     let _opening_timer = VerifyTimer::start(|t| &mut t.completion_opening);
-    verify_opening(&fused_verif, &proof.opening_proof, &session_tag)
+    let inherited = match (polynomial, answers) {
+        (Some(polynomial), Some(values)) => Some(
+            TailSetupQueries::new(
+                polynomial,
+                &batch,
+                layout,
+                pad_setup,
+                residual_setup,
+                first_msg_setup,
+                &fused_verif.r_z,
+                &fused_verif.r_aux,
+            )?
+            .into_batch(values)?,
+        ),
+        (None, None) => None,
+        _ => return Err(AkitaError::InvalidProof),
+    };
+    verify_opening(&fused_verif, &proof.opening_proof, inherited, &session_tag)
 }

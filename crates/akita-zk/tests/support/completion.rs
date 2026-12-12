@@ -48,7 +48,8 @@ pub(super) struct RealAkitaCompletionHarness<
         A::Field,
         akita_cpu_backend::CommitmentHandle<A::Field, A::ExtField>,
     >,
-    verifier: Arc<akita_verifier::AkitaVerifier<A>>,
+    pub(super) verifier: Arc<akita_verifier::AkitaVerifier<A>>,
+    selection: akita_params::OpeningScheduleSelection,
 }
 
 impl<F, E, S, W, A> RealAkitaCompletionHarness<S, W, A>
@@ -112,7 +113,13 @@ where
             .unwrap();
         let verifier = Arc::new(
             akita_verifier::AkitaVerifier::for_selection(
-                scheme.setup_verifier(&setup).unwrap(),
+                scheme
+                    .setup_verifier_for_schedule(
+                        &setup,
+                        joint_row.schedule(),
+                        &joint_opening_layout,
+                    )
+                    .unwrap(),
                 cat_aux.clone(),
                 joint_row.selection(),
                 None,
@@ -120,12 +127,33 @@ where
             )
             .unwrap(),
         );
+        let selection = joint_row.selection();
+        let prefix = joint_row
+            .schedule()
+            .recursive_folds
+            .first()
+            .and_then(|fold| fold.params.setup_prefix())
+            .map_or(0, |slot| slot.n_prefix().unwrap());
+        let local = akita_params::active_setup_field_len(
+            &joint_row.schedule().root.params,
+            &joint_opening_layout,
+        )
+        .unwrap();
+        println!(
+            "Completion root setup={local}, combined prefix={prefix}, verifier setup={}",
+            verifier
+                .setup()
+                .expanded()
+                .shared_matrix()
+                .num_field_elements()
+        );
         Self {
             cat_z,
             cat_aux,
             setup,
             backend,
             prefixes,
+            selection,
             verifier,
         }
     }
@@ -142,7 +170,7 @@ where
         let cat_aux = &self.cat_aux;
         let backend = &self.backend;
         AkitaCompletionProver::new(
-            AkitaCompletionVerifier::new(Arc::clone(&self.verifier)),
+            self.verifier_pcs(),
             self.setup.expanded.descriptor().clone(),
             self.cat_aux.clone(),
             &self.backend,
@@ -179,7 +207,12 @@ where
     }
 
     pub(super) fn verifier_pcs(&self) -> AkitaCompletionVerifier<A> {
-        AkitaCompletionVerifier::new(Arc::clone(&self.verifier))
+        let pcs = AkitaCompletionVerifier::new(Arc::clone(&self.verifier));
+        if A::recursive_setup_planning() {
+            pcs.with_tail_offload(self.selection).unwrap()
+        } else {
+            pcs
+        }
     }
 }
 
@@ -238,4 +271,36 @@ pub(super) fn plan_aux_catalog<
         CommittedGroupBatchProfile::from_profiles(vec![pre_profile, final_profile]).unwrap();
     TrustedScheduleCatalog::try_from_rows([(profiles, joint.schedule)], chunking)
         .expect("admit joint completion catalog")
+}
+
+pub(super) fn plan_offloaded_aux<
+    Z: CommitmentConfig,
+    A: CommitmentConfig<Field = Z::Field, ExtField = Z::ExtField>,
+>(
+    nu_z: usize,
+    nu_aux: usize,
+    chunking: ChunkedWitnessCfg,
+    cat_z: &TrustedScheduleCatalog<Z>,
+    required: usize,
+) -> TrustedScheduleCatalog<A> {
+    let pre = z_profile(cat_z, PolynomialGroupLayout::new(nu_z, 1));
+    let key = ScheduleLookupKey {
+        precommitteds: vec![pre],
+        ..ScheduleLookupKey::single(PolynomialGroupLayout::new(nu_aux, 1))
+    };
+    let row = akita_planner::find_root_setup_batch_schedule(
+        &key,
+        required,
+        A::committed_source_contract().unwrap(),
+        &[Z::committed_source_contract().unwrap()],
+        &policy_of::<A>(chunking),
+        A::ring_challenge_config,
+    )
+    .unwrap();
+    let profiles = CommittedGroupBatchProfile::from_profiles(vec![
+        pre,
+        row.schedule.root.params.own_group().profile,
+    ])
+    .unwrap();
+    TrustedScheduleCatalog::try_from_rows([(profiles, row.schedule)], chunking).unwrap()
 }

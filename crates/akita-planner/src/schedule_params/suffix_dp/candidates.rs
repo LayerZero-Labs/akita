@@ -826,6 +826,7 @@ mod tests {
             relation_traversal_order: super::super::RelationTraversalOrder::Canonical,
             relation_mode_filter: super::super::RelationModeFilter::All,
             zk: None,
+            root_offload: crate::schedule_params::RootOffload::Priced,
         };
         for level in [0, 1, 2, 3] {
             for relation_phase in [

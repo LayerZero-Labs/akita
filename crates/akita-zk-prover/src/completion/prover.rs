@@ -636,6 +636,21 @@ where
     // 7. Open the evaluations already absorbed by the fused sumcheck.
     let t5 = Instant::now();
     let session_tag = derive_32_byte_seed::<F, _>(transcript)?;
+    let tail = pcs
+        .tail_polynomial(pad_setup.expanded())?
+        .map(|polynomial| {
+            TailSetupQueries::new(
+                polynomial,
+                &batch,
+                layout,
+                pad_setup,
+                residual_setup,
+                first_msg_setup,
+                &fused_verif.r_z,
+                &fused_verif.r_aux,
+            )
+        })
+        .transpose()?;
     let opening_proof = pcs.prove_opening(
         &root_commitment,
         hint,
@@ -643,6 +658,7 @@ where
         fused_verif.v_z,
         &fused_verif.r_aux,
         fused_verif.v_aux,
+        tail,
         &session_tag,
     )?;
     timings.akita_opening_ns = t5.elapsed().as_nanos() as u64;

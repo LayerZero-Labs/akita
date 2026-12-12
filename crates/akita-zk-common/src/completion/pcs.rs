@@ -1,4 +1,8 @@
 use super::*;
+use akita_types::{
+    setup_claims::{SetupBatchStatement, SetupPolynomialId},
+    AkitaExpandedSetup,
+};
 
 use akita_config::proof_optimized::{fp128, fp64};
 
@@ -16,6 +20,10 @@ pub struct CompletionAux2;
 
 macro_rules! completion_config {
     ($name:ident, $preset:ty, $family:literal, $bound:literal) => {
+        impl akita_config::recursive_commitment::RecursiveScheduleConfig for $name {
+            const RECURSIVE_SCHEDULE_FAMILY_NAME: &'static str = concat!($family, "_recursive");
+        }
+
         impl CommitmentConfig for $name {
             type Field = <$preset as CommitmentConfig>::Field;
             type ExtField = <$preset as CommitmentConfig>::ExtField;
@@ -122,6 +130,24 @@ pub trait CompletionPcsVerifier<F: Field, E: Field = F> {
     /// Serialized unified opening proof for `(Z(r_z), Aux(r_aux))`.
     type OpeningProof: Clone + Debug + PartialEq + Eq + Serialize + for<'de> Deserialize<'de>;
 
+    /// Trusted completion choice to bind when computing the Whiteout tail digest.
+    fn tail_matrix_mode(&self) -> TailMatrixMode {
+        TailMatrixMode::Direct
+    }
+
+    /// Name the trusted completion prefix in the public tail's setup stream.
+    fn tail_polynomial(
+        &self,
+        _setup: &AkitaExpandedSetup<F>,
+    ) -> Result<Option<SetupPolynomialId>, AkitaError> {
+        Ok(None)
+    }
+
+    /// Decode only the two candidate answers. Acceptance still requires Stage 3.
+    fn tail_values(&self, _proof: &Self::OpeningProof) -> Result<[E; 2], AkitaError> {
+        Err(AkitaError::InvalidProof)
+    }
+
     /// Validate and absorb `(cm_z, cm_aux)` into `transcript` **before** drawing `seed_Pi`.
     fn absorb_commitment<T: Transcript>(
         &self,
@@ -141,6 +167,7 @@ pub trait CompletionPcsVerifier<F: Field, E: Field = F> {
         impl FnOnce(
                 &FusedSumcheckVerification<E>,
                 &Self::OpeningProof,
+                Option<SetupBatchStatement<E>>,
                 &[u8; 32],
             ) -> Result<(), AkitaError>
             + 'a,
@@ -150,7 +177,11 @@ pub trait CompletionPcsVerifier<F: Field, E: Field = F> {
         Ok(
             move |claims: &FusedSumcheckVerification<E>,
                   proof: &Self::OpeningProof,
+                  batch: Option<SetupBatchStatement<E>>,
                   tag: &[u8; 32]| {
+                if batch.is_some() {
+                    return Err(AkitaError::InvalidProof);
+                }
                 self.verify_opening(
                     commitment,
                     nu_z,
@@ -244,6 +275,7 @@ impl AkitaCompletionCommitment {
 /// Serialized unified clear Akita multi-group opening proof.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AkitaCompletionProof {
-    /// Raw Akita Spongefish NARG proof bytes for the unified 2-group opening.
+    /// Akita Spongefish NARG bytes. Only an offloaded schedule prepends
+    /// two canonical claim-field elements (Z and Aux), with no query bytes.
     pub proof_bytes: Vec<u8>,
 }

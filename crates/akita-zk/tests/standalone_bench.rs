@@ -237,7 +237,7 @@ struct BenchParameters {
     pad_rank: usize,
 }
 
-fn bench_case(
+fn bench_case<A: CommitmentConfig<Field = F, ExtField = F>>(
     num_vars: usize,
     num_polys: usize,
     cut_level: u32,
@@ -402,17 +402,27 @@ fn bench_case(
             pad_rank: if ring_dim == 512 { 2 } else { 3 },
         },
         profile_spans,
-        |nu_z, nu_aux, l_box, chunking| {
+        |nu_z, nu_aux, l_box, chunking, required| {
             let (cat_z, cat_aux, bits): (ResponseCatalog, _, _) =
                 if CompletionZ30::covers_response_box(l_box) {
                     let cat_z = plan_z_catalog::<CompletionZ30>(nu_z, chunking);
-                    let cat_aux =
-                        plan_aux_catalog::<_, CompletionAux2>(nu_z, nu_aux, chunking, &cat_z);
+                    let cat_aux = if A::recursive_setup_planning() {
+                        completion_fixture::plan_offloaded_aux::<_, A>(
+                            nu_z, nu_aux, chunking, &cat_z, required,
+                        )
+                    } else {
+                        plan_aux_catalog::<_, A>(nu_z, nu_aux, chunking, &cat_z)
+                    };
                     (cat_z.into(), cat_aux, 30)
                 } else {
                     let cat_z = plan_z_catalog::<CompletionZ31>(nu_z, chunking);
-                    let cat_aux =
-                        plan_aux_catalog::<_, CompletionAux2>(nu_z, nu_aux, chunking, &cat_z);
+                    let cat_aux = if A::recursive_setup_planning() {
+                        completion_fixture::plan_offloaded_aux::<_, A>(
+                            nu_z, nu_aux, chunking, &cat_z, required,
+                        )
+                    } else {
+                        plan_aux_catalog::<_, A>(nu_z, nu_aux, chunking, &cat_z)
+                    };
                     (cat_z.into(), cat_aux, 31)
                 };
             (
@@ -449,6 +459,7 @@ fn bench_zk<
         usize,
         u32,
         ChunkedWitnessCfg,
+        usize,
     ) -> (RealAkitaCompletionHarness<S, W, A>, u32),
 ) where
     P: AkitaZkProfile<Field = B, ExtField = E>,
@@ -662,7 +673,11 @@ fn bench_zk<
     let nu_aux = wit_layout.nu_aux;
 
     let l_box = sigma_params.l_box;
-    let (completion, response_bits) = completion(nu_z, nu_aux, l_box, chunking);
+    println!(
+        "  Whiteout setup={required}, offload={}",
+        A::recursive_setup_planning()
+    );
+    let (completion, response_bits) = completion(nu_z, nu_aux, l_box, chunking, required);
     let comp_prover_pcs = completion.prover_pcs();
     let comp_verifier_pcs = completion.verifier_pcs();
 
@@ -714,14 +729,17 @@ fn bench_zk<
     let seed = if P::EXT_DEGREE == 2 { 0x64u8 } else { 0xa4u8 };
     let (zk_proof, timings, zk_prove_ms) = prove(seed);
     let mut attempts = vec![timings.akita_zk.sigma_attempts];
+    let mut prove_samples = vec![zk_prove_ms];
+    let mut opening_samples = vec![timings.akita_zk.completion.akita_opening_ns];
     for rep in 1..prove_reps {
-        attempts.push(
-            prove(seed.wrapping_add(rep as u8))
-                .1
-                .akita_zk
-                .sigma_attempts,
-        );
+        let (_, sample, total) = prove(seed.wrapping_add(rep as u8));
+        attempts.push(sample.akita_zk.sigma_attempts);
+        prove_samples.push(total);
+        opening_samples.push(sample.akita_zk.completion.akita_opening_ns);
     }
+    let (_, prove_median) = min_median(prove_samples.into_iter());
+    let (_, opening_median) = min_median(opening_samples.into_iter().map(|ns| ns as f64 / 1e6));
+    println!("    Prover medians ({prove_reps} proofs) total={prove_median:.3} ms opening={opening_median:.3} ms");
 
     let verify_zk = || {
         let statement = make_zk_stmt();
@@ -863,7 +881,7 @@ fn bench_q64_spans() {
         vec![evaluation],
         params,
         true,
-        |nu_z, nu_aux, l_box, chunking| {
+        |nu_z, nu_aux, l_box, chunking, _| {
             let response_max = CompletionFp64Z26::committed_source_contract()
                 .unwrap()
                 .declared_bounds()
@@ -891,14 +909,24 @@ pub(crate) fn run_benchmark() {
         .stack_size(64 * 1024 * 1024)
         .spawn(|| {
             let profile_spans = std::env::var("AKITA_ZK_BENCH_SPANS").as_deref() == Ok("1");
-            bench_case(16, 2, 2, 16, 256, profile_spans);
+            if let Ok(mode) = std::env::var("AKITA_ZK_BENCH_TAIL") {
+                match mode.as_str() {
+                    "direct" => bench_case::<CompletionAux2>(18, 2, 2, 16, 256, false),
+                    "offload" => bench_case::<
+                        akita_config::RecursiveCommitmentConfig<CompletionAux2>,
+                    >(18, 2, 2, 16, 256, false),
+                    _ => panic!("expected direct or offload"),
+                }
+                return;
+            }
+            bench_case::<CompletionAux2>(16, 2, 2, 16, 256, profile_spans);
             if profile_spans {
                 bench_q64_spans();
             }
-            bench_case(18, 2, 2, 16, 256, false);
+            bench_case::<CompletionAux2>(18, 2, 2, 16, 256, false);
             if std::env::var_os("AKITA_ZK_BENCH_CUT2_ONLY").is_none() {
-                bench_case(18, 2, 3, 24, 256, false);
-                bench_case(18, 2, 4, 32, 256, false);
+                bench_case::<CompletionAux2>(18, 2, 3, 24, 256, false);
+                bench_case::<CompletionAux2>(18, 2, 4, 32, 256, false);
             }
         })
         .unwrap()

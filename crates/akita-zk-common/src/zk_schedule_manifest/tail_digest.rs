@@ -8,6 +8,7 @@ use crate::{sigma::slices_for_profile, PadCommitmentParams, SigmaParams};
 /// Compute the canonical digest for an Akita ZK tail's plan, public geometry,
 /// response certificate, evaluation domains, and required public stream.
 #[must_use]
+#[allow(clippy::too_many_arguments)]
 pub fn compute_zk_tail_digest(
     plan: &AkitaZkL2Plan,
     pad: &PadCommitmentParams,
@@ -16,6 +17,7 @@ pub fn compute_zk_tail_digest(
     nu_z: usize,
     nu_aux: usize,
     required_stream_len: usize,
+    matrix_mode: crate::TailMatrixMode,
 ) -> [u8; 32] {
     let mut bytes = b"akita/zk-schedule-tail/v3".to_vec();
     push_sizes(
@@ -84,6 +86,16 @@ pub fn compute_zk_tail_digest(
             required_stream_len,
         ],
     );
+    // Direct tails retain their v3 digest byte for byte.
+    if let crate::TailMatrixMode::Offload {
+        selection,
+        prefix_len,
+    } = matrix_mode
+    {
+        bytes.extend_from_slice(b"/completion-root-setup/v1");
+        bytes.extend(selection.row_digest.as_bytes());
+        push_sizes(&mut bytes, [prefix_len]);
+    }
     digest_descriptor_bytes(&bytes)
 }
 

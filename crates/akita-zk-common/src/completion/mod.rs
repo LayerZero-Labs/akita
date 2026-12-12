@@ -141,3 +141,8 @@ pub use pcs::{
     AkitaCompletionCommitment, AkitaCompletionProof, CompletionAux2, CompletionFp64Aux2,
     CompletionFp64Z26, CompletionPcsVerifier, CompletionZ30, CompletionZ31,
 };
+
+mod matrix;
+#[doc(hidden)]
+pub use matrix::{visit_blinding_rows, visit_response_rectangles};
+pub use matrix::{TailMatrixMode, TailSetupQueries};

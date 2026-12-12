@@ -1,4 +1,9 @@
 use super::*;
+use akita_prover::backend::SetupBatchBackend;
+use akita_types::{
+    setup_claims::{SetupBatchMemory, SetupBatchStatement, SetupPolynomialId},
+    AkitaExpandedSetup,
+};
 use alloc::sync::Arc;
 use core::marker::PhantomData;
 use core::ops::{Deref, DerefMut};
@@ -87,6 +92,7 @@ pub trait CompletionPcsProver<F: Field, E: Field = F>: CompletionPcsVerifier<F, 
         v_z: E,
         r_aux: &[E],
         v_aux: E,
+        tail: Option<TailSetupQueries<E>>,
         session_tag: &[u8; 32],
     ) -> Result<Self::OpeningProof, AkitaError>;
 }
@@ -177,6 +183,21 @@ where
     type Commitment = AkitaCompletionCommitment;
     type OpeningProof = AkitaCompletionProof;
 
+    fn tail_matrix_mode(&self) -> TailMatrixMode {
+        self.verifier.tail_matrix_mode()
+    }
+
+    fn tail_polynomial(
+        &self,
+        setup: &AkitaExpandedSetup<F>,
+    ) -> Result<Option<SetupPolynomialId>, AkitaError> {
+        self.verifier.tail_polynomial(setup)
+    }
+
+    fn tail_values(&self, proof: &Self::OpeningProof) -> Result<[E; 2], AkitaError> {
+        self.verifier.tail_values(proof)
+    }
+
     fn absorb_commitment<T: Transcript>(
         &self,
         commitment: &Self::Commitment,
@@ -195,6 +216,7 @@ where
         impl FnOnce(
                 &FusedSumcheckVerification<E>,
                 &Self::OpeningProof,
+                Option<SetupBatchStatement<E>>,
                 &[u8; 32],
             ) -> Result<(), AkitaError>
             + 'b,
@@ -269,7 +291,7 @@ where
         Commitment = AkitaCompletionCommitment,
         OpeningProof = AkitaCompletionProof,
     >,
-    B: akita_prover::ProverBackend<F, E> + 'static,
+    B: akita_prover::ProverBackend<F, E> + SetupBatchBackend<F, E> + 'static,
     B::CommitmentHandle: akita_prover::CommitmentHandleMetadata + 'static,
     Z: From<SharedCompletionCoordinates<i32>>,
     A: From<SharedCompletionCoordinates<i8>>,
@@ -308,6 +330,7 @@ where
         v_z: E,
         r_aux: &[E],
         v_aux: E,
+        tail: Option<TailSetupQueries<E>>,
         session_tag: &[u8; 32],
     ) -> Result<Self::OpeningProof, AkitaError> {
         let claims = OpeningClaims::from_groups(vec![
@@ -319,7 +342,39 @@ where
             vec![hint.handle_z, hint.handle_aux],
             &self.schedules,
         )?;
+        let batch = tail
+            .map(|queries| {
+                let answer = |query| {
+                    self.backend
+                        .prepare_setup_query(
+                            &queries.polynomial,
+                            query,
+                            queries.coefficient_len,
+                            SetupBatchMemory::Regenerate,
+                        )
+                        .map(|(value, _)| value)
+                };
+                let [z, aux] = &queries.queries;
+                let values = [answer(z)?, answer(aux)?];
+                queries.into_batch(values)
+            })
+            .transpose()?;
+        let opening = match &batch {
+            Some(batch) => opening.with_setup_batch(0, batch, &self.schedules)?,
+            None => opening,
+        };
         let resolved = self.schedules.resolve_selection(opening.selection())?;
+        match (self.verifier.tail_matrix_mode(), &batch) {
+            (TailMatrixMode::Direct, None) => {}
+            (mode @ TailMatrixMode::Offload { prefix_len, .. }, Some(batch))
+                if prefix_len == batch.polynomial().field_len()
+                    && mode == TailMatrixMode::offloaded(resolved)? => {}
+            _ => {
+                return Err(AkitaError::InvalidSetup(
+                    "completion tail schedule mismatch".into(),
+                ))
+            }
+        }
         let mut registry = akita_prover::BackendRegistry::<Cfg>::new()?;
         let backend_id = registry.register(self.backend, self.prefixes)?;
         let mut route =
@@ -336,6 +391,16 @@ where
             BasisMode::Lagrange,
             &mut route,
         )?;
+        if let Some(batch) = batch {
+            let mut bytes = Vec::new();
+            for claim in batch.claims() {
+                for base in claim.value().to_base_vec() {
+                    bytes.extend_from_slice(&base.to_bytes_le_vec());
+                }
+            }
+            bytes.extend(proof_bytes);
+            return Ok(AkitaCompletionProof { proof_bytes: bytes });
+        }
         Ok(AkitaCompletionProof { proof_bytes })
     }
 }

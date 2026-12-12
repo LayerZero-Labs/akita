@@ -441,6 +441,7 @@ fn restricted_search_recovers_pruned_query_tradeoff() {
         relation_traversal_order: super::RelationTraversalOrder::Canonical,
         relation_mode_filter: super::RelationModeFilter::All,
         zk: None,
+        root_offload: crate::schedule_params::RootOffload::Priced,
     };
     let state = super::SuffixState {
         input_chunks: None,

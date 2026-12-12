@@ -7,7 +7,16 @@ use jolt_field::ExtField;
 
 #[test]
 fn standalone_akita_zk_opening_e2e_with_cold_multiblock_residual() {
-    run_on_large_stack(|| {
+    run_q128(false);
+}
+
+#[test]
+fn standalone_akita_zk_offloaded_tail_rejects_tampered_answers() {
+    run_q128(true);
+}
+
+fn run_q128(offload: bool) {
+    run_on_large_stack(move || {
         const NUM_VARS: usize = 16;
         const NUM_POLYS: usize = 2;
         let chunk_size = akita_config::unit_onehot_source_chunk_size::<TestZkOneHot>().unwrap();
@@ -23,28 +32,69 @@ fn standalone_akita_zk_opening_e2e_with_cold_multiblock_residual() {
         let low_weights = akita_params::lagrange_weights(&point[..low_vars]).unwrap();
         let evaluations = low_weights[..NUM_POLYS].to_vec();
 
-        run_standalone::<
-            _,
-            _,
-            Q128Profile,
-            TestZkOneHot,
-            _,
-            _,
-            _,
-            _,
-            128,
-            32,
-            16,
-            6,
-            { Q128Profile::FIRST_MSG_SLICES },
-        >(
-            polys,
-            point,
-            evaluations,
-            "standalone-zk",
-            3,
-            RealAkitaCompletionHarness::cached,
-        );
+        if offload {
+            type Aux = akita_config::RecursiveCommitmentConfig<akita_zk::CompletionAux2>;
+            run_standalone::<
+                _,
+                _,
+                Q128Profile,
+                TestZkOneHot,
+                _,
+                akita_zk::CompletionZ30,
+                akita_zk::CompletionZ31,
+                Aux,
+                128,
+                32,
+                16,
+                6,
+                { Q128Profile::FIRST_MSG_SLICES },
+            >(
+                polys,
+                point,
+                evaluations,
+                "standalone-zk",
+                3,
+                |nz, na, required| {
+                    let chunking = ChunkedWitnessCfg::default_non_chunked();
+                    let z = test_catalog(&format!("completion-z-{nz}"), chunking, || {
+                        plan_z_catalog::<akita_zk::CompletionZ31>(nz, chunking)
+                    });
+                    // Reserve Jolt's 2^21 domain even on this smaller fixture.
+                    // The cheapest unconstrained root only covers 2^20.
+                    let aux = completion_fixture::plan_offloaded_aux::<_, Aux>(
+                        nz,
+                        na,
+                        chunking,
+                        &z,
+                        required.max(1 << 21),
+                    );
+                    Arc::new(RealAkitaCompletionHarness::new(nz, na, z, aux))
+                },
+            );
+        } else {
+            run_standalone::<
+                _,
+                _,
+                Q128Profile,
+                TestZkOneHot,
+                _,
+                _,
+                _,
+                _,
+                128,
+                32,
+                16,
+                6,
+                { Q128Profile::FIRST_MSG_SLICES },
+            >(
+                polys,
+                point,
+                evaluations,
+                "standalone-zk",
+                3,
+                |nz, na, _| RealAkitaCompletionHarness::cached(nz, na),
+            );
+        }
     });
 }
 
@@ -87,7 +137,7 @@ fn q64_ext2_masked_prefix_and_residual_residual() {
             vec![eval],
             "standalone-q64",
             5,
-            q64_completion,
+            |nz, na, _| q64_completion(nz, na),
         );
     });
 }
@@ -134,7 +184,7 @@ fn run_standalone<
     evaluations: Vec<E>,
     catalog_name: &str,
     pad_rank: usize,
-    completion: impl FnOnce(usize, usize) -> Arc<RealAkitaCompletionHarness<S, W, A>>,
+    completion: impl FnOnce(usize, usize, usize) -> Arc<RealAkitaCompletionHarness<S, W, A>>,
 ) where
     P: AkitaZkProfile<Field = F, ExtField = E>,
     Cfg: CommitmentConfig<Field = F, ExtField = E>,
@@ -345,7 +395,8 @@ fn run_standalone<
 
     let nu_z = sigma_params.projection_plan.nu_z() as usize;
     let nu_aux = wit_layout.nu_aux;
-    let comp_harness = completion(nu_z, nu_aux);
+    let comp_harness = completion(nu_z, nu_aux, required);
+    println!("Tail setup={required}, nu_z={nu_z}, nu_aux={nu_aux}");
 
     let zk_setup_p = ProfileSetup::<F, E, _, D, D1, D2, N, NS>::new(
         pad_setup_p,
@@ -396,6 +447,54 @@ fn run_standalone<
     )
     .expect("verify_standalone_zk_opening must pass!");
 
+    if A::recursive_setup_planning() {
+        use akita_zk::{CompletionPcsVerifier, TailMatrixMode};
+        assert!(
+            matches!(zk_setup_v.completion_pcs().tail_matrix_mode(), TailMatrixMode::Offload { prefix_len, .. } if prefix_len >= 1 << 21)
+        );
+        let direct_pcs = akita_zk::AkitaCompletionVerifier::new(Arc::clone(&comp_harness.verifier));
+        let direct = ProfileSetup::<F, E, _, D, D1, D2, N, NS>::new_verifier_only(
+            setup.expanded.descriptor().setup_seed.clone(),
+            pad_params,
+            &pad_layout,
+            Some((
+                zk_setup_v.residual_setup().unwrap().geometry().clone(),
+                w_k_len,
+            )),
+            zk_setup_v.sigma_params().clone(),
+            direct_pcs,
+        )
+        .unwrap();
+        assert!(
+            verify_standalone_zk_opening::<Cfg, _, _, _, _, _, _>(
+                domain,
+                &verifier,
+                make_statement(),
+                num_polys,
+                &pad_layout,
+                &direct,
+                &zk_proof,
+                BasisMode::Lagrange,
+            )
+            .is_err(),
+            "direct replay accepted offloaded proof"
+        );
+        for index in [0, 16] {
+            let mut bad = zk_proof.clone();
+            bad.akita_zk_proof.completion.opening_proof.proof_bytes[index] ^= 1;
+            assert!(verify_standalone_zk_opening::<Cfg, _, _, _, _, _, _>(
+                domain,
+                &verifier,
+                make_statement(),
+                num_polys,
+                &pad_layout,
+                &zk_setup_v,
+                &bad,
+                BasisMode::Lagrange,
+            )
+            .is_err());
+        }
+    }
     let honest_commitment = &zk_proof.akita_zk_proof.completion.root_commitment;
     assert!(honest_commitment.to_groups::<F>().is_ok());
     for trailing_aux in [false, true] {
