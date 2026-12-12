@@ -11,36 +11,20 @@ use akita_pcs::AkitaCommitmentScheme;
 use akita_planner::find_schedule;
 use akita_zk::completion::{
     AkitaCompletionCommitment, AkitaCompletionHint, AkitaCompletionProof, AkitaCompletionProver,
-    AkitaCompletionVerifier, CompletionAux2, CompletionPcsProver, CompletionZ30, CompletionZ31,
+    AkitaCompletionVerifier, CompletionAux2, CompletionPcsProver,
 };
 
-pub(super) enum ResponseCatalog<
-    S: CommitmentConfig = CompletionZ30,
-    W: CommitmentConfig = CompletionZ31,
-> {
-    Z30(TrustedScheduleCatalog<S>),
-    Z31(TrustedScheduleCatalog<W>),
-}
-
-impl From<TrustedScheduleCatalog<CompletionZ30>> for ResponseCatalog {
-    fn from(catalog: TrustedScheduleCatalog<CompletionZ30>) -> Self {
-        Self::Z30(catalog)
-    }
-}
-
-impl From<TrustedScheduleCatalog<CompletionZ31>> for ResponseCatalog {
-    fn from(catalog: TrustedScheduleCatalog<CompletionZ31>) -> Self {
-        Self::Z31(catalog)
-    }
-}
+// Keep the joint opening monomorphic across runtime-selected Z catalogs.
+type CommitZ<F, E> = dyn Fn(
+        &CpuBackend<F, E>,
+        &akita_cpu_backend::SourceHandle<F, E>,
+    ) -> Result<akita_cpu_backend::CommitOutput<F, E>, akita_error::AkitaError>
+    + Send
+    + Sync;
 
 /// Real clear Akita multi-group completion PCS fixture for `(nu_z, nu_aux)`.
-pub(super) struct RealAkitaCompletionHarness<
-    S: CommitmentConfig = CompletionZ30,
-    W: CommitmentConfig = CompletionZ31,
-    A: CommitmentConfig = CompletionAux2,
-> {
-    cat_z: ResponseCatalog<S, W>,
+pub(super) struct RealAkitaCompletionHarness<A: CommitmentConfig = CompletionAux2> {
+    commit_z: Box<CommitZ<A::Field, A::ExtField>>,
     pub(super) cat_aux: TrustedScheduleCatalog<A>,
     setup: akita_cpu_backend::AkitaProverSetup<A::Field>,
     backend: CpuBackend<A::Field, A::ExtField>,
@@ -52,10 +36,8 @@ pub(super) struct RealAkitaCompletionHarness<
     pub(super) selection: akita_params::OpeningScheduleSelection,
 }
 
-impl<F, E, S, W, A> RealAkitaCompletionHarness<S, W, A>
+impl<F, E, A> RealAkitaCompletionHarness<A>
 where
-    S: CommitmentConfig<Field = F, ExtField = E>,
-    W: CommitmentConfig<Field = F, ExtField = E>,
     A: CommitmentConfig<Field = F, ExtField = E>,
     F: jolt_field::Field
         + jolt_field::CanonicalEncoding
@@ -75,19 +57,15 @@ where
         + akita_serialization::Valid
         + 'static,
 {
-    pub(super) fn new(
+    pub(super) fn new<Z: CommitmentConfig<Field = F, ExtField = E>>(
         nu_z: usize,
         nu_aux: usize,
-        cat_z: impl Into<ResponseCatalog<S, W>>,
+        cat_z: TrustedScheduleCatalog<Z>,
         cat_aux: TrustedScheduleCatalog<A>,
     ) -> Self {
         let pre_layout = PolynomialGroupLayout::new(nu_z, 1);
         let final_layout = PolynomialGroupLayout::new(nu_aux, 1);
-        let cat_z = cat_z.into();
-        let pre_profile = match &cat_z {
-            ResponseCatalog::Z30(catalog) => z_profile(catalog, pre_layout),
-            ResponseCatalog::Z31(catalog) => z_profile(catalog, pre_layout),
-        };
+        let pre_profile = z_profile(&cat_z, pre_layout);
         let joint_row = cat_aux
             .resolve_key(&ScheduleLookupKey {
                 precommitteds: vec![pre_profile],
@@ -95,6 +73,11 @@ where
             })
             .expect("joint completion schedule");
 
+        println!(
+            "DIGITS Z {:?} AUX {:?}",
+            pre_profile.inner.digits,
+            joint_row.profiles().final_group.inner.digits
+        );
         let scheme = AkitaCommitmentScheme::<A>::new(cat_aux.clone());
         let setup = scheme
             .setup_prover(nu_z.max(nu_aux), 2)
@@ -148,7 +131,13 @@ where
                 .num_field_elements()
         );
         Self {
-            cat_z,
+            commit_z: Box::new(move |backend, src| {
+                backend.commit(
+                    &cat_z,
+                    src,
+                    GroupContext::scheduler_without_precommitted_groups(),
+                )
+            }),
             cat_aux,
             setup,
             backend,
@@ -166,7 +155,6 @@ where
         Commitment = AkitaCompletionCommitment,
         OpeningProof = AkitaCompletionProof,
     > + '_ {
-        let cat_z = &self.cat_z;
         let cat_aux = &self.cat_aux;
         let backend = &self.backend;
         AkitaCompletionProver::new(
@@ -182,11 +170,7 @@ where
                 let timer = tracing::info_span!("commit_z").entered();
                 let src_z = backend
                     .import_source(vec![SignedBlockPoly::shared_i32(z.into_shared(), nu_z)?])?;
-                let context = GroupContext::scheduler_without_precommitted_groups();
-                let out_z = match cat_z {
-                    ResponseCatalog::Z30(catalog) => backend.commit(catalog, &src_z, context),
-                    ResponseCatalog::Z31(catalog) => backend.commit(catalog, &src_z, context),
-                }?;
+                let out_z = (self.commit_z)(backend, &src_z)?;
                 let pre_profiles = PrecommittedGroupProfiles::from_profiles(vec![*out_z
                     .committed_group
                     .profile()])?;

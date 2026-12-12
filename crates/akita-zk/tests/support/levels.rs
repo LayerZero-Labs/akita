@@ -51,6 +51,8 @@ pub(super) fn cpu_us() -> u64 {
 }
 
 const NAMES: &[&str] = &[
+    "pcs_commit",
+    "pcs_prove",
     "fold_evaluate_claims",
     "stage2_relation_weight",
     "stage2_compression_oracle",
@@ -128,6 +130,9 @@ impl Subscriber for Timeline {
 
 #[allow(unexpected_cfgs)]
 pub(super) fn trace<T>(label: &str, f: impl FnOnce() -> T) -> T {
+    if !enabled() {
+        return f();
+    }
     #[cfg(pc_ranges)]
     akita_transcript::clear_thread_events();
     let trace = Arc::new(Timeline {
@@ -186,17 +191,61 @@ pub(super) fn bytes(_lengths: &[usize]) {
     }
 }
 
-// Jolt K16 Fib20 live lengths. Exercise only the real completion PCS,
-// with synthetic signed coordinates and the zero-extended last entry.
+pub(super) fn shape(value: &str) -> [usize; 4] {
+    value
+        .split(',')
+        .map(|x| x.parse().unwrap())
+        .collect::<Vec<_>>()
+        .try_into()
+        .unwrap()
+}
+
+pub(super) fn fixture<A: CommitmentConfig<Field = F, ExtField = F>>(
+    nz: usize,
+    na: usize,
+    l_box: u32,
+    chunk: ChunkedWitnessCfg,
+    required: usize,
+) -> (RealAkitaCompletionHarness<A>, u32) {
+    use akita_zk::completion::*;
+    let minimum = completion_z_width(l_box).expect("response box too large");
+    let width = std::env::var("AKITA_Z_WIDTH").map_or(minimum, |s| s.parse().unwrap());
+    assert!(width >= minimum);
+    macro_rules! plan {
+        ($z:ty) => {{
+            let z = plan_z_catalog::<$z>(nz, chunk);
+            let a = if A::recursive_setup_planning() {
+                completion_fixture::plan_offloaded_aux::<_, A>(nz, na, chunk, &z, required)
+            } else {
+                plan_aux_catalog::<_, A>(nz, na, chunk, &z)
+            };
+            RealAkitaCompletionHarness::new(nz, na, z, a)
+        }};
+    }
+    let harness = match width {
+        24 => plan!(CompletionZ24),
+        25 => plan!(CompletionZ25),
+        26 => plan!(CompletionZ26),
+        27 => plan!(CompletionZ27),
+        28 => plan!(CompletionZ28),
+        29 => plan!(CompletionZ29),
+        30 => plan!(CompletionZ30),
+        31 => plan!(CompletionZ31),
+        _ => unreachable!(),
+    };
+    (harness, width)
+}
+
+// Fib20, or a controlled padding experiment. The last coordinate is zero.
 pub(super) fn jolt() {
     use akita_zk::completion::{CompletionPcsProver, CompletionPcsVerifier};
     use rand_core::RngCore;
-    let chunk = ChunkedWitnessCfg::default_non_chunked();
-    let z = plan_z_catalog::<CompletionZ30>(21, chunk);
-    let a = plan_aux_catalog::<_, CompletionAux2>(21, 21, chunk, &z);
-    let fixture = RealAkitaCompletionHarness::<CompletionZ30, CompletionZ31, CompletionAux2>::new(
-        21, 21, z, a,
-    );
+    let [lz, nz, la, na] =
+        std::env::var("AKITA_LIVE").map_or([1_309_952, 21, 1_552_256, 21], |s| shape(&s));
+    assert!(lz < 1 << nz && la < 1 << na);
+    let l_box = std::env::var("AKITA_BOX").map_or(30_647_392, |s| s.parse().unwrap());
+    let (fixture, width) =
+        fixture::<CompletionAux2>(nz, na, l_box, ChunkedWitnessCfg::default_non_chunked(), 0);
     schedule(
         "jolt",
         fixture
@@ -206,46 +255,129 @@ pub(super) fn jolt() {
             .schedule(),
     );
     let pcs = fixture.prover_pcs();
-    let mut rng = ChaCha20Rng::from_seed([77; 32]);
-    let point = vec![F::from_u64(1); 21];
-    for _ in 0..3 {
-        let z = (0..1_309_952)
-            .map(|_| (rng.next_u32() as i32) >> 7)
+    let rz = vec![F::from_u64(1); nz];
+    let ra = vec![F::from_u64(1); na];
+    for i in 0..=repetitions("AKITA_ZK_BENCH_PROVE_REPS", 3) {
+        let mut rng = ChaCha20Rng::from_seed([77u8.wrapping_add(i as u8); 32]);
+        let z = (0..lz)
+            .map(|_| (rng.next_u32() % (2 * l_box + 1)) as i32 - l_box as i32)
             .collect();
-        let a = (0..1_552_256)
-            .map(|_| (rng.next_u32() as i8) >> 6)
-            .collect();
+        let mut rng = ChaCha20Rng::from_seed([19u8.wrapping_add(i as u8); 32]);
+        let a = (0..la).map(|_| (rng.next_u32() as i8) >> 6).collect();
+        let t0 = cpu_us();
         let (cm, hint) = trace("jolt_c", || {
-            pcs.commit_completion_groups(z, a, 21, 21).unwrap()
+            pcs.commit_completion_groups(z, a, nz, na).unwrap()
         });
+        let t1 = cpu_us();
         let proof = trace("jolt_p", || {
-            pcs.prove_opening(
-                &cm,
-                hint,
-                &point,
-                F::zero(),
-                &point,
-                F::zero(),
-                None,
-                &[42; 32],
-            )
-            .unwrap()
+            pcs.prove_opening(&cm, hint, &rz, F::zero(), &ra, F::zero(), None, &[42; 32])
+                .unwrap()
         });
-        bytes(&[proof.proof_bytes.len()]);
-        println!("CM {} {}", cm.cm_z_bytes.len(), cm.cm_aux_bytes.len());
+        let t2 = cpu_us();
         trace("jolt_v", || {
             pcs.verify_opening(
                 &cm,
-                21,
-                21,
-                &point,
+                nz,
+                na,
+                &rz,
                 F::zero(),
-                &point,
+                &ra,
                 F::zero(),
                 &proof,
                 &[42; 32],
             )
             .unwrap()
         });
+        let t3 = cpu_us();
+        println!(
+            "FIX {lz} {nz} {la} {na} {width} {i} {} {} {} {}",
+            t1 - t0,
+            t2 - t1,
+            t3 - t2,
+            proof.proof_bytes.len() + cm.cm_z_bytes.len() + cm.cm_aux_bytes.len()
+        );
+        bytes(&[proof.proof_bytes.len()]);
+    }
+}
+
+// Bracket the complete PCS calls, including root preparation before the
+// first fold span. No process-clock calls on untraced benchmark samples.
+pub(super) struct Timed<P>(pub(super) P);
+
+use akita_zk::completion::{
+    CompletionPcsProver, CompletionPcsVerifier, SharedCompletionCoordinates, TailSetupQueries,
+};
+impl<B: Field, E: Field, P: CompletionPcsVerifier<B, E>> CompletionPcsVerifier<B, E> for Timed<P> {
+    type Commitment = P::Commitment;
+    type OpeningProof = P::OpeningProof;
+    fn tail_matrix_mode(&self) -> akita_zk::TailMatrixMode {
+        self.0.tail_matrix_mode()
+    }
+    fn tail_polynomial(
+        &self,
+        setup: &AkitaExpandedSetup<B>,
+    ) -> Result<Option<akita_types::setup_claims::SetupPolynomialId>, AkitaError> {
+        self.0.tail_polynomial(setup)
+    }
+    fn tail_values(&self, p: &Self::OpeningProof) -> Result<[E; 2], AkitaError> {
+        self.0.tail_values(p)
+    }
+    fn absorb_commitment<T: jolt_transcript::Transcript>(
+        &self,
+        cm: &Self::Commitment,
+        t: &mut T,
+    ) -> Result<(), AkitaError> {
+        self.0.absorb_commitment(cm, t)
+    }
+    fn verify_opening(
+        &self,
+        cm: &Self::Commitment,
+        nz: usize,
+        na: usize,
+        rz: &[E],
+        vz: E,
+        ra: &[E],
+        va: E,
+        p: &Self::OpeningProof,
+        tag: &[u8; 32],
+    ) -> Result<(), AkitaError> {
+        self.0.verify_opening(cm, nz, na, rz, vz, ra, va, p, tag)
+    }
+}
+
+impl<B: Field, E: Field, P: CompletionPcsProver<B, E>> CompletionPcsProver<B, E> for Timed<P> {
+    type OpeningHint = P::OpeningHint;
+    fn commit_completion_groups(
+        &self,
+        z: Vec<i32>,
+        a: Vec<i8>,
+        nz: usize,
+        na: usize,
+    ) -> Result<(Self::Commitment, Self::OpeningHint), AkitaError> {
+        self.commit_shared_completion_groups(z.into(), a.into(), nz, na)
+    }
+    fn commit_shared_completion_groups(
+        &self,
+        z: SharedCompletionCoordinates<i32>,
+        a: SharedCompletionCoordinates<i8>,
+        nz: usize,
+        na: usize,
+    ) -> Result<(Self::Commitment, Self::OpeningHint), AkitaError> {
+        tracing::info_span!("pcs_commit")
+            .in_scope(|| self.0.commit_shared_completion_groups(z, a, nz, na))
+    }
+    fn prove_opening(
+        &self,
+        cm: &Self::Commitment,
+        h: Self::OpeningHint,
+        rz: &[E],
+        vz: E,
+        ra: &[E],
+        va: E,
+        tail: Option<TailSetupQueries<E>>,
+        tag: &[u8; 32],
+    ) -> Result<Self::OpeningProof, AkitaError> {
+        tracing::info_span!("pcs_prove")
+            .in_scope(|| self.0.prove_opening(cm, h, rz, vz, ra, va, tail, tag))
     }
 }

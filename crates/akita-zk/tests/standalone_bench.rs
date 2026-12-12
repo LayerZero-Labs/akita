@@ -1,7 +1,14 @@
 //! Run with `cargo run --release -p akita-zk --example standalone_bench`.
 //!
-//! All clocks measure elapsed wall time (Instant), including waits. No timer
-//! measures CPU time. Clear prove and verify are whole calls. Setup is separate.
+//! Set AKITA_WIDTH_CASE=18,2,16,256 (variables,cut,alpha,d) for one case.
+//! AKITA_LAYOUT_ONLY=1 stops after sizing. AKITA_PAD_RANK overrides pad rank.
+//! AKITA_JOLT_SHAPE=1 selects the standalone completion fixture. Override
+//! AKITA_LIVE=1309952,21,1552256,21 (live Z,nu Z,live Aux,nu Aux) and AKITA_BOX
+//! to vary padding. Both modes select the narrowest covering fp128 preset
+//! unless AKITA_Z_WIDTH requests a covering comparison width, e.g. 30 or 31.
+//!
+//! AKITA_LEVELS=1 traces separate samples. Trace and fixture CPU times are
+//! Darwin process microseconds (zero elsewhere). Ordinary samples use wall time. Clear prove and verify are whole calls. Setup is separate.
 //! Each prover and each verifier pool warms up once outside the sample set.
 //! Size and verification use the first measured proof.
 //!
@@ -50,7 +57,7 @@ use akita_zk::backend::{
 };
 use akita_zk::completion::{
     AkitaCompletionCommitment, AkitaCompletionProof, CompletionAux2, CompletionFp64Aux2,
-    CompletionFp64Z26, CompletionZ30, CompletionZ31,
+    CompletionFp64Z26,
 };
 
 #[path = "support/completion.rs"]
@@ -66,9 +73,7 @@ use akita_zk::{
     required_zk_shared_matrix_elements, AkitaZkProfile, MatrixWeight, PadCommitmentParams,
     PadCommitmentSetup, ProfileSetup, Q128Profile, Q64Ext2Profile, TwoLevelBinaryCompression,
 };
-use completion_fixture::{
-    plan_aux_catalog, plan_z_catalog, RealAkitaCompletionHarness, ResponseCatalog,
-};
+use completion_fixture::{plan_aux_catalog, plan_z_catalog, RealAkitaCompletionHarness};
 use jolt_field::{CanonicalEncoding, ExtField, Field, Prime128Offset6A23801F as F, Ring, Zero};
 use jolt_zk::masking::{AffineRow, CommittedPadsView, OperandShapeDomain, PadIndex};
 use rand_chacha::ChaCha20Rng;
@@ -501,8 +506,6 @@ fn bench_case<A: CommitmentConfig<Field = F, ExtField = F>>(
         BenchZkOneHot,
         _,
         _,
-        _,
-        _,
         128,
         32,
         16,
@@ -516,37 +519,13 @@ fn bench_case<A: CommitmentConfig<Field = F, ExtField = F>>(
             cut_level,
             alpha,
             ring_dim,
-            pad_rank: if ring_dim == 512 { 2 } else { 3 },
+            pad_rank: std::env::var("AKITA_PAD_RANK")
+                .map_or(if ring_dim == 512 { 2 } else { 3 }, |s| s.parse().unwrap()),
         },
         Some(clear),
         profile_spans,
         |nu_z, nu_aux, l_box, chunking, required| {
-            let (cat_z, cat_aux, bits): (ResponseCatalog, _, _) =
-                if CompletionZ30::covers_response_box(l_box) {
-                    let cat_z = plan_z_catalog::<CompletionZ30>(nu_z, chunking);
-                    let cat_aux = if A::recursive_setup_planning() {
-                        completion_fixture::plan_offloaded_aux::<_, A>(
-                            nu_z, nu_aux, chunking, &cat_z, required,
-                        )
-                    } else {
-                        plan_aux_catalog::<_, A>(nu_z, nu_aux, chunking, &cat_z)
-                    };
-                    (cat_z.into(), cat_aux, 30)
-                } else {
-                    let cat_z = plan_z_catalog::<CompletionZ31>(nu_z, chunking);
-                    let cat_aux = if A::recursive_setup_planning() {
-                        completion_fixture::plan_offloaded_aux::<_, A>(
-                            nu_z, nu_aux, chunking, &cat_z, required,
-                        )
-                    } else {
-                        plan_aux_catalog::<_, A>(nu_z, nu_aux, chunking, &cat_z)
-                    };
-                    (cat_z.into(), cat_aux, 31)
-                };
-            (
-                RealAkitaCompletionHarness::new(nu_z, nu_aux, cat_z, cat_aux),
-                bits,
-            )
+            levels::fixture::<A>(nu_z, nu_aux, l_box, chunking, required)
         },
     );
 }
@@ -559,8 +538,6 @@ fn bench_zk<
     P,
     Cfg,
     Poly,
-    S,
-    W,
     A,
     const D: usize,
     const D1: usize,
@@ -580,12 +557,10 @@ fn bench_zk<
         u32,
         ChunkedWitnessCfg,
         usize,
-    ) -> (RealAkitaCompletionHarness<S, W, A>, u32),
+    ) -> (RealAkitaCompletionHarness<A>, u32),
 ) where
     P: AkitaZkProfile<Field = B, ExtField = E>,
     Cfg: CommitmentConfig<Field = B, ExtField = E>,
-    S: CommitmentConfig<Field = B, ExtField = E>,
-    W: CommitmentConfig<Field = B, ExtField = E>,
     A: CommitmentConfig<Field = B, ExtField = E>,
     B: jolt_field::Field
         + CanonicalEncoding
@@ -798,6 +773,13 @@ fn bench_zk<
         "  Whiteout setup={required}, offload={}",
         A::recursive_setup_planning()
     );
+    println!(
+        "LAYOUT {num_vars} {cut_level} {alpha} {ring_dim} {pad_rank} {} {} {l_box}",
+        wit_layout.n_z, wit_layout.n_aux
+    );
+    if std::env::var_os("AKITA_LAYOUT_ONLY").is_some() {
+        return;
+    }
     let (completion, response_bits) = completion(nu_z, nu_aux, l_box, chunking, required);
     if levels::enabled() {
         use akita_types::ImageCompression;
@@ -816,7 +798,7 @@ fn bench_zk<
                 .schedule(),
         );
     }
-    let comp_prover_pcs = completion.prover_pcs();
+    let comp_prover_pcs = levels::Timed(completion.prover_pcs());
     let comp_verifier_pcs = completion.verifier_pcs();
 
     let zk_setup_p = ProfileSetup::<B, E, _, D, D1, D2, N, NS>::new(
@@ -1097,8 +1079,6 @@ fn bench_q64_spans() {
         Q64Ext2Profile,
         BenchZkDense64,
         _,
-        CompletionFp64Z26,
-        CompletionFp64Z26,
         CompletionFp64Aux2,
         64,
         64,
@@ -1122,7 +1102,7 @@ fn bench_q64_spans() {
             let cat_z = plan_z_catalog::<CompletionFp64Z26>(nu_z, chunking);
             let cat_aux = plan_aux_catalog(nu_z, nu_aux, chunking, &cat_z);
             (
-                RealAkitaCompletionHarness::new(nu_z, nu_aux, ResponseCatalog::Z30(cat_z), cat_aux),
+                RealAkitaCompletionHarness::new(nu_z, nu_aux, cat_z, cat_aux),
                 26,
             )
         },
@@ -1141,6 +1121,11 @@ pub(crate) fn run_benchmark() {
         .spawn(|| {
             if std::env::var_os("AKITA_JOLT_SHAPE").is_some() {
                 levels::jolt();
+                return;
+            }
+            if let Ok(case) = std::env::var("AKITA_WIDTH_CASE") {
+                let [vars, cut, alpha, d] = levels::shape(&case);
+                bench_case::<CompletionAux2>(vars, 2, cut as u32, alpha as u32, d, false);
                 return;
             }
             let profile_spans = std::env::var("AKITA_ZK_BENCH_SPANS").as_deref() == Ok("1");

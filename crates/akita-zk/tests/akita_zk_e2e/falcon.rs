@@ -400,7 +400,6 @@ fn falcon_q64_four_group_roundtrip() {
     use akita_cpu_backend::custom_source::SignedBlockPoly;
     use akita_params::PrecommittedGroupProfiles;
     use akita_zk::{CompletionFp64Aux2, CompletionFp64Z26};
-    use completion_fixture::ResponseCatalog;
 
     run_on_large_stack(|| {
         let vars = SMALL_FALCON_512;
@@ -544,12 +543,7 @@ fn falcon_q64_four_group_roundtrip() {
         let z = plan_z_catalog::<CompletionFp64Z26>(nu_z, CHUNKING);
         let aux =
             plan_aux_catalog::<CompletionFp64Z26, CompletionFp64Aux2>(nu_z, nu_aux, CHUNKING, &z);
-        let completion = RealAkitaCompletionHarness::<CompletionFp64Z26, CompletionFp64Z26, _>::new(
-            nu_z,
-            nu_aux,
-            ResponseCatalog::Z30(z),
-            aux,
-        );
+        let completion = RealAkitaCompletionHarness::new(nu_z, nu_aux, z, aux);
 
         let prover_setup = AkitaZkSetup::<Q64Ext2Profile, _>::new_verifier_only(
             seed.clone(),
