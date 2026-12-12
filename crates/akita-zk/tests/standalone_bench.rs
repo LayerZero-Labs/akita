@@ -1,18 +1,28 @@
-//! Standalone Clear Akita vs Akita ZK Polynomial Opening Benchmark (`#[ignore]`).
+//! Run with `cargo run --release -p akita-zk --example standalone_bench`.
 //!
-//! Run in release mode:
-//! ```bash
-//! cargo test -p akita-zk --test standalone_bench --release -- --ignored --nocapture
-//! ```
+//! All clocks measure elapsed wall time (Instant), including waits. No timer
+//! measures CPU time. Clear prove and verify are whole calls. Setup is separate.
+//! Each prover and each verifier pool warms up once outside the sample set.
+//! Size and verification use the first measured proof.
 //!
-//! Measures real Clear Akita (`OneHot`) vs Akita ZK (`TestZkOneHot` +
-//! `TwoLevelBinaryCompression` + `AkitaZkBackend` + real clear Akita
-//! multi-group completion):
-//! - Proof size in bytes (Clear vs Akita ZK with component breakdown),
-//! - Prover wall time (with per-stage breakdown: pad commit, masked prefix,
-//!   Σ-protocol + attempts, completion root commit, projection, product sumcheck,
-//!   linear weights, fused sumcheck, clear Akita opening),
-//! - Single-threaded verifier wall time for both proofs and parallel Akita ZK verification.
+//! StandaloneZkOpeningTimingsNs and AkitaZkProveTimingsNs partition the timed
+//! work into disjoint pad_commit, masked_prefix, sigma and six completion
+//! phases (commit, projection, product_sumcheck, linear_weights, fused_sumcheck,
+//! akita_opening). Inside sigma, coins, cdt and exp sum elapsed intervals over
+//! sampler workers. Map and quadratic can run concurrently. Bin, commit and
+//! response run sequentially. These diagnostics accumulate across attempts.
+//!
+//! AkitaZkVerifyTimingsNs has disjoint pad_check, masked_prefix and five tail
+//! phases (sigma_verify, projection, product_sumcheck, fused_sumcheck and
+//! completion_opening). Matrix_scan and pad_adjoint_eval are separate parts
+//! of fused_sumcheck. The tail subtotal excludes gaps between its timers.
+//!
+//! Only disjoint phases enter the sum. Compute sums and residuals per call
+//! before summarizing, since minima and medians need not add. Unattributed
+//! time includes masking, transcript work and other gaps outside timers.
+//! BENCH_JSON reports milliseconds as [min, median] pairs. Optional span
+//! profiles are separate traced runs. Inclusive spans contain their children,
+//! self times exclude same-thread children and worker times can overlap.
 
 use std::{sync::Arc, time::Instant};
 
@@ -36,7 +46,7 @@ use akita_types::{
 use akita_verifier::{AkitaVerifier, SetupMode, SetupPolicy};
 use akita_zk::backend::{
     measure_verification, prove_standalone_zk_opening, verify_standalone_zk_opening,
-    AkitaZkVerifyTimingsNs, StandaloneZkOpeningProof,
+    AkitaZkVerifyTimingsNs, StandaloneZkOpeningProof, StandaloneZkOpeningTimingsNs,
 };
 use akita_zk::completion::{
     AkitaCompletionCommitment, AkitaCompletionProof, CompletionAux2, CompletionFp64Aux2,
@@ -187,36 +197,119 @@ fn min_median(durations: impl Iterator<Item = f64>) -> (f64, f64) {
     )
 }
 
-fn report_verification(threads: usize, samples: &[(f64, AkitaZkVerifyTimingsNs)]) {
-    let (min, median) = min_median(samples.iter().map(|sample| sample.0));
-    println!("    ZK verify ({threads}T) min/median: {min:.2}/{median:.2} ms");
-    let (min, median) = min_median(samples.iter().map(|(_, t)| {
-        (t.sigma_verify
-            + t.projection
-            + t.product_sumcheck
-            + t.fused_sumcheck
-            + t.completion_opening) as f64
-            / 1e6
-    }));
-    println!("    ZK tail verify ({threads}T) min/median: {min:.3}/{median:.3} ms");
-    type Phase = (&'static str, fn(&AkitaZkVerifyTimingsNs) -> u64);
-    let phases: [Phase; 9] = [
-        ("pad_check", |t| t.pad_check),
-        ("masked_prefix", |t| t.masked_prefix),
-        ("sigma_verify", |t| t.sigma_verify),
-        ("projection", |t| t.projection),
-        ("product_sumcheck", |t| t.product_sumcheck),
-        ("fused_sumcheck", |t| t.fused_sumcheck),
-        ("matrix_scan", |t| t.matrix_scan),
-        ("pad_adjoint_eval", |t| t.pad_adjoint_eval),
-        ("completion_opening", |t| t.completion_opening),
-    ];
-    print!("    Verifier phases ({threads}T min/median ms)");
-    for (name, phase) in phases {
-        let (min, median) = min_median(samples.iter().map(|sample| phase(&sample.1) as f64 / 1e6));
-        print!(" | {name}={min:.3}/{median:.3}");
+type Phase<T> = (&'static str, fn(&T) -> u64);
+
+// The crate has no JSON writer. Keys are fixed ASCII identifiers and all
+// values are numeric, arrays of numbers or objects built here.
+fn report_phases<T>(samples: &[(f64, T)], phases: &[Phase<T>]) -> String {
+    let mut fields = Vec::new();
+    for &(name, read) in phases {
+        let (min, median) = min_median(samples.iter().map(|(_, t)| read(t) as f64 / 1e6));
+        print!(" {name}={min:.3}/{median:.3}");
+        fields.push(format!(r#""{name}":[{min},{median}]"#));
     }
     println!();
+    format!("{{{}}}", fields.join(","))
+}
+
+fn report_wall<T>(label: &str, samples: &[(f64, T)], phases: &[Phase<T>]) -> String {
+    let sums = samples
+        .iter()
+        .map(|(_, t)| phases.iter().map(|(_, read)| read(t)).sum::<u64>() as f64 / 1e6);
+    let (min, med) = min_median(samples.iter().map(|s| s.0));
+    let (sum, sum_med) = min_median(sums.clone());
+    let (gap, gap_med) = min_median(samples.iter().zip(sums).map(|((wall, _), sum)| {
+        assert!(sum <= *wall, "phase sum exceeds {label} wall time");
+        wall - sum
+    }));
+    println!("    {label} wall (min/median ms) = {min:.3}/{med:.3}");
+    println!("      sum of disjoint phases vs total = {sum:.3}/{sum_med:.3} vs {min:.3}/{med:.3}, unattributed = {gap:.3}/{gap_med:.3}");
+    print!("      disjoint phases:");
+    let phases = report_phases(samples, phases);
+    format!(
+        r#""wall":[{min},{med}],"sum":[{sum},{sum_med}],"unattributed":[{gap},{gap_med}],"phases":{phases}"#
+    )
+}
+
+fn report_prover(samples: &[(f64, StandaloneZkOpeningTimingsNs)]) -> String {
+    let wall = report_wall(
+        "ZK prove",
+        samples,
+        &[
+            ("pad_commit", |t| t.pad_commit_ns),
+            ("masked_prefix", |t| t.masked_prefix_ns),
+            ("sigma", |t| t.akita_zk.sigma_ns),
+            ("completion_commit", |t| t.akita_zk.completion.commit_ns),
+            ("projection", |t| t.akita_zk.completion.projection_ns),
+            ("product_sumcheck", |t| {
+                t.akita_zk.completion.product_sumcheck_ns
+            }),
+            ("linear_weights", |t| {
+                t.akita_zk.completion.linear_weights_ns
+            }),
+            ("fused_sumcheck", |t| {
+                t.akita_zk.completion.fused_sumcheck_ns
+            }),
+            ("akita_opening", |t| t.akita_zk.completion.akita_opening_ns),
+        ],
+    );
+    print!("        inside sigma (map and quadratic may overlap):");
+    let sigma = report_phases(
+        samples,
+        &[
+            ("map", |t| t.akita_zk.sigma.map_ns),
+            ("quadratic", |t| t.akita_zk.sigma.quadratic_ns),
+            ("bin", |t| t.akita_zk.sigma.bin_ns),
+            ("commit", |t| t.akita_zk.sigma.commit_ns),
+            ("response", |t| t.akita_zk.sigma.response_ns),
+        ],
+    );
+    print!("        inside sigma (summed worker wall ms):");
+    let sampler = report_phases(
+        samples,
+        &[
+            ("coins", |t| t.akita_zk.sigma.coins_ns),
+            ("cdt", |t| t.akita_zk.sigma.cdt_ns),
+            ("exp", |t| t.akita_zk.sigma.exp_ns),
+        ],
+    );
+    format!(r#"{{{wall},"sigma_detail":{sigma},"sampler_worker_sum":{sampler}}}"#)
+}
+
+fn report_verification(threads: usize, samples: &[(f64, AkitaZkVerifyTimingsNs)]) -> String {
+    let wall = report_wall(
+        &format!("ZK verify ({threads}T)"),
+        samples,
+        &[
+            ("pad_check", |t| t.pad_check),
+            ("masked_prefix", |t| t.masked_prefix),
+            ("sigma_verify", |t| t.sigma_verify),
+            ("projection", |t| t.projection),
+            ("product_sumcheck", |t| t.product_sumcheck),
+            ("fused_sumcheck", |t| t.fused_sumcheck),
+            ("completion_opening", |t| t.completion_opening),
+        ],
+    );
+    print!("        inside fused_sumcheck:");
+    let fused = report_phases(
+        samples,
+        &[
+            ("matrix_scan", |t| t.matrix_scan),
+            ("pad_adjoint_eval", |t| t.pad_adjoint_eval),
+        ],
+    );
+    print!("        subtotal from sigma_verify through completion_opening:");
+    let tail = report_phases(
+        samples,
+        &[("tail", |t| {
+            t.sigma_verify
+                + t.projection
+                + t.product_sumcheck
+                + t.fused_sumcheck
+                + t.completion_opening
+        })],
+    );
+    format!(r#"{{"threads":{threads},{wall},"fused_detail":{fused},"subtotal":{tail}}}"#)
 }
 
 #[cfg(feature = "parallel")]
@@ -298,35 +391,43 @@ fn bench_case<A: CommitmentConfig<Field = F, ExtField = F>>(
             GroupContext::scheduler_without_precommitted_groups(),
         )
         .unwrap();
-    let clear_opening = SelectedProverOpeningData::from_committed_claims::<OneHot>(
-        OpeningClaims::from_groups(vec![PolynomialGroupClaims::new(
-            point.clone(),
-            evaluations.clone(),
-            clear_commit.committed_group.clone(),
-        )
-        .unwrap()])
-        .unwrap(),
-        vec![clear_commit.private_handle],
-        &clear_catalog,
-    )
-    .unwrap();
-    let clear_selection = clear_opening.selection();
     let clear_verifier = clear_scheme
         .verifier(clear_scheme.setup_verifier(&clear_setup).unwrap())
         .unwrap();
 
-    let t_clear_p = Instant::now();
-    let clear_proof = clear_scheme
-        .batched_prove(
-            &clear_setup,
-            clear_opening,
-            &clear_backend,
-            domain,
-            BasisMode::Lagrange,
+    let prove_clear = |measure: bool| {
+        let clear_opening = SelectedProverOpeningData::from_committed_claims::<OneHot>(
+            OpeningClaims::from_groups(vec![PolynomialGroupClaims::new(
+                point.clone(),
+                evaluations.clone(),
+                clear_commit.committed_group.clone(),
+            )
+            .unwrap()])
+            .unwrap(),
+            vec![clear_commit.private_handle.clone()],
+            &clear_catalog,
         )
-        .expect("clear batched_prove");
-    let clear_prove_ms = t_clear_p.elapsed().as_secs_f64() * 1e3;
+        .unwrap();
+        let selection = clear_opening.selection();
+        let t_clear_p = measure.then(Instant::now);
+        let clear_proof = clear_scheme
+            .batched_prove(
+                &clear_setup,
+                clear_opening,
+                &clear_backend,
+                domain,
+                BasisMode::Lagrange,
+            )
+            .expect("clear batched_prove");
+        let clear_prove_ms = t_clear_p.map_or(0.0, |start| start.elapsed().as_secs_f64() * 1e3);
 
+        (clear_proof, selection, clear_prove_ms)
+    };
+    drop(prove_clear(false));
+    let (clear_proof, clear_selection, first_ms) = prove_clear(true);
+    let prove_reps = repetitions("AKITA_ZK_BENCH_PROVE_REPS", 3);
+    let (p_min, p_med) =
+        min_median(std::iter::once(first_ms).chain((1..prove_reps).map(|_| prove_clear(true).2)));
     let verify_clear = || {
         let statement = GroupBatchStatement::new(
             clear_selection,
@@ -362,8 +463,12 @@ fn bench_case<A: CommitmentConfig<Field = F, ExtField = F>>(
 
     println!("\n=== Standalone Akita Clear vs Akita ZK (num_vars={num_vars}, num_polys={num_polys}, cut={cut_level}, d={ring_dim}, alpha={alpha}) ===");
     println!(
-        "  Clear Akita : proof = {:>7} B ({:.2} KiB) | prove = {:>8.2} ms | verify (1T) min/median = {clear_min:.2}/{clear_median:.2} ms",
-        clear_proof.len(), clear_proof.len() as f64 / 1024.0, clear_prove_ms,
+        "  Clear Akita : proof = {:>7} B ({:.2} KiB) | prove min/median = {p_min:.2}/{p_med:.2} ms | verify (1T) min/median = {clear_min:.2}/{clear_median:.2} ms",
+        clear_proof.len(), clear_proof.len() as f64 / 1024.0,
+    );
+    let clear_bytes = clear_proof.len();
+    let clear = format!(
+        r#"{{"proof_bytes":{clear_bytes},"prove_ms":[{p_min},{p_med}],"verify_1t_ms":[{clear_min},{clear_median}]}}"#
     );
     drop((
         clear_setup,
@@ -401,6 +506,7 @@ fn bench_case<A: CommitmentConfig<Field = F, ExtField = F>>(
             ring_dim,
             pad_rank: if ring_dim == 512 { 2 } else { 3 },
         },
+        Some(clear),
         profile_spans,
         |nu_z, nu_aux, l_box, chunking, required| {
             let (cat_z, cat_aux, bits): (ResponseCatalog, _, _) =
@@ -453,6 +559,7 @@ fn bench_zk<
     point: Vec<E>,
     evaluations: Vec<E>,
     params: BenchParameters,
+    clear: Option<String>,
     profile_spans: bool,
     completion: impl FnOnce(
         usize,
@@ -703,11 +810,11 @@ fn bench_zk<
     let tail_setup_ms = setup_start.elapsed().as_secs_f64() * 1e3;
 
     akita_zk::prepare_prover(&zk_setup_p);
-    let prove = |seed| {
+    let prove = |seed, measure: bool| {
         let opening = make_zk_opening();
         let statement = make_zk_stmt();
         let mut rng = ChaCha20Rng::from_seed([seed; 32]);
-        let start = Instant::now();
+        let start = measure.then(Instant::now);
         let (proof, timings) = prove_standalone_zk_opening::<Cfg, _, _, _, _, _, _, _, _>(
             domain,
             zk_setup.expanded.descriptor(),
@@ -724,22 +831,25 @@ fn bench_zk<
             &mut rng,
         )
         .expect("ZK prove");
-        (proof, timings, start.elapsed().as_secs_f64() * 1e3)
+        (
+            proof,
+            timings,
+            start.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1e3),
+        )
     };
     let seed = if P::EXT_DEGREE == 2 { 0x64u8 } else { 0xa4u8 };
-    let (zk_proof, timings, zk_prove_ms) = prove(seed);
-    let mut attempts = vec![timings.akita_zk.sigma_attempts];
-    let mut prove_samples = vec![zk_prove_ms];
-    let mut opening_samples = vec![timings.akita_zk.completion.akita_opening_ns];
+    drop(prove(seed.wrapping_sub(1), false));
+    let (zk_proof, timings, wall) = prove(seed, true);
+    let mut prove_samples = Vec::with_capacity(prove_reps);
+    prove_samples.push((wall, timings));
     for rep in 1..prove_reps {
-        let (_, sample, total) = prove(seed.wrapping_add(rep as u8));
-        attempts.push(sample.akita_zk.sigma_attempts);
-        prove_samples.push(total);
-        opening_samples.push(sample.akita_zk.completion.akita_opening_ns);
+        let (_, timings, wall) = prove(seed.wrapping_add(rep as u8), true);
+        prove_samples.push((wall, timings));
     }
-    let (_, prove_median) = min_median(prove_samples.into_iter());
-    let (_, opening_median) = min_median(opening_samples.into_iter().map(|ns| ns as f64 / 1e6));
-    println!("    Prover medians ({prove_reps} proofs) total={prove_median:.3} ms opening={opening_median:.3} ms");
+    let attempts: Vec<_> = prove_samples
+        .iter()
+        .map(|(_, t)| t.akita_zk.sigma_attempts)
+        .collect();
 
     let verify_zk = || {
         let statement = make_zk_stmt();
@@ -795,40 +905,43 @@ fn bench_zk<
         pad_layout.num_pads,
         pad_layout.operand_pads.len(),
     );
-    println!(
-        "  Akita ZK : proof = {:>7} B ({:.2} KiB) | prove = {:>8.2} ms",
-        zk_total_b,
-        zk_total_b as f64 / 1024.0,
-        zk_prove_ms,
-    );
-    report_verification(1, &verify_samples_1);
+    println!("  Akita ZK : proof = {zk_total_b:>7} B ({:.2} KiB) | prove reps={prove_reps}, verify reps={verify_reps}", zk_total_b as f64 / 1024.0);
+    let prover = report_prover(&prove_samples);
+    let verify = report_verification(1, &verify_samples_1);
     #[cfg(feature = "parallel")]
-    report_verification(FULL_POOL_THREADS, &verify_samples_full);
+    let verify = format!(
+        "{verify},{}",
+        report_verification(FULL_POOL_THREADS, &verify_samples_full)
+    );
     println!("    Completion response: signed {response_bits} bits, L_box={l_box}");
     println!("    Sigma attempts: expected {expected_attempts:.3}, observed {attempts:?}");
     println!("    Verifier-only tail setup: {tail_setup_ms:.2} ms");
-    let sigma = timings.akita_zk.sigma;
-    println!("    Sigma subphases (ms, sampler phases summed across workers): coins={:.2} | cdt={:.2} | exp={:.2} | map={:.2} | quadratic={:.2} | bin={:.2} | commit={:.2} | response={:.2}",
-        sigma.coins_ns as f64 / 1e6, sigma.cdt_ns as f64 / 1e6, sigma.exp_ns as f64 / 1e6,
-        sigma.map_ns as f64 / 1e6, sigma.quadratic_ns as f64 / 1e6, sigma.bin_ns as f64 / 1e6,
-        sigma.commit_ns as f64 / 1e6, sigma.response_ns as f64 / 1e6,
-    );
     println!(
         "    ZK proof breakdown : pad_cm+masked={} B, prefix_narg={} B, sigma={} B, proj+sumchecks={} B, completion_akita={} B",
         pad_b, prefix_b, sigma_b, proj_sc_b, comp_akita_b
     );
+    let clear = clear.as_deref().unwrap_or("null");
+    let n_z = wit_layout.n_z;
+    let n_aux = wit_layout.n_aux;
+    let pads = pad_layout.num_pads;
+    let const_ops = pad_layout.operand_pads.len();
+    let config = format!(
+        r#""num_vars":{num_vars},"num_polys":{num_polys},"cut":{cut_level},"ring_dim":{ring_dim},"alpha":{alpha},"pad_rank":{pad_rank},"field_bits":{D}"#
+    );
+    let witness = format!(
+        r#""w_k":{w_k_len},"n_z":{n_z},"nu_z":{nu_z},"n_aux":{n_aux},"nu_aux":{nu_aux},"pads":{pads},"const_ops":{const_ops}"#
+    );
+    let components = format!(
+        r#"{{"pad_masked":{pad_b},"prefix":{prefix_b},"sigma":{sigma_b},"projection_sumchecks":{proj_sc_b},"completion":{comp_akita_b}}}"#
+    );
+    let proof = format!(
+        r#""response_bits":{response_bits},"l_box":{l_box},"proof_bytes":{zk_total_b},"components_bytes":{components}"#
+    );
+    let repetitions = format!(
+        r#""prove_reps":{prove_reps},"verify_reps":{verify_reps},"sigma_attempts":{attempts:?},"expected_attempts":{expected_attempts}"#
+    );
     println!(
-        "    ZK prover stages   : pad_commit={:.2} ms | masked_prefix={:.2} ms | sigma ({} att)={:.2} ms | comp_commit={:.2} ms | proj={:.2} ms | prod_sc={:.2} ms | lin_w={:.2} ms | fused_sc={:.2} ms | akita_open={:.2} ms",
-        timings.pad_commit_ns as f64 / 1e6,
-        timings.masked_prefix_ns as f64 / 1e6,
-        timings.akita_zk.sigma_attempts,
-        timings.akita_zk.sigma_ns as f64 / 1e6,
-        timings.akita_zk.completion.commit_ns as f64 / 1e6,
-        timings.akita_zk.completion.projection_ns as f64 / 1e6,
-        timings.akita_zk.completion.product_sumcheck_ns as f64 / 1e6,
-        timings.akita_zk.completion.linear_weights_ns as f64 / 1e6,
-        timings.akita_zk.completion.fused_sumcheck_ns as f64 / 1e6,
-        timings.akita_zk.completion.akita_opening_ns as f64 / 1e6,
+        r#"BENCH_JSON {{{config},{witness},{proof},{repetitions},"clear":{clear},"tail_setup_ms":{tail_setup_ms},"prove_ms":{prover},"verify_ms":[{verify}]}}"#
     );
     if profile_spans {
         span_profile::report::<P>(1, &verify_samples_1, verify_zk);
@@ -880,6 +993,7 @@ fn bench_q64_spans() {
         point,
         vec![evaluation],
         params,
+        None,
         true,
         |nu_z, nu_aux, l_box, chunking, _| {
             let response_max = CompletionFp64Z26::committed_source_contract()
