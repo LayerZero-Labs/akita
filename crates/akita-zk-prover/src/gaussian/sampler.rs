@@ -1,5 +1,5 @@
-use super::cdt::{CdtKernel, CdtTable, CdtView};
-use super::cdt_tables::{CDF_155, CDF_310, CDF_440, CDF_620};
+use super::cdt::{CdtKernel, CdtView};
+use super::cdt_tables::PROPOSALS;
 use super::exp_ct::{ber_exp_fast, ber_exp_packed};
 use super::fixed::{divide_pow2, mul, select, sub, Dyadic, ExactInvTwoSigmaSq, U256};
 use super::*;
@@ -35,16 +35,13 @@ impl SamplerScratch {
     }
 }
 
-pub(super) static TABLE_155: CdtTable<25> = CdtTable::new(CDF_155);
-pub(super) static TABLE_310: CdtTable<50> = CdtTable::new(CDF_310);
-pub(super) static TABLE_440: CdtTable<71> = CdtTable::new(CDF_440);
-pub(super) static TABLE_620: CdtTable<100> = CdtTable::new(CDF_620);
-
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct SamplerTimings {
     pub coins_ns: u64,
     pub cdt_ns: u64,
     pub exp_ns: u64,
+    #[cfg(test)]
+    pub trials: usize,
 }
 
 impl SamplerTimings {
@@ -53,6 +50,8 @@ impl SamplerTimings {
             coins_ns: self.coins_ns + next.coins_ns,
             cdt_ns: self.cdt_ns + next.cdt_ns,
             exp_ns: self.exp_ns + next.exp_ns,
+            #[cfg(test)]
+            trials: self.trials + next.trials,
         }
     }
 }
@@ -62,6 +61,7 @@ pub(crate) struct SamplerPlan {
     pub shift_m: u32,
     table: CdtView,
     cdt: CdtKernel,
+    positive_offset: u32,
     pub inv_base: U256,
     pub inv_prop: U256,
 }
@@ -80,26 +80,26 @@ impl SamplerPlan {
             shift_m += 1;
         }
         let inv_base = ExactInvTwoSigmaSq::from_f64(sigma)?.base_q256(shift_m);
-        let (table, inv_prop) = if sigma.to_bits() == BASE_SIGMA_155.to_bits() {
-            (TABLE_155.view(), inv_base)
+        // Public exact comparisons keep the proposal at least as wide as
+        // the target, even for a binary64 just above a decimal boundary.
+        let &(width, table) = PROPOSALS
+            .iter()
+            .find(|&&(width, _)| sigma == BASE_SIGMA_155 || !base.cmp_hundredths(width).is_gt())
+            .expect("proposal grid covers the reduced width");
+        let inv_prop = if width == 155 {
+            inv_base
         } else {
-            let (width, table) = if !base.cmp_hundredths(310).is_gt() {
-                (310u128, TABLE_310.view())
-            } else if !base.cmp_hundredths(440).is_gt() {
-                (440, TABLE_440.view())
-            } else {
-                (620, TABLE_620.view())
-            };
-            (
-                table,
-                divide_pow2(10000, 2 * width * width, 256).expect("proposal reciprocal fits Q256"),
-            )
+            divide_pow2(10000, 2 * u128::from(width).pow(2), 256)
+                .expect("proposal reciprocal fits Q256")
         };
+        let positive_offset = u32::from(width > 310);
+        debug_assert!(positive_offset == 1 || shift_m == 0);
         debug_assert_eq!(sub(inv_base, inv_prop).1, 0);
         Ok(Self {
             shift_m,
             table,
             cdt: CdtKernel::detect(),
+            positive_offset,
             inv_base,
             inv_prop,
         })
@@ -111,11 +111,16 @@ impl SamplerPlan {
         let u = (bits >> 1) & ((1u32 << m) - 1);
         let b = bits & 1;
         let c_q32 = u64::from(u) << (32 - m);
-        let k_out = ((0i32.wrapping_sub(b as i32)) & (2 * k as i32)) - k as i32 + b as i32;
+        // At small widths the CDT samples |D_prop|. Both signs of zero
+        // map to zero and the target distance is k for either sign.
+        // With cosets the two branches cover -k*S-u and (k+1)*S-u
+        // exactly once each, for S=2^m and u in 0..S.
+        let k_out = ((0i32.wrapping_sub(b as i32)) & (2 * k as i32)) - k as i32
+            + (b & self.positive_offset) as i32;
 
         let b_mask = 0u64.wrapping_sub(u64::from(b));
-        let one_minus_c = (1u64 << 32) - c_q32;
-        let frac_q32 = c_q32 ^ ((c_q32 ^ one_minus_c) & b_mask);
+        let positive_frac = (u64::from(self.positive_offset) << 32) - c_q32;
+        let frac_q32 = c_q32 ^ ((c_q32 ^ positive_frac) & b_mask);
         let dist_q32 = (u64::from(k) << 32) + frac_q32;
         let dist_sq = u128::from(dist_q32) * u128::from(dist_q32);
 
@@ -139,6 +144,10 @@ impl SamplerPlan {
         let mut timings = SamplerTimings::default();
         while !chunk.is_empty() {
             let n = chunk.len();
+            #[cfg(test)]
+            {
+                timings.trials += n;
+            }
             let start = Instant::now();
             let coins = &mut scratch.coins[..n * FAST_COIN_BYTES + RESERVE_BYTES];
             rng.fill_bytes(coins);
@@ -343,12 +352,14 @@ mod tests {
         }
 
         let mut seeds = ChaCha20Rng::from_seed([0x5c; 32]);
-        // Exercise all four CDT tables as well as a wide coset scale.
-        // This checks 64 full chunks (1,048,576 returned coordinates).
+        // Keep the original 64 seeded chunks and cover every new table.
         let sigmas = [BASE_SIGMA_155, 2.25, 4.0, 5.5, MAX_GAUSSIAN_SIGMA];
+        let midpoints = PROPOSALS
+            .windows(2)
+            .map(|w| (w[0].0 + w[1].0) as f64 / 200.0);
         let mut scratch = SamplerScratch::new(SAMPLE_CHUNK_LEN);
-        for i in 0..64 {
-            let plan = SamplerPlan::for_sigma(sigmas[i % sigmas.len()]).unwrap();
+        for sigma in sigmas.into_iter().cycle().take(64).chain(midpoints) {
+            let plan = SamplerPlan::for_sigma(sigma).unwrap();
             let mut seed = [0; 32];
             seeds.fill_bytes(&mut seed);
             let mut sampled = vec![0; SAMPLE_CHUNK_LEN];
