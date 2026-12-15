@@ -1218,3 +1218,176 @@ fn whiteout_tail_seeded_byte_gate() {
         assert_eq!(first.0, expected.trim(), "prover tail bytes changed");
     }
 }
+
+/// One seeded sigma proof and completion on the residual branch (mixed
+/// residual and pad ring dimensions), verified and then digested whole. Same
+/// layout and parameters as
+/// `verify_completion_with_mixed_residual_and_pad_ring_dimensions`.
+/// Returns the full digest, the wire digest, the digested byte count and the
+/// attempt count.
+fn whiteout_tail_residual_gate_run(seed: [u8; 32]) -> (String, String, usize, usize) {
+    use akita_types::AkitaExpandedSetup;
+    use akita_zk::{required_zk_shared_matrix_elements, PadCommitmentParams, ResidualWitness};
+    use zeroize::Zeroizing;
+
+    const DOMAIN: &[u8] = b"akita-zk-whiteout-tail-residual-gate";
+
+    let geometry = multiblock_residual_geometry(256, 16, Q128Profile::MODULUS_PROFILE);
+    let pads = PadLayout::new(1, 0).unwrap();
+    let params = PadCommitmentParams::new(
+        akita_params::SisModulusProfileId::Q128Offset6A23801F,
+        128,
+        2,
+        &pads,
+    )
+    .unwrap();
+    let first_msg_len = SigmaWitnessLayout::required_v_len(Some(&geometry), &params).unwrap();
+    let required =
+        required_zk_shared_matrix_elements(Some(&geometry), &params, first_msg_len).unwrap();
+    let expanded =
+        Arc::new(AkitaExpandedSetup::derive_stream([0x68; 32].into(), required).unwrap());
+    let residual = ResidualCommitmentSetup::new(geometry, Arc::clone(&expanded), 1024).unwrap();
+    let pad = PadCommitmentSetup::from_expanded(Arc::clone(&expanded), params, Vec::new()).unwrap();
+    let first = FirstMessageCommitSetup::<_, 128, 32, 16, 6, FIRST_MSG_SLICES>::from_expanded(
+        expanded,
+        first_msg_len,
+    )
+    .unwrap();
+    let layout = SigmaWitnessLayout::compute(Some(&residual), &pad, &first).unwrap();
+    println!(
+        "WHITEOUT_TAIL_RESIDUAL_GATE sizes n_z={} n_aux={} pad_len={}",
+        layout.n_z, layout.n_aux, layout.pad_len,
+    );
+
+    let compression = residual.u_res_compression();
+    let residual_cm = ResidualCommitment {
+        cm_u_res: vec![F::zero(); COMPRESSION_D2],
+        eval_point_htl: vec![F::from_u64(7); 10],
+    };
+    let residual_witness = ResidualWitness {
+        w_k: Zeroizing::new(vec![0; residual.w_k_len()]),
+        t_hat_res: Zeroizing::new(vec![0; residual.t_hat_res_len()]),
+        r_res: Zeroizing::new(vec![0; residual.r_res_len()]),
+        u_res_raw: vec![F::zero(); residual.outer_rank() * residual.ring_dim()],
+        u_res_compression_witness: Zeroizing::new(vec![
+            0;
+            compression.xi1_len()
+                + compression.xi2_len()
+        ]),
+    };
+
+    let mut rng = ChaCha20Rng::from_seed(seed);
+    let mut p_tr = new_prover_channel(DOMAIN);
+    let (committed, pad_cm) = commit_pads(&pad, &pads, &mut p_tr, &mut rng).unwrap();
+    let mut relation = ResidualRelation::new(pads.clone(), 1);
+    relation
+        .affine
+        .push(AffineRow::masked(committed.pads()[0], PadIndex(0)));
+    let sigma_params = SigmaParams::from_bounds::<Q128Profile>(
+        layout.n_priv,
+        layout.n_priv as u128 * 64,
+        0,
+        0,
+        16.0,
+    )
+    .unwrap();
+    let sigma_out = prove_sigma(
+        &relation,
+        &pad,
+        committed.opening(),
+        Some(&residual),
+        Some(&residual_cm),
+        Some(&residual_witness),
+        &first,
+        &layout,
+        &sigma_params,
+        &mut p_tr,
+        &mut rng,
+    )
+    .expect("sigma prove");
+    let (comp_proof, _timings) = prove_completion(
+        &sigma_out,
+        &pad,
+        &pad_cm.payload,
+        Some(&residual),
+        Some(&residual_cm),
+        &first,
+        &layout,
+        &sigma_params,
+        &DirectUnitPcs,
+        &mut p_tr,
+    )
+    .expect("completion prove");
+
+    // A digest of a proof the verifier rejects would gate nothing.
+    let mut v_tr = new_verifier_channel(DOMAIN, p_tr.narg_string());
+    receive_pad_commitment(&pad, &pads, pad_cm.clone(), &mut v_tr).unwrap();
+    let v_sigma = verify_sigma_transcript(&relation, &pad, true, &sigma_out.message, &mut v_tr)
+        .expect("sigma verify");
+    verify_completion(
+        &v_sigma.quadratic,
+        &v_sigma.challenge,
+        &sigma_out.message.cm_t_fm,
+        &pad,
+        &pad_cm.payload,
+        Some(&residual),
+        Some(&residual_cm),
+        &first,
+        &layout,
+        &sigma_params,
+        &DirectUnitPcs,
+        &comp_proof,
+        &mut v_tr,
+    )
+    .expect("completion verify");
+
+    let narg = p_tr.narg_string();
+    let message = format!("{:?}", sigma_out.message);
+    let theta = format!("{:?}", sigma_out.theta);
+    let first_msg = format!("{:?}", sigma_out.first_msg);
+    let completion = format!("{comp_proof:?}");
+    let full = whiteout_tail_gate_hex(&[
+        narg,
+        message.as_bytes(),
+        theta.as_bytes(),
+        first_msg.as_bytes(),
+        completion.as_bytes(),
+    ]);
+    let z_bytes: Vec<u8> = comp_proof
+        .opening_proof
+        .z
+        .iter()
+        .flat_map(|v| v.to_le_bytes())
+        .collect();
+    let aux_bytes: Vec<u8> = comp_proof
+        .opening_proof
+        .aux
+        .iter()
+        .map(|&v| v as u8)
+        .collect();
+    let wire = whiteout_tail_gate_hex(&[narg, &z_bytes, &aux_bytes]);
+    let digested = narg.len() + message.len() + theta.len() + first_msg.len() + completion.len();
+    (full, wire, digested, sigma_out.attempts_used)
+}
+
+/// Byte gate for the residual branch of the default tail. Run it on the base
+/// tree and on the patched tree with the same `RAYON_NUM_THREADS` and compare
+/// the printed line; with `WHITEOUT_TAIL_RESIDUAL_GATE_DIGEST` set it asserts
+/// the digest.
+#[test]
+fn whiteout_tail_residual_seeded_byte_gate() {
+    let first = whiteout_tail_residual_gate_run([0x69u8; 32]);
+    let second = whiteout_tail_residual_gate_run([0x69u8; 32]);
+    assert_eq!(first, second, "same seed must give the same proof bytes");
+    println!(
+        "WHITEOUT_TAIL_RESIDUAL_GATE digest={} wire={} bytes={} attempts={} threads={}",
+        first.0,
+        first.1,
+        first.2,
+        first.3,
+        rayon::current_num_threads(),
+    );
+    if let Ok(expected) = std::env::var("WHITEOUT_TAIL_RESIDUAL_GATE_DIGEST") {
+        assert_eq!(first.0, expected.trim(), "residual tail bytes changed");
+    }
+}
