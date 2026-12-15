@@ -75,6 +75,18 @@ fn add_pad_matrix_adjoints<
     Ok(())
 }
 
+fn zero_vec<F: Field>(len: usize) -> Vec<F> {
+    #[cfg(feature = "parallel")]
+    if len >= (1 << 14) {
+        return (0..len)
+            .into_par_iter()
+            .with_min_len(1 << 12)
+            .map(|_| F::zero())
+            .collect();
+    }
+    vec![F::zero(); len]
+}
+
 /// `(layout.n_z, layout.n_aux)` from [`AffineBatchWeights`].
 #[allow(clippy::too_many_arguments)]
 pub fn build_prover_linear_weights<
@@ -97,7 +109,7 @@ pub fn build_prover_linear_weights<
 ) -> Result<(Vec<F>, Vec<F>), AkitaError> {
     let rows = batch.rows;
     let build_z = || -> Result<Vec<F>, AkitaError> {
-        let mut a_z = vec![F::zero(); layout.n_z];
+        let mut a_z = zero_vec(layout.n_z);
         let (residual_dst, z_p_slice) = a_z.split_at_mut(layout.pad_offset);
         #[cfg_attr(feature = "parallel", allow(unused_mut))]
         let mut build_residual = move || -> Result<(), AkitaError> {
@@ -116,7 +128,7 @@ pub fn build_prover_linear_weights<
                 let eq_hi = eq_table_le_scaled(hi, batch.eta_scale);
                 // The row index starts at zero; the low log2(d) bits
                 // are shared by every row of every inner residual block.
-                let mut row_bases = vec![F::zero(); rank * block_w_len];
+                let mut row_bases = zero_vec(rank * block_w_len);
                 add_residual_transpose(a_setup.matrix(), false, &eq_lo, &mut row_bases)?;
                 let row_bases: Vec<_> = row_bases.chunks_exact(block_w_len).collect();
                 let (w_dst, rest) = residual_dst.split_at_mut(layout.t_hat_res_offset);
@@ -289,7 +301,7 @@ pub fn build_prover_linear_weights<
         Ok(a_z)
     };
     let build_aux = || -> Result<Vec<F>, AkitaError> {
-        let mut a_aux = vec![F::zero(); layout.n_aux];
+        let mut a_aux = zero_vec(layout.n_aux);
         let (first_dst, compression_dst) = a_aux.split_at_mut(layout.xi_res_offset);
         let (residual_dst, compression_dst) =
             compression_dst.split_at_mut(layout.xi_p_offset - layout.xi_res_offset);

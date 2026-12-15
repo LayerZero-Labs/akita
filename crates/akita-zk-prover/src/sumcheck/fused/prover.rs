@@ -185,7 +185,19 @@ fn prove_rounds<F: jolt_field::Unreduced + Fold + 'static, const PREWEIGHTED_BIN
 
     let prepared = PreparedTranspose::new(projection, &instance.lambda)?;
     let half_z = z.len().div_ceil(2).max(1);
-    let mut lz_f = vec![F::zero(); 2 * half_z];
+    let lz_len = 2 * half_z;
+    #[cfg(feature = "parallel")]
+    let mut lz_f: Vec<F> = if lz_len > 2 * SLAB_PAIRS {
+        (0..lz_len)
+            .into_par_iter()
+            .with_min_len(2 * SLAB_PAIRS)
+            .map(|_| F::zero())
+            .collect()
+    } else {
+        vec![F::zero(); lz_len]
+    };
+    #[cfg(not(feature = "parallel"))]
+    let mut lz_f = vec![F::zero(); lz_len];
     let fill_z_lin = |eval: &mut TransposeEvaluator<F, &Projection, &[F]>, start, out: &mut [F]| {
         eval.eval_slab(start, out)?;
         for (local, slot) in out.iter_mut().enumerate() {
@@ -246,39 +258,32 @@ fn prove_rounds<F: jolt_field::Unreduced + Fold + 'static, const PREWEIGHTED_BIN
     r_full.push(r0);
 
     let half_aux = aux.len().div_ceil(2).max(1);
-    let mut z_f = SecretFields::new(vec![F::zero(); half_z]);
-    let mut aux_f = SecretFields::new(vec![F::zero(); half_aux]);
-    let mut laux_f = vec![F::zero(); half_aux];
-
     let binary_table = [F::zero(), -r0, r0 - F::one(), -F::one()];
     let fold_context = F::precompute(r0);
-    let fold_z = |p: usize, value: &mut F| {
+    let fold_z = |p: usize| {
         let a = i64::from(z.get(2 * p).copied().unwrap_or(0));
         let b = i64::from(z.get(2 * p + 1).copied().unwrap_or(0));
-        *value = r0.mul_add(field_from_i64_ct::<F>(b - a), field_from_i64_ct::<F>(a));
+        r0.mul_add(field_from_i64_ct::<F>(b - a), field_from_i64_ct::<F>(a))
     };
     #[cfg(feature = "parallel")]
-    if half_z >= PARALLEL_PAIR_THRESHOLD {
-        z_f.par_iter_mut()
-            .enumerate()
+    let mut z_f = SecretFields::new(if half_z >= PARALLEL_PAIR_THRESHOLD {
+        (0..half_z)
+            .into_par_iter()
             .with_min_len(256)
-            .for_each(|(i, out)| fold_z(i, out));
+            .map(fold_z)
+            .collect::<Vec<_>>()
     } else {
-        z_f.iter_mut()
-            .enumerate()
-            .for_each(|(i, out)| fold_z(i, out));
-    }
+        (0..half_z).map(fold_z).collect()
+    });
     #[cfg(not(feature = "parallel"))]
-    z_f.iter_mut()
-        .enumerate()
-        .for_each(|(i, out)| fold_z(i, out));
+    let mut z_f = SecretFields::new((0..half_z).map(fold_z).collect::<Vec<_>>());
     fold_prefix(&mut lz_f, &fold_context, F::zero());
     lz_f.truncate(half_z);
 
-    fill_pairs(&mut aux_f, &mut laux_f, |p, value, weight| {
+    let fold_aux = |p: usize| {
         let a = i64::from(aux.get(2 * p).copied().unwrap_or(0));
         let b = i64::from(aux.get(2 * p + 1).copied().unwrap_or(0));
-        *value = if PREWEIGHTED_BINARY {
+        if PREWEIGHTED_BINARY {
             let hi = (a & 1) as u64;
             let lo = (b & 1) as u64;
             mask_field(binary_table[1], (hi ^ 1) & lo)
@@ -286,9 +291,35 @@ fn prove_rounds<F: jolt_field::Unreduced + Fold + 'static, const PREWEIGHTED_BIN
                 + mask_field(binary_table[3], hi & lo)
         } else {
             r0.mul_add(field_from_i64_ct::<F>(b - a), field_from_i64_ct::<F>(a))
-        };
-        *weight = F::fold_one(&fold_context, eval_aaux(2 * p), eval_aaux(2 * p + 1));
-    });
+        }
+    };
+    let fold_laux = |p: usize| F::fold_one(&fold_context, eval_aaux(2 * p), eval_aaux(2 * p + 1));
+    #[cfg(feature = "parallel")]
+    let (mut aux_f, mut laux_f) = if half_aux >= PARALLEL_PAIR_THRESHOLD {
+        let aux_f = SecretFields::new(
+            (0..half_aux)
+                .into_par_iter()
+                .with_min_len(256)
+                .map(fold_aux)
+                .collect::<Vec<_>>(),
+        );
+        let laux_f = (0..half_aux)
+            .into_par_iter()
+            .with_min_len(256)
+            .map(fold_laux)
+            .collect::<Vec<_>>();
+        (aux_f, laux_f)
+    } else {
+        (
+            SecretFields::new((0..half_aux).map(fold_aux).collect()),
+            (0..half_aux).map(fold_laux).collect(),
+        )
+    };
+    #[cfg(not(feature = "parallel"))]
+    let (mut aux_f, mut laux_f) = (
+        SecretFields::new((0..half_aux).map(fold_aux).collect::<Vec<_>>()),
+        (0..half_aux).map(fold_laux).collect::<Vec<_>>(),
+    );
     let mut boundary_scratch = Vec::new();
     let mut boundary_eval = prepared.evaluator();
 
@@ -566,25 +597,6 @@ impl<F: jolt_field::Unreduced> ProductSum<F> {
         } else {
             self.canonical
         }
-    }
-}
-
-fn fill_pairs<F: Field>(
-    values: &mut [F],
-    weights: &mut [F],
-    f: impl Fn(usize, &mut F, &mut F) + Sync,
-) {
-    #[cfg(feature = "parallel")]
-    if values.len() >= PARALLEL_PAIR_THRESHOLD {
-        values
-            .par_iter_mut()
-            .zip(weights)
-            .enumerate()
-            .for_each(|(i, (v, w))| f(i, v, w));
-        return;
-    }
-    for (i, (v, w)) in values.iter_mut().zip(weights).enumerate() {
-        f(i, v, w);
     }
 }
 
