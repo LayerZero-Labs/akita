@@ -33,6 +33,8 @@ where
         + MulBaseUnreduced<F>
         + ChallengeCodec,
 {
+    // Every group below is replayed under the ordinary relation.
+    super::admission::require_ordinary_groups(claims.groups().iter().map(|group| group.kind()))?;
     root_lp.validate_opening_batch(opening_batch)?;
     for group_index in 0..opening_batch.num_groups() {
         if !matches!(
