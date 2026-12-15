@@ -178,6 +178,17 @@ where
         Ok([read()?, read()?])
     }
 
+    fn certified_response_box(&self, commitment: &Self::Commitment) -> Result<u128, AkitaError> {
+        // The profile is prover-supplied here. `verify_groups` later rejects the
+        // opening unless this same profile matches a trusted schedule row.
+        let (cm_z, _) = commitment.to_groups::<F>()?;
+        let digits = &cm_z.profile().inner.digits;
+        Ok(akita_params::sis::balanced_digit_abs_max(
+            digits.log_basis,
+            digits.num_digits,
+        ))
+    }
+
     fn absorb_commitment<T: Transcript>(
         &self,
         commitment: &Self::Commitment,

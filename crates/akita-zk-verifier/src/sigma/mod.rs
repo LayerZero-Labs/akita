@@ -12,4 +12,7 @@ use jolt_transcript::{CheckedTranscript, FieldTranscript};
 use jolt_zk::masking::{ResidualRelation, ZkError};
 use spongefish::Encoding;
 mod verifier;
-pub use verifier::{verify_sigma_transcript, SigmaVerifierState};
+pub use verifier::{
+    verify_sigma_transcript, verify_sigma_transport_transcript, SigmaVerifierState,
+    TransportSigmaVerifierState,
+};

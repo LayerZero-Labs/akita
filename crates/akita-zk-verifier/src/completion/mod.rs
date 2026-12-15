@@ -29,5 +29,5 @@ mod verifier;
 #[doc(hidden)]
 pub use matrix_scan::eval_tail_matrix_terms;
 #[doc(hidden)]
-pub use verifier::eval_verifier_linear_weights;
-pub use verifier::verify_completion;
+pub use verifier::{eval_verifier_linear_weights, eval_verifier_linear_weights_dense};
+pub use verifier::{verify_completion, verify_completion_transport};
