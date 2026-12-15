@@ -1004,3 +1004,217 @@ fn rectangular_setup_query_checks_both_index_domains() {
     assert!(rectangle(16, 13, 7, 2).is_err());
     assert!(rectangle(16, 13, 6, usize::MAX).is_err());
 }
+
+/// Length-prefixed SHAKE256 digest of `parts`, in hex.
+fn whiteout_tail_gate_hex(parts: &[&[u8]]) -> String {
+    use shake::digest::{ExtendableOutput, Update, XofReader};
+    use std::fmt::Write as _;
+    let mut h = shake::Shake256::default();
+    h.update(b"whiteout-tail-gate-v1");
+    for part in parts {
+        h.update(&(part.len() as u64).to_le_bytes());
+        h.update(part);
+    }
+    let mut out = [0u8; 32];
+    h.finalize_xof().read(&mut out);
+    let mut hex = String::with_capacity(64);
+    for byte in out {
+        write!(hex, "{byte:02x}").unwrap();
+    }
+    hex
+}
+
+/// One seeded pad-only sigma proof and its completion, at sizes above every
+/// parallel threshold of the prover tail, verified and then digested whole.
+/// Returns the full digest, the wire digest, the digested byte count and the
+/// attempt count.
+fn whiteout_tail_gate_run(seed: [u8; 32]) -> (String, String, usize, usize) {
+    const OPERANDS: usize = 16;
+    const TERMS: usize = 16;
+    const PAIRS_PER_ROW: usize = 4;
+    const DOMAIN: &[u8] = b"akita-zk-whiteout-tail-gate";
+    let base = OPERANDS + OPERANDS * TERMS;
+    let rows = OPERANDS / PAIRS_PER_ROW;
+
+    let mut layout = PadLayout::new(base, rows + 1).unwrap();
+    layout.operand_pads = (0..OPERANDS).map(PadIndex).collect();
+    let pad_setup = PadCommitmentSetup::<F>::for_layout([0x51u8; 32], 256, 3, &layout).unwrap();
+    let first_msg_len = SigmaWitnessLayout::compute_first_msg_len(None, &pad_setup);
+    let first_msg_setup = FirstMessageCommitSetup::<F, 128, 32, 16, 6, FIRST_MSG_SLICES>::new(
+        [0x52u8; 32],
+        first_msg_len,
+    )
+    .unwrap();
+    let wit_layout = SigmaWitnessLayout::compute(None, &pad_setup, &first_msg_setup).unwrap();
+    let s_priv_l2_sq = (wit_layout.n_priv as u128) * 64;
+    let sigma_params =
+        SigmaParams::from_bounds::<Q128Profile>(wit_layout.n_priv, s_priv_l2_sq, 0, 0, 16.0)
+            .unwrap();
+
+    // Public sizes: each must sit above the threshold of the path it gates.
+    let pad_params = pad_setup.params();
+    assert!(wit_layout.n_z >= 1 << 15, "n_z = {}", wit_layout.n_z);
+    println!(
+        "WHITEOUT_TAIL_GATE sizes n_z={} n_aux={} pad_len={}",
+        wit_layout.n_z, wit_layout.n_aux, wit_layout.pad_len,
+    );
+    assert!(wit_layout.pad_len >= 32 * pad_params.ring_dim);
+    assert!(pad_params.pad_ring_cols * pad_params.stride_to_r64() >= 64);
+    assert!(pad_params.num_operand_pads >= 8);
+
+    let mut rng = ChaCha20Rng::from_seed(seed);
+    let mut p_tr = new_prover_channel(DOMAIN);
+    let (committed, pad_cm) = commit_pads(&pad_setup, &layout, &mut p_tr, &mut rng).unwrap();
+    let pads = committed.pads();
+
+    let x_val = |j: usize| F::from_u64(1000 + j as u64);
+    let a_val = |j: usize, k: usize| F::from_u64(3 + (j * TERMS + k) as u64);
+    let scale = |k: usize| F::from_u64(k as u64 + 1);
+    let term_pad = |j: usize, k: usize| OPERANDS + j * TERMS + k;
+    let term = |j: usize, k: usize| {
+        let pad = term_pad(j, k);
+        AffineRow::masked(a_val(j, k) + pads[pad], PadIndex(pad))
+    };
+    let y_val = |j: usize| (0..TERMS).fold(F::zero(), |acc, k| acc + scale(k) * a_val(j, k));
+    let y_row =
+        |j: usize| (1..TERMS).fold(term(j, 0), |row, k| row.add_scaled(&term(j, k), scale(k)));
+    let pair = |j: usize| ProductPair {
+        x: ProductOperand::Masked(MaskedOperand {
+            masked: x_val(j) + pads[j],
+            pad: PadIndex(j),
+        }),
+        y: y_row(j),
+    };
+
+    let mut relation = ResidualRelation::new(layout.clone(), 0);
+    // One wide affine row: every product term pad, less their committed total.
+    let mut total = F::zero();
+    let mut wide = AffineRow::constant(F::zero());
+    for j in 0..OPERANDS {
+        for k in 0..TERMS {
+            total += a_val(j, k);
+            wide = wide.add_scaled(&term(j, k), F::one());
+        }
+    }
+    let total_pad = base + rows;
+    relation.affine.push(wide.add_scaled(
+        &AffineRow::masked(total + pads[total_pad], PadIndex(total_pad)),
+        -F::one(),
+    ));
+    for row in 0..rows {
+        let first = row * PAIRS_PER_ROW;
+        let z_val =
+            (first..first + PAIRS_PER_ROW).fold(F::zero(), |acc, j| acc + x_val(j) * y_val(j));
+        let z_pad = base + row;
+        relation.products.push(ProductRow {
+            first: pair(first),
+            rest: (first + 1..first + PAIRS_PER_ROW).map(&pair).collect(),
+            z: AffineRow::masked(z_val + pads[z_pad], PadIndex(z_pad)),
+        });
+    }
+
+    let sigma_out = prove_sigma(
+        &relation,
+        &pad_setup,
+        committed.opening(),
+        None,
+        None,
+        None,
+        &first_msg_setup,
+        &wit_layout,
+        &sigma_params,
+        &mut p_tr,
+        &mut rng,
+    )
+    .expect("sigma prove");
+    let (comp_proof, _timings) = prove_completion(
+        &sigma_out,
+        &pad_setup,
+        &pad_cm.payload,
+        None,
+        None,
+        &first_msg_setup,
+        &wit_layout,
+        &sigma_params,
+        &DirectUnitPcs,
+        &mut p_tr,
+    )
+    .expect("completion prove");
+
+    // A digest of a proof the verifier rejects would gate nothing.
+    let mut v_tr = new_verifier_channel(DOMAIN, p_tr.narg_string());
+    let _view = receive_pad_commitment(&pad_setup, &layout, pad_cm.clone(), &mut v_tr).unwrap();
+    let v_sigma =
+        verify_sigma_transcript(&relation, &pad_setup, false, &sigma_out.message, &mut v_tr)
+            .expect("sigma verify");
+    verify_completion(
+        &v_sigma.quadratic,
+        &v_sigma.challenge,
+        &sigma_out.message.cm_t_fm,
+        &pad_setup,
+        &pad_cm.payload,
+        None,
+        None,
+        &first_msg_setup,
+        &wit_layout,
+        &sigma_params,
+        &DirectUnitPcs,
+        &comp_proof,
+        &mut v_tr,
+    )
+    .expect("completion verify");
+
+    // The transcript bytes, the sigma message, the quotient, the first-message
+    // witness and the whole completion proof. The stub opening proof carries
+    // the response z and the auxiliary witness in full, so both are covered.
+    let narg = p_tr.narg_string();
+    let message = format!("{:?}", sigma_out.message);
+    let theta = format!("{:?}", sigma_out.theta);
+    let first_msg = format!("{:?}", sigma_out.first_msg);
+    let completion = format!("{comp_proof:?}");
+    let full = whiteout_tail_gate_hex(&[
+        narg,
+        message.as_bytes(),
+        theta.as_bytes(),
+        first_msg.as_bytes(),
+        completion.as_bytes(),
+    ]);
+    // Integers and transcript bytes only: independent of how a field element
+    // prints, so it separates a real change from a change of representation.
+    let z_bytes: Vec<u8> = comp_proof
+        .opening_proof
+        .z
+        .iter()
+        .flat_map(|v| v.to_le_bytes())
+        .collect();
+    let aux_bytes: Vec<u8> = comp_proof
+        .opening_proof
+        .aux
+        .iter()
+        .map(|&v| v as u8)
+        .collect();
+    let wire = whiteout_tail_gate_hex(&[narg, &z_bytes, &aux_bytes]);
+    let digested = narg.len() + message.len() + theta.len() + first_msg.len() + completion.len();
+    (full, wire, digested, sigma_out.attempts_used)
+}
+
+/// Byte gate for prover-tail changes that must leave proofs unchanged. Run it
+/// on the two source trees with the same `RAYON_NUM_THREADS` and compare the
+/// printed line; with `WHITEOUT_TAIL_GATE_DIGEST` set it asserts the digest.
+#[test]
+fn whiteout_tail_seeded_byte_gate() {
+    let first = whiteout_tail_gate_run([0x53u8; 32]);
+    let second = whiteout_tail_gate_run([0x53u8; 32]);
+    assert_eq!(first, second, "same seed must give the same proof bytes");
+    println!(
+        "WHITEOUT_TAIL_GATE digest={} wire={} bytes={} attempts={} threads={}",
+        first.0,
+        first.1,
+        first.2,
+        first.3,
+        rayon::current_num_threads(),
+    );
+    if let Ok(expected) = std::env::var("WHITEOUT_TAIL_GATE_DIGEST") {
+        assert_eq!(first.0, expected.trim(), "prover tail bytes changed");
+    }
+}
