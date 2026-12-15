@@ -21,7 +21,7 @@ use spongefish::Encoding;
 use zeroize::Zeroizing;
 mod residual;
 pub use residual::{ProverResidual, ResidualWitness};
-mod ring;
+pub(crate) mod ring;
 use ring::add_unreduced_r64_poly_mul;
 pub use ring::{encode_negative_binary_bit_major, mul_r64_challenge_on_rd_i8};
 mod quadratic;
@@ -30,4 +30,6 @@ pub(crate) use quadratic::{eval_pair_xy_r64, eval_residual_mle_r64_i32, PadRingV
 mod prover;
 #[doc(hidden)]
 pub use prover::apply_linear_map_n_i32;
-pub use prover::{prove_sigma, SigmaProverOutput, SigmaTimings};
+pub use prover::{
+    prove_sigma, prove_sigma_transport, SigmaProverOutput, SigmaTimings, TransportSigmaProverOutput,
+};

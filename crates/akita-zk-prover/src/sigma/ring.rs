@@ -85,7 +85,7 @@ pub fn mul_r64_challenge_on_rd_i8(
 
 /// Tap positions determine slice boundaries and must be public. For an
 /// unpublished challenge, use all positions in order, including zero taps.
-pub(super) fn mul_challenge_into<const SMALL_TAPS: bool>(
+pub(crate) fn mul_challenge_into<const SMALL_TAPS: bool>(
     positions: &[u8],
     coefficients: &[i8],
     ring_dim: usize,
@@ -229,4 +229,41 @@ pub(super) fn add_unreduced_r64_poly_mul<F: Field>(
 pub(super) fn field_from_i32_ct<F: Field>(value: i32) -> F {
     let biased = (value as u32) ^ (1 << 31);
     F::from_u64(u64::from(biased)) - F::from_u64(1 << 31)
+}
+
+/// Subtract `M_{y_u} * src` from `dst` in `R_D` without secret branches.
+///
+/// Unlike `mul_r64_challenge_on_rd_field`, scans all 64 coefficients of `y_u`
+/// unconditionally with zero `if ck == 0` skip so secret head mask coordinates
+/// (`y_u in [-70, 70]^64`) never drive control flow. The only branch is on the
+/// public index `j + shift`.
+pub(super) fn sub_mul_r64_i8_on_rd_field_ct<F: Field>(
+    y_u: &[i8; CHALLENGE_RING_DIM],
+    ring_dim: usize,
+    src: &[F],
+    dst: &mut [F],
+) {
+    // Release-mode checks: a silent length mismatch would drop terms of the first message.
+    assert_eq!(ring_dim % CHALLENGE_RING_DIM, 0);
+    assert_eq!(src.len(), dst.len());
+    assert_eq!(src.len() % ring_dim, 0);
+    let stride = ring_dim / CHALLENGE_RING_DIM;
+    for (src_ring, dst_ring) in src
+        .chunks_exact(ring_dim)
+        .zip(dst.chunks_exact_mut(ring_dim))
+    {
+        for (k, &ck) in y_u.iter().enumerate() {
+            let c_f = field_from_i32_ct::<F>(i32::from(ck));
+            let shift = k * stride;
+            for (j, &s_val) in src_ring.iter().enumerate() {
+                let prod = c_f * s_val;
+                let idx = j + shift;
+                if idx < ring_dim {
+                    dst_ring[idx] -= prod;
+                } else {
+                    dst_ring[idx - ring_dim] += prod;
+                }
+            }
+        }
+    }
 }

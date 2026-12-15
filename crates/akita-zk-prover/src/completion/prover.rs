@@ -107,6 +107,39 @@ pub fn build_prover_linear_weights<
     quadratic: &CompiledResidualQuadratic<F>,
     challenge: &SparseChallenge,
 ) -> Result<(Vec<F>, Vec<F>), AkitaError> {
+    let c_dense = sparse_challenge_to_dense_r64(challenge);
+    build_prover_linear_weights_dense(
+        batch,
+        layout,
+        pad_setup,
+        residual_setup,
+        residual_cm,
+        first_msg_setup,
+        quadratic,
+        &c_dense,
+    )
+}
+
+/// Build prover linear weights `(a_z_lin, a_aux_lin)` for an arbitrary dense $R_{64}$ multiplier.
+#[allow(clippy::too_many_arguments)]
+pub fn build_prover_linear_weights_dense<
+    B: Field + CanonicalEncoding,
+    F: ExtField<B>,
+    const D: usize,
+    const D1: usize,
+    const D2: usize,
+    const N: usize,
+    const S: usize,
+>(
+    batch: &AffineBatchWeights<F>,
+    layout: &SigmaWitnessLayout,
+    pad_setup: &PadCommitmentSetup<B, F, D1, D2, N>,
+    residual_setup: Option<&ResidualCommitmentSetup<B, D1, D2, N>>,
+    residual_cm: Option<&ResidualCommitment<B, F>>,
+    first_msg_setup: &FirstMessageCommitSetup<B, D, D1, D2, N, S>,
+    quadratic: &CompiledResidualQuadratic<F>,
+    c_dense: &[i8; CHALLENGE_RING_DIM],
+) -> Result<(Vec<F>, Vec<F>), AkitaError> {
     let rows = batch.rows;
     let build_z = || -> Result<Vec<F>, AkitaError> {
         let mut a_z = zero_vec(layout.n_z);
@@ -254,7 +287,7 @@ pub fn build_prover_linear_weights<
             let common = if quadratic.scalarity_scales.is_empty() {
                 [F::zero(); CHALLENGE_RING_DIM]
             } else {
-                let neg_c = -sparse_challenge_to_ring::<F>(challenge);
+                let neg_c = -dense_r64_to_ring::<F>(c_dense);
                 r64_eval_adjoint_weights(neg_c * quadratic.rho_scal_conj, batch.alpha_pows)
                     .map(|w| w * batch.w_lift)
             };
@@ -687,6 +720,272 @@ where
             gamma_zeta_nonce,
             fused_sumcheck,
 
+            opening_proof,
+        },
+        timings,
+    ))
+}
+
+/// Execute the prover side of Whiteout's completion for candidate C1 (`TransportMod5`),
+/// substituting the verified dense `sigma_out.z_u` as the $R_{64}$ multiplier.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub fn prove_completion_transport<
+    B,
+    F,
+    T,
+    Pcs,
+    const D: usize,
+    const D1: usize,
+    const D2: usize,
+    const N: usize,
+    const S: usize,
+>(
+    sigma_out: &TransportSigmaProverOutput<B, F>,
+    pad_setup: &PadCommitmentSetup<B, F, D1, D2, N>,
+    pad_cm_payload: &[B],
+    residual_setup: Option<&ResidualCommitmentSetup<B, D1, D2, N>>,
+    residual_cm: Option<&ResidualCommitment<B, F>>,
+    first_msg_setup: &FirstMessageCommitSetup<B, D, D1, D2, N, S>,
+    layout: &SigmaWitnessLayout,
+    params: &SigmaParams,
+    pcs: &Pcs,
+    transcript: &mut T,
+) -> Result<
+    (
+        CompletionProof<F, Pcs::Commitment, Pcs::OpeningProof>,
+        CompletionTimingsNs,
+    ),
+    AkitaError,
+>
+where
+    B: Field + CanonicalEncoding,
+    F: jolt_field::Unreduced + jolt_field::Fold + ExtField<B> + Encoding + 'static,
+    T: FieldTranscript<F> + ProverTranscript,
+    Pcs: CompletionPcsProver<B, F>,
+{
+    use std::time::Instant;
+    let mut timings = CompletionTimingsNs::default();
+    let nu_z = params.projection_plan.nu_z() as usize;
+    let nu_aux = layout.nu_aux;
+    let nu = nu_z.max(nu_aux);
+
+    let t0 = Instant::now();
+    let (root_commitment, hint) = pcs.commit_shared_completion_groups(
+        sigma_out.z.clone(),
+        sigma_out.aux.clone(),
+        nu_z,
+        nu_aux,
+    )?;
+    pcs.absorb_commitment(&root_commitment, transcript)?;
+    timings.commit_ns = t0.elapsed().as_nanos() as u64;
+
+    let t1 = Instant::now();
+    let seed_pi = derive_32_byte_seed::<F, _>(transcript)?;
+    let projection = akita_projection::Projection::sample(params.projection_plan, seed_pi);
+    let (y_pi, sum_sq_z) = projection.project_and_l2_sq_i32(&sigma_out.z)?;
+    let proj_resp = ProjectionResponse::new(y_pi, sum_sq_z);
+    let packed_projection = proj_resp.encode_packed(&params.projection_plan)?;
+    transcript.append_bytes(&packed_projection);
+    timings.projection_ns = t1.elapsed().as_nanos() as u64;
+
+    let t2 = Instant::now();
+    let alpha_eval_nonce = transcript
+        .public_grind(ALPHA_EVAL_POW_BITS)
+        .map_err(|_| AkitaError::InvalidProof)?;
+    let alpha_eval: F = transcript
+        .challenge()
+        .map_err(|_| AkitaError::InvalidProof)?;
+
+    let n_prod = sigma_out.quadratic.product_pairs.len();
+    let (product_sumcheck, prod_verif) = if n_prod > 0 {
+        let nu_prod = if n_prod <= 1 {
+            0
+        } else {
+            (usize::BITS - (n_prod - 1).leading_zeros()) as usize
+        };
+        if nu_prod > MAX_PRODUCT_SUMCHECK_VARS {
+            return Err(AkitaError::InvalidSetup(
+                "product sumcheck variable count exceeds max".into(),
+            ));
+        }
+        let (mu_vec, x_vec, y_vec, v_prod) = akita_constant_time::run_secret(|| {
+            let (xs, ys) = &sigma_out.response_pairs;
+            let alpha = alpha_powers_r64(alpha_eval);
+            let mut mu_vec = Vec::with_capacity(n_prod);
+            let mut x_vec = crate::secret::SecretFields::new(Vec::with_capacity(n_prod));
+            let mut y_vec = crate::secret::SecretFields::new(Vec::with_capacity(n_prod));
+            let mut v_prod = F::zero();
+            for (idx, pair) in sigma_out.quadratic.product_pairs.iter().enumerate() {
+                let xv = akita_projection::transpose::dot_product(
+                    xs.0[idx].coefficients(),
+                    alpha.coefficients(),
+                );
+                let yv = akita_projection::transpose::dot_product(
+                    ys.0[idx].coefficients(),
+                    alpha.coefficients(),
+                );
+                v_prod += pair.mu * xv * yv;
+                mu_vec.push(pair.mu);
+                x_vec.push(xv);
+                y_vec.push(yv);
+            }
+            (mu_vec, x_vec, y_vec, v_prod)
+        })
+        .map_err(|err| AkitaError::InvalidSetup(format!("product sumcheck secret pool: {err}")))?;
+        let (p_proof, p_verif) = prove_product_sumcheck(
+            nu_prod,
+            &mu_vec,
+            &x_vec,
+            &y_vec,
+            v_prod,
+            PRODUCT_SUMCHECK_POW_BITS,
+            transcript,
+        )?;
+        (Some((v_prod, p_proof)), Some((v_prod, p_verif)))
+    } else {
+        (None, None)
+    };
+    timings.product_sumcheck_ns = t2.elapsed().as_nanos() as u64;
+
+    let m_pi = params.projection_plan.num_outputs();
+    let lambda_nonce = transcript
+        .public_grind(LAMBDA_POW_BITS)
+        .map_err(|_| AkitaError::InvalidProof)?;
+    let lambda = transcript
+        .challenge_vector(m_pi)
+        .map_err(|_| AkitaError::InvalidProof)?;
+
+    let row_layout = AffineRowLayout::compute(layout, n_prod > 0)?;
+    let eta_tau_pad_nonce = transcript
+        .public_grind(ETA_TAU_PAD_POW_BITS)
+        .map_err(|_| AkitaError::InvalidProof)?;
+    let eta_and_pad = transcript
+        .challenge_vector(row_layout.b_row + 1 + nu)
+        .map_err(|_| AkitaError::InvalidProof)?;
+    let eta = &eta_and_pad[..row_layout.b_row];
+    let tau_grp = eta_and_pad[row_layout.b_row];
+    let tau_pad = eta_and_pad[row_layout.b_row + 1..].to_vec();
+
+    let tau_aux_nonce = transcript
+        .public_grind(TAU_AUX_POW_BITS)
+        .map_err(|_| AkitaError::InvalidProof)?;
+    let tau_aux = transcript
+        .challenge_vector(nu_aux)
+        .map_err(|_| AkitaError::InvalidProof)?;
+
+    let gamma_zeta_nonce = transcript
+        .public_grind(GAMMA_ZETA_POW_BITS)
+        .map_err(|_| AkitaError::InvalidProof)?;
+    let gz = transcript
+        .challenge_vector(2)
+        .map_err(|_| AkitaError::InvalidProof)?;
+    let gamma_lin = gz[0];
+    let zeta = gz[1];
+
+    let t3 = Instant::now();
+    let prod_claims = prod_verif.as_ref().map(|(v_prod, pv)| ProdTerminalClaims {
+        v_prod: *v_prod,
+        r_prod: &pv.r_prod,
+        v_u: pv.v_u,
+        v_w: pv.v_w,
+    });
+    let batch = compute_affine_batch_weights_dense(
+        layout,
+        pad_setup,
+        residual_setup,
+        residual_cm,
+        pad_cm_payload,
+        &sigma_out.message.cm_t_fm,
+        &sigma_out.quadratic,
+        &sigma_out.z_u,
+        alpha_eval,
+        prod_claims,
+        eta,
+        gamma_lin,
+    )?;
+    let (a_z_lin, a_aux_lin) = build_prover_linear_weights_dense(
+        &batch,
+        layout,
+        pad_setup,
+        residual_setup,
+        residual_cm,
+        first_msg_setup,
+        &sigma_out.quadratic,
+        &sigma_out.z_u,
+    )?;
+    timings.linear_weights_ns = t3.elapsed().as_nanos() as u64;
+
+    let t4 = Instant::now();
+    let fused_instance = FusedSumcheckInstance {
+        projection_plan: params.projection_plan,
+        seed_pi,
+        active_z_len: layout.n_z,
+        nu_aux,
+        active_aux_len: layout.n_aux,
+        sum_sq_z: proj_resp.sum_sq_z,
+        y_pi: proj_resp.y,
+        b_eta: batch.b_eta,
+        lambda,
+        tau_grp,
+        tau_pad,
+        tau_aux,
+        gamma_lin: F::one(),
+        zeta,
+        pow_bits_per_round: FUSED_SUMCHECK_POW_BITS,
+    };
+    let (fused_sumcheck, fused_verif) =
+        crate::sumcheck::prove_fused_sumcheck_with_weights::<F, T, true>(
+            &fused_instance,
+            &projection,
+            gamma_lin,
+            &sigma_out.z,
+            &sigma_out.aux,
+            &a_z_lin,
+            &a_aux_lin,
+            transcript,
+        )?;
+    timings.fused_sumcheck_ns = t4.elapsed().as_nanos() as u64;
+
+    let t5 = Instant::now();
+    let session_tag = derive_32_byte_seed::<F, _>(transcript)?;
+    let tail = pcs
+        .tail_polynomial(pad_setup.expanded())?
+        .map(|polynomial| {
+            TailSetupQueries::new(
+                polynomial,
+                &batch,
+                layout,
+                pad_setup,
+                residual_setup,
+                first_msg_setup,
+                &fused_verif.r_z,
+                &fused_verif.r_aux,
+            )
+        })
+        .transpose()?;
+    let opening_proof = pcs.prove_opening(
+        &root_commitment,
+        hint,
+        &fused_verif.r_z,
+        fused_verif.v_z,
+        &fused_verif.r_aux,
+        fused_verif.v_aux,
+        tail,
+        &session_tag,
+    )?;
+    timings.akita_opening_ns = t5.elapsed().as_nanos() as u64;
+
+    Ok((
+        CompletionProof {
+            root_commitment,
+            packed_projection,
+            alpha_eval_nonce,
+            product_sumcheck,
+            lambda_nonce,
+            eta_tau_pad_nonce,
+            tau_aux_nonce,
+            gamma_zeta_nonce,
+            fused_sumcheck,
             opening_proof,
         },
         timings,

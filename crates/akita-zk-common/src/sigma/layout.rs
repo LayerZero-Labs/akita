@@ -168,6 +168,13 @@ impl SigmaParams {
         self.transport.as_ref()
     }
 
+    /// Number of public response coordinates.
+    #[inline]
+    #[must_use]
+    pub const fn n_pub(&self) -> usize {
+        self.n_pub
+    }
+
     /// Selected sampler mode for these parameters.
     #[inline]
     #[must_use]

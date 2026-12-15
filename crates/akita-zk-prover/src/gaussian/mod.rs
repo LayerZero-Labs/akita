@@ -61,6 +61,11 @@ pub use sampler::{
 };
 mod rej1;
 pub use rej1::{rej1_decide_ct, rej1_decide_with_stats_ct, Rej1Outcome};
+mod transport;
+mod transport_tables;
+pub(crate) use transport::{
+    sample_head_d09_ct, transport_attempt_decide_ct, TransportWitnessPrecomp,
+};
 #[cfg(test)]
 mod bench;
 #[cfg(test)]

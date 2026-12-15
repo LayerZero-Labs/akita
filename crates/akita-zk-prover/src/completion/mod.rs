@@ -1,6 +1,6 @@
 //! Prover operations for Akita ZK completion.
 
-use crate::sigma::SigmaProverOutput;
+use crate::sigma::{SigmaProverOutput, TransportSigmaProverOutput};
 use crate::sumcheck::prove_product_sumcheck;
 use akita_algebra::{CanonicalEncoding, Field};
 use akita_challenges::SparseChallenge;
@@ -25,7 +25,10 @@ use jolt_transcript::ProverTranscript;
 use jolt_transcript::{FieldTranscript, Transcript};
 use spongefish::Encoding;
 mod prover;
-pub use prover::{build_prover_linear_weights, prove_completion, CompletionTimingsNs};
+pub use prover::{
+    build_prover_linear_weights, build_prover_linear_weights_dense, prove_completion,
+    prove_completion_transport, CompletionTimingsNs,
+};
 mod pcs;
 pub use pcs::{
     AkitaCompletionHint, AkitaCompletionProver, CompletionPcsProver, SharedCompletionCoordinates,
