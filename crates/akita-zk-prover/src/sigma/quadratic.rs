@@ -43,17 +43,46 @@ impl<'a, F: Field> PadRingValues<'a, F> {
     {
         let params = setup.params();
         let stride = params.stride_to_r64();
-        let regular = (0..params.pad_ring_cols * stride)
-            .map(|slice| {
-                CyclotomicRing::from_coefficients(core::array::from_fn(|t| {
-                    let idx = slice / stride * params.ring_dim + t * stride + slice % stride;
-                    super::ring::field_from_i32_ct(v_p[idx])
-                }))
-            })
-            .collect();
-        let const_ops = (0..params.num_operand_pads)
-            .map(|op| eval_pad_poly::<B, F>(v_p, |h, t| params.const_op_scalar_offset(op, h, t)))
-            .collect();
+        let regular_len = params.pad_ring_cols * stride;
+        let build_regular = |slice: usize| -> CyclotomicRing<F, CHALLENGE_RING_DIM> {
+            CyclotomicRing::from_coefficients(core::array::from_fn(|t| {
+                let idx = slice / stride * params.ring_dim + t * stride + slice % stride;
+                super::ring::field_from_i32_ct(v_p[idx])
+            }))
+        };
+        let build_const_op =
+            |op: usize| eval_pad_poly::<B, F>(v_p, |h, t| params.const_op_scalar_offset(op, h, t));
+        #[cfg(feature = "parallel")]
+        let (regular, const_ops) = if akita_constant_time::in_secret_pool() {
+            use rayon::prelude::*;
+            let regular = if regular_len >= 64 {
+                (0..regular_len)
+                    .into_par_iter()
+                    .map(build_regular)
+                    .collect()
+            } else {
+                (0..regular_len).map(build_regular).collect()
+            };
+            let const_ops = if params.num_operand_pads >= 8 {
+                (0..params.num_operand_pads)
+                    .into_par_iter()
+                    .map(build_const_op)
+                    .collect()
+            } else {
+                (0..params.num_operand_pads).map(build_const_op).collect()
+            };
+            (regular, const_ops)
+        } else {
+            (
+                (0..regular_len).map(build_regular).collect(),
+                (0..params.num_operand_pads).map(build_const_op).collect(),
+            )
+        };
+        #[cfg(not(feature = "parallel"))]
+        let (regular, const_ops) = (
+            (0..regular_len).map(build_regular).collect(),
+            (0..params.num_operand_pads).map(build_const_op).collect(),
+        );
         let mask = eval_pad_poly::<B, F>(v_p, |h, t| params.mask_g_scalar_offset(h, t));
         let radix_powers = setup.radix_weights();
         Self {
@@ -69,6 +98,9 @@ impl<'a, F: Field> PadRingValues<'a, F> {
     fn eval_terms(&self, terms: &[(PadIndex, F)]) -> CyclotomicRing<F, CHALLENGE_RING_DIM> {
         let d = self.ring_dim;
         let stride = d / CHALLENGE_RING_DIM;
+        debug_assert!(d.is_multiple_of(PAD_DIGITS_PER_FIELD_ELEMENT));
+        debug_assert!(PAD_DIGITS_PER_FIELD_ELEMENT.is_multiple_of(stride));
+        let digits_per_slice = PAD_DIGITS_PER_FIELD_ELEMENT / stride;
         let mut betas = alloc::collections::BTreeMap::new();
         let mut acc = CyclotomicRing::<F, CHALLENGE_RING_DIM>::zero();
         for &(pad, coeff) in terms {
@@ -80,17 +112,47 @@ impl<'a, F: Field> PadRingValues<'a, F> {
                 }
                 PadSlotLocation::Regular { regular_slot } => {
                     let base = regular_slot * PAD_DIGITS_PER_FIELD_ELEMENT;
-                    for (h, &power) in self.radix_powers.iter().enumerate() {
-                        let idx = base + h;
-                        let lane = idx % d;
-                        let slice = idx / d * stride + lane % stride;
+                    let col = base / d;
+                    let lane_base = (base % d) / stride;
+                    for r in 0..stride {
+                        let slice = col * stride + r;
                         let beta = betas
                             .entry(slice)
-                            .or_insert([F::zero(); CHALLENGE_RING_DIM]);
-                        beta[lane / stride] += coeff * power;
+                            .or_insert_with(|| [F::zero(); CHALLENGE_RING_DIM]);
+                        for q in 0..digits_per_slice {
+                            beta[lane_base + q] += coeff * self.radix_powers[q * stride + r];
+                        }
                     }
                 }
             }
+        }
+        #[cfg(feature = "parallel")]
+        if betas.len() >= 8 && akita_constant_time::in_secret_pool() {
+            use crate::secret::SecretFields;
+            use rayon::prelude::*;
+            let entries: Vec<_> = betas.into_iter().collect();
+            let sum = entries
+                .par_iter()
+                .map(|&(slice, beta)| {
+                    SecretFields::new(
+                        *super::ring::mul_r64(
+                            CyclotomicRing::from_coefficients(beta).sigma_m1(),
+                            self.regular[slice],
+                        )
+                        .coefficients(),
+                    )
+                })
+                .reduce(
+                    || SecretFields::new([F::zero(); CHALLENGE_RING_DIM]),
+                    |mut a, b| {
+                        for (dst, &src) in a.iter_mut().zip(b.iter()) {
+                            *dst += src;
+                        }
+                        a
+                    },
+                );
+            acc += CyclotomicRing::from_coefficients(*sum);
+            return acc;
         }
         for (slice, beta) in betas {
             acc += super::ring::mul_r64(
