@@ -20,10 +20,51 @@ pub struct SelectedProverOpeningData<'a, E: Field, H, F: Field> {
     pub(crate) setup_batch: Option<(u32, &'a akita_types::setup_claims::SetupBatchStatement<E>)>,
 }
 impl<'a, E: Field, H: CommitmentHandleMetadata, F: Field> SelectedProverOpeningData<'a, E, H, F> {
+    /// Pair committed claims with the catalog's only row for their profiles.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the claims and handles disagree, or when the
+    /// catalog has no row, or rows at several cut levels, for the profiles.
     pub fn from_committed_claims<Cfg: CommitmentConfig<Field = F, ExtField = E>>(
         claims: OpeningClaims<'a, E, CommittedGroup<F>>,
         handles: Vec<H>,
         schedules: &TrustedScheduleCatalog<Cfg>,
+    ) -> Result<Self, AkitaError> {
+        Self::from_committed_claims_selecting::<Cfg>(claims, handles, |profile| {
+            Ok(schedules.resolve_profiles(profile, 0)?.selection())
+        })
+    }
+
+    /// Pair committed claims with a row the caller already chose, such as the
+    /// row at one cut level in a catalog that holds several.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the claims and handles disagree, or when
+    /// `selection` is not a catalog row for the claims' profiles without an
+    /// accumulated setup prefix.
+    pub fn from_committed_claims_with_selection<Cfg: CommitmentConfig<Field = F, ExtField = E>>(
+        claims: OpeningClaims<'a, E, CommittedGroup<F>>,
+        handles: Vec<H>,
+        schedules: &TrustedScheduleCatalog<Cfg>,
+        selection: OpeningScheduleSelection,
+    ) -> Result<Self, AkitaError> {
+        Self::from_committed_claims_selecting::<Cfg>(claims, handles, |profile| {
+            let row = schedules.resolve_selection(selection)?;
+            if row.profiles() != profile || row.schedule().root_accumulated_setup_prefix_len != 0 {
+                return Err(AkitaError::InvalidInput(
+                    "selected schedule row does not open the committed profiles".into(),
+                ));
+            }
+            Ok(selection)
+        })
+    }
+
+    fn from_committed_claims_selecting<Cfg: CommitmentConfig<Field = F, ExtField = E>>(
+        claims: OpeningClaims<'a, E, CommittedGroup<F>>,
+        handles: Vec<H>,
+        select: impl FnOnce(&CommittedGroupBatchProfile) -> Result<OpeningScheduleSelection, AkitaError>,
     ) -> Result<Self, AkitaError> {
         if claims.num_groups() != handles.len() {
             return Err(AkitaError::InvalidInput(
@@ -37,7 +78,7 @@ impl<'a, E: Field, H: CommitmentHandleMetadata, F: Field> SelectedProverOpeningD
                 .map(|group| *group.commitment().profile())
                 .collect(),
         )?;
-        let selection = schedules.resolve_profiles(&profile, 0)?.selection();
+        let selection = select(&profile)?;
         let opening_layout = claims.committed_layout()?;
         for ((layout, handle), claim) in opening_layout
             .groups()
@@ -115,17 +156,19 @@ impl<'a, E: Field, H: CommitmentHandleMetadata, F: Field> SelectedProverOpeningD
             return Ok(self);
         }
         let domain = statement.polynomial().field_len();
-        let successor_prefix = schedules
-            .resolve_selection(self.selection)?
-            .schedule()
+        let selected = schedules.resolve_selection(self.selection)?.schedule();
+        let cut_level = selected.zk.map(|zk| zk.cut_level());
+        let successor_prefix = selected
             .recursive_folds
             .get(level as usize)
             .and_then(|fold| fold.params.setup_prefix())
             .map(|prefix| prefix.n_prefix())
             .transpose()?;
         if level == 0 && successor_prefix.is_some_and(|n_prefix| n_prefix != domain) {
+            // Keep the selected row's cut level: a catalog may hold the same
+            // profiles at several cut levels.
             self.selection = schedules
-                .resolve_profiles(&self.profile, domain)?
+                .resolve_profiles_at_cut(&self.profile, domain, cut_level)?
                 .selection();
         }
         self.setup_batch = Some((level, statement));

@@ -73,7 +73,10 @@ pub struct AkitaZkScheduleManifest {
     pub matrix_map_version: u32,
     /// Field modulus profile certified by the tail.
     pub modulus_profile: SisModulusProfileId,
-    /// Zero-knowledge configuration for the opening family.
+    /// Zero-knowledge configuration for the opening family. Its cut level is
+    /// the bundle's default; the opening catalogs may also hold rows at other
+    /// cut levels with the same response digits, `α` and residual ring
+    /// dimension.
     pub zk_config: AkitaZkConfig,
     /// Family keys mapped to validated opening catalog digests.
     pub opening_catalogs: BTreeMap<String, [u8; 32]>,
@@ -212,7 +215,10 @@ impl AkitaZkScheduleManifest {
         Ok(bytes)
     }
 
-    /// Decode a canonical artifact bound to the supplied setup, policy and ZK configuration.
+    /// Decode a canonical artifact bound to the supplied setup, policy and ZK
+    /// configuration. The configurations must agree in every parameter except
+    /// the cut level, which the caller chooses among the cut levels of the
+    /// catalog rows.
     pub fn from_artifact_bytes<P: crate::AkitaZkProfile>(
         bytes: &[u8],
         expected_seed: &AkitaSetupSeed,
@@ -247,7 +253,7 @@ impl AkitaZkScheduleManifest {
         )?;
         if setup_seed_digest != seed_digest(expected_seed)?
             || policy_digest != expected_policy_digest
-            || zk_config != expected_zk_config
+            || !same_parameters_except_cut(zk_config, expected_zk_config)
         {
             return Err(invalid("artifact setup, policy or configuration mismatch"));
         }
@@ -306,6 +312,12 @@ impl AkitaZkScheduleManifest {
         }
         Ok(decoded)
     }
+}
+
+fn same_parameters_except_cut(left: AkitaZkConfig, right: AkitaZkConfig) -> bool {
+    left.response_digits() == right.response_digits()
+        && left.rej1_alpha() == right.rej1_alpha()
+        && left.residual_ring_dimension() == right.residual_ring_dimension()
 }
 
 fn invalid(reason: &str) -> AkitaError {

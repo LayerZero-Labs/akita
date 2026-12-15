@@ -165,8 +165,32 @@ pub struct ValidatedScheduleCatalog {
     catalog_digest: [u8; 32],
     coverage: CatalogCoverage,
     rows_by_digest: Vec<ResolvedScheduleRow>,
-    rows_by_key: Vec<(ScheduleLookupOrderKey, usize)>,
+    /// Row indices sorted by lookup key, then by cut level.
+    rows_by_key: Vec<(RowLookupKey, usize)>,
     admission: ScheduleAdmission,
+}
+
+/// A row's lookup key and the cut level of its zero-knowledge schedule (`None`
+/// for a clear row).
+///
+/// A catalog holds at most one row per pair, so a zero-knowledge catalog can
+/// hold one row per cut level for the same opening shape. The lookup key alone
+/// still identifies the row in a clear catalog and in a zero-knowledge catalog
+/// planned at one cut level.
+type RowLookupKey = (ScheduleLookupOrderKey, Option<u32>);
+
+/// The cut level of a schedule's zero-knowledge part, or `None` for a clear schedule.
+fn schedule_cut_level(schedule: &FoldSchedule) -> Option<u32> {
+    schedule.zk.map(|zk| zk.cut_level())
+}
+
+/// Which rows of a lookup key a resolution accepts.
+#[derive(Clone, Copy)]
+enum CutFilter {
+    /// The key's only row, whatever its cut level.
+    OnlyRow,
+    /// The key's row at this cut level (`None` for the clear row).
+    Exactly(Option<u32>),
 }
 
 impl ValidatedScheduleCatalog {
@@ -226,11 +250,14 @@ impl ValidatedScheduleCatalog {
             .enumerate()
             .map(|(index, row)| {
                 (
-                    key_for_profiles(
-                        row.profiles(),
-                        row.schedule().root_accumulated_setup_prefix_len,
-                    )
-                    .canonical_order_key(),
+                    (
+                        key_for_profiles(
+                            row.profiles(),
+                            row.schedule().root_accumulated_setup_prefix_len,
+                        )
+                        .canonical_order_key(),
+                        schedule_cut_level(row.schedule()),
+                    ),
                     index,
                 )
             })
@@ -246,7 +273,8 @@ impl ValidatedScheduleCatalog {
         let has_duplicate_lookup_key = rows_by_key.windows(2).any(|pair| pair[0].0 == pair[1].0);
         if has_duplicate_lookup_key {
             return Err(AkitaError::InvalidSetup(
-                "trusted schedule catalog contains a duplicate prover lookup key".to_string(),
+                "trusted schedule catalog contains two rows with the same prover lookup key and cut level"
+                    .to_string(),
             ));
         }
         if resolved
@@ -532,12 +560,46 @@ impl ValidatedScheduleCatalog {
     }
 
     /// Resolve the canonical honest prover row for a runtime key.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when no row matches `key`, or when the catalog holds
+    /// rows for `key` at several cut levels; resolve those with
+    /// [`Self::resolve_key_at_cut`].
     pub fn resolve_key(&self, key: &ScheduleLookupKey) -> Result<&ResolvedScheduleRow, AkitaError> {
-        self.resolve_key_matching(key, None)
+        self.resolve_key_matching(key, None, CutFilter::OnlyRow)
+    }
+
+    /// Resolve the honest prover row for a runtime key whose zero-knowledge
+    /// schedule masks folds `0..=cut_level`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the catalog has no row for `key` at `cut_level`.
+    pub fn resolve_key_at_cut(
+        &self,
+        key: &ScheduleLookupKey,
+        cut_level: u32,
+    ) -> Result<&ResolvedScheduleRow, AkitaError> {
+        self.resolve_key_matching(key, None, CutFilter::Exactly(Some(cut_level)))
+    }
+
+    /// The cut levels of the zero-knowledge rows that match `key`, in
+    /// ascending order. Empty when no zero-knowledge row matches.
+    pub fn cut_levels(&self, key: &ScheduleLookupKey) -> Vec<u32> {
+        self.key_range(&key.canonical_order_key())
+            .iter()
+            .filter_map(|((_, cut_level), _)| *cut_level)
+            .collect()
     }
 
     /// Resolve the canonical honest prover row for exact committed profiles and
     /// the inherited setup-prefix domain its root accumulates (zero for none).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when no row matches, or when rows match at several cut
+    /// levels; resolve those with [`Self::resolve_profiles_at_cut`].
     pub fn resolve_profiles(
         &self,
         profiles: &CommittedGroupBatchProfile,
@@ -546,31 +608,72 @@ impl ValidatedScheduleCatalog {
         self.resolve_key_matching(
             &key_for_profiles(profiles, root_accumulated_setup_prefix_len),
             Some(profiles),
+            CutFilter::OnlyRow,
         )
+    }
+
+    /// Resolve the honest prover row for exact committed profiles, the
+    /// inherited setup-prefix domain its root accumulates, and a cut level
+    /// (`None` for a clear row).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when no row matches all three.
+    pub fn resolve_profiles_at_cut(
+        &self,
+        profiles: &CommittedGroupBatchProfile,
+        root_accumulated_setup_prefix_len: usize,
+        cut_level: Option<u32>,
+    ) -> Result<&ResolvedScheduleRow, AkitaError> {
+        self.resolve_key_matching(
+            &key_for_profiles(profiles, root_accumulated_setup_prefix_len),
+            Some(profiles),
+            CutFilter::Exactly(cut_level),
+        )
+    }
+
+    /// The index entries whose lookup key is `order_key`, in cut-level order.
+    fn key_range(&self, order_key: &ScheduleLookupOrderKey) -> &[(RowLookupKey, usize)] {
+        let start = self
+            .rows_by_key
+            .partition_point(|((row_key, _), _)| row_key < order_key);
+        let end = start
+            + self.rows_by_key[start..].partition_point(|((row_key, _), _)| row_key == order_key);
+        &self.rows_by_key[start..end]
     }
 
     fn resolve_key_matching(
         &self,
         key: &ScheduleLookupKey,
         exact_profiles: Option<&CommittedGroupBatchProfile>,
+        cut_filter: CutFilter,
     ) -> Result<&ResolvedScheduleRow, AkitaError> {
-        let order_key = key.canonical_order_key();
-        let row_for_index = |row_index: usize| {
-            self.rows_by_digest.get(row_index).ok_or_else(|| {
-                AkitaError::InvalidSetup("trusted schedule key index is out of bounds".to_string())
-            })
+        let candidates = self.key_range(&key.canonical_order_key());
+        let row_index = match (cut_filter, candidates) {
+            (CutFilter::OnlyRow, [(_, row_index)]) => *row_index,
+            (CutFilter::OnlyRow, [_, _, ..]) => {
+                return Err(AkitaError::UnsupportedSchedule(format!(
+                    "trusted schedule catalog holds rows at cut levels {:?} for request {key:?}; \
+                     choose one cut level",
+                    candidates
+                        .iter()
+                        .map(|((_, cut_level), _)| *cut_level)
+                        .collect::<Vec<_>>()
+                )));
+            }
+            (CutFilter::Exactly(cut_level), _) => candidates
+                .iter()
+                .find(|((_, row_cut), _)| *row_cut == cut_level)
+                .map(|(_, row_index)| *row_index)
+                .ok_or_else(|| unsupported_schedule_lookup(key, exact_profiles.is_some()))?,
+            (CutFilter::OnlyRow, []) => {
+                return Err(unsupported_schedule_lookup(key, exact_profiles.is_some()));
+            }
         };
-        let start = self
-            .rows_by_key
-            .partition_point(|(row_key, _)| row_key < &order_key);
-        let (row_key, row_index) = self
-            .rows_by_key
-            .get(start)
-            .ok_or_else(|| unsupported_schedule_lookup(key, exact_profiles.is_some()))?;
-        let row = row_for_index(*row_index)?;
-        if row_key != &order_key
-            || exact_profiles.is_some_and(|profiles| row.profiles() != profiles)
-        {
+        let row = self.rows_by_digest.get(row_index).ok_or_else(|| {
+            AkitaError::InvalidSetup("trusted schedule key index is out of bounds".to_string())
+        })?;
+        if exact_profiles.is_some_and(|profiles| row.profiles() != profiles) {
             return Err(unsupported_schedule_lookup(key, exact_profiles.is_some()));
         }
         Ok(row)

@@ -54,6 +54,30 @@ fn canonical_roundtrip_and_setup_binding() {
         )
         .is_err()
     );
+    // The caller may request another cut level of the same configuration.
+    let other_cut = AkitaZkConfig::new(2, 7, 80, 128).unwrap();
+    assert_ne!(other_cut.cut_level(), AkitaZkConfig::DEFAULT.cut_level());
+    assert_eq!(
+        AkitaZkScheduleManifest::from_artifact_bytes::<crate::Q128Profile>(
+            &bytes,
+            &[6; 32].into(),
+            [5; 32],
+            other_cut,
+        )
+        .unwrap()
+        .zk_config,
+        AkitaZkConfig::DEFAULT
+    );
+    let other_alpha = AkitaZkConfig::new(3, 7, 81, 128).unwrap();
+    assert!(
+        AkitaZkScheduleManifest::from_artifact_bytes::<crate::Q128Profile>(
+            &bytes,
+            &[6; 32].into(),
+            [5; 32],
+            other_alpha,
+        )
+        .is_err()
+    );
     let other_config = AkitaZkConfig::new(2, 8, 80, 256).unwrap();
     assert!(
         AkitaZkScheduleManifest::from_artifact_bytes::<crate::Q128Profile>(

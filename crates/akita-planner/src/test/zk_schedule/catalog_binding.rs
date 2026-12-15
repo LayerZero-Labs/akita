@@ -356,3 +356,103 @@ fn trusted_zk_catalog_rejects_a_different_root_source_class() {
             .expect_err("ZK config must reject ZK view with mismatched source class"),
     );
 }
+
+#[test]
+fn zk_catalog_holds_one_row_per_cut_level_for_a_lookup_key() {
+    use crate::planner::find_zk_schedule;
+    use akita_params::{PolynomialGroupLayout, ScheduleLookupKey};
+
+    let policy = zk_policy_for::<OneHot>();
+    let source = OneHot::committed_source_contract().unwrap();
+    let admission = ScheduleAdmission::ZeroKnowledge(source);
+    let key = ScheduleLookupKey::single(PolynomialGroupLayout::singleton(24));
+    let plan = |cut_level, alpha| {
+        find_zk_schedule(
+            &key,
+            source,
+            &[],
+            &policy,
+            OneHot::ring_challenge_config,
+            ZkOpeningSchedule::from_config(AkitaZkConfig::new(cut_level, 7, alpha, 128).unwrap()),
+        )
+        .expect("ZK schedule")
+        .schedule
+    };
+    let (cut2, cut3) = (plan(2, 80), plan(3, 80));
+    let family = "fp128_onehot_zk_cuts_test";
+    let catalog = ValidatedScheduleCatalog::try_new_admitting(
+        family,
+        [catalog_row(cut2.clone()), catalog_row(cut3.clone())],
+        &policy,
+        OneHot::ring_challenge_config,
+        admission,
+    )
+    .expect("one row per cut level for the same key");
+    assert_eq!(catalog.cut_levels(&key), vec![2, 3]);
+    assert!(
+        matches!(catalog.resolve_key(&key), Err(AkitaError::UnsupportedSchedule(ref msg)) if msg.contains("cut levels")),
+        "a key with rows at two cut levels needs a cut level"
+    );
+    assert_eq!(
+        catalog.resolve_key_at_cut(&key, 2).unwrap().schedule(),
+        &cut2
+    );
+    assert_eq!(
+        catalog.resolve_key_at_cut(&key, 3).unwrap().schedule(),
+        &cut3
+    );
+    assert!(catalog.resolve_key_at_cut(&key, 4).is_err());
+    let profiles = catalog_row(cut3.clone()).0;
+    assert!(catalog.resolve_profiles(&profiles, 0).is_err());
+    assert_eq!(
+        catalog
+            .resolve_profiles_at_cut(&profiles, 0, Some(3))
+            .unwrap()
+            .schedule(),
+        &cut3
+    );
+    assert!(catalog.resolve_profiles_at_cut(&profiles, 0, None).is_err());
+
+    // The JSON artifact and a verifier view keep both rows apart.
+    let json = catalog.to_artifact_bytes().unwrap();
+    let decoded = ValidatedScheduleCatalog::from_artifact_bytes_admitting(
+        &json,
+        family,
+        &policy,
+        OneHot::ring_challenge_config,
+        admission,
+    )
+    .unwrap();
+    assert_eq!(decoded.catalog_digest(), catalog.catalog_digest());
+    assert_eq!(
+        decoded.resolve_key_at_cut(&key, 2).unwrap().schedule(),
+        &cut2
+    );
+    let selections = [2, 3].map(|cut| catalog.resolve_key_at_cut(&key, cut).unwrap().selection());
+    let view = ValidatedScheduleCatalog::from_verifier_view_admitting(
+        &catalog.to_verifier_view(&selections).unwrap(),
+        family,
+        &policy,
+        OneHot::ring_challenge_config,
+        admission,
+    )
+    .unwrap();
+    assert_eq!(view.cut_levels(&key), vec![2, 3]);
+    assert_eq!(view.resolve_key_at_cut(&key, 3).unwrap().schedule(), &cut3);
+
+    // Two rows with the same key and cut level are still a duplicate.
+    let cut3_other_alpha = plan(3, 160);
+    assert_ne!(cut3_other_alpha, cut3);
+    let duplicate = ValidatedScheduleCatalog::try_new_admitting(
+        family,
+        [catalog_row(cut3), catalog_row(cut3_other_alpha)],
+        &policy,
+        OneHot::ring_challenge_config,
+        admission,
+    )
+    .expect_err("same key and cut level");
+    assert!(
+        matches!(duplicate, AkitaError::InvalidSetup(ref msg) if msg.contains("same prover lookup key")),
+        "unexpected error: {duplicate:?}"
+    );
+}
