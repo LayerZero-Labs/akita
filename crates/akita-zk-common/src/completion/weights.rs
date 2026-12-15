@@ -161,6 +161,46 @@ pub fn compute_affine_batch_weights<
     eta: &[F],
     eta_scale: F,
 ) -> Result<AffineBatchWeights<F>, AkitaError> {
+    let c_dense = sparse_challenge_to_dense_r64(challenge);
+    compute_affine_batch_weights_dense(
+        layout,
+        pad_setup,
+        residual_setup,
+        residual_cm,
+        pad_cm_payload,
+        cm_t_fm_payload,
+        quadratic,
+        &c_dense,
+        alpha_eval,
+        prod_claims,
+        eta,
+        eta_scale,
+    )
+}
+
+/// Compute batched affine weights for an arbitrary dense $R_{64}$ multiplier
+/// (`c_dense` = sparse challenge coefficients for `Rej1`, or verified clear `z_u` for `TransportMod5`).
+#[allow(clippy::too_many_arguments)]
+pub fn compute_affine_batch_weights_dense<
+    B: Field + CanonicalEncoding,
+    F: jolt_field::ExtField<B>,
+    const D1: usize,
+    const D2: usize,
+    const N: usize,
+>(
+    layout: &SigmaWitnessLayout,
+    pad_setup: &PadCommitmentSetup<B, F, D1, D2, N>,
+    residual_setup: Option<&ResidualCommitmentSetup<B, D1, D2, N>>,
+    residual_cm: Option<&ResidualCommitment<B, F>>,
+    pad_cm_payload: &[B],
+    cm_t_fm_payload: &[B],
+    quadratic: &CompiledResidualQuadratic<F>,
+    c_dense: &[i8; CHALLENGE_RING_DIM],
+    alpha_eval: F,
+    prod_claims: Option<ProdTerminalClaims<'_, F>>,
+    eta: &[F],
+    eta_scale: F,
+) -> Result<AffineBatchWeights<F>, AkitaError> {
     let has_products = prod_claims.is_some();
     let rows = AffineRowLayout::compute(layout, has_products)?;
     if eta.len() != rows.b_row {
@@ -171,8 +211,7 @@ pub fn compute_affine_batch_weights<
     }
     let eta_w = crate::sumcheck::eq_table_le_prefix_scaled(eta, rows.num_rows, eta_scale)?;
 
-    let c_dense = sparse_challenge_to_dense_r64(challenge);
-    let c_ring = sparse_challenge_to_ring::<F>(challenge);
+    let c_ring = dense_r64_to_ring::<F>(c_dense);
     let c_sq = c_ring * c_ring;
     let alpha_pows = alpha_powers_r64(alpha_eval);
 
@@ -191,7 +230,7 @@ pub fn compute_affine_batch_weights<
         for (i, &w) in w_fb.iter().enumerate() {
             first_msg_weights[layout.f_res_inner_len + i] -= w;
         }
-        let mut mc_t = mul_r64_challenge_transpose_on_rd_field(&c_dense, a_setup.ring_dim(), w_fb);
+        let mut mc_t = mul_r64_challenge_transpose_on_rd_field(c_dense, a_setup.ring_dim(), w_fb);
         for val in &mut mc_t {
             *val = -*val;
         }
@@ -206,7 +245,7 @@ pub fn compute_affine_batch_weights<
         first_msg_weights[layout.f_res_inner_len + layout.f_res_outer_len + i] -= w;
     }
     let mut xi_p1_g1_weights =
-        mul_r64_challenge_transpose_on_rd_field(&c_dense, pad_setup.params().ring_dim, w_fp);
+        mul_r64_challenge_transpose_on_rd_field(c_dense, pad_setup.params().ring_dim, w_fp);
     for val in &mut xi_p1_g1_weights {
         *val = -*val;
     }

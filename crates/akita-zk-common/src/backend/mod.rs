@@ -1,6 +1,9 @@
 //! Public Akita ZK statement, proof, and setup types.
 
-use crate::{AkitaZkPadCommitment, CompletionProof, ResidualCommitment, SigmaProofMessage};
+use crate::{
+    AkitaZkPadCommitment, CompletionProof, ResidualCommitment, SigmaProofMessage,
+    TransportMod5Params, TransportSigmaProofMessage,
+};
 use akita_algebra::{CanonicalEncoding, Field};
 use jolt_field::Prime128Offset6A23801F;
 use jolt_transcript::FieldTranscript;
@@ -21,6 +24,17 @@ pub struct AkitaZkProof<F, C, P, E = F> {
     pub completion: CompletionProof<E, C, P>,
 }
 
+/// Complete serialized Whiteout residual proof for `SigmaSamplerMode::TransportMod5`.
+///
+/// Separate type so [`AkitaZkProof`] and default-off proof bytes stay untouched.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AkitaZkTransportProof<F, C, P, E = F> {
+    /// Transport $\Sigma$-protocol wire message including 48-byte clear `z_u_packed`.
+    pub sigma: TransportSigmaProofMessage<F>,
+    /// Unexpanded two-group clear completion proof.
+    pub completion: CompletionProof<E, C, P>,
+}
+
 /// Bind the pad payload and optional cut-level residual to the Σ transcript.
 pub fn absorb_sigma_statement<
     F: Field + CanonicalEncoding + spongefish::Encoding,
@@ -34,6 +48,28 @@ pub fn absorb_sigma_statement<
 ) {
     transcript.append(setup_seed);
     transcript.append(&alpha.to_bits().to_le_bytes());
+    transcript.append_values(pad_payload);
+    if let Some(residual) = residual {
+        transcript.append_values(&residual.cm_u_res);
+        transcript.append_values(&residual.eval_point_htl);
+    }
+}
+
+/// Bind the transport statement (including `scale_k` and `s_priv_l2_sq_bound`)
+/// to the $\Sigma$ transcript when `SigmaSamplerMode::TransportMod5` is active.
+pub fn absorb_transport_sigma_statement<
+    F: Field + CanonicalEncoding + spongefish::Encoding,
+    E: spongefish::Encoding,
+>(
+    transcript: &mut impl FieldTranscript<E>,
+    setup_seed: &[u8; 32],
+    transport: &TransportMod5Params,
+    pad_payload: &[F],
+    residual: Option<&ResidualCommitment<F, E>>,
+) {
+    transcript.append(setup_seed);
+    transcript.append(&transport.scale_k.to_le_bytes());
+    transcript.append(&transport.s_priv_l2_sq_bound.to_le_bytes());
     transcript.append_values(pad_payload);
     if let Some(residual) = residual {
         transcript.append_values(&residual.cm_u_res);

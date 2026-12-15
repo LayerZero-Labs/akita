@@ -179,3 +179,29 @@ fn q64_extension_certifies_single_limb_response_at_each_dimension() {
         }
     }
 }
+
+#[test]
+fn transport_mod5_headline_k3_and_rejects_public_or_crt_overflow() {
+    let mut input = headline_k3_input(32, Some(256));
+    input.weak_opening_factor = TRANSPORT_MOD5_WEAK_OPENING_FACTOR;
+    let plan = AkitaZkTransportL2Plan::select(&input).unwrap();
+    assert_eq!(plan.base.ring_dimension, 256);
+    assert_eq!(plan.base.n_pub, 0);
+    assert!(plan.base.l_box_cap <= TRANSPORT_MOD5_MAX_L_BOX);
+    assert!(plan.base.l_box_cap < (1 << 20)); // fits Z21Transport
+    assert!(81u128 * u128::from(plan.scale_k).pow(2) >= 169u128 * plan.s_priv_l2_sq_bound);
+    assert_eq!(plan.base.gaussian_sigma, 4.5 * (plan.scale_k as f64));
+
+    // Fix 2: public coordinates must fail closed.
+    let mut pub_input = input;
+    pub_input.residual_witness_pub_len = 256;
+    assert!(AkitaZkTransportL2Plan::select(&pub_input).is_err());
+
+    // Wrong weak-opening factor must fail closed.
+    let mut bad_factor = input;
+    bad_factor.weak_opening_factor = DEFAULT_WEAK_OPENING_FACTOR;
+    assert!(AkitaZkTransportL2Plan::select(&bad_factor).is_err());
+
+    // Fix 3: CRT correlation overflow must fail closed.
+    assert!(check_transport_mod5_crt_range(1e12, 1 << 26, 1u128 << 50).is_err());
+}

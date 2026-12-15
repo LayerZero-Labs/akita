@@ -119,11 +119,18 @@ fn append_zk_descriptor_bytes(bytes: &mut Vec<u8>, zk: Option<crate::zk::ZkOpeni
         crate::descriptor_bytes::push_u32(bytes, cfg.response_digits());
         crate::descriptor_bytes::push_u32(bytes, cfg.rej1_alpha());
         push_usize(bytes, cfg.residual_ring_dimension());
+        // Keep Rej1 schedule descriptor bytes bit-for-bit identical to base.
+        if !cfg.sampler_mode().is_rej1() {
+            bytes.push(ZK_SAMPLER_MODE_DESCRIPTOR_TAG);
+            bytes.push(cfg.sampler_mode().tag());
+        }
     }
 }
 
 /// Tag of the zero-knowledge configuration in schedule descriptor bytes.
 const ZK_CUT_DESCRIPTOR_TAG: u8 = 0x5a;
+/// Tag of a non-default $\Sigma$-protocol sampler mode in schedule descriptor bytes.
+const ZK_SAMPLER_MODE_DESCRIPTOR_TAG: u8 = 0x5b;
 
 /// Number of witness chunks this fold declares.
 ///

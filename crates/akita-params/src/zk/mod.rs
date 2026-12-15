@@ -18,8 +18,10 @@ pub use hiding::{
     HiddenRows, HIDING_SECURITY_BITS,
 };
 pub use l2_plan::{
-    AkitaZkL2Input, AkitaZkL2Plan, DEFAULT_BOX_CAP_FAILURE_BITS, DEFAULT_CHALLENGE_OP_NORM,
+    check_transport_mod5_crt_range, transport_mod5_scale_k, AkitaZkL2Input, AkitaZkL2Plan,
+    AkitaZkTransportL2Plan, DEFAULT_BOX_CAP_FAILURE_BITS, DEFAULT_CHALLENGE_OP_NORM,
     DEFAULT_PROJECTION_HONEST_ABORT_BITS, DEFAULT_WEAK_OPENING_FACTOR,
+    TRANSPORT_MOD5_CRT_HALF_MODULUS, TRANSPORT_MOD5_SIGMA_U, TRANSPORT_MOD5_WEAK_OPENING_FACTOR,
 };
 pub use residual::ResidualGeometry;
 pub use schedule::{
@@ -71,6 +73,69 @@ const _: () = {
     assert!(sigma_binding_radius(8).is_some());
 };
 
+/// Terminal $\Sigma$-protocol response sampler mode.
+///
+/// Defaults to [`SigmaSamplerMode::Rej1`]. Selecting
+/// [`SigmaSamplerMode::TransportMod5`] enables the flagged mod-5 $R_{64}$
+/// iterative transport sampler (candidate C1) and binds it into schedule
+/// descriptors, manifests (`AKZKMD03`), and tail digests.
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    PartialEq,
+    Eq,
+    Hash,
+    PartialOrd,
+    Ord,
+    serde::Serialize,
+    serde::Deserialize,
+)]
+pub enum SigmaSamplerMode {
+    /// Stock one-sided `Rej1` sampler with sparse `(31, 11)` $R_{64}$ challenge.
+    #[default]
+    Rej1,
+    /// Mod-5 two-step-size iterative transport sampler on $R_{64}$ with clear $z_u \in [-22, 21]^{64}$.
+    TransportMod5,
+}
+
+impl SigmaSamplerMode {
+    /// Whether this is the default `Rej1` mode (serde skip predicate).
+    #[must_use]
+    pub const fn is_rej1(&self) -> bool {
+        matches!(self, Self::Rej1)
+    }
+
+    /// Canonical 1-byte tag used in descriptors and binary manifests.
+    #[must_use]
+    pub const fn tag(self) -> u8 {
+        match self {
+            Self::Rej1 => 0,
+            Self::TransportMod5 => 1,
+        }
+    }
+
+    /// Decode a canonical 1-byte tag.
+    #[must_use]
+    pub const fn from_tag(tag: u8) -> Option<Self> {
+        match tag {
+            0 => Some(Self::Rej1),
+            1 => Some(Self::TransportMod5),
+            _ => None,
+        }
+    }
+
+    /// Weak-opening collision multiplier `4 * Gamma_Delta`.
+    #[must_use]
+    pub const fn weak_opening_factor(self) -> u64 {
+        match self {
+            Self::Rej1 => DEFAULT_WEAK_OPENING_FACTOR,
+            Self::TransportMod5 => TRANSPORT_MOD5_WEAK_OPENING_FACTOR,
+        }
+    }
+}
+
 /// Tunable, validated zero-knowledge configuration for Whiteout.
 ///
 /// Every constructor and `serde::Deserialize` path validates all fields, so an
@@ -82,6 +147,8 @@ pub struct AkitaZkConfig {
     response_digits: u32,
     rej1_alpha: u32,
     residual_ring_dimension: usize,
+    #[serde(default, skip_serializing_if = "SigmaSamplerMode::is_rej1")]
+    sampler_mode: SigmaSamplerMode,
 }
 
 #[derive(serde::Deserialize)]
@@ -91,17 +158,20 @@ struct AkitaZkConfigEncoding {
     response_digits: u32,
     rej1_alpha: u32,
     residual_ring_dimension: usize,
+    #[serde(default)]
+    sampler_mode: SigmaSamplerMode,
 }
 
 impl TryFrom<AkitaZkConfigEncoding> for AkitaZkConfig {
     type Error = AkitaError;
 
     fn try_from(raw: AkitaZkConfigEncoding) -> Result<Self, Self::Error> {
-        Self::new(
+        Self::new_with_sampler(
             raw.cut_level,
             raw.response_digits,
             raw.rej1_alpha,
             raw.residual_ring_dimension,
+            raw.sampler_mode,
         )
     }
 }
@@ -119,9 +189,10 @@ impl AkitaZkConfig {
         response_digits: DEFAULT_RESPONSE_DIGITS,
         rej1_alpha: DEFAULT_REJ1_ALPHA,
         residual_ring_dimension: DEFAULT_RESIDUAL_RING_DIMENSION,
+        sampler_mode: SigmaSamplerMode::Rej1,
     };
 
-    /// Construct a validated [`AkitaZkConfig`].
+    /// Construct a validated [`AkitaZkConfig`] using the default [`SigmaSamplerMode::Rej1`].
     ///
     /// Admits `cut_level ∈ 2..=7`, `response_digits ∈ {7, 8}`,
     /// `rej1_alpha ∈ 1..=4096`, and `residual_ring_dimension ∈ {128, 256, 512}`.
@@ -130,6 +201,23 @@ impl AkitaZkConfig {
         response_digits: u32,
         rej1_alpha: u32,
         residual_ring_dimension: usize,
+    ) -> Result<Self, AkitaError> {
+        Self::new_with_sampler(
+            cut_level,
+            response_digits,
+            rej1_alpha,
+            residual_ring_dimension,
+            SigmaSamplerMode::Rej1,
+        )
+    }
+
+    /// Construct a validated [`AkitaZkConfig`] with an explicit [`SigmaSamplerMode`].
+    pub fn new_with_sampler(
+        cut_level: u32,
+        response_digits: u32,
+        rej1_alpha: u32,
+        residual_ring_dimension: usize,
+        sampler_mode: SigmaSamplerMode,
     ) -> Result<Self, AkitaError> {
         if !(MIN_ZK_CUT_LEVEL..=MAX_ZK_CUT_LEVEL).contains(&cut_level) {
             return Err(AkitaError::InvalidSetup(format!(
@@ -156,6 +244,7 @@ impl AkitaZkConfig {
             response_digits,
             rej1_alpha,
             residual_ring_dimension,
+            sampler_mode,
         })
     }
 
@@ -181,6 +270,37 @@ impl AkitaZkConfig {
     #[must_use]
     pub const fn residual_ring_dimension(&self) -> usize {
         self.residual_ring_dimension
+    }
+
+    /// Selected terminal $\Sigma$-protocol sampler mode.
+    #[must_use]
+    pub const fn sampler_mode(&self) -> SigmaSamplerMode {
+        self.sampler_mode
+    }
+
+    /// Weak-opening collision multiplier `4 * Gamma_Delta` for this mode.
+    #[must_use]
+    pub const fn weak_opening_factor(&self) -> u64 {
+        self.sampler_mode.weak_opening_factor()
+    }
+
+    /// Largest certified completion response box `B` admitted by the
+    /// $\ell_\infty$ $\Sigma$-binding radius for `self.response_digits()` and
+    /// `self.sampler_mode()`: `floor(sigma_binding_radius(D) / (4 * Gamma_Delta))`.
+    #[must_use]
+    pub const fn max_certified_response_box(&self) -> u128 {
+        self.sigma_binding_radius() / (self.weak_opening_factor() as u128)
+    }
+
+    /// Return whether a completion preset whose balanced-digit certified box is
+    /// `certified_box_abs_max` fits inside this configuration's $\ell_\infty$
+    /// $\Sigma$-binding table radius (`S1` admission check).
+    #[must_use]
+    pub const fn admits_certified_response_box(&self, certified_box_abs_max: u128) -> bool {
+        match certified_box_abs_max.checked_mul(self.weak_opening_factor() as u128) {
+            Some(radius) => radius <= self.sigma_binding_radius(),
+            None => false,
+        }
     }
 
     /// Number of masked levels (`cut_level + 1`).
@@ -517,5 +637,43 @@ mod tests {
         assert!(!cut3.allows_setup_prefix_at(3));
         assert!(!cut3.allows_setup_prefix_at(4));
         assert!(cut3.allows_setup_prefix_at(5));
+    }
+
+    #[test]
+    fn sampler_mode_default_off_and_s1_certified_box_bounds() {
+        let default_cfg = AkitaZkConfig::new(3, 7, 32, 256).unwrap();
+        assert_eq!(default_cfg.sampler_mode(), SigmaSamplerMode::Rej1);
+        assert_eq!(
+            default_cfg.weak_opening_factor(),
+            DEFAULT_WEAK_OPENING_FACTOR
+        );
+        // Default JSON omits sampler_mode so existing configs stay byte-identical.
+        let json = serde_json::to_string(&default_cfg).unwrap();
+        assert!(!json.contains("sampler_mode"));
+        let decoded: AkitaZkConfig = serde_json::from_str(&json).unwrap();
+        assert_eq!(decoded, default_cfg);
+
+        let transport_cfg =
+            AkitaZkConfig::new_with_sampler(3, 7, 32, 256, SigmaSamplerMode::TransportMod5)
+                .unwrap();
+        // Transport JSON carries the mode and round-trips.
+        let json = serde_json::to_string(&transport_cfg).unwrap();
+        assert!(json.contains("sampler_mode"));
+        let decoded: AkitaZkConfig = serde_json::from_str(&json).unwrap();
+        assert_eq!(decoded, transport_cfg);
+        assert_eq!(transport_cfg.weak_opening_factor(), 3520);
+        assert_eq!(transport_cfg.max_certified_response_box(), 17_244_944);
+        // Z20..Z23 at lb=8 (n=3) have certified box 8,421,504 -> admitted.
+        assert!(
+            transport_cfg.admits_certified_response_box(crate::sis::balanced_digit_abs_max(8, 3))
+        );
+        // Z24 at lb=4 (n=7 due to symmetric centering) has certified box 143,165,576 -> rejected.
+        assert!(
+            !transport_cfg.admits_certified_response_box(crate::sis::balanced_digit_abs_max(4, 7))
+        );
+        // Z24 at lb=5 (n=5, tightest lb in 3..=16) has certified box 17,318,416 -> rejected.
+        assert!(
+            !transport_cfg.admits_certified_response_box(crate::sis::balanced_digit_abs_max(5, 5))
+        );
     }
 }

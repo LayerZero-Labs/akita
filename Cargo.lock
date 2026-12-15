@@ -384,6 +384,7 @@ dependencies = [
  "jolt-zk",
  "rayon",
  "serde",
+ "serde_json",
  "spongefish",
 ]
 

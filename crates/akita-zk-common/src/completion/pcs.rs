@@ -167,6 +167,151 @@ response_presets!(
     (CompletionZ29, "fp128_zk_completion_z29", 29),
 );
 
+/// Macro defining S1-certified transport response completion presets with
+/// `inner_basis_range` pinned so the root certified box satisfies
+/// `3520 * balanced_digit_abs_max(log_basis, num_digits) <= sigma_binding_radius(7)`.
+macro_rules! transport_response_presets {
+    ($(($preset:ident, $family:literal, $bits:literal, $min_lb:literal, $max_lb:literal)),+ $(,)?) => {
+        $(
+            #[doc = concat!(
+                "S1-certified fp128 transport completion with a signed ",
+                stringify!($bits),
+                "-bit response and inner log-basis pinned to ",
+                stringify!($min_lb),
+                "..=",
+                stringify!($max_lb),
+                "."
+            )]
+            #[derive(Clone, Copy, Debug, Default)]
+            pub struct $preset;
+
+            impl akita_config::recursive_commitment::RecursiveScheduleConfig for $preset {
+                const RECURSIVE_SCHEDULE_FAMILY_NAME: &'static str = concat!($family, "_recursive");
+            }
+
+            impl CommitmentConfig for $preset {
+                type Field = <fp128::DenseBounded as CommitmentConfig>::Field;
+                type ExtField = <fp128::DenseBounded as CommitmentConfig>::ExtField;
+
+                const RING_DIMENSION_SCHEDULE: akita_config::RingDimensionSchedule =
+                    fp128::DenseBounded::RING_DIMENSION_SCHEDULE;
+                const IS_ZK: bool = false;
+
+                fn schedule_family_name() -> &'static str {
+                    $family
+                }
+
+                fn decomposition() -> akita_params::DecompositionParams {
+                    akita_params::DecompositionParams {
+                        log_commit_bound: $bits,
+                        ..fp128::DenseBounded::decomposition()
+                    }
+                }
+
+                fn ring_challenge_config(
+                    d: usize,
+                ) -> Result<akita_challenges::SparseChallengeConfig, AkitaError> {
+                    fp128::DenseBounded::ring_challenge_config(d)
+                }
+
+                fn sis_modulus_profile() -> akita_params::SisModulusProfileId {
+                    fp128::DenseBounded::sis_modulus_profile()
+                }
+
+                fn inner_basis_range() -> (u32, u32) {
+                    ($min_lb, $max_lb)
+                }
+
+                fn opening_basis_range() -> (u32, u32) {
+                    fp128::DenseBounded::opening_basis_range()
+                }
+
+                fn committed_source_class() -> akita_params::sis::CommittedSourceClass {
+                    akita_params::sis::CommittedSourceClass::BalancedSignedDigit
+                }
+            }
+
+            impl $preset {
+                /// Whether both endpoints `[-l_box, l_box]` fit the declared signed source range.
+                #[must_use]
+                pub fn covers_response_box(l_box: u32) -> bool {
+                    Self::committed_source_contract().is_ok_and(|contract| {
+                        contract
+                            .declared_bounds()
+                            .1
+                            .is_some_and(|max| u128::from(l_box) <= max)
+                    })
+                }
+            }
+        )+
+
+        /// Signed width of the narrowest S1-certified transport Z preset covering
+        /// `[-l_box, l_box]`, or `None` if `l_box` exceeds `CompletionZ23Transport`.
+        #[must_use]
+        pub fn transport_completion_z_width(l_box: u32) -> Option<u32> {
+            $(if $preset::covers_response_box(l_box) {
+                return Some($bits);
+            })+
+            None
+        }
+    };
+}
+
+transport_response_presets!(
+    (
+        CompletionZ20Transport,
+        "fp128_zk_completion_z20_transport",
+        20,
+        6,
+        8
+    ),
+    (
+        CompletionZ21Transport,
+        "fp128_zk_completion_z21_transport",
+        21,
+        8,
+        8
+    ),
+    (
+        CompletionZ23Transport,
+        "fp128_zk_completion_z23_transport",
+        23,
+        8,
+        8
+    ),
+);
+
+/// S1 certified-box admission check: verify that a planned Z schedule's root
+/// decomposition `(log_basis, num_digits)` keeps `4 * Gamma_Delta * B_cert <= sigma_binding_radius(D)`.
+pub fn check_transport_z_schedule_binding(
+    config: &akita_params::zk::AkitaZkConfig,
+    inner_log_basis: u32,
+    inner_num_digits: usize,
+) -> Result<(), AkitaError> {
+    let cert_box = akita_params::sis::balanced_digit_abs_max(inner_log_basis, inner_num_digits);
+    if !config.admits_certified_response_box(cert_box) {
+        return Err(AkitaError::InvalidSetup(format!(
+            "transport Z schedule (lb={inner_log_basis}, n={inner_num_digits}) certified box {cert_box} exceeds S1 limit {}",
+            config.max_certified_response_box()
+        )));
+    }
+    Ok(())
+}
+
+/// Largest certified response box a `TransportMod5` verifier accepts:
+/// `floor(sigma_binding_radius(7) / 3520)`.
+///
+/// `SigmaParams` does not carry `response_digits`, so the verifier uses the
+/// `D = 7` radius for every configuration. `sigma_binding_radius(8)` is
+/// larger, so the cap is conservative for `D = 8` (review F19, finding F19-1).
+pub fn transport_max_certified_response_box() -> Result<u128, AkitaError> {
+    let mode = akita_params::zk::SigmaSamplerMode::TransportMod5;
+    let radius = akita_params::sis::sigma_binding_radius(7).ok_or_else(|| {
+        AkitaError::InvalidSetup("missing sigma binding radius for seven digits".into())
+    })?;
+    Ok(radius / u128::from(mode.weak_opening_factor()))
+}
+
 #[cfg(test)]
 mod width_tests {
     #[test]
@@ -180,6 +325,36 @@ mod width_tests {
                 (bits < 31).then_some(bits + 1)
             );
         }
+    }
+
+    #[test]
+    fn transport_presets_satisfy_s1_certified_box_across_entire_basis_range() {
+        use akita_config::CommitmentConfig;
+        use akita_params::sis::num_digits_for_bound;
+        use akita_params::zk::{AkitaZkConfig, SigmaSamplerMode};
+
+        let cfg = AkitaZkConfig::new_with_sampler(3, 7, 32, 256, SigmaSamplerMode::TransportMod5)
+            .unwrap();
+        assert_eq!(super::transport_completion_z_width(379_036), Some(20));
+        assert_eq!(super::transport_completion_z_width(740_396), Some(21));
+        assert_eq!(super::transport_completion_z_width(4_194_303), Some(23));
+        assert_eq!(super::transport_completion_z_width(4_194_304), None);
+
+        for (log_bound, (min_lb, max_lb)) in [
+            (20u32, super::CompletionZ20Transport::inner_basis_range()),
+            (21u32, super::CompletionZ21Transport::inner_basis_range()),
+            (23u32, super::CompletionZ23Transport::inner_basis_range()),
+        ] {
+            for lb in min_lb..=max_lb {
+                // Signature is (log_bound, field_bits, log_basis); F19 fixed the argument order.
+                let n = num_digits_for_bound(log_bound, 128, lb);
+                super::check_transport_z_schedule_binding(&cfg, lb, n)
+                    .expect("pinned transport inner_basis_range must pass S1");
+            }
+        }
+        // Z24 at lb=8 (n=4) and lb=4 (n=7) both fail S1.
+        assert!(super::check_transport_z_schedule_binding(&cfg, 8, 4).is_err());
+        assert!(super::check_transport_z_schedule_binding(&cfg, 4, 7).is_err());
     }
 }
 
@@ -207,6 +382,21 @@ pub trait CompletionPcsVerifier<F: Field, E: Field = F> {
     /// Decode only the two candidate answers. Acceptance still requires Stage 3.
     fn tail_values(&self, _proof: &Self::OpeningProof) -> Result<[E; 2], AkitaError> {
         Err(AkitaError::InvalidProof)
+    }
+
+    /// Certified balanced-digit box `B_cert` of the committed response
+    /// polynomial (Group 0, `Z`): `balanced_digit_abs_max` of the root inner
+    /// decomposition named by the commitment's own profile.
+    ///
+    /// The value is only meaningful together with a successful opening
+    /// verification, which matches that profile against a trusted schedule
+    /// row. `SigmaSamplerMode::TransportMod5` verification requires it
+    /// (review F19, finding F19-1) and the default fails closed, so a
+    /// completion PCS that does not implement it cannot accept a transport proof.
+    fn certified_response_box(&self, _commitment: &Self::Commitment) -> Result<u128, AkitaError> {
+        Err(AkitaError::InvalidSetup(
+            "completion PCS does not certify a response box".into(),
+        ))
     }
 
     /// Validate and absorb `(cm_z, cm_aux)` into `transcript` **before** drawing `seed_Pi`.

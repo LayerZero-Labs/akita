@@ -29,6 +29,20 @@ pub const DEFAULT_CHALLENGE_OP_NORM: u64 = 18;
 /// Default weak-opening $\ell_2$ collision multiplier `4 * Γ_Δ = 144` (`Γ_Δ = 2 * Γ_op = 36`).
 pub const DEFAULT_WEAK_OPENING_FACTOR: u64 = 144;
 
+/// Mod-5 transport weak-opening collision multiplier `4 * Γ_Δ = 4 * 880 = 3520`.
+pub const TRANSPORT_MOD5_WEAK_OPENING_FACTOR: u64 = 3_520;
+
+/// Mod-5 transport head Gaussian standard deviation `\sigma_u = 4.5 = 9/2`.
+pub const TRANSPORT_MOD5_SIGMA_U: f64 = 4.5;
+
+/// Half-modulus `(p_1 * p_2 - 1) / 2` for the two-prime 31-bit CRT-NTT
+/// (`p_1 = 2_147_483_137`, `p_2 = 2_147_479_937`, `p_1 * p_2 = 4_611_676_951_753_322_369`).
+pub const TRANSPORT_MOD5_CRT_HALF_MODULUS: u128 = 2_305_838_475_876_661_184;
+
+/// Maximum `l_box_cap` admitted by S1 certified transport completion presets
+/// (`CompletionZ23Transport`, signed 23-bit source: `|z_i| <= 2^22 - 1 = 4_194_303`).
+pub const TRANSPORT_MOD5_MAX_L_BOX: u64 = (1u64 << 22) - 1;
+
 /// Default honest-abort security bits for the structured projection cap (`2^-40`).
 pub const DEFAULT_PROJECTION_HONEST_ABORT_BITS: u32 = 40;
 
@@ -517,6 +531,354 @@ fn solve_for_dimension(input: &AkitaZkL2Input, d: usize) -> Result<AkitaZkL2Plan
 
 #[cfg(test)]
 mod tests;
+
+/// Exact integer scaling factor `k = ceil((13/9) * sqrt(s_priv_l2_sq))` (>= 1)
+/// guaranteeing `t = (2/81) * (1 + ||s||_2^2 / k^2) <= 500 / 13689 = t_max`.
+pub fn transport_mod5_scale_k(s_priv_l2_sq: u128) -> Result<u64, AkitaError> {
+    if s_priv_l2_sq == 0 {
+        return Ok(1);
+    }
+    let rhs = 169u128
+        .checked_mul(s_priv_l2_sq)
+        .ok_or_else(|| AkitaError::InvalidSetup("transport scale k overflow".into()))?;
+    let k_sq_min = rhs.div_ceil(81);
+    let mut k = k_sq_min.isqrt();
+    while k.checked_mul(k).and_then(|sq| sq.checked_mul(81)) < Some(rhs) {
+        k = k
+            .checked_add(1)
+            .ok_or_else(|| AkitaError::InvalidSetup("transport scale k overflow".into()))?;
+    }
+    let k = u64::try_from(k.max(1))
+        .map_err(|_| AkitaError::InvalidSetup("transport scale k exceeds u64".into()))?;
+    // Guarantee sigma = 4.5 * k is exact in binary64 and <= MAX_GAUSSIAN_SIGMA (2^26).
+    if 9u128 * u128::from(k) > 2u128 * (1u128 << 26) {
+        return Err(AkitaError::InvalidSetup(
+            "transport sigma = 4.5 * k exceeds MAX_GAUSSIAN_SIGMA".into(),
+        ));
+    }
+    Ok(k)
+}
+
+/// Fix 3 range assertion: prove `|A_k| <= 32 * sigma * sqrt(n_priv) * sqrt(s_priv_l2_sq)`
+/// stays strictly below `(p_1 * p_2 - 1) / 2` with a conservative safety margin,
+/// preventing any silent wrap in the two-prime CRT-NTT correlation.
+pub fn check_transport_mod5_crt_range(
+    sigma: f64,
+    n_priv: usize,
+    s_priv_l2_sq: u128,
+) -> Result<(), AkitaError> {
+    if !sigma.is_finite() || sigma <= 0.0 || n_priv == 0 {
+        return Err(AkitaError::InvalidSetup(
+            "invalid transport CRT range inputs".into(),
+        ));
+    }
+    // Upper-bound Cauchy-Schwarz: max_i |y_i| <= 32 * sigma (tail-cut sampler),
+    // so ||y||_2 <= 32 * sigma * sqrt(n_priv) and |<y, X^k s>| <= ||y||_2 * ||s||_2.
+    // All 64 transport steps have magnitude <= 4, and each moves a correlation by
+    // at most 4 * ||s||_2^2: +256 * s_priv_l2_sq. The head term k^2 * z_u[j] with
+    // |z_u[j]| <= 22 and k = sigma / 4.5 is added as well, so the bound also
+    // covers a_j = k^2 * z_u[j] + <y, X^j s> if it is ever lifted through the CRT.
+    let scale_k = sigma / TRANSPORT_MOD5_SIGMA_U;
+    let bound = 32.0 * sigma * (n_priv as f64).sqrt() * (s_priv_l2_sq as f64).sqrt()
+        + 256.0 * (s_priv_l2_sq as f64)
+        + 22.0 * scale_k * scale_k;
+    let safe_limit = (TRANSPORT_MOD5_CRT_HALF_MODULUS as f64) / (1.0 + 1e-6);
+    if !bound.is_finite() || bound >= safe_limit {
+        return Err(AkitaError::InvalidSetup(format!(
+            "transport CRT correlation bound {bound:.3e} reaches two-prime limit {safe_limit:.3e}"
+        )));
+    }
+    Ok(())
+}
+
+/// Certified $\ell_2$ response plan for candidate C1 (`SigmaSamplerMode::TransportMod5`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AkitaZkTransportL2Plan {
+    /// Underlying certified $\ell_2$ plan (`gaussian_sigma = 4.5 * scale_k`, `n_pub == 0`).
+    pub base: AkitaZkL2Plan,
+    /// Exact integer scaling factor `k = ceil((13/9) * sqrt(s_priv_l2_sq_bound))`.
+    pub scale_k: u64,
+    /// Deterministic upper bound `S_priv` on `||s_priv||_2^2` enforced before the attempt loop.
+    pub s_priv_l2_sq_bound: u128,
+    /// Weak-opening factor `3520 = 4 * 880`.
+    pub weak_opening_factor: u64,
+}
+
+impl AkitaZkTransportL2Plan {
+    /// Solve the coupled LHL + $\ell_2$ MSIS + transport Gaussian + projection fixed point.
+    ///
+    /// Enforces Fix 2 (`n_pub == 0`), Fix 3 (two-prime CRT correlation range),
+    /// 169-bit $\ell_2$ SIS table admission at factor `3520`, and S1 box admission
+    /// (`l_box_cap <= TRANSPORT_MOD5_MAX_L_BOX`).
+    pub fn select(input: &AkitaZkL2Input) -> Result<Self, AkitaError> {
+        validate_input(input)?;
+        // Fix 2: transport mode admits no public response coordinates.
+        if input.residual_witness_pub_len != 0 || input.residual_pub_block_count != 0 {
+            return Err(AkitaError::InvalidSetup(
+                "TransportMod5 requires n_pub == 0 (no public residual coordinates)".into(),
+            ));
+        }
+        if input.weak_opening_factor != TRANSPORT_MOD5_WEAK_OPENING_FACTOR {
+            return Err(AkitaError::InvalidSetup(format!(
+                "TransportMod5 requires weak_opening_factor == {TRANSPORT_MOD5_WEAK_OPENING_FACTOR}, got {}",
+                input.weak_opening_factor
+            )));
+        }
+        if let Some(d) = input.ring_dimension {
+            return solve_transport_for_dimension(input, d);
+        }
+        let mut best: Option<Self> = None;
+        let mut last_err: Option<AkitaError> = None;
+        for d in [256usize, 512usize] {
+            match solve_transport_for_dimension(input, d) {
+                Ok(cand) => {
+                    let better = match best {
+                        None => true,
+                        Some(cur) => cand.base.selection_key() < cur.base.selection_key(),
+                    };
+                    if better {
+                        best = Some(cand);
+                    }
+                }
+                Err(err) => last_err = Some(err),
+            }
+        }
+        best.ok_or_else(|| {
+            last_err.unwrap_or_else(|| {
+                AkitaError::InvalidSetup(
+                    "no feasible transport ring dimension in {256, 512}".into(),
+                )
+            })
+        })
+    }
+}
+
+fn solve_transport_for_dimension(
+    input: &AkitaZkL2Input,
+    d: usize,
+) -> Result<AkitaZkTransportL2Plan, AkitaError> {
+    let alphabet = DigitAlphabet {
+        log_basis: BLINDING_LOG_BASIS,
+    };
+    let min_inner_rank = input
+        .min_inner_rows
+        .div_ceil(d)
+        .max(MIN_RESIDUAL_SIGMA_BINDING_RANK);
+    let mut inner_rank = min_inner_rank;
+    let mut outer_rank = MIN_RESIDUAL_SIGMA_BINDING_RANK;
+    let mut rank_p = MIN_RESIDUAL_SIGMA_BINDING_RANK;
+
+    let overflow = || AkitaError::InvalidSetup("Akita ZK transport L2 plan overflow".into());
+    let mut final_state = None;
+
+    for _ in 0..MAX_FIXED_POINT_ITERS {
+        let residual_blinding_cols = blinding_cols_for(
+            HiddenImage {
+                rows: outer_rank,
+                ring_dim: d,
+                modulus: input.modulus,
+                hidden: HiddenRows::None,
+            },
+            alphabet,
+        )?;
+        let pad_blinding_cols = blinding_cols_for(
+            HiddenImage {
+                rows: rank_p,
+                ring_dim: d,
+                modulus: input.modulus,
+                hidden: HiddenRows::StrideZero(input.claim_extension_degree),
+            },
+            alphabet,
+        )?;
+        let a_blinding_cells = input
+            .outer_slices
+            .checked_mul(residual_blinding_cols)
+            .and_then(|v| v.checked_mul(d))
+            .ok_or_else(overflow)?;
+        let p_blinding_cells = pad_blinding_cols.checked_mul(d).ok_or_else(overflow)?;
+        let rows_a = inner_rank.checked_mul(d).ok_or_else(overflow)?;
+        let t_priv = input
+            .residual_block_count
+            .checked_mul(rows_a)
+            .and_then(|v| v.checked_mul(input.outer_digits))
+            .ok_or_else(overflow)?;
+        let n_priv = input
+            .residual_witness_priv_len
+            .checked_add(t_priv)
+            .and_then(|v| v.checked_add(a_blinding_cells))
+            .and_then(|v| v.checked_add(input.pad_cells))
+            .and_then(|v| v.checked_add(input.operand_pad_cells))
+            .and_then(|v| v.checked_add(p_blinding_cells))
+            .ok_or_else(overflow)?;
+
+        let b_w_sq = u128::from(input.residual_witness_abs_bound)
+            .checked_mul(u128::from(input.residual_witness_abs_bound))
+            .ok_or_else(overflow)?;
+        let b_out_sq = u128::from(input.outer_digit_abs_bound)
+            .checked_mul(u128::from(input.outer_digit_abs_bound))
+            .ok_or_else(overflow)?;
+        let b_blinding_sq: u128 = 64;
+        let w_priv_sq = (input.residual_witness_priv_len as u128)
+            .checked_mul(b_w_sq)
+            .ok_or_else(overflow)?;
+        let t_priv_sq = (t_priv as u128)
+            .checked_mul(b_out_sq)
+            .ok_or_else(overflow)?;
+        let blinding_and_pad_sq = (a_blinding_cells as u128)
+            .checked_add(input.pad_cells as u128)
+            .and_then(|v| v.checked_add(p_blinding_cells as u128))
+            .and_then(|v| v.checked_mul(b_blinding_sq))
+            .ok_or_else(overflow)?;
+        let s_priv_l2_sq = w_priv_sq
+            .checked_add(t_priv_sq)
+            .and_then(|v| v.checked_add(blinding_and_pad_sq))
+            .and_then(|v| v.checked_add(input.operand_pad_l2_sq))
+            .ok_or_else(overflow)?;
+
+        let scale_k = transport_mod5_scale_k(s_priv_l2_sq)?;
+        let sigma = TRANSPORT_MOD5_SIGMA_U * (scale_k as f64);
+        check_transport_mod5_crt_range(sigma, n_priv, s_priv_l2_sq)?;
+
+        let n_priv_f = n_priv as f64;
+        let chi_mult = 1.0
+            + 2.0 * (LAURENT_MASSART_T_CHI / n_priv_f).sqrt()
+            + 2.0 * (LAURENT_MASSART_T_CHI / n_priv_f);
+        let h_z_priv_f = (chi_mult * n_priv_f * sigma * sigma * (1.0 + 1e-12)).ceil();
+        if !h_z_priv_f.is_finite() || h_z_priv_f <= 0.0 || h_z_priv_f >= (u128::MAX as f64) {
+            return Err(AkitaError::InvalidSetup(
+                "Akita ZK transport Laurent-Massart H_z overflows u128".into(),
+            ));
+        }
+        let h_z_bound = h_z_priv_f as u128;
+        let weak_sq = u128::from(TRANSPORT_MOD5_WEAK_OPENING_FACTOR)
+            .checked_mul(u128::from(TRANSPORT_MOD5_WEAK_OPENING_FACTOR))
+            .ok_or_else(overflow)?;
+        let collision_l2_sq = weak_sq.checked_mul(h_z_bound).ok_or_else(overflow)?;
+
+        let sis_l2_key = sis_l2_table_key_for_collision_sq(
+            DEFAULT_SIS_SECURITY_POLICY,
+            SisL2TableDigest::CURRENT,
+            input.modulus,
+            d as u32,
+            collision_l2_sq,
+        )
+        .ok_or_else(|| {
+            AkitaError::InvalidSetup(format!(
+                "transport collision_l2_sq {collision_l2_sq} at d={d} exceeds 169-bit L2 SIS table"
+            ))
+        })?;
+
+        let width_a = input.residual_block_cells.div_ceil(d) as u64;
+        let per_slice = input.residual_block_count.div_ceil(input.outer_slices);
+        let b_cells = per_slice
+            .checked_mul(rows_a)
+            .and_then(|v| v.checked_mul(input.outer_digits))
+            .and_then(|v| v.checked_add(a_blinding_cells))
+            .ok_or_else(overflow)?;
+        let p_cells = input
+            .pad_cells
+            .checked_add(input.operand_pad_cells)
+            .and_then(|v| v.checked_add(p_blinding_cells))
+            .ok_or_else(overflow)?;
+        let width_b = b_cells.div_ceil(d) as u64;
+        let width_p = p_cells.div_ceil(d) as u64;
+
+        let new_inner_rank = min_secure_l2_rank(sis_l2_key, width_a)
+            .ok_or_else(|| {
+                AkitaError::InvalidSetup(format!("no L2 SIS rank for A_a width {width_a}"))
+            })?
+            .max(min_inner_rank);
+        let new_outer_rank = min_secure_l2_rank(sis_l2_key, width_b)
+            .ok_or_else(|| {
+                AkitaError::InvalidSetup(format!("no L2 SIS rank for B_a width {width_b}"))
+            })?
+            .max(MIN_RESIDUAL_SIGMA_BINDING_RANK);
+        let new_rank_p = min_secure_l2_rank(sis_l2_key, width_p)
+            .ok_or_else(|| {
+                AkitaError::InvalidSetup(format!("no L2 SIS rank for A_p width {width_p}"))
+            })?
+            .max(MIN_RESIDUAL_SIGMA_BINDING_RANK);
+
+        if (new_inner_rank, new_outer_rank, new_rank_p) == (inner_rank, outer_rank, rank_p) {
+            final_state = Some((
+                residual_blinding_cols,
+                pad_blinding_cols,
+                n_priv,
+                s_priv_l2_sq,
+                scale_k,
+                sigma,
+                h_z_bound,
+                collision_l2_sq,
+                sis_l2_key,
+            ));
+            break;
+        }
+        inner_rank = new_inner_rank;
+        outer_rank = new_outer_rank;
+        rank_p = new_rank_p;
+    }
+
+    let (
+        residual_blinding_cols,
+        pad_blinding_cols,
+        n_priv,
+        s_priv_l2_sq_bound,
+        scale_k,
+        gaussian_sigma,
+        h_z_bound,
+        collision_l2_sq,
+        sis_l2_key,
+    ) = final_state.ok_or_else(|| {
+        AkitaError::InvalidSetup(format!(
+            "transport L2 fixed-point did not converge within {MAX_FIXED_POINT_ITERS} iterations"
+        ))
+    })?;
+
+    let l_box_cap = gaussian_box_cap(gaussian_sigma, n_priv, input.box_cap_failure_bits)?;
+    if l_box_cap > TRANSPORT_MOD5_MAX_L_BOX {
+        return Err(AkitaError::InvalidSetup(format!(
+            "transport l_box_cap {l_box_cap} exceeds S1 certified Z23Transport limit {TRANSPORT_MOD5_MAX_L_BOX}"
+        )));
+    }
+    let nu_z = if n_priv <= 1 {
+        MIN_NU_Z
+    } else {
+        (usize::BITS - (n_priv - 1).leading_zeros()).max(MIN_NU_Z)
+    };
+    let projection = ProjectionPlan::select_for_modulus(
+        input.modulus.modulus(),
+        nu_z,
+        h_z_bound,
+        l_box_cap,
+        input.projection_honest_abort_bits,
+    )?;
+
+    Ok(AkitaZkTransportL2Plan {
+        base: AkitaZkL2Plan {
+            rej1_alpha: input.rej1_alpha,
+            ring_dimension: d,
+            inner_rank,
+            outer_rank,
+            rank_p,
+            residual_blinding_cols,
+            pad_blinding_cols,
+            n_priv,
+            n_pub: 0,
+            n_z: n_priv,
+            gaussian_sigma,
+            h_priv_bound: h_z_bound,
+            h_pub_bound: 0,
+            h_z_bound,
+            collision_l2_sq,
+            sis_l2_key,
+            l_box_cap,
+            projection,
+        },
+        scale_k,
+        s_priv_l2_sq_bound,
+        weak_opening_factor: TRANSPORT_MOD5_WEAK_OPENING_FACTOR,
+    })
+}
 
 /// Upper bound on `sigma * sqrt(2 * ln(2 * n_priv * 2^failure_bits))`.
 ///

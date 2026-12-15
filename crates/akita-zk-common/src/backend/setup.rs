@@ -4,9 +4,7 @@ use akita_params::sis::{
     min_secure_l2_rank, sis_l2_table_key_for_collision_sq, SisL2TableDigest,
     DEFAULT_SIS_SECURITY_POLICY,
 };
-use akita_params::zk::{
-    ResidualGeometry, DEFAULT_WEAK_OPENING_FACTOR, MIN_RESIDUAL_SIGMA_BINDING_RANK,
-};
+use akita_params::zk::{ResidualGeometry, MIN_RESIDUAL_SIGMA_BINDING_RANK};
 use akita_types::{AkitaExpandedSetup, AkitaSetupSeed};
 use alloc::{format, sync::Arc};
 use jolt_zk::masking::PadLayout;
@@ -122,7 +120,7 @@ impl<
         if sigma_params.projection_plan.modulus() != pad.modulus_profile.modulus() {
             return Err(invalid_binding());
         }
-        let collision = u128::from(DEFAULT_WEAK_OPENING_FACTOR)
+        let collision = u128::from(sigma_params.weak_opening_factor())
             .pow(2)
             .checked_mul(sigma_params.h_z)
             .ok_or_else(invalid_binding)?;
@@ -202,6 +200,22 @@ impl<
             return Err(AkitaError::InvalidSetup(
                 "Akita ZK witness layout exceeds the certified response geometry".into(),
             ));
+        }
+        if sigma_params.transport_params().is_some() {
+            // Fix 2: TransportMod5 admits no public coordinates and requires
+            // the private response to be a whole number of R_64 blocks.
+            // `layout.n_pub == sigma_params.n_pub` holds by the check above.
+            if sigma_params.n_pub != 0
+                || !layout.public_spans.is_empty()
+                || !layout.n_priv.is_multiple_of(crate::CHALLENGE_RING_DIM)
+                || !sigma_params
+                    .n_priv
+                    .is_multiple_of(crate::CHALLENGE_RING_DIM)
+            {
+                return Err(AkitaError::InvalidSetup(
+                    "TransportMod5 requires n_pub == 0 and 64-aligned n_priv".into(),
+                ));
+            }
         }
         let dom_z = 1usize << sigma_params.projection_plan.nu_z();
         if layout.n_z > dom_z {

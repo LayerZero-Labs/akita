@@ -30,10 +30,9 @@ use crate::pad_commit::{
     PadCommitmentSetup, PadSlotLocation, CHALLENGE_RING_DIM, PAD_DIGITS_PER_FIELD_ELEMENT,
 };
 use crate::sigma::{
-    alpha_powers_r64, eval_poly_at, mul_r64_challenge_transpose_on_rd_field,
-    r64_eval_adjoint_weights, sparse_challenge_to_dense_r64, sparse_challenge_to_ring,
-    CompiledResidualQuadratic, ResidualCommitment, ResidualCommitmentSetup, SigmaWitnessLayout,
-    QUOTIENT_THETA_LEN,
+    alpha_powers_r64, dense_r64_to_ring, eval_poly_at, mul_r64_challenge_transpose_on_rd_field,
+    r64_eval_adjoint_weights, sparse_challenge_to_dense_r64, CompiledResidualQuadratic,
+    ResidualCommitment, ResidualCommitmentSetup, SigmaWitnessLayout, QUOTIENT_THETA_LEN,
 };
 use crate::sumcheck::{
     eq_eval_le, eq_table_le, eval_suffix_eq_mle, FusedSumcheckProof, FusedSumcheckVerification,
@@ -138,9 +137,12 @@ pub mod weights;
 pub use mle::{eq_eval_le_index, eval_segment_mle_le};
 mod pcs;
 pub use pcs::{
-    completion_z_width, AkitaCompletionCommitment, AkitaCompletionProof, CompletionAux2,
-    CompletionFp64Aux2, CompletionFp64Z26, CompletionPcsVerifier, CompletionZ24, CompletionZ25,
-    CompletionZ26, CompletionZ27, CompletionZ28, CompletionZ29, CompletionZ30, CompletionZ31,
+    check_transport_z_schedule_binding, completion_z_width, transport_completion_z_width,
+    transport_max_certified_response_box, AkitaCompletionCommitment, AkitaCompletionProof,
+    CompletionAux2, CompletionFp64Aux2, CompletionFp64Z26, CompletionPcsVerifier,
+    CompletionZ20Transport, CompletionZ21Transport, CompletionZ23Transport, CompletionZ24,
+    CompletionZ25, CompletionZ26, CompletionZ27, CompletionZ28, CompletionZ29, CompletionZ30,
+    CompletionZ31,
 };
 
 mod matrix;

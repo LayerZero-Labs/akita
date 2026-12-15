@@ -96,6 +96,29 @@ pub fn compute_zk_tail_digest(
         bytes.extend(selection.row_digest.as_bytes());
         push_sizes(&mut bytes, [prefix_len]);
     }
+    // Rej1 tails keep their v3 digest byte for byte; TransportMod5 binds all C1 public constants.
+    if let Some(tp) = sigma.transport_params() {
+        bytes.extend_from_slice(b"/transport-mod5/v1");
+        bytes.push(sigma.sampler_mode().tag());
+        bytes.extend(tp.scale_k.to_le_bytes());
+        bytes.extend(tp.s_priv_l2_sq_bound.to_le_bytes());
+        bytes.extend(
+            akita_params::zk::TRANSPORT_MOD5_SIGMA_U
+                .to_bits()
+                .to_le_bytes(),
+        );
+        bytes.push(crate::sigma::TRANSPORT_HEAD_MIN as u8);
+        bytes.push(crate::sigma::TRANSPORT_HEAD_MAX as u8);
+        bytes.extend(crate::sigma::TRANSPORT_HEAD_L1_CAP.to_le_bytes());
+        bytes.extend((crate::sigma::TRANSPORT_MAX_ATTEMPTS as u64).to_le_bytes());
+        bytes.extend(tp.weak_opening_factor().to_le_bytes());
+        for limb in crate::sigma::TRANSPORT_M_INV_R14_Q192 {
+            bytes.extend(limb.to_le_bytes());
+        }
+        for limb in crate::sigma::TRANSPORT_M_INV_R23_Q192 {
+            bytes.extend(limb.to_le_bytes());
+        }
+    }
     digest_descriptor_bytes(&bytes)
 }
 

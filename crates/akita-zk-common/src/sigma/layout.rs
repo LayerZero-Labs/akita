@@ -25,6 +25,7 @@ pub struct SigmaParams {
     pub(crate) n_priv: usize,
     pub(crate) n_pub: usize,
     pub(crate) sis_l2_key: Option<akita_params::sis::SisL2TableKey>,
+    pub(crate) transport: Option<TransportMod5Params>,
 }
 
 impl SigmaParams {
@@ -55,7 +56,133 @@ impl SigmaParams {
             n_priv: plan.n_priv,
             n_pub: plan.n_pub,
             sis_l2_key: Some(plan.sis_l2_key),
+            transport: None,
         })
+    }
+
+    /// Construct [`SigmaParams`] from a certified [`akita_params::zk::AkitaZkTransportL2Plan`].
+    pub fn from_transport_l2_plan(
+        plan: &akita_params::zk::AkitaZkTransportL2Plan,
+    ) -> Result<Self, AkitaError> {
+        if plan.base.n_pub != 0 {
+            return Err(AkitaError::InvalidSetup(
+                "TransportMod5 requires n_pub == 0".into(),
+            ));
+        }
+        let l_box = u32::try_from(plan.base.l_box_cap)
+            .map_err(|_| AkitaError::InvalidSetup("l_box_cap exceeds u32".into()))?;
+        if u64::from(l_box) > akita_params::zk::l2_plan::TRANSPORT_MOD5_MAX_L_BOX {
+            return Err(AkitaError::InvalidSetup(format!(
+                "transport l_box {l_box} exceeds S1 certified preset capacity"
+            )));
+        }
+        Ok(Self {
+            sigma: plan.base.gaussian_sigma,
+            alpha: f64::from(plan.base.rej1_alpha),
+            tau_rej: DEFAULT_REJ1_TAU,
+            h_priv: plan.base.h_priv_bound,
+            h_pub: 0,
+            h_z: plan.base.h_z_bound,
+            l_box,
+            max_attempts: TRANSPORT_MAX_ATTEMPTS,
+            projection_plan: plan.base.projection,
+            n_priv: plan.base.n_priv,
+            n_pub: 0,
+            sis_l2_key: Some(plan.base.sis_l2_key),
+            transport: Some(TransportMod5Params {
+                scale_k: plan.scale_k,
+                s_priv_l2_sq_bound: plan.s_priv_l2_sq_bound,
+            }),
+        })
+    }
+
+    /// Build exact [`SigmaParams`] for candidate C1 (`TransportMod5`) directly from
+    /// `(n_priv, s_priv_l2_sq_bound)` (used by standalone tests and pad-only setups).
+    pub fn from_bounds_transport<P: crate::AkitaZkProfile>(
+        n_priv: usize,
+        s_priv_l2_sq_bound: u128,
+    ) -> Result<Self, AkitaError> {
+        if n_priv == 0 || !n_priv.is_multiple_of(CHALLENGE_RING_DIM) {
+            return Err(AkitaError::InvalidSetup(
+                "TransportMod5 requires positive n_priv divisible by 64".into(),
+            ));
+        }
+        let scale_k = akita_params::zk::transport_mod5_scale_k(s_priv_l2_sq_bound)?;
+        let sigma = akita_params::zk::TRANSPORT_MOD5_SIGMA_U * (scale_k as f64);
+        akita_params::zk::check_transport_mod5_crt_range(sigma, n_priv, s_priv_l2_sq_bound)?;
+        let n_priv_f = n_priv as f64;
+        let t_chi = 128.0 * core::f64::consts::LN_2;
+        let chi_mult = 1.0 + 2.0 * (t_chi / n_priv_f).sqrt() + 2.0 * (t_chi / n_priv_f);
+        let h_priv_f = (chi_mult * n_priv_f * sigma * sigma * (1.0 + 1e-12)).ceil();
+        if !h_priv_f.is_finite() || h_priv_f <= 0.0 || h_priv_f >= (u128::MAX as f64) {
+            return Err(AkitaError::InvalidSetup("H_priv overflow".into()));
+        }
+        let h_priv = h_priv_f as u128;
+        let l_box = akita_params::zk::l2_plan::gaussian_box_cap(
+            sigma,
+            n_priv,
+            akita_params::zk::DEFAULT_BOX_CAP_FAILURE_BITS,
+        )?;
+        if l_box > akita_params::zk::l2_plan::TRANSPORT_MOD5_MAX_L_BOX {
+            return Err(AkitaError::InvalidSetup(
+                "transport response box exceeds S1 certified completion capacity".into(),
+            ));
+        }
+        let l_box = l_box as u32;
+        let nu_z = if n_priv <= 1 {
+            akita_projection::MIN_NU_Z
+        } else {
+            (usize::BITS - (n_priv - 1).leading_zeros()).max(akita_projection::MIN_NU_Z)
+        };
+        let projection_plan = ProjectionPlan::select_for_modulus(
+            P::MODULUS_U128,
+            nu_z,
+            h_priv,
+            u64::from(l_box),
+            40,
+        )?;
+        Ok(Self {
+            sigma,
+            alpha: 0.0,
+            tau_rej: DEFAULT_REJ1_TAU,
+            h_priv,
+            h_pub: 0,
+            h_z: h_priv,
+            l_box,
+            max_attempts: TRANSPORT_MAX_ATTEMPTS,
+            projection_plan,
+            n_priv,
+            n_pub: 0,
+            sis_l2_key: None,
+            transport: Some(TransportMod5Params {
+                scale_k,
+                s_priv_l2_sq_bound,
+            }),
+        })
+    }
+
+    /// Transport-specific parameters when [`SigmaSamplerMode::TransportMod5`] is active.
+    #[inline]
+    #[must_use]
+    pub const fn transport_params(&self) -> Option<&TransportMod5Params> {
+        self.transport.as_ref()
+    }
+
+    /// Selected sampler mode for these parameters.
+    #[inline]
+    #[must_use]
+    pub const fn sampler_mode(&self) -> akita_params::zk::SigmaSamplerMode {
+        match self.transport {
+            Some(_) => akita_params::zk::SigmaSamplerMode::TransportMod5,
+            None => akita_params::zk::SigmaSamplerMode::Rej1,
+        }
+    }
+
+    /// Weak-opening collision multiplier (`144` for `Rej1`, `3520` for `TransportMod5`).
+    #[inline]
+    #[must_use]
+    pub const fn weak_opening_factor(&self) -> u64 {
+        self.sampler_mode().weak_opening_factor()
     }
 
     /// Build exact [`SigmaParams`] for any `(n_priv, s_priv_l2_sq_bound, n_pub, s_pub_l2_sq_bound, alpha)`.
@@ -125,6 +252,7 @@ impl SigmaParams {
             n_priv,
             n_pub,
             sis_l2_key: None,
+            transport: None,
         })
     }
 }
