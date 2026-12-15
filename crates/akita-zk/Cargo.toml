@@ -29,6 +29,7 @@ akita-zk-prover = { workspace = true, optional = true }
 akita-zk-verifier.workspace = true
 
 [dev-dependencies]
+akita-zk-prover = { workspace = true, features = ["transport-test-support"] }
 akita-cpu-backend = { version = "0.1.0", path = "../akita-cpu-backend", default-features = false }
 akita-pcs = { version = "0.1.0", path = "../akita-pcs", default-features = false }
 akita-planner = { version = "0.1.0", path = "../akita-planner", default-features = false }

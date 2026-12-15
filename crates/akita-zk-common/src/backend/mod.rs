@@ -116,3 +116,33 @@ impl<F, C, P, E> StandaloneZkOpeningProof<F, C, P, E> {
         }
     }
 }
+
+/// Complete serialized proof for a standalone Akita ZK polynomial opening under
+/// `SigmaSamplerMode::TransportMod5`.
+///
+/// Kept separate from [`StandaloneZkOpeningProof`] so default-off proof bytes stay untouched.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StandaloneZkTransportOpeningProof<F, C, P, E = F> {
+    /// 256-byte compressed hiding pad commitment `cm(t_p)`.
+    pub pad_commitment: AkitaZkPadCommitment<F>,
+    /// Masked polynomial evaluation claims `m_hat = evals + p[0..num_polys]`.
+    pub masked_evals: Vec<E>,
+    /// Raw Spongefish NARG bytes emitted by `prove_masked_prefix`.
+    pub masked_prefix_narg: Vec<u8>,
+    /// Masked auxiliary stage-check values `aux_hat = aux + p[aux_slots]`.
+    pub masked_auxiliary: Vec<E>,
+    /// Whiteout transport Σ-protocol + two-group completion proof (`+48` B clear `z_u`).
+    pub akita_zk_proof: AkitaZkTransportProof<F, C, P, E>,
+}
+
+impl<F, C, P, E> StandaloneZkTransportOpeningProof<F, C, P, E> {
+    /// Borrow the fields needed to replay the masked prefix.
+    pub fn prefix(&self) -> StandaloneZkPrefix<'_, F, E> {
+        StandaloneZkPrefix {
+            pad_commitment: &self.pad_commitment,
+            masked_evals: &self.masked_evals,
+            masked_prefix_narg: &self.masked_prefix_narg,
+            masked_auxiliary: &self.masked_auxiliary,
+        }
+    }
+}

@@ -189,6 +189,38 @@ where
         ))
     }
 
+    fn certified_setup_response_box(&self) -> Result<u128, AkitaError> {
+        let admitted = self.verifier.admitted_rows();
+        if admitted.is_empty() {
+            return Err(AkitaError::InvalidSetup(
+                "completion verifier admits no schedule rows".into(),
+            ));
+        }
+        let mut max_box = 0u128;
+        for &digest in admitted {
+            let row = self
+                .verifier
+                .schedules()
+                .rows()
+                .find(|row| row.selection().row_digest == digest)
+                .ok_or_else(|| {
+                    AkitaError::InvalidSetup(
+                        "admitted completion schedule row missing from catalog".into(),
+                    )
+                })?;
+            let [z_profile] = row.profiles().precommitteds.as_slice() else {
+                return Err(AkitaError::InvalidSetup(
+                    "completion schedule row must have exactly one precommitted Z group".into(),
+                ));
+            };
+            let digits = &z_profile.inner.digits;
+            let cert_box =
+                akita_params::sis::balanced_digit_abs_max(digits.log_basis, digits.num_digits);
+            max_box = max_box.max(cert_box);
+        }
+        Ok(max_box)
+    }
+
     fn absorb_commitment<T: Transcript>(
         &self,
         commitment: &Self::Commitment,

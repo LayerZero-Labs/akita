@@ -251,3 +251,6 @@ mod soundness;
 
 #[path = "akita_zk_e2e/falcon.rs"]
 mod falcon;
+
+#[path = "akita_zk_e2e/transport.rs"]
+mod transport;

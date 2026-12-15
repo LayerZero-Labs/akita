@@ -213,3 +213,191 @@ where
         timings,
     ))
 }
+
+/// Prove a standalone Akita ZK polynomial opening end-to-end under candidate C1
+/// (`SigmaSamplerMode::TransportMod5`), delegating the tail to [`prove_transport_with_timings`].
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub fn prove_standalone_zk_transport_opening<
+    Cfg,
+    B,
+    Pcs,
+    R,
+    const D: usize,
+    const D1: usize,
+    const D2: usize,
+    const N: usize,
+    const S: usize,
+>(
+    domain: &[u8],
+    expanded_descriptor: &AkitaSetupDescriptor,
+    schedules: &akita_config::TrustedScheduleCatalog<Cfg>,
+    verifier_seed: &AkitaSetupSeed,
+    backend: &B,
+    prefixes: &SetupPrefixProverRegistry<Cfg::Field, B::CommitmentHandle>,
+    opening: SelectedProverOpeningData<'_, Cfg::ExtField, B::CommitmentHandle, Cfg::Field>,
+    evaluations: &[Cfg::ExtField],
+    pad_layout: &PadLayout,
+    akita_zk_setup: &ProfileSetup<Cfg::Field, Cfg::ExtField, Pcs, D, D1, D2, N, S>,
+    basis: BasisMode,
+    rng: &mut R,
+    lower_prefix: impl FnOnce(
+        &StandaloneZkPrefix<'_, Cfg::Field, Cfg::ExtField>,
+        &[akita_types::Stage2OracleWeights<Cfg::ExtField>],
+    ) -> Result<
+        (
+            ResidualRelation<Cfg::ExtField>,
+            ResidualCommitment<Cfg::Field, Cfg::ExtField>,
+        ),
+        ZkError,
+    >,
+) -> Result<
+    (
+        StandaloneZkTransportOpeningProof<
+            Cfg::Field,
+            Pcs::Commitment,
+            Pcs::OpeningProof,
+            Cfg::ExtField,
+        >,
+        StandaloneZkOpeningTimingsNs,
+    ),
+    ZkError,
+>
+where
+    Cfg: CommitmentConfig,
+    Cfg::Field: CanonicalEncoding
+        + AkitaSerialize
+        + Unreduced
+        + PseudoMersenne
+        + Ring
+        + spongefish::Encoding
+        + 'static,
+    Cfg::ExtField: akita_types::FpExtEncoding<Cfg::Field>
+        + ExtField<Cfg::Field>
+        + Unreduced
+        + Fold
+        + MulBaseUnreduced<Cfg::Field>
+        + AkitaSerialize
+        + spongefish::Encoding
+        + akita_zk_common::pad_commit::MatrixWeight<Cfg::Field>
+        + 'static,
+    <Cfg::Field as Unreduced>::Wide: From<Cfg::Field> + AdditiveGroup,
+    B: ProverBackend<Cfg::Field, Cfg::ExtField>
+        + ResidualExportKernel<Cfg::Field, Cfg::ExtField>
+        + 'static,
+    B::CommitmentHandle: CommitmentHandleMetadata,
+    Pcs: CompletionPcsProver<Cfg::Field, Cfg::ExtField>,
+    R: RngCore + CryptoRng,
+{
+    use std::time::Instant;
+
+    if akita_zk_setup.sigma_params().transport_params().is_none() {
+        return Err(ZkError::InvalidLayout {
+            reason: "standalone transport opening requires TransportMod5 setup",
+        });
+    }
+    let residual_setup = akita_zk_setup
+        .residual_setup()
+        .ok_or(ZkError::InvalidRelation {
+            reason: "standalone ZK opening requires an Akita residual commitment setup",
+        })?;
+    if residual_setup.expanded().descriptor().setup_seed != expanded_descriptor.setup_seed
+        || residual_setup.expanded().descriptor().setup_seed != *verifier_seed
+    {
+        return Err(ZkError::InvalidRelation {
+            reason: "Akita ZK tail and masked prefix use different public setup seeds",
+        });
+    }
+    prepare_prover(akita_zk_setup);
+    let compressor = PreparedCompression(residual_setup.u_res_compression());
+    let mut timings = StandaloneZkOpeningTimingsNs::default();
+
+    let mut p_tr = new_prover_channel(domain);
+    let t0 = Instant::now();
+    let (mut pads, pad_commitment) =
+        commit_pads(akita_zk_setup.pad_setup(), pad_layout, &mut p_tr, rng)?;
+    timings.pad_commit_ns = t0.elapsed().as_nanos() as u64;
+
+    let (claim_slots, masked_evals) = pads.mask(evaluations)?;
+    let masked_openings: MaskedOpeningClaims<Cfg::ExtField> = masked_evals
+        .iter()
+        .enumerate()
+        .map(|(i, &m)| AffineRow::masked(m, PadIndex(claim_slots.start + i)))
+        .collect();
+    akita_transcript::public_extensions::<Cfg::Field, Cfg::ExtField, _>(
+        &mut p_tr,
+        ProtocolSiteId::default(),
+        &masked_evals,
+    )
+    .map_err(|e| ZkError::Whiteout(Box::new(e)))?;
+
+    let t1 = Instant::now();
+    let (residual_opening, auxiliary) = prove_masked_prefix::<Cfg, _, _>(
+        expanded_descriptor,
+        schedules,
+        backend,
+        prefixes,
+        opening,
+        &masked_openings,
+        &mut pads,
+        &mut p_tr,
+        &compressor,
+        basis,
+    )
+    .map_err(|err| match err {
+        FoldResponseError::FoldOverflow { level } => ZkError::FoldOverflow { level },
+        FoldResponseError::Akita(e) => ZkError::Whiteout(Box::new(e)),
+    })?;
+    timings.masked_prefix_ns = t1.elapsed().as_nanos() as u64;
+
+    let (_, masked_auxiliary) = pads.mask(&auxiliary)?;
+    akita_transcript::public_extensions::<Cfg::Field, Cfg::ExtField, _>(
+        &mut p_tr,
+        ProtocolSiteId::default(),
+        &masked_auxiliary,
+    )
+    .map_err(|e| ZkError::Whiteout(Box::new(e)))?;
+    let masked_prefix_narg = p_tr.narg_string().to_vec();
+
+    let prefix = StandaloneZkPrefix {
+        pad_commitment: &pad_commitment,
+        masked_evals: &masked_evals,
+        masked_prefix_narg: &masked_prefix_narg,
+        masked_auxiliary: &masked_auxiliary,
+    };
+    let (relation, lowered_commitment) = lower_prefix(
+        &prefix,
+        residual_opening
+            .stage2_oracle_weights
+            .as_deref()
+            .unwrap_or_default(),
+    )?;
+    let residual_cm = residual_commitment_from_opening(&residual_opening);
+    if residual_cm != lowered_commitment {
+        return Err(ZkError::InvalidRelation {
+            reason: "prover commitment differs from the lowered cut commitment",
+        });
+    }
+    let residual_wit = ResidualWitness::from_residual_opening(residual_opening);
+
+    let (akita_zk_proof, zk_timings) = prove_transport_with_timings(
+        akita_zk_setup,
+        &relation,
+        pads,
+        Some(&residual_cm),
+        Some(&residual_wit),
+        &mut p_tr,
+        rng,
+    )?;
+    timings.akita_zk = zk_timings;
+
+    Ok((
+        StandaloneZkTransportOpeningProof {
+            pad_commitment,
+            masked_evals,
+            masked_prefix_narg,
+            masked_auxiliary,
+            akita_zk_proof,
+        },
+        timings,
+    ))
+}

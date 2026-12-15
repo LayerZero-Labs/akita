@@ -18,7 +18,10 @@ use jolt_zk::masking::{PadLayout, ResidualRelation, ZkError};
 mod setup;
 pub use setup::prepare_prover;
 mod standalone;
-pub use standalone::{prove_standalone_zk_opening, StandaloneZkOpeningTimingsNs};
+pub use standalone::{
+    prove_standalone_zk_opening, prove_standalone_zk_transport_opening,
+    StandaloneZkOpeningTimingsNs,
+};
 
 /// Build the tail commitment from the masked prefix prover's cut payload.
 #[must_use]

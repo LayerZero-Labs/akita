@@ -1,18 +1,20 @@
 //! Akita ZK's Jolt masking backend and standalone opening entry points.
 
 pub use akita_zk_common::backend::{
-    required_zk_shared_matrix_elements, AkitaZkField, AkitaZkProof, AkitaZkSetup, ProfileSetup,
-    StandaloneZkOpeningProof,
+    required_zk_shared_matrix_elements, AkitaZkField, AkitaZkProof, AkitaZkSetup,
+    AkitaZkTransportProof, ProfileSetup, StandaloneZkOpeningProof,
+    StandaloneZkTransportOpeningProof,
 };
 pub use akita_zk_common::ResidualCommitment;
 #[cfg(feature = "prover")]
 pub use akita_zk_prover::{
-    prepare_prover, residual_commitment_from_opening, AkitaZkProveTimingsNs, ResidualWitness,
+    prepare_prover, prove_transport_with_timings, prove_with_timings,
+    residual_commitment_from_opening, AkitaZkProveTimingsNs, ResidualWitness,
     StandaloneZkOpeningTimingsNs,
 };
 pub use akita_zk_verifier::{
-    measure_verification, verify_standalone_zk_opening, AkitaZkVerifierBackend,
-    AkitaZkVerifyTimingsNs,
+    measure_verification, verify_standalone_zk_opening, verify_standalone_zk_transport_opening,
+    AkitaZkVerifierBackend, AkitaZkVerifyTimingsNs,
 };
 
 use crate::{AkitaZkPadCommitment, CompletionPcsVerifier};
@@ -55,6 +57,27 @@ where
         transcript: &mut T,
     ) -> Result<(), ZkError> {
         akita_zk_verifier::backend::VerifierBackend::verify_residual_inner(
+            setup,
+            relation,
+            pad_layout,
+            pad_commitment,
+            residual,
+            proof,
+            transcript,
+        )
+    }
+
+    /// Verify a candidate C1 (`SigmaSamplerMode::TransportMod5`) residual proof.
+    pub fn verify_transport_residual_inner<T: FieldTranscript<E> + CheckedTranscript>(
+        setup: &ProfileSetup<F, E, Pcs, D, D1, D2, N, S>,
+        relation: &ResidualRelation<E>,
+        pad_layout: &PadLayout,
+        pad_commitment: &AkitaZkPadCommitment<F>,
+        residual: Option<&ResidualCommitment<F, E>>,
+        proof: &AkitaZkTransportProof<F, Pcs::Commitment, Pcs::OpeningProof, E>,
+        transcript: &mut T,
+    ) -> Result<(), ZkError> {
+        akita_zk_verifier::backend::VerifierBackend::verify_transport_residual_inner(
             setup,
             relation,
             pad_layout,
@@ -113,4 +136,4 @@ where
 #[cfg(feature = "prover")]
 mod prover;
 #[cfg(feature = "prover")]
-pub use prover::prove_standalone_zk_opening;
+pub use prover::{prove_standalone_zk_opening, prove_standalone_zk_transport_opening};

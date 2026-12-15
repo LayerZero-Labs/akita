@@ -21,6 +21,7 @@ pub use telemetry::{measure_verification, AkitaZkVerifyTimingsNs};
 mod standalone;
 pub use standalone::{
     lower_proved_standalone_prefix, replay_standalone_prefix, verify_standalone_zk_opening,
+    verify_standalone_zk_transport_opening,
 };
 
 /// Convert the checked claim at the masked cut into the tail statement.

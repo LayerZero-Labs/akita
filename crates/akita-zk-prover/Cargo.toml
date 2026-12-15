@@ -75,6 +75,9 @@ parallel = [
   "jolt-field/parallel",
 ]
 simd = ["akita-projection/simd"]
+# Exposes transport sampler drivers that take caller coins and return rejected
+# attempts. For tests only; never enable in a production build.
+transport-test-support = []
 
 [lints]
 workspace = true

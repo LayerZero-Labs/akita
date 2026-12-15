@@ -399,6 +399,19 @@ pub trait CompletionPcsVerifier<F: Field, E: Field = F> {
         ))
     }
 
+    /// Maximum certified balanced-digit box `B_cert` across all Group 0 (`Z`)
+    /// schedule rows admitted by this verifier at setup time.
+    ///
+    /// Enforced by [`crate::backend::ProfileSetup::new`] when
+    /// `SigmaSamplerMode::TransportMod5` is active so a stock Z24..Z31 verifier
+    /// fails closed at setup rather than waiting for verification. Defaults to
+    /// failing closed.
+    fn certified_setup_response_box(&self) -> Result<u128, AkitaError> {
+        Err(AkitaError::InvalidSetup(
+            "completion PCS does not certify a setup response box".into(),
+        ))
+    }
+
     /// Validate and absorb `(cm_z, cm_aux)` into `transcript` **before** drawing `seed_Pi`.
     fn absorb_commitment<T: Transcript>(
         &self,
@@ -462,6 +475,40 @@ pub trait CompletionPcsVerifier<F: Field, E: Field = F> {
         proof: &Self::OpeningProof,
         session_tag: &[u8; 32],
     ) -> Result<(), AkitaError>;
+}
+
+/// Fail-closed placeholder implementation for `()`, used only by `Rej1` shape-only
+/// setup construction (never admits a `TransportMod5` setup or verifies an opening).
+impl<F: Field, E: Field> CompletionPcsVerifier<F, E> for () {
+    type Commitment = ();
+    type OpeningProof = ();
+
+    fn absorb_commitment<T: Transcript>(
+        &self,
+        _commitment: &Self::Commitment,
+        _transcript: &mut T,
+    ) -> Result<(), AkitaError> {
+        Err(AkitaError::InvalidSetup(
+            "unit placeholder PCS cannot absorb commitments".into(),
+        ))
+    }
+
+    fn verify_opening(
+        &self,
+        _commitment: &Self::Commitment,
+        _nu_z: usize,
+        _nu_aux: usize,
+        _r_z: &[E],
+        _v_z: E,
+        _r_aux: &[E],
+        _v_aux: E,
+        _proof: &Self::OpeningProof,
+        _session_tag: &[u8; 32],
+    ) -> Result<(), AkitaError> {
+        Err(AkitaError::InvalidSetup(
+            "unit placeholder PCS cannot verify openings".into(),
+        ))
+    }
 }
 
 /// Canonical serialized Akita commitments for Group 0 (`Z`) and Group 1 (`Aux`).

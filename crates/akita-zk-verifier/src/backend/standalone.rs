@@ -65,6 +65,66 @@ where
     v_tr.check_eof().map_err(|_| ZkError::TranscriptRejected)
 }
 
+/// Verify a standalone Akita ZK polynomial opening end-to-end under candidate C1
+/// (`SigmaSamplerMode::TransportMod5`).
+#[allow(clippy::too_many_arguments)]
+pub fn verify_standalone_zk_transport_opening<
+    Cfg,
+    Pcs,
+    const D: usize,
+    const D1: usize,
+    const D2: usize,
+    const N: usize,
+    const S: usize,
+>(
+    domain: &[u8],
+    verifier: &AkitaVerifier<Cfg>,
+    statement: GroupBatchStatement<'_, Cfg::ExtField, Cfg::Field>,
+    num_polys: usize,
+    pad_layout: &PadLayout,
+    akita_zk_setup: &ProfileSetup<Cfg::Field, Cfg::ExtField, Pcs, D, D1, D2, N, S>,
+    proof: &StandaloneZkTransportOpeningProof<
+        Cfg::Field,
+        Pcs::Commitment,
+        Pcs::OpeningProof,
+        Cfg::ExtField,
+    >,
+    basis: BasisMode,
+) -> Result<(), ZkError>
+where
+    Cfg: CommitmentConfig,
+    Cfg::Field: jolt_field::PseudoMersenne + spongefish::Encoding,
+    Cfg::ExtField: akita_types::FpExtEncoding<Cfg::Field>
+        + akita_serialization::AkitaSerialize
+        + spongefish::Encoding
+        + akita_zk_common::pad_commit::MatrixWeight<Cfg::Field>
+        + 'static,
+    Pcs: CompletionPcsVerifier<Cfg::Field, Cfg::ExtField>,
+{
+    let mut v_tr = new_verifier_channel(domain, &proof.masked_prefix_narg);
+    let (relation, residual_cm) = replay_standalone_prefix(
+        verifier,
+        statement,
+        num_polys,
+        pad_layout,
+        akita_zk_setup,
+        &proof.prefix(),
+        basis,
+        &mut v_tr,
+    )?;
+    VerifierBackend::verify_transport_residual_inner(
+        akita_zk_setup,
+        &relation,
+        pad_layout,
+        &proof.pad_commitment,
+        Some(&residual_cm),
+        &proof.akita_zk_proof,
+        &mut v_tr,
+    )?;
+
+    v_tr.check_eof().map_err(|_| ZkError::TranscriptRejected)
+}
+
 type ResidualStatement<F, E> = (ResidualRelation<E>, ResidualCommitment<F, E>);
 
 /// Replay the masked clear prefix and lower its rows into the exact tail statement.

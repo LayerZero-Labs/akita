@@ -60,7 +60,7 @@ pub struct ProfileSetup<
 impl<
         F: Field + CanonicalEncoding,
         E: jolt_field::ExtField<F>,
-        Pcs,
+        Pcs: crate::completion::CompletionPcsVerifier<F, E>,
         const D: usize,
         const D1: usize,
         const D2: usize,
@@ -216,6 +216,16 @@ impl<
                     "TransportMod5 requires n_pub == 0 and 64-aligned n_priv".into(),
                 ));
             }
+            // Enforce the certified-box cap at setup time so a stock Z24..Z31
+            // completion verifier fails closed immediately when wired to
+            // TransportMod5 (review F19, finding F19-1 / open point O3).
+            let max_cert_box = completion_pcs.certified_setup_response_box()?;
+            let cap = crate::completion::transport_max_certified_response_box()?;
+            if max_cert_box > cap {
+                return Err(AkitaError::InvalidSetup(format!(
+                    "transport completion setup certified response box {max_cert_box} exceeds cap {cap}"
+                )));
+            }
         }
         let dom_z = 1usize << sigma_params.projection_plan.nu_z();
         if layout.n_z > dom_z {
@@ -253,7 +263,19 @@ impl<
             completion_pcs,
         })
     }
+}
 
+impl<
+        F: Field + CanonicalEncoding,
+        E: jolt_field::ExtField<F>,
+        Pcs,
+        const D: usize,
+        const D1: usize,
+        const D2: usize,
+        const N: usize,
+        const S: usize,
+    > ProfileSetup<F, E, Pcs, D, D1, D2, N, S>
+{
     /// Pad commitment setup (`A_p`, `L`, 2-level binary compression).
     #[inline]
     #[must_use]

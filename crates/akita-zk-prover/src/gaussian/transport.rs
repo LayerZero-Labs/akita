@@ -624,11 +624,11 @@ pub(crate) struct TransportAttemptOutcome {
     pub(crate) z_u: Zeroizing<[i8; CHALLENGE_RING_DIM]>,
 }
 
-/// Run the full 64-position mod-5 transport loop, materialize $z = y + d\cdot s$
-/// into `z_out`, check all 5 acceptance predicates unconditionally, and return a
-/// single merged acceptance bit. Must be called inside `run_secret`.
+/// Run the full 64-position mod-5 transport loop using explicit `step_coins`,
+/// materialize $z = y + d\cdot s$ into `z_out`, check all 5 acceptance predicates
+/// unconditionally, and return a single merged acceptance bit. Must be called inside `run_secret`.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn transport_attempt_decide_ct(
+pub(crate) fn transport_attempt_decide_with_coins_ct(
     y_u: &[i8; CHALLENGE_RING_DIM],
     y_priv: &[i32],
     s_i8: &[i8],
@@ -639,7 +639,7 @@ pub(crate) fn transport_attempt_decide_ct(
     h_priv: u128,
     l_box: u32,
     z_out: &mut [i32],
-    rng: &mut SecretRng,
+    step_coins: &[u8; CHALLENGE_RING_DIM * 24],
 ) -> Result<TransportAttemptOutcome, AkitaZkProverError> {
     let inv = ExactInvTwoSigmaSq::from_f64(sigma)?;
     let k_sq = u128::from(scale_k) * u128::from(scale_k);
@@ -648,8 +648,6 @@ pub(crate) fn transport_attempt_decide_ct(
     let mut corr = precomp.correlate_y(y_priv);
     let mut step_deltas = Zeroizing::new([0i8; CHALLENGE_RING_DIM]);
     let mut z_u = Zeroizing::new(*y_u);
-    let mut step_coins = Zeroizing::new([0u8; CHALLENGE_RING_DIM * 24]);
-    rng.fill_bytes(&mut *step_coins);
 
     let mut survived = 1u64;
     for j in 0..CHALLENGE_RING_DIM {
@@ -729,6 +727,139 @@ pub(crate) fn transport_attempt_decide_ct(
     Ok(TransportAttemptOutcome { accepted, z_u })
 }
 
+/// Run the full 64-position mod-5 transport loop, materialize $z = y + d\cdot s$
+/// into `z_out`, check all 5 acceptance predicates unconditionally, and return a
+/// single merged acceptance bit. Must be called inside `run_secret`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn transport_attempt_decide_ct(
+    y_u: &[i8; CHALLENGE_RING_DIM],
+    y_priv: &[i32],
+    s_i8: &[i8],
+    precomp: &TransportWitnessPrecomp,
+    c_mod5: &[u8; CHALLENGE_RING_DIM],
+    scale_k: u64,
+    sigma: f64,
+    h_priv: u128,
+    l_box: u32,
+    z_out: &mut [i32],
+    rng: &mut SecretRng,
+) -> Result<TransportAttemptOutcome, AkitaZkProverError> {
+    let mut step_coins = Zeroizing::new([0u8; CHALLENGE_RING_DIM * 24]);
+    rng.fill_bytes(&mut *step_coins);
+    transport_attempt_decide_with_coins_ct(
+        y_u,
+        y_priv,
+        s_i8,
+        precomp,
+        c_mod5,
+        scale_k,
+        sigma,
+        h_priv,
+        l_box,
+        z_out,
+        &step_coins,
+    )
+}
+
+/// Test-support wrapper exposing [`transport_step_probs_q192_ct`] for exact toy
+/// enumeration in `akita-zk` integration tests without widening `fixed.rs`.
+#[cfg(feature = "transport-test-support")]
+#[doc(hidden)]
+pub fn transport_step_probs_q192_for_sigma(
+    a_j: i128,
+    b: i128,
+    r: u8,
+    sigma: f64,
+) -> Result<([u64; 3], [u64; 3]), AkitaZkProverError> {
+    if !(1..=4).contains(&r) {
+        return Err(AkitaZkProverError::InvalidParameters(
+            "transport step residue r must lie in 1..=4".into(),
+        ));
+    }
+    let inv = ExactInvTwoSigmaSq::from_f64(sigma)?;
+    Ok(transport_step_probs_q192_ct(a_j, b, r, inv))
+}
+
+/// Test-support wrapper running the full [`transport_attempt_decide_with_coins_ct`]
+/// pipeline (including `TransportWitnessPrecomp::new`, `correlate_y` CRT-NTT +
+/// `crt_reconstruct_signed`, Gram update, and $z = y + d\cdot s$) on explicit
+/// inputs inside `run_secret` so toy enumeration tests exercise the full path.
+#[cfg(feature = "transport-test-support")]
+#[doc(hidden)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub fn transport_attempt_decide_with_coins_for_test(
+    y_u: &[i8; CHALLENGE_RING_DIM],
+    y_priv: &[i32],
+    s_i8: &[i8],
+    ring_dim: usize,
+    s_priv_l2_sq_bound: u128,
+    c_mod5: &[u8; CHALLENGE_RING_DIM],
+    scale_k: u64,
+    sigma: f64,
+    h_priv: u128,
+    l_box: u32,
+    step_coins: &[u8; CHALLENGE_RING_DIM * 24],
+) -> Result<(bool, [i8; CHALLENGE_RING_DIM], Vec<i32>), AkitaZkProverError> {
+    let precomp = TransportWitnessPrecomp::new(s_i8, None, 0, ring_dim, s_priv_l2_sq_bound)?;
+    akita_constant_time::run_secret(|| -> Result<_, AkitaZkProverError> {
+        let mut z = vec![0i32; s_i8.len()];
+        let out = transport_attempt_decide_with_coins_ct(
+            y_u, y_priv, s_i8, &precomp, c_mod5, scale_k, sigma, h_priv, l_box, &mut z, step_coins,
+        )?;
+        Ok((out.accepted, *out.z_u, z))
+    })
+    .map_err(|err| AkitaZkProverError::SecretPool(err.to_string()))?
+}
+
+/// Test-support driver running `runs` independent single-attempt transport passes
+/// on an explicit witness `s_i8` inside `run_secret` for witness-independence and
+/// chi-square law tests in `akita-zk`.
+#[cfg(feature = "transport-test-support")]
+#[doc(hidden)]
+pub fn transport_sample_attempts_for_witness(
+    s_i8: &[i8],
+    ring_dim: usize,
+    s_priv_l2_sq_bound: u128,
+    c_mod5: &[u8; CHALLENGE_RING_DIM],
+    seed: [u8; 32],
+    runs: usize,
+) -> Result<(usize, Vec<[i8; CHALLENGE_RING_DIM]>), AkitaZkProverError> {
+    let scale_k = akita_params::zk::transport_mod5_scale_k(s_priv_l2_sq_bound)?;
+    let sigma = akita_params::zk::TRANSPORT_MOD5_SIGMA_U * (scale_k as f64);
+    let precomp = TransportWitnessPrecomp::new(s_i8, None, 0, ring_dim, s_priv_l2_sq_bound)?;
+    let sampler = super::SamplerPlan::for_sigma(sigma)?;
+    akita_constant_time::run_secret(|| -> Result<_, AkitaZkProverError> {
+        let mut rng = SecretRng::from_seed(&seed);
+        let mut y = vec![0i32; s_i8.len()];
+        let mut z = vec![0i32; s_i8.len()];
+        let mut accepted = 0usize;
+        let mut heads = Vec::with_capacity(runs);
+        for _ in 0..runs {
+            sampler.sample_into(&mut y, &mut rng)?;
+            let y_u = sample_head_d09_ct(&mut rng);
+            let out = transport_attempt_decide_ct(
+                &y_u,
+                &y,
+                s_i8,
+                &precomp,
+                c_mod5,
+                scale_k,
+                sigma,
+                u128::MAX,
+                u32::MAX,
+                &mut z,
+                &mut rng,
+            )?;
+            if out.accepted {
+                accepted += 1;
+                heads.push(*out.z_u);
+            }
+        }
+        Ok((accepted, heads))
+    })
+    .map_err(|err| AkitaZkProverError::SecretPool(err.to_string()))?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -771,6 +902,54 @@ mod tests {
         // Tail past 14 is 2 * exp(-15^2 / 1.62) / z0 < 2^-200.
         let tail_15 = 2.0 * (-(15.0_f64 * 15.0) / (2.0 * sigma * sigma)).exp() / z0;
         assert!(tail_15 < 2.0_f64.powi(-200));
+
+        // Exact Q192 check covering all 14 rows including k = 10..=14 (review F19):
+        // x_k = k^2 / (2 * 0.9^2) = 50 * k^2 / 81 in Q64.192, evaluated via exp_neg_mantissa_shift_ct.
+        let exact_x_q192 = |k: u64| -> U256 {
+            let num = 50u128 * u128::from(k) * u128::from(k);
+            let q3 = num / 81;
+            let mut rem = num % 81;
+            let mut limbs = [0u64; 4];
+            limbs[3] = q3 as u64;
+            for idx in (0..3).rev() {
+                let wide = rem << 64;
+                limbs[idx] = (wide / 81) as u64;
+                rem = wide % 81;
+            }
+            limbs
+        };
+        let mut weights = [[0u64; 3]; 22];
+        for (k, slot) in weights.iter_mut().enumerate().skip(1) {
+            let (mant, shift) = exp_neg_mantissa_shift_ct(exact_x_q192(k as u64));
+            // Shift into Q0.192 (k >= 1 implies w_k < 1).
+            *slot = ct_shift_right_u192(mant, shift);
+        }
+        // Z_0.9 in Q2.190: 1 + 2 * sum_{k>=1} w_k.
+        let mut z_q190 = ONE_Q2_190;
+        for w in weights.iter().skip(1) {
+            // 2 * w_k in Q2.190 = w_k >> 1.
+            z_q190 = add_u192(z_q190, ct_shift_right_u192(*w, 1));
+        }
+        for k in 1..=14usize {
+            // 2 * sum_{m >= k} w_m in Q2.190 = sum_{m >= k} (w_m >> 1).
+            let mut tail_q190 = [0u64; 3];
+            for w in weights.iter().skip(k) {
+                tail_q190 = add_u192(tail_q190, ct_shift_right_u192(*w, 1));
+            }
+            // Compare D09_CDT_ROWS[k-1] * z_q190 against tail_q190 * 2^192 (both Q2.382).
+            let lhs = mul::<3, 3, 6>(D09_CDT_ROWS[k - 1], z_q190);
+            let rhs: [u64; 6] = [0, 0, 0, tail_q190[0], tail_q190[1], tail_q190[2]];
+            let (diff, borrow) = sub(lhs, rhs);
+            let abs_diff = if borrow != 0 { sub(rhs, lhs).0 } else { diff };
+            // Relative tolerance <= 2^-180 on Z_0.9 (~2.256) allows at most ~16 ULPs in limb 3.
+            assert_eq!(abs_diff[5], 0, "Q192 CDT row {k} high limb mismatch");
+            assert_eq!(abs_diff[4], 0, "Q192 CDT row {k} limb 4 mismatch");
+            assert!(
+                abs_diff[3] <= 32,
+                "Q192 CDT row {k} exceeded 32-ULP tolerance: diff_limb3={}",
+                abs_diff[3]
+            );
+        }
     }
 
     #[test]

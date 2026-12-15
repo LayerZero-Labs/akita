@@ -66,6 +66,12 @@ mod transport_tables;
 pub(crate) use transport::{
     sample_head_d09_ct, transport_attempt_decide_ct, TransportWitnessPrecomp,
 };
+#[cfg(feature = "transport-test-support")]
+#[doc(hidden)]
+pub use transport::{
+    transport_attempt_decide_with_coins_for_test, transport_sample_attempts_for_witness,
+    transport_step_probs_q192_for_sigma,
+};
 #[cfg(test)]
 mod bench;
 #[cfg(test)]

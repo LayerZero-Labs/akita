@@ -361,7 +361,8 @@ impl AkitaZkConfig {
             };
             // The schedule precedes the response plan. Every admitted single-limb
             // plan proves H_z < q, so this bucket covers every such plan.
-            let bound = u128::from(DEFAULT_WEAK_OPENING_FACTOR).pow(2) * (profile.modulus() - 1);
+            let bound = u128::from(self.sampler_mode.weak_opening_factor()).pow(2)
+                * (profile.modulus() - 1);
             let key = sis_l2_table_key_for_collision_sq(
                 DEFAULT_SIS_SECURITY_POLICY,
                 SisL2TableDigest::CURRENT,
