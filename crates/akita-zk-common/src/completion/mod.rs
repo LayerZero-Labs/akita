@@ -137,8 +137,9 @@ pub use mle::{eq_eval_le_index, eval_segment_mle_le};
 mod pcs;
 pub use pcs::{
     completion_z_width, AkitaCompletionCommitment, AkitaCompletionProof, CompletionAux2,
-    CompletionFp64Aux2, CompletionFp64Z26, CompletionPcsVerifier, CompletionZ24, CompletionZ25,
-    CompletionZ26, CompletionZ27, CompletionZ28, CompletionZ29, CompletionZ30, CompletionZ31,
+    CompletionFp64Aux2, CompletionFp64Z26, CompletionPcsVerifier, CompletionZ19, CompletionZ20,
+    CompletionZ24, CompletionZ25, CompletionZ26, CompletionZ27, CompletionZ28, CompletionZ29,
+    CompletionZ30, CompletionZ31,
 };
 
 mod matrix;

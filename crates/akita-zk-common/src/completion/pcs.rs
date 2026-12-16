@@ -159,6 +159,8 @@ macro_rules! response_presets {
 }
 
 response_presets!(
+    (CompletionZ19, "fp128_zk_completion_z19", 19),
+    (CompletionZ20, "fp128_zk_completion_z20", 20),
     (CompletionZ24, "fp128_zk_completion_z24", 24),
     (CompletionZ25, "fp128_zk_completion_z25", 25),
     (CompletionZ26, "fp128_zk_completion_z26", 26),
@@ -171,7 +173,11 @@ response_presets!(
 mod width_tests {
     #[test]
     fn symmetric_box_needs_the_positive_endpoint() {
-        assert_eq!(super::completion_z_width(0), Some(24));
+        assert_eq!(super::completion_z_width(0), Some(19));
+        assert_eq!(super::completion_z_width((1 << 18) - 1), Some(19));
+        assert_eq!(super::completion_z_width(1 << 18), Some(20));
+        assert_eq!(super::completion_z_width((1 << 19) - 1), Some(20));
+        assert_eq!(super::completion_z_width(1 << 19), Some(24));
         for bits in 24..=31 {
             let edge = 1 << (bits - 1);
             assert_eq!(super::completion_z_width(edge - 1), Some(bits));
