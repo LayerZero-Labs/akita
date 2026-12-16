@@ -853,11 +853,14 @@ fn transport_law_exact_toy_enumeration_full_decide_and_chi_square() {
             let y1 = x - i128::from(r);
             let y2 = x + (5 - i128::from(r));
             for corr in [-80i128, 0, 80] {
-                let a1 = k_sq * y1 + corr;
-                let a2 = k_sq * y2 + corr;
+                // The three points lie on the line P(z) = (z, y_0 + z * X^j s) with
+                // corr = <y_0, X^j s>. At head value z the private part has inner product
+                // corr + z * norm_s_sq with X^j s, so a_j = k_sq * z + corr + z * norm_s_sq
+                // = b * z + corr, and the two sources of x are 5 * b apart.
+                let a1 = b * y1 + corr;
+                let a2 = b * y2 + corr;
                 let (p1_plus, _) = transport_step_probs_q192_for_sigma(a1, b, r, sigma).unwrap();
                 let (_, p2_minus) = transport_step_probs_q192_for_sigma(a2, b, r, sigma).unwrap();
-                let a_x = k_sq * x + corr;
                 let w_x = (-(2.0 * (x as f64) * (corr as f64) + (x * x) as f64 * (b as f64))
                     * inv_2s2)
                     .exp();
@@ -867,7 +870,6 @@ fn transport_law_exact_toy_enumeration_full_decide_and_chi_square() {
                 let w_2 = (-(2.0 * (y2 as f64) * (corr as f64) + (y2 * y2) as f64 * (b as f64))
                     * inv_2s2)
                     .exp();
-                let _ = a_x;
                 let lhs = w_1 * u192_to_f64(p1_plus) + w_2 * u192_to_f64(p2_minus);
                 let rhs = w_x * m_inv;
                 let rel = (lhs - rhs).abs() / rhs.max(1e-300);
