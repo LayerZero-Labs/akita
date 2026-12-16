@@ -5,7 +5,7 @@ use akita_params::sis::{
     DEFAULT_SIS_SECURITY_POLICY,
 };
 use akita_params::zk::{
-    ResidualGeometry, DEFAULT_WEAK_OPENING_FACTOR, MIN_RESIDUAL_SIGMA_BINDING_RANK,
+    transport::WEAK_OPENING_FACTOR, ResidualGeometry, MIN_RESIDUAL_SIGMA_BINDING_RANK,
 };
 use akita_types::{AkitaExpandedSetup, AkitaSetupSeed};
 use alloc::{format, sync::Arc};
@@ -122,9 +122,10 @@ impl<
         if sigma_params.projection_plan.modulus() != pad.modulus_profile.modulus() {
             return Err(invalid_binding());
         }
-        let collision = u128::from(DEFAULT_WEAK_OPENING_FACTOR)
+        sigma_params.validate()?;
+        let collision = u128::from(WEAK_OPENING_FACTOR)
             .pow(2)
-            .checked_mul(sigma_params.h_z)
+            .checked_mul(sigma_params.z_l2_sq_bound)
             .ok_or_else(invalid_binding)?;
         let key = sis_l2_table_key_for_collision_sq(
             DEFAULT_SIS_SECURITY_POLICY,
@@ -145,31 +146,32 @@ impl<
         } else {
             key
         };
-        let check_rank = |rank, cols| {
+        let check_rank = |key, rank, cols| {
             rank >= MIN_RESIDUAL_SIGMA_BINDING_RANK
                 && min_secure_l2_rank(key, cols).is_some_and(|needed| rank >= needed)
         };
-        if !check_rank(pad.rank_p, pad.total_cols as u64) {
+        if !check_rank(key, pad.rank_p, pad.total_cols as u64) {
             return Err(invalid_binding());
         }
         if let Some(residual) = &residual_setup {
             let outer_width =
                 (residual.t_hat_res_len() + residual.r_res_len()) / residual.ring_dim();
-            if residual.ring_dim() != pad.ring_dim
-                || !check_rank(residual.inner_rank(), residual.block_width() as u64)
-                || !check_rank(residual.outer_rank(), outer_width as u64)
+            let residual_key = sis_l2_table_key_for_collision_sq(
+                DEFAULT_SIS_SECURITY_POLICY,
+                SisL2TableDigest::CURRENT,
+                pad.modulus_profile,
+                residual.ring_dim() as u32,
+                collision,
+            )
+            .ok_or_else(invalid_binding)?;
+            if !check_rank(
+                residual_key,
+                residual.inner_rank(),
+                residual.block_width() as u64,
+            ) || !check_rank(residual_key, residual.outer_rank(), outer_width as u64)
             {
                 return Err(invalid_binding());
             }
-        }
-        if sigma_params.h_priv.checked_add(sigma_params.h_pub) != Some(sigma_params.h_z)
-            || sigma_params.projection_plan.h_z_bound() != sigma_params.h_z
-            || sigma_params.l_box >= (1 << 30)
-            || sigma_params.projection_plan.z_abs_cap() != u64::from(sigma_params.l_box)
-        {
-            return Err(AkitaError::InvalidSetup(
-                "inconsistent Akita ZK response bounds".into(),
-            ));
         }
         // Each equation block applies one offset-zero shared matrix to one
         // witness segment. It links to other segments through an image or a
@@ -198,7 +200,7 @@ impl<
             FirstMessageCommitSetup::from_expanded(Arc::clone(expanded), first_msg_len)?;
         let layout =
             SigmaWitnessLayout::compute(residual_setup.as_ref(), &pad_setup, &first_msg_setup)?;
-        if layout.n_priv > sigma_params.n_priv || layout.n_pub != sigma_params.n_pub {
+        if layout.n_z > sigma_params.n_z {
             return Err(AkitaError::InvalidSetup(
                 "Akita ZK witness layout exceeds the certified response geometry".into(),
             ));
@@ -219,7 +221,8 @@ impl<
                 (Pad::D128(p), Residual::D128(a)) => p.prefix.share(&mut a.prefix),
                 (Pad::D256(p), Residual::D256(a)) => p.prefix.share(&mut a.prefix),
                 (Pad::D512(p), Residual::D512(a)) => p.prefix.share(&mut a.prefix),
-                _ => return Err(invalid_binding()),
+                // Distinct ring dimensions need separate NTT caches.
+                _ => {}
             }
         }
         {

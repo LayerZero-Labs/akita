@@ -4,9 +4,8 @@ use akita_zk::PadCommitmentSetup;
 use akita_zk::*;
 use akita_zk_common::backend::absorb_sigma_statement;
 use jolt_field::{One, Zero};
-use jolt_transcript::{FieldTranscript, ProverTranscript, Transcript};
+use jolt_transcript::{ChallengeBytes, FieldTranscript, ProverTranscript, Transcript};
 use jolt_zk::masking::{AffineRow, PadIndex, PadLayout, ResidualRelation};
-use spongefish::Encoding;
 
 #[test]
 fn standalone_sigma_transcript_rejects_residual_mutations() {
@@ -34,7 +33,7 @@ fn standalone_sigma_transcript_rejects_residual_mutations() {
     absorb_sigma_statement(
         &mut prover,
         &pad_setup.seed(),
-        16.0,
+        4096,
         &pad_payload,
         Some(&residual),
     );
@@ -49,7 +48,7 @@ fn standalone_sigma_transcript_rejects_residual_mutations() {
         absorb_sigma_statement(
             &mut verifier,
             &pad_setup.seed(),
-            16.0,
+            4096,
             &pad_payload,
             Some(residual),
         );
@@ -59,22 +58,20 @@ fn standalone_sigma_transcript_rejects_residual_mutations() {
     // Use the accepted nonce of an honest transcript and check both
     // authenticated residual components independently.
     let oracle = prover.verifier_message_oracle();
-    let tape_size = <F as jolt_transcript::ChallengeCodec>::challenge_bytes(3).unwrap();
-    let mut tape = vec![0; tape_size];
+    let mut tape = [0; 24];
     let found = (0u64..256).any(|n| {
         let mut attempt_nonce = [0; 32];
         attempt_nonce[..8].copy_from_slice(&n.to_le_bytes());
         oracle(&attempt_nonce, &mut tape);
-        let Some(raw) = <F as jolt_transcript::ChallengeCodec>::decode_challenges(&tape, 3) else {
-            return false;
-        };
-        if raw[0].encode().as_ref()[0] & 1 != 0 {
+        if SigmaChallenge::from_challenge(&ChallengeBytes(tape)).pow_bit {
             return false;
         }
         let message = SigmaProofMessage {
             rho_pow_nonce,
             cm_t_fm: cm_t_fm.clone(),
             attempt_nonce,
+            // k = 0 gives c_j in 0..=3, hence operator norm at most 64·3.
+            lift: [0x88; 32],
         };
         assert!(verify(&residual, &message).is_ok());
         verify(&bad_cm, &message).is_err() && verify(&bad_point, &message).is_err()

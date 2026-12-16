@@ -368,9 +368,9 @@ fn fused_sumcheck_negative_tampering_checks() {
 }
 
 #[test]
-#[ignore = "M4 Max release timing benchmark for gaussian + rej1 + fused sumcheck at nu_z = 22 and 24"]
+#[ignore = "M4 Max release timing benchmark for Gaussian payload + norm checks + fused sumcheck at nu_z = 22 and 24"]
 fn bench_phase2a_m4_max_timings() {
-    use akita_zk::gaussian::{rej1_decide_with_stats_ct, sample_gaussian_i32_vec};
+    use akita_zk::gaussian::sample_gaussian_i32_vec;
     use std::time::Instant;
 
     for (label, nu_z, active_z, nu_aux, active_aux) in [
@@ -390,24 +390,23 @@ fn bench_phase2a_m4_max_timings() {
         ),
     ] {
         let mut rng = ChaCha20Rng::from_seed([0xabu8; 32]);
-        let sigma = 1.55 * ((1u64 << 19) as f64); // ~812K, typical alpha=32 scale
-
+        let params =
+            SigmaParams::from_bounds::<Q128Profile>(active_z, active_z as u128 * 64).unwrap();
         let t0 = Instant::now();
-        let y = sample_gaussian_i32_vec(active_z, sigma, &mut rng).unwrap();
+        let z = sample_gaussian_i32_vec(active_z, f64::from(params.sigma), &mut rng).unwrap();
         let dt_gauss = t0.elapsed();
-
-        let shift_v = vec![10i32; active_z];
-        let z: Vec<i32> = y.iter().zip(&shift_v).map(|(&yi, &vi)| yi + vi).collect();
-        let h_priv = ((sigma * sigma) * (active_z as f64) * 2.0) as u128;
-        let l_box = (12.0 * sigma) as u32;
-
         let t1 = Instant::now();
-        let outcome =
-            rej1_decide_with_stats_ct(&z, &shift_v, sigma, 32.0, 12.0, h_priv, l_box, &mut rng)
-                .unwrap();
-        let dt_rej1 = t1.elapsed();
-
-        let plan = ProjectionPlan::select(nu_z, h_priv, u64::from(l_box), 40).unwrap();
+        let mut norm_sq = 0u128;
+        let mut max_abs = 0;
+        for &v in &z {
+            let mag = v.unsigned_abs();
+            norm_sq += u128::from(mag).pow(2);
+            max_abs = max_abs.max(mag);
+        }
+        let accepted = norm_sq <= params.z_l2_sq_bound && max_abs <= params.z_linf_bound;
+        let dt_norm = t1.elapsed();
+        let plan = params.projection_plan;
+        assert_eq!(plan.nu_z(), nu_z);
         let seed_pi = [0xcd; 32];
         let projection = Projection::sample(plan, seed_pi);
 
@@ -458,11 +457,10 @@ fn bench_phase2a_m4_max_timings() {
         .unwrap();
         let dt_sc_verify = t4.elapsed();
 
-        println!(
-            "[{label}] gauss={:.2}ms  rej1={:.2}ms (acc={})  proj={:.2}ms  fused_sc_prove={:.2}ms  fused_sc_verify={:.3}ms",
+        println!("[{label}] gauss={:.2}ms  norm={:.2}ms (acc={})  proj={:.2}ms  fused_sc_prove={:.2}ms  fused_sc_verify={:.3}ms",
             dt_gauss.as_secs_f64() * 1e3,
-            dt_rej1.as_secs_f64() * 1e3,
-            outcome.accepted,
+            dt_norm.as_secs_f64() * 1e3,
+            accepted,
             dt_proj.as_secs_f64() * 1e3,
             dt_sc_prove.as_secs_f64() * 1e3,
             dt_sc_verify.as_secs_f64() * 1e3,

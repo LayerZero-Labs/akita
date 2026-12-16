@@ -8,7 +8,7 @@ mod tests;
 
 use super::AkitaZkProverError;
 use akita_params::zk::transport::{MAX_TRANSPORT_COORDINATES, MAX_TRANSPORT_SIGMA};
-use akita_zk_common::sigma::{Label, RingLayout};
+use akita_zk_common::sigma::{ChallengeLift, Label, RingLayout};
 use passes::Windows;
 use rand_core::RngCore;
 use steps::Steps;
@@ -71,4 +71,16 @@ impl TransportSampler {
     ) -> (Zeroizing<[i8; 64]>, u64) {
         self.steps.run(c0, d, label, rng)
     }
+}
+
+/// Combine the two response caps with admission of the lift and all moves.
+/// Do every comparison before disclosing the single joint decision.
+pub(crate) fn accept(
+    survived: u64,
+    lift: &ChallengeLift,
+    (l2, linf): (u128, u32),
+    l2_cap: u128,
+    linf_cap: u32,
+) -> bool {
+    (survived != 0) & lift.is_admissible() & (l2 <= l2_cap) & (linf <= linf_cap)
 }

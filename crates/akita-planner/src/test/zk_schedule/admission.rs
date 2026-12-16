@@ -39,7 +39,7 @@ fn admit_rejects_tampered_zk_schedules() {
     // Residual ring dimension mismatch rejected.
     let mut wrong_evalim = zk.clone();
     wrong_evalim.zk = Some(ZkOpeningSchedule::from_config(
-        AkitaZkConfig::new(3, 7, 80, 256).unwrap(),
+        AkitaZkConfig::new(3, 7, 256).unwrap(),
     ));
     assert!(ZkOpeningSchedule::admit(&wrong_evalim, source, 1).is_err());
 

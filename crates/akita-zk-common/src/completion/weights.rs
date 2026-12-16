@@ -155,7 +155,7 @@ pub fn compute_affine_batch_weights<
     pad_cm_payload: &[B],
     cm_t_fm_payload: &[B],
     quadratic: &CompiledResidualQuadratic<F>,
-    challenge: &SparseChallenge,
+    challenge: &ChallengeLift,
     alpha_eval: F,
     prod_claims: Option<ProdTerminalClaims<'_, F>>,
     eta: &[F],
@@ -171,8 +171,8 @@ pub fn compute_affine_batch_weights<
     }
     let eta_w = crate::sumcheck::eq_table_le_prefix_scaled(eta, rows.num_rows, eta_scale)?;
 
-    let c_dense = sparse_challenge_to_dense_r64(challenge);
-    let c_ring = sparse_challenge_to_ring::<F>(challenge);
+    let c_dense = challenge.0;
+    let c_ring = challenge.to_ring::<F>();
     let c_sq = c_ring * c_ring;
     let alpha_pows = alpha_powers_r64(alpha_eval);
 

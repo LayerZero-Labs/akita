@@ -34,7 +34,7 @@ pub fn residual_commitment_from_opening<F: Field, E: Field>(
 /// Detailed per-stage prover timing breakdown (nanoseconds) for benchmarking.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct AkitaZkProveTimingsNs {
-    /// Total Σ-protocol time (aggregation + Gaussian/Rej1 attempt loop + quotient + `[aux]` pack).
+    /// Total Σ-protocol time (aggregation + Gaussian transport attempt loop + quotient + `[aux]` pack).
     pub sigma_ns: u64,
     /// Number of Σ-protocol attempts executed before acceptance.
     pub sigma_attempts: usize,
@@ -81,7 +81,11 @@ where
         + spongefish::Encoding
         + jolt_transcript::ChallengeCodec
         + 'static,
-    T: FieldTranscript<E> + ProverTranscript,
+    T: FieldTranscript<E>
+        + FieldTranscript<jolt_transcript::ChallengeBytes<24>>
+        + ProverTranscript
+        + Send
+        + Sync,
     R: RngCore + CryptoRng,
     Pcs: CompletionPcsProver<F, E>,
 {
@@ -105,7 +109,7 @@ where
     absorb_sigma_statement(
         transcript,
         &setup.pad_setup().seed(),
-        setup.sigma_params().alpha,
+        setup.sigma_params().sigma,
         pad_cm_payload,
         residual_commitment,
     );

@@ -30,6 +30,9 @@ default = ["transcript-keccak"]
 logging-transcript = []
 transcript-blake2b = ["jolt-transcript/transcript-blake2b"]
 transcript-keccak = ["jolt-transcript/transcript-keccak"]
+# The standalone ZK verifier can also build without workspace defaults.
+# A caller that explicitly selects Blake2b still gets Blake2b.
+fallback-keccak = ["jolt-transcript/transcript-keccak"]
 # Keccak-256 instead of SHA3-256 for every digest a statement or key binds,
 # for applications whose recursion guest uses Jolt's Keccak-256 inline. The
 # `PROTOCOL_TAG` names the selection.

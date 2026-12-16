@@ -34,7 +34,7 @@ fn decode(bytes: &[u8]) -> Result<AkitaZkScheduleManifest, AkitaError> {
 fn canonical_roundtrip_and_setup_binding() {
     let original = fixture();
     let bytes = original.to_artifact_bytes().unwrap();
-    assert_eq!(&bytes[..8], b"AKZKMD02");
+    assert_eq!(&bytes[..8], b"AKZKMD03");
     assert_eq!(decode(&bytes).unwrap(), original);
     assert!(
         AkitaZkScheduleManifest::from_artifact_bytes::<crate::Q128Profile>(
@@ -55,7 +55,7 @@ fn canonical_roundtrip_and_setup_binding() {
         .is_err()
     );
     // The caller may request another cut level of the same configuration.
-    let other_cut = AkitaZkConfig::new(2, 7, 80, 128).unwrap();
+    let other_cut = AkitaZkConfig::new(2, 7, 128).unwrap();
     assert_ne!(other_cut.cut_level(), AkitaZkConfig::DEFAULT.cut_level());
     assert_eq!(
         AkitaZkScheduleManifest::from_artifact_bytes::<crate::Q128Profile>(
@@ -68,17 +68,17 @@ fn canonical_roundtrip_and_setup_binding() {
         .zk_config,
         AkitaZkConfig::DEFAULT
     );
-    let other_alpha = AkitaZkConfig::new(3, 7, 81, 128).unwrap();
+    let other_digits = AkitaZkConfig::new(3, 8, 128).unwrap();
     assert!(
         AkitaZkScheduleManifest::from_artifact_bytes::<crate::Q128Profile>(
             &bytes,
             &[6; 32].into(),
             [5; 32],
-            other_alpha,
+            other_digits,
         )
         .is_err()
     );
-    let other_config = AkitaZkConfig::new(2, 8, 80, 256).unwrap();
+    let other_config = AkitaZkConfig::new(2, 8, 256).unwrap();
     assert!(
         AkitaZkScheduleManifest::from_artifact_bytes::<crate::Q128Profile>(
             &bytes,
@@ -93,7 +93,7 @@ fn canonical_roundtrip_and_setup_binding() {
 #[test]
 fn rejects_each_unsupported_header_and_truncation() {
     let bytes = fixture().to_artifact_bytes().unwrap();
-    for index in [0, 8, 12, 16, 48, 80, 84, 85] {
+    for index in [0, 8, 12, 16, 48, 80, 84, 85, 89, 93] {
         let mut edited = bytes.clone();
         edited[index] ^= 0xff;
         assert!(decode(&edited).is_err(), "mutated byte {index}");

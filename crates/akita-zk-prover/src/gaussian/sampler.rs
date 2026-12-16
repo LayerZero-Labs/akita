@@ -12,7 +12,8 @@ pub const BASE_SIGMA_155: f64 = 1.55;
 /// Minimum supported standard deviation for [`sample_gaussian_i32_vec`].
 pub const MIN_GAUSSIAN_SIGMA: f64 = BASE_SIGMA_155;
 
-pub use akita_params::zk::l2_plan::MAX_GAUSSIAN_SIGMA;
+/// Maximum width of the standalone payload sampler.
+pub const MAX_GAUSSIAN_SIGMA: f64 = (1u64 << 26) as f64;
 
 const SAMPLE_CHUNK_LEN: usize = 1 << 14;
 const FAST_COIN_BYTES: usize = 36;
@@ -418,10 +419,12 @@ mod tests {
         // p <= 33/2^64. The denominator is 2^320, so 2^-231 has
         // numerator 2^89. Bound the exact integer numerator.
         assert!(combinations * 33u128.pow(5) < (1 << 89));
-        // Put 66*(2^26*2^-182 + 2^-189 + 4*2^26*2^-231) over 2^231.
+        // At most 32 attempts of 2^27 coordinates. Each coordinate costs
+        // 8*(101+16)*2^-193 plus a tail below 2^-700 and at most four
+        // fallback batches. Round the tail up to 2^-231.
         let attempt_cap = akita_zk_common::sigma::DEFAULT_MAX_SIGMA_ATTEMPTS as u128;
-        let private_cap = 1u128 << akita_projection::MAX_NU_Z;
-        let precision_numerator = attempt_cap * ((private_cap << 49) + (1 << 42) + 4 * private_cap);
-        assert!(precision_numerator < (1 << 83));
+        let coordinates = akita_params::zk::transport::MAX_TRANSPORT_COORDINATES as u128;
+        let precision_numerator = attempt_cap * coordinates * (((8 * (101 + 16)) << 38) + 1 + 4);
+        assert!(precision_numerator < (1 << 81));
     }
 }

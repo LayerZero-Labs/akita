@@ -28,12 +28,12 @@ pub fn absorb_sigma_statement<
 >(
     transcript: &mut impl FieldTranscript<E>,
     setup_seed: &[u8; 32],
-    alpha: f64,
+    sigma: u32,
     pad_payload: &[F],
     residual: Option<&ResidualCommitment<F, E>>,
 ) {
     transcript.append(setup_seed);
-    transcript.append(&alpha.to_bits().to_le_bytes());
+    transcript.append(&u64::from(sigma).to_le_bytes());
     transcript.append_values(pad_payload);
     if let Some(residual) = residual {
         transcript.append_values(&residual.cm_u_res);

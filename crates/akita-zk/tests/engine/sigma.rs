@@ -45,15 +45,15 @@ fn r64_eval_adjoint_matches_direct_ring_product_eval() {
 
 #[test]
 fn sigma_prove_and_verify_transcript_on_product_and_affine_rows() {
-    check_sigma::<F, F, Q128Profile, 128, 32, 16, 6, FIRST_MSG_SLICES>(16);
+    check_sigma::<F, F, Q128Profile, 128, 32, 16, 6, FIRST_MSG_SLICES>(8);
 }
 
 #[test]
 fn q64_ext2_sigma_product_and_affine_transcript() {
     use jolt_field::{Ext2, Prime64Offset59};
-    for alpha in [13, 16] {
+    for digit_bound in [8, 9] {
         check_sigma::<Prime64Offset59, Ext2<Prime64Offset59>, Q64Ext2Profile, 64, 64, 32, 4, 1>(
-            alpha,
+            digit_bound,
         );
     }
 }
@@ -68,7 +68,7 @@ fn check_sigma<
     const N: usize,
     const S: usize,
 >(
-    alpha: u32,
+    digit_bound: u128,
 ) where
     B: jolt_field::Field + jolt_field::CanonicalEncoding + spongefish::Encoding,
     E: jolt_field::ExtField<B>
@@ -135,11 +135,9 @@ fn check_sigma<
     });
     assert_eq!(relation.first_violation(pads, &[]).unwrap(), None);
 
-    // Compute exact s_priv_l2_sq_bound: digits in [-8, 7] => <= 64 per coord.
-    let s_priv_l2_sq = (wit_layout.n_priv as u128) * 64;
-    let sigma_params =
-        SigmaParams::from_bounds::<P>(wit_layout.n_priv, s_priv_l2_sq, 0, 0, f64::from(alpha))
-            .unwrap();
+    // Both the tight radix-16 bound and a looser public bound are valid.
+    let b_sq = wit_layout.n_z as u128 * digit_bound.pow(2);
+    let sigma_params = SigmaParams::from_bounds::<P>(wit_layout.n_z, b_sq).unwrap();
 
     let out = prove_sigma(
         &relation,
@@ -165,14 +163,20 @@ fn check_sigma<
         .iter()
         .map(|&v| (i64::from(v) * i64::from(v)) as u128)
         .sum();
-    assert!(z_norm_sq <= sigma_params.h_z);
+    assert!(z_norm_sq <= sigma_params.z_l2_sq_bound);
+    assert!(out
+        .z
+        .iter()
+        .all(|v| v.unsigned_abs() <= sigma_params.z_linf_bound));
+    assert!(out.lift.is_admissible());
+    assert_eq!(out.message.lift, out.lift.encode());
 
     // Replay on verifier transcript and check exact challenge identity!
     let mut v_tr = new_verifier_channel(b"akita-zk-sigma-unit-test", p_tr.narg_string());
     let _v_view = receive_pad_commitment(&pad_setup, &layout, _pad_cm, &mut v_tr).unwrap();
     let v_state = verify_sigma_transcript(&relation, &pad_setup, false, &out.message, &mut v_tr)
         .expect("sigma verify transcript");
-    assert_eq!(v_state.challenge, out.challenge);
+    assert_eq!(v_state.lift, out.lift);
     assert_eq!(v_state.quadratic.kappa_const, out.quadratic.kappa_const);
 }
 

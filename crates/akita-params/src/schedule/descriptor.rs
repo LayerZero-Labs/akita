@@ -108,7 +108,7 @@ impl FoldSchedule {
     }
 }
 
-/// A zero-knowledge schedule appends a tag and all four validated
+/// A zero-knowledge schedule appends a tag and all three validated
 /// [`crate::zk::AkitaZkConfig`] parameters after the terminal fold; a
 /// clear schedule appends nothing, so its bytes are unchanged.
 fn append_zk_descriptor_bytes(bytes: &mut Vec<u8>, zk: Option<crate::zk::ZkOpeningSchedule>) {
@@ -117,7 +117,6 @@ fn append_zk_descriptor_bytes(bytes: &mut Vec<u8>, zk: Option<crate::zk::ZkOpeni
         bytes.push(ZK_CUT_DESCRIPTOR_TAG);
         crate::descriptor_bytes::push_u32(bytes, cfg.cut_level());
         crate::descriptor_bytes::push_u32(bytes, cfg.response_digits());
-        crate::descriptor_bytes::push_u32(bytes, cfg.rej1_alpha());
         push_usize(bytes, cfg.residual_ring_dimension());
     }
 }

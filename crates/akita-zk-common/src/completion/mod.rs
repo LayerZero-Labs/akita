@@ -31,16 +31,14 @@ use crate::pad_commit::{
 };
 use crate::sigma::{
     alpha_powers_r64, eval_poly_at, mul_r64_challenge_transpose_on_rd_field,
-    r64_eval_adjoint_weights, sparse_challenge_to_dense_r64, sparse_challenge_to_ring,
-    CompiledResidualQuadratic, ResidualCommitment, ResidualCommitmentSetup, SigmaWitnessLayout,
-    QUOTIENT_THETA_LEN,
+    r64_eval_adjoint_weights, ChallengeLift, CompiledResidualQuadratic, ResidualCommitment,
+    ResidualCommitmentSetup, SigmaWitnessLayout, QUOTIENT_THETA_LEN,
 };
 use crate::sumcheck::{
     eq_eval_le, eq_table_le, eval_suffix_eq_mle, FusedSumcheckProof, FusedSumcheckVerification,
     ProductSumcheckProof,
 };
 use akita_algebra::{CanonicalEncoding, CyclotomicRing, Field};
-use akita_challenges::SparseChallenge;
 use akita_config::CommitmentConfig;
 use akita_error::AkitaError;
 use akita_serialization::{AkitaDeserialize, AkitaSerialize, Compress, Valid, Validate};

@@ -2,7 +2,6 @@ use super::*;
 use crate::gaussian::{SamplerPlan, SecretRng};
 use akita_constant_time::run_secret;
 use akita_params::zk::transport::{z_l2_sq_bound, z_linf_bound, DUMMY_TEST_M_NUM, TRANSPORT_M_NUM};
-use akita_zk_common::sigma::ChallengeLift;
 use std::io::Write;
 
 #[test]
@@ -127,7 +126,7 @@ fn transport_distribution() {
                     let (t, ok) = sampler.run_steps(&c0, &d, &label, &mut rng);
                     let (sq, max) = sampler.windows.response_and_norms(&mut z, &t);
                     let lift = ChallengeLift(core::array::from_fn(|k| c0[k] + t[k]));
-                    if ok != 0 && sq <= l2 && max <= linf && lift.is_admissible() {
+                    if accept(ok, &lift, (sq, max), l2, linf) {
                         counts.accepted += 1;
                         // One coefficient per attempt. Pool both tails.
                         let r = label.residue(0) as usize;
@@ -176,7 +175,7 @@ fn transport_distribution() {
         }
         let z_chi = chi_square(&counts.z, &mass);
         writeln!(
-            std::io::stdout(),
+            std::io::stdout().lock(),
             "witness={id} accepted={} deviation={deviation} lift_chi={lift_chi:?} z_chi={z_chi}",
             counts.accepted
         )
@@ -197,6 +196,8 @@ fn bench_transport_j20() {
     let pad = parameter("TRANSPORT_PAD");
     let sigma = parameter("TRANSPORT_SIGMA") as u32;
     let plan = SamplerPlan::for_sigma(f64::from(sigma)).unwrap();
+    let l2 = z_l2_sq_bound(sigma, n).unwrap();
+    let linf = z_linf_bound(sigma, n).unwrap();
     let layout = RingLayout(vec![(0..n - pad, 256), (n - pad..n, 256)]);
     run_secret(|| {
         let mut rng = SecretRng::from_seed(&[0xab; 32]);
@@ -220,7 +221,7 @@ fn bench_transport_j20() {
             let elapsed = before.elapsed();
             let norms = sampler.windows.response_and_norms(&mut z, &t);
             let lift = ChallengeLift(core::array::from_fn(|j| c[j] + t[j]));
-            black_box((ok, norms, lift.is_admissible(), &y, &z));
+            black_box((accept(ok, &lift, norms, l2, linf), &y, &z));
             if i != 0 {
                 full.push(begin.elapsed());
                 scalar.push(elapsed);
@@ -229,7 +230,7 @@ fn bench_transport_j20() {
         scalar.sort();
         full.sort();
         writeln!(
-            std::io::stdout(),
+            std::io::stdout().lock(),
             "n={n} pad={pad} sigma={sigma} setup={setup:?} steps={:?} full={:?}",
             scalar[5],
             full[5]
@@ -237,4 +238,66 @@ fn bench_transport_j20() {
         .unwrap();
     })
     .unwrap();
+}
+
+#[test]
+fn response_caps_include_the_boundary_and_reject_each_violation() {
+    let lift = ChallengeLift([1; 64]);
+    let norms = (3000, 40);
+    assert!(accept(1, &lift, norms, 3000, 40));
+    assert!(!accept(1, &lift, norms, 2999, 40));
+    assert!(!accept(1, &lift, norms, 3000, 39));
+    assert!(!accept(0, &lift, norms, 3000, 40));
+    assert!(!accept(1, &ChallengeLift([32; 64]), norms, 3000, 40));
+}
+
+#[test]
+fn accepted_responses_are_centered_along_the_witness() {
+    const TRIALS: usize = 4000;
+    const SIGMA: u32 = 6400;
+    let plan = SamplerPlan::for_sigma(f64::from(SIGMA)).unwrap();
+    let l2 = z_l2_sq_bound(SIGMA, 256).unwrap();
+    let linf = z_linf_bound(SIGMA, 256).unwrap();
+    let (count, first, projection, squares) = run_secret(|| {
+        let s: [i8; 256] = core::array::from_fn(|j| if j & 1 == 0 { 100 } else { -100 });
+        let sampler = TransportSampler::new(&s, RingLayout(vec![(0..256, 128)]), SIGMA).unwrap();
+        let mut rng = SecretRng::from_seed(&[0x99; 32]);
+        let mut count = 0;
+        let mut first = 0i64;
+        let mut projection = 0i64;
+        let mut squares = 0u128;
+        for _ in 0..TRIALS {
+            let c0 = start::sample(&mut rng);
+            let mut z = [0; 256];
+            plan.sample_into(&mut z, &mut rng).unwrap();
+            let d = sampler
+                .windows
+                .mask_and_correlations(&z, &c0, &mut [0; 256]);
+            let mut label = Label([0; 16]);
+            rng.fill_bytes(&mut label.0);
+            let (t, ok) = sampler.run_steps(&c0, &d, &label, &mut rng);
+            let norms = sampler.windows.response_and_norms(&mut z, &t);
+            let lift = ChallengeLift(core::array::from_fn(|k| c0[k] + t[k]));
+            if accept(ok, &lift, norms, l2, linf) {
+                count += 1;
+                first += i64::from(z[0]);
+                projection += z
+                    .iter()
+                    .zip(&s)
+                    .map(|(&x, &y)| i64::from(x) * i64::from(y))
+                    .sum::<i64>();
+                squares += norms.0;
+            }
+        }
+        (count, first, projection, squares)
+    })
+    .unwrap();
+    let p = (2f64.powi(80) / (TRANSPORT_M_NUM as f64 * DUMMY_TEST_M_NUM as f64)).powi(64);
+    let accepted = f64::from(count);
+    assert!((accepted - TRIALS as f64 * p).abs() < 4.5 * (TRIALS as f64 * p * (1. - p)).sqrt());
+    let sigma = f64::from(SIGMA);
+    let limit = 4.5 * sigma * accepted.sqrt();
+    assert!((first as f64).abs() < limit);
+    assert!((projection as f64).abs() < limit * 1600.);
+    assert!((squares as f64 / (accepted * 256. * sigma * sigma) - 1.).abs() < 0.03);
 }

@@ -34,15 +34,9 @@ fn akita_zk_backend_e2e_d256_and_d512_real_akita_completion() {
                 )
                 .unwrap();
             let wit_layout = SigmaWitnessLayout::compute(None, &pad_setup_p, &first_msg).unwrap();
-            let s_priv_l2_sq = (wit_layout.n_priv as u128) * 64;
-            let sigma_params = SigmaParams::from_bounds::<Q128Profile>(
-                wit_layout.n_priv,
-                s_priv_l2_sq,
-                0,
-                0,
-                16.0,
-            )
-            .unwrap();
+            let b_sq = (wit_layout.n_z as u128) * 64;
+            let sigma_params =
+                SigmaParams::from_bounds::<Q128Profile>(wit_layout.n_z, b_sq).unwrap();
             let nu_z = sigma_params.projection_plan.nu_z() as usize;
             let nu_aux = wit_layout.nu_aux;
 
@@ -73,7 +67,7 @@ fn akita_zk_backend_e2e_d256_and_d512_real_akita_completion() {
             let domain = b"akita-zk-backend-e2e-test";
             let mut p_tr = new_prover_channel(domain);
 
-            // 1. ZkBackendProver::commit_pads
+            // 1. AkitaZkBackend::commit_pads
             let (mut pads, pad_cm) = AkitaZkBackend::<Q128Profile, _>::commit_pads(
                 &prover_setup,
                 &layout,
@@ -85,7 +79,7 @@ fn akita_zk_backend_e2e_d256_and_d512_real_akita_completion() {
             // Consume all scheduled pads (mimicking masked transcript).
             let (_slots, _masked_dummy) = pads.mask(&vec![F::zero(); layout.num_pads]).unwrap();
 
-            // 2. ZkBackendProver::prove
+            // 2. AkitaZkBackend::prove
             let proof = AkitaZkBackend::<Q128Profile, _>::prove(
                 &prover_setup,
                 &relation,
@@ -97,7 +91,7 @@ fn akita_zk_backend_e2e_d256_and_d512_real_akita_completion() {
             )
             .expect("prove pad-only residual");
 
-            // 3. ZkBackend::receive_pad_commitment + ZkBackend::verify
+            // 3. AkitaZkBackend::receive_pad_commitment + AkitaZkBackend::verify
             let mut v_tr = new_verifier_channel(domain, p_tr.narg_string());
             let mut v_pads = AkitaZkBackend::<Q128Profile, _>::receive_pad_commitment(
                 &verifier_setup,

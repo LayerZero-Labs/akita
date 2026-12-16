@@ -3,7 +3,6 @@
 use crate::sigma::SigmaProverOutput;
 use crate::sumcheck::prove_product_sumcheck;
 use akita_algebra::{CanonicalEncoding, Field};
-use akita_challenges::SparseChallenge;
 use akita_config::CommitmentConfig;
 use akita_error::AkitaError;
 use akita_params::BasisMode;

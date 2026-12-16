@@ -56,7 +56,7 @@ where
         akita_zk_setup,
         &relation,
         pad_layout,
-        &proof.pad_commitment,
+        &proof.pad_commitment.payload,
         Some(&residual_cm),
         &proof.akita_zk_proof,
         &mut v_tr,

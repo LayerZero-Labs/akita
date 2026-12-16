@@ -16,7 +16,9 @@ akita-error = { version = "0.1.0", path = "../akita-error", default-features = f
 akita-params = { version = "0.1.0", path = "../akita-params", default-features = false }
 akita-projection = { version = "0.1.0", path = "../akita-projection", default-features = false }
 akita-serialization = { version = "0.1.0", path = "../akita-serialization", default-features = false }
-akita-transcript = { version = "0.1.0", path = "../akita-transcript", default-features = false }
+akita-transcript = { version = "0.1.0", path = "../akita-transcript", default-features = false, features = [
+  "fallback-keccak",
+] }
 akita-types = { version = "0.1.0", path = "../akita-types", default-features = false }
 akita-verifier = { version = "0.1.0", path = "../akita-verifier", default-features = false }
 jolt-field = { version = "=0.1.0", git = "https://github.com/a16z/jolt", rev = "bb8fe856e3d9247e370846b9b2663a202926665b", default-features = false, features = [

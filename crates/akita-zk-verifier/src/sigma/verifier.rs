@@ -5,8 +5,8 @@ use super::*;
 pub struct SigmaVerifierState<F: Field> {
     /// Compiled residual quadratic `Q_\mu` for the replayed `\rho`.
     pub quadratic: CompiledResidualQuadratic<F>,
-    /// Replayed sparse challenge `c ∈ R_64` passing the 1-bit work gate `W = 0`.
-    pub challenge: SparseChallenge,
+    /// Checked challenge lift `c ∈ R_64` passing the 1-bit work gate `W = 0`.
+    pub lift: ChallengeLift,
 }
 
 /// Replay and verify the Fiat-Shamir transcript steps of the $\Sigma$-protocol
@@ -27,7 +27,7 @@ pub fn verify_sigma_transcript<F, E, T, const D1: usize, const D2: usize, const 
 where
     F: Field + CanonicalEncoding + Encoding,
     E: jolt_field::ExtField<F> + Encoding,
-    T: FieldTranscript<E> + CheckedTranscript,
+    T: FieldTranscript<E> + FieldTranscript<ChallengeBytes<24>> + CheckedTranscript,
 {
     if message.cm_t_fm.len() != D2 {
         return Err(ZkError::InvalidRelation {
@@ -42,47 +42,20 @@ where
     transcript
         .check_public_grind(rho_pow_bits, message.rho_pow_nonce)
         .map_err(|_| ZkError::TranscriptRejected)?;
-    let rho = transcript
-        .challenge_vector(ell)
+    let rho = FieldTranscript::<E>::challenge_vector(transcript, ell)
         .map_err(|_| ZkError::ChallengeRejected)?;
     let quadratic = CompiledResidualQuadratic::compile(relation, pad_setup, has_residual, &rho)?;
 
     // 2. Absorb cm(t_fm) and attempt_nonce; verify 1-bit work gate W == 0 and decode c.
     transcript.append_values(&message.cm_t_fm);
     transcript.append(&message.attempt_nonce);
-    let raw = transcript
-        .challenge_vector(3)
+    let bytes = FieldTranscript::<ChallengeBytes<24>>::challenge(transcript)
         .map_err(|_| ZkError::ChallengeRejected)?;
-    let [gate, left, right] = raw.as_slice() else {
-        return Err(ZkError::ChallengeRejected);
-    };
-    if gate
-        .encode()
-        .as_ref()
-        .first()
-        .ok_or(ZkError::ChallengeRejected)?
-        & 1
-        != 0
-    {
+    let challenge = SigmaChallenge::from_challenge(&bytes);
+    if challenge.pow_bit {
         return Err(ZkError::TranscriptRejected);
     }
-    let c_seed = akita_zk_common::completion::seed_from_challenge_pair(left, right)
-        .map_err(|_| ZkError::ChallengeRejected)?;
-    let challenges = sample_indexed_challenges_from_seed(
-        &c_seed,
-        CHALLENGE_RING_DIM,
-        1,
-        &D64_SELECTIVE_L2_CHALLENGE_CONFIG,
-        Some(OperatorNormRejection::D64_SELECTIVE_L2),
-    )
-    .map_err(|e| ZkError::Whiteout(Box::new(e)))?;
-    let challenge = challenges
-        .into_iter()
-        .next()
-        .ok_or(ZkError::ChallengeRejected)?;
-
-    Ok(SigmaVerifierState {
-        quadratic,
-        challenge,
-    })
+    let lift = ChallengeLift::decode(&challenge.label, &message.lift)?;
+    transcript.append(&message.lift);
+    Ok(SigmaVerifierState { quadratic, lift })
 }

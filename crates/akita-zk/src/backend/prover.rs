@@ -14,7 +14,7 @@ use jolt_field::{
     Unreduced,
 };
 use jolt_transcript::ProverTranscript;
-use jolt_zk::masking::{CommittedPads, CommittedPadsWith, ZkBackendProver};
+use jolt_zk::masking::CommittedPads;
 use rand_core::{CryptoRng, RngCore};
 
 #[cfg(feature = "prover")]
@@ -27,7 +27,7 @@ impl<
         const D2: usize,
         const N: usize,
         const S: usize,
-    > ZkBackendProver<E> for AkitaZkBackendImpl<ProfileSetup<F, E, Pcs, D, D1, D2, N, S>>
+    > AkitaZkBackendImpl<ProfileSetup<F, E, Pcs, D, D1, D2, N, S>>
 where
     F: jolt_field::Field + jolt_field::CanonicalEncoding + spongefish::Encoding,
     E: akita_zk_common::pad_commit::MatrixWeight<F>
@@ -39,30 +39,30 @@ where
         + 'static,
     Pcs: CompletionPcsProver<F, E>,
 {
-    type PadOpening = PadOpening<F, E>;
-    type Witness = Option<ResidualWitness<F>>;
-
-    fn commit_pads<T: Transcript, R: RngCore + CryptoRng>(
-        setup: &Self::Setup,
+    pub fn commit_pads<T: Transcript, R: RngCore + CryptoRng>(
+        setup: &ProfileSetup<F, E, Pcs, D, D1, D2, N, S>,
         layout: &PadLayout,
         transcript: &mut T,
         rng: &mut R,
-    ) -> Result<CommittedPadsWith<E, Self>, ZkError>
+    ) -> Result<akita_zk_prover::CommittedPadOutput<F, E>, ZkError>
     where
         Self: Sized,
     {
         akita_zk_prover::commit_pads(setup.pad_setup(), layout, transcript, rng)
     }
 
-    fn prove<T: FieldTranscript<E> + ProverTranscript, R: RngCore + CryptoRng>(
-        setup: &Self::Setup,
+    pub fn prove<
+        T: FieldTranscript<E> + FieldTranscript<ChallengeBytes<24>> + ProverTranscript + Send + Sync,
+        R: RngCore + CryptoRng,
+    >(
+        setup: &ProfileSetup<F, E, Pcs, D, D1, D2, N, S>,
         relation: &ResidualRelation<E>,
-        pads: CommittedPads<E, Self::PadOpening>,
-        residual: &Self::ResidualCommitment,
-        witness: &Self::Witness,
+        pads: CommittedPads<E, PadOpening<F, E>>,
+        residual: &Option<ResidualCommitment<F, E>>,
+        witness: &Option<ResidualWitness<F>>,
         transcript: &mut T,
         rng: &mut R,
-    ) -> Result<Self::Proof, ZkError> {
+    ) -> Result<AkitaZkProof<F, Pcs::Commitment, Pcs::OpeningProof, E>, ZkError> {
         akita_zk_prover::prove_with_timings(
             setup,
             relation,

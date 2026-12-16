@@ -219,7 +219,7 @@ fn run_standalone<
     let chunking = ChunkedWitnessCfg::default_non_chunked();
     let key = ScheduleLookupKey::single(PolynomialGroupLayout::new(num_vars, num_polys));
     let source_contract = Cfg::committed_source_contract().unwrap();
-    let zk_cfg = AkitaZkConfig::new(2, 7, if P::EXT_DEGREE == 2 { 8 } else { 80 }, 256).unwrap();
+    let zk_cfg = AkitaZkConfig::new(2, 7, 256).unwrap();
     let catalog = test_catalog(catalog_name, chunking, || {
         let policy = policy_of::<Cfg>(chunking);
         let zk_schedule = ZkOpeningSchedule::from_config(zk_cfg);
@@ -372,26 +372,17 @@ fn run_standalone<
             .unwrap();
     let wit_layout =
         SigmaWitnessLayout::compute(Some(&residual_setup_p), &pad_setup_p, &first_msg).unwrap();
-    // Exact honest s_priv_l2_sq upper bound: w_k digits in [-2^(b-1), 2^(b-1)), t_hat_res, r_res, and the pad segment of s in [-8, 7].
+    // Include all witness and outer digits. Each operand pad has one
+    // live coefficient per R₆₄ digit, while its other 63 coefficients vanish.
     let w_half = 1u128 << (residual_setup_p.geometry().witness_log_basis - 1);
     let t_half = 1u128 << (residual_setup_p.outer_log_basis() - 1);
-    let constant_operand_zeros = pad_params.num_operand_pads * 32 * 63;
+    let constant_operand_zeros =
+        pad_params.num_operand_pads * P::PAD_DIGITS_PER_BASE * P::EXT_DEGREE * 63;
     let live_pad_digits = wit_layout.pad_len - constant_operand_zeros;
-    let s_priv_l2_sq = (residual_setup_p.w_k_len() as u128) * (w_half * w_half)
+    let b_sq = (residual_setup_p.w_k_len() as u128) * (w_half * w_half)
         + (residual_setup_p.t_hat_res_len() as u128) * (t_half * t_half)
         + ((residual_setup_p.r_res_len() + live_pad_digits) as u128) * 64;
-    let sigma_params = SigmaParams::from_bounds::<P>(
-        wit_layout.n_priv,
-        s_priv_l2_sq,
-        wit_layout.n_pub,
-        wit_layout.n_pub as u128 * w_half * w_half,
-        if P::EXT_DEGREE == 2 {
-            f64::from(zk_cfg.rej1_alpha())
-        } else {
-            16.0
-        },
-    )
-    .unwrap();
+    let sigma_params = SigmaParams::from_bounds::<P>(wit_layout.n_z, b_sq).unwrap();
 
     let nu_z = sigma_params.projection_plan.nu_z() as usize;
     let nu_aux = wit_layout.nu_aux;

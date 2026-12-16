@@ -26,6 +26,10 @@ pub enum AkitaZkProverError {
         level: u32,
     },
 
+    /// No nonce passed the work gate. Unlike sampler exhaustion this is fatal.
+    #[error("Akita ZK sigma nonce search failed")]
+    NonceSearchFailed,
+
     /// Invalid Gaussian or rejection-sampling parameters.
     #[error("invalid Akita ZK sampling parameters: {0}")]
     InvalidParameters(String),

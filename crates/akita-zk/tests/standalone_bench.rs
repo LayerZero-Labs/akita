@@ -31,6 +31,7 @@ use akita_config::{policy_of, CommitmentConfig, TrustedScheduleCatalog};
 use akita_cpu_backend::{CpuBackend, CpuSource, DensePoly, GroupContext, OneHotPoly};
 use akita_error::AkitaError;
 use akita_params::sis::CommittedSourceClass;
+use akita_params::zk::transport::{DUMMY_TEST_M_NUM, TRANSPORT_M_NUM};
 use akita_params::zk::{AdmittedZkSchedule, AkitaZkConfig, ResidualGeometry, ZkOpeningSchedule};
 use akita_params::{
     BasisMode, ChunkedWitnessCfg, CommittedGroupBatchProfile, PolynomialGroupLayout,
@@ -136,7 +137,8 @@ fn standalone_zk_proof_wire_bytes<B: Field + CanonicalEncoding, E: ExtField<B>>(
     let masked_claims_b = (p.masked_evals.len() + p.masked_auxiliary.len()) * e_bytes;
     let prefix_b = p.masked_prefix_narg.len();
     let sigma_b = p.akita_zk_proof.sigma.cm_t_fm.len() * f_bytes
-        + 32
+        + p.akita_zk_proof.sigma.attempt_nonce.len()
+        + p.akita_zk_proof.sigma.lift.len()
         + usize::from(p.akita_zk_proof.sigma.rho_pow_nonce.is_some()) * 8;
     let c = &p.akita_zk_proof.completion;
     let prod_sc_b = c.product_sumcheck.as_ref().map_or(0, |(_, sc)| {
@@ -325,7 +327,6 @@ fn verifier_pool_builder(threads: usize) -> rayon::ThreadPoolBuilder {
 #[derive(Clone, Copy, Debug)]
 struct BenchParameters {
     cut_level: u32,
-    alpha: u32,
     ring_dim: usize,
     pad_rank: usize,
 }
@@ -334,7 +335,6 @@ fn bench_case<A: CommitmentConfig<Field = F, ExtField = F>>(
     num_vars: usize,
     num_polys: usize,
     cut_level: u32,
-    alpha: u32,
     ring_dim: usize,
     profile_spans: bool,
 ) {
@@ -461,7 +461,7 @@ fn bench_case<A: CommitmentConfig<Field = F, ExtField = F>>(
     verify_clear_1();
     let (clear_min, clear_median) = min_median((0..verify_reps).map(|_| verify_clear_1()));
 
-    println!("\n=== Standalone Akita Clear vs Akita ZK (num_vars={num_vars}, num_polys={num_polys}, cut={cut_level}, d={ring_dim}, alpha={alpha}) ===");
+    println!("\n=== Standalone Akita Clear vs Akita ZK (num_vars={num_vars}, num_polys={num_polys}, cut={cut_level}, d={ring_dim}) ===");
     println!(
         "  Clear Akita : proof = {:>7} B ({:.2} KiB) | prove min/median = {p_min:.2}/{p_med:.2} ms | verify (1T) min/median = {clear_min:.2}/{clear_median:.2} ms",
         clear_proof.len(), clear_proof.len() as f64 / 1024.0,
@@ -502,7 +502,6 @@ fn bench_case<A: CommitmentConfig<Field = F, ExtField = F>>(
         evaluations,
         BenchParameters {
             cut_level,
-            alpha,
             ring_dim,
             pad_rank: if ring_dim == 512 { 2 } else { 3 },
         },
@@ -598,7 +597,6 @@ fn bench_zk<
 {
     let BenchParameters {
         cut_level,
-        alpha,
         ring_dim,
         pad_rank,
     } = params;
@@ -616,7 +614,7 @@ fn bench_zk<
     );
     let zk_policy = policy_of::<Cfg>(chunking);
     let zk_contract = Cfg::committed_source_contract().unwrap();
-    let zk_cfg = AkitaZkConfig::new(cut_level, 7, alpha, ring_dim).unwrap();
+    let zk_cfg = AkitaZkConfig::new(cut_level, 7, ring_dim).unwrap();
     let zk_planned = find_zk_schedule(
         &key,
         zk_contract,
@@ -754,32 +752,17 @@ fn bench_zk<
         SigmaWitnessLayout::compute(Some(&residual_p), &pad_setup_p, &first_msg).unwrap();
     let w_half = 1u128 << (residual_p.geometry().witness_log_basis - 1);
     let t_half = 1u128 << (residual_p.outer_log_basis() - 1);
-    let pad_digits = if P::EXT_DEGREE == 2 {
-        // Each operand pad has one live digit position per ring.
-        wit_layout.pad_len
-            - pad_params.num_operand_pads * P::PAD_DIGITS_PER_BASE * P::EXT_DEGREE * 63
-    } else {
-        wit_layout.pad_len
-    };
-    let s_priv_l2_sq = (residual_p.w_k_len() as u128) * (w_half * w_half)
+    // Every operand digit occupies the constant term in its own R₆₄.
+    let pad_digits = wit_layout.pad_len
+        - pad_params.num_operand_pads * P::PAD_DIGITS_PER_BASE * P::EXT_DEGREE * 63;
+    let b_sq = (residual_p.w_k_len() as u128) * (w_half * w_half)
         + (residual_p.t_hat_res_len() as u128) * (t_half * t_half)
         + ((residual_p.r_res_len() + pad_digits) as u128) * 64;
-    let sigma_params = SigmaParams::from_bounds::<P>(
-        wit_layout.n_priv,
-        s_priv_l2_sq,
-        wit_layout.n_pub,
-        if P::EXT_DEGREE == 2 {
-            wit_layout.n_pub as u128 * w_half * w_half
-        } else {
-            0
-        },
-        f64::from(alpha),
-    )
-    .unwrap();
+    let sigma_params = SigmaParams::from_bounds::<P>(wit_layout.n_z, b_sq).unwrap();
     let nu_z = sigma_params.projection_plan.nu_z() as usize;
     let nu_aux = wit_layout.nu_aux;
 
-    let l_box = sigma_params.l_box;
+    let l_box = sigma_params.z_linf_bound;
     println!(
         "  Whiteout setup={required}, offload={}",
         A::recursive_setup_planning()
@@ -797,7 +780,7 @@ fn bench_zk<
     .unwrap();
     let setup_start = Instant::now();
     let expected_attempts =
-        (sigma_params.tau_rej / sigma_params.alpha + 0.5 / sigma_params.alpha.powi(2)).exp();
+        (TRANSPORT_M_NUM as f64 * DUMMY_TEST_M_NUM as f64 / 2.0_f64.powi(80)).powi(64);
     let zk_setup_v = ProfileSetup::<B, E, _, D, D1, D2, N, NS>::new_verifier_only(
         zk_setup.expanded.descriptor().setup_seed.clone(),
         pad_params,
@@ -926,7 +909,7 @@ fn bench_zk<
     let pads = pad_layout.num_pads;
     let const_ops = pad_layout.operand_pads.len();
     let config = format!(
-        r#""num_vars":{num_vars},"num_polys":{num_polys},"cut":{cut_level},"ring_dim":{ring_dim},"alpha":{alpha},"pad_rank":{pad_rank},"field_bits":{D}"#
+        r#""num_vars":{num_vars},"num_polys":{num_polys},"cut":{cut_level},"ring_dim":{ring_dim},"pad_rank":{pad_rank},"field_bits":{D}"#
     );
     let witness = format!(
         r#""w_k":{w_k_len},"n_z":{n_z},"nu_z":{nu_z},"n_aux":{n_aux},"nu_aux":{nu_aux},"pads":{pads},"const_ops":{const_ops}"#
@@ -969,7 +952,6 @@ fn bench_q64_spans() {
         .fold(E::zero(), |sum, weight| sum + weight);
     let params = BenchParameters {
         cut_level: 2,
-        alpha: 8,
         ring_dim: 256,
         pad_rank: 5,
     };
@@ -1025,22 +1007,22 @@ pub(crate) fn run_benchmark() {
             let profile_spans = std::env::var("AKITA_ZK_BENCH_SPANS").as_deref() == Ok("1");
             if let Ok(mode) = std::env::var("AKITA_ZK_BENCH_TAIL") {
                 match mode.as_str() {
-                    "direct" => bench_case::<CompletionAux2>(18, 2, 2, 16, 256, false),
+                    "direct" => bench_case::<CompletionAux2>(18, 2, 2, 256, false),
                     "offload" => bench_case::<
                         akita_config::RecursiveCommitmentConfig<CompletionAux2>,
-                    >(18, 2, 2, 16, 256, false),
+                    >(18, 2, 2, 256, false),
                     _ => panic!("expected direct or offload"),
                 }
                 return;
             }
-            bench_case::<CompletionAux2>(16, 2, 2, 16, 256, profile_spans);
+            bench_case::<CompletionAux2>(16, 2, 2, 256, profile_spans);
             if profile_spans {
                 bench_q64_spans();
             }
-            bench_case::<CompletionAux2>(18, 2, 2, 16, 256, false);
+            bench_case::<CompletionAux2>(18, 2, 2, 256, false);
             if std::env::var_os("AKITA_ZK_BENCH_CUT2_ONLY").is_none() {
-                bench_case::<CompletionAux2>(18, 2, 3, 24, 256, false);
-                bench_case::<CompletionAux2>(18, 2, 4, 32, 256, false);
+                bench_case::<CompletionAux2>(18, 2, 3, 256, false);
+                bench_case::<CompletionAux2>(18, 2, 4, 256, false);
             }
         })
         .unwrap()

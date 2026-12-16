@@ -93,7 +93,7 @@ pub fn build_prover_linear_weights<
     residual_cm: Option<&ResidualCommitment<B, F>>,
     first_msg_setup: &FirstMessageCommitSetup<B, D, D1, D2, N, S>,
     quadratic: &CompiledResidualQuadratic<F>,
-    challenge: &SparseChallenge,
+    challenge: &ChallengeLift,
 ) -> Result<(Vec<F>, Vec<F>), AkitaError> {
     let rows = batch.rows;
     let build_z = || -> Result<Vec<F>, AkitaError> {
@@ -242,7 +242,7 @@ pub fn build_prover_linear_weights<
             let common = if quadratic.scalarity_scales.is_empty() {
                 [F::zero(); CHALLENGE_RING_DIM]
             } else {
-                let neg_c = -sparse_challenge_to_ring::<F>(challenge);
+                let neg_c = -challenge.to_ring::<F>();
                 r64_eval_adjoint_weights(neg_c * quadratic.rho_scal_conj, batch.alpha_pows)
                     .map(|w| w * batch.w_lift)
             };
@@ -583,7 +583,7 @@ where
         pad_cm_payload,
         &sigma_out.message.cm_t_fm,
         &sigma_out.quadratic,
-        &sigma_out.challenge,
+        &sigma_out.lift,
         alpha_eval,
         prod_claims,
         eta,
@@ -597,7 +597,7 @@ where
         residual_cm,
         first_msg_setup,
         &sigma_out.quadratic,
-        &sigma_out.challenge,
+        &sigma_out.lift,
     )?;
     timings.linear_weights_ns = t3.elapsed().as_nanos() as u64;
 

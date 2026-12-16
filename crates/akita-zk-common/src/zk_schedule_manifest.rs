@@ -1,4 +1,4 @@
-//! Canonical `AKZKMD02` artifacts for Akita ZK schedule tails.
+//! Canonical `AKZKMD03` artifacts for Akita ZK schedule tails.
 //!
 //! The binary envelope uses little-endian integers, length-prefixed ASCII
 //! catalog keys, and fixed-width tail entries. Its version fixes the entire
@@ -18,8 +18,8 @@ use std::collections::BTreeMap;
 
 use crate::sumcheck::MAX_FUSED_SUMCHECK_VARS;
 
-const MAGIC: [u8; 8] = *b"AKZKMD02";
-const VERSION: u32 = 2;
+const MAGIC: [u8; 8] = *b"AKZKMD03";
+const VERSION: u32 = 3;
 const MATRIX_MAP_VERSION: u32 = 1;
 const MAX_KEY_BYTES: usize = 128;
 const TAIL_BYTES: usize = 120;
@@ -75,7 +75,7 @@ pub struct AkitaZkScheduleManifest {
     pub modulus_profile: SisModulusProfileId,
     /// Zero-knowledge configuration for the opening family. Its cut level is
     /// the bundle's default; the opening catalogs may also hold rows at other
-    /// cut levels with the same response digits, `α` and residual ring
+    /// cut levels with the same response digits and residual ring
     /// dimension.
     pub zk_config: AkitaZkConfig,
     /// Family keys mapped to validated opening catalog digests.
@@ -170,7 +170,7 @@ impl AkitaZkScheduleManifest {
     /// Encode this manifest with a fixed field order and no trailing data.
     pub fn to_artifact_bytes(&self) -> Result<Vec<u8>, AkitaError> {
         self.validate()?;
-        const HEADER_BYTES: usize = 8 + 4 * 3 + 32 * 4 + 1 + 4 * 4 + 4 * 2;
+        const HEADER_BYTES: usize = 8 + 4 * 3 + 32 * 4 + 1 + 4 * 3 + 4 * 2;
         let catalog_bytes =
             akita_error::checked::sum(self.opening_catalogs.keys().map(|key| 34 + key.len()));
         let size = catalog_bytes
@@ -193,7 +193,6 @@ impl AkitaZkScheduleManifest {
         bytes.push(self.modulus_profile.tag());
         bytes.extend(self.zk_config.cut_level().to_le_bytes());
         bytes.extend(self.zk_config.response_digits().to_le_bytes());
-        bytes.extend(self.zk_config.rej1_alpha().to_le_bytes());
         bytes.extend((self.zk_config.residual_ring_dimension() as u32).to_le_bytes());
         bytes.extend(self.completion_z31_digest);
         bytes.extend(self.completion_aux2_digest);
@@ -245,12 +244,7 @@ impl AkitaZkScheduleManifest {
         {
             return Err(invalid("unsupported envelope"));
         }
-        let zk_config = AkitaZkConfig::new(
-            reader.u32()?,
-            reader.u32()?,
-            reader.u32()?,
-            reader.u32()? as usize,
-        )?;
+        let zk_config = AkitaZkConfig::new(reader.u32()?, reader.u32()?, reader.u32()? as usize)?;
         if setup_seed_digest != seed_digest(expected_seed)?
             || policy_digest != expected_policy_digest
             || !same_parameters_except_cut(zk_config, expected_zk_config)
@@ -316,7 +310,6 @@ impl AkitaZkScheduleManifest {
 
 fn same_parameters_except_cut(left: AkitaZkConfig, right: AkitaZkConfig) -> bool {
     left.response_digits() == right.response_digits()
-        && left.rej1_alpha() == right.rej1_alpha()
         && left.residual_ring_dimension() == right.residual_ring_dimension()
 }
 

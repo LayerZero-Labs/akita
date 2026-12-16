@@ -21,7 +21,7 @@ pub fn eval_verifier_linear_weights<
     residual_cm: Option<&ResidualCommitment<B, F>>,
     first_msg_setup: &FirstMessageCommitSetup<B, A_FM, D1, D2, N, S>,
     quadratic: &CompiledResidualQuadratic<F>,
-    challenge: &SparseChallenge,
+    challenge: &ChallengeLift,
     r_z: &[F],
     r_aux: &[F],
     matrix_answers: Option<[F; 2]>,
@@ -114,7 +114,7 @@ pub fn eval_verifier_linear_weights<
         * pad_adjoint.lane_dot(batch.w_lam_r64.coefficients());
 
     if !quadratic.scalarity_scales.is_empty() {
-        let neg_c = -sparse_challenge_to_ring::<F>(challenge);
+        let neg_c = -challenge.to_ring::<F>();
         let adj = r64_eval_adjoint_weights(neg_c * quadratic.rho_scal_conj, batch.alpha_pows);
         let common_scal_dot = batch.w_lift * pad_adjoint.lane_dot(&adj);
         let u_dot = pad_adjoint.lane_dot(batch.alpha_pows.coefficients());
@@ -231,7 +231,7 @@ pub fn verify_completion<
     const S: usize,
 >(
     quadratic: &CompiledResidualQuadratic<F>,
-    challenge: &SparseChallenge,
+    challenge: &ChallengeLift,
     cm_t_fm_payload: &[B],
     pad_setup: &PadCommitmentSetup<B, F, D1, D2, N>,
     pad_cm_payload: &[B],

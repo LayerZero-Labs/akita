@@ -4,7 +4,10 @@ use std::time::Instant;
 
 use crate::completion::SharedCompletionCoordinates;
 
+use crate::gaussian::transport::{accept, start, TransportSampler};
 use crate::gaussian::{SamplerPlan, SecretRng};
+use zeroize::Zeroize;
+mod nonce;
 
 mod secret;
 use crate::secret::{wipe_fields, SecretFields};
@@ -27,7 +30,7 @@ pub struct SigmaTimings {
     pub bin_ns: u64,
     /// First-message commitment and compression.
     pub commit_ns: u64,
-    /// Response construction, Rej1, and accepted quotient.
+    /// Transport, response checks, and accepted quotient.
     pub response_ns: u64,
 }
 
@@ -95,12 +98,12 @@ pub fn apply_linear_map_n_i32<
 /// Output of [`prove_sigma`]: accepted wire message, derived public state, and
 /// unexpanded Group 0 (`[z]`) + binary Group 1 (`[aux]`) witnesses for completion.
 pub struct SigmaProverOutput<F: Field + CanonicalEncoding, E: Field = F> {
-    /// Wire proof fragment (`rho_pow_nonce`, `cm(t_fm)`, `attempt_nonce`).
+    /// Wire proof fragment (`rho_pow_nonce`, `cm(t_fm)`, `attempt_nonce`, lift).
     pub message: SigmaProofMessage<F>,
     /// Compiled residual quadratic `Q_\mu` for the drawn `\rho`.
     pub quadratic: CompiledResidualQuadratic<E>,
-    /// Accepted sparse challenge `c ∈ R_64`.
-    pub challenge: SparseChallenge,
+    /// Accepted challenge lift `c ∈ R_64`.
+    pub lift: ChallengeLift,
     /// Accepted raw Group-0 response `z = y + c s` (length `layout.n_z`).
     pub z: SharedCompletionCoordinates<i32>,
     /// Accepted binary Group-1 auxiliary witness `[aux] ∈ {-1, 0}^{layout.n_aux}`.
@@ -181,9 +184,9 @@ fn apply_sliced_first_message<
 }
 
 /// Precomputes `e2 = Q_\mu(1, s)` and `L s = L r_p` once, then runs up to
-/// `params.max_attempts` constant-time Gaussian + `Rej1` attempts using a
+/// `params.max_attempts` Gaussian transport attempts using a
 /// non-mutating transcript oracle before committing only the accepted
-/// `(cm(t_fm), attempt_nonce)` to `transcript`.
+/// `(cm(t_fm), attempt_nonce, lift)` to `transcript`.
 ///
 /// # Errors
 ///
@@ -215,8 +218,8 @@ pub fn prove_sigma<
 ) -> Result<SigmaProverOutput<F, E>, AkitaZkProverError>
 where
     F: Field + CanonicalEncoding + Encoding,
-    E: jolt_field::ExtField<F> + jolt_field::Unreduced + Encoding + ChallengeCodec,
-    T: FieldTranscript<E> + ProverTranscript,
+    E: jolt_field::ExtField<F> + jolt_field::Unreduced + Encoding,
+    T: FieldTranscript<E> + FieldTranscript<ChallengeBytes<24>> + ProverTranscript + Send + Sync,
     R: RngCore + CryptoRng,
 {
     let has_residual = residual_setup.is_some();
@@ -231,9 +234,9 @@ where
         )));
     }
 
-    if layout.n_priv > params.projection_plan.domain_len() {
+    if layout.n_z > params.n_z() || layout.n_z > params.projection_plan.domain_len() {
         return Err(AkitaZkProverError::InvalidParameters(
-            "private response length exceeds the admitted Gaussian precision budget".into(),
+            "response length exceeds the admitted Gaussian precision budget".into(),
         ));
     }
 
@@ -244,8 +247,7 @@ where
     let rho_pow_nonce = transcript
         .public_grind(rho_pow_bits)
         .map_err(|_| AkitaError::InvalidProof)?;
-    let rho = transcript
-        .challenge_vector(ell)
+    let rho = FieldTranscript::<E>::challenge_vector(transcript, ell)
         .map_err(|_| AkitaError::InvalidProof)?;
     let quadratic = CompiledResidualQuadratic::compile(relation, pad_setup, has_residual, &rho)?;
 
@@ -344,64 +346,37 @@ where
         }));
     }
 
-    // Non-mutating transcript oracle for trial attempts.
-    let oracle = transcript.verifier_message_oracle();
-    let challenge_tape_len = <E as ChallengeCodec>::challenge_bytes(3)
-        .ok_or_else(|| AkitaError::InvalidSetup("challenge_bytes(3) unsupported".into()))?;
-    let mut challenge_tape = Zeroizing::new(vec![0u8; challenge_tape_len]);
-
-    // Precompute private index list when public spans are non-empty.
-    let has_public_spans = layout.n_pub > 0;
-    let priv_indices: Vec<usize> = if has_public_spans {
-        (0..layout.n_z).filter(|&i| !layout.is_public(i)).collect()
-    } else {
-        Vec::new()
-    };
-
-    // Step 2-4: Staged Rej1 attempt loop.
-    let mut master_seed = Zeroizing::new([0u8; 32]);
-    rng.fill_bytes(&mut *master_seed);
-    let mut attempt_rng = run_secret(move || SecretRng::from_seed(&master_seed))
-        .map_err(|err| AkitaZkProverError::SecretPool(err.to_string()))?;
-
-    let sampler = SamplerPlan::for_sigma(params.sigma)?;
-    let mut y_priv = Zeroizing::new(vec![0; layout.n_priv]);
-    let mut y_with_public = Zeroizing::new(if has_public_spans {
-        vec![0; layout.n_z]
-    } else {
-        Vec::new()
-    });
-    let mut bin_first_msg = Zeroizing::new(Vec::new());
-    let mut bin_slice = Zeroizing::new(if S == 1 {
-        Vec::new()
-    } else {
-        vec![0i8; first_msg_setup.slice_cols() * D]
-    });
-    let mut t_fm = SecretFields::new(vec![
+    let transport = run_secret(|| TransportSampler::new(&s_i8, layout.ring_layout(), params.sigma))
+        .map_err(|err| AkitaZkProverError::SecretPool(err.to_string()))??;
+    drop(s_i8);
+    let sampler = SamplerPlan::for_sigma(f64::from(params.sigma))?;
+    let mut timings = SigmaTimings::default();
+    for attempt in 1..=params.max_attempts {
+        let mut seed = Zeroizing::new([0u8; 32]);
+        rng.fill_bytes(&mut *seed);
+        let accepted = run_secret(|| -> Result<_, AkitaZkProverError> {
+            // Drop the buffered ChaCha coins and key with this attempt.
+            let mut attempt_rng = SecretRng::from_seed(&seed);
+            // Attempt-local buffers wipe on every exit, including a failed nonce search.
+            let mut z = Zeroizing::new(vec![0; layout.n_z]);
+            let mut y = Zeroizing::new(vec![0; layout.n_z]);
+            let mut bin_first_msg = Zeroizing::new(Vec::new());
+            let mut bin_slice = Zeroizing::new(if S == 1 {
+                Vec::new()
+            } else {
+                vec![0i8; first_msg_setup.slice_cols() * D]
+            });
+            let mut t_fm = SecretFields::new(vec![
         F::zero();
         FirstMessageCommitSetup::<F, D, D1, D2, N, S>::IMAGE_LEN
     ]);
-    let mut shift_full = Zeroizing::new(vec![0i32; layout.n_z]);
-    let mut z = Zeroizing::new(vec![0i32; layout.n_z]);
-    let mut z_priv = Zeroizing::new(vec![0i32; priv_indices.len()]);
-    let mut v_priv = Zeroizing::new(vec![0i32; priv_indices.len()]);
-    let mut timings = SigmaTimings::default();
-
-    'attempts: for attempt in 1..=params.max_attempts {
-        let (cm_t_fm, attempt_secrets) = run_secret(|| -> Result<_, AkitaZkProverError> {
-            // 1. Sample y_priv ← D_sigma^{N_priv}, y_pub = 0.
-            let sampler_timing = sampler.sample_into(&mut y_priv, &mut attempt_rng)?;
+            let c0 = start::sample(&mut attempt_rng);
+            let sampler_timing = sampler.sample_into(&mut z, &mut attempt_rng)?;
             timings.coins_ns += sampler_timing.coins_ns;
             timings.cdt_ns += sampler_timing.cdt_ns;
             timings.exp_ns += sampler_timing.exp_ns;
-            let y_full = if has_public_spans {
-                for (&idx, &val) in priv_indices.iter().zip(y_priv.iter()) {
-                    y_with_public[idx] = val;
-                }
-                y_with_public.as_slice()
-            } else {
-                y_priv.as_slice()
-            };
+            let dots = transport.windows.mask_and_correlations(&z, &c0, &mut y);
+            let y_full = y.as_slice();
 
             // 2. Compute f = opening_matrix * y, e0 = L y + Q_mu(0, y), e1 = L s + P_mu((1, s), (0, y)).
             let map_ns = &mut timings.map_ns;
@@ -465,7 +440,7 @@ where
             #[cfg(not(feature = "parallel"))]
             let (f, e) = (linear(), quadratic_terms());
             let f = f?;
-            let (e0, e1, residual_mle_y, xs, ys) = e?;
+            let (e0, e1, _residual_mle_y, mut xs, mut ys) = e?;
 
             // 3. Form first_msg = (f, e0, e1, e2), Bin(first_msg), the sliced image t_fm, and cm(t_fm).
             let mut first_msg = SecretFields::new(Vec::with_capacity(layout.first_msg_len));
@@ -487,163 +462,34 @@ where
             timings.commit_ns += start.elapsed().as_nanos() as u64;
             debug_assert_eq!(compressed_fm.payload.len(), D2);
 
-            Ok((
-                compressed_fm.payload,
-                (
-                    e0,
-                    e1,
-                    first_msg,
-                    Zeroizing::new(compressed_fm.witness),
-                    residual_mle_y,
-                    xs,
-                    ys,
-                ),
-            ))
-        })
-        .map_err(|err| AkitaZkProverError::SecretPool(err.to_string()))??;
-
-        // Encode cm(t_fm) once into the 288-byte trial buffer [cm(t_fm) (256B) || nonce (32B)].
-        let mut candidate = Zeroizing::new([0u8; 256 + 32]);
-        for (i, elem) in cm_t_fm.iter().enumerate() {
-            candidate[i * F::NUM_BYTES..(i + 1) * F::NUM_BYTES]
-                .copy_from_slice(elem.encode().as_ref());
-        }
-
-        // 4. Inner nonce loop for 1-bit work gate W = 0 + constant-time challenge draw.
-        let mut chosen: Option<([u8; 32], SparseChallenge)> = None;
-        for _ in 0..MAX_ATTEMPT_NONCE_TRIALS {
-            let mut nonce = [0u8; 32];
-            rng.fill_bytes(&mut nonce);
-            candidate[256..].copy_from_slice(&nonce);
-            oracle(&*candidate, &mut challenge_tape);
-            let Some(raw) = <E as ChallengeCodec>::decode_challenges(&challenge_tape, 3) else {
-                continue;
-            };
-            // 1-bit work gate W = 0.
-            let [gate, left, right] = raw.as_slice() else {
-                return Err(AkitaError::InvalidProof.into());
-            };
-            if gate
-                .encode()
-                .as_ref()
-                .first()
-                .ok_or(AkitaError::InvalidProof)?
-                & 1
-                != 0
-            {
-                continue;
-            }
-            let c_seed = Zeroizing::new(akita_zk_common::completion::seed_from_challenge_pair(
-                left, right,
-            )?);
-            let c = match run_secret(|| sample_challenge_ct(&*c_seed))
-                .map_err(|err| AkitaZkProverError::SecretPool(err.to_string()))?
-            {
-                Ok(c) => c,
-                // With the fixed 32-byte root and certified table, InvalidInput
-                // is the operator-norm rejection budget being exhausted.
-                Err(AkitaError::InvalidInput(_)) => continue 'attempts,
-                Err(err) => return Err(err.into()),
-            };
-            chosen = Some((nonce, c));
-            break;
-        }
-        let Some((attempt_nonce, challenge)) = chosen else {
-            continue;
-        };
-
-        let start = Instant::now();
-        let accepted = run_secret(|| -> Result<_, AkitaZkProverError> {
-            let (
-                _e0_ring,
-                _e1_ring,
-                first_msg,
-                compression_witness,
-                _residual_mle_y,
-                mut xs,
-                mut ys,
-            ) = attempt_secrets;
-            // This challenge has yet to pass Rej1. Scan every input tap when
-            // forming each coefficient and apply it at a fixed ring position.
-            let coefficients =
-                Zeroizing::new(core::array::from_fn::<_, CHALLENGE_RING_DIM, _>(|pos| {
-                    challenge.positions.iter().zip(&challenge.coeffs).fold(
-                        0i8,
-                        |acc, (&tap, &value)| {
-                            let diff = tap ^ pos as u32;
-                            let nonzero = core::hint::black_box((diff | diff.wrapping_neg()) >> 31);
-                            acc | (value & (nonzero as i8).wrapping_sub(1))
-                        },
-                    )
-                }));
-            let positions = core::array::from_fn::<_, CHALLENGE_RING_DIM, _>(|pos| pos as u8);
-            shift_full.fill(0);
-            let (residual_digits, pad_digits) = s_i8.split_at(layout.pad_offset);
-            let (residual_shift, pad_shift) = shift_full.split_at_mut(layout.pad_offset);
-            if let Some(a_setup) = residual_setup {
-                super::ring::mul_challenge_into::<true>(
-                    &positions,
-                    &*coefficients,
-                    a_setup.ring_dim(),
-                    residual_digits,
-                    residual_shift,
-                );
-            }
-            super::ring::mul_challenge_into::<true>(
-                &positions,
-                &*coefficients,
-                pad_setup.params().ring_dim,
-                pad_digits,
-                pad_shift,
-            );
-
-            // The public Gaussian and challenge supports bound the sum in i32.
-            let y_full = if has_public_spans {
-                &y_with_public
-            } else {
-                &y_priv
-            };
-            #[cfg(feature = "parallel")]
-            {
-                use rayon::prelude::*;
-                z.par_iter_mut()
-                    .with_min_len(1 << 14)
-                    .zip(y_full.par_iter().zip(shift_full.par_iter()))
-                    .for_each(|(dest, (&y, &v))| *dest = y + v);
-            }
-            #[cfg(not(feature = "parallel"))]
-            for (dest, (&y, &v)) in z.iter_mut().zip(y_full.iter().zip(shift_full.iter())) {
-                *dest = y + v;
-            }
-            let (z_for_rej, v_for_rej) = if has_public_spans {
-                for ((z_priv, v_priv), &idx) in
-                    z_priv.iter_mut().zip(v_priv.iter_mut()).zip(&priv_indices)
-                {
-                    *z_priv = z[idx];
-                    *v_priv = shift_full[idx];
-                }
-                (z_priv.as_slice(), v_priv.as_slice())
-            } else {
-                (z.as_slice(), shift_full.as_slice())
-            };
-            let outcome = rej1_decide_with_stats_ct(
-                z_for_rej,
-                v_for_rej,
-                params.sigma,
-                params.alpha,
-                params.tau_rej,
-                params.h_priv,
-                params.l_box,
+            let mut cm_t_fm = SecretFields::new(compressed_fm.payload);
+            let compression_witness = Zeroizing::new(compressed_fm.witness);
+            let mut query = nonce::search(
+                &cm_t_fm,
+                transcript.verifier_message_oracle(),
                 &mut attempt_rng,
             )?;
-            // The protocol discloses whether each attempt succeeds.
-            if !outcome.accepted {
+            let start = Instant::now();
+            let (t, ok) = transport.run_steps(&c0, &dots, &query.label, &mut attempt_rng);
+            let (l2, linf) = transport.windows.response_and_norms(&mut z, &t);
+            let mut lift = ChallengeLift(core::array::from_fn(|j| c0[j] + t[j]));
+            let accepted = accept(
+                ok,
+                &lift,
+                (l2, linf),
+                params.z_l2_sq_bound,
+                params.z_linf_bound,
+            );
+            // This is the only sampler decision disclosed by the attempt.
+            if !core::hint::black_box(accepted) {
+                lift.0.zeroize();
+                timings.response_ns += start.elapsed().as_nanos() as u64;
                 return Ok(None);
             }
 
             // Compute exact polynomial quotient theta (deg <= 62):
             //   sum_p mu_p [X_p(c, z)](X) [Y_p(c, z)](X) = [H_{z, aux}](X) + (X^64 + 1) theta(X).
-            let c_ring = sparse_challenge_to_ring::<E>(&challenge);
+            let c_ring = lift.to_ring::<E>();
             let mut unreduced_lhs = SecretFields::new([E::zero(); 2 * CHALLENGE_RING_DIM - 1]);
             // Each pair is R_64-linear in (u, v), including the residual MLE.
             // Reuse its evaluations on (0, y) and (1, s) for (c, y + c s).
@@ -687,10 +533,7 @@ where
                     c_sq.coefficients().map(|v| v * quadratic.kappa_const),
                 );
                 let h_rhs = SecretRing(
-                    (c_sq * e2.0 + c_ring * _e1_ring.0 + _e0_ring.0)
-                        - l_z
-                        - (c_ring * lam_z)
-                        - kappa_c_sq,
+                    (c_sq * e2.0 + c_ring * e1.0 + e0.0) - l_z - (c_ring * lam_z) - kappa_c_sq,
                 );
                 let mismatch = reduced_lhs
                     .iter()
@@ -717,29 +560,47 @@ where
             aux.extend_from_slice(&compression_witness);
             debug_assert_eq!(aux.len(), layout.n_aux);
 
-            Ok(Some((aux, theta, first_msg, (xs, ys))))
+            timings.response_ns += start.elapsed().as_nanos() as u64;
+            let payload = core::mem::take(&mut *cm_t_fm);
+            let nonce = core::mem::take(&mut query.nonce);
+            Ok(Some((
+                aux,
+                theta,
+                first_msg,
+                (xs, ys),
+                z,
+                lift,
+                payload,
+                nonce,
+            )))
         })
         .map_err(|err| AkitaZkProverError::SecretPool(err.to_string()))??;
-        timings.response_ns += start.elapsed().as_nanos() as u64;
-        let Some((aux, theta, mut first_msg, response_pairs)) = accepted else {
+        let Some((aux, theta, mut first_msg, response_pairs, z, lift, cm_t_fm, attempt_nonce)) =
+            accepted
+        else {
             continue;
         };
 
         transcript.append_values(&cm_t_fm);
         transcript.append(&attempt_nonce);
-        let raw_commit = transcript
-            .challenge_vector(3)
+        let bytes = FieldTranscript::<ChallengeBytes<24>>::challenge(transcript)
             .map_err(|_| AkitaError::InvalidProof)?;
-        debug_assert_eq!(raw_commit[0].encode().as_ref()[0] & 1, 0);
+        let challenge = SigmaChallenge::from_challenge(&bytes);
+        let encoding = lift.encode();
+        if challenge.pow_bit || ChallengeLift::decode(&challenge.label, &encoding)? != lift {
+            return Err(AkitaError::InvalidProof.into());
+        }
+        transcript.append(&encoding);
 
         return Ok(SigmaProverOutput {
             message: SigmaProofMessage {
                 rho_pow_nonce,
                 cm_t_fm,
                 attempt_nonce,
+                lift: encoding,
             },
             quadratic,
-            challenge,
+            lift,
             z: z.into(),
             aux: aux.into(),
             theta: *theta,
