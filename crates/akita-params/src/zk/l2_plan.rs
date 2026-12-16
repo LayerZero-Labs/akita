@@ -39,7 +39,7 @@ pub const TRANSPORT_MOD5_SIGMA_U: f64 = 4.5;
 /// (`p_1 = 2_147_483_137`, `p_2 = 2_147_479_937`, `p_1 * p_2 = 4_611_676_951_753_322_369`).
 pub const TRANSPORT_MOD5_CRT_HALF_MODULUS: u128 = 2_305_838_475_876_661_184;
 
-/// Maximum `l_box_cap` admitted by S1 certified transport completion presets
+/// Maximum `l_box_cap` admitted by admitted transport completion presets
 /// (`CompletionZ23Transport`, signed 23-bit source: `|z_i| <= 2^22 - 1 = 4_194_303`).
 pub const TRANSPORT_MOD5_MAX_L_BOX: u64 = (1u64 << 22) - 1;
 
@@ -559,7 +559,7 @@ pub fn transport_mod5_scale_k(s_priv_l2_sq: u128) -> Result<u64, AkitaError> {
     Ok(k)
 }
 
-/// Fix 3 range assertion: prove `|A_k| <= 32 * sigma * sqrt(n_priv) * sqrt(s_priv_l2_sq)`
+/// Range assertion: prove `|A_k| <= 32 * sigma * sqrt(n_priv) * sqrt(s_priv_l2_sq)`
 /// stays strictly below `(p_1 * p_2 - 1) / 2` with a conservative safety margin,
 /// preventing any silent wrap in the two-prime CRT-NTT correlation.
 pub fn check_transport_mod5_crt_range(
@@ -591,7 +591,7 @@ pub fn check_transport_mod5_crt_range(
     Ok(())
 }
 
-/// Certified $\ell_2$ response plan for candidate C1 (`SigmaSamplerMode::TransportMod5`).
+/// Certified $\ell_2$ response plan for `SigmaSamplerMode::TransportMod5`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AkitaZkTransportL2Plan {
     /// Underlying certified $\ell_2$ plan (`gaussian_sigma = 4.5 * scale_k`, `n_pub == 0`).
@@ -607,12 +607,12 @@ pub struct AkitaZkTransportL2Plan {
 impl AkitaZkTransportL2Plan {
     /// Solve the coupled LHL + $\ell_2$ MSIS + transport Gaussian + projection fixed point.
     ///
-    /// Enforces Fix 2 (`n_pub == 0`), Fix 3 (two-prime CRT correlation range),
-    /// 169-bit $\ell_2$ SIS table admission at factor `3520`, and S1 box admission
+    /// Enforces `n_pub == 0`, the two-prime CRT correlation range,
+    /// 169-bit $\ell_2$ SIS table admission at factor `3520`, and digit-box admission
     /// (`l_box_cap <= TRANSPORT_MOD5_MAX_L_BOX`).
     pub fn select(input: &AkitaZkL2Input) -> Result<Self, AkitaError> {
         validate_input(input)?;
-        // Fix 2: transport mode admits no public response coordinates.
+        // Transport mode admits no public response coordinates.
         if input.residual_witness_pub_len != 0 || input.residual_pub_block_count != 0 {
             return Err(AkitaError::InvalidSetup(
                 "TransportMod5 requires n_pub == 0 (no public residual coordinates)".into(),
@@ -837,7 +837,7 @@ fn solve_transport_for_dimension(
     let l_box_cap = gaussian_box_cap(gaussian_sigma, n_priv, input.box_cap_failure_bits)?;
     if l_box_cap > TRANSPORT_MOD5_MAX_L_BOX {
         return Err(AkitaError::InvalidSetup(format!(
-            "transport l_box_cap {l_box_cap} exceeds S1 certified Z23Transport limit {TRANSPORT_MOD5_MAX_L_BOX}"
+            "transport l_box_cap {l_box_cap} exceeds admitted Z23Transport limit {TRANSPORT_MOD5_MAX_L_BOX}"
         )));
     }
     let nu_z = if n_priv <= 1 {

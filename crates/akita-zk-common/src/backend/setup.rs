@@ -202,7 +202,7 @@ impl<
             ));
         }
         if sigma_params.transport_params().is_some() {
-            // Fix 2: TransportMod5 admits no public coordinates and requires
+            // TransportMod5 admits no public coordinates and requires
             // the private response to be a whole number of R_64 blocks.
             // `layout.n_pub == sigma_params.n_pub` holds by the check above.
             if sigma_params.n_pub != 0
@@ -218,7 +218,7 @@ impl<
             }
             // Enforce the certified-box cap at setup time so a stock Z24..Z31
             // completion verifier fails closed immediately when wired to
-            // TransportMod5 (review F19, finding F19-1 / open point O3).
+            // TransportMod5.
             let max_cert_box = completion_pcs.certified_setup_response_box()?;
             let cap = crate::completion::transport_max_certified_response_box()?;
             if max_cert_box > cap {

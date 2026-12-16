@@ -158,7 +158,7 @@ where
     ))
 }
 
-/// Prove the residual relation under candidate C1 (`SigmaSamplerMode::TransportMod5`),
+/// Prove the residual relation under `SigmaSamplerMode::TransportMod5`,
 /// returning an [`AkitaZkTransportProof`] and detailed timing telemetry.
 #[allow(clippy::type_complexity)]
 pub fn prove_transport_with_timings<

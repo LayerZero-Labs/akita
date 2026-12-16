@@ -124,7 +124,7 @@ impl<F: Field + CanonicalEncoding, E: Field> Drop for SigmaProverOutput<F, E> {
     }
 }
 
-/// Output of [`prove_sigma_transport`] for candidate C1 (`SigmaSamplerMode::TransportMod5`).
+/// Output of [`prove_sigma_transport`] for `SigmaSamplerMode::TransportMod5`.
 pub struct TransportSigmaProverOutput<F: Field + CanonicalEncoding, E: Field = F> {
     /// Wire proof fragment including 48-byte `z_u_packed`.
     pub message: TransportSigmaProofMessage<F>,
@@ -845,7 +845,7 @@ where
     })
 }
 
-/// Execute the candidate C1 (`SigmaSamplerMode::TransportMod5`) $\Sigma$-protocol.
+/// Execute the `SigmaSamplerMode::TransportMod5` $\Sigma$-protocol.
 ///
 /// Kept beside [`prove_sigma`] so the default `Rej1` hot path and its code
 /// generation are completely untouched.
@@ -890,9 +890,9 @@ where
             "residual setup, commitment, and witness presence must match".into(),
         ));
     }
-    // Fix 2: forbid public response coordinates. With no public span the
+    // Forbid public response coordinates. With no public span the
     // response and the private mask have the same length; the transport pass
-    // copies one onto the other and would otherwise panic (review F19).
+    // copies one onto the other and would otherwise panic.
     if layout.n_pub != 0
         || params.n_pub() != 0
         || !layout.public_spans.is_empty()
@@ -950,7 +950,7 @@ where
             s_i8[layout.pad_offset..layout.pad_offset + layout.pad_len]
                 .copy_from_slice(pad_opening.witness_digits());
 
-            // Fix 1: enforces exact ||s||_2^2 <= s_priv_l2_sq_bound before any attempt runs.
+            // Enforces exact ||s||_2^2 <= s_priv_l2_sq_bound before any attempt runs.
             let precomp = crate::gaussian::TransportWitnessPrecomp::new(
                 &s_i8,
                 residual_setup.map(|a| a.ring_dim()),
@@ -1281,7 +1281,7 @@ where
             continue;
         };
 
-        // Commit accepted (cm_t_fm, attempt_nonce), replay challenge, then absorb z_u (Fix 4).
+        // Commit accepted (cm_t_fm, attempt_nonce), replay challenge, then absorb z_u.
         transcript.append_values(&cm_t_fm);
         transcript.append(&attempt_nonce);
         let raw_commit = transcript

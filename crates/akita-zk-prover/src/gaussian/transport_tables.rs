@@ -1,4 +1,4 @@
-//! Certified Q192 tables for candidate C1 (`TransportMod5`).
+//! Certified Q192 tables for `TransportMod5`.
 
 use super::cdt::CdtTable;
 use super::fixed::U192;

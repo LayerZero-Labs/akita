@@ -176,9 +176,8 @@ fn check_sigma<
     assert_eq!(v_state.quadratic.kappa_const, out.quadratic.kappa_const);
 }
 
-/// Candidate C1 (`TransportMod5`) sigma transcript round trip and one tamper
-/// per verifier check on the clear head `z_u`. Rewritten by review F19 on the
-/// real test helpers; the delivered version used helpers that do not exist.
+/// `TransportMod5` sigma transcript round trip and one tamper
+/// per verifier check on the clear head `z_u`.
 #[test]
 fn transport_sigma_roundtrip_and_individual_tamper_rejects() {
     const DOMAIN: &[u8] = b"akita-zk-transport-sigma-test";

@@ -726,7 +726,7 @@ where
     ))
 }
 
-/// Execute the prover side of Whiteout's completion for candidate C1 (`TransportMod5`),
+/// Execute the prover side of Whiteout's completion for `TransportMod5`,
 /// substituting the verified dense `sigma_out.z_u` as the $R_{64}$ multiplier.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn prove_completion_transport<

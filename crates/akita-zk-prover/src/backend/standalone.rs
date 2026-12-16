@@ -214,8 +214,8 @@ where
     ))
 }
 
-/// Prove a standalone Akita ZK polynomial opening end-to-end under candidate C1
-/// (`SigmaSamplerMode::TransportMod5`), delegating the tail to [`prove_transport_with_timings`].
+/// Prove a standalone Akita ZK polynomial opening end-to-end under
+/// `SigmaSamplerMode::TransportMod5`, delegating the tail to [`prove_transport_with_timings`].
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn prove_standalone_zk_transport_opening<
     Cfg,

@@ -176,7 +176,7 @@ macro_rules! transport_response_presets {
     ($(($preset:ident, $family:literal, $bits:literal, $min_lb:literal, $max_lb:literal)),+ $(,)?) => {
         $(
             #[doc = concat!(
-                "S1-certified fp128 transport completion with a signed ",
+                "admitted fp128 transport completion with a signed ",
                 stringify!($bits),
                 "-bit response and inner log-basis pinned to ",
                 stringify!($min_lb),
@@ -247,7 +247,7 @@ macro_rules! transport_response_presets {
             }
         )+
 
-        /// Signed width of the narrowest S1-certified transport Z preset covering
+        /// Signed width of the narrowest admitted transport Z preset covering
         /// `[-l_box, l_box]`, or `None` if `l_box` exceeds `CompletionZ23Transport`.
         #[must_use]
         pub fn transport_completion_z_width(l_box: u32) -> Option<u32> {
@@ -299,7 +299,7 @@ pub fn check_transport_z_schedule_binding(
     let cert_box = akita_params::sis::balanced_digit_abs_max(inner_log_basis, inner_num_digits);
     if !config.admits_certified_response_box(cert_box) {
         return Err(AkitaError::InvalidSetup(format!(
-            "transport Z schedule (lb={inner_log_basis}, n={inner_num_digits}) certified box {cert_box} exceeds S1 limit {}",
+            "transport Z schedule (lb={inner_log_basis}, n={inner_num_digits}) certified box {cert_box} exceeds the admission limit {}",
             config.max_certified_response_box()
         )));
     }
@@ -311,7 +311,7 @@ pub fn check_transport_z_schedule_binding(
 ///
 /// `SigmaParams` does not carry `response_digits`, so the verifier uses the
 /// `D = 7` radius for every configuration. `sigma_binding_radius(8)` is
-/// larger, so the cap is conservative for `D = 8` (review F19, finding F19-1).
+/// larger, so the cap is conservative for `D = 8`.
 pub fn transport_max_certified_response_box() -> Result<u128, AkitaError> {
     let mode = akita_params::zk::SigmaSamplerMode::TransportMod5;
     let radius = akita_params::sis::sigma_binding_radius(7).ok_or_else(|| {
@@ -354,13 +354,13 @@ mod width_tests {
             (23u32, super::CompletionZ23Transport::inner_basis_range()),
         ] {
             for lb in min_lb..=max_lb {
-                // Signature is (log_bound, field_bits, log_basis); F19 fixed the argument order.
+                // Signature is (log_bound, field_bits, log_basis).
                 let n = num_digits_for_bound(log_bound, 128, lb);
                 super::check_transport_z_schedule_binding(&cfg, lb, n)
-                    .expect("pinned transport inner_basis_range must pass S1");
+                    .expect("pinned transport inner_basis_range must pass admission");
             }
         }
-        // Z24 at lb=8 (n=4) and lb=4 (n=7) both fail S1.
+        // Z24 at lb=8 (n=4) and lb=4 (n=7) both fail admission.
         assert!(super::check_transport_z_schedule_binding(&cfg, 8, 4).is_err());
         assert!(super::check_transport_z_schedule_binding(&cfg, 4, 7).is_err());
     }
@@ -399,7 +399,7 @@ pub trait CompletionPcsVerifier<F: Field, E: Field = F> {
     /// The value is only meaningful together with a successful opening
     /// verification, which matches that profile against a trusted schedule
     /// row. `SigmaSamplerMode::TransportMod5` verification requires it
-    /// (review F19, finding F19-1) and the default fails closed, so a
+    /// and the default fails closed, so a
     /// completion PCS that does not implement it cannot accept a transport proof.
     fn certified_response_box(&self, _commitment: &Self::Commitment) -> Result<u128, AkitaError> {
         Err(AkitaError::InvalidSetup(

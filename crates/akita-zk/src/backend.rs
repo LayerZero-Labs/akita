@@ -67,7 +67,7 @@ where
         )
     }
 
-    /// Verify a candidate C1 (`SigmaSamplerMode::TransportMod5`) residual proof.
+    /// Verify a `SigmaSamplerMode::TransportMod5` residual proof.
     pub fn verify_transport_residual_inner<T: FieldTranscript<E> + CheckedTranscript>(
         setup: &ProfileSetup<F, E, Pcs, D, D1, D2, N, S>,
         relation: &ResidualRelation<E>,

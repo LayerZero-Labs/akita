@@ -73,7 +73,7 @@ impl SigmaParams {
             .map_err(|_| AkitaError::InvalidSetup("l_box_cap exceeds u32".into()))?;
         if u64::from(l_box) > akita_params::zk::l2_plan::TRANSPORT_MOD5_MAX_L_BOX {
             return Err(AkitaError::InvalidSetup(format!(
-                "transport l_box {l_box} exceeds S1 certified preset capacity"
+                "transport l_box {l_box} exceeds admitted preset capacity"
             )));
         }
         Ok(Self {
@@ -96,7 +96,7 @@ impl SigmaParams {
         })
     }
 
-    /// Build exact [`SigmaParams`] for candidate C1 (`TransportMod5`) directly from
+    /// Build exact [`SigmaParams`] for `TransportMod5` directly from
     /// `(n_priv, s_priv_l2_sq_bound)` (used by standalone tests and pad-only setups).
     pub fn from_bounds_transport<P: crate::AkitaZkProfile>(
         n_priv: usize,
@@ -125,7 +125,7 @@ impl SigmaParams {
         )?;
         if l_box > akita_params::zk::l2_plan::TRANSPORT_MOD5_MAX_L_BOX {
             return Err(AkitaError::InvalidSetup(
-                "transport response box exceeds S1 certified completion capacity".into(),
+                "transport response box exceeds admitted completion capacity".into(),
             ));
         }
         let l_box = l_box as u32;

@@ -1,5 +1,5 @@
 //! Wire types, constants, and constant-time mod-5 $R_{64}$ challenge sampler
-//! for candidate C1 (`SigmaSamplerMode::TransportMod5`).
+//! for `SigmaSamplerMode::TransportMod5`.
 
 use akita_algebra::{CyclotomicRing, Field};
 use akita_error::AkitaError;
@@ -24,7 +24,7 @@ pub const TRANSPORT_MAX_ATTEMPTS: usize = 19;
 pub const TRANSPORT_HEAD_PACKED_BYTES: usize = 48;
 /// Fixed residue counts $(12, 13, 13, 13, 13)$ for $c \in \mathcal{C}_{\mathsf{mod5}}$.
 pub const TRANSPORT_MOD5_COUNTS: [usize; 5] = [12, 13, 13, 13, 13];
-/// Domain separator for expanding the 32-byte challenge seed into 63 full 256-bit words (Fix 5).
+/// Domain separator for expanding the 32-byte challenge seed into 63 full 256-bit words.
 pub const TRANSPORT_CHALLENGE_DOMAIN: &[u8; 31] = b"akita/zk-transport-mod5-chal/v1";
 /// Transcript domain separator for the transport $\Sigma$-protocol.
 pub const TRANSPORT_SIGMA_TRANSCRIPT_DOMAIN: &[u8] = b"akita/zk-sigma-transport-mod5/v1";
@@ -48,7 +48,7 @@ pub const TRANSPORT_M_INV_R23_Q192: [u64; 3] = [
 pub struct TransportMod5Params {
     /// Exact integer scale $k = \lceil \frac{13}{9}\sqrt{S_{\mathsf{priv}}}\rceil$, giving $\sigma = 4.5 k$.
     pub scale_k: u64,
-    /// Deterministic upper bound $S_{\mathsf{priv}}$ enforced on $\|\mathbf{s}\|_2^2$ before the attempt loop (Fix 1).
+    /// Deterministic upper bound $S_{\mathsf{priv}}$ enforced on $\|\mathbf{s}\|_2^2$ before the attempt loop.
     pub s_priv_l2_sq_bound: u128,
 }
 
@@ -75,7 +75,7 @@ impl TransportMod5Params {
 pub struct PackedTransportHead(pub [u8; TRANSPORT_HEAD_PACKED_BYTES]);
 
 impl PackedTransportHead {
-    /// Raw 48-byte representation for transcript absorption (Fix 4).
+    /// Raw 48-byte representation for transcript absorption.
     #[inline]
     #[must_use]
     pub const fn as_bytes(&self) -> &[u8; TRANSPORT_HEAD_PACKED_BYTES] {
@@ -109,7 +109,7 @@ impl PackedTransportHead {
         Ok(Self(out))
     }
 
-    /// Unpack $z_u$ and enforce all three verifier checks (Fix 9):
+    /// Unpack $z_u$ and enforce all three verifier checks:
     /// 1. Every coordinate lies in $[-22, 21]$ (canonical 6-bit code $\le 43$).
     /// 2. $\|z_u\|_1 \le 440$.
     /// 3. $z_{u,j} \equiv c_j \pmod 5$ for every $j \in \{0, \dots, 63\}$.
@@ -231,7 +231,7 @@ fn rem_u256_mod_public_small(word: &[u8; 32], modulus: u64) -> usize {
 /// Deterministically sample $c \in \mathcal{C}_{\mathsf{mod5}} \subset \{0,1,2,3,4\}^{64}$
 /// with fixed residue composition $(12, 13, 13, 13, 13)$ from a 32-byte seed.
 ///
-/// Fix 5: expands `c_seed` into 63 independent 256-bit words using
+/// Expands `c_seed` into 63 independent 256-bit words using
 /// `digest_descriptor_bytes(TRANSPORT_CHALLENGE_DOMAIN || step || c_seed)`
 /// (Fisher-Yates bias $\le 2079 / 2^{256} < 2^{-244.98}$).
 /// Constant-time: zero secret-indexed array accesses or branches.

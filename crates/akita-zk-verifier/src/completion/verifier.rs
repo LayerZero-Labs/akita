@@ -471,7 +471,7 @@ where
     verify_opening(&fused_verif, &proof.opening_proof, inherited, &session_tag)
 }
 
-/// Verify Whiteout's completion for candidate C1 (`TransportMod5`), using the
+/// Verify Whiteout's completion for `TransportMod5`, using the
 /// verified clear dense leading coordinate `z_u` as the $R_{64}$ multiplier.
 #[allow(clippy::too_many_arguments)]
 pub fn verify_completion_transport<

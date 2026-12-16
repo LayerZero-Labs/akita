@@ -64,11 +64,11 @@ fn check_catalog_s1<C: CommitmentConfig>(
     for row in catalog.rows() {
         let digits = row.profiles().final_group.inner.digits;
         check_transport_z_schedule_binding(&zk_cfg, digits.log_basis, digits.num_digits)
-            .expect("transport Z catalog row must satisfy S1 certified-box bound");
+            .expect("transport Z catalog row must satisfy the certified-box bound");
     }
 }
 
-/// Load or regenerate (under `AKITA_ZK_REGENERATE_TEST_CATALOGS=1`) the S1-certified
+/// Load or regenerate (under `AKITA_ZK_REGENERATE_TEST_CATALOGS=1`) the admitted
 /// transport completion catalogs for `(nu_z, nu_aux, l_box)`.
 fn cached_transport_harness(
     zk_cfg: AkitaZkConfig,
@@ -381,7 +381,7 @@ impl SmallPadTransportFixture {
 
 /// Items 1 & 4: Full completion-level transport round trip (`prove_sigma_transport` +
 /// `prove_completion_transport` -> `verify_sigma_transport_transcript` +
-/// `verify_completion_transport`) on a real small instance with a real S1-certified
+/// `verify_completion_transport`) on a real small instance with a real admitted
 /// Akita completion PCS, followed by five isolated tamper tests, each violating
 /// strictly one verifier check (`z_u` out of range; `||z_u||_1 > 440`;
 /// `z_u != c (mod 5)`; response norm `B_z > H_z`; response box `B_cert > cap`).
@@ -643,7 +643,7 @@ fn transport_certified_box_reject_on_real_proof_and_z24_setup_reject() {
         let cat_z24 = plan_z_catalog::<CompletionZ24>(nu_z, chunking);
         let cat_aux_z24 =
             plan_aux_catalog::<CompletionZ24, CompletionAux2>(nu_z, nu_aux, chunking, &cat_z24);
-        // Every CompletionZ24 row has certified box > floor(R_7 / 3520), so S1 check rejects it.
+        // Every CompletionZ24 row has certified box > floor(R_7 / 3520), so the admission check rejects it.
         for row in cat_z24.rows() {
             let digits = row.profiles().final_group.inner.digits;
             assert!(
@@ -653,7 +653,7 @@ fn transport_certified_box_reject_on_real_proof_and_z24_setup_reject() {
                     digits.num_digits
                 )
                 .is_err(),
-                "stock CompletionZ24 row must exceed S1 certified-box cap"
+                "stock CompletionZ24 row must exceed the certified-box cap"
             );
         }
         let z24_harness =
@@ -885,7 +885,7 @@ fn transport_law_exact_toy_enumeration_full_decide_and_chi_square() {
     // 2-active-coordinate witness exercising `correlate_y` (CRT-NTT + `crt_reconstruct_signed`),
     // Gram update `corr[1] += delta_0 * gram_row[1]`, and `z = y + d * s`.
     // Both positive and negative inner products <y, X^k s> are tested so any sign
-    // defect in `crt_reconstruct_signed` (review F19, finding F19-2) fails immediately.
+    // defect in `crt_reconstruct_signed` fails immediately.
     let n_priv = 64usize;
     let mut s_i8 = vec![0i8; n_priv];
     s_i8[0] = 3;
@@ -1083,7 +1083,7 @@ fn transport_attempt_statistics_witness_independence_zero_vs_maximal_shift() {
         (rate_zero - rate_max).abs() < 0.006,
         "witness dependence: zero_rate={rate_zero:.5}, max_rate={rate_max:.5}"
     );
-    // Fix 1 check: witness exceeding S_priv is rejected before any attempt.
+    // Witness exceeding S_priv is rejected before any attempt.
     assert!(transport_sample_attempts_for_witness(
         &s_max,
         n_priv,
@@ -1097,7 +1097,7 @@ fn transport_attempt_statistics_witness_independence_zero_vs_maximal_shift() {
 
 /// Full standalone Akita ZK polynomial opening (`prove_standalone_zk_transport_opening` /
 /// `verify_standalone_zk_transport_opening`) with real masked prefix, residual commitment,
-/// S1-certified transport Z catalog generation/check (Item 7 / B1), and accept.
+/// admitted transport Z catalog generation/check, and accept.
 #[test]
 fn standalone_akita_zk_transport_opening_e2e_accept() {
     run_on_large_stack(|| {
@@ -1277,10 +1277,7 @@ fn standalone_akita_zk_transport_opening_e2e_accept() {
         .unwrap();
         let wit_layout =
             SigmaWitnessLayout::compute(Some(&residual_setup_p), &pad_setup_p, &first_msg).unwrap();
-        assert_eq!(
-            wit_layout.n_pub, 0,
-            "Fix 2: TransportMod5 requires n_pub == 0"
-        );
+        assert_eq!(wit_layout.n_pub, 0, "TransportMod5 requires n_pub == 0");
 
         let w_half = 1u128 << (residual_setup_p.geometry().witness_log_basis - 1);
         let t_half = 1u128 << (residual_setup_p.outer_log_basis() - 1);

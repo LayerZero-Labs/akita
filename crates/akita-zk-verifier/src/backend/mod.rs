@@ -155,7 +155,7 @@ where
         .map_err(|e| ZkError::Whiteout(Box::new(e)))
     }
 
-    /// Verification entry point for candidate C1 (`SigmaSamplerMode::TransportMod5`).
+    /// Verification entry point for `SigmaSamplerMode::TransportMod5`.
     pub fn verify_transport_residual_inner<T>(
         setup: &ProfileSetup<F, E, Pcs, D, D1, D2, N, S>,
         relation: &ResidualRelation<E>,

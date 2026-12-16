@@ -65,8 +65,8 @@ where
     v_tr.check_eof().map_err(|_| ZkError::TranscriptRejected)
 }
 
-/// Verify a standalone Akita ZK polynomial opening end-to-end under candidate C1
-/// (`SigmaSamplerMode::TransportMod5`).
+/// Verify a standalone Akita ZK polynomial opening end-to-end under
+/// `SigmaSamplerMode::TransportMod5`.
 #[allow(clippy::too_many_arguments)]
 pub fn verify_standalone_zk_transport_opening<
     Cfg,

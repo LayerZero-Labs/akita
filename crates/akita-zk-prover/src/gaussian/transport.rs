@@ -1,6 +1,6 @@
-//! Constant-time mod-5 two-step-size iterative transport sampler on $R_{64}$ (candidate C1).
+//! Constant-time mod-5 two-step-size iterative transport sampler on $R_{64}$.
 //!
-//! Security and precision standing (Fixes 6 and 10):
+//! Security and precision standing:
 //! - Imported precision bounds match stock `gaussian/mod.rs:9-37`:
 //!   `ExactInvTwoSigmaSq::scale_q192` error $\le 256\cdot 2^{-255} + 2^{-192}$
 //!   (`gaussian/fixed.rs:102-147`), `exp_neg_mantissa_shift_ct` relative error
@@ -9,7 +9,7 @@
 //! - Coins are generated from `SecretRng` (ChaCha20, `gaussian/secret_rng.rs:13`);
 //!   as in stock Whiteout, statistical zero knowledge is relative to that generator.
 //! - All secret-dependent work runs inside `akita_constant_time::run_secret` with
-//!   branchless fixed-point arithmetic, exact integer case comparisons (Fix 8),
+//!   branchless fixed-point arithmetic, exact integer case comparisons,
 //!   and a single declassified attempt-acceptance bit.
 
 use akita_zk_common::pad_commit::CHALLENGE_RING_DIM;
@@ -82,7 +82,7 @@ fn add_u192(a: U192, b: U192) -> U192 {
 
 /// Constant-time variable right shift of a 192-bit integer by a secret `shift` (`0..=258`).
 ///
-/// Fix 8: uses constant-time word selection followed by a 6-stage barrel shifter
+/// Uses constant-time word selection followed by a 6-stage barrel shifter
 /// with compile-time shift amounts (`1, 2, 4, 8, 16, 32`).
 #[inline]
 pub(crate) fn ct_shift_right_u192(mant: U192, shift: u32) -> U192 {
@@ -170,7 +170,7 @@ pub(super) fn transport_step_probs_q192_ct(
     let r_i128 = i128::from(r);
     let five_minus_r = 5 - r_i128;
 
-    // Exact integer case tests (Review F4 item A, Fix 8):
+    // Exact integer case tests:
     //   ge_neg_r   <=> u >= -r    <=> a_j >= -r * b
     //   ge_pos_5mr <=> u >= 5 - r <=> a_j >= (5 - r) * b
     let neg_rb = -r_i128 * b;
@@ -544,9 +544,9 @@ fn materialize_z_and_stats_segment(
     materialize_z_and_stats_chunk(y_seg, s_seg, deltas, ring_dim, z_seg)
 }
 
-/// Precomputed exact witness Gram row for candidate C1.
+/// Precomputed exact witness Gram row for the transport sampler.
 ///
-/// Built once per proof before the attempt loop; enforces Fix 1 (`||s||_2^2 <= S_priv`).
+/// Built once per proof before the attempt loop; enforces `||s||_2^2 <= S_priv`.
 pub(crate) struct TransportWitnessPrecomp {
     residual_ring_dim: Option<usize>,
     pad_offset: usize,
@@ -559,7 +559,7 @@ pub(crate) struct TransportWitnessPrecomp {
 
 impl TransportWitnessPrecomp {
     /// Precompute $G[0..64]$ and $\|\mathbf{s}\|_2^2 = G[0]$ in one parallel integer
-    /// pass, enforcing Fix 1 ($\|\mathbf{s}\|_2^2 \le S_{\mathsf{priv}}$) before any
+    /// pass, enforcing ($\|\mathbf{s}\|_2^2 \le S_{\mathsf{priv}}$) before any
     /// attempt runs.
     pub(crate) fn new(
         s_i8: &[i8],
@@ -614,10 +614,10 @@ impl TransportWitnessPrecomp {
         let norm_s_sq = u128::try_from(gram_row[0]).map_err(|_| {
             AkitaZkProverError::InvalidParameters("transport witness squared norm underflow".into())
         })?;
-        // Exact squared norm check (Fix 1): must hold with certainty before attempts begin.
+        // Exact squared norm check: must hold with certainty before attempts begin.
         if norm_s_sq > s_priv_l2_sq_bound {
             return Err(AkitaZkProverError::InvalidParameters(format!(
-                "Fix 1 violation: witness squared norm exceeds S_priv = {s_priv_l2_sq_bound}"
+                "witness squared norm exceeds S_priv = {s_priv_l2_sq_bound}"
             )));
         }
 
@@ -904,7 +904,7 @@ mod tests {
 
     #[test]
     fn d09_cdt_table_matches_high_precision_tail_and_tv_budget() {
-        // Fix 7: verify strict monotonicity, exact Gaussian ratio against f64 reference,
+        // Verify strict monotonicity, exact Gaussian ratio against f64 reference,
         // and tail cutoff past 14 (< 2^-200).
         let sigma = 0.9_f64;
         let z0: f64 = 1.0
@@ -933,7 +933,7 @@ mod tests {
         let tail_15 = 2.0 * (-(15.0_f64 * 15.0) / (2.0 * sigma * sigma)).exp() / z0;
         assert!(tail_15 < 2.0_f64.powi(-200));
 
-        // Exact Q192 check covering all 14 rows including k = 10..=14 (review F19):
+        // Exact Q192 check covering all 14 rows including k = 10..=14:
         // x_k = k^2 / (2 * 0.9^2) = 50 * k^2 / 81 in Q64.192, evaluated via exp_neg_mantissa_shift_ct.
         let exact_x_q192 = |k: u64| -> U256 {
             let num = 50u128 * u128::from(k) * u128::from(k);
@@ -1008,7 +1008,7 @@ mod tests {
             assert_eq!(got, expected, "ct_shift_right_u192 mismatch at shift={s}");
         }
 
-        // Exact toy 2D enumeration verifying Lemma C1.1(iii) balance for r = 1..=4:
+        // Exact toy 2D enumeration verifying the step balance identity for r = 1..=4:
         //   w(y1) * p_plus(y1) + w(y2) * p_minus(y2) == w(x) / M_r.
         let sigma_u = 4.5_f64;
         let k_toy = 5i128;
@@ -1191,11 +1191,11 @@ mod tests {
             rates[1]
         );
 
-        // Fix 1 check: witness exceeding S_priv is rejected before any attempt.
+        // Witness exceeding S_priv is rejected before any attempt.
         assert!(TransportWitnessPrecomp::new(&s_max, None, 0, 128, s_priv_bound - 1).is_err());
     }
 
-    /// Seeded transport-mode digest gate (review F22). Prints one `F22DIGEST`
+    /// Seeded transport-mode digest gate. Prints one `TRANSPORT_DIGEST`
     /// line per case. The lines must be byte-identical between two source
     /// trees that claim the same outputs for the same coins, and across
     /// `RAYON_NUM_THREADS` = 16, 1 and 4 (one process each; run with
@@ -1290,7 +1290,7 @@ mod tests {
             })
             .unwrap();
             println!(
-                "F22DIGEST case={name} n={n} attempts={attempts} accepted={accepted} digest={digest:016x}"
+                "TRANSPORT_DIGEST case={name} n={n} attempts={attempts} accepted={accepted} digest={digest:016x}"
             );
         }
     }

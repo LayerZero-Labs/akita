@@ -96,7 +96,7 @@ pub fn compute_zk_tail_digest(
         bytes.extend(selection.row_digest.as_bytes());
         push_sizes(&mut bytes, [prefix_len]);
     }
-    // Rej1 tails keep their v3 digest byte for byte; TransportMod5 binds all C1 public constants.
+    // Rej1 tails keep their v3 digest byte for byte; TransportMod5 binds all transport public constants.
     if let Some(tp) = sigma.transport_params() {
         bytes.extend_from_slice(b"/transport-mod5/v1");
         bytes.push(sigma.sampler_mode().tag());

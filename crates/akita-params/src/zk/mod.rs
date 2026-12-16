@@ -77,7 +77,7 @@ const _: () = {
 ///
 /// Defaults to [`SigmaSamplerMode::Rej1`]. Selecting
 /// [`SigmaSamplerMode::TransportMod5`] enables the flagged mod-5 $R_{64}$
-/// iterative transport sampler (candidate C1) and binds it into schedule
+/// iterative transport sampler and binds it into schedule
 /// descriptors, manifests (`AKZKMD03`), and tail digests.
 #[derive(
     Clone,

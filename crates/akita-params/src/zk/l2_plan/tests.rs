@@ -192,7 +192,7 @@ fn transport_mod5_headline_k3_and_rejects_public_or_crt_overflow() {
     assert!(81u128 * u128::from(plan.scale_k).pow(2) >= 169u128 * plan.s_priv_l2_sq_bound);
     assert_eq!(plan.base.gaussian_sigma, 4.5 * (plan.scale_k as f64));
 
-    // Fix 2: public coordinates must fail closed.
+    // Public coordinates must fail closed.
     let mut pub_input = input;
     pub_input.residual_witness_pub_len = 256;
     assert!(AkitaZkTransportL2Plan::select(&pub_input).is_err());
@@ -202,6 +202,6 @@ fn transport_mod5_headline_k3_and_rejects_public_or_crt_overflow() {
     bad_factor.weak_opening_factor = DEFAULT_WEAK_OPENING_FACTOR;
     assert!(AkitaZkTransportL2Plan::select(&bad_factor).is_err());
 
-    // Fix 3: CRT correlation overflow must fail closed.
+    // CRT correlation overflow must fail closed.
     assert!(check_transport_mod5_crt_range(1e12, 1 << 26, 1u128 << 50).is_err());
 }

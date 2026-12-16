@@ -98,12 +98,12 @@ where
     })
 }
 
-/// Replay and verify the Fiat-Shamir transcript steps of the candidate C1
-/// (`TransportMod5`) $\Sigma$-protocol over a [`CheckedTranscript`]:
+/// Replay and verify the Fiat-Shamir transcript steps of the
+/// `TransportMod5` $\Sigma$-protocol over a [`CheckedTranscript`]:
 /// 1. `\rho` with PoW check under [`TRANSPORT_SIGMA_TRANSCRIPT_DOMAIN`].
 /// 2. `cm(t_fm)` and `attempt_nonce`, 1-bit work gate `W == 0`, mod-5 challenge $c$.
-/// 3. Unpack and verify $z_u \in [-22, 21]^{64}$, $\|z_u\|_1 \le 440$, $z_u \equiv c \pmod 5$ (Fix 9).
-/// 4. Absorb `z_u_packed` into `transcript` before any completion challenge (Fix 4).
+/// 3. Unpack and verify $z_u \in [-22, 21]^{64}$, $\|z_u\|_1 \le 440$, $z_u \equiv c \pmod 5$.
+/// 4. Absorb `z_u_packed` into `transcript` before any completion challenge.
 pub fn verify_sigma_transport_transcript<
     F,
     E,
@@ -162,13 +162,13 @@ where
         .map_err(|_| ZkError::ChallengeRejected)?;
     let challenge_mod5 = sample_mod5_challenge_ct(&c_seed);
 
-    // Fix 9: verify range [-22, 21]^64, ||z_u||_1 <= 440, and z_u == c (mod 5).
+    // Verify range [-22, 21]^64, ||z_u||_1 <= 440, and z_u == c (mod 5).
     let z_u = message
         .z_u_packed
         .unpack_and_verify(&challenge_mod5)
         .map_err(|_| ZkError::TranscriptRejected)?;
 
-    // Fix 4: absorb z_u after c is derived and before any completion challenge.
+    // Absorb z_u after c is derived and before any completion challenge.
     transcript.append_bytes(message.z_u_packed.as_bytes());
 
     Ok(TransportSigmaVerifierState {

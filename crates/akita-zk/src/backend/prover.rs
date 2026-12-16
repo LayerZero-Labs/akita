@@ -167,7 +167,7 @@ where
     )
 }
 
-/// Prove a standalone Akita ZK opening under candidate C1 (`SigmaSamplerMode::TransportMod5`)
+/// Prove a standalone Akita ZK opening under `SigmaSamplerMode::TransportMod5`
 /// against the supplied clear verifier.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn prove_standalone_zk_transport_opening<
