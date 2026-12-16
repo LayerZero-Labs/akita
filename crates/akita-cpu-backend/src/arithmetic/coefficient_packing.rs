@@ -17,6 +17,27 @@ fn zero_vec<T: AdditiveGroup>(len: usize) -> Result<Vec<T>, AkitaError> {
     Ok(values)
 }
 
+/// The signed base-8 digit alphabet, in increasing order.
+const SMALL_DIGITS: [i8; 8] = [-4, -3, -2, -1, 0, 1, 2, 3];
+
+/// Index of `digit` in `SMALL_DIGITS`; a digit outside that alphabet maps to
+/// an index of at least `SMALL_DIGITS.len()`.
+#[inline]
+fn small_digit_index(digit: i8) -> u8 {
+    digit.wrapping_sub(SMALL_DIGITS[0]) as u8
+}
+
+/// Whether every digit of one ring lies in `SMALL_DIGITS`.
+///
+/// The alphabet has a power-of-two size, so the indices are all below it
+/// exactly when their bitwise OR is.
+fn is_small_digit_ring(digits: &[i8]) -> bool {
+    let seen = digits
+        .iter()
+        .fold(0u8, |seen, &digit| seen | small_digit_index(digit));
+    usize::from(seen) < SMALL_DIGITS.len()
+}
+
 /// Position × packing weights tied to the prepared tables that produced them.
 pub(crate) struct FusedPackingWeights<'a, E: Field> {
     tables: &'a akita_types::SubringCoefficientPackingTables<E>,
@@ -73,12 +94,21 @@ impl<'a, E: Field> FusedPackingWeights<'a, E> {
 /// coefficients, while packed recursive sources decode one D-sized ring into an
 /// owned array. The arithmetic loop is shared and reads the prepared position
 /// through `coefficient` without repeating source validation or decoding.
+///
+/// `small_digits` returns the stored digits of a position when
+/// `coefficient(position, k, ring)` is `F::from_i8` of digit `k` for every
+/// `k`, and `None` otherwise. With deferred reduction at strides up to 8, a
+/// ring whose digits all lie in `SMALL_DIGITS` adds, per weight, one of the
+/// eight reduced products `weight * digit` to a reduced sum in place of one
+/// deferred product per coefficient. Both forms sum the same field products,
+/// so the reduced totals agree.
 #[tracing::instrument(skip_all, name = "coefficient_packing_partials")]
 pub(crate) fn coefficient_packing_partials_from_position_source<F, E, P, const D: usize>(
     fused_weights: &FusedPackingWeights<'_, E>,
     source_num_vars: usize,
     position_at: impl Fn(usize) -> Result<P, AkitaError> + Sync,
     coefficient: impl Fn(usize, usize, &P) -> F + Sync,
+    small_digits: impl Fn(usize, &P) -> Option<&[i8; D]> + Sync,
 ) -> Result<Vec<F>, AkitaError>
 where
     F: Field,
@@ -123,6 +153,7 @@ where
                 .min(point.num_positions_per_block());
             let packed = if E::SUM_IS_EXACT {
                 let mut products = zero_vec::<<E as Unreduced>::Product>(s)?;
+                let mut small_sums = zero_vec::<E>(s)?;
                 // Small strides expose more independent subring accumulators
                 // than products per accumulator. At larger strides, preserve
                 // contiguous source traversal and break the dependency chain
@@ -142,6 +173,19 @@ where
                                     )
                                 })?;
                         let source_position = position_at(position)?;
+                        let digits = small_digits(position, &source_position)
+                            .filter(|digits| is_small_digit_ring(digits.as_slice()));
+                        if let Some(digits) = digits {
+                            for (packing_index, &weight) in weights.iter().enumerate() {
+                                let multiples =
+                                    SMALL_DIGITS.map(|digit| weight.mul_base(F::from_i8(digit)));
+                                let column = digits[packing_index..].iter().step_by(stride);
+                                for (sum, &digit) in small_sums.iter_mut().zip(column) {
+                                    *sum += multiples[usize::from(small_digit_index(digit))];
+                                }
+                            }
+                            continue;
+                        }
                         for (packing_index, &weight) in weights.iter().enumerate() {
                             for (subring_index, accumulator) in products.iter_mut().enumerate() {
                                 let coefficient_index = subring_index * stride + packing_index;
@@ -195,7 +239,11 @@ where
                         debug_assert_eq!(coefficient_index, D);
                     }
                 }
-                products.into_iter().map(E::reduce_product).collect()
+                products
+                    .into_iter()
+                    .zip(small_sums)
+                    .map(|(product, small_sum)| E::reduce_product(product) + small_sum)
+                    .collect()
             } else {
                 let mut reduced = zero_vec::<E>(s)?;
                 for (position_in_block, weights) in fused_weights
@@ -258,8 +306,179 @@ where
     Ok(output)
 }
 
+/// Embedding stride served by `bit_coefficient_packing_partials`: one subring
+/// index reads this many coefficients of a ring.
+pub(crate) const BIT_STRIDE: usize = 4;
+
+/// Number of subsets of the `BIT_STRIDE` fused weights of one ring.
+const BIT_SUBSETS: usize = 1 << BIT_STRIDE;
+
+/// The low bit of each byte of a word of `BIT_STRIDE` coefficients.
+const BIT_WORD_LOW_BITS: u32 = 0x0101_0101;
+
+/// Multiplier that moves the low bit of byte `j` of a word to bit `24 + j`.
+/// On a word masked by `BIT_WORD_LOW_BITS`, the partial products that stay
+/// inside the word occupy distinct bits, so no carry reaches bits 24 to 27
+/// and no bit above 27 is set.
+const BIT_WORD_GATHER: u32 = (1 << 24) | (1 << 17) | (1 << 10) | (1 << 3);
+
+/// The coefficients of one subring index as one little-endian word.
+#[inline]
+fn bit_word(cells: [i8; BIT_STRIDE]) -> u32 {
+    u32::from_le_bytes(cells.map(|cell| cell as u8))
+}
+
+/// Whether every byte of `word` is 0 or 1.
+#[inline]
+fn is_bit_word(word: u32) -> bool {
+    (word & !BIT_WORD_LOW_BITS) == 0
+}
+
+/// The index whose bit `j` is the low bit of byte `j` of `word`. It is below
+/// `BIT_SUBSETS` for every word.
+#[inline]
+fn subset_index(word: u32) -> usize {
+    ((word & BIT_WORD_LOW_BITS).wrapping_mul(BIT_WORD_GATHER) >> 24) as usize
+}
+
+/// The sum of every subset of `weights`: entry `index` is the sum of the
+/// weights `j` for which bit `j` of `index` is set.
+fn subset_sums<E: Field>(weights: &[E; BIT_STRIDE]) -> [E; BIT_SUBSETS] {
+    let mut sums = [E::zero(); BIT_SUBSETS];
+    for (bit, &weight) in weights.iter().enumerate() {
+        // The subsets that hold weight `bit` and no later weight are the
+        // subsets of the earlier weights with this weight added.
+        let (below, above) = sums.split_at_mut(1 << bit);
+        above[0] = weight;
+        for (sum, &base) in above.iter_mut().zip(below.iter()).skip(1) {
+            *sum = base + weight;
+        }
+    }
+    sums
+}
+
+/// Construct canonical partials from a source whose coefficients are all 0
+/// or 1, at embedding stride `BIT_STRIDE`.
+///
+/// `ring_at(position)` returns the zero-extended coefficients of one ring.
+/// The partial of subring index `k` of a block is the sum, over the block's
+/// live positions and the packing indices `j`, of the fused weight of
+/// `(position, j)` for each coefficient `k * BIT_STRIDE + j` equal to 1. The
+/// coefficients of one subring index select a subset of the ring's fused
+/// weights, so a ring adds one tabulated subset sum per subring index. Every
+/// field addition returns the reduced element, so the partials equal those of
+/// `coefficient_packing_partials_from_position_source` on the same
+/// coefficients.
+///
+/// # Errors
+///
+/// A ring that holds a coefficient other than 0 or 1 is rejected with
+/// [`AkitaError::InvalidInput`], and so is every source that contains one.
+#[tracing::instrument(skip_all, name = "coefficient_packing_bit_partials")]
+pub(crate) fn bit_coefficient_packing_partials<F, E, const D: usize>(
+    fused_weights: &FusedPackingWeights<'_, E>,
+    source_num_vars: usize,
+    ring_at: impl Fn(usize) -> Result<[i8; D], AkitaError> + Sync,
+) -> Result<Vec<F>, AkitaError>
+where
+    F: Field,
+    E: ExtField<F> + FpExtEncoding<F>,
+{
+    let plan = SubringCoefficientPackingPlan {
+        tables: fused_weights.tables(),
+    };
+    plan.validate::<D>(source_num_vars)?;
+    let point = plan.tables.point();
+    let geometry = point.geometry();
+    if E::DEGREE != geometry.extension_degree() {
+        return Err(AkitaError::InvalidSetup(
+            "coefficient-packing field extension degree mismatch".into(),
+        ));
+    }
+    if geometry.subring_embedding_stride() != BIT_STRIDE {
+        return Err(AkitaError::InvalidSetup(
+            "bit coefficient packing requires its own embedding stride".into(),
+        ));
+    }
+    let num_blocks = point.num_live_blocks();
+    let partial_width = geometry.partial_base_field_width();
+    let output_len = num_blocks.checked_mul(partial_width).ok_or_else(|| {
+        AkitaError::InvalidInput("coefficient-packing output length overflow".into())
+    })?;
+    let s = geometry.challenge_subring_dimension();
+    let (ring_weights, _) = fused_weights.values().as_chunks::<BIT_STRIDE>();
+
+    let block_coordinates = cfg_into_iter!(0..num_blocks)
+        .map(|block_index| {
+            let first_position = block_index
+                .checked_mul(point.num_positions_per_block())
+                .ok_or_else(|| {
+                    AkitaError::InvalidInput("coefficient-packing block offset overflow".into())
+                })?;
+            let live_in_block = point
+                .num_live_positions()
+                .checked_sub(first_position)
+                .ok_or_else(|| {
+                    AkitaError::Internal(
+                        "coefficient-packing block starts beyond the live positions".into(),
+                    )
+                })?
+                .min(point.num_positions_per_block());
+            let mut sums = zero_vec::<E>(s)?;
+            let positions = first_position..first_position + live_in_block;
+            for (position, weights) in positions.zip(ring_weights) {
+                let ring = ring_at(position)?;
+                let table = subset_sums(weights);
+                let (groups, _) = ring.as_chunks::<BIT_STRIDE>();
+                let mut seen = 0;
+                for (sum, &group) in sums.iter_mut().zip(groups) {
+                    let word = bit_word(group);
+                    seen |= word;
+                    *sum += table[subset_index(word)];
+                }
+                if !is_bit_word(seen) {
+                    return Err(AkitaError::InvalidInput(
+                        "bit coefficient packing met a coefficient other than 0 or 1".into(),
+                    ));
+                }
+            }
+
+            let mut output_coordinates = zero_vec::<F>(partial_width)?;
+            for (subring_index, coefficient) in sums.into_iter().enumerate() {
+                let coordinates = coefficient.ext_coords();
+                if coordinates.len() != geometry.extension_degree() {
+                    return Err(AkitaError::InvalidSetup(
+                        "coefficient-packing extension encoding width mismatch".into(),
+                    ));
+                }
+                for (extension_coordinate, &coordinate) in coordinates.iter().enumerate() {
+                    let local_index = geometry
+                        .partial_base_field_coordinate_index(extension_coordinate, subring_index)?;
+                    *output_coordinates.get_mut(local_index).ok_or_else(|| {
+                        AkitaError::Internal(
+                            "coefficient-packing output coordinate is outside its geometry".into(),
+                        )
+                    })? = coordinate;
+                }
+            }
+            Ok(output_coordinates)
+        })
+        .collect::<Result<Vec<_>, AkitaError>>()?;
+    let mut output = Vec::new();
+    output.try_reserve_exact(output_len).map_err(|_| {
+        AkitaError::InvalidInput(format!(
+            "coefficient-packing output allocation failed for {output_len} elements"
+        ))
+    })?;
+    for coordinates in block_coordinates {
+        output.extend(coordinates);
+    }
+    Ok(output)
+}
+
 #[cfg(test)]
 mod tests {
+    use super::{is_small_digit_ring, SMALL_DIGITS};
     use crate::arithmetic::coefficient_packing_fold::coefficient_packing_partials;
     use crate::opaque::{
         CpuBackend, RootOpeningSource, SubringCoefficientPackingBatchKernel,
@@ -450,6 +669,102 @@ mod tests {
         assert_dense_matches_reference::<Prime32Offset99, FpExt4<Prime32Offset99>, 1024>(64);
         assert_dense_matches_reference::<Prime64Offset59, Ext2<Prime64Offset59>, 128>(64);
         assert_dense_matches_reference::<Prime128OffsetA7F7, Prime128OffsetA7F7, 128>(64);
+    }
+
+    fn next_digit(state: &mut u32, modulus: u32) -> i8 {
+        *state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        ((*state >> 16) % modulus) as i8
+    }
+
+    /// Eight rings in two blocks of four. Rings 0 to 3 stay in the signed
+    /// base-8 alphabet (ring 1 is all -4, ring 2 all 3, ring 3 all zero); rings
+    /// 4 to 6 each leave it, and ring 7 stays in it.
+    fn mixed_alphabet_digits<const RING_D: usize>() -> Vec<i8> {
+        let mut state = 0x9e37_79b9;
+        let mut digits = vec![0i8; 8 * RING_D];
+        for digit in &mut digits {
+            *digit = next_digit(&mut state, 8) - 4;
+        }
+        digits[RING_D..2 * RING_D].fill(-4);
+        digits[2 * RING_D..3 * RING_D].fill(3);
+        digits[3 * RING_D..4 * RING_D].fill(0);
+        digits[4 * RING_D + 5] = 4;
+        digits[6 * RING_D - 1] = -5;
+        for digit in &mut digits[6 * RING_D..7 * RING_D] {
+            *digit = next_digit(&mut state, 17) - 8;
+        }
+        digits[6 * RING_D] = 8;
+        digits[6 * RING_D + 1] = -8;
+        digits
+    }
+
+    fn assert_small_digits_match_general<T, U, const RING_D: usize>(s: usize)
+    where
+        T: Field + CanonicalEncoding + Ring,
+        U: ExtField<T> + FpExtEncoding<T> + Ring + jolt_field::MulBaseUnreduced<T>,
+    {
+        let geometry = SubringCoefficientPackingGeometry::try_new(U::DEGREE, RING_D, s).unwrap();
+        let point_len = (8 * RING_D).trailing_zeros() as usize;
+        let public_point = (0..point_len)
+            .map(|index| U::from_u64((index + 7) as u64))
+            .collect::<Vec<_>>();
+        let point = PreparedSubringCoefficientPackingPoint::new(
+            geometry,
+            BasisMode::Lagrange,
+            8,
+            4,
+            point_len,
+            &public_point,
+        )
+        .unwrap();
+        let tables = SubringCoefficientPackingTables::new(point).unwrap();
+        let plan = SubringCoefficientPackingPlan { tables: &tables };
+        let digits = mixed_alphabet_digits::<RING_D>();
+        let rings = digits
+            .chunks_exact(RING_D)
+            .map(|ring| {
+                CyclotomicRing::<T, RING_D>::from_coefficients(std::array::from_fn(|index| {
+                    T::from_i8(ring[index])
+                }))
+            })
+            .collect::<Vec<_>>();
+        let dense = DensePoly::from_ring_coeffs(rings).unwrap();
+        let recursive = RecursiveWitnessFlat::from_i8_digits(digits)
+            .align_for_commitment_ring_dim(RING_D)
+            .unwrap();
+        let dense_refs = [&dense];
+        let recursive_refs = [&recursive];
+        let dense_batch =
+            <DensePoly<T> as RootOpeningSource<T, RING_D>>::opening_batch(&dense_refs).unwrap();
+        let recursive_batch =
+            <RecursiveWitnessFlat as RootOpeningSource<T, RING_D>>::opening_batch(&recursive_refs)
+                .unwrap();
+        let general = CpuBackend::<T, U>::for_arithmetic_tests()
+            .coefficient_packing_partials_batch(None, dense_batch, plan)
+            .unwrap();
+        let small = CpuBackend::<T, U>::for_arithmetic_tests()
+            .coefficient_packing_partials_batch(None, recursive_batch, plan)
+            .unwrap();
+        assert_eq!(small, general);
+    }
+
+    #[test]
+    fn small_digit_ring_check_accepts_exactly_the_signed_base_8_alphabet() {
+        for digit in i8::MIN..=i8::MAX {
+            assert_eq!(
+                is_small_digit_ring(&[0, digit, -4, 3]),
+                SMALL_DIGITS.contains(&digit)
+            );
+        }
+        assert!(is_small_digit_ring(&[]));
+        assert!(is_small_digit_ring(&SMALL_DIGITS));
+    }
+
+    #[test]
+    fn small_digit_rings_match_the_general_kernel() {
+        assert_small_digits_match_general::<Prime32Offset99, FpExt4<Prime32Offset99>, 256>(64);
+        assert_small_digits_match_general::<Prime64Offset59, Ext2<Prime64Offset59>, 128>(64);
+        assert_small_digits_match_general::<Prime64Offset59, Ext2<Prime64Offset59>, 512>(128);
     }
 
     #[test]
@@ -800,5 +1115,145 @@ mod tests {
                 SubringCoefficientPackingPlan { tables: &tables },
             )
             .is_err());
+    }
+}
+
+#[cfg(test)]
+mod bit_tests {
+    use super::*;
+    use crate::arithmetic::coefficient_packing_fold::coefficient_packing_partials;
+    use akita_params::{BasisMode, SubringCoefficientPackingGeometry};
+    use akita_types::{PreparedSubringCoefficientPackingPoint, SubringCoefficientPackingTables};
+    use jolt_field::{FpExt4, Prime32Offset99, Ring};
+
+    type B = Prime32Offset99;
+    type X = FpExt4<B>;
+    type Rings = [[i8; RING]; POSITIONS];
+    type Tables = SubringCoefficientPackingTables<X>;
+
+    const RING: usize = 256;
+    const SUBRING: usize = 64;
+    const POSITIONS: usize = 2;
+    const PER_BLOCK: usize = 4;
+    const VARS: usize = 9;
+
+    /// A point coordinate with every extension part nonzero.
+    fn coordinate(index: usize) -> X {
+        X::from_base_fn(|part| B::from_u64((7 + 5 * index + 3 * part) as u64))
+    }
+
+    fn tables() -> Tables {
+        let geometry = SubringCoefficientPackingGeometry::try_new(4, RING, SUBRING).unwrap();
+        let public_point = (0..VARS).map(coordinate).collect::<Vec<_>>();
+        PreparedSubringCoefficientPackingPoint::new(
+            geometry,
+            BasisMode::Lagrange,
+            POSITIONS,
+            PER_BLOCK,
+            VARS,
+            &public_point,
+        )
+        .and_then(SubringCoefficientPackingTables::new)
+        .unwrap()
+    }
+
+    /// Rings of bits: the first pseudo-random, the second all ones.
+    fn bit_rings() -> Rings {
+        let mut state = 0x9e37_79b9u32;
+        let mut rings = [[1; RING]; POSITIONS];
+        for cell in &mut rings[0] {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            *cell = ((state >> 16) & 1) as i8;
+        }
+        rings
+    }
+
+    /// The bit kernel on resident rings.
+    fn kernel(rings: &Rings, tables: &Tables) -> Result<Vec<B>, AkitaError> {
+        let weights = FusedPackingWeights::new(tables)?;
+        let ring_at = |position: usize| Ok(rings[position]);
+        bit_coefficient_packing_partials::<B, X, RING>(&weights, VARS, ring_at)
+    }
+
+    /// The flat reference's partials of resident rings.
+    fn reference(rings: &Rings, tables: &Tables) -> Vec<B> {
+        let source = rings
+            .as_flattened()
+            .iter()
+            .map(|&value| B::from_i8(value))
+            .collect::<Vec<_>>();
+        coefficient_packing_partials::<B, X>(
+            tables.point().geometry(),
+            POSITIONS,
+            PER_BLOCK,
+            &source,
+            tables.position_weights(),
+            tables.packing_weights(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn subset_index_reads_the_low_bit_of_each_byte() {
+        for index in 0..BIT_SUBSETS {
+            let cells = std::array::from_fn(|bit| ((index >> bit) & 1) as i8);
+            let word = bit_word(cells);
+            assert!(is_bit_word(word));
+            assert_eq!(subset_index(word), index);
+        }
+    }
+
+    #[test]
+    fn bit_word_check_accepts_exactly_bytes_zero_and_one() {
+        for slot in 0..BIT_STRIDE {
+            for value in i8::MIN..=i8::MAX {
+                let mut cells = [1; BIT_STRIDE];
+                cells[slot] = value;
+                let word = bit_word(cells);
+                assert_eq!(is_bit_word(word), (0..=1).contains(&value));
+                assert!(subset_index(word) < BIT_SUBSETS);
+            }
+        }
+    }
+
+    #[test]
+    fn subset_sums_add_the_weights_selected_by_each_index() {
+        let tables = tables();
+        let fused = FusedPackingWeights::new(&tables).unwrap();
+        let (ring_weights, _) = fused.values().as_chunks::<BIT_STRIDE>();
+        for weights in ring_weights {
+            for (index, &sum) in subset_sums(weights).iter().enumerate() {
+                let mut expected = X::from_u64(0);
+                for (bit, &weight) in weights.iter().enumerate() {
+                    if ((index >> bit) & 1) == 1 {
+                        expected += weight;
+                    }
+                }
+                assert_eq!(sum, expected);
+            }
+        }
+    }
+
+    #[test]
+    fn bit_kernel_matches_the_flat_reference() {
+        let tables = tables();
+        let (zeros, ones) = ([[0; RING]; POSITIONS], [[1; RING]; POSITIONS]);
+        for rings in [bit_rings(), zeros, ones] {
+            let got = kernel(&rings, &tables).unwrap();
+            assert_eq!(got, reference(&rings, &tables));
+        }
+    }
+
+    #[test]
+    fn bit_kernel_rejects_a_coefficient_other_than_a_bit() {
+        let tables = tables();
+        for stray in [2, -1, 3, i8::MIN, i8::MAX] {
+            for cell in [0, 5, RING - 1, RING, 2 * RING - 1] {
+                let mut rings = bit_rings();
+                rings.as_flattened_mut()[cell] = stray;
+                let got = kernel(&rings, &tables);
+                assert!(matches!(got, Err(AkitaError::InvalidInput(_))));
+            }
+        }
     }
 }

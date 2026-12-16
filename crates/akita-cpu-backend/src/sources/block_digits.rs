@@ -22,6 +22,11 @@ pub(crate) struct DigitShape {
 
 pub(crate) trait RingValues<F: Field, const D: usize> {
     fn coeff(&self, k: usize) -> F;
+    /// The ring as stored signed bytes, when `coeff(k)` is `F::from_i8` of
+    /// entry `k` for every `k`.
+    fn i8_coeffs(&self) -> Option<&[i8; D]> {
+        None
+    }
 }
 
 impl<F: Field, const D: usize> RingValues<F, D> for &[F; D] {
@@ -33,6 +38,9 @@ impl<F: Field, const D: usize> RingValues<F, D> for &[F; D] {
 impl<F: Field, const D: usize> RingValues<F, D> for [i8; D] {
     fn coeff(&self, k: usize) -> F {
         F::from_i8(self[k])
+    }
+    fn i8_coeffs(&self) -> Option<&[i8; D]> {
+        Some(self)
     }
 }
 
