@@ -1164,4 +1164,104 @@ mod tests {
         // Fix 1 check: witness exceeding S_priv is rejected before any attempt.
         assert!(TransportWitnessPrecomp::new(&s_max, None, 0, 128, s_priv_bound - 1).is_err());
     }
+
+    /// Seeded transport-mode digest gate (review F22). Prints one `F22DIGEST`
+    /// line per case. The lines must be byte-identical between two source
+    /// trees that claim the same outputs for the same coins, and across
+    /// `RAYON_NUM_THREADS` = 16, 1 and 4 (one process each; run with
+    /// `--nocapture`). Covers pad-only and residual-plus-pad layouts, the
+    /// parallel (at least 32 rings) and serial paths, digits -128 and 127, the
+    /// accept bit under open and tight norm and box limits, the whole response
+    /// (also on rejected attempts) and the coin position after each attempt.
+    #[test]
+    fn f22_seeded_transport_digest_pad_and_residual() {
+        fn fnv(acc: &mut u64, bytes: &[u8]) {
+            for &b in bytes {
+                *acc ^= u64::from(b);
+                *acc = acc.wrapping_mul(0x0000_0100_0000_01b3);
+            }
+        }
+        // (name, residual ring dimension, residual rings, pad ring dimension, pad rings)
+        let cases = [
+            ("pad256x48", None, 0usize, 256usize, 48usize),
+            ("res128x40+pad256x40", Some(128usize), 40, 256, 40),
+            ("res64x33+pad128x64", Some(64), 33, 128, 64),
+            ("pad64x8", None, 0, 64, 8),
+        ];
+        for (case_idx, &(name, d_res, res_rings, d_pad, pad_rings)) in cases.iter().enumerate() {
+            let pad_offset = d_res.map_or(0, |d| d * res_rings);
+            let n = pad_offset + d_pad * pad_rings;
+            let mut state = 0x9e37_79b9_7f4a_7c15_u64 ^ (case_idx as u64);
+            let mut s_i8 = vec![0i8; n];
+            for (i, slot) in s_i8.iter_mut().enumerate() {
+                state = state
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1_442_695_040_888_963_407);
+                let r = ((state >> 33) & 15) as i8;
+                *slot = if i.is_multiple_of(97) {
+                    -128
+                } else if i.is_multiple_of(89) {
+                    127
+                } else {
+                    r - 8
+                };
+            }
+            let s_l2_sq: u128 = s_i8
+                .iter()
+                .map(|&v| (i64::from(v) * i64::from(v)) as u128)
+                .sum();
+            let scale_k = akita_params::zk::transport_mod5_scale_k(s_l2_sq).unwrap();
+            let sigma = 4.5 * (scale_k as f64);
+            let precomp =
+                TransportWitnessPrecomp::new(&s_i8, d_res, pad_offset, d_pad, s_l2_sq).unwrap();
+            let sampler = crate::gaussian::SamplerPlan::for_sigma(sigma).unwrap();
+            let c = sample_mod5_challenge_ct(&[0x60 + case_idx as u8; 32]);
+            // Tight limits near the typical response, so the norm and box bits take both values.
+            let h_mid = ((n as f64) * sigma * sigma) as u128;
+            let l_mid = (4.0 * sigma) as u32;
+
+            let mut head = 0xcbf2_9ce4_8422_2325_u64;
+            for &g in precomp.gram_row.iter() {
+                fnv(&mut head, &g.to_le_bytes());
+            }
+            fnv(&mut head, &precomp.norm_s_sq.to_le_bytes());
+
+            let attempts = 8usize;
+            let (accepted, digest) = run_secret(|| {
+                let mut rng = SecretRng::from_seed(&[0xa0 + case_idx as u8; 32]);
+                let mut y = vec![0i32; n];
+                let mut z = vec![0i32; n];
+                let mut accepted = 0usize;
+                let mut digest = head;
+                for attempt in 0..attempts {
+                    sampler.sample_into(&mut y, &mut rng).unwrap();
+                    let y_u = sample_head_d09_ct(&mut rng);
+                    let (h_priv, l_box) = if attempt.is_multiple_of(2) {
+                        (u128::MAX, u32::MAX)
+                    } else {
+                        (h_mid, l_mid)
+                    };
+                    let out = transport_attempt_decide_ct(
+                        &y_u, &y, &s_i8, &precomp, &c, scale_k, sigma, h_priv, l_box, &mut z,
+                        &mut rng,
+                    )
+                    .unwrap();
+                    accepted += usize::from(out.accepted);
+                    fnv(&mut digest, &[u8::from(out.accepted)]);
+                    for &v in out.z_u.iter() {
+                        fnv(&mut digest, &v.to_le_bytes());
+                    }
+                    for &v in &z {
+                        fnv(&mut digest, &v.to_le_bytes());
+                    }
+                    fnv(&mut digest, &rng.next_u64().to_le_bytes());
+                }
+                (accepted, digest)
+            })
+            .unwrap();
+            println!(
+                "F22DIGEST case={name} n={n} attempts={attempts} accepted={accepted} digest={digest:016x}"
+            );
+        }
+    }
 }
