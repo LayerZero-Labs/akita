@@ -3,7 +3,9 @@
 use crate::CommitmentConfig;
 use akita_error::AkitaError;
 use akita_params::{
-    setup_matrix_capacity_for_schedule, FoldSchedule, SetupMatrixCapacity, SetupPrefixSlotId,
+    setup_matrix_capacity_for_schedule, verifier_setup_matrix_capacity_for_schedule,
+    verifier_setup_reused_prefix_capacity_for_schedule, FoldSchedule, SetupMatrixCapacity,
+    SetupPrefixSlotId,
 };
 use std::collections::BTreeSet;
 use std::marker::PhantomData;
@@ -210,6 +212,76 @@ impl<F> SetupRequirements<F> {
             prefix_slot_ids: prefix_slot_ids.into_iter().collect(),
             field: PhantomData,
         })
+    }
+}
+
+/// Verifier-only shared public matrix capacities derived from one validated
+/// trusted catalog.
+///
+/// Computed through a dedicated verifier entry point so shared prover/verifier
+/// profile loading via [`SetupRequirements::from_catalog`] cannot newly fail.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VerifierSetupCapacities {
+    matrix_capacity: SetupMatrixCapacity,
+    reused_prefix_capacity: SetupMatrixCapacity,
+}
+
+impl VerifierSetupCapacities {
+    /// Compute verifier-only shared matrix capacities from a validated catalog.
+    pub fn from_catalog<Cfg: CommitmentConfig>(
+        catalog: &crate::TrustedScheduleCatalog<Cfg>,
+        max_num_vars: usize,
+        max_num_batched_polys: usize,
+    ) -> Result<Self, AkitaError> {
+        catalog.validate_complete()?;
+        validate_setup_capacity_metadata(max_num_vars, max_num_batched_polys)?;
+
+        let mut supported = false;
+        let mut matrix_capacity = SetupMatrixCapacity::minimum();
+        let mut reused_prefix_capacity = SetupMatrixCapacity::minimum();
+        for row in catalog.rows_within_setup_capacity(max_num_vars, max_num_batched_polys)? {
+            supported = true;
+            let opening_layout = row.profiles().opening_layout()?;
+            let row_verifier =
+                verifier_setup_matrix_capacity_for_schedule(row.schedule(), &opening_layout)?;
+            matrix_capacity.num_field_elements = matrix_capacity
+                .num_field_elements
+                .max(row_verifier.num_field_elements);
+            let row_reused = verifier_setup_reused_prefix_capacity_for_schedule(
+                row.schedule(),
+                &opening_layout,
+            )?;
+            reused_prefix_capacity.num_field_elements = reused_prefix_capacity
+                .num_field_elements
+                .max(row_reused.num_field_elements);
+        }
+        if !supported {
+            return Err(AkitaError::InvalidSetup(format!(
+                "verifier setup matrix sizing found no admitted schedules for \
+                 max_num_vars={max_num_vars}"
+            )));
+        }
+        Ok(Self {
+            matrix_capacity,
+            reused_prefix_capacity,
+        })
+    }
+
+    /// Shared public matrix envelope required by a verifier across admitted
+    /// schedules in the catalog. Excludes small-modulus inner matrices, which
+    /// are held separately in `SmallModulusMatrix`.
+    #[must_use]
+    pub fn matrix_capacity(&self) -> SetupMatrixCapacity {
+        self.matrix_capacity
+    }
+
+    /// Shared public matrix prefix read before the root Stage 2 scan or by
+    /// recursive folds below the root. Entries above this prefix up to
+    /// [`Self::matrix_capacity`] are read at most once during the root Stage 2
+    /// scan and can be streamed on the fly.
+    #[must_use]
+    pub fn reused_prefix_capacity(&self) -> SetupMatrixCapacity {
+        self.reused_prefix_capacity
     }
 }
 

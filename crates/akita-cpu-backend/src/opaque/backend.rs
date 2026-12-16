@@ -128,6 +128,18 @@ impl<F: Field, E> CpuBackend<F, E> {
     where
         F: CanonicalEncoding,
     {
+        if expanded.is_streaming_shared()
+            || expanded
+                .small_modulus_matrices
+                .iter()
+                .any(|matrix| matrix.is_streaming())
+        {
+            return Err(AkitaError::InvalidSetup(
+                "prover backend requires materialized setup matrices, \
+                 not a streaming verifier setup"
+                    .into(),
+            ));
+        }
         expanded
             .descriptor
             .check()
@@ -304,5 +316,51 @@ impl<F: Field, E> CpuBackend<F, E> {
             setup_prefix_inner_rows: InnerRowPool::default(),
             extension: PhantomData,
         })
+    }
+}
+
+#[cfg(test)]
+mod streaming_setup_tests {
+    use super::*;
+    use akita_params::sis::{SmallCommitPrime, SmallModulusMatrixKey};
+    use akita_types::{derive_public_matrix_prefix, AkitaSetupDescriptor, AkitaSetupSeed};
+    use jolt_field::Prime64Offset59;
+
+    #[test]
+    fn cpu_backend_new_refuses_streaming_shared_and_small_modulus_setups() {
+        let seed = AkitaSetupSeed::shake256_paged_v1([0x33; 32]);
+        let descriptor = AkitaSetupDescriptor {
+            max_num_vars: 8,
+            max_num_batched_polys: 2,
+            num_field_elements: 256,
+            setup_seed: seed.clone(),
+        };
+        let prefix = derive_public_matrix_prefix::<Prime64Offset59>(64, &seed);
+        let streaming_shared =
+            AkitaExpandedSetup::from_trusted_seed_derived_prefix_streaming_unchecked(
+                descriptor.clone(),
+                prefix,
+            )
+            .expect("streaming shared setup");
+        assert!(matches!(
+            CpuBackend::<Prime64Offset59, Prime64Offset59>::new(Arc::new(streaming_shared)),
+            Err(AkitaError::InvalidSetup(_))
+        ));
+
+        let full_shared = derive_public_matrix_prefix::<Prime64Offset59>(256, &seed);
+        let sm_key = SmallModulusMatrixKey {
+            prime: SmallCommitPrime::try_new(8_404_993).expect("prime"),
+            ring_dimension: 64,
+            rows: 1,
+            cols: 2,
+        };
+        let streaming_sm =
+            AkitaExpandedSetup::from_trusted_seed_derived_parts_unchecked(descriptor, full_shared)
+                .with_streaming_small_modulus_matrices(&[sm_key])
+                .expect("streaming small-modulus setup");
+        assert!(matches!(
+            CpuBackend::<Prime64Offset59, Prime64Offset59>::new(Arc::new(streaming_sm)),
+            Err(AkitaError::InvalidSetup(_))
+        ));
     }
 }

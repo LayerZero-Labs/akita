@@ -3,8 +3,9 @@
 use akita_error::AkitaError;
 use akita_params::sis::{
     num_digits_inner, num_digits_open, rounded_up_collision_inf_norm, rounded_up_role_a_inf_norm,
-    InnerCommitMatrixParams, InnerCommitSecurityRoute, OpenCommitMatrixParams,
-    OuterCommitMatrixParams, SisMatrixRole, SisTableKey,
+    small_modulus_outer_depth, InnerCommitMatrixParams, InnerCommitModulus,
+    InnerCommitSecurityRoute, OpenCommitMatrixParams, OuterCommitMatrixParams, SisMatrixRole,
+    SisTableKey,
 };
 #[cfg(test)]
 use akita_params::TerminalResponseShape;
@@ -261,10 +262,25 @@ fn audit_committed_params(
     audit_outer_matrix(label, &params.outer().matrix, policy)?;
     audit_open_matrix(label, &params.open().matrix, policy)?;
 
-    let expected_outer_digits = num_digits_open(DecompositionParams {
-        log_basis: params.outer().digits.log_basis,
-        ..policy.decomposition
-    });
+    // The image of a field group is a field element. The image of a
+    // small-modulus group is a centered residue of its prime; such a group is
+    // admitted at the root only, and its outer depth follows from the prime
+    // and the outer basis.
+    let expected_outer_digits = match params.inner().matrix.commit_modulus() {
+        InnerCommitModulus::Field => num_digits_open(DecompositionParams {
+            log_basis: params.outer().digits.log_basis,
+            ..policy.decomposition
+        }),
+        InnerCommitModulus::SmallPrime(prime) => {
+            if fold_level != 0 {
+                return Err(invalid(
+                    label,
+                    "a small-modulus inner matrix is admitted at the root only",
+                ));
+            }
+            small_modulus_outer_depth(prime, params.outer().digits.log_basis)
+        }
+    };
     let expected_open_digits = num_digits_open(DecompositionParams {
         log_basis: params.open().digits.log_basis,
         ..policy.decomposition
