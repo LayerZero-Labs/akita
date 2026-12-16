@@ -60,6 +60,26 @@ fn mixed_rings_match_negacyclic_multiplication() {
 }
 
 #[test]
+fn norm_blocks_widen_before_the_total_exceeds_u64() {
+    // Include a partial last block in each polynomial. The last
+    // coordinate alone sets the maximum.
+    const D: usize = (1 << 11) + 64;
+    let s = vec![0; 3 * D];
+    let windows = Windows::new(&s, RingLayout(vec![(0..s.len(), D)]));
+    let mut z = vec![-((1 << 26) - 2); s.len()];
+    z[s.len() - 1] = (1 << 26) - 1;
+    let expected = z
+        .iter()
+        .map(|&x| (i128::from(x) * i128::from(x)) as u128)
+        .sum::<u128>();
+    assert!(expected > u128::from(u64::MAX));
+    assert_eq!(
+        windows.response_and_norms(&mut z, &[0; 64]),
+        (expected, (1 << 26) - 1)
+    );
+}
+
+#[test]
 fn invalid_witness_or_ring_partition_fails() {
     let new =
         |s: &[i8], d, sigma| TransportSampler::new(s, RingLayout(vec![(0..s.len(), d)]), sigma);

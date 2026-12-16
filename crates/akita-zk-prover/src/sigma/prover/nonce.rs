@@ -24,34 +24,26 @@ pub(super) fn search<F: CanonicalEncoding + Encoding>(
     for (dst, x) in prefix.chunks_exact_mut(F::NUM_BYTES).zip(commitment) {
         dst.copy_from_slice(x.encode().as_ref());
     }
-    let mut chosen = Query {
-        nonce: [0; 32],
-        label: Label([0; 16]),
-    };
-    let mut found = 0u8;
-    // Mask in the first passing pair. Continue with fresh, discarded
-    // trials so neither the work bit nor the label controls the schedule.
+    // With a fresh nonce, the random oracle's work bit is independent of
+    // the commitment, witness and label. Only that bit controls the search.
     for _ in 0..MAX_ATTEMPT_NONCE_TRIALS {
         rng.fill_bytes(&mut candidate[len..]);
         let mut tape = ChallengeBytes([0; 24]);
         oracle(&candidate, &mut tape.0);
         let mut query = SigmaChallenge::from_challenge(&tape);
-        let pass = u8::from(!query.pow_bit);
-        let mask = core::hint::black_box(0u8.wrapping_sub(pass & !found));
-        for (x, &y) in chosen.nonce.iter_mut().zip(&candidate[len..]) {
-            *x ^= mask & (*x ^ y);
-        }
-        for (x, &y) in chosen.label.0.iter_mut().zip(&query.label.0) {
-            *x ^= mask & (*x ^ y);
-        }
-        found |= pass;
         tape.0.zeroize();
+        if !query.pow_bit {
+            let mut nonce = [0; 32];
+            nonce.copy_from_slice(&candidate[len..]);
+            return Ok(Query {
+                nonce,
+                label: query.label,
+            });
+        }
         query.label.0.zeroize();
+        candidate[len..].zeroize();
     }
-    if found == 0 {
-        return Err(AkitaZkProverError::NonceSearchFailed);
-    }
-    Ok(chosen)
+    Err(AkitaZkProverError::NonceSearchFailed)
 }
 
 #[cfg(test)]
@@ -73,7 +65,7 @@ mod tests {
         let mut rng = SecretRng::from_seed(&[7; 32]);
         let cm = [Prime64Offset59::from_u64(8); 32];
         let chosen = search(&cm, oracle, &mut rng).unwrap();
-        assert_eq!(calls.get(), 256);
+        assert_eq!(calls.get(), 8);
         assert_eq!(chosen.label.0, [7; 16]);
         calls.set(0);
         let result = search(

@@ -144,11 +144,18 @@ impl Windows {
                             *x += i32::from(shift) * i32::from(v);
                         }
                     }
-                    for &x in poly.iter() {
-                        let abs = x.unsigned_abs();
-                        debug_assert!(abs < 1 << 26);
-                        max = ct_max_u32(max, abs);
-                        sq += u128::from(u64::from(abs).pow(2));
+                    for block in poly.chunks(1 << 11) {
+                        let mut block_sq = 0u64;
+                        for &x in block {
+                            let abs = x.unsigned_abs();
+                            debug_assert!(abs < 1 << 26);
+                            max = ct_max_u32(max, abs);
+                            block_sq += u64::from(abs).pow(2);
+                        }
+                        // |z| < 2^26 gives squares below 2^52 and sums of
+                        // at most 2^11 squares below 2^63. Widen once per block.
+                        debug_assert!(block_sq < 1 << 63);
+                        sq += u128::from(block_sq);
                     }
                 }
                 (sq, max)
