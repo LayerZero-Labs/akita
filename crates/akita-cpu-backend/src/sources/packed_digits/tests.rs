@@ -290,6 +290,29 @@ fn architecture_decoder_matches_scalar_blocks() {
 }
 
 #[test]
+fn secret_ranges_match_single_digit_codec_at_every_alignment() {
+    let mut rng = StdRng::seed_from_u64(0x7365_6372_6574);
+    for width in 1..=8 {
+        let digits = random_digits(&mut rng, 3 * DIGITS_PER_BLOCK + 5, width);
+        let packed = PackedSignedDigits::from_i8_digits_with_secrecy(&digits, width, true).unwrap();
+        let mut oracle = vec![0; packed.encoded_len];
+        for (i, &digit) in digits.iter().enumerate() {
+            scalar::encode_at(&mut oracle, i, width, digit);
+        }
+        assert_eq!(packed.encoded_bytes(), oracle);
+
+        let view = packed.zero_padded(5 * DIGITS_PER_BLOCK).unwrap();
+        for start in 0..DIGITS_PER_BLOCK {
+            let mut out = [99; 4 * DIGITS_PER_BLOCK];
+            let live = view.decode_range(start, &mut out).unwrap();
+            assert_eq!(live, digits.len() - start);
+            assert_eq!(&out[..live], &digits[start..]);
+            assert!(out[live..].iter().all(|&digit| digit == 0));
+        }
+    }
+}
+
+#[test]
 fn borrowed_encoded_view_matches_owned_view_without_load_padding() {
     let digits = (0..197)
         .map(|index| (index % 16) as i8 - 8)
