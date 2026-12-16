@@ -17,6 +17,12 @@ use akita_error::checked;
 use akita_params::SmallCommitPrime;
 use akita_types::RingVec;
 
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+mod rank_two;
+
+#[cfg(test)]
+mod split;
+
 /// Exclusive upper bound on a modulus of the 32-bit transform kernels.
 const SINGLE_PRIME_MODULUS_BOUND: u64 = 1 << 30;
 
@@ -329,6 +335,10 @@ where
     S: I8Rows<D>,
 {
     validate_single_prime_mat_vec_request(matrix, block_ranges, shape, policy)?;
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    if rank_two::eligible(matrix, block_ranges, shape) {
+        return rank_two::commit(matrix, source, block_ranges, shape);
+    }
     if let SinglePrimeStorage::ColMajor4(cols) = &matrix.storage {
         if cols.len() != matrix.num_cols || matrix.num_rows != 4 {
             return Err(AkitaError::Internal(

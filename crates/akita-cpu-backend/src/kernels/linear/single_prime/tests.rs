@@ -93,6 +93,43 @@ fn single_prime_product_matches_schoolbook_residues() {
     }
 }
 
+#[test]
+fn degree_1024_product_matches_schoolbook() {
+    const N: usize = 1024;
+    let prime = SmallCommitPrime::try_new(8_404_993).unwrap();
+    let mut seed = 7;
+    let coefficients: Vec<i32> = (0..2 * N)
+        .map(|_| sequence(&mut seed, MODULUS / 2) as i32)
+        .collect();
+    let matrix = SinglePrimeMatrix::<N>::prepare(prime, 2, 1, &coefficients).unwrap();
+    let digit: [[i8; N]; 1] = [from_fn(|_| sequence(&mut seed, 3) as i8)];
+    let source = DigitRows {
+        blocks: &[&digit[..]],
+        digit_abs_bound: balanced_digit_abs_bound(3),
+    };
+    let products = single_prime_mat_vec_blocks_i8::<F, _, N>(
+        &matrix,
+        &source,
+        core::slice::from_ref(&(0..1)),
+        DigitShape {
+            num_digits: 1,
+            log_basis: 3,
+        },
+        I8CommitPolicy::Dense,
+    )
+    .unwrap();
+    assert_eq!(products.len(), 1);
+    assert_eq!(products[0].len(), 2);
+    for (row, ring) in products[0].iter().enumerate() {
+        let expected = schoolbook_row(&coefficients, 1, row, &digit).map(centered);
+        // Independent packed-integer convolution. Cyclic wrap flips these signs.
+        assert_eq!(expected[0], [-2_330_260, 2_739_895][row]);
+        for (&actual, value) in ring.coefficients().iter().zip(expected) {
+            assert_eq!(actual, F::from_i64(value));
+        }
+    }
+}
+
 const NUM_ROWS: usize = 2;
 /// Planes of one record of the zero-tail tests.
 const RECORD: usize = 64;

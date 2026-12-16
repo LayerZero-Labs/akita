@@ -617,6 +617,28 @@ mod tests {
         AkitaSetupSeed::shake128_paged_v1([byte; 32])
     }
 
+    // residues.py frames the fields independently and uses integer remainder.
+    #[test]
+    fn stacked_residues_match_python_rings() {
+        let matrix = SmallModulusMatrix::<F>::derive_centered_only(&seed(11), key(2, 2048, 1024))
+            .expect("stacked matrix");
+        assert_eq!(matrix.centered().len(), 4_194_304);
+        let expected: Vec<i32> = include_str!("stacked_rings.txt")
+            .split_ascii_whitespace()
+            .map(|s| s.parse().expect("signed reference coefficient"))
+            .collect();
+        let rings = [0, 313, 314, 2048, 4095];
+        assert_eq!(expected.len(), rings.len() * 1024);
+        for (ring, reference) in rings.into_iter().zip(expected.chunks_exact(1024)) {
+            let start = ring * 1024;
+            assert_eq!(
+                &matrix.centered()[start..start + 1024],
+                reference,
+                "ring {ring}"
+            );
+        }
+    }
+
     #[test]
     fn entries_are_centered_residues_and_match_their_field_form() {
         let matrix = SmallModulusMatrix::<F>::derive(&seed(3), key(2, 5, 64)).expect("derive");

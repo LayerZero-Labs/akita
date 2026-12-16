@@ -186,11 +186,32 @@ struct SmallModulusRankCell {
 /// a cap on the coefficient bound, and the least rank admitted at that shape.
 /// A rank at or above the least rank is admitted; nothing is inferred from one
 /// cell about another width, ring dimension or modulus.
-/// The two cells are at modulus 8,404,993, ring dimension 512 and least
-/// rank 4: width 1,024 with bound cap 507,780, and width 4,096 with bound
-/// cap 835,380. No other shapes are admitted.
+/// The two original cells are at modulus 8,404,993, ring dimension 512 and
+/// least rank 4: width 1,024 with bound cap 507,780, and width 4,096 with
+/// bound cap 835,380. At degree 1024 the minimum rank is 2 for widths 512
+/// and 2048, each with cap 507,780. No other shapes are admitted.
+/// The two cells at degree 1024 have the scalar dimensions of the original
+/// cells (rank times degree 2,048) and have NOT been reviewed by the owner of
+/// this list for attacks that use the ring structure at rank 2; no estimate
+/// was run for them.
 /// This list is not a generated table and has no table digest.
 const SMALL_MODULUS_RANK_CELLS: &[SmallModulusRankCell] = &[
+    // Not reviewed by the owner of this list.
+    SmallModulusRankCell {
+        modulus: 8_404_993,
+        ring_dimension: 1024,
+        coeff_linf_bound: 507_780,
+        input_width: 512,
+        min_rank: 2,
+    },
+    // Not reviewed by the owner of this list.
+    SmallModulusRankCell {
+        modulus: 8_404_993,
+        ring_dimension: 1024,
+        coeff_linf_bound: 507_780,
+        input_width: 2_048,
+        min_rank: 2,
+    },
     SmallModulusRankCell {
         modulus: 8_404_993,
         ring_dimension: 512,
@@ -390,6 +411,26 @@ mod tests {
         for log_basis in [0u32, 1, 128, u32::MAX] {
             assert_eq!(small_modulus_outer_depth(prime, log_basis), 0);
         }
+    }
+
+    #[test]
+    fn small_modulus_degree_1024_boundary() {
+        let prime = SmallCommitPrime::try_new(STUDY_PRIME).unwrap();
+        assert_eq!(SMALL_MODULUS_RANK_CELLS.len(), 4);
+        for width in [512, 2048] {
+            assert_eq!(small_modulus_min_rank(prime, 2048, 1, width), None);
+            let rank = |bound| small_modulus_min_rank(prime, 1024, bound, width);
+            assert_eq!(rank(0), None);
+            assert_eq!(rank(1), Some(2));
+            assert_eq!(rank(507_780), Some(2));
+            assert_eq!(rank(507_781), None);
+            let key = study_key(1024, 507_780);
+            let cols = usize::try_from(width).unwrap();
+            assert!(forged(key, cols, prime, 1).validate().is_err());
+            assert!(forged(key, cols, prime, 2).validate().is_ok());
+        }
+        assert_eq!(small_modulus_min_rank(prime, 1024, 1, 1024), None);
+        assert_eq!(small_modulus_min_rank(prime, 1024, 1, 1025), None);
     }
 
     #[test]

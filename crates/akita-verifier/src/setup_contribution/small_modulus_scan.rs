@@ -618,6 +618,26 @@ mod tests {
     }
 
     #[test]
+    fn degree_1024_refuses_malformed_storage_and_weights() {
+        let alpha = scalar(9);
+        for cols in [512, 2048] {
+            let key = SmallModulusMatrixKey::new(wide_key().prime, 1024, 2, cols);
+            let matrix = SmallModulusMatrix::<F>::derive_centered_only(&seed(), key).unwrap();
+            let words = matrix.centered();
+            let total = 2 * cols * 1024;
+            assert!(Entries::<F>::stored(&[], &words[1..], total).is_none());
+            assert!(Entries::<F>::stored(&[], words, total - 1).is_none());
+            assert!(Entries::stored(&[F::one()], words, total).is_none());
+            for (rows, width) in [(1, cols), (2, cols + 1)] {
+                assert!(matches!(
+                    scan_one(&matrix, &weights(rows, 3), &weights(width, 5), alpha),
+                    Err(AkitaError::InvalidSetup(_))
+                ));
+            }
+        }
+    }
+
+    #[test]
     fn weights_that_do_not_fit_the_matrix_are_refused() {
         let matrix = SmallModulusMatrix::<F>::derive(&seed(), key()).expect("derive");
         let alpha = scalar(9);
@@ -770,6 +790,110 @@ mod tests {
         let expected =
             oracle(&matrix, &rows, &columns, alpha) + oracle(&other, &rows, &columns, alpha);
         assert_eq!(walks.evaluate().expect("scan"), expected);
+    }
+
+    #[test]
+    fn stacked_compact_scan_matches_materialized_sum() {
+        use jolt_field::Prime64Offset59 as Base;
+
+        type Challenge = Ext2<Base>;
+        let key = SmallModulusMatrixKey::new(wide_key().prime, 1024, 2, 2048);
+        let compact = SmallModulusMatrix::<Base>::derive_centered_only(&seed(), key).unwrap();
+        let materialized = SmallModulusMatrix::<Base>::derive_field_only(&seed(), key).unwrap();
+        assert_eq!(compact.centered().len(), 4_194_304);
+        assert_eq!(compact.field().num_field_elements(), 0);
+        let coefficients = materialized.field().as_field_slice();
+        assert_eq!(coefficients.len(), compact.centered().len());
+        let weight = |i: u64| Challenge::new(Base::from_u64(3 + 2 * i), Base::from_u64(5 + 3 * i));
+        let alpha = weight(1_000_003);
+        let rows = [weight(17), weight(31)];
+        let columns: Vec<_> = (0..key.cols).map(|i| weight(i as u64)).collect();
+        let mut expected = Challenge::zero();
+        for (i, ring) in coefficients.chunks_exact(key.ring_dimension).enumerate() {
+            let value = ring.iter().rev().fold(Challenge::zero(), |acc, &x| {
+                acc * alpha + Challenge::new(x, Base::zero())
+            });
+            expected += rows[i / key.cols] * columns[i % key.cols] * value;
+        }
+        let mut walks = SmallModulusWalks::new(alpha);
+        walks.push(&compact, &rows, &columns).unwrap();
+        assert_eq!(walks.evaluate().unwrap(), expected);
+
+        // jolt-field 0.1.0 (1976ced), src/solinas/unreduced.rs:172-180,565-566,616.
+        // Ext2<Fp64> uses FpExt2Fp64ProductAccum with room for more than $2^{62}$ terms.
+        // Exercise the actual compact loop on one ring, first at $\alpha=-1-u$, $u^2=2$.
+        let key = SmallModulusMatrixKey::new(key.prime, 1024, 1, 1);
+        let single = SmallModulusMatrix::<Base>::derive_centered_only(&seed(), key).unwrap();
+        let words = [-4_202_496; 1024]; // $-(q-1)/2$
+        let unit = [Challenge::one()];
+        let large = Challenge::new(-Base::one(), -Base::one());
+        let mut walk = SmallModulusWalks::new(large);
+        walk.push(&single, &unit, &unit).unwrap();
+        walk.walks[0].flat = Entries::Centered(&words);
+
+        // Exact integer reference, independent of field arithmetic. Keep each 138-bit
+        // sum as two u128 limbs. Reduce once using $2^{128} \equiv 59^2 \pmod p$.
+        const P: u128 = (1u128 << 64) - 59;
+        for maximal in [false, true] {
+            // A geometric sequence starts at one. Stress both coordinates further
+            // by setting every power slot to the largest canonical residues.
+            if maximal {
+                walk.walks[0].powers.fill(large);
+            }
+            let mut sums = [(0u128, 0u128); 2];
+            let (mut x, mut y) = (1u128, 0u128);
+            for _ in 0..1024 {
+                let powers = if maximal { [P - 1; 2] } else { [x, y] };
+                for ((lo, hi), power) in sums.iter_mut().zip(powers) {
+                    let (next, carry) = lo.overflowing_add(power * (P - 4_202_496));
+                    *lo = next;
+                    *hi += u128::from(carry);
+                }
+                (x, y) = ((3 * P - x - 2 * y) % P, (2 * P - x - y) % P);
+            }
+            let [a, b] = sums.map(|(lo, hi)| {
+                assert!(hi > 0);
+                Base::from_u64(u64::try_from((lo % P + hi * 59 * 59) % P).unwrap())
+            });
+            assert_eq!(walk.evaluate().unwrap(), Challenge::new(a, b));
+        }
+    }
+
+    #[test]
+    fn degree_1024_scan_matches_materialized_sum() {
+        use jolt_field::{Ext2, Prime64Offset59 as Base, Ring};
+
+        type Challenge = Ext2<Base>;
+        let key = SmallModulusMatrixKey::new(wide_key().prime, 1024, 2, 512);
+        let matrix = SmallModulusMatrix::<Base>::derive(&seed(), key).unwrap();
+        let compact = SmallModulusMatrix::<Base>::derive_centered_only(&seed(), key).unwrap();
+        let field = SmallModulusMatrix::<Base>::derive_field_only(&seed(), key).unwrap();
+        let stream = SmallModulusMatrix::<Base>::deferred(&seed(), key).unwrap();
+        assert_eq!(matrix.centered().len(), 1_048_576);
+        let weight = |i: u64| Challenge::new(Base::from_u64(3 + 2 * i), Base::from_u64(5 + 3 * i));
+        let alpha = weight(1_000_003);
+        let rows = [weight(17), weight(31)];
+        let columns: Vec<_> = (0..key.cols).map(|i| weight(i as u64)).collect();
+        let mut expected = Challenge::zero();
+        for (index, ring) in matrix
+            .centered()
+            .chunks_exact(key.ring_dimension)
+            .enumerate()
+        {
+            let value = ring
+                .iter()
+                .rev()
+                .fold(Challenge::zero(), |acc, &coefficient| {
+                    acc * alpha
+                        + Challenge::new(Base::from_i64(i64::from(coefficient)), Base::zero())
+                });
+            expected += value * rows[index / key.cols] * columns[index % key.cols];
+        }
+        for source in [&matrix, &compact, &field, &stream] {
+            let mut walks = SmallModulusWalks::new(alpha);
+            walks.push(source, &rows, &columns).unwrap();
+            assert_eq!(walks.evaluate().unwrap(), expected);
+        }
     }
 
     #[test]
