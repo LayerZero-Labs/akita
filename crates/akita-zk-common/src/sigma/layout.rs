@@ -161,7 +161,7 @@ impl SigmaParams {
         })
     }
 
-    /// Transport-specific parameters when [`SigmaSamplerMode::TransportMod5`] is active.
+    /// Transport-specific parameters when [`akita_params::zk::SigmaSamplerMode::TransportMod5`] is active.
     #[inline]
     #[must_use]
     pub const fn transport_params(&self) -> Option<&TransportMod5Params> {
