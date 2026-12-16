@@ -152,7 +152,8 @@ impl ZkOpeningSchedule {
     ///   columns (`r_res`) and no D randomness, takes `w_k` in one inner digit
     ///   plane whose alphabet covers the cut level's outgoing witness alphabet
     ///   (`witness_log_basis`) on the ℓ∞ route, and both `A_res` and `[B_a | B′_a]`
-    ///   meet `config.residual_sigma_binding_min_rank(...)` (at least rank 2);
+    ///   meet the schedule floor `config.residual_sigma_binding_min_rank(...)`
+    ///   (at least rank 2); setup checks the ranks separately on the ℓ₂ table;
     /// - every group of every later level carries no randomness.
     ///
     /// # Errors
@@ -404,8 +405,13 @@ fn validate_single_plane_predecessor_alphabet(
     Ok(())
 }
 
-/// Check that `A_res` and `[B_a | B′_a]` of the residual commitment `own` use
-/// the ℓ∞ route and meet the certified Module-SIS Σ-binding rank for `config`.
+/// Require the inner commitment to use the ℓ∞ route. Check each residual
+/// matrix (`A_res` and `[B_a | B′_a]`) against its schedule rank floor from
+/// [`AkitaZkConfig::residual_sigma_binding_min_rank`].
+///
+/// This floor is not the binding certificate of the Σ response:
+/// `ProfileSetup::new` separately checks the pad and any residual ranks against
+/// ℓ₂ table entries covering `WEAK_OPENING_FACTOR² * sigma_params.z_l2_sq_bound`.
 fn residual_binding(own: &GroupOpenPhaseParams, config: AkitaZkConfig) -> Result<(), String> {
     let inner = &own.profile.inner.matrix;
     if !matches!(inner.security_route(), InnerCommitSecurityRoute::Linf(_)) {
