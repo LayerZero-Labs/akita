@@ -47,7 +47,7 @@ pub const I32_SMALL_PRIME_LAZY_DOT_MODULUS_BOUND: i32 = 1 << 26;
 /// Neither the accumulated `i64` sum nor `c - t * p` can overflow, and
 /// `|(c - t * p) / 2^32| < 2p`, so one `reduce_range` maps the quotient into
 /// `(-p, p)`. For `p = 8_404_993`, the left-hand side is
-/// `45_176_838_968_737_792 < 2^33 * p = 72_198_340_036_132_864`.
+/// `45_176_838_988_759_040 < 2^33 * p = 72_198_340_116_217_856`.
 pub const I32_SMALL24_LAZY_DOT_BATCH: usize = 384;
 
 /// Exclusive upper bound on a prime that may use [`I32_SMALL24_LAZY_DOT_BATCH`]
@@ -524,6 +524,21 @@ mod tests {
     use std::panic::catch_unwind;
 
     use super::*;
+
+    #[test]
+    fn small24_lazy_dot_bound_holds_with_the_documented_totals() {
+        // The two totals quoted on `I32_SMALL24_LAZY_DOT_BATCH`.
+        let p = 8_404_993_i128;
+        let batch = I32_SMALL24_LAZY_DOT_BATCH as i128;
+        let reduced = batch * (p - 1) * (p - 1) + (1 << 31) * p;
+        let limit = (1_i128 << 33) * p;
+        assert_eq!(reduced, 45_176_838_988_759_040);
+        assert_eq!(limit, 72_198_340_116_217_856);
+        assert!(reduced < limit && limit < 1 << 63);
+        // The inequality at the largest admitted prime bound.
+        let bound = i128::from(I32_SMALL24_LAZY_DOT_MODULUS_BOUND);
+        assert!(batch * (bound - 1) * (bound - 1) + (1 << 31) * bound <= (1 << 33) * bound);
+    }
 
     #[test]
     fn is_prime_matches_trial_division() {
