@@ -10,6 +10,7 @@ use crate::sources::signed_blocks::SignedBlockPoly;
 use akita_params::{BasisMode, SubringCoefficientPackingGeometry};
 use akita_types::{PreparedSubringCoefficientPackingPoint, SubringCoefficientPackingTables};
 use jolt_field::{Ext2, Prime64Offset59, Ring};
+use std::cell::Cell;
 use std::sync::{Arc, OnceLock};
 
 type B = Prime64Offset59;
@@ -23,6 +24,25 @@ const RINGS: usize = 9 * PER_BLOCK;
 const VARS: usize = 16;
 const FULL: usize = RINGS * RING;
 const _: () = assert!(FULL <= 1 << VARS);
+
+/// The largest width the packed kernel serves, at exactly eight blocks.
+const WIDE: usize = 2048;
+const WIDE_RINGS: usize = 8 * WIDE;
+const WIDE_VARS: usize = 24;
+const WIDE_FULL: usize = WIDE_RINGS * RING;
+const _: () = assert!(WIDE_FULL == 1 << WIDE_VARS);
+
+thread_local! {
+    /// How often the last batch packed on this thread built the packed
+    /// kernel's position tables, and how many of its openings that kernel
+    /// served.
+    static LAST_BATCH: Cell<Option<(usize, usize)>> = const { Cell::new(None) };
+}
+
+/// Called by the batch kernel when it has packed a batch.
+pub(super) fn record_batch(builds_and_reads: (usize, usize)) {
+    LAST_BATCH.with(|last| last.set(Some(builds_and_reads)));
+}
 
 /// Negated bits held as packed words: bit `i` set means coefficient `i` is
 /// `-1`. The decoder lends the words of every whole ring that is not in
@@ -39,8 +59,13 @@ struct WordDecoder {
 
 impl WordDecoder {
     fn new(seed: u64) -> Self {
+        Self::with_len(seed, FULL)
+    }
+
+    /// A decoder of `len` coefficients, a multiple of 64.
+    fn with_len(seed: u64, len: usize) -> Self {
         let mut state = seed;
-        let words = (0..FULL / 64)
+        let words = (0..len / 64)
             .map(|word| {
                 state = state
                     .wrapping_mul(6_364_136_223_846_793_005)
@@ -126,16 +151,22 @@ impl SignedBlockDecoder for TableDecoder {
 }
 
 fn tables() -> SubringCoefficientPackingTables<X> {
+    tables_at(RINGS, PER_BLOCK, VARS)
+}
+
+/// Tables for `rings` live rings in blocks of `per_block` under `vars`
+/// variables.
+fn tables_at(rings: usize, per_block: usize, vars: usize) -> SubringCoefficientPackingTables<X> {
     let geometry = SubringCoefficientPackingGeometry::try_new(2, RING, RING / 8).unwrap();
-    let point = (0..VARS)
+    let point = (0..vars)
         .map(|index| X::from_base_fn(|part| B::from_u64((11 + 7 * index + 3 * part) as u64)))
         .collect::<Vec<_>>();
     PreparedSubringCoefficientPackingPoint::new(
         geometry,
         BasisMode::Lagrange,
-        RINGS,
-        PER_BLOCK,
-        VARS,
+        rings,
+        per_block,
+        vars,
         &point,
     )
     .and_then(SubringCoefficientPackingTables::new)
@@ -170,8 +201,13 @@ fn chosen(
 /// What the opening gave before the packed kernel: the same coefficients
 /// from a decoder that lends nothing.
 fn unpacked(values: Vec<i8>, weights: &Weights<'_>) -> Vec<B> {
+    unpacked_at(values, VARS, weights)
+}
+
+/// [`unpacked`] under `vars` variables.
+fn unpacked_at(values: Vec<i8>, vars: usize, weights: &Weights<'_>) -> Vec<B> {
     let len = values.len();
-    let poly = SignedBlockPoly::decoded_i8(Arc::new(TableDecoder(values)), len, VARS).unwrap();
+    let poly = SignedBlockPoly::decoded_i8(Arc::new(TableDecoder(values)), len, vars).unwrap();
     poly.blocks().extrema();
     take_last_stride8_fill();
     let partials = bit_packing_partials::<B, X, RING>(poly.blocks(), weights)
@@ -315,4 +351,118 @@ fn a_declined_first_ring_keeps_the_unpacked_kernel() {
     let (got, served) = chosen(decoder, FULL, &weights);
     assert_eq!(served, None);
     assert_eq!(got, general(&values, &weights));
+}
+
+/// The batch kernel's partials of `sources`, with how often the batch built
+/// the packed kernel's position tables and how many openings that kernel
+/// served.
+fn batch(
+    sources: Vec<SignedBlocks<'_>>,
+    tables: &SubringCoefficientPackingTables<X>,
+) -> (Vec<SubringCoefficientPackingPartials<B>>, (usize, usize)) {
+    let backend = CpuBackend::<B, X>::for_arithmetic_tests();
+    LAST_BATCH.with(Cell::take);
+    let partials =
+        SubringCoefficientPackingBatchKernel::<_, B, X, RING>::coefficient_packing_partials_batch(
+            &backend,
+            None,
+            sources,
+            SubringCoefficientPackingPlan { tables },
+        )
+        .unwrap();
+    let counts = LAST_BATCH.with(Cell::take);
+    (partials, counts.expect("the batch kernel packed a batch"))
+}
+
+/// A batch packs up to 16 polynomials at the same time. Sixteen polynomials
+/// that the packed kernel serves, at its largest width, are packed from one
+/// set of position tables, built once, and each has the partials the
+/// unpacked kernel gives. Each source keeps its own choice: rings it
+/// declines or overrides are decoded, and a batch that also holds sources
+/// the packed kernel does not serve still builds one set.
+#[test]
+fn a_batch_at_the_largest_width_builds_its_position_tables_once() {
+    let tables = tables_at(WIDE_RINGS, WIDE, WIDE_VARS);
+    let geometry = tables.point().geometry();
+    let weights = FusedPackingWeights::new(&tables).unwrap();
+    let decoders = [
+        WordDecoder::with_len(21, WIDE_FULL),
+        WordDecoder {
+            direct: true,
+            declined: vec![5, 4000, WIDE_RINGS - 1],
+            ..WordDecoder::with_len(22, WIDE_FULL)
+        },
+        WordDecoder {
+            overrides: vec![(9 * RING + 1, -1), (WIDE_FULL - RING, 0)],
+            ..WordDecoder::with_len(23, WIDE_FULL)
+        },
+    ];
+    // Each decoder whole, and the first one with its last ring not stored
+    // and the ring before it not stored whole.
+    let short = WIDE_FULL - RING - 5;
+    let cases = [(0, WIDE_FULL), (1, WIDE_FULL), (2, WIDE_FULL), (0, short)];
+    let expected: Vec<Vec<B>> = cases
+        .iter()
+        .map(|&(decoder, len)| unpacked_at(decoders[decoder].values(len), WIDE_VARS, &weights))
+        .collect();
+    assert_eq!(weights.stride8_table_builds_and_reads(), (0, 0));
+    let partials = |coordinates: &[B]| {
+        SubringCoefficientPackingPartials::new(geometry, WIDE_RINGS / WIDE, coordinates.to_vec())
+            .unwrap()
+    };
+    let negated_bits = OnceLock::from((-1i64, 0i64));
+    let source = |case: usize| {
+        let (decoder, len) = cases[case % cases.len()];
+        let mut blocks = SignedBlocks::decoded_i8(&decoders[decoder], len, WIDE_VARS).unwrap();
+        blocks.extrema = Some(&negated_bits);
+        blocks
+    };
+
+    let sources: Vec<_> = (0..PACKING_BATCH_WINDOW).map(source).collect();
+    let (got, counts) = batch(sources, &tables);
+    assert_eq!(counts, (1, PACKING_BATCH_WINDOW));
+    for (index, got) in got.iter().enumerate() {
+        assert_eq!(*got, partials(&expected[index % cases.len()]), "{index}");
+    }
+
+    // The same sixteen among three sources the packed kernel does not
+    // serve: one that declines its first ring, one of zeros and one of
+    // bits. The bits are the first decoder's coefficients negated, so
+    // their partials are the negated partials of that decoder.
+    let first_declined = WordDecoder {
+        declined: vec![0],
+        ..decoders[0].clone()
+    };
+    let zeros = WordDecoder {
+        words: vec![0; WIDE_FULL / 64],
+        ..WordDecoder::default()
+    };
+    let bits = decoders[0].values(WIDE_FULL).iter().map(|v| -v).collect();
+    let bits = SignedBlockPoly::i8(bits, WIDE_VARS).unwrap();
+    assert_eq!(bits.blocks().extrema(), (0, 1));
+    let all_zero = OnceLock::from((0i64, 0i64));
+    let mut others = [&first_declined, &zeros]
+        .map(|decoder| SignedBlocks::decoded_i8(decoder, WIDE_FULL, WIDE_VARS).unwrap());
+    others[0].extrema = Some(&negated_bits);
+    others[1].extrema = Some(&all_zero);
+    let mut sources = vec![others[0]];
+    sources.extend((0..7).map(source));
+    sources.push(others[1]);
+    sources.extend((7..PACKING_BATCH_WINDOW).map(source));
+    sources.push(bits.blocks());
+    let (got, counts) = batch(sources, &tables);
+    assert_eq!(got.len(), PACKING_BATCH_WINDOW + 3);
+    assert_eq!(counts, (1, PACKING_BATCH_WINDOW));
+    let negated: Vec<B> = expected[0].iter().map(|&v| -v).collect();
+    let zero = vec![B::from_u64(0); expected[0].len()];
+    let mut served = (0..PACKING_BATCH_WINDOW).map(|case| &expected[case % cases.len()]);
+    for (index, got) in got.iter().enumerate() {
+        let expected = match index {
+            0 => &expected[0],
+            8 => &zero,
+            18 => &negated,
+            _ => served.next().unwrap(),
+        };
+        assert_eq!(*got, partials(expected), "{index}");
+    }
 }

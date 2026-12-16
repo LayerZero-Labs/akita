@@ -730,6 +730,7 @@ pub fn balanced_ring_decompose_fold_partitioned<F: Field + CanonicalEncoding, co
 
 #[cfg(test)]
 mod tests {
+    use super::super::shifted_accum::routes::{self, Routes};
     use super::*;
     use crate::commitment::SignedBlockDecoder;
     use crate::sources::signed_blocks::{Decoded, I8Slice, SignedBlockDigits};
@@ -844,18 +845,22 @@ mod tests {
         out
     }
 
-    /// Challenges of 31 unit terms: on even blocks at multiples of eight,
-    /// as a challenge of the subring of index eight has them, on odd blocks
-    /// anywhere, both with terms at the first and the last position.
-    fn unit_term_challenges<const D: usize>(count: usize, seed_init: u64) -> Vec<SparseChallenge> {
+    /// Challenges of `terms` unit terms: on even blocks at multiples of
+    /// eight, as a challenge of the subring of index eight has them, on odd
+    /// blocks anywhere, both with terms at the first and the last position.
+    fn unit_term_challenges<const D: usize>(
+        count: usize,
+        terms: usize,
+        seed_init: u64,
+    ) -> Vec<SparseChallenge> {
         let mut seed = seed_init;
         (0..count)
             .map(|block| {
                 let step = if block % 2 == 0 { 8 } else { 1 };
                 let mut slots: Vec<usize> = (1..D / step - 1).collect();
                 let mut positions = vec![0u32, ((D / step - 1) * step) as u32];
-                let mut coeffs = Vec::with_capacity(31);
-                for term in 0..31 {
+                let mut coeffs = Vec::with_capacity(terms);
+                for term in 0..terms {
                     seed = seed
                         .wrapping_mul(6_364_136_223_846_793_005)
                         .wrapping_add(1_442_695_040_888_963_407);
@@ -873,10 +878,39 @@ mod tests {
             .collect()
     }
 
-    /// One-digit base-eight rings under 31 unit terms take the shifted
-    /// kernel's fused path. On AArch64 that path runs the byte fold at
-    /// degrees 512 and 1024: the test counts the folds it ran.
-    fn unit_term_fold_case<const D: usize>() {
+    /// Checks the routes of one fold of one-digit rings that the fused
+    /// kernel serves: every ring is offered to it and none is left to the
+    /// unfused kernel. With the byte fold (AArch64, 31 unit terms at degree
+    /// 512 or 1024) every ring that is not zero takes it, and no ring takes
+    /// it otherwise. When the per-term kernel is forced, no ring reaches
+    /// the shifted kernel.
+    fn assert_fused_routes(
+        routes: Routes,
+        rings: usize,
+        folded: usize,
+        byte_fold: bool,
+        case: &str,
+    ) {
+        let shifted = shifts_windows();
+        let arm = cfg!(target_arch = "aarch64") && shifted;
+        assert_eq!(routes.fused, if shifted { rings } else { 0 }, "{case}");
+        assert_eq!(routes.unfused, 0, "{case}");
+        assert_eq!(routes.unfused_byte_folds, 0, "{case}");
+        let byte_folds = if arm && byte_fold { folded } else { 0 };
+        assert_eq!(routes.fused_byte_folds, byte_folds, "{case}");
+        if arm {
+            assert_eq!(routes.fused_gathers, folded - byte_folds, "{case}");
+        } else {
+            // The vector kernels of an x86-64 build are not counted.
+            assert!(routes.fused_gathers <= folded, "{case}");
+        }
+    }
+
+    /// One-digit base-eight rings under unit terms take the shifted kernel's
+    /// fused path, on one worker and on several. On AArch64 that path runs
+    /// the byte fold under 31 terms, at degrees 512 and 1024, and the window
+    /// gather under 30 or 32. The routes of every fold are checked.
+    fn unit_term_fold_case<const D: usize>(terms: usize) {
         let shape = DigitShape {
             num_digits: 1,
             log_basis: 3,
@@ -899,7 +933,7 @@ mod tests {
                 }
             })
             .collect();
-        let challenges = unit_term_challenges::<D>(num_blocks, 0x5151 ^ (D as u64));
+        let challenges = unit_term_challenges::<D>(num_blocks, terms, 0x5151 ^ (D as u64));
         for (enable_direct_01, overrides) in [
             (true, Vec::new()),
             (false, Vec::new()),
@@ -925,35 +959,92 @@ mod tests {
                 None,
             )
             .unwrap();
-            #[cfg(target_arch = "aarch64")]
-            let folds = super::super::shifted_accum::byte_folds();
-            let got = element_partitioned_decompose_fold::<_, D>(
-                &source,
-                &challenges,
-                std::slice::from_ref(&(0..num_blocks)),
-                positions,
-                shape,
-            )
-            .unwrap()
-            .pop()
-            .unwrap();
-            assert_eq!(got, expected, "degree {D}");
-            // Every ring but the zero one is folded once, unless the
-            // per-term kernel was forced.
-            #[cfg(target_arch = "aarch64")]
-            if super::super::shifted_accum::shifts_windows() {
-                assert!(
-                    super::super::shifted_accum::byte_folds() - folds >= total_rings - 1,
-                    "degree {D}"
-                );
+            for threads in [1, 3] {
+                let (got, routes) = routes::recorded(threads, || {
+                    element_partitioned_decompose_fold::<_, D>(
+                        &source,
+                        &challenges,
+                        std::slice::from_ref(&(0..num_blocks)),
+                        positions,
+                        shape,
+                    )
+                });
+                let case = format!("degree {D}, {terms} terms, {threads} workers");
+                assert_eq!(got.unwrap().pop().unwrap(), expected, "{case}");
+                // Every ring is offered to the fused kernel and every ring
+                // but the zero one is folded.
+                assert_fused_routes(routes, total_rings, total_rings - 1, terms == 31, &case);
             }
         }
     }
 
     #[test]
     fn fused_fold_of_31_unit_terms_matches_reference_at_degrees_512_and_1024() {
-        unit_term_fold_case::<512>();
-        unit_term_fold_case::<1024>();
+        unit_term_fold_case::<512>(31);
+        unit_term_fold_case::<1024>(31);
+    }
+
+    /// One term fewer or more than the byte fold serves.
+    #[test]
+    fn fused_fold_of_30_and_32_unit_terms_matches_reference() {
+        unit_term_fold_case::<512>(30);
+        unit_term_fold_case::<1024>(32);
+    }
+
+    /// Digits of -4 under 31 terms of -1 add 124 to the last coefficient of
+    /// a ring. After 264 blocks the narrow sum of a position holds 32,736
+    /// there, the last such sum inside `i16`, and block 265 must flush it
+    /// first. Both counts match the wide reference, in one window of blocks
+    /// and in windows that end ragged, with every ring on the fused path.
+    #[test]
+    fn narrow_sums_at_the_flush_boundary_match_the_wide_reference() {
+        const D: usize = 512;
+        let shape = DigitShape {
+            num_digits: 1,
+            log_basis: 3,
+        };
+        let positions = 3usize;
+        let challenge = || SparseChallenge {
+            positions: [0, D as u32 - 1]
+                .into_iter()
+                .chain((1..30).map(|term| term * 17))
+                .collect(),
+            coeffs: vec![-1i8; 31].into(),
+        };
+        for num_blocks in [264usize, 265] {
+            let total_rings = num_blocks * positions - 1;
+            let live_len = total_rings * D;
+            let num_vars = live_len.next_power_of_two().trailing_zeros() as usize;
+            let flat = vec![-4i8; live_len];
+            let challenges: Vec<_> = (0..num_blocks).map(|_| challenge()).collect();
+            let expected = reference_fold::<D>(&flat, &challenges, positions);
+            assert_eq!(expected[0][D - 1], 124 * num_blocks as i32);
+            let source = SignedBlockDigits::<F, _, D>::new_with_live_len(
+                I8Slice(&flat),
+                num_vars,
+                live_len,
+                live_len,
+                None,
+                None,
+            )
+            .unwrap();
+            for (tile, window) in [(positions, num_blocks), (2, 32), (1, 7)] {
+                let (got, routes) = routes::recorded(3, || {
+                    element_partitioned_decompose_fold_with_tiling::<_, D>(
+                        &source,
+                        &challenges,
+                        std::slice::from_ref(&(0..num_blocks)),
+                        positions,
+                        shape,
+                        Some(tile),
+                        window,
+                    )
+                });
+                let case = format!("{num_blocks} blocks, tile {tile}, window {window}");
+                assert_eq!(got.unwrap().pop().unwrap(), expected, "{case}");
+                assert_fused_routes(routes, total_rings, total_rings, true, &case);
+            }
+        }
     }
 
     #[test]

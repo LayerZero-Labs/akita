@@ -103,6 +103,14 @@ impl<'a, E: Field> FusedPackingWeights<'a, E> {
     pub(crate) fn values(&self) -> &[E] {
         &self.values
     }
+
+    /// Test hook: how many times the stride-eight packed bit kernel built
+    /// its position tables from these weights, and how many openings it
+    /// served with them.
+    #[cfg(test)]
+    pub(crate) fn stride8_table_builds_and_reads(&self) -> (usize, usize) {
+        self.stride8_tables.builds_and_reads()
+    }
 }
 
 /// Construct canonical partials from an A-ring position source.

@@ -174,8 +174,6 @@ impl ByteFold31 {
             "byte fold used at another ring degree"
         );
         assert!(extended.len() >= 3 * self.degree);
-        #[cfg(test)]
-        BYTE_FOLDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         // SAFETY: `new` detected NEON. `acc` has `degree` lanes and `extended`
         // at least `3 * degree` bytes, both checked above.
         unsafe { self.accumulate_neon(extended, acc) }
@@ -211,15 +209,81 @@ impl ByteFold31 {
     }
 }
 
-/// Byte folds run by this test process so far.
-#[cfg(all(test, target_arch = "aarch64"))]
-static BYTE_FOLDS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// The routes the shifted kernel took, counted per thread for the tests.
+#[cfg(test)]
+pub(crate) mod routes {
+    use std::cell::Cell;
 
-/// Test hook: the byte folds run by this process so far. Other tests of the
-/// process may add to it at any time.
-#[cfg(all(test, target_arch = "aarch64"))]
-pub(super) fn byte_folds() -> usize {
-    BYTE_FOLDS.load(std::sync::atomic::Ordering::Relaxed)
+    /// Calls of the shifted kernel on one thread, or on the workers of one
+    /// pool.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub(crate) struct Routes {
+        /// Rings offered to the fused kernel.
+        pub(crate) fused: usize,
+        /// Rings the fused kernel folded with the byte fold.
+        pub(crate) fused_byte_folds: usize,
+        /// Rings the fused kernel folded with the window gather of a build
+        /// without AVX2.
+        pub(crate) fused_gathers: usize,
+        /// Digit planes folded by the unfused kernel.
+        pub(crate) unfused: usize,
+        /// Of those, the planes folded with the byte fold.
+        pub(crate) unfused_byte_folds: usize,
+    }
+
+    const NONE: Routes = Routes {
+        fused: 0,
+        fused_byte_folds: 0,
+        fused_gathers: 0,
+        unfused: 0,
+        unfused_byte_folds: 0,
+    };
+
+    thread_local! {
+        static ROUTES: Cell<Routes> = const { Cell::new(NONE) };
+    }
+
+    pub(super) fn note(update: impl FnOnce(&mut Routes)) {
+        ROUTES.with(|cell| {
+            let mut routes = cell.get();
+            update(&mut routes);
+            cell.set(routes);
+        });
+    }
+
+    /// The routes counted on this thread since they were last taken.
+    pub(crate) fn take() -> Routes {
+        ROUTES.with(Cell::take)
+    }
+
+    /// Runs `run` and returns its result with the routes it took and no
+    /// others. With the crate's pool, `run` has a pool of `threads` workers
+    /// of its own and the routes are those of its workers; without, it runs
+    /// on the calling thread.
+    pub(crate) fn recorded<R: Send>(threads: usize, run: impl FnOnce() -> R + Send) -> (R, Routes) {
+        #[cfg(feature = "parallel")]
+        {
+            let pool = rayon::ThreadPoolBuilder::new().num_threads(threads);
+            let pool = pool.build().expect("a pool for one test");
+            let result = pool.install(run);
+            let mut routes = NONE;
+            for worker in pool.broadcast(|_| take()) {
+                routes.fused += worker.fused;
+                routes.fused_byte_folds += worker.fused_byte_folds;
+                routes.fused_gathers += worker.fused_gathers;
+                routes.unfused += worker.unfused;
+                routes.unfused_byte_folds += worker.unfused_byte_folds;
+            }
+            (result, routes)
+        }
+        #[cfg(not(feature = "parallel"))]
+        {
+            let _ = threads;
+            take();
+            let result = run();
+            (result, take())
+        }
+    }
 }
 
 /// Whether the shifted kernel is the faster narrow kernel here.
@@ -369,6 +433,8 @@ pub(crate) fn shifted_mul_acc_fused_i8<const D: usize>(
     fill_neg_bits: impl FnOnce(&mut [i8; D]) -> Option<bool>,
     fill_raw: impl FnOnce(&mut [i8; D]) -> bool,
 ) -> bool {
+    #[cfg(test)]
+    routes::note(|routes| routes.fused += 1);
     #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
     {
         let ShiftScratch {
@@ -477,9 +543,13 @@ pub(crate) fn shifted_mul_acc_fused_i8<const D: usize>(
             .as_ref()
             .filter(|_| half.unsigned_abs() <= BYTE_FOLD_DIGIT_BOUND)
         {
+            #[cfg(test)]
+            routes::note(|routes| routes.fused_byte_folds += 1);
             kernel.accumulate(&scratch.i8_plane, acc);
             return true;
         }
+        #[cfg(test)]
+        routes::note(|routes| routes.fused_gathers += 1);
         assert_eq!(
             challenge.words.len(),
             D / GATHER * challenge.words_per_window
@@ -550,6 +620,8 @@ pub(super) fn shifted_mul_acc<const D: usize>(
     scratch: &mut ShiftScratch<D>,
     acc: &mut [i16; D],
 ) {
+    #[cfg(test)]
+    routes::note(|routes| routes.unfused += 1);
     #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
     {
         fill_extended(plane, &mut scratch.i16_plane, i16::from, |x| -i16::from(x));
@@ -582,6 +654,8 @@ pub(super) fn shifted_mul_acc<const D: usize>(
         fill_extended(plane, &mut scratch.i8_plane, |x| x, |x: i8| -x);
         #[cfg(target_arch = "aarch64")]
         if let Some(kernel) = &challenge.byte_fold {
+            #[cfg(test)]
+            routes::note(|routes| routes.unfused_byte_folds += 1);
             kernel.accumulate(&scratch.i8_plane, acc);
             return;
         }
@@ -842,6 +916,8 @@ mod x86_rt {
 #[cfg(test)]
 mod tests {
     use super::super::narrow_accum::{sparse_mul_acc, sparse_mul_acc_i16};
+    #[cfg(target_arch = "aarch64")]
+    use super::routes::Routes;
     use super::*;
 
     fn challenge(seed: u32) -> SparseChallenge {
@@ -1002,7 +1078,10 @@ mod tests {
     /// The byte fold at degree 1024 against the per-term fold, from the
     /// unfused kernel and from both fills of the fused one: terms at
     /// positions 0 and 1023, digits of magnitude up to four, and planes whose
-    /// tail is zero.
+    /// tail is zero. Every call is checked for the route it took. A fused
+    /// call at a half of eight must take the window gather: its digits reach
+    /// -8, and in the first trial the 31 terms add 248 to the last
+    /// coefficient, which the byte fold cannot hold.
     #[cfg(target_arch = "aarch64")]
     #[test]
     fn byte_fold31_at_degree_1024_matches_term_fold_unfused_and_fused() {
@@ -1043,13 +1122,24 @@ mod tests {
             let start: [i16; D] = std::array::from_fn(|_| rng.gen_range(-32000..=32000));
             let table = ShiftedChallenge::new::<D>(&challenge, 4).unwrap();
             assert!(table.byte_fold.is_some());
-            let folds = byte_folds();
+            let fused_byte_fold = Routes {
+                fused: 1,
+                fused_byte_folds: 1,
+                ..Routes::default()
+            };
+            routes::take();
 
             let mut reference = start;
             sparse_mul_acc(&plane, &challenge, &mut reference);
             let mut got = start;
             shifted_mul_acc(&plane, &table, &mut scratch, &mut got);
             assert_eq!(got, reference, "unfused, trial {trial}");
+            let unfused_byte_fold = Routes {
+                unfused: 1,
+                unfused_byte_folds: 1,
+                ..Routes::default()
+            };
+            assert_eq!(routes::take(), unfused_byte_fold, "unfused, trial {trial}");
             got = start;
             let raw = |dst: &mut [i8; D]| {
                 *dst = plane;
@@ -1064,6 +1154,7 @@ mod tests {
                 raw
             ));
             assert_eq!(got, reference, "fused raw plane, trial {trial}");
+            assert_eq!(routes::take(), fused_byte_fold, "raw plane, trial {trial}");
 
             let negated = bits.map(|bit| -bit);
             reference = start;
@@ -1082,22 +1173,40 @@ mod tests {
                 |_| false
             ));
             assert_eq!(got, reference, "fused negated bits, trial {trial}");
-            assert!(byte_folds() >= folds + 3, "trial {trial}");
+            assert_eq!(routes::take(), fused_byte_fold, "bits, trial {trial}");
 
             // A fused call that allows wider digits than the byte fold
-            // serves takes the window gather, with the same sum.
+            // serves takes the window gather.
+            let wide: [i8; D] = std::array::from_fn(|index| match (index < live, trial) {
+                (false, _) => 0,
+                (true, 0) => -8,
+                (true, _) => rng.gen_range(-8..=7),
+            });
             reference = start;
-            sparse_mul_acc(&plane, &challenge, &mut reference);
+            sparse_mul_acc(&wide, &challenge, &mut reference);
+            if trial == 0 {
+                assert_eq!(reference[D - 1], start[D - 1] + 248);
+            }
             got = start;
+            let raw_wide = |dst: &mut [i8; D]| {
+                *dst = wide;
+                true
+            };
             assert!(shifted_mul_acc_fused_i8(
                 &table,
                 &mut scratch,
                 &mut got,
                 8,
                 |_| None,
-                raw
+                raw_wide
             ));
             assert_eq!(got, reference, "fused gather, trial {trial}");
+            let fused_gather = Routes {
+                fused: 1,
+                fused_gathers: 1,
+                ..Routes::default()
+            };
+            assert_eq!(routes::take(), fused_gather, "wide half, trial {trial}");
             assert!(ShiftedChallenge::new::<D>(&challenge, 5)
                 .unwrap()
                 .byte_fold

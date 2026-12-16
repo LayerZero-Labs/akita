@@ -54,6 +54,9 @@ fn position_table(weights: &[Weight; STRIDE]) -> Table {
 #[derive(Default)]
 pub(crate) struct PositionTables {
     cell: OnceLock<Result<Vec<Table>, AkitaError>>,
+    /// How often the tables were built and how often they were asked for.
+    #[cfg(test)]
+    counts: [std::sync::atomic::AtomicUsize; 2],
 }
 
 impl PositionTables {
@@ -69,10 +72,25 @@ impl PositionTables {
         F: Field + CanonicalEncoding,
         E: FpExtEncoding<F>,
     {
+        #[cfg(test)]
+        self.counts[1].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.cell
-            .get_or_init(|| build_tables::<F, E>(weights))
+            .get_or_init(|| {
+                #[cfg(test)]
+                self.counts[0].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                build_tables::<F, E>(weights)
+            })
             .as_deref()
             .map_err(AkitaError::clone)
+    }
+
+    /// Test hook: how many times the tables were built, and how many
+    /// openings asked for them.
+    #[cfg(test)]
+    pub(crate) fn builds_and_reads(&self) -> (usize, usize) {
+        let [builds, reads] = &self.counts;
+        let order = std::sync::atomic::Ordering::Relaxed;
+        (builds.load(order), reads.load(order))
     }
 }
 
@@ -324,6 +342,7 @@ pub(crate) mod tests {
     use akita_types::{PreparedSubringCoefficientPackingPoint, SubringCoefficientPackingTables};
     use rand::{rngs::StdRng, RngCore, SeedableRng};
     use std::cell::Cell;
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
     thread_local! {
         /// The rings of the last opening this kernel served on this thread
@@ -407,6 +426,42 @@ pub(crate) mod tests {
         .unwrap()
     }
 
+    /// A second reference that shares no table with the kernels: every set
+    /// bit adds the product of its position weight and its packing weight to
+    /// the sum of its block and subring index.
+    fn streamed(rings: &Rings, tables: &Tables, width: usize) -> Vec<Base> {
+        let zero = Weight::new(Base::from_u64(0), Base::from_u64(0));
+        let (position, packing) = (tables.position_weights(), tables.packing_weights());
+        let mut blocks = vec![[zero; SUBRING]; rings.len().div_ceil(width)];
+        for (ring, words) in rings.iter().enumerate() {
+            let sums = &mut blocks[ring / width];
+            for bit in (0..RING).filter(|bit| (words[bit >> 6] >> (bit & 63)) & 1 == 1) {
+                sums[bit / STRIDE] += position[ring % width] * packing[bit % STRIDE];
+            }
+        }
+        let mut partials = Vec::with_capacity(blocks.len() * BLOCK_LEN);
+        for sums in &blocks {
+            partials.extend(sums.iter().map(Weight::c0));
+            partials.extend(sums.iter().map(Weight::c1));
+        }
+        partials
+    }
+
+    /// Runs `run` on a pool of `threads` workers of its own when the crate
+    /// has its pool, and on the calling thread otherwise.
+    fn on_workers<R: Send>(threads: usize, run: impl FnOnce() -> R + Send) -> R {
+        #[cfg(feature = "parallel")]
+        {
+            let pool = rayon::ThreadPoolBuilder::new().num_threads(threads);
+            pool.build().unwrap().install(run)
+        }
+        #[cfg(not(feature = "parallel"))]
+        {
+            let _ = threads;
+            run()
+        }
+    }
+
     fn declined() -> AkitaError {
         AkitaError::Internal("a lent ring was read unpacked".into())
     }
@@ -427,6 +482,20 @@ pub(crate) mod tests {
         .unwrap();
         assert_eq!(take_last_fill(), Some((LIVE, 0)));
         assert_eq!(got, reference(&rings, &tables, WIDTH));
+        assert_eq!(got, streamed(&rings, &tables, WIDTH));
+        // A second opening under the same weights reads the tables the
+        // first one built.
+        assert_eq!(weights.stride8_table_builds_and_reads(), (1, 1));
+        let again = bit_coefficient_packing_partials_stride8::<Base, Weight, RING>(
+            &weights,
+            VARS,
+            |ring| rings.get(ring).map(|words| words.as_slice()),
+            |_| Err(declined()),
+        )
+        .expect("the kernel serves this shape")
+        .unwrap();
+        assert_eq!(again, got);
+        assert_eq!(weights.stride8_table_builds_and_reads(), (1, 2));
         let unpacked =
             bit_coefficient_packing_partials::<Base, Weight, RING>(&weights, VARS, |ring| {
                 Ok(unpack(&rings[ring]))
@@ -511,7 +580,15 @@ pub(crate) mod tests {
     #[test]
     fn other_shapes_and_a_declined_first_ring_are_not_served() {
         fn served<const D: usize>(subring: usize, live: usize, first_lent: bool) -> bool {
-            let tables = tables::<D>(subring, live, WIDTH, 1);
+            served_at::<D>(subring, live, WIDTH, first_lent)
+        }
+        fn served_at<const D: usize>(
+            subring: usize,
+            live: usize,
+            width: usize,
+            first_lent: bool,
+        ) -> bool {
+            let tables = tables::<D>(subring, live, width, 1);
             let weights = FusedPackingWeights::new(&tables).unwrap();
             let words = [0u64; RING_WORDS];
             take_last_fill();
@@ -522,6 +599,9 @@ pub(crate) mod tests {
                 |_| Err(declined()),
             );
             assert_eq!(got.is_some(), take_last_fill().is_some());
+            // An opening that is not served builds no tables.
+            let count = usize::from(got.is_some());
+            assert_eq!(weights.stride8_table_builds_and_reads(), (count, count));
             got.is_some()
         }
         assert_eq!(vars::<RING>(LIVE), VARS);
@@ -535,6 +615,63 @@ pub(crate) mod tests {
         assert!(!served::<RING>(64, LIVE, true));
         // Ring degree 512 at an embedding stride of eight.
         assert!(!served::<512>(64, LIVE, true));
+        // Exactly eight blocks at the largest width, and at twice that width.
+        assert!(served_at::<RING>(SUBRING, 8 * MAX_WIDTH, MAX_WIDTH, true));
+        assert!(!served_at::<RING>(
+            SUBRING,
+            16 * MAX_WIDTH,
+            2 * MAX_WIDTH,
+            true
+        ));
+    }
+
+    /// Widths one, two and the largest, at exactly eight blocks and with a
+    /// short ninth block, on one worker and on several. The source lends its
+    /// first ring to the probe and never again, and declines its last ring:
+    /// both are read unpacked and the partials are the streamed sums.
+    #[test]
+    fn widths_one_two_and_the_largest_match_the_streamed_sums() {
+        for (width, live) in [
+            (1, 8),
+            (1, 9),
+            (2, 16),
+            (2, 17),
+            (MAX_WIDTH, 8 * MAX_WIDTH),
+            (MAX_WIDTH, 8 * MAX_WIDTH + 3),
+        ] {
+            let tables = tables::<RING>(SUBRING, live, width, 0x5781_0250 + live as u64);
+            let rings = rings(live, 23);
+            let expected = streamed(&rings, &tables, width);
+            for threads in [1, 4] {
+                let weights = FusedPackingWeights::new(&tables).unwrap();
+                let (probes, decoded) = (AtomicUsize::new(0), AtomicUsize::new(0));
+                let got = on_workers(threads, || {
+                    bit_coefficient_packing_partials_stride8::<Base, Weight, RING>(
+                        &weights,
+                        vars::<RING>(live),
+                        |ring| {
+                            let lent = match ring {
+                                0 => probes.fetch_add(1, Relaxed) == 0,
+                                last => last != live - 1,
+                            };
+                            lent.then(|| rings[ring].as_slice())
+                        },
+                        |ring| {
+                            assert!(ring == 0 || ring == live - 1);
+                            decoded.fetch_add(1, Relaxed);
+                            Ok(unpack(&rings[ring]))
+                        },
+                    )
+                })
+                .expect("the kernel serves this shape")
+                .unwrap();
+                let case = format!("width {width}, {live} rings, {threads} workers");
+                assert_eq!(got, expected, "{case}");
+                assert_eq!(probes.load(Relaxed), 2, "{case}");
+                assert_eq!(decoded.load(Relaxed), 2, "{case}");
+                assert_eq!(weights.stride8_table_builds_and_reads(), (1, 1), "{case}");
+            }
+        }
     }
 
     /// The largest width adds 2048 entries to one sum. With every piece of

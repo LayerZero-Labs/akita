@@ -476,6 +476,8 @@ where
                 partials.push(polynomial?);
             }
         }
+        #[cfg(test)]
+        packed_bit_tests::record_batch(fused_weights.stride8_table_builds_and_reads());
         Ok(partials)
     }
 }
