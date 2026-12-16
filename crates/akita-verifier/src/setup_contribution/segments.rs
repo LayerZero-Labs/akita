@@ -53,7 +53,14 @@ pub(super) fn scan_partition<E: Field>(
             ratio: group.b_ratio(),
         },
         PackedALayout {
-            cols: group.z_cols(),
+            // The A rows of a small-modulus group are not in the shared
+            // matrix; `DirectScan::evaluate_direct` scans them in the group's
+            // own matrix, or refuses the plan when that scan is not built.
+            cols: if group.small_modulus().is_some() {
+                0
+            } else {
+                group.z_cols()
+            },
             row_weights: group.a_row_weights(),
             ratio: group.a_ratio(),
         },

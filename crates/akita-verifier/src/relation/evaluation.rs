@@ -26,6 +26,8 @@ use akita_types::{
 };
 use jolt_field::{CanonicalEncoding, ExtField, Field, MulBaseUnreduced, Ring};
 
+mod integer_quotient_tail;
+
 impl<E: Field> RelationMatrixEvaluator<E> {
     /// Evaluate the canonical relation weights directly in the flattened
     /// opening domain, without materializing its padded Boolean suffix.
@@ -71,6 +73,8 @@ impl<E: Field> RelationMatrixEvaluator<E> {
                 "reduced relation evaluation has no deferred setup contribution".into(),
             ));
         };
+        // A deferred setup claim speaks of the shared matrix only.
+        integer_quotient_tail::refuse_small_modulus_groups(self)?;
         let (relation, plan) = {
             let _span =
                 tracing::info_span!("relation_coefficient_functional_preparation").entered();
@@ -101,6 +105,8 @@ impl<E: Field> RelationMatrixEvaluator<E> {
         E: FpExtEncoding<F> + Ring + ExtField<F> + MulBaseUnreduced<F>,
     {
         use akita_types::setup_claims::SetupQuery;
+        // An external resolver speaks of the shared matrix only.
+        integer_quotient_tail::refuse_small_modulus_groups(self)?;
         match &self.groups {
             PreparedRelationGroups::QuotientLift(groups) => {
                 let (relation, plan) = QuotientRelation::prepare::<F>(self, groups, point, alpha)?;
@@ -347,6 +353,9 @@ impl<'a, E: Field> PreparedDirectRelation<'a, E> {
                 Ok(Self::Quotient { relation, scan })
             }
             PreparedRelationGroups::ReducedEvaluation(groups) => {
+                // Reduced evaluation has no lifted inner rows to carry the
+                // integer quotient of a small-modulus group.
+                integer_quotient_tail::refuse_small_modulus_groups(evaluator)?;
                 let (relation, plan) =
                     ReducedRelation::prepare::<F>(evaluator, groups, point, alpha)?;
                 let scan = {
@@ -495,6 +504,11 @@ where
         }
         evaluation -= row_evaluation * row_weight * denominator;
     }
+    evaluation += integer_quotient_tail::evaluate_integer_quotient_rows::<F, E>(
+        evaluator,
+        prepared_point,
+        row_families,
+    )?;
     Ok(evaluation)
 }
 

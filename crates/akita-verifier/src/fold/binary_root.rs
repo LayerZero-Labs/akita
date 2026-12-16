@@ -92,6 +92,15 @@ where
         Some(_) => return Err(AkitaError::InvalidProof),
         None => None,
     };
+    // This replay evaluates the rows of the ordinary group over the field
+    // only: it has no integer quotient term and no scan of a small-prime
+    // matrix. A group that commits modulo a small prime is refused before
+    // anything is absorbed or drawn.
+    if ordinary_profile.is_some_and(|profile| profile.small_modulus_matrix_key().is_some()) {
+        return Err(AkitaError::InvalidSetup(
+            "a binary root does not admit a small-modulus group".into(),
+        ));
+    }
     let next = schedule.recursive_folds.first().ok_or_else(|| {
         AkitaError::InvalidSetup("binary root requires an ordinary successor fold".into())
     })?;

@@ -607,3 +607,656 @@ fn reduced_fused_scan_matches_independent_oracle_over_extension_field() {
         )
     );
 }
+
+#[test]
+fn direct_scan_with_small_modulus_matches_full_setup_on_trimmed_shared_matrix() {
+    use akita_params::sis::{SmallCommitPrime, SmallModulusMatrixKey};
+
+    let role_dims = CommitmentRingDims {
+        inner: 128,
+        outer: 64,
+        opening: 64,
+    };
+    let sm_key = SmallModulusMatrixKey {
+        prime: SmallCommitPrime::try_new(8_404_993).expect("prime"),
+        ring_dimension: role_dims.d_a(),
+        rows: 4,
+        cols: 16,
+    };
+    // Group 0 has a small-modulus A matrix of 4 * 16 * 128 = 8,192 field elements,
+    // strictly larger than B (2 * 3 * 64 = 384) and D (2 * 4 * 64 = 512).
+    let (mut g0, w0) = test_group_plan(
+        0..2,
+        3,
+        16,
+        4,
+        2,
+        vec![test_scalar(2), test_scalar(3)],
+        vec![test_scalar(5), test_scalar(7), test_scalar(11)],
+        (0..16).map(|i| test_scalar(13 + i as u128)).collect(),
+        vec![
+            test_scalar(31),
+            test_scalar(37),
+            test_scalar(41),
+            test_scalar(43),
+        ],
+        vec![test_scalar(47), test_scalar(53)],
+    );
+    g0.set_small_modulus_for_test(Some(sm_key));
+    let (g1, w1) = test_group_plan(
+        2..4,
+        2,
+        2,
+        1,
+        1,
+        vec![test_scalar(59), test_scalar(61)],
+        vec![test_scalar(67), test_scalar(71)],
+        vec![test_scalar(73), test_scalar(79)],
+        vec![test_scalar(83)],
+        vec![test_scalar(89)],
+    );
+
+    let scan = finalize_test_plan(2, 4, vec![(g0, w0), (g1, w1)], role_dims);
+    let sm_fields = sm_key.rows * sm_key.cols * sm_key.ring_dimension;
+    // Shared plan projection geometry stays unchanged for Stage 3 callers.
+    assert_eq!(
+        scan.plan().projection_geometry().natural_field_len(),
+        sm_fields
+    );
+    let trimmed_fields = scan
+        .shared_required_field_len()
+        .expect("verifier shared direct required len");
+    assert_eq!(trimmed_fields, 2 * 4 * role_dims.d_d());
+    assert!(trimmed_fields < sm_fields);
+
+    let seed = akita_types::AkitaSetupSeed::shake256_paged_v1([0x42; 32]);
+    let full_shared = akita_types::derive_public_matrix_prefix::<F>(sm_fields, &seed);
+    let trimmed_shared = akita_types::derive_public_matrix_prefix::<F>(trimmed_fields, &seed);
+    assert_eq!(
+        trimmed_shared.as_field_slice(),
+        &full_shared.as_field_slice()[..trimmed_fields]
+    );
+
+    let full_setup = AkitaExpandedSetup::from_trusted_seed_derived_parts_unchecked(
+        AkitaSetupDescriptor {
+            max_num_vars: 0,
+            max_num_batched_polys: 2,
+            num_field_elements: sm_fields,
+            setup_seed: seed.clone(),
+        },
+        full_shared,
+    )
+    .with_small_modulus_matrices(&[sm_key])
+    .expect("full small-modulus setup");
+    let trimmed_setup = AkitaExpandedSetup::from_trusted_seed_derived_parts_unchecked(
+        AkitaSetupDescriptor {
+            max_num_vars: 0,
+            max_num_batched_polys: 2,
+            num_field_elements: trimmed_fields,
+            setup_seed: seed.clone(),
+        },
+        trimmed_shared,
+    )
+    .with_centered_small_modulus_matrices(&[sm_key])
+    .expect("trimmed small-modulus setup");
+
+    let expected = scan
+        .evaluate_direct_stored_reference::<F>(&full_setup)
+        .expect("stored reference scan");
+    let got = scan
+        .evaluate_direct::<F>(&trimmed_setup)
+        .expect("trimmed scan");
+    assert_eq!(got, expected);
+
+    // One ring shorter than the trimmed live prefix must still be refused.
+    let short_fields = trimmed_fields - role_dims.d_d();
+    let short_setup = AkitaExpandedSetup::from_trusted_seed_derived_parts_unchecked(
+        AkitaSetupDescriptor {
+            max_num_vars: 0,
+            max_num_batched_polys: 2,
+            num_field_elements: short_fields,
+            setup_seed: seed.clone(),
+        },
+        akita_types::derive_public_matrix_prefix::<F>(short_fields, &seed),
+    )
+    .with_centered_small_modulus_matrices(&[sm_key])
+    .expect("short setup");
+    assert!(matches!(
+        scan.evaluate_direct::<F>(&short_setup),
+        Err(AkitaError::InvalidSetup(_))
+    ));
+}
+
+#[test]
+fn streaming_shared_tail_and_small_modulus_scan_matches_materialized() {
+    use akita_params::sis::{SmallCommitPrime, SmallModulusMatrixKey};
+
+    // Use a multi-page D footprint (> 3 * 4096 = 12,288 field elements) so
+    // streaming exercises non-page-aligned head, SIMD multi-page batches, and
+    // partial tail pages alongside a streaming small-modulus matrix.
+    let role_dims = CommitmentRingDims {
+        inner: 128,
+        outer: 64,
+        opening: 64,
+    };
+    // 2 * 220 * 64 = 28,160 field elements (~6.875 SHAKE256 pages).
+    let d_rows = 2;
+    let d_cols = 220;
+    let sm_key = SmallModulusMatrixKey {
+        prime: SmallCommitPrime::try_new(8_404_993).expect("prime"),
+        ring_dimension: role_dims.d_a(),
+        rows: 2,
+        cols: 70, // 2 * 70 * 128 = 17,920 field elements (> 4 pages)
+    };
+    let (mut g0, w0) = test_group_plan(
+        0..150,
+        40,
+        70,
+        2,
+        2,
+        (0..150).map(|i| test_scalar(3 + i as u128)).collect(),
+        (0..40).map(|i| test_scalar(201 + i as u128)).collect(),
+        (0..70).map(|i| test_scalar(301 + i as u128)).collect(),
+        vec![test_scalar(401), test_scalar(403)],
+        vec![test_scalar(409), test_scalar(419)],
+    );
+    g0.set_small_modulus_for_test(Some(sm_key));
+    let (g1, w1) = test_group_plan(
+        150..d_cols,
+        20,
+        10,
+        1,
+        1,
+        (0..(d_cols - 150))
+            .map(|i| test_scalar(501 + i as u128))
+            .collect(),
+        (0..20).map(|i| test_scalar(601 + i as u128)).collect(),
+        (0..10).map(|i| test_scalar(701 + i as u128)).collect(),
+        vec![test_scalar(809)],
+        vec![test_scalar(811)],
+    );
+
+    let multi_scan = finalize_test_plan(d_rows, d_cols, vec![(g0, w0), (g1, w1)], role_dims);
+    let total_fields = multi_scan.plan().projection_geometry().natural_field_len();
+    assert_eq!(total_fields, d_rows * d_cols * role_dims.d_d());
+
+    let seed = akita_types::AkitaSetupSeed::shake256_paged_v1([0x77; 32]);
+    let full_shared = akita_types::derive_public_matrix_prefix::<F>(total_fields, &seed);
+    let materialized = AkitaExpandedSetup::from_trusted_seed_derived_parts_unchecked(
+        AkitaSetupDescriptor {
+            max_num_vars: 0,
+            max_num_batched_polys: 2,
+            num_field_elements: total_fields,
+            setup_seed: seed.clone(),
+        },
+        full_shared.clone(),
+    )
+    .with_small_modulus_matrices(&[sm_key])
+    .expect("materialized full setup");
+    let expected = multi_scan
+        .evaluate_direct_stored_reference::<F>(&materialized)
+        .expect("stored reference scan");
+
+    // Test both page-aligned (4096) and non-page-aligned (64, 4160, 8256)
+    // materialized prefix splits.
+    for prefix_fields in [64usize, 4096, 4160, 8256] {
+        let prefix_shared =
+            FlatMatrix::from_flat_data(full_shared.as_field_slice()[..prefix_fields].to_vec());
+        let streaming = AkitaExpandedSetup::from_trusted_seed_derived_prefix_streaming_unchecked(
+            AkitaSetupDescriptor {
+                max_num_vars: 0,
+                max_num_batched_polys: 2,
+                num_field_elements: total_fields,
+                setup_seed: seed.clone(),
+            },
+            prefix_shared,
+        )
+        .expect("streaming setup")
+        .with_streaming_small_modulus_matrices(&[sm_key])
+        .expect("streaming small-modulus");
+        assert!(streaming.is_streaming_shared());
+        assert_eq!(streaming.shared_matrix_capacity(), total_fields);
+        let got = multi_scan
+            .evaluate_direct::<F>(&streaming)
+            .expect("streaming scan");
+        assert_eq!(got, expected, "prefix_fields={prefix_fields}");
+    }
+
+    // Streaming setup whose logical capacity is shorter than `total_fields` must be refused.
+    let short_streaming = AkitaExpandedSetup::from_trusted_seed_derived_prefix_streaming_unchecked(
+        AkitaSetupDescriptor {
+            max_num_vars: 0,
+            max_num_batched_polys: 2,
+            num_field_elements: total_fields - role_dims.d_d(),
+            setup_seed: seed.clone(),
+        },
+        FlatMatrix::from_flat_data(full_shared.as_field_slice()[..4096].to_vec()),
+    )
+    .expect("short streaming setup")
+    .with_streaming_small_modulus_matrices(&[sm_key])
+    .expect("short streaming small-modulus");
+    assert!(matches!(
+        multi_scan.evaluate_direct::<F>(&short_streaming),
+        Err(AkitaError::InvalidSetup(_))
+    ));
+}
+
+#[test]
+fn fused_scan_refuses_segment_or_partition_exceeding_required_footprint() {
+    let role_dims = CommitmentRingDims {
+        inner: 64,
+        outer: 64,
+        opening: 64,
+    };
+    let (g0, w0) = test_group_plan(
+        0..2,
+        2,
+        2,
+        1,
+        1,
+        vec![test_scalar(2), test_scalar(3)],
+        vec![test_scalar(5), test_scalar(7)],
+        vec![test_scalar(11), test_scalar(13)],
+        vec![test_scalar(17)],
+        vec![test_scalar(19)],
+    );
+    let (g1, w1) = test_group_plan(
+        2..4,
+        2,
+        2,
+        1,
+        1,
+        vec![test_scalar(23), test_scalar(29)],
+        vec![test_scalar(31), test_scalar(37)],
+        vec![test_scalar(41), test_scalar(43)],
+        vec![test_scalar(47)],
+        vec![test_scalar(53)],
+    );
+
+    let mut scan = finalize_test_plan(2, 4, vec![(g0, w0), (g1, w1)], role_dims);
+    let required_fields = scan.shared_required_field_len().expect("shared len");
+    let required_rings = required_fields / role_dims.d_d();
+    let seed = akita_types::AkitaSetupSeed::shake256_paged_v1([0x55; 32]);
+    let shared = akita_types::derive_public_matrix_prefix::<F>(required_fields, &seed);
+    let materialized = AkitaExpandedSetup::from_trusted_seed_derived_parts_unchecked(
+        AkitaSetupDescriptor {
+            max_num_vars: 0,
+            max_num_batched_polys: 2,
+            num_field_elements: required_fields,
+            setup_seed: seed.clone(),
+        },
+        shared.clone(),
+    );
+    let streaming = AkitaExpandedSetup::from_trusted_seed_derived_prefix_streaming_unchecked(
+        AkitaSetupDescriptor {
+            max_num_vars: 0,
+            max_num_batched_polys: 2,
+            num_field_elements: required_fields,
+            setup_seed: seed,
+        },
+        FlatMatrix::from_flat_data(shared.as_field_slice()[..role_dims.d_d()].to_vec()),
+    )
+    .expect("streaming setup");
+
+    // Control: valid segments evaluate identically on materialized and streaming setups.
+    let ok_mat = scan.evaluate_direct::<F>(&materialized).expect("valid mat");
+    let ok_str = scan.evaluate_direct::<F>(&streaming).expect("valid str");
+    assert_eq!(ok_mat, ok_str);
+
+    // Extending a segment past `required_rings` must return `InvalidSetup`, never clip.
+    let saved_hi = scan.partitions[0]
+        .segments
+        .last()
+        .expect("at least one segment")
+        .hi;
+    scan.partitions[0].segments.last_mut().expect("segment").hi = required_rings + 1;
+    assert!(matches!(
+        scan.evaluate_direct::<F>(&materialized),
+        Err(AkitaError::InvalidSetup(_))
+    ));
+    assert!(matches!(
+        scan.evaluate_direct::<F>(&streaming),
+        Err(AkitaError::InvalidSetup(_))
+    ));
+    scan.partitions[0].segments.last_mut().expect("segment").hi = saved_hi;
+
+    // A partition declaring `required > shared_direct_required_rings` must also be refused.
+    scan.partitions[0].required = required_rings + 1;
+    assert!(matches!(
+        scan.evaluate_direct::<F>(&materialized),
+        Err(AkitaError::InvalidSetup(_))
+    ));
+    assert!(matches!(
+        scan.evaluate_direct::<F>(&streaming),
+        Err(AkitaError::InvalidSetup(_))
+    ));
+}
+
+#[test]
+fn synthetic_256_and_1024_shapes_match_stored_reference() {
+    use akita_params::sis::{SmallCommitPrime, SmallModulusMatrixKey};
+
+    // Synthetic two-group shape (not a stored catalog artifact): two field
+    // groups exercising the streaming tail against the independent serial
+    // reference.
+    let dims_256 = CommitmentRingDims {
+        inner: 128,
+        outer: 64,
+        opening: 64,
+    };
+    let d_rows_256 = 2usize;
+    let d_cols_256 = 4096usize; // 2 * 4096 * 64 = 524,288 field elements (128 pages)
+    let (g0_256, w0_256) = test_group_plan(
+        0..3072,
+        128,
+        256,
+        4,
+        2,
+        (0..3072).map(|i| test_scalar(3 + i as u128)).collect(),
+        (0..128).map(|i| test_scalar(5001 + i as u128)).collect(),
+        (0..256).map(|i| test_scalar(6001 + i as u128)).collect(),
+        (0..4).map(|i| test_scalar(7001 + i as u128)).collect(),
+        (0..2).map(|i| test_scalar(7101 + i as u128)).collect(),
+    );
+    let (g1_256, w1_256) = test_group_plan(
+        3072..d_cols_256,
+        32,
+        32,
+        2,
+        1,
+        (0..(d_cols_256 - 3072))
+            .map(|i| test_scalar(8001 + i as u128))
+            .collect(),
+        (0..32).map(|i| test_scalar(9501 + i as u128)).collect(),
+        (0..32).map(|i| test_scalar(9601 + i as u128)).collect(),
+        (0..2).map(|i| test_scalar(9701 + i as u128)).collect(),
+        vec![test_scalar(9801)],
+    );
+    let scan_256 = finalize_test_plan(
+        d_rows_256,
+        d_cols_256,
+        vec![(g0_256, w0_256), (g1_256, w1_256)],
+        dims_256,
+    );
+    let fields_256 = scan_256.shared_required_field_len().expect("256 len");
+    assert_eq!(
+        fields_256,
+        scan_256.plan().projection_geometry().natural_field_len()
+    );
+    let seed_256 = akita_types::AkitaSetupSeed::shake256_paged_v1([0x25; 32]);
+    let full_shared_256 = akita_types::derive_public_matrix_prefix::<F>(fields_256, &seed_256);
+    let old_setup_256 = AkitaExpandedSetup::from_trusted_seed_derived_parts_unchecked(
+        AkitaSetupDescriptor {
+            max_num_vars: 25,
+            max_num_batched_polys: 2,
+            num_field_elements: fields_256,
+            setup_seed: seed_256.clone(),
+        },
+        full_shared_256.clone(),
+    );
+    let ref_256 = scan_256
+        .evaluate_direct_stored_reference::<F>(&old_setup_256)
+        .expect("256 stored reference");
+    let prefix_256 = 65_536usize; // 16 pages materialized, 112 pages streamed
+    let stream_setup_256 =
+        AkitaExpandedSetup::from_trusted_seed_derived_prefix_streaming_unchecked(
+            AkitaSetupDescriptor {
+                max_num_vars: 25,
+                max_num_batched_polys: 2,
+                num_field_elements: fields_256,
+                setup_seed: seed_256,
+            },
+            FlatMatrix::from_flat_data(full_shared_256.as_field_slice()[..prefix_256].to_vec()),
+        )
+        .expect("256 streaming setup");
+    assert_eq!(
+        scan_256
+            .evaluate_direct::<F>(&stream_setup_256)
+            .expect("256 streaming scan"),
+        ref_256
+    );
+
+    // Mixed shape: small-modulus G (q=8,404,993, d=512, 4x1024 = 2,097,152 elems)
+    // plus field V; verifier shared-matrix trim cuts 2,097,152 -> 1,179,648 (-224 pages).
+    let dims_1024 = CommitmentRingDims {
+        inner: 512,
+        outer: 64,
+        opening: 64,
+    };
+    let sm_key_1024 = SmallModulusMatrixKey {
+        prime: SmallCommitPrime::try_new(8_404_993).expect("prime"),
+        ring_dimension: 512,
+        rows: 4,
+        cols: 1024,
+    };
+    let d_rows_1024 = 2usize;
+    let d_cols_1024 = 9216usize; // 2 * 9216 * 64 = 1,179,648 field elements (288 pages)
+    let (mut g0_1024, w0_1024) = test_group_plan(
+        0..8192,
+        128,
+        1024,
+        4,
+        2,
+        (0..8192).map(|i| test_scalar(11 + i as u128)).collect(),
+        (0..128).map(|i| test_scalar(20_001 + i as u128)).collect(),
+        (0..1024).map(|i| test_scalar(21_001 + i as u128)).collect(),
+        (0..4).map(|i| test_scalar(23_001 + i as u128)).collect(),
+        (0..2).map(|i| test_scalar(23_101 + i as u128)).collect(),
+    );
+    g0_1024.set_small_modulus_for_test(Some(sm_key_1024));
+    let (g1_1024, w1_1024) = test_group_plan(
+        8192..d_cols_1024,
+        64,
+        128,
+        2,
+        1,
+        (0..(d_cols_1024 - 8192))
+            .map(|i| test_scalar(30_001 + i as u128))
+            .collect(),
+        (0..64).map(|i| test_scalar(35_001 + i as u128)).collect(),
+        (0..128).map(|i| test_scalar(36_001 + i as u128)).collect(),
+        (0..2).map(|i| test_scalar(37_001 + i as u128)).collect(),
+        vec![test_scalar(38_001)],
+    );
+    let scan_1024 = finalize_test_plan(
+        d_rows_1024,
+        d_cols_1024,
+        vec![(g0_1024, w0_1024), (g1_1024, w1_1024)],
+        dims_1024,
+    );
+    let untrimmed_1024 = scan_1024.plan().projection_geometry().natural_field_len();
+    let trimmed_1024 = scan_1024.shared_required_field_len().expect("1024 len");
+    assert_eq!(untrimmed_1024, 2_097_152);
+    assert_eq!(trimmed_1024, 1_179_648);
+
+    let seed_1024 = akita_types::AkitaSetupSeed::shake256_paged_v1([0x10; 32]);
+    let full_shared_1024 =
+        akita_types::derive_public_matrix_prefix::<F>(untrimmed_1024, &seed_1024);
+    let old_setup_1024 = AkitaExpandedSetup::from_trusted_seed_derived_parts_unchecked(
+        AkitaSetupDescriptor {
+            max_num_vars: 27,
+            max_num_batched_polys: 2,
+            num_field_elements: untrimmed_1024,
+            setup_seed: seed_1024.clone(),
+        },
+        full_shared_1024.clone(),
+    )
+    .with_small_modulus_matrices(&[sm_key_1024])
+    .expect("1024 full stored setup");
+    let ref_1024 = scan_1024
+        .evaluate_direct_stored_reference::<F>(&old_setup_1024)
+        .expect("1024 stored reference");
+
+    let trimmed_setup_1024 = AkitaExpandedSetup::from_trusted_seed_derived_parts_unchecked(
+        AkitaSetupDescriptor {
+            max_num_vars: 27,
+            max_num_batched_polys: 2,
+            num_field_elements: trimmed_1024,
+            setup_seed: seed_1024.clone(),
+        },
+        FlatMatrix::from_flat_data(full_shared_1024.as_field_slice()[..trimmed_1024].to_vec()),
+    )
+    .with_centered_small_modulus_matrices(&[sm_key_1024])
+    .expect("1024 trimmed centered setup");
+    assert_eq!(
+        scan_1024
+            .evaluate_direct::<F>(&trimmed_setup_1024)
+            .expect("1024 trimmed centered scan"),
+        ref_1024
+    );
+
+    let prefix_1024 = 262_144usize; // 64 pages materialized, 224 pages streamed
+    let stream_setup_1024 =
+        AkitaExpandedSetup::from_trusted_seed_derived_prefix_streaming_unchecked(
+            AkitaSetupDescriptor {
+                max_num_vars: 27,
+                max_num_batched_polys: 2,
+                num_field_elements: trimmed_1024,
+                setup_seed: seed_1024,
+            },
+            FlatMatrix::from_flat_data(full_shared_1024.as_field_slice()[..prefix_1024].to_vec()),
+        )
+        .expect("1024 streaming setup")
+        .with_streaming_small_modulus_matrices(&[sm_key_1024])
+        .expect("1024 streaming small-modulus");
+    assert_eq!(
+        scan_1024
+            .evaluate_direct::<F>(&stream_setup_1024)
+            .expect("1024 streaming scan"),
+        ref_1024
+    );
+}
+
+#[test]
+fn single_group_streaming_matches_stored_reference_and_refuses_oob_segment() {
+    use akita_params::sis::{SmallCommitPrime, SmallModulusMatrixKey};
+
+    let role_dims = CommitmentRingDims {
+        inner: 128,
+        outer: 64,
+        opening: 64,
+    };
+    let d_rows = 2usize;
+    let d_cols = 200usize; // 2 * 200 * 64 = 25,600 field elements (> 6 pages)
+    let (g0, w0) = test_group_plan(
+        0..d_cols,
+        32,
+        40,
+        2,
+        2,
+        (0..d_cols).map(|i| test_scalar(3 + i as u128)).collect(),
+        (0..32).map(|i| test_scalar(1_001 + i as u128)).collect(),
+        (0..40).map(|i| test_scalar(2_001 + i as u128)).collect(),
+        (0..2).map(|i| test_scalar(3_001 + i as u128)).collect(),
+        (0..2).map(|i| test_scalar(3_101 + i as u128)).collect(),
+    );
+    let mut scan = finalize_test_plan(d_rows, d_cols, vec![(g0, w0)], role_dims);
+    let required_fields = scan.shared_required_field_len().expect("shared len");
+    let required_rings = required_fields / role_dims.d_d();
+    assert_eq!(
+        required_fields,
+        scan.plan().projection_geometry().natural_field_len()
+    );
+    let seed = akita_types::AkitaSetupSeed::shake256_paged_v1([0x71; 32]);
+    let full_shared = akita_types::derive_public_matrix_prefix::<F>(required_fields, &seed);
+    let full_setup = AkitaExpandedSetup::from_trusted_seed_derived_parts_unchecked(
+        AkitaSetupDescriptor {
+            max_num_vars: 12,
+            max_num_batched_polys: 1,
+            num_field_elements: required_fields,
+            setup_seed: seed.clone(),
+        },
+        full_shared.clone(),
+    );
+    let ref_eval = scan
+        .evaluate_direct_stored_reference::<F>(&full_setup)
+        .expect("single-group stored reference");
+
+    let prefix_fields = 4_096usize; // 1 page materialized, rest streamed
+    let stream_setup = AkitaExpandedSetup::from_trusted_seed_derived_prefix_streaming_unchecked(
+        AkitaSetupDescriptor {
+            max_num_vars: 12,
+            max_num_batched_polys: 1,
+            num_field_elements: required_fields,
+            setup_seed: seed.clone(),
+        },
+        FlatMatrix::from_flat_data(full_shared.as_field_slice()[..prefix_fields].to_vec()),
+    )
+    .expect("single-group streaming setup");
+    assert_eq!(
+        scan.evaluate_direct::<F>(&stream_setup)
+            .expect("single-group streaming scan"),
+        ref_eval
+    );
+
+    // Out-of-range segment must be refused on single-group materialized and streaming paths.
+    let saved_hi = scan.partitions[0].segments.last().expect("segment").hi;
+    scan.partitions[0].segments.last_mut().expect("segment").hi = required_rings + 1;
+    assert!(matches!(
+        scan.evaluate_direct::<F>(&full_setup),
+        Err(AkitaError::InvalidSetup(_))
+    ));
+    assert!(matches!(
+        scan.evaluate_direct::<F>(&stream_setup),
+        Err(AkitaError::InvalidSetup(_))
+    ));
+    scan.partitions[0].segments.last_mut().expect("segment").hi = saved_hi;
+
+    // Single-group small-modulus streaming setup must also match the stored reference.
+    let sm_key = SmallModulusMatrixKey {
+        prime: SmallCommitPrime::try_new(8_404_993).expect("prime"),
+        ring_dimension: role_dims.d_a(),
+        rows: 2,
+        cols: 64,
+    };
+    let (mut g0_sm, w0_sm) = test_group_plan(
+        0..100,
+        16,
+        64,
+        2,
+        2,
+        (0..100).map(|i| test_scalar(5 + i as u128)).collect(),
+        (0..16).map(|i| test_scalar(4_001 + i as u128)).collect(),
+        (0..64).map(|i| test_scalar(5_001 + i as u128)).collect(),
+        (0..2).map(|i| test_scalar(6_001 + i as u128)).collect(),
+        (0..2).map(|i| test_scalar(6_101 + i as u128)).collect(),
+    );
+    g0_sm.set_small_modulus_for_test(Some(sm_key));
+    let sm_scan = finalize_test_plan(2, 100, vec![(g0_sm, w0_sm)], role_dims);
+    let untrimmed_sm = sm_scan.plan().projection_geometry().natural_field_len();
+    let trimmed_sm = sm_scan.shared_required_field_len().expect("trimmed sm len");
+    assert!(trimmed_sm < untrimmed_sm);
+    let full_shared_sm = akita_types::derive_public_matrix_prefix::<F>(untrimmed_sm, &seed);
+    let full_sm_setup = AkitaExpandedSetup::from_trusted_seed_derived_parts_unchecked(
+        AkitaSetupDescriptor {
+            max_num_vars: 12,
+            max_num_batched_polys: 1,
+            num_field_elements: untrimmed_sm,
+            setup_seed: seed.clone(),
+        },
+        full_shared_sm.clone(),
+    )
+    .with_small_modulus_matrices(&[sm_key])
+    .expect("full small-modulus setup");
+    let sm_ref = sm_scan
+        .evaluate_direct_stored_reference::<F>(&full_sm_setup)
+        .expect("single-group sm stored reference");
+    let sm_stream = AkitaExpandedSetup::from_trusted_seed_derived_prefix_streaming_unchecked(
+        AkitaSetupDescriptor {
+            max_num_vars: 12,
+            max_num_batched_polys: 1,
+            num_field_elements: trimmed_sm,
+            setup_seed: seed,
+        },
+        FlatMatrix::from_flat_data(full_shared_sm.as_field_slice()[..4_096].to_vec()),
+    )
+    .expect("sm streaming setup")
+    .with_streaming_small_modulus_matrices(&[sm_key])
+    .expect("sm streaming matrix");
+    assert_eq!(
+        sm_scan
+            .evaluate_direct::<F>(&sm_stream)
+            .expect("single-group sm streaming scan"),
+        sm_ref
+    );
+}
