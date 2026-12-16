@@ -45,7 +45,7 @@ pub fn absorb_sigma_statement<
 /// (`commit_pads` -> `prove_masked_prefix` -> `AkitaZkBackend::prove`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StandaloneZkOpeningProof<F, C, P, E = F> {
-    /// 256-byte compressed hiding pad commitment `cm(t_p)`.
+    /// Run salt and compressed hiding pad commitment `cm(t_p)`.
     pub pad_commitment: AkitaZkPadCommitment<F>,
     /// Masked polynomial evaluation claims `m_hat = evals + p[0..num_polys]`.
     pub masked_evals: Vec<E>,

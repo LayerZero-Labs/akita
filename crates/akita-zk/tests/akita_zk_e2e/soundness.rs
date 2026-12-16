@@ -116,6 +116,10 @@ fn tampering_soundness_every_check_rejects() {
         // Baseline passes.
         assert!(try_verify(&pad_cm, &relation, &honest_proof).is_ok());
 
+        let mut different_run = pad_cm.clone();
+        different_run.run_salt[0] ^= 1;
+        assert!(try_verify(&different_run, &relation, &honest_proof).is_err());
+
         // 1. Tamper cm(t_p)
         let mut bad_pad_cm = pad_cm.clone();
         bad_pad_cm.payload[0] += F::one();

@@ -160,6 +160,7 @@ fn pad_commit_roundtrip_d256_and_d512_and_exact_equations() {
         let mut p_narg = new_prover_channel(b"akita-zk-pad-narg-test");
         let (_, payload) = commit_pad_payload(&setup, &layout, &mut p_narg, &mut rng).unwrap();
         let narg2 = p_narg.narg_string().to_vec();
+        assert_eq!(narg2.len(), 32 + 256);
         let mut v_narg = new_verifier_channel(b"akita-zk-pad-narg-test", &narg2);
         let v_view = receive_pad_payload(&setup, &layout, &mut v_narg).unwrap();
         assert_eq!(v_view.commitment(), &payload);

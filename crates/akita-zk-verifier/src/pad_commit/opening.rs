@@ -30,7 +30,7 @@ where
     ))
 }
 
-/// Read and absorb the 16-element [`PadPayload<F>`] from a NARG [`VerifierTranscript`]
+/// Read and absorb the 32-byte run salt and the 16-element [`PadPayload<F>`] from a NARG [`VerifierTranscript`]
 /// via [`CommittedPadsView::receive_payload`] (matching [`jolt_zk::masking::MaskedGroupOpening`]).
 pub fn receive_pad_payload<F, E, T, const D1: usize, const D2: usize, const N: usize>(
     setup: &PadCommitmentSetup<F, E, D1, D2, N>,
@@ -42,6 +42,9 @@ where
     T: VerifierTranscript,
 {
     setup.validate_layout(layout)?;
+    transcript
+        .prover_message::<[u8; 32]>()
+        .map_err(|_| ZkError::TranscriptRejected)?;
     CommittedPadsView::receive_payload(layout.clone(), D2, transcript)
 }
 
@@ -58,6 +61,7 @@ mod tests {
                 .unwrap();
         for len in [16, 31, 32, 33] {
             let cm = AkitaZkPadCommitment {
+                run_salt: [0; 32],
                 payload: alloc::vec![Base::zero(); len],
             };
             let mut transcript = akita_transcript::new_verifier_channel(b"q64 pad length", &[]);

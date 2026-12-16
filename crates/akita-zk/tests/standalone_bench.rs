@@ -133,7 +133,7 @@ fn standalone_zk_proof_wire_bytes<B: Field + CanonicalEncoding, E: ExtField<B>>(
 ) -> (usize, usize, usize, usize, usize, usize) {
     let f_bytes = (B::MODULUS_BITS as usize).div_ceil(8);
     let e_bytes = f_bytes * E::DEGREE;
-    let pad_cm_b = p.pad_commitment.payload.len() * f_bytes;
+    let pad_cm_b = p.pad_commitment.run_salt.len() + p.pad_commitment.payload.len() * f_bytes;
     let masked_claims_b = (p.masked_evals.len() + p.masked_auxiliary.len()) * e_bytes;
     let prefix_b = p.masked_prefix_narg.len();
     let sigma_b = p.akita_zk_proof.sigma.cm_t_fm.len() * f_bytes
