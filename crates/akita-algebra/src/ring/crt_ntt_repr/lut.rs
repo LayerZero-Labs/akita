@@ -221,10 +221,131 @@ impl<W: PrimeWidth, const K: usize> DigitMontLut<W, K> {
         }
     }
 
+    /// Convert one `{0, 1}` bit limb and apply its forward negacyclic NTT.
+    ///
+    /// Every entry in `bits` must be `0` or `1`.
+    #[inline]
+    pub fn fill_ntt_bits_limb<const D: usize>(
+        &self,
+        k: usize,
+        bits: &[i8; D],
+        params: &CrtNttParamSet<W, K, D>,
+        dst: &mut [MontCoeff<W>; D],
+    ) {
+        debug_assert!(bits.iter().all(|&b| b == 0 || b == 1));
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        if crate::ntt::butterfly::use_x86_transform_ntt::<D>(params.kernel_plan()) {
+            let prime = params.primes[k];
+            let tw = &params.twiddles[k];
+            let use_avx512 = params.kernel_plan().uses_avx512_transform();
+            // SAFETY: PrimeWidth is sealed to i16 and i32, MontCoeff is transparent,
+            // NttPrime and NttTwiddles have C layouts, both arrays hold D >= 64 elements,
+            // and the prepared plan proves AVX2 (and AVX-512 when `use_avx512`).
+            unsafe {
+                if size_of::<W>() == size_of::<i16>() {
+                    let dst = &mut *(dst as *mut _ as *mut [MontCoeff<i16>; D]);
+                    let prime = *(&prime as *const _ as *const NttPrime<i16>);
+                    let tw = &*(tw as *const _ as *const NttTwiddles<i16, D>);
+                    avx::forward_ntt_bits_i16(dst, bits, prime, tw);
+                } else {
+                    let dst = &mut *(dst as *mut _ as *mut [MontCoeff<i32>; D]);
+                    let prime = *(&prime as *const _ as *const NttPrime<i32>);
+                    let tw = &*(tw as *const _ as *const NttTwiddles<i32, D>);
+                    avx::forward_ntt_bits_i32(dst, bits, prime, tw, use_avx512);
+                }
+            }
+            return;
+        }
+        #[cfg(target_arch = "aarch64")]
+        if params.kernel_plan().uses_neon() && size_of::<W>() == size_of::<i32>() {
+            let prime = params.primes[k];
+            let tw = &params.twiddles[k];
+            // SAFETY: PrimeWidth is sealed to i16 and i32, so the width check
+            // identifies W as i32. MontCoeff is transparent, while NttPrime
+            // and NttTwiddles have stable C layouts. Both input arrays have D
+            // elements and do not overlap.
+            unsafe {
+                let dst = &mut *(dst as *mut _ as *mut [MontCoeff<i32>; D]);
+                let prime = *(&prime as *const _ as *const NttPrime<i32>);
+                let tw = &*(tw as *const _ as *const NttTwiddles<i32, D>);
+                neon::forward_ntt_bits_i32(dst, bits, prime, tw);
+            }
+            return;
+        }
+        self.fill_ntt_limb::<false, D>(k, bits, params, dst);
+    }
+
+    /// Convert one packed `{0, 1}` bit limb (`D / 64` little-endian `u64` words)
+    /// and apply its forward negacyclic NTT.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `D < 64`, `!D.is_power_of_two()`, or `words.len() != D / 64`.
+    #[inline]
+    pub fn fill_ntt_bits_u64_limb<const D: usize>(
+        &self,
+        k: usize,
+        words: &[u64],
+        params: &CrtNttParamSet<W, K, D>,
+        dst: &mut [MontCoeff<W>; D],
+    ) {
+        assert!(
+            D >= 64 && D.is_power_of_two() && words.len() == D / 64,
+            "packed-bit NTT requires power-of-two D >= 64 and words.len() == D / 64"
+        );
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        if crate::ntt::butterfly::use_x86_transform_ntt::<D>(params.kernel_plan()) {
+            let prime = params.primes[k];
+            let tw = &params.twiddles[k];
+            let use_avx512 = params.kernel_plan().uses_avx512_transform();
+            // SAFETY: PrimeWidth is sealed to i16 and i32, MontCoeff is transparent,
+            // NttPrime and NttTwiddles have stable C layouts, `words.len() == D / 64`
+            // with `D >= 64` power of two, and the prepared plan proves AVX2 (and
+            // AVX-512 when `use_avx512`).
+            unsafe {
+                if size_of::<W>() == size_of::<i16>() {
+                    let dst = &mut *(dst as *mut _ as *mut [MontCoeff<i16>; D]);
+                    let prime = *(&prime as *const _ as *const NttPrime<i16>);
+                    let tw = &*(tw as *const _ as *const NttTwiddles<i16, D>);
+                    avx::forward_ntt_bits_u64_i16(dst, words, prime, tw);
+                } else {
+                    let dst = &mut *(dst as *mut _ as *mut [MontCoeff<i32>; D]);
+                    let prime = *(&prime as *const _ as *const NttPrime<i32>);
+                    let tw = &*(tw as *const _ as *const NttTwiddles<i32, D>);
+                    avx::forward_ntt_bits_u64_i32(dst, words, prime, tw, use_avx512);
+                }
+            }
+            return;
+        }
+        #[cfg(target_arch = "aarch64")]
+        if params.kernel_plan().uses_neon() && size_of::<W>() == size_of::<i32>() {
+            let prime = params.primes[k];
+            let tw = &params.twiddles[k];
+            // SAFETY: PrimeWidth is sealed to i16 and i32, MontCoeff is transparent,
+            // `words.len() == D / 64` with `D >= 64` power of two, and the prepared
+            // plan proves NEON.
+            unsafe {
+                let dst = &mut *(dst as *mut _ as *mut [MontCoeff<i32>; D]);
+                let prime = *(&prime as *const _ as *const NttPrime<i32>);
+                let tw = &*(tw as *const _ as *const NttTwiddles<i32, D>);
+                neon::forward_ntt_bits_u64_i32(dst, words, prime, tw);
+            }
+            return;
+        }
+        let mut unpacked = [0i8; D];
+        for (w_idx, &w) in words.iter().enumerate() {
+            let base = w_idx * 64;
+            for bit in 0..64 {
+                unpacked[base + bit] = ((w >> bit) & 1) as i8;
+            }
+        }
+        self.fill_ntt_bits_limb::<D>(k, &unpacked, params, dst);
+    }
+
     /// Convert one signed-digit limb and apply its forward negacyclic NTT, or
     /// with `CYCLIC` its forward cyclic NTT.
     #[inline]
-    pub(super) fn fill_ntt_limb<const CYCLIC: bool, const D: usize>(
+    pub fn fill_ntt_limb<const CYCLIC: bool, const D: usize>(
         &self,
         k: usize,
         digits: &[i8; D],

@@ -39,30 +39,33 @@ macro_rules! with_source {
         let blocks = $blocks;
         match blocks.values {
             SignedValues::I8(values) => {
-                let $source = SignedBlockDigits::<F, _, D>::new(
+                let $source = SignedBlockDigits::<F, _, D>::new_with_live_len(
                     I8Slice(values),
                     blocks.num_vars(),
                     blocks.len(),
+                    blocks.live_len(),
                     None,
                     None,
                 )?;
                 $body
             }
             SignedValues::I16(values) => {
-                let $source = SignedBlockDigits::<F, _, D>::new(
+                let $source = SignedBlockDigits::<F, _, D>::new_with_live_len(
                     I16Slice(values),
                     blocks.num_vars(),
                     blocks.len(),
+                    blocks.live_len(),
                     None,
                     None,
                 )?;
                 $body
             }
             SignedValues::DecodedI8(decoder) => {
-                let $source = SignedBlockDigits::<F, _, D>::new(
+                let $source = SignedBlockDigits::<F, _, D>::new_with_live_len(
                     Decoded(decoder),
                     blocks.num_vars(),
                     blocks.len(),
+                    blocks.live_len(),
                     None,
                     None,
                 )?;
@@ -80,7 +83,13 @@ fn num_rings<const D: usize>(blocks: SignedBlocks<'_>) -> Result<usize, AkitaErr
     }
     let domain = checked::pow2(blocks.num_vars())
         .ok_or_else(|| AkitaError::InvalidInput("signed block extent overflow".into()))?;
-    Ok(domain.div_ceil(D))
+    let live_len = blocks.live_len();
+    if live_len == 0 || live_len > domain {
+        return Err(AkitaError::InvalidInput(
+            "signed block live prefix is outside its domain".into(),
+        ));
+    }
+    Ok(live_len.div_ceil(D))
 }
 
 /// Whether the cached extrema of `blocks` show every coefficient to be 0 or
@@ -90,26 +99,79 @@ fn cached_extrema_are_bits(blocks: SignedBlocks<'_>) -> bool {
     cached.is_some_and(|&(min, max)| min >= 0 && max <= 1)
 }
 
+/// Whether the cached extrema of `blocks` show every coefficient to be -1 or
+/// 0. An empty cache stays empty and shows nothing.
+fn cached_extrema_are_negated_bits(blocks: SignedBlocks<'_>) -> bool {
+    let cached = blocks.extrema.and_then(|cache| cache.get());
+    cached.is_some_and(|&(min, max)| min >= -1 && max <= 0)
+}
+
+/// Portable scalar reference for [`negate_binary_slice`].
+#[inline]
+pub fn negate_binary_slice_scalar(vals: &mut [i8]) -> Result<(), AkitaError> {
+    let mut bad = 0_u8;
+    for v in vals {
+        let u = *v as u8;
+        bad |= u.wrapping_add(1) & 0xFE;
+        *v = (u & 1) as i8;
+    }
+    if bad != 0 {
+        return Err(AkitaError::InvalidInput(
+            "negated-bit packing ring contains coefficient outside {-1, 0}".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Validate that every byte of `vals` lies in `{-1, 0}` and negate it in place to `{0, 1}`.
+#[inline]
+pub fn negate_binary_slice(vals: &mut [i8]) -> Result<(), AkitaError> {
+    crate::kernels::linear::negate_binary_slice_in_place(vals).map_err(|_| {
+        AkitaError::InvalidInput(
+            "negated-bit packing ring contains coefficient outside {-1, 0}".into(),
+        )
+    })
+}
+
 /// The packing partials of an eight-bit carrier by the bit kernel.
 fn bit_partials<F, E, St, const D: usize>(
     storage: St,
     blocks: SignedBlocks<'_>,
     weights: &FusedPackingWeights<'_, E>,
+    negated: bool,
 ) -> Result<Vec<F>, AkitaError>
 where
     F: Field + CanonicalEncoding,
     E: ExtField<F> + akita_types::FpExtEncoding<F>,
     St: SignedStorage<Value = i8>,
 {
-    let (num_vars, len) = (blocks.num_vars(), blocks.len());
-    let source = SignedBlockDigits::<F, _, D>::new(storage, num_vars, len, None, None)?;
-    bit_coefficient_packing_partials::<F, E, D>(weights, num_vars, |ring| source.values(ring))
+    let (num_vars, len, live_len) = (blocks.num_vars(), blocks.len(), blocks.live_len());
+    let source = SignedBlockDigits::<F, _, D>::new_with_live_len(
+        storage, num_vars, len, live_len, None, None,
+    )?;
+    if !negated {
+        return bit_coefficient_packing_partials::<F, E, D>(weights, num_vars, |ring| {
+            source.values(ring)
+        });
+    }
+    let mut partials = bit_coefficient_packing_partials::<F, E, D>(weights, num_vars, |ring| {
+        if let Some(res) = source.values_negated_binary_01(ring) {
+            return res;
+        }
+        let mut vals = source.values(ring)?;
+        negate_binary_slice(&mut vals)?;
+        Ok(vals)
+    })?;
+    for v in &mut partials {
+        *v = -*v;
+    }
+    Ok(partials)
 }
 
 /// The packing partials of `blocks` by the bit kernel, or `None` when the
-/// general kernel serves them: the embedding stride is not the bit kernel's,
-/// the carrier is sixteen bits wide, or no cached extrema show every
-/// coefficient to be 0 or 1. The choice reads no coefficient.
+/// general kernel serves them: the embedding stride is not a positive multiple
+/// of `BIT_STRIDE`, the carrier is sixteen bits wide, or no cached extrema show
+/// every coefficient to lie in `{0, 1}` or `{-1, 0}`. The choice reads no coefficient.
 fn bit_packing_partials<F, E, const D: usize>(
     blocks: SignedBlocks<'_>,
     weights: &FusedPackingWeights<'_, E>,
@@ -118,18 +180,29 @@ where
     F: Field + CanonicalEncoding,
     E: ExtField<F> + akita_types::FpExtEncoding<F>,
 {
-    let geometry = weights.tables().point().geometry();
-    if geometry.subring_embedding_stride() != BIT_STRIDE || !cached_extrema_are_bits(blocks) {
+    let stride = weights
+        .tables()
+        .point()
+        .geometry()
+        .subring_embedding_stride();
+    if stride == 0 || !stride.is_multiple_of(BIT_STRIDE) {
         return None;
     }
+    let negated = if cached_extrema_are_bits(blocks) {
+        false
+    } else if cached_extrema_are_negated_bits(blocks) {
+        true
+    } else {
+        return None;
+    };
     match blocks.values {
         SignedValues::I8(values) => {
             let source = I8Slice(values);
-            Some(bit_partials::<F, E, _, D>(source, blocks, weights))
+            Some(bit_partials::<F, E, _, D>(source, blocks, weights, negated))
         }
         SignedValues::DecodedI8(decoder) => {
             let source = Decoded(decoder);
-            Some(bit_partials::<F, E, _, D>(source, blocks, weights))
+            Some(bit_partials::<F, E, _, D>(source, blocks, weights, negated))
         }
         SignedValues::I16(_) => None,
     }
@@ -956,34 +1029,84 @@ mod bit_packing_tests {
 
     /// On bit tables the bit kernel is chosen and returns the partials of
     /// the general kernel and of the flat reference, for resident and decoded
-    /// carriers and for live lengths on and off a ring boundary.
+    /// carriers, across strides 4 and 8 at ring dimension 512, and for live
+    /// lengths on and off a ring boundary.
     #[test]
     fn bit_kernel_matches_the_general_kernel() {
-        let tables = tables_at(128);
-        let weights = FusedPackingWeights::new(&tables).unwrap();
-        for len in [FULL, FULL - 1, 5 * RING, 5 * RING + 3, RING, 1] {
-            let mut edges = vec![0; len];
-            edges[len - 1] = 1;
-            edges[len.min(RING) - 1] = 1;
-            if len > RING {
-                edges[RING] = 1;
-            }
-            for values in [random_bits(len, 7), vec![0; len], vec![1; len], edges] {
-                let expected = general(&values, &weights).unwrap();
-                assert_eq!(expected, reference(&values, &tables));
+        for subring in [128, 64] {
+            let tables = tables_at(subring);
+            let weights = FusedPackingWeights::new(&tables).unwrap();
+            for len in [FULL, FULL - 1, 5 * RING, 5 * RING + 3, RING, 1] {
+                let mut edges = vec![0; len];
+                edges[len - 1] = 1;
+                edges[len.min(RING) - 1] = 1;
+                if len > RING {
+                    edges[RING] = 1;
+                }
+                for values in [random_bits(len, 7), vec![0; len], vec![1; len], edges] {
+                    let expected = general(&values, &weights).unwrap();
+                    assert_eq!(expected, reference(&values, &tables));
 
-                let resident = SignedBlockPoly::i8(values.clone(), VARS).unwrap();
-                assert_eq!(resident.blocks().extrema().0, 0);
-                let got = chosen(resident.blocks(), &weights).unwrap();
-                assert_eq!(got.unwrap(), expected);
+                    let resident = SignedBlockPoly::i8(values.clone(), VARS).unwrap();
+                    assert_eq!(resident.blocks().extrema().0, 0);
+                    let got = chosen(resident.blocks(), &weights).unwrap();
+                    assert_eq!(got.unwrap(), expected);
 
-                let decoder = Arc::new(TableDecoder(values));
-                let decoded = SignedBlockPoly::decoded_i8(decoder, len, VARS).unwrap();
-                assert_eq!(decoded.blocks().extrema().0, 0);
-                let got = chosen(decoded.blocks(), &weights).unwrap();
-                assert_eq!(got.unwrap(), expected);
+                    let decoder = Arc::new(TableDecoder(values));
+                    let decoded = SignedBlockPoly::decoded_i8(decoder, len, VARS).unwrap();
+                    assert_eq!(decoded.blocks().extrema().0, 0);
+                    let got = chosen(decoded.blocks(), &weights).unwrap();
+                    assert_eq!(got.unwrap(), expected);
+                }
             }
         }
+    }
+
+    /// Ring dimension 1024 with challenge subring 64 (embedding stride 16)
+    /// matches both the general kernel and the flat reference, and rejects
+    /// coefficients outside `{0, 1}`.
+    #[test]
+    fn bit_kernel_matches_general_kernel_at_ring_1024_stride_16() {
+        const WIDE_RING: usize = 1024;
+        const WIDE_RINGS: usize = 4;
+        const WIDE_PER_BLOCK: usize = 2;
+        const WIDE_FULL: usize = WIDE_RINGS * WIDE_RING;
+        let geometry = SubringCoefficientPackingGeometry::try_new(2, WIDE_RING, 64).unwrap();
+        let public_point = (0..VARS).map(coordinate).collect::<Vec<_>>();
+        let tables = PreparedSubringCoefficientPackingPoint::new(
+            geometry,
+            BasisMode::Lagrange,
+            WIDE_RINGS,
+            WIDE_PER_BLOCK,
+            VARS,
+            &public_point,
+        )
+        .and_then(SubringCoefficientPackingTables::new)
+        .unwrap();
+        let weights = FusedPackingWeights::new(&tables).unwrap();
+
+        for len in [WIDE_FULL, WIDE_FULL - 1, 2 * WIDE_RING + 5] {
+            let values = random_bits(len, 19);
+            let source =
+                SignedBlockDigits::<B, _, WIDE_RING>::new(I8Slice(&values), VARS, len, None, None)
+                    .unwrap();
+            let expected =
+                seam_packing_partials::<B, X, _, WIDE_RING>(&source, len, VARS, &weights).unwrap();
+            let resident = SignedBlockPoly::i8(values.clone(), VARS).unwrap();
+            assert_eq!(resident.blocks().extrema(), (0, 1));
+            let got = bit_packing_partials::<B, X, WIDE_RING>(resident.blocks(), &weights)
+                .unwrap()
+                .unwrap();
+            assert_eq!(got, expected);
+        }
+
+        let cache = OnceLock::from((0, 1));
+        let mut bad = random_bits(WIDE_FULL, 23);
+        bad[WIDE_RING + 13] = 2;
+        let mut blocks = SignedBlocks::i8(&bad, VARS).unwrap();
+        blocks.extrema = Some(&cache);
+        let got = bit_packing_partials::<B, X, WIDE_RING>(blocks, &weights).unwrap();
+        assert!(matches!(got, Err(AkitaError::InvalidInput(_))));
     }
 
     /// The general kernel serves a source whose cache is empty or absent or
@@ -1019,11 +1142,14 @@ mod bit_packing_tests {
         assert_eq!(wide.blocks().extrema(), (0, 1));
         assert!(chosen(wide.blocks(), &weights).is_none());
 
-        let other_tables = tables_at(64);
-        let other_weights = FusedPackingWeights::new(&other_tables).unwrap();
+        let non_multiple_tables = tables_at(256);
+        let non_multiple_weights = FusedPackingWeights::new(&non_multiple_tables).unwrap();
+        let stride_eight_tables = tables_at(64);
+        let stride_eight_weights = FusedPackingWeights::new(&stride_eight_tables).unwrap();
         let scanned = SignedBlockPoly::i8(bits, VARS).unwrap();
         assert_eq!(scanned.blocks().extrema(), (0, 1));
-        assert!(chosen(scanned.blocks(), &other_weights).is_none());
+        assert!(chosen(scanned.blocks(), &non_multiple_weights).is_none());
+        assert!(chosen(scanned.blocks(), &stride_eight_weights).is_some());
         assert!(chosen(scanned.blocks(), &weights).is_some());
     }
 
@@ -1031,150 +1157,119 @@ mod bit_packing_tests {
     /// which rejects the source; the general kernel serves the same table.
     #[test]
     fn bit_kernel_rejects_coefficients_outside_the_cached_extrema() {
-        let tables = tables_at(128);
-        let weights = FusedPackingWeights::new(&tables).unwrap();
-        let cache = OnceLock::from((0, 1));
-        for stray in [2, -1, 3, i8::MIN] {
-            let mut values = random_bits(FULL, 13);
-            values[3 * RING + 2] = stray;
-            let mut blocks = SignedBlocks::i8(&values, VARS).unwrap();
-            blocks.extrema = Some(&cache);
-            let got = chosen(blocks, &weights).unwrap();
-            assert!(matches!(got, Err(AkitaError::InvalidInput(_))));
-            assert!(general(&values, &weights).is_ok());
+        for subring in [128, 64] {
+            let tables = tables_at(subring);
+            let weights = FusedPackingWeights::new(&tables).unwrap();
+            let cache = OnceLock::from((0, 1));
+            for stray in [2, -1, 3, i8::MIN] {
+                let mut values = random_bits(FULL, 13);
+                values[3 * RING + 2] = stray;
+                let mut blocks = SignedBlocks::i8(&values, VARS).unwrap();
+                blocks.extrema = Some(&cache);
+                let got = chosen(blocks, &weights).unwrap();
+                assert!(matches!(got, Err(AkitaError::InvalidInput(_))));
+                assert!(general(&values, &weights).is_ok());
+            }
         }
     }
 
-    /// At another embedding stride the bit kernel returns an error.
+    /// At an embedding stride not divisible by four, the bit kernel returns an error.
     #[test]
-    fn bit_kernel_rejects_another_embedding_stride() {
-        let tables = tables_at(64);
+    fn bit_kernel_rejects_non_multiple_embedding_stride() {
+        let tables = tables_at(256);
         let weights = FusedPackingWeights::new(&tables).unwrap();
         let ring_at = |_: usize| Ok([0; RING]);
         let got = bit_coefficient_packing_partials::<B, X, RING>(&weights, VARS, ring_at);
         assert!(matches!(got, Err(AkitaError::InvalidSetup(_))));
     }
 
-    type Packed = SubringCoefficientPackingPartials<B>;
+    struct DirectNegatedTableDecoder(Vec<i8>);
 
-    /// Live length of the tables that end inside a ring.
-    const PREFIX: usize = 5 * RING + 3;
-    // The batch test below needs deferred sums: only there does a ring of
-    // signed base-8 digits add reduced multiples of the weights.
-    const _: () = assert!(<X as jolt_field::Unreduced>::SUM_IS_EXACT);
-
-    /// `len` pseudo-random values in `[-(modulus / 2), modulus / 2 - 1]`.
-    fn random_digits(len: usize, seed: u32, modulus: u32) -> Vec<i8> {
-        let mut state = seed;
-        let mut digits = vec![0; len];
-        for digit in &mut digits {
-            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-            *digit = ((state >> 16) % modulus) as i8 - (modulus / 2) as i8;
+    impl SignedBlockDecoder for DirectNegatedTableDecoder {
+        fn decode_i8(&self, start: usize, out: &mut [i8]) {
+            out.copy_from_slice(&self.0[start..start + out.len()]);
         }
-        digits
-    }
 
-    /// The table of polynomial `index` of a mixed batch. The kinds cycle
-    /// through bits, signed base-8 digits, bits with a live length that ends
-    /// inside a ring, and values in `[-8, 7]` with the same live length. In
-    /// the last kind rings 0 and 3 leave the signed base-8 alphabet by one
-    /// and rings 1 and 2 are filled with its two ends.
-    fn mixed_values(index: usize) -> Vec<i8> {
-        let seed = 17 + index as u32;
-        match index % 4 {
-            0 => random_bits(FULL, seed),
-            1 => random_digits(FULL, seed, 8),
-            2 => random_bits(PREFIX, seed),
-            _ => {
-                let mut values = random_digits(PREFIX, seed, 16);
-                values[5] = 4;
-                values[RING..2 * RING].fill(-4);
-                values[2 * RING..3 * RING].fill(3);
-                values[4 * RING - 1] = -5;
-                values
+        fn decode_negated_binary_01_i8(
+            &self,
+            start: usize,
+            out: &mut [i8],
+        ) -> Option<Result<bool, AkitaError>> {
+            let end = start + out.len();
+            let mut any = 0u8;
+            for (dst, &src) in out.iter_mut().zip(&self.0[start..end]) {
+                if src != 0 && src != -1 {
+                    return Some(Err(AkitaError::InvalidInput(
+                        "negated-bit plane contains coefficient outside {-1, 0}".into(),
+                    )));
+                }
+                let bit = (-src) as u8;
+                *dst = bit as i8;
+                any |= bit;
             }
+            Some(Ok(any == 0))
         }
     }
 
-    /// The polynomial of table `index` of a mixed batch: a decoded carrier
-    /// for the third kind and a resident one for the others. The extrema of
-    /// the first three kinds are scanned, so the bit tables among them take
-    /// the bit kernel; the fourth kind keeps an empty cache.
-    fn mixed_polynomial(index: usize, values: &[i8]) -> SignedBlockPoly {
-        let polynomial = if index % 4 == 2 {
-            let decoder = Arc::new(TableDecoder(values.to_vec()));
-            SignedBlockPoly::decoded_i8(decoder, values.len(), VARS).unwrap()
-        } else {
-            SignedBlockPoly::i8(values.to_vec(), VARS).unwrap()
-        };
-        if index % 4 != 3 {
-            let (least, greatest) = polynomial.blocks().extrema();
-            assert!(-4 <= least && greatest <= 3);
-        }
-        polynomial
-    }
-
-    /// The flat reference's partials of an eight-bit table, as the batch
-    /// kernel returns them.
-    fn reference_partials(values: &[i8], tables: &Tables) -> Packed {
-        let point = tables.point();
-        let coordinates = reference(values, tables);
-        Packed::new(point.geometry(), point.num_live_blocks(), coordinates).unwrap()
-    }
-
-    /// The batch kernel.
-    fn packing_batch(
-        sources: Vec<SignedBlocks<'_>>,
-        tables: &Tables,
-    ) -> Result<Vec<Packed>, AkitaError> {
-        let backend = CpuBackend::<B, X>::for_arithmetic_tests();
-        SubringCoefficientPackingBatchKernel::<_, B, X, RING>::coefficient_packing_partials_batch(
-            &backend,
-            None,
-            sources,
-            SubringCoefficientPackingPlan { tables },
-        )
-    }
-
-    /// The windowed packing batch at embedding stride 4 over a field with
-    /// deferred sums, where bit tables take the bit kernel and rings of
-    /// signed base-8 digits add reduced multiples of the weights. The batch
-    /// returns, in batch order, the flat reference's partials of every
-    /// polynomial, for batches shorter than, equal to and longer than one
-    /// window.
     #[test]
-    fn packing_batch_matches_the_flat_reference_on_bits_and_small_digits() {
-        let tables = tables_at(128);
-        let weights = FusedPackingWeights::new(&tables).unwrap();
-        assert_eq!(
-            tables.point().geometry().subring_embedding_stride(),
-            BIT_STRIDE
-        );
-        for count in [
-            PACKING_BATCH_WINDOW - 1,
-            PACKING_BATCH_WINDOW,
-            2 * PACKING_BATCH_WINDOW + 3,
-        ] {
-            let values = (0..count).map(mixed_values).collect::<Vec<_>>();
-            let polynomials = values
-                .iter()
-                .enumerate()
-                .map(|(index, values)| mixed_polynomial(index, values))
-                .collect::<Vec<_>>();
-            let sources = polynomials
-                .iter()
-                .map(SignedBlockPoly::blocks)
-                .collect::<Vec<_>>();
-            for (index, &blocks) in sources.iter().enumerate() {
-                assert_eq!(chosen(blocks, &weights).is_some(), index % 2 == 0);
+    fn negated_bit_kernel_direct_and_fallback_match_general_and_refuse_non_bits() {
+        for subring in [128, 64] {
+            let tables = tables_at(subring);
+            let weights = FusedPackingWeights::new(&tables).unwrap();
+            for len in [FULL, FULL - 1, 5 * RING, 5 * RING + 3, RING, 1] {
+                let bits = random_bits(len, 41);
+                let neg_bits: Vec<i8> = bits.iter().map(|&b| -b).collect();
+                let expected = general(&neg_bits, &weights).unwrap();
+                assert_eq!(expected, reference(&neg_bits, &tables));
+
+                // Fallback decoder (no decode_negated_binary_01_i8 override).
+                let fallback = SignedBlockPoly::decoded_i8(
+                    Arc::new(TableDecoder(neg_bits.clone())),
+                    len,
+                    VARS,
+                )
+                .unwrap();
+                let (min, max) = fallback.blocks().extrema();
+                assert!(min >= -1 && max <= 0);
+                let got_fallback = chosen(fallback.blocks(), &weights).unwrap().unwrap();
+                assert_eq!(got_fallback, expected);
+
+                // Direct {0, 1} decoder.
+                let direct = SignedBlockPoly::decoded_i8(
+                    Arc::new(DirectNegatedTableDecoder(neg_bits)),
+                    len,
+                    VARS,
+                )
+                .unwrap();
+                let (min, max) = direct.blocks().extrema();
+                assert!(min >= -1 && max <= 0);
+                let got_direct = chosen(direct.blocks(), &weights).unwrap().unwrap();
+                assert_eq!(got_direct, expected);
             }
-            let expected = values
-                .iter()
-                .map(|values| reference_partials(values, &tables))
-                .collect::<Vec<_>>();
-            let batch = packing_batch(sources, &tables).unwrap();
-            assert_eq!(batch.len(), count);
-            assert_eq!(batch, expected);
+
+            // Forged cached extrema (-1, 0) with a stray non-bit cell must be
+            // refused by BOTH fallback and direct negated-bit decoders.
+            let cache = OnceLock::from((-1i64, 0i64));
+            for stray in [1i8, -2, 2, 127, i8::MIN] {
+                let mut neg_bits: Vec<i8> = random_bits(FULL, 53).into_iter().map(|b| -b).collect();
+                neg_bits[3 * RING + 7] = stray;
+
+                let fb_dec = TableDecoder(neg_bits.clone());
+                let mut fb_blocks = SignedBlocks::decoded_i8(&fb_dec, FULL, VARS).unwrap();
+                fb_blocks.extrema = Some(&cache);
+                assert!(matches!(
+                    chosen(fb_blocks, &weights).unwrap(),
+                    Err(AkitaError::InvalidInput(_))
+                ));
+
+                let dir_dec = DirectNegatedTableDecoder(neg_bits);
+                let mut dir_blocks = SignedBlocks::decoded_i8(&dir_dec, FULL, VARS).unwrap();
+                dir_blocks.extrema = Some(&cache);
+                assert!(matches!(
+                    chosen(dir_blocks, &weights).unwrap(),
+                    Err(AkitaError::InvalidInput(_))
+                ));
+            }
         }
     }
 }

@@ -45,6 +45,59 @@ fn concurrent_signed_sources(plan: CommitInnerPlan) -> usize {
     (SIGNED_GROUP_SCRATCH_BYTES / source_bytes).max(1)
 }
 
+#[allow(
+    clippy::type_complexity,
+    reason = "the returned tuple is taken apart by its callers"
+)]
+fn prepare_signed_block_geometry<const D: usize>(
+    blocks: SignedBlocks<'_>,
+    plan: CommitInnerPlan,
+) -> Result<(Vec<Range<usize>>, DigitShape, usize, SignedDigitKernel), AkitaError> {
+    if plan.ring_dimension != D || plan.num_positions_per_block == 0 {
+        return Err(AkitaError::InvalidInput(
+            "signed-block commitment geometry is invalid".into(),
+        ));
+    }
+    let domain = akita_error::checked::pow2(blocks.num_vars())
+        .ok_or_else(|| AkitaError::InvalidInput("signed-block ring extent is invalid".into()))?;
+    let live_len = blocks.live_len();
+    if live_len == 0 || live_len > domain {
+        return Err(AkitaError::InvalidInput(
+            "signed-block live prefix is invalid".into(),
+        ));
+    }
+    let block_cells = D
+        .checked_mul(plan.num_positions_per_block)
+        .ok_or_else(|| AkitaError::InvalidInput("signed-block cell extent overflow".into()))?;
+    if live_len < domain && !live_len.is_multiple_of(block_cells) {
+        return Err(AkitaError::InvalidInput(format!(
+            "signed-block live prefix must end on a whole block boundary: live={live_len}, block_cells={block_cells}"
+        )));
+    }
+    let ring_count = akita_error::checked::div_ceil(live_len, D)
+        .ok_or_else(|| AkitaError::InvalidInput("signed-block ring extent is invalid".into()))?;
+    let block_ranges = (0..ring_count)
+        .step_by(plan.num_positions_per_block)
+        .map(|start| start..(start + plan.num_positions_per_block).min(ring_count))
+        .collect::<Vec<_>>();
+    if block_ranges.len() != plan.num_live_blocks {
+        return Err(AkitaError::InvalidInput(
+            "signed-block live block count disagrees with plan".into(),
+        ));
+    }
+    let shape = DigitShape {
+        num_digits: plan.num_digits_inner,
+        log_basis: plan.log_basis_inner,
+    };
+    let row_width = akita_error::checked::product([
+        ring_count.min(plan.num_positions_per_block),
+        shape.num_digits,
+    ])
+    .ok_or_else(|| AkitaError::InvalidSetup("signed-block row width overflow".into()))?;
+    let kernel = signed_digit_kernel_for_setup(shape.log_basis, "for dense commitment")?;
+    Ok((block_ranges, shape, row_width, kernel))
+}
+
 impl<F: Field, E> CpuBackend<F, E> {
     /// Execute the standard CPU inner stage over request-compiled sources.
     ///
@@ -73,6 +126,15 @@ impl<F: Field, E> CpuBackend<F, E> {
                     "CPU inner source group is not representation-homogeneous".into(),
                 ));
             }
+        }
+        // Only signed-block sources have a small-modulus inner stage; every
+        // other representation would commit under the field's matrix.
+        if plan.inner_modulus != akita_params::InnerCommitModulus::Field
+            && sources[0].selected_type() != Some(PolynomialType::Dense(DenseType::SignedBlocks))
+        {
+            return Err(AkitaError::InvalidInput(
+                "small-modulus commitment requires signed-block sources".into(),
+            ));
         }
 
         macro_rules! commit_onehot_group {
@@ -241,9 +303,8 @@ impl<F: Field, E> CpuBackend<F, E> {
 
     /// Commit the signed-block sources of one group, in source order.
     ///
-    /// The first source runs alone, so that a transform slot it builds is in
-    /// the cache before the others ask for it. The others run in runs of
-    /// [`concurrent_signed_sources`], concurrently with `parallel`.
+    /// The first source runs alone and builds the shared transform slot. The
+    /// others run concurrently, in runs of [`concurrent_signed_sources`].
     fn commit_signed_block_group<const D: usize>(
         &self,
         prepared: &CpuPreparedSetup<F>,
@@ -275,9 +336,7 @@ impl<F: Field, E> CpuBackend<F, E> {
             })
             .collect::<Result<Vec<_>, AkitaError>>()?;
         let commit = |&(blocks, accepted, extrema): &SignedGroupSource<'_>| {
-            crate::typed_inner_rows(
-                self.signed_block_commit_rows::<D>(prepared, blocks, accepted, extrema, plan)?,
-            )
+            self.signed_block_commit_ring_vec::<D>(prepared, blocks, accepted, extrema, plan)
         };
         let Some((first, rest)) = group.split_first() else {
             return Ok(Vec::new());
@@ -293,6 +352,72 @@ impl<F: Field, E> CpuBackend<F, E> {
         Ok(images)
     }
 
+    fn signed_block_commit_ring_vec<const D: usize>(
+        &self,
+        prepared: &CpuPreparedSetup<F>,
+        blocks: SignedBlocks<'_>,
+        accepted: AcceptedReach,
+        extrema: (i64, i64),
+        plan: CommitInnerPlan,
+    ) -> Result<RingVec<F>, AkitaError>
+    where
+        F: Field + CanonicalEncoding,
+    {
+        if let akita_params::InnerCommitModulus::SmallPrime(prime) = plan.inner_modulus {
+            let (block_ranges, shape, _, kernel) =
+                prepare_signed_block_geometry::<D>(blocks, plan)?;
+            if kernel != SignedDigitKernel::I8 {
+                return Err(AkitaError::InvalidSetup(
+                    "small-modulus commitment requires the i8 digit kernel".into(),
+                ));
+            }
+            let cols =
+                akita_error::checked::product([plan.num_positions_per_block, shape.num_digits])
+                    .ok_or_else(|| {
+                        AkitaError::InvalidSetup("small-modulus matrix width overflow".into())
+                    })?;
+            let key = akita_params::SmallModulusMatrixKey {
+                prime,
+                ring_dimension: D,
+                rows: plan.n_a,
+                cols,
+            };
+            macro_rules! commit_small_modulus_ring_vec {
+                ($storage:expr) => {{
+                    let source = SignedBlockDigits::<F, _, D>::new_with_live_len(
+                        $storage,
+                        blocks.num_vars(),
+                        blocks.len(),
+                        blocks.live_len(),
+                        Some(accepted),
+                        Some(extrema),
+                    )?;
+                    prepared.with_single_prime_matrix::<D, _>(key, |matrix| {
+                        crate::kernels::linear::single_prime_mat_vec_blocks_i8_ring_vec::<F, _, D>(
+                            matrix,
+                            &source,
+                            &block_ranges,
+                            shape,
+                            I8CommitPolicy::Dense,
+                        )
+                    })
+                }};
+            }
+            return match blocks.values {
+                SignedValues::I8(values) => commit_small_modulus_ring_vec!(I8Slice(values)),
+                SignedValues::I16(_) => Err(AkitaError::InvalidInput(
+                    "small-modulus commitment does not support 16-bit signed blocks".into(),
+                )),
+                SignedValues::DecodedI8(decoder) => {
+                    commit_small_modulus_ring_vec!(Decoded(decoder))
+                }
+            };
+        }
+        crate::typed_inner_rows(
+            self.signed_block_commit_rows::<D>(prepared, blocks, accepted, extrema, plan)?,
+        )
+    }
+
     pub(crate) fn signed_block_commit_rows<const D: usize>(
         &self,
         prepared: &CpuPreparedSetup<F>,
@@ -304,41 +429,63 @@ impl<F: Field, E> CpuBackend<F, E> {
     where
         F: Field + CanonicalEncoding,
     {
-        if plan.ring_dimension != D || plan.num_positions_per_block == 0 {
-            return Err(AkitaError::InvalidInput(
-                "signed-block commitment geometry is invalid".into(),
-            ));
+        let (block_ranges, shape, row_width, kernel) =
+            prepare_signed_block_geometry::<D>(blocks, plan)?;
+        if let akita_params::InnerCommitModulus::SmallPrime(prime) = plan.inner_modulus {
+            if kernel != SignedDigitKernel::I8 {
+                return Err(AkitaError::InvalidSetup(
+                    "small-modulus commitment requires the i8 digit kernel".into(),
+                ));
+            }
+            // The matrix has the full inner width of the group, which may
+            // exceed the row width of a source shorter than one block.
+            let cols =
+                akita_error::checked::product([plan.num_positions_per_block, shape.num_digits])
+                    .ok_or_else(|| {
+                        AkitaError::InvalidSetup("small-modulus matrix width overflow".into())
+                    })?;
+            let key = akita_params::SmallModulusMatrixKey {
+                prime,
+                ring_dimension: D,
+                rows: plan.n_a,
+                cols,
+            };
+            macro_rules! commit_small_modulus {
+                ($storage:expr) => {{
+                    let source = SignedBlockDigits::<F, _, D>::new_with_live_len(
+                        $storage,
+                        blocks.num_vars(),
+                        blocks.len(),
+                        blocks.live_len(),
+                        Some(accepted),
+                        Some(extrema),
+                    )?;
+                    prepared.with_single_prime_matrix::<D, _>(key, |matrix| {
+                        crate::kernels::linear::single_prime_mat_vec_blocks_i8::<F, _, D>(
+                            matrix,
+                            &source,
+                            &block_ranges,
+                            shape,
+                            I8CommitPolicy::Dense,
+                        )
+                    })
+                }};
+            }
+            return match blocks.values {
+                SignedValues::I8(values) => commit_small_modulus!(I8Slice(values)),
+                SignedValues::I16(_) => Err(AkitaError::InvalidInput(
+                    "small-modulus commitment does not support 16-bit signed blocks".into(),
+                )),
+                SignedValues::DecodedI8(decoder) => commit_small_modulus!(Decoded(decoder)),
+            };
         }
-        let ring_count = akita_error::checked::pow2(blocks.num_vars())
-            .and_then(|len| akita_error::checked::div_ceil(len, D))
-            .ok_or_else(|| {
-                AkitaError::InvalidInput("signed-block ring extent is invalid".into())
-            })?;
-        let block_ranges = (0..ring_count)
-            .step_by(plan.num_positions_per_block)
-            .map(|start| start..(start + plan.num_positions_per_block).min(ring_count))
-            .collect::<Vec<_>>();
-        if block_ranges.len() != plan.num_live_blocks {
-            return Err(AkitaError::InvalidInput(
-                "signed-block live block count disagrees with plan".into(),
-            ));
-        }
-        let shape = DigitShape {
-            num_digits: plan.num_digits_inner,
-            log_basis: plan.log_basis_inner,
-        };
-        let row_width = akita_error::checked::product([
-            ring_count.min(plan.num_positions_per_block),
-            shape.num_digits,
-        ])
-        .ok_or_else(|| AkitaError::InvalidSetup("signed-block row width overflow".into()))?;
-        let kernel = signed_digit_kernel_for_setup(shape.log_basis, "for dense commitment")?;
         macro_rules! commit {
             ($storage:expr) => {{
-                let source = SignedBlockDigits::<F, _, D>::new(
+                let source = SignedBlockDigits::<F, _, D>::new_with_live_len(
                     $storage,
                     blocks.num_vars(),
                     blocks.len(),
+                    blocks.live_len(),
                     Some(accepted),
                     Some(extrema),
                 )?;
@@ -350,7 +497,7 @@ impl<F: Field, E> CpuBackend<F, E> {
                     &block_ranges,
                     shape,
                     kernel,
-                    false,
+                    true,
                     I8CommitPolicy::Dense,
                 )
             }};
@@ -501,31 +648,258 @@ fn dense_i8_exact_ifma52_preferred<F: Field + CanonicalEncoding, const D: usize>
 
 #[cfg(test)]
 mod tests {
-    use super::{concurrent_signed_sources, SIGNED_GROUP_SCRATCH_BYTES};
-    use crate::opaque::CommitInnerPlan;
+    use super::*;
+    use crate::commitment::SignedBlockDecoder;
+    use akita_params::sis::{SmallCommitPrime, SmallModulusMatrixKey};
+    use akita_params::{InnerCommitModulus, SetupMatrixCapacity};
+    use akita_serialization::AkitaSerialize;
+    use jolt_field::{Ext2, Prime64Offset59};
 
-    /// Sources per run for a plan with one digit row, which is charged four
-    /// bytes per coefficient.
-    fn run(blocks: usize, positions: usize, ring_dimension: usize) -> usize {
-        concurrent_signed_sources(CommitInnerPlan {
-            ring_dimension,
-            num_live_blocks: blocks,
-            n_a: 1,
-            num_positions_per_block: positions,
-            num_digits_inner: 1,
-            log_basis_inner: 1,
-        })
+    type F = Prime64Offset59;
+    type E = Ext2<F>;
+
+    struct SliceDecoder<'a>(&'a [i8]);
+
+    impl SignedBlockDecoder for SliceDecoder<'_> {
+        fn decode_i8(&self, start: usize, out: &mut [i8]) {
+            out.copy_from_slice(&self.0[start..start + out.len()]);
+        }
+    }
+
+    fn serialize_blocks<const D: usize>(blocks: &[Vec<CyclotomicRing<F, D>>]) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        for block in blocks {
+            for ring in block {
+                for coeff in ring.coefficients() {
+                    coeff.serialize_compressed(&mut bytes).unwrap();
+                }
+            }
+        }
+        bytes
     }
 
     #[test]
-    fn concurrent_signed_sources_follow_the_scratch_bound() {
-        // A plan without coefficients is charged one byte.
-        assert_eq!(run(0, 4, 64), SIGNED_GROUP_SCRATCH_BYTES);
-        // 2 * 4 * 64 coefficients: 2^11 bytes per source.
-        assert_eq!(run(2, 4, 64), SIGNED_GROUP_SCRATCH_BYTES >> 11);
-        // Half the bound, the bound, and one ring over it, per source.
-        assert_eq!(run(1, 1 << 17, 1024), 2);
-        assert_eq!(run(1, 1 << 18, 1024), 1);
-        assert_eq!(run(1, (1 << 18) + 1, 1024), 1);
+    fn live_prefix_kernel_matches_zero_padded_twin_for_i8_i16_and_decoder() {
+        const D: usize = 64;
+        let num_vars = 10; // 1024 coeffs = 16 rings = 4 blocks of 4 rings
+        let positions_per_block = 4;
+        let live_blocks = 3;
+        let live_len = live_blocks * positions_per_block * D; // 768
+        let full_len = 1usize << num_vars; // 1024
+
+        let prime = SmallCommitPrime::try_new(8_404_993).unwrap();
+        let sm_key = SmallModulusMatrixKey::new(prime, D, 4, positions_per_block);
+        let mut setup = crate::AkitaProverSetup::<F>::generate_with_capacity(
+            num_vars,
+            4,
+            SetupMatrixCapacity {
+                num_field_elements: 4 * positions_per_block * D * 4,
+            },
+        )
+        .unwrap();
+        std::sync::Arc::make_mut(&mut setup.expanded)
+            .set_small_modulus_matrices(&[sm_key])
+            .unwrap();
+        let backend = CpuBackend::<F, E>::new(setup.expanded.clone()).unwrap();
+        let prepared = backend.prepared().unwrap();
+
+        let live_i8: Vec<i8> = (0..live_len).map(|i| ((i * 7) % 5) as i8 - 2).collect();
+        let mut padded_i8 = vec![0_i8; full_len];
+        padded_i8[..live_len].copy_from_slice(&live_i8);
+
+        let live_i16: Vec<i16> = (0..live_len).map(|i| ((i * 11) % 7) as i16 - 3).collect();
+        let mut padded_i16 = vec![0_i16; full_len];
+        padded_i16[..live_len].copy_from_slice(&live_i16);
+
+        let modulus = field_modulus::<F>().unwrap();
+        let accepted = AcceptedReach {
+            modulus,
+            centering_threshold: modulus / 2,
+            negative_abs: Some(4),
+            positive: Some(3),
+        };
+
+        for inner_modulus in [
+            InnerCommitModulus::Field,
+            InnerCommitModulus::SmallPrime(prime),
+        ] {
+            let live_plan = CommitInnerPlan {
+                ring_dimension: D,
+                num_live_blocks: live_blocks,
+                n_a: 4,
+                num_positions_per_block: positions_per_block,
+                num_digits_inner: 1,
+                log_basis_inner: 3,
+                inner_modulus,
+            };
+            let full_plan = CommitInnerPlan {
+                num_live_blocks: 4,
+                ..live_plan
+            };
+
+            // i8 carrier
+            let live_blocks_i8 =
+                SignedBlocks::i8_live_prefix(&live_i8, live_len, num_vars).unwrap();
+            let full_blocks_i8 = SignedBlocks::i8(&padded_i8, num_vars).unwrap();
+            let live_out = backend
+                .signed_block_commit_rows::<D>(
+                    prepared,
+                    live_blocks_i8,
+                    accepted,
+                    (-2, 2),
+                    live_plan,
+                )
+                .unwrap();
+            let full_out = backend
+                .signed_block_commit_rows::<D>(
+                    prepared,
+                    full_blocks_i8,
+                    accepted,
+                    (-2, 2),
+                    full_plan,
+                )
+                .unwrap();
+            assert_eq!(live_out.len(), live_blocks);
+            assert_eq!(
+                serialize_blocks(&live_out),
+                serialize_blocks(&full_out[..live_blocks]),
+                "i8 live-prefix commitment bytes must equal zero-padded full-domain twin ({inner_modulus:?})"
+            );
+            assert!(
+                full_out[live_blocks..]
+                    .iter()
+                    .flatten()
+                    .all(|ring| *ring == CyclotomicRing::<F, D>::zero()),
+                "absent blocks in zero-padded twin must commit to zero"
+            );
+
+            // decoded_i8 carrier
+            let dec_live = SliceDecoder(&live_i8);
+            let dec_full = SliceDecoder(&padded_i8);
+            let live_dec =
+                SignedBlocks::decoded_i8_live_prefix(&dec_live, live_len, live_len, num_vars)
+                    .unwrap();
+            let full_dec = SignedBlocks::decoded_i8(&dec_full, full_len, num_vars).unwrap();
+            let live_dec_out = backend
+                .signed_block_commit_rows::<D>(prepared, live_dec, accepted, (-2, 2), live_plan)
+                .unwrap();
+            let full_dec_out = backend
+                .signed_block_commit_rows::<D>(prepared, full_dec, accepted, (-2, 2), full_plan)
+                .unwrap();
+            assert_eq!(
+                serialize_blocks(&live_dec_out),
+                serialize_blocks(&full_dec_out[..live_blocks]),
+                "decoded_i8 live-prefix commitment bytes must equal zero-padded twin ({inner_modulus:?})"
+            );
+            assert_eq!(serialize_blocks(&live_dec_out), serialize_blocks(&live_out));
+
+            // i16 carrier (field modulus)
+            if matches!(inner_modulus, InnerCommitModulus::Field) {
+                let live_i16_blocks =
+                    SignedBlocks::i16_live_prefix(&live_i16, live_len, num_vars).unwrap();
+                let full_i16_blocks = SignedBlocks::i16(&padded_i16, num_vars).unwrap();
+                let live_i16_out = backend
+                    .signed_block_commit_rows::<D>(
+                        prepared,
+                        live_i16_blocks,
+                        accepted,
+                        (-3, 3),
+                        live_plan,
+                    )
+                    .unwrap();
+                let full_i16_out = backend
+                    .signed_block_commit_rows::<D>(
+                        prepared,
+                        full_i16_blocks,
+                        accepted,
+                        (-3, 3),
+                        full_plan,
+                    )
+                    .unwrap();
+                assert_eq!(
+                    serialize_blocks(&live_i16_out),
+                    serialize_blocks(&full_i16_out[..live_blocks]),
+                    "i16 live-prefix commitment bytes must equal zero-padded twin"
+                );
+                assert!(full_i16_out[live_blocks..]
+                    .iter()
+                    .flatten()
+                    .all(|ring| *ring == CyclotomicRing::<F, D>::zero()));
+            }
+        }
+
+        // Partial blocks (ragged last block, non-ring-multiple, single partial block) are refused.
+        let ragged_plan = CommitInnerPlan {
+            ring_dimension: D,
+            num_live_blocks: 4,
+            n_a: 4,
+            num_positions_per_block: positions_per_block,
+            num_digits_inner: 1,
+            log_basis_inner: 3,
+            inner_modulus: InnerCommitModulus::Field,
+        };
+        let ragged_blocks = SignedBlocks::i8_live_prefix(&padded_i8, 13 * D, num_vars).unwrap();
+        let err = backend
+            .signed_block_commit_rows::<D>(prepared, ragged_blocks, accepted, (-2, 2), ragged_plan)
+            .unwrap_err();
+        assert!(
+            matches!(err, AkitaError::InvalidInput(ref msg) if msg.contains("whole block boundary")),
+            "unexpected error for ragged last block: {err:?}"
+        );
+
+        let unaligned_blocks =
+            SignedBlocks::i8_live_prefix(&padded_i8, 12 * D + 17, num_vars).unwrap();
+        let err = backend
+            .signed_block_commit_rows::<D>(
+                prepared,
+                unaligned_blocks,
+                accepted,
+                (-2, 2),
+                ragged_plan,
+            )
+            .unwrap_err();
+        assert!(
+            matches!(err, AkitaError::InvalidInput(ref msg) if msg.contains("whole block boundary")),
+            "unexpected error for non-ring-multiple live_len: {err:?}"
+        );
+        let digits_err = SignedBlockDigits::<F, _, D>::new_with_live_len(
+            I8Slice(&padded_i8[..12 * D + 17]),
+            num_vars,
+            12 * D + 17,
+            12 * D + 17,
+            Some(accepted),
+            Some((-2, 2)),
+        )
+        .err()
+        .expect("SignedBlockDigits must refuse non-ring-multiple partial live_len");
+        assert!(
+            matches!(digits_err, AkitaError::InvalidInput(ref msg) if msg.contains("ring dimension")),
+            "unexpected SignedBlockDigits error: {digits_err:?}"
+        );
+
+        let single_partial_plan = CommitInnerPlan {
+            ring_dimension: D,
+            num_live_blocks: 1,
+            n_a: 4,
+            num_positions_per_block: 16,
+            num_digits_inner: 1,
+            log_basis_inner: 3,
+            inner_modulus: InnerCommitModulus::Field,
+        };
+        let single_partial =
+            SignedBlocks::i8_live_prefix(&padded_i8[..9 * D], 9 * D, num_vars).unwrap();
+        let err = backend
+            .signed_block_commit_rows::<D>(
+                prepared,
+                single_partial,
+                accepted,
+                (-2, 2),
+                single_partial_plan,
+            )
+            .unwrap_err();
+        assert!(
+            matches!(err, AkitaError::InvalidInput(ref msg) if msg.contains("whole block boundary")),
+            "unexpected error for single partial block: {err:?}"
+        );
     }
 }

@@ -14,7 +14,7 @@ pub use decompose_fold_partitioned::balanced_ring_decompose_fold_partitioned;
 pub(crate) use decompose_fold_partitioned::{
     element_partitioned_decompose_fold, NarrowKernel, WidePlan,
 };
-pub(crate) use shifted_accum::ShiftScratch;
+pub(crate) use shifted_accum::{shifted_mul_acc_fused_i8, ShiftScratch, ShiftedChallenge};
 pub(crate) use windowed_accum::I8DigitSpan;
 
 #[cfg(target_arch = "aarch64")]

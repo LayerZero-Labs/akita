@@ -4,7 +4,9 @@ use crate::commitment::{AcceptedReach, SignedBlockDecoder, SignedValues};
 use crate::sources::block_digits::{
     BlockDigits, DigitPlanes, DigitShape, I16Rows, I8Rows, RingValueSource, RingValues,
 };
-use crate::sources::poly_helpers::{I8DigitSpan, SignedDigitBasis};
+use crate::sources::poly_helpers::{
+    shifted_mul_acc_fused_i8, I8DigitSpan, ShiftScratch, ShiftedChallenge, SignedDigitBasis,
+};
 use akita_algebra::ring::cyclotomic::{BalancedDecomposePow2Params, SmallSignedValue};
 use akita_error::{checked, AkitaError};
 use akita_params::SignedDigitKernel;
@@ -16,6 +18,7 @@ use std::ops::Range;
 use rayon::prelude::*;
 
 mod kernels;
+pub use kernels::{negate_binary_slice, negate_binary_slice_scalar};
 mod owned;
 pub use owned::SignedBlockPoly;
 
@@ -31,7 +34,24 @@ pub(crate) trait SignedStorage: Sync {
     fn resident(&self) -> Option<&[Self::Value]>;
     /// Writes values `start..start + out.len()`.
     fn load(&self, start: usize, out: &mut [Self::Value]);
+    /// Writes `i8` values directly into `out` when `Self::Value` is `i8`,
+    /// avoiding an intermediate `raw` staging buffer.
+    fn load_i8_direct(&self, _start: usize, _out: &mut [i8]) -> bool {
+        false
+    }
+    /// Direct negated-bit (`{-1, 0}` -> `{0, 1}`) decode when supported by the
+    /// underlying decoder, enforcing the strict `{-1, 0}` range check.
+    fn load_negated_binary_01(
+        &self,
+        _start: usize,
+        _out: &mut [i8],
+    ) -> Option<Result<bool, AkitaError>> {
+        None
+    }
     fn borrowed_i8<const D: usize>(&self, _rings: Range<usize>) -> Option<&[[i8; D]]> {
+        None
+    }
+    fn borrowed_negated_binary_u64(&self, _start: usize, _num_bits: usize) -> Option<&[u64]> {
         None
     }
 }
@@ -77,6 +97,9 @@ pub(crate) fn signed_extrema(values: SignedValues<'_>, len: usize) -> (i64, i64)
         SignedValues::I8(values) => slice_extrema(&values[..len]),
         SignedValues::I16(values) => slice_extrema(&values[..len]),
         SignedValues::DecodedI8(decoder) => {
+            if let Some((min, max)) = decoder.exact_extrema_i8(len) {
+                return (i64::from(min.min(0)), i64::from(max.max(0)));
+            }
             let chunk = |index: usize| {
                 let mut buffer = [0i8; EXTREMA_CHUNK];
                 let start = index * EXTREMA_CHUNK;
@@ -183,6 +206,10 @@ macro_rules! slice_storage {
         }
     };
     (@borrow i8) => {
+        fn load_i8_direct(&self, start: usize, out: &mut [i8]) -> bool {
+            out.copy_from_slice(&self.0[start..start + out.len()]);
+            true
+        }
         fn borrowed_i8<const D: usize>(&self, rings: Range<usize>) -> Option<&[[i8; D]]> {
             self.0.as_chunks::<D>().0.get(rings)
         }
@@ -201,6 +228,20 @@ impl SignedStorage for Decoded<'_> {
     }
     fn load(&self, start: usize, out: &mut [i8]) {
         self.0.decode_i8(start, out);
+    }
+    fn load_i8_direct(&self, start: usize, out: &mut [i8]) -> bool {
+        self.0.decode_i8(start, out);
+        true
+    }
+    fn load_negated_binary_01(
+        &self,
+        start: usize,
+        out: &mut [i8],
+    ) -> Option<Result<bool, AkitaError>> {
+        self.0.decode_negated_binary_01_i8(start, out)
+    }
+    fn borrowed_negated_binary_u64(&self, start: usize, num_bits: usize) -> Option<&[u64]> {
+        self.0.borrowed_negated_binary_u64(start, num_bits)
     }
 }
 
@@ -230,10 +271,26 @@ where
     /// `extrema`, when given, are the least and greatest stored value; with
     /// an accepted interval that keeps the carrier centered they settle the
     /// bound check once instead of per row request.
+    #[cfg(test)]
     pub(crate) fn new(
         storage: St,
         num_vars: usize,
         len: usize,
+        accepted: Option<AcceptedReach>,
+        extrema: Option<(i64, i64)>,
+    ) -> Result<Self, AkitaError> {
+        let domain = checked::pow2(num_vars)
+            .ok_or_else(|| AkitaError::InvalidInput("signed block extent overflow".into()))?;
+        Self::new_with_live_len(storage, num_vars, len, domain, accepted, extrema)
+    }
+
+    /// Construct signed-block digit access restricted to the declared live
+    /// coefficient prefix `live_len` inside the `2^num_vars` logical domain.
+    pub(crate) fn new_with_live_len(
+        storage: St,
+        num_vars: usize,
+        len: usize,
+        live_len: usize,
         accepted: Option<AcceptedReach>,
         extrema: Option<(i64, i64)>,
     ) -> Result<Self, AkitaError> {
@@ -244,17 +301,31 @@ where
         }
         let domain = checked::pow2(num_vars)
             .ok_or_else(|| AkitaError::InvalidInput("signed block extent overflow".into()))?;
-        if len > domain {
+        if live_len == 0 || live_len > domain {
             return Err(AkitaError::InvalidInput(
-                "signed block length exceeds its domain".into(),
+                "signed block live prefix is outside its domain".into(),
             ));
         }
-        let check_required =
-            accepted.is_some_and(|bounds| !bounds.covers_carrier(St::NEGATIVE_ABS, St::POSITIVE));
+        if len > live_len {
+            let msg = if live_len == domain {
+                "signed block length exceeds its domain"
+            } else {
+                "signed block length exceeds its declared live prefix"
+            };
+            return Err(AkitaError::InvalidInput(msg.into()));
+        }
+        if live_len < domain && !live_len.is_multiple_of(D) {
+            return Err(AkitaError::InvalidInput(
+                "signed block live prefix must be a multiple of the ring dimension".into(),
+            ));
+        }
+        let check_required = !signed_bound_fault::is_relaxed()
+            && accepted
+                .is_some_and(|bounds| !bounds.covers_carrier(St::NEGATIVE_ABS, St::POSITIVE));
         let mut source = Self {
             storage,
             len,
-            num_rings: domain.div_ceil(D),
+            num_rings: live_len.div_ceil(D),
             accepted,
             check_required,
             known: None,
@@ -510,6 +581,69 @@ where
             )),
         }
     }
+    fn try_accumulate_shifted_narrow(
+        &self,
+        ring: usize,
+        shape: DigitShape,
+        shifted: &ShiftedChallenge,
+        shift: &mut ShiftScratch<D>,
+        acc: &mut [i16; D],
+    ) -> Result<bool, AkitaError> {
+        if shape.num_digits != 1
+            || self.check_required
+            || self.known.is_some_and(|known| !known.within_bounds)
+            || ring >= self.num_rings
+            || SignedDigitKernel::for_log_basis(shape.log_basis) != Some(SignedDigitKernel::I8)
+        {
+            return Ok(false);
+        }
+        let start = ring * D;
+        let live = self.len.saturating_sub(start).min(D);
+        if live == 0 {
+            return Ok(true);
+        }
+        let half = 1i64 << (shape.log_basis - 1);
+        let handled = shifted_mul_acc_fused_i8(
+            shifted,
+            shift,
+            acc,
+            half,
+            |dst| match self.storage.load_negated_binary_01(start, &mut dst[..live]) {
+                Some(Ok(_)) => {
+                    let all_zero = verify_binary_01(&dst[..live])?;
+                    if live < D {
+                        dst[live..].fill(0);
+                    }
+                    Some(all_zero)
+                }
+                _ => None,
+            },
+            |dst| {
+                if !self.storage.load_i8_direct(start, &mut dst[..live]) {
+                    return false;
+                }
+                if live < D {
+                    dst[live..].fill(0);
+                }
+                true
+            },
+        );
+        Ok(handled)
+    }
+}
+
+/// Verify that every byte in `vals` lies in `{0, 1}`, returning `Some(all_zero)`
+/// or `None` if any byte has a bit above bit 0 set.
+#[inline]
+fn verify_binary_01(vals: &[i8]) -> Option<bool> {
+    let mut bad = 0_u8;
+    let mut any = 0_u8;
+    for &v in vals {
+        let b = v as u8;
+        bad |= b & 0xFE;
+        any |= b;
+    }
+    (bad == 0).then_some(any == 0)
 }
 
 impl<F, St, const D: usize> SignedBlockDigits<'_, F, St, D>
@@ -518,6 +652,71 @@ where
     St: SignedStorage,
     [St::Value; D]: RingValues<F, D>,
 {
+    /// Decode one ring directly as `{0, 1}` bits for a negated-bit source,
+    /// enforcing that every live coefficient lies in `{-1, 0}`. Returns `None`
+    /// when the storage has no direct negated-bit decode path.
+    pub(crate) fn values_negated_binary_01(
+        &self,
+        ring: usize,
+    ) -> Option<Result<[i8; D], AkitaError>> {
+        if ring >= self.num_rings {
+            return Some(Err(AkitaError::InvalidInput(
+                "ring value index is outside the source".into(),
+            )));
+        }
+        let mut values = [0i8; D];
+        let start = ring * D;
+        let live = self.len.saturating_sub(start).min(D);
+        if live == 0 {
+            return Some(Ok(values));
+        }
+        match self
+            .storage
+            .load_negated_binary_01(start, &mut values[..live])?
+        {
+            Ok(_) if verify_binary_01(&values[..live]).is_some() => Some(Ok(values)),
+            _ => Some(Err(AkitaError::InvalidInput(
+                "negated-bit packing ring contains coefficient outside {-1, 0}".into(),
+            ))),
+        }
+    }
+
+    fn rows_negated_binary_01<'a>(
+        &'a self,
+        rings: Range<usize>,
+        shape: DigitShape,
+        s: &'a mut SignedScratch<F, St::Value, D>,
+    ) -> crate::sources::block_digits::NegatedBinaryRows<'a, D> {
+        if !self.is_negated_binary(shape) {
+            return None;
+        }
+        if rings.start > rings.end || rings.end > self.num_rings {
+            return Some(Err(AkitaError::InvalidInput(
+                "signed block range exceeds its source".into(),
+            )));
+        }
+        let width = rings.len();
+        let out = &mut row_buffer(&mut s.i8, width)[..width];
+        let start = rings.start * D;
+        let live = self.len.saturating_sub(start).min(width * D);
+        let (live_out, tail) = out.as_flattened_mut().split_at_mut(live);
+        if live == 0 {
+            tail.fill(0);
+            return Some(Ok((out, true)));
+        }
+        match self.storage.load_negated_binary_01(start, live_out)? {
+            Ok(_) => {}
+            Err(err) => return Some(Err(err)),
+        }
+        let Some(all_zero) = verify_binary_01(live_out) else {
+            return Some(Err(AkitaError::InvalidInput(
+                "negated-bit plane contains coefficient outside {-1, 0}".into(),
+            )));
+        };
+        tail.fill(0);
+        Some(Ok((out, all_zero)))
+    }
+
     fn rows_i8<'a>(
         &'a self,
         rings: Range<usize>,
@@ -539,6 +738,31 @@ where
             params, raw, i8, ..
         } = s;
         let out = &mut row_buffer(i8, width)[..width];
+        if shape.num_digits == 1 && rings.start <= rings.end && rings.end <= self.num_rings {
+            let start = rings.start * D;
+            let live = self.len.saturating_sub(start).min(width * D);
+            let (live_out, tail) = out.as_flattened_mut().split_at_mut(live);
+            let direct_ok = if live == 0 {
+                true
+            } else {
+                self.storage.load_i8_direct(start, live_out)
+            };
+            if direct_ok {
+                let mut scan = self.scan(!self.single_fits(shape));
+                if live != 0 {
+                    track(&mut scan, live_out);
+                }
+                tail.fill(0);
+                self.check(&scan)?;
+                if !self.digits_fit(&scan, shape) {
+                    for ring in out.iter_mut() {
+                        let copy = *ring;
+                        params.decompose_small_signed_into(&copy, std::slice::from_mut(ring));
+                    }
+                }
+                return Ok(out);
+            }
+        }
         self.write_rows(
             rings,
             shape,
@@ -593,6 +817,20 @@ where
     fn digit_abs_bound(&self, shape: DigitShape) -> u64 {
         <Self as BlockDigits<D>>::digit_abs_bound(self, shape)
     }
+    fn is_binary_01(&self, shape: DigitShape) -> bool {
+        shape.num_digits == 1
+            && self.digits_fit(&None, shape)
+            && self
+                .known
+                .is_some_and(|known| known.within_bounds && known.min >= 0 && known.max <= 1)
+    }
+    fn is_negated_binary(&self, shape: DigitShape) -> bool {
+        shape.num_digits == 1
+            && self.digits_fit(&None, shape)
+            && self
+                .known
+                .is_some_and(|known| known.within_bounds && known.min >= -1 && known.max <= 0)
+    }
     fn i8_rows<'a>(
         &'a self,
         _block_index: usize,
@@ -602,6 +840,39 @@ where
         s: &'a mut Self::I8Scratch,
     ) -> Result<&'a [[i8; D]], AkitaError> {
         self.rows_i8(block_start + rings.start..block_start + rings.end, shape, s)
+    }
+    fn i8_rows_negated_binary_01<'a>(
+        &'a self,
+        _block_index: usize,
+        block_start: usize,
+        rings: Range<usize>,
+        shape: DigitShape,
+        s: &'a mut Self::I8Scratch,
+    ) -> Option<Result<(&'a [[i8; D]], bool), AkitaError>> {
+        self.rows_negated_binary_01(block_start + rings.start..block_start + rings.end, shape, s)
+    }
+    fn borrowed_negated_binary_u64(
+        &self,
+        _block_index: usize,
+        block_start: usize,
+        rings: Range<usize>,
+        shape: DigitShape,
+    ) -> Option<&[u64]> {
+        if !self.is_negated_binary(shape) || D < 64 || !D.is_power_of_two() {
+            return None;
+        }
+        let abs_start = block_start.checked_add(rings.start)?.checked_mul(D)?;
+        let abs_end = block_start.checked_add(rings.end)?.checked_mul(D)?;
+        if abs_end > self.len {
+            return None;
+        }
+        let words = self
+            .storage
+            .borrowed_negated_binary_u64(abs_start, abs_end - abs_start)?;
+        if words.len() != rings.len() * (D / 64) {
+            return None;
+        }
+        Some(words)
     }
 }
 
@@ -622,5 +893,86 @@ where
         s: &'a mut Self::I16Scratch,
     ) -> Result<&'a [[i16; D]], AkitaError> {
         self.rows_i16(rings, shape, s)
+    }
+}
+
+#[cfg(any(test, feature = "false-claim-test-seam"))]
+pub(crate) mod signed_bound_fault {
+    use std::cell::Cell;
+
+    thread_local! {
+        static RELAXED: Cell<bool> = const { Cell::new(false) };
+    }
+
+    #[inline]
+    pub(crate) fn is_relaxed() -> bool {
+        RELAXED.with(Cell::get)
+    }
+
+    /// Run `f` with the prover-side signed coefficient bound check bypassed on
+    /// the calling thread so tests can commit a signed value in `[-4, 3]`
+    /// outside `[-1, 0]` and verify that the downstream bit test refuses it.
+    pub fn with_relaxed_signed_bound<R>(f: impl FnOnce() -> R) -> R {
+        struct Reset(bool);
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                RELAXED.with(|flag| flag.set(self.0));
+            }
+        }
+        let prev = RELAXED.with(|flag| flag.replace(true));
+        let _guard = Reset(prev);
+        f()
+    }
+}
+
+#[cfg(not(any(test, feature = "false-claim-test-seam")))]
+pub(crate) mod signed_bound_fault {
+    #[inline]
+    pub(crate) fn is_relaxed() -> bool {
+        false
+    }
+}
+
+#[cfg(test)]
+mod extrema_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct CountingDecoder {
+        values: Vec<i8>,
+        fast: Option<(i8, i8)>,
+        decode_calls: AtomicUsize,
+    }
+
+    impl SignedBlockDecoder for CountingDecoder {
+        fn decode_i8(&self, start: usize, out: &mut [i8]) {
+            self.decode_calls.fetch_add(1, Ordering::Relaxed);
+            out.copy_from_slice(&self.values[start..start + out.len()]);
+        }
+
+        fn exact_extrema_i8(&self, _len: usize) -> Option<(i8, i8)> {
+            self.fast
+        }
+    }
+
+    #[test]
+    fn signed_extrema_uses_decoder_fast_path_and_clamps_zero() {
+        let dec = CountingDecoder {
+            values: vec![-1, -1, 0, -1],
+            fast: Some((-1, -1)),
+            decode_calls: AtomicUsize::new(0),
+        };
+        let ext = signed_extrema(SignedValues::DecodedI8(&dec), dec.values.len());
+        assert_eq!(ext, (-1, 0));
+        assert_eq!(dec.decode_calls.load(Ordering::Relaxed), 0);
+
+        let fallback = CountingDecoder {
+            values: vec![-2, 0, 3, -1],
+            fast: None,
+            decode_calls: AtomicUsize::new(0),
+        };
+        let ext_fb = signed_extrema(SignedValues::DecodedI8(&fallback), fallback.values.len());
+        assert_eq!(ext_fb, (-2, 3));
+        assert!(fallback.decode_calls.load(Ordering::Relaxed) > 0);
     }
 }

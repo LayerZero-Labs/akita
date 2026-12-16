@@ -228,6 +228,7 @@ impl CommitmentExecutionPlan {
             num_positions_per_block: params.blocks.positions_per_block,
             num_digits_inner: params.inner.digits.num_digits,
             log_basis_inner: params.inner.digits.log_basis,
+            inner_modulus: params.inner.matrix.commit_modulus(),
         };
         Ok(Self {
             fold_level,

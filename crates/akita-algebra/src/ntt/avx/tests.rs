@@ -5,7 +5,9 @@
 
 use super::*;
 use crate::ntt::butterfly::NttTwiddles;
-use crate::ntt::prime::{MontCoeff, NttPrime, PrimeWidth, I32_LAZY_DOT_BATCH};
+use crate::ntt::prime::{
+    MontCoeff, NttPrime, PrimeWidth, I32_LAZY_DOT_BATCH, I32_SMALL_PRIME_LAZY_DOT_BATCH,
+};
 use crate::ntt::tables::{I16_TAIL_PRIME, Q128_RAW_PRIMES, Q64_PRIMES};
 
 const AVX2_ONLY: AvxCpuFeatures = AvxCpuFeatures {
@@ -649,6 +651,110 @@ fn avx2_lazy_i32_dot_matches_repeated_reduction() {
 }
 
 #[test]
+fn avx2_and_avx512_small_prime_wide_and_two_row_lazy_dot_match_scalar() {
+    if !std::is_x86_feature_detected!("avx2") {
+        return;
+    }
+    const D: usize = 35;
+    let prime = NttPrime::compute(8_404_993_i32);
+    let lhs0: [[MontCoeff<i32>; D]; I32_SMALL_PRIME_LAZY_DOT_BATCH] =
+        std::array::from_fn(|index| {
+            if index == 0 {
+                edge_mont_array_i32(prime)
+            } else {
+                random_mont_array(prime, 0x4100 + index as u64)
+            }
+        });
+    let lhs1: [[MontCoeff<i32>; D]; I32_SMALL_PRIME_LAZY_DOT_BATCH] =
+        std::array::from_fn(|index| {
+            if index == 1 {
+                edge_mont_array_i32(prime)
+            } else {
+                random_mont_array(prime, 0x5100 + index as u64)
+            }
+        });
+    let rhs: [[MontCoeff<i32>; D]; I32_SMALL_PRIME_LAZY_DOT_BATCH] = std::array::from_fn(|index| {
+        if index + 1 == I32_SMALL_PRIME_LAZY_DOT_BATCH {
+            edge_mont_array_i32(prime)
+        } else {
+            random_mont_array(prime, 0x6100 + index as u64)
+        }
+    });
+    let lhs0_ptrs: [*const i32; I32_SMALL_PRIME_LAZY_DOT_BATCH] =
+        std::array::from_fn(|i| lhs0[i].as_ptr().cast::<i32>());
+    let lhs1_ptrs: [*const i32; I32_SMALL_PRIME_LAZY_DOT_BATCH] =
+        std::array::from_fn(|i| lhs1[i].as_ptr().cast::<i32>());
+    let rhs_ptrs: [*const i32; I32_SMALL_PRIME_LAZY_DOT_BATCH] =
+        std::array::from_fn(|i| rhs[i].as_ptr().cast::<i32>());
+
+    let has_avx512 = std::is_x86_feature_detected!("avx512f")
+        && std::is_x86_feature_detected!("avx512dq")
+        && std::is_x86_feature_detected!("avx512bw");
+
+    for count in 1..=I32_SMALL_PRIME_LAZY_DOT_BATCH {
+        let init0 = random_mont_array::<_, D>(prime, 0x7000 + count as u64);
+        let init1 = random_mont_array::<_, D>(prime, 0x8000 + count as u64);
+        let mut expected0 = init0;
+        let mut expected1 = init1;
+        for product in 0..count {
+            scalar_pointwise_i32(&mut expected0, &lhs0[product], &rhs[product], prime);
+            scalar_pointwise_i32(&mut expected1, &lhs1[product], &rhs[product], prime);
+        }
+
+        let mut avx2_single = init0;
+        // SAFETY: guarded by runtime AVX2 detection; pointers cover D elements.
+        unsafe {
+            pointwise_dot_acc_i32(
+                avx2_single.as_mut_ptr().cast::<i32>(),
+                lhs0_ptrs.as_ptr(),
+                rhs_ptrs.as_ptr(),
+                count,
+                D,
+                prime.p,
+                prime.pinv,
+            );
+        }
+        assert_eq!(avx2_single, expected0, "avx2 single count={count}");
+
+        let mut two0 = init0;
+        let mut two1 = init1;
+        // SAFETY: guarded by runtime AVX2 detection; acc0 and acc1 are disjoint.
+        unsafe {
+            pointwise_dot_acc_i32_2rows(
+                two0.as_mut_ptr().cast::<i32>(),
+                two1.as_mut_ptr().cast::<i32>(),
+                lhs0_ptrs.as_ptr(),
+                lhs1_ptrs.as_ptr(),
+                rhs_ptrs.as_ptr(),
+                count,
+                D,
+                prime.p,
+                prime.pinv,
+            );
+        }
+        assert_eq!(two0, expected0, "avx2 2rows row0 count={count}");
+        assert_eq!(two1, expected1, "avx2 2rows row1 count={count}");
+
+        if has_avx512 {
+            let mut avx512_out = init0;
+            // SAFETY: guarded by runtime AVX-512F/DQ/BW detection.
+            unsafe {
+                pointwise_dot_acc_i32_avx512(
+                    avx512_out.as_mut_ptr().cast::<i32>(),
+                    lhs0_ptrs.as_ptr(),
+                    rhs_ptrs.as_ptr(),
+                    count,
+                    D,
+                    prime.p,
+                    prime.pinv,
+                );
+            }
+            assert_eq!(avx512_out, expected0, "avx512 count={count}");
+        }
+    }
+}
+
+#[test]
 fn avx2_add_reduce_i32_matches_scalar_with_tail() {
     if !std::is_x86_feature_detected!("avx2") {
         return;
@@ -792,16 +898,4 @@ fn avx2_add_reduce_i16_matches_scalar_with_tail() {
     assert_eq!(avx_acc, scalar_acc);
 }
 
-#[test]
-#[ignore = "requires AVX-512F/DQ/BW hardware or emulation"]
-fn avx512_hardware_tests_do_not_skip() {
-    assert!(
-        avx512_transform_available(),
-        "AVX-512F/DQ/BW is unavailable"
-    );
-    q128_i32_crt_ops_match_scalar_at_vector_boundaries();
-    avx512_ntt_i32_transforms_match_scalar();
-    fused_ntt_i32_matches_scalar();
-    avx512_pointwise_mul_acc_i32_matches_scalar_with_tail();
-    avx512_add_reduce_i32_matches_scalar_with_tail();
-}
+mod lazy_dot_and_bits;

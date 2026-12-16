@@ -53,6 +53,17 @@ pub struct BarrettTwiddles<W: PrimeWidth, const D: usize> {
     pub(crate) quarter_root: BarrettConstant<W>,
     /// `D^{-1}`, the last cyclic inverse stage scaling.
     pub(crate) d_inv: BarrettConstant<W>,
+    /// Canonical `[0, p)` values of `psi_pows` for quarter 0 of `{0, 1}` Pass 1.
+    pub(crate) bit_psi: [W; D],
+    /// Canonical `[0, p)` signed values of `+/- inner * psi_pows` for quarter 1
+    /// of `{0, 1}` Pass 1 (quarters 1 and 3 pre-negated modulo `p`).
+    pub(crate) bit_inner_psi: [W; D],
+    /// Canonical `[0, p)` signed values of `+/- outer * psi_pows` for quarter 2
+    /// of `{0, 1}` Pass 1 (upper half pre-negated modulo `p`).
+    pub(crate) bit_outer_psi: [W; D],
+    /// Canonical `[0, p)` signed values of `+/- inner * outer * psi_pows` for
+    /// quarter 3 of `{0, 1}` Pass 1 (quarters 1 and 2 pre-negated modulo `p`).
+    pub(crate) bit_inner_outer_psi: [W; D],
 }
 
 impl<W: PrimeWidth, const D: usize> BarrettTwiddles<W, D> {
@@ -113,6 +124,47 @@ impl<W: PrimeWidth, const D: usize> BarrettTwiddles<W, D> {
             }
         };
 
+        let canonical = |c: MontCoeff<W>| W::from_i64(c.raw().to_i64().rem_euclid(p));
+        let canonical_neg = |c: MontCoeff<W>| W::from_i64((-c.raw().to_i64()).rem_euclid(p));
+        let bit_psi = psi_pows.map(canonical);
+        let mut bit_inner_psi = [W::default(); D];
+        let mut bit_outer_psi = [W::default(); D];
+        let mut bit_inner_outer_psi = [W::default(); D];
+        if D >= 4 {
+            let len = D / 2;
+            let quarter = D / 4;
+            for j in 0..quarter {
+                let outer0 = fwd_twiddles[len - 1 + j];
+                let outer1 = fwd_twiddles[len - 1 + quarter + j];
+                let inner = fwd_twiddles[quarter - 1 + j];
+
+                let i0 = j;
+                let i1 = j + quarter;
+                let i2 = j + len;
+                let i3 = j + len + quarter;
+
+                bit_inner_psi[i0] = canonical(prime.mul(inner, psi_pows[i0]));
+                bit_inner_psi[i1] = canonical_neg(prime.mul(inner, psi_pows[i1]));
+                bit_inner_psi[i2] = canonical(prime.mul(inner, psi_pows[i2]));
+                bit_inner_psi[i3] = canonical_neg(prime.mul(inner, psi_pows[i3]));
+
+                let op0 = prime.mul(outer0, psi_pows[i0]);
+                let op1 = prime.mul(outer1, psi_pows[i1]);
+                let op2 = prime.mul(outer0, psi_pows[i2]);
+                let op3 = prime.mul(outer1, psi_pows[i3]);
+
+                bit_outer_psi[i0] = canonical(op0);
+                bit_outer_psi[i1] = canonical(op1);
+                bit_outer_psi[i2] = canonical_neg(op2);
+                bit_outer_psi[i3] = canonical_neg(op3);
+
+                bit_inner_outer_psi[i0] = canonical(prime.mul(inner, op0));
+                bit_inner_outer_psi[i1] = canonical_neg(prime.mul(inner, op1));
+                bit_inner_outer_psi[i2] = canonical_neg(prime.mul(inner, op2));
+                bit_inner_outer_psi[i3] = canonical(prime.mul(inner, op3));
+            }
+        }
+
         Self {
             fwd: table(&|i| plain(fwd_twiddles[i])),
             inv: table(&|i| plain(inv_twiddles[i])),
@@ -122,6 +174,10 @@ impl<W: PrimeWidth, const D: usize> BarrettTwiddles<W, D> {
             untwist: table(&|i| plain(d_inv_psi_inv[i])),
             quarter_root: constant(if D >= 2 { plain(psi_pows[half]) } else { 1 }),
             d_inv: constant(plain(d_inv)),
+            bit_psi,
+            bit_inner_psi,
+            bit_outer_psi,
+            bit_inner_outer_psi,
         }
     }
 }

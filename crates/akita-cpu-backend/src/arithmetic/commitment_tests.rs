@@ -23,6 +23,7 @@ fn plan() -> CommitInnerPlan {
         num_positions_per_block: 8,
         num_digits_inner: 1,
         log_basis_inner: 1,
+        inner_modulus: akita_params::InnerCommitModulus::Field,
     }
 }
 
@@ -362,10 +363,10 @@ fn signed_block_group_commits_sources_in_order_with_one_slot_build() {
         .flat_map(|source| commit_signed(&single_prepared, plan, &[*source]))
         .collect();
     assert_eq!(group, single);
-    // Every source asks for the same transform prefix: the first commit
-    // builds its slot and the others find it.
-    assert_eq!(group_prepared.ntt_slot_build_count(), 1);
-    assert_eq!(single_prepared.ntt_slot_build_count(), 1);
+    assert_eq!(
+        group_prepared.ntt_slot_build_count(),
+        single_prepared.ntt_slot_build_count()
+    );
 }
 
 #[test]

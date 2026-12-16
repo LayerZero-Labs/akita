@@ -53,6 +53,9 @@ pub use akita_error::AkitaError;
 // Specialized field surfaces mirror jolt-field's curated exports.
 #[doc(hidden)]
 pub use akita_cpu_backend::custom_source;
+#[cfg(feature = "false-claim-test-seam")]
+#[doc(hidden)]
+pub use akita_cpu_backend::false_claim_test_seam;
 pub use akita_cpu_backend::{
     AkitaProverSetup, CommitOutput, CommitmentHandle, CpuBackend, DensePoly, GroupContext,
     OneHotPoly, SourceHandle,

@@ -27,6 +27,8 @@ pub(super) trait Lanes: Copy {
     type Elem: PrimeWidth;
     /// A constant multiplier prepared for this lane width.
     type Multiplier: Multiply<Self>;
+    /// Per-lane selection mask built from `{0, 1}` input bytes.
+    type BitMask: Copy;
     /// Number of lanes.
     const LANES: usize;
 
@@ -38,6 +40,13 @@ pub(super) trait Lanes: Copy {
     unsafe fn load_i8(ptr: *const i8) -> Self;
     /// Load `LANES` signed 16-bit values from `ptr`, sign-extended.
     unsafe fn load_i16(ptr: *const i16) -> Self;
+    /// Build a reusable per-lane selection mask from `LANES` `{0, 1}` bytes.
+    unsafe fn load_bit_mask(bits: *const i8) -> Self::BitMask;
+    /// Build a reusable per-lane selection mask from `LANES` packed bits at
+    /// `bit_offset` (multiple of `LANES`) in little-endian `words`.
+    unsafe fn load_bit_mask_u64(words: *const u64, bit_offset: usize) -> Self::BitMask;
+    /// Load `LANES` table entries masked by `mask` (returning `0` in cleared lanes).
+    unsafe fn load_masked(table: *const Self::Elem, mask: Self::BitMask) -> Self;
     /// Broadcast one value.
     unsafe fn splat(value: Self::Elem) -> Self;
     /// Lane-wise wrapping addition.
@@ -139,6 +148,7 @@ pub(super) trait I32Lanes: Lanes<Elem = i32> {
 impl Lanes for __m256i {
     type Elem = i32;
     type Multiplier = I32Multiplier<Self>;
+    type BitMask = __m256i;
     const LANES: usize = 8;
 
     #[inline(always)]
@@ -163,6 +173,35 @@ impl Lanes for __m256i {
     unsafe fn load_i16(ptr: *const i16) -> Self {
         // SAFETY: the caller guarantees `ptr` is valid for eight reads.
         unsafe { _mm256_cvtepi16_epi32(_mm_loadu_si128(ptr.cast())) }
+    }
+
+    #[inline(always)]
+    unsafe fn load_bit_mask(bits: *const i8) -> __m256i {
+        // SAFETY: the caller guarantees `bits` is valid for eight reads and
+        // every byte in `bits` is 0 or 1.
+        unsafe {
+            let v = _mm256_cvtepi8_epi32(_mm_loadl_epi64(bits.cast()));
+            _mm256_sub_epi32(_mm256_setzero_si256(), v)
+        }
+    }
+
+    #[inline(always)]
+    unsafe fn load_bit_mask_u64(words: *const u64, bit_offset: usize) -> __m256i {
+        // SAFETY: the caller guarantees `bit_offset` is a multiple of 8 and
+        // `bit_offset >> 6` is in bounds of `words`.
+        unsafe {
+            let word = *words.add(bit_offset >> 6);
+            let byte = ((word >> (bit_offset & 63)) & 0xFF) as i32;
+            let v = _mm256_set1_epi32(byte);
+            let bit_pos = _mm256_setr_epi32(1, 2, 4, 8, 16, 32, 64, 128);
+            _mm256_cmpeq_epi32(_mm256_and_si256(v, bit_pos), bit_pos)
+        }
+    }
+
+    #[inline(always)]
+    unsafe fn load_masked(table: *const i32, mask: __m256i) -> Self {
+        // SAFETY: the caller guarantees `table` is valid for eight reads.
+        unsafe { _mm256_and_si256(_mm256_loadu_si256(table.cast()), mask) }
     }
 
     #[inline(always)]
@@ -211,6 +250,7 @@ impl I32Lanes for __m256i {
 impl Lanes for __m512i {
     type Elem = i32;
     type Multiplier = I32Multiplier<Self>;
+    type BitMask = __mmask16;
     const LANES: usize = 16;
 
     #[inline(always)]
@@ -235,6 +275,33 @@ impl Lanes for __m512i {
     unsafe fn load_i16(ptr: *const i16) -> Self {
         // SAFETY: the caller guarantees `ptr` is valid for sixteen reads.
         unsafe { _mm512_cvtepi16_epi32(_mm256_loadu_si256(ptr.cast())) }
+    }
+
+    #[inline(always)]
+    unsafe fn load_bit_mask(bits: *const i8) -> __mmask16 {
+        // SAFETY: the caller guarantees `bits` is valid for sixteen reads and
+        // every byte in `bits` is 0 or 1. Shifting each 0/1 byte left by 7 places
+        // the bit in the sign position without spilling into the upper byte of the u16 lane.
+        unsafe {
+            let bytes = _mm_loadu_si128(bits.cast());
+            _mm_movemask_epi8(_mm_slli_epi16::<7>(bytes)) as __mmask16
+        }
+    }
+
+    #[inline(always)]
+    unsafe fn load_bit_mask_u64(words: *const u64, bit_offset: usize) -> __mmask16 {
+        // SAFETY: the caller guarantees `bit_offset` is a multiple of 16 and
+        // `bit_offset >> 6` is in bounds of `words`.
+        unsafe {
+            let word = *words.add(bit_offset >> 6);
+            ((word >> (bit_offset & 63)) & 0xFFFF) as __mmask16
+        }
+    }
+
+    #[inline(always)]
+    unsafe fn load_masked(table: *const i32, mask: __mmask16) -> Self {
+        // SAFETY: the caller guarantees `table` is valid for sixteen reads.
+        unsafe { _mm512_maskz_loadu_epi32(mask, table) }
     }
 
     #[inline(always)]
@@ -344,6 +411,7 @@ pub(super) struct I16x16(pub(super) __m256i);
 impl Lanes for I16x16 {
     type Elem = i16;
     type Multiplier = I16Multiplier;
+    type BitMask = __m256i;
     const LANES: usize = 16;
 
     #[inline(always)]
@@ -368,6 +436,52 @@ impl Lanes for I16x16 {
     unsafe fn load_i16(ptr: *const i16) -> Self {
         // SAFETY: forwarded from the caller.
         unsafe { Self::load(ptr) }
+    }
+
+    #[inline(always)]
+    unsafe fn load_bit_mask(bits: *const i8) -> __m256i {
+        // SAFETY: the caller guarantees `bits` is valid for sixteen reads and
+        // every byte in `bits` is 0 or 1.
+        unsafe {
+            let v = _mm256_cvtepi8_epi16(_mm_loadu_si128(bits.cast()));
+            _mm256_sub_epi16(_mm256_setzero_si256(), v)
+        }
+    }
+
+    #[inline(always)]
+    unsafe fn load_bit_mask_u64(words: *const u64, bit_offset: usize) -> __m256i {
+        // SAFETY: the caller guarantees `bit_offset` is a multiple of 16 and
+        // `bit_offset >> 6` is in bounds of `words`.
+        unsafe {
+            let word = *words.add(bit_offset >> 6);
+            let bits16 = ((word >> (bit_offset & 63)) & 0xFFFF) as i16;
+            let v = _mm256_set1_epi16(bits16);
+            let bit_pos = _mm256_setr_epi16(
+                1,
+                2,
+                4,
+                8,
+                16,
+                32,
+                64,
+                128,
+                256,
+                512,
+                1024,
+                2048,
+                4096,
+                8192,
+                16384,
+                i16::MIN,
+            );
+            _mm256_cmpeq_epi16(_mm256_and_si256(v, bit_pos), bit_pos)
+        }
+    }
+
+    #[inline(always)]
+    unsafe fn load_masked(table: *const i16, mask: __m256i) -> Self {
+        // SAFETY: the caller guarantees `table` is valid for sixteen reads.
+        unsafe { Self(_mm256_and_si256(_mm256_loadu_si256(table.cast()), mask)) }
     }
 
     #[inline(always)]

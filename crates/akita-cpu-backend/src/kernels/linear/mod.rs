@@ -3,6 +3,8 @@
 #[cfg(test)]
 use crate::sources::block_digits::LiveRings;
 use crate::sources::block_digits::{DigitRows, DigitShape, I8Rows};
+#[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
+use akita_algebra::ntt::I32_SMALL_PRIME_LAZY_DOT_BATCH;
 use akita_algebra::ntt::{MontCoeff, PrimeWidth, I32_LAZY_DOT_BATCH};
 use akita_algebra::ring::cyclotomic::BalancedDecomposePow2Params;
 use akita_algebra::{
@@ -30,6 +32,7 @@ mod digits;
 mod fused_quotients;
 mod ntt_matvec;
 mod single_cyclic;
+mod single_prime;
 #[cfg(test)]
 mod tests;
 
@@ -65,3 +68,8 @@ pub(crate) use fused_quotients::{
 pub(crate) use ntt_matvec::mat_vec_mul_ntt_blocks_i8;
 pub use ntt_matvec::mat_vec_mul_ntt_digits_i8;
 pub(crate) use single_cyclic::{mat_vec_mul_ntt_single_i8, mat_vec_mul_ntt_single_i8_cyclic};
+pub use single_prime::{negate_binary_plane_or_zero, negate_binary_plane_or_zero_scalar};
+pub(crate) use single_prime::{
+    negate_binary_slice_in_place, single_prime_mat_vec_blocks_i8,
+    single_prime_mat_vec_blocks_i8_ring_vec, SinglePrimeMatrix,
+};

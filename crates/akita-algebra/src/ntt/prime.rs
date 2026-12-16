@@ -15,7 +15,44 @@ use std::fmt;
 
 /// Largest raw i32 Montgomery dot batch whose signed reduction is safe for
 /// every supported prime below `2^30`.
+///
+/// With `R = 2^32`, operands in `(-p, p)`, `|l_k|, |r_k| <= p - 1`, and signed
+/// Montgomery quotient `t in [-2^31, 2^31 - 1]`, the unshifted sum `c - t * p`
+/// stays strictly below `2^33 * p` (no `i64` overflow since `2^33 * p < 2^63`
+/// for `p < 2^30`, and quotient `|(c - t * p) / 2^32| < 2p` so one
+/// `reduce_range` maps it into `(-p, p)`) whenever:
+/// `B * (p - 1)^2 + 2^31 * p < 2^33 * p`, i.e., `B * (p - 1)^2 < 3 * 2^31 * p`.
+/// For `B = 6` and `p < 2^30`: `6 * (p - 1)^2 < 6 * 2^30 * p = 3 * 2^31 * p`.
 pub const I32_LAZY_DOT_BATCH: usize = 6;
+
+/// Largest raw i32 Montgomery dot batch whose signed reduction stays within
+/// `(-p, p)` for every prime below [`I32_SMALL_PRIME_LAZY_DOT_MODULUS_BOUND`].
+///
+/// Using the same bound `|c - t * p| <= B * (p - 1)^2 + 2^31 * p`, for `B = 12`
+/// and `p < 2^26 = 67_108_864`:
+/// `12 * (p - 1)^2 + 2^31 * p < (12 * 2^26 + 2^31) * p = 2_952_790_016 * p < 2^32 * p < 2^58 < 2^63`,
+/// so `|(c - t * p) / 2^32| < p < 2p` with no `i64` overflow.
+pub const I32_SMALL_PRIME_LAZY_DOT_BATCH: usize = 12;
+
+/// Exclusive upper bound on a prime that may use [`I32_SMALL_PRIME_LAZY_DOT_BATCH`]
+/// products per Montgomery reduction (`12 * (p - 1)^2 + 2^31 * p < 2^32 * p`).
+pub const I32_SMALL_PRIME_LAZY_DOT_MODULUS_BOUND: i32 = 1 << 26;
+
+/// Largest raw i32 Montgomery dot batch whose signed reduction stays strictly
+/// within `(-2p, 2p)` for every prime below [`I32_SMALL24_LAZY_DOT_MODULUS_BOUND`].
+///
+/// With `R = 2^32`, `p < 2^24 = 16_777_216`, `|l_k|, |r_k| <= p - 1`, and
+/// signed Montgomery quotient `t in [-2^31, 2^31 - 1]`:
+/// `384 * (p - 1)^2 + 2^31 * p < (384 * 2^24 + 2^31) * p = (3 * 2^31 + 2^31) * p = 2^33 * p < 2^57 < 2^63`.
+/// Neither the accumulated `i64` sum nor `c - t * p` can overflow, and
+/// `|(c - t * p) / 2^32| < 2p`, so one `reduce_range` maps the quotient into
+/// `(-p, p)`. For `p = 8_404_993`, the left-hand side is
+/// `45_176_838_968_737_792 < 2^33 * p = 72_198_340_036_132_864`.
+pub const I32_SMALL24_LAZY_DOT_BATCH: usize = 384;
+
+/// Exclusive upper bound on a prime that may use [`I32_SMALL24_LAZY_DOT_BATCH`]
+/// products per Montgomery reduction (`384 * (p - 1)^2 + 2^31 * p < 2^33 * p`).
+pub const I32_SMALL24_LAZY_DOT_MODULUS_BOUND: i32 = 1 << 24;
 
 mod sealed {
     pub trait Sealed {}

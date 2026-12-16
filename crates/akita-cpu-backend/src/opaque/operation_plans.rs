@@ -316,6 +316,9 @@ pub struct CommitInnerPlan {
     pub num_digits_inner: usize,
     /// Logarithm of the committed source-witness gadget basis.
     pub log_basis_inner: u32,
+    /// Modulus of the A-side commitment: the field, or a small prime with its
+    /// own public matrix.
+    pub inner_modulus: akita_params::InnerCommitModulus,
 }
 
 impl CommitInnerPlan {
@@ -328,6 +331,9 @@ impl CommitInnerPlan {
             num_positions_per_block: profile.blocks.positions_per_block,
             num_digits_inner: profile.inner.digits.num_digits,
             log_basis_inner: profile.inner.digits.log_basis,
+            // The field for a group committed over the field, and the group's
+            // prime for a small-modulus group.
+            inner_modulus: profile.inner.matrix.commit_modulus(),
         }
     }
 }

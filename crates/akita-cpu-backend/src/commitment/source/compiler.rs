@@ -49,6 +49,15 @@ impl<'a, F: Field> CompiledCommitmentRequest<'a, F> {
                         }
                     }
                     PendingCommitGroupPath::External(capability) => {
+                        if matches!(descriptor.class(), CommitSourceClass::Dense)
+                            && descriptor.live_coefficient_len()
+                                != checked_logical_len(descriptor.num_vars())?
+                        {
+                            return Err(AkitaError::InvalidInput(
+                                "dense external commitment sources must cover their complete logical domain"
+                                    .into(),
+                            ));
+                        }
                         let prepared =
                             source.prepare_external_inner_commitment(capability, &self.plan)?;
                         if prepared.capability() != capability {
@@ -82,6 +91,12 @@ fn validate_materialized_representation<F: Field>(
     }
     match representation {
         PolynomialRepresentation::Dense(DenseRepresentation::Coefficients(source)) => {
+            if descriptor.live_coefficient_len() != checked_logical_len(descriptor.num_vars())? {
+                return Err(AkitaError::InvalidInput(
+                    "dense field-coefficient sources must cover their complete logical domain"
+                        .into(),
+                ));
+            }
             if source.coefficients().len() != descriptor.total_coefficient_len() {
                 return Err(AkitaError::InvalidSize {
                     expected: descriptor.total_coefficient_len(),
@@ -91,7 +106,8 @@ fn validate_materialized_representation<F: Field>(
         }
         PolynomialRepresentation::Dense(DenseRepresentation::SignedBlocks(blocks)) => {
             if blocks.num_vars() != descriptor.num_vars()
-                || blocks.len() > descriptor.total_coefficient_len()
+                || blocks.live_len() != descriptor.live_coefficient_len()
+                || blocks.len() > descriptor.live_coefficient_len()
             {
                 return Err(AkitaError::InvalidInput(
                     "signed blocks disagree with their source descriptor".into(),
@@ -261,7 +277,26 @@ pub(super) fn validate_plan_extents(
             "inner commitment plan has invalid ring, block, digit, or row geometry".into(),
         ));
     }
-    let _logical_len = checked_logical_len(descriptor.num_vars)?;
+    let logical_len = checked_logical_len(descriptor.num_vars)?;
+    if matches!(descriptor.class(), CommitSourceClass::Dense)
+        && descriptor.live_coefficient_len < logical_len
+    {
+        // The coefficient-packing verifier evaluates every position inside each
+        // committed block without masking a partial last block to zero, so a
+        // partial dense live prefix must end on a whole block boundary.
+        let block_cells = plan
+            .ring_dimension
+            .checked_mul(plan.num_positions_per_block)
+            .ok_or_else(|| {
+                AkitaError::InvalidInput("commit source block cell extent overflow".into())
+            })?;
+        if !descriptor.live_coefficient_len.is_multiple_of(block_cells) {
+            return Err(AkitaError::InvalidInput(format!(
+                "dense live-prefix source must end on a whole block boundary: live={}, block_cells={block_cells}",
+                descriptor.live_coefficient_len
+            )));
+        }
+    }
     let ring_count = descriptor
         .live_coefficient_len
         .div_ceil(plan.ring_dimension);

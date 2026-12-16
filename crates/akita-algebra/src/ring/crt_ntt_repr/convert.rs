@@ -392,7 +392,28 @@ impl<W: PrimeWidth, const K: usize, const D: usize> CyclotomicCrtNtt<W, K, D> {
         Self { limbs }
     }
 
-    /// Convert a coefficient-form ring element into both negacyclic and cyclic
+    /// Convert centered `i32` coefficients in `[-(p - 1)/2, (p - 1)/2]`
+    /// directly into negacyclic CRT+NTT form without widening to `i128`.
+    pub fn from_centered_i32_coefficients(
+        centered_coeffs: &[i32; D],
+        params: &CrtNttParamSet<W, K, D>,
+    ) -> Self {
+        let mut limbs = [[MontCoeff::from_raw(W::default()); D]; K];
+        for ((limb, prime), tw) in limbs
+            .iter_mut()
+            .zip(params.primes.iter())
+            .zip(params.twiddles.iter())
+        {
+            debug_assert!(centered_coeffs
+                .iter()
+                .all(|&c| i64::from(c).unsigned_abs() <= (prime.p.to_i64() / 2).unsigned_abs()));
+            for (dst, &centered) in limb.iter_mut().zip(centered_coeffs.iter()) {
+                *dst = prime.from_canonical(W::from_i64(i64::from(centered)));
+            }
+            forward_ntt(limb, *prime, tw, params.kernel_plan);
+        }
+        Self { limbs }
+    }
     /// CRT+NTT domains, sharing coefficient centering and CRT reduction.
     pub fn from_ring_pair_with_params<F: CrtNttConvertibleField>(
         ring: &CyclotomicRing<F, D>,

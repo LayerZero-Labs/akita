@@ -72,6 +72,12 @@ logging-transcript = [
   "akita-params/logging-transcript",
 ]
 response-model-diagnostics = ["akita-prover/response-model-diagnostics"]
+# Test seam (default off): scoped calls that make the prover of the calling
+# thread write a false quotient digit or commit under another matrix, and
+# that pass the prover's own comparison of the final claim so that the false
+# proof reaches a verifier. Outside such a call the prover is unchanged. A
+# build that ships a prover must not enable it.
+false-claim-test-seam = []
 disk-persistence = []
 binary = [
   "akita-challenges/binary",

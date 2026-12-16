@@ -469,3 +469,33 @@ fn relation_prewarm_joins_d_a_b_prefixes_before_kernel_execution() {
     }
     assert_eq!(prepared.ntt_slot_build_count(), 2);
 }
+
+#[test]
+fn concurrent_first_uses_of_a_small_modulus_key_build_its_transform_once() {
+    const USES: usize = 8;
+    let mut setup = AkitaProverSetup::<F>::generate_with_capacity(8, 1, setup_capacity(D)).unwrap();
+    let prime = akita_params::SmallCommitPrime::try_new(12_289).expect("prime");
+    let key = akita_params::SmallModulusMatrixKey::new(prime, D, 4, 512);
+    Arc::make_mut(&mut setup.expanded)
+        .set_small_modulus_matrices(&[key])
+        .expect("matrix of the key");
+    let prepared = CpuBackend::<F, F>::for_arithmetic_tests()
+        .prepare_setup(&setup)
+        .expect("prepared");
+    let start = std::sync::Barrier::new(USES);
+    std::thread::scope(|scope| {
+        for _ in 0..USES {
+            scope.spawn(|| {
+                start.wait();
+                prepared
+                    .with_single_prime_matrix::<D, _>(key, |matrix| {
+                        assert_eq!(matrix.num_rows(), 4);
+                        assert_eq!(matrix.num_cols(), 512);
+                        Ok(())
+                    })
+                    .expect("transform form of the key");
+            });
+        }
+    });
+    assert_eq!(prepared.single_prime_build_count.load(Ordering::Relaxed), 1);
+}

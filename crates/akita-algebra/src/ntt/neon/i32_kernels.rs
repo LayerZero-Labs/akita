@@ -2,7 +2,7 @@ use std::arch::aarch64::*;
 
 use super::twiddles::{BarrettConstant, BarrettTable, BarrettTwiddles};
 use crate::ntt::butterfly::{self, NttTwiddles};
-use crate::ntt::prime::{MontCoeff, NttPrime, I32_LAZY_DOT_BATCH};
+use crate::ntt::prime::{MontCoeff, NttPrime, I32_SMALL_PRIME_LAZY_DOT_BATCH};
 use crate::ntt::NttKernelPlan;
 
 /// Smallest degree handled by the vector transforms. The negacyclic head
@@ -276,10 +276,13 @@ unsafe fn forward_head<const D: usize, const CENTER: bool, const NEGACYCLIC: boo
 /// Inputs lie in `[0, 2p)`, or in `(-p, p)` with `centered`; every stage
 /// output lies in `[0, 2p)`. Stages are paired into radix-4 passes so each
 /// pass loads and stores the array once for two stages; the last two stages
-/// run deinterleaved in [`forward_dif_tail`]. Requires `D >= 32` and
+/// run deinterleaved in [`forward_dif_tail`]. With `LAZY_BITS_512` the head
+/// supplies four canonical bit terms per lane. The five middle stages sum
+/// fewer than 128 moduli, then restore the tail's input range. The caller
+/// checks this bound against i32. Ordinary transforms require `D >= 32` and
 /// `4 <= len <= D/2`.
 #[inline(always)]
-unsafe fn forward_dif_stages<const D: usize>(
+unsafe fn forward_dif_stages<const D: usize, const LAZY_BITS_512: bool>(
     a: *mut i32,
     fwd: &BarrettTable<i32, D>,
     m: Modulus,
@@ -287,6 +290,15 @@ unsafe fn forward_dif_stages<const D: usize>(
     centered: bool,
 ) {
     let mut fold = if centered { m.two_p } else { m.neg_two_p };
+    let butterfly = |u, v, w: Multiplier, fold| {
+        if LAZY_BITS_512 {
+            // Nonnegative inputs: a difference is bounded by the larger
+            // input. Barrett multiplication accepts every signed i32 here.
+            (vaddq_s32(u, v), w.mul_biased(vsubq_s32(u, v), m.p))
+        } else {
+            dif_butterfly(u, v, w, m, fold)
+        }
+    };
     while len >= 8 {
         let half = len / 2;
         let mut start = 0usize;
@@ -297,12 +309,11 @@ unsafe fn forward_dif_stages<const D: usize>(
                 let u1 = vld1q_s32(a.add(x + half));
                 let u2 = vld1q_s32(a.add(x + len));
                 let u3 = vld1q_s32(a.add(x + len + half));
-                let (v0, v2) = dif_butterfly(u0, u2, Multiplier::load(fwd, len - 1 + j), m, fold);
-                let (v1, v3) =
-                    dif_butterfly(u1, u3, Multiplier::load(fwd, len - 1 + j + half), m, fold);
+                let (v0, v2) = butterfly(u0, u2, Multiplier::load(fwd, len - 1 + j), fold);
+                let (v1, v3) = butterfly(u1, u3, Multiplier::load(fwd, len - 1 + j + half), fold);
                 let w = Multiplier::load(fwd, half - 1 + j);
-                let (z0, z1) = dif_butterfly(v0, v1, w, m, m.neg_two_p);
-                let (z2, z3) = dif_butterfly(v2, v3, w, m, m.neg_two_p);
+                let (z0, z1) = butterfly(v0, v1, w, m.neg_two_p);
+                let (z2, z3) = butterfly(v2, v3, w, m.neg_two_p);
                 vst1q_s32(a.add(x), z0);
                 vst1q_s32(a.add(x + half), z1);
                 vst1q_s32(a.add(x + len), z2);
@@ -331,7 +342,12 @@ unsafe fn forward_dif_stages<const D: usize>(
         while start < D {
             let u = vld1q_s32(a.add(start));
             let v = vld1q_s32(a.add(start + 4));
-            let (sum, diff) = dif_butterfly(u, v, w, m, fold);
+            let (sum, diff) = butterfly(u, v, w, fold);
+            let sum = if LAZY_BITS_512 {
+                vaddq_s32(centered_reduce_4x_i32(sum, m.p, m.reciprocal), m.p)
+            } else {
+                sum
+            };
             vst1q_s32(a.add(start), sum);
             vst1q_s32(a.add(start + 4), diff);
             start += 8;
@@ -529,7 +545,7 @@ pub(crate) unsafe fn forward_ntt_i32<const D: usize>(
     forward_head::<D, true, true>(a_ptr, barrett, &barrett.twist, m, |i| {
         [vld1q_s32(a_ptr.add(i)), vld1q_s32(a_ptr.add(i + 4))]
     });
-    forward_dif_stages::<D>(a_ptr, &barrett.fwd, m, D / 8, false);
+    forward_dif_stages::<D, false>(a_ptr, &barrett.fwd, m, D / 8, false);
 }
 
 /// Signed-integer conversion and forward negacyclic (or, without
@@ -566,7 +582,7 @@ unsafe fn forward_ntt_small_i32<T: Copy + Into<i32>, const D: usize, const NEGAC
         &barrett.cyclic_digits
     };
     forward_head::<D, false, NEGACYCLIC>(a_ptr, barrett, first, m, |i| load(inputs_ptr.add(i)));
-    forward_dif_stages::<D>(a_ptr, &barrett.fwd, m, D / 8, false);
+    forward_dif_stages::<D, false>(a_ptr, &barrett.fwd, m, D / 8, false);
 }
 
 /// Widen eight signed digits to two i32 vectors.
@@ -574,6 +590,140 @@ unsafe fn forward_ntt_small_i32<T: Copy + Into<i32>, const D: usize, const NEGAC
 unsafe fn load_i8x8(ptr: *const i8) -> [int32x4_t; 2] {
     let wide = vmovl_s8(vld1_s8(ptr));
     [vmovl_s16(vget_low_s16(wide)), vmovl_high_s16(wide)]
+}
+
+/// Widen eight `{0, 1}` bytes into two 4-lane all-zero / all-ones masks.
+#[inline(always)]
+unsafe fn load_bit_mask_i8x8(ptr: *const i8) -> [int32x4_t; 2] {
+    let neg = vneg_s8(vld1_s8(ptr));
+    let wide = vmovl_s8(neg);
+    [vmovl_s16(vget_low_s16(wide)), vmovl_high_s16(wide)]
+}
+
+/// Extract eight packed bits at `bit_offset` (multiple of 8) from `words` into
+/// two 4-lane all-zero / all-ones NEON masks.
+#[inline(always)]
+unsafe fn load_bit_mask_u64x8(words: *const u64, bit_offset: usize) -> [int32x4_t; 2] {
+    let word = *words.add(bit_offset >> 6);
+    let byte = ((word >> (bit_offset & 63)) & 0xFF) as u32;
+    let v = vdupq_n_u32(byte);
+    let lo_bits: [u32; 4] = [1, 2, 4, 8];
+    let hi_bits: [u32; 4] = [16, 32, 64, 128];
+    let m_lo = vreinterpretq_s32_u32(vtstq_u32(v, vld1q_u32(lo_bits.as_ptr())));
+    let m_hi = vreinterpretq_s32_u32(vtstq_u32(v, vld1q_u32(hi_bits.as_ptr())));
+    [m_lo, m_hi]
+}
+
+/// NEON-accelerated `{0, 1}` bit conversion and forward negacyclic NTT.
+///
+/// Replaces the first two radix-2 DIF stages (`D/2` and `D/4`) and the
+/// Montgomery twist with masked additions of four precomputed canonical `[0, p)`
+/// tables (zero multiplies in the first two stages). Outputs are canonical `[0, p)`.
+#[inline(never)]
+pub(crate) unsafe fn forward_ntt_bits_i32<const D: usize>(
+    a: &mut [MontCoeff<i32>; D],
+    bits: &[i8; D],
+    prime: NttPrime<i32>,
+    tw: &NttTwiddles<i32, D>,
+) {
+    if D < MIN_VECTOR_DEGREE {
+        forward_ntt_i8_i32(a, bits, prime, tw);
+        return;
+    }
+    let bits_ptr = bits.as_ptr();
+    // For D=512 the bit head produces values below 4p. The remaining
+    // lengths 64, 32, 16, 8, 4 can at most double that bound each time.
+    if D == 512 && prime.p <= i32::MAX / 128 {
+        forward_bit_stages::<D, true>(a, prime, tw, |idx| load_bit_mask_i8x8(bits_ptr.add(idx)));
+    } else {
+        forward_bit_stages::<D, false>(a, prime, tw, |idx| load_bit_mask_i8x8(bits_ptr.add(idx)));
+    }
+}
+
+/// NEON-accelerated packed-bit (`D / 64` little-endian `u64` words) conversion
+/// and forward negacyclic NTT.
+///
+/// # Safety
+///
+/// Caller must ensure NEON is available, `D >= 64` is a power of two, and
+/// `words.len() == D / 64`.
+#[inline(never)]
+pub(crate) unsafe fn forward_ntt_bits_u64_i32<const D: usize>(
+    a: &mut [MontCoeff<i32>; D],
+    words: &[u64],
+    prime: NttPrime<i32>,
+    tw: &NttTwiddles<i32, D>,
+) {
+    debug_assert!(D >= 64 && D.is_power_of_two() && words.len() == D / 64);
+    let words_ptr = words.as_ptr();
+    if D == 512 && prime.p <= i32::MAX / 128 {
+        forward_bit_stages::<D, true>(a, prime, tw, |idx| load_bit_mask_u64x8(words_ptr, idx));
+    } else {
+        forward_bit_stages::<D, false>(a, prime, tw, |idx| load_bit_mask_u64x8(words_ptr, idx));
+    }
+}
+
+#[inline(always)]
+unsafe fn forward_bit_stages<const D: usize, const LAZY_BITS_512: bool>(
+    a: &mut [MontCoeff<i32>; D],
+    prime: NttPrime<i32>,
+    tw: &NttTwiddles<i32, D>,
+    load_mask: impl Fn(usize) -> [int32x4_t; 2],
+) {
+    let m = Modulus::new(prime.p);
+    let a_ptr = a.as_mut_ptr().cast::<i32>();
+    let barrett = &tw.barrett;
+    let bp = barrett.bit_psi.as_ptr();
+    let ip = barrett.bit_inner_psi.as_ptr();
+    let op = barrett.bit_outer_psi.as_ptr();
+    let iop = barrett.bit_inner_outer_psi.as_ptr();
+    let quarter = D / 4;
+    let half = D / 2;
+    let mut j = 0usize;
+    while j < quarter {
+        let m0 = load_mask(j);
+        let m1 = load_mask(j + quarter);
+        let m2 = load_mask(j + half);
+        let m3 = load_mask(j + half + quarter);
+        for lane in 0..2 {
+            let o = j + 4 * lane;
+            let k0 = m0[lane];
+            let k1 = m1[lane];
+            let k2 = m2[lane];
+            let k3 = m3[lane];
+
+            let i0 = o;
+            let i1 = o + quarter;
+            let i2 = o + half;
+            let i3 = o + half + quarter;
+
+            macro_rules! sum4_store {
+                ($tbl:expr, $dst_off:expr) => {{
+                    let x = vaddq_s32(
+                        vandq_s32(vld1q_s32($tbl.add(i0)), k0),
+                        vandq_s32(vld1q_s32($tbl.add(i2)), k2),
+                    );
+                    let y = vaddq_s32(
+                        vandq_s32(vld1q_s32($tbl.add(i1)), k1),
+                        vandq_s32(vld1q_s32($tbl.add(i3)), k3),
+                    );
+                    let sum = vaddq_s32(x, y);
+                    let sum = if LAZY_BITS_512 {
+                        sum
+                    } else {
+                        fold_4x_i32(sum, m.neg_two_p)
+                    };
+                    vst1q_s32(a_ptr.add($dst_off), sum);
+                }};
+            }
+            sum4_store!(bp, i0);
+            sum4_store!(ip, i1);
+            sum4_store!(op, i2);
+            sum4_store!(iop, i3);
+        }
+        j += 8;
+    }
+    forward_dif_stages::<D, LAZY_BITS_512>(a_ptr, &barrett.fwd, m, D / 8, false);
 }
 
 /// NEON-accelerated signed-i8 conversion and forward negacyclic NTT.
@@ -654,7 +804,7 @@ pub(crate) unsafe fn forward_ntt_cyclic_i32<const D: usize>(
         butterfly::forward_ntt_cyclic(a, prime, tw, NttKernelPlan::SCALAR);
         return;
     }
-    forward_dif_stages::<D>(
+    forward_dif_stages::<D, false>(
         a.as_mut_ptr().cast::<i32>(),
         &tw.barrett.fwd,
         Modulus::new(prime.p),
@@ -720,12 +870,11 @@ pub(crate) unsafe fn pointwise_mul_acc_i32(
     }
 }
 
-/// NEON pointwise dot-product accumulation for up to six i32 CRT entries.
+/// NEON pointwise dot-product accumulation for up to twelve i32 CRT entries.
 ///
 /// Raw signed products are accumulated in i64 lanes and Montgomery-reduced
-/// once per batch. For `B <= 6` and `p < 2^30`, the reduction numerator is
-/// bounded by `B*2^60 + 2^61 < 2^63`, and the reduced batch lies in
-/// `(-2p, 2p)`.
+/// once per batch. The caller must ensure `count` satisfies the lazy reduction
+/// bound for `p` (`<= 6` for `p < 2^30`, `<= 12` for `p < 2^26`).
 ///
 /// # Safety
 ///
@@ -741,7 +890,11 @@ pub(crate) unsafe fn pointwise_dot_acc_i32(
     p: i32,
     pinv: i32,
 ) {
-    debug_assert!(count <= I32_LAZY_DOT_BATCH);
+    assert!(
+        count <= 6 || p < (1 << 26),
+        "pointwise dot batch count exceeds lazy reduction bound for modulus"
+    );
+    debug_assert!(count <= I32_SMALL_PRIME_LAZY_DOT_BATCH);
     macro_rules! dispatch_count {
         ($count:literal) => {
             pointwise_dot_acc_i32_count::<$count>(acc, lhs, rhs, d, p, pinv)
@@ -755,7 +908,262 @@ pub(crate) unsafe fn pointwise_dot_acc_i32(
         4 => dispatch_count!(4),
         5 => dispatch_count!(5),
         6 => dispatch_count!(6),
+        7 => dispatch_count!(7),
+        8 => dispatch_count!(8),
+        9 => dispatch_count!(9),
+        10 => dispatch_count!(10),
+        11 => dispatch_count!(11),
+        12 => dispatch_count!(12),
         _ => unreachable!("pointwise dot exceeds lazy reduction bound"),
+    }
+}
+
+/// NEON register-resident fused four-row pointwise dot-product accumulation.
+///
+/// Shares each 4-lane `rhs` load across four contiguous column-major matrix
+/// rows while keeping all eight 64-bit accumulators in NEON registers across
+/// `count` columns, reducing once per batch into `[0, p)`.
+///
+/// # Safety
+///
+/// `count` must satisfy the lazy reduction bound for `p` (`<= 384` for
+/// `p < 2^24`, `<= 12` for `p < 2^26`, `<= 6` for `p < 2^30`). `mat_cols`
+/// must hold `count` valid pointers to `[[i32; D]; 4]`, and `rhs_ptrs` must
+/// hold `count` valid pointers to `D`-element `i32` slices not aliasing `accs`.
+pub(crate) unsafe fn pointwise_dot_acc_i32_4rows<const D: usize>(
+    accs: &mut [[i32; D]; 4],
+    mat_cols: *const *const [[i32; D]; 4],
+    rhs_ptrs: *const *const i32,
+    count: usize,
+    p: i32,
+    pinv: i32,
+) {
+    if count == 0 {
+        return;
+    }
+    let m = Modulus::new(p);
+    let p_d = vdup_n_s32(p);
+    let pinv_d = vdup_n_s32(pinv);
+    let a0 = accs[0].as_mut_ptr();
+    let a1 = accs[1].as_mut_ptr();
+    let a2 = accs[2].as_mut_ptr();
+    let a3 = accs[3].as_mut_ptr();
+    let mut i = 0usize;
+    while i + 4 <= D {
+        let mut lo0 = vdupq_n_s64(0);
+        let mut hi0 = vdupq_n_s64(0);
+        let mut lo1 = vdupq_n_s64(0);
+        let mut hi1 = vdupq_n_s64(0);
+        let mut lo2 = vdupq_n_s64(0);
+        let mut hi2 = vdupq_n_s64(0);
+        let mut lo3 = vdupq_n_s64(0);
+        let mut hi3 = vdupq_n_s64(0);
+
+        for k in 0..count {
+            let r = vld1q_s32((*rhs_ptrs.add(k)).add(i));
+            let r_lo = vget_low_s32(r);
+            let col = *mat_cols.add(k);
+
+            let l0 = vld1q_s32((*col)[0].as_ptr().add(i));
+            lo0 = vmlal_s32(lo0, vget_low_s32(l0), r_lo);
+            hi0 = vmlal_high_s32(hi0, l0, r);
+
+            let l1 = vld1q_s32((*col)[1].as_ptr().add(i));
+            lo1 = vmlal_s32(lo1, vget_low_s32(l1), r_lo);
+            hi1 = vmlal_high_s32(hi1, l1, r);
+
+            let l2 = vld1q_s32((*col)[2].as_ptr().add(i));
+            lo2 = vmlal_s32(lo2, vget_low_s32(l2), r_lo);
+            hi2 = vmlal_high_s32(hi2, l2, r);
+
+            let l3 = vld1q_s32((*col)[3].as_ptr().add(i));
+            lo3 = vmlal_s32(lo3, vget_low_s32(l3), r_lo);
+            hi3 = vmlal_high_s32(hi3, l3, r);
+        }
+
+        macro_rules! reduce_store {
+            ($dst:expr, $lo:expr, $hi:expr) => {{
+                let lo_corr = vmull_s32(vmul_s32(vmovn_s64($lo), pinv_d), p_d);
+                let hi_corr = vmull_s32(vmul_s32(vmovn_s64($hi), pinv_d), p_d);
+                let lo_red = vshrn_n_s64::<32>(vsubq_s64($lo, lo_corr));
+                let hi_red = vshrn_n_s64::<32>(vsubq_s64($hi, hi_corr));
+                let batch = centered_reduce_4x_i32(vcombine_s32(lo_red, hi_red), m.p, m.reciprocal);
+                let ptr = $dst.add(i);
+                let cur = vld1q_s32(ptr);
+                vst1q_s32(
+                    ptr,
+                    reduce_range_4x_i32(vaddq_s32(cur, batch), m.p, m.two_p),
+                );
+            }};
+        }
+        reduce_store!(a0, lo0, hi0);
+        reduce_store!(a1, lo1, hi1);
+        reduce_store!(a2, lo2, hi2);
+        reduce_store!(a3, lo3, hi3);
+        i += 4;
+    }
+    if i < D {
+        let prime = NttPrime::compute(p);
+        while i < D {
+            let mut raw = [0_i64; 4];
+            for k in 0..count {
+                let r = i64::from(*(*rhs_ptrs.add(k)).add(i));
+                let col = *mat_cols.add(k);
+                raw[0] += i64::from((*col)[0][i]) * r;
+                raw[1] += i64::from((*col)[1][i]) * r;
+                raw[2] += i64::from((*col)[2][i]) * r;
+                raw[3] += i64::from((*col)[3][i]) * r;
+            }
+            for (row, &sum64) in raw.iter().enumerate() {
+                let correction = (sum64 as i32).wrapping_mul(pinv);
+                let reduced = ((sum64 - i64::from(correction) * i64::from(p)) >> 32) as i32;
+                let reduced = prime.reduce_range(MontCoeff::from_raw(reduced));
+                let total = MontCoeff::from_raw(accs[row][i].wrapping_add(reduced.raw()));
+                accs[row][i] = prime.normalize(prime.reduce_range(total)).raw();
+            }
+            i += 1;
+        }
+    }
+}
+
+/// NEON register-resident fused four-row, two-block pointwise dot-product
+/// accumulation.
+///
+/// Shares every 4-lane column-major matrix row load across two independent
+/// right-hand-side blocks while holding all 16 64-bit accumulators in NEON
+/// registers (19 of 32 vector registers live inside the inner loop).
+///
+/// # Safety
+///
+/// `count` must satisfy the lazy reduction bound for `p` (`<= 384` for
+/// `p < 2^24`, `<= 12` for `p < 2^26`, `<= 6` for `p < 2^30`). `mat_cols`
+/// must hold `count` valid pointers to `[[i32; D]; 4]`, and `rhs_a` and
+/// `rhs_b` must each hold `count` valid pointers to `D`-element `i32` slices
+/// not aliasing `accs_a` or `accs_b`.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "one pointer per operand block of the fused two-block dot; a struct would only rename them"
+)]
+pub(crate) unsafe fn pointwise_dot_acc_i32_4rows_2blocks<const D: usize>(
+    accs_a: &mut [[i32; D]; 4],
+    accs_b: &mut [[i32; D]; 4],
+    mat_cols: *const *const [[i32; D]; 4],
+    rhs_a: *const *const i32,
+    rhs_b: *const *const i32,
+    count: usize,
+    p: i32,
+    pinv: i32,
+) {
+    if count == 0 {
+        return;
+    }
+    let m = Modulus::new(p);
+    let p_d = vdup_n_s32(p);
+    let pinv_d = vdup_n_s32(pinv);
+    let a0 = accs_a[0].as_mut_ptr();
+    let a1 = accs_a[1].as_mut_ptr();
+    let a2 = accs_a[2].as_mut_ptr();
+    let a3 = accs_a[3].as_mut_ptr();
+    let b0 = accs_b[0].as_mut_ptr();
+    let b1 = accs_b[1].as_mut_ptr();
+    let b2 = accs_b[2].as_mut_ptr();
+    let b3 = accs_b[3].as_mut_ptr();
+    let mut i = 0usize;
+    while i + 4 <= D {
+        let mut loa0 = vdupq_n_s64(0);
+        let mut hia0 = vdupq_n_s64(0);
+        let mut loa1 = vdupq_n_s64(0);
+        let mut hia1 = vdupq_n_s64(0);
+        let mut loa2 = vdupq_n_s64(0);
+        let mut hia2 = vdupq_n_s64(0);
+        let mut loa3 = vdupq_n_s64(0);
+        let mut hia3 = vdupq_n_s64(0);
+        let mut lob0 = vdupq_n_s64(0);
+        let mut hib0 = vdupq_n_s64(0);
+        let mut lob1 = vdupq_n_s64(0);
+        let mut hib1 = vdupq_n_s64(0);
+        let mut lob2 = vdupq_n_s64(0);
+        let mut hib2 = vdupq_n_s64(0);
+        let mut lob3 = vdupq_n_s64(0);
+        let mut hib3 = vdupq_n_s64(0);
+
+        for k in 0..count {
+            let ra = vld1q_s32((*rhs_a.add(k)).add(i));
+            let ra_lo = vget_low_s32(ra);
+            let rb = vld1q_s32((*rhs_b.add(k)).add(i));
+            let rb_lo = vget_low_s32(rb);
+            let col = *mat_cols.add(k);
+
+            macro_rules! acc_row {
+                ($row:expr, $loa:ident, $hia:ident, $lob:ident, $hib:ident) => {{
+                    let l = vld1q_s32((*col)[$row].as_ptr().add(i));
+                    let l_lo = vget_low_s32(l);
+                    $loa = vmlal_s32($loa, l_lo, ra_lo);
+                    $hia = vmlal_high_s32($hia, l, ra);
+                    $lob = vmlal_s32($lob, l_lo, rb_lo);
+                    $hib = vmlal_high_s32($hib, l, rb);
+                }};
+            }
+            acc_row!(0, loa0, hia0, lob0, hib0);
+            acc_row!(1, loa1, hia1, lob1, hib1);
+            acc_row!(2, loa2, hia2, lob2, hib2);
+            acc_row!(3, loa3, hia3, lob3, hib3);
+        }
+
+        macro_rules! reduce_store {
+            ($dst:expr, $lo:expr, $hi:expr) => {{
+                let lo_corr = vmull_s32(vmul_s32(vmovn_s64($lo), pinv_d), p_d);
+                let hi_corr = vmull_s32(vmul_s32(vmovn_s64($hi), pinv_d), p_d);
+                let lo_red = vshrn_n_s64::<32>(vsubq_s64($lo, lo_corr));
+                let hi_red = vshrn_n_s64::<32>(vsubq_s64($hi, hi_corr));
+                let batch = centered_reduce_4x_i32(vcombine_s32(lo_red, hi_red), m.p, m.reciprocal);
+                let ptr = $dst.add(i);
+                let cur = vld1q_s32(ptr);
+                vst1q_s32(
+                    ptr,
+                    reduce_range_4x_i32(vaddq_s32(cur, batch), m.p, m.two_p),
+                );
+            }};
+        }
+        reduce_store!(a0, loa0, hia0);
+        reduce_store!(a1, loa1, hia1);
+        reduce_store!(a2, loa2, hia2);
+        reduce_store!(a3, loa3, hia3);
+        reduce_store!(b0, lob0, hib0);
+        reduce_store!(b1, lob1, hib1);
+        reduce_store!(b2, lob2, hib2);
+        reduce_store!(b3, lob3, hib3);
+        i += 4;
+    }
+    if i < D {
+        let prime = NttPrime::compute(p);
+        while i < D {
+            let mut raw_a = [0_i64; 4];
+            let mut raw_b = [0_i64; 4];
+            for k in 0..count {
+                let ra = i64::from(*(*rhs_a.add(k)).add(i));
+                let rb = i64::from(*(*rhs_b.add(k)).add(i));
+                let col = *mat_cols.add(k);
+                for row in 0..4 {
+                    let mv = i64::from((*col)[row][i]);
+                    raw_a[row] += mv * ra;
+                    raw_b[row] += mv * rb;
+                }
+            }
+            for row in 0..4 {
+                for (acc_slot, sum64) in [
+                    (&mut accs_a[row][i], raw_a[row]),
+                    (&mut accs_b[row][i], raw_b[row]),
+                ] {
+                    let correction = (sum64 as i32).wrapping_mul(pinv);
+                    let reduced = ((sum64 - i64::from(correction) * i64::from(p)) >> 32) as i32;
+                    let reduced = prime.reduce_range(MontCoeff::from_raw(reduced));
+                    let total = MontCoeff::from_raw((*acc_slot).wrapping_add(reduced.raw()));
+                    *acc_slot = prime.normalize(prime.reduce_range(total)).raw();
+                }
+            }
+            i += 1;
+        }
     }
 }
 
@@ -829,7 +1237,7 @@ unsafe fn pointwise_dot_acc_i32_count<const COUNT: usize>(
             let reduced = ((raw_sum - i64::from(correction) * i64::from(p)) >> 32) as i32;
             let reduced = prime.reduce_range(MontCoeff::from_raw(reduced));
             let sum = MontCoeff::from_raw((*acc.add(i)).wrapping_add(reduced.raw()));
-            *acc.add(i) = prime.reduce_range(sum).raw();
+            *acc.add(i) = prime.normalize(prime.reduce_range(sum)).raw();
             i += 1;
         }
     }

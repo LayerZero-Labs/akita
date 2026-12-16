@@ -117,7 +117,7 @@ fn mat_vec_mul_i8_dense_single_row_with_params<
         params: &decomposition,
         basis: crate::sources::poly_helpers::SignedDigitBasis::new(log_basis)?,
     };
-    super::mat_vec_mul_blocks_i8_single_row_with_params(
+    super::mat_vec_mul_blocks_i8_single_row_with_params::<F, _, W, K, D, false>(
         matrix,
         &source,
         &ranges,

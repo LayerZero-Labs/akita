@@ -1,19 +1,28 @@
 use super::*;
 
+#[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
+const I8_LAZY_DOT_SCRATCH_BATCH: usize = I32_SMALL_PRIME_LAZY_DOT_BATCH;
+#[cfg(not(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")))]
+const I8_LAZY_DOT_SCRATCH_BATCH: usize = I32_LAZY_DOT_BATCH;
+
 pub(super) struct I8ColumnScratch<W: PrimeWidth, const K: usize, const D: usize> {
     rhs: [[MontCoeff<W>; D]; K],
-    lazy_dot: [[MontCoeff<W>; D]; I32_LAZY_DOT_BATCH],
+    lazy_dot: [[MontCoeff<W>; D]; I8_LAZY_DOT_SCRATCH_BATCH],
 }
 
 impl<W: PrimeWidth, const K: usize, const D: usize> I8ColumnScratch<W, K, D> {
     pub(super) fn new() -> Self {
         Self {
             rhs: [[MontCoeff::from_raw(W::default()); D]; K],
-            lazy_dot: [[MontCoeff::from_raw(W::default()); D]; I32_LAZY_DOT_BATCH],
+            lazy_dot: [[MontCoeff::from_raw(W::default()); D]; I8_LAZY_DOT_SCRATCH_BATCH],
         }
     }
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the kernel takes its accumulators, scratch and bounds as separate borrows"
+)]
 pub(super) fn accumulate_i8_columns<
     W: PrimeWidth,
     const K: usize,
@@ -27,6 +36,7 @@ pub(super) fn accumulate_i8_columns<
     params: &CrtNttParamSet<W, K, D>,
     lut: &DigitMontLut<W, K>,
     scratch: &mut I8ColumnScratch<W, K, D>,
+    binary_01: bool,
 ) {
     // A zero plane has a zero transform and adds zero to every accumulator, so
     // leaving it out changes no residue. Zero planes therefore only cut the
@@ -37,10 +47,10 @@ pub(super) fn accumulate_i8_columns<
     // counted from the first column.
     for_each_nonzero_column_run(
         0..digits.len(),
-        params.pointwise_dot_batch_size(),
+        params.small_prime_pointwise_dot_batch_size(),
         |column| CHECK_ZERO && is_zero_plane(&digits[column]),
         |run| {
-            if run.len() == 1 {
+            if run.len() == 1 && !(binary_01 && params.pointwise_dot_batch_size() > 1) {
                 CyclotomicCrtNtt::add_assign_col_pointwise_mul_i8_multi_with_lut_scratch(
                     accs,
                     ntt_mat,
@@ -50,8 +60,18 @@ pub(super) fn accumulate_i8_columns<
                     lut,
                     &mut scratch.rhs,
                 );
+            } else if binary_01 {
+                CyclotomicCrtNtt::add_assign_col_pointwise_dot_bits_multi_with_lut_slice(
+                    accs,
+                    ntt_mat,
+                    column_start + run.start,
+                    &digits[run],
+                    params,
+                    lut,
+                    &mut scratch.lazy_dot,
+                );
             } else {
-                CyclotomicCrtNtt::add_assign_col_pointwise_dot_i8_multi_with_lut_scratch(
+                CyclotomicCrtNtt::add_assign_col_pointwise_dot_i8_multi_with_lut_slice(
                     accs,
                     ntt_mat,
                     column_start + run.start,
@@ -100,6 +120,10 @@ pub(super) fn mat_vec_mul_digits_i8_block_parallel<
 }
 
 #[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::type_complexity,
+    reason = "the per-task state is a tuple that the block closure takes apart"
+)]
 pub(super) fn mat_vec_mul_digits_i8_block_parallel_chunked<
     F: Field + CanonicalEncoding,
     S: I8Rows<D>,
@@ -121,20 +145,28 @@ pub(super) fn mat_vec_mul_digits_i8_block_parallel_chunked<
     let n_a = ntt_mat.len();
     let lut =
         DigitMontLut::<W, K>::new_with_digit_bound(params, if raw { 128 } else { digit_bound });
+    let binary_01 = !raw && source.is_binary_01(shape);
+    let negated_binary = !raw && !binary_01 && source.is_negated_binary(shape);
     // A ring batch keeps full lazy-dot groups intact without tying decode
     // scratch to the CRT chunk width.
-    let decode_rings = params.pointwise_dot_batch_size();
+    let decode_rings = params.small_prime_pointwise_dot_batch_size();
     let init = || {
         (
             source.i8_scratch(shape, decode_rings),
             I8ColumnScratch::new(),
             vec![CyclotomicCrtNtt::<W, K, D>::zero(); n_a],
+            if negated_binary {
+                vec![[0i8; D]; decode_rings]
+            } else {
+                Vec::new()
+            },
         )
     };
-    let apply = |(digits, scratch, accs): &mut (
+    let apply = |(digits, scratch, accs, pos_buf): &mut (
         S::I8Scratch,
         I8ColumnScratch<W, K, D>,
         Vec<CyclotomicCrtNtt<W, K, D>>,
+        Vec<[i8; D]>,
     ),
                  (block_index, block): (usize, &Range<usize>)| {
         let live_width = (block.len() * shape.num_digits).min(inner_width);
@@ -172,19 +204,34 @@ pub(super) fn mat_vec_mul_digits_i8_block_parallel_chunked<
                     shape,
                     digits,
                 )?;
-                accumulate_i8_columns::<W, K, D, CHECK_ZERO>(
-                    accs,
-                    ntt_mat,
-                    column,
-                    &rows[offset..offset + batch_end - column],
-                    params,
-                    &lut,
-                    scratch,
-                );
+                let slice = &rows[offset..offset + batch_end - column];
+                if negated_binary {
+                    for (dst, src) in pos_buf[..slice.len()].iter_mut().zip(slice.iter()) {
+                        let _ = single_prime::negate_binary_plane_or_zero(src, dst)?;
+                    }
+                    accumulate_i8_columns::<W, K, D, CHECK_ZERO>(
+                        accs,
+                        ntt_mat,
+                        column,
+                        &pos_buf[..slice.len()],
+                        params,
+                        &lut,
+                        scratch,
+                        true,
+                    );
+                } else {
+                    accumulate_i8_columns::<W, K, D, CHECK_ZERO>(
+                        accs, ntt_mat, column, slice, params, &lut, scratch, binary_01,
+                    );
+                }
                 column = batch_end;
             }
             for (dst, acc) in out.iter_mut().zip(accs.iter()) {
-                *dst += acc.to_ring(params);
+                if negated_binary {
+                    *dst -= acc.to_ring(params);
+                } else {
+                    *dst += acc.to_ring(params);
+                }
             }
         }
         Ok(out)
@@ -214,6 +261,7 @@ pub(super) fn mat_vec_mul_blocks_i8_single_row_with_params<
     W: PrimeWidth,
     const K: usize,
     const D: usize,
+    const CHECK_ZERO: bool,
 >(
     ntt_mat: &[&[CyclotomicCrtNtt<W, K, D>]],
     source: &S,
@@ -241,7 +289,7 @@ pub(super) fn mat_vec_mul_blocks_i8_single_row_with_params<
         || blocks.len() >= DENSE_I8_BLOCK_PARALLEL_MIN_BLOCKS
     {
         return Ok(
-            mat_vec_mul_digits_i8_block_parallel_chunked::<F, S, W, K, D, false>(
+            mat_vec_mul_digits_i8_block_parallel_chunked::<F, S, W, K, D, CHECK_ZERO>(
                 ntt_mat,
                 source,
                 blocks,
@@ -258,20 +306,27 @@ pub(super) fn mat_vec_mul_blocks_i8_single_row_with_params<
         );
     }
     let lut = DigitMontLut::<W, K>::new_with_digit_bound(params, digit_bound);
-    let decode_rings = params.pointwise_dot_batch_size();
+    let binary_01 = source.is_binary_01(shape);
+    let negated_binary = !binary_01 && source.is_negated_binary(shape);
+    let decode_rings = params.small_prime_pointwise_dot_batch_size();
     blocks
         .iter()
         .enumerate()
         .map(|(block_index, block)| {
             let live_width = inner_width.min(block.len() * shape.num_digits);
-            let (out, _, _) = cfg_try_fold_reduce!(
+            let (out, _, _, _) = cfg_try_fold_reduce!(
                 0..live_width.div_ceil(chunk_width),
                 || (
                     CyclotomicRing::<F, D>::zero(),
                     source.i8_scratch(shape, decode_rings),
-                    I8ColumnScratch::new()
+                    I8ColumnScratch::new(),
+                    if negated_binary {
+                        vec![[0i8; D]; decode_rings]
+                    } else {
+                        Vec::new()
+                    }
                 ),
-                |(mut out, mut digits, mut scratch), chunk_idx| {
+                |(mut out, mut digits, mut scratch, mut pos_buf), chunk_idx| {
                     let start = chunk_idx * chunk_width;
                     let end = (start + chunk_width).min(live_width);
                     let mut acc = CyclotomicCrtNtt::<W, K, D>::zero();
@@ -289,23 +344,45 @@ pub(super) fn mat_vec_mul_blocks_i8_single_row_with_params<
                             shape,
                             &mut digits,
                         )?;
-                        accumulate_i8_columns::<W, K, D, false>(
-                            std::slice::from_mut(&mut acc),
-                            ntt_mat,
-                            column,
-                            &rows[offset..offset + batch_end - column],
-                            params,
-                            &lut,
-                            &mut scratch,
-                        );
+                        let slice = &rows[offset..offset + batch_end - column];
+                        if negated_binary {
+                            for (dst, src) in pos_buf[..slice.len()].iter_mut().zip(slice.iter()) {
+                                let _ = single_prime::negate_binary_plane_or_zero(src, dst)?;
+                            }
+                            accumulate_i8_columns::<W, K, D, CHECK_ZERO>(
+                                std::slice::from_mut(&mut acc),
+                                ntt_mat,
+                                column,
+                                &pos_buf[..slice.len()],
+                                params,
+                                &lut,
+                                &mut scratch,
+                                true,
+                            );
+                        } else {
+                            accumulate_i8_columns::<W, K, D, CHECK_ZERO>(
+                                std::slice::from_mut(&mut acc),
+                                ntt_mat,
+                                column,
+                                slice,
+                                params,
+                                &lut,
+                                &mut scratch,
+                                binary_01,
+                            );
+                        }
                         column = batch_end;
                     }
-                    out += acc.to_ring(params);
-                    Ok::<_, AkitaError>((out, digits, scratch))
+                    if negated_binary {
+                        out -= acc.to_ring(params);
+                    } else {
+                        out += acc.to_ring(params);
+                    }
+                    Ok::<_, AkitaError>((out, digits, scratch, pos_buf))
                 },
-                |(mut a, digits, scratch), (b, _, _)| {
+                |(mut a, digits, scratch, pos_buf), (b, _, _, _)| {
                     a += b;
-                    Ok((a, digits, scratch))
+                    Ok((a, digits, scratch, pos_buf))
                 }
             )?;
             Ok(out)

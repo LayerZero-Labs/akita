@@ -11,6 +11,7 @@ fn retained_material_rejects_substituted_public_rows() {
         num_positions_per_block: 1,
         num_digits_inner: 1,
         log_basis_inner: 1,
+        inner_modulus: akita_params::InnerCommitModulus::Field,
     };
     let rows = RingVec::from_coeffs_with_ring_dim(vec![F::one(); 4], 4).unwrap();
     let inner =

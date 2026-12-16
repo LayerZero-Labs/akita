@@ -144,16 +144,38 @@ fn partition_thread_count(num_positions_per_block: usize) -> usize {
     num_threads.min(num_positions_per_block.max(1)).max(1)
 }
 
-fn position_tile_len(num_positions_per_block: usize) -> usize {
-    let actual_threads = partition_thread_count(num_positions_per_block);
-    if actual_threads <= 8 {
-        return num_positions_per_block.div_ceil(actual_threads).max(1);
-    }
+/// Target byte footprint of one tile's narrow `i16` accumulator so every
+/// worker stays inside L1d (32 positions = 32 KiB at `D = 512`, `num_digits = 1`).
+const NARROW_L1_TILE_BYTES: usize = 32 * 1024;
 
-    let tiles_per_thread = actual_threads.div_ceil(4).clamp(1, 4);
-    num_positions_per_block
-        .div_ceil(actual_threads.saturating_mul(tiles_per_thread))
-        .max(1)
+/// Blocks processed per outer L2 window so all workers share one L2-sized slice
+/// of packed witness blocks and challenge tables (`32` blocks = `8 MiB` of
+/// packed bits at `4,096` rings of `512` bits per block).
+const BLOCK_L2_WINDOW: usize = 32;
+
+fn position_tile_len<const D: usize>(
+    num_positions_per_block: usize,
+    num_digits: usize,
+    uses_narrow: bool,
+) -> usize {
+    let actual_threads = partition_thread_count(num_positions_per_block);
+    let base = if actual_threads <= 8 {
+        num_positions_per_block.div_ceil(actual_threads).max(1)
+    } else {
+        let tiles_per_thread = actual_threads.div_ceil(4).clamp(1, 4);
+        num_positions_per_block
+            .div_ceil(actual_threads.saturating_mul(tiles_per_thread))
+            .max(1)
+    };
+    if !uses_narrow {
+        return base;
+    }
+    let narrow_pos_bytes = num_digits
+        .saturating_mul(D)
+        .saturating_mul(std::mem::size_of::<i16>())
+        .max(1);
+    let l1_tile = (NARROW_L1_TILE_BYTES / narrow_pos_bytes).max(1);
+    base.min(l1_tile)
 }
 
 impl<const D: usize> DigitPlaneSet<D> for &[i8; D] {
@@ -323,16 +345,31 @@ fn flush_narrow_accumulator<const D: usize>(narrow: &mut [[i16; D]], wide: &mut 
 }
 
 /// Wide accumulation is total for every challenge; narrow accumulation owns
-/// its scratch and flush bound together. Narrow plans are optimization hints,
-/// so a wide accumulator can also execute them through the generic wide kernel.
+/// its flush bound and shift scratch while borrowing its `i16` tile buffer.
 enum FoldAccumulator<'a, const D: usize> {
     Wide(&'a mut [[i32; D]]),
     Narrow {
         wide: &'a mut [[i32; D]],
-        narrow: Vec<[i16; D]>,
+        narrow: &'a mut [[i16; D]],
         bound: u64,
         shift: ShiftScratch<D>,
     },
+}
+
+/// Deterministic `narrow` flush-bound transition for one block plan.
+#[inline]
+fn advance_narrow_bound<const D: usize>(bound: &mut u64, plan: &ChallengePlan<D>) {
+    match plan {
+        ChallengePlan::NarrowFull(contribution, _) => {
+            if *bound + contribution > i16::MAX as u64 {
+                *bound = 0;
+            }
+            *bound += contribution;
+        }
+        ChallengePlan::NarrowChunked(_) | ChallengePlan::Wide(_) => {
+            *bound = 0;
+        }
+    }
 }
 
 impl<const D: usize> FoldAccumulator<'_, D> {
@@ -359,6 +396,29 @@ impl<const D: usize> FoldAccumulator<'_, D> {
                 if *bound + contribution > i16::MAX as u64 {
                     flush_narrow_accumulator(narrow, wide);
                     *bound = 0;
+                }
+                if num_digits == 1 {
+                    if let NarrowKernel::Shifted(shifted) = kernel {
+                        for (local, ring) in ring_range.enumerate() {
+                            if !source.try_accumulate_shifted_narrow(
+                                ring,
+                                shape,
+                                shifted,
+                                shift,
+                                &mut narrow[local],
+                            )? {
+                                let planes = source.digit_planes(ring, shape, scratch)?;
+                                planes.accumulate_narrow(
+                                    &mut narrow[local..local + 1],
+                                    challenge,
+                                    kernel,
+                                    shift,
+                                );
+                            }
+                        }
+                        *bound += contribution;
+                        return Ok(());
+                    }
                 }
                 for (local, ring) in ring_range.enumerate() {
                     let planes = source.digit_planes(ring, shape, scratch)?;
@@ -432,16 +492,17 @@ impl<const D: usize> FoldAccumulator<'_, D> {
         Ok(())
     }
 
-    fn finish(self) {
+    fn flush_if_needed(&mut self) {
         if let Self::Narrow {
             wide,
-            mut narrow,
+            narrow,
             bound,
             ..
         } = self
         {
-            if bound != 0 {
-                flush_narrow_accumulator(&mut narrow, wide);
+            if *bound != 0 {
+                flush_narrow_accumulator(narrow, wide);
+                *bound = 0;
             }
         }
     }
@@ -454,13 +515,33 @@ pub(crate) fn element_partitioned_decompose_fold<S: BlockDigits<D>, const D: usi
     num_positions_per_block: usize,
     shape: DigitShape,
 ) -> Result<Vec<Vec<[i32; D]>>, AkitaError> {
+    element_partitioned_decompose_fold_with_tiling(
+        source,
+        challenges,
+        chunk_ranges,
+        num_positions_per_block,
+        shape,
+        None,
+        BLOCK_L2_WINDOW,
+    )
+}
+
+fn element_partitioned_decompose_fold_with_tiling<S: BlockDigits<D>, const D: usize>(
+    source: &S,
+    challenges: &[SparseChallenge],
+    chunk_ranges: &[Range<usize>],
+    num_positions_per_block: usize,
+    shape: DigitShape,
+    position_tile_override: Option<usize>,
+    block_window: usize,
+) -> Result<Vec<Vec<[i32; D]>>, AkitaError> {
     let num_digits = shape.num_digits;
     let inner_width = checked::product([num_positions_per_block, num_digits])
         .ok_or_else(|| AkitaError::InvalidInput("partitioned fold inner width overflow".into()))?;
     let digit_abs_bound = source.digit_abs_bound(shape);
     let window_span = source.i8_digit_span(shape).filter(|_| gathers_windows());
     let shifts = shifts_windows();
-    let position_tile = position_tile_len(num_positions_per_block);
+    let block_window = block_window.max(1);
     chunk_ranges
         .iter()
         .map(|range| {
@@ -494,44 +575,129 @@ pub(crate) fn element_partitioned_decompose_fold<S: BlockDigits<D>, const D: usi
                     ChallengePlan::NarrowFull(..) | ChallengePlan::NarrowChunked(_)
                 )
             });
+            let position_tile = position_tile_override
+                .unwrap_or_else(|| {
+                    position_tile_len::<D>(
+                        num_positions_per_block,
+                        num_digits,
+                        uses_narrow_accumulation,
+                    )
+                })
+                .max(1);
+            let tile_elems = position_tile * num_digits;
             let mut out = vec![[0i32; D]; inner_width];
-            cfg_chunks_mut!(out, position_tile * num_digits)
-                .enumerate()
-                .try_for_each(|(tile_idx, acc)| {
-                    let elem_start = tile_idx * position_tile;
-                    if elem_start >= num_positions_per_block {
-                        return Ok(());
-                    }
-                    let elem_end = elem_start + acc.len() / num_digits;
-                    let mut digit_scratch = source.scratch(shape, 1);
-                    let mut accumulator = if uses_narrow_accumulation {
-                        let narrow = vec![[0i16; D]; acc.len()];
-                        FoldAccumulator::Narrow {
+
+            if uses_narrow_accumulation && plans.len() > block_window {
+                let mut narrow_all = vec![[0i16; D]; inner_width];
+                let mut window_bound = 0u64;
+                for block_slice in plans.chunks(block_window) {
+                    let start_bound = window_bound;
+                    #[allow(
+                        clippy::type_complexity,
+                        reason = "the closure names the item type of the zipped tile iterator"
+                    )]
+                    let run_tile = |(tile_idx, (acc, narrow_tile)): (
+                        usize,
+                        (&mut [[i32; D]], &mut [[i16; D]]),
+                    )|
+                     -> Result<(), AkitaError> {
+                        let elem_start = tile_idx * position_tile;
+                        if elem_start >= num_positions_per_block {
+                            return Ok(());
+                        }
+                        let elem_end = elem_start + acc.len() / num_digits;
+                        let mut digit_scratch = source.scratch(shape, 1);
+                        let mut accumulator = FoldAccumulator::Narrow {
                             wide: acc,
-                            narrow,
-                            bound: 0,
+                            narrow: narrow_tile,
+                            bound: start_bound,
                             shift: ShiftScratch::new(),
+                        };
+                        for prepared in block_slice {
+                            let start = prepared.block_start + elem_start;
+                            if start >= ring_end {
+                                accumulator.flush_if_needed();
+                                break;
+                            }
+                            let end = (prepared.block_start + elem_end).min(ring_end);
+                            accumulator.accumulate::<S>(
+                                source,
+                                &mut digit_scratch,
+                                start..end,
+                                shape,
+                                prepared,
+                            )?;
                         }
-                    } else {
-                        FoldAccumulator::Wide(acc)
+                        Ok(())
                     };
-                    for prepared in &plans {
-                        let start = prepared.block_start + elem_start;
-                        if start >= ring_end {
-                            continue;
-                        }
-                        let end = (prepared.block_start + elem_end).min(ring_end);
-                        accumulator.accumulate::<S>(
-                            source,
-                            &mut digit_scratch,
-                            start..end,
-                            shape,
-                            prepared,
-                        )?;
+                    #[cfg(feature = "parallel")]
+                    out.par_chunks_mut(tile_elems)
+                        .zip(narrow_all.par_chunks_mut(tile_elems))
+                        .enumerate()
+                        .try_for_each(run_tile)?;
+                    #[cfg(not(feature = "parallel"))]
+                    out.chunks_mut(tile_elems)
+                        .zip(narrow_all.chunks_mut(tile_elems))
+                        .enumerate()
+                        .try_for_each(run_tile)?;
+
+                    for prepared in block_slice {
+                        advance_narrow_bound(&mut window_bound, &prepared.plan);
                     }
-                    accumulator.finish();
-                    Ok::<(), AkitaError>(())
-                })?;
+                }
+                if window_bound != 0 {
+                    #[cfg(feature = "parallel")]
+                    out.par_chunks_mut(tile_elems)
+                        .zip(narrow_all.par_chunks_mut(tile_elems))
+                        .for_each(|(wide_tile, narrow_tile)| {
+                            flush_narrow_accumulator(narrow_tile, wide_tile);
+                        });
+                    #[cfg(not(feature = "parallel"))]
+                    flush_narrow_accumulator(&mut narrow_all, &mut out);
+                }
+            } else {
+                cfg_chunks_mut!(out, tile_elems)
+                    .enumerate()
+                    .try_for_each(|(tile_idx, acc)| {
+                        let elem_start = tile_idx * position_tile;
+                        if elem_start >= num_positions_per_block {
+                            return Ok(());
+                        }
+                        let elem_end = elem_start + acc.len() / num_digits;
+                        let mut digit_scratch = source.scratch(shape, 1);
+                        let mut narrow_buf = if uses_narrow_accumulation {
+                            vec![[0i16; D]; acc.len()]
+                        } else {
+                            Vec::new()
+                        };
+                        let mut accumulator = if uses_narrow_accumulation {
+                            FoldAccumulator::Narrow {
+                                wide: acc,
+                                narrow: &mut narrow_buf,
+                                bound: 0,
+                                shift: ShiftScratch::new(),
+                            }
+                        } else {
+                            FoldAccumulator::Wide(acc)
+                        };
+                        for prepared in &plans {
+                            let start = prepared.block_start + elem_start;
+                            if start >= ring_end {
+                                continue;
+                            }
+                            let end = (prepared.block_start + elem_end).min(ring_end);
+                            accumulator.accumulate::<S>(
+                                source,
+                                &mut digit_scratch,
+                                start..end,
+                                shape,
+                                prepared,
+                            )?;
+                        }
+                        accumulator.flush_if_needed();
+                        Ok::<(), AkitaError>(())
+                    })?;
+            }
             Ok(out)
         })
         .collect()
@@ -560,4 +726,240 @@ pub fn balanced_ring_decompose_fold_partitioned<F: Field + CanonicalEncoding, co
         },
     )
     .map(|mut chunks| chunks.pop().unwrap_or_default())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::commitment::SignedBlockDecoder;
+    use crate::sources::signed_blocks::{Decoded, I8Slice, SignedBlockDigits};
+    use jolt_field::Prime64Offset59 as F;
+
+    struct PackedTestDecoder {
+        words: Vec<u64>,
+        overrides: Vec<(usize, i8)>,
+        enable_direct_01: bool,
+    }
+
+    impl SignedBlockDecoder for PackedTestDecoder {
+        fn decode_i8(&self, start: usize, out: &mut [i8]) {
+            let end = start + out.len();
+            for (i, slot) in out.iter_mut().enumerate() {
+                let idx = start + i;
+                let bit = (self.words[idx >> 6] >> (idx & 63)) & 1;
+                *slot = -(bit as i8);
+            }
+            for &(cell_idx, val) in &self.overrides {
+                if cell_idx >= start && cell_idx < end {
+                    out[cell_idx - start] = val;
+                }
+            }
+        }
+
+        fn decode_negated_binary_01_i8(
+            &self,
+            start: usize,
+            out: &mut [i8],
+        ) -> Option<Result<bool, AkitaError>> {
+            if !self.enable_direct_01 {
+                return None;
+            }
+            let end = start + out.len();
+            let mut any = 0u8;
+            for (i, slot) in out.iter_mut().enumerate() {
+                let idx = start + i;
+                let bit = ((self.words[idx >> 6] >> (idx & 63)) & 1) as u8;
+                *slot = bit as i8;
+                any |= bit;
+            }
+            if !self.overrides.is_empty() {
+                let mut touched = false;
+                for &(cell_idx, val) in &self.overrides {
+                    if cell_idx >= start && cell_idx < end {
+                        if val != 0 && val != -1 {
+                            return Some(Err(AkitaError::InvalidInput(
+                                "negated-bit plane contains coefficient outside {-1, 0}".into(),
+                            )));
+                        }
+                        out[cell_idx - start] = -val;
+                        touched = true;
+                    }
+                }
+                if touched {
+                    return Some(Ok(out.iter().all(|&b| b == 0)));
+                }
+            }
+            Some(Ok(any == 0))
+        }
+    }
+
+    fn make_challenges<const D: usize>(count: usize, seed_init: u64) -> Vec<SparseChallenge> {
+        let mut seed = seed_init;
+        (0..count)
+            .map(|b| {
+                // Non-aligned positions so ShiftedChallenge (not WindowedChallenge) is chosen.
+                let mut positions = Vec::with_capacity(9);
+                let mut coeffs = Vec::with_capacity(9);
+                for t in 0..9usize {
+                    seed = seed
+                        .wrapping_mul(6_364_136_223_846_793_005)
+                        .wrapping_add(1_442_695_040_888_963_407);
+                    let pos = if t == 0 {
+                        ((b * 3 + 1) % D) as u32 | 1
+                    } else {
+                        ((seed >> 33) as usize % D) as u32
+                    };
+                    positions.push(pos.min((D - 1) as u32));
+                    coeffs.push([1i8, -1, 2, -2][((seed >> 29) as usize) % 4]);
+                }
+                SparseChallenge {
+                    positions: positions.into(),
+                    coeffs: coeffs.into(),
+                }
+            })
+            .collect()
+    }
+
+    fn reference_fold<const D: usize>(
+        values: &[i8],
+        challenges: &[SparseChallenge],
+        num_positions_per_block: usize,
+    ) -> Vec<[i32; D]> {
+        let num_rings = values.len().div_ceil(D);
+        let mut out = vec![[0i32; D]; num_positions_per_block];
+        for (block_idx, challenge) in challenges.iter().enumerate() {
+            let block_start = block_idx * num_positions_per_block;
+            if block_start >= num_rings {
+                break;
+            }
+            let block_end = (block_start + num_positions_per_block).min(num_rings);
+            for (local, ring) in (block_start..block_end).enumerate() {
+                let mut plane = [0i8; D];
+                let start = ring * D;
+                let live = values.len().saturating_sub(start).min(D);
+                plane[..live].copy_from_slice(&values[start..start + live]);
+                super::super::sparse_mul_acc_scalar::<D>(&plane, challenge, &mut out[local]);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn fused_windowed_fold_matches_reference_across_block_and_tile_counts() {
+        const D: usize = 64;
+        let shape = DigitShape {
+            num_digits: 1,
+            log_basis: 3,
+        };
+
+        // Test 1, 141, and 1,128 blocks with non-multiple position tile sizes
+        // and non-multiple block windows.
+        for &(num_blocks, positions, pos_tile, block_window) in &[
+            (1usize, 53usize, 7usize, 16usize),
+            (141, 53, 7, 16),
+            (1_128, 37, 11, 32),
+        ] {
+            let total_rings = num_blocks * positions - if num_blocks > 1 { 5 } else { 0 };
+            let live_len = total_rings * D - 11;
+            let num_vars = (total_rings * D).next_power_of_two().trailing_zeros() as usize;
+            let num_words = live_len.div_ceil(64);
+            let mut seed = 0x7711_2233_u64 ^ (num_blocks as u64);
+            let words: Vec<u64> = (0..num_words)
+                .map(|w| {
+                    if w % 9 == 0 {
+                        0
+                    } else {
+                        seed = seed
+                            .wrapping_mul(6_364_136_223_846_793_005)
+                            .wrapping_add(1_442_695_040_888_963_407);
+                        seed
+                    }
+                })
+                .collect();
+            let challenges = make_challenges::<D>(num_blocks, 0x9999 ^ (num_blocks as u64));
+
+            // Test direct {0, 1} decoder, fallback decoder, and relaxed non-bit overrides (-2, +1).
+            for (enable_direct_01, overrides) in [
+                (true, Vec::new()),
+                (false, Vec::new()),
+                (
+                    true,
+                    vec![(3, -2i8), (live_len / 2, 1i8), (live_len - 1, -3i8)],
+                ),
+            ] {
+                let decoder = PackedTestDecoder {
+                    words: words.clone(),
+                    overrides,
+                    enable_direct_01,
+                };
+                let mut flat = vec![0i8; live_len];
+                decoder.decode_i8(0, &mut flat);
+
+                let expected = reference_fold::<D>(&flat, &challenges, positions);
+                let source = SignedBlockDigits::<F, _, D>::new_with_live_len(
+                    Decoded(&decoder),
+                    num_vars,
+                    live_len,
+                    total_rings * D,
+                    None,
+                    None,
+                )
+                .unwrap();
+
+                let single_window = element_partitioned_decompose_fold_with_tiling::<_, D>(
+                    &source,
+                    &challenges,
+                    std::slice::from_ref(&(0..num_blocks)),
+                    positions,
+                    shape,
+                    Some(positions),
+                    num_blocks.max(1),
+                )
+                .unwrap()
+                .pop()
+                .unwrap();
+                assert_eq!(single_window, expected, "single_window blocks={num_blocks}");
+
+                let tiled = element_partitioned_decompose_fold_with_tiling::<_, D>(
+                    &source,
+                    &challenges,
+                    std::slice::from_ref(&(0..num_blocks)),
+                    positions,
+                    shape,
+                    Some(pos_tile),
+                    block_window,
+                )
+                .unwrap()
+                .pop()
+                .unwrap();
+                assert_eq!(tiled, expected, "tiled blocks={num_blocks}");
+
+                // Also exercise resident I8Slice through the fused path.
+                if enable_direct_01 {
+                    let resident = SignedBlockDigits::<F, _, D>::new_with_live_len(
+                        I8Slice(&flat),
+                        num_vars,
+                        live_len,
+                        total_rings * D,
+                        None,
+                        None,
+                    )
+                    .unwrap();
+                    let resident_out = element_partitioned_decompose_fold_with_tiling::<_, D>(
+                        &resident,
+                        &challenges,
+                        std::slice::from_ref(&(0..num_blocks)),
+                        positions,
+                        shape,
+                        Some(pos_tile),
+                        block_window,
+                    )
+                    .unwrap()
+                    .pop()
+                    .unwrap();
+                    assert_eq!(resident_out, expected, "resident blocks={num_blocks}");
+                }
+            }
+        }
+    }
 }

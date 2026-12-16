@@ -16,6 +16,7 @@ fn plan() -> CommitInnerPlan {
         num_positions_per_block: 1,
         num_digits_inner: 11,
         log_basis_inner: 3,
+        inner_modulus: akita_params::InnerCommitModulus::Field,
     }
 }
 
@@ -143,6 +144,7 @@ fn recursive_source_exposes_packed_short_norm_without_decoding() {
         num_positions_per_block: 1,
         num_digits_inner: 2,
         log_basis_inner: 3,
+        inner_modulus: akita_params::InnerCommitModulus::Field,
     };
     let available =
         <crate::opaque::RecursiveWitnessFlat as CommitmentSource<F>>::available_polynomial_types(
@@ -330,6 +332,7 @@ impl ExternalInnerCommitmentOperation<F> for ExternalOperation {
 }
 
 struct ExternalOnlySource {
+    live_len: usize,
     payload: ExternalFamily,
     operation: ExternalOperation,
     preparations: AtomicUsize,
@@ -337,7 +340,13 @@ struct ExternalOnlySource {
 
 impl CommitmentSource<F> for ExternalOnlySource {
     fn descriptor(&self) -> Result<CommitSourceDescriptor, AkitaError> {
-        CommitSourceDescriptor::new(6, 64, 64, CommitSourceClass::Dense, "external_only_test")
+        CommitSourceDescriptor::new(
+            6,
+            64,
+            self.live_len,
+            CommitSourceClass::Dense,
+            "external_only_test",
+        )
     }
 
     fn committed_centered_reach(
@@ -394,6 +403,7 @@ impl CommitmentSource<F> for ExternalOnlySource {
 #[test]
 fn external_only_source_is_checked_and_selected() {
     let source = ExternalOnlySource {
+        live_len: 64,
         payload: ExternalFamily(7),
         operation: ExternalOperation,
         preparations: AtomicUsize::new(0),
@@ -413,6 +423,38 @@ fn external_only_source_is_checked_and_selected() {
         CommitmentRequestCapabilities::fused::<ExternalContext, FusedCommand>(backend, Vec::new());
     assert!(compile_commitment_request(&plan(), &sources, &fused,).is_err());
     assert_eq!(source.preparations.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn external_dense_source_refuses_partial_live_extent() {
+    let source = ExternalOnlySource {
+        live_len: 48,
+        payload: ExternalFamily(9),
+        operation: ExternalOperation,
+        preparations: AtomicUsize::new(0),
+    };
+    let sources: [&dyn CommitmentSource<F>; 1] = [&source];
+    let backend = BackendKindId::of::<ExternalBackend>("external-test").unwrap();
+    let split = CommitmentRequestCapabilities::split::<ExternalContext>(backend, Vec::new());
+    let whole_block_plan = CommitInnerPlan {
+        ring_dimension: 16,
+        num_live_blocks: 3,
+        n_a: 2,
+        num_positions_per_block: 1,
+        num_digits_inner: 11,
+        log_basis_inner: 3,
+        inner_modulus: akita_params::InnerCommitModulus::Field,
+    };
+    let error = compile_commitment_request(&whole_block_plan, &sources, &split)
+        .unwrap()
+        .materialize(None)
+        .err()
+        .expect("partial-domain dense external source must be refused");
+    assert!(
+        matches!(error, AkitaError::InvalidInput(ref message) if message.contains("complete logical domain")),
+        "unexpected error: {error:?}"
+    );
+    assert_eq!(source.preparations.load(Ordering::SeqCst), 0);
 }
 
 struct SignedSource<'a> {
@@ -550,4 +592,161 @@ fn signed_block_compiler_preserves_accepted_interval_and_zero_extension() {
             .materialize(Some(accepted)),
         Err(AkitaError::InvalidInput(_))
     ));
+}
+
+#[test]
+fn dense_descriptor_and_signed_blocks_admit_only_valid_live_prefixes() {
+    // A dense prefix that pads to 2^6 = 64 is admitted; one at or below half
+    // the cube is refused, and one-hot sources never admit a partial domain.
+    let dense =
+        CommitSourceDescriptor::new(6, 64, 48, CommitSourceClass::Dense, "live-prefix").unwrap();
+    assert_eq!(dense.live_coefficient_len(), 48);
+    assert!(CommitSourceDescriptor::new(6, 64, 32, CommitSourceClass::Dense, "too-short").is_err());
+    assert!(CommitSourceDescriptor::new(
+        6,
+        64,
+        48,
+        CommitSourceClass::OneHot { chunk_size: 8 },
+        "oh"
+    )
+    .is_err());
+
+    // Exact live buffer and zero-extended buffer with all-zero absent tail succeed.
+    let live_only = vec![1_i8; 48];
+    let blocks = SignedBlocks::i8_live_prefix(&live_only, 48, 6).unwrap();
+    assert_eq!(blocks.live_len(), 48);
+    assert_eq!(blocks.len(), 48);
+
+    let mut zero_tail = vec![0_i8; 64];
+    zero_tail[..48].fill(1);
+    let blocks = SignedBlocks::i8_live_prefix(&zero_tail, 48, 6).unwrap();
+    assert_eq!(blocks.live_len(), 48);
+    assert_eq!(blocks.len(), 48);
+
+    // Any nonzero entry past `live_len` in an absent slice is refused.
+    let mut nonzero_tail = zero_tail.clone();
+    nonzero_tail[48] = 1;
+    assert!(matches!(
+        SignedBlocks::i8_live_prefix(&nonzero_tail, 48, 6),
+        Err(AkitaError::InvalidInput(message)) if message.contains("nonzero coefficient")
+    ));
+
+    // Owned SignedBlockPoly discards the zero tail and refuses a nonzero tail.
+    let poly = crate::custom_source::SignedBlockPoly::i8_live_prefix(zero_tail, 48, 6).unwrap();
+    assert_eq!(poly.live_len(), 48);
+    assert_eq!(poly.len(), 48);
+    assert_eq!(
+        <crate::custom_source::SignedBlockPoly as CommitmentSource<F>>::descriptor(&poly)
+            .unwrap()
+            .live_coefficient_len(),
+        48
+    );
+    assert!(matches!(
+        crate::custom_source::SignedBlockPoly::i8_live_prefix(nonzero_tail, 48, 6),
+        Err(AkitaError::InvalidInput(_))
+    ));
+    // Invalid live lengths are refused.
+    assert!(crate::custom_source::SignedBlockPoly::i8_live_prefix(vec![0; 64], 0, 6).is_err());
+    assert!(crate::custom_source::SignedBlockPoly::i8_live_prefix(vec![0; 64], 32, 6).is_err());
+    assert!(crate::custom_source::SignedBlockPoly::i8_live_prefix(vec![0; 64], 65, 6).is_err());
+
+    // i16 and decoded_i8 live-prefix carriers behave identically.
+    let mut i16_zero_tail = vec![0_i16; 64];
+    i16_zero_tail[..48].fill(-3);
+    let i16_blocks = SignedBlocks::i16_live_prefix(&i16_zero_tail, 48, 6).unwrap();
+    assert_eq!(i16_blocks.live_len(), 48);
+    assert_eq!(i16_blocks.len(), 48);
+    let i16_poly =
+        crate::custom_source::SignedBlockPoly::i16_live_prefix(i16_zero_tail.clone(), 48, 6)
+            .unwrap();
+    assert_eq!(i16_poly.live_len(), 48);
+    assert_eq!(i16_poly.len(), 48);
+    let mut i16_nonzero_tail = i16_zero_tail;
+    i16_nonzero_tail[48] = 1;
+    assert!(matches!(
+        SignedBlocks::i16_live_prefix(&i16_nonzero_tail, 48, 6),
+        Err(AkitaError::InvalidInput(message)) if message.contains("nonzero coefficient")
+    ));
+    assert!(matches!(
+        crate::custom_source::SignedBlockPoly::i16_live_prefix(i16_nonzero_tail, 48, 6),
+        Err(AkitaError::InvalidInput(message)) if message.contains("nonzero coefficient")
+    ));
+
+    let decoder = std::sync::Arc::new(TestSignedDecoder);
+    let dec_blocks = SignedBlocks::decoded_i8_live_prefix(decoder.as_ref(), 48, 48, 6).unwrap();
+    assert_eq!(dec_blocks.live_len(), 48);
+    assert_eq!(dec_blocks.len(), 48);
+    let dec_poly =
+        crate::custom_source::SignedBlockPoly::decoded_i8_live_prefix(decoder.clone(), 48, 48, 6)
+            .unwrap();
+    assert_eq!(dec_poly.live_len(), 48);
+    assert!(matches!(
+        SignedBlocks::decoded_i8_live_prefix(decoder.as_ref(), 49, 48, 6),
+        Err(AkitaError::InvalidInput(message)) if message.contains("declared live prefix")
+    ));
+}
+
+#[test]
+fn dense_live_prefix_refuses_ragged_partial_and_unaligned_blocks() {
+    let base_plan = CommitInnerPlan {
+        ring_dimension: 64,
+        num_live_blocks: 4,
+        n_a: 2,
+        num_positions_per_block: 4,
+        num_digits_inner: 1,
+        log_basis_inner: 3,
+        inner_modulus: akita_params::InnerCommitModulus::Field,
+    };
+
+    // Ragged last block: 3 full blocks (12 rings) + 1 partial block of 1 ring = 13 rings = 832 cells inside 2^10 = 1024.
+    let ragged =
+        CommitSourceDescriptor::new(10, 1024, 13 * 64, CommitSourceClass::Dense, "ragged").unwrap();
+    let err = compiler::validate_plan_extents(&ragged, &base_plan).unwrap_err();
+    assert!(
+        matches!(err, AkitaError::InvalidInput(ref message) if message.contains("whole block boundary")),
+        "unexpected error for ragged last block: {err:?}"
+    );
+
+    // Live length not a multiple of the ring dimension: 12 * 64 + 17 = 785 inside 2^10 = 1024.
+    let unaligned = CommitSourceDescriptor::new(
+        10,
+        1024,
+        12 * 64 + 17,
+        CommitSourceClass::Dense,
+        "unaligned",
+    )
+    .unwrap();
+    let err = compiler::validate_plan_extents(&unaligned, &base_plan).unwrap_err();
+    assert!(
+        matches!(err, AkitaError::InvalidInput(ref message) if message.contains("whole block boundary")),
+        "unexpected error for non-ring-multiple live_len: {err:?}"
+    );
+
+    // Single partial block: 5 rings inside a single block of 8 rings (2^9 = 512 cells).
+    let single_block_plan = CommitInnerPlan {
+        ring_dimension: 64,
+        num_live_blocks: 1,
+        n_a: 2,
+        num_positions_per_block: 8,
+        num_digits_inner: 1,
+        log_basis_inner: 3,
+        inner_modulus: akita_params::InnerCommitModulus::Field,
+    };
+    let single_partial =
+        CommitSourceDescriptor::new(9, 512, 5 * 64, CommitSourceClass::Dense, "single-partial")
+            .unwrap();
+    let err = compiler::validate_plan_extents(&single_partial, &single_block_plan).unwrap_err();
+    assert!(
+        matches!(err, AkitaError::InvalidInput(ref message) if message.contains("whole block boundary")),
+        "unexpected error for single partial block: {err:?}"
+    );
+
+    // Whole blocks (3 of 4 blocks = 12 rings = 768 cells inside 2^10) are admitted.
+    let whole_plan = CommitInnerPlan {
+        num_live_blocks: 3,
+        ..base_plan
+    };
+    let whole =
+        CommitSourceDescriptor::new(10, 1024, 12 * 64, CommitSourceClass::Dense, "whole").unwrap();
+    compiler::validate_plan_extents(&whole, &whole_plan).unwrap();
 }

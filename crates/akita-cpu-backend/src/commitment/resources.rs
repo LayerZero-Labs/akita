@@ -147,12 +147,23 @@ impl CommitmentExecutionPlan {
         &self,
         selected: PolynomialType,
     ) -> Result<Option<CommitmentNttRequirement>, AkitaError> {
+        let plan = self.inner();
         let source = match selected {
+            PolynomialType::Dense(super::DenseType::SignedBlocks)
+                if matches!(
+                    plan.inner_modulus,
+                    akita_params::InnerCommitModulus::SmallPrime(_)
+                ) =>
+            {
+                // Small-modulus signed-block commitments use the dedicated
+                // single-prime matrix cache (`with_single_prime_matrix`) and
+                // never read the multi-prime field CRT NTT cache.
+                return Ok(None);
+            }
             PolynomialType::Dense(_) => SignedCommitSource::Dense,
             PolynomialType::ShortNorm(_) => SignedCommitSource::RecursiveWitness,
             PolynomialType::OneHot(_) => return Ok(None),
         };
-        let plan = self.inner();
         let width = checked::product([plan.num_positions_per_block, plan.num_digits_inner])
             .ok_or_else(|| AkitaError::InvalidSetup("commitment A width overflow".into()))?;
         let domain = signed_commit_domain(
@@ -590,5 +601,45 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(inner.fold_level(), 9);
+    }
+
+    #[test]
+    fn small_prime_signed_blocks_skip_multi_prime_inner_ntt_requirement() {
+        let mut params = CommittedGroupParams::params_only(
+            SisModulusProfileId::Q64Offset59,
+            512,
+            4,
+            1,
+            1,
+            1,
+            FoldChallengeDistribution::pm1_only(1),
+        )
+        .with_decomp(4, 8, 1, 2, 2)
+        .unwrap();
+        let key = akita_params::SisTableKey {
+            policy: akita_params::DEFAULT_SIS_SECURITY_POLICY,
+            table_digest: akita_params::SisTableDigest::CURRENT,
+            modulus_profile: SisModulusProfileId::Q64Offset59,
+            role: akita_params::SisMatrixRole::Inner,
+            ring_dimension: 512,
+            coeff_linf_bound: 835_380,
+        };
+        let prime = akita_params::SmallCommitPrime::try_new(8_404_993).unwrap();
+        params.own_group_mut().profile.inner.matrix =
+            akita_params::InnerCommitMatrixParams::try_new_small_modulus(key, 4_096, prime, 4)
+                .unwrap();
+        let plan = CommitmentExecutionPlan::for_terminal(
+            &akita_params::TerminalFoldParams::from_expanded_group(params),
+            0,
+        )
+        .unwrap();
+        assert!(plan
+            .inner_ntt_requirement(PolynomialType::Dense(super::super::DenseType::SignedBlocks))
+            .unwrap()
+            .is_none());
+        assert!(plan
+            .inner_ntt_requirement(PolynomialType::Dense(super::super::DenseType::Coefficients))
+            .unwrap()
+            .is_some());
     }
 }
