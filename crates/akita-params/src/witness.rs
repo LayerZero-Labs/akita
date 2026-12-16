@@ -15,11 +15,13 @@ use crate::{
 };
 
 mod chunk_partition;
+mod chunked_cfg;
 mod quotient_breakdown;
 mod scalar_len;
 mod tail;
 
 pub use chunk_partition::{dyadic_block_ranges, WitnessChunkShape};
+pub use chunked_cfg::{ChunkedWitnessCfg, MultiChunkProfileId, MAX_WITNESS_CHUNKS};
 pub use quotient_breakdown::QuotientCoefficientBreakdown;
 pub use tail::RelationQuotientPlan;
 
@@ -1349,10 +1351,6 @@ fn checked_owned_block(unit: &WitnessUnitLayout, global_block: usize) -> Result<
     }
     Ok(local)
 }
-
-// Included textually so that the items keep their definition path in this
-// module; a child module would rename them.
-include!("witness/chunked_cfg_items.rs");
 
 #[cfg(test)]
 #[path = "witness_tests.rs"]

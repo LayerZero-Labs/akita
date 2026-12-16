@@ -1,3 +1,8 @@
+//! Multi-chunk witness configuration: the chunk cap, the shipped preset grid
+//! and [`ChunkedWitnessCfg`].
+
+use akita_error::AkitaError;
+
 /// Upper bound on [`ChunkedWitnessCfg::num_chunks`] enforced at layout validation
 /// and planner policy entry. Replicated `ẑ` scales witness width linearly in the
 /// chunk count; this cap closes a DoS vector from arbitrarily large layouts.

@@ -37,12 +37,6 @@ jobs:
           components: rustfmt
       - name: Check formatting
         run: cargo fmt --all --check
-      # `cargo fmt` follows `mod` declarations and does not open a file that
-      # `include!` names.
-      - name: Check formatting of included files
-        run: >-
-          rustfmt --check
-          crates/akita-params/src/witness/chunked_cfg_items.rs
 
   taplo:
     name: TOML format
