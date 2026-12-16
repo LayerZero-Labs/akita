@@ -49,15 +49,18 @@ impl Windows {
             let row = |chunk: &[i8]| {
                 let mut out = Zeroizing::new([0; 64]);
                 for pair in chunk.chunks_exact(2 * d) {
-                    for (j, dot) in out.iter_mut().enumerate() {
+                    for (j, dot) in out[..32].iter_mut().enumerate() {
                         let offset = d - j * (d / 64);
                         let rot = &pair[offset..offset + d];
-                        // N * 127² < 2^41, even before cancellation.
-                        *dot += pair[d..]
-                            .iter()
-                            .zip(rot)
-                            .map(|(&x, &y)| i64::from(x) * i64::from(y))
-                            .sum::<i64>();
+                        // Even 2^16 products of two i8 values fit in i32.
+                        for (x, y) in pair[d..].chunks(1 << 16).zip(rot.chunks(1 << 16)) {
+                            let partial = x
+                                .iter()
+                                .zip(y)
+                                .map(|(&a, &b)| i32::from(a) * i32::from(b))
+                                .sum::<i32>();
+                            *dot += i64::from(partial);
+                        }
                     }
                 }
                 out
@@ -70,6 +73,11 @@ impl Windows {
             #[cfg(not(feature = "parallel"))]
             let partial = row(pairs);
             g = combine(g, partial);
+        }
+        // For the negacyclic rotation R, R^64 = -I and R^T = R^-1.
+        // Hence G[64-j] = -G[j], including G[32] = 0.
+        for j in 1..32 {
+            g[64 - j] = -g[j];
         }
         debug_assert!(g.iter().all(|x| x.unsigned_abs() < 1 << 41));
         g
