@@ -470,9 +470,7 @@ fn relation_prewarm_joins_d_a_b_prefixes_before_kernel_execution() {
     assert_eq!(prepared.ntt_slot_build_count(), 2);
 }
 
-#[test]
-fn concurrent_first_uses_of_a_small_modulus_key_build_its_transform_once() {
-    const USES: usize = 8;
+fn prepared_with_small_modulus_key() -> (CpuPreparedSetup<F>, akita_params::SmallModulusMatrixKey) {
     let mut setup = AkitaProverSetup::<F>::generate_with_capacity(8, 1, setup_capacity(D)).unwrap();
     let prime = akita_params::SmallCommitPrime::try_new(12_289).expect("prime");
     let key = akita_params::SmallModulusMatrixKey::new(prime, D, 4, 512);
@@ -482,20 +480,100 @@ fn concurrent_first_uses_of_a_small_modulus_key_build_its_transform_once() {
     let prepared = CpuBackend::<F, F>::for_arithmetic_tests()
         .prepare_setup(&setup)
         .expect("prepared");
+    (prepared, key)
+}
+
+/// Address of the published transform form a use of `key` runs on.
+fn published_single_prime_matrix(
+    prepared: &CpuPreparedSetup<F>,
+    key: akita_params::SmallModulusMatrixKey,
+) -> usize {
+    prepared
+        .with_single_prime_matrix::<D, _>(key, |matrix| {
+            assert_eq!(matrix.num_rows(), 4);
+            assert_eq!(matrix.num_cols(), 512);
+            Ok(core::ptr::from_ref(matrix) as usize)
+        })
+        .expect("transform form of the key")
+}
+
+#[test]
+fn concurrent_first_uses_of_a_small_modulus_key_publish_one_transform() {
+    const USES: usize = 8;
+    let (prepared, key) = prepared_with_small_modulus_key();
     let start = std::sync::Barrier::new(USES);
-    std::thread::scope(|scope| {
-        for _ in 0..USES {
-            scope.spawn(|| {
-                start.wait();
-                prepared
-                    .with_single_prime_matrix::<D, _>(key, |matrix| {
-                        assert_eq!(matrix.num_rows(), 4);
-                        assert_eq!(matrix.num_cols(), 512);
-                        Ok(())
-                    })
-                    .expect("transform form of the key");
-            });
-        }
+    let published = std::thread::scope(|scope| {
+        let uses = (0..USES)
+            .map(|_| {
+                scope.spawn(|| {
+                    start.wait();
+                    published_single_prime_matrix(&prepared, key)
+                })
+            })
+            .collect::<Vec<_>>();
+        uses.into_iter()
+            .map(|handle| handle.join().expect("use of the key"))
+            .collect::<Vec<_>>()
     });
-    assert_eq!(prepared.single_prime_build_count.load(Ordering::Relaxed), 1);
+    // Overlapping first uses may each build a candidate; one is published
+    // and every use runs on it.
+    assert!(published.iter().all(|&matrix| matrix == published[0]));
+    let builds = prepared.single_prime_build_count.load(Ordering::Relaxed);
+    assert!((1..=USES).contains(&builds), "builds: {builds}");
+    assert_eq!(published_single_prime_matrix(&prepared, key), published[0]);
+    assert_eq!(
+        prepared.single_prime_build_count.load(Ordering::Relaxed),
+        builds
+    );
+}
+
+/// The first use runs on a thread outside the pool. Before its build starts
+/// the parallel transform loops, every worker of the pool has been handed a
+/// use of the same key. A build that held a lock those uses wait on would
+/// find no worker for its loops.
+#[cfg(feature = "parallel")]
+#[test]
+fn first_use_of_a_small_modulus_key_does_not_wait_on_the_pool_it_feeds() {
+    use crate::cache::tests::{set_build_hook, watchdog};
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    watchdog(Duration::from_secs(120), || {
+        let (prepared, key) = prepared_with_small_modulus_key();
+        let prepared = Arc::new(prepared);
+        let workers = rayon::current_num_threads();
+        let (started_tx, started_rx) = mpsc::channel();
+        let (published_tx, published_rx) = mpsc::channel();
+        let in_pool = Arc::clone(&prepared);
+        set_build_hook(move || {
+            for _ in 0..workers {
+                let prepared = Arc::clone(&in_pool);
+                let started = started_tx.clone();
+                let published = published_tx.clone();
+                rayon::spawn(move || {
+                    started.send(()).expect("first use is listening");
+                    let matrix = published_single_prime_matrix(&prepared, key);
+                    published.send(matrix).expect("test is listening");
+                });
+            }
+            for _ in 0..workers {
+                started_rx.recv().expect("pool use started");
+            }
+            Ok(())
+        });
+        let first = published_single_prime_matrix(&prepared, key);
+        for _ in 0..workers {
+            let matrix = published_rx
+                .recv_timeout(Duration::from_secs(60))
+                .expect("pool use of the key ended");
+            assert_eq!(matrix, first);
+        }
+        let builds = prepared.single_prime_build_count.load(Ordering::Relaxed);
+        assert!((1..=workers + 1).contains(&builds), "builds: {builds}");
+        assert_eq!(published_single_prime_matrix(&prepared, key), first);
+        assert_eq!(
+            prepared.single_prime_build_count.load(Ordering::Relaxed),
+            builds
+        );
+    });
 }

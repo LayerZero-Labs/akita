@@ -37,11 +37,9 @@ pub struct CpuPreparedSetup<F: Field> {
     pub(super) single_prime_build_count: AtomicUsize,
 }
 
-/// Transform form of one small-modulus matrix, empty until its first use.
-///
-/// The slot's lock is held while the form is built, so every later use of the
-/// key waits for that build and takes its result.
-type SinglePrimeSlot = Arc<Mutex<Option<Arc<dyn Any + Send + Sync>>>>;
+/// Published transform form of one small-modulus matrix, erased over its
+/// ring dimension.
+type SinglePrimeSlot = Arc<Box<dyn Any + Send + Sync>>;
 
 pub(super) struct ErasedCpuNttCache {
     pub(super) ring_d: usize,
@@ -125,11 +123,12 @@ impl<F: Field + CanonicalEncoding> CpuPreparedSetup<F> {
     /// `key`.
     ///
     /// The transform form is built from the centered residues of the expanded
-    /// setup on first use and kept for the life of this prepared setup. It is
-    /// built once: a use that arrives during the build waits for it. A build
-    /// that fails leaves the key empty, and the next use builds again. A build
-    /// that panics poisons the key's lock, and every later use of the key
-    /// returns an internal error.
+    /// setup on first use and kept for the life of this prepared setup. No
+    /// lock is held while it is built: the build runs parallel loops, and a
+    /// pool worker that waited on a lock held across them could stop the
+    /// pool. First uses that overlap may therefore each build a candidate;
+    /// the first one published is kept and every caller runs on it. A build
+    /// that fails publishes nothing, and the next use builds again.
     ///
     /// # Errors
     ///
@@ -157,45 +156,36 @@ impl<F: Field + CanonicalEncoding> CpuPreparedSetup<F> {
             let foreign = SinglePrimeMatrix::<D>::prepare(key.prime, key.rows, key.cols, &entries)?;
             return f(&foreign);
         }
-        // The map's lock is held only to find the key's slot.
-        let key_slot: SinglePrimeSlot = {
-            let mut slots = self.single_prime.lock().map_err(|_| {
-                AkitaError::Internal("small-modulus matrix cache lock poisoned".into())
-            })?;
-            Arc::clone(&*slots.entry(key).or_default())
-        };
-        // The slot's lock is held across the build. The build runs on this
-        // thread alone and starts no pool task, so it cannot come back to
-        // this lock.
-        let slot = {
-            let mut built = key_slot.lock().map_err(|_| {
-                AkitaError::Internal("small-modulus matrix slot lock poisoned".into())
-            })?;
-            match built.as_ref() {
-                Some(slot) => Arc::clone(slot),
-                None => {
-                    let matrix = self.expanded.small_modulus_matrix(&key).ok_or_else(|| {
-                        AkitaError::InvalidSetup(
-                            "expanded setup holds no small-modulus matrix for the commitment key"
-                                .into(),
-                        )
-                    })?;
-                    let fresh: Arc<dyn Any + Send + Sync> =
-                        Arc::new(SinglePrimeMatrix::<D>::prepare(
-                            key.prime,
-                            key.rows,
-                            key.cols,
-                            matrix.centered(),
-                        )?);
-                    #[cfg(test)]
+        let slot: SinglePrimeSlot = crate::cache::get_or_build(
+            &self.single_prime,
+            "small-modulus matrix cache lock poisoned",
+            |slots| slots.get(&key).map(Arc::clone),
+            || {
+                #[cfg(test)]
+                {
                     self.single_prime_build_count
                         .fetch_add(1, Ordering::Relaxed);
-                    *built = Some(Arc::clone(&fresh));
-                    fresh
+                    crate::cache::tests::run_build_hook()?;
                 }
-            }
-        };
-        let typed = slot
+                let matrix = self.expanded.small_modulus_matrix(&key).ok_or_else(|| {
+                    AkitaError::InvalidSetup(
+                        "expanded setup holds no small-modulus matrix for the commitment key"
+                            .into(),
+                    )
+                })?;
+                let fresh: Box<dyn Any + Send + Sync> = Box::new(SinglePrimeMatrix::<D>::prepare(
+                    key.prime,
+                    key.rows,
+                    key.cols,
+                    matrix.centered(),
+                )?);
+                Ok(fresh)
+            },
+            |slots, candidate| {
+                slots.insert(key, candidate);
+            },
+        )?;
+        let typed = (**slot)
             .downcast_ref::<SinglePrimeMatrix<D>>()
             .ok_or_else(|| AkitaError::Internal("small-modulus matrix type mismatch".into()))?;
         if typed.prime() != key.prime
