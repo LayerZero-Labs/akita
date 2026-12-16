@@ -32,15 +32,16 @@
 use akita_error::AkitaError;
 use core::borrow::Borrow;
 use jolt_field::Field;
+use std::sync::Arc;
 
-use crate::core::{Projection, TernaryCore};
+use crate::core::{Projection, TernaryCore, SELECTOR_BASE3_INDEX};
 use crate::plan::{ProjectionPlan, Q128_MODULUS, Q64_MODULUS};
 
 mod point;
 mod selectors;
 
 pub use point::{dot_product, eval_transpose_at_point};
-use selectors::SelectorLuts;
+use selectors::{SelectorIndex, SelectorLuts};
 
 fn check_eval_field<F: Field>(plan: &ProjectionPlan) -> Result<(), AkitaError> {
     let modulus = plan.modulus();
@@ -66,7 +67,7 @@ fn contract_core_selectors<F: Field + 'static>(core: &TernaryCore, boundary: &[F
         .zip(core.bytes.chunks_exact(group_bytes))
         .zip(out.chunks_exact_mut(width))
     {
-        luts.rebuild(core.c_out, weights);
+        luts.rebuild(core.c_out, weights, SelectorIndex::Byte);
         luts.contract(bytes, width, 0, dst);
     }
     out
@@ -83,6 +84,8 @@ pub struct TransposeEvaluator<F: Field + 'static, P = Projection, W = Vec<F>> {
     /// For 2-layer: `w_1` of shape `[g][c_0][r_1]`.
     /// For 3-layer: `w_2` of shape `[g][c_1][r_2]`.
     top_contracted: W,
+    l0_indices: Arc<[u8]>,
+    fiber_weights: Vec<F>,
     /// For 3-layer: cached `a_2` index currently expanded into `cached_w1_slice`.
     cached_a2: Option<usize>,
     /// For 3-layer: `w_1[:, :, a_2]` of shape `[g][c_0][r_1]`.
@@ -103,7 +106,8 @@ impl<F: Field + 'static> TransposeEvaluator<F> {
     /// - Returns [`AkitaError::InvalidSize`] if `lambda.len() != projection.plan().num_outputs()`.
     pub fn new(projection: Projection, lambda: &[F]) -> Result<Self, AkitaError> {
         let top_contracted = prepare_top(&projection, lambda)?;
-        Ok(Self::with_top(projection, top_contracted))
+        let indices = layer_zero_indices(&projection);
+        Ok(Self::with_top(projection, top_contracted, indices))
     }
 
     /// Sample the projection from `seed` and create a [`TransposeEvaluator`].
@@ -133,6 +137,7 @@ impl<F: Field + 'static> TransposeEvaluator<F> {
 pub struct PreparedTranspose<'a, F: Field + 'static> {
     projection: &'a Projection,
     top_contracted: Vec<F>,
+    l0_indices: Arc<[u8]>,
 }
 
 impl<'a, F: Field + 'static> PreparedTranspose<'a, F> {
@@ -147,13 +152,28 @@ impl<'a, F: Field + 'static> PreparedTranspose<'a, F> {
         Ok(Self {
             projection,
             top_contracted: prepare_top(projection, lambda)?,
+            l0_indices: layer_zero_indices(projection),
         })
     }
 
     /// Create mutable worker scratch space borrowing the shared weights.
     pub fn evaluator(&self) -> TransposeEvaluator<F, &Projection, &[F]> {
-        TransposeEvaluator::with_top(self.projection, self.top_contracted.as_slice())
+        TransposeEvaluator::with_top(
+            self.projection,
+            self.top_contracted.as_slice(),
+            Arc::clone(&self.l0_indices),
+        )
     }
+}
+
+// All fibers use the same public selectors. Convert them once so each
+// new boundary needs just the 81 distinct signed sums per block.
+fn layer_zero_indices(projection: &Projection) -> Arc<[u8]> {
+    projection.cores()[0]
+        .bytes
+        .iter()
+        .map(|&byte| SELECTOR_BASE3_INDEX[usize::from(byte)])
+        .collect()
 }
 
 fn prepare_top<F: Field + 'static>(
@@ -177,10 +197,12 @@ fn prepare_top<F: Field + 'static>(
 }
 
 impl<F: Field + 'static, P: Borrow<Projection>, W: AsRef<[F]>> TransposeEvaluator<F, P, W> {
-    fn with_top(projection: P, top_contracted: W) -> Self {
+    fn with_top(projection: P, top_contracted: W, l0_indices: Arc<[u8]>) -> Self {
         Self {
             projection,
             top_contracted,
+            l0_indices,
+            fiber_weights: Vec::new(),
             cached_a2: None,
             cached_w1_slice: Vec::new(),
             cached_fiber: None,
@@ -194,50 +216,30 @@ impl<F: Field + 'static, P: Borrow<Projection>, W: AsRef<[F]>> TransposeEvaluato
             return;
         }
         let cores = self.projection.borrow().cores();
-        let groups = self.projection.borrow().plan().groups();
-        let c0 = cores[0].c_out;
-
-        let u_fiber: Vec<F> = if cores.len() == 2 {
-            // 2-layer: fiber == a_1, top_contracted is w_1[g][i_1][a_1].
-            let r1 = cores[1].radix;
-            let a1 = fiber;
-            let mut u = Vec::with_capacity(groups * c0);
-            for g in 0..groups {
-                for i1 in 0..c0 {
-                    u.push(self.top_contracted.as_ref()[(g * c0 + i1) * r1 + a1]);
-                }
-            }
-            u
+        let r1 = cores[1].radix;
+        let a1 = fiber % r1;
+        let w1 = if cores.len() == 2 {
+            self.top_contracted.as_ref()
         } else {
-            // 3-layer: fiber = a_1 + r_1 * a_2.
-            let r1 = cores[1].radix;
-            let r2 = cores[2].radix;
-            let c1 = cores[1].c_out;
-            let a1 = fiber % r1;
             let a2 = fiber / r1;
-
             if self.cached_a2 != Some(a2) {
-                // Gather boundary w_2[g, i_2, a_2] (length g * c_1 = 172) and contract
-                // through core 1 to obtain w_1[g, i_1, a_1] for this fixed a_2 (~176 KiB).
-                let mut b2 = Vec::with_capacity(groups * c1);
-                for g in 0..groups {
-                    for i2 in 0..c1 {
-                        b2.push(self.top_contracted.as_ref()[(g * c1 + i2) * r2 + a2]);
-                    }
-                }
+                let b2: Vec<_> = self
+                    .top_contracted
+                    .as_ref()
+                    .chunks_exact(cores[2].radix)
+                    .map(|channel| channel[a2])
+                    .collect();
                 self.cached_w1_slice = contract_core_selectors(&cores[1], &b2);
                 self.cached_a2 = Some(a2);
             }
-            let mut u = Vec::with_capacity(groups * c0);
-            for g in 0..groups {
-                for i1 in 0..c0 {
-                    u.push(self.cached_w1_slice[(g * c0 + i1) * r1 + a1]);
-                }
-            }
-            u
+            &self.cached_w1_slice
         };
 
-        self.cached_l0_luts.rebuild(c0, &u_fiber);
+        self.fiber_weights.clear();
+        self.fiber_weights
+            .extend(w1.chunks_exact(r1).map(|channel| channel[a1]));
+        self.cached_l0_luts
+            .rebuild(cores[0].c_out, &self.fiber_weights, SelectorIndex::Base3);
         self.cached_fiber = Some(fiber);
     }
 
@@ -277,7 +279,7 @@ impl<F: Field + 'static, P: Borrow<Projection>, W: AsRef<[F]>> TransposeEvaluato
 
             self.prepare_fiber_luts(fiber);
             self.cached_l0_luts.contract(
-                &self.projection.borrow().cores()[0].bytes,
+                &self.l0_indices,
                 r0,
                 a0_start,
                 &mut out[written..written + take],

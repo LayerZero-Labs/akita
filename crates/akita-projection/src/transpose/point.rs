@@ -5,7 +5,9 @@ use jolt_field::{Ext2, Field, Prime64Offset59, Unreduced, Zero};
 use rayon::prelude::*;
 
 use super::check_eval_field;
-use super::selectors::{accum_selector_field_rows, reduce_limbs, SelectorLuts, TILE};
+use super::selectors::{
+    accum_selector_field_rows, reduce_limbs, SelectorIndex, SelectorLuts, TILE,
+};
 use crate::core::{Projection, TernaryCore, PROJECTION_CHACHA_ROUNDS};
 use crate::kernels::chacha::{fill_at, ChaChaScratch};
 use crate::kernels::{accum_selector_limb_rows, Backend};
@@ -160,7 +162,7 @@ fn eval_point<F: Field + 'static>(
         next_boundary.clear();
         let mut tile = [F::zero(); TILE];
         for (group, weights) in boundary.chunks_exact(c_out).enumerate() {
-            luts.rebuild(c_out, weights);
+            luts.rebuild(c_out, weights, SelectorIndex::Byte);
             let mut fold = |fill: &mut dyn FnMut(usize, &mut [F])| {
                 next_boundary.extend((0..c_in).map(|channel| {
                     let mut sum = F::zero();
@@ -219,7 +221,7 @@ fn eval_point<F: Field + 'static>(
     let eq_lo = eq_evals(lo)?;
     let eq_hi = eq_evals(hi)?;
     let radix = plan.radices()[0];
-    luts.rebuild(plan.widths()[0], &boundary);
+    luts.rebuild(plan.widths()[0], &boundary, SelectorIndex::Byte);
     let value = match source.layer(plan, 0) {
         LayerSelectors::Sampled(core) => dot_tiles(&eq_lo, &eq_hi, |start, out| {
             luts.contract(core, radix, start, out)
