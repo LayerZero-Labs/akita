@@ -169,13 +169,13 @@ impl AkitaZkL2Plan {
         validate_input(input)?;
 
         if let Some(d) = input.ring_dimension {
-            return solve_for_dimension(input, d);
+            return solve_for_dimension(input, d, None);
         }
 
         let mut best: Option<Self> = None;
         let mut last_err: Option<AkitaError> = None;
         for d in [256usize, 512usize] {
-            match solve_for_dimension(input, d) {
+            match solve_for_dimension(input, d, None) {
                 Ok(cand) => {
                     let better = match best {
                         None => true,
@@ -195,6 +195,44 @@ impl AkitaZkL2Plan {
                 AkitaError::InvalidSetup("no feasible residual ring dimension in {256, 512}".into())
             })
         })
+    }
+
+    /// Price a fixed residual commitment. Count zero padding in the response
+    /// length and SIS widths, but only live witness and pad digits in B².
+    /// `pad_digits` includes the mask and operand constants, excluding blinding.
+    /// The committed ranks must cover the resulting collision bound.
+    pub fn select_for_residual(
+        input: &AkitaZkL2Input,
+        witness_len: usize,
+        pad_digits: usize,
+        outer_rank: usize,
+    ) -> Result<Self, AkitaError> {
+        validate_input(input)?;
+        let invalid = || AkitaError::InvalidSetup("invalid committed residual geometry".into());
+        let d = input.ring_dimension.ok_or_else(invalid)?;
+        let max_digits = input
+            .pad_cells
+            .checked_add(input.operand_pad_cells / 64)
+            .ok_or_else(invalid)?;
+        if !(1..=input.residual_witness_len).contains(&witness_len)
+            || pad_digits > max_digits
+            || outer_rank < MIN_RESIDUAL_SIGMA_BINDING_RANK
+            || !input.min_inner_rows.is_multiple_of(d)
+        {
+            return Err(invalid());
+        }
+        let layout = CommittedLayout {
+            witness_len,
+            pad_digits,
+            outer_rank,
+        };
+        let plan = solve_for_dimension(input, d, Some(layout))?;
+        if plan.inner_rank != input.min_inner_rows / d || plan.outer_rank != outer_rank {
+            return Err(AkitaError::InvalidSetup(
+                "committed residual ranks do not cover the transport collision bound".into(),
+            ));
+        }
+        Ok(plan)
     }
 
     /// Total scalar rows across `(A_a, B_a, A_p)`.
@@ -258,7 +296,17 @@ fn validate_input(input: &AkitaZkL2Input) -> Result<(), AkitaError> {
     Ok(())
 }
 
-fn solve_for_dimension(input: &AkitaZkL2Input, d: usize) -> Result<AkitaZkL2Plan, AkitaError> {
+struct CommittedLayout {
+    witness_len: usize,
+    pad_digits: usize,
+    outer_rank: usize,
+}
+
+fn solve_for_dimension(
+    input: &AkitaZkL2Input,
+    d: usize,
+    layout: Option<CommittedLayout>,
+) -> Result<AkitaZkL2Plan, AkitaError> {
     let alphabet = DigitAlphabet {
         log_basis: BLINDING_LOG_BASIS,
     };
@@ -267,7 +315,10 @@ fn solve_for_dimension(input: &AkitaZkL2Input, d: usize) -> Result<AkitaZkL2Plan
         .div_ceil(d)
         .max(MIN_RESIDUAL_SIGMA_BINDING_RANK);
     let mut inner_rank = min_inner_rank;
-    let mut outer_rank = MIN_RESIDUAL_SIGMA_BINDING_RANK;
+    let min_outer_rank = layout
+        .as_ref()
+        .map_or(MIN_RESIDUAL_SIGMA_BINDING_RANK, |l| l.outer_rank);
+    let mut outer_rank = min_outer_rank;
     let mut rank_p = MIN_RESIDUAL_SIGMA_BINDING_RANK;
 
     let overflow = || AkitaError::InvalidSetup("Akita ZK L2 plan arithmetic overflow".into());
@@ -312,10 +363,19 @@ fn solve_for_dimension(input: &AkitaZkL2Input, d: usize) -> Result<AkitaZkL2Plan
         // nonzero. All 64 coefficients still receive a Gaussian start.
         // At most usize::MAX cells of magnitude ≤127 fit easily in u128.
         let radix_bound = 1u128 << (BLINDING_LOG_BASIS - 1);
-        let b_sq = input.residual_witness_len as u128
-            * u128::from(input.residual_witness_abs_bound).pow(2)
+        let (witness_len, live_radix_cells) = match &layout {
+            Some(l) => (
+                l.witness_len,
+                a_blinding_cells + l.pad_digits + p_blinding_cells,
+            ),
+            None => (
+                input.residual_witness_len,
+                radix_cells + input.operand_pad_cells / 64,
+            ),
+        };
+        let b_sq = witness_len as u128 * u128::from(input.residual_witness_abs_bound).pow(2)
             + t_cells as u128 * u128::from(input.outer_digit_abs_bound).pow(2)
-            + (radix_cells + input.operand_pad_cells / 64) as u128 * radix_bound.pow(2);
+            + live_radix_cells as u128 * radix_bound.pow(2);
         let bounds = ResponseBounds::new(input.modulus.modulus(), n_z, b_sq)?;
         let collision_l2_sq = u128::from(WEAK_OPENING_FACTOR)
             .pow(2)
@@ -358,7 +418,7 @@ fn solve_for_dimension(input: &AkitaZkL2Input, d: usize) -> Result<AkitaZkL2Plan
                     "no 169-bit L2 SIS rank for B_a width {width_b} at d={d}"
                 ))
             })?
-            .max(MIN_RESIDUAL_SIGMA_BINDING_RANK);
+            .max(min_outer_rank);
         let new_rank_p = min_secure_l2_rank(sis_l2_key, width_p)
             .ok_or_else(|| {
                 AkitaError::InvalidSetup(format!(

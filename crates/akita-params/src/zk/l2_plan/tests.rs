@@ -221,3 +221,31 @@ fn q64_extension_certifies_single_limb_response_at_each_dimension() {
         }
     }
 }
+
+#[test]
+fn fixed_residual_charges_only_live_digits_but_keeps_the_full_response() {
+    let mut input = headline_k3_input(Some(256));
+    input.min_inner_rows = 3 * 256;
+    let witness = input.residual_witness_len - 1024;
+    let pads = input.pad_cells + input.operand_pad_cells / 64 - 96;
+    let plan = AkitaZkL2Plan::select_for_residual(&input, witness, pads, 4).unwrap();
+    let base = AkitaZkL2Plan::select(&input).unwrap();
+    assert_eq!(plan.outer_rank, 4);
+    assert_eq!(
+        plan.n_z,
+        base.n_z + (plan.residual_blinding_cols - base.residual_blinding_cols) * 256
+    );
+    let live = plan.n_z - 1024 - 96 - input.operand_pad_cells / 64 * 63;
+    assert_eq!(Some(plan.sigma), gaussian_width(live as u128 * 64));
+    assert_eq!(
+        Some(plan.z_l2_sq_bound),
+        z_l2_sq_bound(plan.sigma, plan.n_z)
+    );
+    for (w, p, rank) in [
+        (input.residual_witness_len + 1, pads, 4),
+        (witness, pads + 97, 4),
+        (witness, pads, 2),
+    ] {
+        assert!(AkitaZkL2Plan::select_for_residual(&input, w, p, rank).is_err());
+    }
+}
