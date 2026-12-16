@@ -224,6 +224,8 @@ where
         add_ring_portable(words, table, sums);
     };
 
+    #[cfg(test)]
+    let unpacked = std::sync::atomic::AtomicUsize::new(0);
     let mut output = zero_vec::<F>(output_len)?;
     cfg_chunks_mut!(output, BLOCK_TILE * BLOCK_LEN)
         .enumerate()
@@ -240,7 +242,11 @@ where
                         .and_then(|words| <&[u64; RING_WORDS]>::try_from(words).ok());
                     match lent {
                         Some(words) => add(words, table, sums),
-                        None => add(&pack_bits(&ring_at(ring)?)?, table, sums),
+                        None => {
+                            #[cfg(test)]
+                            unpacked.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            add(&pack_bits(&ring_at(ring)?)?, table, sums);
+                        }
                     }
                 }
             }
@@ -254,5 +260,293 @@ where
             }
             Ok(())
         })?;
+    #[cfg(test)]
+    tests::LAST_FILL.with(|last| last.set(Some((shape.live_positions, unpacked.into_inner()))));
     Ok(output)
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::super::bit_coefficient_packing_partials;
+    use super::*;
+    use crate::arithmetic::coefficient_packing_fold::coefficient_packing_partials;
+    use akita_params::{BasisMode, SubringCoefficientPackingGeometry};
+    use akita_types::{PreparedSubringCoefficientPackingPoint, SubringCoefficientPackingTables};
+    use rand::{rngs::StdRng, RngCore, SeedableRng};
+    use std::cell::Cell;
+
+    thread_local! {
+        /// The rings of the last opening this kernel served on this thread
+        /// and how many of them it read unpacked.
+        pub(super) static LAST_FILL: Cell<Option<(usize, usize)>> = const { Cell::new(None) };
+    }
+
+    /// Takes the record of the last opening served on this thread. `None`
+    /// means that the kernel served no opening since the record was taken.
+    pub(crate) fn take_last_fill() -> Option<(usize, usize)> {
+        LAST_FILL.with(Cell::take)
+    }
+
+    type Tables = SubringCoefficientPackingTables<Weight>;
+    type Rings = Vec<[u64; RING_WORDS]>;
+
+    const WIDTH: usize = 16;
+    /// Nine blocks, the last one three positions short.
+    const LIVE: usize = 9 * WIDTH - 3;
+    const VARS: usize = 18;
+
+    /// The source arity of `live` rings of degree `D`.
+    fn vars<const D: usize>(live: usize) -> usize {
+        (D * live.next_power_of_two()).trailing_zeros() as usize
+    }
+
+    fn tables<const D: usize>(subring: usize, live: usize, width: usize, seed: u64) -> Tables {
+        let mut rng = StdRng::seed_from_u64(seed);
+        let point: Vec<Weight> = (0..vars::<D>(live))
+            .map(|_| {
+                Weight::new(
+                    Base::from_u64(rng.next_u64()),
+                    Base::from_u64(rng.next_u64()),
+                )
+            })
+            .collect();
+        let geometry = SubringCoefficientPackingGeometry::try_new(2, D, subring).unwrap();
+        PreparedSubringCoefficientPackingPoint::new(
+            geometry,
+            BasisMode::Lagrange,
+            live,
+            width,
+            vars::<D>(live),
+            &point,
+        )
+        .and_then(SubringCoefficientPackingTables::new)
+        .unwrap()
+    }
+
+    /// Pseudo-random rings with every seventh ring zero, one ring of ones and
+    /// zero words inside the others.
+    fn rings(count: usize, seed: u64) -> Rings {
+        let mut rng = StdRng::seed_from_u64(seed);
+        (0..count)
+            .map(|ring| {
+                std::array::from_fn(|word| match (ring % 7, word % 5) {
+                    (0, _) => 0,
+                    (3, _) if ring == 3 => u64::MAX,
+                    (_, 4) => 0,
+                    _ => rng.next_u64(),
+                })
+            })
+            .collect()
+    }
+
+    fn unpack(words: &[u64; RING_WORDS]) -> [i8; RING] {
+        std::array::from_fn(|i| ((words[i >> 6] >> (i & 63)) & 1) as i8)
+    }
+
+    /// The flat reference: every partial as a sum of field products.
+    fn reference(rings: &Rings, tables: &Tables, width: usize) -> Vec<Base> {
+        let source: Vec<Base> = rings.iter().flat_map(unpack).map(Base::from_i8).collect();
+        coefficient_packing_partials::<Base, Weight>(
+            tables.point().geometry(),
+            rings.len(),
+            width,
+            &source,
+            tables.position_weights(),
+            tables.packing_weights(),
+        )
+        .unwrap()
+    }
+
+    fn declined() -> AkitaError {
+        AkitaError::Internal("a lent ring was read unpacked".into())
+    }
+
+    #[test]
+    fn lent_rings_match_the_reference_and_the_unpacked_kernel() {
+        let tables = tables::<RING>(SUBRING, LIVE, WIDTH, 0x5781_0240);
+        let weights = FusedPackingWeights::new(&tables).unwrap();
+        let rings = rings(LIVE, 11);
+        take_last_fill();
+        let got = bit_coefficient_packing_partials_stride8::<Base, Weight, RING>(
+            &weights,
+            VARS,
+            |ring| rings.get(ring).map(|words| words.as_slice()),
+            |_| Err(declined()),
+        )
+        .expect("the kernel serves this shape")
+        .unwrap();
+        assert_eq!(take_last_fill(), Some((LIVE, 0)));
+        assert_eq!(got, reference(&rings, &tables, WIDTH));
+        let unpacked =
+            bit_coefficient_packing_partials::<Base, Weight, RING>(&weights, VARS, |ring| {
+                Ok(unpack(&rings[ring]))
+            })
+            .unwrap();
+        assert_eq!(got, unpacked);
+    }
+
+    /// A source may decline any ring. An interior ring, the first ring of a
+    /// block, the last live ring and a ring lent at another length are read
+    /// unpacked, and no other ring is.
+    #[test]
+    fn declined_rings_are_read_unpacked_with_the_same_partials() {
+        let tables = tables::<RING>(SUBRING, LIVE, WIDTH, 0x5781_0241);
+        let weights = FusedPackingWeights::new(&tables).unwrap();
+        let rings = rings(LIVE, 13);
+        let holes = [37, 5 * WIDTH, LIVE - 1];
+        let short = 50;
+        take_last_fill();
+        let got = bit_coefficient_packing_partials_stride8::<Base, Weight, RING>(
+            &weights,
+            VARS,
+            |ring| {
+                if holes.contains(&ring) {
+                    None
+                } else if ring == short {
+                    Some(&rings[ring][..RING_WORDS - 1])
+                } else {
+                    Some(rings[ring].as_slice())
+                }
+            },
+            |ring| {
+                if holes.contains(&ring) || ring == short {
+                    Ok(unpack(&rings[ring]))
+                } else {
+                    Err(declined())
+                }
+            },
+        )
+        .expect("the kernel serves this shape")
+        .unwrap();
+        assert_eq!(take_last_fill(), Some((LIVE, holes.len() + 1)));
+        assert_eq!(got, reference(&rings, &tables, WIDTH));
+    }
+
+    #[test]
+    fn a_declined_ring_that_fails_or_holds_a_non_bit_is_refused() {
+        let tables = tables::<RING>(SUBRING, LIVE, WIDTH, 0x5781_0242);
+        let weights = FusedPackingWeights::new(&tables).unwrap();
+        let rings = rings(LIVE, 17);
+        for stray in [2i8, -1, i8::MIN] {
+            let got = bit_coefficient_packing_partials_stride8::<Base, Weight, RING>(
+                &weights,
+                VARS,
+                |ring| (ring != 70).then(|| rings[ring].as_slice()),
+                |ring| {
+                    let mut cells = unpack(&rings[ring]);
+                    cells[RING - 1] = stray;
+                    Ok(cells)
+                },
+            )
+            .expect("the kernel serves this shape");
+            assert!(matches!(got, Err(AkitaError::InvalidInput(_))));
+        }
+        let got = bit_coefficient_packing_partials_stride8::<Base, Weight, RING>(
+            &weights,
+            VARS,
+            |ring| (ring != 70).then(|| rings[ring].as_slice()),
+            |_| {
+                Err(AkitaError::InvalidSize {
+                    expected: 1,
+                    actual: 2,
+                })
+            },
+        )
+        .expect("the kernel serves this shape");
+        assert!(matches!(got, Err(AkitaError::InvalidSize { .. })));
+    }
+
+    /// Another shape, or a first ring that is not lent, leaves the opening to
+    /// the unpacked kernel: no ring is read.
+    #[test]
+    fn other_shapes_and_a_declined_first_ring_are_not_served() {
+        fn served<const D: usize>(subring: usize, live: usize, first_lent: bool) -> bool {
+            let tables = tables::<D>(subring, live, WIDTH, 1);
+            let weights = FusedPackingWeights::new(&tables).unwrap();
+            let words = [0u64; RING_WORDS];
+            take_last_fill();
+            let got = bit_coefficient_packing_partials_stride8::<Base, Weight, D>(
+                &weights,
+                vars::<D>(live),
+                |ring| (first_lent || ring != 0).then_some(words.as_slice()),
+                |_| Err(declined()),
+            );
+            assert_eq!(got.is_some(), take_last_fill().is_some());
+            got.is_some()
+        }
+        assert_eq!(vars::<RING>(LIVE), VARS);
+        assert!(served::<RING>(SUBRING, LIVE, true));
+        // The first ring is not lent.
+        assert!(!served::<RING>(SUBRING, LIVE, false));
+        // Seven live blocks.
+        assert!(!served::<RING>(SUBRING, 7 * WIDTH, true));
+        // An embedding stride of four and of sixteen.
+        assert!(!served::<RING>(256, LIVE, true));
+        assert!(!served::<RING>(64, LIVE, true));
+        // Ring degree 512 at an embedding stride of eight.
+        assert!(!served::<512>(64, LIVE, true));
+    }
+
+    /// The largest width adds 2048 entries to one sum. With every piece of
+    /// every entry close to `2^32` no piece overflows and the reduced sum is
+    /// the field sum.
+    #[test]
+    fn sums_at_the_largest_width_match_the_field_sum() {
+        let nearly_full = Weight::new(-Base::from_u64(1), -Base::from_u64(2));
+        let table = position_table(&[nearly_full; STRIDE]);
+        let words = [u64::MAX; RING_WORDS];
+        let mut sums = [[0u64; 4]; SUBRING];
+        for _ in 0..MAX_WIDTH {
+            add_ring_portable(&words, &table, &mut sums);
+        }
+        let expected = nearly_full * Weight::from_u64((STRIDE * MAX_WIDTH) as u64);
+        for [a, b, c, d] in sums {
+            let reduce = |lo, hi| Base::from_u128(u128::from(lo) + (u128::from(hi) << 32));
+            assert_eq!(Weight::new(reduce(a, b), reduce(c, d)), expected);
+        }
+    }
+
+    #[test]
+    fn packed_bits_round_trip_and_refuse_non_bits() {
+        for words in rings(8, 19) {
+            assert_eq!(pack_bits(&unpack(&words)).unwrap(), words);
+        }
+        for (cell, stray) in [(0, 2i8), (63, -1), (64, 3), (RING - 1, i8::MIN)] {
+            let mut cells = [1i8; RING];
+            cells[cell] = stray;
+            assert!(matches!(
+                pack_bits(&cells),
+                Err(AkitaError::InvalidInput(_))
+            ));
+        }
+    }
+
+    /// The NEON adder against the portable one on the same tables and rings,
+    /// from nonzero sums.
+    #[cfg(target_arch = "aarch64")]
+    #[test]
+    fn neon_adder_matches_the_portable_adder() {
+        assert!(std::arch::is_aarch64_feature_detected!("neon"));
+        let mut rng = StdRng::seed_from_u64(0x8a64);
+        for trial in 0..64 {
+            let table: Table = std::array::from_fn(|_| {
+                std::array::from_fn(|_| match trial {
+                    0 => u32::MAX,
+                    _ => rng.next_u32(),
+                })
+            });
+            let words: [u64; RING_WORDS] = std::array::from_fn(|word| match (trial, word % 4) {
+                (0, _) => u64::MAX,
+                (1, _) | (_, 3) => 0,
+                _ => rng.next_u64(),
+            });
+            let start: [Sum; SUBRING] =
+                std::array::from_fn(|_| std::array::from_fn(|_| rng.next_u64() >> 22));
+            let (mut portable, mut neon) = (start, start);
+            add_ring_portable(&words, &table, &mut portable);
+            // SAFETY: NEON was detected above.
+            unsafe { add_ring_neon(&words, &table, &mut neon) };
+            assert_eq!(neon, portable, "trial {trial}");
+        }
+    }
 }

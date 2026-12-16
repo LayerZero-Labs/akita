@@ -844,6 +844,118 @@ mod tests {
         out
     }
 
+    /// Challenges of 31 unit terms: on even blocks at multiples of eight,
+    /// as a challenge of the subring of index eight has them, on odd blocks
+    /// anywhere, both with terms at the first and the last position.
+    fn unit_term_challenges<const D: usize>(count: usize, seed_init: u64) -> Vec<SparseChallenge> {
+        let mut seed = seed_init;
+        (0..count)
+            .map(|block| {
+                let step = if block % 2 == 0 { 8 } else { 1 };
+                let mut slots: Vec<usize> = (1..D / step - 1).collect();
+                let mut positions = vec![0u32, ((D / step - 1) * step) as u32];
+                let mut coeffs = Vec::with_capacity(31);
+                for term in 0..31 {
+                    seed = seed
+                        .wrapping_mul(6_364_136_223_846_793_005)
+                        .wrapping_add(1_442_695_040_888_963_407);
+                    if term >= 2 {
+                        let slot = slots.swap_remove((seed >> 33) as usize % slots.len());
+                        positions.push((slot * step) as u32);
+                    }
+                    coeffs.push(if (seed >> 29) & 1 == 0 { 1i8 } else { -1 });
+                }
+                SparseChallenge {
+                    positions: positions.into(),
+                    coeffs: coeffs.into(),
+                }
+            })
+            .collect()
+    }
+
+    /// One-digit base-eight rings under 31 unit terms take the shifted
+    /// kernel's fused path. On AArch64 that path runs the byte fold at
+    /// degrees 512 and 1024: the test counts the folds it ran.
+    fn unit_term_fold_case<const D: usize>() {
+        let shape = DigitShape {
+            num_digits: 1,
+            log_basis: 3,
+        };
+        let (num_blocks, positions) = (9usize, 5usize);
+        let total_rings = num_blocks * positions - 2;
+        let live_len = total_rings * D - 11;
+        let num_vars = (total_rings * D).next_power_of_two().trailing_zeros() as usize;
+        let mut seed = 0x3311_7755_u64 ^ (D as u64);
+        let words: Vec<u64> = (0..live_len.div_ceil(64))
+            .map(|word| {
+                seed = seed
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1_442_695_040_888_963_407);
+                // The third ring is zero.
+                if word / (D / 64) == 2 {
+                    0
+                } else {
+                    seed | 1
+                }
+            })
+            .collect();
+        let challenges = unit_term_challenges::<D>(num_blocks, 0x5151 ^ (D as u64));
+        for (enable_direct_01, overrides) in [
+            (true, Vec::new()),
+            (false, Vec::new()),
+            (
+                true,
+                vec![(3, -2i8), (live_len / 2, 1i8), (live_len - 1, -3i8)],
+            ),
+        ] {
+            let decoder = PackedTestDecoder {
+                words: words.clone(),
+                overrides,
+                enable_direct_01,
+            };
+            let mut flat = vec![0i8; live_len];
+            decoder.decode_i8(0, &mut flat);
+            let expected = reference_fold::<D>(&flat, &challenges, positions);
+            let source = SignedBlockDigits::<F, _, D>::new_with_live_len(
+                Decoded(&decoder),
+                num_vars,
+                live_len,
+                total_rings * D,
+                None,
+                None,
+            )
+            .unwrap();
+            #[cfg(target_arch = "aarch64")]
+            let folds = super::super::shifted_accum::byte_folds();
+            let got = element_partitioned_decompose_fold::<_, D>(
+                &source,
+                &challenges,
+                std::slice::from_ref(&(0..num_blocks)),
+                positions,
+                shape,
+            )
+            .unwrap()
+            .pop()
+            .unwrap();
+            assert_eq!(got, expected, "degree {D}");
+            // Every ring but the zero one is folded once, unless the
+            // per-term kernel was forced.
+            #[cfg(target_arch = "aarch64")]
+            if super::super::shifted_accum::shifts_windows() {
+                assert!(
+                    super::super::shifted_accum::byte_folds() - folds >= total_rings - 1,
+                    "degree {D}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn fused_fold_of_31_unit_terms_matches_reference_at_degrees_512_and_1024() {
+        unit_term_fold_case::<512>();
+        unit_term_fold_case::<1024>();
+    }
+
     #[test]
     fn fused_windowed_fold_matches_reference_across_block_and_tile_counts() {
         const D: usize = 64;

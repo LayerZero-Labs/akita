@@ -7,6 +7,8 @@ mod paired;
 mod stride8;
 
 pub(crate) use stride8::bit_coefficient_packing_partials_stride8;
+#[cfg(test)]
+pub(crate) use stride8::tests::take_last_fill as take_last_stride8_fill;
 
 use crate::opaque::SubringCoefficientPackingPlan;
 use akita_error::{checked, AkitaError};

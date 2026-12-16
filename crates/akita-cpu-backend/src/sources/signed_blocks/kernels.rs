@@ -1286,3 +1286,7 @@ mod bit_packing_tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "packed_bit_tests.rs"]
+mod packed_bit_tests;

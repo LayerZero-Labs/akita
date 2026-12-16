@@ -174,6 +174,8 @@ impl ByteFold31 {
             "byte fold used at another ring degree"
         );
         assert!(extended.len() >= 3 * self.degree);
+        #[cfg(test)]
+        BYTE_FOLDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         // SAFETY: `new` detected NEON. `acc` has `degree` lanes and `extended`
         // at least `3 * degree` bytes, both checked above.
         unsafe { self.accumulate_neon(extended, acc) }
@@ -207,6 +209,17 @@ impl ByteFold31 {
             }
         }
     }
+}
+
+/// Byte folds run by this test process so far.
+#[cfg(all(test, target_arch = "aarch64"))]
+static BYTE_FOLDS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Test hook: the byte folds run by this process so far. Other tests of the
+/// process may add to it at any time.
+#[cfg(all(test, target_arch = "aarch64"))]
+pub(super) fn byte_folds() -> usize {
+    BYTE_FOLDS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// Whether the shifted kernel is the faster narrow kernel here.
@@ -984,6 +997,145 @@ mod tests {
             challenge.coeffs[1] = -2;
             assert!(ByteFold31::new::<D>(&challenge, 4).is_none());
         }
+    }
+
+    /// The byte fold at degree 1024 against the per-term fold, from the
+    /// unfused kernel and from both fills of the fused one: terms at
+    /// positions 0 and 1023, digits of magnitude up to four, and planes whose
+    /// tail is zero.
+    #[cfg(target_arch = "aarch64")]
+    #[test]
+    fn byte_fold31_at_degree_1024_matches_term_fold_unfused_and_fused() {
+        use rand::{rngs::StdRng, seq::SliceRandom, Rng, SeedableRng};
+
+        const D: usize = 1024;
+        let mut rng = StdRng::seed_from_u64(0x91024);
+        let mut scratch = ShiftScratch::<D>::new();
+        for trial in 0..48 {
+            let mut positions: Vec<u32> = (1..D as u32 - 1).collect();
+            positions.shuffle(&mut rng);
+            let challenge = SparseChallenge {
+                positions: [0, D as u32 - 1]
+                    .into_iter()
+                    .chain(positions[..29].iter().copied())
+                    .collect(),
+                coeffs: (0..31)
+                    .map(|_| {
+                        if trial == 0 || rng.gen_bool(0.5) {
+                            -1
+                        } else {
+                            1
+                        }
+                    })
+                    .collect(),
+            };
+            let live = [D, D - 1, 65, D - 64][trial % 4];
+            let plane: [i8; D] = std::array::from_fn(|index| match (index < live, trial) {
+                (false, _) => 0,
+                (true, 0) => -4,
+                (true, _) => rng.gen_range(-4..=3),
+            });
+            let bits: [i8; D] = std::array::from_fn(|index| match (index < live, trial) {
+                (false, _) => 0,
+                (true, 0) => 1,
+                (true, _) => i8::from(rng.gen_bool(0.5)),
+            });
+            let start: [i16; D] = std::array::from_fn(|_| rng.gen_range(-32000..=32000));
+            let table = ShiftedChallenge::new::<D>(&challenge, 4).unwrap();
+            assert!(table.byte_fold.is_some());
+            let folds = byte_folds();
+
+            let mut reference = start;
+            sparse_mul_acc(&plane, &challenge, &mut reference);
+            let mut got = start;
+            shifted_mul_acc(&plane, &table, &mut scratch, &mut got);
+            assert_eq!(got, reference, "unfused, trial {trial}");
+            got = start;
+            let raw = |dst: &mut [i8; D]| {
+                *dst = plane;
+                true
+            };
+            assert!(shifted_mul_acc_fused_i8(
+                &table,
+                &mut scratch,
+                &mut got,
+                4,
+                |_| None,
+                raw
+            ));
+            assert_eq!(got, reference, "fused raw plane, trial {trial}");
+
+            let negated = bits.map(|bit| -bit);
+            reference = start;
+            sparse_mul_acc(&negated, &challenge, &mut reference);
+            got = start;
+            let negated_bits = |dst: &mut [i8; D]| {
+                *dst = bits;
+                Some(false)
+            };
+            assert!(shifted_mul_acc_fused_i8(
+                &table,
+                &mut scratch,
+                &mut got,
+                4,
+                negated_bits,
+                |_| false
+            ));
+            assert_eq!(got, reference, "fused negated bits, trial {trial}");
+            assert!(byte_folds() >= folds + 3, "trial {trial}");
+
+            // A fused call that allows wider digits than the byte fold
+            // serves takes the window gather, with the same sum.
+            reference = start;
+            sparse_mul_acc(&plane, &challenge, &mut reference);
+            got = start;
+            assert!(shifted_mul_acc_fused_i8(
+                &table,
+                &mut scratch,
+                &mut got,
+                8,
+                |_| None,
+                raw
+            ));
+            assert_eq!(got, reference, "fused gather, trial {trial}");
+            assert!(ShiftedChallenge::new::<D>(&challenge, 5)
+                .unwrap()
+                .byte_fold
+                .is_none());
+        }
+    }
+
+    /// A list built at degree 1024 holds offsets up to 2048. Used with an
+    /// accumulator of degree 512 it is refused before any load, whatever the
+    /// length of the plane.
+    #[cfg(target_arch = "aarch64")]
+    #[test]
+    #[should_panic(expected = "byte fold used at another ring degree")]
+    fn byte_fold31_refuses_an_accumulator_of_another_degree() {
+        let challenge = SparseChallenge {
+            positions: (0..31u32).collect(),
+            coeffs: vec![-1; 31].into(),
+        };
+        let fold = ByteFold31::new::<1024>(&challenge, 4).expect("a byte fold at degree 1024");
+        let plane = vec![0i8; extended_len::<1024>()];
+        let mut acc = [0i16; 512];
+        fold.accumulate(&plane, &mut acc);
+    }
+
+    /// A plane shorter than three times the degree is refused before any
+    /// load.
+    #[cfg(target_arch = "aarch64")]
+    #[test]
+    #[should_panic(expected = "extended.len() >= 3 * self.degree")]
+    fn byte_fold31_refuses_a_short_plane() {
+        let challenge = SparseChallenge {
+            positions: (0..31u32).collect(),
+            coeffs: vec![-1; 31].into(),
+        };
+        let fold = ByteFold31::new::<1024>(&challenge, 4).expect("a byte fold at degree 1024");
+        let plane = vec![0i8; 3 * 1024 - 1];
+        let mut acc = [0i16; 1024];
+        fold.accumulate(&plane, &mut acc);
     }
 
     /// The table boundaries: positions 0 and `D - 1`, single-sign and
