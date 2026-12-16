@@ -266,3 +266,18 @@ fn rank_two_wide_dot_extrema() {
         assert!(row.iter().all(|&x| i128::from(x) == expected));
     }
 }
+
+/// The one shape this kernel serves is an admitted small-modulus cell whose
+/// least rank is the kernel's two rows. The cell list is private to
+/// akita-params and its lookup is not a `const fn`, so the tie is a test.
+#[test]
+fn kernel_shape_is_an_admitted_cell_of_rank_two() {
+    let prime =
+        akita_params::SmallCommitPrime::try_new(u32::try_from(Q).expect("modulus")).expect("prime");
+    let degree = u32::try_from(N).expect("degree");
+    let width = u64::try_from(WIDTH).expect("width");
+    assert_eq!(
+        akita_params::sis::small_modulus_min_rank(prime, degree, 1, width),
+        Some(2)
+    );
+}
