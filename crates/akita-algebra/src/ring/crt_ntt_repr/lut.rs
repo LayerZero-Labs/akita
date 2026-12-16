@@ -223,7 +223,8 @@ impl<W: PrimeWidth, const K: usize> DigitMontLut<W, K> {
 
     /// Convert one `{0, 1}` bit limb and apply its forward negacyclic NTT.
     ///
-    /// Every entry in `bits` must be `0` or `1`.
+    /// Every entry in `bits` must be `0` or `1`. The result does not depend
+    /// on the digit range this table was built for: no path reads the table.
     #[inline]
     pub fn fill_ntt_bits_limb<const D: usize>(
         &self,
@@ -272,7 +273,15 @@ impl<W: PrimeWidth, const K: usize> DigitMontLut<W, K> {
             }
             return;
         }
-        self.fill_ntt_limb::<false, D>(k, bits, params, dst);
+        // The signed digit table is not read here: a table built for digit
+        // bound 1 holds -1 and 0 only, and a bit 1 lies outside it.
+        let prime = params.primes[k];
+        let zero = prime.from_canonical(W::from_i64(0));
+        let one = prime.from_canonical(W::from_i64(1));
+        for (dst, &bit) in dst.iter_mut().zip(bits) {
+            *dst = if bit == 0 { zero } else { one };
+        }
+        forward_ntt(dst, prime, &params.twiddles[k], params.kernel_plan());
     }
 
     /// Convert one packed `{0, 1}` bit limb (`D / 64` little-endian `u64` words)
