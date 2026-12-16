@@ -60,6 +60,13 @@ impl ResponseBounds {
         let z_linf_bound = z_linf_bound(sigma, n_z)
             .filter(|&bound| bound < 1 << 31)
             .ok_or_else(invalid)?;
+        // Benchmark-only logging (Whiteout salt comparison and paper geometry).
+        if std::env::var_os("AKITA_ZK_SALT_LOG").is_some() {
+            eprintln!(
+                "SIGMA n_z={n_z} b_sq={b_sq} sigma={sigma} h_z={z_l2_sq_bound} z_linf={z_linf_bound} salt={}",
+                std::env::var("AKITA_ZK_SALT").unwrap_or_else(|_| "lhl".into())
+            );
+        }
         Ok(Self {
             modulus,
             n_z,
