@@ -533,6 +533,25 @@ mod tests {
         NativeRootTransition::new_direct_setup(physical_cells, 3).unwrap()
     }
 
+    /// An inner matrix of an admitted small-modulus cell.
+    fn small_modulus_inner_matrix() -> akita_params::sis::InnerCommitMatrixParams {
+        use akita_params::sis::{
+            sis_table_key_for_linf_bound, InnerCommitMatrixParams, SisMatrixRole,
+            SisModulusProfileId, SisTableDigest, SmallCommitPrime, DEFAULT_SIS_SECURITY_POLICY,
+        };
+        let key = sis_table_key_for_linf_bound(
+            DEFAULT_SIS_SECURITY_POLICY,
+            SisTableDigest::CURRENT,
+            SisModulusProfileId::Q64Offset59,
+            SisMatrixRole::Inner,
+            512,
+            835_380,
+        )
+        .expect("table key");
+        let prime = SmallCommitPrime::try_new(8_404_993).expect("prime");
+        InnerCommitMatrixParams::try_new_small_modulus(key, 4_096, prime, 4).expect("admitted cell")
+    }
+
     /// The text of the refusal of `schedule` under `transition`.
     fn refusal(
         row: &ResolvedScheduleRow,
@@ -825,7 +844,21 @@ mod tests {
             let own = groups[0];
             groups.insert(0, own);
         });
+        // The root's own group with its inner matrix taken modulo a small
+        // prime, in an admitted cell: degree 512, width 4,096, rank 4.
+        let mut small_modulus_root = schedule.clone();
+        small_modulus_root
+            .root
+            .params
+            .own_group_mut()
+            .profile
+            .inner
+            .matrix = small_modulus_inner_matrix();
         for (changed, condition) in [
+            (
+                small_modulus_root,
+                "trusted geometry: root small-modulus group",
+            ),
             (no_fold, "trusted geometry: no recursive fold"),
             (moved_output, "trusted geometry: root output length"),
             (root_prefix, "trusted geometry: root setup prefix"),
