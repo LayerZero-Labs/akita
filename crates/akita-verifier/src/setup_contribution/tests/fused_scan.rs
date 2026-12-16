@@ -1016,8 +1016,9 @@ fn synthetic_256_and_1024_shapes_match_stored_reference() {
         ref_256
     );
 
-    // Mixed shape: small-modulus G (q=8,404,993, d=512, 4x1024 = 2,097,152 elems)
-    // plus field V; verifier shared-matrix trim cuts 2,097,152 -> 1,179,648 (-224 pages).
+    // Mixed shape: a small-modulus group (q=8,404,993, d=512, 4x1024 = 2,097,152
+    // elements) plus a field group; the verifier's shared-matrix trim cuts
+    // 2,097,152 -> 1,179,648 (-224 pages).
     let dims_1024 = CommitmentRingDims {
         inner: 512,
         outer: 64,

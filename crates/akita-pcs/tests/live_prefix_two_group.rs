@@ -324,7 +324,7 @@ fn run_two_group_live_prefix_suite(
             .expect("final profile");
     assert_ne!(
         g_profile.blocks.live_blocks, final_profile.blocks.live_blocks,
-        "test requires distinct block counts between G and V"
+        "test requires distinct block counts in the two groups"
     );
 
     let batch = CommittedGroupBatchProfile {
@@ -506,7 +506,7 @@ fn run_two_group_live_prefix_suite(
     // (a) Honest opening verifies.
     verify_claims(g_claim, v_claim, &proof).expect("honest live-prefix proof must verify");
 
-    // (b) Wrong evaluations are refused with AkitaError::InvalidProof (both G and V).
+    // (b) Wrong evaluations are refused with AkitaError::InvalidProof (both groups).
     assert_eq!(
         verify_claims(g_claim + E::one(), v_claim, &proof),
         Err(AkitaError::InvalidProof),
@@ -682,8 +682,10 @@ fn live_prefix_two_group_field_opening_verifies_and_refuses_false_inputs() {
     std::thread::Builder::new()
         .stack_size(64 * 1024 * 1024)
         .spawn(|| {
-            // G: 18 vars, ring 512, 14 of 16 blocks of width 32 (448 of 512 rings).
-            // V: 16 vars, ring 512, 8 blocks of width 16 (128 rings).
+            // Precommitted group: 18 variables at ring dimension 512, a live
+            // prefix of 14 blocks in a table of 16 blocks of width 32.
+            // Final group: 16 variables at ring dimension 512, 8 blocks of
+            // width 16.
             run_two_group_live_prefix_suite(18, 32, 14, 16, 16, None);
         })
         .expect("spawn test thread")
@@ -697,9 +699,11 @@ fn live_prefix_two_group_small_modulus_opening_verifies_and_refuses_false_inputs
         .stack_size(64 * 1024 * 1024)
         .spawn(|| {
             let prime = SmallCommitPrime::try_new(SMALL_PRIME).expect("small prime");
-            // G: 25 vars, ring 512, admitted small-modulus cell (width 4096, rank 4),
-            //    14 of 16 blocks (57,344 of 65,536 rings).
-            // V: 19 vars, ring 512, field prime, 16 blocks of width 64 (1,024 rings).
+            // Precommitted group: 25 variables at ring dimension 512 in an
+            // admitted small-modulus cell (width 4,096, rank 4), a live prefix
+            // of 14 blocks in a table of 16.
+            // Final group: 19 variables at ring dimension 512 over the field,
+            // 16 blocks of width 64.
             run_two_group_live_prefix_suite(25, 4_096, 14, 19, 64, Some((prime, SMALL_PRIME_RANK)));
         })
         .expect("spawn test thread")

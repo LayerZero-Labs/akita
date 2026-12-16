@@ -590,7 +590,7 @@ mod tests {
 
     type F = Prime64Offset59;
 
-    const STUDY_PRIME: u32 = 8_404_993;
+    const TEST_PRIME: u32 = 8_404_993;
     const INNER_RING_DIMENSION: u32 = 512;
     const INNER_COEFF_LINF_BOUND: u128 = 835_380;
     const INNER_RANK: usize = 4;
@@ -624,16 +624,16 @@ mod tests {
         }
     }
 
-    fn study_prime() -> SmallCommitPrime {
-        SmallCommitPrime::try_new(STUDY_PRIME).expect("study prime")
+    fn test_prime() -> SmallCommitPrime {
+        SmallCommitPrime::try_new(TEST_PRIME).expect("test prime")
     }
 
     /// One nv19 group over the 64-bit field around `inner`, with the outer
-    /// digit depth of the study prime.
+    /// digit depth of the test prime.
     fn profile_around(inner: InnerCommitMatrixParams) -> GroupCommitPhaseParams {
         let outer_digits = akita_params::GadgetDigits::new(
             OUTER_LOG_BASIS,
-            akita_params::small_modulus_outer_depth(study_prime(), OUTER_LOG_BASIS),
+            akita_params::small_modulus_outer_depth(test_prime(), OUTER_LOG_BASIS),
         );
         let outer_width = CommitmentSliceGeometry::try_new(
             CommitmentSliceCount::ONE,
@@ -689,13 +689,13 @@ mod tests {
     }
 
     /// The group whose inner matrix is the matrix of [`inner_key`] modulo the
-    /// study prime, at the same rank and width as [`field_profile`].
+    /// test prime, at the same rank and width as [`field_profile`].
     fn small_prime_profile() -> GroupCommitPhaseParams {
         profile_around(
             InnerCommitMatrixParams::try_new_small_modulus(
                 inner_key(),
                 POSITIONS_PER_BLOCK * INNER_DIGITS,
-                study_prime(),
+                test_prime(),
                 INNER_RANK,
             )
             .expect("admitted small-modulus A profile"),
@@ -751,7 +751,7 @@ mod tests {
 
     #[test]
     fn small_prime_form_decodes_to_the_small_prime_profile() {
-        let bytes = small_prime_form(&profile_bytes(&field_profile()), STUDY_PRIME);
+        let bytes = small_prime_form(&profile_bytes(&field_profile()), TEST_PRIME);
         let decoded = decode(&bytes).expect("decode small-prime profile");
         assert_eq!(decoded, small_prime_profile());
         assert_eq!(decoded.version, GroupCommitPhaseParams::VERSION);
@@ -762,7 +762,7 @@ mod tests {
                 .commit_modulus()
                 .small_prime()
                 .map(SmallCommitPrime::modulus),
-            Some(STUDY_PRIME)
+            Some(TEST_PRIME)
         );
         assert_eq!(profile_bytes(&decoded), bytes);
     }
@@ -777,7 +777,7 @@ mod tests {
         assert_eq!(decode(&small_bytes).expect("decode"), small);
         assert_ne!(small_bytes, field_bytes);
         assert_eq!(small_bytes.len(), field_bytes.len() + SMALL_PRIME_SIZE);
-        assert_eq!(small_bytes, small_prime_form(&field_bytes, STUDY_PRIME));
+        assert_eq!(small_bytes, small_prime_form(&field_bytes, TEST_PRIME));
         assert_eq!(decode(&field_bytes).expect("decode"), field);
     }
 
@@ -799,7 +799,7 @@ mod tests {
         assert!(message.contains(expected), "{message}");
 
         // A rank below the rank of the admitted cell.
-        let mut low_rank = small_prime_form(&field_bytes, STUDY_PRIME);
+        let mut low_rank = small_prime_form(&field_bytes, TEST_PRIME);
         low_rank[INNER_RANK_OFFSET..INNER_RANK_OFFSET + 8].copy_from_slice(&2u64.to_le_bytes());
         let message = refusal(&low_rank);
         let expected = "below the admitted rank";
@@ -809,12 +809,12 @@ mod tests {
         let mut tag_only = field_bytes.clone();
         tag_only[0] = SMALL_PRIME_PROFILE_TAG;
         assert!(decode(&tag_only).is_err());
-        let mut version_led = small_prime_form(&field_bytes, STUDY_PRIME);
+        let mut version_led = small_prime_form(&field_bytes, TEST_PRIME);
         version_led[0] = GroupCommitPhaseParams::VERSION;
         assert!(decode(&version_led).is_err());
 
         // Input that ends at the tag, inside the prime, and after the prime.
-        let complete = small_prime_form(&field_bytes, STUDY_PRIME);
+        let complete = small_prime_form(&field_bytes, TEST_PRIME);
         for len in [1, PRIME_OFFSET, PRIME_OFFSET + 2, PRIME_OFFSET + 4] {
             assert!(decode(&complete[..len]).is_err(), "length {len}");
         }

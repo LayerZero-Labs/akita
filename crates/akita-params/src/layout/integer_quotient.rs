@@ -395,14 +395,14 @@ mod tests {
     use crate::sis::compute_num_digits_field_width;
     use crate::SisModulusProfileId;
 
-    fn study_prime() -> SmallCommitPrime {
-        SmallCommitPrime::try_new(8_404_993).expect("study prime")
+    fn test_prime() -> SmallCommitPrime {
+        SmallCommitPrime::try_new(8_404_993).expect("test prime")
     }
 
     /// Width 4,096 at degree 512, base 8, four fold digits, one response,
     /// 256 inner images and a challenge mass of 51, over the 64-bit field.
-    fn study_bounds() -> IntegerQuotientBounds {
-        let prime = study_prime();
+    fn test_bounds() -> IntegerQuotientBounds {
+        let prime = test_prime();
         IntegerQuotientBounds {
             prime,
             field_modulus: SisModulusProfileId::Q64Offset59.modulus(),
@@ -419,8 +419,8 @@ mod tests {
     }
 
     #[test]
-    fn study_shape_has_the_computed_outer_and_quotient_depths() {
-        let bounds = study_bounds();
+    fn test_shape_has_the_computed_outer_and_quotient_depths() {
+        let bounds = test_bounds();
         assert_eq!(bounds.num_digits_outer, 8);
         assert_eq!(
             bounds.numerator_abs().expect("numerator"),
@@ -446,7 +446,7 @@ mod tests {
 
     #[test]
     fn no_wrap_check_refuses_a_quotient_at_the_field_width_depth() {
-        let bounds = study_bounds();
+        let bounds = test_bounds();
         let numerator_abs = bounds.numerator_abs().expect("numerator");
         let admitted = IntegerQuotientRows::for_bounds(&bounds).expect("admitted rows");
         IntegerQuotientRows::admitted_abs_without_wrap(
@@ -475,14 +475,14 @@ mod tests {
 
     #[test]
     fn no_wrap_check_refuses_a_field_too_small_for_the_row() {
-        let mut bounds = study_bounds();
+        let mut bounds = test_bounds();
         bounds.field_modulus = SisModulusProfileId::Q32Offset99.modulus();
         assert!(IntegerQuotientRows::for_bounds(&bounds).is_err());
     }
 
     #[test]
     fn bounds_refuse_zero_quantities_invalid_bases_and_overflow() {
-        let valid = study_bounds();
+        let valid = test_bounds();
         let mutations: [fn(&mut IntegerQuotientBounds); 12] = [
             |b| b.ring_dimension = 0,
             |b| b.inner_width = 0,
@@ -536,7 +536,7 @@ mod tests {
 
     #[test]
     fn collision_bound_admits_equality_with_the_matrix_bound() {
-        let prime = study_prime();
+        let prime = test_prime();
         // 4 * 51 * (8^4 - 1) and 4 * 31 * (8^4 - 1), one response each.
         IntegerQuotientRows::check_collision_bound(prime, 835_380, 51, 1, 3, 4)
             .expect("collision equal to the bound at mass 51");
@@ -551,7 +551,7 @@ mod tests {
 
     #[test]
     fn collision_bound_refuses_a_matrix_bound_below_the_collision() {
-        let prime = study_prime();
+        let prime = test_prime();
         let refused = [
             (
                 "one below at mass 51",
@@ -580,7 +580,7 @@ mod tests {
 
     #[test]
     fn collision_bound_refuses_a_matrix_bound_above_the_centered_residue() {
-        let prime = study_prime();
+        let prime = test_prime();
         let above = u128::from(prime.half()) + 1;
         let error = IntegerQuotientRows::check_collision_bound(prime, above, 51, 1, 3, 4)
             .expect_err("bound above the largest centered residue");
@@ -592,7 +592,7 @@ mod tests {
 
     #[test]
     fn collision_bound_refuses_zero_quantities_and_overflow() {
-        let prime = study_prime();
+        let prime = test_prime();
         // The bound is the largest one the prime admits, so each refusal below
         // comes from the collision and not from the bound.
         let bound = u128::from(prime.half());
@@ -621,8 +621,8 @@ mod tests {
 
     #[test]
     fn more_responses_or_images_never_shorten_the_quotient() {
-        let base = IntegerQuotientRows::for_bounds(&study_bounds()).expect("rows");
-        let mut chunked = study_bounds();
+        let base = IntegerQuotientRows::for_bounds(&test_bounds()).expect("rows");
+        let mut chunked = test_bounds();
         chunked.num_response_chunks = 8;
         let chunked = IntegerQuotientRows::for_bounds(&chunked).expect("chunked rows");
         assert!(chunked.numerator_abs > base.numerator_abs);

@@ -329,12 +329,12 @@ pub fn small_modulus_outer_depth(prime: SmallCommitPrime, log_basis_outer: u32) 
 mod tests {
     use super::*;
 
-    const STUDY_PRIME: u32 = 8_404_993;
+    const TEST_PRIME: u32 = 8_404_993;
 
     #[test]
     fn prime_constructor_refuses_everything_but_odd_primes_below_the_bit_bound() {
-        let prime = SmallCommitPrime::try_new(STUDY_PRIME).expect("study prime");
-        assert_eq!(prime.modulus(), STUDY_PRIME);
+        let prime = SmallCommitPrime::try_new(TEST_PRIME).expect("test prime");
+        assert_eq!(prime.modulus(), TEST_PRIME);
         assert_eq!(prime.half(), 4_202_496);
         assert_eq!(prime.bits(), 24);
         for refused in [0u32, 1, 2, 4, 9, 8_404_995, 1 << 30, u32::MAX] {
@@ -362,8 +362,8 @@ mod tests {
 
     #[test]
     fn deserialization_refuses_a_zero_even_oversized_or_composite_modulus() {
-        let prime = deserialize_prime(STUDY_PRIME).expect("study prime");
-        assert_eq!(prime.modulus(), STUDY_PRIME);
+        let prime = deserialize_prime(TEST_PRIME).expect("test prime");
+        assert_eq!(prime.modulus(), TEST_PRIME);
         for refused in [0u32, 1, 2, 4, 9, 8_404_995, 1 << 30, u32::MAX] {
             assert!(
                 deserialize_prime(refused).is_err(),
@@ -374,10 +374,10 @@ mod tests {
 
     #[test]
     fn transform_condition_follows_the_two_adic_order() {
-        let prime = SmallCommitPrime::try_new(STUDY_PRIME).expect("study prime");
+        let prime = SmallCommitPrime::try_new(TEST_PRIME).expect("test prime");
         // q' - 1 = 2^14 * 513.
-        assert_eq!((STUDY_PRIME - 1) % (1 << 14), 0);
-        assert_ne!((STUDY_PRIME - 1) % (1 << 15), 0);
+        assert_eq!((TEST_PRIME - 1) % (1 << 14), 0);
+        assert_ne!((TEST_PRIME - 1) % (1 << 15), 0);
         for supported in [1usize, 2, 256, 512, 1 << 13] {
             assert!(prime.supports_ring_dimension(supported), "{supported}");
         }
@@ -393,7 +393,7 @@ mod tests {
 
     #[test]
     fn outer_depth_is_the_least_depth_whose_positive_reach_covers_the_residue() {
-        let prime = SmallCommitPrime::try_new(STUDY_PRIME).expect("study prime");
+        let prime = SmallCommitPrime::try_new(TEST_PRIME).expect("test prime");
         let depth = small_modulus_outer_depth(prime, 3);
         assert_eq!(depth, 8);
         assert!(balanced_digit_max(3, depth) >= u128::from(prime.half()));
@@ -415,7 +415,7 @@ mod tests {
 
     #[test]
     fn small_modulus_degree_1024_boundary() {
-        let prime = SmallCommitPrime::try_new(STUDY_PRIME).unwrap();
+        let prime = SmallCommitPrime::try_new(TEST_PRIME).unwrap();
         assert_eq!(SMALL_MODULUS_RANK_CELLS.len(), 4);
         for width in [512, 2048] {
             assert_eq!(small_modulus_min_rank(prime, 2048, 1, width), None);
@@ -424,7 +424,7 @@ mod tests {
             assert_eq!(rank(1), Some(2));
             assert_eq!(rank(507_780), Some(2));
             assert_eq!(rank(507_781), None);
-            let key = study_key(1024, 507_780);
+            let key = test_key(1024, 507_780);
             let cols = usize::try_from(width).unwrap();
             assert!(forged(key, cols, prime, 1).validate().is_err());
             assert!(forged(key, cols, prime, 2).validate().is_ok());
@@ -435,7 +435,7 @@ mod tests {
 
     #[test]
     fn degree_512_rank_cells_admit_exactly_the_two_listed_shapes() {
-        let prime = SmallCommitPrime::try_new(STUDY_PRIME).expect("study prime");
+        let prime = SmallCommitPrime::try_new(TEST_PRIME).expect("test prime");
         // Each listed width, at its bound cap and at the least positive bound.
         assert_eq!(small_modulus_min_rank(prime, 512, 507_780, 1_024), Some(4));
         assert_eq!(small_modulus_min_rank(prime, 512, 1, 1_024), Some(4));
@@ -479,7 +479,7 @@ mod tests {
 
     #[test]
     fn admitted_cell_reports_its_rank_bound_cap_and_width_for_a_shape_inside_it() {
-        let prime = SmallCommitPrime::try_new(STUDY_PRIME).expect("study prime");
+        let prime = SmallCommitPrime::try_new(TEST_PRIME).expect("test prime");
         let narrow = SmallModulusAdmittedCell {
             min_rank: 4,
             coeff_linf_bound_cap: 507_780,
@@ -525,7 +525,7 @@ mod tests {
         SisTableDigest, SisTableKey, DEFAULT_SIS_SECURITY_POLICY,
     };
 
-    fn study_key(ring_dimension: u32, coeff_linf_bound: u128) -> SisTableKey {
+    fn test_key(ring_dimension: u32, coeff_linf_bound: u128) -> SisTableKey {
         SisTableKey {
             policy: DEFAULT_SIS_SECURITY_POLICY,
             table_digest: SisTableDigest::CURRENT,
@@ -551,8 +551,8 @@ mod tests {
 
     #[test]
     fn route_is_refused_unless_an_admitted_cell_covers_rank_prime_and_shape() {
-        let prime = SmallCommitPrime::try_new(STUDY_PRIME).expect("study prime");
-        let key = study_key(512, 835_380);
+        let prime = SmallCommitPrime::try_new(TEST_PRIME).expect("test prime");
+        let key = test_key(512, 835_380);
         let admitted = InnerCommitMatrixParams::try_new_small_modulus(key, 4_096, prime, 4);
         let matrix = admitted.expect("admitted cell");
         matrix.validate().expect("admitted cell validates");
@@ -578,7 +578,7 @@ mod tests {
                 .expect_err("no cell at this width and bound");
             assert!(error.to_string().contains(no_cell), "{width}: {error}");
         }
-        let narrow_key = study_key(512, 507_780);
+        let narrow_key = test_key(512, 507_780);
         let narrow = InnerCommitMatrixParams::try_new_small_modulus(narrow_key, 4_096, prime, 4)
             .expect("the wider cell covers the smaller bound")
             .try_with_input_width(1_024)
@@ -603,12 +603,12 @@ mod tests {
             ("wider than the cell", key, 4_097, prime, 4),
             (
                 "another ring dimension",
-                study_key(256, 835_380),
+                test_key(256, 835_380),
                 4_096,
                 prime,
                 4,
             ),
-            ("another bound", study_key(512, 1_670_760), 4_096, prime, 4),
+            ("another bound", test_key(512, 1_670_760), 4_096, prime, 4),
             ("no transform at the dimension", key, 4_096, second, 3),
             ("a prime without a cell", key, 4_096, unlisted, 8),
             ("a key of another role", outer_key, 4_096, prime, 4),
@@ -637,8 +637,8 @@ mod tests {
 
     #[test]
     fn route_validation_names_the_check_that_refuses_each_forged_matrix() {
-        let prime = SmallCommitPrime::try_new(STUDY_PRIME).expect("study prime");
-        let key = study_key(512, 835_380);
+        let prime = SmallCommitPrime::try_new(TEST_PRIME).expect("test prime");
+        let key = test_key(512, 835_380);
         forged(key, 4_096, prime, 4).validate().expect("admitted");
 
         let shape = "requires an Inner key and nonzero rank and width";
@@ -673,8 +673,8 @@ mod tests {
 
     #[test]
     fn descriptor_keeps_the_field_route_bytes_and_binds_the_modulus() {
-        let prime = SmallCommitPrime::try_new(STUDY_PRIME).expect("study prime");
-        let key = study_key(512, 835_380);
+        let prime = SmallCommitPrime::try_new(TEST_PRIME).expect("test prime");
+        let key = test_key(512, 835_380);
         let field = InnerCommitMatrixParams::new_unchecked(
             key.policy,
             key.table_digest,
@@ -706,7 +706,7 @@ mod tests {
         assert_eq!(&small_bytes[3..3 + tag.len()], tag);
         assert_eq!(
             small_bytes[small_bytes.len() - 4..],
-            STUDY_PRIME.to_le_bytes()
+            TEST_PRIME.to_le_bytes()
         );
         let other = SmallCommitPrime::try_new(8_380_417).expect("other prime");
         let mut other_bytes = Vec::new();

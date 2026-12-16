@@ -131,11 +131,11 @@ fn degree_1024_product_matches_schoolbook() {
 }
 
 const NUM_ROWS: usize = 2;
-/// Planes of one record of the zero-tail tests.
-const RECORD: usize = 64;
-/// Zero planes at the end of every record.
-const ZERO_TAIL: usize = 5;
-const NUM_COLS: usize = 3 * RECORD;
+/// Period, in planes, of the zero pattern of the zero-run tests.
+const PERIOD: usize = 64;
+/// Zero planes at the end of every period.
+const ZERO_RUN: usize = 5;
+const NUM_COLS: usize = 3 * PERIOD;
 
 /// Coefficients of row `row` of the product with `block`, in `[0, MODULUS)`,
 /// by the schoolbook rule for `X^N + 1`. Zero planes are multiplied like
@@ -260,14 +260,14 @@ fn zero_plane_skip_keeps_product_without_zero_planes() {
 }
 
 #[test]
-fn zero_plane_skip_keeps_product_with_zero_record_tails() {
+fn zero_plane_skip_keeps_product_with_periodic_zero_runs() {
     let mut seed = 22u64;
-    // The last planes of every record are zero. Against batches of six the
-    // zero run of the first three records starts five, three and one planes
+    // The last planes of every period are zero. Against batches of six the
+    // zero run of the first three periods starts five, three and one planes
     // into a batch. The blocks end right after a zero run, with the last
     // batch whole or cut short, and inside a zero run.
-    let tail = |column: usize| column % RECORD >= RECORD - ZERO_TAIL;
-    let digits: Vec<Vec<[i8; D]>> = [RECORD, 2 * RECORD, 3 * RECORD, 3 * RECORD - 2]
+    let tail = |column: usize| column % PERIOD >= PERIOD - ZERO_RUN;
+    let digits: Vec<Vec<[i8; D]>> = [PERIOD, 2 * PERIOD, 3 * PERIOD, 3 * PERIOD - 2]
         .into_iter()
         .map(|width| block_with_zero_planes(&mut seed, width, tail))
         .collect();
@@ -279,7 +279,7 @@ fn zero_plane_skip_keeps_product_with_zero_runs_at_every_batch_offset() {
     let mut seed = 23u64;
     // Segment `s` of twelve planes holds a run of zero planes that starts
     // `s` planes into a batch of six.
-    let run = |column: usize| (column / 12..column / 12 + ZERO_TAIL).contains(&(column % 12));
+    let run = |column: usize| (column / 12..column / 12 + ZERO_RUN).contains(&(column % 12));
     let digits = vec![block_with_zero_planes(&mut seed, 72, run)];
     assert_matches_product_without_zero_test(&digits);
 }

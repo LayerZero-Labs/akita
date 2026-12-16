@@ -31,8 +31,8 @@ const LOG_BASIS: u32 = 3;
 const FOLD_DIGITS: usize = 4;
 const FIELD: SisModulusProfileId = SisModulusProfileId::Q64Offset59;
 
-fn study_prime() -> SmallCommitPrime {
-    SmallCommitPrime::try_new(8_404_993).expect("study prime")
+fn test_prime() -> SmallCommitPrime {
+    SmallCommitPrime::try_new(8_404_993).expect("test prime")
 }
 
 /// One level with a single group at the 64-bit field: `n_a` inner rows, one
@@ -80,7 +80,7 @@ fn forced_level(
                     ring_dimension: u32::try_from(ring_dimension).expect("test ring dimension"),
                     coeff_linf_bound: 835_380,
                 },
-                prime: study_prime(),
+                prime: test_prime(),
             },
         };
     }
@@ -98,10 +98,10 @@ fn level_layout(
     Ok((geometry, plan, layout))
 }
 
-/// Width 4,096 at degree 512 and rank 4 with 256 live blocks: the shape of
-/// the bit group.
-fn study_level(small: bool) -> CommittedGroupParams {
-    let outer_depth = small_modulus_outer_depth(study_prime(), LOG_BASIS);
+/// Width 4,096 at degree 512 and rank 4 with 256 live blocks, a shape of an
+/// admitted cell.
+fn test_level(small: bool) -> CommittedGroupParams {
+    let outer_depth = small_modulus_outer_depth(test_prime(), LOG_BASIS);
     let mut lp = forced_level(512, 4, 4_096, 256 * 4_096, outer_depth, small);
     lp.payload_mode = CommitmentPayloadMode::Raw;
     lp
@@ -109,11 +109,11 @@ fn study_level(small: bool) -> CommittedGroupParams {
 
 #[test]
 fn forced_one_group_layout_has_the_outer_depth_quotient_depth_and_rows() {
-    let small = study_level(true);
-    let field = study_level(false);
+    let small = test_level(true);
+    let field = test_level(false);
     assert_eq!(
         small.inner().matrix.commit_modulus(),
-        InnerCommitModulus::SmallPrime(study_prime())
+        InnerCommitModulus::SmallPrime(test_prime())
     );
     assert_eq!(
         field.inner().matrix.commit_modulus(),
@@ -128,7 +128,7 @@ fn forced_one_group_layout_has_the_outer_depth_quotient_depth_and_rows() {
     let rows = geometry.rhs_layout().groups[0]
         .integer_quotient
         .expect("integer quotient rows of the small-modulus group");
-    assert_eq!(rows.prime, study_prime());
+    assert_eq!(rows.prime, test_prime());
     assert_eq!(rows.depth.get(), 11);
     assert!(field_geometry.rhs_layout().groups[0]
         .integer_quotient
@@ -150,7 +150,7 @@ fn forced_one_group_layout_has_the_outer_depth_quotient_depth_and_rows() {
         assert_eq!(row.a_row(), a_row);
         // Relation rows: the consistency row, then the A rows.
         assert_eq!(row.relation_row(), 1 + a_row);
-        assert_eq!(row.prime(), study_prime());
+        assert_eq!(row.prime(), test_prime());
         assert_eq!(row.depth().get(), 11);
         assert_eq!(row.ring_dimension(), 512);
         assert_eq!(row.range().start, cursor);
@@ -200,7 +200,7 @@ fn forced_one_group_layout_has_the_outer_depth_quotient_depth_and_rows() {
 
 #[test]
 fn compressed_layout_places_integer_quotients_before_every_compression_span() {
-    let outer_depth = small_modulus_outer_depth(study_prime(), LOG_BASIS);
+    let outer_depth = small_modulus_outer_depth(test_prime(), LOG_BASIS);
     let small = forced_level(128, 2, 4, 8, outer_depth, true);
     assert_eq!(small.payload_mode, CommitmentPayloadMode::Compressed);
     let (geometry, plan, layout) = level_layout(&small, 1).expect("compressed layout");
@@ -248,7 +248,7 @@ fn compressed_layout_places_integer_quotients_before_every_compression_span() {
 
 #[test]
 fn small_modulus_layout_refuses_a_wrong_outer_depth_mode_or_chunk_count() {
-    let outer_depth = small_modulus_outer_depth(study_prime(), LOG_BASIS);
+    let outer_depth = small_modulus_outer_depth(test_prime(), LOG_BASIS);
     // The field-width outer depth is not the depth of the prime.
     let field_width = compute_num_digits_field_width(FIELD.field_bits(), LOG_BASIS);
     assert_ne!(field_width, outer_depth);
