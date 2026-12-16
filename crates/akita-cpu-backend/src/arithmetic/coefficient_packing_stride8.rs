@@ -10,6 +10,7 @@ use crate::opaque::SubringCoefficientPackingPlan;
 use akita_types::FpExtEncoding;
 use jolt_field::solinas::parallel::*;
 use jolt_field::{CanonicalEncoding, Ext2, ExtField, Field, Prime64Offset59, Ring};
+use std::sync::OnceLock;
 
 type Base = Prime64Offset59;
 type Weight = Ext2<Base>;
@@ -28,7 +29,8 @@ const BLOCK_TILE: usize = 4;
 /// Fewer live blocks do not repay the tables.
 const MIN_BLOCKS: usize = 8;
 /// Each output piece sums at most this many 32-bit table pieces, so it stays
-/// below `2^43`. The shared tables take 4 KiB per position, 8 MiB at most.
+/// below `2^43`. The tables of a weight set take 4 KiB per position, 8 MiB
+/// at most.
 const MAX_WIDTH: usize = 2048;
 
 fn position_table(weights: &[Weight; STRIDE]) -> Table {
@@ -41,6 +43,70 @@ fn position_table(weights: &[Weight; STRIDE]) -> Table {
         let b = sum.c1().to_canonical_u64();
         [a as u32, (a >> 32) as u32, b as u32, (b >> 32) as u32]
     })
+}
+
+/// The position tables of one weight set.
+///
+/// The first opening this kernel serves builds them and every later opening
+/// of the same weights reads them. The openings of a batch share their
+/// weights and are packed several at a time, so the batch holds one set of
+/// tables, not one set for each opening in flight.
+#[derive(Default)]
+pub(crate) struct PositionTables {
+    cell: OnceLock<Result<Vec<Table>, AkitaError>>,
+}
+
+impl PositionTables {
+    /// The tables of `weights`, built on the first call. Every call must
+    /// pass the weights this value is kept beside.
+    ///
+    /// The first caller holds the cell while it builds, and the build stays
+    /// on its thread. Had it a parallel loop, a pool worker waiting on that
+    /// loop could take up another opening of the same batch, which would
+    /// then wait on the cell its own thread holds.
+    fn get<F, E>(&self, weights: &[E]) -> Result<&[Table], AkitaError>
+    where
+        F: Field + CanonicalEncoding,
+        E: FpExtEncoding<F>,
+    {
+        self.cell
+            .get_or_init(|| build_tables::<F, E>(weights))
+            .as_deref()
+            .map_err(AkitaError::clone)
+    }
+}
+
+fn build_tables<F, E>(weights: &[E]) -> Result<Vec<Table>, AkitaError>
+where
+    F: Field + CanonicalEncoding,
+    E: FpExtEncoding<F>,
+{
+    let (positions, _) = weights.as_chunks::<STRIDE>();
+    let mut tables = Vec::new();
+    tables.try_reserve_exact(positions.len()).map_err(|_| {
+        AkitaError::InvalidInput("coefficient-packing position table allocation failed".into())
+    })?;
+    // Only additions follow, so the two base coordinates of a weight are
+    // summed independently in their canonical form.
+    let read = |v: &F| {
+        let mut bytes = [0; 8];
+        v.to_bytes_le(&mut bytes);
+        Base::from_u64(u64::from_le_bytes(bytes))
+    };
+    let zero = Weight::new(Base::from_u64(0), Base::from_u64(0));
+    for position in positions {
+        let mut canonical = [zero; STRIDE];
+        for (canonical, weight) in canonical.iter_mut().zip(position) {
+            let [a, b] = weight.ext_coords() else {
+                return Err(AkitaError::InvalidSetup(
+                    "coefficient-packing extension encoding width mismatch".into(),
+                ));
+            };
+            *canonical = Weight::new(read(a), read(b));
+        }
+        tables.push(position_table(&canonical));
+    }
+    Ok(tables)
 }
 
 /// Add the table entries selected by the bytes of one ring. Byte `k` of the
@@ -174,12 +240,15 @@ where
 {
     let shape = shape::<F, E, D>(fused_weights, source_num_vars)?;
     ring_words_at(0)?;
-    Some(fill(fused_weights.values(), &shape, ring_words_at, ring_at))
+    let tables = &fused_weights.stride8_tables;
+    let weights = fused_weights.values();
+    Some(fill(weights, tables, &shape, ring_words_at, ring_at))
 }
 
 #[tracing::instrument(skip_all, name = "coefficient_packing_bit_partials")]
 fn fill<'a, F, E, const D: usize>(
     weights: &[E],
+    tables: &PositionTables,
     shape: &Shape,
     ring_words_at: impl Fn(usize) -> Option<&'a [u64]> + Sync,
     ring_at: impl Fn(usize) -> Result<[i8; D], AkitaError> + Sync,
@@ -191,26 +260,7 @@ where
     let output_len = shape.num_blocks.checked_mul(BLOCK_LEN).ok_or_else(|| {
         AkitaError::InvalidInput("coefficient-packing output length overflow".into())
     })?;
-    // Only additions follow, so the two base coordinates of a weight are
-    // summed independently in their canonical form.
-    let mut canonical = Vec::with_capacity(weights.len());
-    for weight in weights {
-        let [a, b] = weight.ext_coords() else {
-            return Err(AkitaError::InvalidSetup(
-                "coefficient-packing extension encoding width mismatch".into(),
-            ));
-        };
-        let read = |v: &F| {
-            let mut bytes = [0; 8];
-            v.to_bytes_le(&mut bytes);
-            Base::from_u64(u64::from_le_bytes(bytes))
-        };
-        canonical.push(Weight::new(read(a), read(b)));
-    }
-    let (positions, _) = canonical.as_chunks::<STRIDE>();
-    let tables: Vec<Table> = cfg_into_iter!(0..positions.len())
-        .map(|position| position_table(&positions[position]))
-        .collect();
+    let tables = tables.get::<F, E>(weights)?;
 
     #[cfg(target_arch = "aarch64")]
     let neon = std::arch::is_aarch64_feature_detected!("neon");

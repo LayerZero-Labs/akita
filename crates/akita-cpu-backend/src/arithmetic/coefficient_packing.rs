@@ -52,6 +52,9 @@ fn is_small_digit_ring(digits: &[i8]) -> bool {
 pub(crate) struct FusedPackingWeights<'a, E: Field> {
     tables: &'a akita_types::SubringCoefficientPackingTables<E>,
     values: Vec<E>,
+    /// Byte tables of the stride-eight packed bit kernel, built by the first
+    /// opening of the batch that kernel serves and read by the later ones.
+    stride8_tables: stride8::PositionTables,
 }
 
 impl<'a, E: Field> FusedPackingWeights<'a, E> {
@@ -73,7 +76,11 @@ impl<'a, E: Field> FusedPackingWeights<'a, E> {
                     .map(|&packing_weight| position_weight * packing_weight),
             );
         }
-        Ok(Self { tables, values })
+        Ok(Self {
+            tables,
+            values,
+            stride8_tables: stride8::PositionTables::default(),
+        })
     }
 
     pub(crate) fn required_len(
