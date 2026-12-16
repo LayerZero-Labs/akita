@@ -11,6 +11,34 @@ const SMALL_FALCON_512: [usize; 4] = [13, 13, 13, 13];
 const ARITIES: [usize; 4] = [1, 1, 4, 3];
 const CHUNKING: ChunkedWitnessCfg = ChunkedWitnessCfg::default_non_chunked();
 
+#[test]
+fn aerie_falcon_response_presets() {
+    use akita_zk::{
+        completion_fp64_z_width, CompletionFp64Z18, CompletionFp64Z19, CompletionFp64Z20,
+    };
+
+    // Extremes across the 58 Falcon-512/1024 aggregate and standalone cases.
+    for cap in [178_924, 189_887] {
+        assert!(!CompletionFp64Z18::covers_response_box(cap));
+        assert!(CompletionFp64Z19::covers_response_box(cap));
+        assert_eq!(completion_fp64_z_width(cap), Some(19));
+    }
+    assert_eq!(CompletionFp64Z19::EXT_DEGREE, Q64Ext2Profile::EXT_DEGREE);
+    assert_eq!(
+        CompletionFp64Z19::sis_modulus_profile(),
+        Q64Ext2Profile::MODULUS_PROFILE
+    );
+    assert_eq!(
+        CompletionFp64Z19::committed_source_contract()
+            .unwrap()
+            .declared_bounds(),
+        (Some(262_144), Some(262_143))
+    );
+    assert!(!CompletionFp64Z19::covers_response_box(262_144));
+    assert!(CompletionFp64Z20::covers_response_box(262_144));
+    assert_eq!(completion_fp64_z_width(262_144), Some(20));
+}
+
 #[derive(Clone, Copy, Debug)]
 struct FalconSource<const WIDTH: u32>;
 
