@@ -13,6 +13,34 @@ mod secret;
 use crate::secret::{wipe_fields, SecretFields};
 use secret::{SecretRing, SecretRings};
 
+/// The two operand rings and the two scaled products for one mask pair.
+type PairTerms<F> = (SecretRing<F>, SecretRing<F>, SecretRing<F>, SecretRing<F>);
+
+fn accumulate_product_pairs<F: Field, T: Send>(
+    pairs: &[CompiledProductPair<F>],
+    evaluate: impl Fn(usize, &CompiledProductPair<F>) -> T + Sync,
+    mut accumulate: impl FnMut(&T),
+) {
+    #[cfg(feature = "parallel")]
+    if pairs.len() > 1 && akita_constant_time::in_secret_pool() {
+        use rayon::prelude::*;
+        let terms: Vec<_> = pairs
+            .par_iter()
+            .enumerate()
+            .map(|(idx, pair)| evaluate(idx, pair))
+            .collect();
+        // Indexed collection preserves pair order. Borrow so SecretRing wipes each
+        // term in place before the vector frees its buffer.
+        for term in &terms {
+            accumulate(term);
+        }
+        return;
+    }
+    for (idx, pair) in pairs.iter().enumerate() {
+        accumulate(&evaluate(idx, pair));
+    }
+}
+
 /// Sigma proving subphase timings, summed across attempts in nanoseconds.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SigmaTimings {
@@ -313,14 +341,24 @@ where
                     c
                 },
             ));
-            for pair in &quadratic.product_pairs {
-                let (x_s, y_s) = eval_pair_xy_r64(pair, one_r64, residual_mle_s.0, &pads_s);
-                let prod = SecretRing(super::ring::mul_r64(x_s, y_s));
-                e2.0 +=
-                    CyclotomicRing::from_coefficients(prod.0.coefficients().map(|v| v * pair.mu));
-                xs_one.0.push(x_s);
-                ys_one.0.push(y_s);
-            }
+            accumulate_product_pairs(
+                &quadratic.product_pairs,
+                |_, pair| {
+                    let (x_s, y_s) = eval_pair_xy_r64(pair, one_r64, residual_mle_s.0, &pads_s);
+                    let x_s = SecretRing(x_s);
+                    let y_s = SecretRing(y_s);
+                    let prod = SecretRing(super::ring::mul_r64(x_s.0, y_s.0));
+                    let e2_term = SecretRing(CyclotomicRing::from_coefficients(
+                        prod.0.coefficients().map(|v| v * pair.mu),
+                    ));
+                    (x_s, y_s, e2_term)
+                },
+                |(x_s, y_s, e2_term)| {
+                    e2.0 += e2_term.0;
+                    xs_one.0.push(x_s.0);
+                    ys_one.0.push(y_s.0);
+                },
+            );
             e2.0 += eval_lambda_tot_r64(&quadratic, residual_mle_s.0, &pads_s);
 
             let valid_relation = e2.0.coefficients()[0].is_zero();
@@ -412,24 +450,33 @@ where
                 let mut e1 = SecretRing(l_s_ring.0);
                 let mut xs = SecretRings(Vec::with_capacity(quadratic.product_pairs.len()));
                 let mut ys = SecretRings(Vec::with_capacity(quadratic.product_pairs.len()));
-                for (idx, pair) in quadratic.product_pairs.iter().enumerate() {
-                    let (x_y, y_y) = eval_pair_xy_r64(pair, zero_r64, residual_mle_y.0, &pads_y);
-                    let x_y = SecretRing(x_y);
-                    let y_y = SecretRing(y_y);
-                    let q0_term = SecretRing(super::ring::mul_r64(x_y.0, y_y.0));
-                    let b_term = SecretRing(
-                        super::ring::mul_r64(xs_one.0[idx], y_y.0)
-                            + super::ring::mul_r64(x_y.0, ys_one.0[idx]),
-                    );
-                    e0.0 += CyclotomicRing::from_coefficients(
-                        q0_term.0.coefficients().map(|v| v * pair.mu),
-                    );
-                    e1.0 += CyclotomicRing::from_coefficients(
-                        b_term.0.coefficients().map(|v| v * pair.mu),
-                    );
-                    xs.0.push(x_y.0);
-                    ys.0.push(y_y.0);
-                }
+                accumulate_product_pairs(
+                    &quadratic.product_pairs,
+                    |idx, pair| -> PairTerms<E> {
+                        let (x_y, y_y) =
+                            eval_pair_xy_r64(pair, zero_r64, residual_mle_y.0, &pads_y);
+                        let x_y = SecretRing(x_y);
+                        let y_y = SecretRing(y_y);
+                        let q0_term = SecretRing(super::ring::mul_r64(x_y.0, y_y.0));
+                        let b_term = SecretRing(
+                            super::ring::mul_r64(xs_one.0[idx], y_y.0)
+                                + super::ring::mul_r64(x_y.0, ys_one.0[idx]),
+                        );
+                        let q0_scaled = SecretRing(CyclotomicRing::from_coefficients(
+                            q0_term.0.coefficients().map(|v| v * pair.mu),
+                        ));
+                        let b_scaled = SecretRing(CyclotomicRing::from_coefficients(
+                            b_term.0.coefficients().map(|v| v * pair.mu),
+                        ));
+                        (x_y, y_y, q0_scaled, b_scaled)
+                    },
+                    |(x_y, y_y, q0_scaled, b_scaled)| {
+                        e0.0 += q0_scaled.0;
+                        e1.0 += b_scaled.0;
+                        xs.0.push(x_y.0);
+                        ys.0.push(y_y.0);
+                    },
+                );
                 e1.0 += eval_lambda_tot_r64(&quadratic, residual_mle_y.0, &pads_y);
                 *quadratic_ns += start.elapsed().as_nanos() as u64;
 
