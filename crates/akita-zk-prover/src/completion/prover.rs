@@ -1,37 +1,30 @@
+use super::linear::{add_shifted_transpose, aligned_transpose};
 use super::*;
 #[cfg(feature = "parallel")]
 use rayon::prelude::*;
 
 use akita_error::checked::product;
+use akita_types::AkitaExpandedSetup;
 use akita_zk_common::pad_commit::matrix::{PadMatrixFixed, PadMatrixImpl};
-use akita_zk_common::sigma::residual::matrix::{ResidualMatrixFixed, ResidualMatrixImpl};
+use akita_zk_common::sigma::residual::matrix::ResidualMatrixImpl;
 
 fn add_residual_transpose<B: Field + CanonicalEncoding, E: ExtField<B>, const N: usize>(
     matrix: &ResidualMatrixImpl<B, N>,
-    outer: bool,
-    weights: &[E],
+    setup: &AkitaExpandedSetup<B>,
+    low: &[E],
+    scales: &[E],
     out: &mut [E],
 ) -> Result<(), AkitaError> {
-    fn add<B: Field + CanonicalEncoding, E: ExtField<B>, const D: usize, const N: usize>(
-        matrix: &ResidualMatrixFixed<B, D, N>,
-        outer: bool,
-        weights: &[E],
-        out: &mut [E],
-    ) -> Result<(), AkitaError> {
-        let (rows, cols) = matrix.shape(outer);
-        let width = product([rows, cols])
-            .ok_or_else(|| AkitaError::InvalidSetup("residual matrix size overflow".into()))?;
-        // For the inner bases, contract each row with the same single weight ring.
-        let cols = if outer { cols } else { width };
-        matrix
-            .prepared()
-            .add_transpose::<B, E>(0..width, cols, 1, weights, out)
-    }
-
     match matrix {
-        ResidualMatrixImpl::D128(matrix) => add(matrix, outer, weights, out),
-        ResidualMatrixImpl::D256(matrix) => add(matrix, outer, weights, out),
-        ResidualMatrixImpl::D512(matrix) => add(matrix, outer, weights, out),
+        ResidualMatrixImpl::D128(_) => {
+            aligned_transpose::<B, E, 128>(setup, out.len() / 128, low, scales, out)
+        }
+        ResidualMatrixImpl::D256(_) => {
+            aligned_transpose::<B, E, 256>(setup, out.len() / 256, low, scales, out)
+        }
+        ResidualMatrixImpl::D512(_) => {
+            aligned_transpose::<B, E, 512>(setup, out.len() / 512, low, scales, out)
+        }
     }
 }
 
@@ -42,16 +35,31 @@ fn add_pad_matrix_adjoints<
     const N: usize,
 >(
     matrix: &PadMatrixFixed<B, D, N>,
-    weights: &[E],
+    setup: &AkitaExpandedSetup<B>,
+    batch: &AffineBatchWeights<E>,
     lift_weights: &[E; CHALLENGE_RING_DIM],
     blinding_offset: usize,
     out: &mut [E],
 ) -> Result<(), AkitaError> {
-    let width = product([matrix.rank_p, matrix.total_cols])
-        .ok_or_else(|| AkitaError::InvalidSetup("pad matrix size overflow".into()))?;
-    matrix
-        .a_p_ntt()
-        .add_transpose::<B, E>(0..width, matrix.total_cols, 1, weights, out)?;
+    let start = batch.rows.pad_rows_start;
+    if start.is_multiple_of(D) {
+        let (low, high) = batch.eta_point.split_at(D.ilog2() as usize);
+        let scales = eq_table_le_scaled(high, batch.eta_scale);
+        aligned_transpose::<B, E, D>(
+            setup,
+            matrix.total_cols,
+            low,
+            &scales[start / D..][..matrix.rank_p],
+            out,
+        )?;
+    } else {
+        let width = product([matrix.rank_p, matrix.total_cols])
+            .ok_or_else(|| AkitaError::InvalidSetup("pad matrix size overflow".into()))?;
+        let weights = &batch.eta_w[start..][..matrix.rank_p * D];
+        matrix
+            .a_p_ntt()
+            .add_transpose::<B, E>(0..width, matrix.total_cols, 1, weights, out)?;
+    }
 
     let stride = D / CHALLENGE_RING_DIM;
     let blinding = &mut out[blinding_offset..];
@@ -112,12 +120,17 @@ pub fn build_prover_linear_weights<
                 let block_fa_len = rank * d;
                 let log_d = d.trailing_zeros() as usize;
                 let (lo, hi) = batch.eta_point.split_at(log_d);
-                let eq_lo = eq_table_le(lo);
                 let eq_hi = eq_table_le_scaled(hi, batch.eta_scale);
                 // The row index starts at zero; the low log2(d) bits
                 // are shared by every row of every inner residual block.
                 let mut row_bases = vec![F::zero(); rank * block_w_len];
-                add_residual_transpose(a_setup.matrix(), false, &eq_lo, &mut row_bases)?;
+                add_residual_transpose(
+                    a_setup.matrix(),
+                    a_setup.expanded(),
+                    lo,
+                    &[F::one()],
+                    &mut row_bases,
+                )?;
                 let row_bases: Vec<_> = row_bases.chunks_exact(block_w_len).collect();
                 let (w_dst, rest) = residual_dst.split_at_mut(layout.t_hat_res_offset);
                 let w_dst = &mut w_dst[layout.w_k_offset..][..a_setup.live_blocks() * block_w_len];
@@ -181,12 +194,11 @@ pub fn build_prover_linear_weights<
                     .zip(t_dst.chunks_exact_mut(block_t_len))
                     .enumerate()
                     .try_for_each(fill_block)?;
-                let w_fb = &batch.eta_w
-                    [rows.res_outer_rows_start..rows.res_outer_rows_start + layout.f_res_outer_len];
                 add_residual_transpose(
                     a_setup.matrix(),
-                    true,
-                    w_fb,
+                    a_setup.expanded(),
+                    lo,
+                    &eq_hi[rows.res_outer_rows_start / d..][..a_setup.outer_rank()],
                     &mut residual_dst[layout.t_hat_res_offset..],
                 )?;
             }
@@ -205,20 +217,34 @@ pub fn build_prover_linear_weights<
         #[cfg_attr(feature = "parallel", allow(unused_mut))]
         let mut build_pad = move || -> Result<(), AkitaError> {
             // 2. Pad A_p^T and -w_lift * L^T(alpha_pows).
-            let w_fp = &batch.eta_w[rows.pad_rows_start..rows.pad_rows_start + layout.f_pad_len];
             let lift_weights: [F; CHALLENGE_RING_DIM] =
                 core::array::from_fn(|t| -(batch.w_lift * batch.alpha_pows.coefficients()[t]));
             let offset = pad_setup.params().blinding_digit_offset();
             match pad_setup.matrix() {
-                PadMatrixImpl::D128(matrix) => {
-                    add_pad_matrix_adjoints(matrix, w_fp, &lift_weights, offset, z_p_slice)
-                }
-                PadMatrixImpl::D256(matrix) => {
-                    add_pad_matrix_adjoints(matrix, w_fp, &lift_weights, offset, z_p_slice)
-                }
-                PadMatrixImpl::D512(matrix) => {
-                    add_pad_matrix_adjoints(matrix, w_fp, &lift_weights, offset, z_p_slice)
-                }
+                PadMatrixImpl::D128(matrix) => add_pad_matrix_adjoints(
+                    matrix,
+                    pad_setup.expanded(),
+                    batch,
+                    &lift_weights,
+                    offset,
+                    z_p_slice,
+                ),
+                PadMatrixImpl::D256(matrix) => add_pad_matrix_adjoints(
+                    matrix,
+                    pad_setup.expanded(),
+                    batch,
+                    &lift_weights,
+                    offset,
+                    z_p_slice,
+                ),
+                PadMatrixImpl::D512(matrix) => add_pad_matrix_adjoints(
+                    matrix,
+                    pad_setup.expanded(),
+                    batch,
+                    &lift_weights,
+                    offset,
+                    z_p_slice,
+                ),
             }?;
 
             // 3. Lambda_tot(z) lift weights (-c * Lambda_tot(z) at alpha_eval).
@@ -305,9 +331,19 @@ pub fn build_prover_linear_weights<
                 F::one(),
                 first,
             )?;
-            let w_a_fm = &batch.eta_w
-                [rows.a_fm_rows_start..rows.a_fm_rows_start + layout.first_msg_commitment_len];
-            first_msg_setup.eval_a_fm_transpose_into(w_a_fm, first)?;
+            let matrix = first_msg_setup
+                .expanded()
+                .shared_matrix()
+                .ring_view::<D>(FIRST_MSG_RANK, first_msg_setup.slice_cols())?;
+            add_shifted_transpose(
+                matrix.as_slice(),
+                FIRST_MSG_RANK,
+                S,
+                &batch.eta_point,
+                &batch.eta_w,
+                rows.a_fm_rows_start,
+                first,
+            )?;
 
             // 2. Bin(theta): G_1^T theta_weights.
             TwoLevelBinaryCompression::<B, D1, D2, N>::add_g1_transpose(
@@ -327,15 +363,26 @@ pub fn build_prover_linear_weights<
          -> Result<(), AkitaError> {
             let (xi1, xi2) = dst.split_at_mut(comp.xi1_len());
             let w_l1 = &batch.eta_w[l1_start..][..D1];
-            let w_l2 = &batch.eta_w[l2_start..][..D2];
             TwoLevelBinaryCompression::<B, D1, D2, N>::add_g1_transpose(xi1_g1_w, F::one(), xi1)?;
             TwoLevelBinaryCompression::<B, D1, D2, N>::add_g1_transpose(w_l1, -F::one(), xi2)?;
-            let k1_cols = comp.map1().input_width();
-            let k2_cols = comp.map2().input_width();
-            comp.k1_ntt()
-                .add_transpose::<B, F>(0..k1_cols, k1_cols, 1, w_l1, xi1)?;
-            comp.k2_ntt()
-                .add_transpose::<B, F>(0..k2_cols, k2_cols, 1, w_l2, xi2)?;
+            add_shifted_transpose(
+                comp.k1_rings()?,
+                1,
+                1,
+                &batch.eta_point,
+                &batch.eta_w,
+                l1_start,
+                xi1,
+            )?;
+            add_shifted_transpose(
+                comp.k2_rings()?,
+                1,
+                1,
+                &batch.eta_point,
+                &batch.eta_w,
+                l2_start,
+                xi2,
+            )?;
             Ok(())
         };
 

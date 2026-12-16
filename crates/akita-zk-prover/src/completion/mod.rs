@@ -23,6 +23,7 @@ use jolt_field::{ExtField, PseudoMersenne, Ring};
 use jolt_transcript::ProverTranscript;
 use jolt_transcript::{FieldTranscript, Transcript};
 use spongefish::Encoding;
+mod linear;
 mod prover;
 pub use prover::{build_prover_linear_weights, prove_completion, CompletionTimingsNs};
 mod pcs;
