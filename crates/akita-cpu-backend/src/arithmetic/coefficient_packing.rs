@@ -1,5 +1,9 @@
 //! Shared checked construction for coefficient-packing backend kernels.
 
+#[cfg(target_arch = "aarch64")]
+#[path = "coefficient_packing_pairs.rs"]
+mod paired;
+
 use crate::opaque::SubringCoefficientPackingPlan;
 use akita_error::{checked, AkitaError};
 use akita_types::FpExtEncoding;
@@ -358,16 +362,16 @@ fn subset_sums<E: Field>(weights: &[E; BIT_STRIDE]) -> [E; BIT_SUBSETS] {
 }
 
 /// Construct canonical partials from a source whose coefficients are all 0
-/// or 1, at embedding stride `BIT_STRIDE`.
+/// or 1, at any embedding stride that is a positive multiple of `BIT_STRIDE`.
 ///
 /// `ring_at(position)` returns the zero-extended coefficients of one ring.
 /// The partial of subring index `k` of a block is the sum, over the block's
 /// live positions and the packing indices `j`, of the fused weight of
-/// `(position, j)` for each coefficient `k * BIT_STRIDE + j` equal to 1. The
-/// coefficients of one subring index select a subset of the ring's fused
-/// weights, so a ring adds one tabulated subset sum per subring index. Every
-/// field addition returns the reduced element, so the partials equal those of
-/// `coefficient_packing_partials_from_position_source` on the same
+/// `(position, j)` for each coefficient `k * stride + j` equal to 1. Each
+/// `BIT_STRIDE`-coefficient group of a subring index selects a subset of its
+/// four fused weights, so a ring adds one tabulated subset sum per group.
+/// Every field addition returns the reduced element, so the partials equal
+/// those of `coefficient_packing_partials_from_position_source` on the same
 /// coefficients.
 ///
 /// # Errors
@@ -381,7 +385,7 @@ pub(crate) fn bit_coefficient_packing_partials<F, E, const D: usize>(
     ring_at: impl Fn(usize) -> Result<[i8; D], AkitaError> + Sync,
 ) -> Result<Vec<F>, AkitaError>
 where
-    F: Field,
+    F: Field + jolt_field::CanonicalEncoding,
     E: ExtField<F> + FpExtEncoding<F>,
 {
     let plan = SubringCoefficientPackingPlan {
@@ -395,9 +399,11 @@ where
             "coefficient-packing field extension degree mismatch".into(),
         ));
     }
-    if geometry.subring_embedding_stride() != BIT_STRIDE {
+    let stride = geometry.subring_embedding_stride();
+    if stride == 0 || !stride.is_multiple_of(BIT_STRIDE) {
         return Err(AkitaError::InvalidSetup(
-            "bit coefficient packing requires its own embedding stride".into(),
+            "bit coefficient packing requires an embedding stride that is a positive multiple of four"
+                .into(),
         ));
     }
     let num_blocks = point.num_live_blocks();
@@ -406,7 +412,31 @@ where
         AkitaError::InvalidInput("coefficient-packing output length overflow".into())
     })?;
     let s = geometry.challenge_subring_dimension();
-    let (ring_weights, _) = fused_weights.values().as_chunks::<BIT_STRIDE>();
+    // The paired table is 4 KiB per two positions. Amortize its construction
+    // over many blocks and cap the total shared table at 8 MiB.
+    #[cfg(target_arch = "aarch64")]
+    if D == 512
+        && stride == BIT_STRIDE
+        && E::DEGREE == 2
+        && std::any::TypeId::of::<F>() == std::any::TypeId::of::<jolt_field::Prime64Offset59>()
+        && num_blocks >= 32
+        && (2..=4096).contains(&point.num_positions_per_block())
+        && std::arch::is_aarch64_feature_detected!("neon")
+    {
+        let mut output = zero_vec::<F>(output_len)?;
+        // SAFETY: NEON was detected, and F is the canonical 64-bit prime.
+        unsafe {
+            paired::fill(
+                fused_weights.values(),
+                point.num_live_positions(),
+                &mut output,
+                ring_at,
+            )?;
+        }
+        return Ok(output);
+    }
+    let groups_per_coeff = stride / BIT_STRIDE;
+    let fused_values = fused_weights.values();
 
     let block_coordinates = cfg_into_iter!(0..num_blocks)
         .map(|block_index| {
@@ -426,20 +456,50 @@ where
                 .min(point.num_positions_per_block());
             let mut sums = zero_vec::<E>(s)?;
             let positions = first_position..first_position + live_in_block;
-            for (position, weights) in positions.zip(ring_weights) {
-                let ring = ring_at(position)?;
-                let table = subset_sums(weights);
-                let (groups, _) = ring.as_chunks::<BIT_STRIDE>();
-                let mut seen = 0;
-                for (sum, &group) in sums.iter_mut().zip(groups) {
-                    let word = bit_word(group);
-                    seen |= word;
-                    *sum += table[subset_index(word)];
+            let ring_weights = fused_values.chunks_exact(stride);
+            if groups_per_coeff == 1 {
+                for (position, weights) in positions.zip(ring_weights) {
+                    let ring = ring_at(position)?;
+                    let (weight_groups, _) = weights.as_chunks::<BIT_STRIDE>();
+                    let table = subset_sums(&weight_groups[0]);
+                    let (groups, _) = ring.as_chunks::<BIT_STRIDE>();
+                    let mut seen = 0;
+                    for (sum, &group) in sums.iter_mut().zip(groups) {
+                        let word = bit_word(group);
+                        seen |= word;
+                        *sum += table[subset_index(word)];
+                    }
+                    if !is_bit_word(seen) {
+                        return Err(AkitaError::InvalidInput(
+                            "bit coefficient packing met a coefficient other than 0 or 1".into(),
+                        ));
+                    }
                 }
-                if !is_bit_word(seen) {
-                    return Err(AkitaError::InvalidInput(
-                        "bit coefficient packing met a coefficient other than 0 or 1".into(),
-                    ));
+            } else {
+                let mut tables = vec![[E::zero(); BIT_SUBSETS]; groups_per_coeff];
+                for (position, weights) in positions.zip(ring_weights) {
+                    let ring = ring_at(position)?;
+                    let (weight_groups, _) = weights.as_chunks::<BIT_STRIDE>();
+                    for (table, weight_group) in tables.iter_mut().zip(weight_groups) {
+                        *table = subset_sums(weight_group);
+                    }
+                    let (ring_groups, _) = ring.as_chunks::<BIT_STRIDE>();
+                    let mut seen = 0;
+                    for (sum, subring_groups) in sums
+                        .iter_mut()
+                        .zip(ring_groups.chunks_exact(groups_per_coeff))
+                    {
+                        for (table, &group) in tables.iter().zip(subring_groups) {
+                            let word = bit_word(group);
+                            seen |= word;
+                            *sum += table[subset_index(word)];
+                        }
+                    }
+                    if !is_bit_word(seen) {
+                        return Err(AkitaError::InvalidInput(
+                            "bit coefficient packing met a coefficient other than 0 or 1".into(),
+                        ));
+                    }
                 }
             }
 
