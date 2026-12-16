@@ -27,6 +27,7 @@ mod prepared_tests;
 pub(crate) mod requirements;
 pub(crate) mod ring_switch;
 pub(crate) mod ring_switch_relation;
+pub(crate) mod small_modulus_relation;
 mod stack;
 #[cfg(test)]
 mod streamed_tests;

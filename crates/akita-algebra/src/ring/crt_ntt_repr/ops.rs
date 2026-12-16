@@ -8,7 +8,11 @@ use crate::ntt::butterfly::forward_ntt;
 use crate::ntt::jolt;
 #[cfg(target_arch = "aarch64")]
 use crate::ntt::neon;
-use crate::ntt::prime::{MontCoeff, NttPrime, PrimeWidth, I32_LAZY_DOT_BATCH};
+use crate::ntt::prime::{
+    MontCoeff, NttPrime, PrimeWidth, I32_LAZY_DOT_BATCH, I32_SMALL24_LAZY_DOT_BATCH,
+    I32_SMALL24_LAZY_DOT_MODULUS_BOUND, I32_SMALL_PRIME_LAZY_DOT_BATCH,
+    I32_SMALL_PRIME_LAZY_DOT_MODULUS_BOUND,
+};
 use crate::{CanonicalEncoding, CyclotomicRing, Field};
 use akita_error::AkitaError;
 
@@ -357,72 +361,278 @@ impl<W: PrimeWidth, const K: usize, const D: usize> CyclotomicCrtNtt<W, K, D> {
         lut: &DigitMontLut<W, K>,
         scratch: &mut [[MontCoeff<W>; D]; I32_LAZY_DOT_BATCH],
     ) {
+        Self::add_assign_col_pointwise_dot_i8_multi_with_lut_slice(
+            accs,
+            ntt_mat,
+            column_start,
+            digits,
+            params,
+            lut,
+            scratch.as_mut_slice(),
+        );
+    }
+
+    /// Accumulate a contiguous batch of `i8` digit columns into each `accs[row]`
+    /// using caller-provided scratch space sized for at least `digits.len()`.
+    ///
+    /// Supports up to [`CrtNttParamSet::small_prime_pointwise_dot_batch_size`]
+    /// columns when every prime in `params` satisfies the small-prime bound.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `accs.len() != ntt_mat.len()`, if the parameter set does not
+    /// select the lazy `i32` dot kernel, if `digits` is empty or exceeds the
+    /// allowed batch size, or if `scratch.len() < digits.len()`.
+    #[inline]
+    pub fn add_assign_col_pointwise_dot_i8_multi_with_lut_slice(
+        accs: &mut [Self],
+        ntt_mat: &[&[Self]],
+        column_start: usize,
+        digits: &[[i8; D]],
+        params: &CrtNttParamSet<W, K, D>,
+        lut: &DigitMontLut<W, K>,
+        scratch: &mut [[MontCoeff<W>; D]],
+    ) {
+        assert_eq!(accs.len(), ntt_mat.len());
+        assert!(
+            params.uses_lazy_i32_dot(),
+            "lazy pointwise dot requires an i32 batched parameter set"
+        );
+        let max_batch = params.small_prime_pointwise_dot_batch_size();
+        assert!(
+            !digits.is_empty() && digits.len() <= max_batch && scratch.len() >= digits.len(),
+            "lazy pointwise dot batch must fit the selected kernel"
+        );
+
+        let count = digits.len();
+        for k in 0..K {
+            for (dst, digit) in scratch[..count].iter_mut().zip(digits) {
+                lut.fill_ntt_limb::<false, D>(k, digit, params, dst);
+            }
+            Self::accumulate_prepared_limb_dot_rows(
+                accs,
+                ntt_mat,
+                column_start,
+                k,
+                &scratch[..count],
+                params,
+            );
+        }
+    }
+
+    /// Accumulate a contiguous batch of `{0, 1}` bit columns into each
+    /// `accs[row]` using masked twist loads and caller-provided scratch space.
+    ///
+    /// # Panics
+    ///
+    /// Panics under the same shape conditions as
+    /// [`Self::add_assign_col_pointwise_dot_i8_multi_with_lut_slice`].
+    #[inline]
+    pub fn add_assign_col_pointwise_dot_bits_multi_with_lut_slice(
+        accs: &mut [Self],
+        ntt_mat: &[&[Self]],
+        column_start: usize,
+        bits: &[[i8; D]],
+        params: &CrtNttParamSet<W, K, D>,
+        lut: &DigitMontLut<W, K>,
+        scratch: &mut [[MontCoeff<W>; D]],
+    ) {
+        assert_eq!(accs.len(), ntt_mat.len());
+        assert!(
+            params.uses_lazy_i32_dot(),
+            "lazy pointwise dot requires an i32 batched parameter set"
+        );
+        let max_batch = params.small_prime_pointwise_dot_batch_size();
+        assert!(
+            !bits.is_empty() && bits.len() <= max_batch && scratch.len() >= bits.len(),
+            "lazy pointwise dot batch must fit the selected kernel"
+        );
+
+        let count = bits.len();
+        for k in 0..K {
+            for (dst, bit_ring) in scratch[..count].iter_mut().zip(bits) {
+                lut.fill_ntt_bits_limb::<D>(k, bit_ring, params, dst);
+            }
+            Self::accumulate_prepared_limb_dot_rows(
+                accs,
+                ntt_mat,
+                column_start,
+                k,
+                &scratch[..count],
+                params,
+            );
+        }
+    }
+
+    /// Accumulate `count = rhs_ntt.len()` already-transformed NTT limbs for CRT
+    /// limb `k` against every row of `ntt_mat` into `accs`.
+    ///
+    /// Private to the two batched entries above. The SIMD arms read every
+    /// limb as `D` 32-bit residues, pass `count` beside pointer tables of
+    /// [`I32_SMALL_PRIME_LAZY_DOT_BATCH`] entries and trust the prepared plan
+    /// for the instruction set, so the conditions are asserted here, at the
+    /// unsafe boundary, as well as in the callers.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `accs.len() != ntt_mat.len()`, if the parameter set does not
+    /// select the lazy `i32` dot kernel, or if `rhs_ntt` is empty or exceeds
+    /// [`CrtNttParamSet::small_prime_pointwise_dot_batch_size`].
+    #[inline]
+    fn accumulate_prepared_limb_dot_rows(
+        accs: &mut [Self],
+        ntt_mat: &[&[Self]],
+        column_start: usize,
+        k: usize,
+        rhs_ntt: &[[MontCoeff<W>; D]],
+        params: &CrtNttParamSet<W, K, D>,
+    ) {
         assert_eq!(accs.len(), ntt_mat.len());
         assert!(
             params.uses_lazy_i32_dot(),
             "lazy pointwise dot requires an i32 batched parameter set"
         );
         assert!(
-            !digits.is_empty() && digits.len() <= params.pointwise_dot_batch_size(),
+            !rhs_ntt.is_empty() && rhs_ntt.len() <= params.small_prime_pointwise_dot_batch_size(),
             "lazy pointwise dot batch must fit the selected kernel"
         );
-
-        for k in 0..K {
-            for (dst, digit) in scratch.iter_mut().zip(digits) {
-                lut.fill_ntt_limb::<false, D>(k, digit, params, dst);
-            }
-            #[cfg(any(target_arch = "aarch64", target_arch = "x86", target_arch = "x86_64"))]
-            let rhs_pointers: [*const i32; I32_LAZY_DOT_BATCH] = std::array::from_fn(|index| {
-                digits
-                    .get(index)
-                    .map_or(std::ptr::null(), |_| scratch[index].as_ptr().cast::<i32>())
-            });
-            let prime = params.primes[k];
-
-            for (acc, matrix_row) in accs.iter_mut().zip(ntt_mat) {
-                #[cfg(any(target_arch = "aarch64", target_arch = "x86", target_arch = "x86_64"))]
-                let lhs_pointers: [*const i32; I32_LAZY_DOT_BATCH] = std::array::from_fn(|index| {
-                    digits.get(index).map_or(std::ptr::null(), |_| {
-                        matrix_row[column_start + index].limbs[k]
-                            .as_ptr()
-                            .cast::<i32>()
-                    })
+        let count = rhs_ntt.len();
+        let prime = params.primes[k];
+        #[cfg(target_arch = "aarch64")]
+        {
+            let rhs_pointers: [*const i32; I32_SMALL_PRIME_LAZY_DOT_BATCH] =
+                std::array::from_fn(|index| {
+                    rhs_ntt
+                        .get(index)
+                        .map_or(std::ptr::null(), |entry| entry.as_ptr().cast::<i32>())
                 });
-
-                #[cfg(target_arch = "aarch64")]
+            for (acc, matrix_row) in accs.iter_mut().zip(ntt_mat) {
+                let lhs_pointers: [*const i32; I32_SMALL_PRIME_LAZY_DOT_BATCH] =
+                    std::array::from_fn(|index| {
+                        rhs_ntt.get(index).map_or(std::ptr::null(), |_| {
+                            matrix_row[column_start + index].limbs[k]
+                                .as_ptr()
+                                .cast::<i32>()
+                        })
+                    });
+                // SAFETY: prepared parameter set validates NEON and pointer lengths.
                 unsafe {
                     neon::pointwise_dot_acc_i32(
                         acc.limbs[k].as_mut_ptr().cast::<i32>(),
                         lhs_pointers.as_ptr(),
                         rhs_pointers.as_ptr(),
-                        digits.len(),
+                        count,
                         D,
                         prime.p.to_i64() as i32,
                         prime.pinv.to_i64() as i32,
                     );
                 }
-
-                #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-                unsafe {
-                    avx::pointwise_dot_acc_i32(
-                        acc.limbs[k].as_mut_ptr().cast::<i32>(),
-                        lhs_pointers.as_ptr(),
-                        rhs_pointers.as_ptr(),
-                        digits.len(),
-                        D,
-                        prime.p.to_i64() as i32,
-                        prime.pinv.to_i64() as i32,
-                    );
-                }
-                #[cfg(all(feature = "ntt-inline", target_arch = "riscv64"))]
-                jolt::pointwise_dot_acc(
-                    &mut acc.limbs[k],
-                    |product| &matrix_row[column_start + product].limbs[k],
-                    |product| &scratch[product],
-                    digits.len(),
-                    prime,
-                );
             }
+        }
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        {
+            let rhs_pointers: [*const i32; I32_SMALL_PRIME_LAZY_DOT_BATCH] =
+                std::array::from_fn(|index| {
+                    rhs_ntt
+                        .get(index)
+                        .map_or(std::ptr::null(), |entry| entry.as_ptr().cast::<i32>())
+                });
+            let p_i32 = prime.p.to_i64() as i32;
+            let pinv_i32 = prime.pinv.to_i64() as i32;
+            if params.kernel_plan().uses_avx512_transform() {
+                for (acc, matrix_row) in accs.iter_mut().zip(ntt_mat) {
+                    let lhs_pointers: [*const i32; I32_SMALL_PRIME_LAZY_DOT_BATCH] =
+                        std::array::from_fn(|index| {
+                            rhs_ntt.get(index).map_or(std::ptr::null(), |_| {
+                                matrix_row[column_start + index].limbs[k]
+                                    .as_ptr()
+                                    .cast::<i32>()
+                            })
+                        });
+                    // SAFETY: kernel plan proves AVX-512F/DQ/BW; slices have length D.
+                    unsafe {
+                        avx::pointwise_dot_acc_i32_avx512(
+                            acc.limbs[k].as_mut_ptr().cast::<i32>(),
+                            lhs_pointers.as_ptr(),
+                            rhs_pointers.as_ptr(),
+                            count,
+                            D,
+                            p_i32,
+                            pinv_i32,
+                        );
+                    }
+                }
+            } else {
+                let mut row = 0;
+                while row + 2 <= accs.len() {
+                    let (left, right) = accs.split_at_mut(row + 1);
+                    let acc0 = &mut left[row];
+                    let acc1 = &mut right[0];
+                    let row0 = ntt_mat[row];
+                    let row1 = ntt_mat[row + 1];
+                    let lhs0: [*const i32; I32_SMALL_PRIME_LAZY_DOT_BATCH] =
+                        std::array::from_fn(|index| {
+                            rhs_ntt.get(index).map_or(std::ptr::null(), |_| {
+                                row0[column_start + index].limbs[k].as_ptr().cast::<i32>()
+                            })
+                        });
+                    let lhs1: [*const i32; I32_SMALL_PRIME_LAZY_DOT_BATCH] =
+                        std::array::from_fn(|index| {
+                            rhs_ntt.get(index).map_or(std::ptr::null(), |_| {
+                                row1[column_start + index].limbs[k].as_ptr().cast::<i32>()
+                            })
+                        });
+                    // SAFETY: kernel plan proves AVX2; acc0/acc1 are disjoint D-element buffers.
+                    unsafe {
+                        avx::pointwise_dot_acc_i32_2rows(
+                            acc0.limbs[k].as_mut_ptr().cast::<i32>(),
+                            acc1.limbs[k].as_mut_ptr().cast::<i32>(),
+                            lhs0.as_ptr(),
+                            lhs1.as_ptr(),
+                            rhs_pointers.as_ptr(),
+                            count,
+                            D,
+                            p_i32,
+                            pinv_i32,
+                        );
+                    }
+                    row += 2;
+                }
+                if row < accs.len() {
+                    let acc = &mut accs[row];
+                    let matrix_row = ntt_mat[row];
+                    let lhs_pointers: [*const i32; I32_SMALL_PRIME_LAZY_DOT_BATCH] =
+                        std::array::from_fn(|index| {
+                            rhs_ntt.get(index).map_or(std::ptr::null(), |_| {
+                                matrix_row[column_start + index].limbs[k]
+                                    .as_ptr()
+                                    .cast::<i32>()
+                            })
+                        });
+                    // SAFETY: kernel plan proves AVX2; slices have length D.
+                    unsafe {
+                        avx::pointwise_dot_acc_i32(
+                            acc.limbs[k].as_mut_ptr().cast::<i32>(),
+                            lhs_pointers.as_ptr(),
+                            rhs_pointers.as_ptr(),
+                            count,
+                            D,
+                            p_i32,
+                            pinv_i32,
+                        );
+                    }
+                }
+            }
+        }
+        #[cfg(all(feature = "ntt-inline", target_arch = "riscv64"))]
+        for (acc, matrix_row) in accs.iter_mut().zip(ntt_mat) {
+            jolt::pointwise_dot_acc(
+                &mut acc.limbs[k],
+                |product| &matrix_row[column_start + product].limbs[k],
+                |product| &rhs_ntt[product],
+                count,
+                prime,
+            );
         }
     }
 
@@ -651,6 +861,242 @@ impl<W: PrimeWidth, const K: usize, const D: usize> CyclotomicCrtNtt<W, K, D> {
                 continue;
             }
             Self::add_assign_pointwise_mul_limb(acc_limb, lhs_limb, rhs_limb, prime);
+        }
+    }
+}
+
+impl<const D: usize> CyclotomicCrtNtt<i32, 1, D> {
+    /// Maximum number of column products that may be accumulated in one fused
+    /// four-row lazy dot reduction for single-prime `params`.
+    ///
+    /// - `p < 2^24`: [`I32_SMALL24_LAZY_DOT_BATCH`] (384)
+    /// - `p < 2^26`: [`I32_SMALL_PRIME_LAZY_DOT_BATCH`] (12)
+    /// - `p < 2^30`: [`I32_LAZY_DOT_BATCH`] (6)
+    #[must_use]
+    pub const fn max_lazy_4row_dot_batch(params: &CrtNttParamSet<i32, 1, D>) -> usize {
+        let p = params.primes[0].p;
+        if p < I32_SMALL24_LAZY_DOT_MODULUS_BOUND {
+            I32_SMALL24_LAZY_DOT_BATCH
+        } else if p < I32_SMALL_PRIME_LAZY_DOT_MODULUS_BOUND {
+            I32_SMALL_PRIME_LAZY_DOT_BATCH
+        } else {
+            I32_LAZY_DOT_BATCH
+        }
+    }
+
+    /// Accumulate a register-resident fused four-row pointwise dot product of
+    /// `mat_cols` against `rhs` into `accs` with a single Montgomery reduction.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `mat_cols.len() != rhs.len()` or if `rhs.len()` exceeds
+    /// [`Self::max_lazy_4row_dot_batch`].
+    #[inline]
+    pub fn add_assign_pointwise_dot_4rows_colmajor(
+        accs: &mut [Self; 4],
+        mat_cols: &[&[[MontCoeff<i32>; D]; 4]],
+        rhs: &[&[MontCoeff<i32>; D]],
+        params: &CrtNttParamSet<i32, 1, D>,
+    ) {
+        assert_eq!(mat_cols.len(), rhs.len(), "four-row dot length mismatch");
+        let count = rhs.len();
+        if count == 0 {
+            return;
+        }
+        assert!(
+            count <= Self::max_lazy_4row_dot_batch(params),
+            "four-row lazy dot exceeds reduction bound"
+        );
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
+        let prime = params.primes[0];
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        if params.uses_lazy_i32_dot() {
+            // SAFETY: `CyclotomicCrtNtt<i32, 1, D>` is `#[repr(transparent)]`
+            // over `[[MontCoeff<i32>; D]; 1]`, `MontCoeff<i32>` is transparent
+            // over `i32`, `&T` has the same ABI layout as `*const T`, and the
+            // kernel plan proves the required x86 SIMD features.
+            unsafe {
+                let accs_raw = &mut *(accs as *mut [Self; 4]).cast::<[[i32; D]; 4]>();
+                let mat_ptrs = mat_cols.as_ptr().cast::<*const [[i32; D]; 4]>();
+                let rhs_ptrs = rhs.as_ptr().cast::<*const i32>();
+                if params.kernel_plan().uses_avx512_transform() {
+                    avx::pointwise_dot_acc_i32_4rows_avx512(
+                        accs_raw, mat_ptrs, rhs_ptrs, count, prime.p, prime.pinv,
+                    );
+                } else {
+                    avx::pointwise_dot_acc_i32_4rows_avx2(
+                        accs_raw, mat_ptrs, rhs_ptrs, count, prime.p, prime.pinv,
+                    );
+                }
+            }
+            return;
+        }
+        #[cfg(target_arch = "aarch64")]
+        if params.uses_lazy_i32_dot() {
+            // SAFETY: `CyclotomicCrtNtt<i32, 1, D>` is `#[repr(transparent)]`
+            // over `[[MontCoeff<i32>; D]; 1]`, `MontCoeff<i32>` is transparent
+            // over `i32`, `&T` has the same ABI layout as `*const T`, and the
+            // kernel plan proves NEON availability.
+            unsafe {
+                let accs_raw = &mut *(accs as *mut [Self; 4]).cast::<[[i32; D]; 4]>();
+                let mat_ptrs = mat_cols.as_ptr().cast::<*const [[i32; D]; 4]>();
+                let rhs_ptrs = rhs.as_ptr().cast::<*const i32>();
+                neon::pointwise_dot_acc_i32_4rows(
+                    accs_raw, mat_ptrs, rhs_ptrs, count, prime.p, prime.pinv,
+                );
+            }
+            return;
+        }
+
+        Self::add_assign_pointwise_dot_4rows_colmajor_scalar(accs, mat_cols, rhs, params);
+    }
+
+    /// Accumulate a fused four-row, two-block pointwise dot product of
+    /// `mat_cols` against `rhs_a` and `rhs_b` into `accs_a` and `accs_b` with
+    /// one Montgomery reduction per batch, sharing every matrix column load
+    /// across both blocks.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `mat_cols.len() != rhs_a.len()`, `mat_cols.len() != rhs_b.len()`,
+    /// or if `mat_cols.len()` exceeds [`Self::max_lazy_4row_dot_batch`].
+    #[inline]
+    pub fn add_assign_pointwise_dot_4rows_2blocks_colmajor(
+        accs_a: &mut [Self; 4],
+        accs_b: &mut [Self; 4],
+        mat_cols: &[&[[MontCoeff<i32>; D]; 4]],
+        rhs_a: &[&[MontCoeff<i32>; D]],
+        rhs_b: &[&[MontCoeff<i32>; D]],
+        params: &CrtNttParamSet<i32, 1, D>,
+    ) {
+        assert_eq!(
+            mat_cols.len(),
+            rhs_a.len(),
+            "four-row two-block dot length mismatch (rhs_a)"
+        );
+        assert_eq!(
+            mat_cols.len(),
+            rhs_b.len(),
+            "four-row two-block dot length mismatch (rhs_b)"
+        );
+        let count = mat_cols.len();
+        if count == 0 {
+            return;
+        }
+        assert!(
+            count <= Self::max_lazy_4row_dot_batch(params),
+            "four-row two-block lazy dot exceeds reduction bound"
+        );
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
+        let prime = params.primes[0];
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        if params.uses_lazy_i32_dot() {
+            // SAFETY: `CyclotomicCrtNtt<i32, 1, D>` is `#[repr(transparent)]`
+            // over `[[MontCoeff<i32>; D]; 1]`, `MontCoeff<i32>` is transparent
+            // over `i32`, `&T` has the same ABI layout as `*const T`, `accs_a`
+            // and `accs_b` are disjoint `&mut` references, and the kernel plan
+            // proves the required x86 SIMD features.
+            unsafe {
+                let accs_a_raw = &mut *(accs_a as *mut [Self; 4]).cast::<[[i32; D]; 4]>();
+                let accs_b_raw = &mut *(accs_b as *mut [Self; 4]).cast::<[[i32; D]; 4]>();
+                let mat_ptrs = mat_cols.as_ptr().cast::<*const [[i32; D]; 4]>();
+                let rhs_a_ptrs = rhs_a.as_ptr().cast::<*const i32>();
+                let rhs_b_ptrs = rhs_b.as_ptr().cast::<*const i32>();
+                if params.kernel_plan().uses_avx512_transform() {
+                    avx::pointwise_dot_acc_i32_4rows_2blocks_avx512(
+                        accs_a_raw, accs_b_raw, mat_ptrs, rhs_a_ptrs, rhs_b_ptrs, count, prime.p,
+                        prime.pinv,
+                    );
+                } else {
+                    avx::pointwise_dot_acc_i32_4rows_2blocks_avx2(
+                        accs_a_raw, accs_b_raw, mat_ptrs, rhs_a_ptrs, rhs_b_ptrs, count, prime.p,
+                        prime.pinv,
+                    );
+                }
+            }
+            return;
+        }
+        #[cfg(target_arch = "aarch64")]
+        if params.uses_lazy_i32_dot() {
+            // SAFETY: `CyclotomicCrtNtt<i32, 1, D>` is `#[repr(transparent)]`
+            // over `[[MontCoeff<i32>; D]; 1]`, `MontCoeff<i32>` is transparent
+            // over `i32`, `&T` has the same ABI layout as `*const T`, `accs_a`
+            // and `accs_b` are disjoint `&mut` references, and the kernel plan
+            // proves NEON availability.
+            unsafe {
+                let accs_a_raw = &mut *(accs_a as *mut [Self; 4]).cast::<[[i32; D]; 4]>();
+                let accs_b_raw = &mut *(accs_b as *mut [Self; 4]).cast::<[[i32; D]; 4]>();
+                let mat_ptrs = mat_cols.as_ptr().cast::<*const [[i32; D]; 4]>();
+                let rhs_a_ptrs = rhs_a.as_ptr().cast::<*const i32>();
+                let rhs_b_ptrs = rhs_b.as_ptr().cast::<*const i32>();
+                neon::pointwise_dot_acc_i32_4rows_2blocks(
+                    accs_a_raw, accs_b_raw, mat_ptrs, rhs_a_ptrs, rhs_b_ptrs, count, prime.p,
+                    prime.pinv,
+                );
+            }
+            return;
+        }
+
+        Self::add_assign_pointwise_dot_4rows_2blocks_colmajor_scalar(
+            accs_a, accs_b, mat_cols, rhs_a, rhs_b, params,
+        );
+    }
+
+    /// Portable scalar reference for
+    /// [`Self::add_assign_pointwise_dot_4rows_2blocks_colmajor`].
+    #[inline]
+    pub fn add_assign_pointwise_dot_4rows_2blocks_colmajor_scalar(
+        accs_a: &mut [Self; 4],
+        accs_b: &mut [Self; 4],
+        mat_cols: &[&[[MontCoeff<i32>; D]; 4]],
+        rhs_a: &[&[MontCoeff<i32>; D]],
+        rhs_b: &[&[MontCoeff<i32>; D]],
+        params: &CrtNttParamSet<i32, 1, D>,
+    ) {
+        assert_eq!(
+            mat_cols.len(),
+            rhs_a.len(),
+            "four-row two-block dot length mismatch (rhs_a)"
+        );
+        assert_eq!(
+            mat_cols.len(),
+            rhs_b.len(),
+            "four-row two-block dot length mismatch (rhs_b)"
+        );
+        Self::add_assign_pointwise_dot_4rows_colmajor_scalar(accs_a, mat_cols, rhs_a, params);
+        Self::add_assign_pointwise_dot_4rows_colmajor_scalar(accs_b, mat_cols, rhs_b, params);
+    }
+
+    /// Portable scalar reference for [`Self::add_assign_pointwise_dot_4rows_colmajor`].
+    #[inline]
+    pub fn add_assign_pointwise_dot_4rows_colmajor_scalar(
+        accs: &mut [Self; 4],
+        mat_cols: &[&[[MontCoeff<i32>; D]; 4]],
+        rhs: &[&[MontCoeff<i32>; D]],
+        params: &CrtNttParamSet<i32, 1, D>,
+    ) {
+        assert_eq!(mat_cols.len(), rhs.len(), "four-row dot length mismatch");
+        if rhs.is_empty() {
+            return;
+        }
+        assert!(
+            rhs.len() <= Self::max_lazy_4row_dot_batch(params),
+            "four-row lazy dot exceeds reduction bound"
+        );
+        let prime = params.primes[0];
+        for row in 0..4 {
+            let dst = &mut accs[row].limbs[0];
+            for i in 0..D {
+                let mut sum64 = 0_i64;
+                for (col, r) in mat_cols.iter().zip(rhs.iter()) {
+                    sum64 += i64::from(col[row][i].raw()) * i64::from(r[i].raw());
+                }
+                let correction = (sum64 as i32).wrapping_mul(prime.pinv);
+                let reduced = ((sum64 - i64::from(correction) * i64::from(prime.p)) >> 32) as i32;
+                let reduced = prime.reduce_range(MontCoeff::from_raw(reduced));
+                let sum = MontCoeff::from_raw(dst[i].raw().wrapping_add(reduced.raw()));
+                dst[i] = prime.reduce_range(sum);
+            }
         }
     }
 }

@@ -55,20 +55,44 @@ pub(crate) fn mat_vec_mul_ntt_blocks_i8<
     policy: I8CommitPolicy,
 ) -> Result<Vec<Vec<CyclotomicRing<F, D>>>, AkitaError> {
     validate_i8_log_basis(shape.log_basis)?;
-    if matches!(policy, I8CommitPolicy::Dense) && !check_zero && num_rows == 1 {
-        return Ok(dispatch_slot!(
-            F,
-            slot,
-            1usize,
-            num_cols,
-            mat_vec_mul_blocks_i8_single_row_with_params,
-            source,
-            blocks,
-            shape
-        )?
-        .into_iter()
-        .map(|ring| vec![ring])
-        .collect());
+    if matches!(policy, I8CommitPolicy::Dense) && num_rows == 1 {
+        macro_rules! run_single {
+            ($zero:literal) => {{
+                fn single_driver<
+                    F: Field + CanonicalEncoding,
+                    S: I8Rows<D>,
+                    W: PrimeWidth,
+                    const K: usize,
+                    const D: usize,
+                >(
+                    matrix: &[&[CyclotomicCrtNtt<W, K, D>]],
+                    source: &S,
+                    blocks: &[Range<usize>],
+                    shape: DigitShape,
+                    params: &CrtNttParamSet<W, K, D>,
+                ) -> Result<Vec<CyclotomicRing<F, D>>, AkitaError> {
+                    mat_vec_mul_blocks_i8_single_row_with_params::<F, S, W, K, D, $zero>(
+                        matrix, source, blocks, shape, params,
+                    )
+                }
+                dispatch_slot!(
+                    F,
+                    slot,
+                    1usize,
+                    num_cols,
+                    single_driver,
+                    source,
+                    blocks,
+                    shape
+                )
+            }};
+        }
+        let rows = if check_zero {
+            run_single!(true)?
+        } else {
+            run_single!(false)?
+        };
+        return Ok(rows.into_iter().map(|ring| vec![ring]).collect());
     }
     macro_rules! run {
         ($zero:literal) => {{

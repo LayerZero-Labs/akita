@@ -79,6 +79,7 @@ fn generic_inner_state_material_rejects_incomplete_rows() {
         num_positions_per_block: 1,
         num_digits_inner: 1,
         log_basis_inner: 1,
+        inner_modulus: akita_params::InnerCommitModulus::Field,
     };
     assert!(MalformedState.inner_relation_material(&plan, 1).is_err());
 }
@@ -92,6 +93,7 @@ fn inner_relation_material_rejects_same_size_different_plan() {
         num_positions_per_block: 1,
         num_digits_inner: 1,
         log_basis_inner: 1,
+        inner_modulus: akita_params::InnerCommitModulus::Field,
     };
     let material = InnerRelationStateMaterial::new(
         &plan,
@@ -147,6 +149,7 @@ fn generic_preflight_does_not_materialize_or_replace_relation_state() {
         num_positions_per_block: 1,
         num_digits_inner: 1,
         log_basis_inner: 1,
+        inner_modulus: akita_params::InnerCommitModulus::Field,
     };
     let state = CountingState(AtomicUsize::new(0));
     state.preflight_inner_relation(&plan, 1).unwrap();

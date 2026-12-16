@@ -81,23 +81,42 @@ fn multilinear_eval_ref<E: Field>(evals: &[E], point: &[E]) -> E {
 ///
 /// Panics if the evaluation prefix is empty. This is a prover-only helper where
 /// the caller guarantees a nonempty live domain.
-#[tracing::instrument(skip_all, name = "fold_evals_in_place")]
 pub fn fold_evals_in_place<E: Fold>(evals: &mut Vec<E>, r: E) {
+    fold_evals_with_spare(evals, &mut Vec::new(), r);
+}
+
+/// [`fold_evals_in_place`] for a table that is folded round after round.
+///
+/// A large table folds into the allocation of `spare`, and `spare` takes the
+/// table's previous allocation. A caller that passes the same `spare` every
+/// round therefore folds between two allocations: only the first large fold
+/// writes memory that the table did not already own. `spare` is left empty.
+/// Once the table folds on the caller, [`release_fold_spare`] returns the
+/// memory that the two allocations no longer need.
+///
+/// # Panics
+///
+/// Panics if the evaluation prefix is empty.
+#[tracing::instrument(skip_all, name = "fold_evals_in_place")]
+pub fn fold_evals_with_spare<E: Fold>(evals: &mut Vec<E>, spare: &mut Vec<E>, r: E) {
     assert!(!evals.is_empty(), "evaluation prefix must be nonempty");
     let next_len = evals.len().div_ceil(2);
     let ctx = E::precompute(r);
 
     // A parallel in-place loop races because output `i` can clobber an input
     // needed by an earlier output. Large tables therefore use one parallel
-    // destination allocation; small and late-round prefixes stay serial and
-    // allocation-free to avoid Rayon and allocation overhead.
+    // pass into a separate destination; small and late-round prefixes stay
+    // serial and allocation-free to avoid Rayon and allocation overhead. A
+    // pool task folds at least `ROUND_TASK_MIN_ITEMS` outputs, so a table
+    // just above the threshold is cut into a few tasks, not one per thread.
     #[cfg(feature = "parallel")]
     {
         const PAR_FOLD_THRESHOLD: usize = 1 << 12;
         if next_len >= PAR_FOLD_THRESHOLD {
             let source: &[E] = evals;
-            let folded = (0..next_len)
+            (0..next_len)
                 .into_par_iter()
+                .with_min_len(crate::round_grain::ROUND_TASK_MIN_ITEMS)
                 .map(|target| {
                     let source_index = 2 * target;
                     let left = source[source_index];
@@ -107,8 +126,9 @@ pub fn fold_evals_in_place<E: Fold>(evals: &mut Vec<E>, r: E) {
                         .unwrap_or_else(E::zero);
                     E::fold_one(&ctx, left, right)
                 })
-                .collect();
-            *evals = folded;
+                .collect_into_vec(spare);
+            std::mem::swap(evals, spare);
+            spare.clear();
             return;
         }
     }
@@ -120,6 +140,17 @@ pub fn fold_evals_in_place<E: Fold>(evals: &mut Vec<E>, r: E) {
         evals[target] = E::fold_one(&ctx, left, right);
     }
     evals.truncate(next_len);
+    release_fold_spare(evals, spare);
+}
+
+/// Release the spare of a table that no longer folds on the pool, and the
+/// table's unused capacity with it. A table that never had a spare is left
+/// as it is.
+pub fn release_fold_spare<E>(evals: &mut Vec<E>, spare: &mut Vec<E>) {
+    if spare.capacity() != 0 {
+        *spare = Vec::new();
+        evals.shrink_to_fit();
+    }
 }
 
 /// Remove trailing zero coefficients from a coefficient vector, preserving
@@ -133,8 +164,20 @@ pub fn trim_trailing_zeros<E: Field>(coeffs: &mut Vec<E>) {
 
 #[cfg(test)]
 mod fold_tests {
-    use super::fold_evals_in_place;
+    use super::{fold_evals_in_place, fold_evals_with_spare};
     use jolt_field::{Prime64Offset59, Ring, Zero};
+
+    type F = Prime64Offset59;
+
+    fn folded_into_a_new_table(evals: &[F], challenge: F) -> Vec<F> {
+        (0..evals.len().div_ceil(2))
+            .map(|target| {
+                let left = evals[2 * target];
+                let right = evals.get(2 * target + 1).copied().unwrap_or_else(F::zero);
+                left + challenge * (right - left)
+            })
+            .collect()
+    }
 
     #[test]
     fn fold_matches_independent_pair_evaluation() {
@@ -176,5 +219,74 @@ mod fold_tests {
         fold_evals_in_place(&mut actual, challenge);
 
         assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn fold_with_spare_matches_a_new_table_at_the_pooled_threshold() {
+        let challenge = F::from_u64(0x9e37_79b9);
+        for len in [1, 2, 3, 8189, 8190, 8191, 8192, 8193, 8194, 16385, 24577] {
+            let original = (0..len)
+                .map(|index| F::from_u64(index as u64 * 0x1f3d + 7))
+                .collect::<Vec<_>>();
+            let expected = folded_into_a_new_table(&original, challenge);
+            // A spare with stale entries and one without capacity.
+            for mut spare in [vec![F::from_u64(5); 3 * len], Vec::new()] {
+                let mut actual = original.clone();
+
+                fold_evals_with_spare(&mut actual, &mut spare, challenge);
+
+                assert_eq!(actual, expected, "length {len}");
+                assert!(spare.is_empty(), "length {len}");
+            }
+        }
+    }
+
+    #[test]
+    fn pooled_fold_matches_a_new_table_around_whole_tasks() {
+        use crate::round_grain::ROUND_TASK_MIN_ITEMS as TASK;
+        let challenge = F::from_u64(0x51ed_270b);
+        // Folded lengths of one task and a remainder, of whole tasks, and of
+        // an odd source, from the pooled threshold up to sixteen tasks.
+        for next_len in [
+            4 * TASK,
+            4 * TASK + 1,
+            5 * TASK - 1,
+            8 * TASK,
+            16 * TASK + 3,
+        ] {
+            for len in [2 * next_len - 1, 2 * next_len] {
+                let original = (0..len)
+                    .map(|index| F::from_u64(index as u64 * 0x2f1b + 9))
+                    .collect::<Vec<_>>();
+                let expected = folded_into_a_new_table(&original, challenge);
+                let mut actual = original;
+
+                fold_evals_in_place(&mut actual, challenge);
+
+                assert_eq!(actual, expected, "length {len}");
+            }
+        }
+    }
+
+    #[test]
+    fn repeated_folds_with_one_spare_match_new_tables_down_to_one_entry() {
+        for len in [(1 << 15) + 5, 1 << 16, 3 << 13] {
+            let mut reference = (0..len)
+                .map(|index| F::from_u64(index as u64 * 3 + 1))
+                .collect::<Vec<_>>();
+            let mut actual = reference.clone();
+            let mut spare = Vec::new();
+            let mut round = 0;
+            while reference.len() > 1 {
+                let challenge = F::from_u64(101 + round);
+                reference = folded_into_a_new_table(&reference, challenge);
+
+                fold_evals_with_spare(&mut actual, &mut spare, challenge);
+
+                assert_eq!(actual, reference, "length {len}, round {round}");
+                round += 1;
+            }
+            assert_eq!(spare.capacity(), 0, "length {len}");
+        }
     }
 }

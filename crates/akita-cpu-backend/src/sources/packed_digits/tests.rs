@@ -58,6 +58,23 @@ fn parallel_block_encoder_round_trips_every_width_and_a_partial_tail() {
 }
 
 #[test]
+fn word_packing_matches_bit_writer_for_arbitrary_input_bytes() {
+    let mut rng = StdRng::seed_from_u64(0x3_5_6);
+    for width in 3u8..=7 {
+        for len in 0..=64 {
+            let source: Vec<i8> = (0..len).map(|_| rng.gen()).collect();
+            let mut oracle = vec![0; encoded_byte_len(len, width)];
+            let mut packed = oracle.clone();
+            for (index, &digit) in source.iter().enumerate() {
+                scalar::encode_at(&mut oracle, index, width, digit);
+            }
+            scalar::encode_block(&source, width, &mut packed);
+            assert_eq!(packed, oracle);
+        }
+    }
+}
+
+#[test]
 fn rejects_widths_and_digits_that_do_not_fit() {
     for bit_width in [0, 9, u8::MAX] {
         assert!(PackedSignedDigits::from_i8_digits(Vec::new(), bit_width).is_err());
@@ -468,5 +485,41 @@ fn scanned_bounds_match_scalar_oracle_for_slices_and_zero_padding() {
                 signed_digit_bounds(digits[range].iter().copied())
             );
         }
+    }
+}
+
+#[test]
+fn generated_planes_match_staged_writes_including_pending_gaps() {
+    use crate::opaque::balanced_decompose_centered_i32_i8_into;
+    const D: usize = 64;
+    let mut rng = StdRng::seed_from_u64(0xa701);
+    for (count, depth, width) in [(3, 2, 5u8), (611, 4, 3)] {
+        let rows: Vec<[i32; D]> = (0..count)
+            .map(|_| std::array::from_fn(|_| rng.gen_range(-120..120)))
+            .collect();
+        let end = 128 + D * depth * count;
+        let mut direct = PackedSignedDigitWriter::new(end + 5, width).unwrap();
+        let mut staged = PackedSignedDigitWriter::new(end + 5, width).unwrap();
+        direct.write_at(2, &[-1, 1]).unwrap();
+        staged.write_at(2, &[-1, 1]).unwrap();
+        let generate = |row: &[i32; D], planes: &mut [[i8; D]]| {
+            balanced_decompose_centered_i32_i8_into(row, planes, u32::from(width));
+        };
+        assert!(!direct
+            .try_write_generated_planes(5, &rows, depth, generate)
+            .unwrap());
+        assert!(direct
+            .try_write_generated_planes(128, &rows, depth, generate)
+            .unwrap());
+        let mut planes = vec![[0; D]; depth * count];
+        for (row, dst) in rows.iter().zip(planes.chunks_exact_mut(depth)) {
+            generate(row, dst);
+        }
+        staged.write_at(128, planes.as_flattened()).unwrap();
+        direct.write_at(end + 1, &[1, -1]).unwrap();
+        staged.write_at(end + 1, &[1, -1]).unwrap();
+        let (a, b) = (direct.finish().unwrap(), staged.finish().unwrap());
+        assert_eq!(a.encoded_bytes(), b.encoded_bytes());
+        assert_eq!(a.bounds(), b.bounds());
     }
 }

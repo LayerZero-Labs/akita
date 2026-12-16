@@ -7,8 +7,9 @@ use crate::descriptor_bytes::push_usize;
 use crate::schedule::GroupCommitPhaseParams;
 use crate::sis::{
     num_digits_open, rounded_up_collision_inf_norm, rounded_up_role_a_inf_norm,
-    InnerCommitMatrixParams, InnerCommitSecurityRoute, SisMatrixRole, SisModulusProfileId,
-    SisSecurityPolicyId, SisTableDigest,
+    small_modulus_outer_depth, InnerCommitMatrixParams, InnerCommitModulus,
+    InnerCommitSecurityRoute, SisMatrixRole, SisModulusProfileId, SisSecurityPolicyId,
+    SisTableDigest,
 };
 use crate::{CommitmentRingDims, DecompositionParams};
 
@@ -259,6 +260,12 @@ impl GroupOpenPhaseParams {
         fold_challenge_config: FoldChallengeDistribution,
         log_basis_open: u32,
     ) -> Result<Self, AkitaError> {
+        let commit_modulus = layout.inner.matrix.commit_modulus();
+        if setup_natural_len.is_some() && commit_modulus.small_prime().is_some() {
+            return Err(AkitaError::InvalidSetup(
+                "a setup prefix cannot use a small-modulus inner matrix".into(),
+            ));
+        }
         if let Some(natural_len) = setup_natural_len {
             layout.validate(policy.decomposition.field_bits())?;
             layout.validate_setup_prefix_geometry(natural_len)?;
@@ -277,7 +284,16 @@ impl GroupOpenPhaseParams {
             log_basis: layout.outer.digits.log_basis,
             ..policy.decomposition
         };
-        if num_digits_open(outer_decomposition) != layout.outer.digits.num_digits {
+        // The image of a field group is a field element; the image of a
+        // small-modulus group is a centered residue of its prime, whose depth
+        // follows from the prime and the frozen basis alone.
+        let expected_outer_digits = match commit_modulus {
+            InnerCommitModulus::Field => num_digits_open(outer_decomposition),
+            InnerCommitModulus::SmallPrime(prime) => {
+                small_modulus_outer_depth(prime, layout.outer.digits.log_basis)
+            }
+        };
+        if expected_outer_digits != layout.outer.digits.num_digits {
             return Err(AkitaError::InvalidSetup(
                 "precommitted outer digit depth does not match its frozen basis".into(),
             ));
@@ -350,6 +366,15 @@ impl GroupOpenPhaseParams {
                 num_digits_fold,
             },
         };
+        // For a small-modulus group: the prime has a transform at the inner
+        // ring dimension, the outer depth is the depth of the prime, and the
+        // inner rows cannot wrap the field at the computed quotient depth.
+        // `None` for a field group.
+        crate::IntegerQuotientRows::for_group(
+            &params,
+            params.profile.group.num_polynomials(),
+            policy.num_response_chunks,
+        )?;
         params.validate()?;
         Ok(params)
     }
@@ -391,6 +416,18 @@ impl GroupOpenPhaseParams {
         self.profile.validate(field_bits)?;
         if let Some(natural_len) = self.setup_natural_len {
             self.profile.validate_setup_prefix_geometry(natural_len)?;
+            if self
+                .profile
+                .inner
+                .matrix
+                .commit_modulus()
+                .small_prime()
+                .is_some()
+            {
+                return Err(AkitaError::InvalidSetup(
+                    "a setup prefix cannot use a small-modulus inner matrix".into(),
+                ));
+            }
         }
         if self.opening.fold_challenge_config.weight() != 0 {
             let challenge_dimension = match self.opening.opening_method {
@@ -553,7 +590,11 @@ impl GroupOpenPhaseParams {
             OpeningMethod::SubringCoefficientPacking {
                 challenge_subring_dimension,
             } => {
-                if !matches!(matrix.security_route(), InnerCommitSecurityRoute::Linf(_)) {
+                if !matches!(
+                    matrix.security_route(),
+                    InnerCommitSecurityRoute::Linf(_)
+                        | InnerCommitSecurityRoute::LinfSmallModulus { .. }
+                ) {
                     return Err(AkitaError::InvalidSetup(
                         "coefficient packing requires an L-infinity A security route".into(),
                     ));

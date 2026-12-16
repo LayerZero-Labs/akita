@@ -169,6 +169,9 @@ fn add_sparse_ring_products_high_half<F: Field + Ring, const D: usize>(
 #[derive(Clone)]
 pub(crate) struct RelationQuotientOutput<F: Field> {
     rows: Vec<RelationQuotientRow<F>>,
+    /// Digits of the integer quotient `k` of every small-modulus inner row,
+    /// in group order then row order.
+    integer_rows: Vec<crate::arithmetic::small_modulus_relation::IntegerQuotientRow>,
 }
 
 impl<F: Field> RelationQuotientOutput<F> {
@@ -179,7 +182,26 @@ impl<F: Field> RelationQuotientOutput<F> {
                 AkitaError::Internal(format!("relation quotient row {index} was not built"))
             })?);
         }
-        Ok(Self { rows })
+        Ok(Self {
+            rows,
+            integer_rows: Vec::new(),
+        })
+    }
+
+    /// Integer quotient rows of the small-modulus groups.
+    pub(crate) fn integer_rows(
+        &self,
+    ) -> &[crate::arithmetic::small_modulus_relation::IntegerQuotientRow] {
+        &self.integer_rows
+    }
+
+    /// Quotient rows and integer quotient rows given directly.
+    #[cfg(test)]
+    pub(crate) fn with_integer_rows_for_test(
+        rows: Vec<RelationQuotientRow<F>>,
+        integer_rows: Vec<crate::arithmetic::small_modulus_relation::IntegerQuotientRow>,
+    ) -> Self {
+        Self { rows, integer_rows }
     }
 
     fn row_from_ring<const D: usize>(
@@ -235,10 +257,168 @@ pub(super) fn quotient_from_cyclic_and_reduced<F: Field, const D: usize>(
     CyclotomicRing::from_coefficients(quotient)
 }
 
+// Single-polynomial groups already own precisely the block-major row buffer
+// consumed by both A kernels. Concatenate only when a quotient actually
+// needs rows from several polynomials.
+fn quotient_inner_rows<F: Field>(
+    rows: &[RingVec<F>],
+    dim: usize,
+) -> Result<std::borrow::Cow<'_, RingVec<F>>, AkitaError> {
+    match rows {
+        [] => Err(AkitaError::Internal(
+            "relation group has no inner row".into(),
+        )),
+        [row] => Ok(std::borrow::Cow::Borrowed(row)),
+        _ => {
+            let len = akita_error::checked::sum(rows.iter().map(RingVec::coeff_len)).ok_or_else(
+                || AkitaError::Internal("relation row coefficient count overflow".into()),
+            )?;
+            let mut flat = Vec::with_capacity(len);
+            for row in rows {
+                flat.extend_from_slice(row.coeffs());
+            }
+            Ok(std::borrow::Cow::Owned(RingVec::from_coeffs_with_ring_dim(
+                flat, dim,
+            )?))
+        }
+    }
+}
+
+/// What the A-row quotient needs for a group that may have a small modulus.
+struct SmallModulusRequest<'a> {
+    group_index: usize,
+    /// The layout's integer quotient rows of the group; `None` for a group
+    /// committed over the field.
+    quotient: Option<akita_params::IntegerQuotientRows>,
+    /// Logarithm of the level's opening basis, in which `k` is decomposed.
+    log_basis_open: u32,
+    integer_rows: &'a mut Vec<crate::arithmetic::small_modulus_relation::IntegerQuotientRow>,
+}
+
+/// A-side relation output of a small-modulus group, against its own matrix.
+///
+/// Returns `None` for a group committed over the field. Otherwise the A-row
+/// quotients are the high halves of the exact products `A' z`, the digits of
+/// the integer quotient `k` are appended to the request, and the consistency
+/// high half is the fold's own, as for a field group.
+///
+/// # Errors
+///
+/// Returns an error when the profile and the layout disagree on the group's
+/// modulus, when the matrix key disagrees with the group's shape, when the
+/// expanded setup holds no matrix for the key, and the errors of the exact
+/// row computation.
+#[allow(
+    clippy::type_complexity,
+    reason = "the returned tuple is taken apart by its callers"
+)]
+fn small_modulus_fold_relation<F, O, const D: usize>(
+    opening_ctx: &OperationCtx<'_, F, O>,
+    group: &PreparedRingSwitchGroup<F>,
+    inner_rows: &[CyclotomicRing<F, D>],
+    group_opening: &RingRelationGroupOpening<F>,
+    plan: &crate::opaque::ValidatedFoldRelationPlan<'_, F>,
+    request: SmallModulusRequest<'_>,
+) -> Result<Option<(crate::opaque::FoldRelationOutput<F>, Vec<[F; D]>)>, AkitaError>
+where
+    F: Field + CanonicalEncoding + akita_serialization::AkitaSerialize + Ring,
+    O: crate::opaque::ComputeBackendSetup<F>,
+{
+    use crate::arithmetic::small_modulus_relation::{
+        small_modulus_relation_rows, IntegerQuotientRow,
+    };
+
+    let SmallModulusRequest {
+        group_index,
+        quotient,
+        log_basis_open,
+        integer_rows,
+    } = request;
+    let (key, quotient) = match (group.params.profile.small_modulus_matrix_key(), quotient) {
+        (None, None) => return Ok(None),
+        (Some(key), Some(quotient)) if quotient.prime == key.prime => (key, quotient),
+        _ => {
+            return Err(AkitaError::Internal(
+                "group profile and relation layout disagree on the commitment modulus".into(),
+            ))
+        }
+    };
+    let n_a = group.params.a_rows_len();
+    let inner_width = group.params.a_col_len();
+    if key.ring_dimension != D || key.rows != n_a || key.cols != inner_width {
+        return Err(AkitaError::Internal(
+            "small-modulus matrix key disagrees with the group's inner shape".into(),
+        ));
+    }
+    let setup = opening_ctx
+        .backend()
+        .prepared_expanded_setup(opening_ctx.prepared());
+    let matrix = setup.small_modulus_matrix(&key).ok_or_else(|| {
+        AkitaError::InvalidSetup(
+            "expanded setup holds no small-modulus matrix for the relation key".into(),
+        )
+    })?;
+    let z = group.fold.centered_response_rows::<D>()?;
+    let rows = small_modulus_relation_rows::<F, D>(
+        &quotient,
+        matrix.centered(),
+        matrix.field(),
+        n_a,
+        inner_width,
+        z,
+        group_opening.ambient_a_challenges(),
+        inner_rows,
+        log_basis_open,
+    )?;
+    for (a_row, digits) in rows.quotient_digits.into_iter().enumerate() {
+        integer_rows.push(IntegerQuotientRow::new(group_index, a_row, digits));
+    }
+    // Every high coefficient is below 2^62 in magnitude, so `from_i64` is the
+    // exact embedding.
+    let a_quotients = rows
+        .a_quotients
+        .iter()
+        .map(|row| {
+            RelationQuotientRow::new(
+                RelationRowGeometry::native(D)?,
+                row.iter().map(|&value| F::from_i64(value)).collect(),
+            )
+        })
+        .collect::<Result<Vec<_>, AkitaError>>()?;
+    let Some(trace) = plan.evaluation_trace() else {
+        return Ok(Some((
+            crate::opaque::FoldRelationOutput::SubringCoefficientPacking { a_quotients },
+            rows.challenge_high,
+        )));
+    };
+    let consistency = if trace.multiplier_point().is_constant() {
+        CyclotomicRing::<F, D>::zero()
+    } else {
+        group.fold.z_consistency_high_half::<D>(
+            trace.multiplier_point(),
+            trace.num_positions_per_block(),
+            trace.depth_commit(),
+            trace.log_basis_inner(),
+        )?
+    };
+    Ok(Some((
+        crate::opaque::FoldRelationOutput::EvaluationTrace {
+            a_quotients,
+            z_consistency_high_half: RelationQuotientRow::new(
+                RelationRowGeometry::native(D)?,
+                consistency.coefficients().to_vec(),
+            )?,
+        },
+        rows.challenge_high,
+    )))
+}
+
 fn compute_group_a_relation_quotients<F, O, const D: usize>(
     opening_ctx: &OperationCtx<'_, F, O>,
     group: &PreparedRingSwitchGroup<F>,
+    recomposed_inner_rows: &[CyclotomicRing<F, D>],
     group_opening: &RingRelationGroupOpening<F>,
+    small_modulus: SmallModulusRequest<'_>,
 ) -> Result<(RelationQuotientRow<F>, Vec<RelationQuotientRow<F>>), AkitaError>
 where
     F: Field + CanonicalEncoding + akita_serialization::AkitaSerialize + Ring,
@@ -256,10 +436,6 @@ where
     let log_basis_outer = group.params.log_basis_outer();
     let log_basis_open = group.params.log_basis_open();
     let challenges = group_opening.ambient_a_challenges();
-    let recomposed_inner_rows = group
-        .recomposed_inner_rows
-        .as_ring_slice::<D>()
-        .map_err(|_| AkitaError::Internal("recomposed inner row ring storage is invalid".into()))?;
     if group.fold.response_coefficient_len() != inner_width * D {
         return Err(AkitaError::Internal(
             "A-relation fold response extent differs from the inner width".into(),
@@ -300,7 +476,40 @@ where
         log_basis_outer,
         evaluation_trace,
     )?;
-    let derived = group.fold.relation::<O, D>(opening_ctx, &plan)?;
+    // A small-modulus group never runs the shared-matrix kernel: both halves
+    // of its A rows come from the exact product with its own matrix.
+    let (derived, products) = match small_modulus_fold_relation::<F, O, D>(
+        opening_ctx,
+        group,
+        recomposed_inner_rows,
+        group_opening,
+        &plan,
+        small_modulus,
+    )? {
+        Some((derived, mut products)) => {
+            // The integer quotient used both halves of sum(c_b * t_b).
+            // Only the optional, separate E consistency product remains.
+            if let Some(rows) = consistency_rows {
+                let prefix = rows.get(..challenges.len()).ok_or_else(|| {
+                    AkitaError::Internal("relation consistency row count mismatch".into())
+                })?;
+                let mut consistency =
+                    parallel_high_half_accumulate_a_rows::<F, D>(challenges, prefix, 1, None)?;
+                consistency.append(&mut products);
+                products = consistency;
+            }
+            (derived, products)
+        }
+        None => (
+            group.fold.relation::<O, D>(opening_ctx, &plan)?,
+            parallel_high_half_accumulate_a_rows::<F, D>(
+                challenges,
+                recomposed_inner_rows,
+                n_a,
+                consistency_rows,
+            )?,
+        ),
+    };
     let (a_quotients, z_consistency) = match derived {
         crate::opaque::FoldRelationOutput::EvaluationTrace {
             a_quotients,
@@ -316,12 +525,7 @@ where
             "A-relation quotient count differs from the planned row rank".into(),
         ));
     }
-    let products = parallel_high_half_accumulate_a_rows::<F, D>(
-        challenges,
-        recomposed_inner_rows,
-        n_a,
-        consistency_rows,
-    )?;
+
     let consistency_quotient = match packing_product {
         None => {
             let [consistency_product, ..] = products.as_slice() else {
@@ -476,6 +680,7 @@ where
     // Every group owns a native consistency/A/B block. The shared D tail is
     // level-owned and follows all group blocks.
     let mut y_offset = 0usize;
+    let mut integer_rows = Vec::new();
 
     for (&group_index, group_rows) in order.iter().zip(&rhs_layout.groups) {
         let group_dims = group_rows.role_dims;
@@ -565,6 +770,7 @@ where
                 challenges.len(),
             )));
         }
+        let inner_rows = quotient_inner_rows(group.inner_relation.rows(), group_dims.d_a())?;
         if !folded_opening_is_valid
             || group.e_hat.total_planes() != expected_e_planes
             || group.e_hat.digit_stride() != group_dims.d_d()
@@ -574,14 +780,14 @@ where
                  folded_opening_is_valid={folded_opening_is_valid} recomposed={} \
                  e_planes={} expected_e_planes={expected_e_planes} \
                  e_stride={} expected_d_d={}",
-                group.recomposed_inner_rows.coeff_len() / expected_recomposed_coeffs,
+                inner_rows.coeff_len() / expected_recomposed_coeffs,
                 group.e_hat.total_planes(),
                 group.e_hat.digit_stride(),
                 group_dims.d_d(),
             )));
         }
         if group.fold.response_coefficient_len() != expected_z_coeffs
-            || group.recomposed_inner_rows.coeff_len()
+            || inner_rows.coeff_len()
                 != expected_blocks
                     .checked_mul(expected_recomposed_coeffs)
                     .ok_or_else(|| {
@@ -632,14 +838,34 @@ where
             group_dims.d_b(),
         )?;
 
-        let (consistency_quotient, a_quotients) = akita_params::dispatch_for_field!(
-            ProtocolDispatchSlot::Role(RingRole::Inner),
-            F,
-            group_dims.d_a(),
-            |D_A| {
-                compute_group_a_relation_quotients::<F, O, D_A>(opening_ctx, group, group_opening)
-            }
-        )?;
+        let (consistency_quotient, a_quotients) = {
+            let integer_quotient = group_rows.integer_quotient;
+            let log_basis_open = lp.open().digits.log_basis;
+            let integer_rows = &mut integer_rows;
+            akita_params::dispatch_for_field!(
+                ProtocolDispatchSlot::Role(RingRole::Inner),
+                F,
+                group_dims.d_a(),
+                |D_A| {
+                    compute_group_a_relation_quotients::<F, O, D_A>(
+                        opening_ctx,
+                        group,
+                        inner_rows.as_ring_slice::<D_A>().map_err(|_| {
+                            AkitaError::Internal(
+                                "recomposed inner row ring storage is invalid".into(),
+                            )
+                        })?,
+                        group_opening,
+                        SmallModulusRequest {
+                            group_index,
+                            quotient: integer_quotient,
+                            log_basis_open,
+                            integer_rows,
+                        },
+                    )
+                }
+            )?
+        };
         if result
             .get(consistency_row)
             .ok_or_else(|| {
@@ -876,7 +1102,9 @@ where
             "relation quotient RHS traversal did not consume all coefficients".into(),
         ));
     }
-    RelationQuotientOutput::from_slots(result)
+    let mut output = RelationQuotientOutput::from_slots(result)?;
+    output.integer_rows = integer_rows;
+    Ok(output)
 }
 
 #[cfg(test)]

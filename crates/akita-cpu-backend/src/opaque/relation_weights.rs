@@ -494,6 +494,46 @@ where
             )?;
         }
     }
+    // Integer quotient rows of the small-modulus groups: cell (digit i,
+    // coefficient c) of the row at relation row rho carries
+    // -eq_tau1[rho] * q' * b^i * alpha^c, the constant q' in the place of the
+    // factor alpha^d + 1 of the quotient tail above.
+    for row in compilation.witness_layout.integer_quotient_rows() {
+        let eq_weight = *compilation
+            .row_weights
+            .get(row.relation_row())
+            .ok_or_else(|| {
+                AkitaError::Internal("integer quotient row has no compiled row weight".into())
+            })?;
+        if !matches!(
+            compilation.row_families.get(row.relation_row()),
+            Some(RelationRowFamily::Inner { group_index, .. }) if *group_index == row.group_index()
+        ) {
+            return Err(AkitaError::Internal(
+                "integer quotient row is not an inner row of its group".into(),
+            ));
+        }
+        // A small commitment prime is below 2^30.
+        let modulus = E::from_i64(i64::try_from(u64::from(row.prime().modulus())).map_err(
+            |_| AkitaError::Internal("small commitment modulus does not fit i64".into()),
+        )?);
+        let gadget = gadget_row_scalars::<F>(row.depth().get(), lp.open().digits.log_basis);
+        for (digit, scalar) in gadget.into_iter().enumerate() {
+            let physical_start = compilation.witness_layout.k_coefficient_index(
+                row.group_index(),
+                row.a_row(),
+                digit,
+                0,
+            )?;
+            weights.push(
+                physical_start,
+                row.ring_dimension(),
+                0,
+                -(eq_weight * modulus * E::lift_base(scalar)),
+                RelationWeightContribution::Constraint,
+            )?;
+        }
+    }
     Ok(weights)
 }
 

@@ -63,6 +63,25 @@ jobs:
           cargo test --release -p akita-cpu-backend --lib windowed_accum::tests
           cargo test --release -p akita-cpu-backend --test binary --no-default-features --features binary,transcript-keccak limb_commit::
           cargo test --release -p akita-cpu-backend --lib poly_helpers::tests::partitioned_fold
+      - name: Detect native SHA3
+        id: sha3
+        run: |
+          if grep -Eq '(^|[[:space:]])sha3([[:space:]]|$)' /proc/cpuinfo; then
+            echo "require=AKITA_REQUIRE_AARCH64_SHA3" >> "$GITHUB_OUTPUT"
+          else
+            echo "require=AKITA_REQUIRE_NO_AARCH64_SHA3" >> "$GITHUB_OUTPUT"
+            echo "::warning::runner has no SHA3; the setup derivation and setup scan tests run without the SHA3 kernels"
+          fi
+      # On a CPU with SHA3 the public setup derivation and the verifier's
+      # paired setup scan take the SHA3 Keccak kernels. The tests read the
+      # variable and fail when the CPU they run on does not match it.
+      - name: Run setup derivation and setup scan tests
+        env:
+          RUSTFLAGS: -D warnings -C target-cpu=native
+        run: |
+          export "${{ steps.sha3.outputs.require }}=1"
+          cargo test --release -p akita-types --lib proof::setup
+          cargo test --release -p akita-verifier --lib setup_contribution
 
   x86-avx2:
     name: Native x86-64 AVX2 kernels

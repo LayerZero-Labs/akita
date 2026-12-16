@@ -2,7 +2,8 @@
 
 use crate::sources::packed_digits::PackedSignedDigitView;
 use crate::sources::poly_helpers::{
-    I8DigitSpan, NarrowKernel, ShiftScratch, SignedDigitBasis, ValidatedSparseChallenge, WidePlan,
+    I8DigitSpan, NarrowKernel, ShiftScratch, ShiftedChallenge, SignedDigitBasis,
+    ValidatedSparseChallenge, WidePlan,
 };
 use akita_algebra::ring::cyclotomic::BalancedDecomposePow2Params;
 use akita_algebra::CyclotomicRing;
@@ -22,6 +23,11 @@ pub(crate) struct DigitShape {
 
 pub(crate) trait RingValues<F: Field, const D: usize> {
     fn coeff(&self, k: usize) -> F;
+    /// The ring as stored signed bytes, when `coeff(k)` is `F::from_i8` of
+    /// entry `k` for every `k`.
+    fn i8_coeffs(&self) -> Option<&[i8; D]> {
+        None
+    }
 }
 
 impl<F: Field, const D: usize> RingValues<F, D> for &[F; D] {
@@ -33,6 +39,9 @@ impl<F: Field, const D: usize> RingValues<F, D> for &[F; D] {
 impl<F: Field, const D: usize> RingValues<F, D> for [i8; D] {
     fn coeff(&self, k: usize) -> F {
         F::from_i8(self[k])
+    }
+    fn i8_coeffs(&self) -> Option<&[i8; D]> {
+        Some(self)
     }
 }
 
@@ -85,13 +94,41 @@ pub(crate) trait BlockDigits<const D: usize>: Sync {
         shape: DigitShape,
         s: &'a mut Self::Scratch,
     ) -> Result<Self::Planes<'a>, AkitaError>;
+
+    /// Optional fused decode-into-extended-plane accumulation for single-digit
+    /// `ShiftedChallenge` rings. Returns `Ok(true)` if handled directly without
+    /// staging through `Self::Scratch`, or `Ok(false)` to fall back to
+    /// `digit_planes` + `accumulate_narrow`.
+    fn try_accumulate_shifted_narrow(
+        &self,
+        _ring: usize,
+        _shape: DigitShape,
+        _shifted: &ShiftedChallenge,
+        _shift: &mut ShiftScratch<D>,
+        _acc: &mut [i16; D],
+    ) -> Result<bool, AkitaError> {
+        Ok(false)
+    }
 }
+
+/// Rows decoded as `{0, 1}` bits with their all-zero flag, or `None` when the
+/// source has no direct negated-bit path.
+pub(crate) type NegatedBinaryRows<'a, const D: usize> =
+    Option<Result<(&'a [[i8; D]], bool), AkitaError>>;
 
 pub(crate) trait I8Rows<const D: usize>: Sync {
     type I8Scratch: Send;
 
     fn i8_scratch(&self, shape: DigitShape, max_rings: usize) -> Self::I8Scratch;
     fn digit_abs_bound(&self, shape: DigitShape) -> u64;
+    /// Whether every row yielded for `shape` is guaranteed to hold `{0, 1}` bits only.
+    fn is_binary_01(&self, _shape: DigitShape) -> bool {
+        false
+    }
+    /// Whether every row yielded for `shape` is guaranteed to hold `{-1, 0}` negated bits only.
+    fn is_negated_binary(&self, _shape: DigitShape) -> bool {
+        false
+    }
     /// `rings` is local to the block; `block_start` locates it in a flat source.
     fn i8_rows<'a>(
         &'a self,
@@ -101,6 +138,34 @@ pub(crate) trait I8Rows<const D: usize>: Sync {
         shape: DigitShape,
         s: &'a mut Self::I8Scratch,
     ) -> Result<&'a [[i8; D]], AkitaError>;
+
+    /// Borrow packed `{0, 1}` negated-bit words for `rings` (each ring occupies
+    /// `D / 64` consecutive `u64` words) when `shape.num_digits == 1` and the
+    /// underlying source holds live packed negated bits without a partial tail.
+    fn borrowed_negated_binary_u64(
+        &self,
+        _block_index: usize,
+        _block_start: usize,
+        _rings: Range<usize>,
+        _shape: DigitShape,
+    ) -> Option<&[u64]> {
+        None
+    }
+
+    /// For a `negated_binary` source, decode `rings` directly as `{0, 1}` bits
+    /// (`-1 -> 1`, `0 -> 0`) while checking that every coefficient lies in
+    /// `{-1, 0}`. Returns `(rows, all_zero)`, or `None` when the source has no
+    /// direct negated-bit path and callers should fall back to `i8_rows`.
+    fn i8_rows_negated_binary_01<'a>(
+        &'a self,
+        _block_index: usize,
+        _block_start: usize,
+        _rings: Range<usize>,
+        _shape: DigitShape,
+        _s: &'a mut Self::I8Scratch,
+    ) -> NegatedBinaryRows<'a, D> {
+        None
+    }
 }
 
 pub(crate) trait I16Rows<const D: usize>: Sync {

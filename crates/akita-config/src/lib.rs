@@ -70,7 +70,9 @@ mod schedule_artifact_tests;
 mod setup_prefix_slots;
 mod setup_requirements;
 pub use setup_prefix_slots::required_setup_prefix_slot_ids_for_schedule;
-pub use setup_requirements::{validate_setup_capacity_metadata, SetupRequirements};
+pub use setup_requirements::{
+    validate_setup_capacity_metadata, SetupRequirements, VerifierSetupCapacities,
+};
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
 mod transcript_binding;
@@ -253,9 +255,13 @@ impl<Cfg: CommitmentConfig> TrustedScheduleCatalog<Cfg> {
     /// Whether a verifier holding `setup` can check proofs for `row`.
     ///
     /// A row is admitted when its opening key fits the setup descriptor's
-    /// polynomial capacity and its direct verifier matrix uses fit the
-    /// materialized public matrix. These are exactly the rows whose proofs can
-    /// pass the verifier's setup checks.
+    /// polynomial capacity and the setup holds what a verifier reads for the
+    /// row's schedule: the shared matrix uses, resident where a streaming
+    /// setup does not serve them, and the matrix of every small-modulus group
+    /// (see [`verifier_schedule_fits_setup`]). For a fully materialized setup
+    /// these are exactly the rows whose proofs can pass the verifier's setup
+    /// checks. On a streaming setup the reads of a setup-prefix opening are
+    /// not counted.
     ///
     /// # Errors
     ///
@@ -715,6 +721,14 @@ mod sis_schedule_width_audit {
                 InnerCommitSecurityRoute::Linf(key) => min_secure_rank(key, width),
                 InnerCommitSecurityRoute::L2 { table_key, .. } => {
                     min_secure_l2_rank(table_key, width)
+                }
+                InnerCommitSecurityRoute::LinfSmallModulus { key, prime } => {
+                    akita_params::sis::small_modulus_min_rank(
+                        prime,
+                        d,
+                        key.coeff_linf_bound,
+                        width,
+                    )
                 }
             }
             .unwrap_or_else(|| {

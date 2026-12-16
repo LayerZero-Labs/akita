@@ -157,6 +157,14 @@ pub fn certified_terminal_response_linf_cap(
     inner_commit_matrix: &super::ajtai_key::InnerCommitMatrixParams,
     fold_challenge_config: &FoldChallengeDistribution,
 ) -> Result<u128, AkitaError> {
+    // The cap below is priced for a matrix over the field. A matrix taken
+    // modulo a small prime carries a table key as well, so it is refused
+    // before the key is read.
+    if inner_commit_matrix.commit_modulus().small_prime().is_some() {
+        return Err(AkitaError::InvalidSetup(
+            "terminal response requires an inner matrix over the field".to_string(),
+        ));
+    }
     let table_key = inner_commit_matrix.sis_table_key().ok_or_else(|| {
         AkitaError::InvalidSetup(
             "terminal response requires an L-infinity A-role matrix".to_string(),

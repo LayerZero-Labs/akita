@@ -105,6 +105,7 @@ crates/akita-types/src/lib.rs
 crates/akita-types/src/ntt_cache.rs
 crates/akita-types/src/ntt_cache/prepared_artifact.rs
 crates/akita-types/src/proof/setup.rs
+crates/akita-types/src/proof/setup/tests.rs
 crates/akita-verifier/src/prepared_cache.rs'
 if [ "$trusted_view_files" != "$expected_trusted_view_files" ]; then
     echo "error: trusted in-place setup views escaped their reviewed allowlist" >&2

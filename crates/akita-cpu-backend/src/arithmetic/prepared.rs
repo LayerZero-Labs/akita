@@ -29,9 +29,17 @@ pub struct CpuPreparedSetup<F: Field> {
     pub(super) shared_ntt: Mutex<HashMap<NttCacheKey, Arc<ErasedCpuNttCache>>>,
     pub(super) compression_ntt: CompressionNttCache,
     ntt_i8_capacity_by_ring_d: Mutex<HashMap<usize, CrtI8CapacityProfile>>,
+    /// One-limb transform form of each small-modulus matrix, built on first use.
+    single_prime: Mutex<HashMap<akita_params::SmallModulusMatrixKey, SinglePrimeSlot>>,
     #[cfg(test)]
     pub(super) ntt_slot_build_count: AtomicUsize,
+    #[cfg(test)]
+    pub(super) single_prime_build_count: AtomicUsize,
 }
+
+/// Published transform form of one small-modulus matrix, erased over its
+/// ring dimension.
+type SinglePrimeSlot = Arc<Box<dyn Any + Send + Sync>>;
 
 pub(super) struct ErasedCpuNttCache {
     pub(super) ring_d: usize,
@@ -103,9 +111,92 @@ impl<F: Field + CanonicalEncoding> CpuPreparedSetup<F> {
             shared_ntt: Mutex::new(HashMap::new()),
             compression_ntt: CompressionNttCache::default(),
             ntt_i8_capacity_by_ring_d: Mutex::new(HashMap::new()),
+            single_prime: Mutex::new(HashMap::new()),
             #[cfg(test)]
             ntt_slot_build_count: AtomicUsize::new(0),
+            #[cfg(test)]
+            single_prime_build_count: AtomicUsize::new(0),
         }
+    }
+
+    /// Run `f` on the one-limb transform form of the small-modulus matrix of
+    /// `key`.
+    ///
+    /// The transform form is built from the centered residues of the expanded
+    /// setup on first use and kept for the life of this prepared setup. No
+    /// lock is held while it is built: the build runs parallel loops, and a
+    /// pool worker that waited on a lock held across them could stop the
+    /// pool. First uses that overlap may therefore each build a candidate;
+    /// the first one published is kept and every caller runs on it. A build
+    /// that fails publishes nothing, and the next use builds again.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AkitaError::InvalidSetup`] when the key's ring dimension is
+    /// not `D` or the expanded setup holds no matrix for the key, the errors
+    /// of the transform preparation, and the error of `f`.
+    pub(crate) fn with_single_prime_matrix<const D: usize, R>(
+        &self,
+        key: akita_params::SmallModulusMatrixKey,
+        f: impl FnOnce(&crate::kernels::linear::SinglePrimeMatrix<D>) -> Result<R, AkitaError>,
+    ) -> Result<R, AkitaError> {
+        use crate::kernels::linear::SinglePrimeMatrix;
+
+        if key.ring_dimension != D {
+            return Err(AkitaError::InvalidSetup(
+                "small-modulus matrix ring dimension does not match kernel".into(),
+            ));
+        }
+        // A scope of the false-claim seam hands this thread other entries for
+        // the key. They are prepared apart and never enter the cache.
+        #[cfg(any(test, feature = "false-claim-test-seam"))]
+        if let Some(entries) =
+            crate::arithmetic::small_modulus_relation::commit_matrix_fault::foreign_entries(&key)
+        {
+            let foreign = SinglePrimeMatrix::<D>::prepare(key.prime, key.rows, key.cols, &entries)?;
+            return f(&foreign);
+        }
+        let slot: SinglePrimeSlot = crate::cache::get_or_build(
+            &self.single_prime,
+            "small-modulus matrix cache lock poisoned",
+            |slots| slots.get(&key).map(Arc::clone),
+            || {
+                #[cfg(test)]
+                {
+                    self.single_prime_build_count
+                        .fetch_add(1, Ordering::Relaxed);
+                    crate::cache::tests::run_build_hook()?;
+                }
+                let matrix = self.expanded.small_modulus_matrix(&key).ok_or_else(|| {
+                    AkitaError::InvalidSetup(
+                        "expanded setup holds no small-modulus matrix for the commitment key"
+                            .into(),
+                    )
+                })?;
+                let fresh: Box<dyn Any + Send + Sync> = Box::new(SinglePrimeMatrix::<D>::prepare(
+                    key.prime,
+                    key.rows,
+                    key.cols,
+                    matrix.centered(),
+                )?);
+                Ok(fresh)
+            },
+            |slots, candidate| {
+                slots.insert(key, candidate);
+            },
+        )?;
+        let typed = (**slot)
+            .downcast_ref::<SinglePrimeMatrix<D>>()
+            .ok_or_else(|| AkitaError::Internal("small-modulus matrix type mismatch".into()))?;
+        if typed.prime() != key.prime
+            || typed.num_rows() != key.rows
+            || typed.num_cols() != key.cols
+        {
+            return Err(AkitaError::Internal(
+                "cached small-modulus matrix disagrees with its key".into(),
+            ));
+        }
+        f(typed)
     }
 
     #[cfg(test)]

@@ -236,6 +236,11 @@ impl TerminalResponseShape {
                     z_linf_cap: match params.inner.matrix.security_route() {
                         crate::sis::InnerCommitSecurityRoute::Linf(_) => Some(encoding_scale),
                         crate::sis::InnerCommitSecurityRoute::L2 { .. } => None,
+                        crate::sis::InnerCommitSecurityRoute::LinfSmallModulus { .. } => {
+                            return Err(AkitaError::InvalidSetup(
+                                "terminal fold cannot use a small-modulus inner matrix".into(),
+                            ));
+                        }
                     },
                     z_rice_low_bits,
                     z_payload_bytes,

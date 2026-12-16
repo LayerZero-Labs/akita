@@ -7,7 +7,7 @@ use super::{Commitment, CommittedGroup, CommittedGroupKind};
 use crate::proof::MAX_UNTRUSTED_COMMITMENT_COEFFICIENTS;
 use akita_params::sis::{
     InnerCommitMatrixParams, OuterCommitMatrixParams, SisMatrixRole, SisModulusProfileId,
-    SisSecurityPolicyId, SisTableDigest,
+    SisSecurityPolicyId, SisTableDigest, SisTableKey, SmallCommitPrime,
 };
 use akita_params::{CommitmentSliceCount, GroupCommitPhaseParams, PolynomialGroupLayout};
 use akita_serialization::{
@@ -26,6 +26,21 @@ type MatrixFields = (
     u128,
     usize,
 );
+
+/// First byte of a profile whose inner matrix is taken modulo a small prime.
+///
+/// A profile whose inner matrix is over the field starts with
+/// [`GroupCommitPhaseParams::VERSION`]. The high bit keeps this byte apart
+/// from that version; the assertion below keeps it apart from the binary kind
+/// tag as well.
+const SMALL_PRIME_PROFILE_TAG: u8 = GroupCommitPhaseParams::VERSION | 0x80;
+
+const _: () = assert!(
+    SMALL_PRIME_PROFILE_TAG != GroupCommitPhaseParams::VERSION && SMALL_PRIME_PROFILE_TAG != 255
+);
+
+/// Encoded bytes of the prime of a small-modulus inner matrix.
+const SMALL_PRIME_SIZE: usize = 4;
 
 /// Reject a profile whose A or B matrix names a SIS modulus profile other than
 /// the modulus of `F`.
@@ -50,6 +65,19 @@ fn check_exact_field_modulus<F: Field + CanonicalEncoding>(
     Ok(())
 }
 
+/// Write the canonical encoding of a committed-group profile.
+///
+/// A profile whose inner matrix is over the field starts with its version
+/// byte. A profile whose inner matrix is taken modulo a small prime starts
+/// with [`SMALL_PRIME_PROFILE_TAG`] and carries the prime as a `u32` directly
+/// after the inner matrix's coefficient bound; every other field is the same
+/// in both forms.
+///
+/// # Errors
+///
+/// Returns [`SerializationError::InvalidData`] when the inner matrix uses an
+/// L2 security route, when an integer exceeds `u64`, or when a small-modulus
+/// profile does not have the version [`GroupCommitPhaseParams::VERSION`].
 pub(crate) fn serialize_profile<W: Write>(
     profile: &GroupCommitPhaseParams,
     mut writer: W,
@@ -62,9 +90,20 @@ pub(crate) fn serialize_profile<W: Write>(
             .serialize_with_mode(writer, Compress::No)
     }
 
-    profile
-        .version
-        .serialize_with_mode(&mut writer, Compress::No)?;
+    let small_prime = profile.inner.matrix.commit_modulus().small_prime();
+    let first_byte = match small_prime {
+        None => profile.version,
+        Some(_) => {
+            if profile.version != GroupCommitPhaseParams::VERSION {
+                return Err(SerializationError::InvalidData(format!(
+                    "unknown committed-group profile version {}",
+                    profile.version
+                )));
+            }
+            SMALL_PRIME_PROFILE_TAG
+        }
+    };
+    first_byte.serialize_with_mode(&mut writer, Compress::No)?;
     write_usize(&mut writer, profile.group.num_vars())?;
     write_usize(&mut writer, profile.group.num_polynomials())?;
     for value in [
@@ -120,6 +159,11 @@ pub(crate) fn serialize_profile<W: Write>(
             .coeff_linf_bound
             .serialize_with_mode(&mut writer, Compress::No)?;
         if matrix.role == SisMatrixRole::Inner {
+            if let Some(prime) = small_prime {
+                prime
+                    .modulus()
+                    .serialize_with_mode(&mut writer, Compress::No)?;
+            }
             profile
                 .outer
                 .digits
@@ -131,6 +175,23 @@ pub(crate) fn serialize_profile<W: Write>(
     Ok(())
 }
 
+/// Read and validate the canonical encoding of a committed-group profile.
+///
+/// The first byte selects the form: [`GroupCommitPhaseParams::VERSION`] for an
+/// inner matrix over the field, [`SMALL_PRIME_PROFILE_TAG`] for an inner
+/// matrix taken modulo a small prime, whose prime follows the inner matrix's
+/// coefficient bound. The profile returned has the version
+/// [`GroupCommitPhaseParams::VERSION`] in both forms.
+///
+/// # Errors
+///
+/// Returns an error when the input ends early. Returns
+/// [`SerializationError::InvalidData`] for any other first byte, for an
+/// unknown tag or a matrix role out of place, for a matrix that its SIS table
+/// does not admit or whose coefficient bound is not its table's bound, for a
+/// small-prime form whose prime, table key, rank or width the small-modulus
+/// route does not admit, for a profile that is not a valid frozen profile,
+/// and for a modulus profile other than the modulus of `F`.
 fn deserialize_profile<F: Field + CanonicalEncoding, R: Read>(
     mut reader: R,
 ) -> Result<GroupCommitPhaseParams, SerializationError> {
@@ -183,12 +244,17 @@ fn deserialize_profile<F: Field + CanonicalEncoding, R: Read>(
         ))
     }
 
-    let version = u8::deserialize_with_mode(&mut reader, Compress::No, Validate::Yes, &())?;
-    if version != GroupCommitPhaseParams::VERSION {
-        return Err(SerializationError::InvalidData(format!(
-            "unknown committed-group profile version {version}"
-        )));
-    }
+    let first_byte = u8::deserialize_with_mode(&mut reader, Compress::No, Validate::Yes, &())?;
+    let has_small_prime = match first_byte {
+        GroupCommitPhaseParams::VERSION => false,
+        SMALL_PRIME_PROFILE_TAG => true,
+        _ => {
+            return Err(SerializationError::InvalidData(format!(
+                "unknown committed-group profile version {first_byte}"
+            )));
+        }
+    };
+    let version = GroupCommitPhaseParams::VERSION;
     let num_vars = read_usize(&mut reader)?;
     let num_polynomials = read_usize(&mut reader)?;
     let group = PolynomialGroupLayout::new(num_vars, num_polynomials);
@@ -202,16 +268,42 @@ fn deserialize_profile<F: Field + CanonicalEncoding, R: Read>(
     let num_digits_inner = read_usize(&mut reader)?;
     let (a_policy, a_digest, a_modulus, n_a, a_width, a_coeff_linf_bound, inner_ring_dimension) =
         read_matrix_fields(&mut reader, SisMatrixRole::Inner)?;
-    let inner_commit_matrix = InnerCommitMatrixParams::try_new(
-        a_policy,
-        a_digest,
-        a_modulus,
-        n_a,
-        a_width,
-        a_coeff_linf_bound,
-        inner_ring_dimension,
-    )
-    .map_err(|err| SerializationError::InvalidData(err.to_string()))?;
+    let inner_commit_matrix = if has_small_prime {
+        let modulus = u32::deserialize_with_mode(&mut reader, Compress::No, Validate::Yes, &())?;
+        let prime = SmallCommitPrime::try_new(modulus)
+            .map_err(|err| SerializationError::InvalidData(err.to_string()))?;
+        let ring_dimension = u32::try_from(inner_ring_dimension).map_err(|_| {
+            SerializationError::InvalidData("committed-group A ring dimension exceeds u32".into())
+        })?;
+        // The constructor refuses a key that is not its table's own row, a
+        // prime, rank or width outside every admitted cell, and a build
+        // without small-modulus groups.
+        InnerCommitMatrixParams::try_new_small_modulus(
+            SisTableKey {
+                policy: a_policy,
+                table_digest: a_digest,
+                modulus_profile: a_modulus,
+                role: SisMatrixRole::Inner,
+                ring_dimension,
+                coeff_linf_bound: a_coeff_linf_bound,
+            },
+            a_width,
+            prime,
+            n_a,
+        )
+        .map_err(|err| SerializationError::InvalidData(err.to_string()))?
+    } else {
+        InnerCommitMatrixParams::try_new(
+            a_policy,
+            a_digest,
+            a_modulus,
+            n_a,
+            a_width,
+            a_coeff_linf_bound,
+            inner_ring_dimension,
+        )
+        .map_err(|err| SerializationError::InvalidData(err.to_string()))?
+    };
     // `try_new` resolves a bound to its audited table row and stores that
     // row's bound, so only the row's own bound is a canonical encoding.
     if inner_commit_matrix.coeff_linf_bound() != Some(a_coeff_linf_bound) {
@@ -371,12 +463,17 @@ impl<F: Field + CanonicalEncoding + Valid + AkitaSerialize> AkitaSerialize for C
 
     fn serialized_size(&self, compress: Compress) -> usize {
         const MATRIX_SIZE: usize = 1 + 1 + 1 + 32 + 4 + 8 + 8 + 16;
+        let small_prime_size = match self.profile.inner.matrix.commit_modulus().small_prime() {
+            Some(_) => SMALL_PRIME_SIZE,
+            None => 0,
+        };
         let ordinary_size = 1
             + 16
             + 32
             + 4
             + 8
             + MATRIX_SIZE
+            + small_prime_size
             + 4
             + 8
             + MATRIX_SIZE
@@ -481,5 +578,297 @@ fn deserialize_kind_and_profile<F: Field + CanonicalEncoding, R: Read>(
                 deserialize_profile::<F, _>(prefixed)?,
             ))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use akita_params::sis::DEFAULT_SIS_SECURITY_POLICY;
+    use akita_params::CommitmentSliceGeometry;
+    use jolt_field::Prime64Offset59;
+
+    type F = Prime64Offset59;
+
+    const TEST_PRIME: u32 = 8_404_993;
+    const INNER_RING_DIMENSION: u32 = 512;
+    const INNER_COEFF_LINF_BOUND: u128 = 835_380;
+    const INNER_RANK: usize = 4;
+    /// With [`INNER_DIGITS`] this gives the inner width 4,096, the width of
+    /// the rank cell that admits [`INNER_COEFF_LINF_BOUND`].
+    const POSITIONS_PER_BLOCK: usize = 1_024;
+    const INNER_DIGITS: usize = 4;
+    /// Variables of one block of [`POSITIONS_PER_BLOCK`] ring elements of
+    /// dimension [`INNER_RING_DIMENSION`].
+    const GROUP_NUM_VARS: usize = 19;
+    const OUTER_RING_DIMENSION: u32 = 64;
+    const OUTER_LOG_BASIS: u32 = 3;
+
+    /// Bytes of one matrix: three tags, the table digest, the ring dimension,
+    /// the rank, the width and the coefficient bound.
+    const MATRIX_SIZE: usize = 3 + 32 + 4 + 8 + 8 + 16;
+    /// Version, group layout, block triple, slice count and inner digits.
+    const INNER_MATRIX_OFFSET: usize = 1 + 2 * 8 + 3 * 8 + 8 + 4 + 8;
+    const INNER_RANK_OFFSET: usize = INNER_MATRIX_OFFSET + 3 + 32 + 4;
+    const PRIME_OFFSET: usize = INNER_MATRIX_OFFSET + MATRIX_SIZE;
+    const FIELD_PROFILE_SIZE: usize = PRIME_OFFSET + 4 + 8 + MATRIX_SIZE;
+
+    fn inner_key() -> SisTableKey {
+        SisTableKey {
+            policy: DEFAULT_SIS_SECURITY_POLICY,
+            table_digest: SisTableDigest::CURRENT,
+            modulus_profile: SisModulusProfileId::Q64Offset59,
+            role: SisMatrixRole::Inner,
+            ring_dimension: INNER_RING_DIMENSION,
+            coeff_linf_bound: INNER_COEFF_LINF_BOUND,
+        }
+    }
+
+    fn test_prime() -> SmallCommitPrime {
+        SmallCommitPrime::try_new(TEST_PRIME).expect("test prime")
+    }
+
+    /// One nv19 group over the 64-bit field around `inner`, with the outer
+    /// digit depth of the test prime.
+    fn profile_around(inner: InnerCommitMatrixParams) -> GroupCommitPhaseParams {
+        let outer_digits = akita_params::GadgetDigits::new(
+            OUTER_LOG_BASIS,
+            akita_params::small_modulus_outer_depth(test_prime(), OUTER_LOG_BASIS),
+        );
+        let outer_width = CommitmentSliceGeometry::try_new(
+            CommitmentSliceCount::ONE,
+            1,
+            1,
+            inner.output_rank(),
+            outer_digits.num_digits,
+            inner.ring_dimension(),
+            OUTER_RING_DIMENSION as usize,
+        )
+        .expect("slice geometry")
+        .physical_input_width();
+        let outer = OuterCommitMatrixParams::try_new_with_min_rank(
+            SisTableKey {
+                policy: DEFAULT_SIS_SECURITY_POLICY,
+                table_digest: SisTableDigest::CURRENT,
+                modulus_profile: SisModulusProfileId::Q64Offset59,
+                role: SisMatrixRole::Outer,
+                ring_dimension: OUTER_RING_DIMENSION,
+                coeff_linf_bound: 7,
+            },
+            outer_width,
+        )
+        .expect("audited B profile");
+        GroupCommitPhaseParams {
+            version: GroupCommitPhaseParams::VERSION,
+            group: PolynomialGroupLayout::new(GROUP_NUM_VARS, 1),
+            blocks: akita_params::BlockGeometry::new(POSITIONS_PER_BLOCK, POSITIONS_PER_BLOCK, 1),
+            outer_slice_count: CommitmentSliceCount::ONE,
+            inner: akita_params::RoleParams::new(
+                akita_params::GadgetDigits::new(3, INNER_DIGITS),
+                inner,
+            ),
+            outer: akita_params::RoleParams::new(outer_digits, outer),
+        }
+    }
+
+    /// The group whose inner matrix is the field matrix of [`inner_key`].
+    fn field_profile() -> GroupCommitPhaseParams {
+        let key = inner_key();
+        profile_around(
+            InnerCommitMatrixParams::try_new(
+                key.policy,
+                key.table_digest,
+                key.modulus_profile,
+                INNER_RANK,
+                POSITIONS_PER_BLOCK * INNER_DIGITS,
+                key.coeff_linf_bound,
+                key.ring_dimension as usize,
+            )
+            .expect("audited A profile"),
+        )
+    }
+
+    /// The group whose inner matrix is the matrix of [`inner_key`] modulo the
+    /// test prime, at the same rank and width as [`field_profile`].
+    fn small_prime_profile() -> GroupCommitPhaseParams {
+        profile_around(
+            InnerCommitMatrixParams::try_new_small_modulus(
+                inner_key(),
+                POSITIONS_PER_BLOCK * INNER_DIGITS,
+                test_prime(),
+                INNER_RANK,
+            )
+            .expect("admitted small-modulus A profile"),
+        )
+    }
+
+    fn profile_bytes(profile: &GroupCommitPhaseParams) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        serialize_profile(profile, &mut bytes).expect("serialize profile");
+        bytes
+    }
+
+    fn decode(bytes: &[u8]) -> Result<GroupCommitPhaseParams, SerializationError> {
+        deserialize_profile::<F, _>(bytes)
+    }
+
+    /// The small-prime form of a field profile's bytes: the tag in the first
+    /// byte and `modulus` after the inner matrix.
+    fn small_prime_form(field_bytes: &[u8], modulus: u32) -> Vec<u8> {
+        let mut bytes = vec![SMALL_PRIME_PROFILE_TAG];
+        bytes.extend_from_slice(&field_bytes[1..PRIME_OFFSET]);
+        bytes.extend_from_slice(&modulus.to_le_bytes());
+        bytes.extend_from_slice(&field_bytes[PRIME_OFFSET..]);
+        bytes
+    }
+
+    fn refusal(bytes: &[u8]) -> String {
+        match decode(bytes) {
+            Err(SerializationError::InvalidData(message)) => message,
+            other => panic!("expected an invalid-data refusal, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn field_profile_bytes_are_version_led_and_carry_no_prime() {
+        let profile = field_profile();
+        let bytes = profile_bytes(&profile);
+        assert_eq!(bytes[0], GroupCommitPhaseParams::VERSION);
+        assert_ne!(bytes[0], SMALL_PRIME_PROFILE_TAG);
+        assert_eq!(bytes.len(), FIELD_PROFILE_SIZE);
+        assert_eq!(
+            bytes[INNER_RANK_OFFSET..INNER_RANK_OFFSET + 8],
+            (INNER_RANK as u64).to_le_bytes()
+        );
+        assert_eq!(
+            bytes[PRIME_OFFSET..PRIME_OFFSET + 4],
+            OUTER_LOG_BASIS.to_le_bytes()
+        );
+        let decoded = decode(&bytes).expect("decode field profile");
+        assert_eq!(decoded, profile);
+        assert_eq!(profile_bytes(&decoded), bytes);
+    }
+
+    #[test]
+    fn small_prime_form_decodes_to_the_small_prime_profile() {
+        let bytes = small_prime_form(&profile_bytes(&field_profile()), TEST_PRIME);
+        let decoded = decode(&bytes).expect("decode small-prime profile");
+        assert_eq!(decoded, small_prime_profile());
+        assert_eq!(decoded.version, GroupCommitPhaseParams::VERSION);
+        assert_eq!(
+            decoded
+                .inner
+                .matrix
+                .commit_modulus()
+                .small_prime()
+                .map(SmallCommitPrime::modulus),
+            Some(TEST_PRIME)
+        );
+        assert_eq!(profile_bytes(&decoded), bytes);
+    }
+
+    #[test]
+    fn small_prime_profile_round_trips_and_differs_from_the_field_profile_by_its_prime() {
+        let small = small_prime_profile();
+        let field = field_profile();
+        assert_ne!(small, field);
+        let small_bytes = profile_bytes(&small);
+        let field_bytes = profile_bytes(&field);
+        assert_eq!(decode(&small_bytes).expect("decode"), small);
+        assert_ne!(small_bytes, field_bytes);
+        assert_eq!(small_bytes.len(), field_bytes.len() + SMALL_PRIME_SIZE);
+        assert_eq!(small_bytes, small_prime_form(&field_bytes, TEST_PRIME));
+        assert_eq!(decode(&field_bytes).expect("decode"), field);
+    }
+
+    #[test]
+    fn small_prime_form_refuses_what_the_small_modulus_route_does_not_admit() {
+        let field_bytes = profile_bytes(&field_profile());
+
+        // A prime with a transform at the ring dimension and no rank cell.
+        let message = refusal(&small_prime_form(&field_bytes, 8_380_417));
+        let expected = "no admitted small-modulus cell";
+        assert!(message.contains(expected), "{message}");
+
+        // An odd composite and an even modulus.
+        let message = refusal(&small_prime_form(&field_bytes, 8_404_995));
+        let expected = "is not prime";
+        assert!(message.contains(expected), "{message}");
+        let message = refusal(&small_prime_form(&field_bytes, 8_404_994));
+        let expected = "odd prime";
+        assert!(message.contains(expected), "{message}");
+
+        // A rank below the rank of the admitted cell.
+        let mut low_rank = small_prime_form(&field_bytes, TEST_PRIME);
+        low_rank[INNER_RANK_OFFSET..INNER_RANK_OFFSET + 8].copy_from_slice(&2u64.to_le_bytes());
+        let message = refusal(&low_rank);
+        let expected = "below the admitted rank";
+        assert!(message.contains(expected), "{message}");
+
+        // The tag without a prime, and the version byte before a prime.
+        let mut tag_only = field_bytes.clone();
+        tag_only[0] = SMALL_PRIME_PROFILE_TAG;
+        assert!(decode(&tag_only).is_err());
+        let mut version_led = small_prime_form(&field_bytes, TEST_PRIME);
+        version_led[0] = GroupCommitPhaseParams::VERSION;
+        assert!(decode(&version_led).is_err());
+
+        // Input that ends at the tag, inside the prime, and after the prime.
+        let complete = small_prime_form(&field_bytes, TEST_PRIME);
+        for len in [1, PRIME_OFFSET, PRIME_OFFSET + 2, PRIME_OFFSET + 4] {
+            assert!(decode(&complete[..len]).is_err(), "length {len}");
+        }
+
+        // A neighbour of the tag is no profile form.
+        let mut unknown = complete;
+        unknown[0] = SMALL_PRIME_PROFILE_TAG + 1;
+        assert!(refusal(&unknown).contains("unknown committed-group profile version"));
+    }
+
+    #[test]
+    fn small_prime_group_has_its_own_bytes_size_and_digest() {
+        use crate::proof::RingVec;
+        use jolt_field::Ring;
+
+        let small_profile = small_prime_profile();
+        let payload_coefficients = small_profile
+            .outer_compression_plan()
+            .expect("compression plan")
+            .terminal_coefficients();
+        let coefficients = (0..payload_coefficients)
+            .map(|index| F::from_u64(index as u64 * 7 + 1))
+            .collect::<Vec<_>>();
+        let commitment = Commitment::new(RingVec::from_coeffs(coefficients));
+        let small = CommittedGroup::new(small_profile, commitment.clone()).expect("small group");
+        let field = CommittedGroup::new(field_profile(), commitment).expect("field group");
+
+        let encode = |group: &CommittedGroup<F>| {
+            let mut bytes = Vec::new();
+            group
+                .serialize_with_mode(&mut bytes, Compress::No)
+                .expect("serialize committed group");
+            bytes
+        };
+        let small_bytes = encode(&small);
+        let field_bytes = encode(&field);
+        assert_eq!(small_bytes.len(), small.serialized_size(Compress::No));
+        assert_eq!(field_bytes.len(), field.serialized_size(Compress::No));
+        assert_eq!(small_bytes.len(), field_bytes.len() + SMALL_PRIME_SIZE);
+        assert_ne!(small_bytes, field_bytes);
+        assert_ne!(small.digest(), field.digest());
+        assert_eq!(
+            *small.digest(),
+            CommitmentDigest::of_canonical_bytes(&small_bytes)
+        );
+
+        let decoded = CommittedGroup::<F>::deserialize_with_mode(
+            small_bytes.as_slice(),
+            Compress::No,
+            Validate::Yes,
+            &(),
+        )
+        .expect("deserialize committed group");
+        assert_eq!(decoded, small);
+        assert_eq!(decoded.digest(), small.digest());
     }
 }

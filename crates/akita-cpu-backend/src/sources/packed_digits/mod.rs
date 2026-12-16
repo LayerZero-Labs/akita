@@ -116,6 +116,72 @@ impl PackedSignedDigits {
         }
     }
 
+    /// Map one padded input block to one output block. The transform can
+    /// grow the signed width by at most one bit. Record the actual extrema
+    /// while encoding and compact again only when they allow a smaller width.
+    pub(crate) fn map_blocks_with_one_extra_bit(
+        &self,
+        transform: impl Fn(&[i8; DIGITS_PER_BLOCK]) -> [i8; DIGITS_PER_BLOCK] + Sync,
+    ) -> Result<Self, AkitaError> {
+        let len = self
+            .len
+            .checked_next_multiple_of(DIGITS_PER_BLOCK)
+            .ok_or_else(|| AkitaError::InvalidInput("mapped digit length overflow".into()))?;
+        let width = (minimum_signed_bit_width(self.bounds) + 1).min(8);
+        let source = self.zero_padded(len)?;
+        let packed =
+            Self::encode_generated_blocks(len, width, |i| Ok(transform(&source.decode_array(i)?)))?;
+        let actual = minimum_signed_bit_width(packed.bounds);
+        if actual == width {
+            return Ok(packed);
+        }
+        let view = packed.view();
+        Self::encode_generated_blocks(len, actual, |i| view.decode_array(i))
+    }
+
+    fn encode_generated_blocks(
+        len: usize,
+        width: u8,
+        generate: impl Fn(usize) -> Result<[i8; DIGITS_PER_BLOCK], AkitaError> + Sync,
+    ) -> Result<Self, AkitaError> {
+        const BLOCKS_PER_TASK: usize = 64;
+        let block_bytes = usize::from(width) * 8;
+        let task_bytes = block_bytes * BLOCKS_PER_TASK;
+        let mut writer = PackedSignedDigitWriter::new(len, width)?;
+        let output = &mut Arc::make_mut(&mut writer.storage)[..writer.encoded_len];
+        let encode = |(task, dst): (usize, &mut [u8])| -> Result<SignedDigitBounds, AkitaError> {
+            let mut bounds = SignedDigitBounds::ZERO;
+            for (block, dst) in dst.chunks_exact_mut(block_bytes).enumerate() {
+                let offset = (task * BLOCKS_PER_TASK + block) * DIGITS_PER_BLOCK;
+                let digits = generate(offset)?;
+                bounds.include_bounds(signed_digit_bounds(digits.iter().copied()));
+                scalar::encode_block(&digits, width, dst);
+            }
+            Ok(bounds)
+        };
+        #[cfg(feature = "parallel")]
+        if len >= PARALLEL_ENCODE_THRESHOLD {
+            writer.bounds = output
+                .par_chunks_mut(task_bytes)
+                .enumerate()
+                .map(encode)
+                .try_reduce(
+                    || SignedDigitBounds::ZERO,
+                    |mut a, b| {
+                        a.include_bounds(b);
+                        Ok(a)
+                    },
+                )?;
+            writer.position = len;
+            return writer.finish();
+        }
+        for run in output.chunks_mut(task_bytes).enumerate() {
+            writer.bounds.include_bounds(encode(run)?);
+        }
+        writer.position = len;
+        writer.finish()
+    }
+
     #[cfg(test)]
     pub(crate) fn from_i8_digits(digits: Vec<i8>, bit_width: u8) -> Result<Self, AkitaError> {
         let mut writer = PackedSignedDigitWriter::new(digits.len(), bit_width)?;
@@ -353,6 +419,81 @@ impl PackedSignedDigitWriter {
         self.pending[..digits.len()].copy_from_slice(digits);
         self.position += digits.len();
         Ok(())
+    }
+
+    /// Generate and pack disjoint, block-aligned rows directly into the final
+    /// storage. Unaligned callers use the streaming writer's split blocks.
+    pub(crate) fn try_write_generated_planes<const D: usize>(
+        &mut self,
+        start: usize,
+        rows: &[[i32; D]],
+        depth: usize,
+        generate: impl Fn(&[i32; D], &mut [[i8; D]]) + Sync,
+    ) -> Result<bool, AkitaError> {
+        let row_len = D
+            .checked_mul(depth)
+            .ok_or_else(|| AkitaError::InvalidInput("packed row width overflow".into()))?;
+        if row_len == 0
+            || rows.is_empty()
+            || !start.is_multiple_of(DIGITS_PER_BLOCK)
+            || !row_len.is_multiple_of(DIGITS_PER_BLOCK)
+        {
+            return Ok(false);
+        }
+        let end = rows
+            .len()
+            .checked_mul(row_len)
+            .and_then(|n| start.checked_add(n))
+            .ok_or_else(|| AkitaError::InvalidInput("packed generated range overflow".into()))?;
+        if end > self.len {
+            return Err(AkitaError::InvalidSize {
+                expected: self.len,
+                actual: end,
+            });
+        }
+
+        // This also flushes a pending partial block preceding an alignment gap.
+        self.write_at(start, &[])?;
+        let width = self.bit_width;
+        let byte_range = encoded_byte_len(start, width)..encoded_byte_len(end, width);
+        let storage = Arc::get_mut(&mut self.storage).ok_or_else(|| {
+            AkitaError::Internal("packed write storage is not uniquely owned".into())
+        })?;
+        let output = &mut storage[byte_range];
+        let row_bytes = encoded_byte_len(row_len, width);
+        let new_scratch = || vec![[0i8; D]; depth];
+        let encode_rows = |scratch: &mut [[i8; D]], dst: &mut [u8], src: &[[i32; D]]| {
+            let mut bounds = SignedDigitBounds::ZERO;
+            for (row, row_out) in src.iter().zip(dst.chunks_exact_mut(row_bytes)) {
+                generate(row, scratch);
+                bounds.include_bounds(encode_digits(scratch.as_flattened(), width, row_out));
+            }
+            bounds
+        };
+        #[cfg(feature = "parallel")]
+        let bounds = if end - start >= PARALLEL_ENCODE_THRESHOLD {
+            let task_rows = (8192 / row_len).max(1);
+            output
+                .par_chunks_mut(task_rows * row_bytes)
+                .zip(rows.par_chunks(task_rows))
+                .map_init(new_scratch, |scratch, (dst, src)| {
+                    encode_rows(scratch, dst, src)
+                })
+                .reduce(
+                    || SignedDigitBounds::ZERO,
+                    |mut a, b| {
+                        a.include_bounds(b);
+                        a
+                    },
+                )
+        } else {
+            encode_rows(&mut new_scratch(), output, rows)
+        };
+        #[cfg(not(feature = "parallel"))]
+        let bounds = encode_rows(&mut new_scratch(), output, rows);
+        self.bounds.include_bounds(bounds);
+        self.position = end;
+        Ok(true)
     }
 
     pub(crate) fn finish(mut self) -> Result<PackedSignedDigits, AkitaError> {

@@ -4,39 +4,45 @@
 //! coefficient `i` the value `x[i - p]` when `i >= p`, else `-x[i - p + D]`.
 //! Both cases read `ext[i - p + D]` from the extended plane
 //! `ext = (-x, x, -x, 0)`, and the negated term reads `ext[i - p + 2D]`. So
-//! every output window of [`WINDOW`] coefficients is a sum of contiguous
+//! every output slice of [`GATHER`] coefficients is a sum of contiguous
 //! windows of `ext`, one per challenge term, which stays in registers while
 //! every term is added, instead of loading and storing the accumulator once
 //! per term. Unlike the subring gather in `windowed_accum`, the windows need
 //! not be aligned, so any challenge positions qualify.
 //!
-//! The tables use the word layout of `windowed_accum`, and on aarch64 the
-//! sums run through its NEON gather. Every output coefficient receives the
-//! same integer sum as the per-term kernels in `narrow_accum`, so the result
-//! is bit-identical.
+//! The tables use the word layout of `windowed_accum`. On aarch64 the sums run
+//! through its NEON gather, and on x86_64 with AVX2 (or AVX-512BW) they run
+//! through its widened `i16` gather. Every output coefficient receives the same
+//! integer sum as the per-term kernels in `narrow_accum`, so the result is
+//! bit-identical.
 
-use super::windowed_accum::{WINDOW, WORD_OFFSETS};
+#[cfg(target_arch = "aarch64")]
+use super::windowed_accum::WINDOW;
+use super::windowed_accum::{GATHER, WORD_OFFSETS};
 use akita_challenges::SparseChallenge;
 
 /// Per-window source lists for one challenge.
 ///
-/// Every output window owns `words_per_window` table words: first
-/// `once_words` words listing the terms with coefficient magnitude one, then
-/// the words listing the terms with magnitude two. Each word packs
+/// Every output slice of [`GATHER`] coefficients owns `words_per_window` table
+/// words: first `once_words` words listing the terms with coefficient magnitude
+/// one, then the words listing the terms with magnitude two. Each word packs
 /// [`WORD_OFFSETS`] offsets into the extended plane; unused slots point at
 /// its zeros.
 pub(crate) struct ShiftedChallenge {
+    #[cfg(target_arch = "aarch64")]
+    byte_fold: Option<ByteFold31>,
     words: Vec<u64>,
     once_words: usize,
     words_per_window: usize,
     /// Whether every `i8` digit has an `i8` negation, so `i8` planes extend
     /// in `i8`; otherwise they extend widened to `i16`.
+    #[cfg_attr(all(target_arch = "x86_64", target_feature = "avx2"), allow(dead_code))]
     negates_i8: bool,
 }
 
 impl ShiftedChallenge {
     /// Build the window tables, or `None` when the ring degree is not a
-    /// multiple of [`WINDOW`], the extended plane outgrows the `u16` offsets,
+    /// multiple of [`GATHER`], the extended plane outgrows the `u16` offsets,
     /// or a coefficient is not `±1` or `±2`. `digit_abs_bound` must bound
     /// every digit the tables are used with.
     pub(super) fn new<const D: usize>(
@@ -44,7 +50,7 @@ impl ShiftedChallenge {
         digit_abs_bound: u64,
     ) -> Option<Self> {
         let num_terms = challenge.positions.len();
-        if !D.is_multiple_of(WINDOW)
+        if !D.is_multiple_of(GATHER)
             || extended_len::<D>() > usize::from(u16::MAX)
             || num_terms == 0
             || num_terms != challenge.coeffs.len()
@@ -66,27 +72,37 @@ impl ShiftedChallenge {
             .count();
         let once_words = num_once.div_ceil(WORD_OFFSETS);
         let words_per_window = once_words + (num_terms - num_once).div_ceil(WORD_OFFSETS);
+        // Positions and signs are the same in every output window. Pack
+        // their starting addresses once, then translate only the live lanes.
+        // Every translated address fits u16 by the extended-length check.
         let zeros = (3 * D) as u64;
-        let mut words = Vec::with_capacity(D / WINDOW * words_per_window);
-        let mut offsets = Vec::with_capacity(num_terms);
-        for out in (0..D).step_by(WINDOW) {
-            for magnitude in [1u8, 2] {
-                offsets.clear();
-                for (&position, &coefficient) in challenge.positions.iter().zip(&challenge.coeffs) {
-                    if coefficient.unsigned_abs() != magnitude {
-                        continue;
-                    }
-                    let sign = if coefficient < 0 { D } else { 0 };
-                    offsets.push((D - position as usize + out + sign) as u64);
-                }
-                words.extend(offsets.chunks(WORD_OFFSETS).map(|group| {
-                    (0..WORD_OFFSETS).fold(0u64, |word, slot| {
-                        word | (group.get(slot).copied().unwrap_or(zeros) << (16 * slot))
-                    })
-                }));
-            }
+        let mut starts = vec![(0u64, 0u64); words_per_window];
+        let mut next = [0, once_words * WORD_OFFSETS];
+        for (&position, &coefficient) in challenge.positions.iter().zip(&challenge.coeffs) {
+            let index = &mut next[usize::from(coefficient.unsigned_abs() == 2)];
+            let slot = *index % WORD_OFFSETS;
+            let (start, live) = &mut starts[*index / WORD_OFFSETS];
+            let offset = D - position as usize + if coefficient < 0 { D } else { 0 };
+            *start |= (offset as u64) << (16 * slot);
+            *live |= 1u64 << (16 * slot);
+            *index += 1;
+        }
+        for (start, live) in &mut starts {
+            // One in each unused 16-bit lane. Multiplication cannot carry:
+            // each lane receives either zero or the same u16 offset.
+            *start |= (0x0001_0001_0001_0001 ^ *live) * zeros;
+        }
+        let mut words = Vec::with_capacity(D / GATHER * words_per_window);
+        for out in (0..D).step_by(GATHER) {
+            words.extend(
+                starts
+                    .iter()
+                    .map(|&(start, live)| start + live * out as u64),
+            );
         }
         Some(Self {
+            #[cfg(target_arch = "aarch64")]
+            byte_fold: ByteFold31::new::<D>(challenge, digit_abs_bound),
             words,
             once_words,
             words_per_window,
@@ -94,6 +110,7 @@ impl ShiftedChallenge {
         })
     }
 
+    #[cfg(any(test, not(all(target_arch = "x86_64", target_feature = "avx2"))))]
     fn windows(&self) -> impl Iterator<Item = (&[u64], &[u64])> {
         self.words
             .chunks_exact(self.words_per_window)
@@ -101,24 +118,85 @@ impl ShiftedChallenge {
     }
 }
 
+/// The root's 31 signed unit shifts. One list addresses all eight strips of
+/// the extended degree-512 plane. The sum of any subset fits a signed byte.
+#[cfg(target_arch = "aarch64")]
+struct ByteFold31([u16; 31]);
+
+#[cfg(target_arch = "aarch64")]
+impl ByteFold31 {
+    fn new<const D: usize>(challenge: &SparseChallenge, bound: u64) -> Option<Self> {
+        if D != 512 || bound > 4 || challenge.positions.len() != 31 || challenge.coeffs.len() != 31
+        {
+            return None;
+        }
+        let mut offsets = [0; 31];
+        for ((offset, &pos), &sign) in offsets
+            .iter_mut()
+            .zip(&challenge.positions)
+            .zip(&challenge.coeffs)
+        {
+            if pos >= 512 || !matches!(sign, -1 | 1) {
+                return None;
+            }
+            *offset = (512 - pos + if sign < 0 { 512 } else { 0 }) as u16;
+        }
+        Some(Self(offsets))
+    }
+
+    #[inline]
+    fn accumulate(&self, extended: &[i8], acc: &mut [i16]) {
+        use std::arch::aarch64::*;
+
+        assert!(extended.len() >= 3 * 512);
+        assert_eq!(acc.len(), 512);
+        for (strip, output) in acc.chunks_exact_mut(64).enumerate() {
+            // SAFETY: base AArch64 includes NEON. Every offset is in 1..=1024,
+            // and strip * 64 + 64 <= 512. The four loads stay in the extended
+            // plane. Each pair of eight-lane updates fits this output strip.
+            unsafe {
+                let mut sums = [vdupq_n_s8(0); 4];
+                for &offset in &self.0 {
+                    let src = extended.as_ptr().add(usize::from(offset) + strip * 64);
+                    for (i, sum) in sums.iter_mut().enumerate() {
+                        *sum = vaddq_s8(*sum, vld1q_s8(src.add(i * 16)));
+                    }
+                }
+                for (i, sum) in sums.into_iter().enumerate() {
+                    let lo = output.as_mut_ptr().add(i * 16);
+                    let hi = lo.add(8);
+                    vst1q_s16(lo, vaddw_s8(vld1q_s16(lo), vget_low_s8(sum)));
+                    vst1q_s16(hi, vaddw_high_s8(vld1q_s16(hi), sum));
+                }
+            }
+        }
+    }
+}
+
 /// Whether the shifted kernel is the faster narrow kernel here.
 ///
-/// Only the NEON implementation has been measured to beat the term-at-a-time
-/// kernel, so other targets keep the existing narrow path.
+/// NEON on aarch64 and AVX2/AVX-512BW on x86_64 register-block every output
+/// slice across all challenge terms; other targets keep the per-term kernel.
 pub(super) fn shifts_windows() -> bool {
-    #[cfg(target_arch = "aarch64")]
+    #[cfg(any(
+        target_arch = "aarch64",
+        all(target_arch = "x86_64", target_feature = "sse2")
+    ))]
     {
         super::use_simd_decompose_fold()
     }
-    #[cfg(not(target_arch = "aarch64"))]
+    #[cfg(not(any(
+        target_arch = "aarch64",
+        all(target_arch = "x86_64", target_feature = "sse2")
+    )))]
     {
         false
     }
 }
 
-/// `(-x, x, -x)` followed by one window of zeros.
+/// `(-x, x, -x)` followed by one [`GATHER`] slice of zeros.
 const fn extended_len<const D: usize>() -> usize {
-    3 * D + WINDOW
+    3 * D + GATHER
 }
 
 /// Reusable storage for the extended plane of one digit plane.
@@ -133,6 +211,235 @@ impl<const D: usize> ShiftScratch<D> {
             i8_plane: Vec::new(),
             i16_plane: Vec::new(),
         }
+    }
+
+    #[cfg(not(all(target_arch = "x86_64", target_feature = "avx2")))]
+    #[inline]
+    fn ensure_i8_extended(&mut self) -> &mut [i8] {
+        let len = extended_len::<D>();
+        if self.i8_plane.len() != len {
+            self.i8_plane.resize(len, 0);
+            self.i8_plane[3 * D..].fill(0);
+        }
+        &mut self.i8_plane
+    }
+}
+
+#[cfg(not(all(target_arch = "x86_64", target_feature = "avx2")))]
+#[inline]
+fn extend_negated_bits_from_low<const D: usize>(
+    low: &[i8; D],
+    middle: &mut [i8; D],
+    high: &mut [i8; D],
+) {
+    high.copy_from_slice(low);
+    #[cfg(target_arch = "aarch64")]
+    {
+        use std::arch::aarch64::*;
+        let mut i = 0usize;
+        // SAFETY: NEON is baseline on aarch64; `low` and `middle` are disjoint `D`-byte arrays.
+        unsafe {
+            while i + 16 <= D {
+                let v = vld1q_s8(low.as_ptr().add(i));
+                vst1q_s8(middle.as_mut_ptr().add(i), vnegq_s8(v));
+                i += 16;
+            }
+        }
+        while i < D {
+            middle[i] = low[i].wrapping_neg();
+            i += 1;
+        }
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        for (m, &l) in middle.iter_mut().zip(low.iter()) {
+            *m = l.wrapping_neg();
+        }
+    }
+}
+
+#[cfg(not(all(target_arch = "x86_64", target_feature = "avx2")))]
+#[inline]
+fn extend_from_middle_and_check_fit<const D: usize>(
+    low: &mut [i8; D],
+    middle: &[i8; D],
+    high: &mut [i8; D],
+    half: i64,
+) -> (bool, bool) {
+    #[cfg(target_arch = "aarch64")]
+    let (mut min_val, mut max_val, mut i) = {
+        use std::arch::aarch64::*;
+        // SAFETY: NEON is baseline on aarch64; `low`, `middle`, `high` are disjoint `D`-byte arrays.
+        unsafe {
+            let mut min_v = vdupq_n_s8(0);
+            let mut max_v = vdupq_n_s8(0);
+            let mut idx = 0usize;
+            while idx + 16 <= D {
+                let m = vld1q_s8(middle.as_ptr().add(idx));
+                min_v = vminq_s8(min_v, m);
+                max_v = vmaxq_s8(max_v, m);
+                let neg = vnegq_s8(m);
+                vst1q_s8(low.as_mut_ptr().add(idx), neg);
+                vst1q_s8(high.as_mut_ptr().add(idx), neg);
+                idx += 16;
+            }
+            (vminvq_s8(min_v), vmaxvq_s8(max_v), idx)
+        }
+    };
+    #[cfg(not(target_arch = "aarch64"))]
+    let (mut min_val, mut max_val, mut i) = (0i8, 0i8, 0usize);
+
+    while i < D {
+        let m = middle[i];
+        min_val = min_val.min(m);
+        max_val = max_val.max(m);
+        let neg = m.wrapping_neg();
+        low[i] = neg;
+        high[i] = neg;
+        i += 1;
+    }
+    let all_zero = min_val == 0 && max_val == 0;
+    let fits = i64::from(min_val) >= -half && i64::from(max_val) < half;
+    (all_zero, fits)
+}
+
+/// Fused decode-into-extended-plane path for single-digit `i8` sources under a
+/// [`ShiftedChallenge`].
+///
+/// Tries `fill_neg_bits` first (for direct `{0, 1}` negated-bit decoding where
+/// `-x` lies in `{0, 1}` and always fits `[-half, half)`), falling back to
+/// `fill_raw` directly into the extended plane's middle slice with a single
+/// range-and-negate pass. Returns `false` if the source cannot be handled
+/// directly (for example, values outside `[-half, half)` or `!negates_i8`), in
+/// which case the caller falls back to `digit_planes` + [`shifted_mul_acc`].
+pub(crate) fn shifted_mul_acc_fused_i8<const D: usize>(
+    challenge: &ShiftedChallenge,
+    scratch: &mut ShiftScratch<D>,
+    acc: &mut [i16; D],
+    half: i64,
+    fill_neg_bits: impl FnOnce(&mut [i8; D]) -> Option<bool>,
+    fill_raw: impl FnOnce(&mut [i8; D]) -> bool,
+) -> bool {
+    #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
+    {
+        let ShiftScratch {
+            i8_plane,
+            i16_plane,
+        } = scratch;
+        if i8_plane.len() < D {
+            i8_plane.resize(D, 0);
+        }
+        let tmp: &mut [i8; D] = (&mut i8_plane[..D])
+            .try_into()
+            .expect("exact D-element i8 plane");
+        let len = extended_len::<D>();
+        if i16_plane.len() != len {
+            i16_plane.resize(len, 0);
+            i16_plane[3 * D..].fill(0);
+        }
+        let (low_rest, _) = i16_plane.split_at_mut(3 * D);
+        let (low, rest) = low_rest.split_at_mut(D);
+        let (middle, high) = rest.split_at_mut(D);
+
+        if let Some(all_zero) = fill_neg_bits(tmp) {
+            if all_zero {
+                return true;
+            }
+            for (((l, m), h), &pos) in low.iter_mut().zip(middle).zip(high).zip(tmp.iter()) {
+                let p = i16::from(pos);
+                *l = p;
+                *m = -p;
+                *h = p;
+            }
+        } else {
+            if !fill_raw(tmp) {
+                return false;
+            }
+            let mut min_val = 0i8;
+            let mut max_val = 0i8;
+            for (((l, m), h), &v) in low.iter_mut().zip(middle).zip(high).zip(tmp.iter()) {
+                min_val = min_val.min(v);
+                max_val = max_val.max(v);
+                let x = i16::from(v);
+                *l = -x;
+                *m = x;
+                *h = -x;
+            }
+            if min_val == 0 && max_val == 0 {
+                return true;
+            }
+            if i64::from(min_val) < -half || i64::from(max_val) >= half {
+                return false;
+            }
+        }
+        assert_eq!(
+            challenge.words.len(),
+            D / GATHER * challenge.words_per_window
+        );
+        unsafe {
+            super::windowed_accum::x86::gather_wide_slice(
+                i16_plane.as_ptr(),
+                &challenge.words,
+                challenge.once_words,
+                challenge.words_per_window,
+                acc,
+            );
+        }
+        true
+    }
+    #[cfg(all(target_arch = "x86_64", not(target_feature = "avx2")))]
+    x86_rt::return_if_vector_fused!(challenge, scratch, acc, half, fill_neg_bits, fill_raw);
+    #[cfg(not(all(target_arch = "x86_64", target_feature = "avx2")))]
+    {
+        if !challenge.negates_i8 {
+            return false;
+        }
+        let ext = scratch.ensure_i8_extended();
+        let (copies, _) = ext.split_at_mut(3 * D);
+        let (low_s, rest) = copies.split_at_mut(D);
+        let (middle_s, high_s) = rest.split_at_mut(D);
+        let low: &mut [i8; D] = low_s.try_into().expect("exact D-element slice");
+        let middle: &mut [i8; D] = middle_s.try_into().expect("exact D-element slice");
+        let high: &mut [i8; D] = high_s.try_into().expect("exact D-element slice");
+
+        if let Some(all_zero) = fill_neg_bits(low) {
+            if all_zero {
+                return true;
+            }
+            extend_negated_bits_from_low(low, middle, high);
+        } else {
+            if !fill_raw(middle) {
+                return false;
+            }
+            let (all_zero, fits) = extend_from_middle_and_check_fit(low, middle, high, half);
+            if all_zero {
+                return true;
+            }
+            if !fits {
+                return false;
+            }
+        }
+        assert_eq!(
+            challenge.words.len(),
+            D / GATHER * challenge.words_per_window
+        );
+        #[cfg(target_arch = "aarch64")]
+        for (acc_window, (once, twice)) in acc.chunks_exact_mut(WINDOW).zip(challenge.windows()) {
+            // SAFETY: `scratch.i8_plane` has length `extended_len::<D>()` with trailing
+            // zeros, and the length assertion ties `challenge` to `D`; NEON is baseline.
+            unsafe {
+                super::windowed_accum::neon::gather_window::<false>(
+                    scratch.i8_plane.as_ptr(),
+                    once,
+                    twice,
+                    0,
+                    acc_window.as_mut_ptr(),
+                );
+            }
+        }
+        #[cfg(not(target_arch = "aarch64"))]
+        accumulate_portable(&scratch.i8_plane, challenge, acc);
+        true
     }
 }
 
@@ -158,12 +465,13 @@ fn fill_extended<S: Copy, T: Copy + Default, const D: usize>(
 }
 
 /// Portable sum of the listed windows, scaled by one or two.
+#[cfg(any(test, not(all(target_arch = "x86_64", target_feature = "avx2"))))]
 #[inline(always)]
 fn add_listed<T: Copy + Into<i16>>(ext: &[T], words: &[u64], scale: i16, sum: &mut [i16]) {
     for &word in words {
         for slot in 0..WORD_OFFSETS {
             let offset = (word >> (16 * slot)) as u16 as usize;
-            for (lane, &value) in sum.iter_mut().zip(&ext[offset..offset + WINDOW]) {
+            for (lane, &value) in sum.iter_mut().zip(&ext[offset..offset + GATHER]) {
                 *lane = lane.wrapping_add(scale.wrapping_mul(value.into()));
             }
         }
@@ -181,34 +489,64 @@ pub(super) fn shifted_mul_acc<const D: usize>(
     scratch: &mut ShiftScratch<D>,
     acc: &mut [i16; D],
 ) {
-    if !challenge.negates_i8 {
+    #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
+    {
         fill_extended(plane, &mut scratch.i16_plane, i16::from, |x| -i16::from(x));
-        accumulate_portable(&scratch.i16_plane, challenge, acc);
-        return;
-    }
-    fill_extended(plane, &mut scratch.i8_plane, |x| x, |x: i8| -x);
-    assert_eq!(
-        challenge.words.len(),
-        D / WINDOW * challenge.words_per_window
-    );
-    #[cfg(target_arch = "aarch64")]
-    for (acc_window, (once, twice)) in acc.chunks_exact_mut(WINDOW).zip(challenge.windows()) {
+        assert_eq!(
+            challenge.words.len(),
+            D / GATHER * challenge.words_per_window
+        );
         // SAFETY: `ShiftedChallenge::new::<D>` only packs offsets `o` with
-        // `o + WINDOW <= 3 * D + WINDOW`, the length of the extended plane,
-        // and the length check above ties the table to this `D`;
-        // `acc_window` is exactly one window; NEON is baseline on aarch64.
+        // `o + GATHER <= 3 * D + GATHER`, the length of `scratch.i16_plane`, and
+        // the check above ties the table to this `D`; the `cfg` enables the ISA.
         unsafe {
-            super::windowed_accum::neon::gather_window::<false>(
-                scratch.i8_plane.as_ptr(),
-                once,
-                twice,
-                0,
-                acc_window.as_mut_ptr(),
+            super::windowed_accum::x86::gather_wide_slice(
+                scratch.i16_plane.as_ptr(),
+                &challenge.words,
+                challenge.once_words,
+                challenge.words_per_window,
+                acc,
             );
         }
     }
-    #[cfg(not(target_arch = "aarch64"))]
-    accumulate_portable(&scratch.i8_plane, challenge, acc);
+    #[cfg(all(target_arch = "x86_64", not(target_feature = "avx2")))]
+    return_if_vector!(x86_rt::shifted(plane, challenge, scratch, acc));
+    #[cfg(not(all(target_arch = "x86_64", target_feature = "avx2")))]
+    {
+        if !challenge.negates_i8 {
+            fill_extended(plane, &mut scratch.i16_plane, i16::from, |x| -i16::from(x));
+            accumulate_portable(&scratch.i16_plane, challenge, acc);
+            return;
+        }
+        fill_extended(plane, &mut scratch.i8_plane, |x| x, |x: i8| -x);
+        #[cfg(target_arch = "aarch64")]
+        if let Some(kernel) = &challenge.byte_fold {
+            kernel.accumulate(&scratch.i8_plane, acc);
+            return;
+        }
+        assert_eq!(
+            challenge.words.len(),
+            D / GATHER * challenge.words_per_window
+        );
+        #[cfg(target_arch = "aarch64")]
+        for (acc_window, (once, twice)) in acc.chunks_exact_mut(WINDOW).zip(challenge.windows()) {
+            // SAFETY: `ShiftedChallenge::new::<D>` only packs offsets `o` with
+            // `o + WINDOW <= 3 * D + WINDOW`, the length of the extended plane,
+            // and the length check above ties the table to this `D`;
+            // `acc_window` is exactly one window; NEON is baseline on aarch64.
+            unsafe {
+                super::windowed_accum::neon::gather_window::<false>(
+                    scratch.i8_plane.as_ptr(),
+                    once,
+                    twice,
+                    0,
+                    acc_window.as_mut_ptr(),
+                );
+            }
+        }
+        #[cfg(not(target_arch = "aarch64"))]
+        accumulate_portable(&scratch.i8_plane, challenge, acc);
+    }
 }
 
 /// Signed-`i16` source variant of [`shifted_mul_acc`].
@@ -221,8 +559,21 @@ pub(super) fn shifted_mul_acc_i16<const D: usize>(
     fill_extended(plane, &mut scratch.i16_plane, |x| x, |x: i16| -x);
     assert_eq!(
         challenge.words.len(),
-        D / WINDOW * challenge.words_per_window
+        D / GATHER * challenge.words_per_window
     );
+    #[cfg(all(target_arch = "x86_64", not(target_feature = "avx2")))]
+    return_if_vector!(x86_rt::shifted_i16(challenge, scratch, acc));
+    #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
+    // SAFETY: as in `shifted_mul_acc`; the table length check matches `D`.
+    unsafe {
+        super::windowed_accum::x86::gather_wide_slice(
+            scratch.i16_plane.as_ptr(),
+            &challenge.words,
+            challenge.once_words,
+            challenge.words_per_window,
+            acc,
+        );
+    }
     #[cfg(target_arch = "aarch64")]
     for (acc_window, (once, twice)) in acc.chunks_exact_mut(WINDOW).zip(challenge.windows()) {
         // SAFETY: as in `shifted_mul_acc`, every packed offset leaves one
@@ -236,7 +587,10 @@ pub(super) fn shifted_mul_acc_i16<const D: usize>(
             );
         }
     }
-    #[cfg(not(target_arch = "aarch64"))]
+    #[cfg(not(any(
+        target_arch = "aarch64",
+        all(target_arch = "x86_64", target_feature = "avx2")
+    )))]
     accumulate_portable(&scratch.i16_plane, challenge, acc);
 }
 
@@ -303,18 +657,123 @@ mod neon {
     }
 }
 
+#[cfg(any(test, not(all(target_arch = "x86_64", target_feature = "avx2"))))]
 #[inline(always)]
 fn accumulate_portable<T: Copy + Into<i16>, const D: usize>(
     ext: &[T],
     challenge: &ShiftedChallenge,
     acc: &mut [i16; D],
 ) {
-    for (acc_window, (once, twice)) in acc.chunks_exact_mut(WINDOW).zip(challenge.windows()) {
-        let mut sum = [0i16; WINDOW];
+    for (acc_window, (once, twice)) in acc.chunks_exact_mut(GATHER).zip(challenge.windows()) {
+        let mut sum = [0i16; GATHER];
         add_listed(ext, once, 1, &mut sum);
         add_listed(ext, twice, 2, &mut sum);
         for (lane, sum) in acc_window.iter_mut().zip(sum) {
             *lane = lane.wrapping_add(sum);
+        }
+    }
+}
+
+#[cfg(all(target_arch = "x86_64", not(target_feature = "avx2")))]
+use super::fold_x86::return_if_vector;
+
+/// The kernels of an x86-64 build that selects its vector level at run time.
+#[cfg(all(target_arch = "x86_64", not(target_feature = "avx2")))]
+mod x86_rt {
+    use super::super::fold_x86::{self, Mode};
+    use super::{fill_extended, ShiftScratch, ShiftedChallenge};
+
+    /// `return_if_vector!` for [`fused`]: its argument list is too long for one
+    /// line as a nested call, and the hook must stay one line.
+    macro_rules! return_if_vector_fused {
+        ($($arg:expr),*) => {
+            $crate::sources::poly_helpers::fold_x86::return_if_vector!(x86_rt::fused($($arg),*))
+        };
+    }
+    pub(super) use return_if_vector_fused;
+
+    /// The fused path of [`super::shifted_mul_acc_fused_i8`] at the vector
+    /// level `mode`: the decode, the three `i16` planes, the range scan and
+    /// the gather run inside one function compiled for that level.
+    #[inline]
+    pub(super) fn fused<const D: usize>(
+        mode: Mode,
+        challenge: &ShiftedChallenge,
+        scratch: &mut ShiftScratch<D>,
+        acc: &mut [i16; D],
+        half: i64,
+        fill_neg_bits: impl FnOnce(&mut [i8; D]) -> Option<bool>,
+        fill_raw: impl FnOnce(&mut [i8; D]) -> bool,
+    ) -> bool {
+        let ShiftScratch {
+            i8_plane,
+            i16_plane,
+        } = scratch;
+        if i8_plane.len() < D {
+            i8_plane.resize(D, 0);
+        }
+        let tmp: &mut [i8; D] = (&mut i8_plane[..D])
+            .try_into()
+            .expect("exact D-element i8 plane");
+        let len = fold_x86::extended_len::<D>();
+        if i16_plane.len() != len {
+            i16_plane.resize(len, 0);
+            i16_plane[3 * D..].fill(0);
+        }
+        // SAFETY: `challenge` holds a table of `ShiftedChallenge::new`, whose
+        // live offsets `o` satisfy `o + D <= 3 * D` and whose padding offset
+        // is `3 * D`; the callee checks the table length against this `D` and
+        // the plane length; `mode` is a vector level, built after detection.
+        unsafe {
+            fold_x86::fused(
+                mode,
+                tmp,
+                i16_plane,
+                half,
+                &challenge.words,
+                challenge.once_words,
+                challenge.words_per_window,
+                acc,
+                fill_neg_bits,
+                fill_raw,
+            )
+        }
+    }
+
+    /// [`super::shifted_mul_acc`] at the vector level `mode`.
+    #[inline]
+    pub(super) fn shifted<const D: usize>(
+        mode: Mode,
+        plane: &[i8; D],
+        challenge: &ShiftedChallenge,
+        scratch: &mut ShiftScratch<D>,
+        acc: &mut [i16; D],
+    ) {
+        fill_extended(plane, &mut scratch.i16_plane, i16::from, |x| -i16::from(x));
+        shifted_i16(mode, challenge, scratch, acc);
+    }
+
+    /// [`super::shifted_mul_acc_i16`] at the vector level `mode`, on the
+    /// plane the caller has already extended into `scratch`.
+    #[inline]
+    pub(super) fn shifted_i16<const D: usize>(
+        mode: Mode,
+        challenge: &ShiftedChallenge,
+        scratch: &mut ShiftScratch<D>,
+        acc: &mut [i16; D],
+    ) {
+        // The 32-lane kernel reads two windows of zeros at the padding offset.
+        scratch.i16_plane.resize(fold_x86::extended_len::<D>(), 0);
+        // SAFETY: as in `fused`.
+        unsafe {
+            fold_x86::gather_shifted(
+                mode,
+                &scratch.i16_plane,
+                &challenge.words,
+                challenge.once_words,
+                challenge.words_per_window,
+                acc,
+            );
         }
     }
 }
@@ -397,6 +856,88 @@ mod tests {
         assert_eq!(actual, expected);
     }
 
+    #[test]
+    fn shifted_tables_match_per_window_reference_with_partial_words() {
+        use rand::{rngs::StdRng, Rng, SeedableRng};
+        const D: usize = 512;
+        let mut rng = StdRng::seed_from_u64(0xa731);
+        for count in 1..=65 {
+            let challenge = SparseChallenge {
+                positions: (0..count).map(|_| rng.gen_range(0..D as u32)).collect(),
+                coeffs: (0..count)
+                    .map(|_| [-2, -1, 1, 2][rng.gen_range(0..4)])
+                    .collect(),
+            };
+            let table = ShiftedChallenge::new::<D>(&challenge, 4).unwrap();
+            for (window, (once, twice)) in table.windows().enumerate() {
+                for (magnitude, words) in [(1, once), (2, twice)] {
+                    let mut offsets = Vec::new();
+                    for (&p, &c) in challenge.positions.iter().zip(&challenge.coeffs) {
+                        if c.unsigned_abs() == magnitude {
+                            let address = D - p as usize + window * GATHER;
+                            offsets.push(address + if c < 0 { D } else { 0 });
+                        }
+                    }
+                    offsets.resize(offsets.len().next_multiple_of(WORD_OFFSETS), 3 * D);
+                    let actual: Vec<_> = words
+                        .iter()
+                        .flat_map(|&word| {
+                            (0..WORD_OFFSETS)
+                                .map(move |slot| ((word >> (16 * slot)) & 0xffff) as usize)
+                        })
+                        .collect();
+                    assert_eq!(actual, offsets);
+                }
+            }
+        }
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    #[test]
+    fn byte_fold31_matches_term_fold_on_random_planes() {
+        use rand::{rngs::StdRng, seq::SliceRandom, Rng, SeedableRng};
+
+        const D: usize = 512;
+        let mut rng = StdRng::seed_from_u64(0x7134);
+        let mut scratch = ShiftScratch::<D>::new();
+        for trial in 0..64 {
+            let mut positions: Vec<u32> = (1..D as u32 - 1).collect();
+            positions.shuffle(&mut rng);
+            let mut challenge = SparseChallenge {
+                positions: [0, 511]
+                    .into_iter()
+                    .chain(positions[..29].iter().copied())
+                    .collect(),
+                coeffs: (0..31)
+                    .map(|_| {
+                        if trial == 0 || rng.gen_bool(0.5) {
+                            -1
+                        } else {
+                            1
+                        }
+                    })
+                    .collect(),
+            };
+            let plane = std::array::from_fn(|_| {
+                if trial == 0 {
+                    -4
+                } else {
+                    rng.gen_range(-4..=3)
+                }
+            });
+            let start: [i16; D] = std::array::from_fn(|_| rng.gen_range(-32000..=32000));
+            let table = ShiftedChallenge::new::<D>(&challenge, 4).unwrap();
+            assert!(table.byte_fold.is_some());
+            let (mut reference, mut got) = (start, start);
+            sparse_mul_acc(&plane, &challenge, &mut reference);
+            shifted_mul_acc(&plane, &table, &mut scratch, &mut got);
+            assert_eq!(got, reference);
+            assert!(ByteFold31::new::<D>(&challenge, 5).is_none());
+            challenge.coeffs[1] = -2;
+            assert!(ByteFold31::new::<D>(&challenge, 4).is_none());
+        }
+    }
+
     /// The table boundaries: positions 0 and `D - 1`, single-sign and
     /// magnitude-two challenges up to 64 terms, and the largest degree whose
     /// extended plane the `u16` offsets address.
@@ -442,5 +983,34 @@ mod tests {
         };
         assert!(ShiftedChallenge::new::<24>(&single(1), 64).is_none());
         assert!(ShiftedChallenge::new::<16>(&single(16), 64).is_none());
+    }
+
+    /// Subring stride-4 challenges on binary, all-zero, all-one, and signed
+    /// planes match both the per-term and portable kernels.
+    #[test]
+    fn shifted_windows_match_portable_and_scalar_on_stride4_binary_planes() {
+        const D: usize = 512;
+        let challenge = SparseChallenge {
+            positions: (0..31u32).map(|k| (k * 4 * 5 + 4) % D as u32).collect(),
+            coeffs: (0..31).map(|k| [1i8, -1, 2, -2][k % 4]).collect(),
+        };
+        let shifted = ShiftedChallenge::new::<D>(&challenge, 1).expect("stride-4 challenge");
+        let mut scratch = ShiftScratch::<D>::new();
+        let planes: [[i8; D]; 4] = [
+            [0i8; D],
+            [1i8; D],
+            std::array::from_fn(|i| ((i * 17 + 3) & 1) as i8),
+            std::array::from_fn(|i| if i % 7 == 0 { 1 } else { 0 }),
+        ];
+        let start: [i16; D] = std::array::from_fn(|i| (i as i16 * 5) % 41 - 20);
+        for plane in &planes {
+            let (mut scalar, mut portable, mut simd) = (start, start, start);
+            sparse_mul_acc(plane, &challenge, &mut scalar);
+            fill_extended(plane, &mut scratch.i16_plane, i16::from, |x| -i16::from(x));
+            accumulate_portable(&scratch.i16_plane, &shifted, &mut portable);
+            shifted_mul_acc(plane, &shifted, &mut scratch, &mut simd);
+            assert_eq!(simd, scalar);
+            assert_eq!(simd, portable);
+        }
     }
 }

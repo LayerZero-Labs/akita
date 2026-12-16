@@ -27,6 +27,7 @@ enum SignedBlockStorage {
 pub struct SignedBlockPoly {
     storage: SignedBlockStorage,
     len: usize,
+    live_len: usize,
     num_vars: usize,
     extrema: OnceLock<(i64, i64)>,
 }
@@ -35,15 +36,65 @@ impl SignedBlockPoly {
     /// Own signed eight-bit coefficients, zero-extended past their length.
     pub fn i8(values: Vec<i8>, num_vars: usize) -> Result<Self, AkitaError> {
         let blocks = SignedBlocks::i8(&values, num_vars)?;
+        let (len, live_len) = (blocks.len(), blocks.live_len());
+        Ok(Self::new(
+            SignedBlockStorage::I8(values),
+            len,
+            live_len,
+            num_vars,
+        ))
+    }
+
+    /// Own signed eight-bit coefficients over a live prefix of `live_len`
+    /// coefficients inside a `2^num_vars` cube. Indices in `live_len..` are
+    /// declared absent (identically zero): any nonzero entry past `live_len`
+    /// is refused, and any zero tail past `live_len` is discarded.
+    pub fn i8_live_prefix(
+        mut values: Vec<i8>,
+        live_len: usize,
+        num_vars: usize,
+    ) -> Result<Self, AkitaError> {
+        let blocks = SignedBlocks::i8_live_prefix(&values, live_len, num_vars)?;
         let len = blocks.len();
-        Ok(Self::new(SignedBlockStorage::I8(values), len, num_vars))
+        values.truncate(len);
+        Ok(Self::new(
+            SignedBlockStorage::I8(values),
+            len,
+            live_len,
+            num_vars,
+        ))
     }
 
     /// Own signed sixteen-bit coefficients, zero-extended past their length.
     pub fn i16(values: Vec<i16>, num_vars: usize) -> Result<Self, AkitaError> {
         let blocks = SignedBlocks::i16(&values, num_vars)?;
+        let (len, live_len) = (blocks.len(), blocks.live_len());
+        Ok(Self::new(
+            SignedBlockStorage::I16(values),
+            len,
+            live_len,
+            num_vars,
+        ))
+    }
+
+    /// Own signed sixteen-bit coefficients over a live prefix of `live_len`
+    /// coefficients inside a `2^num_vars` cube. Indices in `live_len..` are
+    /// declared absent (identically zero): any nonzero entry past `live_len`
+    /// is refused, and any zero tail past `live_len` is discarded.
+    pub fn i16_live_prefix(
+        mut values: Vec<i16>,
+        live_len: usize,
+        num_vars: usize,
+    ) -> Result<Self, AkitaError> {
+        let blocks = SignedBlocks::i16_live_prefix(&values, live_len, num_vars)?;
         let len = blocks.len();
-        Ok(Self::new(SignedBlockStorage::I16(values), len, num_vars))
+        values.truncate(len);
+        Ok(Self::new(
+            SignedBlockStorage::I16(values),
+            len,
+            live_len,
+            num_vars,
+        ))
     }
 
     /// Retain a deterministic decoder for `len` signed eight-bit coefficients.
@@ -52,18 +103,38 @@ impl SignedBlockPoly {
         len: usize,
         num_vars: usize,
     ) -> Result<Self, AkitaError> {
-        SignedBlocks::decoded_i8(decoder.as_ref(), len, num_vars)?;
+        let blocks = SignedBlocks::decoded_i8(decoder.as_ref(), len, num_vars)?;
+        let live_len = blocks.live_len();
         Ok(Self::new(
             SignedBlockStorage::DecodedI8(decoder),
             len,
+            live_len,
             num_vars,
         ))
     }
 
-    fn new(storage: SignedBlockStorage, len: usize, num_vars: usize) -> Self {
+    /// Retain a deterministic decoder over a live prefix of `live_len`
+    /// coefficients inside a `2^num_vars` cube.
+    pub fn decoded_i8_live_prefix(
+        decoder: Arc<dyn SignedBlockDecoder>,
+        len: usize,
+        live_len: usize,
+        num_vars: usize,
+    ) -> Result<Self, AkitaError> {
+        SignedBlocks::decoded_i8_live_prefix(decoder.as_ref(), len, live_len, num_vars)?;
+        Ok(Self::new(
+            SignedBlockStorage::DecodedI8(decoder),
+            len,
+            live_len,
+            num_vars,
+        ))
+    }
+
+    fn new(storage: SignedBlockStorage, len: usize, live_len: usize, num_vars: usize) -> Self {
         Self {
             storage,
             len,
+            live_len,
             num_vars,
             extrema: OnceLock::new(),
         }
@@ -78,6 +149,7 @@ impl SignedBlockPoly {
                 SignedBlockStorage::DecodedI8(decoder) => SignedValues::DecodedI8(decoder.as_ref()),
             },
             len: self.len,
+            live_len: self.live_len,
             num_vars: self.num_vars,
             extrema: Some(&self.extrema),
         }
@@ -92,6 +164,12 @@ impl SignedBlockPoly {
     #[allow(clippy::len_without_is_empty)]
     pub const fn len(&self) -> usize {
         self.len
+    }
+
+    /// Declared live coefficient prefix; indices at or above `live_len` are
+    /// absent (zero) and omitted from commitment and opening blocks.
+    pub const fn live_len(&self) -> usize {
+        self.live_len
     }
 
     fn visit_values(&self, mut visit: impl FnMut(i64)) {
@@ -123,7 +201,7 @@ impl<F: Field> CommitmentSource<F> for SignedBlockPoly {
         CommitSourceDescriptor::new(
             self.num_vars,
             logical_len.max(minimum),
-            logical_len,
+            self.live_len,
             CommitSourceClass::Dense,
             "akita_signed_blocks",
         )
@@ -206,6 +284,10 @@ impl<F: Field> RootPolyMeta<F> for SignedBlockPoly {
 impl<F: Field, const D: usize> RootPolyShape<F, D> for SignedBlockPoly {
     fn num_ring_elems(&self) -> usize {
         (1usize << self.num_vars).div_ceil(D)
+    }
+
+    fn num_live_ring_elems(&self) -> usize {
+        self.live_len.div_ceil(D)
     }
 
     fn num_vars(&self) -> usize {

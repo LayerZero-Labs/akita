@@ -89,3 +89,26 @@ impl NttKernelPlan {
         matches!(self.0, NttKernelKind::JoltInline)
     }
 }
+
+#[cfg(test)]
+impl NttKernelPlan {
+    /// Every plan the running CPU can execute, the scalar plan first. For
+    /// tests that compare the kernel levels with one another.
+    pub(crate) fn runnable_for_tests() -> Vec<Self> {
+        #[allow(unused_mut)] // Only SIMD targets add a plan.
+        let mut plans = vec![Self::SCALAR];
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        if std::is_x86_feature_detected!("avx2") {
+            plans.push(Self(NttKernelKind::Avx2));
+            if std::is_x86_feature_detected!("avx512f")
+                && std::is_x86_feature_detected!("avx512dq")
+                && std::is_x86_feature_detected!("avx512bw")
+            {
+                plans.push(Self(NttKernelKind::Avx512));
+            }
+        }
+        #[cfg(target_arch = "aarch64")]
+        plans.push(Self(NttKernelKind::Neon));
+        plans
+    }
+}

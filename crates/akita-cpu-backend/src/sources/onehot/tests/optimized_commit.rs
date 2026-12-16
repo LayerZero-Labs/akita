@@ -83,6 +83,7 @@ fn automatic_scratch_fits_large_blocks() {
         num_positions_per_block: positions,
         num_digits_inner: 1,
         log_basis_inner: 1,
+        inner_modulus: akita_params::InnerCommitModulus::Field,
     };
     let setup = AkitaProverSetup::<F>::generate_with_capacity(
         21,
@@ -127,6 +128,7 @@ fn every_stored_index_width_reaches_the_same_commitment_sweep() {
         num_positions_per_block: 8,
         num_digits_inner: 1,
         log_basis_inner: 1,
+        inner_modulus: akita_params::InnerCommitModulus::Field,
     };
     let setup = AkitaProverSetup::<F>::generate_with_capacity(
         8,

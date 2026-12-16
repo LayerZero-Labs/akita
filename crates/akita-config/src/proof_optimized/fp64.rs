@@ -38,6 +38,16 @@ pub const BINARY_MIXED_ROOT_RING_DIMENSION_SCHEDULE: akita_schedules::RingDimens
     }
 };
 
+/// Only for an fp64 opening with a frozen small-modulus A at the root.
+/// Keep the binary native root and field producer on their original grids.
+/// The additional A dimension is serialized by the planner policy digest.
+#[cfg(feature = "binary")]
+pub const SMALL_MODULUS_ROOT_RING_DIMENSION_SCHEDULE: akita_schedules::RingDimensionSchedule =
+    akita_schedules::RingDimensionSchedule {
+        potential_a_dimensions: &[64, 128, 256, 512, 1024],
+        ..BINARY_MIXED_ROOT_RING_DIMENSION_SCHEDULE
+    };
+
 /// Default adaptive dense preset for fp64.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Dense;

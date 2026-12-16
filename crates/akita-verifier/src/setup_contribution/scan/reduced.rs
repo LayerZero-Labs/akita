@@ -86,6 +86,7 @@ type ReducedFunctionalClasses<'a, E> = (
 pub(super) fn evaluate_groups_reduced<F, E, const BASE_D: usize>(
     plan: &SetupContributionPlan<E>,
     setup_view: &RingMatrixView<'_, F, BASE_D>,
+    required: usize,
     weights: &[ReducedDirectScanWeights<E>],
     partitions: &[GroupScanPartition<E>],
 ) -> Result<E, AkitaError>
@@ -98,6 +99,7 @@ where
         evaluate_groups_reduced_with::<F, _, BASE_D, DelayedProductSum<E>>(
             plan,
             setup_view,
+            required,
             &functional_classes,
             &scan_groups,
             partitions,
@@ -106,6 +108,7 @@ where
         evaluate_groups_reduced_with::<F, _, BASE_D, CanonicalProductSum<E>>(
             plan,
             setup_view,
+            required,
             &functional_classes,
             &scan_groups,
             partitions,
@@ -175,6 +178,7 @@ fn reduced_functional_classes<'a, E: Field, const BASE_D: usize>(
 fn evaluate_groups_reduced_with<F, E, const BASE_D: usize, A>(
     plan: &SetupContributionPlan<E>,
     setup_view: &RingMatrixView<'_, F, BASE_D>,
+    required: usize,
     functional_classes: &[ReducedFunctionalClass<'_, E>],
     scan_groups: &[ReducedScanGroup<'_, E>],
     partitions: &[GroupScanPartition<E>],
@@ -184,7 +188,6 @@ where
     E: ExtField<F> + MulBaseUnreduced<F>,
     A: ProductSum<E>,
 {
-    let required = plan.projection_geometry().required();
     if plan.d_weights().len() != plan.d_rows()
         || scan_groups.len() != plan.groups().len()
         || partitions.len() != plan.groups().len()
@@ -193,6 +196,7 @@ where
             "cached setup scan geometry is malformed".into(),
         ));
     }
+    super::ensure_partitions_fit_required(partitions, required)?;
     let setup_flat = setup_view.as_slice();
     let job_rings = super::super::segments::SETUP_SCAN_JOB_RINGS;
     let num_jobs = required.div_ceil(job_rings);

@@ -36,6 +36,16 @@ pub(super) fn encode_block(source: &[i8], bit_width: u8, output: &mut [u8]) {
         output.len(),
         (source.len() * usize::from(bit_width)).div_ceil(8)
     );
+    if let Ok(block) = <&[i8; DIGITS_PER_BLOCK]>::try_from(source) {
+        match bit_width {
+            3 => return pack_full::<3>(block, output),
+            4 => return pack_full::<4>(block, output),
+            5 => return pack_full::<5>(block, output),
+            6 => return pack_full::<6>(block, output),
+            7 => return pack_full::<7>(block, output),
+            _ => {}
+        }
+    }
     if bit_width == 8 {
         for (slot, &digit) in output.iter_mut().zip(source) {
             *slot = digit as u8;
@@ -44,6 +54,30 @@ pub(super) fn encode_block(source: &[i8], bit_width: u8, output: &mut [u8]) {
     }
     for (index, &digit) in source.iter().enumerate() {
         encode_at(output, index, bit_width, digit);
+    }
+}
+
+// Compact eight byte lanes in three steps. First pack neighbours in each
+// 16-bit lane, then pairs in each 32-bit lane, then both halves of the word.
+// A whole eight-digit group occupies exactly W bytes, including at W=3.
+#[inline]
+fn pack_full<const W: usize>(source: &[i8; DIGITS_PER_BLOCK], output: &mut [u8]) {
+    let one = (1u64 << W) - 1;
+    let two = (1u64 << (2 * W)) - 1;
+    let four = (1u64 << (4 * W)) - 1;
+    let even_bytes = 0x0001_0001_0001_0001 * one;
+    let even_pairs = 0x0000_0001_0000_0001 * two;
+    for (octet, dest) in source
+        .as_chunks::<8>()
+        .0
+        .iter()
+        .zip(output.chunks_exact_mut(W))
+    {
+        let digits = u64::from_le_bytes(octet.map(|v| v as u8));
+        let pairs = (digits & even_bytes) | (((digits >> 8) & even_bytes) << W);
+        let quads = (pairs & even_pairs) | (((pairs >> 16) & even_pairs) << (2 * W));
+        let packed = ((quads & four) | ((quads >> 32) << (4 * W))).to_le_bytes();
+        dest.copy_from_slice(&packed[..W]);
     }
 }
 

@@ -365,7 +365,9 @@ where
         negative_reach.is_some_and(|reach| negative_abs > reach)
             || positive_reach.is_some_and(|reach| positive > reach)
     };
-    if !exceeds(modulus.saturating_sub(threshold + 1), threshold) {
+    if crate::sources::signed_blocks::signed_bound_fault::is_relaxed()
+        || !exceeds(modulus.saturating_sub(threshold + 1), threshold)
+    {
         return Ok(());
     }
     for poly in polys {
@@ -443,6 +445,36 @@ where
             .field_bits(),
     )?;
     validate_commitment_geometry::<Cfg::Field>(&commit_params, expanded)?;
+    let ring_dimension = commit_params.inner.matrix.ring_dimension();
+    let block_cells = ring_dimension
+        .checked_mul(commit_params.blocks.positions_per_block)
+        .ok_or_else(|| AkitaError::InvalidSetup("commitment block cell count overflow".into()))?;
+    for poly in polys {
+        let descriptor = poly.descriptor()?;
+        let logical_len = akita_error::checked::pow2(descriptor.num_vars())
+            .ok_or_else(|| AkitaError::InvalidInput("commit source arity overflow".into()))?;
+        if matches!(
+            descriptor.class(),
+            crate::commitment::CommitSourceClass::Dense
+        ) && descriptor.live_coefficient_len() < logical_len
+            && !descriptor
+                .live_coefficient_len()
+                .is_multiple_of(block_cells)
+        {
+            return Err(AkitaError::InvalidInput(format!(
+                "dense live-prefix source must end on a whole block boundary: live={}, block_cells={block_cells}",
+                descriptor.live_coefficient_len()
+            )));
+        }
+        let live_rings = descriptor.live_coefficient_len().div_ceil(ring_dimension);
+        if live_rings != commit_params.blocks.live_ring_elements_per_claim {
+            return Err(AkitaError::InvalidInput(format!(
+                "commit source live ring count {live_rings} disagrees with profile \
+                 live_ring_elements_per_claim {}",
+                commit_params.blocks.live_ring_elements_per_claim
+            )));
+        }
+    }
 
     // Both admission gates read the `Cfg` declaration rather than commitment
     // geometry, so they run here instead of inside the commit kernel.

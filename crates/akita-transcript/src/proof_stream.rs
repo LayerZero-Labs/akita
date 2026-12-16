@@ -964,6 +964,52 @@ impl FoldWork {
 }
 
 #[cfg(feature = "prover")]
+fn grind_fold_work(state: &mut ProverChannel, bits: u32) -> Result<(), AkitaError> {
+    use jolt_transcript::ProverTranscript;
+    let failed = || AkitaError::InvalidSetup("fold preview proof of work failed".into());
+
+    #[cfg(feature = "parallel")]
+    if (8..=25).contains(&bits) && rayon::current_num_threads() > 1 {
+        use rayon::prelude::*;
+
+        // Jolt snapshots the public sponge once. Each trial clones that
+        // snapshot and absorbs just its eight-byte little-endian nonce word.
+        let oracle = state.verifier_message_oracle();
+        let accepts = |bytes: [u8; 8]| u64::from_le_bytes(bytes).trailing_zeros() >= bits;
+        let limit = 1u64 << (bits + u32::from(crate::GRINDING_NONCE_SLACK_BITS));
+        let mut base = 0;
+        const BLOCK: u64 = 32;
+        while base < limit {
+            let jobs = rayon::current_num_threads().min(((limit - base) / BLOCK) as usize);
+            let least = (0..jobs)
+                .into_par_iter()
+                .map(|i| {
+                    let start = base + i as u64 * BLOCK;
+                    (start..start + BLOCK).find(|n| {
+                        let mut bytes = [0; 8];
+                        oracle(&n.to_le_bytes(), &mut bytes);
+                        accepts(bytes)
+                    })
+                })
+                .find_first(Option::is_some)
+                .flatten();
+            if let Some(nonce) = least {
+                // At up to 25 bits the complete search fits the existing u32
+                // canonical LEB128 transport. Replay the check on this state.
+                send_nonce(state, u32::try_from(nonce).map_err(|_| failed())?);
+                return state
+                    .verifier_message_as(8, |bytes| <[u8; 8]>::try_from(bytes).is_ok_and(accepts))
+                    .then_some(())
+                    .ok_or_else(failed);
+            }
+            base += jobs as u64 * BLOCK;
+        }
+        return Err(failed());
+    }
+    state.grind(bits).map_err(|_| failed())
+}
+
+#[cfg(feature = "prover")]
 impl FoldPreview {
     /// Copy the public state and absorb one candidate nonce's word, as the
     /// live channel will when it sends the nonce.
@@ -985,8 +1031,7 @@ impl FoldPreview {
         }
     }
 
-    /// Run Jolt's `grind(bits)` on the detached state, exactly as the live
-    /// prover will.
+    /// Bind the least valid work nonce and its check on the detached state.
     ///
     /// # Errors
     ///
@@ -1000,8 +1045,7 @@ impl FoldPreview {
             ));
         }
         let start = sponge_fingerprint(&self.state.duplex_sponge_state);
-        jolt_transcript::ProverTranscript::grind(&mut self.state, bits)
-            .map_err(|_| AkitaError::InvalidSetup("fold preview proof of work failed".into()))?;
+        grind_fold_work(&mut self.state, bits)?;
         self.work = Some(FoldWork {
             nonce: self.nonce,
             start,

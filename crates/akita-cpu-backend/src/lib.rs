@@ -74,12 +74,36 @@ pub mod benchmark_support {
     pub use crate::arithmetic::extension_opening_reduction::tensor_column_partials_from_base_evals;
     pub use crate::kernels::linear::{
         centered_quotient_rows_with_i16_tail, decompose_rows_i8_into,
-        fused_split_eq_quotients_prover_bounds, mat_vec_mul_ntt_digits_i8, FusedQuotientRows,
+        fused_split_eq_quotients_prover_bounds, mat_vec_mul_ntt_digits_i8,
+        negate_binary_plane_or_zero, negate_binary_plane_or_zero_scalar, FusedQuotientRows,
     };
     #[cfg(feature = "binary")]
     pub use crate::kernels::trinomial_relation::TrinomialRelationQuotientBuilder;
     pub use crate::sources::onehot::column_sweep_ajtai_onehot_multi;
     pub use crate::sources::poly_helpers::balanced_ring_decompose_fold_partitioned;
+    pub use crate::sources::signed_blocks::{negate_binary_slice, negate_binary_slice_scalar};
+    pub use akita_algebra::ntt::{MontCoeff, NttPrime};
+    pub use akita_algebra::{CrtNttParamSet, CyclotomicCrtNtt};
+}
+
+/// Prover faults for tests that show a false claim is refused.
+///
+/// With no fault set the prover is the honest one. Each fault has two scopes:
+/// one leaves the prover's own comparison of the final claim on, and the one
+/// whose name ends in `past_prover_check` passes it so that the proof reaches
+/// a verifier. A build without the `false-claim-test-seam` feature holds none
+/// of this outside the crate's own tests.
+#[cfg(any(test, feature = "false-claim-test-seam"))]
+#[doc(hidden)]
+pub mod false_claim_test_seam {
+    pub use crate::arithmetic::small_modulus_relation::commit_matrix_fault::{
+        with_foreign_commit_matrix, with_foreign_commit_matrix_past_prover_check,
+        with_other_commit_matrix, with_other_commit_matrix_past_prover_check,
+    };
+    pub use crate::arithmetic::small_modulus_relation::quotient_digit_fault::{
+        with_false_quotient_digit, with_false_quotient_digit_past_prover_check, QuotientDigitFault,
+    };
+    pub use crate::sources::signed_blocks::signed_bound_fault::with_relaxed_signed_bound;
 }
 
 /// Prover-side output of the inner Ajtai commit step.

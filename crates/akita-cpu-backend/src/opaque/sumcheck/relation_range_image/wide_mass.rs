@@ -84,6 +84,18 @@ impl<E: Field + Unreduced, const MAX_DIGIT_BASIS: usize> WideMass<E, MAX_DIGIT_B
                 neon::add_rows::<E>(&mut wide[slots], self.half, rows, digits);
                 return;
             }
+            if block_len == neon::EXT2_ROW_LEN
+                && rows.len() >= 16
+                && std::any::TypeId::of::<E>() == std::any::TypeId::of::<neon::Quadratic>()
+                && std::arch::is_aarch64_feature_detected!("neon")
+            {
+                if let Some(wide) = (&mut self.wide as &mut dyn std::any::Any)
+                    .downcast_mut::<Vec<neon::Quadratic>>()
+                {
+                    neon::add_quadratic_rows(&mut wide[slots], self.half, rows, digits);
+                    return;
+                }
+            }
         }
         let masses = &mut self.wide[slots];
         for &(factor, row) in rows {
@@ -167,7 +179,7 @@ fn add_row<E: Field + Unreduced, const MAX_DIGIT_BASIS: usize>(
 /// block is within `max_pending` rows, so the corrected lanes are exact.
 #[cfg(target_arch = "aarch64")]
 mod neon {
-    use jolt_field::{Field, Fp128x8i32, Unreduced};
+    use jolt_field::{Ext2, Field, Fp128x8i32, Prime64Offset59, Ring, Unreduced};
     use std::any::Any;
     use std::arch::aarch64::*;
 
@@ -189,6 +201,59 @@ mod neon {
         rows: &[(E, u32)],
         digits: &[i8],
     ) {
+        add_limb_rows(masses, half, rows, digits, |factor| {
+            let wide = E::Wide::from(factor);
+            let lanes = (&wide as &dyn Any)
+                .downcast_ref::<Fp128x8i32>()
+                .expect("wide type was matched by the caller");
+            lanes.0.map(|lane| {
+                debug_assert!((0..=i32::from(u16::MAX)).contains(&lane));
+                lane as u16
+            })
+        });
+    }
+
+    pub(super) type Quadratic = Ext2<Prime64Offset59>;
+    pub(super) const EXT2_ROW_LEN: usize = 64;
+
+    pub(super) fn add_quadratic_rows<E: Field + 'static>(
+        masses: &mut [Quadratic],
+        half: usize,
+        rows: &[(E, u32)],
+        digits: &[i8],
+    ) {
+        // The extension's native Wide type is the reduced field. Instead
+        // stage its two coordinates as four little-endian limbs each and use
+        // the same eight-limb digit MAC as the degree-one 128-bit field.
+        let mut sums = [Fp128x8i32([0; 8]); EXT2_ROW_LEN];
+        add_limb_rows(&mut sums, half, rows, digits, |factor| {
+            let value = (&factor as &dyn Any)
+                .downcast_ref::<Quadratic>()
+                .expect("quadratic field was matched by the caller");
+            let coords = [value.c0().to_canonical_u64(), value.c1().to_canonical_u64()];
+            std::array::from_fn(|i| (coords[i / 4] >> (16 * (i % 4))) as u16)
+        });
+        // max_pending bounds each signed lane by i32::MAX. Four such
+        // limbs need at most 80 signed bits after radix-2^16 recombination.
+        let reduce = |limbs: &[i32]| {
+            let value = limbs
+                .iter()
+                .rev()
+                .fold(0i128, |v, &limb| (v << 16) + i128::from(limb));
+            Prime64Offset59::from_i128(value)
+        };
+        for (dst, sum) in masses.iter_mut().zip(sums) {
+            *dst += Quadratic::new(reduce(&sum.0[..4]), reduce(&sum.0[4..]));
+        }
+    }
+
+    fn add_limb_rows<E: Copy>(
+        masses: &mut [Fp128x8i32],
+        half: usize,
+        rows: &[(E, u32)],
+        digits: &[i8],
+        split: impl Fn(E) -> [u16; 8],
+    ) {
         let row_len = masses.len();
         debug_assert!(row_len.is_multiple_of(TILE));
         debug_assert!(half < 8);
@@ -196,14 +261,7 @@ mod neon {
         let mut offsets = [0usize; ROW_BATCH];
         for batch in rows.chunks(ROW_BATCH) {
             for ((limbs, offset), &(factor, row)) in limbs.iter_mut().zip(&mut offsets).zip(batch) {
-                let wide = E::Wide::from(factor);
-                let lanes = (&wide as &dyn Any)
-                    .downcast_ref::<Fp128x8i32>()
-                    .expect("wide type was matched by the caller");
-                *limbs = lanes.0.map(|lane| {
-                    debug_assert!((0..=i32::from(u16::MAX)).contains(&lane));
-                    lane as u16
-                });
+                *limbs = split(factor);
                 *offset = row as usize * row_len;
                 // Bounds for the unchecked row loads below.
                 assert!(*offset + row_len <= digits.len());
@@ -369,6 +427,40 @@ mod tests {
                     assert_eq!(native.finish(), portable.finish());
                 }
             }
+        }
+    }
+
+    #[test]
+    fn quadratic_64_slot_mass_matches_scalar_across_row_counts() {
+        use jolt_field::{Field, Ring};
+        use rand::{rngs::StdRng, Rng, SeedableRng};
+
+        type E = Ext2<Prime64Offset59>;
+        let mut rng = StdRng::seed_from_u64(0x432a_795e);
+        for basis in [4usize, 8] {
+            let mut native = WideMass::<E>::new(2, 64, basis);
+            let mut portable = WideMass::<E>::new(2, 64, basis);
+            portable.force_portable = true;
+            let limit = native.max_rows();
+            let half = (basis / 2) as i8;
+            let digits = (0..limit * 64)
+                .map(|_| rng.gen_range(-half..half))
+                .collect::<Vec<_>>();
+            let rows = (0..limit)
+                .map(|i| {
+                    let factor = if i % 3 == 0 {
+                        E::new(-Prime64Offset59::from_u64(1), -Prime64Offset59::from_u64(2))
+                    } else {
+                        E::random(&mut rng)
+                    };
+                    (factor, rng.gen_range(0..limit as u32))
+                })
+                .collect::<Vec<_>>();
+            for len in [15, 16, 63, 64, 65, 257, limit, 1] {
+                native.add_rows(1, &rows[..len], &digits);
+                portable.add_rows(1, &rows[..len], &digits);
+            }
+            assert_eq!(native.finish(), portable.finish());
         }
     }
 

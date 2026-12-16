@@ -219,7 +219,7 @@ pub(crate) struct PreparedRingSwitchGroup<F: Field + CanonicalEncoding> {
     pub(crate) e_hat: DigitBlocks,
     pub(crate) t_hat: DigitBlocks,
     /// Block-major native-A rows: `[block][A row][coefficient]`.
-    pub(crate) recomposed_inner_rows: RingVec<F>,
+    pub(crate) inner_relation: crate::opaque::OpaqueInnerRelationState<F>,
     pub(crate) folded_opening: GroupFoldedOpening<F>,
     pub(crate) fold: crate::opaque::CpuAcceptedFold<F>,
 }
@@ -232,6 +232,12 @@ enum WitnessTailEvent {
     Compression {
         source: CompressionSourceId,
         map_index: usize,
+    },
+    /// Digits of one integer quotient row: `row_index` among the prover's
+    /// rows, `layout_index` among the layout's rows.
+    IntegerQuotient {
+        row_index: usize,
+        layout_index: usize,
     },
 }
 
@@ -305,6 +311,12 @@ fn trace_witness_source_moments(
     let mut r_l2_sq = 0u128;
     for row in layout.r_rows() {
         let range = row.range();
+        r_coeffs += range.len();
+        r_l2_sq += integer_range_l2_sq(witness, range);
+    }
+    // The integer quotient rows are counted with the quotient tail.
+    for row in layout.integer_quotient_rows() {
+        let range = row.range().start..row.range().end;
         r_coeffs += range.len();
         r_l2_sq += integer_range_l2_sq(witness, range);
     }
@@ -571,34 +583,12 @@ where
                 )
             }
         )?;
-        let expected_coefficients = polynomial_count
-            .checked_mul(expected_rings_per_polynomial)
-            .and_then(|count| count.checked_mul(group_dims.d_a()))
-            .ok_or_else(|| {
-                AkitaError::Internal("commitment hint coefficient count overflow".into())
-            })?;
-        let mut inner_rows = inner_rows_by_polynomial.iter();
-        let mut inner_coefficients = inner_rows
-            .next()
-            .ok_or_else(|| {
-                AkitaError::Internal(
-                    "prepared ring-switch group has no inner coefficient row".into(),
-                )
-            })?
-            .coeffs()
-            .to_vec();
-        inner_coefficients.reserve(expected_coefficients - inner_coefficients.len());
-        for rows in inner_rows {
-            inner_coefficients.extend_from_slice(rows.coeffs());
-        }
-        let recomposed_inner_rows =
-            RingVec::from_coeffs_with_ring_dim(inner_coefficients, group_dims.d_a())?;
         owned.push(PreparedRingSwitchGroup {
             params: group_lp,
             role_dims: group_dims,
             e_hat,
             t_hat,
-            recomposed_inner_rows,
+            inner_relation,
             folded_opening,
             fold,
         });
@@ -784,6 +774,9 @@ fn emit_witness_tail<F: Field + CanonicalEncoding>(
             },
         ));
     }
+    // Integer quotient rows lie between the ordinary quotient rows and the
+    // compression spans, so they take their place in the one sorted sequence.
+    events.extend(integer_quotient_row_events(layout, r)?);
     events.sort_unstable_by_key(|(start, _)| *start);
 
     for (_, event) in events {
@@ -826,7 +819,114 @@ fn emit_witness_tail<F: Field + CanonicalEncoding>(
                     map_index,
                 )?;
             }
+            WitnessTailEvent::IntegerQuotient {
+                row_index,
+                layout_index,
+            } => {
+                emit_integer_quotient_row(out, layout, r, row_index, layout_index, log_basis)?;
+            }
         }
+    }
+    Ok(())
+}
+
+/// One tail event for every integer quotient row, keyed by the first cell the
+/// layout gives the row.
+///
+/// # Errors
+///
+/// Returns an error when the rows differ from the layout in number, owner or
+/// extent.
+fn integer_quotient_row_events<F: Field + CanonicalEncoding>(
+    layout: &WitnessLayout,
+    r: &RelationQuotientOutput<F>,
+) -> Result<Vec<(usize, WitnessTailEvent)>, AkitaError> {
+    let row_layouts = layout.integer_quotient_rows();
+    if row_layouts.len() != r.integer_rows().len() {
+        return Err(AkitaError::Internal(
+            "integer quotient row count differs from its layout".into(),
+        ));
+    }
+    let mut events = Vec::with_capacity(row_layouts.len());
+    for (row_index, row) in r.integer_rows().iter().enumerate() {
+        let start = layout.k_coefficient_index(row.group_index(), row.a_row(), 0, 0)?;
+        // Rows are matched by owner, so the two orders need not agree. With
+        // equal counts and distinct owners every layout row is written once.
+        let (layout_index, row_layout) = row_layouts
+            .iter()
+            .enumerate()
+            .find(|(_, candidate)| {
+                candidate.group_index() == row.group_index() && candidate.a_row() == row.a_row()
+            })
+            .ok_or_else(|| {
+                AkitaError::Internal(format!(
+                    "integer quotient row {row_index} has no cells in the layout"
+                ))
+            })?;
+        if row_layout.range().start != start || row_layout.range().len() != row.digits().len() {
+            return Err(AkitaError::Internal(format!(
+                "integer quotient row {row_index} differs from its layout"
+            )));
+        }
+        events.push((
+            start,
+            WitnessTailEvent::IntegerQuotient {
+                row_index,
+                layout_index,
+            },
+        ));
+    }
+    Ok(events)
+}
+
+/// Write the digits of one integer quotient row at the cells the layout gives
+/// it: one contiguous write, digit plane 0 first.
+///
+/// # Errors
+///
+/// Returns an error when the event names a missing row or a row whose extent
+/// differs from its layout, and the errors of the writer.
+fn emit_integer_quotient_row<F: Field + CanonicalEncoding>(
+    out: &mut PackedSignedDigitWriter,
+    layout: &WitnessLayout,
+    r: &RelationQuotientOutput<F>,
+    row_index: usize,
+    layout_index: usize,
+    log_basis: u32,
+) -> Result<(), AkitaError> {
+    let row = r.integer_rows().get(row_index).ok_or_else(|| {
+        AkitaError::Internal("integer quotient tail event refers to a missing row".into())
+    })?;
+    let row_layout = layout
+        .integer_quotient_rows()
+        .get(layout_index)
+        .ok_or_else(|| {
+            AkitaError::Internal(
+                "integer quotient tail event refers to a missing row layout".into(),
+            )
+        })?;
+    let range = row_layout.range();
+    if range.len() != row.digits().len() {
+        return Err(AkitaError::Internal(format!(
+            "integer quotient row {row_index} differs from its layout"
+        )));
+    }
+    // With no fault set the copy holds the row's own digits.
+    #[cfg(any(test, feature = "false-claim-test-seam"))]
+    {
+        let mut digits = row.digits().to_vec();
+        crate::arithmetic::small_modulus_relation::quotient_digit_fault::apply_digit_fault(
+            row_index,
+            &mut digits,
+            row_layout.ring_dimension(),
+            log_basis,
+        )?;
+        out.write_at(range.start, &digits)?;
+    }
+    #[cfg(not(any(test, feature = "false-claim-test-seam")))]
+    {
+        let _ = log_basis;
+        out.write_at(range.start, row.digits())?;
     }
     Ok(())
 }
@@ -876,6 +976,11 @@ fn emit_reduced_witness_tail<F: Field + CanonicalEncoding>(
             "reduced witness tail unexpectedly contains quotient rows or depth".into(),
         ));
     }
+    if !layout.integer_quotient_rows().is_empty() {
+        return Err(AkitaError::Internal(
+            "reduced witness tail cannot carry integer quotient rows".into(),
+        ));
+    }
     for layer in layout.compression_layers() {
         let compression = compression.ok_or_else(|| {
             AkitaError::Internal("reduced witness tail compression material is missing".into())
@@ -900,4 +1005,238 @@ fn emit_reduced_witness_tail<F: Field + CanonicalEncoding>(
         )?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod integer_quotient_tail_tests {
+    use super::*;
+    use crate::arithmetic::small_modulus_relation::quotient_digit_fault::{
+        with_false_quotient_digit, QuotientDigitFault,
+    };
+    use crate::arithmetic::small_modulus_relation::IntegerQuotientRow;
+    use crate::opaque::RelationQuotientRow;
+    use akita_config::{proof_optimized::fp128::DenseMultiChunk as Cfg, CommitmentConfig};
+    use akita_params::{
+        RelationRowGeometry, SmallCommitPrime, WitnessIntegerQuotientRowLayout,
+        WitnessQuotientRowLayout,
+    };
+    use jolt_field::Zero;
+
+    type F = <Cfg as CommitmentConfig>::Field;
+
+    /// Integer quotient rows whose cells lie between two quotient rows, handed
+    /// over in the reverse of their address order, are written where the
+    /// layout puts them and the writer sees increasing addresses only.
+    #[test]
+    fn integer_quotient_rows_are_written_in_address_order() {
+        const D: usize = 4;
+        const LOG_BASIS: u32 = 3;
+        const K_DEPTH: usize = 2;
+        let levels = r_decomp_levels::<F>(LOG_BASIS);
+        let r_len = levels * D;
+        let k_len = K_DEPTH * D;
+        let geometry = RelationRowGeometry::native(D).expect("row geometry");
+        let prime = SmallCommitPrime::try_new(12_289).expect("prime");
+        let depth = std::num::NonZeroUsize::new(K_DEPTH).expect("nonzero depth");
+
+        // Cells: quotient row 0, integer rows of A rows 0 and 1, quotient row 1.
+        let k_start = r_len;
+        let second_r_start = k_start + 2 * k_len;
+        let layout = WitnessLayout::new_for_test(
+            Vec::new(),
+            vec![
+                WitnessQuotientRowLayout::new_for_test(geometry, 0..r_len),
+                WitnessQuotientRowLayout::new_for_test(
+                    geometry,
+                    second_r_start..second_r_start + r_len,
+                ),
+            ],
+            levels,
+        )
+        .with_integer_quotient_rows_for_test(vec![
+            WitnessIntegerQuotientRowLayout::new_for_test(
+                0,
+                0,
+                1,
+                prime,
+                depth,
+                D,
+                k_start..k_start + k_len,
+            ),
+            WitnessIntegerQuotientRowLayout::new_for_test(
+                0,
+                1,
+                2,
+                prime,
+                depth,
+                D,
+                k_start + k_len..k_start + 2 * k_len,
+            ),
+        ]);
+
+        let first: Vec<i8> = vec![1, -2, 3, 0, 0, 1, -1, 2];
+        let second: Vec<i8> = vec![-4, 3, 0, 1, 2, 0, -3, 1];
+        let zero_row = RelationQuotientRow::new(geometry, vec![F::zero(); D]).expect("zero row");
+        let r = RelationQuotientOutput::with_integer_rows_for_test(
+            vec![zero_row.clone(), zero_row],
+            vec![
+                IntegerQuotientRow::new(0, 1, second.clone()),
+                IntegerQuotientRow::new(0, 0, first.clone()),
+            ],
+        );
+
+        let mut out = PackedSignedDigitWriter::new(layout.live_coeff_len(), 3).expect("writer");
+        emit_witness_tail::<F>(&mut out, &layout, &r, levels, LOG_BASIS, None)
+            .expect("tail with integer quotient rows is written in address order");
+        assert_eq!(out.position(), second_r_start + r_len);
+        let digits = out.finish().expect("packed tail").decode();
+        assert_eq!(&digits[k_start..k_start + k_len], first.as_slice());
+        assert_eq!(
+            &digits[k_start + k_len..k_start + 2 * k_len],
+            second.as_slice()
+        );
+
+        // A row the layout does not hold is still refused.
+        let stray = RelationQuotientOutput::with_integer_rows_for_test(
+            vec![
+                RelationQuotientRow::new(geometry, vec![F::zero(); D]).expect("zero row"),
+                RelationQuotientRow::new(geometry, vec![F::zero(); D]).expect("zero row"),
+            ],
+            vec![
+                IntegerQuotientRow::new(0, 0, first.clone()),
+                IntegerQuotientRow::new(0, 2, second),
+            ],
+        );
+        let mut out = PackedSignedDigitWriter::new(layout.live_coeff_len(), 3).expect("writer");
+        let refused = emit_witness_tail::<F>(&mut out, &layout, &stray, levels, LOG_BASIS, None);
+        assert!(refused.is_err());
+    }
+
+    const FAULT_D: usize = 4;
+    const FAULT_LOG_BASIS: u32 = 3;
+    const FAULT_K_DEPTH: usize = 2;
+    /// Honest digits of integer quotient rows 0 and 1, every digit in [-4, 4).
+    const FAULT_ROWS: [[i8; FAULT_K_DEPTH * FAULT_D]; 2] =
+        [[1, -2, 3, 0, 0, 1, -1, 2], [-4, 3, 0, 1, 2, 0, -3, 1]];
+
+    /// A tail of two zero quotient rows with the two integer quotient rows of
+    /// one group between them: the layout, the rows, the quotient depth and
+    /// the first cell of the integer rows.
+    fn tail_with_two_integer_rows() -> (WitnessLayout, RelationQuotientOutput<F>, usize, usize) {
+        let levels = r_decomp_levels::<F>(FAULT_LOG_BASIS);
+        let r_len = levels * FAULT_D;
+        let k_len = FAULT_K_DEPTH * FAULT_D;
+        let geometry = RelationRowGeometry::native(FAULT_D).expect("row geometry");
+        let prime = SmallCommitPrime::try_new(12_289).expect("prime");
+        let depth = std::num::NonZeroUsize::new(FAULT_K_DEPTH).expect("nonzero depth");
+        let k_start = r_len;
+        let second_r_start = k_start + 2 * k_len;
+        let layout = WitnessLayout::new_for_test(
+            Vec::new(),
+            vec![
+                WitnessQuotientRowLayout::new_for_test(geometry, 0..r_len),
+                WitnessQuotientRowLayout::new_for_test(
+                    geometry,
+                    second_r_start..second_r_start + r_len,
+                ),
+            ],
+            levels,
+        )
+        .with_integer_quotient_rows_for_test(vec![
+            WitnessIntegerQuotientRowLayout::new_for_test(
+                0,
+                0,
+                1,
+                prime,
+                depth,
+                FAULT_D,
+                k_start..k_start + k_len,
+            ),
+            WitnessIntegerQuotientRowLayout::new_for_test(
+                0,
+                1,
+                2,
+                prime,
+                depth,
+                FAULT_D,
+                k_start + k_len..k_start + 2 * k_len,
+            ),
+        ]);
+        let zero_row =
+            RelationQuotientRow::new(geometry, vec![F::zero(); FAULT_D]).expect("zero row");
+        let r = RelationQuotientOutput::with_integer_rows_for_test(
+            vec![zero_row.clone(), zero_row],
+            vec![
+                IntegerQuotientRow::new(0, 0, FAULT_ROWS[0].to_vec()),
+                IntegerQuotientRow::new(0, 1, FAULT_ROWS[1].to_vec()),
+            ],
+        );
+        (layout, r, levels, k_start)
+    }
+
+    /// Witness level, not proof level: a false digit inside the balanced range
+    /// is written into the packed witness at the cell of the named row, every
+    /// other digit is the honest one, and the store of the opening width
+    /// accepts it. What a verifier does with such a witness is not shown here.
+    #[test]
+    fn false_quotient_digit_within_range_is_written_into_the_witness() {
+        let (layout, r, levels, k_start) = tail_with_two_integer_rows();
+        let k_len = FAULT_K_DEPTH * FAULT_D;
+        let fault = QuotientDigitFault::WithinRange {
+            row: 1,
+            digit: 1,
+            coefficient: 2,
+        };
+        let (written, taken) = with_false_quotient_digit(fault, || {
+            let mut out = PackedSignedDigitWriter::new(layout.live_coeff_len(), 3)?;
+            emit_witness_tail::<F>(&mut out, &layout, &r, levels, FAULT_LOG_BASIS, None)?;
+            out.finish()
+        });
+        let digits = written
+            .expect("a false digit inside the range fits the store")
+            .decode();
+        // Row 1, plane 1, coefficient 2 is digit 6 of the row: -3 becomes -2.
+        let mut expected = FAULT_ROWS[1];
+        expected[6] = -2;
+        assert_eq!(taken, Some([-3, -2]));
+        assert_eq!(&digits[k_start..k_start + k_len], FAULT_ROWS[0].as_slice());
+        assert_eq!(
+            &digits[k_start + k_len..k_start + 2 * k_len],
+            expected.as_slice()
+        );
+
+        // Nothing stays set: the same tail is written with its honest digits.
+        let mut out = PackedSignedDigitWriter::new(layout.live_coeff_len(), 3).expect("writer");
+        emit_witness_tail::<F>(&mut out, &layout, &r, levels, FAULT_LOG_BASIS, None)
+            .expect("honest tail");
+        let digits = out.finish().expect("packed tail").decode();
+        assert_eq!(&digits[k_start..k_start + k_len], FAULT_ROWS[0].as_slice());
+        assert_eq!(
+            &digits[k_start + k_len..k_start + 2 * k_len],
+            FAULT_ROWS[1].as_slice()
+        );
+    }
+
+    /// Witness level, not proof level: in a store whose width is the opening
+    /// basis, a digit raised by the basis has no encoding, and the store
+    /// refuses the witness when it is finished. A store wider than the opening
+    /// basis by two bits or more holds such a digit; that case is not built
+    /// here.
+    #[test]
+    fn quotient_digit_raised_by_the_basis_does_not_fit_a_store_of_the_opening_width() {
+        let (layout, r, levels, _) = tail_with_two_integer_rows();
+        let fault = QuotientDigitFault::OutOfRange {
+            row: 0,
+            digit: 0,
+            coefficient: 1,
+        };
+        let (finished, taken) = with_false_quotient_digit(fault, || {
+            let mut out = PackedSignedDigitWriter::new(layout.live_coeff_len(), 3)?;
+            emit_witness_tail::<F>(&mut out, &layout, &r, levels, FAULT_LOG_BASIS, None)?;
+            out.finish()
+        });
+        // Row 0, plane 0, coefficient 1: -2 becomes 6, outside [-4, 4).
+        assert_eq!(taken, Some([-2, 6]));
+        assert!(matches!(finished, Err(AkitaError::InvalidInput(_))));
+    }
 }

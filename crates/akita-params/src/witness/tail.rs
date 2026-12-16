@@ -4,8 +4,10 @@ use akita_error::AkitaError;
 
 use super::{
     align_witness_offset, collect_quotient_rows, witness_range, CompressionWitnessLayerLayout,
-    CompressionWitnessSpan, RelationQuotientLayout, WitnessQuotientRowLayout,
+    CompressionWitnessSpan, RelationQuotientLayout, WitnessIntegerQuotientRowLayout,
+    WitnessQuotientRowLayout,
 };
+use crate::layout::integer_quotient::IntegerQuotientRows;
 use crate::{
     CommittedGroupParams, CompressionMapPlan, RelationRhsLayout, RelationRowFamily,
     RelationRowGeometry, RelationWitnessGeometry, RingRelationMode, COMPRESSION_MAP_COUNT,
@@ -71,13 +73,41 @@ pub(super) struct MaterializedWitnessTail {
     pub(super) compression_layers: Vec<CompressionWitnessLayerLayout>,
     pub(super) compression_alignment_ranges: Vec<std::ops::Range<usize>>,
     pub(super) relation_quotients: RelationQuotientLayout,
+    pub(super) integer_quotients: Vec<WitnessIntegerQuotientRowLayout>,
     pub(super) end: usize,
+}
+
+/// One integer quotient row to place in the tail: the digits of the integer
+/// quotient of one A row of a small-modulus group.
+#[derive(Debug, Clone, Copy)]
+struct IntegerQuotientPlacement {
+    group_index: usize,
+    a_row: usize,
+    relation_row: usize,
+    rows: IntegerQuotientRows,
+    ring_dimension: usize,
+}
+
+impl IntegerQuotientPlacement {
+    /// Cells of the row: one digit plane of `ring_dimension` coefficients for
+    /// each digit.
+    fn len(self) -> Result<usize, AkitaError> {
+        self.rows
+            .depth
+            .get()
+            .checked_mul(self.ring_dimension)
+            .ok_or_else(|| AkitaError::InvalidSetup("witness K width overflow".into()))
+    }
 }
 
 trait TailSink: Sized {
     type Output;
 
     fn prepare_quotient_rows(&mut self, row_count: usize);
+    fn place_integer_quotient_row(
+        &mut self,
+        row: IntegerQuotientPlacement,
+    ) -> Result<(), AkitaError>;
     fn align(&mut self, alignment: usize, overflow: &'static str) -> Result<(), AkitaError>;
     fn place_f_span(
         &mut self,
@@ -108,6 +138,7 @@ struct MaterializingTailSink {
     compression_layers: Vec<CompressionWitnessLayerLayout>,
     compression_alignment_ranges: Vec<std::ops::Range<usize>>,
     quotient_rows: Vec<Option<WitnessQuotientRowLayout>>,
+    integer_quotient_rows: Vec<WitnessIntegerQuotientRowLayout>,
     current_f_spans: Vec<(usize, CompressionWitnessSpan)>,
     current_f_quotient_rows: Vec<(usize, usize)>,
     current_h_span: Option<CompressionWitnessSpan>,
@@ -120,6 +151,7 @@ impl MaterializingTailSink {
             compression_layers: Vec::new(),
             compression_alignment_ranges: Vec::new(),
             quotient_rows: Vec::new(),
+            integer_quotient_rows: Vec::new(),
             current_f_spans: Vec::new(),
             current_f_quotient_rows: Vec::new(),
             current_h_span: None,
@@ -132,6 +164,25 @@ impl TailSink for MaterializingTailSink {
 
     fn prepare_quotient_rows(&mut self, row_count: usize) {
         self.quotient_rows = vec![None; row_count];
+    }
+
+    fn place_integer_quotient_row(
+        &mut self,
+        row: IntegerQuotientPlacement,
+    ) -> Result<(), AkitaError> {
+        let range = witness_range(self.cursor, row.len()?, "witness K range overflow")?;
+        self.cursor = range.end;
+        self.integer_quotient_rows
+            .push(WitnessIntegerQuotientRowLayout {
+                group_index: row.group_index,
+                a_row: row.a_row,
+                relation_row: row.relation_row,
+                prime: row.rows.prime,
+                depth: row.rows.depth,
+                ring_dimension: row.ring_dimension,
+                range,
+            });
+        Ok(())
     }
 
     fn align(&mut self, alignment: usize, overflow: &'static str) -> Result<(), AkitaError> {
@@ -236,6 +287,7 @@ impl TailSink for MaterializingTailSink {
             compression_layers: self.compression_layers,
             compression_alignment_ranges: self.compression_alignment_ranges,
             relation_quotients,
+            integer_quotients: self.integer_quotient_rows,
             end: self.cursor,
         })
     }
@@ -249,6 +301,14 @@ impl TailSink for MeasuringTailSink {
     type Output = usize;
 
     fn prepare_quotient_rows(&mut self, _row_count: usize) {}
+
+    fn place_integer_quotient_row(
+        &mut self,
+        row: IntegerQuotientPlacement,
+    ) -> Result<(), AkitaError> {
+        self.cursor = witness_range(self.cursor, row.len()?, "witness K range overflow")?.end;
+        Ok(())
+    }
 
     fn align(&mut self, alignment: usize, overflow: &'static str) -> Result<(), AkitaError> {
         self.cursor = align_witness_offset(self.cursor, alignment, overflow)?;
@@ -390,6 +450,44 @@ fn resolve<S: TailSink>(
                 "witness R range overflow",
             )?;
         }
+        // Integer quotient rows of small-modulus groups follow the ordinary
+        // quotient rows, in relation-row order (group order, then A row).
+        // They precede every compression span, so they lie under the ordinary
+        // digit range and outside every negative-binary interval. A layout
+        // without such a group places nothing here.
+        for (relation_row, row) in row_families[..first_compression_row].iter().enumerate() {
+            let RelationRowFamily::Inner {
+                group_index,
+                row: a_row,
+                geometry,
+            } = *row
+            else {
+                continue;
+            };
+            let Some(rows) = relation_layout
+                .groups
+                .iter()
+                .find(|group| group.group_index == group_index)
+                .and_then(|group| group.integer_quotient)
+            else {
+                continue;
+            };
+            sink.place_integer_quotient_row(IntegerQuotientPlacement {
+                group_index,
+                a_row,
+                relation_row,
+                rows,
+                ring_dimension: geometry.polynomial_modulus_dimension(),
+            })?;
+        }
+    } else if relation_layout
+        .groups
+        .iter()
+        .any(|group| group.integer_quotient.is_some())
+    {
+        return Err(AkitaError::InvalidSetup(
+            "a small-modulus group requires a quotient-lift relation".into(),
+        ));
     }
     if !params.payload_mode.is_compressed() {
         return sink.finish(start, plan);

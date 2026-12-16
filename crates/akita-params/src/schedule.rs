@@ -16,8 +16,66 @@ pub use profiles::{
     CommittedGroupBatchProfile, CommittedSourceEncoding, GroupCommitPhaseParams,
     PrecommittedGroupProfiles, ScheduleLookupKey, ScheduleLookupOrderKey,
 };
-pub use sis_occurrences::{ScheduleSisBound, ScheduleSisOccurrence, ScheduleSisRole};
+pub use sis_occurrences::{
+    ScheduleSisBound, ScheduleSisOccurrence, ScheduleSisRole, ScheduleSmallModulusOccurrence,
+};
 pub use sizing::{detect_field_modulus, r_decomp_levels};
+
+/// Refuse recursive fold `index` when any group it consumes or commits has a
+/// small-modulus inner matrix.
+///
+/// Only a group of the root fold, final or precommitted, may commit modulo a
+/// small prime. Below the root every inner matrix is over the field, and the
+/// terminal fold is refused separately.
+fn refuse_small_modulus_below_root(
+    index: usize,
+    step: &CommittedGroupParams,
+) -> Result<(), AkitaError> {
+    if step.groups().iter().any(|group| {
+        group
+            .profile
+            .inner
+            .matrix
+            .commit_modulus()
+            .small_prime()
+            .is_some()
+    }) {
+        return Err(AkitaError::InvalidSetup(format!(
+            "recursive fold {index} cannot use a small-modulus inner matrix"
+        )));
+    }
+    Ok(())
+}
+
+/// Refuse a first recursive fold that consumes a setup prefix when a group of
+/// the root fold has a small-modulus inner matrix.
+///
+/// A fold that consumes a setup prefix defers the setup contribution of its
+/// predecessor to that prefix. The rows of a small-modulus group are
+/// evaluated only by a direct scan of the setup, so the verifier refuses
+/// every proof of such a schedule; the schedule is refused here as well.
+fn refuse_setup_prefix_below_small_modulus_root(
+    root: &CommittedGroupParams,
+    first_fold: &CommittedGroupParams,
+) -> Result<(), AkitaError> {
+    if first_fold.setup_prefix().is_none() {
+        return Ok(());
+    }
+    if root.groups().iter().any(|group| {
+        group
+            .profile
+            .inner
+            .matrix
+            .commit_modulus()
+            .small_prime()
+            .is_some()
+    }) {
+        return Err(AkitaError::InvalidSetup(
+            "recursive fold 0 cannot consume a setup prefix below a small-modulus root".into(),
+        ));
+    }
+    Ok(())
+}
 
 /// Whether the mandatory two-fold prefix or chunking requires packing.
 pub const fn fold_requires_coefficient_packing(num_chunks: usize, absolute_level: usize) -> bool {
@@ -336,6 +394,11 @@ impl TerminalFoldParams {
                     ));
                 }
             }
+            crate::sis::InnerCommitSecurityRoute::LinfSmallModulus { .. } => {
+                return Err(AkitaError::InvalidSetup(
+                    "terminal fold cannot use a small-modulus inner matrix".into(),
+                ));
+            }
         }
         Ok(())
     }
@@ -344,7 +407,8 @@ impl TerminalFoldParams {
     #[must_use]
     pub fn response_l2_sq_cap(&self) -> Option<u128> {
         match self.inner.matrix.security_route() {
-            crate::sis::InnerCommitSecurityRoute::Linf(_) => None,
+            crate::sis::InnerCommitSecurityRoute::Linf(_)
+            | crate::sis::InnerCommitSecurityRoute::LinfSmallModulus { .. } => None,
             crate::sis::InnerCommitSecurityRoute::L2 {
                 response_l2_sq_cap, ..
             } => Some(response_l2_sq_cap),
@@ -452,6 +516,16 @@ impl FoldSchedule {
         for group in self.root.params.precommitted_groups() {
             group.validate()?;
         }
+        // A root group with a small-modulus inner matrix must admit its
+        // integer quotient rows: the no-wrap condition holds at the computed
+        // depth. A field group yields `None` and is not constrained here.
+        for group in self.root.params.groups() {
+            crate::IntegerQuotientRows::for_group(
+                group,
+                group.profile.group.num_polynomials(),
+                self.root.params.witness_chunk.num_chunks,
+            )?;
+        }
         if !self.root.params.payload_mode.is_compressed() {
             return Err(AkitaError::InvalidSetup(
                 "root fold payload must be compressed".into(),
@@ -472,8 +546,24 @@ impl FoldSchedule {
         let mut payload_phase = crate::CommitmentPayloadPhase::CompressedPrefix;
         let mut relation_phase =
             crate::RingRelationPhase::QuotientPrefix.after(root_commitment.ring_relation_mode);
+        if self
+            .terminal
+            .inner
+            .matrix
+            .commit_modulus()
+            .small_prime()
+            .is_some()
+        {
+            return Err(AkitaError::InvalidSetup(
+                "terminal fold cannot use a small-modulus inner matrix".into(),
+            ));
+        }
         for (index, step) in self.recursive_folds.iter().enumerate() {
             step.params.validate_group_topology()?;
+            refuse_small_modulus_below_root(index, &step.params)?;
+            if index == 0 {
+                refuse_setup_prefix_below_small_modulus_root(root_commitment, &step.params)?;
+            }
             if !step.params.precommitted_groups().is_empty() {
                 return Err(AkitaError::InvalidSetup(format!(
                     "recursive fold {index} cannot consume precommitted groups"
@@ -830,7 +920,14 @@ fn validate_level_opening_execution(
             )
         })?;
         let matrix = group.inner_commit_matrix;
-        if !matches!(matrix.security_route(), InnerCommitSecurityRoute::Linf(_)) {
+        // The small-modulus route is an L-infinity route as well; it is
+        // admitted at the root only.
+        let linf_route = match matrix.security_route() {
+            InnerCommitSecurityRoute::Linf(_) => true,
+            InnerCommitSecurityRoute::LinfSmallModulus { .. } => absolute_level == 0,
+            InnerCommitSecurityRoute::L2 { .. } => false,
+        };
+        if !linf_route {
             return Err(AkitaError::InvalidSetup(
                 "coefficient packing requires the L-infinity A security route".into(),
             ));

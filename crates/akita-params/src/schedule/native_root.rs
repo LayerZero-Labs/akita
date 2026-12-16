@@ -38,8 +38,9 @@ impl FoldSchedule {
     /// or `None` for a direct setup transition, whose first successor consumes
     /// no setup prefix.
     ///
-    /// The row passes when its root has a canonical input, no chunk ends, an
-    /// output of exactly `physical_cells` and no accumulated setup prefix, and
+    /// The row passes when its root has no group with a small-modulus inner
+    /// matrix, a canonical input, no chunk ends, an output of exactly
+    /// `physical_cells` and no accumulated setup prefix, and
     /// when its first recursive fold reads exactly `physical_cells` cells as
     /// one chunk of single digits in the root's basis, adopts no group, and
     /// has the declared setup prefix or none.
@@ -64,7 +65,17 @@ impl FoldSchedule {
         };
         let root = &self.root;
         let canonical_input = root_input_witness_len(&root.params);
+        // A native root evaluates the rows of its ordinary group over the
+        // field only, with no integer quotient term and no scan of a
+        // small-prime matrix, so no group of the row's root may commit modulo
+        // a small prime.
+        let field_groups_only = root
+            .params
+            .groups()
+            .iter()
+            .all(|group| group.profile.small_modulus_matrix_key().is_none());
         let root_conditions = [
+            (field_groups_only, "root small-modulus group"),
             (
                 root.input_witness_len == canonical_input,
                 "root input length",

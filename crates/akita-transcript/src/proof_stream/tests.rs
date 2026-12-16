@@ -624,3 +624,30 @@ fn indexed_work_matches_public_constructor_namespace() {
         }
     }
 }
+
+#[cfg(all(feature = "prover", feature = "parallel"))]
+#[test]
+fn parallel_fold_work_equals_serial_nonce_and_next_squeeze() {
+    use crate::ProverTranscript;
+    for threads in [1, 2, 14] {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap();
+        pool.install(|| {
+            for seed in 0..96u32 {
+                let bits = [0, 3, 7, 8, 9, 10, 11][seed as usize % 7];
+                let live = new_prover_channel(&seed.to_le_bytes());
+                let mut serial = FoldPreview::new(&live, seed.wrapping_mul(0x9e3779b9));
+                let mut candidate = FoldPreview::new(&live, serial.nonce);
+                serial.state.grind(bits).unwrap();
+                candidate.grind(bits).unwrap();
+                assert_eq!(candidate.state.narg_string(), serial.state.narg_string());
+                assert_eq!(
+                    candidate.state.verifier_message::<[u8; 32]>(),
+                    serial.state.verifier_message::<[u8; 32]>()
+                );
+            }
+        });
+    }
+}

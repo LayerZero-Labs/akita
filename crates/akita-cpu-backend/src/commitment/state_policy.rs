@@ -1056,6 +1056,7 @@ mod tests {
             num_positions_per_block: 1,
             num_digits_inner: 1,
             log_basis_inner: 1,
+            inner_modulus: akita_params::InnerCommitModulus::Field,
         };
         let binding = CommitmentStateBinding::new(
             AkitaSetupDescriptor {

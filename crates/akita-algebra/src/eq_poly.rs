@@ -122,9 +122,9 @@ impl<E: Field> EqPolynomial<E> {
     ///
     /// The serial path fuses the transformation into the last recurrence
     /// layer. Medium parallel tables expand a small equality frontier into
-    /// disjoint mapped subtrees. Larger tables retain the ordinary parallel
-    /// equality builder and map its output in parallel. All paths preserve
-    /// little-endian table order.
+    /// disjoint mapped subtrees. Larger tables expand a larger frontier into
+    /// blocks of a fixed small size, collected without a zero fill. All paths
+    /// preserve little-endian table order.
     ///
     /// # Errors
     ///
@@ -136,11 +136,9 @@ impl<E: Field> EqPolynomial<E> {
     {
         #[cfg(feature = "parallel")]
         {
-            use rayon::prelude::*;
-
             // Coarse subtree expansion wins at the terminal suffix sizes.
-            // Above this range, the existing parallel DP plus parallel map is
-            // faster; below it, task overhead dominates.
+            // Above this range the table is built in small blocks, which
+            // needs no zeroed table; below it, task overhead dominates.
             const PARALLEL_SLAB_MIN_VARS: usize = 14;
             const PARALLEL_SLAB_MAX_VARS: usize = 16;
             if rayon::current_num_threads() > 1 {
@@ -155,12 +153,64 @@ impl<E: Field> EqPolynomial<E> {
                 if (PARALLEL_SLAB_MIN_VARS..=PARALLEL_SLAB_MAX_VARS).contains(&r.len()) {
                     return Self::evals_mapped_parallel_slabs(r, map);
                 }
-                let mut out = Self::evals(r)?;
-                out.par_iter_mut().for_each(|value| *value = map(*value));
-                return Ok(out);
+                return Self::evals_mapped_parallel_blocks(r, &map);
             }
         }
         Self::evals_serial_with_final_map("mapped eq evaluation table", r, E::one(), map)
+    }
+
+    /// The mapped table built on the pool in blocks of `2^8` entries, each
+    /// written once, into an allocation that no thread fills beforehand.
+    ///
+    /// The equality table of the variables above the lowest eight seeds one
+    /// block per entry. A pool task expands a seed over the low variables
+    /// with the serial recurrence, on its own stack, and applies `map` as the
+    /// recurrence's last layer produces each entry; the blocks are collected
+    /// in index order, which is the little-endian order of the table. The
+    /// multiplication count is that of the ordinary table, `2^n - 1`. Three
+    /// costs of building the ordinary parallel table and then mapping it are
+    /// not paid: the table is not filled with zeros before it is written, the
+    /// mapping is not a second pass over the finished table, and no layer of
+    /// a few parents enters the pool.
+    #[cfg(feature = "parallel")]
+    fn evals_mapped_parallel_blocks<G>(r: &[E], map: &G) -> Result<Vec<E>, AkitaError>
+    where
+        G: Fn(E) -> E + Sync,
+    {
+        use rayon::prelude::*;
+
+        // A block of 256 entries is a few kibibytes: it is meant to stay in
+        // the first cache level of the task that expands it.
+        const BLOCK_VARS: usize = 8;
+        const BLOCK_LEN: usize = 1 << BLOCK_VARS;
+        // A pool task expands the blocks of one round task of entries.
+        const TASK_MIN_BLOCKS: usize = crate::round_grain::ROUND_TASK_MIN_ITEMS / BLOCK_LEN;
+
+        let label = "mapped eq evaluation table";
+        let table_len = Self::materialized_table_len(label, r.len())?;
+        if r.len() <= BLOCK_VARS {
+            return Self::evals_serial_with_final_map(label, r, E::one(), map);
+        }
+        let (low, high) = r.split_at(BLOCK_VARS);
+        let seeds = Self::evals(high)?;
+        let mut blocks: Vec<[E; BLOCK_LEN]> = Vec::new();
+        blocks.try_reserve_exact(seeds.len()).map_err(|_| {
+            AkitaError::InvalidInput(format!(
+                "{label} allocation failed for {table_len} elements"
+            ))
+        })?;
+        seeds
+            .par_iter()
+            .with_min_len(TASK_MIN_BLOCKS)
+            .map(|&seed| {
+                let mut block = [E::zero(); BLOCK_LEN];
+                Self::fill_serial_with_final_map(&mut block, low, seed, map);
+                block
+            })
+            .collect_into_vec(&mut blocks);
+        let evals = blocks.into_flattened();
+        debug_assert_eq!(evals.len(), table_len);
+        Ok(evals)
     }
 
     #[cfg(feature = "parallel")]
@@ -660,6 +710,33 @@ mod tests {
             let serial = EqPolynomial::evals_serial(&r, None).unwrap();
             let parallel = EqPolynomial::evals_parallel(&r, None).unwrap();
             assert_eq!(serial, parallel, "n={n}");
+        }
+    }
+
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn mapped_blocks_match_parallel_table_then_map() {
+        let mut rng = StdRng::seed_from_u64(0xA11C_E5AC);
+        let map = |value: F| value.square() + F::from_u64(17);
+        // Tables of at most one block, both sides of one round task of
+        // blocks, and the sizes that the mapped builder sends here.
+        for n in [0, 1, 2, 3, 8, 9, 10, 11, 12, 13, 17, 18] {
+            let point: Vec<F> = (0..n).map(|_| F::random(&mut rng)).collect();
+            let expected = EqPolynomial::evals_parallel(&point, None)
+                .unwrap()
+                .into_iter()
+                .map(map)
+                .collect::<Vec<_>>();
+            for threads in [1, 3, 8] {
+                let pool = rayon::ThreadPoolBuilder::new()
+                    .num_threads(threads)
+                    .build()
+                    .unwrap();
+                let actual = pool
+                    .install(|| EqPolynomial::evals_mapped_parallel_blocks(&point, &map))
+                    .unwrap();
+                assert_eq!(actual, expected, "n={n}, threads={threads}");
+            }
         }
     }
 

@@ -3,8 +3,9 @@
 use akita_error::AkitaError;
 use akita_params::sis::{
     num_digits_inner, num_digits_open, rounded_up_collision_inf_norm, rounded_up_role_a_inf_norm,
-    InnerCommitMatrixParams, InnerCommitSecurityRoute, OpenCommitMatrixParams,
-    OuterCommitMatrixParams, SisMatrixRole, SisTableKey,
+    small_modulus_outer_depth, InnerCommitMatrixParams, InnerCommitModulus,
+    InnerCommitSecurityRoute, OpenCommitMatrixParams, OuterCommitMatrixParams, SisMatrixRole,
+    SisTableKey,
 };
 #[cfg(test)]
 use akita_params::TerminalResponseShape;
@@ -94,7 +95,11 @@ fn audit_inner_matrix(
 ) -> Result<(), AkitaError> {
     matrix.validate()?;
     match matrix.security_route() {
-        InnerCommitSecurityRoute::Linf(key) => {
+        // A small-modulus route carries a key of the field's table for its
+        // bound bucket; the key is audited against the catalog policy like a
+        // field route's. Its rank cell is audited by `matrix.validate()`.
+        InnerCommitSecurityRoute::Linf(key)
+        | InnerCommitSecurityRoute::LinfSmallModulus { key, .. } => {
             audit_sis_key(label, key, SisMatrixRole::Inner, policy)
         }
         InnerCommitSecurityRoute::L2 { table_key, .. } => {
@@ -257,10 +262,25 @@ fn audit_committed_params(
     audit_outer_matrix(label, &params.outer().matrix, policy)?;
     audit_open_matrix(label, &params.open().matrix, policy)?;
 
-    let expected_outer_digits = num_digits_open(DecompositionParams {
-        log_basis: params.outer().digits.log_basis,
-        ..policy.decomposition
-    });
+    // The image of a field group is a field element. The image of a
+    // small-modulus group is a centered residue of its prime; such a group is
+    // admitted at the root only, and its outer depth follows from the prime
+    // and the outer basis.
+    let expected_outer_digits = match params.inner().matrix.commit_modulus() {
+        InnerCommitModulus::Field => num_digits_open(DecompositionParams {
+            log_basis: params.outer().digits.log_basis,
+            ..policy.decomposition
+        }),
+        InnerCommitModulus::SmallPrime(prime) => {
+            if fold_level != 0 {
+                return Err(invalid(
+                    label,
+                    "a small-modulus inner matrix is admitted at the root only",
+                ));
+            }
+            small_modulus_outer_depth(prime, params.outer().digits.log_basis)
+        }
+    };
     let expected_open_digits = num_digits_open(DecompositionParams {
         log_basis: params.open().digits.log_basis,
         ..policy.decomposition
@@ -314,7 +334,8 @@ fn audit_committed_params(
     }
 
     match params.inner().matrix.security_route() {
-        InnerCommitSecurityRoute::Linf(key) => audit_bound(
+        InnerCommitSecurityRoute::Linf(key)
+        | InnerCommitSecurityRoute::LinfSmallModulus { key, .. } => audit_bound(
             label,
             key.coeff_linf_bound,
             rounded_up_role_a_inf_norm(
@@ -595,6 +616,7 @@ pub(crate) fn audit_resolved_schedule(
                     && !matches!(
                         params.inner().matrix.security_route(),
                         InnerCommitSecurityRoute::Linf(_)
+                            | InnerCommitSecurityRoute::LinfSmallModulus { .. }
                     )
                 {
                     return Err(invalid(&label, "root cannot use an L2 A security route"));
@@ -725,7 +747,8 @@ mod tests {
                 norm_proof_shape,
                 ..
             } => (table_key, norm_proof_shape),
-            InnerCommitSecurityRoute::Linf(_) => panic!("expected L2 terminal"),
+            InnerCommitSecurityRoute::Linf(_)
+            | InnerCommitSecurityRoute::LinfSmallModulus { .. } => panic!("expected L2 terminal"),
         };
         terminal.inner.matrix = InnerCommitMatrixParams::try_new_l2_with_min_rank(
             table_key,

@@ -70,6 +70,27 @@ measured AMD Zen 4 host, whose 512-bit units are double-pumped, the 512-bit
 transforms were slower than AVX2 up to `D256` and at most 2% faster at `D1024`,
 and single-threaded proving did not get faster, so they are not the default.
 
+The decompose-fold kernels of the opening (the sparse products into `i32`,
+the windowed accumulation and the shifted accumulation with its fused decode)
+are selected separately. A build that enables AVX2 at compile time keeps the
+kernels its flags select: 16 `i16` lanes per gather, or 32 when the build also
+enables `avx512bw`. Every other x86-64 build selects them once per process, at
+the first fold, with `AKITA_DECOMPOSE_FOLD`:
+
+| Value | Kernels |
+|---|---|
+| unset | `avx2` when the CPU reports AVX2 and `AKITA_SCALAR_NTT` is not `1`, else `portable` |
+| `portable` | the per-term kernels of a build without AVX2 |
+| `avx2` | 16 lanes per gather; refused when the CPU lacks AVX2 |
+| `avx512` | 32 lanes per gather; refused when the CPU lacks AVX2, `avx512f` or `avx512bw` |
+
+Any other value, a level the CPU lacks, and a vector level together with
+`AKITA_SCALAR_NTT=1` are refused: the process panics at its first fold with the
+variable, the value and the reason, and nothing falls back silently. The
+variable is not read by a build that enables AVX2 at compile time, and
+`AKITA_AVX512_NTT` does not change the fold's level. Every level produces the
+same folded integers, so the choice does not change a proof byte.
+
 The second path is AVX-512IFMA. It is used for exact signed NTT caches,
 including selected dense q128 commitments whose digits fit in `i8`. The
 selector enables it only when all of the following hold:

@@ -14,7 +14,7 @@ pub use decompose_fold_partitioned::balanced_ring_decompose_fold_partitioned;
 pub(crate) use decompose_fold_partitioned::{
     element_partitioned_decompose_fold, NarrowKernel, WidePlan,
 };
-pub(crate) use shifted_accum::ShiftScratch;
+pub(crate) use shifted_accum::{shifted_mul_acc_fused_i8, ShiftScratch, ShiftedChallenge};
 pub(crate) use windowed_accum::I8DigitSpan;
 
 #[cfg(target_arch = "aarch64")]
@@ -25,7 +25,7 @@ use akita_error::AkitaError;
 use akita_types::SubfieldMultiplierOpeningPoint;
 use jolt_field::{CanonicalEncoding, Field};
 
-#[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
+#[cfg(target_arch = "x86_64")]
 use crate::kernels::avx_decompose_fold as decompose_fold_avx;
 
 /// Final basis facts shared by live decomposition and cached digit folds.
@@ -249,7 +249,7 @@ pub(crate) fn sparse_mul_acc<const D: usize>(
     let challenge = challenge.challenge;
     #[cfg(any(
         target_arch = "aarch64",
-        all(target_arch = "x86_64", target_feature = "avx2")
+        all(target_arch = "x86_64", target_feature = "sse2")
     ))]
     {
         if use_simd_decompose_fold()
@@ -268,7 +268,7 @@ pub(crate) fn sparse_mul_acc<const D: usize>(
                     &challenge.coeffs,
                 );
             }
-            #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
+            #[cfg(target_arch = "x86_64")]
             unsafe {
                 decompose_fold_avx::sparse_mul_acc_avx(
                     digit_plane.as_ptr(),
@@ -296,7 +296,7 @@ pub(crate) fn sparse_mul_acc_pm1<const D: usize>(
         .all(|&position| position < D as u32));
     #[cfg(any(
         target_arch = "aarch64",
-        all(target_arch = "x86_64", target_feature = "avx2")
+        all(target_arch = "x86_64", target_feature = "sse2")
     ))]
     if use_simd_decompose_fold() {
         #[cfg(target_arch = "aarch64")]
@@ -309,7 +309,7 @@ pub(crate) fn sparse_mul_acc_pm1<const D: usize>(
                 negative,
             );
         }
-        #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
+        #[cfg(target_arch = "x86_64")]
         unsafe {
             decompose_fold_avx::sparse_mul_acc_pm1_avx(
                 digit_plane.as_ptr(),
@@ -339,7 +339,7 @@ pub(crate) fn sparse_mul_acc_i16<const D: usize>(
     let challenge = challenge.challenge;
     #[cfg(any(
         target_arch = "aarch64",
-        all(target_arch = "x86_64", target_feature = "avx2")
+        all(target_arch = "x86_64", target_feature = "sse2")
     ))]
     {
         if use_simd_decompose_fold()
@@ -358,7 +358,7 @@ pub(crate) fn sparse_mul_acc_i16<const D: usize>(
                     &challenge.coeffs,
                 );
             }
-            #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
+            #[cfg(target_arch = "x86_64")]
             unsafe {
                 decompose_fold_avx::sparse_mul_acc_i16_avx(
                     digit_plane.as_ptr(),
@@ -386,7 +386,7 @@ pub(crate) fn sparse_mul_acc_i16_pm1<const D: usize>(
         .all(|&position| position < D as u32));
     #[cfg(any(
         target_arch = "aarch64",
-        all(target_arch = "x86_64", target_feature = "avx2")
+        all(target_arch = "x86_64", target_feature = "sse2")
     ))]
     if use_simd_decompose_fold() {
         #[cfg(target_arch = "aarch64")]
@@ -399,7 +399,7 @@ pub(crate) fn sparse_mul_acc_i16_pm1<const D: usize>(
                 negative,
             );
         }
-        #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
+        #[cfg(target_arch = "x86_64")]
         unsafe {
             decompose_fold_avx::sparse_mul_acc_i16_pm1_avx(
                 digit_plane.as_ptr(),
@@ -497,6 +497,16 @@ where
     }
     Ok((eval, folded))
 }
+
+// An x86-64 build that does not enable AVX2 at compile time selects the
+// decompose-fold kernels at run time (`AKITA_DECOMPOSE_FOLD`, see the module).
+#[cfg(all(target_arch = "x86_64", not(target_feature = "avx2")))]
+mod fold_x86;
+#[cfg(all(target_arch = "x86_64", not(target_feature = "avx2")))]
+use fold_x86::use_simd_decompose_fold;
+
+#[cfg(all(test, target_arch = "x86_64", not(target_feature = "avx2")))]
+mod dispatch_tests;
 
 #[cfg(test)]
 mod fold_tests;

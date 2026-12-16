@@ -40,6 +40,7 @@ impl WitnessLayout {
         }
         let relation_geometry =
             RelationWitnessGeometry::for_level(lp, opening_batch, extension_degree)?;
+        super::refuse_integer_quotients_at_other_chunk_count(lp, &relation_geometry, num_chunks)?;
         let relation_group_order = opening_batch.root_group_order()?;
         let group_index = *relation_group_order.first().ok_or_else(|| {
             AkitaError::InvalidSetup("scalar witness relation group is missing".into())

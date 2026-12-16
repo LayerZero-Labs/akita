@@ -14,6 +14,7 @@ use akita_error::AkitaError;
 
 use super::ajtai_key::{SisModulusProfileId, SisSecurityPolicyId, SisTableKey};
 use super::l2_table::SisL2TableKey;
+use super::small_modulus::SmallCommitPrime;
 use crate::descriptor_bytes::push_usize;
 
 /// Checked block and upper-triangular limb-pair layout for a LimbGram proof.
@@ -160,13 +161,27 @@ pub enum InnerCommitSecurityRoute {
         response_l2_sq_cap: u128,
         norm_proof_shape: PhysicalL2NormProofShape,
     },
+    /// Coefficient-L-infinity sizing and digit-range proof for a matrix taken
+    /// modulo a small prime.
+    ///
+    /// This variant is the last one, so the serialized form of the other two
+    /// is unchanged.
+    LinfSmallModulus {
+        /// Bound bucket, ring dimension, policy and digest. Its
+        /// `modulus_profile` stays the profile of the field the relation is
+        /// stated over, not of the commitment modulus.
+        key: SisTableKey,
+        /// The commitment modulus of this group's inner matrix.
+        prime: SmallCommitPrime,
+    },
 }
 
 impl InnerCommitSecurityRoute {
+    /// Modulus profile of the field the relation is stated over.
     #[must_use]
     pub const fn modulus_profile(self) -> SisModulusProfileId {
         match self {
-            Self::Linf(key) => key.modulus_profile,
+            Self::Linf(key) | Self::LinfSmallModulus { key, .. } => key.modulus_profile,
             Self::L2 { table_key, .. } => table_key.modulus_profile,
         }
     }
@@ -174,7 +189,7 @@ impl InnerCommitSecurityRoute {
     #[must_use]
     pub const fn policy(self) -> SisSecurityPolicyId {
         match self {
-            Self::Linf(key) => key.policy,
+            Self::Linf(key) | Self::LinfSmallModulus { key, .. } => key.policy,
             Self::L2 { table_key, .. } => table_key.policy,
         }
     }
@@ -182,7 +197,7 @@ impl InnerCommitSecurityRoute {
     #[must_use]
     pub const fn ring_dimension(self) -> u32 {
         match self {
-            Self::Linf(key) => key.ring_dimension,
+            Self::Linf(key) | Self::LinfSmallModulus { key, .. } => key.ring_dimension,
             Self::L2 { table_key, .. } => table_key.ring_dimension,
         }
     }

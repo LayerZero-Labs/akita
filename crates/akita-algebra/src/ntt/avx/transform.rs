@@ -65,7 +65,7 @@ trait Width: PrimeWidth {
     /// Last four (or, with `FIVE`, five) forward stages, 32 values at a time,
     /// from the last pass's `[0, 2p)` sums and `(-p, p)` products to canonical
     /// `[0, p)`.
-    unsafe fn forward_tail<const D: usize, const FIVE: bool>(
+    unsafe fn forward_tail<const D: usize, const FIVE: bool, const LAZY_512: bool>(
         a: *mut Self,
         fwd: Table<Self>,
         p: Self,
@@ -88,7 +88,7 @@ trait Width: PrimeWidth {
 /// `SIGNED` inputs lie in `(-p, p)`; otherwise inputs lie in `[0, 2p)`.
 #[inline(always)]
 #[allow(clippy::too_many_arguments)]
-unsafe fn forward_radix4<V: Lanes, const SIGNED: bool>(
+unsafe fn forward_radix4<V: Lanes, const SIGNED: bool, const LAZY_512: bool>(
     a: *mut V::Elem,
     start: usize,
     len: usize,
@@ -110,15 +110,24 @@ unsafe fn forward_radix4<V: Lanes, const SIGNED: bool>(
         ];
         let e0 = outer0.mul(q[0].sub(q[2]), m);
         let e1 = outer1.mul(q[1].sub(q[3]), m);
-        let (x, y) = if SIGNED {
-            (m.fold(q[0].add(q[2])), m.fold(q[1].add(q[3])))
+        if LAZY_512 {
+            let x = q[0].add(q[2]);
+            let y = q[1].add(q[3]);
+            x.add(y).store(a.add(index[0]));
+            inner.mul(x.sub(y), m).store(a.add(index[1]));
+            e0.add(e1).store(a.add(index[2]));
+            inner.mul(e0.sub(e1), m).store(a.add(index[3]));
         } else {
-            (m.reduce_4p(q[0].add(q[2])), m.reduce_4p(q[1].add(q[3])))
-        };
-        m.reduce_4p(x.add(y)).store(a.add(index[0]));
-        inner.mul(x.sub(y), m).store(a.add(index[1]));
-        m.fold(e0.add(e1)).store(a.add(index[2]));
-        inner.mul(e0.sub(e1), m).store(a.add(index[3]));
+            let (x, y) = if SIGNED {
+                (m.fold(q[0].add(q[2])), m.fold(q[1].add(q[3])))
+            } else {
+                (m.reduce_4p(q[0].add(q[2])), m.reduce_4p(q[1].add(q[3])))
+            };
+            m.reduce_4p(x.add(y)).store(a.add(index[0]));
+            inner.mul(x.sub(y), m).store(a.add(index[1]));
+            m.fold(e0.add(e1)).store(a.add(index[2]));
+            inner.mul(e0.sub(e1), m).store(a.add(index[3]));
+        }
     }
 }
 
@@ -130,7 +139,7 @@ unsafe fn forward_radix4<V: Lanes, const SIGNED: bool>(
 /// of the previous pass, which alternate between `[0, 2p)` sums and `(-p, p)`
 /// products every `2 len` values.
 #[inline(always)]
-unsafe fn forward_pass<V: Lanes, const D: usize, const FIRST: bool>(
+unsafe fn forward_pass<V: Lanes, const D: usize, const FIRST: bool, const LAZY_512: bool>(
     a: *mut V::Elem,
     len: usize,
     fwd: Table<V::Elem>,
@@ -147,12 +156,14 @@ unsafe fn forward_pass<V: Lanes, const D: usize, const FIRST: bool>(
             let outer1 = fwd.load::<V>(len - 1 + half + j);
             let inner = fwd.load::<V>(half - 1 + j);
             if FIRST {
-                forward_radix4::<V, true>(a, j, len, &load, outer0, outer1, inner, m);
+                forward_radix4::<V, true, LAZY_512>(a, j, len, &load, outer0, outer1, inner, m);
             } else {
                 let mut start = j;
                 while start < D {
-                    forward_radix4::<V, false>(a, start, len, &load, outer0, outer1, inner, m);
-                    forward_radix4::<V, true>(
+                    forward_radix4::<V, false, LAZY_512>(
+                        a, start, len, &load, outer0, outer1, inner, m,
+                    );
+                    forward_radix4::<V, true, LAZY_512>(
                         a,
                         start + 2 * len,
                         len,
@@ -235,7 +246,11 @@ unsafe fn load_broadcast4(table: Table<i32>, index: usize) -> I32Multiplier<__m2
 
 impl Width for i32 {
     #[inline(always)]
-    unsafe fn forward_tail<const D: usize, const FIVE: bool>(a: *mut i32, fwd: Table<i32>, p: i32) {
+    unsafe fn forward_tail<const D: usize, const FIVE: bool, const LAZY_512: bool>(
+        a: *mut i32,
+        fwd: Table<i32>,
+        p: i32,
+    ) {
         // SAFETY: `D >= 64`, so the stage-16 twiddles at 15..31 exist, and
         // every block of 32 values is in bounds.
         unsafe {
@@ -247,10 +262,14 @@ impl Width for i32 {
                 __m256i::splat(*fwd.values.add(2)),
                 __m256i::splat(*fwd.quotients.add(2)),
             );
+            let mont_one =
+                I32Multiplier::new(__m256i::splat(*fwd.values), __m256i::splat(*fwd.quotients));
             // The last pass leaves `[0, 2p)` sums and `(-p, p)` products in
             // alternating quarters: 32 values each for `FIVE`, else 16. Every
             // stage below keeps that pairing, so each sum reduces with the
-            // offset of its lane.
+            // offset of its lane. With `LAZY_512`, sums stay unreduced through
+            // stages 16, 8, and 4 (bounded by `128(p - 1) <= i32::MAX`) and
+            // restore `[0, 2p)` via `mont_one.mul(u + v, m) + p` at stage 4.
             let (unsigned, signed) = m.sum_offsets();
             let lower_unsigned = swap_halves(unsigned, signed).0;
             let mut base = 0;
@@ -263,16 +282,42 @@ impl Width for i32 {
                         __m256i::load(p.add(16)),
                         __m256i::load(p.add(24)),
                     ];
-                    if FIVE {
-                        (y[0], y[2]) = dif(y[0], y[2], t16[0], offset16, m);
-                        (y[1], y[3]) = dif(y[1], y[3], t16[1], offset16, m);
-                    }
-                    (y[0], y[1]) = dif(y[0], y[1], t8, unsigned, m);
-                    (y[2], y[3]) = dif(y[2], y[3], t8, signed, m);
-                    for k in [0, 2] {
-                        let (u, v) = swap_halves(y[k], y[k + 1]);
-                        let (u, v) = dif(u, v, t4, lower_unsigned, m);
-                        (y[k], y[k + 1]) = swap_halves(u, v);
+                    if LAZY_512 {
+                        if FIVE {
+                            let s0 = y[0].add(y[2]);
+                            let d0 = t16[0].mul(y[0].sub(y[2]), m);
+                            let s1 = y[1].add(y[3]);
+                            let d1 = t16[1].mul(y[1].sub(y[3]), m);
+                            y = [s0, s1, d0, d1];
+                        }
+                        let s0 = y[0].add(y[1]);
+                        let d0 = t8.mul(y[0].sub(y[1]), m);
+                        y[0] = s0;
+                        y[1] = d0;
+                        (y[2], y[3]) = dif(y[2], y[3], t8, signed, m);
+                        {
+                            let (u, v) = swap_halves(y[0], y[1]);
+                            let u_red = mont_one.mul(u.add(v), m).add(m.p);
+                            let v_red = t4.mul(u.sub(v), m);
+                            (y[0], y[1]) = swap_halves(u_red, v_red);
+                        }
+                        {
+                            let (u, v) = swap_halves(y[2], y[3]);
+                            let (u, v) = dif(u, v, t4, lower_unsigned, m);
+                            (y[2], y[3]) = swap_halves(u, v);
+                        }
+                    } else {
+                        if FIVE {
+                            (y[0], y[2]) = dif(y[0], y[2], t16[0], offset16, m);
+                            (y[1], y[3]) = dif(y[1], y[3], t16[1], offset16, m);
+                        }
+                        (y[0], y[1]) = dif(y[0], y[1], t8, unsigned, m);
+                        (y[2], y[3]) = dif(y[2], y[3], t8, signed, m);
+                        for k in [0, 2] {
+                            let (u, v) = swap_halves(y[k], y[k + 1]);
+                            let (u, v) = dif(u, v, t4, lower_unsigned, m);
+                            (y[k], y[k + 1]) = swap_halves(u, v);
+                        }
                     }
 
                     // Each lane position now holds one 4-point group `r0..r3`
@@ -435,7 +480,12 @@ unsafe fn load_repeated(table: Table<i16>, index: usize, len: usize) -> I16Multi
 /// [`swap_words`] the even and odd values.
 impl Width for i16 {
     #[inline(always)]
-    unsafe fn forward_tail<const D: usize, const FIVE: bool>(a: *mut i16, fwd: Table<i16>, p: i16) {
+    unsafe fn forward_tail<const D: usize, const FIVE: bool, const LAZY_512: bool>(
+        a: *mut i16,
+        fwd: Table<i16>,
+        p: i16,
+    ) {
+        debug_assert!(!LAZY_512);
         // SAFETY: `D >= 64`, so the stage-16 twiddles at 15..31 exist, and
         // every block of 32 values is in bounds.
         unsafe {
@@ -589,12 +639,29 @@ unsafe fn forward<V: Lanes, const D: usize>(
     unsafe {
         let m = Modulus::<V>::splat(prime.p);
         let fwd = Table::new(&tw.fwd_twiddles, &tw.quotients.fwd);
-        forward_pass::<V, D, true>(a, D / 2, fwd, m, load_first);
+        forward_pass::<V, D, true, false>(a, D / 2, fwd, m, load_first);
+        forward_after_first_pass::<V, D, false>(a, prime.p, fwd, m);
+    }
+}
+
+/// Forward passes after the initial radix-4 pass (`len = D / 8` down through
+/// the register-resident tail).
+#[inline(always)]
+unsafe fn forward_after_first_pass<V: Lanes, const D: usize, const LAZY_512: bool>(
+    a: *mut V::Elem,
+    p: V::Elem,
+    fwd: Table<V::Elem>,
+    m: Modulus<V>,
+) where
+    V::Elem: Width,
+{
+    // SAFETY: inherited from `forward` / `forward_bits`; `D >= 64` power of two.
+    unsafe {
         let five = D.trailing_zeros() % 2 == 1;
         let tail_len = if five { 16 } else { 8 };
         let mut len = D / 8;
         while len > tail_len {
-            forward_pass::<V, D, false>(
+            forward_pass::<V, D, false, LAZY_512>(
                 a,
                 len,
                 fwd,
@@ -605,9 +672,9 @@ unsafe fn forward<V: Lanes, const D: usize>(
             len /= 4;
         }
         if five {
-            <V::Elem as Width>::forward_tail::<D, true>(a, fwd, prime.p);
+            <V::Elem as Width>::forward_tail::<D, true, LAZY_512>(a, fwd, p);
         } else {
-            <V::Elem as Width>::forward_tail::<D, false>(a, fwd, prime.p);
+            <V::Elem as Width>::forward_tail::<D, false, LAZY_512>(a, fwd, p);
         }
     }
 }
@@ -670,6 +737,143 @@ unsafe fn forward_negacyclic<V: Lanes, const D: usize>(
             #[inline(always)]
             |i| psi.load::<V>(i).mul(V::load(a.add(i)), m),
         )
+    }
+}
+
+/// Table-driven first radix-4 pass (stages `D/2` and `D/4`) for `{0, 1}`
+/// inputs: uses four precomputed canonical `[0, p)` tables and masked loads
+/// with zero Montgomery multiplies.
+///
+/// Output ranges match [`forward_radix4`]: quarters 0 and 2 lie in `[0, 2p)`
+/// (sum of four `[0, p)` values reduced by one `reduce_4p`), and quarters 1
+/// and 3 lie in `(-p, p)` (difference of two `[0, p)` canonical sums).
+#[inline(always)]
+unsafe fn forward_bits_with_mask<V: Lanes, const D: usize>(
+    a: &mut [MontCoeff<V::Elem>; D],
+    prime: NttPrime<V::Elem>,
+    tw: &NttTwiddles<V::Elem, D>,
+    load_mask: impl Fn(usize) -> V::BitMask,
+) where
+    V::Elem: Width,
+{
+    if core::mem::size_of::<V::Elem>() == 4
+        && D == 512
+        && prime.p.to_i64() <= i64::from(i32::MAX / 128)
+    {
+        // SAFETY: forwarded from caller; guard proves `V::Elem` is `i32`, `D == 512`,
+        // and `128 * (p - 1) <= i32::MAX` so deferred sums never overflow `i32`.
+        unsafe {
+            forward_bits_with_mask_impl::<V, D, true>(a, prime, tw, load_mask);
+        }
+    } else {
+        // SAFETY: forwarded from caller.
+        unsafe {
+            forward_bits_with_mask_impl::<V, D, false>(a, prime, tw, load_mask);
+        }
+    }
+}
+
+#[inline(always)]
+unsafe fn forward_bits_with_mask_impl<V: Lanes, const D: usize, const LAZY_512: bool>(
+    a: &mut [MontCoeff<V::Elem>; D],
+    prime: NttPrime<V::Elem>,
+    tw: &NttTwiddles<V::Elem, D>,
+    load_mask: impl Fn(usize) -> V::BitMask,
+) where
+    V::Elem: Width,
+{
+    debug_assert!(D >= 64 && D.is_power_of_two());
+    let a = a.as_mut_ptr().cast::<V::Elem>();
+    let bp = tw.quotients.bit_psi.as_ptr();
+    let ip = tw.quotients.bit_inner_psi.as_ptr();
+    let op = tw.quotients.bit_outer_psi.as_ptr();
+    let iop = tw.quotients.bit_inner_outer_psi.as_ptr();
+    let len = D / 2;
+    let half = D / 4;
+    // SAFETY: inherited from the caller; `D >= 64`, `half >= V::LANES`, all
+    // tables hold `D` entries.
+    unsafe {
+        let m = Modulus::<V>::splat(prime.p);
+        let fwd = Table::new(&tw.fwd_twiddles, &tw.quotients.fwd);
+        let mut j = 0;
+        while j < half {
+            let i0 = j;
+            let i1 = j + half;
+            let i2 = j + len;
+            let i3 = j + len + half;
+
+            let m0 = load_mask(i0);
+            let m1 = load_mask(i1);
+            let m2 = load_mask(i2);
+            let m3 = load_mask(i3);
+
+            // Quarter 0: (b0*psi0 + b2*psi2) + (b1*psi1 + b3*psi3).
+            let q0_x = V::load_masked(bp.add(i0), m0).add(V::load_masked(bp.add(i2), m2));
+            let q0_y = V::load_masked(bp.add(i1), m1).add(V::load_masked(bp.add(i3), m3));
+            let q0 = q0_x.add(q0_y);
+            if LAZY_512 { q0 } else { m.reduce_4p(q0) }.store(a.add(i0));
+
+            // Quarter 1: (b0*ip0 + b2*ip2) - (b1*ip1 + b3*ip3).
+            let q1_u = V::load_masked(ip.add(i0), m0).add(V::load_masked(ip.add(i2), m2));
+            let q1_v = V::load_masked(ip.add(i1), m1).add(V::load_masked(ip.add(i3), m3));
+            if LAZY_512 {
+                q1_u.sub(q1_v).store(a.add(i1));
+            } else {
+                m.canonical(q1_u).sub(m.canonical(q1_v)).store(a.add(i1));
+            }
+
+            // Quarter 2: (b0*op0 + b2*(-op2)) + (b1*op1 + b3*(-op3)).
+            let q2_x = V::load_masked(op.add(i0), m0).add(V::load_masked(op.add(i2), m2));
+            let q2_y = V::load_masked(op.add(i1), m1).add(V::load_masked(op.add(i3), m3));
+            let q2 = q2_x.add(q2_y);
+            if LAZY_512 { q2 } else { m.reduce_4p(q2) }.store(a.add(i2));
+
+            // Quarter 3: (b0*iop0 + b3*iop3) - (b1*iop1 + b2*iop2).
+            let q3_u = V::load_masked(iop.add(i0), m0).add(V::load_masked(iop.add(i3), m3));
+            let q3_v = V::load_masked(iop.add(i1), m1).add(V::load_masked(iop.add(i2), m2));
+            if LAZY_512 {
+                q3_u.sub(q3_v).store(a.add(i3));
+            } else {
+                m.canonical(q3_u).sub(m.canonical(q3_v)).store(a.add(i3));
+            }
+
+            j += V::LANES;
+        }
+        forward_after_first_pass::<V, D, LAZY_512>(a, prime.p, fwd, m);
+    }
+}
+
+#[inline(always)]
+unsafe fn forward_bits<V: Lanes, const D: usize>(
+    a: &mut [MontCoeff<V::Elem>; D],
+    bits: &[i8; D],
+    prime: NttPrime<V::Elem>,
+    tw: &NttTwiddles<V::Elem, D>,
+) where
+    V::Elem: Width,
+{
+    let bits = bits.as_ptr();
+    // SAFETY: inherited from the caller; `bits` has `D` `{0, 1}` entries.
+    unsafe {
+        forward_bits_with_mask::<V, D>(a, prime, tw, |idx| V::load_bit_mask(bits.add(idx)));
+    }
+}
+
+#[inline(always)]
+unsafe fn forward_bits_u64<V: Lanes, const D: usize>(
+    a: &mut [MontCoeff<V::Elem>; D],
+    words: &[u64],
+    prime: NttPrime<V::Elem>,
+    tw: &NttTwiddles<V::Elem, D>,
+) where
+    V::Elem: Width,
+{
+    debug_assert_eq!(words.len(), D / 64);
+    let words = words.as_ptr();
+    // SAFETY: inherited from the caller; `words` holds `D / 64` words and `idx`
+    // is a multiple of `V::LANES` strictly below `D`.
+    unsafe {
+        forward_bits_with_mask::<V, D>(a, prime, tw, |idx| V::load_bit_mask_u64(words, idx));
     }
 }
 
@@ -880,6 +1084,14 @@ x86_transforms! {
     /// twist enters Montgomery form and twists in one product.
     forward_digits, (digits: &[i8; D]) =>
         forward_ntt_i8_i32, forward_ntt_i8_i32_avx512, forward_ntt_i8_i16;
+    /// `{0, 1}` bit conversion and forward negacyclic NTT via masked loads of
+    /// `psi^i R` in `(-p, p)` (zero input multiplies).
+    forward_bits, (bits: &[i8; D]) =>
+        forward_ntt_bits_i32, forward_ntt_bits_i32_avx512, forward_ntt_bits_i16;
+    /// Packed-bit (`D / 64` little-endian `u64` words) conversion and forward
+    /// negacyclic NTT via masked loads (zero byte unpacking, zero input multiplies).
+    forward_bits_u64, (words: &[u64]) =>
+        forward_ntt_bits_u64_i32, forward_ntt_bits_u64_i32_avx512, forward_ntt_bits_u64_i16;
     /// Centered-i16 conversion and forward negacyclic NTT, through the same
     /// `psi^i R^2` product as the signed-digit entry.
     forward_centered_i16, (coefficients: &[i16; D]) =>

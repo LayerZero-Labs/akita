@@ -3,6 +3,7 @@
 use akita_error::AkitaError;
 use std::iter::repeat_n;
 
+use crate::layout::integer_quotient::IntegerQuotientRows;
 use crate::layout::opening_layout::OpeningClaimsLayout;
 use crate::layout::relation_layout::{
     RelationCompressionLayout, RelationGroupRows, RelationRhsLayout, RelationRowFamily,
@@ -82,6 +83,7 @@ impl RelationRhsLayout {
                     physical_b_rows: physical_b_rows_per_group,
                     outer_slice_count,
                     group_index,
+                    integer_quotient: None,
                 })
                 .collect(),
             compression: None,
@@ -240,6 +242,39 @@ impl RelationRhsLayout {
     }
 }
 
+/// Integer quotient rows of one group of a level, or `None` for a group whose
+/// inner matrix is over the field.
+///
+/// The number of inner images a row sums is taken as the larger of the
+/// group's stored arity and the arity the opening batch carries, so the bound
+/// covers both when a caller passes a placeholder batch.
+///
+/// # Errors
+///
+/// As [`IntegerQuotientRows::for_group`]; in particular a small-modulus group
+/// whose inner rows could wrap the field is refused here, for every group of
+/// every level.
+fn group_integer_quotient(
+    lp: &CommittedGroupParams,
+    group: &crate::GroupOpenPhaseParams,
+    opening_batch: &OpeningClaimsLayout,
+    group_index: usize,
+) -> Result<Option<IntegerQuotientRows>, AkitaError> {
+    if group
+        .inner_commit_matrix_params()
+        .commit_modulus()
+        .small_prime()
+        .is_none()
+    {
+        return Ok(None);
+    }
+    let num_polynomials = opening_batch
+        .group_layout(group_index)?
+        .num_polynomials()
+        .max(group.profile.group.num_polynomials());
+    IntegerQuotientRows::for_group(group, num_polynomials, lp.witness_chunk.num_chunks)
+}
+
 /// Single source of truth for the relation rhs row layout at one level.
 ///
 /// # Errors
@@ -266,18 +301,27 @@ fn build_relation_rhs_layout(
         // fixture whose geometry has not been through validate_root_geometry.
         let opening_geometry =
             opening_row_geometry(&lp.final_group(), lp.source_encoding, extension_degree)?;
+        let final_group = lp.final_group();
         let groups = group_indices
             .iter()
-            .map(|&group_index| RelationGroupRows {
-                group_index,
-                role_dims,
-                opening_geometry,
-                opening_method: lp.opening_method(),
-                n_a: lp.inner().matrix.output_rank(),
-                physical_b_rows: lp.outer().matrix.output_rank(),
-                outer_slice_count: lp.outer_slice_count(),
+            .map(|&group_index| {
+                Ok(RelationGroupRows {
+                    group_index,
+                    role_dims,
+                    opening_geometry,
+                    opening_method: lp.opening_method(),
+                    n_a: lp.inner().matrix.output_rank(),
+                    physical_b_rows: lp.outer().matrix.output_rank(),
+                    outer_slice_count: lp.outer_slice_count(),
+                    integer_quotient: group_integer_quotient(
+                        lp,
+                        &final_group,
+                        opening_batch,
+                        group_index,
+                    )?,
+                })
             })
-            .collect::<Vec<_>>();
+            .collect::<Result<Vec<_>, AkitaError>>()?;
         let compression = if let Some(opening_plan) = opening_plan {
             let group_plan = lp.own_group().profile.outer_compression_plan()?;
             Some(RelationCompressionLayout {
@@ -317,6 +361,12 @@ fn build_relation_rhs_layout(
         n_a: lp.inner().matrix.output_rank(),
         physical_b_rows: lp.outer().matrix.output_rank(),
         outer_slice_count: lp.outer_slice_count(),
+        integer_quotient: group_integer_quotient(
+            lp,
+            &lp.final_group(),
+            opening_batch,
+            final_group_index,
+        )?,
     });
     group_indices.push(final_group_index);
     if opening_plan.is_some() {
@@ -337,6 +387,7 @@ fn build_relation_rhs_layout(
             n_a: group.profile.inner.matrix.output_rank(),
             physical_b_rows: group.profile.outer.matrix.output_rank(),
             outer_slice_count: group.profile.outer_slice_count,
+            integer_quotient: group_integer_quotient(lp, group, opening_batch, group_index)?,
         });
         group_indices.push(group_index);
         if opening_plan.is_some() {

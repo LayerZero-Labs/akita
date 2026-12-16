@@ -412,9 +412,10 @@ impl AkitaDeserialize for SetupPrefixSlotId {
     }
 }
 
-pub(crate) fn active_setup_projection_geometry(
+fn active_setup_projection_geometry_with_policy(
     level_params: &CommittedGroupParams,
     opening_batch: &OpeningClaimsLayout,
+    exclude_small_modulus_a: bool,
 ) -> Result<SetupProjectionGeometry, AkitaError> {
     let final_group_index = level_params.validate_opening_batch(opening_batch)?;
 
@@ -440,10 +441,18 @@ pub(crate) fn active_setup_projection_geometry(
             )
         };
         group_role_dims.validate_role_projection()?;
-        let a_cols = group_params
-            .num_positions_per_block()
-            .checked_mul(group_params.num_digits_inner())
-            .ok_or_else(|| AkitaError::InvalidSetup("A setup width overflow".to_string()))?;
+        let a_cols = if exclude_small_modulus_a
+            && group_params.profile.small_modulus_matrix_key().is_some()
+        {
+            // A small-modulus group's inner matrix lives in its own
+            // `SmallModulusMatrix` and never reads the shared setup vector.
+            0
+        } else {
+            group_params
+                .num_positions_per_block()
+                .checked_mul(group_params.num_digits_inner())
+                .ok_or_else(|| AkitaError::InvalidSetup("A setup width overflow".to_string()))?
+        };
 
         let b_cols = group_params.b_col_len();
 
@@ -463,12 +472,32 @@ pub(crate) fn active_setup_projection_geometry(
     )
 }
 
+pub(crate) fn active_setup_projection_geometry(
+    level_params: &CommittedGroupParams,
+    opening_batch: &OpeningClaimsLayout,
+) -> Result<SetupProjectionGeometry, AkitaError> {
+    active_setup_projection_geometry_with_policy(level_params, opening_batch, false)
+}
+
 /// Active flat coefficient count under the canonical Stage 3 base projection.
 pub fn active_setup_field_len(
     level_params: &CommittedGroupParams,
     opening_batch: &OpeningClaimsLayout,
 ) -> Result<usize, AkitaError> {
     Ok(active_setup_projection_geometry(level_params, opening_batch)?.natural_field_len())
+}
+
+/// Shared-vector flat coefficient count read by a direct verifier scan of this
+/// level. Excludes small-modulus inner A matrices, which live in separate
+/// `SmallModulusMatrix` instances and never read the shared setup vector.
+pub(crate) fn verifier_active_setup_field_len(
+    level_params: &CommittedGroupParams,
+    opening_batch: &OpeningClaimsLayout,
+) -> Result<usize, AkitaError> {
+    Ok(
+        active_setup_projection_geometry_with_policy(level_params, opening_batch, true)?
+            .natural_field_len(),
+    )
 }
 
 /// Smallest power-of-two flat prefix length covering `natural_field_len`.

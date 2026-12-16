@@ -274,7 +274,8 @@ impl DigitRangePlan {
         route: InnerCommitSecurityRoute,
     ) -> Result<DigitRangeRouteShape, AkitaError> {
         let norm = match route {
-            InnerCommitSecurityRoute::Linf(_) => None,
+            InnerCommitSecurityRoute::Linf(_)
+            | InnerCommitSecurityRoute::LinfSmallModulus { .. } => None,
             InnerCommitSecurityRoute::L2 {
                 norm_proof_shape, ..
             } => {

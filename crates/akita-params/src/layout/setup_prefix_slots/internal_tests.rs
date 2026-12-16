@@ -245,3 +245,59 @@ fn setup_prefix_slot_identity_excludes_consuming_opening_plan() {
     assert_ne!(evaluation_trace_schedule, subring_packing_schedule);
     assert!(subring_packing.validate().is_ok());
 }
+
+#[test]
+fn verifier_active_setup_field_len_excludes_small_modulus_inner_matrix_and_preserves_shared_len() {
+    let mut lp = CommittedGroupParams::params_only(
+        SisModulusProfileId::Q128OffsetA7F7,
+        64,
+        8,
+        4,
+        1,
+        2,
+        FoldChallengeDistribution::pm1_only(3),
+    )
+    .with_decomp(64, 128, 1, 1, 1)
+    .expect("level params");
+    let opening_batch = OpeningClaimsLayout::new(13, 1).expect("opening batch");
+
+    let field_geometry =
+        active_setup_projection_geometry(&lp, &opening_batch).expect("field projection");
+    let a_rings = lp.inner().matrix.output_rank()
+        * lp.blocks().positions_per_block
+        * lp.inner().digits.num_digits;
+    let b_rings = lp.outer().matrix.output_rank() * lp.outer().matrix.input_width();
+    let d_rings = lp.open().matrix.output_rank() * lp.open().matrix.input_width();
+    assert!(a_rings > b_rings.max(d_rings), "A must dominate B and D");
+    assert_eq!(field_geometry.required(), a_rings);
+
+    let field_len = active_setup_field_len(&lp, &opening_batch).expect("field active len");
+    let verifier_field_len =
+        verifier_active_setup_field_len(&lp, &opening_batch).expect("verifier field active len");
+    assert_eq!(field_len, a_rings * field_geometry.base_ring_dim());
+    assert_eq!(verifier_field_len, field_len);
+
+    // Switch inner matrix to a small prime: shared `active_setup_field_len`
+    // stays untouched for planner, prefix-slot, and Stage 3 callers, while
+    // `verifier_active_setup_field_len` excludes the separate small-modulus A.
+    let inner = lp.inner().matrix;
+    lp.own_group_mut().profile.inner.matrix = crate::InnerCommitMatrixParams {
+        output_rank: inner.output_rank(),
+        input_width: inner.input_width(),
+        security_route: crate::sis::InnerCommitSecurityRoute::LinfSmallModulus {
+            key: inner.sis_table_key().expect("L infinity key"),
+            prime: crate::sis::SmallCommitPrime::try_new(8_404_993).expect("prime"),
+        },
+    };
+
+    let shared_sm_len = active_setup_field_len(&lp, &opening_batch).expect("shared sm active len");
+    assert_eq!(shared_sm_len, field_len);
+
+    let verifier_sm_len =
+        verifier_active_setup_field_len(&lp, &opening_batch).expect("verifier sm active len");
+    assert_eq!(
+        verifier_sm_len,
+        b_rings.max(d_rings) * field_geometry.base_ring_dim()
+    );
+    assert!(verifier_sm_len < shared_sm_len);
+}

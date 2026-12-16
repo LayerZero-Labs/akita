@@ -55,6 +55,8 @@ mod group_topology;
 mod relation_mode;
 #[path = "schedule_tests/sis_occurrences.rs"]
 mod sis_occurrences;
+#[path = "schedule_tests/small_modulus_placement.rs"]
+mod small_modulus_placement;
 type F = Prime128OffsetA7F7;
 const TEST_TERMINAL_A_BOUND: u128 = 104_244;
 fn provision_setup_prefix_capacity(params: &mut CommittedGroupParams, n_prefix: usize) {

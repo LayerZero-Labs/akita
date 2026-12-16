@@ -787,6 +787,97 @@ fn mat_vec_mul_digits_i8_ragged_sparse_batches_match_schoolbook() {
     assert_eq!(actual, expected);
 }
 
+// Zero planes cut the columns of the block-parallel path into runs of nonzero
+// planes. The result must equal the same path without its zero test and the
+// schoolbook product.
+#[test]
+fn mat_vec_mul_digits_i8_block_parallel_zero_runs_match_dense_and_schoolbook() {
+    type F = Fp64<4294967197>;
+    const D: usize = 64;
+    let width = 40;
+    let log_basis = 3;
+    let mat: Vec<Vec<CyclotomicRing<F, D>>> = (0..3)
+        .map(|row| {
+            (0..width)
+                .map(|col| {
+                    CyclotomicRing::from_coefficients(std::array::from_fn(|index| {
+                        F::from_i64(((row * 13 + col * 7 + index) % 9) as i64 - 4)
+                    }))
+                })
+                .collect()
+        })
+        .collect();
+    // Never zero: the first coefficient is one.
+    let plane = |seed: usize| -> [i8; D] {
+        let mut digits = std::array::from_fn(|index| (((seed + index) % 7) as i8) - 3);
+        digits[0] = 1;
+        digits
+    };
+    // Blocks 0 to 5 hold runs of five zero planes that start that many planes
+    // into a batch of six, block 6 one zero plane first and last, block 7 no
+    // zero plane, block 8 only zero planes.
+    let blocks: Vec<Vec<[i8; D]>> = (0..9usize)
+        .map(|block| {
+            (0..width)
+                .map(|col| {
+                    let zero = match block {
+                        0..=5 => (block..block + 5).contains(&(col % 12)),
+                        6 => col == 0 || col == width - 1,
+                        7 => false,
+                        _ => true,
+                    };
+                    if zero {
+                        [0; D]
+                    } else {
+                        plane(block * width + col)
+                    }
+                })
+                .collect()
+        })
+        .collect();
+    let block_slices = blocks.iter().map(Vec::as_slice).collect::<Vec<_>>();
+    let expected = schoolbook_digit_mat_vec(&mat, &blocks);
+    let params = match select_crt_ntt_params::<F, D>().unwrap() {
+        ProtocolCrtNttParams::Q32(params) => params,
+        _ => panic!("unexpected parameter family"),
+    };
+    let ntt_mat_vecs = precompute_dense_mat_ntt_with_params(&mat, &params);
+    let ntt_mat = ntt_mat_vecs.iter().map(Vec::as_slice).collect::<Vec<_>>();
+    let source = crate::sources::block_digits::DigitRows {
+        blocks: &block_slices,
+        digit_abs_bound: super::balanced_digit_abs_bound(log_basis),
+    };
+    let ranges = (0..blocks.len())
+        .map(|block| block * width..(block + 1) * width)
+        .collect::<Vec<_>>();
+    let shape = crate::sources::block_digits::DigitShape {
+        num_digits: 1,
+        log_basis,
+    };
+    let with_zero_test =
+        super::mat_vec_mul_digits_i8_block_parallel::<F, _, i32, Q32_NUM_PRIMES, D, true>(
+            &ntt_mat,
+            &source,
+            &ranges,
+            shape,
+            super::balanced_digit_abs_bound(log_basis),
+            &params,
+        )
+        .unwrap();
+    let without_zero_test =
+        super::mat_vec_mul_digits_i8_block_parallel::<F, _, i32, Q32_NUM_PRIMES, D, false>(
+            &ntt_mat,
+            &source,
+            &ranges,
+            shape,
+            super::balanced_digit_abs_bound(log_basis),
+            &params,
+        )
+        .unwrap();
+    assert_eq!(with_zero_test, without_zero_test);
+    assert_eq!(with_zero_test, expected);
+}
+
 #[test]
 fn mat_vec_mul_i8_block_parallel_path_matches_predecomposed_digits() {
     type F = Fp64<4294967197>;
@@ -937,4 +1028,98 @@ fn mat_vec_mul_i8_matches_direct_digits_on_multi_tile_path() {
         }
         _ => panic!("unexpected parameter family"),
     }
+}
+
+#[test]
+fn single_row_zero_plane_skipping_matches_dense_for_binary_and_sparse_runs() {
+    type F = Fp64<4294967197>;
+    const D: usize = 64;
+    let mut probe = [0i8; D];
+    assert!(crate::kernels::linear::is_zero_plane(&probe));
+    for idx in [0, 1, 15, 16, 31, 32, D - 1] {
+        probe[idx] = 1;
+        assert!(!crate::kernels::linear::is_zero_plane(&probe));
+        probe[idx] = 0;
+    }
+
+    let width = 17usize;
+    let num_blocks = 18usize;
+    let log_basis = 2u32;
+    let mat: Vec<Vec<CyclotomicRing<F, D>>> = vec![(0..width)
+        .map(|col| {
+            CyclotomicRing::from_coefficients(std::array::from_fn(|k| {
+                F::from_i64(((29 * col as i64 + 7 * k as i64) % 19) - 9)
+            }))
+        })
+        .collect()];
+    // Mix all-zero blocks, alternating single nonzero binary rings (length-1 runs),
+    // sparse blocks, and dense blocks.
+    let blocks: Vec<Vec<[i8; D]>> = (0..num_blocks)
+        .map(|block| {
+            (0..width)
+                .map(|col| {
+                    if block % 4 == 0
+                        || (block % 4 == 1 && col % 2 == 0)
+                        || (block % 4 == 2 && col != width - 1)
+                    {
+                        [0i8; D]
+                    } else {
+                        std::array::from_fn(|k| ((block + col + k) % 2) as i8)
+                    }
+                })
+                .collect()
+        })
+        .collect();
+    let expected: Vec<CyclotomicRing<F, D>> = schoolbook_digit_mat_vec(&mat, &blocks)
+        .into_iter()
+        .map(|mut row| row.remove(0))
+        .collect();
+    let params = match select_crt_ntt_params::<F, D>().unwrap() {
+        ProtocolCrtNttParams::Q32(params) => params,
+        _ => panic!("unexpected parameter family"),
+    };
+    let ntt_mat_vecs = precompute_dense_mat_ntt_with_params(&mat, &params);
+    let ntt_mat = ntt_mat_vecs.iter().map(Vec::as_slice).collect::<Vec<_>>();
+    let flat: Vec<i8> = blocks
+        .iter()
+        .flat_map(|b| b.iter().flat_map(|r| r.iter().copied()))
+        .collect();
+    let total_cells = flat.len();
+    let num_vars = total_cells.next_power_of_two().trailing_zeros() as usize;
+    let source = crate::sources::signed_blocks::SignedBlockDigits::<F, _, D>::new_with_live_len(
+        crate::sources::signed_blocks::I8Slice(&flat),
+        num_vars,
+        total_cells,
+        total_cells,
+        None,
+        Some((0, 1)),
+    )
+    .unwrap();
+    let ranges = (0..num_blocks)
+        .map(|block| block * width..(block + 1) * width)
+        .collect::<Vec<_>>();
+    let shape = crate::sources::block_digits::DigitShape {
+        num_digits: 1,
+        log_basis,
+    };
+    let with_zero = crate::kernels::linear::mat_vec_mul_blocks_i8_single_row_with_params::<
+        F,
+        _,
+        i32,
+        Q32_NUM_PRIMES,
+        D,
+        true,
+    >(&ntt_mat, &source, &ranges, shape, &params)
+    .unwrap();
+    let without_zero = crate::kernels::linear::mat_vec_mul_blocks_i8_single_row_with_params::<
+        F,
+        _,
+        i32,
+        Q32_NUM_PRIMES,
+        D,
+        false,
+    >(&ntt_mat, &source, &ranges, shape, &params)
+    .unwrap();
+    assert_eq!(with_zero, without_zero);
+    assert_eq!(with_zero, expected);
 }

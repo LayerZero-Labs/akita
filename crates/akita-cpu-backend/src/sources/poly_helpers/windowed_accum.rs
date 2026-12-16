@@ -24,9 +24,9 @@ pub(super) const WINDOW: usize = 16;
 /// Coefficients gathered per table entry: two neighbouring windows for the
 /// AVX-512 kernel, which holds 32 `i16` sums in one register, else one.
 #[cfg(all(target_arch = "x86_64", target_feature = "avx512bw"))]
-const GATHER: usize = 2 * WINDOW;
+pub(super) const GATHER: usize = 2 * WINDOW;
 #[cfg(not(all(target_arch = "x86_64", target_feature = "avx512bw")))]
-const GATHER: usize = WINDOW;
+pub(super) const GATHER: usize = WINDOW;
 
 /// Source offsets packed into one table word, 16 bits each.
 pub(super) const WORD_OFFSETS: usize = 4;
@@ -174,14 +174,14 @@ impl WindowedChallenge {
 pub(super) fn gathers_windows() -> bool {
     #[cfg(any(
         target_arch = "aarch64",
-        all(target_arch = "x86_64", target_feature = "avx2")
+        all(target_arch = "x86_64", target_feature = "sse2")
     ))]
     {
         super::use_simd_decompose_fold()
     }
     #[cfg(not(any(
         target_arch = "aarch64",
-        all(target_arch = "x86_64", target_feature = "avx2")
+        all(target_arch = "x86_64", target_feature = "sse2")
     )))]
     {
         false
@@ -204,9 +204,9 @@ pub(super) fn windowed_mul_acc<const D: usize>(
         challenge.words.len(),
         D / GATHER * challenge.words_per_window
     );
+    #[cfg(all(target_arch = "x86_64", not(target_feature = "avx2")))]
+    return_if_vector!(x86_rt::windowed(digit_plane, challenge, acc));
     #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
-    // SAFETY: the length check above ties the table to this `D`, and the
-    // target features the kernel needs are enabled for this build.
     unsafe {
         x86::accumulate(digit_plane, challenge, acc);
     }
@@ -417,7 +417,7 @@ pub(super) mod neon {
 }
 
 #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
-mod x86 {
+pub(super) mod x86 {
     use super::{WindowedChallenge, GATHER, WINDOW, WORD_OFFSETS};
     use std::arch::x86_64::*;
 
@@ -499,6 +499,39 @@ mod x86 {
         add(add(sums[0], sums[1]), add(sums[2], sums[3]))
     }
 
+    /// Accumulate every [`GATHER`]-coefficient output slice from `sources`
+    /// using the packed offset table `words`.
+    ///
+    /// # Safety
+    ///
+    /// `acc.len()` must be a multiple of [`GATHER`], `words.len()` must equal
+    /// `(acc.len() / GATHER) * words_per_window` with
+    /// `once_words <= words_per_window`, every packed offset in `words` must
+    /// leave [`GATHER`] readable `i16` values at `sources + offset`, and the
+    /// build must enable AVX2 (and AVX-512BW when [`GATHER`] is two windows).
+    #[inline(always)]
+    pub(in super::super) unsafe fn gather_wide_slice(
+        sources: *const i16,
+        words: &[u64],
+        once_words: usize,
+        words_per_window: usize,
+        acc: &mut [i16],
+    ) {
+        let gathers = acc
+            .chunks_exact_mut(GATHER)
+            .zip(words.chunks_exact(words_per_window));
+        for (acc_lanes, words) in gathers {
+            let (once, twice) = words.split_at(once_words);
+            let mut sum = sum_sources(sources, once);
+            if !twice.is_empty() {
+                let twice = sum_sources(sources, twice);
+                sum = add(sum, add(twice, twice));
+            }
+            let acc_lanes = acc_lanes.as_mut_ptr();
+            store(acc_lanes, add(load(acc_lanes), sum));
+        }
+    }
+
     /// Add `challenge * digit_plane` to `acc`.
     ///
     /// # Safety
@@ -525,18 +558,46 @@ mod x86 {
         }
         wide.head.copy_from_slice(&wide.plane[..WINDOW]);
         let sources = (&raw const wide).cast::<i16>();
-        let gathers = acc
-            .chunks_exact_mut(GATHER)
-            .zip(challenge.words.chunks_exact(challenge.words_per_window));
-        for (acc_lanes, words) in gathers {
-            let (once, twice) = words.split_at(challenge.once_words);
-            let mut sum = sum_sources(sources, once);
-            if !twice.is_empty() {
-                let twice = sum_sources(sources, twice);
-                sum = add(sum, add(twice, twice));
-            }
-            let acc_lanes = acc_lanes.as_mut_ptr();
-            store(acc_lanes, add(load(acc_lanes), sum));
+        gather_wide_slice(
+            sources,
+            &challenge.words,
+            challenge.once_words,
+            challenge.words_per_window,
+            acc,
+        );
+    }
+}
+
+#[cfg(all(target_arch = "x86_64", not(target_feature = "avx2")))]
+use super::fold_x86::return_if_vector;
+
+/// The kernel of an x86-64 build that selects its vector level at run time.
+#[cfg(all(target_arch = "x86_64", not(target_feature = "avx2")))]
+mod x86_rt {
+    use super::super::fold_x86::{self, Mode};
+    use super::WindowedChallenge;
+
+    /// Add `challenge * digit_plane` to `acc` at the vector level `mode`.
+    #[inline]
+    pub(super) fn windowed<const D: usize>(
+        mode: Mode,
+        digit_plane: &[i8; D],
+        challenge: &WindowedChallenge,
+        acc: &mut [i16; D],
+    ) {
+        // SAFETY: `challenge` holds the table `WindowedChallenge::new::<D>`
+        // built (the caller checked its length against this `D`), so every
+        // packed offset is that of a whole window of a widened plane; `mode`
+        // is a vector level, which is only ever built after detection.
+        unsafe {
+            fold_x86::windowed(
+                mode,
+                digit_plane,
+                &challenge.words,
+                challenge.once_words,
+                challenge.words_per_window,
+                acc,
+            );
         }
     }
 }

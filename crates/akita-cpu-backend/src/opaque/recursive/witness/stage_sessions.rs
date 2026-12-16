@@ -473,7 +473,12 @@ where
             ));
         }
         akita_sumcheck::SumcheckInstanceProver::finalize(&mut self.prover);
-        if self.claim != self.prover.expected_final_claim()? {
+        let consistent = self.claim == self.prover.expected_final_claim()?;
+        // A scope of the false-claim seam passes this comparison on its thread.
+        #[cfg(any(test, feature = "false-claim-test-seam"))]
+        let consistent = consistent
+            || crate::arithmetic::small_modulus_relation::prover_final_claim_check::is_passed();
+        if !consistent {
             return Err(AkitaError::InvalidInput(
                 "relation session final claim disagrees with its folded oracle".into(),
             ));

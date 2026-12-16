@@ -194,3 +194,68 @@ fn sparse_high_half_streaming_matches_ring_multiplication_reference() {
 
     assert_eq!(got[0].as_slice(), expected);
 }
+
+#[test]
+fn integer_challenge_high_halves_match_field_accumulation() {
+    use crate::arithmetic::small_modulus_relation::sparse_challenge_unreduced_rows;
+    use jolt_field::Prime64Offset59 as Base;
+    use rand::{rngs::StdRng, Rng, SeedableRng};
+
+    const D: usize = 64;
+    let mut rng = StdRng::seed_from_u64(0x7133);
+    for rank in [1, 3, 4] {
+        let challenges = Challenges::from_sparse(
+            (0..69)
+                .map(|_| SparseChallenge {
+                    positions: vec![0, rng.gen_range(1..63), 63].into(),
+                    coeffs: vec![-1, 2, 1].into(),
+                })
+                .collect(),
+            69,
+            1,
+        )
+        .unwrap();
+        let rows: Vec<CyclotomicRing<Base, D>> = (0..69 * rank)
+            .map(|_| {
+                CyclotomicRing::from_coefficients(std::array::from_fn(|_| {
+                    Base::from_i64(rng.gen_range(-4_202_496..=4_202_496))
+                }))
+            })
+            .collect();
+        let exact = sparse_challenge_unreduced_rows(&challenges, &rows, rank).unwrap();
+        let reference =
+            parallel_high_half_accumulate_a_rows(&challenges, &rows, rank, None).unwrap();
+        for (sum, field) in exact.iter().zip(&reference) {
+            assert_eq!(
+                std::array::from_fn::<_, D, _>(|i| Base::from_i128(sum[D + i])),
+                *field
+            );
+        }
+    }
+}
+
+#[test]
+fn quotient_inner_rows_borrow_one_claim_and_flatten_many_in_order() {
+    use rand::{rngs::StdRng, Rng, SeedableRng};
+    let mut rng = StdRng::seed_from_u64(0x714);
+    for count in [1, 2, 7] {
+        let rows: Vec<_> = (0..count)
+            .map(|_| {
+                RingVec::from_coeffs_with_ring_dim(
+                    (0..24).map(|_| F::from_u64(rng.gen())).collect(),
+                    8,
+                )
+                .unwrap()
+            })
+            .collect();
+        let flat = quotient_inner_rows(&rows, 8).unwrap();
+        let expected: Vec<_> = rows
+            .iter()
+            .flat_map(|r| r.coeffs().iter().copied())
+            .collect();
+        assert_eq!(flat.coeffs(), expected);
+        if count == 1 {
+            assert_eq!(flat.coeffs().as_ptr(), rows[0].coeffs().as_ptr());
+        }
+    }
+}

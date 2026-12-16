@@ -24,6 +24,22 @@ pub(super) unsafe fn mont_reduce_i32_products_avx2(
     _mm256_srli_epi64::<32>(diff)
 }
 
+/// Montgomery-reduce eight signed 64-bit product lanes in AVX-512, leaving the
+/// reduced `i32` in the low half of each 64-bit lane. The caller keeps
+/// `|c| < 2^31 p` so the result fits.
+#[inline]
+#[target_feature(enable = "avx512f,avx512dq,avx512bw")]
+pub(super) unsafe fn mont_reduce_i32_products_avx512(
+    c: __m512i,
+    p: __m512i,
+    pinv: __m512i,
+) -> __m512i {
+    let t = _mm512_mul_epu32(c, pinv);
+    let tp = _mm512_mul_epi32(t, p);
+    let diff = _mm512_sub_epi64(c, tp);
+    _mm512_srli_epi64::<32>(diff)
+}
+
 #[inline]
 #[target_feature(enable = "avx2")]
 pub(super) unsafe fn reduce_range_8x_i32_avx2(a: __m256i, p: __m256i) -> __m256i {

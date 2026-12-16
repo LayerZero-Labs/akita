@@ -13,7 +13,13 @@ pub(super) fn accumulate_pointwise_product_into<W: PrimeWidth, const K: usize, c
 
 #[inline]
 pub(super) fn is_zero_plane<const D: usize>(plane: &[i8; D]) -> bool {
-    plane.iter().all(|&d| d == 0)
+    let (chunks, remainder) = plane.as_chunks::<16>();
+    for chunk in chunks {
+        if u128::from_ne_bytes(chunk.map(|b| b as u8)) != 0 {
+            return false;
+        }
+    }
+    remainder.iter().all(|&d| d == 0)
 }
 
 /// Splits `columns` into runs of consecutive nonzero columns, each at most

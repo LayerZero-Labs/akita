@@ -20,12 +20,15 @@ pub(crate) use field_limbs::field_residues_i32;
 
 pub use pointwise::{add_reduce_i16, add_reduce_i32, add_reduce_i32_avx512};
 pub(crate) use pointwise::{
-    pointwise_dot_acc_i32, pointwise_mul_acc_i16, pointwise_mul_acc_i32,
-    pointwise_mul_acc_i32_avx512,
+    pointwise_dot_acc_i32, pointwise_dot_acc_i32_2rows, pointwise_dot_acc_i32_4rows_2blocks_avx2,
+    pointwise_dot_acc_i32_4rows_2blocks_avx512, pointwise_dot_acc_i32_4rows_avx2,
+    pointwise_dot_acc_i32_4rows_avx512, pointwise_dot_acc_i32_avx512, pointwise_mul_acc_i16,
+    pointwise_mul_acc_i32, pointwise_mul_acc_i32_avx512,
 };
 #[cfg(test)]
 use runtime::{select_avx_ntt_mode, AvxCpuFeatures};
 pub(crate) use transform::{
+    forward_ntt_bits_i16, forward_ntt_bits_i32, forward_ntt_bits_u64_i16, forward_ntt_bits_u64_i32,
     forward_ntt_centered_i16_i16, forward_ntt_centered_i16_i32, forward_ntt_cyclic_i16,
     forward_ntt_cyclic_i32, forward_ntt_cyclic_i8_i16, forward_ntt_cyclic_i8_i32, forward_ntt_i16,
     forward_ntt_i32, forward_ntt_i8_i16, forward_ntt_i8_i32, inverse_ntt_cyclic_i16,

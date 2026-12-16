@@ -360,6 +360,95 @@ fn root_candidate_matches_constraint(
         && candidate.open_matrix.sis_table_key() == constraint.open_matrix.sis_table_key()
 }
 
+/// Rebuild derived root candidates around the small-modulus A matrix of
+/// `constraint`.
+///
+/// The search derives every A matrix over the field, so it never derives a
+/// matrix taken modulo a small prime, and a constraint that carries one would
+/// match no candidate. Only the prime and the rank are read from the
+/// constraint, and only after its A matrix passes its own audit, which holds
+/// the admitted rank cells. A candidate is kept when the A table key and the A
+/// width the search derived for it are the constraint's. Its outer depth is
+/// the depth of the prime at the candidate's outer basis, its B matrix is
+/// derived again for the new rank and depth, and its output length is computed
+/// again, which includes the integer quotient rows and their no-wrap check.
+/// The caller still compares every rebuilt candidate with the constraint.
+fn small_modulus_root_candidates(
+    policy: &PlannerPolicy,
+    opening_layout: &OpeningClaimsLayout,
+    constraint: &CommittedGroupParams,
+    candidates: Vec<(CommittedGroupParams, usize)>,
+) -> Result<Vec<(CommittedGroupParams, usize)>, AkitaError> {
+    let required = constraint.inner().matrix;
+    let Some(prime) = required.commit_modulus().small_prime() else {
+        return Ok(candidates);
+    };
+    if required.validate().is_err() {
+        return Ok(Vec::new());
+    }
+    let mut rebuilt = Vec::with_capacity(candidates.len());
+    for (mut params, _) in candidates {
+        let mut own = *params.own_group();
+        let derived = own.profile.inner.matrix;
+        if !matches!(
+            derived.security_route(),
+            akita_params::InnerCommitSecurityRoute::Linf(_)
+        ) || derived.sis_table_key() != required.sis_table_key()
+            || derived.input_width() != required.input_width()
+        {
+            continue;
+        }
+        let log_basis_outer = own.profile.outer.digits.log_basis;
+        let num_digits_outer = akita_params::small_modulus_outer_depth(prime, log_basis_outer);
+        // A depth of zero, which means no depth exists, is refused here.
+        let Ok(slices) = akita_params::CommitmentSliceGeometry::try_new(
+            own.profile.outer_slice_count,
+            own.profile.blocks.live_blocks,
+            own.profile.group.num_polynomials(),
+            required.output_rank(),
+            num_digits_outer,
+            required.ring_dimension(),
+            own.profile.outer.matrix.ring_dimension(),
+        ) else {
+            continue;
+        };
+        let Ok(outer_matrix) = akita_params::OuterCommitMatrixParams::try_new_with_min_rank(
+            own.profile.outer.matrix.sis_table_key(),
+            slices.physical_input_width(),
+        ) else {
+            continue;
+        };
+        if params.payload_mode.is_compressed()
+            && akita_params::CompressionChainPlan::try_for_image(
+                outer_matrix.sis_modulus_profile(),
+                own.profile
+                    .outer_slice_count
+                    .logical_output_rows(outer_matrix.output_rank())?,
+                outer_matrix.ring_dimension(),
+            )?
+            .is_none()
+        {
+            continue;
+        }
+        own.profile.inner.matrix = required;
+        own.profile.outer.digits =
+            akita_params::GadgetDigits::new(log_basis_outer, num_digits_outer);
+        own.profile.outer.matrix = outer_matrix;
+        *params.own_group_mut() = own;
+        let Some(output_witness_len) = crate::planner::root_batch_next_w_len(
+            policy.decomposition.field_bits(),
+            policy.claim_ext_degree,
+            &params,
+            opening_layout,
+        )?
+        else {
+            continue;
+        };
+        rebuilt.push((params, output_witness_len));
+    }
+    Ok(rebuilt)
+}
+
 fn inner_route_kind_matches(
     candidate: akita_params::InnerCommitSecurityRoute,
     guide: akita_params::InnerCommitSecurityRoute,
@@ -756,6 +845,12 @@ impl<'a> CandidateDomain<'a> {
                     self.root_main_constraint.map(candidate_layout_guide),
                 )?;
                 if let Some(constraint) = self.root_main_constraint {
+                    dimension_candidates = small_modulus_root_candidates(
+                        ctx.policy,
+                        &root_key.opening_layout()?,
+                        constraint,
+                        dimension_candidates,
+                    )?;
                     dimension_candidates.retain(|(params, _)| {
                         root_candidate_matches_constraint(params, constraint)
                     });

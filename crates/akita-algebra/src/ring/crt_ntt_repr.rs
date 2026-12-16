@@ -6,6 +6,8 @@ use crate::ntt::butterfly::NttTwiddles;
 use crate::ntt::crt::GarnerData;
 use crate::ntt::field_limbs::FieldLimbScales;
 use crate::ntt::prime::{MontCoeff, NttPrime, PrimeWidth, I32_LAZY_DOT_BATCH};
+#[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
+use crate::ntt::prime::{I32_SMALL_PRIME_LAZY_DOT_BATCH, I32_SMALL_PRIME_LAZY_DOT_MODULUS_BOUND};
 use crate::{CanonicalEncoding, CrtCapacity, Field, NttKernelPlan};
 
 /// CRT+NTT-domain representation of a cyclotomic ring element.
@@ -77,6 +79,23 @@ impl<W: PrimeWidth, const K: usize, const D: usize> CrtNttParamSet<W, K, D> {
         } else {
             1
         }
+    }
+
+    /// Number of contiguous products the prepared backend can reduce as one
+    /// pointwise dot batch when every prime in this set fits the small-prime
+    /// lazy-dot bound ([`crate::ntt::prime::I32_SMALL_PRIME_LAZY_DOT_MODULUS_BOUND`]).
+    #[must_use]
+    pub fn small_prime_pointwise_dot_batch_size(&self) -> usize {
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
+        if self.uses_lazy_i32_dot()
+            && self
+                .primes
+                .iter()
+                .all(|prime| prime.p.to_i64() < i64::from(I32_SMALL_PRIME_LAZY_DOT_MODULUS_BOUND))
+        {
+            return I32_SMALL_PRIME_LAZY_DOT_BATCH;
+        }
+        self.pointwise_dot_batch_size()
     }
 
     pub(crate) const fn uses_lazy_i32_dot(&self) -> bool {

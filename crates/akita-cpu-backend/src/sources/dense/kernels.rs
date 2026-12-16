@@ -237,6 +237,7 @@ where
             source_num_vars,
             |position| source.values(position),
             |_, coefficient, values| values.coeff(coefficient),
+            |_, values| values.i8_coeffs(),
         )
     } else {
         coefficient_packing_partials_from_position_source::<F, E, _, D>(
@@ -249,6 +250,13 @@ where
                     values.coeff(coefficient)
                 } else {
                     F::zero()
+                }
+            },
+            |position, values| {
+                if (position + 1) * D <= live_coeff_len {
+                    values.i8_coeffs()
+                } else {
+                    None
                 }
             },
         )

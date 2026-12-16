@@ -172,7 +172,7 @@ impl<E: Field + Ring + Unreduced + Fold> RelationRoundState<E> {
                 *witness = WitnessState::FoldedSuffix(folded);
             }
             WitnessState::FoldedSuffix(folded_witness) => {
-                fold_evals_in_place(folded_witness, r);
+                fold_evals_with_spare(folded_witness, &mut self.witness_spare, r);
             }
         }
     }
@@ -236,7 +236,7 @@ impl<E: Field + Ring + Unreduced + Fold> RelationRoundState<E> {
                 Self::fold_folded_coefficients(folded_witness, self.live_lane_count, coeff_count, r)
             }
             WitnessState::FoldedSuffix(folded_witness) => {
-                fold_evals_in_place(folded_witness, r);
+                fold_evals_with_spare(folded_witness, &mut self.witness_spare, r);
                 *weights.common_alpha_factor_mut() = next_alpha_factor;
                 return;
             }

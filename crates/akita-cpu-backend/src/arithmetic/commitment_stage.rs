@@ -1,8 +1,9 @@
 use super::{CpuBackend, CpuPreparedSetup};
 use crate::commitment::{
-    for_each_outer_slice_input, BackendStateRef, CommitmentStateBinding, InnerCommitOperation,
-    InnerCommitOutput, InnerImage, InnerImageExportOperation, InnerImageInput,
-    OuterCommitOperation, OuterCommitPlan, ResolvedCommitSource, StateOwnerCapability,
+    for_each_outer_slice_input, full_outer_slice_views, BackendStateRef, CommitmentStateBinding,
+    InnerCommitOperation, InnerCommitOutput, InnerImage, InnerImageExportOperation,
+    InnerImageInput, OuterCommitOperation, OuterCommitPlan, ResolvedCommitSource,
+    StateOwnerCapability,
 };
 use crate::kernels::linear::decompose_commit_blocks_into;
 use crate::opaque::{CommitInnerPlan, DigitRowsComputeBackend};
@@ -115,18 +116,24 @@ where
             digits.typed_planes::<D_B>()
         })
         .collect::<Result<Vec<_>, AkitaError>>()?;
-    let mut inputs = Vec::with_capacity(geometry.slice_count().get());
-    for_each_outer_slice_input::<D_B>(polynomial_planes, geometry, |input| {
-        inputs.push(input.to_vec());
-        Ok(())
-    })?;
-    let input_refs = inputs.iter().map(Vec::as_slice).collect::<Vec<_>>();
+    let expected_batches = geometry.slice_count().get();
+    let owned;
+    let input_refs = if let Some(views) = full_outer_slice_views(&polynomial_planes, geometry) {
+        views.collect::<Vec<_>>()
+    } else {
+        let mut slices = Vec::with_capacity(expected_batches);
+        for_each_outer_slice_input::<D_B>(polynomial_planes, geometry, |input| {
+            slices.push(input.to_vec());
+            Ok(())
+        })?;
+        owned = slices;
+        owned.iter().map(Vec::as_slice).collect()
+    };
     let row_batches = backend.digit_rows::<D_B>(prepared, n_b, &input_refs, log_basis)?;
-    if row_batches.len() != input_refs.len() || row_batches.iter().any(|rows| rows.len() != n_b) {
+    if row_batches.len() != expected_batches || row_batches.iter().any(|rows| rows.len() != n_b) {
         return Err(AkitaError::Internal(format!(
-            "backend returned B commitment row shape {:?}, expected {} batches of {n_b} rows",
+            "backend returned B commitment row shape {:?}, expected {expected_batches} batches of {n_b} rows",
             row_batches.iter().map(Vec::len).collect::<Vec<_>>(),
-            input_refs.len(),
         )));
     }
     let mut stacked = Vec::with_capacity(geometry.logical_output_rows(n_b)?);
@@ -310,6 +317,13 @@ where
             .and_then(ResolvedCommitSource::external)
             .is_some()
         {
+            // An external operation has no small-modulus inner stage; it would
+            // commit under the field's matrix.
+            if plan.inner_modulus != akita_params::InnerCommitModulus::Field {
+                return Err(AkitaError::InvalidInput(
+                    "small-modulus commitment requires signed-block sources".into(),
+                ));
+            }
             if sources.iter().any(|source| source.external().is_none()) {
                 return Err(AkitaError::InvalidInput(
                     "CPU inner stage cannot mix external and standard source paths".into(),
@@ -499,6 +513,7 @@ mod tests {
             num_positions_per_block: 8,
             num_digits_inner: 1,
             log_basis_inner: 1,
+            inner_modulus: akita_params::InnerCommitModulus::Field,
         };
         let setup = AkitaProverSetup::<F>::generate_with_capacity(
             9,

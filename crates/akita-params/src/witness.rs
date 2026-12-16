@@ -15,11 +15,13 @@ use crate::{
 };
 
 mod chunk_partition;
+mod chunked_cfg;
 mod quotient_breakdown;
 mod scalar_len;
 mod tail;
 
 pub use chunk_partition::{dyadic_block_ranges, WitnessChunkShape};
+pub use chunked_cfg::{ChunkedWitnessCfg, MultiChunkProfileId, MAX_WITNESS_CHUNKS};
 pub use quotient_breakdown::QuotientCoefficientBreakdown;
 pub use tail::RelationQuotientPlan;
 
@@ -104,8 +106,113 @@ pub struct WitnessLayout {
     compression_layers: Vec<CompressionWitnessLayerLayout>,
     compression_alignment_ranges: Vec<Range<usize>>,
     relation_quotients: RelationQuotientLayout,
+    /// Integer quotient rows of small-modulus groups, in relation-row order.
+    /// Empty when no group of the level has a small-modulus inner matrix.
+    integer_quotients: Vec<WitnessIntegerQuotientRowLayout>,
     /// Envelope containing everything after the chunk-major Z/E/T body.
     tail_range: Range<usize>,
+}
+
+/// The digits of the integer quotient of one A row of a small-modulus group.
+///
+/// The row holds `depth` digit planes of `ring_dimension` coefficients each,
+/// digit-major, at the level's opening basis. It adds witness cells to the
+/// tail and no relation row: its cells enter the group's A row
+/// `relation_row` with the weight of the commitment modulus.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WitnessIntegerQuotientRowLayout {
+    group_index: usize,
+    a_row: usize,
+    relation_row: usize,
+    prime: crate::sis::SmallCommitPrime,
+    depth: std::num::NonZeroUsize,
+    ring_dimension: usize,
+    range: Range<usize>,
+}
+
+impl WitnessIntegerQuotientRowLayout {
+    /// Assemble one row for cross-crate test fixtures.
+    #[cfg(any(test, feature = "test-support"))]
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_for_test(
+        group_index: usize,
+        a_row: usize,
+        relation_row: usize,
+        prime: crate::sis::SmallCommitPrime,
+        depth: std::num::NonZeroUsize,
+        ring_dimension: usize,
+        range: Range<usize>,
+    ) -> Self {
+        Self {
+            group_index,
+            a_row,
+            relation_row,
+            prime,
+            depth,
+            ring_dimension,
+            range,
+        }
+    }
+
+    /// Opening-batch group that owns the row.
+    #[must_use]
+    pub const fn group_index(&self) -> usize {
+        self.group_index
+    }
+
+    /// Index of the A row inside its group.
+    #[must_use]
+    pub const fn a_row(&self) -> usize {
+        self.a_row
+    }
+
+    /// Index of the A row in the canonical relation-row order, which is the
+    /// order of [`crate::RelationRhsLayout::row_families`].
+    #[must_use]
+    pub const fn relation_row(&self) -> usize {
+        self.relation_row
+    }
+
+    /// Commitment modulus of the group.
+    #[must_use]
+    pub const fn prime(&self) -> crate::sis::SmallCommitPrime {
+        self.prime
+    }
+
+    /// Digits of one quotient coefficient.
+    #[must_use]
+    pub const fn depth(&self) -> std::num::NonZeroUsize {
+        self.depth
+    }
+
+    /// Coefficients of one digit plane: the group's inner ring dimension.
+    #[must_use]
+    pub const fn ring_dimension(&self) -> usize {
+        self.ring_dimension
+    }
+
+    /// Witness cells of the row: `depth * ring_dimension` coefficients.
+    #[must_use]
+    pub fn range(&self) -> Range<usize> {
+        self.range.clone()
+    }
+
+    /// Physical witness address of one coefficient of one digit plane.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the digit or the coefficient lies outside the
+    /// row, or when the row's range disagrees with its shape.
+    pub fn coefficient_index(&self, digit: usize, coefficient: usize) -> Result<usize, AkitaError> {
+        if digit >= self.depth.get() || coefficient >= self.ring_dimension {
+            return Err(AkitaError::InvalidInput(
+                "witness K semantic index out of range".into(),
+            ));
+        }
+        let local = checked::mul_add(digit, self.ring_dimension, coefficient)
+            .ok_or_else(|| AkitaError::InvalidSetup("witness K index overflow".into()))?;
+        checked_range_index(&self.range, local, "witness K")
+    }
 }
 
 /// Mode-aware ownership of polynomial-modulus quotient witness rows.
@@ -471,8 +578,24 @@ impl WitnessLayout {
                     .expect("test quotient depth must be nonzero"),
                 rows: r_rows,
             },
+            integer_quotients: Vec::new(),
             tail_range: r_start..r_end,
         }
+    }
+
+    /// Append integer quotient rows to a test layout and extend its tail to
+    /// cover them. The rows must follow the layout's existing ranges.
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn with_integer_quotient_rows_for_test(
+        mut self,
+        rows: Vec<WitnessIntegerQuotientRowLayout>,
+    ) -> Self {
+        if let Some(end) = rows.iter().map(|row| row.range.end).max() {
+            self.tail_range.end = self.tail_range.end.max(end);
+        }
+        self.integer_quotients = rows;
+        self
     }
 
     pub fn validate_internal_ranges(&self) -> Result<(), AkitaError> {
@@ -510,12 +633,34 @@ impl WitnessLayout {
                 previous_row_end = Some(row.range.end);
             }
         }
+        let mut previous_integer_row_end = None;
+        for row in &self.integer_quotients {
+            let expected_len = row
+                .depth
+                .get()
+                .checked_mul(row.ring_dimension)
+                .ok_or_else(|| AkitaError::InvalidSetup("witness K width overflow".into()))?;
+            if row.range.len() != expected_len
+                || row.range.start < self.tail_range.start
+                || previous_integer_row_end.is_some_and(|end| row.range.start < end)
+            {
+                return Err(AkitaError::InvalidSetup(
+                    "witness integer quotient rows are not canonically ordered".into(),
+                ));
+            }
+            previous_integer_row_end = Some(row.range.end);
+        }
 
         let mut ranges = Vec::new();
         for unit in &self.units {
             ranges.extend([unit.z_range(), unit.e_range(), unit.t_range()]);
         }
         ranges.extend(self.r_rows().iter().map(WitnessQuotientRowLayout::range));
+        ranges.extend(
+            self.integer_quotients
+                .iter()
+                .map(WitnessIntegerQuotientRowLayout::range),
+        );
         for layer in &self.compression_layers {
             ranges.extend(layer.f_spans.iter().map(|(_, span)| span.range()));
             ranges.push(layer.h_span.range());
@@ -570,6 +715,7 @@ impl WitnessLayout {
                 "witness layout received relation geometry for different level parameters".into(),
             ));
         }
+        refuse_integer_quotients_at_other_chunk_count(lp, relation_geometry, num_chunks)?;
         let relation_group_order = opening_batch.root_group_order()?;
         let final_group_index = opening_batch.root_final_group_index()?;
 
@@ -715,6 +861,7 @@ impl WitnessLayout {
             compression_layers: tail.compression_layers,
             compression_alignment_ranges: alignment_ranges,
             relation_quotients: tail.relation_quotients,
+            integer_quotients: tail.integer_quotients,
             tail_range: tail_start..tail.end,
         })
     }
@@ -787,7 +934,13 @@ impl WitnessLayout {
                 self.r_rows()
                     .iter()
                     .filter(|row| row.range.end <= first_f)
-                    .map(|row| row.range.len()),
+                    .map(|row| row.range.len())
+                    .chain(
+                        self.integer_quotients
+                            .iter()
+                            .filter(|row| row.range.end <= first_f)
+                            .map(|row| row.range.len()),
+                    ),
             )
             .ok_or_else(|| AkitaError::Internal("witness quotient width overflow".into()))?;
             shape.tail_alignment = layer
@@ -875,6 +1028,38 @@ impl WitnessLayout {
     #[must_use]
     pub const fn relation_quotient_layout(&self) -> &RelationQuotientLayout {
         &self.relation_quotients
+    }
+
+    /// Integer quotient rows of the level's small-modulus groups, in
+    /// relation-row order. Empty when the level has no such group.
+    #[must_use]
+    pub fn integer_quotient_rows(&self) -> &[WitnessIntegerQuotientRowLayout] {
+        &self.integer_quotients
+    }
+
+    /// Physical witness address of one integer quotient digit coefficient:
+    /// `range.start + digit * ring_dimension + coefficient` of the row of
+    /// `a_row` in group `group_index`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AkitaError::InvalidInput`] when the group has no integer
+    /// quotient row for `a_row`, or when the digit or the coefficient lies
+    /// outside the row.
+    pub fn k_coefficient_index(
+        &self,
+        group_index: usize,
+        a_row: usize,
+        digit: usize,
+        coefficient: usize,
+    ) -> Result<usize, AkitaError> {
+        self.integer_quotients
+            .iter()
+            .find(|row| row.group_index == group_index && row.a_row == a_row)
+            .ok_or_else(|| {
+                AkitaError::InvalidInput("witness K semantic index out of range".into())
+            })?
+            .coefficient_index(digit, coefficient)
     }
 
     #[must_use]
@@ -980,6 +1165,31 @@ impl WitnessLayout {
         }
         row.coefficient_index(quotient_digit, coordinate_plane, modulus_coefficient)
     }
+}
+
+/// Refuse a witness sized at a chunk count other than the one the integer
+/// quotient depth was computed for.
+///
+/// The depth of an integer quotient row bounds the sum of every folded
+/// response of the level, so it is computed from the level's own chunk count.
+/// A level without a small-modulus group passes for every chunk count.
+fn refuse_integer_quotients_at_other_chunk_count(
+    lp: &CommittedGroupParams,
+    relation_geometry: &RelationWitnessGeometry,
+    num_chunks: usize,
+) -> Result<(), AkitaError> {
+    if num_chunks != lp.witness_chunk.num_chunks
+        && relation_geometry
+            .rhs_layout()
+            .groups
+            .iter()
+            .any(|group| group.integer_quotient.is_some())
+    {
+        return Err(AkitaError::InvalidSetup(
+            "a small-modulus group must be laid out at its level's own chunk count".into(),
+        ));
+    }
+    Ok(())
 }
 
 fn collect_quotient_rows(
@@ -1142,191 +1352,10 @@ fn checked_owned_block(unit: &WitnessUnitLayout, global_block: usize) -> Result<
     Ok(local)
 }
 
-/// Upper bound on [`ChunkedWitnessCfg::num_chunks`] enforced at layout validation
-/// and planner policy entry. Replicated `ẑ` scales witness width linearly in the
-/// chunk count; this cap closes a DoS vector from arbitrarily large layouts.
-pub const MAX_WITNESS_CHUNKS: usize = 64;
-
-/// Indexed multi-chunk preset on the shipped `num_chunks × num_activated_levels`
-/// grid (`num_chunks ∈ {2, 4, 8}`, `num_activated_levels ∈ {1, 2, 3}`).
-///
-/// `num_chunks` must be a power of two; non-power-of-two chunk counts are rejected
-/// by [`ChunkedWitnessCfg::validate`] and are not part of this grid.
-#[repr(u8)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum MultiChunkProfileId {
-    /// `num_chunks = 2`, `num_activated_levels = 1`.
-    W2R1 = 0,
-    /// `num_chunks = 2`, `num_activated_levels = 2`.
-    W2R2 = 1,
-    /// `num_chunks = 4`, `num_activated_levels = 1`.
-    W4R1 = 2,
-    /// `num_chunks = 4`, `num_activated_levels = 2`.
-    W4R2 = 3,
-    /// `num_chunks = 8`, `num_activated_levels = 1`.
-    W8R1 = 4,
-    /// `num_chunks = 8`, `num_activated_levels = 2` (D64 production default).
-    W8R2 = 5,
-    /// `num_chunks = 2`, `num_activated_levels = 3`.
-    W2R3 = 6,
-    /// `num_chunks = 4`, `num_activated_levels = 3`.
-    W4R3 = 7,
-    /// `num_chunks = 8`, `num_activated_levels = 3`.
-    W8R3 = 8,
-}
-
-impl MultiChunkProfileId {
-    /// Number of profiles in [`Self::ALL`].
-    pub const COUNT: usize = 9;
-
-    /// Every supported profile, in stable index order.
-    pub const ALL: [Self; Self::COUNT] = [
-        Self::W2R1,
-        Self::W2R2,
-        Self::W4R1,
-        Self::W4R2,
-        Self::W8R1,
-        Self::W8R2,
-        Self::W2R3,
-        Self::W4R3,
-        Self::W8R3,
-    ];
-
-    /// Shipped D64 multi-chunk preset (`8` chunks, `2` leading fold levels).
-    pub const PRODUCTION: Self = Self::W8R2;
-
-    /// Stable dense index in `0 .. COUNT`.
-    pub const fn index(self) -> usize {
-        self as usize
-    }
-
-    pub const fn num_chunks(self) -> usize {
-        match self {
-            Self::W2R1 | Self::W2R2 | Self::W2R3 => 2,
-            Self::W4R1 | Self::W4R2 | Self::W4R3 => 4,
-            Self::W8R1 | Self::W8R2 | Self::W8R3 => 8,
-        }
-    }
-
-    pub const fn num_activated_levels(self) -> usize {
-        match self {
-            Self::W2R1 | Self::W4R1 | Self::W8R1 => 1,
-            Self::W2R2 | Self::W4R2 | Self::W8R2 => 2,
-            Self::W2R3 | Self::W4R3 | Self::W8R3 => 3,
-        }
-    }
-
-    pub const fn cfg(self) -> ChunkedWitnessCfg {
-        ChunkedWitnessCfg {
-            num_chunks: self.num_chunks(),
-            num_activated_levels: self.num_activated_levels(),
-        }
-    }
-}
-
-/// Chunk-based witness layout parameters.
-///
-/// `num_chunks = 1` is the single-chunk (standard) case; `num_chunks` must be a
-/// power of two. `num_activated_levels` is how many leading protocol levels the
-/// multi-chunk layout is active; it is ignored when `num_chunks = 1`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
-pub struct ChunkedWitnessCfg {
-    /// Number of witness chunks / replicated ẑ segments while the multi-chunk
-    /// layout is active. `1` means single-chunk (default).
-    pub num_chunks: usize,
-    /// Count of leading fold levels (absolute levels `0, 1, …, R−1`) priced
-    /// under the chunked layout. `0` disables multi-chunk planning.
-    pub num_activated_levels: usize,
-}
-
-impl Default for ChunkedWitnessCfg {
-    fn default() -> Self {
-        Self {
-            num_chunks: 1,
-            num_activated_levels: 0,
-        }
-    }
-}
-
-impl ChunkedWitnessCfg {
-    /// Const equivalent of [`Default::default`], usable in const contexts such as
-    /// generated catalog-identity literals.
-    pub const fn default_non_chunked() -> Self {
-        Self {
-            num_chunks: 1,
-            num_activated_levels: 0,
-        }
-    }
-
-    /// True iff the planner should price the chunked layout for the leading
-    /// levels. Both `num_chunks > 1` and `num_activated_levels > 0` are required;
-    /// any other combination is either single-chunk or an invalid config caught
-    /// by [`Self::validate`].
-    pub const fn uses_multi_chunk(self) -> bool {
-        self.num_chunks > 1 && self.num_activated_levels > 0
-    }
-
-    /// Shipped D64 multi-chunk preset (`8` chunks, `2` leading fold levels).
-    pub const fn d64_production() -> Self {
-        MultiChunkProfileId::PRODUCTION.cfg()
-    }
-
-    /// Build a config from a canonical [`MultiChunkProfileId`].
-    pub const fn from_profile(profile: MultiChunkProfileId) -> Self {
-        profile.cfg()
-    }
-
-    /// Layout-only validation (no dependency on planner internals).
-    ///
-    /// The depth bound against the planner's recursion cap is enforced
-    /// separately at the planner entry, where the constant is in scope.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`AkitaError::InvalidSetup`] for `num_chunks == 0`,
-    /// `num_chunks > [`MAX_WITNESS_CHUNKS`]`, a non-power-of-two `num_chunks > 1`,
-    /// or an inconsistent `(num_chunks, num_activated_levels)` pair.
-    pub fn validate(self) -> Result<(), AkitaError> {
-        if self.num_chunks == 0 {
-            return Err(AkitaError::InvalidSetup(
-                "ChunkedWitnessCfg: num_chunks must be >= 1".to_string(),
-            ));
-        }
-        if self.num_chunks > MAX_WITNESS_CHUNKS {
-            return Err(AkitaError::InvalidSetup(format!(
-                "ChunkedWitnessCfg: num_chunks={} exceeds cap {MAX_WITNESS_CHUNKS}",
-                self.num_chunks
-            )));
-        }
-        if self.num_chunks > 1 && !self.num_chunks.is_power_of_two() {
-            return Err(AkitaError::InvalidSetup(
-                "ChunkedWitnessCfg: num_chunks must be a power of two".to_string(),
-            ));
-        }
-        if self.num_activated_levels > 0 && self.num_chunks == 1 {
-            return Err(AkitaError::InvalidSetup(
-                "ChunkedWitnessCfg: num_activated_levels > 0 requires num_chunks > 1".to_string(),
-            ));
-        }
-        if self.num_chunks > 1 && self.num_activated_levels == 0 {
-            return Err(AkitaError::InvalidSetup(
-                "ChunkedWitnessCfg: num_chunks > 1 requires num_activated_levels > 0".to_string(),
-            ));
-        }
-        Ok(())
-    }
-
-    /// Append canonical Fiat-Shamir descriptor bytes.
-    ///
-    /// Only invoked by [`crate::CommittedGroupParams`] descriptor binding when the level
-    /// is chunked, so single-chunk levels stay byte-for-byte identical to the
-    /// historical layout (the flag-off no-op invariant).
-    pub(crate) fn append_descriptor_bytes(&self, bytes: &mut Vec<u8>) {
-        crate::descriptor_bytes::push_usize(bytes, self.num_chunks);
-        crate::descriptor_bytes::push_usize(bytes, self.num_activated_levels);
-    }
-}
-
 #[cfg(test)]
 #[path = "witness_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "witness/small_modulus_tests.rs"]
+mod small_modulus_tests;

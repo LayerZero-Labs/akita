@@ -77,6 +77,18 @@ impl<E: Field> SetupContributionPlan<E> {
 
     /// Materialize the dense packed setup-position weight vector.
     pub fn materialize_setup_index_weights(&self, alpha: E) -> Result<Vec<E>, AkitaError> {
+        // The dense weights address the shared matrix only. The A rows of a
+        // small-modulus group are rows of another matrix, so such a level has
+        // no setup-index weight vector.
+        if self
+            .groups
+            .iter()
+            .any(|group| group.small_modulus.is_some())
+        {
+            return Err(AkitaError::InvalidSetup(
+                "small-modulus group requires a direct root setup".into(),
+            ));
+        }
         // Both power families depend only on the group. Hoist their allocation
         // and exponentiation out of the potentially million-element setup loop.
         let group_weights = self

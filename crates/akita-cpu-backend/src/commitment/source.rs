@@ -56,7 +56,14 @@ impl CommitSourceDescriptor {
                 "commit source extents live={live_coefficient_len}, logical={logical_len}, total={total_coefficient_len} are inconsistent"
             )));
         }
-        if !matches!(class, CommitSourceClass::ShortNorm) && live_coefficient_len != logical_len {
+        let allowed_partial = match class {
+            CommitSourceClass::ShortNorm => true,
+            CommitSourceClass::Dense => {
+                live_coefficient_len.checked_next_power_of_two() == Some(logical_len)
+            }
+            CommitSourceClass::OneHot { .. } => false,
+        };
+        if !allowed_partial && live_coefficient_len != logical_len {
             return Err(AkitaError::InvalidInput(
                 "dense and one-hot commitment sources must cover their complete logical domain"
                     .into(),
@@ -112,6 +119,7 @@ impl CommitSourceDescriptor {
 pub struct SignedBlocks<'a> {
     pub(crate) values: SignedValues<'a>,
     pub(crate) len: usize,
+    pub(crate) live_len: usize,
     pub(crate) num_vars: usize,
     /// The owner's cache of [`Self::extrema`], when it keeps one.
     pub(crate) extrema: Option<&'a OnceLock<(i64, i64)>>,
@@ -127,12 +135,100 @@ pub(crate) enum SignedValues<'a> {
 impl<'a> SignedBlocks<'a> {
     /// Borrow signed eight-bit coefficients, zero-extended past their length.
     pub fn i8(values: &'a [i8], num_vars: usize) -> Result<Self, AkitaError> {
-        Self::new(SignedValues::I8(values), values.len(), num_vars)
+        let logical_len = checked_logical_len(num_vars)?;
+        Self::new(
+            SignedValues::I8(values),
+            values.len(),
+            logical_len,
+            num_vars,
+        )
+    }
+
+    /// Borrow signed eight-bit coefficients over a live prefix of `live_len`
+    /// coefficients inside a `2^num_vars` cube. Coefficients in `live_len..`
+    /// are declared absent (identically zero): any nonzero entry past
+    /// `live_len` is refused.
+    pub fn i8_live_prefix(
+        values: &'a [i8],
+        live_len: usize,
+        num_vars: usize,
+    ) -> Result<Self, AkitaError> {
+        let logical_len = checked_logical_len(num_vars)?;
+        if values.len() > logical_len {
+            return Err(AkitaError::InvalidInput(
+                "signed blocks exceed the logical coefficient extent".into(),
+            ));
+        }
+        if live_len == 0
+            || live_len > logical_len
+            || live_len.checked_next_power_of_two() != Some(logical_len)
+        {
+            return Err(AkitaError::InvalidInput(
+                "signed block live prefix must pad to the logical coefficient extent".into(),
+            ));
+        }
+        if values.len() > live_len && values[live_len..].iter().any(|&value| value != 0) {
+            return Err(AkitaError::InvalidInput(
+                "signed blocks contain a nonzero coefficient in an absent tail beyond live_len"
+                    .into(),
+            ));
+        }
+        let stored_len = values.len().min(live_len);
+        Self::new(
+            SignedValues::I8(&values[..stored_len]),
+            stored_len,
+            live_len,
+            num_vars,
+        )
     }
 
     /// Borrow signed sixteen-bit coefficients, zero-extended past their length.
     pub fn i16(values: &'a [i16], num_vars: usize) -> Result<Self, AkitaError> {
-        Self::new(SignedValues::I16(values), values.len(), num_vars)
+        let logical_len = checked_logical_len(num_vars)?;
+        Self::new(
+            SignedValues::I16(values),
+            values.len(),
+            logical_len,
+            num_vars,
+        )
+    }
+
+    /// Borrow signed sixteen-bit coefficients over a live prefix of `live_len`
+    /// coefficients inside a `2^num_vars` cube. Coefficients in `live_len..`
+    /// are declared absent (identically zero): any nonzero entry past
+    /// `live_len` is refused.
+    pub fn i16_live_prefix(
+        values: &'a [i16],
+        live_len: usize,
+        num_vars: usize,
+    ) -> Result<Self, AkitaError> {
+        let logical_len = checked_logical_len(num_vars)?;
+        if values.len() > logical_len {
+            return Err(AkitaError::InvalidInput(
+                "signed blocks exceed the logical coefficient extent".into(),
+            ));
+        }
+        if live_len == 0
+            || live_len > logical_len
+            || live_len.checked_next_power_of_two() != Some(logical_len)
+        {
+            return Err(AkitaError::InvalidInput(
+                "signed block live prefix must pad to the logical coefficient extent".into(),
+            ));
+        }
+        if values.len() > live_len && values[live_len..].iter().any(|&value| value != 0) {
+            return Err(AkitaError::InvalidInput(
+                "signed blocks contain a nonzero coefficient in an absent tail beyond live_len"
+                    .into(),
+            ));
+        }
+        let stored_len = values.len().min(live_len);
+        Self::new(
+            SignedValues::I16(&values[..stored_len]),
+            stored_len,
+            live_len,
+            num_vars,
+        )
     }
 
     /// Borrow a deterministic decoder for `len` signed eight-bit coefficients.
@@ -142,11 +238,51 @@ impl<'a> SignedBlocks<'a> {
         len: usize,
         num_vars: usize,
     ) -> Result<Self, AkitaError> {
-        Self::new(SignedValues::DecodedI8(decoder), len, num_vars)
+        let logical_len = checked_logical_len(num_vars)?;
+        Self::new(SignedValues::DecodedI8(decoder), len, logical_len, num_vars)
     }
 
-    fn new(values: SignedValues<'a>, len: usize, num_vars: usize) -> Result<Self, AkitaError> {
-        if len > checked_logical_len(num_vars)? {
+    /// Borrow a deterministic decoder over a live prefix of `live_len`
+    /// coefficients inside a `2^num_vars` cube.
+    pub fn decoded_i8_live_prefix(
+        decoder: &'a dyn SignedBlockDecoder,
+        len: usize,
+        live_len: usize,
+        num_vars: usize,
+    ) -> Result<Self, AkitaError> {
+        let logical_len = checked_logical_len(num_vars)?;
+        if live_len == 0
+            || live_len > logical_len
+            || live_len.checked_next_power_of_two() != Some(logical_len)
+        {
+            return Err(AkitaError::InvalidInput(
+                "signed block live prefix must pad to the logical coefficient extent".into(),
+            ));
+        }
+        if len > live_len {
+            return Err(AkitaError::InvalidInput(
+                "signed block decoder length exceeds the declared live prefix".into(),
+            ));
+        }
+        Self::new(SignedValues::DecodedI8(decoder), len, live_len, num_vars)
+    }
+
+    fn new(
+        values: SignedValues<'a>,
+        len: usize,
+        live_len: usize,
+        num_vars: usize,
+    ) -> Result<Self, AkitaError> {
+        let logical_len = checked_logical_len(num_vars)?;
+        if live_len == 0
+            || live_len > logical_len
+            || live_len.checked_next_power_of_two() != Some(logical_len)
+        {
+            return Err(AkitaError::InvalidInput(
+                "signed block live prefix must pad to the logical coefficient extent".into(),
+            ));
+        }
+        if len > live_len {
             return Err(AkitaError::InvalidInput(
                 "signed blocks exceed the logical coefficient extent".into(),
             ));
@@ -154,6 +290,7 @@ impl<'a> SignedBlocks<'a> {
         Ok(Self {
             values,
             len,
+            live_len,
             num_vars,
             extrema: None,
         })
@@ -168,6 +305,12 @@ impl<'a> SignedBlocks<'a> {
     #[allow(clippy::len_without_is_empty)]
     pub const fn len(&self) -> usize {
         self.len
+    }
+
+    /// Declared live coefficient prefix; indices at or above `live_len` are
+    /// absent (zero) and omitted from commitment and opening blocks.
+    pub const fn live_len(&self) -> usize {
+        self.live_len
     }
 
     /// The least and greatest coefficient of the zero-extended table.
@@ -188,6 +331,47 @@ impl<'a> SignedBlocks<'a> {
 pub trait SignedBlockDecoder: Send + Sync {
     /// Fill the requested live coefficient range.
     fn decode_i8(&self, start: usize, out: &mut [i8]);
+
+    /// Decode negated-bit coefficients (`{-1, 0}`) directly as their negated
+    /// `{0, 1}` values (`-1 -> 1`, `0 -> 0`) into `out`, returning `Ok(true)`
+    /// if every decoded coefficient is zero, `Ok(false)` if at least one is
+    /// `1`, or `Err(...)` if any coefficient in `start..start + out.len()` lies
+    /// outside `{-1, 0}`.
+    ///
+    /// Implementations must equal the checked negation of [`Self::decode_i8`]
+    /// on `start..start + out.len()`. Callers independently verify that every
+    /// written byte lies in `{0, 1}` and recompute the all-zero flag.
+    ///
+    /// Returns `None` when the decoder does not offer a direct negated-bit
+    /// path, so callers fall back to [`Self::decode_i8`] and checked negation.
+    fn decode_negated_binary_01_i8(
+        &self,
+        _start: usize,
+        _out: &mut [i8],
+    ) -> Option<Result<bool, AkitaError>> {
+        None
+    }
+
+    /// Return the exact `(min, max)` over `0..len` together with `0` when the
+    /// decoder can determine extrema without decoding every coefficient, or
+    /// `None` to fall back to scanning [`Self::decode_i8`].
+    ///
+    /// Implementations must agree with folding `(min, max)` starting from
+    /// `(0, 0)` over `decode_i8(0..len)`.
+    fn exact_extrema_i8(&self, _len: usize) -> Option<(i8, i8)> {
+        None
+    }
+
+    /// Borrow packed `{0, 1}` negated-bit words (`bit 1` means `-1`, `bit 0`
+    /// means `0`) covering flat coefficients `start..start + num_bits` when
+    /// 64-bit aligned and free of overrides.
+    ///
+    /// Implementations must guarantee that bit `k` (`(words[k / 64] >> (k % 64)) & 1`)
+    /// equals `-(decode_i8[k])` for every `k in 0..num_bits` and that
+    /// `words.len() == num_bits / 64`.
+    fn borrowed_negated_binary_u64(&self, _start: usize, _num_bits: usize) -> Option<&[u64]> {
+        None
+    }
 }
 
 /// Accepted coefficient interval admitted at the owning backend boundary.

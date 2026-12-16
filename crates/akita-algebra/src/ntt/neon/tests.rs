@@ -559,3 +559,442 @@ fn neon_pointwise_mul_acc_i16_matches_scalar() {
     assert_neon_pointwise_mul_acc_i16_matches_scalar::<6>();
     assert_neon_pointwise_mul_acc_i16_matches_scalar::<64>();
 }
+
+#[test]
+fn neon_pointwise_dot_acc_i32_small_prime_batch_12_matches_scalar() {
+    const D: usize = 19;
+    let prime = NttPrime::compute(8_404_993_i32);
+    for count in 0..=12_usize {
+        let acc_init = random_mont_array_i32::<D>(prime, 0x1010 ^ (count as u64));
+        let lhs_vecs: Vec<[MontCoeff<i32>; D]> = (0..count)
+            .map(|k| {
+                if k == 0 {
+                    [MontCoeff::from_raw(prime.p - 1); D]
+                } else if k == 1 {
+                    [MontCoeff::from_raw(1 - prime.p); D]
+                } else {
+                    random_mont_array_i32::<D>(prime, 0x2000 + k as u64 * 17)
+                }
+            })
+            .collect();
+        let rhs_vecs: Vec<[MontCoeff<i32>; D]> = (0..count)
+            .map(|k| {
+                if k == 0 {
+                    [MontCoeff::from_raw(prime.p - 1); D]
+                } else if k == 1 {
+                    [MontCoeff::from_raw(1 - prime.p); D]
+                } else {
+                    random_mont_array_i32::<D>(prime, 0x3000 + k as u64 * 31)
+                }
+            })
+            .collect();
+        let lhs_ptrs: Vec<*const i32> = lhs_vecs.iter().map(|v| v.as_ptr().cast()).collect();
+        let rhs_ptrs: Vec<*const i32> = rhs_vecs.iter().map(|v| v.as_ptr().cast()).collect();
+
+        let mut neon_acc = acc_init;
+        unsafe {
+            pointwise_dot_acc_i32(
+                neon_acc.as_mut_ptr().cast(),
+                lhs_ptrs.as_ptr(),
+                rhs_ptrs.as_ptr(),
+                count,
+                D,
+                prime.p,
+                prime.pinv,
+            );
+        }
+
+        let mut scalar_acc = acc_init;
+        for i in 0..D {
+            let mut sum = 0_i64;
+            for k in 0..count {
+                sum += i64::from(lhs_vecs[k][i].raw()) * i64::from(rhs_vecs[k][i].raw());
+            }
+            let corr = (sum as i32).wrapping_mul(prime.pinv);
+            let red = ((sum - i64::from(corr) * i64::from(prime.p)) >> 32) as i32;
+            let red = prime.reduce_range(MontCoeff::from_raw(red));
+            let tot = MontCoeff::from_raw(scalar_acc[i].raw().wrapping_add(red.raw()));
+            scalar_acc[i] = prime.reduce_range(tot);
+        }
+        for i in 0..D {
+            assert_eq!(
+                prime.to_canonical(neon_acc[i]),
+                prime.to_canonical(scalar_acc[i]),
+                "small-prime batch={count} mismatch at i={i}"
+            );
+        }
+    }
+}
+
+fn assert_neon_pointwise_dot_4rows_matches_scalar<const D: usize>(
+    raw_prime: i32,
+    counts: &[usize],
+) {
+    let prime = NttPrime::compute(raw_prime);
+    for &count in counts {
+        for mode in 0..4_u64 {
+            let init_accs: [[i32; D]; 4] = core::array::from_fn(|r| {
+                let arr = random_mont_array_i32::<D>(prime, 0x5000 + mode * 13 + r as u64);
+                core::array::from_fn(|i| match mode {
+                    0 => 0,
+                    1 => prime.p - 1,
+                    2 => 1 - prime.p,
+                    _ => arr[i].raw(),
+                })
+            });
+            let cols: Vec<[[i32; D]; 4]> = (0..count)
+                .map(|k| {
+                    core::array::from_fn(|r| {
+                        let arr = random_mont_array_i32::<D>(
+                            prime,
+                            0x6000 + mode * 97 + (k * 4 + r) as u64,
+                        );
+                        core::array::from_fn(|i| match mode {
+                            0 => 0,
+                            1 => prime.p - 1,
+                            2 => 1 - prime.p,
+                            _ => arr[i].raw(),
+                        })
+                    })
+                })
+                .collect();
+            let rhs: Vec<[i32; D]> = (0..count)
+                .map(|k| {
+                    let arr = random_mont_array_i32::<D>(prime, 0x7000 + mode * 53 + k as u64);
+                    core::array::from_fn(|i| match mode {
+                        0 => 0,
+                        1 => prime.p - 1,
+                        2 => prime.p - 1,
+                        _ => arr[i].raw(),
+                    })
+                })
+                .collect();
+
+            let col_ptrs: Vec<*const [[i32; D]; 4]> =
+                cols.iter().map(|c| c as *const [[i32; D]; 4]).collect();
+            let rhs_ptrs: Vec<*const i32> = rhs.iter().map(|r| r.as_ptr()).collect();
+
+            let mut neon_accs = init_accs;
+            unsafe {
+                pointwise_dot_acc_i32_4rows(
+                    &mut neon_accs,
+                    col_ptrs.as_ptr(),
+                    rhs_ptrs.as_ptr(),
+                    count,
+                    prime.p,
+                    prime.pinv,
+                );
+            }
+
+            let mut scalar_accs = init_accs;
+            for row in 0..4 {
+                for i in 0..D {
+                    let mut sum64 = 0_i64;
+                    for k in 0..count {
+                        sum64 += i64::from(cols[k][row][i]) * i64::from(rhs[k][i]);
+                    }
+                    let corr = (sum64 as i32).wrapping_mul(prime.pinv);
+                    let red = ((sum64 - i64::from(corr) * i64::from(prime.p)) >> 32) as i32;
+                    let red = prime.reduce_range(MontCoeff::from_raw(red));
+                    let tot = MontCoeff::from_raw(scalar_accs[row][i].wrapping_add(red.raw()));
+                    scalar_accs[row][i] = prime.reduce_range(tot).raw();
+                }
+            }
+
+            for row in 0..4 {
+                for i in 0..D {
+                    if count > 0 {
+                        assert!(
+                            neon_accs[row][i] >= 0 && neon_accs[row][i] < prime.p,
+                            "out of [0, p) range at D={D} p={raw_prime} count={count} mode={mode}"
+                        );
+                    }
+                    assert_eq!(
+                        prime.to_canonical(MontCoeff::from_raw(neon_accs[row][i])),
+                        prime.to_canonical(MontCoeff::from_raw(scalar_accs[row][i])),
+                        "4-row dot mismatch at D={D} p={raw_prime} count={count} mode={mode} row={row} i={i}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn neon_pointwise_dot_acc_i32_4rows_matches_scalar() {
+    assert_neon_pointwise_dot_4rows_matches_scalar::<1>(8_404_993, &[0, 1, 6, 32]);
+    assert_neon_pointwise_dot_4rows_matches_scalar::<3>(8_404_993, &[0, 1, 7, 32]);
+    assert_neon_pointwise_dot_4rows_matches_scalar::<4>(8_404_993, &[1, 12, 32]);
+    assert_neon_pointwise_dot_4rows_matches_scalar::<19>(8_404_993, &[0, 1, 6, 12, 32, 384]);
+    assert_neon_pointwise_dot_4rows_matches_scalar::<64>(8_404_993, &[1, 17, 32]);
+    assert_neon_pointwise_dot_4rows_matches_scalar::<512>(8_404_993, &[1, 32]);
+    assert_neon_pointwise_dot_4rows_matches_scalar::<19>(TEST_PRIME_I32, &[0, 1, 6]);
+}
+
+fn assert_neon_pointwise_dot_4rows_2blocks_matches_scalar<const D: usize>(
+    raw_prime: i32,
+    counts: &[usize],
+) {
+    let prime = NttPrime::<i32>::compute(raw_prime);
+    for &count in counts {
+        for mode in 0..4u64 {
+            let init_a: [[i32; D]; 4] = core::array::from_fn(|row| {
+                let arr = random_mont_array_i32::<D>(prime, 0xA000 + mode * 31 + row as u64);
+                core::array::from_fn(|i| match mode {
+                    0 => 0,
+                    1 => prime.p - 1,
+                    2 => 0,
+                    _ => arr[i].raw(),
+                })
+            });
+            let init_b: [[i32; D]; 4] = core::array::from_fn(|row| {
+                let arr = random_mont_array_i32::<D>(prime, 0xB000 + mode * 37 + row as u64);
+                core::array::from_fn(|i| match mode {
+                    0 => prime.p - 1,
+                    1 => 0,
+                    2 => prime.p - 1,
+                    _ => arr[i].raw(),
+                })
+            });
+            let cols: Vec<[[i32; D]; 4]> = (0..count)
+                .map(|k| {
+                    core::array::from_fn(|row| {
+                        let arr = random_mont_array_i32::<D>(
+                            prime,
+                            0xC000 + mode * 41 + (k * 4 + row) as u64,
+                        );
+                        core::array::from_fn(|i| match mode {
+                            0 => 0,
+                            1 => prime.p - 1,
+                            2 => -(prime.p - 1),
+                            _ => arr[i].raw(),
+                        })
+                    })
+                })
+                .collect();
+            let rhs_a: Vec<[i32; D]> = (0..count)
+                .map(|k| {
+                    let arr = random_mont_array_i32::<D>(prime, 0xD000 + mode * 53 + k as u64);
+                    core::array::from_fn(|i| match mode {
+                        0 => 0,
+                        1 | 2 => prime.p - 1,
+                        _ => arr[i].raw(),
+                    })
+                })
+                .collect();
+            let rhs_b: Vec<[i32; D]> = (0..count)
+                .map(|k| {
+                    let arr = random_mont_array_i32::<D>(prime, 0xE000 + mode * 59 + k as u64);
+                    core::array::from_fn(|i| match mode {
+                        0 => 0,
+                        1 => -(prime.p - 1),
+                        2 => prime.p - 1,
+                        _ => arr[i].raw(),
+                    })
+                })
+                .collect();
+
+            let col_ptrs: Vec<*const [[i32; D]; 4]> =
+                cols.iter().map(|c| c as *const [[i32; D]; 4]).collect();
+            let rhs_a_ptrs: Vec<*const i32> = rhs_a.iter().map(|r| r.as_ptr()).collect();
+            let rhs_b_ptrs: Vec<*const i32> = rhs_b.iter().map(|r| r.as_ptr()).collect();
+
+            let mut neon_a = init_a;
+            let mut neon_b = init_b;
+            unsafe {
+                pointwise_dot_acc_i32_4rows_2blocks(
+                    &mut neon_a,
+                    &mut neon_b,
+                    col_ptrs.as_ptr(),
+                    rhs_a_ptrs.as_ptr(),
+                    rhs_b_ptrs.as_ptr(),
+                    count,
+                    prime.p,
+                    prime.pinv,
+                );
+            }
+
+            let mut scalar_a = init_a;
+            let mut scalar_b = init_b;
+            for row in 0..4 {
+                for i in 0..D {
+                    let mut sum_a = 0_i64;
+                    let mut sum_b = 0_i64;
+                    for k in 0..count {
+                        let mv = i64::from(cols[k][row][i]);
+                        sum_a += mv * i64::from(rhs_a[k][i]);
+                        sum_b += mv * i64::from(rhs_b[k][i]);
+                    }
+                    for (slot, sum64) in [
+                        (&mut scalar_a[row][i], sum_a),
+                        (&mut scalar_b[row][i], sum_b),
+                    ] {
+                        if count == 0 {
+                            continue;
+                        }
+                        let corr = (sum64 as i32).wrapping_mul(prime.pinv);
+                        let red = ((sum64 - i64::from(corr) * i64::from(prime.p)) >> 32) as i32;
+                        let red = prime.reduce_range(MontCoeff::from_raw(red));
+                        let tot = MontCoeff::from_raw((*slot).wrapping_add(red.raw()));
+                        *slot = prime.reduce_range(tot).raw();
+                    }
+                }
+            }
+
+            for row in 0..4 {
+                for i in 0..D {
+                    if count > 0 {
+                        assert!(
+                            neon_a[row][i] >= 0 && neon_a[row][i] < prime.p,
+                            "out of [0, p) range on a at D={D} p={raw_prime} count={count} mode={mode}"
+                        );
+                        assert!(
+                            neon_b[row][i] >= 0 && neon_b[row][i] < prime.p,
+                            "out of [0, p) range on b at D={D} p={raw_prime} count={count} mode={mode}"
+                        );
+                    }
+                    assert_eq!(
+                        prime.to_canonical(MontCoeff::from_raw(neon_a[row][i])),
+                        prime.to_canonical(MontCoeff::from_raw(scalar_a[row][i])),
+                        "4-row 2-block dot mismatch on a at D={D} p={raw_prime} count={count} mode={mode}"
+                    );
+                    assert_eq!(
+                        prime.to_canonical(MontCoeff::from_raw(neon_b[row][i])),
+                        prime.to_canonical(MontCoeff::from_raw(scalar_b[row][i])),
+                        "4-row 2-block dot mismatch on b at D={D} p={raw_prime} count={count} mode={mode}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn neon_pointwise_dot_acc_i32_4rows_2blocks_matches_scalar() {
+    assert_neon_pointwise_dot_4rows_2blocks_matches_scalar::<1>(8_404_993, &[0, 1, 6, 32]);
+    assert_neon_pointwise_dot_4rows_2blocks_matches_scalar::<3>(8_404_993, &[0, 1, 7, 32]);
+    assert_neon_pointwise_dot_4rows_2blocks_matches_scalar::<4>(8_404_993, &[1, 12, 64]);
+    assert_neon_pointwise_dot_4rows_2blocks_matches_scalar::<19>(
+        8_404_993,
+        &[0, 1, 6, 12, 64, 384],
+    );
+    assert_neon_pointwise_dot_4rows_2blocks_matches_scalar::<64>(8_404_993, &[1, 17, 64]);
+    assert_neon_pointwise_dot_4rows_2blocks_matches_scalar::<512>(8_404_993, &[1, 64]);
+    assert_neon_pointwise_dot_4rows_2blocks_matches_scalar::<19>(TEST_PRIME_I32, &[0, 1, 6]);
+}
+
+fn assert_neon_forward_ntt_bits_matches<const D: usize>(raw_prime: i32) {
+    let prime = NttPrime::compute(raw_prime);
+    let tw = NttTwiddles::<i32, D>::compute(prime);
+    let mut patterns: Vec<[i8; D]> = vec![
+        [0_i8; D],
+        [1_i8; D],
+        core::array::from_fn(|i| (((i * 37 + i / 3 + 5) % 7) < 3) as i8),
+        core::array::from_fn(|i| (i & 1) as i8),
+    ];
+    if D == 512 {
+        let mut state = 0x49bc_f011_u32;
+        for _ in 0..32 {
+            patterns.push(core::array::from_fn(|_| {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                (state & 1) as i8
+            }));
+        }
+    }
+    for pos in [0, 1.min(D - 1), D / 4, D / 2, D - 1] {
+        let mut impulse = [0_i8; D];
+        impulse[pos] = 1;
+        patterns.push(impulse);
+    }
+    for (pat_idx, bits) in patterns.iter().enumerate() {
+        let mut neon_bits = [MontCoeff::from_raw(0_i32); D];
+        let mut neon_i8 = [MontCoeff::from_raw(0_i32); D];
+        let mut scalar: [MontCoeff<i32>; D] =
+            core::array::from_fn(|i| prime.from_canonical(i32::from(bits[i])));
+        unsafe {
+            forward_ntt_bits_i32(&mut neon_bits, bits, prime, &tw);
+            forward_ntt_i8_i32(&mut neon_i8, bits, prime, &tw);
+        }
+        scalar_forward_ntt(&mut scalar, prime, &tw, NttKernelPlan::SCALAR);
+        for i in 0..D {
+            if D >= 32 {
+                assert!(
+                    neon_bits[i].raw() >= 0 && neon_bits[i].raw() < prime.p,
+                    "out of canonical [0, p) at D={D} p={raw_prime} pat={pat_idx} i={i}"
+                );
+            }
+            assert_eq!(
+                prime.to_canonical(neon_bits[i]),
+                prime.to_canonical(scalar[i]),
+                "bits vs scalar mismatch at D={D} p={raw_prime} pat={pat_idx} i={i}"
+            );
+            assert_eq!(
+                prime.to_canonical(neon_bits[i]),
+                prime.to_canonical(neon_i8[i]),
+                "bits vs i8 mismatch at D={D} p={raw_prime} pat={pat_idx} i={i}"
+            );
+        }
+    }
+}
+
+#[test]
+fn neon_forward_ntt_bits_i32_matches_scalar_and_i8() {
+    for &raw_prime in &[8_404_993_i32, TEST_PRIME_I32, Q128_RAW_PRIMES[0]] {
+        assert_neon_forward_ntt_bits_matches::<2>(raw_prime);
+        assert_neon_forward_ntt_bits_matches::<16>(raw_prime);
+        assert_neon_forward_ntt_bits_matches::<32>(raw_prime);
+        assert_neon_forward_ntt_bits_matches::<64>(raw_prime);
+        assert_neon_forward_ntt_bits_matches::<128>(raw_prime);
+        assert_neon_forward_ntt_bits_matches::<256>(raw_prime);
+        assert_neon_forward_ntt_bits_matches::<512>(raw_prime);
+        assert_neon_forward_ntt_bits_matches::<1024>(raw_prime);
+    }
+}
+
+#[test]
+fn neon_forward_ntt_bits_u64_matches_byte_path() {
+    fn check_dim<const D: usize>(raw_prime: i32) {
+        let prime = NttPrime::<i32>::compute(raw_prime);
+        let tw = NttTwiddles::<i32, D>::compute(prime);
+        let mut seed = 0x5150_B175_u64 ^ (D as u64);
+        let mut next_u64 = || {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            seed
+        };
+        let nwords = D / 64;
+        let patterns: Vec<Vec<u64>> = vec![
+            vec![0_u64; nwords],
+            vec![u64::MAX; nwords],
+            vec![0xAAAA_AAAA_AAAA_AAAA_u64; nwords],
+            vec![0x5555_5555_5555_5555_u64; nwords],
+            (0..nwords).map(|_| next_u64()).collect(),
+            (0..nwords).map(|_| next_u64()).collect(),
+        ];
+        for words in &patterns {
+            let mut bits = [0i8; D];
+            for (w_idx, &w) in words.iter().enumerate() {
+                for bit in 0..64 {
+                    bits[w_idx * 64 + bit] = ((w >> bit) & 1) as i8;
+                }
+            }
+            let mut ref_out = [MontCoeff::from_raw(0_i32); D];
+            let mut got_out = [MontCoeff::from_raw(0_i32); D];
+            unsafe {
+                forward_ntt_bits_i32(&mut ref_out, &bits, prime, &tw);
+                forward_ntt_bits_u64_i32(&mut got_out, words, prime, &tw);
+            }
+            assert_eq!(got_out, ref_out);
+        }
+    }
+
+    for &raw_prime in &[8_404_993_i32, TEST_PRIME_I32, Q128_RAW_PRIMES[0]] {
+        check_dim::<64>(raw_prime);
+        check_dim::<128>(raw_prime);
+        check_dim::<256>(raw_prime);
+        check_dim::<512>(raw_prime);
+    }
+}

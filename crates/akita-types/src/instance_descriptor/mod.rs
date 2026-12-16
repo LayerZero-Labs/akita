@@ -51,6 +51,8 @@ use std::io::{Read, Write};
 /// The expanded shared matrix and NTT views are deterministic caches derived
 /// from the setup seed, so the transcript descriptor binds the seed and the
 /// schedule/layout metadata that determine how those caches are used.
+/// The wide format prefixes the canonical seed with its fixed residue domain
+/// for every schedule, including schedules with only field commitments.
 ///
 /// # Errors
 ///
@@ -58,7 +60,13 @@ use std::io::{Read, Write};
 pub fn setup_seed_digest(
     setup_seed: &AkitaSetupSeed,
 ) -> Result<DescriptorDigest, SerializationError> {
-    digest_serializable(setup_seed)
+    if setup_seed.derivation.wide() {
+        let mut bytes = setup_seed.derivation.residue_domain().to_vec();
+        setup_seed.serialize_uncompressed(&mut bytes)?;
+        Ok(digest_descriptor_bytes(&bytes))
+    } else {
+        digest_serializable(setup_seed)
+    }
 }
 
 /// Canonical transcript preamble for one Akita proof instance.
@@ -168,7 +176,7 @@ pub struct SetupSection {
     pub sis_modulus_profile: SisModulusProfileId,
     /// Commitment-compression protocol bound into the transcript preamble.
     pub compression_policy: CompressionPolicyId,
-    /// Digest of the canonical [`AkitaSetupSeed`] bytes.
+    /// Public matrix identity computed by [`setup_seed_digest`].
     pub setup_seed_digest: DescriptorDigest,
     /// Protocol-affecting feature mode (transparent-only after zk-strip).
     pub protocol_features: ProtocolFeatureSet,
