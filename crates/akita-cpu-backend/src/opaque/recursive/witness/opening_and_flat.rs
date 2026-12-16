@@ -146,8 +146,8 @@ impl RecursiveWitnessFlat {
         })
     }
 
-    pub(crate) fn from_tensor_packed_i8_digits(
-        digits: Vec<i8>,
+    pub(crate) fn from_tensor_packed_digits(
+        digits: PackedSignedDigits,
         live_coeff_len: usize,
     ) -> Result<Self, AkitaError> {
         if live_coeff_len > digits.len() {
@@ -157,7 +157,7 @@ impl RecursiveWitnessFlat {
             });
         }
         Ok(Self {
-            digits: PackedSignedDigits::from_i8_digits_auto(digits),
+            digits,
             live_coeff_len,
             committed_coeff_len: None,
             commitment_ring_dim: None,
