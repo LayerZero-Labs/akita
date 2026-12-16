@@ -207,28 +207,30 @@ impl AkitaZkConfig {
         d: usize,
         width: usize,
     ) -> Option<usize> {
-        let rank = if profile == SisModulusProfileId::Q64Offset59 {
-            use crate::sis::{
-                min_secure_l2_rank, sis_l2_table_key_for_collision_sq, SisL2TableDigest,
-                DEFAULT_SIS_SECURITY_POLICY,
-            };
-            // Keep the Q64 prefix's established Euclidean rank floor.
-            // Using the table maximum here would make small residual folds
-            // noncontracting. This bucket sizes the prefix only. As for
-            // Q128, the response plan and verifier setup use 1536² H_z
-            // without clamping and reject insufficient ranks.
-            const Q64_PREFIX_COLLISION_SQ: u128 = 1 << 79;
-            let key = sis_l2_table_key_for_collision_sq(
-                DEFAULT_SIS_SECURITY_POLICY,
-                SisL2TableDigest::CURRENT,
-                profile,
-                u32::try_from(d).ok()?,
-                Q64_PREFIX_COLLISION_SQ,
-            )?;
-            min_secure_l2_rank(key, u64::try_from(width).ok()?)?
-        } else {
-            self.sigma_binding_min_rank(profile, d, width)?
+        use crate::sis::{
+            min_secure_l2_rank, sis_l2_table_key_for_collision_sq, SisL2TableDigest,
+            DEFAULT_SIS_SECURITY_POLICY,
         };
+        // Before pad replay, size the usual transport profiles for a signed
+        // 19-bit response at N <= 2^20 (Q64) or 20 bits at N <= 2^27 (Q128).
+        // These are search floors only. For every profile, including larger
+        // boxes, setup independently checks 1536² H_z with the actual widths.
+        let collision_sq = match (profile, self.response_digits, d) {
+            (SisModulusProfileId::Q64Offset59, _, _) => 1u128 << 71,
+            (SisModulusProfileId::Q128Offset6A23801F, 7, 128 | 256) => 1u128 << 80,
+            _ => {
+                let rank = self.sigma_binding_min_rank(profile, d, width)?;
+                return Some(rank.max(MIN_RESIDUAL_SIGMA_BINDING_RANK));
+            }
+        };
+        let key = sis_l2_table_key_for_collision_sq(
+            DEFAULT_SIS_SECURITY_POLICY,
+            SisL2TableDigest::CURRENT,
+            profile,
+            u32::try_from(d).ok()?,
+            collision_sq,
+        )?;
+        let rank = min_secure_l2_rank(key, u64::try_from(width).ok()?)?;
         Some(rank.max(MIN_RESIDUAL_SIGMA_BINDING_RANK))
     }
 
@@ -262,6 +264,37 @@ impl AkitaZkConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn transport_prefix_buckets_cover_their_response_domains() {
+        // Invert the coefficient cap at each ceil(log2 N). The norm
+        // multiplier is monotone within a bin, so use its largest N.
+        for (bits, max_log_n, bucket) in [(19, 20, 71), (20, 27, 80)] {
+            let cap = (1u128 << (bits - 1)) - 1;
+            let largest = (0..=max_log_n)
+                .map(|log_n| {
+                    let n = 1usize << log_n;
+                    let sigma_sq = cap.pow(2) * 256 / (355 * (41 + log_n as u128));
+                    let sigma = sigma_sq.isqrt() as u32;
+                    assert!(u128::from(transport::z_linf_bound(sigma, n).unwrap()) <= cap);
+                    assert!(u128::from(transport::z_linf_bound(sigma + 1, n).unwrap()) > cap);
+                    transport::z_l2_sq_bound(sigma, n).unwrap()
+                        * u128::from(transport::WEAK_OPENING_FACTOR).pow(2)
+                })
+                .max()
+                .unwrap();
+            assert_eq!(largest.next_power_of_two(), 1u128 << bucket);
+        }
+        let cfg = AkitaZkConfig::DEFAULT;
+        assert_eq!(
+            cfg.residual_sigma_binding_min_rank(SisModulusProfileId::Q64Offset59, 128, 512),
+            Some(10)
+        );
+        assert_eq!(
+            cfg.residual_sigma_binding_min_rank(SisModulusProfileId::Q128Offset6A23801F, 256, 512),
+            Some(3)
+        );
+    }
 
     #[test]
     fn default_matches_locked_phase1_operating_point() {
