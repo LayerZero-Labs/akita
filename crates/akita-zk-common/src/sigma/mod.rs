@@ -89,6 +89,8 @@ pub(crate) use first_message::first_message_matrix_elements;
 #[doc(hidden)]
 pub use first_message::FirstMessageAdjoint;
 pub use first_message::FirstMessageCommitSetup;
+mod challenge_lift;
+pub use challenge_lift::{ChallengeLift, Label, SigmaChallenge};
 mod layout;
 pub use layout::{SigmaParams, SigmaProofMessage, SigmaWitnessLayout};
 mod quadratic;
