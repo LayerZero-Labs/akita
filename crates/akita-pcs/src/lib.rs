@@ -23,7 +23,7 @@
 //! - `akita-algebra` - Modules, rings, NTTs, and polynomial helpers
 //! - `akita-transcript` - Fiat-Shamir transcript implementations and labels
 //! - `akita-challenges` - Fiat-Shamir challenge sampling helpers
-//! - `akita-sumcheck` - Generic sumcheck proof types, traits, and drivers
+//! - `jolt-sumcheck` - Shared sumcheck drivers (wired through `akita-types` and `akita-prover`)
 //! - `akita-verifier` - Verifier replay without prover-only polynomial backends
 //! - `akita-prover` - Generic protocol sequencing and opaque backend contracts
 //! - `akita-cpu-backend` - Owning CPU source, commitment, and witness execution
@@ -55,7 +55,7 @@ pub use akita_error::AkitaError;
 pub use akita_cpu_backend::custom_source;
 pub use akita_cpu_backend::{
     AkitaProverSetup, CommitOutput, CommitmentHandle, CpuBackend, DensePoly, GroupContext,
-    OneHotPoly, SourceHandle,
+    HidingRandomness, OneHotPoly, SourceHandle,
 };
 pub use akita_params::{BasisMode, OpeningClaimsLayout, PrecommittedGroupProfiles};
 pub use akita_prover::{
@@ -80,5 +80,5 @@ pub use scheme::AkitaCommitmentScheme;
 
 pub use akita_prover::{
     batched_prove, batched_prove_embedded, BackendId, BackendRegistry, FixedFoldRoute,
-    FoldExecutionPolicy,
+    FoldExecutionPolicy, FoldResponseError,
 };

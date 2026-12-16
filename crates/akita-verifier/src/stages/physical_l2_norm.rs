@@ -1,12 +1,12 @@
 //! Verifier replay for the schedule-selected physical response norm.
 
 use crate::claims::{ClaimReplay, SumcheckFormat, SumcheckInstance};
-use akita_algebra::eq_poly::EqPolynomial;
+use akita_algebra::{eq_mle, eq_prefix_sum};
 use akita_error::AkitaError;
 use akita_params::{PhysicalL2NormProofShape, SisModulusProfileId};
 use akita_serialization::AkitaSerialize;
-use akita_sumcheck::SumcheckInstanceVerifier;
 use akita_transcript::ChallengeCodec;
+use akita_types::SumcheckInstanceVerifier;
 use akita_types::{reconstruct_l2_sq_from_gram, FpExtEncoding, PhysicalResponsePlan};
 use jolt_field::{CanonicalEncoding, ExtField, Field, Ring};
 
@@ -48,7 +48,7 @@ impl<E: Field + Ring> SumcheckInstanceVerifier<E> for PhysicalL2NormVerifier<'_,
     }
 
     fn expected_output_claim(&self, point: &[E]) -> Result<E, AkitaError> {
-        let range_equality = EqPolynomial::mle(self.range_equality_point, point)?;
+        let range_equality = eq_mle(self.range_equality_point, point)?;
         let range_leaf = self
             .range_leaf_coefficients
             .iter()
@@ -70,7 +70,7 @@ impl<E: Field + Ring> SumcheckInstanceVerifier<E> for PhysicalL2NormVerifier<'_,
                 let mut pair_selectors = vec![E::zero(); layout.pair_count()];
                 let mut block_start_sum = E::zero();
                 for (block_index, block_range) in layout.block_ranges().enumerate() {
-                    let block_end_sum = EqPolynomial::prefix_sum(point, block_range.end)?;
+                    let block_end_sum = eq_prefix_sum(point, block_range.end)?;
                     let block_weight = block_end_sum - block_start_sum;
                     for ((left, right), selector) in
                         layout.limb_pairs().zip(pair_selectors.iter_mut())
@@ -261,6 +261,8 @@ where
     let norm_merge =
         grinding.grinded_ext_challenge::<E>(akita_params::GrindingSite::L2NormMerge { level })?;
     let input_claim = range.input_claim + norm_merge * norm_input_claim;
+    // The physical L2 route is never scheduled at a masked level, so only the
+    // clear verifier replays it.
     let (challenges, output_claim) = grinding.single_sumcheck(
         akita_params::SumcheckProtocol::PhysicalL2,
         level,
@@ -281,7 +283,8 @@ where
         akita_transcript::extension_slots::<E, _>(grinding.state_mut(), virtual_count)?;
     akita_types::l2_virtual_evaluations::<F, E, _>(grinding, level, &mut virtual_evaluations)?;
     let range_image_evaluation =
-        akita_types::stage1_range_image::<F, E, _>(grinding, level, range.range_stage, E::zero())?;
+        akita_types::stage1_range_image::<F, E, _>(grinding, level, range.range_stage, E::zero())?
+            .0;
     validate_integer_claim::<F, E>(
         plan,
         response_l2_sq,

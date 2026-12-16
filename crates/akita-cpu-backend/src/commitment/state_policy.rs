@@ -9,6 +9,7 @@ use akita_params::{CompressionChainPlan, CompressionChainWitness, RingRelationMo
 use akita_types::RingVec;
 use jolt_field::Field;
 use std::sync::{Arc, Mutex};
+use zeroize::Zeroizing;
 
 /// Canonical shared host material exported from one retained compression state.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -182,6 +183,7 @@ pub(crate) struct CommitmentStateComponents<F: Field> {
     mode: CommitmentExecutionMode,
     image: BackendStateRef<InnerImage>,
     compression: Option<BackendStateRef<CompressionState>>,
+    outer_randomness: Zeroizing<Vec<i8>>,
     exporters: CommitmentStateExporters<F>,
 }
 
@@ -191,6 +193,7 @@ impl<F: Field> Clone for CommitmentStateComponents<F> {
             mode: self.mode,
             image: self.image.clone(),
             compression: self.compression.clone(),
+            outer_randomness: self.outer_randomness.clone(),
             exporters: self.exporters.clone(),
         }
     }
@@ -202,6 +205,7 @@ impl<F: Field> CommitmentStateComponents<F> {
         mode: CommitmentExecutionMode,
         image: BackendStateRef<InnerImage>,
         compression: Option<BackendStateRef<CompressionState>>,
+        outer_randomness: Zeroizing<Vec<i8>>,
         exporters: CommitmentStateExporters<F>,
     ) -> Result<Self, AkitaError> {
         let valid = match (mode, compression.as_ref()) {
@@ -218,10 +222,16 @@ impl<F: Field> CommitmentStateComponents<F> {
                 "commitment state components disagree with their execution mode or binding".into(),
             ));
         }
+        if mode == CommitmentExecutionMode::InnerOnly && !outer_randomness.is_empty() {
+            return Err(AkitaError::Internal(
+                "inner-only commitment state cannot carry B randomness".into(),
+            ));
+        }
         Ok(Self {
             mode,
             image,
             compression,
+            outer_randomness,
             exporters,
         })
     }
@@ -234,6 +244,7 @@ fn into_portable<F: Field>(
         mode,
         image,
         compression,
+        outer_randomness,
         exporters,
     } = components;
     let binding = image.binding().clone();
@@ -259,7 +270,7 @@ fn into_portable<F: Field>(
         ),
         None => None,
     };
-    assemble_portable_hint(binding, mode, rows, compression)
+    assemble_portable_hint(binding, mode, rows, compression, outer_randomness)
 }
 
 pub(super) fn assemble_portable_hint<F: Field>(
@@ -267,8 +278,9 @@ pub(super) fn assemble_portable_hint<F: Field>(
     mode: CommitmentExecutionMode,
     rows: Vec<RingVec<F>>,
     compression: Option<PortableCompressionState<F>>,
+    outer_randomness: Zeroizing<Vec<i8>>,
 ) -> Result<PortableCommitmentHandle<F>, AkitaError> {
-    match mode {
+    let handle = match mode {
         CommitmentExecutionMode::InnerOnly | CommitmentExecutionMode::Uncompressed => {
             if compression.is_some() {
                 return Err(AkitaError::Internal(
@@ -321,7 +333,8 @@ pub(super) fn assemble_portable_hint<F: Field>(
                 )),
             }
         }
-    }
+    }?;
+    Ok(handle.with_outer_randomness(outer_randomness))
 }
 
 #[cfg(test)]
@@ -380,6 +393,7 @@ pub(crate) struct ResidentCommitmentState<F: Field> {
     mode: CommitmentExecutionMode,
     inner: Arc<Mutex<ResidentInnerState<F>>>,
     compression: Option<Arc<Mutex<ResidentCompressionState<F>>>>,
+    outer_randomness: Option<Arc<Zeroizing<Vec<i8>>>>,
     exporters: CommitmentStateExporters<F>,
 }
 
@@ -472,7 +486,8 @@ impl<F: Field> ResidentCommitmentState<F> {
                 )
             })?
             .consume_inner_rows(self.binding.inner_plan(), image)?;
-        let material = InnerRelationStateMaterial::from_binding(&self.binding, rows)?;
+        let material = InnerRelationStateMaterial::from_binding(&self.binding, rows)?
+            .with_shared_outer_randomness(self.outer_randomness.clone());
         *inner = ResidentInnerState::Material(material.clone());
         Ok(material)
     }
@@ -535,17 +550,58 @@ pub(crate) trait IntoPortableCommitmentState<F: Field> {
     fn into_portable_hint(self) -> Result<PortableCommitmentHandle<F>, AkitaError>;
 }
 
+use super::shared_inner::ZeroizingRingRows;
+
+/// Retained inner rows: plain `Arc` for clear commitments (zero wipe
+/// overhead), and a wiping wrapper for hiding/secret commitments whose final
+/// owner zeroes every row's coefficients on drop.
+#[derive(Clone, PartialEq, Eq)]
+enum RetainedInnerRows<F: Field> {
+    Clear(Arc<Vec<RingVec<F>>>),
+    Secret(Arc<ZeroizingRingRows<F>>),
+}
+
+impl<F: Field> RetainedInnerRows<F> {
+    fn as_slice(&self) -> &[RingVec<F>] {
+        match self {
+            Self::Clear(rows) => rows.as_slice(),
+            Self::Secret(rows) => rows.as_slice(),
+        }
+    }
+
+    fn into_secret(self) -> Self {
+        match self {
+            Self::Clear(rows) => {
+                let owned = Arc::try_unwrap(rows).unwrap_or_else(|shared| shared.as_ref().clone());
+                Self::Secret(Arc::new(ZeroizingRingRows::new(owned)))
+            }
+            Self::Secret(rows) => Self::Secret(rows),
+        }
+    }
+
+    fn into_rows(self) -> Vec<RingVec<F>> {
+        match self {
+            Self::Clear(rows) => {
+                Arc::try_unwrap(rows).unwrap_or_else(|shared| shared.as_ref().clone())
+            }
+            Self::Secret(rows) => match Arc::try_unwrap(rows) {
+                Ok(mut secret) => secret.take_rows(),
+                Err(shared) => shared.as_slice().to_vec(),
+            },
+        }
+    }
+}
+
 /// Canonical inner rows derived for ring-relation construction.
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct InnerRelationStateMaterial<F: Field> {
     plan: CommitInnerPlan,
     source_count: usize,
-    rows: Arc<Vec<RingVec<F>>>,
-    /// Slice-major B hiding-randomness coefficients the commitment used.
-    ///
-    /// Extension seam: outer hiding randomness columns, zero width on main (akita#120). No
-    /// commitment route samples B randomness, so it is always empty.
-    outer_randomness: Arc<Vec<i8>>,
+    rows: RetainedInnerRows<F>,
+    /// Slice-major B hiding-randomness coefficients the commitment used;
+    /// `None` for a clear commitment so clear states avoid an empty `Arc`
+    /// allocation.
+    outer_randomness: Option<Arc<Zeroizing<Vec<i8>>>>,
 }
 
 impl<F: Field> InnerRelationStateMaterial<F> {
@@ -570,9 +626,72 @@ impl<F: Field> InnerRelationStateMaterial<F> {
         Ok(Self {
             plan: *plan,
             source_count,
-            rows: Arc::new(rows),
-            outer_randomness: Arc::new(Vec::new()),
+            rows: RetainedInnerRows::Clear(Arc::new(rows)),
+            outer_randomness: None,
         })
+    }
+
+    /// Construct canonical secret rows sharing an existing wiping owner (zero
+    /// copy of secret coefficients or hiding randomness).
+    pub(crate) fn from_secret(
+        plan: &CommitInnerPlan,
+        source_count: usize,
+        rows: Arc<ZeroizingRingRows<F>>,
+        outer_randomness: Option<Arc<Zeroizing<Vec<i8>>>>,
+    ) -> Result<Self, AkitaError> {
+        let expected_coefficients =
+            akita_error::checked::product([plan.num_live_blocks, plan.n_a, plan.ring_dimension])
+                .ok_or_else(|| AkitaError::Internal("inner-relation row length overflow".into()))?;
+        if rows.as_slice().len() != source_count
+            || rows.as_slice().iter().any(|row| {
+                row.ring_dim() != plan.ring_dimension || row.coeff_len() != expected_coefficients
+            })
+        {
+            return Err(AkitaError::Internal(
+                "inner-relation rows do not match their commitment plan".into(),
+            ));
+        }
+        Ok(Self {
+            plan: *plan,
+            source_count,
+            rows: RetainedInnerRows::Secret(rows),
+            outer_randomness: outer_randomness.filter(|masks| !masks.is_empty()),
+        })
+    }
+
+    /// Attach the B hiding randomness the commitment was made with.
+    #[cfg(test)]
+    pub(crate) fn with_outer_randomness(mut self, outer_randomness: Zeroizing<Vec<i8>>) -> Self {
+        if !outer_randomness.is_empty() {
+            self.rows = self.rows.into_secret();
+            self.outer_randomness = Some(Arc::new(outer_randomness));
+        } else {
+            self.outer_randomness = None;
+        }
+        self
+    }
+
+    fn with_shared_outer_randomness(
+        mut self,
+        outer_randomness: Option<Arc<Zeroizing<Vec<i8>>>>,
+    ) -> Self {
+        let outer_randomness = outer_randomness.filter(|masks| !masks.is_empty());
+        if outer_randomness.is_some() {
+            self.rows = self.rows.into_secret();
+        }
+        self.outer_randomness = outer_randomness;
+        self
+    }
+
+    /// Slice-major B hiding-randomness coefficients; empty when clear.
+    pub(crate) fn outer_randomness(&self) -> &[i8] {
+        self.outer_randomness
+            .as_deref()
+            .map_or(&[], |masks| masks.as_slice())
+    }
+
+    pub(crate) const fn rows_are_secret(&self) -> bool {
+        matches!(self.rows, RetainedInnerRows::Secret(_))
     }
 
     /// Validate and freeze rows exported for one exact commitment request.
@@ -593,14 +712,9 @@ impl<F: Field> InnerRelationStateMaterial<F> {
         self.rows.as_slice()
     }
 
-    /// Slice-major B hiding-randomness coefficients; empty when clear.
-    pub(crate) fn outer_randomness(&self) -> &[i8] {
-        self.outer_randomness.as_slice()
-    }
-
     /// Consume the carrier and return the canonical rows.
     pub(crate) fn into_rows(self) -> Vec<RingVec<F>> {
-        Arc::try_unwrap(self.rows).unwrap_or_else(|rows| rows.as_ref().clone())
+        self.rows.into_rows()
     }
 
     /// Validate this material against the relation request that consumes it.
@@ -619,10 +733,11 @@ impl<F: Field> InnerRelationStateMaterial<F> {
 
     #[cfg(test)]
     fn retained_bytes(&self) -> Result<usize, AkitaError> {
-        let coefficients = akita_error::checked::sum(self.rows.iter().map(RingVec::coeff_len))
-            .ok_or_else(|| {
-                AkitaError::InvalidInput("inner-relation coefficient total overflow".into())
-            })?;
+        let coefficients =
+            akita_error::checked::sum(self.rows.as_slice().iter().map(RingVec::coeff_len))
+                .ok_or_else(|| {
+                    AkitaError::InvalidInput("inner-relation coefficient total overflow".into())
+                })?;
         akita_error::checked::product([coefficients, size_of::<F>()]).ok_or_else(|| {
             AkitaError::InvalidInput("inner-relation retained bytes overflow".into())
         })
@@ -774,7 +889,21 @@ impl<F: Field + 'static> InnerRelationState<F> for PortableCommitmentHandle<F> {
         plan: &CommitInnerPlan,
         source_count: usize,
     ) -> Result<InnerRelationStateMaterial<F>, AkitaError> {
-        InnerRelationStateMaterial::new(plan, source_count, self.inner_rows()?.into_owned())
+        if let Some(secret_rows) = self.secret_inner_rows() {
+            return InnerRelationStateMaterial::from_secret(
+                plan,
+                source_count,
+                secret_rows,
+                self.shared_outer_randomness(),
+            );
+        }
+        let material =
+            InnerRelationStateMaterial::new(plan, source_count, self.inner_rows()?.into_owned())?;
+        if self.outer_randomness().is_empty() {
+            Ok(material)
+        } else {
+            Ok(material.with_shared_outer_randomness(self.shared_outer_randomness()))
+        }
     }
 }
 
@@ -894,9 +1023,15 @@ impl<F: Field> PortableCommitmentState<F> for PortableCommitmentHandle<F> {
 #[cfg(test)]
 impl<F: Field> PortableCommitmentState<F> for ResidentCommitmentState<F> {
     fn portable_hint(&self) -> Result<PortableCommitmentHandle<F>, AkitaError> {
-        let rows = self.frozen_inner_material()?.rows().to_vec();
+        let material = self.frozen_inner_material()?;
         let compression = self.frozen_compression_material()?;
-        assemble_portable_hint(self.binding.clone(), self.mode, rows, compression)
+        assemble_portable_hint(
+            self.binding.clone(),
+            self.mode,
+            material.rows().to_vec(),
+            compression,
+            Zeroizing::new(material.outer_randomness().to_vec()),
+        )
     }
 }
 
@@ -918,11 +1053,19 @@ impl<F: Field> IntoPortableCommitmentState<F> for ResidentCommitmentState<F> {
             inner,
             compression,
             exporters,
+            ..
         } = self;
         drop(inner);
         drop(compression);
         drop(exporters);
-        assemble_portable_hint(binding, mode, material.into_rows(), compression_material)
+        let outer_randomness = Zeroizing::new(material.outer_randomness().to_vec());
+        assemble_portable_hint(
+            binding,
+            mode,
+            material.into_rows(),
+            compression_material,
+            outer_randomness,
+        )
     }
 }
 
@@ -934,6 +1077,7 @@ impl<F: Field> CommitmentStatePolicy<F> for ResidentStatePolicy {
             mode,
             image,
             compression,
+            outer_randomness,
             exporters,
         } = components;
         let binding = image.binding().clone();
@@ -943,6 +1087,7 @@ impl<F: Field> CommitmentStatePolicy<F> for ResidentStatePolicy {
             inner: Arc::new(Mutex::new(ResidentInnerState::Image(image))),
             compression: compression
                 .map(|state| Arc::new(Mutex::new(ResidentCompressionState::Image(state)))),
+            outer_randomness: (!outer_randomness.is_empty()).then(|| Arc::new(outer_randomness)),
             exporters,
         })
     }
@@ -987,12 +1132,13 @@ impl<F: Field, S> CommitmentExecutionOutput<F, S> {
         policy: &impl CommitmentStatePolicy<F, State = S>,
         exporters: CommitmentStateExporters<F>,
     ) -> Result<Self, AkitaError> {
-        let (image, compression) = output.into_parts();
+        let (image, compression, outer_randomness) = output.into_parts();
         let (terminal_payload, compression) = compression.into_parts();
         let components = CommitmentStateComponents::new(
             CommitmentExecutionMode::Full,
             image,
             Some(compression),
+            outer_randomness,
             exporters,
         )?;
         let prover_state = policy.bind(components)?;
@@ -1007,11 +1153,12 @@ impl<F: Field, S> CommitmentExecutionOutput<F, S> {
         policy: &impl CommitmentStatePolicy<F, State = S>,
         exporters: CommitmentStateExporters<F>,
     ) -> Result<Self, AkitaError> {
-        let (image, terminal_payload) = output.into_parts();
+        let (image, terminal_payload, outer_randomness) = output.into_parts();
         let components = CommitmentStateComponents::new(
             CommitmentExecutionMode::Uncompressed,
             image,
             None,
+            outer_randomness,
             exporters,
         )?;
         let prover_state = policy.bind(components)?;
@@ -1092,6 +1239,7 @@ mod tests {
             mode: CommitmentExecutionMode::InnerOnly,
             inner: Arc::new(Mutex::new(ResidentInnerState::Image(image))),
             compression: None,
+            outer_randomness: None,
             exporters: CommitmentStateExporters {
                 inner: Some(Arc::new(FailingInnerExport)),
                 compression: None,

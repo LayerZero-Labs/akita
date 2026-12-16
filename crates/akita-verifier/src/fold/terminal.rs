@@ -14,6 +14,7 @@ use akita_types::{prepare_opening_point, FpExtEncoding, RingVec};
 use akita_types::{FoldResponseReplay, GrindingReplay};
 use jolt_field::{CanonicalEncoding, ExtField, Field, MulBaseUnreduced, PseudoMersenne, Ring};
 
+#[tracing::instrument(skip_all, name = "suffix_verify_terminal", fields(level = level))]
 pub(super) fn verify_terminal_suffix<F, E>(
     terminal_ntt: &TerminalNttCache,
     grinding: &mut akita_types::VerifierGrinding<'_, '_>,
@@ -62,6 +63,7 @@ where
     if current_state.opening_point.len() > recursive_num_vars {
         return Err(AkitaError::InvalidProof);
     }
+    let transcript_span = tracing::info_span!("terminal_transcript").entered();
     let opening_batch = OpeningClaimsLayout::new(current_state.opening_point.len(), 1)?;
     let (prepared_point, protocol_point, final_relation) = if const { <E as ExtField<F>>::DEGREE == 1 }
     {
@@ -153,6 +155,7 @@ where
         e_fields,
         t_fields: t_sent.clone(),
     };
+    drop(transcript_span);
     let e_fields = crate::terminal::direct::verify_terminal_ring_relations(
         terminal_ntt,
         &challenges,

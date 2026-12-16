@@ -12,6 +12,7 @@ pub mod digit_math;
 pub mod digit_range;
 pub mod flat_matrix;
 pub mod geometry;
+pub mod matrix_window;
 pub mod opening_layout;
 pub mod opening_point;
 pub mod params;
@@ -35,6 +36,7 @@ pub use flat_matrix::{FlatMatrix, RingMatrixView};
 pub use geometry::{
     BlockGeometry, GadgetDigits, InnerRoleParams, OpenRoleParams, OuterRoleParams, RoleParams,
 };
+pub use matrix_window::{AjtaiLevelShape, MatrixWindow};
 pub use opening_layout::{OpeningClaimsLayout, PolynomialGroupLayout};
 pub use opening_point::{
     basis_weights, basis_weights_prefix, checked_opening_source_index, lagrange_weights,
@@ -51,7 +53,7 @@ pub use proof_size::{
     extension_opening_reduction_level_bytes, extension_opening_reduction_proof_bytes, field_bytes,
     padded_boolean_opening_vars, sumcheck_rounds, terminal_response_max_bytes,
     terminal_response_planner_bytes, try_extension_opening_reduction_level_bytes,
-    EXTENSION_OPENING_REDUCTION_DEGREE, SETUP_SUMCHECK_DEGREE,
+    EXTENSION_OPENING_REDUCTION_DEGREE, SETUP_SUMCHECK_DEGREE, STAGE2_SUMCHECK_DEGREE,
 };
 pub use relation_address::{CompressionRelationAddressGeometry, RelationAddressGeometry};
 pub use relation_layout::{

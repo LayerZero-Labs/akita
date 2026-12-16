@@ -8,7 +8,7 @@
 //! them.
 
 use super::*;
-use akita_sumcheck::{EqFactoredSumcheckProof, SumcheckProof};
+use crate::sumcheck::{EqFactoredSumcheckProof, SumcheckProof};
 
 /// One stage in the stage-1 range-check tree.
 #[derive(Debug, Clone, PartialEq, Eq)]

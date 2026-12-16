@@ -9,10 +9,14 @@ members = [
   "crates/akita-pcs",
   "crates/akita-serialization",
   "crates/akita-setup",
-  "crates/akita-sumcheck",
   "crates/akita-transcript",
   "crates/akita-types",
   "crates/akita-params",
+  "crates/akita-projection",
+  "crates/akita-zk-common",
+  "crates/akita-zk-verifier",
+  "crates/akita-zk-prover",
+  "crates/akita-zk",
   "crates/akita-verifier",
   "crates/akita-prover",
   "crates/akita-planner",
@@ -33,7 +37,12 @@ resolver = "2"
 rust-version = "1.99.1"
 
 [workspace.dependencies]
+jolt-sumcheck = { version = "=0.1.0", git = "https://github.com/a16z/jolt", rev = "b30f2fe485b0fa5a581363569b4272229729a257", default-features = false }
 akita-constant-time = { version = "0.1.0", path = "crates/akita-constant-time" }
+akita-zk-common = { version = "0.1.0", path = "crates/akita-zk-common", default-features = false }
+akita-zk-verifier = { version = "0.1.0", path = "crates/akita-zk-verifier", default-features = false }
+akita-zk-prover = { version = "0.1.0", path = "crates/akita-zk-prover", default-features = false }
+akita-zk = { version = "0.1.0", path = "crates/akita-zk", default-features = false }
 rayon = "1.10"
 tracing = "0.1"
 
@@ -42,6 +51,9 @@ ignored = []
 
 [workspace.lints.rust]
 missing_docs = "allow"
+# `--cfg akita_bench_salt_modes` builds the benchmark-only salt modes of
+# akita-params (see crates/akita-params/src/zk/hiding.rs).
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(akita_bench_salt_modes)"] }
 unreachable_pub = "warn"
 
 [workspace.lints.clippy]

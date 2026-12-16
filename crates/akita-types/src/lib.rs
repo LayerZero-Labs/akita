@@ -13,8 +13,13 @@ pub mod setup_contribution;
 mod stage1_sites;
 mod stage2_sites;
 mod stage3_sites;
+mod stage_checks;
 mod subring_coefficient_packing;
+pub mod sumcheck;
 pub mod trace_weight;
+pub use akita_transcript::{
+    field_digest, receive_field_digest, send_field_digest, FIELD_DIGEST_BYTES,
+};
 mod transcript_grinding;
 pub use eor_sites::{eor_final_claims, eor_prefix, EorPrefix, EOR_SUMCHECK_INVOCATION};
 pub use extension_opening_reduction::{
@@ -23,8 +28,9 @@ pub use extension_opening_reduction::{
 };
 pub use field_reduction::{
     check_trace_inner_product, dispatch_trace_inner_product_check, embed_ring_subfield_scalar,
-    embed_ring_subfield_vector, embed_subfield, pack_tensor_base_lift_i8_digits, psi_embed,
-    recover_ring_subfield_inner_product, trace_h, FpExtEncoding, SubfieldParams,
+    embed_ring_subfield_vector, embed_subfield, pack_tensor_base_lift_i8_digits,
+    pack_tensor_base_lift_i8_digits_secret_into, psi_embed, recover_ring_subfield_inner_product,
+    tensor_base_lift_packed_len, trace_h, FpExtEncoding, SubfieldParams,
 };
 pub use fold_sites::{bind_fold_openings, FoldSite};
 pub use instance_descriptor::{
@@ -43,7 +49,7 @@ pub use ntt_cache::{
     unselectable_crt_profile_error, view_riscv64_scalar_q128_cache, CrtNttProfile, NttCacheKey,
     NttCacheMode, NttPrefixRequirement, NttTransformDomain, PreparedNttCache,
     PreparedNttTailPairView, PreparedVerifierNttCacheBinding, PreparedVerifierNttCacheMetadata,
-    ProtocolCrtNttParams, PREPARED_VERIFIER_NTT_CACHE_MAX_BYTES,
+    PreparedWindow, ProtocolCrtNttParams, PREPARED_VERIFIER_NTT_CACHE_MAX_BYTES,
 };
 pub use proof::{
     assemble_compressed_relation_rhs, assemble_relation_rhs, build_compression_relation_weights,
@@ -95,19 +101,30 @@ pub use setup_contribution::{
 pub use stage1_sites::{stage1_child_claims, stage1_range_image};
 pub use stage2_sites::stage2_w_eval;
 pub use stage3_sites::{stage3_claim, stage3_prefix_eval, stage3_public_slot};
+pub use stage_checks::{check_range_leaf, check_stage2_oracle, RangeLeaf, Stage2OracleWeights};
 pub use subring_coefficient_packing::{
     PreparedSubringCoefficientPackingPoint, SubringCoefficientPackingTables,
+};
+pub use sumcheck::{
+    uniform_sumcheck_shape, verifier_sumcheck_error, verify_eq_factored_sumcheck,
+    verify_eq_factored_sumcheck_rounds, verify_sumcheck, verify_sumcheck_rounds,
+    EqFactoredSumcheckProof, EqFactoredSumcheckProofShape, SumcheckInstanceVerifier, SumcheckProof,
+    SumcheckProofShape, SumcheckProverChannel, SumcheckRole, SumcheckRoundResult, SumcheckShape,
+    SumcheckVerifierChannel, MAX_SUMCHECK_DEGREE, MAX_SUMCHECK_ROUNDS,
 };
 pub use trace_weight::{
     ensure_trace_stage2_supported, prepare_evaluation_trace_group_parameters,
     EvaluationTraceGroupParameters, EvaluationTraceInputs,
 };
 pub use transcript_grinding::{
-    FoldResponseReplay, GrindingReplay, GrindingSumcheckVerifier, PendingEof, ProofAcceptance,
-    VerifierGrinding, VerifierGrindingChannel,
+    grinding_sumcheck_body_site, CountingGrinding, FoldResponseReplay, GrindingReplay,
+    GrindingSumcheckVerifier, MaskedVerifierChannel, PendingEof, ProofAcceptance, VerifierGrinding,
+    VerifierGrindingChannel,
 };
 #[cfg(feature = "prover")]
-pub use transcript_grinding::{GrindingSumcheckProver, ProverGrinding, ProverGrindingChannel};
+pub use transcript_grinding::{
+    GrindingSumcheckProver, MaskedProverChannel, ProverGrinding, ProverGrindingChannel,
+};
 
 #[cfg(test)]
 mod schedule_tests;
@@ -129,3 +146,37 @@ pub use setup_contribution::{
     PreparedCoefficientFunctional, ReducedRoleCoefficientState, SetupIndexWeightMle,
 };
 pub mod setup_claims;
+pub mod zk;
+#[cfg(feature = "prover")]
+pub use zk::SecretFieldVec;
+pub use zk::{CompressedImage, ImageCompression, ImageCompressor};
+
+/// The statement claims of a zero-knowledge opening's masked root, in group
+/// order: each an affine form over the committed pads, built by the caller
+/// (such as Jolt's masked stage-8 claims). They replace the clear evaluations
+/// a clear root absorbs.
+pub type MaskedOpeningClaims<F> = Vec<jolt_zk::masking::AffineRow<F>>;
+
+/// The residual witness's evaluation point at a zero-knowledge cut: the cut
+/// level's Stage-2 challenges `r₂` (round order, low variable first) as a
+/// `HIGH_TO_LOW` point, whose first coordinate is the most significant index
+/// bit, with leading zeros up to `⌈log₂ witness_len⌉` variables when `w_k` is
+/// longer than `2^|r₂|`.
+///
+/// Both roles apply this single conversion: the verifier's `ResidualClaim` and
+/// the prover's `ResidualOpening` take their point from here.
+#[must_use]
+pub fn residual_point<F: jolt_field::Field>(
+    stage2_challenges: Vec<F>,
+    witness_len: usize,
+) -> jolt_poly::Point<{ jolt_poly::HIGH_TO_LOW }, F> {
+    let num_vars = witness_len.next_power_of_two().trailing_zeros() as usize;
+    let point = jolt_poly::Point::<{ jolt_poly::LOW_TO_HIGH }, F>::low_to_high(stage2_challenges)
+        .match_endianness::<{ jolt_poly::HIGH_TO_LOW }>();
+    let padding = num_vars.saturating_sub(point.len());
+    jolt_poly::Point::high_to_low(
+        std::iter::repeat_n(F::zero(), padding)
+            .chain(point.into_vec())
+            .collect::<Vec<_>>(),
+    )
+}

@@ -236,6 +236,7 @@ fn parent_observable_key_tracks_grinding_successor_geometry() {
             policy.transcript_grinding_order().unwrap(),
             policy.claim_ext_degree,
             1,
+            None,
         )
         .unwrap()
     };
@@ -362,6 +363,7 @@ fn query_prefix_checks_cached_suffix_against_the_complete_root_path() {
     };
     let opening_layout = super::suffix_opening_layout(1_024, None).expect("opening layout");
     let incoming = super::PendingQueryEdge::new(
+        None,
         state,
         &opening_layout,
         &params,
@@ -438,6 +440,8 @@ fn restricted_search_recovers_pruned_query_tradeoff() {
         level_zero_is_root: true,
         relation_traversal_order: super::RelationTraversalOrder::Canonical,
         relation_mode_filter: super::RelationModeFilter::All,
+        zk: None,
+        root_offload: crate::schedule_params::RootOffload::Priced,
     };
     let state = super::SuffixState {
         input_chunks: None,
@@ -524,6 +528,7 @@ fn restricted_search_recovers_pruned_query_tradeoff() {
     let child_candidate = child.payload_candidates().next().unwrap();
     let edge_queries = |candidate: &super::PlannedFoldCandidate| {
         super::PendingQueryEdge::new(
+            ctx.zk.map(|zk| zk.schedule.cut_level()),
             state,
             &domain.opening_layout,
             &candidate.params,
@@ -538,6 +543,7 @@ fn restricted_search_recovers_pruned_query_tradeoff() {
     assert!(edge_queries(high_query) > edge_queries(low_query));
     let root_layout = key.opening_layout().unwrap();
     let incoming = super::PendingQueryEdge::new(
+        ctx.zk.map(|zk| zk.schedule.cut_level()),
         super::SuffixState { level: 0, ..state },
         &root_layout,
         &root.params,

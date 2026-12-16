@@ -2,8 +2,10 @@
 
 mod verifier_view;
 
+use crate::audit::ScheduleAdmission;
 use akita_challenges::SparseChallengeConfig;
 use akita_error::AkitaError;
+use akita_params::sis::CommittedSourceContract;
 use akita_params::{
     digest_descriptor_bytes, CommittedGroupBatchProfile, FoldSchedule, OpeningScheduleSelection,
     ScheduleRowDigest, AKITA_INSTANCE_DESCRIPTOR_VERSION,
@@ -69,6 +71,8 @@ struct ScheduleCatalogArtifactEnvelopeV1<'a> {
     policy_digest: [u8; 32],
     #[serde(borrow)]
     family_name: &'a RawValue,
+    #[serde(default)]
+    zk_root_source: Option<CommittedSourceContract>,
     #[serde(borrow)]
     rows: BoundedRawRows<'a>,
 }
@@ -161,16 +165,64 @@ pub struct ValidatedScheduleCatalog {
     catalog_digest: [u8; 32],
     coverage: CatalogCoverage,
     rows_by_digest: Vec<ResolvedScheduleRow>,
-    rows_by_key: Vec<(ScheduleLookupOrderKey, usize)>,
+    /// Row indices sorted by lookup key, then by cut level.
+    rows_by_key: Vec<(RowLookupKey, usize)>,
+    admission: ScheduleAdmission,
+}
+
+/// A row's lookup key and the cut level of its zero-knowledge schedule (`None`
+/// for a clear row).
+///
+/// A catalog holds at most one row per pair, so a zero-knowledge catalog can
+/// hold one row per cut level for the same opening shape. The lookup key alone
+/// still identifies the row in a clear catalog and in a zero-knowledge catalog
+/// planned at one cut level.
+type RowLookupKey = (ScheduleLookupOrderKey, Option<u32>);
+
+/// The cut level of a schedule's zero-knowledge part, or `None` for a clear schedule.
+fn schedule_cut_level(schedule: &FoldSchedule) -> Option<u32> {
+    schedule.zk.map(|zk| zk.cut_level())
+}
+
+/// Which rows of a lookup key a resolution accepts.
+#[derive(Clone, Copy)]
+enum CutFilter {
+    /// The key's only row, whatever its cut level.
+    OnlyRow,
+    /// The key's row at this cut level (`None` for the clear row).
+    Exactly(Option<u32>),
 }
 
 impl ValidatedScheduleCatalog {
-    /// Build a catalog from expanded rows and validate every verifier consumed field.
+    /// Build a catalog from expanded clear rows and validate every verifier consumed field.
     pub fn try_new(
         family_name: impl Into<String>,
         rows: impl IntoIterator<Item = (CommittedGroupBatchProfile, FoldSchedule)>,
         policy: &PlannerPolicy,
         ring_challenge_config: impl Fn(usize) -> Result<SparseChallengeConfig, AkitaError>,
+    ) -> Result<Self, AkitaError> {
+        Self::try_new_admitting(
+            family_name,
+            rows,
+            policy,
+            ring_challenge_config,
+            ScheduleAdmission::Clear,
+        )
+    }
+
+    /// Build a catalog whose rows `admission` accepts: clear rows for
+    /// [`ScheduleAdmission::Clear`], zero-knowledge rows otherwise.
+    ///
+    /// # Errors
+    ///
+    /// Rejects an invalid family name, an empty or oversized row set, and
+    /// every row the audit or `admission` refuses.
+    pub fn try_new_admitting(
+        family_name: impl Into<String>,
+        rows: impl IntoIterator<Item = (CommittedGroupBatchProfile, FoldSchedule)>,
+        policy: &PlannerPolicy,
+        ring_challenge_config: impl Fn(usize) -> Result<SparseChallengeConfig, AkitaError>,
+        admission: ScheduleAdmission,
     ) -> Result<Self, AkitaError> {
         let family_name = family_name.into();
         validate_family_name(&family_name)?;
@@ -187,7 +239,8 @@ impl ValidatedScheduleCatalog {
 
         let mut resolved = Vec::with_capacity(rows.len());
         for (profiles, schedule) in rows {
-            let row = ResolvedScheduleRow::try_new(profiles, schedule, policy)?;
+            let row =
+                ResolvedScheduleRow::try_new_admitting(profiles, schedule, policy, admission)?;
             validate_schedule_challenge_hooks(row.schedule(), &ring_challenge_config)?;
             resolved.push(row);
         }
@@ -197,11 +250,14 @@ impl ValidatedScheduleCatalog {
             .enumerate()
             .map(|(index, row)| {
                 (
-                    key_for_profiles(
-                        row.profiles(),
-                        row.schedule().root_accumulated_setup_prefix_len,
-                    )
-                    .canonical_order_key(),
+                    (
+                        key_for_profiles(
+                            row.profiles(),
+                            row.schedule().root_accumulated_setup_prefix_len,
+                        )
+                        .canonical_order_key(),
+                        schedule_cut_level(row.schedule()),
+                    ),
                     index,
                 )
             })
@@ -217,7 +273,8 @@ impl ValidatedScheduleCatalog {
         let has_duplicate_lookup_key = rows_by_key.windows(2).any(|pair| pair[0].0 == pair[1].0);
         if has_duplicate_lookup_key {
             return Err(AkitaError::InvalidSetup(
-                "trusted schedule catalog contains a duplicate prover lookup key".to_string(),
+                "trusted schedule catalog contains two rows with the same prover lookup key and cut level"
+                    .to_string(),
             ));
         }
         if resolved
@@ -233,6 +290,7 @@ impl ValidatedScheduleCatalog {
         let catalog_digest = catalog_digest(
             &family_name,
             policy_digest,
+            admission,
             resolved.iter().map(|row| row.selection().row_digest),
         );
         Ok(Self {
@@ -243,15 +301,39 @@ impl ValidatedScheduleCatalog {
             coverage: CatalogCoverage::Complete,
             rows_by_digest: resolved,
             rows_by_key,
+            admission,
         })
     }
 
-    /// Decode and validate one complete trusted catalog artifact.
+    /// Decode and validate one complete trusted catalog artifact of clear rows.
     pub fn from_artifact_bytes(
         bytes: &[u8],
         expected_family_name: &str,
         policy: &PlannerPolicy,
         ring_challenge_config: impl Fn(usize) -> Result<SparseChallengeConfig, AkitaError>,
+    ) -> Result<Self, AkitaError> {
+        Self::from_artifact_bytes_admitting(
+            bytes,
+            expected_family_name,
+            policy,
+            ring_challenge_config,
+            ScheduleAdmission::Clear,
+        )
+    }
+
+    /// Decode and validate one complete trusted catalog artifact whose rows
+    /// `admission` accepts.
+    ///
+    /// # Errors
+    ///
+    /// Rejects a malformed or non-canonical artifact, a family or policy
+    /// mismatch, and every row the audit or `admission` refuses.
+    pub fn from_artifact_bytes_admitting(
+        bytes: &[u8],
+        expected_family_name: &str,
+        policy: &PlannerPolicy,
+        ring_challenge_config: impl Fn(usize) -> Result<SparseChallengeConfig, AkitaError>,
+        admission: ScheduleAdmission,
     ) -> Result<Self, AkitaError> {
         if bytes.is_empty() || bytes.len() > MAX_TRUSTED_SCHEDULE_ARTIFACT_BYTES {
             return Err(AkitaError::InvalidSetup(format!(
@@ -298,6 +380,15 @@ impl ValidatedScheduleCatalog {
                 "schedule artifact policy does not match the runtime config".to_string(),
             ));
         }
+        let decoded_admission = match envelope.zk_root_source {
+            None => ScheduleAdmission::Clear,
+            Some(contract) => ScheduleAdmission::ZeroKnowledge(contract),
+        };
+        if decoded_admission != admission {
+            return Err(AkitaError::InvalidSetup(format!(
+                "schedule artifact admission {decoded_admission:?} does not match expected admission {admission:?}"
+            )));
+        }
         let rows = envelope
             .rows
             .0
@@ -313,7 +404,13 @@ impl ValidatedScheduleCatalog {
                 row.into_profile_and_schedule()
             })
             .collect::<Result<Vec<_>, AkitaError>>()?;
-        let catalog = Self::try_new(expected_family_name, rows, policy, ring_challenge_config)?;
+        let catalog = Self::try_new_admitting(
+            expected_family_name,
+            rows,
+            policy,
+            ring_challenge_config,
+            admission,
+        )?;
         if catalog.to_artifact_bytes()? != bytes {
             return Err(AkitaError::InvalidSetup(
                 "schedule artifact is not in canonical JSON form or rows are not in canonical digest order"
@@ -326,12 +423,17 @@ impl ValidatedScheduleCatalog {
     /// Encode this validated catalog as the canonical versioned artifact.
     pub fn to_artifact_bytes(&self) -> Result<Vec<u8>, AkitaError> {
         self.validate_complete()?;
+        let zk_root_source = match self.admission {
+            ScheduleAdmission::Clear => None,
+            ScheduleAdmission::ZeroKnowledge(contract) => Some(contract),
+        };
         let artifact = ScheduleCatalogArtifactRefV1 {
             magic: ARTIFACT_MAGIC,
             version: ARTIFACT_VERSION,
             protocol_epoch: AKITA_INSTANCE_DESCRIPTOR_VERSION,
             policy_digest: self.policy_digest,
             family_name: &self.family_name,
+            zk_root_source,
             rows: ScheduleCatalogArtifactRowsRef {
                 rows: &self.rows_by_digest,
                 row_byte_limit: MAX_TRUSTED_SCHEDULE_ARTIFACT_ROW_BYTES,
@@ -355,6 +457,11 @@ impl ValidatedScheduleCatalog {
         &self.policy
     }
 
+    /// Which rows this catalog admitted.
+    pub const fn admission(&self) -> ScheduleAdmission {
+        self.admission
+    }
+
     /// Stable family label carried by the trusted artifact.
     pub fn family_name(&self) -> &str {
         &self.family_name
@@ -365,13 +472,42 @@ impl ValidatedScheduleCatalog {
         self.catalog_digest
     }
 
-    /// Check that this catalog belongs to the expected family and runtime policy.
+    /// Check that this clear catalog belongs to the expected family and runtime policy.
     pub fn validate_binding(
         &self,
         expected_family_name: &str,
         policy: &PlannerPolicy,
         ring_challenge_config: impl Fn(usize) -> Result<SparseChallengeConfig, AkitaError>,
     ) -> Result<(), AkitaError> {
+        self.validate_binding_admitting(
+            expected_family_name,
+            policy,
+            ring_challenge_config,
+            ScheduleAdmission::Clear,
+        )
+    }
+
+    /// Check that this catalog matches `expected_admission`, the expected
+    /// family, and the runtime policy.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AkitaError::InvalidSetup`] when the catalog's admission mode
+    /// (including a zero-knowledge catalog's root producer contract), family
+    /// name, policy digest, or challenge hooks disagree.
+    pub fn validate_binding_admitting(
+        &self,
+        expected_family_name: &str,
+        policy: &PlannerPolicy,
+        ring_challenge_config: impl Fn(usize) -> Result<SparseChallengeConfig, AkitaError>,
+        expected_admission: ScheduleAdmission,
+    ) -> Result<(), AkitaError> {
+        if self.admission != expected_admission {
+            return Err(AkitaError::InvalidSetup(format!(
+                "trusted schedule admission {:?} does not match expected admission {:?}",
+                self.admission, expected_admission
+            )));
+        }
         if self.family_name != expected_family_name {
             return Err(AkitaError::InvalidSetup(format!(
                 "trusted schedule family {:?} does not match expected family {:?}",
@@ -424,12 +560,46 @@ impl ValidatedScheduleCatalog {
     }
 
     /// Resolve the canonical honest prover row for a runtime key.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when no row matches `key`, or when the catalog holds
+    /// rows for `key` at several cut levels; resolve those with
+    /// [`Self::resolve_key_at_cut`].
     pub fn resolve_key(&self, key: &ScheduleLookupKey) -> Result<&ResolvedScheduleRow, AkitaError> {
-        self.resolve_key_matching(key, None)
+        self.resolve_key_matching(key, None, CutFilter::OnlyRow)
+    }
+
+    /// Resolve the honest prover row for a runtime key whose zero-knowledge
+    /// schedule masks folds `0..=cut_level`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the catalog has no row for `key` at `cut_level`.
+    pub fn resolve_key_at_cut(
+        &self,
+        key: &ScheduleLookupKey,
+        cut_level: u32,
+    ) -> Result<&ResolvedScheduleRow, AkitaError> {
+        self.resolve_key_matching(key, None, CutFilter::Exactly(Some(cut_level)))
+    }
+
+    /// The cut levels of the zero-knowledge rows that match `key`, in
+    /// ascending order. Empty when no zero-knowledge row matches.
+    pub fn cut_levels(&self, key: &ScheduleLookupKey) -> Vec<u32> {
+        self.key_range(&key.canonical_order_key())
+            .iter()
+            .filter_map(|((_, cut_level), _)| *cut_level)
+            .collect()
     }
 
     /// Resolve the canonical honest prover row for exact committed profiles and
     /// the inherited setup-prefix domain its root accumulates (zero for none).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when no row matches, or when rows match at several cut
+    /// levels; resolve those with [`Self::resolve_profiles_at_cut`].
     pub fn resolve_profiles(
         &self,
         profiles: &CommittedGroupBatchProfile,
@@ -438,31 +608,72 @@ impl ValidatedScheduleCatalog {
         self.resolve_key_matching(
             &key_for_profiles(profiles, root_accumulated_setup_prefix_len),
             Some(profiles),
+            CutFilter::OnlyRow,
         )
+    }
+
+    /// Resolve the honest prover row for exact committed profiles, the
+    /// inherited setup-prefix domain its root accumulates, and a cut level
+    /// (`None` for a clear row).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when no row matches all three.
+    pub fn resolve_profiles_at_cut(
+        &self,
+        profiles: &CommittedGroupBatchProfile,
+        root_accumulated_setup_prefix_len: usize,
+        cut_level: Option<u32>,
+    ) -> Result<&ResolvedScheduleRow, AkitaError> {
+        self.resolve_key_matching(
+            &key_for_profiles(profiles, root_accumulated_setup_prefix_len),
+            Some(profiles),
+            CutFilter::Exactly(cut_level),
+        )
+    }
+
+    /// The index entries whose lookup key is `order_key`, in cut-level order.
+    fn key_range(&self, order_key: &ScheduleLookupOrderKey) -> &[(RowLookupKey, usize)] {
+        let start = self
+            .rows_by_key
+            .partition_point(|((row_key, _), _)| row_key < order_key);
+        let end = start
+            + self.rows_by_key[start..].partition_point(|((row_key, _), _)| row_key == order_key);
+        &self.rows_by_key[start..end]
     }
 
     fn resolve_key_matching(
         &self,
         key: &ScheduleLookupKey,
         exact_profiles: Option<&CommittedGroupBatchProfile>,
+        cut_filter: CutFilter,
     ) -> Result<&ResolvedScheduleRow, AkitaError> {
-        let order_key = key.canonical_order_key();
-        let row_for_index = |row_index: usize| {
-            self.rows_by_digest.get(row_index).ok_or_else(|| {
-                AkitaError::InvalidSetup("trusted schedule key index is out of bounds".to_string())
-            })
+        let candidates = self.key_range(&key.canonical_order_key());
+        let row_index = match (cut_filter, candidates) {
+            (CutFilter::OnlyRow, [(_, row_index)]) => *row_index,
+            (CutFilter::OnlyRow, [_, _, ..]) => {
+                return Err(AkitaError::UnsupportedSchedule(format!(
+                    "trusted schedule catalog holds rows at cut levels {:?} for request {key:?}; \
+                     choose one cut level",
+                    candidates
+                        .iter()
+                        .map(|((_, cut_level), _)| *cut_level)
+                        .collect::<Vec<_>>()
+                )));
+            }
+            (CutFilter::Exactly(cut_level), _) => candidates
+                .iter()
+                .find(|((_, row_cut), _)| *row_cut == cut_level)
+                .map(|(_, row_index)| *row_index)
+                .ok_or_else(|| unsupported_schedule_lookup(key, exact_profiles.is_some()))?,
+            (CutFilter::OnlyRow, []) => {
+                return Err(unsupported_schedule_lookup(key, exact_profiles.is_some()));
+            }
         };
-        let start = self
-            .rows_by_key
-            .partition_point(|(row_key, _)| row_key < &order_key);
-        let (row_key, row_index) = self
-            .rows_by_key
-            .get(start)
-            .ok_or_else(|| unsupported_schedule_lookup(key, exact_profiles.is_some()))?;
-        let row = row_for_index(*row_index)?;
-        if row_key != &order_key
-            || exact_profiles.is_some_and(|profiles| row.profiles() != profiles)
-        {
+        let row = self.rows_by_digest.get(row_index).ok_or_else(|| {
+            AkitaError::InvalidSetup("trusted schedule key index is out of bounds".to_string())
+        })?;
+        if exact_profiles.is_some_and(|profiles| row.profiles() != profiles) {
             return Err(unsupported_schedule_lookup(key, exact_profiles.is_some()));
         }
         Ok(row)
@@ -476,6 +687,8 @@ struct ScheduleCatalogArtifactRefV1<'a> {
     protocol_epoch: u32,
     policy_digest: [u8; 32],
     family_name: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    zk_root_source: Option<CommittedSourceContract>,
     rows: ScheduleCatalogArtifactRowsRef<'a>,
 }
 
@@ -511,20 +724,24 @@ struct ScheduleCatalogArtifactRowRefV1<'a> {
     schedule: &'a FoldSchedule,
 }
 
-// Omit the empty demand only in JSON artifacts; binary verifier views encode every field.
+// Omit empty optional fields in JSON artifacts so clear rows keep their bytes;
+// binary verifier views encode every field.
 fn serialize_artifact_schedule<S: Serializer>(
     schedule: &FoldSchedule,
     serializer: S,
 ) -> Result<S::Ok, S::Error> {
     let accumulated = schedule.root_accumulated_setup_prefix_len;
-    let mut fields =
-        serializer.serialize_struct("FoldSchedule", 3 + usize::from(accumulated != 0))?;
+    let field_count = 3 + usize::from(accumulated != 0) + usize::from(schedule.zk.is_some());
+    let mut fields = serializer.serialize_struct("FoldSchedule", field_count)?;
     if accumulated != 0 {
         fields.serialize_field("root_accumulated_setup_prefix_len", &accumulated)?;
     }
     fields.serialize_field("root", &schedule.root)?;
     fields.serialize_field("recursive_folds", &schedule.recursive_folds)?;
     fields.serialize_field("terminal", &schedule.terminal)?;
+    if let Some(zk) = &schedule.zk {
+        fields.serialize_field("zk", zk)?;
+    }
     fields.end()
 }
 
@@ -808,9 +1025,10 @@ fn key_for_profiles(
 fn catalog_digest(
     family_name: &str,
     policy_digest: [u8; 32],
+    admission: ScheduleAdmission,
     rows: impl ExactSizeIterator<Item = ScheduleRowDigest>,
 ) -> [u8; 32] {
-    let mut bytes = Vec::with_capacity(32 + family_name.len() + rows.len() * 32 + 32);
+    let mut bytes = Vec::with_capacity(32 + family_name.len() + rows.len() * 32 + 64);
     bytes.extend_from_slice(b"AKITA-TRUSTED-SCHEDULE-CATALOG-V1");
     bytes.extend_from_slice(&(family_name.len() as u64).to_le_bytes());
     bytes.extend_from_slice(family_name.as_bytes());
@@ -818,6 +1036,10 @@ fn catalog_digest(
     bytes.extend_from_slice(&(rows.len() as u64).to_le_bytes());
     for row in rows {
         bytes.extend_from_slice(row.as_bytes());
+    }
+    if let ScheduleAdmission::ZeroKnowledge(root_source) = admission {
+        bytes.extend_from_slice(b"AKITA-ZK-ROOT-SOURCE-V1");
+        root_source.append_canonical_bytes(&mut bytes);
     }
     digest_descriptor_bytes(&bytes)
 }

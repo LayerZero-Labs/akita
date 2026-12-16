@@ -7,12 +7,13 @@ use super::finalize::{cpu_recursive_witness_build, RelationDQuotientWitness, Rin
 use super::prepared_openings::{
     prepare_group_opening_witness, prepare_opening_relation_rows, PreparedOpeningWitness,
 };
-use crate::opaque::OperationCtx;
+use crate::opaque::{opening_data::OpeningData, OperationCtx};
 use akita_error::AkitaError;
 use akita_params::{dispatch_for_field, CommittedGroupParams};
 use akita_serialization::AkitaSerialize;
 use akita_types::{RingRelationInstance, RingVec};
 use jolt_field::{CanonicalEncoding, Field, Ring};
+use zeroize::Zeroizing;
 
 pub(crate) struct PreparedRelationPayload<F: Field + CanonicalEncoding> {
     inner: Vec<crate::opaque::OpaqueInnerRelationState<F>>,
@@ -29,7 +30,7 @@ pub(crate) struct CpuRecursiveWitnessAssemblyState<F: Field + CanonicalEncoding>
     group_openings: Vec<PreparedOpeningWitness<F>>,
     d_quotients: RelationDQuotientWitness<F>,
     /// D hiding randomness appended to the shared D input; empty when clear.
-    d_randomness: Vec<i8>,
+    d_randomness: Zeroizing<Vec<i8>>,
     inner_relation: Vec<crate::opaque::OpaqueInnerRelationState<F>>,
     compression: Option<CompressionWitnessMaterialization<F>>,
 }
@@ -92,21 +93,22 @@ where
             )
         )?;
         group_openings.push(opening);
-        public_groups.push(crate::opaque::PreparedRelationGroupPublic::new(
-            public_kind,
-            scalar_openings,
-        ));
+        let public_group = if binding.scope_lease().is_zk_schedule() {
+            crate::opaque::PreparedRelationGroupPublic::new_secret(public_kind, scalar_openings)
+        } else {
+            crate::opaque::PreparedRelationGroupPublic::new(public_kind, scalar_openings)
+        };
+        public_groups.push(public_group);
     }
     crate::arithmetic::requirements::warm_relation_ntt_cache(backend, prepared, level)?;
     let dims = level.role_dims();
-    // Extension seam: outer hiding randomness columns, zero width on main (akita#120). No route
-    // samples D randomness, so a level that declares it cannot be opened.
-    if level.eval_blinding_cols != 0 {
-        return Err(AkitaError::UnsupportedSchedule(
-            "D hiding randomness has no sampler".into(),
-        ));
-    }
-    let d_randomness = Vec::new();
+    let d_randomness = backend.hiding_coins.sample(
+        level
+            .eval_blinding_cols
+            .checked_mul(dims.d_d())
+            .ok_or_else(|| AkitaError::InvalidSetup("D randomness length overflow".into()))?,
+        level.shared_d_digit_log_basis(),
+    )?;
     let (v, d_quotients) = dispatch_for_field!(
         ProtocolDispatchSlot::Role(RingRole::Opening),
         F,
@@ -168,6 +170,29 @@ pub(crate) fn finish_cpu_recursive_witness<F, E>(
     fold_inputs: Vec<crate::opaque::RecursiveWitnessFoldInput<crate::opaque::CpuAcceptedFold<F>>>,
     relation: &RingRelationInstance<F>,
     plan: &crate::opaque::ValidatedRecursiveWitnessPlan<'_, F>,
+) -> Result<crate::opaque::CpuWitnessHandle, AkitaError>
+where
+    F: Field + CanonicalEncoding + AkitaSerialize + Ring + Send + Sync + 'static,
+{
+    finish_cpu_recursive_witness_with_geometry(
+        backend,
+        prepared,
+        build_handle,
+        fold_inputs,
+        relation,
+        plan.logical_len(),
+        plan.commitment_ring_dimension(),
+    )
+}
+
+pub(super) fn finish_cpu_recursive_witness_with_geometry<F, E>(
+    backend: &crate::opaque::CpuBackend<F, E>,
+    prepared: &crate::opaque::CpuPreparedSetup<F>,
+    build_handle: crate::opaque::CpuWitnessBuildHandle<F>,
+    fold_inputs: Vec<crate::opaque::RecursiveWitnessFoldInput<crate::opaque::CpuAcceptedFold<F>>>,
+    relation: &RingRelationInstance<F>,
+    expected_logical_len: usize,
+    commitment_ring_dimension: usize,
 ) -> Result<crate::opaque::CpuWitnessHandle, AkitaError>
 where
     F: Field + CanonicalEncoding + AkitaSerialize + Ring + Send + Sync + 'static,
@@ -237,7 +262,7 @@ where
             "backend relation RHS disagrees with the transcript-bound relation".into(),
         ));
     }
-    if relation.segment_layout(&level, None)?.live_coeff_len() != plan.logical_len() {
+    if relation.segment_layout(&level, None)?.live_coeff_len() != expected_logical_len {
         return Err(AkitaError::InvalidInput(
             "recursive witness plan disagrees with its relation instance".into(),
         ));
@@ -250,7 +275,7 @@ where
         &ctx,
         &ctx,
         &level,
-        plan.commitment_ring_dimension(),
+        commitment_ring_dimension,
         binding,
     )?;
     Ok(witness_handle)
@@ -415,6 +440,6 @@ where
 }
 
 pub(super) type GroupFoldedOpening<F> = akita_types::OpeningFamily<
-    RingVec<F>,
+    OpeningData<RingVec<F>>,
     crate::arithmetic::coefficient_packing_fold::CoefficientPackingFoldProduct<F>,
 >;

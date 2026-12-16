@@ -143,22 +143,23 @@ where
                         )?
                     }
                 };
-                let (messages, opening) = opening.into_parts();
                 #[cfg(feature = "response-model-diagnostics")]
                 let opening = {
                     let mut opening = opening;
-                    if crate::opaque::fold::response_model_diagnostics_enabled() {
-                        let source_l2_sq = match opening.source()? {
+                    let handle = opening.opening_handle_mut();
+                    let is_zk = handle.operation_binding().scope_lease().is_zk_schedule();
+                    if !is_zk && crate::opaque::fold::response_model_diagnostics_enabled() {
+                        let source_l2_sq = match handle.source()? {
                             RetainedOpeningSource::Commitment(source) => {
                                 source.source.source_l2_sq()
                             }
                             RetainedOpeningSource::Witness(witness) => witness.source_l2_sq::<F>(),
                         };
-                        opening.set_source_l2_sq(source_l2_sq);
+                        handle.set_source_l2_sq(source_l2_sq);
                     }
                     opening
                 };
-                Ok(PreparedGroupOpening::new(messages, opening))
+                Ok(opening)
             })
             .collect()
     }
@@ -171,6 +172,12 @@ where
         let binding = opening.operation_binding();
         self.validate_binding(&binding)?;
         binding.scope_lease().validate_context(context)?;
+        let is_zk = binding.scope_lease().is_zk_schedule();
+        if is_zk && !plan.acceptance().suppress_diagnostics() {
+            return Err(AkitaError::InvalidInput(
+                "zero-knowledge fold probes must suppress response diagnostics".into(),
+            ));
+        }
         let (parameters, chunks) = self.admitted_group(&binding)?;
         let (negative, positive) = akita_params::sis::balanced_digit_representable_bounds(
             parameters.log_basis_open(),
@@ -233,7 +240,11 @@ where
                 // alone would permit combining different openings of one source.
                 fold_handle.bind(binding);
                 #[cfg(feature = "response-model-diagnostics")]
-                let diagnostics = diagnostics.with_source_l2_sq(opening.source_l2_sq());
+                let diagnostics = if !is_zk && !plan.acceptance().suppress_diagnostics() {
+                    diagnostics.with_source_l2_sq(opening.source_l2_sq())
+                } else {
+                    diagnostics
+                };
                 FoldProbeOutcome::Accepted {
                     fold_handle,
                     diagnostics,

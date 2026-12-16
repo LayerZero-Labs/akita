@@ -186,7 +186,7 @@ where
         required,
         groups = plan.groups().len(),
         logical_group_rings,
-        jobs = required.div_ceil(SETUP_SCAN_JOB_RINGS),
+        jobs = required.div_ceil(scan_job_rings(required)),
         fused_groups = plan.groups().len() > 1,
         reduced_evaluation = matches!(&kernel, DirectScanKernel::ReducedEvaluation { .. }),
         base_d = BASE_D,
@@ -292,7 +292,7 @@ impl<'a, E: Field> ScanGroup<'a, E> {
 /// stay inside the headroom it grants, so the delayed sums equal the reduced
 /// ones. A weight slot collects at most `groups × (2 + B slice terms)`
 /// products (one D, one per B slice term, and one A for each group whose
-/// segment covers the ring), and a job sums at most [`SETUP_SCAN_JOB_RINGS`]
+/// segment covers the ring), and a job sums at most [`scan_job_rings`]
 /// products. The general reduced path's bounds are in
 /// `specs/verifier-setup-scan.md`.
 pub(super) fn evaluate_weighted_scan<F, E, const BASE_D: usize>(
@@ -319,7 +319,18 @@ where
 /// Base rings in one parallel scan job. At fp128/D64 this is 2 MiB of
 /// contiguous setup data, large enough to amortize scheduling while exposing
 /// hundreds of root jobs. Each job walks the segments that overlap it.
-pub(super) const SETUP_SCAN_JOB_RINGS: usize = 2048;
+pub(super) const SETUP_SCAN_JOB_RINGS: usize = 256;
+
+fn scan_job_rings(total_rings: usize) -> usize {
+    #[cfg(feature = "parallel")]
+    {
+        let threads = rayon::current_num_threads();
+        if threads > 1 {
+            return (total_rings / (4 * threads)).max(SETUP_SCAN_JOB_RINGS);
+        }
+    }
+    total_rings.max(SETUP_SCAN_JOB_RINGS)
+}
 
 /// Base rings whose weights a scan job assembles before contracting them.
 ///
@@ -345,7 +356,7 @@ where
         expected: BASE_D,
         actual: pows.len(),
     })?;
-    let job_rings = SETUP_SCAN_JOB_RINGS;
+    let job_rings = scan_job_rings(required);
     let num_jobs = required.div_ceil(job_rings);
     cfg_try_fold_reduce!(
         0..num_jobs,

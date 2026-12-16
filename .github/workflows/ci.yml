@@ -77,6 +77,12 @@ jobs:
         run: cargo clippy --all --all-targets --release --no-default-features --features transcript-keccak -- -D warnings
       - name: Clippy (response model diagnostics)
         run: cargo clippy -p akita-pcs --all-targets --release --no-default-features --features parallel,response-model-diagnostics,transcript-keccak -- -D warnings
+      - name: Clippy (Akita ZK verifier)
+        run: |
+          cargo clippy -p akita-zk-verifier --all-targets --release -- -D warnings
+          cargo clippy -p akita-zk-verifier --all-targets --release --no-default-features -- -D warnings
+      - name: Clippy (Akita ZK facade)
+        run: cargo clippy -p akita-zk --all-targets --release -- -D warnings
       - name: Rust version declarations
         run: |
           scripts/test-check-rust-version.sh
@@ -94,6 +100,10 @@ jobs:
           scripts/check-crate-deps.sh akita-params
           scripts/check-crate-deps.sh akita-schedules
           scripts/check-crate-deps.sh akita-sis-estimator
+          scripts/check-crate-deps.sh akita-zk-common
+          scripts/check-crate-deps.sh akita-zk-verifier
+          scripts/check-crate-deps.sh akita-zk-prover
+          scripts/check-crate-deps.sh akita-zk
 
   machete:
     name: Unused dependencies

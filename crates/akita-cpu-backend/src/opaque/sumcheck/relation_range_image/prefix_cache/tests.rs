@@ -23,16 +23,16 @@ fn stage2_local_norm_candidate_eval<E: Field>(
     x: PrefixPoint<E>,
     y: PrefixPoint<E>,
 ) -> E {
-    let w_eval = bilinear_eval_on_prefix_points(w_quad, x, y);
-    w_eval * (w_eval + E::one())
+    let weight_eval = bilinear_eval_on_prefix_points(w_quad, x, y);
+    weight_eval * (weight_eval + E::one())
 }
 
 #[inline]
 fn stage2_local_norm_raw_eval<E: Field>(w_quad: [E; 4], x: PrefixPoint<E>, y: PrefixPoint<E>) -> E {
-    let w_eval = bilinear_eval_on_prefix_points(w_quad, x, y);
+    let weight_eval = bilinear_eval_on_prefix_points(w_quad, x, y);
     match (x, y) {
-        (PrefixPoint::Finite(_), PrefixPoint::Finite(_)) => w_eval * (w_eval + E::one()),
-        _ => w_eval * w_eval,
+        (PrefixPoint::Finite(_), PrefixPoint::Finite(_)) => weight_eval * (weight_eval + E::one()),
+        _ => weight_eval * weight_eval,
     }
 }
 

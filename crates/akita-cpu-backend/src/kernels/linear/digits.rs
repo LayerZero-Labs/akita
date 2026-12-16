@@ -11,6 +11,11 @@ pub(crate) enum I8CommitPolicy {
         raw: bool,
         block_index: usize,
     },
+    /// [`Self::Dense`] in time and with memory addresses independent of the
+    /// digits: no zero-plane skip, no digit-indexed lookup table, wiping
+    /// transform/accumulator scratch, and constant-time CRT reconstruction
+    /// ([`CyclotomicCrtNtt::to_ring_ct`]).
+    ConstantTime,
 }
 
 pub(super) fn mat_vec_mul_digits_i8_with_params<
@@ -22,6 +27,43 @@ pub(super) fn mat_vec_mul_digits_i8_with_params<
     ntt_mat: &[&[CyclotomicCrtNtt<W, K, D>]],
     blocks: &[&[[i8; D]]],
     log_basis: u32,
+    params: &CrtNttParamSet<W, K, D>,
+) -> Result<Vec<Vec<CyclotomicRing<F, D>>>, AkitaError> {
+    digit_rows_matvec::<F, W, K, D, true>(ntt_mat, blocks, log_basis, I8CommitPolicy::Dense, params)
+}
+
+/// [`mat_vec_mul_digits_i8_with_params`] under [`I8CommitPolicy::ConstantTime`].
+pub(super) fn mat_vec_mul_digits_i8_ct_with_params<
+    F: Field + CanonicalEncoding,
+    W: PrimeWidth,
+    const K: usize,
+    const D: usize,
+>(
+    ntt_mat: &[&[CyclotomicCrtNtt<W, K, D>]],
+    blocks: &[&[[i8; D]]],
+    log_basis: u32,
+    params: &CrtNttParamSet<W, K, D>,
+) -> Result<Vec<Vec<CyclotomicRing<F, D>>>, AkitaError> {
+    digit_rows_matvec::<F, W, K, D, false>(
+        ntt_mat,
+        blocks,
+        log_basis,
+        I8CommitPolicy::ConstantTime,
+        params,
+    )
+}
+
+fn digit_rows_matvec<
+    F: Field + CanonicalEncoding,
+    W: PrimeWidth,
+    const K: usize,
+    const D: usize,
+    const CHECK_ZERO: bool,
+>(
+    ntt_mat: &[&[CyclotomicCrtNtt<W, K, D>]],
+    blocks: &[&[[i8; D]]],
+    log_basis: u32,
+    policy: I8CommitPolicy,
     params: &CrtNttParamSet<W, K, D>,
 ) -> Result<Vec<Vec<CyclotomicRing<F, D>>>, AkitaError> {
     let source = DigitRows {
@@ -37,7 +79,7 @@ pub(super) fn mat_vec_mul_digits_i8_with_params<
             range
         })
         .collect::<Vec<_>>();
-    mat_vec_mul_blocks_i8_with_params_impl::<F, _, W, K, D, true>(
+    mat_vec_mul_blocks_i8_with_params_impl::<F, _, W, K, D, CHECK_ZERO>(
         ntt_mat,
         &source,
         &ranges,
@@ -45,7 +87,7 @@ pub(super) fn mat_vec_mul_digits_i8_with_params<
             num_digits: 1,
             log_basis,
         },
-        I8CommitPolicy::Dense,
+        policy,
         "digit matvec CRT capacity cannot fit a single term",
         params,
     )
@@ -203,12 +245,29 @@ pub(super) fn mat_vec_mul_blocks_i8_with_params_impl<
             params,
         );
     }
-    let lut_bound = if matches!(policy, I8CommitPolicy::Tiled { raw: true, .. }) {
-        (digit_bound + 1).next_power_of_two().min(128)
-    } else {
-        digit_bound
-    };
-    let lut = DigitMontLut::<W, K>::new_with_digit_bound(params, lut_bound);
+    if matches!(policy, I8CommitPolicy::ConstantTime)
+        && num_live_blocks >= DENSE_I8_BLOCK_PARALLEL_MIN_BLOCKS
+        && inner_width == max_data_width
+    {
+        return mat_vec_mul_digits_i8_block_parallel_chunked_ct::<F, S, W, K, D>(
+            ntt_mat,
+            source,
+            blocks,
+            shape,
+            inner_width,
+            chunk_width,
+            params,
+        );
+    }
+    let constant_time = matches!(policy, I8CommitPolicy::ConstantTime);
+    let lut = (!constant_time).then(|| {
+        let lut_bound = if matches!(policy, I8CommitPolicy::Tiled { raw: true, .. }) {
+            (digit_bound + 1).next_power_of_two().min(128)
+        } else {
+            digit_bound
+        };
+        DigitMontLut::<W, K>::new_with_digit_bound(params, lut_bound)
+    });
     let batch = params.pointwise_dot_batch_size();
     let tile_width = aligned_i8_tile_width(
         base_tile_width::<W, K, D>(n_a),
@@ -216,6 +275,7 @@ pub(super) fn mat_vec_mul_blocks_i8_with_params_impl<
         shape.num_digits,
     );
     let max_rings = batch.max(shape.num_digits).div_ceil(shape.num_digits) + 1;
+    let scratch_len = batch.max(shape.num_digits);
     drive_block_chunked_matvec(
         num_live_blocks,
         n_a,
@@ -223,14 +283,14 @@ pub(super) fn mat_vec_mul_blocks_i8_with_params_impl<
         safe_width,
         tile_width,
         chunk_width,
+        constant_time,
         params,
         || {
             (
                 source.i8_scratch(shape, max_rings),
-                vec![
-                    vec![CyclotomicCrtNtt::<W, K, D>::zero(); batch.max(shape.num_digits)];
-                    num_live_blocks
-                ],
+                (0..num_live_blocks)
+                    .map(|_| WipingNttVec::<W, K, D>::zeroed(scratch_len, constant_time))
+                    .collect::<Vec<_>>(),
                 vec![0usize; num_live_blocks],
             )
         },
@@ -261,26 +321,33 @@ pub(super) fn mat_vec_mul_blocks_i8_with_params_impl<
                     )?;
                     let n = (batch_end - batch_start).min(rows.len() - offset);
                     let digits = &rows[offset..offset + n];
-                    if CHECK_ZERO && digits.iter().any(is_zero_plane) {
-                        for (i, digit) in digits.iter().enumerate() {
-                            if is_zero_plane(digit) {
-                                continue;
+                    if let Some(lut) = lut.as_ref() {
+                        if CHECK_ZERO && digits.iter().any(is_zero_plane) {
+                            for (i, digit) in digits.iter().enumerate() {
+                                if is_zero_plane(digit) {
+                                    continue;
+                                }
+                                transformed[block_idx][i].assign_i8_with_lut(digit, params, lut);
+                                for (acc, mat_row) in accs[block_idx].iter_mut().zip(ntt_mat) {
+                                    accumulate_pointwise_product_into(
+                                        acc,
+                                        &mat_row[batch_start + i],
+                                        &transformed[block_idx][i],
+                                        params,
+                                    );
+                                }
                             }
-                            transformed[block_idx][i].assign_i8_with_lut(digit, params, &lut);
-                            for (acc, mat_row) in accs[block_idx].iter_mut().zip(ntt_mat) {
-                                accumulate_pointwise_product_into(
-                                    acc,
-                                    &mat_row[batch_start + i],
-                                    &transformed[block_idx][i],
-                                    params,
-                                );
+                            live[block_idx] = 0;
+                        } else {
+                            live[block_idx] = n;
+                            for (slot, digit) in transformed[block_idx].iter_mut().zip(digits) {
+                                slot.assign_i8_with_lut(digit, params, lut);
                             }
                         }
-                        live[block_idx] = 0;
                     } else {
                         live[block_idx] = n;
                         for (slot, digit) in transformed[block_idx].iter_mut().zip(digits) {
-                            slot.assign_i8_with_lut(digit, params, &lut);
+                            slot.assign_i8_with_params(digit, params);
                         }
                     }
                 }
@@ -300,6 +367,13 @@ pub(super) fn mat_vec_mul_blocks_i8_with_params_impl<
                 }
             }
             Ok(())
+        },
+        |acc, params| {
+            if constant_time {
+                acc.to_ring_ct(params)
+            } else {
+                acc.to_ring(params)
+            }
         },
     )
 }

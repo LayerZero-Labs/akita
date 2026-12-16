@@ -1,8 +1,8 @@
 //! Integrated outer setup checks and optional standalone reductions.
-use akita_algebra::eq_poly::{EqPolynomial, SplitEqEvals};
+use akita_algebra::{eq_evals, eq_table_error, tensor_eq_table, EQ_TABLE_BUDGET};
 use akita_error::{checked, AkitaError};
-use akita_sumcheck::{verify_sumcheck_rounds, SumcheckShape};
 use akita_transcript::ChallengeCodec;
+use akita_types::sumcheck::{verify_sumcheck_rounds, SumcheckShape};
 use akita_types::{
     setup_claims::{
         transcript::{
@@ -81,8 +81,8 @@ where
         .point()
         .split_at_checked(accumulator.point().len().min(6))
         .ok_or(AkitaError::InvalidProof)?;
-    let coefficient = EqPolynomial::evals(low)?;
-    let index = SplitEqEvals::new(high)?;
+    let coefficient = eq_evals(low)?;
+    let index = tensor_eq_table(high)?;
     let source = setup
         .shared_matrix()
         .as_field_slice()
@@ -98,7 +98,11 @@ where
             )
             .ok_or(AkitaError::InvalidProof)?;
             let coefficients = source.get(range).ok_or(AkitaError::InvalidProof)?;
-            Ok(sum? + index.eval_at(row)? * E::dot_base(&coefficient, coefficients))
+            Ok(sum?
+                + index
+                    .evaluate_index_in(row, EQ_TABLE_BUDGET)
+                    .map_err(eq_table_error)?
+                    * E::dot_base(&coefficient, coefficients))
         },
         |left: Result<E, AkitaError>, right: Result<E, AkitaError>| Ok(left? + right?)
     )?;

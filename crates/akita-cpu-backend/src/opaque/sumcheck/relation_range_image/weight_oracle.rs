@@ -44,7 +44,7 @@ impl<E: Field> DenseRelationWeights<E> {
     where
         E: jolt_field::Fold,
     {
-        akita_sumcheck::fold_evals_in_place(&mut self.evaluations, challenge);
+        akita_algebra::poly::fold_evals_in_place(&mut self.evaluations, challenge);
         self.live_len = self.live_len.div_ceil(2);
     }
 

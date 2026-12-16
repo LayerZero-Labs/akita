@@ -1,21 +1,23 @@
 //! How a fold verifier holds the claims that depend on the witness.
 //!
-//! The fold verifier is written once over [`ClaimReplay`]. The clear verifier,
-//! [`VerifierGrinding`] on a [`VerifierChannel`], holds each claim as a field
-//! value and checks it on the spot.
-//!
-//! Extension seam: zero knowledge (akita#120). A masked verifier holds each
-//! witness-dependent claim as a form over its pads instead, and replays the
-//! same fold verifier through its own [`ClaimReplay`].
+//! The clear verifier holds each claim as a field value and checks it on the
+//! spot. The masked verifier of a zero-knowledge opening holds each claim as
+//! an affine form over the pads, records the stage checks on them, and lowers
+//! those checks into residual rows once the auxiliary block has arrived. Both
+//! run the same fold verifier, written once over [`ClaimReplay`], and both
+//! evaluate each check through the one formula in `akita-types`
+//! (`check_range_leaf`, `check_stage2_oracle`).
 
 use akita_error::AkitaError;
 use akita_transcript::FIELD_DIGEST_BYTES;
 use akita_transcript::{ChallengeCodec, PrivateProofChannel, ProtocolSiteId, VerifierChannel};
 use akita_types::{
-    FoldResponseReplay, GrindingReplay, GrindingSumcheckVerifier, VerifierGrinding,
+    check_range_leaf, check_stage2_oracle, FoldResponseReplay, GrindingReplay,
+    GrindingSumcheckVerifier, RangeLeaf, Stage2OracleWeights, VerifierGrinding,
     VerifierGrindingChannel,
 };
 use jolt_field::{CanonicalEncoding, ExtField, Field};
+use jolt_transcript::{ClaimMismatch, ClearDomain};
 
 /// How a single-instance sumcheck's rounds go on the wire: the two drivers.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -66,13 +68,23 @@ where
     /// A replay that does not support the path.
     fn clear_path(value: E) -> Result<Self::Claim, AkitaError>;
 
-    /// The values of claims a clear-only path or check consumes: the Stage-1
-    /// leaf and Stage-2 oracle checks, extension-field opening claims.
+    /// The values of claims a clear-only path consumes: Stage-1 product
+    /// stages, the physical ℓ2 norm, extension-field opening claims.
     ///
     /// # Errors
     ///
     /// As [`clear_path`](Self::clear_path).
     fn clear_values(claims: &[Self::Claim]) -> Result<&[E], AkitaError>;
+
+    /// The coefficients fold `level` sends for its successor commitment, an
+    /// image of `image_len` coefficients: the image itself, except at a
+    /// zero-knowledge opening's cut, which sends `u_a` compressed.
+    ///
+    /// # Errors
+    ///
+    /// A masked replay returns [`AkitaError::InvalidSetup`] if the cut's image
+    /// differs from the residual commitment's.
+    fn successor_payload_len(&self, level: u32, image_len: usize) -> Result<usize, AkitaError>;
 
     /// Receives the digest of a terminal `t` state's last block
     /// ([`akita_transcript::receive_field_digest`]).
@@ -173,6 +185,35 @@ where
     ///
     /// [`AkitaError::InvalidProof`] if they differ.
     fn check_equal(&mut self, lhs: &Self::Claim, rhs: &Self::Claim) -> Result<(), AkitaError>;
+
+    /// The Stage-1 leaf check, [`check_range_leaf`].
+    ///
+    /// # Errors
+    ///
+    /// [`AkitaError::InvalidProof`] if the check fails.
+    fn check_range_leaf(
+        &mut self,
+        leaf: RangeLeaf<E>,
+        range_image: Self::Claim,
+        claim: Self::Claim,
+    ) -> Result<(), AkitaError>;
+
+    /// Weights supplied by the local prover when lowering a proof it just made.
+    fn next_proved_stage2_weights(&mut self) -> Option<Stage2OracleWeights<E>> {
+        None
+    }
+
+    /// The Stage-2 oracle check, [`check_stage2_oracle`].
+    ///
+    /// # Errors
+    ///
+    /// [`AkitaError::InvalidProof`] if the check fails.
+    fn check_stage2_oracle(
+        &mut self,
+        weights: Stage2OracleWeights<E>,
+        witness_eval: Self::Claim,
+        claim: Self::Claim,
+    ) -> Result<(), AkitaError>;
 }
 
 /// The clear verifier: every claim is a value, checked when it is formed.
@@ -201,6 +242,10 @@ where
 
     fn clear_values(claims: &[E]) -> Result<&[E], AkitaError> {
         Ok(claims)
+    }
+
+    fn successor_payload_len(&self, _: u32, image_len: usize) -> Result<usize, AkitaError> {
+        Ok(image_len)
     }
 
     fn receive_field_digest(
@@ -258,11 +303,11 @@ where
     }
 
     fn range_image(&mut self, level: u32, stage: u32) -> Result<E, AkitaError> {
-        akita_types::stage1_range_image::<F, E, _>(self, level, stage, E::zero())
+        Ok(akita_types::stage1_range_image::<F, E, _>(self, level, stage, E::zero())?.0)
     }
 
     fn witness_eval(&mut self, level: u32) -> Result<E, AkitaError> {
-        akita_types::stage2_w_eval::<F, E, _>(self, level, E::zero())
+        Ok(akita_types::stage2_w_eval::<F, E, _>(self, level, E::zero())?.0)
     }
 
     fn check_equal(&mut self, lhs: &E, rhs: &E) -> Result<(), AkitaError> {
@@ -272,10 +317,32 @@ where
             Err(AkitaError::InvalidProof)
         }
     }
+
+    fn check_range_leaf(
+        &mut self,
+        leaf: RangeLeaf<E>,
+        range_image: E,
+        claim: E,
+    ) -> Result<(), AkitaError> {
+        check_range_leaf(&mut ClearDomain, &leaf, range_image, claim)
+            .map_err(|ClaimMismatch| AkitaError::InvalidProof)
+    }
+
+    fn check_stage2_oracle(
+        &mut self,
+        weights: Stage2OracleWeights<E>,
+        witness_eval: E,
+        claim: E,
+    ) -> Result<(), AkitaError> {
+        check_stage2_oracle(&mut ClearDomain, &weights, witness_eval, claim)
+            .map_err(|ClaimMismatch| AkitaError::InvalidProof)
+    }
 }
 
-/// Replays one sumcheck whose rounds arrive clear on `grinding`'s channel.
-fn clear_sumcheck<'proof, F, E, G>(
+/// Replays one sumcheck whose rounds arrive clear on `grinding`'s channel:
+/// every sumcheck of the clear verifier, and the public ones of the masked
+/// verifier.
+pub(crate) fn clear_sumcheck<'proof, F, E, G>(
     grinding: &mut G,
     protocol: akita_params::SumcheckProtocol,
     level: u32,
@@ -288,17 +355,17 @@ where
     E: ExtField<F> + ChallengeCodec,
     G: GrindingReplay<State: VerifierGrindingChannel<'proof>>,
 {
-    let shape = akita_sumcheck::SumcheckShape::new(instance.rounds, instance.degree)?;
+    let shape = akita_types::SumcheckShape::new(instance.rounds, instance.degree)?;
     let mut channel = GrindingSumcheckVerifier::<F, E, _>::new(grinding, protocol, level, stage);
     let replay = match instance.format {
-        SumcheckFormat::Compressed => akita_sumcheck::verify_sumcheck_rounds::<F, E, _>(
+        SumcheckFormat::Compressed => akita_types::verify_sumcheck_rounds::<F, E, _>(
             &mut channel,
             instance.invocation,
             input,
             shape,
         )?,
         SumcheckFormat::EqFactored { equality_point } => {
-            akita_sumcheck::verify_eq_factored_sumcheck_rounds::<F, E, _>(
+            akita_types::verify_eq_factored_sumcheck_rounds::<F, E, _>(
                 &equality_point,
                 input,
                 shape,
@@ -308,4 +375,31 @@ where
         }
     };
     Ok((replay.challenges, replay.output_claim))
+}
+
+#[cfg(test)]
+pub(crate) fn emit_zero_sumcheck_rounds<F, E, C>(
+    channel: &mut C,
+    input_claim: E,
+    shape: akita_types::SumcheckShape,
+    invocation: u32,
+) -> Result<Vec<E>, AkitaError>
+where
+    F: Field + CanonicalEncoding,
+    E: ExtField<F>,
+    C: akita_types::SumcheckProverChannel<E>,
+{
+    let claim_site = channel.sumcheck_site(invocation, 0, akita_types::SumcheckRole::Claim);
+    channel.bind_input_claim::<F>(claim_site, &input_claim)?;
+    let mut challenges = Vec::with_capacity(shape.num_rounds());
+    let mut zero_body = vec![E::zero(); shape.degree_bound()];
+    for round in 0..shape.num_rounds() {
+        let round_id = u32::try_from(round).map_err(|_| AkitaError::InvalidProof)?;
+        let body_site =
+            channel.sumcheck_site(invocation, round_id, akita_types::SumcheckRole::RoundBody);
+        zero_body.fill(E::zero());
+        channel.exchange_round_body::<F>(body_site, &mut zero_body)?;
+        challenges.push(channel.round_challenge(invocation, round_id)?);
+    }
+    Ok(challenges)
 }

@@ -83,6 +83,7 @@ where
 {
     /// Invert the last block's fold challenge, rejecting a challenge that is
     /// not a unit.
+    #[tracing::instrument(skip_all, name = "terminal_direct_inverse")]
     fn new(challenge: &'a SparseChallenge) -> Result<Self, AkitaError> {
         let dense = sparse_challenge_dot(
             std::slice::from_ref(challenge),
@@ -134,6 +135,7 @@ where
             .zip(&a_rows.a_z)
             .map(|(partial, target)| self.solve(partial, target))
             .collect::<Result<Vec<_>, AkitaError>>()?;
+        let _span = tracing::info_span!("terminal_direct_digests").entered();
         if field_digest(e_last.coefficients()) != digests.e
             || field_digest(RingVec::from_ring_elems(&t_last).coeffs()) != digests.t
         {
@@ -302,10 +304,13 @@ where
                     group_layout,
                 )?
             };
-            if params.response_l2_sq_cap().is_some_and(|cap| {
-                akita_params::sis::checked_centered_l2_sq(&z_values).is_none_or(|norm| norm > cap)
-            }) {
-                return Err(AkitaError::InvalidProof);
+            if let Some(cap) = params.response_l2_sq_cap() {
+                let _span = tracing::info_span!("terminal_direct_response_norm").entered();
+                if akita_params::sis::checked_centered_l2_sq(&z_values)
+                    .is_none_or(|norm| norm > cap)
+                {
+                    return Err(AkitaError::InvalidProof);
+                }
             }
             let z_centered = {
                 let _span = tracing::info_span!(

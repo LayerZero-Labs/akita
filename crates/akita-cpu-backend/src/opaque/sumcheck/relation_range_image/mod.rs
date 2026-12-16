@@ -80,16 +80,16 @@
 //! `  + w(r_stage2) * p(r_stage2)`
 //! `  + eq(tau1, EvaluationTrace_row_index) * w(r_stage2) * TraceWeight(r_stage2)`,
 //!
-//! exactly the oracle returned by `expected_output_claim()`. The prover fuses
+//! exactly the oracle whose weights `oracle_weights()` returns. The prover fuses
 //! the virtual, relation, and EvaluationTrace terms around the same local `w0` /
 //! `dw` scan so the witness-side work is shared.
 
+use crate::opaque::sumcheck::{reduce_signed_accum, CompactPairFoldLut};
+use akita_algebra::poly::fold_evals_in_place;
 use akita_algebra::poly::trim_trailing_zeros;
-use akita_algebra::split_eq::{GruenSplitEq, PreparedLinearQRecovery};
+use akita_algebra::{gruen_split_eq, GruenSplitEqPolynomial, PreparedLinearRecovery};
 use akita_error::AkitaError;
-use akita_sumcheck::{
-    fold_evals_in_place, reduce_signed_accum, CompactPairFoldLut, SumcheckInstanceProver,
-};
+use akita_prover::sumcheck::SumcheckInstanceProver;
 use jolt_field::solinas::parallel::*;
 use jolt_field::{Field, Ring, Zero};
 use jolt_field::{Fold, Unreduced};
@@ -133,12 +133,12 @@ enum Phase<E: Field> {
 
 enum NormRoundTerms<'a, E: Field> {
     Full([E; 3]),
-    SkipLinear([E; 2], PreparedLinearQRecovery<'a, E>),
+    SkipLinear([E; 2], PreparedLinearRecovery<'a, E>),
 }
 
 impl<'a, E: Field> NormRoundTerms<'a, E> {
     #[inline]
-    fn from_totals(totals: [E; 3], recovery: Option<PreparedLinearQRecovery<'a, E>>) -> Self {
+    fn from_totals(totals: [E; 3], recovery: Option<PreparedLinearRecovery<'a, E>>) -> Self {
         match recovery {
             Some(recovery) => Self::SkipLinear([totals[0], totals[2]], recovery),
             None => Self::Full(totals),
@@ -353,7 +353,7 @@ pub struct RelationRangeImageProver<E: Field> {
 /// Round kernels borrow this state independently of the installed phase.
 struct RelationRoundState<E: Field> {
     input_claim: E,
-    split_eq: GruenSplitEq<E>,
+    split_eq: GruenSplitEqPolynomial<E>,
 
     additional_relation_terms: Option<AdditionalRelationTerms<E>>,
     linear_terms: PreparedProverLinearTerms<E>,

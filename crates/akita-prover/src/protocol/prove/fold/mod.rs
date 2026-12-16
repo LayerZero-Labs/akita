@@ -7,9 +7,35 @@ use jolt_field::AdditiveGroup;
 
 use akita_params::{InnerCommitSecurityRoute, OpeningClaimsLayout};
 use akita_types::{
-    batch_l2_virtual_evaluations, CoefficientPackingBatchSemantics, DigitRangeEqualityPoint,
-    OpeningFamily, PhysicalResponsePlan, RelationRangeImagePlan,
+    batch_l2_virtual_evaluations, CoefficientPackingBatchSemantics, OpeningFamily,
+    PhysicalResponsePlan, RelationRangeImagePlan,
 };
+
+/// What a fold sends for its successor's outer commitment `u`.
+pub(in crate::protocol::prove) trait SuccessorPayload<F: Clone> {
+    /// The coefficients fold `level` sends for `u`.
+    ///
+    /// Borrows `u` directly on every clear fold and pre-cut masked level so
+    /// clear proving does not allocate or copy the commitment buffer.
+    ///
+    /// # Errors
+    ///
+    /// The payload's own errors (a compression's).
+    fn payload<'a>(
+        &mut self,
+        level: u32,
+        u: &'a [F],
+    ) -> Result<std::borrow::Cow<'a, [F]>, AkitaError>;
+}
+
+/// `u` itself: every clear fold, and every masked level before the cut.
+pub(in crate::protocol::prove) struct RawPayload;
+
+impl<F: Clone> SuccessorPayload<F> for RawPayload {
+    fn payload<'a>(&mut self, _: u32, u: &'a [F]) -> Result<std::borrow::Cow<'a, [F]>, AkitaError> {
+        Ok(std::borrow::Cow::Borrowed(u))
+    }
+}
 
 pub(in crate::protocol::prove) struct PhysicalL2ProverReplay<E: Field> {
     plan: PhysicalResponsePlan,
@@ -23,11 +49,82 @@ struct Stage1ProveOutput<E: Field> {
     point: Vec<E>,
     range_image_evaluation: E,
     physical_l2: Option<PhysicalL2ProverReplay<E>>,
+    range_leaf: Option<RangeLeafClaim<E>>,
 }
 
 struct Stage2ProveOutput<E: Field> {
+    oracle_weights: Option<akita_types::Stage2OracleWeights<E>>,
     challenges: Vec<E>,
     witness_evaluation: E,
+}
+
+/// Scratch buffer for fold scalar openings: plain `Vec` on clear folds (zero
+/// wipe overhead) and a wiping `SecretFieldVec` on masked folds.
+enum FoldScalarOpenings<E: Copy> {
+    Clear(Vec<E>),
+    Secret(akita_types::SecretFieldVec<E>),
+}
+
+impl<E: Copy> FoldScalarOpenings<E> {
+    fn with_capacity(capacity: usize, is_masked: bool) -> Self {
+        if is_masked {
+            Self::Secret(akita_types::SecretFieldVec::with_capacity(capacity))
+        } else {
+            Self::Clear(Vec::with_capacity(capacity))
+        }
+    }
+
+    fn extend_from_slice(&mut self, values: &[E]) {
+        match self {
+            Self::Clear(buf) => buf.extend_from_slice(values),
+            Self::Secret(buf) => {
+                for &v in values {
+                    buf.push(v);
+                }
+            }
+        }
+    }
+
+    fn as_slice(&self) -> &[E] {
+        match self {
+            Self::Clear(buf) => buf.as_slice(),
+            Self::Secret(buf) => buf.as_slice(),
+        }
+    }
+}
+
+/// Drop guard that wipes `PreparedGroupOpening::scalar_openings` on error or
+/// unwind when proving on a masked channel.
+struct WipingPreparedOpenings<E: Field, H> {
+    openings: Vec<PreparedGroupOpening<E, H>>,
+    is_masked: bool,
+}
+
+impl<E: Field, H> WipingPreparedOpenings<E, H> {
+    fn new(openings: Vec<PreparedGroupOpening<E, H>>, is_masked: bool) -> Self {
+        Self {
+            openings,
+            is_masked,
+        }
+    }
+
+    fn as_slice(&self) -> &[PreparedGroupOpening<E, H>] {
+        &self.openings
+    }
+
+    fn into_inner(mut self) -> Vec<PreparedGroupOpening<E, H>> {
+        std::mem::take(&mut self.openings)
+    }
+}
+
+impl<E: Field, H> Drop for WipingPreparedOpenings<E, H> {
+    fn drop(&mut self) {
+        if self.is_masked {
+            for opening in &mut self.openings {
+                opening.zeroize_scalar_openings();
+            }
+        }
+    }
 }
 
 pub(in crate::protocol::prove) struct PreparedFold<
@@ -51,9 +148,10 @@ pub(in crate::protocol::prove) struct PreparedFold<
     clippy::too_many_arguments,
     clippy::type_complexity
 )]
-pub(super) fn prepare_fold<'claims, 'source, F, E, B, C>(
+pub(super) fn prepare_fold<'view, 'claims, 'source, F, E, B, C>(
     backend: &B,
-    block_claims: ProverOpeningData<
+    block_claims: crate::opening::BorrowedOpeningData<
+        'view,
         'claims,
         E,
         OpeningSource<'source, B::CommitmentHandle, B::WitnessHandle>,
@@ -206,16 +304,19 @@ where
             plan,
         });
     }
-    let prepared_group_openings = backend.prepare_openings(session, &requests)?;
-    if prepared_group_openings.len() != requests.len() {
+    let is_masked = grinding.state_mut().masks();
+    let prepared_group_openings =
+        WipingPreparedOpenings::new(backend.prepare_openings(session, &requests)?, is_masked);
+    if prepared_group_openings.as_slice().len() != requests.len() {
         return Err(AkitaError::InvalidSize {
             expected: requests.len(),
-            actual: prepared_group_openings.len(),
+            actual: prepared_group_openings.as_slice().len(),
         }
         .into());
     }
-    let mut scalar_openings = Vec::with_capacity(opening_batch.num_total_polynomials());
-    for (group_index, prepared) in prepared_group_openings.iter().enumerate() {
+    let mut scalar_openings =
+        FoldScalarOpenings::with_capacity(opening_batch.num_total_polynomials(), is_masked);
+    for (group_index, prepared) in prepared_group_openings.as_slice().iter().enumerate() {
         if prepared.scalar_openings().len()
             != opening_batch.group_layout(group_index)?.num_polynomials()
         {
@@ -285,18 +386,19 @@ where
         row_coefficients,
     } = RingRelationProver::prepare::<F, E, B, C>(
         opening,
-        prepared_group_openings,
+        prepared_group_openings.into_inner(),
         commitment_material,
-        &block_claims,
+        block_claims,
         level_params.clone(),
         grinding,
         level,
         &reduction,
-        &scalar_openings,
+        scalar_openings.as_slice(),
         trace_opening_batch,
         expected_witness_len,
         commitment_ring_dimension,
     )?;
+    drop(scalar_openings);
     let evaluation_trace_claim_coefficients = trace_claim.claim_coefficients;
     // Recursive suffixes still omit the public row coefficients from ring-switch
     // finalization. Evaluation-trace coefficients are normalized independently and
@@ -519,6 +621,7 @@ fn commit_next_witness<F, E, B, C>(
     expected_output_witness_len: usize,
     next_witness_binding: akita_params::NextWitnessBindingPolicy,
     witness_handle: B::WitnessHandle,
+    payload: &mut impl SuccessorPayload<F>,
 ) -> Result<CommittedNextWitness<F, B::WitnessHandle, B::CommitmentMaterialHandle>, AkitaError>
 where
     C: akita_types::ProverGrindingChannel + akita_transcript::PrivateProofChannel<F>,
@@ -565,11 +668,13 @@ where
             crate::backend::NextWitnessBindingMessage::OuterPayload(public_commitment),
             akita_params::NextWitnessBindingPolicy::OuterPayload,
         ) => {
-            // The outer commitment is public in both modes.
+            // Public in both modes: at the cut level this is cm(u_res), u_res
+            // being hidden by its own randomness r_res.
+            let coeffs = payload.payload(level, public_commitment.coeffs())?;
             akita_transcript::send_field_group(
                 grinding.state_mut().clear_state(),
                 akita_types::FoldSite::NextWitnessPayload { level }.id()?,
-                public_commitment.coeffs(),
+                &coeffs,
             )?;
             NextWitnessState::OuterPayload(public_commitment)
         }
@@ -584,6 +689,11 @@ where
             };
             // The scheduled prefix stops before the last block, which travels
             // as a digest.
+            if grinding.state_mut().masks() {
+                return Err(AkitaError::UnsupportedSchedule(
+                    "a masked level hands no inner state to a terminal fold".into(),
+                ));
+            }
             let (sent, last_block) = terminal.split_last_t_block(message.fields())?;
             akita_transcript::send_field_group(
                 grinding.state_mut().clear_state(),
@@ -645,6 +755,7 @@ pub(in crate::protocol::prove) fn prove_fold<F, E, B, C>(
         &B::WitnessHandle,
         &B::CommitmentMaterialHandle,
     ) -> Result<(), AkitaError>,
+    payload: &mut impl SuccessorPayload<F>,
 ) -> Result<ProveLevelOutput<F, E, B::CommitmentMaterialHandle, B::WitnessHandle>, AkitaError>
 where
     C: akita_types::ProverGrindingChannel + akita_transcript::PrivateProofChannel<F>,
@@ -707,6 +818,7 @@ where
         expected_output_witness_len,
         next_witness_binding,
         witness_handle,
+        payload,
     )?;
     handoff(
         &instance,
@@ -747,7 +859,7 @@ where
         .eq(level_layout.stage1_stages())
         || stage1_norm != level_layout.stage1_norm()
         || level_layout.stage2_sumcheck()
-            != akita_sumcheck::SumcheckShape::new(
+            != crate::sumcheck::SumcheckShape::new(
                 relation_geometry.relation_point_variable_count(),
                 3,
             )?
@@ -772,6 +884,7 @@ where
         point: stage1_point,
         range_image_evaluation,
         physical_l2,
+        range_leaf,
     } = prove_stage1::<F, E, _, C>(
         &consumer_ctx,
         grinding,
@@ -812,7 +925,8 @@ where
     };
     let Stage2ProveOutput {
         challenges: sumcheck_challenges,
-        witness_evaluation: w_eval,
+        witness_evaluation: witness_eval,
+        oracle_weights: stage2_oracle_weights,
     } = prove_stage2::<F, E, _, C>(
         &consumer_ctx,
         level,
@@ -864,6 +978,8 @@ where
     crate::backend::OpaqueWitnessCommitKernel::advance_witness_level(consumer, &mut next_witness)?;
 
     Ok(ProveLevelOutput {
+        range_leaf,
+        stage2_oracle_weights,
         next_state: SuffixProverState {
             witness_handle: next_witness,
             commitment_material: commitment_material_handle,
@@ -871,12 +987,14 @@ where
                 level: level + 1,
                 binding: next_commitment_binding,
                 sumcheck_challenges,
-                opening: w_eval,
+                opening: witness_eval,
                 setup_prefix_opening,
             },
         },
     })
 }
 
+mod stage1_sumcheck;
 mod sumcheck;
-use sumcheck::{prove_stage1, prove_stage2, prove_stage3};
+use stage1_sumcheck::prove_stage1;
+use sumcheck::{prove_stage2, prove_stage3};
