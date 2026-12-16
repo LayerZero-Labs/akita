@@ -255,9 +255,13 @@ impl<Cfg: CommitmentConfig> TrustedScheduleCatalog<Cfg> {
     /// Whether a verifier holding `setup` can check proofs for `row`.
     ///
     /// A row is admitted when its opening key fits the setup descriptor's
-    /// polynomial capacity and its direct verifier matrix uses fit the
-    /// materialized public matrix. These are exactly the rows whose proofs can
-    /// pass the verifier's setup checks.
+    /// polynomial capacity and the setup holds what a verifier reads for the
+    /// row's schedule: the shared matrix uses, resident where a streaming
+    /// setup does not serve them, and the matrix of every small-modulus group
+    /// (see [`verifier_schedule_fits_setup`]). For a fully materialized setup
+    /// these are exactly the rows whose proofs can pass the verifier's setup
+    /// checks. On a streaming setup the reads of a setup-prefix opening are
+    /// not counted.
     ///
     /// # Errors
     ///

@@ -408,53 +408,30 @@ fn detect_aarch64_sha3_for_soundness_test() -> bool {
     detected
 }
 
-fn build_streaming_verifier_setup(
+/// The shared-matrix prefix a streaming verifier setup must hold resident
+/// for `selection`: the terminal matrix and the compression maps.
+fn resident_prefix_len(
     scheme: &AkitaCommitmentScheme<fp64::Dense>,
     selection: OpeningScheduleSelection,
-    setup: &AkitaVerifierSetup<fp64::Field>,
-) -> (AkitaVerifierSetup<fp64::Field>, usize) {
-    let descriptor = setup.expanded().descriptor().clone();
+) -> usize {
     let resolved = scheme
         .schedules()
         .resolve_selection(selection)
         .expect("resolved schedule");
-    let sched = resolved.schedule();
-    let mut prefix_len = sched.terminal.inner.matrix.output_rank()
-        * sched.terminal.inner_width()
-        * sched.terminal.inner.matrix.ring_dimension();
-    for params in std::iter::once(&sched.root.params)
-        .chain(sched.recursive_folds.iter().map(|fold| &fold.params))
-    {
-        if params.payload_mode.is_compressed() {
-            prefix_len = prefix_len.max(
-                params
-                    .own_group()
-                    .profile
-                    .outer_compression_plan()
-                    .expect("outer compression plan")
-                    .max_setup_field_elements()
-                    .expect("outer compression setup elements"),
-            );
-            for group in params.preceding_group_iter() {
-                prefix_len = prefix_len.max(
-                    group
-                        .profile
-                        .outer_compression_plan()
-                        .expect("preceding compression plan")
-                        .max_setup_field_elements()
-                        .expect("preceding compression setup elements"),
-                );
-            }
-            prefix_len = prefix_len.max(
-                params
-                    .opening_compression_plan()
-                    .expect("opening compression plan")
-                    .max_setup_field_elements()
-                    .expect("opening compression setup elements"),
-            );
-        }
-    }
-    prefix_len = prefix_len.min(descriptor.num_field_elements);
+    let layout = resolved
+        .profiles()
+        .opening_layout()
+        .expect("opening layout");
+    akita_params::verifier_setup_resident_prefix_capacity_for_schedule(resolved.schedule(), &layout)
+        .expect("resident prefix capacity")
+        .num_field_elements
+}
+
+fn streaming_verifier_setup_with_prefix(
+    setup: &AkitaVerifierSetup<fp64::Field>,
+    prefix_len: usize,
+) -> AkitaVerifierSetup<fp64::Field> {
+    let descriptor = setup.expanded().descriptor().clone();
     assert!(
         prefix_len < descriptor.num_field_elements,
         "streaming fixture must leave a non-empty root tail ({prefix_len} vs {})",
@@ -468,12 +445,23 @@ fn build_streaming_verifier_setup(
         )
         .expect("streaming expanded setup");
     assert!(streaming_expanded.is_streaming_shared());
-    let streaming = AkitaVerifierSetup::from_parts(
+    AkitaVerifierSetup::from_parts(
         std::sync::Arc::new(streaming_expanded),
         setup.prefix_slots().clone(),
     )
-    .expect("streaming verifier setup");
-    (streaming, prefix_len)
+    .expect("streaming verifier setup")
+}
+
+fn build_streaming_verifier_setup(
+    scheme: &AkitaCommitmentScheme<fp64::Dense>,
+    selection: OpeningScheduleSelection,
+    setup: &AkitaVerifierSetup<fp64::Field>,
+) -> (AkitaVerifierSetup<fp64::Field>, usize) {
+    let prefix_len = resident_prefix_len(scheme, selection);
+    (
+        streaming_verifier_setup_with_prefix(setup, prefix_len),
+        prefix_len,
+    )
 }
 
 #[test]
@@ -487,8 +475,23 @@ fn fp64_fused_root_tail_matches_materialized_end_to_end() {
                 .expect("fp64 dense catalog");
         let (materialized, commitment, proof, point, opening, selection) =
             make_dense_fixture::<fp64::Field, Cfg>(&scheme, NV, label);
-        let (streaming, _reused_prefix_len) =
+        let (streaming, resident_prefix_len) =
             build_streaming_verifier_setup(&scheme, selection, &materialized);
+
+        // Admission follows what the streaming setup holds resident: the
+        // prefix of the stored reads is enough and one element less is not.
+        let row = scheme
+            .schedules()
+            .resolve_selection(selection)
+            .expect("resolved schedule");
+        let admits = |setup: &AkitaVerifierSetup<fp64::Field>| {
+            akita_config::TrustedScheduleCatalog::<Cfg>::verifier_admits(setup.expanded(), row)
+                .expect("admission")
+        };
+        assert!(admits(&materialized));
+        assert!(admits(&streaming));
+        let short = streaming_verifier_setup_with_prefix(&materialized, resident_prefix_len - 1);
+        assert!(!admits(&short));
 
         let verify_with = |setup: &AkitaVerifierSetup<fp64::Field>,
                            candidate: &[u8],
@@ -646,14 +649,14 @@ fn check_one_changed_public_coefficient_refusal() -> Result<(), String> {
         ),
     );
     let (honest_commitment, honest_selection, honest_proof) = prove_with_expanded(honest_expanded)?;
-    let (streaming_setup, reused_prefix_len) =
+    let (streaming_setup, resident_prefix_len) =
         build_streaming_verifier_setup(&scheme, honest_selection, &verifier_setup);
 
     // Choose a coefficient in the page-aligned streaming root tail so that
     // `paired::contract` reads it directly on AArch64 SHA3, while lower folds
     // and prefix slots remain untouched.
     let page_size = descriptor.setup_seed.derivation.page_field_elements();
-    let tail_idx = reused_prefix_len.div_ceil(page_size) * page_size;
+    let tail_idx = resident_prefix_len.div_ceil(page_size) * page_size;
     if tail_idx >= full_derived.as_field_slice().len() {
         return Err(format!(
             "tail_idx {tail_idx} out of range for matrix len {}",

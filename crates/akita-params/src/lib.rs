@@ -56,6 +56,7 @@ pub use layout::{
     terminal_response_planner_bytes, terminal_sent_blocks,
     try_extension_opening_reduction_level_bytes, validate_role_dims, validate_schedule_ring_dims,
     validate_setup_prefix_domain, verifier_setup_matrix_capacity_for_schedule,
+    verifier_setup_resident_prefix_capacity_for_schedule,
     verifier_setup_reused_prefix_capacity_for_schedule, witness_commitment_domain_len, BasisMode,
     BlockGeometry, CommitmentRingDims, CommitmentSetupMatrixShape, CommittedGroupParams,
     CompressionRelationAddressGeometry, DigitRangePlan, FlatBooleanDomain, FlatMatrix,

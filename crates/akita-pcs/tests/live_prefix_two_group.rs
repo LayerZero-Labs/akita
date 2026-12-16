@@ -29,7 +29,7 @@ use akita_pcs::AkitaCommitmentScheme;
 use akita_prover::SelectedProverOpeningData;
 use akita_schedules::{PlannerPolicy, SelectiveL2ResponseModelId};
 use akita_serialization::AkitaSerialize;
-use akita_types::{GroupBatchStatement, OpeningClaims, PolynomialGroupClaims};
+use akita_types::{AkitaVerifierSetup, GroupBatchStatement, OpeningClaims, PolynomialGroupClaims};
 use akita_verifier::SetupPolicy;
 use jolt_field::{ExtField, One, Ring, Zero};
 use std::sync::Arc;
@@ -469,9 +469,20 @@ fn run_two_group_live_prefix_suite(
     let narrowed = scheme
         .setup_verifier_for_schedule(&setup, row.schedule(), &layout)
         .expect("verifier setup");
+    // Admission looks at the separately keyed matrices too: a setup that
+    // holds none admits the row only when the row has no small-modulus group.
+    let admits = |setup: &AkitaVerifierSetup<F>| {
+        TrustedScheduleCatalog::<LivePrefixBitsCfg>::verifier_admits(setup.expanded(), row)
+            .expect("admission")
+    };
+    let without_matrices = scheme
+        .setup_verifier_small_modulus_matrices(narrowed.clone(), &[])
+        .expect("verifier setup without small-modulus matrices");
+    assert_eq!(admits(&without_matrices), matrix_keys.is_empty());
     let verifier_setup = scheme
         .setup_verifier_small_modulus_matrices(narrowed, &matrix_keys)
         .expect("verifier small-modulus matrices");
+    assert!(admits(&verifier_setup));
     let verifier = scheme.verifier(verifier_setup).expect("verifier");
 
     let verify_claims = |claimed_g: E, claimed_v: E, bytes: &[u8]| {

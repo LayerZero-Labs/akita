@@ -200,16 +200,17 @@ pub fn verifier_setup_matrix_capacity_for_schedule(
     Ok(SetupMatrixCapacity { num_field_elements })
 }
 
-/// Compute the shared public-matrix prefix read more than once (or before the
-/// root Stage 2 scan) by a verifier for one resolved schedule: the terminal
-/// inner matrix, every compressed level's F/H maps, and every non-offloaded
-/// recursive fold below the root.
+/// Compute the shared public-matrix prefix a verifier reads as stored data
+/// for one resolved schedule: the terminal inner matrix and every compressed
+/// level's F/H maps.
 ///
-/// Entries above this prefix up to
-/// [`verifier_setup_matrix_capacity_for_schedule`] are read at most once,
-/// during the root fold's Stage 2 scan, and can be streamed page by page
-/// without storing them in memory.
-pub fn verifier_setup_reused_prefix_capacity_for_schedule(
+/// A direct setup scan, of the root or of a recursive fold, derives what lies
+/// above a streaming setup's materialized prefix, so no scan is counted
+/// here. A streaming verifier setup must hold at least this prefix
+/// materialized; [`verifier_setup_reused_prefix_capacity_for_schedule`] is
+/// the longer prefix that also keeps the recursive scans from deriving their
+/// reads again.
+pub fn verifier_setup_resident_prefix_capacity_for_schedule(
     schedule: &FoldSchedule,
     root_layout: &OpeningClaimsLayout,
 ) -> Result<SetupMatrixCapacity, AkitaError> {
@@ -228,6 +229,25 @@ pub fn verifier_setup_reused_prefix_capacity_for_schedule(
             &mut num_field_elements,
         )?;
     }
+    Ok(SetupMatrixCapacity { num_field_elements })
+}
+
+/// Compute the shared public-matrix prefix read more than once (or before the
+/// root Stage 2 scan) by a verifier for one resolved schedule: the terminal
+/// inner matrix, every compressed level's F/H maps, and every non-offloaded
+/// recursive fold below the root.
+///
+/// Entries above this prefix up to
+/// [`verifier_setup_matrix_capacity_for_schedule`] are read at most once,
+/// during the root fold's Stage 2 scan, and can be streamed page by page
+/// without storing them in memory.
+pub fn verifier_setup_reused_prefix_capacity_for_schedule(
+    schedule: &FoldSchedule,
+    root_layout: &OpeningClaimsLayout,
+) -> Result<SetupMatrixCapacity, AkitaError> {
+    let mut num_field_elements =
+        verifier_setup_resident_prefix_capacity_for_schedule(schedule, root_layout)?
+            .num_field_elements;
 
     for producer_index in 1..=schedule.recursive_folds.len() {
         let producer_is_offloaded = schedule

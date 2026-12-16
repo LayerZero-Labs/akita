@@ -7,7 +7,7 @@ use super::CommitmentConfig;
 use akita_error::AkitaError;
 use akita_params::{
     setup_matrix_field_elements_for_schedule, verifier_setup_matrix_capacity_for_schedule,
-    FoldSchedule, OpeningClaimsLayout,
+    verifier_setup_resident_prefix_capacity_for_schedule, FoldSchedule, OpeningClaimsLayout,
 };
 use akita_types::AkitaExpandedSetup;
 use jolt_field::{Ext2, FpExt4, Prime128OffsetA7F7, Prime32Offset99, Prime64Offset59};
@@ -95,21 +95,53 @@ where
     )))
 }
 
-/// Whether a concrete schedule's direct verifier matrix uses fit setup.
+/// Whether `setup` holds what a verifier reads to check proofs of a concrete
+/// schedule.
 ///
-/// Offloaded producer edges are covered by verifier-visible setup-prefix
-/// commitments and do not require their full committed source prefixes here.
+/// Three conditions, all required:
+///
+/// - The schedule's direct verifier matrix uses fit the logical capacity of
+///   the shared matrix ([`AkitaExpandedSetup::shared_matrix_capacity`]).
+///   Offloaded producer edges are covered by verifier-visible setup-prefix
+///   commitments and do not require their full committed source prefixes.
+/// - A streaming setup serves entries above its materialized prefix only to
+///   direct setup scans. What a verifier reads as stored data must be
+///   resident: the terminal matrix and the compression maps
+///   ([`verifier_setup_resident_prefix_capacity_for_schedule`]). The reads
+///   of a setup-prefix opening are not counted: on a streaming setup a
+///   schedule with a setup prefix can pass here and be refused at that
+///   opening.
+/// - The setup holds the matrix of every small-modulus group of the root.
+///   Those matrices are keyed apart from the shared matrix and are not part
+///   of its capacity.
 ///
 /// # Errors
 ///
-/// Returns [`AkitaError::InvalidSetup`] when sizing `schedule` overflows.
+/// Returns [`AkitaError::InvalidSetup`] when sizing `schedule` overflows or
+/// `layout` is not a root opening layout of `schedule`.
 pub fn verifier_schedule_fits_setup(
     setup: &AkitaExpandedSetup<impl jolt_field::Field>,
     schedule: &FoldSchedule,
     layout: &OpeningClaimsLayout,
 ) -> Result<bool, AkitaError> {
     let required = verifier_setup_matrix_capacity_for_schedule(schedule, layout)?;
-    Ok(required.num_field_elements <= setup.shared_matrix_capacity())
+    if required.num_field_elements > setup.shared_matrix_capacity() {
+        return Ok(false);
+    }
+    if setup.is_streaming_shared() {
+        let resident = verifier_setup_resident_prefix_capacity_for_schedule(schedule, layout)?;
+        if resident.num_field_elements > setup.shared_matrix().num_field_elements() {
+            return Ok(false);
+        }
+    }
+    for group in schedule.root.params.validated_groups(layout)? {
+        if let Some(key) = group.profile.small_modulus_matrix_key() {
+            if setup.small_modulus_matrix(&key).is_none() {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
 }
 
 // ---------------------------------------------------------------------------
