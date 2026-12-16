@@ -389,3 +389,357 @@ fn tiny_roots_and_setup_capacities_are_rejected() {
         .expect_err("tiny setup capacity must reject");
     assert!(matches!(error, akita_error::AkitaError::InvalidSetup(_)));
 }
+
+#[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+fn detect_aarch64_sha3_for_soundness_test() -> bool {
+    let detected = std::arch::is_aarch64_feature_detected!("sha3");
+    if std::env::var_os("AKITA_REQUIRE_AARCH64_SHA3").is_some() {
+        assert!(
+            detected,
+            "AArch64 SHA3 feature is required by AKITA_REQUIRE_AARCH64_SHA3"
+        );
+    }
+    if std::env::var_os("AKITA_REQUIRE_NO_AARCH64_SHA3").is_some() {
+        assert!(
+            !detected,
+            "AArch64 SHA3 feature must be absent under AKITA_REQUIRE_NO_AARCH64_SHA3"
+        );
+    }
+    detected
+}
+
+fn build_streaming_verifier_setup(
+    scheme: &AkitaCommitmentScheme<fp64::Dense>,
+    selection: OpeningScheduleSelection,
+    setup: &AkitaVerifierSetup<fp64::Field>,
+) -> (AkitaVerifierSetup<fp64::Field>, usize) {
+    let descriptor = setup.expanded().descriptor().clone();
+    let resolved = scheme
+        .schedules()
+        .resolve_selection(selection)
+        .expect("resolved schedule");
+    let sched = resolved.schedule();
+    let mut prefix_len = sched.terminal.inner.matrix.output_rank()
+        * sched.terminal.inner_width()
+        * sched.terminal.inner.matrix.ring_dimension();
+    for params in std::iter::once(&sched.root.params)
+        .chain(sched.recursive_folds.iter().map(|fold| &fold.params))
+    {
+        if params.payload_mode.is_compressed() {
+            prefix_len = prefix_len.max(
+                params
+                    .own_group()
+                    .profile
+                    .outer_compression_plan()
+                    .expect("outer compression plan")
+                    .max_setup_field_elements()
+                    .expect("outer compression setup elements"),
+            );
+            for group in params.preceding_group_iter() {
+                prefix_len = prefix_len.max(
+                    group
+                        .profile
+                        .outer_compression_plan()
+                        .expect("preceding compression plan")
+                        .max_setup_field_elements()
+                        .expect("preceding compression setup elements"),
+                );
+            }
+            prefix_len = prefix_len.max(
+                params
+                    .opening_compression_plan()
+                    .expect("opening compression plan")
+                    .max_setup_field_elements()
+                    .expect("opening compression setup elements"),
+            );
+        }
+    }
+    prefix_len = prefix_len.min(descriptor.num_field_elements);
+    assert!(
+        prefix_len < descriptor.num_field_elements,
+        "streaming fixture must leave a non-empty root tail ({prefix_len} vs {})",
+        descriptor.num_field_elements
+    );
+    let prefix =
+        akita_types::derive_public_matrix_prefix::<fp64::Field>(prefix_len, &descriptor.setup_seed);
+    let streaming_expanded =
+        akita_types::AkitaExpandedSetup::from_trusted_seed_derived_prefix_streaming_unchecked(
+            descriptor, prefix,
+        )
+        .expect("streaming expanded setup");
+    assert!(streaming_expanded.is_streaming_shared());
+    let streaming = AkitaVerifierSetup::from_parts(
+        std::sync::Arc::new(streaming_expanded),
+        setup.prefix_slots().clone(),
+    )
+    .expect("streaming verifier setup");
+    (streaming, prefix_len)
+}
+
+#[test]
+fn fp64_fused_root_tail_matches_materialized_end_to_end() {
+    run_on_large_stack(|| {
+        type Cfg = fp64::Dense;
+        const NV: usize = 20;
+        let label = b"setup/fused-root-tail-e2e";
+        let scheme =
+            load_workspace_scheme::<Cfg>(akita_params::ChunkedWitnessCfg::default_non_chunked())
+                .expect("fp64 dense catalog");
+        let (materialized, commitment, proof, point, opening, selection) =
+            make_dense_fixture::<fp64::Field, Cfg>(&scheme, NV, label);
+        let (streaming, _reused_prefix_len) =
+            build_streaming_verifier_setup(&scheme, selection, &materialized);
+
+        let verify_with = |setup: &AkitaVerifierSetup<fp64::Field>,
+                           candidate: &[u8],
+                           claimed: <Cfg as CommitmentConfig>::ExtField,
+                           session: &[u8]| {
+            scheme
+                .verifier(setup.clone())
+                .expect("valid setup shape")
+                .batched_verify(
+                    candidate,
+                    session,
+                    verify_input::<Cfg>(selection, &point, claimed, &commitment),
+                    BasisMode::Lagrange,
+                    akita_verifier::SetupPolicy::Check(None),
+                )
+        };
+
+        verify_with(&materialized, &proof, opening, label)
+            .expect("materialized setup must accept honest proof");
+        verify_with(&streaming, &proof, opening, label)
+            .expect("streaming fused-tail setup must accept honest proof");
+
+        let mut tampered_proof = proof.clone();
+        let mid = tampered_proof.len() / 2;
+        tampered_proof[mid] ^= 1;
+        for (name, candidate, claimed, session) in [
+            (
+                "wrong_opening",
+                proof.as_slice(),
+                opening + <Cfg as CommitmentConfig>::ExtField::one(),
+                label.as_slice(),
+            ),
+            (
+                "wrong_session",
+                proof.as_slice(),
+                opening,
+                b"setup/wrong-session".as_slice(),
+            ),
+            (
+                "flipped_proof_byte",
+                tampered_proof.as_slice(),
+                opening,
+                label.as_slice(),
+            ),
+        ] {
+            let mat_res = verify_with(&materialized, candidate, claimed, session);
+            let str_res = verify_with(&streaming, candidate, claimed, session);
+            assert!(
+                matches!(mat_res, Err(AkitaError::InvalidProof)),
+                "materialized path must refuse {name} with InvalidProof, got {mat_res:?}"
+            );
+            assert!(
+                matches!(str_res, Err(AkitaError::InvalidProof)),
+                "streaming path must refuse {name} with InvalidProof, got {str_res:?}"
+            );
+        }
+    });
+}
+
+fn check_one_changed_public_coefficient_refusal() -> Result<(), String> {
+    type Cfg = fp64::Dense;
+    const NV: usize = 20;
+    let label = b"setup/one-changed-coefficient";
+    let scheme =
+        load_workspace_scheme::<Cfg>(akita_params::ChunkedWitnessCfg::default_non_chunked())
+            .map_err(|e| format!("fp64 dense catalog: {e}"))?;
+
+    let prover_setup = scheme
+        .setup_prover(NV, 1)
+        .map_err(|e| format!("prover setup: {e}"))?;
+    let descriptor = prover_setup.expanded.descriptor().clone();
+    #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+    {
+        let sha3 = detect_aarch64_sha3_for_soundness_test();
+        let paired_available =
+            akita_types::PairedFieldPages::<fp64::Field>::new(&descriptor.setup_seed).is_some();
+        if paired_available != sha3 {
+            return Err(format!(
+                "PairedFieldPages availability ({paired_available}) disagreed with sha3 ({sha3})"
+            ));
+        }
+    }
+
+    let verifier_setup = scheme
+        .setup_verifier(&prover_setup)
+        .map_err(|e| format!("verifier setup: {e}"))?;
+
+    let mut rng = StdRng::seed_from_u64(0x0ddc_0ffe_e123_4567);
+    let evaluations = (0..1usize << NV)
+        .map(|_| fp64::Field::from_u128_reduced(rng.gen::<u128>()))
+        .collect::<Vec<_>>();
+    let point = (0..NV)
+        .map(|_| {
+            let coords = (0..<Cfg as CommitmentConfig>::ExtField::DEGREE)
+                .map(|_| fp64::Field::from_u128_reduced(rng.gen::<u128>()))
+                .collect::<Vec<_>>();
+            <Cfg as CommitmentConfig>::ExtField::from_base_slice(&coords)
+        })
+        .collect::<Vec<_>>();
+    let weights = lagrange_weights(&point).map_err(|e| format!("lagrange: {e}"))?;
+    let opening = evaluations.iter().zip(weights).fold(
+        <Cfg as CommitmentConfig>::ExtField::zero(),
+        |sum, (&v, w)| sum + <Cfg as CommitmentConfig>::ExtField::lift_base(v) * w,
+    );
+
+    let prove_with_expanded =
+        |expanded: std::sync::Arc<akita_types::AkitaExpandedSetup<fp64::Field>>| {
+            let polynomial =
+                DensePoly::from_field_evals(NV, &evaluations).map_err(|e| format!("poly: {e}"))?;
+            let setup = akita_cpu_backend::AkitaProverSetup {
+                expanded: expanded.clone(),
+                prefix_slots: prover_setup.prefix_slots.clone(),
+            };
+            let stack = CpuBackend::new(expanded).map_err(|e| format!("backend: {e}"))?;
+            let akita_cpu_backend::CommitOutput {
+                committed_group: commitment,
+                private_handle: hint,
+            } = stack
+                .commit(
+                    scheme.schedules(),
+                    &stack
+                        .import_source(vec![polynomial])
+                        .map_err(|e| format!("import: {e}"))?,
+                    GroupContext::scheduler_without_precommitted_groups(),
+                )
+                .map_err(|e| format!("commit: {e}"))?;
+            let selection = selection_for::<Cfg>(&commitment, scheme.schedules());
+            let proof = scheme
+                .batched_prove(
+                    &setup,
+                    prove_input::<Cfg>(
+                        selection,
+                        &point,
+                        opening,
+                        &commitment,
+                        hint,
+                        scheme.schedules(),
+                    ),
+                    &stack,
+                    label,
+                    BasisMode::Lagrange,
+                )
+                .map_err(|e| format!("prove: {e}"))?;
+            Ok::<_, String>((commitment, selection, proof))
+        };
+
+    let full_derived = akita_types::derive_public_matrix_prefix::<fp64::Field>(
+        descriptor.num_field_elements,
+        &descriptor.setup_seed,
+    );
+    let honest_expanded = std::sync::Arc::new(
+        akita_types::AkitaExpandedSetup::from_trusted_seed_derived_parts_unchecked(
+            descriptor.clone(),
+            full_derived.clone(),
+        ),
+    );
+    let (honest_commitment, honest_selection, honest_proof) = prove_with_expanded(honest_expanded)?;
+    let (streaming_setup, reused_prefix_len) =
+        build_streaming_verifier_setup(&scheme, honest_selection, &verifier_setup);
+
+    // Choose a coefficient in the page-aligned streaming root tail so that
+    // `paired::contract` reads it directly on AArch64 SHA3, while lower folds
+    // and prefix slots remain untouched.
+    let page_size = descriptor.setup_seed.derivation.page_field_elements();
+    let tail_idx = reused_prefix_len.div_ceil(page_size) * page_size;
+    if tail_idx >= full_derived.as_field_slice().len() {
+        return Err(format!(
+            "tail_idx {tail_idx} out of range for matrix len {}",
+            full_derived.as_field_slice().len()
+        ));
+    }
+
+    let mut mutated_coeffs = full_derived.as_field_slice().to_vec();
+    let word = mutated_coeffs[tail_idx]
+        .to_u64_checked()
+        .ok_or_else(|| "non-canonical prime field word".to_string())?;
+    let flipped = if word == 0 { 1 } else { word ^ 1 };
+    mutated_coeffs[tail_idx] = fp64::Field::from_u64(flipped);
+
+    let mutated_expanded = std::sync::Arc::new(
+        akita_types::AkitaExpandedSetup::from_trusted_seed_derived_parts_unchecked(
+            descriptor,
+            akita_params::FlatMatrix::from_flat_data(mutated_coeffs),
+        ),
+    );
+    let mutated_verifier_setup = AkitaVerifierSetup::from_parts(
+        mutated_expanded.clone(),
+        verifier_setup.prefix_slots().clone(),
+    )
+    .map_err(|e| format!("mutated verifier setup: {e}"))?;
+
+    let run_verify = |setup: &AkitaVerifierSetup<fp64::Field>,
+                      commitment: &CommittedGroup<fp64::Field>,
+                      selection: OpeningScheduleSelection,
+                      proof: &[u8]| {
+        scheme
+            .verifier(setup.clone())
+            .expect("valid setup shape")
+            .batched_verify(
+                proof,
+                label,
+                verify_input::<Cfg>(selection, &point, opening, commitment),
+                BasisMode::Lagrange,
+                akita_verifier::SetupPolicy::Check(None),
+            )
+    };
+
+    run_verify(
+        &verifier_setup,
+        &honest_commitment,
+        honest_selection,
+        &honest_proof,
+    )
+    .map_err(|e| format!("honest materialized verification failed: {e}"))?;
+
+    let mat_mut_res = run_verify(
+        &mutated_verifier_setup,
+        &honest_commitment,
+        honest_selection,
+        &honest_proof,
+    );
+    if !matches!(mat_mut_res, Err(AkitaError::InvalidProof)) {
+        return Err(format!(
+            "materialized flipped coefficient must fail with InvalidProof, got {mat_mut_res:?}"
+        ));
+    }
+    // Part 2: prove against the mutated matrix (one flipped bit at `tail_idx`)
+    // and verify against the honest streaming setup whose fused tail derives
+    // `tail_idx` via `paired::contract`.
+    let (mut_commitment, mut_selection, mut_proof) = prove_with_expanded(mutated_expanded)?;
+    run_verify(
+        &mutated_verifier_setup,
+        &mut_commitment,
+        mut_selection,
+        &mut_proof,
+    )
+    .map_err(|e| format!("control verification with matching mutated matrix failed: {e}"))?;
+
+    let stream_refusal = run_verify(&streaming_setup, &mut_commitment, mut_selection, &mut_proof);
+    if !matches!(stream_refusal, Err(AkitaError::InvalidProof)) {
+        return Err(format!(
+            "streaming fused tail must refuse proof with flipped tail coefficient, got {stream_refusal:?}"
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn fp64_opening_rejects_one_changed_public_coefficient() {
+    run_on_large_stack(|| {
+        check_one_changed_public_coefficient_refusal()
+            .expect("flipped public coefficient must be refused at root Stage 2");
+    });
+}

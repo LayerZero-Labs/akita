@@ -1,0 +1,3 @@
+# The test compares these bytes with a fresh planning of the row, so no
+# line-ending conversion may touch them.
+schedule_row.json -text
