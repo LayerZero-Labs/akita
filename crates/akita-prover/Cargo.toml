@@ -66,6 +66,7 @@ logging-transcript = [
 ]
 response-model-diagnostics = []
 parallel = [
+  "akita-transcript/parallel",
   "akita-challenges/parallel",
   "jolt-field/parallel",
   "akita-sumcheck/parallel",
