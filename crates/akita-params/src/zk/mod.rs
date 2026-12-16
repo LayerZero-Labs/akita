@@ -12,6 +12,7 @@ mod hiding;
 pub mod l2_plan;
 mod residual;
 mod schedule;
+pub mod transport;
 
 pub use hiding::{
     blinding_cols_for, eval_blinding_cols, outer_blinding_cols, DigitAlphabet, HiddenImage,
