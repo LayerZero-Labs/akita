@@ -198,14 +198,6 @@ where
         self.verifier.tail_values(proof)
     }
 
-    fn certified_response_box(&self, commitment: &Self::Commitment) -> Result<u128, AkitaError> {
-        self.verifier.certified_response_box(commitment)
-    }
-
-    fn certified_setup_response_box(&self) -> Result<u128, AkitaError> {
-        self.verifier.certified_setup_response_box()
-    }
-
     fn absorb_commitment<T: Transcript>(
         &self,
         commitment: &Self::Commitment,

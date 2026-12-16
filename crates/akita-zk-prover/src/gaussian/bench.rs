@@ -1,5 +1,6 @@
 use super::*;
 use akita_zk_common::{Q128Profile, SigmaParams};
+use std::io::Write;
 use std::time::Instant;
 
 #[cfg(target_os = "macos")]
@@ -32,15 +33,12 @@ fn bench_jolt_k16() {
         (20, 795_456, 917_504, 200_704, 28_800, 79_232),
         (24, 1_267_776, 1_310_720, 286_720, 28_800, 80_896),
     ] {
-        let n_priv = padded + t + r + pads;
+        let n_z = padded + t + r + pads;
         let norm_sq = live as u128 * 4 * 4 + (t + r + pads) as u128 * 8 * 8;
-        let mut samples = vec![0; n_priv];
-        // Also straddle the former 4.40 cliff at 44/45 and 37/38.
-        for alpha in [24, 32, 37, 38, 40, 41, 44, 45, 62, 80] {
-            let params =
-                SigmaParams::from_bounds::<Q128Profile>(n_priv, norm_sq, 0, 0, f64::from(alpha))
-                    .unwrap();
-            let plan = SamplerPlan::for_sigma(params.sigma).unwrap();
+        let mut samples = vec![0; n_z];
+        {
+            let params = SigmaParams::from_bounds::<Q128Profile>(n_z, norm_sq).unwrap();
+            let plan = SamplerPlan::for_sigma(f64::from(params.sigma)).unwrap();
             let start_load = load();
             let mut times = run_secret(|| {
                 let mut rng = SecretRng::from_seed(&[0x42; 32]);
@@ -56,11 +54,13 @@ fn bench_jolt_k16() {
             .unwrap();
             let end_load = load();
             times.sort_unstable();
-            println!(
-                "T=2^{log_t} n={n_priv} alpha={alpha} sigma={} median={:.3}ms loads={start_load} {end_load}",
+            writeln!(
+                std::io::stdout().lock(),
+                "T=2^{log_t} n={n_z} sigma={} median={:.3}ms loads={start_load} {end_load}",
                 params.sigma,
                 times[3].as_secs_f64() * 1000.0,
-            );
+            )
+            .unwrap();
         }
     }
 }
@@ -71,16 +71,9 @@ fn bench_whiteout_cdt() {
     // K16 at log_t 20 and 24. Add the admitted prefix's 8192 extra
     // radix-16 blinding digits to the isolated planner's norm bound.
     for (n, norm) in [(1_309_952, 32_403_456u128), (1_806_592, 39_022_592)] {
-        for alpha in [16, 32] {
-            let params = SigmaParams::from_bounds::<Q128Profile>(
-                n,
-                norm + 8192 * 64,
-                0,
-                0,
-                f64::from(alpha),
-            )
-            .unwrap();
-            let plan = SamplerPlan::for_sigma(params.sigma).unwrap();
+        {
+            let params = SigmaParams::from_bounds::<Q128Profile>(n, norm + 8192 * 64).unwrap();
+            let plan = SamplerPlan::for_sigma(f64::from(params.sigma)).unwrap();
             let mut samples = vec![0; n];
             let mut rng = SecretRng::from_seed(&[0x42; 32]);
             plan.sample_into(&mut samples, &mut rng).unwrap();
@@ -105,10 +98,12 @@ fn bench_whiteout_cdt() {
             let cpu_ms = (cpu() - before) as f64 / 3e6;
             #[cfg(not(target_os = "macos"))]
             let cpu_ms = f64::NAN;
-            println!(
-                "Z={n} alpha={alpha} ms={ms:.3} cpu={cpu_ms:.3} loads={start_load} {}",
+            writeln!(
+                std::io::stdout().lock(),
+                "Z={n} ms={ms:.3} cpu={cpu_ms:.3} loads={start_load} {}",
                 load()
-            );
+            )
+            .unwrap();
         }
     }
 }

@@ -323,13 +323,15 @@ where
     T: JoltTranscript,
     R: RngCore + CryptoRng,
 {
+    let mut run_salt = [0; 32];
+    rng.fill_bytes(&mut run_salt);
     let (pads, opening, payload) = sample_and_commit_pads_inner(setup, layout, rng)?;
-    let commitment = AkitaZkPadCommitment::from_pad_payload(payload);
+    let commitment = AkitaZkPadCommitment::from_pad_payload(run_salt, payload);
     let committed = CommittedPads::commit(layout.clone(), pads, opening, &commitment, transcript)?;
     Ok((committed, commitment))
 }
 
-/// Sample, commit, and write the 16-element [`PadPayload<F>`] to a NARG
+/// Send the 32-byte run salt and the 16-element [`PadPayload<F>`] to a NARG
 /// [`ProverTranscript`] via [`CommittedPads::commit_payload`] (matching
 /// [`jolt_zk::masking::MaskedGroupOpening`]).
 pub fn commit_pad_payload<F, T, R>(
@@ -343,7 +345,10 @@ where
     T: ProverTranscript + ?Sized,
     R: RngCore + CryptoRng,
 {
+    let mut run_salt = [0; 32];
+    rng.fill_bytes(&mut run_salt);
     let (pads, opening, payload) = sample_and_commit_pads_inner(setup, layout, rng)?;
+    transcript.send(&run_salt);
     CommittedPads::commit_payload(layout.clone(), pads, transcript, |_| Ok((payload, opening)))
 }
 

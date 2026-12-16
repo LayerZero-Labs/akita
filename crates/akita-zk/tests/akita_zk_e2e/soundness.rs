@@ -31,10 +31,8 @@ fn tampering_soundness_every_check_rejects() {
             )
             .unwrap();
         let wit_layout = SigmaWitnessLayout::compute(None, &pad_setup_p, &first_msg).unwrap();
-        let s_priv_l2_sq = (wit_layout.n_priv as u128) * 64;
-        let sigma_params =
-            SigmaParams::from_bounds::<Q128Profile>(wit_layout.n_priv, s_priv_l2_sq, 0, 0, 16.0)
-                .unwrap();
+        let b_sq = (wit_layout.n_z as u128) * 64;
+        let sigma_params = SigmaParams::from_bounds::<Q128Profile>(wit_layout.n_z, b_sq).unwrap();
         let nu_z = sigma_params.projection_plan.nu_z() as usize;
         let nu_aux = wit_layout.nu_aux;
 
@@ -118,6 +116,10 @@ fn tampering_soundness_every_check_rejects() {
         // Baseline passes.
         assert!(try_verify(&pad_cm, &relation, &honest_proof).is_ok());
 
+        let mut different_run = pad_cm.clone();
+        different_run.run_salt[0] ^= 1;
+        assert!(try_verify(&different_run, &relation, &honest_proof).is_err());
+
         // 1. Tamper cm(t_p)
         let mut bad_pad_cm = pad_cm.clone();
         bad_pad_cm.payload[0] += F::one();
@@ -131,6 +133,11 @@ fn tampering_soundness_every_check_rejects() {
         // 3. Tamper attempt_nonce
         let mut p = honest_proof.clone();
         p.sigma.attempt_nonce[0] ^= 0x01;
+        assert!(try_verify(&pad_cm, &relation, &p).is_err());
+
+        // Change one lift digit without changing its residue.
+        let mut p = honest_proof.clone();
+        p.sigma.lift[0] ^= 1;
         assert!(try_verify(&pad_cm, &relation, &p).is_err());
 
         // 4. Tamper rho_pow_nonce
@@ -327,10 +334,8 @@ fn statistical_independence_zk_two_distinct_witnesses() {
             )
             .unwrap();
         let wit_layout = SigmaWitnessLayout::compute(None, &pad_setup_p, &first_msg).unwrap();
-        let s_priv_l2_sq = (wit_layout.n_priv as u128) * 64;
-        let sigma_params =
-            SigmaParams::from_bounds::<Q128Profile>(wit_layout.n_priv, s_priv_l2_sq, 0, 0, 16.0)
-                .unwrap();
+        let b_sq = (wit_layout.n_z as u128) * 64;
+        let sigma_params = SigmaParams::from_bounds::<Q128Profile>(wit_layout.n_z, b_sq).unwrap();
         let nu_z = sigma_params.projection_plan.nu_z() as usize;
         let nu_aux = wit_layout.nu_aux;
 
@@ -414,7 +419,7 @@ fn statistical_independence_zk_two_distinct_witnesses() {
                 build_pad_only_relation(&layout, pads.pads(), witness_seed)
             };
 
-            // Measure raw accepted z_priv moments via prove_sigma AND full AkitaZkBackend proof!
+            // Measure the accepted response before proving the full opening.
             let mut sigma_tr = new_prover_channel(domain);
             let _ = AkitaZkBackend::<Q128Profile, _>::receive_pad_commitment(
                 &verifier_setup,
@@ -456,7 +461,7 @@ fn statistical_independence_zk_two_distinct_witnesses() {
                 })
                 .sum::<f64>()
                 / n;
-            let sigma = sigma_params.sigma;
+            let sigma = f64::from(sigma_params.sigma);
             let var_ratio = m2 / (sigma * sigma);
             let kurtosis = m4 / (m2 * m2);
             let mean_zscore = mean.abs() / (sigma / n.sqrt());

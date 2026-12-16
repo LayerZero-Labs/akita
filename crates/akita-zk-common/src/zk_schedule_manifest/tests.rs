@@ -34,7 +34,7 @@ fn decode(bytes: &[u8]) -> Result<AkitaZkScheduleManifest, AkitaError> {
 fn canonical_roundtrip_and_setup_binding() {
     let original = fixture();
     let bytes = original.to_artifact_bytes().unwrap();
-    assert_eq!(&bytes[..8], b"AKZKMD02");
+    assert_eq!(&bytes[..8], b"AKZKMD03");
     assert_eq!(decode(&bytes).unwrap(), original);
     assert!(
         AkitaZkScheduleManifest::from_artifact_bytes::<crate::Q128Profile>(
@@ -55,7 +55,7 @@ fn canonical_roundtrip_and_setup_binding() {
         .is_err()
     );
     // The caller may request another cut level of the same configuration.
-    let other_cut = AkitaZkConfig::new(2, 7, 80, 128).unwrap();
+    let other_cut = AkitaZkConfig::new(2, 7, 128).unwrap();
     assert_ne!(other_cut.cut_level(), AkitaZkConfig::DEFAULT.cut_level());
     assert_eq!(
         AkitaZkScheduleManifest::from_artifact_bytes::<crate::Q128Profile>(
@@ -68,17 +68,17 @@ fn canonical_roundtrip_and_setup_binding() {
         .zk_config,
         AkitaZkConfig::DEFAULT
     );
-    let other_alpha = AkitaZkConfig::new(3, 7, 81, 128).unwrap();
+    let other_digits = AkitaZkConfig::new(3, 8, 128).unwrap();
     assert!(
         AkitaZkScheduleManifest::from_artifact_bytes::<crate::Q128Profile>(
             &bytes,
             &[6; 32].into(),
             [5; 32],
-            other_alpha,
+            other_digits,
         )
         .is_err()
     );
-    let other_config = AkitaZkConfig::new(2, 8, 80, 256).unwrap();
+    let other_config = AkitaZkConfig::new(2, 8, 256).unwrap();
     assert!(
         AkitaZkScheduleManifest::from_artifact_bytes::<crate::Q128Profile>(
             &bytes,
@@ -93,7 +93,7 @@ fn canonical_roundtrip_and_setup_binding() {
 #[test]
 fn rejects_each_unsupported_header_and_truncation() {
     let bytes = fixture().to_artifact_bytes().unwrap();
-    for index in [0, 8, 12, 16, 48, 80, 84, 85] {
+    for index in [0, 8, 12, 16, 48, 80, 84, 85, 89, 93] {
         let mut edited = bytes.clone();
         edited[index] ^= 0xff;
         assert!(decode(&edited).is_err(), "mutated byte {index}");
@@ -142,77 +142,4 @@ fn q64_manifest_requires_the_expected_claim_profile() {
     )
     .unwrap();
     assert_eq!(decoded, manifest);
-}
-
-#[test]
-fn manifest_v3_transport_binds_sampler_mode_and_rejects_cross_mode() {
-    use akita_params::zk::{AkitaZkConfig, SigmaSamplerMode};
-
-    let seed = AkitaSetupSeed::shake256_paged_v1([0x44; 32]);
-    let policy = [0x55; 32];
-    let rej_cfg = AkitaZkConfig::new(3, 7, 32, 256).unwrap();
-    let tr_cfg =
-        AkitaZkConfig::new_with_sampler(3, 7, 32, 256, SigmaSamplerMode::TransportMod5).unwrap();
-    let mut opening_catalogs = BTreeMap::new();
-    opening_catalogs.insert("bounded".to_owned(), [0x11; 32]);
-    let tail = ZkTailManifestEntry {
-        opening_row_digest: ScheduleRowDigest::from_bytes([0x22; 32]),
-        pad_layout_digest: [0x33; 32],
-        nu_z: 21,
-        nu_aux: 20,
-        required_stream_len: 1024,
-        tail_digest: [0x66; 32],
-    };
-
-    let rej_manifest = AkitaZkScheduleManifest::new::<crate::Q128Profile>(
-        policy,
-        &seed,
-        rej_cfg,
-        opening_catalogs.clone(),
-        [0x77; 32],
-        [0x88; 32],
-        vec![tail.clone()],
-    )
-    .unwrap();
-    let rej_bytes = rej_manifest.to_artifact_bytes().unwrap();
-    assert_eq!(&rej_bytes[..8], b"AKZKMD02");
-
-    let tr_manifest = AkitaZkScheduleManifest::new::<crate::Q128Profile>(
-        policy,
-        &seed,
-        tr_cfg,
-        opening_catalogs,
-        [0x77; 32],
-        [0x88; 32],
-        vec![tail],
-    )
-    .unwrap();
-    let tr_bytes = tr_manifest.to_artifact_bytes().unwrap();
-    assert_eq!(&tr_bytes[..8], b"AKZKMD03");
-
-    // Same-mode decode succeeds; cross-mode decode fails in both directions.
-    assert!(
-        AkitaZkScheduleManifest::from_artifact_bytes::<crate::Q128Profile>(
-            &rej_bytes, &seed, policy, rej_cfg
-        )
-        .is_ok()
-    );
-    assert!(
-        AkitaZkScheduleManifest::from_artifact_bytes::<crate::Q128Profile>(
-            &tr_bytes, &seed, policy, tr_cfg
-        )
-        .is_ok()
-    );
-    assert!(
-        AkitaZkScheduleManifest::from_artifact_bytes::<crate::Q128Profile>(
-            &rej_bytes, &seed, policy, tr_cfg
-        )
-        .is_err()
-    );
-    assert!(
-        AkitaZkScheduleManifest::from_artifact_bytes::<crate::Q128Profile>(
-            &tr_bytes, &seed, policy, rej_cfg
-        )
-        .is_err()
-    );
 }

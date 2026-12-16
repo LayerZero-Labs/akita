@@ -14,12 +14,12 @@ ignored = ["akita-transcript"]
 
 [dependencies]
 akita-error = { version = "0.1.0", path = "../akita-error" }
-jolt-field = { version = "=0.1.0", git = "https://github.com/a16z/jolt", rev = "e81e51a9a784528cafac5e177839c81c947fe582", default-features = false, features = [
+jolt-field = { version = "=0.1.0", git = "https://github.com/a16z/jolt", rev = "b30f2fe485b0fa5a581363569b4272229729a257", default-features = false, features = [
   "asm",
   "solinas",
 ] }
-jolt-sumcheck = { version = "=0.1.0", git = "https://github.com/a16z/jolt", rev = "e81e51a9a784528cafac5e177839c81c947fe582", default-features = false }
-jolt-transcript = { version = "=0.1.0", git = "https://github.com/a16z/jolt", rev = "e81e51a9a784528cafac5e177839c81c947fe582", default-features = false, features = [
+jolt-sumcheck = { version = "=0.1.0", git = "https://github.com/a16z/jolt", rev = "b30f2fe485b0fa5a581363569b4272229729a257", default-features = false }
+jolt-transcript = { version = "=0.1.0", git = "https://github.com/a16z/jolt", rev = "b30f2fe485b0fa5a581363569b4272229729a257", default-features = false, features = [
   "solinas",
 ] }
 sha3 = "0.12.0"
@@ -30,6 +30,9 @@ default = ["transcript-keccak"]
 logging-transcript = []
 transcript-blake2b = ["jolt-transcript/transcript-blake2b"]
 transcript-keccak = ["jolt-transcript/transcript-keccak"]
+# The standalone ZK verifier can also build without workspace defaults.
+# A caller that explicitly selects Blake2b still gets Blake2b.
+fallback-keccak = ["jolt-transcript/transcript-keccak"]
 # Keccak-256 instead of SHA3-256 for every digest a statement or key binds,
 # for applications whose recursion guest uses Jolt's Keccak-256 inline. The
 # `PROTOCOL_TAG` names the selection.

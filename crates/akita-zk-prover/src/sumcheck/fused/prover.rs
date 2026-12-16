@@ -185,19 +185,7 @@ fn prove_rounds<F: jolt_field::Unreduced + Fold + 'static, const PREWEIGHTED_BIN
 
     let prepared = PreparedTranspose::new(projection, &instance.lambda)?;
     let half_z = z.len().div_ceil(2).max(1);
-    let lz_len = 2 * half_z;
-    #[cfg(feature = "parallel")]
-    let mut lz_f: Vec<F> = if lz_len > 2 * SLAB_PAIRS {
-        (0..lz_len)
-            .into_par_iter()
-            .with_min_len(2 * SLAB_PAIRS)
-            .map(|_| F::zero())
-            .collect()
-    } else {
-        vec![F::zero(); lz_len]
-    };
-    #[cfg(not(feature = "parallel"))]
-    let mut lz_f = vec![F::zero(); lz_len];
+    let mut lz_f = vec![F::zero(); 2 * half_z];
     let fill_z_lin = |eval: &mut TransposeEvaluator<F, &Projection, &[F]>, start, out: &mut [F]| {
         eval.eval_slab(start, out)?;
         for (local, slot) in out.iter_mut().enumerate() {
@@ -258,68 +246,45 @@ fn prove_rounds<F: jolt_field::Unreduced + Fold + 'static, const PREWEIGHTED_BIN
     r_full.push(r0);
 
     let half_aux = aux.len().div_ceil(2).max(1);
-    let binary_table = [F::zero(), -r0, r0 - F::one(), -F::one()];
+    let mut z_f = SecretFields::new(vec![F::zero(); half_z]);
+    let mut aux_f = SecretFields::new(vec![F::zero(); half_aux]);
+    let mut laux_f = vec![F::zero(); half_aux];
+
+    let binary_fold = [r0 - F::one(), -r0];
     let fold_context = F::precompute(r0);
-    let fold_z = |p: usize| {
+    let fold_z = |p: usize, value: &mut F| {
         let a = i64::from(z.get(2 * p).copied().unwrap_or(0));
         let b = i64::from(z.get(2 * p + 1).copied().unwrap_or(0));
-        r0.mul_add(field_from_i64_ct::<F>(b - a), field_from_i64_ct::<F>(a))
+        *value = r0.mul_add(field_from_i64_ct::<F>(b - a), field_from_i64_ct::<F>(a));
     };
     #[cfg(feature = "parallel")]
-    let mut z_f = SecretFields::new(if half_z >= PARALLEL_PAIR_THRESHOLD {
-        (0..half_z)
-            .into_par_iter()
+    if half_z >= PARALLEL_PAIR_THRESHOLD {
+        z_f.par_iter_mut()
+            .enumerate()
             .with_min_len(256)
-            .map(fold_z)
-            .collect::<Vec<_>>()
+            .for_each(|(i, out)| fold_z(i, out));
     } else {
-        (0..half_z).map(fold_z).collect()
-    });
+        z_f.iter_mut()
+            .enumerate()
+            .for_each(|(i, out)| fold_z(i, out));
+    }
     #[cfg(not(feature = "parallel"))]
-    let mut z_f = SecretFields::new((0..half_z).map(fold_z).collect::<Vec<_>>());
+    z_f.iter_mut()
+        .enumerate()
+        .for_each(|(i, out)| fold_z(i, out));
     fold_prefix(&mut lz_f, &fold_context, F::zero());
     lz_f.truncate(half_z);
 
-    let fold_aux = |p: usize| {
+    fill_pairs(&mut aux_f, &mut laux_f, |p, value, weight| {
         let a = i64::from(aux.get(2 * p).copied().unwrap_or(0));
         let b = i64::from(aux.get(2 * p + 1).copied().unwrap_or(0));
-        if PREWEIGHTED_BINARY {
-            let hi = (a & 1) as u64;
-            let lo = (b & 1) as u64;
-            mask_field(binary_table[1], (hi ^ 1) & lo)
-                + mask_field(binary_table[2], hi & (lo ^ 1))
-                + mask_field(binary_table[3], hi & lo)
+        *value = if PREWEIGHTED_BINARY {
+            mask_field(binary_fold[0], (a & 1) as u64) + mask_field(binary_fold[1], (b & 1) as u64)
         } else {
             r0.mul_add(field_from_i64_ct::<F>(b - a), field_from_i64_ct::<F>(a))
-        }
-    };
-    let fold_laux = |p: usize| F::fold_one(&fold_context, eval_aaux(2 * p), eval_aaux(2 * p + 1));
-    #[cfg(feature = "parallel")]
-    let (mut aux_f, mut laux_f) = if half_aux >= PARALLEL_PAIR_THRESHOLD {
-        let aux_f = SecretFields::new(
-            (0..half_aux)
-                .into_par_iter()
-                .with_min_len(256)
-                .map(fold_aux)
-                .collect::<Vec<_>>(),
-        );
-        let laux_f = (0..half_aux)
-            .into_par_iter()
-            .with_min_len(256)
-            .map(fold_laux)
-            .collect::<Vec<_>>();
-        (aux_f, laux_f)
-    } else {
-        (
-            SecretFields::new((0..half_aux).map(fold_aux).collect()),
-            (0..half_aux).map(fold_laux).collect(),
-        )
-    };
-    #[cfg(not(feature = "parallel"))]
-    let (mut aux_f, mut laux_f) = (
-        SecretFields::new((0..half_aux).map(fold_aux).collect::<Vec<_>>()),
-        (0..half_aux).map(fold_laux).collect::<Vec<_>>(),
-    );
+        };
+        *weight = F::fold_one(&fold_context, eval_aaux(2 * p), eval_aaux(2 * p + 1));
+    });
     let mut boundary_scratch = Vec::new();
     let mut boundary_eval = prepared.evaluator();
 
@@ -398,11 +363,11 @@ fn prove_rounds<F: jolt_field::Unreduced + Fold + 'static, const PREWEIGHTED_BIN
             let accumulate = |mut sums: [ProductSum<F>; 3], p: usize| {
                 let z0 = z_f[2 * p];
                 let z1 = z_f.get(2 * p + 1).copied().unwrap_or_else(F::zero);
-                let z2 = z1 + z1 - z0;
+                let dz = z1 - z0;
                 let l0 = lz_f[2 * p];
                 let l1 = lz_f.get(2 * p + 1).copied().unwrap_or(missing_z_weight);
-                let l2 = l1 + l1 - l0;
-                for ((sum, value), weight) in sums.iter_mut().zip([z0, z1, z2]).zip([l0, l1, l2]) {
+                let dl = l1 - l0;
+                for ((sum, value), weight) in sums.iter_mut().zip([z0, z1, dz]).zip([l0, l1, dl]) {
                     sum.add_product(value, value + weight);
                 }
                 sums
@@ -422,7 +387,7 @@ fn prove_rounds<F: jolt_field::Unreduced + Fold + 'static, const PREWEIGHTED_BIN
             let sums = (0..half).fold(zero(), accumulate);
             let s = sums.map(ProductSum::finish);
 
-            quadratic_at_0123(s)
+            quadratic_from_leading(s)
         } else {
             // Zero-extended high bit: Z~(t) = (1 - t) * z_cur, L_z~(t) = (1 - t) * lz_cur
             // on the unique surviving high assignment (0, ..., 0).
@@ -435,39 +400,50 @@ fn prove_rounds<F: jolt_field::Unreduced + Fold + 'static, const PREWEIGHTED_BIN
         let aux_evals: [F; 4] = if round < nu_aux {
             let half = aux_f.len().div_ceil(2);
             let split_eq = tensor_eq_table(&instance.tau_aux[round + 1..nu_aux])?;
-            let accumulate = |mut sums: [ProductSum<F>; 6], p: usize| {
-                let e_base = eq_scale * split_eq.evaluate_index(p);
-                let a0 = aux_f[2 * p];
-                let a1 = aux_f.get(2 * p + 1).copied().unwrap_or_else(F::zero);
-                let a2 = a1 + a1 - a0;
-                let l0 = laux_f[2 * p];
-                let l1 = laux_f.get(2 * p + 1).copied().unwrap_or(missing_aux_weight);
-                let l2 = l1 + l1 - l0;
-                for (i, (a, l)) in [a0, a1, a2].into_iter().zip([l0, l1, l2]).enumerate() {
-                    sums[i].add_product(a, l);
-                    sums[3 + i].add_product(e_base, a * (a + F::one()));
+            // The high equality factor is common to a contiguous group.
+            // Apply it after summing the three low-weighted binary terms.
+            let inner = split_eq.e_in();
+            let groups = half.div_ceil(inner.len());
+            let group = |g: usize| {
+                let mut lin = [ProductSum::zero(); 3];
+                let mut bin = [ProductSum::zero(); 3];
+                let start = g * inner.len();
+                for (p, &weight) in (start..half).zip(inner) {
+                    let a = aux_f[2 * p];
+                    let b = aux_f.get(2 * p + 1).copied().unwrap_or_else(F::zero);
+                    let l = laux_f[2 * p];
+                    let r = laux_f.get(2 * p + 1).copied().unwrap_or(missing_aux_weight);
+                    let delta = b - a;
+                    lin[0].add_product(a, l);
+                    lin[1].add_product(b, r);
+                    lin[2].add_product(delta, r - l);
+                    bin[0].add_product(weight, a * (a + F::one()));
+                    bin[1].add_product(weight, b * (b + F::one()));
+                    bin[2].add_product(weight, delta.square());
                 }
-                sums
+                let outer = eq_scale * split_eq.e_out()[g];
+                (lin.map(ProductSum::finish), bin.map(|v| outer * v.finish()))
             };
-            let zero = || [ProductSum::zero(); 6];
+            let zero = || ([F::zero(); 3], [F::zero(); 3]);
+            let merge = |(a, b): ([F; 3], [F; 3]), (c, d): ([F; 3], [F; 3])| {
+                (
+                    core::array::from_fn(|i| a[i] + c[i]),
+                    core::array::from_fn(|i| b[i] + d[i]),
+                )
+            };
+            let serial = || (0..groups).map(group).fold(zero(), merge);
             #[cfg(feature = "parallel")]
-            let sums = if half >= PARALLEL_PAIR_THRESHOLD {
-                (0..half)
-                    .into_par_iter()
-                    .with_min_len(256)
-                    .fold(zero, accumulate)
-                    .reduce(zero, |a, b| core::array::from_fn(|i| a[i].merge(b[i])))
+            let (lin, bin) = if half >= PARALLEL_PAIR_THRESHOLD {
+                (0..groups).into_par_iter().map(group).reduce(zero, merge)
             } else {
-                (0..half).fold(zero(), accumulate)
+                serial()
             };
             #[cfg(not(feature = "parallel"))]
-            let sums = (0..half).fold(zero(), accumulate);
-            let [l0, l1, l2, b0, b1, b2] = sums.map(ProductSum::finish);
-            let (lin, bin) = ([l0, l1, l2], [b0, b1, b2]);
+            let (lin, bin) = serial();
 
             combine_aux_sums_with_tau(
-                quadratic_at_0123(lin),
-                quadratic_at_0123(bin),
+                quadratic_from_leading(lin),
+                quadratic_from_leading(bin),
                 instance.tau_aux[round],
             )
         } else {
@@ -597,6 +573,25 @@ impl<F: jolt_field::Unreduced> ProductSum<F> {
         } else {
             self.canonical
         }
+    }
+}
+
+fn fill_pairs<F: Field>(
+    values: &mut [F],
+    weights: &mut [F],
+    f: impl Fn(usize, &mut F, &mut F) + Sync,
+) {
+    #[cfg(feature = "parallel")]
+    if values.len() >= PARALLEL_PAIR_THRESHOLD {
+        values
+            .par_iter_mut()
+            .zip(weights)
+            .enumerate()
+            .for_each(|(i, (v, w))| f(i, v, w));
+        return;
+    }
+    for (i, (v, w)) in values.iter_mut().zip(weights).enumerate() {
+        f(i, v, w);
     }
 }
 

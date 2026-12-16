@@ -1,4 +1,4 @@
-//! Canonical `AKZKMD02` artifacts for Akita ZK schedule tails.
+//! Canonical `AKZKMD03` artifacts for Akita ZK schedule tails.
 //!
 //! The binary envelope uses little-endian integers, length-prefixed ASCII
 //! catalog keys, and fixed-width tail entries. Its version fixes the entire
@@ -10,7 +10,7 @@ mod tail_digest;
 pub use tail_digest::compute_zk_tail_digest;
 
 use akita_error::AkitaError;
-use akita_params::zk::{AkitaZkConfig, SigmaSamplerMode};
+use akita_params::zk::AkitaZkConfig;
 use akita_params::{ScheduleRowDigest, SisModulusProfileId, AKITA_INSTANCE_DESCRIPTOR_VERSION};
 use akita_types::{setup_seed_digest, AkitaSetupSeed};
 use serde::{Deserialize, Serialize};
@@ -18,10 +18,8 @@ use std::collections::BTreeMap;
 
 use crate::sumcheck::MAX_FUSED_SUMCHECK_VARS;
 
-const MAGIC_V2: [u8; 8] = *b"AKZKMD02";
-const VERSION_V2: u32 = 2;
-const MAGIC_V3: [u8; 8] = *b"AKZKMD03";
-const VERSION_V3: u32 = 3;
+const MAGIC: [u8; 8] = *b"AKZKMD03";
+const VERSION: u32 = 3;
 const MATRIX_MAP_VERSION: u32 = 1;
 const MAX_KEY_BYTES: usize = 128;
 const TAIL_BYTES: usize = 120;
@@ -77,7 +75,7 @@ pub struct AkitaZkScheduleManifest {
     pub modulus_profile: SisModulusProfileId,
     /// Zero-knowledge configuration for the opening family. Its cut level is
     /// the bundle's default; the opening catalogs may also hold rows at other
-    /// cut levels with the same response digits, `α` and residual ring
+    /// cut levels with the same response digits and residual ring
     /// dimension.
     pub zk_config: AkitaZkConfig,
     /// Family keys mapped to validated opening catalog digests.
@@ -101,10 +99,9 @@ impl AkitaZkScheduleManifest {
         completion_aux2_digest: [u8; 32],
         tails: Vec<ZkTailManifestEntry>,
     ) -> Result<Self, AkitaError> {
-        let (magic, version) = envelope_for(zk_config.sampler_mode());
         let mut manifest = Self {
-            magic,
-            version,
+            magic: MAGIC,
+            version: VERSION,
             protocol_epoch: AKITA_INSTANCE_DESCRIPTOR_VERSION,
             policy_digest,
             setup_seed_digest: seed_digest(setup_seed)?,
@@ -128,9 +125,8 @@ impl AkitaZkScheduleManifest {
     }
 
     fn validate(&self) -> Result<(), AkitaError> {
-        let (expected_magic, expected_version) = envelope_for(self.zk_config.sampler_mode());
-        if self.magic != expected_magic
-            || self.version != expected_version
+        if self.magic != MAGIC
+            || self.version != VERSION
             || self.protocol_epoch != AKITA_INSTANCE_DESCRIPTOR_VERSION
             || self.matrix_map_version != MATRIX_MAP_VERSION
             || !matches!(
@@ -174,8 +170,7 @@ impl AkitaZkScheduleManifest {
     /// Encode this manifest with a fixed field order and no trailing data.
     pub fn to_artifact_bytes(&self) -> Result<Vec<u8>, AkitaError> {
         self.validate()?;
-        const HEADER_BYTES_V2: usize = 8 + 4 * 3 + 32 * 4 + 1 + 4 * 4 + 4 * 2;
-        let header_bytes = HEADER_BYTES_V2 + usize::from(!self.zk_config.sampler_mode().is_rej1());
+        const HEADER_BYTES: usize = 8 + 4 * 3 + 32 * 4 + 1 + 4 * 3 + 4 * 2;
         let catalog_bytes =
             akita_error::checked::sum(self.opening_catalogs.keys().map(|key| 34 + key.len()));
         let size = catalog_bytes
@@ -183,7 +178,7 @@ impl AkitaZkScheduleManifest {
                 akita_error::checked::mul_add(
                     self.tails.len(),
                     TAIL_BYTES,
-                    header_bytes + catalog_bytes,
+                    HEADER_BYTES + catalog_bytes,
                 )
             })
             .filter(|&size| size <= MAX_ZK_MANIFEST_BYTES)
@@ -198,11 +193,7 @@ impl AkitaZkScheduleManifest {
         bytes.push(self.modulus_profile.tag());
         bytes.extend(self.zk_config.cut_level().to_le_bytes());
         bytes.extend(self.zk_config.response_digits().to_le_bytes());
-        bytes.extend(self.zk_config.rej1_alpha().to_le_bytes());
         bytes.extend((self.zk_config.residual_ring_dimension() as u32).to_le_bytes());
-        if !self.zk_config.sampler_mode().is_rej1() {
-            bytes.push(self.zk_config.sampler_mode().tag());
-        }
         bytes.extend(self.completion_z31_digest);
         bytes.extend(self.completion_aux2_digest);
         bytes.extend((self.opening_catalogs.len() as u32).to_le_bytes());
@@ -245,36 +236,15 @@ impl AkitaZkScheduleManifest {
         let matrix_map_version = reader.u32()?;
         let modulus_profile = SisModulusProfileId::from_tag(reader.array::<1>()?[0])
             .ok_or_else(|| invalid("unknown modulus profile"))?;
-        let is_v3 = if magic == MAGIC_V2 && version == VERSION_V2 {
-            false
-        } else if magic == MAGIC_V3 && version == VERSION_V3 {
-            true
-        } else {
-            return Err(invalid("unsupported envelope"));
-        };
-        if protocol_epoch != AKITA_INSTANCE_DESCRIPTOR_VERSION
+        if magic != MAGIC
+            || version != VERSION
+            || protocol_epoch != AKITA_INSTANCE_DESCRIPTOR_VERSION
             || matrix_map_version != MATRIX_MAP_VERSION
             || modulus_profile != P::MODULUS_PROFILE
         {
             return Err(invalid("unsupported envelope"));
         }
-        let cut_level = reader.u32()?;
-        let response_digits = reader.u32()?;
-        let rej1_alpha = reader.u32()?;
-        let residual_ring_dimension = reader.u32()? as usize;
-        let sampler_mode = if is_v3 {
-            SigmaSamplerMode::from_tag(reader.array::<1>()?[0])
-                .ok_or_else(|| invalid("unknown sampler mode"))?
-        } else {
-            SigmaSamplerMode::Rej1
-        };
-        let zk_config = AkitaZkConfig::new_with_sampler(
-            cut_level,
-            response_digits,
-            rej1_alpha,
-            residual_ring_dimension,
-            sampler_mode,
-        )?;
+        let zk_config = AkitaZkConfig::new(reader.u32()?, reader.u32()?, reader.u32()? as usize)?;
         if setup_seed_digest != seed_digest(expected_seed)?
             || policy_digest != expected_policy_digest
             || !same_parameters_except_cut(zk_config, expected_zk_config)
@@ -340,17 +310,7 @@ impl AkitaZkScheduleManifest {
 
 fn same_parameters_except_cut(left: AkitaZkConfig, right: AkitaZkConfig) -> bool {
     left.response_digits() == right.response_digits()
-        && left.rej1_alpha() == right.rej1_alpha()
         && left.residual_ring_dimension() == right.residual_ring_dimension()
-        && left.sampler_mode() == right.sampler_mode()
-}
-
-/// Envelope identity per sampler mode: Rej1 keeps the v2 bytes unchanged.
-const fn envelope_for(mode: SigmaSamplerMode) -> ([u8; 8], u32) {
-    match mode {
-        SigmaSamplerMode::Rej1 => (MAGIC_V2, VERSION_V2),
-        SigmaSamplerMode::TransportMod5 => (MAGIC_V3, VERSION_V3),
-    }
 }
 
 fn invalid(reason: &str) -> AkitaError {

@@ -1,27 +1,25 @@
 //! Akita ZK's Jolt masking backend and standalone opening entry points.
 
 pub use akita_zk_common::backend::{
-    required_zk_shared_matrix_elements, AkitaZkField, AkitaZkProof, AkitaZkSetup,
-    AkitaZkTransportProof, ProfileSetup, StandaloneZkOpeningProof,
-    StandaloneZkTransportOpeningProof,
+    required_zk_shared_matrix_elements, AkitaZkField, AkitaZkProof, AkitaZkSetup, ProfileSetup,
+    StandaloneZkOpeningProof,
 };
 pub use akita_zk_common::ResidualCommitment;
 #[cfg(feature = "prover")]
 pub use akita_zk_prover::{
-    prepare_prover, prove_transport_with_timings, prove_with_timings,
-    residual_commitment_from_opening, AkitaZkProveTimingsNs, ResidualWitness,
+    prepare_prover, residual_commitment_from_opening, AkitaZkProveTimingsNs, ResidualWitness,
     StandaloneZkOpeningTimingsNs,
 };
 pub use akita_zk_verifier::{
-    measure_verification, verify_standalone_zk_opening, verify_standalone_zk_transport_opening,
-    AkitaZkVerifierBackend, AkitaZkVerifyTimingsNs,
+    measure_verification, verify_standalone_zk_opening, AkitaZkVerifierBackend,
+    AkitaZkVerifyTimingsNs,
 };
 
 use crate::{AkitaZkPadCommitment, CompletionPcsVerifier};
 use core::marker::PhantomData;
-use jolt_transcript::{CheckedTranscript, FieldTranscript, Transcript};
+use jolt_transcript::{ChallengeBytes, CheckedTranscript, FieldTranscript, Transcript};
 use jolt_zk::masking::{
-    CommittedPadsView, FinishedMaskedSession, PadLayout, ResidualRelation, ZkBackend, ZkError,
+    CommittedPadsView, FinishedMaskedSession, MaskedSession, PadLayout, ResidualRelation, ZkError,
 };
 
 /// Jolt masking backend for Akita's zero-knowledge polynomial commitments.
@@ -46,89 +44,44 @@ where
         + 'static,
     Pcs: CompletionPcsVerifier<F, E>,
 {
-    /// Verify a proof against committed pads and a lowered residual relation.
-    pub fn verify_residual_inner<T: FieldTranscript<E> + CheckedTranscript>(
+    /// Absorb a standalone commitment before processing the masked tape.
+    pub fn receive_pad_commitment<T: Transcript>(
+        setup: &ProfileSetup<F, E, Pcs, D, D1, D2, N, S>,
+        layout: &PadLayout,
+        commitment: AkitaZkPadCommitment<F>,
+        transcript: &mut T,
+    ) -> Result<CommittedPadsView<AkitaZkPadCommitment<F>>, ZkError> {
+        akita_zk_verifier::receive_pad_commitment(setup.pad_setup(), layout, commitment, transcript)
+    }
+
+    /// Finish both cursors and check the residual relation.
+    pub fn verify<
+        T: FieldTranscript<E> + FieldTranscript<ChallengeBytes<24>> + CheckedTranscript,
+    >(
         setup: &ProfileSetup<F, E, Pcs, D, D1, D2, N, S>,
         relation: &ResidualRelation<E>,
-        pad_layout: &PadLayout,
-        pad_commitment: &AkitaZkPadCommitment<F>,
-        residual: Option<&ResidualCommitment<F, E>>,
+        session: MaskedSession<'_, E, AkitaZkPadCommitment<F>>,
+        residual: &Option<ResidualCommitment<F, E>>,
         proof: &AkitaZkProof<F, Pcs::Commitment, Pcs::OpeningProof, E>,
         transcript: &mut T,
     ) -> Result<(), ZkError> {
-        akita_zk_verifier::backend::VerifierBackend::verify_residual_inner(
-            setup,
-            relation,
-            pad_layout,
-            pad_commitment,
-            residual,
-            proof,
-            transcript,
+        akita_zk_verifier::backend::VerifierBackend::verify(
+            setup, relation, session, residual, proof, transcript,
         )
     }
 
-    /// Verify a `SigmaSamplerMode::TransportMod5` residual proof.
-    pub fn verify_transport_residual_inner<T: FieldTranscript<E> + CheckedTranscript>(
+    /// Verify a residual proof after the caller has finished both cursors.
+    pub fn verify_residual<
+        T: FieldTranscript<E> + FieldTranscript<ChallengeBytes<24>> + CheckedTranscript,
+    >(
         setup: &ProfileSetup<F, E, Pcs, D, D1, D2, N, S>,
         relation: &ResidualRelation<E>,
-        pad_layout: &PadLayout,
-        pad_commitment: &AkitaZkPadCommitment<F>,
-        residual: Option<&ResidualCommitment<F, E>>,
-        proof: &AkitaZkTransportProof<F, Pcs::Commitment, Pcs::OpeningProof, E>,
+        session: &FinishedMaskedSession<AkitaZkPadCommitment<F>>,
+        residual: &Option<ResidualCommitment<F, E>>,
+        proof: &AkitaZkProof<F, Pcs::Commitment, Pcs::OpeningProof, E>,
         transcript: &mut T,
     ) -> Result<(), ZkError> {
-        akita_zk_verifier::backend::VerifierBackend::verify_transport_residual_inner(
-            setup,
-            relation,
-            pad_layout,
-            pad_commitment,
-            residual,
-            proof,
-            transcript,
-        )
-    }
-}
-impl<
-        F,
-        E,
-        Pcs,
-        const D: usize,
-        const D1: usize,
-        const D2: usize,
-        const N: usize,
-        const S: usize,
-    > ZkBackend<E> for AkitaZkBackendImpl<ProfileSetup<F, E, Pcs, D, D1, D2, N, S>>
-where
-    F: jolt_field::Field + jolt_field::CanonicalEncoding + spongefish::Encoding,
-    E: jolt_field::ExtField<F>
-        + akita_zk_common::pad_commit::MatrixWeight<F>
-        + spongefish::Encoding
-        + 'static,
-    Pcs: CompletionPcsVerifier<F, E>,
-{
-    type Setup = ProfileSetup<F, E, Pcs, D, D1, D2, N, S>;
-    type PadCommitment = AkitaZkPadCommitment<F>;
-    type ResidualCommitment = Option<ResidualCommitment<F, E>>;
-    type Proof = AkitaZkProof<F, Pcs::Commitment, Pcs::OpeningProof, E>;
-
-    fn receive_pad_commitment<T: Transcript>(
-        setup: &Self::Setup,
-        layout: &PadLayout,
-        commitment: Self::PadCommitment,
-        transcript: &mut T,
-    ) -> Result<CommittedPadsView<Self::PadCommitment>, ZkError> {
-        akita_zk_verifier::backend::VerifierBackend::<ProfileSetup<F,E,Pcs,D,D1,D2,N, S>>::receive_pad_commitment(setup, layout, commitment, transcript)
-    }
-
-    fn verify_residual<T: FieldTranscript<E> + CheckedTranscript>(
-        setup: &Self::Setup,
-        relation: &ResidualRelation<E>,
-        session: &FinishedMaskedSession<Self::PadCommitment>,
-        residual: &Self::ResidualCommitment,
-        proof: &Self::Proof,
-        transcript: &mut T,
-    ) -> Result<(), ZkError> {
-        akita_zk_verifier::backend::VerifierBackend::<ProfileSetup<F,E,Pcs,D,D1,D2,N, S>>::verify_residual(
+        akita_zk_verifier::backend::VerifierBackend::verify_residual(
             setup, relation, session, residual, proof, transcript,
         )
     }
@@ -136,4 +89,4 @@ where
 #[cfg(feature = "prover")]
 mod prover;
 #[cfg(feature = "prover")]
-pub use prover::{prove_standalone_zk_opening, prove_standalone_zk_transport_opening};
+pub use prover::prove_standalone_zk_opening;

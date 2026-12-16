@@ -479,28 +479,24 @@ impl<'a> PackedSignedDigitView<'a> {
 
     // Callers own a range within the validated view; no fallible work remains.
     fn decode_validated_range(self, start: usize, output: &mut [i8]) -> usize {
-        output.fill(0);
         let source_start = self.start + start;
-        let source_end = source_start + output.len();
-        let live_end = self.stored_len.min(source_end);
-        if source_start >= live_end {
+        let live = self
+            .stored_len
+            .saturating_sub(source_start)
+            .min(output.len());
+        let (output, padding) = output.split_at_mut(live);
+        padding.fill(0);
+        if live == 0 {
             return 0;
         }
-        let live = live_end - source_start;
         let scalar_prefix =
             (DIGITS_PER_BLOCK - source_start % DIGITS_PER_BLOCK).min(live) % DIGITS_PER_BLOCK;
         for (offset, slot) in output.iter_mut().take(scalar_prefix).enumerate() {
             *slot = self.decode_stored(source_start + offset);
         }
         let block_start = source_start + scalar_prefix;
-        let full_blocks = (live - scalar_prefix) / DIGITS_PER_BLOCK;
-        for (offset, block) in output[scalar_prefix..]
-            .as_chunks_mut::<DIGITS_PER_BLOCK>()
-            .0
-            .iter_mut()
-            .take(full_blocks)
-            .enumerate()
-        {
+        let (blocks, tail) = output[scalar_prefix..].as_chunks_mut::<DIGITS_PER_BLOCK>();
+        for (offset, block) in blocks.iter_mut().enumerate() {
             decode_full_block_view(
                 self.storage,
                 self.bit_width,
@@ -510,14 +506,9 @@ impl<'a> PackedSignedDigitView<'a> {
                 block,
             );
         }
-        let decoded = scalar_prefix + full_blocks * DIGITS_PER_BLOCK;
-        for (offset, slot) in output
-            .iter_mut()
-            .skip(decoded)
-            .take(live - decoded)
-            .enumerate()
-        {
-            *slot = self.decode_stored(source_start + decoded + offset);
+        let tail_start = block_start + blocks.len() * DIGITS_PER_BLOCK;
+        for (offset, slot) in tail.iter_mut().enumerate() {
+            *slot = self.decode_stored(tail_start + offset);
         }
         live
     }

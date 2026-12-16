@@ -21,6 +21,13 @@ fn quadratic_at_0123<F: Field>([a, b, c]: [F; 3]) -> [F; 4] {
     [a, b, c, c + c + c - b - b - b + a]
 }
 
+/// Recover q(2) from q(0), q(1), and the coefficient of t².
+#[inline]
+fn quadratic_from_leading<F: Field>([a, b, leading]: [F; 3]) -> [F; 4] {
+    let mid = b + leading;
+    quadratic_at_0123([a, b, mid + mid - a])
+}
+
 /// Combine linear `[t0..t3]` and `tau_k`-unweighted binary `[t0..t3]` sums into total `[t0..t3]`.
 #[inline]
 fn combine_aux_sums_with_tau<F: Field>(lin: [F; 4], bin_unweighted: [F; 4], tau_k: F) -> [F; 4] {

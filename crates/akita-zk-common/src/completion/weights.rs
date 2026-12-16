@@ -140,6 +140,52 @@ pub struct ProdTerminalClaims<'a, F> {
     pub v_w: F,
 }
 
+/// Apply -M_c^T to a range of rows of the scaled equality table.
+/// The challenge acts only on the six lane bits. For aligned rows,
+/// conjugate the lane convolution once and scale it by the slot and
+/// ring factors. A pad row can start partway through a ring when the
+/// residual and pad dimensions differ.
+fn challenge_weights<F: Field>(
+    challenge: &ChallengeLift,
+    d: usize,
+    start: usize,
+    weights: &[F],
+    eta: &[F],
+) -> Result<Vec<F>, AkitaError> {
+    use crate::pad_commit::RingAdjointKernel;
+
+    if !start.is_multiple_of(d) {
+        let mut out = mul_r64_challenge_transpose_on_rd_field(&challenge.0, d, weights);
+        for value in &mut out {
+            *value = -*value;
+        }
+        return Ok(out);
+    }
+    let log_d = d.trailing_zeros() as usize;
+    let log_stride = log_d - CHALLENGE_RING_DIM.trailing_zeros() as usize;
+    let (slot, rest) = eta
+        .split_at_checked(log_stride)
+        .ok_or(AkitaError::InvalidProof)?;
+    let (lane, _) = rest
+        .split_at_checked(log_d - log_stride)
+        .ok_or(AkitaError::InvalidProof)?;
+    let kernel = RingAdjointKernel::<F, CHALLENGE_RING_DIM>::new(lane);
+    let product =
+        CyclotomicRing::from_coefficients(kernel.convolve(challenge.to_ring::<F>().coefficients()))
+            .sigma_m1();
+    let slots = eq_table_le(slot);
+    let mut out = Vec::with_capacity(weights.len());
+    for row in weights.chunks_exact(d) {
+        // The equality factors within a ring sum to one, even at Boolean points.
+        let ring = -row.iter().copied().sum::<F>();
+        for &coefficient in product.coefficients() {
+            let factor = ring * coefficient;
+            out.extend(slots.iter().map(|&s| factor * s));
+        }
+    }
+    Ok(out)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn compute_affine_batch_weights<
     B: Field + CanonicalEncoding,
@@ -155,47 +201,7 @@ pub fn compute_affine_batch_weights<
     pad_cm_payload: &[B],
     cm_t_fm_payload: &[B],
     quadratic: &CompiledResidualQuadratic<F>,
-    challenge: &SparseChallenge,
-    alpha_eval: F,
-    prod_claims: Option<ProdTerminalClaims<'_, F>>,
-    eta: &[F],
-    eta_scale: F,
-) -> Result<AffineBatchWeights<F>, AkitaError> {
-    let c_dense = sparse_challenge_to_dense_r64(challenge);
-    compute_affine_batch_weights_dense(
-        layout,
-        pad_setup,
-        residual_setup,
-        residual_cm,
-        pad_cm_payload,
-        cm_t_fm_payload,
-        quadratic,
-        &c_dense,
-        alpha_eval,
-        prod_claims,
-        eta,
-        eta_scale,
-    )
-}
-
-/// Compute batched affine weights for an arbitrary dense $R_{64}$ multiplier
-/// (`c_dense` = sparse challenge coefficients for `Rej1`, or verified clear `z_u` for `TransportMod5`).
-#[allow(clippy::too_many_arguments)]
-pub fn compute_affine_batch_weights_dense<
-    B: Field + CanonicalEncoding,
-    F: jolt_field::ExtField<B>,
-    const D1: usize,
-    const D2: usize,
-    const N: usize,
->(
-    layout: &SigmaWitnessLayout,
-    pad_setup: &PadCommitmentSetup<B, F, D1, D2, N>,
-    residual_setup: Option<&ResidualCommitmentSetup<B, D1, D2, N>>,
-    residual_cm: Option<&ResidualCommitment<B, F>>,
-    pad_cm_payload: &[B],
-    cm_t_fm_payload: &[B],
-    quadratic: &CompiledResidualQuadratic<F>,
-    c_dense: &[i8; CHALLENGE_RING_DIM],
+    challenge: &ChallengeLift,
     alpha_eval: F,
     prod_claims: Option<ProdTerminalClaims<'_, F>>,
     eta: &[F],
@@ -211,7 +217,7 @@ pub fn compute_affine_batch_weights_dense<
     }
     let eta_w = crate::sumcheck::eq_table_le_prefix_scaled(eta, rows.num_rows, eta_scale)?;
 
-    let c_ring = dense_r64_to_ring::<F>(c_dense);
+    let c_ring = challenge.to_ring::<F>();
     let c_sq = c_ring * c_ring;
     let alpha_pows = alpha_powers_r64(alpha_eval);
 
@@ -230,11 +236,13 @@ pub fn compute_affine_batch_weights_dense<
         for (i, &w) in w_fb.iter().enumerate() {
             first_msg_weights[layout.f_res_inner_len + i] -= w;
         }
-        let mut mc_t = mul_r64_challenge_transpose_on_rd_field(c_dense, a_setup.ring_dim(), w_fb);
-        for val in &mut mc_t {
-            *val = -*val;
-        }
-        mc_t
+        challenge_weights(
+            challenge,
+            a_setup.ring_dim(),
+            rows.res_outer_rows_start,
+            w_fb,
+            eta,
+        )?
     } else {
         Vec::new()
     };
@@ -244,11 +252,13 @@ pub fn compute_affine_batch_weights_dense<
     for (i, &w) in w_fp.iter().enumerate() {
         first_msg_weights[layout.f_res_inner_len + layout.f_res_outer_len + i] -= w;
     }
-    let mut xi_p1_g1_weights =
-        mul_r64_challenge_transpose_on_rd_field(c_dense, pad_setup.params().ring_dim, w_fp);
-    for val in &mut xi_p1_g1_weights {
-        *val = -*val;
-    }
+    let xi_p1_g1_weights = challenge_weights(
+        challenge,
+        pad_setup.params().ring_dim,
+        rows.pad_rows_start,
+        w_fp,
+        eta,
+    )?;
 
     // 4. ct(e2) = 0 -> first_msg[e2_offset] = 0.
     let basis: Vec<F> = (0..F::DEGREE)
@@ -501,6 +511,48 @@ pub struct PadAdjoint<F: Field> {
 }
 
 impl<F: Field> PadAdjoint<F> {
+    /// Split a pad segment across the two possible column carries when
+    /// residual rings end partway through a pad column. The offset is a
+    /// multiple of 64, so it shifts whole lanes and preserves every slot.
+    /// The aligned case still constructs just one tensor.
+    pub fn components<
+        B: Field + CanonicalEncoding,
+        const D1: usize,
+        const D2: usize,
+        const N: usize,
+    >(
+        setup: &PadCommitmentSetup<B, F, D1, D2, N>,
+        offset: usize,
+        r: &[F],
+    ) -> Result<impl Iterator<Item = Self>, AkitaError>
+    where
+        F: jolt_field::ExtField<B>,
+    {
+        let d = setup.params().ring_dim;
+        let base = offset - offset % d;
+        let mut first = Self::new(setup, base, r)?;
+        let second = if base == offset {
+            None
+        } else {
+            let stride = first.slot.len();
+            if !offset.is_multiple_of(stride) {
+                return Err(AkitaError::InvalidSetup("pad offset splits a lane".into()));
+            }
+            let next = base
+                .checked_add(d)
+                .ok_or_else(|| AkitaError::InvalidSetup("pad offset overflow".into()))?;
+            let mut carried = Self::new(setup, next, r)?;
+            let shift = (offset - base) / stride;
+            let split = CHALLENGE_RING_DIM - shift;
+            first.lane.rotate_left(shift);
+            carried.lane = first.lane;
+            first.lane[split..].fill(F::zero());
+            carried.lane[..split].fill(F::zero());
+            Some(carried)
+        };
+        Ok(core::iter::once(first).chain(second))
+    }
+
     pub fn new<B: Field + CanonicalEncoding, const D1: usize, const D2: usize, const N: usize>(
         setup: &PadCommitmentSetup<B, F, D1, D2, N>,
         offset: usize,
@@ -620,5 +672,29 @@ impl<F: Field> PadAdjoint<F> {
                 .reduce(F::zero, |a, b| a + b);
         }
         terms.iter().map(eval_term).fold(F::zero(), |a, b| a + b)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use jolt_field::{Prime128Offset6A23801F as F, Ring};
+
+    #[test]
+    fn challenge_transpose_matches_negacyclic_rotation() {
+        let challenge = ChallengeLift(core::array::from_fn(|j| (j % 51) as i8 - 25));
+        for d in [128, 256, 512] {
+            for start in [0, d, d / 2] {
+                let mut eta = core::array::from_fn::<_, 11, _>(|j| F::from_u64(j as u64 + 3));
+                for value in [3, 0, 1] {
+                    eta[2] = F::from_u64(value);
+                    let table = crate::sumcheck::eq_table_le_scaled(&eta, F::from_u64(17));
+                    let row = &table[start..start + 2 * d];
+                    let expected = mul_r64_challenge_transpose_on_rd_field(&challenge.0, d, row);
+                    let actual = challenge_weights(&challenge, d, start, row, &eta).unwrap();
+                    assert_eq!(actual, expected.into_iter().map(|x| -x).collect::<Vec<_>>());
+                }
+            }
+        }
     }
 }

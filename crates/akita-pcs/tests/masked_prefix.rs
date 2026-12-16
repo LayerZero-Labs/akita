@@ -257,7 +257,7 @@ fn masked_prefix_prove_verify_count_and_residual_roundtrip() {
         let chunking = ChunkedWitnessCfg::default_non_chunked();
         let policy = policy_of::<TestZkOneHot>(chunking);
         let source_contract = TestZkOneHot::committed_source_contract().unwrap();
-        let zk_cfg = AkitaZkConfig::new(2, 7, 80, 128).unwrap();
+        let zk_cfg = AkitaZkConfig::new(2, 7, 128).unwrap();
         let zk_schedule = ZkOpeningSchedule::from_config(zk_cfg);
         let key = ScheduleLookupKey::single(PolynomialGroupLayout::new(NUM_VARS, NUM_POLYS));
         let planned = find_zk_schedule(

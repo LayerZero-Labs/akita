@@ -1,6 +1,6 @@
 //! End-to-end tests for Akita ZK proofs with an $\ell_2$ response check.
 //!
-//! 1. Direct `AkitaZkBackend` (`ZkBackend` + `ZkBackendProver`) completeness
+//! 1. Direct `AkitaZkBackend` completeness
 //!    at both `d = 256 (3 × R_256)` and `d = 512 (2 × R_512)` with real clear
 //!    Akita multi-group completion (`CompletionAux2` + `CpuBackend` + `AkitaVerifier`).
 //! 2. Full standalone Akita ZK polynomial opening (`count_masked_prefix` ->
@@ -47,8 +47,7 @@ use akita_zk::{
 use jolt_field::{CanonicalEncoding, One, Prime128Offset6A23801F as F, Ring, Zero};
 use jolt_zk::masking::{
     AffineRow, CommittedPadsView, MaskedOperand, MaskedReader, MaskedSession, OperandShapeDomain,
-    PadIndex, PadLayout, ProductOperand, ProductPair, ProductRow, ResidualRelation, ZkBackend,
-    ZkBackendProver,
+    PadIndex, PadLayout, ProductOperand, ProductPair, ProductRow, ResidualRelation,
 };
 use rand_chacha::ChaCha20Rng;
 use rand_core::{RngCore, SeedableRng};
@@ -251,6 +250,3 @@ mod soundness;
 
 #[path = "akita_zk_e2e/falcon.rs"]
 mod falcon;
-
-#[path = "akita_zk_e2e/transport.rs"]
-mod transport;

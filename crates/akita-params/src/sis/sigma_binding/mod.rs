@@ -1,8 +1,11 @@
-//! Exact-`q` certified Module-SIS binding tables for the zero-knowledge Σ protocol.
+//! Exact-`q` Module-SIS rank floors for Q128 schedule selection.
 //!
 //! Extension seam: zero knowledge (akita#120). Each table row is certified at the
 //! exact `Q128Offset6A23801F` modulus under `Quantum169BitADPS16` (169-bit ADPS16
-//! quantum LGSA) for the Σ-protocol collision radius `4 * Γ_Δ * B(D)`.
+//! quantum LGSA) for a fixed digit-based radius. These floors size the
+//! residual commitment before the pad geometry is known. The response
+//! planner and setup separately check the Euclidean collision bound for
+//! the transport lift.
 
 mod generated;
 
@@ -13,10 +16,10 @@ pub use generated::{SIGMA_BINDING_TABLE_DIGEST_D7, SIGMA_BINDING_TABLE_DIGEST_D8
 /// Base-2 logarithm of the balanced radix-16 gadget used for Σ responses.
 pub const SIGMA_RESPONSE_LOG_BASIS: u32 = 4;
 
-/// Challenge ℓ₁-norm `κ₁ = 31 * 1 + 11 * 2 = 53` for the Σ protocol.
+/// Reference ℓ₁-norm `κ₁ = 31 * 1 + 11 * 2 = 53` used to generate the rank floors.
 pub const SIGMA_CHALLENGE_L1_NORM: u128 = 53;
 
-/// Exact Σ-protocol collision coefficient `L∞` radius `4 * Γ_Δ * B(D) = 8 * κ₁ * B(D)`
+/// Reference collision coefficient `L∞` radius `4 * Γ_Δ * B(D) = 8 * κ₁ * B(D)`
 /// for a balanced radix-16 response with `response_digits` digits in `[-8, 7]`.
 ///
 /// Here `B(D) = 8 * (16^D - 1) / 15` is the negative endpoint magnitude of a

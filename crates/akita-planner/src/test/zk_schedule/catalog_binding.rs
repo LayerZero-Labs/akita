@@ -34,14 +34,14 @@ fn catalog_admission_separates_clear_and_zk_and_roundtrips_artifacts() {
 
     let zk = &*DEFAULT_ZK_SCHEDULE;
 
-    // Changing only `rej1_alpha` changes canonical descriptor bytes.
-    let mut alt_alpha = zk.clone();
-    alt_alpha.zk = Some(ZkOpeningSchedule::from_config(
-        AkitaZkConfig::new(3, 7, 160, 128).unwrap(),
+    // Changing only `response_digits` changes canonical descriptor bytes.
+    let mut alt_digits = zk.clone();
+    alt_digits.zk = Some(ZkOpeningSchedule::from_config(
+        AkitaZkConfig::new(3, 8, 128).unwrap(),
     ));
     assert_ne!(
         zk.canonical_descriptor_bytes(),
-        alt_alpha.canonical_descriptor_bytes()
+        alt_digits.canonical_descriptor_bytes()
     );
 
     // Clear catalog rejects ZK row; ZK catalog rejects clear row.
@@ -366,19 +366,19 @@ fn zk_catalog_holds_one_row_per_cut_level_for_a_lookup_key() {
     let source = OneHot::committed_source_contract().unwrap();
     let admission = ScheduleAdmission::ZeroKnowledge(source);
     let key = ScheduleLookupKey::single(PolynomialGroupLayout::singleton(24));
-    let plan = |cut_level, alpha| {
+    let plan = |cut_level, digits| {
         find_zk_schedule(
             &key,
             source,
             &[],
             &policy,
             OneHot::ring_challenge_config,
-            ZkOpeningSchedule::from_config(AkitaZkConfig::new(cut_level, 7, alpha, 128).unwrap()),
+            ZkOpeningSchedule::from_config(AkitaZkConfig::new(cut_level, digits, 128).unwrap()),
         )
         .expect("ZK schedule")
         .schedule
     };
-    let (cut2, cut3) = (plan(2, 80), plan(3, 80));
+    let (cut2, cut3) = (plan(2, 7), plan(3, 7));
     let family = "fp128_onehot_zk_cuts_test";
     let catalog = ValidatedScheduleCatalog::try_new_admitting(
         family,
@@ -441,11 +441,11 @@ fn zk_catalog_holds_one_row_per_cut_level_for_a_lookup_key() {
     assert_eq!(view.resolve_key_at_cut(&key, 3).unwrap().schedule(), &cut3);
 
     // Two rows with the same key and cut level are still a duplicate.
-    let cut3_other_alpha = plan(3, 160);
-    assert_ne!(cut3_other_alpha, cut3);
+    let cut3_other_digits = plan(3, 8);
+    assert_ne!(cut3_other_digits, cut3);
     let duplicate = ValidatedScheduleCatalog::try_new_admitting(
         family,
-        [catalog_row(cut3), catalog_row(cut3_other_alpha)],
+        [catalog_row(cut3), catalog_row(cut3_other_digits)],
         &policy,
         OneHot::ring_challenge_config,
         admission,

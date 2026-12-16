@@ -26,14 +26,14 @@ akita-transcript = { version = "0.1.0", path = "../akita-transcript", default-fe
 akita-types = { version = "0.1.0", path = "../akita-types", default-features = false, features = [
   "prover",
 ] }
-jolt-field = { version = "=0.1.0", git = "https://github.com/a16z/jolt", rev = "e81e51a9a784528cafac5e177839c81c947fe582", default-features = false, features = [
+jolt-field = { version = "=0.1.0", git = "https://github.com/a16z/jolt", rev = "b30f2fe485b0fa5a581363569b4272229729a257", default-features = false, features = [
   "asm",
   "solinas",
 ] }
-jolt-transcript = { version = "=0.1.0", git = "https://github.com/a16z/jolt", rev = "e81e51a9a784528cafac5e177839c81c947fe582", default-features = false, features = [
+jolt-transcript = { version = "=0.1.0", git = "https://github.com/a16z/jolt", rev = "b30f2fe485b0fa5a581363569b4272229729a257", default-features = false, features = [
   "prover-grinding",
 ] }
-jolt-zk = { version = "=0.1.0", git = "https://github.com/a16z/jolt", rev = "e81e51a9a784528cafac5e177839c81c947fe582", default-features = false, features = [
+jolt-zk = { version = "=0.1.0", git = "https://github.com/a16z/jolt", rev = "b30f2fe485b0fa5a581363569b4272229729a257", default-features = false, features = [
   "masking-prover",
 ] }
 rand_core = "0.6"
@@ -75,9 +75,6 @@ parallel = [
   "jolt-field/parallel",
 ]
 simd = ["akita-projection/simd"]
-# Exposes transport sampler drivers that take caller coins and return rejected
-# attempts. For tests only; never enable in a production build.
-transport-test-support = []
 
 [lints]
 workspace = true

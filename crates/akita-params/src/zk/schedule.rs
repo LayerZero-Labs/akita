@@ -60,7 +60,7 @@ impl Default for ZkOpeningSchedule {
 
 impl ZkOpeningSchedule {
     /// Default locked Phase 1 zero-knowledge schedule configuration
-    /// (`cut_level = 3, D = 7, α = 80, d = 128`).
+    /// (`cut_level = 3, D = 7, d = 128`).
     pub const DEFAULT: Self = Self {
         config: AkitaZkConfig::DEFAULT,
     };
@@ -87,12 +87,6 @@ impl ZkOpeningSchedule {
     #[must_use]
     pub const fn response_digits(self) -> u32 {
         self.config.response_digits()
-    }
-
-    /// Rejection-sampling scaling parameter `α` (`1..=4096`).
-    #[must_use]
-    pub const fn rej1_alpha(self) -> u32 {
-        self.config.rej1_alpha()
     }
 
     /// Configured residual commitment ring dimension `d` (`128`, `256`, or `512`).
@@ -325,6 +319,17 @@ impl ZkOpeningSchedule {
                     .map_err(|error| {
                         invalid(&format!("has invalid residual opening digits: {error}"))
                     })?;
+                // The transport windows store both s and −s in i8.
+                if [cut_witness_log_basis, own.profile.outer.digits.log_basis]
+                    .into_iter()
+                    .any(|log| {
+                        crate::balanced_signed_digit_abs_bound(log).is_none_or(|bound| {
+                            bound > u64::from(super::transport::MAX_WITNESS_COEFF)
+                        })
+                    })
+                {
+                    return Err(invalid("residual digits exceed the transport alphabet"));
+                }
                 if own.opening.log_basis_open != BLINDING_LOG_BASIS {
                     return Err(invalid(
                         "opens the residual commitment at a basis other than 16",
@@ -906,7 +911,7 @@ mod tests {
 
     #[test]
     fn admits_d512_residual_schedule_and_enforces_rank_at_least_two() {
-        let cfg = AkitaZkConfig::new(3, 7, 80, 512).unwrap();
+        let cfg = AkitaZkConfig::new(3, 7, 512).unwrap();
         // Width 4 at d = 512 has raw sigma-binding rank 1, but admission
         // requires residual Module-SIS rank >= 2.
         let (rank2_schedule, source) = admissible_synthetic_zk_schedule_for_config(cfg, 2, 4);

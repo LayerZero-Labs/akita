@@ -86,6 +86,7 @@ pub fn exp_neg_ct_to_f64(x_q64: u128) -> f64 {
 }
 
 /// Four words for the shift coin and three words for the mantissa coin.
+#[cfg(test)]
 pub(super) const BER_EXP_COIN_BYTES: usize = 56;
 
 #[inline(always)]
@@ -98,6 +99,7 @@ fn shift_right_ct(mut value: u64, shift: u64) -> u64 {
 }
 
 #[inline]
+#[cfg(test)]
 pub(super) fn ber_exp_ct(x_q192: U256, coins: &[u8; BER_EXP_COIN_BYTES]) -> u64 {
     let (mant, shift) = exp_neg_mantissa_shift_ct(x_q192);
     let (shift_bytes, mantissa_bytes) = coins.split_at(32);

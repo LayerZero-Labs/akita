@@ -1,9 +1,10 @@
 use super::*;
 
-/// Wire-encoded pad commitment wrapping [`PadPayload<F>`] and implementing
-/// [`spongefish::Encoding`] (256 canonical little-endian bytes for `Fp128`).
+/// The standalone proof absorbs the run salt followed by the compressed pad image.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AkitaZkPadCommitment<F> {
+    /// Fresh per-run prefix for all attempt keys.
+    pub run_salt: [u8; 32],
     /// Compressed terminal payload (`cm(t_p)`).
     pub payload: Vec<F>,
 }
@@ -19,8 +20,9 @@ impl<F> AkitaZkPadCommitment<F> {
 
     /// Construct from [`PadPayload<F>`].
     #[must_use]
-    pub fn from_pad_payload(payload: PadPayload<F>) -> Self {
+    pub fn from_pad_payload(run_salt: [u8; 32], payload: PadPayload<F>) -> Self {
         Self {
+            run_salt,
             payload: payload.payload,
         }
     }
@@ -39,7 +41,8 @@ impl<F> AkitaZkPadCommitment<F> {
 
 impl<F: CanonicalEncoding + Encoding> Encoding for AkitaZkPadCommitment<F> {
     fn encode(&self) -> impl AsRef<[u8]> {
-        let mut bytes = Vec::with_capacity(self.payload.len() * F::NUM_BYTES);
+        let mut bytes = Vec::with_capacity(self.run_salt.len() + self.payload.len() * F::NUM_BYTES);
+        bytes.extend_from_slice(&self.run_salt);
         for elem in &self.payload {
             bytes.extend_from_slice(elem.encode().as_ref());
         }
