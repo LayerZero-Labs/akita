@@ -61,7 +61,8 @@ pub(crate) enum CandidateInnerRoute {
 impl CandidateInnerRoute {
     pub(crate) const fn of(route: akita_params::InnerCommitSecurityRoute) -> Self {
         match route {
-            akita_params::InnerCommitSecurityRoute::Linf(_) => Self::Linf,
+            akita_params::InnerCommitSecurityRoute::Linf(_)
+            | akita_params::InnerCommitSecurityRoute::LinfSmallModulus { .. } => Self::Linf,
             akita_params::InnerCommitSecurityRoute::L2 { .. } => Self::L2,
         }
     }

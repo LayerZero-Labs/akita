@@ -12,6 +12,7 @@ use akita_error::AkitaError;
 use super::generated_sis_table::SIS_TABLE_DIGEST;
 use super::l2_table::{min_secure_l2_rank, SisL2TableKey};
 use super::physical_l2::{InnerCommitSecurityRoute, PhysicalL2NormProofShape};
+use super::small_modulus::{small_modulus_min_rank, InnerCommitModulus, SmallCommitPrime};
 use crate::descriptor_bytes::{push_u128, push_usize, sis_modulus_profile_tag};
 
 mod table;
@@ -149,7 +150,114 @@ fn validate_l2_response_shape(
     Ok(())
 }
 
+/// Domain tag of the small-modulus route in an A-matrix descriptor.
+const SMALL_MODULUS_ROUTE_DESCRIPTOR_TAG: &[u8] = b"akita-small-modulus-route-v1";
+
+/// Check one small-modulus A route: the key is a canonical A-role key of the
+/// generated table, the prime is valid and has a transform at the key's ring
+/// dimension, and the rank is at least the rank of an admitted cell.
+fn validate_small_modulus_route(
+    key: SisTableKey,
+    input_width: usize,
+    prime: SmallCommitPrime,
+    output_rank: usize,
+) -> Result<(), AkitaError> {
+    if key.role != SisMatrixRole::Inner || output_rank == 0 || input_width == 0 {
+        return Err(AkitaError::InvalidSetup(
+            "small-modulus A matrix requires an Inner key and nonzero rank and width".into(),
+        ));
+    }
+    // The lifted rows are checked over the 64-bit field, and the admitted
+    // rank cells and the no-wrap bound are stated for that field only.
+    if key.modulus_profile != SisModulusProfileId::Q64Offset59 {
+        return Err(AkitaError::InvalidSetup(
+            "small-modulus A matrix requires the 64-bit field profile".into(),
+        ));
+    }
+    let prime = SmallCommitPrime::try_new(prime.modulus())?;
+    let canonical = sis_table_key_for_linf_bound(
+        key.policy,
+        key.table_digest,
+        key.modulus_profile,
+        SisMatrixRole::Inner,
+        key.ring_dimension,
+        key.coeff_linf_bound,
+    );
+    if canonical != Some(key) {
+        return Err(AkitaError::InvalidSetup(
+            "small-modulus A matrix table key is not canonical".into(),
+        ));
+    }
+    if !prime.supports_ring_dimension(key.ring_dimension as usize) {
+        return Err(AkitaError::InvalidSetup(format!(
+            "small commitment modulus {} has no transform at ring dimension {}",
+            prime.modulus(),
+            key.ring_dimension
+        )));
+    }
+    let width = u64::try_from(input_width)
+        .map_err(|_| AkitaError::InvalidSetup("A matrix input width exceeds u64".into()))?;
+    let floor = small_modulus_min_rank(prime, key.ring_dimension, key.coeff_linf_bound, width)
+        .ok_or_else(|| {
+            AkitaError::InvalidSetup(format!(
+                "no admitted small-modulus cell for modulus={} d={} coeff_linf_bound={} input_width={input_width} output_rank={output_rank}",
+                prime.modulus(),
+                key.ring_dimension,
+                key.coeff_linf_bound
+            ))
+        })?;
+    if output_rank < floor {
+        return Err(AkitaError::InvalidSetup(format!(
+            "small-modulus A matrix output_rank {output_rank} is below the admitted rank {floor} for modulus={} d={} coeff_linf_bound={} input_width={input_width}",
+            prime.modulus(),
+            key.ring_dimension,
+            key.coeff_linf_bound
+        )));
+    }
+    Ok(())
+}
+
 impl InnerCommitMatrixParams {
+    /// Construct an A matrix taken modulo a small prime.
+    ///
+    /// `key` carries the bound bucket, the ring dimension, the policy and the
+    /// table digest; its modulus profile is the field's. `output_rank` is
+    /// chosen by the caller and must be at least the rank of an admitted
+    /// cell ([`small_modulus_min_rank`]).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AkitaError::InvalidSetup`] when `key` is not a canonical
+    /// A-role key of the 64-bit field profile, when the prime is invalid or
+    /// has no transform at the key's ring dimension, when no cell admits the
+    /// shape, or when the rank is below the cell's.
+    pub fn try_new_small_modulus(
+        key: SisTableKey,
+        input_width: usize,
+        prime: SmallCommitPrime,
+        output_rank: usize,
+    ) -> Result<Self, AkitaError> {
+        validate_small_modulus_route(key, input_width, prime, output_rank)?;
+        Ok(Self {
+            output_rank,
+            input_width,
+            security_route: InnerCommitSecurityRoute::LinfSmallModulus { key, prime },
+        })
+    }
+
+    /// Modulus of this matrix: the field, or the small prime of its route.
+    #[must_use]
+    pub const fn commit_modulus(&self) -> InnerCommitModulus {
+        match self.security_route {
+            InnerCommitSecurityRoute::Linf(_) | InnerCommitSecurityRoute::L2 { .. } => {
+                InnerCommitModulus::Field
+            }
+            InnerCommitSecurityRoute::LinfSmallModulus { prime, .. } => {
+                InnerCommitModulus::SmallPrime(prime)
+            }
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn try_new(
         policy: SisSecurityPolicyId,
@@ -269,6 +377,9 @@ impl InnerCommitMatrixParams {
                 out.validate()?;
                 Ok(out)
             }
+            InnerCommitSecurityRoute::LinfSmallModulus { key, prime } => {
+                Self::try_new_small_modulus(key, input_width, prime, self.output_rank)
+            }
         }
     }
 
@@ -309,6 +420,10 @@ impl InnerCommitMatrixParams {
                         "A matrix L2 route is below its audited SIS floor".into(),
                     ));
                 }
+            }
+            InnerCommitSecurityRoute::LinfSmallModulus { key, prime } => {
+                // The checks of the constructor, repeated.
+                validate_small_modulus_route(key, self.input_width, prime, self.output_rank)?;
             }
         }
         Ok(())
@@ -383,7 +498,8 @@ impl InnerCommitMatrixParams {
     #[must_use]
     pub const fn sis_table_key(&self) -> Option<SisTableKey> {
         match self.security_route {
-            InnerCommitSecurityRoute::Linf(key) => Some(key),
+            InnerCommitSecurityRoute::Linf(key)
+            | InnerCommitSecurityRoute::LinfSmallModulus { key, .. } => Some(key),
             InnerCommitSecurityRoute::L2 { .. } => None,
         }
     }
@@ -391,7 +507,8 @@ impl InnerCommitMatrixParams {
     #[must_use]
     pub const fn coeff_linf_bound(&self) -> Option<u128> {
         match self.security_route {
-            InnerCommitSecurityRoute::Linf(key) => Some(key.coeff_linf_bound),
+            InnerCommitSecurityRoute::Linf(key)
+            | InnerCommitSecurityRoute::LinfSmallModulus { key, .. } => Some(key.coeff_linf_bound),
             InnerCommitSecurityRoute::L2 { .. } => None,
         }
     }
@@ -421,6 +538,15 @@ impl InnerCommitMatrixParams {
                 push_u128(bytes, table_key.collision_l2_sq);
                 push_u128(bytes, response_l2_sq_cap);
                 norm_proof_shape.append_descriptor_bytes(bytes);
+            }
+            InnerCommitSecurityRoute::LinfSmallModulus { key, prime } => {
+                bytes.extend_from_slice(SMALL_MODULUS_ROUTE_DESCRIPTOR_TAG);
+                bytes.extend_from_slice(&key.table_digest.0);
+                bytes.extend_from_slice(&key.ring_dimension.to_le_bytes());
+                push_usize(bytes, self.output_rank);
+                push_usize(bytes, self.input_width);
+                push_u128(bytes, key.coeff_linf_bound);
+                bytes.extend_from_slice(&prime.modulus().to_le_bytes());
             }
         }
     }
@@ -744,5 +870,36 @@ mod linf_matrix_tests {
         open.append_descriptor_bytes(&mut open_bytes);
         assert_eq!(outer_bytes.len(), open_bytes.len());
         assert_ne!(outer_bytes, open_bytes);
+    }
+
+    #[test]
+    fn small_modulus_route_refuses_a_key_of_another_field_profile() {
+        // An A-role key of the 128-bit profile. The profile is checked before
+        // the key is looked up in the generated table, so the key need not be
+        // a canonical one.
+        let key = InnerCommitMatrixParams::new_unchecked(
+            DEFAULT_SIS_SECURITY_POLICY,
+            SisTableDigest::CURRENT,
+            SisModulusProfileId::Q128OffsetA7F7,
+            4,
+            128,
+            7,
+            64,
+        )
+        .sis_table_key()
+        .expect("L infinity key");
+        assert_eq!(key.role, SisMatrixRole::Inner);
+        let prime = crate::sis::SmallCommitPrime::try_new(8_404_993).expect("prime");
+
+        let error = validate_small_modulus_route(key, 128, prime, 4)
+            .expect_err("a key of another field profile");
+        assert!(matches!(
+            &error,
+            AkitaError::InvalidSetup(message) if message.contains("64-bit field profile")
+        ));
+        assert!(matches!(
+            InnerCommitMatrixParams::try_new_small_modulus(key, 128, prime, 4),
+            Err(AkitaError::InvalidSetup(_))
+        ));
     }
 }

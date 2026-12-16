@@ -13,8 +13,9 @@
 //! - for every nonterminal fold level, in order, its payload mode, ring
 //!   relation mode, whether it commits a multi-chunk witness, whether its own
 //!   group opens by subring coefficient packing, its norm route (L-infinity
-//!   digit range, direct L2, or limb-Gram L2), and whether it consumes a setup
-//!   prefix, which makes its predecessor run Stage 3.
+//!   digit range, direct L2, limb-Gram L2, or L-infinity digit range under a
+//!   small-modulus inner matrix), and whether it consumes a setup prefix,
+//!   which makes its predecessor run Stage 3.
 //!
 //! These are the schedule facts that choose which proof-stream sites a proof
 //! emits. Rows of one shape differ only in sizes, digit counts, and matrix
@@ -59,6 +60,7 @@ enum NormRoute {
     Linf,
     L2Direct,
     L2LimbGram,
+    LinfSmallModulus,
 }
 
 impl From<InnerCommitSecurityRoute> for NormRoute {
@@ -73,6 +75,7 @@ impl From<InnerCommitSecurityRoute> for NormRoute {
                 norm_proof_shape: PhysicalL2NormProofShape::LimbGram { .. },
                 ..
             } => Self::L2LimbGram,
+            InnerCommitSecurityRoute::LinfSmallModulus { .. } => Self::LinfSmallModulus,
         }
     }
 }

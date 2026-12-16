@@ -177,7 +177,8 @@ where
             parameters.num_digits_fold(),
         );
         let l2 = match parameters.inner_commit_matrix_params().security_route() {
-            InnerCommitSecurityRoute::Linf(_) => None,
+            InnerCommitSecurityRoute::Linf(_)
+            | InnerCommitSecurityRoute::LinfSmallModulus { .. } => None,
             InnerCommitSecurityRoute::L2 {
                 response_l2_sq_cap, ..
             } => Some(response_l2_sq_cap),

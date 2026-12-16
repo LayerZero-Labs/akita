@@ -2,7 +2,7 @@
 
 use akita_error::AkitaError;
 
-use super::setup_prefix_slots::{active_setup_field_len, suffix_opening_layout};
+use super::setup_prefix_slots::{suffix_opening_layout, verifier_active_setup_field_len};
 use crate::{
     CommitmentSliceCount, CommittedGroupParams, CompressionChainPlan, FoldSchedule,
     InnerCommitMatrixParams, OpeningClaimsLayout, OuterCommitMatrixParams, SetupPrefixSlotId,
@@ -87,7 +87,9 @@ pub fn setup_matrix_field_elements_for_schedule(
     schedule: &FoldSchedule,
 ) -> Result<usize, AkitaError> {
     let mut max_field_elements = 1;
-    for occurrence in schedule.sis_occurrences()? {
+    // Only shapes are read here. An inner matrix taken modulo a small prime
+    // has no occurrence; its shape is added below.
+    for occurrence in schedule.field_sis_occurrences()? {
         include_matrix_field_elements(
             &mut max_field_elements,
             occurrence.output_rank,
@@ -96,7 +98,9 @@ pub fn setup_matrix_field_elements_for_schedule(
             "schedule SIS occurrence",
         )?;
     }
+    include_small_modulus_inner_shapes(&schedule.root.params, &mut max_field_elements)?;
     for fold in &schedule.recursive_folds {
+        include_small_modulus_inner_shapes(&fold.params, &mut max_field_elements)?;
         if let Some(slot_id) = fold
             .params
             .setup_prefix()
@@ -109,13 +113,45 @@ pub fn setup_matrix_field_elements_for_schedule(
     Ok(max_field_elements)
 }
 
-/// Compute the exact public-matrix prefix required by a verifier for one
+/// Extend a physical setup footprint with the shape of every inner matrix of
+/// `params` that is taken modulo a small prime.
+///
+/// Such a matrix is not a view of the shared setup vector, and no entry of
+/// the vector is read for it. Its footprint stays in the capacity all the
+/// same: [`accumulate_matrix_field_elements_for_level`],
+/// [`commit_only_setup_field_elements`] and the active setup length of a
+/// direct level count every inner matrix by its shape, whatever its modulus,
+/// and the capacity of a schedule must equal the first and cover the other
+/// two. Only the rank, the width and the ring dimension are read; nothing
+/// here states or depends on a security level.
+fn include_small_modulus_inner_shapes(
+    params: &CommittedGroupParams,
+    max_field_elements: &mut usize,
+) -> Result<(), AkitaError> {
+    for group in params.groups() {
+        let matrix = &group.profile.inner.matrix;
+        if matrix.commit_modulus().small_prime().is_some() {
+            include_matrix_field_elements(
+                max_field_elements,
+                matrix.output_rank(),
+                matrix.input_width(),
+                matrix.ring_dimension(),
+                "small-modulus inner setup",
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// Compute the exact shared public-matrix prefix required by a verifier for one
 /// resolved schedule.
 ///
 /// A producer whose successor carries an incoming setup-prefix commitment does
 /// not require a direct public-matrix scan. The first producer after the
-/// offloaded chain does. Terminal commitment verification always requires its
-/// exact inner matrix. Every compressed level still requires its F/H map
+/// offloaded chain does. Small-modulus inner A matrices live in separate
+/// `SmallModulusMatrix` instances and are excluded from the shared-matrix
+/// extent of a direct scan. Terminal commitment verification always requires
+/// its exact inner matrix. Every compressed level still requires its F/H map
 /// prefixes, including an offloaded producer. The returned capacity is the
 /// maximum of those uses.
 pub fn verifier_setup_matrix_capacity_for_schedule(
@@ -147,7 +183,7 @@ pub fn verifier_setup_matrix_capacity_for_schedule(
         }
 
         let direct_fields = if producer_index == 0 {
-            active_setup_field_len(&schedule.root.params, root_layout)?
+            verifier_active_setup_field_len(&schedule.root.params, root_layout)?
         } else {
             let producer = &schedule.recursive_folds[producer_index - 1];
             let incoming_prefix_len = producer
@@ -156,8 +192,59 @@ pub fn verifier_setup_matrix_capacity_for_schedule(
                 .as_ref()
                 .and_then(|slot| slot.setup_natural_len);
             let layout = suffix_opening_layout(producer.input_witness_len, incoming_prefix_len)?;
-            active_setup_field_len(&producer.params, &layout)?
+            verifier_active_setup_field_len(&producer.params, &layout)?
         };
+        num_field_elements = num_field_elements.max(direct_fields);
+    }
+
+    Ok(SetupMatrixCapacity { num_field_elements })
+}
+
+/// Compute the shared public-matrix prefix read more than once (or before the
+/// root Stage 2 scan) by a verifier for one resolved schedule: the terminal
+/// inner matrix, every compressed level's F/H maps, and every non-offloaded
+/// recursive fold below the root.
+///
+/// Entries above this prefix up to
+/// [`verifier_setup_matrix_capacity_for_schedule`] are read at most once,
+/// during the root fold's Stage 2 scan, and can be streamed page by page
+/// without storing them in memory.
+pub fn verifier_setup_reused_prefix_capacity_for_schedule(
+    schedule: &FoldSchedule,
+    root_layout: &OpeningClaimsLayout,
+) -> Result<SetupMatrixCapacity, AkitaError> {
+    schedule.validate_structure()?;
+    schedule.root.params.validate_opening_batch(root_layout)?;
+
+    let mut num_field_elements = 1usize;
+    accumulate_terminal_matrix_field_elements(&schedule.terminal, &mut num_field_elements)?;
+    accumulate_compression_matrix_field_elements_for_level(
+        &schedule.root.params,
+        &mut num_field_elements,
+    )?;
+    for fold in &schedule.recursive_folds {
+        accumulate_compression_matrix_field_elements_for_level(
+            &fold.params,
+            &mut num_field_elements,
+        )?;
+    }
+
+    for producer_index in 1..=schedule.recursive_folds.len() {
+        let producer_is_offloaded = schedule
+            .recursive_folds
+            .get(producer_index)
+            .is_some_and(|successor| successor.params.setup_prefix().is_some());
+        if producer_is_offloaded {
+            continue;
+        }
+        let producer = &schedule.recursive_folds[producer_index - 1];
+        let incoming_prefix_len = producer
+            .params
+            .setup_prefix()
+            .as_ref()
+            .and_then(|slot| slot.setup_natural_len);
+        let layout = suffix_opening_layout(producer.input_witness_len, incoming_prefix_len)?;
+        let direct_fields = verifier_active_setup_field_len(&producer.params, &layout)?;
         num_field_elements = num_field_elements.max(direct_fields);
     }
 
@@ -392,6 +479,46 @@ mod tests {
 
         assert_eq!(sliced, expected_compression);
         assert!(sliced > unsliced);
+    }
+
+    #[test]
+    fn small_modulus_inner_shape_is_counted_by_rank_width_and_ring_dimension() {
+        let mut params = CommittedGroupParams::params_only(
+            SisModulusProfileId::Q128OffsetA7F7,
+            64,
+            4,
+            2,
+            2,
+            2,
+            FoldChallengeDistribution::pm1_only(3),
+        )
+        .with_decomp(1, 1, 1, 1, 1)
+        .expect("params");
+
+        let mut field_group = 1;
+        include_small_modulus_inner_shapes(&params, &mut field_group).expect("field group");
+        assert_eq!(field_group, 1, "a field matrix adds nothing here");
+
+        // Built field by field: the route's admission is not what is tested.
+        let inner = params.inner().matrix;
+        params.own_group_mut().profile.inner.matrix = InnerCommitMatrixParams {
+            output_rank: inner.output_rank(),
+            input_width: inner.input_width(),
+            security_route: crate::sis::InnerCommitSecurityRoute::LinfSmallModulus {
+                key: inner.sis_table_key().expect("L infinity key"),
+                prime: crate::sis::SmallCommitPrime::try_new(8_404_993).expect("prime"),
+            },
+        };
+        let small = params.inner().matrix;
+        assert!(small.commit_modulus().small_prime().is_some());
+
+        let mut small_group = 1;
+        include_small_modulus_inner_shapes(&params, &mut small_group).expect("small group");
+        assert_eq!(
+            small_group,
+            small.output_rank() * small.input_width() * small.ring_dimension()
+        );
+        assert!(small_group > 1);
     }
 
     #[test]

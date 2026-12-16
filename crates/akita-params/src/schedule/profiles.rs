@@ -219,6 +219,21 @@ impl GroupCommitPhaseParams {
         self.inner.digits
     }
 
+    /// Setup key of this group's small-modulus inner matrix: the prime, the
+    /// inner ring dimension, the inner output rank and the inner input width.
+    ///
+    /// `None` for a group whose inner matrix is over the field.
+    #[must_use]
+    pub fn small_modulus_matrix_key(&self) -> Option<crate::sis::SmallModulusMatrixKey> {
+        let prime = self.inner.matrix.commit_modulus().small_prime()?;
+        Some(crate::sis::SmallModulusMatrixKey {
+            prime,
+            ring_dimension: self.inner.matrix.ring_dimension(),
+            rows: self.inner.matrix.output_rank(),
+            cols: self.inner.matrix.input_width(),
+        })
+    }
+
     /// Canonical versioned bytes used for catalog and schedule-key identity.
     pub fn canonical_descriptor_bytes(&self) -> Vec<u8> {
         let mut bytes = Vec::new();
@@ -262,6 +277,15 @@ impl GroupCommitPhaseParams {
             ));
         }
         self.inner_digits().validate(field_bits)?;
+        if self.inner.matrix.commit_modulus().small_prime().is_some()
+            && crate::SignedDigitKernel::for_log_basis(self.inner.digits.log_basis)
+                != Some(crate::SignedDigitKernel::I8)
+        {
+            return Err(AkitaError::InvalidSetup(
+                "small-modulus group requires an inner basis whose digits fit signed 8-bit storage"
+                    .to_string(),
+            ));
+        }
         if self.outer.digits.log_basis == 0 || self.outer.digits.num_digits == 0 {
             return Err(AkitaError::InvalidSetup(
                 "commitment group layout requires nonzero outer basis and digit depth".to_string(),

@@ -716,6 +716,14 @@ mod sis_schedule_width_audit {
                 InnerCommitSecurityRoute::L2 { table_key, .. } => {
                     min_secure_l2_rank(table_key, width)
                 }
+                InnerCommitSecurityRoute::LinfSmallModulus { key, prime } => {
+                    akita_params::sis::small_modulus_min_rank(
+                        prime,
+                        d,
+                        key.coeff_linf_bound,
+                        width,
+                    )
+                }
             }
             .unwrap_or_else(|| {
                 panic!(

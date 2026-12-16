@@ -350,7 +350,9 @@ fn reported_operator_norm_threshold(
     challenge: &FoldChallengeDistribution,
 ) -> Option<u32> {
     match security_route {
-        InnerCommitSecurityRoute::Linf(_) => None,
+        InnerCommitSecurityRoute::Linf(_) | InnerCommitSecurityRoute::LinfSmallModulus { .. } => {
+            None
+        }
         InnerCommitSecurityRoute::L2 { .. } => challenge
             .operator_norm_rejection(ring_dimension)
             .map(|policy| policy.threshold),
@@ -372,7 +374,8 @@ impl PlannedGroupReport {
             opening_report_geometry(params.opening_method(), extension_degree, role_dims.d_a())?;
         let security_route = params.inner().matrix.security_route();
         let (response_l2_sq_cap, norm_proof_shape) = match security_route {
-            akita_params::InnerCommitSecurityRoute::Linf(_) => (None, None),
+            akita_params::InnerCommitSecurityRoute::Linf(_)
+            | akita_params::InnerCommitSecurityRoute::LinfSmallModulus { .. } => (None, None),
             akita_params::InnerCommitSecurityRoute::L2 {
                 response_l2_sq_cap,
                 norm_proof_shape,
@@ -489,7 +492,8 @@ impl PlannedGroupReport {
             .unwrap_or((0, 0));
         let security_route = layout.inner.matrix.security_route();
         let (response_l2_sq_cap, norm_proof_shape) = match security_route {
-            akita_params::InnerCommitSecurityRoute::Linf(_) => (None, None),
+            akita_params::InnerCommitSecurityRoute::Linf(_)
+            | akita_params::InnerCommitSecurityRoute::LinfSmallModulus { .. } => (None, None),
             akita_params::InnerCommitSecurityRoute::L2 {
                 response_l2_sq_cap,
                 norm_proof_shape,
@@ -816,7 +820,8 @@ pub(crate) fn emit_runtime_schedule_summary(
         let d_output_raw_dimension = lp.open().matrix.raw_output_dimension();
         let security_route = lp.inner().matrix.security_route();
         let (response_l2_sq_cap, norm_proof_shape) = match security_route {
-            akita_params::InnerCommitSecurityRoute::Linf(_) => (None, None),
+            akita_params::InnerCommitSecurityRoute::Linf(_)
+            | akita_params::InnerCommitSecurityRoute::LinfSmallModulus { .. } => (None, None),
             akita_params::InnerCommitSecurityRoute::L2 {
                 response_l2_sq_cap,
                 norm_proof_shape,

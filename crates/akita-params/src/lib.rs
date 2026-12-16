@@ -56,14 +56,15 @@ pub use layout::{
     terminal_response_planner_bytes, terminal_sent_blocks,
     try_extension_opening_reduction_level_bytes, validate_role_dims, validate_schedule_ring_dims,
     validate_setup_prefix_domain, verifier_setup_matrix_capacity_for_schedule,
-    witness_commitment_domain_len, BasisMode, BlockGeometry, CommitmentRingDims,
-    CommitmentSetupMatrixShape, CommittedGroupParams, CompressionRelationAddressGeometry,
-    DigitRangePlan, FlatBooleanDomain, FlatMatrix, GadgetDigits, GroupOpenPhaseParams,
-    GroupOpeningPlan, InnerRoleParams, OpenRoleParams, OpeningClaimsLayout, OpeningMethod,
-    OuterRoleParams, PolynomialGroupLayout, PrecommittedGroupAdmissionPolicy,
-    RelationAddressGeometry, RelationGroupRows, RelationPolynomial, RelationPolynomialKind,
-    RelationRhsLayout, RelationRowFamily, RelationRowGeometry, RelationWitnessGeometry,
-    RingMatrixView, RingOpeningPoint, RingRole, RoleParams, SetupMatrixCapacity, SetupPrefixSlotId,
+    verifier_setup_reused_prefix_capacity_for_schedule, witness_commitment_domain_len, BasisMode,
+    BlockGeometry, CommitmentRingDims, CommitmentSetupMatrixShape, CommittedGroupParams,
+    CompressionRelationAddressGeometry, DigitRangePlan, FlatBooleanDomain, FlatMatrix,
+    GadgetDigits, GroupOpenPhaseParams, GroupOpeningPlan, InnerRoleParams, IntegerQuotientBounds,
+    IntegerQuotientRows, OpenRoleParams, OpeningClaimsLayout, OpeningMethod, OuterRoleParams,
+    PolynomialGroupLayout, PrecommittedGroupAdmissionPolicy, RelationAddressGeometry,
+    RelationGroupRows, RelationPolynomial, RelationPolynomialKind, RelationRhsLayout,
+    RelationRowFamily, RelationRowGeometry, RelationWitnessGeometry, RingMatrixView,
+    RingOpeningPoint, RingRole, RoleParams, SetupMatrixCapacity, SetupPrefixSlotId,
     SetupProjectionGeometry, Stage1StageShape, SubringCoefficientPackingGeometry,
     TailSegmentGroupLayout, TailSegmentLayout, TerminalResponseShape, DEV_PROTOCOL,
     EXTENSION_OPENING_REDUCTION_DEGREE, MAX_FOLD_LEVELS, MIN_A_ROLE_FOLD_CHALLENGE_RING_D,
@@ -81,7 +82,7 @@ pub use schedule::{
     FoldSchedule, FoldScheduleDescriptorStep, FoldScheduleEstimate, FoldSuccessor,
     GroupCommitPhaseParams, NextWitnessBindingPolicy, PlannedFoldSchedule,
     PrecommittedGroupProfiles, ScheduleLookupKey, ScheduleLookupOrderKey, ScheduleSisBound,
-    ScheduleSisOccurrence, ScheduleSisRole, TerminalFoldParams,
+    ScheduleSisOccurrence, ScheduleSisRole, ScheduleSmallModulusOccurrence, TerminalFoldParams,
     TERMINAL_RESPONSE_MIN_TARGET_RETAIN_DEN, TERMINAL_RESPONSE_MIN_TARGET_RETAIN_NUM,
 };
 pub use schedule_selection::{schedule_row_digest, OpeningScheduleSelection, ScheduleRowDigest};
@@ -90,10 +91,11 @@ pub use signed_digit::{
     MIN_SIGNED_DIGIT_LOG_BASIS,
 };
 pub use sis::{
-    InnerCommitMatrixParams, InnerCommitSecurityRoute, OpenCommitMatrixParams,
-    OuterCommitMatrixParams, PhysicalL2NormProofShape, ScalarCutoff, SisL2TableDigest,
-    SisL2TableKey, SisMatrixRole, SisModulusProfileId, SisRoleCell, SisSecurityPolicyId,
-    SisTableDigest, SisTableKey, DEFAULT_SIS_SECURITY_POLICY,
+    small_modulus_min_rank, small_modulus_outer_depth, InnerCommitMatrixParams, InnerCommitModulus,
+    InnerCommitSecurityRoute, OpenCommitMatrixParams, OuterCommitMatrixParams,
+    PhysicalL2NormProofShape, ScalarCutoff, SisL2TableDigest, SisL2TableKey, SisMatrixRole,
+    SisModulusProfileId, SisRoleCell, SisSecurityPolicyId, SisTableDigest, SisTableKey,
+    SmallCommitPrime, SmallModulusMatrixKey, DEFAULT_SIS_SECURITY_POLICY,
 };
 pub use tail_golomb_rice_low_bits::{rice_low_bits_for_cap, wire_rice_low_bits};
 pub use transcript_grinding::{
@@ -114,7 +116,8 @@ pub use witness::{
     dyadic_block_ranges, grouped_witness_body_coefficients, ChunkedWitnessCfg,
     CompressionWitnessLayerLayout, CompressionWitnessSpan, MultiChunkProfileId,
     QuotientCoefficientBreakdown, RelationQuotientLayout, RelationQuotientPlan, WitnessChunkShape,
-    WitnessLayout, WitnessQuotientRowLayout, WitnessUnitLayout, MAX_WITNESS_CHUNKS,
+    WitnessIntegerQuotientRowLayout, WitnessLayout, WitnessQuotientRowLayout, WitnessUnitLayout,
+    MAX_WITNESS_CHUNKS,
 };
 
 #[cfg(any(test, feature = "test-support"))]

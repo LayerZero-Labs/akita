@@ -94,7 +94,11 @@ fn audit_inner_matrix(
 ) -> Result<(), AkitaError> {
     matrix.validate()?;
     match matrix.security_route() {
-        InnerCommitSecurityRoute::Linf(key) => {
+        // A small-modulus route carries a key of the field's table for its
+        // bound bucket; the key is audited against the catalog policy like a
+        // field route's. Its rank cell is audited by `matrix.validate()`.
+        InnerCommitSecurityRoute::Linf(key)
+        | InnerCommitSecurityRoute::LinfSmallModulus { key, .. } => {
             audit_sis_key(label, key, SisMatrixRole::Inner, policy)
         }
         InnerCommitSecurityRoute::L2 { table_key, .. } => {
@@ -314,7 +318,8 @@ fn audit_committed_params(
     }
 
     match params.inner().matrix.security_route() {
-        InnerCommitSecurityRoute::Linf(key) => audit_bound(
+        InnerCommitSecurityRoute::Linf(key)
+        | InnerCommitSecurityRoute::LinfSmallModulus { key, .. } => audit_bound(
             label,
             key.coeff_linf_bound,
             rounded_up_role_a_inf_norm(
@@ -595,6 +600,7 @@ pub(crate) fn audit_resolved_schedule(
                     && !matches!(
                         params.inner().matrix.security_route(),
                         InnerCommitSecurityRoute::Linf(_)
+                            | InnerCommitSecurityRoute::LinfSmallModulus { .. }
                     )
                 {
                     return Err(invalid(&label, "root cannot use an L2 A security route"));
@@ -725,7 +731,8 @@ mod tests {
                 norm_proof_shape,
                 ..
             } => (table_key, norm_proof_shape),
-            InnerCommitSecurityRoute::Linf(_) => panic!("expected L2 terminal"),
+            InnerCommitSecurityRoute::Linf(_)
+            | InnerCommitSecurityRoute::LinfSmallModulus { .. } => panic!("expected L2 terminal"),
         };
         terminal.inner.matrix = InnerCommitMatrixParams::try_new_l2_with_min_rank(
             table_key,

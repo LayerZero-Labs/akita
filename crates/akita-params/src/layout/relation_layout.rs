@@ -2,6 +2,7 @@
 
 use akita_error::{checked, AkitaError};
 
+use crate::layout::integer_quotient::IntegerQuotientRows;
 use crate::{
     CommitmentRingDims, CommitmentSliceCount, CompressionChainPlan, OpeningMethod,
     RelationPolynomial,
@@ -145,6 +146,10 @@ pub struct RelationGroupRows {
     pub physical_b_rows: usize,
     /// Number of logical B images stacked in canonical slice order.
     pub outer_slice_count: CommitmentSliceCount,
+    /// Integer quotient rows of this group's A rows: `Some` exactly when the
+    /// group's inner matrix is taken modulo a small prime. They add witness
+    /// cells and no relation row.
+    pub integer_quotient: Option<IntegerQuotientRows>,
 }
 
 impl RelationGroupRows {

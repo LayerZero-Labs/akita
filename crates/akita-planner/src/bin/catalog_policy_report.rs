@@ -16,6 +16,7 @@ fn security_route_signature(value: akita_params::InnerCommitSecurityRoute) -> &'
     match value {
         akita_params::InnerCommitSecurityRoute::Linf(_) => "Linf",
         akita_params::InnerCommitSecurityRoute::L2 { .. } => "L2",
+        akita_params::InnerCommitSecurityRoute::LinfSmallModulus { .. } => "LinfSmallModulus",
     }
 }
 

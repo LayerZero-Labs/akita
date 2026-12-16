@@ -131,7 +131,8 @@ mod tests {
     ) -> AkitaStage1Proof<F> {
         let plan = DigitRangePlan::new(b).expect("test range basis");
         let (stage_count, norm_proof) = match route {
-            InnerCommitSecurityRoute::Linf(_) => (plan.stage_count(), None),
+            InnerCommitSecurityRoute::Linf(_)
+            | InnerCommitSecurityRoute::LinfSmallModulus { .. } => (plan.stage_count(), None),
             InnerCommitSecurityRoute::L2 {
                 norm_proof_shape, ..
             } => {

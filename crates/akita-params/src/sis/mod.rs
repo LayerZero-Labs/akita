@@ -37,6 +37,7 @@ mod l2_table;
 pub mod norm_bound;
 mod onehot_source;
 mod physical_l2;
+pub mod small_modulus;
 
 pub use ajtai_key::{
     ceil_supported_linf_bound, min_secure_rank, sis_table_key_for_linf_bound,
@@ -78,3 +79,7 @@ pub use norm_bound::{
     TERMINAL_RESPONSE_WIRE_LINF_LIMIT,
 };
 pub use physical_l2::{InnerCommitSecurityRoute, LimbGramLayout, PhysicalL2NormProofShape};
+pub use small_modulus::{
+    small_modulus_min_rank, small_modulus_outer_depth, InnerCommitModulus, SmallCommitPrime,
+    SmallModulusMatrixKey,
+};

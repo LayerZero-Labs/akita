@@ -12,6 +12,7 @@ pub mod digit_math;
 pub mod digit_range;
 pub mod flat_matrix;
 pub mod geometry;
+pub mod integer_quotient;
 pub mod opening_layout;
 pub mod opening_point;
 pub mod params;
@@ -35,6 +36,7 @@ pub use flat_matrix::{FlatMatrix, RingMatrixView};
 pub use geometry::{
     BlockGeometry, GadgetDigits, InnerRoleParams, OpenRoleParams, OuterRoleParams, RoleParams,
 };
+pub use integer_quotient::{IntegerQuotientBounds, IntegerQuotientRows};
 pub use opening_layout::{OpeningClaimsLayout, PolynomialGroupLayout};
 pub use opening_point::{
     basis_weights, basis_weights_prefix, checked_opening_source_index, lagrange_weights,
@@ -70,7 +72,8 @@ pub use setup_envelope::{
     commit_only_setup_field_elements, commitment_execution_setup_field_elements,
     setup_matrix_capacity_for_schedule, setup_matrix_field_elements_for_schedule,
     setup_prefix_slot_field_elements, verifier_setup_matrix_capacity_for_schedule,
-    CommitmentSetupMatrixShape, SetupMatrixCapacity,
+    verifier_setup_reused_prefix_capacity_for_schedule, CommitmentSetupMatrixShape,
+    SetupMatrixCapacity,
 };
 pub use setup_prefix_slots::{
     active_setup_field_len, padded_setup_prefix_len, scheduled_setup_prefix,
