@@ -92,7 +92,7 @@ pub use first_message::FirstMessageCommitSetup;
 mod challenge_lift;
 pub use challenge_lift::{ChallengeLift, Label, SigmaChallenge};
 mod layout;
-pub use layout::{SigmaParams, SigmaProofMessage, SigmaWitnessLayout};
+pub use layout::{RingLayout, SigmaParams, SigmaProofMessage, SigmaWitnessLayout};
 mod quadratic;
 pub use quadratic::{
     aggregation_rho_pow_bits, compute_aggregation_ell, CompiledAffineForm, CompiledProductPair,

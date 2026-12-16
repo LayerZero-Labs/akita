@@ -129,6 +129,10 @@ impl SigmaParams {
     }
 }
 
+/// Consecutive payload segments paired with their native polynomial degrees.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RingLayout(pub Vec<(Range<usize>, usize)>);
+
 /// Exact public offset map of Group 0 (`[z]`) and Group 1 (`[aux]`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SigmaWitnessLayout {
@@ -157,6 +161,7 @@ pub struct SigmaWitnessLayout {
     pub pad_len: usize,
     /// Total active length `N_z` of Group 0 (`[z]`).
     pub n_z: usize,
+    rings: RingLayout,
     /// Public coordinate spans inside `0..w_k_padded_len` (disjoint, ascending).
     pub public_spans: Vec<Range<usize>>,
     /// Number of private coordinates `N_priv`.
@@ -204,6 +209,12 @@ pub struct SigmaWitnessLayout {
 }
 
 impl SigmaWitnessLayout {
+    /// Rotation by X^(d/64) uses each segment's own ring dimension d.
+    #[must_use]
+    pub fn ring_layout(&self) -> RingLayout {
+        self.rings.clone()
+    }
+
     /// Compute the deterministic Group 0 and Group 1 layout from the setups.
     pub fn compute<
         F: Field + CanonicalEncoding,
@@ -250,6 +261,11 @@ impl SigmaWitnessLayout {
         let pad_offset = r_res_offset + r_res_len;
         let pad_len = pad_setup.params().total_digits();
         let n_z = pad_offset + pad_len;
+        let mut segments = Vec::with_capacity(2);
+        if let Some(residual) = residual {
+            segments.push((0..pad_offset, residual.ring_dim()));
+        }
+        segments.push((pad_offset..n_z, pad_setup.params().ring_dim));
 
         let mut n_pub = 0usize;
         for span in &public_spans {
@@ -305,6 +321,7 @@ impl SigmaWitnessLayout {
             pad_offset,
             pad_len,
             n_z,
+            rings: RingLayout(segments),
             public_spans,
             n_priv,
             n_pub,
