@@ -493,6 +493,39 @@ fn fp64_fused_root_tail_matches_materialized_end_to_end() {
         let short = streaming_verifier_setup_with_prefix(&materialized, resident_prefix_len - 1);
         assert!(!admits(&short));
 
+        // The catalog-wide sizer covers this row, and a setup that keeps the
+        // prefix it returns resident admits every row it priced.
+        let descriptor = materialized.expanded().descriptor().clone();
+        let capacities = akita_config::VerifierSetupCapacities::from_catalog(
+            scheme.schedules(),
+            descriptor.max_num_vars,
+            descriptor.max_num_batched_polys,
+        )
+        .expect("verifier setup capacities");
+        let sized_prefix = capacities.reused_prefix_capacity().num_field_elements;
+        assert!(sized_prefix >= resident_prefix_len);
+        assert!(capacities.matrix_capacity().num_field_elements <= descriptor.num_field_elements);
+        let sized = if sized_prefix < descriptor.num_field_elements {
+            streaming_verifier_setup_with_prefix(&materialized, sized_prefix)
+        } else {
+            materialized.clone()
+        };
+        let priced = scheme
+            .schedules()
+            .rows_within_setup_capacity(descriptor.max_num_vars, descriptor.max_num_batched_polys)
+            .expect("rows within the setup capacity");
+        assert!(!priced.is_empty());
+        for priced_row in priced {
+            assert!(
+                akita_config::TrustedScheduleCatalog::<Cfg>::verifier_admits(
+                    sized.expanded(),
+                    priced_row
+                )
+                .expect("admission"),
+                "a row the sizer priced is not admitted"
+            );
+        }
+
         let verify_with = |setup: &AkitaVerifierSetup<fp64::Field>,
                            candidate: &[u8],
                            claimed: <Cfg as CommitmentConfig>::ExtField,
