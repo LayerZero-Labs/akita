@@ -3,6 +3,10 @@
 #[cfg(target_arch = "aarch64")]
 #[path = "coefficient_packing_pairs.rs"]
 mod paired;
+#[path = "coefficient_packing_stride8.rs"]
+mod stride8;
+
+pub(crate) use stride8::bit_coefficient_packing_partials_stride8;
 
 use crate::opaque::SubringCoefficientPackingPlan;
 use akita_error::{checked, AkitaError};

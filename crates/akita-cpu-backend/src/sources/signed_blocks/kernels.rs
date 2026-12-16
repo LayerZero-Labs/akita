@@ -1,6 +1,7 @@
 use super::{Decoded, I16Slice, I8Slice, SignedBlockDigits, SignedStorage};
 use crate::arithmetic::coefficient_packing::{
-    bit_coefficient_packing_partials, FusedPackingWeights, BIT_STRIDE,
+    bit_coefficient_packing_partials, bit_coefficient_packing_partials_stride8,
+    FusedPackingWeights, BIT_STRIDE,
 };
 use crate::commitment::{SignedBlocks, SignedValues};
 use crate::opaque::{
@@ -154,14 +155,26 @@ where
             source.values(ring)
         });
     }
-    let mut partials = bit_coefficient_packing_partials::<F, E, D>(weights, num_vars, |ring| {
+    let negated_ring = |ring: usize| {
         if let Some(res) = source.values_negated_binary_01(ring) {
             return res;
         }
         let mut vals = source.values(ring)?;
         negate_binary_slice(&mut vals)?;
         Ok(vals)
-    })?;
+    };
+    // The packed kernel reads the rings the storage lends as packed words and
+    // every other ring through `negated_ring`, as the unpacked kernel does.
+    let packed = bit_coefficient_packing_partials_stride8::<F, E, D>(
+        weights,
+        num_vars,
+        |ring| source.borrowed_negated_binary_u64_ring(ring),
+        negated_ring,
+    );
+    let mut partials = match packed {
+        Some(partials) => partials?,
+        None => bit_coefficient_packing_partials::<F, E, D>(weights, num_vars, negated_ring)?,
+    };
     for v in &mut partials {
         *v = -*v;
     }
