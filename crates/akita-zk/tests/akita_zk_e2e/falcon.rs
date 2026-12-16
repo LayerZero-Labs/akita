@@ -308,6 +308,33 @@ fn admission(
     let (inner_rank, outer_rank) = (p.inner.matrix.output_rank(), p.outer.matrix.output_rank());
     let (plan, pad_params) = response_plan(&geometry, &pads)?;
     let sigma = SigmaParams::from_l2_plan(&plan)?;
+    let (fixed, fixed_pads) = PadCommitmentParams::plan_for_residual(&geometry, w_k_len, &pads)?;
+    // Less slack can lower the pad rank. Compare the non-blinding lengths
+    // and require both planners to agree exactly with their own setups.
+    assert_eq!(
+        fixed.n_z - fixed_pads.blinding_cols * d,
+        plan.n_z - pad_params.blinding_cols * d
+    );
+    let fixed_setup = AkitaZkSetup::<Q64Ext2Profile, ()>::new_verifier_only(
+        seed.clone(),
+        fixed_pads,
+        &pads,
+        Some((geometry.clone(), w_k_len)),
+        SigmaParams::from_l2_plan(&fixed)?,
+        (),
+    )?;
+    assert_eq!(fixed.n_z, fixed_setup.layout().n_z);
+    eprintln!(
+        "fixed N={} H_z={} box={} ranks={:?}",
+        fixed.n_z,
+        fixed.z_l2_sq_bound,
+        fixed.z_linf_bound,
+        (inner_rank, outer_rank, fixed_pads.rank_p)
+    );
+    assert!(fixed.z_linf_bound <= plan.z_linf_bound);
+    assert!(akita_zk::CompletionFp64Z19::covers_response_box(
+        plan.z_linf_bound
+    ));
     let (lo, hi) = CompletionFp64Z26::committed_source_contract()?.declared_bounds();
     assert!(
         lo.unwrap() >= u128::from(sigma.z_linf_bound)
@@ -322,6 +349,7 @@ fn admission(
         (),
     )?;
     let layout = zk_setup.layout();
+    assert_eq!(plan.n_z, layout.n_z);
     eprintln!(
         "pass N={} H_z={} Q_z={} box={} z={} aux={} topology={} radices={:?} ranks={:?}",
         layout.n_z,
@@ -417,7 +445,7 @@ fn commit_producer<Cfg: CommitmentConfig<Field = B, ExtField = E>>(
 fn falcon_q64_four_group_roundtrip() {
     use akita_cpu_backend::custom_source::SignedBlockPoly;
     use akita_params::PrecommittedGroupProfiles;
-    use akita_zk::{CompletionFp64Aux2, CompletionFp64Z26};
+    use akita_zk::{CompletionFp64Aux2, CompletionFp64Z19};
 
     run_on_large_stack(|| {
         let vars = SMALL_FALCON_512;
@@ -534,7 +562,9 @@ fn falcon_q64_four_group_roundtrip() {
         let seed = setup.expanded.descriptor().setup_seed.clone();
         let compressor = Compression::new(seed.seed, geometry.commitment_len().unwrap()).unwrap();
         let pad_layout = count_pads(&verifier, public_statement(), &compressor).unwrap();
-        let (plan, pad_params) = response_plan(&geometry, &pad_layout).unwrap();
+        let (plan, pad_params) =
+            PadCommitmentParams::plan_for_residual(&geometry, w_k_len, &pad_layout).unwrap();
+        assert!(CompletionFp64Z19::covers_response_box(plan.z_linf_bound));
         let sigma = SigmaParams::from_l2_plan(&plan).unwrap();
         let make_setup = |sigma, pcs| {
             AkitaZkSetup::<Q64Ext2Profile, _>::new_verifier_only(
@@ -558,9 +588,9 @@ fn falcon_q64_four_group_roundtrip() {
         .unwrap();
         let nu_z = plan.projection.nu_z() as usize;
         let nu_aux = shape_setup.layout().nu_aux;
-        let z = plan_z_catalog::<CompletionFp64Z26>(nu_z, CHUNKING);
+        let z = plan_z_catalog::<CompletionFp64Z19>(nu_z, CHUNKING);
         let aux =
-            plan_aux_catalog::<CompletionFp64Z26, CompletionFp64Aux2>(nu_z, nu_aux, CHUNKING, &z);
+            plan_aux_catalog::<CompletionFp64Z19, CompletionFp64Aux2>(nu_z, nu_aux, CHUNKING, &z);
         let completion = RealAkitaCompletionHarness::new(nu_z, nu_aux, z, aux);
 
         let prover_setup = AkitaZkSetup::<Q64Ext2Profile, _>::new_verifier_only(
