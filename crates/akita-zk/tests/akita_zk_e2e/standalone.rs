@@ -7,15 +7,27 @@ use jolt_field::ExtField;
 
 #[test]
 fn standalone_akita_zk_opening_e2e_with_cold_multiblock_residual() {
-    run_q128(false);
+    run_q128(false, 256, 3);
 }
 
 #[test]
 fn standalone_akita_zk_offloaded_tail_rejects_tampered_answers() {
-    run_q128(true);
+    run_q128(true, 256, 3);
 }
 
-fn run_q128(offload: bool) {
+#[test]
+fn mixed_ring_degrees_with_direct_completion() {
+    run_q128(false, 128, 6);
+    run_q128(false, 512, 2);
+}
+
+#[test]
+fn mixed_ring_degrees_with_offloaded_completion() {
+    run_q128(true, 128, 6);
+    run_q128(true, 512, 2);
+}
+
+fn run_q128(offload: bool, pad_dim: usize, pad_rank: usize) {
     run_on_large_stack(move || {
         const NUM_VARS: usize = 16;
         const NUM_POLYS: usize = 2;
@@ -40,8 +52,6 @@ fn run_q128(offload: bool) {
                 Q128Profile,
                 TestZkOneHot,
                 _,
-                akita_zk::CompletionZ30,
-                akita_zk::CompletionZ31,
                 Aux,
                 128,
                 32,
@@ -53,7 +63,7 @@ fn run_q128(offload: bool) {
                 point,
                 evaluations,
                 "standalone-zk",
-                3,
+                (pad_dim, pad_rank),
                 |nz, na, required| {
                     let chunking = ChunkedWitnessCfg::default_non_chunked();
                     let z = test_catalog(&format!("completion-z-{nz}"), chunking, || {
@@ -79,8 +89,6 @@ fn run_q128(offload: bool) {
                 TestZkOneHot,
                 _,
                 _,
-                _,
-                _,
                 128,
                 32,
                 16,
@@ -91,7 +99,7 @@ fn run_q128(offload: bool) {
                 point,
                 evaluations,
                 "standalone-zk",
-                3,
+                (pad_dim, pad_rank),
                 |nz, na, _| RealAkitaCompletionHarness::cached(nz, na),
             );
         }
@@ -123,8 +131,6 @@ fn q64_ext2_masked_prefix_and_residual_residual() {
             Q64Ext2Profile,
             TestZkDense64,
             _,
-            CompletionFp64Z26,
-            CompletionFp64Z26,
             CompletionFp64Aux2,
             64,
             64,
@@ -136,14 +142,13 @@ fn q64_ext2_masked_prefix_and_residual_residual() {
             point,
             vec![eval],
             "standalone-q64",
-            5,
+            (256, 5),
             |nz, na, _| q64_completion(nz, na),
         );
     });
 }
 
-type Q64Completion =
-    RealAkitaCompletionHarness<CompletionFp64Z26, CompletionFp64Z26, CompletionFp64Aux2>;
+type Q64Completion = RealAkitaCompletionHarness<CompletionFp64Aux2>;
 
 fn q64_completion(nz: usize, na: usize) -> Arc<Q64Completion> {
     let chunking = ChunkedWitnessCfg::default_non_chunked();
@@ -153,12 +158,7 @@ fn q64_completion(nz: usize, na: usize) -> Arc<Q64Completion> {
     let aux = test_catalog(&format!("q64-completion-aux-{nz}-{na}"), chunking, || {
         plan_aux_catalog(nz, na, chunking, &z)
     });
-    Arc::new(RealAkitaCompletionHarness::new(
-        nz,
-        na,
-        completion_fixture::ResponseCatalog::Z30(z),
-        aux,
-    ))
+    Arc::new(RealAkitaCompletionHarness::new(nz, na, z, aux))
 }
 
 #[path = "pad_only_q64.rs"]
@@ -170,8 +170,6 @@ fn run_standalone<
     P,
     Cfg,
     Poly,
-    S,
-    W,
     A,
     const D: usize,
     const D1: usize,
@@ -183,13 +181,11 @@ fn run_standalone<
     point: Vec<E>,
     evaluations: Vec<E>,
     catalog_name: &str,
-    pad_rank: usize,
-    completion: impl FnOnce(usize, usize, usize) -> Arc<RealAkitaCompletionHarness<S, W, A>>,
+    (pad_dim, pad_rank): (usize, usize),
+    completion: impl FnOnce(usize, usize, usize) -> Arc<RealAkitaCompletionHarness<A>>,
 ) where
     P: AkitaZkProfile<Field = F, ExtField = E>,
     Cfg: CommitmentConfig<Field = F, ExtField = E>,
-    S: CommitmentConfig<Field = F, ExtField = E>,
-    W: CommitmentConfig<Field = F, ExtField = E>,
     A: CommitmentConfig<Field = F, ExtField = E>,
     F: jolt_field::Field
         + CanonicalEncoding
@@ -219,7 +215,7 @@ fn run_standalone<
     let chunking = ChunkedWitnessCfg::default_non_chunked();
     let key = ScheduleLookupKey::single(PolynomialGroupLayout::new(num_vars, num_polys));
     let source_contract = Cfg::committed_source_contract().unwrap();
-    let zk_cfg = AkitaZkConfig::new(2, 7, if P::EXT_DEGREE == 2 { 8 } else { 80 }, 256).unwrap();
+    let zk_cfg = AkitaZkConfig::new(2, 7, 256).unwrap();
     let catalog = test_catalog(catalog_name, chunking, || {
         let policy = policy_of::<Cfg>(chunking);
         let zk_schedule = ZkOpeningSchedule::from_config(zk_cfg);
@@ -336,7 +332,7 @@ fn run_standalone<
 
     // 2. Build Whiteout setups + real Akita completion harness.
     let pad_params =
-        PadCommitmentParams::new(P::MODULUS_PROFILE, 256, pad_rank, &pad_layout).unwrap();
+        PadCommitmentParams::new(P::MODULUS_PROFILE, pad_dim, pad_rank, &pad_layout).unwrap();
     let first_msg_len = SigmaWitnessLayout::required_v_len(Some(&geometry), &pad_params).unwrap();
     let required =
         required_zk_shared_matrix_elements(Some(&geometry), &pad_params, first_msg_len).unwrap();
@@ -372,26 +368,30 @@ fn run_standalone<
             .unwrap();
     let wit_layout =
         SigmaWitnessLayout::compute(Some(&residual_setup_p), &pad_setup_p, &first_msg).unwrap();
-    // Exact honest s_priv_l2_sq upper bound: w_k digits in [-2^(b-1), 2^(b-1)), t_hat_res, r_res, and the pad segment of s in [-8, 7].
+    let residual_dim = zk_cfg.residual_ring_dimension();
+    assert_eq!(
+        wit_layout.ring_layout().0,
+        [
+            (0..wit_layout.pad_offset, residual_dim),
+            (wit_layout.pad_offset..wit_layout.n_z, pad_dim),
+        ]
+    );
+    if pad_dim > residual_dim {
+        // The prefix has an odd number of residual rings. Keep this
+        // fixture sensitive to a carry into the next pad column.
+        assert_eq!(wit_layout.pad_offset % pad_dim, residual_dim);
+    }
+    // Include all witness and outer digits. Each operand pad has one
+    // live coefficient per R₆₄ digit, while its other 63 coefficients vanish.
     let w_half = 1u128 << (residual_setup_p.geometry().witness_log_basis - 1);
     let t_half = 1u128 << (residual_setup_p.outer_log_basis() - 1);
-    let constant_operand_zeros = pad_params.num_operand_pads * 32 * 63;
+    let constant_operand_zeros =
+        pad_params.num_operand_pads * P::PAD_DIGITS_PER_BASE * P::EXT_DEGREE * 63;
     let live_pad_digits = wit_layout.pad_len - constant_operand_zeros;
-    let s_priv_l2_sq = (residual_setup_p.w_k_len() as u128) * (w_half * w_half)
+    let b_sq = (residual_setup_p.w_k_len() as u128) * (w_half * w_half)
         + (residual_setup_p.t_hat_res_len() as u128) * (t_half * t_half)
         + ((residual_setup_p.r_res_len() + live_pad_digits) as u128) * 64;
-    let sigma_params = SigmaParams::from_bounds::<P>(
-        wit_layout.n_priv,
-        s_priv_l2_sq,
-        wit_layout.n_pub,
-        wit_layout.n_pub as u128 * w_half * w_half,
-        if P::EXT_DEGREE == 2 {
-            f64::from(zk_cfg.rej1_alpha())
-        } else {
-            16.0
-        },
-    )
-    .unwrap();
+    let sigma_params = SigmaParams::from_bounds::<P>(wit_layout.n_z, b_sq).unwrap();
 
     let nu_z = sigma_params.projection_plan.nu_z() as usize;
     let nu_aux = wit_layout.nu_aux;

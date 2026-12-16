@@ -8,6 +8,12 @@ pub(super) const TILE: usize = 256;
 
 type Q64Ext2 = Ext2<Prime64Offset59>;
 
+#[derive(Clone, Copy)]
+pub(super) enum SelectorIndex {
+    Byte,
+    Base3,
+}
+
 pub(super) enum SelectorLuts<F: Field + 'static> {
     Field(Vec<[F; 256]>),
     Limbs(Vec<SelectorLimbLut>),
@@ -28,33 +34,32 @@ impl<F: Field + 'static> SelectorLuts<F> {
 
     /// Build a table for each four-output block of each group in the boundary.
     /// The final block of each group is padded with zero coefficients.
-    pub(super) fn rebuild(&mut self, c_out: usize, boundary: &[F]) {
+    pub(super) fn rebuild(&mut self, c_out: usize, boundary: &[F], index: SelectorIndex) {
+        let count = (boundary.len() / c_out) * c_out.div_ceil(4);
         let blocks = boundary
             .chunks_exact(c_out)
             .flat_map(|group| group.chunks(4));
         if let Self::Limbs(luts) = self {
-            luts.clear();
-            let built = blocks.clone().try_for_each(|block| {
+            luts.resize_with(count, || [[0; 4]; 256]);
+            let built = blocks.clone().zip(luts).try_for_each(|(block, lut)| {
                 let field = TypeId::of::<F>();
-                let lut = if field == TypeId::of::<Prime128Offset6A23801F>() {
-                    build_limb_lut(block, |value: Prime128Offset6A23801F| {
+                if field == TypeId::of::<Prime128Offset6A23801F>() {
+                    build_limb_lut(lut, index, block, |value: Prime128Offset6A23801F| {
                         let canonical = value.to_canonical_u128();
                         core::array::from_fn(|j| (canonical >> (32 * j)) as u32)
                     })
                 } else if field == TypeId::of::<Prime64Offset59>() {
-                    build_limb_lut(block, |value: Prime64Offset59| {
+                    build_limb_lut(lut, index, block, |value: Prime64Offset59| {
                         let [lo, hi] = encode_q64(value);
                         [lo, hi, 0, 0]
                     })
                 } else {
-                    build_limb_lut(block, |value: Q64Ext2| {
+                    build_limb_lut(lut, index, block, |value: Q64Ext2| {
                         let [a0, a1] = encode_q64(value.c0());
                         let [b0, b1] = encode_q64(value.c1());
                         [a0, a1, b0, b1]
                     })
-                };
-                luts.push(lut?);
-                Some(())
+                }
             });
             if built.is_some() {
                 return;
@@ -62,12 +67,12 @@ impl<F: Field + 'static> SelectorLuts<F> {
             *self = Self::Field(Vec::new());
         }
         if let Self::Field(luts) = self {
-            luts.clear();
-            luts.extend(blocks.map(|block| {
+            luts.resize_with(count, || [F::zero(); 256]);
+            for (block, lut) in blocks.zip(luts) {
                 let mut weights = [F::zero(); 4];
                 weights[..block.len()].copy_from_slice(block);
-                build_selector_lut(weights, core::convert::identity)
-            }));
+                build_selector_lut(lut, index, weights, core::convert::identity);
+            }
         }
     }
 
@@ -106,19 +111,27 @@ fn encode_q64(value: Prime64Offset59) -> [u32; 2] {
 }
 
 fn build_limb_lut<F: Field + 'static, T: Field + 'static>(
+    lut: &mut SelectorLimbLut,
+    index: SelectorIndex,
     block: &[F],
     encode: impl FnMut(T) -> [u32; 4],
-) -> Option<SelectorLimbLut> {
+) -> Option<()> {
     let mut weights = [T::zero(); 4];
     for (slot, value) in weights.iter_mut().zip(block) {
         *slot = *(value as &dyn Any).downcast_ref::<T>()?;
     }
-    Some(build_selector_lut(weights, encode))
+    build_selector_lut(lut, index, weights, encode);
+    Some(())
 }
 
 /// An incremental base-3 table uses 80 field additions/subtractions and zero
-/// multiplications. Expand the 81 distinct signed sums to direct byte indices.
-fn build_selector_lut<F: Field, T: Copy>(weights: [F; 4], encode: impl FnMut(F) -> T) -> [T; 256] {
+/// multiplications. Keep the 256-entry stride for every SIMD backend.
+fn build_selector_lut<F: Field, T: Copy>(
+    lut: &mut [T; 256],
+    index: SelectorIndex,
+    weights: [F; 4],
+    encode: impl FnMut(F) -> T,
+) {
     let mut lut81 = [F::zero(); 81];
     let mut stride = 1;
     for weight in weights {
@@ -131,7 +144,10 @@ fn build_selector_lut<F: Field, T: Copy>(weights: [F; 4], encode: impl FnMut(F) 
         stride *= 3;
     }
     let encoded = lut81.map(encode);
-    SELECTOR_BASE3_INDEX.map(|i| encoded[usize::from(i)])
+    match index {
+        SelectorIndex::Byte => *lut = SELECTOR_BASE3_INDEX.map(|i| encoded[usize::from(i)]),
+        SelectorIndex::Base3 => lut[..81].copy_from_slice(&encoded),
+    }
 }
 
 pub(super) fn accum_selector_field_rows<F: Field>(
@@ -215,7 +231,7 @@ mod tests {
             F::from_u128(1 << 127),
         ];
         let mut luts = SelectorLuts::new();
-        luts.rebuild(values.len(), &values);
+        luts.rebuild(values.len(), &values, SelectorIndex::Byte);
         assert!(matches!(luts, SelectorLuts::Limbs(_)));
     }
 
@@ -267,15 +283,27 @@ mod tests {
         let rows = 2 * c_out.div_ceil(4);
         let selectors: Vec<_> = (0..rows * stride).map(|i| (i * 13) as u8).collect();
         let mut fast = SelectorLuts::new();
-        fast.rebuild(c_out, boundary);
+        fast.rebuild(c_out, boundary, SelectorIndex::Byte);
         assert!(matches!(fast, SelectorLuts::Limbs(_)));
         let mut generic = SelectorLuts::Field(Vec::new());
-        generic.rebuild(c_out, boundary);
+        generic.rebuild(c_out, boundary, SelectorIndex::Byte);
         let mut actual = vec![F::zero(); stride];
         let mut expected = vec![F::zero(); stride];
         fast.contract(&selectors, stride, 0, &mut actual);
         generic.contract(&selectors, stride, 0, &mut expected);
         assert_eq!(actual, expected);
+
+        // The odd multiplier and stride cover every byte in each row.
+        // Reuse both LUT buffers with the indices used by layer zero.
+        let indices: Vec<_> = selectors
+            .iter()
+            .map(|&b| SELECTOR_BASE3_INDEX[usize::from(b)])
+            .collect();
+        for luts in [&mut fast, &mut generic] {
+            luts.rebuild(c_out, boundary, SelectorIndex::Base3);
+            luts.contract(&indices, stride, 0, &mut actual);
+            assert_eq!(actual, expected);
+        }
     }
 
     #[test]

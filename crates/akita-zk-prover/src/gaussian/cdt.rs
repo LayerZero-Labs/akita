@@ -3,10 +3,14 @@ use super::fixed::{sub, U192};
 #[derive(Clone, Copy, Debug)]
 pub(super) struct CdtView {
     words: [&'static [u64]; 3],
+    #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+    tree: &'static [[u64; 128]; 3],
 }
 
 pub(super) struct CdtTable<const N: usize> {
     words: [[u64; N]; 3],
+    #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+    tree: [[u64; 128]; 3],
 }
 
 impl<const N: usize> CdtTable<N> {
@@ -20,12 +24,36 @@ impl<const N: usize> CdtTable<N> {
             words[2][i] = hi;
             i += 1;
         }
-        Self { words }
+        #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+        let tree = {
+            // Complete binary search tree in heap order. Threshold 64 is
+            // the root, 32 and 96 are its children, and so on. Padding
+            // with zeros cannot change the number of thresholds > coin.
+            assert!(N < 128);
+            let mut tree = [[0; 128]; 3];
+            let mut k = 1usize;
+            while k <= N {
+                let shift = k.trailing_zeros();
+                let node = (1 << (6 - shift)) + (k >> (shift + 1));
+                tree[0][node] = words[0][k - 1];
+                tree[1][node] = words[1][k - 1];
+                tree[2][node] = words[2][k - 1];
+                k += 1;
+            }
+            tree
+        };
+        Self {
+            words,
+            #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+            tree,
+        }
     }
 
     pub(super) const fn view(&'static self) -> CdtView {
         CdtView {
             words: [&self.words[0], &self.words[1], &self.words[2]],
+            #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+            tree: &self.tree,
         }
     }
 }
@@ -47,6 +75,8 @@ pub(super) enum CdtKernel {
     Neon,
     #[cfg(all(feature = "simd", target_arch = "x86_64"))]
     Avx2,
+    #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+    Avx512,
 }
 
 #[cfg(all(feature = "simd", target_arch = "aarch64"))]
@@ -59,6 +89,10 @@ impl CdtKernel {
         #[cfg(all(feature = "simd", target_arch = "aarch64"))]
         if std::arch::is_aarch64_feature_detected!("neon") {
             return Self::Neon;
+        }
+        #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+        if std::arch::is_x86_feature_detected!("avx512f") {
+            return Self::Avx512;
         }
         #[cfg(all(feature = "simd", target_arch = "x86_64"))]
         if std::arch::is_x86_feature_detected!("avx2") {
@@ -78,6 +112,12 @@ impl CdtKernel {
             let (blocks, tail) = coins.as_chunks::<BATCH>();
             let (dst, rest) = out.as_chunks_mut::<BATCH>();
             for (block, result) in blocks.iter().zip(dst) {
+                #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+                if matches!(self, Self::Avx512) {
+                    // SAFETY: detect checked AVX-512F.
+                    *result = unsafe { search_batch(table.tree, block.each_ref().map(uniform)) };
+                    continue;
+                }
                 // SAFETY: detect checked the architecture's target feature.
                 *result = unsafe { scan_batch(table, block.each_ref().map(uniform)) };
             }
@@ -157,5 +197,75 @@ unsafe fn scan_batch(table: CdtView, coins: [U192; 8]) -> [u32; 8] {
         // SAFETY: each chunk holds one unaligned 256-bit store.
         unsafe { _mm256_storeu_si256(dst.as_mut_ptr().cast(), sum) };
     }
+    out.map(|x| x as u32)
+}
+
+#[cfg(all(feature = "simd", target_arch = "x86_64"))]
+#[target_feature(enable = "avx512f")]
+unsafe fn search_batch(tree: &[[u64; 128]; 3], coins: [U192; 8]) -> [u32; 8] {
+    use core::arch::x86_64::*;
+
+    // WIDTH is the first heap index at this level. Load all candidate
+    // thresholds at public offsets. Only register permutations and bitwise
+    // selects depend on the secret path of each lane.
+    #[inline]
+    #[target_feature(enable = "avx512f")]
+    fn descend<const WIDTH: usize>(
+        tree: &[[u64; 128]; 3],
+        [x, y, z]: [__m512i; 3],
+        node: __m512i,
+    ) -> __m512i {
+        let [lo, mid, hi] = tree.each_ref().map(|plane| {
+            let load = |i: usize| {
+                // SAFETY: the slice holds eight words for an unaligned load.
+                unsafe { _mm512_loadu_si512(plane[i..][..8].as_ptr().cast()) }
+            };
+            if WIDTH <= 8 {
+                return _mm512_permutexvar_epi64(node, load(if WIDTH == 8 { 8 } else { 0 }));
+            }
+            let block = |i| _mm512_permutex2var_epi64(load(i), node, load(i + 8));
+            if WIDTH == 16 {
+                return block(16);
+            }
+            // 0xca selects the second operand where the first is set
+            // and the third elsewhere. Bits 4 and 5 select 16-word blocks.
+            let bit4 = _mm512_srai_epi64::<63>(_mm512_slli_epi64::<59>(node));
+            let pair = |i| _mm512_ternarylogic_epi64::<0xca>(bit4, block(i + 16), block(i));
+            if WIDTH == 32 {
+                return pair(32);
+            }
+            let bit5 = _mm512_srai_epi64::<63>(_mm512_slli_epi64::<58>(node));
+            _mm512_ternarylogic_epi64::<0xca>(bit5, pair(96), pair(64))
+        });
+        let low = _mm512_cmplt_epu64_mask(x, lo);
+        let middle = _mm512_cmplt_epu64_mask(y, mid) | _mm512_mask_cmpeq_epi64_mask(low, y, mid);
+        let right = _mm512_cmplt_epu64_mask(z, hi) | _mm512_mask_cmpeq_epi64_mask(middle, z, hi);
+        let left = _mm512_add_epi64(node, node);
+        _mm512_mask_add_epi64(left, right, left, _mm512_set1_epi64(1))
+    }
+
+    let u = [0, 1, 2].map(|i| {
+        _mm512_setr_epi64(
+            coins[0][i] as i64,
+            coins[1][i] as i64,
+            coins[2][i] as i64,
+            coins[3][i] as i64,
+            coins[4][i] as i64,
+            coins[5][i] as i64,
+            coins[6][i] as i64,
+            coins[7][i] as i64,
+        )
+    });
+    let node = descend::<1>(tree, u, _mm512_set1_epi64(1));
+    let node = descend::<2>(tree, u, node);
+    let node = descend::<4>(tree, u, node);
+    let node = descend::<8>(tree, u, node);
+    let node = descend::<16>(tree, u, node);
+    let node = descend::<32>(tree, u, node);
+    let leaf = descend::<64>(tree, u, node);
+    let count = _mm512_sub_epi64(leaf, _mm512_set1_epi64(128));
+    let mut out = [0u64; 8];
+    // SAFETY: out spans one unaligned 512-bit store.
+    unsafe { _mm512_storeu_si512(out.as_mut_ptr().cast(), count) };
     out.map(|x| x as u32)
 }

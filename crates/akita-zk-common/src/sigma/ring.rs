@@ -1,24 +1,5 @@
 use super::*;
 
-/// Convert a [`SparseChallenge`] in `R_64` into dense `[i8; 64]` coefficients.
-#[must_use]
-pub fn sparse_challenge_to_dense_r64(c: &SparseChallenge) -> [i8; CHALLENGE_RING_DIM] {
-    let mut dense = [0i8; CHALLENGE_RING_DIM];
-    for (&pos, &coeff) in c.positions.iter().zip(c.coeffs.iter()) {
-        dense[pos as usize] = coeff;
-    }
-    dense
-}
-
-/// Convert a [`SparseChallenge`] in `R_64` into [`CyclotomicRing<F, 64>`].
-#[must_use]
-pub fn sparse_challenge_to_ring<F: Field>(
-    c: &SparseChallenge,
-) -> CyclotomicRing<F, CHALLENGE_RING_DIM> {
-    let dense = sparse_challenge_to_dense_r64(c);
-    CyclotomicRing::from_coefficients(dense.map(|v| F::from_i64(i64::from(v))))
-}
-
 /// Multiply an `R_D` slice of field elements by `c(Y^{D/64})` in `R_D`.
 #[must_use]
 pub fn mul_r64_challenge_on_rd_field<F: Field>(
@@ -35,9 +16,6 @@ pub fn mul_r64_challenge_on_rd_field<F: Field>(
         let src = &elems[ring_idx * ring_dim..(ring_idx + 1) * ring_dim];
         let dst = &mut out[ring_idx * ring_dim..(ring_idx + 1) * ring_dim];
         for (k, &ck) in c_dense.iter().enumerate() {
-            if ck == 0 {
-                continue;
-            }
             let c_f = F::from_i64(i64::from(ck));
             let shift = k * stride;
             for (j, &s_val) in src.iter().enumerate() {

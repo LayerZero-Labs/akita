@@ -3,7 +3,6 @@
 use crate::sigma::SigmaProverOutput;
 use crate::sumcheck::prove_product_sumcheck;
 use akita_algebra::{CanonicalEncoding, Field};
-use akita_challenges::SparseChallenge;
 use akita_config::CommitmentConfig;
 use akita_error::AkitaError;
 use akita_params::BasisMode;
@@ -24,6 +23,7 @@ use jolt_field::{ExtField, PseudoMersenne, Ring};
 use jolt_transcript::ProverTranscript;
 use jolt_transcript::{FieldTranscript, Transcript};
 use spongefish::Encoding;
+mod linear;
 mod prover;
 pub use prover::{build_prover_linear_weights, prove_completion, CompletionTimingsNs};
 mod pcs;

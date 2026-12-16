@@ -115,36 +115,6 @@ impl ExactInvTwoSigmaSq {
     pub(super) fn base_q256(self, m: u32) -> U256 {
         shift_right(self.mant, (self.shift - 256 - 2 * m as i32) as u32)
     }
-
-    // floor(a / (2 sigma^2) * 2^192), saturating at 256 (beyond the exp cutoff).
-    pub(super) fn scale_q192(self, a: u128) -> U256 {
-        const CAP: U256 = [0, 0, 0, 256];
-        let product = mul::<2, 4, 6>([a as u64, (a >> 64) as u64], self.mant);
-        // For self.shift < 192 any nonzero product is at least 2^255.
-        // Only a one-limb left shift is relevant before the cap is reached.
-        let scaled = if self.shift >= 192 {
-            shift_right(product, (self.shift - 192) as u32)
-        } else {
-            let nonzero = 1 ^ sub([a as u64, (a >> 64) as u64], [1, 0]).1;
-            let left = (192 - self.shift) as u32;
-            if left >= 9 {
-                return select(nonzero, CAP, [0; 4]);
-            }
-            let high = 1 ^ sub([product[4], product[5]], [1, 0]).1;
-            let out = core::array::from_fn(|i| {
-                (product[i] << left)
-                    | if i == 0 {
-                        0
-                    } else {
-                        product[i - 1] >> (64 - left)
-                    }
-            });
-            select(high, [0, 0, 0, 256, 0, 0], out)
-        };
-        let lo = [scaled[0], scaled[1], scaled[2], scaled[3]];
-        let over = 1 ^ sub([scaled[3], scaled[4], scaled[5]], [256, 0, 0]).1;
-        select(over, CAP, lo)
-    }
 }
 
 // The shift depends only on public parameters.
@@ -177,40 +147,4 @@ pub(super) fn divide_pow2(numerator: u128, denominator: u128, shift: u32) -> Opt
         out = core::array::from_fn(|i| (out[i] << 1) | if i == 0 { bit } else { out[i - 1] >> 63 });
     }
     Some(out)
-}
-
-pub(super) fn ln_m_q192(alpha: f64, tau: f64) -> Result<U256, AkitaZkProverError> {
-    let alpha_d = Dyadic::positive(alpha)?;
-    let tau_d = Dyadic::positive(tau)?;
-    let shift = 192 + tau_d.exp - alpha_d.exp;
-    let ratio = if shift >= 0 {
-        divide_pow2(
-            u128::from(tau_d.mant),
-            u128::from(alpha_d.mant),
-            shift as u32,
-        )
-    } else {
-        Some([0; 4])
-    };
-    let inv = ExactInvTwoSigmaSq::from_f64(alpha)?;
-    // Use the exact rational here, including the low bits of the reciprocal.
-    let inv_shift = 191 - 2 * alpha_d.exp;
-    let inverse = if inv.shift <= 192 {
-        None
-    } else if inv_shift >= 0 {
-        divide_pow2(1, u128::from(alpha_d.mant).pow(2), inv_shift as u32)
-    } else {
-        Some([0; 4])
-    };
-    if let (Some(ratio), Some(inverse)) = (ratio, inverse) {
-        if ratio[3] < 64 && inverse[3] < 64 {
-            let sum = add(ratio, inverse);
-            if sum[3] < 64 {
-                return Ok(sum);
-            }
-        }
-    }
-    Err(AkitaZkProverError::InvalidParameters(
-        "Rej1 ln(M) must be below 64".into(),
-    ))
 }

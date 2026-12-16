@@ -42,8 +42,41 @@ pub(super) fn encode_block(source: &[i8], bit_width: u8, output: &mut [u8]) {
         }
         return;
     }
+    if source.len() == DIGITS_PER_BLOCK {
+        return match bit_width {
+            1 => encode_groups::<1>(source, output),
+            2 => encode_groups::<2>(source, output),
+            3 => encode_groups::<3>(source, output),
+            4 => encode_groups::<4>(source, output),
+            5 => encode_groups::<5>(source, output),
+            6 => encode_groups::<6>(source, output),
+            7 => encode_groups::<7>(source, output),
+            _ => unreachable!("validated digit width"),
+        };
+    }
     for (index, &digit) in source.iter().enumerate() {
         encode_at(output, index, bit_width, digit);
+    }
+}
+
+// Eight W-bit digits occupy exactly W bytes. The public width fixes all
+// shifts, and each output byte is written once even when digits straddle it.
+#[inline]
+fn encode_groups<const W: usize>(digits: &[i8], output: &mut [u8]) {
+    let mask = bit_mask(W as u8);
+    for (src, dst) in digits
+        .as_chunks::<8>()
+        .0
+        .iter()
+        .zip(output.as_chunks_mut::<W>().0)
+    {
+        let mut word = 0u64;
+        for (i, &digit) in src.iter().enumerate() {
+            word |= u64::from(digit as u8 & mask) << (i * W);
+        }
+        for (i, byte) in dst.iter_mut().enumerate() {
+            *byte = (word >> (i * 8)) as u8;
+        }
     }
 }
 
@@ -70,8 +103,30 @@ pub(super) fn decode_full_block(
     bit_width: u8,
     output: &mut [i8; DIGITS_PER_BLOCK],
 ) {
-    for (index, slot) in output.iter_mut().enumerate() {
-        *slot = decode_at(encoded, index, bit_width);
+    match bit_width {
+        1 => decode_groups::<1>(encoded, output),
+        2 => decode_groups::<2>(encoded, output),
+        3 => decode_groups::<3>(encoded, output),
+        4 => decode_groups::<4>(encoded, output),
+        5 => decode_groups::<5>(encoded, output),
+        6 => decode_groups::<6>(encoded, output),
+        7 => decode_groups::<7>(encoded, output),
+        8 => decode_groups::<8>(encoded, output),
+        _ => unreachable!("validated digit width"),
+    }
+}
+
+#[inline]
+fn decode_groups<const W: usize>(encoded: &[u8], output: &mut [i8; DIGITS_PER_BLOCK]) {
+    // The owned storage has vector-load padding. The mask discards any
+    // bytes read past this group. Write straight into the guarded output.
+    let mask = bit_mask(W as u8);
+    for (group, digits) in output.as_chunks_mut::<8>().0.iter_mut().enumerate() {
+        let bytes = encoded[group * W..].first_chunk::<8>().unwrap();
+        let word = u64::from_le_bytes(*bytes);
+        for (i, slot) in digits.iter_mut().enumerate() {
+            *slot = sign_extend((word >> (i * W)) as u8 & mask, W as u8);
+        }
     }
 }
 

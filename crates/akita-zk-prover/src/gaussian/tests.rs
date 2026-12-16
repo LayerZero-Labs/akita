@@ -8,7 +8,10 @@ const ONE_Q64: u128 = 1 << 64;
 #[test]
 fn cdt_matches_scalar_at_all_thresholds() {
     use super::cdt::CdtKernel;
-    let kernel = CdtKernel::detect();
+    let kernels = [CdtKernel::Scalar, CdtKernel::detect()].into_iter();
+    #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+    let kernels =
+        kernels.chain(std::arch::is_x86_feature_detected!("avx2").then_some(CdtKernel::Avx2));
     let mut rng = ChaCha20Rng::from_seed([0xcdu8; 32]);
     assert_eq!(PROPOSALS.len(), ROWS.len());
     for (&(_, table), &rows) in PROPOSALS.iter().zip(ROWS) {
@@ -38,7 +41,7 @@ fn cdt_matches_scalar_at_all_thresholds() {
             check(core::array::from_fn(|_| rng.next_u64()));
         }
         let mut out = vec![u32::MAX; coins.len()];
-        for implementation in [CdtKernel::Scalar, kernel] {
+        for implementation in kernels.clone() {
             out.fill(u32::MAX);
             implementation.sample_many(table, &coins, &mut out);
             assert_eq!(out, magnitudes);
@@ -277,106 +280,6 @@ fn acceptance_and_distribution_at_proposal_boundaries() {
         }
     }
     check(MAX_GAUSSIAN_SIGMA, 420, 24);
-}
-
-#[test]
-fn rej1_statistical_independence_and_acceptance_rate() {
-    let mut rng = ChaCha20Rng::from_seed([0x99u8; 32]);
-    let dim = 256usize;
-    let alpha = 16.0_f64;
-    let tau_rej = 12.0_f64;
-    // Construct a fixed secret shift v with known ||v||_2.
-    let shift_v: Vec<i32> = (0..dim)
-        .map(|i| if i % 2 == 0 { 100 } else { -100 })
-        .collect();
-    let norm_v = (shift_v
-        .iter()
-        .map(|&v| f64::from(v) * f64::from(v))
-        .sum::<f64>())
-    .sqrt();
-    // Common width sigma = alpha * ||v||_2 so ||v|| / sigma = 1 / alpha.
-    let sigma = alpha * norm_v;
-    let expected_m = (tau_rej / alpha + 1.0 / (2.0 * alpha * alpha)).exp();
-    let expected_rate = 1.0 / expected_m;
-
-    // Generous public region B so p_B ≈ 1.
-    let h_priv = ((sigma * sigma) * ((dim as f64) * 3.0)) as u128;
-    let l_box = (12.0 * sigma) as u32;
-
-    let trials = 4_000usize;
-    let mut accepted_count = 0usize;
-    let mut sum_z_coord0 = 0.0_f64;
-    let mut sum_z_dot_v = 0.0_f64;
-    let mut sum_z_sq = 0.0_f64;
-
-    for _ in 0..trials {
-        let y = sample_gaussian_i32_vec(dim, sigma, &mut rng).unwrap();
-        let z: Vec<i32> = y.iter().zip(&shift_v).map(|(&yi, &vi)| yi + vi).collect();
-        let outcome =
-            rej1_decide_with_stats_ct(&z, &shift_v, sigma, alpha, tau_rej, h_priv, l_box, &mut rng)
-                .unwrap();
-        if outcome.accepted {
-            accepted_count += 1;
-            sum_z_coord0 += f64::from(z[0]);
-            let dot: f64 = z
-                .iter()
-                .zip(&shift_v)
-                .map(|(&zi, &vi)| f64::from(zi) * f64::from(vi))
-                .sum();
-            sum_z_dot_v += dot;
-            sum_z_sq += outcome.norm_z_sq as f64;
-        }
-    }
-
-    let emp_rate = (accepted_count as f64) / (trials as f64);
-    let rate_se = (expected_rate * (1.0 - expected_rate) / (trials as f64)).sqrt();
-    assert!(
-        (emp_rate - expected_rate).abs() < 4.5 * rate_se,
-        "empirical rate {emp_rate:.4} far from 1/M = {expected_rate:.4} (SE={rate_se:.4})"
-    );
-
-    // Accepted z must be centered around 0 (NOT around shift_v!):
-    // Under unrejected z = y + v, E[<z, v>] = ||v||_2^2 = 2.56e6.
-    // Under Rej1-accepted z ~ D_sigma^dim, E[<z, v>] = 0 with SE = sigma * ||v|| / sqrt(accepted).
-    let acc_f = accepted_count as f64;
-    let mean_dot = sum_z_dot_v / acc_f;
-    let se_dot = sigma * norm_v / acc_f.sqrt();
-    assert!(
-        mean_dot.abs() < 4.5 * se_dot,
-        "Rej1 bias detected: E[<z, v>]={mean_dot:.1} (SE={se_dot:.1}, unrejected shift={:.1})",
-        norm_v * norm_v
-    );
-
-    let mean_c0 = sum_z_coord0 / acc_f;
-    let se_c0 = sigma / acc_f.sqrt();
-    assert!(
-        mean_c0.abs() < 4.5 * se_c0,
-        "Rej1 coord0 mean={mean_c0:.1} exceeds 4.5*SE ({:.1})",
-        4.5 * se_c0
-    );
-
-    // Average per-coordinate variance matches sigma^2.
-    let emp_var = sum_z_sq / (acc_f * (dim as f64));
-    let rel_var_err = (emp_var - sigma * sigma).abs() / (sigma * sigma);
-    assert!(
-        rel_var_err < 0.03,
-        "accepted variance {emp_var:.1} differs from sigma^2 {:.1} by {:.2}%",
-        sigma * sigma,
-        rel_var_err * 100.0
-    );
-}
-
-#[test]
-fn rej1_rejects_norm_and_box_violations() {
-    let mut rng = ChaCha20Rng::from_seed([0x11u8; 32]);
-    let z = vec![10i32, -20, 30, -40];
-    let v = vec![0i32; 4];
-    let sigma = 100.0;
-    let norm_sq: u128 = 100 + 400 + 900 + 1600;
-    // Norm cap violated:
-    assert!(!rej1_decide_ct(&z, &v, sigma, 32.0, 12.0, norm_sq - 1, 100, &mut rng).unwrap());
-    // Box cap violated:
-    assert!(!rej1_decide_ct(&z, &v, sigma, 32.0, 12.0, norm_sq, 39, &mut rng).unwrap());
 }
 
 #[test]

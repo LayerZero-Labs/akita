@@ -12,15 +12,13 @@ mod hiding;
 pub mod l2_plan;
 mod residual;
 mod schedule;
+pub mod transport;
 
 pub use hiding::{
     blinding_cols_for, eval_blinding_cols, outer_blinding_cols, DigitAlphabet, HiddenImage,
     HiddenRows, HIDING_SECURITY_BITS,
 };
-pub use l2_plan::{
-    AkitaZkL2Input, AkitaZkL2Plan, DEFAULT_BOX_CAP_FAILURE_BITS, DEFAULT_CHALLENGE_OP_NORM,
-    DEFAULT_PROJECTION_HONEST_ABORT_BITS, DEFAULT_WEAK_OPENING_FACTOR,
-};
+pub use l2_plan::{AkitaZkL2Input, AkitaZkL2Plan, DEFAULT_PROJECTION_HONEST_ABORT_BITS};
 pub use residual::ResidualGeometry;
 pub use schedule::{
     witness_group_count, AdmittedZkSchedule, MaskedFoldSizing, ZkOpeningSchedule,
@@ -44,15 +42,6 @@ pub const DEFAULT_ZK_CUT_LEVEL: u32 = 3;
 
 /// Default locked Phase 1 balanced radix-16 Σ-response digit count.
 pub const DEFAULT_RESPONSE_DIGITS: u32 = 7;
-
-/// Minimum supported Rej1 scaling factor `α`.
-pub const MIN_REJ1_ALPHA: u32 = 1;
-
-/// Maximum supported Rej1 scaling factor `α`.
-pub const MAX_REJ1_ALPHA: u32 = 4096;
-
-/// Default locked Phase 1 Rej1 scaling factor `α`.
-pub const DEFAULT_REJ1_ALPHA: u32 = 80;
 
 /// Default locked Phase 1 residual ring dimension `d`.
 pub const DEFAULT_RESIDUAL_RING_DIMENSION: usize = 128;
@@ -80,7 +69,6 @@ const _: () = {
 pub struct AkitaZkConfig {
     cut_level: u32,
     response_digits: u32,
-    rej1_alpha: u32,
     residual_ring_dimension: usize,
 }
 
@@ -89,7 +77,6 @@ pub struct AkitaZkConfig {
 struct AkitaZkConfigEncoding {
     cut_level: u32,
     response_digits: u32,
-    rej1_alpha: u32,
     residual_ring_dimension: usize,
 }
 
@@ -100,7 +87,6 @@ impl TryFrom<AkitaZkConfigEncoding> for AkitaZkConfig {
         Self::new(
             raw.cut_level,
             raw.response_digits,
-            raw.rej1_alpha,
             raw.residual_ring_dimension,
         )
     }
@@ -113,22 +99,20 @@ impl Default for AkitaZkConfig {
 }
 
 impl AkitaZkConfig {
-    /// Locked Phase 1 default operating point (`cut_level = 3, D = 7, α = 80, d = 128`).
+    /// Locked Phase 1 default operating point (`cut_level = 3, D = 7, d = 128`).
     pub const DEFAULT: Self = Self {
         cut_level: DEFAULT_ZK_CUT_LEVEL,
         response_digits: DEFAULT_RESPONSE_DIGITS,
-        rej1_alpha: DEFAULT_REJ1_ALPHA,
         residual_ring_dimension: DEFAULT_RESIDUAL_RING_DIMENSION,
     };
 
     /// Construct a validated [`AkitaZkConfig`].
     ///
     /// Admits `cut_level ∈ 2..=7`, `response_digits ∈ {7, 8}`,
-    /// `rej1_alpha ∈ 1..=4096`, and `residual_ring_dimension ∈ {128, 256, 512}`.
+    /// and `residual_ring_dimension ∈ {128, 256, 512}`.
     pub fn new(
         cut_level: u32,
         response_digits: u32,
-        rej1_alpha: u32,
         residual_ring_dimension: usize,
     ) -> Result<Self, AkitaError> {
         if !(MIN_ZK_CUT_LEVEL..=MAX_ZK_CUT_LEVEL).contains(&cut_level) {
@@ -141,11 +125,6 @@ impl AkitaZkConfig {
                 "Akita ZK response_digits {response_digits} must be 7 or 8"
             )));
         }
-        if !(MIN_REJ1_ALPHA..=MAX_REJ1_ALPHA).contains(&rej1_alpha) {
-            return Err(AkitaError::InvalidSetup(format!(
-                "Akita ZK rej1_alpha {rej1_alpha} is outside {MIN_REJ1_ALPHA}..={MAX_REJ1_ALPHA}"
-            )));
-        }
         if !matches!(residual_ring_dimension, 128 | 256 | 512) {
             return Err(AkitaError::InvalidSetup(format!(
                 "Akita ZK residual_ring_dimension {residual_ring_dimension} must be 128, 256, or 512"
@@ -154,7 +133,6 @@ impl AkitaZkConfig {
         Ok(Self {
             cut_level,
             response_digits,
-            rej1_alpha,
             residual_ring_dimension,
         })
     }
@@ -169,12 +147,6 @@ impl AkitaZkConfig {
     #[must_use]
     pub const fn response_digits(&self) -> u32 {
         self.response_digits
-    }
-
-    /// Rejection-sampling scaling parameter `α` (`1..=4096`).
-    #[must_use]
-    pub const fn rej1_alpha(&self) -> u32 {
-        self.rej1_alpha
     }
 
     /// Residual ring dimension `d` (`128`, `256`, or `512`).
@@ -202,7 +174,8 @@ impl AkitaZkConfig {
         target_level > 0 && target_level != cut && target_level != cut + 1
     }
 
-    /// Exact Σ-binding collision radius `4 * Γ_Δ * B(D)` for this configuration.
+    /// Radius in the Q128 schedule’s digit-based rank table. The response
+    /// planner independently certifies the actual Euclidean collision radius.
     #[must_use]
     pub const fn sigma_binding_radius(&self) -> u128 {
         match sigma_binding_radius(self.response_digits) {
@@ -223,19 +196,10 @@ impl AkitaZkConfig {
         sigma_binding_min_rank_for_digits(profile, d, width, self.response_digits)
     }
 
-    /// Minimum Module-SIS rank the schedule requires of a residual commitment
-    /// matrix (`A_res` or `[B_a | B′_a]`), floored at
-    /// [`MIN_RESIDUAL_SIGMA_BINDING_RANK`] (`2`) so `d = 512` keeps Module-SIS
-    /// rank `>= 2` instead of collapsing to rank-1 Ring-SIS on narrow widths.
-    ///
-    /// On `Q64Offset59` this is the ℓ₂-table rank at
-    /// `DEFAULT_WEAK_OPENING_FACTOR² * (q - 1)`, which covers every admitted
-    /// plan there. On every other profile it is the digit-table rank
-    /// ([`Self::sigma_binding_min_rank`]), whose radius `4 * Γ_Δ * B(D)` presumes
-    /// a `D`-digit response. No verifier check enforces that digit range (the
-    /// verifier checks `‖z‖₂² <= H_z`), so there this value is a planning floor:
-    /// the planner sizes the residual ranks with it, and the binding certificate
-    /// is the ℓ₂ check of `AkitaZkSetup::new` against the plan's `H_z`.
+    /// Schedule rank floor for a residual commitment matrix (`A_res` or
+    /// `[B_a | B′_a]`). The absolute minimum of two excludes rank-one
+    /// Ring-SIS at narrow widths. Setup must separately certify both
+    /// ranks for the actual collision bound once the pad layout is known.
     #[must_use]
     pub fn residual_sigma_binding_min_rank(
         &self,
@@ -243,25 +207,30 @@ impl AkitaZkConfig {
         d: usize,
         width: usize,
     ) -> Option<usize> {
-        let rank = if profile == SisModulusProfileId::Q64Offset59 {
-            use crate::sis::{
-                min_secure_l2_rank, sis_l2_table_key_for_collision_sq, SisL2TableDigest,
-                DEFAULT_SIS_SECURITY_POLICY,
-            };
-            // The schedule precedes the response plan. Every admitted single-limb
-            // plan proves H_z < q, so this bucket covers every such plan.
-            let bound = u128::from(DEFAULT_WEAK_OPENING_FACTOR).pow(2) * (profile.modulus() - 1);
-            let key = sis_l2_table_key_for_collision_sq(
-                DEFAULT_SIS_SECURITY_POLICY,
-                SisL2TableDigest::CURRENT,
-                profile,
-                u32::try_from(d).ok()?,
-                bound,
-            )?;
-            min_secure_l2_rank(key, u64::try_from(width).ok()?)?
-        } else {
-            self.sigma_binding_min_rank(profile, d, width)?
+        use crate::sis::{
+            min_secure_l2_rank, sis_l2_table_key_for_collision_sq, SisL2TableDigest,
+            DEFAULT_SIS_SECURITY_POLICY,
         };
+        // Before pad replay, size the usual transport profiles for a signed
+        // 19-bit response at N <= 2^20 (Q64) or 20 bits at N <= 2^27 (Q128).
+        // These are search floors only. For every profile, including larger
+        // boxes, setup independently checks 1536² H_z with the actual widths.
+        let collision_sq = match (profile, self.response_digits, d) {
+            (SisModulusProfileId::Q64Offset59, _, _) => 1u128 << 71,
+            (SisModulusProfileId::Q128Offset6A23801F, 7, 128 | 256) => 1u128 << 80,
+            _ => {
+                let rank = self.sigma_binding_min_rank(profile, d, width)?;
+                return Some(rank.max(MIN_RESIDUAL_SIGMA_BINDING_RANK));
+            }
+        };
+        let key = sis_l2_table_key_for_collision_sq(
+            DEFAULT_SIS_SECURITY_POLICY,
+            SisL2TableDigest::CURRENT,
+            profile,
+            u32::try_from(d).ok()?,
+            collision_sq,
+        )?;
+        let rank = min_secure_l2_rank(key, u64::try_from(width).ok()?)?;
         Some(rank.max(MIN_RESIDUAL_SIGMA_BINDING_RANK))
     }
 
@@ -297,12 +266,42 @@ mod tests {
     use super::*;
 
     #[test]
+    fn transport_prefix_buckets_cover_their_response_domains() {
+        // Invert the coefficient cap at each ceil(log2 N). The norm
+        // multiplier is monotone within a bin, so use its largest N.
+        for (bits, max_log_n, bucket) in [(19, 20, 71), (20, 27, 80)] {
+            let cap = (1u128 << (bits - 1)) - 1;
+            let largest = (0..=max_log_n)
+                .map(|log_n| {
+                    let n = 1usize << log_n;
+                    let sigma_sq = cap.pow(2) * 256 / (355 * (41 + log_n as u128));
+                    let sigma = sigma_sq.isqrt() as u32;
+                    assert!(u128::from(transport::z_linf_bound(sigma, n).unwrap()) <= cap);
+                    assert!(u128::from(transport::z_linf_bound(sigma + 1, n).unwrap()) > cap);
+                    transport::z_l2_sq_bound(sigma, n).unwrap()
+                        * u128::from(transport::WEAK_OPENING_FACTOR).pow(2)
+                })
+                .max()
+                .unwrap();
+            assert_eq!(largest.next_power_of_two(), 1u128 << bucket);
+        }
+        let cfg = AkitaZkConfig::DEFAULT;
+        assert_eq!(
+            cfg.residual_sigma_binding_min_rank(SisModulusProfileId::Q64Offset59, 128, 512),
+            Some(10)
+        );
+        assert_eq!(
+            cfg.residual_sigma_binding_min_rank(SisModulusProfileId::Q128Offset6A23801F, 256, 512),
+            Some(3)
+        );
+    }
+
+    #[test]
     fn default_matches_locked_phase1_operating_point() {
         let cfg = AkitaZkConfig::default();
         assert_eq!(cfg, AkitaZkConfig::DEFAULT);
         assert_eq!(cfg.cut_level(), 3);
         assert_eq!(cfg.response_digits(), 7);
-        assert_eq!(cfg.rej1_alpha(), 80);
         assert_eq!(cfg.residual_ring_dimension(), 128);
         assert_eq!(cfg.masked_level_count(), 4);
         assert_eq!(cfg.sigma_binding_radius(), 60_702_204_224);
@@ -321,10 +320,9 @@ mod tests {
 
     #[test]
     fn valid_non_default_tuning_points_succeed() {
-        let cfg = AkitaZkConfig::new(2, 8, 512, 256).unwrap();
+        let cfg = AkitaZkConfig::new(2, 8, 256).unwrap();
         assert_eq!(cfg.cut_level(), 2);
         assert_eq!(cfg.response_digits(), 8);
-        assert_eq!(cfg.rej1_alpha(), 512);
         assert_eq!(cfg.residual_ring_dimension(), 256);
         assert_eq!(cfg.masked_level_count(), 3);
         assert_eq!(cfg.sigma_binding_radius(), 971_235_270_976);
@@ -348,11 +346,10 @@ mod tests {
             Some(7)
         );
 
-        // Boundary alpha values and d = 512 are accepted.
-        assert!(AkitaZkConfig::new(2, 7, 1, 128).is_ok());
-        assert!(AkitaZkConfig::new(3, 8, 4096, 256).is_ok());
+        assert!(AkitaZkConfig::new(2, 7, 128).is_ok());
+        assert!(AkitaZkConfig::new(3, 8, 256).is_ok());
 
-        let cfg_512_d7 = AkitaZkConfig::new(3, 7, 80, 512).unwrap();
+        let cfg_512_d7 = AkitaZkConfig::new(3, 7, 512).unwrap();
         assert_eq!(cfg_512_d7.residual_ring_dimension(), 512);
         // Raw table gives rank 1 at narrow width 4, while residual rank enforces >= 2.
         assert_eq!(
@@ -384,7 +381,7 @@ mod tests {
             Some(3)
         );
 
-        let cfg_512_d8 = AkitaZkConfig::new(2, 8, 512, 512).unwrap();
+        let cfg_512_d8 = AkitaZkConfig::new(2, 8, 512).unwrap();
         assert_eq!(cfg_512_d8.residual_ring_dimension(), 512);
         assert_eq!(
             cfg_512_d8.sigma_binding_min_rank(SisModulusProfileId::Q128Offset6A23801F, 512, 3),
@@ -426,35 +423,31 @@ mod tests {
     fn invalid_values_are_rejected_by_constructor_and_serde() {
         let cases = [
             // Invalid cut levels below and above the supported interval.
-            (0, 7, 80, 128),
-            (1, 7, 80, 128),
-            (MAX_ZK_CUT_LEVEL + 1, 7, 80, 128),
+            (0, 7, 128),
+            (1, 7, 128),
+            (MAX_ZK_CUT_LEVEL + 1, 7, 128),
             // Invalid response_digits: 0, 6, 9
-            (3, 0, 80, 128),
-            (3, 6, 80, 128),
-            (3, 9, 80, 128),
-            // Invalid rej1_alpha: 0, 4097
-            (3, 7, 0, 128),
-            (3, 7, 4097, 128),
+            (3, 0, 128),
+            (3, 6, 128),
+            (3, 9, 128),
             // Invalid residual_ring_dimension: 64, 1024
-            (3, 7, 80, 64),
-            (3, 7, 80, 1024),
+            (3, 7, 64),
+            (3, 7, 1024),
         ];
 
-        for (cut_level, response_digits, rej1_alpha, residual_ring_dimension) in cases {
+        for (cut_level, response_digits, residual_ring_dimension) in cases {
             assert!(
                 AkitaZkConfig::new(
                     cut_level,
                     response_digits,
-                    rej1_alpha,
                     residual_ring_dimension,
                 )
                 .is_err(),
-                "constructor accepted invalid ({cut_level}, {response_digits}, {rej1_alpha}, {residual_ring_dimension})"
+                "constructor accepted invalid ({cut_level}, {response_digits}, {residual_ring_dimension})"
             );
 
             let json = format!(
-                r#"{{"cut_level":{cut_level},"response_digits":{response_digits},"rej1_alpha":{rej1_alpha},"residual_ring_dimension":{residual_ring_dimension}}}"#
+                r#"{{"cut_level":{cut_level},"response_digits":{response_digits},"residual_ring_dimension":{residual_ring_dimension}}}"#
             );
             assert!(
                 serde_json::from_str::<AkitaZkConfig>(&json).is_err(),
@@ -466,18 +459,16 @@ mod tests {
     #[test]
     fn cut_three_and_four_price_every_masked_fold_for_sweep_parameters() {
         for cut in [3, 4] {
-            for alpha in [24, 32, 80] {
-                for d in [128, 256] {
-                    let cfg = AkitaZkConfig::new(cut, 7, alpha, d).unwrap();
-                    assert_eq!(cfg.masked_level_count(), cut + 1);
-                    assert_eq!(
-                        cfg.one_shot_fold_target(2).unwrap(),
-                        FoldFailureTarget::OneShot {
-                            security_bits: ZK_FOLD_SECURITY_BITS,
-                            masked_folds: 2 * (cut + 1),
-                        },
-                    );
-                }
+            for d in [128, 256, 512] {
+                let cfg = AkitaZkConfig::new(cut, 7, d).unwrap();
+                assert_eq!(cfg.masked_level_count(), cut + 1);
+                assert_eq!(
+                    cfg.one_shot_fold_target(2).unwrap(),
+                    FoldFailureTarget::OneShot {
+                        security_bits: ZK_FOLD_SECURITY_BITS,
+                        masked_folds: 2 * (cut + 1),
+                    },
+                );
             }
         }
     }
@@ -494,7 +485,7 @@ mod tests {
             }
         );
 
-        let cut2 = AkitaZkConfig::new(2, 7, 80, 128).unwrap();
+        let cut2 = AkitaZkConfig::new(2, 7, 128).unwrap();
         assert!(cut2.one_shot_fold_target(0).is_err());
         assert_eq!(
             cut2.one_shot_fold_target(4).unwrap(),
@@ -512,7 +503,7 @@ mod tests {
 
     #[test]
     fn allows_setup_prefix_at_forbids_root_cut_and_cut_successor() {
-        let cut2 = AkitaZkConfig::new(2, 7, 80, 128).unwrap();
+        let cut2 = AkitaZkConfig::new(2, 7, 128).unwrap();
         assert!(!cut2.allows_setup_prefix_at(0));
         assert!(cut2.allows_setup_prefix_at(1));
         assert!(!cut2.allows_setup_prefix_at(2));

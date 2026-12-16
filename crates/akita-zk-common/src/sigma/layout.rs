@@ -1,133 +1,82 @@
 use super::*;
 
-/// Checked public parameters for the Whiteout $\ell_2$ $\Sigma$-protocol and
-/// structured projection norm bound.
+/// Checked public parameters for the full Gaussian response and its projection.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SigmaParams {
-    /// Common Gaussian standard deviation `\sigma = \alpha \Gamma_op ||s_priv||_2`.
-    pub sigma: f64,
-    /// Rejection-sampling scaling parameter `\alpha`.
-    pub alpha: f64,
-    /// Rejection-sampling tail parameter `\tau_rej` (default [`DEFAULT_REJ1_TAU`]).
-    pub tau_rej: f64,
-    /// Private chi-square squared-norm cap `H_priv`.
-    pub h_priv: u128,
-    /// Public squared-norm allowance `H_pub`.
-    pub h_pub: u128,
-    /// Total squared-norm cap `H_z = H_priv + H_pub < q`.
-    pub h_z: u128,
-    /// Optional high-probability coordinate box cap `L_box` (`< 2^30`).
-    pub l_box: u32,
-    /// Maximum Σ-protocol attempts before returning `AkitaZkProverError::AttemptsExhausted`.
+    /// Public Gaussian width, independent of the actual witness norm.
+    pub sigma: u32,
+    pub z_l2_sq_bound: u128,
+    pub z_linf_bound: u32,
     pub max_attempts: usize,
-    /// Certified structured ternary projection plan for Group 0 (`[z]`).
     pub projection_plan: ProjectionPlan,
-    pub(crate) n_priv: usize,
-    pub(crate) n_pub: usize,
+    pub(crate) n_z: usize,
     pub(crate) sis_l2_key: Option<akita_params::sis::SisL2TableKey>,
 }
 
 impl SigmaParams {
-    /// Construct [`SigmaParams`] directly from a planner-selected [`AkitaZkL2Plan`].
-    pub fn from_l2_plan(plan: &AkitaZkL2Plan, alpha: f64) -> Result<Self, AkitaError> {
-        if alpha != f64::from(plan.rej1_alpha) {
-            return Err(AkitaError::InvalidSetup(
-                "Rej1 alpha differs from the response plan".into(),
-            ));
-        }
-        let l_box = u32::try_from(plan.l_box_cap)
-            .map_err(|_| AkitaError::InvalidSetup("l_box_cap exceeds u32".into()))?;
-        if l_box >= (1u32 << 30) {
-            return Err(AkitaError::InvalidSetup(format!(
-                "l_box {l_box} must be < 2^30 for signed response completion"
-            )));
-        }
-        Ok(Self {
-            sigma: plan.gaussian_sigma,
-            alpha,
-            tau_rej: DEFAULT_REJ1_TAU,
-            h_priv: plan.h_priv_bound,
-            h_pub: plan.h_pub_bound,
-            h_z: plan.h_z_bound,
-            l_box,
-            max_attempts: DEFAULT_MAX_SIGMA_ATTEMPTS,
-            projection_plan: plan.projection,
-            n_priv: plan.n_priv,
-            n_pub: plan.n_pub,
-            sis_l2_key: Some(plan.sis_l2_key),
-        })
+    /// Maximum number of payload coordinates covered by these bounds.
+    #[must_use]
+    pub const fn n_z(&self) -> usize {
+        self.n_z
     }
 
-    /// Build exact [`SigmaParams`] for any `(n_priv, s_priv_l2_sq_bound, n_pub, s_pub_l2_sq_bound, alpha)`.
-    ///
-    /// Uses the Laurent–Massart `2^-128` chi-square tail bound for `H_priv`,
-    /// `2^-40` union-bound Gaussian box cap `L_box`, and `ProjectionPlan::select`.
-    pub fn from_bounds<P: crate::AkitaZkProfile>(
-        n_priv: usize,
-        s_priv_l2_sq_bound: u128,
-        n_pub: usize,
-        s_pub_l2_sq_bound: u128,
-        alpha: f64,
-    ) -> Result<Self, AkitaError> {
-        if n_priv == 0 || !alpha.is_finite() || alpha <= 0.0 {
-            return Err(AkitaError::InvalidSetup(
-                "invalid n_priv or alpha for SigmaParams".into(),
-            ));
-        }
-        let gamma_op = 18.0_f64;
-        let sigma = (alpha * gamma_op * (s_priv_l2_sq_bound.max(1) as f64).sqrt()).max(1.55);
-        let n_priv_f = n_priv as f64;
-        let t_chi = 128.0 * core::f64::consts::LN_2;
-        let chi_mult = 1.0 + 2.0 * (t_chi / n_priv_f).sqrt() + 2.0 * (t_chi / n_priv_f);
-        let h_priv_f = (chi_mult * n_priv_f * sigma * sigma * (1.0 + 1e-12)).ceil();
-        if !h_priv_f.is_finite() || h_priv_f <= 0.0 || h_priv_f >= (u128::MAX as f64) {
-            return Err(AkitaError::InvalidSetup("H_priv overflow".into()));
-        }
-        let h_priv = h_priv_f as u128;
-        let h_pub = 324u128
-            .checked_mul(s_pub_l2_sq_bound)
-            .ok_or_else(|| AkitaError::InvalidSetup("H_pub overflow".into()))?;
-        let h_z = h_priv
-            .checked_add(h_pub)
-            .ok_or_else(|| AkitaError::InvalidSetup("H_z overflow".into()))?;
-
-        let l_box = akita_params::zk::l2_plan::gaussian_box_cap(
-            sigma,
-            n_priv,
-            akita_params::zk::DEFAULT_BOX_CAP_FAILURE_BITS,
-        )?;
-        if l_box >= 1 << 30 {
-            return Err(AkitaError::InvalidSetup(
-                "response box exceeds signed completion capacity".into(),
-            ));
-        }
-        let l_box = l_box as u32;
-        let n_z = n_priv
-            .checked_add(n_pub)
-            .ok_or_else(|| AkitaError::InvalidSetup("response length overflows usize".into()))?;
-        let nu_z = if n_z <= 1 {
-            akita_projection::MIN_NU_Z
-        } else {
-            (usize::BITS - (n_z - 1).leading_zeros()).max(akita_projection::MIN_NU_Z)
-        };
-        let projection_plan =
-            ProjectionPlan::select_for_modulus(P::MODULUS_U128, nu_z, h_z, u64::from(l_box), 40)?;
-        Ok(Self {
-            sigma,
-            alpha,
-            tau_rej: DEFAULT_REJ1_TAU,
-            h_priv,
-            h_pub,
-            h_z,
-            l_box,
+    /// Validate the public caps against the selected schedule.
+    pub fn from_l2_plan(plan: &AkitaZkL2Plan) -> Result<Self, AkitaError> {
+        let params = Self {
+            sigma: plan.sigma,
+            z_l2_sq_bound: plan.z_l2_sq_bound,
+            z_linf_bound: plan.z_linf_bound,
             max_attempts: DEFAULT_MAX_SIGMA_ATTEMPTS,
-            projection_plan,
-            n_priv,
-            n_pub,
+            projection_plan: plan.projection,
+            n_z: plan.n_z,
+            sis_l2_key: Some(plan.sis_l2_key),
+        };
+        params.validate()?;
+        Ok(params)
+    }
+
+    pub(crate) fn validate(&self) -> Result<(), AkitaError> {
+        use akita_params::zk::transport::{
+            z_l2_sq_bound, z_linf_bound, MAX_TRANSPORT_COORDINATES, MAX_TRANSPORT_SIGMA,
+        };
+        if !(4..=MAX_TRANSPORT_SIGMA).contains(&self.sigma)
+            || !(1..=MAX_TRANSPORT_COORDINATES).contains(&self.n_z)
+            || self.n_z > self.projection_plan.domain_len()
+            || z_l2_sq_bound(self.sigma, self.n_z) != Some(self.z_l2_sq_bound)
+            || z_linf_bound(self.sigma, self.n_z) != Some(self.z_linf_bound)
+            || self.projection_plan.h_z_bound() != self.z_l2_sq_bound
+            || self.projection_plan.z_abs_cap() != u64::from(self.z_linf_bound)
+            || self.z_l2_sq_bound >= self.projection_plan.modulus()
+        {
+            return Err(AkitaError::InvalidSetup(
+                "inconsistent Gaussian transport bounds".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Derive the width and caps from public bounds on all witness coordinates.
+    pub fn from_bounds<P: crate::AkitaZkProfile>(
+        n_z: usize,
+        b_sq: u128,
+    ) -> Result<Self, AkitaError> {
+        use akita_params::zk::{l2_plan::ResponseBounds, DEFAULT_PROJECTION_HONEST_ABORT_BITS};
+        let bounds = ResponseBounds::new(P::MODULUS_U128, n_z, b_sq)?;
+        Ok(Self {
+            sigma: bounds.sigma,
+            z_l2_sq_bound: bounds.z_l2_sq_bound,
+            z_linf_bound: bounds.z_linf_bound,
+            max_attempts: DEFAULT_MAX_SIGMA_ATTEMPTS,
+            projection_plan: bounds.projection(DEFAULT_PROJECTION_HONEST_ABORT_BITS)?,
+            n_z,
             sis_l2_key: None,
         })
     }
 }
+
+/// Consecutive payload segments paired with their native polynomial degrees.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RingLayout(pub Vec<(Range<usize>, usize)>);
 
 /// Exact public offset map of Group 0 (`[z]`) and Group 1 (`[aux]`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -157,12 +106,7 @@ pub struct SigmaWitnessLayout {
     pub pad_len: usize,
     /// Total active length `N_z` of Group 0 (`[z]`).
     pub n_z: usize,
-    /// Public coordinate spans inside `0..w_k_padded_len` (disjoint, ascending).
-    pub public_spans: Vec<Range<usize>>,
-    /// Number of private coordinates `N_priv`.
-    pub n_priv: usize,
-    /// Number of public coordinates `N_pub`.
-    pub n_pub: usize,
+    rings: RingLayout,
     /// Scalar length of `f_res_inner` (inner residual equations, `0` if `!has_residual`).
     pub f_res_inner_len: usize,
     /// Scalar length of `f_res_outer` (outer residual equation, `0` if `!has_residual`).
@@ -204,6 +148,12 @@ pub struct SigmaWitnessLayout {
 }
 
 impl SigmaWitnessLayout {
+    /// Rotation by X^(d/64) uses each segment's own ring dimension d.
+    #[must_use]
+    pub fn ring_layout(&self) -> RingLayout {
+        self.rings.clone()
+    }
+
     /// Compute the deterministic Group 0 and Group 1 layout from the setups.
     pub fn compute<
         F: Field + CanonicalEncoding,
@@ -223,7 +173,6 @@ impl SigmaWitnessLayout {
             w_k_padded_len,
             t_hat_res_len,
             r_res_len,
-            public_spans,
             f_res_inner_len,
             f_res_outer_len,
             xi_a1_len,
@@ -234,14 +183,13 @@ impl SigmaWitnessLayout {
                 a.w_k_padded_len(),
                 a.t_hat_res_len(),
                 a.r_res_len(),
-                a.geometry().public_spans.clone(),
                 a.inner_image_len(),
                 a.outer_image_len(),
                 a.u_res_compression().xi1_len(),
                 a.u_res_compression().xi2_len(),
             )
         } else {
-            (false, 0, 0, 0, Vec::new(), 0, 0, 0, 0)
+            (false, 0, 0, 0, 0, 0, 0, 0)
         };
 
         let w_k_offset = 0;
@@ -250,17 +198,11 @@ impl SigmaWitnessLayout {
         let pad_offset = r_res_offset + r_res_len;
         let pad_len = pad_setup.params().total_digits();
         let n_z = pad_offset + pad_len;
-
-        let mut n_pub = 0usize;
-        for span in &public_spans {
-            if span.start > span.end || span.end > w_k_padded_len {
-                return Err(AkitaError::InvalidSetup(
-                    "public_span out of range of w_k_padded_len".into(),
-                ));
-            }
-            n_pub += span.end - span.start;
+        let mut segments = Vec::with_capacity(2);
+        if let Some(residual) = residual {
+            segments.push((0..pad_offset, residual.ring_dim()));
         }
-        let n_priv = n_z - n_pub;
+        segments.push((pad_offset..n_z, pad_setup.params().ring_dim));
 
         let f_pad_len = pad_setup.params().image_len;
         let claim_extension_degree = pad_setup.params().claim_extension_degree();
@@ -305,9 +247,7 @@ impl SigmaWitnessLayout {
             pad_offset,
             pad_len,
             n_z,
-            public_spans,
-            n_priv,
-            n_pub,
+            rings: RingLayout(segments),
             f_res_inner_len,
             f_res_outer_len,
             f_pad_len,
@@ -396,13 +336,6 @@ impl SigmaWitnessLayout {
         ])
         .ok_or_else(overflow)
     }
-
-    /// Whether coordinate `idx ∈ 0..n_z` lies in a public span.
-    #[inline]
-    #[must_use]
-    pub fn is_public(&self, idx: usize) -> bool {
-        self.public_spans.iter().any(|s| s.contains(&idx))
-    }
 }
 
 /// Serialized wire proof fragment emitted by the $\Sigma$-protocol before completion.
@@ -414,6 +347,8 @@ pub struct SigmaProofMessage<F> {
     pub cm_t_fm: Vec<F>,
     /// 32-byte accepted attempt nonce `n` passing the 1-bit work gate `W = 0`.
     pub attempt_nonce: [u8; 32],
+    /// Two signed lift offsets per byte, low nibble first.
+    pub lift: [u8; 32],
 }
 
 /// Price the smallest completion domain that carries the entire binary

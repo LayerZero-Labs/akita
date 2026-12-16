@@ -1,6 +1,5 @@
 use akita_algebra::poly::multilinear_eval;
 use akita_algebra::CyclotomicRing;
-use akita_challenges::SparseChallenge;
 use akita_config::CommitmentConfig;
 use akita_error::AkitaError;
 use akita_projection::project_and_l2_sq_i32;
@@ -190,7 +189,7 @@ fn completion_sources_cover_signed_response_and_auxiliary_bounds() {
 fn full_sigma_plus_completion_roundtrip_and_succinct_weights_match_dense() {
     for (ring_dim, rank_p) in [(256, 3), (512, 2)] {
         check_completion::<F, F, Q128Profile, 128, 32, 16, 6, FIRST_MSG_SLICES>(
-            ring_dim, rank_p, 16,
+            ring_dim, rank_p, 8,
         );
     }
 }
@@ -198,9 +197,11 @@ fn full_sigma_plus_completion_roundtrip_and_succinct_weights_match_dense() {
 #[test]
 fn q64_ext2_pad_only_completion_with_product_claims() {
     use jolt_field::{Ext2, Prime64Offset59};
-    for alpha in [13, 16] {
+    for digit_bound in [8, 9] {
         check_completion::<Prime64Offset59, Ext2<Prime64Offset59>, Q64Ext2Profile, 64, 64, 32, 4, 1>(
-            256, 3, alpha,
+            256,
+            3,
+            digit_bound,
         );
     }
 }
@@ -217,7 +218,7 @@ fn check_completion<
 >(
     ring_dim: usize,
     rank_p: usize,
-    alpha: u32,
+    digit_bound: u128,
 ) where
     B: jolt_field::Field + jolt_field::CanonicalEncoding + spongefish::Encoding,
     F: jolt_field::ExtField<B>
@@ -283,10 +284,8 @@ fn check_completion<
         z: AffineRow::masked(m7, PadIndex(7)),
     });
 
-    let s_priv_l2_sq = (wit_layout.n_priv as u128) * 64;
-    let sigma_params =
-        SigmaParams::from_bounds::<P>(wit_layout.n_priv, s_priv_l2_sq, 0, 0, f64::from(alpha))
-            .unwrap();
+    let b_sq = wit_layout.n_z as u128 * digit_bound.pow(2);
+    let sigma_params = SigmaParams::from_bounds::<P>(wit_layout.n_z, b_sq).unwrap();
 
     let mut sigma_out = prove_sigma(
         &relation,
@@ -321,7 +320,7 @@ fn check_completion<
             &pad_cm.payload,
             &sigma_out.message.cm_t_fm,
             &sigma_out.quadratic,
-            &sigma_out.challenge,
+            &sigma_out.lift,
             F::from_u64(11),
             Some(prod_claims),
             &eta,
@@ -342,7 +341,7 @@ fn check_completion<
                         None,
                         &first_msg_setup,
                         &sigma_out.quadratic,
-                        &sigma_out.challenge,
+                        &sigma_out.lift,
                     )
                     .unwrap()
                 })
@@ -372,7 +371,7 @@ fn check_completion<
             .expect("sigma verify");
     verify_completion(
         &v_sigma.quadratic,
-        &v_sigma.challenge,
+        &v_sigma.lift,
         &sigma_out.message.cm_t_fm,
         &pad_setup,
         &pad_cm.payload,
@@ -386,7 +385,7 @@ fn check_completion<
         &mut v_tr,
     )
     .expect("completion verify must pass!");
-    if F::DEGREE == 2 && alpha == 13 {
+    if F::DEGREE == 2 {
         // Flip a bit of the u component in each of E_0, E_1 and h. Even when
         // the prover recommits to the modified Aux, the fused identity fails.
         let start = wit_layout.f_res_inner_len + wit_layout.f_res_outer_len + wit_layout.f_pad_len;
@@ -475,10 +474,8 @@ fn ct_g_violation_is_rejected_by_completion_verifier() {
     )
     .unwrap();
     let wit_layout = SigmaWitnessLayout::compute(None, &pad_setup, &first_msg_setup).unwrap();
-    let s_priv_l2_sq = (wit_layout.n_priv as u128) * 64;
-    let sigma_params =
-        SigmaParams::from_bounds::<Q128Profile>(wit_layout.n_priv, s_priv_l2_sq, 0, 0, 16.0)
-            .unwrap();
+    let b_sq = (wit_layout.n_z as u128) * 64;
+    let sigma_params = SigmaParams::from_bounds::<Q128Profile>(wit_layout.n_z, b_sq).unwrap();
 
     let mut rng = ChaCha20Rng::from_seed([0x46u8; 32]);
     let mut p_tr = new_prover_channel(b"akita-zk-ct-g-tamper");
@@ -524,7 +521,7 @@ fn ct_g_violation_is_rejected_by_completion_verifier() {
                 .unwrap();
         verify_completion(
             &state.quadratic,
-            &state.challenge,
+            &state.lift,
             &sigma_out.message.cm_t_fm,
             &pad_setup,
             &pad_cm.payload,
@@ -598,7 +595,7 @@ fn multiblock_residual_geometry(
         d,
     );
     ResidualGeometry {
-        config: AkitaZkConfig::new(2, 7, 80, d).unwrap(),
+        config: AkitaZkConfig::new(2, 7, d).unwrap(),
         cut_level: 2,
         witness_log_basis: 4,
         profile: GroupCommitPhaseParams {
@@ -671,10 +668,9 @@ fn fused_shared_matrix_scan_matches_individual_adjoints() {
             rho_scal_conj: CyclotomicRing::one(),
             scalarity_scales: vec![F::one()],
         };
-        let challenge = SparseChallenge {
-            positions: [1, 3].into_iter().collect(),
-            coeffs: [1, -1].into_iter().collect(),
-        };
+        let mut lift = ChallengeLift([0; 64]);
+        lift.0[1] = 1;
+        lift.0[3] = -1;
         let rows = AffineRowLayout::compute(&layout, false).unwrap();
         let eta: Vec<_> = (0..rows.b_row).map(|i| F::from_u64(i as u64 + 3)).collect();
         let batch = compute_affine_batch_weights(
@@ -685,7 +681,7 @@ fn fused_shared_matrix_scan_matches_individual_adjoints() {
             &[F::from_u64(5); COMPRESSION_D2],
             &[F::from_u64(9); COMPRESSION_D2],
             &quadratic,
-            &challenge,
+            &lift,
             F::from_u64(11),
             None,
             &eta,
@@ -707,7 +703,7 @@ fn fused_shared_matrix_scan_matches_individual_adjoints() {
                 Some(&residual_commitment),
                 first,
                 &quadratic,
-                &challenge,
+                &lift,
                 &r_z,
                 &r_aux,
                 None,
@@ -746,7 +742,9 @@ fn verify_completion_with_mixed_residual_and_pad_ring_dimensions() {
     use akita_zk::{required_zk_shared_matrix_elements, PadCommitmentParams, ResidualWitness};
     use zeroize::Zeroizing;
 
-    let geometry = multiblock_residual_geometry(256, 16, Q128Profile::MODULUS_PROFILE);
+    let mut geometry = multiblock_residual_geometry(256, 16, Q128Profile::MODULUS_PROFILE);
+    // Neither public span aligns to a ring. All coordinates still receive Gaussian masks.
+    geometry.public_spans = vec![7..81, 193..519];
     let pads = PadLayout::new(1, 0).unwrap();
     let params = PadCommitmentParams::new(
         akita_params::SisModulusProfileId::Q128Offset6A23801F,
@@ -796,14 +794,8 @@ fn verify_completion_with_mixed_residual_and_pad_ring_dimensions() {
     relation
         .affine
         .push(AffineRow::masked(committed.pads()[0], PadIndex(0)));
-    let sigma_params = SigmaParams::from_bounds::<Q128Profile>(
-        layout.n_priv,
-        layout.n_priv as u128 * 64,
-        0,
-        0,
-        16.0,
-    )
-    .unwrap();
+    let sigma_params =
+        SigmaParams::from_bounds::<Q128Profile>(layout.n_z, layout.n_z as u128 * 64).unwrap();
     let sigma_out = prove_sigma(
         &relation,
         &pad,
@@ -818,6 +810,9 @@ fn verify_completion_with_mixed_residual_and_pad_ring_dimensions() {
         &mut rng,
     )
     .unwrap();
+    for span in &residual.geometry().public_spans {
+        assert!(sigma_out.z[span.clone()].iter().any(|&z| z != 0));
+    }
     let (proof, _) = prove_completion(
         &sigma_out,
         &pad,
@@ -838,7 +833,7 @@ fn verify_completion_with_mixed_residual_and_pad_ring_dimensions() {
         verify_sigma_transcript(&relation, &pad, true, &sigma_out.message, &mut v_tr).unwrap();
     verify_completion(
         &sigma.quadratic,
-        &sigma.challenge,
+        &sigma.lift,
         &sigma_out.message.cm_t_fm,
         &pad,
         &pad_cm.payload,
@@ -916,10 +911,9 @@ fn check_tail_queries<
         rho_scal_conj: CyclotomicRing::one(),
         scalarity_scales: vec![],
     };
-    let challenge = SparseChallenge {
-        positions: [1, 3].into_iter().collect(),
-        coeffs: [1, -1].into_iter().collect(),
-    };
+    let mut lift = ChallengeLift([0; 64]);
+    lift.0[1] = 1;
+    lift.0[3] = -1;
     let mut rng = ChaCha20Rng::from_seed([29; 32]);
     for _ in 0..3 {
         let mut random = || {
@@ -940,7 +934,7 @@ fn check_tail_queries<
             &[B::one(); D2],
             &[B::one(); D2],
             &quadratic,
-            &challenge,
+            &lift,
             random(),
             None,
             &eta,

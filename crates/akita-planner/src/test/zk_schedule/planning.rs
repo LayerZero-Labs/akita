@@ -24,9 +24,9 @@ fn plans_and_admits_default_and_alternate_akita_zk_configs() {
     let key = ScheduleLookupKey::single(PolynomialGroupLayout::singleton(24));
     let configs = [
         AkitaZkConfig::DEFAULT,
-        AkitaZkConfig::new(2, 7, 80, 128).unwrap(),
-        AkitaZkConfig::new(2, 8, 512, 256).unwrap(),
-        AkitaZkConfig::new(3, 8, 80, 256).unwrap(),
+        AkitaZkConfig::new(2, 7, 128).unwrap(),
+        AkitaZkConfig::new(2, 8, 256).unwrap(),
+        AkitaZkConfig::new(3, 8, 256).unwrap(),
     ];
 
     let mut descriptors = Vec::new();
@@ -255,7 +255,7 @@ fn zk_schedule_estimate_matches_bound_grinding_plan_and_expanded_estimator() {
     let key = ScheduleLookupKey::single(PolynomialGroupLayout::singleton(24));
 
     for cut_level in [2, 3] {
-        let cfg = AkitaZkConfig::new(cut_level, 7, 80, 128).unwrap();
+        let cfg = AkitaZkConfig::new(cut_level, 7, 128).unwrap();
         let planned = find_zk_schedule(
             &key,
             source,

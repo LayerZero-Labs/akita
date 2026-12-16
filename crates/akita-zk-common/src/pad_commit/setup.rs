@@ -159,6 +159,67 @@ impl PadCommitmentParams {
         })
     }
 
+    /// Select the response and pad commitment for an admitted residual.
+    /// `witness_len` is the cut output before the final block is zero-padded.
+    pub fn plan_for_residual(
+        geometry: &akita_params::zk::ResidualGeometry,
+        witness_len: usize,
+        layout: &PadLayout,
+    ) -> Result<(AkitaZkL2Plan, Self), AkitaError> {
+        use akita_params::zk::{AkitaZkL2Input, DEFAULT_PROJECTION_HONEST_ABORT_BITS};
+        let p = &geometry.profile;
+        let modulus = p.inner.matrix.sis_modulus_profile();
+        let d = p.inner.matrix.ring_dimension();
+        let shape = Self::new(modulus, d, MIN_RESIDUAL_SIGMA_BINDING_RANK, layout)?;
+        let invalid = || AkitaError::InvalidSetup("invalid residual dimensions".into());
+        let block = p
+            .inner
+            .matrix
+            .input_width()
+            .checked_mul(d)
+            .ok_or_else(invalid)?;
+        let half = |bits: u32| {
+            bits.checked_sub(1)
+                .and_then(|b| 1u64.checked_shl(b))
+                .ok_or_else(invalid)
+        };
+        let input = AkitaZkL2Input {
+            modulus,
+            claim_extension_degree: shape.claim_extension_degree(),
+            ring_dimension: Some(d),
+            residual_witness_len: p
+                .blocks
+                .live_blocks
+                .checked_mul(block)
+                .ok_or_else(invalid)?,
+            residual_witness_abs_bound: half(geometry.witness_log_basis)?,
+            residual_block_count: p.blocks.live_blocks,
+            residual_block_cells: block,
+            min_inner_rows: p
+                .inner
+                .matrix
+                .output_rank()
+                .checked_mul(d)
+                .ok_or_else(invalid)?,
+            outer_slices: 1,
+            outer_digits: p.outer.digits.num_digits,
+            outer_digit_abs_bound: half(p.outer.digits.log_basis)?,
+            pad_cells: (shape.pad_ring_cols + shape.g_mask_cols) * d,
+            operand_pad_cells: shape.operand_pad_cols * d,
+            projection_honest_abort_bits: DEFAULT_PROJECTION_HONEST_ABORT_BITS,
+        };
+        let plan = AkitaZkL2Plan::select_for_residual(
+            &input,
+            witness_len,
+            shape.nonzero_digit_bound() - shape.blinding_cols * d,
+            p.outer.matrix.output_rank(),
+        )?;
+        if plan.residual_blinding_cols != p.blinding_cols {
+            return Err(invalid());
+        }
+        Ok((plan, Self::from_l2_plan(&plan, layout)?))
+    }
+
     /// Derive pad commitment geometry directly from a planner-selected [`AkitaZkL2Plan`].
     pub fn from_l2_plan(plan: &AkitaZkL2Plan, layout: &PadLayout) -> Result<Self, AkitaError> {
         let params = Self::new(
@@ -198,6 +259,15 @@ impl PadCommitmentParams {
     #[must_use]
     pub const fn total_digits(&self) -> usize {
         self.total_cols * self.ring_dim
+    }
+
+    /// Maximum number of nonzero digits of the honest pad witness. Each
+    /// operand uses only constant terms, g[0] and alignment padding are zero,
+    /// and all blinding digits count. Gaussian starts still cover total_digits().
+    #[must_use]
+    pub const fn nonzero_digit_bound(&self) -> usize {
+        (self.num_pads + CHALLENGE_RING_DIM - 1) * PAD_DIGITS_PER_FIELD_ELEMENT
+            + self.blinding_cols * self.ring_dim
     }
 
     /// Number of regular (packed) pads (`num_pads - num_operand_pads`).

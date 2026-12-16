@@ -1,10 +1,7 @@
 use super::*;
 use akita_config::proof_optimized::fp64::{DenseBounded, ExtensionField as E, Field as B};
 use akita_params::sis::CommittedSourceContract;
-use akita_params::zk::{
-    AkitaZkL2Input, AkitaZkL2Plan, DEFAULT_BOX_CAP_FAILURE_BITS, DEFAULT_CHALLENGE_OP_NORM,
-    DEFAULT_PROJECTION_HONEST_ABORT_BITS, DEFAULT_WEAK_OPENING_FACTOR,
-};
+use akita_params::zk::{AkitaZkL2Input, AkitaZkL2Plan, DEFAULT_PROJECTION_HONEST_ABORT_BITS};
 use akita_params::{FoldSchedule, GroupCommitPhaseParams, OpeningScheduleSelection};
 use akita_types::{Commitment, CommittedGroup, RingVec};
 use akita_zk::{AkitaZkProfile, CompletionFp64Z26, Q64Ext2Profile};
@@ -13,6 +10,34 @@ use jolt_field::ExtField;
 const SMALL_FALCON_512: [usize; 4] = [13, 13, 13, 13];
 const ARITIES: [usize; 4] = [1, 1, 4, 3];
 const CHUNKING: ChunkedWitnessCfg = ChunkedWitnessCfg::default_non_chunked();
+
+#[test]
+fn aerie_falcon_response_presets() {
+    use akita_zk::{
+        completion_fp64_z_width, CompletionFp64Z18, CompletionFp64Z19, CompletionFp64Z20,
+    };
+
+    // Extremes across the 58 Falcon-512/1024 aggregate and standalone cases.
+    for cap in [178_924, 189_887] {
+        assert!(!CompletionFp64Z18::covers_response_box(cap));
+        assert!(CompletionFp64Z19::covers_response_box(cap));
+        assert_eq!(completion_fp64_z_width(cap), Some(19));
+    }
+    assert_eq!(CompletionFp64Z19::EXT_DEGREE, Q64Ext2Profile::EXT_DEGREE);
+    assert_eq!(
+        CompletionFp64Z19::sis_modulus_profile(),
+        Q64Ext2Profile::MODULUS_PROFILE
+    );
+    assert_eq!(
+        CompletionFp64Z19::committed_source_contract()
+            .unwrap()
+            .declared_bounds(),
+        (Some(262_144), Some(262_143))
+    );
+    assert!(!CompletionFp64Z19::covers_response_box(262_144));
+    assert!(CompletionFp64Z20::covers_response_box(262_144));
+    assert_eq!(completion_fp64_z_width(262_144), Some(20));
+}
 
 #[derive(Clone, Copy, Debug)]
 struct FalconSource<const WIDTH: u32>;
@@ -100,7 +125,7 @@ fn plan_grouped(
 }
 
 fn plan_producers(vars: [usize; 4]) -> [FoldSchedule; 3] {
-    let cfg = AkitaZkConfig::new(3, 7, 13, 256).unwrap();
+    let cfg = AkitaZkConfig::new(3, 7, 256).unwrap();
     let key = |i: usize| ScheduleLookupKey::single(PolynomialGroupLayout::new(vars[i], ARITIES[i]));
     [
         plan::<FalconSource<14>>(&key(0), &[], cfg).unwrap(),
@@ -168,32 +193,24 @@ fn response_plan(
     let p = &geometry.profile;
     let d = p.inner.matrix.ring_dimension();
     let block_cells = p.inner.matrix.input_width() * d;
-    let operand_pads = pad_layout.operand_pads.len();
     let inner_rank = p.inner.matrix.output_rank();
     let outer_rank = p.outer.matrix.output_rank();
     let pad_shape = PadCommitmentParams::new(q, d, 2, pad_layout)?;
     let mut input = AkitaZkL2Input {
         modulus: q,
         claim_extension_degree: Q64Ext2Profile::EXT_DEGREE,
-        rej1_alpha: geometry.config.rej1_alpha(),
         ring_dimension: Some(d),
-        residual_witness_priv_len: p.blocks.live_blocks * block_cells,
-        residual_witness_pub_len: 0,
+        residual_witness_len: p.blocks.live_blocks * block_cells,
         residual_witness_abs_bound: 1 << (geometry.witness_log_basis - 1),
         residual_block_count: p.blocks.live_blocks,
         residual_block_cells: block_cells,
-        residual_pub_block_count: 0,
         min_inner_rows: inner_rank * d,
         outer_slices: 1,
         outer_digits: p.outer.digits.num_digits,
         outer_digit_abs_bound: 1 << (p.outer.digits.log_basis - 1),
         pad_cells: (pad_shape.pad_ring_cols + pad_shape.g_mask_cols) * d,
         operand_pad_cells: pad_shape.operand_pad_cols * d,
-        operand_pad_l2_sq: (operand_pads * 32 * 64) as u128,
-        challenge_op_norm: DEFAULT_CHALLENGE_OP_NORM,
-        weak_opening_factor: DEFAULT_WEAK_OPENING_FACTOR,
         projection_honest_abort_bits: DEFAULT_PROJECTION_HONEST_ABORT_BITS,
-        box_cap_failure_bits: DEFAULT_BOX_CAP_FAILURE_BITS,
     };
     let unpadded_plan = AkitaZkL2Plan::select(&input)?;
     // The admitted B_res can have a larger rank and blinding segment than the
@@ -273,10 +290,9 @@ fn admission(
     let t = p.blocks.live_blocks * p.inner.matrix.output_rank() * d * p.outer.digits.num_digits;
     let r = p.blinding_cols * d;
     eprintln!(
-        "cut={} d={} alpha={} w_k={w_k_len} witness_lb={} t={t} r={r} pads={} ops={} folds={:?}",
+        "cut={} d={} w_k={w_k_len} witness_lb={} t={t} r={r} pads={} ops={} folds={:?}",
         cfg.cut_level(),
         d,
-        cfg.rej1_alpha(),
         geometry.witness_log_basis,
         pads.num_pads,
         pads.operand_pads.len(),
@@ -291,9 +307,39 @@ fn admission(
     );
     let (inner_rank, outer_rank) = (p.inner.matrix.output_rank(), p.outer.matrix.output_rank());
     let (plan, pad_params) = response_plan(&geometry, &pads)?;
-    let sigma = SigmaParams::from_l2_plan(&plan, f64::from(cfg.rej1_alpha()))?;
+    let sigma = SigmaParams::from_l2_plan(&plan)?;
+    let (fixed, fixed_pads) = PadCommitmentParams::plan_for_residual(&geometry, w_k_len, &pads)?;
+    // Less slack can lower the pad rank. Compare the non-blinding lengths
+    // and require both planners to agree exactly with their own setups.
+    assert_eq!(
+        fixed.n_z - fixed_pads.blinding_cols * d,
+        plan.n_z - pad_params.blinding_cols * d
+    );
+    let fixed_setup = AkitaZkSetup::<Q64Ext2Profile, ()>::new_verifier_only(
+        seed.clone(),
+        fixed_pads,
+        &pads,
+        Some((geometry.clone(), w_k_len)),
+        SigmaParams::from_l2_plan(&fixed)?,
+        (),
+    )?;
+    assert_eq!(fixed.n_z, fixed_setup.layout().n_z);
+    eprintln!(
+        "fixed N={} H_z={} box={} ranks={:?}",
+        fixed.n_z,
+        fixed.z_l2_sq_bound,
+        fixed.z_linf_bound,
+        (inner_rank, outer_rank, fixed_pads.rank_p)
+    );
+    assert!(fixed.z_linf_bound <= plan.z_linf_bound);
+    assert!(akita_zk::CompletionFp64Z19::covers_response_box(
+        plan.z_linf_bound
+    ));
     let (lo, hi) = CompletionFp64Z26::committed_source_contract()?.declared_bounds();
-    assert!(lo.unwrap() >= u128::from(sigma.l_box) && hi.unwrap() >= u128::from(sigma.l_box));
+    assert!(
+        lo.unwrap() >= u128::from(sigma.z_linf_bound)
+            && hi.unwrap() >= u128::from(sigma.z_linf_bound)
+    );
     let zk_setup = AkitaZkSetup::<Q64Ext2Profile, ()>::new_verifier_only(
         seed,
         pad_params,
@@ -303,12 +349,13 @@ fn admission(
         (),
     )?;
     let layout = zk_setup.layout();
+    assert_eq!(plan.n_z, layout.n_z);
     eprintln!(
-        "pass N_priv={} H_z={} Q_z={} box={} z={} aux={} topology={} radices={:?} ranks={:?}",
-        layout.n_priv,
-        plan.h_z_bound,
+        "pass N={} H_z={} Q_z={} box={} z={} aux={} topology={} radices={:?} ranks={:?}",
+        layout.n_z,
+        plan.z_l2_sq_bound,
         plan.projection.q_z_upper(),
-        plan.l_box_cap,
+        plan.z_linf_bound,
         plan.projection.nu_z(),
         layout.nu_aux,
         plan.projection.topology().name,
@@ -329,7 +376,7 @@ fn falcon_q64_schedule_admission() {
             (32768, [24, 17, 24, 15], 5),
         ] {
             eprintln!("Falcon-512, {signatures} signatures");
-            admit_at_cut(vars, cut, 13, &plan_producers(vars)).unwrap();
+            admit_at_cut(vars, cut, &plan_producers(vars)).unwrap();
         }
     });
 }
@@ -337,10 +384,9 @@ fn falcon_q64_schedule_admission() {
 fn admit_at_cut(
     vars: [usize; 4],
     cut: u32,
-    alpha: u32,
     producers: &[FoldSchedule; 3],
 ) -> Result<(), AkitaError> {
-    let cfg = AkitaZkConfig::new(cut, 7, alpha, 128)?;
+    let cfg = AkitaZkConfig::new(cut, 7, 128)?;
     let schedule = plan_grouped(vars, cfg, producers)?;
     admission(vars, &schedule, producers)
 }
@@ -350,7 +396,7 @@ fn falcon_512_q64_65536_schedule_admission() {
     run_on_large_stack(|| {
         let vars = [25, 18, 25, 16];
         eprintln!("Falcon-512, 65536 signatures");
-        admit_at_cut(vars, 6, 13, &plan_producers(vars)).unwrap();
+        admit_at_cut(vars, 6, &plan_producers(vars)).unwrap();
     });
 }
 
@@ -361,20 +407,20 @@ fn falcon_1024_q64_65536_schedule_admission() {
         eprintln!("Falcon-1024, 65536 signatures");
         let producers = plan_producers(vars);
         for cut in 5..=7 {
-            match admit_at_cut(vars, cut, 13, &producers) {
+            match admit_at_cut(vars, cut, &producers) {
                 Ok(()) => return,
-                Err(error) => eprintln!("cut={cut} d=128 alpha=13 {error}"),
+                Err(error) => eprintln!("cut={cut} d=128 {error}"),
             }
         }
-        panic!("no alpha-13 schedule for Falcon-1024 at 65536 signatures in cuts 5..=7");
+        panic!("no schedule for Falcon-1024 at 65536 signatures in cuts 5..=7");
     });
 }
 
 #[test]
-fn falcon_q64_alpha_16_schedule_admission() {
+fn falcon_q64_cut_five_schedule_admission() {
     run_on_large_stack(|| {
         eprintln!("Falcon-512, 16 signatures");
-        admit_at_cut(SMALL_FALCON_512, 5, 16, &plan_producers(SMALL_FALCON_512)).unwrap();
+        admit_at_cut(SMALL_FALCON_512, 5, &plan_producers(SMALL_FALCON_512)).unwrap();
     });
 }
 
@@ -399,12 +445,11 @@ fn commit_producer<Cfg: CommitmentConfig<Field = B, ExtField = E>>(
 fn falcon_q64_four_group_roundtrip() {
     use akita_cpu_backend::custom_source::SignedBlockPoly;
     use akita_params::PrecommittedGroupProfiles;
-    use akita_zk::{CompletionFp64Aux2, CompletionFp64Z26};
-    use completion_fixture::ResponseCatalog;
+    use akita_zk::{CompletionFp64Aux2, CompletionFp64Z19};
 
     run_on_large_stack(|| {
         let vars = SMALL_FALCON_512;
-        let cfg = AkitaZkConfig::new(3, 7, 13, 128).unwrap();
+        let cfg = AkitaZkConfig::new(3, 7, 128).unwrap();
         let producers = plan_producers(vars);
         let schedule = plan_grouped(vars, cfg, &producers).unwrap();
         let geometry = ResidualGeometry::new(
@@ -517,8 +562,10 @@ fn falcon_q64_four_group_roundtrip() {
         let seed = setup.expanded.descriptor().setup_seed.clone();
         let compressor = Compression::new(seed.seed, geometry.commitment_len().unwrap()).unwrap();
         let pad_layout = count_pads(&verifier, public_statement(), &compressor).unwrap();
-        let (plan, pad_params) = response_plan(&geometry, &pad_layout).unwrap();
-        let sigma = SigmaParams::from_l2_plan(&plan, f64::from(cfg.rej1_alpha())).unwrap();
+        let (plan, pad_params) =
+            PadCommitmentParams::plan_for_residual(&geometry, w_k_len, &pad_layout).unwrap();
+        assert!(CompletionFp64Z19::covers_response_box(plan.z_linf_bound));
+        let sigma = SigmaParams::from_l2_plan(&plan).unwrap();
         let make_setup = |sigma, pcs| {
             AkitaZkSetup::<Q64Ext2Profile, _>::new_verifier_only(
                 seed.clone(),
@@ -541,15 +588,10 @@ fn falcon_q64_four_group_roundtrip() {
         .unwrap();
         let nu_z = plan.projection.nu_z() as usize;
         let nu_aux = shape_setup.layout().nu_aux;
-        let z = plan_z_catalog::<CompletionFp64Z26>(nu_z, CHUNKING);
+        let z = plan_z_catalog::<CompletionFp64Z19>(nu_z, CHUNKING);
         let aux =
-            plan_aux_catalog::<CompletionFp64Z26, CompletionFp64Aux2>(nu_z, nu_aux, CHUNKING, &z);
-        let completion = RealAkitaCompletionHarness::<CompletionFp64Z26, CompletionFp64Z26, _>::new(
-            nu_z,
-            nu_aux,
-            ResponseCatalog::Z30(z),
-            aux,
-        );
+            plan_aux_catalog::<CompletionFp64Z19, CompletionFp64Aux2>(nu_z, nu_aux, CHUNKING, &z);
+        let completion = RealAkitaCompletionHarness::new(nu_z, nu_aux, z, aux);
 
         let prover_setup = AkitaZkSetup::<Q64Ext2Profile, _>::new_verifier_only(
             seed.clone(),
@@ -642,20 +684,16 @@ fn falcon_q64_four_group_roundtrip() {
         wrong_pad.pad_commitment.payload[0] += B::one();
         assert!(verify(&verifier, public_statement(), &verifier_setup, &wrong_pad).is_err());
 
-        let mut different_alpha = sigma.clone();
-        different_alpha.alpha = 16.0;
-        let different_alpha = make_setup(different_alpha, completion.verifier_pcs());
-        assert!(verify(&verifier, public_statement(), &different_alpha, &proof).is_err());
+        let larger_bound = u128::from(sigma.sigma).div_ceil(4) + 1;
+        let different_width =
+            SigmaParams::from_bounds::<Q64Ext2Profile>(plan.n_z, larger_bound.pow(2)).unwrap();
+        let different_width = make_setup(different_width, completion.verifier_pcs());
+        assert!(verify(&verifier, public_statement(), &different_width, &proof).is_err());
         let wrong_cut = cfg.cut_level() + 1;
         let mut wrong_geometry = geometry;
         wrong_geometry.cut_level = wrong_cut;
-        wrong_geometry.config = AkitaZkConfig::new(
-            wrong_cut,
-            7,
-            cfg.rej1_alpha(),
-            cfg.residual_ring_dimension(),
-        )
-        .unwrap();
+        wrong_geometry.config =
+            AkitaZkConfig::new(wrong_cut, 7, cfg.residual_ring_dimension()).unwrap();
         let wrong_cut_setup = AkitaZkSetup::<Q64Ext2Profile, _>::new_verifier_only(
             seed,
             pad_params,

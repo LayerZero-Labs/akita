@@ -60,7 +60,7 @@ impl Default for ZkOpeningSchedule {
 
 impl ZkOpeningSchedule {
     /// Default locked Phase 1 zero-knowledge schedule configuration
-    /// (`cut_level = 3, D = 7, α = 80, d = 128`).
+    /// (`cut_level = 3, D = 7, d = 128`).
     pub const DEFAULT: Self = Self {
         config: AkitaZkConfig::DEFAULT,
     };
@@ -87,12 +87,6 @@ impl ZkOpeningSchedule {
     #[must_use]
     pub const fn response_digits(self) -> u32 {
         self.config.response_digits()
-    }
-
-    /// Rejection-sampling scaling parameter `α` (`1..=4096`).
-    #[must_use]
-    pub const fn rej1_alpha(self) -> u32 {
-        self.config.rej1_alpha()
     }
 
     /// Configured residual commitment ring dimension `d` (`128`, `256`, or `512`).
@@ -158,9 +152,8 @@ impl ZkOpeningSchedule {
     ///   columns (`r_res`) and no D randomness, takes `w_k` in one inner digit
     ///   plane whose alphabet covers the cut level's outgoing witness alphabet
     ///   (`witness_log_basis`) on the ℓ∞ route, and both `A_res` and `[B_a | B′_a]`
-    ///   meet `config.residual_sigma_binding_min_rank(...)` (at least rank 2), a
-    ///   planning floor: the Σ response is bound by the ℓ₂ check of
-    ///   `AkitaZkSetup::new`, not by this rank;
+    ///   meet the schedule floor `config.residual_sigma_binding_min_rank(...)`
+    ///   (at least rank 2); setup checks the ranks separately on the ℓ₂ table;
     /// - every group of every later level carries no randomness.
     ///
     /// # Errors
@@ -327,6 +320,17 @@ impl ZkOpeningSchedule {
                     .map_err(|error| {
                         invalid(&format!("has invalid residual opening digits: {error}"))
                     })?;
+                // The transport windows store both s and −s in i8.
+                if [cut_witness_log_basis, own.profile.outer.digits.log_basis]
+                    .into_iter()
+                    .any(|log| {
+                        crate::balanced_signed_digit_abs_bound(log).is_none_or(|bound| {
+                            bound > u64::from(super::transport::MAX_WITNESS_COEFF)
+                        })
+                    })
+                {
+                    return Err(invalid("residual digits exceed the transport alphabet"));
+                }
                 if own.opening.log_basis_open != BLINDING_LOG_BASIS {
                     return Err(invalid(
                         "opens the residual commitment at a basis other than 16",
@@ -401,19 +405,13 @@ fn validate_single_plane_predecessor_alphabet(
     Ok(())
 }
 
-/// Check that `A_res` and `[B_a | B′_a]` of the residual commitment `own` use
-/// the ℓ∞ route and meet the schedule's rank floor for `config`
-/// ([`AkitaZkConfig::residual_sigma_binding_min_rank`]).
+/// Require the inner commitment to use the ℓ∞ route. Check each residual
+/// matrix (`A_res` and `[B_a | B′_a]`) against its schedule rank floor from
+/// [`AkitaZkConfig::residual_sigma_binding_min_rank`].
 ///
-/// This is a planning floor, not the binding certificate of the Σ response.
-/// Outside `Q64Offset59` the floor is read from the digit table, whose
-/// collision radius `4 * Γ_Δ * B(D)` presumes a response of `D` balanced
-/// digits. The verifier does not check that digit range; it checks the exact
-/// Euclidean bound `‖z‖₂² <= H_z`. Binding against that bound is certified in
-/// `AkitaZkSetup::new`, which checks the pad, `A_res` and `[B_a | B′_a]` ranks
-/// on the ℓ₂ table at `DEFAULT_WEAK_OPENING_FACTOR² * H_z`. The floor is kept
-/// because the planner sizes the residual ranks with it, so the packaged
-/// schedules depend on its value.
+/// This floor is not the binding certificate of the Σ response:
+/// `ProfileSetup::new` separately checks the pad and any residual ranks against
+/// ℓ₂ table entries covering `WEAK_OPENING_FACTOR² * sigma_params.z_l2_sq_bound`.
 fn residual_binding(own: &GroupOpenPhaseParams, config: AkitaZkConfig) -> Result<(), String> {
     let inner = &own.profile.inner.matrix;
     if !matches!(inner.security_route(), InnerCommitSecurityRoute::Linf(_)) {
@@ -919,7 +917,7 @@ mod tests {
 
     #[test]
     fn admits_d512_residual_schedule_and_enforces_rank_at_least_two() {
-        let cfg = AkitaZkConfig::new(3, 7, 80, 512).unwrap();
+        let cfg = AkitaZkConfig::new(3, 7, 512).unwrap();
         // Width 4 at d = 512 has raw sigma-binding rank 1, but admission
         // requires residual Module-SIS rank >= 2.
         let (rank2_schedule, source) = admissible_synthetic_zk_schedule_for_config(cfg, 2, 4);

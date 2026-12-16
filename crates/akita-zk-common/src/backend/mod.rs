@@ -28,12 +28,12 @@ pub fn absorb_sigma_statement<
 >(
     transcript: &mut impl FieldTranscript<E>,
     setup_seed: &[u8; 32],
-    alpha: f64,
+    sigma: u32,
     pad_payload: &[F],
     residual: Option<&ResidualCommitment<F, E>>,
 ) {
     transcript.append(setup_seed);
-    transcript.append(&alpha.to_bits().to_le_bytes());
+    transcript.append(&u64::from(sigma).to_le_bytes());
     transcript.append_values(pad_payload);
     if let Some(residual) = residual {
         transcript.append_values(&residual.cm_u_res);
@@ -45,7 +45,7 @@ pub fn absorb_sigma_statement<
 /// (`commit_pads` -> `prove_masked_prefix` -> `AkitaZkBackend::prove`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StandaloneZkOpeningProof<F, C, P, E = F> {
-    /// 256-byte compressed hiding pad commitment `cm(t_p)`.
+    /// Run salt and compressed hiding pad commitment `cm(t_p)`.
     pub pad_commitment: AkitaZkPadCommitment<F>,
     /// Masked polynomial evaluation claims `m_hat = evals + p[0..num_polys]`.
     pub masked_evals: Vec<E>,

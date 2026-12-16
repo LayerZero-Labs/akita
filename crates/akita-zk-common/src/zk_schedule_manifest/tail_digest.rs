@@ -19,7 +19,7 @@ pub fn compute_zk_tail_digest(
     required_stream_len: usize,
     matrix_mode: crate::TailMatrixMode,
 ) -> [u8; 32] {
-    let mut bytes = b"akita/zk-schedule-tail/v3".to_vec();
+    let mut bytes = b"akita/zk-schedule-tail/v4".to_vec();
     push_sizes(
         &mut bytes,
         [
@@ -29,22 +29,14 @@ pub fn compute_zk_tail_digest(
             plan.rank_p,
             plan.residual_blinding_cols,
             plan.pad_blinding_cols,
-            plan.n_priv,
-            plan.n_pub,
             plan.n_z,
         ],
     );
-    bytes.extend(plan.gaussian_sigma.to_bits().to_le_bytes());
-    for size in [
-        plan.h_priv_bound,
-        plan.h_pub_bound,
-        plan.h_z_bound,
-        plan.collision_l2_sq,
-    ] {
-        bytes.extend(size.to_le_bytes());
-    }
+    bytes.extend(plan.sigma.to_le_bytes());
+    bytes.extend(plan.z_l2_sq_bound.to_le_bytes());
+    bytes.extend(plan.collision_l2_sq.to_le_bytes());
     push_sis_key(&mut bytes, plan.sis_l2_key);
-    bytes.extend(plan.l_box_cap.to_le_bytes());
+    bytes.extend(plan.z_linf_bound.to_le_bytes());
     push_projection(&mut bytes, plan.projection);
 
     push_sizes(
@@ -63,14 +55,10 @@ pub fn compute_zk_tail_digest(
         ],
     );
 
-    for value in [sigma.sigma, sigma.alpha, sigma.tau_rej] {
-        bytes.extend(value.to_bits().to_le_bytes());
-    }
-    for bound in [sigma.h_priv, sigma.h_pub, sigma.h_z] {
-        bytes.extend(bound.to_le_bytes());
-    }
-    bytes.extend(sigma.l_box.to_le_bytes());
-    push_sizes(&mut bytes, [sigma.max_attempts, sigma.n_priv, sigma.n_pub]);
+    bytes.extend(sigma.sigma.to_le_bytes());
+    bytes.extend(sigma.z_l2_sq_bound.to_le_bytes());
+    bytes.extend(sigma.z_linf_bound.to_le_bytes());
+    push_sizes(&mut bytes, [sigma.max_attempts, sigma.n_z]);
     push_projection(&mut bytes, sigma.projection_plan);
     bytes.push(u8::from(sigma.sis_l2_key.is_some()));
     if let Some(key) = sigma.sis_l2_key {
@@ -86,7 +74,6 @@ pub fn compute_zk_tail_digest(
             required_stream_len,
         ],
     );
-    // Direct tails retain their v3 digest byte for byte.
     if let crate::TailMatrixMode::Offload {
         selection,
         prefix_len,

@@ -1,4 +1,6 @@
-use super::{combine_aux_sums_with_tau, quadratic_at_0123, FusedSumcheckInstance};
+use super::{
+    combine_aux_sums_with_tau, quadratic_at_0123, quadratic_from_leading, FusedSumcheckInstance,
+};
 use crate::secret::{field_from_i64_ct, mask_field, SmallSignedDot};
 use crate::sumcheck::SLAB_PAIRS;
 use akita_algebra::tensor_eq_table;
@@ -63,48 +65,54 @@ pub(super) fn eval_round_zero<F: jolt_field::Unreduced + 'static, const BINARY: 
     let z_sums = serial_z();
 
     let split_eq_aux = tensor_eq_table(&instance.tau_aux[1..])?;
+    let inner = split_eq_aux.e_in();
+    let group_len = 2 * inner.len();
     let eval_aux_slab = |(slab, values): (usize, &[i8])| {
         let mut linear = [F::zero(); 3];
         let mut binary = [F::zero(); 3];
         for (local, pair) in values.chunks(2).enumerate() {
-            let p = slab * SLAB_PAIRS + local;
+            let p = slab * inner.len() + local;
             let a0 = i64::from(pair[0]);
             let a1 = i64::from(pair.get(1).copied().unwrap_or(0));
-            let a2 = 2 * a1 - a0;
             let l0 = eval_aaux(2 * p);
             let l1 = eval_aaux(2 * p + 1);
-            let l2 = l1 + l1 - l0;
-            let eq = split_eq_aux.evaluate_index(p);
+            let dl = l1 - l0;
+            let eq = inner[local];
             if BINARY {
                 let bit0 = (a0 & 1) as u64;
                 let bit1 = (a1 & 1) as u64;
                 linear[0] -= mask_field(l0, bit0);
                 linear[1] -= mask_field(l1, bit1);
-                let high = mask_field(l2, bit1);
-                linear[2] += mask_field(l2, bit0) - (high + high);
+                linear[2] += mask_field(dl, bit0) - mask_field(dl, bit1);
                 binary[2] += mask_field(eq, bit0 ^ bit1);
             } else {
-                for (slot, (a, l)) in linear.iter_mut().zip([(a0, l0), (a1, l1), (a2, l2)]) {
+                let delta = a1 - a0;
+                for (slot, (a, l)) in linear.iter_mut().zip([(a0, l0), (a1, l1), (delta, dl)]) {
                     *slot = field_from_i64_ct::<F>(a).mul_add(l, *slot);
                 }
-                for (slot, a) in binary.iter_mut().zip([a0, a1, a2]) {
-                    *slot = F::from_u64((a * (a + 1)) as u64).mul_add(eq, *slot);
+                for (slot, q) in
+                    binary
+                        .iter_mut()
+                        .zip([a0 * (a0 + 1), a1 * (a1 + 1), delta * delta])
+                {
+                    *slot = F::from_u64(q as u64).mul_add(eq, *slot);
                 }
             }
         }
-        (linear, binary)
+        let outer = split_eq_aux.e_out()[slab];
+        (linear, binary.map(|x| outer * x))
     };
     let zero = || ([F::zero(); 3], [F::zero(); 3]);
     let merge = |(lin, bin), (other_lin, other_bin)| (add_z(lin, other_lin), add_z(bin, other_bin));
     let serial_aux = || {
-        aux.chunks(chunk_len)
+        aux.chunks(group_len)
             .enumerate()
             .map(eval_aux_slab)
             .fold(zero(), merge)
     };
     #[cfg(feature = "parallel")]
     let (lin, bin) = if aux.len() > chunk_len {
-        aux.par_chunks(chunk_len)
+        aux.par_chunks(group_len)
             .enumerate()
             .map(eval_aux_slab)
             .reduce(zero, merge)
@@ -118,10 +126,10 @@ pub(super) fn eval_round_zero<F: jolt_field::Unreduced + 'static, const BINARY: 
         let twice = bin[2] + bin[2];
         [F::zero(), F::zero(), twice, twice + twice + twice]
     } else {
-        quadratic_at_0123(bin)
+        quadratic_from_leading(bin)
     };
     let aux_sums = combine_aux_sums_with_tau(
-        quadratic_at_0123(lin),
+        quadratic_from_leading(lin),
         binary.map(|v| v * instance.zeta),
         instance.tau_aux[0],
     );
