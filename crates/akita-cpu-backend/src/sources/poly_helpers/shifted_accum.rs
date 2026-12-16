@@ -118,15 +118,31 @@ impl ShiftedChallenge {
     }
 }
 
-/// The root's 31 signed unit shifts. One list addresses all eight strips of
-/// the extended degree-512 plane. The sum of any subset fits a signed byte.
+/// The root's 31 signed unit shifts. One list addresses all 64-byte strips
+/// of the extended plane of the degree it was built for, 512 or 1024. With
+/// digits of magnitude at most [`BYTE_FOLD_DIGIT_BOUND`] the sum of any subset
+/// fits a signed byte.
 #[cfg(target_arch = "aarch64")]
-struct ByteFold31([u16; 31]);
+struct ByteFold31 {
+    offsets: [u16; 31],
+    /// The ring degree the offsets address. Every offset is in
+    /// `1..=2 * degree`.
+    degree: usize,
+}
+
+/// The largest digit magnitude the byte fold serves: 31 terms of magnitude
+/// four sum to at most 124.
+#[cfg(target_arch = "aarch64")]
+const BYTE_FOLD_DIGIT_BOUND: u64 = 4;
 
 #[cfg(target_arch = "aarch64")]
 impl ByteFold31 {
     fn new<const D: usize>(challenge: &SparseChallenge, bound: u64) -> Option<Self> {
-        if D != 512 || bound > 4 || challenge.positions.len() != 31 || challenge.coeffs.len() != 31
+        if !matches!(D, 512 | 1024)
+            || bound > BYTE_FOLD_DIGIT_BOUND
+            || challenge.positions.len() != 31
+            || challenge.coeffs.len() != 31
+            || !std::arch::is_aarch64_feature_detected!("neon")
         {
             return None;
         }
@@ -136,38 +152,58 @@ impl ByteFold31 {
             .zip(&challenge.positions)
             .zip(&challenge.coeffs)
         {
-            if pos >= 512 || !matches!(sign, -1 | 1) {
+            if pos as usize >= D || !matches!(sign, -1 | 1) {
                 return None;
             }
-            *offset = (512 - pos + if sign < 0 { 512 } else { 0 }) as u16;
+            *offset = (D - pos as usize + if sign < 0 { D } else { 0 }) as u16;
         }
-        Some(Self(offsets))
+        Some(Self { offsets, degree: D })
     }
 
+    /// Add the fold of the extended plane `extended` to `acc`.
+    ///
+    /// # Panics
+    ///
+    /// Panics, before any load, unless `acc` holds the degree this list was
+    /// built for and `extended` holds at least three times as many bytes.
     #[inline]
     fn accumulate(&self, extended: &[i8], acc: &mut [i16]) {
+        assert_eq!(
+            acc.len(),
+            self.degree,
+            "byte fold used at another ring degree"
+        );
+        assert!(extended.len() >= 3 * self.degree);
+        // SAFETY: `new` detected NEON. `acc` has `degree` lanes and `extended`
+        // at least `3 * degree` bytes, both checked above.
+        unsafe { self.accumulate_neon(extended, acc) }
+    }
+
+    /// # Safety
+    ///
+    /// The CPU must have NEON, `acc.len()` must be `self.degree`, and
+    /// `extended` must hold at least `3 * self.degree` bytes.
+    #[target_feature(enable = "neon")]
+    unsafe fn accumulate_neon(&self, extended: &[i8], acc: &mut [i16]) {
         use std::arch::aarch64::*;
 
-        assert!(extended.len() >= 3 * 512);
-        assert_eq!(acc.len(), 512);
         for (strip, output) in acc.chunks_exact_mut(64).enumerate() {
-            // SAFETY: base AArch64 includes NEON. Every offset is in 1..=1024,
-            // and strip * 64 + 64 <= 512. The four loads stay in the extended
-            // plane. Each pair of eight-lane updates fits this output strip.
-            unsafe {
-                let mut sums = [vdupq_n_s8(0); 4];
-                for &offset in &self.0 {
-                    let src = extended.as_ptr().add(usize::from(offset) + strip * 64);
-                    for (i, sum) in sums.iter_mut().enumerate() {
-                        *sum = vaddq_s8(*sum, vld1q_s8(src.add(i * 16)));
-                    }
+            // Every offset is in 1..=2 * degree and strip * 64 + 64 <= degree,
+            // so the four loads end at or before 3 * degree, inside the
+            // extended plane. Each pair of eight-lane updates fits this
+            // output strip.
+            let mut sums = [vdupq_n_s8(0); 4];
+            for &offset in &self.offsets {
+                let src = extended.as_ptr().add(usize::from(offset) + strip * 64);
+                for (i, sum) in sums.iter_mut().enumerate() {
+                    *sum = vaddq_s8(*sum, vld1q_s8(src.add(i * 16)));
                 }
-                for (i, sum) in sums.into_iter().enumerate() {
-                    let lo = output.as_mut_ptr().add(i * 16);
-                    let hi = lo.add(8);
-                    vst1q_s16(lo, vaddw_s8(vld1q_s16(lo), vget_low_s8(sum)));
-                    vst1q_s16(hi, vaddw_high_s8(vld1q_s16(hi), sum));
-                }
+            }
+            for (i, sum) in sums.into_iter().enumerate() {
+                let lo = output.as_mut_ptr().add(i * 16);
+                let hi = lo.add(8);
+                vst1q_s16(lo, vaddw_s8(vld1q_s16(lo), vget_low_s8(sum)));
+                vst1q_s16(hi, vaddw_high_s8(vld1q_s16(hi), sum));
             }
         }
     }
@@ -418,6 +454,18 @@ pub(crate) fn shifted_mul_acc_fused_i8<const D: usize>(
             if !fits {
                 return false;
             }
+        }
+        // Negated bits are 0 or 1, and a raw plane that fits lies in
+        // `[-half, half)`, so with `half` at most the byte fold's digit bound
+        // every digit is one it serves.
+        #[cfg(target_arch = "aarch64")]
+        if let Some(kernel) = challenge
+            .byte_fold
+            .as_ref()
+            .filter(|_| half.unsigned_abs() <= BYTE_FOLD_DIGIT_BOUND)
+        {
+            kernel.accumulate(&scratch.i8_plane, acc);
+            return true;
         }
         assert_eq!(
             challenge.words.len(),
