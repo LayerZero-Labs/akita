@@ -101,7 +101,7 @@ pub enum SigmaSamplerMode {
 }
 
 impl SigmaSamplerMode {
-    /// Whether this is the default `Rej1` mode (serde skip predicate).
+    /// Whether this is the default `Rej1` mode.
     #[must_use]
     pub const fn is_rej1(&self) -> bool {
         matches!(self, Self::Rej1)
@@ -141,37 +141,67 @@ impl SigmaSamplerMode {
 /// Every constructor and `serde::Deserialize` path validates all fields, so an
 /// invalid configuration cannot be instantiated or deserialized.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
-#[serde(try_from = "AkitaZkConfigEncoding")]
+#[serde(into = "AkitaZkConfigEncoding", try_from = "AkitaZkConfigEncoding")]
 pub struct AkitaZkConfig {
     cut_level: u32,
     response_digits: u32,
     rej1_alpha: u32,
     residual_ring_dimension: usize,
-    #[serde(default, skip_serializing_if = "SigmaSamplerMode::is_rej1")]
     sampler_mode: SigmaSamplerMode,
 }
 
-#[derive(serde::Deserialize)]
+/// Bit position of the sampler mode tag inside the serialized `rej1_alpha` word.
+const ENCODED_SAMPLER_MODE_SHIFT: u32 = 24;
+/// Mask of the acceptance parameter inside the serialized `rej1_alpha` word.
+const ENCODED_REJ1_ALPHA_MASK: u32 = (1 << ENCODED_SAMPLER_MODE_SHIFT) - 1;
+// The acceptance parameter never reaches the tag byte.
+const _: () = assert!(MAX_REJ1_ALPHA <= ENCODED_REJ1_ALPHA_MASK);
+
+/// Serialized form of [`AkitaZkConfig`], used in both directions.
+///
+/// It has exactly four fields in every sampler mode, so codecs that are not
+/// self-describing (the binary verifier catalog view) read back what they wrote.
+/// The serialized `rej1_alpha` word carries the acceptance parameter in its low
+/// 24 bits and the [`SigmaSamplerMode`] tag in its high byte. `Rej1` has tag 0,
+/// so a default-mode configuration serializes to the same bytes as before the
+/// sampler mode existed. An unknown tag is rejected on decode.
+#[derive(serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct AkitaZkConfigEncoding {
     cut_level: u32,
     response_digits: u32,
     rej1_alpha: u32,
     residual_ring_dimension: usize,
-    #[serde(default)]
-    sampler_mode: SigmaSamplerMode,
+}
+
+impl From<AkitaZkConfig> for AkitaZkConfigEncoding {
+    fn from(cfg: AkitaZkConfig) -> Self {
+        Self {
+            cut_level: cfg.cut_level,
+            response_digits: cfg.response_digits,
+            rej1_alpha: cfg.rej1_alpha
+                | (u32::from(cfg.sampler_mode.tag()) << ENCODED_SAMPLER_MODE_SHIFT),
+            residual_ring_dimension: cfg.residual_ring_dimension,
+        }
+    }
 }
 
 impl TryFrom<AkitaZkConfigEncoding> for AkitaZkConfig {
     type Error = AkitaError;
 
     fn try_from(raw: AkitaZkConfigEncoding) -> Result<Self, Self::Error> {
+        let [tag, ..] = raw.rej1_alpha.to_be_bytes();
+        let sampler_mode = SigmaSamplerMode::from_tag(tag).ok_or_else(|| {
+            AkitaError::InvalidSetup(format!(
+                "Akita ZK encoded rej1_alpha word carries unknown sampler mode tag {tag}"
+            ))
+        })?;
         Self::new_with_sampler(
             raw.cut_level,
             raw.response_digits,
-            raw.rej1_alpha,
+            raw.rej1_alpha & ENCODED_REJ1_ALPHA_MASK,
             raw.residual_ring_dimension,
-            raw.sampler_mode,
+            sampler_mode,
         )
     }
 }
@@ -648,6 +678,51 @@ mod tests {
         assert!(cut3.allows_setup_prefix_at(5));
     }
 
+    /// The four serialized fields of the configuration before the sampler mode existed.
+    #[derive(serde::Serialize)]
+    struct FourFieldEncoding {
+        cut_level: u32,
+        response_digits: u32,
+        rej1_alpha: u32,
+        residual_ring_dimension: usize,
+    }
+
+    fn four_fields(rej1_alpha: u32) -> String {
+        serde_json::to_string(&FourFieldEncoding {
+            cut_level: 3,
+            response_digits: 7,
+            rej1_alpha,
+            residual_ring_dimension: 256,
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn default_mode_serializes_as_the_four_field_encoding() {
+        let cfg = AkitaZkConfig::new(3, 7, 32, 256).unwrap();
+        assert_eq!(serde_json::to_string(&cfg).unwrap(), four_fields(32));
+    }
+
+    #[test]
+    fn transport_mode_rides_in_the_high_byte_of_the_alpha_word() {
+        let cfg = AkitaZkConfig::new_with_sampler(3, 7, 32, 256, SigmaSamplerMode::TransportMod5)
+            .unwrap();
+        let json = serde_json::to_string(&cfg).unwrap();
+        assert_eq!(json, four_fields(32 | (1 << 24)));
+        let decoded: AkitaZkConfig = serde_json::from_str(&json).unwrap();
+        assert_eq!(decoded, cfg);
+        assert_eq!(decoded.rej1_alpha(), 32);
+        assert_eq!(decoded.sampler_mode(), SigmaSamplerMode::TransportMod5);
+    }
+
+    #[test]
+    fn unknown_mode_tag_and_extra_field_are_rejected() {
+        let unknown_tag = four_fields(32 | (2 << 24));
+        assert!(serde_json::from_str::<AkitaZkConfig>(&unknown_tag).is_err());
+        let extra_field = r#"{"cut_level":3,"response_digits":7,"rej1_alpha":32,"residual_ring_dimension":256,"sampler_mode":"TransportMod5"}"#;
+        assert!(serde_json::from_str::<AkitaZkConfig>(extra_field).is_err());
+    }
+
     #[test]
     fn sampler_mode_default_off_and_s1_certified_box_bounds() {
         let default_cfg = AkitaZkConfig::new(3, 7, 32, 256).unwrap();
@@ -656,7 +731,7 @@ mod tests {
             default_cfg.weak_opening_factor(),
             DEFAULT_WEAK_OPENING_FACTOR
         );
-        // Default JSON omits sampler_mode so existing configs stay byte-identical.
+        // Default JSON has no sampler_mode field so existing configs stay byte-identical.
         let json = serde_json::to_string(&default_cfg).unwrap();
         assert!(!json.contains("sampler_mode"));
         let decoded: AkitaZkConfig = serde_json::from_str(&json).unwrap();
@@ -665,9 +740,9 @@ mod tests {
         let transport_cfg =
             AkitaZkConfig::new_with_sampler(3, 7, 32, 256, SigmaSamplerMode::TransportMod5)
                 .unwrap();
-        // Transport JSON carries the mode and round-trips.
+        // Transport JSON carries the mode inside the alpha word, with no extra field, and round-trips.
         let json = serde_json::to_string(&transport_cfg).unwrap();
-        assert!(json.contains("sampler_mode"));
+        assert!(!json.contains("sampler_mode"));
         let decoded: AkitaZkConfig = serde_json::from_str(&json).unwrap();
         assert_eq!(decoded, transport_cfg);
         assert_eq!(transport_cfg.weak_opening_factor(), 3520);
