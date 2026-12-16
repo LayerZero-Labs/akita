@@ -16,7 +16,9 @@ pub enum PlannerCostModelId {
     NoncePayloadAndSetupEnvelopeV2,
 }
 
-/// Offline response-energy model used to admit selective L2 candidates.
+/// Offline response-energy model used to admit selective L2 candidates. The
+/// value also decides whether a source moment may lower the fold digit count
+/// of a recursive level on the Linf route.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SelectiveL2ResponseModelId {
     /// Do not derive modeled L2 caps.
@@ -24,6 +26,30 @@ pub enum SelectiveL2ResponseModelId {
     /// Typed Z/E/T/R/compression moment propagation with extension tensor
     /// packing and a Markov-backed grinding cap.
     TypedProtocolMomentsV1,
+    /// `TypedProtocolMomentsV1` with one use of the source moment removed: on
+    /// the Linf route, the source group of a recursive level takes the fold
+    /// digit count of the universal fold policy
+    /// (`BalancedSignedDigitFoldPolicy::universal`) and never a lower count
+    /// from the source moment.
+    ///
+    /// Source moments are still propagated, and they still size the
+    /// following. The Euclidean inner matrix of every selective L2 candidate
+    /// is derived from the energy cap of the moment and from a fold digit
+    /// count that the moment may lower. The Linf cap of a direct terminal
+    /// response is the smaller of the cap of the moment, when it gives one,
+    /// and the certified cap, and a terminal L2 inner matrix is derived from
+    /// the energy cap of the moment. A schedule planned under this value
+    /// therefore still depends on the moment model. A setup-prefix group
+    /// keeps the cap of its own uniform-field moment and the root is sized
+    /// without a modeled cap, both independently of this value.
+    ///
+    /// The set of selective L2 candidates can differ from that under
+    /// `TypedProtocolMomentsV1`. The candidates are seeded by the splits of
+    /// the Linf candidates of the search, which here have the universal
+    /// count, and an unguided search keeps one only when its inner rank is
+    /// below that of the Linf core sized with the moment, which here need not
+    /// be an offered Linf candidate.
+    TypedProtocolMomentsUniversalLinfFoldDigitsV1,
 }
 
 impl SelectiveL2ResponseModelId {
@@ -32,6 +58,7 @@ impl SelectiveL2ResponseModelId {
         match self {
             Self::Disabled => 0,
             Self::TypedProtocolMomentsV1 => 1,
+            Self::TypedProtocolMomentsUniversalLinfFoldDigitsV1 => 2,
         }
     }
 
@@ -40,6 +67,30 @@ impl SelectiveL2ResponseModelId {
         match self {
             Self::Disabled => "Disabled",
             Self::TypedProtocolMomentsV1 => "TypedProtocolMomentsV1",
+            Self::TypedProtocolMomentsUniversalLinfFoldDigitsV1 => {
+                "TypedProtocolMomentsUniversalLinfFoldDigitsV1"
+            }
+        }
+    }
+
+    /// Whether source moments are propagated and selective L2 candidates
+    /// are derived from them.
+    pub(crate) const fn propagates_source_moments(self) -> bool {
+        match self {
+            Self::Disabled => false,
+            Self::TypedProtocolMomentsV1 => true,
+            Self::TypedProtocolMomentsUniversalLinfFoldDigitsV1 => true,
+        }
+    }
+
+    /// Whether a source moment may lower the fold digit count of the source
+    /// group of a recursive level on the Linf route below the count of the
+    /// universal fold policy.
+    pub(crate) const fn models_recursive_linf_fold_digits(self) -> bool {
+        match self {
+            Self::Disabled => false,
+            Self::TypedProtocolMomentsV1 => true,
+            Self::TypedProtocolMomentsUniversalLinfFoldDigitsV1 => false,
         }
     }
 }
@@ -242,7 +293,15 @@ impl PlannerPolicy {
 
     /// Whether this family opts into the typed suffix response model.
     pub fn selective_l2_response_model_enabled(&self) -> bool {
-        self.selective_l2_response_model == SelectiveL2ResponseModelId::TypedProtocolMomentsV1
+        self.selective_l2_response_model.propagates_source_moments()
+    }
+
+    /// Whether the typed response model may lower the fold digit count of
+    /// the source group of a recursive level on the Linf route. When false,
+    /// that count is the count of the universal fold policy.
+    pub fn models_recursive_linf_fold_digits(&self) -> bool {
+        self.selective_l2_response_model
+            .models_recursive_linf_fold_digits()
     }
 
     /// Validate extension-field geometry and return the challenge-field width.
@@ -964,6 +1023,57 @@ mod tests {
         assert!(RecursiveSetupSearchPolicy::RootAndFirstChildV1.admits_offloaded_edge_at(0));
         assert!(RecursiveSetupSearchPolicy::RootAndFirstChildV1.admits_offloaded_edge_at(1));
         assert!(!RecursiveSetupSearchPolicy::RootAndFirstChildV1.admits_offloaded_edge_at(2));
+    }
+
+    #[test]
+    fn response_model_identities_have_distinct_tags_and_stable_semantics() {
+        let disabled = SelectiveL2ResponseModelId::Disabled;
+        let typed = SelectiveL2ResponseModelId::TypedProtocolMomentsV1;
+        let universal_digits =
+            SelectiveL2ResponseModelId::TypedProtocolMomentsUniversalLinfFoldDigitsV1;
+        assert_eq!(disabled.tag(), 0);
+        assert_eq!(typed.tag(), 1);
+        assert_eq!(universal_digits.tag(), 2);
+        assert_ne!(universal_digits.name(), typed.name());
+        assert_ne!(universal_digits.name(), disabled.name());
+
+        assert!(!disabled.propagates_source_moments());
+        assert!(typed.propagates_source_moments());
+        assert!(universal_digits.propagates_source_moments());
+        assert!(!disabled.models_recursive_linf_fold_digits());
+        assert!(typed.models_recursive_linf_fold_digits());
+        assert!(!universal_digits.models_recursive_linf_fold_digits());
+
+        for (model, enabled, models_fold_digits) in [
+            (disabled, false, false),
+            (typed, true, true),
+            (universal_digits, true, false),
+        ] {
+            let policy = PlannerPolicy {
+                selective_l2_response_model: model,
+                ..adaptive_policy()
+            };
+            assert_eq!(policy.selective_l2_response_model_enabled(), enabled);
+            assert_eq!(
+                policy.models_recursive_linf_fold_digits(),
+                models_fold_digits
+            );
+        }
+    }
+
+    #[test]
+    fn universal_linf_fold_digit_model_requires_current_l2_table_identity() {
+        let mut policy = PlannerPolicy {
+            selective_l2_response_model:
+                SelectiveL2ResponseModelId::TypedProtocolMomentsUniversalLinfFoldDigitsV1,
+            ..adaptive_policy()
+        };
+        validate_policy(&policy).expect("current L2 table identity");
+        policy.sis_l2_table_digest = akita_params::SisL2TableDigest([0; 32]);
+        let error = validate_policy(&policy).expect_err("stale L2 table identity");
+        assert!(error
+            .to_string()
+            .contains("selective L2 planning requires the current audited Euclidean table"));
     }
 
     #[test]

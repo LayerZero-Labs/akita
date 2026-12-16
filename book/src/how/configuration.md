@@ -259,12 +259,23 @@ fp32, fp64, and fp128 dense and one-hot family enables it. This includes each
 generated multi-chunk and recursive companion.
 
 The planner always retains the universal L infinity candidate. When typed
-moments are available, it also evaluates the modeled L infinity depth. From
+moments are available and the response model admits it, it also evaluates the
+modeled L infinity depth. From
 level 3 onward, an enabled family evaluates the same canonical block split with
 an L2 A matrix for response bases 8 and above. The planner keeps an eligible L2
 alternative only when it lowers the A rank. Basis 8 uses the same fused norm and
 range-image leaf as larger bases, with its class-indexed source prepared lazily
 because it has no product-stage prefix.
+
+A config selects the response model through
+`CommitmentConfig::selective_l2_response_model`. The default is
+`TypedProtocolMomentsV1`. Under
+`TypedProtocolMomentsUniversalLinfFoldDigitsV1` the planner does not evaluate
+the modeled L infinity depth for the source group of a recursive level and
+keeps the universal depth there. Selective L2 candidates and the cap of the
+terminal response still depend on typed moments under that model, so a
+schedule planned under it is not independent of the typed model. The response
+model is part of the catalog identity.
 
 The planner estimates the squared norm of the actual recursive witness. It
 applies the following rules.
