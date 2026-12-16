@@ -819,12 +819,12 @@ mod tests {
         walks.push(&compact, &rows, &columns).unwrap();
         assert_eq!(walks.evaluate().unwrap(), expected);
 
-        // jolt-field 0.1.0 (1976ced), src/solinas/unreduced.rs:172-180,565-566,616.
-        // Ext2<Fp64> uses FpExt2Fp64ProductAccum with room for more than $2^{62}$ terms.
-        // Exercise the actual compact loop on one ring, first at $\alpha=-1-u$, $u^2=2$.
+        // The unreduced product accumulator of the quadratic extension of the
+        // 64-bit field has room for more than 2^62 terms. Exercise the actual
+        // compact loop on one ring, first at alpha = -1 - u with u^2 = 2.
         let key = SmallModulusMatrixKey::new(key.prime, 1024, 1, 1);
         let single = SmallModulusMatrix::<Base>::derive_centered_only(&seed(), key).unwrap();
-        let words = [-4_202_496; 1024]; // $-(q-1)/2$
+        let words = [-4_202_496; 1024]; // -(q - 1) / 2
         let unit = [Challenge::one()];
         let large = Challenge::new(-Base::one(), -Base::one());
         let mut walk = SmallModulusWalks::new(large);
@@ -832,7 +832,7 @@ mod tests {
         walk.walks[0].flat = Entries::Centered(&words);
 
         // Exact integer reference, independent of field arithmetic. Keep each 138-bit
-        // sum as two u128 limbs. Reduce once using $2^{128} \equiv 59^2 \pmod p$.
+        // sum as two u128 limbs. Reduce once using 2^128 = 59^2 (mod p).
         const P: u128 = (1u128 << 64) - 59;
         for maximal in [false, true] {
             // A geometric sequence starts at one. Stress both coordinates further
