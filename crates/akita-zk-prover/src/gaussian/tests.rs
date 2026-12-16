@@ -8,7 +8,10 @@ const ONE_Q64: u128 = 1 << 64;
 #[test]
 fn cdt_matches_scalar_at_all_thresholds() {
     use super::cdt::CdtKernel;
-    let kernel = CdtKernel::detect();
+    let kernels = [CdtKernel::Scalar, CdtKernel::detect()].into_iter();
+    #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+    let kernels =
+        kernels.chain(std::arch::is_x86_feature_detected!("avx2").then_some(CdtKernel::Avx2));
     let mut rng = ChaCha20Rng::from_seed([0xcdu8; 32]);
     assert_eq!(PROPOSALS.len(), ROWS.len());
     for (&(_, table), &rows) in PROPOSALS.iter().zip(ROWS) {
@@ -38,7 +41,7 @@ fn cdt_matches_scalar_at_all_thresholds() {
             check(core::array::from_fn(|_| rng.next_u64()));
         }
         let mut out = vec![u32::MAX; coins.len()];
-        for implementation in [CdtKernel::Scalar, kernel] {
+        for implementation in kernels.clone() {
             out.fill(u32::MAX);
             implementation.sample_many(table, &coins, &mut out);
             assert_eq!(out, magnitudes);
