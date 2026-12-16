@@ -713,3 +713,55 @@ fn bit_transforms_at_digit_bound_one_match_the_definition_on_every_plan() {
     assert_bit_transforms_match_definition::<i32, 128>(8_404_993);
     assert_bit_transforms_match_definition::<i32, 512>(8_404_993);
 }
+
+fn one_column_dot_fixture<W: PrimeWidth>(
+    raw_prime: W,
+) -> (
+    CrtNttParamSet<W, 1, 64>,
+    DigitMontLut<W, 1>,
+    CyclotomicCrtNtt<W, 1, 64>,
+) {
+    let params = CrtNttParamSet::<W, 1, 64>::new([NttPrime::compute(raw_prime)]);
+    let lut = DigitMontLut::<W, 1>::new_with_digit_bound(&params, 4);
+    let zero = CyclotomicCrtNtt {
+        limbs: [[MontCoeff::from_raw(W::default()); 64]; 1],
+    };
+    (params, lut, zero)
+}
+
+#[test]
+#[should_panic(expected = "lazy pointwise dot requires an i32 batched parameter set")]
+fn batched_digit_dot_refuses_a_sixteen_bit_parameter_set() {
+    let (params, lut, zero) = one_column_dot_fixture::<i16>(12_289);
+    let matrix_row = [zero.clone()];
+    let mut accs = [zero];
+    let mut scratch = [[MontCoeff::from_raw(0_i16); 64]; 1];
+    CyclotomicCrtNtt::add_assign_col_pointwise_dot_i8_multi_with_lut_slice(
+        &mut accs,
+        &[&matrix_row[..]],
+        0,
+        &[[0_i8; 64]],
+        &params,
+        &lut,
+        &mut scratch,
+    );
+}
+
+#[test]
+#[should_panic(expected = "lazy pointwise dot requires an i32 batched parameter set")]
+fn batched_bit_dot_refuses_a_scalar_plan() {
+    let (mut params, lut, zero) = one_column_dot_fixture::<i32>(12_289);
+    params.kernel_plan = NttKernelPlan::SCALAR;
+    let matrix_row = [zero.clone()];
+    let mut accs = [zero];
+    let mut scratch = [[MontCoeff::from_raw(0_i32); 64]; 1];
+    CyclotomicCrtNtt::add_assign_col_pointwise_dot_bits_multi_with_lut_slice(
+        &mut accs,
+        &[&matrix_row[..]],
+        0,
+        &[[0_i8; 64]],
+        &params,
+        &lut,
+        &mut scratch,
+    );
+}

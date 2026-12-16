@@ -466,8 +466,20 @@ impl<W: PrimeWidth, const K: usize, const D: usize> CyclotomicCrtNtt<W, K, D> {
 
     /// Accumulate `count = rhs_ntt.len()` already-transformed NTT limbs for CRT
     /// limb `k` against every row of `ntt_mat` into `accs`.
+    ///
+    /// Private to the two batched entries above. The SIMD arms read every
+    /// limb as `D` 32-bit residues, pass `count` beside pointer tables of
+    /// [`I32_SMALL_PRIME_LAZY_DOT_BATCH`] entries and trust the prepared plan
+    /// for the instruction set, so the conditions are asserted here, at the
+    /// unsafe boundary, as well as in the callers.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `accs.len() != ntt_mat.len()`, if the parameter set does not
+    /// select the lazy `i32` dot kernel, or if `rhs_ntt` is empty or exceeds
+    /// [`CrtNttParamSet::small_prime_pointwise_dot_batch_size`].
     #[inline]
-    pub fn accumulate_prepared_limb_dot_rows(
+    fn accumulate_prepared_limb_dot_rows(
         accs: &mut [Self],
         ntt_mat: &[&[Self]],
         column_start: usize,
@@ -475,6 +487,15 @@ impl<W: PrimeWidth, const K: usize, const D: usize> CyclotomicCrtNtt<W, K, D> {
         rhs_ntt: &[[MontCoeff<W>; D]],
         params: &CrtNttParamSet<W, K, D>,
     ) {
+        assert_eq!(accs.len(), ntt_mat.len());
+        assert!(
+            params.uses_lazy_i32_dot(),
+            "lazy pointwise dot requires an i32 batched parameter set"
+        );
+        assert!(
+            !rhs_ntt.is_empty() && rhs_ntt.len() <= params.small_prime_pointwise_dot_batch_size(),
+            "lazy pointwise dot batch must fit the selected kernel"
+        );
         let count = rhs_ntt.len();
         let prime = params.primes[k];
         #[cfg(target_arch = "aarch64")]
