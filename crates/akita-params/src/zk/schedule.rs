@@ -158,7 +158,9 @@ impl ZkOpeningSchedule {
     ///   columns (`r_res`) and no D randomness, takes `w_k` in one inner digit
     ///   plane whose alphabet covers the cut level's outgoing witness alphabet
     ///   (`witness_log_basis`) on the ℓ∞ route, and both `A_res` and `[B_a | B′_a]`
-    ///   meet `config.residual_sigma_binding_min_rank(...)` (at least rank 2);
+    ///   meet `config.residual_sigma_binding_min_rank(...)` (at least rank 2), a
+    ///   planning floor: the Σ response is bound by the ℓ₂ check of
+    ///   `AkitaZkSetup::new`, not by this rank;
     /// - every group of every later level carries no randomness.
     ///
     /// # Errors
@@ -400,7 +402,18 @@ fn validate_single_plane_predecessor_alphabet(
 }
 
 /// Check that `A_res` and `[B_a | B′_a]` of the residual commitment `own` use
-/// the ℓ∞ route and meet the certified Module-SIS Σ-binding rank for `config`.
+/// the ℓ∞ route and meet the schedule's rank floor for `config`
+/// ([`AkitaZkConfig::residual_sigma_binding_min_rank`]).
+///
+/// This is a planning floor, not the binding certificate of the Σ response.
+/// Outside `Q64Offset59` the floor is read from the digit table, whose
+/// collision radius `4 * Γ_Δ * B(D)` presumes a response of `D` balanced
+/// digits. The verifier does not check that digit range; it checks the exact
+/// Euclidean bound `‖z‖₂² <= H_z`. Binding against that bound is certified in
+/// `AkitaZkSetup::new`, which checks the pad, `A_res` and `[B_a | B′_a]` ranks
+/// on the ℓ₂ table at `DEFAULT_WEAK_OPENING_FACTOR² * H_z`. The floor is kept
+/// because the planner sizes the residual ranks with it, so the packaged
+/// schedules depend on its value.
 fn residual_binding(own: &GroupOpenPhaseParams, config: AkitaZkConfig) -> Result<(), String> {
     let inner = &own.profile.inner.matrix;
     if !matches!(inner.security_route(), InnerCommitSecurityRoute::Linf(_)) {

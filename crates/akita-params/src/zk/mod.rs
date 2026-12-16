@@ -223,10 +223,19 @@ impl AkitaZkConfig {
         sigma_binding_min_rank_for_digits(profile, d, width, self.response_digits)
     }
 
-    /// Minimum certified Module-SIS rank for a residual Σ-binding commitment
+    /// Minimum Module-SIS rank the schedule requires of a residual commitment
     /// matrix (`A_res` or `[B_a | B′_a]`), floored at
     /// [`MIN_RESIDUAL_SIGMA_BINDING_RANK`] (`2`) so `d = 512` keeps Module-SIS
     /// rank `>= 2` instead of collapsing to rank-1 Ring-SIS on narrow widths.
+    ///
+    /// On `Q64Offset59` this is the ℓ₂-table rank at
+    /// `DEFAULT_WEAK_OPENING_FACTOR² * (q - 1)`, which covers every admitted
+    /// plan there. On every other profile it is the digit-table rank
+    /// ([`Self::sigma_binding_min_rank`]), whose radius `4 * Γ_Δ * B(D)` presumes
+    /// a `D`-digit response. No verifier check enforces that digit range (the
+    /// verifier checks `‖z‖₂² <= H_z`), so there this value is a planning floor:
+    /// the planner sizes the residual ranks with it, and the binding certificate
+    /// is the ℓ₂ check of `AkitaZkSetup::new` against the plan's `H_z`.
     #[must_use]
     pub fn residual_sigma_binding_min_rank(
         &self,
