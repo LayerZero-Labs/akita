@@ -178,6 +178,21 @@ impl<E: Field> SetupContributionPlan<E> {
                         .cloned()
                         .collect::<Vec<_>>()
                         .into();
+                    let small_modulus = {
+                        let key = group_params.profile.small_modulus_matrix_key();
+                        if let Some(key) = key {
+                            if key.rows != n_a
+                                || key.ring_dimension != role_dims.d_a()
+                                || key.cols < z_cols
+                            {
+                                return Err(AkitaError::InvalidSetup(
+                                    "small-modulus matrix key disagrees with the group's A shape"
+                                        .into(),
+                                ));
+                            }
+                        }
+                        key
+                    };
                     drop(geometry_span);
                     let fold_gadget_storage;
                     let group_fold_gadget = if let Some(fold_gadget) = fold_gadget {
@@ -235,6 +250,7 @@ impl<E: Field> SetupContributionPlan<E> {
                         num_physical_units,
                         d_tensors: Vec::new(),
                         a_tensors: Vec::new(),
+                        small_modulus,
                     })
                 },
             )

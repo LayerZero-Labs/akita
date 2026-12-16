@@ -446,6 +446,27 @@ pub struct SetupContributionGroupPlan<E: Field> {
     pub(crate) num_physical_units: usize,
     pub(crate) d_tensors: Vec<EqPairTensorFamily<E>>,
     pub(crate) a_tensors: Vec<EqPairTensorFamily<E>>,
+    /// Key of this group's own inner matrix when its inner commitment is
+    /// taken modulo a small prime. The group's A rows are then rows of that
+    /// matrix and not of the shared matrix.
+    pub(crate) small_modulus: Option<akita_params::sis::SmallModulusMatrixKey>,
+}
+
+impl<E: Field> SetupContributionGroupPlan<E> {
+    /// Key of this group's own inner matrix, for a small-modulus group.
+    #[must_use]
+    pub const fn small_modulus(&self) -> Option<akita_params::sis::SmallModulusMatrixKey> {
+        self.small_modulus
+    }
+
+    /// Overwrites the small-modulus key, for tests that build a group by hand.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_small_modulus_for_test(
+        &mut self,
+        key: Option<akita_params::sis::SmallModulusMatrixKey>,
+    ) {
+        self.small_modulus = key;
+    }
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -491,6 +512,7 @@ impl<E: Field> SetupContributionGroupPlan<E> {
             num_physical_units: 0,
             d_tensors: Vec::new(),
             a_tensors: Vec::new(),
+            small_modulus: None,
         }
     }
 

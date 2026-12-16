@@ -136,6 +136,12 @@ mod sis_compression_tests;
 #[cfg(test)]
 mod params_tests;
 
+#[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+pub use proof::setup::PairedFieldPages;
+pub use proof::setup::{
+    derive_public_matrix_pages_into, setup_simd_batch_width, small_modulus_field_element,
+    SmallModulusMatrix,
+};
 pub use setup_contribution::{
     materialize_reduced_role_tensor_weights, prepare_reduced_role_coefficient_state,
     PreparedCoefficientFunctional, ReducedRoleCoefficientState, SetupIndexWeightMle,

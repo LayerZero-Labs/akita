@@ -109,7 +109,7 @@ pub fn verifier_schedule_fits_setup(
     layout: &OpeningClaimsLayout,
 ) -> Result<bool, AkitaError> {
     let required = verifier_setup_matrix_capacity_for_schedule(schedule, layout)?;
-    Ok(required.num_field_elements <= setup.shared_matrix.as_field_slice().len())
+    Ok(required.num_field_elements <= setup.shared_matrix_capacity())
 }
 
 // ---------------------------------------------------------------------------

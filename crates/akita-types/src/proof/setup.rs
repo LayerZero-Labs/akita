@@ -11,28 +11,67 @@ use jolt_field::solinas::parallel::*;
 use jolt_field::{CanonicalEncoding, Field};
 use rand_core::{CryptoRng, RngCore};
 use shake::digest::{ExtendableOutput, Update, XofReader};
-use shake::Shake256;
+use shake::{Shake128, Shake256};
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::sync::Arc;
 
+mod keccak_simd;
+#[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+pub use keccak_simd::paired::PairedFieldPages;
 mod range;
 pub use range::derive_public_matrix_range;
+mod small_modulus;
+pub use small_modulus::{small_modulus_field_element, SmallModulusMatrix};
 
 /// Versioned derivation algorithm for the public field stream.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PublicMatrixDerivation {
     /// Fixed 4096-field-element SHAKE256 pages with exact field sampling.
     Shake256PagedV1,
+    /// Fixed 4096-field-element SHAKE128 pages with exact field sampling.
+    Shake128PagedV1,
 }
 
 impl PublicMatrixDerivation {
+    fn field_domain(self) -> &'static [u8] {
+        match self {
+            Self::Shake256PagedV1 => b"akita/commitment/public-field-stream",
+            Self::Shake128PagedV1 => b"akita/commitment/public-field-stream/shake128",
+        }
+    }
+
+    fn field_tag(self) -> &'static [u8] {
+        match self {
+            Self::Shake256PagedV1 => b"shake256-paged-v1",
+            Self::Shake128PagedV1 => b"shake128-paged-v1",
+        }
+    }
+
+    pub(crate) fn residue_domain(self) -> &'static [u8] {
+        match self {
+            Self::Shake256PagedV1 => b"akita/commitment/small-modulus-residue-stream",
+            Self::Shake128PagedV1 => {
+                b"akita/commitment/small-modulus-residue-stream/wide-v1/shake128"
+            }
+        }
+    }
+
+    fn residue_tag(self) -> &'static [u8] {
+        match self {
+            Self::Shake256PagedV1 => b"shake256-paged-v2",
+            Self::Shake128PagedV1 => b"shake128-paged-v2",
+        }
+    }
+
+    pub(crate) fn wide(self) -> bool {
+        matches!(self, Self::Shake128PagedV1)
+    }
+
     /// Number of field elements in one independently derived page.
     #[must_use]
     pub const fn page_field_elements(self) -> usize {
-        match self {
-            Self::Shake256PagedV1 => 4096,
-        }
+        4096
     }
 }
 
@@ -46,7 +85,16 @@ pub struct AkitaSetupSeed {
 }
 
 impl AkitaSetupSeed {
-    /// Construct a v1 paged SHAKE256 public-matrix identity.
+    /// SHAKE128 field pages and wide rejection for small-prime matrices.
+    #[must_use]
+    pub const fn shake128_paged_v1(seed: [u8; 32]) -> Self {
+        Self {
+            derivation: PublicMatrixDerivation::Shake128PagedV1,
+            seed,
+        }
+    }
+
+    /// SHAKE256 field pages and masked rejection for small-prime matrices.
     #[must_use]
     pub const fn shake256_paged_v1(seed: [u8; 32]) -> Self {
         Self {
@@ -73,9 +121,6 @@ impl From<[u8; 32]> for AkitaSetupSeed {
 /// bounded by the caller-vouched bytes, so they do not apply it.
 pub const MAX_GENERIC_SETUP_DECODE_FIELD_ELEMENTS: usize = 1 << 26;
 
-const PUBLIC_MATRIX_DOMAIN: &[u8] = b"akita/commitment/public-field-stream";
-const PUBLIC_MATRIX_DERIVATION_TAG: &[u8] = b"shake256-paged-v1";
-
 /// Seed-only stage for deterministic setup expansion.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AkitaSetupDescriptor {
@@ -93,12 +138,33 @@ pub struct AkitaSetupDescriptor {
 ///
 /// Base role matrices (A, B, D) are packed row/column prefix views of
 /// `shared_matrix`.
+///
+/// For a streaming verifier setup constructed with
+/// [`Self::from_trusted_seed_derived_prefix_streaming_unchecked`],
+/// [`Self::shared_matrix`] holds only the materialized leading prefix while
+/// [`Self::shared_matrix_capacity`] and `descriptor.num_field_elements` report
+/// the full logical capacity served on demand during direct setup scans.
+/// Prover backends refuse streaming setups; callers that check materialized
+/// length via [`Self::shared_matrix`] also reject prefixes shorter than their
+/// required extent.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AkitaExpandedSetup<F: Field> {
     /// Setup seed and runtime layout metadata.
     pub descriptor: AkitaSetupDescriptor,
     /// Shared 1D flat backing vector.
     pub shared_matrix: FlatMatrix<F>,
+    /// Public matrices of the small-modulus groups this setup serves, one a
+    /// key. Each is a function of the setup seed and its key. They are not
+    /// serialized: a loaded setup starts without them.
+    ///
+    /// An entry that was not derived from `descriptor.setup_seed` is inert:
+    /// [`AkitaExpandedSetup::small_modulus_matrix`] never returns it.
+    pub small_modulus_matrices: Vec<Arc<SmallModulusMatrix<F>>>,
+    /// Total logical capacity of the shared setup stream when entries above
+    /// `shared_matrix.num_field_elements()` are derived on the fly during the
+    /// root direct scan instead of materialized in memory. `None` for ordinary
+    /// fully materialized setups.
+    streaming_shared_capacity: Option<usize>,
 }
 
 /// Verifier setup artifact derived from prover setup.
@@ -196,6 +262,12 @@ impl<F: Field> AkitaVerifierSetup<F> {
     /// does not prove that each stored prefix commitment was derived from that
     /// matrix. Callers loading external registries must establish that
     /// provenance at their setup-installation boundary.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the registry names another setup seed than the
+    /// expanded setup, or if the expanded setup holds a small-modulus matrix
+    /// that records another setup seed than the expanded setup's.
     pub fn from_parts(
         expanded: Arc<AkitaExpandedSetup<F>>,
         prefix_slots: SetupPrefixVerifierRegistry<F>,
@@ -203,6 +275,15 @@ impl<F: Field> AkitaVerifierSetup<F> {
         if prefix_slots.setup_seed() != &expanded.descriptor.setup_seed {
             return Err(AkitaError::InvalidSetup(
                 "setup-prefix registry belongs to a different public matrix".to_string(),
+            ));
+        }
+        if expanded
+            .small_modulus_matrices
+            .iter()
+            .any(|matrix| matrix.seed() != &expanded.descriptor.setup_seed)
+        {
+            return Err(AkitaError::InvalidSetup(
+                "setup small-modulus matrix belongs to a different setup seed".to_string(),
             ));
         }
         Ok(Self {
@@ -227,7 +308,36 @@ impl<F: Field> AkitaExpandedSetup<F> {
         Self {
             descriptor,
             shared_matrix,
+            small_modulus_matrices: Vec::new(),
+            streaming_shared_capacity: None,
         }
+    }
+
+    /// Build a verifier-side expanded setup that materializes only a trusted
+    /// seed-derived prefix of `shared_matrix` (`1..=descriptor.num_field_elements`)
+    /// and derives any upper tail on demand during direct setup scans.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AkitaError::InvalidSetup`] if the prefix is empty or longer
+    /// than `descriptor.num_field_elements`.
+    pub fn from_trusted_seed_derived_prefix_streaming_unchecked(
+        descriptor: AkitaSetupDescriptor,
+        shared_matrix_prefix: FlatMatrix<F>,
+    ) -> Result<Self, AkitaError> {
+        let prefix_len = shared_matrix_prefix.num_field_elements();
+        if prefix_len == 0 || prefix_len > descriptor.num_field_elements {
+            return Err(AkitaError::InvalidSetup(
+                "streaming setup shared prefix must be nonempty and fit within descriptor capacity"
+                    .into(),
+            ));
+        }
+        Ok(Self {
+            streaming_shared_capacity: Some(descriptor.num_field_elements),
+            descriptor,
+            shared_matrix: shared_matrix_prefix,
+            small_modulus_matrices: Vec::new(),
+        })
     }
 
     /// Setup seed and runtime layout metadata.
@@ -236,10 +346,26 @@ impl<F: Field> AkitaExpandedSetup<F> {
         &self.descriptor
     }
 
-    /// Shared coefficient-form matrix backing all setup roles.
+    /// Shared coefficient-form matrix backing all setup roles (or its
+    /// materialized prefix for a streaming verifier setup).
     #[must_use]
     pub fn shared_matrix(&self) -> &FlatMatrix<F> {
         &self.shared_matrix
+    }
+
+    /// Total base-field capacity served by this setup's shared matrix,
+    /// including any streaming tail above [`Self::shared_matrix`].
+    #[must_use]
+    pub fn shared_matrix_capacity(&self) -> usize {
+        self.streaming_shared_capacity
+            .unwrap_or_else(|| self.shared_matrix.num_field_elements())
+    }
+
+    /// Whether entries above [`Self::shared_matrix`] up to
+    /// [`Self::shared_matrix_capacity`] are derived on the fly during scans.
+    #[must_use]
+    pub fn is_streaming_shared(&self) -> bool {
+        self.streaming_shared_capacity.is_some()
     }
 }
 
@@ -261,9 +387,222 @@ where
         let out = Self {
             descriptor,
             shared_matrix,
+            small_modulus_matrices: Vec::new(),
+            streaming_shared_capacity: None,
         };
         out.check()?;
         Ok(out)
+    }
+}
+
+impl<F: Field + CanonicalEncoding> AkitaExpandedSetup<F> {
+    /// Replace this setup's small-modulus matrices by the matrices of `keys`,
+    /// each derived here from the setup seed.
+    ///
+    /// Matrices the setup already holds are discarded, not reused, so the
+    /// result never carries a matrix that this call did not derive. Repeated
+    /// keys are derived once.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if a key is malformed; see
+    /// [`SmallModulusMatrix::derive`].
+    pub fn with_small_modulus_matrices(
+        mut self,
+        keys: &[akita_params::sis::SmallModulusMatrixKey],
+    ) -> Result<Self, AkitaError> {
+        self.set_small_modulus_matrices(keys)?;
+        Ok(self)
+    }
+
+    /// In-place form of [`Self::with_small_modulus_matrices`]. On an error
+    /// the matrices the setup held are kept.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if a key is malformed; see
+    /// [`SmallModulusMatrix::derive`].
+    pub fn set_small_modulus_matrices(
+        &mut self,
+        keys: &[akita_params::sis::SmallModulusMatrixKey],
+    ) -> Result<(), AkitaError> {
+        let mut matrices: Vec<Arc<SmallModulusMatrix<F>>> = Vec::new();
+        for key in keys {
+            if matrices.iter().any(|matrix| matrix.key() == *key) {
+                continue;
+            }
+            matrices.push(Arc::new(SmallModulusMatrix::derive(
+                &self.descriptor.setup_seed,
+                *key,
+            )?));
+        }
+        self.small_modulus_matrices = matrices;
+        Ok(())
+    }
+
+    /// Replace this setup's small-modulus matrices for verification only.
+    /// This stores just the centered words and
+    /// leaves the field buffer empty. Repeated keys are derived once.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if a key is malformed; see
+    /// [`SmallModulusMatrix::derive_centered_only`].
+    pub fn with_centered_small_modulus_matrices(
+        mut self,
+        keys: &[akita_params::sis::SmallModulusMatrixKey],
+    ) -> Result<Self, AkitaError> {
+        self.set_centered_small_modulus_matrices(keys)?;
+        Ok(self)
+    }
+
+    /// In-place form of [`Self::with_centered_small_modulus_matrices`]. On an
+    /// error the matrices the setup held are kept.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if a key is malformed; see
+    /// [`SmallModulusMatrix::derive_centered_only`].
+    pub fn set_centered_small_modulus_matrices(
+        &mut self,
+        keys: &[akita_params::sis::SmallModulusMatrixKey],
+    ) -> Result<(), AkitaError> {
+        let mut matrices: Vec<Arc<SmallModulusMatrix<F>>> = Vec::new();
+        for key in keys {
+            if matrices.iter().any(|matrix| matrix.key() == *key) {
+                continue;
+            }
+            matrices.push(Arc::new(SmallModulusMatrix::derive_centered_only(
+                &self.descriptor.setup_seed,
+                *key,
+            )?));
+        }
+        self.small_modulus_matrices = matrices;
+        Ok(())
+    }
+
+    /// Replace this setup's small-modulus matrices by zero-allocation streaming
+    /// descriptors for `keys`, deriving pages on the fly during verification.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if a key is malformed; see [`SmallModulusMatrix::deferred`].
+    pub fn with_streaming_small_modulus_matrices(
+        mut self,
+        keys: &[akita_params::sis::SmallModulusMatrixKey],
+    ) -> Result<Self, AkitaError> {
+        self.set_streaming_small_modulus_matrices(keys)?;
+        Ok(self)
+    }
+
+    /// In-place form of [`Self::with_streaming_small_modulus_matrices`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if a key is malformed; see [`SmallModulusMatrix::deferred`].
+    pub fn set_streaming_small_modulus_matrices(
+        &mut self,
+        keys: &[akita_params::sis::SmallModulusMatrixKey],
+    ) -> Result<(), AkitaError> {
+        let mut matrices: Vec<Arc<SmallModulusMatrix<F>>> = Vec::new();
+        for key in keys {
+            if matrices.iter().any(|matrix| matrix.key() == *key) {
+                continue;
+            }
+            matrices.push(Arc::new(SmallModulusMatrix::deferred(
+                &self.descriptor.setup_seed,
+                *key,
+            )?));
+        }
+        self.small_modulus_matrices = matrices;
+        Ok(())
+    }
+}
+
+impl<F: Field> AkitaExpandedSetup<F> {
+    /// The matrix of `key` derived from this setup's seed, if this setup
+    /// holds it.
+    ///
+    /// A held matrix is returned only if it has the key `key` and records
+    /// `descriptor.setup_seed` under the library's domain label (see
+    /// [`SmallModulusMatrix::is_derived_from`]). A matrix of the same key
+    /// that records another seed or another label is passed over, so the
+    /// result is `None` when the setup holds no other matrix of that key.
+    ///
+    /// Nothing is derived here: a prover or verifier whose layout names a key
+    /// the setup lacks must refuse the layout.
+    #[must_use]
+    pub fn small_modulus_matrix(
+        &self,
+        key: &akita_params::sis::SmallModulusMatrixKey,
+    ) -> Option<&SmallModulusMatrix<F>> {
+        self.small_modulus_matrices
+            .iter()
+            .map(Arc::as_ref)
+            .find(|matrix| {
+                matrix.key() == *key && matrix.is_derived_from(&self.descriptor.setup_seed)
+            })
+    }
+}
+
+impl<F: Field + CanonicalEncoding> AkitaVerifierSetup<F> {
+    /// Give this verifier setup the small-modulus matrices of `keys`, each
+    /// derived here from the setup seed.
+    ///
+    /// Any matrix inherited from the setup this one was built from is
+    /// discarded first. The expanded stage is copied when it is shared.
+    ///
+    /// Keeps both centered and field entries so callers that also hand
+    /// [`Self::expanded`] to a prover backend keep working; verify-only
+    /// callers can use [`Self::with_centered_small_modulus_matrices`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if a key is malformed; see
+    /// [`SmallModulusMatrix::derive`].
+    pub fn with_small_modulus_matrices(
+        mut self,
+        keys: &[akita_params::sis::SmallModulusMatrixKey],
+    ) -> Result<Self, AkitaError> {
+        let expanded = Arc::try_unwrap(self.expanded).unwrap_or_else(|shared| (*shared).clone());
+        self.expanded = Arc::new(expanded.with_small_modulus_matrices(keys)?);
+        Ok(self)
+    }
+
+    /// Give this verifier setup compact small-modulus matrices of `keys`.
+    /// Only centered words are stored. The scan
+    /// lifts them to field elements on demand.
+    ///
+    /// Any matrix inherited from the setup this one was built from is
+    /// discarded first. The expanded stage is copied when it is shared.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if a key is malformed; see
+    /// [`SmallModulusMatrix::derive_centered_only`].
+    pub fn with_centered_small_modulus_matrices(
+        mut self,
+        keys: &[akita_params::sis::SmallModulusMatrixKey],
+    ) -> Result<Self, AkitaError> {
+        let expanded = Arc::try_unwrap(self.expanded).unwrap_or_else(|shared| (*shared).clone());
+        self.expanded = Arc::new(expanded.with_centered_small_modulus_matrices(keys)?);
+        Ok(self)
+    }
+
+    /// Give this verifier setup zero-allocation streaming small-modulus
+    /// descriptors for `keys` so the root scan derives each page batch on the
+    /// fly and discards it after consumption.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if a key is malformed; see [`SmallModulusMatrix::deferred`].
+    pub fn with_streaming_small_modulus_matrices(
+        mut self,
+        keys: &[akita_params::sis::SmallModulusMatrixKey],
+    ) -> Result<Self, AkitaError> {
+        let expanded = Arc::try_unwrap(self.expanded).unwrap_or_else(|shared| (*shared).clone());
+        self.expanded = Arc::new(expanded.with_streaming_small_modulus_matrices(keys)?);
+        Ok(self)
     }
 }
 
@@ -275,6 +614,77 @@ pub fn sample_akita_setup_seed() -> AkitaSetupSeed {
     AkitaSetupSeed::shake256_paged_v1(seed)
 }
 
+/// Preferred SHAKE page-batch width on the current CPU (`8` for AVX-512F,
+/// `4` for AVX2, `3` for AArch64 `sha3`, `1` otherwise).
+#[must_use]
+pub fn setup_simd_batch_width() -> usize {
+    keccak_simd::simd_batch_width()
+}
+
+fn public_matrix_prefix_bytes(id: &AkitaSetupSeed, modulus_be: &[u8; 32]) -> Vec<u8> {
+    let page_size = id.derivation.page_field_elements();
+    let mut prefix = Vec::with_capacity(288);
+    keccak_simd::push_len_prefixed(&mut prefix, b"domain", id.derivation.field_domain());
+    let derivation_tag = id.derivation.field_tag();
+    keccak_simd::push_len_prefixed(&mut prefix, b"derivation", derivation_tag);
+    keccak_simd::push_len_prefixed(
+        &mut prefix,
+        b"page_field_elements",
+        &(page_size as u64).to_le_bytes(),
+    );
+    keccak_simd::push_len_prefixed(&mut prefix, b"seed", &id.seed);
+    keccak_simd::push_len_prefixed(&mut prefix, b"field", modulus_be);
+    keccak_simd::push_page_prefix(&mut prefix);
+    prefix
+}
+
+/// Derive consecutive public field-stream pages starting at `start_page` into
+/// `out`, using the active SIMD Keccak backend when `out` spans multiple pages.
+pub fn derive_public_matrix_pages_into<F: Field + CanonicalEncoding>(
+    start_page: usize,
+    id: &AkitaSetupSeed,
+    out: &mut [F],
+) {
+    if out.is_empty() {
+        return;
+    }
+    let page_size = id.derivation.page_field_elements();
+    #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+    if let Some(paired) = PairedFieldPages::<F>::new(id) {
+        for (i, chunk) in out.chunks_mut(2 * page_size).enumerate() {
+            paired.fill_pair(start_page + 2 * i, chunk);
+        }
+        return;
+    }
+    let batch_width = keccak_simd::simd_batch_width();
+    if batch_width > 1 && out.len() > page_size {
+        let modulus_be = field_modulus_bytes::<F>();
+        let leading_zero_bytes = modulus_be.iter().take_while(|&&b| b == 0).count();
+        let canonical_bytes = (32 - leading_zero_bytes).max(4);
+        let prefix = public_matrix_prefix_bytes(id, &modulus_be);
+
+        for (batch_idx, chunk) in out.chunks_mut(batch_width * page_size).enumerate() {
+            let page_base = start_page + batch_idx * batch_width;
+            if !keccak_simd::try_fill_field_pages(
+                id.derivation,
+                &prefix,
+                page_size,
+                canonical_bytes,
+                page_base,
+                chunk,
+            ) {
+                for (local_page, coeffs) in chunk.chunks_mut(page_size).enumerate() {
+                    range::fill_page(id, page_base + local_page, 0, coeffs);
+                }
+            }
+        }
+    } else {
+        for (local_page, coeffs) in out.chunks_mut(page_size).enumerate() {
+            range::fill_page(id, start_page + local_page, 0, coeffs);
+        }
+    }
+}
+
 /// Derive an exact flat prefix of public field elements from a seed.
 ///
 /// The coefficient stream uses the page size owned by the selected derivation
@@ -284,7 +694,7 @@ pub fn sample_akita_setup_seed() -> AkitaSetupSeed {
 /// ring-matrix views. Equal field-length requests therefore derive identical
 /// coefficient prefixes for every schedule.
 ///
-/// Each page owns one SHAKE256 stream and repeated [`Field::random`]
+/// Each page owns one SHAKE stream and repeated [`Field::random`]
 /// calls consume that stream sequentially. Pages may be derived in parallel,
 /// while concatenation in page-index order preserves deterministic prefix
 /// semantics.
@@ -295,11 +705,45 @@ pub fn derive_public_matrix_prefix<F: Field + CanonicalEncoding>(
     id: &AkitaSetupSeed,
 ) -> FlatMatrix<F> {
     let mut data = vec![F::zero(); num_field_elements];
-    cfg_chunks_mut!(data, id.derivation.page_field_elements())
-        .enumerate()
-        .for_each(|(page_index, coeffs)| {
-            range::fill_page(id, page_index, 0, coeffs);
-        });
+    let page_size = id.derivation.page_field_elements();
+    #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+    if let Some(paired) = PairedFieldPages::<F>::new(id) {
+        cfg_chunks_mut!(data, 2 * page_size)
+            .enumerate()
+            .for_each(|(i, chunk)| paired.fill_pair(2 * i, chunk));
+        return FlatMatrix::from_flat_data(data);
+    }
+    let batch_width = keccak_simd::simd_batch_width();
+    if batch_width > 1 && num_field_elements > page_size {
+        let modulus_be = field_modulus_bytes::<F>();
+        let leading_zero_bytes = modulus_be.iter().take_while(|&&b| b == 0).count();
+        let canonical_bytes = (32 - leading_zero_bytes).max(4);
+        let prefix = public_matrix_prefix_bytes(id, &modulus_be);
+
+        cfg_chunks_mut!(data, batch_width * page_size)
+            .enumerate()
+            .for_each(|(batch_index, chunk)| {
+                let start_page = batch_index * batch_width;
+                if !keccak_simd::try_fill_field_pages(
+                    id.derivation,
+                    &prefix,
+                    page_size,
+                    canonical_bytes,
+                    start_page,
+                    chunk,
+                ) {
+                    for (local_page, coeffs) in chunk.chunks_mut(page_size).enumerate() {
+                        range::fill_page(id, start_page + local_page, 0, coeffs);
+                    }
+                }
+            });
+    } else {
+        cfg_chunks_mut!(data, page_size)
+            .enumerate()
+            .for_each(|(page_index, coeffs)| {
+                range::fill_page(id, page_index, 0, coeffs);
+            });
+    }
 
     FlatMatrix::from_flat_data(data)
 }
@@ -356,8 +800,40 @@ pub fn validate_public_matrix_matches_seed<F: Field + CanonicalEncoding + Valid>
     Ok(())
 }
 
-/// Concrete SHAKE256 XOF reader for one public-matrix page.
-type SetupSeedXofReader = <Shake256 as ExtendableOutput>::Reader;
+/// The page index follows the framed prefix in both streams.
+enum SetupSeedXofReader {
+    Shake256(<Shake256 as ExtendableOutput>::Reader),
+    Shake128(<Shake128 as ExtendableOutput>::Reader),
+}
+
+impl SetupSeedXofReader {
+    fn new(derivation: PublicMatrixDerivation, prefix: &[u8], page: usize) -> Self {
+        fn page_reader<X: Default + Update + ExtendableOutput>(
+            prefix: &[u8],
+            page: usize,
+        ) -> X::Reader {
+            let mut xof = X::default();
+            xof.update(prefix);
+            xof.update(&(page as u64).to_le_bytes());
+            xof.finalize_xof()
+        }
+        match derivation {
+            PublicMatrixDerivation::Shake256PagedV1 => {
+                Self::Shake256(page_reader::<Shake256>(prefix, page))
+            }
+            PublicMatrixDerivation::Shake128PagedV1 => {
+                Self::Shake128(page_reader::<Shake128>(prefix, page))
+            }
+        }
+    }
+
+    fn read(&mut self, dest: &mut [u8]) {
+        match self {
+            Self::Shake256(reader) => XofReader::read(reader, dest),
+            Self::Shake128(reader) => XofReader::read(reader, dest),
+        }
+    }
+}
 
 struct SetupSeedPageXof {
     reader: SetupSeedXofReader,
@@ -365,22 +841,9 @@ struct SetupSeedPageXof {
 
 impl SetupSeedPageXof {
     fn new<F: Field + CanonicalEncoding>(id: &AkitaSetupSeed, page_index: usize) -> Self {
-        let mut xof = Shake256::default();
-        absorb_len_prefixed(&mut xof, b"domain", PUBLIC_MATRIX_DOMAIN);
-        let derivation_tag = match id.derivation {
-            PublicMatrixDerivation::Shake256PagedV1 => PUBLIC_MATRIX_DERIVATION_TAG,
-        };
-        absorb_len_prefixed(&mut xof, b"derivation", derivation_tag);
-        absorb_len_prefixed(
-            &mut xof,
-            b"page_field_elements",
-            &(id.derivation.page_field_elements() as u64).to_le_bytes(),
-        );
-        absorb_len_prefixed(&mut xof, b"seed", &id.seed);
-        absorb_len_prefixed(&mut xof, b"field", &field_modulus_bytes::<F>());
-        absorb_len_prefixed(&mut xof, b"page", &(page_index as u64).to_le_bytes());
+        let prefix = public_matrix_prefix_bytes(id, &field_modulus_bytes::<F>());
         Self {
-            reader: xof.finalize_xof(),
+            reader: SetupSeedXofReader::new(id.derivation, &prefix, page_index),
         }
     }
 }
@@ -404,7 +867,7 @@ impl RngCore for SetupSeedPageXof {
     }
 
     fn fill_bytes(&mut self, dest: &mut [u8]) {
-        XofReader::read(&mut self.reader, dest);
+        self.reader.read(dest);
     }
 
     fn try_fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), rand_core::Error> {
@@ -414,13 +877,6 @@ impl RngCore for SetupSeedPageXof {
 }
 
 impl CryptoRng for SetupSeedPageXof {}
-
-fn absorb_len_prefixed(xof: &mut Shake256, label: &[u8], data: &[u8]) {
-    xof.update(&(label.len() as u64).to_le_bytes());
-    xof.update(label);
-    xof.update(&(data.len() as u64).to_le_bytes());
-    xof.update(data);
-}
 
 impl Valid for PublicMatrixDerivation {
     fn check(&self) -> Result<(), SerializationError> {
@@ -436,6 +892,7 @@ impl AkitaSerialize for PublicMatrixDerivation {
     ) -> Result<(), SerializationError> {
         let tag = match self {
             Self::Shake256PagedV1 => 1u8,
+            Self::Shake128PagedV1 => 2u8,
         };
         tag.serialize_with_mode(&mut writer, compress)
     }
@@ -456,6 +913,7 @@ impl AkitaDeserialize for PublicMatrixDerivation {
     ) -> Result<Self, SerializationError> {
         match u8::deserialize_with_mode(&mut reader, compress, validate, &())? {
             1 => Ok(Self::Shake256PagedV1),
+            2 => Ok(Self::Shake128PagedV1),
             tag => Err(SerializationError::InvalidData(format!(
                 "unsupported public matrix derivation tag {tag}"
             ))),
@@ -579,7 +1037,33 @@ impl<F: Field + CanonicalEncoding + Valid> Valid for AkitaExpandedSetup<F> {
     fn check(&self) -> Result<(), SerializationError> {
         self.descriptor.check()?;
         self.shared_matrix.check()?;
-        validate_public_matrix_matches_seed(&self.shared_matrix, &self.descriptor)?;
+        if let Some(capacity) = self.streaming_shared_capacity {
+            if capacity != self.descriptor.num_field_elements
+                || self.shared_matrix.num_field_elements() > capacity
+            {
+                return Err(SerializationError::InvalidData(
+                    "streaming setup shared_matrix prefix exceeds setup descriptor capacity"
+                        .to_string(),
+                ));
+            }
+            let prefix_descriptor = AkitaSetupDescriptor {
+                num_field_elements: self.shared_matrix.num_field_elements(),
+                ..self.descriptor.clone()
+            };
+            validate_public_matrix_matches_seed(&self.shared_matrix, &prefix_descriptor)?;
+        } else {
+            validate_public_matrix_matches_seed(&self.shared_matrix, &self.descriptor)?;
+        }
+        for matrix in &self.small_modulus_matrices {
+            let derived = matrix
+                .matches_seed(&self.descriptor.setup_seed)
+                .map_err(|err| SerializationError::InvalidData(err.to_string()))?;
+            if !derived {
+                return Err(SerializationError::InvalidData(
+                    "setup small-modulus matrix does not match public matrix seed".to_string(),
+                ));
+            }
+        }
         Ok(())
     }
 }
@@ -590,6 +1074,11 @@ impl<F: Field + AkitaSerialize> AkitaSerialize for AkitaExpandedSetup<F> {
         mut writer: W,
         compress: Compress,
     ) -> Result<(), SerializationError> {
+        if self.streaming_shared_capacity.is_some() {
+            return Err(SerializationError::InvalidData(
+                "streaming verifier setup cannot be serialized".to_string(),
+            ));
+        }
         self.descriptor.serialize_with_mode(&mut writer, compress)?;
         self.shared_matrix
             .serialize_with_mode(&mut writer, compress)?;
@@ -758,544 +1247,4 @@ impl<F: Field + CanonicalEncoding + Valid + AkitaDeserialize<Context = ()>> Akit
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use jolt_field::Zero;
-    use jolt_field::{
-        Fp32, Fp64, Prime128Offset275, Prime128OffsetA7F7, Prime32Offset99, Prime64Offset59,
-    };
-
-    type F = Prime128OffsetA7F7;
-    const D: usize = 4;
-    type SmallF = Fp64<4294967197>;
-    const SMALL_D: usize = 64;
-
-    fn prefix_commitment_params(
-        n_prefix: usize,
-        d_setup: usize,
-    ) -> akita_params::GroupOpenPhaseParams {
-        let a_bound = *akita_params::sis::inner_coeff_linf_bounds(
-            akita_params::sis::SisModulusProfileId::Q128OffsetA7F7,
-            u32::try_from(d_setup).expect("test ring dimension"),
-        )
-        .first()
-        .expect("exact prefix A bounds");
-        let inner_digits = akita_params::sis::compute_num_digits_field_width(
-            akita_params::sis::SisModulusProfileId::Q128OffsetA7F7.field_bits(),
-            1,
-        );
-        let inner_commit_matrix = akita_params::InnerCommitMatrixParams::try_new_with_min_rank(
-            akita_params::SisTableKey {
-                policy: akita_params::sis::DEFAULT_SIS_SECURITY_POLICY,
-                table_digest: akita_params::sis::SisTableDigest::CURRENT,
-                modulus_profile: akita_params::sis::SisModulusProfileId::Q128OffsetA7F7,
-                role: akita_params::sis::SisMatrixRole::Inner,
-                ring_dimension: u32::try_from(d_setup).expect("test ring dimension"),
-                coeff_linf_bound: a_bound,
-            },
-            inner_digits,
-        )
-        .expect("audited prefix A matrix");
-        let outer_commit_matrix = akita_params::OuterCommitMatrixParams::try_new_with_min_rank(
-            akita_params::SisTableKey {
-                policy: akita_params::sis::DEFAULT_SIS_SECURITY_POLICY,
-                table_digest: akita_params::sis::SisTableDigest::CURRENT,
-                modulus_profile: akita_params::sis::SisModulusProfileId::Q128OffsetA7F7,
-                role: akita_params::sis::SisMatrixRole::Outer,
-                ring_dimension: u32::try_from(d_setup).expect("test ring dimension"),
-                coeff_linf_bound: 3,
-            },
-            inner_commit_matrix.output_rank() * (n_prefix / d_setup),
-        )
-        .expect("audited prefix B matrix");
-        akita_params::GroupOpenPhaseParams {
-            setup_natural_len: None,
-            profile: akita_params::GroupCommitPhaseParams {
-                version: akita_params::GroupCommitPhaseParams::VERSION,
-                group: akita_params::PolynomialGroupLayout::singleton(
-                    n_prefix.trailing_zeros() as usize
-                ),
-                blocks: akita_params::BlockGeometry::new(n_prefix / d_setup, 1, n_prefix / d_setup),
-                outer_slice_count: akita_params::CommitmentSliceCount::ONE,
-                inner: akita_params::RoleParams::new(
-                    akita_params::GadgetDigits::new(1, inner_digits),
-                    inner_commit_matrix,
-                ),
-                outer: akita_params::RoleParams::new(
-                    akita_params::GadgetDigits::new(1, 1),
-                    outer_commit_matrix,
-                ),
-            },
-            opening: akita_params::GroupOpeningPlan::evaluation_trace(
-                akita_challenges::FoldChallengeDistribution::pm1_only(0),
-                1,
-                1,
-                1,
-            ),
-        }
-    }
-
-    fn seed(public_matrix_seed: [u8; 32]) -> AkitaSetupDescriptor {
-        AkitaSetupDescriptor {
-            max_num_vars: 8,
-            max_num_batched_polys: 1,
-            num_field_elements: 2 * D,
-            setup_seed: public_matrix_seed.into(),
-        }
-    }
-
-    #[test]
-    fn verifier_setup_prefix_slots_roundtrip() {
-        use crate::proof::{RingVec, SetupPrefixPublicCommitment, SetupPrefixVerifierSlot};
-
-        let setup_seed = seed([7u8; 32]);
-        let shared_matrix = derive_public_matrix_prefix::<F>(2 * D, &setup_seed.setup_seed);
-        let mut prefix_slots = SetupPrefixVerifierRegistry::new(setup_seed.setup_seed.clone());
-        let d_setup = 64;
-        let commitment_params = prefix_commitment_params(d_setup, d_setup);
-        let matrix = &commitment_params.profile.outer.matrix;
-        let payload_coefficients = akita_params::CompressionChainPlan::for_complete_source(
-            matrix.sis_modulus_profile(),
-            matrix.output_rank() * matrix.ring_dimension(),
-        )
-        .expect("setup-prefix compression plan")
-        .terminal_coefficients();
-        let slot = SetupPrefixVerifierSlot {
-            id: akita_params::scheduled_setup_prefix(d_setup - 1, commitment_params)
-                .slot_id()
-                .expect("setup prefix group"),
-            commitment: SetupPrefixPublicCommitment {
-                rows: vec![RingVec::from_coeffs(vec![F::zero(); payload_coefficients])],
-            },
-        };
-        prefix_slots.insert(slot).expect("insert prefix slot");
-        let setup = AkitaVerifierSetup {
-            expanded: Arc::new(
-                AkitaExpandedSetup::from_trusted_seed_derived_parts_unchecked(
-                    setup_seed,
-                    shared_matrix,
-                ),
-            ),
-            prefix_slots,
-            prefix_contexts: BTreeMap::new(),
-        };
-
-        let mut bytes = Vec::new();
-        setup.serialize_compressed(&mut bytes).expect("serialize");
-        let decoded = AkitaVerifierSetup::<F>::deserialize_compressed_exact(&bytes, &())
-            .expect("deserialize");
-
-        assert_eq!(decoded.prefix_slots.len(), 1);
-        assert_eq!(decoded, setup);
-
-        let mut expected_bytes = Vec::new();
-        setup
-            .expanded
-            .serialize_compressed(&mut expected_bytes)
-            .unwrap();
-        setup
-            .prefix_slots
-            .serialize_compressed(&mut expected_bytes)
-            .unwrap();
-        assert_eq!(
-            bytes, expected_bytes,
-            "ordinary setup bytes must stay unchanged"
-        );
-
-        for suffix in [0, 0xa5] {
-            let mut suffixed = bytes.clone();
-            suffixed.push(suffix);
-            assert!(AkitaVerifierSetup::<F>::deserialize_compressed_exact(&suffixed, &()).is_err());
-        }
-
-        let mut expanded_bytes = Vec::new();
-        setup
-            .expanded
-            .serialize_compressed(&mut expanded_bytes)
-            .expect("serialize expanded setup");
-        assert!(
-            AkitaExpandedSetup::<F>::deserialize_compressed_exact(&expanded_bytes, &()).is_ok()
-        );
-        for suffix in [0, 0xa5] {
-            let mut suffixed = expanded_bytes.clone();
-            suffixed.push(suffix);
-            assert!(AkitaExpandedSetup::<F>::deserialize_compressed_exact(&suffixed, &()).is_err());
-        }
-    }
-
-    #[test]
-    fn verifier_setup_prefix_context_survives_clone_and_rejects_serialization() {
-        use crate::proof::{RingVec, SetupPrefixPublicCommitment, SetupPrefixVerifierSlot};
-        let descriptor = seed([7u8; 32]);
-        let matrix = derive_public_matrix_prefix::<F>(2 * D, &descriptor.setup_seed);
-        let expanded = Arc::new(
-            AkitaExpandedSetup::from_trusted_seed_derived_parts_unchecked(
-                descriptor.clone(),
-                matrix,
-            ),
-        );
-        let params = prefix_commitment_params(64, 64);
-        let outer = &params.profile.outer.matrix;
-        let payload = akita_params::CompressionChainPlan::for_complete_source(
-            outer.sis_modulus_profile(),
-            outer.output_rank() * outer.ring_dimension(),
-        )
-        .unwrap()
-        .terminal_coefficients();
-        let id = akita_params::scheduled_setup_prefix(63, params)
-            .slot_id()
-            .unwrap();
-        let mut prefixes = SetupPrefixVerifierRegistry::new(descriptor.setup_seed.clone());
-        prefixes
-            .insert(SetupPrefixVerifierSlot {
-                id: id.clone(),
-                commitment: SetupPrefixPublicCommitment {
-                    rows: vec![RingVec::from_coeffs(vec![F::zero(); payload])],
-                },
-            })
-            .unwrap();
-        let ordinary = AkitaVerifierSetup::from_parts(expanded.clone(), prefixes).unwrap();
-        assert!(ordinary.prefix_context(&id).is_none());
-        assert!(ordinary
-            .clone()
-            .with_prefix_context(id.clone(), Vec::new())
-            .is_err());
-        assert!(ordinary
-            .clone()
-            .with_prefix_context(id.clone(), vec![0; (1 << 18) + 1])
-            .is_err());
-        let absent = AkitaVerifierSetup::from_parts(
-            expanded,
-            SetupPrefixVerifierRegistry::new(descriptor.setup_seed),
-        )
-        .unwrap();
-        assert!(absent.with_prefix_context(id.clone(), vec![1]).is_err());
-        let context = b"typed source identity".to_vec();
-        let scoped = ordinary
-            .with_prefix_context(id.clone(), context.clone())
-            .unwrap();
-        assert_eq!(scoped.clone().prefix_context(&id), Some(context.as_slice()));
-        assert!(scoped.clone().with_prefix_context(id, context).is_err());
-        for compress in [Compress::Yes, Compress::No] {
-            let mut bytes = Vec::new();
-            assert!(scoped.serialize_with_mode(&mut bytes, compress).is_err());
-            assert!(
-                bytes.is_empty(),
-                "reject before writing an unscoped representation"
-            );
-        }
-    }
-
-    #[test]
-    fn borrowed_verifier_setup_matches_decode_and_rejects_misalignment() {
-        let setup_seed = seed([7u8; 32]);
-        let shared_matrix = derive_public_matrix_prefix::<F>(2 * D, &setup_seed.setup_seed);
-        let prefix_slots = SetupPrefixVerifierRegistry::new(setup_seed.setup_seed.clone());
-        let setup = AkitaVerifierSetup {
-            expanded: Arc::new(
-                AkitaExpandedSetup::from_trusted_seed_derived_parts_unchecked(
-                    setup_seed,
-                    shared_matrix,
-                ),
-            ),
-            prefix_slots,
-            prefix_contexts: BTreeMap::new(),
-        };
-        let mut bytes = Vec::new();
-        setup.serialize_uncompressed(&mut bytes).expect("serialize");
-        let offset = AkitaExpandedSetup::<F>::coefficient_offset(&bytes).expect("offset");
-        let align = core::mem::align_of::<F>();
-        // Copy the bytes so the matrix starts `shift` bytes past an aligned address.
-        let place = |bytes: &[u8], shift: usize| -> &'static [u8] {
-            let storage = Box::leak(vec![0u8; bytes.len() + 2 * align].into_boxed_slice());
-            let lead = (align - (storage.as_ptr() as usize + offset) % align) % align + shift;
-            storage[lead..lead + bytes.len()].copy_from_slice(bytes);
-            &storage[lead..lead + bytes.len()]
-        };
-        // SAFETY: the bytes are this setup's own canonical serialization,
-        // possibly followed by a suffix that is never viewed in place.
-        let trusted = |bytes: &[u8], shift| unsafe { TrustedBytes::new(place(bytes, shift)) };
-        let borrowed = AkitaVerifierSetup::<F>::borrow_trusted(trusted(&bytes, 0)).expect("borrow");
-        assert_eq!(borrowed, setup);
-        assert!(AkitaVerifierSetup::<F>::borrow_trusted(trusted(&bytes, 1)).is_err());
-        for suffix in [0x00, 0xa5] {
-            let mut extended = bytes.clone();
-            extended.push(suffix);
-            assert!(
-                AkitaVerifierSetup::<F>::borrow_trusted(trusted(&extended, 0)).is_err(),
-                "trailing {suffix:#04x} accepted"
-            );
-        }
-    }
-
-    #[test]
-    fn borrowed_setup_is_bounded_by_its_bytes_not_the_copying_decode_cap() {
-        let large = AkitaSetupDescriptor {
-            max_num_vars: 32,
-            max_num_batched_polys: 1,
-            num_field_elements: MAX_GENERIC_SETUP_DECODE_FIELD_ELEMENTS + 1,
-            setup_seed: [7u8; 32].into(),
-        };
-        let mut header = Vec::new();
-        large.serialize_uncompressed(&mut header).unwrap();
-        large
-            .num_field_elements
-            .serialize_uncompressed(&mut header)
-            .unwrap();
-        // SAFETY: the bytes hold no field words, so nothing is viewed in place.
-        let bytes = unsafe { TrustedBytes::new(Box::leak(header.clone().into_boxed_slice())) };
-
-        let borrowed = AkitaVerifierSetup::<F>::borrow_trusted(bytes).unwrap_err();
-        assert!(
-            borrowed.to_string().contains("field run is truncated"),
-            "{borrowed}"
-        );
-        let copied =
-            AkitaExpandedSetup::<F>::deserialize_uncompressed(&header[..], &()).unwrap_err();
-        assert!(matches!(
-            copied,
-            SerializationError::LengthLimitExceeded { max, .. }
-                if max == MAX_GENERIC_SETUP_DECODE_FIELD_ELEMENTS
-        ));
-    }
-
-    #[test]
-    fn verifier_setup_rejects_prefix_registry_from_another_public_matrix() {
-        let setup_seed = seed([7u8; 32]);
-        let shared_matrix = derive_public_matrix_prefix::<F>(2 * D, &setup_seed.setup_seed);
-        let expanded = Arc::new(
-            AkitaExpandedSetup::from_trusted_seed_derived_parts_unchecked(
-                setup_seed,
-                shared_matrix,
-            ),
-        );
-        let foreign_registry =
-            SetupPrefixVerifierRegistry::new(AkitaSetupSeed::shake256_paged_v1([9u8; 32]));
-
-        let err = AkitaVerifierSetup::from_parts(expanded, foreign_registry)
-            .expect_err("cross-seed prefix registry must be rejected");
-        assert!(err.to_string().contains("different public matrix"));
-    }
-
-    #[test]
-    fn strict_verifier_setup_decode_rejects_matrix_not_derived_from_seed() {
-        let descriptor = seed([7u8; 32]);
-        let setup_seed = descriptor.setup_seed.clone();
-        let wrong_seed = AkitaSetupSeed::shake256_paged_v1([9u8; 32]);
-        let wrong_matrix = derive_public_matrix_prefix::<F>(2 * D, &wrong_seed);
-        let setup = AkitaVerifierSetup {
-            expanded: Arc::new(
-                AkitaExpandedSetup::from_trusted_seed_derived_parts_unchecked(
-                    descriptor,
-                    wrong_matrix,
-                ),
-            ),
-            prefix_slots: SetupPrefixVerifierRegistry::new(setup_seed),
-            prefix_contexts: BTreeMap::new(),
-        };
-
-        let mut bytes = Vec::new();
-        setup.serialize_compressed(&mut bytes).unwrap();
-        let err = AkitaVerifierSetup::<F>::deserialize_compressed(&bytes[..], &()).unwrap_err();
-
-        assert!(err
-            .to_string()
-            .contains("setup shared_matrix does not match public matrix seed"));
-    }
-
-    #[test]
-    fn strict_verifier_setup_decode_rejects_truncated_seed_prefix_matrix() {
-        let descriptor = seed([7u8; 32]);
-        let setup_seed = descriptor.setup_seed.clone();
-        let short_matrix = derive_public_matrix_prefix::<F>(D, &setup_seed);
-        let setup = AkitaVerifierSetup {
-            expanded: Arc::new(
-                AkitaExpandedSetup::from_trusted_seed_derived_parts_unchecked(
-                    descriptor,
-                    short_matrix,
-                ),
-            ),
-            prefix_slots: SetupPrefixVerifierRegistry::new(setup_seed),
-            prefix_contexts: BTreeMap::new(),
-        };
-
-        let mut bytes = Vec::new();
-        setup.serialize_compressed(&mut bytes).unwrap();
-        let err = AkitaVerifierSetup::<F>::deserialize_compressed(&bytes[..], &()).unwrap_err();
-
-        assert!(err
-            .to_string()
-            .contains("flat matrix field count does not match expected setup shape"));
-    }
-
-    #[test]
-    fn strict_setup_decode_rejects_matrix_shape_before_payload() {
-        let setup_seed = seed([7u8; 32]);
-        let mut bytes = Vec::new();
-        setup_seed.serialize_compressed(&mut bytes).unwrap();
-        usize::MAX.serialize_compressed(&mut bytes).unwrap();
-        let err = AkitaExpandedSetup::<F>::deserialize_compressed(&bytes[..], &()).unwrap_err();
-
-        assert!(err
-            .to_string()
-            .contains("flat matrix field count does not match expected setup shape"));
-    }
-
-    #[test]
-    fn setup_seed_validity_is_not_the_generic_decode_allocation_cap() {
-        let setup_seed = AkitaSetupDescriptor {
-            max_num_vars: 32,
-            max_num_batched_polys: 1,
-            num_field_elements: MAX_GENERIC_SETUP_DECODE_FIELD_ELEMENTS + 1,
-            setup_seed: [7u8; 32].into(),
-        };
-
-        setup_seed.check().unwrap();
-        assert!(setup_seed.num_field_elements > MAX_GENERIC_SETUP_DECODE_FIELD_ELEMENTS);
-    }
-
-    #[test]
-    fn generic_setup_decode_still_rejects_shapes_above_allocation_cap() {
-        let setup_seed = AkitaSetupDescriptor {
-            max_num_vars: 32,
-            max_num_batched_polys: 1,
-            num_field_elements: MAX_GENERIC_SETUP_DECODE_FIELD_ELEMENTS + 1,
-            setup_seed: [7u8; 32].into(),
-        };
-        let mut bytes = Vec::new();
-        setup_seed.serialize_compressed(&mut bytes).unwrap();
-
-        let err = AkitaExpandedSetup::<F>::deserialize_compressed(&bytes[..], &()).unwrap_err();
-
-        assert!(matches!(
-            err,
-            SerializationError::LengthLimitExceeded { max, .. }
-                if max == MAX_GENERIC_SETUP_DECODE_FIELD_ELEMENTS
-        ));
-    }
-
-    #[test]
-    fn flat_derivation_is_deterministic_for_same_seed() {
-        let seed = AkitaSetupSeed::shake256_paged_v1([42u8; 32]);
-        let m1 = derive_public_matrix_prefix::<SmallF>(15 * SMALL_D, &seed);
-        let m2 = derive_public_matrix_prefix::<SmallF>(15 * SMALL_D, &seed);
-        assert_eq!(m1, m2);
-    }
-
-    #[test]
-    fn flat_derivation_is_prefix_stable() {
-        let seed = AkitaSetupSeed::shake256_paged_v1([7u8; 32]);
-        let small = derive_public_matrix_prefix::<SmallF>(6 * SMALL_D, &seed);
-        let large = derive_public_matrix_prefix::<SmallF>(24 * SMALL_D, &seed);
-        let small_view = small.ring_view::<SMALL_D>(1, 6).unwrap();
-        let large_view = large.ring_view::<SMALL_D>(1, 6).unwrap();
-        for c in 0..6 {
-            assert_eq!(small_view.row(0).unwrap()[c], large_view.row(0).unwrap()[c]);
-        }
-    }
-
-    #[test]
-    fn flat_derivation_matches_sequential_page_stream() {
-        let seed = AkitaSetupSeed::shake256_paged_v1([5u8; 32]);
-        let got = derive_public_matrix_prefix::<SmallF>(6 * SMALL_D, &seed);
-        let mut page = SetupSeedPageXof::new::<SmallF>(&seed, 0);
-        let expected = (0..6 * SMALL_D)
-            .map(|_| SmallF::random(&mut page))
-            .collect::<Vec<_>>();
-
-        assert_eq!(got.as_field_slice(), expected.as_slice());
-    }
-
-    #[test]
-    fn flat_derivation_is_independent_of_ring_dimension() {
-        let seed = AkitaSetupSeed::shake256_paged_v1([17u8; 32]);
-        let d64 = derive_public_matrix_prefix::<SmallF>(8 * 64, &seed);
-        let d128 = derive_public_matrix_prefix::<SmallF>(4 * 128, &seed);
-
-        assert_eq!(d64.as_field_slice(), d128.as_field_slice());
-    }
-
-    #[test]
-    fn flat_derivation_is_prefix_stable_across_page_boundary() {
-        let seed = AkitaSetupSeed::shake256_paged_v1([23u8; 32]);
-        let page_field_elements = seed.derivation.page_field_elements();
-        let through_page_zero = derive_public_matrix_prefix::<SmallF>(page_field_elements, &seed);
-        let into_page_one = derive_public_matrix_prefix::<SmallF>(page_field_elements + 64, &seed);
-
-        assert_eq!(
-            through_page_zero.as_field_slice(),
-            &into_page_one.as_field_slice()[..page_field_elements]
-        );
-    }
-
-    #[test]
-    fn paged_derivation_golden_vector() {
-        let seed = AkitaSetupSeed::shake256_paged_v1([31u8; 32]);
-        fn samples<F: Field + CanonicalEncoding>(seed: &AkitaSetupSeed) -> [u128; 3] {
-            let page_field_elements = seed.derivation.page_field_elements();
-            let derived = derive_public_matrix_prefix::<F>(page_field_elements + 64, seed);
-            let canonical = derived
-                .as_field_slice()
-                .iter()
-                .map(|value| {
-                    value
-                        .to_u128_checked()
-                        .expect("Akita field element must fit in u128")
-                })
-                .collect::<Vec<_>>();
-            [
-                canonical[0],
-                canonical[page_field_elements - 1],
-                canonical[page_field_elements],
-            ]
-        }
-
-        assert_eq!(
-            samples::<Prime32Offset99>(&seed),
-            [985_701_565, 215_851_758, 196_317_274]
-        );
-        assert_eq!(
-            samples::<Prime64Offset59>(&seed),
-            [
-                15_459_661_060_209_904_737,
-                1_106_841_764_157_043_686,
-                11_841_567_322_073_738_392,
-            ]
-        );
-        assert_eq!(
-            samples::<Prime128Offset275>(&seed),
-            [
-                9_840_922_769_526_400_152_209_492_837_491_680_711,
-                87_058_165_705_274_552_119_584_186_413_843_782_366,
-                214_441_952_004_995_181_775_787_633_634_410_275_750,
-            ]
-        );
-    }
-
-    #[test]
-    fn page_xof_binds_the_field_modulus() {
-        type OtherF = Fp32<4294967291>;
-
-        let seed = AkitaSetupSeed::shake256_paged_v1([29u8; 32]);
-        let mut small = SetupSeedPageXof::new::<SmallF>(&seed, 0);
-        let mut other = SetupSeedPageXof::new::<OtherF>(&seed, 0);
-        let mut small_bytes = [0u8; 32];
-        let mut other_bytes = [0u8; 32];
-        small.fill_bytes(&mut small_bytes);
-        other.fill_bytes(&mut other_bytes);
-
-        assert_ne!(small_bytes, other_bytes);
-    }
-
-    #[test]
-    fn different_shapes_from_same_flat() {
-        let seed = AkitaSetupSeed::shake256_paged_v1([13u8; 32]);
-        let flat = derive_public_matrix_prefix::<SmallF>(12 * SMALL_D, &seed);
-        let view_3x4 = flat.ring_view::<SMALL_D>(3, 4).unwrap();
-        let view_2x6 = flat.ring_view::<SMALL_D>(2, 6).unwrap();
-
-        assert_eq!(view_3x4.row(0).unwrap()[0], view_2x6.row(0).unwrap()[0]);
-        assert_eq!(view_3x4.row(0).unwrap()[3], view_2x6.row(0).unwrap()[3]);
-        assert_ne!(view_3x4.row(1).unwrap()[0], view_2x6.row(1).unwrap()[0]);
-    }
-}
+mod tests;

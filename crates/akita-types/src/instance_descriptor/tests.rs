@@ -89,6 +89,29 @@ fn sample_descriptor() -> AkitaInstanceDescriptor {
 }
 
 #[test]
+fn instance_binds_the_selected_setup_stream() {
+    let seed = AkitaSetupSeed::shake128_paged_v1([9; 32]);
+    let mut descriptor = sample_descriptor();
+    descriptor.setup = SetupSection::from_parts(
+        descriptor.setup.decomposition,
+        descriptor.setup.sis_modulus_profile,
+        &seed,
+    )
+    .expect("setup");
+    let ordinary = AkitaSetupSeed::shake256_paged_v1(seed.seed);
+    let legacy = digest_serializable(&ordinary).expect("seed");
+    assert_eq!(setup_seed_digest(&ordinary).unwrap(), legacy);
+    let mut input = b"akita/commitment/small-modulus-residue-stream/wide-v1/shake128".to_vec();
+    seed.serialize_uncompressed(&mut input).expect("seed");
+    let wide = digest_descriptor_bytes(&input);
+    assert_eq!(descriptor.setup.setup_seed_digest, wide);
+    assert_ne!(wide, digest_serializable(&seed).unwrap());
+    let bound = descriptor.canonical_bytes().expect("descriptor");
+    descriptor.setup.setup_seed_digest = legacy;
+    assert_ne!(bound, descriptor.canonical_bytes().expect("other stream"));
+}
+
+#[test]
 fn schedule_selection_is_bound_into_the_current_instance_descriptor() {
     let descriptor = sample_descriptor();
     let original = descriptor.canonical_bytes().expect("descriptor bytes");
