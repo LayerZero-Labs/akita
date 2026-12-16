@@ -129,6 +129,22 @@ pub fn blinding_cols_for(image: HiddenImage, alphabet: DigitAlphabet) -> Result<
     let overflow = || AkitaError::InvalidSetup("hiding randomness size overflows usize".into());
     let coefficients = checked::mul_add(image.rows, image.ring_dim, image.hidden.coefficients())
         .ok_or_else(overflow)?;
+    // Benchmark-only salt modes for the Whiteout paper's comparison of statistical and
+    // computational hiding. They exist only in builds with `--cfg akita_bench_salt_modes`,
+    // and the `none` mode is not hiding.
+    #[cfg(akita_bench_salt_modes)]
+    match std::env::var("AKITA_ZK_SALT").as_deref() {
+        Ok("none") => return Ok(usize::from(matches!(image.hidden, HiddenRows::StrideZero(_)))),
+        Ok("mlwe") => {
+            return Ok(mlwe_salt_cols(
+                coefficients,
+                image.ring_dim,
+                alphabet.log_basis,
+                image.modulus.field_bits() as usize,
+            ))
+        }
+        _ => {}
+    }
     let needed = checked::mul_add(
         coefficients,
         image.modulus.field_bits() as usize,
@@ -137,7 +153,13 @@ pub fn blinding_cols_for(image: HiddenImage, alphabet: DigitAlphabet) -> Result<
     .ok_or_else(overflow)?;
     let per_column =
         checked::product([image.ring_dim, alphabet.log_basis as usize]).ok_or_else(overflow)?;
-    checked::div_ceil(needed, per_column).ok_or_else(overflow)
+    let cols = checked::div_ceil(needed, per_column).ok_or_else(overflow)?;
+    #[cfg(akita_bench_salt_modes)]
+    if std::env::var_os("AKITA_ZK_SALT_LOG").is_some() {
+        let mlwe = mlwe_salt_cols(coefficients, image.ring_dim, alphabet.log_basis, image.modulus.field_bits() as usize);
+        eprintln!("SALT rows={} d={} hidden={} b={} lhl={} mlwe={}", image.rows, image.ring_dim, image.hidden.coefficients(), alphabet.log_basis, cols, mlwe);
+    }
+    Ok(cols)
 }
 
 /// Hiding-randomness columns of every B slice of `group`'s commitment.
@@ -404,3 +426,57 @@ mod tests {
 #[cfg(test)]
 #[path = "tests.rs"]
 mod sizing_tests;
+
+#[cfg(akita_bench_salt_modes)]
+/// ADPS16 primal-uSVP estimate (quantum Core-SVP, 0.265 beta >= 128) for an MLWE salt
+/// `r = (secret, error)` hiding `m` output coefficients: error of length `m`, secret of
+/// the fewest whole ring columns that resists the primal attack. Coefficients are
+/// uniform in the balanced `log_basis`-bit alphabet.
+fn mlwe_salt_cols(m: usize, ring_dim: usize, log_basis: u32, logq: usize) -> usize {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    static CACHE: OnceLock<Mutex<HashMap<(usize, usize, u32, usize), usize>>> = OnceLock::new();
+    let key = (m, ring_dim, log_basis, logq);
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some(&cols) = cache.lock().unwrap().get(&key) {
+        return cols;
+    }
+    let k = (1u64 << log_basis) as f64;
+    let sigma = ((k * k - 1.0) / 12.0).sqrt();
+    let target = (128.0f64 / 0.265).ceil() as usize;
+    let mut n = ring_dim;
+    while mlwe_beta(n, m.max(1), logq as f64, sigma) < target {
+        n += ring_dim;
+    }
+    let cols = (n + m).div_ceil(ring_dim);
+    cache.lock().unwrap().insert(key, cols);
+    cols
+}
+
+#[cfg(akita_bench_salt_modes)]
+fn mlwe_delta(b: f64) -> f64 {
+    use std::f64::consts::{E, PI};
+    ((PI * b).powf(1.0 / b) * b / (2.0 * PI * E)).powf(1.0 / (2.0 * (b - 1.0)))
+}
+
+#[cfg(akita_bench_salt_modes)]
+fn mlwe_beta(n: usize, m_max: usize, logq: f64, sigma: f64) -> usize {
+    let mut best = usize::MAX;
+    let step = (m_max / 256).max(1);
+    let mut m = 1;
+    while m <= m_max {
+        let d = (n + m + 1) as f64;
+        let logdet = m as f64 * logq;
+        let mut b = 50usize;
+        while (b as f64) < d && b < 2000 {
+            let bf = b as f64;
+            if (sigma * bf.sqrt()).log2() <= (2.0 * bf - d - 1.0) * mlwe_delta(bf).log2() + logdet / d {
+                best = best.min(b);
+                break;
+            }
+            b += 1;
+        }
+        m += step;
+    }
+    best
+}

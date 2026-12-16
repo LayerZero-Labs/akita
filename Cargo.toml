@@ -51,6 +51,9 @@ ignored = []
 
 [workspace.lints.rust]
 missing_docs = "allow"
+# `--cfg akita_bench_salt_modes` builds the benchmark-only salt modes of
+# akita-params (see crates/akita-params/src/zk/hiding.rs).
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(akita_bench_salt_modes)"] }
 unreachable_pub = "warn"
 
 [workspace.lints.clippy]

@@ -262,7 +262,7 @@ impl PadCommitmentParams {
     }
 
     /// Maximum number of nonzero digits of the honest pad witness. Each
-    /// operand uses only constant terms, g[0] and alignment padding are zero,
+    /// operand uses only constant terms, `g[0]` and alignment padding are zero,
     /// and all blinding digits count. Gaussian starts still cover total_digits().
     #[must_use]
     pub const fn nonzero_digit_bound(&self) -> usize {
