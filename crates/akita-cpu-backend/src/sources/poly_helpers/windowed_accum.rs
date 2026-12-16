@@ -174,14 +174,14 @@ impl WindowedChallenge {
 pub(super) fn gathers_windows() -> bool {
     #[cfg(any(
         target_arch = "aarch64",
-        all(target_arch = "x86_64", target_feature = "avx2")
+        all(target_arch = "x86_64", target_feature = "sse2")
     ))]
     {
         super::use_simd_decompose_fold()
     }
     #[cfg(not(any(
         target_arch = "aarch64",
-        all(target_arch = "x86_64", target_feature = "avx2")
+        all(target_arch = "x86_64", target_feature = "sse2")
     )))]
     {
         false
@@ -204,9 +204,9 @@ pub(super) fn windowed_mul_acc<const D: usize>(
         challenge.words.len(),
         D / GATHER * challenge.words_per_window
     );
+    #[cfg(all(target_arch = "x86_64", not(target_feature = "avx2")))]
+    return_if_vector!(x86_rt::windowed(digit_plane, challenge, acc));
     #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
-    // SAFETY: the length check above ties the table to this `D`, and the
-    // target features the kernel needs are enabled for this build.
     unsafe {
         x86::accumulate(digit_plane, challenge, acc);
     }
@@ -565,6 +565,40 @@ pub(super) mod x86 {
             challenge.words_per_window,
             acc,
         );
+    }
+}
+
+#[cfg(all(target_arch = "x86_64", not(target_feature = "avx2")))]
+use super::fold_x86::return_if_vector;
+
+/// The kernel of an x86-64 build that selects its vector level at run time.
+#[cfg(all(target_arch = "x86_64", not(target_feature = "avx2")))]
+mod x86_rt {
+    use super::super::fold_x86::{self, Mode};
+    use super::WindowedChallenge;
+
+    /// Add `challenge * digit_plane` to `acc` at the vector level `mode`.
+    #[inline]
+    pub(super) fn windowed<const D: usize>(
+        mode: Mode,
+        digit_plane: &[i8; D],
+        challenge: &WindowedChallenge,
+        acc: &mut [i16; D],
+    ) {
+        // SAFETY: `challenge` holds the table `WindowedChallenge::new::<D>`
+        // built (the caller checked its length against this `D`), so every
+        // packed offset is that of a whole window of a widened plane; `mode`
+        // is a vector level, which is only ever built after detection.
+        unsafe {
+            fold_x86::windowed(
+                mode,
+                digit_plane,
+                &challenge.words,
+                challenge.once_words,
+                challenge.words_per_window,
+                acc,
+            );
+        }
     }
 }
 

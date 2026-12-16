@@ -180,14 +180,14 @@ impl ByteFold31 {
 pub(super) fn shifts_windows() -> bool {
     #[cfg(any(
         target_arch = "aarch64",
-        all(target_arch = "x86_64", target_feature = "avx2")
+        all(target_arch = "x86_64", target_feature = "sse2")
     ))]
     {
         super::use_simd_decompose_fold()
     }
     #[cfg(not(any(
         target_arch = "aarch64",
-        all(target_arch = "x86_64", target_feature = "avx2")
+        all(target_arch = "x86_64", target_feature = "sse2")
     )))]
     {
         false
@@ -376,8 +376,6 @@ pub(crate) fn shifted_mul_acc_fused_i8<const D: usize>(
             challenge.words.len(),
             D / GATHER * challenge.words_per_window
         );
-        // SAFETY: `i16_plane` has length `extended_len::<D>()` with trailing zeros,
-        // and the table length assertion ties `challenge.words` to `D`.
         unsafe {
             super::windowed_accum::x86::gather_wide_slice(
                 i16_plane.as_ptr(),
@@ -389,6 +387,8 @@ pub(crate) fn shifted_mul_acc_fused_i8<const D: usize>(
         }
         true
     }
+    #[cfg(all(target_arch = "x86_64", not(target_feature = "avx2")))]
+    x86_rt::return_if_vector_fused!(challenge, scratch, acc, half, fill_neg_bits, fill_raw);
     #[cfg(not(all(target_arch = "x86_64", target_feature = "avx2")))]
     {
         if !challenge.negates_i8 {
@@ -497,10 +497,8 @@ pub(super) fn shifted_mul_acc<const D: usize>(
             D / GATHER * challenge.words_per_window
         );
         // SAFETY: `ShiftedChallenge::new::<D>` only packs offsets `o` with
-        // `o + GATHER <= 3 * D + GATHER`, the length of `scratch.i16_plane`,
-        // and the length check above ties the table to this `D` with
-        // `once_words <= words_per_window`. AVX2 (and AVX-512BW when `GATHER`
-        // is two windows) is enabled by the surrounding `cfg`.
+        // `o + GATHER <= 3 * D + GATHER`, the length of `scratch.i16_plane`, and
+        // the check above ties the table to this `D`; the `cfg` enables the ISA.
         unsafe {
             super::windowed_accum::x86::gather_wide_slice(
                 scratch.i16_plane.as_ptr(),
@@ -511,6 +509,8 @@ pub(super) fn shifted_mul_acc<const D: usize>(
             );
         }
     }
+    #[cfg(all(target_arch = "x86_64", not(target_feature = "avx2")))]
+    return_if_vector!(x86_rt::shifted(plane, challenge, scratch, acc));
     #[cfg(not(all(target_arch = "x86_64", target_feature = "avx2")))]
     {
         if !challenge.negates_i8 {
@@ -561,10 +561,10 @@ pub(super) fn shifted_mul_acc_i16<const D: usize>(
         challenge.words.len(),
         D / GATHER * challenge.words_per_window
     );
+    #[cfg(all(target_arch = "x86_64", not(target_feature = "avx2")))]
+    return_if_vector!(x86_rt::shifted_i16(challenge, scratch, acc));
     #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
-    // SAFETY: as in `shifted_mul_acc`, every packed offset leaves `GATHER`
-    // readable values inside `scratch.i16_plane`, and the table length check
-    // matches `D / GATHER * words_per_window`.
+    // SAFETY: as in `shifted_mul_acc`; the table length check matches `D`.
     unsafe {
         super::windowed_accum::x86::gather_wide_slice(
             scratch.i16_plane.as_ptr(),
@@ -670,6 +670,110 @@ fn accumulate_portable<T: Copy + Into<i16>, const D: usize>(
         add_listed(ext, twice, 2, &mut sum);
         for (lane, sum) in acc_window.iter_mut().zip(sum) {
             *lane = lane.wrapping_add(sum);
+        }
+    }
+}
+
+#[cfg(all(target_arch = "x86_64", not(target_feature = "avx2")))]
+use super::fold_x86::return_if_vector;
+
+/// The kernels of an x86-64 build that selects its vector level at run time.
+#[cfg(all(target_arch = "x86_64", not(target_feature = "avx2")))]
+mod x86_rt {
+    use super::super::fold_x86::{self, Mode};
+    use super::{fill_extended, ShiftScratch, ShiftedChallenge};
+
+    /// `return_if_vector!` for [`fused`]: its argument list is too long for one
+    /// line as a nested call, and the hook must stay one line.
+    macro_rules! return_if_vector_fused {
+        ($($arg:expr),*) => {
+            $crate::sources::poly_helpers::fold_x86::return_if_vector!(x86_rt::fused($($arg),*))
+        };
+    }
+    pub(super) use return_if_vector_fused;
+
+    /// The fused path of [`super::shifted_mul_acc_fused_i8`] at the vector
+    /// level `mode`: the decode, the three `i16` planes, the range scan and
+    /// the gather run inside one function compiled for that level.
+    #[inline]
+    pub(super) fn fused<const D: usize>(
+        mode: Mode,
+        challenge: &ShiftedChallenge,
+        scratch: &mut ShiftScratch<D>,
+        acc: &mut [i16; D],
+        half: i64,
+        fill_neg_bits: impl FnOnce(&mut [i8; D]) -> Option<bool>,
+        fill_raw: impl FnOnce(&mut [i8; D]) -> bool,
+    ) -> bool {
+        let ShiftScratch {
+            i8_plane,
+            i16_plane,
+        } = scratch;
+        if i8_plane.len() < D {
+            i8_plane.resize(D, 0);
+        }
+        let tmp: &mut [i8; D] = (&mut i8_plane[..D])
+            .try_into()
+            .expect("exact D-element i8 plane");
+        let len = fold_x86::extended_len::<D>();
+        if i16_plane.len() != len {
+            i16_plane.resize(len, 0);
+            i16_plane[3 * D..].fill(0);
+        }
+        // SAFETY: `challenge` holds a table of `ShiftedChallenge::new`, whose
+        // live offsets `o` satisfy `o + D <= 3 * D` and whose padding offset
+        // is `3 * D`; the callee checks the table length against this `D` and
+        // the plane length; `mode` is a vector level, built after detection.
+        unsafe {
+            fold_x86::fused(
+                mode,
+                tmp,
+                i16_plane,
+                half,
+                &challenge.words,
+                challenge.once_words,
+                challenge.words_per_window,
+                acc,
+                fill_neg_bits,
+                fill_raw,
+            )
+        }
+    }
+
+    /// [`super::shifted_mul_acc`] at the vector level `mode`.
+    #[inline]
+    pub(super) fn shifted<const D: usize>(
+        mode: Mode,
+        plane: &[i8; D],
+        challenge: &ShiftedChallenge,
+        scratch: &mut ShiftScratch<D>,
+        acc: &mut [i16; D],
+    ) {
+        fill_extended(plane, &mut scratch.i16_plane, i16::from, |x| -i16::from(x));
+        shifted_i16(mode, challenge, scratch, acc);
+    }
+
+    /// [`super::shifted_mul_acc_i16`] at the vector level `mode`, on the
+    /// plane the caller has already extended into `scratch`.
+    #[inline]
+    pub(super) fn shifted_i16<const D: usize>(
+        mode: Mode,
+        challenge: &ShiftedChallenge,
+        scratch: &mut ShiftScratch<D>,
+        acc: &mut [i16; D],
+    ) {
+        // The 32-lane kernel reads two windows of zeros at the padding offset.
+        scratch.i16_plane.resize(fold_x86::extended_len::<D>(), 0);
+        // SAFETY: as in `fused`.
+        unsafe {
+            fold_x86::gather_shifted(
+                mode,
+                &scratch.i16_plane,
+                &challenge.words,
+                challenge.once_words,
+                challenge.words_per_window,
+                acc,
+            );
         }
     }
 }
