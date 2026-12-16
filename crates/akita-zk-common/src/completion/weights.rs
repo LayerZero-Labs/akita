@@ -140,6 +140,52 @@ pub struct ProdTerminalClaims<'a, F> {
     pub v_w: F,
 }
 
+/// Apply -M_c^T to a range of rows of the scaled equality table.
+/// The challenge acts only on the six lane bits. For aligned rows,
+/// conjugate the lane convolution once and scale it by the slot and
+/// ring factors. A pad row can start partway through a ring when the
+/// residual and pad dimensions differ.
+fn challenge_weights<F: Field>(
+    challenge: &ChallengeLift,
+    d: usize,
+    start: usize,
+    weights: &[F],
+    eta: &[F],
+) -> Result<Vec<F>, AkitaError> {
+    use crate::pad_commit::RingAdjointKernel;
+
+    if !start.is_multiple_of(d) {
+        let mut out = mul_r64_challenge_transpose_on_rd_field(&challenge.0, d, weights);
+        for value in &mut out {
+            *value = -*value;
+        }
+        return Ok(out);
+    }
+    let log_d = d.trailing_zeros() as usize;
+    let log_stride = log_d - CHALLENGE_RING_DIM.trailing_zeros() as usize;
+    let (slot, rest) = eta
+        .split_at_checked(log_stride)
+        .ok_or(AkitaError::InvalidProof)?;
+    let (lane, _) = rest
+        .split_at_checked(log_d - log_stride)
+        .ok_or(AkitaError::InvalidProof)?;
+    let kernel = RingAdjointKernel::<F, CHALLENGE_RING_DIM>::new(lane);
+    let product =
+        CyclotomicRing::from_coefficients(kernel.convolve(challenge.to_ring::<F>().coefficients()))
+            .sigma_m1();
+    let slots = eq_table_le(slot);
+    let mut out = Vec::with_capacity(weights.len());
+    for row in weights.chunks_exact(d) {
+        // The equality factors within a ring sum to one, even at Boolean points.
+        let ring = -row.iter().copied().sum::<F>();
+        for &coefficient in product.coefficients() {
+            let factor = ring * coefficient;
+            out.extend(slots.iter().map(|&s| factor * s));
+        }
+    }
+    Ok(out)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn compute_affine_batch_weights<
     B: Field + CanonicalEncoding,
@@ -171,7 +217,6 @@ pub fn compute_affine_batch_weights<
     }
     let eta_w = crate::sumcheck::eq_table_le_prefix_scaled(eta, rows.num_rows, eta_scale)?;
 
-    let c_dense = challenge.0;
     let c_ring = challenge.to_ring::<F>();
     let c_sq = c_ring * c_ring;
     let alpha_pows = alpha_powers_r64(alpha_eval);
@@ -191,11 +236,13 @@ pub fn compute_affine_batch_weights<
         for (i, &w) in w_fb.iter().enumerate() {
             first_msg_weights[layout.f_res_inner_len + i] -= w;
         }
-        let mut mc_t = mul_r64_challenge_transpose_on_rd_field(&c_dense, a_setup.ring_dim(), w_fb);
-        for val in &mut mc_t {
-            *val = -*val;
-        }
-        mc_t
+        challenge_weights(
+            challenge,
+            a_setup.ring_dim(),
+            rows.res_outer_rows_start,
+            w_fb,
+            eta,
+        )?
     } else {
         Vec::new()
     };
@@ -205,11 +252,13 @@ pub fn compute_affine_batch_weights<
     for (i, &w) in w_fp.iter().enumerate() {
         first_msg_weights[layout.f_res_inner_len + layout.f_res_outer_len + i] -= w;
     }
-    let mut xi_p1_g1_weights =
-        mul_r64_challenge_transpose_on_rd_field(&c_dense, pad_setup.params().ring_dim, w_fp);
-    for val in &mut xi_p1_g1_weights {
-        *val = -*val;
-    }
+    let xi_p1_g1_weights = challenge_weights(
+        challenge,
+        pad_setup.params().ring_dim,
+        rows.pad_rows_start,
+        w_fp,
+        eta,
+    )?;
 
     // 4. ct(e2) = 0 -> first_msg[e2_offset] = 0.
     let basis: Vec<F> = (0..F::DEGREE)
@@ -623,5 +672,29 @@ impl<F: Field> PadAdjoint<F> {
                 .reduce(F::zero, |a, b| a + b);
         }
         terms.iter().map(eval_term).fold(F::zero(), |a, b| a + b)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use jolt_field::{Prime128Offset6A23801F as F, Ring};
+
+    #[test]
+    fn challenge_transpose_matches_negacyclic_rotation() {
+        let challenge = ChallengeLift(core::array::from_fn(|j| (j % 51) as i8 - 25));
+        for d in [128, 256, 512] {
+            for start in [0, d, d / 2] {
+                let mut eta = core::array::from_fn::<_, 11, _>(|j| F::from_u64(j as u64 + 3));
+                for value in [3, 0, 1] {
+                    eta[2] = F::from_u64(value);
+                    let table = crate::sumcheck::eq_table_le_scaled(&eta, F::from_u64(17));
+                    let row = &table[start..start + 2 * d];
+                    let expected = mul_r64_challenge_transpose_on_rd_field(&challenge.0, d, row);
+                    let actual = challenge_weights(&challenge, d, start, row, &eta).unwrap();
+                    assert_eq!(actual, expected.into_iter().map(|x| -x).collect::<Vec<_>>());
+                }
+            }
+        }
     }
 }
