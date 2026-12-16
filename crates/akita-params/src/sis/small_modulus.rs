@@ -233,17 +233,17 @@ const SMALL_MODULUS_RANK_CELLS: &[SmallModulusRankCell] = &[
 ///
 /// A cell admits a shape when the modulus, the ring dimension and the input
 /// width equal the cell's, and the coefficient bound is positive and at most
-/// the cell's cap. A shape outside both cells is not admitted: the answer is
-/// `None`, also for a listed width with a bound above that width's cap, for
-/// a width between or beside the listed ones, and for another ring dimension
-/// or modulus.
+/// the cell's cap. A shape outside the listed cells is not admitted: the
+/// answer is `None`, also for a listed width with a bound above that width's
+/// cap, for a width between or beside the listed ones, and for another ring
+/// dimension or modulus.
 ///
 /// The width is matched exactly; only the bound has a range. A kernel vector
 /// within a smaller bound is one within the cell's bound for the same
 /// matrix, so the cell's estimate covers every bound up to its cap.
 ///
 /// Each key has its own matrix, read from its own stream: the matrix of one
-/// width is not a part of the matrix of the other.
+/// width is not a part of the matrix of another.
 #[must_use]
 pub fn small_modulus_min_rank(
     prime: SmallCommitPrime,
@@ -273,8 +273,8 @@ pub struct SmallModulusAdmittedCell {
 /// The cell that admits a small-modulus shape, or `None` when no cell does.
 ///
 /// The admission rule is the one stated on [`small_modulus_min_rank`], which
-/// returns the least rank of this cell. A shape outside both cells is not
-/// admitted: the answer is `None`, never an error.
+/// returns the least rank of this cell. A shape outside the listed cells is
+/// not admitted: the answer is `None`, never an error.
 #[must_use]
 pub fn small_modulus_admitted_cell(
     prime: SmallCommitPrime,
@@ -503,7 +503,7 @@ mod tests {
             small_modulus_admitted_cell(prime, 512, 835_380, 4_096),
             Some(wide)
         );
-        // A shape outside both cells has no cell.
+        // A shape outside the listed cells has no cell.
         assert_eq!(
             small_modulus_admitted_cell(prime, 512, 835_380, 1_024),
             None

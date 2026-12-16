@@ -525,9 +525,9 @@ mod tests {
             }
         );
 
-        // A shape outside both cells is refused, not reported without a cell:
-        // a width between the two listed ones, and the width 1,024 at a bound
-        // above its cap.
+        // A shape outside the listed cells is refused, not reported without a
+        // cell: a width no cell lists at this degree, and the width 1,024 at a
+        // bound above its cap.
         let between = InnerCommitMatrixParams {
             input_width: 2_048,
             ..matrix
