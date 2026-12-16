@@ -96,6 +96,13 @@ pub mod benchmark_support {
 #[cfg(any(test, feature = "false-claim-test-seam"))]
 #[doc(hidden)]
 pub mod false_claim_test_seam {
+    pub use crate::arithmetic::small_modulus_relation::commit_matrix_fault::{
+        with_foreign_commit_matrix, with_foreign_commit_matrix_past_prover_check,
+        with_other_commit_matrix, with_other_commit_matrix_past_prover_check,
+    };
+    pub use crate::arithmetic::small_modulus_relation::quotient_digit_fault::{
+        with_false_quotient_digit, with_false_quotient_digit_past_prover_check, QuotientDigitFault,
+    };
     pub use crate::sources::signed_blocks::signed_bound_fault::with_relaxed_signed_bound;
 }
 

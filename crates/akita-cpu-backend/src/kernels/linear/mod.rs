@@ -57,6 +57,7 @@ pub(crate) use digit_relation::{
 };
 pub(crate) use digits::I8CommitPolicy;
 use digits::*;
+pub(crate) use fused_quotients::centered_product_rows_streamed;
 #[cfg(test)]
 pub(crate) use fused_quotients::fused_split_eq_quotients;
 pub use fused_quotients::{

@@ -236,6 +236,9 @@ pub(super) struct RelationWeightGroupPlan<E> {
     pub(super) witness: RelationWeightWitnessGeometry,
     pub(super) rows: RelationWeightRowBatches<E>,
     pub(super) gadgets: RelationWeightGadgets<E>,
+    /// Key of the group's own inner matrix when it commits modulo a small
+    /// prime; its `Z` cells are then weighted against that matrix.
+    pub(super) small_modulus: Option<akita_params::SmallModulusMatrixKey>,
 }
 
 pub(super) struct RelationWeightRoleGeometry {
@@ -526,6 +529,10 @@ impl<E: Field> RelationWeightCompilationPlan<E> {
                 witness_gadget: lift_gadget(depth_witness, group_lp.log_basis_inner()),
                 fold_gadget: lift_gadget(depth_fold, group_lp.log_basis_open()),
             },
+            small_modulus: lp
+                .group_params(opening_batch, group_index)?
+                .profile
+                .small_modulus_matrix_key(),
         })
     }
 }
@@ -563,7 +570,31 @@ impl<'a, F: Field> RelationWeightSetupSources<'a, F> {
             .groups
             .iter()
             .map(|group| {
-                let a_view = setup.shared_matrix().ring_view_dyn(
+                let a_matrix = match group.small_modulus {
+                    None => setup.shared_matrix(),
+                    Some(key) => {
+                        if key.ring_dimension != group.roles.d_a
+                            || key.rows != group.witness.n_a
+                            || key.cols != group.witness.inner_width
+                        {
+                            return Err(AkitaError::Internal(
+                                "small-modulus matrix key disagrees with the group's inner shape"
+                                    .into(),
+                            ));
+                        }
+                        setup
+                            .small_modulus_matrix(&key)
+                            .ok_or_else(|| {
+                                AkitaError::InvalidSetup(
+                                    "expanded setup holds no small-modulus matrix for the \
+                                     relation weights"
+                                        .into(),
+                                )
+                            })?
+                            .field()
+                    }
+                };
+                let a_view = a_matrix.ring_view_dyn(
                     group.witness.n_a,
                     group.witness.inner_width,
                     group.roles.d_a,

@@ -305,6 +305,24 @@ impl<F: Field> CpuAcceptedFold<F> {
         Ok(rows.a_quotients)
     }
 
+    /// Centered coefficients of the aggregate fold response, one ring per row.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the fold was accepted at another ring dimension
+    /// or its storage is not a whole number of rings.
+    pub(crate) fn centered_response_rows<const D: usize>(&self) -> Result<&[[i32; D]], AkitaError> {
+        self.ensure_ring_dim::<D>()?;
+        let (rows, remainder) = self.global.centered_coeffs_flat().as_chunks::<D>();
+        if !remainder.is_empty() {
+            return Err(AkitaError::Internal(format!(
+                "fold response row width mismatch: expected {D}, actual {}",
+                self.global.centered_coeffs_flat().len(),
+            )));
+        }
+        Ok(rows)
+    }
+
     pub(crate) fn z_consistency_high_half<const D: usize>(
         &self,
         point: &RingMultiplierOpeningPoint<F>,

@@ -148,6 +148,15 @@ impl<F: Field + CanonicalEncoding> CpuPreparedSetup<F> {
                 "small-modulus matrix ring dimension does not match kernel".into(),
             ));
         }
+        // A scope of the false-claim seam hands this thread other entries for
+        // the key. They are prepared apart and never enter the cache.
+        #[cfg(any(test, feature = "false-claim-test-seam"))]
+        if let Some(entries) =
+            crate::arithmetic::small_modulus_relation::commit_matrix_fault::foreign_entries(&key)
+        {
+            let foreign = SinglePrimeMatrix::<D>::prepare(key.prime, key.rows, key.cols, &entries)?;
+            return f(&foreign);
+        }
         // The map's lock is held only to find the key's slot.
         let key_slot: SinglePrimeSlot = {
             let mut slots = self.single_prime.lock().map_err(|_| {

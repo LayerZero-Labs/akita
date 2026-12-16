@@ -249,6 +249,70 @@ where
     }
 }
 
+// A schedule without a small-modulus group has an empty key list, and the
+// setup then holds no small-modulus matrix.
+impl<Cfg> AkitaCommitmentScheme<Cfg>
+where
+    Cfg: CommitmentConfig + 'static,
+    Cfg::Field: Field + CanonicalEncoding,
+{
+    /// Keys of the public matrices of the small-modulus groups of a
+    /// schedule's root, in group order and without repetition.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if a group of `root_layout` has no parameters in the
+    /// schedule's root.
+    pub fn root_small_modulus_matrix_keys(
+        schedule: &FoldSchedule,
+        root_layout: &OpeningClaimsLayout,
+    ) -> Result<Vec<akita_params::sis::SmallModulusMatrixKey>, AkitaError> {
+        let mut keys = Vec::new();
+        for group_index in 0..root_layout.num_groups() {
+            let group = schedule
+                .root
+                .params
+                .group_params(root_layout, group_index)?;
+            if let Some(key) = group.profile.small_modulus_matrix_key() {
+                if !keys.contains(&key) {
+                    keys.push(key);
+                }
+            }
+        }
+        Ok(keys)
+    }
+
+    /// Derive the small-modulus matrices of `keys` from the setup seed and
+    /// hold them in the prover setup. Call it before a backend is built from
+    /// the setup's expanded stage.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if a key is malformed.
+    pub fn attach_small_modulus_matrices(
+        &self,
+        setup: &mut AkitaProverSetup<Cfg::Field>,
+        keys: &[akita_params::sis::SmallModulusMatrixKey],
+    ) -> Result<(), AkitaError> {
+        std::sync::Arc::make_mut(&mut setup.expanded).set_small_modulus_matrices(keys)
+    }
+
+    /// Give a verifier setup the small-modulus matrices of `keys`. Every
+    /// matrix is derived here from the setup seed; none is taken from the
+    /// setup the verifier setup was built from.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if a key is malformed.
+    pub fn setup_verifier_small_modulus_matrices(
+        &self,
+        setup: AkitaVerifierSetup<Cfg::Field>,
+        keys: &[akita_params::sis::SmallModulusMatrixKey],
+    ) -> Result<AkitaVerifierSetup<Cfg::Field>, AkitaError> {
+        setup.with_small_modulus_matrices(keys)
+    }
+}
+
 const PROTOCOL_NAME: &[u8] = b"Akita";
 
 #[cfg(test)]

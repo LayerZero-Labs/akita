@@ -2,11 +2,13 @@ use super::*;
 use std::ops::Range;
 
 mod planning;
+mod product_pair;
 mod tail;
 pub(crate) use planning::fused_quotient_matrix_extent;
 #[cfg(test)]
 pub(super) use planning::fused_test_plan_route;
 use planning::*;
+pub(crate) use product_pair::centered_product_rows_streamed;
 
 pub use tail::centered_quotient_rows_with_i16_tail;
 

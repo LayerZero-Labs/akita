@@ -314,6 +314,9 @@ impl<F: Field, E> CpuBackend<F, E> {
     where
         F: Field + CanonicalEncoding,
     {
+        #[cfg(any(test, feature = "false-claim-test-seam"))]
+        let plan =
+            crate::arithmetic::small_modulus_relation::commit_matrix_fault::commit_plan(plan);
         // Extrema are read here: a source may fill its extrema cache with a
         // parallel scan, which must not start inside another source's task.
         let group = sources
