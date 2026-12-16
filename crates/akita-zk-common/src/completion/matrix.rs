@@ -93,9 +93,7 @@ impl<E: Field> TailSetupQueries<E> {
         let seed = &pad.expanded().descriptor().setup_seed;
         let params = pad.params();
         if seed != &first.expanded().descriptor().setup_seed
-            || residual.is_some_and(|r| {
-                seed != &r.expanded().descriptor().setup_seed || r.ring_dim() != params.ring_dim
-            })
+            || residual.is_some_and(|r| seed != &r.expanded().descriptor().setup_seed)
             || crate::required_zk_shared_matrix_elements(
                 residual.map(ResidualCommitmentSetup::geometry),
                 &params,
@@ -194,7 +192,11 @@ impl<E: Field> TailSetupQueries<E> {
         ];
         Ok(Self {
             polynomial,
-            coefficient_len: D1.min(D2).min(A).min(params.ring_dim),
+            coefficient_len: D1
+                .min(D2)
+                .min(A)
+                .min(params.ring_dim)
+                .min(residual.map_or(params.ring_dim, ResidualCommitmentSetup::ring_dim)),
             queries,
         })
     }
@@ -243,6 +245,140 @@ fn response<
     point: &[E],
     lift: E,
 ) -> Result<Vec<Term<E>>, AkitaError> {
+    let params = pad.params();
+    let mut terms = Vec::new();
+    // Within the residual prefix all row and column starts are aligned to
+    // its native degree. Group the pad rectangle with that prefix only if
+    // the degrees agree. Every rectangle still starts at setup index zero.
+    if let Some(r) = residual.filter(|r| r.ring_dim() != D) {
+        let prefix = match r.ring_dim() {
+            128 => aligned::<_, _, D1, D2, N, 128>(batch, layout, None, Some(r), point)?,
+            256 => aligned::<_, _, D1, D2, N, 256>(batch, layout, None, Some(r), point)?,
+            512 => aligned::<_, _, D1, D2, N, 512>(batch, layout, None, Some(r), point)?,
+            _ => return Err(invalid()),
+        };
+        terms.push(prefix);
+        append_pad::<E, D>(
+            &mut terms,
+            batch.rows.pad_rows_start,
+            layout.pad_offset,
+            params.rank_p,
+            params.total_cols,
+            &batch.eta_point,
+            point,
+        )?;
+    } else {
+        terms.push(aligned::<_, _, D1, D2, N, D>(
+            batch,
+            layout,
+            Some(params),
+            residual,
+            point,
+        )?);
+    }
+    visit_blinding_rows::<B, E, D>(batch, layout, params, lift, |start, offset, weights| {
+        if offset.is_multiple_of(D) {
+            terms.push(single_row::<_, D>(
+                start,
+                params.blinding_cols,
+                weights,
+                offset,
+                point,
+            )?);
+        } else {
+            let high = &point[D.trailing_zeros() as usize..];
+            let row = CyclotomicRing::from_coefficients(*weights);
+            for (col, low) in shifted_eq::<E, D>(point, offset, params.blinding_cols)? {
+                terms.push((
+                    (row * low.sigma_m1()).coefficients().to_vec(),
+                    high.to_vec(),
+                    vec![Family::new(
+                        start,
+                        col,
+                        E::one(),
+                        vec![Axis::unit(params.blinding_cols, 1, 1)],
+                    )?],
+                ));
+            }
+        }
+        Ok(())
+    })?;
+    Ok(terms)
+}
+
+// Offset o = qD + s may cut a ring in two. For coefficient j the
+// equality weight splits into low[(s+j) mod D] and high[q + carry].
+// Each carry selects a disjoint interval of j. The two low tensors are
+// zero outside their intervals, with no negacyclic sign on the address.
+fn shifted_eq<E: Field, const D: usize>(
+    point: &[E],
+    offset: usize,
+    count: usize,
+) -> Result<Vec<(usize, CyclotomicRing<E, D>)>, AkitaError> {
+    let end = checked::mul_add(count, D, offset).ok_or_else(invalid)?;
+    if count == 0 || end > checked::pow2(point.len()).ok_or_else(invalid)? {
+        return Err(invalid());
+    }
+    let low = eq_evals(&point[..D.trailing_zeros() as usize])?;
+    let s = offset % D;
+    let mut terms = Vec::with_capacity(2);
+    terms.push((offset / D, CyclotomicRing::from_slice(&low[s..])));
+    if s != 0 {
+        let mut carry = [E::zero(); D];
+        carry[D - s..].copy_from_slice(&low[..s]);
+        terms.push((offset / D + 1, CyclotomicRing::from_coefficients(carry)));
+    }
+    Ok(terms)
+}
+
+fn append_pad<E: Field, const D: usize>(
+    terms: &mut Vec<Term<E>>,
+    row_offset: usize,
+    col_offset: usize,
+    rows: usize,
+    cols: usize,
+    eta: &[E],
+    point: &[E],
+) -> Result<(), AkitaError> {
+    let row_parts = shifted_eq::<E, D>(eta, row_offset, rows)?;
+    let col_parts = shifted_eq::<E, D>(point, col_offset, cols)?;
+    let bits = D.trailing_zeros() as usize;
+    let high = [&point[bits..], &eta[bits..]].concat();
+    let stride = checked::pow2(point.len() - bits).ok_or_else(invalid)?;
+    for (row, w) in row_parts {
+        for &(col, v) in &col_parts {
+            // <w, M*v> = <w*sigma_{-1}(v), M> in coefficient order.
+            let coefficient = w * v.sigma_m1();
+            let right = checked::mul_add(row, stride, col).ok_or_else(invalid)?;
+            terms.push((
+                coefficient.coefficients().to_vec(),
+                high.clone(),
+                vec![Family::new(
+                    0,
+                    right,
+                    E::one(),
+                    vec![Axis::unit(cols, 1, 1), Axis::unit(rows, cols, stride)],
+                )?],
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn aligned<
+    B: Field + CanonicalEncoding,
+    E: ExtField<B>,
+    const D1: usize,
+    const D2: usize,
+    const N: usize,
+    const D: usize,
+>(
+    batch: &AffineBatchWeights<E>,
+    layout: &SigmaWitnessLayout,
+    pad: Option<crate::PadCommitmentParams>,
+    residual: Option<&ResidualCommitmentSetup<B, D1, D2, N>>,
+    point: &[E],
+) -> Result<Term<E>, AkitaError> {
     let bits = D.trailing_zeros() as usize;
     let (low, high) = point.split_at_checked(bits).ok_or_else(invalid)?;
     let (eta_low, eta_high) = batch.eta_point.split_at_checked(bits).ok_or_else(invalid)?;
@@ -250,8 +386,7 @@ fn response<
     let mut rectangles = Vec::new();
     // Concatenating the column and row points multiplies their equality
     // factors. Each new block reuses the setup rectangle at index zero.
-    let params = pad.params();
-    visit_response_rectangles(batch, layout, pad, residual, |row, count, col, cols| {
+    visit_aligned(batch, layout, D, pad, residual, |row, count, col, cols| {
         if checked::range(col, cols).ok_or_else(invalid)?.end > cols_domain {
             return Err(invalid());
         }
@@ -265,18 +400,7 @@ fn response<
         Ok(())
     })?;
     let coefficient = RingAdjointKernel::<E, D>::new(low).convolve(&eq_evals(eta_low)?);
-    let mut terms = vec![(coefficient.to_vec(), [high, eta_high].concat(), rectangles)];
-    visit_blinding_rows::<B, E, D>(batch, layout, params, lift, |start, offset, weights| {
-        terms.push(single_row::<_, D>(
-            start,
-            params.blinding_cols,
-            weights,
-            offset,
-            point,
-        )?);
-        Ok(())
-    })?;
-    Ok(terms)
+    Ok((coefficient.to_vec(), [high, eta_high].concat(), rectangles))
 }
 
 /// Visit the A_res, B_res and A_p rectangles shared by both evaluators.
@@ -293,9 +417,36 @@ pub fn visit_response_rectangles<
     layout: &SigmaWitnessLayout,
     pad: &PadCommitmentSetup<B, E, D1, D2, N>,
     residual: Option<&ResidualCommitmentSetup<B, D1, D2, N>>,
+    visit: impl FnMut(usize, usize, usize, usize) -> Result<(), AkitaError>,
+) -> Result<(), AkitaError> {
+    let params = pad.params();
+    visit_aligned(
+        batch,
+        layout,
+        params.ring_dim,
+        Some(params),
+        residual,
+        visit,
+    )
+}
+
+fn visit_aligned<
+    B: Field + CanonicalEncoding,
+    E: ExtField<B>,
+    const D1: usize,
+    const D2: usize,
+    const N: usize,
+>(
+    batch: &AffineBatchWeights<E>,
+    layout: &SigmaWitnessLayout,
+    d: usize,
+    pad: Option<crate::PadCommitmentParams>,
+    residual: Option<&ResidualCommitmentSetup<B, D1, D2, N>>,
     mut visit: impl FnMut(usize, usize, usize, usize) -> Result<(), AkitaError>,
 ) -> Result<(), AkitaError> {
-    let d = pad.params().ring_dim;
+    if residual.is_some_and(|r| r.ring_dim() != d) || pad.is_some_and(|p| p.ring_dim != d) {
+        return Err(invalid());
+    }
     let mut rectangle = |row, count, col, cols| {
         visit(
             checked::exact_div(row, d).ok_or_else(invalid)?,
@@ -325,13 +476,15 @@ pub fn visit_response_rectangles<
                 .ok_or_else(invalid)?,
         )?;
     }
-    let params = pad.params();
-    rectangle(
-        rows.pad_rows_start,
-        params.rank_p,
-        layout.pad_offset,
-        params.total_cols,
-    )
+    if let Some(params) = pad {
+        rectangle(
+            rows.pad_rows_start,
+            params.rank_p,
+            layout.pad_offset,
+            params.total_cols,
+        )?;
+    }
+    Ok(())
 }
 
 /// Visit the extension-basis rows of L. The stream start counts rings,
@@ -369,4 +522,45 @@ pub fn visit_blinding_rows<B: Field, E: ExtField<B>, const D: usize>(
         )?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use akita_types::AkitaExpandedSetup;
+    use jolt_field::{Prime128Offset6A23801F as F, Ring};
+
+    #[test]
+    fn pad_rectangles_match_negacyclic_products_across_both_carries() {
+        const D: usize = 8;
+        let setup = AkitaExpandedSetup::<F>::derive_stream([11; 32].into(), 64).unwrap();
+        let polynomial = SetupPolynomialId::new::<F, F>(&setup, 64).unwrap();
+        let eta = [2, 3, 5, 7, 11].map(F::from_u64);
+        let point = [13, 17, 19, 23, 29].map(F::from_u64);
+        let rows = eq_evals(&eta).unwrap();
+        let cols = eq_evals(&point).unwrap();
+        for (row, col) in [(0, 0), (4, 0), (0, 6), (4, 6)] {
+            let mut terms = Vec::new();
+            append_pad::<_, D>(&mut terms, row, col, 2, 3, &eta, &point).unwrap();
+            let query = SetupQuery::from_rectangles(&polynomial, terms).unwrap();
+            // Evaluate each basis vector of the row-major setup matrix.
+            // A monomial X^k multiplies the input by a signed rotation.
+            for index in 0..64 {
+                let i = index / (3 * D);
+                let j = index / D % 3;
+                let k = index % D;
+                let mut expected = F::from_u64(0);
+                if i < 2 {
+                    for l in 0..D {
+                        let weight = rows[row + i * D + (k + l) % D] * cols[col + j * D + l];
+                        expected += if k + l < D { weight } else { -weight };
+                    }
+                }
+                let bits: [F; 6] = core::array::from_fn(|b| F::from_u64(((index >> b) & 1) as u64));
+                assert_eq!(query.evaluate_weight(&polynomial, &bits).unwrap(), expected);
+            }
+        }
+        assert!(shifted_eq::<_, D>(&point, 9, 3).is_err());
+        assert!(shifted_eq::<_, D>(&point, usize::MAX, 1).is_err());
+    }
 }

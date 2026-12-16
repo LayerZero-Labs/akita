@@ -108,23 +108,25 @@ pub fn eval_verifier_linear_weights<
 
     let pad_timer = VerifyTimer::start(|t| &mut t.pad_adjoint_eval);
     let pad = pad_setup.params();
-    let pad_adjoint = PadAdjoint::new(pad_setup, layout.pad_offset, r_z)?;
-    a_z_eval += pad_adjoint.eval_terms(pad_setup, &quadratic.total_pad_weights, batch.w_lam_r64);
-    a_z_eval += pad_adjoint.scalar_radix(pad.mask_g_scalar_offset(0, 0))
-        * pad_adjoint.lane_dot(batch.w_lam_r64.coefficients());
+    for pad_adjoint in PadAdjoint::components(pad_setup, layout.pad_offset, r_z)? {
+        a_z_eval +=
+            pad_adjoint.eval_terms(pad_setup, &quadratic.total_pad_weights, batch.w_lam_r64);
+        a_z_eval += pad_adjoint.scalar_radix(pad.mask_g_scalar_offset(0, 0))
+            * pad_adjoint.lane_dot(batch.w_lam_r64.coefficients());
 
-    if !quadratic.scalarity_scales.is_empty() {
-        let neg_c = -challenge.to_ring::<F>();
-        let adj = r64_eval_adjoint_weights(neg_c * quadratic.rho_scal_conj, batch.alpha_pows);
-        let common_scal_dot = batch.w_lift * pad_adjoint.lane_dot(&adj);
-        let u_dot = pad_adjoint.lane_dot(batch.alpha_pows.coefficients());
-        for (op_idx, &scale) in quadratic.scalarity_scales.iter().enumerate() {
-            let scalar = pad_adjoint.scalar_radix(pad.const_op_scalar_offset(op_idx, 0, 0));
-            a_z_eval +=
-                scalar * (scale * common_scal_dot + batch.u_const_op_scales[op_idx] * u_dot);
+        if !quadratic.scalarity_scales.is_empty() {
+            let neg_c = -challenge.to_ring::<F>();
+            let adj = r64_eval_adjoint_weights(neg_c * quadratic.rho_scal_conj, batch.alpha_pows);
+            let common_scal_dot = batch.w_lift * pad_adjoint.lane_dot(&adj);
+            let u_dot = pad_adjoint.lane_dot(batch.alpha_pows.coefficients());
+            for (op_idx, &scale) in quadratic.scalarity_scales.iter().enumerate() {
+                let scalar = pad_adjoint.scalar_radix(pad.const_op_scalar_offset(op_idx, 0, 0));
+                a_z_eval +=
+                    scalar * (scale * common_scal_dot + batch.u_const_op_scales[op_idx] * u_dot);
+            }
         }
+        a_z_eval += pad_adjoint.eval_terms(pad_setup, &batch.y_pad_weights, batch.w_y_r64);
     }
-    a_z_eval += pad_adjoint.eval_terms(pad_setup, &batch.y_pad_weights, batch.w_y_r64);
     drop(pad_timer);
 
     // Residual w_k evaluation claims (O(nu_z + d_a)!):

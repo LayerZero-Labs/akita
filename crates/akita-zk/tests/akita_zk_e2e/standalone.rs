@@ -7,15 +7,27 @@ use jolt_field::ExtField;
 
 #[test]
 fn standalone_akita_zk_opening_e2e_with_cold_multiblock_residual() {
-    run_q128(false);
+    run_q128(false, 256, 3);
 }
 
 #[test]
 fn standalone_akita_zk_offloaded_tail_rejects_tampered_answers() {
-    run_q128(true);
+    run_q128(true, 256, 3);
 }
 
-fn run_q128(offload: bool) {
+#[test]
+fn mixed_ring_degrees_with_direct_completion() {
+    run_q128(false, 128, 6);
+    run_q128(false, 512, 2);
+}
+
+#[test]
+fn mixed_ring_degrees_with_offloaded_completion() {
+    run_q128(true, 128, 6);
+    run_q128(true, 512, 2);
+}
+
+fn run_q128(offload: bool, pad_dim: usize, pad_rank: usize) {
     run_on_large_stack(move || {
         const NUM_VARS: usize = 16;
         const NUM_POLYS: usize = 2;
@@ -53,7 +65,7 @@ fn run_q128(offload: bool) {
                 point,
                 evaluations,
                 "standalone-zk",
-                3,
+                (pad_dim, pad_rank),
                 |nz, na, required| {
                     let chunking = ChunkedWitnessCfg::default_non_chunked();
                     let z = test_catalog(&format!("completion-z-{nz}"), chunking, || {
@@ -91,7 +103,7 @@ fn run_q128(offload: bool) {
                 point,
                 evaluations,
                 "standalone-zk",
-                3,
+                (pad_dim, pad_rank),
                 |nz, na, _| RealAkitaCompletionHarness::cached(nz, na),
             );
         }
@@ -136,7 +148,7 @@ fn q64_ext2_masked_prefix_and_residual_residual() {
             point,
             vec![eval],
             "standalone-q64",
-            5,
+            (256, 5),
             |nz, na, _| q64_completion(nz, na),
         );
     });
@@ -183,7 +195,7 @@ fn run_standalone<
     point: Vec<E>,
     evaluations: Vec<E>,
     catalog_name: &str,
-    pad_rank: usize,
+    (pad_dim, pad_rank): (usize, usize),
     completion: impl FnOnce(usize, usize, usize) -> Arc<RealAkitaCompletionHarness<S, W, A>>,
 ) where
     P: AkitaZkProfile<Field = F, ExtField = E>,
@@ -336,7 +348,7 @@ fn run_standalone<
 
     // 2. Build Whiteout setups + real Akita completion harness.
     let pad_params =
-        PadCommitmentParams::new(P::MODULUS_PROFILE, 256, pad_rank, &pad_layout).unwrap();
+        PadCommitmentParams::new(P::MODULUS_PROFILE, pad_dim, pad_rank, &pad_layout).unwrap();
     let first_msg_len = SigmaWitnessLayout::required_v_len(Some(&geometry), &pad_params).unwrap();
     let required =
         required_zk_shared_matrix_elements(Some(&geometry), &pad_params, first_msg_len).unwrap();
@@ -372,6 +384,19 @@ fn run_standalone<
             .unwrap();
     let wit_layout =
         SigmaWitnessLayout::compute(Some(&residual_setup_p), &pad_setup_p, &first_msg).unwrap();
+    let residual_dim = zk_cfg.residual_ring_dimension();
+    assert_eq!(
+        wit_layout.ring_layout().0,
+        [
+            (0..wit_layout.pad_offset, residual_dim),
+            (wit_layout.pad_offset..wit_layout.n_z, pad_dim),
+        ]
+    );
+    if pad_dim > residual_dim {
+        // The prefix has an odd number of residual rings. Keep this
+        // fixture sensitive to a carry into the next pad column.
+        assert_eq!(wit_layout.pad_offset % pad_dim, residual_dim);
+    }
     // Include all witness and outer digits. Each operand pad has one
     // live coefficient per R₆₄ digit, while its other 63 coefficients vanish.
     let w_half = 1u128 << (residual_setup_p.geometry().witness_log_basis - 1);

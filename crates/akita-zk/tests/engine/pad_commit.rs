@@ -470,3 +470,32 @@ fn q64_ext2_pad_commitment_opens_both_components() {
         )
         .unwrap();
 }
+
+#[test]
+fn pad_adjoint_handles_every_residual_column_offset() {
+    use akita_zk::completion::{eq_eval_le_index, weights::PadAdjoint};
+    let layout = PadLayout::new(8, 2).unwrap();
+    let point: [F; 18] = core::array::from_fn(|i| F::from_u64(3 + i as u64));
+    let lane_weights = core::array::from_fn(|i| F::from_u64(5 + i as u64));
+    for (d, rank) in [(128, 6), (256, 3), (512, 2)] {
+        let setup = PadCommitmentSetup::<F>::for_layout([91; 32], d, rank, &layout).unwrap();
+        let params = setup.params();
+        for offset in (d..2 * d).step_by(64) {
+            let mut expected = F::zero();
+            for (h, radix) in setup.radix_weights().into_iter().enumerate() {
+                for (t, &weight) in lane_weights.iter().enumerate() {
+                    let index = offset + params.mask_g_scalar_offset(h, t);
+                    expected += radix * weight * eq_eval_le_index(&point, index);
+                }
+            }
+            let got = PadAdjoint::components(&setup, offset, &point)
+                .unwrap()
+                .map(|factor| {
+                    factor.scalar_radix(params.mask_g_scalar_offset(0, 0))
+                        * factor.lane_dot(&lane_weights)
+                })
+                .fold(F::zero(), |x, y| x + y);
+            assert_eq!(got, expected, "d={d}, offset={offset}");
+        }
+    }
+}

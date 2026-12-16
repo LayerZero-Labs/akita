@@ -462,6 +462,48 @@ pub struct PadAdjoint<F: Field> {
 }
 
 impl<F: Field> PadAdjoint<F> {
+    /// Split a pad segment across the two possible column carries when
+    /// residual rings end partway through a pad column. The offset is a
+    /// multiple of 64, so it shifts whole lanes and preserves every slot.
+    /// The aligned case still constructs just one tensor.
+    pub fn components<
+        B: Field + CanonicalEncoding,
+        const D1: usize,
+        const D2: usize,
+        const N: usize,
+    >(
+        setup: &PadCommitmentSetup<B, F, D1, D2, N>,
+        offset: usize,
+        r: &[F],
+    ) -> Result<impl Iterator<Item = Self>, AkitaError>
+    where
+        F: jolt_field::ExtField<B>,
+    {
+        let d = setup.params().ring_dim;
+        let base = offset - offset % d;
+        let mut first = Self::new(setup, base, r)?;
+        let second = if base == offset {
+            None
+        } else {
+            let stride = first.slot.len();
+            if !offset.is_multiple_of(stride) {
+                return Err(AkitaError::InvalidSetup("pad offset splits a lane".into()));
+            }
+            let next = base
+                .checked_add(d)
+                .ok_or_else(|| AkitaError::InvalidSetup("pad offset overflow".into()))?;
+            let mut carried = Self::new(setup, next, r)?;
+            let shift = (offset - base) / stride;
+            let split = CHALLENGE_RING_DIM - shift;
+            first.lane.rotate_left(shift);
+            carried.lane = first.lane;
+            first.lane[split..].fill(F::zero());
+            carried.lane[..split].fill(F::zero());
+            Some(carried)
+        };
+        Ok(core::iter::once(first).chain(second))
+    }
+
     pub fn new<B: Field + CanonicalEncoding, const D1: usize, const D2: usize, const N: usize>(
         setup: &PadCommitmentSetup<B, F, D1, D2, N>,
         offset: usize,
