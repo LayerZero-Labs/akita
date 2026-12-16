@@ -284,17 +284,25 @@ impl AkitaZkConfig {
         self.sampler_mode.weak_opening_factor()
     }
 
-    /// Largest certified completion response box `B` admitted by the
-    /// $\ell_\infty$ $\Sigma$-binding radius for `self.response_digits()` and
-    /// `self.sampler_mode()`: `floor(sigma_binding_radius(D) / (4 * Gamma_Delta))`.
+    /// Largest completion response digit box `B` admitted for
+    /// `self.response_digits()` and `self.sampler_mode()`:
+    /// `floor(sigma_binding_radius(D) / weak_opening_factor)`, with the
+    /// coefficientwise ($\ell_\infty$) table radius. This cap is an additional,
+    /// conservative admission condition on the selected catalog row. It is not a
+    /// bound on the extracted response: the verifier enforces the exact Euclidean
+    /// bound on the response, and binding of the tail matrices at that radius is
+    /// certified at setup against the Euclidean table with the mode's
+    /// weak-opening factor (`akita-zk-common/src/backend/setup.rs`).
     #[must_use]
     pub const fn max_certified_response_box(&self) -> u128 {
         self.sigma_binding_radius() / (self.weak_opening_factor() as u128)
     }
 
-    /// Return whether a completion preset whose balanced-digit certified box is
-    /// `certified_box_abs_max` fits inside this configuration's $\ell_\infty$
-    /// $\Sigma$-binding table radius (`S1` admission check).
+    /// Return whether a completion preset whose balanced-digit box is
+    /// `certified_box_abs_max` passes the digit-box admission condition
+    /// `weak_opening_factor * B <= sigma_binding_radius(D)` (coefficientwise
+    /// table radius). A conservative filter on the catalog row, not a bound on
+    /// the extracted response and not a step of the soundness argument.
     #[must_use]
     pub const fn admits_certified_response_box(&self, certified_box_abs_max: u128) -> bool {
         match certified_box_abs_max.checked_mul(self.weak_opening_factor() as u128) {

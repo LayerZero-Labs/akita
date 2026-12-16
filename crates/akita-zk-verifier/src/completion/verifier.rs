@@ -509,9 +509,16 @@ where
     let nu_aux = layout.nu_aux;
     let nu = nu_z.max(nu_aux);
 
-    // Review F19 (finding F19-1): the extracted response is only bound to the
-    // certified digit box of the Z commitment, so that box must fit the
-    // transport weak-opening radius. A PCS without the hook fails closed.
+    // Additional admission condition on the selected catalog row: the digit box
+    // of the Z commitment must fit the coefficientwise table radius divided by
+    // the transport weak-opening factor. This is a conservative filter. It is
+    // not a bound on the extracted response and not a step of the soundness
+    // argument: the verifier enforces the exact Euclidean bound on the response
+    // (squared-norm claim and projection check), and binding of the pad, inner
+    // and outer tail matrices at that radius is certified at setup against the
+    // Euclidean table with the mode's weak-opening factor
+    // (`akita-zk-common/src/backend/setup.rs`). A PCS without the hook fails
+    // closed.
     let certified_box = pcs.certified_response_box(&proof.root_commitment)?;
     if certified_box > transport_max_certified_response_box()? {
         return Err(AkitaError::InvalidProof);

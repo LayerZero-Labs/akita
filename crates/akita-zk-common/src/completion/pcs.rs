@@ -167,9 +167,11 @@ response_presets!(
     (CompletionZ29, "fp128_zk_completion_z29", 29),
 );
 
-/// Macro defining S1-certified transport response completion presets with
-/// `inner_basis_range` pinned so the root certified box satisfies
+/// Macro defining transport response completion presets with
+/// `inner_basis_range` pinned so the root digit box satisfies the admission condition
 /// `3520 * balanced_digit_abs_max(log_basis, num_digits) <= sigma_binding_radius(7)`.
+/// The cap is an additional, conservative filter on the catalog row, not a bound
+/// on the extracted response (see `check_transport_z_schedule_binding`).
 macro_rules! transport_response_presets {
     ($(($preset:ident, $family:literal, $bits:literal, $min_lb:literal, $max_lb:literal)),+ $(,)?) => {
         $(
@@ -281,8 +283,14 @@ transport_response_presets!(
     ),
 );
 
-/// S1 certified-box admission check: verify that a planned Z schedule's root
-/// decomposition `(log_basis, num_digits)` keeps `4 * Gamma_Delta * B_cert <= sigma_binding_radius(D)`.
+/// Digit-box admission check: verify that a planned Z schedule's root
+/// decomposition `(log_basis, num_digits)` keeps
+/// `weak_opening_factor * B_cert <= sigma_binding_radius(D)`.
+/// This is an additional, conservative condition on the selected catalog row.
+/// It is not a bound on the extracted response and not a step of the soundness
+/// argument: the verifier enforces the exact Euclidean bound on the response,
+/// and tail-matrix binding at that radius is certified at setup against the
+/// Euclidean table (`backend/setup.rs`).
 pub fn check_transport_z_schedule_binding(
     config: &akita_params::zk::AkitaZkConfig,
     inner_log_basis: u32,
