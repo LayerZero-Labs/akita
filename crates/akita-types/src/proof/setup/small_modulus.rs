@@ -617,7 +617,9 @@ mod tests {
         AkitaSetupSeed::shake128_paged_v1([byte; 32])
     }
 
-    // residues.py frames the fields independently and uses integer remainder.
+    // The fixture holds five rings of this matrix from an independent
+    // reference implementation of the derivation, which frames the page
+    // fields on its own and reduces with an integer remainder.
     #[test]
     fn stacked_residues_match_python_rings() {
         let matrix = SmallModulusMatrix::<F>::derive_centered_only(&seed(11), key(2, 2048, 1024))
