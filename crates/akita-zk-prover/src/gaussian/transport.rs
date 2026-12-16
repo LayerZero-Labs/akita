@@ -245,198 +245,312 @@ pub(crate) fn sample_head_d09_ct(rng: &mut SecretRng) -> Zeroizing<[i8; CHALLENG
 }
 
 // ============================================================================
-// Two-prime 64-point negacyclic CRT-NTT for exact A_k = <y, X^k s> and G[k] = <s, X^k s>
+// Direct parallel integer kernels for G[k] = <s, X^k s>, A_k = <y, X^k s>,
+// and fused z = y + d * s with ||z||_2^2 and ||z||_inf.
 // ============================================================================
 
+// For one ring `s` of dimension `d` the buffer `s_ext = [-s, s]` has length `2 d`,
+// and `s_ext[d - k * stride..][..d]` is `X^k s` with `X = Y^stride`: entry `t` is
+// `s[t - k * stride]` for `t >= k * stride` and `-s[d + t - k * stride]` below it.
+// All sums are exact integers: per ring `|sum| <= d * 128^2` (Gram, `i32` up to
+// `d = 65536`) and `d * 2^31 * 128` (correlation, `i64` up to `d = 65536`), and
+// totals are held in `i64` (Gram, at most `2^14 n`) and `i128` (correlation).
+// Every loop bound and slice offset is a public dimension.
+
 #[inline]
-const fn mod_pow(mut base: u64, mut exp: u64, p: u64) -> u64 {
-    let mut acc = 1u64;
-    base %= p;
-    while exp > 0 {
-        if (exp & 1) != 0 {
-            acc = ((acc as u128 * base as u128) % (p as u128)) as u64;
+fn fill_s_ext_i16(s_ring: &[i8], s_ext: &mut [i16]) {
+    let d = s_ring.len();
+    let (neg, pos) = s_ext.split_at_mut(d);
+    for ((n, p), &v) in neg.iter_mut().zip(pos.iter_mut()).zip(s_ring.iter()) {
+        let vi = i16::from(v);
+        *n = vi.wrapping_neg();
+        *p = vi;
+    }
+}
+
+#[inline]
+fn fill_s_ext_i32(s_ring: &[i8], s_ext: &mut [i32]) {
+    let d = s_ring.len();
+    let (neg, pos) = s_ext.split_at_mut(d);
+    for ((n, p), &v) in neg.iter_mut().zip(pos.iter_mut()).zip(s_ring.iter()) {
+        let vi = i32::from(v);
+        *n = vi.wrapping_neg();
+        *p = vi;
+    }
+}
+
+fn gram_row_chunk(seg: &[i8], ring_dim: usize) -> Zeroizing<[i64; CHALLENGE_RING_DIM / 2]> {
+    let stride = ring_dim / CHALLENGE_RING_DIM;
+    let mut s_ext = Zeroizing::new(vec![0i16; 2 * ring_dim]);
+    let mut acc = Zeroizing::new([0i64; CHALLENGE_RING_DIM / 2]);
+    let use_i32 = ring_dim <= 65_536;
+    for s_ring in seg.chunks_exact(ring_dim) {
+        fill_s_ext_i16(s_ring, s_ext.as_mut_slice());
+        let s_cur = &s_ext[ring_dim..][..ring_dim];
+        for g in 0..(CHALLENGE_RING_DIM / 8) {
+            let k0 = g * 4;
+            let sh0 = k0 * stride;
+            let sh1 = (k0 + 1) * stride;
+            let sh2 = (k0 + 2) * stride;
+            let sh3 = (k0 + 3) * stride;
+            let s0 = &s_ext[ring_dim - sh0..][..ring_dim];
+            let s1 = &s_ext[ring_dim - sh1..][..ring_dim];
+            let s2 = &s_ext[ring_dim - sh2..][..ring_dim];
+            let s3 = &s_ext[ring_dim - sh3..][..ring_dim];
+            if use_i32 {
+                let mut a0 = 0i32;
+                let mut a1 = 0i32;
+                let mut a2 = 0i32;
+                let mut a3 = 0i32;
+                for t in 0..ring_dim {
+                    let sc = i32::from(s_cur[t]);
+                    a0 += sc * i32::from(s0[t]);
+                    a1 += sc * i32::from(s1[t]);
+                    a2 += sc * i32::from(s2[t]);
+                    a3 += sc * i32::from(s3[t]);
+                }
+                acc[k0] += i64::from(a0);
+                acc[k0 + 1] += i64::from(a1);
+                acc[k0 + 2] += i64::from(a2);
+                acc[k0 + 3] += i64::from(a3);
+            } else {
+                let mut a0 = 0i64;
+                let mut a1 = 0i64;
+                let mut a2 = 0i64;
+                let mut a3 = 0i64;
+                for t in 0..ring_dim {
+                    let sc = i64::from(s_cur[t]);
+                    a0 += sc * i64::from(s0[t]);
+                    a1 += sc * i64::from(s1[t]);
+                    a2 += sc * i64::from(s2[t]);
+                    a3 += sc * i64::from(s3[t]);
+                }
+                acc[k0] += a0;
+                acc[k0 + 1] += a1;
+                acc[k0 + 2] += a2;
+                acc[k0 + 3] += a3;
+            }
         }
-        base = ((base as u128 * base as u128) % (p as u128)) as u64;
-        exp >>= 1;
     }
     acc
 }
 
-const fn build_powers(base: u64, p: u64) -> [u64; CHALLENGE_RING_DIM] {
-    let mut out = [1u64; CHALLENGE_RING_DIM];
-    let mut i = 1;
-    while i < CHALLENGE_RING_DIM {
-        out[i] = ((out[i - 1] as u128 * base as u128) % (p as u128)) as u64;
-        i += 1;
+fn gram_row_segment(seg: &[i8], ring_dim: usize) -> Zeroizing<[i64; CHALLENGE_RING_DIM / 2]> {
+    if seg.is_empty() {
+        return Zeroizing::new([0i64; CHALLENGE_RING_DIM / 2]);
     }
-    out
-}
-
-const fn build_bitrev() -> [usize; CHALLENGE_RING_DIM] {
-    let mut out = [0usize; CHALLENGE_RING_DIM];
-    let mut i = 0;
-    while i < CHALLENGE_RING_DIM {
-        out[i] = (i as u8).reverse_bits() as usize >> 2;
-        i += 1;
-    }
-    out
-}
-
-/// Barrett constant `floor(2^94 / p)` for a public 31-bit prime `p` (fits `u64`:
-/// `p > 2^30.99` gives `mu < 2^63.01`).
-const fn barrett_mu(p: u64) -> u64 {
-    ((1u128 << 94) / (p as u128)) as u64
-}
-
-const CRT_MU1: u64 = barrett_mu(CRT_P1);
-const CRT_MU2: u64 = barrett_mu(CRT_P2);
-
-/// Constant-time reduction of `x < 2^63` modulo a public 31-bit prime `p`.
-///
-/// With `mu = floor(2^94 / p)` and `q = floor(x * mu / 2^94)`:
-/// `x / p - x / 2^94 < x * mu / 2^94 <= x / p`, and `x / 2^94 < 1`, so
-/// `floor(x / p) - 1 <= q <= floor(x / p)` and `x - q * p` lies in `[0, 2p)`.
-/// One masked subtraction finishes. One 64x64->128 multiply, no division
-/// instruction and no library call (review F19: `%` on `u128` or `i64` secrets
-/// is not constant time).
-#[inline(always)]
-const fn reduce_ct(x: u64, p: u64, mu: u64) -> u64 {
-    debug_assert!(x < (1u64 << 63));
-    let q = (((x as u128) * (mu as u128)) >> 94) as u64;
-    let r = x.wrapping_sub(q.wrapping_mul(p));
-    let ge = 1u64 ^ (r.wrapping_sub(p) >> 63);
-    r.wrapping_sub(p & 0u64.wrapping_sub(ge))
-}
-
-/// Constant-time `a * b mod p` for `a, b < 2^31`.
-#[inline(always)]
-const fn mul_mod_ct(a: u64, b: u64, p: u64, mu: u64) -> u64 {
-    reduce_ct(a * b, p, mu)
-}
-
-const BITREV_64: [usize; CHALLENGE_RING_DIM] = build_bitrev();
-const PSI1_POWS: [u64; CHALLENGE_RING_DIM] = build_powers(CRT_PSI1, CRT_P1);
-const PSI1_INV_POWS: [u64; CHALLENGE_RING_DIM] = build_powers(CRT_PSI1_INV, CRT_P1);
-const PSI2_POWS: [u64; CHALLENGE_RING_DIM] = build_powers(CRT_PSI2, CRT_P2);
-const PSI2_INV_POWS: [u64; CHALLENGE_RING_DIM] = build_powers(CRT_PSI2_INV, CRT_P2);
-
-#[inline]
-fn negacyclic_ntt_64(
-    input: &[i64; CHALLENGE_RING_DIM],
-    p: u64,
-    mu: u64,
-    psi: u64,
-    psi_pows: &[u64; CHALLENGE_RING_DIM],
-) -> [u64; CHALLENGE_RING_DIM] {
-    let mut x = [0u64; CHALLENGE_RING_DIM];
-    for j in 0..CHALLENGE_RING_DIM {
-        // Lanes hold `i8` witness digits or `i32` mask coordinates, so
-        // `|input[j]| <= 2^31 < 2p` and the shifted value is in `[0, 2^33)`.
-        debug_assert!(input[j].unsigned_abs() <= 1u64 << 31);
-        let shifted = (input[j] + 2 * (p as i64)) as u64;
-        let r = reduce_ct(shifted, p, mu);
-        let twisted = mul_mod_ct(r, psi_pows[j], p, mu);
-        x[BITREV_64[j]] = twisted;
-    }
-    let omega = ((psi as u128 * psi as u128) % (p as u128)) as u64;
-    let mut len = 2usize;
-    while len <= CHALLENGE_RING_DIM {
-        let half = len >> 1;
-        let wlen = mod_pow(omega, (CHALLENGE_RING_DIM / len) as u64, p);
-        let mut i = 0;
-        while i < CHALLENGE_RING_DIM {
-            let mut w = 1u64;
-            for k in 0..half {
-                let u = x[i + k];
-                let v = mul_mod_ct(x[i + k + half], w, p, mu);
-                let mut sum = u + v;
-                let ge = 1u64 ^ (sum.wrapping_sub(p) >> 63);
-                sum -= p & 0u64.wrapping_sub(ge);
-                let mut diff = u.wrapping_add(p).wrapping_sub(v);
-                let ge_d = 1u64 ^ (diff.wrapping_sub(p) >> 63);
-                diff -= p & 0u64.wrapping_sub(ge_d);
-                x[i + k] = sum;
-                x[i + k + half] = diff;
-                w = ((w as u128 * wlen as u128) % (p as u128)) as u64;
-            }
-            i += len;
+    #[cfg(feature = "parallel")]
+    {
+        let num_rings = seg.len() / ring_dim;
+        if num_rings >= 32 && akita_constant_time::in_secret_pool() {
+            use rayon::prelude::*;
+            let jobs = (rayon::current_num_threads() * 4).max(1);
+            let rings_per_chunk = num_rings.div_ceil(jobs).max(1);
+            return seg
+                .par_chunks(rings_per_chunk * ring_dim)
+                .map(|chunk| gram_row_chunk(chunk, ring_dim))
+                .reduce(
+                    || Zeroizing::new([0i64; CHALLENGE_RING_DIM / 2]),
+                    |mut lhs, rhs| {
+                        for (dst, &src) in lhs.iter_mut().zip(rhs.iter()) {
+                            *dst += src;
+                        }
+                        lhs
+                    },
+                );
         }
-        len <<= 1;
     }
-    x
+    gram_row_chunk(seg, ring_dim)
 }
 
-#[inline]
-fn negacyclic_intt_64(
-    input: &[u64; CHALLENGE_RING_DIM],
-    p: u64,
-    mu: u64,
-    psi_inv: u64,
-    psi_inv_pows: &[u64; CHALLENGE_RING_DIM],
-    inv_n: u64,
-) -> [u64; CHALLENGE_RING_DIM] {
-    let mut x = [0u64; CHALLENGE_RING_DIM];
-    for i in 0..CHALLENGE_RING_DIM {
-        x[BITREV_64[i]] = input[i];
-    }
-    let omega_inv = ((psi_inv as u128 * psi_inv as u128) % (p as u128)) as u64;
-    let mut len = 2usize;
-    while len <= CHALLENGE_RING_DIM {
-        let half = len >> 1;
-        let wlen = mod_pow(omega_inv, (CHALLENGE_RING_DIM / len) as u64, p);
-        let mut i = 0;
-        while i < CHALLENGE_RING_DIM {
-            let mut w = 1u64;
-            for k in 0..half {
-                let u = x[i + k];
-                let v = mul_mod_ct(x[i + k + half], w, p, mu);
-                let mut sum = u + v;
-                let ge = 1u64 ^ (sum.wrapping_sub(p) >> 63);
-                sum -= p & 0u64.wrapping_sub(ge);
-                let mut diff = u.wrapping_add(p).wrapping_sub(v);
-                let ge_d = 1u64 ^ (diff.wrapping_sub(p) >> 63);
-                diff -= p & 0u64.wrapping_sub(ge_d);
-                x[i + k] = sum;
-                x[i + k + half] = diff;
-                w = ((w as u128 * wlen as u128) % (p as u128)) as u64;
+fn correlate_chunk(
+    y_seg: &[i32],
+    s_seg: &[i8],
+    ring_dim: usize,
+) -> Zeroizing<[i128; CHALLENGE_RING_DIM]> {
+    let stride = ring_dim / CHALLENGE_RING_DIM;
+    let mut s_ext = Zeroizing::new(vec![0i32; 2 * ring_dim]);
+    let mut acc = Zeroizing::new([0i128; CHALLENGE_RING_DIM]);
+    let use_i64 = ring_dim <= 65_536;
+    for (y_ring, s_ring) in y_seg
+        .chunks_exact(ring_dim)
+        .zip(s_seg.chunks_exact(ring_dim))
+    {
+        fill_s_ext_i32(s_ring, s_ext.as_mut_slice());
+        for g in 0..(CHALLENGE_RING_DIM / 4) {
+            let k0 = g * 4;
+            let sh0 = k0 * stride;
+            let sh1 = (k0 + 1) * stride;
+            let sh2 = (k0 + 2) * stride;
+            let sh3 = (k0 + 3) * stride;
+            let s0 = &s_ext[ring_dim - sh0..][..ring_dim];
+            let s1 = &s_ext[ring_dim - sh1..][..ring_dim];
+            let s2 = &s_ext[ring_dim - sh2..][..ring_dim];
+            let s3 = &s_ext[ring_dim - sh3..][..ring_dim];
+            if use_i64 {
+                let mut a0 = 0i64;
+                let mut a1 = 0i64;
+                let mut a2 = 0i64;
+                let mut a3 = 0i64;
+                for t in 0..ring_dim {
+                    let y = i64::from(y_ring[t]);
+                    a0 += y * i64::from(s0[t]);
+                    a1 += y * i64::from(s1[t]);
+                    a2 += y * i64::from(s2[t]);
+                    a3 += y * i64::from(s3[t]);
+                }
+                acc[k0] += i128::from(a0);
+                acc[k0 + 1] += i128::from(a1);
+                acc[k0 + 2] += i128::from(a2);
+                acc[k0 + 3] += i128::from(a3);
+            } else {
+                let mut a0 = 0i128;
+                let mut a1 = 0i128;
+                let mut a2 = 0i128;
+                let mut a3 = 0i128;
+                for t in 0..ring_dim {
+                    let y = i128::from(y_ring[t]);
+                    a0 += y * i128::from(s0[t]);
+                    a1 += y * i128::from(s1[t]);
+                    a2 += y * i128::from(s2[t]);
+                    a3 += y * i128::from(s3[t]);
+                }
+                acc[k0] += a0;
+                acc[k0 + 1] += a1;
+                acc[k0 + 2] += a2;
+                acc[k0 + 3] += a3;
             }
-            i += len;
         }
-        len <<= 1;
     }
-    let mut out = [0u64; CHALLENGE_RING_DIM];
-    for k in 0..CHALLENGE_RING_DIM {
-        let scaled = mul_mod_ct(x[k], inv_n, p, mu);
-        out[k] = mul_mod_ct(scaled, psi_inv_pows[k], p, mu);
-    }
-    out
+    acc
 }
 
-#[inline]
-fn crt_reconstruct_signed(r1: u64, r2: u64) -> i64 {
-    let r1_mod_p2 = reduce_ct(r1, CRT_P2, CRT_MU2);
-    let mut diff = r2.wrapping_add(CRT_P2).wrapping_sub(r1_mod_p2);
-    let ge = 1u64 ^ (diff.wrapping_sub(CRT_P2) >> 63);
-    diff -= CRT_P2 & 0u64.wrapping_sub(ge);
-    let t = u128::from(mul_mod_ct(diff, CRT_P1_INV_MOD_P2, CRT_P2, CRT_MU2));
-    let val = (r1 as u128) + t * (CRT_P1 as u128);
-    // Borrow is set exactly when `val > CRT_HALF_PRODUCT`. The delivered line
-    // inverted this bit and returned `val - P` for small `val` (review F19).
-    let above = u64::from(CRT_HALF_PRODUCT.overflowing_sub(val).1);
-    let signed = ct_select_i128(above, (val as i128) - (CRT_PRODUCT as i128), val as i128);
-    signed as i64
+fn correlate_segment(
+    y_seg: &[i32],
+    s_seg: &[i8],
+    ring_dim: usize,
+) -> Zeroizing<[i128; CHALLENGE_RING_DIM]> {
+    debug_assert_eq!(y_seg.len(), s_seg.len());
+    if y_seg.is_empty() {
+        return Zeroizing::new([0i128; CHALLENGE_RING_DIM]);
+    }
+    #[cfg(feature = "parallel")]
+    {
+        let num_rings = y_seg.len() / ring_dim;
+        if num_rings >= 32 && akita_constant_time::in_secret_pool() {
+            use rayon::prelude::*;
+            let jobs = (rayon::current_num_threads() * 4).max(1);
+            let rings_per_chunk = num_rings.div_ceil(jobs).max(1);
+            let chunk_len = rings_per_chunk * ring_dim;
+            return y_seg
+                .par_chunks(chunk_len)
+                .zip(s_seg.par_chunks(chunk_len))
+                .map(|(yc, sc)| correlate_chunk(yc, sc, ring_dim))
+                .reduce(
+                    || Zeroizing::new([0i128; CHALLENGE_RING_DIM]),
+                    |mut lhs, rhs| {
+                        for (dst, &src) in lhs.iter_mut().zip(rhs.iter()) {
+                            *dst += src;
+                        }
+                        lhs
+                    },
+                );
+        }
+    }
+    correlate_chunk(y_seg, s_seg, ring_dim)
 }
 
-/// Precomputed witness NTTs and exact Gram row for candidate C1.
+fn materialize_z_and_stats_chunk(
+    y_seg: &[i32],
+    s_seg: &[i8],
+    deltas: &[i8; CHALLENGE_RING_DIM],
+    ring_dim: usize,
+    z_seg: &mut [i32],
+) -> Zeroizing<[u128; 2]> {
+    let stride = ring_dim / CHALLENGE_RING_DIM;
+    let mut s_ext = Zeroizing::new(vec![0i32; 2 * ring_dim]);
+    let mut norm_sq = 0u128;
+    let mut max_abs = 0u32;
+    for ((y_ring, s_ring), z_ring) in y_seg
+        .chunks_exact(ring_dim)
+        .zip(s_seg.chunks_exact(ring_dim))
+        .zip(z_seg.chunks_exact_mut(ring_dim))
+    {
+        fill_s_ext_i32(s_ring, s_ext.as_mut_slice());
+        z_ring.copy_from_slice(y_ring);
+        for g in 0..(CHALLENGE_RING_DIM / 4) {
+            let k0 = g * 4;
+            let d0 = i32::from(deltas[k0]);
+            let d1 = i32::from(deltas[k0 + 1]);
+            let d2 = i32::from(deltas[k0 + 2]);
+            let d3 = i32::from(deltas[k0 + 3]);
+            let sh0 = k0 * stride;
+            let sh1 = (k0 + 1) * stride;
+            let sh2 = (k0 + 2) * stride;
+            let sh3 = (k0 + 3) * stride;
+            let s0 = &s_ext[ring_dim - sh0..][..ring_dim];
+            let s1 = &s_ext[ring_dim - sh1..][..ring_dim];
+            let s2 = &s_ext[ring_dim - sh2..][..ring_dim];
+            let s3 = &s_ext[ring_dim - sh3..][..ring_dim];
+            for t in 0..ring_dim {
+                z_ring[t] += d0 * s0[t] + d1 * s1[t] + d2 * s2[t] + d3 * s3[t];
+            }
+        }
+        for &v in z_ring.iter() {
+            let v64 = i64::from(v);
+            norm_sq += (v64 * v64) as u128;
+            max_abs = ct_max_u32(max_abs, v.unsigned_abs());
+        }
+    }
+    Zeroizing::new([norm_sq, u128::from(max_abs)])
+}
+
+fn materialize_z_and_stats_segment(
+    y_seg: &[i32],
+    s_seg: &[i8],
+    deltas: &[i8; CHALLENGE_RING_DIM],
+    ring_dim: usize,
+    z_seg: &mut [i32],
+) -> Zeroizing<[u128; 2]> {
+    debug_assert_eq!(y_seg.len(), s_seg.len());
+    debug_assert_eq!(y_seg.len(), z_seg.len());
+    if y_seg.is_empty() {
+        return Zeroizing::new([0u128; 2]);
+    }
+    #[cfg(feature = "parallel")]
+    {
+        let num_rings = y_seg.len() / ring_dim;
+        if num_rings >= 32 && akita_constant_time::in_secret_pool() {
+            use rayon::prelude::*;
+            let jobs = (rayon::current_num_threads() * 4).max(1);
+            let rings_per_chunk = num_rings.div_ceil(jobs).max(1);
+            let chunk_len = rings_per_chunk * ring_dim;
+            return y_seg
+                .par_chunks(chunk_len)
+                .zip(s_seg.par_chunks(chunk_len))
+                .zip(z_seg.par_chunks_mut(chunk_len))
+                .map(|((yc, sc), zc)| materialize_z_and_stats_chunk(yc, sc, deltas, ring_dim, zc))
+                .reduce(
+                    || Zeroizing::new([0u128; 2]),
+                    |lhs, rhs| {
+                        Zeroizing::new([
+                            lhs[0] + rhs[0],
+                            u128::from(ct_max_u32(lhs[1] as u32, rhs[1] as u32)),
+                        ])
+                    },
+                );
+        }
+    }
+    materialize_z_and_stats_chunk(y_seg, s_seg, deltas, ring_dim, z_seg)
+}
+
+/// Precomputed exact witness Gram row for candidate C1.
 ///
 /// Built once per proof before the attempt loop; enforces Fix 1 (`||s||_2^2 <= S_priv`).
 pub(crate) struct TransportWitnessPrecomp {
     residual_ring_dim: Option<usize>,
     pad_offset: usize,
     pad_ring_dim: usize,
-    /// Reversed-index conjugate NTTs `NTT(sigma_{-1}(s_l))` modulo `p_1` and `p_2`.
-    s_ntt_rev_p1: Zeroizing<Vec<[u32; CHALLENGE_RING_DIM]>>,
-    s_ntt_rev_p2: Zeroizing<Vec<[u32; CHALLENGE_RING_DIM]>>,
     /// Exact Gram row `G[k] = <s, X^k s>` (`G[0] == ||s||_2^2`).
     pub(crate) gram_row: Zeroizing<[i64; CHALLENGE_RING_DIM]>,
     /// Exact squared Euclidean norm `||s||_2^2` (checked `<= s_priv_l2_sq_bound`).
@@ -444,8 +558,9 @@ pub(crate) struct TransportWitnessPrecomp {
 }
 
 impl TransportWitnessPrecomp {
-    /// Precompute NTTs of $\sigma_{-1}(\mathbf{s})$ and $G[0..64]$, enforcing
-    /// Fix 1 ($\|\mathbf{s}\|_2^2 \le S_{\mathsf{priv}}$) before any attempt runs.
+    /// Precompute $G[0..64]$ and $\|\mathbf{s}\|_2^2 = G[0]$ in one parallel integer
+    /// pass, enforcing Fix 1 ($\|\mathbf{s}\|_2^2 \le S_{\mathsf{priv}}$) before any
+    /// attempt runs.
     pub(crate) fn new(
         s_i8: &[i8],
         residual_ring_dim: Option<usize>,
@@ -454,6 +569,7 @@ impl TransportWitnessPrecomp {
         s_priv_l2_sq_bound: u128,
     ) -> Result<Self, AkitaZkProverError> {
         if pad_offset > s_i8.len()
+            || pad_ring_dim == 0
             || !pad_ring_dim.is_multiple_of(CHALLENGE_RING_DIM)
             || !(s_i8.len() - pad_offset).is_multiple_of(pad_ring_dim)
         {
@@ -462,7 +578,10 @@ impl TransportWitnessPrecomp {
             ));
         }
         if let Some(d_res) = residual_ring_dim {
-            if !d_res.is_multiple_of(CHALLENGE_RING_DIM) || !pad_offset.is_multiple_of(d_res) {
+            if d_res == 0
+                || !d_res.is_multiple_of(CHALLENGE_RING_DIM)
+                || !pad_offset.is_multiple_of(d_res)
+            {
                 return Err(AkitaZkProverError::InvalidParameters(
                     "transport witness residual segment alignment mismatch".into(),
                 ));
@@ -473,146 +592,68 @@ impl TransportWitnessPrecomp {
             ));
         }
 
-        // Exact squared norm check (Fix 1): must hold with certainty before attempts begin.
-        let mut norm_s_sq: u128 = 0;
-        for &v in s_i8 {
-            let x = i64::from(v);
-            norm_s_sq += (x * x) as u128;
+        let mut half = Zeroizing::new([0i64; CHALLENGE_RING_DIM / 2]);
+        if let Some(d_res) = residual_ring_dim {
+            let res_half = gram_row_segment(&s_i8[..pad_offset], d_res);
+            for (dst, &src) in half.iter_mut().zip(res_half.iter()) {
+                *dst += src;
+            }
         }
+        let pad_half = gram_row_segment(&s_i8[pad_offset..], pad_ring_dim);
+        for (dst, &src) in half.iter_mut().zip(pad_half.iter()) {
+            *dst += src;
+        }
+
+        let mut gram_row = Zeroizing::new([0i64; CHALLENGE_RING_DIM]);
+        gram_row[0] = half[0];
+        for k in 1..(CHALLENGE_RING_DIM / 2) {
+            gram_row[k] = half[k];
+            gram_row[CHALLENGE_RING_DIM - k] = -half[k];
+        }
+        // `gram_row[32] = <s, X^32 s> = 0` by skew-symmetry of X^32.
+        let norm_s_sq = u128::try_from(gram_row[0]).map_err(|_| {
+            AkitaZkProverError::InvalidParameters("transport witness squared norm underflow".into())
+        })?;
+        // Exact squared norm check (Fix 1): must hold with certainty before attempts begin.
         if norm_s_sq > s_priv_l2_sq_bound {
             return Err(AkitaZkProverError::InvalidParameters(format!(
                 "Fix 1 violation: witness squared norm exceeds S_priv = {s_priv_l2_sq_bound}"
             )));
         }
 
-        let num_lanes = s_i8.len() / CHALLENGE_RING_DIM;
-        let mut s_ntt_rev_p1 = Zeroizing::new(Vec::with_capacity(num_lanes));
-        let mut s_ntt_rev_p2 = Zeroizing::new(Vec::with_capacity(num_lanes));
-        let mut g_acc1 = Zeroizing::new([0u64; CHALLENGE_RING_DIM]);
-        let mut g_acc2 = Zeroizing::new([0u64; CHALLENGE_RING_DIM]);
-
-        let mut push_segment = |seg: &[i8], ring_dim: usize| {
-            let stride = ring_dim / CHALLENGE_RING_DIM;
-            for ring in seg.chunks_exact(ring_dim) {
-                for r in 0..stride {
-                    let mut lane = Zeroizing::new([0i64; CHALLENGE_RING_DIM]);
-                    for t in 0..CHALLENGE_RING_DIM {
-                        lane[t] = i64::from(ring[t * stride + r]);
-                    }
-                    let ns1 = negacyclic_ntt_64(&lane, CRT_P1, CRT_MU1, CRT_PSI1, &PSI1_POWS);
-                    let ns2 = negacyclic_ntt_64(&lane, CRT_P2, CRT_MU2, CRT_PSI2, &PSI2_POWS);
-                    let mut rev1 = [0u32; CHALLENGE_RING_DIM];
-                    let mut rev2 = [0u32; CHALLENGE_RING_DIM];
-                    for i in 0..CHALLENGE_RING_DIM {
-                        let c1 = ns1[CHALLENGE_RING_DIM - 1 - i];
-                        let c2 = ns2[CHALLENGE_RING_DIM - 1 - i];
-                        rev1[i] = c1 as u32;
-                        rev2[i] = c2 as u32;
-                        g_acc1[i] = reduce_ct(g_acc1[i] + ns1[i] * c1, CRT_P1, CRT_MU1);
-                        g_acc2[i] = reduce_ct(g_acc2[i] + ns2[i] * c2, CRT_P2, CRT_MU2);
-                    }
-                    s_ntt_rev_p1.push(rev1);
-                    s_ntt_rev_p2.push(rev2);
-                }
-            }
-        };
-
-        if let Some(d_res) = residual_ring_dim {
-            push_segment(&s_i8[..pad_offset], d_res);
-        }
-        push_segment(&s_i8[pad_offset..], pad_ring_dim);
-
-        let gr1 = negacyclic_intt_64(
-            &g_acc1,
-            CRT_P1,
-            CRT_MU1,
-            CRT_PSI1_INV,
-            &PSI1_INV_POWS,
-            CRT_INV64_1,
-        );
-        let gr2 = negacyclic_intt_64(
-            &g_acc2,
-            CRT_P2,
-            CRT_MU2,
-            CRT_PSI2_INV,
-            &PSI2_INV_POWS,
-            CRT_INV64_2,
-        );
-        let mut gram_row = Zeroizing::new([0i64; CHALLENGE_RING_DIM]);
-        for k in 0..CHALLENGE_RING_DIM {
-            gram_row[k] = crt_reconstruct_signed(gr1[k], gr2[k]);
-        }
-        // Public outcome for an honest prover (always equal); a mismatch means the
-        // CRT range was exceeded, which must stop the proof in release builds too.
-        if gram_row[0] < 0 || gram_row[0] as u128 != norm_s_sq {
-            return Err(AkitaZkProverError::InvalidParameters(
-                "transport CRT Gram row does not reproduce the exact witness norm".into(),
-            ));
-        }
-
         Ok(Self {
             residual_ring_dim,
             pad_offset,
             pad_ring_dim,
-            s_ntt_rev_p1,
-            s_ntt_rev_p2,
             gram_row,
             norm_s_sq,
         })
     }
 
     /// Compute exact correlations $A_k = \langle \mathbf{y}, X^k \mathbf{s} \rangle$ ($k = 0..63$)
-    /// via two-prime 64-point negacyclic CRT-NTT.
-    pub(crate) fn correlate_y(&self, y_priv: &[i32]) -> Zeroizing<[i64; CHALLENGE_RING_DIM]> {
-        let mut acc1 = Zeroizing::new([0u64; CHALLENGE_RING_DIM]);
-        let mut acc2 = Zeroizing::new([0u64; CHALLENGE_RING_DIM]);
-        let mut lane_idx = 0usize;
-
-        let mut process_segment = |seg: &[i32], ring_dim: usize| {
-            let stride = ring_dim / CHALLENGE_RING_DIM;
-            for ring in seg.chunks_exact(ring_dim) {
-                for r in 0..stride {
-                    let mut lane = Zeroizing::new([0i64; CHALLENGE_RING_DIM]);
-                    for t in 0..CHALLENGE_RING_DIM {
-                        lane[t] = i64::from(ring[t * stride + r]);
-                    }
-                    let ny1 = negacyclic_ntt_64(&lane, CRT_P1, CRT_MU1, CRT_PSI1, &PSI1_POWS);
-                    let ny2 = negacyclic_ntt_64(&lane, CRT_P2, CRT_MU2, CRT_PSI2, &PSI2_POWS);
-                    let sr1 = &self.s_ntt_rev_p1[lane_idx];
-                    let sr2 = &self.s_ntt_rev_p2[lane_idx];
-                    for i in 0..CHALLENGE_RING_DIM {
-                        acc1[i] = reduce_ct(acc1[i] + ny1[i] * u64::from(sr1[i]), CRT_P1, CRT_MU1);
-                        acc2[i] = reduce_ct(acc2[i] + ny2[i] * u64::from(sr2[i]), CRT_P2, CRT_MU2);
-                    }
-                    lane_idx += 1;
-                }
-            }
-        };
-
+    /// in one parallel integer pass over `(y_priv, s_i8)`.
+    pub(crate) fn correlate_y(
+        &self,
+        y_priv: &[i32],
+        s_i8: &[i8],
+    ) -> Zeroizing<[i128; CHALLENGE_RING_DIM]> {
+        assert_eq!(y_priv.len(), s_i8.len());
+        assert!(self.pad_offset <= y_priv.len());
+        let mut out = Zeroizing::new([0i128; CHALLENGE_RING_DIM]);
         if let Some(d_res) = self.residual_ring_dim {
-            process_segment(&y_priv[..self.pad_offset], d_res);
+            let res =
+                correlate_segment(&y_priv[..self.pad_offset], &s_i8[..self.pad_offset], d_res);
+            for (dst, &src) in out.iter_mut().zip(res.iter()) {
+                *dst += src;
+            }
         }
-        process_segment(&y_priv[self.pad_offset..], self.pad_ring_dim);
-
-        let r1 = negacyclic_intt_64(
-            &acc1,
-            CRT_P1,
-            CRT_MU1,
-            CRT_PSI1_INV,
-            &PSI1_INV_POWS,
-            CRT_INV64_1,
+        let pad = correlate_segment(
+            &y_priv[self.pad_offset..],
+            &s_i8[self.pad_offset..],
+            self.pad_ring_dim,
         );
-        let r2 = negacyclic_intt_64(
-            &acc2,
-            CRT_P2,
-            CRT_MU2,
-            CRT_PSI2_INV,
-            &PSI2_INV_POWS,
-            CRT_INV64_2,
-        );
-        let mut out = Zeroizing::new([0i64; CHALLENGE_RING_DIM]);
-        for k in 0..CHALLENGE_RING_DIM {
-            out[k] = crt_reconstruct_signed(r1[k], r2[k]);
+        for (dst, &src) in out.iter_mut().zip(pad.iter()) {
+            *dst += src;
         }
         out
     }
@@ -645,13 +686,13 @@ pub(crate) fn transport_attempt_decide_with_coins_ct(
     let k_sq = u128::from(scale_k) * u128::from(scale_k);
     let b = (k_sq + precomp.norm_s_sq) as i128;
 
-    let mut corr = precomp.correlate_y(y_priv);
+    let mut corr = precomp.correlate_y(y_priv, s_i8);
     let mut step_deltas = Zeroizing::new([0i8; CHALLENGE_RING_DIM]);
     let mut z_u = Zeroizing::new(*y_u);
 
     let mut survived = 1u64;
     for j in 0..CHALLENGE_RING_DIM {
-        let a_j = (k_sq as i128) * i128::from(z_u[j]) + i128::from(corr[j]);
+        let a_j = (k_sq as i128) * i128::from(z_u[j]) + corr[j];
         let cj = c_mod5[j];
         let is_zero = ct_eq_u64(u64::from(cj), 0);
         let r_eff = ct_select_u8(is_zero, 1, cj);
@@ -672,33 +713,28 @@ pub(crate) fn transport_attempt_decide_with_coins_ct(
         step_deltas[j] = delta_j;
         z_u[j] = z_u[j].wrapping_add(delta_j);
 
-        let d64 = i64::from(delta_j);
+        let d128 = i128::from(delta_j);
         for m in (j + 1)..CHALLENGE_RING_DIM {
-            corr[m] = corr[m].wrapping_add(d64 * precomp.gram_row[m - j]);
+            corr[m] = corr[m].wrapping_add(d128 * i128::from(precomp.gram_row[m - j]));
         }
     }
 
-    // Fused z = y + d * s across all 64 fixed positions (no secret branches, i32 accumulation).
-    z_out.copy_from_slice(y_priv);
-    let positions = core::array::from_fn::<_, CHALLENGE_RING_DIM, _>(|pos| pos as u8);
+    // Fused parallel z = y + d * s, ||z||_2^2, and ||z||_inf across all 64 fixed positions.
+    assert_eq!(y_priv.len(), s_i8.len());
+    assert_eq!(z_out.len(), s_i8.len());
+    let (res_y, pad_y) = y_priv.split_at(precomp.pad_offset);
     let (res_s, pad_s) = s_i8.split_at(precomp.pad_offset);
     let (res_z, pad_z) = z_out.split_at_mut(precomp.pad_offset);
+    let mut stats = Zeroizing::new([0u128; 2]);
     if let Some(d_res) = precomp.residual_ring_dim {
-        crate::sigma::ring::mul_challenge_into::<false>(
-            &positions,
-            &*step_deltas,
-            d_res,
-            res_s,
-            res_z,
-        );
+        let res_stats = materialize_z_and_stats_segment(res_y, res_s, &step_deltas, d_res, res_z);
+        stats[0] += res_stats[0];
+        stats[1] = u128::from(ct_max_u32(stats[1] as u32, res_stats[1] as u32));
     }
-    crate::sigma::ring::mul_challenge_into::<false>(
-        &positions,
-        &*step_deltas,
-        precomp.pad_ring_dim,
-        pad_s,
-        pad_z,
-    );
+    let pad_stats =
+        materialize_z_and_stats_segment(pad_y, pad_s, &step_deltas, precomp.pad_ring_dim, pad_z);
+    stats[0] += pad_stats[0];
+    stats[1] = u128::from(ct_max_u32(stats[1] as u32, pad_stats[1] as u32));
 
     // Check head box z_u in [-22, 21]^64 and ||z_u||_1 <= 440 branchlessly.
     let mut head_box_ok = 1u64;
@@ -711,14 +747,8 @@ pub(crate) fn transport_attempt_decide_with_coins_ct(
     }
     let head_l1_ok = u64::from(ct_le_u32(l1_zu, TRANSPORT_HEAD_L1_CAP));
 
-    // Single pass computing ||z||_2^2 and ||z||_inf without branches.
-    let mut norm_z_sq = 0u128;
-    let mut max_abs_z = 0u32;
-    for &v in z_out.iter() {
-        let v64 = i64::from(v);
-        norm_z_sq += (v64 * v64) as u128;
-        max_abs_z = ct_max_u32(max_abs_z, v.unsigned_abs());
-    }
+    let norm_z_sq = stats[0];
+    let max_abs_z = stats[1] as u32;
     let norm_ok = 1u64 ^ u64::from(h_priv.overflowing_sub(norm_z_sq).1);
     let box_ok = u64::from(ct_le_u32(max_abs_z, l_box));
 
@@ -781,8 +811,8 @@ pub fn transport_step_probs_q192_for_sigma(
 }
 
 /// Test-support wrapper running the full [`transport_attempt_decide_with_coins_ct`]
-/// pipeline (including `TransportWitnessPrecomp::new`, `correlate_y` CRT-NTT +
-/// `crt_reconstruct_signed`, Gram update, and $z = y + d\cdot s$) on explicit
+/// pipeline (including `TransportWitnessPrecomp::new`, the exact integer
+/// `correlate_y`, Gram update, and $z = y + d\cdot s$) on explicit
 /// inputs inside `run_secret` so toy enumeration tests exercise the full path.
 #[cfg(feature = "transport-test-support")]
 #[doc(hidden)]
@@ -1263,5 +1293,140 @@ mod tests {
                 "F22DIGEST case={name} n={n} attempts={attempts} accepted={accepted} digest={digest:016x}"
             );
         }
+    }
+
+    #[test]
+    fn direct_gram_correlate_and_fused_materialize_match_naive_across_segments() {
+        fn naive_shift_x(v: &[i8], k: usize, ring_dim: usize) -> Vec<i32> {
+            let stride = ring_dim / CHALLENGE_RING_DIM;
+            let shift = k * stride;
+            let mut out = vec![0i32; v.len()];
+            for (src, dst) in v.chunks_exact(ring_dim).zip(out.chunks_exact_mut(ring_dim)) {
+                for (j, &value) in src.iter().enumerate() {
+                    let idx = j + shift;
+                    if idx < ring_dim {
+                        dst[idx] = i32::from(value);
+                    } else {
+                        dst[idx - ring_dim] = -i32::from(value);
+                    }
+                }
+            }
+            out
+        }
+
+        // Exercise both serial and parallel (>= 32 rings inside run_secret) paths,
+        // two segments (residual d=128 + pad d=256), and i8::MIN (-128) edge digits.
+        let d_res = 128usize;
+        let d_pad = 256usize;
+        let res_len = 40 * d_res;
+        let pad_len = 40 * d_pad;
+        let total_len = res_len + pad_len;
+        let palette: [i8; 7] = [-128, -8, -1, 0, 1, 7, 127];
+        let s_i8: Vec<i8> = (0..total_len).map(|i| palette[(i * 13 + 5) % 7]).collect();
+        let y_priv: Vec<i32> = (0..total_len)
+            .map(|i| ((i as i32).wrapping_mul(1103515245) >> 12) - 200_000)
+            .collect();
+        let deltas: [i8; CHALLENGE_RING_DIM] = core::array::from_fn(|k| ((k % 9) as i8) - 4);
+        let s_bound = (total_len as u128) * 128 * 128;
+
+        let serial_precomp =
+            TransportWitnessPrecomp::new(&s_i8, Some(d_res), res_len, d_pad, s_bound).unwrap();
+        let serial_corr = serial_precomp.correlate_y(&y_priv, &s_i8);
+        let mut serial_z = vec![0i32; total_len];
+        let s_res_st = materialize_z_and_stats_segment(
+            &y_priv[..res_len],
+            &s_i8[..res_len],
+            &deltas,
+            d_res,
+            &mut serial_z[..res_len],
+        );
+        let s_pad_st = materialize_z_and_stats_segment(
+            &y_priv[res_len..],
+            &s_i8[res_len..],
+            &deltas,
+            d_pad,
+            &mut serial_z[res_len..],
+        );
+        let serial_norm = s_res_st[0] + s_pad_st[0];
+        let serial_max = ct_max_u32(s_res_st[1] as u32, s_pad_st[1] as u32);
+
+        let (par_gram, par_norm_s, par_corr, par_z, par_norm, par_max) = run_secret(|| {
+            let p =
+                TransportWitnessPrecomp::new(&s_i8, Some(d_res), res_len, d_pad, s_bound).unwrap();
+            let c = p.correlate_y(&y_priv, &s_i8);
+            let mut z = vec![0i32; total_len];
+            let r = materialize_z_and_stats_segment(
+                &y_priv[..res_len],
+                &s_i8[..res_len],
+                &deltas,
+                d_res,
+                &mut z[..res_len],
+            );
+            let q = materialize_z_and_stats_segment(
+                &y_priv[res_len..],
+                &s_i8[res_len..],
+                &deltas,
+                d_pad,
+                &mut z[res_len..],
+            );
+            (
+                *p.gram_row,
+                p.norm_s_sq,
+                *c,
+                z,
+                r[0] + q[0],
+                ct_max_u32(r[1] as u32, q[1] as u32),
+            )
+        })
+        .unwrap();
+
+        assert_eq!(par_gram, *serial_precomp.gram_row);
+        assert_eq!(par_norm_s, serial_precomp.norm_s_sq);
+        assert_eq!(par_corr, *serial_corr);
+        assert_eq!(par_z, serial_z);
+        assert_eq!(par_norm, serial_norm);
+        assert_eq!(par_max, serial_max);
+
+        for k in 0..CHALLENGE_RING_DIM {
+            let xs_res = naive_shift_x(&s_i8[..res_len], k, d_res);
+            let xs_pad = naive_shift_x(&s_i8[res_len..], k, d_pad);
+            let mut g_exp = 0i64;
+            let mut c_exp = 0i128;
+            for (i, (&sv, &yv)) in s_i8[..res_len].iter().zip(&y_priv[..res_len]).enumerate() {
+                g_exp += i64::from(sv) * i64::from(xs_res[i]);
+                c_exp += i128::from(yv) * i128::from(xs_res[i]);
+            }
+            for (i, (&sv, &yv)) in s_i8[res_len..].iter().zip(&y_priv[res_len..]).enumerate() {
+                g_exp += i64::from(sv) * i64::from(xs_pad[i]);
+                c_exp += i128::from(yv) * i128::from(xs_pad[i]);
+            }
+            assert_eq!(par_gram[k], g_exp, "gram mismatch at k={k}");
+            assert_eq!(par_corr[k], c_exp, "corr mismatch at k={k}");
+        }
+
+        let mut z_exp = y_priv.clone();
+        let positions = core::array::from_fn::<_, CHALLENGE_RING_DIM, _>(|pos| pos as u8);
+        crate::sigma::ring::mul_challenge_into::<false>(
+            &positions,
+            &deltas,
+            d_res,
+            &s_i8[..res_len],
+            &mut z_exp[..res_len],
+        );
+        crate::sigma::ring::mul_challenge_into::<false>(
+            &positions,
+            &deltas,
+            d_pad,
+            &s_i8[res_len..],
+            &mut z_exp[res_len..],
+        );
+        assert_eq!(par_z, z_exp);
+        let exp_norm: u128 = z_exp
+            .iter()
+            .map(|&v| (i64::from(v) * i64::from(v)) as u128)
+            .sum();
+        let exp_max: u32 = z_exp.iter().map(|&v| v.unsigned_abs()).max().unwrap_or(0);
+        assert_eq!(par_norm, exp_norm);
+        assert_eq!(par_max, exp_max);
     }
 }

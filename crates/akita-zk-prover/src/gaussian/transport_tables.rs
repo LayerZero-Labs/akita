@@ -1,4 +1,4 @@
-//! Certified Q192 tables and two-prime CRT-NTT constants for candidate C1 (`TransportMod5`).
+//! Certified Q192 tables for candidate C1 (`TransportMod5`).
 
 use super::cdt::CdtTable;
 use super::fixed::U192;
@@ -99,16 +99,3 @@ pub(super) const D09_CDT_ROWS: [U192; 14] = [
 ];
 
 pub(super) static D09_CDT: CdtTable<14> = CdtTable::new(D09_CDT_ROWS);
-
-/// Two 31-bit CRT-NTT primes $\equiv 1 \pmod{128}$ with product $P \approx 2^{62.00}$.
-pub(super) const CRT_P1: u64 = 2_147_483_137; // 0x7ffffe01
-pub(super) const CRT_P2: u64 = 2_147_479_937; // 0x7ffff181
-pub(super) const CRT_PSI1: u64 = 1_024_629_013;
-pub(super) const CRT_PSI1_INV: u64 = 1_352_271_828;
-pub(super) const CRT_INV64_1: u64 = 2_113_928_713;
-pub(super) const CRT_PSI2: u64 = 1_036_818_207;
-pub(super) const CRT_PSI2_INV: u64 = 966_908_215;
-pub(super) const CRT_INV64_2: u64 = 2_113_925_563;
-pub(super) const CRT_P1_INV_MOD_P2: u64 = 85_228_110;
-pub(super) const CRT_PRODUCT: u128 = (CRT_P1 as u128) * (CRT_P2 as u128);
-pub(super) const CRT_HALF_PRODUCT: u128 = CRT_PRODUCT / 2;
