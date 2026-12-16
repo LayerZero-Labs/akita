@@ -91,8 +91,12 @@ fn independently_enumerated_l2_candidates(
         log_basis: l2_request.log_basis_open,
         ..request.policy.decomposition
     });
-    let Some(mut l2_core) =
-        l2_context.candidate_core(split, context.search.num_chunks, delta_commit, delta_open)?
+    let Some(mut l2_core) = l2_context.selective_l2_candidate_core(
+        split,
+        context.search.num_chunks,
+        delta_commit,
+        delta_open,
+    )?
     else {
         return Ok(Vec::new());
     };

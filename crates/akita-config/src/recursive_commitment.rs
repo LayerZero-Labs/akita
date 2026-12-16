@@ -53,4 +53,8 @@ impl<Cfg: RecursiveScheduleConfig> CommitmentConfig for RecursiveCommitmentConfi
     fn recursive_setup_planning() -> bool {
         true
     }
+
+    fn selective_l2_response_model() -> akita_schedules::SelectiveL2ResponseModelId {
+        Cfg::selective_l2_response_model()
+    }
 }

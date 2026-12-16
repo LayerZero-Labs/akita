@@ -95,6 +95,9 @@ D_pack        = ring dimension used to pack the source
 
 The component index `i` ranges over Z, E, T, R, and compression. The planner
 uses `M` for L2 response caps. It uses the typed values for Linf digit depth.
+Under the response model `TypedProtocolMomentsUniversalLinfFoldDigitsV1` it
+does not use them for the digit depth of the source group of a recursive
+level on the Linf route, which then has the universal depth.
 The model follows the component counts in `WitnessLayout`.
 
 The current calibration uses
@@ -128,6 +131,8 @@ This specification covers the following changes.
 * A hidden recursive proof of the complete physical response norm.
 * A direct terminal check of the clear physical response norm.
 * Typed recursive response models for L2 caps and Linf digit depth.
+* A response model identity that keeps the universal Linf digit depth on
+  recursive levels.
 * Complete-suffix planner selection and generated schedule audit.
 * Checked committed profiles and strict runtime catalog resolution.
 * Exact proof-size and response-bound reporting.
@@ -921,6 +926,16 @@ available.
 The selected typed digit depth is capped by the universal depth. The suffix
 search also retains the relevant universal Linf alternative. No historical
 half-tail or three-quarter digit snap remains.
+
+The response model identity `TypedProtocolMomentsUniversalLinfFoldDigitsV1`
+(tag 2) removes the typed digit depth from one place. On the Linf route the
+source group of a recursive level has the universal depth only. Selective L2
+candidates, setup-prefix groups, and the terminal sizing below are derived as
+under `TypedProtocolMomentsV1` (tag 1), which is the default identity of a
+config, so a schedule planned under tag 2 still depends on typed moments. The
+set of selective L2 candidates can differ between the two identities, because
+the candidates are seeded by the splits of the Linf candidates of the search
+and are compared with the rank of the Linf candidate of typed depth.
 
 ### Terminal norm and encoding sizing
 
