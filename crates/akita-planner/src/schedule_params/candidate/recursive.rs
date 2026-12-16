@@ -166,12 +166,66 @@ impl RecursiveCandidateContext<'_, '_> {
     /// and split. Setup certification uses the maximum current length in each
     /// `ceil(log2(ring_elems))` bucket, which dominates every shorter member
     /// for the same split.
+    ///
+    /// This is the Linf route. The source moment lowers the fold digit count
+    /// only under a policy that models it there; otherwise the count is that
+    /// of the universal fold policy, as for a context without a source
+    /// moment. The cap of a setup-prefix group and the cap of a direct
+    /// terminal response are derived elsewhere and do not read that policy
+    /// switch.
     fn candidate_core(
         &self,
         block_index_bits: usize,
         num_chunks: usize,
         delta_commit: usize,
         delta_open: usize,
+    ) -> Result<Option<RecursiveCandidateCore>, AkitaError> {
+        let fold_digit_moment = if self.request.policy.models_recursive_linf_fold_digits() {
+            self.source_moment
+        } else {
+            None
+        };
+        self.candidate_core_with_fold_digit_moment(
+            block_index_bits,
+            num_chunks,
+            delta_commit,
+            delta_open,
+            fold_digit_moment,
+        )
+    }
+
+    /// Build the core of one selective L2 candidate, before its Euclidean
+    /// inner matrix replaces the Linf one. The Euclidean pricing takes the
+    /// fold digit count of this core, so the core keeps the cap of the
+    /// source moment under every policy that derives selective L2 candidates.
+    /// The caller compares the Euclidean rank with the rank of this core,
+    /// which need not be a Linf candidate that `candidate_core` builds under
+    /// the same policy.
+    fn selective_l2_candidate_core(
+        &self,
+        block_index_bits: usize,
+        num_chunks: usize,
+        delta_commit: usize,
+        delta_open: usize,
+    ) -> Result<Option<RecursiveCandidateCore>, AkitaError> {
+        self.candidate_core_with_fold_digit_moment(
+            block_index_bits,
+            num_chunks,
+            delta_commit,
+            delta_open,
+            self.source_moment,
+        )
+    }
+
+    /// Build one candidate whose fold digit count is the universal count,
+    /// lowered by the response cap of `fold_digit_moment` when one is given.
+    fn candidate_core_with_fold_digit_moment(
+        &self,
+        block_index_bits: usize,
+        num_chunks: usize,
+        delta_commit: usize,
+        delta_open: usize,
+        fold_digit_moment: Option<crate::response_model::SourceMomentEstimate>,
     ) -> Result<Option<RecursiveCandidateCore>, AkitaError> {
         let request = self.request;
         let policy = request.policy;
@@ -227,7 +281,7 @@ impl RecursiveCandidateContext<'_, '_> {
                 .unwrap_or(0);
             max.saturating_mul(num_chunks)
         };
-        let modeled_linf_cap = self.source_moment.and_then(|moment| {
+        let modeled_linf_cap = fold_digit_moment.and_then(|moment| {
             moment.response_linf_cap(
                 ring_challenge_cfg.challenge_l2_sq_max(),
                 cap_blocks,
@@ -662,7 +716,7 @@ fn append_selective_l2_candidates(
             continue;
         }
         seen.push((*block_index_bits, relation_transition));
-        let Some(mut l2_core) = l2_context.candidate_core(
+        let Some(mut l2_core) = l2_context.selective_l2_candidate_core(
             *block_index_bits,
             search.num_chunks,
             l2_delta_commit,
