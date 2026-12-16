@@ -52,8 +52,6 @@ fn run_q128(offload: bool, pad_dim: usize, pad_rank: usize) {
                 Q128Profile,
                 TestZkOneHot,
                 _,
-                akita_zk::CompletionZ30,
-                akita_zk::CompletionZ31,
                 Aux,
                 128,
                 32,
@@ -89,8 +87,6 @@ fn run_q128(offload: bool, pad_dim: usize, pad_rank: usize) {
                 _,
                 Q128Profile,
                 TestZkOneHot,
-                _,
-                _,
                 _,
                 _,
                 128,
@@ -135,8 +131,6 @@ fn q64_ext2_masked_prefix_and_residual_residual() {
             Q64Ext2Profile,
             TestZkDense64,
             _,
-            CompletionFp64Z26,
-            CompletionFp64Z26,
             CompletionFp64Aux2,
             64,
             64,
@@ -154,8 +148,7 @@ fn q64_ext2_masked_prefix_and_residual_residual() {
     });
 }
 
-type Q64Completion =
-    RealAkitaCompletionHarness<CompletionFp64Z26, CompletionFp64Z26, CompletionFp64Aux2>;
+type Q64Completion = RealAkitaCompletionHarness<CompletionFp64Aux2>;
 
 fn q64_completion(nz: usize, na: usize) -> Arc<Q64Completion> {
     let chunking = ChunkedWitnessCfg::default_non_chunked();
@@ -165,12 +158,7 @@ fn q64_completion(nz: usize, na: usize) -> Arc<Q64Completion> {
     let aux = test_catalog(&format!("q64-completion-aux-{nz}-{na}"), chunking, || {
         plan_aux_catalog(nz, na, chunking, &z)
     });
-    Arc::new(RealAkitaCompletionHarness::new(
-        nz,
-        na,
-        completion_fixture::ResponseCatalog::Z30(z),
-        aux,
-    ))
+    Arc::new(RealAkitaCompletionHarness::new(nz, na, z, aux))
 }
 
 #[path = "pad_only_q64.rs"]
@@ -182,8 +170,6 @@ fn run_standalone<
     P,
     Cfg,
     Poly,
-    S,
-    W,
     A,
     const D: usize,
     const D1: usize,
@@ -196,12 +182,10 @@ fn run_standalone<
     evaluations: Vec<E>,
     catalog_name: &str,
     (pad_dim, pad_rank): (usize, usize),
-    completion: impl FnOnce(usize, usize, usize) -> Arc<RealAkitaCompletionHarness<S, W, A>>,
+    completion: impl FnOnce(usize, usize, usize) -> Arc<RealAkitaCompletionHarness<A>>,
 ) where
     P: AkitaZkProfile<Field = F, ExtField = E>,
     Cfg: CommitmentConfig<Field = F, ExtField = E>,
-    S: CommitmentConfig<Field = F, ExtField = E>,
-    W: CommitmentConfig<Field = F, ExtField = E>,
     A: CommitmentConfig<Field = F, ExtField = E>,
     F: jolt_field::Field
         + CanonicalEncoding

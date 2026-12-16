@@ -1,5 +1,9 @@
 //! Run with `cargo run --release -p akita-zk --example standalone_bench`.
 //!
+//! Set `AKITA_ZK_BENCH_SIZES_ONLY=1` for one verified ZK proof per case,
+//! without benchmark clocks, warmup, or sampling. Set `AKITA_ZK_BENCH_TAIL`
+//! to `direct` or `offload` for the two-polynomial, 18-variable case alone.
+//!
 //! All clocks measure elapsed wall time (Instant), including waits. No timer
 //! measures CPU time. Clear prove and verify are whole calls. Setup is separate.
 //! Each prover and each verifier pool warms up once outside the sample set.
@@ -40,6 +44,7 @@ use akita_params::{
 use akita_pcs::AkitaCommitmentScheme;
 use akita_planner::{find_schedule, find_zk_schedule};
 use akita_prover::SelectedProverOpeningData;
+use akita_serialization::AkitaSerialize;
 use akita_types::{
     AkitaExpandedSetup, GroupBatchStatement, MaskedOpeningClaims, OpeningClaims,
     PolynomialGroupClaims,
@@ -50,8 +55,10 @@ use akita_zk::backend::{
     AkitaZkVerifyTimingsNs, StandaloneZkOpeningProof, StandaloneZkOpeningTimingsNs,
 };
 use akita_zk::completion::{
-    AkitaCompletionCommitment, AkitaCompletionProof, CompletionAux2, CompletionFp64Aux2,
-    CompletionFp64Z26, CompletionZ30, CompletionZ31,
+    completion_fp64_z_width, completion_z_width, AkitaCompletionCommitment, AkitaCompletionProof,
+    CompletionAux2, CompletionFp64Aux2, CompletionFp64Z18, CompletionFp64Z19, CompletionFp64Z20,
+    CompletionFp64Z26, CompletionZ19, CompletionZ20, CompletionZ24, CompletionZ25, CompletionZ26,
+    CompletionZ27, CompletionZ28, CompletionZ29, CompletionZ30, CompletionZ31,
 };
 
 #[path = "support/completion.rs"]
@@ -66,7 +73,7 @@ use akita_zk::{
     PadCommitmentSetup, ProfileSetup, Q128Profile, Q64Ext2Profile, TwoLevelBinaryCompression,
 };
 use completion_fixture::{
-    plan_aux_catalog, plan_z_catalog, RealAkitaCompletionHarness, ResponseCatalog,
+    plan_aux_catalog, plan_offloaded_aux, plan_z_catalog, RealAkitaCompletionHarness,
 };
 use jolt_field::{CanonicalEncoding, ExtField, Field, Prime128Offset6A23801F as F, Ring, Zero};
 use jolt_zk::masking::{AffineRow, CommittedPadsView, OperandShapeDomain, PadIndex};
@@ -328,34 +335,17 @@ fn verifier_pool_builder(threads: usize) -> rayon::ThreadPoolBuilder {
 struct BenchParameters {
     cut_level: u32,
     ring_dim: usize,
-    pad_rank: usize,
 }
 
-fn bench_case<A: CommitmentConfig<Field = F, ExtField = F>>(
-    num_vars: usize,
-    num_polys: usize,
-    cut_level: u32,
-    ring_dim: usize,
-    profile_spans: bool,
-) {
+fn bench_clear(point: &[F], evaluations: &[F], chunk_size: usize) -> String {
+    let num_vars = point.len();
+    let num_polys = evaluations.len();
+    let chunks_per_poly = (1usize << num_vars) / chunk_size;
     #[cfg(feature = "parallel")]
     let verifier_pool = verifier_pool_builder(1).build().unwrap();
     let verify_reps = repetitions("AKITA_ZK_BENCH_VERIFY_REPS", 10);
     let domain = b"akita-zk-standalone-bench";
     let chunking = ChunkedWitnessCfg::default_non_chunked();
-    let chunk_size = akita_config::unit_onehot_source_chunk_size::<OneHot>().unwrap();
-    let chunks_per_poly = (1usize << num_vars) / chunk_size;
-
-    let point: Vec<F> = (0..num_vars)
-        .map(|i| F::from_u128_reduced(i as u128 + 3))
-        .collect();
-    let low_vars = chunk_size.trailing_zeros() as usize;
-    let low_weights = akita_params::lagrange_weights(&point[..low_vars]).unwrap();
-    let evaluations = low_weights[..num_polys].to_vec();
-
-    // =========================================================================
-    // 1. CLEAR AKITA BASELINE (`OneHot`)
-    // =========================================================================
     let clear_policy = policy_of::<OneHot>(chunking);
     let clear_contract = OneHot::committed_source_contract().unwrap();
     let clear_key = ScheduleLookupKey::single(PolynomialGroupLayout::new(num_vars, num_polys));
@@ -398,8 +388,8 @@ fn bench_case<A: CommitmentConfig<Field = F, ExtField = F>>(
     let prove_clear = |measure: bool| {
         let clear_opening = SelectedProverOpeningData::from_committed_claims::<OneHot>(
             OpeningClaims::from_groups(vec![PolynomialGroupClaims::new(
-                point.clone(),
-                evaluations.clone(),
+                point.to_vec(),
+                evaluations.to_vec(),
                 clear_commit.committed_group.clone(),
             )
             .unwrap()])
@@ -432,8 +422,8 @@ fn bench_case<A: CommitmentConfig<Field = F, ExtField = F>>(
         let statement = GroupBatchStatement::new(
             clear_selection,
             OpeningClaims::from_groups(vec![PolynomialGroupClaims::new(
-                point.clone(),
-                evaluations.clone(),
+                point.to_vec(),
+                evaluations.to_vec(),
                 &clear_commit.committed_group,
             )
             .unwrap()])
@@ -461,22 +451,115 @@ fn bench_case<A: CommitmentConfig<Field = F, ExtField = F>>(
     verify_clear_1();
     let (clear_min, clear_median) = min_median((0..verify_reps).map(|_| verify_clear_1()));
 
-    println!("\n=== Standalone Akita Clear vs Akita ZK (num_vars={num_vars}, num_polys={num_polys}, cut={cut_level}, d={ring_dim}) ===");
     println!(
         "  Clear Akita : proof = {:>7} B ({:.2} KiB) | prove min/median = {p_min:.2}/{p_med:.2} ms | verify (1T) min/median = {clear_min:.2}/{clear_median:.2} ms",
         clear_proof.len(), clear_proof.len() as f64 / 1024.0,
     );
     let clear_bytes = clear_proof.len();
-    let clear = format!(
+    format!(
         r#"{{"proof_bytes":{clear_bytes},"prove_ms":[{p_min},{p_med}],"verify_1t_ms":[{clear_min},{clear_median}]}}"#
+    )
+}
+
+type SelectPlanner<A> = fn(u32) -> Option<(u32, CompletionPlanner<A>)>;
+type CompletionPlanner<A> =
+    fn(usize, usize, ChunkedWitnessCfg, usize) -> RealAkitaCompletionHarness<A>;
+
+// Resolve the width against the actual preset, then use that same catalog
+// for the response and for planning the precommitted group in the Aux row.
+macro_rules! response_planner {
+    ($name:ident, $field:ty, $ext:ty, $width:path, $($z:ty),+ $(,)?) => {
+        fn $name<A: CommitmentConfig<Field = $field, ExtField = $ext>>(
+            l_box: u32,
+        ) -> Option<(u32, CompletionPlanner<A>)> {
+            let bits = $width(l_box)?;
+            $(
+                if bits == <$z>::decomposition().log_commit_bound {
+                    return Some((bits, |nu_z, nu_aux, chunking, required| {
+                        let z = plan_z_catalog::<$z>(nu_z, chunking);
+                        let aux = if A::recursive_setup_planning() {
+                            plan_offloaded_aux::<_, A>(nu_z, nu_aux, chunking, &z, required)
+                        } else {
+                            plan_aux_catalog::<_, A>(nu_z, nu_aux, chunking, &z)
+                        };
+                        RealAkitaCompletionHarness::new(nu_z, nu_aux, z, aux)
+                    }));
+                }
+            )+
+            None
+        }
+    };
+}
+
+response_planner!(
+    q128_planner,
+    F,
+    F,
+    completion_z_width,
+    CompletionZ19,
+    CompletionZ20,
+    CompletionZ24,
+    CompletionZ25,
+    CompletionZ26,
+    CompletionZ27,
+    CompletionZ28,
+    CompletionZ29,
+    CompletionZ30,
+    CompletionZ31,
+);
+response_planner!(
+    q64_planner,
+    akita_config::proof_optimized::fp64::Field,
+    akita_config::proof_optimized::fp64::ExtensionField,
+    completion_fp64_z_width,
+    CompletionFp64Z18,
+    CompletionFp64Z19,
+    CompletionFp64Z20,
+    CompletionFp64Z26,
+);
+
+#[test]
+fn response_planners_cover_each_symmetric_box_at_the_narrowest_width() {
+    fn check<A: CommitmentConfig>(select: SelectPlanner<A>, widths: &[u32]) {
+        let mut lower = 0;
+        for &bits in widths {
+            let edge = 1 << (bits - 1);
+            for bound in [lower, edge - 1] {
+                assert_eq!(select(bound).unwrap().0, bits);
+            }
+            lower = edge;
+        }
+        assert!(select(lower).is_none());
+    }
+    let widths = &[19, 20, 24, 25, 26, 27, 28, 29, 30, 31];
+    check(q128_planner::<CompletionAux2>, widths);
+    check(
+        q128_planner::<akita_config::RecursiveCommitmentConfig<CompletionAux2>>,
+        widths,
     );
-    drop((
-        clear_setup,
-        clear_backend,
-        clear_src,
-        clear_verifier,
-        clear_proof,
-    ));
+    check(q64_planner::<CompletionFp64Aux2>, &[18, 19, 20, 26]);
+}
+
+fn bench_case<A: CommitmentConfig<Field = F, ExtField = F>>(
+    num_vars: usize,
+    num_polys: usize,
+    cut_level: u32,
+    ring_dim: usize,
+    profile_spans: bool,
+) {
+    let chunk_size = akita_config::unit_onehot_source_chunk_size::<OneHot>().unwrap();
+    let chunks_per_poly = (1usize << num_vars) / chunk_size;
+
+    let point: Vec<F> = (0..num_vars)
+        .map(|i| F::from_u128_reduced(i as u128 + 3))
+        .collect();
+    let low_vars = chunk_size.trailing_zeros() as usize;
+    let low_weights = akita_params::lagrange_weights(&point[..low_vars]).unwrap();
+    let evaluations = low_weights[..num_polys].to_vec();
+
+    println!("\n=== Standalone Akita Clear vs Akita ZK (num_vars={num_vars}, num_polys={num_polys}, cut={cut_level}, d={ring_dim}) ===");
+    let clear = (std::env::var("AKITA_ZK_BENCH_SIZES_ONLY").as_deref() != Ok("1"))
+        .then(|| bench_clear(&point, &evaluations, chunk_size));
 
     let polys = (0..num_polys)
         .map(|p| OneHotPoly::<F, u8>::new(chunk_size, vec![Some(p as u8); chunks_per_poly]))
@@ -488,9 +571,7 @@ fn bench_case<A: CommitmentConfig<Field = F, ExtField = F>>(
         Q128Profile,
         BenchZkOneHot,
         _,
-        _,
-        _,
-        _,
+        A,
         128,
         32,
         16,
@@ -503,38 +584,10 @@ fn bench_case<A: CommitmentConfig<Field = F, ExtField = F>>(
         BenchParameters {
             cut_level,
             ring_dim,
-            pad_rank: if ring_dim == 512 { 2 } else { 3 },
         },
-        Some(clear),
+        clear,
         profile_spans,
-        |nu_z, nu_aux, l_box, chunking, required| {
-            let (cat_z, cat_aux, bits): (ResponseCatalog, _, _) =
-                if CompletionZ30::covers_response_box(l_box) {
-                    let cat_z = plan_z_catalog::<CompletionZ30>(nu_z, chunking);
-                    let cat_aux = if A::recursive_setup_planning() {
-                        completion_fixture::plan_offloaded_aux::<_, A>(
-                            nu_z, nu_aux, chunking, &cat_z, required,
-                        )
-                    } else {
-                        plan_aux_catalog::<_, A>(nu_z, nu_aux, chunking, &cat_z)
-                    };
-                    (cat_z.into(), cat_aux, 30)
-                } else {
-                    let cat_z = plan_z_catalog::<CompletionZ31>(nu_z, chunking);
-                    let cat_aux = if A::recursive_setup_planning() {
-                        completion_fixture::plan_offloaded_aux::<_, A>(
-                            nu_z, nu_aux, chunking, &cat_z, required,
-                        )
-                    } else {
-                        plan_aux_catalog::<_, A>(nu_z, nu_aux, chunking, &cat_z)
-                    };
-                    (cat_z.into(), cat_aux, 31)
-                };
-            (
-                RealAkitaCompletionHarness::new(nu_z, nu_aux, cat_z, cat_aux),
-                bits,
-            )
-        },
+        q128_planner::<A>,
     );
 }
 
@@ -545,8 +598,6 @@ fn bench_zk<
     P,
     Cfg,
     Poly,
-    S,
-    W,
     A,
     const D: usize,
     const D1: usize,
@@ -560,18 +611,10 @@ fn bench_zk<
     params: BenchParameters,
     clear: Option<String>,
     profile_spans: bool,
-    completion: impl FnOnce(
-        usize,
-        usize,
-        u32,
-        ChunkedWitnessCfg,
-        usize,
-    ) -> (RealAkitaCompletionHarness<S, W, A>, u32),
+    select: SelectPlanner<A>,
 ) where
     P: AkitaZkProfile<Field = B, ExtField = E>,
     Cfg: CommitmentConfig<Field = B, ExtField = E>,
-    S: CommitmentConfig<Field = B, ExtField = E>,
-    W: CommitmentConfig<Field = B, ExtField = E>,
     A: CommitmentConfig<Field = B, ExtField = E>,
     B: jolt_field::Field
         + CanonicalEncoding
@@ -598,7 +641,6 @@ fn bench_zk<
     let BenchParameters {
         cut_level,
         ring_dim,
-        pad_rank,
     } = params;
     let num_vars = point.len();
     let num_polys = polys.len();
@@ -721,8 +763,9 @@ fn bench_zk<
     count_layout.shape(&mut shape).unwrap();
     let pad_layout = shape.layout().unwrap();
 
-    let pad_params =
-        PadCommitmentParams::new(P::MODULUS_PROFILE, ring_dim, pad_rank, &pad_layout).unwrap();
+    let (l2_plan, pad_params) =
+        PadCommitmentParams::plan_for_residual(&geometry, w_k_len, &pad_layout).unwrap();
+    let pad_rank = pad_params.rank_p;
     let first_msg_len = SigmaWitnessLayout::required_v_len(Some(&geometry), &pad_params).unwrap();
     let required =
         required_zk_shared_matrix_elements(Some(&geometry), &pad_params, first_msg_len).unwrap();
@@ -750,15 +793,8 @@ fn bench_zk<
             .unwrap();
     let wit_layout =
         SigmaWitnessLayout::compute(Some(&residual_p), &pad_setup_p, &first_msg).unwrap();
-    let w_half = 1u128 << (residual_p.geometry().witness_log_basis - 1);
-    let t_half = 1u128 << (residual_p.outer_log_basis() - 1);
-    // Every operand digit occupies the constant term in its own R₆₄.
-    let pad_digits = wit_layout.pad_len
-        - pad_params.num_operand_pads * P::PAD_DIGITS_PER_BASE * P::EXT_DEGREE * 63;
-    let b_sq = (residual_p.w_k_len() as u128) * (w_half * w_half)
-        + (residual_p.t_hat_res_len() as u128) * (t_half * t_half)
-        + ((residual_p.r_res_len() + pad_digits) as u128) * 64;
-    let sigma_params = SigmaParams::from_bounds::<P>(wit_layout.n_z, b_sq).unwrap();
+    assert_eq!(l2_plan.n_z, wit_layout.n_z);
+    let sigma_params = SigmaParams::from_l2_plan(&l2_plan).unwrap();
     let nu_z = sigma_params.projection_plan.nu_z() as usize;
     let nu_aux = wit_layout.nu_aux;
 
@@ -767,7 +803,9 @@ fn bench_zk<
         "  Whiteout setup={required}, offload={}",
         A::recursive_setup_planning()
     );
-    let (completion, response_bits) = completion(nu_z, nu_aux, l_box, chunking, required);
+    let (response_bits, plan) =
+        select(l_box).expect("no completion preset covers the response box");
+    let completion = plan(nu_z, nu_aux, chunking, required);
     let comp_prover_pcs = completion.prover_pcs();
     let comp_verifier_pcs = completion.verifier_pcs();
 
@@ -778,7 +816,8 @@ fn bench_zk<
         comp_prover_pcs,
     )
     .unwrap();
-    let setup_start = Instant::now();
+    let sizes_only = std::env::var("AKITA_ZK_BENCH_SIZES_ONLY").as_deref() == Ok("1");
+    let setup_start = (!sizes_only).then(Instant::now);
     let expected_attempts =
         (TRANSPORT_M_NUM as f64 * DUMMY_TEST_M_NUM as f64 / 2.0_f64.powi(80)).powi(64);
     let zk_setup_v = ProfileSetup::<B, E, _, D, D1, D2, N, NS>::new_verifier_only(
@@ -790,7 +829,7 @@ fn bench_zk<
         comp_verifier_pcs,
     )
     .unwrap();
-    let tail_setup_ms = setup_start.elapsed().as_secs_f64() * 1e3;
+    let tail_setup_ms = setup_start.map_or(0.0, |start| start.elapsed().as_secs_f64() * 1e3);
 
     akita_zk::prepare_prover(&zk_setup_p);
     let prove = |seed, measure: bool| {
@@ -821,8 +860,67 @@ fn bench_zk<
         )
     };
     let seed = if P::EXT_DEGREE == 2 { 0x64u8 } else { 0xa4u8 };
-    drop(prove(seed.wrapping_sub(1), false));
-    let (zk_proof, timings, wall) = prove(seed, true);
+    if !sizes_only {
+        drop(prove(seed.wrapping_sub(1), false));
+    }
+    let (zk_proof, timings, wall) = prove(seed, !sizes_only);
+    let verify = |statement| {
+        verify_standalone_zk_opening::<Cfg, _, _, _, _, _, _>(
+            domain,
+            &zk_verifier,
+            statement,
+            num_polys,
+            &pad_layout,
+            &zk_setup_v,
+            &zk_proof,
+            BasisMode::Lagrange,
+        )
+    };
+    if sizes_only {
+        verify(make_zk_stmt()).expect("ZK verify");
+        let (total, pad, prefix, sigma, proj_sc, comp) = standalone_zk_proof_wire_bytes(&zk_proof);
+        let proof = &zk_proof.akita_zk_proof.completion;
+        let projection = proof.packed_projection.len();
+        let params = zk_setup_v.sigma_params();
+        let residual = zk_setup_v.residual_setup().unwrap();
+        let w_half = 1u128 << (residual.geometry().witness_log_basis - 1);
+        let t_half = 1u128 << (residual.outer_log_basis() - 1);
+        let pad_digits = pad_params.nonzero_digit_bound();
+        let b_sq = residual.w_k_len() as u128 * w_half.pow(2)
+            + residual.t_hat_res_len() as u128 * t_half.pow(2)
+            + (residual.r_res_len() + pad_digits) as u128 * 64;
+        assert_eq!(
+            akita_params::zk::transport::gaussian_width(b_sq),
+            Some(params.sigma)
+        );
+        let opening_setup = zk_verifier.setup().uncompressed_size();
+        let tail_setup = zk_setup_v.pad_setup().expanded().uncompressed_size();
+        let completion_setup = completion.verifier.setup().uncompressed_size();
+        println!(
+            "  Transport B_sq={b_sq} sigma={} H_z={} L_box={l_box} response_bits={response_bits} n_z={} nu_z={nu_z} n_aux={} nu_aux={nu_aux} pad_digits={pad_digits}",
+            params.sigma, params.z_l2_sq_bound, wit_layout.n_z, wit_layout.n_aux
+        );
+        println!(
+            "  Binding collision_sq={} bucket={} (rank, columns) inner=({}, {}) outer=({}, {}) pad=({pad_rank}, {})",
+            l2_plan.collision_l2_sq,
+            l2_plan.sis_l2_key.collision_l2_sq,
+            residual.inner_rank(),
+            residual.block_width(),
+            residual.outer_rank(),
+            (residual.t_hat_res_len() + residual.r_res_len()) / residual.ring_dim(),
+            pad_params.total_cols
+        );
+        println!(
+            "  Verified proof bytes total={total} pad_masked={pad} prefix={prefix} sigma={sigma} projection={projection} sumchecks_and_nonces={} completion={comp} cm_z={} cm_aux={} opening={}",
+            proj_sc - projection, proof.root_commitment.cm_z_bytes.len(), proof.root_commitment.cm_aux_bytes.len(), proof.opening_proof.proof_bytes.len()
+        );
+        println!(
+            "  Verifier setup bytes opening={opening_setup} tail_stream={tail_setup} completion={completion_setup} total={} (includes completion prefix registry={})",
+            opening_setup + tail_setup + completion_setup,
+            completion.verifier.setup().prefix_slots().uncompressed_size(),
+        );
+        return;
+    }
     let mut prove_samples = Vec::with_capacity(prove_reps);
     prove_samples.push((wall, timings));
     for rep in 1..prove_reps {
@@ -837,18 +935,7 @@ fn bench_zk<
     let verify_zk = || {
         let statement = make_zk_stmt();
         let start = Instant::now();
-        let (result, timings) = measure_verification(|| {
-            verify_standalone_zk_opening::<Cfg, _, _, _, _, _, _>(
-                domain,
-                &zk_verifier,
-                statement,
-                num_polys,
-                &pad_layout,
-                &zk_setup_v,
-                &zk_proof,
-                BasisMode::Lagrange,
-            )
-        });
+        let (result, timings) = measure_verification(|| verify(statement));
         result.expect("ZK verify");
         (start.elapsed().as_secs_f64() * 1e3, timings)
     };
@@ -953,7 +1040,6 @@ fn bench_q64_spans() {
     let params = BenchParameters {
         cut_level: 2,
         ring_dim: 256,
-        pad_rank: 5,
     };
     println!("\n=== Standalone Akita ZK Q64Ext2Profile (num_vars={NUM_VARS}, num_polys=1, {params:?}) ===");
     bench_zk::<
@@ -962,8 +1048,6 @@ fn bench_q64_spans() {
         Q64Ext2Profile,
         BenchZkDense64,
         _,
-        CompletionFp64Z26,
-        CompletionFp64Z26,
         CompletionFp64Aux2,
         64,
         64,
@@ -977,20 +1061,7 @@ fn bench_q64_spans() {
         params,
         None,
         true,
-        |nu_z, nu_aux, l_box, chunking, _| {
-            let response_max = CompletionFp64Z26::committed_source_contract()
-                .unwrap()
-                .declared_bounds()
-                .1
-                .unwrap();
-            assert!(u128::from(l_box) <= response_max);
-            let cat_z = plan_z_catalog::<CompletionFp64Z26>(nu_z, chunking);
-            let cat_aux = plan_aux_catalog(nu_z, nu_aux, chunking, &cat_z);
-            (
-                RealAkitaCompletionHarness::new(nu_z, nu_aux, ResponseCatalog::Z30(cat_z), cat_aux),
-                26,
-            )
-        },
+        q64_planner::<CompletionFp64Aux2>,
     );
 }
 
