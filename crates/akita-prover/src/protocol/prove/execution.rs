@@ -16,6 +16,30 @@ use jolt_field::{
 };
 use std::any::{Any, TypeId};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::OnceLock;
+
+/// Extension seam: external compute devices (a16z/jolt#2604).
+///
+/// Optional host wrapper around each recursive fold of
+/// [`batched_prove_embedded`]. It receives the fold's index and the fold, and
+/// must call the fold before it returns: the fold does its work on the first
+/// call only, and the proof fails if the wrapper returns without calling it.
+/// The wrapper may run the fold on another thread, for example on a smaller
+/// pool for folds whose rounds are too short to repay waking a large one,
+/// provided it does not return before the fold does. The prover touches the
+/// fold's state only after the wrapper returns, so proof bytes do not change.
+/// Thread-scoped state does not follow the fold to another thread: a
+/// checked-hint session on the caller's thread
+/// (`akita_challenges::record_checked_hints`) neither records nor supplies
+/// that fold's draws, and the `logging-transcript` event log and tracing's
+/// current span see the fold on the thread that runs it.
+///
+/// When set, the prover also releases the root commitment sources on a
+/// helper thread while the recursive folds run, since only the root fold
+/// reads them. It joins that thread before a successful proof returns.
+pub static RECURSIVE_FOLD_SCOPE: OnceLock<RecursiveFoldScope> = OnceLock::new();
+
+type RecursiveFoldScope = fn(usize, &mut dyn FnMut());
 
 static NEXT_PROOF: AtomicU64 = AtomicU64::new(1);
 
@@ -255,7 +279,7 @@ where
         + MulBaseUnreduced<Cfg::Field>
         + AkitaSerialize
         + 'static,
-    H: CommitmentHandleMetadata + 'static,
+    H: CommitmentHandleMetadata + Send + 'static,
 {
     let mut channel = akita_transcript::new_prover_channel(transcript_session);
     batched_prove_embedded(
@@ -296,7 +320,7 @@ where
         + MulBaseUnreduced<Cfg::Field>
         + AkitaSerialize
         + 'static,
-    H: CommitmentHandleMetadata + 'static,
+    H: CommitmentHandleMetadata + Send + 'static,
 {
     if Cfg::IS_ZK {
         return Err(AkitaError::InvalidSetup(
@@ -304,13 +328,15 @@ where
         ));
     }
     let setup_batch = opening.setup_batch;
-    let (resolved, digests, claims, grinding_plan, descriptor_bytes) = root::resolve_root::<Cfg, H>(
-        expanded,
-        schedules,
-        opening,
-        basis,
-        setup_batch.map(|(level, _)| level),
-    )?;
+    let (resolved, digests, mut claims, grinding_plan, descriptor_bytes) =
+        root::resolve_root::<Cfg, H>(
+            expanded,
+            schedules,
+            opening,
+            basis,
+            setup_batch.map(|(level, _)| level),
+        )?;
+    let root_sources = std::mem::take(&mut claims.groups);
     if setup_batch
         .is_some_and(|(level, _)| level as usize >= resolved.schedule().num_fold_levels() - 1)
     {
@@ -384,22 +410,39 @@ where
         &mut grinding,
         claims.opening_claims(),
         &digests,
-        &claims.groups,
+        &root_sources,
         basis,
     )?;
+    let fold_scope = RECURSIVE_FOLD_SCOPE.get();
+    let release = if fold_scope.is_some() {
+        std::thread::Builder::new()
+            .spawn(move || drop(root_sources))
+            .ok()
+    } else {
+        None
+    };
     for index in 0..request.schedule.recursive_folds.len() {
         let owner = resident.owner;
         handoff.current = owner;
         handoff.next = *owners
             .get(index + 2)
             .ok_or_else(|| AkitaError::Internal("resolved route has no successor fold".into()))?;
-        (public, resident) = registry.slot(owner)?.recursive(
-            &mut handoff,
-            &mut grinding,
-            public,
-            resident,
-            index,
-        )?;
+        let executor = registry.slot(owner)?;
+        let mut state = Some((public, resident));
+        let mut outcome = None;
+        let mut fold = || {
+            if let Some((public, resident)) = state.take() {
+                outcome =
+                    Some(executor.recursive(&mut handoff, &mut grinding, public, resident, index));
+            }
+        };
+        match fold_scope {
+            Some(scope) => scope(index, &mut fold),
+            None => fold(),
+        }
+        (public, resident) = outcome.ok_or_else(|| {
+            AkitaError::Internal("recursive fold scope did not run the fold".into())
+        })??;
     }
     let owner = resident.owner;
     let levels = public.level + 1;
@@ -416,6 +459,11 @@ where
         if selected {
             slot.finish()?;
         }
+    }
+    if let Some(release) = release {
+        release
+            .join()
+            .map_err(|_| AkitaError::Internal("root source release panicked".into()))?;
     }
     Ok(())
 }
