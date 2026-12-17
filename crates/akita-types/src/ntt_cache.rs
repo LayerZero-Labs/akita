@@ -38,6 +38,7 @@ use exact::{
     base_exact_cache_plan, ifma52_cache_enabled_for_ring_dimension, prepare_exact_ntt_cache,
     prover_exact_cache_plan,
 };
+pub use limbs::LimbSplit;
 use limbs::PreparedLimbMatrix;
 pub use prepared_artifact::{
     build_riscv64_scalar_q128_cache_artifact, decode_riscv64_scalar_q128_cache,

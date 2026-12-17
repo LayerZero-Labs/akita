@@ -9,6 +9,9 @@ use jolt_field::solinas::parallel::*;
 use jolt_field::{CanonicalEncoding, Field};
 use std::ops::Range;
 
+#[cfg(target_arch = "aarch64")]
+pub(super) mod tiled;
+
 #[tracing::instrument(skip_all, name = "dense_commit_rows_exact_i16")]
 pub(super) fn commit_rows_i16<F, S, const D: usize>(
     prepared: &CpuPreparedSetup<F>,
@@ -24,6 +27,18 @@ where
 {
     let rhs_abs_bound = balanced_signed_digit_abs_bound(shape.log_basis)
         .ok_or_else(|| AkitaError::InvalidSetup("invalid signed digit basis".into()))?;
+    #[cfg(target_arch = "aarch64")]
+    if n_a == 1
+        && crate::device_buffers::device_shared_buffers()
+        && source.guarantees_balanced_i16_digits()
+        && akita_algebra::ntt::neon::use_neon_ntt()
+    {
+        if let Some(matrix) =
+            prepared.tiled_i16_matrix::<D>(row_width, shape.num_digits, rhs_abs_bound)?
+        {
+            return matrix.commit_rows(source, block_ranges, shape);
+        }
+    }
     prepared.with_shared_ntt::<D, _>(
         NttCacheKey::from_matrix_shape(
             D,

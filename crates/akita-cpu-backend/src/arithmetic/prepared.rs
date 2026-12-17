@@ -1,4 +1,6 @@
 use super::compression_cache::CompressionNttCache;
+#[cfg(target_arch = "aarch64")]
+use super::exact_i16::tiled::TiledI16Key;
 use super::CpuBackend;
 use crate::arithmetic::requirements::RoutedNttRequirement;
 use crate::device_buffers::device_shared_buffers;
@@ -32,6 +34,8 @@ pub struct CpuPreparedSetup<F: Field> {
     pub(crate) expanded: Arc<AkitaExpandedSetup<F>>,
     pub(super) shared_ntt: Mutex<HashMap<NttCacheKey, Arc<ErasedCpuNttCache>>>,
     pub(super) compression_ntt: CompressionNttCache,
+    #[cfg(target_arch = "aarch64")]
+    pub(super) tiled_i16: Mutex<HashMap<TiledI16Key, Arc<ErasedCpuNttCache>>>,
     ntt_i8_capacity_by_ring_d: Mutex<HashMap<usize, CrtI8CapacityProfile>>,
     /// Digit mat-vec devices by ring dimension, each with the matrix prefix it
     /// covers; a `None` device records a decline. Lock order: the map, then a
@@ -115,6 +119,8 @@ impl<F: Field + CanonicalEncoding> CpuPreparedSetup<F> {
             expanded,
             shared_ntt: Mutex::new(HashMap::new()),
             compression_ntt: CompressionNttCache::default(),
+            #[cfg(target_arch = "aarch64")]
+            tiled_i16: Mutex::new(HashMap::new()),
             ntt_i8_capacity_by_ring_d: Mutex::new(HashMap::new()),
             digit_mat_vec_devices: Mutex::new(HashMap::new()),
             #[cfg(test)]
@@ -307,6 +313,20 @@ impl<F: Field + CanonicalEncoding> CpuPreparedSetup<F> {
                     AkitaError::Internal("digit mat-vec device lock poisoned".into())
                 })?);
             drop(devices);
+        }
+        #[cfg(target_arch = "aarch64")]
+        {
+            let tiled = std::mem::take(
+                &mut *self
+                    .tiled_i16
+                    .lock()
+                    .map_err(|_| AkitaError::Internal("tiled i16 cache lock poisoned".into()))?,
+            );
+            for slot in tiled.values() {
+                freed = freed.checked_add(slot.cache_bytes).ok_or_else(|| {
+                    AkitaError::Internal("released shared matrix NTT cache bytes overflow".into())
+                })?;
+            }
         }
         if freed > 0 {
             tracing::info!(freed_bytes = freed, "dropped built shared matrix NTT slots");

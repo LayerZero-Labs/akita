@@ -20,7 +20,7 @@ const PREPARE_TILE_COLUMNS: usize = 16;
 
 /// Balanced base-`2^bits` split of centered field coefficients.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct LimbSplit {
+pub struct LimbSplit {
     count: usize,
     bits: u32,
 }
@@ -32,7 +32,7 @@ impl LimbSplit {
     /// Covering requires `bits * count >= modulus_bits + 1`: after `count - 1`
     /// balanced steps the remaining top value of a centered coefficient
     /// `|A| < 2^(modulus_bits - 1)` is then at most `2^(bits - 1)`.
-    fn fitting(
+    pub fn fitting(
         modulus_bits: u32,
         capacity: &CrtCapacity,
         ring_dimension: usize,
@@ -52,7 +52,7 @@ impl LimbSplit {
     ///
     /// After `count - 1` steps from a centered coefficient, `rest` holds the top
     /// limb.
-    fn take_low_limb<const D: usize>(self, rest: &mut [i128; D], low: &mut [i128; D]) {
+    pub fn take_low_limb<const D: usize>(self, rest: &mut [i128; D], low: &mut [i128; D]) {
         let half = 1i128 << (self.bits - 1);
         let mask = (1i128 << self.bits) - 1;
         for (value, low) in rest.iter_mut().zip(low.iter_mut()) {
@@ -61,6 +61,18 @@ impl LimbSplit {
             *low = bits - (carry << self.bits);
             *value = (*value >> self.bits) + carry;
         }
+    }
+
+    /// Number of limbs.
+    #[must_use]
+    pub const fn count(self) -> usize {
+        self.count
+    }
+
+    /// Limb width: limb `l` carries weight `2^(bits * l)`.
+    #[must_use]
+    pub const fn bits(self) -> u32 {
+        self.bits
     }
 
     /// Limb `index` of every centered coefficient.

@@ -119,6 +119,13 @@ pub(crate) trait I16Rows<const D: usize>: Sync {
         shape: DigitShape,
         s: &'a mut Self::I16Scratch,
     ) -> Result<&'a [[i16; D]], AkitaError>;
+
+    /// Whether [`Self::i16_rows`] yields only digits bounded by
+    /// `balanced_signed_digit_abs_bound(shape.log_basis)`, by construction.
+    #[cfg(target_arch = "aarch64")]
+    fn guarantees_balanced_i16_digits(&self) -> bool {
+        false
+    }
 }
 
 fn bounded_i8_digit_span(digit_abs_bound: u64) -> I8DigitSpan {
@@ -302,6 +309,10 @@ impl<F: Field + CanonicalEncoding, const D: usize> I16Rows<D> for LiveRings<'_, 
         }
         s[width..].fill([0; D]);
         Ok(s)
+    }
+    #[cfg(target_arch = "aarch64")]
+    fn guarantees_balanced_i16_digits(&self) -> bool {
+        true
     }
 }
 
