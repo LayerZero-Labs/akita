@@ -5,7 +5,7 @@
 | Author(s)     | @0xAndoroid, @moodlezoup                   |
 | Created       | 2026-12-17                                 |
 | Status        | proposed                                   |
-| PR            |                                            |
+| PR            | [#526](https://github.com/LayerZero-Labs/akita/pull/526)   |
 | Supersedes    |                                            |
 | Superseded-by |                                            |
 | Book-chapter  | roadmap/compute-backends.md                |
