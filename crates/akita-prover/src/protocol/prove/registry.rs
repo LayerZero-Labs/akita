@@ -117,7 +117,7 @@ pub(super) type ExecutionContinuation<Cfg> = (
     ResidentSuccessor,
 );
 
-pub(super) trait Executor<Cfg: CommitmentConfig> {
+pub(super) trait Executor<Cfg: CommitmentConfig>: Send {
     fn identity(&self) -> BackendInstanceIdentity;
     fn backend_type_id(&self) -> TypeId;
     fn root(
@@ -221,6 +221,7 @@ where
                 A::ExportPacket,
                 &ValidatedSuccessorHandoffPlan<'_, Cfg::Field>,
             ) -> Result<B::ImportPacket, AkitaError>
+            + Send
             + 'static,
     ) -> Result<(), AkitaError>
     where
@@ -253,7 +254,7 @@ where
         prefixes: &'a SetupPrefixProverRegistry<Cfg::Field, B::CommitmentHandle>,
     ) -> Result<BackendId, AkitaError>
     where
-        B: ProverBackend<Cfg::Field, Cfg::ExtField> + 'static,
+        B: ProverBackend<Cfg::Field, Cfg::ExtField> + Sync + 'static,
     {
         if self
             .slots
@@ -323,11 +324,12 @@ impl<Cfg: CommitmentConfig> BackendRegistry<'_, Cfg> {
 }
 
 type ErasedBridge<Cfg> = dyn Fn(
-    Box<dyn Any + Send>,
-    &dyn Executor<Cfg>,
-    BackendId,
-    &ValidatedSuccessorHandoffPlan<'_, <Cfg as CommitmentConfig>::Field>,
-) -> Result<ResidentSuccessor, AkitaError>;
+        Box<dyn Any + Send>,
+        &dyn Executor<Cfg>,
+        BackendId,
+        &ValidatedSuccessorHandoffPlan<'_, <Cfg as CommitmentConfig>::Field>,
+    ) -> Result<ResidentSuccessor, AkitaError>
+    + Send;
 
 pub(super) struct FoldHandoff<'r, 'a, 'p, Cfg: CommitmentConfig> {
     pub(super) registry: &'r BackendRegistry<'a, Cfg>,

@@ -8,7 +8,8 @@ use akita_prover::backend::*;
 use akita_prover::{PreparedSetupPrefix, SetupPrefixProverRegistry};
 use akita_types::{AkitaSetupDescriptor, Commitment};
 use jolt_poly::UnivariatePoly;
-use std::cell::Cell;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Mutex;
 
 type Cpu = CpuBackend<F, E>;
 #[derive(Clone)]
@@ -48,31 +49,31 @@ pub(crate) enum Fault {
 
 pub(crate) struct PrivateCpu {
     inner: Cpu,
-    pub(crate) fault: Cell<Fault>,
-    pub(crate) admitted: Cell<usize>,
-    pub(crate) finished: Cell<usize>,
-    pub(crate) aborted: Cell<usize>,
-    pub(crate) folds: Cell<usize>,
-    pub(crate) imports: Cell<usize>,
-    pub(crate) exports: Cell<usize>,
-    pub(crate) commitments: Cell<usize>,
+    pub(crate) fault: Mutex<Fault>,
+    pub(crate) admitted: AtomicUsize,
+    pub(crate) finished: AtomicUsize,
+    pub(crate) aborted: AtomicUsize,
+    pub(crate) folds: AtomicUsize,
+    pub(crate) imports: AtomicUsize,
+    pub(crate) exports: AtomicUsize,
+    pub(crate) commitments: AtomicUsize,
 }
 impl PrivateCpu {
     pub(crate) fn new(inner: Cpu) -> Self {
         Self {
             inner,
-            fault: Cell::default(),
-            admitted: Cell::new(0),
-            finished: Cell::new(0),
-            aborted: Cell::new(0),
-            folds: Cell::new(0),
-            imports: Cell::new(0),
-            exports: Cell::new(0),
-            commitments: Cell::new(0),
+            fault: Mutex::default(),
+            admitted: AtomicUsize::new(0),
+            finished: AtomicUsize::new(0),
+            aborted: AtomicUsize::new(0),
+            folds: AtomicUsize::new(0),
+            imports: AtomicUsize::new(0),
+            exports: AtomicUsize::new(0),
+            commitments: AtomicUsize::new(0),
         }
     }
     fn fail(&self, fault: Fault) -> Result<(), AkitaError> {
-        if self.fault.get() == fault {
+        if *self.fault.lock().unwrap() == fault {
             return Err(AkitaError::InvalidInput(format!(
                 "injected {fault:?} failure"
             )));
@@ -122,12 +123,12 @@ impl ProofScopeConsumer for PrivateCpu {
     fn finish_scope(&self, session: &Self::ProofSessionHandle) -> Result<(), AkitaError> {
         self.fail(Fault::Finish)?;
         self.inner.finish_scope(session)?;
-        self.finished.set(self.finished.get() + 1);
+        self.finished.fetch_add(1, Ordering::Relaxed);
         Ok(())
     }
     fn abort_scope_best_effort(&self, session: &Self::ProofSessionHandle) {
         self.inner.abort_scope_best_effort(session);
-        self.aborted.set(self.aborted.get() + 1);
+        self.aborted.fetch_add(1, Ordering::Relaxed);
     }
 }
 impl ProverHandleFamily<F, E> for PrivateCpu {
@@ -162,7 +163,7 @@ impl ProofAdmission<F, E> for PrivateCpu {
         let session = self
             .inner
             .prepare_executor(setup, schedules, plan, layout)?;
-        self.admitted.set(self.admitted.get() + 1);
+        self.admitted.fetch_add(1, Ordering::Relaxed);
         Ok(session)
     }
     fn begin_fold(
@@ -172,7 +173,7 @@ impl ProofAdmission<F, E> for PrivateCpu {
     ) -> Result<(), AkitaError> {
         self.fail(Fault::BeginFold)?;
         self.inner.begin_fold(session, requirements)?;
-        self.folds.set(self.folds.get() + 1);
+        self.folds.fetch_add(1, Ordering::Relaxed);
         Ok(())
     }
     fn proof_context(
@@ -272,7 +273,7 @@ impl OpaqueWitnessCommitKernel<F, E> for PrivateCpu {
         WitnessCommitmentOutput<F, Self::WitnessHandle, Self::CommitmentMaterialHandle>,
         AkitaError,
     > {
-        self.commitments.set(self.commitments.get() + 1);
+        self.commitments.fetch_add(1, Ordering::Relaxed);
         self.inner
             .commit_witness(witness_handle.0, plan)
             .map(|output| {
@@ -547,7 +548,7 @@ impl SuccessorExportKernel<F, E> for PrivateCpu {
         material: &Self::CommitmentMaterialHandle,
         plan: &ValidatedSuccessorHandoffPlan<'_, F>,
     ) -> Result<Self::ExportPacket, AkitaError> {
-        self.exports.set(self.exports.get() + 1);
+        self.exports.fetch_add(1, Ordering::Relaxed);
         self.fail(Fault::Export)?;
         let export = self
             .inner
@@ -569,7 +570,7 @@ impl SuccessorImportKernel<F, E> for PrivateCpu {
             .inner
             .import_successor(session, plan, packet)?
             .into_parts();
-        self.imports.set(self.imports.get() + 1);
+        self.imports.fetch_add(1, Ordering::Relaxed);
         Ok(ImportedSuccessor::new(
             OwnedWitness(witness),
             OwnedMaterial(material),

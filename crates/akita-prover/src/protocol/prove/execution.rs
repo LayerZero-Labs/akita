@@ -22,11 +22,10 @@ use std::sync::OnceLock;
 ///
 /// Optional host wrapper around each recursive fold of
 /// [`batched_prove_embedded`]. It receives the fold's index and the fold, and
-/// must call the fold before it returns: the fold does its work on the first
-/// call only, and the proof fails if the wrapper returns without calling it.
-/// The wrapper may run the fold on another thread, for example on a smaller
-/// pool for folds whose rounds are too short to repay waking a large one,
-/// provided it does not return before the fold does. The prover touches the
+/// must [`run`](RecursiveFold::run) the fold before it returns; the proof
+/// fails if the wrapper drops the fold without running it. The wrapper may run
+/// the fold on another thread, for example on a smaller pool for folds whose
+/// rounds are too short to repay waking a large one. The prover touches the
 /// fold's state only after the wrapper returns, so proof bytes do not change.
 /// Thread-scoped state does not follow the fold to another thread: a
 /// checked-hint session on the caller's thread
@@ -39,7 +38,27 @@ use std::sync::OnceLock;
 /// reads them. It joins that thread before a successful proof returns.
 pub static RECURSIVE_FOLD_SCOPE: OnceLock<RecursiveFoldScope> = OnceLock::new();
 
-type RecursiveFoldScope = fn(usize, &mut dyn FnMut());
+type RecursiveFoldScope = fn(usize, RecursiveFold<'_>);
+
+/// Extension seam: external compute devices (a16z/jolt#2604).
+///
+/// One recursive fold, handed to [`RECURSIVE_FOLD_SCOPE`].
+pub struct RecursiveFold<'a>(&'a mut (dyn FnMut() + 'a));
+
+// SAFETY: the field is private, so every `RecursiveFold` wraps the fold closure
+// of `batched_prove_embedded`, which touches the closure's captures again only
+// after the scope returns. The captures are `Send` except references into the
+// registry, whose `!Sync` parts are `BackendRegistry::active`, which no fold
+// reads, and `TypedExecutor::session`, which only the thread running the fold
+// borrows while it runs. Slots and bridges are `Send`, so no captured state is
+// tied to the proving thread.
+unsafe impl Send for RecursiveFold<'_> {}
+
+impl RecursiveFold<'_> {
+    pub fn run(self) {
+        (self.0)();
+    }
+}
 
 static NEXT_PROOF: AtomicU64 = AtomicU64::new(1);
 
@@ -56,7 +75,7 @@ where
         + MulBaseUnreduced<Cfg::Field>
         + AkitaSerialize
         + 'static,
-    B: ProverBackend<Cfg::Field, Cfg::ExtField> + 'static,
+    B: ProverBackend<Cfg::Field, Cfg::ExtField> + Sync + 'static,
 {
     fn identity(&self) -> BackendInstanceIdentity {
         self.backend.instance_identity()
@@ -437,7 +456,7 @@ where
             }
         };
         match fold_scope {
-            Some(scope) => scope(index, &mut fold),
+            Some(scope) => scope(index, RecursiveFold(&mut fold)),
             None => fold(),
         }
         (public, resident) = outcome.ok_or_else(|| {
