@@ -121,5 +121,10 @@ required-features = ["prover"]
 name = "standalone_bench"
 required-features = ["prover"]
 
+[[example]]
+name = "lazer_prg"
+path = "examples/lazer_prg/main.rs"
+required-features = ["prover"]
+
 [lints]
 workspace = true

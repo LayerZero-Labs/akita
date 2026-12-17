@@ -1,0 +1,302 @@
+diff --git a/lnp.c b/lnp.c
+index fde8e7c..0868498 100644
+--- a/lnp.c
++++ b/lnp.c
+@@ -221,6 +221,7 @@ static void ist_shift_positions(const statement ist, const lnp_params pp, int di
+ #undef SHIFT
+ }
+ 
++static void LNPPH(int k);
+ int lnp_reduce (statement ost, const statement ist, const lnp_proof pi, const lnp_params pp) {
+     sparsecnst zqagg[LIFTS];
+     polx chalx;
+@@ -232,6 +233,7 @@ int lnp_reduce (statement ost, const statement ist, const lnp_proof pi, const ln
+     int reject;
+     sparsecnst finalcnst;
+ 
++    LNPPH(20);
+     reject = 1;
+     jlmat1 = NULL;
+     jlmat3 = NULL;
+@@ -253,6 +255,7 @@ int lnp_reduce (statement ost, const statement ist, const lnp_proof pi, const ln
+ 
+     // aggregate projections 1
+ 
++    LNPPH(21);
+     jl_sample_mat (&jlmat1, &jlmat2, ost->h, pp->silen_max); // changes hash
+ 
+     // hash U2
+@@ -272,8 +275,10 @@ int lnp_reduce (statement ost, const statement ist, const lnp_proof pi, const ln
+     // shift ist's constraint positions into merged layout for aggregation.
+     ist_shift_positions(ist, pp, +1);
+ 
++    LNPPH(22);
+     lnp_aggregate_zq (zqagg, pp, ist, jlmat1, jlmat2, jlmat3, jlmat4, pi->m[2], ost->h);
+ 
++    LNPPH(23);
+     // create vanishing constraints
+ 
+     polxvec_init (ppowers, LOGQ, 1);
+@@ -294,6 +299,7 @@ int lnp_reduce (statement ost, const statement ist, const lnp_proof pi, const ln
+     update_hash_polz(ost->h, pi->m[3], pp->kappa_linfmsis);
+     //__print_bytes(ost->h, 16);
+ 
++    LNPPH(24);
+     lnp_aggregate_rq (finalcnst, pp, ist, zqagg, ost->h);
+ 
+     ist_shift_positions(ist, pp, -1);
+@@ -302,6 +308,7 @@ int lnp_reduce (statement ost, const statement ist, const lnp_proof pi, const ln
+     update_hash_polz(ost->h, pi->m[4], pp->kappa_linfmsis);
+     //__print_bytes(ost->h, 16);
+ 
++    LNPPH(25);
+     sample_chalx_amortize (&chalx, 1, ost->h);
+ 
+     lnp_addchecks (ost, pp, pi, chalx, finalcnst);
+@@ -314,11 +321,71 @@ int lnp_reduce (statement ost, const statement ist, const lnp_proof pi, const ln
+ 
+     reject = 0;
+ ret:
++    LNPPH(-1);
+     free (jlmat1);
+     free (jlmat3);
+     return reject;
+ }
+ 
++
++/* ---- phase profiler (local measurement patch) ---- */
++#include <time.h>
++#define LNPPH_N 32
++static double lnp_ph_t[LNPPH_N];
++static unsigned lnp_ph_n[LNPPH_N];
++static int lnp_ph_cur = -1;
++static struct timespec lnp_ph_last;
++static const char *lnp_ph_name[LNPPH_N] = {
++  "init (witness/statement/comkey, s->polx)",
++  "loop1: sample y (Gaussian), g, umask, rs",
++  "commit ts=A1s*s~+A2s*rs, bindec, U1",
++  "JL sample + project s_i + carry reject",
++  "rv, commit tv=A1v*v~+A2v*rv, U2",
++  "JL project v~, z=y+Pv, reject",
++  "Zq aggregation (lnp_aggregate_zq)",
++  "h = agg(s)+g, bindec, vanishing cnst, U4",
++  "Rq aggregation (lnp_aggregate_rq)",
++  "outer: sample y1 (Gaussian)",
++  "outer: w1 = A1*y1",
++  "outer: garbage g0,g1,u",
++  "inner: sample y2 (Gaussian)",
++  "inner: w = w1+A2*y2, bindec, v, U5, challenge",
++  "inner: z2 = y2+c*r, reject",
++  "z1 = y1+c*(s~,v~), reject",
++  "decompose z1,z2",
++  "addchecks (output statement)",
++  "", "",
++  "V: norm check, statement init, comkey init",
++  "V: JL matrix sampling (2x) + hashing",
++  "V: Zq aggregation (lnp_aggregate_zq)",
++  "V: vanishing constraints",
++  "V: Rq aggregation (lnp_aggregate_rq)",
++  "V: challenge + addchecks (output statement)",
++  "", "", "", "", "", ""};
++static void LNPPH(int k) {
++  struct timespec now;
++  clock_gettime(CLOCK_MONOTONIC, &now);
++  if (lnp_ph_cur >= 0)
++    lnp_ph_t[lnp_ph_cur] += (now.tv_sec - lnp_ph_last.tv_sec) * 1e3
++                          + (now.tv_nsec - lnp_ph_last.tv_nsec) * 1e-6;
++  lnp_ph_cur = k;
++  lnp_ph_last = now;
++  if (k >= 0) lnp_ph_n[k]++;
++}
++void lnp_ph_dump(const char *tag);
++void lnp_ph_dump(const char *tag) {
++  double tot = 0;
++  for (int i = 0; i < LNPPH_N; i++) tot += lnp_ph_t[i];
++  for (int i = 0; i < LNPPH_N; i++) {
++    if (lnp_ph_n[i] == 0) continue;
++    printf("LNPPH %s %2d %9.2f ms x%-3u %s\n", tag, i, lnp_ph_t[i], lnp_ph_n[i], lnp_ph_name[i]);
++  }
++  printf("LNPPH %s total %9.2f ms\n", tag, tot);
++  for (int i = 0; i < LNPPH_N; i++) { lnp_ph_t[i] = 0; lnp_ph_n[i] = 0; }
++  lnp_ph_cur = -1;
++}
++/* ---- end phase profiler ---- */
++
+ void lnp_prove(lnp_proof pi, statement ost, witness owt, const statement ist, const witness iwt, const lnp_params pp) {
+     //__attribute__((aligned(64))) uint8_t hashbuf[64 + QBYTES * 256 + 24];
+     polz v0[LNP_NPROJ * 256 / N];
+@@ -401,6 +468,7 @@ void lnp_prove(lnp_proof pi, statement ost, witness owt, const statement ist, co
+     assert(ist->normty[4] == L2APPROX);
+     assert(verify(ist, iwt));
+ 
++    LNPPH(0);
+     lnp_witness_init(owt, pp);
+     lnp_statement_init(ost, ist, pp);
+     lnp_proof_init(pi, pp);
+@@ -435,6 +503,7 @@ void lnp_prove(lnp_proof pi, statement ost, witness owt, const statement ist, co
+     nonce++;
+ 
+ rej_loop1:
++    LNPPH(1);
+     // save hash before rejection sampling
+     memcpy (tmp_h, ost->h, 16);
+ 
+@@ -505,6 +574,7 @@ rej_loop1:
+ #endif
+     assert (polyvec_isbinary(r, 1, pp->rslen));
+ 
++    LNPPH(2);
+     // commit ts = A1s*stilde + A2s*rs
+ 
+     // copy pre-converted s1..s5 into stildex
+@@ -569,6 +639,7 @@ rej_loop1:
+     update_hash_polz(tmp_h, pi->m[0], pp->kappa_linfmsis);
+     //__print_bytes(tmp_h, 16);
+ 
++    LNPPH(3);
+     // 1.projection Pi*s[i] + umask[i] = 2^k[i]*v1[i] + v0[i]
+     // v1 ternary, v0[i] uniform mod 2^k[i]
+     // v1 = w - t, w,t binary
+@@ -609,6 +680,7 @@ rej_loop1:
+     // vtilde = (w,t,simgmam1(w),sigmam1(t))
+     polyvec_sigmam1 (vtilde + 2 * LNP_NPROJ * 256 / N, vtilde, 1, 1, 2 * LNP_NPROJ * 256 / N);
+ 
++    LNPPH(4);
+     // rv: uniform binary mlwe secret in R_2^rvlen (256 random bits per
+     // polynomial), internal randomness 3
+     randombits64 (rbits, pp->rvlen * N);
+@@ -656,6 +728,7 @@ rej_loop1:
+     polzvec_frompolxvec(pi->m[1], capu2, 0, 1, pp->kappa_linfmsis);
+     update_hash_polz(tmp_h, pi->m[1], pp->kappa_linfmsis);
+ 
++    LNPPH(5);
+     // project v and mask the projection
+ 
+     jl_sample_mat (&jlmat3, &jlmat4, tmp_h, pp->vtildelen / 2);
+@@ -693,6 +766,7 @@ rej_loop1:
+     // shift ist's constraint positions into merged layout for aggregation.
+     ist_shift_positions(ist, pp, +1);
+ 
++    LNPPH(6);
+     lnp_aggregate_zq (zqagg, pp, ist, jlmat1, jlmat2, jlmat3, jlmat4, zp, ost->h);
+     for (i = 0; i < LIFTS; i++)
+         sparsecnst_refresh(zqagg[i]);
+@@ -706,6 +780,7 @@ rej_loop1:
+     polxvec_init (hix, 1, 1);
+     polxvec_init (gx, 1, 1);
+ 
++    LNPPH(7);
+     // scatter svtildex (natural s1|s2|s3|s4|s5|s6|v10|v20) into sxl (merged layout)
+     s123_len = pp->silen[0] + pp->silen[1] + pp->silen[2];
+     s45_len = pp->silen[3] + pp->silen[4];
+@@ -804,6 +879,7 @@ rej_loop1:
+     update_hash_polz(ost->h, pi->m[3], pp->kappa_linfmsis);
+     //__print_bytes(ost->h, 16);
+ 
++    LNPPH(8);
+     // aggregate rq eqs
+     sparsecnst finalcnst;
+ 
+@@ -844,12 +920,14 @@ rej_loop1:
+     polxvec_init_subvec2 (svcom, comkey, 0, 1, pp->rslen);
+ 
+ rej_loop2_outer:
++    LNPPH(9);
+     // y1: gaussian mask for stilde||vtilde
+     polzvec_gaussian(z1, pp->stildelen + pp->vtildelen, pp->logsd1, seed, nonce++);
+ #if NOMASK == 1
+     polzvec_setzero (z1, pp->stildelen + pp->vtildelen);
+ #endif
+ 
++    LNPPH(10);
+     // wsy1 = A1s_split * y1s
+     polxvec_init_subvec (y1sx, tmp1x, 0, 1, pp->stildelen);
+     polzvec_topolxvec (y1sx, z1s, 0, 1, pp->stildelen);
+@@ -888,6 +966,7 @@ rej_loop2_outer:
+     off = polxvec_sprod_extension (wvy1, comkey, y1vx);
+     assert (off == pp->a2voff);
+ 
++    LNPPH(11);
+     // garbage polynomials g0, g1, u (valid until next outer iter)
+     polxvec_setzero (g0, 0, 1, 1);
+     for (i = 0; i < finalcnst->quad->len; i++) {
+@@ -924,6 +1003,7 @@ rej_loop2_outer:
+     polxvec_bindec (&sout[pp->off[UHAT]], u, 1, LOGQ);
+ 
+ rej_loop2_inner:
++    LNPPH(12);
+     memcpy (tmp_h, ost->h, 16);
+ 
+     // y2: gaussian mask for rs||rv
+@@ -932,6 +1012,7 @@ rej_loop2_inner:
+     polzvec_setzero (z2, pp->rslen + pp->rvlen);
+ #endif
+ 
++    LNPPH(13);
+     // ws = wsy1 + A2s * y2s
+     polxvec_init_subvec (y2sx, tmp1x, 0, 1, pp->rslen);
+     polzvec_topolxvec (y2sx, z2s, 0, 1, pp->rslen);
+@@ -979,6 +1060,7 @@ rej_loop2_inner:
+     // sample challange
+     sample_chalx_amortize(&cx, 1, tmp_h);
+ 
++    LNPPH(14);
+     // z2 = y2 + c*(rs,rv)
+     polxvec_init_subvec (crsvx, tmp1x, 0, 1, pp->rslen + pp->rvlen);
+     polxvec_init_subvec (z2x, tmp2x, 0, 1, pp->rslen + pp->rvlen);
+@@ -1002,6 +1084,7 @@ rej_loop2_inner:
+ #endif
+     }
+ 
++    LNPPH(15);
+     // sample z1 = y1 + c*(stilde,vtilde)
+     polxvec_init_subvec (csvtildex, tmp1x, 0, 1, pp->stildelen + pp->vtildelen);
+     polxvec_init_subvec (z1x, tmp2x, 0, 1, pp->stildelen + pp->vtildelen);
+@@ -1156,6 +1239,7 @@ rej_loop2_inner:
+ 
+ #endif
+ 
++    LNPPH(16);
+     // copy decomposed z1 and z2 to sout (merged output layout).
+     // z1 is in natural order (s1|s2|s3|s4|s5|s6|v10|v20); positions are cumulative.
+     // stride = distance between uniform (Z1S10..Z1V20) and gaussian (Z1S11..Z1V21) blocks.
+@@ -1237,8 +1321,10 @@ rej_loop2_inner:
+ 
+     // add verification checks
+ 
++    LNPPH(17);
+     lnp_addchecks (ost, pp, pi, cx, finalcnst);
+ 
++    LNPPH(-1);
+     for (i = 0; i < LIFTS; i++)
+         sparsecnst_free (zqagg[i]);
+     sparsecnst_free (finalcnst);
+diff --git a/pack.c b/pack.c
+index 6cd3827..b103c89 100644
+--- a/pack.c
++++ b/pack.c
+@@ -317,6 +317,8 @@ static int lab_reduce(
+   return ret;
+ }
+ 
++void lnp_ph_dump(const char *tag);
++
+ void pack_prove(
+   pack_proof pi,
+   const statement ist,
+@@ -356,6 +358,7 @@ void pack_prove(
+     lnp_prove (pi->zkp[0], tst[j^1], twt[j^1], tst[j], twt[j], pp->zkp[0]);
+     timing_end(&time);
+     timing_print(&time, 2);
++    lnp_ph_dump("prove");
+ 
+     compile_bincnst(tst[j^1], twt[j^1]);
+ 
+@@ -428,6 +431,7 @@ int pack_verify(
+     ret = lnp_reduce(tst[j^1], tst[j], pi->zkp[0], pp->zkp[0]);
+     timing_end(&time);
+     timing_print(&time, 2);
++    lnp_ph_dump("verify");
+ 
+     compile_bincnst(tst[j^1], NULL);
+ 
