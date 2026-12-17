@@ -2,7 +2,8 @@ use super::assembly::GroupFoldedOpening;
 use super::compression_emission::{emit_packed_negative_binary, quotient_digits};
 use super::compression_witness::{CompressionSourceId, CompressionWitnessMaterialization};
 use super::relation_quotient::{compute_multi_group_relation_quotient, RelationQuotientOutput};
-use crate::kernels::linear::decompose_commit_blocks_into;
+use crate::device_buffers::device_shared_buffers;
+use crate::kernels::linear::{decompose_commit_blocks_into, CYCLIC_QUOTIENT_DEVICE};
 use crate::opaque::RecursiveWitnessFlat;
 use crate::opaque::{OperationCtx, RuntimeRingSwitchProveBackend};
 use crate::protocol::validate_chunked_witness_cfg;
@@ -20,6 +21,7 @@ use akita_serialization::AkitaSerialize;
 use akita_types::{
     emit_witness_e_planes, emit_witness_t_planes, DigitBlocks, RingRelationInstance, RingVec,
 };
+use jolt_field::solinas::parallel::*;
 use jolt_field::{CanonicalEncoding, Field, Ring};
 
 /// Consumer-owned per-group inputs retained for recursive witness construction.
@@ -547,65 +549,97 @@ where
             .num_live_blocks()
             .checked_mul(group_lp.a_rows_len())
             .ok_or_else(|| AkitaError::Internal("commitment hint row count overflow".into()))?;
-        let t_hat = dispatch_for_field!(
-            ProtocolDispatchSlot::Role(RingRole::Inner),
-            F,
-            group_dims.d_a(),
-            |D_G| {
-                dispatch_for_field!(
-                    ProtocolDispatchSlot::Role(RingRole::Outer),
-                    F,
-                    group_dims.d_b(),
-                    |D_B| {
-                        let mut blocks =
-                            Vec::with_capacity(polynomial_count * group_lp.num_live_blocks());
-                        for rows in inner_rows_by_polynomial {
-                            let typed_rows = rows.as_ring_slice::<D_G>().map_err(|_| {
-                                AkitaError::Internal(
-                                    "commitment hint row ring storage is invalid".into(),
-                                )
-                            })?;
-                            if typed_rows.len() != expected_rings_per_polynomial {
-                                return Err(AkitaError::Internal(format!(
-                                    "commitment hint row count mismatch: expected \
-                                     {expected_rings_per_polynomial}, actual {}",
-                                    typed_rows.len(),
-                                )));
-                            }
-                            blocks.extend(typed_rows.chunks_exact(group_lp.a_rows_len()));
-                        }
-                        decompose_commit_blocks_into::<F, D_G, D_B>(
-                            &blocks,
-                            group_lp.num_digits_outer(),
-                            group_lp.log_basis_outer(),
-                        )
-                    }
-                )
-            }
-        )?;
-        let expected_coefficients = polynomial_count
-            .checked_mul(expected_rings_per_polynomial)
-            .and_then(|count| count.checked_mul(group_dims.d_a()))
+        let coefficients_per_polynomial = expected_rings_per_polynomial
+            .checked_mul(group_dims.d_a())
             .ok_or_else(|| {
                 AkitaError::Internal("commitment hint coefficient count overflow".into())
             })?;
-        let mut inner_rows = inner_rows_by_polynomial.iter();
-        let mut inner_coefficients = inner_rows
-            .next()
+        let expected_coefficients = polynomial_count
+            .checked_mul(coefficients_per_polynomial)
             .ok_or_else(|| {
+                AkitaError::Internal("commitment hint coefficient count overflow".into())
+            })?;
+        let build_t_hat = || {
+            dispatch_for_field!(
+                ProtocolDispatchSlot::Role(RingRole::Inner),
+                F,
+                group_dims.d_a(),
+                |D_G| {
+                    dispatch_for_field!(
+                        ProtocolDispatchSlot::Role(RingRole::Outer),
+                        F,
+                        group_dims.d_b(),
+                        |D_B| {
+                            let mut blocks =
+                                Vec::with_capacity(polynomial_count * group_lp.num_live_blocks());
+                            for rows in inner_rows_by_polynomial {
+                                let typed_rows = rows.as_ring_slice::<D_G>().map_err(|_| {
+                                    AkitaError::Internal(
+                                        "commitment hint row ring storage is invalid".into(),
+                                    )
+                                })?;
+                                if typed_rows.len() != expected_rings_per_polynomial {
+                                    return Err(AkitaError::Internal(format!(
+                                        "commitment hint row count mismatch: expected \
+                                         {expected_rings_per_polynomial}, actual {}",
+                                        typed_rows.len(),
+                                    )));
+                                }
+                                blocks.extend(typed_rows.chunks_exact(group_lp.a_rows_len()));
+                            }
+                            decompose_commit_blocks_into::<F, D_G, D_B>(
+                                &blocks,
+                                group_lp.num_digits_outer(),
+                                group_lp.log_basis_outer(),
+                            )
+                        }
+                    )
+                }
+            )
+        };
+        let outer_randomness = inner_relation.outer_randomness().to_vec();
+        let (t_hat, recomposed_inner_rows) = if polynomial_count == 1 {
+            // `build_t_hat` checks this row's ring count before it is moved.
+            let t_hat = build_t_hat()?;
+            let row = inner_relation.into_rows().pop().ok_or_else(|| {
                 AkitaError::Internal(
                     "prepared ring-switch group has no inner coefficient row".into(),
                 )
-            })?
-            .coeffs()
-            .to_vec();
-        inner_coefficients.reserve(expected_coefficients - inner_coefficients.len());
-        for rows in inner_rows {
-            inner_coefficients.extend_from_slice(rows.coeffs());
-        }
-        let recomposed_inner_rows =
-            RingVec::from_coeffs_with_ring_dim(inner_coefficients, group_dims.d_a())?;
-        let outer_randomness = inner_relation.outer_randomness().to_vec();
+            })?;
+            (t_hat, row)
+        } else {
+            let recompose = || -> Result<RingVec<F>, AkitaError> {
+                let mut coefficients = Vec::with_capacity(expected_coefficients);
+                cfg_chunks_mut!(
+                    &mut coefficients.spare_capacity_mut()[..expected_coefficients],
+                    coefficients_per_polynomial
+                )
+                .zip(cfg_iter!(inner_rows_by_polynomial))
+                .try_for_each(|(destination, rows)| {
+                    if rows.coeffs().len() != destination.len() {
+                        return Err(AkitaError::InvalidSize {
+                            expected: destination.len(),
+                            actual: rows.coeffs().len(),
+                        });
+                    }
+                    destination.write_copy_of_slice(rows.coeffs());
+                    Ok(())
+                })?;
+                // SAFETY: `expected_coefficients` is `polynomial_count` chunks
+                // of `coefficients_per_polynomial`, the zip pairs each chunk
+                // with one of the `polynomial_count` rows checked above, and
+                // the closure fully wrote every chunk before returning `Ok`.
+                unsafe { coefficients.set_len(expected_coefficients) };
+                RingVec::from_coeffs_with_ring_dim(coefficients, group_dims.d_a())
+            };
+            // Part of the device schedule; see `set_device_shared_buffers`.
+            if device_shared_buffers() {
+                let (t_hat, recomposed) = cfg_join!(build_t_hat, recompose);
+                (t_hat?, recomposed?)
+            } else {
+                (build_t_hat()?, recompose()?)
+            }
+        };
         let expected_randomness = group_lp
             .profile
             .derive_slice_geometry()?
@@ -648,11 +682,11 @@ where
     // Relation quotient `r`: each group owns a native consistency/A/B
     // block, while the level owns the shared D tail. One trailing witness
     // segment carries all quotient rows in canonical relation order.
-    let tail = match (lp.ring_relation_mode, d_quotients) {
+    let quotient = || match (lp.ring_relation_mode, d_quotients) {
         (
             akita_params::RingRelationMode::QuotientLift,
             RelationDQuotientWitness::QuotientLift(d_quotients),
-        ) => PreparedWitnessTail::QuotientLift(compute_multi_group_relation_quotient::<F, O, B>(
+        ) => compute_multi_group_relation_quotient::<F, O, B>(
             opening_ctx,
             ring_switch_ctx,
             lp,
@@ -663,16 +697,15 @@ where
             &d_quotients,
             instance.rhs(),
             compression.as_ref(),
-        )?),
+        )
+        .map(PreparedWitnessTail::QuotientLift),
         (
             akita_params::RingRelationMode::ReducedEvaluation,
             RelationDQuotientWitness::ReducedEvaluation,
-        ) => PreparedWitnessTail::ReducedEvaluation,
-        _ => {
-            return Err(AkitaError::Internal(
-                "prepared witness tail family differs from the ring relation mode".into(),
-            ))
-        }
+        ) => Ok(PreparedWitnessTail::ReducedEvaluation),
+        _ => Err(AkitaError::Internal(
+            "prepared witness tail family differs from the ring relation mode".into(),
+        )),
     };
 
     // Every segment of the generated witness is balanced, but grouped roots
@@ -685,27 +718,39 @@ where
     let packed_width = u8::try_from(known_balanced_log_basis).map_err(|_| {
         AkitaError::Internal("recursive witness basis does not fit i8 storage".into())
     })?;
-    let mut out = {
-        let _span = tracing::info_span!("ring_switch_allocate_output").entered();
-        CpuRecursiveWitnessBuilder::new(witness_layout.live_coeff_len(), packed_width)?
+    let emit_units = || -> Result<CpuRecursiveWitnessBuilder, AkitaError> {
+        let mut out = {
+            let _span = tracing::info_span!("ring_switch_allocate_output").entered();
+            CpuRecursiveWitnessBuilder::new(witness_layout.live_coeff_len(), packed_width)?
+        };
+        for unit in witness_layout.units() {
+            let group_index = unit.group_index();
+            let _span = tracing::info_span!(
+                "ring_switch_emit_witness_unit",
+                group_index,
+                chunk_index = unit.chunk_index()
+            )
+            .entered();
+            let group_layout = opening_batch.group_layout(group_index)?;
+            build_witness_unit::<F>(
+                &mut out,
+                unit,
+                &owned[group_index],
+                group_layout.num_polynomials(),
+                witness_layout.num_chunks_for_group(group_index),
+            )?;
+        }
+        Ok(out)
     };
-    for unit in witness_layout.units() {
-        let group_index = unit.group_index();
-        let _span = tracing::info_span!(
-            "ring_switch_emit_witness_unit",
-            group_index,
-            chunk_index = unit.chunk_index()
-        )
-        .entered();
-        let group_layout = opening_batch.group_layout(group_index)?;
-        build_witness_unit::<F>(
-            &mut out,
-            unit,
-            &owned[group_index],
-            group_layout.num_polynomials(),
-            witness_layout.num_chunks_for_group(group_index),
-        )?;
-    }
+    // A device computes the quotient's cyclic products; emit the `[Z | E | T]`
+    // units meanwhile. Emission reads the prepared groups and writes only its
+    // own buffer; the tail, which needs `r`, follows the join.
+    let (tail, mut out) = if CYCLIC_QUOTIENT_DEVICE.get().is_some() {
+        let (tail, out) = cfg_join!(quotient, emit_units);
+        (tail?, out?)
+    } else {
+        (quotient()?, emit_units()?)
+    };
     {
         let _span = tracing::info_span!("ring_switch_emit_tail").entered();
         match tail {
