@@ -652,6 +652,22 @@ where
     St: SignedStorage,
     [St::Value; D]: RingValues<F, D>,
 {
+    /// The packed words of one stored ring of a negated-bit source, `D / 64`
+    /// words whose bit `i` is set when coefficient `i` of the ring is `-1`,
+    /// or `None` when the storage lends no words for it or the ring is not
+    /// stored whole.
+    pub(crate) fn borrowed_negated_binary_u64_ring(&self, ring: usize) -> Option<&[u64]> {
+        if ring >= self.num_rings || !D.is_multiple_of(64) {
+            return None;
+        }
+        let start = ring.checked_mul(D)?;
+        if start.checked_add(D)? > self.len {
+            return None;
+        }
+        let words = self.storage.borrowed_negated_binary_u64(start, D)?;
+        (words.len() == D / 64).then_some(words)
+    }
+
     /// Decode one ring directly as `{0, 1}` bits for a negated-bit source,
     /// enforcing that every live coefficient lies in `{-1, 0}`. Returns `None`
     /// when the storage has no direct negated-bit decode path.

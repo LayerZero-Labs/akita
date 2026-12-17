@@ -3,6 +3,12 @@
 #[cfg(target_arch = "aarch64")]
 #[path = "coefficient_packing_pairs.rs"]
 mod paired;
+#[path = "coefficient_packing_stride8.rs"]
+mod stride8;
+
+pub(crate) use stride8::bit_coefficient_packing_partials_stride8;
+#[cfg(test)]
+pub(crate) use stride8::tests::take_last_fill as take_last_stride8_fill;
 
 use crate::opaque::SubringCoefficientPackingPlan;
 use akita_error::{checked, AkitaError};
@@ -46,6 +52,9 @@ fn is_small_digit_ring(digits: &[i8]) -> bool {
 pub(crate) struct FusedPackingWeights<'a, E: Field> {
     tables: &'a akita_types::SubringCoefficientPackingTables<E>,
     values: Vec<E>,
+    /// Byte tables of the stride-eight packed bit kernel, built by the first
+    /// opening of the batch that kernel serves and read by the later ones.
+    stride8_tables: stride8::PositionTables,
 }
 
 impl<'a, E: Field> FusedPackingWeights<'a, E> {
@@ -67,7 +76,11 @@ impl<'a, E: Field> FusedPackingWeights<'a, E> {
                     .map(|&packing_weight| position_weight * packing_weight),
             );
         }
-        Ok(Self { tables, values })
+        Ok(Self {
+            tables,
+            values,
+            stride8_tables: stride8::PositionTables::default(),
+        })
     }
 
     pub(crate) fn required_len(
@@ -89,6 +102,14 @@ impl<'a, E: Field> FusedPackingWeights<'a, E> {
 
     pub(crate) fn values(&self) -> &[E] {
         &self.values
+    }
+
+    /// Test hook: how many times the stride-eight packed bit kernel built
+    /// its position tables from these weights, and how many openings it
+    /// served with them.
+    #[cfg(test)]
+    pub(crate) fn stride8_table_builds_and_reads(&self) -> (usize, usize) {
+        self.stride8_tables.builds_and_reads()
     }
 }
 
