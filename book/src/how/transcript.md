@@ -465,6 +465,8 @@ separately from the complete grammar.
 
 ### The loss of a claim-batching challenge
 
+The following argument describes the default independent coefficients.
+
 **The problem.** A fold often opens several polynomials at once. The prover
 states $N$ claimed values $v_1,\dots,v_N$, one per polynomial, and the
 verifier checks them together instead of one at a time. It draws
@@ -519,9 +521,21 @@ One polynomial draws no coefficients and has no site. Nine polynomials give
 $L = 9$, and $9 \cdot 2^{128}/|E|$ lies between 8 and 16, so the site needs
 $g = 4$, where $L = 1$ would give $g = 1$.
 
-Two sites have this form: the evaluation batch of each fold, and the batch
-of reduction claims in extension-opening reduction.
-`independent_batch_loss_factor` in `akita-types` prices both. The
+By default, the evaluation batch of each fold and the batch of reduction
+claims in extension-opening reduction use this rule.
+`independent_batch_loss_factor` in `akita-params` prices both.
+
+**Optional two-group root.** With
+[explicit selection](configuration.md#root-row-batching), the first
+ordinary evaluation batch instead draws one $\zeta$ after the same work
+step. It checks $v_1 + \zeta v_2$ in transcript order. The first
+coefficient is fixed, so the three-run example above does not apply.
+For the same committed polynomials and claims, two accepting equations
+with distinct $\zeta$ and $\zeta'$ give
+$(\zeta - \zeta')\delta_2 = 0$. Substitution then gives $\delta_1 = 0$.
+This identity alone gives no extraction guarantee. The option retains the
+existing work entry. Reduction claims and later folds keep their draw rules.
+The
 [grinding nonce specification](../../../specs/grinding-nonce-encoding.md#claim-batching-sites)
 records the contract.
 

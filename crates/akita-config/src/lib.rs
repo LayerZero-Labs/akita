@@ -30,6 +30,8 @@ macro_rules! impl_catalog_family {
             }
             const RING_DIMENSION_SCHEDULE: akita_schedules::RingDimensionSchedule =
                 <$base as $crate::CommitmentConfig>::RING_DIMENSION_SCHEDULE;
+            const ROOT_ROW_BATCHING: $crate::RootRowBatching =
+                <$base as $crate::CommitmentConfig>::ROOT_ROW_BATCHING;
             const EXT_DEGREE: usize = <$base as $crate::CommitmentConfig>::EXT_DEGREE;
             fn decomposition() -> akita_params::DecompositionParams {
                 <$base as $crate::CommitmentConfig>::decomposition()
@@ -77,6 +79,7 @@ pub use setup_requirements::{
 pub mod test_support;
 mod transcript_binding;
 mod transcript_grinding_plan;
+pub use akita_params::RootRowBatching;
 pub use akita_schedules::ResolvedScheduleRow;
 pub use akita_schedules::RingDimensionSchedule;
 pub use akita_schedules::{
@@ -410,6 +413,11 @@ pub trait CommitmentConfig: Clone + Send + Sync + 'static {
     /// [`field_reduction::psi_embed`]: akita_types::field_reduction::psi_embed
     /// [`field_reduction::embed_subfield`]: akita_types::field_reduction::embed_subfield
     const EXT_DEGREE: usize = <Self::ExtField as ExtField<Self::Field>>::DEGREE;
+
+    /// Coefficients at the ordinary root evaluation batch. Both roles bind
+    /// this choice in the grinding plan. Catalogs can serve either choice.
+    /// Adapters should forward the base configuration's selection.
+    const ROOT_ROW_BATCHING: RootRowBatching = RootRowBatching::Independent;
 
     /// Bounded adaptive ring-dimension search and suffix domains.
     const RING_DIMENSION_SCHEDULE: RingDimensionSchedule;

@@ -30,6 +30,23 @@ dimension selected by the fold that consumes the prefix.
 - `crates/akita-config/src/proof_optimized/`.
 - [`crates/akita-planner/README.md`](../../../crates/akita-planner/README.md) for the current planner/config boundary.
 
+### Root row batching
+
+`CommitmentConfig::ROOT_ROW_BATCHING` defaults to `RootRowBatching::Independent`.
+With the `root-row-powers` feature, set the following constant in the
+configuration used by both prover and verifier.
+
+```rust,ignore
+const ROOT_ROW_BATCHING: akita_config::RootRowBatching =
+    akita_config::RootRowBatching::TwoSingletonPowers;
+```
+
+Use that configuration only for ordinary openings of two groups containing
+one polynomial each. Other roots fail during plan selection. The catalog may
+still contain other rows, for example to commit the first group separately.
+The [coefficient rule](transcript.md#the-loss-of-a-claim-batching-challenge)
+is bound in the transcript plan. The same schedule and setup serve both rules.
+
 ### Runtime witness chunking
 
 A deployment can choose how many witness chunks it uses and how many leading

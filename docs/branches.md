@@ -122,6 +122,12 @@ the author of a `dev` pull request that changes files from `main` MUST compare
 proof bytes against `main` for the affected configurations and record the
 result in the pull request.
 
+### Caller-selected protocol options
+
+| Feature | Explicit selection | Scope |
+| --- | --- | --- |
+| `root-row-powers` | `CommitmentConfig::ROOT_ROW_BATCHING = RootRowBatching::TwoSingletonPowers` | Ordinary root with two single-polynomial groups. Both schedule sets keep their existing rows. |
+
 ### The dev protocol
 
 Some extensions replace part of the current proof grammar instead of adding a

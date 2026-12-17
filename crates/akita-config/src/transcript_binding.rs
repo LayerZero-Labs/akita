@@ -36,6 +36,7 @@ use jolt_field::{CanonicalEncoding, Field};
 /// # Errors
 ///
 /// Returns an error when:
+/// - the root cannot honor the configured row batching rule,
 /// - the algebra section cannot be derived for the field tower, or
 /// - canonical descriptor serialization fails.
 pub fn transcript_instance_descriptor<F, Cfg>(
@@ -57,6 +58,13 @@ where
         opening_batch,
         setup_batch_level,
     )?)?;
+    // A replacement root (for example, a binary root) can discard the
+    // ordinary evaluation batch. Never let that erase the caller's choice.
+    if grinding_plan.root_row_batching() != Cfg::ROOT_ROW_BATCHING {
+        return Err(AkitaError::InvalidSetup(
+            "selected root plan disagrees with configured row batching".into(),
+        ));
+    }
     let instance_descriptor = AkitaInstanceDescriptor::new(
         AlgebraSection::for_fields::<F, Cfg::ExtField>()?,
         SetupSection::from_parts(

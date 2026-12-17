@@ -481,8 +481,9 @@ fn append_eor(
     Ok(())
 }
 
-/// Price a claim batch that draws one independent coefficient per opened
-/// polynomial. A single claim draws nothing and has no plan entry.
+/// Price independent coefficients. The optional two-singleton root row
+/// keeps this same work entry even though it draws just one scalar.
+/// A single claim draws nothing and has no plan entry.
 fn append_claim_batch(
     sink: &mut impl GrindingPlanSink,
     challenge_order: ChallengeFieldOrder,

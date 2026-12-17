@@ -33,7 +33,8 @@ where
         challenge_order,
         extension_degree,
         setup_batch_level,
-    )
+    )?
+    .with_root_row_batching(Cfg::ROOT_ROW_BATCHING, root_layout)
 }
 
 #[cfg(test)]

@@ -26,6 +26,7 @@ shake = "0.1.0"
 tracing = "0.1"
 
 [features]
+root-row-powers = ["akita-params/root-row-powers"]
 default = ["transcript-keccak"]
 test-support = ["akita-params/test-support"]
 # Prover-side grinding replay, which searches on a copy of the sponge state.

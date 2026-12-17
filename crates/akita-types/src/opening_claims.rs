@@ -3,6 +3,8 @@
 #[cfg(feature = "binary")]
 mod binary;
 mod kind;
+#[cfg(all(test, feature = "prover", feature = "root-row-powers"))]
+mod root_row_tests;
 mod root_schedule;
 pub use kind::GroupClaimKind;
 
@@ -11,7 +13,7 @@ use crate::proof::setup::AkitaSetupDescriptor;
 use crate::CommittedGroup;
 use akita_error::{checked, AkitaError};
 use akita_params::layout::opening_layout::{OpeningClaimsLayout, PolynomialGroupLayout};
-use akita_params::{GrindingSite, OpeningScheduleSelection};
+use akita_params::{GrindingSite, OpeningScheduleSelection, RootRowBatching};
 use jolt_field::{CanonicalEncoding, ExtField, Field};
 
 /// Public claims and commitment payload for one polynomial group.
@@ -285,8 +287,8 @@ impl<'a, F: Clone, C> OpeningClaims<'a, F, C> {
     }
 }
 
-/// Apply the scheduled native work and draw one context-bound coefficient
-/// per opening claim.
+/// Apply the scheduled work and return coefficients in flat claim order.
+/// Only the ordinary root evaluation batch uses the plan's root row rule.
 pub fn row_coefficients<F, L, G>(
     layout: &OpeningClaimsLayout,
     site: GrindingSite,
@@ -298,6 +300,25 @@ where
     G: crate::GrindingReplay,
 {
     layout.check()?;
+    if matches!(site, GrindingSite::EvaluationBatch { level: 0 }) {
+        match grinding.root_row_batching() {
+            RootRowBatching::Independent => {}
+            #[cfg(feature = "root-row-powers")]
+            RootRowBatching::TwoSingletonPowers => {
+                layout
+                    .check_root_row_powers()
+                    .inspect_err(|_| grinding.poison())?;
+                return Ok(vec![L::one(), grinding.grinded_ext_challenge::<L>(site)?]);
+            }
+            // A dependency can enable a plan variant without enabling its replay.
+            _ => {
+                grinding.poison();
+                return Err(AkitaError::InvalidSetup(
+                    "unsupported root row batching rule".into(),
+                ));
+            }
+        }
+    }
     if !layout.requires_row_batch_challenge() {
         return Ok(vec![L::one()]);
     }
