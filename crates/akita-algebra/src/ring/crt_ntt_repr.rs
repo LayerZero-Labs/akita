@@ -56,6 +56,8 @@ mod convert;
 mod lut;
 mod mixed;
 mod ops;
+#[cfg(target_arch = "aarch64")]
+mod packed_limbs;
 #[cfg(test)]
 mod tests;
 
