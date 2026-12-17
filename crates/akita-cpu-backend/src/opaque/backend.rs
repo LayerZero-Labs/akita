@@ -95,7 +95,7 @@ pub struct CpuBackend<F: Field, E> {
     pub(super) setup_prefix_cache: SetupPrefixCache<CachedSetupPrefix<F>>,
     // Scoped to this backend's setup seed. Only live, identical ring rows share storage.
     pub(super) setup_prefix_inner_rows: InnerRowPool<F>,
-    range_device: OnceLock<RangeDeviceFactory<E>>,
+    pub(super) range_device: OnceLock<RangeDeviceFactory<E>>,
     extension: PhantomData<fn() -> E>,
 }
 
@@ -287,10 +287,6 @@ impl<F: Field, E> CpuBackend<F, E> {
     /// devices that `factory` builds. The first offer stands.
     pub fn offer_range_device(&self, factory: RangeDeviceFactory<E>) {
         let _ = self.range_device.set(factory);
-    }
-
-    pub(super) fn range_device(&self) -> Option<RangeDeviceFactory<E>> {
-        self.range_device.get().copied()
     }
 
     /// Largest ring-switch operation extent retained as an NTT cache.

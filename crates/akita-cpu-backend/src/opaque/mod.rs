@@ -436,7 +436,7 @@ where
             lease,
             relation_handle,
             plan,
-            self.range_device(),
+            self.range_device.get().copied(),
         )
     }
 

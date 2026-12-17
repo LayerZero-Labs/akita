@@ -41,8 +41,10 @@ pub struct CpuStage3Session<F: Field, E: Field> {
     setup: Stage3Setup<F, E>,
 }
 
+// One per Stage-3 session: boxing the kernel would add an allocation to each.
+#[allow(clippy::large_enum_variant)]
 enum Stage3Setup<F: Field, E: Field> {
-    Bound(Box<SetupProductSumcheck<F, E>>),
+    Bound(SetupProductSumcheck<F, E>),
     Prepared(Vec<super::setup_batch::CpuPreparedSetupQuery<E>>),
 }
 
@@ -89,7 +91,7 @@ where
         };
         let claim = statement.input_claim(coefficients)?;
         let kernel = self.begin_setup_batch(statement, std::mem::take(prepared), coefficients)?;
-        session.setup = Stage3Setup::Bound(Box::new(kernel));
+        session.setup = Stage3Setup::Bound(kernel);
         Ok(claim)
     }
 
@@ -163,7 +165,7 @@ where
             CpuStage3Session {
                 binding,
                 lease,
-                setup: Stage3Setup::Bound(Box::new(setup)),
+                setup: Stage3Setup::Bound(setup),
             },
         ))
     }
