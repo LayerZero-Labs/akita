@@ -234,10 +234,6 @@ impl<F: Field + CanonicalEncoding> CpuPreparedSetup<F> {
 
     /// Copies each of `donor`'s digit mat-vec devices whose prefix covers more
     /// rings than this setup's record. Both setups must hold the same matrix.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "called by adopt_shared_transforms")
-    )]
     pub(crate) fn adopt_digit_mat_vec_devices(&self, donor: &Self) -> Result<(), AkitaError> {
         let poisoned = || AkitaError::Internal("digit mat-vec device lock poisoned".into());
         let mut donated = Vec::new();
@@ -515,11 +511,12 @@ fn publish_ntt_slot(
 impl<F: Field + CanonicalEncoding, E> CpuBackend<F, E> {
     /// Extension seam: external compute devices (a16z/jolt#2604).
     ///
-    /// Adopt the shared-matrix NTT slots `donor` has built when both backends
-    /// own the same public matrix, and return whether they do. A donor slot
-    /// this backend already covers is skipped; an adopted slot retires this
-    /// backend's smaller prefixes of its ring dimension and domain, as a build
-    /// would. Adopted slots share the donor's allocations.
+    /// Adopt the shared-matrix NTT slots, tiled commit matrices and digit
+    /// mat-vec devices `donor` has built when both backends own the same
+    /// public matrix, and return whether they do. A donor slot this backend
+    /// already covers is skipped; an adopted slot retires this backend's
+    /// smaller prefixes of its ring dimension and domain, as a build would.
+    /// Adopted entries share the donor's allocations.
     ///
     /// Backends own the same public matrix when their setups have equal seeds
     /// and equal matrix lengths. This relies on the [`AkitaExpandedSetup`]
@@ -560,6 +557,16 @@ impl<F: Field + CanonicalEncoding, E> CpuBackend<F, E> {
             }
         }
         drop(retired);
+        #[cfg(target_arch = "aarch64")]
+        {
+            let poisoned = || AkitaError::Internal("tiled i16 cache lock poisoned".into());
+            let tiled = donor.tiled_i16.lock().map_err(|_| poisoned())?.clone();
+            let mut cache = prepared.tiled_i16.lock().map_err(|_| poisoned())?;
+            for (key, matrix) in tiled {
+                cache.entry(key).or_insert(matrix);
+            }
+        }
+        prepared.adopt_digit_mat_vec_devices(donor)?;
         Ok(true)
     }
 }
