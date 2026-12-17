@@ -49,15 +49,18 @@ Every seam carries the doc marker
 The host work that stays on the CPU while the device runs is also on this
 branch: NEON packed-limb NTT and dot kernels, the tiled exact-`i16` dense
 commit on `aarch64`, and the Stage 2, opening-preparation and fold-probe
-overlaps. Each one engages only when `set_device_shared_buffers(true)`.
+overlaps. Each one engages only when `set_device_shared_buffers(true)`. The
+exception is the `aarch64` NEON packed-digit encoder for 2- to 4-bit digits,
+which runs with or without a device: it writes the bytes and bounds of the
+scalar block codec in one pass instead of two.
 
 ### Invariants
 
 1. **CPU identity.** With no device installed and the switch off, every
-   operation computes the same values with the same work as before; the added
-   cost is one `OnceLock` read or relaxed atomic load per operation. The
-   existing unit, integration and transcript suites pin the values; the CPU
-   cost argument is per seam in the pull request.
+   operation computes the same values as before and adds no work beyond one
+   `OnceLock` read or relaxed atomic load per operation. The existing unit,
+   integration and transcript suites pin the values; the CPU cost argument is
+   per seam in the pull request.
 2. **Decline, never diverge.** A device returns the CPU result or declines
    (`Ok(None)` / `None`), and Akita then runs its CPU path. A device error
    becomes `AkitaError`; it never panics the prover. Each device trait has a
@@ -109,13 +112,14 @@ overlaps. Each one engages only when `set_device_shared_buffers(true)`.
 
 The existing suites cover invariant 1 unchanged. New tests sit next to each
 seam; `heterogeneous_group_types` covers the switch. The `aarch64`-only kernels
-are checked against the portable scalar transform and a wide-integer dot
-reference, and `portability.yml` runs them. Device behaviour on hardware is
-tested in Jolt.
+are checked against the portable scalar transform, a wide-integer dot reference
+and the scalar packed-digit block codec, and `portability.yml` runs them.
+Device behaviour on hardware is tested in Jolt.
 
 ### Performance
 
-The CPU path is unchanged (invariant 1). Metal timings are measured in Jolt with
+The CPU path does no added work (invariant 1). Metal timings are measured in
+Jolt with
 `cargo run --release -p jolt-prover --features akita,metal,profiling -- profile`
 and compared with the fork pin; they are reported on the pull request.
 

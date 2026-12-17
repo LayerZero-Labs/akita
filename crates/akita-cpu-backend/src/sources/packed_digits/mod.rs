@@ -949,25 +949,18 @@ fn minimum_signed_bit_width(bounds: SignedDigitBounds) -> u8 {
     8
 }
 
-/// Encode `digits` from a block boundary and return their bounds.
+/// Encode `digits` from a block boundary into zeroed `output` and return their
+/// bounds.
 fn encode_digits(digits: &[i8], bit_width: u8, output: &mut [u8]) -> SignedDigitBounds {
     debug_assert_eq!(output.len(), encoded_byte_len(digits.len(), bit_width));
-    let block_bytes = usize::from(bit_width) * 8;
-    let encode = |output: &mut [u8], digits: &[i8]| {
-        output
-            .chunks_mut(block_bytes)
-            .zip(digits.chunks(DIGITS_PER_BLOCK))
-            .for_each(|(encoded, source)| scalar::encode_block(source, bit_width, encoded));
-        signed_digit_bounds(digits.iter().copied())
-    };
-
     #[cfg(feature = "parallel")]
     if digits.len() >= PARALLEL_ENCODE_THRESHOLD {
         const TASK_BLOCKS: usize = 64;
+        let block_bytes = usize::from(bit_width) * 8;
         return output
             .par_chunks_mut(block_bytes * TASK_BLOCKS)
             .zip(digits.par_chunks(DIGITS_PER_BLOCK * TASK_BLOCKS))
-            .map(|(output, digits)| encode(output, digits))
+            .map(|(output, digits)| encode_digits_serial(digits, bit_width, output))
             .reduce(
                 || SignedDigitBounds::ZERO,
                 |mut bounds, task| {
@@ -977,7 +970,22 @@ fn encode_digits(digits: &[i8], bit_width: u8, output: &mut [u8]) -> SignedDigit
             );
     }
 
-    encode(output, digits)
+    encode_digits_serial(digits, bit_width, output)
+}
+
+fn encode_digits_serial(digits: &[i8], bit_width: u8, output: &mut [u8]) -> SignedDigitBounds {
+    #[cfg(target_arch = "aarch64")]
+    if matches!(bit_width, 2..=4) && output.len() == encoded_byte_len(digits.len(), bit_width) {
+        // SAFETY: NEON is baseline on AArch64, and the condition is the
+        // kernel's width and exact-length precondition.
+        return unsafe { aarch64::encode_blocks_with_bounds(digits, bit_width, output) };
+    }
+    let block_bytes = usize::from(bit_width) * 8;
+    output
+        .chunks_mut(block_bytes)
+        .zip(digits.chunks(DIGITS_PER_BLOCK))
+        .for_each(|(encoded, source)| scalar::encode_block(source, bit_width, encoded));
+    signed_digit_bounds(digits.iter().copied())
 }
 
 #[cfg(test)]

@@ -289,6 +289,43 @@ fn architecture_decoder_matches_scalar_blocks() {
     }
 }
 
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn neon_encoder_matches_scalar_blocks_and_unmasked_bounds() {
+    let mut rng = StdRng::seed_from_u64(0x4e45_4f4e);
+    for bit_width in 2..=4 {
+        let half = 1i8 << (bit_width - 1);
+        for len in [1, 63, 64, 65, 129, 192, 4096 + 7, (1 << 16) + 197] {
+            let mut planted = vec![0i8; len];
+            planted[len / 2] = i8::MIN;
+            planted[len - 1] = i8::MAX;
+            for digits in [
+                random_digits(&mut rng, len, bit_width),
+                vec![-half; len],
+                vec![half - 1; len],
+                (0..len).map(|_| rng.gen()).collect(),
+                planted,
+            ] {
+                let mut expected = vec![0u8; encoded_byte_len(len, bit_width)];
+                for (encoded, source) in expected
+                    .chunks_mut(usize::from(bit_width) * 8)
+                    .zip(digits.chunks(DIGITS_PER_BLOCK))
+                {
+                    scalar::encode_block(source, bit_width, encoded);
+                }
+                let mut actual = vec![0u8; expected.len()];
+                let bounds = encode_digits(&digits, bit_width, &mut actual);
+                assert_eq!(actual, expected, "bit width {bit_width}, length {len}");
+                assert_eq!(
+                    bounds,
+                    signed_digit_bounds(digits.iter().copied()),
+                    "bit width {bit_width}, length {len}"
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn borrowed_encoded_view_matches_owned_view_without_load_padding() {
     let digits = (0..197)
