@@ -24,6 +24,9 @@ use akita_params::{
     RingMatrixView, SisModulusProfileId,
 };
 
+#[cfg(feature = "prover")]
+use crate::PageAlignedBuffer;
+
 mod exact;
 mod limbs;
 mod prepared_artifact;
@@ -385,11 +388,24 @@ pub struct PreparedI16Tail<const K: usize, const D: usize> {
 
 /// Prepared transform rows: owned, or viewed in a trusted prepared artifact
 /// that outlives the program (see
-/// [`view_riscv64_scalar_q128_cache`]).
+/// [`view_riscv64_scalar_q128_cache`]), or owned in device-mappable pages
+/// (see `prepare_page_aligned_cyclic_ntt_cache`).
 #[derive(Debug)]
 pub(crate) enum PreparedRows<T: 'static> {
     Owned(Vec<T>),
     Static(&'static [T]),
+    #[cfg(feature = "prover")]
+    PageAligned(Box<PageAlignedBuffer<T>>),
+}
+
+#[cfg(feature = "prover")]
+impl<T: 'static> PreparedRows<T> {
+    fn page_aligned(&self) -> Option<&PageAlignedBuffer<T>> {
+        match self {
+            Self::PageAligned(rows) => Some(rows),
+            Self::Owned(_) | Self::Static(_) => None,
+        }
+    }
 }
 
 impl<T: 'static> From<Vec<T>> for PreparedRows<T> {
@@ -405,6 +421,8 @@ impl<T: 'static> std::ops::Deref for PreparedRows<T> {
         match self {
             Self::Owned(rows) => rows,
             Self::Static(rows) => rows,
+            #[cfg(feature = "prover")]
+            Self::PageAligned(rows) => rows,
         }
     }
 }
@@ -479,6 +497,8 @@ pub struct PreparedNttCache<const D: usize>(PreparedNttCacheRepr<D>);
 pub struct PreparedNttBaseView<'a, W: PrimeWidth, const K: usize, const D: usize> {
     negacyclic: Option<&'a [CyclotomicCrtNtt<W, K, D>]>,
     cyclic: Option<&'a [CyclotomicCrtNtt<W, K, D>]>,
+    #[cfg(feature = "prover")]
+    cyclic_page_aligned: Option<&'a PageAlignedBuffer<CyclotomicCrtNtt<W, K, D>>>,
     params: &'a CrtNttParamSet<W, K, D>,
 }
 
@@ -493,6 +513,18 @@ impl<'a, W: PrimeWidth, const K: usize, const D: usize> PreparedNttBaseView<'a, 
     #[must_use]
     pub const fn cyclic(self) -> Option<&'a [CyclotomicCrtNtt<W, K, D>]> {
         self.cyclic
+    }
+
+    /// Extension seam: external compute devices (a16z/jolt#2604).
+    ///
+    /// The pages holding [`Self::cyclic`] when
+    /// [`prepare_page_aligned_cyclic_ntt_cache`] built them.
+    #[cfg(feature = "prover")]
+    #[must_use]
+    pub const fn cyclic_page_aligned(
+        self,
+    ) -> Option<&'a PageAlignedBuffer<CyclotomicCrtNtt<W, K, D>>> {
+        self.cyclic_page_aligned
     }
 
     /// Borrow the parameters bound to both prepared domains.
@@ -906,6 +938,8 @@ impl<const D: usize> PreparedNttCache<D> {
             } => Some(PreparedNttBaseView {
                 negacyclic: neg.as_deref(),
                 cyclic: cyc.as_deref(),
+                #[cfg(feature = "prover")]
+                cyclic_page_aligned: cyc.as_ref().and_then(PreparedRows::page_aligned),
                 params,
             }),
             _ => None,
@@ -921,6 +955,8 @@ impl<const D: usize> PreparedNttCache<D> {
             } => Some(PreparedNttBaseView {
                 negacyclic: neg.as_deref(),
                 cyclic: cyc.as_deref(),
+                #[cfg(feature = "prover")]
+                cyclic_page_aligned: cyc.as_ref().and_then(PreparedRows::page_aligned),
                 params,
             }),
             _ => None,
@@ -936,6 +972,8 @@ impl<const D: usize> PreparedNttCache<D> {
             } => Some(PreparedNttBaseView {
                 negacyclic: neg.as_deref(),
                 cyclic: cyc.as_deref(),
+                #[cfg(feature = "prover")]
+                cyclic_page_aligned: cyc.as_ref().and_then(PreparedRows::page_aligned),
                 params,
             }),
             _ => None,
@@ -1209,6 +1247,59 @@ fn prepare_transform_ntt_cache<F: Field + CanonicalEncoding, const D: usize>(
         return Ok(PreparedNttCache(prepared));
     }
     let prepared = match selected {
+        ProtocolCrtNttParams::Q32(params)
+            if const { crt_profile_selectable::<F>(CrtNttProfile::Q32) } =>
+        {
+            prepare!(params, Q32)
+        }
+        ProtocolCrtNttParams::Q64(params)
+            if const { crt_profile_selectable::<F>(CrtNttProfile::Q64) } =>
+        {
+            prepare!(params, Q64)
+        }
+        ProtocolCrtNttParams::Q128(params)
+            if const { crt_profile_selectable::<F>(CrtNttProfile::Q128) } =>
+        {
+            prepare!(params, Q128)
+        }
+        _ => return Err(unselectable_crt_profile_error::<F>()),
+    };
+    prepared.validate()?;
+    Ok(PreparedNttCache(prepared))
+}
+
+/// Extension seam: external compute devices (a16z/jolt#2604).
+///
+/// [`prepare_ntt_cache`] with [`NttCacheMode::Cyclic`], with the rows in a
+/// [`PageAlignedBuffer`] that a device can map; see
+/// [`PreparedNttBaseView::cyclic_page_aligned`]. An empty matrix or a failed
+/// page allocation yields the ordinary cache.
+#[cfg(feature = "prover")]
+pub fn prepare_page_aligned_cyclic_ntt_cache<F: Field + CanonicalEncoding, const D: usize>(
+    matrix: RingMatrixView<'_, F, D>,
+) -> Result<PreparedNttCache<D>, AkitaError> {
+    macro_rules! prepare {
+        ($params:expr, $variant:ident) => {{
+            let params = $params;
+            // SAFETY: `CyclotomicCrtNtt<i32, K, D>` is `repr(transparent)` over
+            // arrays of `repr(transparent)` `i32` limbs, so zero is a valid value.
+            let Some(mut rows) = (unsafe { PageAlignedBuffer::zeroed(matrix.as_slice().len()) })
+            else {
+                return prepare_ntt_cache(matrix, NttCacheMode::Cyclic);
+            };
+            jolt_field::cfg_iter_mut!(rows.as_mut_slice())
+                .zip(cfg_iter!(matrix.as_slice()))
+                .for_each(|(row, ring)| *row = CyclotomicCrtNtt::from_ring_cyclic(ring, &params));
+            PreparedNttCacheRepr::$variant {
+                neg: None,
+                cyc: Some(PreparedRows::PageAligned(Box::new(rows))),
+                params,
+                tail: None,
+                exact: false,
+            }
+        }};
+    }
+    let prepared = match select_crt_ntt_params::<F, D>()? {
         ProtocolCrtNttParams::Q32(params)
             if const { crt_profile_selectable::<F>(CrtNttProfile::Q32) } =>
         {

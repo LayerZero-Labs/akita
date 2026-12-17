@@ -1,13 +1,14 @@
 use super::compression_cache::CompressionNttCache;
 use super::CpuBackend;
 use crate::arithmetic::requirements::RoutedNttRequirement;
+use crate::device_buffers::device_shared_buffers;
 use crate::kernels::linear::{selected_crt_i8_capacity_profile, CrtI8CapacityProfile};
 use crate::opaque::ComputeBackendSetup;
 use akita_error::AkitaError;
 use akita_params::dispatch_for_field;
 use akita_types::{
-    prepare_ntt_cache, AkitaExpandedSetup, NttCacheKey, NttCacheMode, NttTransformDomain,
-    PreparedNttCache,
+    prepare_ntt_cache, prepare_page_aligned_cyclic_ntt_cache, AkitaExpandedSetup, NttCacheKey,
+    NttCacheMode, NttTransformDomain, PreparedNttCache,
 };
 use jolt_field::{CanonicalEncoding, Field};
 use std::any::Any;
@@ -269,7 +270,11 @@ fn build_ntt_slot_for_key<F: Field + CanonicalEncoding>(
                 rhs_abs_bound,
             },
         };
-        let cache = Arc::new(prepare_ntt_cache(view, mode)?);
+        let cache = Arc::new(if mode == NttCacheMode::Cyclic && device_shared_buffers() {
+            prepare_page_aligned_cyclic_ntt_cache(view)?
+        } else {
+            prepare_ntt_cache(view, mode)?
+        });
         Ok(ErasedCpuNttCache {
             ring_d: RING_D,
             cache_bytes: cache.cache_bytes(),

@@ -387,7 +387,7 @@ fn writer_stays_in_the_final_partial_block_at_the_index_boundary() {
     let mut pending = [0; DIGITS_PER_BLOCK];
     pending[(usize::MAX - 3) % DIGITS_PER_BLOCK] = -1;
     let mut writer = PackedSignedDigitWriter {
-        storage: Arc::new(vec![0u8; VECTOR_LOAD_PADDING]),
+        storage: PackedStorage::Vec(Arc::new(vec![0u8; VECTOR_LOAD_PADDING])),
         encoded_len: 0,
         len: usize::MAX,
         bit_width: 2,
@@ -468,5 +468,39 @@ fn scanned_bounds_match_scalar_oracle_for_slices_and_zero_padding() {
                 signed_digit_bounds(digits[range].iter().copied())
             );
         }
+    }
+}
+
+#[test]
+fn device_shared_buffers_page_align_large_storage_without_changing_digits() {
+    let mut rng = StdRng::seed_from_u64(0x7061_6765);
+    let digits = random_digits(&mut rng, 2 * PAGE_ALIGN_BYTES + 77, 4);
+    let small = digits[..PAGE_ALIGN_BYTES].to_vec();
+    crate::device_buffers::set_device_shared_buffers(true);
+    let auto_on = PackedSignedDigits::from_i8_digits_auto(digits.clone());
+    let written_on = PackedSignedDigits::from_i8_digits(digits.clone(), 4).unwrap();
+    let small_on = PackedSignedDigits::from_i8_digits_auto(small);
+    crate::device_buffers::set_device_shared_buffers(false);
+    let auto_off = PackedSignedDigits::from_i8_digits_auto(digits.clone());
+    let written_off = PackedSignedDigits::from_i8_digits(digits.clone(), 4).unwrap();
+
+    assert!(small_on.device_backing().page_aligned.is_none());
+    assert!(auto_off.device_backing().page_aligned.is_none());
+    assert!(written_off.view().page_aligned().is_none());
+    for (on, off) in [(&auto_on, &auto_off), (&written_on, &written_off)] {
+        let backing = on.device_backing();
+        let pages = backing.page_aligned.expect("page-aligned packed storage");
+        assert_eq!(pages.as_ptr(), backing.encoded.as_ptr());
+        assert_eq!(pages.as_ptr() as usize % PAGE_ALIGN_BYTES, 0);
+        assert!(on
+            .view()
+            .page_aligned()
+            .is_some_and(|view_pages| std::ptr::eq(view_pages, &*pages)));
+        assert!(on.storage[on.encoded_len..].iter().all(|&byte| byte == 0));
+        assert_eq!(on, off);
+        assert_eq!(on.encoded_bytes(), off.encoded_bytes());
+        assert_eq!(on.bounds(), off.bounds());
+        assert_eq!(on.decode(), digits);
+        assert!(on.view().iter().eq(digits.iter().copied()));
     }
 }

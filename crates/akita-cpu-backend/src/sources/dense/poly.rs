@@ -8,6 +8,7 @@ use akita_params::SUPPORTED_COMMITMENT_RING_DIMS;
 use akita_types::{AkitaExpandedSetup, RingVec};
 use jolt_field::solinas::parallel::*;
 use jolt_field::{CanonicalEncoding, Field};
+use std::any::Any;
 use std::borrow::Cow;
 use std::mem::size_of;
 use std::sync::{Arc, OnceLock};
@@ -59,6 +60,10 @@ pub(super) struct DenseDigitCache {
 pub struct DensePoly<F: Field> {
     /// Actual multilinear variable count of the source witness.
     pub(super) num_vars: usize,
+    /// Extension seam: external compute devices (a16z/jolt#2604).
+    ///
+    /// A device-owned view of `coeffs`; declared before them so it drops first.
+    device_cache: OnceLock<Box<dyn Any + Send + Sync>>,
     /// Flat field coefficients in sequential block order (untagged compact
     /// [`RingVec`]; see [`MIN_FLAT_COEFF_LEN`] for the physical padding).
     coeffs: DenseCoefficients<F>,
@@ -81,6 +86,7 @@ impl<F: Field + Clone> Clone for DensePoly<F> {
     fn clone(&self) -> Self {
         Self {
             num_vars: self.num_vars,
+            device_cache: OnceLock::new(),
             coeffs: self.coeffs.clone(),
             nonzero_coeff_len: self.nonzero_coeff_len,
             digit_cache: OnceLock::new(),
@@ -190,6 +196,11 @@ impl<F: Field> DensePoly<F> {
 }
 
 impl<F: Field + CanonicalEncoding> DensePoly<F> {
+    #[expect(dead_code, reason = "used by the device hook groups")]
+    pub(super) fn device_cache(&self) -> &OnceLock<Box<dyn Any + Send + Sync>> {
+        &self.device_cache
+    }
+
     pub(crate) fn from_setup_prefix(
         setup: Arc<AkitaExpandedSetup<F>>,
         num_vars: usize,
@@ -209,6 +220,7 @@ impl<F: Field + CanonicalEncoding> DensePoly<F> {
         }
         Ok(Self {
             num_vars,
+            device_cache: OnceLock::new(),
             coeffs: DenseCoefficients::SetupPrefix { setup, len },
             nonzero_coeff_len: len,
             digit_cache: OnceLock::new(),
@@ -253,6 +265,7 @@ impl<F: Field + CanonicalEncoding> DensePoly<F> {
 
         Ok(Self {
             num_vars,
+            device_cache: OnceLock::new(),
             coeffs: DenseCoefficients::Owned(RingVec::from_coeffs(coeffs)),
             nonzero_coeff_len,
             digit_cache: OnceLock::new(),
@@ -285,6 +298,7 @@ impl<F: Field + CanonicalEncoding> DensePoly<F> {
         values.shrink_to_fit();
         Ok(Self {
             num_vars,
+            device_cache: OnceLock::new(),
             coeffs: DenseCoefficients::Owned(RingVec::from_coeffs(values)),
             nonzero_coeff_len,
             digit_cache: OnceLock::new(),
@@ -322,6 +336,7 @@ impl<F: Field + CanonicalEncoding> DensePoly<F> {
 
         Ok(Self {
             num_vars: total.trailing_zeros() as usize,
+            device_cache: OnceLock::new(),
             coeffs: DenseCoefficients::Owned(RingVec::from_coeffs(flat)),
             nonzero_coeff_len,
             digit_cache: OnceLock::new(),

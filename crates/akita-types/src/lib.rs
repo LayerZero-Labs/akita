@@ -8,6 +8,8 @@ pub mod instance_descriptor;
 mod l2_sites;
 pub mod ntt_cache;
 pub mod opening_claims;
+#[cfg(feature = "prover")]
+mod page_aligned;
 pub mod proof;
 pub mod setup_contribution;
 mod stage1_sites;
@@ -33,6 +35,8 @@ pub use instance_descriptor::{
     TranscriptGrindingBinding,
 };
 pub use l2_sites::{l2_prefix, l2_virtual_evaluations};
+#[cfg(feature = "prover")]
+pub use ntt_cache::prepare_page_aligned_cyclic_ntt_cache;
 pub use ntt_cache::{
     build_riscv64_scalar_q128_cache_artifact, centered_quotient_requires_i16_tail,
     centered_quotient_requires_i16_tail_for_field, crt_profile_selectable,
@@ -45,6 +49,8 @@ pub use ntt_cache::{
     PreparedNttTailPairView, PreparedVerifierNttCacheBinding, PreparedVerifierNttCacheMetadata,
     ProtocolCrtNttParams, PREPARED_VERIFIER_NTT_CACHE_MAX_BYTES,
 };
+#[cfg(feature = "prover")]
+pub use page_aligned::{PageAlignedBuffer, PAGE_ALIGN_BYTES};
 pub use proof::{
     assemble_compressed_relation_rhs, assemble_relation_rhs, build_compression_relation_weights,
     build_reduced_compression_relation_weights, build_terminal_response_from_payload,

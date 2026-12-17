@@ -7,6 +7,7 @@
 pub(crate) mod arithmetic;
 mod cache;
 pub(crate) mod commitment;
+mod device_buffers;
 pub(crate) mod kernels;
 pub(crate) mod opaque;
 mod portable_witness;
@@ -18,7 +19,9 @@ pub use portable_witness::{CompressionWitnessFragment, PortableWitnessPatch};
 use akita_algebra::CyclotomicRing;
 use akita_error::{checked, AkitaError};
 use akita_types::RingVec;
-use jolt_field::Field;
+use jolt_field::{Field, Prime128Offset6A23801F};
+use std::any::TypeId;
+use std::mem::ManuallyDrop;
 
 pub(crate) use akita_prover::protocol;
 pub use commitment::{
@@ -51,6 +54,7 @@ pub mod custom_source {
         ExternalInnerCommitmentOperation, ExternalOperationIdentity, PolynomialRepresentation,
         PolynomialTypeSelection, PreparedExternalInnerCommitment, SignedBlockDecoder, SignedBlocks,
     };
+    pub use crate::device_buffers::set_device_shared_buffers;
     pub use crate::opaque::{
         aggregate_decompose_fold_witnesses, CommitInnerPlan, CpuFoldResponses,
         DecomposeFoldBatchPlan, DecomposeFoldPlan, DecomposeFoldWitness, OpeningBatchKernel,
@@ -59,11 +63,13 @@ pub mod custom_source {
         SubringCoefficientPackingPlan,
     };
     pub use crate::sources::onehot::OneHotBatchView;
+    pub use crate::sources::packed_digits::PackedDigitsBacking;
     pub use crate::sources::poly::{
         RootOpeningSource, RootPolyMeta, RootPolyShape, SourceCoefficients,
     };
     pub use crate::sources::poly_helpers::fill_rotated_challenge;
     pub use crate::sources::signed_blocks::SignedBlockPoly;
+    pub use akita_types::PageAlignedBuffer;
 }
 
 /// Arithmetic and sumcheck entry points for the crate's standalone benchmarks.
@@ -84,6 +90,41 @@ pub mod benchmark_support {
     };
     pub use crate::sources::packed_digits::PackedSignedDigits;
     pub use crate::sources::poly_helpers::balanced_ring_decompose_fold_partitioned;
+}
+
+/// Extension seam: external compute devices (a16z/jolt#2604).
+///
+/// `values` as a [`Prime128Offset6A23801F`] slice when `T` is that type.
+#[expect(dead_code, reason = "used by the device hook groups")]
+pub(crate) fn as_fp128_slice<T: 'static>(values: &[T]) -> Option<&[Prime128Offset6A23801F]> {
+    if TypeId::of::<T>() != TypeId::of::<Prime128Offset6A23801F>() {
+        return None;
+    }
+    // SAFETY: `TypeId` equality guarantees `T` and `Prime128Offset6A23801F` are identical.
+    Some(unsafe {
+        std::slice::from_raw_parts(
+            values.as_ptr().cast::<Prime128Offset6A23801F>(),
+            values.len(),
+        )
+    })
+}
+
+/// Extension seam: external compute devices (a16z/jolt#2604).
+///
+/// `values` as a `Vec<F>`. Panics unless `F` is [`Prime128Offset6A23801F`];
+/// callers reach it only after [`as_fp128_slice`] accepted their field.
+#[expect(dead_code, reason = "used by the device hook groups")]
+pub(crate) fn cast_fp128_vec<F: Field + 'static>(values: Vec<Prime128Offset6A23801F>) -> Vec<F> {
+    assert_eq!(TypeId::of::<F>(), TypeId::of::<Prime128Offset6A23801F>());
+    let mut values = ManuallyDrop::new(values);
+    // SAFETY: `TypeId` equality guarantees `F` and `Prime128Offset6A23801F` are identical.
+    unsafe {
+        Vec::from_raw_parts(
+            values.as_mut_ptr().cast::<F>(),
+            values.len(),
+            values.capacity(),
+        )
+    }
 }
 
 /// Prover-side output of the inner Ajtai commit step.
