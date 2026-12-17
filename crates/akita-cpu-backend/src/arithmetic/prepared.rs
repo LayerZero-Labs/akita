@@ -297,31 +297,24 @@ fn record_ntt_profile_on_prepared<F: Field>(
     Ok(())
 }
 
+fn crt_i8_profile<F: Field + CanonicalEncoding>(
+    ring_d: usize,
+) -> Result<CrtI8CapacityProfile, AkitaError> {
+    dispatch_for_field!(ProtocolDispatchSlot::Ntt, F, ring_d, |RING_D| {
+        selected_crt_i8_capacity_profile::<F, RING_D>()
+    })
+}
+
 fn prepare_ntt_slot_on_prepared<F: Field + CanonicalEncoding>(
     prepared: &CpuPreparedSetup<F>,
     requested_key: NttCacheKey,
 ) -> Result<Arc<ErasedCpuNttCache>, AkitaError> {
-    let profile = dispatch_for_field!(
-        ProtocolDispatchSlot::Ntt,
-        F,
-        requested_key.ring_d,
-        |RING_D| selected_crt_i8_capacity_profile::<F, RING_D>()
-    )?;
+    let profile = crt_i8_profile::<F>(requested_key.ring_d)?;
     let mut retired = Vec::new();
     let slot = crate::cache::get_or_build(
         &prepared.shared_ntt,
         "NTT cache lock poisoned",
-        |cache| {
-            cache
-                .iter()
-                .filter(|(key, _)| {
-                    key.ring_d == requested_key.ring_d
-                        && key.domain == requested_key.domain
-                        && key.num_ring_elements >= requested_key.num_ring_elements
-                })
-                .min_by_key(|(key, _)| key.num_ring_elements)
-                .map(|(_, slot)| Arc::clone(slot))
-        },
+        |cache| covering_ntt_slot(cache, requested_key),
         || {
             #[cfg(test)]
             {
@@ -332,22 +325,100 @@ fn prepare_ntt_slot_on_prepared<F: Field + CanonicalEncoding>(
             }
             build_ntt_slot_for_key(prepared.expanded.as_ref(), requested_key)
         },
-        |cache, candidate| {
-            cache.insert(requested_key, candidate);
-            cache.retain(|key, slot| {
-                let keep = key.ring_d != requested_key.ring_d
-                    || key.domain != requested_key.domain
-                    || key.num_ring_elements >= requested_key.num_ring_elements;
-                if !keep {
-                    retired.push(Arc::clone(slot));
-                }
-                keep
-            });
-        },
+        |cache, candidate| publish_ntt_slot(cache, requested_key, candidate, &mut retired),
     )?;
     drop(retired);
     record_ntt_profile_on_prepared(prepared, requested_key, profile)?;
     Ok(slot)
+}
+
+/// Smallest cached slot of `requested`'s ring dimension and domain whose
+/// prefix covers the requested one.
+fn covering_ntt_slot(
+    cache: &HashMap<NttCacheKey, Arc<ErasedCpuNttCache>>,
+    requested: NttCacheKey,
+) -> Option<Arc<ErasedCpuNttCache>> {
+    cache
+        .iter()
+        .filter(|(key, _)| {
+            key.ring_d == requested.ring_d
+                && key.domain == requested.domain
+                && key.num_ring_elements >= requested.num_ring_elements
+        })
+        .min_by_key(|(key, _)| key.num_ring_elements)
+        .map(|(_, slot)| Arc::clone(slot))
+}
+
+/// Insert `slot` and move the smaller prefixes of its ring dimension and
+/// domain to `retired`, which the caller drops after releasing the lock.
+fn publish_ntt_slot(
+    cache: &mut HashMap<NttCacheKey, Arc<ErasedCpuNttCache>>,
+    published: NttCacheKey,
+    slot: Arc<ErasedCpuNttCache>,
+    retired: &mut Vec<Arc<ErasedCpuNttCache>>,
+) {
+    cache.insert(published, slot);
+    cache.retain(|key, slot| {
+        let keep = key.ring_d != published.ring_d
+            || key.domain != published.domain
+            || key.num_ring_elements >= published.num_ring_elements;
+        if !keep {
+            retired.push(Arc::clone(slot));
+        }
+        keep
+    });
+}
+
+impl<F: Field + CanonicalEncoding, E> CpuBackend<F, E> {
+    /// Extension seam: external compute devices (a16z/jolt#2604).
+    ///
+    /// Adopt the shared-matrix NTT slots `donor` has built when both backends
+    /// own the same public matrix, and return whether they do. A donor slot
+    /// this backend already covers is skipped; an adopted slot retires this
+    /// backend's smaller prefixes of its ring dimension and domain, as a build
+    /// would. Adopted slots share the donor's allocations.
+    ///
+    /// Backends own the same public matrix when their setups have equal seeds
+    /// and equal matrix lengths. This relies on the [`AkitaExpandedSetup`]
+    /// contract that the matrix is the seed's derived stream, which the
+    /// checked constructors enforce and
+    /// [`AkitaExpandedSetup::from_trusted_seed_derived_parts_unchecked`] and
+    /// the public fields leave to the caller. A slot is a deterministic
+    /// function of its matrix prefix, so an adopted slot equals the one this
+    /// backend would build.
+    pub fn adopt_shared_transforms(&self, donor: &Self) -> Result<bool, AkitaError> {
+        let prepared = self.prepared()?;
+        let donor = donor.prepared()?;
+        let (ours, theirs) = (prepared.expanded.as_ref(), donor.expanded.as_ref());
+        if ours.descriptor().setup_seed != theirs.descriptor().setup_seed
+            || ours.shared_matrix().num_field_elements()
+                != theirs.shared_matrix().num_field_elements()
+        {
+            return Ok(false);
+        }
+        let slots = donor
+            .shared_ntt
+            .lock()
+            .map_err(|_| AkitaError::Internal("NTT cache lock poisoned".into()))?
+            .clone();
+        for &key in slots.keys() {
+            record_ntt_profile_on_prepared(prepared, key, crt_i8_profile::<F>(key.ring_d)?)?;
+        }
+        let mut retired = Vec::new();
+        {
+            let mut cache = prepared
+                .shared_ntt
+                .lock()
+                .map_err(|_| AkitaError::Internal("NTT cache lock poisoned".into()))?;
+            for (key, slot) in slots {
+                if covering_ntt_slot(&cache, key).is_none() {
+                    publish_ntt_slot(&mut cache, key, slot, &mut retired);
+                }
+            }
+        }
+        drop(retired);
+        Ok(true)
+    }
 }
 
 fn ensure_ntt_slot_on_prepared<F: Field + CanonicalEncoding>(

@@ -466,3 +466,63 @@ fn relation_prewarm_joins_d_a_b_prefixes_before_kernel_execution() {
     }
     assert_eq!(prepared.ntt_slot_build_count(), 2);
 }
+
+#[test]
+fn prewarmed_shared_transforms_move_only_between_backends_of_one_matrix() {
+    use akita_types::{AkitaExpandedSetup, AkitaSetupSeed};
+    use NttTransformDomain::{Cyclic, Negacyclic};
+    let generated = |num_vars, ring_elements| {
+        AkitaProverSetup::<F>::generate_with_capacity(num_vars, 1, setup_capacity(ring_elements))
+            .unwrap()
+            .expanded
+    };
+    let backend = |expanded| CpuBackend::<F, F>::new(expanded).unwrap();
+    let key = |num_ring_elements, domain| NttCacheKey {
+        ring_d: D,
+        num_ring_elements,
+        domain,
+    };
+    let keys = |backend: &CpuBackend<F, F>| {
+        let metrics = backend.shared_ntt_cache_metrics().unwrap();
+        metrics
+            .into_iter()
+            .map(|metric| metric.key)
+            .collect::<Vec<_>>()
+    };
+
+    let donor = backend(generated(8, D));
+    donor
+        .prewarm_shared_ntt_prefix(0, Cyclic, usize::MAX)
+        .unwrap();
+    donor.prewarm_shared_ntt_prefix(D, Cyclic, 0).unwrap();
+    assert!(keys(&donor).is_empty());
+    donor.prewarm_shared_ntt_prefix(D, Negacyclic, 3).unwrap();
+    donor
+        .prewarm_shared_ntt_prefix(D, Cyclic, usize::MAX)
+        .unwrap();
+    assert_eq!(keys(&donor), [key(3, Negacyclic), key(D, Cyclic)]);
+
+    let fresh = backend(generated(9, D));
+    assert!(fresh.adopt_shared_transforms(&donor).unwrap());
+    assert_eq!(keys(&fresh), keys(&donor));
+    assert_eq!(
+        fresh.shared_ntt_profile(D).unwrap(),
+        donor.shared_ntt_profile(D).unwrap()
+    );
+
+    let warm = backend(generated(9, D));
+    warm.prewarm_shared_ntt_prefix(D, Negacyclic, 8).unwrap();
+    warm.prewarm_shared_ntt_prefix(D, Cyclic, 8).unwrap();
+    assert!(warm.adopt_shared_transforms(&donor).unwrap());
+    assert_eq!(keys(&warm), [key(8, Negacyclic), key(D, Cyclic)]);
+    warm.prewarm_shared_ntt_prefix(D, Cyclic, usize::MAX)
+        .unwrap();
+    assert_eq!(warm.prepared().unwrap().ntt_slot_build_count(), 2);
+
+    let reseeded = AkitaExpandedSetup::derive_stream(AkitaSetupSeed::from([1; 32]), D * D);
+    for expanded in [generated(8, D / 2), Arc::new(reseeded.unwrap())] {
+        let other = backend(expanded);
+        assert!(!other.adopt_shared_transforms(&donor).unwrap());
+        assert!(keys(&other).is_empty());
+    }
+}
