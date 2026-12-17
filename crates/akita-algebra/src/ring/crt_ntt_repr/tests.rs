@@ -645,3 +645,29 @@ fn fused_signed_digit_transform_preserves_coefficients() {
         ntt: CyclotomicCrtNtt<i32, 6, 64>,
     }
 }
+
+/// `fwd_cyclic_powers` is `omega^0, ..., omega^(D/2 - 1)` for the primitive
+/// `D`-th root `omega` at which the cyclic transform evaluates slot `D/2`:
+/// the DIF output is bit-reversed, so the transform of `X` holds `omega` there.
+#[test]
+fn fwd_cyclic_powers_are_powers_of_the_cyclic_transform_root() {
+    use crate::ntt::butterfly::{forward_ntt_cyclic, NttTwiddles};
+    use crate::ntt::NttKernelPlan;
+    const D: usize = 64;
+    for prime in Q32_PRIMES {
+        let tw = NttTwiddles::<i32, D>::compute(prime);
+        let mut x = [MontCoeff::from_raw(0); D];
+        x[1] = prime.from_canonical(1);
+        forward_ntt_cyclic(&mut x, prime, &tw, NttKernelPlan::SCALAR);
+        let (p, omega) = (i64::from(prime.p), i64::from(prime.to_canonical(x[D / 2])));
+        let powers = tw.fwd_cyclic_powers();
+        assert_eq!(powers.len(), D / 2);
+        let mut expected = 1;
+        for &power in powers {
+            assert_eq!(i64::from(prime.to_canonical(power)), expected, "p = {p}");
+            expected = expected * omega % p;
+        }
+        // omega^(D/2) = -1, so omega has order D.
+        assert_eq!(expected, p - 1, "p = {p}");
+    }
+}

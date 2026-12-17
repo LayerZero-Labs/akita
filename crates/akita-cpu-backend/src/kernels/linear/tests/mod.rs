@@ -288,6 +288,7 @@ mod api;
 mod chunking;
 mod compression;
 mod crt_dense;
+mod cyclic_device;
 mod device;
 mod digit_matvec;
 mod fused;

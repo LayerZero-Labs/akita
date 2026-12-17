@@ -66,7 +66,9 @@ pub use decompose_fold::DecomposeFoldWitness;
 pub(crate) use eor_plans::{
     PreparedWitnessOpening, ValidatedWitnessEorPlan, ValidatedWitnessOpeningPlan,
 };
-pub(crate) use fold_kernels::{FoldRelationKernel, FoldRelationOutput, RelationQuotientRow};
+pub(crate) use fold_kernels::{
+    FoldARows, FoldRelationKernel, FoldRelationOutput, RelationQuotientRow,
+};
 pub use fold_kernels::{OpeningBatchKernel, OpeningFoldKernel, OpeningFoldOutput};
 pub(crate) use handles::{CpuWitnessBuildHandle, OperationBinding};
 use jolt_field::{CanonicalEncoding, Field};

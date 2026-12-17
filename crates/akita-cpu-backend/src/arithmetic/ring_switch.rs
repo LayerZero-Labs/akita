@@ -1,16 +1,20 @@
 use super::{CpuBackend, CpuPreparedSetup};
 use crate::arithmetic::requirements::NttOperationCluster;
 use crate::kernels::linear::{
-    centered_quotient_rows_with_i16_tail, centered_rows_abs_bound, digit_relation_matrix_extent,
-    digit_relation_rows_cached_prover_bounds, digit_relation_rows_streamed_prover_bounds,
-    fused_quotient_matrix_extent, fused_split_eq_quotients_prover_bounds,
-    fused_split_eq_quotients_streamed_prover_bounds, DigitRelationRows, FusedQuotientRows,
+    centered_i32_cyclic_rows_device, centered_quotient_rows_with_i16_tail, centered_rows_abs_bound,
+    digit_relation_matrix_extent, digit_relation_rows_cached_prover_bounds,
+    digit_relation_rows_streamed_prover_bounds, fused_quotient_matrix_extent,
+    fused_split_eq_quotients_prover_bounds, fused_split_eq_quotients_streamed_prover_bounds,
+    multi_slice_i8_cyclic_rows_device, CyclicQuotientDevice, DigitRelationRows, FusedQuotientRows,
+    CYCLIC_QUOTIENT_DEVICE,
 };
 use crate::opaque::plans::RingSwitchRelationRows;
 use crate::opaque::RingSwitchRelationKernel;
 use crate::opaque::RingSwitchRelationPlan;
 use crate::opaque::RingSwitchRelationView;
+use akita_algebra::CyclotomicRing;
 use akita_error::AkitaError;
+use akita_params::CommitmentSliceGeometry;
 use akita_types::{centered_quotient_requires_i16_tail_for_field, NttCacheKey, NttTransformDomain};
 use jolt_field::{CanonicalEncoding, Field};
 
@@ -107,6 +111,34 @@ fn cached_b_a_rows<F: Field + CanonicalEncoding, const D: usize>(
             )?;
             Ok(rows)
         })
+    })
+}
+
+/// `A · z mod (X^D - 1)` for the `n_a` A rows from `device`, or `None` when
+/// the cached cyclic transforms are not admitted for this extent or the device
+/// declines.
+pub(crate) fn relation_a_cyclic_rows_device<F: Field + CanonicalEncoding, E, const D: usize>(
+    backend: &CpuBackend<F, E>,
+    prepared: &CpuPreparedSetup<F>,
+    device: &dyn CyclicQuotientDevice,
+    z: &[[i32; D]],
+    z_inf_norm: u32,
+    n_a: usize,
+) -> Result<Option<Vec<CyclotomicRing<F, D>>>, AkitaError> {
+    let extent = fused_quotient_matrix_extent(0, 0, n_a, z.len())?;
+    if extent == 0
+        || !backend.ntt_operation_uses_cache(NttOperationCluster::RingSwitch, extent)
+        || !matches!(
+            centered_quotient_requires_i16_tail_for_field::<F, D>(u64::from(z_inf_norm)),
+            Ok(false)
+        )
+    {
+        return Ok(None);
+    }
+    let cyclic_requirement =
+        NttCacheKey::from_matrix_shape(D, n_a, z.len(), NttTransformDomain::Cyclic)?;
+    prepared.with_shared_ntt::<D, _>(cyclic_requirement, |cyclic_ntt| {
+        centered_i32_cyclic_rows_device(device, cyclic_ntt, n_a, z, z_inf_norm).transpose()
     })
 }
 
@@ -236,6 +268,37 @@ where
             d_cyclic: d_rows.cyclic,
             b_cyclic,
             a_quotients,
+        })
+    }
+
+    fn relation_b_multi_slice_cyclic_rows(
+        &self,
+        prepared: &Self::PreparedSetup,
+        t_hat_planes: &[[i8; D]],
+        geometry: &CommitmentSliceGeometry,
+        physical_n_b: usize,
+        log_basis_outer: u32,
+    ) -> Result<Option<Vec<CyclotomicRing<F, D>>>, AkitaError> {
+        let Some(device) = CYCLIC_QUOTIENT_DEVICE.get() else {
+            return Ok(None);
+        };
+        let width = geometry.physical_input_width();
+        let extent = fused_quotient_matrix_extent(physical_n_b, width, 0, 0)?;
+        if extent == 0 || !self.ntt_operation_uses_cache(NttOperationCluster::RingSwitch, extent) {
+            return Ok(None);
+        }
+        let cyclic_requirement =
+            NttCacheKey::from_matrix_shape(D, physical_n_b, width, NttTransformDomain::Cyclic)?;
+        prepared.with_shared_ntt::<D, _>(cyclic_requirement, |cyclic_ntt| {
+            multi_slice_i8_cyclic_rows_device(
+                device.as_ref(),
+                cyclic_ntt,
+                t_hat_planes,
+                geometry,
+                physical_n_b,
+                log_basis_outer,
+            )
+            .transpose()
         })
     }
 }

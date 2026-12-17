@@ -60,8 +60,9 @@ pub mod custom_source {
     };
     pub use crate::device_buffers::set_device_shared_buffers;
     pub use crate::kernels::linear::{
-        DigitMatVecDevice, DigitMatVecFieldDeviceFactory, DigitMatVecFieldMatrix,
-        PackedZeroCopyInput, DIGIT_MAT_VEC_FIELD_DEVICE,
+        CyclicMatrixView, CyclicQuotientDevice, DigitMatVecDevice, DigitMatVecFieldDeviceFactory,
+        DigitMatVecFieldMatrix, MultiSliceCyclicInput, PackedZeroCopyInput, CYCLIC_QUOTIENT_DEVICE,
+        DIGIT_MAT_VEC_FIELD_DEVICE,
     };
     pub use crate::opaque::{
         aggregate_decompose_fold_witnesses, CommitInnerPlan, CpuFoldResponses,

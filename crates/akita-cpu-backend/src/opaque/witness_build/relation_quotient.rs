@@ -3,8 +3,9 @@
 use super::compression_witness::{CompressionSourceId, CompressionWitnessMaterialization};
 use super::finalize::PreparedRingSwitchGroup;
 use crate::commitment::{for_each_outer_slice_input, randomness_planes};
-use crate::opaque::RelationQuotientRow;
+use crate::kernels::linear::CYCLIC_QUOTIENT_DEVICE;
 use crate::opaque::RingSwitchRelationView;
+use crate::opaque::{FoldARows, RelationQuotientRow};
 use crate::opaque::{
     OperationCtx, RingSwitchProveBackend, RingSwitchRelationKernel, RingSwitchRelationPlan,
     RuntimeRingSwitchProveBackend,
@@ -52,7 +53,9 @@ fn accumulate_small_signed<F: Field + Ring>(dst: &mut F, value: F, coeff: i64) {
 
 /// Batch block-major A-row products and an optional consistency product in
 /// one challenge traversal. Per-lane scratch is bounded by `(rank + 1) * D`.
-fn parallel_high_half_accumulate_a_rows<F, const D: usize>(
+/// Products are high halves; with `CYCLIC`, A-row products are full cyclic
+/// products and the consistency product stays a high half.
+fn parallel_accumulate_a_rows<F, const D: usize, const CYCLIC: bool>(
     challenges: &Challenges,
     relation_rows: &[CyclotomicRing<F, D>],
     row_rank: usize,
@@ -111,7 +114,7 @@ where
                     )
                 })?;
                 let consistency = consistency_rows.and_then(|rows| rows.get(challenge_index));
-                add_sparse_ring_products_high_half::<F, D>(&mut acc, challenge, rows, consistency);
+                add_sparse_ring_products::<F, D, CYCLIC>(&mut acc, challenge, rows, consistency);
                 Ok(acc)
             })
         },
@@ -136,7 +139,7 @@ where
 /// Apply one sparse challenge to several rings while walking its positions and
 /// nonzero coefficients only once.
 #[inline(always)]
-fn add_sparse_ring_products_high_half<F: Field + Ring, const D: usize>(
+fn add_sparse_ring_products<F: Field + Ring, const D: usize, const CYCLIC: bool>(
     outputs: &mut [[F; D]],
     challenge: &SparseChallenge,
     relation_rows: &[CyclotomicRing<F, D>],
@@ -155,6 +158,22 @@ fn add_sparse_ring_products_high_half<F: Field + Ring, const D: usize>(
             ) {
                 for (destination, &value) in destinations.iter_mut().zip(sources) {
                     accumulate_small_signed(destination, value, coefficient);
+                }
+            }
+        }
+        if CYCLIC {
+            for (output, ring) in outputs
+                .iter_mut()
+                .skip(usize::from(consistency.is_some()))
+                .zip(relation_rows)
+            {
+                if let (Some(destinations), Some(sources)) = (
+                    output.get_mut(position..),
+                    ring.coefficients().get(..D - position),
+                ) {
+                    for (destination, &value) in destinations.iter_mut().zip(sources) {
+                        accumulate_small_signed(destination, value, coefficient);
+                    }
                 }
             }
         }
@@ -300,28 +319,46 @@ where
         log_basis_outer,
         evaluation_trace,
     )?;
-    let derived = group.fold.relation::<O, D>(opening_ctx, &plan)?;
-    let (a_quotients, z_consistency) = match derived {
+    let relation = || group.fold.relation::<O, D>(opening_ctx, &plan);
+    let accumulate_cyclic = || {
+        parallel_accumulate_a_rows::<F, D, true>(
+            challenges,
+            recomposed_inner_rows,
+            n_a,
+            consistency_rows,
+        )
+    };
+    // A device returns cyclic A rows; overlap it with the cyclic products.
+    let (derived, cyclic_products) = if CYCLIC_QUOTIENT_DEVICE.get().is_some() {
+        let (derived, products) = cfg_join!(relation, accumulate_cyclic);
+        (derived?, Some(products))
+    } else {
+        (relation()?, None)
+    };
+    let (fold_a_rows, z_consistency) = match derived {
         crate::opaque::FoldRelationOutput::EvaluationTrace {
-            a_quotients,
+            a_rows,
             z_consistency_high_half,
-        } => (a_quotients, Some(z_consistency_high_half)),
-        crate::opaque::FoldRelationOutput::SubringCoefficientPacking { a_quotients } => {
-            (a_quotients, None)
-        }
+        } => (a_rows, Some(z_consistency_high_half)),
+        crate::opaque::FoldRelationOutput::SubringCoefficientPacking { a_rows } => (a_rows, None),
     };
 
-    if a_quotients.len() != n_a {
+    if fold_a_rows.rows().len() != n_a {
         return Err(AkitaError::Internal(
             "A-relation quotient count differs from the planned row rank".into(),
         ));
     }
-    let products = parallel_high_half_accumulate_a_rows::<F, D>(
-        challenges,
-        recomposed_inner_rows,
-        n_a,
-        consistency_rows,
-    )?;
+    let cyclic_a_rows = matches!(fold_a_rows, FoldARows::Cyclic(_));
+    let products = match (cyclic_a_rows, cyclic_products) {
+        (true, Some(products)) => products,
+        (true, None) => accumulate_cyclic(),
+        (false, _) => parallel_accumulate_a_rows::<F, D, false>(
+            challenges,
+            recomposed_inner_rows,
+            n_a,
+            consistency_rows,
+        ),
+    }?;
     let consistency_quotient = match packing_product {
         None => {
             let [consistency_product, ..] = products.as_slice() else {
@@ -364,7 +401,7 @@ where
 
     let a_product_offset = usize::from(consistency_rows.is_some());
     let mut a_rows = Vec::with_capacity(n_a);
-    for (a_idx, a_q) in a_quotients.iter().enumerate() {
+    for (a_idx, a_q) in fold_a_rows.rows().iter().enumerate() {
         let product_index = a_product_offset
             .checked_add(a_idx)
             .ok_or_else(|| AkitaError::Internal("A-relation product index overflow".into()))?;
@@ -373,6 +410,13 @@ where
         })?;
         for (destination, &source) in coefficients.iter_mut().zip(a_q.coefficients()) {
             *destination -= source;
+        }
+        // Both sides agree modulo `X^D + 1`, so their cyclic difference is
+        // twice the quotient.
+        if cyclic_a_rows {
+            for coefficient in &mut coefficients {
+                *coefficient = coefficient.half();
+            }
         }
         a_rows.push(RelationQuotientOutput::row_from_ring(
             CyclotomicRing::<F, D>::from_coefficients(coefficients),
@@ -633,14 +677,162 @@ where
         )?
         .with_blinding_cols(group.params.profile.blinding_cols)?;
 
-        let (consistency_quotient, a_quotients) = akita_params::dispatch_for_field!(
-            ProtocolDispatchSlot::Role(RingRole::Inner),
-            F,
-            group_dims.d_a(),
-            |D_A| {
-                compute_group_a_relation_quotients::<F, O, D_A>(opening_ctx, group, group_opening)
-            }
-        )?;
+        let relation_a = || {
+            akita_params::dispatch_for_field!(
+                ProtocolDispatchSlot::Role(RingRole::Inner),
+                F,
+                group_dims.d_a(),
+                |D_A| {
+                    compute_group_a_relation_quotients::<F, O, D_A>(
+                        opening_ctx,
+                        group,
+                        group_opening,
+                    )
+                }
+            )
+        };
+
+        y_offset = y_offset
+            .checked_add(n_a.checked_mul(group_dims.d_a()).ok_or_else(|| {
+                AkitaError::Internal("relation quotient A RHS coefficient extent overflow".into())
+            })?)
+            .ok_or_else(|| {
+                AkitaError::Internal("relation quotient A RHS offset overflow".into())
+            })?;
+
+        let b_range = lp.commitment_row_range(opening_batch, group_index)?;
+        if b_range.len() != n_b {
+            return Err(AkitaError::Internal(
+                "relation quotient B row range differs from the planned row rank".into(),
+            ));
+        }
+        let b_coeff_len = n_b.checked_mul(group_dims.d_b()).ok_or_else(|| {
+            AkitaError::Internal("relation quotient B coefficient extent overflow".into())
+        })?;
+        let b_end = y_offset
+            .checked_add(b_coeff_len)
+            .ok_or_else(|| AkitaError::Internal("relation quotient B RHS end overflow".into()))?;
+        let relation_b = |result: &mut [Option<RelationQuotientRow<F>>]| {
+            let recomposed_b = if let Some(compression) = compression {
+                RingVec::from_coeffs(
+                    compression
+                        .source(CompressionSourceId::Outer { group_index })?
+                        .witness()
+                        .stages()
+                        .first()
+                        .ok_or_else(|| {
+                            AkitaError::Internal(
+                                "outer compression witness has no first packed stage".into(),
+                            )
+                        })?
+                        .recompose::<F>()?,
+                )
+            } else {
+                RingVec::from_coeffs(
+                    y.coeffs()
+                        .get(y_offset..b_end)
+                        .ok_or_else(|| {
+                            AkitaError::Internal(
+                                "relation quotient B RHS coordinate range is out of bounds".into(),
+                            )
+                        })?
+                        .to_vec(),
+                )
+            };
+            akita_params::dispatch_for_field!(
+                ProtocolDispatchSlot::Role(RingRole::Outer),
+                F,
+                group_dims.d_b(),
+                |D_B| {
+                    let t_hat_planes = group.t_hat.typed_planes::<D_B>()?;
+                    let planes_per_claim = num_live_blocks_per_claim
+                        .checked_mul(expected_t_hat_block_digits)
+                        .filter(|count| *count != 0)
+                        .ok_or_else(|| {
+                            AkitaError::Internal(
+                                "relation quotient B planes per claim overflow or are zero".into(),
+                            )
+                        })?;
+                    let randomness = randomness_planes::<D_B>(&group.outer_randomness)?;
+                    let b_cyclic = if let Some(rows) =
+                        RingSwitchRelationKernel::relation_b_multi_slice_cyclic_rows(
+                            backend,
+                            prepared,
+                            t_hat_planes,
+                            &slice_geometry,
+                            physical_n_b,
+                            log_basis_outer,
+                        )? {
+                        rows
+                    } else {
+                        let mut b_cyclic = Vec::with_capacity(n_b);
+                        for_each_outer_slice_input::<D_B>(
+                            t_hat_planes.chunks(planes_per_claim),
+                            &randomness,
+                            &slice_geometry,
+                            |slice_input| {
+                                let b_rows = RingSwitchRelationKernel::relation_rows(
+                                    backend,
+                                    prepared,
+                                    RingSwitchRelationView {
+                                        e_hat: &[],
+                                        t_hat: slice_input,
+                                    },
+                                    RingSwitchRelationPlan {
+                                        n_d: 0,
+                                        n_b: physical_n_b,
+                                        n_a: 0,
+                                        log_basis_open,
+                                        log_basis_outer,
+                                    },
+                                )?;
+                                if b_rows.b_cyclic.len() != physical_n_b
+                                    || !b_rows.d_negacyclic.is_empty()
+                                    || !b_rows.d_cyclic.is_empty()
+                                    || !b_rows.a_quotients.is_empty()
+                                {
+                                    return Err(AkitaError::Internal(
+                                        "B-relation kernel output shape differs from the slice plan".into(),
+                                    ));
+                                }
+                                b_cyclic.extend(b_rows.b_cyclic);
+                                Ok(())
+                            },
+                        )?;
+                        b_cyclic
+                    };
+                    if b_cyclic.len() != n_b {
+                        return Err(AkitaError::Internal(
+                            "B-relation cyclic row count differs from the planned row rank".into(),
+                        ));
+                    }
+                    for (commit_idx, row_idx) in b_range.clone().enumerate() {
+                        let reduced = ring_from_flat_y::<F, D_B>(&recomposed_b, commit_idx * D_B)?;
+                        result[row_idx] = Some(RelationQuotientOutput::row_from_ring(
+                            quotient_from_cyclic_and_reduced(
+                                b_cyclic.get(commit_idx).ok_or_else(|| {
+                                    AkitaError::Internal(
+                                        "B-relation cyclic row for the commitment is missing"
+                                            .into(),
+                                    )
+                                })?,
+                                &reduced,
+                            ),
+                        )?);
+                    }
+                    Ok::<(), AkitaError>(())
+                }
+            )
+        };
+        // A device evaluates A and B rows; overlap the two groups of calls.
+        let device = CYCLIC_QUOTIENT_DEVICE.get().is_some();
+        let (consistency_quotient, a_quotients) = if device {
+            let (a_rows, b_rows) = cfg_join!(relation_a, || relation_b(&mut result));
+            b_rows?;
+            a_rows?
+        } else {
+            relation_a()?
+        };
         if result
             .get(consistency_row)
             .ok_or_else(|| {
@@ -664,122 +856,9 @@ where
         for (row_idx, quotient) in a_range.zip(a_quotients) {
             result[row_idx] = Some(quotient);
         }
-
-        y_offset = y_offset
-            .checked_add(n_a.checked_mul(group_dims.d_a()).ok_or_else(|| {
-                AkitaError::Internal("relation quotient A RHS coefficient extent overflow".into())
-            })?)
-            .ok_or_else(|| {
-                AkitaError::Internal("relation quotient A RHS offset overflow".into())
-            })?;
-
-        let b_range = lp.commitment_row_range(opening_batch, group_index)?;
-        if b_range.len() != n_b {
-            return Err(AkitaError::Internal(
-                "relation quotient B row range differs from the planned row rank".into(),
-            ));
+        if !device {
+            relation_b(&mut result)?;
         }
-        let b_coeff_len = n_b.checked_mul(group_dims.d_b()).ok_or_else(|| {
-            AkitaError::Internal("relation quotient B coefficient extent overflow".into())
-        })?;
-        let b_end = y_offset
-            .checked_add(b_coeff_len)
-            .ok_or_else(|| AkitaError::Internal("relation quotient B RHS end overflow".into()))?;
-        let recomposed_b = if let Some(compression) = compression {
-            RingVec::from_coeffs(
-                compression
-                    .source(CompressionSourceId::Outer { group_index })?
-                    .witness()
-                    .stages()
-                    .first()
-                    .ok_or_else(|| {
-                        AkitaError::Internal(
-                            "outer compression witness has no first packed stage".into(),
-                        )
-                    })?
-                    .recompose::<F>()?,
-            )
-        } else {
-            RingVec::from_coeffs(
-                y.coeffs()
-                    .get(y_offset..b_end)
-                    .ok_or_else(|| {
-                        AkitaError::Internal(
-                            "relation quotient B RHS coordinate range is out of bounds".into(),
-                        )
-                    })?
-                    .to_vec(),
-            )
-        };
-        akita_params::dispatch_for_field!(
-            ProtocolDispatchSlot::Role(RingRole::Outer),
-            F,
-            group_dims.d_b(),
-            |D_B| {
-                let t_hat_planes = group.t_hat.typed_planes::<D_B>()?;
-                let planes_per_claim = num_live_blocks_per_claim
-                    .checked_mul(expected_t_hat_block_digits)
-                    .filter(|count| *count != 0)
-                    .ok_or_else(|| {
-                        AkitaError::Internal(
-                            "relation quotient B planes per claim overflow or are zero".into(),
-                        )
-                    })?;
-                let mut b_cyclic = Vec::with_capacity(n_b);
-                for_each_outer_slice_input::<D_B>(
-                    t_hat_planes.chunks(planes_per_claim),
-                    &randomness_planes::<D_B>(&group.outer_randomness)?,
-                    &slice_geometry,
-                    |slice_input| {
-                        let b_rows = RingSwitchRelationKernel::relation_rows(
-                            backend,
-                            prepared,
-                            RingSwitchRelationView {
-                                e_hat: &[],
-                                t_hat: slice_input,
-                            },
-                            RingSwitchRelationPlan {
-                                n_d: 0,
-                                n_b: physical_n_b,
-                                n_a: 0,
-                                log_basis_open,
-                                log_basis_outer,
-                            },
-                        )?;
-                        if b_rows.b_cyclic.len() != physical_n_b
-                            || !b_rows.d_negacyclic.is_empty()
-                            || !b_rows.d_cyclic.is_empty()
-                            || !b_rows.a_quotients.is_empty()
-                        {
-                            return Err(AkitaError::Internal(
-                                "B-relation kernel output shape differs from the slice plan".into(),
-                            ));
-                        }
-                        b_cyclic.extend(b_rows.b_cyclic);
-                        Ok(())
-                    },
-                )?;
-                if b_cyclic.len() != n_b {
-                    return Err(AkitaError::Internal(
-                        "B-relation cyclic row count differs from the planned row rank".into(),
-                    ));
-                }
-                for (commit_idx, row_idx) in b_range.clone().enumerate() {
-                    let reduced = ring_from_flat_y::<F, D_B>(&recomposed_b, commit_idx * D_B)?;
-                    result[row_idx] = Some(RelationQuotientOutput::row_from_ring(
-                        quotient_from_cyclic_and_reduced(
-                            b_cyclic.get(commit_idx).ok_or_else(|| {
-                                AkitaError::Internal(
-                                    "B-relation cyclic row for the commitment is missing".into(),
-                                )
-                            })?,
-                            &reduced,
-                        ),
-                    )?);
-                }
-                Ok::<(), AkitaError>(())
-            }
-        )?;
         y_offset = b_end;
     }
 

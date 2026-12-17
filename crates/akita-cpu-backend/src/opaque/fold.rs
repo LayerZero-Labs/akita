@@ -1,9 +1,10 @@
 use super::balanced_decompose_centered_i32_i8_into;
 use super::witness_build as recursive_witness_builder;
+use crate::kernels::linear::CYCLIC_QUOTIENT_DEVICE;
 use crate::opaque::DecomposeFoldWitness;
 use crate::opaque::*;
 use crate::opaque::{
-    FoldRelationKernel, FoldRelationOutput, OpeningBatchKernel, RelationQuotientRow,
+    FoldARows, FoldRelationKernel, FoldRelationOutput, OpeningBatchKernel, RelationQuotientRow,
 };
 use akita_algebra::CyclotomicRing;
 use akita_error::AkitaError;
@@ -263,14 +264,14 @@ impl<F: Field> CpuAcceptedFold<F> {
         builder.write_at(range.start, planes.as_flattened())
     }
 
-    pub(crate) fn a_relation_quotients<const D: usize>(
+    pub(crate) fn a_relation_rows<const D: usize>(
         &self,
         backend: &crate::opaque::CpuBackend<F, impl Sized>,
         prepared: &crate::opaque::CpuPreparedSetup<F>,
         n_a: usize,
         log_basis_open: u32,
         log_basis_outer: u32,
-    ) -> Result<Vec<CyclotomicRing<F, D>>, AkitaError>
+    ) -> Result<FoldARows<F>, AkitaError>
     where
         F: CanonicalEncoding,
     {
@@ -281,6 +282,28 @@ impl<F: Field> CpuAcceptedFold<F> {
                 "fold A row width mismatch: expected {D}, actual {}",
                 self.global.centered_coeffs_flat().len(),
             )));
+        }
+        let native_rows = |rows: Vec<CyclotomicRing<F, D>>| {
+            rows.into_iter()
+                .map(|row| {
+                    RelationQuotientRow::new(
+                        akita_params::RelationRowGeometry::native(D)?,
+                        row.coefficients().to_vec(),
+                    )
+                })
+                .collect::<Result<Vec<_>, AkitaError>>()
+        };
+        if let Some(device) = CYCLIC_QUOTIENT_DEVICE.get() {
+            if let Some(rows) = crate::arithmetic::ring_switch::relation_a_cyclic_rows_device(
+                backend,
+                prepared,
+                device.as_ref(),
+                z,
+                self.global.centered_inf_norm(),
+                n_a,
+            )? {
+                return Ok(FoldARows::Cyclic(native_rows(rows)?));
+            }
         }
         let rows = crate::arithmetic::ring_switch::relation_b_a_rows(
             backend,
@@ -301,7 +324,7 @@ impl<F: Field> CpuAcceptedFold<F> {
                 "A-relation kernel returned an unexpected B batch or A row count".into(),
             ));
         }
-        Ok(rows.a_quotients)
+        Ok(FoldARows::Quotients(native_rows(rows.a_quotients)?))
     }
 
     pub(crate) fn z_consistency_high_half<const D: usize>(
@@ -367,24 +390,15 @@ where
     ) -> Result<FoldRelationOutput<F>, AkitaError> {
         let prepared = prepared
             .ok_or_else(|| AkitaError::Internal("fold relation requires prepared setup".into()))?;
-        let a_quotients = fold
-            .a_relation_quotients::<D>(
-                self,
-                prepared,
-                plan.n_a(),
-                plan.log_basis_open(),
-                plan.log_basis_outer(),
-            )?
-            .into_iter()
-            .map(|row| {
-                RelationQuotientRow::new(
-                    akita_params::RelationRowGeometry::native(D)?,
-                    row.coefficients().to_vec(),
-                )
-            })
-            .collect::<Result<Vec<_>, AkitaError>>()?;
+        let a_rows = fold.a_relation_rows::<D>(
+            self,
+            prepared,
+            plan.n_a(),
+            plan.log_basis_open(),
+            plan.log_basis_outer(),
+        )?;
         let Some(trace) = plan.evaluation_trace() else {
-            return Ok(FoldRelationOutput::SubringCoefficientPacking { a_quotients });
+            return Ok(FoldRelationOutput::SubringCoefficientPacking { a_rows });
         };
         let consistency = if trace.multiplier_point().is_constant() {
             CyclotomicRing::<F, D>::zero()
@@ -397,7 +411,7 @@ where
             )?
         };
         Ok(FoldRelationOutput::EvaluationTrace {
-            a_quotients,
+            a_rows,
             z_consistency_high_half: RelationQuotientRow::new(
                 akita_params::RelationRowGeometry::native(D)?,
                 consistency.coefficients().to_vec(),
@@ -685,22 +699,22 @@ where
             .a_relation_from_fold(Some(ctx.prepared()), self, plan)?;
         let (rows, consistency) = match &output {
             FoldRelationOutput::EvaluationTrace {
-                a_quotients,
+                a_rows,
                 z_consistency_high_half,
             } if matches!(
                 self.manifest.opening_method,
                 akita_params::OpeningMethod::EvaluationTrace
             ) =>
             {
-                (a_quotients, Some(z_consistency_high_half))
+                (a_rows.rows(), Some(z_consistency_high_half))
             }
-            FoldRelationOutput::SubringCoefficientPacking { a_quotients }
+            FoldRelationOutput::SubringCoefficientPacking { a_rows }
                 if matches!(
                     self.manifest.opening_method,
                     akita_params::OpeningMethod::SubringCoefficientPacking { .. }
                 ) =>
             {
-                (a_quotients, None)
+                (a_rows.rows(), None)
             }
             _ => {
                 return Err(AkitaError::Internal(

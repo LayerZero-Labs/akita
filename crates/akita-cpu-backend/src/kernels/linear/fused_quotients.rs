@@ -3,6 +3,7 @@ use std::ops::Range;
 
 mod planning;
 mod tail;
+pub(super) use planning::fused_quotient_digit_bound;
 pub(crate) use planning::fused_quotient_matrix_extent;
 #[cfg(test)]
 pub(super) use planning::fused_test_plan_route;

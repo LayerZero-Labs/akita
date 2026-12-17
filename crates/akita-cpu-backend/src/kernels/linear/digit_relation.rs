@@ -31,10 +31,21 @@ pub(crate) fn digit_relation_rows_cached_prover_bounds<
     log_basis: u32,
 ) -> Result<DigitRelationRows<F, D>, AkitaError> {
     let negacyclic =
-        mat_vec_mul_ntt_single_i8(negacyclic_slot, num_rows, digits.len(), digits, log_basis)?;
+        || mat_vec_mul_ntt_single_i8(negacyclic_slot, num_rows, digits.len(), digits, log_basis);
     let cyclic =
-        mat_vec_mul_ntt_single_i8_cyclic(cyclic_slot, num_rows, digits.len(), digits, log_basis)?;
-    Ok(DigitRelationRows { negacyclic, cyclic })
+        || mat_vec_mul_ntt_single_i8_cyclic(cyclic_slot, num_rows, digits.len(), digits, log_basis);
+    // Overlap the CPU negacyclic product with a device's cyclic one.
+    if CYCLIC_QUOTIENT_DEVICE.get().is_some() {
+        let (negacyclic, cyclic) = cfg_join!(negacyclic, cyclic);
+        return Ok(DigitRelationRows {
+            negacyclic: negacyclic?,
+            cyclic: cyclic?,
+        });
+    }
+    Ok(DigitRelationRows {
+        negacyclic: negacyclic()?,
+        cyclic: cyclic()?,
+    })
 }
 
 /// Stream the D-role matrix once and evaluate both transform-domain products.

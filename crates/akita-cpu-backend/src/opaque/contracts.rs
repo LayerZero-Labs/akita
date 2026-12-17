@@ -6,7 +6,9 @@ use crate::opaque::operation_plans::{
 };
 use crate::opaque::plans::RingSwitchRelationRows;
 
+use akita_algebra::CyclotomicRing;
 use akita_error::AkitaError;
+use akita_params::CommitmentSliceGeometry;
 
 use jolt_field::{CanonicalEncoding, ExtField, Field};
 
@@ -23,6 +25,19 @@ where
         source: S,
         plan: RingSwitchRelationPlan,
     ) -> Result<RingSwitchRelationRows<F, D>, AkitaError>;
+
+    /// Cyclic B rows of every slice of `geometry` over one group's unsliced
+    /// `t_hat_planes`, slice-major, from one external-device pass. `None` when
+    /// no device takes them; the caller then evaluates each slice through
+    /// [`Self::relation_rows`].
+    fn relation_b_multi_slice_cyclic_rows(
+        &self,
+        prepared: &Self::PreparedSetup,
+        t_hat_planes: &[[i8; D]],
+        geometry: &CommitmentSliceGeometry,
+        physical_n_b: usize,
+        log_basis_outer: u32,
+    ) -> Result<Option<Vec<CyclotomicRing<F, D>>>, AkitaError>;
 }
 
 /// Backend-owned fold computation and admission over one validated plan.

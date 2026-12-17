@@ -207,6 +207,15 @@ impl<W: PrimeWidth, const D: usize> NttTwiddles<W, D> {
             barrett,
         }
     }
+
+    /// Extension seam: external compute devices (a16z/jolt#2604).
+    ///
+    /// Forward cyclic twiddle powers `[omega^0, ..., omega^(D/2 - 1)]` in
+    /// Montgomery form, matching the first DIF stage of [`forward_ntt_cyclic`].
+    #[must_use]
+    pub fn fwd_cyclic_powers(&self) -> &[MontCoeff<W>] {
+        &self.fwd_twiddles[D / 2 - 1..D - 1]
+    }
 }
 
 /// Forward negacyclic NTT (twist + cyclic Gentleman-Sande DIF).
