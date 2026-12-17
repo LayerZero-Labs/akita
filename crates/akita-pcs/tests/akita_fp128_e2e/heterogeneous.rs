@@ -179,8 +179,7 @@ fn heterogeneous_group_types() {
                 BasisMode::Lagrange,
             )
             .expect("heterogeneous prove");
-        // The device schedule overlaps Stage 2 preparation, opening preparation
-        // and fold probes across groups; the proof must not change.
+        // The device schedule (`set_device_shared_buffers`) must not change the proof.
         set_device_shared_buffers(true);
         let device_schedule_proof = onehot_scheme.batched_prove(
             &setup,

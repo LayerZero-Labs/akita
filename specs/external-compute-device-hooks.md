@@ -47,12 +47,21 @@ Every seam carries the doc marker
 | `DensePoly::from_signed_u64_diffs` | `sources::dense` | Dense source from `u64` differences without a field-vector detour |
 
 The host work that stays on the CPU while the device runs is also on this
-branch: NEON packed-limb NTT and dot kernels, the tiled exact-`i16` dense
-commit on `aarch64`, and the Stage 2, opening-preparation and fold-probe
-overlaps. Each one engages only when `set_device_shared_buffers(true)`. The
-exception is the `aarch64` NEON packed-digit encoder for 2- to 4-bit digits,
-which runs with or without a device: it writes the bytes and bounds of the
-scalar block codec in one pass instead of two.
+branch. Schedules that join two phases, and so hold both phases' buffers at
+once, engage only with a device: witness emission runs beside the relation
+quotient when `CYCLIC_QUOTIENT_DEVICE` is installed, and
+`set_device_shared_buffers(true)` overlaps Stage 2 preparation with Stage 1
+(building its weights, linear terms and per-group coefficient-packing terms
+together), opening preparations and fold probes across groups, and a
+multi-polynomial group's T decomposition with the copy of its inner rows. The
+NEON packed-limb NTT and dot kernels and the tiled exact-`i16` dense commit on
+`aarch64` also engage only with the switch. Speedups that compute the same
+bytes with less work apply with or without a device: the `aarch64` NEON
+packed-digit encoder for 2- to 4-bit digits, which writes the bytes and bounds
+of the scalar block codec in one pass; moving a single-polynomial group's
+inner row instead of copying it, and copying several in parallel; the factored
+reduced response-norm weights; parallel zero fills of the Stage 2 weight
+tables; and per-block unreduced sums in the block-digit opening evaluation.
 
 ### Invariants
 
