@@ -93,11 +93,13 @@ Production fields use 4-, 8-, or 16-byte base candidates.
 
 ## Public plan
 
-`derive_transcript_grinding_plan_from_public_shape` is the canonical plan
-builder. Its inputs are the trusted fold schedule, validated opening layout,
+`derive_transcript_grinding_plan_from_public_shape` builds the ordinary plan
+with independent root coefficients from the trusted schedule, validated layout,
 field tower, protocol policy, and the target fold of a setup batch when the
-call carries one. The descriptor binds a digest of the complete
-plan and its policy revision before any proof message or dependent challenge.
+call carries one. For ordinary openings, `akita-config` applies
+`CommitmentConfig::ROOT_ROW_BATCHING` to that plan. The descriptor binds
+a digest of the final plan, including its policy revision, before any proof
+message or dependent challenge.
 
 Each plan entry contains:
 
@@ -119,8 +121,15 @@ text, source lines, and diagnostic labels MUST NOT enter canonical site bytes.
 
 The prover and verifier each own a monotone plan cursor. Every live site MUST
 match the next entry exactly. Optional protocol branches come only from the
-validated public schedule. Success requires complete cursor consumption; an
-omitted, duplicated, reordered, or unexpected site rejects.
+validated public schedule with one exception. At the ordinary root evaluation
+site, the caller can select
+[weights from one challenge](grinding-nonce-encoding.md#claim-batching-sites).
+Both roles MUST reject this choice unless there are exactly two ordinary
+groups of one polynomial each and one matching root work entry. Both roles
+MUST bind the distinct plan domain and draw one scalar after the same work.
+The weights are $(1, \zeta)$ in claim order.
+Proof bytes cannot select the rule. Success requires complete cursor
+consumption. An omitted, duplicated, reordered, or unexpected site rejects.
 
 ## Proof-of-work transition
 
