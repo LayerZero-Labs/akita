@@ -28,6 +28,7 @@ features = ["parallel", "transcript-keccak"]
 ignored = ["akita-setup"]
 
 [features]
+root-row-powers = ["akita-config/root-row-powers"]
 # Extension seam: opt-in native binary protocol and measurement tooling.
 # <https://github.com/LayerZero-Labs/akita/issues/285>.
 binary-measurements = ["binary"]

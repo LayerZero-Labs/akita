@@ -1,7 +1,7 @@
 //! Inline Spongefish nonce replay for transcript grinding.
 
 use akita_error::AkitaError;
-use akita_params::{GrindingPlan, GrindingQueryKind, GrindingSite};
+use akita_params::{GrindingPlan, GrindingQueryKind, GrindingSite, RootRowBatching};
 #[cfg(feature = "prover")]
 use akita_sumcheck::SumcheckProverChannel;
 use akita_sumcheck::{SumcheckRole, SumcheckVerifierChannel};
@@ -188,6 +188,11 @@ pub trait GrindingReplay {
     /// The role-specific proof channel state.
     type State: ProofChannel;
 
+    /// Use the bound plan's row rule. Existing custom replays use independent draws.
+    fn root_row_batching(&self) -> RootRowBatching {
+        RootRowBatching::Independent
+    }
+
     /// Borrow the state for ordinary protocol messages and challenges.
     ///
     /// Callers must propagate errors from operations on this borrow before
@@ -247,6 +252,10 @@ pub trait GrindingReplay {
 impl GrindingReplay for ProverGrinding<'_> {
     type State = ProverChannel;
 
+    fn root_row_batching(&self) -> RootRowBatching {
+        self.cursor.plan.root_row_batching()
+    }
+
     fn state_mut(&mut self) -> &mut ProverChannel {
         &mut *self.state
     }
@@ -266,6 +275,10 @@ impl GrindingReplay for ProverGrinding<'_> {
 
 impl<'proof> GrindingReplay for VerifierGrinding<'proof, '_> {
     type State = VerifierChannel<'proof>;
+
+    fn root_row_batching(&self) -> RootRowBatching {
+        self.cursor.plan.root_row_batching()
+    }
 
     fn state_mut(&mut self) -> &mut VerifierChannel<'proof> {
         &mut *self.state

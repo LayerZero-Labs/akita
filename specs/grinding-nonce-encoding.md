@@ -245,8 +245,8 @@ The plan contains:
 
 #### Claim-batching sites
 
-The evaluation/row batching challenge and the reduction-claim batching
-challenge each draw one independent, unnormalized coefficient per opened
+By default the evaluation/row batching challenge and the reduction-claim
+batching challenge each draw one independent, unnormalized coefficient per opened
 polynomial. A layout with a single polynomial draws nothing and has no plan
 entry. For `N > 1` polynomials, each site has loss factor `N`, not one.
 
@@ -257,6 +257,22 @@ coordinate, `N + 1` children in total. The opening is recovered from the
 subtree below this challenge, so the site is priced at the tree charge
 `N / |E|`. For example, nine polynomials over `|E| = (2^64 - 59)^2` need
 `g = 4`, because `9 * 2^128 / |E|` lies in `(8, 16]`.
+
+**Caller-selected exception.** With `root-row-powers` compiled in,
+`CommitmentConfig::ROOT_ROW_BATCHING` may select
+`RootRowBatching::TwoSingletonPowers`. Require exactly two ordinary groups
+of one polynomial each and the usual single `EvaluationBatch { level: 0 }`
+work entry. Reject other roots, including a binary replacement. After that
+work draw one challenge $\zeta$ and use $(1, \zeta)$ in flat claim order.
+Keep the existing work target, nonce codec and cursor advance. All other
+sites retain their rules. The independent-coordinate argument above applies
+only to independent draws.
+
+For this choice alone the canonical plan starts with the ASCII bytes
+`akita/grinding-plan/root-row-powers/v1` in place of `akita/grinding-plan/v1`.
+The remainder is identical. Bind the resulting digest in the existing
+descriptor slot before replay. The default adds no bytes. There is no
+proof-supplied selector and no retry with the other rule.
 
 #### Loss-one sites
 

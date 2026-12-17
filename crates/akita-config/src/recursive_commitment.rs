@@ -20,6 +20,7 @@ impl<Cfg: RecursiveScheduleConfig> CommitmentConfig for RecursiveCommitmentConfi
     type Field = Cfg::Field;
     type ExtField = Cfg::ExtField;
 
+    const ROOT_ROW_BATCHING: crate::RootRowBatching = Cfg::ROOT_ROW_BATCHING;
     const RING_DIMENSION_SCHEDULE: akita_schedules::RingDimensionSchedule =
         Cfg::RING_DIMENSION_SCHEDULE;
 

@@ -30,6 +30,17 @@ impl<E: Clone, C> OpeningClaims<'_, E, C> {
         schedule: &FoldSchedule,
     ) -> Result<GrindingPlan, AkitaError> {
         #[cfg(feature = "binary")]
+        if ordinary.root_row_batching() != akita_params::RootRowBatching::Independent
+            && self
+                .groups()
+                .iter()
+                .any(|group| !matches!(group.kind(), super::GroupClaimKind::Ordinary))
+        {
+            return Err(AkitaError::InvalidSetup(
+                "configured root row requires ordinary claims in every group".into(),
+            ));
+        }
+        #[cfg(feature = "binary")]
         if let Some(super::GroupClaimKind::Binary {
             manifest, prime, ..
         }) = self.groups().first().map(|group| group.kind())

@@ -60,6 +60,11 @@ pub(crate) fn root_grinding_plan_for_degree(
     domain_len: usize,
     ring_switch_degree: usize,
 ) -> Result<GrindingPlan, AkitaError> {
+    if ordinary.root_row_batching() != akita_params::RootRowBatching::Independent {
+        return Err(AkitaError::InvalidSetup(
+            "binary roots have no ordinary root evaluation batch".into(),
+        ));
+    }
     if fold_coordinates.is_empty() || fold_coordinates.contains(&0) || !domain_len.is_power_of_two()
     {
         return Err(AkitaError::InvalidSetup(

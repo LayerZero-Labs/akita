@@ -6,11 +6,13 @@ use akita_error::AkitaError;
 use akita_transcript::nonce_max_bytes;
 
 mod challenge_order;
+mod root_row;
 pub use akita_transcript::{
     GRINDING_CHECK_BYTES, GRINDING_LITTLE_ENDIAN_BIT_ORDER, GRINDING_NONCE_SLACK_BITS,
     MAX_GRINDING_BITS,
 };
 pub use challenge_order::ChallengeFieldOrder;
+pub use root_row::RootRowBatching;
 
 /// Target work factor for every grinding-priced Fiat-Shamir query.
 pub const TRANSCRIPT_SECURITY_BITS: u16 = 128;
@@ -707,6 +709,7 @@ fn pow_nonce_bits(grind_bits: u8) -> Result<u8, AkitaError> {
 /// Validated public transcript-grinding replay plan.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct GrindingPlan {
+    root_row_batching: RootRowBatching,
     runs: Vec<GrindingRun>,
     challenge_order: ChallengeFieldOrder,
     total_nonce_bits: usize,
@@ -927,6 +930,7 @@ impl GrindingPlan {
             ));
         }
         Ok(Self {
+            root_row_batching: RootRowBatching::Independent,
             runs,
             challenge_order,
             total_nonce_bits: cost.total_nonce_bits,
@@ -974,7 +978,7 @@ impl GrindingPlan {
         let run_count = u32::try_from(self.runs.len())
             .map_err(|_| AkitaError::InvalidSetup("grinding plan run count exceeds u32".into()))?;
         let mut out = Vec::new();
-        out.extend_from_slice(GRINDING_PLAN_DOMAIN);
+        out.extend_from_slice(self.root_row_batching.plan_domain());
         out.extend_from_slice(&active_grinding_policy_bytes());
         self.challenge_order.append_canonical_bytes(&mut out);
         push_u32(&mut out, run_count);

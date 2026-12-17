@@ -40,6 +40,12 @@ application-owned storage and pass its bytes to
 `AkitaCommitmentScheme::from_schedule_artifact`. The config validates the family
 name and planner-policy digest before any row can be used.
 
+### Two-group root row
+
+Enable `root-row-powers` on `akita-pcs` or `akita-config` to make
+[the root row option](../how/configuration.md#root-row-batching) available.
+Enabling the feature alone leaves every preset on independent coefficients.
+
 ### Disk backed public setup
 
 ```bash
