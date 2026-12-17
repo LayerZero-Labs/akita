@@ -431,7 +431,13 @@ where
         }
         let binding = self.next_binding(parent)?;
         let lease = binding.scope_lease().clone();
-        crate::opaque::CpuStage1SessionHandle::new(binding, lease, relation_handle, plan)
+        crate::opaque::CpuStage1SessionHandle::new(
+            binding,
+            lease,
+            relation_handle,
+            plan,
+            self.range_device(),
+        )
     }
 
     fn stage1_round_polynomial(

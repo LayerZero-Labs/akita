@@ -66,7 +66,7 @@ fn stage1_session() -> super::super::digit_range::DigitRangeSession<F> {
         equality,
     )
     .unwrap();
-    super::super::digit_range::DigitRangeSession::new(prover, None).unwrap()
+    super::super::digit_range::DigitRangeSession::new(prover, None, None).unwrap()
 }
 
 #[test]

@@ -37,7 +37,7 @@ fn setup<B: Field + CanonicalEncoding>(len: usize) -> Arc<AkitaExpandedSetup<B>>
 fn batch<B, E>(memory: SetupBatchMemory) -> Vec<u8>
 where
     B: Field + CanonicalEncoding,
-    E: FpExtEncoding<B> + ExtField<B> + Ring + MulBaseUnreduced<B> + ChallengeCodec,
+    E: FpExtEncoding<B> + ExtField<B> + Ring + MulBaseUnreduced<B> + ChallengeCodec + 'static,
 {
     let source = setup::<B>(512);
     let backend = CpuBackend::<B, E>::new(Arc::clone(&source)).unwrap();

@@ -37,8 +37,8 @@ impl<E: Field> CpuPreparedSetupQuery<E> {
 
 impl<F, E> SetupBatchBackend<F, E> for CpuBackend<F, E>
 where
-    F: Field + CanonicalEncoding,
-    E: FpExtEncoding<F> + ExtField<F> + Ring + MulBaseUnreduced<F>,
+    F: Field + CanonicalEncoding + 'static,
+    E: FpExtEncoding<F> + ExtField<F> + Ring + MulBaseUnreduced<F> + 'static,
 {
     type PreparedQuery = CpuPreparedSetupQuery<E>;
     type BatchKernel = SetupProductSumcheck<F, E>;
@@ -191,8 +191,8 @@ where
 
 impl<F, E> SetupBatchKernel<E> for SetupProductSumcheck<F, E>
 where
-    F: Field + CanonicalEncoding,
-    E: FpExtEncoding<F> + ExtField<F> + Ring + MulBaseUnreduced<F>,
+    F: Field + CanonicalEncoding + 'static,
+    E: FpExtEncoding<F> + ExtField<F> + Ring + MulBaseUnreduced<F> + 'static,
 {
     fn setup_evaluation(&self) -> Result<E, AkitaError> {
         self.folded_table_value()

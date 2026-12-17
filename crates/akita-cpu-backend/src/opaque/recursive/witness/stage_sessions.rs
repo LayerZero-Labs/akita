@@ -1,7 +1,7 @@
 use super::handles_and_relation::ConsumerRelationWitness;
 use crate::opaque::sumcheck::{digit_range, relation_range_image};
 use akita_error::AkitaError;
-use digit_range::DigitRangeProver;
+use digit_range::{DigitRangeProver, RangeDeviceFactory};
 use jolt_field::{CanonicalEncoding, ExtField, Field, Ring};
 use jolt_poly::{UnivariatePoly, UnivariatePolynomial};
 
@@ -469,6 +469,7 @@ where
         lease: crate::opaque::ScopeLease,
         witness: &ConsumerRelationWitness,
         plan: &crate::opaque::ValidatedStage1Plan<E>,
+        range_device: Option<RangeDeviceFactory<E>>,
     ) -> Result<Self, AkitaError> {
         if witness.len() != plan.witness_len() || plan.domain().live_len() != witness.len() {
             return Err(AkitaError::InvalidInput(
@@ -483,6 +484,7 @@ where
                 plan.equality(),
             )?,
             plan.physical(),
+            range_device,
         )?;
         Ok(Self {
             binding,

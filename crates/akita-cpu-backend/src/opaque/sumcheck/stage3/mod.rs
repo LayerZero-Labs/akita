@@ -5,10 +5,15 @@
 //! `S(i, y) * setup_index_weight(i) * alpha(y)` without materializing the full
 //! `setup_index_weight(i) * alpha(y)` table.
 
+mod device;
 pub(super) mod product_table;
 #[cfg(test)]
 mod session_tests;
 pub(super) mod utils;
+
+pub use device::{
+    Stage3ContractCoeffsInput, Stage3ContractIndicesInput, Stage3SetupDevice, STAGE3_SETUP_DEVICE,
+};
 
 use crate::opaque::OperationBinding;
 use crate::opaque::{CpuBackend, OpaqueStage3Kernel, Stage3Request};
@@ -37,7 +42,7 @@ pub struct CpuStage3Session<F: Field, E: Field> {
 }
 
 enum Stage3Setup<F: Field, E: Field> {
-    Bound(SetupProductSumcheck<F, E>),
+    Bound(Box<SetupProductSumcheck<F, E>>),
     Prepared(Vec<super::setup_batch::CpuPreparedSetupQuery<E>>),
 }
 
@@ -84,7 +89,7 @@ where
         };
         let claim = statement.input_claim(coefficients)?;
         let kernel = self.begin_setup_batch(statement, std::mem::take(prepared), coefficients)?;
-        session.setup = Stage3Setup::Bound(kernel);
+        session.setup = Stage3Setup::Bound(Box::new(kernel));
         Ok(claim)
     }
 
@@ -158,7 +163,7 @@ where
             CpuStage3Session {
                 binding,
                 lease,
-                setup: Stage3Setup::Bound(setup),
+                setup: Stage3Setup::Bound(Box::new(setup)),
             },
         ))
     }
@@ -217,8 +222,8 @@ fn build_setup_product_term<F, E>(
     relation_address_geometry: RelationAddressGeometry,
 ) -> Result<SetupProductSumcheck<F, E>, AkitaError>
 where
-    F: Field + CanonicalEncoding + akita_serialization::AkitaSerialize,
-    E: FpExtEncoding<F> + Ring + ExtField<F> + MulBaseUnreduced<F> + AkitaSerialize,
+    F: Field + CanonicalEncoding + akita_serialization::AkitaSerialize + 'static,
+    E: FpExtEncoding<F> + Ring + ExtField<F> + MulBaseUnreduced<F> + AkitaSerialize + 'static,
 {
     let (geometry, mut setup_index_weight, alpha_pows) = {
         let _span = tracing::info_span!("stage3_setup_weights_prepare").entered();

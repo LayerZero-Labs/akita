@@ -351,24 +351,55 @@ impl<E: Field + Ring + Unreduced> OctetPrefix<E> {
         split_eq: &GruenSplitEq<E>,
         basis: usize,
         poly: RangePoly,
+        device_factory: Option<RangeDeviceFactory<E>>,
     ) -> Result<Self, AkitaError> {
         let width = DigitWidth::new(digits.bit_width())?;
         let class_bits = class_bits(basis);
         let (e_first, e_second) = split_eq.remaining_eq_tables_after(3).ok_or_else(|| {
             AkitaError::Internal("octet prefix has fewer than four rounds".into())
         })?;
-        let octet_pair_class_weights = octet_pair_class_weights(
-            &OctetClassReader::new(&digits, class_bits, width),
-            digits.len().div_ceil(16),
-            e_first,
-            e_second,
-        );
-        let tau3 = tau[3];
-        let octet_class_weights: Vec<E> = octet_pair_class_weights
-            .iter()
-            .map(|&[even, odd]| even + tau3 * (odd - even))
-            .collect();
-        let quad_class_weights = quad_class_weights(&octet_class_weights, class_bits, tau[2]);
+        let mut device = match device_factory {
+            Some(factory) if basis == 8 && digits.bit_width() == 3 => {
+                factory(digits.device_backing(), digits.len())?
+            }
+            _ => None,
+        };
+        let resident_quad_class_weights = match device.as_mut() {
+            Some(device) => device.init_resident_prefix(e_first, e_second, tau[3], tau[2])?,
+            None => None,
+        };
+        let (weights, quad_class_weights) = match (device, resident_quad_class_weights) {
+            (Some(device), Some(quad_class_weights)) => {
+                if quad_class_weights.len() != 1 << (4 * class_bits) {
+                    return Err(AkitaError::Internal(
+                        "range device returned a quad-class table of the wrong length".into(),
+                    ));
+                }
+                (PrefixWeights::Resident(device), quad_class_weights)
+            }
+            _ => {
+                let octet_pair_class_weights = octet_pair_class_weights(
+                    &OctetClassReader::new(&digits, class_bits, width),
+                    digits.len().div_ceil(16),
+                    e_first,
+                    e_second,
+                );
+                let tau3 = tau[3];
+                let octet_class_weights: Vec<E> = octet_pair_class_weights
+                    .iter()
+                    .map(|&[even, odd]| even + tau3 * (odd - even))
+                    .collect();
+                let quad_class_weights =
+                    quad_class_weights(&octet_class_weights, class_bits, tau[2]);
+                (
+                    PrefixWeights::Host {
+                        octet_class_weights,
+                        octet_pair_class_weights,
+                    },
+                    quad_class_weights,
+                )
+            }
+        };
         let cache =
             build_stage1_prefix_cache(&quad_class_weights, tau, RangePrefixBasis::new(poly)?)
                 .ok_or_else(|| {
@@ -379,13 +410,7 @@ impl<E: Field + Ring + Unreduced> OctetPrefix<E> {
         Ok(Self {
             digits,
             width,
-            state: DirectRangePrefixState::Round0 {
-                cache,
-                weights: PrefixWeights {
-                    octet_class_weights,
-                    octet_pair_class_weights,
-                },
-            },
+            state: DirectRangePrefixState::Round0 { cache, weights },
         })
     }
 }
@@ -393,10 +418,10 @@ impl<E: Field + Ring + Unreduced> OctetPrefix<E> {
 impl<E: Field + Ring + Unreduced> LowBasisRangeCheckProver<E> {
     pub(super) fn compute_octet_prefix_round(
         &self,
-        prefix: &OctetPrefix<E>,
-    ) -> OmittedConstantPoly<E> {
+        prefix: &mut OctetPrefix<E>,
+    ) -> Result<OmittedConstantPoly<E>, AkitaError> {
         let source = &prefix.digits;
-        match &prefix.state {
+        Ok(match &mut prefix.state {
             DirectRangePrefixState::Round0 { cache, .. } => cache.reconstruct_round0_eq_poly(),
             DirectRangePrefixState::Round1 {
                 cache,
@@ -405,8 +430,20 @@ impl<E: Field + Ring + Unreduced> LowBasisRangeCheckProver<E> {
             } => cache.reconstruct_round1_eq_poly(*first_challenge),
             DirectRangePrefixState::Round2 {
                 quad_values,
-                weights,
-            } => self.compute_octet_class_round(quad_values, &weights.octet_class_weights),
+                weights:
+                    PrefixWeights::Host {
+                        octet_class_weights,
+                        ..
+                    },
+            } => self.compute_octet_class_round(quad_values, octet_class_weights),
+            DirectRangePrefixState::Round2 {
+                quad_values,
+                weights: PrefixWeights::Resident(device),
+            } => {
+                let sums = device.round2_from_quads(quad_values)?;
+                self.range_poly
+                    .round_poly_from_reduced(|k| sums[k], LinearSum::Taylor)
+            }
             DirectRangePrefixState::Round3 {
                 octet_terms,
                 octet_pair_class_weights,
@@ -432,7 +469,16 @@ impl<E: Field + Ring + Unreduced> LowBasisRangeCheckProver<E> {
                 self.range_poly
                     .round_poly_from_sums(&sums, LinearSum::RangeDifference)
             }
-        }
+            DirectRangePrefixState::Round3Resident {
+                quad_values,
+                r2,
+                device,
+            } => {
+                let sums = device.round3_from_quads(quad_values, *r2)?;
+                self.range_poly
+                    .round_poly_from_reduced(|k| sums[k], LinearSum::RangeDifference)
+            }
+        })
     }
 
     /// Round 2: every octet is one pair, so sum each octet class's pair
@@ -479,7 +525,7 @@ impl<E: Field + Ring + Unreduced> LowBasisRangeCheckProver<E> {
         &mut self,
         prefix: OctetPrefix<E>,
         r: E,
-    ) -> LowBasisRangeImageStorage<E> {
+    ) -> Result<LowBasisRangeImageStorage<E>, AkitaError> {
         let OctetPrefix {
             digits: source,
             width,
@@ -503,43 +549,83 @@ impl<E: Field + Ring + Unreduced> LowBasisRangeCheckProver<E> {
             },
             DirectRangePrefixState::Round2 {
                 quad_values,
-                weights,
+                weights:
+                    PrefixWeights::Host {
+                        octet_pair_class_weights,
+                        ..
+                    },
             } => DirectRangePrefixState::Round3 {
                 octet_terms: octet_class_terms(&self.range_poly, &quad_values, r),
-                octet_pair_class_weights: weights.octet_pair_class_weights,
+                octet_pair_class_weights,
+            },
+            DirectRangePrefixState::Round2 {
+                quad_values,
+                weights: PrefixWeights::Resident(device),
+            } => DirectRangePrefixState::Round3Resident {
+                quad_values,
+                r2: r,
+                device,
             },
             DirectRangePrefixState::Round3 { octet_terms, .. } => {
-                let terms = octet_terms.as_slice();
-                let next_live = source.len().div_ceil(8).div_ceil(2);
-                let reader = OctetClassReader::new(&source, class_bits, width);
-                let folds_for_tile = |entries: Range<usize>| {
-                    let start = entries.start;
-                    let classes = reader.classes(2 * start..2 * entries.end);
-                    move |entry: usize| {
-                        let local = 2 * (entry - start);
-                        let left = terms[usize::from(classes[local])].value;
-                        left + r * (terms[usize::from(classes[local + 1])].value - left)
+                return Ok(self.materialize_octet_terms(&source, width, &octet_terms, r));
+            }
+            DirectRangePrefixState::Round3Resident {
+                quad_values,
+                r2,
+                mut device,
+            } => {
+                if self.rounds_completed + 1 < self.num_vars {
+                    let (first, second) = self.split_eq.remaining_eq_tables();
+                    if let Some(sums) = device.materialize_resident(r, first, second)? {
+                        self.cached_round_poly = Some(
+                            self.range_poly
+                                .round_poly_from_reduced(|k| sums[k], LinearSum::Taylor),
+                        );
+                        return self.device_storage(device);
                     }
-                };
-                let (range_image, next_round_poly) = if self.rounds_completed + 1 < self.num_vars {
-                    let (range_image, poly) =
-                        self.fuse_live_prefix_and_compute_round(next_live, folds_for_tile);
-                    (range_image, Some(poly))
-                } else {
-                    (
-                        (0..next_live).map(folds_for_tile(0..next_live)).collect(),
-                        None,
-                    )
-                };
-                self.cached_round_poly = next_round_poly;
-                return LowBasisRangeImageStorage::Materialized(range_image);
+                }
+                drop(device);
+                let octet_terms = octet_class_terms(&self.range_poly, &quad_values, r2);
+                return Ok(self.materialize_octet_terms(&source, width, &octet_terms, r));
             }
         };
-        LowBasisRangeImageStorage::OctetPrefix(OctetPrefix {
+        Ok(LowBasisRangeImageStorage::OctetPrefix(OctetPrefix {
             digits: source,
             width,
             state,
-        })
+        }))
+    }
+
+    fn materialize_octet_terms(
+        &mut self,
+        source: &PackedSignedDigits,
+        width: DigitWidth,
+        terms: &[OctetClassTerms<E>],
+        r: E,
+    ) -> LowBasisRangeImageStorage<E> {
+        let next_live = source.len().div_ceil(8).div_ceil(2);
+        let reader = OctetClassReader::new(source, class_bits(self.basis), width);
+        let folds_for_tile = |entries: Range<usize>| {
+            let start = entries.start;
+            let classes = reader.classes(2 * start..2 * entries.end);
+            move |entry: usize| {
+                let local = 2 * (entry - start);
+                let left = terms[usize::from(classes[local])].value;
+                left + r * (terms[usize::from(classes[local + 1])].value - left)
+            }
+        };
+        let (range_image, next_round_poly) = if self.rounds_completed + 1 < self.num_vars {
+            let (range_image, poly) =
+                self.fuse_live_prefix_and_compute_round(next_live, folds_for_tile);
+            (range_image, Some(poly))
+        } else {
+            (
+                (0..next_live).map(folds_for_tile(0..next_live)).collect(),
+                None,
+            )
+        };
+        self.cached_round_poly = next_round_poly;
+        LowBasisRangeImageStorage::Materialized(range_image)
     }
 }
 
@@ -555,7 +641,7 @@ mod histogram_tests {
         assert!(matches!(
             OctetPrefix::new(
                 PackedSignedDigits::from_i8_digits_auto(vec![1; 8]),
-                &tau, &split_eq, 4, RangePoly::Quadratic,
+                &tau, &split_eq, 4, RangePoly::Quadratic, None,
             ), Err(AkitaError::Internal(message))
                 if message == "octet prefix has fewer than four rounds"
         ));

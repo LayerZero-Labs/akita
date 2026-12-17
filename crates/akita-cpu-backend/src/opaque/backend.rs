@@ -3,6 +3,7 @@
 use crate::arithmetic::CpuPreparedSetup;
 use crate::commitment::shared_inner::InnerRowPool;
 use crate::opaque::owned_prefix::CachedSetupPrefix;
+use crate::opaque::sumcheck::digit_range::RangeDeviceFactory;
 use crate::opaque::{BackendIdentity, CpuProofSessionHandle, OperationBinding};
 use akita_config::{CommitmentConfig, TrustedScheduleCatalog};
 use akita_error::AkitaError;
@@ -13,7 +14,7 @@ use akita_types::AkitaExpandedSetup;
 use core::marker::PhantomData;
 use jolt_field::{CanonicalEncoding, Field};
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 pub(super) struct SetupPrefixCache<T> {
     entries: Mutex<BTreeMap<SetupPrefixSlotId, Arc<T>>>,
@@ -94,6 +95,7 @@ pub struct CpuBackend<F: Field, E> {
     pub(super) setup_prefix_cache: SetupPrefixCache<CachedSetupPrefix<F>>,
     // Scoped to this backend's setup seed. Only live, identical ring rows share storage.
     pub(super) setup_prefix_inner_rows: InnerRowPool<F>,
+    range_device: OnceLock<RangeDeviceFactory<E>>,
     extension: PhantomData<fn() -> E>,
 }
 
@@ -140,6 +142,7 @@ impl<F: Field, E> CpuBackend<F, E> {
             max_cached_ring_switch_elements,
             setup_prefix_cache: SetupPrefixCache::default(),
             setup_prefix_inner_rows: InnerRowPool::default(),
+            range_device: OnceLock::new(),
             extension: PhantomData,
         })
     }
@@ -278,6 +281,18 @@ impl<F: Field, E> CpuBackend<F, E> {
             .prewarm_digit_mat_vec_device(ring_d, max_elements)
     }
 
+    /// Extension seam: external compute devices (a16z/jolt#2604).
+    ///
+    /// Serve the basis-8 direct range leaves of this backend's proofs with
+    /// devices that `factory` builds. The first offer stands.
+    pub fn offer_range_device(&self, factory: RangeDeviceFactory<E>) {
+        let _ = self.range_device.set(factory);
+    }
+
+    pub(super) fn range_device(&self) -> Option<RangeDeviceFactory<E>> {
+        self.range_device.get().copied()
+    }
+
     /// Largest ring-switch operation extent retained as an NTT cache.
     pub const fn max_cached_ring_switch_elements(&self) -> usize {
         self.max_cached_ring_switch_elements
@@ -319,6 +334,7 @@ impl<F: Field, E> CpuBackend<F, E> {
             max_cached_ring_switch_elements,
             setup_prefix_cache: SetupPrefixCache::default(),
             setup_prefix_inner_rows: InnerRowPool::default(),
+            range_device: OnceLock::new(),
             extension: PhantomData,
         })
     }

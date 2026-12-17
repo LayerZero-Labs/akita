@@ -18,6 +18,7 @@ mod class_indexed_product;
 pub(crate) mod class_indexed_range_leaf;
 mod class_indexed_state;
 mod compact_digit_source;
+mod device;
 pub(crate) mod direct_range_leaf;
 pub(crate) mod exact_prefix;
 mod range_class_tables;
@@ -26,6 +27,7 @@ mod round_accumulation;
 mod session;
 mod small_poly;
 
+pub use device::{RangeDevice, RangeDeviceFactory};
 pub use direct_range_leaf::LowBasisRangeCheckProver;
 pub(crate) use session::DigitRangeSession;
 

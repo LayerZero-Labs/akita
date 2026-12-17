@@ -64,6 +64,11 @@ pub mod custom_source {
         DigitMatVecFieldMatrix, MultiSliceCyclicInput, PackedZeroCopyInput, CYCLIC_QUOTIENT_DEVICE,
         DIGIT_MAT_VEC_FIELD_DEVICE,
     };
+    pub use crate::opaque::sumcheck::digit_range::{RangeDevice, RangeDeviceFactory};
+    pub use crate::opaque::sumcheck::stage3::{
+        Stage3ContractCoeffsInput, Stage3ContractIndicesInput, Stage3SetupDevice,
+        STAGE3_SETUP_DEVICE,
+    };
     pub use crate::opaque::{
         aggregate_decompose_fold_witnesses, CommitInnerPlan, CpuFoldResponses,
         DecomposeFoldBatchPlan, DecomposeFoldPlan, DecomposeFoldWitness, OpeningBatchKernel,

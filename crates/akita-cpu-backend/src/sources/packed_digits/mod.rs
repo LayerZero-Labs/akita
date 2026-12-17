@@ -254,10 +254,6 @@ impl PackedSignedDigits {
     }
 
     /// Extension seam: external compute devices (a16z/jolt#2604).
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "used by the device hook groups")
-    )]
     pub(crate) fn device_backing(&self) -> PackedDigitsBacking<'_> {
         PackedDigitsBacking {
             encoded: self.encoded_bytes(),
