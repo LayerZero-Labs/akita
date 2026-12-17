@@ -2,7 +2,10 @@ use super::compression_cache::CompressionNttCache;
 use super::CpuBackend;
 use crate::arithmetic::requirements::RoutedNttRequirement;
 use crate::device_buffers::device_shared_buffers;
-use crate::kernels::linear::{selected_crt_i8_capacity_profile, CrtI8CapacityProfile};
+use crate::kernels::linear::{
+    digit_mat_vec_prefix_field_device, selected_crt_i8_capacity_profile, CrtI8CapacityProfile,
+    DigitMatVecDevice, DIGIT_MAT_VEC_FIELD_DEVICE,
+};
 use crate::opaque::ComputeBackendSetup;
 use akita_error::AkitaError;
 use akita_params::dispatch_for_field;
@@ -30,9 +33,18 @@ pub struct CpuPreparedSetup<F: Field> {
     pub(super) shared_ntt: Mutex<HashMap<NttCacheKey, Arc<ErasedCpuNttCache>>>,
     pub(super) compression_ntt: CompressionNttCache,
     ntt_i8_capacity_by_ring_d: Mutex<HashMap<usize, CrtI8CapacityProfile>>,
+    /// Digit mat-vec devices by ring dimension, each with the matrix prefix it
+    /// covers; a `None` device records a decline. Lock order: the map, then a
+    /// record; builds run under the record lock only.
+    digit_mat_vec_devices: Mutex<HashMap<usize, Arc<DigitMatVecDeviceRecord>>>,
     #[cfg(test)]
     pub(super) ntt_slot_build_count: AtomicUsize,
 }
+
+type DigitMatVecDeviceRecord = Mutex<(usize, Option<Arc<dyn DigitMatVecDevice>>)>;
+
+type DigitMatVecDeviceBuild<'a> =
+    &'a dyn Fn() -> Result<Option<Arc<dyn DigitMatVecDevice>>, AkitaError>;
 
 pub(super) struct ErasedCpuNttCache {
     pub(super) ring_d: usize,
@@ -104,6 +116,7 @@ impl<F: Field + CanonicalEncoding> CpuPreparedSetup<F> {
             shared_ntt: Mutex::new(HashMap::new()),
             compression_ntt: CompressionNttCache::default(),
             ntt_i8_capacity_by_ring_d: Mutex::new(HashMap::new()),
+            digit_mat_vec_devices: Mutex::new(HashMap::new()),
             #[cfg(test)]
             ntt_slot_build_count: AtomicUsize::new(0),
         }
@@ -145,6 +158,108 @@ impl<F: Field + CanonicalEncoding> CpuPreparedSetup<F> {
         f(typed)
     }
 
+    /// The digit mat-vec device for the first `num_elements` rings at
+    /// `ring_d`: the recorded one when its prefix covers them, otherwise what
+    /// `build` returns, which replaces the record.
+    pub(crate) fn digit_mat_vec_device(
+        &self,
+        ring_d: usize,
+        num_elements: usize,
+        build: Option<DigitMatVecDeviceBuild<'_>>,
+    ) -> Result<Option<Arc<dyn DigitMatVecDevice>>, AkitaError> {
+        let record = {
+            let mut records = self
+                .digit_mat_vec_devices
+                .lock()
+                .map_err(|_| AkitaError::Internal("digit mat-vec device lock poisoned".into()))?;
+            match (records.get(&ring_d), build) {
+                (Some(record), _) => Arc::clone(record),
+                (None, None) => return Ok(None),
+                (None, Some(_)) => Arc::clone(records.entry(ring_d).or_default()),
+            }
+        };
+        let mut record = record
+            .lock()
+            .map_err(|_| AkitaError::Internal("digit mat-vec device lock poisoned".into()))?;
+        if record.0 >= num_elements {
+            return Ok(record.1.clone());
+        }
+        let Some(build) = build else {
+            return Ok(None);
+        };
+        let device = build()?;
+        *record = (num_elements, device.clone());
+        Ok(device)
+    }
+
+    pub(crate) fn prewarm_digit_mat_vec_device(
+        &self,
+        ring_d: usize,
+        max_elements: usize,
+    ) -> Result<(), AkitaError> {
+        let Some(&factory) = DIGIT_MAT_VEC_FIELD_DEVICE.get() else {
+            return Ok(());
+        };
+        let num_elements = self
+            .expanded
+            .shared_matrix
+            .num_field_elements()
+            .checked_div(ring_d)
+            .unwrap_or(0)
+            .min(max_elements);
+        if num_elements == 0 {
+            return Ok(());
+        }
+        dispatch_for_field!(ProtocolDispatchSlot::Ntt, F, ring_d, |RING_D| {
+            self.digit_mat_vec_device(
+                RING_D,
+                num_elements,
+                Some(&|| {
+                    digit_mat_vec_prefix_field_device::<F, RING_D>(
+                        &self.expanded,
+                        num_elements,
+                        factory,
+                    )
+                }),
+            )
+            .map(drop)
+        })
+    }
+
+    /// Copies each of `donor`'s digit mat-vec devices whose prefix covers more
+    /// rings than this setup's record. Both setups must hold the same matrix.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "called by adopt_shared_transforms")
+    )]
+    pub(crate) fn adopt_digit_mat_vec_devices(&self, donor: &Self) -> Result<(), AkitaError> {
+        let poisoned = || AkitaError::Internal("digit mat-vec device lock poisoned".into());
+        let mut donated = Vec::new();
+        for (&ring_d, record) in donor
+            .digit_mat_vec_devices
+            .lock()
+            .map_err(|_| poisoned())?
+            .iter()
+        {
+            let (num_elements, device) = &*record.lock().map_err(|_| poisoned())?;
+            if let Some(device) = device {
+                donated.push((ring_d, *num_elements, Arc::clone(device)));
+            }
+        }
+        let mut records = self.digit_mat_vec_devices.lock().map_err(|_| poisoned())?;
+        for (ring_d, num_elements, device) in donated {
+            let mut record = records
+                .entry(ring_d)
+                .or_default()
+                .lock()
+                .map_err(|_| poisoned())?;
+            if record.0 < num_elements {
+                *record = (num_elements, Some(device));
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn with_compression_ntt<const D: usize, R>(
         &self,
         input_width: usize,
@@ -166,7 +281,8 @@ impl<F: Field + CanonicalEncoding> CpuPreparedSetup<F> {
             .sum()
     }
 
-    /// Drop built shared-matrix NTT slots and return their byte footprint.
+    /// Drop built shared-matrix NTT slots and digit mat-vec devices, and return
+    /// the slots' byte footprint.
     ///
     /// Compression transforms remain resident. Active readers keep released
     /// slots alive through their `Arc`; callers that need an empty cache must
@@ -185,6 +301,13 @@ impl<F: Field + CanonicalEncoding> CpuPreparedSetup<F> {
         let retired = std::mem::take(&mut *cache);
         drop(cache);
         drop(retired);
+        if DIGIT_MAT_VEC_FIELD_DEVICE.get().is_some() {
+            let devices =
+                std::mem::take(&mut *self.digit_mat_vec_devices.lock().map_err(|_| {
+                    AkitaError::Internal("digit mat-vec device lock poisoned".into())
+                })?);
+            drop(devices);
+        }
         if freed > 0 {
             tracing::info!(freed_bytes = freed, "dropped built shared matrix NTT slots");
         }

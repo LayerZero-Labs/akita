@@ -526,3 +526,63 @@ fn prewarmed_shared_transforms_move_only_between_backends_of_one_matrix() {
         assert!(keys(&other).is_empty());
     }
 }
+
+#[test]
+fn digit_mat_vec_device_records_cover_prefixes_and_carry_to_adopters() {
+    use crate::kernels::linear::{
+        mock_schoolbook_field_device_factory, DigitMatVecDevice, DigitMatVecFieldMatrix,
+    };
+    use akita_error::AkitaError;
+    use std::sync::atomic::AtomicUsize;
+
+    type Built = Result<Option<Arc<dyn DigitMatVecDevice>>, AkitaError>;
+    let builds = AtomicUsize::new(0);
+    let build = || -> Built {
+        builds.fetch_add(1, Ordering::Relaxed);
+        Ok(mock_schoolbook_field_device_factory(
+            DigitMatVecFieldMatrix {
+                ring_d: D,
+                primes: &[],
+                coeffs: &[],
+            },
+        ))
+    };
+    let decline = || -> Built { Ok(None) };
+    let donor = prepared();
+
+    assert!(donor.digit_mat_vec_device(D, 4, None).unwrap().is_none());
+    let device = donor
+        .digit_mat_vec_device(D, 4, Some(&build))
+        .unwrap()
+        .unwrap();
+    let covered = donor
+        .digit_mat_vec_device(D, 2, Some(&build))
+        .unwrap()
+        .unwrap();
+    assert!(Arc::ptr_eq(&device, &covered));
+    assert!(donor.digit_mat_vec_device(D, 8, None).unwrap().is_none());
+    let grown = donor
+        .digit_mat_vec_device(D, 8, Some(&build))
+        .unwrap()
+        .unwrap();
+    assert!(!Arc::ptr_eq(&device, &grown));
+    assert!(donor
+        .digit_mat_vec_device(128, 4, Some(&decline))
+        .unwrap()
+        .is_none());
+    assert!(donor
+        .digit_mat_vec_device(128, 4, Some(&build))
+        .unwrap()
+        .is_none());
+    assert_eq!(builds.load(Ordering::Relaxed), 2);
+
+    let adopter = prepared();
+    adopter.digit_mat_vec_device(D, 2, Some(&build)).unwrap();
+    adopter.adopt_digit_mat_vec_devices(&donor).unwrap();
+    let adopted = adopter.digit_mat_vec_device(D, 8, None).unwrap().unwrap();
+    assert!(Arc::ptr_eq(&adopted, &grown));
+    assert!(adopter
+        .digit_mat_vec_device(128, 1, None)
+        .unwrap()
+        .is_none());
+}

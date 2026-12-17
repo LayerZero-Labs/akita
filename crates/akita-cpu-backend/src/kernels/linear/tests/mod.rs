@@ -282,10 +282,13 @@ fn schoolbook_digit_mat_vec<F: Field + CanonicalEncoding, const D: usize>(
         .collect()
 }
 
+pub(crate) use device::{mock_failing_field_device_factory, mock_schoolbook_field_device_factory};
+
 mod api;
 mod chunking;
 mod compression;
 mod crt_dense;
+mod device;
 mod digit_matvec;
 mod fused;
 mod reduced_profiles;

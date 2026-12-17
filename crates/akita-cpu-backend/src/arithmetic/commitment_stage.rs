@@ -4,12 +4,15 @@ use crate::commitment::{
     InnerCommitOutput, InnerImage, InnerImageExportOperation, InnerImageInput,
     OuterCommitOperation, OuterCommitPlan, ResolvedCommitSource, StateOwnerCapability,
 };
-use crate::kernels::linear::decompose_commit_blocks_into;
+use crate::kernels::linear::{
+    decompose_commit_blocks_into, mat_vec_mul_outer_slices_device, OuterSlicesMatVec,
+    DIGIT_MAT_VEC_FIELD_DEVICE,
+};
 use crate::opaque::{CommitInnerPlan, DigitRowsComputeBackend};
 use akita_algebra::ring::CyclotomicRing;
 use akita_error::{checked, AkitaError};
 use akita_params::dispatch_for_field;
-use akita_types::{DigitBlocks, RingVec};
+use akita_types::{DigitBlocks, NttCacheKey, NttTransformDomain, RingVec};
 use jolt_field::solinas::parallel::*;
 use jolt_field::{CanonicalEncoding, Field, Unreduced, WithCommitAccumulator};
 use std::mem::size_of;
@@ -86,6 +89,71 @@ where
         )));
     }
     Ok(u)
+}
+
+/// Fewest outer input rings, over all slices, worth a device round trip.
+const OUTER_DEVICE_MIN_RINGS: usize = 1 << 17;
+
+/// The outer commitment on a prewarmed digit mat-vec device, or `None` to
+/// compute it on the CPU, which also reports malformed rows.
+fn try_compute_outer_commitment_device<F, const D_A: usize, const D_B: usize>(
+    prepared: &CpuPreparedSetup<F>,
+    inner_rows: &[&RingVec<F>],
+    inner_plan: &CommitInnerPlan,
+    outer_plan: &OuterCommitPlan,
+) -> Result<Option<RingVec<F>>, AkitaError>
+where
+    F: Field + CanonicalEncoding,
+{
+    let geometry = outer_plan.geometry();
+    let physical_width = geometry.physical_input_width();
+    if geometry.slice_count().get().saturating_mul(physical_width) < OUTER_DEVICE_MIN_RINGS {
+        return Ok(None);
+    }
+    let n_b = outer_plan.n_b();
+    let Some(elements) = n_b.checked_mul(physical_width) else {
+        return Ok(None);
+    };
+    let Some(device) = prepared.digit_mat_vec_device(D_B, elements, None)? else {
+        return Ok(None);
+    };
+    let expected_rows = inner_plan.num_live_blocks.checked_mul(inner_plan.n_a);
+    let Some(typed_rows) = inner_rows
+        .iter()
+        .map(|rows| {
+            rows.as_ring_slice::<D_A>()
+                .ok()
+                .filter(|rows| Some(rows.len()) == expected_rows)
+        })
+        .collect::<Option<Vec<_>>>()
+    else {
+        return Ok(None);
+    };
+    let req = OuterSlicesMatVec {
+        n_a: inner_plan.n_a,
+        n_b,
+        inner_rows: &typed_rows,
+        geometry,
+        num_digits_outer: outer_plan.num_digits_outer(),
+        log_basis_outer: outer_plan.log_basis_outer(),
+    };
+    let key =
+        NttCacheKey::from_matrix_shape(D_B, n_b, physical_width, NttTransformDomain::Negacyclic)?;
+    let Some(typed_u) = prepared.with_shared_ntt::<D_B, _>(key, |slot| {
+        mat_vec_mul_outer_slices_device::<F, D_A, D_B>(slot, device.as_ref(), &req)
+    })?
+    else {
+        return Ok(None);
+    };
+    let u = RingVec::from_ring_elems(&typed_u);
+    let expected_coefficients = outer_plan.output_coefficient_len()?;
+    if u.coeff_len() != expected_coefficients {
+        return Err(AkitaError::Internal(format!(
+            "device returned {} outer commitment coefficients, expected {expected_coefficients}",
+            u.coeff_len()
+        )));
+    }
+    Ok(Some(u))
 }
 
 /// Commit every B slice of one group, appending `randomness` (slice-major,
@@ -437,13 +505,25 @@ impl<'a, F: Field, E> CpuOuterCommitOperation<'a, F, E> {
                 akita_params::ProtocolDispatchSlot::Role(akita_params::RingRole::Outer),
                 F,
                 outer_plan.ring_dimension(),
-                |D_B| compute_outer_commitment_from_rows::<F, CpuBackend<F, E>, D_A, D_B>(
-                    self.backend,
-                    self.prepared,
-                    rows,
-                    inner_plan,
-                    outer_plan,
-                )
+                |D_B| {
+                    if DIGIT_MAT_VEC_FIELD_DEVICE.get().is_some() {
+                        if let Some(u) = try_compute_outer_commitment_device::<F, D_A, D_B>(
+                            self.prepared,
+                            rows,
+                            inner_plan,
+                            outer_plan,
+                        )? {
+                            return Ok(u);
+                        }
+                    }
+                    compute_outer_commitment_from_rows::<F, CpuBackend<F, E>, D_A, D_B>(
+                        self.backend,
+                        self.prepared,
+                        rows,
+                        inner_plan,
+                        outer_plan,
+                    )
+                }
             )
         )
     }
@@ -559,5 +639,132 @@ mod tests {
             .consume_inner_rows(&plan, output.into_image())
             .unwrap();
         assert_eq!(moved[0].coeffs().as_ptr(), resident_pointer);
+    }
+
+    #[test]
+    fn outer_commitment_device_matches_cpu_and_falls_back() {
+        use crate::kernels::linear::{
+            digit_mat_vec_prefix_field_device, mock_failing_field_device_factory,
+            mock_schoolbook_field_device_factory, DigitMatVecFieldDeviceFactory,
+        };
+        use akita_params::{CommitmentSliceCount, CommitmentSliceGeometry};
+        use jolt_field::{Prime128Offset6A23801F as F, Zero};
+
+        const D_A: usize = 128;
+        const D_B: usize = 64;
+        let (num_polys, num_live_blocks, n_a, n_b, num_digits_outer, log_basis_outer) =
+            (3, 5, 2, 2, 43, 3u32);
+        let geometry = CommitmentSliceGeometry::try_new(
+            CommitmentSliceCount::try_new(2).unwrap(),
+            num_live_blocks,
+            num_polys,
+            n_a,
+            num_digits_outer,
+            D_A,
+            D_B,
+        )
+        .unwrap();
+        let physical_width = geometry.physical_input_width();
+        let setup = AkitaProverSetup::<F>::generate_with_capacity(
+            12,
+            num_polys,
+            SetupMatrixCapacity {
+                num_field_elements: (n_b * physical_width * D_B).next_power_of_two(),
+            },
+        )
+        .unwrap();
+        let backend = CpuBackend::<F, F>::for_arithmetic_tests();
+        let prepared = backend.prepare_setup(&setup).unwrap();
+
+        // Zero blocks in two polynomials, and two slices of unequal length.
+        let inner_owned: Vec<_> = (0..num_polys)
+            .map(|poly| {
+                let mut rings = vec![CyclotomicRing::<F, D_A>::zero(); num_live_blocks * n_a];
+                for block in 0..num_live_blocks {
+                    if (poly == 0 && block == 1) || (poly == 2 && block == 4) {
+                        continue;
+                    }
+                    for a in 0..n_a {
+                        rings[block * n_a + a] =
+                            CyclotomicRing::from_coefficients(std::array::from_fn(|c| {
+                                match (poly + block + a + c) % 4 {
+                                    0 => F::zero(),
+                                    1 => F::from_u64(
+                                        (poly * 97 + block * 31 + a * 13 + c + 1) as u64,
+                                    ),
+                                    2 => -F::from_u64((c * 17 + block + 1) as u64),
+                                    _ => F::from_u64(u64::MAX),
+                                }
+                            }));
+                    }
+                }
+                RingVec::from_ring_elems(&rings)
+            })
+            .collect();
+        let inner_refs: Vec<_> = inner_owned.iter().collect();
+        let inner_plan = CommitInnerPlan {
+            ring_dimension: D_A,
+            num_live_blocks,
+            n_a,
+            num_positions_per_block: 1,
+            num_digits_inner: 1,
+            log_basis_inner: 1,
+        };
+        let outer_plan = OuterCommitPlan::new(
+            n_b,
+            D_B,
+            num_digits_outer,
+            log_basis_outer,
+            geometry.clone(),
+        )
+        .unwrap();
+        let expected = compute_outer_commitment_from_rows::<F, _, D_A, D_B>(
+            &backend,
+            &prepared,
+            &inner_refs,
+            &inner_plan,
+            &outer_plan,
+        )
+        .unwrap();
+        let typed_rows: Vec<_> = inner_refs
+            .iter()
+            .map(|rows| rows.as_ring_slice::<D_A>().unwrap())
+            .collect();
+        let req = OuterSlicesMatVec {
+            n_a,
+            n_b,
+            inner_rows: &typed_rows,
+            geometry: &geometry,
+            num_digits_outer,
+            log_basis_outer,
+        };
+        let key = NttCacheKey::from_matrix_shape(
+            D_B,
+            n_b,
+            physical_width,
+            NttTransformDomain::Negacyclic,
+        )
+        .unwrap();
+        let run = |factory: DigitMatVecFieldDeviceFactory| {
+            let device = digit_mat_vec_prefix_field_device::<F, D_B>(
+                &prepared.expanded,
+                n_b * physical_width,
+                factory,
+            )
+            .unwrap()
+            .unwrap();
+            prepared
+                .with_shared_ntt::<D_B, _>(key, |slot| {
+                    mat_vec_mul_outer_slices_device::<F, D_A, D_B>(slot, device.as_ref(), &req)
+                })
+                .unwrap()
+        };
+
+        let actual = run(mock_schoolbook_field_device_factory).unwrap();
+        assert_eq!(
+            RingVec::from_ring_elems(&actual).coeffs(),
+            expected.coeffs()
+        );
+        assert!(run(mock_failing_field_device_factory).is_none());
     }
 }

@@ -261,6 +261,23 @@ impl<F: Field, E> CpuBackend<F, E> {
         self.prepared()?.drop_built_ntt_slots()
     }
 
+    /// Extension seam: external compute devices (a16z/jolt#2604).
+    ///
+    /// Prepares the installed digit mat-vec device for the first
+    /// `max_elements` setup rings at `ring_d`, so commitments need not build it
+    /// while proving. Without an installed factory this does nothing.
+    pub fn prewarm_digit_mat_vec_device(
+        &self,
+        ring_d: usize,
+        max_elements: usize,
+    ) -> Result<(), AkitaError>
+    where
+        F: CanonicalEncoding,
+    {
+        self.prepared()?
+            .prewarm_digit_mat_vec_device(ring_d, max_elements)
+    }
+
     /// Largest ring-switch operation extent retained as an NTT cache.
     pub const fn max_cached_ring_switch_elements(&self) -> usize {
         self.max_cached_ring_switch_elements

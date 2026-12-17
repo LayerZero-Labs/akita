@@ -5,7 +5,10 @@ use crate::commitment::{
     OneHotIndexWidth, PolynomialRepresentation, PolynomialType, ResolvedCommitSource, SignedBlocks,
     SignedValues, UnitPositionSlice,
 };
-use crate::kernels::linear::{mat_vec_mul_ntt_blocks_i8, I8CommitPolicy};
+use crate::kernels::linear::{
+    digit_mat_vec_prefix_field_device, mat_vec_mul_ntt_blocks_i8, mat_vec_mul_packed_digits_shared,
+    I8CommitPolicy, PackedDigitsMatVec, DIGIT_MAT_VEC_FIELD_DEVICE,
+};
 use crate::opaque::CommitInnerPlan;
 use crate::opaque::{commit_onehot_sources, OneHotSource};
 use crate::sources::block_digits::{
@@ -399,6 +402,61 @@ impl<F: Field, E> CpuBackend<F, E> {
             let policy = I8CommitPolicy::Recursive {
                 raw: !digits.bounds().fits_balanced_log_basis(log_basis_inner),
             };
+            if let Some(&factory) = DIGIT_MAT_VEC_FIELD_DEVICE.get() {
+                if signed_digit_kernel == SignedDigitKernel::I8
+                    && matches!(policy, I8CommitPolicy::Recursive { raw: false })
+                {
+                    let live_columns: usize = block_ranges
+                        .iter()
+                        .map(|block| block.len().min(row_width))
+                        .sum();
+                    // At D = 64 a prewarmed device also takes commitments from
+                    // 2^13 columns, but one is built while proving only from 2^17.
+                    let (min_columns, allow_build) = if D == 64 {
+                        (1 << 13, live_columns >= 1 << 17)
+                    } else {
+                        (1 << 17, true)
+                    };
+                    let rows = prepared.with_shared_ntt::<D, _>(
+                        NttCacheKey::from_matrix_shape(
+                            D,
+                            n_rows,
+                            row_width,
+                            NttTransformDomain::Negacyclic,
+                        )?,
+                        |ntt| {
+                            let req = PackedDigitsMatVec {
+                                num_rows: n_rows,
+                                num_cols: row_width,
+                                source: &source,
+                                blocks: &block_ranges,
+                                shape,
+                                min_columns,
+                            };
+                            mat_vec_mul_packed_digits_shared::<F, D>(ntt, &req, || {
+                                let elements = n_rows * row_width;
+                                let build = || {
+                                    digit_mat_vec_prefix_field_device::<F, D>(
+                                        &prepared.expanded,
+                                        elements,
+                                        factory,
+                                    )
+                                };
+                                prepared.digit_mat_vec_device(
+                                    D,
+                                    elements,
+                                    (allow_build
+                                        && elements * D <= MAX_IN_PROOF_DEVICE_COEFFICIENTS)
+                                        .then_some(&build),
+                                )
+                            })
+                        },
+                    )?;
+                    if let Some(rows) = rows {
+                        return Ok(rows);
+                    }
+                }
+            }
             self.commit_rows(
                 prepared,
                 n_rows,
@@ -429,6 +487,10 @@ impl<F: Field, E> CpuBackend<F, E> {
         }
     }
 }
+
+/// Largest setup prefix, in coefficients, for which a recursive commitment
+/// builds a digit mat-vec device while proving; larger ones must be prewarmed.
+const MAX_IN_PROOF_DEVICE_COEFFICIENTS: usize = 1 << 22;
 
 fn dense_i8_exact_ifma52_preferred<F: Field + CanonicalEncoding, const D: usize>(
     row_width: usize,

@@ -46,6 +46,10 @@ pub use sources::{DensePoly, OneHotIndex, OneHotPoly, OneHotSource};
 #[doc(hidden)]
 #[allow(missing_docs)]
 pub mod custom_source {
+    pub use crate::arithmetic::coefficient_packing::{
+        CoefficientPackingDevice, CoefficientPackingShape, DensePackingInput,
+        PackedDigitsPackingInput, COEFFICIENT_PACKING_DEVICE,
+    };
     pub use crate::arithmetic::{ComputeBackendSetup, CpuPreparedSetup};
     pub use crate::commitment::{
         cpu_external_inner_commitment_capability, cpu_external_inner_prepared_setup,
@@ -55,6 +59,10 @@ pub mod custom_source {
         PolynomialTypeSelection, PreparedExternalInnerCommitment, SignedBlockDecoder, SignedBlocks,
     };
     pub use crate::device_buffers::set_device_shared_buffers;
+    pub use crate::kernels::linear::{
+        DigitMatVecDevice, DigitMatVecFieldDeviceFactory, DigitMatVecFieldMatrix,
+        PackedZeroCopyInput, DIGIT_MAT_VEC_FIELD_DEVICE,
+    };
     pub use crate::opaque::{
         aggregate_decompose_fold_witnesses, CommitInnerPlan, CpuFoldResponses,
         DecomposeFoldBatchPlan, DecomposeFoldPlan, DecomposeFoldWitness, OpeningBatchKernel,
@@ -67,7 +75,9 @@ pub mod custom_source {
     pub use crate::sources::poly::{
         RootOpeningSource, RootPolyMeta, RootPolyShape, SourceCoefficients,
     };
-    pub use crate::sources::poly_helpers::fill_rotated_challenge;
+    pub use crate::sources::poly_helpers::{
+        fill_rotated_challenge, DecomposeFoldDevice, DenseDecomposeFoldInput, DECOMPOSE_FOLD_DEVICE,
+    };
     pub use crate::sources::signed_blocks::SignedBlockPoly;
     pub use akita_types::PageAlignedBuffer;
 }
@@ -95,7 +105,6 @@ pub mod benchmark_support {
 /// Extension seam: external compute devices (a16z/jolt#2604).
 ///
 /// `values` as a [`Prime128Offset6A23801F`] slice when `T` is that type.
-#[expect(dead_code, reason = "used by the device hook groups")]
 pub(crate) fn as_fp128_slice<T: 'static>(values: &[T]) -> Option<&[Prime128Offset6A23801F]> {
     if TypeId::of::<T>() != TypeId::of::<Prime128Offset6A23801F>() {
         return None;
@@ -113,7 +122,6 @@ pub(crate) fn as_fp128_slice<T: 'static>(values: &[T]) -> Option<&[Prime128Offse
 ///
 /// `values` as a `Vec<F>`. Panics unless `F` is [`Prime128Offset6A23801F`];
 /// callers reach it only after [`as_fp128_slice`] accepted their field.
-#[expect(dead_code, reason = "used by the device hook groups")]
 pub(crate) fn cast_fp128_vec<F: Field + 'static>(values: Vec<Prime128Offset6A23801F>) -> Vec<F> {
     assert_eq!(TypeId::of::<F>(), TypeId::of::<Prime128Offset6A23801F>());
     let mut values = ManuallyDrop::new(values);

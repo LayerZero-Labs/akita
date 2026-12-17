@@ -207,7 +207,6 @@ impl<F: Field> DensePoly<F> {
 }
 
 impl<F: Field + CanonicalEncoding> DensePoly<F> {
-    #[expect(dead_code, reason = "used by the device hook groups")]
     pub(super) fn device_cache(&self) -> &OnceLock<Box<dyn Any + Send + Sync>> {
         &self.device_cache
     }

@@ -559,3 +559,185 @@ fn backend_rejects_foreign_and_expired_sessions_independently() {
     drop(second_scope);
     assert!(OpaqueStage2Kernel::<F, F>::stage2_input_claim(&backend, &independent).is_err());
 }
+
+#[test]
+fn coefficient_packing_device_matches_cpu_and_falls_back() {
+    use crate::arithmetic::coefficient_packing::{
+        CoefficientPackingDevice, CoefficientPackingShape, DensePackingInput,
+        PackedDigitsPackingInput,
+    };
+    use crate::arithmetic::coefficient_packing_fold::coefficient_packing_partials;
+    use crate::opaque::{
+        DensePoly, SubringCoefficientPackingBatchKernel, SubringCoefficientPackingPlan,
+    };
+    use crate::sources::dense::dense_coefficient_packing_partials_with_device;
+    use akita_error::AkitaError;
+    use akita_params::{BasisMode, SubringCoefficientPackingGeometry};
+    use akita_types::{PreparedSubringCoefficientPackingPoint, SubringCoefficientPackingTables};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// Packs through the flat reference kernel.
+    #[derive(Debug)]
+    struct FlatReferenceDevice {
+        accept: bool,
+        calls: AtomicUsize,
+    }
+
+    impl FlatReferenceDevice {
+        fn partials(
+            &self,
+            shape: &CoefficientPackingShape<'_>,
+            coefficient: impl Fn(usize) -> F,
+        ) -> Option<Result<Vec<F>, AkitaError>> {
+            self.calls.fetch_add(1, Ordering::Relaxed);
+            if !self.accept {
+                return None;
+            }
+            let geometry = SubringCoefficientPackingGeometry::try_new(
+                1,
+                shape.ring_d,
+                shape.subring_dimension,
+            )
+            .unwrap();
+            let flat = (0..shape.num_live_positions * shape.ring_d)
+                .map(|index| {
+                    if index < shape.live_coeff_len {
+                        coefficient(index)
+                    } else {
+                        F::zero()
+                    }
+                })
+                .collect::<Vec<_>>();
+            Some(coefficient_packing_partials::<F, F>(
+                geometry,
+                shape.num_live_positions,
+                shape.positions_per_block,
+                &flat,
+                shape.position_weights,
+                shape.packing_weights,
+            ))
+        }
+    }
+
+    impl CoefficientPackingDevice for FlatReferenceDevice {
+        unsafe fn dense_fp128_partials(
+            &self,
+            input: &DensePackingInput<'_>,
+        ) -> Option<Result<Vec<F>, AkitaError>> {
+            self.partials(&input.shape, |index| input.coeffs[index])
+        }
+
+        fn packed_digits_fp128_partials(
+            &self,
+            input: &PackedDigitsPackingInput<'_>,
+        ) -> Option<Result<Vec<F>, AkitaError>> {
+            let storage = input.page_aligned.as_slice();
+            let bits = usize::from(input.bit_width);
+            self.partials(&input.shape, |index| {
+                let bit = index * bits;
+                let byte = |offset: usize| u16::from(storage[bit / 8 + offset]);
+                let field = ((byte(0) | (byte(1) << 8)) >> (bit % 8)) as u8;
+                F::from_i64(i64::from(((field << (8 - bits)) as i8) >> (8 - bits)))
+            })
+        }
+    }
+
+    const D: usize = 128;
+    let geometry = SubringCoefficientPackingGeometry::try_new(1, D, 64).unwrap();
+    let public_point = (0..10)
+        .map(|index| F::from_u64(index * 7919 + 3))
+        .collect::<Vec<_>>();
+    let tables = |positions: usize, num_vars: usize| {
+        PreparedSubringCoefficientPackingPoint::new(
+            geometry,
+            BasisMode::Lagrange,
+            positions,
+            4,
+            num_vars,
+            &public_point[..num_vars],
+        )
+        .and_then(SubringCoefficientPackingTables::new)
+        .unwrap()
+    };
+    let backend = CpuBackend::<F, F>::for_arithmetic_tests();
+
+    let source = (0..8 * D)
+        .map(|index| F::from_u64((index * index * 7919) as u64) - F::from_u64(1 << 40))
+        .collect::<Vec<_>>();
+    let polys = [
+        DensePoly::from_field_evals(10, source.clone()).unwrap(),
+        DensePoly::from_field_prefix(10, source[..3 * D + 5].to_vec()).unwrap(),
+    ];
+    let poly_refs = polys.iter().collect::<Vec<_>>();
+    let dense_batch = || <DensePoly<F> as RootOpeningSource<F, D>>::opening_batch(&poly_refs);
+    let dense_tables = tables(8, 10);
+
+    // Page-aligned digits are offered to the device, ordinary storage is not.
+    let digits = (0..6 * D)
+        .map(|index| ((index * 5 + index / D) % 15) as i8 - 7)
+        .collect::<Vec<_>>();
+    let witnesses = [(true, 6 * D), (false, 6 * D), (true, 5 * D + 60)].map(
+        |(page_aligned, live_coeff_len)| {
+            let packed = PackedSignedDigits::from_i8_digits_auto(digits.clone());
+            RecursiveWitnessFlat {
+                digits: if page_aligned {
+                    packed.to_page_aligned()
+                } else {
+                    packed
+                },
+                live_coeff_len,
+                committed_coeff_len: None,
+                commitment_ring_dim: None,
+            }
+            .align_for_commitment_ring_dim(D)
+            .unwrap()
+        },
+    );
+    let witness_refs = witnesses.iter().collect::<Vec<_>>();
+    let witness_tables = tables(6, witnesses[0].view::<F, D>().unwrap().num_vars());
+
+    for accept in [true, false] {
+        let device = FlatReferenceDevice {
+            accept,
+            calls: AtomicUsize::new(0),
+        };
+        assert_eq!(
+            dense_coefficient_packing_partials_with_device::<F, F, D>(
+                &device,
+                dense_batch().unwrap(),
+                &dense_tables,
+            )
+            .unwrap(),
+            backend
+                .coefficient_packing_partials_batch(
+                    None,
+                    dense_batch().unwrap(),
+                    SubringCoefficientPackingPlan {
+                        tables: &dense_tables,
+                    },
+                )
+                .unwrap()
+        );
+        assert_eq!(
+            coefficient_packing::suffix_witness_coefficient_packing_partials_with_device::<
+                F,
+                F,
+                D,
+            >(&device, &witness_refs, &witness_tables)
+            .unwrap(),
+            backend
+                .coefficient_packing_partials_batch(
+                    None,
+                    <RecursiveWitnessFlat as RootOpeningSource<F, D>>::opening_batch(
+                        &witness_refs,
+                    )
+                    .unwrap(),
+                    SubringCoefficientPackingPlan {
+                        tables: &witness_tables,
+                    },
+                )
+                .unwrap()
+        );
+        assert_eq!(device.calls.load(Ordering::Relaxed), 4);
+    }
+}

@@ -282,6 +282,17 @@ impl PackedSignedDigits {
         }
     }
 
+    /// The same digits in page-aligned storage, as device-shared buffers hold them.
+    #[cfg(test)]
+    pub(crate) fn to_page_aligned(&self) -> Self {
+        Self {
+            storage: PackedStorage::PageAligned(Arc::new(
+                PageAlignedBuffer::from_slice(&self.storage).expect("page-aligned test storage"),
+            )),
+            ..self.clone()
+        }
+    }
+
     pub(crate) fn zero_padded(&self, len: usize) -> Result<PackedSignedDigitView<'_>, AkitaError> {
         if len < self.len {
             return Err(AkitaError::InvalidSize {
@@ -608,12 +619,26 @@ impl<'a> PackedSignedDigitView<'a> {
     ///
     /// The pages holding the whole stored payload, which starts at their first
     /// byte, when it was allocated as a [`PageAlignedBuffer`].
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "used by the device hook groups")
-    )]
     pub(crate) fn page_aligned(self) -> Option<&'a PageAlignedBuffer<u8>> {
         self.page_aligned
+    }
+
+    /// Encoded storage the view reads; digit `i` of the view is stored digit
+    /// `start() + i` while that is below `stored_len()`, and zero after.
+    pub(crate) fn storage(self) -> &'a [u8] {
+        self.storage
+    }
+
+    pub(crate) fn start(self) -> usize {
+        self.start
+    }
+
+    pub(crate) fn stored_len(self) -> usize {
+        self.stored_len
+    }
+
+    pub(crate) fn bit_width(self) -> u8 {
+        self.bit_width
     }
 
     #[cfg(test)]
