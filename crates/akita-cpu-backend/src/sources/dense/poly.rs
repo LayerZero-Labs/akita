@@ -10,10 +10,13 @@ use jolt_field::solinas::parallel::*;
 use jolt_field::{CanonicalEncoding, Field};
 use std::any::Any;
 use std::borrow::Cow;
-use std::mem::size_of;
+use std::cmp::Ordering;
+use std::mem::{size_of, MaybeUninit};
 use std::sync::{Arc, OnceLock};
 
 const MAX_DENSE_DIGIT_CACHE_BYTES: usize = 512 * 1024 * 1024;
+#[cfg(feature = "parallel")]
+const SIGNED_DIFF_PAR_CHUNK: usize = 1 << 15;
 
 fn nonzero_prefix_len<F: Field>(values: &[F]) -> usize {
     // Dense inputs usually end in a nonzero coefficient. Avoid launching a
@@ -68,6 +71,9 @@ pub struct DensePoly<F: Field> {
     /// [`RingVec`]; see [`MIN_FLAT_COEFF_LEN`] for the physical padding).
     coeffs: DenseCoefficients<F>,
     nonzero_coeff_len: usize,
+    /// Exact `(negative, positive)` magnitude maxima of the signed integers
+    /// the coefficients encode, when the constructor recorded them.
+    signed_reach: Option<(u128, u128)>,
     digit_cache: OnceLock<DenseDigitCache>,
 }
 
@@ -89,6 +95,7 @@ impl<F: Field + Clone> Clone for DensePoly<F> {
             device_cache: OnceLock::new(),
             coeffs: self.coeffs.clone(),
             nonzero_coeff_len: self.nonzero_coeff_len,
+            signed_reach: self.signed_reach,
             digit_cache: OnceLock::new(),
         }
     }
@@ -143,6 +150,10 @@ impl<F: Field> DensePoly<F> {
 
     pub(crate) const fn nonzero_coeff_len(&self) -> usize {
         self.nonzero_coeff_len
+    }
+
+    pub(crate) const fn signed_reach(&self) -> Option<(u128, u128)> {
+        self.signed_reach
     }
 
     pub(crate) fn nonzero_ring_coeffs<const D: usize>(
@@ -223,6 +234,7 @@ impl<F: Field + CanonicalEncoding> DensePoly<F> {
             device_cache: OnceLock::new(),
             coeffs: DenseCoefficients::SetupPrefix { setup, len },
             nonzero_coeff_len: len,
+            signed_reach: None,
             digit_cache: OnceLock::new(),
         })
     }
@@ -268,6 +280,7 @@ impl<F: Field + CanonicalEncoding> DensePoly<F> {
             device_cache: OnceLock::new(),
             coeffs: DenseCoefficients::Owned(RingVec::from_coeffs(coeffs)),
             nonzero_coeff_len,
+            signed_reach: None,
             digit_cache: OnceLock::new(),
         })
     }
@@ -301,6 +314,100 @@ impl<F: Field + CanonicalEncoding> DensePoly<F> {
             device_cache: OnceLock::new(),
             coeffs: DenseCoefficients::Owned(RingVec::from_coeffs(values)),
             nonzero_coeff_len,
+            signed_reach: None,
+            digit_cache: OnceLock::new(),
+        })
+    }
+
+    /// Extension seam: external compute devices (a16z/jolt#2604).
+    ///
+    /// Store a prefix of a `2^num_vars` evaluation table whose entry `i` is
+    /// `a - b` for `(a, b) = diff(i)`, with an implicit zero suffix, as
+    /// [`Self::from_field_prefix`] stores the same values. The one parallel
+    /// pass that fills the table also records the largest negative and
+    /// positive differences, so commitment admission skips its reach scan
+    /// when the centered split keeps both signs apart.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the domain overflows `usize` or `prefix_len`
+    /// exceeds it.
+    pub fn from_signed_u64_diffs(
+        num_vars: usize,
+        prefix_len: usize,
+        diff: impl Fn(usize) -> (u64, u64) + Send + Sync,
+    ) -> Result<Self, AkitaError> {
+        let domain_len = checked::pow2(num_vars)
+            .ok_or_else(|| AkitaError::InvalidInput(format!("2^{num_vars} does not fit usize")))?;
+        if prefix_len > domain_len {
+            return Err(AkitaError::InvalidSize {
+                expected: domain_len,
+                actual: prefix_len,
+            });
+        }
+        let capacity = checked::align_up(prefix_len, MIN_FLAT_COEFF_LEN)
+            .ok_or_else(|| AkitaError::InvalidInput("dense prefix alignment overflow".into()))?;
+        let mut values = Vec::<F>::with_capacity(capacity);
+        let spare = &mut values.spare_capacity_mut()[..prefix_len];
+        // Returns the chunk's negative and positive maxima and nonzero prefix end.
+        let fill = |start: usize, chunk: &mut [MaybeUninit<F>]| {
+            let (mut negative, mut positive, mut nonzero_end) = (0u64, 0u64, 0usize);
+            for (index, slot) in (start..).zip(chunk) {
+                let (a, b) = diff(index);
+                let value = match a.cmp(&b) {
+                    Ordering::Equal => F::zero(),
+                    Ordering::Greater => {
+                        positive = positive.max(a - b);
+                        F::from_u64(a - b)
+                    }
+                    Ordering::Less => {
+                        negative = negative.max(b - a);
+                        -F::from_u64(b - a)
+                    }
+                };
+                if value != F::zero() {
+                    nonzero_end = index + 1;
+                }
+                slot.write(value);
+            }
+            (negative, positive, nonzero_end)
+        };
+        #[cfg(feature = "parallel")]
+        let (negative, positive, nonzero_coeff_len) = spare
+            .par_chunks_mut(SIGNED_DIFF_PAR_CHUNK)
+            .enumerate()
+            .map(|(chunk, slots)| fill(chunk * SIGNED_DIFF_PAR_CHUNK, slots))
+            .reduce(
+                || (0, 0, 0),
+                |left, right| {
+                    (
+                        left.0.max(right.0),
+                        left.1.max(right.1),
+                        left.2.max(right.2),
+                    )
+                },
+            );
+        #[cfg(not(feature = "parallel"))]
+        let (negative, positive, nonzero_coeff_len) = fill(0, spare);
+        // SAFETY: `fill` wrote all `prefix_len` slots of `spare`, the start of
+        // the spare capacity.
+        unsafe { values.set_len(prefix_len) };
+
+        let physical_len = checked::align_up(nonzero_coeff_len, MIN_FLAT_COEFF_LEN)
+            .ok_or_else(|| AkitaError::InvalidInput("dense prefix alignment overflow".into()))?;
+        values.truncate(nonzero_coeff_len);
+        values.resize(physical_len, F::zero());
+        // `physical_len <= capacity`, so the resize never reallocates; shrink
+        // only when the slack exceeds one alignment unit.
+        if physical_len == 0 || values.capacity() - physical_len > MIN_FLAT_COEFF_LEN {
+            values.shrink_to_fit();
+        }
+        Ok(Self {
+            num_vars,
+            device_cache: OnceLock::new(),
+            coeffs: DenseCoefficients::Owned(RingVec::from_coeffs(values)),
+            nonzero_coeff_len,
+            signed_reach: Some((u128::from(negative), u128::from(positive))),
             digit_cache: OnceLock::new(),
         })
     }
@@ -339,6 +446,7 @@ impl<F: Field + CanonicalEncoding> DensePoly<F> {
             device_cache: OnceLock::new(),
             coeffs: DenseCoefficients::Owned(RingVec::from_coeffs(flat)),
             nonzero_coeff_len,
+            signed_reach: None,
             digit_cache: OnceLock::new(),
         })
     }

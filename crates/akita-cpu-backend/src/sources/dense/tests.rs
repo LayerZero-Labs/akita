@@ -733,3 +733,46 @@ fn compact_dense_source_validates_extent_and_exports_zero_extension() {
     }
     assert!(DensePoly::<F>::from_field_prefix(usize::BITS as usize, vec![]).is_err());
 }
+
+#[test]
+fn signed_u64_diffs_store_field_prefix_values_and_their_reach() {
+    use jolt_field::{Field, One, Prime32Offset99};
+
+    fn check<G: Field + CanonicalEncoding>(num_vars: usize, pairs: &[(u64, u64)]) {
+        let modulus = (-G::one()).to_u128_checked().unwrap() + 1;
+        let values = pairs
+            .iter()
+            .map(|&(a, b)| G::from_i128(i128::from(a) - i128::from(b)))
+            .collect();
+        let expected = DensePoly::<G>::from_field_prefix(num_vars, values).unwrap();
+        let poly =
+            DensePoly::<G>::from_signed_u64_diffs(num_vars, pairs.len(), |i| pairs[i]).unwrap();
+        assert_eq!(poly, expected);
+        assert_eq!(poly.nonzero_coeff_len(), expected.nonzero_coeff_len());
+        assert_eq!(poly.field_coeffs().len(), expected.field_coeffs().len());
+        for threshold in [0, 100, modulus / 2] {
+            assert_eq!(
+                poly.committed_centered_reach(modulus, threshold).unwrap(),
+                expected
+                    .committed_centered_reach(modulus, threshold)
+                    .unwrap(),
+            );
+        }
+    }
+
+    assert!(DensePoly::<F>::from_signed_u64_diffs(4, 17, |_| (0, 0)).is_err());
+    let mixed = (0..5000u64)
+        .map(|i| match i {
+            0 => (u64::MAX, 0),
+            1 => (0, u64::MAX),
+            4095 => (12_345, 99_999),
+            4096.. => (7, 7),
+            _ => (i.wrapping_mul(1_000_003), i.wrapping_mul(97)),
+        })
+        .collect::<Vec<_>>();
+    for (num_vars, pairs) in [(10, vec![]), (10, vec![(3, 3); 500]), (14, mixed)] {
+        check::<F>(num_vars, &pairs);
+    }
+    let small = (-Prime32Offset99::one()).to_u128_checked().unwrap() as u64 + 1;
+    check::<Prime32Offset99>(6, &[(u64::MAX, 0), (0, u64::MAX), (small, 0), (0, 0)]);
+}
