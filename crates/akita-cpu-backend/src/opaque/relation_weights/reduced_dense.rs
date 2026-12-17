@@ -298,7 +298,10 @@ where
     let setup_sources = compilation.setup_sources.as_ref().ok_or_else(|| {
         AkitaError::Internal("reduced relation requires direct setup rows".into())
     })?;
-    let mut dense = vec![E::zero(); compilation.physical_field_len];
+    // Not `vec![E::zero(); len]`: that writes every zero on one thread.
+    let mut dense: Vec<E> = cfg_into_iter!(0..compilation.physical_field_len)
+        .map(|_| E::zero())
+        .collect();
 
     for group_plan in &compilation.plan.groups {
         let group_index = group_plan.group_index;

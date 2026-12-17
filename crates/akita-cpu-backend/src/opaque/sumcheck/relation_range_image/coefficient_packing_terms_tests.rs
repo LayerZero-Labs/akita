@@ -388,8 +388,7 @@ fn prover_adapter_preserves_shared_stage2_semantics() {
     let fixture = fixture();
     let packing_semantics = prepare_batch(&fixture);
     let semantics = &packing_semantics.groups()[0];
-    let prepared =
-        prepare_coefficient_packing_linear_terms(semantics.clone(), &fixture.tables).unwrap();
+    let prepared = prepare_coefficient_packing_linear_terms(semantics, &fixture.tables).unwrap();
     assert_eq!(semantics.group_index(), 0);
     assert_eq!(semantics.geometry(), fixture.tables.point().geometry());
     assert_eq!(prepared.source_count(), 2);
@@ -402,7 +401,7 @@ fn response_norm_sparse_terms_merge_with_coefficient_packing_support() {
     let batch = prepare_batch(&fixture);
     let semantics = &batch.groups()[0];
     let mut prepared =
-        prepare_coefficient_packing_linear_terms(semantics.clone(), &fixture.tables).unwrap();
+        prepare_coefficient_packing_linear_terms(semantics, &fixture.tables).unwrap();
     let live_lane_count = prepared.live_lane_count;
     let coeff_count = prepared.coeff_count;
     let witness_digits = (0..live_lane_count * coeff_count)
@@ -463,7 +462,7 @@ fn prover_adapter_folds_to_shared_stage2_point_evaluation() {
         let batch = prepare_batch(&fixture);
         let semantics = &batch.groups()[0];
         let mut prepared =
-            prepare_coefficient_packing_linear_terms(semantics.clone(), &fixture.tables).unwrap();
+            prepare_coefficient_packing_linear_terms(semantics, &fixture.tables).unwrap();
         let padded_len = semantics.physical_field_len().next_power_of_two();
         let point = (0..padded_len.trailing_zeros())
             .map(|index| E::from_u64(101 + u64::from(index)))
@@ -505,12 +504,12 @@ fn duplicate_packing_group_support_is_rejected() {
     let first_batch = prepare_batch(&first);
     let second_batch = prepare_batch(&second);
     let mut combined = prepare_coefficient_packing_linear_terms(
-        first_batch.into_groups().into_iter().next().unwrap(),
+        &first_batch.into_groups().into_iter().next().unwrap(),
         &first.tables,
     )
     .unwrap();
     let duplicate = prepare_coefficient_packing_linear_terms(
-        second_batch.into_groups().into_iter().next().unwrap(),
+        &second_batch.into_groups().into_iter().next().unwrap(),
         &second.tables,
     )
     .unwrap();
@@ -534,7 +533,7 @@ fn stage2_terms_reject_tables_built_for_another_point() {
         .next()
         .unwrap();
     assert!(matches!(
-        prepare_coefficient_packing_linear_terms(group, &second.tables),
+        prepare_coefficient_packing_linear_terms(&group, &second.tables),
         Err(AkitaError::Internal(_))
     ));
 }
@@ -792,8 +791,7 @@ fn recursive_packing_phases_share_one_relation_authority() {
     .unwrap();
 
     let semantics = &packing_semantics.groups()[0];
-    let prepared =
-        prepare_coefficient_packing_linear_terms(semantics.clone(), &fixture.tables).unwrap();
+    let prepared = prepare_coefficient_packing_linear_terms(semantics, &fixture.tables).unwrap();
     assert_eq!(prepared.materialize_dense(), materialize_shared(semantics),);
 }
 

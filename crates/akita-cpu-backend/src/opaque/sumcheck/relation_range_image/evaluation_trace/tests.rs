@@ -299,7 +299,7 @@ where
     let prepared_points = vec![prepared_point];
     let claim_coefficients = vec![E::from_u64(41), E::from_u64(43)];
     let semantic_trace = build_evaluation_trace_weights(
-        crate::opaque::EvaluationTraceDescription::try_new::<F>(
+        &crate::opaque::EvaluationTraceDescription::try_new::<F>(
             plan.digit_witness_domain(),
             plan.relation_address_geometry()
                 .relation_coefficient_block_len(),

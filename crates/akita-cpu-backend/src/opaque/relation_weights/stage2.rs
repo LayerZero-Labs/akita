@@ -38,17 +38,55 @@ impl<E: Field + Ring> CompiledStage2Weights<E> {
             ));
         }
         let families = norm.plan.virtualization_families(norm.batching)?;
-        let factorized = match &mut self.ordinary {
+        let factorized = match &self.ordinary {
             RelationWeightDescription::QuotientFactored(weights) => factor_response_norm_weights(
                 norm.point,
                 &families,
                 plan.witness_len(),
                 weights.common_alpha_factor().len(),
             )?,
-            RelationWeightDescription::ReducedEvaluations { .. } => None,
+            RelationWeightDescription::ReducedEvaluations { .. } => {
+                reduced_response_norm_coeff_count(norm.point.len(), &families, plan.witness_len())
+                    .map(|coeff_count| {
+                        factor_response_norm_weights(
+                            norm.point,
+                            &families,
+                            plan.witness_len(),
+                            coeff_count,
+                        )
+                    })
+                    .transpose()?
+                    .flatten()
+            }
         };
         if let Some(factors) = factorized {
-            self.response_norm = Some(factors);
+            match &mut self.ordinary {
+                RelationWeightDescription::QuotientFactored(_) => {
+                    self.response_norm = Some(factors);
+                }
+                RelationWeightDescription::ReducedEvaluations { evaluations, .. } => {
+                    let coeff_count = factors.coefficient_weights.len();
+                    let destination =
+                        evaluations.get_mut(..plan.witness_len()).ok_or_else(|| {
+                            AkitaError::Internal(
+                                "response norm weights exceed the reduced relation destination"
+                                    .into(),
+                            )
+                        })?;
+                    cfg_chunks_mut!(destination, coeff_count)
+                        .zip(cfg_iter!(factors.lane_weights))
+                        .for_each(|(lane_destination, &lane_weight)| {
+                            if !lane_weight.is_zero() {
+                                for (destination, &coefficient_weight) in lane_destination
+                                    .iter_mut()
+                                    .zip(&factors.coefficient_weights)
+                                {
+                                    *destination += lane_weight * coefficient_weight;
+                                }
+                            }
+                        });
+                }
+            }
         } else {
             let equality = OffsetEqWindow::new(norm.point)?;
             let response_norm =
@@ -87,6 +125,32 @@ impl<E: Field + Ring> CompiledStage2Weights<E> {
         }
         Ok(())
     }
+}
+
+fn reduced_response_norm_coeff_count<E: Field>(
+    point_len: usize,
+    families: &[EqPairTensorFamily<E>],
+    output_len: usize,
+) -> Option<usize> {
+    if families.is_empty() || output_len == 0 || point_len == 0 {
+        return None;
+    }
+    let mut mask = output_len;
+    let mut min_ring_len = usize::MAX;
+    for family in families {
+        let [ring_axis, _, row_axis] = family.axes.as_slice() else {
+            return None;
+        };
+        if ring_axis.len == 0 {
+            return None;
+        }
+        min_ring_len = min_ring_len.min(ring_axis.len);
+        mask |= ring_axis.len | family.left_offset | family.right_offset | row_axis.left_stride;
+    }
+    let pow2_align = 1usize << mask.trailing_zeros();
+    let cap = (1usize << point_len.min(8)).min(min_ring_len);
+    let coeff_count = pow2_align.min(cap);
+    (coeff_count >= 2 && coeff_count.is_power_of_two()).then_some(coeff_count)
 }
 
 /// Factor the response-norm equality table when its Stage-2 coefficient blocks
@@ -535,5 +599,38 @@ mod tests {
             compiled.add_response_norm_weights(vec![extension(2); 3]),
             Err(AkitaError::Internal(_))
         ));
+    }
+
+    #[test]
+    fn reduced_response_norm_coeff_count_enforces_alignment_and_caps() {
+        let mk = |ring_len, left_offset, right_offset, row_left_stride| {
+            response_norm_family(
+                left_offset,
+                right_offset,
+                2,
+                row_left_stride,
+                ring_len,
+                vec![extension(1), extension(2)],
+                ring_len,
+            )
+        };
+        let aligned = mk(64, 128, 64, 128);
+        let mut zero_ring = aligned.clone();
+        zero_ring.axes[0].len = 0;
+        let mut short_axes = aligned.clone();
+        short_axes.axes.pop();
+        for (pt, fams, out, want) in [
+            (10, vec![], 512, None),
+            (0, vec![aligned.clone()], 512, None),
+            (10, vec![aligned.clone()], 0, None),
+            (10, vec![zero_ring], 512, None),
+            (10, vec![mk(64, 3, 64, 128)], 512, None),
+            (10, vec![short_axes], 512, None),
+            (10, vec![aligned.clone(), mk(32, 16, 64, 64)], 512, Some(16)),
+            (3, vec![aligned], 512, Some(8)),
+            (12, vec![mk(512, 1024, 512, 1024)], 4096, Some(256)),
+        ] {
+            assert_eq!(reduced_response_norm_coeff_count(pt, &fams, out), want);
+        }
     }
 }

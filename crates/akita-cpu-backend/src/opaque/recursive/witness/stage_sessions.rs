@@ -1,12 +1,14 @@
 use super::handles_and_relation::ConsumerRelationWitness;
+use crate::device_buffers::device_shared_buffers;
 use crate::opaque::relation_weights::{compile_stage2_weights, CompiledStage2Weights};
 use crate::opaque::sumcheck::{digit_range, relation_range_image};
 use crate::opaque::{CpuPreparedSetup, RelationWeightRequest, Stage2OpeningDescription};
 use akita_error::AkitaError;
 use digit_range::{DigitRangeProver, RangeDeviceFactory};
+use jolt_field::solinas::parallel::*;
 use jolt_field::{CanonicalEncoding, ExtField, Field, Ring};
 use jolt_poly::{UnivariatePoly, UnivariatePolynomial};
-use relation_range_image::PreparedProverLinearTerms;
+use relation_range_image::{prepare_coefficient_packing_linear_terms, PreparedProverLinearTerms};
 
 pub struct CpuStage2SessionHandle<E: Field> {
     binding: crate::opaque::OperationBinding,
@@ -72,46 +74,46 @@ where
         E: akita_types::FpExtEncoding<F> + ExtField<F> + jolt_field::MulBaseUnreduced<F>,
     {
         let domain = relation.relation_plan.digit_witness_domain();
-        let weights = compile_stage2_weights(&prepared.expanded, relation, &linear_terms)?;
-        let linear_terms = match linear_terms {
-            Stage2OpeningDescription::EvaluationTrace {
-                trace,
-                output_scale,
-            } => {
-                let coefficient_count = trace.relation_coefficient_block_len;
-                let weights = relation_range_image::build_evaluation_trace_weights(trace)?;
-                PreparedProverLinearTerms::from_evaluation_trace(
-                    &weights,
-                    coefficient_count,
+        let overlap = cfg!(feature = "parallel") && device_shared_buffers();
+        let build_weights = || compile_stage2_weights(&prepared.expanded, relation, &linear_terms);
+        let build_linear = || -> Result<PreparedProverLinearTerms<E>, AkitaError> {
+            match &linear_terms {
+                Stage2OpeningDescription::EvaluationTrace {
+                    trace,
                     output_scale,
-                )?
-            }
-            Stage2OpeningDescription::CoefficientPacking { semantics, tables } => {
-                let groups = semantics.into_groups();
-                if groups.len() != tables.len() {
-                    return Err(AkitaError::Internal(
-                        "stage 2 coefficient packing plan has one table set per group".into(),
-                    ));
+                } => PreparedProverLinearTerms::from_evaluation_trace(
+                    &relation_range_image::build_evaluation_trace_weights(trace)?,
+                    trace.relation_coefficient_block_len,
+                    *output_scale,
+                ),
+                Stage2OpeningDescription::CoefficientPacking { semantics, tables } => {
+                    let groups = semantics.groups();
+                    if groups.len() != tables.len() {
+                        return Err(AkitaError::Internal(
+                            "stage 2 coefficient packing plan has one table set per group".into(),
+                        ));
+                    }
+                    if overlap {
+                        let group_terms: Vec<_> = cfg_iter!(groups)
+                            .zip(cfg_iter!(tables))
+                            .map(|(group, tables)| {
+                                prepare_coefficient_packing_linear_terms(group, tables)
+                            })
+                            .collect();
+                        merge_group_terms(group_terms.into_iter())
+                    } else {
+                        merge_group_terms(groups.iter().zip(tables).map(|(group, tables)| {
+                            prepare_coefficient_packing_linear_terms(group, tables)
+                        }))
+                    }
                 }
-                let mut groups = groups.into_iter().zip(tables);
-                let (first_group, first_tables) = groups.next().ok_or_else(|| {
-                    AkitaError::Internal(
-                        "validated stage 2 coefficient packing plan has no group".into(),
-                    )
-                })?;
-                let mut prepared = relation_range_image::prepare_coefficient_packing_linear_terms(
-                    first_group,
-                    first_tables,
-                )?;
-                for (group, tables) in groups {
-                    prepared.merge(
-                        relation_range_image::prepare_coefficient_packing_linear_terms(
-                            group, tables,
-                        )?,
-                    )?;
-                }
-                prepared
             }
+        };
+        let (weights, linear_terms) = if overlap {
+            let (weights, linear_terms) = cfg_join!(build_weights, build_linear);
+            (weights?, linear_terms?)
+        } else {
+            (build_weights()?, build_linear()?)
         };
         Ok(Self {
             domain_len: domain.domain_len(),
@@ -120,6 +122,18 @@ where
             linear_terms,
         })
     }
+}
+
+fn merge_group_terms<E: Field>(
+    mut group_terms: impl Iterator<Item = Result<PreparedProverLinearTerms<E>, AkitaError>>,
+) -> Result<PreparedProverLinearTerms<E>, AkitaError> {
+    let mut prepared = group_terms.next().ok_or_else(|| {
+        AkitaError::Internal("validated stage 2 coefficient packing plan has no group".into())
+    })??;
+    for terms in group_terms {
+        prepared.merge(terms?)?;
+    }
+    Ok(prepared)
 }
 
 impl<E: Field> CpuStage1SessionHandle<E> {

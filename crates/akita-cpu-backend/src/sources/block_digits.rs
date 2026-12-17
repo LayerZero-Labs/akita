@@ -22,6 +22,11 @@ pub(crate) struct DigitShape {
 
 pub(crate) trait RingValues<F: Field, const D: usize> {
     fn coeff(&self, k: usize) -> F;
+
+    /// The coefficient as a machine integer, for sources that store integers.
+    fn small_coeff(&self, _k: usize) -> Option<i32> {
+        None
+    }
 }
 
 impl<F: Field, const D: usize> RingValues<F, D> for &[F; D] {
@@ -34,17 +39,29 @@ impl<F: Field, const D: usize> RingValues<F, D> for [i8; D] {
     fn coeff(&self, k: usize) -> F {
         F::from_i8(self[k])
     }
+
+    fn small_coeff(&self, k: usize) -> Option<i32> {
+        Some(i32::from(self[k]))
+    }
 }
 
 impl<F: Field, const D: usize> RingValues<F, D> for [i16; D] {
     fn coeff(&self, k: usize) -> F {
         F::from_i16(self[k])
     }
+
+    fn small_coeff(&self, k: usize) -> Option<i32> {
+        Some(i32::from(self[k]))
+    }
 }
 
 impl<F: Field, const D: usize> RingValues<F, D> for [i32; D] {
     fn coeff(&self, k: usize) -> F {
         F::from_i32(self[k])
+    }
+
+    fn small_coeff(&self, k: usize) -> Option<i32> {
+        Some(self[k])
     }
 }
 

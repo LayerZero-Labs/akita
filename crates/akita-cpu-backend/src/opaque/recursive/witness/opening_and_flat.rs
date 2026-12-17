@@ -13,7 +13,7 @@ use akita_error::{checked, AkitaError};
 use akita_params::WitnessLayout;
 #[cfg(test)]
 use jolt_field::solinas::parallel::*;
-use jolt_field::{CanonicalEncoding, ExtField, Field};
+use jolt_field::{CanonicalEncoding, ExtField, Field, Unreduced};
 use std::marker::PhantomData;
 
 impl<F, E> crate::opaque::consumer_kernels::CpuWitnessOpeningKernel<F, E>
@@ -414,7 +414,10 @@ where
         live_block_weights: &[F],
         position_weights: &[F],
         num_positions_per_block: usize,
-    ) -> Result<(CyclotomicRing<F, D>, Vec<CyclotomicRing<F, D>>), AkitaError> {
+    ) -> Result<(CyclotomicRing<F, D>, Vec<CyclotomicRing<F, D>>), AkitaError>
+    where
+        F: Unreduced,
+    {
         let num_live_blocks = self.num_live_blocks(num_positions_per_block)?;
         evaluate_and_fold_base::<F, _, D>(
             &PackedDigits {
@@ -675,7 +678,7 @@ where
 
 impl<F, E, const D: usize> OpeningFoldKernel<SuffixWitnessView<'_, F, D>, F, D> for CpuBackend<F, E>
 where
-    F: Field + CanonicalEncoding,
+    F: Field + CanonicalEncoding + Unreduced,
 {
     fn evaluate_and_fold(
         &self,
@@ -727,7 +730,7 @@ where
 impl<F, E, const D: usize> OpeningBatchKernel<SuffixWitnessBatchView<'_, F, D>, F, D>
     for CpuBackend<F, E>
 where
-    F: Field + CanonicalEncoding,
+    F: Field + CanonicalEncoding + Unreduced,
 {
     fn evaluate_and_fold_batch(
         &self,
