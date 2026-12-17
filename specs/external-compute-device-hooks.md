@@ -41,7 +41,7 @@ Every seam carries the doc marker
 | `CpuBackend::offer_range_device` | `sumcheck::digit_range` | Stage 1 basis-8 direct range leaves |
 | `CpuBackend::offer_prefix_device` | `sumcheck::relation_range_image` | Stage 2 compact prefix and lane rounds |
 | `STAGE3_SETUP_DEVICE` | `sumcheck::stage3` | Stage 3 setup-matrix contractions |
-| `RECURSIVE_FOLD_SCOPE`, `RecursiveFold` | `akita-prover` | Host wrapper around each recursive fold of `batched_prove_embedded` |
+| `RECURSIVE_FOLD_SCOPE` | `akita-prover` | Host wrapper around each recursive fold of `batched_prove_embedded` |
 | `CpuBackend::prewarm_shared_ntt_prefix`, `CpuBackend::adopt_shared_transforms` | `arithmetic` | Build shared-matrix transforms ahead of a proof, and carry them (with tiled commit matrices and mat-vec devices) between backends over the same public matrix |
 | `OpaqueStage2Kernel::prepare_stage2`, `OpaqueOpeningKernel::{batches_fold_probes, probe_opening_folds}` | `akita-prover` | Let a backend prepare Stage 2 while Stage 1 runs and probe a candidate's groups together |
 | `DensePoly::from_signed_u64_diffs` | `sources::dense` | Dense source from `u64` differences without a field-vector detour |

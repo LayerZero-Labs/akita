@@ -16,10 +16,10 @@ use jolt_field::{
     AdditiveGroup, CanonicalEncoding, ExtField, Fold, MulBaseUnreduced, PseudoMersenne, Ring,
     Unreduced,
 };
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard, TryLockError};
 use std::{
     any::{Any, TypeId},
-    cell::{Cell, RefCell},
     collections::{BTreeMap, HashMap},
 };
 
@@ -117,7 +117,7 @@ pub(super) type ExecutionContinuation<Cfg> = (
     ResidentSuccessor,
 );
 
-pub(super) trait Executor<Cfg: CommitmentConfig>: Send {
+pub(super) trait Executor<Cfg: CommitmentConfig>: Send + Sync {
     fn identity(&self) -> BackendInstanceIdentity;
     fn backend_type_id(&self) -> TypeId;
     fn root(
@@ -164,7 +164,22 @@ pub(super) struct TypedExecutor<
 > {
     pub(super) backend: &'a B,
     pub(super) prefixes: &'a SetupPrefixProverRegistry<Cfg::Field, B::CommitmentHandle>,
-    pub(super) session: RefCell<Option<ProofScope<'a, B>>>,
+    session: Mutex<Option<ProofScope<'a, B>>>,
+}
+
+impl<'a, Cfg: CommitmentConfig, B: ProverBackend<Cfg::Field, Cfg::ExtField>>
+    TypedExecutor<'a, Cfg, B>
+{
+    /// `None` while another call holds the session, so re-entry fails instead
+    /// of deadlocking. A fold that panics poisons the lock but leaves the
+    /// session whole, and the proof guard's `abort` must still release it.
+    pub(super) fn lock_session(&self) -> Option<MutexGuard<'_, Option<ProofScope<'a, B>>>> {
+        match self.session.try_lock() {
+            Ok(session) => Some(session),
+            Err(TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
+            Err(TryLockError::WouldBlock) => None,
+        }
+    }
 }
 
 /// Reusable instances and setup resources; selected sessions are prepared before proving.
@@ -174,7 +189,7 @@ pub struct BackendRegistry<'a, Cfg: CommitmentConfig> {
     bridges: HashMap<(TypeId, TypeId), Box<ErasedBridge<Cfg>>>,
     pub(super) public_prefixes:
         BTreeMap<SetupPrefixSlotId, &'a SetupPrefixVerifierSlot<Cfg::Field>>,
-    pub(super) active: Cell<bool>,
+    pub(super) active: AtomicBool,
 }
 
 impl<'a, Cfg> BackendRegistry<'a, Cfg>
@@ -200,7 +215,7 @@ where
             slots: Vec::new(),
             bridges: HashMap::new(),
             public_prefixes: BTreeMap::new(),
-            active: Cell::new(false),
+            active: AtomicBool::new(false),
         })
     }
     /// Register a directed edge. Distinct instances of the same type need an edge too.
@@ -222,6 +237,7 @@ where
                 &ValidatedSuccessorHandoffPlan<'_, Cfg::Field>,
             ) -> Result<B::ImportPacket, AkitaError>
             + Send
+            + Sync
             + 'static,
     ) -> Result<(), AkitaError>
     where
@@ -288,7 +304,7 @@ where
         let executor = Box::new(TypedExecutor {
             backend,
             prefixes,
-            session: RefCell::new(None),
+            session: Mutex::new(None),
         });
         self.slots.push(executor);
         Ok(id)
@@ -329,7 +345,8 @@ type ErasedBridge<Cfg> = dyn Fn(
         BackendId,
         &ValidatedSuccessorHandoffPlan<'_, <Cfg as CommitmentConfig>::Field>,
     ) -> Result<ResidentSuccessor, AkitaError>
-    + Send;
+    + Send
+    + Sync;
 
 pub(super) struct FoldHandoff<'r, 'a, 'p, Cfg: CommitmentConfig> {
     pub(super) registry: &'r BackendRegistry<'a, Cfg>,
@@ -347,7 +364,7 @@ impl<Cfg: CommitmentConfig> Drop for RegistryProofGuard<'_, '_, Cfg> {
         for slot in &self.0.slots {
             slot.abort();
         }
-        self.0.active.set(false);
+        self.0.active.store(false, Ordering::Release);
     }
 }
 

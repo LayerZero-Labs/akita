@@ -2,7 +2,7 @@ use crate::common::*;
 
 use akita_cpu_backend::{CommitOutput, CpuBackend, GroupContext};
 use akita_params::{OpeningClaimsLayout, ScheduleLookupKey};
-use akita_prover::execution::{RecursiveFold, RECURSIVE_FOLD_SCOPE};
+use akita_prover::execution::RECURSIVE_FOLD_SCOPE;
 use std::cell::{Cell, RefCell};
 
 const NUM_VARS: usize = 18;
@@ -15,15 +15,15 @@ thread_local! {
     static MOVED: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
 }
 
-fn on_helper_thread(index: usize, fold: RecursiveFold<'_>) {
+fn on_helper_thread(index: usize, fold: &mut (dyn FnMut() + Send)) {
     if !MOVE_FOLDS.with(Cell::get) {
-        return fold.run();
+        return fold();
     }
     MOVED.with(|moved| moved.borrow_mut().push(index));
     std::thread::scope(|scope| {
         std::thread::Builder::new()
             .stack_size(STACK_SIZE)
-            .spawn_scoped(scope, move || fold.run())
+            .spawn_scoped(scope, fold)
             .expect("spawn fold thread");
     });
 }

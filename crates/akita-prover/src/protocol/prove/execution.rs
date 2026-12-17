@@ -22,10 +22,11 @@ use std::sync::OnceLock;
 ///
 /// Optional host wrapper around each recursive fold of
 /// [`batched_prove_embedded`]. It receives the fold's index and the fold, and
-/// must [`run`](RecursiveFold::run) the fold before it returns; the proof
-/// fails if the wrapper drops the fold without running it. The wrapper may run
-/// the fold on another thread, for example on a smaller pool for folds whose
-/// rounds are too short to repay waking a large one. The prover touches the
+/// must call the fold before it returns: the fold does its work on the first
+/// call only, and the proof fails if the wrapper returns without calling it.
+/// The wrapper may run the fold on another thread, for example on a smaller
+/// pool for folds whose rounds are too short to repay waking a large one,
+/// provided it does not return before the fold does. The prover touches the
 /// fold's state only after the wrapper returns, so proof bytes do not change.
 /// Thread-scoped state does not follow the fold to another thread: a
 /// checked-hint session on the caller's thread
@@ -38,27 +39,7 @@ use std::sync::OnceLock;
 /// reads them. It joins that thread before a successful proof returns.
 pub static RECURSIVE_FOLD_SCOPE: OnceLock<RecursiveFoldScope> = OnceLock::new();
 
-type RecursiveFoldScope = fn(usize, RecursiveFold<'_>);
-
-/// Extension seam: external compute devices (a16z/jolt#2604).
-///
-/// One recursive fold, handed to [`RECURSIVE_FOLD_SCOPE`].
-pub struct RecursiveFold<'a>(&'a mut (dyn FnMut() + 'a));
-
-// SAFETY: the field is private, so every `RecursiveFold` wraps the fold closure
-// of `batched_prove_embedded`, which touches the closure's captures again only
-// after the scope returns. The captures are `Send` except references into the
-// registry, whose `!Sync` parts are `BackendRegistry::active`, which no fold
-// reads, and `TypedExecutor::session`, which only the thread running the fold
-// borrows while it runs. Slots and bridges are `Send`, so no captured state is
-// tied to the proving thread.
-unsafe impl Send for RecursiveFold<'_> {}
-
-impl RecursiveFold<'_> {
-    pub fn run(self) {
-        (self.0)();
-    }
-}
+type RecursiveFoldScope = fn(usize, &mut (dyn FnMut() + Send));
 
 static NEXT_PROOF: AtomicU64 = AtomicU64::new(1);
 
@@ -100,9 +81,8 @@ where
                 )
             })?;
         let session = self
-            .session
-            .try_borrow_mut()
-            .map_err(|_| AkitaError::InvalidInput("root executor re-entry".into()))?;
+            .lock_session()
+            .ok_or_else(|| AkitaError::InvalidInput("root executor re-entry".into()))?;
         let request = handoff.request;
         let state = root::prove_root::<Cfg, B>(
             request.setup,
@@ -126,9 +106,8 @@ where
     }
     fn prepare_executor(&self, request: &ProofRequest<'_, Cfg>) -> Result<(), AkitaError> {
         let mut session = self
-            .session
-            .try_borrow_mut()
-            .map_err(|_| AkitaError::InvalidInput("backend executor re-entry".into()))?;
+            .lock_session()
+            .ok_or_else(|| AkitaError::InvalidInput("backend executor re-entry".into()))?;
         let prepared = self.backend.prepare_executor(
             request.setup,
             request.schedules,
@@ -161,9 +140,8 @@ where
             }
         }
         let session = self
-            .session
-            .try_borrow_mut()
-            .map_err(|_| AkitaError::InvalidInput("backend executor re-entry".into()))?;
+            .lock_session()
+            .ok_or_else(|| AkitaError::InvalidInput("backend executor re-entry".into()))?;
         self.backend.begin_fold(
             session
                 .as_ref()
@@ -178,7 +156,7 @@ where
         plan: &ValidatedSuccessorHandoffPlan<'_, Cfg::Field>,
         packet: Box<dyn Any + Send>,
     ) -> Result<ResidentSuccessor, AkitaError> {
-        let session = self.session.try_borrow_mut().map_err(|_| {
+        let session = self.lock_session().ok_or_else(|| {
             AkitaError::InvalidInput("backend executor re-entry during import".into())
         })?;
         let packet = packet.downcast::<B::ImportPacket>().map_err(|_| {
@@ -203,7 +181,7 @@ where
         resident: ResidentSuccessor,
         index: usize,
     ) -> Result<ExecutionContinuation<Cfg>, AkitaError> {
-        let session = self.session.try_borrow_mut().map_err(|_| {
+        let session = self.lock_session().ok_or_else(|| {
             AkitaError::InvalidInput("backend executor re-entry during fold".into())
         })?;
         let (witness_handle, commitment_material) =
@@ -237,7 +215,7 @@ where
         public: FoldPublicState<Cfg::Field, Cfg::ExtField>,
         resident: ResidentSuccessor,
     ) -> Result<(), AkitaError> {
-        let session = self.session.try_borrow_mut().map_err(|_| {
+        let session = self.lock_session().ok_or_else(|| {
             AkitaError::InvalidInput("backend executor re-entry during terminal fold".into())
         })?;
         let (witness_handle, commitment_material) =
@@ -261,7 +239,7 @@ where
         )
     }
     fn finish(&self) -> Result<(), AkitaError> {
-        let mut session = self.session.try_borrow_mut().map_err(|_| {
+        let mut session = self.lock_session().ok_or_else(|| {
             AkitaError::InvalidInput("backend executor re-entry during completion".into())
         })?;
         if let Some(scope) = session.take() {
@@ -270,7 +248,7 @@ where
         Ok(())
     }
     fn abort(&self) {
-        if let Ok(mut session) = self.session.try_borrow_mut() {
+        if let Some(mut session) = self.lock_session() {
             session.take();
         }
     }
@@ -363,7 +341,7 @@ where
             "setup batch target must be a nonterminal fold".into(),
         ));
     }
-    if registry.active.replace(true) {
+    if registry.active.swap(true, Ordering::Acquire) {
         return Err(AkitaError::InvalidInput(
             "backend registry already has an active proof".into(),
         ));
@@ -456,7 +434,7 @@ where
             }
         };
         match fold_scope {
-            Some(scope) => scope(index, RecursiveFold(&mut fold)),
+            Some(scope) => scope(index, &mut fold),
             None => fold(),
         }
         (public, resident) = outcome.ok_or_else(|| {
