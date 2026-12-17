@@ -741,7 +741,7 @@ pub(crate) unsafe fn forward_ntt_centered_i16_i32_centered_packed<const D: usize
 }
 
 /// # Safety
-/// Requires NEON; `a` readable/writable for `D`, `dst_packed` writable for `D / 4` 4-lane vectors spaced by `dst_vec_stride`, `D` a power of two with `D >= 32`, and `len` a power of two with `4 <= len <= D / 2`: the stages left after the radix-4 loop go to [`forward_dif_stages`], which requires both.
+/// Requires NEON; `a` readable/writable for `D`, `dst_packed` writable for `D / 4` 4-lane vectors spaced by `dst_vec_stride`, `D` a power of two with `D >= 32`, and `len` a power of two with `4 <= len <= D / 2`: a remaining `len = 4` goes to [`forward_dif_stages`], which requires both.
 #[inline(always)]
 unsafe fn forward_dif_stages_centered_packed<const D: usize>(
     a: *mut i32,
