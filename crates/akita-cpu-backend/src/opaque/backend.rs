@@ -4,6 +4,7 @@ use crate::arithmetic::CpuPreparedSetup;
 use crate::commitment::shared_inner::InnerRowPool;
 use crate::opaque::owned_prefix::CachedSetupPrefix;
 use crate::opaque::sumcheck::digit_range::RangeDeviceFactory;
+use crate::opaque::sumcheck::relation_range_image::PrefixDeviceFactory;
 use crate::opaque::{BackendIdentity, CpuProofSessionHandle, OperationBinding};
 use akita_config::{CommitmentConfig, TrustedScheduleCatalog};
 use akita_error::AkitaError;
@@ -96,6 +97,7 @@ pub struct CpuBackend<F: Field, E> {
     // Scoped to this backend's setup seed. Only live, identical ring rows share storage.
     pub(super) setup_prefix_inner_rows: InnerRowPool<F>,
     pub(super) range_device: OnceLock<RangeDeviceFactory<E>>,
+    pub(super) prefix_device: OnceLock<PrefixDeviceFactory<E>>,
     extension: PhantomData<fn() -> E>,
 }
 
@@ -143,6 +145,7 @@ impl<F: Field, E> CpuBackend<F, E> {
             setup_prefix_cache: SetupPrefixCache::default(),
             setup_prefix_inner_rows: InnerRowPool::default(),
             range_device: OnceLock::new(),
+            prefix_device: OnceLock::new(),
             extension: PhantomData,
         })
     }
@@ -289,6 +292,14 @@ impl<F: Field, E> CpuBackend<F, E> {
         let _ = self.range_device.set(factory);
     }
 
+    /// Extension seam: external compute devices (a16z/jolt#2604).
+    ///
+    /// Serve the Stage 2 compact prefix of this backend's proofs with devices
+    /// that `factory` builds. The first offer stands.
+    pub fn offer_prefix_device(&self, factory: PrefixDeviceFactory<E>) {
+        let _ = self.prefix_device.set(factory);
+    }
+
     /// Largest ring-switch operation extent retained as an NTT cache.
     pub const fn max_cached_ring_switch_elements(&self) -> usize {
         self.max_cached_ring_switch_elements
@@ -331,6 +342,7 @@ impl<F: Field, E> CpuBackend<F, E> {
             setup_prefix_cache: SetupPrefixCache::default(),
             setup_prefix_inner_rows: InnerRowPool::default(),
             range_device: OnceLock::new(),
+            prefix_device: OnceLock::new(),
             extension: PhantomData,
         })
     }

@@ -576,6 +576,7 @@ where
             self.prepared()?,
             relation_handle,
             plan,
+            self.prefix_device.get().copied(),
         )?;
         let binding = self.next_binding(parent)?;
         let lease = binding.scope_lease().clone();

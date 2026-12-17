@@ -65,6 +65,9 @@ pub mod custom_source {
         DIGIT_MAT_VEC_FIELD_DEVICE,
     };
     pub use crate::opaque::sumcheck::digit_range::{RangeDevice, RangeDeviceFactory};
+    pub use crate::opaque::sumcheck::relation_range_image::{
+        PrefixDevice, PrefixDeviceFactory, PrefixScanOutput, PrefixSourceSegment,
+    };
     pub use crate::opaque::sumcheck::stage3::{
         Stage3ContractCoeffsInput, Stage3ContractIndicesInput, Stage3SetupDevice,
         STAGE3_SETUP_DEVICE,

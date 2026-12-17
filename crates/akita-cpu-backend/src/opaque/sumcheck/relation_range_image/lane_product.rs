@@ -51,6 +51,10 @@ impl<E: Field> LaneProduct<E> {
         linear_terms.drain_into_lane_weights(live_weights, weight_scale);
     }
 
+    pub(super) fn weights(&self) -> &[E] {
+        &self.weights
+    }
+
     /// Relation weight at the fully bound lane point.
     pub(super) fn final_weight(&self) -> Result<E, AkitaError> {
         match self.weights.as_slice() {

@@ -59,6 +59,8 @@ pub(super) struct CompactQuotientPrefix<E: Field> {
     last_round: usize,
     /// Digit class of every witness quad, in witness order.
     classes: Vec<u16>,
+    /// Serves rounds 2 onward and the materialization when present.
+    device: Option<Box<dyn PrefixDevice<E>>>,
     norm_cache: Stage2PrefixCache<E>,
     /// Whether round 2 is read from the histograms below (`b <= 8`).
     histogram_round2: bool,
@@ -545,6 +547,63 @@ fn lookup_pairs<E: Field + Unreduced, const G: usize, const SKIP_LINEAR: bool>(
     totals
 }
 
+/// The source terms [`PreparedProverLinearTerms::for_each_source_term`] visits
+/// on the live lanes, as device segments. `None` when a packing segment leaves
+/// the live lanes or its source, or an index does not fit in `u32`.
+fn build_prefix_source_segments<E: Field>(
+    linear_terms: &PreparedProverLinearTerms<E>,
+    source_blocks: &[usize],
+    live_lane_count: usize,
+) -> Option<Vec<PrefixSourceSegment<E>>> {
+    let source_lane_count = |source_index: usize| {
+        linear_terms
+            .sources
+            .get(source_index)
+            .map_or(0, |source| source.lane_count)
+    };
+    let mut segments = Vec::new();
+    match &linear_terms.lane_weights {
+        PreparedLaneWeights::Dense(_) => return None,
+        PreparedLaneWeights::Packing(packing) => {
+            for segment in packing.segments.iter().filter(|s| s.lane_count != 0) {
+                if segment.source_lane_start.checked_add(segment.lane_count)?
+                    > source_lane_count(segment.source_index)
+                    || segment.target_lane_start.checked_add(segment.lane_count)? > live_lane_count
+                {
+                    return None;
+                }
+                let source_block_start = source_blocks
+                    .get(segment.source_index)?
+                    .checked_add(segment.source_lane_start)?;
+                segments.push(PrefixSourceSegment {
+                    factor: segment.factor,
+                    target_lane_start: u32::try_from(segment.target_lane_start).ok()?,
+                    source_block_start: u32::try_from(source_block_start).ok()?,
+                    lane_count: u32::try_from(segment.lane_count).ok()?,
+                });
+            }
+        }
+        PreparedLaneWeights::Sparse(lane_terms) => {
+            for (lane, terms) in lane_terms.iter().enumerate().take(live_lane_count) {
+                for term in terms {
+                    if term.lane < source_lane_count(term.source_index) {
+                        let source_block_start = source_blocks
+                            .get(term.source_index)?
+                            .checked_add(term.lane)?;
+                        segments.push(PrefixSourceSegment {
+                            factor: term.factor,
+                            target_lane_start: u32::try_from(lane).ok()?,
+                            source_block_start: u32::try_from(source_block_start).ok()?,
+                            lane_count: 1,
+                        });
+                    }
+                }
+            }
+        }
+    }
+    Some(segments)
+}
+
 impl<E: Field + Ring + Unreduced> CompactQuotientPrefix<E> {
     /// Scan the compact witness, or return `None` when its geometry or digit
     /// range is outside the engine's domain.
@@ -560,6 +619,7 @@ impl<E: Field + Ring + Unreduced> CompactQuotientPrefix<E> {
         b: usize,
         live_lane_count: usize,
         coefficient_bits: usize,
+        prefix_device: Option<PrefixDeviceFactory<E>>,
     ) -> Result<Option<Self>, AkitaError>
     where
         E: 'static,
@@ -602,6 +662,71 @@ impl<E: Field + Ring + Unreduced> CompactQuotientPrefix<E> {
             .iter()
             .map(|source| source.lane_count)
             .sum();
+        let split_source_mass = |source_mass: &[E]| -> Vec<Vec<E>> {
+            source_blocks
+                .iter()
+                .zip(&linear_terms.sources)
+                .map(|(&block, source)| {
+                    source_mass[block * coeff_count..(block + source.lane_count) * coeff_count]
+                        .to_vec()
+                })
+                .collect()
+        };
+
+        let mut device = match prefix_device {
+            Some(factory) if b == 8 && witness.bit_width() == 3 && last_round == 5 => {
+                factory(witness.device_backing(), witness.len(), coefficient_bits)?
+            }
+            _ => None,
+        };
+        if let Some(active) = device.as_mut() {
+            let scan =
+                match build_prefix_source_segments(linear_terms, &source_blocks, live_lane_count) {
+                    Some(segments) => active.initial_scan(
+                        &lane_weights[..live_lane_count],
+                        &segments,
+                        source_block_count,
+                        eq_low,
+                        eq_high,
+                        stage1_point[2],
+                    )?,
+                    None => None,
+                };
+            if let Some(scan) = scan {
+                let source_mass_len = source_block_count
+                    .checked_mul(coeff_count)
+                    .ok_or_else(|| AkitaError::Internal("prefix source mass overflow".into()))?;
+                if scan.alpha_mass.len() != coeff_count || scan.source_mass.len() != source_mass_len
+                {
+                    return Err(AkitaError::Internal(
+                        "prefix device initial scan length mismatch".into(),
+                    ));
+                }
+                return Ok(Some(Self {
+                    b,
+                    digit_bits,
+                    last_round,
+                    classes: Vec::new(),
+                    device,
+                    norm_cache: Stage2PrefixCache::from_norm_grid(
+                        scan.norm_grid,
+                        stage1_point[0],
+                        stage1_point[1],
+                        batching_coeff,
+                    ),
+                    histogram_round2: false,
+                    even_histogram: Vec::new(),
+                    odd_histogram: Vec::new(),
+                    delta_histogram: Vec::new(),
+                    relation_moments: CoefficientRelationMoments::new(
+                        scan.alpha_mass,
+                        split_source_mass(&scan.source_mass),
+                    ),
+                    quad_fold: Vec::new(),
+                    challenges: Vec::new(),
+                }));
+            }
+        }
 
         let serves_round2 = last_round >= 2 && b <= 8;
         let radix = delta_radix(b);
@@ -684,20 +809,14 @@ impl<E: Field + Ring + Unreduced> CompactQuotientPrefix<E> {
         } else {
             (Vec::new(), Vec::new())
         };
-        let source_mass = source_blocks
-            .iter()
-            .zip(&linear_terms.sources)
-            .map(|(&block, source)| {
-                totals.source_mass[block * coeff_count..(block + source.lane_count) * coeff_count]
-                    .to_vec()
-            })
-            .collect();
+        let source_mass = split_source_mass(&totals.source_mass);
 
         Ok(Some(Self {
             b,
             digit_bits,
             last_round,
             classes,
+            device,
             norm_cache,
             histogram_round2: serves_round2,
             even_histogram,
@@ -719,6 +838,16 @@ impl<E: Field + Ring + Unreduced> CompactQuotientPrefix<E> {
         self.last_round
     }
 
+    #[inline]
+    pub(super) fn has_device(&self) -> bool {
+        self.device.is_some()
+    }
+
+    /// The device after the last prefix round, for the last bind and lane rounds.
+    pub(super) fn take_device(&mut self) -> Option<Box<dyn PrefixDevice<E>>> {
+        self.device.take()
+    }
+
     /// Relation and structured-linear message of the current round.
     pub(super) fn relation_message(
         &self,
@@ -730,30 +859,50 @@ impl<E: Field + Ring + Unreduced> CompactQuotientPrefix<E> {
 
     /// Range-image message of a round that keeps the witness compact.
     pub(super) fn norm_round<'a>(
-        &self,
+        &mut self,
         split_eq: &GruenSplitEq<E>,
         recovery: Option<PreparedLinearQRecovery<'a, E>>,
-    ) -> PrefixNormRound<'a, E> {
-        match self.challenges.len() {
+    ) -> Result<PrefixNormRound<'a, E>, AkitaError> {
+        if self.challenges.len() >= 2 {
+            if let Some(mut device) = self.device.take() {
+                let (first, second) = split_eq.remaining_eq_tables();
+                let totals =
+                    device.norm_round(&self.lookup_table(), first, second, recovery.is_none());
+                self.device = Some(device);
+                return Ok(PrefixNormRound::Terms(NormRoundTerms::from_totals(
+                    totals?, recovery,
+                )));
+            }
+        }
+        Ok(match self.challenges.len() {
             0 => PrefixNormRound::Polynomial(self.norm_cache.round0_norm_poly()),
             1 => PrefixNormRound::Polynomial(self.norm_cache.round1_norm_poly(self.challenges[0])),
             2 if self.histogram_round2 => PrefixNormRound::Terms(self.round2_norm_terms()),
             round => {
                 PrefixNormRound::Terms(self.lookup_round_terms(round, split_eq, recovery, None))
             }
-        }
+        })
     }
 
     /// Materialize the witness folded by every challenge so far and return it
     /// with the range-image message of the last prefix round.
     pub(super) fn materialize<'a>(
-        &self,
+        &mut self,
         witness: PackedSignedDigitView<'_>,
         split_eq: &GruenSplitEq<E>,
         recovery: Option<PreparedLinearQRecovery<'a, E>>,
-    ) -> (Vec<E>, PrefixNormRound<'a, E>) {
+    ) -> Result<(Vec<E>, PrefixNormRound<'a, E>), AkitaError> {
         debug_assert_eq!(self.challenges.len(), self.last_round);
-        match self.last_round {
+        if let Some(mut device) = self.device.take() {
+            let (first, second) = split_eq.remaining_eq_tables();
+            let totals =
+                device.norm_round(&self.lookup_table(), first, second, recovery.is_none())?;
+            return Ok((
+                device.into_values()?,
+                PrefixNormRound::Terms(NormRoundTerms::from_totals(totals, recovery)),
+            ));
+        }
+        Ok(match self.last_round {
             1 => {
                 let r0 = self.challenges[0];
                 let half = (self.b / 2) as i16;
@@ -774,7 +923,7 @@ impl<E: Field + Ring + Unreduced> CompactQuotientPrefix<E> {
                 let terms = self.lookup_round_terms(round, split_eq, recovery, Some(&mut folded));
                 (folded, PrefixNormRound::Terms(terms))
             }
-        }
+        })
     }
 
     /// Round-2 range-image terms from the class histograms.
@@ -837,6 +986,16 @@ impl<E: Field + Ring + Unreduced> CompactQuotientPrefix<E> {
         [s0 * s1, r0 * s1, s0 * r1, r0 * r1]
     }
 
+    /// The two-round quad fold scaled by the equality weight of each group
+    /// offset over the challenges after the first two, offset major.
+    fn lookup_table(&self) -> Vec<E> {
+        EqPolynomial::evals(&self.challenges[2..])
+            .expect("compact prefix challenge count is bounded")
+            .iter()
+            .flat_map(|&weight| self.quad_fold.iter().map(move |&fold| weight * fold))
+            .collect()
+    }
+
     fn lookup_round_terms<'a>(
         &self,
         round: usize,
@@ -866,13 +1025,8 @@ impl<E: Field + Ring + Unreduced> CompactQuotientPrefix<E> {
         out: Option<&mut [E]>,
     ) -> [E; 3] {
         let class_count = self.quad_fold.len();
-        let group_weights = EqPolynomial::evals(&self.challenges[2..])
-            .expect("compact prefix challenge count is bounded");
-        debug_assert_eq!(group_weights.len(), G);
-        let lookups = group_weights
-            .iter()
-            .flat_map(|&weight| self.quad_fold.iter().map(move |&fold| weight * fold))
-            .collect::<Vec<_>>();
+        let lookups = self.lookup_table();
+        debug_assert_eq!(lookups.len(), G * class_count);
         let (eq_low, eq_high) = split_eq.remaining_eq_tables();
         let pair_count = self.classes.len() / (2 * G);
         let task_pairs = pair_count
@@ -936,7 +1090,7 @@ impl<E: Field + Ring + Unreduced> RelationRangeImageProver<E> {
     pub(super) fn compact_quotient_prefix(&self) -> Option<&CompactQuotientPrefix<E>> {
         match &self.phase {
             Phase::CompactPrefix { engine, .. } => Some(engine),
-            Phase::Coefficient { .. } | Phase::Lane { .. } => None,
+            Phase::Coefficient { .. } | Phase::Lane { .. } | Phase::LaneDevice { .. } => None,
         }
     }
 }
@@ -952,15 +1106,15 @@ impl<E: Field + Ring + Unreduced> RelationRoundState<E> {
     /// `(combined, range-image)` messages of a compact-prefix round.
     pub(super) fn compact_prefix_round_message(
         &self,
-        prefix: &CompactQuotientPrefix<E>,
+        prefix: &mut CompactQuotientPrefix<E>,
         weights: &RelationWeightFactorization<E>,
-    ) -> (RoundMessage<E>, UnivariatePoly<E>) {
-        let norm = prefix.norm_round(&self.split_eq, self.split_eq.prepare_linear_q_recovery());
+    ) -> Result<(RoundMessage<E>, UnivariatePoly<E>), AkitaError> {
+        let norm = prefix.norm_round(&self.split_eq, self.split_eq.prepare_linear_q_recovery())?;
         let norm_poly = self.norm_poly_from_prefix(norm);
         let mut message =
             prefix.relation_message(weights.common_alpha_factor(), &self.linear_terms);
         message.add_assign(RoundMessage::from_polynomial(&norm_poly));
-        (message, norm_poly)
+        Ok((message, norm_poly))
     }
 }
 

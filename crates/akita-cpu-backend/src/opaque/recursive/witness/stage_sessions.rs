@@ -257,7 +257,7 @@ where
     E: Field + Ring + jolt_field::Unreduced + jolt_field::Fold + 'static,
 {
     pub(crate) fn num_rounds(&self) -> usize {
-        akita_sumcheck::SumcheckInstanceProver::num_rounds(&self.prover)
+        akita_sumcheck::SumcheckKernel::num_rounds(&self.prover)
     }
 
     pub(crate) fn input_claim(&self) -> E {
@@ -278,11 +278,11 @@ where
                 "relation session round order or claim mismatch".into(),
             ));
         }
-        let polynomial = akita_sumcheck::SumcheckInstanceProver::compute_round_univariate(
+        let polynomial = akita_sumcheck::SumcheckKernel::round_polynomial(
             &mut self.prover,
             round,
             previous_claim,
-        );
+        )?;
         if polynomial.degree() > 3 {
             return Err(AkitaError::Internal(
                 "relation session returned an invalid round polynomial".into(),
@@ -302,11 +302,7 @@ where
             AkitaError::InvalidInput("relation session challenge arrived early".into())
         })?;
         self.claim = polynomial.evaluate(challenge);
-        akita_sumcheck::SumcheckInstanceProver::ingest_challenge(
-            &mut self.prover,
-            round,
-            challenge,
-        );
+        akita_sumcheck::SumcheckKernel::bind_challenge(&mut self.prover, round, challenge)?;
         self.next_round += 1;
         Ok(())
     }
@@ -319,7 +315,7 @@ where
                 "relation session finished before all rounds".into(),
             ));
         }
-        akita_sumcheck::SumcheckInstanceProver::finalize(&mut self.prover);
+        akita_sumcheck::SumcheckKernel::finish(&mut self.prover)?;
         if self.claim != self.prover.expected_final_claim()? {
             return Err(AkitaError::InvalidInput(
                 "relation session final claim disagrees with its folded oracle".into(),
@@ -340,6 +336,7 @@ where
         prepared: &crate::opaque::CpuPreparedSetup<F>,
         witness: ConsumerRelationWitness,
         plan: crate::opaque::ValidatedRelationSessionPlan<'_, F, E>,
+        prefix_device: Option<relation_range_image::PrefixDeviceFactory<E>>,
     ) -> Result<Self, AkitaError>
     where
         F: Field + CanonicalEncoding + akita_serialization::AkitaSerialize,
@@ -447,8 +444,9 @@ where
             relation_linear_claim,
             linear_terms,
             additional,
+            prefix_device,
         )?;
-        let claim = akita_sumcheck::SumcheckInstanceProver::input_claim(&prover);
+        let claim = akita_sumcheck::SumcheckKernel::input_claim(&prover);
         Ok(Self {
             binding: witness.binding.for_operation(0),
             lease: None,
