@@ -507,10 +507,10 @@ pub(super) fn prove_stage2<F, E, B, C>(
     relation_claim: E,
     binary_batching: E,
     physical_l2: Option<PhysicalL2ProverReplay<E>>,
-    linear_terms: Stage2OpeningDescription<'_, E>,
     trace_opening_claim: E,
     plan: &RelationRangeImagePlan,
     relation: crate::backend::RelationWeightRequest<'_, F, E>,
+    preparation: B::Stage2PreparationHandle,
     direct_setup_batch: Option<&akita_types::setup_claims::SetupBatchStatement<E>>,
 ) -> Result<Stage2ProveOutput<E>, AkitaError>
 where
@@ -546,7 +546,6 @@ where
         relation_coefficient_variable_count,
         relation_claim,
         physical_l2_claim,
-        linear_terms,
         trace_opening_claim,
         domain_len,
         domain.live_len(),
@@ -563,6 +562,7 @@ where
         ctx.backend(),
         rs.relation_handle,
         relation_plan,
+        preparation,
     )?;
     let level =
         u32::try_from(level).map_err(|_| AkitaError::Internal("fold level exceeds u32".into()))?;

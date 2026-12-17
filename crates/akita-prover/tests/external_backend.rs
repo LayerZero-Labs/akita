@@ -63,6 +63,7 @@ impl<F: Field + CanonicalEncoding, E: Field> ProverHandleFamily<F, E> for Extern
     type WitnessHandle = Handle;
     type RelationHandle = ();
     type Stage1SessionHandle = ();
+    type Stage2PreparationHandle = ();
     type Stage2SessionHandle = ();
 }
 impl<F, E> ProofScopeConsumer for ExternalBackend<F, E> {
@@ -383,10 +384,19 @@ impl<F: Field + CanonicalEncoding, E: Field> OpaqueStage1Kernel<F, E> for Extern
 
 #[allow(unused_variables)]
 impl<F: Field + CanonicalEncoding, E: Field> OpaqueStage2Kernel<F, E> for ExternalBackend<F, E> {
+    fn prepare_stage2<R>(
+        &self,
+        relation: &RelationWeightRequest<'_, F, E>,
+        linear_terms: Stage2OpeningDescription<'_, E>,
+        stage1: impl FnOnce() -> R,
+    ) -> (Result<Self::Stage2PreparationHandle, AkitaError>, R) {
+        (Ok(()), stage1())
+    }
     fn begin_stage2(
         &self,
         relation_handle: Self::RelationHandle,
         plan: akita_prover::backend::ValidatedRelationSessionPlan<'_, F, E>,
+        preparation: Self::Stage2PreparationHandle,
     ) -> Result<Self::Stage2SessionHandle, AkitaError> {
         Err(AkitaError::InvalidInput(
             "external fixture rejects this operation".into(),

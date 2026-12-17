@@ -1,7 +1,7 @@
 use super::{
     AcceptedFoldHandle, FoldProbeOutcome, PreparedGroupOpening, PreparedRelationHandle,
     RecursiveWitnessBuildStart, RecursiveWitnessFoldInput, RecursiveWitnessHandle,
-    WitnessCommitmentOutput,
+    RelationWeightRequest, Stage2OpeningDescription, WitnessCommitmentOutput,
 };
 use akita_error::AkitaError;
 use jolt_field::{CanonicalEncoding, Field};
@@ -29,6 +29,12 @@ where
     type WitnessHandle: RecursiveWitnessHandle;
     type RelationHandle: Send + 'static;
     type Stage1SessionHandle: Send + 'static;
+    /// Extension seam: external compute devices (a16z/jolt#2604).
+    ///
+    /// Stage 2 session state that [`OpaqueStage2Kernel::prepare_stage2`]
+    /// builds before Stage 1 ends and [`OpaqueStage2Kernel::begin_stage2`]
+    /// consumes.
+    type Stage2PreparationHandle: Send + 'static;
     type Stage2SessionHandle: Send + 'static;
 }
 
@@ -175,10 +181,24 @@ where
     F: Field + CanonicalEncoding,
     E: Field,
 {
+    /// Extension seam: external compute devices (a16z/jolt#2604).
+    ///
+    /// Runs `stage1`, which proves Stage 1, and prepares the Stage 2 session
+    /// state that `relation` and `linear_terms` fix; returns both results. A
+    /// backend may prepare concurrently with `stage1`, which runs on the
+    /// calling thread. The preparation reads no transcript state.
+    fn prepare_stage2<R>(
+        &self,
+        relation: &RelationWeightRequest<'_, F, E>,
+        linear_terms: Stage2OpeningDescription<'_, E>,
+        stage1: impl FnOnce() -> R,
+    ) -> (Result<Self::Stage2PreparationHandle, AkitaError>, R);
+
     fn begin_stage2(
         &self,
         relation_handle: Self::RelationHandle,
         plan: crate::backend::ValidatedRelationSessionPlan<'_, F, E>,
+        preparation: Self::Stage2PreparationHandle,
     ) -> Result<Self::Stage2SessionHandle, AkitaError>;
 
     fn stage2_input_claim(

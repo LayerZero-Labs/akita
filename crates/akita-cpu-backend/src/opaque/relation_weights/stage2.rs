@@ -4,7 +4,7 @@ use akita_algebra::eq_poly::EqPolynomial;
 use akita_algebra::offset_eq::{
     materialize_eq_tensor_left, EqPairTensorFamily, EqPairTensorWeights, OffsetEqWindow,
 };
-use akita_prover::backend::ValidatedRelationSessionPlan;
+use akita_prover::backend::{RelationWeightRequest, ValidatedRelationSessionPlan};
 
 pub(crate) struct CompiledStage2Weights<E: Field> {
     pub response_norm: Option<ResponseNormFactors<E>>,
@@ -13,7 +13,51 @@ pub(crate) struct CompiledStage2Weights<E: Field> {
     pub binary_intervals: Vec<Range<usize>>,
 }
 
-impl<E: Field> CompiledStage2Weights<E> {
+impl<E: Field + Ring> CompiledStage2Weights<E> {
+    /// Add the weights that Stage 1 fixes to those [`compile_stage2_weights`]
+    /// compiled before it: the physical-L2 response norm.
+    pub(crate) fn complete_after_stage1<F: Field>(
+        &mut self,
+        plan: &ValidatedRelationSessionPlan<'_, F, E>,
+    ) -> Result<(), AkitaError> {
+        let parameters = plan.relation().parameters;
+        if !parameters.payload_mode.is_compressed() && !plan.binary_batching().is_zero() {
+            return Err(AkitaError::Internal(
+                "uncompressed stage 2 relation has nonzero binary batching".into(),
+            ));
+        }
+        let Some(norm) = plan.physical_l2() else {
+            return Ok(());
+        };
+        if akita_types::PhysicalResponsePlan::new(parameters, plan.relation().relation_plan)?
+            .as_ref()
+            != Some(norm.plan)
+        {
+            return Err(AkitaError::Internal(
+                "physical L2 request differs from its schedule".into(),
+            ));
+        }
+        let families = norm.plan.virtualization_families(norm.batching)?;
+        let factorized = match &mut self.ordinary {
+            RelationWeightDescription::QuotientFactored(weights) => factor_response_norm_weights(
+                norm.point,
+                &families,
+                plan.witness_len(),
+                weights.common_alpha_factor().len(),
+            )?,
+            RelationWeightDescription::ReducedEvaluations { .. } => None,
+        };
+        if let Some(factors) = factorized {
+            self.response_norm = Some(factors);
+        } else {
+            let equality = OffsetEqWindow::new(norm.point)?;
+            let response_norm =
+                materialize_eq_tensor_left(&equality, &families, plan.witness_len())?;
+            self.add_response_norm_weights(response_norm)?;
+        }
+        Ok(())
+    }
+
     /// Incorporate one dense response-norm table into the existing Stage 2 state.
     ///
     /// Reduced evaluations can absorb the addend in place. Quotient-factored
@@ -181,16 +225,19 @@ fn factor_response_norm_weights<E: Field + Ring>(
     }))
 }
 
+/// The Stage 2 weights that `request` and its opening description fix;
+/// [`CompiledStage2Weights::complete_after_stage1`] adds those Stage 1 fixes.
 pub(crate) fn compile_stage2_weights<F, E>(
     setup: &AkitaExpandedSetup<F>,
-    plan: &ValidatedRelationSessionPlan<'_, F, E>,
+    request: &RelationWeightRequest<'_, F, E>,
+    linear_terms: &akita_prover::backend::Stage2OpeningDescription<'_, E>,
 ) -> Result<CompiledStage2Weights<E>, AkitaError>
 where
     F: Field + CanonicalEncoding + akita_serialization::AkitaSerialize,
     E: FpExtEncoding<F> + ExtField<F> + MulBaseUnreduced<F> + Ring,
 {
-    let request = plan.relation();
     let parameters = request.parameters;
+    let domain = request.relation_plan.digit_witness_domain();
     let instance = request.relation;
     if parameters.payload_mode.is_compressed()
         && parameters.ring_relation_mode == akita_params::RingRelationMode::QuotientLift
@@ -199,16 +246,14 @@ where
             request.opening_ring_dimension,
         ])
         .ok_or_else(|| AkitaError::Internal("stage 2 opening domain product overflow".into()))?
-            != plan.domain_len()
+            != domain.domain_len()
     {
         return Err(AkitaError::Internal(
             "Stage 2 opening domain differs from its relation".into(),
         ));
     }
-    let layout = instance.segment_layout(parameters, Some(plan.witness_len()))?;
-    if layout.live_coeff_len() != plan.witness_len()
-        || request.relation_plan.digit_witness_domain().domain_len() != plan.domain_len()
-    {
+    let layout = instance.segment_layout(parameters, Some(domain.live_len()))?;
+    if layout.live_coeff_len() != domain.live_len() {
         return Err(AkitaError::Internal(
             "Stage 2 geometry differs from its relation".into(),
         ));
@@ -225,7 +270,7 @@ where
                 opening_source_len: request.opening_source_len,
                 opening_ring_dim: request.opening_ring_dimension,
                 relation_plan: request.relation_plan,
-                packing_semantics: match plan.linear_terms() {
+                packing_semantics: match linear_terms {
                     akita_prover::backend::Stage2OpeningDescription::CoefficientPacking {
                         semantics,
                         ..
@@ -268,58 +313,25 @@ where
             request.tau1,
             &layout,
             request.opening_ring_dimension,
-            plan.domain_len(),
+            domain.domain_len(),
         )?;
         weights.into_sparse_entries()?
     } else {
         Vec::new()
     };
     let binary_intervals = if parameters.payload_mode.is_compressed() {
-        akita_types::NegativeBinarySupport::new(&layout, plan.domain_len())?
+        akita_types::NegativeBinarySupport::new(&layout, domain.domain_len())?
             .intervals()
             .to_vec()
     } else {
-        if !plan.binary_batching().is_zero() {
-            return Err(AkitaError::Internal(
-                "uncompressed stage 2 relation has nonzero binary batching".into(),
-            ));
-        }
         Vec::new()
     };
-    let mut compiled = CompiledStage2Weights {
+    Ok(CompiledStage2Weights {
         response_norm: None,
         ordinary,
         linear,
         binary_intervals,
-    };
-    if let Some(norm) = plan.physical_l2() {
-        if akita_types::PhysicalResponsePlan::new(parameters, request.relation_plan)?.as_ref()
-            != Some(norm.plan)
-        {
-            return Err(AkitaError::Internal(
-                "physical L2 request differs from its schedule".into(),
-            ));
-        }
-        let families = norm.plan.virtualization_families(norm.batching)?;
-        let factorized = match &mut compiled.ordinary {
-            RelationWeightDescription::QuotientFactored(weights) => factor_response_norm_weights(
-                norm.point,
-                &families,
-                plan.witness_len(),
-                weights.common_alpha_factor().len(),
-            )?,
-            RelationWeightDescription::ReducedEvaluations { .. } => None,
-        };
-        if let Some(factors) = factorized {
-            compiled.response_norm = Some(factors);
-        } else {
-            let equality = OffsetEqWindow::new(norm.point)?;
-            let response_norm =
-                materialize_eq_tensor_left(&equality, &families, plan.witness_len())?;
-            compiled.add_response_norm_weights(response_norm)?;
-        }
-    }
-    Ok(compiled)
+    })
 }
 
 #[cfg(test)]

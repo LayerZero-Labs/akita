@@ -146,6 +146,7 @@ impl ProverHandleFamily<F, E> for PrivateCpu {
     type WitnessHandle = OwnedWitness;
     type RelationHandle = <Cpu as ProverHandleFamily<F, E>>::RelationHandle;
     type Stage1SessionHandle = <Cpu as ProverHandleFamily<F, E>>::Stage1SessionHandle;
+    type Stage2PreparationHandle = <Cpu as ProverHandleFamily<F, E>>::Stage2PreparationHandle;
     type Stage2SessionHandle = <Cpu as ProverHandleFamily<F, E>>::Stage2SessionHandle;
 }
 impl OpaqueProverConsumer<F, E> for PrivateCpu {}
@@ -352,12 +353,21 @@ impl OpaqueStage1Kernel<F, E> for PrivateCpu {
     }
 }
 impl OpaqueStage2Kernel<F, E> for PrivateCpu {
+    fn prepare_stage2<R>(
+        &self,
+        relation: &RelationWeightRequest<'_, F, E>,
+        linear_terms: Stage2OpeningDescription<'_, E>,
+        stage1: impl FnOnce() -> R,
+    ) -> (Result<Self::Stage2PreparationHandle, AkitaError>, R) {
+        self.inner.prepare_stage2(relation, linear_terms, stage1)
+    }
     fn begin_stage2(
         &self,
         relation_handle: Self::RelationHandle,
         plan: ValidatedRelationSessionPlan<'_, F, E>,
+        preparation: Self::Stage2PreparationHandle,
     ) -> Result<Self::Stage2SessionHandle, AkitaError> {
-        self.inner.begin_stage2(relation_handle, plan)
+        self.inner.begin_stage2(relation_handle, plan, preparation)
     }
     fn stage2_input_claim(
         &self,

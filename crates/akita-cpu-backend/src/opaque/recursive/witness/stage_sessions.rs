@@ -1,9 +1,12 @@
 use super::handles_and_relation::ConsumerRelationWitness;
+use crate::opaque::relation_weights::{compile_stage2_weights, CompiledStage2Weights};
 use crate::opaque::sumcheck::{digit_range, relation_range_image};
+use crate::opaque::{CpuPreparedSetup, RelationWeightRequest, Stage2OpeningDescription};
 use akita_error::AkitaError;
 use digit_range::{DigitRangeProver, RangeDeviceFactory};
 use jolt_field::{CanonicalEncoding, ExtField, Field, Ring};
 use jolt_poly::{UnivariatePoly, UnivariatePolynomial};
+use relation_range_image::PreparedProverLinearTerms;
 
 pub struct CpuStage2SessionHandle<E: Field> {
     binding: crate::opaque::OperationBinding,
@@ -46,6 +49,78 @@ pub(crate) struct CpuExtensionOpeningSession<E: Field> {
 }
 
 pub(crate) type ConsumerStage2Session<E> = CpuStage2SessionHandle<E>;
+
+/// Stage 2 session state that the relation and its opening description fix.
+pub struct CpuStage2Preparation<E: Field> {
+    domain_len: usize,
+    witness_len: usize,
+    weights: CompiledStage2Weights<E>,
+    linear_terms: PreparedProverLinearTerms<E>,
+}
+
+impl<E> CpuStage2Preparation<E>
+where
+    E: Field + Ring + jolt_field::Unreduced + jolt_field::Fold + 'static,
+{
+    pub(crate) fn new<F>(
+        prepared: &CpuPreparedSetup<F>,
+        relation: &RelationWeightRequest<'_, F, E>,
+        linear_terms: Stage2OpeningDescription<'_, E>,
+    ) -> Result<Self, AkitaError>
+    where
+        F: Field + CanonicalEncoding + akita_serialization::AkitaSerialize,
+        E: akita_types::FpExtEncoding<F> + ExtField<F> + jolt_field::MulBaseUnreduced<F>,
+    {
+        let domain = relation.relation_plan.digit_witness_domain();
+        let weights = compile_stage2_weights(&prepared.expanded, relation, &linear_terms)?;
+        let linear_terms = match linear_terms {
+            Stage2OpeningDescription::EvaluationTrace {
+                trace,
+                output_scale,
+            } => {
+                let coefficient_count = trace.relation_coefficient_block_len;
+                let weights = relation_range_image::build_evaluation_trace_weights(trace)?;
+                PreparedProverLinearTerms::from_evaluation_trace(
+                    &weights,
+                    coefficient_count,
+                    output_scale,
+                )?
+            }
+            Stage2OpeningDescription::CoefficientPacking { semantics, tables } => {
+                let groups = semantics.into_groups();
+                if groups.len() != tables.len() {
+                    return Err(AkitaError::Internal(
+                        "stage 2 coefficient packing plan has one table set per group".into(),
+                    ));
+                }
+                let mut groups = groups.into_iter().zip(tables);
+                let (first_group, first_tables) = groups.next().ok_or_else(|| {
+                    AkitaError::Internal(
+                        "validated stage 2 coefficient packing plan has no group".into(),
+                    )
+                })?;
+                let mut prepared = relation_range_image::prepare_coefficient_packing_linear_terms(
+                    first_group,
+                    first_tables,
+                )?;
+                for (group, tables) in groups {
+                    prepared.merge(
+                        relation_range_image::prepare_coefficient_packing_linear_terms(
+                            group, tables,
+                        )?,
+                    )?;
+                }
+                prepared
+            }
+        };
+        Ok(Self {
+            domain_len: domain.domain_len(),
+            witness_len: domain.live_len(),
+            weights,
+            linear_terms,
+        })
+    }
+}
 
 impl<E: Field> CpuStage1SessionHandle<E> {
     pub(crate) fn operation_binding(&self) -> crate::opaque::OperationBinding {
@@ -332,23 +407,29 @@ impl<E> ConsumerStage2Session<E>
 where
     E: Field + Ring + jolt_field::Unreduced + jolt_field::Fold + 'static,
 {
-    pub(crate) fn new<F>(
-        prepared: &crate::opaque::CpuPreparedSetup<F>,
+    pub(crate) fn new<F: Field>(
         witness: ConsumerRelationWitness,
         plan: crate::opaque::ValidatedRelationSessionPlan<'_, F, E>,
+        preparation: CpuStage2Preparation<E>,
         prefix_device: Option<relation_range_image::PrefixDeviceFactory<E>>,
-    ) -> Result<Self, AkitaError>
-    where
-        F: Field + CanonicalEncoding + akita_serialization::AkitaSerialize,
-        E: akita_types::FpExtEncoding<F> + jolt_field::MulBaseUnreduced<F>,
-    {
+    ) -> Result<Self, AkitaError> {
         if witness.packed.len() != plan.witness_len() {
             return Err(AkitaError::InvalidInput(
                 "Stage 2 plan disagrees with its witness manifest".into(),
             ));
         }
-        let weights =
-            crate::opaque::relation_weights::compile_stage2_weights(&prepared.expanded, &plan)?;
+        let CpuStage2Preparation {
+            domain_len,
+            witness_len,
+            mut weights,
+            mut linear_terms,
+        } = preparation;
+        if domain_len != plan.domain_len() || witness_len != plan.witness_len() {
+            return Err(AkitaError::Internal(
+                "Stage 2 preparation differs from its plan".into(),
+            ));
+        }
+        weights.complete_after_stage1(&plan)?;
         let additional = (!weights.linear.is_empty() || !weights.binary_intervals.is_empty())
             .then(|| {
                 relation_range_image::AdditionalRelationTerms::new(
@@ -381,46 +462,6 @@ where
         let live_lane_count = plan.live_lane_count();
         let lane_bits = plan.lane_bits();
         let coefficient_bits = plan.coefficient_bits();
-        let mut linear_terms = match plan.into_linear_terms() {
-            crate::opaque::Stage2OpeningDescription::EvaluationTrace {
-                trace,
-                output_scale,
-            } => {
-                let coefficient_count = trace.relation_coefficient_block_len;
-                let weights = relation_range_image::build_evaluation_trace_weights(trace)?;
-                relation_range_image::PreparedProverLinearTerms::from_evaluation_trace(
-                    &weights,
-                    coefficient_count,
-                    output_scale,
-                )?
-            }
-            crate::opaque::Stage2OpeningDescription::CoefficientPacking { semantics, tables } => {
-                let groups = semantics.into_groups();
-                if groups.len() != tables.len() {
-                    return Err(AkitaError::Internal(
-                        "stage 2 coefficient packing plan has one table set per group".into(),
-                    ));
-                }
-                let mut groups = groups.into_iter().zip(tables);
-                let (first_group, first_tables) = groups.next().ok_or_else(|| {
-                    AkitaError::Internal(
-                        "validated stage 2 coefficient packing plan has no group".into(),
-                    )
-                })?;
-                let mut prepared = relation_range_image::prepare_coefficient_packing_linear_terms(
-                    first_group,
-                    first_tables,
-                )?;
-                for (group, tables) in groups {
-                    prepared.merge(
-                        relation_range_image::prepare_coefficient_packing_linear_terms(
-                            group, tables,
-                        )?,
-                    )?;
-                }
-                prepared
-            }
-        };
         if let Some(factors) = weights.response_norm {
             linear_terms.merge(
                 relation_range_image::PreparedProverLinearTerms::from_response_norm_factors(

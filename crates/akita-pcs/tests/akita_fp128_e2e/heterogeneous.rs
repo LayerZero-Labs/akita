@@ -1,5 +1,6 @@
 use super::*;
 
+use akita_pcs::custom_source::set_device_shared_buffers;
 use akita_prover::CommitmentHandleMetadata;
 use jolt_field::Zero;
 use jolt_field::{One, Ring};
@@ -141,13 +142,16 @@ fn heterogeneous_group_types() {
             .expect("final prover group"),
         ])
         .expect("prover claims");
-        let prover_data = SelectedProverOpeningData::from_committed_claims::<OneHotCfg>(
-            prover_claims,
-            vec![onehot_pre_hint, dense_hint, final_hint],
-            onehot_scheme.schedules(),
-        )
-        .expect("selected prover data");
-        let selection = prover_data.selection();
+        let hints = vec![onehot_pre_hint, dense_hint, final_hint];
+        let prover_data = |hints| {
+            SelectedProverOpeningData::from_committed_claims::<OneHotCfg>(
+                prover_claims.clone(),
+                hints,
+                onehot_scheme.schedules(),
+            )
+            .expect("selected prover data")
+        };
+        let selection = prover_data(hints.clone()).selection();
 
         // The openings below come from independent oracles, so the resolved
         // schedule is no longer needed to project them. Keep the resolution as
@@ -167,8 +171,26 @@ fn heterogeneous_group_types() {
 
         let session = b"completeness/heterogeneous_group_types";
         let proof = onehot_scheme
-            .batched_prove(&setup, prover_data, &stack, session, BasisMode::Lagrange)
+            .batched_prove(
+                &setup,
+                prover_data(hints.clone()),
+                &stack,
+                session,
+                BasisMode::Lagrange,
+            )
             .expect("heterogeneous prove");
+        // The device schedule overlaps Stage 2 preparation, opening preparation
+        // and fold probes across groups; the proof must not change.
+        set_device_shared_buffers(true);
+        let device_schedule_proof = onehot_scheme.batched_prove(
+            &setup,
+            prover_data(hints),
+            &stack,
+            session,
+            BasisMode::Lagrange,
+        );
+        set_device_shared_buffers(false);
+        assert_eq!(device_schedule_proof.expect("device-schedule prove"), proof);
 
         let verifier_setup = onehot_scheme
             .setup_verifier(&setup)
