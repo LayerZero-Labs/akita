@@ -495,6 +495,48 @@ pub(crate) fn fold_coefficient_packing_partials<F: Field + Ring>(
         partial_len,
     )?;
 
+    #[cfg(feature = "parallel")]
+    let (reduced, quotient) = if challenges.len() >= 2 * PARALLEL_FOLD_TERMS {
+        use rayon::prelude::*;
+        challenges
+            .par_chunks(PARALLEL_FOLD_TERMS)
+            .zip(
+                partial_coordinates
+                    .par_chunks(PARALLEL_FOLD_TERMS * geometry.partial_base_field_width()),
+            )
+            .map(|(challenges, partials)| fold_terms(geometry, challenges, partials))
+            .try_reduce_with(
+                |(mut reduced, mut quotient), (other_reduced, other_quotient)| {
+                    for (sum, term) in reduced.iter_mut().zip(other_reduced) {
+                        *sum += term;
+                    }
+                    for (sum, term) in quotient.iter_mut().zip(other_quotient) {
+                        *sum += term;
+                    }
+                    Ok((reduced, quotient))
+                },
+            )
+            .unwrap_or_else(|| fold_terms(geometry, &[], &[]))?
+    } else {
+        fold_terms(geometry, challenges, partial_coordinates)?
+    };
+    #[cfg(not(feature = "parallel"))]
+    let (reduced, quotient) = fold_terms(geometry, challenges, partial_coordinates)?;
+    Ok(CoefficientPackingFoldProduct {
+        geometry,
+        reduced_base_field_coordinates: reduced,
+        quotient_high_half_base_field_coordinates: quotient,
+    })
+}
+
+#[cfg(feature = "parallel")]
+const PARALLEL_FOLD_TERMS: usize = 8;
+
+fn fold_terms<F: Field + Ring>(
+    geometry: SubringCoefficientPackingGeometry,
+    challenges: &[SparseChallenge],
+    partial_coordinates: &[F],
+) -> Result<(Vec<F>, Vec<F>), AkitaError> {
     let mut reduced = zero_vec::<F>(
         "reduced packing product",
         geometry.partial_base_field_width(),
@@ -591,11 +633,7 @@ pub(crate) fn fold_coefficient_packing_partials<F: Field + Ring>(
             }
         }
     }
-    Ok(CoefficientPackingFoldProduct {
-        geometry,
-        reduced_base_field_coordinates: reduced,
-        quotient_high_half_base_field_coordinates: quotient,
-    })
+    Ok((reduced, quotient))
 }
 
 #[cfg(test)]
