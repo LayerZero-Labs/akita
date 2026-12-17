@@ -332,6 +332,18 @@ fn centered_probe(seed: usize, bound: i128) -> i128 {
     }
 }
 
+#[test]
+fn ring_from_coefficient_residues_lifts_centered_coefficients() {
+    const D: usize = 64;
+    let params = CrtNttParamSet::<i32, Q128_NUM_PRIMES, D>::new(q128_primes());
+    let coefficients: [i128; D] = from_fn(|index| centered_probe(index, (1 << 126) - 1));
+    let residues = params
+        .primes
+        .map(|prime| coefficients.map(|value| value.rem_euclid(i128::from(prime.p)) as i32));
+    let ring = params.ring_from_coefficient_residues::<Prime128Offset6A23801F>(&residues);
+    assert_eq!(ring.centered_coefficients_i128(), coefficients);
+}
+
 /// Exact `matrix * rhs` over `Z[X] / (X^D + 1)` by schoolbook multiplication.
 fn schoolbook_mat_vec<const D: usize>(
     matrix: &[[i128; D]],
