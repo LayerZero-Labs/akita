@@ -69,25 +69,7 @@ fn fused_a_rows_match_independent_ring_products_for_non_power_of_two_ranks() {
         let consistency_rows = (0..challenge_count)
             .map(|index| ring::<D>(901 + 19 * index as u64))
             .collect::<Vec<_>>();
-        let got = parallel_accumulate_a_rows::<F, D, false>(
-            &challenges,
-            &relation_rows,
-            row_rank,
-            Some(&consistency_rows),
-        )
-        .unwrap();
-        let got_without_consistency =
-            parallel_accumulate_a_rows::<F, D, false>(&challenges, &relation_rows, row_rank, None)
-                .unwrap();
-        let got_cyclic = parallel_accumulate_a_rows::<F, D, true>(
-            &challenges,
-            &relation_rows,
-            row_rank,
-            Some(&consistency_rows),
-        )
-        .unwrap();
         let mut expected = vec![[F::zero(); D]; row_rank + 1];
-        let mut expected_without_consistency = vec![[F::zero(); D]; row_rank];
         let mut expected_cyclic = vec![[F::zero(); D]; row_rank + 1];
         for (challenge_index, challenge) in sparse.iter().enumerate() {
             let expanded = sparse_challenge_as_ring::<D>(challenge);
@@ -108,11 +90,6 @@ fn fused_a_rows_match_independent_ring_products_for_non_power_of_two_ranks() {
                     &expanded,
                     &relation_rows[ring_index],
                 );
-                add_ring_product_reference_high_half(
-                    &mut expected_without_consistency[row_index],
-                    &expanded,
-                    &relation_rows[ring_index],
-                );
                 add_ring_product_reference_cyclic(
                     &mut expected_cyclic[row_index + 1],
                     &expanded,
@@ -120,18 +97,39 @@ fn fused_a_rows_match_independent_ring_products_for_non_power_of_two_ranks() {
                 );
             }
         }
-        assert_eq!(
-            got, expected,
-            "rank={row_rank}, challenges={challenge_count}"
-        );
-        assert_eq!(
-            got_without_consistency, expected_without_consistency,
-            "rank={row_rank}, challenges={challenge_count} without consistency"
-        );
-        assert_eq!(
-            got_cyclic, expected_cyclic,
-            "rank={row_rank}, challenges={challenge_count} cyclic"
-        );
+        for consistency in [Some(consistency_rows.as_slice()), None] {
+            let offset = usize::from(consistency.is_none());
+            let cpu = parallel_accumulate_a_rows::<F, D, false>(
+                &challenges,
+                &relation_rows,
+                row_rank,
+                consistency,
+            )
+            .unwrap()
+            .into_rows(false);
+            assert_eq!(
+                cpu,
+                expected[offset..],
+                "rank={row_rank}, challenges={challenge_count}"
+            );
+            for cyclic in [false, true] {
+                // Either outcome of the speculative pass must be usable directly.
+                let products = parallel_accumulate_a_rows::<F, D, true>(
+                    &challenges,
+                    &relation_rows,
+                    row_rank,
+                    consistency,
+                )
+                .unwrap()
+                .into_rows(cyclic);
+                let reference = if cyclic { &expected_cyclic } else { &expected };
+                assert_eq!(
+                    products,
+                    reference[offset..],
+                    "rank={row_rank}, challenges={challenge_count}, cyclic={cyclic}"
+                );
+            }
+        }
     }
 }
 
@@ -211,7 +209,9 @@ fn sparse_high_half_streaming_matches_ring_multiplication_reference() {
         .iter()
         .map(|ring| ring.unwrap_or_else(|| CyclotomicRing::from_coefficients([F::zero(); D])))
         .collect::<Vec<_>>();
-    let got = parallel_accumulate_a_rows::<F, D, false>(&challenges, &rows, 1, None).unwrap();
+    let got = parallel_accumulate_a_rows::<F, D, false>(&challenges, &rows, 1, None)
+        .unwrap()
+        .into_rows(false);
     let mut expected = vec![F::zero(); D];
     for (idx, ring) in rings.iter().enumerate() {
         if let Some(ring) = ring {

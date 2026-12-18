@@ -186,6 +186,7 @@ fn tiled_path_serves_single_row_live_digits_only_when_switched_on() {
         rows
     };
 
+    let _guard = crate::device_buffers::lock_device_shared_buffers(false);
     let switched_off = prepared();
     let expected = commit(&switched_off, 1);
     assert!(switched_off.tiled_i16.lock().unwrap().is_empty());

@@ -24,3 +24,28 @@ pub fn set_device_shared_buffers(enabled: bool) {
 pub(crate) fn device_shared_buffers() -> bool {
     DEVICE_SHARED_BUFFERS.load(Ordering::Relaxed)
 }
+
+/// Serialize tests that change the process-wide switch and restore it on unwind.
+#[cfg(test)]
+pub(crate) fn lock_device_shared_buffers(enabled: bool) -> impl Drop {
+    use std::sync::{Mutex, MutexGuard};
+
+    static LOCK: Mutex<()> = Mutex::new(());
+    struct Guard {
+        _lock: MutexGuard<'static, ()>,
+        previous: bool,
+    }
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            set_device_shared_buffers(self.previous);
+        }
+    }
+
+    let lock = LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    Guard {
+        _lock: lock,
+        previous: DEVICE_SHARED_BUFFERS.swap(enabled, Ordering::Relaxed),
+    }
+}

@@ -646,6 +646,15 @@ fn fused_signed_digit_transform_preserves_coefficients() {
     }
 }
 
+#[test]
+fn fwd_cyclic_powers_are_empty_for_degree_one() {
+    use crate::ntt::butterfly::NttTwiddles;
+    for prime in Q32_PRIMES {
+        let tw = NttTwiddles::<i32, 1>::compute(prime);
+        assert!(tw.fwd_cyclic_powers().is_empty());
+    }
+}
+
 /// `fwd_cyclic_powers` is `omega^0, ..., omega^(D/2 - 1)` for the primitive
 /// `D`-th root `omega` at which the cyclic transform evaluates slot `D/2`:
 /// the DIF output is bit-reversed, so the transform of `X` holds `omega` there.

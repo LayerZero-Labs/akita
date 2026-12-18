@@ -1,5 +1,8 @@
+use super::evaluation_trace::PreparedLaneWeights;
+use super::{GruenSplitEq, NormRoundTerms, PreparedLinearQRecovery, PreparedProverLinearTerms};
 use crate::sources::packed_digits::PackedDigitsBacking;
 use akita_error::AkitaError;
+use jolt_field::Field;
 
 /// Extension seam: external compute devices (a16z/jolt#2604).
 ///
@@ -117,3 +120,112 @@ pub type PrefixDeviceFactory<E> = fn(
     live_digits: usize,
     coefficient_bits: usize,
 ) -> Result<Option<Box<dyn PrefixDevice<E>>>, AkitaError>;
+
+/// The source terms [`PreparedProverLinearTerms::for_each_source_term`] visits
+/// on the live lanes, as device segments. `None` when a packing segment leaves
+/// the live lanes or its source, or an index does not fit in `u32`.
+fn build_prefix_source_segments<E: Field>(
+    linear_terms: &PreparedProverLinearTerms<E>,
+    source_blocks: &[usize],
+    live_lane_count: usize,
+) -> Option<Vec<PrefixSourceSegment<E>>> {
+    let source_lane_count = |source_index: usize| {
+        linear_terms
+            .sources
+            .get(source_index)
+            .map_or(0, |source| source.lane_count)
+    };
+    let mut segments = Vec::new();
+    match &linear_terms.lane_weights {
+        PreparedLaneWeights::Dense(_) => return None,
+        PreparedLaneWeights::Packing(packing) => {
+            for segment in packing.segments.iter().filter(|s| s.lane_count != 0) {
+                if segment.source_lane_start.checked_add(segment.lane_count)?
+                    > source_lane_count(segment.source_index)
+                    || segment.target_lane_start.checked_add(segment.lane_count)? > live_lane_count
+                {
+                    return None;
+                }
+                let source_block_start = source_blocks
+                    .get(segment.source_index)?
+                    .checked_add(segment.source_lane_start)?;
+                segments.push(PrefixSourceSegment {
+                    factor: segment.factor,
+                    target_lane_start: u32::try_from(segment.target_lane_start).ok()?,
+                    source_block_start: u32::try_from(source_block_start).ok()?,
+                    lane_count: u32::try_from(segment.lane_count).ok()?,
+                });
+            }
+        }
+        PreparedLaneWeights::Sparse(lane_terms) => {
+            for (lane, terms) in lane_terms.iter().enumerate().take(live_lane_count) {
+                for term in terms {
+                    if term.lane < source_lane_count(term.source_index) {
+                        let source_block_start = source_blocks
+                            .get(term.source_index)?
+                            .checked_add(term.lane)?;
+                        segments.push(PrefixSourceSegment {
+                            factor: term.factor,
+                            target_lane_start: u32::try_from(lane).ok()?,
+                            source_block_start: u32::try_from(source_block_start).ok()?,
+                            lane_count: 1,
+                        });
+                    }
+                }
+            }
+        }
+    }
+    Some(segments)
+}
+
+impl<E: Field> dyn PrefixDevice<E> {
+    /// A declined or unrepresentable scan leaves the device available for rounds.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn scan_prefix(
+        &mut self,
+        lane_weights: &[E],
+        linear_terms: &PreparedProverLinearTerms<E>,
+        source_blocks: &[usize],
+        source_block_count: usize,
+        (eq_low, eq_high): (&[E], &[E]),
+        tau2: E,
+        coeff_count: usize,
+    ) -> Result<Option<PrefixScanOutput<E>>, AkitaError> {
+        let Some(segments) =
+            build_prefix_source_segments(linear_terms, source_blocks, lane_weights.len())
+        else {
+            return Ok(None);
+        };
+        let Some(scan) = self.initial_scan(
+            lane_weights,
+            &segments,
+            source_block_count,
+            eq_low,
+            eq_high,
+            tau2,
+        )?
+        else {
+            return Ok(None);
+        };
+        let source_mass_len = source_block_count
+            .checked_mul(coeff_count)
+            .ok_or_else(|| AkitaError::Internal("prefix source mass overflow".into()))?;
+        if scan.alpha_mass.len() != coeff_count || scan.source_mass.len() != source_mass_len {
+            return Err(AkitaError::Internal(
+                "prefix device initial scan length mismatch".into(),
+            ));
+        }
+        Ok(Some(scan))
+    }
+
+    pub(super) fn norm_terms<'a>(
+        &mut self,
+        lookups: &[E],
+        split_eq: &GruenSplitEq<E>,
+        recovery: Option<PreparedLinearQRecovery<'a, E>>,
+    ) -> Result<NormRoundTerms<'a, E>, AkitaError> {
+        let (first, second) = split_eq.remaining_eq_tables();
+        let totals = self.norm_round(lookups, first, second, recovery.is_none())?;
+        Ok(NormRoundTerms::from_totals(totals, recovery))
+    }
+}

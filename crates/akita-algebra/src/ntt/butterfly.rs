@@ -212,8 +212,12 @@ impl<W: PrimeWidth, const D: usize> NttTwiddles<W, D> {
     ///
     /// Forward cyclic twiddle powers `[omega^0, ..., omega^(D/2 - 1)]` in
     /// Montgomery form, matching the first DIF stage of [`forward_ntt_cyclic`].
+    /// The degree-one transform has no butterfly stages and returns no powers.
     #[must_use]
     pub fn fwd_cyclic_powers(&self) -> &[MontCoeff<W>] {
+        if D == 1 {
+            return &[];
+        }
         &self.fwd_twiddles[D / 2 - 1..D - 1]
     }
 }

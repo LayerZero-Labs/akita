@@ -513,7 +513,7 @@ fn device_shared_buffers_page_align_large_storage_without_changing_digits() {
     let mut rng = StdRng::seed_from_u64(0x7061_6765);
     let digits = random_digits(&mut rng, 2 * PAGE_ALIGN_BYTES + 77, 4);
     let small = digits[..PAGE_ALIGN_BYTES].to_vec();
-    crate::device_buffers::set_device_shared_buffers(true);
+    let _guard = crate::device_buffers::lock_device_shared_buffers(true);
     let auto_on = PackedSignedDigits::from_i8_digits_auto(digits.clone());
     let written_on = PackedSignedDigits::from_i8_digits(digits.clone(), 4).unwrap();
     let small_on = PackedSignedDigits::from_i8_digits_auto(small);

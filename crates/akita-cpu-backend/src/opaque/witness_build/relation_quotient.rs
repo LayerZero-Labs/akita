@@ -51,16 +51,38 @@ fn accumulate_small_signed<F: Field + Ring>(dst: &mut F, value: F, coeff: i64) {
     }
 }
 
+/// High halves (optional consistency row first), followed by the low halves
+/// of the A products only when a device might return cyclic rows.
+struct ARowProducts<F, const D: usize> {
+    rows: Vec<[F; D]>,
+    high_count: usize,
+}
+
+impl<F: Field, const D: usize> ARowProducts<F, D> {
+    fn into_rows(mut self, cyclic: bool) -> Vec<[F; D]> {
+        if cyclic {
+            let (high, low) = self.rows.split_at_mut(self.high_count);
+            // Align from the end to leave the optional consistency row unchanged.
+            for (high, low) in high.iter_mut().rev().zip(low.iter().rev()) {
+                for (dst, &src) in high.iter_mut().zip(low) {
+                    *dst += src;
+                }
+            }
+        }
+        self.rows.truncate(self.high_count);
+        self.rows
+    }
+}
+
 /// Batch block-major A-row products and an optional consistency product in
-/// one challenge traversal. Per-lane scratch is bounded by `(rank + 1) * D`.
-/// Products are high halves; with `CYCLIC`, A-row products are full cyclic
-/// products and the consistency product stays a high half.
-fn parallel_accumulate_a_rows<F, const D: usize, const CYCLIC: bool>(
+/// one challenge traversal. Keep the halves separate until the device decides
+/// whether to serve the operation. Each worker holds at most (2 * rank + 1) rows.
+fn parallel_accumulate_a_rows<F, const D: usize, const WITH_LOW: bool>(
     challenges: &Challenges,
     relation_rows: &[CyclotomicRing<F, D>],
     row_rank: usize,
     consistency_rows: Option<&[CyclotomicRing<F, D>]>,
-) -> Result<Vec<[F; D]>, AkitaError>
+) -> Result<ARowProducts<F, D>, AkitaError>
 where
     F: Field + CanonicalEncoding + akita_serialization::AkitaSerialize + Ring + Send + Sync,
 {
@@ -87,11 +109,13 @@ where
             "relation sparse challenge positions exceed the ring or mismatch coefficients".into(),
         ));
     }
-    let output_rows = row_rank
-        .checked_add(usize::from(consistency_rows.is_some()))
-        .ok_or_else(|| {
+    let low_count = if WITH_LOW { row_rank } else { 0 };
+    let output_rows =
+        akita_error::checked::sum([usize::from(consistency_rows.is_some()), row_rank, low_count])
+            .ok_or_else(|| {
             AkitaError::Internal("relation quotient accumulation output rank overflow".into())
         })?;
+    let high_count = output_rows - low_count;
     let output = cfg_fold_reduce!(
         0..challenge_count,
         || Ok::<_, AkitaError>(vec![[F::zero(); D]; output_rows]),
@@ -114,7 +138,8 @@ where
                     )
                 })?;
                 let consistency = consistency_rows.and_then(|rows| rows.get(challenge_index));
-                add_sparse_ring_products::<F, D, CYCLIC>(&mut acc, challenge, rows, consistency);
+                let (high, low) = acc.split_at_mut(high_count);
+                add_sparse_ring_products::<F, D, WITH_LOW>(high, low, challenge, rows, consistency);
                 Ok(acc)
             })
         },
@@ -133,14 +158,18 @@ where
             }
         }
     )?;
-    Ok(output)
+    Ok(ARowProducts {
+        rows: output,
+        high_count,
+    })
 }
 
 /// Apply one sparse challenge to several rings while walking its positions and
 /// nonzero coefficients only once.
 #[inline(always)]
-fn add_sparse_ring_products<F: Field + Ring, const D: usize, const CYCLIC: bool>(
-    outputs: &mut [[F; D]],
+fn add_sparse_ring_products<F: Field + Ring, const D: usize, const WITH_LOW: bool>(
+    high: &mut [[F; D]],
+    low: &mut [[F; D]],
     challenge: &SparseChallenge,
     relation_rows: &[CyclotomicRing<F, D>],
     consistency: Option<&CyclotomicRing<F, D>>,
@@ -148,7 +177,7 @@ fn add_sparse_ring_products<F: Field + Ring, const D: usize, const CYCLIC: bool>
     for (&position, &coefficient) in challenge.positions.iter().zip(challenge.coeffs.iter()) {
         let position = position as usize;
         let coefficient = i64::from(coefficient);
-        for (output, ring) in outputs
+        for (output, ring) in high
             .iter_mut()
             .zip(consistency.into_iter().chain(relation_rows))
         {
@@ -161,12 +190,8 @@ fn add_sparse_ring_products<F: Field + Ring, const D: usize, const CYCLIC: bool>
                 }
             }
         }
-        if CYCLIC {
-            for (output, ring) in outputs
-                .iter_mut()
-                .skip(usize::from(consistency.is_some()))
-                .zip(relation_rows)
-            {
+        if WITH_LOW {
+            for (output, ring) in low.iter_mut().zip(relation_rows) {
                 if let (Some(destinations), Some(sources)) = (
                     output.get_mut(position..),
                     ring.coefficients().get(..D - position),
@@ -320,7 +345,7 @@ where
         evaluation_trace,
     )?;
     let relation = || group.fold.relation::<O, D>(opening_ctx, &plan);
-    let accumulate_cyclic = || {
+    let accumulate_both = || {
         parallel_accumulate_a_rows::<F, D, true>(
             challenges,
             recomposed_inner_rows,
@@ -328,10 +353,11 @@ where
             consistency_rows,
         )
     };
-    // A device returns cyclic A rows; overlap it with the cyclic products.
-    let (derived, cyclic_products) = if CYCLIC_QUOTIENT_DEVICE.get().is_some() {
-        let (derived, products) = cfg_join!(relation, accumulate_cyclic);
-        (derived?, Some(products))
+    // If the device declines, the same pass already computed the CPU high halves.
+    let overlap = cfg!(feature = "parallel") && CYCLIC_QUOTIENT_DEVICE.get().is_some();
+    let (derived, speculative_products) = if overlap {
+        let (derived, products) = cfg_join!(relation, accumulate_both);
+        (derived?, Some(products?))
     } else {
         (relation()?, None)
     };
@@ -349,16 +375,18 @@ where
         ));
     }
     let cyclic_a_rows = matches!(fold_a_rows, FoldARows::Cyclic(_));
-    let products = match (cyclic_a_rows, cyclic_products) {
-        (true, Some(products)) => products,
-        (true, None) => accumulate_cyclic(),
-        (false, _) => parallel_accumulate_a_rows::<F, D, false>(
+    let products = match speculative_products {
+        Some(products) => products,
+        // Serial execution, or a device installed while the relation was running.
+        None if cyclic_a_rows => accumulate_both()?,
+        None => parallel_accumulate_a_rows::<F, D, false>(
             challenges,
             recomposed_inner_rows,
             n_a,
             consistency_rows,
-        ),
-    }?;
+        )?,
+    }
+    .into_rows(cyclic_a_rows);
     let consistency_quotient = match packing_product {
         None => {
             let [consistency_product, ..] = products.as_slice() else {
