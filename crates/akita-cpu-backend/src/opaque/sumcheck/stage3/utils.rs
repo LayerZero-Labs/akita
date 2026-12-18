@@ -138,3 +138,65 @@ pub(in crate::opaque::sumcheck) fn fold_dense_left_round<E: Field>(
         .map(|idx| fold_pair(table[2 * idx], table[2 * idx + 1], challenge))
         .collect();
 }
+
+/// Folded pairs per task of [`fold_and_accumulate_left_round`].
+const FOLD_ACCUMULATE_TASK_PAIRS: usize = 1 << 10;
+
+/// Fold `table` and `factor` at `challenge` into `next_table` and
+/// `next_factor`, and return the next round's
+/// `accumulate_left_round(next_table, next_factor, E::one())` in the same pass
+/// when the folded tables still hold a pair.
+pub(in crate::opaque::sumcheck) fn fold_and_accumulate_left_round<E: Field>(
+    table: &[E],
+    factor: &[E],
+    challenge: E,
+    next_table: &mut Vec<E>,
+    next_factor: &mut Vec<E>,
+) -> Option<(E, E, E)> {
+    let next_len = table.len() / 2;
+    next_table.resize(next_len, E::zero());
+    next_factor.resize(next_len, E::zero());
+    let fold =
+        |values: &[E], index: usize| fold_pair(values[2 * index], values[2 * index + 1], challenge);
+    if next_len < 2 {
+        for index in 0..next_len {
+            next_table[index] = fold(table, index);
+            next_factor[index] = fold(factor, index);
+        }
+        return None;
+    }
+    let task_len = 2 * FOLD_ACCUMULATE_TASK_PAIRS;
+    let partials: Vec<(E, E, E)> = cfg_chunks_mut!(next_table, task_len)
+        .zip(cfg_chunks_mut!(next_factor, task_len))
+        .enumerate()
+        .map(|(task, (next_table, next_factor))| {
+            let start = task * task_len;
+            let mut sums = (E::zero(), E::zero(), E::zero());
+            for (pair, (s, f)) in next_table
+                .chunks_exact_mut(2)
+                .zip(next_factor.chunks_exact_mut(2))
+                .enumerate()
+            {
+                let index = start + 2 * pair;
+                let (s0, s1) = (fold(table, index), fold(table, index + 1));
+                let (f0, f1) = (fold(factor, index), fold(factor, index + 1));
+                s[0] = s0;
+                s[1] = s1;
+                f[0] = f0;
+                f[1] = f1;
+                let (ds, df) = (s1 - s0, f1 - f0);
+                sums.0 += s0 * f0;
+                sums.1 += s0 * df + ds * f0;
+                sums.2 += ds * df;
+            }
+            sums
+        })
+        .collect();
+    Some(
+        partials
+            .into_iter()
+            .fold((E::zero(), E::zero(), E::zero()), |lhs, rhs| {
+                (lhs.0 + rhs.0, lhs.1 + rhs.1, lhs.2 + rhs.2)
+            }),
+    )
+}

@@ -340,6 +340,94 @@ unsafe fn forward_dif_stages<const D: usize>(
     forward_dif_tail::<D>(a, fwd, m);
 }
 
+/// # Safety
+/// Requires aarch64 NEON.
+#[inline(always)]
+unsafe fn transpose_4x4_s32(
+    z0: int32x4_t,
+    z1: int32x4_t,
+    z2: int32x4_t,
+    z3: int32x4_t,
+) -> (int32x4_t, int32x4_t, int32x4_t, int32x4_t) {
+    let t0 = vtrn1q_s32(z0, z1);
+    let t1 = vtrn2q_s32(z0, z1);
+    let t2 = vtrn1q_s32(z2, z3);
+    let t3 = vtrn2q_s32(z2, z3);
+    let r0 = vreinterpretq_s32_s64(vtrn1q_s64(
+        vreinterpretq_s64_s32(t0),
+        vreinterpretq_s64_s32(t2),
+    ));
+    let r2 = vreinterpretq_s32_s64(vtrn2q_s64(
+        vreinterpretq_s64_s32(t0),
+        vreinterpretq_s64_s32(t2),
+    ));
+    let r1 = vreinterpretq_s32_s64(vtrn1q_s64(
+        vreinterpretq_s64_s32(t1),
+        vreinterpretq_s64_s32(t3),
+    ));
+    let r3 = vreinterpretq_s32_s64(vtrn2q_s64(
+        vreinterpretq_s64_s32(t1),
+        vreinterpretq_s64_s32(t3),
+    ));
+    (r0, r1, r2, r3)
+}
+
+/// # Safety
+/// Requires NEON; `a` readable for `D`, `dst_packed` writable for `D / 4` 4-lane vectors spaced by `dst_vec_stride`, and `D` a power of two with `D >= 16`: each step loads 16 elements.
+#[inline(always)]
+unsafe fn forward_dif_tail_fused_8_to_1_centered<const D: usize>(
+    a: *const i32,
+    dst_packed: *mut i32,
+    dst_vec_stride: usize,
+    fwd: &BarrettTable<i32, D>,
+    m: Modulus,
+    fold_len8: int32x4_t,
+) {
+    let w8_0 = Multiplier::load(fwd, 7);
+    let w8_1 = Multiplier::load(fwd, 11);
+    let w4 = Multiplier::load(fwd, 3);
+    let w2 = Multiplier::broadcast(fwd, 2);
+    let half_v = vshrq_n_s32::<1>(m.p);
+    let finish = |t: int32x4_t, fold: int32x4_t| {
+        let c = fold_4x_i32(fold_4x_i32(t, fold), m.neg_p);
+        let mask = vcgtq_s32(c, half_v);
+        vsubq_s32(c, vandq_s32(vreinterpretq_s32_u32(mask), m.p))
+    };
+
+    let mut start = 0usize;
+    while start < D {
+        let u0 = vld1q_s32(a.add(start));
+        let u1 = vld1q_s32(a.add(start + 4));
+        let u2 = vld1q_s32(a.add(start + 8));
+        let u3 = vld1q_s32(a.add(start + 12));
+
+        let (v0, v2) = dif_butterfly(u0, u2, w8_0, m, fold_len8);
+        let (v1, v3) = dif_butterfly(u1, u3, w8_1, m, fold_len8);
+        let (z0, z1) = dif_butterfly(v0, v1, w4, m, m.neg_two_p);
+        let (z2, z3) = dif_butterfly(v2, v3, w4, m, m.neg_two_p);
+
+        let (r0, r1, r2, r3) = transpose_4x4_s32(z0, z1, z2, z3);
+
+        let s0 = fold_4x_i32(vaddq_s32(r0, r2), m.neg_two_p);
+        let d0 = fold_4x_i32(vsubq_s32(r0, r2), m.two_p);
+        let (s1, d1) = dif_butterfly(r1, r3, w2, m, m.neg_two_p);
+
+        let o0 = finish(vaddq_s32(s0, s1), m.neg_two_p);
+        let o1 = finish(vsubq_s32(s0, s1), m.two_p);
+        let o2 = finish(vaddq_s32(d0, d1), m.neg_two_p);
+        let o3 = finish(vsubq_s32(d0, d1), m.two_p);
+
+        let (q0, q1, q2, q3) = transpose_4x4_s32(o0, o1, o2, o3);
+        let j_vec = start / 4;
+        vst1q_s32(dst_packed.add(j_vec * dst_vec_stride), q0);
+        vst1q_s32(dst_packed.add((j_vec + 1) * dst_vec_stride), q1);
+        vst1q_s32(dst_packed.add((j_vec + 2) * dst_vec_stride), q2);
+        vst1q_s32(dst_packed.add((j_vec + 3) * dst_vec_stride), q3);
+
+        start += 16;
+    }
+}
+
 /// Final two DIF stages (`len = 2`, then `len = 1`) on inputs in `[0, 2p)`,
 /// with canonical output.
 ///
@@ -618,6 +706,109 @@ pub(crate) unsafe fn forward_ntt_centered_i16_i32<const D: usize>(
         let x = vld1q_s16(ptr);
         [vmovl_s16(vget_low_s16(x)), vmovl_high_s16(x)]
     });
+}
+
+/// # Safety
+/// `D >= 32`, `D % 4 == 0`, and `dst_packed` must be valid for
+/// `((D / 4) - 1) * dst_vec_stride + 4` writable `MontCoeff<i32>` elements.
+#[inline(never)]
+pub(crate) unsafe fn forward_ntt_centered_i16_i32_centered_packed<const D: usize>(
+    dst_packed: *mut MontCoeff<i32>,
+    dst_vec_stride: usize,
+    coefficients: &[i16; D],
+    prime: NttPrime<i32>,
+    tw: &NttTwiddles<i32, D>,
+) {
+    debug_assert!(D >= MIN_VECTOR_DEGREE);
+    debug_assert!(D.is_multiple_of(4));
+    let mut scratch = [0i32; D];
+    let a_ptr = scratch.as_mut_ptr();
+    let m = Modulus::new(prime.p);
+    let inputs_ptr = coefficients.as_ptr();
+    let barrett = &tw.barrett;
+    forward_head::<D, false, true>(a_ptr, barrett, &barrett.twist_digits, m, |i| {
+        let x = vld1q_s16(inputs_ptr.add(i));
+        [vmovl_s16(vget_low_s16(x)), vmovl_high_s16(x)]
+    });
+    forward_dif_stages_centered_packed::<D>(
+        a_ptr,
+        dst_packed.cast::<i32>(),
+        dst_vec_stride,
+        &barrett.fwd,
+        m,
+        D / 8,
+    );
+}
+
+/// # Safety
+/// Requires NEON; `a` readable/writable for `D`, `dst_packed` writable for `D / 4` 4-lane vectors spaced by `dst_vec_stride`, `D` a power of two with `D >= 32`, and `len` a power of two with `4 <= len <= D / 2`: a remaining `len = 4` goes to [`forward_dif_stages`], which requires both.
+#[inline(always)]
+unsafe fn forward_dif_stages_centered_packed<const D: usize>(
+    a: *mut i32,
+    dst_packed: *mut i32,
+    dst_vec_stride: usize,
+    fwd: &BarrettTable<i32, D>,
+    m: Modulus,
+    mut len: usize,
+) {
+    while len > 8 {
+        let half = len / 2;
+        let mut start = 0usize;
+        while start < D {
+            let unit = |j: usize| {
+                let x = start + j;
+                let u0 = vld1q_s32(a.add(x));
+                let u1 = vld1q_s32(a.add(x + half));
+                let u2 = vld1q_s32(a.add(x + len));
+                let u3 = vld1q_s32(a.add(x + len + half));
+                let (v0, v2) =
+                    dif_butterfly(u0, u2, Multiplier::load(fwd, len - 1 + j), m, m.neg_two_p);
+                let (v1, v3) = dif_butterfly(
+                    u1,
+                    u3,
+                    Multiplier::load(fwd, len - 1 + j + half),
+                    m,
+                    m.neg_two_p,
+                );
+                let w = Multiplier::load(fwd, half - 1 + j);
+                let (z0, z1) = dif_butterfly(v0, v1, w, m, m.neg_two_p);
+                let (z2, z3) = dif_butterfly(v2, v3, w, m, m.neg_two_p);
+                vst1q_s32(a.add(x), z0);
+                vst1q_s32(a.add(x + half), z1);
+                vst1q_s32(a.add(x + len), z2);
+                vst1q_s32(a.add(x + len + half), z3);
+            };
+            let mut j = 0usize;
+            while j < half {
+                unit(j);
+                unit(j + 4);
+                j += 8;
+            }
+            start += 2 * len;
+        }
+        len /= 4;
+    }
+    if len == 8 {
+        forward_dif_tail_fused_8_to_1_centered::<D>(
+            a,
+            dst_packed,
+            dst_vec_stride,
+            fwd,
+            m,
+            m.neg_two_p,
+        );
+        return;
+    }
+    forward_dif_stages::<D>(a, fwd, m, len, false);
+    let half_v = vshrq_n_s32::<1>(m.p);
+    for j_vec in 0..(D / 4) {
+        let c = vld1q_s32(a.add(j_vec * 4));
+        let centered = vsubq_s32(
+            c,
+            vandq_s32(vreinterpretq_s32_u32(vcgtq_s32(c, half_v)), m.p),
+        );
+        vst1q_s32(dst_packed.add(j_vec * dst_vec_stride), centered);
+    }
 }
 
 /// NEON-accelerated inverse negacyclic NTT for i32 primes.
@@ -941,6 +1132,257 @@ pub(crate) unsafe fn lane_dif16_i32(
         last!(x10, x11, 10, column);
         last!(x12, x13, 12, column);
         last!(x14, x15, 14, column);
+    }
+}
+
+/// Cache-line tile in 4-lane vectors (`8 * 4 * 4 B = 128 B` = 1 Apple Silicon L1 cache line).
+const PACKED_J_TILE_VECS: usize = 8;
+
+/// # Safety
+/// Requires NEON; `acc.add(off)` must be valid for a 4-element read/write.
+#[inline(always)]
+unsafe fn mont_reduce_add_4x_i64(
+    acc: *mut i32,
+    off: usize,
+    low: int64x2_t,
+    high: int64x2_t,
+    m: Modulus,
+    p_d: int32x2_t,
+    pinv_d: int32x2_t,
+) {
+    let low_correction = vmull_s32(vmul_s32(vmovn_s64(low), pinv_d), p_d);
+    let high_correction = vmull_s32(vmul_s32(vmovn_s64(high), pinv_d), p_d);
+    let lo_r = vshrn_n_s64::<32>(vsubq_s64(low, low_correction));
+    let hi_r = vshrn_n_s64::<32>(vsubq_s64(high, high_correction));
+    let batch = centered_reduce_4x_i32(vcombine_s32(lo_r, hi_r), m.p, m.reciprocal);
+    let accumulator = vld1q_s32(acc.add(off));
+    vst1q_s32(
+        acc.add(off),
+        reduce_range_4x_i32(vaddq_s32(accumulator, batch), m.p, m.two_p),
+    );
+}
+
+/// # Safety
+/// Requires NEON; `acc[b]` disjoint and writable for `5 * d`, `lhs_base`/`rhs_base[b]` readable for `jt_start..jt_end` packed tiles with `count <= cols_per_group.min(20)`.
+#[inline(always)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "low-level NEON tile kernel takes unpacked pointers and bounds to avoid struct spills"
+)]
+unsafe fn pointwise_dot_acc_i32_packed_5limbs_tile<const BLOCKS: usize>(
+    acc: [*mut i32; BLOCKS],
+    lhs_base: *const i32,
+    rhs_base: [*const i32; BLOCKS],
+    count: usize,
+    cols_per_group: usize,
+    jt_start: usize,
+    jt_end: usize,
+    d: usize,
+    m: Modulus,
+    p_d: int32x2_t,
+    pinv_d: int32x2_t,
+) {
+    let lhs_j_stride = cols_per_group * 5 * 4;
+    let rhs_j_stride = cols_per_group * 4;
+    for j_vec in jt_start..jt_end {
+        let mut low = [[vdupq_n_s64(0); 5]; BLOCKS];
+        let mut high = [[vdupq_n_s64(0); 5]; BLOCKS];
+        let mut l_ptr = lhs_base.add(j_vec * lhs_j_stride);
+        let mut r_ptr =
+            core::array::from_fn::<_, BLOCKS, _>(|b| rhs_base[b].add(j_vec * rhs_j_stride));
+        for _ in 0..count {
+            let r = core::array::from_fn::<_, BLOCKS, _>(|b| {
+                let v = vld1q_s32(r_ptr[b]);
+                r_ptr[b] = r_ptr[b].add(4);
+                (v, vget_low_s32(v))
+            });
+            for limb in 0..5 {
+                let l = vld1q_s32(l_ptr.add(limb * 4));
+                let l_lo = vget_low_s32(l);
+                for b in 0..BLOCKS {
+                    low[b][limb] = vmlal_s32(low[b][limb], l_lo, r[b].1);
+                    high[b][limb] = vmlal_high_s32(high[b][limb], l, r[b].0);
+                }
+            }
+            l_ptr = l_ptr.add(5 * 4);
+        }
+        let i = j_vec * 4;
+        for limb in 0..5 {
+            let off = limb * d + i;
+            for b in 0..BLOCKS {
+                mont_reduce_add_4x_i64(acc[b], off, low[b][limb], high[b][limb], m, p_d, pinv_d);
+            }
+        }
+    }
+}
+
+/// # Safety
+/// Requires NEON; `acc_ptrs.len() == rhs_bases.len()`, `d % 4 == 0`, `count <= cols_per_group.min(20)`, `acc_ptrs` disjoint and writable for `5 * d`, inputs readable for packed tiles.
+#[inline(always)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "low-level NEON tile kernel takes unpacked pointers and bounds to avoid struct spills"
+)]
+unsafe fn pointwise_dot_acc_i32_packed_5limbs_dispatch(
+    acc_ptrs: &[*mut i32],
+    lhs_base: *const i32,
+    rhs_bases: &[*const i32],
+    count: usize,
+    cols_per_group: usize,
+    d: usize,
+    p: i32,
+    pinv: i32,
+) {
+    let m = Modulus::new(p);
+    let p_d = vdup_n_s32(p);
+    let pinv_d = vdup_n_s32(pinv);
+    let num_j_vecs = d / 4;
+    let num_blocks = acc_ptrs.len();
+    let mut jt_start = 0usize;
+    while jt_start < num_j_vecs {
+        let jt_end = (jt_start + PACKED_J_TILE_VECS).min(num_j_vecs);
+        let mut b = 0usize;
+        while b + 2 <= num_blocks {
+            pointwise_dot_acc_i32_packed_5limbs_tile::<2>(
+                [acc_ptrs[b], acc_ptrs[b + 1]],
+                lhs_base,
+                [rhs_bases[b], rhs_bases[b + 1]],
+                count,
+                cols_per_group,
+                jt_start,
+                jt_end,
+                d,
+                m,
+                p_d,
+                pinv_d,
+            );
+            b += 2;
+        }
+        if b < num_blocks {
+            pointwise_dot_acc_i32_packed_5limbs_tile::<1>(
+                [acc_ptrs[b]],
+                lhs_base,
+                [rhs_bases[b]],
+                count,
+                cols_per_group,
+                jt_start,
+                jt_end,
+                d,
+                m,
+                p_d,
+                pinv_d,
+            );
+        }
+        jt_start = jt_end;
+    }
+}
+
+/// # Safety
+/// Requires NEON; `acc_ptrs.len() == rhs_bases.len()`, `d % 4 == 0`, `count <= cols_per_group.min(20)`, `acc_ptrs` disjoint and writable for `limb_count * d`, inputs readable for packed tiles.
+#[inline(always)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "low-level NEON tile kernel takes unpacked pointers and bounds to avoid struct spills"
+)]
+unsafe fn pointwise_dot_acc_i32_packed_generic(
+    acc_ptrs: &[*mut i32],
+    lhs_base: *const i32,
+    rhs_bases: &[*const i32],
+    count: usize,
+    cols_per_group: usize,
+    limb_count: usize,
+    d: usize,
+    p: i32,
+    pinv: i32,
+) {
+    let m = Modulus::new(p);
+    let p_d = vdup_n_s32(p);
+    let pinv_d = vdup_n_s32(pinv);
+    let num_j_vecs = d / 4;
+    let lhs_j_stride = cols_per_group * limb_count * 4;
+    let rhs_j_stride = cols_per_group * 4;
+    let lhs_m_stride = limb_count * 4;
+    for j_vec in 0..num_j_vecs {
+        let i = j_vec * 4;
+        for limb in 0..limb_count {
+            let off = limb * d + i;
+            let l_base = lhs_base.add(j_vec * lhs_j_stride + limb * 4);
+            for (&acc, &rhs_base) in acc_ptrs.iter().zip(rhs_bases.iter()) {
+                let mut low = vdupq_n_s64(0);
+                let mut high = vdupq_n_s64(0);
+                let r_base = rhs_base.add(j_vec * rhs_j_stride);
+                for col in 0..count {
+                    let l = vld1q_s32(l_base.add(col * lhs_m_stride));
+                    let r = vld1q_s32(r_base.add(col * 4));
+                    low = vmlal_s32(low, vget_low_s32(l), vget_low_s32(r));
+                    high = vmlal_high_s32(high, l, r);
+                }
+                mont_reduce_add_4x_i64(acc, off, low, high, m, p_d, pinv_d);
+            }
+        }
+    }
+}
+
+/// # Safety
+/// `count <= cols_per_group`, `count <= 20`, `d % 4 == 0`, `acc_ptrs.len() == rhs_bases.len()`.
+/// `lhs_base` and `rhs_bases[b]` must hold centered `i32`s (`|x| <= p/2`) for their packed tiles;
+/// `acc_ptrs[b]` must be mutually disjoint and writable for `limb_count * d` elements.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "low-level NEON tile kernel takes unpacked pointers and bounds to avoid struct spills"
+)]
+pub(crate) unsafe fn pointwise_dot_acc_i32_packed_limbs(
+    acc_ptrs: &[*mut i32],
+    lhs_base: *const i32,
+    rhs_bases: &[*const i32],
+    count: usize,
+    cols_per_group: usize,
+    limb_count: usize,
+    d: usize,
+    p: i32,
+    pinv: i32,
+) {
+    debug_assert!(count <= 20);
+    debug_assert!(count <= cols_per_group);
+    debug_assert!(d.is_multiple_of(4));
+    debug_assert_eq!(acc_ptrs.len(), rhs_bases.len());
+    if count == 0 || acc_ptrs.is_empty() || limb_count == 0 {
+        return;
+    }
+    if limb_count == 5 {
+        macro_rules! run {
+            ($c:expr) => {
+                pointwise_dot_acc_i32_packed_5limbs_dispatch(
+                    acc_ptrs,
+                    lhs_base,
+                    rhs_bases,
+                    $c,
+                    cols_per_group,
+                    d,
+                    p,
+                    pinv,
+                )
+            };
+        }
+        match count {
+            5 => run!(5),
+            10 => run!(10),
+            15 => run!(15),
+            20 => run!(20),
+            _ => run!(count),
+        }
+    } else {
+        pointwise_dot_acc_i32_packed_generic(
+            acc_ptrs,
+            lhs_base,
+            rhs_bases,
+            count,
+            cols_per_group,
+            limb_count,
+            d,
+            p,
+            pinv,
+        );
     }
 }
 

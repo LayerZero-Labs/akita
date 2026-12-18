@@ -41,6 +41,7 @@
 //! degree 4, so round polynomials have degree 5.
 
 use self::prefix_cache::{build_stage1_prefix_cache, RangePrefixBasis, Stage1PrefixCache};
+use super::device::{RangeDevice, RangeDeviceFactory, HOST_TAIL_ENTRIES, LAST_DEVICE_ROUND};
 use super::range_poly::{
     LinearSum, OctetClassTerms, RangePoly, TaylorSums, MAX_DIRECT_RANGE_COEFFICIENTS,
 };
@@ -101,6 +102,7 @@ fn compute_range_round_polynomial_from_range_image<E: Field + Ring + Unreduced>(
 enum LowBasisRangeImageStorage<E: Field> {
     OctetPrefix(OctetPrefix<E>),
     Materialized(Vec<E>),
+    Device(Box<dyn RangeDevice<E>>),
 }
 
 struct OctetPrefix<E: Field> {
@@ -125,11 +127,15 @@ fn range_image_from_digit(w: i8) -> i16 {
 }
 
 /// Equality histograms retained until their prefix rounds finish.
-struct PrefixWeights<E: Field> {
-    /// Round-2 weight `eq(tau0[3..], octet)` summed over live octets of each class.
-    octet_class_weights: Vec<E>,
-    /// Round-3 weight `eq(tau0[4..], pair)` summed into the even and odd classes.
-    octet_pair_class_weights: Vec<[E; 2]>,
+enum PrefixWeights<E: Field> {
+    Host {
+        /// Round-2 weight `eq(tau0[3..], octet)` summed over live octets of each class.
+        octet_class_weights: Vec<E>,
+        /// Round-3 weight `eq(tau0[4..], pair)` summed into the even and odd classes.
+        octet_pair_class_weights: Vec<[E; 2]>,
+    },
+    /// The histograms stay on the device.
+    Resident(Box<dyn RangeDevice<E>>),
 }
 
 /// Each prefix round owns precisely the challenges and tables it needs.
@@ -153,6 +159,13 @@ enum DirectRangePrefixState<E: Field> {
         /// Taylor terms of each octet class after round 2.
         octet_terms: Vec<OctetClassTerms<E>>,
         octet_pair_class_weights: Vec<[E; 2]>,
+    },
+    /// Round 3 on the device. The host keeps the quad values and `r2` to
+    /// materialize the table itself if the device declines.
+    Round3Resident {
+        quad_values: Vec<E>,
+        r2: E,
+        device: Box<dyn RangeDevice<E>>,
     },
 }
 
@@ -181,6 +194,8 @@ mod prefix_cache;
 mod rounds;
 mod state;
 
+#[cfg(test)]
+mod device_tests;
 #[cfg(test)]
 mod kernel_tests;
 #[cfg(test)]

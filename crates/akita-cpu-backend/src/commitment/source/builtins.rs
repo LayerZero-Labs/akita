@@ -33,6 +33,18 @@ impl<F: Field> CommitmentSource<F> for crate::DensePoly<F> {
     where
         F: CanonicalEncoding,
     {
+        // With `modulus` the field modulus, each stored value is `m` or `-m` for
+        // an `m` up to its side's recorded maximum. Within these bounds no `m`
+        // reduces, `m` stays at or below the threshold and `modulus - m` above
+        // it, so the scan below would return exactly the recorded maxima.
+        if let Some((negative, positive)) = self.signed_reach() {
+            if positive <= centering_threshold
+                && centering_threshold < modulus
+                && negative < modulus - centering_threshold
+            {
+                return Ok((negative, positive));
+            }
+        }
         Ok(crate::opaque::centered_reach_of_field_coeffs(
             &self.field_coeffs()[..self.nonzero_coeff_len()],
             modulus,

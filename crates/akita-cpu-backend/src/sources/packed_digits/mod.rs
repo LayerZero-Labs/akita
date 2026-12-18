@@ -7,12 +7,16 @@ mod aarch64;
 #[cfg(target_arch = "x86_64")]
 mod x86_64;
 
+use std::ops::Deref;
 use std::sync::Arc;
 use std::{iter::FusedIterator, ops::Range};
 
 use akita_error::{checked, AkitaError};
+use akita_types::{PageAlignedBuffer, PAGE_ALIGN_BYTES};
 #[cfg(feature = "parallel")]
 use rayon::prelude::*;
+
+use crate::device_buffers::device_shared_buffers;
 
 const DIGITS_PER_BLOCK: usize = 64;
 const VECTOR_LOAD_PADDING: usize = 16;
@@ -58,6 +62,69 @@ impl SignedDigitBounds {
     }
 }
 
+#[derive(Clone, Debug)]
+enum PackedStorage {
+    Vec(Arc<Vec<u8>>),
+    PageAligned(Arc<PageAlignedBuffer<u8>>),
+}
+
+impl PackedStorage {
+    /// Zeroed storage, page-aligned when device-shared buffers are on and it
+    /// fills at least one page.
+    fn zeroed(len: usize) -> Self {
+        if len >= PAGE_ALIGN_BYTES && device_shared_buffers() {
+            if let Some(buffer) = PageAlignedBuffer::zeroed_u8(len) {
+                return Self::PageAligned(Arc::new(buffer));
+            }
+        }
+        Self::Vec(Arc::new(vec![0; len]))
+    }
+
+    fn get_mut(&mut self) -> Option<&mut [u8]> {
+        match self {
+            Self::Vec(bytes) => Arc::get_mut(bytes).map(Vec::as_mut_slice),
+            Self::PageAligned(bytes) => Arc::get_mut(bytes).map(PageAlignedBuffer::as_mut_slice),
+        }
+    }
+
+    fn page_aligned(&self) -> Option<&Arc<PageAlignedBuffer<u8>>> {
+        match self {
+            Self::Vec(_) => None,
+            Self::PageAligned(bytes) => Some(bytes),
+        }
+    }
+}
+
+impl Deref for PackedStorage {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        match self {
+            Self::Vec(bytes) => bytes,
+            Self::PageAligned(bytes) => bytes,
+        }
+    }
+}
+
+impl PartialEq for PackedStorage {
+    fn eq(&self, other: &Self) -> bool {
+        **self == **other
+    }
+}
+
+impl Eq for PackedStorage {}
+
+/// Extension seam: external compute devices (a16z/jolt#2604).
+///
+/// Encoded packed digits, with the shared pages that hold them when they were
+/// allocated as a [`PageAlignedBuffer`]. `encoded` then starts at the first
+/// byte of `page_aligned`.
+#[derive(Clone)]
+pub struct PackedDigitsBacking<'a> {
+    pub encoded: &'a [u8],
+    pub page_aligned: Option<Arc<PageAlignedBuffer<u8>>>,
+}
+
 /// Immutable exact-width two's-complement packed signed digits.
 ///
 /// Every group of 64 digits starts on a byte boundary because a block occupies
@@ -66,7 +133,7 @@ impl SignedDigitBounds {
 /// vector loads that extend past the final payload byte.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PackedSignedDigits {
-    storage: Arc<Vec<u8>>,
+    storage: PackedStorage,
     encoded_len: usize,
     len: usize,
     bit_width: u8,
@@ -76,7 +143,7 @@ pub struct PackedSignedDigits {
 impl Default for PackedSignedDigits {
     fn default() -> Self {
         Self {
-            storage: Arc::new(vec![0; VECTOR_LOAD_PADDING]),
+            storage: PackedStorage::Vec(Arc::new(vec![0; VECTOR_LOAD_PADDING])),
             encoded_len: 0,
             len: 0,
             bit_width: 1,
@@ -100,13 +167,11 @@ impl PackedSignedDigits {
         let encoded_len = encoded_byte_len(len, bit_width);
         // A Vec<i8> has at most isize::MAX elements. Payload bytes are at
         // most len, so adding the fixed padding cannot overflow usize.
-        let mut storage =
-            PackedSignedDigitWriter::allocate_zeroed_storage(encoded_len + VECTOR_LOAD_PADDING);
-        encode_digits(
-            &digits,
-            bit_width,
-            &mut Arc::make_mut(&mut storage)[..encoded_len],
-        );
+        let mut storage = PackedStorage::zeroed(encoded_len + VECTOR_LOAD_PADDING);
+        let bytes = storage
+            .get_mut()
+            .expect("fresh packed storage is uniquely owned");
+        encode_digits(&digits, bit_width, &mut bytes[..encoded_len]);
         Self {
             storage,
             encoded_len,
@@ -158,7 +223,7 @@ impl PackedSignedDigits {
             0,
         );
         let mut packed = Self {
-            storage: Arc::new(bytes),
+            storage: PackedStorage::Vec(Arc::new(bytes)),
             encoded_len,
             len,
             bit_width,
@@ -188,6 +253,14 @@ impl PackedSignedDigits {
         &self.storage[..self.encoded_len]
     }
 
+    /// Extension seam: external compute devices (a16z/jolt#2604).
+    pub(crate) fn device_backing(&self) -> PackedDigitsBacking<'_> {
+        PackedDigitsBacking {
+            encoded: self.encoded_bytes(),
+            page_aligned: self.storage.page_aligned().cloned(),
+        }
+    }
+
     pub(crate) fn iter(&self) -> impl ExactSizeIterator<Item = i8> + '_ {
         self.view().iter()
     }
@@ -195,12 +268,24 @@ impl PackedSignedDigits {
     pub(crate) fn view(&self) -> PackedSignedDigitView<'_> {
         PackedSignedDigitView {
             storage: &self.storage,
+            page_aligned: self.storage.page_aligned().map(Arc::as_ref),
             stored_len: self.len,
             bit_width: self.bit_width,
             bounds: self.bounds,
             vector_safe: true,
             start: 0,
             len: self.len,
+        }
+    }
+
+    /// The same digits in page-aligned storage, as device-shared buffers hold them.
+    #[cfg(test)]
+    pub(crate) fn to_page_aligned(&self) -> Self {
+        Self {
+            storage: PackedStorage::PageAligned(Arc::new(
+                PageAlignedBuffer::from_slice(&self.storage).expect("page-aligned test storage"),
+            )),
+            ..self.clone()
         }
     }
 
@@ -211,15 +296,7 @@ impl PackedSignedDigits {
                 actual: len,
             });
         }
-        Ok(PackedSignedDigitView {
-            storage: &self.storage,
-            stored_len: self.len,
-            bit_width: self.bit_width,
-            bounds: self.bounds,
-            vector_safe: true,
-            start: 0,
-            len,
-        })
+        Ok(PackedSignedDigitView { len, ..self.view() })
     }
 
     #[cfg(test)]
@@ -250,7 +327,7 @@ impl PackedSignedDigits {
 /// directly into storage; only the block split by the current position waits
 /// in `pending` until a later write or [`Self::finish`] completes it.
 pub(crate) struct PackedSignedDigitWriter {
-    storage: Arc<Vec<u8>>,
+    storage: PackedStorage,
     encoded_len: usize,
     len: usize,
     bit_width: u8,
@@ -265,12 +342,6 @@ pub(crate) struct PackedSignedDigitWriter {
 const MAX_STORAGE_LEN: usize = isize::MAX as usize - VECTOR_LOAD_PADDING;
 
 impl PackedSignedDigitWriter {
-    // The Arc is fresh and has no weak references, so make_mut never copies.
-    fn allocate_zeroed_storage(storage_len: usize) -> Arc<Vec<u8>> {
-        // Initialize gaps and vector-load padding before encoders run.
-        Arc::new(vec![0; storage_len])
-    }
-
     pub(crate) fn new(len: usize, bit_width: u8) -> Result<Self, AkitaError> {
         validate_bit_width(bit_width)?;
         let encoded_len = encoded_byte_len(len, bit_width);
@@ -282,7 +353,7 @@ impl PackedSignedDigitWriter {
                 AkitaError::InvalidInput("packed signed-digit storage length overflow".into())
             })?;
         Ok(Self {
-            storage: Self::allocate_zeroed_storage(storage_len),
+            storage: PackedStorage::zeroed(storage_len),
             encoded_len,
             len,
             bit_width,
@@ -334,7 +405,7 @@ impl PackedSignedDigitWriter {
         if whole != 0 {
             let encoded_start = encoded_byte_len(self.position, self.bit_width);
             let encoded_end = encoded_start + encoded_byte_len(whole, self.bit_width);
-            let storage = Arc::get_mut(&mut self.storage).ok_or_else(|| {
+            let storage = self.storage.get_mut().ok_or_else(|| {
                 AkitaError::Internal("packed write storage is not uniquely owned".into())
             })?;
             let bounds = encode_digits(
@@ -375,7 +446,7 @@ impl PackedSignedDigitWriter {
         let block_len = (self.len - block_start).min(DIGITS_PER_BLOCK);
         let encoded_start = encoded_byte_len(block_start, self.bit_width);
         let encoded_end = encoded_start + encoded_byte_len(block_len, self.bit_width);
-        let storage = Arc::get_mut(&mut self.storage).ok_or_else(|| {
+        let storage = self.storage.get_mut().ok_or_else(|| {
             AkitaError::Internal("packed flush storage is not uniquely owned".into())
         })?;
         let bounds = encode_digits(
@@ -403,6 +474,7 @@ impl akita_types::WitnessCoefficientSink for PackedSignedDigitWriter {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct PackedSignedDigitView<'a> {
     storage: &'a [u8],
+    page_aligned: Option<&'a PageAlignedBuffer<u8>>,
     stored_len: usize,
     bit_width: u8,
     bounds: SignedDigitBounds,
@@ -525,6 +597,7 @@ impl<'a> PackedSignedDigitView<'a> {
         }
         Ok(Self {
             storage,
+            page_aligned: None,
             stored_len,
             bit_width,
             bounds,
@@ -536,6 +609,32 @@ impl<'a> PackedSignedDigitView<'a> {
 
     pub(crate) fn len(self) -> usize {
         self.len
+    }
+
+    /// Extension seam: external compute devices (a16z/jolt#2604).
+    ///
+    /// The pages holding the whole stored payload, which starts at their first
+    /// byte, when it was allocated as a [`PageAlignedBuffer`].
+    pub(crate) fn page_aligned(self) -> Option<&'a PageAlignedBuffer<u8>> {
+        self.page_aligned
+    }
+
+    /// Encoded storage the view reads; digit `i` of the view is stored digit
+    /// `start() + i` while that is below `stored_len()`, and zero after.
+    pub(crate) fn storage(self) -> &'a [u8] {
+        self.storage
+    }
+
+    pub(crate) fn start(self) -> usize {
+        self.start
+    }
+
+    pub(crate) fn stored_len(self) -> usize {
+        self.stored_len
+    }
+
+    pub(crate) fn bit_width(self) -> u8 {
+        self.bit_width
     }
 
     #[cfg(test)]
@@ -578,6 +677,7 @@ impl<'a> PackedSignedDigitView<'a> {
         }
         Ok(Self {
             storage: self.storage,
+            page_aligned: self.page_aligned,
             stored_len: self.stored_len,
             bit_width: self.bit_width,
             bounds: self.bounds,
@@ -849,25 +949,18 @@ fn minimum_signed_bit_width(bounds: SignedDigitBounds) -> u8 {
     8
 }
 
-/// Encode `digits` from a block boundary and return their bounds.
+/// Encode `digits` from a block boundary into zeroed `output` and return their
+/// bounds.
 fn encode_digits(digits: &[i8], bit_width: u8, output: &mut [u8]) -> SignedDigitBounds {
     debug_assert_eq!(output.len(), encoded_byte_len(digits.len(), bit_width));
-    let block_bytes = usize::from(bit_width) * 8;
-    let encode = |output: &mut [u8], digits: &[i8]| {
-        output
-            .chunks_mut(block_bytes)
-            .zip(digits.chunks(DIGITS_PER_BLOCK))
-            .for_each(|(encoded, source)| scalar::encode_block(source, bit_width, encoded));
-        signed_digit_bounds(digits.iter().copied())
-    };
-
     #[cfg(feature = "parallel")]
     if digits.len() >= PARALLEL_ENCODE_THRESHOLD {
         const TASK_BLOCKS: usize = 64;
+        let block_bytes = usize::from(bit_width) * 8;
         return output
             .par_chunks_mut(block_bytes * TASK_BLOCKS)
             .zip(digits.par_chunks(DIGITS_PER_BLOCK * TASK_BLOCKS))
-            .map(|(output, digits)| encode(output, digits))
+            .map(|(output, digits)| encode_digits_serial(digits, bit_width, output))
             .reduce(
                 || SignedDigitBounds::ZERO,
                 |mut bounds, task| {
@@ -877,7 +970,22 @@ fn encode_digits(digits: &[i8], bit_width: u8, output: &mut [u8]) -> SignedDigit
             );
     }
 
-    encode(output, digits)
+    encode_digits_serial(digits, bit_width, output)
+}
+
+fn encode_digits_serial(digits: &[i8], bit_width: u8, output: &mut [u8]) -> SignedDigitBounds {
+    #[cfg(target_arch = "aarch64")]
+    if matches!(bit_width, 2..=4) && output.len() == encoded_byte_len(digits.len(), bit_width) {
+        // SAFETY: NEON is baseline on AArch64, and the condition is the
+        // kernel's width and exact-length precondition.
+        return unsafe { aarch64::encode_blocks_with_bounds(digits, bit_width, output) };
+    }
+    let block_bytes = usize::from(bit_width) * 8;
+    output
+        .chunks_mut(block_bytes)
+        .zip(digits.chunks(DIGITS_PER_BLOCK))
+        .for_each(|(encoded, source)| scalar::encode_block(source, bit_width, encoded));
+    signed_digit_bounds(digits.iter().copied())
 }
 
 #[cfg(test)]

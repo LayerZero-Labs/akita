@@ -1,9 +1,14 @@
 use super::handles_and_relation::ConsumerRelationWitness;
+use crate::device_buffers::device_shared_buffers;
+use crate::opaque::relation_weights::{compile_stage2_weights, CompiledStage2Weights};
 use crate::opaque::sumcheck::{digit_range, relation_range_image};
+use crate::opaque::{CpuPreparedSetup, RelationWeightRequest, Stage2OpeningDescription};
 use akita_error::AkitaError;
-use digit_range::DigitRangeProver;
+use digit_range::{DigitRangeProver, RangeDeviceFactory};
+use jolt_field::solinas::parallel::*;
 use jolt_field::{CanonicalEncoding, ExtField, Field, Ring};
 use jolt_poly::{UnivariatePoly, UnivariatePolynomial};
+use relation_range_image::{prepare_coefficient_packing_linear_terms, PreparedProverLinearTerms};
 
 pub struct CpuStage2SessionHandle<E: Field> {
     binding: crate::opaque::OperationBinding,
@@ -46,6 +51,90 @@ pub(crate) struct CpuExtensionOpeningSession<E: Field> {
 }
 
 pub(crate) type ConsumerStage2Session<E> = CpuStage2SessionHandle<E>;
+
+/// Stage 2 session state that the relation and its opening description fix.
+pub struct CpuStage2Preparation<E: Field> {
+    domain_len: usize,
+    witness_len: usize,
+    weights: CompiledStage2Weights<E>,
+    linear_terms: PreparedProverLinearTerms<E>,
+}
+
+impl<E> CpuStage2Preparation<E>
+where
+    E: Field + Ring + jolt_field::Unreduced + jolt_field::Fold + 'static,
+{
+    pub(crate) fn new<F>(
+        prepared: &CpuPreparedSetup<F>,
+        relation: &RelationWeightRequest<'_, F, E>,
+        linear_terms: Stage2OpeningDescription<'_, E>,
+    ) -> Result<Self, AkitaError>
+    where
+        F: Field + CanonicalEncoding + akita_serialization::AkitaSerialize,
+        E: akita_types::FpExtEncoding<F> + ExtField<F> + jolt_field::MulBaseUnreduced<F>,
+    {
+        let domain = relation.relation_plan.digit_witness_domain();
+        let overlap = cfg!(feature = "parallel") && device_shared_buffers();
+        let build_weights = || compile_stage2_weights(&prepared.expanded, relation, &linear_terms);
+        let build_linear = || -> Result<PreparedProverLinearTerms<E>, AkitaError> {
+            match &linear_terms {
+                Stage2OpeningDescription::EvaluationTrace {
+                    trace,
+                    output_scale,
+                } => PreparedProverLinearTerms::from_evaluation_trace(
+                    &relation_range_image::build_evaluation_trace_weights(trace)?,
+                    trace.relation_coefficient_block_len,
+                    *output_scale,
+                ),
+                Stage2OpeningDescription::CoefficientPacking { semantics, tables } => {
+                    let groups = semantics.groups();
+                    if groups.len() != tables.len() {
+                        return Err(AkitaError::Internal(
+                            "stage 2 coefficient packing plan has one table set per group".into(),
+                        ));
+                    }
+                    if overlap {
+                        let group_terms: Vec<_> = cfg_iter!(groups)
+                            .zip(cfg_iter!(tables))
+                            .map(|(group, tables)| {
+                                prepare_coefficient_packing_linear_terms(group, tables)
+                            })
+                            .collect();
+                        merge_group_terms(group_terms.into_iter())
+                    } else {
+                        merge_group_terms(groups.iter().zip(tables).map(|(group, tables)| {
+                            prepare_coefficient_packing_linear_terms(group, tables)
+                        }))
+                    }
+                }
+            }
+        };
+        let (weights, linear_terms) = if overlap {
+            let (weights, linear_terms) = cfg_join!(build_weights, build_linear);
+            (weights?, linear_terms?)
+        } else {
+            (build_weights()?, build_linear()?)
+        };
+        Ok(Self {
+            domain_len: domain.domain_len(),
+            witness_len: domain.live_len(),
+            weights,
+            linear_terms,
+        })
+    }
+}
+
+fn merge_group_terms<E: Field>(
+    mut group_terms: impl Iterator<Item = Result<PreparedProverLinearTerms<E>, AkitaError>>,
+) -> Result<PreparedProverLinearTerms<E>, AkitaError> {
+    let mut prepared = group_terms.next().ok_or_else(|| {
+        AkitaError::Internal("validated stage 2 coefficient packing plan has no group".into())
+    })??;
+    for terms in group_terms {
+        prepared.merge(terms?)?;
+    }
+    Ok(prepared)
+}
 
 impl<E: Field> CpuStage1SessionHandle<E> {
     pub(crate) fn operation_binding(&self) -> crate::opaque::OperationBinding {
@@ -257,7 +346,7 @@ where
     E: Field + Ring + jolt_field::Unreduced + jolt_field::Fold + 'static,
 {
     pub(crate) fn num_rounds(&self) -> usize {
-        akita_sumcheck::SumcheckInstanceProver::num_rounds(&self.prover)
+        akita_sumcheck::SumcheckKernel::num_rounds(&self.prover)
     }
 
     pub(crate) fn input_claim(&self) -> E {
@@ -278,11 +367,11 @@ where
                 "relation session round order or claim mismatch".into(),
             ));
         }
-        let polynomial = akita_sumcheck::SumcheckInstanceProver::compute_round_univariate(
+        let polynomial = akita_sumcheck::SumcheckKernel::round_polynomial(
             &mut self.prover,
             round,
             previous_claim,
-        );
+        )?;
         if polynomial.degree() > 3 {
             return Err(AkitaError::Internal(
                 "relation session returned an invalid round polynomial".into(),
@@ -302,11 +391,7 @@ where
             AkitaError::InvalidInput("relation session challenge arrived early".into())
         })?;
         self.claim = polynomial.evaluate(challenge);
-        akita_sumcheck::SumcheckInstanceProver::ingest_challenge(
-            &mut self.prover,
-            round,
-            challenge,
-        );
+        akita_sumcheck::SumcheckKernel::bind_challenge(&mut self.prover, round, challenge)?;
         self.next_round += 1;
         Ok(())
     }
@@ -319,7 +404,7 @@ where
                 "relation session finished before all rounds".into(),
             ));
         }
-        akita_sumcheck::SumcheckInstanceProver::finalize(&mut self.prover);
+        akita_sumcheck::SumcheckKernel::finish(&mut self.prover)?;
         if self.claim != self.prover.expected_final_claim()? {
             return Err(AkitaError::InvalidInput(
                 "relation session final claim disagrees with its folded oracle".into(),
@@ -336,22 +421,29 @@ impl<E> ConsumerStage2Session<E>
 where
     E: Field + Ring + jolt_field::Unreduced + jolt_field::Fold + 'static,
 {
-    pub(crate) fn new<F>(
-        prepared: &crate::opaque::CpuPreparedSetup<F>,
+    pub(crate) fn new<F: Field>(
         witness: ConsumerRelationWitness,
         plan: crate::opaque::ValidatedRelationSessionPlan<'_, F, E>,
-    ) -> Result<Self, AkitaError>
-    where
-        F: Field + CanonicalEncoding + akita_serialization::AkitaSerialize,
-        E: akita_types::FpExtEncoding<F> + jolt_field::MulBaseUnreduced<F>,
-    {
+        preparation: CpuStage2Preparation<E>,
+        prefix_device: Option<relation_range_image::PrefixDeviceFactory<E>>,
+    ) -> Result<Self, AkitaError> {
         if witness.packed.len() != plan.witness_len() {
             return Err(AkitaError::InvalidInput(
                 "Stage 2 plan disagrees with its witness manifest".into(),
             ));
         }
-        let weights =
-            crate::opaque::relation_weights::compile_stage2_weights(&prepared.expanded, &plan)?;
+        let CpuStage2Preparation {
+            domain_len,
+            witness_len,
+            mut weights,
+            mut linear_terms,
+        } = preparation;
+        if domain_len != plan.domain_len() || witness_len != plan.witness_len() {
+            return Err(AkitaError::Internal(
+                "Stage 2 preparation differs from its plan".into(),
+            ));
+        }
+        weights.complete_after_stage1(&plan)?;
         let additional = (!weights.linear.is_empty() || !weights.binary_intervals.is_empty())
             .then(|| {
                 relation_range_image::AdditionalRelationTerms::new(
@@ -384,46 +476,6 @@ where
         let live_lane_count = plan.live_lane_count();
         let lane_bits = plan.lane_bits();
         let coefficient_bits = plan.coefficient_bits();
-        let mut linear_terms = match plan.into_linear_terms() {
-            crate::opaque::Stage2OpeningDescription::EvaluationTrace {
-                trace,
-                output_scale,
-            } => {
-                let coefficient_count = trace.relation_coefficient_block_len;
-                let weights = relation_range_image::build_evaluation_trace_weights(trace)?;
-                relation_range_image::PreparedProverLinearTerms::from_evaluation_trace(
-                    &weights,
-                    coefficient_count,
-                    output_scale,
-                )?
-            }
-            crate::opaque::Stage2OpeningDescription::CoefficientPacking { semantics, tables } => {
-                let groups = semantics.into_groups();
-                if groups.len() != tables.len() {
-                    return Err(AkitaError::Internal(
-                        "stage 2 coefficient packing plan has one table set per group".into(),
-                    ));
-                }
-                let mut groups = groups.into_iter().zip(tables);
-                let (first_group, first_tables) = groups.next().ok_or_else(|| {
-                    AkitaError::Internal(
-                        "validated stage 2 coefficient packing plan has no group".into(),
-                    )
-                })?;
-                let mut prepared = relation_range_image::prepare_coefficient_packing_linear_terms(
-                    first_group,
-                    first_tables,
-                )?;
-                for (group, tables) in groups {
-                    prepared.merge(
-                        relation_range_image::prepare_coefficient_packing_linear_terms(
-                            group, tables,
-                        )?,
-                    )?;
-                }
-                prepared
-            }
-        };
         if let Some(factors) = weights.response_norm {
             linear_terms.merge(
                 relation_range_image::PreparedProverLinearTerms::from_response_norm_factors(
@@ -447,8 +499,9 @@ where
             relation_linear_claim,
             linear_terms,
             additional,
+            prefix_device,
         )?;
-        let claim = akita_sumcheck::SumcheckInstanceProver::input_claim(&prover);
+        let claim = akita_sumcheck::SumcheckKernel::input_claim(&prover);
         Ok(Self {
             binding: witness.binding.for_operation(0),
             lease: None,
@@ -469,6 +522,7 @@ where
         lease: crate::opaque::ScopeLease,
         witness: &ConsumerRelationWitness,
         plan: &crate::opaque::ValidatedStage1Plan<E>,
+        range_device: Option<RangeDeviceFactory<E>>,
     ) -> Result<Self, AkitaError> {
         if witness.len() != plan.witness_len() || plan.domain().live_len() != witness.len() {
             return Err(AkitaError::InvalidInput(
@@ -483,6 +537,7 @@ where
                 plan.equality(),
             )?,
             plan.physical(),
+            range_device,
         )?;
         Ok(Self {
             binding,

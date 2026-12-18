@@ -25,6 +25,28 @@ impl<E: Field + Ring + Unreduced> LowBasisRangeCheckProver<E> {
         col_bits: usize,
         ring_bits: usize,
     ) -> Result<Self, AkitaError> {
+        Self::new_with_device(
+            digit_witness,
+            tau0,
+            plan,
+            live_x_cols,
+            col_bits,
+            ring_bits,
+            None,
+        )
+    }
+
+    /// [`Self::new`], with an octet prefix served by a device from
+    /// `device_factory` when it accepts the witness.
+    pub(crate) fn new_with_device(
+        digit_witness: PackedSignedDigits,
+        tau0: &[E],
+        plan: DigitRangePlan,
+        live_x_cols: usize,
+        col_bits: usize,
+        ring_bits: usize,
+        device_factory: Option<RangeDeviceFactory<E>>,
+    ) -> Result<Self, AkitaError> {
         let basis = plan.basis();
         let range_poly = RangePoly::new(basis)?;
         let num_vars = col_bits.checked_add(ring_bits).ok_or_else(|| {
@@ -75,6 +97,7 @@ impl<E: Field + Ring + Unreduced> LowBasisRangeCheckProver<E> {
                     &split_eq,
                     basis,
                     range_poly,
+                    device_factory,
                 )?)
             } else {
                 // Ring bits are low: retain only the flat live prefix, just as
@@ -115,6 +138,9 @@ impl<E: Field + Ring + Unreduced> LowBasisRangeCheckProver<E> {
             },
             LowBasisRangeImageStorage::OctetPrefix(_) => Err(AkitaError::Internal(
                 "range image stayed in the octet prefix after the final fold".into(),
+            )),
+            LowBasisRangeImageStorage::Device(_) => Err(AkitaError::Internal(
+                "range image stayed on the device after the final fold".into(),
             )),
         }
     }

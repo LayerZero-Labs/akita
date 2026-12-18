@@ -6,9 +6,7 @@ use akita_cpu_backend::benchmark_support::{
     RelationRangeImageProver, RelationWeightOracle,
 };
 use akita_params::DigitRangePlan;
-use akita_sumcheck::{
-    advance_eq_factored_claim, EqFactoredSumcheckInstanceProver, SumcheckInstanceProver,
-};
+use akita_sumcheck::{advance_eq_factored_claim, EqFactoredSumcheckInstanceProver, SumcheckKernel};
 use criterion::{criterion_group, criterion_main, BatchSize, Criterion};
 use jolt_field::{Field, One, Prime128Offset6A23801F as F, Ring, Zero};
 use rand::{rngs::StdRng, Rng, SeedableRng};
@@ -91,6 +89,7 @@ impl Fixture {
             self.relation_claim,
             PreparedProverLinearTerms::zero(1 << LANE_BITS, 1 << COEFFICIENT_BITS),
             None,
+            None,
         )
         .unwrap()
     }
@@ -128,7 +127,7 @@ fn rounds(c: &mut Criterion) {
 
     let mut relation = fixture.relation();
     let claim = relation.input_claim();
-    let p = relation.compute_round_univariate(0, claim);
+    let p = relation.round_polynomial(0, claim).unwrap();
     // Fold the witness and linear weights at r, then sum the relation and
     // range terms over the remaining Boolean coordinates.
     let range_at_r =
@@ -163,7 +162,7 @@ fn rounds(c: &mut Criterion) {
             || fixture.relation(),
             |mut prover| {
                 let claim = prover.input_claim();
-                let poly = prover.compute_round_univariate(0, claim);
+                let poly = prover.round_polynomial(0, claim).unwrap();
                 (prover, black_box(poly))
             },
             BatchSize::SmallInput,

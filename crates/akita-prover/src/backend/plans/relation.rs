@@ -99,7 +99,6 @@ pub struct ValidatedRelationSessionPlan<'a, F: Field, E: Field> {
     pub(crate) coefficient_bits: usize,
     pub(crate) relation_claim: E,
     pub(crate) physical_l2_claim: E,
-    pub(crate) linear_terms: Stage2OpeningDescription<'a, E>,
     pub(crate) linear_opening_claim: E,
     pub(crate) domain_len: usize,
     pub(crate) witness_len: usize,
@@ -138,12 +137,6 @@ impl<'a, F: Field, E: Field> ValidatedRelationSessionPlan<'a, F, E> {
     pub fn physical_l2_claim(&self) -> E {
         self.physical_l2_claim
     }
-    pub fn linear_terms(&self) -> &Stage2OpeningDescription<'a, E> {
-        &self.linear_terms
-    }
-    pub fn into_linear_terms(self) -> Stage2OpeningDescription<'a, E> {
-        self.linear_terms
-    }
     pub fn linear_opening_claim(&self) -> E {
         self.linear_opening_claim
     }
@@ -172,7 +165,6 @@ impl<'a, F: Field, E: Field> ValidatedRelationSessionPlan<'a, F, E> {
         coefficient_bits: usize,
         relation_claim: E,
         physical_l2_claim: E,
-        linear_terms: Stage2OpeningDescription<'a, E>,
         linear_opening_claim: E,
         domain_len: usize,
         witness_len: usize,
@@ -190,7 +182,6 @@ impl<'a, F: Field, E: Field> ValidatedRelationSessionPlan<'a, F, E> {
             coefficient_bits,
             relation_claim,
             physical_l2_claim,
-            linear_terms,
             linear_opening_claim,
             domain_len,
             witness_len,

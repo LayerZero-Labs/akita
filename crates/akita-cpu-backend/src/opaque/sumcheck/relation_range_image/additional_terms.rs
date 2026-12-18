@@ -10,6 +10,7 @@ use std::cmp::Ordering;
 use std::mem;
 use std::ops::Range;
 
+use super::PrefixDevice;
 use crate::opaque::sumcheck::sum_partials;
 use crate::sources::packed_digits::{PackedSignedDigitView, PackedSignedDigits};
 
@@ -397,6 +398,32 @@ impl<E: Field + Ring> AdditionalRelationTerms<E> {
         E: Unreduced,
     {
         self.round_message_with(|index| folded_witness.get(index).copied().unwrap_or_else(E::zero))
+    }
+
+    /// Round message while the lane witness lives on `device`, which reads
+    /// back only the pairs under the sparse support.
+    pub(super) fn round_message_from_device(
+        &self,
+        device: &mut dyn PrefixDevice<E>,
+    ) -> Result<super::RoundMessage<E>, AkitaError>
+    where
+        E: Unreduced,
+    {
+        let indices = parent_pairs(&self.weights)
+            .flat_map(|(parent, ..)| [2 * parent, 2 * parent + 1])
+            .collect::<Vec<_>>();
+        let mut values = Vec::with_capacity(indices.len());
+        device.gather_lane_witness(&indices, &mut values)?;
+        if values.len() != indices.len() {
+            return Err(AkitaError::Internal(
+                "prefix device gathered a wrong lane witness count".into(),
+            ));
+        }
+        Ok(self.round_message_with(|index| {
+            indices
+                .binary_search(&index)
+                .map_or_else(|_| E::zero(), |position| values[position])
+        }))
     }
 
     /// Fold every parent's two children by `challenge`, dropping zero parents.

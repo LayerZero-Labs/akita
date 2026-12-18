@@ -30,8 +30,20 @@ fn add_ring_product_reference_high_half<const D: usize>(
     }
 }
 
+fn add_ring_product_reference_cyclic<const D: usize>(
+    product: &mut [F],
+    challenge: &CyclotomicRing<F, D>,
+    ring: &CyclotomicRing<F, D>,
+) {
+    for (p, &c) in challenge.coefficients().iter().enumerate() {
+        for (s, &r) in ring.coefficients().iter().enumerate() {
+            product[(p + s) % D] += c * r;
+        }
+    }
+}
+
 #[test]
-fn fused_high_half_rows_match_independent_ring_products_for_non_power_of_two_ranks() {
+fn fused_a_rows_match_independent_ring_products_for_non_power_of_two_ranks() {
     const D: usize = 8;
     for (row_rank, challenge_count) in [(1, 3), (3, 5), (5, 11)] {
         let sparse = (0..challenge_count)
@@ -57,26 +69,17 @@ fn fused_high_half_rows_match_independent_ring_products_for_non_power_of_two_ran
         let consistency_rows = (0..challenge_count)
             .map(|index| ring::<D>(901 + 19 * index as u64))
             .collect::<Vec<_>>();
-        let got = parallel_high_half_accumulate_a_rows::<F, D>(
-            &challenges,
-            &relation_rows,
-            row_rank,
-            Some(&consistency_rows),
-        )
-        .unwrap();
-        let got_without_consistency = parallel_high_half_accumulate_a_rows::<F, D>(
-            &challenges,
-            &relation_rows,
-            row_rank,
-            None,
-        )
-        .unwrap();
         let mut expected = vec![[F::zero(); D]; row_rank + 1];
-        let mut expected_without_consistency = vec![[F::zero(); D]; row_rank];
+        let mut expected_cyclic = vec![[F::zero(); D]; row_rank + 1];
         for (challenge_index, challenge) in sparse.iter().enumerate() {
             let expanded = sparse_challenge_as_ring::<D>(challenge);
             add_ring_product_reference_high_half(
                 &mut expected[0],
+                &expanded,
+                &consistency_rows[challenge_index],
+            );
+            add_ring_product_reference_high_half(
+                &mut expected_cyclic[0],
                 &expanded,
                 &consistency_rows[challenge_index],
             );
@@ -87,21 +90,46 @@ fn fused_high_half_rows_match_independent_ring_products_for_non_power_of_two_ran
                     &expanded,
                     &relation_rows[ring_index],
                 );
-                add_ring_product_reference_high_half(
-                    &mut expected_without_consistency[row_index],
+                add_ring_product_reference_cyclic(
+                    &mut expected_cyclic[row_index + 1],
                     &expanded,
                     &relation_rows[ring_index],
                 );
             }
         }
-        assert_eq!(
-            got, expected,
-            "rank={row_rank}, challenges={challenge_count}"
-        );
-        assert_eq!(
-            got_without_consistency, expected_without_consistency,
-            "rank={row_rank}, challenges={challenge_count} without consistency"
-        );
+        for consistency in [Some(consistency_rows.as_slice()), None] {
+            let offset = usize::from(consistency.is_none());
+            let cpu = parallel_accumulate_a_rows::<F, D, false>(
+                &challenges,
+                &relation_rows,
+                row_rank,
+                consistency,
+            )
+            .unwrap()
+            .into_rows(false);
+            assert_eq!(
+                cpu,
+                expected[offset..],
+                "rank={row_rank}, challenges={challenge_count}"
+            );
+            for cyclic in [false, true] {
+                // Either outcome of the speculative pass must be usable directly.
+                let products = parallel_accumulate_a_rows::<F, D, true>(
+                    &challenges,
+                    &relation_rows,
+                    row_rank,
+                    consistency,
+                )
+                .unwrap()
+                .into_rows(cyclic);
+                let reference = if cyclic { &expected_cyclic } else { &expected };
+                assert_eq!(
+                    products,
+                    reference[offset..],
+                    "rank={row_rank}, challenges={challenge_count}, cyclic={cyclic}"
+                );
+            }
+        }
     }
 }
 
@@ -134,7 +162,7 @@ fn fused_high_half_rows_reject_malformed_dimensions_and_challenges() {
             1,
         )
         .unwrap();
-        assert!(parallel_high_half_accumulate_a_rows::<F, D>(&challenges, &rows, 1, None).is_err());
+        assert!(parallel_accumulate_a_rows::<F, D, false>(&challenges, &rows, 1, None).is_err());
     }
     let challenges = Challenges::from_sparse(
         vec![SparseChallenge {
@@ -145,11 +173,9 @@ fn fused_high_half_rows_reject_malformed_dimensions_and_challenges() {
         1,
     )
     .unwrap();
-    assert!(parallel_high_half_accumulate_a_rows::<F, D>(&challenges, &rows, 0, None).is_err());
-    assert!(parallel_high_half_accumulate_a_rows::<F, D>(&challenges, &rows, 2, None).is_err());
-    assert!(
-        parallel_high_half_accumulate_a_rows::<F, D>(&challenges, &rows, 1, Some(&[])).is_err()
-    );
+    assert!(parallel_accumulate_a_rows::<F, D, false>(&challenges, &rows, 0, None).is_err());
+    assert!(parallel_accumulate_a_rows::<F, D, false>(&challenges, &rows, 2, None).is_err());
+    assert!(parallel_accumulate_a_rows::<F, D, false>(&challenges, &rows, 1, Some(&[])).is_err());
 }
 
 #[test]
@@ -183,7 +209,9 @@ fn sparse_high_half_streaming_matches_ring_multiplication_reference() {
         .iter()
         .map(|ring| ring.unwrap_or_else(|| CyclotomicRing::from_coefficients([F::zero(); D])))
         .collect::<Vec<_>>();
-    let got = parallel_high_half_accumulate_a_rows::<F, D>(&challenges, &rows, 1, None).unwrap();
+    let got = parallel_accumulate_a_rows::<F, D, false>(&challenges, &rows, 1, None)
+        .unwrap()
+        .into_rows(false);
     let mut expected = vec![F::zero(); D];
     for (idx, ring) in rings.iter().enumerate() {
         if let Some(ring) = ring {

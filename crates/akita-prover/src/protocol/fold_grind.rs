@@ -3,8 +3,8 @@
 #[cfg(feature = "response-model-diagnostics")]
 use crate::backend::AcceptedFoldHandle;
 use crate::backend::{
-    FoldProbeDiagnostics, FoldProbeGeometry, FoldProbeOutcome, ValidatedFoldAcceptancePlan,
-    ValidatedFoldProbePlan, ValidatedTerminalFoldProbePlan,
+    FoldProbeDiagnostics, FoldProbeGeometry, FoldProbeOutcome, OpeningFoldProbe,
+    ValidatedFoldAcceptancePlan, ValidatedFoldProbePlan, ValidatedTerminalFoldProbePlan,
 };
 use crate::FoldResponseError;
 use akita_challenges::{FoldDraw, PreviewFoldDraw, ProverFoldDraw};
@@ -52,6 +52,25 @@ pub(crate) struct FoldProbeOutput<FoldHandle> {
     pub(crate) fold_handle: FoldHandle,
     pub(crate) challenges: GroupFoldChallenges,
     pub(crate) diagnostics: FoldProbeDiagnostics,
+}
+
+impl<FoldHandle> FoldProbeOutput<FoldHandle> {
+    fn accepted(
+        outcome: FoldProbeOutcome<FoldHandle>,
+        challenges: GroupFoldChallenges,
+    ) -> Option<Self> {
+        match outcome {
+            FoldProbeOutcome::Rejected => None,
+            FoldProbeOutcome::Accepted {
+                fold_handle,
+                diagnostics,
+            } => Some(Self {
+                fold_handle,
+                challenges,
+                diagnostics,
+            }),
+        }
+    }
 }
 
 pub(crate) struct TerminalFoldGrindOutput {
@@ -224,6 +243,38 @@ fn accepted_fold_response<T>(
     }
 }
 
+fn fold_probe_plan<'a, F, G: ?Sized>(
+    prepared_group: &PreparedFoldGrindGroup<'_, G>,
+    challenges: &'a GroupFoldChallenges,
+    chunk_ranges: Option<&'a [core::ops::Range<usize>]>,
+) -> Result<ValidatedFoldProbePlan<'a>, AkitaError>
+where
+    F: Field + CanonicalEncoding + 'static,
+{
+    let group = &prepared_group.input;
+    let geometry = chunk_ranges.map_or(FoldProbeGeometry::Sparse, |chunk_ranges| {
+        FoldProbeGeometry::SparseChunked { chunk_ranges }
+    });
+    akita_params::dispatch_for_field!(
+        ProtocolDispatchSlot::Role(RingRole::Inner),
+        F,
+        group.params.inner_commit_matrix_params().ring_dimension(),
+        |D| {
+            ValidatedFoldProbePlan::new::<D>(
+                challenges.ambient_a(),
+                group.num_polynomials,
+                group.params.num_live_blocks(),
+                geometry,
+                group.params.num_positions_per_block(),
+                group.params.num_digits_inner(),
+                group.params.log_basis_inner(),
+                group.params.opening_method(),
+                prepared_group.acceptance,
+            )
+        }
+    )
+}
+
 /// Probe every group at its native A dimension as one transcript transaction
 /// for each candidate nonce.
 #[allow(clippy::too_many_arguments)]
@@ -256,6 +307,9 @@ where
                 let mut preview_state = grinding.preview_fold_response(site, counter)?;
                 let work = preview_state.take_work()?;
                 let mut preview = PreviewFoldDraw::new(&mut preview_state);
+                let backend = opening_ctx.backend();
+                let batched = backend.batches_fold_probes();
+                let mut drawn = Vec::new();
                 for prepared_group in groups {
                     let group = &prepared_group.input;
                     let Some(challenges) = draw_group_fold_challenges::<F, E, _>(
@@ -274,47 +328,54 @@ where
                             )
                         })
                         .transpose()?;
-                    let geometry = ranges
-                        .as_deref()
-                        .map_or(FoldProbeGeometry::Sparse, |chunk_ranges| {
-                            FoldProbeGeometry::SparseChunked { chunk_ranges }
-                        });
+                    // Every group's challenges come from the preview alone, so a
+                    // batching backend probes the groups after drawing them all.
+                    if batched {
+                        drawn.push((prepared_group, challenges, ranges));
+                        continue;
+                    }
                     let context = opening_ctx.for_group(group.group_index);
-                    let outcome = akita_params::dispatch_for_field!(
-                        ProtocolDispatchSlot::Role(RingRole::Inner),
-                        F,
-                        group.params.inner_commit_matrix_params().ring_dimension(),
-                        |D| {
-                            let plan = ValidatedFoldProbePlan::new::<D>(
-                                challenges.ambient_a(),
-                                group.num_polynomials,
-                                group.params.num_live_blocks(),
-                                geometry,
-                                group.params.num_positions_per_block(),
-                                group.params.num_digits_inner(),
-                                group.params.log_basis_inner(),
-                                group.params.opening_method(),
-                                prepared_group.acceptance,
-                            )?;
-                            opening_ctx.backend().probe_opening_fold(
-                                context.proof_context(),
-                                group.opening,
-                                &plan,
-                            )
-                        }
+                    let plan =
+                        fold_probe_plan::<F, _>(prepared_group, &challenges, ranges.as_deref())?;
+                    let outcome = backend.probe_opening_fold(
+                        context.proof_context(),
+                        group.opening,
+                        &plan,
                     )?;
-                    let output = match outcome {
-                        FoldProbeOutcome::Rejected => return Ok(None),
-                        FoldProbeOutcome::Accepted {
-                            fold_handle,
-                            diagnostics,
-                        } => FoldProbeOutput {
-                            fold_handle,
-                            challenges,
-                            diagnostics,
-                        },
+                    let Some(output) = FoldProbeOutput::accepted(outcome, challenges) else {
+                        return Ok(None);
                     };
                     candidate_outputs.push(output);
+                }
+                if batched {
+                    let probes = drawn
+                        .iter()
+                        .map(|(prepared_group, challenges, ranges)| {
+                            Ok(OpeningFoldProbe {
+                                context: opening_ctx
+                                    .proof_context()
+                                    .for_group(prepared_group.input.group_index),
+                                opening: prepared_group.input.opening,
+                                plan: fold_probe_plan::<F, _>(
+                                    prepared_group,
+                                    challenges,
+                                    ranges.as_deref(),
+                                )?,
+                            })
+                        })
+                        .collect::<Result<Vec<_>, AkitaError>>()?;
+                    let outcomes = backend.probe_opening_folds(&probes)?;
+                    if outcomes.len() != drawn.len() {
+                        return Err(AkitaError::Internal(
+                            "batched fold probe returned the wrong outcome count".into(),
+                        ));
+                    }
+                    for ((_, challenges, _), outcome) in drawn.into_iter().zip(outcomes) {
+                        let Some(output) = FoldProbeOutput::accepted(outcome, challenges) else {
+                            return Ok(None);
+                        };
+                        candidate_outputs.push(output);
+                    }
                 }
                 work
             };

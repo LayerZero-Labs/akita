@@ -733,3 +733,177 @@ fn compact_dense_source_validates_extent_and_exports_zero_extension() {
     }
     assert!(DensePoly::<F>::from_field_prefix(usize::BITS as usize, vec![]).is_err());
 }
+
+#[test]
+fn signed_u64_diffs_store_field_prefix_values_and_their_reach() {
+    use jolt_field::{Field, One, Prime32Offset99};
+
+    fn check<G: Field + CanonicalEncoding>(num_vars: usize, pairs: &[(u64, u64)]) {
+        let modulus = (-G::one()).to_u128_checked().unwrap() + 1;
+        let values = pairs
+            .iter()
+            .map(|&(a, b)| G::from_i128(i128::from(a) - i128::from(b)))
+            .collect();
+        let expected = DensePoly::<G>::from_field_prefix(num_vars, values).unwrap();
+        let poly =
+            DensePoly::<G>::from_signed_u64_diffs(num_vars, pairs.len(), |i| pairs[i]).unwrap();
+        assert_eq!(poly, expected);
+        assert_eq!(poly.nonzero_coeff_len(), expected.nonzero_coeff_len());
+        assert_eq!(poly.field_coeffs().len(), expected.field_coeffs().len());
+        for threshold in [0, 100, modulus / 2] {
+            assert_eq!(
+                poly.committed_centered_reach(modulus, threshold).unwrap(),
+                expected
+                    .committed_centered_reach(modulus, threshold)
+                    .unwrap(),
+            );
+        }
+    }
+
+    assert!(DensePoly::<F>::from_signed_u64_diffs(4, 17, |_| (0, 0)).is_err());
+    let mixed = (0..5000u64)
+        .map(|i| match i {
+            0 => (u64::MAX, 0),
+            1 => (0, u64::MAX),
+            4095 => (12_345, 99_999),
+            4096.. => (7, 7),
+            _ => (i.wrapping_mul(1_000_003), i.wrapping_mul(97)),
+        })
+        .collect::<Vec<_>>();
+    for (num_vars, pairs) in [(10, vec![]), (10, vec![(3, 3); 500]), (14, mixed)] {
+        check::<F>(num_vars, &pairs);
+    }
+    let small = (-Prime32Offset99::one()).to_u128_checked().unwrap() as u64 + 1;
+    check::<Prime32Offset99>(6, &[(u64::MAX, 0), (0, u64::MAX), (small, 0), (0, 0)]);
+}
+
+#[test]
+fn decompose_fold_device_matches_cpu_and_falls_back() {
+    use crate::sources::block_digits::DigitShape;
+    use crate::sources::poly_helpers::{DecomposeFoldDevice, DenseDecomposeFoldInput};
+    use akita_algebra::ring::cyclotomic::BalancedDecomposePow2Params;
+    use akita_challenges::SparseChallenge;
+    use akita_params::sis::compute_num_digits_field_width;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    const D: usize = 64;
+    const POSITIONS: usize = 2;
+
+    /// Decomposes every ring and multiplies each digit plane by its block's
+    /// challenge schoolbook.
+    #[derive(Debug)]
+    struct SchoolbookFold {
+        accept: bool,
+        calls: AtomicUsize,
+    }
+
+    impl DecomposeFoldDevice for SchoolbookFold {
+        unsafe fn dense_fp128_decompose_fold(
+            &self,
+            input: &DenseDecomposeFoldInput<'_>,
+            out_chunks: &mut [&mut [i32]],
+        ) -> Option<Result<(), AkitaError>> {
+            self.calls.fetch_add(1, Ordering::Relaxed);
+            if !self.accept {
+                return None;
+            }
+            let params = BalancedDecomposePow2Params::<F>::new(input.num_digits, input.log_basis);
+            let mut planes = vec![[0i8; D]; input.num_digits];
+            for (range, out) in input.chunk_ranges.iter().zip(out_chunks.iter_mut()) {
+                for block in range.clone() {
+                    let challenge = &input.challenges[block];
+                    for position in 0..input.positions_per_block {
+                        let ring_index = block * input.positions_per_block + position;
+                        if ring_index >= input.live_ring_elems {
+                            break;
+                        }
+                        CyclotomicRing::<F, D>::from_coefficients(std::array::from_fn(|i| {
+                            input.coeffs[ring_index * D + i]
+                        }))
+                        .balanced_decompose_pow2_i8_into_with_params(&mut planes, &params);
+                        for (digit, plane) in planes.iter().enumerate() {
+                            let acc = &mut out[(position * input.num_digits + digit) * D..][..D];
+                            for (&shift, &coeff) in
+                                challenge.positions.iter().zip(challenge.coeffs.iter())
+                            {
+                                for (i, &value) in plane.iter().enumerate() {
+                                    let term = i32::from(coeff) * i32::from(value);
+                                    let target = i + shift as usize;
+                                    if target < D {
+                                        acc[target] += term;
+                                    } else {
+                                        acc[target - D] -= term;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Some(Ok(()))
+        }
+    }
+
+    let poly = DensePoly::<F>::from_ring_coeffs::<D>(
+        (0..8u64)
+            .map(|index| {
+                CyclotomicRing::from_coefficients(std::array::from_fn(|i| {
+                    let value = F::from_u64(u64::MAX - index * 977 - i as u64)
+                        * F::from_u64((index + 2) * 0x9e37_79b9 + i as u64);
+                    if (index as usize + i).is_multiple_of(3) {
+                        -value
+                    } else {
+                        value
+                    }
+                }))
+            })
+            .collect(),
+    )
+    .unwrap();
+    let challenges = (0..4u32)
+        .map(|block| SparseChallenge {
+            positions: vec![block, block + 7, 40 + 3 * block].into(),
+            coeffs: vec![1, -2, 3].into(),
+        })
+        .collect::<Vec<_>>();
+    let log_basis = 4;
+    let shape = DigitShape {
+        num_digits: compute_num_digits_field_width(128, log_basis),
+        log_basis,
+    };
+    let ranges = akita_params::dyadic_block_ranges(challenges.len(), 2).unwrap();
+    let live_ring_elems = poly.nonzero_ring_coeffs::<D>().unwrap().len();
+    let expected = poly
+        .decompose_fold_chunked::<D>(&challenges, &ranges, POSITIONS, shape.num_digits, log_basis)
+        .unwrap();
+    let run = |device: &SchoolbookFold, ranges: &[std::ops::Range<usize>]| {
+        poly.decompose_fold_on_device::<D>(
+            device,
+            live_ring_elems,
+            &challenges,
+            ranges,
+            POSITIONS,
+            shape,
+        )
+    };
+
+    let computing = SchoolbookFold {
+        accept: true,
+        calls: AtomicUsize::new(0),
+    };
+    let actual = run(&computing, &ranges).unwrap().unwrap();
+    assert_eq!(actual.len(), expected.len());
+    for (actual, expected) in actual.iter().zip(&expected) {
+        assert_eq!(
+            actual.centered_coeffs_flat(),
+            expected.centered_coeffs_flat()
+        );
+    }
+    assert!(run(&computing, std::slice::from_ref(&(0..challenges.len() + 1))).is_none());
+    assert_eq!(computing.calls.load(Ordering::Relaxed), 1);
+    let declining = SchoolbookFold {
+        accept: false,
+        calls: AtomicUsize::new(0),
+    };
+    assert!(run(&declining, &ranges).is_none());
+}

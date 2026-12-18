@@ -118,13 +118,30 @@ impl<F: Field> RelationQuotientRow<F> {
     }
 }
 
+/// A-role rows derived from an accepted fold.
+pub(crate) enum FoldARows<F: Field> {
+    /// Quotients of the integer products `A · z` by `X^D + 1`.
+    Quotients(Vec<RelationQuotientRow<F>>),
+    /// Cyclic products `A · z mod (X^D - 1)` from an external device; the
+    /// consumer recovers each quotient from the low and high halves.
+    Cyclic(Vec<RelationQuotientRow<F>>),
+}
+
+impl<F: Field> FoldARows<F> {
+    pub(crate) fn rows(&self) -> &[RelationQuotientRow<F>] {
+        match self {
+            Self::Quotients(rows) | Self::Cyclic(rows) => rows,
+        }
+    }
+}
+
 /// Opening-family-typed private output derived from an opaque accepted fold.
 pub(crate) enum FoldRelationOutput<F: Field> {
     EvaluationTrace {
-        a_quotients: Vec<RelationQuotientRow<F>>,
+        a_rows: FoldARows<F>,
         z_consistency_high_half: RelationQuotientRow<F>,
     },
     SubringCoefficientPacking {
-        a_quotients: Vec<RelationQuotientRow<F>>,
+        a_rows: FoldARows<F>,
     },
 }

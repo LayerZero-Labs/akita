@@ -49,7 +49,9 @@ pub(crate) fn fused_quotient_matrix_extent(
         .ok_or_else(|| AkitaError::InvalidSetup("fused quotient matrix extent overflow".into()))
 }
 
-pub(super) fn fused_quotient_digit_bound(log_basis_outer: u32) -> Result<u64, AkitaError> {
+pub(in crate::kernels::linear) fn fused_quotient_digit_bound(
+    log_basis_outer: u32,
+) -> Result<u64, AkitaError> {
     validate_i8_log_basis(log_basis_outer)?;
     Ok(balanced_digit_abs_bound(log_basis_outer))
 }

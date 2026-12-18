@@ -62,14 +62,25 @@ impl RangePoly {
         sums: &TaylorSums<E>,
         linear: LinearSum,
     ) -> OmittedConstantPoly<E> {
-        let mut coefficients: Vec<E> = sums
+        self.round_poly_from_reduced(|k| E::reduce_product(sums[k]), linear)
+    }
+
+    /// Scale a round's reduced per-pair sums, the `k`-th given by `sum(k)`,
+    /// into its nonconstant coefficients.
+    pub(crate) fn round_poly_from_reduced<E: Field + Ring>(
+        &self,
+        sum: impl Fn(usize) -> E,
+        linear: LinearSum,
+    ) -> OmittedConstantPoly<E> {
+        let mut coefficients: Vec<E> = self
+            .taylor_factors()
             .iter()
-            .zip(self.taylor_factors())
-            .map(|(&sum, &factor)| E::from_u64(factor) * E::reduce_product(sum))
+            .enumerate()
+            .map(|(k, &factor)| E::from_u64(factor) * sum(k))
             .collect();
         if let LinearSum::RangeDifference = linear {
             let higher: E = coefficients[1..].iter().copied().sum();
-            coefficients[0] = E::reduce_product(sums[0]) - higher;
+            coefficients[0] = sum(0) - higher;
         }
         OmittedConstantPoly::new(coefficients)
     }

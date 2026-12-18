@@ -1,10 +1,194 @@
 //! Shared checked construction for coefficient-packing backend kernels.
 
-use crate::opaque::SubringCoefficientPackingPlan;
+use crate::opaque::{SubringCoefficientPackingPartials, SubringCoefficientPackingPlan};
+use crate::{as_fp128_slice, cast_fp128_vec};
 use akita_error::{checked, AkitaError};
-use akita_types::FpExtEncoding;
+use akita_types::{FpExtEncoding, PageAlignedBuffer};
 use jolt_field::solinas::parallel::*;
-use jolt_field::{AdditiveGroup, ExtField, Field, MulBaseUnreduced, Unreduced};
+use jolt_field::{
+    AdditiveGroup, CanonicalEncoding, ExtField, Field, MulBaseUnreduced, Prime128Offset6A23801F,
+    Unreduced,
+};
+use std::any::Any;
+use std::fmt::Debug;
+use std::sync::{Arc, OnceLock};
+
+/// Extension seam: external compute devices (a16z/jolt#2604).
+///
+/// Coefficient-packing geometry of one source over the base field. Partial
+/// `b * subring_dimension + s` sums, over the positions `p` of live block `b`
+/// below `num_live_positions` and `j < ring_d / subring_dimension`,
+/// `position_weights[p] * packing_weights[j]` times source coefficient
+/// `(b * positions_per_block + p) * ring_d + s * ring_d / subring_dimension + j`.
+/// Coefficients from `live_coeff_len` on are zero.
+#[derive(Clone, Copy, Debug)]
+pub struct CoefficientPackingShape<'a> {
+    pub ring_d: usize,
+    pub subring_dimension: usize,
+    pub positions_per_block: usize,
+    pub num_live_blocks: usize,
+    pub num_live_positions: usize,
+    pub live_coeff_len: usize,
+    pub position_weights: &'a [Prime128Offset6A23801F],
+    pub packing_weights: &'a [Prime128Offset6A23801F],
+}
+
+/// Extension seam: external compute devices (a16z/jolt#2604).
+///
+/// A dense source's coefficients, with a cell for a device view of them.
+pub struct DensePackingInput<'a> {
+    pub coeffs: &'a [Prime128Offset6A23801F],
+    pub device_cache: Option<&'a OnceLock<Box<dyn Any + Send + Sync>>>,
+    pub shape: CoefficientPackingShape<'a>,
+}
+
+/// Extension seam: external compute devices (a16z/jolt#2604).
+///
+/// A packed-digit source: coefficient `i` is the `bit_width`-bit two's
+/// complement field at bit `i * bit_width` of `page_aligned`'s slice, which
+/// holds every coefficient below `shape.live_coeff_len`.
+pub struct PackedDigitsPackingInput<'a> {
+    pub page_aligned: &'a PageAlignedBuffer<u8>,
+    pub bit_width: u8,
+    pub shape: CoefficientPackingShape<'a>,
+}
+
+/// Extension seam: external compute devices (a16z/jolt#2604).
+///
+/// Coefficient-packing partials of one source, laid out as
+/// [`CoefficientPackingShape`] defines them; `None` leaves the source to the
+/// CPU.
+pub trait CoefficientPackingDevice: Debug + Send + Sync {
+    /// # Safety
+    ///
+    /// A value the device stores in `input.device_cache` may view
+    /// `input.coeffs`. The caller keeps those coefficients allocated and
+    /// unchanged until that value is dropped.
+    unsafe fn dense_fp128_partials(
+        &self,
+        input: &DensePackingInput<'_>,
+    ) -> Option<Result<Vec<Prime128Offset6A23801F>, AkitaError>>;
+
+    fn packed_digits_fp128_partials(
+        &self,
+        input: &PackedDigitsPackingInput<'_>,
+    ) -> Option<Result<Vec<Prime128Offset6A23801F>, AkitaError>>;
+}
+
+/// Extension seam: external compute devices (a16z/jolt#2604).
+///
+/// The process's coefficient-packing device. While it is unset, every source
+/// is packed on the CPU.
+pub static COEFFICIENT_PACKING_DEVICE: OnceLock<Arc<dyn CoefficientPackingDevice>> =
+    OnceLock::new();
+
+/// Degree-one packing tables over [`Prime128Offset6A23801F`], with the
+/// base-field weights a [`CoefficientPackingDevice`] reads.
+pub(crate) struct DevicePackingTables<'a, F, E: Field> {
+    tables: &'a akita_types::SubringCoefficientPackingTables<E>,
+    position_weights: Vec<F>,
+    packing_weights: Vec<F>,
+}
+
+impl<'a, F, E> DevicePackingTables<'a, F, E>
+where
+    F: Field + CanonicalEncoding,
+    E: FpExtEncoding<F>,
+{
+    fn new(tables: &'a akita_types::SubringCoefficientPackingTables<E>) -> Option<Self> {
+        let base = |weights: &[E]| {
+            weights
+                .iter()
+                .map(FpExtEncoding::degree_one_base)
+                .collect::<Option<Vec<F>>>()
+        };
+        if E::DEGREE != 1 {
+            return None;
+        }
+        let device_tables = Self {
+            tables,
+            position_weights: base(tables.position_weights())?,
+            packing_weights: base(tables.packing_weights())?,
+        };
+        as_fp128_slice(&device_tables.position_weights)?;
+        Some(device_tables)
+    }
+
+    /// The shape of a source with `source_num_vars` variables and
+    /// `live_coeff_len` stored coefficients, or `None` when the plan rejects
+    /// the source; the CPU path then reports why.
+    pub(crate) fn shape<const D: usize>(
+        &self,
+        source_num_vars: usize,
+        live_coeff_len: usize,
+    ) -> Option<CoefficientPackingShape<'_>> {
+        SubringCoefficientPackingPlan {
+            tables: self.tables,
+        }
+        .validate::<D>(source_num_vars)
+        .ok()?;
+        let point = self.tables.point();
+        let geometry = point.geometry();
+        if geometry.extension_degree() != 1
+            || live_coeff_len.div_ceil(D) > point.num_live_positions()
+        {
+            return None;
+        }
+        Some(CoefficientPackingShape {
+            ring_d: D,
+            subring_dimension: geometry.challenge_subring_dimension(),
+            positions_per_block: point.num_positions_per_block(),
+            num_live_blocks: point.num_live_blocks(),
+            num_live_positions: point.num_live_positions(),
+            live_coeff_len,
+            position_weights: as_fp128_slice(&self.position_weights)?,
+            packing_weights: as_fp128_slice(&self.packing_weights)?,
+        })
+    }
+}
+
+/// Partials of every source: the device's where `device` returns them, and
+/// otherwise `cpu`'s, with fused weights built for the first such source.
+pub(crate) fn coefficient_packing_partials_with_device<'a, F, E, S>(
+    tables: &'a akita_types::SubringCoefficientPackingTables<E>,
+    sources: impl IntoIterator<Item = S>,
+    device: impl Fn(
+        &DevicePackingTables<'_, F, E>,
+        &S,
+    ) -> Option<Result<Vec<Prime128Offset6A23801F>, AkitaError>>,
+    cpu: impl Fn(
+        S,
+        &FusedPackingWeights<'a, E>,
+    ) -> Result<SubringCoefficientPackingPartials<F>, AkitaError>,
+) -> Result<Vec<SubringCoefficientPackingPartials<F>>, AkitaError>
+where
+    F: Field + CanonicalEncoding,
+    E: FpExtEncoding<F>,
+{
+    let device_tables = DevicePackingTables::new(tables);
+    let point = tables.point();
+    let mut fused_weights = None;
+    let mut partials = Vec::new();
+    for source in sources {
+        if let Some(coordinates) = device_tables
+            .as_ref()
+            .and_then(|device_tables| device(device_tables, &source))
+        {
+            partials.push(SubringCoefficientPackingPartials::new(
+                point.geometry(),
+                point.num_live_blocks(),
+                cast_fp128_vec(coordinates?),
+            )?);
+            continue;
+        }
+        let fused = match fused_weights.as_ref() {
+            Some(fused) => fused,
+            None => fused_weights.insert(FusedPackingWeights::new(tables)?),
+        };
+        partials.push(cpu(source, fused)?);
+    }
+    Ok(partials)
+}
 
 fn zero_vec<T: AdditiveGroup>(len: usize) -> Result<Vec<T>, AkitaError> {
     let mut values = Vec::new();

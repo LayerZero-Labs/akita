@@ -208,6 +208,23 @@ impl<'a, W: PrimeWidth, const K: usize, const D: usize> CenteredI16NttConverter<
 }
 
 impl<W: PrimeWidth, const K: usize, const D: usize> CrtNttParamSet<W, K, D> {
+    /// The ring element whose coefficients are the centered CRT lifts of
+    /// `residues[k][i]`, each in `[0, p_k)`, reduced into the field. The lift
+    /// is the true coefficient when its magnitude is below half the product
+    /// of the primes.
+    pub fn ring_from_coefficient_residues<F: CrtNttConvertibleField>(
+        &self,
+        residues: &[[W; D]; K],
+    ) -> CyclotomicRing<F, D> {
+        let mut centered = *residues;
+        for (limb, prime) in centered.iter_mut().zip(self.primes.iter()) {
+            for residue in limb {
+                *residue = prime.center(*residue);
+            }
+        }
+        CyclotomicRing::from_coefficients(self.reconstruct::<F>(&centered))
+    }
+
     /// Write the Montgomery residues of the centered coefficients of `ring`
     /// modulo every CRT prime into `out`, in `(-p, p)` and coefficient order.
     pub(super) fn field_residues<F: CrtNttConvertibleField>(

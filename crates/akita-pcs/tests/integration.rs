@@ -18,6 +18,7 @@ mod fold_linf;
 mod primality;
 mod proof_stream_smoke;
 mod protocol_soundness;
+mod recursive_fold_scope;
 mod recursive_setup_e2e;
 #[allow(dead_code)]
 #[path = "../benches/support/relation_phase_timing.rs"]

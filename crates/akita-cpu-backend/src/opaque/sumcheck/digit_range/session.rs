@@ -52,12 +52,16 @@ impl<E: Field + Ring + Fold + Unreduced> ActiveStage<E> {
         }
     }
 
-    fn round(&mut self, round: usize, claim: E) -> (Stage1RoundPolynomial<E>, Option<E>) {
-        match self {
+    fn round(
+        &mut self,
+        round: usize,
+        claim: E,
+    ) -> Result<(Stage1RoundPolynomial<E>, Option<E>), AkitaError> {
+        Ok(match self {
             Self::Low(p) => {
                 let tau = p.current_tau();
                 (
-                    Stage1RoundPolynomial::EqFactored(p.compute_round_eq_factored(round, claim)),
+                    Stage1RoundPolynomial::EqFactored(p.round_polynomial()?),
                     Some(tau),
                 )
             }
@@ -93,18 +97,19 @@ impl<E: Field + Ring + Fold + Unreduced> ActiveStage<E> {
                 Stage1RoundPolynomial::Standard(p.compute_round_univariate(round, claim)),
                 None,
             ),
-        }
+        })
     }
 
-    fn bind(&mut self, round: usize, challenge: E) {
+    fn bind(&mut self, round: usize, challenge: E) -> Result<(), AkitaError> {
         match self {
-            Self::Low(p) => p.ingest_challenge(round, challenge),
+            Self::Low(p) => p.bind_challenge(challenge)?,
             Self::Product2(p) => p.ingest_challenge(round, challenge),
             Self::Product4(p) => p.ingest_challenge(round, challenge),
             Self::Product8(p) => p.ingest_challenge(round, challenge),
             Self::Leaf(p) => p.ingest_challenge(round, challenge),
             Self::Fused(p) => p.ingest_challenge(round, challenge),
         }
+        Ok(())
     }
 
     fn finalize(&mut self) {
@@ -171,6 +176,7 @@ impl<E: Field + Ring + Fold + Unreduced> DigitRangeSession<E> {
     pub(crate) fn new(
         prover: DigitRangeProver<E>,
         physical: Option<akita_types::PhysicalResponsePlan>,
+        range_device: Option<RangeDeviceFactory<E>>,
     ) -> Result<Self, AkitaError> {
         let DigitRangeProver {
             mut digit_source,
@@ -190,13 +196,14 @@ impl<E: Field + Ring + Fold + Unreduced> DigitRangeSession<E> {
             }
         }
         if physical.is_none() && plan.basis() <= 8 {
-            let active = LowBasisRangeCheckProver::new(
+            let active = LowBasisRangeCheckProver::new_with_device(
                 digit_source.digits(),
                 &equality_point,
                 plan,
                 live_block_count,
                 high_variable_count,
                 low_variable_count,
+                range_device,
             )?;
             return Ok(Self {
                 source: digit_source,
@@ -355,7 +362,7 @@ impl<E: Field + Ring + Fold + Unreduced> DigitRangeSession<E> {
             ));
         }
         let degree_bound = active.degree_bound();
-        let (polynomial, tau) = active.round(round, self.claim);
+        let (polynomial, tau) = active.round(round, self.claim)?;
         let valid = match &polynomial {
             Stage1RoundPolynomial::EqFactored(poly) => poly.degree() <= degree_bound,
             Stage1RoundPolynomial::Standard(poly) => {
@@ -411,7 +418,7 @@ impl<E: Field + Ring + Fold + Unreduced> DigitRangeSession<E> {
         let active = self.active.as_mut().ok_or_else(|| {
             AkitaError::Internal("stage 1 challenge binding has no active stage".into())
         })?;
-        active.bind(round, challenge);
+        active.bind(round, challenge)?;
         self.point.push(challenge);
         self.next_round += 1;
         if self.next_round == active.num_rounds() {

@@ -87,9 +87,9 @@
 use akita_algebra::poly::trim_trailing_zeros;
 use akita_algebra::split_eq::{GruenSplitEq, PreparedLinearQRecovery};
 use akita_error::AkitaError;
-use akita_sumcheck::{
-    fold_evals_in_place, reduce_signed_accum, CompactPairFoldLut, SumcheckInstanceProver,
-};
+#[cfg(test)]
+use akita_sumcheck::SumcheckInstanceProver;
+use akita_sumcheck::{fold_evals_in_place, reduce_signed_accum, CompactPairFoldLut};
 use jolt_field::solinas::parallel::*;
 use jolt_field::{Field, Ring, Zero};
 use jolt_field::{Fold, Unreduced};
@@ -129,7 +129,18 @@ enum Phase<E: Field> {
         witness: Vec<E>,
         lane: LaneProduct<E>,
     },
+    /// Leading lane rounds kept on the prefix device while more than
+    /// [`HOST_LANE_TAIL`] lanes are live.
+    LaneDevice { device: Box<dyn PrefixDevice<E>> },
 }
+
+#[cfg(not(test))]
+const HOST_LANE_TAIL: usize = 1 << 16;
+#[cfg(test)]
+const HOST_LANE_TAIL: usize = 8;
+// The device folds lanes only while at least three are live, so two lane
+// rounds remain and the terminal lane fold runs on the host.
+const _: () = assert!(HOST_LANE_TAIL >= 2);
 
 enum NormRoundTerms<'a, E: Field> {
     Full([E; 3]),
@@ -363,6 +374,7 @@ struct RelationRoundState<E: Field> {
     prev_norm_claim: E,
     prev_norm_poly: Option<UnivariatePoly<E>>,
     cached_round_message: Option<RoundMessage<E>>,
+    cached_additional_message: Option<RoundMessage<E>>,
 
     rounds_completed: usize,
 }
@@ -378,6 +390,8 @@ mod lifecycle;
 mod norm;
 use norm::{CompactNorm, FieldNorm, ProductNorm};
 mod prefix_cache;
+mod prefix_device;
+pub use prefix_device::{PrefixDevice, PrefixDeviceFactory, PrefixScanOutput, PrefixSourceSegment};
 mod prepared_linear_lane;
 mod quotient_prefix;
 mod round_flow;
@@ -412,7 +426,8 @@ impl<E: Field + Ring + Unreduced> RelationRangeImageProver<E> {
                 relation: CoefficientRelation::ReducedDense(_),
                 ..
             }
-            | Phase::Lane { .. } => None,
+            | Phase::Lane { .. }
+            | Phase::LaneDevice { .. } => None,
         }
     }
 }

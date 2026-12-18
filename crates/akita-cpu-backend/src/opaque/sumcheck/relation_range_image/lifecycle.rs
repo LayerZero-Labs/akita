@@ -44,6 +44,7 @@ impl<E: Field + Ring + Unreduced> RelationRangeImageProver<E> {
             E::zero(),
             PreparedProverLinearTerms::zero(live_lanes, coeff_count),
             None,
+            None,
         )
     }
 
@@ -63,6 +64,7 @@ impl<E: Field + Ring + Unreduced> RelationRangeImageProver<E> {
         relation_linear_claim: E,
         linear_terms: PreparedProverLinearTerms<E>,
         additional_relation_terms: Option<AdditionalRelationTerms<E>>,
+        prefix_device: Option<PrefixDeviceFactory<E>>,
     ) -> Result<Self, AkitaError>
     where
         E: 'static,
@@ -187,6 +189,7 @@ impl<E: Field + Ring + Unreduced> RelationRangeImageProver<E> {
                     b,
                     live_lane_count,
                     coefficient_bits,
+                    prefix_device,
                 )?;
                 match engine {
                     Some(engine) => Phase::CompactPrefix {
@@ -234,9 +237,10 @@ impl<E: Field + Ring + Unreduced> RelationRangeImageProver<E> {
             prev_norm_claim: batching_coeff * range_image_evaluation,
             prev_norm_poly: None,
             cached_round_message: None,
+            cached_additional_message: None,
             rounds_completed: 0,
         };
-        state.advance_phase(&mut phase);
+        state.advance_phase(&mut phase)?;
         Ok(Self { phase, state })
     }
 
@@ -257,6 +261,11 @@ impl<E: Field + Ring + Unreduced> RelationRangeImageProver<E> {
             } => {
                 return Err(AkitaError::Internal(
                     "final witness remained compact after final fold".into(),
+                ));
+            }
+            Phase::LaneDevice { .. } => {
+                return Err(AkitaError::Internal(
+                    "final witness remained on the prefix device after final fold".into(),
                 ));
             }
         };
@@ -296,6 +305,11 @@ impl<E: Field + Ring + Unreduced> RelationRangeImageProver<E> {
                 ..
             } => weights.terminal_weight()? + self.state.linear_terms.final_value()?,
             Phase::Lane { lane, .. } => lane.final_weight()?,
+            Phase::LaneDevice { .. } => {
+                return Err(AkitaError::Internal(
+                    "final lane weights remained on the prefix device".into(),
+                ));
+            }
         };
         let additional = self
             .state
@@ -305,9 +319,13 @@ impl<E: Field + Ring + Unreduced> RelationRangeImageProver<E> {
         Ok(virtual_claim + witness * relation_weight + additional)
     }
 
-    pub(super) fn additional_round_message(&self) -> Option<RoundMessage<E>> {
-        let additional = self.state.additional_relation_terms.as_ref()?;
-        Some(match &self.phase {
+    pub(super) fn additional_round_message(
+        &mut self,
+    ) -> Result<Option<RoundMessage<E>>, AkitaError> {
+        let Some(additional) = self.state.additional_relation_terms.as_ref() else {
+            return Ok(None);
+        };
+        Ok(Some(match &mut self.phase {
             Phase::CompactPrefix {
                 witness, engine, ..
             } => additional.round_message_compact(witness.view(), engine.challenges()),
@@ -320,12 +338,15 @@ impl<E: Field + Ring + Unreduced> RelationRangeImageProver<E> {
                 ..
             }
             | Phase::Lane { witness, .. } => additional.round_message_folded(witness),
-        })
+            Phase::LaneDevice { device } => {
+                additional.round_message_from_device(device.as_mut())?
+            }
+        }))
     }
 }
 
 impl<E: Field + Ring + Unreduced> RelationRoundState<E> {
-    pub(super) fn advance_phase(&mut self, phase: &mut Phase<E>) {
+    pub(super) fn advance_phase(&mut self, phase: &mut Phase<E>) -> Result<(), AkitaError> {
         if let Phase::CompactPrefix {
             witness,
             weights,
@@ -333,27 +354,12 @@ impl<E: Field + Ring + Unreduced> RelationRoundState<E> {
         } = phase
         {
             if engine.challenges().len() >= engine.last_round() {
-                let (folded, norm) = engine.materialize(
-                    witness.view(),
-                    &self.split_eq,
-                    self.split_eq.prepare_linear_q_recovery(),
-                );
-                let mut relation =
-                    engine.relation_message(weights.common_alpha_factor(), &self.linear_terms);
-                let norm_poly = self.norm_poly_from_prefix(norm);
-                relation.add_assign(RoundMessage::from_polynomial(&norm_poly));
-                self.cached_round_message = Some(relation);
-                self.prev_norm_poly = Some(norm_poly);
-                *phase = Phase::Coefficient {
-                    witness: WitnessState::FoldedSuffix(folded),
-                    relation: CoefficientRelation::Factored(weights.take()),
-                    relation_moments: None,
-                };
+                *phase = self.materialize_prefix(witness, weights, engine)?;
             }
         }
 
         if self.rounds_completed < self.coefficient_bits() {
-            return;
+            return Ok(());
         }
         if let Phase::Coefficient {
             witness, relation, ..
@@ -393,6 +399,33 @@ impl<E: Field + Ring + Unreduced> RelationRoundState<E> {
                 lane.prepare_weights(self.live_lane_count, weight_scale, &mut self.linear_terms);
             }
         }
+        Ok(())
+    }
+
+    /// Materialize the folded witness after the last prefix round, cache that
+    /// round's message, and return the coefficient phase that replaces the prefix.
+    pub(super) fn materialize_prefix(
+        &mut self,
+        witness: &PackedSignedDigits,
+        weights: &mut RelationWeightFactorization<E>,
+        engine: &mut CompactQuotientPrefix<E>,
+    ) -> Result<Phase<E>, AkitaError> {
+        let (folded, norm) = engine.materialize(
+            witness.view(),
+            &self.split_eq,
+            self.split_eq.prepare_linear_q_recovery(),
+        )?;
+        let mut relation =
+            engine.relation_message(weights.common_alpha_factor(), &self.linear_terms);
+        let norm_poly = self.norm_poly_from_prefix(norm);
+        relation.add_assign(RoundMessage::from_polynomial(&norm_poly));
+        self.cached_round_message = Some(relation);
+        self.prev_norm_poly = Some(norm_poly);
+        Ok(Phase::Coefficient {
+            witness: WitnessState::FoldedSuffix(folded),
+            relation: CoefficientRelation::Factored(weights.take()),
+            relation_moments: None,
+        })
     }
 
     #[inline]

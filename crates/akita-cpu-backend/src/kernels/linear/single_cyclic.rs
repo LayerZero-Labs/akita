@@ -70,6 +70,18 @@ pub(crate) fn mat_vec_mul_ntt_single_i8_cyclic<F: Field + CanonicalEncoding, con
     log_basis: u32,
 ) -> Result<Vec<CyclotomicRing<F, D>>, AkitaError> {
     validate_i8_log_basis(log_basis)?;
+    if let Some(device) = CYCLIC_QUOTIENT_DEVICE.get() {
+        if let Some(rows) = single_i8_cyclic_rows_device::<F, D>(
+            device.as_ref(),
+            slot,
+            num_rows,
+            num_cols,
+            vec,
+            log_basis,
+        ) {
+            return rows;
+        }
+    }
     validate_digit_rows_for_log_basis(
         vec,
         num_cols.min(vec.len()),

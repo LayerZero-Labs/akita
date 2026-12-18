@@ -17,6 +17,7 @@ use akita_pcs::{
 use akita_prover::backend::FoldExecutionRequirements;
 use akita_types::{GroupBatchStatement, OpeningClaims, PolynomialGroupClaims};
 use jolt_field::CanonicalEncoding;
+use std::sync::atomic::Ordering;
 
 type Cfg = fp128::OneHot;
 type F = fp128::Field;
@@ -43,7 +44,7 @@ impl FoldExecutionPolicy for RecordingRoute<'_> {
     ) -> Result<BackendId, AkitaError> {
         assert_eq!(requirements.level(), self.owners.len());
         assert_eq!(current, self.owners.last().copied());
-        assert_eq!(self.source.admitted.get(), 0);
+        assert_eq!(self.source.admitted.load(Ordering::Relaxed), 0);
         let owner = self.route.choose_backend(current, requirements)?;
         self.owners.push(owner);
         Ok(owner)
@@ -149,8 +150,8 @@ fn run(check_failures: bool) -> Result<(), AkitaError> {
             )
             .unwrap_err();
             assert!(matches!(error, AkitaError::InvalidInput(message) if message == expected));
-            assert_eq!(private.admitted.get(), 0);
-            assert_eq!(private.commitments.get(), 0);
+            assert_eq!(private.admitted.load(Ordering::Relaxed), 0);
+            assert_eq!(private.commitments.load(Ordering::Relaxed), 0);
         }
     }
     registry.register_bridge::<PrivateCpu, CpuBackend<F, E>>()?;
@@ -177,8 +178,8 @@ fn run(check_failures: bool) -> Result<(), AkitaError> {
     )?;
     assert_eq!(route.owners.len(), levels);
 
-    let exports = private.exports.get();
-    let imports = private.imports.get();
+    let exports = private.exports.load(Ordering::Relaxed);
+    let imports = private.imports.load(Ordering::Relaxed);
     let reference = batched_prove(
         setup.expanded.descriptor(),
         scheme.schedules(),
@@ -189,8 +190,8 @@ fn run(check_failures: bool) -> Result<(), AkitaError> {
         &mut FixedFoldRoute::new(vec![private_id; levels]),
     )?;
     assert_eq!(proof, reference);
-    assert_eq!(private.exports.get(), exports);
-    assert_eq!(private.imports.get(), imports);
+    assert_eq!(private.exports.load(Ordering::Relaxed), exports);
+    assert_eq!(private.imports.load(Ordering::Relaxed), imports);
 
     let verifier = scheme.verifier(scheme.setup_verifier(&setup)?)?;
     let statement = GroupBatchStatement::new(
@@ -236,10 +237,10 @@ fn run(check_failures: bool) -> Result<(), AkitaError> {
         };
         let backends = [&private, &destination, &unused];
         // Unselected executors must not be admitted, even if they would fail admission.
-        unused.fault.set(Fault::Preparation);
+        *unused.fault.lock().unwrap() = Fault::Preparation;
         assert_eq!(prove(false)?, reference);
-        assert_eq!(unused.admitted.get(), 0);
-        unused.fault.set(Fault::None);
+        assert_eq!(unused.admitted.load(Ordering::Relaxed), 0);
+        *unused.fault.lock().unwrap() = Fault::None;
         // Finishing stops at the first error and aborts every remaining selected scope.
         for (fault, target) in [
             (Fault::Preparation, &destination),
@@ -250,11 +251,17 @@ fn run(check_failures: bool) -> Result<(), AkitaError> {
             (Fault::DestinationOpening, &destination),
             (Fault::Finish, &destination),
         ] {
-            let before = backends.map(|b| (b.admitted.get(), b.finished.get(), b.aborted.get()));
-            let folds = private.folds.get();
-            let imports = destination.imports.get();
-            let commitments = private.commitments.get();
-            target.fault.set(fault);
+            let before = backends.map(|b| {
+                (
+                    b.admitted.load(Ordering::Relaxed),
+                    b.finished.load(Ordering::Relaxed),
+                    b.aborted.load(Ordering::Relaxed),
+                )
+            });
+            let folds = private.folds.load(Ordering::Relaxed);
+            let imports = destination.imports.load(Ordering::Relaxed);
+            let commitments = private.commitments.load(Ordering::Relaxed);
+            *target.fault.lock().unwrap() = fault;
             let error = prove(fault == Fault::Finish).unwrap_err();
             assert!(matches!(error, AkitaError::InvalidInput(message)
                 if message == format!("injected {fault:?} failure")));
@@ -265,32 +272,42 @@ fn run(check_failures: bool) -> Result<(), AkitaError> {
                         || (index == 2 && fault == Fault::Finish),
                 );
                 let finished = usize::from(fault == Fault::Finish && index == 0);
-                assert_eq!(backend.admitted.get() - before[index].0, prepared);
-                assert_eq!(backend.finished.get() - before[index].1, finished);
-                assert_eq!(backend.aborted.get() - before[index].2, prepared - finished);
+                assert_eq!(
+                    backend.admitted.load(Ordering::Relaxed) - before[index].0,
+                    prepared
+                );
+                assert_eq!(
+                    backend.finished.load(Ordering::Relaxed) - before[index].1,
+                    finished
+                );
+                assert_eq!(
+                    backend.aborted.load(Ordering::Relaxed) - before[index].2,
+                    prepared - finished
+                );
             }
             if fault == Fault::Preparation {
-                assert_eq!(private.folds.get(), folds);
+                assert_eq!(private.folds.load(Ordering::Relaxed), folds);
             }
             if matches!(fault, Fault::Preparation | Fault::BeginFold) {
-                assert_eq!(private.commitments.get(), commitments);
+                assert_eq!(private.commitments.load(Ordering::Relaxed), commitments);
             }
             if matches!(fault, Fault::SourceStage1 | Fault::DestinationOpening) {
-                assert_eq!(destination.imports.get(), imports + 1);
+                assert_eq!(destination.imports.load(Ordering::Relaxed), imports + 1);
             }
-            target.fault.set(Fault::None);
-            let finished = backends.map(|b| b.finished.get());
-            let aborted = backends.map(|b| b.aborted.get());
+            *target.fault.lock().unwrap() = Fault::None;
+            let finished = backends.map(|b| b.finished.load(Ordering::Relaxed));
+            let aborted = backends.map(|b| b.aborted.load(Ordering::Relaxed));
             assert_eq!(prove(fault == Fault::Finish)?, reference);
             for (index, backend) in backends.iter().enumerate() {
                 assert_eq!(
-                    backend.finished.get(),
+                    backend.finished.load(Ordering::Relaxed),
                     finished[index] + usize::from(index < 2 || fault == Fault::Finish)
                 );
-                assert_eq!(backend.aborted.get(), aborted[index]);
+                assert_eq!(backend.aborted.load(Ordering::Relaxed), aborted[index]);
                 assert_eq!(
-                    backend.admitted.get(),
-                    backend.finished.get() + backend.aborted.get()
+                    backend.admitted.load(Ordering::Relaxed),
+                    backend.finished.load(Ordering::Relaxed)
+                        + backend.aborted.load(Ordering::Relaxed)
                 );
             }
         }

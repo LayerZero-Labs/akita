@@ -27,7 +27,9 @@ mod chunked_matvec;
 mod common;
 mod compression;
 mod crt_matvec;
+mod cyclic_device;
 mod decompose;
+mod device;
 mod digit_relation;
 mod digits;
 mod fused_quotients;
@@ -35,6 +37,8 @@ mod ntt_matvec;
 mod single_cyclic;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(crate) use tests::{mock_failing_field_device_factory, mock_schoolbook_field_device_factory};
 
 use block_parallel::*;
 use capacity::*;
@@ -47,9 +51,24 @@ pub(crate) use compression::validate_compression_batch_shape;
 use crt_matvec::precompute_dense_mat_ntt_with_params;
 #[cfg(test)]
 pub(crate) use crt_matvec::{mat_vec_mul_crt_ntt, mat_vec_mul_crt_ntt_many, mat_vec_mul_unchecked};
+use cyclic_device::single_i8_cyclic_rows_device;
+pub(crate) use cyclic_device::{
+    centered_i32_cyclic_rows_device, multi_slice_i8_cyclic_rows_device,
+};
+pub use cyclic_device::{
+    CyclicMatrixView, CyclicQuotientDevice, MultiSliceCyclicInput, CYCLIC_QUOTIENT_DEVICE,
+};
 #[cfg(test)]
 pub(crate) use decompose::decompose_block_i8;
 pub(crate) use decompose::decompose_commit_blocks_into;
+pub(crate) use device::{
+    digit_mat_vec_prefix_field_device, mat_vec_mul_outer_slices_device,
+    mat_vec_mul_packed_digits_shared, OuterSlicesMatVec, PackedDigitsMatVec,
+};
+pub use device::{
+    DigitMatVecDevice, DigitMatVecFieldDeviceFactory, DigitMatVecFieldMatrix, PackedZeroCopyInput,
+    DIGIT_MAT_VEC_FIELD_DEVICE,
+};
 pub(crate) use digit_relation::{
     digit_relation_matrix_extent, digit_relation_rows_cached_prover_bounds,
     digit_relation_rows_streamed_prover_bounds, DigitRelationRows,

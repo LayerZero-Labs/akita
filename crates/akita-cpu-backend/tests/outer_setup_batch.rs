@@ -31,7 +31,7 @@ struct Advice<'a, F: Field, E: Field> {
 impl<F, E> SetupClaimAdvice<E> for Advice<'_, F, E>
 where
     F: Field + CanonicalEncoding,
-    E: FpExtEncoding<F> + ExtField<F> + Ring + MulBaseUnreduced<F>,
+    E: FpExtEncoding<F> + ExtField<F> + Ring + MulBaseUnreduced<F> + 'static,
 {
     fn answer(&mut self, query: &SetupQuery<E>) -> Result<E, AkitaError> {
         self.calls += 1;

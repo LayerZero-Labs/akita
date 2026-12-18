@@ -519,3 +519,42 @@ fn signed_i16_cache_checks_shape_and_digit_class() {
         Err(AkitaError::InvalidSetup(_))
     ));
 }
+
+#[cfg(feature = "prover")]
+#[test]
+fn page_aligned_cyclic_cache_matches_owned_cyclic_cache() {
+    const D: usize = 64;
+    fn assert_matches<F: Field + CanonicalEncoding, const K: usize>(
+        base: for<'a> fn(&'a PreparedNttCache<D>) -> Option<PreparedNttBaseView<'a, i32, K, D>>,
+    ) {
+        const RINGS: usize = 9;
+        let matrix = (0..RINGS)
+            .map(|entry| {
+                CyclotomicRing::<F, D>::from_coefficients(std::array::from_fn(|coefficient| {
+                    F::from_u64((entry * 257 + coefficient * 17 + 1) as u64)
+                }))
+            })
+            .collect::<Vec<_>>();
+        let flat = akita_params::FlatMatrix::from_ring_slice(&matrix);
+        let view = flat.ring_view::<D>(1, RINGS).expect("matrix view");
+        let owned = prepare_ntt_cache(view, NttCacheMode::Cyclic).expect("owned cyclic cache");
+        let aligned =
+            prepare_page_aligned_cyclic_ntt_cache(view).expect("page-aligned cyclic cache");
+        assert!(!aligned.has_negacyclic());
+        assert_eq!(aligned.cache_bytes(), owned.cache_bytes());
+        let owned = base(&owned).expect("owned base view");
+        let aligned = base(&aligned).expect("page-aligned base view");
+        assert_eq!(aligned.params(), owned.params());
+        assert_eq!(aligned.cyclic(), owned.cyclic());
+        assert!(owned.cyclic_page_aligned().is_none());
+        let pages = aligned.cyclic_page_aligned().expect("page-aligned rows");
+        assert_eq!(
+            pages.as_ptr(),
+            aligned.cyclic().expect("cyclic rows").as_ptr()
+        );
+        assert_eq!(pages.as_ptr() as usize % crate::PAGE_ALIGN_BYTES, 0);
+    }
+    assert_matches::<Prime32Offset99, Q32_NUM_PRIMES>(PreparedNttCache::q32_base);
+    assert_matches::<Prime64Offset59, Q64_NUM_PRIMES>(PreparedNttCache::q64_base);
+    assert_matches::<Prime128Offset275, Q128_NUM_PRIMES>(PreparedNttCache::q128_base);
+}

@@ -24,6 +24,14 @@ pub struct GroupOpeningRequest<'a, E: Field, C, W> {
     pub source: OpeningSource<'a, C, W>,
     pub plan: super::ValidatedRecursiveGroupOpeningPlan<'a, E>,
 }
+/// Extension seam: external compute devices (a16z/jolt#2604).
+///
+/// One group's fold probe within a fold-response candidate.
+pub struct OpeningFoldProbe<'a, H> {
+    pub context: ProofContext,
+    pub opening: &'a H,
+    pub plan: super::ValidatedFoldProbePlan<'a>,
+}
 pub trait OpaqueOpeningKernel<F: Field + CanonicalEncoding, E: Field>:
     ProverHandleFamily<F, E> + super::ProofScopeConsumer
 {
@@ -39,6 +47,27 @@ pub trait OpaqueOpeningKernel<F: Field + CanonicalEncoding, E: Field>:
         opening: &Self::PreparedOpeningHandle,
         plan: &crate::backend::ValidatedFoldProbePlan<'_>,
     ) -> Result<FoldProbeOutcome<Self::AcceptedFoldHandle>, AkitaError>;
+    /// Extension seam: external compute devices (a16z/jolt#2604).
+    ///
+    /// Whether the prover hands every group of a fold-response candidate to
+    /// [`Self::probe_opening_folds`] at once. Otherwise it draws and probes
+    /// the groups one at a time and stops at the first rejection.
+    fn batches_fold_probes(&self) -> bool {
+        false
+    }
+    /// Extension seam: external compute devices (a16z/jolt#2604).
+    ///
+    /// Probe every group of one fold-response candidate and return the
+    /// outcomes in `probes` order. A backend may run the probes concurrently.
+    fn probe_opening_folds(
+        &self,
+        probes: &[OpeningFoldProbe<'_, Self::PreparedOpeningHandle>],
+    ) -> Result<Vec<FoldProbeOutcome<Self::AcceptedFoldHandle>>, AkitaError> {
+        probes
+            .iter()
+            .map(|probe| self.probe_opening_fold(&probe.context, probe.opening, &probe.plan))
+            .collect()
+    }
 }
 pub trait OpaqueEorKernel<F: Field + CanonicalEncoding, E: Field>:
     ProverHandleFamily<F, E> + super::ProofScopeConsumer

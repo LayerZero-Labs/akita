@@ -13,7 +13,7 @@ use crate::sources::dense::seam_packing_partials;
 use crate::sources::poly_helpers::{element_partitioned_decompose_fold, SignedDigitBasis};
 use akita_challenges::SparseChallenge;
 use akita_error::{checked, AkitaError};
-use jolt_field::{CanonicalEncoding, ExtField, Field, MulBaseUnreduced};
+use jolt_field::{CanonicalEncoding, ExtField, Field, MulBaseUnreduced, Unreduced};
 use std::ops::Range;
 
 macro_rules! with_source {
@@ -103,7 +103,7 @@ where
 
 impl<F, E, const D: usize> OpeningFoldKernel<SignedBlocks<'_>, F, D> for CpuBackend<F, E>
 where
-    F: Field + CanonicalEncoding,
+    F: Field + CanonicalEncoding + Unreduced,
 {
     fn evaluate_and_fold(
         &self,
@@ -158,7 +158,7 @@ where
 
 impl<F, E, const D: usize> OpeningBatchKernel<Vec<SignedBlocks<'_>>, F, D> for CpuBackend<F, E>
 where
-    F: Field + CanonicalEncoding,
+    F: Field + CanonicalEncoding + Unreduced,
 {
     fn evaluate_and_fold_batch(
         &self,

@@ -58,6 +58,8 @@ jobs:
           cargo test --release -p akita-cpu-backend --lib wide_mass::tests
           cargo test --release -p akita-cpu-backend --lib windowed_accum::tests
           cargo test --release -p akita-cpu-backend --lib poly_helpers::tests::partitioned_fold
+          cargo test --release -p akita-cpu-backend --lib exact_i16::tiled::tests
+          cargo test --release -p akita-cpu-backend --lib packed_digits::tests
       - name: Run constant-time worker and DIT tests
         run: cargo test --release -p akita-constant-time --lib
 

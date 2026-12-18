@@ -386,11 +386,11 @@ impl<E: Field> CpuCoefficientPackingTerms<E> {
 
 /// Materialize CPU-owned Stage 2 tasks from the validated shared semantics.
 pub(crate) fn prepare_coefficient_packing_linear_terms<E: Field>(
-    semantics: CoefficientPackingGroupSemantics<'_, E>,
+    semantics: &CoefficientPackingGroupSemantics<'_, E>,
     tables: &akita_types::SubringCoefficientPackingTables<E>,
 ) -> Result<PreparedProverLinearTerms<E>, AkitaError> {
     PreparedProverLinearTerms::from_coefficient_packing(CpuCoefficientPackingTerms::new(
-        &semantics, tables,
+        semantics, tables,
     )?)
 }
 

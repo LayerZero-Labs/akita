@@ -18,7 +18,7 @@ fn stage1_session() -> DigitRangeSession<F> {
         equality,
     )
     .unwrap();
-    DigitRangeSession::new(prover, None).unwrap()
+    DigitRangeSession::new(prover, None, None).unwrap()
 }
 
 fn drive_to_final_public(session: &mut DigitRangeSession<F>) {

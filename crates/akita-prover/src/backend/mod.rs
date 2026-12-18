@@ -37,7 +37,8 @@ pub use metadata::{
     TerminalCommitmentMaterialKernel,
 };
 pub use opening::{
-    EorGroupRequest, GroupOpeningRequest, OpaqueEorKernel, OpaqueOpeningKernel, PreparedEor,
+    EorGroupRequest, GroupOpeningRequest, OpaqueEorKernel, OpaqueOpeningKernel, OpeningFoldProbe,
+    PreparedEor,
 };
 pub use plans::{
     EvaluationTraceDescription, FoldProbeGeometry, PhysicalL2WeightRequest, RelationWeightRequest,

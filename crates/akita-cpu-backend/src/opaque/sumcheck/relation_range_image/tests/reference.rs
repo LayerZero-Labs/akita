@@ -2,7 +2,7 @@ use super::trace_prefix::two_source_linear_terms;
 use super::*;
 
 #[derive(Clone, Copy, Debug)]
-enum WeightMode {
+pub(super) enum WeightMode {
     Prefix,
     Disabled,
     ReducedDense,
@@ -51,7 +51,13 @@ impl Reference {
     }
 }
 
-fn check_configuration(coefficient_bits: usize, live_lanes: usize, mode: WeightMode, sparse: bool) {
+pub(super) fn check_configuration(
+    coefficient_bits: usize,
+    live_lanes: usize,
+    mode: WeightMode,
+    sparse: bool,
+    prefix_device: Option<PrefixDeviceFactory<F>>,
+) {
     let lane_bits = 5;
     let coeff_count = 1 << coefficient_bits;
     let domain_len = coeff_count << lane_bits;
@@ -160,6 +166,7 @@ fn check_configuration(coefficient_bits: usize, live_lanes: usize, mode: WeightM
         relation_claim + direct.evaluation_trace + additional_claim,
         structured,
         additional,
+        prefix_device,
     )
     .unwrap();
     if matches!(mode, WeightMode::Disabled) {
@@ -218,7 +225,7 @@ fn stage2_every_phase_matches_boolean_hypercube_reference() {
                 WeightMode::ReducedDense,
             ] {
                 for sparse in [false, true] {
-                    check_configuration(coefficient_bits, live_lanes, mode, sparse);
+                    check_configuration(coefficient_bits, live_lanes, mode, sparse, None);
                 }
             }
         }
@@ -365,6 +372,7 @@ fn check_response_norm_source(basis: usize, with_trace: bool, wide_digits: bool)
         coefficient_bits,
         base_relation_claim + linear_claim,
         linear_terms,
+        None,
         None,
     )
     .unwrap();

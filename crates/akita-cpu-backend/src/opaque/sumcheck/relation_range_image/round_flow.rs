@@ -2,17 +2,18 @@ use super::*;
 use jolt_poly::UnivariatePoly;
 
 impl<E: Field + Ring + Unreduced + Fold> RelationRangeImageProver<E> {
-    fn finish_ingested_round(&mut self) {
+    fn finish_ingested_round(&mut self) -> Result<(), AkitaError> {
         if self.state.rounds_completed < self.state.num_vars {
             if self.state.cached_round_message.is_none() {
                 self.state.cached_round_message = Some(
                     self.state
-                        .compute_current_round_message_from_state(&mut self.phase),
+                        .compute_current_round_message_from_state(&mut self.phase)?,
                 );
             }
         } else {
             self.state.cached_round_message = None;
         }
+        Ok(())
     }
 }
 
@@ -20,7 +21,7 @@ impl<E: Field + Ring + Unreduced + Fold> RelationRoundState<E> {
     fn compute_current_round_message_from_state(
         &mut self,
         phase: &mut Phase<E>,
-    ) -> RoundMessage<E> {
+    ) -> Result<RoundMessage<E>, AkitaError> {
         enum RoundComputation<'a, E: Field> {
             Message(RoundMessage<E>, UnivariatePoly<E>),
             Terms(NormRoundTerms<'a, E>, RoundMessage<E>),
@@ -30,7 +31,7 @@ impl<E: Field + Ring + Unreduced + Fold> RelationRoundState<E> {
             Phase::CompactPrefix {
                 weights, engine, ..
             } => {
-                let (message, norm) = self.compact_prefix_round_message(engine, weights);
+                let (message, norm) = self.compact_prefix_round_message(engine, weights)?;
                 RoundComputation::Message(message, norm)
             }
             Phase::Coefficient {
@@ -87,6 +88,13 @@ impl<E: Field + Ring + Unreduced + Fold> RelationRoundState<E> {
                 );
                 RoundComputation::Terms(norm, relation)
             }
+            Phase::LaneDevice { device } => {
+                let (first, second) = self.split_eq.remaining_eq_tables();
+                let recovery = self.split_eq.prepare_linear_q_recovery();
+                let totals = device.lane_round(None, first, second, recovery.is_none())?;
+                let (norm, relation) = device_lane_terms(totals, recovery);
+                RoundComputation::Terms(norm, relation)
+            }
         };
         let (message, norm_poly) = match computation {
             RoundComputation::Message(message, norm_poly) => (message, norm_poly),
@@ -95,7 +103,7 @@ impl<E: Field + Ring + Unreduced + Fold> RelationRoundState<E> {
             }
         };
         self.prev_norm_poly = Some(norm_poly);
-        message
+        Ok(message)
     }
 }
 
@@ -250,7 +258,135 @@ impl<E: Field + Ring + Unreduced + Fold> RelationRoundState<E> {
     }
 }
 
-impl<E: Field + Ring + Unreduced + Fold> SumcheckInstanceProver<E> for RelationRangeImageProver<E> {
+impl<E: Field + Ring + Unreduced + Fold> RelationRoundState<E> {
+    /// Finish binding `r` in a device-served compact-prefix round after
+    /// `ingest_compact_prefix_challenge`: bind the additional terms and cache
+    /// the next round's messages. Returns the phase that replaces the prefix
+    /// once its last round is bound.
+    fn ingest_prefix_device_challenge(
+        &mut self,
+        witness: &PackedSignedDigits,
+        weights: &mut RelationWeightFactorization<E>,
+        engine: &mut CompactQuotientPrefix<E>,
+        r: E,
+    ) -> Result<Option<Phase<E>>, AkitaError> {
+        let bound = engine.challenges().len();
+        let last = engine.last_round();
+        let bind_on_device =
+            self.coefficient_bits() == last + 1 && self.live_lane_count > HOST_LANE_TAIL;
+        let mut additional = self.additional_relation_terms.take();
+        let bind_additional = |additional: &mut Option<AdditionalRelationTerms<E>>| {
+            if let Some(terms) = additional.as_mut() {
+                terms.bind(r);
+            }
+        };
+
+        if bound < last || (bound == last && bind_on_device) {
+            let challenges = engine.challenges().to_vec();
+            let state = &*self;
+            let (round, additional_message) = cfg_join!(
+                || state.compact_prefix_round_message(engine, weights),
+                || {
+                    bind_additional(&mut additional);
+                    additional
+                        .as_ref()
+                        .map(|terms| terms.round_message_compact(witness.view(), &challenges))
+                }
+            );
+            self.additional_relation_terms = additional;
+            let (message, norm_poly) = round?;
+            self.prev_norm_poly = Some(norm_poly);
+            self.cached_round_message = Some(message);
+            self.cached_additional_message = additional_message;
+            return Ok(None);
+        }
+
+        if bound == last {
+            let (phase, ()) =
+                cfg_join!(|| self.materialize_prefix(witness, weights, engine), || {
+                    bind_additional(&mut additional)
+                });
+            self.additional_relation_terms = additional;
+            return phase.map(Some);
+        }
+
+        let &[weight_scale] = weights.common_alpha_factor() else {
+            return Err(AkitaError::Internal(
+                "lane transition requires every coefficient weight to be bound".into(),
+            ));
+        };
+        let mut lane = LaneProduct::new(weights.take_lane_weights());
+        let Some(mut device) = engine.take_device() else {
+            return Err(AkitaError::Internal(
+                "prefix device missing at the lane transition".into(),
+            ));
+        };
+        let live_lane_count = self.live_lane_count;
+        let linear_terms = &mut self.linear_terms;
+        let (bound_last, ()) = cfg_join!(|| device.bind_last_for_lane(r), || {
+            bind_additional(&mut additional);
+            lane.prepare_weights(live_lane_count, weight_scale, linear_terms);
+        });
+        self.additional_relation_terms = additional;
+        bound_last?;
+        if device.enter_lane_phase(lane.weights())? {
+            return Ok(Some(Phase::LaneDevice { device }));
+        }
+        Ok(Some(Phase::Lane {
+            witness: device.into_values()?,
+            lane,
+        }))
+    }
+
+    /// Bind `r` in a lane round served by the prefix device and cache the
+    /// next round's message.
+    fn ingest_lane_device_challenge(
+        &mut self,
+        device: &mut dyn PrefixDevice<E>,
+        r: E,
+    ) -> Result<(), AkitaError> {
+        self.split_eq.bind(r);
+        let mut additional = self.additional_relation_terms.take();
+        let (first, second) = self.split_eq.remaining_eq_tables();
+        let recovery = self.split_eq.prepare_linear_q_recovery();
+        let needs_linear = recovery.is_none();
+        let (totals, ()) = cfg_join!(
+            || device.lane_round(Some(r), first, second, needs_linear),
+            || {
+                if let Some(terms) = additional.as_mut() {
+                    terms.bind(r);
+                }
+            }
+        );
+        self.additional_relation_terms = additional;
+        let (norm, relation) = device_lane_terms(totals?, recovery);
+        let (message, norm_poly) = self.combine_terms(norm, relation);
+        self.prev_norm_poly = Some(norm_poly);
+        self.cached_round_message = Some(message);
+        self.live_lane_count = self.live_lane_count.div_ceil(2);
+        Ok(())
+    }
+}
+
+/// Range-image terms and relation message of a device lane round from its
+/// totals `([E; 3], [sum w1 q1, sum dw (q1 - q0)])`.
+fn device_lane_terms<E: Field>(
+    (norm, relation): ([E; 3], [E; 2]),
+    recovery: Option<PreparedLinearQRecovery<'_, E>>,
+) -> (NormRoundTerms<'_, E>, RoundMessage<E>) {
+    (
+        NormRoundTerms::from_totals(norm, recovery),
+        RoundMessage {
+            at_one: relation[0],
+            quadratic: relation[1],
+            cubic: E::zero(),
+        },
+    )
+}
+
+impl<E: Field + Ring + Unreduced + Fold> akita_sumcheck::SumcheckKernel<E>
+    for RelationRangeImageProver<E>
+{
     fn num_rounds(&self) -> usize {
         self.state.num_vars
     }
@@ -263,14 +399,22 @@ impl<E: Field + Ring + Unreduced + Fold> SumcheckInstanceProver<E> for RelationR
         self.state.input_claim
     }
 
-    fn compute_round_univariate(&mut self, _round: usize, previous_claim: E) -> UnivariatePoly<E> {
+    fn round_polynomial(
+        &mut self,
+        _round: usize,
+        previous_claim: E,
+    ) -> Result<UnivariatePoly<E>, AkitaError> {
         let mut message = if let Some(message) = self.state.cached_round_message.take() {
             message
         } else {
             self.state
-                .compute_current_round_message_from_state(&mut self.phase)
+                .compute_current_round_message_from_state(&mut self.phase)?
         };
-        if let Some(additional) = self.additional_round_message() {
+        let additional = match self.state.cached_additional_message.take() {
+            Some(additional) => Some(additional),
+            None => self.additional_round_message()?,
+        };
+        if let Some(additional) = additional {
             message.add_assign(additional);
         }
         let polynomial = message.into_polynomial(previous_claim);
@@ -282,24 +426,35 @@ impl<E: Field + Ring + Unreduced + Fold> SumcheckInstanceProver<E> for RelationR
                 "dense round constant disagrees with its folded oracle"
             );
         }
-        polynomial
+        Ok(polynomial)
     }
 
-    fn ingest_challenge(&mut self, _round: usize, r: E) {
+    fn bind_challenge(&mut self, _round: usize, r: E) -> Result<(), AkitaError> {
         let _span = tracing::info_span!("RelationRangeImageProver::fold_round").entered();
-        if let Some(additional) = &mut self.state.additional_relation_terms {
-            additional.bind(r);
-        }
         if let Some(prev_norm_poly) = self.state.prev_norm_poly.take() {
             self.state.prev_norm_claim = prev_norm_poly.evaluate(r);
         }
 
         match &mut self.phase {
             Phase::CompactPrefix {
-                weights, engine, ..
-            } => self
-                .state
-                .ingest_compact_prefix_challenge(weights, engine, r),
+                witness,
+                weights,
+                engine,
+            } => {
+                self.state
+                    .ingest_compact_prefix_challenge(weights, engine, r);
+                if engine.has_device() {
+                    self.state.rounds_completed += 1;
+                    if let Some(phase) = self
+                        .state
+                        .ingest_prefix_device_challenge(witness, weights, engine, r)?
+                    {
+                        self.phase = phase;
+                    }
+                    drop(_span);
+                    return self.finish_ingested_round();
+                }
+            }
             Phase::Coefficient {
                 witness,
                 relation: CoefficientRelation::Factored(weights),
@@ -320,11 +475,63 @@ impl<E: Field + Ring + Unreduced + Fold> SumcheckInstanceProver<E> for RelationR
             Phase::Lane { witness, lane } => {
                 self.state.ingest_lane_product_challenge(witness, lane, r)
             }
+            Phase::LaneDevice { device } => {
+                self.state
+                    .ingest_lane_device_challenge(device.as_mut(), r)?;
+                self.state.rounds_completed += 1;
+                if self.state.live_lane_count <= HOST_LANE_TAIL {
+                    let placeholder = Phase::Lane {
+                        witness: Vec::new(),
+                        lane: LaneProduct::new(Vec::new()),
+                    };
+                    self.phase = match mem::replace(&mut self.phase, placeholder) {
+                        Phase::LaneDevice { device } => {
+                            let (witness, weights) = device.into_lane_values()?;
+                            Phase::Lane {
+                                witness,
+                                lane: LaneProduct::new(weights),
+                            }
+                        }
+                        phase => phase,
+                    };
+                }
+                return Ok(());
+            }
         };
+        if let Some(additional) = &mut self.state.additional_relation_terms {
+            additional.bind(r);
+        }
         self.state.rounds_completed += 1;
-        self.state.advance_phase(&mut self.phase);
+        self.state.advance_phase(&mut self.phase)?;
         drop(_span);
-        self.finish_ingested_round();
+        self.finish_ingested_round()
+    }
+
+    fn finish(&mut self) -> Result<(), AkitaError> {
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+impl<E: Field + Ring + Unreduced + Fold> SumcheckInstanceProver<E> for RelationRangeImageProver<E> {
+    fn num_rounds(&self) -> usize {
+        akita_sumcheck::SumcheckKernel::num_rounds(self)
+    }
+
+    fn degree_bound(&self) -> usize {
+        akita_sumcheck::SumcheckKernel::degree_bound(self)
+    }
+
+    fn input_claim(&self) -> E {
+        akita_sumcheck::SumcheckKernel::input_claim(self)
+    }
+
+    fn compute_round_univariate(&mut self, round: usize, previous_claim: E) -> UnivariatePoly<E> {
+        akita_sumcheck::SumcheckKernel::round_polynomial(self, round, previous_claim).unwrap()
+    }
+
+    fn ingest_challenge(&mut self, round: usize, r_round: E) {
+        akita_sumcheck::SumcheckKernel::bind_challenge(self, round, r_round).unwrap();
     }
 }
 

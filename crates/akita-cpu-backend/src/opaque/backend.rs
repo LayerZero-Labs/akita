@@ -3,6 +3,8 @@
 use crate::arithmetic::CpuPreparedSetup;
 use crate::commitment::shared_inner::InnerRowPool;
 use crate::opaque::owned_prefix::CachedSetupPrefix;
+use crate::opaque::sumcheck::digit_range::RangeDeviceFactory;
+use crate::opaque::sumcheck::relation_range_image::PrefixDeviceFactory;
 use crate::opaque::{BackendIdentity, CpuProofSessionHandle, OperationBinding};
 use akita_config::{CommitmentConfig, TrustedScheduleCatalog};
 use akita_error::AkitaError;
@@ -13,7 +15,7 @@ use akita_types::AkitaExpandedSetup;
 use core::marker::PhantomData;
 use jolt_field::{CanonicalEncoding, Field};
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 pub(super) struct SetupPrefixCache<T> {
     entries: Mutex<BTreeMap<SetupPrefixSlotId, Arc<T>>>,
@@ -94,6 +96,8 @@ pub struct CpuBackend<F: Field, E> {
     pub(super) setup_prefix_cache: SetupPrefixCache<CachedSetupPrefix<F>>,
     // Scoped to this backend's setup seed. Only live, identical ring rows share storage.
     pub(super) setup_prefix_inner_rows: InnerRowPool<F>,
+    pub(super) range_device: OnceLock<RangeDeviceFactory<E>>,
+    pub(super) prefix_device: OnceLock<PrefixDeviceFactory<E>>,
     extension: PhantomData<fn() -> E>,
 }
 
@@ -140,6 +144,8 @@ impl<F: Field, E> CpuBackend<F, E> {
             max_cached_ring_switch_elements,
             setup_prefix_cache: SetupPrefixCache::default(),
             setup_prefix_inner_rows: InnerRowPool::default(),
+            range_device: OnceLock::new(),
+            prefix_device: OnceLock::new(),
             extension: PhantomData,
         })
     }
@@ -261,6 +267,39 @@ impl<F: Field, E> CpuBackend<F, E> {
         self.prepared()?.drop_built_ntt_slots()
     }
 
+    /// Extension seam: external compute devices (a16z/jolt#2604).
+    ///
+    /// Prepares the installed digit mat-vec device for the first
+    /// `max_elements` setup rings at `ring_d`, so commitments need not build it
+    /// while proving. Without an installed factory this does nothing.
+    pub fn prewarm_digit_mat_vec_device(
+        &self,
+        ring_d: usize,
+        max_elements: usize,
+    ) -> Result<(), AkitaError>
+    where
+        F: CanonicalEncoding,
+    {
+        self.prepared()?
+            .prewarm_digit_mat_vec_device(ring_d, max_elements)
+    }
+
+    /// Extension seam: external compute devices (a16z/jolt#2604).
+    ///
+    /// Serve the basis-8 direct range leaves of this backend's proofs with
+    /// devices that `factory` builds. The first offer stands.
+    pub fn offer_range_device(&self, factory: RangeDeviceFactory<E>) {
+        let _ = self.range_device.set(factory);
+    }
+
+    /// Extension seam: external compute devices (a16z/jolt#2604).
+    ///
+    /// Serve the Stage 2 compact prefix of this backend's proofs with devices
+    /// that `factory` builds. The first offer stands.
+    pub fn offer_prefix_device(&self, factory: PrefixDeviceFactory<E>) {
+        let _ = self.prefix_device.set(factory);
+    }
+
     /// Largest ring-switch operation extent retained as an NTT cache.
     pub const fn max_cached_ring_switch_elements(&self) -> usize {
         self.max_cached_ring_switch_elements
@@ -302,6 +341,8 @@ impl<F: Field, E> CpuBackend<F, E> {
             max_cached_ring_switch_elements,
             setup_prefix_cache: SetupPrefixCache::default(),
             setup_prefix_inner_rows: InnerRowPool::default(),
+            range_device: OnceLock::new(),
+            prefix_device: OnceLock::new(),
             extension: PhantomData,
         })
     }

@@ -66,7 +66,9 @@ pub use decompose_fold::DecomposeFoldWitness;
 pub(crate) use eor_plans::{
     PreparedWitnessOpening, ValidatedWitnessEorPlan, ValidatedWitnessOpeningPlan,
 };
-pub(crate) use fold_kernels::{FoldRelationKernel, FoldRelationOutput, RelationQuotientRow};
+pub(crate) use fold_kernels::{
+    FoldARows, FoldRelationKernel, FoldRelationOutput, RelationQuotientRow,
+};
 pub use fold_kernels::{OpeningBatchKernel, OpeningFoldKernel, OpeningFoldOutput};
 pub(crate) use handles::{CpuWitnessBuildHandle, OperationBinding};
 use jolt_field::{CanonicalEncoding, Field};
@@ -86,8 +88,9 @@ pub(in crate::opaque) use recursive::{
 #[cfg(test)]
 pub(crate) use recursive::{pad_compact_witness, LowBasisRangeCheckProver};
 pub(crate) use recursive::{
-    CpuPreparedOpeningHandle, CpuRelationHandle, CpuStage1SessionHandle, CpuStage2SessionHandle,
-    CpuWitnessHandle, CpuWitnessOpeningHandle, RecursiveWitnessFlat, WitnessPhase,
+    CpuPreparedOpeningHandle, CpuRelationHandle, CpuStage1SessionHandle, CpuStage2Preparation,
+    CpuStage2SessionHandle, CpuWitnessHandle, CpuWitnessOpeningHandle, RecursiveWitnessFlat,
+    WitnessPhase,
 };
 pub(crate) use relation_weights::RelationWeightDescription;
 impl<F, E> crate::opaque::ProverHandleFamily<F, E> for crate::opaque::CpuBackend<F, E>
@@ -110,6 +113,7 @@ where
     type WitnessHandle = crate::opaque::CpuWitnessHandle;
     type RelationHandle = crate::opaque::CpuRelationHandle;
     type Stage1SessionHandle = crate::opaque::CpuStage1SessionHandle<E>;
+    type Stage2PreparationHandle = CpuStage2Preparation<E>;
     type Stage2SessionHandle = crate::opaque::CpuStage2SessionHandle<E>;
 }
 impl<F, E> crate::opaque::OpaqueProverConsumer<F, E> for crate::opaque::CpuBackend<F, E>
@@ -429,7 +433,13 @@ where
         }
         let binding = self.next_binding(parent)?;
         let lease = binding.scope_lease().clone();
-        crate::opaque::CpuStage1SessionHandle::new(binding, lease, relation_handle, plan)
+        crate::opaque::CpuStage1SessionHandle::new(
+            binding,
+            lease,
+            relation_handle,
+            plan,
+            self.range_device.get().copied(),
+        )
     }
 
     fn stage1_round_polynomial(
@@ -526,10 +536,36 @@ where
         + Sync
         + 'static,
 {
+    fn prepare_stage2<R>(
+        &self,
+        relation: &RelationWeightRequest<'_, F, E>,
+        linear_terms: Stage2OpeningDescription<'_, E>,
+        stage1: impl FnOnce() -> R,
+    ) -> (Result<Self::Stage2PreparationHandle, AkitaError>, R) {
+        let prepare = || CpuStage2Preparation::new(self.prepared()?, relation, linear_terms);
+        #[cfg(feature = "parallel")]
+        if crate::device_buffers::device_shared_buffers() {
+            let mut preparation = None;
+            let stage1 = rayon::in_place_scope(|scope| {
+                scope.spawn(|_| preparation = Some(prepare()));
+                stage1()
+            });
+            let preparation = preparation.unwrap_or_else(|| {
+                Err(AkitaError::Internal(
+                    "Stage 2 preparation did not run".into(),
+                ))
+            });
+            return (preparation, stage1);
+        }
+        let stage1 = stage1();
+        (prepare(), stage1)
+    }
+
     fn begin_stage2(
         &self,
         relation_handle: Self::RelationHandle,
         plan: crate::opaque::ValidatedRelationSessionPlan<'_, F, E>,
+        preparation: Self::Stage2PreparationHandle,
     ) -> Result<Self::Stage2SessionHandle, AkitaError> {
         let parent = relation_handle.operation_binding();
         self.validate_binding(&parent)?;
@@ -565,9 +601,10 @@ where
             ));
         }
         let mut session_handle = crate::opaque::CpuStage2SessionHandle::new::<F>(
-            self.prepared()?,
             relation_handle,
             plan,
+            preparation,
+            self.prefix_device.get().copied(),
         )?;
         let binding = self.next_binding(parent)?;
         let lease = binding.scope_lease().clone();

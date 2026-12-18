@@ -332,6 +332,18 @@ fn centered_probe(seed: usize, bound: i128) -> i128 {
     }
 }
 
+#[test]
+fn ring_from_coefficient_residues_lifts_centered_coefficients() {
+    const D: usize = 64;
+    let params = CrtNttParamSet::<i32, Q128_NUM_PRIMES, D>::new(q128_primes());
+    let coefficients: [i128; D] = from_fn(|index| centered_probe(index, (1 << 126) - 1));
+    let residues = params
+        .primes
+        .map(|prime| coefficients.map(|value| value.rem_euclid(i128::from(prime.p)) as i32));
+    let ring = params.ring_from_coefficient_residues::<Prime128Offset6A23801F>(&residues);
+    assert_eq!(ring.centered_coefficients_i128(), coefficients);
+}
+
 /// Exact `matrix * rhs` over `Z[X] / (X^D + 1)` by schoolbook multiplication.
 fn schoolbook_mat_vec<const D: usize>(
     matrix: &[[i128; D]],
@@ -631,5 +643,40 @@ fn fused_signed_digit_transform_preserves_coefficients() {
     struct Misaligned {
         _pad: u32,
         ntt: CyclotomicCrtNtt<i32, 6, 64>,
+    }
+}
+
+#[test]
+fn fwd_cyclic_powers_are_empty_for_degree_one() {
+    use crate::ntt::butterfly::NttTwiddles;
+    for prime in Q32_PRIMES {
+        let tw = NttTwiddles::<i32, 1>::compute(prime);
+        assert!(tw.fwd_cyclic_powers().is_empty());
+    }
+}
+
+/// `fwd_cyclic_powers` is `omega^0, ..., omega^(D/2 - 1)` for the primitive
+/// `D`-th root `omega` at which the cyclic transform evaluates slot `D/2`:
+/// the DIF output is bit-reversed, so the transform of `X` holds `omega` there.
+#[test]
+fn fwd_cyclic_powers_are_powers_of_the_cyclic_transform_root() {
+    use crate::ntt::butterfly::{forward_ntt_cyclic, NttTwiddles};
+    use crate::ntt::NttKernelPlan;
+    const D: usize = 64;
+    for prime in Q32_PRIMES {
+        let tw = NttTwiddles::<i32, D>::compute(prime);
+        let mut x = [MontCoeff::from_raw(0); D];
+        x[1] = prime.from_canonical(1);
+        forward_ntt_cyclic(&mut x, prime, &tw, NttKernelPlan::SCALAR);
+        let (p, omega) = (i64::from(prime.p), i64::from(prime.to_canonical(x[D / 2])));
+        let powers = tw.fwd_cyclic_powers();
+        assert_eq!(powers.len(), D / 2);
+        let mut expected = 1;
+        for &power in powers {
+            assert_eq!(i64::from(prime.to_canonical(power)), expected, "p = {p}");
+            expected = expected * omega % p;
+        }
+        // omega^(D/2) = -1, so omega has order D.
+        assert_eq!(expected, p - 1, "p = {p}");
     }
 }

@@ -2,6 +2,7 @@ use std::ops::Range;
 
 use akita_error::AkitaError;
 use akita_types::{RelationWeightContribution, RelationWeightEvent};
+use jolt_field::solinas::parallel::*;
 use jolt_field::Field;
 
 use super::split_disjoint_mut;
@@ -126,7 +127,10 @@ impl<E: Field> RelationLaneWeights<E> {
             ));
         }
         Ok(Self {
-            lanes: vec![E::zero(); lane_capacity],
+            // Not `vec![E::zero(); lane_capacity]`: that writes every zero on one thread.
+            lanes: cfg_into_iter!(0..lane_capacity)
+                .map(|_| E::zero())
+                .collect(),
             alpha_powers,
             relation_coefficient_block_len,
             setup_is_deferred,
