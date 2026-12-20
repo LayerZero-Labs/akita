@@ -14,7 +14,8 @@ pub(super) fn constant(prime: NttPrime<i32>, w: MontCoeff<i32>) -> (i32, i32) {
     (value, quotient as i32)
 }
 
-#[inline(always)]
+#[inline]
+#[target_feature(enable = "neon")]
 pub(super) unsafe fn mask<const PACKED: bool>(src: *const u64, i: usize) -> V {
     // SAFETY: NEON and four bits from a complete word or four readable
     // bytes at i. Byte input needs no alignment.
@@ -31,14 +32,16 @@ pub(super) unsafe fn mask<const PACKED: bool>(src: *const u64, i: usize) -> V {
     }
 }
 
-#[inline(always)]
-pub(super) unsafe fn mul(x: V, (w, c): (V, V)) -> V {
-    // SAFETY: caller enables NEON. Rounded Barrett quotient error is at
-    // most 1/2 + |x|/2^32 < 1. Neither high multiply nor result saturates.
-    unsafe { vmlsq_s32(vmulq_s32(x, w), vqrdmulhq_s32(x, c), vdupq_n_s32(Q)) }
+#[inline]
+#[target_feature(enable = "neon")]
+pub(super) fn mul(x: V, (w, c): (V, V)) -> V {
+    // Rounded Barrett quotient error is at most 1/2 + |x|/2^32 < 1.
+    // Neither high multiply nor result saturates.
+    vmlsq_s32(vmulq_s32(x, w), vqrdmulhq_s32(x, c), vdupq_n_s32(Q))
 }
 
-#[inline(always)]
+#[inline]
+#[target_feature(enable = "neon")]
 pub(super) unsafe fn tail(t: &Tables, a: *mut i32) {
     // SAFETY: caller enables NEON. Each group holds all 16 inputs and
     // outputs. Factors read indices 3 through 15 of the stage tables.
