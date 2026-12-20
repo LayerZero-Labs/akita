@@ -245,6 +245,21 @@ fn chunk_admission_precedes_cancelling_aggregation() {
 }
 
 #[test]
+fn singleton_fold_keeps_extrema_and_checks_ring_dimension() {
+    let witness = DecomposeFoldWitness::from_centered_rows::<D>(vec![[3, -7, 11, 0]]);
+    let single = aggregate_decompose_fold_witnesses::<D>([Ok(witness.clone())]).unwrap();
+    let chunked = CpuFoldResponses::chunked::<D>(vec![witness.clone()]).unwrap();
+    for response in [single, chunked.global] {
+        assert_eq!(response.centered_coeffs_flat(), &[3, -7, 11, 0]);
+        assert_eq!(response.centered_signed_extrema(), (-7, 11));
+    }
+
+    // The coefficient count is divisible by two, but the stored degree is four.
+    assert!(aggregate_decompose_fold_witnesses::<2>([Ok(witness.clone())]).is_err());
+    assert!(CpuFoldResponses::chunked::<2>(vec![witness]).is_err());
+}
+
+#[test]
 fn chunk_aggregation_sums_exactly_and_accepts_empty_chunks() {
     let chunks = vec![
         DecomposeFoldWitness::from_centered_rows::<D>(vec![[1, 2, 3, 4]]),

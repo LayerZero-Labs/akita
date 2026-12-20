@@ -477,7 +477,7 @@ fn admit_fold_response(
 pub fn aggregate_decompose_fold_witnesses<const D: usize>(
     witnesses: impl IntoIterator<Item = Result<DecomposeFoldWitness, AkitaError>>,
 ) -> Result<DecomposeFoldWitness, AkitaError> {
-    let mut witnesses = witnesses.into_iter();
+    let mut witnesses = witnesses.into_iter().peekable();
     let Some(first) = witnesses.next() else {
         return Err(AkitaError::InvalidInput(
             "batched decompose_fold requires at least one witness".to_string(),
@@ -485,6 +485,10 @@ pub fn aggregate_decompose_fold_witnesses<const D: usize>(
     };
     let first = first?;
     first.ensure_ring_dim::<D>()?;
+    // A single witness already holds the extrema of the complete response.
+    if witnesses.peek().is_none() {
+        return Ok(first);
+    }
     let row_count = first.row_count();
     let mut centered_coeffs = first.into_centered_coeffs_flat();
 
@@ -527,6 +531,9 @@ fn aggregate_chunk_responses<const D: usize>(
         ));
     };
     first.ensure_ring_dim::<D>()?;
+    if rest.is_empty() {
+        return Ok(first.clone());
+    }
     let row_count = first.row_count();
     let mut centered_coeffs = first.centered_coeffs_flat().to_vec();
     for witness in rest {
