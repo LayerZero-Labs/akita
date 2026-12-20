@@ -87,10 +87,18 @@ fn benches(criterion: &mut Criterion) {
     bench_profile::<Prime64Offset23703, 324, MinusTrinomial>(criterion, "p64_23703", "minus");
     bench_profile::<Prime64Offset23703, 648, MinusTrinomial>(criterion, "p64_23703", "minus");
 
-    bench_profile::<Prime128Offset6A23801F, 162, PlusTrinomial>(criterion, "p128_a7f7", "plus");
-    bench_profile::<Prime128Offset6A23801F, 324, MinusTrinomial>(criterion, "p128_a7f7", "minus");
-    bench_profile::<Prime128Offset6A23801F, 648, MinusTrinomial>(criterion, "p128_a7f7", "minus");
-    bench_profile::<Prime128Offset6A23801F, 486, PlusTrinomial>(criterion, "p128_a7f7", "plus");
+    bench_profile::<Prime128Offset6A23801F, 160, PlusTrinomial>(criterion, "p128_6a23801f", "plus");
+    bench_profile::<Prime128Offset6A23801F, 300, MinusTrinomial>(
+        criterion,
+        "p128_6a23801f",
+        "minus",
+    );
+    bench_profile::<Prime128Offset6A23801F, 600, MinusTrinomial>(
+        criterion,
+        "p128_6a23801f",
+        "minus",
+    );
+    bench_profile::<Prime128Offset6A23801F, 450, PlusTrinomial>(criterion, "p128_6a23801f", "plus");
 }
 
 criterion_group!(trinomial_ntt, benches);

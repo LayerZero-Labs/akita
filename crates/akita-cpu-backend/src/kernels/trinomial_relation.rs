@@ -10,15 +10,15 @@ use akita_algebra::{
     fft::{primitive_nth_root, FftWorkspace, SmoothDomain, SmoothFftField},
     TrinomialModulus, TrinomialRing,
 };
-use akita_error::{checked, AkitaError};
+use akita_error::AkitaError;
 use akita_types::{RelationCoefficientRole, RelationPolynomial};
 #[cfg(feature = "parallel")]
 use rayon::prelude::*;
 
 /// Reusable linear-convolution plan for a row of `A v = Y c` in a trinomial ring.
 ///
-/// A length-`2D` transform contains the entire degree-`2D-2` product without
-/// cyclic aliasing. If the field lacks that root, the plan uses length `3D`.
+/// Zero-pad to the smallest supported transform length that fits all
+/// `2D - 1` product coefficients without cyclic aliasing.
 /// Accumulation happens in transform space, followed by one
 /// inverse transform and the algebra crate's canonical polynomial division.
 /// Response and challenge transforms are cached once for the entire matrix;
@@ -55,21 +55,14 @@ impl<F: SmoothFftField + Debug, const D: usize, M: TrinomialModulus>
         } else {
             RelationPolynomial::minus_trinomial(D)?
         };
-        let double_degree = checked::product([2, D]).ok_or_else(|| {
-            AkitaError::InvalidSetup("trinomial convolution size overflow".into())
-        })?;
-        let length = if F::SMOOTH_SUBGROUP_ORDER.is_multiple_of(double_degree) {
-            double_degree
-        } else {
-            checked::product([3, D]).ok_or_else(|| {
-                AkitaError::InvalidSetup("trinomial convolution size overflow".into())
-            })?
-        };
-        if !F::SMOOTH_SUBGROUP_ORDER.is_multiple_of(length) {
-            return Err(AkitaError::InvalidSetup(
-                "coefficient field does not support the trinomial convolution domain".into(),
-            ));
-        }
+        let minimum = polynomial.product_coefficient_len()?;
+        let length = (minimum..=F::SMOOTH_SUBGROUP_ORDER)
+            .find(|&n| F::SMOOTH_SUBGROUP_ORDER.is_multiple_of(n))
+            .ok_or_else(|| {
+                AkitaError::InvalidSetup(
+                    "coefficient field does not support the trinomial convolution domain".into(),
+                )
+            })?;
         let domain = SmoothDomain::new(primitive_nth_root::<F>(length), length);
         let response_transforms = transform_operands(&domain, response);
         let challenge_transforms = transform_operands(&domain, challenges);

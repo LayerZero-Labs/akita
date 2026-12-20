@@ -61,13 +61,21 @@ fn check<F: SmoothFftField + Debug, const D: usize, M: TrinomialModulus>() {
             .rev()
             .fold(F::zero(), |acc, &x| acc * alpha + x)
     };
-    let modulus_root = primitive_nth_root::<F>(D / 2 * M::ROOT_ORDER_STRIDE);
-    assert!(builder
-        .polynomial()
-        .evaluate_modulus_at(modulus_root)
-        .unwrap()
-        .is_zero());
-    for alpha in [F::zero(), F::one(), F::from_u64(11), modulus_root] {
+    // Linear convolution also works when the modulus does not split over F.
+    let order = D / 2 * M::ROOT_ORDER_STRIDE;
+    let mut points = vec![F::zero(), F::one(), F::from_u64(11)];
+    if F::SMOOTH_SUBGROUP_ORDER.is_multiple_of(order) {
+        let modulus_root = primitive_nth_root::<F>(order);
+        assert!(builder
+            .polynomial()
+            .evaluate_modulus_at(modulus_root)
+            .unwrap()
+            .is_zero());
+        points.push(modulus_root);
+    } else {
+        points.push(primitive_nth_root::<F>(builder.domain.n));
+    }
+    for alpha in points {
         assert_eq!(
             eval(&expected, alpha),
             builder.polynomial().evaluate_modulus_at(alpha).unwrap() * eval(&quotient, alpha),
@@ -90,6 +98,7 @@ fn check<F: SmoothFftField + Debug, const D: usize, M: TrinomialModulus>() {
 fn trinomial_quotients_match_independent_coefficients() {
     check::<Prime64Offset23703, 162, PlusTrinomial>();
     check::<Prime64Offset23703, 324, MinusTrinomial>();
+    check::<Prime128Offset6A23801F, 18, MinusTrinomial>();
     check::<Prime128Offset6A23801F, 648, MinusTrinomial>();
 }
 
