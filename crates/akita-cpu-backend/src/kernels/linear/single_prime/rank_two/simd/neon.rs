@@ -76,8 +76,11 @@ pub(super) unsafe fn tail(t: &Tables, a: *mut i32) {
             let s1 = add(b1, b3);
             let d0 = sub(b0, b2);
             let d1 = mul(sub(b1, b3), w2);
-            let out = int32x4x4_t(add(s0, s1), sub(s0, s1), add(d0, d1), sub(d0, d1));
-            vst4q_s32(p, out);
+            // Keep the four outputs in vector order through the dot.
+            store(p, add(s0, s1));
+            store(p.add(4), sub(s0, s1));
+            store(p.add(8), add(d0, d1));
+            store(p.add(12), sub(d0, d1));
         }
     }
 }

@@ -213,7 +213,12 @@ fn rank_two_bit_transform_matches_scalar_evaluation() {
         tables.bytes(&bits, &mut bytes).unwrap();
         tables.packed(&words, &mut packed);
         assert_eq!(packed, bytes);
-        for (i, &x) in bytes.iter().enumerate() {
+        // Read one lane from each of the four vectors in succession to
+        // compare with scalar evaluations in ordinary bit-reversed order.
+        let ordered = bytes.chunks_exact(4 * simd::LANES).flat_map(|group| {
+            (0..simd::LANES).flat_map(move |lane| group.iter().skip(lane).step_by(simd::LANES))
+        });
+        for (i, &x) in ordered.enumerate() {
             assert!(x.abs() < 8 * Q);
             let power = 2 * (i.reverse_bits() >> (usize::BITS - N.ilog2())) + 1;
             let mut sum = 0i64;

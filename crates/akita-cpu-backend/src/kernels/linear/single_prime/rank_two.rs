@@ -31,7 +31,7 @@ pub(super) fn eligible<const D: usize>(
         && simd::available()
 }
 
-// Each dot visits the two rows together for 16 adjacent frequencies. Keep
+// Each dot visits the two rows together for 16 adjacent slots. Keep
 // all 16 columns of this panel contiguous instead of 4096 bytes apart.
 #[repr(C, align(64))]
 struct Panel([[[i32; 16]; 2]; BATCH]);
@@ -60,6 +60,21 @@ struct Kernel<'a, S, const D: usize> {
 }
 
 impl<S: I8Rows<D>, const D: usize> Kernel<'_, S, D> {
+    // The bit transform stores four vectors per group. Lane j of vector k
+    // holds frequency 4*j + k within that group. Pack the matrix in this
+    // order once and scatter the sums back before the inverse, saving a
+    // transpose for every input ring. Signed digits use the ordinary order.
+    #[inline]
+    fn frequency(&self, slot: usize) -> usize {
+        if self.binary || self.negated {
+            const GROUP: usize = 4 * simd::LANES;
+            let base = slot / GROUP * GROUP;
+            base + 4 * (slot % simd::LANES) + (slot % GROUP) / simd::LANES
+        } else {
+            slot
+        }
+    }
+
     fn fill(
         &self,
         index: usize,
@@ -208,7 +223,7 @@ where
             for (j, pair) in panel.0.iter_mut().enumerate() {
                 for (row, lanes) in pair.iter_mut().enumerate() {
                     let limb = &entries[row * WIDTH + col + j].limbs[0];
-                    *lanes = from_fn(|i| limb[base + i].raw());
+                    *lanes = from_fn(|i| limb[kernel.frequency(base + i)].raw());
                 }
             }
         };
@@ -258,7 +273,8 @@ where
     let finish = |idx: usize| -> [F; D] {
         let sums = &accs[idx / 2][idx % 2];
         let mut acc = CyclotomicCrtNtt::<i32, 1, D>::zero();
-        for (out, &sum) in acc.limbs[0].iter_mut().zip(sums) {
+        for (slot, &sum) in sums.iter().enumerate() {
+            let out = &mut acc.limbs[0][kernel.frequency(slot)];
             let t = (sum as i32).wrapping_mul(params.primes[0].pinv);
             let high = (sum - i64::from(t) * i64::from(Q)) >> 32;
             *out = MontCoeff::from_raw(high.rem_euclid(i64::from(Q)) as i32);

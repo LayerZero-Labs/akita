@@ -17,6 +17,8 @@ use neon as lanes;
 
 use lanes::{accumulate, add, and, constant, load, mask, mul, store, sub, tail, V, W};
 
+pub(super) const LANES: usize = W;
+
 pub(super) fn available() -> bool {
     #[cfg(target_arch = "x86_64")]
     {
