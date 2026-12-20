@@ -482,43 +482,41 @@ struct RecordedPin {
     layout_fnv: u64,
 }
 
-/// Pins recorded at the revision before the small-modulus types existed.
-///
-/// Empty until recorded; see the module comment. The pin test fails while a
-/// fixture is missing here.
+/// Layouts retain the original field-only geometry. The descriptors also
+/// bind the table digest, which changed with the 128-bit field migration.
 const RECORDED_PINS: &[RecordedPin] = &[
     RecordedPin {
         name: "q32-one-group-two-chunks-compressed",
         descriptor_len: 254,
-        descriptor_fnv: 17580494860326141087,
+        descriptor_fnv: 2379509991021211563,
         layout_len: 560,
         layout_fnv: 8884918177238567942,
     },
     RecordedPin {
         name: "q64-one-group-raw",
         descriptor_len: 254,
-        descriptor_fnv: 381629656567701775,
+        descriptor_fnv: 5102544903385666547,
         layout_len: 360,
         layout_fnv: 12908372897766746024,
     },
     RecordedPin {
         name: "q64-one-group-compressed",
         descriptor_len: 254,
-        descriptor_fnv: 381629656567701775,
+        descriptor_fnv: 5102544903385666547,
         layout_len: 600,
         layout_fnv: 9414460666737666934,
     },
     RecordedPin {
         name: "q128-two-groups-raw",
         descriptor_len: 508,
-        descriptor_fnv: 7227940642820726675,
+        descriptor_fnv: 1611815379555119411,
         layout_len: 584,
         layout_fnv: 9242342336560881571,
     },
     RecordedPin {
         name: "q128-three-groups-raw",
         descriptor_len: 762,
-        descriptor_fnv: 12541414697414212380,
+        descriptor_fnv: 14973304524343359252,
         layout_len: 808,
         layout_fnv: 9812108674364621870,
     },

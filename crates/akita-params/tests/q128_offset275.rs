@@ -40,7 +40,7 @@ fn adding_the_profile_moves_no_existing_identity_or_tag() {
         ),
         (
             SisModulusProfileId::Q128Offset6A23801F,
-            u128::MAX - ((1u128 << 32) - 22_537) + 1,
+            u128::MAX - 0x6A23_801F + 1,
             3,
             2,
             "Q128Offset6A23801F",
