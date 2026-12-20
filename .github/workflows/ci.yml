@@ -383,20 +383,20 @@ jobs:
       - uses: actions-rust-lang/setup-rust-toolchain@ecabd13d1c56bd1345c230e542e9144811ad706f # v2.0.0
         with:
           cache-save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Audit proof roundtrips
+      - name: Audit proof roundtrips and root row batching
         run: >-
           cargo test --release -p akita-pcs --test integration
           --no-default-features
-          --features parallel,${{ matrix.backend }}
+          --features parallel,root-row-powers,${{ matrix.backend }}
           --
-          proof_stream_smoke::
+          proof_stream_smoke:: root_row_powers::
           --test-threads=1
       - name: Combined-family setup at exact capacities (no disk-persistence)
         if: matrix.backend == 'transcript-keccak'
         run: >-
           cargo test --release -p akita-pcs --test integration
           --no-default-features
-          --features parallel,transcript-keccak
+          --features parallel,root-row-powers,transcript-keccak
           --
           --exact akita_fp128_e2e::heterogeneous::combined_family_setup_matches_per_family_proofs
 
