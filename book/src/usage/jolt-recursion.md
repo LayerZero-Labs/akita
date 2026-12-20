@@ -139,8 +139,8 @@ ZEROOS_GUEST_RUSTFLAGS=-Zunstable-options \
 ```
 
 The full command performs Jolt preprocessing, proves the guest execution, and
-verifies the resulting Jolt proof. Success ends with
-`Akita-in-Jolt proof OK`, `accepted=true`, and `guest_panic=false`.
+verifies the resulting Jolt proof. On success, the host logs `guest_output=0`
+and `guest_panic=false`, then `is_valid=true`, and finally `Akita-in-Jolt proof OK`.
 
 The 32 variable target is intended for a server with enough memory for its
 large input and trace. Measure it with `--trace-only` first. The current

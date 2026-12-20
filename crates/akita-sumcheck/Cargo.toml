@@ -19,6 +19,11 @@ jolt-poly = { version = "=0.1.0", git = "https://github.com/a16z/jolt", rev = "0
 akita-serialization = { version = "0.1.0", path = "../akita-serialization" }
 akita-transcript = { version = "0.1.0", path = "../akita-transcript", default-features = false }
 
+[dev-dependencies]
+akita-transcript = { version = "0.1.0", path = "../akita-transcript", default-features = false, features = [
+  "prover",
+] }
+
 [features]
 default = ["transcript-keccak"]
 transcript-blake2b = ["akita-transcript/transcript-blake2b"]
