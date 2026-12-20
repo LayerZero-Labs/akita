@@ -1,18 +1,25 @@
 use super::exact_prefix::SplitEqualitySuffixMass;
+use crate::opaque::sumcheck::par_fold_by_grain;
 use jolt_field::solinas::parallel::*;
 use jolt_field::Unreduced;
 use jolt_field::{Field, Zero};
 
-/// Explicit pairs below which a split-equality round is summed on the calling
-/// thread. The late rounds of a sum-check have one pair per block, so a
-/// parallel traversal would hand each worker a few field products.
-const SPLIT_EQUALITY_SEQUENTIAL_PAIRS: usize = akita_algebra::round_grain::ROUND_TASK_MIN_ITEMS / 2;
+/// What one pair here weighs in the pairs [`par_fold_by_grain`] counts. Its
+/// grain of 2,048 pairs was set on the stage-2 kernels; a pair of this
+/// accumulation is several extension-field products per lane, and at that
+/// grain rounds of a few thousand pairs ran on one thread or a handful of
+/// tasks. With this weight a task holds at least 256 pairs.
+const PAIR_WEIGHT: usize = 8;
 
 /// Sum `N` products over the explicit pairs of a split-equality round.
 ///
 /// This is the only traversal of the split-equality blocks: exact-prefix
 /// reduction, canonical or delayed accumulation, outer weighting and the
-/// parallel reduction all live here.
+/// parallel reduction all live here. Blocks are grouped into tasks of at
+/// least a grain of pairs weighted by [`PAIR_WEIGHT`], and a round below two
+/// such tasks (512 pairs) stays on the caller: the last rounds of every level
+/// hold a handful of pairs, and waking the pool for them costs more than the
+/// round.
 ///
 /// `pair_terms(pair_index, inner_weight)` returns two factor arrays whose
 /// lane-wise products are the pair's terms, already scaled by its inner
@@ -28,74 +35,69 @@ pub(super) fn accumulate_equality_weighted_pair_terms<E: Field + Unreduced, cons
 ) -> [E; N] {
     debug_assert!(explicit_pair_count <= first.len() * second.len());
     let explicit_block_count = explicit_pair_count.div_ceil(first.len());
-    let sequential = explicit_pair_count < SPLIT_EQUALITY_SEQUENTIAL_PAIRS;
     if E::SUM_IS_EXACT {
-        let add_block = |mut outer: [E::Product; N], second_index: usize| {
-            let block_start = second_index * first.len();
-            let block_end = explicit_pair_count.min(block_start + first.len());
-            let mut inner = [E::Product::zero(); N];
-            for pair_index in block_start..block_end {
-                let (factors, weighted) = pair_terms(pair_index, first[pair_index - block_start]);
-                for ((destination, factor), weighted) in inner.iter_mut().zip(factors).zip(weighted)
-                {
-                    *destination += factor.mul_unreduced(weighted);
-                }
-            }
-            let second_weight = second[second_index];
-            for (destination, inner) in outer.iter_mut().zip(inner) {
-                *destination += second_weight.mul_unreduced(E::reduce_product(inner));
-            }
-            outer
-        };
-        let sums = if sequential {
-            (0..explicit_block_count).fold([E::Product::zero(); N], add_block)
-        } else {
-            cfg_fold_reduce!(
-                0..explicit_block_count,
-                || [E::Product::zero(); N],
-                add_block,
-                |mut left, right| {
-                    for (left, right) in left.iter_mut().zip(right) {
-                        *left += right;
+        par_fold_by_grain(
+            cfg_into_iter!(0..explicit_block_count),
+            first.len().saturating_mul(PAIR_WEIGHT),
+            || [E::Product::zero(); N],
+            |mut outer, second_index| {
+                let block_start = second_index * first.len();
+                let block_end = explicit_pair_count.min(block_start + first.len());
+                let mut inner = [E::Product::zero(); N];
+                for pair_index in block_start..block_end {
+                    let (factors, weighted) =
+                        pair_terms(pair_index, first[pair_index - block_start]);
+                    for ((destination, factor), weighted) in
+                        inner.iter_mut().zip(factors).zip(weighted)
+                    {
+                        *destination += factor.mul_unreduced(weighted);
                     }
-                    left
                 }
-            )
-        };
-        sums.map(E::reduce_product)
+                let second_weight = second[second_index];
+                for (destination, inner) in outer.iter_mut().zip(inner) {
+                    *destination += second_weight.mul_unreduced(E::reduce_product(inner));
+                }
+                outer
+            },
+            |mut left, right| {
+                for (left, right) in left.iter_mut().zip(right) {
+                    *left += right;
+                }
+                left
+            },
+        )
+        .map(E::reduce_product)
     } else {
-        let add_block = |mut outer: [E; N], second_index: usize| {
-            let block_start = second_index * first.len();
-            let block_end = explicit_pair_count.min(block_start + first.len());
-            let mut inner = [E::zero(); N];
-            for pair_index in block_start..block_end {
-                let (factors, weighted) = pair_terms(pair_index, first[pair_index - block_start]);
-                for ((destination, factor), weighted) in inner.iter_mut().zip(factors).zip(weighted)
-                {
-                    *destination += factor * weighted;
-                }
-            }
-            let second_weight = second[second_index];
-            for (destination, inner) in outer.iter_mut().zip(inner) {
-                *destination += second_weight * inner;
-            }
-            outer
-        };
-        if sequential {
-            (0..explicit_block_count).fold([E::zero(); N], add_block)
-        } else {
-            cfg_fold_reduce!(
-                0..explicit_block_count,
-                || [E::zero(); N],
-                add_block,
-                |mut left, right| {
-                    for (left, right) in left.iter_mut().zip(right) {
-                        *left += right;
+        par_fold_by_grain(
+            cfg_into_iter!(0..explicit_block_count),
+            first.len().saturating_mul(PAIR_WEIGHT),
+            || [E::zero(); N],
+            |mut outer, second_index| {
+                let block_start = second_index * first.len();
+                let block_end = explicit_pair_count.min(block_start + first.len());
+                let mut inner = [E::zero(); N];
+                for pair_index in block_start..block_end {
+                    let (factors, weighted) =
+                        pair_terms(pair_index, first[pair_index - block_start]);
+                    for ((destination, factor), weighted) in
+                        inner.iter_mut().zip(factors).zip(weighted)
+                    {
+                        *destination += factor * weighted;
                     }
-                    left
                 }
-            )
-        }
+                let second_weight = second[second_index];
+                for (destination, inner) in outer.iter_mut().zip(inner) {
+                    *destination += second_weight * inner;
+                }
+                outer
+            },
+            |mut left, right| {
+                for (left, right) in left.iter_mut().zip(right) {
+                    *left += right;
+                }
+                left
+            },
+        )
     }
 }
 
@@ -513,6 +515,8 @@ mod tests {
     }
 
     fn check_accumulation_around_sequential_threshold<E: Field + Ring + Unreduced>() {
+        const SPLIT_EQUALITY_SEQUENTIAL_PAIRS: usize =
+            2 * crate::opaque::sumcheck::MIN_PARALLEL_ROUND_PAIRS / PAIR_WEIGHT;
         // One pair per block, as in the late rounds, and blocks of sixteen.
         for first_len in [1, 16] {
             let second_len = 2 * SPLIT_EQUALITY_SEQUENTIAL_PAIRS / first_len;

@@ -93,7 +93,7 @@ impl CommitSourceDescriptor {
         self.num_vars
     }
 
-    /// Physical coefficient extent, including commitment padding.
+    /// Representable coefficient extent, including implicit zeros and commitment padding.
     pub(crate) const fn total_coefficient_len(&self) -> usize {
         self.total_coefficient_len
     }
@@ -129,6 +129,7 @@ pub struct SignedBlocks<'a> {
 pub(crate) enum SignedValues<'a> {
     I8(&'a [i8]),
     I16(&'a [i16]),
+    I32(&'a [i32]),
     DecodedI8(&'a dyn SignedBlockDecoder),
 }
 
@@ -227,6 +228,16 @@ impl<'a> SignedBlocks<'a> {
             SignedValues::I16(&values[..stored_len]),
             stored_len,
             live_len,
+            num_vars,
+        )
+    }
+
+    /// Borrow signed thirty-two-bit coefficients, zero-extended past their length.
+    pub fn i32(values: &'a [i32], num_vars: usize) -> Result<Self, AkitaError> {
+        Self::new(
+            SignedValues::I32(values),
+            values.len(),
+            checked_logical_len(num_vars)?,
             num_vars,
         )
     }
@@ -535,8 +546,16 @@ impl PolynomialTypeSelection {
 
 /// Borrowed source of canonical dense coefficients.
 pub(crate) trait DenseCoefficientSource<F: Field>: Send + Sync {
-    /// Physical coefficient buffer in canonical source order.
+    /// Stored coefficients in canonical source order, implicitly zero-extended
+    /// to the descriptor's full extent.
     fn coefficients(&self) -> &[F];
+
+    /// Coefficients past this prefix are identically zero. This only limits
+    /// traversal and must not exceed the stored coefficient extent.
+    /// The descriptor still authenticates the full logical domain.
+    fn nonzero_coefficient_len(&self) -> usize {
+        self.coefficients().len()
+    }
 }
 
 /// Borrowed dense source representation.

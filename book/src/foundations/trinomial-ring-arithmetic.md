@@ -54,15 +54,17 @@ product of all `D` slots.
 The plus shape requires a root of order `3h`. The minus shape requires a
 root of order `6h`. `TrinomialNttDomain::new` checks that the field's declared
 smooth subgroup contains the required root before it builds the transform.
-The initial supported shapes are:
+The round-trip and multiplication tests cover these examples.
 
 | Field profile | Plus degrees | Minus degrees |
 | --- | --- | --- |
 | `Prime64Offset23703` | 162 | 324, 648 |
-| `Prime128OffsetA7F7` | 162, 486 | 324, 648 |
+| `Prime128Offset6A23801F` | 160, 450 | 300, 600 |
 
 The generic implementation can accept another even degree when the same root
-condition holds.
+condition holds. For the degree-648 minus ring, `Prime64Offset23703` supplies
+the required root of order 1,944. `Prime128Offset6A23801F` lacks that root,
+so `TrinomialNttDomain::new` rejects this combination.
 
 `TrinomialNttDomain::forward`, `inverse`, and `multiply` allocate temporary
 scratch for convenience. Repeated operations should allocate one typed
@@ -98,8 +100,8 @@ scalar ring uses
 \]
 
 Thus scalar coefficient `a[t, j]` occupies target position `r * j + t`, with a
-minus sign when `j` is odd. The substitution is a ring map because `d / 2`
-is odd for the supported scalar degrees. `embed_scalar` uses the `t = 0`
+minus sign when `j` is odd. Higher-rank packing requires an odd `d / 2`
+so that the substitution is a ring map. `embed_scalar` uses the `t = 0`
 coordinate, and `unpack_scalar_components` inverts the same interleaving.
 
 Rank one is a separate boundary case: source and target are both plus rings,
@@ -152,13 +154,20 @@ relation polynomial and is applied by the relation equation, rather than
 being folded into setup addresses.
 
 `TrinomialRelationQuotientBuilder` constructs the coefficient witness for
-`sum A_j v_j - sum Y_t c_t = Phi_D Q`. It uses a length-`2D` smooth transform
-when the field supports it, or length `3D` otherwise, to retain the unreduced
-product. It accumulates both product sums before a single
-inverse transform, and rejects a nonzero remainder after monic division.
-The plan caches the response and challenge transforms once and reuses them,
-along with transform scratch, across all matrix rows. The quotient has
-exactly `D - 1` coefficients and must be committed before sampling `alpha`.
+`sum A_j v_j - sum Y_t c_t = Phi_D Q`. It computes a linear convolution
+by zero-padding each operand to the smallest divisor of
+`F::SMOOTH_SUBGROUP_ORDER` that is at least `2D - 1`. This leaves room for
+every coefficient of the unreduced product. If no such divisor exists,
+plan construction returns `AkitaError::InvalidSetup`.
+
+The builder can therefore compute a quotient for the degree-648 minus ring
+over `Prime128Offset6A23801F` without a full-split transform. It caches the
+response and challenge transforms across matrix rows. For each row, it
+subtracts the two product sums in the transform domain, runs one inverse
+transform, and divides the first `2D - 1` coefficients by the monic trinomial.
+`decompose` returns the remainder and quotient. `build` rejects a nonzero
+remainder. The prover must commit to the `D - 1` quotient coefficients before
+sampling `alpha`.
 The relation multiplies by `Phi_D(alpha)`; it never divides by that value.
 
 These APIs prepare the relation bridge. They do not yet add a binary opening
@@ -175,7 +184,13 @@ is in `crates/akita-cpu-backend/src/kernels/trinomial_relation.rs`.
 layout and setup-weight oracle tests; independent coefficient recomposition
 is checked in `crates/akita-cpu-backend/src/kernels/trinomial_relation/tests.rs`.
 
-**Benchmarks:** `crates/akita-algebra/benches/trinomial_ntt.rs` compares the
+**Benchmarks:** `crates/akita-algebra/benches/trinomial_limb.rs` measures
+degree-648 commitment columns over the admitted limb primes. It sweeps ranks
+1 through 4 for q24 and q25 and uses rank 2 for the other primes. It also
+times individual phases on q25. The benchmark excludes plan construction
+and matrix transforms and has no 128-bit comparator.
+
+`crates/akita-algebra/benches/trinomial_ntt.rs` compares the
 workspace-based transforms and multiplication against schoolbook
 multiplication. `crates/akita-algebra/benches/ntt_comparison.rs` compares
 conversion, prepared pointwise work, and a checked bounded matrix-vector

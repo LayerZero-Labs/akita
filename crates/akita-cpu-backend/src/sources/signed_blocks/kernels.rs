@@ -1,4 +1,4 @@
-use super::{Decoded, I16Slice, I8Slice, SignedBlockDigits, SignedStorage};
+use super::{Decoded, I16Slice, I32Slice, I8Slice, SignedBlockDigits, SignedStorage};
 use crate::arithmetic::coefficient_packing::{
     bit_coefficient_packing_partials, bit_coefficient_packing_partials_stride8,
     FusedPackingWeights, BIT_STRIDE,
@@ -53,6 +53,17 @@ macro_rules! with_source {
             SignedValues::I16(values) => {
                 let $source = SignedBlockDigits::<F, _, D>::new_with_live_len(
                     I16Slice(values),
+                    blocks.num_vars(),
+                    blocks.len(),
+                    blocks.live_len(),
+                    None,
+                    None,
+                )?;
+                $body
+            }
+            SignedValues::I32(values) => {
+                let $source = SignedBlockDigits::<F, _, D>::new_with_live_len(
+                    I32Slice(values),
                     blocks.num_vars(),
                     blocks.len(),
                     blocks.live_len(),
@@ -217,7 +228,7 @@ where
             let source = Decoded(decoder);
             Some(bit_partials::<F, E, _, D>(source, blocks, weights, negated))
         }
-        SignedValues::I16(_) => None,
+        SignedValues::I16(_) | SignedValues::I32(_) => None,
     }
 }
 
@@ -486,7 +497,7 @@ where
 mod tests {
     use super::*;
     use crate::commitment::SignedBlockDecoder;
-    use jolt_field::Prime128OffsetA7F7 as F;
+    use jolt_field::Prime128Offset6A23801F as F;
     use jolt_field::Ring;
 
     /// The windowed sparse batch equals folding the polynomials one by one

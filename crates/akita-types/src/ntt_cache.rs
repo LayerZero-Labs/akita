@@ -14,10 +14,11 @@ use akita_algebra::{
 use akita_error::AkitaError;
 #[allow(unused_imports)]
 use jolt_field::solinas::parallel::*;
-use jolt_field::{cfg_iter, CanonicalEncoding, Field, Prime128OffsetA7F7, PseudoMersenne};
+use jolt_field::{cfg_iter, CanonicalEncoding, Field, Prime128Offset6A23801F, PseudoMersenne};
 use std::marker::PhantomData;
 
 use akita_params::dispatch::compression_ring_dim_supported_for_tier;
+pub use akita_params::NttPrefixRequirement;
 use akita_params::{
     balanced_signed_digit_abs_bound, field_modulus, ntt_max_ring_d, ntt_min_ring_d,
     ntt_ring_degree_supported_for_field, protocol_dispatch_tier, ProtocolRingDispatchTierId,
@@ -61,61 +62,6 @@ pub enum NttTransformDomain {
     /// Both values participate in the cache identity because exact CRT sizing
     /// depends on the active matrix row width and coefficient bound.
     ExactNegacyclicI16 { width: usize, rhs_abs_bound: u64 },
-}
-
-/// Exact public-matrix prefix required at one ring dimension.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct NttPrefixRequirement {
-    /// Ring dimension used to interpret the flat public field stream.
-    pub ring_dimension: usize,
-    /// Number of ring elements in the required prefix.
-    pub num_ring_elements: usize,
-}
-
-impl NttPrefixRequirement {
-    /// Derive an exact prefix from the matrix rows and active row width passed
-    /// to a consuming kernel.
-    pub fn from_matrix_shape(
-        ring_dimension: usize,
-        num_rows: usize,
-        active_width: usize,
-    ) -> Result<Self, AkitaError> {
-        if ring_dimension == 0 {
-            return Err(AkitaError::InvalidSetup(
-                "NTT prefix ring dimension must be nonzero".into(),
-            ));
-        }
-        let num_ring_elements = num_rows
-            .checked_mul(active_width)
-            .filter(|count| *count > 0)
-            .ok_or_else(|| {
-                AkitaError::InvalidSetup("NTT prefix matrix shape overflows or is empty".into())
-            })?;
-        Ok(Self {
-            ring_dimension,
-            num_ring_elements,
-        })
-    }
-
-    /// Join overlapping public-matrix prefixes by maximum length.
-    pub fn join(self, other: Self) -> Result<Self, AkitaError> {
-        if self.ring_dimension != other.ring_dimension {
-            return Err(AkitaError::InvalidSetup(
-                "cannot join NTT prefixes at different ring dimensions".into(),
-            ));
-        }
-        Ok(Self {
-            ring_dimension: self.ring_dimension,
-            num_ring_elements: self.num_ring_elements.max(other.num_ring_elements),
-        })
-    }
-
-    /// Exact number of public field elements covered by this prefix.
-    pub fn num_field_elements(self) -> Result<usize, AkitaError> {
-        self.num_ring_elements
-            .checked_mul(self.ring_dimension)
-            .ok_or_else(|| AkitaError::InvalidSetup("NTT prefix field count overflow".into()))
-    }
 }
 
 /// Identifies one prepared NTT prefix at a concrete ring degree and domain.
@@ -215,6 +161,42 @@ pub fn select_compression_crt_ntt_params<F: Field + CanonicalEncoding, const D: 
     select_crt_ntt_params_for_modulus::<F, D>()
 }
 
+/// One protocol CRT+NTT profile, named as in [`ProtocolCrtNttParams`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CrtNttProfile {
+    /// Two 32-bit primes, for fields up to 32 bits.
+    Q32,
+    /// Three 32-bit primes, for fields up to 64 bits.
+    Q64,
+    /// Six 32-bit primes, for the supported 128-bit fields.
+    Q128,
+}
+
+/// Whether [`select_crt_ntt_params`] can return `profile` for field `F`.
+///
+/// The answer depends only on `F::MODULUS_BITS`, so it is a constant for each
+/// field. Kernel dispatch guards each profile arm with
+/// `if const { crt_profile_selectable::<F>(profile) }`, so rustc does not
+/// instantiate kernels for CRT widths that `F` can never select. The selector
+/// checks the same predicate, so a guarded arm never rejects a selected
+/// profile.
+#[must_use]
+pub const fn crt_profile_selectable<F: CanonicalEncoding>(profile: CrtNttProfile) -> bool {
+    match profile {
+        CrtNttProfile::Q32 => F::MODULUS_BITS <= 32,
+        CrtNttProfile::Q64 => F::MODULUS_BITS >= 32 && F::MODULUS_BITS <= 64,
+        CrtNttProfile::Q128 => F::MODULUS_BITS > 64,
+    }
+}
+
+/// Error for a CRT+NTT profile or prepared cache that field `F` cannot select.
+pub fn unselectable_crt_profile_error<F: CanonicalEncoding>() -> AkitaError {
+    AkitaError::InvalidSetup(format!(
+        "CRT+NTT profile does not match the {}-bit field",
+        F::MODULUS_BITS
+    ))
+}
+
 /// The CRT bases [`select_crt_ntt_params`] can return for field `F`.
 ///
 /// The field modulus alone fixes the base. Kernels that branch over a prepared
@@ -227,38 +209,41 @@ pub struct FieldCrtBases<F>(PhantomData<F>);
 
 impl<F: Field + CanonicalEncoding> FieldCrtBases<F> {
     /// Whether `F` can select the Q32 base.
-    pub const Q32: bool = F::MODULUS_BITS <= 32;
+    pub const Q32: bool = crt_profile_selectable::<F>(CrtNttProfile::Q32);
     /// Whether `F` can select the Q64 base.
-    pub const Q64: bool = F::MODULUS_BITS >= 32 && F::MODULUS_BITS <= 64;
+    pub const Q64: bool = crt_profile_selectable::<F>(CrtNttProfile::Q64);
     /// Whether `F` can select the Q128 base.
-    pub const Q128: bool = F::MODULUS_BITS > 64;
+    pub const Q128: bool = crt_profile_selectable::<F>(CrtNttProfile::Q128);
 
     /// The error for a base `F` cannot select, which only a cache or plan
     /// built for another field can carry.
     #[must_use]
     pub fn unselectable_base() -> AkitaError {
-        AkitaError::InvalidSetup("CRT base outside the bases this field can select".into())
+        unselectable_crt_profile_error::<F>()
     }
 }
 
 fn select_crt_ntt_params_for_modulus<F: Field + CanonicalEncoding, const D: usize>(
 ) -> Result<ProtocolCrtNttParams<D>, AkitaError> {
     let modulus = field_modulus::<F>()?;
-    let a7f7_q128_modulus = u128::MAX - (<Prime128OffsetA7F7 as PseudoMersenne>::OFFSET - 1);
+    let q128_6a23801f_modulus =
+        u128::MAX - (<Prime128Offset6A23801F as PseudoMersenne>::OFFSET - 1);
 
-    if FieldCrtBases::<F>::Q32 && modulus <= Q32_MODULUS as u128 {
+    if modulus <= Q32_MODULUS as u128 && crt_profile_selectable::<F>(CrtNttProfile::Q32) {
         if D >= 64 {
             validate_profile_crt_ring_degree(D, Q32_MAX_RING_D)?;
         }
         return Ok(ProtocolCrtNttParams::Q32(CrtNttParamSet::new(Q32_PRIMES)));
     }
-    if FieldCrtBases::<F>::Q64 && modulus <= Q64_MODULUS as u128 {
+    if modulus <= Q64_MODULUS as u128 && crt_profile_selectable::<F>(CrtNttProfile::Q64) {
         if D >= 64 {
             validate_profile_crt_ring_degree(D, Q64_MAX_RING_D)?;
         }
         return Ok(ProtocolCrtNttParams::Q64(CrtNttParamSet::new(Q64_PRIMES)));
     }
-    if FieldCrtBases::<F>::Q128 && (modulus == Q128_MODULUS || modulus == a7f7_q128_modulus) {
+    if (modulus == Q128_MODULUS || modulus == q128_6a23801f_modulus)
+        && crt_profile_selectable::<F>(CrtNttProfile::Q128)
+    {
         if D >= 64 {
             validate_profile_crt_ring_degree(D, Q128_MAX_RING_D)?;
         }
@@ -312,7 +297,7 @@ pub fn centered_quotient_requires_i16_tail(
         SisModulusProfileId::Q64Offset59 => {
             CrtCapacity::from_prime_moduli(Q64_PRIMES.map(|prime| prime.p as u128))
         }
-        SisModulusProfileId::Q128OffsetA7F7 | SisModulusProfileId::Q128Offset275 => {
+        SisModulusProfileId::Q128Offset6A23801F | SisModulusProfileId::Q128Offset275 => {
             CrtCapacity::from_prime_moduli(q128_primes().map(|prime| prime.p as u128))
         }
     };
@@ -377,16 +362,22 @@ pub fn centered_quotient_requires_i16_tail_for_field<
     rhs_abs_bound: u64,
 ) -> Result<bool, AkitaError> {
     match select_crt_ntt_params::<F, D>()? {
-        ProtocolCrtNttParams::Q32(params) if FieldCrtBases::<F>::Q32 => {
+        ProtocolCrtNttParams::Q32(params)
+            if const { crt_profile_selectable::<F>(CrtNttProfile::Q32) } =>
+        {
             required_profile_for_params::<F, _, Q32_NUM_PRIMES, D>(&params, 1, rhs_abs_bound)
         }
-        ProtocolCrtNttParams::Q64(params) if FieldCrtBases::<F>::Q64 => {
+        ProtocolCrtNttParams::Q64(params)
+            if const { crt_profile_selectable::<F>(CrtNttProfile::Q64) } =>
+        {
             required_profile_for_params::<F, _, Q64_NUM_PRIMES, D>(&params, 1, rhs_abs_bound)
         }
-        ProtocolCrtNttParams::Q128(params) if FieldCrtBases::<F>::Q128 => {
+        ProtocolCrtNttParams::Q128(params)
+            if const { crt_profile_selectable::<F>(CrtNttProfile::Q128) } =>
+        {
             required_profile_for_params::<F, _, Q128_NUM_PRIMES, D>(&params, 1, rhs_abs_bound)
         }
-        _ => return Err(FieldCrtBases::<F>::unselectable_base()),
+        _ => return Err(unselectable_crt_profile_error::<F>()),
     }
     .ok_or_else(|| exact_capacity_error::<D>(1, rhs_abs_bound))
 }
@@ -802,13 +793,15 @@ impl<const D: usize> PreparedNttCacheRepr<D> {
                 tail,
                 exact,
                 ..
-            } if FieldCrtBases::<F>::Q32 => {
+            } if const { crt_profile_selectable::<F>(CrtNttProfile::Q32) } => {
                 let neg = neg.as_deref().ok_or_else(|| {
                     AkitaError::InvalidSetup("negacyclic NTT domain not prepared".into())
                 })?;
                 mat_vec_i16_from_cache(neg, params, tail.as_ref(), *exact, log_basis, num_rows, rhs)
             }
-            Self::Q32Ifma52 { neg, tail } if FieldCrtBases::<F>::Q32 => {
+            Self::Q32Ifma52 { neg, tail }
+                if const { crt_profile_selectable::<F>(CrtNttProfile::Q32) } =>
+            {
                 let rhs_abs_bound = validate_i16_rhs(log_basis, rhs)?;
                 if !neg
                     .crt_capacity()
@@ -830,13 +823,13 @@ impl<const D: usize> PreparedNttCacheRepr<D> {
                 tail,
                 exact,
                 ..
-            } if FieldCrtBases::<F>::Q64 => {
+            } if const { crt_profile_selectable::<F>(CrtNttProfile::Q64) } => {
                 let neg = neg.as_deref().ok_or_else(|| {
                     AkitaError::InvalidSetup("negacyclic NTT domain not prepared".into())
                 })?;
                 mat_vec_i16_from_cache(neg, params, tail.as_ref(), *exact, log_basis, num_rows, rhs)
             }
-            Self::Q64Ifma52 { neg } if FieldCrtBases::<F>::Q64 => {
+            Self::Q64Ifma52 { neg } if const { crt_profile_selectable::<F>(CrtNttProfile::Q64) } => {
                 let rhs_abs_bound = validate_i16_rhs(log_basis, rhs)?;
                 if !neg
                     .crt_capacity()
@@ -854,13 +847,15 @@ impl<const D: usize> PreparedNttCacheRepr<D> {
                 tail,
                 exact,
                 ..
-            } if FieldCrtBases::<F>::Q128 => {
+            } if const { crt_profile_selectable::<F>(CrtNttProfile::Q128) } => {
                 let neg = neg.as_deref().ok_or_else(|| {
                     AkitaError::InvalidSetup("negacyclic NTT domain not prepared".into())
                 })?;
                 mat_vec_i16_from_cache(neg, params, tail.as_ref(), *exact, log_basis, num_rows, rhs)
             }
-            Self::Q128Ifma52 { neg, tail } if FieldCrtBases::<F>::Q128 => {
+            Self::Q128Ifma52 { neg, tail }
+                if const { crt_profile_selectable::<F>(CrtNttProfile::Q128) } =>
+            {
                 let rhs_abs_bound = validate_i16_rhs(log_basis, rhs)?;
                 if !neg
                     .crt_capacity()
@@ -881,7 +876,7 @@ impl<const D: usize> PreparedNttCacheRepr<D> {
                 }
             }
             Self::Limbs(neg) => neg.mat_vec_i16(log_basis, num_rows, rhs),
-            _ => Err(FieldCrtBases::<F>::unselectable_base()),
+            _ => Err(unselectable_crt_profile_error::<F>()),
         }
     }
 }
@@ -1241,10 +1236,22 @@ fn prepare_transform_ntt_cache<F: Field + CanonicalEncoding, const D: usize>(
         return Ok(PreparedNttCache(prepared));
     }
     let prepared = match selected {
-        ProtocolCrtNttParams::Q32(params) if FieldCrtBases::<F>::Q32 => prepare!(params, Q32),
-        ProtocolCrtNttParams::Q64(params) if FieldCrtBases::<F>::Q64 => prepare!(params, Q64),
-        ProtocolCrtNttParams::Q128(params) if FieldCrtBases::<F>::Q128 => prepare!(params, Q128),
-        _ => return Err(FieldCrtBases::<F>::unselectable_base()),
+        ProtocolCrtNttParams::Q32(params)
+            if const { crt_profile_selectable::<F>(CrtNttProfile::Q32) } =>
+        {
+            prepare!(params, Q32)
+        }
+        ProtocolCrtNttParams::Q64(params)
+            if const { crt_profile_selectable::<F>(CrtNttProfile::Q64) } =>
+        {
+            prepare!(params, Q64)
+        }
+        ProtocolCrtNttParams::Q128(params)
+            if const { crt_profile_selectable::<F>(CrtNttProfile::Q128) } =>
+        {
+            prepare!(params, Q128)
+        }
+        _ => return Err(unselectable_crt_profile_error::<F>()),
     };
     prepared.validate()?;
     Ok(PreparedNttCache(prepared))

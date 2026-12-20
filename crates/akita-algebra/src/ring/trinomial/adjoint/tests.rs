@@ -439,15 +439,9 @@ fn integer_rows_match_field_adjoint_sums_and_reject_unliftable_bounds() {
     assert!(adjoint
         .apply_integer_rows(&rho, &[vec![[1; 8]], vec![[1; 8]]], 4, canonical)
         .is_err());
-    // 2D - 1 exceeds the auxiliary smooth subgroup order.
-    const UNREPRESENTABLE: usize = 8_750;
-    assert!(TrinomialAdjoint::<UNREPRESENTABLE, MinusTrinomial>::new()
-        .unwrap()
-        .apply_integer_rows(
-            &[[Prime128Offset275::one(); UNREPRESENTABLE]],
-            &[vec![[1; UNREPRESENTABLE]]],
-            4,
-            canonical
-        )
-        .is_err());
+    // Test the first unsupported length without allocating a field-sized array.
+    use crate::fft::SmoothFftField;
+    let limit = jolt_field::Prime128Offset6A23801F::SMOOTH_SUBGROUP_ORDER;
+    assert_eq!(super::integer::transform_length(limit / 2).unwrap(), limit);
+    assert!(super::integer::transform_length(limit / 2 + 1).is_err());
 }

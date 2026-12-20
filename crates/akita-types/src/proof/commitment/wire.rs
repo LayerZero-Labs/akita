@@ -332,7 +332,28 @@ fn deserialize_profile<F: Field + CanonicalEncoding, R: Read>(
         ));
     }
 
+    let message_b_width = akita_params::CommitmentSliceGeometry::try_new(
+        outer_slice_count,
+        num_live_blocks,
+        group.num_polynomials(),
+        inner_commit_matrix.output_rank(),
+        num_digits_outer,
+        inner_commit_matrix.ring_dimension(),
+        outer_commit_matrix.ring_dimension(),
+    )
+    .map_err(|err| SerializationError::InvalidData(err.to_string()))?
+    .message_input_width();
+    let blinding_cols = outer_commit_matrix
+        .input_width()
+        .checked_sub(message_b_width)
+        .ok_or_else(|| {
+            SerializationError::InvalidData(
+                "committed-group B matrix width is smaller than message slice width".into(),
+            )
+        })?;
+
     let descriptor = GroupCommitPhaseParams {
+        blinding_cols,
         version,
         group,
 
@@ -659,6 +680,7 @@ mod tests {
         )
         .expect("audited B profile");
         GroupCommitPhaseParams {
+            blinding_cols: 0,
             version: GroupCommitPhaseParams::VERSION,
             group: PolynomialGroupLayout::new(GROUP_NUM_VARS, 1),
             blocks: akita_params::BlockGeometry::new(POSITIONS_PER_BLOCK, POSITIONS_PER_BLOCK, 1),

@@ -228,7 +228,7 @@ where
 {
     let opening_batch = OpeningClaimsLayout::new(NUM_VARIABLES, 2).unwrap();
     let level_params = CommittedGroupParams::params_only(
-        SisModulusProfileId::Q128OffsetA7F7,
+        SisModulusProfileId::Q128Offset6A23801F,
         D,
         3,
         2,
@@ -584,4 +584,13 @@ pub(crate) fn response_norm_trace_fixture<E: Field>(
         PreparedProverLinearTerms::from_evaluation_trace(&weights, coeff_count, E::one()).unwrap();
     assert!(!prepared.sources.is_empty());
     (prepared, dense)
+}
+
+#[test]
+fn prepared_linear_terms_reject_transposed_shape() {
+    // Equal products with different dimensions must not pass as the same shape.
+    let terms = PreparedProverLinearTerms::<F>::zero(32, 128);
+    assert!(terms.validate_shape(32, 128).is_ok());
+    assert!(terms.validate_shape(64, 64).is_err());
+    assert!(terms.validate_shape(128, 32).is_err());
 }

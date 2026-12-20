@@ -6,7 +6,7 @@ per-phase cycle counts (`deserialize_input`, `prepare_verifier`,
 execution and confirms Jolt accepts it.
 
 This directory is a **standalone Cargo sub-workspace** (it's excluded
-from the parent Akita workspace). It pins Rust `1.95` plus the
+from the parent Akita workspace). It pins Rust `1.99.1` plus the
 RISC-V targets and applies Jolt's `[patch.crates-io]` overrides for
 `arkworks-algebra`.
 
@@ -116,7 +116,7 @@ ZEROOS_GUEST_RUSTFLAGS=-Zunstable-options \
 ```
 
 On success the host reports `Akita-in-Jolt proof OK` with
-`accepted=true` and `guest_panic=false`.
+`is_valid=true` and `guest_panic=false`.
 
 The guest output is a status code: `0` means verification succeeded, `1`
 means input decoding failed, and `2` means the verifier rejected the proof.

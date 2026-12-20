@@ -19,11 +19,11 @@ mod bench {
     use akita_params::FlatMatrix;
     use akita_types::{prepare_ntt_cache, NttCacheMode, PreparedNttCache};
     use criterion::{BenchmarkId, Criterion};
-    use jolt_field::Prime128OffsetA7F7;
+    use jolt_field::Prime128Offset6A23801F;
     use jolt_metal::runtime::DeviceBuffer;
     use rayon::prelude::*;
 
-    type F = Prime128OffsetA7F7;
+    type F = Prime128Offset6A23801F;
 
     fn matrix<const D: usize>(cols: usize) -> Vec<CyclotomicRing<F, D>> {
         (0..cols)

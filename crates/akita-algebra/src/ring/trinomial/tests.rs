@@ -1,4 +1,4 @@
-use jolt_field::{Field, Prime128OffsetA7F7, Ring, Zero};
+use jolt_field::{Field, Prime128Offset6A23801F, Ring, Zero};
 
 use super::*;
 use crate::fft::{field_pow, primitive_nth_root, Prime64Offset23703};
@@ -140,22 +140,22 @@ fn p64_initial_tower_matches_schoolbook() {
 }
 
 #[test]
-fn p128_initial_tower_matches_schoolbook() {
-    assert_roundtrip_and_product::<Prime128OffsetA7F7, 162, PlusTrinomial>();
-    assert_roundtrip_and_product::<Prime128OffsetA7F7, 324, MinusTrinomial>();
-    assert_roundtrip_and_product::<Prime128OffsetA7F7, 648, MinusTrinomial>();
+fn p128_split_domains_match_schoolbook() {
+    assert_roundtrip_and_product::<Prime128Offset6A23801F, 160, PlusTrinomial>();
+    assert_roundtrip_and_product::<Prime128Offset6A23801F, 300, MinusTrinomial>();
+    assert_roundtrip_and_product::<Prime128Offset6A23801F, 600, MinusTrinomial>();
 }
 
 #[test]
-fn p128_degree_486_scalar_profile_is_generic() {
-    assert_roundtrip_and_product::<Prime128OffsetA7F7, 486, PlusTrinomial>();
+fn p128_degree_450_scalar_profile_is_generic() {
+    assert_roundtrip_and_product::<Prime128Offset6A23801F, 450, PlusTrinomial>();
 }
 
 #[test]
 fn prepared_i8_transforms_match_field_conversion_at_small_and_full_ranges() {
     assert_i8_lut_matches_field_transform::<Prime64Offset23703, 162, PlusTrinomial>(4);
     assert_i8_lut_matches_field_transform::<Prime64Offset23703, 648, MinusTrinomial>(8);
-    assert_i8_lut_matches_field_transform::<Prime128OffsetA7F7, 324, MinusTrinomial>(7);
+    assert_i8_lut_matches_field_transform::<Prime128Offset6A23801F, 300, MinusTrinomial>(7);
 }
 
 #[test]
@@ -190,7 +190,23 @@ fn prepared_i8_transform_rejects_invalid_basis_and_digits_before_output_mutation
 #[test]
 fn packed_pointwise_accumulation_matches_fused_scalar_kernel() {
     assert_packed_accumulation_matches_scalar::<Prime64Offset23703, 162, PlusTrinomial>();
-    assert_packed_accumulation_matches_scalar::<Prime128OffsetA7F7, 162, PlusTrinomial>();
+    assert_packed_accumulation_matches_scalar::<Prime128Offset6A23801F, 160, PlusTrinomial>();
+}
+
+#[test]
+fn p128_rejects_unsplit_binary_profiles() {
+    // The 128-bit field lacks the roots for these full-split transforms.
+    // The quotient builder uses a padded linear convolution instead.
+    fn check<const D: usize, M: TrinomialModulus>() {
+        assert!(matches!(
+            TrinomialNttDomain::<Prime128Offset6A23801F, D, M>::new(),
+            Err(TrinomialError::UnsupportedRootOrder { .. })
+        ));
+    }
+    check::<162, PlusTrinomial>();
+    check::<324, MinusTrinomial>();
+    check::<648, MinusTrinomial>();
+    check::<486, PlusTrinomial>();
 }
 
 #[test]

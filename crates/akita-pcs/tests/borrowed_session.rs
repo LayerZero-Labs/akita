@@ -1,12 +1,11 @@
 //! Multi-group PCS composition without constructing a nested transcript.
-mod common;
 
+use crate::common::*;
 use akita_cpu_backend::{CpuBackend, GroupContext};
 use akita_transcript::{
     new_prover_channel, new_verifier_channel, ProverTranscript, VerifierChannel,
 };
 use akita_verifier::SetupPolicy;
-use common::*;
 use jolt_transcript::BytesMsg;
 
 #[test]

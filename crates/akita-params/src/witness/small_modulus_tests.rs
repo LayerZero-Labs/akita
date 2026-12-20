@@ -227,7 +227,25 @@ fn compressed_layout_places_integer_quotients_before_every_compression_span() {
         .filter(|range| range.end <= first_f)
         .map(|range| range.len())
         .sum();
-    assert_eq!(layout.chunk_shape().expect("shape").tail_prefix_len, prefix);
+    let block = geometry
+        .rhs_layout()
+        .relation_coefficient_block_len()
+        .unwrap();
+    let mut expected = WitnessTailShape::from_len(prefix);
+    expected.push_align(block).unwrap();
+    for layer in layout.compression_layers() {
+        let f = &layer.f_spans()[0].1;
+        let alignment = f
+            .map()
+            .ring_dimension()
+            .max(layer.h_span().map().ring_dimension());
+        let end = layout.r_rows()[layer.h_quotient_row().unwrap()].range().end;
+        expected
+            .push_step(alignment, end - f.range().start)
+            .unwrap();
+    }
+    expected.push_align(block).unwrap();
+    assert_eq!(layout.chunk_shape().expect("shape").tail, expected);
     layout
         .validate_internal_ranges()
         .expect("exact live partition");
@@ -440,7 +458,7 @@ fn pin_fixtures() -> Vec<PinFixture> {
         params.payload_mode = CommitmentPayloadMode::Raw;
         let plan = RelationQuotientPlan::for_field_bits(
             &params,
-            SisModulusProfileId::Q128OffsetA7F7.field_bits(),
+            SisModulusProfileId::Q128Offset6A23801F.field_bits(),
         )
         .expect("plan");
         fixtures.push(PinFixture {
@@ -464,43 +482,41 @@ struct RecordedPin {
     layout_fnv: u64,
 }
 
-/// Pins recorded at the revision before the small-modulus types existed.
-///
-/// Empty until recorded; see the module comment. The pin test fails while a
-/// fixture is missing here.
+/// Layouts retain the original field-only geometry. The descriptors also
+/// bind the table digest, which changed with the 128-bit field migration.
 const RECORDED_PINS: &[RecordedPin] = &[
     RecordedPin {
         name: "q32-one-group-two-chunks-compressed",
         descriptor_len: 254,
-        descriptor_fnv: 17580494860326141087,
+        descriptor_fnv: 2379509991021211563,
         layout_len: 560,
         layout_fnv: 8884918177238567942,
     },
     RecordedPin {
         name: "q64-one-group-raw",
         descriptor_len: 254,
-        descriptor_fnv: 381629656567701775,
+        descriptor_fnv: 5102544903385666547,
         layout_len: 360,
         layout_fnv: 12908372897766746024,
     },
     RecordedPin {
         name: "q64-one-group-compressed",
         descriptor_len: 254,
-        descriptor_fnv: 381629656567701775,
+        descriptor_fnv: 5102544903385666547,
         layout_len: 600,
         layout_fnv: 9414460666737666934,
     },
     RecordedPin {
         name: "q128-two-groups-raw",
         descriptor_len: 508,
-        descriptor_fnv: 7227940642820726675,
+        descriptor_fnv: 1611815379555119411,
         layout_len: 584,
         layout_fnv: 9242342336560881571,
     },
     RecordedPin {
         name: "q128-three-groups-raw",
         descriptor_len: 762,
-        descriptor_fnv: 12541414697414212380,
+        descriptor_fnv: 14973304524343359252,
         layout_len: 808,
         layout_fnv: 9812108674364621870,
     },

@@ -1,18 +1,12 @@
-//! One-thread arithmetic-only commitment columns; plans and matrix transforms are untimed.
-//! The rank sweep runs on q24 and q25, with the phase breakdown on q25.
-//! Other admitted primes run at one rank, to compare primes. The 128-bit baseline is rank 1 and
-//! does no final lift, so its ratio to a limb row compares two commitment profiles rather
-//! than equal work.
+//! Single-threaded degree-648 limb arithmetic, excluding plan and matrix preparation.
+//! q24 and q25 run at ranks 1 through 4. Other admitted primes run at rank 2.
+//! The phase benchmarks use q25 and include a two-row, four-column tile.
 
 use std::hint::black_box;
 use std::time::Duration;
 
-use akita_algebra::{
-    Field, MinusTrinomial, TrinomialLimbAccumulator, TrinomialLimbDomain, TrinomialLimbSlots,
-    TrinomialNttDomain, TrinomialRing,
-};
+use akita_algebra::{TrinomialLimbAccumulator, TrinomialLimbDomain, TrinomialLimbSlots};
 use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};
-use jolt_field::Prime128OffsetA7F7;
 use rand::{rngs::StdRng, Rng, RngCore, SeedableRng};
 
 const D: usize = 648;
@@ -29,8 +23,6 @@ const COMPARISON_ROWS: usize = 2;
 const SEED: u64 = 0x215_197;
 
 type Bits = [u64; WORDS];
-type BaselineDomain = TrinomialNttDomain<Prime128OffsetA7F7, D, MinusTrinomial>;
-type BaselineRing = TrinomialRing<Prime128OffsetA7F7, D, MinusTrinomial>;
 
 struct LimbColumn {
     domain: TrinomialLimbDomain,
@@ -117,7 +109,17 @@ impl LimbColumn {
     }
 }
 
-fn limb_benchmarks(criterion: &mut Criterion, source: &[Bits]) {
+fn benchmarks(criterion: &mut Criterion) {
+    let mut rng = StdRng::seed_from_u64(SEED);
+    let source = (0..M)
+        .map(|_| {
+            let mut bits = std::array::from_fn::<_, WORDS, _>(|_| rng.next_u64());
+            bits[WORDS - 1] &= (1u64 << (D % 64)) - 1;
+            bits
+        })
+        .collect::<Vec<_>>();
+    eprintln!("trinomial_limb: one thread, m={M}, D={D}, bits per full column={BITS}, seed={SEED}");
+
     let mut rng = StdRng::seed_from_u64(SEED + 3);
     let mut sweep_column = None;
     let mut group = criterion.benchmark_group("trinomial_limb/commit_column");
@@ -131,13 +133,13 @@ fn limb_benchmarks(criterion: &mut Criterion, source: &[Bits]) {
         } else {
             COMPARISON_ROWS..=COMPARISON_ROWS
         };
-        let mut column = LimbColumn::prepare(prime, source, *ranks.end(), &mut rng);
+        let mut column = LimbColumn::prepare(prime, &source, *ranks.end(), &mut rng);
         for rows in ranks {
             let parameter = format!("p={}/rank={rows}/width={M}", column.domain.prime());
             group.bench_with_input(
                 BenchmarkId::new("signed_commit_column", parameter),
                 &rows,
-                |b, &rows| b.iter(|| column.commit(black_box(source), rows)),
+                |b, &rows| b.iter(|| column.commit(black_box(&source), rows)),
             );
         }
         if prime == SWEEP_PRIME {
@@ -148,7 +150,7 @@ fn limb_benchmarks(criterion: &mut Criterion, source: &[Bits]) {
 
     let mut column = sweep_column.expect("the sweep prime is admitted");
     let mut group = criterion.benchmark_group(format!(
-        "trinomial_limb/phases/p={}/rank=1/width={M}",
+        "trinomial_limb/phases/p={}/width={M}",
         column.domain.prime()
     ));
     group.sample_size(20);
@@ -157,7 +159,7 @@ fn limb_benchmarks(criterion: &mut Criterion, source: &[Bits]) {
     group.throughput(Throughput::Elements(BITS));
     group.bench_function("signed_bit_transform_4096_elements", |b| {
         b.iter(|| {
-            for (bits, slots) in black_box(source).iter().zip(&mut column.transformed) {
+            for (bits, slots) in black_box(&source).iter().zip(&mut column.transformed) {
                 column
                     .domain
                     .forward_interleaved_bits(bits, slots)
@@ -241,7 +243,7 @@ fn limb_benchmarks(criterion: &mut Criterion, source: &[Bits]) {
     let mut tile_outputs = vec![column.domain.zero_slots(); 8];
     group.throughput(Throughput::Elements((8 * M * D) as u64));
     group.bench_function(
-        "two_row_four_column_batch_8_4096_products_and_finish",
+        "two_row_four_column_batch_8_4096_products_per_output_and_finish",
         |b| {
             b.iter(|| {
                 for start in (0..M).step_by(8) {
@@ -289,71 +291,6 @@ fn limb_benchmarks(criterion: &mut Criterion, source: &[Bits]) {
         });
     });
     group.finish();
-}
-
-fn baseline_benchmark(criterion: &mut Criterion, source: &[Bits]) {
-    let mut rng = StdRng::seed_from_u64(SEED + 2);
-    let domain = BaselineDomain::new().expect("fully splitting baseline field");
-    let lut = domain
-        .prepare_i8_lut(2)
-        .expect("table admits signed binary coefficients");
-    let mut workspace = domain.workspace();
-    let matrix = (0..M)
-        .map(|_| {
-            let coefficients = std::array::from_fn(|_| Prime128OffsetA7F7::random(&mut rng));
-            let ring =
-                BaselineRing::from_coefficients(coefficients).expect("valid benchmark ring degree");
-            domain.forward_with_workspace(&ring, &mut workspace)
-        })
-        .collect::<Vec<_>>();
-    let zero = domain.zero_ntt();
-    let mut transformed = zero.clone();
-    let mut accumulator = zero.clone();
-    let mut group = criterion.benchmark_group("trinomial_limb/commit_column");
-    group.sample_size(20);
-    group.warm_up_time(Duration::from_secs(1));
-    group.measurement_time(Duration::from_secs(2));
-    group.throughput(Throughput::Elements(BITS));
-    group.bench_function("p128_signed_commit_column_no_lift/rank=1/width=4096", |b| {
-        b.iter(|| {
-            accumulator.clone_from(&zero);
-            for (entry, bits) in black_box(&matrix).iter().zip(black_box(source)) {
-                let input = std::array::from_fn::<_, D, _>(|i| {
-                    let bit = ((bits[i / 64] >> (i % 64)) & 1) as i8;
-                    if (i / 4) % 2 == 0 {
-                        bit
-                    } else {
-                        -bit
-                    }
-                });
-                domain
-                    .forward_i8_with_lut_into_workspace(
-                        &input,
-                        &lut,
-                        &mut transformed,
-                        &mut workspace,
-                    )
-                    .expect("benchmark bits lie in lookup table range");
-                accumulator.add_assign_pointwise_mul_packed(entry, &transformed);
-            }
-            black_box(domain.inverse_with_workspace(&accumulator, &mut workspace));
-        });
-    });
-    group.finish();
-}
-
-fn benchmarks(criterion: &mut Criterion) {
-    let mut rng = StdRng::seed_from_u64(SEED);
-    let source = (0..M)
-        .map(|_| {
-            let mut bits = std::array::from_fn::<_, WORDS, _>(|_| rng.next_u64());
-            bits[WORDS - 1] &= (1u64 << (D % 64)) - 1;
-            bits
-        })
-        .collect::<Vec<_>>();
-    eprintln!("trinomial_limb: one thread, m={M}, D={D}, committed bits={BITS}, seed={SEED}");
-    limb_benchmarks(criterion, &source);
-    baseline_benchmark(criterion, &source);
 }
 
 criterion_group!(trinomial_limb, benchmarks);

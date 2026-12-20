@@ -5,7 +5,7 @@ mod compiler;
 mod lifted_sinks;
 mod schedule;
 mod sinks;
-use lifted_sinks::{scatter_et, scatter_z, split_disjoint_mut};
+use lifted_sinks::{scatter_et, scatter_randomness, scatter_z, split_disjoint_mut};
 #[path = "relation_weights/reduced_dense.rs"]
 mod reduced_dense;
 #[path = "relation_weights/setup_columns.rs"]
@@ -393,6 +393,29 @@ where
             d_setup_accs.as_ref(),
             b_setup_accs.as_ref(),
         )?;
+        let slice_geometry = &group_plan.witness.slice_geometry;
+        let blinding_cols = slice_geometry.blinding_cols();
+        if blinding_cols != 0 {
+            let b_setup = b_setup_accs.as_ref().ok_or_else(|| {
+                AkitaError::UnsupportedSchedule(
+                    "hiding randomness needs direct setup contributions".into(),
+                )
+            })?;
+            let message_width = slice_geometry.message_input_width();
+            scatter_randomness(
+                weights.lanes_mut(),
+                compilation.witness_layout.randomness().outer(group_index),
+                group_d_b,
+                relation_coefficient_block_len,
+                &lane_alpha_powers,
+                (0..slice_geometry.total_blinding_cols()?).map(|column| {
+                    b_setup.get_scalar(
+                        column / blinding_cols,
+                        message_width + column % blinding_cols,
+                    )
+                }),
+            )?;
+        }
         // These setup-column accumulators can be large and are not used by
         // the z-hat phase below. Release them at the named phase boundary.
         drop(challenge_lanes);
@@ -441,6 +464,35 @@ where
             &opening_evaluations,
             &lane_alpha_powers,
             a_setup.as_ref(),
+        )?;
+    }
+    let eval_blinding_cols = &compilation.plan.eval_blinding_cols;
+    if !eval_blinding_cols.is_empty() {
+        let setup = compilation.setup_sources.as_ref().ok_or_else(|| {
+            AkitaError::UnsupportedSchedule(
+                "hiding randomness needs direct setup contributions".into(),
+            )
+        })?;
+        let d_setup = contract_setup_columns(
+            &setup.d,
+            eval_blinding_cols.clone(),
+            &compilation.plan.d_row_weights,
+            1,
+            1,
+            |coefficients| {
+                Ok(vec![MulBaseUnreduced::dot_base(
+                    &alpha_pows_d,
+                    coefficients,
+                )])
+            },
+        )?;
+        scatter_randomness(
+            weights.lanes_mut(),
+            compilation.witness_layout.randomness().opening(),
+            d_d,
+            relation_coefficient_block_len,
+            &lane_alpha_powers,
+            (0..eval_blinding_cols.len()).map(|column| d_setup.get_scalar(0, column)),
         )?;
     }
     let r_gadget: Vec<E> = gadget_row_scalars::<F>(levels, lp.open().digits.log_basis)

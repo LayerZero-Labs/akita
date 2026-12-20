@@ -82,10 +82,12 @@ impl RelationRhsLayout {
                     n_a,
                     physical_b_rows: physical_b_rows_per_group,
                     outer_slice_count,
+                    blinding_cols: 0,
                     group_index,
                     integer_quotient: None,
                 })
                 .collect(),
+            eval_blinding_cols: 0,
             compression: None,
         };
         layout.validate()?;
@@ -313,6 +315,7 @@ fn build_relation_rhs_layout(
                     n_a: lp.inner().matrix.output_rank(),
                     physical_b_rows: lp.outer().matrix.output_rank(),
                     outer_slice_count: lp.outer_slice_count(),
+                    blinding_cols: final_group.profile.blinding_cols,
                     integer_quotient: group_integer_quotient(
                         lp,
                         &final_group,
@@ -336,6 +339,7 @@ fn build_relation_rhs_layout(
             d_ring_dimension: role_dims.d_d(),
             n_d,
             groups,
+            eval_blinding_cols: lp.eval_blinding_cols,
             compression,
         };
         layout.validate()?;
@@ -367,6 +371,7 @@ fn build_relation_rhs_layout(
             opening_batch,
             final_group_index,
         )?,
+        blinding_cols: lp.own_group().profile.blinding_cols,
     });
     group_indices.push(final_group_index);
     if opening_plan.is_some() {
@@ -388,6 +393,7 @@ fn build_relation_rhs_layout(
             physical_b_rows: group.profile.outer.matrix.output_rank(),
             outer_slice_count: group.profile.outer_slice_count,
             integer_quotient: group_integer_quotient(lp, group, opening_batch, group_index)?,
+            blinding_cols: group.profile.blinding_cols,
         });
         group_indices.push(group_index);
         if opening_plan.is_some() {
@@ -398,6 +404,7 @@ fn build_relation_rhs_layout(
         d_ring_dimension: final_role_dims.d_d(),
         n_d,
         groups,
+        eval_blinding_cols: lp.eval_blinding_cols,
         compression: opening_plan.map(|opening_plan| RelationCompressionLayout {
             group_indices,
             group_plans,

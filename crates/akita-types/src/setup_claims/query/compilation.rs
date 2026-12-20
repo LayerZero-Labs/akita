@@ -50,7 +50,8 @@ impl<E: Field> SetupQuery<E> {
                         group.role_dims().d_d(),
                         plan.d_rows() != 0
                             && plan.d_physical_cols() != 0
-                            && !group.d_tensors().is_empty(),
+                            && (!group.d_tensors().is_empty()
+                                || !group.d_randomness_tensors().is_empty()),
                     ),
                     (
                         group.role_dims().d_b(),
@@ -158,7 +159,7 @@ impl<E: Field> SetupQuery<E> {
 mod tests {
     use super::*;
     use crate::{AkitaExpandedSetup, AkitaSetupDescriptor};
-    use jolt_field::{Prime128OffsetA7F7 as F, Ring};
+    use jolt_field::{Prime128Offset6A23801F as F, Ring};
 
     #[test]
     fn compilation_budget_rejects_large_index_tables_before_allocation() {

@@ -79,8 +79,14 @@ jobs:
         run: cargo clippy -p akita-pcs --all-targets --release --no-default-features --features parallel,response-model-diagnostics,transcript-keccak -- -D warnings
       - name: Clippy (dev protocol)
         run: cargo clippy --all --all-targets --release --no-default-features --features parallel,disk-persistence,transcript-keccak,dev-protocol -- -D warnings
+      - name: Rust version declarations
+        run: |
+          scripts/test-check-rust-version.sh
+          scripts/check-rust-version.sh
       - name: Crate dependency hygiene
         run: |
+          scripts/check-crate-deps.sh akita-error
+          scripts/check-crate-deps.sh akita-types
           scripts/check-crate-deps.sh akita-verifier
           scripts/check-crate-deps.sh akita-prover
           scripts/check-crate-deps.sh akita-cpu-backend
@@ -237,19 +243,6 @@ jobs:
           cargo run --release -p akita-planner \
             --features catalog-security \
             --example catalog_security -- --check
-      - name: Dense multi-chunk PCS e2e
-        run: |
-          cargo test --release -p akita-pcs --test akita_fp128_e2e --no-default-features --features parallel,transcript-keccak -- --exact fp128_dense_mc
-      - name: One-hot multi-chunk catalog wiring
-        run: |
-          cargo test --release -p akita-pcs --test akita_fp128_e2e --no-default-features --features parallel,transcript-keccak -- --exact fp128_onehot_mc_catalog_resolves
-      - name: Bounded dense source PCS e2e
-        run: |
-          cargo test --release -p akita-pcs --test akita_fp128_e2e --no-default-features --features parallel,transcript-keccak -- heterogeneous::bounded_
-          cargo test --release -p akita-config --test bounded_dense_source
-      - name: Combined-family setup at exact capacities
-        run: |
-          cargo test --release -p akita-pcs --test akita_fp128_e2e --no-default-features --features parallel,transcript-keccak -- --exact heterogeneous::combined_family_setup_matches_per_family_proofs
 
   # The dev protocol has its own schedule set, so its drift check runs apart
   # from the default one. Its tests run in `test-dev-protocol`.
@@ -292,8 +285,6 @@ jobs:
   test-transcript-backends:
     name: Transcript semantics (${{ matrix.backend }})
     runs-on: ubuntu-latest
-    # Cold release builds span several logging-transcript test binaries and
-    # can exceed 40 minutes before the final protocol suites finish compiling.
     timeout-minutes: 60
     strategy:
       matrix:
@@ -304,15 +295,20 @@ jobs:
         with:
           cache-save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Run semantic transcript suites
-        run: >-
-          cargo test --release -p akita-pcs
-          --test transcript_hardening
-          --test transcript_hardening_proptest
-          --test embedded_transcript
-          --no-default-features
-          --features parallel,logging-transcript,${{ matrix.backend }}
-          --
-          --test-threads=1
+        run: |
+          for suite in transcript_hardening transcript_hardening_proptest embedded_transcript; do
+            cargo test --release -p akita-pcs --test integration \
+              --no-default-features \
+              --features parallel,logging-transcript,${{ matrix.backend }} \
+              -- "${suite}::" --test-threads=1
+          done
+      - name: Run host challenge capture modes
+        if: matrix.backend == 'transcript-keccak'
+        run: |
+          env -u AKITA_CAPTURE_CHALLENGES cargo test --release -p akita-challenges --lib \
+            --no-default-features --features parallel,experiment-capture,transcript-keccak
+          AKITA_CAPTURE_CHALLENGES=1 cargo test --release -p akita-challenges --lib \
+            --no-default-features --features parallel,experiment-capture,transcript-keccak
       - name: Run Spongefish stream and mutation suites
         run: |
           cargo test --release -p akita-transcript \
@@ -328,14 +324,13 @@ jobs:
             --features parallel,logging-transcript,${{ matrix.backend }} \
             selective_l2_proof_rejects_transcript_mutations --lib
       - name: Run protocol suites with proof channel tracing
-        run: >-
-          cargo test --release -p akita-pcs
-          --test protocol_soundness
-          --test fold_linf
-          --no-default-features
-          --features parallel,logging-transcript,${{ matrix.backend }}
-          --
-          --test-threads=1
+        run: |
+          for suite in protocol_soundness fold_linf; do
+            cargo test --release -p akita-pcs --test integration \
+              --no-default-features \
+              --features parallel,logging-transcript,${{ matrix.backend }} \
+              -- "${suite}::" --test-threads=1
+          done
       - name: Audit the grinding plan across akita-types shapes
         run: >-
           cargo test --release -p akita-types
@@ -388,13 +383,22 @@ jobs:
       - uses: actions-rust-lang/setup-rust-toolchain@ecabd13d1c56bd1345c230e542e9144811ad706f # v2.0.0
         with:
           cache-save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Audit proof roundtrips
+      - name: Audit proof roundtrips and root row batching
         run: >-
-          cargo test --release -p akita-pcs --test proof_stream_smoke
+          cargo test --release -p akita-pcs --test integration
           --no-default-features
-          --features parallel,${{ matrix.backend }}
+          --features parallel,root-row-powers,${{ matrix.backend }}
           --
+          proof_stream_smoke:: root_row_powers::
           --test-threads=1
+      - name: Combined-family setup at exact capacities (no disk-persistence)
+        if: matrix.backend == 'transcript-keccak'
+        run: >-
+          cargo test --release -p akita-pcs --test integration
+          --no-default-features
+          --features parallel,root-row-powers,transcript-keccak
+          --
+          --exact akita_fp128_e2e::heterogeneous::combined_family_setup_matches_per_family_proofs
 
   test-binary-setup:
     name: Binary setup and q24 certificate

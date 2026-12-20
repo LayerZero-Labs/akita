@@ -249,7 +249,7 @@ fn setup_prefix_slot_identity_excludes_consuming_opening_plan() {
 #[test]
 fn verifier_active_setup_field_len_excludes_small_modulus_inner_matrix_and_preserves_shared_len() {
     let mut lp = CommittedGroupParams::params_only(
-        SisModulusProfileId::Q128OffsetA7F7,
+        SisModulusProfileId::Q128Offset6A23801F,
         64,
         8,
         4,

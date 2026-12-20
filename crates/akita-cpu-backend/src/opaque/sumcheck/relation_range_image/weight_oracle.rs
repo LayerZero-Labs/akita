@@ -6,7 +6,7 @@ use akita_error::AkitaError;
 use jolt_field::Field;
 
 /// Complete padded relation weights for a quotient-free Stage-2 instance.
-pub(crate) struct DenseRelationWeights<E: Field> {
+pub struct DenseRelationWeights<E: Field> {
     evaluations: Vec<E>,
     /// Empty allocation that the next pooled fold of `evaluations` writes
     /// into.
@@ -15,7 +15,7 @@ pub(crate) struct DenseRelationWeights<E: Field> {
 }
 
 impl<E: Field> DenseRelationWeights<E> {
-    pub(crate) fn new(evaluations: Vec<E>, live_len: usize) -> Result<Self, AkitaError> {
+    pub fn new(evaluations: Vec<E>, live_len: usize) -> Result<Self, AkitaError> {
         if evaluations.is_empty()
             || !evaluations.len().is_power_of_two()
             || live_len == 0
@@ -72,7 +72,7 @@ impl<E: Field> DenseRelationWeights<E> {
 /// and binds the lowest live variable after it. At the lane transition the
 /// oracle hands over its folded dense table. Every value must equal the
 /// corresponding entry of the dense table folded by the same challenges.
-pub(crate) trait StructuredRelationWeights<E: Field>: Send + Sync {
+pub trait StructuredRelationWeights<E: Field>: Send + Sync {
     /// Length of the current, partially bound table.
     fn len(&self) -> usize;
     /// Weights at the even address `left` and its neighbour.
@@ -84,7 +84,7 @@ pub(crate) trait StructuredRelationWeights<E: Field>: Send + Sync {
 }
 
 /// Canonical primary relation-weight state owned and folded by Stage 2.
-pub(crate) enum RelationWeightOracle<E: Field> {
+pub enum RelationWeightOracle<E: Field> {
     QuotientFactored(RelationWeightFactorization<E>),
     ReducedDense(DenseRelationWeights<E>),
     #[cfg_attr(not(any(test, feature = "binary")), allow(dead_code))]

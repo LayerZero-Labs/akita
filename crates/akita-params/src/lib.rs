@@ -19,6 +19,8 @@ pub mod proof_size;
 mod ring_relation_mode;
 pub mod schedule;
 pub mod schedule_selection;
+mod setup_mode;
+pub use setup_mode::SetupMode;
 pub mod signed_digit;
 pub mod sis;
 pub mod tail_golomb_rice_low_bits;
@@ -27,6 +29,7 @@ mod transcript_grinding;
 mod transcript_grinding_plan;
 pub mod wire_limits;
 pub mod witness;
+pub mod zk;
 pub use commitment_slicing::{CommitmentSliceCount, CommitmentSliceGeometry};
 pub use compression::{
     compression_ring_dimensions, CommitmentPayloadGeometry, CommitmentPayloadMode,
@@ -61,11 +64,11 @@ pub use layout::{
     BlockGeometry, CommitmentRingDims, CommitmentSetupMatrixShape, CommittedGroupParams,
     CompressionRelationAddressGeometry, DigitRangePlan, FlatBooleanDomain, FlatMatrix,
     GadgetDigits, GroupOpenPhaseParams, GroupOpeningPlan, InnerRoleParams, IntegerQuotientBounds,
-    IntegerQuotientRows, OpenRoleParams, OpeningClaimsLayout, OpeningMethod, OuterRoleParams,
-    PolynomialGroupLayout, PrecommittedGroupAdmissionPolicy, RelationAddressGeometry,
-    RelationGroupRows, RelationPolynomial, RelationPolynomialKind, RelationRhsLayout,
-    RelationRowFamily, RelationRowGeometry, RelationWitnessGeometry, RingMatrixView,
-    RingOpeningPoint, RingRole, RoleParams, SetupMatrixCapacity, SetupPrefixSlotId,
+    IntegerQuotientRows, NttPrefixRequirement, OpenRoleParams, OpeningClaimsLayout, OpeningMethod,
+    OuterRoleParams, PolynomialGroupLayout, PrecommittedGroupAdmissionPolicy,
+    RelationAddressGeometry, RelationGroupRows, RelationPolynomial, RelationPolynomialKind,
+    RelationRhsLayout, RelationRowFamily, RelationRowGeometry, RelationWitnessGeometry,
+    RingMatrixView, RingOpeningPoint, RingRole, RoleParams, SetupMatrixCapacity, SetupPrefixSlotId,
     SetupProjectionGeometry, Stage1StageShape, SubringCoefficientPackingGeometry,
     TailSegmentGroupLayout, TailSegmentLayout, TerminalResponseShape, DEV_PROTOCOL,
     EXTENSION_OPENING_REDUCTION_DEGREE, MAX_FOLD_LEVELS, MIN_A_ROLE_FOLD_CHALLENGE_RING_D,
@@ -102,12 +105,12 @@ pub use tail_golomb_rice_low_bits::{rice_low_bits_for_cap, wire_rice_low_bits};
 pub use transcript_grinding::{
     independent_batch_loss_factor, multilinear_point_loss_factor, polynomial_identity_loss_factor,
     powers_batch_loss_factor, ring_switch_alpha_loss_factor, ChallengeFieldOrder,
-    FoldChallengeCost, GrindingPlan, GrindingQueryKind, GrindingRun, GrindingSite, RootRowBatching,
-    SumcheckProtocol, TranscriptGrindingCost, FOLD_COORDINATE_ORACLE_REVISION,
-    FOLD_RESPONSE_ATTEMPTS, FOLD_RESPONSE_NONCE_BITS, GRINDING_CHECK_BYTES,
-    GRINDING_ENCODING_VERSION, GRINDING_LITTLE_ENDIAN_BIT_ORDER, GRINDING_NONCE_SLACK_BITS,
-    GRINDING_QUERY_POLICY_REVISION, MAX_GRINDING_BITS, MAX_SETUP_BATCH_CLAIMS,
-    TRANSCRIPT_GRINDING_QUERY_LIMIT, TRANSCRIPT_SECURITY_BITS,
+    FoldChallengeCost, FoldResponseSearch, GrindingPlan, GrindingQueryKind, GrindingRun,
+    GrindingSite, RootRowBatching, SumcheckProtocol, TranscriptGrindingCost,
+    FOLD_COORDINATE_ORACLE_REVISION, FOLD_RESPONSE_ATTEMPTS, FOLD_RESPONSE_NONCE_BITS,
+    GRINDING_CHECK_BYTES, GRINDING_ENCODING_VERSION, GRINDING_LITTLE_ENDIAN_BIT_ORDER,
+    GRINDING_NONCE_SLACK_BITS, GRINDING_QUERY_POLICY_REVISION, MAX_GRINDING_BITS,
+    MAX_SETUP_BATCH_CLAIMS, TRANSCRIPT_GRINDING_QUERY_LIMIT, TRANSCRIPT_SECURITY_BITS,
 };
 pub use transcript_grinding_plan::{
     derive_setup_batch_grinding_plan, derive_transcript_grinding_plan_from_public_shape,
@@ -117,8 +120,8 @@ pub use witness::{
     dyadic_block_ranges, grouped_witness_body_coefficients, ChunkedWitnessCfg,
     CompressionWitnessLayerLayout, CompressionWitnessSpan, MultiChunkProfileId,
     QuotientCoefficientBreakdown, RelationQuotientLayout, RelationQuotientPlan, WitnessChunkShape,
-    WitnessIntegerQuotientRowLayout, WitnessLayout, WitnessQuotientRowLayout, WitnessUnitLayout,
-    MAX_WITNESS_CHUNKS,
+    WitnessIntegerQuotientRowLayout, WitnessLayout, WitnessQuotientRowLayout,
+    WitnessRandomnessLayout, WitnessTailShape, WitnessUnitLayout, MAX_WITNESS_CHUNKS,
 };
 
 #[cfg(any(test, feature = "test-support"))]

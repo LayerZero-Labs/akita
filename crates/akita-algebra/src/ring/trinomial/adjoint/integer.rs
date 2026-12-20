@@ -11,7 +11,7 @@
 //! field-native [`TrinomialAdjoint::apply`] sum exactly.
 
 use akita_error::{checked, AkitaError};
-use jolt_field::{CanonicalEncoding, Field, One, Prime128OffsetA7F7, Ring, Zero};
+use jolt_field::{CanonicalEncoding, Field, One, Prime128Offset6A23801F, Ring, Zero};
 #[cfg(feature = "parallel")]
 use rayon::prelude::*;
 
@@ -19,7 +19,18 @@ use super::{internal, trace, TrinomialAdjoint};
 use crate::fft::{primitive_nth_root, FftWorkspace, SmoothDomain, SmoothFftField};
 use crate::ring::trinomial::TrinomialModulus;
 
-type Auxiliary = Prime128OffsetA7F7;
+type Auxiliary = Prime128Offset6A23801F;
+
+pub(super) fn transform_length(degree: usize) -> Result<usize, AkitaError> {
+    let minimum = checked::product([2, degree])
+        .and_then(|n| n.checked_sub(1))
+        .ok_or_else(|| internal("integer adjoint length"))?;
+    (minimum..=Auxiliary::SMOOTH_SUBGROUP_ORDER)
+        .find(|&n| Auxiliary::SMOOTH_SUBGROUP_ORDER.is_multiple_of(n))
+        .ok_or_else(|| {
+            AkitaError::InvalidInput("integer adjoint degree has no auxiliary domain".into())
+        })
+}
 
 /// Per-worker transform buffers.
 struct Scratch {
@@ -63,14 +74,7 @@ impl<const D: usize, M: TrinomialModulus> TrinomialAdjoint<D, M> {
                 "integer adjoint rows differ from their functionals".into(),
             ));
         }
-        let minimum = checked::product([2, D])
-            .and_then(|n| n.checked_sub(1))
-            .ok_or_else(|| internal("integer adjoint length"))?;
-        let length = (minimum..=Auxiliary::SMOOTH_SUBGROUP_ORDER)
-            .find(|&n| Auxiliary::SMOOTH_SUBGROUP_ORDER.is_multiple_of(n))
-            .ok_or_else(|| {
-                AkitaError::InvalidInput("integer adjoint degree has no auxiliary domain".into())
-            })?;
+        let length = transform_length(D)?;
         let modulus = (-Auxiliary::one())
             .to_u128_checked()
             .and_then(|x| x.checked_add(1))

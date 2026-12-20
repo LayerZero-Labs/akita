@@ -69,6 +69,7 @@ mod binary_source_tests {
         )
         .unwrap();
         let profile = GroupCommitPhaseParams {
+            blinding_cols: 0,
             version: GroupCommitPhaseParams::VERSION,
             group: PolynomialGroupLayout::singleton(6),
             blocks: BlockGeometry::new(1, 1, 1),

@@ -1,4 +1,3 @@
-mod group;
 #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
 mod paired;
 mod reduced;
@@ -9,7 +8,7 @@ use super::*;
 use akita_algebra::cfg_try_fold_reduce;
 use akita_algebra::ring::scalar_powers;
 use akita_algebra::row_batch::WeightedRowBatch;
-use group::evaluate_base_ring_direct;
+use kernels::{add_segment_weights, CanonicalProductSum, DelayedProductSum, ProductSum};
 use reduced::evaluate_groups_reduced;
 
 enum DirectScanKernel<'a, E: Field> {
@@ -244,33 +243,22 @@ where
 {
     let required = shared_direct_required_rings(plan)?;
     ensure_partitions_fit_required(partitions, required)?;
-    let fused_groups = plan.groups().len() > 1;
-    let reduced_evaluation = matches!(&kernel, DirectScanKernel::ReducedEvaluation { .. });
+    if plan.d_weights().len() != plan.d_rows() {
+        return Err(AkitaError::InvalidSetup(
+            "cached setup scan geometry is malformed".into(),
+        ));
+    }
     let logical_group_rings = partitions.iter().fold(0usize, |sum, partition| {
         sum.saturating_add(partition.required)
     });
-    let physical_ring_evaluations = if fused_groups || reduced_evaluation {
-        required
-    } else {
-        logical_group_rings
-    };
-    let jobs = if fused_groups || reduced_evaluation {
-        required.div_ceil(super::segments::SETUP_SCAN_JOB_RINGS)
-    } else {
-        partitions
-            .iter()
-            .map(|partition| partition.segments.len())
-            .sum::<usize>()
-    };
     let _span = tracing::info_span!(
         "setup_contribution_scan",
         required,
         groups = plan.groups().len(),
         logical_group_rings,
-        physical_ring_evaluations,
-        jobs,
-        fused_groups,
-        reduced_evaluation,
+        jobs = required.div_ceil(SETUP_SCAN_JOB_RINGS),
+        fused_groups = plan.groups().len() > 1,
+        reduced_evaluation = matches!(&kernel, DirectScanKernel::ReducedEvaluation { .. }),
         base_d = BASE_D,
         final_a_ratio = plan.projection_geometry().a_ratio(),
         final_b_ratio = plan.projection_geometry().b_ratio(),
@@ -284,45 +272,6 @@ where
             "shared matrix is too small for selected verifier layout".into(),
         ));
     }
-    if required > materialized_rings {
-        return match kernel {
-            DirectScanKernel::LiftedPower {
-                base_powers,
-                projections,
-                weights,
-            } => {
-                if base_powers.len() != BASE_D {
-                    return Err(AkitaError::InvalidSize {
-                        expected: BASE_D,
-                        actual: base_powers.len(),
-                    });
-                }
-                evaluate_groups_fused_streaming::<F, _, BASE_D>(
-                    plan,
-                    setup,
-                    materialized_rings,
-                    required,
-                    base_powers,
-                    projections,
-                    weights,
-                    partitions,
-                )
-            }
-            DirectScanKernel::ReducedEvaluation { weights } => {
-                let required_fields = required
-                    .checked_mul(BASE_D)
-                    .ok_or_else(|| AkitaError::InvalidSetup("setup extent overflow".into()))?;
-                let derived = akita_types::derive_public_matrix_prefix::<F>(
-                    required_fields,
-                    &setup.descriptor().setup_seed,
-                );
-                let setup_view = derived.ring_view::<BASE_D>(1, required)?;
-                evaluate_groups_reduced(plan, &setup_view, required, weights, partitions)
-            }
-        };
-    }
-    // The scan reads only the `required` leading rings.
-    let setup_view = setup.shared_matrix().ring_view::<BASE_D>(1, required)?;
     let (base_powers, projections, weights) = match kernel {
         DirectScanKernel::LiftedPower {
             base_powers,
@@ -330,6 +279,20 @@ where
             weights,
         } => (base_powers, projections, weights),
         DirectScanKernel::ReducedEvaluation { weights } => {
+            let derived;
+            let matrix = if required > materialized_rings {
+                let required_fields = required
+                    .checked_mul(BASE_D)
+                    .ok_or_else(|| AkitaError::InvalidSetup("setup extent overflow".into()))?;
+                derived = akita_types::derive_public_matrix_prefix::<F>(
+                    required_fields,
+                    &setup.descriptor().setup_seed,
+                );
+                &derived
+            } else {
+                setup.shared_matrix()
+            };
+            let setup_view = matrix.ring_view::<BASE_D>(1, required)?;
             return evaluate_groups_reduced(plan, &setup_view, required, weights, partitions);
         }
     };
@@ -339,72 +302,138 @@ where
             actual: base_powers.len(),
         });
     }
-    if fused_groups {
-        return evaluate_groups_fused::<F, _, BASE_D>(
-            plan,
-            &setup_view,
-            required,
-            base_powers,
-            projections,
-            weights,
-            partitions,
-        );
-    }
-    if partitions.len() != plan.groups().len() || weights.len() != plan.groups().len() {
-        return Err(AkitaError::InvalidSetup(
-            "cached setup scan geometry is malformed".into(),
-        ));
-    }
-    let mut acc = E::zero();
-    for (((group, projection), weights), partition) in plan
-        .groups()
-        .iter()
-        .zip(projections)
-        .zip(weights)
-        .zip(partitions)
-    {
-        acc += evaluate_base_ring_direct::<F, _, BASE_D>(
-            group,
-            &setup_view,
-            weights,
-            partition,
-            base_powers,
-            plan.d_weights(),
-            &projection[0],
-            &projection[1],
-            &projection[2],
-            plan.d_rows(),
-            plan.d_physical_cols(),
-        )?;
-    }
-    Ok(acc)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn evaluate_groups_fused<F, E, const BASE_D: usize>(
-    plan: &SetupContributionPlan<E>,
-    setup_view: &RingMatrixView<'_, F, BASE_D>,
-    required: usize,
-    base_pows: &[E],
-    projections: &[[RoleProjection<E>; 3]],
-    direct_weights: &[DirectScanWeights<E>],
-    partitions: &[GroupScanPartition<E>],
-) -> Result<E, AkitaError>
-where
-    F: Field,
-    E: ExtField<F> + MulBaseUnreduced<F>,
-{
-    let setup_flat = setup_view.as_slice();
-    if plan.d_weights().len() != plan.d_rows()
-        || direct_weights.len() != plan.groups().len()
+    if projections.len() != plan.groups().len()
+        || weights.len() != plan.groups().len()
         || partitions.len() != plan.groups().len()
     {
         return Err(AkitaError::InvalidSetup(
             "cached setup scan geometry is malformed".into(),
         ));
     }
-    ensure_partitions_fit_required(partitions, required)?;
-    let job_rings = super::segments::SETUP_SCAN_JOB_RINGS;
+    let groups = plan
+        .groups()
+        .iter()
+        .zip(projections)
+        .zip(weights)
+        .zip(partitions)
+        .map(|(((group, projection), weights), partition)| {
+            ScanGroup::new(
+                group,
+                partition,
+                weights,
+                [&projection[0], &projection[1], &projection[2]],
+            )
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    if required > materialized_rings {
+        return evaluate_groups_fused_streaming::<F, _, BASE_D>(
+            plan,
+            setup,
+            materialized_rings,
+            required,
+            base_powers,
+            &groups,
+        );
+    }
+    let setup_view = setup.shared_matrix().ring_view::<BASE_D>(1, required)?;
+    evaluate_weighted_scan(plan, &setup_view, base_powers, &groups)
+}
+
+/// One group's view of a weighted setup scan.
+pub(super) struct ScanGroup<'a, E: Field> {
+    partition: &'a GroupScanPartition<E>,
+    weights: &'a DirectScanWeights<E>,
+    /// A, B, and D role projections onto the base ring.
+    projections: [&'a RoleProjection<E>; 3],
+}
+
+impl<'a, E: Field> ScanGroup<'a, E> {
+    pub(super) fn new(
+        group: &SetupContributionGroupPlan<E>,
+        partition: &'a GroupScanPartition<E>,
+        weights: &'a DirectScanWeights<E>,
+        projections: [&'a RoleProjection<E>; 3],
+    ) -> Result<Self, AkitaError> {
+        if group.d_column_len() != weights.e.len() {
+            return Err(AkitaError::InvalidSetup(
+                "cached setup scan geometry is malformed".into(),
+            ));
+        }
+        Ok(Self {
+            partition,
+            weights,
+            projections,
+        })
+    }
+}
+
+/// `Σ_b w(b)·⟨ring_b, pows⟩` over the plan's base rings, where `w(b)` adds
+/// every group's D/B/A weight at base ring `b`.
+///
+/// Each job assembles its rings' weights segment by segment, a block of
+/// [`WEIGHT_BLOCK_RINGS`] at a time, then adds `w(b)·⟨ring_b, pows⟩` for every
+/// nonzero-weight ring into one product sum.
+///
+/// Where `SUM_IS_EXACT` holds, both accumulators delay reduction, and both
+/// stay inside the headroom it grants, so the delayed sums equal the reduced
+/// ones. A weight slot collects at most `groups × (2 + B slice terms)`
+/// products (one D, one per B slice term, and one A for each group whose
+/// segment covers the ring), and a job sums at most [`SETUP_SCAN_JOB_RINGS`]
+/// products. The general reduced path's bounds are in
+/// `specs/verifier-setup-scan.md`.
+pub(super) fn evaluate_weighted_scan<F, E, const BASE_D: usize>(
+    plan: &SetupContributionPlan<E>,
+    setup_view: &RingMatrixView<'_, F, BASE_D>,
+    pows: &[E],
+    groups: &[ScanGroup<'_, E>],
+) -> Result<E, AkitaError>
+where
+    F: Field,
+    E: ExtField<F> + MulBaseUnreduced<F>,
+{
+    if groups.len() != plan.groups().len() {
+        return Err(AkitaError::InvalidSetup(
+            "cached setup scan geometry is malformed".into(),
+        ));
+    }
+    if E::SUM_IS_EXACT {
+        evaluate_weighted_scan_with::<F, E, BASE_D, DelayedProductSum<E>>(setup_view, pows, groups)
+    } else {
+        evaluate_weighted_scan_with::<F, E, BASE_D, CanonicalProductSum<E>>(
+            setup_view, pows, groups,
+        )
+    }
+}
+
+/// Base rings in one parallel scan job. At fp128/D64 this is 2 MiB of
+/// contiguous setup data, large enough to amortize scheduling while exposing
+/// hundreds of root jobs. Each job walks the segments that overlap it.
+pub(super) const SETUP_SCAN_JOB_RINGS: usize = 2048;
+
+/// Base rings whose weights a scan job assembles before contracting them.
+///
+/// The block's weight slots live on the stack and stay in the L1 cache: a
+/// canonical fp128 slot is 16 bytes (2 KiB a block), and a delayed product sum
+/// for the quartic fp32 or quadratic fp64 extension is 64 bytes (8 KiB).
+const WEIGHT_BLOCK_RINGS: usize = 128;
+
+fn evaluate_weighted_scan_with<F, E, const BASE_D: usize, A>(
+    setup_view: &RingMatrixView<'_, F, BASE_D>,
+    pows: &[E],
+    groups: &[ScanGroup<'_, E>],
+) -> Result<E, AkitaError>
+where
+    F: Field,
+    E: ExtField<F> + MulBaseUnreduced<F>,
+    A: ProductSum<E>,
+{
+    let setup_flat = setup_view.as_slice();
+    let required = setup_flat.len();
+    let pows: &[E; BASE_D] = pows.try_into().map_err(|_| AkitaError::InvalidSize {
+        expected: BASE_D,
+        actual: pows.len(),
+    })?;
+    let job_rings = SETUP_SCAN_JOB_RINGS;
     let num_jobs = required.div_ceil(job_rings);
     cfg_try_fold_reduce!(
         0..num_jobs,
@@ -413,165 +442,104 @@ where
             let lo = job.checked_mul(job_rings).ok_or(AkitaError::InvalidProof)?;
             let hi = lo.saturating_add(job_rings).min(required);
             let setup = setup_flat.get(lo..hi).ok_or(AkitaError::InvalidProof)?;
-            let mut weights = vec![E::zero(); setup.len()];
-            for ((projection, direct), partition) in
-                projections.iter().zip(direct_weights).zip(partitions)
-            {
-                let (e_eq_slice, t_eq_slice, z_eq_slice) =
-                    (&direct.e[..], &direct.t[..], &direct.z[..]);
-                let segments = &partition.segments;
-                let first = segments.partition_point(|segment| segment.hi <= lo);
-                for segment in segments.iter().skip(first) {
-                    if segment.lo >= hi {
-                        break;
+            let mut sum = A::zero();
+            let mut job_slots: [A; WEIGHT_BLOCK_RINGS] = std::array::from_fn(|_| A::zero());
+            for (block, block_setup) in setup.chunks(WEIGHT_BLOCK_RINGS).enumerate() {
+                let block_lo = block
+                    .checked_mul(WEIGHT_BLOCK_RINGS)
+                    .and_then(|offset| offset.checked_add(lo))
+                    .ok_or(AkitaError::InvalidProof)?;
+                let block_hi = block_lo
+                    .checked_add(block_setup.len())
+                    .ok_or(AkitaError::InvalidProof)?;
+                let block_slots = job_slots
+                    .get_mut(..block_setup.len())
+                    .ok_or(AkitaError::InvalidProof)?;
+                add_window_weights(block_slots, block_lo, block_hi, groups)?;
+                // Rings with a zero weight contribute nothing.
+                for (ring, slot) in block_setup.iter().zip(block_slots) {
+                    let weight = std::mem::replace(slot, A::zero()).finish();
+                    if !weight.is_zero() {
+                        sum.add_product(weight, E::dot_base(pows, ring.coefficients()));
                     }
-                    let overlap = segment.lo.max(lo)..segment.hi.min(hi);
-                    let weight_start = overlap
-                        .start
-                        .checked_sub(lo)
-                        .ok_or(AkitaError::InvalidProof)?;
-                    dispatch_segment_roles!(segment, Ok(()), |HAS_D, HAS_B, HAS_A| {
-                        for_each_base_ring_segment_weight_typed::<E, HAS_D, HAS_B, HAS_A>(
-                            overlap,
-                            segment,
-                            e_eq_slice,
-                            t_eq_slice,
-                            z_eq_slice,
-                            &projection[2],
-                            &projection[1],
-                            &projection[0],
-                            |offset, weight| {
-                                let slot = weight_start
-                                    .checked_add(offset)
-                                    .and_then(|index| weights.get_mut(index))
-                                    .ok_or(AkitaError::InvalidProof)?;
-                                *slot += weight;
-                                Ok(())
-                            },
-                        )
-                    })?;
                 }
             }
-            // Rows with a zero weight contribute nothing; the rest go
-            // through the shared-powers kernel in bounded batches.
-            let mut batch = WeightedRowBatch::new(base_pows);
-            for (ring, weight) in setup.iter().zip(weights) {
-                if !weight.is_zero() {
-                    batch.push(ring.coefficients(), weight);
-                }
-            }
-            Ok(acc + batch.finish())
+            Ok(acc + sum.finish())
         },
         |lhs, rhs| Ok(lhs + rhs)
     )
 }
 
-fn compute_fused_window_weights<E: Field>(
-    lo: usize,
-    hi: usize,
-    projections: &[[RoleProjection<E>; 3]],
-    direct_weights: &[DirectScanWeights<E>],
-    partitions: &[GroupScanPartition<E>],
-) -> Result<Vec<E>, AkitaError> {
-    let count = hi.checked_sub(lo).ok_or(AkitaError::InvalidProof)?;
-    let mut weights = vec![E::zero(); count];
-    for ((projection, direct), partition) in projections.iter().zip(direct_weights).zip(partitions)
-    {
-        let (e_eq_slice, t_eq_slice, z_eq_slice) = (&direct.e[..], &direct.t[..], &direct.z[..]);
-        let segments = &partition.segments;
-        let first = segments.partition_point(|segment| segment.hi <= lo);
+fn add_window_weights<E: Field + jolt_field::Unreduced, A: ProductSum<E>>(
+    block_slots: &mut [A],
+    block_lo: usize,
+    block_hi: usize,
+    groups: &[ScanGroup<'_, E>],
+) -> Result<(), AkitaError> {
+    for group in groups {
+        let segments = &group.partition.segments;
+        let first = segments.partition_point(|segment| segment.hi <= block_lo);
         for segment in segments.iter().skip(first) {
-            if segment.lo >= hi {
+            if segment.lo >= block_hi {
                 break;
             }
-            let overlap = segment.lo.max(lo)..segment.hi.min(hi);
-            let weight_start = overlap
+            let overlap = segment.lo.max(block_lo)..segment.hi.min(block_hi);
+            let slot_start = overlap
                 .start
-                .checked_sub(lo)
+                .checked_sub(block_lo)
                 .ok_or(AkitaError::InvalidProof)?;
-            dispatch_segment_roles!(segment, Ok(()), |HAS_D, HAS_B, HAS_A| {
-                for_each_base_ring_segment_weight_typed::<E, HAS_D, HAS_B, HAS_A>(
-                    overlap,
-                    segment,
-                    e_eq_slice,
-                    t_eq_slice,
-                    z_eq_slice,
-                    &projection[2],
-                    &projection[1],
-                    &projection[0],
-                    |offset, weight| {
-                        let slot = weight_start
-                            .checked_add(offset)
-                            .and_then(|index| weights.get_mut(index))
-                            .ok_or(AkitaError::InvalidProof)?;
-                        *slot += weight;
-                        Ok(())
-                    },
-                )
-            })?;
+            let slot_end = overlap
+                .end
+                .checked_sub(block_lo)
+                .ok_or(AkitaError::InvalidProof)?;
+            let segment_slots = block_slots
+                .get_mut(slot_start..slot_end)
+                .ok_or(AkitaError::InvalidProof)?;
+            add_segment_weights(
+                segment_slots,
+                overlap,
+                segment,
+                group.weights,
+                group.projections,
+            )?;
         }
     }
-    Ok(weights)
+    Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
 fn evaluate_groups_fused_streaming<F, E, const BASE_D: usize>(
     plan: &SetupContributionPlan<E>,
     setup: &AkitaExpandedSetup<F>,
     materialized_rings: usize,
     required: usize,
     base_pows: &[E],
-    projections: &[[RoleProjection<E>; 3]],
-    direct_weights: &[DirectScanWeights<E>],
-    partitions: &[GroupScanPartition<E>],
+    groups: &[ScanGroup<'_, E>],
 ) -> Result<E, AkitaError>
 where
     F: Field + CanonicalEncoding,
     E: ExtField<F> + MulBaseUnreduced<F>,
 {
-    if plan.d_weights().len() != plan.d_rows()
-        || direct_weights.len() != plan.groups().len()
-        || partitions.len() != plan.groups().len()
-    {
-        return Err(AkitaError::InvalidSetup(
-            "cached setup scan geometry is malformed".into(),
-        ));
-    }
-    ensure_partitions_fit_required(partitions, required)?;
-
     let mut total = E::zero();
     if materialized_rings > 0 {
         let prefix_view = setup
             .shared_matrix()
             .ring_view::<BASE_D>(1, materialized_rings)?;
-        let setup_flat = prefix_view.as_slice();
-        let job_rings = super::segments::SETUP_SCAN_JOB_RINGS;
-        let num_jobs = materialized_rings.div_ceil(job_rings);
-        total += cfg_try_fold_reduce!(
-            0..num_jobs,
-            E::zero,
-            |acc, job| {
-                let lo = job.checked_mul(job_rings).ok_or(AkitaError::InvalidProof)?;
-                let hi = lo.saturating_add(job_rings).min(materialized_rings);
-                let slice = setup_flat.get(lo..hi).ok_or(AkitaError::InvalidProof)?;
-                let weights =
-                    compute_fused_window_weights(lo, hi, projections, direct_weights, partitions)?;
-                let mut batch = WeightedRowBatch::new(base_pows);
-                for (ring, weight) in slice.iter().zip(weights) {
-                    if !weight.is_zero() {
-                        batch.push(ring.coefficients(), weight);
-                    }
-                }
-                Ok(acc + batch.finish())
-            },
-            |lhs, rhs| Ok(lhs + rhs)
-        )?;
+        total += evaluate_weighted_scan(plan, &prefix_view, base_pows, groups)?;
     }
 
+    let window_weights = |lo: usize, hi: usize| -> Result<Vec<E>, AkitaError> {
+        let count = hi.checked_sub(lo).ok_or(AkitaError::InvalidProof)?;
+        let mut weights: Vec<CanonicalProductSum<E>> =
+            std::iter::repeat_with(CanonicalProductSum::zero)
+                .take(count)
+                .collect();
+        add_window_weights(&mut weights, lo, hi, groups)?;
+        Ok(weights.into_iter().map(ProductSum::finish).collect())
+    };
     let seed = &setup.descriptor().setup_seed;
     let page_size = seed.derivation.page_field_elements();
     if !page_size.is_multiple_of(BASE_D) {
-        let job_rings = super::segments::SETUP_SCAN_JOB_RINGS;
+        let job_rings = SETUP_SCAN_JOB_RINGS;
         let num_jobs = (required - materialized_rings).div_ceil(job_rings);
         total += cfg_try_fold_reduce!(
             0..num_jobs,
@@ -581,8 +549,7 @@ where
                     .checked_add(job.checked_mul(job_rings).ok_or(AkitaError::InvalidProof)?)
                     .ok_or(AkitaError::InvalidProof)?;
                 let hi = lo.saturating_add(job_rings).min(required);
-                let weights =
-                    compute_fused_window_weights(lo, hi, projections, direct_weights, partitions)?;
+                let weights = window_weights(lo, hi)?;
                 if weights.iter().all(E::is_zero) {
                     return Ok(acc);
                 }
@@ -606,8 +573,7 @@ where
     if !cursor.is_multiple_of(rings_per_page) {
         let next_aligned = (cursor / rings_per_page + 1) * rings_per_page;
         let hi = next_aligned.min(required);
-        let weights =
-            compute_fused_window_weights(cursor, hi, projections, direct_weights, partitions)?;
+        let weights = window_weights(cursor, hi)?;
         if !weights.iter().all(E::is_zero) {
             let mut buf = vec![F::zero(); (hi - cursor) * BASE_D];
             akita_types::derive_public_matrix_range(cursor * BASE_D, &mut buf, seed)?;
@@ -642,8 +608,7 @@ where
             |acc, batch_idx| {
                 let lo = cursor + batch_idx * batch_rings;
                 let hi = (lo + batch_rings).min(required);
-                let weights =
-                    compute_fused_window_weights(lo, hi, projections, direct_weights, partitions)?;
+                let weights = window_weights(lo, hi)?;
                 if weights.iter().all(E::is_zero) {
                     return Ok(acc);
                 }
@@ -830,67 +795,45 @@ where
     }
     let setup_view = setup.shared_matrix().ring_view::<BASE_D>(1, required)?;
     let setup_flat = setup_view.as_slice();
-    if plan.groups().len() == 1 {
-        return evaluate_base_ring_direct::<F, E, BASE_D>(
-            &plan.groups()[0],
-            &setup_view,
-            &direct_weights[0],
-            &partitions[0],
-            base_pows,
-            plan.d_weights(),
-            &projections[0][0],
-            &projections[0][1],
-            &projections[0][2],
-            plan.d_rows(),
-            plan.d_physical_cols(),
-        );
-    }
-    let job_rings = super::segments::SETUP_SCAN_JOB_RINGS;
-    let num_jobs = required.div_ceil(job_rings);
     let mut acc = E::zero();
-    for job in 0..num_jobs {
-        let lo = job * job_rings;
-        let hi = lo.saturating_add(job_rings).min(required);
-        let setup_slice = &setup_flat[lo..hi];
-        let mut weights = vec![E::zero(); setup_slice.len()];
-        for ((projection, direct), partition) in
-            projections.iter().zip(direct_weights).zip(partitions)
-        {
-            let (e_eq_slice, t_eq_slice, z_eq_slice) =
-                (&direct.e[..], &direct.t[..], &direct.z[..]);
-            let segments = &partition.segments;
-            let first = segments.partition_point(|segment| segment.hi <= lo);
-            for segment in segments.iter().skip(first) {
-                if segment.lo >= hi {
-                    break;
+    for ((projection, direct), partition) in projections.iter().zip(direct_weights).zip(partitions)
+    {
+        for segment in &partition.segments {
+            for base in segment.lo..segment.hi {
+                let projected = |role: &RoleProjection<E>, start: usize, values: &[E]| {
+                    let (index, scale) = match role {
+                        RoleProjection::Identity => (base, E::one()),
+                        RoleProjection::Projected { scales, .. } => {
+                            (base / scales.len(), scales[base % scales.len()])
+                        }
+                    };
+                    values[index - start] * scale
+                };
+                let mut weight = E::zero();
+                if segment.has_d {
+                    weight += segment.d_weight
+                        * projected(&projection[2], segment.d_start_abs, &direct.e);
                 }
-                let overlap = segment.lo.max(lo)..segment.hi.min(hi);
-                let weight_start = overlap.start - lo;
-                dispatch_segment_roles!(segment, Ok(()), |HAS_D, HAS_B, HAS_A| {
-                    for_each_base_ring_segment_weight_typed::<E, HAS_D, HAS_B, HAS_A>(
-                        overlap,
-                        segment,
-                        e_eq_slice,
-                        t_eq_slice,
-                        z_eq_slice,
-                        &projection[2],
-                        &projection[1],
-                        &projection[0],
-                        |offset, weight| {
-                            weights[weight_start + offset] += weight;
-                            Ok(())
-                        },
-                    )
-                })?;
+                if segment.has_b {
+                    for term in segment.b_terms.iter() {
+                        weight += term.row_weight
+                            * projected(
+                                &projection[1],
+                                segment.b_start_abs,
+                                &direct.t[term.logical_start..],
+                            );
+                    }
+                }
+                if segment.has_a {
+                    weight += segment.a_row_weight
+                        * projected(&projection[0], segment.a_start_abs, &direct.z);
+                }
+                let ring = setup_flat.get(base).ok_or(AkitaError::InvalidProof)?;
+                for (&power, &coeff) in base_pows.iter().zip(ring.coefficients()) {
+                    acc += weight * power.mul_base(coeff);
+                }
             }
         }
-        let mut batch = WeightedRowBatch::new(base_pows);
-        for (ring, weight) in setup_slice.iter().zip(weights) {
-            if !weight.is_zero() {
-                batch.push(ring.coefficients(), weight);
-            }
-        }
-        acc += batch.finish();
     }
     Ok(acc)
 }

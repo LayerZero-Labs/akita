@@ -122,6 +122,7 @@ mod tests {
             group: PolynomialGroupLayout::singleton(6),
             blocks: BlockGeometry::new(1, 1, 1),
             outer_slice_count: CommitmentSliceCount::ONE,
+            blinding_cols: 0,
             inner: RoleParams::new(GadgetDigits::new(1, 1), inner),
             outer: RoleParams::new(GadgetDigits::new(1, 1), outer),
         }
@@ -301,10 +302,11 @@ mod tests {
         let mut grinding = akita_types::VerifierGrinding::new(&mut state, &plan);
         let mut setup_policy = crate::SetupPolicy::Check(None);
 
-        let result = super::super::ordinary_root::verify_root::<F, E>(
+        let result = super::super::ordinary_root::verify_root::<F, E, _>(
             &setup,
             &mut grinding,
             &claims,
+            claims.flat_evaluations(),
             &opening_batch,
             BasisMode::Lagrange,
             &schedule.root_fold().params,

@@ -401,7 +401,7 @@ fn pre_psi_digit_conversion_is_charged_once_before_physical_a_sizing() {
     let expected_linf = 8 * challenge_l1 * physical_linf;
     let expected_l2_sq = 64 * challenge_l1 * challenge_l1 * physical_l2_sq;
     for profile in [
-        SisModulusProfileId::Q128OffsetA7F7,
+        SisModulusProfileId::Q128Offset6A23801F,
         SisModulusProfileId::Q64Offset59,
         SisModulusProfileId::Q32Offset99,
     ] {
@@ -500,24 +500,6 @@ fn ring_subfield_k4_basis_has_chebyshev_multiplication_table() {
     assert_eq!(
         ring_subfield_coords(params, &(basis[3] * basis[3])),
         vec![two, AkitaF32::zero(), -AkitaF32::one(), AkitaF32::zero()]
-    );
-}
-
-#[test]
-fn naive_k4_basis_is_not_the_current_tower_power_basis() {
-    const D: usize = 8;
-    let params = SubfieldParams::<D, 4>::new().unwrap();
-    let basis = ring_subfield_basis::<AkitaF32, D, 4>(params);
-
-    assert_ne!(basis[1] * basis[1], basis[2]);
-    assert_eq!(
-        ring_subfield_coords(params, &(basis[1] * basis[1])),
-        vec![
-            AkitaF32::from_u64(2),
-            AkitaF32::zero(),
-            AkitaF32::one(),
-            AkitaF32::zero()
-        ]
     );
 }
 

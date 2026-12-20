@@ -83,7 +83,7 @@ fn failed_challenge_message_decode_poisons_the_verifier() {
 #[test]
 fn public_absorption_never_extends_the_argument_string() {
     let mut prover = new_prover_channel(b"public-size");
-    crate::ProverTranscript::send(&mut prover, &[7u8; 3]);
+    crate::ProverTranscript::send(&mut prover, &[7u8; 8]);
     let before = prover.narg_string().to_vec();
     public_bytes(&mut prover, site(1, 0), b"public fold payload").unwrap();
     assert_eq!(prover.narg_string(), before);
@@ -339,9 +339,8 @@ fn bounded_payload_rejects_over_maximum_input_and_proofs() {
         Err(AkitaError::InvalidInput(_))
     ));
 
-    let mut prover = new_prover_channel(b"bounded");
-    crate::ProverTranscript::send(&mut prover, &9u32.to_le_bytes());
-    let proof = prover.narg_string().to_vec();
+    // The wire length is four bytes even though the transcript absorbs a full word.
+    let proof = 9u32.to_le_bytes();
     let mut verifier = new_verifier_channel(b"bounded", &proof);
     assert!(receive_bounded_bytes(&mut verifier, site(SITE_FAMILY_TERMINAL, 7), 8).is_err());
     assert!(verifier.prover_message::<u32>().is_err());
@@ -436,6 +435,33 @@ fn fold_preview_matches_live_prover_and_verifier() {
         verifier.challenge_message(lens[i], copy).unwrap()
     });
     assert_eq!(replayed, live);
+    verifier.check_eof().unwrap();
+}
+
+#[cfg(feature = "prover")]
+#[test]
+fn one_shot_fold_preview_replays_without_a_response_nonce() {
+    use crate::{ProverTranscript, VerifierTranscript};
+    const SESSION: &[u8] = b"fold-preview/one-shot";
+    const WORK_BITS: u32 = 8;
+    let mut prover = new_prover_channel(SESSION);
+    let mut preview = FoldPreview::one_shot(&prover);
+    preview.grind(WORK_BITS).unwrap();
+    let work = preview.take_work().unwrap();
+    assert_eq!(work.nonce(), 0);
+    work.commit(&mut prover).unwrap();
+
+    // Only the proof of work goes on the wire, even though the counter is zero.
+    let mut reference = new_prover_channel(SESSION);
+    reference.grind(WORK_BITS).unwrap();
+    assert_eq!(prover.narg_string(), reference.narg_string());
+    let challenge = prover.verifier_message::<[u8; 32]>();
+    assert_eq!(preview.state.verifier_message::<[u8; 32]>(), challenge);
+    assert_eq!(reference.verifier_message::<[u8; 32]>(), challenge);
+
+    let mut verifier = new_verifier_channel(SESSION, prover.narg_string());
+    verifier.check_grind(WORK_BITS).unwrap();
+    assert_eq!(verifier.verifier_message::<[u8; 32]>(), challenge);
     verifier.check_eof().unwrap();
 }
 
@@ -638,8 +664,9 @@ fn parallel_fold_work_equals_serial_nonce_and_next_squeeze() {
             for seed in 0..96u32 {
                 let bits = [0, 3, 7, 8, 9, 10, 11][seed as usize % 7];
                 let live = new_prover_channel(&seed.to_le_bytes());
-                let mut serial = FoldPreview::new(&live, seed.wrapping_mul(0x9e3779b9));
-                let mut candidate = FoldPreview::new(&live, serial.nonce);
+                let counter = seed.wrapping_mul(0x9e3779b9);
+                let mut serial = FoldPreview::new(&live, counter);
+                let mut candidate = FoldPreview::new(&live, counter);
                 serial.state.grind(bits).unwrap();
                 candidate.grind(bits).unwrap();
                 assert_eq!(candidate.state.narg_string(), serial.state.narg_string());

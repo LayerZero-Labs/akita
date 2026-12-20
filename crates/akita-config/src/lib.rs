@@ -33,6 +33,9 @@ macro_rules! impl_catalog_family {
             const ROOT_ROW_BATCHING: $crate::RootRowBatching =
                 <$base as $crate::CommitmentConfig>::ROOT_ROW_BATCHING;
             const EXT_DEGREE: usize = <$base as $crate::CommitmentConfig>::EXT_DEGREE;
+            const IS_ZK: bool = <$base as $crate::CommitmentConfig>::IS_ZK;
+            const ZK_SCHEDULE_FAMILY_NAME: Option<&'static str> =
+                <$base as $crate::CommitmentConfig>::ZK_SCHEDULE_FAMILY_NAME;
             fn decomposition() -> akita_params::DecompositionParams {
                 <$base as $crate::CommitmentConfig>::decomposition()
             }
@@ -272,6 +275,7 @@ impl<Cfg: CommitmentConfig> TrustedScheduleCatalog<Cfg> {
     pub fn verifier_admits(
         setup: &akita_types::AkitaExpandedSetup<Cfg::Field>,
         row: &ResolvedScheduleRow,
+        mode: akita_params::SetupMode,
     ) -> Result<bool, AkitaError> {
         let descriptor = setup.descriptor();
         Ok(row_fits_setup_capacity(
@@ -282,6 +286,7 @@ impl<Cfg: CommitmentConfig> TrustedScheduleCatalog<Cfg> {
             setup,
             row.schedule(),
             &row.profiles().opening_layout()?,
+            mode,
         )?)
     }
 
@@ -293,10 +298,11 @@ impl<Cfg: CommitmentConfig> TrustedScheduleCatalog<Cfg> {
     pub fn verifier_admitted_rows(
         &self,
         setup: &akita_types::AkitaExpandedSetup<Cfg::Field>,
+        mode: akita_params::SetupMode,
     ) -> Result<Vec<&ResolvedScheduleRow>, AkitaError> {
         let mut rows = Vec::new();
         for row in self.rows() {
-            if Self::verifier_admits(setup, row)? {
+            if Self::verifier_admits(setup, row, mode)? {
                 rows.push(row);
             }
         }
@@ -520,6 +526,20 @@ pub trait CommitmentConfig: Clone + Send + Sync + 'static {
 
     /// Stable trusted schedule family identity for external artifact loading.
     fn schedule_family_name() -> &'static str;
+
+    /// Whether this configuration proves in zero knowledge. It is bound into
+    /// every proof's descriptor (`SetupSection::protocol_features`).
+    ///
+    /// Extension seam: zero knowledge (akita#120). It is `false` for every configuration
+    /// on `main`.
+    const IS_ZK: bool = false;
+
+    /// The family of this configuration's zero-knowledge schedules, if it has
+    /// one.
+    ///
+    /// Extension seam: zero knowledge (akita#120). It is `None` for every configuration on
+    /// `main`, which ships no zero-knowledge schedule artifacts.
+    const ZK_SCHEDULE_FAMILY_NAME: Option<&'static str> = None;
 }
 
 #[cfg(test)]
@@ -841,38 +861,7 @@ mod fp128_policy_tests {
     const CI_ONEHOT_SIS_WIDTH_NUM_VARS: &[usize] = &[14, 16, 28, 30, 44, 50];
 
     #[test]
-    fn fp128_onehot_uses_adaptive_schedule_policy() {
-        assert!(matches!(
-            <fp128::OneHot as CommitmentConfig>::RING_DIMENSION_SCHEDULE,
-            RingDimensionSchedule {
-                num_search_levels: 2,
-                suffix_dimensions: &[64],
-                ..
-            }
-        ));
-    }
-
-    #[test]
-    fn fp128_dense_uses_adaptive_schedule_policy() {
-        assert!(matches!(
-            <fp128::Dense as CommitmentConfig>::RING_DIMENSION_SCHEDULE,
-            RingDimensionSchedule {
-                num_search_levels: 2,
-                suffix_dimensions: &[64],
-                ..
-            }
-        ));
-    }
-
-    #[test]
     fn current_dense_schedule_stays_within_audited_sis_widths() {
-        assert_cfg_schedule_stays_within_audited_sis_widths::<fp128::Dense>(
-            CI_DENSE_SIS_WIDTH_NUM_VARS,
-        );
-    }
-
-    #[test]
-    fn current_adaptive_dense_schedule_stays_within_audited_sis_widths() {
         assert_cfg_schedule_stays_within_audited_sis_widths::<fp128::Dense>(
             CI_DENSE_SIS_WIDTH_NUM_VARS,
         );

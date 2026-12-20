@@ -5,8 +5,6 @@
 //! `jolt_field::Prime128Offset275` that reuses the `fp128::Dense` policy,
 //! names the exact profile of its field, and plans its own schedule.
 
-#![allow(missing_docs)]
-
 use akita_config::{
     policy_of, proof_optimized::fp128, validate_config_policy, CommitmentConfig,
     TrustedScheduleCatalog, ValidatedScheduleCatalog,
@@ -73,16 +71,16 @@ dense_config!(
     "test_q128_offset275_dense"
 );
 dense_config!(
-    Offset275FieldWithA7f7Profile,
+    Offset275FieldWithOffset6A23801FProfile,
     Prime128Offset275,
-    Q128OffsetA7F7,
-    "test_q128_offset275_field_a7f7_profile"
+    Q128Offset6A23801F,
+    "test_q128_offset275_field_offset6a23801f_profile"
 );
 dense_config!(
-    A7f7FieldWithOffset275Profile,
+    Offset6A23801FFieldWithOffset275Profile,
     fp128::Field,
     Q128Offset275,
-    "test_q128_a7f7_field_offset275_profile"
+    "test_q128_offset6a23801f_field_offset275_profile"
 );
 
 type Cfg = Offset275Dense;
@@ -130,8 +128,8 @@ fn profiles_stay_bound_to_their_exact_modulus() {
     // Sharing table rows does not make the two 128-bit profiles
     // interchangeable: each one admits only its own field.
     for error in [
-        validate_config_policy::<Offset275FieldWithA7f7Profile>(CHUNKING).unwrap_err(),
-        validate_config_policy::<A7f7FieldWithOffset275Profile>(CHUNKING).unwrap_err(),
+        validate_config_policy::<Offset275FieldWithOffset6A23801FProfile>(CHUNKING).unwrap_err(),
+        validate_config_policy::<Offset6A23801FFieldWithOffset275Profile>(CHUNKING).unwrap_err(),
     ] {
         assert!(
             error.to_string().contains("does not match field modulus"),
@@ -235,26 +233,26 @@ macro_rules! committed_group {
 #[test]
 fn commitment_binds_the_profile_to_the_exact_field_modulus() {
     on_large_stack(|| {
-        // Tag 3 on the 2^128 - 275 field.
+        // Substitute tag 3 for tag 5 on Prime128Offset275.
         let offset275 = committed_group!(Offset275Dense, planned_catalog());
         assert_decode_rejects_profile(
             &offset275,
             SisModulusProfileId::Q128Offset275,
-            SisModulusProfileId::Q128OffsetA7F7,
+            SisModulusProfileId::Q128Offset6A23801F,
         );
-        assert_check_rejects_profile(&offset275, SisModulusProfileId::Q128OffsetA7F7);
-        // Tag 5 on the A7F7 field.
-        let a7f7 = committed_group!(
+        assert_check_rejects_profile(&offset275, SisModulusProfileId::Q128Offset6A23801F);
+        // Substitute tag 5 for tag 3 on Prime128Offset6A23801F.
+        let offset6a23801f = committed_group!(
             fp128::Dense,
             akita_config::test_support::workspace_schedule_catalog::<fp128::Dense>(CHUNKING)
                 .unwrap()
         );
         assert_decode_rejects_profile(
-            &a7f7,
-            SisModulusProfileId::Q128OffsetA7F7,
+            &offset6a23801f,
+            SisModulusProfileId::Q128Offset6A23801F,
             SisModulusProfileId::Q128Offset275,
         );
-        assert_check_rejects_profile(&a7f7, SisModulusProfileId::Q128Offset275);
+        assert_check_rejects_profile(&offset6a23801f, SisModulusProfileId::Q128Offset275);
     });
 }
 

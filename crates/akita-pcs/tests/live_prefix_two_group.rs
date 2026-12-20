@@ -15,15 +15,15 @@ use akita_cpu_backend::{CpuBackend, GroupContext};
 use akita_error::AkitaError;
 use akita_params::sis::{
     rounded_up_role_a_inf_norm, sis_table_key_for_linf_bound, small_modulus_outer_depth,
-    CommittedSourceClass, CommittedSourceContract, HonestFoldPolicy, HonestFoldSizingQuery,
-    SmallCommitPrime,
+    CommittedSourceClass, CommittedSourceContract, FoldFailureTarget, HonestFoldPolicy,
+    HonestFoldSizingQuery, SmallCommitPrime,
 };
 use akita_params::{
     lagrange_weights, BasisMode, BlockGeometry, ChunkedWitnessCfg, CommitmentSliceGeometry,
     CommittedGroupBatchProfile, CommittedGroupParams, DecompositionParams, GadgetDigits,
     GroupCommitPhaseParams, InnerCommitMatrixParams, OpeningMethod, OuterCommitMatrixParams,
     PolynomialGroupLayout, PrecommittedGroupProfiles, ScheduleLookupKey, SetupContributionMode,
-    SisMatrixRole, SisModulusProfileId,
+    SetupMode, SisMatrixRole, SisModulusProfileId,
 };
 use akita_pcs::AkitaCommitmentScheme;
 use akita_prover::SelectedProverOpeningData;
@@ -149,6 +149,7 @@ fn reblock_profile(
             num_live_blocks: live_blocks,
             num_positions_per_block: width,
             num_chunks: chunks,
+            num_inner_digit_planes: own.profile.inner.digits.num_digits,
             num_fold_coeffs: input_width * degree * chunks,
             witness_norms: contract
                 .source_norms(
@@ -161,6 +162,7 @@ fn reblock_profile(
                 .fold_witness,
             log_basis_response: own.opening.log_basis_open,
             challenge_config: &own.opening.fold_challenge_config,
+            failure_target: FoldFailureTarget::PerAttempt,
         })
         .expect("fold depth");
     own.opening.num_digits_fold = depth;
@@ -472,8 +474,12 @@ fn run_two_group_live_prefix_suite(
     // Admission looks at the separately keyed matrices too: a setup that
     // holds none admits the row only when the row has no small-modulus group.
     let admits = |setup: &AkitaVerifierSetup<F>| {
-        TrustedScheduleCatalog::<LivePrefixBitsCfg>::verifier_admits(setup.expanded(), row)
-            .expect("admission")
+        TrustedScheduleCatalog::<LivePrefixBitsCfg>::verifier_admits(
+            setup.expanded(),
+            row,
+            SetupMode::Check,
+        )
+        .expect("admission")
     };
     let without_matrices = scheme
         .setup_verifier_small_modulus_matrices(narrowed.clone(), &[])

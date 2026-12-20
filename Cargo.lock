@@ -34,6 +34,7 @@ dependencies = [
  "jolt-inlines-ntt",
  "jolt-poly",
  "rand 0.8.8",
+ "rand_chacha 0.3.1",
  "rand_core 0.6.4",
  "rayon",
  "tracing",
@@ -47,7 +48,7 @@ dependencies = [
  "akita-transcript",
  "criterion",
  "jolt-field",
- "keccak 0.1.6",
+ "keccak",
  "num-bigint 0.5.1",
  "postcard",
  "serde",
@@ -69,6 +70,15 @@ dependencies = [
  "akita-types",
  "jolt-field",
  "serde_json",
+]
+
+[[package]]
+name = "akita-constant-time"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "rayon",
+ "tracing",
 ]
 
 [[package]]
@@ -131,7 +141,7 @@ dependencies = [
  "akita-transcript",
  "jolt-field",
  "jolt-transcript",
- "keccak 0.2.2",
+ "keccak",
  "rand 0.8.8",
  "serde",
  "sha3",
@@ -283,6 +293,7 @@ name = "akita-transcript"
 version = "0.1.0"
 dependencies = [
  "akita-error",
+ "akita-transcript",
  "jolt-field",
  "jolt-transcript",
  "rayon",
@@ -534,6 +545,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d2f6c7dbe95a6ed67ad9f18e57daf93a2f034c524b99fd2b76d18fdfeb6660aa"
 dependencies = [
  "hybrid-array",
+ "zeroize",
 ]
 
 [[package]]
@@ -659,15 +671,6 @@ checksum = "a6ef517f0926dd24a1582492c791b6a4818a4d94e789a334894aa15b0d12f55c"
 
 [[package]]
 name = "cpufeatures"
-version = "0.2.17"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "59ed5838eebb26a2bb2e58f6d5b5316989ae9d08bab10e0e6d103e656d1b0280"
-dependencies = [
- "libc",
-]
-
-[[package]]
-name = "cpufeatures"
 version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5ca28b0ae3115b884660db4118d803791fd6756b6e88f39c0f3f7859060d7566"
@@ -788,6 +791,7 @@ dependencies = [
  "const-oid",
  "crypto-common 0.2.2",
  "ctutils",
+ "zeroize",
 ]
 
 [[package]]
@@ -1011,12 +1015,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8f42a60cbdf9a97f5d2305f08a87dc4e09308d1276d28c869c684d7777685682"
 
 [[package]]
-name = "jolt-field"
+name = "jolt-algebra"
 version = "0.1.0"
-source = "git+https://github.com/a16z/jolt?rev=1976ced1bb8777af51c706c9c2fee15b3de5a10a#1976ced1bb8777af51c706c9c2fee15b3de5a10a"
+source = "git+https://github.com/a16z/jolt?rev=0029819dcc0b65e868dbc9c0c214b4c42fc21ef2#0029819dcc0b65e868dbc9c0c214b4c42fc21ef2"
 dependencies = [
  "bytemuck",
  "cc",
+ "jolt-utils",
  "num-traits",
  "rand_core 0.6.4",
  "rayon",
@@ -1026,14 +1031,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "jolt-field"
+version = "0.1.0"
+source = "git+https://github.com/a16z/jolt?rev=0029819dcc0b65e868dbc9c0c214b4c42fc21ef2#0029819dcc0b65e868dbc9c0c214b4c42fc21ef2"
+dependencies = [
+ "jolt-algebra",
+]
+
+[[package]]
 name = "jolt-inlines-ntt"
 version = "0.1.0"
-source = "git+https://github.com/a16z/jolt?rev=1976ced1bb8777af51c706c9c2fee15b3de5a10a#1976ced1bb8777af51c706c9c2fee15b3de5a10a"
+source = "git+https://github.com/a16z/jolt?rev=0029819dcc0b65e868dbc9c0c214b4c42fc21ef2#0029819dcc0b65e868dbc9c0c214b4c42fc21ef2"
 
 [[package]]
 name = "jolt-metal"
 version = "0.1.0"
-source = "git+https://github.com/a16z/jolt?rev=1976ced1bb8777af51c706c9c2fee15b3de5a10a#1976ced1bb8777af51c706c9c2fee15b3de5a10a"
+source = "git+https://github.com/a16z/jolt?rev=0029819dcc0b65e868dbc9c0c214b4c42fc21ef2#0029819dcc0b65e868dbc9c0c214b4c42fc21ef2"
 dependencies = [
  "bytemuck",
  "jolt-field",
@@ -1046,12 +1059,13 @@ dependencies = [
 [[package]]
 name = "jolt-poly"
 version = "0.1.0"
-source = "git+https://github.com/a16z/jolt?rev=1976ced1bb8777af51c706c9c2fee15b3de5a10a#1976ced1bb8777af51c706c9c2fee15b3de5a10a"
+source = "git+https://github.com/a16z/jolt?rev=0029819dcc0b65e868dbc9c0c214b4c42fc21ef2#0029819dcc0b65e868dbc9c0c214b4c42fc21ef2"
 dependencies = [
  "jolt-field",
  "jolt-utils",
  "num-traits",
  "rand_core 0.6.4",
+ "rayon",
  "serde",
  "thiserror",
  "tracing",
@@ -1060,7 +1074,7 @@ dependencies = [
 [[package]]
 name = "jolt-transcript"
 version = "0.1.0"
-source = "git+https://github.com/a16z/jolt?rev=1976ced1bb8777af51c706c9c2fee15b3de5a10a#1976ced1bb8777af51c706c9c2fee15b3de5a10a"
+source = "git+https://github.com/a16z/jolt?rev=0029819dcc0b65e868dbc9c0c214b4c42fc21ef2#0029819dcc0b65e868dbc9c0c214b4c42fc21ef2"
 dependencies = [
  "blake2",
  "getrandom 0.4.3",
@@ -1073,7 +1087,7 @@ dependencies = [
 [[package]]
 name = "jolt-utils"
 version = "0.1.0"
-source = "git+https://github.com/a16z/jolt?rev=1976ced1bb8777af51c706c9c2fee15b3de5a10a#1976ced1bb8777af51c706c9c2fee15b3de5a10a"
+source = "git+https://github.com/a16z/jolt?rev=0029819dcc0b65e868dbc9c0c214b4c42fc21ef2#0029819dcc0b65e868dbc9c0c214b4c42fc21ef2"
 dependencies = [
  "num-traits",
 ]
@@ -1091,21 +1105,12 @@ dependencies = [
 
 [[package]]
 name = "keccak"
-version = "0.1.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cb26cec98cce3a3d96cbb7bced3c4b16e3d13f27ec56dbd62cbc8f39cfb9d653"
-dependencies = [
- "cpufeatures 0.2.17",
-]
-
-[[package]]
-name = "keccak"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d8f198d1db720e4940b5a493201d199d9f24f568f8f746bd13706243a2f71598"
 dependencies = [
  "cfg-if",
- "cpufeatures 0.3.1",
+ "cpufeatures",
  "hybrid-array",
 ]
 
@@ -1850,7 +1855,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "446ba717509524cb3f22f17ecc096f10f4822d76ab5c0b9822c5f9c284e825f4"
 dependencies = [
  "cfg-if",
- "cpufeatures 0.3.1",
+ "cpufeatures",
  "digest 0.11.3",
 ]
 
@@ -1861,7 +1866,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bc9bad02c26382724b2d2692c6f179285e4b54eeecd7968f52a50059c3c11759"
 dependencies = [
  "digest 0.11.3",
- "keccak 0.2.2",
+ "keccak",
  "sponge-cursor",
 ]
 
@@ -1872,7 +1877,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "09057cb2149ad4cbd2da1e26b351f9a4c354219421229c69c3063e6f61947c4a"
 dependencies = [
  "digest 0.11.3",
- "keccak 0.2.2",
+ "keccak",
  "sponge-cursor",
 ]
 
@@ -1917,6 +1922,9 @@ name = "sponge-cursor"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3a0219bd7d979d58245a4f41f695e1ac9f8befdffadd7f61f1bae9e39abc6620"
+dependencies = [
+ "zeroize",
+]
 
 [[package]]
 name = "spongefish"
@@ -1926,7 +1934,7 @@ checksum = "62560b5029264a655fc461a0ecadc4d24862799190897d3225b3272b7a3f13b7"
 dependencies = [
  "digest 0.11.3",
  "getrandom 0.4.3",
- "keccak 0.2.2",
+ "keccak",
  "zeroize",
 ]
 

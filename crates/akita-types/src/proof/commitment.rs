@@ -158,6 +158,13 @@ mod committed_group_tests {
 
     /// One nv11 group whose A and B matrices share `ring_dimension`.
     fn group_parts(ring_dimension: usize) -> (GroupCommitPhaseParams, Commitment<F>) {
+        group_parts_with_randomness(ring_dimension, 0)
+    }
+
+    fn group_parts_with_randomness(
+        ring_dimension: usize,
+        blinding_cols: usize,
+    ) -> (GroupCommitPhaseParams, Commitment<F>) {
         let ring_dimension_u32 = u32::try_from(ring_dimension).unwrap();
         let positions = (1 << 11) / ring_dimension;
         let a_bound = *akita_params::sis::inner_coeff_linf_bounds(
@@ -178,7 +185,7 @@ mod committed_group_tests {
             positions,
         )
         .expect("audited A profile");
-        let outer_width = inner_commit_matrix.output_rank();
+        let outer_width = inner_commit_matrix.output_rank() + blinding_cols;
         let outer_commit_matrix = OuterCommitMatrixParams::try_new_with_min_rank(
             akita_params::SisTableKey {
                 policy: akita_params::sis::DEFAULT_SIS_SECURITY_POLICY,
@@ -192,6 +199,7 @@ mod committed_group_tests {
         )
         .expect("audited B profile");
         let profile = GroupCommitPhaseParams {
+            blinding_cols,
             version: GroupCommitPhaseParams::VERSION,
             group: PolynomialGroupLayout::new(11, 1),
             blocks: akita_params::BlockGeometry::new(positions, positions, 1),
@@ -285,8 +293,8 @@ mod committed_group_tests {
         let rendered = format!("{:?}", group().digest().as_bytes());
         // The digest hash is Jolt's DigestHasher, independent of the sponge.
         let expected = match jolt_transcript::DIGEST_HASH {
-            jolt_transcript::DigestHash::Sha3_256 => "[11, 226, 212, 108, 183, 163, 86, 169, 104, 101, 105, 212, 16, 51, 26, 22, 20, 48, 14, 190, 25, 186, 44, 179, 12, 147, 179, 135, 94, 75, 83, 223]",
-            jolt_transcript::DigestHash::Keccak256 => "[118, 86, 184, 130, 50, 160, 9, 172, 201, 151, 114, 21, 129, 73, 135, 29, 231, 213, 3, 116, 148, 17, 71, 208, 82, 51, 104, 28, 170, 46, 175, 83]",
+            jolt_transcript::DigestHash::Sha3_256 => "[119, 120, 97, 201, 191, 97, 172, 75, 66, 104, 63, 38, 231, 4, 228, 3, 21, 52, 43, 247, 115, 47, 163, 41, 163, 83, 12, 83, 220, 235, 208, 223]",
+            jolt_transcript::DigestHash::Keccak256 => "[233, 176, 169, 241, 145, 14, 64, 232, 194, 111, 138, 104, 169, 48, 197, 32, 119, 113, 168, 23, 75, 178, 155, 218, 94, 34, 175, 238, 44, 122, 41, 132]",
         };
         assert_eq!(rendered, expected);
     }
@@ -497,5 +505,53 @@ mod committed_group_tests {
                 .serialize_with_mode(Vec::new(), Compress::Yes)
                 .is_err());
         }
+    }
+
+    #[test]
+    fn committed_group_round_trips_nonzero_blinding_cols_and_rejects_underflow() {
+        let (profile, commitment) = group_parts_with_randomness(128, 1);
+        let widened = CommittedGroup::new(profile, commitment)
+            .expect("valid committed group with one randomness column");
+        assert_eq!(widened.profile().blinding_cols, 1);
+
+        for compress in [Compress::No, Compress::Yes] {
+            let mut bytes = Vec::new();
+            widened
+                .serialize_with_mode(&mut bytes, compress)
+                .expect("serialize widened committed group");
+            assert_eq!(bytes.len(), widened.serialized_size(compress));
+            let decoded = CommittedGroup::<F>::deserialize_with_mode(
+                bytes.as_slice(),
+                compress,
+                Validate::Yes,
+                &(),
+            )
+            .expect("deserialize widened committed group");
+            assert_eq!(decoded, widened);
+            assert_eq!(decoded.profile().blinding_cols, 1);
+            assert_eq!(decoded.digest(), widened.digest());
+        }
+
+        // Decoding must reject an outer matrix narrower than the message slice width.
+        let baseline = group();
+        let message_b_width = baseline.profile().outer.matrix.input_width();
+        assert!(message_b_width > 1);
+        let mut narrow_b = canonical_bytes(&baseline);
+        const MATRIX_SIZE: usize = 1 + 1 + 1 + 32 + 4 + 8 + 8 + 16;
+        const OUTER_WIDTH_OFFSET: usize =
+            1 + 16 + 32 + 4 + 8 + MATRIX_SIZE + 4 + 8 + 1 + 1 + 1 + 32 + 4 + 8;
+        let encoded_width = u64::from_le_bytes(
+            narrow_b[OUTER_WIDTH_OFFSET..OUTER_WIDTH_OFFSET + 8]
+                .try_into()
+                .unwrap(),
+        );
+        assert_eq!(encoded_width, message_b_width as u64);
+        narrow_b[OUTER_WIDTH_OFFSET..OUTER_WIDTH_OFFSET + 8]
+            .copy_from_slice(&((message_b_width - 1) as u64).to_le_bytes());
+        let err = decode(&narrow_b).expect_err("underflowing B width must be rejected");
+        assert!(
+            matches!(err, SerializationError::InvalidData(ref msg) if msg.contains("smaller than message slice width")),
+            "unexpected error for underflowing B width: {err:?}"
+        );
     }
 }

@@ -86,7 +86,7 @@ guest's fixed source view. The default is 20 variables. The 32 variable target
 uses the same $D = 256$ source view and is the large recursion benchmark.
 
 The recursion workspace is separate from the main Cargo workspace. It pins
-Rust 1.95, the RISC-V targets, and one exact Jolt revision. This keeps Jolt's
+Rust 1.99.1, the RISC-V targets, and one exact Jolt revision. This keeps Jolt's
 toolchain and patched dependencies out of the main Akita dependency graph.
 
 ## Run the native artifact and guest trace
@@ -139,8 +139,8 @@ ZEROOS_GUEST_RUSTFLAGS=-Zunstable-options \
 ```
 
 The full command performs Jolt preprocessing, proves the guest execution, and
-verifies the resulting Jolt proof. Success ends with
-`Akita-in-Jolt proof OK`, `accepted=true`, and `guest_panic=false`.
+verifies the resulting Jolt proof. On success, the host logs `guest_output=0`
+and `guest_panic=false`, then `is_valid=true`, and finally `Akita-in-Jolt proof OK`.
 
 The 32 variable target is intended for a server with enough memory for its
 large input and trace. Measure it with `--trace-only` first. The current

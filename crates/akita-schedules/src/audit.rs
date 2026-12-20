@@ -321,8 +321,11 @@ fn audit_committed_params(
         dims.d_a(),
         dims.d_b(),
     )?
+    .with_blinding_cols(params.own_group().profile.blinding_cols)?
     .physical_input_width();
-    let expected_d_width = expected_d_width(label, params, num_claims, policy.claim_ext_degree)?;
+    let expected_d_width = expected_d_width(label, params, num_claims, policy.claim_ext_degree)?
+        .checked_add(params.eval_blinding_cols)
+        .ok_or_else(|| invalid(label, "D width overflow"))?;
     if params.inner().matrix.input_width() != expected_a_width
         || params.outer().matrix.input_width() != expected_b_width
         || params.open().matrix.input_width() != expected_d_width
@@ -663,7 +666,7 @@ mod tests {
                 log_commit_bound: 1,
                 log_open_bound: Some(128),
             },
-            sis_modulus_profile: SisModulusProfileId::Q128OffsetA7F7,
+            sis_modulus_profile: SisModulusProfileId::Q128Offset6A23801F,
             sis_security_policy: SisSecurityPolicyId::Quantum169BitADPS16,
             sis_table_digest: SisTableDigest::CURRENT,
             sis_l2_table_digest: SisL2TableDigest::CURRENT,

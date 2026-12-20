@@ -10,9 +10,9 @@
 //! rings at the same point, so the weights of those groups are added ring by
 //! ring and the matrix is walked once.
 
-use super::super::segments::SETUP_SCAN_JOB_RINGS;
 use super::super::*;
 use super::evaluate_role_dims_direct;
+use super::SETUP_SCAN_JOB_RINGS;
 use akita_algebra::cfg_try_fold_reduce;
 use akita_algebra::ring::scalar_powers;
 use akita_algebra::row_batch::WeightedRowBatch;
@@ -451,9 +451,9 @@ mod tests {
     use super::*;
     use akita_params::sis::{SmallCommitPrime, SmallModulusMatrixKey};
     use akita_types::AkitaSetupSeed;
-    use jolt_field::{Ext2, One, Prime128OffsetA7F7, Prime64Offset59, Ring, Zero};
+    use jolt_field::{Ext2, One, Prime128Offset6A23801F, Prime64Offset59, Ring, Zero};
 
-    type F = Prime128OffsetA7F7;
+    type F = Prime128Offset6A23801F;
 
     const D: usize = 64;
     const ROWS: usize = 3;

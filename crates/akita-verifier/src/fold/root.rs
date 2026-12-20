@@ -41,6 +41,7 @@ where
                 setup,
                 grinding,
                 claims,
+                claims.flat_evaluations(),
                 opening_batch,
                 basis,
                 &schedule.root_fold().params,

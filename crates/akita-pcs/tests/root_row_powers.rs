@@ -1,17 +1,15 @@
 //! Both configurations share the same catalog, setup, commitments and public statement.
 #![cfg(feature = "root-row-powers")]
 
-mod common;
-
+use crate::common::*;
 use akita_challenges::FoldChallengeDistribution;
 use akita_config::{transcript_instance_descriptor, RingDimensionSchedule, RootRowBatching};
 use akita_cpu_backend::{CpuBackend, GroupContext};
 use akita_error::AkitaError;
 use akita_params::{ChunkedWitnessCfg, DecompositionParams, SisModulusProfileId};
 use akita_serialization::AkitaDeserialize;
-use akita_types::AkitaInstanceDescriptor;
+use akita_types::{AkitaInstanceDescriptor, ProtocolFeatureSet};
 use akita_verifier::SetupPolicy;
-use common::*;
 
 #[derive(Clone)]
 struct Powers;
@@ -141,8 +139,13 @@ fn same_statement_accepts_only_its_configured_root_row() {
         .unwrap();
         assert_eq!(base_plan.runs(), selected_plan.runs());
         assert_ne!(base_bytes, selected_bytes);
-        let mut descriptor =
-            AkitaInstanceDescriptor::deserialize_uncompressed_exact(&base_bytes, &()).unwrap();
+        let mut descriptor = AkitaInstanceDescriptor::deserialize_uncompressed_exact(
+            &base_bytes,
+            &ProtocolFeatureSet {
+                zk: OneHotCfg::IS_ZK,
+            },
+        )
+        .unwrap();
         assert_eq!(descriptor.grinding.plan_digest, base_plan.digest().unwrap());
         descriptor.grinding.plan_digest = selected_plan.digest().unwrap();
         assert_eq!(descriptor.canonical_bytes().unwrap(), selected_bytes);

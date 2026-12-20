@@ -71,6 +71,10 @@ where
         prepared,
         outer_plan.n_b(),
         prepared_polynomials.iter(),
+        // Extension seam: outer hiding randomness columns, zero width on main (akita#120). No
+        // commitment route samples B randomness, so every frozen profile it
+        // commits has a zero randomness width.
+        &[],
         outer_plan.geometry(),
         outer_plan.log_basis_outer(),
     )?;
@@ -85,11 +89,15 @@ where
     Ok(u)
 }
 
+/// Commit every B slice of one group, appending `randomness` (slice-major,
+/// `geometry.blinding_cols()` rings per slice) after each slice's
+/// message columns.
 fn commit_outer_slices<'a, F, B, const D_B: usize>(
     backend: &B,
     prepared: &B::PreparedSetup,
     n_b: usize,
     polynomial_digits: impl IntoIterator<Item = &'a DigitBlocks>,
+    randomness: &[[i8; D_B]],
     geometry: &akita_params::CommitmentSliceGeometry,
     log_basis: u32,
 ) -> Result<Vec<CyclotomicRing<F, D_B>>, AkitaError>
@@ -118,11 +126,13 @@ where
         .collect::<Result<Vec<_>, AkitaError>>()?;
     let expected_batches = geometry.slice_count().get();
     let owned;
-    let input_refs = if let Some(views) = full_outer_slice_views(&polynomial_planes, geometry) {
+    let input_refs = if let Some(views) =
+        full_outer_slice_views(&polynomial_planes, geometry).filter(|_| randomness.is_empty())
+    {
         views.collect::<Vec<_>>()
     } else {
         let mut slices = Vec::with_capacity(expected_batches);
-        for_each_outer_slice_input::<D_B>(polynomial_planes, geometry, |input| {
+        for_each_outer_slice_input::<D_B>(polynomial_planes, randomness, geometry, |input| {
             slices.push(input.to_vec());
             Ok(())
         })?;

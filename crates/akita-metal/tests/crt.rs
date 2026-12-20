@@ -15,7 +15,7 @@ use akita_algebra::{
 };
 use akita_metal::ntt::DeviceCrtNtt;
 use akita_metal::AkitaMetal;
-use jolt_field::{Prime128OffsetA7F7, Prime64Offset59};
+use jolt_field::{Prime128Offset6A23801F, Prime64Offset59};
 use jolt_metal::runtime::DeviceBuffer;
 use jolt_metal::MetalField;
 use support::{gpu, SplitMix64};
@@ -147,9 +147,9 @@ where
 #[test]
 fn fp128_reconstructs_from_q128_like_cpu() {
     let test = gpu();
-    check::<Prime128OffsetA7F7, 6, 64>(&test.metal, q128_primes());
-    check::<Prime128OffsetA7F7, 6, 256>(&test.metal, q128_primes());
-    check::<Prime128OffsetA7F7, 6, 1024>(&test.metal, q128_primes());
+    check::<Prime128Offset6A23801F, 6, 64>(&test.metal, q128_primes());
+    check::<Prime128Offset6A23801F, 6, 256>(&test.metal, q128_primes());
+    check::<Prime128Offset6A23801F, 6, 1024>(&test.metal, q128_primes());
 }
 
 #[test]

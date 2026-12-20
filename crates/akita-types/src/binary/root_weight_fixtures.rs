@@ -123,6 +123,7 @@ pub fn binary_ordinary_profile_fixture(field: BinaryFieldProfile) -> GroupCommit
     )
     .expect("outer fixture params");
     let profile = GroupCommitPhaseParams {
+        blinding_cols: 0,
         version: GroupCommitPhaseParams::VERSION,
         group: PolynomialGroupLayout::singleton(10),
         blocks: BlockGeometry::new(8, 2, 4),
