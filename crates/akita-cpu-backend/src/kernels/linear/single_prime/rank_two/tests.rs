@@ -10,19 +10,26 @@ const SHAPE: DigitShape = DigitShape {
 struct Bits {
     bytes: Vec<[i8; N]>,
     words: Vec<u64>,
+    negated: bool,
 }
 
 impl I8Rows<N> for Bits {
-    type I8Scratch = ();
+    type I8Scratch = Vec<[i8; N]>;
 
-    fn i8_scratch(&self, _: DigitShape, _: usize) {}
+    fn i8_scratch(&self, _: DigitShape, max_rings: usize) -> Self::I8Scratch {
+        vec![[0; N]; max_rings]
+    }
 
     fn digit_abs_bound(&self, _: DigitShape) -> u64 {
         128
     }
 
+    fn is_binary_01(&self, _: DigitShape) -> bool {
+        !self.negated
+    }
+
     fn is_negated_binary(&self, _: DigitShape) -> bool {
-        true
+        self.negated
     }
 
     fn borrowed_negated_binary_u64(
@@ -33,7 +40,30 @@ impl I8Rows<N> for Bits {
         _: DigitShape,
     ) -> Option<&[u64]> {
         // Mix packed and checked byte input within a single pair.
-        (index == 0).then(|| &self.words[(start + rings.start) * 16..(start + rings.end) * 16])
+        (self.negated && index == 0)
+            .then(|| &self.words[(start + rings.start) * 16..(start + rings.end) * 16])
+    }
+
+    fn i8_rows_negated_binary_01<'a>(
+        &'a self,
+        index: usize,
+        start: usize,
+        rings: Range<usize>,
+        _: DigitShape,
+        scratch: &'a mut Self::I8Scratch,
+    ) -> crate::sources::block_digits::NegatedBinaryRows<'a, N> {
+        if !self.negated || index != TILE {
+            return None;
+        }
+        let rows = &mut scratch[..rings.len()];
+        let mut all_zero = true;
+        for (row, plane) in rows
+            .iter_mut()
+            .zip(&self.bytes[start + rings.start..start + rings.end])
+        {
+            all_zero &= negate_binary_plane_or_zero(plane, row).unwrap();
+        }
+        Some(Ok((rows, all_zero)))
     }
 
     fn i8_rows<'a>(
@@ -42,7 +72,7 @@ impl I8Rows<N> for Bits {
         start: usize,
         rings: Range<usize>,
         _: DigitShape,
-        _: &'a mut (),
+        _: &'a mut Self::I8Scratch,
     ) -> Result<&'a [[i8; N]], AkitaError> {
         Ok(&self.bytes[start + rings.start..start + rings.end])
     }
@@ -124,16 +154,22 @@ fn rank_two_matches_portable_rotations() {
         .collect();
     let prime = SmallCommitPrime::try_new(Q as u32).unwrap();
     let matrix = SinglePrimeMatrix::<N>::prepare(prime, 2, WIDTH, &coefficients).unwrap();
-    let mut words: Vec<u64> = (0..5 * WIDTH * 16).map(|_| rng.gen()).collect();
+    let mut words: Vec<u64> = (0..(TILE + 1) * WIDTH * 16).map(|_| rng.gen()).collect();
     words[..16].fill(u64::MAX);
     words[16..32].fill(0);
     words[WIDTH * 16..(WIDTH + BATCH) * 16].fill(0);
-    words[4 * WIDTH * 16..].fill(0);
+    // Keep the singleton in the second tile live for direct byte decoding.
+    words[(TILE - 1) * WIDTH * 16..TILE * WIDTH * 16].fill(0);
+    words[TILE * WIDTH * 16..(TILE * WIDTH + BATCH) * 16].fill(0);
     let bytes = words
         .chunks_exact(16)
         .map(|w| from_fn(|i| -(((w[i / 64] >> (i % 64)) & 1) as i8)))
         .collect();
-    let mut bits = Bits { words, bytes };
+    let mut bits = Bits {
+        words,
+        bytes,
+        negated: true,
+    };
     check(&matrix, &terms, &bits, &bits.bytes);
     bits.bytes[WIDTH][N - 1] = 1;
     let blocks = [0..WIDTH, WIDTH..2 * WIDTH];
@@ -145,6 +181,13 @@ fn rank_two_matches_portable_rotations() {
         I8CommitPolicy::Dense,
     )
     .is_err());
+
+    bits.bytes.truncate(WIDTH);
+    for x in bits.bytes.as_flattened_mut() {
+        *x = -*x;
+    }
+    bits.negated = false;
+    check(&matrix, &terms, &bits, &bits.bytes);
 
     let signed = (0..WIDTH)
         .map(|_| {

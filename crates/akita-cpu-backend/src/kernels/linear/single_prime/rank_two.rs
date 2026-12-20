@@ -14,6 +14,8 @@ const Q: i32 = 8_404_993;
 const BATCH: usize = 16;
 const STRIP: usize = 256;
 const TILE: usize = 4;
+// Only the final tile may end with an unpaired block.
+const _: () = assert!(TILE.is_multiple_of(2));
 
 pub(super) fn eligible<const D: usize>(
     matrix: &SinglePrimeMatrix<D>,
@@ -54,8 +56,7 @@ struct Kernel<'a, S, const D: usize> {
     shape: DigitShape,
     params: &'a CrtNttParamSet<i32, 1, D>,
     tables: simd::Tables,
-    lut: DigitMontLut<i32, 1>,
-    binary: bool,
+    signed_lut: Option<DigitMontLut<i32, 1>>,
     negated: bool,
 }
 
@@ -66,7 +67,7 @@ impl<S: I8Rows<D>, const D: usize> Kernel<'_, S, D> {
     // transpose for every input ring. Signed digits use the ordinary order.
     #[inline]
     fn frequency(&self, slot: usize) -> usize {
-        if self.binary || self.negated {
+        if self.signed_lut.is_none() {
             const GROUP: usize = 4 * simd::LANES;
             let base = slot / GROUP * GROUP;
             base + 4 * (slot % simd::LANES) + (slot % GROUP) / simd::LANES
@@ -119,12 +120,12 @@ impl<S: I8Rows<D>, const D: usize> Kernel<'_, S, D> {
         } else {
             None
         };
-        let (planes, positive) = match direct {
-            Some(result) => (result?.0, true),
+        let (planes, needs_negation) = match direct {
+            Some(result) => (result?.0, false),
             None => (
                 self.source
                     .i8_rows(index, block.start, range, self.shape, digits)?,
-                self.binary,
+                self.negated,
             ),
         };
         if planes.len() != BATCH {
@@ -132,7 +133,7 @@ impl<S: I8Rows<D>, const D: usize> Kernel<'_, S, D> {
         }
         let mut bits = [0i8; D];
         for (plane, out) in planes.iter().zip(dst) {
-            let zero = if self.negated && !positive {
+            let zero = if needs_negation {
                 negate_binary_plane_or_zero(plane, &mut bits)?
             } else {
                 is_zero_plane(plane)
@@ -142,16 +143,15 @@ impl<S: I8Rows<D>, const D: usize> Kernel<'_, S, D> {
                 continue;
             }
             any = true;
-            if positive || self.negated {
-                let src = if positive { plane } else { &bits };
-                self.tables.bytes(src, &mut out.data)?;
-            } else {
+            if let Some(lut) = &self.signed_lut {
                 let mut limb = [MontCoeff::from_raw(0); D];
-                self.lut
-                    .fill_ntt_limb::<false, D>(0, plane, self.params, &mut limb);
+                lut.fill_ntt_limb::<false, D>(0, plane, self.params, &mut limb);
                 for (d, x) in out.data.iter_mut().zip(limb) {
                     *d = x.raw();
                 }
+            } else {
+                let src = if needs_negation { &bits } else { plane };
+                self.tables.bytes(src, &mut out.data)?;
             }
         }
         Ok(any)
@@ -194,8 +194,8 @@ where
         shape,
         params,
         tables: simd::Tables::new(params),
-        lut: DigitMontLut::new_with_digit_bound(params, source.digit_abs_bound(shape)),
-        binary,
+        signed_lut: (!binary && !negated)
+            .then(|| DigitMontLut::new_with_digit_bound(params, source.digit_abs_bound(shape))),
         negated,
     };
     let init = || Scratch {
