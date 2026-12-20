@@ -142,11 +142,11 @@ pub(super) unsafe fn tail(t: &Tables, a: *mut i32) {
             let s1 = add(b1, b3);
             let d0 = sub(b0, b2);
             let d1 = mul(sub(b1, b3), w2);
-            let [o0, o1, o2, o3] = transpose([add(s0, s1), sub(s0, s1), add(d0, d1), sub(d0, d1)]);
-            store(p, lo(o0, o1));
-            store(p.add(8), lo(o2, o3));
-            store(p.add(16), hi(o0, o1));
-            store(p.add(24), hi(o2, o3));
+            // Keep the four outputs in vector order through the dot.
+            store(p, add(s0, s1));
+            store(p.add(8), sub(s0, s1));
+            store(p.add(16), add(d0, d1));
+            store(p.add(24), sub(d0, d1));
         }
     }
 }
