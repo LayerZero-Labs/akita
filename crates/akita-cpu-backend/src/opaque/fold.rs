@@ -508,7 +508,7 @@ fn add_decompose_fold_witness<const D: usize>(
     witness.ensure_ring_dim::<D>()?;
     if witness.row_count() != row_count {
         return Err(AkitaError::InvalidInput(
-            "batched decompose_fold witness length mismatch".into(),
+            "decompose_fold witness length mismatch".into(),
         ));
     }
     for (dst, src) in centered_coeffs
@@ -516,7 +516,7 @@ fn add_decompose_fold_witness<const D: usize>(
         .zip(witness.centered_coeffs_flat())
     {
         *dst = dst.checked_add(*src).ok_or_else(|| {
-            AkitaError::InvalidInput("batched decompose_fold centered coefficient overflow".into())
+            AkitaError::InvalidInput("decompose_fold centered coefficient overflow".into())
         })?;
     }
     Ok(())

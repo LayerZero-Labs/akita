@@ -564,7 +564,7 @@ fn element_partitioned_decompose_fold_with_tiling<S: BlockDigits<D>, const D: us
                         uses_narrow_accumulation,
                     )
                 })
-                .max(1);
+                .clamp(1, num_positions_per_block);
             let tile_elems = position_tile * num_digits;
             let mut out = vec![[0i32; D]; inner_width];
 
@@ -771,6 +771,8 @@ mod tests {
             .map(|block| {
                 let step = if block % 2 == 0 { 8 } else { 1 };
                 let mut slots: Vec<usize> = (1..D / step - 1).collect();
+                // At both tested degrees, D - step falls inside a 16-coefficient window,
+                // which rules out whole-window gathers even on subring blocks.
                 let mut positions = vec![0u32, ((D / step - 1) * step) as u32];
                 let mut coeffs = Vec::with_capacity(terms);
                 for term in 0..terms {
