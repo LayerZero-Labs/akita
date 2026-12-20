@@ -5,8 +5,6 @@
 //! `jolt_field::Prime128Offset275` that reuses the `fp128::Dense` policy,
 //! names the exact profile of its field, and plans its own schedule.
 
-#![allow(missing_docs)]
-
 use akita_config::{
     policy_of, proof_optimized::fp128, validate_config_policy, CommitmentConfig,
     TrustedScheduleCatalog, ValidatedScheduleCatalog,

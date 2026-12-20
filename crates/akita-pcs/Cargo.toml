@@ -189,6 +189,11 @@ libc = "0.2"
 name = "integration"
 path = "tests/integration.rs"
 
+[[test]]
+name = "binary_end_to_end"
+path = "tests/binary_end_to_end.rs"
+required-features = ["binary"]
+
 [[example]]
 name = "profile"
 path = "examples/profile/main.rs"

@@ -4,13 +4,11 @@
 //! Run it with the default-off extension features enabled as well as disabled.
 #![cfg(not(feature = "dev-protocol"))]
 
-mod common;
-
+use crate::common::*;
 use akita_cpu_backend::{CpuBackend, GroupContext};
 use akita_serialization::AkitaSerialize;
 use akita_transcript::{new_prover_channel, new_verifier_channel};
 use akita_verifier::SetupPolicy;
-use common::*;
 use jolt_transcript::BytesMsg;
 
 #[test]
