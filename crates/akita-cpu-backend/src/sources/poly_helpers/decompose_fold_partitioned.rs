@@ -148,11 +148,6 @@ fn partition_thread_count(num_positions_per_block: usize) -> usize {
 /// worker stays inside L1d (32 positions = 32 KiB at `D = 512`, `num_digits = 1`).
 const NARROW_L1_TILE_BYTES: usize = 32 * 1024;
 
-/// Blocks processed per outer L2 window so all workers share one L2-sized slice
-/// of packed witness blocks and challenge tables (`32` blocks = `8 MiB` of
-/// packed bits at `4,096` rings of `512` bits per block).
-const BLOCK_L2_WINDOW: usize = 32;
-
 fn position_tile_len<const D: usize>(
     num_positions_per_block: usize,
     num_digits: usize,
@@ -227,7 +222,7 @@ impl<const D: usize> DigitPlaneSet<D> for &[i8; D] {
                 &challenge.coeffs[term_range.clone()],
                 &mut narrow[0],
             );
-            flush_narrow_accumulator(narrow, wide);
+            flush_narrow_accumulator(narrow, wide, true);
         }
     }
 }
@@ -328,18 +323,24 @@ impl<const D: usize> DigitPlaneSet<D> for DigitPlanes<'_, D> {
                     }
                 }
             }
-            flush_narrow_accumulator(narrow, wide);
+            flush_narrow_accumulator(narrow, wide, true);
         }
     }
 }
 
 #[inline]
-fn flush_narrow_accumulator<const D: usize>(narrow: &mut [[i16; D]], wide: &mut [[i32; D]]) {
+fn flush_narrow_accumulator<const D: usize>(
+    narrow: &mut [[i16; D]],
+    wide: &mut [[i32; D]],
+    reset: bool,
+) {
     debug_assert_eq!(narrow.len(), wide.len());
     for (narrow_ring, wide_ring) in narrow.iter_mut().zip(wide) {
         for (narrow_coeff, wide_coeff) in narrow_ring.iter_mut().zip(wide_ring) {
             *wide_coeff += i32::from(*narrow_coeff);
-            *narrow_coeff = 0;
+            if reset {
+                *narrow_coeff = 0;
+            }
         }
     }
 }
@@ -354,22 +355,6 @@ enum FoldAccumulator<'a, const D: usize> {
         bound: u64,
         shift: ShiftScratch<D>,
     },
-}
-
-/// Deterministic `narrow` flush-bound transition for one block plan.
-#[inline]
-fn advance_narrow_bound<const D: usize>(bound: &mut u64, plan: &ChallengePlan<D>) {
-    match plan {
-        ChallengePlan::NarrowFull(contribution, _) => {
-            if *bound + contribution > i16::MAX as u64 {
-                *bound = 0;
-            }
-            *bound += contribution;
-        }
-        ChallengePlan::NarrowChunked(_) | ChallengePlan::Wide(_) => {
-            *bound = 0;
-        }
-    }
 }
 
 impl<const D: usize> FoldAccumulator<'_, D> {
@@ -394,7 +379,7 @@ impl<const D: usize> FoldAccumulator<'_, D> {
                 ChallengePlan::NarrowFull(contribution, kernel),
             ) => {
                 if *bound + contribution > i16::MAX as u64 {
-                    flush_narrow_accumulator(narrow, wide);
+                    flush_narrow_accumulator(narrow, wide, true);
                     *bound = 0;
                 }
                 if num_digits == 1 {
@@ -442,7 +427,7 @@ impl<const D: usize> FoldAccumulator<'_, D> {
                 ChallengePlan::NarrowChunked(ranges),
             ) => {
                 if *bound != 0 {
-                    flush_narrow_accumulator(narrow, wide);
+                    flush_narrow_accumulator(narrow, wide, true);
                     *bound = 0;
                 }
                 for (local, ring) in ring_range.enumerate() {
@@ -466,7 +451,7 @@ impl<const D: usize> FoldAccumulator<'_, D> {
                         ..
                     } => {
                         if *bound != 0 {
-                            flush_narrow_accumulator(narrow, wide);
+                            flush_narrow_accumulator(narrow, wide, true);
                             *bound = 0;
                         }
                         wide
@@ -492,7 +477,7 @@ impl<const D: usize> FoldAccumulator<'_, D> {
         Ok(())
     }
 
-    fn flush_if_needed(&mut self) {
+    fn finish(self) {
         if let Self::Narrow {
             wide,
             narrow,
@@ -500,9 +485,8 @@ impl<const D: usize> FoldAccumulator<'_, D> {
             ..
         } = self
         {
-            if *bound != 0 {
-                flush_narrow_accumulator(narrow, wide);
-                *bound = 0;
+            if bound != 0 {
+                flush_narrow_accumulator(narrow, wide, false);
             }
         }
     }
@@ -522,7 +506,6 @@ pub(crate) fn element_partitioned_decompose_fold<S: BlockDigits<D>, const D: usi
         num_positions_per_block,
         shape,
         None,
-        BLOCK_L2_WINDOW,
     )
 }
 
@@ -533,7 +516,6 @@ fn element_partitioned_decompose_fold_with_tiling<S: BlockDigits<D>, const D: us
     num_positions_per_block: usize,
     shape: DigitShape,
     position_tile_override: Option<usize>,
-    block_window: usize,
 ) -> Result<Vec<Vec<[i32; D]>>, AkitaError> {
     let num_digits = shape.num_digits;
     let inner_width = checked::product([num_positions_per_block, num_digits])
@@ -541,7 +523,6 @@ fn element_partitioned_decompose_fold_with_tiling<S: BlockDigits<D>, const D: us
     let digit_abs_bound = source.digit_abs_bound(shape);
     let window_span = source.i8_digit_span(shape).filter(|_| gathers_windows());
     let shifts = shifts_windows();
-    let block_window = block_window.max(1);
     chunk_ranges
         .iter()
         .map(|range| {
@@ -587,117 +568,49 @@ fn element_partitioned_decompose_fold_with_tiling<S: BlockDigits<D>, const D: us
             let tile_elems = position_tile * num_digits;
             let mut out = vec![[0i32; D]; inner_width];
 
-            if uses_narrow_accumulation && plans.len() > block_window {
-                let mut narrow_all = vec![[0i16; D]; inner_width];
-                let mut window_bound = 0u64;
-                for block_slice in plans.chunks(block_window) {
-                    let start_bound = window_bound;
-                    #[allow(
-                        clippy::type_complexity,
-                        reason = "the closure names the item type of the zipped tile iterator"
-                    )]
-                    let run_tile = |(tile_idx, (acc, narrow_tile)): (
-                        usize,
-                        (&mut [[i32; D]], &mut [[i16; D]]),
-                    )|
-                     -> Result<(), AkitaError> {
-                        let elem_start = tile_idx * position_tile;
-                        if elem_start >= num_positions_per_block {
-                            return Ok(());
-                        }
-                        let elem_end = elem_start + acc.len() / num_digits;
-                        let mut digit_scratch = source.scratch(shape, 1);
-                        let mut accumulator = FoldAccumulator::Narrow {
-                            wide: acc,
-                            narrow: narrow_tile,
-                            bound: start_bound,
-                            shift: ShiftScratch::new(),
-                        };
-                        for prepared in block_slice {
-                            let start = prepared.block_start + elem_start;
-                            if start >= ring_end {
-                                accumulator.flush_if_needed();
-                                break;
-                            }
-                            let end = (prepared.block_start + elem_end).min(ring_end);
-                            accumulator.accumulate::<S>(
-                                source,
-                                &mut digit_scratch,
-                                start..end,
-                                shape,
-                                prepared,
-                            )?;
-                        }
-                        Ok(())
-                    };
-                    #[cfg(feature = "parallel")]
-                    out.par_chunks_mut(tile_elems)
-                        .zip(narrow_all.par_chunks_mut(tile_elems))
-                        .enumerate()
-                        .try_for_each(run_tile)?;
-                    #[cfg(not(feature = "parallel"))]
-                    out.chunks_mut(tile_elems)
-                        .zip(narrow_all.chunks_mut(tile_elems))
-                        .enumerate()
-                        .try_for_each(run_tile)?;
-
-                    for prepared in block_slice {
-                        advance_narrow_bound(&mut window_bound, &prepared.plan);
+            // A position tile owns its sums, flush bound and decoder scratch
+            // across all blocks. Finish it while the sums are still local.
+            cfg_chunks_mut!(out, tile_elems)
+                .enumerate()
+                .try_for_each(|(tile_idx, acc)| {
+                    let elem_start = tile_idx * position_tile;
+                    if elem_start >= num_positions_per_block {
+                        return Ok(());
                     }
-                }
-                if window_bound != 0 {
-                    #[cfg(feature = "parallel")]
-                    out.par_chunks_mut(tile_elems)
-                        .zip(narrow_all.par_chunks_mut(tile_elems))
-                        .for_each(|(wide_tile, narrow_tile)| {
-                            flush_narrow_accumulator(narrow_tile, wide_tile);
-                        });
-                    #[cfg(not(feature = "parallel"))]
-                    flush_narrow_accumulator(&mut narrow_all, &mut out);
-                }
-            } else {
-                cfg_chunks_mut!(out, tile_elems)
-                    .enumerate()
-                    .try_for_each(|(tile_idx, acc)| {
-                        let elem_start = tile_idx * position_tile;
-                        if elem_start >= num_positions_per_block {
-                            return Ok(());
+                    let elem_end = elem_start + acc.len() / num_digits;
+                    let mut digit_scratch = source.scratch(shape, 1);
+                    let mut narrow_buf = if uses_narrow_accumulation {
+                        vec![[0i16; D]; acc.len()]
+                    } else {
+                        Vec::new()
+                    };
+                    let mut accumulator = if uses_narrow_accumulation {
+                        FoldAccumulator::Narrow {
+                            wide: acc,
+                            narrow: &mut narrow_buf,
+                            bound: 0,
+                            shift: ShiftScratch::new(),
                         }
-                        let elem_end = elem_start + acc.len() / num_digits;
-                        let mut digit_scratch = source.scratch(shape, 1);
-                        let mut narrow_buf = if uses_narrow_accumulation {
-                            vec![[0i16; D]; acc.len()]
-                        } else {
-                            Vec::new()
-                        };
-                        let mut accumulator = if uses_narrow_accumulation {
-                            FoldAccumulator::Narrow {
-                                wide: acc,
-                                narrow: &mut narrow_buf,
-                                bound: 0,
-                                shift: ShiftScratch::new(),
-                            }
-                        } else {
-                            FoldAccumulator::Wide(acc)
-                        };
-                        for prepared in &plans {
-                            let start = prepared.block_start + elem_start;
-                            if start >= ring_end {
-                                continue;
-                            }
-                            let end = (prepared.block_start + elem_end).min(ring_end);
-                            accumulator.accumulate::<S>(
-                                source,
-                                &mut digit_scratch,
-                                start..end,
-                                shape,
-                                prepared,
-                            )?;
+                    } else {
+                        FoldAccumulator::Wide(acc)
+                    };
+                    for prepared in &plans {
+                        let start = prepared.block_start + elem_start;
+                        if start >= ring_end {
+                            continue;
                         }
-                        accumulator.flush_if_needed();
-                        Ok::<(), AkitaError>(())
-                    })?;
-            }
+                        let end = (prepared.block_start + elem_end).min(ring_end);
+                        accumulator.accumulate::<S>(
+                            source,
+                            &mut digit_scratch,
+                            start..end,
+                            shape,
+                            prepared,
+                        )?;
+                    }
+                    accumulator.finish();
+                    Ok::<(), AkitaError>(())
+                })?;
             Ok(out)
         })
         .collect()
@@ -994,8 +907,8 @@ mod tests {
     /// Digits of -4 under 31 terms of -1 add 124 to the last coefficient of
     /// a ring. After 264 blocks the narrow sum of a position holds 32,736
     /// there, the last such sum inside `i16`, and block 265 must flush it
-    /// first. Both counts match the wide reference, in one window of blocks
-    /// and in windows that end ragged, with every ring on the fused path.
+    /// first. Both counts match the wide reference for whole and ragged
+    /// position tiles, with every ring on the fused path.
     #[test]
     fn narrow_sums_at_the_flush_boundary_match_the_wide_reference() {
         const D: usize = 512;
@@ -1028,7 +941,7 @@ mod tests {
                 None,
             )
             .unwrap();
-            for (tile, window) in [(positions, num_blocks), (2, 32), (1, 7)] {
+            for tile in [positions, 2, 1] {
                 let (got, routes) = routes::recorded(3, || {
                     element_partitioned_decompose_fold_with_tiling::<_, D>(
                         &source,
@@ -1037,10 +950,9 @@ mod tests {
                         positions,
                         shape,
                         Some(tile),
-                        window,
                     )
                 });
-                let case = format!("{num_blocks} blocks, tile {tile}, window {window}");
+                let case = format!("{num_blocks} blocks, tile {tile}");
                 assert_eq!(got.unwrap().pop().unwrap(), expected, "{case}");
                 assert_fused_routes(routes, total_rings, total_rings, true, &case);
             }
@@ -1055,13 +967,10 @@ mod tests {
             log_basis: 3,
         };
 
-        // Test 1, 141, and 1,128 blocks with non-multiple position tile sizes
-        // and non-multiple block windows.
-        for &(num_blocks, positions, pos_tile, block_window) in &[
-            (1usize, 53usize, 7usize, 16usize),
-            (141, 53, 7, 16),
-            (1_128, 37, 11, 32),
-        ] {
+        // Exercise ragged position tiles and a partial last block.
+        for (num_blocks, positions, pos_tile) in
+            [(1usize, 53usize, 7usize), (141, 53, 7), (1_128, 37, 11)]
+        {
             let total_rings = num_blocks * positions - if num_blocks > 1 { 5 } else { 0 };
             let live_len = total_rings * D - 11;
             let num_vars = (total_rings * D).next_power_of_two().trailing_zeros() as usize;
@@ -1109,19 +1018,18 @@ mod tests {
                 )
                 .unwrap();
 
-                let single_window = element_partitioned_decompose_fold_with_tiling::<_, D>(
+                let single_tile = element_partitioned_decompose_fold_with_tiling::<_, D>(
                     &source,
                     &challenges,
                     std::slice::from_ref(&(0..num_blocks)),
                     positions,
                     shape,
                     Some(positions),
-                    num_blocks.max(1),
                 )
                 .unwrap()
                 .pop()
                 .unwrap();
-                assert_eq!(single_window, expected, "single_window blocks={num_blocks}");
+                assert_eq!(single_tile, expected, "single_tile blocks={num_blocks}");
 
                 let tiled = element_partitioned_decompose_fold_with_tiling::<_, D>(
                     &source,
@@ -1130,7 +1038,6 @@ mod tests {
                     positions,
                     shape,
                     Some(pos_tile),
-                    block_window,
                 )
                 .unwrap()
                 .pop()
@@ -1155,7 +1062,6 @@ mod tests {
                         positions,
                         shape,
                         Some(pos_tile),
-                        block_window,
                     )
                     .unwrap()
                     .pop()
