@@ -43,7 +43,7 @@ use akita_params::{
 use akita_serialization::{AkitaSerialize, Compress};
 
 use akita_sumcheck::{EqFactoredSumcheckProof, SumcheckProof};
-use jolt_field::{CanonicalEncoding, Field, Prime128OffsetA7F7, Zero};
+use jolt_field::{CanonicalEncoding, Field, Prime128Offset6A23801F, Zero};
 
 #[path = "schedule_tests/descriptor.rs"]
 mod descriptor;
@@ -57,7 +57,7 @@ mod relation_mode;
 mod sis_occurrences;
 #[path = "schedule_tests/small_modulus_placement.rs"]
 mod small_modulus_placement;
-type F = Prime128OffsetA7F7;
+type F = Prime128Offset6A23801F;
 const TEST_TERMINAL_A_BOUND: u128 = 104_244;
 fn provision_setup_prefix_capacity(params: &mut CommittedGroupParams, n_prefix: usize) {
     let d_setup = params.inner().matrix.ring_dimension();
@@ -569,7 +569,7 @@ fn schedule_accepts_exact_multi_group_prefix_from_mixed_producer() {
 fn terminal_projection_preserves_the_fixed_inner_matrix() {
     let sparse = FoldChallengeDistribution::pm1_only(3);
     let mut committed = CommittedGroupParams::params_only(
-        SisModulusProfileId::Q128OffsetA7F7,
+        SisModulusProfileId::Q128Offset6A23801F,
         64,
         3,
         4,
@@ -714,7 +714,7 @@ fn planned_level_bytes_match_non_offloaded_payload_at_all_bases() {
     const D: usize = 64;
     let fold_challenge_config = FoldChallengeDistribution::pm1_only(3);
     let next_lp = CommittedGroupParams::params_only(
-        SisModulusProfileId::Q128OffsetA7F7,
+        SisModulusProfileId::Q128Offset6A23801F,
         D,
         2,
         2,
@@ -726,7 +726,7 @@ fn planned_level_bytes_match_non_offloaded_payload_at_all_bases() {
 
     for log_basis in 2..=6 {
         let lp = CommittedGroupParams::params_only(
-            SisModulusProfileId::Q128OffsetA7F7,
+            SisModulusProfileId::Q128Offset6A23801F,
             D,
             log_basis,
             2,
@@ -767,7 +767,7 @@ fn planned_terminal_level_bytes_match_terminal_payload_at_all_bases() {
 
     for log_basis in 2..=6 {
         let mut lp = CommittedGroupParams::params_only(
-            SisModulusProfileId::Q128OffsetA7F7,
+            SisModulusProfileId::Q128Offset6A23801F,
             D,
             log_basis,
             2,
@@ -828,7 +828,7 @@ fn planned_batched_root_bytes_match_non_offloaded_payload_at_all_bases() {
     const D: usize = 64;
     let fold_challenge_config = FoldChallengeDistribution::pm1_only(3);
     let next_lp = CommittedGroupParams::params_only(
-        SisModulusProfileId::Q128OffsetA7F7,
+        SisModulusProfileId::Q128Offset6A23801F,
         D,
         2,
         2,
@@ -840,7 +840,7 @@ fn planned_batched_root_bytes_match_non_offloaded_payload_at_all_bases() {
 
     for log_basis in 2..=6 {
         let lp = CommittedGroupParams::params_only(
-            SisModulusProfileId::Q128OffsetA7F7,
+            SisModulusProfileId::Q128Offset6A23801F,
             D,
             log_basis,
             2,
@@ -968,7 +968,7 @@ fn precommitted_descriptor(num_vars: usize) -> GroupCommitPhaseParams {
         akita_params::SisTableKey {
             policy: akita_params::sis::DEFAULT_SIS_SECURITY_POLICY,
             table_digest: akita_params::SisTableDigest::CURRENT,
-            modulus_profile: akita_params::SisModulusProfileId::Q128OffsetA7F7,
+            modulus_profile: akita_params::SisModulusProfileId::Q128Offset6A23801F,
             role: akita_params::sis::SisMatrixRole::Inner,
             ring_dimension: 64,
             coeff_linf_bound: TEST_TERMINAL_A_BOUND,
@@ -978,6 +978,7 @@ fn precommitted_descriptor(num_vars: usize) -> GroupCommitPhaseParams {
     .expect("audited precommitted A matrix");
     let outer_width = inner_commit_matrix.output_rank() * num_live_blocks;
     GroupCommitPhaseParams {
+        blinding_cols: 0,
         version: GroupCommitPhaseParams::VERSION,
         group: PolynomialGroupLayout::new(num_vars, 1),
         blocks: akita_params::BlockGeometry::new(1usize << (num_vars - 6), 16, num_live_blocks),
@@ -992,7 +993,7 @@ fn precommitted_descriptor(num_vars: usize) -> GroupCommitPhaseParams {
                 akita_params::SisTableKey {
                     policy: akita_params::sis::DEFAULT_SIS_SECURITY_POLICY,
                     table_digest: akita_params::SisTableDigest::CURRENT,
-                    modulus_profile: akita_params::SisModulusProfileId::Q128OffsetA7F7,
+                    modulus_profile: akita_params::SisModulusProfileId::Q128Offset6A23801F,
                     role: akita_params::sis::SisMatrixRole::Outer,
                     ring_dimension: 64,
                     coeff_linf_bound: 3,
@@ -1138,7 +1139,7 @@ fn group_batch_key_allows_mixed_polynomial_counts() {
                 akita_params::SisTableKey {
                     policy: akita_params::sis::DEFAULT_SIS_SECURITY_POLICY,
                     table_digest: akita_params::SisTableDigest::CURRENT,
-                    modulus_profile: akita_params::SisModulusProfileId::Q128OffsetA7F7,
+                    modulus_profile: akita_params::SisModulusProfileId::Q128Offset6A23801F,
                     role: akita_params::sis::SisMatrixRole::Outer,
                     ring_dimension: 64,
                     coeff_linf_bound: 3,

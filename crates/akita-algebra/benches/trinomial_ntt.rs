@@ -7,7 +7,7 @@ use akita_algebra::{
     TrinomialNttDomain, TrinomialRing,
 };
 use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};
-use jolt_field::Prime128OffsetA7F7;
+use jolt_field::Prime128Offset6A23801F;
 
 fn input<F: Field, const D: usize, M: TrinomialModulus>(seed: u64) -> TrinomialRing<F, D, M> {
     TrinomialRing::from_coefficients(std::array::from_fn(|index| {
@@ -87,10 +87,10 @@ fn benches(criterion: &mut Criterion) {
     bench_profile::<Prime64Offset23703, 324, MinusTrinomial>(criterion, "p64_23703", "minus");
     bench_profile::<Prime64Offset23703, 648, MinusTrinomial>(criterion, "p64_23703", "minus");
 
-    bench_profile::<Prime128OffsetA7F7, 162, PlusTrinomial>(criterion, "p128_a7f7", "plus");
-    bench_profile::<Prime128OffsetA7F7, 324, MinusTrinomial>(criterion, "p128_a7f7", "minus");
-    bench_profile::<Prime128OffsetA7F7, 648, MinusTrinomial>(criterion, "p128_a7f7", "minus");
-    bench_profile::<Prime128OffsetA7F7, 486, PlusTrinomial>(criterion, "p128_a7f7", "plus");
+    bench_profile::<Prime128Offset6A23801F, 162, PlusTrinomial>(criterion, "p128_a7f7", "plus");
+    bench_profile::<Prime128Offset6A23801F, 324, MinusTrinomial>(criterion, "p128_a7f7", "minus");
+    bench_profile::<Prime128Offset6A23801F, 648, MinusTrinomial>(criterion, "p128_a7f7", "minus");
+    bench_profile::<Prime128Offset6A23801F, 486, PlusTrinomial>(criterion, "p128_a7f7", "plus");
 }
 
 criterion_group!(trinomial_ntt, benches);

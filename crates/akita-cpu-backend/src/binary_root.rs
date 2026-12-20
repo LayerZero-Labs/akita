@@ -22,12 +22,12 @@ use akita_types::binary::{BinarySourceDescriptor, BINARY_RESPONSE_INTERVAL};
 use akita_types::native_root_relation::{binary_commitment_group, NativeRootGroup};
 use akita_types::root_repacking::{RootCoefficientRepacking, RootRepackingSegment};
 use jolt_field::solinas::parallel::*;
-use jolt_field::{CanonicalEncoding, Field, One, Prime128OffsetA7F7, Ring};
+use jolt_field::{CanonicalEncoding, Field, One, Prime128Offset6A23801F, Ring};
 
 use crate::kernels::trinomial_relation::TrinomialRelationQuotientBuilder;
 
 const D: usize = 648;
-type AuxiliaryRing = TrinomialRing<Prime128OffsetA7F7, D, MinusTrinomial>;
+type AuxiliaryRing = TrinomialRing<Prime128Offset6A23801F, D, MinusTrinomial>;
 
 pub(crate) mod evaluation;
 mod residual;
@@ -153,7 +153,7 @@ impl BinaryRootRelation {
             validate_relation_operands(descriptor, matrix, &response, images, family)?;
         let rank = matrix.len();
         let embedded_challenges = embed_challenges(descriptor, challenges, family)?;
-        let auxiliary_modulus = (-Prime128OffsetA7F7::one())
+        let auxiliary_modulus = (-Prime128Offset6A23801F::one())
             .to_u128_checked()
             .and_then(|x| x.checked_add(1))
             .ok_or(AkitaError::InvalidProof)?;
@@ -476,12 +476,12 @@ fn embed_challenges(
 }
 
 fn auxiliary_ring(coefficients: &[i128; D]) -> Result<AuxiliaryRing, AkitaError> {
-    AuxiliaryRing::from_coefficients(coefficients.map(Prime128OffsetA7F7::from_i128))
+    AuxiliaryRing::from_coefficients(coefficients.map(Prime128Offset6A23801F::from_i128))
         .map_err(|error| invalid(&error.to_string()))
 }
 
 fn lift_auxiliary(
-    value: Prime128OffsetA7F7,
+    value: Prime128Offset6A23801F,
     modulus: u128,
     bound: u128,
 ) -> Result<i128, AkitaError> {

@@ -121,6 +121,14 @@ pub struct CommittedGroupParams {
     /// Endpoints of this fold's inherited own-group block partition.
     #[serde(default)]
     pub witness_chunk_ends: Vec<usize>,
+    /// Evaluation blinding ring columns appended to the shared D matrix after
+    /// every group's opening segment.
+    ///
+    /// Extension seam: evaluation blinding columns (akita#120). Schedule
+    /// formats omit this field. Decoded and planned schedules use zero
+    /// blinding columns, so the D matrix contains only the opening columns.
+    #[serde(skip)]
+    pub eval_blinding_cols: usize,
 }
 
 /// Text formats omit the multi-chunk fields when they are unset, so
@@ -172,6 +180,7 @@ impl CommittedGroupParams {
             witness_chunk,
             successor_block_len: None,
             witness_chunk_ends: Vec::new(),
+            eval_blinding_cols: 0,
         })
     }
 

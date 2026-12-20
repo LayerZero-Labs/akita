@@ -150,6 +150,8 @@ pub struct RelationGroupRows {
     /// group's inner matrix is taken modulo a small prime. They add witness
     /// cells and no relation row.
     pub integer_quotient: Option<IntegerQuotientRows>,
+    /// Outer blinding ring columns appended to every B slice input.
+    pub blinding_cols: usize,
 }
 
 impl RelationGroupRows {
@@ -170,6 +172,8 @@ pub struct RelationRhsLayout {
     pub d_ring_dimension: usize,
     pub n_d: usize,
     pub groups: Vec<RelationGroupRows>,
+    /// Evaluation blinding ring columns appended to the shared D input.
+    pub eval_blinding_cols: usize,
     pub(crate) compression: Option<RelationCompressionLayout>,
 }
 
@@ -184,6 +188,7 @@ impl RelationRhsLayout {
             d_ring_dimension,
             n_d,
             groups,
+            eval_blinding_cols: 0,
             compression: None,
         }
     }

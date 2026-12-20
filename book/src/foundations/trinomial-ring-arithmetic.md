@@ -59,7 +59,7 @@ The initial supported shapes are:
 | Field profile | Plus degrees | Minus degrees |
 | --- | --- | --- |
 | `Prime64Offset23703` | 162 | 324, 648 |
-| `Prime128OffsetA7F7` | 162, 486 | 324, 648 |
+| `Prime128Offset6A23801F` | 162, 486 | 324, 648 |
 
 The generic implementation can accept another even degree when the same root
 condition holds.

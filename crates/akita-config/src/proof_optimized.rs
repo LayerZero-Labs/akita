@@ -10,7 +10,7 @@ use akita_params::{
     verifier_setup_resident_prefix_capacity_for_schedule, FoldSchedule, OpeningClaimsLayout,
 };
 use akita_types::AkitaExpandedSetup;
-use jolt_field::{Ext2, FpExt4, Prime128OffsetA7F7, Prime32Offset99, Prime64Offset59};
+use jolt_field::{Ext2, FpExt4, Prime128Offset6A23801F, Prime32Offset99, Prime64Offset59};
 
 /// Minimum proof-optimized log-basis.
 ///
@@ -35,7 +35,7 @@ const fn proof_optimized_inner_basis_range(
     let max = match profile {
         akita_params::SisModulusProfileId::Q32Offset99 => 10,
         akita_params::SisModulusProfileId::Q64Offset59
-        | akita_params::SisModulusProfileId::Q128OffsetA7F7
+        | akita_params::SisModulusProfileId::Q128Offset6A23801F
         | akita_params::SisModulusProfileId::Q128Offset275 => PROOF_OPTIMIZED_INNER_LOG_BASIS_MAX,
     };
     (PROOF_OPTIMIZED_LOG_BASIS_MIN, max)
@@ -123,13 +123,19 @@ pub fn verifier_schedule_fits_setup(
     setup: &AkitaExpandedSetup<impl jolt_field::Field>,
     schedule: &FoldSchedule,
     layout: &OpeningClaimsLayout,
+    mode: akita_params::SetupMode,
 ) -> Result<bool, AkitaError> {
-    let required = verifier_setup_matrix_capacity_for_schedule(schedule, layout)?;
+    let required = verifier_setup_matrix_capacity_for_schedule(schedule, layout, mode)?;
     if required.num_field_elements > setup.shared_matrix_capacity() {
         return Ok(false);
     }
     if setup.is_streaming_shared() {
-        let resident = verifier_setup_resident_prefix_capacity_for_schedule(schedule, layout)?;
+        let resident = match mode {
+            akita_params::SetupMode::Check => {
+                verifier_setup_resident_prefix_capacity_for_schedule(schedule, layout)?
+            }
+            akita_params::SetupMode::Defer => required,
+        };
         if resident.num_field_elements > setup.shared_matrix().num_field_elements() {
             return Ok(false);
         }

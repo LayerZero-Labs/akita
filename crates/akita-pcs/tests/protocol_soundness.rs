@@ -22,7 +22,7 @@ use jolt_field::{
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
 
-mod common;
+use crate::common;
 use common::load_workspace_scheme;
 #[cfg(feature = "logging-transcript")]
 use common::mutations::{
@@ -485,8 +485,12 @@ fn fp64_fused_root_tail_matches_materialized_end_to_end() {
             .resolve_selection(selection)
             .expect("resolved schedule");
         let admits = |setup: &AkitaVerifierSetup<fp64::Field>| {
-            akita_config::TrustedScheduleCatalog::<Cfg>::verifier_admits(setup.expanded(), row)
-                .expect("admission")
+            akita_config::TrustedScheduleCatalog::<Cfg>::verifier_admits(
+                setup.expanded(),
+                row,
+                akita_params::SetupMode::Check,
+            )
+            .expect("admission")
         };
         assert!(admits(&materialized));
         assert!(admits(&streaming));
@@ -519,7 +523,8 @@ fn fp64_fused_root_tail_matches_materialized_end_to_end() {
             assert!(
                 akita_config::TrustedScheduleCatalog::<Cfg>::verifier_admits(
                     sized.expanded(),
-                    priced_row
+                    priced_row,
+                    akita_params::SetupMode::Check,
                 )
                 .expect("admission"),
                 "a row the sizer priced is not admitted"

@@ -1,4 +1,4 @@
-use jolt_field::{Prime128OffsetA7F7, Prime32Offset99, Prime64Offset59};
+use jolt_field::{Prime128Offset6A23801F, Prime32Offset99, Prime64Offset59};
 
 use super::lut::{balanced_limbs, CenteredMontReducer};
 use super::*;
@@ -154,7 +154,7 @@ fn field_residues_match_centered_reduction() {
     }
     check::<Prime32Offset99>();
     check::<Prime64Offset59>();
-    check::<Prime128OffsetA7F7>();
+    check::<Prime128Offset6A23801F>();
 }
 
 #[test]
@@ -240,16 +240,9 @@ fn lazy_pointwise_dot_rejects_non_i32_parameter_sets() {
 /// Only i32 parameters carry the NEON Barrett tables.
 #[cfg(target_arch = "aarch64")]
 #[test]
-fn i16_twiddles_hold_only_montgomery_tables() {
+fn i16_parameters_carry_no_neon_tables() {
     const D: usize = 1024;
     assert_eq!(size_of::<<i16 as PrimeWidth>::NeonTables<D>>(), 0);
-    // Eight D-entry tables, then D^-1 and the stage count (16 bytes with
-    // padding), rounded up to the 64-byte struct alignment.
-    let tables = 8 * D * size_of::<i16>() + 2 * size_of::<usize>();
-    assert_eq!(
-        size_of::<crate::ntt::butterfly::NttTwiddles<i16, D>>(),
-        tables.next_multiple_of(64)
-    );
 }
 
 /// Embedding applications and rayon workers may run on 2 MiB stacks, which

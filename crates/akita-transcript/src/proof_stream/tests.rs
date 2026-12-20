@@ -441,6 +441,33 @@ fn fold_preview_matches_live_prover_and_verifier() {
 
 #[cfg(feature = "prover")]
 #[test]
+fn one_shot_fold_preview_replays_without_a_response_nonce() {
+    use crate::{ProverTranscript, VerifierTranscript};
+    const SESSION: &[u8] = b"fold-preview/one-shot";
+    const WORK_BITS: u32 = 8;
+    let mut prover = new_prover_channel(SESSION);
+    let mut preview = FoldPreview::one_shot(&prover);
+    preview.grind(WORK_BITS).unwrap();
+    let work = preview.take_work().unwrap();
+    assert_eq!(work.nonce(), 0);
+    work.commit(&mut prover).unwrap();
+
+    // Only the proof of work goes on the wire, even though the counter is zero.
+    let mut reference = new_prover_channel(SESSION);
+    reference.grind(WORK_BITS).unwrap();
+    assert_eq!(prover.narg_string(), reference.narg_string());
+    let challenge = prover.verifier_message::<[u8; 32]>();
+    assert_eq!(preview.state.verifier_message::<[u8; 32]>(), challenge);
+    assert_eq!(reference.verifier_message::<[u8; 32]>(), challenge);
+
+    let mut verifier = new_verifier_channel(SESSION, prover.narg_string());
+    verifier.check_grind(WORK_BITS).unwrap();
+    assert_eq!(verifier.verifier_message::<[u8; 32]>(), challenge);
+    verifier.check_eof().unwrap();
+}
+
+#[cfg(feature = "prover")]
+#[test]
 fn fold_preview_zero_bit_work_is_a_no_op() {
     let prover = new_prover_channel(b"fold-preview");
     let mut preview = FoldPreview::new(&prover, 3);
@@ -638,8 +665,9 @@ fn parallel_fold_work_equals_serial_nonce_and_next_squeeze() {
             for seed in 0..96u32 {
                 let bits = [0, 3, 7, 8, 9, 10, 11][seed as usize % 7];
                 let live = new_prover_channel(&seed.to_le_bytes());
-                let mut serial = FoldPreview::new(&live, seed.wrapping_mul(0x9e3779b9));
-                let mut candidate = FoldPreview::new(&live, serial.nonce);
+                let counter = seed.wrapping_mul(0x9e3779b9);
+                let mut serial = FoldPreview::new(&live, counter);
+                let mut candidate = FoldPreview::new(&live, counter);
                 serial.state.grind(bits).unwrap();
                 candidate.grind(bits).unwrap();
                 assert_eq!(candidate.state.narg_string(), serial.state.narg_string());

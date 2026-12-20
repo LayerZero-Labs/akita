@@ -227,7 +227,25 @@ fn compressed_layout_places_integer_quotients_before_every_compression_span() {
         .filter(|range| range.end <= first_f)
         .map(|range| range.len())
         .sum();
-    assert_eq!(layout.chunk_shape().expect("shape").tail_prefix_len, prefix);
+    let block = geometry
+        .rhs_layout()
+        .relation_coefficient_block_len()
+        .unwrap();
+    let mut expected = WitnessTailShape::from_len(prefix);
+    expected.push_align(block).unwrap();
+    for layer in layout.compression_layers() {
+        let f = &layer.f_spans()[0].1;
+        let alignment = f
+            .map()
+            .ring_dimension()
+            .max(layer.h_span().map().ring_dimension());
+        let end = layout.r_rows()[layer.h_quotient_row().unwrap()].range().end;
+        expected
+            .push_step(alignment, end - f.range().start)
+            .unwrap();
+    }
+    expected.push_align(block).unwrap();
+    assert_eq!(layout.chunk_shape().expect("shape").tail, expected);
     layout
         .validate_internal_ranges()
         .expect("exact live partition");
@@ -440,7 +458,7 @@ fn pin_fixtures() -> Vec<PinFixture> {
         params.payload_mode = CommitmentPayloadMode::Raw;
         let plan = RelationQuotientPlan::for_field_bits(
             &params,
-            SisModulusProfileId::Q128OffsetA7F7.field_bits(),
+            SisModulusProfileId::Q128Offset6A23801F.field_bits(),
         )
         .expect("plan");
         fixtures.push(PinFixture {

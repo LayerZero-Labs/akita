@@ -11,7 +11,7 @@
 //! field-native [`TrinomialAdjoint::apply`] sum exactly.
 
 use akita_error::{checked, AkitaError};
-use jolt_field::{CanonicalEncoding, Field, One, Prime128OffsetA7F7, Ring, Zero};
+use jolt_field::{CanonicalEncoding, Field, One, Prime128Offset6A23801F, Ring, Zero};
 #[cfg(feature = "parallel")]
 use rayon::prelude::*;
 
@@ -19,7 +19,7 @@ use super::{internal, trace, TrinomialAdjoint};
 use crate::fft::{primitive_nth_root, FftWorkspace, SmoothDomain, SmoothFftField};
 use crate::ring::trinomial::TrinomialModulus;
 
-type Auxiliary = Prime128OffsetA7F7;
+type Auxiliary = Prime128Offset6A23801F;
 
 /// Per-worker transform buffers.
 struct Scratch {

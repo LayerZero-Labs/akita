@@ -18,8 +18,8 @@ use akita_types::binary::{
 };
 use akita_types::opening_claims::GroupClaimKind;
 use akita_types::{
-    AkitaVerifierSetup, CommittedGroup, DigitRangeEqualityPoint, FpExtEncoding, GrindingReplay,
-    OpeningClaims, RingVec,
+    AkitaVerifierSetup, CommittedGroup, DigitRangeEqualityPoint, FoldResponseReplay, FpExtEncoding,
+    GrindingReplay, OpeningClaims, RingVec,
 };
 use jolt_field::{CanonicalEncoding, ExtField, Field, MulBaseUnreduced, Ring};
 
@@ -296,9 +296,9 @@ where
     let equality_point =
         DigitRangeEqualityPoint::from_column_then_ring_challenges(&tau0, num_vars, 0)?;
     let stage1 = Stage1Verifier::new(equality_point, DigitRangePlan::new(8)?)
-        .verify::<F>(grinding, None, 0)?;
+        .verify::<F, _>(grinding, None, 0)?;
     let gamma = grinding.grinded_ext_challenge::<E>(GrindingSite::Stage2Batch { level: 0 })?;
-    let mut channel = akita_types::GrindingSumcheckVerifier::<F, E>::new(
+    let mut channel = akita_types::GrindingSumcheckVerifier::<F, E, _>::new(
         grinding,
         SumcheckProtocol::Stage2,
         0,

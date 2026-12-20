@@ -1,4 +1,4 @@
-use jolt_field::{Field, Prime128OffsetA7F7, Ring, Zero};
+use jolt_field::{Field, Prime128Offset6A23801F, Ring, Zero};
 
 use super::*;
 use crate::fft::{field_pow, primitive_nth_root, Prime64Offset23703};
@@ -141,21 +141,21 @@ fn p64_initial_tower_matches_schoolbook() {
 
 #[test]
 fn p128_initial_tower_matches_schoolbook() {
-    assert_roundtrip_and_product::<Prime128OffsetA7F7, 162, PlusTrinomial>();
-    assert_roundtrip_and_product::<Prime128OffsetA7F7, 324, MinusTrinomial>();
-    assert_roundtrip_and_product::<Prime128OffsetA7F7, 648, MinusTrinomial>();
+    assert_roundtrip_and_product::<Prime128Offset6A23801F, 162, PlusTrinomial>();
+    assert_roundtrip_and_product::<Prime128Offset6A23801F, 324, MinusTrinomial>();
+    assert_roundtrip_and_product::<Prime128Offset6A23801F, 648, MinusTrinomial>();
 }
 
 #[test]
 fn p128_degree_486_scalar_profile_is_generic() {
-    assert_roundtrip_and_product::<Prime128OffsetA7F7, 486, PlusTrinomial>();
+    assert_roundtrip_and_product::<Prime128Offset6A23801F, 486, PlusTrinomial>();
 }
 
 #[test]
 fn prepared_i8_transforms_match_field_conversion_at_small_and_full_ranges() {
     assert_i8_lut_matches_field_transform::<Prime64Offset23703, 162, PlusTrinomial>(4);
     assert_i8_lut_matches_field_transform::<Prime64Offset23703, 648, MinusTrinomial>(8);
-    assert_i8_lut_matches_field_transform::<Prime128OffsetA7F7, 324, MinusTrinomial>(7);
+    assert_i8_lut_matches_field_transform::<Prime128Offset6A23801F, 324, MinusTrinomial>(7);
 }
 
 #[test]
@@ -190,7 +190,7 @@ fn prepared_i8_transform_rejects_invalid_basis_and_digits_before_output_mutation
 #[test]
 fn packed_pointwise_accumulation_matches_fused_scalar_kernel() {
     assert_packed_accumulation_matches_scalar::<Prime64Offset23703, 162, PlusTrinomial>();
-    assert_packed_accumulation_matches_scalar::<Prime128OffsetA7F7, 162, PlusTrinomial>();
+    assert_packed_accumulation_matches_scalar::<Prime128Offset6A23801F, 162, PlusTrinomial>();
 }
 
 #[test]

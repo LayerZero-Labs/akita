@@ -242,8 +242,11 @@ impl VerifierSetupCapacities {
         for row in catalog.rows_within_setup_capacity(max_num_vars, max_num_batched_polys)? {
             supported = true;
             let opening_layout = row.profiles().opening_layout()?;
-            let row_verifier =
-                verifier_setup_matrix_capacity_for_schedule(row.schedule(), &opening_layout)?;
+            let row_verifier = verifier_setup_matrix_capacity_for_schedule(
+                row.schedule(),
+                &opening_layout,
+                akita_params::SetupMode::Check,
+            )?;
             matrix_capacity.num_field_elements = matrix_capacity
                 .num_field_elements
                 .max(row_verifier.num_field_elements);

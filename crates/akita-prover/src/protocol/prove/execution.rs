@@ -298,6 +298,11 @@ where
         + 'static,
     H: CommitmentHandleMetadata + 'static,
 {
+    if Cfg::IS_ZK {
+        return Err(AkitaError::InvalidSetup(
+            "clear prover does not support zero-knowledge configurations".into(),
+        ));
+    }
     let setup_batch = opening.setup_batch;
     let (resolved, digests, claims, grinding_plan, descriptor_bytes) = root::resolve_root::<Cfg, H>(
         expanded,
@@ -338,7 +343,7 @@ where
         .ok_or_else(|| AkitaError::Internal("proof schedule has no fold levels".into()))?;
     let root_executor = registry.slot(root_id)?;
     let identity = NEXT_PROOF
-        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+        .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
         .map_err(|_| AkitaError::Internal("proof identity exhausted".into()))?;
     let request = ProofRequest {
         setup: expanded,

@@ -8,7 +8,7 @@ use std::{fmt::Debug, hint::black_box, time::Duration};
 use akita_algebra::{Field, MinusTrinomial, Prime64Offset23703, SmoothFftField, TrinomialRing};
 use akita_cpu_backend::benchmark_support::TrinomialRelationQuotientBuilder;
 use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};
-use jolt_field::Prime128OffsetA7F7;
+use jolt_field::Prime128Offset6A23801F;
 
 fn input<F: Field, const D: usize>(seed: u64) -> TrinomialRing<F, D, MinusTrinomial> {
     TrinomialRing::from_coefficients(std::array::from_fn(|index| {
@@ -105,8 +105,8 @@ fn profile<F: SmoothFftField + Debug, const D: usize>(c: &mut Criterion, name: &
 fn benchmarks(c: &mut Criterion) {
     profile::<Prime64Offset23703, 324>(c, "p64");
     profile::<Prime64Offset23703, 648>(c, "p64");
-    profile::<Prime128OffsetA7F7, 324>(c, "p128");
-    profile::<Prime128OffsetA7F7, 648>(c, "p128");
+    profile::<Prime128Offset6A23801F, 324>(c, "p128");
+    profile::<Prime128Offset6A23801F, 648>(c, "p128");
 }
 
 criterion_group!(benches, benchmarks);

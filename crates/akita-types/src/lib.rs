@@ -32,7 +32,7 @@ pub use field_reduction::{
     embed_ring_subfield_vector, embed_subfield, pack_tensor_base_lift_i8_digits, psi_embed,
     recover_ring_subfield_inner_product, trace_h, FpExtEncoding, SubfieldParams,
 };
-pub use fold_sites::FoldSite;
+pub use fold_sites::{bind_fold_openings, FoldSite};
 pub use instance_descriptor::{
     digest_effective_schedule, digest_serializable, setup_seed_digest, AkitaInstanceDescriptor,
     AlgebraSection, CallSection, PlanSection, ProtocolFeatureSet, SetupSection,
@@ -41,14 +41,15 @@ pub use instance_descriptor::{
 pub use l2_sites::{l2_prefix, l2_virtual_evaluations};
 pub use ntt_cache::{
     build_riscv64_scalar_q128_cache_artifact, centered_quotient_requires_i16_tail,
-    centered_quotient_requires_i16_tail_for_field, decode_riscv64_scalar_q128_cache,
-    dense_i8_commit_prefers_exact_ifma52, ntt_cache_requires_exactness_tail,
-    prepare_compression_ntt_cache, prepare_joined_exact_ntt_cache, prepare_ntt_cache,
-    prepare_reduced_compression_ntt_cache, prepared_verifier_ntt_cache_metadata,
-    select_compression_crt_ntt_params, select_crt_ntt_params, view_riscv64_scalar_q128_cache,
-    FieldCrtBases, NttCacheKey, NttCacheMode, NttPrefixRequirement, NttTransformDomain,
-    PreparedNttCache, PreparedNttTailPairView, PreparedVerifierNttCacheBinding,
-    PreparedVerifierNttCacheMetadata, ProtocolCrtNttParams, PREPARED_VERIFIER_NTT_CACHE_MAX_BYTES,
+    centered_quotient_requires_i16_tail_for_field, crt_profile_selectable,
+    decode_riscv64_scalar_q128_cache, dense_i8_commit_prefers_exact_ifma52,
+    ntt_cache_requires_exactness_tail, prepare_compression_ntt_cache,
+    prepare_joined_exact_ntt_cache, prepare_ntt_cache, prepare_reduced_compression_ntt_cache,
+    prepared_verifier_ntt_cache_metadata, select_compression_crt_ntt_params, select_crt_ntt_params,
+    unselectable_crt_profile_error, view_riscv64_scalar_q128_cache, CrtNttProfile, FieldCrtBases,
+    NttCacheKey, NttCacheMode, NttPrefixRequirement, NttTransformDomain, PreparedNttCache,
+    PreparedNttTailPairView, PreparedVerifierNttCacheBinding, PreparedVerifierNttCacheMetadata,
+    ProtocolCrtNttParams, PREPARED_VERIFIER_NTT_CACHE_MAX_BYTES,
 };
 pub use proof::{
     assemble_compressed_relation_rhs, assemble_relation_rhs, build_compression_relation_weights,
@@ -116,10 +117,11 @@ pub use trace_weight::{
     EvaluationTraceGroupParameters, EvaluationTraceInputs,
 };
 pub use transcript_grinding::{
-    GrindingReplay, GrindingSumcheckVerifier, PendingEof, ProofAcceptance, VerifierGrinding,
+    FoldResponseReplay, GrindingReplay, GrindingSumcheckVerifier, PendingEof, ProofAcceptance,
+    VerifierGrinding, VerifierGrindingChannel,
 };
 #[cfg(feature = "prover")]
-pub use transcript_grinding::{GrindingSumcheckProver, ProverGrinding};
+pub use transcript_grinding::{GrindingSumcheckProver, ProverGrinding, ProverGrindingChannel};
 
 #[cfg(test)]
 mod schedule_tests;

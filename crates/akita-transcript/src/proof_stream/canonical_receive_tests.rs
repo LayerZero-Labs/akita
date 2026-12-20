@@ -1,6 +1,6 @@
 use super::*;
 use jolt_field::{
-    CanonicalBytes, FpExt4, FpExt8, Prime128OffsetA7F7 as Wide, Prime32Offset99 as Small,
+    CanonicalBytes, FpExt4, FpExt8, Prime128Offset6A23801F as Wide, Prime32Offset99 as Small,
 };
 use std::sync::atomic::{AtomicUsize, Ordering};
 

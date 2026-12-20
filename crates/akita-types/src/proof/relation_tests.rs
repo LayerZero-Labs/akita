@@ -1,7 +1,7 @@
 use super::*;
 use akita_params::layout::relation_layout::{RelationGroupRows, RelationRowGeometry};
 use akita_params::{CommitmentRingDims, CommitmentSliceCount, OpeningMethod};
-use jolt_field::{ExtField, Fp32, FpExt2, NegOneNr, Prime128OffsetA7F7, Ring, Zero};
+use jolt_field::{ExtField, Fp32, FpExt2, NegOneNr, Prime128Offset6A23801F, Ring, Zero};
 
 type F = Fp32<251>;
 type E = FpExt2<F, NegOneNr>;
@@ -178,7 +178,7 @@ fn mixed_role_dims_relation_rhs_coeff_len_matches_per_segment_widths() {
 
 #[test]
 fn group_local_a_b_dims_share_d_in_rhs_and_claim() {
-    type G = Prime128OffsetA7F7;
+    type G = Prime128Offset6A23801F;
     let final_dims = CommitmentRingDims {
         inner: 256,
         outer: 128,
@@ -194,6 +194,7 @@ fn group_local_a_b_dims_share_d_in_rhs_and_claim() {
         1,
         vec![
             RelationGroupRows {
+                blinding_cols: 0,
                 group_index: 0,
                 role_dims: final_dims,
                 opening_geometry: RelationRowGeometry::native(final_dims.d_a()).unwrap(),
@@ -204,6 +205,7 @@ fn group_local_a_b_dims_share_d_in_rhs_and_claim() {
                 integer_quotient: None,
             },
             RelationGroupRows {
+                blinding_cols: 0,
                 group_index: 1,
                 role_dims: precommitted_dims,
                 opening_geometry: RelationRowGeometry::native(precommitted_dims.d_a()).unwrap(),
@@ -268,6 +270,7 @@ fn rows_allow_group_a_larger_than_final_group_a() {
         1,
         vec![
             RelationGroupRows {
+                blinding_cols: 0,
                 group_index: 0,
                 role_dims: CommitmentRingDims {
                     inner: 64,
@@ -282,6 +285,7 @@ fn rows_allow_group_a_larger_than_final_group_a() {
                 integer_quotient: None,
             },
             RelationGroupRows {
+                blinding_cols: 0,
                 group_index: 1,
                 role_dims: CommitmentRingDims {
                     inner: 128,

@@ -9,7 +9,7 @@ use akita_algebra::{
     TrinomialModulus, TrinomialNtt, TrinomialNttDomain, TrinomialNttWorkspace, TrinomialRing,
 };
 use criterion::{criterion_group, criterion_main, BatchSize, BenchmarkId, Criterion, Throughput};
-use jolt_field::{Prime128OffsetA7F7, WithPacking};
+use jolt_field::{Prime128Offset6A23801F, WithPacking};
 
 #[path = "ntt_comparison/ifma.rs"]
 mod ifma;
@@ -685,11 +685,11 @@ fn benches(criterion: &mut Criterion) {
     bench_trinomial::<Prime64Offset23703, 648, MinusTrinomial>(criterion, "p64_23703", "minus");
 
     let q128 = q128_primes();
-    bench_crt::<Prime128OffsetA7F7, Q128_NUM_PRIMES, 128>(criterion, "p128_a7f7", q128);
-    bench_crt::<Prime128OffsetA7F7, Q128_NUM_PRIMES, 256>(criterion, "p128_a7f7", q128);
-    bench_trinomial::<Prime128OffsetA7F7, 162, PlusTrinomial>(criterion, "p128_a7f7", "plus");
-    bench_trinomial::<Prime128OffsetA7F7, 324, MinusTrinomial>(criterion, "p128_a7f7", "minus");
-    bench_trinomial::<Prime128OffsetA7F7, 648, MinusTrinomial>(criterion, "p128_a7f7", "minus");
+    bench_crt::<Prime128Offset6A23801F, Q128_NUM_PRIMES, 128>(criterion, "p128_a7f7", q128);
+    bench_crt::<Prime128Offset6A23801F, Q128_NUM_PRIMES, 256>(criterion, "p128_a7f7", q128);
+    bench_trinomial::<Prime128Offset6A23801F, 162, PlusTrinomial>(criterion, "p128_a7f7", "plus");
+    bench_trinomial::<Prime128Offset6A23801F, 324, MinusTrinomial>(criterion, "p128_a7f7", "minus");
+    bench_trinomial::<Prime128Offset6A23801F, 648, MinusTrinomial>(criterion, "p128_a7f7", "minus");
 
     bench_crt_matvec::<Prime64Offset23703, Q64_NUM_PRIMES, 256>(criterion, "p64_23703", Q64_PRIMES);
     bench_trinomial_matvec::<Prime64Offset23703, 162, PlusTrinomial>(
@@ -708,18 +708,18 @@ fn benches(criterion: &mut Criterion) {
         "minus",
     );
 
-    bench_crt_matvec::<Prime128OffsetA7F7, Q128_NUM_PRIMES, 256>(criterion, "p128_a7f7", q128);
-    bench_trinomial_matvec::<Prime128OffsetA7F7, 162, PlusTrinomial>(
+    bench_crt_matvec::<Prime128Offset6A23801F, Q128_NUM_PRIMES, 256>(criterion, "p128_a7f7", q128);
+    bench_trinomial_matvec::<Prime128Offset6A23801F, 162, PlusTrinomial>(
         criterion,
         "p128_a7f7",
         "plus",
     );
-    bench_trinomial_matvec::<Prime128OffsetA7F7, 324, MinusTrinomial>(
+    bench_trinomial_matvec::<Prime128Offset6A23801F, 324, MinusTrinomial>(
         criterion,
         "p128_a7f7",
         "minus",
     );
-    bench_trinomial_matvec::<Prime128OffsetA7F7, 648, MinusTrinomial>(
+    bench_trinomial_matvec::<Prime128Offset6A23801F, 648, MinusTrinomial>(
         criterion,
         "p128_a7f7",
         "minus",

@@ -248,6 +248,7 @@ mod tests {
             group: PolynomialGroupLayout::singleton(10),
             blocks: BlockGeometry::new(8, 2, 4),
             outer_slice_count: CommitmentSliceCount::ONE,
+            blinding_cols: 0,
             inner: RoleParams::new(GadgetDigits::new(3, 1), inner),
             outer: RoleParams::new(GadgetDigits::new(3, digits), outer),
         }

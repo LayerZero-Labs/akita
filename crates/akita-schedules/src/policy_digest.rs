@@ -58,7 +58,7 @@ fn sis_modulus_profile_tag(family: akita_params::SisModulusProfileId) -> u64 {
     match family {
         akita_params::SisModulusProfileId::Q32Offset99 => 0,
         akita_params::SisModulusProfileId::Q64Offset59 => 1,
-        akita_params::SisModulusProfileId::Q128OffsetA7F7 => 2,
+        akita_params::SisModulusProfileId::Q128Offset6A23801F => 2,
         akita_params::SisModulusProfileId::Q128Offset275 => 4,
     }
 }
@@ -145,7 +145,7 @@ mod tests {
                 log_commit_bound: 1,
                 log_open_bound: Some(128),
             },
-            sis_modulus_profile: akita_params::SisModulusProfileId::Q128OffsetA7F7,
+            sis_modulus_profile: akita_params::SisModulusProfileId::Q128Offset6A23801F,
             sis_security_policy: akita_params::DEFAULT_SIS_SECURITY_POLICY,
             sis_table_digest: akita_params::SisTableDigest::CURRENT,
             sis_l2_table_digest: akita_params::SisL2TableDigest::CURRENT,

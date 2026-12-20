@@ -162,7 +162,7 @@ fn deserialize_sis_modulus_profile<R: Read>(
     match tag[0] {
         0 => Ok(SisModulusProfileId::Q32Offset99),
         1 => Ok(SisModulusProfileId::Q64Offset59),
-        2 => Ok(SisModulusProfileId::Q128OffsetA7F7),
+        2 => Ok(SisModulusProfileId::Q128Offset6A23801F),
         4 => Ok(SisModulusProfileId::Q128Offset275),
         _ => Err(SerializationError::InvalidData(
             "invalid SIS modulus profile tag".to_string(),
@@ -317,6 +317,7 @@ fn deserialize_committed_group_profile<R: Read>(
     let outer_commit_matrix: OuterCommitMatrixParams =
         deserialize_commit_matrix(&mut reader, compress, validate)?;
     Ok(GroupCommitPhaseParams {
+        blinding_cols: 0,
         version,
         group,
 
@@ -576,6 +577,7 @@ pub fn setup_prefix_precommitted_params(
             return Ok(GroupOpenPhaseParams {
                 setup_natural_len: None,
                 profile: GroupCommitPhaseParams {
+                    blinding_cols: 0,
                     version: GroupCommitPhaseParams::VERSION,
                     group: PolynomialGroupLayout::singleton(n_prefix.trailing_zeros() as usize),
 

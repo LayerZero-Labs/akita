@@ -110,6 +110,8 @@ pub(crate) struct RingRelationWitness<F: Field + CanonicalEncoding> {
     groups: Vec<RingRelationGroupWitness<F>>,
     d_quotients: RelationDQuotientWitness<F>,
     compression: Option<CompressionWitnessMaterialization<F>>,
+    /// D hiding randomness the opening payload was computed with.
+    d_randomness: Vec<i8>,
 }
 
 impl<F: Field + CanonicalEncoding> RingRelationWitness<F> {
@@ -122,7 +124,14 @@ impl<F: Field + CanonicalEncoding> RingRelationWitness<F> {
             groups,
             d_quotients,
             compression,
+            d_randomness: Vec::new(),
         }
+    }
+
+    /// Attach the D hiding randomness the opening payload was computed with.
+    pub(crate) fn with_d_randomness(mut self, d_randomness: Vec<i8>) -> Self {
+        self.d_randomness = d_randomness;
+        self
     }
 }
 
@@ -218,6 +227,8 @@ pub(crate) struct PreparedRingSwitchGroup<F: Field + CanonicalEncoding> {
     pub(crate) role_dims: CommitmentRingDims,
     pub(crate) e_hat: DigitBlocks,
     pub(crate) t_hat: DigitBlocks,
+    /// Slice-major B hiding randomness of the consumed commitment.
+    pub(crate) outer_randomness: Vec<i8>,
     /// Block-major native-A rows: `[block][A row][coefficient]`.
     pub(crate) inner_relation: crate::opaque::OpaqueInnerRelationState<F>,
     pub(crate) folded_opening: GroupFoldedOpening<F>,
@@ -493,6 +504,7 @@ where
         groups,
         d_quotients,
         compression,
+        d_randomness,
     } = witness;
     if groups.len() != opening_batch.num_groups() {
         return Err(AkitaError::InvalidInput(
@@ -547,6 +559,22 @@ where
             .num_live_blocks()
             .checked_mul(group_lp.a_rows_len())
             .ok_or_else(|| AkitaError::Internal("commitment hint row count overflow".into()))?;
+        if inner_rows_by_polynomial.is_empty() {
+            return Err(AkitaError::Internal(
+                "prepared ring-switch group has no inner coefficient row".into(),
+            ));
+        }
+        let block_count =
+            akita_error::checked::product([polynomial_count, group_lp.num_live_blocks()])
+                .ok_or_else(|| {
+                    AkitaError::Internal("commitment hint block count overflow".into())
+                })?;
+        akita_error::checked::product([
+            polynomial_count,
+            expected_rings_per_polynomial,
+            group_dims.d_a(),
+        ])
+        .ok_or_else(|| AkitaError::Internal("commitment hint coefficient count overflow".into()))?;
         let t_hat = dispatch_for_field!(
             ProtocolDispatchSlot::Role(RingRole::Inner),
             F,
@@ -557,8 +585,7 @@ where
                     F,
                     group_dims.d_b(),
                     |D_B| {
-                        let mut blocks =
-                            Vec::with_capacity(polynomial_count * group_lp.num_live_blocks());
+                        let mut blocks = Vec::with_capacity(block_count);
                         for rows in inner_rows_by_polynomial {
                             let typed_rows = rows.as_ring_slice::<D_G>().map_err(|_| {
                                 AkitaError::Internal(
@@ -583,11 +610,24 @@ where
                 )
             }
         )?;
+        let outer_randomness = inner_relation.outer_randomness().to_vec();
+        let expected_randomness = group_lp
+            .profile
+            .derive_slice_geometry()?
+            .total_blinding_cols()?
+            .checked_mul(group_dims.d_b())
+            .ok_or_else(|| AkitaError::Internal("B randomness length overflow".into()))?;
+        if outer_randomness.len() != expected_randomness {
+            return Err(AkitaError::Internal(
+                "consumed commitment's B randomness disagrees with its profile".into(),
+            ));
+        }
         owned.push(PreparedRingSwitchGroup {
             params: group_lp,
             role_dims: group_dims,
             e_hat,
             t_hat,
+            outer_randomness,
             inner_relation,
             folded_opening,
             fold,
@@ -686,6 +726,7 @@ where
                 emit_reduced_witness_tail(&mut out, &witness_layout, compression.as_ref())?
             }
         }
+        emit_witness_randomness(&mut out, &witness_layout, &owned, &d_randomness)?;
     }
     let expected = witness_layout.live_coeff_len();
     if out.position() > expected {
@@ -964,6 +1005,42 @@ fn emit_compression_witness_event<F: Field + CanonicalEncoding>(
             )
         })?;
     emit_packed_negative_binary(|offset, digits| out.write_at(offset, digits), span, packed)
+}
+
+/// Write every group's B randomness and the D randomness into the randomness
+/// section of the layout.
+fn emit_witness_randomness<F: Field + CanonicalEncoding>(
+    out: &mut PackedSignedDigitWriter,
+    layout: &WitnessLayout,
+    groups: &[PreparedRingSwitchGroup<F>],
+    d_randomness: &[i8],
+) -> Result<(), AkitaError> {
+    let randomness = layout.randomness();
+    for (group_index, group) in groups.iter().enumerate() {
+        if randomness.outer(group_index).len() != group.outer_randomness.len() {
+            return Err(AkitaError::Internal(
+                "B randomness disagrees with its witness span".into(),
+            ));
+        }
+    }
+    // The writer takes spans in physical order, which is relation order (the
+    // final group first), not group order.
+    for (group_index, range) in randomness.outer_spans() {
+        let group = groups.get(*group_index).ok_or_else(|| {
+            AkitaError::Internal("B randomness span names a missing group".into())
+        })?;
+        out.write_at(range.start, &group.outer_randomness)?;
+    }
+    let range = randomness.opening();
+    if range.len() != d_randomness.len() {
+        return Err(AkitaError::Internal(
+            "D randomness disagrees with its witness span".into(),
+        ));
+    }
+    if !range.is_empty() {
+        out.write_at(range.start, d_randomness)?;
+    }
+    Ok(())
 }
 
 fn emit_reduced_witness_tail<F: Field + CanonicalEncoding>(

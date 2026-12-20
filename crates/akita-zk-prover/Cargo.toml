@@ -2,7 +2,7 @@
 name = "akita-zk-prover"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.95"
+rust-version.workspace = true
 license = "Apache-2.0 OR MIT"
 description = "Prover-side building blocks for zero-knowledge Akita openings"
 repository = "https://github.com/LayerZero-Labs/akita"
@@ -16,7 +16,7 @@ akita-algebra = { version = "0.1.0", path = "../akita-algebra" }
 rand_core = "0.6"
 
 [dev-dependencies]
-jolt-field = { version = "=0.1.0", git = "https://github.com/a16z/jolt", rev = "1976ced1bb8777af51c706c9c2fee15b3de5a10a", default-features = false, features = [
+jolt-field = { version = "=0.1.0", git = "https://github.com/a16z/jolt", rev = "0029819dcc0b65e868dbc9c0c214b4c42fc21ef2", default-features = false, features = [
   "solinas",
 ] }
 rand = "0.8"

@@ -75,7 +75,7 @@ dense_config!(
 dense_config!(
     Offset275FieldWithA7f7Profile,
     Prime128Offset275,
-    Q128OffsetA7F7,
+    Q128Offset6A23801F,
     "test_q128_offset275_field_a7f7_profile"
 );
 dense_config!(
@@ -240,9 +240,9 @@ fn commitment_binds_the_profile_to_the_exact_field_modulus() {
         assert_decode_rejects_profile(
             &offset275,
             SisModulusProfileId::Q128Offset275,
-            SisModulusProfileId::Q128OffsetA7F7,
+            SisModulusProfileId::Q128Offset6A23801F,
         );
-        assert_check_rejects_profile(&offset275, SisModulusProfileId::Q128OffsetA7F7);
+        assert_check_rejects_profile(&offset275, SisModulusProfileId::Q128Offset6A23801F);
         // Tag 5 on the A7F7 field.
         let a7f7 = committed_group!(
             fp128::Dense,
@@ -251,7 +251,7 @@ fn commitment_binds_the_profile_to_the_exact_field_modulus() {
         );
         assert_decode_rejects_profile(
             &a7f7,
-            SisModulusProfileId::Q128OffsetA7F7,
+            SisModulusProfileId::Q128Offset6A23801F,
             SisModulusProfileId::Q128Offset275,
         );
         assert_check_rejects_profile(&a7f7, SisModulusProfileId::Q128Offset275);

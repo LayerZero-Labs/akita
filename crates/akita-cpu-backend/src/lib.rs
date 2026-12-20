@@ -68,7 +68,10 @@ pub mod custom_source {
     pub use crate::sources::signed_blocks::SignedBlockPoly;
 }
 
-/// Arithmetic entry points exercised by the crate's standalone kernel benchmarks.
+/// Arithmetic and sumcheck entry points for the crate's standalone benchmarks.
+///
+/// These exports are available with default features disabled, including in
+/// the serial and parallel release Clippy lanes.
 #[doc(hidden)]
 pub mod benchmark_support {
     pub use crate::arithmetic::extension_opening_reduction::tensor_column_partials_from_base_evals;
@@ -79,7 +82,13 @@ pub mod benchmark_support {
     };
     #[cfg(feature = "binary")]
     pub use crate::kernels::trinomial_relation::TrinomialRelationQuotientBuilder;
+    pub use crate::opaque::sumcheck::digit_range::LowBasisRangeCheckProver;
+    pub use crate::opaque::sumcheck::relation_range_image::{
+        DenseRelationWeights, PreparedProverLinearTerms, RelationRangeImageProver,
+        RelationWeightOracle,
+    };
     pub use crate::sources::onehot::column_sweep_ajtai_onehot_multi;
+    pub use crate::sources::packed_digits::PackedSignedDigits;
     pub use crate::sources::poly_helpers::balanced_ring_decompose_fold_partitioned;
     pub use crate::sources::signed_blocks::{negate_binary_slice, negate_binary_slice_scalar};
     pub use akita_algebra::ntt::{MontCoeff, NttPrime};

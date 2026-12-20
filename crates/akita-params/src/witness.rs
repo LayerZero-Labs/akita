@@ -20,7 +20,7 @@ mod quotient_breakdown;
 mod scalar_len;
 mod tail;
 
-pub use chunk_partition::{dyadic_block_ranges, WitnessChunkShape};
+pub use chunk_partition::{dyadic_block_ranges, WitnessChunkShape, WitnessTailShape};
 pub use chunked_cfg::{ChunkedWitnessCfg, MultiChunkProfileId, MAX_WITNESS_CHUNKS};
 pub use quotient_breakdown::QuotientCoefficientBreakdown;
 pub use tail::RelationQuotientPlan;
@@ -100,8 +100,7 @@ pub struct WitnessLayout {
     opening_batch: Option<OpeningClaimsLayout>,
     extension_degree: usize,
     num_chunks: usize,
-    compression_alignment: usize,
-    tail_suffix_alignment: usize,
+    tail_shape: WitnessTailShape,
     units: Vec<WitnessUnitLayout>,
     compression_layers: Vec<CompressionWitnessLayerLayout>,
     compression_alignment_ranges: Vec<Range<usize>>,
@@ -109,6 +108,7 @@ pub struct WitnessLayout {
     /// Integer quotient rows of small-modulus groups, in relation-row order.
     /// Empty when no group of the level has a small-modulus inner matrix.
     integer_quotients: Vec<WitnessIntegerQuotientRowLayout>,
+    randomness: WitnessRandomnessLayout,
     /// Envelope containing everything after the chunk-major Z/E/T body.
     tail_range: Range<usize>,
 }
@@ -212,6 +212,51 @@ impl WitnessIntegerQuotientRowLayout {
         let local = checked::mul_add(digit, self.ring_dimension, coefficient)
             .ok_or_else(|| AkitaError::InvalidSetup("witness K index overflow".into()))?;
         checked_range_index(&self.range, local, "witness K")
+    }
+}
+
+/// Hiding-randomness section at the end of the witness tail.
+///
+/// Extension seam: outer hiding randomness columns, zero width on main (akita#120). Clear
+/// layouts have no span, so every other offset keeps its value.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WitnessRandomnessLayout {
+    /// Slice-major B randomness of each group with nonzero randomness, in
+    /// relation order: slice `s`, column `j` and coefficient `c` sit at
+    /// `start + (s * R_B + j) * d_b + c`.
+    outer: Vec<(usize, Range<usize>)>,
+    /// D randomness: column `j` and coefficient `c` sit at
+    /// `start + j * d_d + c`. Empty when the level has none.
+    opening: Range<usize>,
+}
+
+impl WitnessRandomnessLayout {
+    /// B randomness span of `group_index`, empty when that group has none.
+    #[must_use]
+    pub fn outer(&self, group_index: usize) -> Range<usize> {
+        self.outer
+            .iter()
+            .find_map(|(group, range)| (*group == group_index).then(|| range.clone()))
+            .unwrap_or_default()
+    }
+
+    /// Every nonempty B randomness span, tagged by group, in relation order.
+    #[must_use]
+    pub fn outer_spans(&self) -> &[(usize, Range<usize>)] {
+        &self.outer
+    }
+
+    /// D randomness span, empty when the level has none.
+    #[must_use]
+    pub fn opening(&self) -> Range<usize> {
+        self.opening.clone()
+    }
+
+    fn ranges(&self) -> impl Iterator<Item = Range<usize>> + '_ {
+        self.outer
+            .iter()
+            .map(|(_, range)| range.clone())
+            .chain(std::iter::once(self.opening.clone()))
     }
 }
 
@@ -568,8 +613,7 @@ impl WitnessLayout {
             opening_batch: None,
             extension_degree: 0,
             num_chunks: 0,
-            compression_alignment: 1,
-            tail_suffix_alignment: 1,
+            tail_shape: WitnessTailShape::from_len(r_end.saturating_sub(r_start)),
             units,
             compression_layers: Vec::new(),
             compression_alignment_ranges: Vec::new(),
@@ -579,6 +623,7 @@ impl WitnessLayout {
                 rows: r_rows,
             },
             integer_quotients: Vec::new(),
+            randomness: WitnessRandomnessLayout::default(),
             tail_range: r_start..r_end,
         }
     }
@@ -595,6 +640,27 @@ impl WitnessLayout {
             self.tail_range.end = self.tail_range.end.max(end);
         }
         self.integer_quotients = rows;
+        self.tail_shape = WitnessTailShape::from_len(self.tail_range.len());
+        self
+    }
+
+    /// Append hiding-randomness spans after the tail of a test layout.
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn with_blinding_for_test(
+        mut self,
+        outer: Vec<(usize, Range<usize>)>,
+        opening: Range<usize>,
+    ) -> Self {
+        let end = outer
+            .iter()
+            .map(|(_, range)| range.end)
+            .chain([opening.end, self.tail_range.end])
+            .max()
+            .unwrap_or(self.tail_range.end);
+        self.randomness = WitnessRandomnessLayout { outer, opening };
+        self.tail_range.end = end;
+        self.tail_shape = WitnessTailShape::from_len(self.tail_range.len());
         self
     }
 
@@ -666,6 +732,7 @@ impl WitnessLayout {
             ranges.push(layer.h_span.range());
         }
         ranges.extend(self.compression_alignment_ranges.iter().cloned());
+        ranges.extend(self.randomness.ranges());
         ranges.retain(|range| !range.is_empty());
         ranges.sort_unstable_by_key(|range| range.start);
         let mut cursor = 0usize;
@@ -853,15 +920,13 @@ impl WitnessLayout {
             opening_batch: Some(opening_batch.clone()),
             extension_degree: relation_geometry.extension_degree(),
             num_chunks,
-            compression_alignment: relation_geometry
-                .rhs_layout()
-                .relation_coefficient_block_len()?,
-            tail_suffix_alignment: successor_a_alignment,
+            tail_shape: tail.tail_shape,
             units,
             compression_layers: tail.compression_layers,
             compression_alignment_ranges: alignment_ranges,
             relation_quotients: tail.relation_quotients,
             integer_quotients: tail.integer_quotients,
+            randomness: tail.randomness,
             tail_range: tail_start..tail.end,
         })
     }
@@ -901,10 +966,7 @@ impl WitnessLayout {
         let mut shape = WitnessChunkShape {
             body_lengths: [0; MAX_WITNESS_CHUNKS],
             num_chunks: self.num_chunks,
-            tail_prefix_len: 0,
-            tail_alignment: 1,
-            tail_len: self.tail_range.len(),
-            tail_suffix_alignment: 1,
+            tail: self.tail_shape,
         };
         for unit in &self.units {
             let len = unit
@@ -921,54 +983,6 @@ impl WitnessLayout {
             *body = body
                 .checked_add(len)
                 .ok_or_else(|| AkitaError::Internal("witness body overflow".into()))?;
-        }
-        if let Some(layer) = self.compression_layers.first() {
-            let first_f = layer
-                .f_spans
-                .first()
-                .ok_or_else(|| AkitaError::Internal("compression layer has no F spans".into()))?
-                .1
-                .range
-                .start;
-            shape.tail_prefix_len = checked::sum(
-                self.r_rows()
-                    .iter()
-                    .filter(|row| row.range.end <= first_f)
-                    .map(|row| row.range.len())
-                    .chain(
-                        self.integer_quotients
-                            .iter()
-                            .filter(|row| row.range.end <= first_f)
-                            .map(|row| row.range.len()),
-                    ),
-            )
-            .ok_or_else(|| AkitaError::Internal("witness quotient width overflow".into()))?;
-            shape.tail_alignment = layer
-                .f_spans
-                .iter()
-                .map(|(_, span)| span.map.ring_dimension())
-                .chain([
-                    layer.h_span.map.ring_dimension(),
-                    self.compression_alignment,
-                ])
-                .max()
-                .unwrap_or(1);
-            shape.tail_suffix_alignment = self.tail_suffix_alignment;
-            shape.tail_len = self
-                .r_rows()
-                .iter()
-                .map(|row| row.range.end)
-                .chain(
-                    self.compression_layers
-                        .iter()
-                        .map(|layer| layer.h_span.range.end),
-                )
-                .max()
-                .ok_or_else(|| AkitaError::Internal("witness compression tail is empty".into()))?
-                .checked_sub(first_f)
-                .ok_or_else(|| {
-                    AkitaError::Internal("witness compression tail is reversed".into())
-                })?;
         }
         Ok(shape)
     }
@@ -1016,6 +1030,12 @@ impl WitnessLayout {
     #[must_use]
     pub fn compression_alignment_ranges(&self) -> &[Range<usize>] {
         &self.compression_alignment_ranges
+    }
+
+    /// Hiding-randomness spans at the end of the tail.
+    #[must_use]
+    pub const fn randomness(&self) -> &WitnessRandomnessLayout {
+        &self.randomness
     }
 
     pub fn r_rows(&self) -> &[WitnessQuotientRowLayout] {
@@ -1345,7 +1365,7 @@ fn checked_owned_block(unit: &WitnessUnitLayout, global_block: usize) -> Result<
     };
     let local = global_block
         .checked_sub(unit.global_block_start)
-        .ok_or_else(&ownership_error)?;
+        .ok_or_else(ownership_error)?;
     if local >= unit.num_live_blocks {
         return Err(ownership_error());
     }

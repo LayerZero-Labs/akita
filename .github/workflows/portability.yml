@@ -82,6 +82,23 @@ jobs:
           export "${{ steps.sha3.outputs.require }}=1"
           cargo test --release -p akita-types --lib proof::setup
           cargo test --release -p akita-verifier --lib setup_contribution
+      - name: Run constant-time worker and DIT tests
+        run: cargo test --release -p akita-constant-time --lib
+
+  macos-aarch64:
+    name: Native Apple Silicon constant-time DIT
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions-rust-lang/setup-rust-toolchain@ecabd13d1c56bd1345c230e542e9144811ad706f # v2.0.0
+        with:
+          cache-save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Require native Apple Silicon FEAT_DIT
+        run: |
+          test "$(uname -m)" = "arm64"
+          test "$(sysctl -n hw.optional.arm.FEAT_DIT)" = "1"
+      - name: Run constant-time worker and DIT tests
+        run: cargo test --release -p akita-constant-time --lib
 
   x86-avx2:
     name: Native x86-64 AVX2 kernels
@@ -180,6 +197,7 @@ jobs:
     needs:
       - portable-x86
       - aarch64-neon
+      - macos-aarch64
       - x86-avx2
       - avx512-ifma
       - wasm-serialization
