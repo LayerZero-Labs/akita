@@ -103,6 +103,7 @@ dependencies = [
  "jolt-poly",
  "rayon",
  "tracing",
+ "zeroize",
 ]
 
 [[package]]

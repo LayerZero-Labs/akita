@@ -98,6 +98,7 @@ dependencies = [
  "rand 0.8.8",
  "rayon",
  "tracing",
+ "zeroize",
 ]
 
 [[package]]

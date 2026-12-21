@@ -10,14 +10,15 @@ use akita_params::SUPPORTED_COMMITMENT_RING_DIMS;
 use jolt_field::{CanonicalEncoding, Field};
 use std::borrow::Cow;
 use std::sync::{Arc, OnceLock};
+use zeroize::Zeroizing;
 
 #[cfg(feature = "parallel")]
 use rayon::prelude::*;
 
 enum SignedBlockStorage {
-    I8(Vec<i8>),
+    I8(Arc<Zeroizing<Vec<i8>>>),
     I16(Vec<i16>),
-    I32(Vec<i32>),
+    I32(Arc<Zeroizing<Vec<i32>>>),
     DecodedI8(Arc<dyn SignedBlockDecoder>),
 }
 
@@ -35,6 +36,11 @@ pub struct SignedBlockPoly {
 impl SignedBlockPoly {
     /// Own signed eight-bit coefficients, zero-extended past their length.
     pub fn i8(values: Vec<i8>, num_vars: usize) -> Result<Self, AkitaError> {
+        Self::shared_i8(Arc::new(Zeroizing::new(values)), num_vars)
+    }
+
+    /// Retain shared signed coordinates, zero-extended past their length.
+    pub fn shared_i8(values: Arc<Zeroizing<Vec<i8>>>, num_vars: usize) -> Result<Self, AkitaError> {
         let blocks = SignedBlocks::i8(&values, num_vars)?;
         let len = blocks.len();
         Ok(Self::new(SignedBlockStorage::I8(values), len, num_vars))
@@ -49,6 +55,14 @@ impl SignedBlockPoly {
 
     /// Own signed thirty-two-bit coefficients, zero-extended past their length.
     pub fn i32(values: Vec<i32>, num_vars: usize) -> Result<Self, AkitaError> {
+        Self::shared_i32(Arc::new(Zeroizing::new(values)), num_vars)
+    }
+
+    /// Retain shared signed coordinates, zero-extended past their length.
+    pub fn shared_i32(
+        values: Arc<Zeroizing<Vec<i32>>>,
+        num_vars: usize,
+    ) -> Result<Self, AkitaError> {
         let blocks = SignedBlocks::i32(&values, num_vars)?;
         let len = blocks.len();
         Ok(Self::new(SignedBlockStorage::I32(values), len, num_vars))

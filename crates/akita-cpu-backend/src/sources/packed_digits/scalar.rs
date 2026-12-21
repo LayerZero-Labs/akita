@@ -65,7 +65,6 @@ pub(super) fn decode_at_zero_padded(storage: &[u8], index: usize, bit_width: u8)
     sign_extend(raw, bit_width)
 }
 
-#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
 pub(super) fn decode_full_block(
     encoded: &[u8],
     bit_width: u8,
