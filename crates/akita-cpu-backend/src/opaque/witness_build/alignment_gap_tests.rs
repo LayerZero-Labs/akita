@@ -66,7 +66,11 @@ pub(super) fn fill_alignment_gaps(
         if !injection.pending.is_empty() {
             injection.built_witnesses += 1;
         }
-        PackedSignedDigits::from_i8_digits(digits, packed.bit_width())
+        PackedSignedDigits::from_i8_digits_with_secrecy(
+            &digits,
+            packed.bit_width(),
+            packed.is_secret(),
+        )
     })
 }
 

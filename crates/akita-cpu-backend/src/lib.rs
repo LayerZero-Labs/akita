@@ -7,6 +7,7 @@
 pub(crate) mod arithmetic;
 mod cache;
 pub(crate) mod commitment;
+mod hiding;
 pub(crate) mod kernels;
 pub(crate) mod opaque;
 mod portable_witness;
@@ -25,6 +26,7 @@ pub use commitment::{
     GroupContext, PortableCompressionOutput, PortableCompressionState, SetupPrefixProverRegistry,
     SetupPrefixSlot,
 };
+pub use hiding::HidingRandomness;
 pub use opaque::standalone;
 pub use opaque::{
     evaluate_root_polynomial, CpuBackend, CpuExportPacket, CpuImportPacket, CpuPacketDescriptor,

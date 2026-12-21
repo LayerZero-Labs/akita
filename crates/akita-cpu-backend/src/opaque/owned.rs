@@ -68,6 +68,21 @@ pub struct CommitOutput<F: Field + CanonicalEncoding, E: Field> {
     pub committed_group: CommittedGroup<F>,
     pub private_handle: CommitmentHandle<F, E>,
 }
+impl<F, E> CommitmentHandle<F, E>
+where
+    F: Field + CanonicalEncoding,
+    E: Field,
+{
+    /// The B hiding randomness this commitment was made with, for
+    /// [`CpuBackend::recommit_hiding`] in another process.
+    ///
+    /// # Errors
+    ///
+    /// [`AkitaError::InvalidInput`] for a clear commitment.
+    pub fn hiding_randomness(&self) -> Result<crate::HidingRandomness, AkitaError> {
+        crate::HidingRandomness::from_digits(self.committed.retained.outer_randomness())
+    }
+}
 impl<F, E> CommitmentHandleMetadata for CommitmentHandle<F, E>
 where
     F: Field + CanonicalEncoding,
@@ -216,16 +231,23 @@ where
                     )
                     .and_then(SubringCoefficientPackingTables::new)?;
                     let batch = <P as RootOpeningSource<F, D>>::opening_batch(&polys)?;
+                    let secret = source.is_secret(binding);
                     let partials =
                         SubringCoefficientPackingBatchKernel::coefficient_packing_partials_batch(
                             backend,
                             prepared,
                             batch,
-                            SubringCoefficientPackingPlan { tables: &tables },
+                            SubringCoefficientPackingPlan {
+                                tables: &tables,
+                                secret,
+                            },
                         )?;
-                    let openings = partials
-                        .iter()
-                        .map(|p| {
+                    let mut openings = super::opening_data::OpeningData::coordinates(
+                        Vec::with_capacity(partials.len()),
+                        secret,
+                    );
+                    for p in &partials {
+                        openings.push(
                             crate::arithmetic::coefficient_packing_fold::coefficient_packing_scalar_opening::<F, E>(
                                 geometry,
                                 tables.point().num_live_blocks(),
@@ -233,15 +255,16 @@ where
                                 &[E::one()],
                                 tables.live_block_weights(),
                                 tables.tail_weights(),
+                                secret,
                             )
-                        })
-                        .collect::<Result<Vec<_>, _>>()?;
+                            ?);
+                    }
                     return Ok(crate::opaque::prepared_opening::coefficient_packing(
                         binding.clone(),
                         source,
                         tables,
                         partials,
-                        openings,
+                        openings.take_coordinates(),
                     ));
                 }
                 let (point, (folded, by_claim)) =

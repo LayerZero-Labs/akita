@@ -133,4 +133,6 @@ pub use setup_contribution::{
 };
 pub mod setup_claims;
 pub mod zk;
+#[cfg(feature = "prover")]
+pub use zk::SecretFieldVec;
 pub use zk::{CompressedImage, ImageCompression, ImageCompressor};

@@ -17,7 +17,7 @@ use rayon::prelude::*;
 
 enum SignedBlockStorage {
     I8(Arc<Zeroizing<Vec<i8>>>),
-    I16(Vec<i16>),
+    I16(Zeroizing<Vec<i16>>),
     I32(Arc<Zeroizing<Vec<i32>>>),
     DecodedI8(Arc<dyn SignedBlockDecoder>),
 }
@@ -48,6 +48,7 @@ impl SignedBlockPoly {
 
     /// Own signed sixteen-bit coefficients, zero-extended past their length.
     pub fn i16(values: Vec<i16>, num_vars: usize) -> Result<Self, AkitaError> {
+        let values = Zeroizing::new(values);
         let blocks = SignedBlocks::i16(&values, num_vars)?;
         let len = blocks.len();
         Ok(Self::new(SignedBlockStorage::I16(values), len, num_vars))
@@ -129,7 +130,7 @@ impl SignedBlockPoly {
                 values.iter().for_each(|&value| visit(i64::from(value)));
             }
             SignedBlockStorage::DecodedI8(decoder) => {
-                let mut buffer = [0i8; 1024];
+                let mut buffer = Zeroizing::new([0i8; 1024]);
                 for start in (0..self.len).step_by(buffer.len()) {
                     let count = buffer.len().min(self.len - start);
                     decoder.decode_i8(start, &mut buffer[..count]);
@@ -289,7 +290,7 @@ impl<F: Field> SourceCoefficients<F> for SignedBlockPoly {
             SignedBlockStorage::I32(values) => convert(values, live),
             SignedBlockStorage::DecodedI8(decoder) => {
                 let chunk = |(index, out): (usize, &mut [F])| {
-                    let mut buffer = [0i8; CONVERT_CHUNK];
+                    let mut buffer = Zeroizing::new([0i8; CONVERT_CHUNK]);
                     let values = &mut buffer[..out.len()];
                     decoder.decode_i8(index * CONVERT_CHUNK, values);
                     convert(values, out);

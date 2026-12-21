@@ -25,12 +25,15 @@ akita-transcript = { version = "0.1.0", path = "../akita-transcript", default-fe
 rand_core = "0.6"
 shake = "0.1.0"
 tracing = "0.1"
+zeroize = { version = "1.8", default-features = false, features = [
+  "alloc",
+], optional = true }
 
 [features]
 default = ["transcript-keccak"]
 test-support = ["akita-params/test-support"]
 # Prover-side grinding replay, which searches on a copy of the sponge state.
-prover = ["akita-transcript/prover", "akita-challenges/prover"]
+prover = ["akita-transcript/prover", "akita-challenges/prover", "dep:zeroize"]
 transcript-blake2b = [
   "akita-challenges/transcript-blake2b",
   "akita-sumcheck/transcript-blake2b",

@@ -23,24 +23,25 @@ const PARALLEL_ENCODE_THRESHOLD: usize = 1 << 16;
 #[cfg(test)]
 impl From<Arc<[i8]>> for PackedSignedDigits {
     fn from(digits: Arc<[i8]>) -> Self {
-        Self::from_i8_digits_auto(digits.as_ref().to_vec())
+        Self::from_clear_slice(&digits)
     }
 }
 
 impl PackedSignedDigits {
     /// Pack signed `i8` digits using the minimum two's-complement bit width.
     pub fn from_i8_digits_auto(digits: Vec<i8>) -> Self {
-        Self::from_i8_digits_auto_with_secrecy(&digits, false)
+        Self::from_clear_slice(&digits)
     }
 
-    pub(crate) fn from_i8_digits_auto_with_secrecy(digits: &[i8], secret: bool) -> Self {
+    /// Only clear inputs may select a width from observed extrema.
+    pub(crate) fn from_clear_slice(digits: &[i8]) -> Self {
         let bounds = signed_digit_bounds(digits.iter().copied());
         let bit_width = minimum_signed_bit_width(bounds);
         let len = digits.len();
         let encoded_len = encoded_byte_len(len, bit_width);
         // A slice has at most isize::MAX elements. Payload bytes are at
         // most len, so adding the fixed padding cannot overflow usize.
-        let mut storage = PackedStorage::allocate_zeroed(encoded_len + VECTOR_LOAD_PADDING, secret);
+        let mut storage = PackedStorage::allocate_zeroed(encoded_len + VECTOR_LOAD_PADDING, false);
         encode_digits(digits, bit_width, &mut storage.make_mut()[..encoded_len]);
         Self {
             storage,
@@ -56,7 +57,6 @@ impl PackedSignedDigits {
         Self::from_i8_digits_with_secrecy(&digits, bit_width, false)
     }
 
-    #[cfg(test)]
     pub(crate) fn from_i8_digits_with_secrecy(
         digits: &[i8],
         bit_width: u8,
@@ -91,6 +91,8 @@ impl Drop for PackedSignedDigitWriter {
     fn drop(&mut self) {
         if self.storage.is_secret() {
             self.pending.zeroize();
+            self.bounds.negative_abs_max.zeroize();
+            self.bounds.positive_max.zeroize();
         }
     }
 }
@@ -99,6 +101,7 @@ impl Drop for PackedSignedDigitWriter {
 const MAX_STORAGE_LEN: usize = isize::MAX as usize - VECTOR_LOAD_PADDING;
 
 impl PackedSignedDigitWriter {
+    #[cfg(test)]
     pub(crate) fn new(len: usize, bit_width: u8) -> Result<Self, AkitaError> {
         Self::new_with_secrecy(len, bit_width, false)
     }
@@ -196,7 +199,26 @@ impl PackedSignedDigitWriter {
         if split != 0 {
             self.flush_pending(self.position - split)?;
         }
-        validate_bounds(self.bounds, self.bit_width)?;
+        // Validate the actual digits before discarding their extrema. Secret
+        // consumers may only use the range implied by the public width.
+        if self.storage.is_secret() {
+            if !self
+                .bounds
+                .fits_balanced_log_basis(u32::from(self.bit_width))
+            {
+                return Err(AkitaError::InvalidInput(format!(
+                    "secret digits do not fit signed {}-bit storage",
+                    self.bit_width
+                )));
+            }
+            let half = 1u8 << (self.bit_width - 1);
+            self.bounds = SignedDigitBounds {
+                negative_abs_max: half,
+                positive_max: half - 1,
+            };
+        } else {
+            validate_bounds(self.bounds, self.bit_width)?;
+        }
         let storage = std::mem::replace(&mut self.storage, PackedStorage::Empty);
         if storage.is_secret() {
             self.pending.zeroize();
