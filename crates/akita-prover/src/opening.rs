@@ -1,4 +1,4 @@
-//! Public claims paired with immutable reusable commitment handles.
+//! Opening claims paired with immutable reusable commitment handles.
 use crate::backend::CommitmentHandleMetadata;
 use akita_config::{CommitmentConfig, TrustedScheduleCatalog};
 use akita_error::AkitaError;
@@ -6,6 +6,7 @@ use akita_params::{
     CommittedGroupBatchProfile, CommittedGroupParams, OpeningClaimsLayout, OpeningScheduleSelection,
 };
 use akita_transcript::CommitmentDigest;
+use akita_types::opening_claims::ProverClaims;
 use akita_types::GrindingReplay;
 use akita_types::{Commitment, CommittedGroup, OpeningClaims, PolynomialGroupClaims};
 use jolt_field::{CanonicalEncoding, ExtField, Field};
@@ -66,6 +67,7 @@ impl<'a, E: Field, H: CommitmentHandleMetadata, F: Field> SelectedProverOpeningD
         handles: Vec<H>,
         select: impl FnOnce(&CommittedGroupBatchProfile) -> Result<OpeningScheduleSelection, AkitaError>,
     ) -> Result<Self, AkitaError> {
+        let claims = ProverClaims::new(claims, Cfg::IS_ZK);
         if claims.num_groups() != handles.len() {
             return Err(AkitaError::InvalidInput(
                 "claim group count differs from commitment handle count".into(),
@@ -116,21 +118,13 @@ impl<'a, E: Field, H: CommitmentHandleMetadata, F: Field> SelectedProverOpeningD
             .iter()
             .map(|group| *group.commitment().digest())
             .collect();
-        let groups = claims
-            .into_groups()
-            .into_iter()
-            .map(|g| {
-                let (point, evaluations, committed) = g.into_parts();
-                PolynomialGroupClaims::new(point, evaluations, committed.commitment().clone())
-            })
-            .collect::<Result<Vec<_>, _>>()?;
         Ok(Self {
             setup_batch: None,
             profile,
             selection,
             digests,
             opening_data: ProverOpeningData::from_parts(
-                OpeningClaims::from_groups(groups)?,
+                claims.into_payloads(),
                 opening_layout,
                 handles,
             )?,
@@ -192,13 +186,13 @@ impl<'a, E: Field, H: CommitmentHandleMetadata, F: Field> SelectedProverOpeningD
 }
 
 pub struct ProverOpeningData<'a, E: Clone, G, F: Field> {
-    opening_claims: OpeningClaims<'a, E, Commitment<F>>,
+    pub(crate) opening_claims: ProverClaims<'a, E, Commitment<F>>,
     opening_layout: OpeningClaimsLayout,
     pub(crate) groups: Vec<G>,
 }
 impl<'a, PointF: Clone, G, CommitF: Field> ProverOpeningData<'a, PointF, G, CommitF> {
     pub(crate) fn from_parts(
-        opening_claims: OpeningClaims<'a, PointF, Commitment<CommitF>>,
+        opening_claims: ProverClaims<'a, PointF, Commitment<CommitF>>,
         opening_layout: OpeningClaimsLayout,
         groups: Vec<G>,
     ) -> Result<Self, AkitaError> {
@@ -241,13 +235,6 @@ impl<'a, PointF: Clone, G, CommitF: Field> ProverOpeningData<'a, PointF, G, Comm
             .iter()
             .map(PolynomialGroupClaims::commitment)
             .collect()
-    }
-
-    pub(crate) fn zeroize_evaluations(&mut self)
-    where
-        PointF: Copy,
-    {
-        self.opening_claims.zeroize_evaluations();
     }
 
     pub(crate) fn as_borrowed(&self) -> BorrowedOpeningData<'_, 'a, PointF, G, CommitF> {

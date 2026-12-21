@@ -559,47 +559,35 @@ where
         commitment,
     )?);
     let layout = OpeningClaimsLayout::from_groups(layouts)?;
-    struct WipingOpeningDataGuard<'a, E: Copy, G, F: Field> {
-        data: ProverOpeningData<'a, E, G, F>,
-        is_masked: bool,
-    }
-    impl<E: Copy, G, F: Field> Drop for WipingOpeningDataGuard<'_, E, G, F> {
-        fn drop(&mut self) {
-            if self.is_masked {
-                self.data.zeroize_evaluations();
-            }
-        }
-    }
-    let is_masked = grinding.state_mut().masks();
-    let claims = WipingOpeningDataGuard {
-        data: ProverOpeningData::from_parts(
+    let claims = ProverOpeningData::from_parts(
+        akita_types::opening_claims::ProverClaims::new(
             akita_types::OpeningClaims::from_groups(claims)?,
-            layout,
-            groups,
-        )?,
-        is_masked,
-    };
+            grinding.state_mut().masks(),
+        ),
+        layout,
+        groups,
+    )?;
     if witness_index > 0 {
-        let OpeningSource::Commitment(handle) = *claims.data.group(0)? else {
+        let OpeningSource::Commitment(handle) = *claims.group(0)? else {
             return Err(AkitaError::Internal(
                 "recursive suffix setup-prefix source is not a commitment".into(),
             )
             .into());
         };
-        let params = level_params.group_params(claims.data.opening_layout(), 0)?;
+        let params = level_params.group_params(claims.opening_layout(), 0)?;
         materials.push(backend.validate_commitment(
             session,
             &context.for_group(0),
             handle,
             &params.profile,
-            claims.data.opening_claims().group_commitment(0)?,
+            claims.opening_claims().group_commitment(0)?,
         )?);
     }
     materials.push(witness_material);
     // The outer payload was absorbed when it was sent as the next witness.
     let prepared = prepare_fold::<F, E, B, C>(
         backend,
-        claims.data.as_borrowed(),
+        claims.as_borrowed(),
         materials,
         true,
         grinding,

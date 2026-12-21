@@ -3,6 +3,7 @@ use crate::backend::SourceMetadata;
 use akita_config::{proof_optimized::fp128, test_support::workspace_schedule_catalog};
 use akita_params::{ChunkedWitnessCfg, ScheduleLookupKey};
 use akita_transcript::{new_prover_channel, send_byte_group, ProtocolSiteId};
+use akita_types::opening_claims::wiped_evaluations;
 use akita_types::setup_claims::{SetupBatchStatement, SetupClaim, SetupPolynomialId, SetupQuery};
 use akita_types::{
     AkitaExpandedSetup, CommittedGroup, OpeningClaims, PolynomialGroupClaims, RingVec,
@@ -58,7 +59,7 @@ fn masked_opening_rejects_setup_claims_before_the_proof_writes_bytes() {
     let nonempty = SetupBatchStatement::new(polynomial.clone(), 2, vec![claim]).unwrap();
     let empty = SetupBatchStatement::new(polynomial, 2, vec![]).unwrap();
 
-    for batch in [&nonempty, &empty] {
+    let make_opening = || {
         let claims = OpeningClaims::from_groups(vec![PolynomialGroupClaims::new(
             vec![F::zero(); NUM_VARS],
             vec![F::zero()],
@@ -66,17 +67,29 @@ fn masked_opening_rejects_setup_claims_before_the_proof_writes_bytes() {
         )
         .unwrap()])
         .unwrap();
-        let opening = SelectedProverOpeningData::from_committed_claims::<Cfg>(
+        SelectedProverOpeningData::from_committed_claims::<Cfg>(
             claims,
             vec![TestCommitmentHandle],
             &catalog,
         )
-        .unwrap();
-        let opening = opening.with_setup_batch::<Cfg>(1, batch, &catalog).unwrap();
+        .unwrap()
+    };
+
+    // Clear selection alone needs no wipe. Entering the masked prover must
+    // still protect these evaluations, including on setup rejection.
+    let before = wiped_evaluations();
+    drop(make_opening());
+    assert_eq!(wiped_evaluations(), before);
+    for batch in [&nonempty, &empty] {
+        let before = wiped_evaluations();
+        let opening = make_opening()
+            .with_setup_batch::<Cfg>(1, batch, &catalog)
+            .unwrap();
         let mut state = new_prover_channel(b"masked opening setup batch rejection");
         let result = with_masked_opening(opening, |_, _, _| {
             send_byte_group(&mut state, ProtocolSiteId::default(), b"proof message")
         });
+        assert_eq!(wiped_evaluations() - before, 1);
         if batch.claims().is_empty() {
             result.unwrap();
             assert!(!state.narg_string().is_empty());

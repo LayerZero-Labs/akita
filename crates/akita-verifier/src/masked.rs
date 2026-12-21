@@ -8,7 +8,7 @@
 //! residual rows only once the auxiliary block has arrived, after the cut
 //! (transcript order), and the same lowering serves the pad layout
 //! ([`OperandShapeDomain`]) and the prover's auxiliary values
-//! ([`ValuesDomain`]).
+//! ([`jolt_zk::masking::ValuesDomain`]).
 
 use crate::claims::{clear_sumcheck, ClaimReplay, SumcheckFormat, SumcheckInstance};
 use akita_error::AkitaError;
@@ -26,7 +26,7 @@ use jolt_sumcheck::{DegreeSchedule, MaskedRound, PadSlots};
 use jolt_transcript::ClaimDomain;
 use jolt_zk::masking::{
     sumcheck_rows, AffineRow, CommittedPadsView, OperandShapeDomain, PadIndex, PadLayout,
-    ResidualRelation, ResidualRows, ResidualVar, RoundFormat, RowsDomain, ValuesDomain, ZkError,
+    ResidualRelation, ResidualRows, ResidualVar, RoundFormat, RowsDomain, ZkError,
 };
 
 /// Domain tag for [`CountingChannel`]'s internal sponge.
@@ -612,9 +612,9 @@ impl<F: Field> MaskedPrefixLayout<F> {
 ///
 /// Each check lowers through the one formula in `akita-types`, in any
 /// [`ClaimDomain`]: residual rows ([`rows`](Self::rows)), the pad layout's
-/// auxiliary slots and operands ([`shape`](Self::shape)), or the prover's
-/// auxiliary values ([`auxiliary_values`](Self::auxiliary_values)). Each
-/// masked level lowers into three products and one auxiliary slot.
+/// auxiliary slots and operands ([`shape`](Self::shape)), or a caller-supplied
+/// domain ([`lower`](Self::lower)). Each masked level lowers into three
+/// products and one auxiliary slot.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[must_use = "the masked prefix's stage checks hold only once its rows are checked"]
 pub struct MaskedPrefix<F, B> {
@@ -680,20 +680,6 @@ impl<F: Field, B> MaskedPrefix<F, B> {
         self.lower(shape, |form| {
             Ok(form.as_masked_operand().map(|operand| operand.pad))
         })
-    }
-
-    /// The auxiliary values of the stage checks, in slot order, under the
-    /// committed `pads`. The prover sends them, masked, in the auxiliary
-    /// block.
-    ///
-    /// # Errors
-    ///
-    /// [`ZkError`] if a claim names a pad outside `pads` or a decoded check
-    /// fails.
-    pub fn auxiliary_values(&self, pads: &[F]) -> Result<Vec<F>, ZkError> {
-        let mut values = ValuesDomain::default();
-        self.lower(&mut values, |form| form.evaluate(pads, &[]))?;
-        Ok(values.auxiliary)
     }
 
     /// The residual rows over `masked_auxiliary`, the received auxiliary

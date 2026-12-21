@@ -23,14 +23,15 @@ use akita_prover::{
     FoldResponseError, SelectedProverOpeningData,
 };
 use akita_transcript::{new_prover_channel, new_verifier_channel, PadSlots, ProtocolSiteId};
-use akita_types::zk::{CompressedImage, ImageCompression, ImageCompressor};
+use akita_types::opening_claims::wiped_evaluations;
+use akita_types::zk::{CompressedImage, ImageCompression, ImageCompressor, SecretFieldVec};
 use akita_types::{GroupBatchStatement, MaskedOpeningClaims, OpeningClaims, PolynomialGroupClaims};
 use akita_verifier::{MaskedPrefixLayout, SetupPolicy};
 use jolt_field::{CanonicalEncoding, One, Ring, Zero};
 use jolt_transcript::Transcript as JoltTranscript;
 use jolt_zk::masking::{
     AffineRow, CommittedPads, CommittedPadsView, OperandShapeDomain, PadIndex, PadLayout,
-    ResidualRelation, ResidualRows, ZkError,
+    ResidualRelation, ResidualRows, ValuesDomain, ZkError,
 };
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
@@ -307,15 +308,13 @@ fn masked_prefix_prove_verify_count_and_residual_roundtrip() {
         let low_weights = akita_params::lagrange_weights(&point[..low_vars]).unwrap();
         let evaluations = low_weights[..NUM_POLYS].to_vec();
 
+        let make_group = || {
+            PolynomialGroupClaims::new(point.clone(), evaluations.clone(), committed_group.clone())
+                .unwrap()
+        };
         let make_opening = || {
             SelectedProverOpeningData::from_committed_claims::<TestZkOneHot>(
-                OpeningClaims::from_groups(vec![PolynomialGroupClaims::new(
-                    point.clone(),
-                    evaluations.clone(),
-                    committed_group.clone(),
-                )
-                .unwrap()])
-                .unwrap(),
+                OpeningClaims::from_groups(vec![make_group()]).unwrap(),
                 vec![commitment_handle.clone()],
                 &catalog,
             )
@@ -323,6 +322,42 @@ fn masked_prefix_prove_verify_count_and_residual_roundtrip() {
         };
         let opening_data = make_opening();
         let selection = opening_data.selection();
+
+        // The first handle-count check can fail before catalog lookup.
+        let before = wiped_evaluations();
+        let missing_handle = SelectedProverOpeningData::from_committed_claims::<TestZkOneHot>(
+            OpeningClaims::from_groups(vec![make_group()]).unwrap(),
+            Vec::<akita_cpu_backend::CommitmentHandle<F, E>>::new(),
+            &catalog,
+        );
+        assert!(matches!(missing_handle, Err(AkitaError::InvalidInput(_))));
+        assert_eq!(wiped_evaluations() - before, NUM_POLYS);
+
+        // The selected row admits one group. Wipe both groups on rejection.
+        let before = wiped_evaluations();
+        let rejected =
+            SelectedProverOpeningData::from_committed_claims_with_selection::<TestZkOneHot>(
+                OpeningClaims::from_groups(vec![make_group(), make_group()]).unwrap(),
+                vec![commitment_handle.clone(), commitment_handle.clone()],
+                &catalog,
+                selection,
+            );
+        assert!(matches!(rejected, Err(AkitaError::InvalidInput(_))));
+        assert_eq!(wiped_evaluations() - before, 2 * NUM_POLYS);
+
+        let before = wiped_evaluations();
+        let abandoned =
+            SelectedProverOpeningData::from_committed_claims_with_selection::<TestZkOneHot>(
+                OpeningClaims::from_groups(vec![make_group()]).unwrap(),
+                vec![commitment_handle.clone()],
+                &catalog,
+                selection,
+            )
+            .unwrap();
+        assert_eq!(wiped_evaluations(), before);
+        drop(abandoned);
+        assert_eq!(wiped_evaluations() - before, NUM_POLYS);
+
         let resolved = catalog.resolve_selection(selection).unwrap();
         let prefix_ids = akita_config::required_setup_prefix_slot_ids_for_schedule(
             resolved.schedule(),
@@ -440,6 +475,7 @@ fn masked_prefix_prove_verify_count_and_residual_roundtrip() {
         let pad_values: Vec<F> = (0..layout.num_pads)
             .map(|_| F::from_u128_reduced(rng.gen::<u128>()))
             .collect();
+        let run_salt = [0x35u8; 32];
         let pad_commitment = [0x42u8; 32];
         let mut pads = CommittedPads::uncommitted(layout.clone(), pad_values).unwrap();
         let (prover_claim_slots, masked_evals) = pads.mask(&evaluations).unwrap();
@@ -451,7 +487,7 @@ fn masked_prefix_prove_verify_count_and_residual_roundtrip() {
             .collect();
 
         let mut prover_state = new_prover_channel(DOMAIN);
-        // Same-transcript binding: pad commitment first, then masked claims.
+        JoltTranscript::append(&mut prover_state, &run_salt);
         JoltTranscript::append(&mut prover_state, &pad_commitment);
         akita_transcript::public_extensions::<F, F, _>(
             &mut prover_state,
@@ -580,13 +616,20 @@ fn masked_prefix_prove_verify_count_and_residual_roundtrip() {
             "perturbed compression payload must be rejected"
         );
 
-        let (_aux_slots, masked_auxiliary) = pads.mask(&auxiliary).unwrap();
+        // The enclosing test transports the auxiliary block after the cut.
+        let prefix_len = prover_state.narg_string().len();
+        let (aux_slots, sent_auxiliary) = pads.mask(&auxiliary).unwrap();
+        akita_transcript::send_field_group(
+            &mut prover_state,
+            ProtocolSiteId::default(),
+            &sent_auxiliary,
+        )
+        .unwrap();
         pads.finish()
             .expect("every scheduled pad consumed by prover");
         let proof_bytes = prover_state.narg_string().to_vec();
 
-        // 3. Replay on the verifier with `verify_masked_prefix` on the same
-        // transcript ordering (pad commitment first, then masked claims).
+        // 3. Replay the salt, pad commitment, masked claims, folds and auxiliary block.
         let make_verify_statement = || {
             GroupBatchStatement::new(
                 selection,
@@ -601,6 +644,7 @@ fn masked_prefix_prove_verify_count_and_residual_roundtrip() {
             .unwrap()
         };
         let read_statement = |state: &mut akita_transcript::VerifierChannel<'_>, layout| {
+            JoltTranscript::append(state, &run_salt);
             let mut view = CommittedPadsView::receive(layout, pad_commitment, state);
             assert_eq!(view.take(NUM_POLYS).unwrap(), prover_claim_slots);
             akita_transcript::public_extensions::<F, F, _>(
@@ -611,31 +655,45 @@ fn masked_prefix_prove_verify_count_and_residual_roundtrip() {
             .unwrap();
             view
         };
-        let mut verifier_state = new_verifier_channel(DOMAIN, &proof_bytes);
-        let mut pads_view = read_statement(&mut verifier_state, layout.clone());
-        let verified_prefix = verifier
-            .verify_masked_prefix(
-                &mut verifier_state,
-                &mut pads_view,
-                make_verify_statement(),
-                masked_openings.clone(),
-                &compressor,
-                BasisMode::Lagrange,
+        let read_auxiliary = |state: &mut akita_transcript::VerifierChannel<'_>| {
+            akita_transcript::receive_field_group::<F>(
+                state,
+                ProtocolSiteId::default(),
+                layout.auxiliary.len(),
             )
-            .expect("verify_masked_prefix");
+        };
+        let replay = |state: &mut akita_transcript::VerifierChannel<'_>| {
+            let mut view = read_statement(state, layout.clone());
+            let prefix = verifier
+                .verify_masked_prefix(
+                    state,
+                    &mut view,
+                    make_verify_statement(),
+                    masked_openings.clone(),
+                    &compressor,
+                    BasisMode::Lagrange,
+                )
+                .expect("verify_masked_prefix");
+            let values = read_auxiliary(state)?;
+            let slots = view.take(layout.auxiliary.len()).unwrap();
+            view.finish()
+                .expect("every scheduled pad consumed by verifier");
+            Ok::<_, AkitaError>((prefix, values, slots))
+        };
+        let mut verifier_state = new_verifier_channel(DOMAIN, &proof_bytes);
+        let (verified_prefix, masked_auxiliary, verifier_aux_slots) =
+            replay(&mut verifier_state).unwrap();
+        assert_eq!(masked_auxiliary, sent_auxiliary);
+        assert_eq!(verifier_aux_slots, aux_slots);
         assert_eq!(verified_prefix.layout(), &layout);
         assert_eq!(verified_prefix.consumed_base_pads(), layout.auxiliary.start);
-        let verifier_aux_slots = pads_view.take(auxiliary.len()).unwrap();
         assert_eq!(
             verifier_aux_slots.start..verifier_aux_slots.start + verifier_aux_slots.len,
             layout.auxiliary
         );
-        pads_view
-            .finish()
-            .expect("every scheduled pad consumed by verifier");
         verifier_state
             .check_eof()
-            .expect("exact EOF with zero trailing bytes after masked prefix");
+            .expect("exact EOF after the auxiliary block");
 
         // Local lowering uses the CPU backend's folded weights. Independent
         // verification scans the setup. Both must record identical checks.
@@ -656,6 +714,12 @@ fn masked_prefix_prove_verify_count_and_residual_roundtrip() {
                 BasisMode::Lagrange,
                 weights,
             )?;
+            assert_eq!(read_auxiliary(&mut state)?, masked_auxiliary);
+            assert_eq!(
+                view.take(layout.auxiliary.len()).unwrap(),
+                verifier_aux_slots
+            );
+            view.finish().unwrap();
             state.check_eof().unwrap();
             Ok::<_, AkitaError>(prefix)
         };
@@ -671,8 +735,27 @@ fn masked_prefix_prove_verify_count_and_residual_roundtrip() {
         assert_eq!(claim.point(), &residual.point);
         assert_eq!(claim.commitment(), residual.residual_payload.as_slice());
 
-        let verifier_aux = verified_prefix.auxiliary_values(pads.pads()).unwrap();
-        assert_eq!(verifier_aux.as_slice(), auxiliary.as_slice());
+        // Independently evaluate the recorded checks with the real pads.
+        // Reserve one slot per level and wipe even on a failed comparison.
+        {
+            struct CheckedValues(ValuesDomain<F>);
+            impl Drop for CheckedValues {
+                fn drop(&mut self) {
+                    drop(SecretFieldVec::from_vec(std::mem::take(
+                        &mut self.0.auxiliary,
+                    )));
+                }
+            }
+            let mut values = CheckedValues(ValuesDomain::default());
+            values.0.auxiliary.reserve_exact(layout.auxiliary.len());
+            verified_prefix
+                .lower(&mut values.0, |form| form.evaluate(pads.pads(), &[]))
+                .unwrap();
+            assert!(
+                values.0.auxiliary.as_slice() == auxiliary.as_slice(),
+                "replayed auxiliary values differ"
+            );
+        }
 
         let mut relation = ResidualRelation::new(layout.clone(), 1);
         verified_prefix
@@ -759,9 +842,41 @@ fn masked_prefix_prove_verify_count_and_residual_roundtrip() {
             );
         }
 
-        // A short final message must fail during replay and poison the channel.
+        // Missing and partial auxiliary blocks fail after successful prefix replay.
+        for end in [prefix_len, proof_bytes.len() - 1] {
+            let mut state = new_verifier_channel(DOMAIN, &proof_bytes[..end]);
+            assert!(replay(&mut state).is_err());
+            assert!(state.check_eof().is_err());
+        }
+
+        // Encode a different canonical value, so decoding succeeds and the
+        // residual rows must detect the change.
         {
-            let truncated = &proof_bytes[..proof_bytes.len() - 1];
+            let mut changed = sent_auxiliary.clone();
+            changed[0] += F::one();
+            let mut block = new_prover_channel(DOMAIN);
+            akita_transcript::send_field_group(&mut block, ProtocolSiteId::default(), &changed)
+                .unwrap();
+            let mut bytes = proof_bytes[..prefix_len].to_vec();
+            bytes.extend_from_slice(block.narg_string());
+            let mut state = new_verifier_channel(DOMAIN, &bytes);
+            let (prefix, received, slots) = replay(&mut state).unwrap();
+            state.check_eof().unwrap();
+            assert_eq!(received, changed);
+            let mut changed_relation = ResidualRelation::new(layout.clone(), 1);
+            prefix
+                .rows(&received, slots)
+                .append_rows(&mut changed_relation)
+                .unwrap();
+            assert!(changed_relation
+                .first_violation(pads.pads(), &[residual.witness_eval])
+                .unwrap()
+                .is_some());
+        }
+
+        // A short final fold message must fail during replay and poison the channel.
+        {
+            let truncated = &proof_bytes[..prefix_len - 1];
             let mut state = new_verifier_channel(DOMAIN, truncated);
             let mut view = read_statement(&mut state, layout.clone());
             assert!(verifier
@@ -781,7 +896,7 @@ fn masked_prefix_prove_verify_count_and_residual_roundtrip() {
         //     the lowered residual relation to reject.
         {
             let mut mutated = proof_bytes.clone();
-            let last = mutated.len() - 1;
+            let last = prefix_len - 1;
             mutated[last] ^= 0x01;
             let mut mut_state = new_verifier_channel(DOMAIN, &mutated);
             let mut mut_pads = read_statement(&mut mut_state, layout.clone());
@@ -795,10 +910,13 @@ fn masked_prefix_prove_verify_count_and_residual_roundtrip() {
             ) {
                 Err(_) => {}
                 Ok(mut_prefix) => {
-                    let mut_aux_slots = mut_pads.take(auxiliary.len()).unwrap();
+                    let received = read_auxiliary(&mut mut_state).unwrap();
+                    let mut_aux_slots = mut_pads.take(layout.auxiliary.len()).unwrap();
+                    mut_pads.finish().unwrap();
+                    mut_state.check_eof().unwrap();
                     let mut mut_relation = ResidualRelation::new(layout.clone(), 1);
                     mut_prefix
-                        .rows(&masked_auxiliary, mut_aux_slots)
+                        .rows(&received, mut_aux_slots)
                         .append_rows(&mut mut_relation)
                         .expect("lower mutated prefix rows");
                     assert!(
@@ -847,6 +965,7 @@ fn masked_prefix_prove_verify_count_and_residual_roundtrip() {
 
             // Verifier: only consume 1 pad while `masked_openings` references PadIndex(1).
             let mut reuse_verifier_state = new_verifier_channel(DOMAIN, &proof_bytes);
+            JoltTranscript::append(&mut reuse_verifier_state, &run_salt);
             let mut reuse_view = CommittedPadsView::receive(
                 layout.clone(),
                 pad_commitment,
@@ -945,9 +1064,7 @@ fn masked_prefix_prove_verify_count_and_residual_roundtrip() {
                 );
 
                 let mut huge_vstate = new_verifier_channel(DOMAIN, &proof_bytes);
-                let mut huge_vpads =
-                    CommittedPadsView::receive(layout.clone(), pad_commitment, &mut huge_vstate);
-                huge_vpads.take(NUM_POLYS).unwrap();
+                let mut huge_vpads = read_statement(&mut huge_vstate, layout.clone());
                 let err = verifier
                     .verify_masked_prefix(
                         &mut huge_vstate,

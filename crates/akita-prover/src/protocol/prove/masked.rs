@@ -99,23 +99,13 @@ impl<E: Copy> Drop for WipingValuesDomain<E> {
     }
 }
 
-/// Drop guard around [`ProverOpeningData`] that wipes private opening
-/// evaluations on normal return, early error, and panic unwind.
-struct WipingOpeningData<'a, E: Copy, G, F: Field>(ProverOpeningData<'a, E, G, F>);
-
-impl<E: Copy, G, F: Field> Drop for WipingOpeningData<'_, E, G, F> {
-    fn drop(&mut self) {
-        self.0.zeroize_evaluations();
-    }
-}
-
 /// Admit the opening before handing it to code that can change the transcript.
 fn with_masked_opening<'a, E: Field, H: CommitmentHandleMetadata, F: Field, T, Err>(
     opening: SelectedProverOpeningData<'a, E, H, F>,
     prove: impl FnOnce(
         OpeningScheduleSelection,
         Vec<CommitmentDigest>,
-        WipingOpeningData<'a, E, H, F>,
+        ProverOpeningData<'a, E, H, F>,
     ) -> Result<T, Err>,
 ) -> Result<T, Err>
 where
@@ -123,8 +113,8 @@ where
 {
     catch_prover_panic(move || {
         let has_setup_batch = opening.setup_batch.is_some();
-        let (selection, digests, claims) = opening.into_low_level_parts();
-        let claims = WipingOpeningData(claims);
+        let (selection, digests, mut claims) = opening.into_low_level_parts();
+        claims.opening_claims.protect();
         if has_setup_batch {
             return Err(AkitaError::InvalidInput(
                 "masked openings do not support accumulated setup claims".into(),
@@ -239,12 +229,12 @@ where
             expanded,
             schedules,
             selection,
-            claims.0.opening_layout(),
+            claims.opening_layout(),
             basis,
             None,
         )?;
         let schedule = resolved.schedule();
-        let layout = claims.0.opening_layout();
+        let layout = claims.opening_layout();
         let admitted =
             AdmittedZkSchedule::new(schedule, Cfg::committed_source_contract()?, Cfg::EXT_DEGREE)?;
         let cut_level = admitted.zk().cut_level();
@@ -297,7 +287,7 @@ where
         let matches_claims = decoded.len() == layout.num_total_polynomials()
             && decoded
                 .iter()
-                .zip(claims.0.opening_claims().flat_evaluations_iter())
+                .zip(claims.opening_claims().flat_evaluations_iter())
                 .all(|(lhs, rhs)| lhs == rhs);
         if !matches_claims {
             return Err(AkitaError::InvalidInput(
@@ -331,10 +321,10 @@ where
             expanded,
             prefixes,
             backend,
-            claims.0.opening_claims(),
+            claims.opening_claims(),
             &digests,
             layout,
-            &claims.0.groups,
+            &claims.groups,
             schedule,
             scope.session(),
             &mut grinding,

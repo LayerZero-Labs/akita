@@ -73,8 +73,12 @@ impl<'a, F: Clone, C> PolynomialGroupClaims<'a, F, C> {
         F: Copy,
     {
         use zeroize::Zeroize;
+        #[cfg(feature = "test-support")]
+        let count = self.evaluations.len();
         self.evaluations.clear();
         self.evaluations.spare_capacity_mut().zeroize();
+        #[cfg(feature = "test-support")]
+        WIPED_EVALUATIONS.with(|n| n.set(n.get().saturating_add(count)));
     }
 }
 
@@ -82,6 +86,84 @@ impl<'a, F: Clone, C> PolynomialGroupClaims<'a, F, C> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OpeningClaims<'a, F: Clone, C = ()> {
     groups: Vec<PolynomialGroupClaims<'a, F, C>>,
+}
+
+#[cfg(all(feature = "prover", feature = "test-support"))]
+std::thread_local! {
+    static WIPED_EVALUATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Number of evaluations wiped on this thread, for drop-path tests.
+#[cfg(all(feature = "prover", feature = "test-support"))]
+pub fn wiped_evaluations() -> usize {
+    WIPED_EVALUATIONS.with(std::cell::Cell::get)
+}
+
+/// Own prover claims from selection through the last use of their evaluations.
+/// The optional wipe function keeps the public opening data's `Clone` bound
+/// while restricting wiping to `Copy` field elements.
+#[cfg(feature = "prover")]
+pub struct ProverClaims<'a, E: Clone, C> {
+    claims: OpeningClaims<'a, E, C>,
+    wipe: Option<fn(&mut OpeningClaims<'a, E, C>)>,
+}
+
+#[cfg(feature = "prover")]
+impl<'a, E: Copy, C> ProverClaims<'a, E, C> {
+    /// Protect private evaluations before any fallible validation.
+    pub fn new(claims: OpeningClaims<'a, E, C>, private: bool) -> Self {
+        let mut owner = Self { claims, wipe: None };
+        if private {
+            owner.protect();
+        }
+        owner
+    }
+
+    /// Also wipe when a caller submits a clear opening to a masked prover.
+    pub fn protect(&mut self) {
+        self.wipe = Some(OpeningClaims::zeroize_evaluations);
+    }
+}
+
+#[cfg(feature = "prover")]
+impl<'a, E: Copy, F: Field> ProverClaims<'a, E, CommittedGroup<F>> {
+    /// Strip public profiles without copying evaluations. Both owners remain
+    /// guarded while each public commitment is cloned.
+    pub fn into_payloads(mut self) -> ProverClaims<'a, E, crate::Commitment<F>> {
+        let mut output = ProverClaims::new(
+            OpeningClaims {
+                groups: Vec::with_capacity(self.claims.num_groups()),
+            },
+            self.wipe.is_some(),
+        );
+        for group in &mut self.claims.groups {
+            let commitment = group.commitment.commitment().clone();
+            output.claims.groups.push(PolynomialGroupClaims {
+                point: std::mem::take(&mut group.point),
+                evaluations: std::mem::take(&mut group.evaluations),
+                commitment,
+            });
+        }
+        output
+    }
+}
+
+#[cfg(feature = "prover")]
+impl<'a, E: Clone, C> std::ops::Deref for ProverClaims<'a, E, C> {
+    type Target = OpeningClaims<'a, E, C>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.claims
+    }
+}
+
+#[cfg(feature = "prover")]
+impl<E: Clone, C> Drop for ProverClaims<'_, E, C> {
+    fn drop(&mut self) {
+        if let Some(wipe) = self.wipe {
+            wipe(&mut self.claims);
+        }
+    }
 }
 
 /// Public opening statement bound to one exact verifier-approved schedule row.
