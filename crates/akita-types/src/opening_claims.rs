@@ -105,7 +105,7 @@ pub fn wiped_evaluations() -> usize {
 #[cfg(feature = "prover")]
 pub struct ProverClaims<'a, E: Clone, C> {
     claims: OpeningClaims<'a, E, C>,
-    wipe: Option<fn(&mut OpeningClaims<'a, E, C>)>,
+    wipe: Option<for<'b> fn(&mut OpeningClaims<'b, E, C>)>,
 }
 
 #[cfg(feature = "prover")]
@@ -121,7 +121,7 @@ impl<'a, E: Copy, C> ProverClaims<'a, E, C> {
 
     /// Also wipe when a caller submits a clear opening to a masked prover.
     pub fn protect(&mut self) {
-        self.wipe = Some(OpeningClaims::zeroize_evaluations);
+        self.wipe = Some(|claims| claims.zeroize_evaluations());
     }
 }
 
