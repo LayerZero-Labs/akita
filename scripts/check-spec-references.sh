@@ -28,6 +28,13 @@ fi
 # Removed identifiers. Do not list Q16/Fp16 here: live specs may discuss retired
 # small-field profiles by name (see remove-fp16).
 dead_patterns=(
+  '\bakita-sumcheck([^\w-]|$)'
+  '\bakita_sumcheck\b'
+  '\badvance_eq_factored_claim\b'
+  '\bSumcheckRoundResult\b'
+  '\bSplitEqEvals\b'
+  '\bGruenSplitEq\b'
+  '\bPreparedLinearQRecovery\b'
   'CommitmentExecutionSchedule'
   'CommitmentRoundStep'
   'InnerOuterRouteKind'

@@ -108,7 +108,7 @@ pub use sumcheck::{
     uniform_sumcheck_shape, verifier_sumcheck_error, verify_eq_factored_sumcheck,
     verify_eq_factored_sumcheck_rounds, verify_sumcheck, verify_sumcheck_rounds,
     EqFactoredSumcheckProof, EqFactoredSumcheckProofShape, SumcheckInstanceVerifier, SumcheckProof,
-    SumcheckProofShape, SumcheckProverChannel, SumcheckRole, SumcheckRoundResult, SumcheckShape,
+    SumcheckProofShape, SumcheckProverChannel, SumcheckRole, SumcheckShape,
     SumcheckVerifierChannel, MAX_SUMCHECK_DEGREE, MAX_SUMCHECK_ROUNDS,
 };
 pub use trace_weight::{

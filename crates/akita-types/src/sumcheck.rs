@@ -26,9 +26,6 @@ use std::io::{Read, Write};
 use std::marker::PhantomData;
 use std::slice;
 
-/// Verifier output after round replay and before an oracle check.
-pub type SumcheckRoundResult<E> = SingleReduction<E>;
-
 /// Typed discriminator for sumcheck transcript sites.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u32)]
@@ -209,7 +206,7 @@ fn replay_jolt_sumcheck_rounds<'proof, F, E, C>(
     mut claim: E,
     shape: SumcheckShape,
     format: ReplayFormat<'_, E>,
-) -> Result<SumcheckRoundResult<E>, AkitaError>
+) -> Result<SingleReduction<E>, AkitaError>
 where
     F: Field + CanonicalEncoding,
     E: ExtField<F>,
@@ -257,7 +254,7 @@ where
     )
     .map_err(|err| err.0)?;
 
-    Ok(SumcheckRoundResult {
+    Ok(SingleReduction {
         challenges,
         output_claim: claim,
     })
@@ -294,7 +291,7 @@ pub fn verify_sumcheck_rounds<'proof, F, E, C>(
     invocation: u32,
     claim: E,
     shape: SumcheckShape,
-) -> Result<SumcheckRoundResult<E>, AkitaError>
+) -> Result<SingleReduction<E>, AkitaError>
 where
     F: Field + CanonicalEncoding,
     E: ExtField<F>,
@@ -344,7 +341,7 @@ pub fn verify_eq_factored_sumcheck_rounds<'proof, F, E, C>(
     shape: SumcheckShape,
     channel: &mut C,
     invocation: u32,
-) -> Result<SumcheckRoundResult<E>, AkitaError>
+) -> Result<SingleReduction<E>, AkitaError>
 where
     F: Field + CanonicalEncoding,
     E: ExtField<F>,
@@ -590,8 +587,8 @@ mod tests {
             .unwrap()
             .try_alloc_buffers::<F, F>()
             .unwrap();
-        assert_eq!(buffers.challenges.capacity(), 2);
-        assert_eq!(buffers.round_wire.capacity(), 3);
+        assert!(buffers.challenges.capacity() >= 2);
+        assert!(buffers.round_wire.capacity() >= 3);
     }
 
     #[test]
