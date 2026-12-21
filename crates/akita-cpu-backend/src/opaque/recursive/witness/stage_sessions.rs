@@ -320,15 +320,23 @@ where
             ));
         }
         akita_prover::sumcheck::SumcheckInstanceProver::finalize(&mut self.prover);
-        if self.claim != self.prover.expected_final_claim()? {
-            return Err(AkitaError::InvalidInput(
-                "relation session final claim disagrees with its folded oracle".into(),
-            ));
-        }
-        Ok(crate::opaque::RelationWitnessFinalClaims::new(
-            self.prover.final_w_eval()?,
+        let witness = self.prover.final_w_eval()?;
+        let weights = self.prover.final_oracle_weights()?;
+        akita_types::check_stage2_oracle(
+            &mut jolt_transcript::ClearDomain,
+            &weights,
+            witness,
             self.claim,
-        ))
+        )
+        .map_err(|_| {
+            AkitaError::InvalidInput(
+                "relation session final claim disagrees with its folded oracle".into(),
+            )
+        })?;
+        Ok(
+            crate::opaque::RelationWitnessFinalClaims::new(witness, self.claim)
+                .with_oracle_weights(weights),
+        )
     }
 }
 

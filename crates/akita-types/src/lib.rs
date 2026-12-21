@@ -117,11 +117,14 @@ pub use trace_weight::{
     EvaluationTraceGroupParameters, EvaluationTraceInputs,
 };
 pub use transcript_grinding::{
-    FoldResponseReplay, GrindingReplay, GrindingSumcheckVerifier, PendingEof, ProofAcceptance,
-    VerifierGrinding, VerifierGrindingChannel,
+    grinding_sumcheck_body_site, CountingGrinding, FoldResponseReplay, GrindingReplay,
+    GrindingSumcheckVerifier, MaskedVerifierChannel, PendingEof, ProofAcceptance, VerifierGrinding,
+    VerifierGrindingChannel,
 };
 #[cfg(feature = "prover")]
-pub use transcript_grinding::{GrindingSumcheckProver, ProverGrinding, ProverGrindingChannel};
+pub use transcript_grinding::{
+    GrindingSumcheckProver, MaskedProverChannel, ProverGrinding, ProverGrindingChannel,
+};
 
 #[cfg(test)]
 mod schedule_tests;
@@ -147,3 +150,36 @@ pub mod zk;
 #[cfg(feature = "prover")]
 pub use zk::SecretFieldVec;
 pub use zk::{CompressedImage, ImageCompression, ImageCompressor};
+
+/// The statement claims of a zero-knowledge opening's masked root, in group
+/// order: each an affine form over the committed pads, built by the caller
+/// (such as Jolt's masked stage-8 claims). They replace the clear evaluations
+/// a clear root absorbs.
+pub type MaskedOpeningClaims<F> = Vec<jolt_zk::masking::AffineRow<F>>;
+
+/// The residual witness's evaluation point at a zero-knowledge cut: the cut
+/// level's Stage-2 challenges `r₂` (round order, low variable first) as a
+/// `HIGH_TO_LOW` point, whose first coordinate is the most significant index
+/// bit, with leading zeros up to `⌈log₂ witness_len⌉` variables when `w_k` is
+/// longer than `2^|r₂|`.
+///
+/// Both roles apply this single conversion: the verifier's `ResidualClaim` and
+/// the prover's `ResidualOpening` take their point from here.
+#[must_use]
+pub fn residual_point<F: jolt_field::Field>(
+    stage2_challenges: Vec<F>,
+    witness_len: usize,
+) -> jolt_poly::Point<{ jolt_poly::HIGH_TO_LOW }, F> {
+    // A length above the largest representable power of two needs every
+    // index bit. The point still fits even though the padded length does not.
+    let num_vars =
+        akita_error::checked::ceil_log2(witness_len.max(1)).unwrap_or(usize::BITS as usize);
+    let point = jolt_poly::Point::<{ jolt_poly::LOW_TO_HIGH }, F>::low_to_high(stage2_challenges)
+        .match_endianness::<{ jolt_poly::HIGH_TO_LOW }>();
+    let padding = num_vars.saturating_sub(point.len());
+    jolt_poly::Point::high_to_low(
+        std::iter::repeat_n(F::zero(), padding)
+            .chain(point.into_vec())
+            .collect::<Vec<_>>(),
+    )
+}

@@ -457,7 +457,7 @@ impl<E: Field + Ring> AdditionalRelationTerms<E> {
         self.domain_len /= 2;
     }
 
-    pub(crate) fn final_claim(&self, witness: E) -> Result<E, AkitaError> {
+    pub(crate) fn final_weights(&self) -> Result<akita_types::Stage2OracleWeights<E>, AkitaError> {
         if self.domain_len != 1
             || self.weights.len() > 1
             || self.weights.first().is_some_and(|weight| weight.index != 0)
@@ -466,11 +466,16 @@ impl<E: Field + Ring> AdditionalRelationTerms<E> {
                 "terminal sparse relation support is not fully folded".into(),
             ));
         }
-        let Some(weight) = self.weights.first() else {
-            return Ok(E::zero());
-        };
-        Ok(witness * weight.linear
-            + self.binary_batching * weight.binary * witness * (witness + E::one()))
+        Ok(akita_types::Stage2OracleWeights {
+            linear: self
+                .weights
+                .first()
+                .map_or(E::zero(), |weight| weight.linear),
+            binary: self
+                .weights
+                .first()
+                .map_or(E::zero(), |weight| self.binary_batching * weight.binary),
+        })
     }
 }
 

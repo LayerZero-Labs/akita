@@ -117,6 +117,8 @@ pub const SITE_FAMILY_ROOT_STATEMENT: u32 = 11;
 pub const SITE_FAMILY_TERMINAL: u32 = 12;
 /// Stable family identifier for the protocol tag and descriptor.
 pub const SITE_FAMILY_INSTANCE: u32 = 13;
+/// Stable family identifier for Whiteout's response proof.
+pub const SITE_FAMILY_RESPONSE: u32 = 14;
 
 /// Proof-stream operation kind recorded by diagnostic context metadata.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -858,9 +860,6 @@ impl FoldPreview {
     /// Copy the public state for a one-shot fold response, which sends no
     /// nonce: its counter is 0 and nothing is absorbed before the proof of
     /// work.
-    ///
-    /// Extension seam: zero knowledge (akita#120). Only a run with `nonce_bits = 0`
-    /// previews this way, and `main` schedules none.
     #[must_use]
     pub fn one_shot(state: &ProverChannel) -> Self {
         Self::detached(state, 0)

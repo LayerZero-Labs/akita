@@ -88,6 +88,26 @@ impl<E: Copy> ScalarOpeningsBuf<E> {
             Self::Secret(values) => values.as_slice(),
         }
     }
+
+    pub(crate) fn mark_secret(&mut self) {
+        if let Self::Clear(values) = self {
+            let owned = std::mem::take(values);
+            *self = Self::Secret(akita_types::SecretFieldVec::from_vec(owned));
+        }
+    }
+
+    pub(crate) fn zeroize(&mut self) {
+        match self {
+            Self::Clear(values) => {
+                use zeroize::Zeroize;
+                values.clear();
+                values.spare_capacity_mut().zeroize();
+            }
+            Self::Secret(values) => {
+                *values = akita_types::SecretFieldVec::with_capacity(0);
+            }
+        }
+    }
 }
 
 /// Scalar openings paired with a private prepared-opening handle.
@@ -142,6 +162,19 @@ impl<E: Field, OpeningHandle> PreparedGroupOpening<E, OpeningHandle> {
 
     /// Consume the message and return its private handle.
     pub fn into_opening_handle(self) -> OpeningHandle {
+        self.opening_handle
+    }
+
+    /// Overwrite and clear the scalar opening evaluations across their full
+    /// capacity.
+    pub(crate) fn zeroize_scalar_openings(&mut self) {
+        self.scalar_openings.zeroize();
+    }
+
+    /// Consume the message after wiping its scalar openings, returning its
+    /// private handle.
+    pub(crate) fn into_opening_handle_zeroizing(mut self) -> OpeningHandle {
+        self.zeroize_scalar_openings();
         self.opening_handle
     }
 }

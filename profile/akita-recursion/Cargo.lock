@@ -112,6 +112,7 @@ dependencies = [
 name = "akita-error"
 version = "0.1.0"
 dependencies = [
+ "jolt-zk",
  "thiserror",
 ]
 
@@ -209,7 +210,10 @@ dependencies = [
  "akita-types",
  "jolt-field",
  "jolt-poly",
+ "jolt-transcript",
+ "jolt-zk",
  "tracing",
+ "zeroize",
 ]
 
 [[package]]
@@ -323,6 +327,7 @@ version = "0.1.0"
 dependencies = [
  "akita-error",
  "jolt-field",
+ "jolt-sumcheck",
  "jolt-transcript",
  "sha3",
  "spongefish",
@@ -342,6 +347,7 @@ dependencies = [
  "jolt-poly",
  "jolt-sumcheck",
  "jolt-transcript",
+ "jolt-zk",
  "rand_core",
  "shake",
  "tracing",
@@ -361,7 +367,10 @@ dependencies = [
  "akita-transcript",
  "akita-types",
  "jolt-field",
+ "jolt-poly",
+ "jolt-sumcheck",
  "jolt-transcript",
+ "jolt-zk",
  "rayon",
  "tracing",
 ]

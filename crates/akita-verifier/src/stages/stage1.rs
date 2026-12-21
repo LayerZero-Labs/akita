@@ -126,7 +126,8 @@ impl<E: Field + Ring + AkitaSerialize> Stage1Verifier<E> {
         })
     }
 
-    /// Replay the non-L2 stage-1 proof directly from Spongefish.
+    /// Replay Stage 1 and pass its leaf check to the claim domain.
+    /// The physical L2 route requires clear claims.
     pub(crate) fn verify<F, G>(
         &self,
         grinding: &mut G,
@@ -365,11 +366,10 @@ mod tests {
         let equality_point =
             DigitRangeEqualityPoint::from_column_then_ring_challenges(&[E::from_u64(5)], 1, 0)
                 .unwrap();
-        Stage1Verifier::new(equality_point, DigitRangePlan::new(8).unwrap()).verify::<F, _>(
-            &mut verifier,
-            None,
-            level,
-        )
+        let output = Stage1Verifier::new(equality_point, DigitRangePlan::new(8).unwrap())
+            .verify::<F, _>(&mut verifier, None, level)?;
+        verifier.finish()?.check_eof(transcript)?;
+        Ok(output)
     }
 
     #[test]

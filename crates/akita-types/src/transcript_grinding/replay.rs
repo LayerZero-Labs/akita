@@ -194,11 +194,10 @@ fn fold_response_record(site: GrindingSite, nonce_bits: u8) -> ProtocolContextRe
     )
 }
 
-/// A prover channel Akita runs its grinding plan over.
-///
-/// Extension seam: zero knowledge (akita#120). A masking channel wraps the clear channel;
-/// proof of work, nonces and context records go to the clear channel
-/// underneath, so they take the same bytes in both modes.
+/// A prover channel Akita runs its grinding plan over: the clear channel, or
+/// a masked channel over it. Proof of work, nonces, and context records go to
+/// the clear channel underneath, so they take no pad and cost the same bytes
+/// in both modes.
 #[cfg(feature = "prover")]
 pub trait ProverGrindingChannel: ProofChannel {
     /// The clear channel underneath.
@@ -206,6 +205,9 @@ pub trait ProverGrindingChannel: ProofChannel {
 
     /// The clear channel underneath, read-only.
     fn clear_state_ref(&self) -> &ProverChannel;
+
+    /// Whether this channel masks its private messages.
+    fn masks(&self) -> bool;
 }
 
 #[cfg(feature = "prover")]
@@ -217,10 +219,15 @@ impl ProverGrindingChannel for ProverChannel {
     fn clear_state_ref(&self) -> &ProverChannel {
         self
     }
+
+    fn masks(&self) -> bool {
+        false
+    }
 }
 
-/// A verifier channel Akita runs its grinding plan over. Mirrors
-/// `ProverGrindingChannel` (behind the `prover` feature).
+/// A verifier channel Akita runs its grinding plan over: the clear channel,
+/// or a masked channel over it. Mirrors `ProverGrindingChannel` (behind the
+/// `prover` feature).
 pub trait VerifierGrindingChannel<'proof>: ProofChannel {
     /// The clear channel underneath.
     fn clear_state(&mut self) -> &mut VerifierChannel<'proof>;
@@ -242,6 +249,12 @@ pub trait GrindingReplay {
     /// The role-specific proof channel state.
     type State: ProofChannel;
 
+    /// Whether this replay only counts ([`CountingGrinding`]): it runs over
+    /// zero bytes for the pad layout, which reads the shape of its checks
+    /// and never their values, so it may skip computing a value that only
+    /// enters a check.
+    const COUNTS_ONLY: bool = false;
+
     /// Borrow the state for ordinary protocol messages and challenges.
     ///
     /// Callers must propagate errors from operations on this borrow before
@@ -250,6 +263,23 @@ pub trait GrindingReplay {
 
     /// Mark this replay as failed.
     fn poison(&mut self);
+
+    /// Check a predicate on public values read from the proof.
+    ///
+    /// A real verifier poisons the replay and rejects when `holds` is false.
+    /// [`CountingGrinding`], which reads no proof, never rejects.
+    ///
+    /// # Errors
+    ///
+    /// [`AkitaError::InvalidProof`] when `holds` is false.
+    fn check_public(&mut self, holds: bool) -> Result<(), AkitaError> {
+        if holds {
+            Ok(())
+        } else {
+            self.poison();
+            Err(AkitaError::InvalidProof)
+        }
+    }
 
     /// Apply one scheduled proof-of-work query: the prover searches and emits
     /// the nonce, the verifier receives and checks it.
@@ -846,8 +876,28 @@ fn grinding_sumcheck_site(
     }
 }
 
-/// Whether a sumcheck's rounds are witness-dependent (private messages) or
-/// public in both modes.
+/// Site of round `round`'s body in `invocation` of a grinding-backed
+/// sumcheck: where a masked replay reads the round it lowers itself.
+#[must_use]
+pub fn grinding_sumcheck_body_site(
+    protocol: akita_params::SumcheckProtocol,
+    level: u32,
+    stage: u32,
+    invocation: u32,
+    round: u32,
+) -> ProtocolSiteId {
+    grinding_sumcheck_site(
+        protocol,
+        level,
+        stage,
+        invocation,
+        round,
+        SumcheckRole::RoundBody,
+    )
+}
+
+/// Whether a sumcheck's rounds are witness-dependent (masked on a masked
+/// channel) or public in both modes.
 #[cfg(feature = "prover")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum RoundPrivacy {
@@ -945,7 +995,7 @@ where
         B: Field + CanonicalEncoding,
         E: ExtField<B>,
     {
-        if self.privacy == RoundPrivacy::Private && self.grinding.state.is_masked() {
+        if self.privacy == RoundPrivacy::Private && self.grinding.state.masks() {
             return Ok(());
         }
         akita_transcript::public_extensions::<B, E, _>(
@@ -968,7 +1018,8 @@ where
             RoundPrivacy::Private => self
                 .grinding
                 .state
-                .exchange_private_extension_group(site, coefficients),
+                .exchange_private_extension_group(site, coefficients)
+                .map(|_| ()),
             RoundPrivacy::Public => akita_transcript::exchange_extension_group::<B, E, _>(
                 self.grinding.state.clear_state(),
                 site,
@@ -1043,6 +1094,10 @@ where
             })
     }
 }
+
+#[path = "replay/counting.rs"]
+mod counting;
+pub use counting::CountingGrinding;
 
 #[cfg(all(test, feature = "prover"))]
 #[path = "replay/tests.rs"]
