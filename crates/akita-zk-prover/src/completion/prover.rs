@@ -623,6 +623,7 @@ where
     });
     let batch = compute_affine_batch_weights(
         layout,
+        first_msg_setup,
         pad_setup,
         residual_setup,
         residual_cm,

@@ -251,8 +251,11 @@ pub fn compute_affine_batch_weights<
     const D1: usize,
     const D2: usize,
     const N: usize,
+    const D: usize,
+    const S: usize,
 >(
     layout: &SigmaWitnessLayout,
+    first_msg_setup: &crate::sigma::FirstMessageCommitSetup<B, D, D1, D2, N, S>,
     pad_setup: &PadCommitmentSetup<B, F, D1, D2, N>,
     residual_setup: Option<&ResidualCommitmentSetup<B, D1, D2, N>>,
     residual_cm: Option<&ResidualCommitment<B, F>>,
@@ -274,6 +277,11 @@ pub fn compute_affine_batch_weights<
         || cm_t_fm_payload.len() != D2
     {
         return Err(AkitaError::InvalidProof);
+    }
+    if *layout != SigmaWitnessLayout::compute(residual_setup, pad_setup, first_msg_setup)? {
+        return Err(AkitaError::InvalidSetup(
+            "affine layout disagrees with commitment setups".into(),
+        ));
     }
     let has_products = prod_claims.is_some();
     let rows = AffineRowLayout::compute(layout, has_products)?;
@@ -782,6 +790,31 @@ mod tests {
         (setup, quadratic)
     }
 
+    #[test]
+    fn batch_rejects_inconsistent_first_message_length() {
+        let (setup, quadratic) = q64_setup();
+        let mut layout = setup.layout().clone();
+        layout.first_msg_len = 0;
+        let rows = AffineRowLayout::compute(&layout, false).unwrap();
+        let payload = [B::zero(); 32];
+        let result = compute_affine_batch_weights(
+            &layout,
+            setup.first_msg_setup(),
+            setup.pad_setup(),
+            None,
+            None,
+            &payload,
+            &payload,
+            &quadratic,
+            &ChallengeLift([0; 64]),
+            E::zero(),
+            None,
+            &vec![E::zero(); rows.b_row],
+            E::zero(),
+        );
+        assert!(matches!(result, Err(AkitaError::InvalidSetup(_))));
+    }
+
     fn q64_batch(
         setup: &Setup,
         quadratic: &CompiledResidualQuadratic<E>,
@@ -793,6 +826,7 @@ mod tests {
 
         compute_affine_batch_weights(
             setup.layout(),
+            setup.first_msg_setup(),
             setup.pad_setup(),
             None,
             None,

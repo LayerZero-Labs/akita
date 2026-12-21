@@ -314,6 +314,7 @@ fn check_completion<
         };
         let batch = compute_affine_batch_weights(
             &wit_layout,
+            &first_msg_setup,
             &pad_setup,
             None,
             None,
@@ -687,6 +688,7 @@ fn fused_shared_matrix_scan_matches_individual_adjoints() {
         let eta: Vec<_> = (0..rows.b_row).map(|i| F::from_u64(i as u64 + 3)).collect();
         let mut batch = compute_affine_batch_weights(
             &layout,
+            &first,
             &pad,
             Some(&residual),
             Some(&residual_commitment),
@@ -976,6 +978,7 @@ fn check_tail_queries<
         let ra: Vec<_> = (0..layout.nu_aux).map(|_| random()).collect();
         let batch = compute_affine_batch_weights(
             &layout,
+            &first,
             &pad,
             Some(&residual),
             Some(&residual_cm),
