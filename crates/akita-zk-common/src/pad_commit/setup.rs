@@ -160,40 +160,28 @@ impl PadCommitmentParams {
         let p = &geometry.profile;
         let modulus = p.inner.matrix.sis_modulus_profile();
         let d = p.inner.matrix.ring_dimension();
+        let dimensions = crate::sigma::ResidualDimensions::new(geometry, modulus)?;
+        dimensions.validate_witness(witness_len)?;
         let shape = Self::new(modulus, d, MIN_RESIDUAL_SIGMA_BINDING_RANK, layout)?;
         let invalid = || AkitaError::InvalidSetup("invalid residual dimensions".into());
-        let block = p
-            .inner
-            .matrix
-            .input_width()
-            .checked_mul(d)
-            .ok_or_else(invalid)?;
-        let half = |bits: u32| {
-            bits.checked_sub(1)
-                .and_then(|b| 1u64.checked_shl(b))
-                .ok_or_else(invalid)
-        };
         let input = AkitaZkL2Input {
             modulus,
             claim_extension_degree: shape.claim_extension_degree(),
             ring_dimension: Some(d),
-            residual_witness_len: p
-                .blocks
-                .live_blocks
-                .checked_mul(block)
-                .ok_or_else(invalid)?,
-            residual_witness_abs_bound: half(geometry.witness_log_basis)?,
+            residual_witness_len: dimensions.w_k_padded,
+            residual_witness_abs_bound: akita_params::balanced_signed_digit_abs_bound(
+                geometry.witness_log_basis,
+            )
+            .ok_or_else(invalid)?,
             residual_block_count: p.blocks.live_blocks,
-            residual_block_cells: block,
-            min_inner_rows: p
-                .inner
-                .matrix
-                .output_rank()
-                .checked_mul(d)
-                .ok_or_else(invalid)?,
+            residual_block_cells: dimensions.block_cells,
+            min_inner_rows: dimensions.inner_rows,
             outer_slices: 1,
             outer_digits: p.outer.digits.num_digits,
-            outer_digit_abs_bound: half(p.outer.digits.log_basis)?,
+            outer_digit_abs_bound: akita_params::balanced_signed_digit_abs_bound(
+                p.outer.digits.log_basis,
+            )
+            .ok_or_else(invalid)?,
             pad_cells: (shape.pad_ring_cols + shape.g_mask_cols) * d,
             operand_pad_cells: shape.operand_pad_cols * d,
             projection_honest_abort_bits: DEFAULT_PROJECTION_HONEST_ABORT_BITS,

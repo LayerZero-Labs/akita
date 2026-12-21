@@ -195,9 +195,11 @@ impl SigmaWitnessLayout {
         let w_k_offset = 0;
         let t_hat_res_offset = w_k_padded_len;
         let r_res_offset = t_hat_res_offset + t_hat_res_len;
-        let pad_offset = r_res_offset + r_res_len;
+        let pad_offset = residual.map_or(0, ResidualCommitmentSetup::total_residual_len);
         let pad_len = pad_setup.params().total_digits();
-        let n_z = pad_offset + pad_len;
+        let n_z = pad_offset
+            .checked_add(pad_len)
+            .ok_or_else(|| AkitaError::InvalidSetup("response length overflow".into()))?;
         let mut segments = Vec::with_capacity(2);
         if let Some(residual) = residual {
             segments.push((0..pad_offset, residual.ring_dim()));

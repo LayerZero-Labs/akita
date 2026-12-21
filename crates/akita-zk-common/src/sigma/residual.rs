@@ -1,5 +1,5 @@
 use super::*;
-use akita_error::checked::{mul_add, product};
+use akita_error::checked::{pow2, product, range, sum};
 
 pub mod matrix;
 use matrix::{ResidualMatrixFixed, ResidualMatrixImpl};
@@ -14,42 +14,95 @@ macro_rules! dispatch_residual_matrix {
     };
 }
 
-fn residual_outer_width(geometry: &ResidualGeometry) -> Result<usize, AkitaError> {
-    let profile = &geometry.profile;
-    let columns_per_block = product([
-        profile.inner.matrix.output_rank(),
-        profile.outer.digits.num_digits,
-    ]);
-    columns_per_block
-        .and_then(|columns| mul_add(profile.blocks.live_blocks, columns, profile.blinding_cols))
-        .ok_or_else(|| AkitaError::InvalidSetup("residual B column count overflow".into()))
+/// Scalar spans shared by response sizing, matrix construction and completion.
+/// Public geometry can change after schedule admission.
+pub(crate) struct ResidualDimensions {
+    pub(crate) block_cells: usize,
+    pub(crate) inner_rows: usize,
+    pub(crate) w_k_padded: usize,
+    t_hat: usize,
+    blinding: usize,
+    pub(crate) total: usize,
+    pub(crate) matrix_elements: usize,
 }
 
-pub(crate) fn residual_matrix_elements(geometry: &ResidualGeometry) -> Result<usize, AkitaError> {
-    let profile = &geometry.profile;
-    let inner = &profile.inner.matrix;
-    let outer = &profile.outer.matrix;
-    let dims = [
-        product([
-            inner.output_rank(),
-            inner.input_width(),
-            inner.ring_dimension(),
-        ]),
-        product([
-            outer.output_rank(),
-            residual_outer_width(geometry)?,
-            outer.ring_dimension(),
-        ]),
-    ];
-    let [Some(a), Some(b)] = dims else {
-        return Err(AkitaError::InvalidSetup(
-            "residual matrix footprint overflow".into(),
-        ));
-    };
-    Ok(a.max(b).max(crate::pad_commit::compression_matrix_elements(
-        outer.sis_modulus_profile(),
-        geometry.commitment_len()?,
-    )?))
+impl ResidualDimensions {
+    pub(crate) fn new(
+        geometry: &ResidualGeometry,
+        modulus: SisModulusProfileId,
+    ) -> Result<Self, AkitaError> {
+        let profile = &geometry.profile;
+        let inner = &profile.inner.matrix;
+        let outer = &profile.outer.matrix;
+        let d = inner.ring_dimension();
+        let blocks = profile.blocks.live_blocks;
+        if inner.sis_modulus_profile() != modulus || outer.sis_modulus_profile() != modulus {
+            return Err(AkitaError::InvalidSetup(
+                "residual matrix and field profiles disagree".into(),
+            ));
+        }
+        profile.inner.digits.validate(modulus.field_bits())?;
+        profile.outer.digits.validate(modulus.field_bits())?;
+        if profile.inner.digits.num_digits != 1
+            || profile.inner.digits.log_basis < geometry.witness_log_basis
+        {
+            return Err(AkitaError::InvalidSetup(
+                "residual witness must fit in one inner digit plane".into(),
+            ));
+        }
+        if !matches!(d, 128 | 256 | 512)
+            || outer.ring_dimension() != d
+            || blocks == 0
+            || inner.input_width() == 0
+            || inner.output_rank() == 0
+            || outer.output_rank() == 0
+            || profile.outer_slice_count != akita_params::CommitmentSliceCount::ONE
+        {
+            return Err(AkitaError::InvalidSetup(
+                "invalid residual matrix dimensions".into(),
+            ));
+        }
+        let overflow = || AkitaError::InvalidSetup("residual dimensions overflow".into());
+        let block_cells = inner.raw_input_dimension().ok_or_else(overflow)?;
+        let inner_rows = inner.raw_output_dimension().ok_or_else(overflow)?;
+        let w_k_padded = blocks.checked_mul(block_cells).ok_or_else(overflow)?;
+        let digit_cols = product([blocks, inner.output_rank(), profile.outer.digits.num_digits])
+            .ok_or_else(overflow)?;
+        if digit_cols.checked_add(profile.blinding_cols) != Some(outer.input_width()) {
+            return Err(AkitaError::InvalidSetup(
+                "residual outer width disagrees with digit and blinding columns".into(),
+            ));
+        }
+        let t_hat = digit_cols.checked_mul(d).ok_or_else(overflow)?;
+        let blinding = profile.blinding_cols.checked_mul(d).ok_or_else(overflow)?;
+        let total = sum([w_k_padded, t_hat, blinding]).ok_or_else(overflow)?;
+        let a = inner
+            .output_rank()
+            .checked_mul(block_cells)
+            .ok_or_else(overflow)?;
+        let b = product([outer.output_rank(), outer.input_width(), d]).ok_or_else(overflow)?;
+        let compression =
+            crate::pad_commit::compression_matrix_elements(modulus, geometry.commitment_len()?)?;
+        Ok(Self {
+            block_cells,
+            inner_rows,
+            w_k_padded,
+            t_hat,
+            blinding,
+            total,
+            matrix_elements: a.max(b).max(compression),
+        })
+    }
+
+    pub(crate) fn validate_witness(&self, w_k_len: usize) -> Result<(), AkitaError> {
+        if !(1..=self.w_k_padded).contains(&w_k_len) {
+            return Err(AkitaError::InvalidSetup(format!(
+                "residual w_k_len {w_k_len} out of range 1..={}",
+                self.w_k_padded
+            )));
+        }
+        Ok(())
+    }
 }
 
 /// Public setup for an Akita cut-level residual commitment (`A_res`,
@@ -61,6 +114,7 @@ pub struct ResidualCommitmentSetup<
     const N: usize = 6,
 > {
     geometry: ResidualGeometry,
+    dimensions: ResidualDimensions,
     ring_dim: usize,
     inner_rank: usize,
     block_width: usize,
@@ -86,13 +140,11 @@ impl<F: Field + CanonicalEncoding, const D1: usize, const D2: usize, const N: us
         expanded: Arc<AkitaExpandedSetup<F>>,
         w_k_len: usize,
     ) -> Result<Self, AkitaError> {
+        let modulus = TwoLevelBinaryCompression::<F, D1, D2, N>::profile()?;
+        let dimensions = ResidualDimensions::new(&geometry, modulus)?;
+        dimensions.validate_witness(w_k_len)?;
         let profile = &geometry.profile;
         let ring_dim = profile.inner.matrix.ring_dimension();
-        if profile.outer.matrix.ring_dimension() != ring_dim {
-            return Err(AkitaError::InvalidSetup(
-                "residual commitment requires d_A == d_B".into(),
-            ));
-        }
         let inner_rank = profile.inner.matrix.output_rank();
         let block_width = profile.inner.matrix.input_width();
         let live_blocks = profile.blocks.live_blocks;
@@ -100,30 +152,12 @@ impl<F: Field + CanonicalEncoding, const D1: usize, const D2: usize, const N: us
         let outer_digits = profile.outer.digits.num_digits;
         let outer_log_basis = profile.outer.digits.log_basis;
         let blinding_cols = profile.blinding_cols;
-        let cols_b = residual_outer_width(&geometry)?;
         let a_shape = (inner_rank, block_width);
-        let b_shape = (outer_rank, cols_b);
-        let w_k_padded = live_blocks
-            .checked_mul(block_width)
-            .and_then(|v| v.checked_mul(ring_dim))
-            .ok_or_else(|| AkitaError::InvalidSetup("residual w_k length overflow".into()))?;
-        if w_k_len == 0 || w_k_len > w_k_padded {
-            return Err(AkitaError::InvalidSetup(format!(
-                "residual w_k_len {w_k_len} out of range 1..={w_k_padded}"
-            )));
-        }
+        let b_shape = (outer_rank, profile.outer.matrix.input_width());
 
         // The inner block equations apply A_A to w_k, and the outer equation
         // applies B_A to (t_hat_res, r_res). They link through the outer gadget;
         // no equation sums both offset-zero maps on independent inputs.
-        let modulus = TwoLevelBinaryCompression::<F, D1, D2, N>::profile()?;
-        if profile.outer.matrix.sis_modulus_profile() != modulus
-            || profile.inner.matrix.sis_modulus_profile() != modulus
-        {
-            return Err(AkitaError::InvalidSetup(
-                "residual matrix and field profiles disagree".into(),
-            ));
-        }
         let u_res_len = geometry.commitment_len()?;
         let u_res_compression = TwoLevelBinaryCompression::<F, D1, D2, N>::from_expanded(
             Arc::clone(&expanded),
@@ -156,6 +190,7 @@ impl<F: Field + CanonicalEncoding, const D1: usize, const D2: usize, const N: us
         };
         Ok(Self {
             geometry,
+            dimensions,
             ring_dim,
             inner_rank,
             block_width,
@@ -251,35 +286,35 @@ impl<F: Field + CanonicalEncoding, const D1: usize, const D2: usize, const N: us
     #[inline]
     #[must_use]
     pub const fn w_k_padded_len(&self) -> usize {
-        self.live_blocks * self.block_width * self.ring_dim
+        self.dimensions.w_k_padded
     }
 
     /// Scalar length of `t_hat_res` (`live_blocks * inner_rank * outer_digits * ring_dim`).
     #[inline]
     #[must_use]
     pub const fn t_hat_res_len(&self) -> usize {
-        self.live_blocks * self.inner_rank * self.outer_digits * self.ring_dim
+        self.dimensions.t_hat
     }
 
     /// Scalar length of `r_res` (`blinding_cols * ring_dim`).
     #[inline]
     #[must_use]
     pub const fn r_res_len(&self) -> usize {
-        self.blinding_cols * self.ring_dim
+        self.dimensions.blinding
     }
 
     /// Total scalar length of the residual segment `(w_k || t_hat_res || r_res)`.
     #[inline]
     #[must_use]
     pub const fn total_residual_len(&self) -> usize {
-        self.w_k_padded_len() + self.t_hat_res_len() + self.r_res_len()
+        self.dimensions.total
     }
 
     /// Total scalar length of inner `A_res` equations (`live_blocks * inner_rank * ring_dim`).
     #[inline]
     #[must_use]
     pub const fn inner_image_len(&self) -> usize {
-        self.live_blocks * self.inner_rank * self.ring_dim
+        self.live_blocks * self.dimensions.inner_rows
     }
 
     /// Total scalar length of outer `u_res` image (`outer_rank * ring_dim`).
@@ -330,7 +365,7 @@ impl<F: Field + CanonicalEncoding, const D1: usize, const D2: usize, const N: us
         &self,
         row_weights: &[E],
     ) -> Result<Vec<E>, AkitaError> {
-        let mut out = vec![E::zero(); self.inner_rank * self.outer_digits * self.ring_dim];
+        let mut out = vec![E::zero(); self.dimensions.inner_rows * self.outer_digits];
         self.eval_g_outer_transpose_into(row_weights, &mut out)?;
         Ok(out)
     }
@@ -340,7 +375,7 @@ impl<F: Field + CanonicalEncoding, const D1: usize, const D2: usize, const N: us
         row_weights: &[E],
         out: &mut [E],
     ) -> Result<(), AkitaError> {
-        let expected = self.inner_rank * self.ring_dim;
+        let expected = self.dimensions.inner_rows;
         if row_weights.len() != expected {
             return Err(AkitaError::InvalidSize {
                 expected,
@@ -380,18 +415,23 @@ impl<F: Field + CanonicalEncoding, const D1: usize, const D2: usize, const N: us
     ) -> Result<E, AkitaError> {
         use crate::completion::eq_eval_le_index;
 
+        let invalid = || AkitaError::InvalidInput("invalid outer adjoint geometry".into());
         let log_d = self.ring_dim.trailing_zeros() as usize;
-        if eta.len() < log_d
-            || point.len() < log_d
-            || !row_offset.is_multiple_of(self.ring_dim)
+        let (eta_lo, eta_hi) = eta.split_at_checked(log_d).ok_or_else(invalid)?;
+        let (point_lo, point_hi) = point.split_at_checked(log_d).ok_or_else(invalid)?;
+        // Check both ends in scalar coordinates before eq_eval_le_index
+        // discards bits above the corresponding domain.
+        let rows = self.dimensions.inner_rows;
+        let cols = rows.checked_mul(self.outer_digits).ok_or_else(invalid)?;
+        if !row_offset.is_multiple_of(self.ring_dim)
             || !col_offset.is_multiple_of(self.ring_dim)
+            || range(row_offset, rows).ok_or_else(invalid)?.end
+                > pow2(eta.len()).ok_or_else(invalid)?
+            || range(col_offset, cols).ok_or_else(invalid)?.end
+                > pow2(point.len()).ok_or_else(invalid)?
         {
-            return Err(AkitaError::InvalidInput(
-                "invalid outer adjoint geometry".into(),
-            ));
+            return Err(invalid());
         }
-        let (eta_lo, eta_hi) = eta.split_at(log_d);
-        let (point_lo, point_hi) = point.split_at(log_d);
         let row_base = row_offset / self.ring_dim;
         let col_base = col_offset / self.ring_dim;
         let basis = F::from_u64(1u64 << self.outer_log_basis);

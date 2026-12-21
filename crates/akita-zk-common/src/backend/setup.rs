@@ -13,8 +13,8 @@ use jolt_zk::masking::PadLayout;
 
 use crate::pad_commit::{PadCommitmentParams, PadCommitmentSetup};
 use crate::sigma::{
-    first_message_matrix_elements, residual_matrix_elements, slices_for_profile,
-    FirstMessageCommitSetup, ResidualCommitmentSetup, SigmaParams, SigmaWitnessLayout,
+    first_message_matrix_elements, slices_for_profile, FirstMessageCommitSetup,
+    ResidualCommitmentSetup, ResidualDimensions, SigmaParams, SigmaWitnessLayout,
 };
 
 /// Exact public stream prefix length for the active Akita ZK tail matrices.
@@ -24,11 +24,19 @@ pub fn required_zk_shared_matrix_elements(
     pad: &PadCommitmentParams,
     first_msg_len: usize,
 ) -> Result<usize, AkitaError> {
-    let residual_elements = residual
-        .map(residual_matrix_elements)
-        .transpose()?
-        .unwrap_or(0);
-    Ok(residual_elements
+    let dimensions = residual
+        .map(|g| ResidualDimensions::new(g, pad.modulus_profile))
+        .transpose()?;
+    shared_matrix_elements(dimensions.as_ref(), pad, first_msg_len)
+}
+
+fn shared_matrix_elements(
+    residual: Option<&ResidualDimensions>,
+    pad: &PadCommitmentParams,
+    first_msg_len: usize,
+) -> Result<usize, AkitaError> {
+    Ok(residual
+        .map_or(0, |r| r.matrix_elements)
         .max(pad.required_matrix_elements()?)
         .max(first_message_matrix_elements(
             pad.modulus_profile,
@@ -90,16 +98,11 @@ impl<
                 "pad layout counts differ from the supplied geometry".into(),
             ));
         }
-        let geometry = residual.as_ref().map(|(geometry, _)| geometry);
-        let first_msg_len = SigmaWitnessLayout::required_v_len(geometry, &pad_params)?;
-        let required = required_zk_shared_matrix_elements(geometry, &pad_params, first_msg_len)?;
-        // The pad span alone is a lower bound on the response length. Check it
-        // before expanding the stream, then check the full layout in Self::new.
-        if pad_params.total_digits() > sigma_params.n_z() {
-            return Err(AkitaError::InvalidSetup(
-                "pad layout exceeds the certified response length".into(),
-            ));
-        }
+        let (first_msg_len, required) = Self::preflight(
+            &pad_params,
+            residual.as_ref().map(|(geometry, len)| (geometry, *len)),
+            &sigma_params,
+        )?;
         let expanded = Arc::new(AkitaExpandedSetup::derive_stream(seed, required)?);
         let pad = PadCommitmentSetup::from_expanded(
             Arc::clone(&expanded),
@@ -109,34 +112,54 @@ impl<
         let residual = residual
             .map(|(geometry, w_k_len)| ResidualCommitmentSetup::new(geometry, expanded, w_k_len))
             .transpose()?;
-        Self::new(pad, residual, sigma_params, completion_pcs)
+        Self::assemble(pad, residual, sigma_params, completion_pcs, first_msg_len)
     }
 
-    /// Construct and validate a complete [`AkitaZkSetup`] from its components.
-    ///
-    /// Deterministically derives `A_fm` ([`FirstMessageCommitSetup`]) and the
-    /// exact Group 0 / Group 1 [`SigmaWitnessLayout`], checking that `N_z <= 2^{nu_z}`.
-    pub fn new(
-        mut pad_setup: PadCommitmentSetup<F, E, D1, D2, N>,
-        mut residual_setup: Option<ResidualCommitmentSetup<F, D1, D2, N>>,
-        sigma_params: SigmaParams,
-        completion_pcs: Pcs,
-    ) -> Result<Self, AkitaError> {
+    // Check the complete response and both binding ranks before deriving any
+    // coefficients. The component constructor enforces the same contract.
+    fn preflight(
+        pad: &PadCommitmentParams,
+        residual: Option<(&ResidualGeometry, usize)>,
+        sigma_params: &SigmaParams,
+    ) -> Result<(usize, usize), AkitaError> {
         let invalid_binding = || {
             AkitaError::InvalidSetup(
                 "Akita ZK residual binding parameters fail the SIS certificate".into(),
             )
         };
-        let pad = pad_setup.params();
-        if S != slices_for_profile(pad.modulus_profile) {
+        if crate::TwoLevelBinaryCompression::<F, D1, D2, N>::profile()? != pad.modulus_profile
+            || E::DEGREE != pad.claim_extension_degree()
+            || D != pad.modulus_profile.field_bits() as usize
+            || S != slices_for_profile(pad.modulus_profile)
+        {
             return Err(AkitaError::InvalidSetup(
-                "incorrect first-message slice count for the modulus profile".into(),
+                "incorrect field or matrix dimensions for the modulus profile".into(),
             ));
         }
         if sigma_params.projection_plan.modulus() != pad.modulus_profile.modulus() {
             return Err(invalid_binding());
         }
         sigma_params.validate()?;
+        let dimensions = if let Some((geometry, len)) = residual {
+            let dimensions = ResidualDimensions::new(geometry, pad.modulus_profile)?;
+            dimensions.validate_witness(len)?;
+            Some(dimensions)
+        } else {
+            None
+        };
+        let geometry = residual.map(|(g, _)| g);
+        let first_msg_len = SigmaWitnessLayout::required_v_len(geometry, pad)?;
+        let required = shared_matrix_elements(dimensions.as_ref(), pad, first_msg_len)?;
+        let n_z = akita_error::checked::sum([
+            dimensions.as_ref().map_or(0, |r| r.total),
+            pad.total_digits(),
+        ])
+        .ok_or_else(|| AkitaError::InvalidSetup("response length overflow".into()))?;
+        if n_z > sigma_params.n_z() {
+            return Err(AkitaError::InvalidSetup(
+                "Akita ZK witness layout exceeds the certified response geometry".into(),
+            ));
+        }
         let collision = u128::from(WEAK_OPENING_FACTOR)
             .pow(2)
             .checked_mul(sigma_params.z_l2_sq_bound)
@@ -167,26 +190,68 @@ impl<
         if !check_rank(key, pad.rank_p, pad.total_cols as u64) {
             return Err(invalid_binding());
         }
-        if let Some(residual) = &residual_setup {
-            let outer_width =
-                (residual.t_hat_res_len() + residual.r_res_len()) / residual.ring_dim();
+        if let Some(geometry) = geometry {
+            let inner = &geometry.profile.inner.matrix;
+            let outer = &geometry.profile.outer.matrix;
             let residual_key = sis_l2_table_key_for_collision_sq(
                 DEFAULT_SIS_SECURITY_POLICY,
                 SisL2TableDigest::CURRENT,
                 pad.modulus_profile,
-                residual.ring_dim() as u32,
+                inner.ring_dimension() as u32,
                 collision,
             )
             .ok_or_else(invalid_binding)?;
             if !check_rank(
                 residual_key,
-                residual.inner_rank(),
-                residual.block_width() as u64,
-            ) || !check_rank(residual_key, residual.outer_rank(), outer_width as u64)
-            {
+                inner.output_rank(),
+                inner.input_width() as u64,
+            ) || !check_rank(
+                residual_key,
+                outer.output_rank(),
+                outer.input_width() as u64,
+            ) {
                 return Err(invalid_binding());
             }
         }
+        Ok((first_msg_len, required))
+    }
+
+    /// Construct and validate a complete [`AkitaZkSetup`] from its components.
+    ///
+    /// Deterministically derives `A_fm` ([`FirstMessageCommitSetup`]) and the
+    /// exact Group 0 / Group 1 [`SigmaWitnessLayout`], checking that `N_z <= 2^{nu_z}`.
+    pub fn new(
+        pad_setup: PadCommitmentSetup<F, E, D1, D2, N>,
+        residual_setup: Option<ResidualCommitmentSetup<F, D1, D2, N>>,
+        sigma_params: SigmaParams,
+        completion_pcs: Pcs,
+    ) -> Result<Self, AkitaError> {
+        let (first_msg_len, required) = Self::preflight(
+            &pad_setup.params(),
+            residual_setup.as_ref().map(|r| (r.geometry(), r.w_k_len())),
+            &sigma_params,
+        )?;
+        if pad_setup.expanded().shared_matrix().num_field_elements() < required {
+            return Err(AkitaError::InvalidSetup(format!(
+                "Akita ZK tail requires {required} shared matrix elements"
+            )));
+        }
+        Self::assemble(
+            pad_setup,
+            residual_setup,
+            sigma_params,
+            completion_pcs,
+            first_msg_len,
+        )
+    }
+
+    fn assemble(
+        mut pad_setup: PadCommitmentSetup<F, E, D1, D2, N>,
+        mut residual_setup: Option<ResidualCommitmentSetup<F, D1, D2, N>>,
+        sigma_params: SigmaParams,
+        completion_pcs: Pcs,
+        first_msg_len: usize,
+    ) -> Result<Self, AkitaError> {
         // Each equation block applies one offset-zero shared matrix to one
         // witness segment. It links to other segments through an image or a
         // gadget. No block takes M*x + M*y on independent inputs, so aliasing
@@ -199,16 +264,6 @@ impl<
             return Err(AkitaError::InvalidSetup(
                 "Akita ZK tail requires one shared expanded setup".into(),
             ));
-        }
-        let geometry = residual_setup
-            .as_ref()
-            .map(ResidualCommitmentSetup::geometry);
-        let first_msg_len = SigmaWitnessLayout::required_v_len(geometry, &pad)?;
-        let required = required_zk_shared_matrix_elements(geometry, &pad, first_msg_len)?;
-        if expanded.shared_matrix().num_field_elements() < required {
-            return Err(AkitaError::InvalidSetup(format!(
-                "Akita ZK tail requires {required} shared matrix elements"
-            )));
         }
         let mut first_msg_setup =
             FirstMessageCommitSetup::from_expanded(Arc::clone(expanded), first_msg_len)?;
@@ -306,6 +361,173 @@ mod tests {
     use crate::{AkitaZkProfile, PadSlotLocation, Q128Profile, Q64Ext2Profile};
     use jolt_field::{Ext2, Prime128Offset6A23801F, Prime64Offset59, Zero};
     use jolt_zk::masking::PadIndex;
+
+    fn residual_geometry() -> ResidualGeometry {
+        use akita_params::sis::SisTableDigest;
+        use akita_params::zk::AkitaZkConfig;
+        use akita_params::{
+            BlockGeometry, CommitmentSliceCount, GadgetDigits, GroupCommitPhaseParams,
+            InnerCommitMatrixParams, OuterCommitMatrixParams, PolynomialGroupLayout, RoleParams,
+        };
+
+        let modulus = Q128Profile::MODULUS_PROFILE;
+        let policy = DEFAULT_SIS_SECURITY_POLICY;
+        let digest = SisTableDigest::CURRENT;
+        let inner = InnerCommitMatrixParams::new_unchecked(policy, digest, modulus, 4, 4, 8, 256);
+        // Two blocks of four rows with 32 digits each, plus 129 Q128 blinding columns.
+        let outer = OuterCommitMatrixParams::new_unchecked(policy, digest, modulus, 4, 385, 8, 256);
+        ResidualGeometry {
+            config: AkitaZkConfig::new(2, 7, 256).unwrap(),
+            cut_level: 2,
+            witness_log_basis: 4,
+            profile: GroupCommitPhaseParams {
+                version: GroupCommitPhaseParams::VERSION,
+                group: PolynomialGroupLayout::new(3, 1),
+                blocks: BlockGeometry::new(8, 4, 2),
+                outer_slice_count: CommitmentSliceCount::ONE,
+                inner: RoleParams::new(GadgetDigits::new(4, 1), inner),
+                outer: RoleParams::new(GadgetDigits::new(4, 32), outer),
+                blinding_cols: 129,
+            },
+            randomness_log_basis: 4,
+            public_spans: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn verifier_preflight_counts_the_entire_padded_residual() {
+        type Setup = AkitaZkSetup<Q128Profile, ()>;
+        let layout = PadLayout::new(1, 0).unwrap();
+        let geometry = residual_geometry();
+        let padded = 8 * 256;
+        let logical = padded - 5;
+        let (plan, pad) =
+            PadCommitmentParams::plan_for_residual(&geometry, logical, &layout).unwrap();
+        let n_z = padded + (256 + 129) * 256 + pad.total_digits();
+        assert_eq!(plan.n_z, n_z);
+        let bounds = |n| SigmaParams::from_bounds::<Q128Profile>(n, n as u128 * 64).unwrap();
+        let sigma = SigmaParams::from_l2_plan(&plan).unwrap();
+        let check = |g, len, params: &SigmaParams| Setup::preflight(&pad, Some((g, len)), params);
+        let (first, required) = check(&geometry, logical, &sigma).unwrap();
+        assert_eq!(
+            check(&geometry, logical, &bounds(n_z + 256)).unwrap(),
+            (first, required)
+        );
+        for capacity in [pad.total_digits(), n_z - 1] {
+            assert!(matches!(
+                check(&geometry, logical, &bounds(capacity)),
+                Err(AkitaError::InvalidSetup(_))
+            ));
+        }
+        for len in [0, padded + 1] {
+            assert!(matches!(
+                check(&geometry, len, &sigma),
+                Err(AkitaError::InvalidSetup(_))
+            ));
+        }
+        let mut changed = geometry.clone();
+        changed.profile.blinding_cols += 1;
+        assert!(matches!(
+            check(&changed, logical, &bounds(n_z + 256)),
+            Err(AkitaError::InvalidSetup(_))
+        ));
+
+        let setup = Setup::new_verifier_only(
+            [17; 32].into(),
+            pad,
+            &layout,
+            Some((geometry.clone(), logical)),
+            sigma.clone(),
+            (),
+        )
+        .unwrap();
+        assert_eq!(setup.layout().n_z, n_z);
+        assert_eq!(setup.layout().first_msg_len, first);
+        let expanded = setup.pad_setup().expanded();
+        assert_eq!(expanded.shared_matrix().num_field_elements(), required);
+        let residual = setup.residual_setup().unwrap();
+        assert_eq!(residual.w_k_len(), logical);
+        assert_eq!(residual.w_k_padded_len(), padded);
+        assert_eq!(residual.t_hat_res_len(), 256 * 256);
+        assert_eq!(residual.r_res_len(), 129 * 256);
+
+        let pad_setup =
+            PadCommitmentSetup::from_expanded(Arc::clone(expanded), pad, layout.operand_pads)
+                .unwrap();
+        let direct = ResidualCommitmentSetup::new(geometry, Arc::clone(expanded), logical).unwrap();
+        let assembled = Setup::new(pad_setup, Some(direct), sigma, ()).unwrap();
+        assert_eq!(assembled.layout(), setup.layout());
+    }
+
+    #[test]
+    fn residual_setup_rechecks_gadget_digits_before_sizing() {
+        use akita_params::GadgetDigits;
+        type F = Prime128Offset6A23801F;
+        let geometry = residual_geometry();
+        let pad = PadCommitmentParams::new(
+            Q128Profile::MODULUS_PROFILE,
+            256,
+            4,
+            &PadLayout::new(1, 0).unwrap(),
+        )
+        .unwrap();
+        let first = SigmaWitnessLayout::required_v_len(Some(&geometry), &pad).unwrap();
+        let required = required_zk_shared_matrix_elements(Some(&geometry), &pad, first).unwrap();
+        let expanded =
+            Arc::new(AkitaExpandedSetup::<F>::derive_stream([31; 32].into(), required).unwrap());
+        let build = |g| ResidualCommitmentSetup::<F>::new(g, Arc::clone(&expanded), 2048);
+        assert!(build(geometry.clone()).is_ok());
+        let mut two_planes = geometry.clone();
+        two_planes.profile.inner.digits.num_digits = 2;
+        assert!(matches!(
+            build(two_planes),
+            Err(AkitaError::InvalidSetup(_))
+        ));
+        for digits in [GadgetDigits::new(64, 32), GadgetDigits::new(4, 0)] {
+            let mut changed = geometry.clone();
+            changed.profile.outer.digits = digits;
+            assert!(matches!(
+                required_zk_shared_matrix_elements(Some(&changed), &pad, first),
+                Err(AkitaError::InvalidSetup(_))
+            ));
+            assert!(matches!(build(changed), Err(AkitaError::InvalidSetup(_))));
+        }
+    }
+
+    #[test]
+    fn gadget_adjoint_checks_both_block_ends() {
+        use jolt_field::{Prime128Offset6A23801F as F, Ring};
+        let geometry = residual_geometry();
+        let dims = ResidualDimensions::new(&geometry, Q128Profile::MODULUS_PROFILE).unwrap();
+        let expanded =
+            AkitaExpandedSetup::<F>::derive_stream([37; 32].into(), dims.matrix_elements).unwrap();
+        let setup = ResidualCommitmentSetup::<F>::new(geometry, Arc::new(expanded), 2048).unwrap();
+        let eta = [F::from_u64(3); 11];
+        let point = [F::from_u64(5); 16];
+        let scale = F::from_u64(7);
+        let eval = |row, col| setup.eval_g_outer_transpose_mle_le(&eta, scale, row, col, &point);
+        let row = (1 << eta.len()) - setup.inner_rank() * setup.ring_dim();
+        let col = (1 << point.len()) - setup.inner_rank() * setup.outer_digits() * setup.ring_dim();
+        let weights = crate::sumcheck::eq_table_le_scaled(&eta, scale);
+        let dense = setup.eval_g_outer_transpose(&weights[row..]).unwrap();
+        assert_eq!(
+            eval(row, col).unwrap(),
+            crate::eval_segment_mle_le(col, &dense, &point)
+        );
+        let last_aligned = usize::MAX - (setup.ring_dim() - 1);
+        for offset in [row + setup.ring_dim(), 1 << eta.len(), last_aligned] {
+            assert!(matches!(
+                eval(offset, col),
+                Err(AkitaError::InvalidInput(_))
+            ));
+        }
+        for offset in [col + setup.ring_dim(), 1 << point.len(), last_aligned] {
+            assert!(matches!(
+                eval(row, offset),
+                Err(AkitaError::InvalidInput(_))
+            ));
+        }
+    }
 
     #[test]
     fn verifier_setup_checks_layout_and_includes_both_q64_blinding_rows() {

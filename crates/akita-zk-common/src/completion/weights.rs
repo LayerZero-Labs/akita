@@ -702,53 +702,57 @@ impl<F: Field> PadAdjoint<F> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use jolt_field::{Prime128Offset6A23801F as F, Ring};
+    use crate::{AkitaZkProfile, AkitaZkSetup, PadCommitmentParams, Q64Ext2Profile, SigmaParams};
+    use jolt_field::{Ext2, Prime128Offset6A23801F as F, Prime64Offset59 as B, Ring, Zero};
+    use jolt_zk::masking::{PadLayout, ResidualRelation};
 
-    #[test]
-    fn affine_batch_requires_exact_compressed_payload_lengths() {
-        use crate::{
-            AkitaZkProfile, AkitaZkSetup, PadCommitmentParams, Q64Ext2Profile, SigmaParams,
-        };
-        use jolt_field::{Ext2, Prime64Offset59 as B, Zero};
-        use jolt_zk::masking::{PadLayout, ResidualRelation};
+    type E = Ext2<B>;
+    type Setup = AkitaZkSetup<Q64Ext2Profile, ()>;
 
-        type E = Ext2<B>;
+    fn q64_setup() -> (Setup, CompiledResidualQuadratic<E>) {
         let layout = PadLayout::new(1, 0).unwrap();
         let params =
             PadCommitmentParams::new(Q64Ext2Profile::MODULUS_PROFILE, 256, 6, &layout).unwrap();
         let n_z = params.total_digits();
         let sigma = SigmaParams::from_bounds::<Q64Ext2Profile>(n_z, n_z as u128 * 64).unwrap();
-        let setup = AkitaZkSetup::<Q64Ext2Profile, ()>::new_verifier_only(
-            [7; 32].into(),
-            params,
-            &layout,
-            None,
-            sigma,
-            (),
-        )
-        .unwrap();
+        let setup =
+            Setup::new_verifier_only([7; 32].into(), params, &layout, None, sigma, ()).unwrap();
         let relation = ResidualRelation::<E>::new(layout, 0);
         let quadratic =
             CompiledResidualQuadratic::compile(&relation, setup.pad_setup(), false, &[E::zero()])
                 .unwrap();
+        (setup, quadratic)
+    }
+
+    fn q64_batch(
+        setup: &Setup,
+        quadratic: &CompiledResidualQuadratic<E>,
+        pad: &[B],
+        first: &[B],
+    ) -> Result<AffineBatchWeights<E>, AkitaError> {
         let rows = AffineRowLayout::compute(setup.layout(), false).unwrap();
         let eta = vec![E::zero(); rows.b_row];
-        let batch = |pad: &[B], first: &[B]| {
-            compute_affine_batch_weights(
-                setup.layout(),
-                setup.pad_setup(),
-                None,
-                None,
-                pad,
-                first,
-                &quadratic,
-                &ChallengeLift([0; 64]),
-                E::zero(),
-                None,
-                &eta,
-                E::zero(),
-            )
-        };
+
+        compute_affine_batch_weights(
+            setup.layout(),
+            setup.pad_setup(),
+            None,
+            None,
+            pad,
+            first,
+            quadratic,
+            &ChallengeLift([0; 64]),
+            E::zero(),
+            None,
+            &eta,
+            E::zero(),
+        )
+    }
+
+    #[test]
+    fn affine_batch_requires_exact_compressed_payload_lengths() {
+        let (setup, quadratic) = q64_setup();
+        let batch = |pad: &[B], first: &[B]| q64_batch(&setup, &quadratic, pad, first);
         let payload = [B::zero(); 32];
         assert!(batch(&payload, &payload).is_ok());
         assert!(matches!(
@@ -759,6 +763,43 @@ mod tests {
             batch(&payload, &[B::zero(); 33]),
             Err(AkitaError::InvalidProof)
         ));
+    }
+
+    #[test]
+    fn tail_queries_bind_the_stream_without_materializing_the_offloaded_prefix() {
+        use akita_types::{setup_claims::SetupPolynomialId, AkitaExpandedSetup};
+
+        let (setup, quadratic) = q64_setup();
+        let payload = [B::zero(); 32];
+        let batch = q64_batch(&setup, &quadratic, &payload, &payload).unwrap();
+        let pad = setup.pad_setup();
+        let expanded = pad.expanded();
+        let domain = (expanded.shared_matrix().num_field_elements() + 1).next_power_of_two();
+        let rz = vec![E::zero(); setup.sigma_params().projection_plan.nu_z() as usize];
+        let ra = vec![E::zero(); setup.layout().nu_aux];
+        let queries = |id| {
+            TailSetupQueries::new(
+                id,
+                &batch,
+                setup.layout(),
+                pad,
+                None,
+                setup.first_msg_setup(),
+                &rz,
+                &ra,
+            )
+        };
+        let matching = SetupPolynomialId::new::<B, E>(expanded, domain).unwrap();
+        assert_eq!(queries(matching.clone()).unwrap().polynomial, matching);
+
+        let other = AkitaExpandedSetup::<B>::derive_stream([8; 32].into(), 1).unwrap();
+        let crossed = SetupPolynomialId::new::<B, E>(&other, domain).unwrap();
+        let wrong_degree = SetupPolynomialId::new::<B, B>(expanded, domain).unwrap();
+        for id in [crossed, wrong_degree] {
+            assert!(matches!(queries(id), Err(AkitaError::InvalidSetup(_))));
+        }
+        let short = SetupPolynomialId::new::<B, E>(expanded, 1).unwrap();
+        assert!(matches!(queries(short), Err(AkitaError::InvalidInput(_))));
     }
 
     #[test]

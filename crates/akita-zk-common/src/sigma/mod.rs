@@ -58,7 +58,7 @@ pub use akita_params::zk::transport::{DEFAULT_MAX_SIGMA_ATTEMPTS, MAX_ATTEMPT_NO
 
 #[doc(hidden)]
 pub mod residual;
-pub(crate) use residual::residual_matrix_elements;
+pub(crate) use residual::ResidualDimensions;
 pub use residual::{ResidualCommitment, ResidualCommitmentSetup};
 mod first_message;
 pub(crate) use first_message::first_message_matrix_elements;

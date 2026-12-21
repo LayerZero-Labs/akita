@@ -88,8 +88,9 @@ impl<E: Field> TailSetupQueries<E> {
         r_aux: &[E],
     ) -> Result<Self, AkitaError>
     where
-        E: ExtField<B>,
+        E: akita_types::FpExtEncoding<B>,
     {
+        polynomial.validate::<B, E>(pad.expanded())?;
         let seed = &pad.expanded().descriptor().setup_seed;
         let params = pad.params();
         if seed != &first.expanded().descriptor().setup_seed
