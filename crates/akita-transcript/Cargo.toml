@@ -26,6 +26,8 @@ sha3 = "0.12.0"
 spongefish = { version = "=0.8.0", default-features = false }
 
 [features]
+# A standalone verifier defaults to Keccak unless the caller selects Blake2b.
+fallback-keccak = ["jolt-transcript/transcript-keccak"]
 default = ["transcript-keccak"]
 logging-transcript = []
 transcript-blake2b = ["jolt-transcript/transcript-blake2b"]

@@ -1,0 +1,72 @@
+[package]
+name = "akita-zk-prover"
+version = "0.1.0"
+edition = "2021"
+rust-version.workspace = true
+license = "Apache-2.0 OR MIT"
+description = "Whiteout pad commitment and Sigma response prover"
+repository = "https://github.com/LayerZero-Labs/akita"
+readme = "../../README.md"
+
+[dependencies]
+akita-algebra = { version = "0.1.0", path = "../akita-algebra", default-features = false }
+akita-constant-time = { version = "0.1.0", path = "../akita-constant-time", default-features = false }
+akita-error = { version = "0.1.0", path = "../akita-error", default-features = false }
+akita-params = { version = "0.1.0", path = "../akita-params", default-features = false }
+akita-projection = { version = "0.1.0", path = "../akita-projection", default-features = false }
+akita-prover = { version = "0.1.0", path = "../akita-prover", default-features = false }
+akita-types = { version = "0.1.0", path = "../akita-types", default-features = false, features = [
+  "prover",
+] }
+jolt-field = { version = "=0.1.0", git = "https://github.com/a16z/jolt", rev = "1d991ce94ae99fcba4a6c27ae8ae1caf1c0e15dc", default-features = false, features = [
+  "asm",
+  "solinas",
+] }
+jolt-transcript = { version = "=0.1.0", git = "https://github.com/a16z/jolt", rev = "1d991ce94ae99fcba4a6c27ae8ae1caf1c0e15dc", default-features = false, features = [
+  "prover-grinding",
+] }
+jolt-zk = { version = "=0.1.0", git = "https://github.com/a16z/jolt", rev = "1d991ce94ae99fcba4a6c27ae8ae1caf1c0e15dc", default-features = false, features = [
+  "masking-prover",
+] }
+rand_core = "0.6"
+rayon = { version = "1.10", optional = true }
+spongefish = { version = "=0.8.0", default-features = false }
+thiserror = "2"
+zeroize = { version = "1.8", default-features = false, features = ["alloc"] }
+akita-zk-common.workspace = true
+
+[dev-dependencies]
+akita-transcript = { version = "0.1.0", path = "../akita-transcript", default-features = false, features = [
+  "prover",
+] }
+akita-zk-verifier.workspace = true
+rand_chacha = { version = "0.3" }
+
+[features]
+default = ["parallel", "simd", "transcript-keccak"]
+transcript-blake2b = [
+  "akita-zk-common/transcript-blake2b",
+  "akita-params/transcript-blake2b",
+  "akita-prover/transcript-blake2b",
+  "akita-transcript/transcript-blake2b",
+  "akita-types/transcript-blake2b",
+]
+transcript-keccak = [
+  "akita-zk-common/transcript-keccak",
+  "akita-params/transcript-keccak",
+  "akita-prover/transcript-keccak",
+  "akita-transcript/transcript-keccak",
+  "akita-types/transcript-keccak",
+]
+parallel = [
+  "dep:rayon",
+  "akita-zk-common/parallel",
+  "akita-projection/parallel",
+  "akita-prover/parallel",
+  "akita-types/parallel",
+  "jolt-field/parallel",
+]
+simd = ["akita-projection/simd"]
+
+[lints]
+workspace = true

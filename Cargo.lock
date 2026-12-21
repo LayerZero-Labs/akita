@@ -353,6 +353,44 @@ dependencies = [
 ]
 
 [[package]]
+name = "akita-zk-prover"
+version = "0.1.0"
+dependencies = [
+ "akita-algebra",
+ "akita-constant-time",
+ "akita-error",
+ "akita-params",
+ "akita-projection",
+ "akita-prover",
+ "akita-transcript",
+ "akita-types",
+ "akita-zk-common",
+ "akita-zk-verifier",
+ "jolt-field",
+ "jolt-transcript",
+ "jolt-zk",
+ "rand_chacha 0.3.1",
+ "rand_core 0.6.4",
+ "rayon",
+ "spongefish",
+ "thiserror",
+ "zeroize",
+]
+
+[[package]]
+name = "akita-zk-verifier"
+version = "0.1.0"
+dependencies = [
+ "akita-algebra",
+ "akita-transcript",
+ "akita-zk-common",
+ "jolt-field",
+ "jolt-transcript",
+ "jolt-zk",
+ "spongefish",
+]
+
+[[package]]
 name = "alloca"
 version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

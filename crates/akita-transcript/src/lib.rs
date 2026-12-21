@@ -10,7 +10,11 @@ mod grinding;
 mod logging;
 mod proof_stream;
 
-#[cfg(not(any(feature = "transcript-blake2b", feature = "transcript-keccak")))]
+#[cfg(not(any(
+    feature = "transcript-blake2b",
+    feature = "transcript-keccak",
+    feature = "fallback-keccak"
+)))]
 compile_error!("enable exactly one transcript backend: transcript-blake2b or transcript-keccak");
 
 #[cfg(all(feature = "transcript-blake2b", feature = "transcript-keccak"))]
@@ -54,7 +58,10 @@ pub use spongefish::{Encoding, FromNarg};
 pub type TranscriptSponge = jolt_transcript::Blake2b512;
 
 /// Sponge backend selected by the active transcript feature.
-#[cfg(feature = "transcript-keccak")]
+#[cfg(all(
+    not(feature = "transcript-blake2b"),
+    any(feature = "transcript-keccak", feature = "fallback-keccak")
+))]
 pub type TranscriptSponge = spongefish::instantiations::Keccak;
 
 /// Prover end of the proof channel. The prover's private coins come from

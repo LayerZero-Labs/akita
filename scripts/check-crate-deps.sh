@@ -5,7 +5,8 @@ set -euo pipefail
 if [[ $# -eq 0 ]]; then
   for pkg in akita-error akita-projection akita-params akita-sis-estimator \
     akita-verifier akita-types akita-prover akita-cpu-backend akita-config \
-    akita-schedules akita-planner akita-setup akita-zk-common; do
+    akita-schedules akita-planner akita-setup akita-zk-common akita-zk-verifier \
+    akita-zk-prover; do
     "$0" "$pkg"
   done
   exit 0
@@ -17,7 +18,8 @@ shift
 metadata="$(cargo metadata --offline --format-version 1 --no-deps)"
 present="$(jq -r --arg pkg "${pkg}" 'any(.packages[]; .name == $pkg)' <<<"${metadata}")"
 if [[ "${present}" != true ]]; then
-  if [[ "${pkg}" == akita-zk-common || "${pkg}" == akita-projection ]]; then
+  if [[ "${pkg}" == akita-zk-common || "${pkg}" == akita-projection ||
+        "${pkg}" == akita-zk-verifier || "${pkg}" == akita-zk-prover ]]; then
     echo "required package ${pkg} is missing from the workspace" >&2
     exit 1
   fi
@@ -67,6 +69,12 @@ else
       ;;
     akita-zk-common)
       forbidden=(akita-prover akita-verifier akita-zk-prover akita-zk-verifier akita-planner akita-setup akita-pcs akita-cpu-backend akita-constant-time)
+      ;;
+    akita-zk-verifier)
+      forbidden=(akita-planner akita-prover akita-zk-prover akita-cpu-backend akita-pcs akita-setup akita-constant-time)
+      ;;
+    akita-zk-prover)
+      forbidden=(akita-planner akita-verifier akita-zk-verifier akita-cpu-backend akita-setup akita-pcs)
       ;;
     akita-setup)
       forbidden=(akita-verifier akita-pcs)
@@ -159,7 +167,7 @@ if [ "${pkg}" = "akita-verifier" ]; then
   echo "akita-verifier spongefish feature check passed"
 fi
 
-if [[ "${pkg}" == akita-zk-common || "${pkg}" == akita-projection ]]; then
+if [[ "${pkg}" == akita-zk-common || "${pkg}" == akita-projection || "${pkg}" == akita-zk-verifier ]]; then
   for mode in default all-features; do
     feature_args=(--locked)
     if [[ "${mode}" = all-features ]]; then

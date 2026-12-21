@@ -14,6 +14,8 @@ members = [
   "crates/akita-params",
   "crates/akita-projection",
   "crates/akita-zk-common",
+  "crates/akita-zk-verifier",
+  "crates/akita-zk-prover",
   "crates/akita-verifier",
   "crates/akita-prover",
   "crates/akita-planner",
@@ -37,6 +39,8 @@ rust-version = "1.99.1"
 jolt-sumcheck = { version = "=0.1.0", git = "https://github.com/a16z/jolt", rev = "1d991ce94ae99fcba4a6c27ae8ae1caf1c0e15dc", default-features = false }
 akita-constant-time = { version = "0.1.0", path = "crates/akita-constant-time" }
 akita-zk-common = { version = "0.1.0", path = "crates/akita-zk-common", default-features = false }
+akita-zk-prover = { version = "0.1.0", path = "crates/akita-zk-prover", default-features = false }
+akita-zk-verifier = { version = "0.1.0", path = "crates/akita-zk-verifier", default-features = false }
 rayon = "1.10"
 tracing = "0.1"
 
