@@ -1,7 +1,7 @@
 //! Verifier replay for the schedule-selected physical response norm.
 
 use crate::claims::{ClaimReplay, SumcheckFormat, SumcheckInstance};
-use akita_algebra::eq_poly::EqPolynomial;
+use akita_algebra::{eq_mle, eq_prefix_sum};
 use akita_error::AkitaError;
 use akita_params::{PhysicalL2NormProofShape, SisModulusProfileId};
 use akita_serialization::AkitaSerialize;
@@ -48,7 +48,7 @@ impl<E: Field + Ring> SumcheckInstanceVerifier<E> for PhysicalL2NormVerifier<'_,
     }
 
     fn expected_output_claim(&self, point: &[E]) -> Result<E, AkitaError> {
-        let range_equality = EqPolynomial::mle(self.range_equality_point, point)?;
+        let range_equality = eq_mle(self.range_equality_point, point)?;
         let range_leaf = self
             .range_leaf_coefficients
             .iter()
@@ -70,7 +70,7 @@ impl<E: Field + Ring> SumcheckInstanceVerifier<E> for PhysicalL2NormVerifier<'_,
                 let mut pair_selectors = vec![E::zero(); layout.pair_count()];
                 let mut block_start_sum = E::zero();
                 for (block_index, block_range) in layout.block_ranges().enumerate() {
-                    let block_end_sum = EqPolynomial::prefix_sum(point, block_range.end)?;
+                    let block_end_sum = eq_prefix_sum(point, block_range.end)?;
                     let block_weight = block_end_sum - block_start_sum;
                     for ((left, right), selector) in
                         layout.limb_pairs().zip(pair_selectors.iter_mut())

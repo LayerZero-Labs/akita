@@ -698,7 +698,7 @@ dependencies = [
 [[package]]
 name = "jolt-algebra"
 version = "0.1.0"
-source = "git+https://github.com/a16z/jolt?rev=e81e51a9a784528cafac5e177839c81c947fe582#e81e51a9a784528cafac5e177839c81c947fe582"
+source = "git+https://github.com/a16z/jolt?rev=1d991ce94ae99fcba4a6c27ae8ae1caf1c0e15dc#1d991ce94ae99fcba4a6c27ae8ae1caf1c0e15dc"
 dependencies = [
  "cc",
  "jolt-utils",
@@ -713,7 +713,7 @@ dependencies = [
 [[package]]
 name = "jolt-field"
 version = "0.1.0"
-source = "git+https://github.com/a16z/jolt?rev=e81e51a9a784528cafac5e177839c81c947fe582#e81e51a9a784528cafac5e177839c81c947fe582"
+source = "git+https://github.com/a16z/jolt?rev=1d991ce94ae99fcba4a6c27ae8ae1caf1c0e15dc#1d991ce94ae99fcba4a6c27ae8ae1caf1c0e15dc"
 dependencies = [
  "jolt-algebra",
 ]
@@ -721,7 +721,7 @@ dependencies = [
 [[package]]
 name = "jolt-poly"
 version = "0.1.0"
-source = "git+https://github.com/a16z/jolt?rev=e81e51a9a784528cafac5e177839c81c947fe582#e81e51a9a784528cafac5e177839c81c947fe582"
+source = "git+https://github.com/a16z/jolt?rev=1d991ce94ae99fcba4a6c27ae8ae1caf1c0e15dc#1d991ce94ae99fcba4a6c27ae8ae1caf1c0e15dc"
 dependencies = [
  "jolt-field",
  "jolt-utils",
@@ -736,7 +736,7 @@ dependencies = [
 [[package]]
 name = "jolt-transcript"
 version = "0.1.0"
-source = "git+https://github.com/a16z/jolt?rev=e81e51a9a784528cafac5e177839c81c947fe582#e81e51a9a784528cafac5e177839c81c947fe582"
+source = "git+https://github.com/a16z/jolt?rev=1d991ce94ae99fcba4a6c27ae8ae1caf1c0e15dc#1d991ce94ae99fcba4a6c27ae8ae1caf1c0e15dc"
 dependencies = [
  "getrandom",
  "jolt-field",
@@ -748,7 +748,7 @@ dependencies = [
 [[package]]
 name = "jolt-utils"
 version = "0.1.0"
-source = "git+https://github.com/a16z/jolt?rev=e81e51a9a784528cafac5e177839c81c947fe582#e81e51a9a784528cafac5e177839c81c947fe582"
+source = "git+https://github.com/a16z/jolt?rev=1d991ce94ae99fcba4a6c27ae8ae1caf1c0e15dc#1d991ce94ae99fcba4a6c27ae8ae1caf1c0e15dc"
 dependencies = [
  "num-traits",
 ]

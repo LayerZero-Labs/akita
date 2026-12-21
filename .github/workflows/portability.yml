@@ -29,6 +29,8 @@ jobs:
           cache-save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Check verifier with portable CPU target
         run: RUSTFLAGS="-D warnings -C target-cpu=x86-64" cargo check --release -p akita-verifier --no-default-features --features transcript-keccak
+      - name: Run portable projection tests
+        run: cargo test --release -p akita-projection --no-default-features --lib
       - name: Test exact-cache boundary
         run: |
           cargo test --release -p akita-types --lib ntt_cache
@@ -58,6 +60,10 @@ jobs:
           cargo test --release -p akita-cpu-backend --lib wide_mass::tests
           cargo test --release -p akita-cpu-backend --lib windowed_accum::tests
           cargo test --release -p akita-cpu-backend --lib poly_helpers::tests::partitioned_fold
+      - name: Run NEON projection tests
+        env:
+          AKITA_REQUIRE_PROJECTION_BACKEND: Neon
+        run: cargo test --release -p akita-projection --features simd --lib
       - name: Run constant-time worker and DIT tests
         run: cargo test --release -p akita-constant-time --lib
 
@@ -103,6 +109,12 @@ jobs:
         run: |
           cargo test --release -p akita-cpu-backend --lib windowed_accum::tests
           cargo test --release -p akita-cpu-backend --lib poly_helpers::tests::partitioned_fold
+      - name: Run native x86 projection tests
+        env:
+          AKITA_REQUIRE_PROJECTION_BACKEND: Avx2
+          RUSTFLAGS: -D warnings -C target-cpu=native
+        if: steps.cpu.outputs.avx2 == 'true'
+        run: cargo test --release -p akita-projection --features simd --lib
 
   avx512-ifma:
     name: AVX-512 IFMA exact NTT (emulated)
@@ -127,6 +139,7 @@ jobs:
           cargo test --profile ci-test --target x86_64-unknown-linux-gnu -p akita-algebra --lib ntt::avx -- --include-ignored
           cargo test --profile ci-test --target x86_64-unknown-linux-gnu -p akita-types --lib ifma -- --include-ignored
           cargo test --profile ci-test --target x86_64-unknown-linux-gnu -p akita-verifier --lib terminal::ntt::
+          AKITA_REQUIRE_PROJECTION_BACKEND=Avx512 cargo test --profile ci-test --target x86_64-unknown-linux-gnu -p akita-projection --features simd --lib
       # The emulated CPU always has AVX-512BW, which the two-window gather is
       # compiled for, so this step never depends on the runner's hardware.
       - name: Run AVX-512BW window-gather tests under emulation
