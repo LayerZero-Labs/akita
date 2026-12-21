@@ -333,6 +333,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "akita-zk-common"
+version = "0.1.0"
+dependencies = [
+ "akita-algebra",
+ "akita-challenges",
+ "akita-config",
+ "akita-error",
+ "akita-params",
+ "akita-projection",
+ "akita-serialization",
+ "akita-types",
+ "jolt-field",
+ "jolt-poly",
+ "jolt-transcript",
+ "jolt-zk",
+ "rayon",
+ "serde",
+ "spongefish",
+]
+
+[[package]]
 name = "alloca"
 version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -969,6 +990,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "jolt-claim-expr"
+version = "0.1.0"
+source = "git+https://github.com/a16z/jolt?rev=1d991ce94ae99fcba4a6c27ae8ae1caf1c0e15dc#1d991ce94ae99fcba4a6c27ae8ae1caf1c0e15dc"
+dependencies = [
+ "jolt-algebra",
+ "serde",
+ "thiserror",
+]
+
+[[package]]
 name = "jolt-field"
 version = "0.1.0"
 source = "git+https://github.com/a16z/jolt?rev=1d991ce94ae99fcba4a6c27ae8ae1caf1c0e15dc#1d991ce94ae99fcba4a6c27ae8ae1caf1c0e15dc"
@@ -997,6 +1028,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "jolt-sumcheck"
+version = "0.1.0"
+source = "git+https://github.com/a16z/jolt?rev=1d991ce94ae99fcba4a6c27ae8ae1caf1c0e15dc#1d991ce94ae99fcba4a6c27ae8ae1caf1c0e15dc"
+dependencies = [
+ "jolt-field",
+ "jolt-poly",
+ "jolt-transcript",
+ "serde",
+ "thiserror",
+ "tracing",
+]
+
+[[package]]
 name = "jolt-transcript"
 version = "0.1.0"
 source = "git+https://github.com/a16z/jolt?rev=1d991ce94ae99fcba4a6c27ae8ae1caf1c0e15dc#1d991ce94ae99fcba4a6c27ae8ae1caf1c0e15dc"
@@ -1015,6 +1059,23 @@ version = "0.1.0"
 source = "git+https://github.com/a16z/jolt?rev=1d991ce94ae99fcba4a6c27ae8ae1caf1c0e15dc#1d991ce94ae99fcba4a6c27ae8ae1caf1c0e15dc"
 dependencies = [
  "num-traits",
+]
+
+[[package]]
+name = "jolt-zk"
+version = "0.1.0"
+source = "git+https://github.com/a16z/jolt?rev=1d991ce94ae99fcba4a6c27ae8ae1caf1c0e15dc#1d991ce94ae99fcba4a6c27ae8ae1caf1c0e15dc"
+dependencies = [
+ "jolt-claim-expr",
+ "jolt-field",
+ "jolt-poly",
+ "jolt-sumcheck",
+ "jolt-transcript",
+ "rand_core 0.6.4",
+ "serde",
+ "spongefish",
+ "thiserror",
+ "zeroize",
 ]
 
 [[package]]
