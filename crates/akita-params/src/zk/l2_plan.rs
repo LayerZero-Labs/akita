@@ -197,7 +197,8 @@ impl AkitaZkL2Plan {
         })
     }
 
-    /// Price a fixed residual commitment. Count zero padding in the response
+    /// Price a fixed residual commitment. The padded witness length must equal
+    /// the block count times the cells per block. Count zero padding in the response
     /// length and SIS widths, but only live witness and pad digits in B².
     /// `pad_digits` includes the mask and operand constants, excluding blinding.
     /// The committed ranks must cover the resulting collision bound.
@@ -210,11 +211,14 @@ impl AkitaZkL2Plan {
         validate_input(input)?;
         let invalid = || AkitaError::InvalidSetup("invalid committed residual geometry".into());
         let d = input.ring_dimension.ok_or_else(invalid)?;
+        let capacity = checked::product([input.residual_block_count, input.residual_block_cells])
+            .ok_or_else(invalid)?;
         let max_digits = input
             .pad_cells
             .checked_add(input.operand_pad_cells / 64)
             .ok_or_else(invalid)?;
-        if !(1..=input.residual_witness_len).contains(&witness_len)
+        if input.residual_witness_len != capacity
+            || !(1..=capacity).contains(&witness_len)
             || pad_digits > max_digits
             || outer_rank < MIN_RESIDUAL_SIGMA_BINDING_RANK
             || !input.min_inner_rows.is_multiple_of(d)
