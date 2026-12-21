@@ -114,6 +114,7 @@ dependencies = [
  "akita-algebra",
  "akita-challenges",
  "akita-error",
+ "akita-projection",
  "akita-serialization",
  "akita-sumcheck",
  "akita-transcript",
@@ -121,6 +122,7 @@ dependencies = [
  "jolt-transcript",
  "rand 0.8.8",
  "serde",
+ "serde_json",
  "sha3",
 ]
 
