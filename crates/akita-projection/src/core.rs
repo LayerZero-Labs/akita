@@ -218,31 +218,6 @@ impl Projection {
     pub fn cores(&self) -> &[TernaryCore] {
         &self.cores
     }
-
-    /// Dense column `Pi e_index` (length `plan.num_outputs()`), used in tests
-    /// and reference verification.
-    #[must_use]
-    pub fn column_i128(&self, index: usize) -> Vec<i128> {
-        debug_assert!(index < self.plan.domain_len());
-        let mut values = vec![1i128; self.plan.groups()];
-        let mut rem = index;
-        for core in &self.cores {
-            let a = rem % core.radix;
-            rem /= core.radix;
-            let mut next = vec![0i128; core.groups * core.c_out];
-            for g in 0..core.groups {
-                for o in 0..core.c_out {
-                    let mut sum = 0i128;
-                    for i in 0..core.c_in {
-                        sum += i128::from(core.at(g, o, i, a)) * values[g * core.c_in + i];
-                    }
-                    next[g * core.c_out + o] = sum;
-                }
-            }
-            values = next;
-        }
-        values
-    }
 }
 
 #[cfg(test)]
