@@ -11,7 +11,7 @@ use crate::{
     SetupContributionPlan, SetupIndexWeightMle,
 };
 use akita_algebra::{
-    eq_poly::EqPolynomial,
+    eq_evals,
     offset_eq::{eval_boolean_pair_tensor_families, EqPairTensorFamily, EqPairTensorWeights},
     poly::multilinear_eval,
     ring::{evaluate_power_sequence_mle, scalar_powers},

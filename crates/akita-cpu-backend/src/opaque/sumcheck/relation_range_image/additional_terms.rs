@@ -1,8 +1,8 @@
 //! Sparse compact-geometry relation and restricted-binary terms.
 
-use akita_algebra::{eq_poly::EqPolynomial, offset_eq::OffsetEqWindow};
+use crate::opaque::sumcheck::reduce_signed_accum;
+use akita_algebra::{eq_evals, offset_eq::OffsetEqWindow};
 use akita_error::AkitaError;
-use akita_sumcheck::reduce_signed_accum;
 use jolt_field::solinas::parallel::*;
 use jolt_field::Unreduced;
 use jolt_field::{Field, Ring, Zero};
@@ -320,7 +320,7 @@ impl<E: Field + Ring> AdditionalRelationTerms<E> {
             return self.round_message_compact_initial(compact_witness);
         }
         let bound_weights =
-            EqPolynomial::evals(bound).expect("compact prefix binds few coefficient challenges");
+            eq_evals(bound).expect("compact prefix binds few coefficient challenges");
         let stride = bound_weights.len();
         self.round_message_with(|index| {
             bound_weights

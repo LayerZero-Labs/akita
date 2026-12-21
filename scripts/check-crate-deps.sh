@@ -32,7 +32,7 @@ else
       forbidden=(akita-constant-time)
       ;;
     akita-projection)
-      forbidden=(akita-params akita-sumcheck akita-types akita-prover akita-verifier akita-cpu-backend akita-pcs akita-setup akita-config akita-schedules akita-planner akita-constant-time)
+      forbidden=(akita-params akita-types akita-prover akita-verifier akita-cpu-backend akita-pcs akita-setup akita-config akita-schedules akita-planner akita-constant-time)
       ;;
     akita-params)
       forbidden=(akita-types akita-prover akita-verifier akita-cpu-backend akita-pcs akita-setup akita-config akita-schedules akita-planner akita-constant-time)

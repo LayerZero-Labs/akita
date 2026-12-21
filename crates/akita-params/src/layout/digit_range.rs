@@ -2,9 +2,9 @@
 
 use crate::wire_limits::{checked_shape_len, checked_shape_sequence_len};
 use crate::InnerCommitSecurityRoute;
+use crate::{EqFactoredSumcheckProofShape, SumcheckProofShape};
 use akita_error::{checked, AkitaError};
 use akita_serialization::{SerializationError, Valid};
-use akita_sumcheck::{EqFactoredSumcheckProofShape, SumcheckProofShape};
 use jolt_field::{Field, Ring};
 
 /// Checked flat Boolean domain for the compact digit witness.

@@ -18,7 +18,7 @@ jolt-field = { version = "=0.1.0", git = "https://github.com/a16z/jolt", rev = "
   "solinas",
 ] }
 akita-serialization = { version = "0.1.0", path = "../akita-serialization" }
-akita-sumcheck = { version = "0.1.0", path = "../akita-sumcheck", default-features = false }
+jolt-sumcheck = { workspace = true }
 akita-transcript = { version = "0.1.0", path = "../akita-transcript", default-features = false }
 jolt-transcript = { version = "=0.1.0", git = "https://github.com/a16z/jolt", rev = "e81e51a9a784528cafac5e177839c81c947fe582", default-features = false }
 serde = { version = "1", features = ["derive"] }
@@ -29,12 +29,10 @@ default = ["transcript-keccak"]
 test-support = []
 transcript-blake2b = [
   "akita-challenges/transcript-blake2b",
-  "akita-sumcheck/transcript-blake2b",
   "akita-transcript/transcript-blake2b",
 ]
 transcript-keccak = [
   "akita-challenges/transcript-keccak",
-  "akita-sumcheck/transcript-keccak",
   "akita-transcript/transcript-keccak",
 ]
 parallel = ["akita-algebra/parallel", "jolt-field/parallel"]

@@ -97,7 +97,6 @@ dependencies = [
  "akita-params",
  "akita-prover",
  "akita-serialization",
- "akita-sumcheck",
  "akita-transcript",
  "akita-types",
  "jolt-field",
@@ -147,9 +146,9 @@ dependencies = [
  "akita-error",
  "akita-projection",
  "akita-serialization",
- "akita-sumcheck",
  "akita-transcript",
  "jolt-field",
+ "jolt-sumcheck",
  "jolt-transcript",
  "serde",
  "sha3",
@@ -206,7 +205,6 @@ dependencies = [
  "akita-error",
  "akita-params",
  "akita-serialization",
- "akita-sumcheck",
  "akita-transcript",
  "akita-types",
  "jolt-field",
@@ -320,18 +318,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "akita-sumcheck"
-version = "0.1.0"
-dependencies = [
- "akita-algebra",
- "akita-error",
- "akita-serialization",
- "akita-transcript",
- "jolt-field",
- "jolt-poly",
-]
-
-[[package]]
 name = "akita-transcript"
 version = "0.1.0"
 dependencies = [
@@ -351,10 +337,10 @@ dependencies = [
  "akita-error",
  "akita-params",
  "akita-serialization",
- "akita-sumcheck",
  "akita-transcript",
  "jolt-field",
  "jolt-poly",
+ "jolt-sumcheck",
  "jolt-transcript",
  "rand_core",
  "shake",
@@ -372,11 +358,9 @@ dependencies = [
  "akita-error",
  "akita-params",
  "akita-serialization",
- "akita-sumcheck",
  "akita-transcript",
  "akita-types",
  "jolt-field",
- "jolt-poly",
  "jolt-transcript",
  "rayon",
  "tracing",

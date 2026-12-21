@@ -1,5 +1,5 @@
 use super::*;
-use akita_sumcheck::multilinear_eval;
+use akita_algebra::poly::multilinear_eval;
 use akita_types::DigitRangeEqualityPoint;
 use jolt_field::Prime128Offset275;
 use jolt_poly::OmittedConstantPoly;
@@ -411,7 +411,7 @@ fn assert_rounds_match_dense_reference(
         .map(|s| F::from_i64(i64::from(s)))
         .collect();
     reference.resize(1usize << num_vars, F::zero());
-    let mut reference_eq = GruenSplitEq::new(&tau0).unwrap();
+    let mut reference_eq = gruen_split_eq(&tau0, None).unwrap();
     let precomputation = RangePoly::new(basis).unwrap();
     let shape = format!(
         "basis={basis} width={bit_width} col_bits={col_bits} ring_bits={ring_bits} live={live_x_cols}"
@@ -437,7 +437,7 @@ fn assert_rounds_match_dense_reference(
 
         let r = F::from_u64(5 * round as u64 + 71);
         prover.ingest_challenge(round, r);
-        reference_eq.bind(r);
+        reference_eq.round_mut().unwrap().bind(r);
         fold_evals_in_place(&mut reference, r);
         assert_eq!(
             matches!(

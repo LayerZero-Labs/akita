@@ -1,5 +1,5 @@
 use super::*;
-use akita_algebra::eq_poly::EqPolynomial;
+use akita_algebra::eq_evals_prefix;
 use akita_algebra::offset_eq::eq_eval_at_index;
 use akita_algebra::poly::multilinear_eval;
 use akita_algebra::ring::scalar_powers;
@@ -159,7 +159,7 @@ fn literal_reduced_compression_table(
             .unwrap();
     let relation_layout = relation_geometry.rhs_layout();
     let families = relation_layout.row_families().unwrap();
-    let row_weights = EqPolynomial::evals_prefix(tau1, families.len()).unwrap();
+    let row_weights = eq_evals_prefix(tau1, families.len()).unwrap();
     let mut dense = vec![E::zero(); physical_field_len];
 
     for relation_group_index in 0..relation_layout.groups.len() {

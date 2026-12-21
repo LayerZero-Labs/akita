@@ -27,7 +27,6 @@ parallel = [
   "akita-cpu-backend/parallel",
   "akita-pcs/parallel",
   "akita-prover/parallel",
-  "akita-sumcheck/parallel",
   "akita-types/parallel",
   "akita-verifier/parallel",
   "jolt-field/parallel",
@@ -59,9 +58,6 @@ akita-schedules = { path = "../crates/akita-schedules", default-features = false
   "transcript-keccak",
 ] }
 akita-serialization = { path = "../crates/akita-serialization" }
-akita-sumcheck = { path = "../crates/akita-sumcheck", default-features = false, features = [
-  "transcript-keccak",
-] }
 akita-challenges = { path = "../crates/akita-challenges", default-features = false, features = [
   "transcript-keccak",
 ] }

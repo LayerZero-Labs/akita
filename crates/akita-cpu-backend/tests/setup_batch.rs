@@ -2,8 +2,8 @@ use akita_algebra::poly::multilinear_eval;
 use akita_cpu_backend::CpuBackend;
 use akita_prover::backend::{SetupBatchBackend, SetupBatchKernel};
 use akita_prover::prove_setup_batch;
+use akita_prover::sumcheck::SumcheckKernel;
 use akita_serialization::{AkitaDeserialize, AkitaSerialize};
-use akita_sumcheck::SumcheckKernel;
 use akita_transcript::ChallengeCodec;
 use akita_types::{
     derive_public_matrix_prefix,

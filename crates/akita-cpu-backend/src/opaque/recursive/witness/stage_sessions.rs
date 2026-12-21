@@ -183,7 +183,7 @@ where
     E: Field + jolt_field::Unreduced + jolt_field::Fold,
 {
     fn num_rounds(&self) -> usize {
-        akita_sumcheck::SumcheckInstanceProver::num_rounds(&self.prover)
+        akita_prover::sumcheck::SumcheckInstanceProver::num_rounds(&self.prover)
     }
 
     fn num_terms(&self) -> usize {
@@ -204,7 +204,7 @@ where
                 "extension-opening session round order or claim mismatch".into(),
             ));
         }
-        let polynomial = akita_sumcheck::SumcheckInstanceProver::compute_round_univariate(
+        let polynomial = akita_prover::sumcheck::SumcheckInstanceProver::compute_round_univariate(
             &mut self.prover,
             round,
             previous_claim,
@@ -230,7 +230,7 @@ where
             AkitaError::InvalidInput("extension-opening session challenge arrived early".into())
         })?;
         self.claim = polynomial.evaluate(challenge);
-        akita_sumcheck::SumcheckInstanceProver::ingest_challenge(
+        akita_prover::sumcheck::SumcheckInstanceProver::ingest_challenge(
             &mut self.prover,
             round,
             challenge,
@@ -245,7 +245,7 @@ where
                 "extension-opening session finished before all rounds".into(),
             ));
         }
-        akita_sumcheck::SumcheckInstanceProver::finalize(&mut self.prover);
+        akita_prover::sumcheck::SumcheckInstanceProver::finalize(&mut self.prover);
         self.prover.final_terms().ok_or_else(|| {
             AkitaError::Internal("extension-opening session has no final claims".into())
         })
@@ -257,7 +257,7 @@ where
     E: Field + Ring + jolt_field::Unreduced + jolt_field::Fold + 'static,
 {
     pub(crate) fn num_rounds(&self) -> usize {
-        akita_sumcheck::SumcheckInstanceProver::num_rounds(&self.prover)
+        akita_prover::sumcheck::SumcheckInstanceProver::num_rounds(&self.prover)
     }
 
     pub(crate) fn input_claim(&self) -> E {
@@ -278,7 +278,7 @@ where
                 "relation session round order or claim mismatch".into(),
             ));
         }
-        let polynomial = akita_sumcheck::SumcheckInstanceProver::compute_round_univariate(
+        let polynomial = akita_prover::sumcheck::SumcheckInstanceProver::compute_round_univariate(
             &mut self.prover,
             round,
             previous_claim,
@@ -302,7 +302,7 @@ where
             AkitaError::InvalidInput("relation session challenge arrived early".into())
         })?;
         self.claim = polynomial.evaluate(challenge);
-        akita_sumcheck::SumcheckInstanceProver::ingest_challenge(
+        akita_prover::sumcheck::SumcheckInstanceProver::ingest_challenge(
             &mut self.prover,
             round,
             challenge,
@@ -319,7 +319,7 @@ where
                 "relation session finished before all rounds".into(),
             ));
         }
-        akita_sumcheck::SumcheckInstanceProver::finalize(&mut self.prover);
+        akita_prover::sumcheck::SumcheckInstanceProver::finalize(&mut self.prover);
         if self.claim != self.prover.expected_final_claim()? {
             return Err(AkitaError::InvalidInput(
                 "relation session final claim disagrees with its folded oracle".into(),
@@ -448,7 +448,7 @@ where
             linear_terms,
             additional,
         )?;
-        let claim = akita_sumcheck::SumcheckInstanceProver::input_claim(&prover);
+        let claim = akita_prover::sumcheck::SumcheckInstanceProver::input_claim(&prover);
         Ok(Self {
             binding: witness.binding.for_operation(0),
             lease: None,

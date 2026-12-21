@@ -4,7 +4,7 @@
 //! The concrete EOR prover instance lives in `akita-prover`; the prover's
 //! witness and factor tables live in `akita-cpu-backend`.
 
-use akita_algebra::EqPolynomial;
+use akita_algebra::eq_evals;
 use akita_error::AkitaError;
 use jolt_field::{ExtField, Field};
 
@@ -79,7 +79,7 @@ where
             actual: column_partials.len(),
         });
     }
-    Ok(EqPolynomial::evals(&logical_point[..split_bits])?
+    Ok(eq_evals(&logical_point[..split_bits])?
         .into_iter()
         .zip(column_partials.iter().copied())
         .fold(E::zero(), |acc, (weight, partial)| acc + weight * partial))
@@ -112,7 +112,7 @@ where
             actual: row_partials.len(),
         });
     }
-    Ok(EqPolynomial::evals(eta)?
+    Ok(eq_evals(eta)?
         .into_iter()
         .zip(row_partials.iter().copied())
         .fold(E::zero(), |acc, (weight, partial)| acc + weight * partial))
@@ -153,7 +153,7 @@ where
         });
     }
 
-    let eta_weights = EqPolynomial::evals(eta)?;
+    let eta_weights = eq_evals(eta)?;
     let one_coords = E::one().to_base_vec();
     if one_coords.len() != eta_weights.len() {
         return Err(AkitaError::InvalidSize {
