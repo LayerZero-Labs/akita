@@ -23,9 +23,11 @@
 //! - `akita-algebra` - Modules, rings, NTTs, and polynomial helpers
 //! - `akita-transcript` - Fiat-Shamir transcript implementations and labels
 //! - `akita-challenges` - Fiat-Shamir challenge sampling helpers
-//! - `jolt-sumcheck` - Shared sumcheck drivers (wired through `akita-types` and `akita-prover`)
+//! - `jolt-sumcheck` - Single-instance sumcheck shapes and verifier traversal
+//! - `jolt-poly` - Sumcheck round evaluation
+//! - `akita-types` - Sumcheck proof containers and replay adapter
 //! - `akita-verifier` - Verifier replay without prover-only polynomial backends
-//! - `akita-prover` - Generic protocol sequencing and opaque backend contracts
+//! - `akita-prover` - Protocol sequencing, sumcheck prover loops, and opaque backend contracts
 //! - `akita-cpu-backend` - Owning CPU source, commitment, and witness execution
 //! - `akita-pcs` - End-to-end [`AkitaCommitmentScheme`] orchestration plus public re-exports
 //!
