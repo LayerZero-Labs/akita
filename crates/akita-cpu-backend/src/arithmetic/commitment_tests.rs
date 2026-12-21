@@ -87,7 +87,7 @@ fn resolved_homogeneous_groups_cover_dense_and_all_onehot_widths() {
                     .materialize(None)
                     .unwrap();
             let actual = backend
-                .commit_resolved_inner_host::<D>(&prepared, &resolved, plan())
+                .commit_resolved_inner_host::<D>(&prepared, &resolved, plan(), false)
                 .unwrap();
             assert_eq!(actual.len(), 1);
             assert_eq!(actual[0].ring_dim(), D);
@@ -139,7 +139,7 @@ fn resolved_packed_short_norm_commits_without_full_decode() {
     .materialize(None)
     .unwrap();
     let actual = backend
-        .commit_resolved_inner_host::<D>(&prepared, &resolved, plan())
+        .commit_resolved_inner_host::<D>(&prepared, &resolved, plan(), false)
         .unwrap();
     assert_eq!(actual.len(), 1);
     assert_eq!(actual[0].ring_dim(), D);
@@ -163,7 +163,7 @@ fn resolved_sources_reject_a_different_execution_plan() {
     other_plan.n_a = 1;
 
     assert!(CpuBackend::<F, F>::for_arithmetic_tests()
-        .commit_resolved_inner_host::<D>(&prepared, &resolved, other_plan)
+        .commit_resolved_inner_host::<D>(&prepared, &resolved, other_plan, false)
         .is_err());
 }
 
@@ -254,6 +254,7 @@ fn signed_block_commit_matches_field_full_and_short_all_storage() {
                     .materialize(None)
                     .unwrap(),
                     plan,
+                    false,
                 )
                 .unwrap();
             let mut wide_fields = vec![F::zero(); 512];
@@ -274,6 +275,7 @@ fn signed_block_commit_matches_field_full_and_short_all_storage() {
                     .materialize(None)
                     .unwrap(),
                     plan,
+                    false,
                 )
                 .unwrap();
             for (blocks, expected) in [
@@ -294,13 +296,16 @@ fn signed_block_commit_matches_field_full_and_short_all_storage() {
                 .unwrap()
                 .materialize(accepted)
                 .unwrap();
-                let actual = backend
-                    .commit_resolved_inner_host::<D>(&prepared, &resolved, plan)
-                    .unwrap();
-                assert_eq!(
-                    &actual, expected,
-                    "digits={num_digits}, basis={log_basis}, len={len}"
-                );
+                for secret in [false, true] {
+                    let actual = backend
+                        .commit_resolved_inner_host::<D>(&prepared, &resolved, plan, secret)
+                        .unwrap();
+                    assert_eq!(actual.is_secret(), secret);
+                    assert_eq!(
+                        &actual, expected,
+                        "digits={num_digits}, basis={log_basis}, len={len}, secret={secret}"
+                    );
+                }
             }
         }
     }
@@ -343,7 +348,7 @@ fn signed_block_dispatch_requires_accepted_reach_and_rejects_outside_bound() {
             .materialize(accepted)
             .unwrap();
             let error = backend
-                .commit_resolved_inner_host::<D>(&prepared, &resolved, plan)
+                .commit_resolved_inner_host::<D>(&prepared, &resolved, plan, false)
                 .unwrap_err();
             assert!(matches!(error, AkitaError::InvalidInput(_)));
         }
@@ -393,7 +398,7 @@ fn signed_block_full_width_base_two_commit_matches_dense() {
     .materialize(Some(bounds))
     .unwrap();
     let expected = backend
-        .commit_resolved_inner_host::<D>(&prepared, &request, plan)
+        .commit_resolved_inner_host::<D>(&prepared, &request, plan, false)
         .unwrap();
     for blocks in [
         SignedBlocks::i8(&values, 9).unwrap(),
@@ -412,7 +417,7 @@ fn signed_block_full_width_base_two_commit_matches_dense() {
         .unwrap();
         assert_eq!(
             backend
-                .commit_resolved_inner_host::<D>(&prepared, &request, plan)
+                .commit_resolved_inner_host::<D>(&prepared, &request, plan, false)
                 .unwrap(),
             expected
         );
@@ -513,7 +518,7 @@ fn check_signed_i32_commit_and_open(
         .materialize(Some(accepted))
         .unwrap();
         backend
-            .commit_resolved_inner_host::<D>(&prepared, &resolved, plan)
+            .commit_resolved_inner_host::<D>(&prepared, &resolved, plan, false)
             .unwrap()
     };
     let expected = commit(&dense, DenseType::Coefficients);
@@ -552,4 +557,90 @@ fn check_signed_i32_commit_and_open(
         actual.centered_coeffs_flat(),
         expected.centered_coeffs_flat()
     );
+}
+
+#[test]
+fn private_successor_without_fresh_masks_wipes_original_blocks() {
+    let (_setup, prepared) = prepared();
+    let backend = CpuBackend::<F, F>::for_arithmetic_tests();
+    let plan = CommitInnerPlan {
+        log_basis_inner: 3,
+        ..plan()
+    };
+    let commit = |secret: bool| {
+        let witness = RecursiveWitnessFlat::from_tensor_packed_i8_digits_with_secrecy(
+            &[1; 512],
+            512,
+            secret.then_some(2),
+        )
+        .unwrap();
+        let sources: [&dyn CommitmentSource<F>; 1] = [&witness];
+        let resolved = compile_commitment_request(
+            &plan,
+            &sources,
+            &capabilities(vec![PolynomialType::ShortNorm(
+                ShortNormType::new_with_secrecy(2, secret).unwrap(),
+            )]),
+        )
+        .unwrap()
+        .materialize(None)
+        .unwrap();
+        backend
+            .commit_resolved_inner_host::<D>(&prepared, &resolved, plan, false)
+            .unwrap()
+    };
+    crate::WIPED_INNER_BLOCKS.set(0);
+    let clear = commit(false);
+    assert!(!clear.is_secret());
+    assert_eq!(crate::WIPED_INNER_BLOCKS.get(), 0);
+    let private = commit(true);
+    assert!(private.is_secret());
+    assert_eq!(private, clear);
+    assert_eq!(crate::WIPED_INNER_BLOCKS.get(), 1);
+}
+
+#[test]
+fn private_decoded_group_rejects_second_source_after_nonzero_first_image() {
+    use crate::commitment::{AcceptedReach, SignedBlocks};
+    let (_setup, prepared) = prepared();
+    let backend = CpuBackend::<F, F>::for_arithmetic_tests();
+    let modulus = akita_params::field_modulus::<F>().unwrap();
+    let accepted = AcceptedReach {
+        modulus,
+        centering_threshold: modulus / 2,
+        negative_abs: Some(1),
+        positive: Some(1),
+    };
+    let first = SignedTestDecoder(&[1; 1024]);
+    let mut bad = [1; 1024];
+    bad[1023] = 2;
+    let second = SignedTestDecoder(&bad);
+    let first = SignedCommitSource(SignedBlocks::decoded_i8(&first, 1024, 10).unwrap());
+    let second = SignedCommitSource(SignedBlocks::decoded_i8(&second, 1024, 10).unwrap());
+    let sources: [&dyn CommitmentSource<F>; 2] = [&first, &second];
+    for log_basis_inner in [3, 9] {
+        let plan = CommitInnerPlan {
+            num_positions_per_block: 1,
+            num_live_blocks: 16,
+            log_basis_inner,
+            ..plan()
+        };
+        let resolved = compile_commitment_request(
+            &plan,
+            &sources,
+            &capabilities(vec![PolynomialType::Dense(DenseType::SignedBlocks)]),
+        )
+        .unwrap()
+        .materialize(Some(accepted))
+        .unwrap();
+        crate::WIPED_INNER_BLOCKS.set(0);
+        let error = backend
+            .commit_resolved_inner_host::<D>(&prepared, &resolved, plan, true)
+            .unwrap_err();
+        assert!(matches!(error, AkitaError::InvalidInput(message)
+            if message == "committed source exceeds the scheduled coefficient bound"));
+        // The first image was complete. Parallel workers may finish a
+        // varying number of blocks of the second before the last one fails.
+        assert!(crate::WIPED_INNER_BLOCKS.get() >= plan.num_live_blocks);
+    }
 }

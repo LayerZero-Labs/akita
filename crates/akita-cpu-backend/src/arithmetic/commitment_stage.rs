@@ -342,9 +342,12 @@ where
                 }
                 inputs.push(*external.input());
             }
-            first
-                .operation()
-                .commit_group(plan, &inputs, self.prepared)?
+            OpeningData::evaluation_rows(
+                first
+                    .operation()
+                    .commit_group(plan, &inputs, self.prepared)?,
+                secret,
+            )
         } else {
             if sources.iter().any(|source| source.external().is_some()) {
                 return Err(AkitaError::InvalidInput(
@@ -355,12 +358,14 @@ where
                 akita_params::ProtocolDispatchSlot::Role(akita_params::RingRole::Inner),
                 F,
                 plan.ring_dimension,
-                |D| self
-                    .backend
-                    .commit_resolved_inner_host::<D>(self.prepared, sources, *plan,)
+                |D| self.backend.commit_resolved_inner_host::<D>(
+                    self.prepared,
+                    sources,
+                    *plan,
+                    secret
+                )
             )?
         };
-        let images = OpeningData::evaluation_rows(images, secret);
         let retained_coefficients = images.iter().try_fold(0usize, |total, image| {
             total.checked_add(image.coeff_len()).ok_or_else(|| {
                 AkitaError::InvalidInput("CPU inner retained extent overflow".into())
@@ -571,5 +576,16 @@ mod tests {
             .consume_inner_rows(&plan, output.into_image())
             .unwrap();
         assert_eq!(moved[0].coeffs().as_ptr(), resident_pointer);
+        assert!(!moved.is_secret());
+        crate::WIPED_INNER_BLOCKS.set(0);
+        let hidden = trait_object
+            .commit_inner(&binding, &plan, &resolved, true)
+            .unwrap();
+        let private = operation
+            .consume_inner_rows(&plan, hidden.into_image())
+            .unwrap();
+        assert!(private.is_secret());
+        assert_eq!(private, moved);
+        assert_eq!(crate::WIPED_INNER_BLOCKS.get(), 1);
     }
 }

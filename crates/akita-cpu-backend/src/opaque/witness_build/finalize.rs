@@ -1,5 +1,5 @@
 use super::assembly::GroupFoldedOpening;
-use super::compression_emission::{emit_packed_negative_binary, quotient_digits};
+use super::compression_emission::{emit_packed_negative_binary, write_quotient};
 use super::compression_witness::{CompressionSourceId, CompressionWitnessMaterialization};
 use super::relation_quotient::{compute_multi_group_relation_quotient, RelationQuotientOutput};
 use crate::kernels::linear::decompose_commit_blocks_into;
@@ -140,7 +140,11 @@ impl<F: Field + CanonicalEncoding> RingRelationWitness<F> {
 pub(crate) struct CpuRecursiveWitnessBuilder(PackedSignedDigitWriter);
 
 impl CpuRecursiveWitnessBuilder {
-    fn new_with_secrecy(len: usize, width: u8, secret: bool) -> Result<Self, AkitaError> {
+    pub(super) fn new_with_secrecy(
+        len: usize,
+        width: u8,
+        secret: bool,
+    ) -> Result<Self, AkitaError> {
         Ok(Self(PackedSignedDigitWriter::new_with_secrecy(
             len, width, secret,
         )?))
@@ -175,7 +179,7 @@ pub(crate) struct CpuRecursiveWitnessUnitPlan<'a> {
 }
 
 impl<'a> CpuRecursiveWitnessUnitPlan<'a> {
-    fn new(
+    pub(super) fn new(
         unit: &'a WitnessUnitLayout,
         num_positions_per_block: usize,
         num_digits_inner: usize,
@@ -655,6 +659,14 @@ where
     }
     let witness_layout = instance.segment_layout(lp, None)?;
 
+    let secret = binding.scope_lease().is_zk_schedule()
+        || !witness_layout.randomness().outer_spans().is_empty()
+        || !witness_layout.randomness().opening().is_empty()
+        || !d_randomness.is_empty()
+        || owned.iter().any(|group| {
+            group.t_hat.is_secret() || group.e_hat.is_secret() || !group.outer_randomness.is_empty()
+        });
+
     // Relation quotient `r`: each group owns a native consistency/A/B
     // block, while the level owns the shared D tail. One trailing witness
     // segment carries all quotient rows in canonical relation order.
@@ -673,6 +685,7 @@ where
             &d_quotients,
             instance.rhs(),
             compression.as_ref(),
+            secret,
         )?),
         (
             akita_params::RingRelationMode::ReducedEvaluation,
@@ -695,13 +708,6 @@ where
     let packed_width = u8::try_from(known_balanced_log_basis).map_err(|_| {
         AkitaError::Internal("recursive witness basis does not fit i8 storage".into())
     })?;
-    let secret = binding.scope_lease().is_zk_schedule()
-        || !witness_layout.randomness().outer_spans().is_empty()
-        || !witness_layout.randomness().opening().is_empty()
-        || !d_randomness.is_empty()
-        || owned.iter().any(|group| {
-            group.t_hat.is_secret() || group.e_hat.is_secret() || !group.outer_randomness.is_empty()
-        });
     let mut out = {
         let _span = tracing::info_span!("ring_switch_allocate_output").entered();
         CpuRecursiveWitnessBuilder::new_with_secrecy(
@@ -792,7 +798,6 @@ pub(crate) fn balanced_decompose_centered_i32_i8_into<const D: usize>(
     }
 }
 
-/// Decompose centered Z fold responses into `(position, commit_digit, fold_digit)` planes.
 fn emit_witness_tail<F: Field + CanonicalEncoding>(
     out: &mut PackedSignedDigitWriter,
     layout: &WitnessLayout,
@@ -851,16 +856,14 @@ fn emit_witness_tail<F: Field + CanonicalEncoding>(
                     )
                 })?;
                 let geometry = row_layout.geometry();
-                if geometry != row.geometry() {
+                if geometry != row.geometry {
                     return Err(AkitaError::Internal(format!(
                         "quotient tail row geometry mismatch: expected {}, actual {}",
                         geometry.physical_coefficient_width(),
-                        row.coeffs().len(),
+                        row.coefficients.len(),
                     )));
                 }
-                let range = row_layout.range();
-                let digits = quotient_digits(row.coeffs(), row_layout, &decompose_params)?;
-                out.write_at(range.start, &digits)?;
+                write_quotient(out, &row.coefficients, row_layout, &decompose_params)?;
             }
             WitnessTailEvent::Compression { source, map_index } => {
                 emit_compression_witness_event(

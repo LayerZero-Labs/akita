@@ -277,3 +277,76 @@ where
         )),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::opaque::SubringCoefficientPackingPlan;
+    use akita_params::SisModulusProfileId;
+    use akita_types::{coefficient_packing_fixture, SubringCoefficientPackingTables};
+    use jolt_field::{One, Prime128Offset6A23801F as F};
+
+    #[test]
+    fn clear_kernel_fallback_inherits_secrecy_through_e_digits() {
+        let fixture = coefficient_packing_fixture::<F, F>(
+            SisModulusProfileId::Q128Offset6A23801F,
+            64,
+            64,
+            64,
+            6,
+            4,
+            9,
+            2,
+            2,
+        );
+        let tables = SubringCoefficientPackingTables::new(fixture.prepared_point).unwrap();
+        let point = tables.point();
+        let mut partials = (0..2)
+            .map(|_| {
+                SubringCoefficientPackingPartials::new(
+                    point.geometry(),
+                    point.num_live_blocks(),
+                    vec![F::one(); 128],
+                )
+                .unwrap()
+            })
+            .collect::<Vec<_>>();
+        let assemble = |claims| {
+            PreparedOpeningWitness::coefficient_packing::<64>(
+                &fixture.params,
+                &fixture.opening_batch,
+                fixture.relation_plan.relation_witness_geometry(),
+                0,
+                claims,
+            )
+            .unwrap()
+        };
+        let clear = SubringCoefficientPackingPlan {
+            tables: &tables,
+            secret: false,
+        };
+        clear.protect_partials(&mut partials);
+        let public = assemble(partials.clone());
+        assert!(!public.e_hat().is_secret());
+        assert!(public.e_hat().digits().iter().any(|&digit| digit != 0));
+
+        let private = SubringCoefficientPackingPlan {
+            secret: true,
+            ..clear
+        };
+        let original = partials[0].coordinates().as_ptr();
+        private.protect_partials(&mut partials);
+        assert_eq!(partials[0].coordinates().as_ptr(), original);
+        assert!(partials
+            .iter()
+            .all(SubringCoefficientPackingPartials::is_secret));
+        let protected = assemble(partials.clone());
+        assert!(protected.e_hat().is_secret());
+        assert_eq!(protected.e_hat().digits(), public.e_hat().digits());
+
+        clear.protect_partials(&mut partials);
+        assert!(partials
+            .iter()
+            .all(SubringCoefficientPackingPartials::is_secret));
+    }
+}

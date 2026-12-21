@@ -84,16 +84,31 @@ where
                 Ok((a, scratch))
             }
         )?;
+        if wipe_accs {
+            let mut rows = crate::guard_inner_blocks(vec![Vec::new(); num_live_blocks], true);
+            cfg_iter_mut!(&mut *rows)
+                .zip(cfg_into_iter!(final_accs))
+                .for_each(|(out, accs)| {
+                    out.reserve_exact(n_a);
+                    for acc in accs.iter() {
+                        out.push(finalize(acc, params));
+                    }
+                });
+            return Ok(std::mem::take(&mut *rows));
+        }
         return Ok(cfg_into_iter!(final_accs)
             .map(|row_accs| row_accs.iter().map(|acc| finalize(acc, params)).collect())
             .collect());
     }
 
     let num_chunks = inner_width.div_ceil(chunk_width);
-    let (out, _, _) = cfg_try_fold_reduce!(
+    let (mut out, _, _) = cfg_try_fold_reduce!(
         0..num_chunks,
         || (
-            vec![vec![CyclotomicRing::<F, D>::zero(); n_a]; num_live_blocks],
+            crate::guard_inner_blocks(
+                vec![vec![CyclotomicRing::<F, D>::zero(); n_a]; num_live_blocks],
+                wipe_accs
+            ),
             new_accs(),
             scratch()
         ),
@@ -118,15 +133,15 @@ where
             Ok::<_, AkitaError>((out, accs, scratch))
         },
         |(mut a, accs, scratch), (b, _, _)| {
-            for (a_block, b_block) in a.iter_mut().zip(b) {
-                for (dst, src) in a_block.iter_mut().zip(b_block) {
+            for (a_block, b_block) in a.iter_mut().zip(b.iter()) {
+                for (dst, &src) in a_block.iter_mut().zip(b_block) {
                     *dst += src;
                 }
             }
             Ok((a, accs, scratch))
         }
     )?;
-    Ok(out)
+    Ok(std::mem::take(&mut *out))
 }
 
 /// Shared one-shot/chunked driver for single-vector CRT matvecs producing

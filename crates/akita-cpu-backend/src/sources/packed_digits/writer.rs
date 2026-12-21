@@ -3,6 +3,7 @@
 #[cfg(test)]
 use std::sync::Arc;
 
+use crate::opaque::opening_data::OpeningData;
 use akita_error::{checked, AkitaError};
 #[cfg(feature = "parallel")]
 use rayon::prelude::*;
@@ -100,6 +101,12 @@ impl Drop for PackedSignedDigitWriter {
 /// Conservative byte-allocation cap, leaving room for local SIMD padding.
 const MAX_STORAGE_LEN: usize = isize::MAX as usize - VECTOR_LOAD_PADDING;
 
+#[cfg(test)]
+std::thread_local! {
+    static SCRATCH_WIPES: std::cell::RefCell<Option<Vec<(usize, bool)>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 impl PackedSignedDigitWriter {
     #[cfg(test)]
     pub(crate) fn new(len: usize, bit_width: u8) -> Result<Self, AkitaError> {
@@ -133,6 +140,43 @@ impl PackedSignedDigitWriter {
 
     pub(crate) fn position(&self) -> usize {
         self.position
+    }
+
+    #[cfg(test)]
+    pub(crate) fn record_scratch_wipes() {
+        SCRATCH_WIPES.set(Some(Vec::new()));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn take_scratch_wipes() -> Vec<(usize, bool)> {
+        SCRATCH_WIPES.take().expect("scratch recording is disabled")
+    }
+
+    /// Keep temporary digits under the destination's policy through the write,
+    /// including when the writer rejects the range.
+    pub(crate) fn write_with_scratch(
+        &mut self,
+        start: usize,
+        len: usize,
+        fill: impl FnOnce(&mut [i8], bool),
+    ) -> Result<(), AkitaError> {
+        let secret = self.storage.is_secret();
+        let mut digits = OpeningData::new(vec![0i8; len], secret, |digits| {
+            #[cfg(test)]
+            let nonzero = digits.iter().any(|&digit| digit != 0);
+            digits.as_mut_slice().zeroize();
+            #[cfg(test)]
+            {
+                assert!(digits.iter().all(|&digit| digit == 0));
+                SCRATCH_WIPES.with_borrow_mut(|recording| {
+                    if let Some(wipes) = recording {
+                        wipes.push((digits.len(), nonzero));
+                    }
+                });
+            }
+        });
+        fill(&mut digits, secret);
+        self.write_at(start, &digits)
     }
 
     pub(crate) fn write_at(&mut self, start: usize, mut digits: &[i8]) -> Result<(), AkitaError> {

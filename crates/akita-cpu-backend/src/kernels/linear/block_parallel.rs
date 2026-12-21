@@ -272,9 +272,10 @@ pub(super) fn mat_vec_mul_digits_i8_block_parallel_chunked_ct<
         WipingNttVec<W, K, D>,
         WipingNttVec<W, K, D>,
     ),
-                 (block_index, block): (usize, &Range<usize>)| {
+                 (block_index, out): (usize, &mut Vec<CyclotomicRing<F, D>>)| {
+        let block = &blocks[block_index];
         let live_width = (block.len() * shape.num_digits).min(inner_width);
-        let mut out = vec![CyclotomicRing::<F, D>::zero(); n_a];
+        out.resize(n_a, CyclotomicRing::zero());
         for start in (0..live_width).step_by(chunk_width) {
             let end = (start + chunk_width).min(live_width);
             for acc in accs.iter_mut() {
@@ -314,25 +315,21 @@ pub(super) fn mat_vec_mul_digits_i8_block_parallel_chunked_ct<
                 *dst += acc.to_ring_ct(params);
             }
         }
-        Ok(out)
+        Ok::<_, AkitaError>(())
     };
+    let mut rows = crate::guard_inner_blocks(vec![Vec::new(); blocks.len()], true);
     #[cfg(feature = "parallel")]
-    {
-        blocks
-            .par_iter()
-            .enumerate()
-            .map_init(init, apply)
-            .collect()
-    }
+    rows.par_iter_mut()
+        .enumerate()
+        .try_for_each_init(init, apply)?;
     #[cfg(not(feature = "parallel"))]
     {
         let mut scratch = init();
-        blocks
-            .iter()
-            .enumerate()
-            .map(|block| apply(&mut scratch, block))
-            .collect()
+        for block in rows.iter_mut().enumerate() {
+            apply(&mut scratch, block)?;
+        }
     }
+    Ok(std::mem::take(&mut *rows))
 }
 
 pub(super) fn mat_vec_mul_blocks_i8_single_row_with_params<

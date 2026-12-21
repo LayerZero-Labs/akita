@@ -214,6 +214,7 @@ fn quotient_lift_hiding_b_and_d_finalize_and_match_direct_ring_oracle() {
         CpuAcceptedFold, CpuBackend, CpuPreparedOpeningHandle, DecomposeFoldWitness,
         OperationBinding, OperationCtx, RecursiveWitnessFoldInput,
     };
+    use crate::sources::packed_digits::PackedSignedDigitWriter;
     use crate::{AkitaProverSetup, DensePoly};
     use akita_algebra::CyclotomicRing;
     use akita_challenges::{Challenges, SparseChallenge, SparseChallengeConfig};
@@ -455,14 +456,42 @@ fn quotient_lift_hiding_b_and_d_finalize_and_match_direct_ring_oracle() {
         let z_rows = blocks.positions_per_block * group_params.num_digits_inner();
         let fold = CpuAcceptedFold::from_cpu_for_test::<D>(
             &ctx,
-            DecomposeFoldWitness::from_centered_rows::<D>(vec![[0; D]; z_rows]),
+            DecomposeFoldWitness::from_centered_rows::<D>(vec![[1; D]; z_rows]),
             &group_params,
             1,
             level.witness_chunk.num_chunks,
         );
+        let layout = relation.segment_layout(level, None).unwrap();
+        if inherited_secret {
+            PackedSignedDigitWriter::record_scratch_wipes();
+            let unit = &layout.units()[0];
+            let plan = super::super::CpuRecursiveWitnessUnitPlan::new(
+                unit,
+                blocks.positions_per_block,
+                group_params.num_digits_inner(),
+                group_params.num_digits_fold(),
+                group_params.log_basis_open(),
+                layout.num_chunks_for_group(0),
+            )
+            .unwrap();
+            let range = unit.z_range();
+            let mut short = super::super::CpuRecursiveWitnessBuilder::new_with_secrecy(
+                range.end - 1,
+                OPEN_LOG_BASIS as u8,
+                true,
+            )
+            .unwrap();
+            assert!(matches!(fold.emit_z_planes::<D>(&plan, &mut short),
+                Err(akita_error::AkitaError::InvalidSize { expected, actual })
+                if expected == range.end - 1 && actual == range.end));
+            assert_eq!(
+                PackedSignedDigitWriter::take_scratch_wipes(),
+                [(range.len(), true)]
+            );
+        }
         let fold_input =
             RecursiveWitnessFoldInput::new(fold, GroupFoldChallenges::EvaluationTrace(challenges));
-        let layout = relation.segment_layout(level, None).unwrap();
+        PackedSignedDigitWriter::record_scratch_wipes();
         let witness = finish_cpu_recursive_witness_with_geometry(
             &backend,
             prepared,
@@ -473,6 +502,22 @@ fn quotient_lift_hiding_b_and_d_finalize_and_match_direct_ring_oracle() {
             D,
         )
         .unwrap();
+        let wipes = PackedSignedDigitWriter::take_scratch_wipes();
+        if inherited_secret || !retained_b_masks.is_empty() {
+            let digits = witness.logical.to_i8_digits();
+            let ranges = layout
+                .units()
+                .iter()
+                .map(|unit| unit.z_range())
+                .chain(layout.r_rows().iter().map(|row| row.range()));
+            let expected = ranges
+                .map(|range| (range.len(), digits[range].iter().any(|&digit| digit != 0)))
+                .collect::<Vec<_>>();
+            assert_eq!(wipes, expected);
+            assert_eq!(digits[layout.units()[0].z_range().start], 1);
+        } else {
+            assert!(wipes.is_empty());
+        }
         (public_u, opening_payload, retained_b_masks, witness, layout)
     };
 
@@ -593,6 +638,32 @@ fn quotient_lift_hiding_b_and_d_finalize_and_match_direct_ring_oracle() {
     let b_row_range = hiding_level
         .commitment_row_range(&opening_batch, 0)
         .unwrap();
+    // Reject the first B write after decomposing a nonzero private row.
+    let row = &layout_hiding.r_rows()[b_row_range.start];
+    let mut short =
+        PackedSignedDigitWriter::new_with_secrecy(row.range().end - 1, OPEN_LOG_BASIS as u8, true)
+            .unwrap();
+    let params = akita_algebra::ring::cyclotomic::BalancedDecomposePow2Params::new(
+        layout_hiding.quotient_depth().unwrap(),
+        OPEN_LOG_BASIS,
+    );
+    PackedSignedDigitWriter::record_scratch_wipes();
+    let error = super::super::compression_emission::write_quotient(
+        &mut short,
+        expected_b_q[0].coefficients(),
+        row,
+        &params,
+    )
+    .unwrap_err();
+    assert!(
+        matches!(error, akita_error::AkitaError::InvalidSize { expected, actual }
+        if expected == row.range().end - 1 && actual == row.range().end)
+    );
+    assert_eq!(
+        PackedSignedDigitWriter::take_scratch_wipes(),
+        [(row.range().len(), true)]
+    );
+
     for (idx, row_idx) in b_row_range.enumerate() {
         assert_eq!(recompose_r_row(row_idx), expected_b_q[idx]);
     }

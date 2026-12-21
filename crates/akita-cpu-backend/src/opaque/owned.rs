@@ -231,17 +231,19 @@ where
                     )
                     .and_then(SubringCoefficientPackingTables::new)?;
                     let batch = <P as RootOpeningSource<F, D>>::opening_batch(&polys)?;
-                    let secret = source.is_secret(binding);
-                    let partials =
+                    let packing = SubringCoefficientPackingPlan {
+                        tables: &tables,
+                        secret: source.is_secret(binding),
+                    };
+                    let mut partials =
                         SubringCoefficientPackingBatchKernel::coefficient_packing_partials_batch(
-                            backend,
-                            prepared,
-                            batch,
-                            SubringCoefficientPackingPlan {
-                                tables: &tables,
-                                secret,
-                            },
+                            backend, prepared, batch, packing,
                         )?;
+                    packing.protect_partials(&mut partials);
+                    let secret = packing.secret
+                        || partials
+                            .iter()
+                            .any(SubringCoefficientPackingPartials::is_secret);
                     let mut openings = super::opening_data::OpeningData::coordinates(
                         Vec::with_capacity(partials.len()),
                         secret,

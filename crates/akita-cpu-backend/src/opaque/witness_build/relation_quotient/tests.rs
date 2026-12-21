@@ -111,13 +111,14 @@ fn physical_quotient_row_preserves_packing_planes_and_rejects_bad_width() {
     let coordinates = (0..128)
         .map(|index| F::from_u64(index as u64 + 1))
         .collect::<Vec<_>>();
-    let row =
-        RelationQuotientOutput::from_physical_coordinates(geometry, coordinates.clone()).unwrap();
-    assert_eq!(row.geometry(), geometry);
-    assert_eq!(row.coeffs(), coordinates);
-    assert!(
-        RelationQuotientOutput::from_physical_coordinates(geometry, vec![F::zero(); 64],).is_err()
-    );
+    for secret in [false, true] {
+        let row = WitnessQuotientRow::new(geometry, &coordinates, secret).unwrap();
+        assert_eq!(row.geometry, geometry);
+        assert_eq!(row.coefficients.as_slice(), coordinates);
+        assert_eq!(row.coefficients.is_secret(), secret);
+        assert_eq!(format!("{row:?}").contains("[REDACTED]"), secret);
+        assert!(WitnessQuotientRow::new(geometry, &[F::zero(); 64], secret).is_err());
+    }
 }
 
 #[test]

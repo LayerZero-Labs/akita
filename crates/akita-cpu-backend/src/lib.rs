@@ -16,6 +16,7 @@ pub(crate) mod sources;
 mod validation;
 pub use portable_witness::{CompressionWitnessFragment, PortableWitnessPatch};
 
+use crate::opaque::opening_data::OpeningData;
 use akita_algebra::CyclotomicRing;
 use akita_error::{checked, AkitaError};
 use akita_types::RingVec;
@@ -88,13 +89,50 @@ pub mod benchmark_support {
     pub use crate::sources::poly_helpers::balanced_ring_decompose_fold_partitioned;
 }
 
+#[cfg(test)]
+thread_local! {
+    static WIPED_INNER_BLOCKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Guard the nested A rows during accumulation and flattening. Borrow the
+/// blocks when copying so their original allocations stay in the guard.
+fn guard_inner_blocks<F: Field, const D: usize>(
+    blocks: Vec<Vec<CyclotomicRing<F, D>>>,
+    secret: bool,
+) -> OpeningData<Vec<Vec<CyclotomicRing<F, D>>>> {
+    OpeningData::new(blocks, secret, |blocks| {
+        use zeroize::Zeroize;
+        for block in blocks {
+            #[cfg(test)]
+            let populated = block.iter().any(|ring| !ring.is_zero());
+            block.clear();
+            let spare = block.spare_capacity_mut();
+            spare.zeroize();
+            #[cfg(test)]
+            if populated {
+                // SAFETY: zeroize initialized every byte of the spare capacity.
+                // Observe the bytes before the owning Vec releases the allocation.
+                let bytes = unsafe {
+                    std::slice::from_raw_parts(
+                        spare.as_ptr().cast::<u8>(),
+                        std::mem::size_of_val(spare),
+                    )
+                };
+                assert!(bytes.iter().all(|&byte| byte == 0));
+                WIPED_INNER_BLOCKS.with(|count| count.set(count.get() + 1));
+            }
+        }
+    })
+}
+
 /// Prover-side output of the inner Ajtai commit step.
 ///
 /// Ring dimension is stored by the single flat A-ring buffer. Public commit
 /// parameters own the source-block and row boundaries.
 pub(crate) fn typed_inner_rows<F: Field, const D: usize>(
-    recomposed_inner_rows: Vec<Vec<CyclotomicRing<F, D>>>,
+    recomposed_inner_rows: impl AsRef<[Vec<CyclotomicRing<F, D>>]>,
 ) -> Result<RingVec<F>, AkitaError> {
+    let recomposed_inner_rows = recomposed_inner_rows.as_ref();
     let row_count = checked::sum(recomposed_inner_rows.iter().map(Vec::len))
         .ok_or_else(|| AkitaError::Internal("inner commitment row count overflow".into()))?;
     let coefficient_count = checked::product([row_count, D]).ok_or_else(|| {
