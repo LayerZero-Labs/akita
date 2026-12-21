@@ -192,6 +192,39 @@ fn transpose_point_matches_second_tile_at_nu_z_22() {
 }
 
 #[test]
+fn transpose_point_matches_column_in_second_upper_tile() {
+    use jolt_field::Prime64Offset59 as G;
+
+    let plan =
+        ProjectionPlan::select_for_modulus(Q64_MODULUS, 26, 300_000, (1 << 31) - 1, 40).unwrap();
+    assert_eq!(plan.num_layers(), 2);
+    let upper_digit = super::selectors::TILE + 1;
+    assert!(upper_digit < plan.radices()[1]);
+
+    // A Boolean point selects one column. Keep the low digit in the first tile.
+    let index = upper_digit * plan.radices()[0] + 3;
+    let point: Vec<_> = (0..plan.nu_z())
+        .map(|bit| G::from_u64(((index >> bit) & 1) as u64))
+        .collect();
+    let seed = [0x73; 32];
+    let projection = Projection::sample(plan, seed);
+    let lambda: Vec<_> = (1..=plan.num_outputs() as u64).map(G::from_u64).collect();
+    let expected = lambda
+        .iter()
+        .zip(projection.column_i128(index))
+        .fold(G::zero(), |sum, (&w, c)| sum + w * G::from_i128(c));
+
+    assert_eq!(
+        eval_transpose_at_point(&plan, seed, &lambda, &point).unwrap(),
+        expected
+    );
+    assert_eq!(
+        projection.eval_transpose_at_point(&lambda, &point).unwrap(),
+        expected
+    );
+}
+
+#[test]
 fn transpose_supports_q64_and_ext2_fields() {
     use jolt_field::{Ext2, Prime64Offset59 as G};
     type G2 = Ext2<G>;
