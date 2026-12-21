@@ -141,6 +141,13 @@ fn check_sigma<
     let b_sq = wit_layout.n_z as u128 * digit_bound.pow(2);
     let sigma_params = SigmaParams::from_bounds::<P>(wit_layout.n_z, b_sq).unwrap();
 
+    absorb_sigma_statement::<B, E>(
+        &mut p_tr,
+        &pad_setup.seed(),
+        sigma_params.sigma,
+        &pad_cm.payload,
+        None,
+    );
     let out = prove_sigma(
         &relation,
         &pad_setup,
@@ -178,6 +185,13 @@ fn check_sigma<
     let replay_prefix = || {
         let mut verifier = new_verifier_channel(b"akita-zk-sigma-unit-test", &wire);
         receive_pad_commitment(&pad_setup, &layout, pad_cm.clone(), &mut verifier).unwrap();
+        absorb_sigma_statement::<B, E>(
+            &mut verifier,
+            &pad_setup.seed(),
+            sigma_params.sigma,
+            &pad_cm.payload,
+            None,
+        );
         verifier
     };
     let mut v_tr = replay_prefix();
@@ -351,6 +365,7 @@ fn exhausted_response_attempts_leave_only_the_public_prefix() {
     relation
         .affine
         .push(AffineRow::masked(pads.pads()[0], PadIndex(0)));
+    absorb_sigma_statement::<F, F>(&mut prover, &setup.seed(), params.sigma, &cm.payload, None);
     let Err(error) = prove_sigma(
         &relation,
         &setup,
@@ -377,6 +392,7 @@ fn exhausted_response_attempts_leave_only_the_public_prefix() {
     let mut prefix_rng = ChaCha20Rng::from_seed([7; 32]);
     let (_, prefix_cm) = commit_pads(&setup, &layout, &mut prefix, &mut prefix_rng).unwrap();
     assert_eq!(prefix_cm, cm);
+    absorb_sigma_statement::<F, F>(&mut prefix, &setup.seed(), params.sigma, &cm.payload, None);
     prefix.append_bytes(SIGMA_TRANSCRIPT_DOMAIN);
     let ell = compute_aggregation_ell(&relation, 0).unwrap();
     let _nonce = prefix.public_grind(aggregation_rho_pow_bits(ell)).unwrap();
@@ -390,4 +406,212 @@ fn exhausted_response_attempts_leave_only_the_public_prefix() {
     let (_, fresh) = commit_pads(&setup, &layout, &mut rerun, &mut rng).unwrap();
     assert_ne!(cm.run_salt, fresh.run_salt);
     assert_ne!(cm.payload, fresh.payload);
+}
+
+fn q64_residual_geometry() -> akita_params::zk::ResidualGeometry {
+    use akita_params::sis::{SisTableDigest, DEFAULT_SIS_SECURITY_POLICY};
+    use akita_params::zk::{AkitaZkConfig, ResidualGeometry};
+    use akita_params::{
+        BlockGeometry, CommitmentSliceCount, GadgetDigits, GroupCommitPhaseParams,
+        InnerCommitMatrixParams, OuterCommitMatrixParams, PolynomialGroupLayout, RoleParams,
+    };
+
+    let policy = DEFAULT_SIS_SECURITY_POLICY;
+    let digest = SisTableDigest::CURRENT;
+    let modulus = Q64Ext2Profile::MODULUS_PROFILE;
+    let inner = InnerCommitMatrixParams::new_unchecked(policy, digest, modulus, 2, 4, 8, 128);
+    // One block of two rows with 16 digits per row, plus eight blinding columns.
+    let outer = OuterCommitMatrixParams::new_unchecked(policy, digest, modulus, 2, 40, 8, 128);
+    ResidualGeometry {
+        config: AkitaZkConfig::new(2, 7, 128).unwrap(),
+        cut_level: 2,
+        witness_log_basis: 4,
+        profile: GroupCommitPhaseParams {
+            version: GroupCommitPhaseParams::VERSION,
+            group: PolynomialGroupLayout::new(9, 1),
+            blocks: BlockGeometry::new(4, 4, 1),
+            outer_slice_count: CommitmentSliceCount::ONE,
+            inner: RoleParams::new(GadgetDigits::new(4, 1), inner),
+            outer: RoleParams::new(GadgetDigits::new(4, 16), outer),
+            blinding_cols: 8,
+        },
+        randomness_log_basis: 4,
+        public_spans: Vec::new(),
+    }
+}
+
+#[test]
+fn q64_residual_sigma_checks_dimensions_before_drawing_rho() {
+    use akita_error::AkitaError;
+    use akita_prover::ResidualOpening;
+    use akita_types::{residual_point, AkitaExpandedSetup, ImageCompressor};
+    use jolt_field::{Ext2, Prime64Offset59 as B};
+    use jolt_zk::masking::ResidualVar;
+    use std::sync::Arc;
+    use zeroize::Zeroizing;
+    type E = Ext2<B>;
+    type Pad = PadCommitmentSetup<B, E, 64, 32, 4>;
+    type First = FirstMessageCommitSetup<B, 64, 64, 32, 4, { Q64Ext2Profile::FIRST_MSG_SLICES }>;
+
+    let geometry = q64_residual_geometry();
+    let pads = PadLayout::new(1, 0).unwrap();
+    let pad_params =
+        PadCommitmentParams::new(Q64Ext2Profile::MODULUS_PROFILE, 128, 3, &pads).unwrap();
+    let len = SigmaWitnessLayout::required_v_len(Some(&geometry), &pad_params).unwrap();
+    let required = required_zk_shared_matrix_elements(Some(&geometry), &pad_params, len).unwrap();
+    let expanded = Arc::new(AkitaExpandedSetup::derive_stream([31; 32].into(), required).unwrap());
+    let pad = Pad::from_expanded(Arc::clone(&expanded), pad_params, Vec::new()).unwrap();
+    let first = First::from_expanded(Arc::clone(&expanded), len).unwrap();
+    let setup = ResidualCommitmentSetup::new(geometry, expanded, 256).unwrap();
+    let layout = SigmaWitnessLayout::compute(Some(&setup), &pad, &first).unwrap();
+    let params =
+        SigmaParams::from_bounds::<Q64Ext2Profile>(layout.n_z, layout.n_z as u128 * 64).unwrap();
+
+    // A zero witness and one nonzero blinding digit give a nontrivial compression witness.
+    let mut outer_digits = vec![0; setup.t_hat_res_len() + setup.r_res_len()];
+    outer_digits[setup.t_hat_res_len()] = 1;
+    let image = setup.apply_b_res_i32(&outer_digits).unwrap();
+    let compressed = PreparedCompression(setup.u_res_compression())
+        .compress(&image)
+        .unwrap();
+    let opening = ResidualOpening {
+        cut_level: setup.geometry().cut_level,
+        point: residual_point(vec![E::from_u64(7); 9], setup.w_k_len()),
+        witness_eval: E::zero(),
+        residual_commitment: image,
+        residual_payload: compressed.payload,
+        stage2_oracle_weights: None,
+        u_res_compression_witness: Zeroizing::new(compressed.witness),
+        w_k: Zeroizing::new(vec![0; setup.w_k_len()]),
+        w_k_log_basis: setup.geometry().witness_log_basis,
+        t_hat_res: Zeroizing::new(vec![0; setup.t_hat_res_len()]),
+        t_hat_log_basis: setup.outer_log_basis(),
+        r_res: Zeroizing::new(
+            outer_digits[setup.t_hat_res_len()..]
+                .iter()
+                .map(|&v| v as i8)
+                .collect(),
+        ),
+        r_res_log_basis: setup.geometry().randomness_log_basis,
+    };
+    let commitment = ResidualCommitment {
+        cm_u_res: opening.residual_payload.clone(),
+        eval_point_htl: opening.point.as_slice().to_vec(),
+    };
+    let mut witness = ResidualWitness::from_residual_opening(opening);
+    let domain = b"akita-zk-q64-residual";
+    let mut rng = ChaCha20Rng::from_seed([32; 32]);
+    let mut prover = new_prover_channel(domain);
+    let (committed, cm) = commit_pads(&pad, &pads, &mut prover, &mut rng).unwrap();
+    let mut relation = ResidualRelation::new(pads.clone(), 1);
+    relation
+        .affine
+        .push(AffineRow::variable(ResidualVar::Witness(0)).add_scaled(
+            &AffineRow::masked(committed.pads()[0], PadIndex(0)),
+            -E::one(),
+        ));
+    absorb_sigma_statement(
+        &mut prover,
+        &pad.seed(),
+        params.sigma,
+        &cm.payload,
+        Some(&commitment),
+    );
+
+    // Use the same coins for each call. A rejected input must leave the
+    // statement prefix intact for the successful proof and verifier replay.
+    let mut prove = |opening: &PadOpening<B, E>,
+                     claim: &ResidualCommitment<B, E>,
+                     wit: &ResidualWitness<B>,
+                     offsets: &SigmaWitnessLayout| {
+        prove_sigma(
+            &relation,
+            &pad,
+            opening,
+            Some(&setup),
+            Some(claim),
+            Some(wit),
+            &first,
+            offsets,
+            &params,
+            &mut prover,
+            &mut rng.clone(),
+        )
+    };
+    let expected = witness.u_res_compression_witness.len();
+    let last = witness.u_res_compression_witness.pop().unwrap();
+    for actual in [expected - 1, expected + 1] {
+        witness.u_res_compression_witness.resize(actual, last);
+        assert!(matches!(
+            prove(committed.opening(), &commitment, &witness, &layout),
+            Err(AkitaZkProverError::Akita(AkitaError::InvalidSize { expected: e, actual: a }))
+                if (e, a) == (expected, actual)
+        ));
+    }
+    witness.u_res_compression_witness.truncate(expected);
+
+    let invalid = |result| {
+        assert!(matches!(
+            result,
+            Err(AkitaZkProverError::Akita(AkitaError::InvalidInput(_)))
+        ))
+    };
+    let mut bad_layout = layout.clone();
+    bad_layout.pad_offset += 1;
+    invalid(prove(
+        committed.opening(),
+        &commitment,
+        &witness,
+        &bad_layout,
+    ));
+    for vars in [7, 10, usize::BITS as usize] {
+        let mut bad = commitment.clone();
+        bad.eval_point_htl.resize(vars, E::zero());
+        invalid(prove(committed.opening(), &bad, &witness, &layout));
+    }
+    // Two pads fit in the same ring as one. Seventeen need more rings.
+    for count in [2, 17] {
+        let other_pads = PadLayout::new(count, 0).unwrap();
+        let other_pad = Pad::for_layout(pad.seed(), 128, 3, &other_pads).unwrap();
+        let (other, _) = commit_pads(
+            &other_pad,
+            &other_pads,
+            &mut new_prover_channel(domain),
+            &mut rng.clone(),
+        )
+        .unwrap();
+        assert_eq!(
+            other.opening().witness_digits().len() == layout.pad_len,
+            count == 2
+        );
+        invalid(prove(other.opening(), &commitment, &witness, &layout));
+    }
+
+    let out = prove(committed.opening(), &commitment, &witness, &layout).unwrap();
+    assert_eq!(out.aux.len(), layout.n_aux);
+    assert_eq!(
+        &out.aux[layout.xi_res_offset..layout.xi_p_offset],
+        witness.u_res_compression_witness.as_slice()
+    );
+    assert_eq!(
+        &out.aux[layout.xi_p_offset..layout.xi_fm_offset],
+        committed.opening().compressed().witness.as_slice()
+    );
+    let wire = prover.narg_string().to_vec();
+    let mut verifier = new_verifier_channel(domain, &wire);
+    receive_pad_commitment(&pad, &pads, cm.clone(), &mut verifier).unwrap();
+    absorb_sigma_statement(
+        &mut verifier,
+        &pad.seed(),
+        params.sigma,
+        &cm.payload,
+        Some(&commitment),
+    );
+    let state =
+        verify_sigma_transcript(&relation, &pad, true, &out.message, &mut verifier).unwrap();
+    assert_eq!(state.lift, out.lift);
+    let next: E = prover.challenge().unwrap();
+    let replayed: E = verifier.challenge().unwrap();
+    assert_eq!(next, replayed);
+    verifier.check_eof().unwrap();
 }

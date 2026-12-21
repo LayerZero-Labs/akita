@@ -91,7 +91,7 @@ fi
 # Verifier tests must also remain independent of the prover and PCS layers;
 # otherwise test-only reverse edges can conceal a production layering error.
 edge_kinds="normal"
-if [[ "${pkg}" = akita-verifier || "${pkg}" = akita-zk-common ]]; then
+if [[ "${pkg}" = akita-verifier || "${pkg}" = akita-zk-common || "${pkg}" = akita-zk-verifier ]]; then
   edge_kinds="normal,dev"
 fi
 default_tree="$(cargo tree -p "${pkg}" --edges "${edge_kinds}")"

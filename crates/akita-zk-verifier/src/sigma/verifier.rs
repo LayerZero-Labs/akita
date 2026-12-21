@@ -13,6 +13,8 @@ pub struct SigmaVerifierState<F: Field> {
 /// (`\rho`, PoW check, `cm(t_fm)`, 1-bit work gate `W = 0`, and challenge `c`)
 /// over a [`CheckedTranscript`].
 ///
+/// Before calling, bind the public statement with
+/// [`akita_zk_common::absorb_sigma_statement`] using the same inputs as the prover.
 /// This checks only the transcript prefix. The response still needs a completion proof.
 ///
 /// # Errors

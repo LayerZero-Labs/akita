@@ -1,5 +1,7 @@
 use super::*;
 use akita_constant_time::run_secret;
+use akita_error::checked::ceil_log2;
+use akita_types::zk::ImageCompression;
 use std::time::Instant;
 
 use crate::completion::SharedCompletionCoordinates;
@@ -188,6 +190,9 @@ fn apply_sliced_first_message<
 /// non-mutating transcript oracle before committing only the accepted
 /// `(cm(t_fm), attempt_nonce, lift)` to `transcript`.
 ///
+/// Before calling, bind the public statement with
+/// [`akita_zk_common::absorb_sigma_statement`] using the same inputs as the verifier.
+///
 /// # Errors
 ///
 /// Returns [`AkitaZkProverError::AttemptsExhausted`] if all attempts reject
@@ -240,6 +245,44 @@ where
         ));
     }
 
+    if pad_opening.params() != pad_setup.params() {
+        return Err(
+            AkitaError::InvalidInput("pad opening does not match setup geometry".into()).into(),
+        );
+    }
+    if *layout != SigmaWitnessLayout::compute(residual_setup, pad_setup, first_msg_setup)? {
+        return Err(
+            AkitaError::InvalidInput("Sigma witness layout does not match setup".into()).into(),
+        );
+    }
+    if let (Some(setup), Some(commitment), Some(witness)) =
+        (residual_setup, residual_commitment, residual_witness)
+    {
+        // Stage 2 pads the point to cover w_k, but cannot exceed the
+        // successor's opening capacity, including its padded block index.
+        let min_vars = ceil_log2(setup.w_k_len()).ok_or(AkitaError::InvalidProof)?;
+        let max_vars = ceil_log2(setup.w_k_padded_len()).ok_or(AkitaError::InvalidProof)?;
+        if !(min_vars..=max_vars).contains(&commitment.eval_point_htl.len()) {
+            return Err(
+                AkitaError::InvalidInput("residual point outside Stage 2 geometry".into()).into(),
+            );
+        }
+
+        let compression_len = setup
+            .u_res_compression()
+            .witness_len(setup.outer_image_len())?;
+        for (expected, actual) in [
+            (setup.w_k_len(), witness.w_k.len()),
+            (setup.t_hat_res_len(), witness.t_hat_res.len()),
+            (setup.r_res_len(), witness.r_res.len()),
+            (compression_len, witness.u_res_compression_witness.len()),
+        ] {
+            if actual != expected {
+                return Err(AkitaError::InvalidSize { expected, actual }.into());
+            }
+        }
+    }
+
     // Step 1: Draw rho with local PoW pricing.
     let ell = compute_aggregation_ell(relation, pad_setup.params().num_operand_pads)?;
     let rho_pow_bits = aggregation_rho_pow_bits(ell);
@@ -252,32 +295,11 @@ where
     let quadratic = CompiledResidualQuadratic::compile(relation, pad_setup, has_residual, &rho)?;
 
     let zero_r64 = CyclotomicRing::<E, CHALLENGE_RING_DIM>::zero();
-    let (s_i8, xs_one, ys_one, e2, l_s_ring, _residual_mle_s, valid_relation) =
-        run_secret(|| -> Result<_, AkitaZkProverError> {
+    let (s_i8, xs_one, ys_one, e2, l_s_ring, _residual_mle_s, witness_satisfies_relation) =
+        run_secret(|| {
             // Assemble the exact full residual witness s (in i8 and i32 forms).
             let mut s_i8 = Zeroizing::new(vec![0i8; layout.n_z]);
-            if let (Some(a_setup), Some(a_wit)) = (residual_setup, residual_witness) {
-                if a_wit.w_k.len() != a_setup.w_k_len() {
-                    return Err(AkitaError::InvalidSize {
-                        expected: a_setup.w_k_len(),
-                        actual: a_wit.w_k.len(),
-                    }
-                    .into());
-                }
-                if a_wit.t_hat_res.len() != a_setup.t_hat_res_len() {
-                    return Err(AkitaError::InvalidSize {
-                        expected: a_setup.t_hat_res_len(),
-                        actual: a_wit.t_hat_res.len(),
-                    }
-                    .into());
-                }
-                if a_wit.r_res.len() != a_setup.r_res_len() {
-                    return Err(AkitaError::InvalidSize {
-                        expected: a_setup.r_res_len(),
-                        actual: a_wit.r_res.len(),
-                    }
-                    .into());
-                }
+            if let Some(a_wit) = residual_witness {
                 s_i8[layout.w_k_offset..layout.w_k_offset + a_wit.w_k.len()]
                     .copy_from_slice(&a_wit.w_k);
                 s_i8[layout.t_hat_res_offset..layout.t_hat_res_offset + a_wit.t_hat_res.len()]
@@ -323,24 +345,24 @@ where
             }
             e2.0 += eval_lambda_tot_r64(&quadratic, residual_mle_s.0, &pads_s);
 
-            let valid_relation = e2.0.coefficients()[0].is_zero();
+            let witness_satisfies_relation = e2.0.coefficients()[0].is_zero();
             let l_s_ring = SecretRing(CyclotomicRing::<E, CHALLENGE_RING_DIM>::from_coefficients(
                 *pad_opening.cross_term_image(),
             ));
-            Ok((
+            (
                 s_i8,
                 xs_one,
                 ys_one,
                 e2,
                 l_s_ring,
                 residual_mle_s,
-                valid_relation,
-            ))
+                witness_satisfies_relation,
+            )
         })
-        .map_err(|err| AkitaZkProverError::SecretPool(err.to_string()))??;
+        .map_err(|err| AkitaZkProverError::SecretPool(err.to_string()))?;
 
     // Report only whether the caller supplied a valid witness for the relation.
-    if !valid_relation {
+    if !witness_satisfies_relation {
         return Err(AkitaZkProverError::Zk(ZkError::InvalidRelation {
             reason: "witness fails residual relation (ct(h) != 0)",
         }));

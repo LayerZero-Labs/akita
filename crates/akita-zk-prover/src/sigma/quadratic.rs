@@ -129,7 +129,8 @@ pub(crate) fn eval_residual_mle_r64_i32<
     let stride = d / CHALLENGE_RING_DIM;
     let log_stride = stride.trailing_zeros() as usize;
     let mut point: Vec<_> = eval_point_htl.iter().rev().copied().collect();
-    let live = residual.w_k_len().min(1 << point.len());
+    // prove_sigma checked that the point covers the entire logical witness.
+    let live = residual.w_k_len();
     point.resize(point.len().max(log_d), F::zero());
     let eq_hi = akita_zk_common::sumcheck::eq_table_le(&point[log_d..]);
     let eq_t = akita_zk_common::sumcheck::eq_table_le(&point[log_stride..log_d]);
