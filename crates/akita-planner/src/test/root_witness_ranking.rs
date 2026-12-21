@@ -75,6 +75,7 @@ impl RootRankingFixture {
             self.inner_basis,
             self.open_basis,
             guide,
+            crate::schedule_params::LevelMasking::Clear,
         )
         .unwrap()
     }
@@ -93,6 +94,7 @@ fn exact_witness_ranking_matches_exhaustive_sort_without_shared_slots() {
         fixture.dimensions,
         fixture.open_basis,
         &main,
+        crate::schedule_params::LevelMasking::Clear,
     )
     .unwrap();
     let mut reference = Vec::new();
@@ -117,6 +119,7 @@ fn exact_witness_ranking_matches_exhaustive_sort_without_shared_slots() {
             fixture.opening,
             &assignments,
             fixture.open_basis,
+            crate::schedule_params::LevelMasking::Clear,
         )
         .unwrap() else {
             continue;
@@ -201,6 +204,7 @@ fn benchmark_exact_witness_ranking() {
         fixture.dimensions,
         fixture.open_basis,
         &main,
+        crate::schedule_params::LevelMasking::Clear,
     )
     .unwrap();
     eprintln!(

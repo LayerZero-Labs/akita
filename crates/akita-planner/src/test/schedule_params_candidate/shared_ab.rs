@@ -37,6 +37,7 @@ fn shared_ab_derivation_centralizes_rank_and_compression_rejection() {
             width_s,
             num_digits_outer: 2,
             modeled_linf_cap: None,
+            masking: LevelMasking::Clear,
         })
         .unwrap()
     };
@@ -83,6 +84,7 @@ fn shared_ab_derivation_centralizes_rank_and_compression_rejection() {
             width_s: usize::MAX,
             num_digits_outer: 2,
             modeled_linf_cap: None,
+            masking: LevelMasking::Clear,
         })
         .is_err()
     );
@@ -115,6 +117,7 @@ fn shared_ab_derivation_centralizes_rank_and_compression_rejection() {
             width_s: 8,
             num_digits_outer: 2,
             modeled_linf_cap: None,
+            masking: LevelMasking::Clear,
         })
         .unwrap()
         .is_none()

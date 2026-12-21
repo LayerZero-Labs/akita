@@ -5,6 +5,8 @@
 
 mod hiding;
 pub mod l2_plan;
+mod residual;
+mod schedule;
 pub mod transport;
 
 pub use hiding::{
@@ -12,6 +14,10 @@ pub use hiding::{
     HiddenRows, HIDING_SECURITY_BITS,
 };
 pub use l2_plan::{AkitaZkL2Input, AkitaZkL2Plan, DEFAULT_PROJECTION_HONEST_ABORT_BITS};
+pub use residual::ResidualGeometry;
+pub use schedule::{
+    witness_group_count, AdmittedZkSchedule, MaskedFoldSizing, ZkOpeningSchedule, MASKED_LOG_BASIS,
+};
 
 use akita_error::AkitaError;
 
