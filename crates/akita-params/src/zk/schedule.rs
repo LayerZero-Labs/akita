@@ -252,7 +252,8 @@ impl ZkOpeningSchedule {
                 }
                 let target = zk.fold_failure_target(witness_group_count(params))?;
                 for (index, group) in params.groups().iter().enumerate() {
-                    let sizing = MaskedFoldSizing::for_group(schedule, level, index, root_source)?;
+                    let sizing =
+                        MaskedFoldSizing::from_validated_level(params, level, index, root_source)?;
                     let required = sizing.num_digits_fold(target)?;
                     GadgetDigits::new(group.opening.log_basis_open, group.opening.num_digits_fold)
                         .validate(field_bits)
@@ -489,7 +490,7 @@ impl<'a> MaskedFoldSizing<'a> {
         let params = level_params(schedule, level)?;
         params.validate_group_topology()?;
         let own_index = params.groups().len() - 1;
-        Self::for_group(schedule, level, own_index, root_source)
+        Self::from_validated_level(params, level, own_index, root_source)
     }
 
     /// The sizing inputs of group `group_index`, in canonical group order,
@@ -506,9 +507,19 @@ impl<'a> MaskedFoldSizing<'a> {
         group_index: usize,
         root_source: CommittedSourceContract,
     ) -> Result<Self, AkitaError> {
-        let field_bits = root_source.decomposition().field_bits();
         let params = level_params(schedule, level)?;
         params.validate_group_topology()?;
+        Self::from_validated_level(params, level, group_index, root_source)
+    }
+
+    // Admission validates each level's topology once before sizing its groups.
+    fn from_validated_level(
+        params: &'a CommittedGroupParams,
+        level: usize,
+        group_index: usize,
+        root_source: CommittedSourceContract,
+    ) -> Result<Self, AkitaError> {
+        let field_bits = root_source.decomposition().field_bits();
         let group = params.groups().get(group_index).ok_or_else(|| {
             AkitaError::UnsupportedSchedule(format!("level {level} has no group {group_index}"))
         })?;

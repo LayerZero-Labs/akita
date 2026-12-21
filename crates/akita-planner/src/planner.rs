@@ -225,11 +225,13 @@ fn materialize_precommitted_group_for_open_basis(
         opening.challenge_config(),
         log_basis_open,
     )?;
-    // A frozen precommit is committed before planning, so a masked root can
-    // only use one whose hiding randomness admission accepts.
-    if masking.hiding()
-        && group.profile.blinding_cols != akita_params::zk::outer_blinding_cols(&group)?
-    {
+    // Planning cannot change the randomness in a frozen commitment.
+    let expected_blinding_cols = if masking.hiding() {
+        akita_params::zk::outer_blinding_cols(&group)?
+    } else {
+        0
+    };
+    if group.profile.blinding_cols != expected_blinding_cols {
         return Ok(None);
     }
     Ok(Some(group))
@@ -712,10 +714,7 @@ pub(crate) fn find_schedule_in_relation_order(
     let diagnostics = diagnostics.as_deref();
     akita_schedules::planner_support::validate_policy(policy)?;
     key.validate(policy.decomposition.field_bits())?;
-    if final_source_contract.decomposition().field_bits() != policy.decomposition.field_bits()
-        || final_source_contract.decomposition().log_commit_bound
-            != policy.decomposition.log_commit_bound
-    {
+    if !policy.matches_root_source_bounds(final_source_contract) {
         return Err(AkitaError::InvalidInput(
             "final source contract field and bound must match the planner policy".into(),
         ));

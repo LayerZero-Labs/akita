@@ -226,6 +226,68 @@ fn trusted_zk_catalog_artifact_requires_root_source_metadata() {
 }
 
 #[test]
+fn planner_and_catalog_require_the_same_root_field_and_commit_bound() {
+    use akita_params::{PolynomialGroupLayout, ScheduleLookupKey};
+
+    let policy = zk_policy_for::<OneHot>();
+    let key = ScheduleLookupKey::single(PolynomialGroupLayout::singleton(24));
+    let json = std::str::from_utf8(&ZK_CATALOG.json).unwrap();
+    for (commit, field, original, replacement) in [
+        (
+            64,
+            128,
+            "\"log_commit_bound\": 1",
+            "\"log_commit_bound\": 64",
+        ),
+        (1, 64, "\"log_open_bound\": 128", "\"log_open_bound\": 64"),
+    ] {
+        let source = CommittedSourceContract::try_new(
+            OneHot::committed_source_class(),
+            akita_params::DecompositionParams {
+                log_commit_bound: commit,
+                log_open_bound: Some(field),
+                ..OneHot::decomposition()
+            },
+        )
+        .unwrap();
+        let planned = crate::find_zk_schedule(
+            &key,
+            source,
+            &[],
+            &policy,
+            OneHot::ring_challenge_config,
+            ZkOpeningSchedule::DEFAULT,
+        );
+        assert!(matches!(planned, Err(AkitaError::InvalidInput(_))));
+
+        let admission = ScheduleAdmission::ZeroKnowledge(source);
+        let constructed = ValidatedScheduleCatalog::try_new_admitting(
+            OneHot::schedule_family_name(),
+            [catalog_row(DEFAULT_ZK_SCHEDULE.clone())],
+            &policy,
+            OneHot::ring_challenge_config,
+            admission,
+        );
+        // Match the caller's contract in the artifact, leaving the policy intact.
+        let altered = json.replacen(original, replacement, 1);
+        let loaded = ValidatedScheduleCatalog::from_artifact_bytes_admitting(
+            altered.as_bytes(),
+            OneHot::schedule_family_name(),
+            &policy,
+            OneHot::ring_challenge_config,
+            admission,
+        );
+        for result in [constructed, loaded] {
+            let err = result.expect_err("inconsistent root source");
+            assert!(
+                matches!(&err, AkitaError::InvalidSetup(msg) if msg.contains("source contract field and bound")),
+                "unexpected error: {err:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn zk_catalog_digest_and_encodings_bind_default_root_source_basis() {
     let source = OneHot::committed_source_contract().unwrap();
     let alt_source = TestZkOneHotAltDefaultBasis::committed_source_contract().unwrap();

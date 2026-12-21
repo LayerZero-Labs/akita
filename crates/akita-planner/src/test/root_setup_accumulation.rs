@@ -5,6 +5,64 @@ use akita_config::{
 use akita_params::{ChunkedWitnessCfg, CommittedGroupBatchProfile};
 
 #[test]
+fn root_setup_batch_accepts_an_exact_fit_and_rejects_an_impossible_demand() {
+    type Recursive = RecursiveCommitmentConfig<akita_config::proof_optimized::fp32::Dense>;
+    let chunking = ChunkedWitnessCfg::default_non_chunked();
+    let policy = policy_of::<Recursive>(chunking);
+    let key = ScheduleLookupKey::single(PolynomialGroupLayout::singleton(30));
+    let catalog =
+        akita_config::test_support::workspace_schedule_catalog::<Recursive>(chunking).unwrap();
+    let baseline = catalog.resolve_key(&key).unwrap().schedule();
+    let prefix = baseline.recursive_folds[0].params.setup_prefix().unwrap();
+    let capacity = prefix.n_prefix().unwrap();
+    // The inherited stream fits only because the committed slot is padded.
+    assert!(prefix.setup_natural_len.unwrap() < capacity);
+    let plan = |required_elements| {
+        find_root_setup_batch_schedule(
+            &key,
+            required_elements,
+            Recursive::committed_source_contract().unwrap(),
+            &[],
+            &policy,
+            Recursive::ring_challenge_config,
+        )
+    };
+    assert_eq!(plan(capacity).expect("exact fit").schedule, *baseline);
+    assert!(matches!(
+        plan(usize::MAX),
+        Err(AkitaError::UnsupportedSchedule(_))
+    ));
+}
+
+#[test]
+fn recursive_prefix_must_match_its_producer_even_with_the_same_padding() {
+    use akita_config::proof_optimized::fp128::OneHotMultiChunkW8R3;
+
+    type Recursive = RecursiveCommitmentConfig<OneHotMultiChunkW8R3>;
+    let chunking = akita_params::MultiChunkProfileId::W8R3.cfg();
+    let catalog =
+        akita_config::test_support::workspace_schedule_catalog::<Recursive>(chunking).unwrap();
+    let row = catalog
+        .rows()
+        .find(|row| {
+            row.schedule()
+                .recursive_folds
+                .get(1)
+                .is_some_and(|fold| fold.params.setup_prefix().is_some())
+        })
+        .expect("second offload in the W8R3 catalog");
+    let mut schedule = row.schedule().clone();
+    let params = &mut schedule.recursive_folds[1].params;
+    let mut prefix = *params.setup_prefix().unwrap();
+    prefix.setup_natural_len = Some(prefix.setup_natural_len.unwrap() - 1);
+    prefix.validate().expect("same padded domain");
+    params.set_setup_prefix(Some(prefix)).unwrap();
+    let err = ResolvedScheduleRow::try_new(row.profiles().clone(), schedule, catalog.policy())
+        .expect_err("the second prefix must cover the first recursive fold's setup");
+    assert!(matches!(err, AkitaError::InvalidSetup(msg) if msg.contains("setup footprint")));
+}
+
+#[test]
 fn root_accumulation_reuses_the_existing_offloaded_successor_search() {
     type Recursive = RecursiveCommitmentConfig<Dense>;
     let chunking = ChunkedWitnessCfg::default_non_chunked();

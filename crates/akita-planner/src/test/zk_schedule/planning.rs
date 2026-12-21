@@ -153,6 +153,65 @@ fn plans_and_admits_default_and_alternate_akita_zk_configs() {
 }
 
 #[test]
+fn fp64_catalog_requires_masked_packing_and_canonical_residual_coefficients() {
+    use akita_config::proof_optimized::fp64::Dense;
+    use akita_params::{CommittedSourceEncoding, OpeningMethod};
+
+    let policy = zk_policy_for::<Dense>();
+    assert_eq!(policy.claim_ext_degree, 2);
+    let source = Dense::committed_source_contract().unwrap();
+    let zk = ZkOpeningSchedule::from_config(AkitaZkConfig::new(2, 7, 256).unwrap());
+    let schedule = find_zk_schedule(
+        &ScheduleLookupKey::single(PolynomialGroupLayout::singleton(12)),
+        source,
+        &[],
+        &policy,
+        Dense::ring_challenge_config,
+        zk,
+    )
+    .expect("plan fp64 extension opening")
+    .schedule;
+    let admit = |schedule| {
+        ValidatedScheduleCatalog::try_new_admitting(
+            Dense::schedule_family_name(),
+            [catalog_row(schedule)],
+            &policy,
+            Dense::ring_challenge_config,
+            ScheduleAdmission::ZeroKnowledge(source),
+        )
+    };
+    admit(schedule.clone()).expect("admit the planned extension opening");
+    let cut = zk.cut_level() as usize;
+    for fold in std::iter::once(&schedule.root).chain(&schedule.recursive_folds[..cut]) {
+        assert!(matches!(
+            fold.params.opening_method(),
+            OpeningMethod::SubringCoefficientPacking { .. }
+        ));
+    }
+    assert_eq!(
+        schedule.recursive_folds[cut].params.source_encoding,
+        CommittedSourceEncoding::CanonicalCoefficientTable
+    );
+
+    // At level two, clear extension openings can use evaluation trace.
+    let projection = CommittedSourceEncoding::TensorSubfieldProjection {
+        extension_degree: 2,
+    };
+    let mut trace = schedule.clone();
+    let masked = &mut trace.recursive_folds[cut - 1].params;
+    masked.own_group_mut().opening.opening_method = OpeningMethod::EvaluationTrace;
+    masked.source_encoding = projection;
+    let err = admit(trace).expect_err("masked extension claims require packing");
+    assert!(
+        matches!(err, AkitaError::InvalidSetup(msg) if msg.contains("masked extension claims"))
+    );
+
+    let mut projected = schedule;
+    projected.recursive_folds[cut].params.source_encoding = projection;
+    assert!(matches!(admit(projected), Err(AkitaError::InvalidSetup(_))));
+}
+
+#[test]
 fn forced_root_offload_cannot_fall_back_to_a_direct_root() {
     let policy = zk_policy_for::<OneHot>();
     assert!(!policy.recursive_setup_planning);

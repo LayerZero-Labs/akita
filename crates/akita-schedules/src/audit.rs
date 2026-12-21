@@ -558,6 +558,8 @@ pub(crate) fn audit_resolved_schedule(
     policy: &PlannerPolicy,
     admission: ScheduleAdmission,
 ) -> Result<(), AkitaError> {
+    // Opening execution validates the schedule structure before any group access.
+    schedule.validate_nonterminal_opening_execution(policy.claim_ext_degree)?;
     validate_policy(policy)?;
     match (admission, schedule.zk) {
         (ScheduleAdmission::Clear, None) => {
@@ -567,8 +569,8 @@ pub(crate) fn audit_resolved_schedule(
             for params in levels {
                 if params.eval_blinding_cols != 0
                     || params
-                        .preceding_group_iter()
-                        .chain(std::iter::once(params.own_group()))
+                        .groups()
+                        .iter()
                         .any(|group| group.profile.blinding_cols != 0)
                 {
                     return Err(invalid(
@@ -591,6 +593,12 @@ pub(crate) fn audit_resolved_schedule(
             ));
         }
         (ScheduleAdmission::ZeroKnowledge(root_source), Some(_)) => {
+            if !policy.matches_root_source_bounds(root_source) {
+                return Err(invalid(
+                    "root fold",
+                    "source contract field and bound must match the catalog policy",
+                ));
+            }
             akita_params::zk::ZkOpeningSchedule::admit(
                 schedule,
                 root_source,
@@ -599,7 +607,6 @@ pub(crate) fn audit_resolved_schedule(
         }
     }
     profiles.validate(policy.decomposition.field_bits())?;
-    schedule.validate_structure()?;
     audit_digit_ranges(schedule, policy.decomposition.field_bits())?;
 
     let final_params = &schedule.root.params;

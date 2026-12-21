@@ -82,6 +82,58 @@ impl RootRankingFixture {
 }
 
 #[test]
+fn clear_assignments_reject_a_blinded_frozen_group() {
+    use crate::schedule_params::LevelMasking;
+
+    let fixture = RootRankingFixture::new(1, 256);
+    let main = fixture.main(None);
+    let ordinary = |key: &ScheduleLookupKey| {
+        PreparedRootProducers::prepare(
+            key,
+            &fixture.contracts,
+            &fixture.policy,
+            fixture.dimensions,
+            fixture.opening,
+            &[fixture.opening],
+            fixture.open_basis,
+            LevelMasking::Clear,
+        )
+        .unwrap()
+    };
+    let ranked = |key: &ScheduleLookupKey| {
+        smallest_witness_root_candidates(
+            key,
+            &fixture.contracts,
+            &fixture.policy,
+            fixture.dimensions,
+            fixture.open_basis,
+            &main,
+            LevelMasking::Clear,
+        )
+        .unwrap()
+    };
+    assert!(ordinary(&fixture.key).is_some());
+    assert!(!ranked(&fixture.key).is_empty());
+
+    let mut key = fixture.key.clone();
+    let frozen = &mut key.precommitteds[0];
+    frozen.blinding_cols = 1;
+    let width = frozen
+        .derive_slice_geometry()
+        .unwrap()
+        .physical_input_width();
+    frozen.outer.matrix = akita_params::OuterCommitMatrixParams::try_new_with_min_rank(
+        frozen.outer.matrix.sis_table_key(),
+        width,
+    )
+    .unwrap();
+    key.validate(fixture.policy.decomposition.field_bits())
+        .unwrap();
+    assert!(ordinary(&key).is_none());
+    assert!(ranked(&key).is_empty());
+}
+
+#[test]
 fn exact_witness_ranking_matches_exhaustive_sort_without_shared_slots() {
     let mut fixture = RootRankingFixture::new(9, 256);
     fixture.key.precommitteds.push(fixture.key.precommitteds[0]);

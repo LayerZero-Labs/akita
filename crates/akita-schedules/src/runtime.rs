@@ -220,6 +220,18 @@ pub struct PlannerPolicy {
 }
 
 impl PlannerPolicy {
+    /// The final producer must agree on the field and committed bound. The
+    /// planner chooses the actual digit basis independently of its default.
+    #[must_use]
+    pub fn matches_root_source_bounds(
+        &self,
+        source: akita_params::sis::CommittedSourceContract,
+    ) -> bool {
+        let decomposition = source.decomposition();
+        decomposition.field_bits() == self.decomposition.field_bits()
+            && decomposition.log_commit_bound == self.decomposition.log_commit_bound
+    }
+
     /// Number of physical witness chunks active at one fold level.
     pub const fn chunks_at_level(&self, fold_level: usize) -> usize {
         if self.witness_chunk.uses_multi_chunk()
