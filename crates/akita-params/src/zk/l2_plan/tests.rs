@@ -221,10 +221,16 @@ fn q64_extension_certifies_single_limb_response_at_each_dimension() {
     }
 }
 
-#[test]
-fn fixed_residual_charges_only_live_digits_but_keeps_the_full_response() {
+fn fixed_residual_input() -> AkitaZkL2Input {
     let mut input = headline_k3_input(Some(256));
     input.min_inner_rows = 3 * 256;
+    input.residual_witness_len = input.residual_block_count * input.residual_block_cells;
+    input
+}
+
+#[test]
+fn fixed_residual_charges_only_live_digits_but_keeps_the_full_response() {
+    let input = fixed_residual_input();
     let witness = input.residual_witness_len - 1024;
     let pads = input.pad_cells + input.operand_pad_cells / 64 - 96;
     let plan = AkitaZkL2Plan::select_for_residual(&input, witness, pads, 4).unwrap();
@@ -252,21 +258,47 @@ fn fixed_residual_charges_only_live_digits_but_keeps_the_full_response() {
 }
 
 #[test]
-fn fixed_residual_requires_an_explicit_dimension_and_whole_rows() {
-    let mut input = headline_k3_input(None);
-    input.min_inner_rows = 3 * 256;
+fn fixed_residual_requires_padded_length_to_match_block_capacity() {
+    let input = fixed_residual_input();
+    let pads = input.pad_cells + input.operand_pad_cells / 64 - 96;
+    let original = headline_k3_input(Some(256)).residual_witness_len;
+    for padded in [
+        original,
+        input.residual_witness_len - 1,
+        input.residual_witness_len + 1,
+    ] {
+        let invalid = AkitaZkL2Input {
+            residual_witness_len: padded,
+            ..input
+        };
+        assert!(matches!(
+            AkitaZkL2Plan::select_for_residual(&invalid, padded - 1024, pads, 4),
+            Err(AkitaError::InvalidSetup(_))
+        ));
+    }
+}
+
+#[test]
+fn fixed_residual_rejects_missing_dimension_partial_rows_and_overflow() {
+    let input = fixed_residual_input();
     let witness = input.residual_witness_len;
     let pads = input.pad_cells + input.operand_pad_cells / 64;
+    AkitaZkL2Plan::select_for_residual(&input, witness, pads, 4).unwrap();
     for invalid in [
-        input,
         AkitaZkL2Input {
-            ring_dimension: Some(256),
+            ring_dimension: None,
+            ..input
+        },
+        AkitaZkL2Input {
             min_inner_rows: input.min_inner_rows + 1,
             ..input
         },
         AkitaZkL2Input {
-            ring_dimension: Some(256),
             pad_cells: usize::MAX,
+            ..input
+        },
+        AkitaZkL2Input {
+            residual_block_cells: usize::MAX,
             ..input
         },
     ] {
