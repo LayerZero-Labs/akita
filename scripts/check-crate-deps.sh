@@ -6,7 +6,7 @@ if [[ $# -eq 0 ]]; then
   for pkg in akita-error akita-projection akita-params akita-sis-estimator \
     akita-verifier akita-types akita-prover akita-cpu-backend akita-config \
     akita-schedules akita-planner akita-setup akita-zk-common akita-zk-verifier \
-    akita-zk-prover; do
+    akita-zk-prover akita-zk; do
     "$0" "$pkg"
   done
   exit 0
@@ -19,7 +19,7 @@ metadata="$(cargo metadata --offline --format-version 1 --no-deps)"
 present="$(jq -r --arg pkg "${pkg}" 'any(.packages[]; .name == $pkg)' <<<"${metadata}")"
 if [[ "${present}" != true ]]; then
   if [[ "${pkg}" == akita-zk-common || "${pkg}" == akita-projection ||
-        "${pkg}" == akita-zk-verifier || "${pkg}" == akita-zk-prover ]]; then
+        "${pkg}" == akita-zk-verifier || "${pkg}" == akita-zk-prover || "${pkg}" == akita-zk ]]; then
     echo "required package ${pkg} is missing from the workspace" >&2
     exit 1
   fi
@@ -75,6 +75,9 @@ else
       ;;
     akita-zk-prover)
       forbidden=(akita-planner akita-verifier akita-zk-verifier akita-cpu-backend akita-setup akita-pcs)
+      ;;
+    akita-zk)
+      forbidden=(akita-planner akita-setup akita-pcs akita-cpu-backend)
       ;;
     akita-setup)
       forbidden=(akita-verifier akita-pcs)

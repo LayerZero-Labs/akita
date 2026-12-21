@@ -132,6 +132,64 @@ pub struct AffineBatchWeights<F: Field> {
     pub alpha_pows: CyclotomicRing<F, CHALLENGE_RING_DIM>,
 }
 
+impl<F: Field> AffineBatchWeights<F> {
+    /// Check the public offsets and vector lengths before either terminal
+    /// evaluator indexes rows or builds equality tables from the points.
+    pub fn validate_for_evaluation<
+        B: Field + CanonicalEncoding,
+        const D1: usize,
+        const D2: usize,
+        const N: usize,
+        const S: usize,
+        const A_FM: usize,
+    >(
+        &self,
+        layout: &SigmaWitnessLayout,
+        pad: &PadCommitmentSetup<B, F, D1, D2, N>,
+        residual: Option<&ResidualCommitmentSetup<B, D1, D2, N>>,
+        first: &crate::sigma::FirstMessageCommitSetup<B, A_FM, D1, D2, N, S>,
+        r_z: &[F],
+        r_aux: &[F],
+    ) -> Result<(), AkitaError>
+    where
+        F: jolt_field::ExtField<B>,
+    {
+        if *layout != SigmaWitnessLayout::compute(residual, pad, first)? {
+            return Err(AkitaError::InvalidSetup(
+                "completion layout disagrees with commitment setups".into(),
+            ));
+        }
+        let rows = AffineRowLayout::compute(layout, self.rows.prod_u_row.is_some())?;
+        if self.rows != rows
+            || self.eta_w.len() != rows.num_rows
+            || self.eta_point.len() != rows.b_row
+            || self.first_msg_weights.len() != layout.first_msg_len
+            || self.theta_weights.len() != QUOTIENT_THETA_LEN * F::DEGREE
+            || self.xi_a1_g1_weights.len() != layout.f_res_outer_len
+            || self.xi_p1_g1_weights.len() != layout.f_pad_len
+            || self.xi_fm1_g1_weights.len() != layout.first_msg_commitment_len
+            || self.u_const_op_scales.len() != pad.params().num_operand_pads
+            || self
+                .y_pad_weights
+                .iter()
+                .any(|&(index, _)| pad.pad_location(index).is_none())
+        {
+            return Err(AkitaError::InvalidInput(
+                "affine batch disagrees with completion layout".into(),
+            ));
+        }
+        if r_z.len() > crate::MAX_FUSED_SUMCHECK_VARS
+            || akita_error::checked::pow2(r_z.len()).is_none_or(|domain| layout.n_z > domain)
+            || r_aux.len() != layout.nu_aux
+        {
+            return Err(AkitaError::InvalidInput(
+                "invalid completion evaluation dimensions".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// Product sumcheck terminal summary passed into affine batching.
 pub struct ProdTerminalClaims<'a, F> {
     pub v_prod: F,

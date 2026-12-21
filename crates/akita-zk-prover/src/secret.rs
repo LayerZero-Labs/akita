@@ -10,6 +10,38 @@ pub fn field_from_i64_ct<F: Field>(value: i64) -> F {
     F::from_u64(biased) - F::from_u64(1 << 63)
 }
 
+/// Select a field value with a residue mask. The bit is always zero or one.
+#[inline]
+pub(crate) fn mask_field<F: Field + 'static>(value: F, bit: u64) -> F {
+    use core::any::Any;
+    use jolt_field::{Ext2, Prime128Offset6A23801F as Q128, Prime64Offset59 as Q64};
+
+    let mask = 0u64.wrapping_sub(bit);
+    let value_any = &value as &dyn Any;
+    let mut result = F::zero();
+    let result_any = &mut result as &mut dyn Any;
+    if let (Some(value), Some(out)) = (
+        value_any.downcast_ref::<Q128>(),
+        result_any.downcast_mut::<Q128>(),
+    ) {
+        let wide = (u128::from(mask) << 64) | u128::from(mask);
+        // SAFETY: the mask retains the whole canonical value or produces zero.
+        *out = unsafe { Q128::from_canonical_u128(value.to_canonical_u128() & wide) };
+    } else if let (Some(value), Some(out)) = (
+        value_any.downcast_ref::<Ext2<Q64>>(),
+        result_any.downcast_mut::<Ext2<Q64>>(),
+    ) {
+        let [c0, c1] = value.coeffs.map(|c| {
+            // SAFETY: each canonical coefficient is either retained or set to zero.
+            unsafe { Q64::from_canonical_u64(c.to_canonical_u64() & mask) }
+        });
+        *out = Ext2::new(c0, c1);
+    } else {
+        return value * F::from_u64(bit);
+    }
+    result
+}
+
 pub(crate) fn wipe_fields<F: Field>(values: &mut [F]) {
     for value in values {
         // SAFETY: the reference covers a uniquely borrowed, initialized F.

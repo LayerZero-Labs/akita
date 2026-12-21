@@ -118,6 +118,7 @@ pub struct SigmaProverOutput<F: Field + CanonicalEncoding, E: Field = F> {
     pub attempts_used: usize,
     /// Time spent in each proving phase across all attempts.
     pub timings: SigmaTimings,
+    pub(crate) response_pairs: (SecretRings<E>, SecretRings<E>),
 }
 impl<F: Field + CanonicalEncoding, E: Field> Drop for SigmaProverOutput<F, E> {
     fn drop(&mut self) {
@@ -389,9 +390,9 @@ where
                 vec![0i8; first_msg_setup.slice_cols() * D]
             });
             let mut t_fm = SecretFields::new(vec![
-                F::zero();
-                FirstMessageCommitSetup::<F, D, D1, D2, N, S>::IMAGE_LEN
-            ]);
+        F::zero();
+        FirstMessageCommitSetup::<F, D, D1, D2, N, S>::IMAGE_LEN
+    ]);
             let c0 = start::sample(&mut attempt_rng);
             let sampler_timing = sampler.sample_into(&mut z, &mut attempt_rng)?;
             timings.coins_ns += sampler_timing.coins_ns;
@@ -585,10 +586,21 @@ where
             timings.response_ns += start.elapsed().as_nanos() as u64;
             let payload = core::mem::take(&mut *cm_t_fm);
             let nonce = core::mem::take(&mut query.nonce);
-            Ok(Some((aux, theta, first_msg, z, lift, payload, nonce)))
+            Ok(Some((
+                aux,
+                theta,
+                first_msg,
+                (xs, ys),
+                z,
+                lift,
+                payload,
+                nonce,
+            )))
         })
         .map_err(|err| AkitaZkProverError::SecretPool(err.to_string()))??;
-        let Some((aux, theta, mut first_msg, z, lift, cm_t_fm, attempt_nonce)) = accepted else {
+        let Some((aux, theta, mut first_msg, response_pairs, z, lift, cm_t_fm, attempt_nonce)) =
+            accepted
+        else {
             continue;
         };
 
@@ -618,6 +630,7 @@ where
             first_msg: core::mem::take(&mut *first_msg),
             attempts_used: attempt,
             timings,
+            response_pairs,
         });
     }
 
