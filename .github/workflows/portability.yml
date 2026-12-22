@@ -60,10 +60,14 @@ jobs:
           cargo test --release -p akita-cpu-backend --lib wide_mass::tests
           cargo test --release -p akita-cpu-backend --lib windowed_accum::tests
           cargo test --release -p akita-cpu-backend --lib poly_helpers::tests::partitioned_fold
-      - name: Run NEON projection tests
+      # The default feature set is `simd`, so these two runs cover the NEON
+      # kernels both without and with Rayon.
+      - name: Run NEON projection tests with and without Rayon
         env:
           AKITA_REQUIRE_PROJECTION_BACKEND: Neon
-        run: cargo test --release -p akita-projection --features simd --lib
+        run: |
+          cargo test --locked --release -p akita-projection --lib
+          cargo test --locked --release -p akita-projection --features parallel --lib
       - name: Run constant-time worker and DIT tests
         run: cargo test --release -p akita-constant-time --lib
 
