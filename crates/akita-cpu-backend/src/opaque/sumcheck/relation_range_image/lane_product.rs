@@ -210,7 +210,7 @@ impl<E: Field + Unreduced + Fold> LaneProduct<E> {
         witness: &mut Vec<E>,
         challenge: Option<E>,
         (eq_low, eq_high): (&[E], &[E]),
-        recovery: Option<PreparedLinearQRecovery<'a, E>>,
+        recovery: Option<PreparedLinearRecovery<'a, E>>,
     ) -> (NormRoundTerms<'a, E>, RoundMessage<E>) {
         let skip_linear = recovery.is_some();
         let fold = challenge.map(E::precompute);
@@ -303,12 +303,17 @@ impl<E: Field + Ring + Unreduced + Fold> RelationRoundState<E> {
         lane: &mut LaneProduct<E>,
         r: E,
     ) {
-        self.split_eq.bind(r);
+        self.split_eq
+            .round_mut()
+            .expect("active stage-2 round")
+            .bind(r);
         let last = self.rounds_completed + 1 == self.num_vars;
         let recovery = if last {
             None
         } else {
-            self.split_eq.prepare_linear_q_recovery()
+            self.split_eq
+                .round()
+                .and_then(|round| round.prepare_linear_q_recovery())
         };
         self.live_lane_count = self.live_lane_count.div_ceil(2);
         if last {
@@ -317,7 +322,7 @@ impl<E: Field + Ring + Unreduced + Fold> RelationRoundState<E> {
             let (norm, relation) = lane.round_terms(
                 witness,
                 Some(r),
-                self.split_eq.remaining_eq_tables(),
+                (self.split_eq.e_in_current(), self.split_eq.e_out_current()),
                 recovery,
             );
             let (message, norm_poly) = self.combine_terms(norm, relation);
