@@ -58,6 +58,10 @@ jobs:
           cargo test --release -p akita-cpu-backend --lib wide_mass::tests
           cargo test --release -p akita-cpu-backend --lib windowed_accum::tests
           cargo test --release -p akita-cpu-backend --lib poly_helpers::tests::partitioned_fold
+      - name: Check NEON projection sampling with and without Rayon
+        run: |
+          cargo test --locked --release -p akita-projection --lib
+          cargo test --locked --release -p akita-projection --features parallel --lib
       - name: Run constant-time worker and DIT tests
         run: cargo test --release -p akita-constant-time --lib
 
