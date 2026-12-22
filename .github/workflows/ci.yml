@@ -82,19 +82,7 @@ jobs:
           scripts/test-check-rust-version.sh
           scripts/check-rust-version.sh
       - name: Crate dependency hygiene
-        run: |
-          scripts/check-crate-deps.sh akita-error
-          scripts/check-crate-deps.sh akita-projection
-          scripts/check-crate-deps.sh akita-types
-          scripts/check-crate-deps.sh akita-verifier
-          scripts/check-crate-deps.sh akita-prover
-          scripts/check-crate-deps.sh akita-cpu-backend
-          scripts/check-crate-deps.sh akita-config
-          scripts/check-crate-deps.sh akita-planner
-          scripts/check-crate-deps.sh akita-setup
-          scripts/check-crate-deps.sh akita-params
-          scripts/check-crate-deps.sh akita-schedules
-          scripts/check-crate-deps.sh akita-sis-estimator
+        run: scripts/check-crate-deps.sh
 
   machete:
     name: Unused dependencies

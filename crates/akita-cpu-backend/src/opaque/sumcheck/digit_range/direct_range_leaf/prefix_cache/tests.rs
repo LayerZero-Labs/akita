@@ -2,9 +2,9 @@ use super::*;
 use crate::opaque::sumcheck::digit_range::range_poly::RangePoly;
 use crate::opaque::sumcheck::prefix_lookup::test_support::*;
 use crate::opaque::LowBasisRangeCheckProver;
-use akita_algebra::eq_poly::EqPolynomial;
+use akita_algebra::eq_evals;
+use akita_prover::sumcheck::EqFactoredSumcheckInstanceProver;
 use akita_serialization::{AkitaDeserialize, AkitaSerialize};
-use akita_sumcheck::EqFactoredSumcheckInstanceProver;
 use akita_types::DigitRangeEqualityPoint;
 use jolt_field::{Field, One, Prime128Offset275, Ring, Unreduced, Zero};
 use jolt_poly::{OmittedConstantPoly, UnivariatePoly};
@@ -87,8 +87,7 @@ fn build_stage1_prefix_grid_from_m_compact<E: Field + Ring + Unreduced>(
     b: usize,
 ) -> Stage1PrefixGrid<E> {
     let class_bits = b / 4;
-    let quad_weights =
-        EqPolynomial::evals(&tau0[2..]).expect("stage-1 prefix dimensions are prevalidated");
+    let quad_weights = eq_evals(&tau0[2..]).expect("stage-1 prefix dimensions are prevalidated");
     let mut quad_class_weights = vec![E::zero(); 1usize << (4 * class_bits)];
     for (quad, digits) in w_compact.chunks(4).enumerate() {
         let class = digits
@@ -264,9 +263,9 @@ fn build_stage1_prefix_grid_from_m_compact_reference(
     ring_bits: usize,
 ) -> Stage1PrefixGrid<F> {
     let y_len = 1usize << ring_bits;
-    let eq_y_suffix = EqPolynomial::evals(&tau0[2..ring_bits])
+    let eq_y_suffix = eq_evals(&tau0[2..ring_bits])
         .expect("stage-1 reference two-round prefix dimensions are prevalidated");
-    let eq_x = EqPolynomial::evals(&tau0[ring_bits..])
+    let eq_x = eq_evals(&tau0[ring_bits..])
         .expect("stage-1 reference x-prefix dimensions are prevalidated");
     let points = stage1_full_prefix_points::<F>();
     let y_quads = y_len / 4;

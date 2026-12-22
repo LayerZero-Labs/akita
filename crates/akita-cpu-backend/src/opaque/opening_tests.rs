@@ -4,7 +4,8 @@ use akita_config::proof_optimized::fp128::OneHot;
 use akita_error::AkitaError;
 use akita_params::*;
 use akita_prover::backend::*;
-use akita_sumcheck::SumcheckKernel;
+use akita_prover::sumcheck::SumcheckKernel;
+use akita_types::SumcheckShape;
 use akita_types::*;
 use jolt_field::{
     CanonicalEncoding, Ext2, ExtField, Field, One, Prime128Offset6A23801F, Ring, Zero,
@@ -472,10 +473,10 @@ mod extension_challenges {
             1,
             0,
         );
-        let (rho, final_claim) = akita_sumcheck::prove_sumcheck::<F, E, _, _>(
+        let (rho, final_claim) = akita_prover::sumcheck::prove_sumcheck::<F, E, _, _>(
             &mut driver,
             &mut channel,
-            akita_sumcheck::SumcheckShape::new(
+            SumcheckShape::new(
                 layout.max_num_vars() - 1,
                 EXTENSION_OPENING_REDUCTION_DEGREE,
             )?,
@@ -790,12 +791,11 @@ mod extension_challenges {
                     1,
                     0,
                 );
-                let rounds = akita_sumcheck::verify_sumcheck_rounds::<F, E, _>(
+                let rounds = akita_types::sumcheck::verify_sumcheck_rounds::<F, E, _>(
                     &mut sumcheck,
                     EOR_SUMCHECK_INVOCATION,
                     input,
-                    akita_sumcheck::SumcheckShape::new(8, EXTENSION_OPENING_REDUCTION_DEGREE)
-                        .unwrap(),
+                    SumcheckShape::new(8, EXTENSION_OPENING_REDUCTION_DEGREE).unwrap(),
                 )
                 .unwrap();
                 let claim = rounds.output_claim;
@@ -811,8 +811,8 @@ mod extension_challenges {
                         let extra = rho[vars..]
                             .iter()
                             .fold(E::one(), |p, r| p * (E::one() - *r));
-                        akita_sumcheck::multilinear_eval(witness, &rho[..vars]).unwrap()
-                            * akita_sumcheck::multilinear_eval(factor, &rho[..vars]).unwrap()
+                        akita_algebra::poly::multilinear_eval(witness, &rho[..vars]).unwrap()
+                            * akita_algebra::poly::multilinear_eval(factor, &rho[..vars]).unwrap()
                             * extra
                     })
                     .collect::<Vec<_>>();

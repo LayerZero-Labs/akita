@@ -1,8 +1,9 @@
 //! Prover-side extension-opening-reduction sumcheck instance.
 //!
-//! Generic sumcheck proof containers and transcript drivers live in
-//! `akita-sumcheck`. This module owns the Akita-specific EOR prover state over
-//! witness and factor tables.
+//! This module maintains the prover's witness and factor tables.
+//! `akita-prover` drives the sumcheck rounds and uses `jolt-poly` to evaluate
+//! them. `akita-types` defines the proof containers and adapts transcript
+//! replay to the shapes and verifier traversal in `jolt-sumcheck`.
 
 use crate::arithmetic::extension_opening_reduction::{
     num_rounds_from_table_len, reduction_table_len, validate_reduction_tables,
@@ -11,7 +12,7 @@ use akita_algebra::poly::fold_evals_in_place;
 
 use akita_error::AkitaError;
 use akita_params::EXTENSION_OPENING_REDUCTION_DEGREE;
-use akita_sumcheck::SumcheckInstanceProver;
+use akita_prover::sumcheck::SumcheckInstanceProver;
 use jolt_field::{Field, Zero};
 use jolt_field::{Fold, Unreduced};
 #[cfg(feature = "parallel")]

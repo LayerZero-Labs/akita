@@ -335,7 +335,7 @@ fn prepared_relation_accepts_exact_deferred_setup_claim() {
         .unwrap();
     let coefficient_point =
         &point[..relation_address_geometry.relation_coefficient_variable_count()];
-    let common_alpha = akita_sumcheck::multilinear_eval(
+    let common_alpha = akita_algebra::poly::multilinear_eval(
         &scalar_powers(
             alpha,
             relation_address_geometry.relation_coefficient_block_len(),
@@ -398,7 +398,7 @@ fn reduced_relation_dispatch_is_complete_and_rejects_deferred_or_mismatched_stat
         .unwrap();
     assert_eq!(got, expected);
 
-    let common_alpha = akita_sumcheck::multilinear_eval(
+    let common_alpha = akita_algebra::poly::multilinear_eval(
         &scalar_powers(alpha, geometry.relation_coefficient_block_len()),
         coefficient_point,
     )
@@ -571,7 +571,7 @@ fn external_setup_queries_match_direct_mixed_role_relations() {
             .collect::<Vec<_>>();
         assert_eq!(
             query.evaluate_weight(&polynomial, &z).unwrap(),
-            akita_sumcheck::multilinear_eval(&dense, &z).unwrap(),
+            akita_algebra::poly::multilinear_eval(&dense, &z).unwrap(),
             "{mode:?}"
         );
         struct Advice(MixedF);

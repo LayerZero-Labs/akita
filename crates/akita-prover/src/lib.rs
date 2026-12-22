@@ -51,4 +51,5 @@ pub use protocol::{
 pub use setup::{PreparedSetupPrefix, SetupPrefixProverRegistry};
 
 mod setup_batch;
+pub mod sumcheck;
 pub use setup_batch::prove_setup_batch;
