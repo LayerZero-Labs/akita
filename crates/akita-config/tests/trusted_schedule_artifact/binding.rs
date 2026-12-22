@@ -62,6 +62,7 @@ fn trusted_artifact_round_trip_preserves_rows_and_selection() {
     let checked_in =
         checked_in_catalog::<fp128::Dense>(akita_params::ChunkedWitnessCfg::default_non_chunked());
     let artifact = checked_in.to_artifact_bytes().expect("encode artifact");
+    assert_eq!(artifact, checked_in_artifact_bytes::<fp128::Dense>());
     let loaded = TrustedScheduleCatalog::<fp128::Dense>::from_artifact_bytes(
         &artifact,
         akita_params::ChunkedWitnessCfg::default_non_chunked(),

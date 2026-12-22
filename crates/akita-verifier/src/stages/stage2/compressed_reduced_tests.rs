@@ -1,5 +1,5 @@
 use super::*;
-use akita_algebra::eq_poly::EqPolynomial;
+use akita_algebra::eq_evals_prefix;
 use akita_algebra::offset_eq::eq_eval_at_index;
 use akita_algebra::poly::multilinear_eval;
 use akita_algebra::ring::scalar_powers;
@@ -11,10 +11,12 @@ use akita_params::{
     RelationRowFamily, RelationWitnessGeometry, RingRelationMode, SisModulusProfileId,
     WitnessLayout,
 };
+use akita_types::check_stage2_oracle;
 use akita_types::{
     build_reduced_compression_relation_weights, AkitaSetupDescriptor, NegativeBinarySupport,
 };
 use jolt_field::{Ext2, ExtField, One, Prime64Offset59, Zero};
+use jolt_transcript::{ClaimMismatch, ClearDomain};
 
 type F = Prime64Offset59;
 type E = Ext2<F>;
@@ -157,7 +159,7 @@ fn literal_reduced_compression_table(
             .unwrap();
     let relation_layout = relation_geometry.rhs_layout();
     let families = relation_layout.row_families().unwrap();
-    let row_weights = EqPolynomial::evals_prefix(tau1, families.len()).unwrap();
+    let row_weights = eq_evals_prefix(tau1, families.len()).unwrap();
     let mut dense = vec![E::zero(); physical_field_len];
 
     for relation_group_index in 0..relation_layout.groups.len() {
@@ -447,17 +449,15 @@ fn compressed_reduced_stage2_matches_literal_full_equation_and_rejects_mutations
         support: &support,
         binary_batching,
     };
+    let weights = compression_oracle_weights(&compression, &setup, &stage1_point, &point).unwrap();
     assert_eq!(
-        evaluate_compression_oracle(
-            &compression,
-            &setup,
-            &stage1_point,
-            &point,
-            witness_evaluation,
-        )
-        .unwrap(),
-        expected
+        weights,
+        Stage2OracleWeights {
+            binary: binary_batching * binary_weight,
+            linear: relation_weight,
+        }
     );
+    check_stage2_oracle(&mut ClearDomain, &weights, witness_evaluation, expected).unwrap();
 
     let wrong_successor = literal_reduced_compression_table(
         &params,
@@ -510,16 +510,14 @@ fn compressed_reduced_stage2_matches_literal_full_equation_and_rejects_mutations
 
     let digit_index = layout.compression_layers()[0].f_spans()[0].1.range().start;
     let tampered_witness_evaluation = witness_evaluation + eq_eval_at_index(&point, digit_index);
-    assert_ne!(
-        evaluate_compression_oracle(
-            &compression,
-            &setup,
-            &stage1_point,
-            &point,
+    assert_eq!(
+        check_stage2_oracle(
+            &mut ClearDomain,
+            &weights,
             tampered_witness_evaluation,
-        )
-        .unwrap(),
-        expected
+            expected
+        ),
+        Err(ClaimMismatch)
     );
 
     let mut wrong_mode = params.clone();
@@ -536,14 +534,11 @@ fn compressed_reduced_stage2_matches_literal_full_equation_and_rejects_mutations
     )
     .is_err());
     assert_eq!(
-        evaluate_compression_oracle(
-            &Stage2CompressionOracle::Raw,
-            &setup,
-            &stage1_point,
-            &point,
-            witness_evaluation,
-        )
-        .unwrap(),
-        E::zero()
+        compression_oracle_weights(&Stage2CompressionOracle::Raw, &setup, &stage1_point, &point)
+            .unwrap(),
+        Stage2OracleWeights {
+            binary: E::zero(),
+            linear: E::zero(),
+        }
     );
 }

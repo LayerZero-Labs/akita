@@ -1,7 +1,7 @@
 use super::structured::evaluate_structured_group;
 use super::test_oracle_weights::{setup_z_col_weights, RoleLaneSpec, RoleLaneWeighting};
 use super::*;
-use akita_algebra::eq_poly::EqPolynomial;
+use akita_algebra::eq_evals;
 use akita_algebra::offset_eq::eq_eval_at_index;
 use akita_algebra::ring::scalar_powers;
 use akita_challenges::{Challenges, SparseChallenge, SparseChallengeConfig};
@@ -692,7 +692,7 @@ fn structured_weight_fixture_with_slices(
         depth_commit,
         depth_fold,
         log_basis,
-        EqPolynomial::evals(&tau1).unwrap(),
+        eq_evals(&tau1).unwrap(),
     );
     retarget_test_role_dims(&mut inputs.level_params, role_dims);
     inputs
@@ -725,7 +725,7 @@ fn structured_weight_fixture_with_slices(
         .level_params
         .relation_matrix_row_count(inputs.opening_batch.num_groups())
         .unwrap();
-    let mut eq_tau1 = EqPolynomial::evals(&tau1).unwrap();
+    let mut eq_tau1 = eq_evals(&tau1).unwrap();
     eq_tau1.resize(relation_rows, F::zero());
     inputs.eq_tau1 = eq_tau1.into();
     let fold_gadget = gadget_row_scalars::<F>(depth_fold, log_basis);
@@ -835,7 +835,7 @@ fn heterogeneous_setup_fixture() -> HeterogeneousSetupFixture {
         1,
         quotient_depth,
         4,
-        EqPolynomial::evals(&tau1).unwrap(),
+        eq_evals(&tau1).unwrap(),
     );
     retarget_test_role_dims(
         &mut inputs.level_params,

@@ -1,6 +1,6 @@
 #![allow(missing_docs)]
 
-use akita_algebra::eq_poly::EqPolynomial;
+use akita_algebra::eq_evals;
 use akita_algebra::offset_eq::eq_eval_at_index;
 use akita_params::{
     gadget_row_scalars, r_decomp_levels, CommitmentRingDims, CommittedGroupParams,
@@ -148,7 +148,7 @@ fn make_case_with_shape(
     let tau1 = (0..tau1_len)
         .map(|idx| test_scalar(31 + idx as u128))
         .collect::<Vec<_>>();
-    let eq_tau1: std::sync::Arc<[F]> = EqPolynomial::evals(&tau1).unwrap().into();
+    let eq_tau1: std::sync::Arc<[F]> = eq_evals(&tau1).unwrap().into();
     let opening_source_len = layout.live_coeff_len();
     let groups = opening_batch
         .root_group_order()
