@@ -241,3 +241,38 @@ fn tape_reads_all_three_record_types_in_draw_order() {
     );
     crate::finish_checked_hints().unwrap();
 }
+
+#[test]
+fn checked_ternary_skips_rejected_rank_words_and_rejects_pool_run_out() {
+    let f = family(128, 31, 0);
+    let stream = f.stream(1024).unwrap();
+    let mut source = message(&f, 1024);
+    // Zero rank words at candidates 0, 7 and 500 so the Lemire map rejects them.
+    let candidate_bits = stream.candidate_bits();
+    let weight = 31usize;
+    let rank_bits = candidate_bits - weight;
+    for index in [0usize, 7, 500] {
+        let start = index * candidate_bits + weight;
+        for bit in start..start + rank_bits {
+            source.0[bit / 8] &= !(1 << (bit % 8));
+        }
+    }
+    let expected = source.draw_fold_challenges(&f, 1024, 1).unwrap().unwrap();
+    let tape = expected
+        .as_slice()
+        .iter()
+        .map(pack)
+        .flat_map(|words| words.into_iter().flat_map(u64::to_le_bytes))
+        .collect::<Vec<_>>();
+    crate::install_checked_hints(&tape, tape.len()).unwrap();
+    let actual = source.draw_fold_challenges(&f, 1024, 1).unwrap().unwrap();
+    crate::finish_checked_hints().unwrap();
+    assert_eq!(actual.as_slice(), expected.as_slice());
+
+    // Every rank word is zero, so every candidate is rejected and the pool runs out.
+    let empty = vec![0u8; stream.message_len()];
+    assert!(stream.decode(&empty).unwrap().is_none());
+    crate::install_checked_hints(&tape, tape.len()).unwrap();
+    assert!(stream.decode_ternary_hints(&empty).is_err());
+    crate::abort_checked_hints().unwrap();
+}
