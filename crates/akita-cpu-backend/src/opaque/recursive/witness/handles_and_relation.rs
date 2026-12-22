@@ -1,16 +1,19 @@
+use crate::opaque::opening_data::OpeningData;
+use crate::opaque::SubringCoefficientPackingPartials;
 use crate::sources::packed_digits::PackedSignedDigits;
 use akita_error::AkitaError;
+use akita_types::RingVec;
 use jolt_field::{CanonicalEncoding, Field};
 use std::sync::Arc;
 
 enum OpaquePreparedGroupOpeningKind<F: Field, E: Field> {
     EvaluationTrace {
         point: akita_types::PreparedOpeningPoint<F, E>,
-        folded_by_claim: Vec<akita_types::RingVec<F>>,
+        folded_by_claim: OpeningData<Vec<RingVec<F>>>,
     },
     CoefficientPacking {
         tables: akita_types::SubringCoefficientPackingTables<E>,
-        partials_by_claim: Vec<crate::opaque::SubringCoefficientPackingPartials<F>>,
+        partials_by_claim: Vec<SubringCoefficientPackingPartials<F>>,
     },
 }
 
@@ -20,7 +23,7 @@ enum OpaquePreparedGroupOpeningKind<F: Field, E: Field> {
 pub struct CpuPreparedOpeningHandle<F: Field + CanonicalEncoding, E: Field> {
     binding: crate::opaque::OperationBinding,
     kind: OpaquePreparedGroupOpeningKind<F, E>,
-    scalar_openings: Vec<E>,
+    scalar_openings: OpeningData<Vec<E>>,
     source: crate::opaque::openings::PreparedOpeningSource<F, E>,
     #[cfg(feature = "response-model-diagnostics")]
     source_l2_sq: Option<u128>,
@@ -60,16 +63,17 @@ where
         binding: crate::opaque::OperationBinding,
         source: crate::opaque::openings::PreparedOpeningSource<F, E>,
         point: akita_types::PreparedOpeningPoint<F, E>,
-        folded_by_claim: Vec<akita_types::RingVec<F>>,
+        folded_by_claim: Vec<RingVec<F>>,
         scalar_openings: Vec<E>,
     ) -> Self {
+        let secret = source.is_secret(&binding);
         Self {
             binding,
             kind: OpaquePreparedGroupOpeningKind::EvaluationTrace {
                 point,
-                folded_by_claim,
+                folded_by_claim: OpeningData::evaluation_rows(folded_by_claim, secret),
             },
-            scalar_openings,
+            scalar_openings: OpeningData::coordinates(scalar_openings, secret),
             source,
             #[cfg(feature = "response-model-diagnostics")]
             source_l2_sq: None,
@@ -80,16 +84,20 @@ where
         binding: crate::opaque::OperationBinding,
         source: crate::opaque::openings::PreparedOpeningSource<F, E>,
         tables: akita_types::SubringCoefficientPackingTables<E>,
-        partials_by_claim: Vec<crate::opaque::SubringCoefficientPackingPartials<F>>,
+        partials_by_claim: Vec<SubringCoefficientPackingPartials<F>>,
         scalar_openings: Vec<E>,
     ) -> Self {
+        let secret = source.is_secret(&binding)
+            || partials_by_claim
+                .iter()
+                .any(SubringCoefficientPackingPartials::is_secret);
         Self {
             binding,
             kind: OpaquePreparedGroupOpeningKind::CoefficientPacking {
                 tables,
                 partials_by_claim,
             },
-            scalar_openings,
+            scalar_openings: OpeningData::coordinates(scalar_openings, secret),
             source,
             #[cfg(feature = "response-model-diagnostics")]
             source_l2_sq: None,
@@ -102,15 +110,19 @@ where
         match self.kind {
             OpaquePreparedGroupOpeningKind::EvaluationTrace {
                 folded_by_claim, ..
-            } => Ok(folded_by_claim),
+            } => Ok(folded_by_claim.into_rows()),
             OpaquePreparedGroupOpeningKind::CoefficientPacking { .. } => Err(AkitaError::Internal(
                 "terminal-native opening unexpectedly uses coefficient packing".into(),
             )),
         }
     }
 
+    pub(in crate::opaque) fn is_secret(&self) -> bool {
+        self.scalar_openings.is_secret()
+    }
+
     pub(crate) fn scalar_openings(&self) -> &[E] {
-        &self.scalar_openings
+        self.scalar_openings.as_slice()
     }
 
     pub(crate) fn operation_binding(&self) -> crate::opaque::OperationBinding {
@@ -224,6 +236,14 @@ pub struct CpuWitnessHandle {
 pub(crate) type OpaqueRecursiveWitness = CpuWitnessHandle;
 
 impl CpuWitnessHandle {
+    pub(in crate::opaque) fn is_secret(&self) -> bool {
+        self.logical.packed_digits().is_secret()
+            || self
+                .committed
+                .as_ref()
+                .is_some_and(|flat| flat.packed_digits().is_secret())
+    }
+
     pub(crate) fn snapshot(&self) -> Self {
         Self {
             phase: self.phase,
@@ -237,6 +257,9 @@ impl CpuWitnessHandle {
 
     #[cfg(feature = "response-model-diagnostics")]
     pub(crate) fn source_l2_sq<F: Field>(&self) -> Option<u128> {
+        if self.is_secret() {
+            return None;
+        }
         crate::opaque::RootPolyMeta::<F>::exact_integer_coeff_l2_sq(
             self.committed.as_ref().unwrap_or(&self.logical),
         )

@@ -1,8 +1,9 @@
 use super::assembly::GroupFoldedOpening;
-use super::compression_emission::{emit_packed_negative_binary, quotient_digits};
+use super::compression_emission::{emit_packed_negative_binary, write_quotient};
 use super::compression_witness::{CompressionSourceId, CompressionWitnessMaterialization};
 use super::relation_quotient::{compute_multi_group_relation_quotient, RelationQuotientOutput};
 use crate::kernels::linear::decompose_commit_blocks_into;
+use crate::opaque::opening_data::OpeningData;
 use crate::opaque::RecursiveWitnessFlat;
 use crate::opaque::{OperationCtx, RuntimeRingSwitchProveBackend};
 use crate::protocol::validate_chunked_witness_cfg;
@@ -21,11 +22,12 @@ use akita_types::{
     emit_witness_e_planes, emit_witness_t_planes, DigitBlocks, RingRelationInstance, RingVec,
 };
 use jolt_field::{CanonicalEncoding, Field, Ring};
+use zeroize::Zeroizing;
 
 /// Consumer-owned per-group inputs retained for recursive witness construction.
 pub(crate) struct RingRelationGroupWitness<F: Field + CanonicalEncoding> {
     fold: crate::opaque::CpuAcceptedFold<F>,
-    e_hat: DigitBlocks,
+    e_hat: OpeningData<DigitBlocks>,
     folded_opening: GroupFoldedOpening<F>,
     inner_relation: crate::opaque::OpaqueInnerRelationState<F>,
     role_dims: CommitmentRingDims,
@@ -34,8 +36,8 @@ pub(crate) struct RingRelationGroupWitness<F: Field + CanonicalEncoding> {
 impl<F: Field + CanonicalEncoding> RingRelationGroupWitness<F> {
     pub(crate) fn from_parts(
         fold: crate::opaque::CpuAcceptedFold<F>,
-        e_hat: DigitBlocks,
-        e_folded: RingVec<F>,
+        e_hat: OpeningData<DigitBlocks>,
+        e_folded: OpeningData<RingVec<F>>,
         inner_relation: crate::opaque::OpaqueInnerRelationState<F>,
         role_dims: CommitmentRingDims,
     ) -> Self {
@@ -50,7 +52,7 @@ impl<F: Field + CanonicalEncoding> RingRelationGroupWitness<F> {
 
     pub(crate) fn from_coefficient_packing_parts(
         fold: crate::opaque::CpuAcceptedFold<F>,
-        e_hat: DigitBlocks,
+        e_hat: OpeningData<DigitBlocks>,
         product: crate::arithmetic::coefficient_packing_fold::CoefficientPackingFoldProduct<F>,
         inner_relation: crate::opaque::OpaqueInnerRelationState<F>,
         role_dims: CommitmentRingDims,
@@ -111,7 +113,7 @@ pub(crate) struct RingRelationWitness<F: Field + CanonicalEncoding> {
     d_quotients: RelationDQuotientWitness<F>,
     compression: Option<CompressionWitnessMaterialization<F>>,
     /// D hiding randomness the opening payload was computed with.
-    d_randomness: Vec<i8>,
+    d_randomness: Zeroizing<Vec<i8>>,
 }
 
 impl<F: Field + CanonicalEncoding> RingRelationWitness<F> {
@@ -124,12 +126,12 @@ impl<F: Field + CanonicalEncoding> RingRelationWitness<F> {
             groups,
             d_quotients,
             compression,
-            d_randomness: Vec::new(),
+            d_randomness: Zeroizing::new(Vec::new()),
         }
     }
 
     /// Attach the D hiding randomness the opening payload was computed with.
-    pub(crate) fn with_d_randomness(mut self, d_randomness: Vec<i8>) -> Self {
+    pub(crate) fn with_d_randomness(mut self, d_randomness: Zeroizing<Vec<i8>>) -> Self {
         self.d_randomness = d_randomness;
         self
     }
@@ -138,8 +140,14 @@ impl<F: Field + CanonicalEncoding> RingRelationWitness<F> {
 pub(crate) struct CpuRecursiveWitnessBuilder(PackedSignedDigitWriter);
 
 impl CpuRecursiveWitnessBuilder {
-    fn new(len: usize, width: u8) -> Result<Self, AkitaError> {
-        Ok(Self(PackedSignedDigitWriter::new(len, width)?))
+    pub(super) fn new_with_secrecy(
+        len: usize,
+        width: u8,
+        secret: bool,
+    ) -> Result<Self, AkitaError> {
+        Ok(Self(PackedSignedDigitWriter::new_with_secrecy(
+            len, width, secret,
+        )?))
     }
 
     fn finish(self) -> Result<crate::sources::packed_digits::PackedSignedDigits, AkitaError> {
@@ -171,7 +179,7 @@ pub(crate) struct CpuRecursiveWitnessUnitPlan<'a> {
 }
 
 impl<'a> CpuRecursiveWitnessUnitPlan<'a> {
-    fn new(
+    pub(super) fn new(
         unit: &'a WitnessUnitLayout,
         num_positions_per_block: usize,
         num_digits_inner: usize,
@@ -225,12 +233,12 @@ impl<'a> CpuRecursiveWitnessUnitPlan<'a> {
 pub(crate) struct PreparedRingSwitchGroup<F: Field + CanonicalEncoding> {
     pub(crate) params: akita_params::GroupOpenPhaseParams,
     pub(crate) role_dims: CommitmentRingDims,
-    pub(crate) e_hat: DigitBlocks,
-    pub(crate) t_hat: DigitBlocks,
+    pub(crate) e_hat: OpeningData<DigitBlocks>,
+    pub(crate) t_hat: OpeningData<DigitBlocks>,
     /// Slice-major B hiding randomness of the consumed commitment.
-    pub(crate) outer_randomness: Vec<i8>,
+    pub(crate) outer_randomness: Zeroizing<Vec<i8>>,
     /// Block-major native-A rows: `[block][A row][coefficient]`.
-    pub(crate) recomposed_inner_rows: RingVec<F>,
+    pub(crate) recomposed_inner_rows: OpeningData<RingVec<F>>,
     pub(crate) folded_opening: GroupFoldedOpening<F>,
     pub(crate) fold: crate::opaque::CpuAcceptedFold<F>,
 }
@@ -547,6 +555,7 @@ where
             .num_live_blocks()
             .checked_mul(group_lp.a_rows_len())
             .ok_or_else(|| AkitaError::Internal("commitment hint row count overflow".into()))?;
+        let secret_inner_rows = inner_relation.rows_are_secret();
         let t_hat = dispatch_for_field!(
             ProtocolDispatchSlot::Role(RingRole::Inner),
             F,
@@ -578,6 +587,7 @@ where
                             &blocks,
                             group_lp.num_digits_outer(),
                             group_lp.log_basis_outer(),
+                            secret_inner_rows,
                         )
                     }
                 )
@@ -589,23 +599,27 @@ where
             .ok_or_else(|| {
                 AkitaError::Internal("commitment hint coefficient count overflow".into())
             })?;
-        let mut inner_rows = inner_rows_by_polynomial.iter();
-        let mut inner_coefficients = inner_rows
-            .next()
-            .ok_or_else(|| {
-                AkitaError::Internal(
-                    "prepared ring-switch group has no inner coefficient row".into(),
-                )
-            })?
-            .coeffs()
-            .to_vec();
-        inner_coefficients.reserve(expected_coefficients - inner_coefficients.len());
-        for rows in inner_rows {
-            inner_coefficients.extend_from_slice(rows.coeffs());
+        if inner_rows_by_polynomial.is_empty() {
+            return Err(AkitaError::Internal(
+                "prepared ring-switch group has no inner coefficient row".into(),
+            ));
         }
-        let recomposed_inner_rows =
-            RingVec::from_coeffs_with_ring_dim(inner_coefficients, group_dims.d_a())?;
-        let outer_randomness = inner_relation.outer_randomness().to_vec();
+        // Allocate once before copying the first row. Growing a partially
+        // filled vector could free a buffer containing private coefficients.
+        let mut inner_coefficients =
+            OpeningData::coordinates(Vec::with_capacity(expected_coefficients), secret_inner_rows);
+        for row in inner_rows_by_polynomial {
+            inner_coefficients.extend_from_slice(row.coeffs());
+        }
+        let recomposed_inner_rows = OpeningData::new(
+            RingVec::from_coeffs_with_ring_dim(
+                inner_coefficients.take_coordinates(),
+                group_dims.d_a(),
+            )?,
+            secret_inner_rows,
+            RingVec::zeroize_coeffs,
+        );
+        let outer_randomness = Zeroizing::new(inner_relation.outer_randomness().to_vec());
         let expected_randomness = group_lp
             .profile
             .derive_slice_geometry()?
@@ -645,6 +659,14 @@ where
     }
     let witness_layout = instance.segment_layout(lp, None)?;
 
+    let secret = binding.scope_lease().is_zk_schedule()
+        || !witness_layout.randomness().outer_spans().is_empty()
+        || !witness_layout.randomness().opening().is_empty()
+        || !d_randomness.is_empty()
+        || owned.iter().any(|group| {
+            group.t_hat.is_secret() || group.e_hat.is_secret() || !group.outer_randomness.is_empty()
+        });
+
     // Relation quotient `r`: each group owns a native consistency/A/B
     // block, while the level owns the shared D tail. One trailing witness
     // segment carries all quotient rows in canonical relation order.
@@ -663,6 +685,7 @@ where
             &d_quotients,
             instance.rhs(),
             compression.as_ref(),
+            secret,
         )?),
         (
             akita_params::RingRelationMode::ReducedEvaluation,
@@ -687,7 +710,11 @@ where
     })?;
     let mut out = {
         let _span = tracing::info_span!("ring_switch_allocate_output").entered();
-        CpuRecursiveWitnessBuilder::new(witness_layout.live_coeff_len(), packed_width)?
+        CpuRecursiveWitnessBuilder::new_with_secrecy(
+            witness_layout.live_coeff_len(),
+            packed_width,
+            secret,
+        )?
     };
     for unit in witness_layout.units() {
         let group_index = unit.group_index();
@@ -734,7 +761,9 @@ where
     #[cfg(test)]
     let out = super::alignment_gap_tests::fill_alignment_gaps(out, &witness_layout)?;
     #[cfg(feature = "response-model-diagnostics")]
-    trace_witness_source_moments(&out, &witness_layout, lp);
+    if !secret {
+        trace_witness_source_moments(&out, &witness_layout, lp);
+    }
     crate::opaque::CpuWitnessHandle::from_cpu(
         RecursiveWitnessFlat::from_witness_layout(out, &witness_layout, known_balanced_log_basis)?,
         commitment_ring_dimension,
@@ -769,7 +798,6 @@ pub(crate) fn balanced_decompose_centered_i32_i8_into<const D: usize>(
     }
 }
 
-/// Decompose centered Z fold responses into `(position, commit_digit, fold_digit)` planes.
 fn emit_witness_tail<F: Field + CanonicalEncoding>(
     out: &mut PackedSignedDigitWriter,
     layout: &WitnessLayout,
@@ -828,16 +856,14 @@ fn emit_witness_tail<F: Field + CanonicalEncoding>(
                     )
                 })?;
                 let geometry = row_layout.geometry();
-                if geometry != row.geometry() {
+                if geometry != row.geometry {
                     return Err(AkitaError::Internal(format!(
                         "quotient tail row geometry mismatch: expected {}, actual {}",
                         geometry.physical_coefficient_width(),
-                        row.coeffs().len(),
+                        row.coefficients.len(),
                     )));
                 }
-                let range = row_layout.range();
-                let digits = quotient_digits(row.coeffs(), row_layout, &decompose_params)?;
-                out.write_at(range.start, &digits)?;
+                write_quotient(out, &row.coefficients, row_layout, &decompose_params)?;
             }
             WitnessTailEvent::Compression { source, map_index } => {
                 emit_compression_witness_event(

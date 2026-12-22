@@ -68,7 +68,8 @@ pub use layout::{
     SubringCoefficientPackingGeometry, TailSegmentGroupLayout, TailSegmentLayout,
     TerminalResponseShape, EXTENSION_OPENING_REDUCTION_DEGREE, MAX_FOLD_LEVELS,
     MIN_A_ROLE_FOLD_CHALLENGE_RING_D, SETUP_PREFIX_CONTENT_TAG, SETUP_SUMCHECK_DEGREE,
-    SUPPORTED_CHALLENGE_RING_DIMS, SUPPORTED_COMMITMENT_RING_DIMS, TERMINAL_BLOCK_DIGEST_BYTES,
+    STAGE2_SUMCHECK_DEGREE, SUPPORTED_CHALLENGE_RING_DIMS, SUPPORTED_COMMITMENT_RING_DIMS,
+    TERMINAL_BLOCK_DIGEST_BYTES,
 };
 pub use proof_size::{nonterminal_level_layout, NonterminalLevelLayout};
 pub use ring_relation_mode::{RelationCandidateTopology, RingRelationMode, RingRelationPhase};
@@ -87,10 +88,12 @@ pub use signed_digit::{
     MIN_SIGNED_DIGIT_LOG_BASIS,
 };
 pub use sis::{
-    InnerCommitMatrixParams, InnerCommitSecurityRoute, OpenCommitMatrixParams,
-    OuterCommitMatrixParams, PhysicalL2NormProofShape, ScalarCutoff, SisL2TableDigest,
-    SisL2TableKey, SisMatrixRole, SisModulusProfileId, SisRoleCell, SisSecurityPolicyId,
-    SisTableDigest, SisTableKey, DEFAULT_SIS_SECURITY_POLICY,
+    sigma_binding_min_rank_for_digits, sigma_binding_radius, InnerCommitMatrixParams,
+    InnerCommitSecurityRoute, OpenCommitMatrixParams, OuterCommitMatrixParams,
+    PhysicalL2NormProofShape, ScalarCutoff, SisL2TableDigest, SisL2TableKey, SisMatrixRole,
+    SisModulusProfileId, SisRoleCell, SisSecurityPolicyId, SisTableDigest, SisTableKey,
+    DEFAULT_SIS_SECURITY_POLICY, SIGMA_BINDING_TABLE_DIGEST_D7, SIGMA_BINDING_TABLE_DIGEST_D8,
+    SIGMA_CHALLENGE_L1_NORM, SIGMA_RESPONSE_LOG_BASIS,
 };
 pub use tail_golomb_rice_low_bits::{rice_low_bits_for_cap, wire_rice_low_bits};
 pub use transcript_grinding::{
@@ -114,6 +117,7 @@ pub use witness::{
     WitnessLayout, WitnessQuotientRowLayout, WitnessRandomnessLayout, WitnessTailShape,
     WitnessUnitLayout, MAX_WITNESS_CHUNKS,
 };
+pub use zk::*;
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_fixtures;

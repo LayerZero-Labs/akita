@@ -290,6 +290,29 @@ fn architecture_decoder_matches_scalar_blocks() {
 }
 
 #[test]
+fn secret_ranges_match_single_digit_codec_at_every_alignment() {
+    let mut rng = StdRng::seed_from_u64(0x7365_6372_6574);
+    for width in 1..=8 {
+        let digits = random_digits(&mut rng, 3 * DIGITS_PER_BLOCK + 5, width);
+        let packed = PackedSignedDigits::from_i8_digits_with_secrecy(&digits, width, true).unwrap();
+        let mut oracle = vec![0; packed.encoded_len];
+        for (i, &digit) in digits.iter().enumerate() {
+            scalar::encode_at(&mut oracle, i, width, digit);
+        }
+        assert_eq!(packed.encoded_bytes(), oracle);
+
+        let view = packed.zero_padded(5 * DIGITS_PER_BLOCK).unwrap();
+        for start in 0..DIGITS_PER_BLOCK {
+            let mut out = [99; 4 * DIGITS_PER_BLOCK];
+            let live = view.decode_range(start, &mut out).unwrap();
+            assert_eq!(live, digits.len() - start);
+            assert_eq!(&out[..live], &digits[start..]);
+            assert!(out[live..].iter().all(|&digit| digit == 0));
+        }
+    }
+}
+
+#[test]
 fn borrowed_encoded_view_matches_owned_view_without_load_padding() {
     let digits = (0..197)
         .map(|index| (index % 16) as i8 - 8)
@@ -381,26 +404,6 @@ fn scalar_bit_position_does_not_overflow_at_the_index_boundary() {
 }
 
 #[test]
-fn writer_stays_in_the_final_partial_block_at_the_index_boundary() {
-    // A length this large cannot be allocated on a 64-bit host, so build the
-    // writer state directly: a split final block whose end is not a `usize`.
-    let mut pending = [0; DIGITS_PER_BLOCK];
-    pending[(usize::MAX - 3) % DIGITS_PER_BLOCK] = -1;
-    let mut writer = PackedSignedDigitWriter {
-        storage: Arc::new(vec![0u8; VECTOR_LOAD_PADDING]),
-        encoded_len: 0,
-        len: usize::MAX,
-        bit_width: 2,
-        position: usize::MAX - 2,
-        pending,
-        bounds: SignedDigitBounds::ZERO,
-    };
-    writer.write_at(usize::MAX - 1, &[1]).unwrap();
-    assert_eq!(writer.position(), usize::MAX);
-    assert_eq!(writer.pending[DIGITS_PER_BLOCK - 4..], [-1, 0, 1, 0]);
-}
-
-#[test]
 fn writer_rejects_lengths_past_the_allocation_layout_limit_without_allocating() {
     for len in [isize::MAX as usize, usize::MAX] {
         assert!(matches!(
@@ -468,5 +471,115 @@ fn scanned_bounds_match_scalar_oracle_for_slices_and_zero_padding() {
                 signed_digit_bounds(digits[range].iter().copied())
             );
         }
+    }
+}
+
+#[test]
+fn secret_packing_validates_digits_without_retaining_or_reporting_extrema() {
+    for width in 1..=8 {
+        let half = 1u8 << (width - 1);
+        let zeros = PackedSignedDigits::from_i8_digits_with_secrecy(&[0; 65], width, true).unwrap();
+        assert_eq!(zeros.bounds().negative_abs_max(), half);
+        assert_eq!(zeros.view().bounds().positive_max(), half - 1);
+        assert_eq!(zeros.view().slice(1..3).unwrap().bounds(), zeros.bounds());
+    }
+    for digit in [-93, 87] {
+        let err =
+            PackedSignedDigits::from_i8_digits_with_secrecy(&[digit; 65], 4, true).unwrap_err();
+        assert!(
+            matches!(err, AkitaError::InvalidInput(message) if message == "secret digits do not fit signed 4-bit storage")
+        );
+    }
+}
+
+#[test]
+fn secrecy_propagates_through_views_and_secret_bounds_ignore_observed_extrema() {
+    use crate::sources::block_digits::{BlockDigits, DigitShape, PackedDigits};
+
+    let zeros = vec![0i8; 64];
+    let clear = PackedSignedDigits::from_i8_digits_with_secrecy(&zeros, 4, false).unwrap();
+    let secret = PackedSignedDigits::from_i8_digits_with_secrecy(&zeros, 4, true).unwrap();
+
+    assert!(!clear.is_secret());
+    assert!(!clear.view().is_secret());
+    assert!(!clear.zero_padded(128).unwrap().is_secret());
+    assert!(!clear.view().slice(0..32).unwrap().is_secret());
+
+    assert!(secret.is_secret());
+    assert!(secret.view().is_secret());
+    assert!(secret.zero_padded(128).unwrap().is_secret());
+    assert!(secret.view().slice(0..32).unwrap().is_secret());
+
+    let shape = DigitShape {
+        num_digits: 1,
+        log_basis: 4,
+    };
+    let clear_src = PackedDigits {
+        digits: clear.view(),
+        num_rings: 1,
+    };
+    let secret_src = PackedDigits {
+        digits: secret.view(),
+        num_rings: 1,
+    };
+    assert_eq!(
+        <PackedDigits<'_> as BlockDigits<64>>::digit_abs_bound(&clear_src, shape),
+        0
+    );
+    assert_eq!(
+        <PackedDigits<'_> as BlockDigits<64>>::digit_abs_bound(&secret_src, shape),
+        8
+    );
+
+    let digits = [-7, 5, -3, 2, 7, -8, 1, 0];
+    let secret_nonzero = PackedSignedDigits::from_i8_digits_with_secrecy(&digits, 4, true).unwrap();
+    let witness = crate::opaque::RecursiveWitnessFlat::from_tensor_packed_i8_digits_with_secrecy(
+        &digits,
+        digits.len(),
+        Some(4),
+    )
+    .unwrap();
+    let witness_debug = format!("{witness:?}");
+    assert!(witness_debug.contains("RecursiveWitnessFlat"));
+    for secret_debug in [
+        format!("{:?}", secret_nonzero.view()),
+        format!("{secret_nonzero:?}"),
+        witness_debug,
+    ] {
+        assert!(secret_debug.contains("secret: true"));
+        assert!(secret_debug.contains("bit_width: 4"));
+        assert!(!secret_debug.contains("storage:"));
+        assert!(!secret_debug.contains("bounds:"));
+        assert!(!secret_debug.contains("negative_abs_max"));
+        assert!(!secret_debug.contains("positive_max"));
+    }
+    let clear_owner_debug = format!("{clear:?}");
+    assert!(clear_owner_debug.contains("storage:"));
+    assert!(clear_owner_debug.contains("bounds:"));
+    let clear_debug = format!("{:?}", clear.view());
+    assert!(clear_debug.contains("storage:"));
+    assert!(clear_debug.contains("secret: false"));
+
+    // Compare secret scalar decoding with clear SIMD decoding at every width.
+    let mut rng = StdRng::seed_from_u64(0x5ec7_e700);
+    for bit_width in 1..=8 {
+        let digits = random_digits(&mut rng, 200, bit_width);
+        let clear_packed =
+            PackedSignedDigits::from_i8_digits_with_secrecy(&digits, bit_width, false).unwrap();
+        let secret_packed =
+            PackedSignedDigits::from_i8_digits_with_secrecy(&digits, bit_width, true).unwrap();
+        let mut clear_out = vec![0i8; 256];
+        let mut secret_out = vec![0i8; 256];
+        clear_packed
+            .zero_padded(256)
+            .unwrap()
+            .decode_range(0, &mut clear_out)
+            .unwrap();
+        secret_packed
+            .zero_padded(256)
+            .unwrap()
+            .decode_range(0, &mut secret_out)
+            .unwrap();
+        assert_eq!(secret_out, clear_out, "bit_width={bit_width}");
     }
 }

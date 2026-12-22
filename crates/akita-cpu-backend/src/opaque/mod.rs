@@ -11,6 +11,7 @@ mod eor_plans;
 mod fold_kernels;
 mod handles;
 pub(crate) mod lifecycle;
+pub(crate) mod opening_data;
 mod openings;
 pub(crate) mod operation_plans;
 mod owned;
@@ -695,11 +696,7 @@ where
                 )
             }
         )?;
-        let (scalar_openings, opening_handle) = opening.into_parts();
-        Ok(crate::opaque::PreparedGroupOpening::new(
-            scalar_openings,
-            opening_handle,
-        ))
+        Ok(opening)
     }
 
     fn terminal_native_witness_opening(

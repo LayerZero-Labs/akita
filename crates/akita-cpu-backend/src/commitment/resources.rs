@@ -147,12 +147,15 @@ impl CommitmentExecutionPlan {
         &self,
         selected: PolynomialType,
     ) -> Result<Option<CommitmentNttRequirement>, AkitaError> {
+        let plan = self.inner();
         let source = match selected {
             PolynomialType::Dense(_) => SignedCommitSource::Dense,
+            PolynomialType::ShortNorm(short) if short.is_secret() && plan.num_digits_inner == 1 => {
+                SignedCommitSource::SecretRecursiveSinglePlane
+            }
             PolynomialType::ShortNorm(_) => SignedCommitSource::RecursiveWitness,
             PolynomialType::OneHot(_) => return Ok(None),
         };
-        let plan = self.inner();
         let width = checked::product([plan.num_positions_per_block, plan.num_digits_inner])
             .ok_or_else(|| AkitaError::InvalidSetup("commitment A width overflow".into()))?;
         let domain = signed_commit_domain(

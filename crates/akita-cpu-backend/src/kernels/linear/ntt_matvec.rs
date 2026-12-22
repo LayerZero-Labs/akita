@@ -121,15 +121,7 @@ pub fn mat_vec_mul_ntt_digits_i8<F: Field + CanonicalEncoding, const D: usize>(
     blocks: &[&[[i8; D]]],
     log_basis: u32,
 ) -> Result<Vec<Vec<CyclotomicRing<F, D>>>, AkitaError> {
-    validate_i8_log_basis(log_basis)?;
-    for block in blocks {
-        validate_digit_rows_for_log_basis(
-            block,
-            num_cols.min(block.len()),
-            log_basis,
-            "for predecomposed digit mat-vec",
-        )?;
-    }
+    validate_digit_blocks(num_cols, blocks, log_basis)?;
     dispatch_slot!(
         F,
         slot,
@@ -139,4 +131,65 @@ pub fn mat_vec_mul_ntt_digits_i8<F: Field + CanonicalEncoding, const D: usize>(
         blocks,
         log_basis
     )
+}
+
+/// [`mat_vec_mul_ntt_digits_i8`] in time and with memory addresses
+/// independent of the digits ([`I8CommitPolicy::ConstantTime`]), validating
+/// message and hiding-mask spans against their respective alphabets without
+/// disclosing secret values or offsets and sizing CRT arithmetic for the
+/// public bound covering both spans.
+#[tracing::instrument(skip_all, name = "mat_vec_mul_ntt_digits_i8_ct")]
+pub(crate) fn mat_vec_mul_ntt_digits_i8_ct<F: Field + CanonicalEncoding, const D: usize>(
+    slot: &PreparedNttCache<D>,
+    num_rows: usize,
+    num_cols: usize,
+    blocks: &[&[[i8; D]]],
+    spec: SecretDigitSpanSpec,
+) -> Result<Vec<Vec<CyclotomicRing<F, D>>>, AkitaError> {
+    validate_secret_digit_blocks(num_cols, blocks, spec)?;
+    let effective_log_basis = spec.effective_log_basis();
+    dispatch_slot!(
+        F,
+        slot,
+        num_rows,
+        num_cols,
+        mat_vec_mul_digits_i8_ct_with_params,
+        blocks,
+        effective_log_basis
+    )
+}
+
+fn validate_digit_blocks<const D: usize>(
+    num_cols: usize,
+    blocks: &[&[[i8; D]]],
+    log_basis: u32,
+) -> Result<(), AkitaError> {
+    validate_i8_log_basis(log_basis)?;
+    for block in blocks {
+        validate_digit_rows_for_log_basis(
+            block,
+            num_cols.min(block.len()),
+            log_basis,
+            "for predecomposed digit mat-vec",
+        )?;
+    }
+    Ok(())
+}
+
+fn validate_secret_digit_blocks<const D: usize>(
+    num_cols: usize,
+    blocks: &[&[[i8; D]]],
+    spec: SecretDigitSpanSpec,
+) -> Result<(), AkitaError> {
+    validate_i8_log_basis(spec.prefix_log_basis)?;
+    validate_i8_log_basis(spec.suffix_log_basis)?;
+    for block in blocks {
+        validate_secret_digit_rows_for_spans(
+            block,
+            num_cols.min(block.len()),
+            spec,
+            "for predecomposed secret digit mat-vec",
+        )?;
+    }
+    Ok(())
 }

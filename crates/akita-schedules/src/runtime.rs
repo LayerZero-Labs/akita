@@ -220,6 +220,18 @@ pub struct PlannerPolicy {
 }
 
 impl PlannerPolicy {
+    /// The final producer must agree on the field and committed bound. The
+    /// planner chooses the actual digit basis independently of its default.
+    #[must_use]
+    pub fn matches_root_source_bounds(
+        &self,
+        source: akita_params::sis::CommittedSourceContract,
+    ) -> bool {
+        let decomposition = source.decomposition();
+        decomposition.field_bits() == self.decomposition.field_bits()
+            && decomposition.log_commit_bound == self.decomposition.log_commit_bound
+    }
+
     /// Number of physical witness chunks active at one fold level.
     pub const fn chunks_at_level(&self, fold_level: usize) -> usize {
         if self.witness_chunk.uses_multi_chunk()
@@ -710,6 +722,7 @@ pub fn materialize_candidate_schedule(
     root_accumulated_setup_prefix_len: usize,
     folds: Vec<CandidateFoldStep>,
     terminal_response: CandidateTerminalResponse,
+    zk: Option<akita_params::zk::ZkOpeningSchedule>,
 ) -> Result<PlannedFoldSchedule, AkitaError> {
     let CandidateMaterializationCost {
         proof_bytes: cached_total,
@@ -742,6 +755,7 @@ pub fn materialize_candidate_schedule(
             input_witness_len: terminal_response.input_witness_len,
             ..terminal_response.params.clone()
         },
+        zk,
     };
     crate::resolve::validate_canonical_transition_lengths(root_layout, &schedule, policy)?;
     let mut estimate = FoldScheduleEstimate {

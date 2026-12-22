@@ -17,6 +17,7 @@ pub(super) fn commit_rows_i16<F, S, const D: usize>(
     source: &S,
     block_ranges: &[Range<usize>],
     shape: DigitShape,
+    secret: bool,
 ) -> Result<Vec<Vec<CyclotomicRing<F, D>>>, AkitaError>
 where
     F: Field + CanonicalEncoding,
@@ -44,6 +45,29 @@ where
                 let rhs = source.i16_rows(rings.clone(), shape, scratch)?;
                 ntt.mat_vec_i16::<F>(shape.log_basis, n_a, rhs)
             };
+            if secret {
+                // Each completed block stays guarded if a sibling fails.
+                let mut rows =
+                    crate::guard_inner_blocks(vec![Vec::new(); block_ranges.len()], true);
+                #[cfg(feature = "parallel")]
+                rows.par_iter_mut()
+                    .zip(block_ranges.par_iter())
+                    .try_for_each_init(
+                        || None,
+                        |scratch, (out, rings)| {
+                            *out = fill(scratch, rings)?;
+                            Ok::<_, AkitaError>(())
+                        },
+                    )?;
+                #[cfg(not(feature = "parallel"))]
+                {
+                    let mut scratch = None;
+                    for (out, rings) in rows.iter_mut().zip(block_ranges) {
+                        *out = fill(&mut scratch, rings)?;
+                    }
+                }
+                return Ok(std::mem::take(&mut *rows));
+            }
             #[cfg(feature = "parallel")]
             {
                 cfg_iter!(block_ranges).map_init(|| None, fill).collect()

@@ -4,16 +4,19 @@ use crate::commitment::{
     InnerCommitOutput, InnerImage, InnerImageExportOperation, InnerImageInput,
     OuterCommitOperation, OuterCommitPlan, ResolvedCommitSource, StateOwnerCapability,
 };
-use crate::kernels::linear::decompose_commit_blocks_into;
+use crate::kernels::linear::{decompose_commit_block_rows_into, SecretDigitSpanSpec};
+use crate::opaque::opening_data::OpeningData;
 use crate::opaque::{CommitInnerPlan, DigitRowsComputeBackend};
-use akita_algebra::ring::CyclotomicRing;
+use crate::sources::block_digits::WipingRingDigits;
+use akita_algebra::ring::cyclotomic::BalancedDecomposePow2Params;
 use akita_error::{checked, AkitaError};
 use akita_params::dispatch_for_field;
-use akita_types::{DigitBlocks, RingVec};
+use akita_types::RingVec;
 use jolt_field::solinas::parallel::*;
 use jolt_field::{CanonicalEncoding, Field, Unreduced, WithCommitAccumulator};
 use std::mem::size_of;
 use std::sync::Arc;
+use zeroize::Zeroizing;
 
 fn compute_outer_commitment_from_rows<F, B, const D_A: usize, const D_B: usize>(
     backend: &B,
@@ -21,6 +24,8 @@ fn compute_outer_commitment_from_rows<F, B, const D_A: usize, const D_B: usize>(
     inner_rows: &[&RingVec<F>],
     inner_plan: &CommitInnerPlan,
     outer_plan: &OuterCommitPlan,
+    randomness: &[i8],
+    source_is_secret: bool,
 ) -> Result<RingVec<F>, AkitaError>
 where
     F: Field + CanonicalEncoding,
@@ -38,12 +43,52 @@ where
             outer_plan.geometry().num_polynomials()
         )));
     }
+    let geometry = outer_plan.geometry();
+    if inner_plan.num_live_blocks != geometry.num_live_blocks() {
+        return Err(AkitaError::Internal(
+            "inner commitment block count disagrees with frozen outer geometry".into(),
+        ));
+    }
+    let log_basis = outer_plan.log_basis_outer();
+    let secret_span = match (
+        randomness.is_empty(),
+        outer_plan.effective_randomness_log_basis()?,
+    ) {
+        (true, _) => source_is_secret.then(|| SecretDigitSpanSpec::uniform(log_basis)),
+        (false, Some(mask_log_basis)) => Some(SecretDigitSpanSpec::split(
+            geometry.message_input_width(),
+            log_basis,
+            mask_log_basis,
+        )),
+        (false, None) => {
+            return Err(AkitaError::Internal(
+                "B randomness is present without a mask alphabet".into(),
+            ));
+        }
+    };
+    let secret = secret_span.is_some();
+    let per_block = geometry.ring_elements_per_block_per_polynomial();
+    let num_digits = outer_plan.num_digits_outer();
+    if D_B == 0
+        || !D_A.is_multiple_of(D_B)
+        || per_block == 0
+        || checked::product([inner_plan.n_a, D_A / D_B, num_digits]) != Some(per_block)
+    {
+        return Err(AkitaError::Internal(
+            "outer commitment digits disagree with frozen block geometry".into(),
+        ));
+    }
     let expected_rows = inner_plan
         .num_live_blocks
         .checked_mul(inner_plan.n_a)
         .ok_or_else(|| AkitaError::Internal("inner commitment row count overflow".into()))?;
+    let plane_count = inner_plan
+        .num_live_blocks
+        .checked_mul(per_block)
+        .ok_or_else(|| AkitaError::Internal("outer commitment plane count overflow".into()))?;
+    let params = BalancedDecomposePow2Params::new(num_digits, log_basis);
     let prepared_polynomials = cfg_into_iter!(inner_rows)
-        .map(|rows| -> Result<DigitBlocks, AkitaError> {
+        .map(|rows| {
             if rows.ring_dim() != D_A || rows.count() != expected_rows {
                 return Err(AkitaError::Internal(
                     "resident inner commitment row shape is invalid".into(),
@@ -52,32 +97,60 @@ where
             let typed = rows.as_ring_slice::<D_A>().map_err(|_| {
                 AkitaError::Internal("resident inner commitment ring storage is invalid".into())
             })?;
-            let blocks = typed.chunks_exact(inner_plan.n_a).collect::<Vec<_>>();
-            if blocks.len() != inner_plan.num_live_blocks {
-                return Err(AkitaError::Internal(
-                    "resident inner commitment block geometry is invalid".into(),
-                ));
-            }
-            decompose_commit_blocks_into::<F, D_A, D_B>(
-                &blocks,
-                outer_plan.num_digits_outer(),
-                outer_plan.log_basis_outer(),
-            )
+            let mut planes = WipingRingDigits::<i8, D_B>::zeroed(0, plane_count, secret);
+            cfg_chunks_mut!(planes, per_block)
+                .zip(cfg_chunks!(typed, inner_plan.n_a))
+                .for_each(|(dst, rows)| {
+                    decompose_commit_block_rows_into(rows, dst, &params, secret);
+                });
+            Ok(planes)
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let typed_u = commit_outer_slices::<F, _, D_B>(
-        backend,
-        prepared,
-        outer_plan.n_b(),
-        prepared_polynomials.iter(),
-        // Extension seam: outer hiding randomness columns, zero width on main (akita#120). No
-        // commitment route samples B randomness, so every frozen profile it
-        // commits has a zero randomness width.
-        &[],
-        outer_plan.geometry(),
-        outer_plan.log_basis_outer(),
-    )?;
-    let u = RingVec::from_ring_elems(&typed_u);
+    let polynomial_planes = prepared_polynomials.iter().map(std::ops::Deref::deref);
+    let randomness = randomness_planes::<D_B>(randomness)?;
+    let slice_count = geometry.slice_count().get();
+    let n_b = outer_plan.n_b();
+    let row_batches = if let Some(span_spec) = secret_span {
+        let mut inputs = Vec::with_capacity(slice_count);
+        for_each_outer_slice_input::<D_B>(
+            polynomial_planes,
+            &randomness,
+            geometry,
+            secret,
+            |input| {
+                inputs.push(Zeroizing::new(input.to_vec()));
+                Ok(())
+            },
+        )?;
+        let input_refs = inputs
+            .iter()
+            .map(|input| input.as_slice())
+            .collect::<Vec<_>>();
+        backend.digit_rows_secret::<D_B>(prepared, n_b, &input_refs, span_spec)?
+    } else {
+        let mut inputs = Vec::with_capacity(slice_count);
+        for_each_outer_slice_input::<D_B>(
+            polynomial_planes,
+            &randomness,
+            geometry,
+            secret,
+            |input| {
+                inputs.push(input.to_vec());
+                Ok(())
+            },
+        )?;
+        let input_refs = inputs.iter().map(Vec::as_slice).collect::<Vec<_>>();
+        backend.digit_rows::<D_B>(prepared, n_b, &input_refs, log_basis)?
+    };
+    if row_batches.len() != slice_count || row_batches.iter().any(|rows| rows.len() != n_b) {
+        return Err(AkitaError::Internal(format!(
+            "backend returned B commitment row shape {:?}, expected {slice_count} batches of {n_b} rows",
+            row_batches.iter().map(Vec::len).collect::<Vec<_>>(),
+        )));
+    }
+    let mut stacked = Vec::with_capacity(geometry.logical_output_rows(n_b)?);
+    stacked.extend(row_batches.into_iter().flatten());
+    let u = RingVec::from_ring_elems(&stacked);
     let expected_coefficients = outer_plan.output_coefficient_len()?;
     if u.coeff_len() != expected_coefficients {
         return Err(AkitaError::Internal(format!(
@@ -88,58 +161,17 @@ where
     Ok(u)
 }
 
-/// Commit every B slice of one group, appending `randomness` (slice-major,
-/// `geometry.blinding_cols()` rings per slice) after each slice's
-/// message columns.
-fn commit_outer_slices<'a, F, B, const D_B: usize>(
-    backend: &B,
-    prepared: &B::PreparedSetup,
-    n_b: usize,
-    polynomial_digits: impl IntoIterator<Item = &'a DigitBlocks>,
-    randomness: &[[i8; D_B]],
-    geometry: &akita_params::CommitmentSliceGeometry,
-    log_basis: u32,
-) -> Result<Vec<CyclotomicRing<F, D_B>>, AkitaError>
-where
-    F: Field + CanonicalEncoding,
-    B: DigitRowsComputeBackend<F>,
-{
-    let per_block = geometry.ring_elements_per_block_per_polynomial();
-    let num_live_blocks = geometry
-        .block_ranges()
-        .last()
-        .map(|range| range.end)
-        .ok_or_else(|| AkitaError::Internal("outer commitment stage has no B slices".into()))?;
-    let polynomial_planes = polynomial_digits
-        .into_iter()
-        .map(|digits| {
-            if digits.block_count() != num_live_blocks
-                || digits.block_sizes().iter().any(|&size| size != per_block)
-            {
-                return Err(AkitaError::Internal(
-                    "outer commitment digits disagree with frozen block geometry".into(),
-                ));
-            }
-            digits.typed_planes::<D_B>()
-        })
-        .collect::<Result<Vec<_>, AkitaError>>()?;
-    let mut inputs = Vec::with_capacity(geometry.slice_count().get());
-    for_each_outer_slice_input::<D_B>(polynomial_planes, randomness, geometry, |input| {
-        inputs.push(input.to_vec());
-        Ok(())
-    })?;
-    let input_refs = inputs.iter().map(Vec::as_slice).collect::<Vec<_>>();
-    let row_batches = backend.digit_rows::<D_B>(prepared, n_b, &input_refs, log_basis)?;
-    if row_batches.len() != input_refs.len() || row_batches.iter().any(|rows| rows.len() != n_b) {
-        return Err(AkitaError::Internal(format!(
-            "backend returned B commitment row shape {:?}, expected {} batches of {n_b} rows",
-            row_batches.iter().map(Vec::len).collect::<Vec<_>>(),
-            input_refs.len(),
-        )));
+/// View flat slice-major blinding coefficients as `D`-coefficient rings.
+pub(crate) fn randomness_planes<const D: usize>(
+    randomness: &[i8],
+) -> Result<Zeroizing<Vec<[i8; D]>>, AkitaError> {
+    let (planes, remainder) = randomness.as_chunks::<D>();
+    if !remainder.is_empty() {
+        return Err(AkitaError::Internal(
+            "hiding randomness is not a whole number of rings".into(),
+        ));
     }
-    let mut stacked = Vec::with_capacity(geometry.logical_output_rows(n_b)?);
-    stacked.extend(row_batches.into_iter().flatten());
-    Ok(stacked)
+    Ok(Zeroizing::new(planes.to_vec()))
 }
 
 struct CpuInnerImageStore<F: Field> {
@@ -157,83 +189,47 @@ impl<F: Field> Clone for CpuInnerImageStore<F> {
 }
 
 impl<F: Field + 'static> CpuInnerImageStore<F> {
-    fn with_witnesses<R>(
-        &self,
-        image: &BackendStateRef<InnerImage>,
-        consume: impl FnOnce(&[RingVec<F>]) -> Result<R, AkitaError>,
-    ) -> Result<R, AkitaError> {
-        consume(self.owner.value::<Vec<RingVec<F>>>(image)?)
-    }
-
     fn export_rows(
         &self,
         plan: &CommitInnerPlan,
         image: &BackendStateRef<InnerImage>,
-    ) -> Result<Vec<RingVec<F>>, AkitaError> {
+    ) -> Result<OpeningData<Vec<RingVec<F>>>, AkitaError> {
+        let rows = self.owner.value::<OpeningData<Vec<RingVec<F>>>>(image)?;
+        crate::commitment::InnerRelationStateMaterial::validate_rows(
+            plan,
+            image.binding().source_count(),
+            rows,
+        )?;
         if image.binding().inner_plan() != plan {
             return Err(AkitaError::InvalidInput(
                 "CPU inner export plan disagrees with resident state".into(),
             ));
         }
-        let expected_coefficients =
-            checked::product([plan.num_live_blocks, plan.n_a, plan.ring_dimension])
-                .ok_or_else(|| AkitaError::Internal("CPU inner export extent overflow".into()))?;
-        self.with_witnesses(image, |witnesses| {
-            if witnesses.len() != image.binding().source_count() {
-                return Err(AkitaError::Internal(
-                    "CPU inner export source count is invalid".into(),
-                ));
-            }
-            witnesses
-                .iter()
-                .map(|witness| {
-                    if witness.ring_dim() != plan.ring_dimension
-                        || witness.coeff_len() != expected_coefficients
-                    {
-                        return Err(AkitaError::Internal(
-                            "CPU inner export row shape is invalid".into(),
-                        ));
-                    }
-                    Ok(witness.clone())
-                })
-                .collect()
-        })
+        Ok(rows.clone())
     }
 
     fn consume_rows(
         &self,
         plan: &CommitInnerPlan,
         image: BackendStateRef<InnerImage>,
-    ) -> Result<Vec<RingVec<F>>, AkitaError> {
+    ) -> Result<OpeningData<Vec<RingVec<F>>>, AkitaError> {
         if image.binding().inner_plan() != plan {
             return Err(AkitaError::InvalidInput(
                 "CPU inner export plan disagrees with resident state".into(),
             ));
         }
         let source_count = image.binding().source_count();
-        let expected_coefficients =
-            checked::product([plan.num_live_blocks, plan.n_a, plan.ring_dimension])
-                .ok_or_else(|| AkitaError::Internal("CPU inner consume extent overflow".into()))?;
-        match self.owner.try_unwrap::<Vec<RingVec<F>>>(image)? {
-            Ok(witnesses) => {
-                if witnesses.len() != source_count {
-                    return Err(AkitaError::Internal(
-                        "CPU inner consume source count is invalid".into(),
-                    ));
-                }
-                witnesses
-                    .into_iter()
-                    .map(|witness| {
-                        if witness.ring_dim() != plan.ring_dimension
-                            || witness.coeff_len() != expected_coefficients
-                        {
-                            return Err(AkitaError::Internal(
-                                "CPU inner consume row shape is invalid".into(),
-                            ));
-                        }
-                        Ok(witness)
-                    })
-                    .collect()
+        match self
+            .owner
+            .try_unwrap::<OpeningData<Vec<RingVec<F>>>>(image)?
+        {
+            Ok(rows) => {
+                crate::commitment::InnerRelationStateMaterial::validate_rows(
+                    plan,
+                    source_count,
+                    &rows,
+                )?;
+                Ok(rows)
             }
             Err(shared) => self.export_rows(plan, &shared),
         }
@@ -249,7 +245,7 @@ impl<F: Field + 'static> InnerImageExportOperation<F> for CpuInnerImageExporter<
         &self,
         plan: &CommitInnerPlan,
         image: &BackendStateRef<InnerImage>,
-    ) -> Result<Vec<RingVec<F>>, AkitaError> {
+    ) -> Result<OpeningData<Vec<RingVec<F>>>, AkitaError> {
         self.storage.export_rows(plan, image)
     }
 
@@ -257,7 +253,7 @@ impl<F: Field + 'static> InnerImageExportOperation<F> for CpuInnerImageExporter<
         &self,
         plan: &CommitInnerPlan,
         image: BackendStateRef<InnerImage>,
-    ) -> Result<Vec<RingVec<F>>, AkitaError> {
+    ) -> Result<OpeningData<Vec<RingVec<F>>>, AkitaError> {
         self.storage.consume_rows(plan, image)
     }
 }
@@ -307,6 +303,7 @@ where
         binding: &CommitmentStateBinding,
         plan: &CommitInnerPlan,
         sources: &[ResolvedCommitSource<'_, F>],
+        secret: bool,
     ) -> Result<InnerCommitOutput, AkitaError> {
         if binding.inner_plan() != plan || binding.source_count() != sources.len() {
             return Err(AkitaError::InvalidInput(
@@ -345,9 +342,12 @@ where
                 }
                 inputs.push(*external.input());
             }
-            first
-                .operation()
-                .commit_group(plan, &inputs, self.prepared)?
+            OpeningData::evaluation_rows(
+                first
+                    .operation()
+                    .commit_group(plan, &inputs, self.prepared)?,
+                secret,
+            )
         } else {
             if sources.iter().any(|source| source.external().is_some()) {
                 return Err(AkitaError::InvalidInput(
@@ -358,9 +358,12 @@ where
                 akita_params::ProtocolDispatchSlot::Role(akita_params::RingRole::Inner),
                 F,
                 plan.ring_dimension,
-                |D| self
-                    .backend
-                    .commit_resolved_inner_host::<D>(self.prepared, sources, *plan,)
+                |D| self.backend.commit_resolved_inner_host::<D>(
+                    self.prepared,
+                    sources,
+                    *plan,
+                    secret
+                )
             )?
         };
         let retained_coefficients = images.iter().try_fold(0usize, |total, image| {
@@ -386,7 +389,7 @@ where
         &self,
         plan: &CommitInnerPlan,
         image: &crate::commitment::BackendStateRef<InnerImage>,
-    ) -> Result<Vec<RingVec<F>>, AkitaError> {
+    ) -> Result<OpeningData<Vec<RingVec<F>>>, AkitaError> {
         self.storage.export_rows(plan, image)
     }
 
@@ -394,7 +397,7 @@ where
         &self,
         plan: &CommitInnerPlan,
         image: BackendStateRef<InnerImage>,
-    ) -> Result<Vec<RingVec<F>>, AkitaError> {
+    ) -> Result<OpeningData<Vec<RingVec<F>>>, AkitaError> {
         self.storage.consume_rows(plan, image)
     }
 }
@@ -425,6 +428,8 @@ impl<'a, F: Field, E> CpuOuterCommitOperation<'a, F, E> {
         inner_plan: &CommitInnerPlan,
         outer_plan: &OuterCommitPlan,
         rows: &[&RingVec<F>],
+        randomness: &[i8],
+        source_is_secret: bool,
     ) -> Result<RingVec<F>, AkitaError>
     where
         F: CanonicalEncoding,
@@ -443,6 +448,8 @@ impl<'a, F: Field, E> CpuOuterCommitOperation<'a, F, E> {
                     rows,
                     inner_plan,
                     outer_plan,
+                    randomness,
+                    source_is_secret,
                 )
             )
         )
@@ -457,6 +464,8 @@ where
         &self,
         plan: &crate::commitment::UncompressedCommitPlan,
         inner: InnerImageInput<'_, F>,
+        randomness: &[i8],
+        source_is_secret: bool,
     ) -> Result<RingVec<F>, AkitaError> {
         let inner_plan = *plan.inner();
         let outer_plan = plan.outer();
@@ -469,14 +478,22 @@ where
                         "CPU outer stage received an inner image from a different request".into(),
                     ));
                 }
-                self.inner_storage.with_witnesses(image, |witnesses| {
-                    let rows = witnesses.iter().collect::<Vec<_>>();
-                    self.commit_rows(&inner_plan, outer_plan, &rows)
-                })
+                let witnesses = self
+                    .inner_storage
+                    .owner
+                    .value::<OpeningData<Vec<RingVec<F>>>>(image)?;
+                let rows = witnesses.iter().collect::<Vec<_>>();
+                self.commit_rows(
+                    &inner_plan,
+                    outer_plan,
+                    &rows,
+                    randomness,
+                    source_is_secret || witnesses.is_secret(),
+                )
             }
             InnerImageInput::HostRows(rows) => {
                 let rows = rows.iter().collect::<Vec<_>>();
-                self.commit_rows(&inner_plan, outer_plan, &rows)
+                self.commit_rows(&inner_plan, outer_plan, &rows, randomness, source_is_secret)
             }
         }
     }
@@ -542,7 +559,7 @@ mod tests {
         .unwrap();
         let trait_object: &dyn InnerCommitOperation<F> = &operation;
         let output = trait_object
-            .commit_inner(&binding, &plan, &resolved)
+            .commit_inner(&binding, &plan, &resolved, false)
             .unwrap();
         let rows = operation.export_inner_rows(&plan, output.image()).unwrap();
 
@@ -551,7 +568,7 @@ mod tests {
         assert_eq!(rows[0].coeff_len(), 2 * 64);
         let resident_pointer = operation
             .owner()
-            .value::<Vec<RingVec<F>>>(output.image())
+            .value::<OpeningData<Vec<RingVec<F>>>>(output.image())
             .unwrap()[0]
             .coeffs()
             .as_ptr();
@@ -559,5 +576,16 @@ mod tests {
             .consume_inner_rows(&plan, output.into_image())
             .unwrap();
         assert_eq!(moved[0].coeffs().as_ptr(), resident_pointer);
+        assert!(!moved.is_secret());
+        crate::WIPED_INNER_BLOCKS.set(0);
+        let hidden = trait_object
+            .commit_inner(&binding, &plan, &resolved, true)
+            .unwrap();
+        let private = operation
+            .consume_inner_rows(&plan, hidden.into_image())
+            .unwrap();
+        assert!(private.is_secret());
+        assert_eq!(private, moved);
+        assert_eq!(crate::WIPED_INNER_BLOCKS.get(), 1);
     }
 }
