@@ -256,7 +256,7 @@ mod tests {
             &mut self,
             _site: ProtocolSiteId,
             _values: &mut [E],
-        ) -> Result<(), AkitaError> {
+        ) -> Result<akita_transcript::PadSlots, AkitaError> {
             Err(AkitaError::InvalidProof)
         }
 

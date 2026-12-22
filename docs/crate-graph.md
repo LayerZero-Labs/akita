@@ -16,11 +16,11 @@ orchestration lives in `akita-pcs`.
 | `akita-error` | Shared protocol error and reusable checked integer formulas |
 | `jolt-field` (external) | Shared field traits, prime and extension fields, packed and unreduced kernels, parallel helpers |
 | `akita-serialization` | Serialization, validation, compression traits |
-| `akita-projection` | Validates projection plans and reproduces blocks of public coefficients from a seed |
+| `akita-projection` | Validates projection plans, reproduces blocks of public coefficients from a seed, and evaluates forward projections and their transposes |
 | `akita-algebra` | Modules, NTTs, cyclotomic rings, polynomials |
 | `akita-transcript` | Fiat-Shamir transcript and descriptor preamble |
 | `akita-challenges` | Challenge sampling helpers |
-| `akita-sumcheck` | Sumcheck proofs, drivers, folding, batching |
+| `jolt-sumcheck` (external) | Shared single-instance sumcheck verifier traversal and shapes (`visit_single_rounds`, `SingleReduction`, `SumcheckShape`) |
 | `akita-params` | Parameter geometry, sizing, SIS tables, schedules, compression plans, witness layout, dispatch, and grinding plans |
 | `akita-types` | Proof, setup, and claim wire values, shared protocol math, and native transcript replay |
 | `akita-sis-estimator` | Offline scalar SIS attack-cost estimation and artifact certification |
@@ -44,7 +44,7 @@ graph TD
   Algebra["akita-algebra"]
   Transcript["akita-transcript"]
   Challenges["akita-challenges"]
-  Sumcheck["akita-sumcheck"]
+  Sumcheck["jolt-sumcheck (external)"]
   Params["akita-params"]
   Types["akita-types"]
   SisEstimator["akita-sis-estimator"]
@@ -61,20 +61,18 @@ graph TD
   Algebra --> Field
   Algebra --> Ser
   Projection --> Error
+  Projection --> Algebra
+  Projection --> Field
   Transcript --> Error
   Transcript --> Field
   Challenges --> Error
   Challenges --> Field
   Challenges --> Transcript
-  Sumcheck --> Error
-  Sumcheck --> Algebra
-  Sumcheck --> Field
-  Sumcheck --> Ser
-  Sumcheck --> Transcript
   Params --> Error
   Params --> Algebra
   Params --> Challenges
   Params --> Field
+  Params --> Projection
   Params --> Ser
   Params --> Sumcheck
   Params --> Transcript
@@ -110,7 +108,6 @@ graph TD
   Verifier --> Config
   Verifier --> Field
   Verifier --> Ser
-  Verifier --> Sumcheck
   Verifier --> Transcript
   Verifier --> Types
   Prover --> Params
@@ -120,7 +117,6 @@ graph TD
   Prover --> Config
   Prover --> Field
   Prover --> Ser
-  Prover --> Sumcheck
   Prover --> Transcript
   Prover --> Types
   Cpu --> Prover
@@ -131,7 +127,6 @@ graph TD
   Cpu --> Config
   Cpu --> Field
   Cpu --> Ser
-  Cpu --> Sumcheck
   Cpu --> Transcript
   Cpu --> Types
   Setup --> Params
@@ -152,7 +147,6 @@ graph TD
   Pcs --> Cpu
   Pcs --> Ser
   Pcs --> Setup
-  Pcs --> Sumcheck
   Pcs --> Transcript
   Pcs --> Types
   Pcs --> Verifier

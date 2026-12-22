@@ -2,8 +2,8 @@
 
 use super::compression_witness::{CompressionSourceId, CompressionWitnessMaterialization};
 use super::finalize::PreparedRingSwitchGroup;
-use crate::commitment::{for_each_outer_slice_input, randomness_planes};
-use crate::opaque::RelationQuotientRow;
+use crate::commitment::for_each_outer_slice_input;
+use crate::opaque::opening_data::OpeningData;
 use crate::opaque::RingSwitchRelationView;
 use crate::opaque::{
     OperationCtx, RingSwitchProveBackend, RingSwitchRelationKernel, RingSwitchRelationPlan,
@@ -161,6 +161,41 @@ fn add_sparse_ring_products_high_half<F: Field + Ring, const D: usize>(
     }
 }
 
+/// The final witness can inherit secrecy even without fresh randomness.
+/// Apply its policy when copying each row, before later slots can fail.
+#[derive(Clone, Debug)]
+pub(super) struct WitnessQuotientRow<F: Field> {
+    pub(super) geometry: RelationRowGeometry,
+    pub(super) coefficients: OpeningData<Vec<F>>,
+}
+
+impl<F: Field> WitnessQuotientRow<F> {
+    fn new(
+        geometry: RelationRowGeometry,
+        coefficients: &[F],
+        secret: bool,
+    ) -> Result<Self, AkitaError> {
+        let expected = geometry.physical_coefficient_width();
+        if coefficients.len() != expected {
+            return Err(AkitaError::InvalidSize {
+                expected,
+                actual: coefficients.len(),
+            });
+        }
+        Ok(Self {
+            geometry,
+            coefficients: OpeningData::coordinates(coefficients.to_vec(), secret),
+        })
+    }
+
+    fn from_ring<const D: usize>(
+        ring: &CyclotomicRing<F, D>,
+        secret: bool,
+    ) -> Result<Self, AkitaError> {
+        Self::new(RelationRowGeometry::native(D)?, ring.coefficients(), secret)
+    }
+}
+
 /// Relation quotient `r` returned by [`compute_multi_group_relation_quotient`].
 ///
 /// Each row retains the native dimension of its relation family. This is the
@@ -168,11 +203,11 @@ fn add_sparse_ring_products_high_half<F: Field + Ring, const D: usize>(
 /// the flat recursive witness.
 #[derive(Clone)]
 pub(crate) struct RelationQuotientOutput<F: Field> {
-    rows: Vec<RelationQuotientRow<F>>,
+    rows: Vec<WitnessQuotientRow<F>>,
 }
 
 impl<F: Field> RelationQuotientOutput<F> {
-    fn from_slots(slots: Vec<Option<RelationQuotientRow<F>>>) -> Result<Self, AkitaError> {
+    fn from_slots(slots: Vec<Option<WitnessQuotientRow<F>>>) -> Result<Self, AkitaError> {
         let mut rows = Vec::with_capacity(slots.len());
         for (index, row) in slots.into_iter().enumerate() {
             rows.push(row.ok_or_else(|| {
@@ -182,23 +217,7 @@ impl<F: Field> RelationQuotientOutput<F> {
         Ok(Self { rows })
     }
 
-    fn row_from_ring<const D: usize>(
-        ring: CyclotomicRing<F, D>,
-    ) -> Result<RelationQuotientRow<F>, AkitaError> {
-        RelationQuotientRow::new(
-            RelationRowGeometry::native(D)?,
-            ring.coefficients().to_vec(),
-        )
-    }
-
-    fn from_physical_coordinates(
-        geometry: RelationRowGeometry,
-        coeffs: Vec<F>,
-    ) -> Result<RelationQuotientRow<F>, AkitaError> {
-        RelationQuotientRow::new(geometry, coeffs)
-    }
-
-    pub(crate) fn rows(&self) -> &[RelationQuotientRow<F>] {
+    pub(super) fn rows(&self) -> &[WitnessQuotientRow<F>] {
         &self.rows
     }
 }
@@ -239,7 +258,8 @@ fn compute_group_a_relation_quotients<F, O, const D: usize>(
     opening_ctx: &OperationCtx<'_, F, O>,
     group: &PreparedRingSwitchGroup<F>,
     group_opening: &RingRelationGroupOpening<F>,
-) -> Result<(RelationQuotientRow<F>, Vec<RelationQuotientRow<F>>), AkitaError>
+    secret: bool,
+) -> Result<(WitnessQuotientRow<F>, Vec<WitnessQuotientRow<F>>), AkitaError>
 where
     F: Field + CanonicalEncoding + akita_serialization::AkitaSerialize + Ring,
     O: RingSwitchProveBackend<F, D>
@@ -342,7 +362,7 @@ where
             ) {
                 *destination -= source;
             }
-            RelationQuotientOutput::row_from_ring(CyclotomicRing::from_coefficients(coefficients))?
+            WitnessQuotientRow::new(RelationRowGeometry::native(D)?, &coefficients, secret)?
         }
         Some(product) => {
             if z_consistency.is_some() {
@@ -352,12 +372,13 @@ where
                 ));
             }
             let geometry = product.geometry();
-            RelationQuotientOutput::from_physical_coordinates(
+            WitnessQuotientRow::new(
                 RelationRowGeometry::new(
                     geometry.challenge_subring_dimension(),
                     geometry.extension_degree(),
                 )?,
-                product.quotient_high_half_base_field_coordinates().to_vec(),
+                product.quotient_high_half_base_field_coordinates(),
+                secret,
             )?
         }
     };
@@ -371,11 +392,13 @@ where
         let mut coefficients = *products.get(product_index).ok_or_else(|| {
             AkitaError::Internal("A-relation accumulation product is missing".into())
         })?;
-        for (destination, &source) in coefficients.iter_mut().zip(a_q.coefficients()) {
+        for (destination, &source) in coefficients.iter_mut().zip(a_q.coeffs()) {
             *destination -= source;
         }
-        a_rows.push(RelationQuotientOutput::row_from_ring(
-            CyclotomicRing::<F, D>::from_coefficients(coefficients),
+        a_rows.push(WitnessQuotientRow::new(
+            RelationRowGeometry::native(D)?,
+            &coefficients,
+            secret,
         )?);
     }
     Ok((consistency_quotient, a_rows))
@@ -394,6 +417,7 @@ pub(crate) fn compute_multi_group_relation_quotient<F, O, B>(
     d_quotients: &RingVec<F>,
     y: &RingVec<F>,
     compression: Option<&CompressionWitnessMaterialization<F>>,
+    secret: bool,
 ) -> Result<RelationQuotientOutput<F>, AkitaError>
 where
     F: Field + CanonicalEncoding + akita_serialization::AkitaSerialize + Ring,
@@ -465,7 +489,7 @@ where
             "compressed relation ordinary RHS prefix is not zero".into(),
         ));
     }
-    let mut result: Vec<Option<RelationQuotientRow<F>>> = vec![None; num_rows];
+    let mut result: Vec<Option<WitnessQuotientRow<F>>> = vec![None; num_rows];
     let order = opening_batch.root_group_order()?;
     if order.len() != rhs_layout.groups.len() {
         return Err(AkitaError::Internal(
@@ -638,7 +662,12 @@ where
             F,
             group_dims.d_a(),
             |D_A| {
-                compute_group_a_relation_quotients::<F, O, D_A>(opening_ctx, group, group_opening)
+                compute_group_a_relation_quotients::<F, O, D_A>(
+                    opening_ctx,
+                    group,
+                    group_opening,
+                    secret,
+                )
             }
         )?;
         if result
@@ -726,10 +755,24 @@ where
                         )
                     })?;
                 let mut b_cyclic = Vec::with_capacity(n_b);
+                use crate::kernels::linear::SecretDigitSpanSpec;
+                let b_secret = if slice_geometry.blinding_cols() != 0 {
+                    Some(SecretDigitSpanSpec::split(
+                        slice_geometry.message_input_width(),
+                        log_basis_outer,
+                        log_basis_open,
+                    ))
+                } else {
+                    group
+                        .t_hat
+                        .is_secret()
+                        .then(|| SecretDigitSpanSpec::uniform(log_basis_outer))
+                };
                 for_each_outer_slice_input::<D_B>(
                     t_hat_planes.chunks(planes_per_claim),
-                    &randomness_planes::<D_B>(&group.outer_randomness)?,
+                    &crate::arithmetic::randomness_planes::<D_B>(&group.outer_randomness)?,
                     &slice_geometry,
+                    b_secret.is_some(),
                     |slice_input| {
                         let b_rows = RingSwitchRelationKernel::relation_rows(
                             backend,
@@ -744,6 +787,8 @@ where
                                 n_a: 0,
                                 log_basis_open,
                                 log_basis_outer,
+                                d_secret: false,
+                                b_secret,
                             },
                         )?;
                         if b_rows.b_cyclic.len() != physical_n_b
@@ -766,8 +811,8 @@ where
                 }
                 for (commit_idx, row_idx) in b_range.clone().enumerate() {
                     let reduced = ring_from_flat_y::<F, D_B>(&recomposed_b, commit_idx * D_B)?;
-                    result[row_idx] = Some(RelationQuotientOutput::row_from_ring(
-                        quotient_from_cyclic_and_reduced(
+                    result[row_idx] = Some(WitnessQuotientRow::from_ring(
+                        &quotient_from_cyclic_and_reduced(
                             b_cyclic.get(commit_idx).ok_or_else(|| {
                                 AkitaError::Internal(
                                     "B-relation cyclic row for the commitment is missing".into(),
@@ -775,6 +820,7 @@ where
                             })?,
                             &reduced,
                         ),
+                        secret,
                     )?);
                 }
                 Ok::<(), AkitaError>(())
@@ -809,7 +855,7 @@ where
                     let row_idx = d_start.checked_add(d_idx).ok_or_else(|| {
                         AkitaError::Internal("relation quotient D output row index overflow".into())
                     })?;
-                    result[row_idx] = Some(RelationQuotientOutput::row_from_ring(*quotient)?);
+                    result[row_idx] = Some(WitnessQuotientRow::from_ring(quotient, secret)?);
                 }
                 Ok::<(), AkitaError>(())
             }
@@ -849,9 +895,10 @@ where
                 quotient.coeff_len(),
             )));
         }
-        result[row_index] = Some(RelationQuotientRow::new(
+        result[row_index] = Some(WitnessQuotientRow::new(
             geometry,
-            quotient.coeffs().to_vec(),
+            quotient.coeffs(),
+            secret,
         )?);
         let rhs_end = y_offset
             .checked_add(ring_dim)

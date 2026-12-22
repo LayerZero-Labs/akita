@@ -25,41 +25,50 @@ pub(super) fn base_tile_width<W: PrimeWidth, const K: usize, const D: usize>(
 /// parallelism and reconstructed once. Otherwise columns are partitioned into
 /// `chunk_width` chunks, each reconstructed independently and summed in the
 /// native field. `accumulate` adds the products for column range
-/// `[start, end)` into the per-block CRT accumulators; it is the only
-/// kernel-specific piece.
+/// `[start, end)` into the per-block CRT accumulators, and `finalize`
+/// reconstructs one accumulator to a ring.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn drive_block_chunked_matvec<F, W, const K: usize, const D: usize, Scratch, Init, Acc>(
+pub(super) fn drive_block_chunked_matvec<
+    F,
+    W,
+    const K: usize,
+    const D: usize,
+    Scratch,
+    Init,
+    Acc,
+    Fin,
+>(
     num_live_blocks: usize,
     n_a: usize,
     inner_width: usize,
     safe_width: usize,
     tile_width: usize,
     chunk_width: usize,
+    wipe_accs: bool,
     params: &CrtNttParamSet<W, K, D>,
     scratch: Init,
     accumulate: Acc,
+    finalize: Fin,
 ) -> Result<Vec<Vec<CyclotomicRing<F, D>>>, AkitaError>
 where
     F: Field + CanonicalEncoding,
     W: PrimeWidth,
     Scratch: Send,
     Init: Fn() -> Scratch + Sync,
-    Acc: Fn(
-            &mut [Vec<CyclotomicCrtNtt<W, K, D>>],
-            &mut Scratch,
-            usize,
-            usize,
-        ) -> Result<(), AkitaError>
+    Acc: Fn(&mut [WipingNttVec<W, K, D>], &mut Scratch, usize, usize) -> Result<(), AkitaError>
         + Sync,
+    Fin: Fn(&CyclotomicCrtNtt<W, K, D>, &CrtNttParamSet<W, K, D>) -> CyclotomicRing<F, D> + Sync,
 {
+    let new_accs = || {
+        (0..num_live_blocks)
+            .map(|_| WipingNttVec::<W, K, D>::zeroed(n_a, wipe_accs))
+            .collect::<Vec<_>>()
+    };
     if inner_width <= safe_width {
         let num_tiles = inner_width.div_ceil(tile_width);
         let (final_accs, _) = cfg_try_fold_reduce!(
             0..num_tiles,
-            || (
-                vec![vec![CyclotomicCrtNtt::<W, K, D>::zero(); n_a]; num_live_blocks],
-                scratch()
-            ),
+            || (new_accs(), scratch()),
             |(mut accs, mut scratch), tile_idx| {
                 let tile_start = tile_idx * tile_width;
                 let tile_end = (tile_start + tile_width).min(inner_width);
@@ -75,48 +84,64 @@ where
                 Ok((a, scratch))
             }
         )?;
+        if wipe_accs {
+            let mut rows = crate::guard_inner_blocks(vec![Vec::new(); num_live_blocks], true);
+            cfg_iter_mut!(&mut *rows)
+                .zip(cfg_into_iter!(final_accs))
+                .for_each(|(out, accs)| {
+                    out.reserve_exact(n_a);
+                    for acc in accs.iter() {
+                        out.push(finalize(acc, params));
+                    }
+                });
+            return Ok(std::mem::take(&mut *rows));
+        }
         return Ok(cfg_into_iter!(final_accs)
-            .map(|row_accs| {
-                row_accs
-                    .into_iter()
-                    .map(|acc| acc.to_ring(params))
-                    .collect()
-            })
+            .map(|row_accs| row_accs.iter().map(|acc| finalize(acc, params)).collect())
             .collect());
     }
 
     let num_chunks = inner_width.div_ceil(chunk_width);
-    let (out, _, _) = cfg_try_fold_reduce!(
+    let (mut out, _, _) = cfg_try_fold_reduce!(
         0..num_chunks,
         || (
-            vec![vec![CyclotomicRing::<F, D>::zero(); n_a]; num_live_blocks],
-            vec![vec![CyclotomicCrtNtt::<W, K, D>::zero(); n_a]; num_live_blocks],
+            crate::guard_inner_blocks(
+                vec![vec![CyclotomicRing::<F, D>::zero(); n_a]; num_live_blocks],
+                wipe_accs
+            ),
+            new_accs(),
             scratch()
         ),
         |(mut out, mut accs, mut scratch), chunk_idx| {
             let tile_start = chunk_idx * chunk_width;
             let tile_end = (tile_start + chunk_width).min(inner_width);
             for block in &mut accs {
-                block.fill(CyclotomicCrtNtt::zero());
+                if wipe_accs {
+                    for acc in block.iter_mut() {
+                        acc.wipe();
+                    }
+                } else {
+                    block.fill(CyclotomicCrtNtt::zero());
+                }
             }
             accumulate(&mut accs, &mut scratch, tile_start, tile_end)?;
             for (out_block, acc_block) in out.iter_mut().zip(&accs) {
-                for (dst, acc) in out_block.iter_mut().zip(acc_block) {
-                    *dst += acc.to_ring(params);
+                for (dst, acc) in out_block.iter_mut().zip(acc_block.iter()) {
+                    *dst += finalize(acc, params);
                 }
             }
             Ok::<_, AkitaError>((out, accs, scratch))
         },
         |(mut a, accs, scratch), (b, _, _)| {
-            for (a_block, b_block) in a.iter_mut().zip(b) {
-                for (dst, src) in a_block.iter_mut().zip(b_block) {
+            for (a_block, b_block) in a.iter_mut().zip(b.iter()) {
+                for (dst, &src) in a_block.iter_mut().zip(b_block) {
                     *dst += src;
                 }
             }
             Ok((a, accs, scratch))
         }
     )?;
-    Ok(out)
+    Ok(std::mem::take(&mut *out))
 }
 
 /// Shared one-shot/chunked driver for single-vector CRT matvecs producing
@@ -133,6 +158,7 @@ pub(super) fn drive_single_chunked_matvec<F, W, const K: usize, const D: usize, 
     safe_width: usize,
     tile_width: usize,
     chunk_width: usize,
+    wipe_accs: bool,
     params: &CrtNttParamSet<W, K, D>,
     accumulate: Acc,
     finalize: Fin,
@@ -145,16 +171,16 @@ where
 {
     if inner_width <= safe_width {
         let num_tiles = inner_width.div_ceil(tile_width);
-        let final_accs: Vec<CyclotomicCrtNtt<W, K, D>> = cfg_fold_reduce!(
+        let final_accs: WipingNttVec<W, K, D> = cfg_fold_reduce!(
             0..num_tiles,
-            || vec![CyclotomicCrtNtt::<W, K, D>::zero(); n_a],
-            |mut accs: Vec<CyclotomicCrtNtt<W, K, D>>, tile_idx| {
+            || WipingNttVec::<W, K, D>::zeroed(n_a, wipe_accs),
+            |mut accs: WipingNttVec<W, K, D>, tile_idx| {
                 let tile_start = tile_idx * tile_width;
                 let tile_end = (tile_start + tile_width).min(inner_width);
                 accumulate(&mut accs, tile_start, tile_end);
                 accs
             },
-            |mut a: Vec<CyclotomicCrtNtt<W, K, D>>, b| {
+            |mut a: WipingNttVec<W, K, D>, b| {
                 for row in 0..n_a {
                     add_ntt_into(&mut a[row], &b[row], params);
                 }
@@ -172,9 +198,9 @@ where
         |mut out: Vec<CyclotomicRing<F, D>>, chunk_idx| {
             let tile_start = chunk_idx * chunk_width;
             let tile_end = (tile_start + chunk_width).min(inner_width);
-            let mut accs = vec![CyclotomicCrtNtt::<W, K, D>::zero(); n_a];
+            let mut accs = WipingNttVec::<W, K, D>::zeroed(n_a, wipe_accs);
             accumulate(&mut accs, tile_start, tile_end);
-            for (dst, acc) in out.iter_mut().zip(&accs) {
+            for (dst, acc) in out.iter_mut().zip(accs.iter()) {
                 *dst += finalize(acc, params);
             }
             out

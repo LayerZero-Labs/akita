@@ -13,6 +13,7 @@ pub(crate) fn smallest_witness_root_candidates(
     dimensions: CommitmentRingDims,
     open_basis: u32,
     main: &PreparedRootFinalGroup,
+    masking: crate::schedule_params::LevelMasking,
 ) -> Result<Vec<(CommittedGroupParams, usize)>, AkitaError> {
     if main.candidates_by_split.iter().all(Vec::is_empty) {
         return Ok(Vec::new());
@@ -37,6 +38,7 @@ pub(crate) fn smallest_witness_root_candidates(
                 opening,
                 dimensions.d_d(),
                 open_basis,
+                masking,
             )? {
                 let width = group.d_segment_width(policy.claim_ext_degree, dimensions.d_d())?;
                 admitted.push((group, width));

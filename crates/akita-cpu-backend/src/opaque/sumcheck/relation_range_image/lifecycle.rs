@@ -174,7 +174,7 @@ impl<E: Field + Ring + Unreduced> RelationRangeImageProver<E> {
         }
 
         let input_claim = batching_coeff * range_image_evaluation + relation_linear_claim;
-        let split_eq = GruenSplitEq::with_initial_scalar(stage1_point, batching_coeff)?;
+        let split_eq = gruen_split_eq(stage1_point, Some(batching_coeff))?;
         let mut phase = match relation_weights {
             RelationWeightOracle::QuotientFactored(weights) => {
                 let engine = CompactQuotientPrefix::new(
@@ -269,10 +269,17 @@ impl<E: Field + Ring + Unreduced> RelationRangeImageProver<E> {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn expected_final_claim(&self) -> Result<E, AkitaError> {
-        let phase = &self.phase;
         let witness = self.final_w_eval()?;
-        let virtual_claim = self.state.split_eq.current_scalar() * witness * (witness + E::one());
+        let weights = self.final_oracle_weights()?;
+        Ok(witness * (weights.binary * (witness + E::one()) + weights.linear))
+    }
+
+    pub(crate) fn final_oracle_weights(
+        &self,
+    ) -> Result<akita_types::Stage2OracleWeights<E>, AkitaError> {
+        let phase = &self.phase;
         let relation_weight = match phase {
             Phase::CompactPrefix { weights, .. }
             | Phase::Coefficient {
@@ -301,8 +308,13 @@ impl<E: Field + Ring + Unreduced> RelationRangeImageProver<E> {
             .state
             .additional_relation_terms
             .as_ref()
-            .map_or(Ok(E::zero()), |terms| terms.final_claim(witness))?;
-        Ok(virtual_claim + witness * relation_weight + additional)
+            .map(|terms| terms.final_weights())
+            .transpose()?;
+        Ok(akita_types::Stage2OracleWeights {
+            binary: self.state.split_eq.current_scalar()
+                + additional.map_or(E::zero(), |w| w.binary),
+            linear: relation_weight + additional.map_or(E::zero(), |w| w.linear),
+        })
     }
 
     pub(super) fn additional_round_message(&self) -> Option<RoundMessage<E>> {
@@ -336,7 +348,9 @@ impl<E: Field + Ring + Unreduced> RelationRoundState<E> {
                 let (folded, norm) = engine.materialize(
                     witness.view(),
                     &self.split_eq,
-                    self.split_eq.prepare_linear_q_recovery(),
+                    self.split_eq
+                        .round()
+                        .and_then(|round| round.prepare_linear_q_recovery()),
                 );
                 let mut relation =
                     engine.relation_message(weights.common_alpha_factor(), &self.linear_terms);
@@ -427,11 +441,15 @@ impl<E: Field + Ring + Unreduced> RelationRoundState<E> {
         virt_terms: NormRoundTerms<'_, E>,
     ) -> UnivariatePoly<E> {
         match virt_terms {
-            NormRoundTerms::Full(virt_q_coeffs) => {
-                self.split_eq.gruen_mul(&coeffs_to_poly(virt_q_coeffs))
-            }
+            NormRoundTerms::Full(virt_q_coeffs) => self
+                .split_eq
+                .round()
+                .expect("active stage-2 round")
+                .gruen_mul(coeffs_to_poly(virt_q_coeffs).coefficients()),
             NormRoundTerms::SkipLinear([constant, quadratic], recovery) => {
-                recovery.gruen_poly_deg_3(constant, quadratic, self.prev_norm_claim)
+                let mut poly = recovery.gruen_poly_deg_3(constant, quadratic, self.prev_norm_claim);
+                poly.trim_trailing_zeros();
+                poly
             }
         }
     }

@@ -236,6 +236,102 @@ pub(super) fn mat_vec_mul_digits_i8_block_parallel_chunked<
     }
 }
 
+/// Constant-time block-parallel counterpart of
+/// [`mat_vec_mul_digits_i8_block_parallel_chunked`]: no digit-indexed LUT,
+/// no zero-plane skipping, wiping transform and accumulator scratch on both
+/// normal and unwind exits, and constant-time CRT reconstruction.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn mat_vec_mul_digits_i8_block_parallel_chunked_ct<
+    F: Field + CanonicalEncoding,
+    S: I8Rows<D>,
+    W: PrimeWidth,
+    const K: usize,
+    const D: usize,
+>(
+    ntt_mat: &[&[CyclotomicCrtNtt<W, K, D>]],
+    source: &S,
+    blocks: &[Range<usize>],
+    shape: DigitShape,
+    inner_width: usize,
+    chunk_width: usize,
+    params: &CrtNttParamSet<W, K, D>,
+) -> Result<Vec<Vec<CyclotomicRing<F, D>>>, AkitaError> {
+    let n_a = ntt_mat.len();
+    let batch = params.pointwise_dot_batch_size();
+    let decode_rings = batch.max(shape.num_digits).div_ceil(shape.num_digits);
+    let scratch_len = decode_rings * shape.num_digits;
+    let init = || {
+        (
+            source.i8_scratch(shape, decode_rings),
+            WipingNttVec::<W, K, D>::zeroed(scratch_len, true),
+            WipingNttVec::<W, K, D>::zeroed(n_a, true),
+        )
+    };
+    let apply = |(digits, transformed, accs): &mut (
+        S::I8Scratch,
+        WipingNttVec<W, K, D>,
+        WipingNttVec<W, K, D>,
+    ),
+                 (block_index, out): (usize, &mut Vec<CyclotomicRing<F, D>>)| {
+        let block = &blocks[block_index];
+        let live_width = (block.len() * shape.num_digits).min(inner_width);
+        out.resize(n_a, CyclotomicRing::zero());
+        for start in (0..live_width).step_by(chunk_width) {
+            let end = (start + chunk_width).min(live_width);
+            for acc in accs.iter_mut() {
+                acc.wipe();
+            }
+            let mut column = start;
+            while column < end {
+                let ring_start = column / shape.num_digits;
+                let ring_end = (ring_start + decode_rings).min(end.div_ceil(shape.num_digits));
+                let batch_end = (ring_end * shape.num_digits).min(end);
+                let offset = column % shape.num_digits;
+                let rows = source.i8_rows(
+                    block_index,
+                    block.start,
+                    ring_start..ring_end,
+                    shape,
+                    digits,
+                )?;
+                let n = batch_end - column;
+                let slice = &rows[offset..offset + n];
+                for (slot, digit) in transformed[..n].iter_mut().zip(slice) {
+                    slot.assign_i8_with_params(digit, params);
+                }
+                for (row_idx, mat_row) in ntt_mat.iter().enumerate() {
+                    for sub in (0..n).step_by(batch) {
+                        let len = batch.min(n - sub);
+                        accs[row_idx].add_assign_pointwise_dot(
+                            &mat_row[column + sub..column + sub + len],
+                            &transformed[sub..sub + len],
+                            params,
+                        );
+                    }
+                }
+                column = batch_end;
+            }
+            for (dst, acc) in out.iter_mut().zip(accs.iter()) {
+                *dst += acc.to_ring_ct(params);
+            }
+        }
+        Ok::<_, AkitaError>(())
+    };
+    let mut rows = crate::guard_inner_blocks(vec![Vec::new(); blocks.len()], true);
+    #[cfg(feature = "parallel")]
+    rows.par_iter_mut()
+        .enumerate()
+        .try_for_each_init(init, apply)?;
+    #[cfg(not(feature = "parallel"))]
+    {
+        let mut scratch = init();
+        for block in rows.iter_mut().enumerate() {
+            apply(&mut scratch, block)?;
+        }
+    }
+    Ok(std::mem::take(&mut *rows))
+}
+
 pub(super) fn mat_vec_mul_blocks_i8_single_row_with_params<
     F: Field + CanonicalEncoding,
     S: I8Rows<D>,

@@ -17,6 +17,7 @@ mod embedded_transcript;
 mod fold_linf;
 #[cfg(all(feature = "transcript-keccak", not(feature = "keccak256-digests")))]
 mod golden_proof_digests;
+mod masked_prefix;
 mod primality;
 mod proof_stream_smoke;
 mod protocol_soundness;

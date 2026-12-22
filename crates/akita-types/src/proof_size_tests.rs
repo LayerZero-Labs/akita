@@ -7,10 +7,10 @@ mod tests {
     use akita_params::proof_size::*;
     use akita_params::{CommittedGroupParams, DigitRangePlan};
 
+    use crate::sumcheck::{EqFactoredSumcheckProof, SumcheckProof};
     use akita_challenges::SparseChallengeConfig;
     use akita_error::AkitaError;
     use akita_serialization::{AkitaSerialize, Compress};
-    use akita_sumcheck::{EqFactoredSumcheckProof, SumcheckProof};
     use jolt_field::{
         CanonicalEncoding, Ext2, ExtField, Field, FpExt4, Prime128Offset6A23801F, Prime32Offset99,
         Prime64Offset59, Zero,
@@ -177,7 +177,7 @@ mod tests {
         SetupSumcheckProof {
             claim: F::zero(),
             setup_prefix_eval: F::zero(),
-            sumcheck: akita_sumcheck::SumcheckProof {
+            sumcheck: SumcheckProof {
                 round_polys: (0..rounds)
                     .map(|_| CompressedPoly::new(vec![F::zero(); SETUP_SUMCHECK_DEGREE]))
                     .collect(),
