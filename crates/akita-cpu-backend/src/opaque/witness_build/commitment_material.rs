@@ -75,12 +75,35 @@ impl<F: Field> CpuCommitmentMaterialHandle<F> {
         self.commitment_id
     }
 
+    pub(crate) fn validate_committed_witness(
+        &self,
+        binding: &crate::opaque::OperationBinding,
+    ) -> Result<(), AkitaError> {
+        self.binding.validate_computation(binding)?;
+        if self.commitment_id != Some(binding.operation_id()) {
+            return Err(AkitaError::InvalidInput(
+                "witness and commitment material are mispaired".into(),
+            ));
+        }
+        Ok(())
+    }
+
     pub(crate) fn binding(&self) -> crate::opaque::OperationBinding {
         self.binding.clone()
     }
 
     pub(crate) fn bind(&mut self, binding: crate::opaque::OperationBinding) {
         self.binding = binding;
+    }
+
+    /// The inner rows `t = A·G⁻¹(w)`, one per committed source.
+    pub(crate) fn inner_rows(&self) -> &[RingVec<F>] {
+        self.inner.rows()
+    }
+
+    /// Slice-major `B` hiding randomness the commitment used.
+    pub(crate) fn outer_randomness(&self) -> &[i8] {
+        self.inner.outer_randomness()
     }
 }
 
@@ -134,6 +157,17 @@ where
         source_count: usize,
     ) -> Result<Self, AkitaError> {
         inner.validate_relation_material(plan.inner(), source_count)?;
+        let expected_b_randomness = plan
+            .uncompressed()
+            .map(|uncompressed| uncompressed.outer().randomness_coefficient_len())
+            .transpose()?
+            .unwrap_or(0);
+        if inner.outer_randomness().len() != expected_b_randomness {
+            return Err(AkitaError::InvalidInput(format!(
+                "retained B hiding randomness length mismatch: expected {expected_b_randomness}, actual {}",
+                inner.outer_randomness().len(),
+            )));
+        }
         match (&compression, plan.compression(), plan.relation_mode()) {
             (Some(material), Some(chain), Some(mode)) => {
                 material.validate_compression_material(chain, mode)?
@@ -226,6 +260,10 @@ impl<F: Field> OpaqueInnerRelationState<F> {
 
     pub(crate) fn rows(&self) -> &[RingVec<F>] {
         self.material.rows()
+    }
+
+    pub(crate) const fn rows_are_secret(&self) -> bool {
+        self.material.rows_are_secret()
     }
 
     /// Slice-major B hiding randomness of the consumed commitment.

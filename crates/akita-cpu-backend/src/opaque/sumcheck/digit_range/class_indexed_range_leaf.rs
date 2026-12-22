@@ -14,9 +14,9 @@ use super::{
     compose_small_poly_with_affine, SmallPoly, MAX_QUARTET_TABLE_CLASS_COUNT,
     MAX_TREE_STAGE_Q_DEGREE,
 };
-use akita_algebra::split_eq::GruenSplitEq;
+use akita_algebra::{gruen_split_eq, GruenSplitEqPolynomial};
 use akita_error::AkitaError;
-use akita_sumcheck::EqFactoredSumcheckInstanceProver;
+use akita_prover::sumcheck::EqFactoredSumcheckInstanceProver;
 use jolt_field::{Field, Ring};
 use jolt_field::{Fold, Unreduced};
 use jolt_poly::OmittedConstantPoly;
@@ -143,7 +143,7 @@ pub(crate) struct ClassIndexedRangeLeafProver<E: Field> {
     range_image: RangeImageTableState<E>,
     pair_layout: ExactPrefixLayout,
     quartet_layout: ExactPrefixLayout,
-    split_eq: GruenSplitEq<E>,
+    split_eq: GruenSplitEqPolynomial<E>,
     input_claim: E,
     polynomial_coefficients: SmallPoly<E>,
     depressed_quartic: Option<DepressedQuartic<E>>,
@@ -184,7 +184,7 @@ impl<E: Field + Ring> ClassIndexedRangeLeafProver<E> {
                 source,
                 pair_coefficients,
             }),
-            split_eq: GruenSplitEq::new(equality_point)?,
+            split_eq: gruen_split_eq(equality_point, None)?,
             input_claim,
             depressed_quartic,
             polynomial_coefficients,
@@ -211,7 +211,7 @@ impl<E: Field + Ring + Fold + Unreduced> ClassIndexedRangeLeafProver<E> {
     ) -> [E; MAX_TREE_STAGE_Q_DEGREE + 1] {
         debug_assert_eq!(round, self.rounds_completed);
         let (equality_prefix_weights, equality_suffix_weights) =
-            self.split_eq.remaining_eq_tables();
+            (self.split_eq.e_in_current(), self.split_eq.e_out_current());
         match &self.range_image {
             RangeImageTableState::Compact(CompactRangeLeafState {
                 source,
@@ -277,7 +277,7 @@ impl<E: Field + Ring + Fold + Unreduced> ClassIndexedRangeLeafProver<E> {
                             std::array::from_fn(|index| quartic.scales[index] * sums[index]);
                         // The normalized claim is `q(0) + tau (q(1) - q(0))`.
                         let nonconstant_sum: E = nonconstant.iter().copied().sum();
-                        let constant = claim - self.split_eq.current_tau() * nonconstant_sum;
+                        let constant = claim - self.current_tau() * nonconstant_sum;
                         #[cfg(debug_assertions)]
                         {
                             let evaluate = |point: E| {
@@ -333,7 +333,10 @@ impl<E: Field + Ring + Fold + Unreduced> ClassIndexedRangeLeafProver<E> {
     /// Scalar-bearing equality-factor evaluations for the fused ordinary
     /// range-plus-L2 sum-check, which reconstructs the full `l(X)q(X)` term.
     pub(crate) fn current_full_eq_factor_evals(&self) -> (E, E) {
-        self.split_eq.linear_factor_evals()
+        self.split_eq
+            .round()
+            .expect("active digit-range leaf round")
+            .linear_evals()
     }
 }
 
@@ -356,7 +359,10 @@ impl<E: Field + Ring + Fold + Unreduced> EqFactoredSumcheckInstanceProver<E>
     }
 
     fn current_tau(&self) -> E {
-        self.split_eq.current_tau()
+        self.split_eq
+            .round()
+            .expect("active digit-range leaf round")
+            .coordinate()
     }
 
     fn compute_round_eq_factored(&mut self, round: usize, claim: E) -> OmittedConstantPoly<E> {
@@ -366,7 +372,10 @@ impl<E: Field + Ring + Fold + Unreduced> EqFactoredSumcheckInstanceProver<E>
 
     fn ingest_challenge(&mut self, round: usize, challenge: E) {
         debug_assert_eq!(round, self.rounds_completed);
-        self.split_eq.bind(challenge);
+        self.split_eq
+            .round_mut()
+            .expect("active digit-range leaf round")
+            .bind(challenge);
         if self.rounds_completed == 0 && self.num_rounds >= 2 {
             let deferred = match &self.range_image {
                 RangeImageTableState::Compact(CompactRangeLeafState { source, .. })
@@ -381,7 +390,7 @@ impl<E: Field + Ring + Fold + Unreduced> EqFactoredSumcheckInstanceProver<E>
                     .entered();
                     let folded_pairs = FoldedRangeImagePairTable::new(source.classes(), challenge);
                     let (equality_prefix_weights, equality_suffix_weights) =
-                        self.split_eq.remaining_eq_tables();
+                        (self.split_eq.e_in_current(), self.split_eq.e_out_current());
                     let _span = tracing::info_span!(
                         "digit_range_build_second_round_quartet_table",
                         class_count = source.class_count(),
@@ -619,9 +628,9 @@ mod tests {
             })
             .chain(std::iter::once(F::zero()))
             .collect::<Vec<_>>();
-        let mut reference_eq = GruenSplitEq::new(&equality_point).unwrap();
-        let dense_round = |dense: &[F], split_eq: &GruenSplitEq<F>| {
-            let (first, second) = split_eq.remaining_eq_tables();
+        let mut reference_eq = gruen_split_eq(&equality_point, None).unwrap();
+        let dense_round = |dense: &[F], split_eq: &GruenSplitEqPolynomial<F>| {
+            let (first, second) = (split_eq.e_in_current(), split_eq.e_out_current());
             accumulate_round(
                 first,
                 second,
@@ -633,7 +642,8 @@ mod tests {
         };
         let first_round = dense_round(&dense, &reference_eq);
         let mut claim = first_round[0]
-            + reference_eq.current_tau() * first_round[1..].iter().copied().sum::<F>();
+            + reference_eq.round().unwrap().coordinate()
+                * first_round[1..].iter().copied().sum::<F>();
         let mut prover =
             ClassIndexedRangeLeafProver::new(source, &equality_point, claim, polynomial.clone())
                 .unwrap();
@@ -650,7 +660,7 @@ mod tests {
                     value * challenge + coefficient
                 });
             prover.ingest_challenge(round, challenge);
-            reference_eq.bind(challenge);
+            reference_eq.round_mut().unwrap().bind(challenge);
             let fold_context = F::precompute(challenge);
             dense = dense
                 .chunks_exact(2)

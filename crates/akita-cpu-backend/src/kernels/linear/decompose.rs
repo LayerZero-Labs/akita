@@ -1,4 +1,5 @@
 use super::*;
+use crate::opaque::opening_data::OpeningData;
 use akita_types::DigitBlocks;
 
 /// Decompose a block of ring elements into signed byte digit planes.
@@ -59,7 +60,8 @@ pub(crate) fn decompose_commit_blocks_into<F, const D_A: usize, const D_ROLE: us
     rows: &[&[CyclotomicRing<F, D_A>]],
     num_digits_open: usize,
     log_basis: u32,
-) -> Result<DigitBlocks, AkitaError>
+    secret: bool,
+) -> Result<OpeningData<DigitBlocks>, AkitaError>
 where
     F: Field + CanonicalEncoding,
 {
@@ -88,33 +90,38 @@ where
                 })
         })
         .collect::<Result<_, _>>()?;
-    let mut out = DigitBlocks::zeroed(block_sizes, D_ROLE)?;
+    let mut out = OpeningData::new(
+        DigitBlocks::zeroed(block_sizes, D_ROLE)?,
+        secret,
+        DigitBlocks::zeroize_digits,
+    );
     let dst_blocks = out.split_typed_blocks_mut::<D_ROLE>()?;
     let params = BalancedDecomposePow2Params::new(num_digits_open, log_basis);
     #[cfg(feature = "parallel")]
     cfg_into_iter!(dst_blocks)
         .zip(cfg_iter!(rows))
         .for_each(|(dst, &block_rows)| {
-            decompose_commit_block_rows_into(block_rows, dst, &params);
+            decompose_commit_block_rows_into(block_rows, dst, &params, secret);
         });
     #[cfg(not(feature = "parallel"))]
     dst_blocks
         .into_iter()
         .zip(rows.iter())
         .for_each(|(dst, &block_rows)| {
-            decompose_commit_block_rows_into(block_rows, dst, &params);
+            decompose_commit_block_rows_into(block_rows, dst, &params, secret);
         });
     Ok(out)
 }
 
-fn decompose_commit_block_rows_into<F, const D_A: usize, const D_ROLE: usize>(
+pub(crate) fn decompose_commit_block_rows_into<F, const D_A: usize, const D_ROLE: usize>(
     block_rows: &[CyclotomicRing<F, D_A>],
     dst: &mut [[i8; D_ROLE]],
     params: &BalancedDecomposePow2Params<F>,
+    secret: bool,
 ) where
     F: Field + CanonicalEncoding,
 {
-    if block_rows.iter().all(CyclotomicRing::is_zero) {
+    if !secret && block_rows.iter().all(CyclotomicRing::is_zero) {
         debug_assert!(dst.iter().all(|plane| plane.iter().all(|&d| d == 0)));
         return;
     }
@@ -127,11 +134,20 @@ fn decompose_commit_block_rows_into<F, const D_A: usize, const D_ROLE: usize>(
         let (subcolumns, remainder) = row.coefficients().as_chunks::<D_ROLE>();
         debug_assert!(remainder.is_empty());
         for (coefficients, subcolumn_dst) in subcolumns.iter().zip(row_dst.chunks_mut(num_digits)) {
-            akita_algebra::balanced_decompose_coefficients_pow2_i8_into(
-                coefficients,
-                subcolumn_dst.as_flattened_mut(),
-                params,
-            );
+            let digits = subcolumn_dst.as_flattened_mut();
+            if secret {
+                akita_algebra::balanced_decompose_coefficients_pow2_i8_secret_into(
+                    coefficients,
+                    digits,
+                    params,
+                );
+            } else {
+                akita_algebra::balanced_decompose_coefficients_pow2_i8_into(
+                    coefficients,
+                    digits,
+                    params,
+                );
+            }
         }
     }
 }

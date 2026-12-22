@@ -318,6 +318,7 @@ impl<E: Field> PackingWeightAccessor<E>
 pub(crate) fn onehot_coefficient_packing_partials<F, E, const D: usize, I, W>(
     source: OneHotBatchView<'_, F, D, I>,
     weights: &W,
+    secret: bool,
 ) -> Result<Vec<SubringCoefficientPackingPartials<F>>, AkitaError>
 where
     F: Field + CanonicalEncoding,
@@ -327,7 +328,7 @@ where
 {
     let tables = weights.tables();
     let point = tables.point();
-    let plan = SubringCoefficientPackingPlan { tables };
+    let plan = SubringCoefficientPackingPlan { tables, secret };
     for poly in source.polys {
         plan.validate::<D>(RootPolyMeta::<F>::num_vars(*poly))?;
     }
@@ -408,7 +409,10 @@ where
                     })?;
                     let first_chunk = first_field / poly.onehot_k;
                     let end_chunk = end_field.div_ceil(poly.onehot_k).min(poly.indices.len());
-                    let mut block = vec![F::zero(); geometry.partial_base_field_width()];
+                    let mut block = crate::opaque::opening_data::OpeningData::coordinates(
+                        vec![F::zero(); geometry.partial_base_field_width()],
+                        secret,
+                    );
                     for chunk_index in first_chunk..end_chunk {
                         let Some(hot_index) =
                             poly.indices.get(chunk_index).copied().ok_or_else(|| {
@@ -453,16 +457,21 @@ where
                     Ok(block)
                 })
                 .collect::<Result<Vec<_>, AkitaError>>()?;
-            let mut coordinates = Vec::new();
+            let mut coordinates =
+                crate::opaque::opening_data::OpeningData::coordinates(Vec::new(), secret);
             coordinates.try_reserve_exact(output_len).map_err(|_| {
                 AkitaError::InvalidInput(
                     "coefficient-packing one-hot output allocation failed".into(),
                 )
             })?;
             for block in block_coordinates {
-                coordinates.extend(block);
+                coordinates.extend_from_slice(&block);
             }
-            SubringCoefficientPackingPartials::new(geometry, point.num_live_blocks(), coordinates)
+            SubringCoefficientPackingPartials::from_coordinates(
+                geometry,
+                point.num_live_blocks(),
+                coordinates,
+            )
         })
         .collect()
 }
@@ -597,9 +606,9 @@ where
             .is_some_and(|max_hot| max_hot >= fused_len);
     if should_prepare {
         let weights = crate::arithmetic::coefficient_packing::FusedPackingWeights::new(tables)?;
-        onehot_coefficient_packing_partials(source, &weights)
+        onehot_coefficient_packing_partials(source, &weights, plan.secret)
     } else {
         let weights = DirectPackingWeights { tables };
-        onehot_coefficient_packing_partials(source, &weights)
+        onehot_coefficient_packing_partials(source, &weights, plan.secret)
     }
 }

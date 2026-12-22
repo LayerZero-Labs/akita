@@ -87,6 +87,7 @@ where
                 material,
             )
         },
+        &mut fold::RawPayload,
     )
     .map_err(crate::FoldResponseError::into_clear_akita_error)?;
     Ok(output.next_state)
@@ -121,6 +122,7 @@ pub(super) fn prove_recursive_level<Cfg, B, C>(
         &B::WitnessHandle,
         &B::CommitmentMaterialHandle,
     ) -> Result<(), AkitaError>,
+    payload: &mut impl fold::SuccessorPayload<Cfg::Field>,
 ) -> Result<
     ProveLevelOutput<Cfg::Field, Cfg::ExtField, B::CommitmentMaterialHandle, B::WitnessHandle>,
     crate::FoldResponseError,
@@ -194,6 +196,7 @@ where
         prepared,
         setup_batch,
         handoff,
+        payload,
     )?)
 }
 
@@ -347,12 +350,13 @@ where
                         witness_source,
                         &opening_plan,
                     )?;
-                let (scalar_openings, opening_handle) = prepared.into_parts();
-                if scalar_openings.len() != 1 {
+                let [scalar_opening] = *prepared.scalar_openings() else {
                     return Err(AkitaError::Internal(
                         "terminal backend scalar opening count differs from one".into(),
                     ));
-                }
+                };
+                let scalar_openings = [scalar_opening];
+                let opening_handle = prepared.into_opening_handle();
                 let folded_by_claim =
                     crate::backend::OpaqueWitnessOpeningKernel::terminal_native_witness_opening(
                         consumer,
@@ -556,7 +560,10 @@ where
     )?);
     let layout = OpeningClaimsLayout::from_groups(layouts)?;
     let claims = ProverOpeningData::from_parts(
-        akita_types::OpeningClaims::from_groups(claims)?,
+        akita_types::opening_claims::ProverClaims::new(
+            akita_types::OpeningClaims::from_groups(claims)?,
+            grinding.state_mut().masks(),
+        ),
         layout,
         groups,
     )?;
@@ -580,7 +587,7 @@ where
     // The outer payload was absorbed when it was sent as the next witness.
     let prepared = prepare_fold::<F, E, B, C>(
         backend,
-        claims,
+        claims.as_borrowed(),
         materials,
         true,
         grinding,
@@ -594,6 +601,7 @@ where
             .opening_method()
             .requires_extension_opening_reduction(E::DEGREE),
     )?;
+    drop(claims);
     backend.release_witness_handle(witness_handle)?;
     Ok(prepared)
 }

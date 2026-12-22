@@ -1,7 +1,7 @@
 //! External setup batching over backend-owned factored arithmetic.
 use crate::backend::{SetupBatchBackend, SetupBatchKernel};
+use crate::sumcheck::{prove_sumcheck, SumcheckShape};
 use akita_error::AkitaError;
-use akita_sumcheck::{prove_sumcheck, SumcheckShape};
 use akita_transcript::ChallengeCodec;
 use akita_types::setup_claims::{
     transcript::{

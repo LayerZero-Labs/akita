@@ -347,9 +347,9 @@ mod masked_tests {
             &mut self,
             _site: ProtocolSiteId,
             _values: &mut [Ext],
-        ) -> Result<(), AkitaError> {
+        ) -> Result<akita_transcript::PadSlots, AkitaError> {
             self.touched = true;
-            Ok(())
+            Ok(akita_transcript::PadSlots::default())
         }
 
         fn exchange_public<T: spongefish::Encoding + spongefish::FromNarg + Copy>(

@@ -1,5 +1,5 @@
 use super::*;
-use crate::eq_poly::EqPolynomial;
+use crate::eq_evals;
 use crate::Field;
 use jolt_field::{Fp64, One, Ring, Zero};
 use rand::rngs::StdRng;
@@ -334,7 +334,7 @@ fn reference_offset_eq_tensor(x_challenges: &[F], offset: usize, scale: F, facto
         })
         .collect();
     let total: usize = dims.iter().product();
-    let eq_table = EqPolynomial::evals(x_challenges).unwrap();
+    let eq_table = eq_evals(x_challenges).unwrap();
     let mut acc = F::zero();
     for z in 0..total {
         let mut idx = z;
@@ -368,7 +368,7 @@ fn random_vec(rng: &mut StdRng, len: usize) -> Vec<F> {
 
 fn reference_pow2_peeled_blocks(x_challenges: &[F], offset: usize, blocks: &[Vec<F>]) -> F {
     let inner_len = blocks.first().map_or(1, Vec::len);
-    let eq_table = EqPolynomial::evals(x_challenges).unwrap();
+    let eq_table = eq_evals(x_challenges).unwrap();
     let mut acc = F::zero();
 
     for (q, block) in blocks.iter().enumerate() {
@@ -487,7 +487,7 @@ fn summarize_pow2_block_carries_matches_reference_ragged() {
     let outer_len = 5usize;
     let r = random_vec(&mut rng, 7);
     let offset = 0b101101usize;
-    let eq_low = EqPolynomial::evals(&r[..peeled_bits]).unwrap();
+    let eq_low = eq_evals(&r[..peeled_bits]).unwrap();
     let offset_low = offset & (inner_len - 1);
 
     let blocks: Vec<Vec<F>> = (0..outer_len)
@@ -512,7 +512,7 @@ fn summarize_pow2_block_carries_matches_reference_high_overflow() {
     let outer_len = 6usize;
     let r = random_vec(&mut rng, 5);
     let offset = 27usize;
-    let eq_low = EqPolynomial::evals(&r[..peeled_bits]).unwrap();
+    let eq_low = eq_evals(&r[..peeled_bits]).unwrap();
     let offset_low = offset & (inner_len - 1);
 
     let blocks: Vec<Vec<F>> = (0..outer_len)

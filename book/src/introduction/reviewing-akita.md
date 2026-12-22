@@ -58,7 +58,7 @@ or prover implementation.
 | external `jolt-field` and `akita-algebra` | Field, ring, transform, and polynomial arithmetic |
 | `akita-serialization` | Canonical encoding and checked decoding |
 | `akita-transcript` and `akita-challenges` | Instance binding and challenge derivation |
-| `akita-sumcheck` | Shared sumcheck proof types and drivers |
+| external `jolt-sumcheck` | Shared single-instance sumcheck drivers (wired through `akita-types` and `akita-prover`) |
 | `akita-types` | Public proof, setup, schedule, commitment, and claim shapes |
 | `akita-planner` | Offline schedule search and cost evaluation |
 | `akita-schedules` | External schedule artifact decoding, admission, and lookup |

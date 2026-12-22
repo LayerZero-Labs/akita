@@ -1,3 +1,4 @@
+use super::opening_data::OpeningData;
 use akita_challenges::{Challenges, SparseChallenge};
 use akita_error::AkitaError;
 use akita_params::SubringCoefficientPackingGeometry;
@@ -87,9 +88,41 @@ impl<F: Field> OpeningFoldPlan<'_, F> {
 pub struct SubringCoefficientPackingPlan<'a, E: Field> {
     /// Prover tables built once from the canonically split public opening point.
     pub tables: &'a SubringCoefficientPackingTables<E>,
+    /// Wipe the partial and intermediate coordinate buffers on drop.
+    pub secret: bool,
 }
 
 impl<E: Field> SubringCoefficientPackingPlan<'_, E> {
+    /// Check one claim's coordinates against this plan. Secret coordinates
+    /// are guarded before validation, so an invalid width also triggers wiping.
+    pub fn partials_from_coordinates<F: Field>(
+        &self,
+        coordinates: Vec<F>,
+    ) -> Result<SubringCoefficientPackingPartials<F>, AkitaError> {
+        let point = self.tables.point();
+        SubringCoefficientPackingPartials::from_coordinates(
+            point.geometry(),
+            point.num_live_blocks(),
+            OpeningData::coordinates(coordinates, self.secret),
+        )
+    }
+
+    /// Protect the entire batch before any fallible work on individual claims.
+    /// A custom kernel may have used the clear constructor or a clear fallback.
+    pub(super) fn protect_partials<F: Field>(
+        &self,
+        partials: &mut [SubringCoefficientPackingPartials<F>],
+    ) {
+        if self.secret {
+            for partial in partials {
+                if !partial.is_secret() {
+                    let coordinates = std::mem::take(&mut *partial.coordinates);
+                    partial.coordinates = OpeningData::coordinates(coordinates, true);
+                }
+            }
+        }
+    }
+
     /// Validate the plan at a source kernel boundary.
     pub fn validate<const D: usize>(&self, source_num_vars: usize) -> Result<(), AkitaError> {
         let point = self.tables.point();
@@ -107,15 +140,29 @@ impl<E: Field> SubringCoefficientPackingPlan<'_, E> {
 pub struct SubringCoefficientPackingPartials<F: Field> {
     geometry: SubringCoefficientPackingGeometry,
     num_live_blocks: usize,
-    coordinates: Vec<F>,
+    coordinates: OpeningData<Vec<F>>,
 }
 
 impl<F: Field> SubringCoefficientPackingPartials<F> {
-    /// Build a typed partial buffer after checking its exact physical width.
+    /// Build a clear partial buffer after checking its exact physical width.
+    /// Custom kernels should use [`SubringCoefficientPackingPlan::partials_from_coordinates`]
+    /// to honor the requested wipe policy even on validation errors.
     pub fn new(
         geometry: SubringCoefficientPackingGeometry,
         num_live_blocks: usize,
         coordinates: Vec<F>,
+    ) -> Result<Self, AkitaError> {
+        Self::from_coordinates(
+            geometry,
+            num_live_blocks,
+            OpeningData::coordinates(coordinates, false),
+        )
+    }
+
+    pub(crate) fn from_coordinates(
+        geometry: SubringCoefficientPackingGeometry,
+        num_live_blocks: usize,
+        coordinates: OpeningData<Vec<F>>,
     ) -> Result<Self, AkitaError> {
         let expected = num_live_blocks
             .checked_mul(geometry.partial_base_field_width())
@@ -148,6 +195,10 @@ impl<F: Field> SubringCoefficientPackingPartials<F> {
     /// Canonical `[block][extension coordinate][subring coefficient]` data.
     pub fn coordinates(&self) -> &[F] {
         &self.coordinates
+    }
+
+    pub(crate) fn is_secret(&self) -> bool {
+        self.coordinates.is_secret()
     }
 }
 
@@ -296,6 +347,10 @@ pub(crate) struct RingSwitchRelationPlan {
     pub log_basis_open: u32,
     /// Logarithm of the B/outer gadget basis used to produce `t_hat`.
     pub log_basis_outer: u32,
+    /// Whether `e_hat` carries hiding masks and must use constant-time D kernels.
+    pub d_secret: bool,
+    /// Secret mixed-basis span specification when `t_hat` carries hiding masks.
+    pub b_secret: Option<crate::kernels::linear::SecretDigitSpanSpec>,
 }
 
 /// Scalar operation parameters for an inner Ajtai commit.

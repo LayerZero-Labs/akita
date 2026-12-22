@@ -24,7 +24,7 @@ pub struct FusedQuotientRows<F: Field, const D: usize> {
 }
 
 struct FusedNttAccumulators<W: PrimeWidth, const K: usize, const D: usize> {
-    b: Vec<CyclotomicCrtNtt<W, K, D>>,
+    b: WipingNttVec<W, K, D>,
     a_negacyclic: Vec<CyclotomicCrtNtt<W, K, D>>,
     a_cyclic: Vec<CyclotomicCrtNtt<W, K, D>>,
 }
@@ -224,12 +224,24 @@ unsafe fn centered_pair_ntt<W: PrimeWidth, const K: usize, const D: usize>(
 
 struct CyclicRunScratch<W: PrimeWidth, const K: usize, const D: usize> {
     rhs: Vec<CyclotomicCrtNtt<W, K, D>>,
+    wipe_on_drop: bool,
 }
 
 impl<W: PrimeWidth, const K: usize, const D: usize> CyclicRunScratch<W, K, D> {
-    fn new(batch: usize) -> Self {
+    fn new(batch: usize, wipe_on_drop: bool) -> Self {
         Self {
             rhs: Vec::with_capacity(batch),
+            wipe_on_drop,
+        }
+    }
+}
+
+impl<W: PrimeWidth, const K: usize, const D: usize> Drop for CyclicRunScratch<W, K, D> {
+    fn drop(&mut self) {
+        if self.wipe_on_drop {
+            for slot in &mut self.rhs {
+                slot.wipe();
+            }
         }
     }
 }
@@ -248,8 +260,8 @@ impl<W: PrimeWidth, const K: usize, const D: usize> PairedRunScratch<W, K, D> {
     }
 }
 
-/// The same zero-skipping, prefetch/transform, then row-major dot schedule is
-/// used by both a one-shot tile and a capacity-limited CRT chunk.
+/// The clear path uses zero-skipping and a Montgomery LUT; the secret path
+/// traverses fixed-size contiguous batches without zero skipping or digit LUTs.
 // Keep the hot-loop inputs explicit, as in the paired run helper below.
 #[allow(clippy::too_many_arguments)]
 fn accumulate_cyclic_i8_runs<
@@ -262,28 +274,50 @@ fn accumulate_cyclic_i8_runs<
     rhs: &[[i8; D]],
     rows: usize,
     range: Range<usize>,
-    lut: &DigitMontLut<W, K>,
+    lut: Option<&DigitMontLut<W, K>>,
     accs: &mut [CyclotomicCrtNtt<W, K, D>],
     scratch: &mut CyclicRunScratch<W, K, D>,
     params: &CrtNttParamSet<W, K, D>,
 ) {
     let width = rhs.len();
     let zero = CyclotomicCrtNtt::<W, K, D>::zero();
-    for_each_nonzero_column_run(
-        range,
-        params.pointwise_dot_batch_size(),
-        |j| is_zero_plane(&rhs[j]),
-        |run| {
-            while scratch.rhs.len() < run.len() {
+    let batch = params.pointwise_dot_batch_size();
+    if let Some(lut) = lut {
+        for_each_nonzero_column_run(
+            range,
+            batch,
+            |j| is_zero_plane(&rhs[j]),
+            |run| {
+                while scratch.rhs.len() < run.len() {
+                    scratch.rhs.push(zero.clone());
+                }
+                for (offset, j) in run.clone().enumerate() {
+                    source.prefetch_column(rows, width, j, false);
+                    scratch.rhs[offset].assign_i8_cyclic_with_lut(&rhs[j], params, lut);
+                }
+                source.accumulate_cyclic_run(
+                    accs,
+                    width,
+                    run.start,
+                    &scratch.rhs[..run.len()],
+                    params,
+                );
+            },
+        );
+    } else {
+        for start in range.clone().step_by(batch) {
+            let end = (start + batch).min(range.end);
+            let run_len = end - start;
+            while scratch.rhs.len() < run_len {
                 scratch.rhs.push(zero.clone());
             }
-            for (offset, j) in run.clone().enumerate() {
+            for (offset, j) in (start..end).enumerate() {
                 source.prefetch_column(rows, width, j, false);
-                scratch.rhs[offset].assign_i8_cyclic_with_lut(&rhs[j], params, lut);
+                scratch.rhs[offset].assign_i8_cyclic_with_params(&rhs[j], params);
             }
-            source.accumulate_cyclic_run(accs, width, run.start, &scratch.rhs[..run.len()], params);
-        },
-    );
+            source.accumulate_cyclic_run(accs, width, start, &scratch.rhs[..run_len], params);
+        }
+    }
 }
 
 /// Optional second CRT profile used when a centered product needs the i16
@@ -393,7 +427,7 @@ fn fused_split_eq_quotients_one_shot<
     plan: FusedQuotientPlan,
     params: &CrtNttParamSet<W, K, D>,
 ) -> FusedQuotientRows<F, D> {
-    let digit_lut = (plan.t_len != 0)
+    let digit_lut = (plan.t_len != 0 && !plan.b_secret)
         .then(|| DigitMontLut::<W, K>::new_with_digit_bound(params, plan.t_digit_abs_bound));
     let centered_lut = (plan.z_len != 0 && plan.z_bounds.lut <= u64::from(CENTERED_LUT_MAX_ABS))
         .then(|| CenteredMontLut::<W, K>::new(params, plan.z_bounds.lut as i32));
@@ -405,23 +439,23 @@ fn fused_split_eq_quotients_one_shot<
     let accs = cfg_fold_reduce!(
         0..num_tiles,
         || FusedNttAccumulators {
-            b: vec![zero.clone(); plan.n_b],
+            b: WipingNttVec::zeroed(plan.n_b, plan.b_secret),
             a_negacyclic: vec![zero.clone(); plan.n_a],
             a_cyclic: vec![zero.clone(); plan.n_a],
         },
         |mut accs: FusedNttAccumulators<W, K, D>, tile_idx| {
             let tile_start = tile_idx * tw;
             let tile_end = (tile_start + tw).min(plan.max_col);
-            let mut cyclic_scratch = CyclicRunScratch::new(dot_batch);
+            let mut cyclic_scratch = CyclicRunScratch::new(dot_batch, plan.b_secret);
             let mut pair_scratch = PairedRunScratch::new(dot_batch);
 
-            if let Some(lut) = digit_lut.as_ref() {
+            if plan.t_len != 0 {
                 accumulate_cyclic_i8_runs(
                     source,
                     t_hat,
                     plan.n_b,
                     tile_start..tile_end.min(plan.t_len),
-                    lut,
+                    digit_lut.as_ref(),
                     &mut accs.b,
                     &mut cyclic_scratch,
                     params,
@@ -456,8 +490,14 @@ fn fused_split_eq_quotients_one_shot<
 
     let b_result = accs
         .b
-        .into_iter()
-        .map(|acc| acc.to_ring_cyclic(params))
+        .iter()
+        .map(|acc| {
+            if plan.b_secret {
+                acc.to_ring_cyclic_ct(params)
+            } else {
+                acc.to_ring_cyclic(params)
+            }
+        })
         .collect();
     let a_result = accs
         .a_negacyclic
@@ -495,6 +535,7 @@ pub(crate) fn fused_split_eq_quotients_streamed_prover_bounds<
     z_folded_rings: &[[i32; D]],
     z_folded_max_abs: u32,
     log_basis_outer: u32,
+    b_secret: Option<SecretDigitSpanSpec>,
 ) -> Result<FusedQuotientRows<F, D>, AkitaError> {
     let t_digit_abs_bound = fused_quotient_digit_bound(log_basis_outer)?;
     macro_rules! run {
@@ -507,6 +548,7 @@ pub(crate) fn fused_split_eq_quotients_streamed_prover_bounds<
                 n_a,
                 z_folded_max_abs,
                 t_digit_abs_bound,
+                b_secret,
                 &params,
             )?;
             fused_split_eq_quotients_with_params(
@@ -559,7 +601,8 @@ fn accumulate_cyclic_i8_rows<
     }
 
     let num_chunks = rhs_len.div_ceil(chunk_width);
-    let lut = DigitMontLut::<W, K>::new_with_digit_bound(params, rhs_abs_bound);
+    let lut =
+        (!plan.b_secret).then(|| DigitMontLut::<W, K>::new_with_digit_bound(params, rhs_abs_bound));
     let dot_batch = params.pointwise_dot_batch_size();
 
     cfg_fold_reduce!(
@@ -567,21 +610,25 @@ fn accumulate_cyclic_i8_rows<
         || vec![CyclotomicRing::<F, D>::zero(); num_rows],
         |mut out: Vec<CyclotomicRing<F, D>>, chunk_idx| {
             let chunk = FusedQuotientPlan::chunk_range(rhs_len, chunk_width, chunk_idx);
-            let mut accs = vec![CyclotomicCrtNtt::<W, K, D>::zero(); num_rows];
-            let mut scratch = CyclicRunScratch::new(dot_batch);
+            let mut accs = WipingNttVec::<W, K, D>::zeroed(num_rows, plan.b_secret);
+            let mut scratch = CyclicRunScratch::new(dot_batch, plan.b_secret);
             accumulate_cyclic_i8_runs(
                 source,
                 rhs,
                 num_rows,
                 chunk,
-                &lut,
+                lut.as_ref(),
                 &mut accs,
                 &mut scratch,
                 params,
             );
 
-            for (dst, acc) in out.iter_mut().zip(accs) {
-                *dst += acc.to_ring_cyclic(params);
+            for (dst, acc) in out.iter_mut().zip(accs.iter()) {
+                *dst += if plan.b_secret {
+                    acc.to_ring_cyclic_ct(params)
+                } else {
+                    acc.to_ring_cyclic(params)
+                };
             }
             out
         },
@@ -725,6 +772,7 @@ pub(crate) fn fused_split_eq_quotients<F: Field + CanonicalEncoding, const D: us
         z_folded_rings,
         z_folded_max_abs,
         balanced_digit_abs_bound(6),
+        None,
     )
 }
 
@@ -739,6 +787,34 @@ pub fn fused_split_eq_quotients_prover_bounds<F: Field + CanonicalEncoding, cons
     z_folded_max_abs: u32,
     log_basis_outer: u32,
 ) -> Result<FusedQuotientRows<F, D>, AkitaError> {
+    fused_split_eq_quotients_prover_bounds_with_policy(
+        negacyclic_slot,
+        cyclic_slot,
+        n_b,
+        n_a,
+        t_hat,
+        z_folded_rings,
+        z_folded_max_abs,
+        log_basis_outer,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn fused_split_eq_quotients_prover_bounds_with_policy<
+    F: Field + CanonicalEncoding,
+    const D: usize,
+>(
+    negacyclic_slot: &PreparedNttCache<D>,
+    cyclic_slot: &PreparedNttCache<D>,
+    n_b: usize,
+    n_a: usize,
+    t_hat: &[[i8; D]],
+    z_folded_rings: &[[i32; D]],
+    z_folded_max_abs: u32,
+    log_basis_outer: u32,
+    b_secret: Option<SecretDigitSpanSpec>,
+) -> Result<FusedQuotientRows<F, D>, AkitaError> {
     let t_digit_abs_bound = fused_quotient_digit_bound(log_basis_outer)?;
     fused_split_eq_quotients_with_digit_bound(
         negacyclic_slot,
@@ -749,6 +825,7 @@ pub fn fused_split_eq_quotients_prover_bounds<F: Field + CanonicalEncoding, cons
         z_folded_rings,
         z_folded_max_abs,
         t_digit_abs_bound,
+        b_secret,
     )
 }
 
@@ -762,6 +839,7 @@ fn fused_split_eq_quotients_with_digit_bound<F: Field + CanonicalEncoding, const
     z_folded_rings: &[[i32; D]],
     z_folded_max_abs: u32,
     t_digit_abs_bound: u64,
+    b_secret: Option<SecretDigitSpanSpec>,
 ) -> Result<FusedQuotientRows<F, D>, AkitaError> {
     macro_rules! run {
         ($neg_base:expr, $cyc_base:expr) => {{
@@ -791,6 +869,7 @@ fn fused_split_eq_quotients_with_digit_bound<F: Field + CanonicalEncoding, const
                 n_a,
                 z_folded_max_abs,
                 t_digit_abs_bound,
+                b_secret,
                 params,
             )?;
             fused_split_eq_quotients_with_params(
@@ -849,7 +928,7 @@ pub(super) fn fused_test_reduced_profile<F: Field + CanonicalEncoding, const D: 
 ) {
     use akita_algebra::ntt::tables::I16_TAIL_PRIME;
     let params = CrtNttParamSet::<i16, 1, D>::new([I16_TAIL_PRIME]);
-    let plan = plan_fused_quotients::<F, _, _, D>(t_hat, z, n_b, n_a, 1, 1, &params)
+    let plan = plan_fused_quotients::<F, _, _, D>(t_hat, z, n_b, n_a, 1, 1, None, &params)
         .expect("reduced CRT plan");
     let (neg, cyc): (Vec<_>, Vec<_>) = flat
         .iter()

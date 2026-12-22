@@ -50,9 +50,39 @@ impl<F: Field + CanonicalEncoding> InnerRowPool<F> {
     }
 }
 
+/// Owned inner rows whose coefficient buffers are wiped across their entire
+/// capacity on drop.
+#[derive(PartialEq, Eq)]
+pub(crate) struct ZeroizingRingRows<F: Field> {
+    rows: Vec<RingVec<F>>,
+}
+
+impl<F: Field> ZeroizingRingRows<F> {
+    pub(crate) fn new(rows: Vec<RingVec<F>>) -> Self {
+        Self { rows }
+    }
+
+    pub(crate) fn as_slice(&self) -> &[RingVec<F>] {
+        self.rows.as_slice()
+    }
+
+    pub(crate) fn take_rows(&mut self) -> Vec<RingVec<F>> {
+        std::mem::take(&mut self.rows)
+    }
+}
+
+impl<F: Field> Drop for ZeroizingRingRows<F> {
+    fn drop(&mut self) {
+        for row in &mut self.rows {
+            row.zeroize_coeffs();
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(crate) enum InnerRows<F: Field> {
     Owned(Vec<RingVec<F>>),
+    Secret(Arc<ZeroizingRingRows<F>>),
     Shared {
         ring_dim: usize,
         rows: Vec<Vec<Arc<[F]>>>,
@@ -104,14 +134,30 @@ std::thread_local! {
     pub(crate) static SHARED_MATERIALIZATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+impl<F: Field> From<Vec<RingVec<F>>> for InnerRows<F> {
+    fn from(rows: Vec<RingVec<F>>) -> Self {
+        Self::Owned(rows)
+    }
+}
+
 impl<F: Field> InnerRows<F> {
+    /// Borrow a shared handle to secret wiping rows without cloning their
+    /// coefficients.
+    pub(crate) fn secret_arc(&self) -> Option<Arc<ZeroizingRingRows<F>>> {
+        match self {
+            Self::Secret(rows) => Some(Arc::clone(rows)),
+            Self::Owned(_) | Self::Shared { .. } => None,
+        }
+    }
+
     pub(crate) fn iter(&self) -> impl Iterator<Item = InnerRow<'_, F>> {
         let owned = match self {
             Self::Owned(rows) => rows.as_slice(),
+            Self::Secret(rows) => rows.as_slice(),
             Self::Shared { .. } => &[],
         };
         let (ring_dim, shared) = match self {
-            Self::Owned(_) => (0, &[][..]),
+            Self::Owned(_) | Self::Secret(_) => (0, &[][..]),
             Self::Shared { ring_dim, rows } => (*ring_dim, rows.as_slice()),
         };
         owned.iter().map(InnerRow::Owned).chain(
@@ -129,6 +175,13 @@ impl<F: Field> InnerRows<F> {
                     .coeffs()
                     .get(begin..begin.checked_add(ring_dim)?)
             }
+            Self::Secret(rows) => {
+                let begin = index.checked_mul(ring_dim)?;
+                rows.as_slice()
+                    .get(polynomial)?
+                    .coeffs()
+                    .get(begin..begin.checked_add(ring_dim)?)
+            }
             Self::Shared { rows, .. } => rows.get(polynomial)?.get(index).map(AsRef::as_ref),
         }
     }
@@ -136,6 +189,7 @@ impl<F: Field> InnerRows<F> {
     pub(crate) fn materialize(&self) -> Result<Cow<'_, [RingVec<F>]>, AkitaError> {
         match self {
             Self::Owned(rows) => Ok(Cow::Borrowed(rows)),
+            Self::Secret(rows) => Ok(Cow::Borrowed(rows.as_slice())),
             Self::Shared { ring_dim, rows } => {
                 #[cfg(test)]
                 SHARED_MATERIALIZATIONS.with(|count| count.set(count.get() + 1));
@@ -164,6 +218,13 @@ impl<F: Field> InnerRows<F> {
                     row.coeff_len().serialized_size(compress) + row.serialized_size(compress)
                 })
                 .sum(),
+            Self::Secret(rows) => rows
+                .as_slice()
+                .iter()
+                .map(|row| {
+                    row.coeff_len().serialized_size(compress) + row.serialized_size(compress)
+                })
+                .sum(),
             Self::Shared { rows, .. } => rows
                 .iter()
                 .map(|blocks| {
@@ -182,6 +243,7 @@ impl<F: Field> InnerRows<F> {
     pub(crate) fn len(&self) -> usize {
         match self {
             Self::Owned(rows) => rows.len(),
+            Self::Secret(rows) => rows.as_slice().len(),
             Self::Shared { rows, .. } => rows.len(),
         }
     }
@@ -217,6 +279,12 @@ impl<F: Field> InnerRows<F> {
                     })
                     .collect::<Result<Vec<_>, _>>()?
             }
+            Self::Secret(_) => {
+                return Err(AkitaError::InvalidInput(
+                    "secret commitment rows cannot be interned into the public setup-prefix pool"
+                        .into(),
+                ));
+            }
             Self::Shared {
                 ring_dim: stored,
                 rows,
@@ -248,7 +316,6 @@ impl<F: Field> InnerRows<F> {
 impl<F: Field> PartialEq for InnerRows<F> {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
-            (Self::Owned(a), Self::Owned(b)) => a == b,
             (
                 Self::Shared {
                     ring_dim: a,
@@ -259,16 +326,26 @@ impl<F: Field> PartialEq for InnerRows<F> {
                     rows: br,
                 },
             ) => a == b && ar == br,
-            (Self::Owned(owned), Self::Shared { ring_dim, rows })
-            | (Self::Shared { ring_dim, rows }, Self::Owned(owned)) => {
+            (Self::Shared { ring_dim, rows }, contiguous)
+            | (contiguous, Self::Shared { ring_dim, rows }) => {
+                let owned = match contiguous {
+                    Self::Owned(rows) => rows.as_slice(),
+                    Self::Secret(rows) => rows.as_slice(),
+                    Self::Shared { .. } => return false,
+                };
                 owned.len() == rows.len()
-                    && owned.iter().zip(rows).all(|(owned, blocks)| {
-                        owned.ring_dim() == *ring_dim
-                            && owned
+                    && owned.iter().zip(rows).all(|(row, blocks)| {
+                        row.ring_dim() == *ring_dim
+                            && row
                                 .coeffs()
                                 .iter()
                                 .eq(blocks.iter().flat_map(|block| block.iter()))
                     })
+            }
+            (Self::Owned(a), Self::Owned(b)) => a == b,
+            (Self::Secret(a), Self::Secret(b)) => a == b,
+            (Self::Owned(a), Self::Secret(b)) | (Self::Secret(b), Self::Owned(a)) => {
+                a.as_slice() == b.as_slice()
             }
         }
     }

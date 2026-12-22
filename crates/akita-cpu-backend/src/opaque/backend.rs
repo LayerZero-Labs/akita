@@ -94,6 +94,8 @@ pub struct CpuBackend<F: Field, E> {
     pub(super) setup_prefix_cache: SetupPrefixCache<CachedSetupPrefix<F>>,
     // Scoped to this backend's setup seed. Only live, identical ring rows share storage.
     pub(super) setup_prefix_inner_rows: InnerRowPool<F>,
+    /// Private SHAKE128 coin source for schedules that declare hiding randomness.
+    pub(crate) hiding_coins: Arc<crate::hiding::HidingCoins>,
     extension: PhantomData<fn() -> E>,
 }
 
@@ -110,6 +112,12 @@ impl<F: Field, E> CpuBackend<F, E> {
     pub const DEFAULT_MAX_CACHED_RING_SWITCH_ELEMENTS: usize = 1 << 21;
 
     /// Own a setup.
+    ///
+    /// Hiding schedules default to a lazily initialized OS-seeded
+    /// `jolt_transcript::OwnedCoins::from_os_entropy` source unless overridden
+    /// with [`with_hiding_coins`](Self::with_hiding_coins). Clear schedules
+    /// never touch OS entropy; on a hiding schedule, OS entropy failure panics
+    /// on the first nonzero draw without poisoning the backend lock.
     pub fn new(expanded: Arc<AkitaExpandedSetup<F>>) -> Result<Self, AkitaError>
     where
         F: CanonicalEncoding,
@@ -121,6 +129,11 @@ impl<F: Field, E> CpuBackend<F, E> {
     ///
     /// Zero streams every supported operation; `usize::MAX` retains all of
     /// them. Commitment scratch is sized automatically for each operation.
+    ///
+    /// Like [`new`](Self::new), hiding schedules default to lazy OS entropy
+    /// initialization (`OwnedCoins::from_os_entropy`), which panics if OS
+    /// entropy is unavailable on the first nonzero draw without poisoning the
+    /// backend lock.
     pub fn with_ring_switch_cache_limit(
         expanded: Arc<AkitaExpandedSetup<F>>,
         max_cached_ring_switch_elements: usize,
@@ -140,8 +153,20 @@ impl<F: Field, E> CpuBackend<F, E> {
             max_cached_ring_switch_elements,
             setup_prefix_cache: SetupPrefixCache::default(),
             setup_prefix_inner_rows: InnerRowPool::default(),
+            hiding_coins: Arc::new(crate::hiding::HidingCoins::os()),
             extension: PhantomData,
         })
+    }
+
+    /// Draw hiding randomness from `coins` instead of a freshly OS-seeded
+    /// private SHAKE128 sponge.
+    ///
+    /// Clear schedules declare zero randomness columns and never draw from
+    /// `coins`.
+    #[must_use]
+    pub fn with_hiding_coins(mut self, coins: jolt_transcript::OwnedCoins) -> Self {
+        self.hiding_coins = Arc::new(crate::hiding::HidingCoins::from_owned(coins));
+        self
     }
 
     #[cfg(test)]
@@ -302,6 +327,7 @@ impl<F: Field, E> CpuBackend<F, E> {
             max_cached_ring_switch_elements,
             setup_prefix_cache: SetupPrefixCache::default(),
             setup_prefix_inner_rows: InnerRowPool::default(),
+            hiding_coins: Arc::new(crate::hiding::HidingCoins::os()),
             extension: PhantomData,
         })
     }
