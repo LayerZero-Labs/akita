@@ -75,6 +75,7 @@ graph TD
   Params --> Algebra
   Params --> Challenges
   Params --> Field
+  Params --> Projection
   Params --> Ser
   Params --> Sumcheck
   Params --> Transcript
