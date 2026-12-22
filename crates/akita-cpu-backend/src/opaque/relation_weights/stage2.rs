@@ -1,6 +1,6 @@
 use super::lane_weights::ResponseNormFactors;
 use super::*;
-use akita_algebra::eq_poly::EqPolynomial;
+use akita_algebra::eq_evals;
 use akita_algebra::offset_eq::{
     materialize_eq_tensor_left, EqPairTensorFamily, EqPairTensorWeights, OffsetEqWindow,
 };
@@ -65,7 +65,7 @@ fn factor_response_norm_weights<E: Field + Ring>(
     if coefficient_bits > point.len() || families.is_empty() {
         return Ok(None);
     }
-    let coefficient_weights = EqPolynomial::evals(&point[..coefficient_bits])?;
+    let coefficient_weights = eq_evals(&point[..coefficient_bits])?;
     let high_equality = OffsetEqWindow::new(&point[coefficient_bits..])?;
     let live_lane_count = output_len / coefficient_count;
     let mut lane_weights = vec![E::zero(); live_lane_count];

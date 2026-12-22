@@ -6,7 +6,7 @@ use super::stage3::product_table::{
 use crate::opaque::CpuBackend;
 use akita_error::{checked, AkitaError};
 use akita_prover::backend::{SetupBatchBackend, SetupBatchKernel};
-use akita_sumcheck::SumcheckKernel;
+use akita_prover::sumcheck::SumcheckKernel;
 use akita_types::{
     setup_claims::{
         SetupBatchMemory, SetupBatchStatement, SetupPolynomialId, SetupQuery, SetupWeightTerm,

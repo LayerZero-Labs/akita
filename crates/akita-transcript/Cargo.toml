@@ -14,17 +14,20 @@ ignored = ["akita-transcript"]
 
 [dependencies]
 akita-error = { version = "0.1.0", path = "../akita-error" }
-jolt-field = { version = "=0.1.0", git = "https://github.com/a16z/jolt", rev = "25d87ba68bde9f4a85ac986f5487b2e7b7db2699", default-features = false, features = [
+jolt-field = { version = "=0.1.0", git = "https://github.com/a16z/jolt", rev = "1d991ce94ae99fcba4a6c27ae8ae1caf1c0e15dc", default-features = false, features = [
   "asm",
   "solinas",
 ] }
-jolt-transcript = { version = "=0.1.0", git = "https://github.com/a16z/jolt", rev = "25d87ba68bde9f4a85ac986f5487b2e7b7db2699", default-features = false, features = [
+jolt-sumcheck = { workspace = true }
+jolt-transcript = { version = "=0.1.0", git = "https://github.com/a16z/jolt", rev = "1d991ce94ae99fcba4a6c27ae8ae1caf1c0e15dc", default-features = false, features = [
   "solinas",
 ] }
 sha3 = "0.12.0"
 spongefish = { version = "=0.8.0", default-features = false }
 
 [features]
+# A standalone verifier defaults to Keccak unless the caller selects Blake2b.
+fallback-keccak = ["jolt-transcript/transcript-keccak"]
 default = ["transcript-keccak"]
 logging-transcript = []
 transcript-blake2b = ["jolt-transcript/transcript-blake2b"]

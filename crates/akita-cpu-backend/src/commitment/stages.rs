@@ -2,11 +2,13 @@ use super::{
     BackendStateRef, CommitmentStateBinding, CompressionState, InnerImage, ResolvedCommitSource,
     UncompressedCommitPlan,
 };
+use crate::opaque::opening_data::OpeningData;
 use crate::opaque::CommitInnerPlan;
 use akita_error::AkitaError;
 use akita_params::{CompressionChainPlan, RingRelationMode};
 use akita_types::RingVec;
 use jolt_field::Field;
+use zeroize::Zeroizing;
 
 /// State output of one inner commitment stage.
 pub(crate) struct InnerCommitOutput {
@@ -42,6 +44,8 @@ pub(crate) enum InnerImageInput<'a, F: Field> {
 pub(crate) struct UncompressedCommitmentOutput<F: Field> {
     image: BackendStateRef<InnerImage>,
     u: RingVec<F>,
+    /// Slice-major B hiding-randomness coefficients; empty when clear.
+    outer_randomness: Zeroizing<Vec<i8>>,
 }
 
 impl<F: Field> UncompressedCommitmentOutput<F> {
@@ -59,7 +63,26 @@ impl<F: Field> UncompressedCommitmentOutput<F> {
                 "uncompressed commitment output disagrees with its checked plan".into(),
             ));
         }
-        Ok(Self { image, u })
+        Ok(Self {
+            image,
+            u,
+            outer_randomness: Zeroizing::new(Vec::new()),
+        })
+    }
+
+    /// Attach the B hiding randomness that `u` was committed with.
+    pub(crate) fn with_outer_randomness(
+        mut self,
+        outer_randomness: Zeroizing<Vec<i8>>,
+        plan: &UncompressedCommitPlan,
+    ) -> Result<Self, AkitaError> {
+        if outer_randomness.len() != plan.outer().randomness_coefficient_len()? {
+            return Err(AkitaError::Internal(
+                "B hiding randomness disagrees with its checked plan".into(),
+            ));
+        }
+        self.outer_randomness = outer_randomness;
+        Ok(self)
     }
 
     /// Borrow the resident inner image.
@@ -73,9 +96,11 @@ impl<F: Field> UncompressedCommitmentOutput<F> {
         &self.u
     }
 
-    /// Consume into the resident image and canonical B image.
-    pub(crate) fn into_parts(self) -> (BackendStateRef<InnerImage>, RingVec<F>) {
-        (self.image, self.u)
+    /// Consume into the resident image, canonical B image, and B randomness.
+    pub(crate) fn into_parts(
+        self,
+    ) -> (BackendStateRef<InnerImage>, RingVec<F>, Zeroizing<Vec<i8>>) {
+        (self.image, self.u, self.outer_randomness)
     }
 }
 
@@ -89,6 +114,7 @@ pub(crate) struct CompressionStageOutput<F: Field> {
 pub(crate) struct FullCommitmentOutput<F: Field> {
     image: BackendStateRef<InnerImage>,
     compression: CompressionStageOutput<F>,
+    outer_randomness: Zeroizing<Vec<i8>>,
 }
 
 impl<F: Field> FullCommitmentOutput<F> {
@@ -96,18 +122,30 @@ impl<F: Field> FullCommitmentOutput<F> {
     pub(crate) fn new(
         image: BackendStateRef<InnerImage>,
         compression: CompressionStageOutput<F>,
+        outer_randomness: Zeroizing<Vec<i8>>,
     ) -> Result<Self, AkitaError> {
         if image.binding() != compression.state().binding() {
             return Err(AkitaError::Internal(
                 "complete commitment stage outputs belong to different requests".into(),
             ));
         }
-        Ok(Self { image, compression })
+        Ok(Self {
+            image,
+            compression,
+            outer_randomness,
+        })
     }
 
-    /// Consume into the resident inner image and compression-stage output.
-    pub(crate) fn into_parts(self) -> (BackendStateRef<InnerImage>, CompressionStageOutput<F>) {
-        (self.image, self.compression)
+    /// Consume into the resident inner image, compression-stage output, and
+    /// B hiding randomness.
+    pub(crate) fn into_parts(
+        self,
+    ) -> (
+        BackendStateRef<InnerImage>,
+        CompressionStageOutput<F>,
+        Zeroizing<Vec<i8>>,
+    ) {
+        (self.image, self.compression, self.outer_randomness)
     }
 }
 
@@ -151,22 +189,30 @@ impl<F: Field> CompressionStageOutput<F> {
 
 /// Object-safe inner commitment operation.
 pub(crate) trait InnerCommitOperation<F: Field>: Send + Sync {
-    /// Commit one request-compiled same-shape source group.
+    /// Commit a group of sources with the same shape. Keep the image in
+    /// wiping storage if any source is secret or the outer stage adds coins.
     fn commit_inner(
         &self,
         binding: &CommitmentStateBinding,
         plan: &CommitInnerPlan,
         sources: &[ResolvedCommitSource<'_, F>],
+        secret: bool,
     ) -> Result<InnerCommitOutput, AkitaError>;
 }
 
 /// Object-safe outer commitment operation.
 pub(crate) trait OuterCommitOperation<F: Field>: Send + Sync {
     /// Decompose the inner image and apply canonical B slicing.
+    ///
+    /// `randomness` holds the slice-major hiding-randomness coefficients
+    /// appended to every slice. `source_is_secret` applies even when no
+    /// fresh randomness is appended.
     fn commit_outer(
         &self,
         plan: &UncompressedCommitPlan,
         inner: InnerImageInput<'_, F>,
+        randomness: &[i8],
+        source_is_secret: bool,
     ) -> Result<RingVec<F>, AkitaError>;
 }
 
@@ -185,6 +231,7 @@ pub(crate) trait CompressionOperation<F: Field>: Send + Sync {
 /// Explicitly fused inner-plus-outer operation.
 pub(crate) trait FusedInnerOuterOperation<F: Field>: Send + Sync {
     /// Execute both stages from the same resolved source representations.
+    /// Secret representations require secret handling in both stages.
     fn commit_inner_outer(
         &self,
         binding: &CommitmentStateBinding,
@@ -200,14 +247,14 @@ pub(crate) trait InnerImageExportOperation<F: Field>: Send + Sync {
         &self,
         plan: &CommitInnerPlan,
         image: &BackendStateRef<InnerImage>,
-    ) -> Result<Vec<RingVec<F>>, AkitaError>;
+    ) -> Result<OpeningData<Vec<RingVec<F>>>, AkitaError>;
 
     /// Consume a resident image, moving its rows when ownership permits.
     fn consume_inner_rows(
         &self,
         plan: &CommitInnerPlan,
         image: BackendStateRef<InnerImage>,
-    ) -> Result<Vec<RingVec<F>>, AkitaError> {
+    ) -> Result<OpeningData<Vec<RingVec<F>>>, AkitaError> {
         self.export_inner_rows(plan, &image)
     }
 }

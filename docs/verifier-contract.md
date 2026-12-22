@@ -4,7 +4,10 @@ Canonical narrative: [`book/src/how/verification.md`](../book/src/how/verificati
 Agent hot-path summary: [`AGENTS.md`](../AGENTS.md).
 
 Verifier-reachable execution is a **no-panic boundary**.
-Any malformed verifier-facing proof, setup, schedule, public claim, opening point, commitment, direct witness, or transcript input must be rejected with `AkitaError` or `SerializationError`, not by panicking.
+The verifier must reject malformed proofs, setups, schedules, public claims,
+opening points, commitments, direct witnesses, and transcript inputs with an
+error. Akita uses `AkitaError` or `SerializationError`. The standalone
+Whiteout verifier and masking backend report failures through `ZkError`.
 `InvalidProof` is for checks on proof bytes; statement, setup, and
 internal-consistency failures use their own error variants.
 `AkitaError` has one canonical definition in `akita-error`.
@@ -12,7 +15,13 @@ internal-consistency failures use their own error variants.
 ## In scope
 
 - `akita-verifier`
-- Verifier-reachable code in `akita-types` (including SIS derivation and table materialization), `akita-serialization`, `akita-algebra`, `akita-sumcheck`, `akita-transcript`, `akita-challenges`, and verifier-used `jolt-field` paths
+- `akita-zk-verifier` and the verification entry points in `akita-zk`
+- Public setup, proof types, completion arithmetic and manifest decoding in `akita-zk-common`
+- Verifier-reachable code in `akita-params` and `akita-types`, including SIS
+  derivation and table materialization
+- Verifier-reachable code in `akita-projection`, `akita-serialization`,
+  `akita-algebra`, `akita-transcript`, and `akita-challenges`
+- Verifier paths in `jolt-field`, `jolt-poly`, `jolt-sumcheck`, `jolt-transcript`, and `jolt-zk`
 - `akita-config` policy validation and trusted artifact binding used by `batched_verify`
 - `akita-schedules` trusted artifact decoding, row identity, row resolution,
   and canonical resolved-row audit paths
@@ -36,6 +45,8 @@ recomputes it or authenticates bytes that a party it trusts derived;
 [`security-posture.md`](security-posture.md#verifier-preprocessing) states
 the model. This contract still applies to their bytes: malformed
 preprocessing is rejected with an error, never a panic.
+
+## Clear openings
 
 The accepted proof topology is structural: a root fold, zero or more recursive
 folds, and one terminal cleartext witness. The proof carries no shape header.
@@ -70,6 +81,24 @@ frames reject before tape allocation; allocation failure returns `AkitaError`.
 See [checked challenge advice](../book/src/how/verification.md#checked-challenge-advice)
 for the caller contract and cleanup requirements.
 
+## Standalone Whiteout openings
+
+`verify_standalone_zk_opening` takes a decoded `StandaloneZkOpeningProof`.
+Before allocating for untrusted input, the caller must bound the encoded
+size and each collection length using the trusted schedule, statement, and
+pad layout. The schedule manifest size limit applies only to manifests.
+
+The verifier must check that the prefix and residual setup agree on the
+public setup seed and cut level. It checks the masked evaluation count and
+compressed pad commitment length, replays the masked folds, and requires
+exact consumption of the pads. It derives the residual relation and
+commitment from that replay.
+
+The verifier must also check the Sigma transcript and the completion proof,
+including the two-group clear opening. It rejects unread prefix bytes with
+`ZkError::TranscriptRejected`. Neither prefix replay nor the Sigma challenge
+check alone establishes acceptance.
+
 ## Rules
 
 1. Do not add verifier-reachable `panic!`, `assert!`, `assert_eq!`, `expect`, `unwrap`, `unreachable!`, unchecked indexing/slicing, overflow-prone shape arithmetic, or unbounded allocation unless an earlier verifier boundary has clearly validated the invariant.
@@ -80,5 +109,9 @@ for the caller contract and cleanup requirements.
 6. Prover-only panics are acceptable for now if they are not reachable from verifier paths.
 
 ## Evidence
+
+Standalone rejection cases cover malformed pad commitments, masked values,
+trailing prefix bytes, and missing completion proof bytes in
+[`standalone.rs`](../crates/akita-zk/tests/akita_zk_e2e/standalone.rs).
 
 Historical audit checklist: [`docs/verifier-panic-audit.md`](verifier-panic-audit.md) (PR #81 snapshot; link, do not duplicate).

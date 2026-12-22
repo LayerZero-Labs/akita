@@ -38,6 +38,7 @@ dependencies = [
  "rand_core 0.6.4",
  "rayon",
  "tracing",
+ "zeroize",
 ]
 
 [[package]]
@@ -88,22 +89,25 @@ dependencies = [
  "akita-params",
  "akita-prover",
  "akita-serialization",
- "akita-sumcheck",
  "akita-transcript",
  "akita-types",
  "akita-verifier",
  "criterion",
  "jolt-field",
  "jolt-poly",
+ "jolt-transcript",
  "rand 0.8.8",
+ "rand_core 0.6.4",
  "rayon",
  "tracing",
+ "zeroize",
 ]
 
 [[package]]
 name = "akita-error"
 version = "0.1.0"
 dependencies = [
+ "jolt-zk",
  "thiserror",
 ]
 
@@ -114,13 +118,15 @@ dependencies = [
  "akita-algebra",
  "akita-challenges",
  "akita-error",
+ "akita-projection",
  "akita-serialization",
- "akita-sumcheck",
  "akita-transcript",
  "jolt-field",
+ "jolt-sumcheck",
  "jolt-transcript",
  "rand 0.8.8",
  "serde",
+ "serde_json",
  "sha3",
 ]
 
@@ -148,6 +154,7 @@ dependencies = [
  "jolt-field",
  "jolt-poly",
  "jolt-transcript",
+ "jolt-zk",
  "libc",
  "num-bigint 0.5.1",
  "p3-baby-bear",
@@ -183,7 +190,9 @@ dependencies = [
 name = "akita-projection"
 version = "0.1.0"
 dependencies = [
+ "akita-algebra",
  "akita-error",
+ "jolt-field",
  "rand_chacha 0.3.1",
  "rayon",
  "serde",
@@ -200,12 +209,14 @@ dependencies = [
  "akita-error",
  "akita-params",
  "akita-serialization",
- "akita-sumcheck",
  "akita-transcript",
  "akita-types",
  "jolt-field",
  "jolt-poly",
+ "jolt-transcript",
+ "jolt-zk",
  "tracing",
+ "zeroize",
 ]
 
 [[package]]
@@ -262,24 +273,13 @@ dependencies = [
 ]
 
 [[package]]
-name = "akita-sumcheck"
-version = "0.1.0"
-dependencies = [
- "akita-algebra",
- "akita-error",
- "akita-serialization",
- "akita-transcript",
- "jolt-field",
- "jolt-poly",
-]
-
-[[package]]
 name = "akita-transcript"
 version = "0.1.0"
 dependencies = [
  "akita-error",
  "akita-transcript",
  "jolt-field",
+ "jolt-sumcheck",
  "jolt-transcript",
  "sha3",
  "spongefish",
@@ -294,17 +294,19 @@ dependencies = [
  "akita-error",
  "akita-params",
  "akita-serialization",
- "akita-sumcheck",
  "akita-transcript",
  "criterion",
  "jolt-field",
  "jolt-poly",
+ "jolt-sumcheck",
  "jolt-transcript",
+ "jolt-zk",
  "rand 0.8.8",
  "rand_core 0.6.4",
  "shake",
  "spongefish",
  "tracing",
+ "zeroize",
 ]
 
 [[package]]
@@ -317,13 +319,121 @@ dependencies = [
  "akita-error",
  "akita-params",
  "akita-serialization",
- "akita-sumcheck",
  "akita-transcript",
  "akita-types",
  "criterion",
  "jolt-field",
  "jolt-poly",
+ "jolt-sumcheck",
+ "jolt-transcript",
+ "jolt-zk",
  "rayon",
+ "tracing",
+]
+
+[[package]]
+name = "akita-zk"
+version = "0.1.0"
+dependencies = [
+ "akita-algebra",
+ "akita-challenges",
+ "akita-config",
+ "akita-cpu-backend",
+ "akita-error",
+ "akita-params",
+ "akita-pcs",
+ "akita-planner",
+ "akita-projection",
+ "akita-prover",
+ "akita-serialization",
+ "akita-transcript",
+ "akita-types",
+ "akita-verifier",
+ "akita-zk-common",
+ "akita-zk-prover",
+ "akita-zk-verifier",
+ "jolt-field",
+ "jolt-transcript",
+ "jolt-zk",
+ "rand_chacha 0.3.1",
+ "rand_core 0.6.4",
+ "rayon",
+ "serde",
+ "shake",
+ "spongefish",
+ "tracing",
+ "zeroize",
+]
+
+[[package]]
+name = "akita-zk-common"
+version = "0.1.0"
+dependencies = [
+ "akita-algebra",
+ "akita-challenges",
+ "akita-config",
+ "akita-error",
+ "akita-params",
+ "akita-projection",
+ "akita-serialization",
+ "akita-types",
+ "jolt-field",
+ "jolt-poly",
+ "jolt-transcript",
+ "jolt-zk",
+ "rayon",
+ "serde",
+ "spongefish",
+]
+
+[[package]]
+name = "akita-zk-prover"
+version = "0.1.0"
+dependencies = [
+ "akita-algebra",
+ "akita-config",
+ "akita-constant-time",
+ "akita-error",
+ "akita-params",
+ "akita-projection",
+ "akita-prover",
+ "akita-serialization",
+ "akita-transcript",
+ "akita-types",
+ "akita-zk-common",
+ "akita-zk-verifier",
+ "jolt-field",
+ "jolt-transcript",
+ "jolt-zk",
+ "rand_chacha 0.3.1",
+ "rand_core 0.6.4",
+ "rayon",
+ "spongefish",
+ "thiserror",
+ "zeroize",
+]
+
+[[package]]
+name = "akita-zk-verifier"
+version = "0.1.0"
+dependencies = [
+ "akita-algebra",
+ "akita-config",
+ "akita-error",
+ "akita-params",
+ "akita-projection",
+ "akita-serialization",
+ "akita-transcript",
+ "akita-types",
+ "akita-verifier",
+ "akita-zk-common",
+ "jolt-field",
+ "jolt-poly",
+ "jolt-sumcheck",
+ "jolt-transcript",
+ "jolt-zk",
+ "rayon",
+ "spongefish",
  "tracing",
 ]
 
@@ -509,6 +619,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d2f6c7dbe95a6ed67ad9f18e57daf93a2f034c524b99fd2b76d18fdfeb6660aa"
 dependencies = [
  "hybrid-array",
+ "zeroize",
 ]
 
 [[package]]
@@ -734,6 +845,7 @@ dependencies = [
  "const-oid",
  "crypto-common 0.2.2",
  "ctutils",
+ "zeroize",
 ]
 
 [[package]]
@@ -949,9 +1061,10 @@ checksum = "8f42a60cbdf9a97f5d2305f08a87dc4e09308d1276d28c869c684d7777685682"
 [[package]]
 name = "jolt-algebra"
 version = "0.1.0"
-source = "git+https://github.com/a16z/jolt?rev=25d87ba68bde9f4a85ac986f5487b2e7b7db2699#25d87ba68bde9f4a85ac986f5487b2e7b7db2699"
+source = "git+https://github.com/a16z/jolt?rev=1d991ce94ae99fcba4a6c27ae8ae1caf1c0e15dc#1d991ce94ae99fcba4a6c27ae8ae1caf1c0e15dc"
 dependencies = [
  "cc",
+ "jolt-utils",
  "num-traits",
  "rand_core 0.6.4",
  "rayon",
@@ -961,9 +1074,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "jolt-claim-expr"
+version = "0.1.0"
+source = "git+https://github.com/a16z/jolt?rev=1d991ce94ae99fcba4a6c27ae8ae1caf1c0e15dc#1d991ce94ae99fcba4a6c27ae8ae1caf1c0e15dc"
+dependencies = [
+ "jolt-algebra",
+ "serde",
+ "thiserror",
+]
+
+[[package]]
 name = "jolt-field"
 version = "0.1.0"
-source = "git+https://github.com/a16z/jolt?rev=25d87ba68bde9f4a85ac986f5487b2e7b7db2699#25d87ba68bde9f4a85ac986f5487b2e7b7db2699"
+source = "git+https://github.com/a16z/jolt?rev=1d991ce94ae99fcba4a6c27ae8ae1caf1c0e15dc#1d991ce94ae99fcba4a6c27ae8ae1caf1c0e15dc"
 dependencies = [
  "jolt-algebra",
 ]
@@ -971,12 +1094,12 @@ dependencies = [
 [[package]]
 name = "jolt-inlines-ntt"
 version = "0.1.0"
-source = "git+https://github.com/a16z/jolt?rev=25d87ba68bde9f4a85ac986f5487b2e7b7db2699#25d87ba68bde9f4a85ac986f5487b2e7b7db2699"
+source = "git+https://github.com/a16z/jolt?rev=1d991ce94ae99fcba4a6c27ae8ae1caf1c0e15dc#1d991ce94ae99fcba4a6c27ae8ae1caf1c0e15dc"
 
 [[package]]
 name = "jolt-poly"
 version = "0.1.0"
-source = "git+https://github.com/a16z/jolt?rev=25d87ba68bde9f4a85ac986f5487b2e7b7db2699#25d87ba68bde9f4a85ac986f5487b2e7b7db2699"
+source = "git+https://github.com/a16z/jolt?rev=1d991ce94ae99fcba4a6c27ae8ae1caf1c0e15dc#1d991ce94ae99fcba4a6c27ae8ae1caf1c0e15dc"
 dependencies = [
  "jolt-field",
  "jolt-utils",
@@ -989,24 +1112,56 @@ dependencies = [
 ]
 
 [[package]]
+name = "jolt-sumcheck"
+version = "0.1.0"
+source = "git+https://github.com/a16z/jolt?rev=1d991ce94ae99fcba4a6c27ae8ae1caf1c0e15dc#1d991ce94ae99fcba4a6c27ae8ae1caf1c0e15dc"
+dependencies = [
+ "jolt-field",
+ "jolt-poly",
+ "jolt-transcript",
+ "serde",
+ "thiserror",
+ "tracing",
+]
+
+[[package]]
 name = "jolt-transcript"
 version = "0.1.0"
-source = "git+https://github.com/a16z/jolt?rev=25d87ba68bde9f4a85ac986f5487b2e7b7db2699#25d87ba68bde9f4a85ac986f5487b2e7b7db2699"
+source = "git+https://github.com/a16z/jolt?rev=1d991ce94ae99fcba4a6c27ae8ae1caf1c0e15dc#1d991ce94ae99fcba4a6c27ae8ae1caf1c0e15dc"
 dependencies = [
  "blake2",
  "getrandom 0.4.3",
  "jolt-field",
+ "rand_core 0.6.4",
  "sha3",
  "shake",
  "spongefish",
+ "zeroize",
 ]
 
 [[package]]
 name = "jolt-utils"
 version = "0.1.0"
-source = "git+https://github.com/a16z/jolt?rev=25d87ba68bde9f4a85ac986f5487b2e7b7db2699#25d87ba68bde9f4a85ac986f5487b2e7b7db2699"
+source = "git+https://github.com/a16z/jolt?rev=1d991ce94ae99fcba4a6c27ae8ae1caf1c0e15dc#1d991ce94ae99fcba4a6c27ae8ae1caf1c0e15dc"
 dependencies = [
  "num-traits",
+]
+
+[[package]]
+name = "jolt-zk"
+version = "0.1.0"
+source = "git+https://github.com/a16z/jolt?rev=1d991ce94ae99fcba4a6c27ae8ae1caf1c0e15dc#1d991ce94ae99fcba4a6c27ae8ae1caf1c0e15dc"
+dependencies = [
+ "jolt-claim-expr",
+ "jolt-field",
+ "jolt-poly",
+ "jolt-sumcheck",
+ "jolt-transcript",
+ "rand_core 0.6.4",
+ "serde",
+ "spongefish",
+ "thiserror",
+ "zeroize",
 ]
 
 [[package]]
@@ -1789,6 +1944,9 @@ name = "sponge-cursor"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3a0219bd7d979d58245a4f41f695e1ac9f8befdffadd7f61f1bae9e39abc6620"
+dependencies = [
+ "zeroize",
+]
 
 [[package]]
 name = "spongefish"

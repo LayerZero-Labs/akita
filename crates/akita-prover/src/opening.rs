@@ -1,4 +1,4 @@
-//! Public claims paired with immutable reusable commitment handles.
+//! Opening claims paired with immutable reusable commitment handles.
 use crate::backend::CommitmentHandleMetadata;
 use akita_config::{CommitmentConfig, TrustedScheduleCatalog};
 use akita_error::AkitaError;
@@ -6,6 +6,7 @@ use akita_params::{
     CommittedGroupBatchProfile, CommittedGroupParams, OpeningClaimsLayout, OpeningScheduleSelection,
 };
 use akita_transcript::CommitmentDigest;
+use akita_types::opening_claims::ProverClaims;
 use akita_types::GrindingReplay;
 use akita_types::{Commitment, CommittedGroup, OpeningClaims, PolynomialGroupClaims};
 use jolt_field::{CanonicalEncoding, ExtField, Field};
@@ -20,11 +21,53 @@ pub struct SelectedProverOpeningData<'a, E: Field, H, F: Field> {
     pub(crate) setup_batch: Option<(u32, &'a akita_types::setup_claims::SetupBatchStatement<E>)>,
 }
 impl<'a, E: Field, H: CommitmentHandleMetadata, F: Field> SelectedProverOpeningData<'a, E, H, F> {
+    /// Pair committed claims with the catalog's only row for their profiles.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the claims and handles disagree, or when the
+    /// catalog has no row, or rows at several cut levels, for the profiles.
     pub fn from_committed_claims<Cfg: CommitmentConfig<Field = F, ExtField = E>>(
         claims: OpeningClaims<'a, E, CommittedGroup<F>>,
         handles: Vec<H>,
         schedules: &TrustedScheduleCatalog<Cfg>,
     ) -> Result<Self, AkitaError> {
+        Self::from_committed_claims_selecting::<Cfg>(claims, handles, |profile| {
+            Ok(schedules.resolve_profiles(profile, 0)?.selection())
+        })
+    }
+
+    /// Pair committed claims with a row the caller already chose, such as the
+    /// row at one cut level in a catalog that holds several.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the claims and handles disagree, or when
+    /// `selection` is not a catalog row for the claims' profiles without an
+    /// accumulated setup prefix.
+    pub fn from_committed_claims_with_selection<Cfg: CommitmentConfig<Field = F, ExtField = E>>(
+        claims: OpeningClaims<'a, E, CommittedGroup<F>>,
+        handles: Vec<H>,
+        schedules: &TrustedScheduleCatalog<Cfg>,
+        selection: OpeningScheduleSelection,
+    ) -> Result<Self, AkitaError> {
+        Self::from_committed_claims_selecting::<Cfg>(claims, handles, |profile| {
+            let row = schedules.resolve_selection(selection)?;
+            if row.profiles() != profile || row.schedule().root_accumulated_setup_prefix_len != 0 {
+                return Err(AkitaError::InvalidInput(
+                    "selected schedule row does not open the committed profiles".into(),
+                ));
+            }
+            Ok(selection)
+        })
+    }
+
+    fn from_committed_claims_selecting<Cfg: CommitmentConfig<Field = F, ExtField = E>>(
+        claims: OpeningClaims<'a, E, CommittedGroup<F>>,
+        handles: Vec<H>,
+        select: impl FnOnce(&CommittedGroupBatchProfile) -> Result<OpeningScheduleSelection, AkitaError>,
+    ) -> Result<Self, AkitaError> {
+        let claims = ProverClaims::new(claims, Cfg::IS_ZK);
         if claims.num_groups() != handles.len() {
             return Err(AkitaError::InvalidInput(
                 "claim group count differs from commitment handle count".into(),
@@ -37,7 +80,7 @@ impl<'a, E: Field, H: CommitmentHandleMetadata, F: Field> SelectedProverOpeningD
                 .map(|group| *group.commitment().profile())
                 .collect(),
         )?;
-        let selection = schedules.resolve_profiles(&profile, 0)?.selection();
+        let selection = select(&profile)?;
         let opening_layout = claims.committed_layout()?;
         for ((layout, handle), claim) in opening_layout
             .groups()
@@ -70,28 +113,18 @@ impl<'a, E: Field, H: CommitmentHandleMetadata, F: Field> SelectedProverOpeningD
                 "final group was committed under a different producer contract".into(),
             ));
         }
-        let groups = claims
+        let digests = claims
             .groups()
             .iter()
-            .map(|g| {
-                PolynomialGroupClaims::new(
-                    g.point().to_vec(),
-                    g.evaluations().to_vec(),
-                    g.commitment().commitment().clone(),
-                )
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+            .map(|group| *group.commitment().digest())
+            .collect();
         Ok(Self {
             setup_batch: None,
             profile,
             selection,
-            digests: claims
-                .groups()
-                .iter()
-                .map(|group| *group.commitment().digest())
-                .collect(),
+            digests,
             opening_data: ProverOpeningData::from_parts(
-                OpeningClaims::from_groups(groups)?,
+                claims.into_payloads(),
                 opening_layout,
                 handles,
             )?,
@@ -117,17 +150,19 @@ impl<'a, E: Field, H: CommitmentHandleMetadata, F: Field> SelectedProverOpeningD
             return Ok(self);
         }
         let domain = statement.polynomial().field_len();
-        let successor_prefix = schedules
-            .resolve_selection(self.selection)?
-            .schedule()
+        let selected = schedules.resolve_selection(self.selection)?.schedule();
+        let cut_level = selected.zk.map(|zk| zk.cut_level());
+        let successor_prefix = selected
             .recursive_folds
             .get(level as usize)
             .and_then(|fold| fold.params.setup_prefix())
             .map(|prefix| prefix.n_prefix())
             .transpose()?;
         if level == 0 && successor_prefix.is_some_and(|n_prefix| n_prefix != domain) {
+            // Keep the selected row's cut level: a catalog may hold the same
+            // profiles at several cut levels.
             self.selection = schedules
-                .resolve_profiles(&self.profile, domain)?
+                .resolve_profiles_at_cut(&self.profile, domain, cut_level)?
                 .selection();
         }
         self.setup_batch = Some((level, statement));
@@ -151,13 +186,13 @@ impl<'a, E: Field, H: CommitmentHandleMetadata, F: Field> SelectedProverOpeningD
 }
 
 pub struct ProverOpeningData<'a, E: Clone, G, F: Field> {
-    opening_claims: OpeningClaims<'a, E, Commitment<F>>,
+    pub(crate) opening_claims: ProverClaims<'a, E, Commitment<F>>,
     opening_layout: OpeningClaimsLayout,
     pub(crate) groups: Vec<G>,
 }
 impl<'a, PointF: Clone, G, CommitF: Field> ProverOpeningData<'a, PointF, G, CommitF> {
     pub(crate) fn from_parts(
-        opening_claims: OpeningClaims<'a, PointF, Commitment<CommitF>>,
+        opening_claims: ProverClaims<'a, PointF, Commitment<CommitF>>,
         opening_layout: OpeningClaimsLayout,
         groups: Vec<G>,
     ) -> Result<Self, AkitaError> {
@@ -201,6 +236,78 @@ impl<'a, PointF: Clone, G, CommitF: Field> ProverOpeningData<'a, PointF, G, Comm
             .map(PolynomialGroupClaims::commitment)
             .collect()
     }
+
+    pub(crate) fn as_borrowed(&self) -> BorrowedOpeningData<'_, 'a, PointF, G, CommitF> {
+        BorrowedOpeningData {
+            opening_claims: &self.opening_claims,
+            opening_layout: &self.opening_layout,
+            groups: &self.groups,
+        }
+    }
+}
+
+/// Borrowed view of [`ProverOpeningData`] so root and recursive folds never
+/// deep-clone opening claims or their evaluation vectors.
+#[derive(Clone, Copy)]
+pub(crate) struct BorrowedOpeningData<'view, 'claims, E: Clone, G, F: Field> {
+    opening_claims: &'view OpeningClaims<'claims, E, Commitment<F>>,
+    opening_layout: &'view OpeningClaimsLayout,
+    groups: &'view [G],
+}
+
+impl<'view, 'claims, PointF: Clone, G, CommitF: Field>
+    BorrowedOpeningData<'view, 'claims, PointF, G, CommitF>
+{
+    pub(crate) fn new(
+        opening_claims: &'view OpeningClaims<'claims, PointF, Commitment<CommitF>>,
+        opening_layout: &'view OpeningClaimsLayout,
+        groups: &'view [G],
+    ) -> Result<Self, AkitaError> {
+        if opening_claims.num_groups() != groups.len()
+            || groups.len() != opening_layout.num_groups()
+        {
+            return Err(AkitaError::Internal(
+                "assembled opening claims, handles, and layout have different group counts".into(),
+            ));
+        }
+        for (claims, layout) in opening_claims.groups().iter().zip(opening_layout.groups()) {
+            if claims.point().len() > layout.num_vars()
+                || claims.evaluations().len() != layout.num_polynomials()
+            {
+                return Err(AkitaError::Internal(
+                    "assembled opening claim shape differs from group layout".into(),
+                ));
+            }
+        }
+        Ok(Self {
+            opening_claims,
+            opening_layout,
+            groups,
+        })
+    }
+
+    pub(crate) fn opening_claims(&self) -> &OpeningClaims<'claims, PointF, Commitment<CommitF>> {
+        self.opening_claims
+    }
+
+    pub(crate) fn opening_layout(&self) -> &OpeningClaimsLayout {
+        self.opening_layout
+    }
+
+    pub(crate) fn group(&self, index: usize) -> Result<&G, AkitaError> {
+        self.groups.get(index).ok_or_else(|| {
+            AkitaError::Internal("assembled opening has no handle for the requested group".into())
+        })
+    }
+
+    pub(crate) fn commitments(&self) -> Vec<&Commitment<CommitF>> {
+        self.opening_claims
+            .groups()
+            .iter()
+            .map(PolynomialGroupClaims::commitment)
+            .collect()
+    }
+
     /// Bind the root statement: each group's commitment digest, then each
     /// group's opening point.
     pub(crate) fn append_to<C>(

@@ -23,7 +23,11 @@ where
         folded_by_claim,
         scalar_openings.clone(),
     );
-    PreparedGroupOpening::new(scalar_openings, handle)
+    if handle.is_secret() {
+        PreparedGroupOpening::new_secret(scalar_openings, handle)
+    } else {
+        PreparedGroupOpening::new(scalar_openings, handle)
+    }
 }
 
 pub(in crate::opaque) fn coefficient_packing<F, E>(
@@ -44,5 +48,9 @@ where
         partials_by_claim,
         scalar_openings.clone(),
     );
-    PreparedGroupOpening::new(scalar_openings, handle)
+    if handle.is_secret() {
+        PreparedGroupOpening::new_secret(scalar_openings, handle)
+    } else {
+        PreparedGroupOpening::new(scalar_openings, handle)
+    }
 }

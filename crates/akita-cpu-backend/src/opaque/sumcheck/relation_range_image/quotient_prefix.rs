@@ -28,7 +28,7 @@ use super::wide_mass::WideMass;
 use super::*;
 use crate::opaque::sumcheck::relation_range_image::evaluation_trace::PreparedLaneWeights;
 use crate::opaque::sumcheck::{add_assign_all, parallel_tasks, sum_partials};
-use akita_algebra::eq_poly::EqPolynomial;
+use akita_algebra::eq_evals;
 
 /// Maximum number of coefficient rounds served from the compact witness.
 const MAX_PREFIX_ROUNDS: usize = 6;
@@ -554,7 +554,7 @@ impl<E: Field + Ring + Unreduced> CompactQuotientPrefix<E> {
         witness: &PackedSignedDigits,
         lane_weights: &[E],
         linear_terms: &PreparedProverLinearTerms<E>,
-        split_eq: &GruenSplitEq<E>,
+        split_eq: &GruenSplitEqPolynomial<E>,
         stage1_point: &[E],
         batching_coeff: E,
         b: usize,
@@ -580,7 +580,7 @@ impl<E: Field + Ring + Unreduced> CompactQuotientPrefix<E> {
             return Ok(None); // Unsupported geometry uses the ordinary coefficient-round path.
         }
         // The optimization needs equality tables after two prefix folds.
-        let Some((eq_low, eq_high)) = split_eq.remaining_eq_tables_after(2) else {
+        let Some((eq_low, eq_high)) = split_eq.remaining_tables_after(2) else {
             return Ok(None);
         };
         let last_round = coefficient_bits.min(MAX_PREFIX_ROUNDS) - 1;
@@ -731,8 +731,8 @@ impl<E: Field + Ring + Unreduced> CompactQuotientPrefix<E> {
     /// Range-image message of a round that keeps the witness compact.
     pub(super) fn norm_round<'a>(
         &self,
-        split_eq: &GruenSplitEq<E>,
-        recovery: Option<PreparedLinearQRecovery<'a, E>>,
+        split_eq: &GruenSplitEqPolynomial<E>,
+        recovery: Option<PreparedLinearRecovery<'a, E>>,
     ) -> PrefixNormRound<'a, E> {
         match self.challenges.len() {
             0 => PrefixNormRound::Polynomial(self.norm_cache.round0_norm_poly()),
@@ -749,8 +749,8 @@ impl<E: Field + Ring + Unreduced> CompactQuotientPrefix<E> {
     pub(super) fn materialize<'a>(
         &self,
         witness: PackedSignedDigitView<'_>,
-        split_eq: &GruenSplitEq<E>,
-        recovery: Option<PreparedLinearQRecovery<'a, E>>,
+        split_eq: &GruenSplitEqPolynomial<E>,
+        recovery: Option<PreparedLinearRecovery<'a, E>>,
     ) -> (Vec<E>, PrefixNormRound<'a, E>) {
         debug_assert_eq!(self.challenges.len(), self.last_round);
         match self.last_round {
@@ -840,8 +840,8 @@ impl<E: Field + Ring + Unreduced> CompactQuotientPrefix<E> {
     fn lookup_round_terms<'a>(
         &self,
         round: usize,
-        split_eq: &GruenSplitEq<E>,
-        recovery: Option<PreparedLinearQRecovery<'a, E>>,
+        split_eq: &GruenSplitEqPolynomial<E>,
+        recovery: Option<PreparedLinearRecovery<'a, E>>,
         out: Option<&mut [E]>,
     ) -> NormRoundTerms<'a, E> {
         let totals = match (round, recovery.is_some()) {
@@ -862,18 +862,18 @@ impl<E: Field + Ring + Unreduced> CompactQuotientPrefix<E> {
 
     fn lookup_round<const G: usize, const SKIP_LINEAR: bool>(
         &self,
-        split_eq: &GruenSplitEq<E>,
+        split_eq: &GruenSplitEqPolynomial<E>,
         out: Option<&mut [E]>,
     ) -> [E; 3] {
         let class_count = self.quad_fold.len();
-        let group_weights = EqPolynomial::evals(&self.challenges[2..])
-            .expect("compact prefix challenge count is bounded");
+        let group_weights =
+            eq_evals(&self.challenges[2..]).expect("compact prefix challenge count is bounded");
         debug_assert_eq!(group_weights.len(), G);
         let lookups = group_weights
             .iter()
             .flat_map(|&weight| self.quad_fold.iter().map(move |&fold| weight * fold))
             .collect::<Vec<_>>();
-        let (eq_low, eq_high) = split_eq.remaining_eq_tables();
+        let (eq_low, eq_high) = (split_eq.e_in_current(), split_eq.e_out_current());
         let pair_count = self.classes.len() / (2 * G);
         let task_pairs = pair_count
             .div_ceil(parallel_tasks(TASKS_PER_THREAD))
@@ -955,7 +955,12 @@ impl<E: Field + Ring + Unreduced> RelationRoundState<E> {
         prefix: &CompactQuotientPrefix<E>,
         weights: &RelationWeightFactorization<E>,
     ) -> (RoundMessage<E>, UnivariatePoly<E>) {
-        let norm = prefix.norm_round(&self.split_eq, self.split_eq.prepare_linear_q_recovery());
+        let norm = prefix.norm_round(
+            &self.split_eq,
+            self.split_eq
+                .round()
+                .and_then(|round| round.prepare_linear_q_recovery()),
+        );
         let norm_poly = self.norm_poly_from_prefix(norm);
         let mut message =
             prefix.relation_message(weights.common_alpha_factor(), &self.linear_terms);
@@ -975,7 +980,10 @@ impl<E: Field + Ring + Unreduced + Fold> RelationRoundState<E> {
         r: E,
     ) {
         fold_evals_in_place(weights.common_alpha_factor_mut(), r);
-        self.split_eq.bind(r);
+        self.split_eq
+            .round_mut()
+            .expect("active stage-2 round")
+            .bind(r);
         self.linear_terms.fold_coefficients(r);
         engine.bind(r);
     }

@@ -1,6 +1,6 @@
 use super::*;
 use akita_algebra::{
-    eq_poly::EqPolynomial, offset_eq::OffsetEqWindow, ring::ResidueKernelPoint,
+    eq_evals, eq_evals_prefix, offset_eq::OffsetEqWindow, ring::ResidueKernelPoint,
     row_batch::dot_base_rows_batched,
 };
 use jolt_field::{ExtField, Unreduced, Zero};
@@ -131,7 +131,7 @@ impl<E: Field> EvaluatedReducedCompressionMatrix<E> {
                 "reduced compression high point exceeds the checked point dimension".into(),
             )
         })?;
-        let low_equality = EqPolynomial::evals(low_point)?;
+        let low_equality = eq_evals(low_point)?;
         let high_equality = OffsetEqWindow::new(high_point)?;
         if low_equality.len() != ring_dimension {
             return Err(AkitaError::Internal(
@@ -413,7 +413,7 @@ where
         akita_params::RelationWitnessGeometry::for_level(lp, opening_batch, extension_degree)?;
     let relation_layout = relation_geometry.rhs_layout();
     let row_families = relation_layout.row_families()?;
-    let row_weights = EqPolynomial::evals_prefix(tau1, row_families.len())?;
+    let row_weights = eq_evals_prefix(tau1, row_families.len())?;
     let coefficient_block_len = lp
         .compression_relation_address_geometry(
             opening_batch,
@@ -542,7 +542,7 @@ mod tests {
         let tau1 = (0..params.relation_row_index_num_vars(&opening_batch).unwrap())
             .map(|index| F::from_u64(11 + index as u64))
             .collect::<Vec<_>>();
-        let row_weights = EqPolynomial::evals_prefix(&tau1, row_families.len()).unwrap();
+        let row_weights = eq_evals_prefix(&tau1, row_families.len()).unwrap();
         let physical_field_len = witness_layout.live_coeff_len().next_power_of_two();
         let alpha = F::from_u64(19);
         let program = build_reduced_compression_relation_weights::<F, F>(

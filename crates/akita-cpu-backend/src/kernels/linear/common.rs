@@ -154,6 +154,173 @@ pub(super) fn validate_digit_rows_for_log_basis<const D: usize>(
     }
 }
 
+/// Balanced-digit alphabet specification for a secret digit vector whose
+/// leading `prefix_len` ring columns (message) and optional trailing columns
+/// (hiding masks) may use different balanced bases.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SecretDigitSpanSpec {
+    /// Number of leading ring columns governed by `prefix_log_basis`.
+    /// Any remaining columns are governed by `suffix_log_basis`.
+    pub(crate) prefix_len: usize,
+    /// Balanced log-basis of the leading message columns.
+    pub(crate) prefix_log_basis: u32,
+    /// Balanced log-basis of the trailing hiding-mask columns.
+    pub(crate) suffix_log_basis: u32,
+}
+
+impl SecretDigitSpanSpec {
+    /// Uniform alphabet across every column of a secret digit vector.
+    #[inline]
+    pub(crate) const fn uniform(log_basis: u32) -> Self {
+        Self {
+            prefix_len: usize::MAX,
+            prefix_log_basis: log_basis,
+            suffix_log_basis: log_basis,
+        }
+    }
+
+    /// Split alphabet: first `prefix_len` ring columns at `prefix_log_basis`,
+    /// remaining columns at `suffix_log_basis`.
+    #[inline]
+    pub(crate) const fn split(
+        prefix_len: usize,
+        prefix_log_basis: u32,
+        suffix_log_basis: u32,
+    ) -> Self {
+        Self {
+            prefix_len,
+            prefix_log_basis,
+            suffix_log_basis,
+        }
+    }
+
+    /// Public arithmetic basis covering both spans (`max(prefix, suffix)`).
+    #[inline]
+    pub(crate) const fn effective_log_basis(self) -> u32 {
+        if self.prefix_log_basis >= self.suffix_log_basis {
+            self.prefix_log_basis
+        } else {
+            self.suffix_log_basis
+        }
+    }
+}
+
+/// Validate secret digit rows across both spans without short-circuiting on
+/// individual coefficients or reporting offending secret values or offsets.
+#[inline]
+pub(super) fn validate_secret_digit_rows_for_spans<const D: usize>(
+    rows: &[[i8; D]],
+    len: usize,
+    spec: SecretDigitSpanSpec,
+    context: &str,
+) -> Result<(), AkitaError> {
+    validate_i8_log_basis(spec.prefix_log_basis)?;
+    validate_i8_log_basis(spec.suffix_log_basis)?;
+    let active_len = len.min(rows.len());
+    let split = spec.prefix_len.min(active_len);
+    let prefix_ok = digit_rows_within_digit_bound(
+        &rows[..split],
+        split,
+        balanced_digit_abs_bound(spec.prefix_log_basis),
+    );
+    let suffix_ok = digit_rows_within_digit_bound(
+        &rows[split..active_len],
+        active_len - split,
+        balanced_digit_abs_bound(spec.suffix_log_basis),
+    );
+    if prefix_ok & suffix_ok {
+        Ok(())
+    } else {
+        Err(AkitaError::InvalidInput(format!(
+            "secret digit rows lie outside the configured balanced basis {context}"
+        )))
+    }
+}
+
+/// Drop-guard wrapping one CRT+NTT scratch slot that wipes on drop when
+/// `wipe_on_drop` is set (zero wipe overhead on clear paths).
+pub(super) struct WipingNtt<W: PrimeWidth, const K: usize, const D: usize> {
+    value: CyclotomicCrtNtt<W, K, D>,
+    wipe_on_drop: bool,
+}
+
+impl<W: PrimeWidth, const K: usize, const D: usize> WipingNtt<W, K, D> {
+    #[inline]
+    pub(super) fn zero(wipe_on_drop: bool) -> Self {
+        Self {
+            value: CyclotomicCrtNtt::zero(),
+            wipe_on_drop,
+        }
+    }
+}
+
+impl<W: PrimeWidth, const K: usize, const D: usize> core::ops::Deref for WipingNtt<W, K, D> {
+    type Target = CyclotomicCrtNtt<W, K, D>;
+
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        &self.value
+    }
+}
+
+impl<W: PrimeWidth, const K: usize, const D: usize> core::ops::DerefMut for WipingNtt<W, K, D> {
+    #[inline]
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.value
+    }
+}
+
+impl<W: PrimeWidth, const K: usize, const D: usize> Drop for WipingNtt<W, K, D> {
+    fn drop(&mut self) {
+        if self.wipe_on_drop {
+            self.value.wipe();
+        }
+    }
+}
+
+/// Drop-guard wrapping a vector of CRT+NTT scratch or accumulator slots that
+/// wipes every element on drop when `wipe_on_drop` is set.
+pub(super) struct WipingNttVec<W: PrimeWidth, const K: usize, const D: usize> {
+    values: Vec<CyclotomicCrtNtt<W, K, D>>,
+    wipe_on_drop: bool,
+}
+
+impl<W: PrimeWidth, const K: usize, const D: usize> WipingNttVec<W, K, D> {
+    #[inline]
+    pub(super) fn zeroed(len: usize, wipe_on_drop: bool) -> Self {
+        Self {
+            values: vec![CyclotomicCrtNtt::zero(); len],
+            wipe_on_drop,
+        }
+    }
+}
+
+impl<W: PrimeWidth, const K: usize, const D: usize> core::ops::Deref for WipingNttVec<W, K, D> {
+    type Target = [CyclotomicCrtNtt<W, K, D>];
+
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        &self.values
+    }
+}
+
+impl<W: PrimeWidth, const K: usize, const D: usize> core::ops::DerefMut for WipingNttVec<W, K, D> {
+    #[inline]
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.values
+    }
+}
+
+impl<W: PrimeWidth, const K: usize, const D: usize> Drop for WipingNttVec<W, K, D> {
+    fn drop(&mut self) {
+        if self.wipe_on_drop {
+            for value in &mut self.values {
+                value.wipe();
+            }
+        }
+    }
+}
+
 #[inline]
 pub(super) fn aligned_i8_tile_width(
     raw_width: usize,

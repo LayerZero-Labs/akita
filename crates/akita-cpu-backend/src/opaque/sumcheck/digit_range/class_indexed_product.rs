@@ -13,10 +13,10 @@ use super::round_accumulation::{
     accumulate_equality_weighted_class_values, accumulate_equality_weighted_values,
 };
 use super::{MAX_QUARTET_TABLE_CLASS_COUNT, MAX_TREE_STAGE_Q_DEGREE};
-use akita_algebra::split_eq::GruenSplitEq;
+use akita_algebra::{gruen_split_eq, GruenSplitEqPolynomial};
 use akita_error::AkitaError;
 use akita_params::DigitRangePlan;
-use akita_sumcheck::EqFactoredSumcheckInstanceProver;
+use akita_prover::sumcheck::EqFactoredSumcheckInstanceProver;
 use jolt_field::{Field, Ring};
 use jolt_field::{Fold, Unreduced};
 use jolt_poly::OmittedConstantPoly;
@@ -361,7 +361,7 @@ pub(super) struct ClassIndexedProductSubcheckProver<E: Field, const LANES: usize
     pair_layout: ExactPrefixLayout,
     quartet_layout: ExactPrefixLayout,
     parent_weights: Vec<E>,
-    split_eq: GruenSplitEq<E>,
+    split_eq: GruenSplitEqPolynomial<E>,
     input_claim: E,
     interpolation: RoundInterpolation<E>,
     arity: ProductArity,
@@ -432,7 +432,7 @@ impl<E: Field + Ring, const LANES: usize> ClassIndexedProductSubcheckProver<E, L
                 pair_coefficients,
             }),
             parent_weights,
-            split_eq: GruenSplitEq::new(equality_point)?,
+            split_eq: gruen_split_eq(equality_point, None)?,
             input_claim,
             interpolation: RoundInterpolation::new().ok_or_else(|| {
                 AkitaError::Internal(
@@ -469,13 +469,16 @@ impl<E: Field + Ring + Fold + Unreduced, const LANES: usize> EqFactoredSumcheckI
     }
 
     fn current_tau(&self) -> E {
-        self.split_eq.current_tau()
+        self.split_eq
+            .round()
+            .expect("active digit-range product round")
+            .coordinate()
     }
 
     fn compute_round_eq_factored(&mut self, round: usize, claim: E) -> OmittedConstantPoly<E> {
         debug_assert_eq!(round, self.rounds_completed);
         let (equality_prefix_weights, equality_suffix_weights) =
-            self.split_eq.remaining_eq_tables();
+            (self.split_eq.e_in_current(), self.split_eq.e_out_current());
         let coefficients = match &self.product_table {
             ProductTableState::Compact(CompactProductState {
                 source,
@@ -536,7 +539,7 @@ impl<E: Field + Ring + Fold + Unreduced, const LANES: usize> EqFactoredSumcheckI
                         self.arity,
                         &self.parent_weights,
                         claim,
-                        self.split_eq.current_tau(),
+                        self.current_tau(),
                         self.interpolation,
                     )
                 }
@@ -563,7 +566,7 @@ impl<E: Field + Ring + Fold + Unreduced, const LANES: usize> EqFactoredSumcheckI
                     self.arity,
                     &self.parent_weights,
                     claim,
-                    self.split_eq.current_tau(),
+                    self.current_tau(),
                     self.interpolation,
                 )
             }
@@ -573,7 +576,10 @@ impl<E: Field + Ring + Fold + Unreduced, const LANES: usize> EqFactoredSumcheckI
 
     fn ingest_challenge(&mut self, round: usize, challenge: E) {
         debug_assert_eq!(round, self.rounds_completed);
-        self.split_eq.bind(challenge);
+        self.split_eq
+            .round_mut()
+            .expect("active digit-range product round")
+            .bind(challenge);
         if self.rounds_completed == 0 && self.num_rounds >= 2 {
             let deferred = match &self.product_table {
                 ProductTableState::Compact(CompactProductState { source, nodes, .. }) => {
@@ -602,7 +608,7 @@ impl<E: Field + Ring + Fold + Unreduced, const LANES: usize> EqFactoredSumcheckI
                             &self.parent_weights,
                         );
                         let (equality_prefix_weights, equality_suffix_weights) =
-                            self.split_eq.remaining_eq_tables();
+                            (self.split_eq.e_in_current(), self.split_eq.e_out_current());
                         let pair_class_count = source.class_count() * source.class_count();
                         Some(accumulate_equality_weighted_class_values(
                             equality_prefix_weights,

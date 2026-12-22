@@ -1,6 +1,9 @@
 use crate::opaque::RecursiveWitnessFlat;
 use akita_error::{checked, AkitaError};
-use akita_types::pack_tensor_base_lift_i8_digits;
+use akita_types::{
+    pack_tensor_base_lift_i8_digits, pack_tensor_base_lift_i8_digits_secret_into,
+    tensor_base_lift_packed_len,
+};
 use jolt_field::{ExtField, Field};
 
 fn tensor_extension_split<F, E>(context: &'static str) -> Result<(usize, usize), AkitaError>
@@ -29,9 +32,46 @@ where
     E: ExtField<F>,
 {
     let (_split_bits, width) = tensor_extension_split::<F, E>("packing")?;
-    let packed = pack_tensor_base_lift_i8_digits::<D>(logical_w.digits(), E::DEGREE, width)?;
-    RecursiveWitnessFlat::from_tensor_packed_i8_digits(packed, logical_w.live_coeff_len())?
+    let secret = logical_w.packed_digits().is_secret();
+    if secret {
+        let required_len =
+            tensor_base_lift_packed_len::<D>(logical_w.digits().len(), E::DEGREE, width)?;
+        let mut packed_vec = Vec::new();
+        packed_vec.try_reserve_exact(required_len).map_err(|_| {
+            AkitaError::InvalidInput("packed tensor output allocation failed".to_string())
+        })?;
+        packed_vec.resize(required_len, 0i8);
+        let mut packed = zeroize::Zeroizing::new(packed_vec);
+        pack_tensor_base_lift_i8_digits_secret_into::<D>(
+            logical_w.digits(),
+            E::DEGREE,
+            width,
+            &mut packed[..],
+        )?;
+        // Each tensor-packed slot combines at most two logical digits for
+        // E::DEGREE >= 2 (sum/difference of two b-bit signed integers lies in
+        // [-2^b, 2^b - 1], i.e., exact (b + 1)-bit signed width, capped at i8).
+        let base_width = logical_w.packed_digits().bit_width();
+        let public_width = if E::DEGREE == 1 {
+            base_width
+        } else {
+            base_width.saturating_add(1).min(8)
+        };
+        RecursiveWitnessFlat::from_tensor_packed_i8_digits_with_secrecy(
+            &packed,
+            logical_w.live_coeff_len(),
+            Some(public_width),
+        )?
         .align_for_commitment_ring_dim(D)
+    } else {
+        let packed = pack_tensor_base_lift_i8_digits::<D>(logical_w.digits(), E::DEGREE, width)?;
+        RecursiveWitnessFlat::from_tensor_packed_i8_digits_with_secrecy(
+            &packed,
+            logical_w.live_coeff_len(),
+            None,
+        )?
+        .align_for_commitment_ring_dim(D)
+    }
 }
 
 #[cfg(test)]

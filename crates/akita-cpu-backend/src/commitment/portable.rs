@@ -1,4 +1,4 @@
-use super::shared_inner::{InnerRowPool, InnerRows};
+use super::shared_inner::{InnerRowPool, InnerRows, ZeroizingRingRows};
 use akita_error::AkitaError;
 use akita_params::{
     CompressionChainPlan, CompressionChainWitness, PackedNegativeBinary, RingRelationMode,
@@ -13,6 +13,8 @@ use jolt_field::CanonicalEncoding;
 use jolt_field::Field;
 use std::borrow::Cow;
 use std::io::{Read, Write};
+use std::sync::Arc;
+use zeroize::Zeroizing;
 
 fn validate_compression_stage_count(stage_count: usize) -> Result<(), SerializationError> {
     if matches!(stage_count, 0 | COMPRESSION_MAP_COUNT) {
@@ -65,6 +67,8 @@ pub(crate) struct PortableCommitmentHandle<F: Field> {
     ring_dim: usize,
     outer_compression_stages: Vec<Vec<u8>>,
     outer_compression_quotients: Vec<RingVec<F>>,
+    /// Slice-major B hiding-randomness coefficients; `None` when clear.
+    outer_randomness: Option<Arc<Zeroizing<Vec<i8>>>>,
 }
 
 impl<F: Field> core::fmt::Debug for PortableCommitmentHandle<F> {
@@ -83,12 +87,16 @@ impl<F: Field> PortableCommitmentHandle<F> {
     ///
     /// Returns an error for a zero or inconsistent ring dimension, unequal
     /// per-polynomial coefficient lengths, or storage above repository limits.
-    pub(crate) fn new(ring_dim: usize, inner_rows: Vec<RingVec<F>>) -> Result<Self, AkitaError> {
+    pub(crate) fn new(
+        ring_dim: usize,
+        inner_rows: impl Into<InnerRows<F>>,
+    ) -> Result<Self, AkitaError> {
         let hint = Self {
-            inner_rows: InnerRows::Owned(inner_rows),
+            inner_rows: inner_rows.into(),
             ring_dim,
             outer_compression_stages: Vec::new(),
             outer_compression_quotients: Vec::new(),
+            outer_randomness: None,
         };
         hint.validate_shape()
             .map_err(|error| AkitaError::InvalidInput(error.to_string()))?;
@@ -104,12 +112,12 @@ impl<F: Field> PortableCommitmentHandle<F> {
     /// Construct a hint carrying the two packed outer-compression stages.
     pub(crate) fn new_with_outer_compression(
         ring_dim: usize,
-        inner_rows: Vec<RingVec<F>>,
+        inner_rows: impl Into<InnerRows<F>>,
         witness: &CompressionChainWitness,
         quotients: &[RingVec<F>],
     ) -> Result<Self, AkitaError> {
         let hint = Self {
-            inner_rows: InnerRows::Owned(inner_rows),
+            inner_rows: inner_rows.into(),
             ring_dim,
             outer_compression_stages: witness
                 .stages()
@@ -117,6 +125,7 @@ impl<F: Field> PortableCommitmentHandle<F> {
                 .map(|stage| stage.bytes().to_vec())
                 .collect(),
             outer_compression_quotients: quotients.to_vec(),
+            outer_randomness: None,
         };
         hint.validate_shape()
             .map_err(|error| AkitaError::InvalidInput(error.to_string()))?;
@@ -138,25 +147,33 @@ impl<F: Field> PortableCommitmentHandle<F> {
         )
     }
 
-    /// Construct a one-polynomial hint carrying reduced-mode compression
-    /// stages and no polynomial-modulus quotient images.
-    pub(crate) fn singleton_with_reduced_outer_compression(
-        inner_rows: RingVec<F>,
-        witness: &CompressionChainWitness,
-    ) -> Result<Self, AkitaError> {
-        let hint = Self {
-            ring_dim: inner_rows.ring_dim(),
-            inner_rows: InnerRows::Owned(vec![inner_rows]),
-            outer_compression_stages: witness
-                .stages()
-                .iter()
-                .map(|stage| stage.bytes().to_vec())
-                .collect(),
-            outer_compression_quotients: Vec::new(),
-        };
-        hint.validate_shape()
-            .map_err(|error| AkitaError::InvalidInput(error.to_string()))?;
-        Ok(hint)
+    /// Attach randomness after the rows have entered wiping storage.
+    pub(super) fn with_outer_randomness(mut self, outer_randomness: Zeroizing<Vec<i8>>) -> Self {
+        if !outer_randomness.is_empty() {
+            self.outer_randomness = Some(Arc::new(outer_randomness));
+        }
+        self
+    }
+
+    /// Slice-major B hiding-randomness coefficients; empty when clear.
+    pub(crate) fn outer_randomness(&self) -> &[i8] {
+        self.outer_randomness
+            .as_deref()
+            .map_or(&[], |masks| masks.as_slice())
+    }
+
+    /// Shared handle to hiding randomness, avoiding a copy on handoff.
+    pub(crate) fn shared_outer_randomness(&self) -> Option<Arc<Zeroizing<Vec<i8>>>> {
+        self.outer_randomness.clone()
+    }
+
+    pub(crate) fn is_secret(&self) -> bool {
+        matches!(self.inner_rows, InnerRows::Secret(_)) || !self.outer_randomness().is_empty()
+    }
+
+    /// Shared handle to secret wiping inner rows, avoiding a copy on handoff.
+    pub(crate) fn secret_inner_rows(&self) -> Option<Arc<ZeroizingRingRows<F>>> {
+        self.inner_rows.secret_arc()
     }
 
     /// Shared A ring dimension.
@@ -380,6 +397,11 @@ impl<F: Field + AkitaSerialize> PortableCommitmentHandle<F> {
         compress: Compress,
     ) -> Result<(), SerializationError> {
         self.validate_shape()?;
+        if self.is_secret() {
+            return Err(SerializationError::InvalidData(
+                "hiding commitment hints cannot be persisted".into(),
+            ));
+        }
         self.inner_rows
             .len()
             .serialize_with_mode(&mut writer, compress)?;
@@ -593,6 +615,7 @@ where
             ring_dim,
             outer_compression_stages,
             outer_compression_quotients,
+            outer_randomness: None,
         };
         hint.validate_shape()?;
         if validate == Validate::Yes {
@@ -641,6 +664,24 @@ mod tests {
     use crate::commitment::shared_inner::SHARED_MATERIALIZATIONS;
 
     type F = Fp32<251>;
+
+    #[test]
+    fn secret_rows_without_fresh_randomness_stay_private_across_clones() {
+        let inner = InnerRows::Secret(Arc::new(ZeroizingRingRows::new(vec![rows(1, 6, 2)])));
+        let original = PortableCommitmentHandle::new(2, inner).unwrap();
+        let mut cloned = original.clone();
+        assert!(Arc::ptr_eq(
+            &original.secret_inner_rows().unwrap(),
+            &cloned.secret_inner_rows().unwrap()
+        ));
+        drop(original);
+        assert!(cloned.outer_randomness().is_empty());
+        assert!(cloned.share_inner_rows(&InnerRowPool::default()).is_err());
+        let mut bytes = Vec::new();
+        assert!(cloned.serialize_uncompressed(&mut bytes).is_err());
+        assert!(bytes.is_empty());
+        assert_eq!(cloned.inner_rows().unwrap().as_ref(), &[rows(1, 6, 2)]);
+    }
 
     #[test]
     fn sharing_setup_prefix_rows_preserves_hint_bytes_and_clones() {
@@ -877,9 +918,11 @@ mod tests {
             .collect::<Result<Vec<_>, _>>()
             .unwrap();
         let witness = CompressionChainWitness::new(plan.clone(), stages).unwrap();
-        let hint = PortableCommitmentHandle::singleton_with_reduced_outer_compression(
-            rows(10, 8, 4),
+        let hint = PortableCommitmentHandle::new_with_outer_compression(
+            4,
+            vec![rows(10, 8, 4)],
             &witness,
+            &[],
         )
         .unwrap();
         hint.validate_outer_compression_mode(&plan, RingRelationMode::ReducedEvaluation)

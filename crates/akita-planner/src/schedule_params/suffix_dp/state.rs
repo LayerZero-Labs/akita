@@ -399,6 +399,19 @@ pub(crate) struct SuffixCtx<'a> {
     pub(crate) level_zero_is_root: bool,
     pub(crate) relation_traversal_order: RelationTraversalOrder,
     pub(crate) relation_mode_filter: RelationModeFilter,
+    /// Zero-knowledge cut whose levels are planned masked; `None` plans a
+    /// clear schedule.
+    pub(crate) zk: Option<akita_params::zk::ZkOpeningSchedule>,
+    pub(crate) root_offload: RootOffload,
+}
+
+/// Whether the root edge may stay direct.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RootOffload {
+    /// Price both direct and offloaded root edges.
+    Priced,
+    /// Require a setup-prefixed successor, including for inherited batches.
+    Forced { required_elements: usize },
 }
 
 #[derive(Clone, Copy)]

@@ -726,7 +726,14 @@ fn recursive_packing_phases_share_one_relation_authority() {
     let batch =
         <RecursiveWitnessFlat as RootOpeningSource<F, 256>>::opening_batch(&source_refs).unwrap();
     let partials = CpuBackend::<F, E>::for_arithmetic_tests()
-        .coefficient_packing_partials_batch(None, batch, SubringCoefficientPackingPlan { tables })
+        .coefficient_packing_partials_batch(
+            None,
+            batch,
+            SubringCoefficientPackingPlan {
+                tables,
+                secret: false,
+            },
+        )
         .unwrap();
     let d_input = materialize_coefficient_packing_d_input::<F, 128>(
         &fixture.params,
@@ -734,6 +741,7 @@ fn recursive_packing_phases_share_one_relation_authority() {
         fixture.relation_plan.relation_witness_geometry(),
         0,
         &partials,
+        false,
     )
     .unwrap();
     assert_eq!(
@@ -754,7 +762,8 @@ fn recursive_packing_phases_share_one_relation_authority() {
         panic!("packing fixture changed method");
     };
     let product =
-        fold_coefficient_packing_group(geometry, &partials, canonical_subring_challenges).unwrap();
+        fold_coefficient_packing_group(geometry, &partials, canonical_subring_challenges, false)
+            .unwrap();
     assert_eq!(product.geometry(), geometry);
     assert_eq!(
         product.reduced_base_field_coordinates().len(),
@@ -775,6 +784,7 @@ fn recursive_packing_phases_share_one_relation_authority() {
                 &[E::one()],
                 tables.live_block_weights(),
                 tables.tail_weights(),
+                false,
             )
         })
         .collect::<Result<Vec<_>, _>>()

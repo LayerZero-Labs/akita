@@ -112,11 +112,11 @@ where
         level,
         0,
     );
-    let shape = akita_sumcheck::SumcheckShape::new(
+    let shape = crate::sumcheck::SumcheckShape::new(
         max_tail_vars,
         akita_params::EXTENSION_OPENING_REDUCTION_DEGREE,
     )?;
-    let (rho, claim) = akita_sumcheck::prove_sumcheck::<F, E, _, _>(
+    let (rho, claim) = crate::sumcheck::prove_sumcheck::<F, E, _, _>(
         &mut kernel,
         &mut channel,
         shape,
@@ -182,7 +182,7 @@ struct EorSumcheck<
     field: std::marker::PhantomData<F>,
 }
 impl<F: Field + CanonicalEncoding, E: Field, B: crate::backend::OpaqueEorKernel<F, E>>
-    akita_sumcheck::SumcheckKernel<E> for EorSumcheck<'_, F, E, B>
+    crate::sumcheck::SumcheckKernel<E> for EorSumcheck<'_, F, E, B>
 {
     fn num_rounds(&self) -> usize {
         self.rounds

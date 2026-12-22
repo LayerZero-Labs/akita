@@ -1,14 +1,20 @@
 //! Akita-specific sumcheck stage implementations.
 //!
-//! Generic sumcheck proof types, traits, and drivers live in `akita-sumcheck`.
-//! Consumer-owned digit-range, relation/range-image, and stage implementations
-//! live here; recursive witness storage remains in `opaque::recursive`.
+//! Generic sumcheck drivers come from `jolt-sumcheck` via `akita-prover` and
+//! `akita-types`. Consumer-owned digit-range, relation/range-image, and stage
+//! implementations live here; recursive witness storage remains in
+//! `opaque::recursive`.
 
+mod accum;
+mod compact_fold;
 pub(crate) mod digit_range;
 mod physical_l2_norm;
 mod prefix_lookup;
 pub(crate) mod relation_range_image;
 mod stage3;
+
+pub(crate) use accum::reduce_signed_accum;
+pub(crate) use compact_fold::CompactPairFoldLut;
 
 // --- Shared helpers ------------------------------------------------------
 

@@ -238,6 +238,8 @@ fn cpu_ring_switch_relation_rows_use_distinct_open_and_outer_bases() {
                 n_a: 0,
                 log_basis_open: 2,
                 log_basis_outer: 3,
+                d_secret: false,
+                b_secret: None,
             },
         )
         .expect("backend ring-switch relation rows");

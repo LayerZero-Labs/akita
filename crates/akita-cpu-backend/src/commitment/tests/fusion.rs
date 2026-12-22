@@ -11,6 +11,7 @@ use crate::commitment::{
     PreparedInnerCommitment, ResidentStatePolicy, ResolvedCommitSource, StageDimensionCapabilities,
     StageResources, TerminalTFieldsMessage, UncompressedCommitPlan, UncompressedCommitmentOutput,
 };
+use crate::opaque::opening_data::OpeningData;
 use crate::opaque::{
     ComputeBackendSetup, CpuBackend, CpuCompressionOperation, CpuInnerCommitOperation,
     CpuOuterCommitOperation, CpuPreparedSetup, NttCacheOwnerId, NttOperationCluster,
@@ -111,9 +112,10 @@ impl InnerCommitOperation<F> for RecordingInner<'_> {
         state: &CommitmentStateBinding,
         plan: &crate::opaque::CommitInnerPlan,
         sources: &[ResolvedCommitSource<'_, F>],
+        secret: bool,
     ) -> Result<InnerCommitOutput, AkitaError> {
         self.calls.fetch_add(1, Ordering::SeqCst);
-        self.operation.commit_inner(state, plan, sources)
+        self.operation.commit_inner(state, plan, sources, secret)
     }
 }
 
@@ -127,7 +129,7 @@ impl InnerImageExportOperation<F> for RecordingInnerConsumer {
         &self,
         plan: &crate::opaque::CommitInnerPlan,
         image: &BackendStateRef<InnerImage>,
-    ) -> Result<Vec<RingVec<F>>, AkitaError> {
+    ) -> Result<OpeningData<Vec<RingVec<F>>>, AkitaError> {
         self.events
             .lock()
             .map_err(|_| AkitaError::Internal("fused event recorder is poisoned".into()))?
@@ -174,12 +176,20 @@ impl FusedInnerOuterOperation<F> for RecordingFused<'_> {
         for _ in 0..self.attempts_per_call.load(Ordering::SeqCst) {
             self.record(FusedEvent::SubmitFused)?;
         }
-        let inner = self.inner.commit_inner(state, plan.inner(), sources)?;
+        let inner = self.inner.commit_inner(
+            state,
+            plan.inner(),
+            sources,
+            sources.iter().any(ResolvedCommitSource::is_secret),
+        )?;
         self.record(FusedEvent::DeviceAComplete)?;
         self.record(FusedEvent::DeviceBBegin)?;
-        let u = self
-            .outer
-            .commit_outer(plan, InnerImageInput::Owned(inner.image()))?;
+        let u = self.outer.commit_outer(
+            plan,
+            InnerImageInput::Owned(inner.image()),
+            &[],
+            sources.iter().any(ResolvedCommitSource::is_secret),
+        )?;
         let output = UncompressedCommitmentOutput::new(inner.into_image(), u, plan)?;
         self.record(FusedEvent::HostResult)?;
         Ok(output)

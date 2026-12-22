@@ -35,6 +35,7 @@ impl InnerCommitOperation<F> for UnusedInner {
         _state: &CommitmentStateBinding,
         _plan: &crate::opaque::CommitInnerPlan,
         _sources: &[ResolvedCommitSource<'_, F>],
+        _secret: bool,
     ) -> Result<InnerCommitOutput, AkitaError> {
         Err(AkitaError::InvalidInput("unused test operation".into()))
     }
@@ -47,6 +48,8 @@ impl OuterCommitOperation<F> for UnusedOuter {
         &self,
         _plan: &crate::commitment::UncompressedCommitPlan,
         _inner: InnerImageInput<'_, F>,
+        _randomness: &[i8],
+        _source_is_secret: bool,
     ) -> Result<RingVec<F>, AkitaError> {
         Err(AkitaError::InvalidInput("unused test operation".into()))
     }
@@ -76,9 +79,12 @@ impl OuterCommitOperation<F> for RecordingCpuOuter<'_> {
         &self,
         plan: &crate::commitment::UncompressedCommitPlan,
         inner: InnerImageInput<'_, F>,
+        randomness: &[i8],
+        source_is_secret: bool,
     ) -> Result<RingVec<F>, AkitaError> {
         self.calls.fetch_add(1, Ordering::SeqCst);
-        self.operation.commit_outer(plan, inner)
+        self.operation
+            .commit_outer(plan, inner, randomness, source_is_secret)
     }
 }
 

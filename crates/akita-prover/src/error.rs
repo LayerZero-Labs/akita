@@ -47,6 +47,15 @@ impl From<AkitaError> for FoldResponseError {
     }
 }
 
+impl From<jolt_zk::masking::ZkError> for FoldResponseError {
+    fn from(error: jolt_zk::masking::ZkError) -> Self {
+        match error {
+            jolt_zk::masking::ZkError::FoldOverflow { level } => Self::FoldOverflow { level },
+            other => Self::Akita(AkitaError::from(other)),
+        }
+    }
+}
+
 impl fmt::Display for FoldResponseError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
