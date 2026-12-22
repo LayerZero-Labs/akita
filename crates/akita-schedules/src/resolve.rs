@@ -1,6 +1,6 @@
 //! Strict runtime schedule resolution.
 
-use crate::audit::audit_resolved_schedule;
+use crate::audit::{audit_resolved_schedule, ScheduleAdmission};
 use crate::runtime::planned_next_witness_len;
 use crate::PlannerPolicy;
 use akita_error::AkitaError;
@@ -35,26 +35,25 @@ impl ResolvedScheduleRow {
         schedule: FoldSchedule,
         policy: &PlannerPolicy,
     ) -> Result<Self, AkitaError> {
-        schedule.validate_nonterminal_opening_execution(policy.claim_ext_degree)?;
-        audit_resolved_schedule(&profiles, &schedule, policy)?;
+        Self::try_new_admitting(profiles, schedule, policy, ScheduleAdmission::Clear)
+    }
+
+    /// Semantically audit one expanded row under `admission` and derive its
+    /// public identity.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AkitaError::InvalidSetup`] or [`AkitaError::UnsupportedSchedule`]
+    /// when the row fails structural, security, or admission checks.
+    pub fn try_new_admitting(
+        profiles: CommittedGroupBatchProfile,
+        schedule: FoldSchedule,
+        policy: &PlannerPolicy,
+        admission: ScheduleAdmission,
+    ) -> Result<Self, AkitaError> {
+        audit_resolved_schedule(&profiles, &schedule, policy, admission)?;
         validate_schedule_ring_dims(&schedule)?;
         validate_canonical_transition_lengths(&profiles.opening_layout()?, &schedule, policy)?;
-        if let Some(prefix) = schedule
-            .recursive_folds
-            .first()
-            .and_then(|fold| fold.params.setup_prefix())
-        {
-            let expected = akita_params::active_setup_field_len(
-                &schedule.root.params,
-                &profiles.opening_layout()?,
-            )?
-            .max(schedule.root_accumulated_setup_prefix_len);
-            if prefix.setup_natural_len != Some(expected) {
-                return Err(AkitaError::InvalidSetup(
-                    "root setup prefix does not match the combined setup footprint".into(),
-                ));
-            }
-        }
         let selection = OpeningScheduleSelection {
             row_digest: schedule_row_digest(&profiles, &schedule)?,
         };
@@ -146,6 +145,20 @@ pub(crate) fn validate_canonical_transition_lengths(
     let mut producer = &schedule.root;
     let mut producer_opening = root_layout.clone();
     for (index, step) in schedule.recursive_folds.iter().enumerate() {
+        if let Some(prefix) = step.params.setup_prefix() {
+            // Only the root can share its setup slot with inherited claims.
+            let local = akita_params::active_setup_field_len(&producer.params, &producer_opening)?;
+            let expected = if index == 0 {
+                local.max(schedule.root_accumulated_setup_prefix_len)
+            } else {
+                local
+            };
+            if prefix.setup_natural_len != Some(expected) {
+                return Err(AkitaError::InvalidSetup(format!(
+                    "recursive fold {index} setup prefix does not match the producer's setup footprint"
+                )));
+            }
+        }
         let geometry = akita_params::RelationWitnessGeometry::for_level(
             &producer.params,
             &producer_opening,
