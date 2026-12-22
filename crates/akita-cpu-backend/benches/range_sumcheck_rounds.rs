@@ -1,6 +1,6 @@
 //! Fixed-seed first-round baselines. Fixture preparation is outside timing.
 
-use akita_algebra::eq_poly::EqPolynomial;
+use akita_algebra::eq_evals;
 use akita_cpu_backend::benchmark_support::{
     DenseRelationWeights, LowBasisRangeCheckProver, PackedSignedDigits, PreparedProverLinearTerms,
     RelationRangeImageProver, RelationWeightOracle,
@@ -38,7 +38,7 @@ impl Fixture {
             .map(|_| F::random(&mut rng))
             .collect();
         let lanes: Vec<F> = (0..1 << LANE_BITS).map(|_| F::random(&mut rng)).collect();
-        let eq = EqPolynomial::evals(&point).unwrap();
+        let eq = eq_evals(&point).unwrap();
         let mut range_claim = F::zero();
         let mut relation_claim = F::zero();
         for (index, &digit) in digits.iter().enumerate() {
@@ -102,7 +102,7 @@ fn rounds(c: &mut Criterion) {
     // arithmetic kernels.
     let r = F::from_u64(3);
     let fold = |lo, hi| lo + r * (hi - lo);
-    let eq_suffix = EqPolynomial::evals(&fixture.point[1..]).unwrap();
+    let eq_suffix = eq_evals(&fixture.point[1..]).unwrap();
 
     let mut digit = fixture.digit();
     let q = digit.compute_round_eq_factored(0, F::zero());

@@ -1,11 +1,13 @@
-//! Baselines for the Akita eq APIs that predate the Jolt cutover.
+//! Benchmarks for Akita’s Jolt-backed equality tables.
 //! Linux instruction count: valgrind --tool=callgrind --collect-atstart=no
 //! --toggle-collect=akita_eq_vars_16_le <bench-executable> --instruction-count
 
-use akita_algebra::eq_poly::{EqPolynomial, SplitEqEvals};
-use akita_algebra::split_eq::GruenSplitEq;
+use akita_algebra::{
+    eq_evals, eq_evals_mapped, eq_evals_prefix, gruen_split_eq, tensor_eq_table, EQ_TABLE_BUDGET,
+};
 use criterion::{BatchSize, BenchmarkId, Criterion};
 use jolt_field::{Field, FpExt4, Prime128Offset275, Prime128Offset6A23801F, Prime32Offset99, Ring};
+use jolt_poly::{EqPolynomial, PointRef};
 use rand::SeedableRng;
 use rand_chacha::ChaCha20Rng;
 use std::hint::black_box;
@@ -23,19 +25,26 @@ fn orders<E: Field>(c: &mut Criterion, field: &str) {
     for n in [12, 14, 16, 17, 20, 22] {
         let r = point::<E>(n, 300 + n as u64);
         group.bench_function(BenchmarkId::new("le", n), |b| {
-            b.iter(|| EqPolynomial::evals(black_box(&r)).unwrap());
+            b.iter(|| eq_evals(black_box(&r)).unwrap());
         });
     }
     for n in [10, 14] {
         let mut r = point::<E>(n, 600 + n as u64);
         // Jolt passes this fixture MSB-first; Akita accepts LSB-first points.
         r.reverse();
-        // Akita appends each new LSB, matching Jolt's cached_msb recurrence.
+        // Keep the cached MSB recurrence in the benchmark matrix.
         group.bench_function(BenchmarkId::new("cached_msb", n), |b| {
-            b.iter(|| EqPolynomial::evals_cached(black_box(&r)).unwrap());
+            b.iter(|| {
+                EqPolynomial::<E>::evals_cached_msb_in(
+                    &PointRef::low_to_high(black_box(&r)),
+                    None,
+                    EQ_TABLE_BUDGET,
+                )
+                .unwrap()
+            });
         });
         group.bench_function(BenchmarkId::new("tensor", n), |b| {
-            b.iter(|| SplitEqEvals::new(black_box(&r)).unwrap());
+            b.iter(|| tensor_eq_table(black_box(&r)).unwrap());
         });
     }
     group.finish();
@@ -46,14 +55,14 @@ fn builders<E: Field>(c: &mut Criterion, field: &str) {
     for n in 12..=18 {
         let r = point::<E>(n, 0xe12 + n as u64);
         group.bench_function(BenchmarkId::new("evals", n), |b| {
-            b.iter(|| EqPolynomial::evals(black_box(&r)).unwrap());
+            b.iter(|| eq_evals(black_box(&r)).unwrap());
         });
         group.bench_function(BenchmarkId::new("mapped", n), |b| {
-            b.iter(|| EqPolynomial::evals_mapped(black_box(&r), |x| x * x).unwrap());
+            b.iter(|| eq_evals_mapped(black_box(&r), |x| x * x).unwrap());
         });
         group.bench_function(BenchmarkId::new("evals_then_map", n), |b| {
             b.iter(|| {
-                let mut table = EqPolynomial::evals(black_box(&r)).unwrap();
+                let mut table = eq_evals(black_box(&r)).unwrap();
                 #[cfg(feature = "parallel")]
                 {
                     use rayon::prelude::*;
@@ -68,7 +77,7 @@ fn builders<E: Field>(c: &mut Criterion, field: &str) {
         });
         for len in [1, (1 << n) / 3, 1 << n] {
             group.bench_function(BenchmarkId::new(format!("prefix_{len}"), n), |b| {
-                b.iter(|| EqPolynomial::evals_prefix(black_box(&r), len).unwrap());
+                b.iter(|| eq_evals_prefix(black_box(&r), len).unwrap());
             });
         }
     }
@@ -84,28 +93,31 @@ fn gruen(c: &mut Criterion) {
         r.reverse();
         let label = format!("LowToHigh_{n}");
         group.bench_function(BenchmarkId::new("construct", &label), |b| {
-            b.iter(|| GruenSplitEq::new(black_box(&r)).unwrap());
+            b.iter(|| gruen_split_eq(black_box(&r), None).unwrap());
         });
-        // Build fresh state outside the timed sweep; Akita does not implement Clone.
+        // Build fresh state outside the timed sweep.
         group.bench_function(BenchmarkId::new("bind", &label), |b| {
             b.iter_batched(
-                || GruenSplitEq::new(&r).unwrap(),
+                || gruen_split_eq(&r, None).unwrap(),
                 |mut state| {
                     for &challenge in &challenges {
-                        state.bind(black_box(challenge));
+                        state.round_mut().unwrap().bind(black_box(challenge));
                     }
                     state
                 },
                 BatchSize::SmallInput,
             );
         });
-        let split = GruenSplitEq::new(&r).unwrap();
-        let (l0, l1) = split.linear_factor_evals();
+        let split = gruen_split_eq(&r, None).unwrap();
+        let round = split.round().unwrap();
+        let (l0, l1) = round.linear_evals();
         let hint = l0 * F::from_u64(3) + l1 * F::from_u64(12);
         group.bench_function(BenchmarkId::new("degree_3", &label), |b| {
             b.iter(|| {
-                split
-                    .try_gruen_poly_deg_3(black_box(F::from_u64(3)), F::from_u64(2), hint)
+                round
+                    .gruen_poly_deg_3(black_box(F::from_u64(3)), F::from_u64(2), hint, || {
+                        F::from_u64(12)
+                    })
                     .unwrap()
             });
         });
@@ -117,7 +129,7 @@ fn gruen(c: &mut Criterion) {
 #[no_mangle]
 #[inline(never)]
 pub fn akita_eq_vars_16_le(r: &[F]) -> Vec<F> {
-    EqPolynomial::evals(black_box(r)).unwrap()
+    eq_evals(black_box(r)).unwrap()
 }
 
 fn main() {
@@ -127,7 +139,7 @@ fn main() {
             std::process::exit(2);
         }
         let r = point::<F>(16, 316);
-        assert_eq!(akita_eq_vars_16_le(&r), EqPolynomial::evals(&r).unwrap());
+        assert_eq!(akita_eq_vars_16_le(&r), eq_evals(&r).unwrap());
         return;
     }
     let mut c = Criterion::default().configure_from_args();

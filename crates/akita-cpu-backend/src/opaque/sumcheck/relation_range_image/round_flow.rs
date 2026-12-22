@@ -82,8 +82,10 @@ impl<E: Field + Ring + Unreduced + Fold> RelationRoundState<E> {
                 let (norm, relation) = lane.round_terms(
                     witness,
                     None,
-                    self.split_eq.remaining_eq_tables(),
-                    self.split_eq.prepare_linear_q_recovery(),
+                    (self.split_eq.e_in_current(), self.split_eq.e_out_current()),
+                    self.split_eq
+                        .round()
+                        .and_then(|round| round.prepare_linear_q_recovery()),
                 );
                 RoundComputation::Terms(norm, relation)
             }
@@ -165,7 +167,10 @@ impl<E: Field + Ring + Unreduced + Fold> RelationRoundState<E> {
         weights: &mut DenseRelationWeights<E>,
         r: E,
     ) {
-        self.split_eq.bind(r);
+        self.split_eq
+            .round_mut()
+            .expect("active stage-2 round")
+            .bind(r);
         self.linear_terms.fold_coefficients(r);
         match witness {
             WitnessState::CompactPrefix(compact_witness) => {
@@ -191,7 +196,10 @@ impl<E: Field + Ring + Unreduced + Fold> RelationRoundState<E> {
         relation_moments: &mut Option<CoefficientRelationMoments<E>>,
         r: E,
     ) {
-        self.split_eq.bind(r);
+        self.split_eq
+            .round_mut()
+            .expect("active stage-2 round")
+            .bind(r);
         self.linear_terms.fold_coefficients(r);
         if let Some(moments) = relation_moments.as_mut() {
             moments.bind(r);

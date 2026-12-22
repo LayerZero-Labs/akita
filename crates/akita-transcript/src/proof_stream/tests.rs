@@ -83,7 +83,7 @@ fn failed_challenge_message_decode_poisons_the_verifier() {
 #[test]
 fn public_absorption_never_extends_the_argument_string() {
     let mut prover = new_prover_channel(b"public-size");
-    crate::ProverTranscript::send(&mut prover, &[7u8; 3]);
+    crate::ProverTranscript::send(&mut prover, &[7u8; 8]);
     let before = prover.narg_string().to_vec();
     public_bytes(&mut prover, site(1, 0), b"public fold payload").unwrap();
     assert_eq!(prover.narg_string(), before);
@@ -340,7 +340,7 @@ fn bounded_payload_rejects_over_maximum_input_and_proofs() {
     ));
 
     let mut prover = new_prover_channel(b"bounded");
-    crate::ProverTranscript::send(&mut prover, &9u32.to_le_bytes());
+    crate::ProverTranscript::send(&mut prover, &9u64.to_le_bytes());
     let proof = prover.narg_string().to_vec();
     let mut verifier = new_verifier_channel(b"bounded", &proof);
     assert!(receive_bounded_bytes(&mut verifier, site(SITE_FAMILY_TERMINAL, 7), 8).is_err());
