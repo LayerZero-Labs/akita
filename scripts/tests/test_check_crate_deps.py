@@ -11,6 +11,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 PACKAGES = (
     "akita-error",
+    "akita-projection",
     "akita-params",
     "akita-sis-estimator",
     "akita-verifier",
@@ -96,6 +97,13 @@ esac
         self.assertIn("akita-setup", result.stderr)
         result, trees = self.run_check("akita-setup", packages=PACKAGES[:-1])
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(trees, [])
+
+    def test_projection_is_required_even_when_explicit(self):
+        packages = tuple(name for name in PACKAGES if name != "akita-projection")
+        result, trees = self.run_check("akita-projection", packages=packages)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("required package akita-projection is missing", result.stderr)
         self.assertEqual(trees, [])
 
     def test_explicit_policy_can_override_defaults(self):

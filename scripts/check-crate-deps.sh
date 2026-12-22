@@ -3,9 +3,9 @@ set -euo pipefail
 
 # With no package argument, run every built-in dependency policy.
 if [[ $# -eq 0 ]]; then
-  for pkg in akita-error akita-params akita-sis-estimator akita-verifier \
-    akita-types akita-prover akita-cpu-backend akita-config akita-schedules \
-    akita-planner akita-setup; do
+  for pkg in akita-error akita-projection akita-params akita-sis-estimator \
+    akita-verifier akita-types akita-prover akita-cpu-backend akita-config \
+    akita-schedules akita-planner akita-setup; do
     AKITA_REQUIRE_PACKAGE=1 "$0" "$pkg"
   done
   exit 0
@@ -21,7 +21,7 @@ package_names="$(jq -er '
   then .[].name else error("invalid Cargo package list") end
 ' <<<"$metadata")"
 if ! grep -Fxq -- "$pkg" <<<"$package_names"; then
-  if [[ "${AKITA_REQUIRE_PACKAGE:-0}" == 1 ]]; then
+  if [[ "${AKITA_REQUIRE_PACKAGE:-0}" == 1 || "${pkg}" == akita-projection ]]; then
     echo "required package ${pkg} is missing from the workspace" >&2
     exit 1
   fi
@@ -35,6 +35,9 @@ else
   case "${pkg}" in
     akita-error)
       forbidden=(akita-constant-time)
+      ;;
+    akita-projection)
+      forbidden=(akita-params akita-types akita-prover akita-verifier akita-cpu-backend akita-pcs akita-setup akita-config akita-schedules akita-planner akita-constant-time)
       ;;
     akita-params)
       forbidden=(akita-types akita-prover akita-verifier akita-cpu-backend akita-pcs akita-setup akita-config akita-schedules akita-planner akita-constant-time)
