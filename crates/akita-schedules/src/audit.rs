@@ -150,6 +150,7 @@ fn audit_price(
 ) -> Result<(), AkitaError> {
     let required = rounded_up_collision_bound(
         policy.sis_security_policy,
+        policy.sis_table_digest,
         policy.sis_modulus_profile,
         role,
         ring_dimension,

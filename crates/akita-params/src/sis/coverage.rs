@@ -282,12 +282,50 @@ pub fn sis_role_cell(
     })
 }
 
+/// Extension seam: projected L2 norm check (#538).
+///
+/// Whether an outer or opening ring `dimension` lies below every A dimension.
+/// Only the `projected-l2` feature admits one: 32, on the Fp128 and Fp64
+/// outer and opening dispatch arms. A planner suffix level pairs it with its
+/// A dimension, and the ring-32 table (`SisTableDigest::RING32_OUTER_OPENING`)
+/// prices its cells.
+#[must_use]
+pub const fn is_narrow_outer_opening_dimension(dimension: usize) -> bool {
+    dimension < crate::MIN_A_ROLE_FOLD_CHALLENGE_RING_D
+}
+
+const fn is_ring32_outer_opening_cell(role: SisMatrixRole, ring_dimension: u32) -> bool {
+    !matches!(role, SisMatrixRole::Inner)
+        && is_narrow_outer_opening_dimension(ring_dimension as usize)
+}
+
 /// Enumerate every exact production matrix-role coverage cell.
 ///
-/// These are the cells the generated table is built from. A profile whose
-/// [`SisModulusProfileId::row_owner`] is another profile adds no cell here;
-/// [`sis_role_cell`] accepts it at exactly the cells of its row owner.
+/// These are the cells the generated production table is built from. A
+/// profile whose [`SisModulusProfileId::row_owner`] is another profile adds no
+/// cell here; [`sis_role_cell`] accepts it at exactly the cells of its row
+/// owner.
+///
+/// Extension seam: projected L2 norm check (#538). Narrow outer and opening
+/// cells belong to `ring32_outer_opening_sis_role_cells` instead, so this
+/// list, and the production table built from it, is the same with the
+/// feature on.
 pub fn sis_role_cells() -> Vec<SisRoleCell> {
+    let mut cells = all_sis_role_cells();
+    cells.retain(|cell| !is_ring32_outer_opening_cell(cell.role, cell.ring_dimension));
+    cells
+}
+
+/// Enumerate the outer and opening cells of the ring-32 rows, which a
+/// separate generated table prices (`SisTableDigest::RING32_OUTER_OPENING`).
+#[cfg(feature = "projected-l2")]
+pub fn ring32_outer_opening_sis_role_cells() -> Vec<SisRoleCell> {
+    let mut cells = all_sis_role_cells();
+    cells.retain(|cell| is_ring32_outer_opening_cell(cell.role, cell.ring_dimension));
+    cells
+}
+
+fn all_sis_role_cells() -> Vec<SisRoleCell> {
     let profiles = [
         SisModulusProfileId::Q32Offset99,
         SisModulusProfileId::Q64Offset59,

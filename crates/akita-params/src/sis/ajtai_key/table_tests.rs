@@ -218,3 +218,49 @@ fn min_secure_rank_matches_linear_first_match_for_every_generated_row() {
         }
     }
 }
+
+#[cfg(feature = "projected-l2")]
+#[test]
+fn ring32_outer_opening_cells_resolve_only_under_the_ring32_digest() {
+    let cells = crate::sis::ring32_outer_opening_sis_role_cells();
+    assert!(!cells.is_empty());
+    for cell in cells {
+        let ring32 = key(
+            SisTableDigest::RING32_OUTER_OPENING,
+            cell.modulus_profile,
+            cell.role,
+            cell.ring_dimension,
+            cell.coeff_linf_bound,
+        );
+        assert!(min_secure_rank(ring32, 1).is_some(), "{cell:?}");
+        assert_eq!(
+            min_secure_rank(
+                SisTableKey {
+                    table_digest: SisTableDigest::CURRENT,
+                    ..ring32
+                },
+                1
+            ),
+            None,
+            "{cell:?}"
+        );
+    }
+    let production = key(
+        SisTableDigest::RING32_OUTER_OPENING,
+        SisModulusProfileId::Q128Offset6A23801F,
+        SisMatrixRole::Inner,
+        512,
+        532,
+    );
+    assert!(min_secure_rank(production, 1).is_some());
+    assert_eq!(
+        min_secure_rank(production, 1),
+        min_secure_rank(
+            SisTableKey {
+                table_digest: SisTableDigest::CURRENT,
+                ..production
+            },
+            1
+        )
+    );
+}

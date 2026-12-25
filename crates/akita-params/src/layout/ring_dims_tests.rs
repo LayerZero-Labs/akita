@@ -145,12 +145,9 @@ fn common_relation_count_depends_only_on_current_roles() {
 
 #[test]
 fn rejects_sub_d64_commitment_matrix_dimensions() {
+    validate_role_dims(CommitmentRingDims::uniform(32))
+        .expect_err("A dimensions below 64 must be rejected");
     for dims in [
-        CommitmentRingDims {
-            inner: 32,
-            outer: 32,
-            opening: 32,
-        },
         CommitmentRingDims {
             inner: 128,
             outer: 32,
@@ -162,7 +159,11 @@ fn rejects_sub_d64_commitment_matrix_dimensions() {
             opening: 32,
         },
     ] {
-        validate_role_dims(dims).expect_err("A/B/D dimensions below 64 must be rejected");
+        assert_eq!(
+            validate_role_dims(dims).is_ok(),
+            cfg!(feature = "projected-l2"),
+            "B/D dimension 32 is admitted exactly with projected-l2: {dims:?}"
+        );
     }
 }
 

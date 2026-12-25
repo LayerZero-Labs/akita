@@ -124,6 +124,8 @@ false-claim-test-seam = ["akita-cpu-backend/false-claim-test-seam"]
 compression-weights-crosscheck = ["akita-types/compression-weights-crosscheck"]
 # Dev protocol (`docs/branches.md`); see `akita-params`.
 dev-protocol = ["akita-params/dev-protocol"]
+# Projected L2 norm check (#538, default off); see `akita-params`.
+projected-l2 = ["akita-params/projected-l2"]
 [dependencies]
 akita-error = { version = "0.1.0", path = "../akita-error" }
 akita-algebra = { version = "0.1.0", path = "../akita-algebra" }
@@ -193,6 +195,11 @@ path = "tests/integration.rs"
 name = "binary_end_to_end"
 path = "tests/binary_end_to_end.rs"
 required-features = ["binary"]
+
+[[test]]
+name = "outer_opening_ring32"
+path = "tests/outer_opening_ring32.rs"
+required-features = ["projected-l2"]
 
 [[example]]
 name = "profile"

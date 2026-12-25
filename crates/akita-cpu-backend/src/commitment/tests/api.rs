@@ -93,6 +93,7 @@ fn audited_commit_params(
 
     let Some(ScheduleSisBound::Linf(b_bucket)) = rounded_up_collision_bound(
         DEFAULT_SIS_SECURITY_POLICY,
+        SisTableDigest::CURRENT,
         SisModulusProfileId::Q32Offset99,
         SisMatrixRole::Outer,
         D,
@@ -117,6 +118,7 @@ fn audited_commit_params(
 
     let Some(ScheduleSisBound::Linf(d_bucket)) = rounded_up_collision_bound(
         DEFAULT_SIS_SECURITY_POLICY,
+        SisTableDigest::CURRENT,
         SisModulusProfileId::Q32Offset99,
         SisMatrixRole::Open,
         D,
