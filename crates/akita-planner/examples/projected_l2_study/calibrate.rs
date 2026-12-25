@@ -5,7 +5,7 @@
 
 use crate::baseline::{Baseline, BaselineLevel};
 use crate::model::{
-    family, terminal_fixed_nonce_bytes, terminal_response_bytes, Caps, FieldModel, Shape,
+    family, terminal_fixed_nonce_bytes, terminal_response_bytes, Caps, FieldModel, OpNorm, Shape,
     TERMINAL_FRAMING_BYTES, TYPICAL_MARGIN,
 };
 use crate::StudyError;
@@ -70,23 +70,20 @@ impl Residual {
     }
 }
 
-/// Root source energy on the typical axis: uniform digits of a dense source, or the unit
-/// entries of a one-hot source.
+/// Root source energy: the unit entries of a one-hot source, or the digits of a dense
+/// source under `caps` (uniform on the typical axis; the committed polynomial is arbitrary,
+/// so a provable axis takes the worst case unless the root commitment carries a shift).
 pub(crate) fn root_energy(baseline: &Baseline, caps: Caps, log_basis: u32, digits: usize) -> f64 {
     let cells = (1u64 << baseline.case.num_vars) as f64;
     if baseline.case.one_hot() {
-        cells / akita_params::sis::DEFAULT_UNIT_ONEHOT_SOURCE_CHUNK_SIZE as f64
-    } else {
-        // The committed polynomial is arbitrary and is not dithered: only the typical
-        // axis may assume uniform digits.
-        let basis = f64::from(log_basis).exp2();
-        let variance = if caps == Caps::Typical {
-            basis * basis / 12.0
-        } else {
-            basis * basis / 4.0
-        };
-        cells * digits as f64 * variance
+        return cells / akita_params::sis::DEFAULT_UNIT_ONEHOT_SOURCE_CHUNK_SIZE as f64;
     }
+    let caps = match caps {
+        Caps::Dithered { markov } => Caps::Provable { markov },
+        other => other,
+    };
+    caps.field_digits(baseline.field_bits, log_basis, cells * digits as f64)
+        .energy
 }
 
 /// Typical-axis energy model run along the shipped schedule, against the caps the shipped
@@ -253,7 +250,8 @@ pub(crate) fn print(baseline: &Baseline, field: &FieldModel) -> Result<(), Study
         response.best_low_bits,
         response.best_bytes
     );
-    let l2_family = family(terminal.d_a, false).ok_or("no terminal challenge family")?;
+    let l2_family =
+        family(terminal.d_a, OpNorm::Shipped, false).ok_or("no terminal challenge family")?;
     println!(
         "terminal family: kappa2^2={} kappa1={} gamma={}",
         l2_family.kappa2_sq, l2_family.kappa1, l2_family.gamma

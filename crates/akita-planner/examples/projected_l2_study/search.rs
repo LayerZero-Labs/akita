@@ -365,7 +365,7 @@ fn undominated(mut states: Vec<State>, cost_slack: f64) -> Vec<State> {
 /// Root inner digit bases the search may use.
 pub(crate) fn root_log_bases(root: RootPin, shipped: u32) -> Vec<u32> {
     match root {
-        RootPin::Frozen | RootPin::InnerBasis => vec![shipped],
+        RootPin::Frozen | RootPin::InnerBasis | RootPin::InnerBasisNoShift => vec![shipped],
         RootPin::Free => vec![4, 8, 12, 16, 20, 24, 32],
     }
 }

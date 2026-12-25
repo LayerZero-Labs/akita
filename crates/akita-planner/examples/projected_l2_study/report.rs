@@ -78,6 +78,14 @@ fn binding(model: &Model, index: usize, level: &Level) -> String {
     let modulus_bits = f64::from(model.field.bits);
     let lift_room = modulus_bits - level.log2_lift - level.projection.log2_slack;
     notes.push(format!("lift room {lift_room:.1} bits"));
+    let outer =
+        |rank: usize, log2: f64| model.sis.threshold(rank * OUTER_RING_DIMENSION) >= log2.ceil();
+    let bucket_ok = model.sis.threshold(a_rank) >= level.log2_a_collision.ceil()
+        && (model.frozen_root.is_some() && index == 0 || outer(level.n_b, level.log2_b_collision))
+        && outer(level.n_d, level.log2_d_collision);
+    if !bucket_ok {
+        notes.push("a rank fails at the power-of-two bucket".to_string());
+    }
     notes.join("; ")
 }
 
@@ -129,7 +137,7 @@ pub(crate) fn plan(baseline: &Baseline, model: &Model, plan: &Plan) -> String {
         if terminal.family.research_filter { " RES" } else { "" },
         terminal.log2_response_cap,
         if terminal.exceeds_i16 {
-            " | RESPONSE EXCEEDS i16"
+            " | RESPONSE BOUND EXCEEDS the verifier's i16 decode"
         } else {
             ""
         },
@@ -215,9 +223,11 @@ pub(crate) fn plan(baseline: &Baseline, model: &Model, plan: &Plan) -> String {
             binding(model, index, level),
         );
     }
+    let terminal_headroom =
+        model.sis.threshold(terminal.n_a * terminal.d_a) - terminal.log2_a_collision;
     let _ = writeln!(
         out,
-        "T  | {:.1} - - | {} - - | terminal A headroom {:.1} bits",
+        "T  | {:.1} - - | {} - - | terminal A headroom {:.1} bits{}",
         terminal.log2_a_collision,
         exact_bits(
             model,
@@ -226,7 +236,12 @@ pub(crate) fn plan(baseline: &Baseline, model: &Model, plan: &Plan) -> String {
             terminal.positions * terminal.d_a,
             terminal.log2_a_collision
         ),
-        model.sis.threshold(terminal.n_a * terminal.d_a) - terminal.log2_a_collision,
+        terminal_headroom,
+        if model.sis.threshold(terminal.n_a * terminal.d_a) < terminal.log2_a_collision.ceil() {
+            "; the rank fails at the power-of-two bucket"
+        } else {
+            ""
+        },
     );
     let sumchecks: usize = plan
         .levels
@@ -261,12 +276,19 @@ pub(crate) fn summary(baseline: &Baseline, plan: Option<&Plan>) -> String {
     };
     let terminal = &plan.terminal;
     let fold_bytes: usize = plan.levels.iter().map(Level::bytes).sum();
+    let max_blocks = plan
+        .levels
+        .iter()
+        .map(|level| level.blocks)
+        .max()
+        .unwrap_or(0);
     format!(
-        "{} bytes ({:+}) | folds {} in {} levels, terminal {} (d={} nA={} {}x{}; t={} e={} z={}){} | cells {} | projections {} | {:.2} ms",
+        "{} bytes ({:+}) | folds {} in {} levels (max blocks {}), terminal {} (d={} nA={} {}x{}; t={} e={} z={}){} | cells {} | projections {} | {:.2} ms",
         plan.bytes(),
         plan.bytes() as i64 - baseline.case.catalog_bytes as i64,
         fold_bytes,
         plan.levels.len(),
+        max_blocks,
         terminal.bytes(),
         terminal.d_a,
         terminal.n_a,
