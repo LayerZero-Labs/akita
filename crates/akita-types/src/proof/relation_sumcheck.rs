@@ -6,6 +6,8 @@
 //! `w² = w(w+1) − w`. The prover's and the verifier's Stage 2 term sets list
 //! the terms a fold runs; the terms both sides share live here.
 
+#[cfg(feature = "projected-l2")]
+use super::projected_l2_terms::{ProjectedSquareTerm, ProjectionTerm};
 use super::relation_range_image::batch_l2_virtual_evaluations;
 use crate::PhysicalResponsePlan;
 use akita_algebra::eq_poly::EqPolynomial;
@@ -78,15 +80,9 @@ impl<E: Field> AddAssign for RelationSumcheckWeights<E> {
 
 /// The Stage 2 terms of a fold's norm check.
 ///
-/// Extension seam: projected L2 norm check (#538). A fold that proves squared
-/// Euclidean norm caps instead of a digit range adds a `ProjectedL2` variant
-/// with its square and projection terms: a segment indicator enters
-/// [`RelationSumcheckWeights::quadratic`] and its negative
-/// [`RelationSumcheckWeights::linear`], and a projection enters
-/// [`RelationSumcheckWeights::linear`]. The verifier evaluates the variant in
-/// [`Self::weights_at`], and each prover backend compiles it where it matches
-/// this enum. The degree-3 round loop and the other Stage 2 terms stay as they
-/// are.
+/// Each prover backend compiles the variant it supports where it matches this
+/// enum; the verifier evaluates every variant in [`Self::weights_at`]. The
+/// degree-3 round loop and the other Stage 2 terms are shared.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NormCheckTerms<'a, E, V = E> {
     /// Stage 1 checked every witness digit against the digit range and left
@@ -100,6 +96,16 @@ pub enum NormCheckTerms<'a, E, V = E> {
         /// Stage 2 batching coefficient `γ`.
         batching: E,
     },
+    /// The projected L2 norm check (#538): the square sets' exact square sums
+    /// and the parts' images, both public, so the terms' share of the input
+    /// claim is a public constant ([`crate::ProjectedL2Terms`]).
+    #[cfg(feature = "projected-l2")]
+    ProjectedL2 {
+        /// One term per square set, in the shape's order.
+        squares: &'a [ProjectedSquareTerm<E>],
+        /// One term per part, in the shape's order.
+        projection: &'a [ProjectionTerm<E>],
+    },
 }
 
 impl<E: Field, V> NormCheckTerms<'_, E, V> {
@@ -108,8 +114,12 @@ impl<E: Field, V> NormCheckTerms<'_, E, V> {
     /// # Errors
     ///
     /// Returns [`AkitaError::InvalidSize`] when `point` and the terms'
-    /// equality point differ in length.
-    pub fn weights_at(&self, point: &[E]) -> Result<RelationSumcheckWeights<E>, AkitaError> {
+    /// equality point differ in length, and the error of a projected-L2
+    /// indicator or transpose evaluation.
+    pub fn weights_at(&self, point: &[E]) -> Result<RelationSumcheckWeights<E>, AkitaError>
+    where
+        E: 'static,
+    {
         match self {
             Self::RangeImage {
                 point: stage1_point,
@@ -118,6 +128,40 @@ impl<E: Field, V> NormCheckTerms<'_, E, V> {
             } => Ok(RelationSumcheckWeights::quadratic(
                 *batching * EqPolynomial::mle(stage1_point, point)?,
             )),
+            #[cfg(feature = "projected-l2")]
+            Self::ProjectedL2 {
+                squares,
+                projection,
+            } => super::projected_l2_terms::weights_at(squares, projection, point),
+        }
+    }
+
+    /// The terms' share of the Stage 2 input claim in a claim algebra:
+    /// `scale(s₁, γ)` for a range image, whose value the claim type holds, and
+    /// `constant(c)` for terms whose share `c` is public.
+    pub fn claim_with<C>(
+        &self,
+        scale: impl FnOnce(&V, E) -> C,
+        #[cfg_attr(
+            not(feature = "projected-l2"),
+            expect(
+                unused_variables,
+                reason = "only projected-L2 terms claim a public share"
+            )
+        )]
+        constant: impl FnOnce(E) -> C,
+    ) -> C {
+        match self {
+            Self::RangeImage {
+                range_image_evaluation,
+                batching,
+                ..
+            } => scale(range_image_evaluation, *batching),
+            #[cfg(feature = "projected-l2")]
+            Self::ProjectedL2 {
+                squares,
+                projection,
+            } => constant(super::projected_l2_terms::claim(squares, projection)),
         }
     }
 }
@@ -125,13 +169,7 @@ impl<E: Field, V> NormCheckTerms<'_, E, V> {
 impl<E: Field> NormCheckTerms<'_, E> {
     /// The terms' share of the Stage 2 input claim.
     pub fn claim(&self) -> E {
-        match self {
-            Self::RangeImage {
-                range_image_evaluation,
-                batching,
-                ..
-            } => *batching * *range_image_evaluation,
-        }
+        self.claim_with(|value, batching| batching * *value, |claim| claim)
     }
 }
 

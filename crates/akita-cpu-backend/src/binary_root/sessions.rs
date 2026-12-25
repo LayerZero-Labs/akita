@@ -199,11 +199,17 @@ where
         padded.resize(live_len, 0);
         PackedSignedDigits::from_i8_digits_auto(padded)
     };
+    // A binary root has no projected L2 norm check.
     let NormCheckTerms::RangeImage {
         point: stage1_point,
         range_image_evaluation,
         batching,
-    } = norm_check;
+    } = norm_check
+    else {
+        return Err(AkitaError::InvalidInput(
+            "a binary root runs the digit-range norm check".into(),
+        ));
+    };
     let mut session = CpuStage2SessionHandle::from_structured_relation(
         digits,
         Box::new(profiles),

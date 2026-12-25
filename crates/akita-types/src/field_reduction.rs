@@ -11,7 +11,10 @@ use jolt_field::{Ext2, ExtField, Field, FpExt4, FpExt8, PseudoMersenne, Ring};
 
 /// Extension fields whose `ExtField::to_base_vec` coordinates are the
 /// ring-subfield coordinates consumed by [`psi_embed`] and [`embed_subfield`].
-pub trait FpExtEncoding<F: Field>: ExtField<F> {
+///
+/// `'static` lets kernels specialize on the concrete field type, as the
+/// projection transpose of the projected L2 norm check's Stage 2 weights does.
+pub trait FpExtEncoding<F: Field>: ExtField<F> + 'static {
     /// Borrow coordinates in the ring-subfield basis.
     fn ext_coords(&self) -> &[F];
 

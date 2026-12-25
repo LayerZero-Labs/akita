@@ -93,9 +93,11 @@ impl<'a> GrindingPlanCursor<'a> {
         })
     }
 
+    /// Consume one whole zero-width run: a fold group's challenges or a
+    /// projected-L2 level's seeds.
     fn consume_run(&mut self, site: GrindingSite, multiplicity: usize) -> Result<(), AkitaError> {
         let run = self.plan.runs().get(self.run_index).ok_or_else(|| {
-            AkitaError::InvalidInput("fold-challenge replay has no remaining plan run".into())
+            AkitaError::InvalidInput("zero-width run replay has no remaining plan run".into())
         })?;
         if self.run_offset != 0
             || run.site() != site
@@ -104,11 +106,11 @@ impl<'a> GrindingPlanCursor<'a> {
             || usize::try_from(run.multiplicity()).ok() != Some(multiplicity)
         {
             return Err(AkitaError::InvalidInput(
-                "fold-challenge replay request differs from the next plan run".into(),
+                "zero-width run replay request differs from the next plan run".into(),
             ));
         }
         self.run_index = self.run_index.checked_add(1).ok_or_else(|| {
-            AkitaError::Internal("fold-challenge replay run index overflows usize".into())
+            AkitaError::Internal("zero-width run replay index overflows usize".into())
         })?;
         Ok(())
     }
@@ -137,6 +139,37 @@ const fn value_fits(value: u32, width: u8) -> bool {
         32 => true,
         _ => false,
     }
+}
+
+/// Consume a projected-L2 level's seed run, then squeeze its `parts` seeds:
+/// one 32-byte challenge message per part at the level's `ProjectionSeeds`
+/// site, with no proof of work.
+fn projection_seeds(
+    cursor: &mut GrindingPlanCursor<'_>,
+    state: &mut impl ProofChannel,
+    level: u32,
+    parts: usize,
+) -> Result<Vec<[u8; 32]>, AkitaError> {
+    let site = GrindingSite::ProjectionSeeds { level };
+    cursor.consume_run(site, parts)?;
+    (0..parts)
+        .map(|part| {
+            let part = u32::try_from(part).map_err(|_| {
+                AkitaError::InvalidInput("projection seed index exceeds u32".into())
+            })?;
+            state.context(ProtocolContextRecord::new(
+                site.site_id(part).to_bytes(),
+                ProtocolMessageKind::Challenge as u32,
+                0,
+                0,
+                32,
+            ));
+            state.challenge_message(32, |bytes| {
+                <[u8; 32]>::try_from(bytes)
+                    .map_err(|_| AkitaError::Internal("projection seed width".into()))
+            })
+        })
+        .collect()
 }
 
 fn next_entry(
@@ -597,6 +630,17 @@ impl<'plan, C: ProverGrindingChannel> ProverGrinding<'plan, C> {
         result
     }
 
+    /// Consume a projected-L2 level's seed run and squeeze its `parts` seeds.
+    pub fn projection_seeds(
+        &mut self,
+        level: u32,
+        parts: usize,
+    ) -> Result<Vec<[u8; 32]>, AkitaError> {
+        let result = projection_seeds(&mut self.cursor, &mut *self.state, level, parts);
+        self.invalid |= result.is_err();
+        result
+    }
+
     /// Require that replay consumed exactly the grinding plan of levels
     /// `0..=cut_level` without error.
     ///
@@ -812,6 +856,14 @@ pub trait FoldResponseReplay: GrindingReplay {
         group: u32,
         coordinate_count: usize,
     ) -> Result<(), AkitaError>;
+
+    /// Consume a projected-L2 level's seed run and squeeze its `parts` seeds.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AkitaError::InvalidInput`] on a plan mismatch and
+    /// [`AkitaError::InvalidProof`] on a rejected transcript.
+    fn projection_seeds(&mut self, level: u32, parts: usize) -> Result<Vec<[u8; 32]>, AkitaError>;
 }
 
 impl<'proof, C: VerifierGrindingChannel<'proof>> FoldResponseReplay
@@ -840,6 +892,14 @@ impl<'proof, C: VerifierGrindingChannel<'proof>> FoldResponseReplay
                     multiplicity,
                 )
             });
+        if result.is_err() {
+            self.poison();
+        }
+        result
+    }
+
+    fn projection_seeds(&mut self, level: u32, parts: usize) -> Result<Vec<[u8; 32]>, AkitaError> {
+        let result = projection_seeds(&mut self.cursor, &mut *self.state, level, parts);
         if result.is_err() {
             self.poison();
         }

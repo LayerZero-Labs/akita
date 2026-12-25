@@ -53,8 +53,9 @@ impl ProjectedL2Message {
         Ok(bytes)
     }
 
-    /// Decode a received message, checking every image against its plan and
-    /// every square sum against its cap.
+    /// Decode a received message, checking every image against its plan,
+    /// every square sum against its cap, and the response norm the square
+    /// sums bound against `cap_Z2` ([`ProjectedL2Shape::check_response_norm`]).
     fn decode(shape: &ProjectedL2Shape, bytes: &[u8]) -> Result<Self, AkitaError> {
         if bytes.len() != shape.message_bytes() {
             return Err(AkitaError::InvalidProof);
@@ -92,6 +93,7 @@ impl ProjectedL2Message {
                 Ok(sum)
             })
             .collect::<Result<Vec<_>, _>>()?;
+        shape.check_response_norm(&square_sums)?;
         Ok(Self {
             images,
             square_sums,
@@ -108,8 +110,8 @@ impl ProjectedL2Message {
 ///
 /// Returns [`AkitaError::InvalidInput`] on a masked channel, whose plain
 /// exchange would publish the integers, and [`AkitaError::InvalidProof`] when
-/// the received message has the wrong length, an image outside its plan or a
-/// square sum above its cap.
+/// the received message has the wrong length, an image fails its plan, a
+/// square sum exceeds its cap, or the response norm exceeds `cap_Z2`.
 pub fn projected_l2_message<F, G>(
     grinding: &mut G,
     level: u32,
