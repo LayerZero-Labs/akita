@@ -6,7 +6,7 @@
 /// facts. [`crate::sis::collision_bound`] is the one map from the first to the
 /// collision norm the second must cover.
 ///
-/// Extension seam: projected L2 norm check. A fold that proves a squared
+/// Extension seam: projected L2 norm check (#538). A fold that proves a squared
 /// Euclidean norm cap instead of a digit range adds a variant here and its arm
 /// in [`crate::sis::collision_bound`]; the consumers of that function do not
 /// change.

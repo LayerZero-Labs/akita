@@ -575,7 +575,7 @@ pub trait MatrixRole: sealed::Sealed {
 
 /// The key a B or D matrix's rank is audited against.
 ///
-/// Extension seam: Euclidean B and D keys (projected L2 norm check). A second
+/// Extension seam: Euclidean B and D keys (projected L2 norm check, #538). A second
 /// kind of key is a new variant here. [`CommitMatrix::sis_table_key`] is
 /// fallible so that every consumer of a coefficient-`L∞` key refuses it, and
 /// consumers that only compare prices read [`Self::priced_bound`].
