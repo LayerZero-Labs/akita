@@ -224,12 +224,23 @@ pub(crate) enum RootPin {
     /// As `InnerBasis`, with no shift in the root commitment: the source and the root
     /// inner-image digits keep their worst-case envelopes.
     InnerBasisNoShift,
+    /// As `InnerBasisNoShift`, with the root inner image priced over the setup randomness
+    /// of `A` (`SETUP_RANDOM_ROOT_T` times uniform digits), for inputs chosen independently
+    /// of the setup: not the standard completeness notion.
+    InnerBasisSetupRandom,
 }
+
+/// Root inner-image energy over uniform digits for inputs chosen independently of the setup,
+/// repeated-block inputs included (note 23, section 6).
+const SETUP_RANDOM_ROOT_T: f64 = 1.29;
 
 impl RootPin {
     /// The root commitment carries no shift.
     pub(crate) fn unshifted(self) -> bool {
-        matches!(self, Self::Frozen | Self::InnerBasisNoShift)
+        matches!(
+            self,
+            Self::Frozen | Self::InnerBasisNoShift | Self::InnerBasisSetupRandom
+        )
     }
 }
 
@@ -304,12 +315,15 @@ pub(crate) struct Axes {
     /// Coefficient-packing levels take the mode, A priced with the challenge subring
     /// family's operator norm; otherwise the catalog's packed levels are kept as shipped.
     pub(crate) packed_in_mode: bool,
+    /// The provable terminal must fit the verifier's i16 response decode,
+    /// `sqrt(t * cap) <= 2^15`; otherwise an escape or width tag carries wider coefficients.
+    pub(crate) terminal_i16: bool,
 }
 
 impl Axes {
     pub(crate) fn label(&self) -> String {
         format!(
-            "caps={} opnorm={} z={} root={} {}{}{}{}",
+            "caps={} opnorm={} z={} root={} {}{}{}{}{}",
             self.caps.label(),
             self.opnorm.label(),
             self.z_route.map_or("free", ZRoute::label),
@@ -317,6 +331,9 @@ impl Axes {
                 RootPin::Frozen => "frozen",
                 RootPin::InnerBasis => "inner-pinned",
                 RootPin::InnerBasisNoShift => "inner-pinned,unshifted",
+                RootPin::InnerBasisSetupRandom => {
+                    "inner-pinned,unshifted,root-t-over-setup-randomness(non-standard completeness)"
+                }
             },
             self.cells.label(),
             if self.bucketed {
@@ -329,6 +346,11 @@ impl Axes {
                 ""
             } else {
                 " packed=catalog-prefix(L-inf range proofs)"
+            },
+            if self.terminal_i16 {
+                " terminal=i16-constrained"
+            } else {
+                ""
             },
         )
     }
@@ -1142,7 +1164,12 @@ impl Model {
         } else {
             caps
         };
-        let t_norm = t_caps.field_digits(field.bits, log_basis_t, t_cells as f64);
+        let mut t_norm = t_caps.field_digits(field.bits, log_basis_t, t_cells as f64);
+        if index == 0 && self.axes.root == RootPin::InnerBasisSetupRandom && !caps.is_typical() {
+            let basis = f64::from(log_basis_t).exp2();
+            let cap = SETUP_RANDOM_ROOT_T * t_cells as f64 * basis * basis / 12.0;
+            t_norm = SegmentNorm { energy: cap, cap };
+        }
         let (e_cap, t_cap) = (e_norm.cap, t_norm.cap);
 
         let log2_b_collision = (4.0 * t_cap).log2();
@@ -1354,6 +1381,12 @@ impl Model {
         let log2_a_collision = (64.0 * family.gamma * family.gamma * cap).log2();
         let n_a = self.sis.min_rank(d_a, self.priced(log2_a_collision))?;
         let coordinates = positions * d_a;
+        if self.axes.terminal_i16
+            && !self.axes.caps.is_typical()
+            && cap.sqrt() > f64::from(1u32 << 15)
+        {
+            return None;
+        }
         let response = terminal_response_bytes(coordinates, cap.ceil() as u128)?;
         let (t_bytes, e_bytes) = field.terminal_clear_bytes(blocks, n_a, d_a)?;
         let (eor_bytes, eor_nonces) = field.extension_opening_reduction(source.rounds);

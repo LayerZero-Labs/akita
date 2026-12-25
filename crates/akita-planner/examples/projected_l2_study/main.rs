@@ -227,6 +227,7 @@ fn reference(cells: CellCap) -> Axes {
         bucketed: false,
         coefficients: CoefficientBound::Deterministic,
         packed_in_mode: true,
+        terminal_i16: false,
     }
 }
 
@@ -316,8 +317,22 @@ fn study_runs(case: usize) -> Vec<Run> {
         let z_route = Some(route);
         push("z-route", Axes { z_route, ..base }, Objective::BYTES);
     }
-    for root in [RootPin::InnerBasisNoShift, RootPin::Frozen] {
+    for root in [
+        RootPin::InnerBasisNoShift,
+        RootPin::Frozen,
+        RootPin::InnerBasisSetupRandom,
+    ] {
         push("root", Axes { root, ..base }, Objective::BYTES);
+    }
+    // Storage width out of plane selection (cells up to 2^15 and 2^24), with the terminal
+    // held to the verifier's i16 decode; the core rows give the escape variant.
+    for cells in CELL_CAPS {
+        let axes = Axes {
+            caps: SHIFTED,
+            terminal_i16: true,
+            ..reference(cells)
+        };
+        push("width", axes, Objective::BYTES);
     }
     for base in [reference(CellCap::TODAY), base] {
         let opnorm = OpNorm::AsDrawnToday;
@@ -527,7 +542,11 @@ fn print_pareto(baseline: &Baseline, runs: &[Run], outcomes: &[Outcome]) {
 fn study(baselines: &[Baseline], selected: &[usize]) -> Result<(), StudyError> {
     for &case in selected {
         let baseline = &baselines[case];
-        let runs = study_runs(case);
+        let group = std::env::var("STUDY_GROUP").ok();
+        let runs: Vec<Run> = study_runs(case)
+            .into_iter()
+            .filter(|run| group.as_deref().is_none_or(|group| run.group == group))
+            .collect();
         let outcomes = execute_all(baselines, &runs)?;
         println!("## results {}", baseline.case.label);
         for (run, outcome) in runs.iter().zip(&outcomes) {
