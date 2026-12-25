@@ -8,6 +8,10 @@ if [[ $# -eq 0 ]]; then
     akita-schedules akita-planner akita-setup; do
     "$0" "$pkg"
   done
+  # Crates that exist only on `dev`.
+  for pkg in akita-metal akita-zk-verifier akita-zk-prover; do
+    "$0" "$pkg"
+  done
   exit 0
 fi
 
