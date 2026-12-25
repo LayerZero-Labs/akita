@@ -6,10 +6,11 @@
 //! the looser caps), so a partial schedule is dropped when another one dominates it at a
 //! cost at most `cost_slack` bytes higher: at most `cost_slack` bytes lost per level. To
 //! bound memory, only the cheapest partial schedule per `(cells, energy, cell bound)` cell of a
-//! log grid enters the comparison. `main` reruns the reference rows with the grid twice as
-//! fine in both directions and half the slack.
+//! log grid enters the comparison. The `-grid2` rows rerun with the grid twice as fine in
+//! every direction and half the slack.
 
 use std::collections::HashMap;
+use std::time::Instant;
 
 use crate::model::{Axes, Choice, Geometry, KeptPrefix, Level, Model, RootPin, Terminal, Witness};
 use crate::proj::ProjectionCache;
@@ -44,6 +45,7 @@ impl Objective {
 pub(crate) struct Grid {
     pub(crate) cells_per_octave: f64,
     pub(crate) energy_per_octave: f64,
+    pub(crate) cell_bound_per_octave: f64,
     pub(crate) max_levels: usize,
     /// Bytes one level may lose to dominance pruning.
     pub(crate) cost_slack: f64,
@@ -55,6 +57,7 @@ impl Grid {
     pub(crate) const DEFAULT: Self = Self {
         cells_per_octave: 16.0,
         energy_per_octave: 8.0,
+        cell_bound_per_octave: 2.0,
         max_levels: 10,
         cost_slack: 24.0,
         untied_opening_basis: false,
@@ -64,6 +67,7 @@ impl Grid {
         Self {
             cells_per_octave: 2.0 * self.cells_per_octave,
             energy_per_octave: 2.0 * self.energy_per_octave,
+            cell_bound_per_octave: 2.0 * self.cell_bound_per_octave,
             cost_slack: 0.5 * self.cost_slack,
             ..self
         }
@@ -119,7 +123,10 @@ struct State {
     packing_ended: bool,
 }
 
-type Frontier = HashMap<(bool, bool, i64, i64, i64), State>;
+/// The cheapest candidate per grid cell, with the level that reached it. Its node is
+/// recorded only once it survives dominance pruning, which bounds memory by the kept
+/// frontiers.
+type Frontier = HashMap<(bool, bool, i64, i64, i64), (State, Node)>;
 
 fn powers_of_two(range: std::ops::RangeInclusive<u32>) -> impl Iterator<Item = usize> {
     range.map(|log2| 1usize << log2)
@@ -129,6 +136,16 @@ pub(crate) struct Search<'a> {
     pub(crate) model: &'a Model,
     pub(crate) objective: Objective,
     pub(crate) grid: Grid,
+    /// The search gives up, with no plan, once this passes.
+    pub(crate) deadline: Option<Instant>,
+}
+
+/// Result of one search.
+pub(crate) struct Searched {
+    pub(crate) plan: Option<Plan>,
+    /// Partial schedules kept per level.
+    pub(crate) kept: Vec<usize>,
+    pub(crate) timed_out: bool,
 }
 
 impl Search<'_> {
@@ -214,7 +231,6 @@ impl Search<'_> {
         cache: &mut ProjectionCache,
         index: usize,
         state: &State,
-        nodes: &mut Vec<Node>,
         next: &mut Frontier,
     ) {
         let bases = self.digit_bases(index);
@@ -250,25 +266,27 @@ impl Search<'_> {
                                 as i64,
                             (level.output.energy.log2() * self.grid.energy_per_octave).ceil()
                                 as i64,
-                            (level.output.cell_bound.log2() * self.grid.energy_per_octave / 8.0)
+                            (level.output.cell_bound.log2() * self.grid.cell_bound_per_octave)
                                 .ceil() as i64,
                         );
-                        if next.get(&key).is_some_and(|kept| kept.cost <= cost) {
+                        if next.get(&key).is_some_and(|(kept, _)| kept.cost <= cost) {
                             continue;
                         }
-                        nodes.push(Node {
-                            parent: state.node,
-                            level,
-                        });
                         next.insert(
                             key,
-                            State {
-                                witness: level.output,
-                                cost,
-                                node: Some(nodes.len() - 1),
-                                raw_started,
-                                packing_ended,
-                            },
+                            (
+                                State {
+                                    witness: level.output,
+                                    cost,
+                                    node: None,
+                                    raw_started,
+                                    packing_ended,
+                                },
+                                Node {
+                                    parent: state.node,
+                                    level,
+                                },
+                            ),
                         );
                     }
                 }
@@ -300,7 +318,7 @@ impl Search<'_> {
 
     /// Cheapest schedule from any of the root sources, with the number of partial
     /// schedules kept per level.
-    pub(crate) fn run(&self, roots: &[Witness]) -> (Option<Plan>, Vec<usize>) {
+    pub(crate) fn run(&self, roots: &[Witness]) -> Searched {
         let mut cache = ProjectionCache::new(self.model.field.modulus);
         let mut nodes: Vec<Node> = Vec::new();
         let mut frontier: Vec<State> = roots
@@ -333,13 +351,32 @@ impl Search<'_> {
             }
             let mut next = Frontier::new();
             for state in &frontier {
+                if self
+                    .deadline
+                    .is_some_and(|deadline| Instant::now() > deadline)
+                {
+                    return Searched {
+                        plan: None,
+                        kept,
+                        timed_out: true,
+                    };
+                }
                 // A partial schedule already costlier than a complete one cannot win.
                 if best.as_ref().is_some_and(|best| state.cost >= best.0) {
                     continue;
                 }
-                self.expand(&mut cache, index, state, &mut nodes, &mut next);
+                self.expand(&mut cache, index, state, &mut next);
             }
-            frontier = undominated(next.into_values().collect(), self.grid.cost_slack);
+            frontier = undominated(next.into_values().collect(), self.grid.cost_slack)
+                .into_iter()
+                .map(|(state, node)| {
+                    nodes.push(node);
+                    State {
+                        node: Some(nodes.len() - 1),
+                        ..state
+                    }
+                })
+                .collect();
             kept.push(frontier.len());
             if frontier.is_empty() {
                 break;
@@ -358,7 +395,11 @@ impl Search<'_> {
                 terminal,
             }
         });
-        (plan, kept)
+        Searched {
+            plan,
+            kept,
+            timed_out: false,
+        }
     }
 }
 
@@ -366,16 +407,16 @@ impl Search<'_> {
 /// no larger cell bound, no payload restriction the other lacks, and a cost in the same
 /// `cost_slack`-wide tier or a lower one. The dominating schedule can run the same
 /// continuation, so each level loses at most `cost_slack` bytes.
-fn undominated(mut states: Vec<State>, cost_slack: f64) -> Vec<State> {
+fn undominated(mut states: Vec<(State, Node)>, cost_slack: f64) -> Vec<(State, Node)> {
     let tier = |state: &State| (state.cost / cost_slack).floor() as i64;
-    states.sort_by(|a, b| {
+    states.sort_by(|(a, _), (b, _)| {
         (tier(a), a.witness.cells)
             .cmp(&(tier(b), b.witness.cells))
             .then(a.witness.energy.total_cmp(&b.witness.energy))
     });
-    let mut kept: Vec<State> = Vec::new();
-    for state in states {
-        let dominated = kept.iter().any(|other| {
+    let mut kept: Vec<(State, Node)> = Vec::new();
+    for (state, node) in states {
+        let dominated = kept.iter().any(|(other, _)| {
             other.witness.cells <= state.witness.cells
                 && other.witness.energy <= state.witness.energy
                 && other.witness.cell_bound <= state.witness.cell_bound
@@ -383,7 +424,7 @@ fn undominated(mut states: Vec<State>, cost_slack: f64) -> Vec<State> {
                 && (!other.packing_ended || state.packing_ended)
         });
         if !dominated {
-            kept.push(state);
+            kept.push((state, node));
         }
     }
     kept

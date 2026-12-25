@@ -25,7 +25,7 @@ mod tail;
 use std::error::Error;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use akita_params::FOLD_RESPONSE_ATTEMPTS;
 use akita_projection::{Q128_MODULUS, Q64_MODULUS};
@@ -37,7 +37,7 @@ use model::{
     Witness, ZRoute, SHIPPED_MARKOV,
 };
 use proj::ProjectionCache;
-use search::{root_log_bases, Grid, Objective, Plan, Search};
+use search::{root_log_bases, Grid, Objective, Plan, Search, Searched};
 use tail::CoefficientBound;
 
 type StudyError = Box<dyn Error>;
@@ -159,13 +159,22 @@ struct Outcome {
 fn execute(baseline: &Baseline, run: &Run) -> Result<Outcome, StudyError> {
     let started = Instant::now();
     let model = build_model(baseline, run.axes)?;
+    let deadline = std::env::var("STUDY_ROW_SECONDS")
+        .ok()
+        .and_then(|seconds| seconds.parse::<u64>().ok())
+        .map(|seconds| started + Duration::from_secs(seconds));
     let search = Search {
         model: &model,
         objective: run.objective,
         grid: run.grid,
+        deadline,
     };
     let roots = root_sources(baseline, &run.axes);
-    let (plan, kept) = search.run(&roots);
+    let Searched {
+        plan,
+        kept,
+        timed_out,
+    } = search.run(&roots);
     if let (Some(plan), Some(root), Ok(directory)) =
         (&plan, roots.first(), std::env::var("STUDY_JSON_DIR"))
     {
@@ -198,7 +207,11 @@ fn execute(baseline: &Baseline, run: &Run) -> Result<Outcome, StudyError> {
         },
         kept,
         started.elapsed().as_secs_f64(),
-        report::summary(baseline, plan.as_ref()),
+        if timed_out {
+            "not run: the row passed its time cap (STUDY_ROW_SECONDS)".to_string()
+        } else {
+            report::summary(baseline, plan.as_ref())
+        },
     );
     if let Some(plan) = &plan {
         text.push_str(&report::plan(baseline, &model, plan));
@@ -336,7 +349,7 @@ fn waterfall() -> Vec<(&'static str, Axes)> {
 fn status(group: &str) -> &'static str {
     match group {
         "A" | "A-i16" | "A-grid2" | "A-untied" | "A-packed-kept" => "spec",
-        "+1" | "recommended" => "approved",
+        "+1" | "+1-grid2" | "recommended" => "approved",
         "+5" | "+5-grid2" | "+5-packed-kept" => "in-progress",
         "typical" | "typical-today" => "heuristic",
         "+2" | "+3" | "+4" | "+6" | "A+6" | "recommended+6" => "proposed",
@@ -372,6 +385,9 @@ fn study_runs(case: usize) -> Vec<Run> {
     // Search checks: a grid twice as fine with half the slack, and the opening digit base
     // searched apart from the inner-image one.
     push("A-grid2", spec, Grid::DEFAULT.doubled());
+    if let Some(recommended) = step("+1") {
+        push("+1-grid2", recommended, Grid::DEFAULT.doubled());
+    }
     push("+5-grid2", all, Grid::DEFAULT.doubled());
     let untied = Grid {
         untied_opening_basis: true,
@@ -633,7 +649,8 @@ fn main() -> Result<(), StudyError> {
             }
         }
         "probe" => {
-            // `probe <case> [waterfall step] [kept] [cells-per-octave energy-per-octave cost-slack]`
+            // `probe <case> [waterfall step] [kept] [cells-per-octave energy-per-octave
+            // cost-slack cell-bound-per-octave]`
             let mut grid = Grid::DEFAULT;
             let mut axes = spec_as_written();
             let mut knobs: Vec<f64> = Vec::new();
@@ -647,10 +664,11 @@ fn main() -> Result<(), StudyError> {
                     knobs.push(argument.parse()?);
                 }
             }
-            if let [cells, energy, slack] = knobs[..] {
+            if let [cells, energy, slack, cell_bound] = knobs[..] {
                 grid.cells_per_octave = cells;
                 grid.energy_per_octave = energy;
                 grid.cost_slack = slack;
+                grid.cell_bound_per_octave = cell_bound;
             }
             for &case in &selected {
                 let run = Run {
