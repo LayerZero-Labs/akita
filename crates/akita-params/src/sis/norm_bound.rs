@@ -55,10 +55,11 @@ impl ScheduleSisBound {
 /// the precommitted-group admission check keys against it.
 ///
 /// Two accepted openings of one commitment differ by a SIS solution, so the
-/// collision is the largest difference of two coefficients the bound admits. A
+/// collision is the largest difference of two vectors the bound admits. A
 /// balanced digit in base `b` lies in `[-b/2, b/2 - 1]`, so two digits differ
-/// by at most `b - 1`. No fold challenge enters a `B` or `D` collision, so
-/// this map takes none.
+/// by at most `b - 1`. Two vectors of squared norm at most `C` differ by
+/// squared norm at most `(√C + √C)² = 4C`. No fold challenge enters a `B` or
+/// `D` collision, so this map takes none.
 ///
 /// The `A` matrix is not priced here. Its collision comes from the
 /// weak-binding lemma and depends on the fold challenge and on how the
@@ -74,6 +75,7 @@ pub fn collision_bound(bound: SegmentBound) -> Option<ScheduleSisBound> {
             .checked_shl(log_basis)?
             .checked_sub(1)
             .map(ScheduleSisBound::Linf),
+        SegmentBound::L2Squared { cap } => cap.checked_mul(4).map(ScheduleSisBound::L2Squared),
     }
 }
 

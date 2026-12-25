@@ -4,7 +4,7 @@ use akita_error::AkitaError;
 use akita_params::sis::{
     num_digits_inner, num_digits_open, rounded_up_collision_bound, rounded_up_role_a_inf_norm,
     small_modulus_outer_depth, CommitMatrix, InnerCommitMatrixParams, InnerCommitModulus,
-    InnerCommitSecurityRoute, MatrixRole, SisKey, SisMatrixRole, SisTableKey,
+    InnerCommitSecurityRoute, MatrixRole, SisKey, SisL2TableKey, SisMatrixRole, SisTableKey,
 };
 #[cfg(test)]
 use akita_params::TerminalResponseShape;
@@ -101,19 +101,21 @@ fn audit_inner_matrix(
         | InnerCommitSecurityRoute::LinfSmallModulus { key, .. } => {
             audit_sis_key(label, key, SisMatrixRole::Inner, policy)
         }
-        InnerCommitSecurityRoute::L2 { table_key, .. } => {
-            if table_key.policy != policy.sis_security_policy
-                || table_key.table_digest != policy.sis_l2_table_digest
-                || table_key.modulus_profile != policy.sis_modulus_profile
-            {
-                return Err(invalid(
-                    label,
-                    "A matrix L2 policy, table, or modulus profile disagrees with catalog policy",
-                ));
-            }
-            Ok(())
-        }
+        InnerCommitSecurityRoute::L2 { table_key, .. } => audit_l2_key(label, table_key, policy),
     }
+}
+
+fn audit_l2_key(label: &str, key: SisL2TableKey, policy: &PlannerPolicy) -> Result<(), AkitaError> {
+    if key.policy != policy.sis_security_policy
+        || key.table_digest != policy.sis_l2_table_digest
+        || key.modulus_profile != policy.sis_modulus_profile
+    {
+        return Err(invalid(
+            label,
+            "matrix L2 policy, table, or modulus profile disagrees with catalog policy",
+        ));
+    }
+    Ok(())
 }
 
 fn audit_commit_matrix<R: MatrixRole>(
@@ -124,6 +126,7 @@ fn audit_commit_matrix<R: MatrixRole>(
     matrix.validate()?;
     match matrix.security_key() {
         SisKey::Linf(key) => audit_sis_key(label, key, R::ROLE, policy),
+        SisKey::L2(key) => audit_l2_key(label, key, policy),
     }
 }
 

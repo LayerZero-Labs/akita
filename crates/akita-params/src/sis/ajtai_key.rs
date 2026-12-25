@@ -575,20 +575,22 @@ pub trait MatrixRole: sealed::Sealed {
 
 /// The key a B or D matrix's rank is audited against.
 ///
-/// Extension seam: Euclidean B and D keys (projected L2 norm check, #538). A
-/// second kind of key is a new variant here, and the compiler names every
-/// `match` that needs its arm: in this module ([`Self::priced_bound`], the
-/// [`CommitMatrix`] accessors, validation, re-ranking, descriptor bytes and
-/// serde form) and the schedule audit's catalog-policy check. Consumers that
-/// rebuild, re-rank, compare or report a B or D matrix go through those and do
-/// not change. [`CommitMatrix::sis_table_key`] stays fallible for the readers
-/// that need a coefficient-`L∞` key: the setup-prefix and
-/// precommitted-profile wire codecs, whose formats carry only that kind,
-/// refuse another kind with a typed error.
+/// Consumers that rebuild, re-rank, compare or report a B or D matrix go
+/// through [`Self::priced_bound`] and the [`CommitMatrix`] accessors.
+/// [`CommitMatrix::sis_table_key`] stays fallible for the readers that need a
+/// coefficient-`L∞` key: the setup-prefix and precommitted-profile wire
+/// codecs, whose formats carry only that kind, refuse a Euclidean key with a
+/// typed error.
+///
+/// Variants are append-only: the serde form names each kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SisKey {
     /// Generated coefficient-`L∞` table row.
     Linf(SisTableKey),
+    /// Generated Euclidean table row. Only a projected-L2 level prices its B
+    /// and D matrices this way (#538); the level's admissibility checks require
+    /// it there.
+    L2(SisL2TableKey),
 }
 
 impl SisKey {
@@ -598,6 +600,7 @@ impl SisKey {
     pub const fn priced_bound(self) -> ScheduleSisBound {
         match self {
             Self::Linf(key) => ScheduleSisBound::Linf(key.coeff_linf_bound),
+            Self::L2(key) => ScheduleSisBound::L2Squared(key.collision_l2_sq),
         }
     }
 }
@@ -651,21 +654,102 @@ pub struct CommitMatrix<R: MatrixRole> {
 /// A coefficient-`L∞` key is written as the bare [`SisTableKey`] under the
 /// field name `sis_table_key`: the serializer receives the calls it received
 /// when that field was stored directly, so artifact JSON and postcard bytes
-/// are unchanged. Reading accepts only that form.
+/// are unchanged. A Euclidean key is written in text formats as
+/// `{"L2": <SisL2TableKey>}` under the same field name; binary formats carry
+/// no tag for it, so they refuse to write one and read only the bare
+/// coefficient-`L∞` form.
 mod commit_matrix_key_wire {
-    use super::{SisKey, SisTableKey};
+    use super::{SisKey, SisL2TableKey, SisTableKey};
+    use serde::de::value::MapAccessDeserializer;
+    use serde::de::{
+        DeserializeSeed, Error as _, IgnoredAny, IntoDeserializer, MapAccess, Visitor,
+    };
+    use serde::ser::{Error as _, SerializeMap};
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
+    use std::fmt;
+
+    /// The one field of a Euclidean key's text form. A coefficient-`L∞` key
+    /// keeps its field-by-field form, none of whose fields has this name.
+    const L2_FIELD: &str = "L2";
 
     pub(super) fn serialize<S: Serializer>(key: &SisKey, serializer: S) -> Result<S::Ok, S::Error> {
-        match key {
+        match *key {
             SisKey::Linf(key) => key.serialize(serializer),
+            SisKey::L2(key) if serializer.is_human_readable() => {
+                let mut map = serializer.serialize_map(Some(1))?;
+                map.serialize_entry(L2_FIELD, &key)?;
+                map.end()
+            }
+            SisKey::L2(_) => Err(S::Error::custom(
+                "binary schedule encoding has no Euclidean B or D key",
+            )),
         }
     }
 
     pub(super) fn deserialize<'de, D: Deserializer<'de>>(
         deserializer: D,
     ) -> Result<SisKey, D::Error> {
-        SisTableKey::deserialize(deserializer).map(SisKey::Linf)
+        if deserializer.is_human_readable() {
+            deserializer.deserialize_map(KeyVisitor)
+        } else {
+            SisTableKey::deserialize(deserializer).map(SisKey::Linf)
+        }
+    }
+
+    struct KeyVisitor;
+
+    impl<'de> Visitor<'de> for KeyVisitor {
+        type Value = SisKey;
+
+        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            formatter.write_str("a coefficient-L-infinity or a Euclidean table key")
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<SisKey, A::Error> {
+            let Some(first) = map.next_key::<String>()? else {
+                return Err(A::Error::invalid_length(0, &self));
+            };
+            if first != L2_FIELD {
+                return SisTableKey::deserialize(MapAccessDeserializer::new(ReplayFirstKey {
+                    first: Some(first),
+                    map,
+                }))
+                .map(SisKey::Linf);
+            }
+            let key = map.next_value::<SisL2TableKey>()?;
+            if map.next_key::<IgnoredAny>()?.is_some() {
+                return Err(A::Error::custom("a Euclidean key has one field"));
+            }
+            Ok(SisKey::L2(key))
+        }
+    }
+
+    /// The map a key was read from, with its first key, already consumed,
+    /// handed out again.
+    struct ReplayFirstKey<A> {
+        first: Option<String>,
+        map: A,
+    }
+
+    impl<'de, A: MapAccess<'de>> MapAccess<'de> for ReplayFirstKey<A> {
+        type Error = A::Error;
+
+        fn next_key_seed<K: DeserializeSeed<'de>>(
+            &mut self,
+            seed: K,
+        ) -> Result<Option<K::Value>, A::Error> {
+            match self.first.take() {
+                Some(first) => seed.deserialize(first.into_deserializer()).map(Some),
+                None => self.map.next_key_seed(seed),
+            }
+        }
+
+        fn next_value_seed<V: DeserializeSeed<'de>>(
+            &mut self,
+            seed: V,
+        ) -> Result<V::Value, A::Error> {
+            self.map.next_value_seed(seed)
+        }
     }
 }
 
@@ -728,6 +812,26 @@ impl<R: MatrixRole> CommitMatrix<R> {
         Ok(Self::from_audited(fields))
     }
 
+    /// The minimum-rank matrix of width `input_width` priced by a Euclidean
+    /// table key.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AkitaError::InvalidSetup`] when the Euclidean table has no
+    /// audited rank for `input_width` under `key`.
+    pub fn try_new_l2_with_min_rank(
+        key: SisL2TableKey,
+        input_width: usize,
+    ) -> Result<Self, AkitaError> {
+        let output_rank = l2_min_rank(R::ROLE, key, input_width)?;
+        Ok(Self {
+            output_rank,
+            input_width,
+            key: SisKey::L2(key),
+            role: core::marker::PhantomData,
+        })
+    }
+
     /// The minimum-rank matrix of width `input_width` under this matrix's key.
     ///
     /// # Errors
@@ -737,6 +841,7 @@ impl<R: MatrixRole> CommitMatrix<R> {
     pub fn try_with_min_rank(self, input_width: usize) -> Result<Self, AkitaError> {
         match self.key {
             SisKey::Linf(key) => Self::try_new_with_min_rank(key, input_width),
+            SisKey::L2(key) => Self::try_new_l2_with_min_rank(key, input_width),
         }
     }
 
@@ -779,6 +884,14 @@ impl<R: MatrixRole> CommitMatrix<R> {
                 if fields.sis_table_key != key {
                     return Err(AkitaError::InvalidSetup(format!(
                         "{} matrix SIS table key is not canonical",
+                        R::ROLE.name()
+                    )));
+                }
+            }
+            SisKey::L2(key) => {
+                if l2_min_rank(R::ROLE, key, self.input_width)? > self.output_rank {
+                    return Err(AkitaError::InvalidSetup(format!(
+                        "{} matrix is below its audited Euclidean SIS floor",
                         R::ROLE.name()
                     )));
                 }
@@ -831,6 +944,7 @@ impl<R: MatrixRole> CommitMatrix<R> {
     pub fn security_policy(&self) -> SisSecurityPolicyId {
         match self.key {
             SisKey::Linf(key) => key.policy,
+            SisKey::L2(key) => key.policy,
         }
     }
 
@@ -844,6 +958,7 @@ impl<R: MatrixRole> CommitMatrix<R> {
     pub fn sis_modulus_profile(&self) -> SisModulusProfileId {
         match self.key {
             SisKey::Linf(key) => key.modulus_profile,
+            SisKey::L2(key) => key.modulus_profile,
         }
     }
 
@@ -858,6 +973,10 @@ impl<R: MatrixRole> CommitMatrix<R> {
     pub fn sis_table_key(&self) -> Result<SisTableKey, AkitaError> {
         match self.key {
             SisKey::Linf(key) => Ok(key),
+            SisKey::L2(_) => Err(AkitaError::InvalidSetup(format!(
+                "{} matrix is priced by a Euclidean key, not a coefficient-L-infinity key",
+                R::ROLE.name()
+            ))),
         }
     }
 
@@ -865,6 +984,7 @@ impl<R: MatrixRole> CommitMatrix<R> {
     pub fn ring_dimension(&self) -> usize {
         match self.key {
             SisKey::Linf(key) => key.ring_dimension as usize,
+            SisKey::L2(key) => key.ring_dimension as usize,
         }
     }
 
@@ -893,8 +1013,42 @@ impl<R: MatrixRole> CommitMatrix<R> {
                 push_usize(bytes, self.input_width);
                 push_u128(bytes, key.coeff_linf_bound);
             }
+            SisKey::L2(key) => {
+                bytes.push(sis_modulus_profile_tag(key.modulus_profile));
+                bytes.push(key.policy.tag());
+                bytes.push(R::ROLE.tag());
+                bytes.extend_from_slice(L2_KEY_DESCRIPTOR_TAG);
+                bytes.extend_from_slice(&key.table_digest.0);
+                bytes.extend_from_slice(&key.ring_dimension.to_le_bytes());
+                push_usize(bytes, self.output_rank);
+                push_usize(bytes, self.input_width);
+                push_u128(bytes, key.collision_l2_sq);
+            }
         }
     }
+}
+
+/// Domain tag of a Euclidean key in a B or D matrix descriptor. The
+/// coefficient-`L∞` form continues with a table digest, so the tag keeps the
+/// two forms apart.
+const L2_KEY_DESCRIPTOR_TAG: &[u8] = b"akita-l2-key-v1";
+
+/// Least audited rank of a B or D matrix of width `input_width` under the
+/// Euclidean table key `key`.
+fn l2_min_rank(
+    role: SisMatrixRole,
+    key: SisL2TableKey,
+    input_width: usize,
+) -> Result<usize, AkitaError> {
+    u64::try_from(input_width)
+        .ok()
+        .and_then(|width| min_secure_l2_rank(key, width))
+        .ok_or_else(|| {
+            AkitaError::InvalidSetup(format!(
+                "{} matrix has no audited Euclidean SIS rank at width {input_width}",
+                role.name()
+            ))
+        })
 }
 
 #[cfg(test)]
