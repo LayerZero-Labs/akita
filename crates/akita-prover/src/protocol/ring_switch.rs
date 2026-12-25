@@ -20,10 +20,6 @@ pub(crate) enum NextWitnessState<F: Field> {
 pub struct RingSwitchOutput<E: Field, RelationHandle> {
     /// Consumer-owned witness state for Stage 1 and Stage 2.
     pub(crate) relation_handle: RelationHandle,
-    /// Public logical length bound to the opaque witness handle.
-    pub(crate) witness_len: usize,
-    /// Canonical flat relation-witness domain and coefficient/lane split.
-    pub(crate) relation_address_geometry: akita_params::RelationAddressGeometry,
     /// Whether the validated payload requires compression binary constraints.
     pub(crate) compressed: bool,
     /// Low-variable count used by the protocol's Stage-1 tau0 equality point.
@@ -118,9 +114,16 @@ where
     E: FpExtEncoding<F> + Ring + MulBaseUnreduced<F> + ChallengeCodec,
     B: crate::backend::OpaqueRelationWitnessKernel<F, E>,
 {
+    use crate::backend::RecursiveWitnessHandle;
+
     let opening_batch = instance.opening_batch();
     let geometry = relation_plan.relation_address_geometry();
     let witness_len = relation_plan.witness_layout().live_coeff_len();
+    if witness_handle.manifest().logical_len() != witness_len {
+        return Err(AkitaError::Internal(
+            "ring-switch witness handle disagrees with the relation plan".into(),
+        ));
+    }
     let column_bits = geometry.relation_lane_variable_count();
     let coefficient_bits = geometry.relation_coefficient_variable_count();
     let relation_witness_plan = crate::backend::ValidatedRelationWitnessPlan::new(
@@ -188,8 +191,6 @@ where
     Ok(RingSwitchFinalization {
         output: RingSwitchOutput {
             relation_handle: prepared.into_relation_handle(),
-            witness_len,
-            relation_address_geometry: geometry,
             compressed: lp.payload_mode.is_compressed(),
             digit_range_equality_low_variable_count: coefficient_bits,
             tau0,

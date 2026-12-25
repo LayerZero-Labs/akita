@@ -413,8 +413,8 @@ where
         claims = opening_batch.num_total_polynomials(),
         groups = opening_batch.num_groups(),
         chunks = relation_range_image_plan.witness_layout().units().len(),
-        coeff_count = rs
-            .relation_address_geometry
+        coeff_count = relation_range_image_plan
+            .relation_address_geometry()
             .relation_coefficient_block_len(),
     )
     .entered();
@@ -483,7 +483,8 @@ where
                 .collect::<Result<Vec<_>, _>>()?;
             let semantic_trace = EvaluationTraceDescription::try_new(
                 relation_range_image_plan.digit_witness_domain(),
-                rs.relation_address_geometry
+                relation_range_image_plan
+                    .relation_address_geometry()
                     .relation_coefficient_block_len(),
                 relation_range_image_plan.witness_layout(),
                 lp,
@@ -694,7 +695,7 @@ where
         &relation_range_image_plan,
         &rs,
     )?;
-    let relation_address_geometry = rs.relation_address_geometry;
+    let relation_address_geometry = relation_range_image_plan.relation_address_geometry();
     let tau1 = rs.tau1.clone();
     let alpha = rs.alpha;
     let relation_coefficients = match relation_groups
