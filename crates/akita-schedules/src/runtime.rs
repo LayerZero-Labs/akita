@@ -227,11 +227,29 @@ impl RecursiveSetupSearchPolicy {
 pub struct RingDimensionSchedule {
     /// Search exact A/B/D tuples over this bounded prefix.
     pub num_search_levels: usize,
-    /// Later folds choose a monotone sequence from this equal-role domain.
+    /// Later folds choose a monotone sequence from this equal-role domain;
+    /// B and D may instead keep a narrow dimension of their own domain
+    /// ([`akita_params::sis::is_narrow_outer_opening_dimension`]).
     pub suffix_dimensions: &'static [usize],
     pub potential_a_dimensions: &'static [usize],
     pub potential_b_dimensions: &'static [usize],
     pub potential_d_dimensions: &'static [usize],
+}
+
+impl RingDimensionSchedule {
+    /// Extension seam: projected L2 norm check (#538).
+    ///
+    /// The SIS table that prices every key of a schedule over these domains.
+    /// A policy must carry it (`validate_policy`).
+    #[must_use]
+    pub fn sis_table_digest(&self) -> akita_params::SisTableDigest {
+        akita_params::SisTableDigest::for_outer_opening_dimensions(
+            self.potential_b_dimensions
+                .iter()
+                .chain(self.potential_d_dimensions)
+                .copied(),
+        )
+    }
 }
 
 /// Number of leading fold levels covered by the audited adaptive search.
@@ -434,12 +452,23 @@ fn validate_ring_dimension_schedule(policy: &PlannerPolicy) -> Result<(), AkitaE
             }
         }
         let minimum_suffix_dimension = suffix_dimensions[0];
-        if dimensions.iter().any(|&d| d < minimum_suffix_dimension) {
+        // Extension seam: projected L2 norm check (#538). Narrow B and D
+        // dimensions sit below the suffix domain.
+        if dimensions.iter().any(|&d| {
+            d < minimum_suffix_dimension
+                && (role == RingRole::Inner
+                    || !akita_params::sis::is_narrow_outer_opening_dimension(d))
+        }) {
             return Err(AkitaError::InvalidSetup(format!(
                 "adaptive {} dimensions must be at least minimum suffix D{minimum_suffix_dimension}",
                 role_name(role)
             )));
         }
+    }
+    if policy.sis_table_digest != policy.ring_dimension_schedule.sis_table_digest() {
+        return Err(AkitaError::InvalidSetup(
+            "SIS table digest does not match the outer and opening ring dimension domains".into(),
+        ));
     }
     Ok(())
 }
@@ -1130,6 +1159,31 @@ mod tests {
 
         let error = validate_policy(&policy).expect_err("fp128 B has no D512 dispatch");
         assert!(error.to_string().contains("scheduled B dimension D512"));
+    }
+
+    #[test]
+    fn narrow_outer_opening_dimensions_need_projected_l2_and_their_sis_table() {
+        const NARROW_B_D_DIMENSIONS: &[usize] = &[32, 64];
+        let mut policy = adaptive_policy();
+        policy.ring_dimension_schedule.potential_b_dimensions = NARROW_B_D_DIMENSIONS;
+        policy.ring_dimension_schedule.potential_d_dimensions = NARROW_B_D_DIMENSIONS;
+        let ring32_table = akita_params::SisTableDigest::for_outer_opening_dimensions([32usize]);
+        if akita_params::SUPPORTED_COMMITMENT_RING_DIMS.contains(&32) {
+            let error = validate_policy(&policy).expect_err("D32 needs the ring-32 table");
+            assert!(error
+                .to_string()
+                .contains("SIS table digest does not match"));
+            policy.sis_table_digest = ring32_table;
+            validate_policy(&policy).expect("projected-l2 admits B/D D32");
+            policy.ring_dimension_schedule.potential_a_dimensions = &[32, 64];
+            assert!(validate_policy(&policy).is_err());
+        } else {
+            assert_eq!(ring32_table, akita_params::SisTableDigest::CURRENT);
+            let error = validate_policy(&policy).expect_err("D32 needs projected-l2");
+            assert!(error
+                .to_string()
+                .contains("scheduled B dimension D32 is unsupported"));
+        }
     }
 
     #[test]

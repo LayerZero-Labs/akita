@@ -30,6 +30,8 @@ pub mod decomposition_digits;
 pub mod fold_linf_cap;
 mod generated_l2_sis_table;
 mod generated_sis_table;
+#[cfg(feature = "projected-l2")]
+mod generated_sis_table_ring32;
 #[cfg(all(test, feature = "binary"))]
 pub(crate) use generated_sis_table::sis_max_widths as generated_sis_max_widths;
 pub mod honest_fold_policy;
@@ -47,6 +49,9 @@ pub use ajtai_key::{
     SUPPORTED_SIS_SECURITY_POLICIES,
 };
 pub use committed_source::{CommittedSourceClass, CommittedSourceContract, SourceNorms};
+pub use coverage::is_narrow_outer_opening_dimension;
+#[cfg(feature = "projected-l2")]
+pub use coverage::ring32_outer_opening_sis_role_cells;
 pub use coverage::{
     inner_coeff_linf_bounds, sis_role_cell, sis_role_cells, sis_role_dimension_supported,
     SisRoleCell, GADGET_COEFF_LINF_ANCHORS, INNER_RESPONSE_DIFFERENCE_EXPONENTS,

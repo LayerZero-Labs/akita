@@ -503,11 +503,10 @@ impl SuffixState<'_> {
     pub(super) fn memo_key(self, policy: &PlannerPolicy) -> ScheduleMemoKey {
         let domain = policy.ring_dimension_schedule;
         let memo_dimensions = if self.level >= domain.num_search_levels {
-            crate::schedule_params::suffix_dimension_ceiling(
-                domain.suffix_dimensions,
-                self.dimension_ceiling,
-            )
-            .map_or(self.dimension_ceiling, CommitmentRingDims::uniform)
+            // Extension seam: projected L2 norm check (#538). A narrow B or D
+            // ceiling stays in the key.
+            crate::schedule_params::suffix_ceiling(domain.suffix_dimensions, self.dimension_ceiling)
+                .unwrap_or(self.dimension_ceiling)
         } else {
             self.dimension_ceiling
         };

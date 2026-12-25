@@ -133,6 +133,7 @@ pub fn projected_collision_role_price(
     }
     let ScheduleSisBound::Linf(coeff_linf_bound) = rounded_up_collision_bound(
         policy.sis_security_policy,
+        policy.sis_table_digest,
         policy.sis_modulus_profile,
         role,
         role_dimension,

@@ -236,9 +236,10 @@ pub const COMPRESSION_POLICY: CompressionPolicyId =
 
 /// The two compression-only ring dimensions for one modulus profile.
 ///
-/// These dimensions are not A/B/D commitment-matrix dimensions. In
-/// particular, the q128 ladder deliberately uses D=32 and D=16 while every
-/// commitment matrix is admitted only at D>=64.
+/// These dimensions are not A/B/D commitment-matrix dimensions, and their SIS
+/// rows are separate cells: the q128 ladder uses D=32 and D=16 while A is
+/// admitted only at D>=64, and B and D at D>=64 unless the `projected-l2`
+/// feature admits D=32 for them.
 #[must_use]
 pub const fn compression_ring_dimensions(profile: SisModulusProfileId) -> [usize; 2] {
     match profile {
@@ -252,7 +253,9 @@ pub const fn compression_ring_dimensions(profile: SisModulusProfileId) -> [usize
 ///
 /// Recomposition rebuilds every source ring element from whole first-map digit
 /// blocks, so the first ladder dimension must divide the source dimension. The
-/// q32 ladder starts at D=128 and therefore excludes D=64 sources.
+/// q32 ladder starts at D=128 and therefore excludes D=64 sources; the q64
+/// ladder starts at D=64 and therefore excludes the D=32 sources of the
+/// `projected-l2` feature, which only a raw payload can carry.
 const fn compression_source_ring_dimension_supported(
     profile: SisModulusProfileId,
     source_ring_dimension: usize,

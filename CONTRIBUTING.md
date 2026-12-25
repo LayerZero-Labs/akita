@@ -89,6 +89,17 @@ cargo run -p akita-sis-estimator --release --features parallel \
   --example infinity_width_table -- --format rust-split --profile local-minimum
 ```
 
+The ring-32 outer and opening rows of the `projected-l2` feature live in
+`generated_sis_table_ring32/`. Their digest commits to the production digest,
+and their widths are projected together with the production rows, so rerun
+this after every production regeneration:
+
+```bash
+cargo run -p akita-sis-estimator --release --features parallel,projected-l2 \
+  --example infinity_width_table -- --format rust-split --profile local-minimum \
+  --table ring32-outer-opening
+```
+
 Sage workflows in [`scripts/sis_golden/README.md`](scripts/sis_golden/README.md)
 remain useful for pinned-estimator goldens and Euclidean comparison artifacts,
 but must not overwrite the production L-infinity table.
