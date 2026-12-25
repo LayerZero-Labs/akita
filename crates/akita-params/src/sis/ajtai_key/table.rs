@@ -401,6 +401,8 @@ fn sis_max_widths(
     if table_digest == SisTableDigest::CURRENT {
         return generated_sis_max_widths(policy, modulus_profile, d, coeff_linf_bound);
     }
+    // Extension seam: projected L2 norm check (#538). Its ring-32 rows extend
+    // the production rows under their own digest.
     #[cfg(feature = "projected-l2")]
     if table_digest == SisTableDigest::RING32_OUTER_OPENING {
         return generated_sis_max_widths(policy, modulus_profile, d, coeff_linf_bound)

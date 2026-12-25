@@ -237,6 +237,8 @@ pub struct RingDimensionSchedule {
 }
 
 impl RingDimensionSchedule {
+    /// Extension seam: projected L2 norm check (#538).
+    ///
     /// The SIS table that prices every key of a schedule over these domains.
     /// A policy must carry it (`validate_policy`).
     #[must_use]
@@ -450,6 +452,8 @@ fn validate_ring_dimension_schedule(policy: &PlannerPolicy) -> Result<(), AkitaE
             }
         }
         let minimum_suffix_dimension = suffix_dimensions[0];
+        // Extension seam: projected L2 norm check (#538). Narrow B and D
+        // dimensions sit below the suffix domain.
         if dimensions.iter().any(|&d| {
             d < minimum_suffix_dimension
                 && (role == RingRole::Inner

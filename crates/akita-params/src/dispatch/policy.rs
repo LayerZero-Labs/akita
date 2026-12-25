@@ -374,6 +374,8 @@ macro_rules! dispatch_for_field {
     };
 }
 
+/// Extension seam: projected L2 norm check (#538).
+///
 /// Entry point of the policy block. The `projected-l2` feature of this crate
 /// adds ring dimension 32 to the Fp128 and Fp64 outer and opening arms; the
 /// choice is made here because exported macros expand in the calling crate,

@@ -157,6 +157,9 @@ pub fn ntt_ring_degree_supported_for_field<F: Field + CanonicalEncoding>(d: usiz
 /// Rejects an A dimension below 64 and any role dimension outside
 /// the live protocol dispatch arm tables for this PCS field tier.
 ///
+/// Extension seam: projected L2 norm check (#538). B and D have no fixed
+/// minimum here: their dispatch arms set it, and admit 32 with that feature.
+///
 /// # Errors
 ///
 /// Returns [`AkitaError::InvalidSetup`] when a role dimension is unsupported.

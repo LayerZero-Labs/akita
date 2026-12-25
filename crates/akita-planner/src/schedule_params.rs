@@ -128,6 +128,8 @@ pub(crate) fn dimension_candidates(
         let Some(suffix_ceiling) = suffix_ceiling(suffix_dimensions, ceiling) else {
             return Ok(Vec::new());
         };
+        // Extension seam: projected L2 norm check (#538). B and D may keep
+        // a narrow dimension (`suffix_ceiling`).
         let role_options = |potential: &'static [usize], suffix: usize, role_ceiling: usize| {
             potential
                 .iter()
@@ -206,6 +208,8 @@ pub(crate) fn initial_dimension_ceiling(
     })
 }
 
+/// Extension seam: projected L2 norm check (#538).
+///
 /// The role ceilings that decide a suffix level's candidates.
 ///
 /// A suffix level pairs one suffix dimension for A with, for B and D each,

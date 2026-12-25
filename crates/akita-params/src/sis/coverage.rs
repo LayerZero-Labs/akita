@@ -282,8 +282,9 @@ pub fn sis_role_cell(
     })
 }
 
-/// Whether an outer or opening ring `dimension` lies below every A dimension.
+/// Extension seam: projected L2 norm check (#538).
 ///
+/// Whether an outer or opening ring `dimension` lies below every A dimension.
 /// Only the `projected-l2` feature admits one: 32, on the Fp128 and Fp64
 /// outer and opening dispatch arms. A planner suffix level pairs it with its
 /// A dimension, and the ring-32 table (`SisTableDigest::RING32_OUTER_OPENING`)
@@ -303,8 +304,12 @@ const fn is_ring32_outer_opening_cell(role: SisMatrixRole, ring_dimension: u32) 
 /// These are the cells the generated production table is built from. A
 /// profile whose [`SisModulusProfileId::row_owner`] is another profile adds no
 /// cell here; [`sis_role_cell`] accepts it at exactly the cells of its row
-/// owner. Ring-32 outer and opening cells belong to
-/// `ring32_outer_opening_sis_role_cells` instead.
+/// owner.
+///
+/// Extension seam: projected L2 norm check (#538). Narrow outer and opening
+/// cells belong to `ring32_outer_opening_sis_role_cells` instead, so this
+/// list, and the production table built from it, is the same with the
+/// feature on.
 pub fn sis_role_cells() -> Vec<SisRoleCell> {
     let mut cells = all_sis_role_cells();
     cells.retain(|cell| !is_ring32_outer_opening_cell(cell.role, cell.ring_dimension));

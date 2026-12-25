@@ -85,6 +85,10 @@ pub fn collision_bound(bound: SegmentBound) -> Option<ScheduleSisBound> {
 /// norm covers it at `(sis_modulus_profile, ring_dimension)`. The result does not say which,
 /// because every caller handles both alike: the planner drops the candidate,
 /// and the audit and the admission checks refuse the row.
+///
+/// Extension seam: projected L2 norm check (#538). Its ring-32 outer and
+/// opening table is the only `table_digest` other than
+/// `SisTableDigest::CURRENT`.
 #[must_use]
 pub fn rounded_up_collision_bound(
     policy: SisSecurityPolicyId,
