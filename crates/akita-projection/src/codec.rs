@@ -1,16 +1,20 @@
-//! Canonical minimal-width packed codec and fail-fast integer verification for `(y_Pi, B_z)`.
+//! Canonical minimal-width packed codecs and fail-fast integer verification
+//! for `(y_Pi, B_z)` and for the image `y_Pi` alone.
 //!
 //! Each projection coordinate `y_{g,j} ∈ [-m_cap, +m_cap]` (with `m_cap = floor(sqrt(C_z))`)
 //! is offset-encoded as `u = (y_{g,j} + m_cap) ∈ 0..=(2 * m_cap)` in `plan.elem_bits()`
-//! LSB-first bits, followed immediately by `sum_sq_z ∈ 0..=H_z` in `plan.sum_sq_z_bits()` LSB-first
-//! bits, padded to the final byte boundary with mandatory zero bits.
+//! LSB-first bits. [`ProjectionResponse`] follows the coordinates immediately
+//! with `sum_sq_z ∈ 0..=H_z` in `plan.sum_sq_z_bits()` LSB-first bits;
+//! [`ProjectionImage`] stops after the coordinates. Both pad to the final byte
+//! boundary with mandatory zero bits.
 //!
-//! [`ProjectionResponse::decode_packed`] fails closed with [`AkitaError::InvalidProof`] on:
+//! [`ProjectionResponse::decode_packed`] and [`ProjectionImage::decode_packed`]
+//! fail closed with [`AkitaError::InvalidProof`] on:
 //! - wrong byte length,
 //! - non-zero trailing padding bits,
 //! - any coordinate exceeding `floor(sqrt(C_z))`,
 //! - any group squared norm `sum_j y_{g,j}^2 > C_z`, or
-//! - `sum_sq_z > H_z`.
+//! - for a response only, `sum_sq_z > H_z`.
 
 use akita_error::AkitaError;
 
@@ -43,32 +47,10 @@ impl ProjectionResponse {
     ///
     /// Returns [`AkitaError::InvalidProof`] if any bound or shape check fails.
     pub fn verify(&self, plan: &ProjectionPlan) -> Result<(), AkitaError> {
-        if self.y.len() != plan.num_outputs() {
-            return Err(AkitaError::InvalidProof);
-        }
         if self.sum_sq_z > plan.h_z_bound() {
             return Err(AkitaError::InvalidProof);
         }
-        let m_cap = plan.m_cap();
-        let c_z_cap = plan.c_z_cap();
-        let group_out = plan.group_outputs();
-        for group in self.y.chunks_exact(group_out) {
-            let mut norm_sq = 0u128;
-            for &coord in group {
-                let abs = coord.unsigned_abs();
-                if abs > m_cap {
-                    return Err(AkitaError::InvalidProof);
-                }
-                let sq = u128::from(abs)
-                    .checked_mul(u128::from(abs))
-                    .ok_or(AkitaError::InvalidProof)?;
-                norm_sq = norm_sq.checked_add(sq).ok_or(AkitaError::InvalidProof)?;
-                if norm_sq > c_z_cap {
-                    return Err(AkitaError::InvalidProof);
-                }
-            }
-        }
-        Ok(())
+        verify_image(plan, &self.y)
     }
 
     /// Verify and canonically bit-pack `(y_Pi, B_z)` into exactly
@@ -79,15 +61,9 @@ impl ProjectionResponse {
     /// Returns [`AkitaError::InvalidProof`] if `self` fails [`Self::verify`].
     pub fn encode_packed(&self, plan: &ProjectionPlan) -> Result<Vec<u8>, AkitaError> {
         self.verify(plan)?;
-        let m_cap = i128::from(plan.m_cap());
-        let elem_bits = plan.elem_bits();
-        let sum_sq_z_bits = plan.sum_sq_z_bits();
         let mut writer = BitWriter::with_capacity_bytes(plan.packed_response_bytes());
-        for &coord in &self.y {
-            let shifted = (i128::from(coord) + m_cap) as u128;
-            writer.write_bits(shifted, elem_bits);
-        }
-        writer.write_bits(self.sum_sq_z, sum_sq_z_bits);
+        write_image(&mut writer, plan, &self.y);
+        writer.write_bits(self.sum_sq_z, plan.sum_sq_z_bits());
         let bytes = writer.finish();
         debug_assert_eq!(bytes.len(), plan.packed_response_bytes());
         Ok(bytes)
@@ -101,42 +77,147 @@ impl ProjectionResponse {
     /// trailing padding bits, out-of-range coordinates, group norm violations,
     /// or `sum_sq_z > H_z`.
     pub fn decode_packed(plan: &ProjectionPlan, bytes: &[u8]) -> Result<Self, AkitaError> {
-        if bytes.len() != plan.packed_response_bytes() {
-            return Err(AkitaError::InvalidProof);
-        }
-        let total_bits = plan.packed_response_bits();
-        let used_in_last = total_bits % 8;
-        if used_in_last != 0 {
-            let last_byte = *bytes.last().ok_or(AkitaError::InvalidProof)?;
-            let pad_mask = !((1u8 << used_in_last) - 1);
-            if (last_byte & pad_mask) != 0 {
-                return Err(AkitaError::InvalidProof);
-            }
-        }
-
-        let elem_bits = plan.elem_bits();
-        let sum_sq_z_bits = plan.sum_sq_z_bits();
-        let m_cap_u128 = u128::from(plan.m_cap());
-        let max_shifted = 2u128 * m_cap_u128;
-        let m_cap_i128 = i128::from(plan.m_cap());
-        let num_outputs = plan.num_outputs();
-
+        check_packed_len(bytes, plan.packed_response_bits())?;
         let mut reader = BitReader::new(bytes);
-        let mut y = Vec::with_capacity(num_outputs);
-        for _ in 0..num_outputs {
-            let shifted = reader.read_bits(elem_bits);
-            if shifted > max_shifted {
-                return Err(AkitaError::InvalidProof);
-            }
-            let signed = (shifted as i128) - m_cap_i128;
-            let coord = i64::try_from(signed).map_err(|_| AkitaError::InvalidProof)?;
-            y.push(coord);
-        }
-        let sum_sq_z = reader.read_bits(sum_sq_z_bits);
+        let y = read_image(&mut reader, plan)?;
+        let sum_sq_z = reader.read_bits(plan.sum_sq_z_bits());
         let resp = Self { y, sum_sq_z };
         resp.verify(plan)?;
         Ok(resp)
     }
+}
+
+/// Clear integer projection image `y_Pi`, without the whole-vector square sum.
+///
+/// The projected L2 norm check sends this form: it proves every squared norm
+/// it needs as a separate integer, and the integer lift reads only the
+/// per-group image predicate, so the `sum_sq_z` field and its
+/// `sum_sq_z <= H_z` check of [`ProjectionResponse`] are dropped. The packed
+/// encoding is [`ProjectionResponse`]'s coordinate prefix, padded with zero
+/// bits to [`ProjectionPlan::packed_image_bytes`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProjectionImage {
+    /// Projected coordinates `y_Pi = Pi z`, laid out `[group][output]` (`plan.num_outputs()`).
+    pub y: Vec<i64>,
+}
+
+impl ProjectionImage {
+    /// Construct a new [`ProjectionImage`] without running verification checks.
+    #[must_use]
+    pub fn new(y: Vec<i64>) -> Self {
+        Self { y }
+    }
+
+    /// Run the fail-fast verifier integer checks on `y_Pi`:
+    ///
+    /// 1. `y.len() == plan.num_outputs()`
+    /// 2. For every coordinate, `|y_{g,j}| <= plan.m_cap()` (`floor(sqrt(C_z))`)
+    /// 3. For every group `g`, `sum_j y_{g,j}^2 <= plan.c_z_cap()`
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AkitaError::InvalidProof`] if any bound or shape check fails.
+    pub fn verify(&self, plan: &ProjectionPlan) -> Result<(), AkitaError> {
+        verify_image(plan, &self.y)
+    }
+
+    /// Verify and canonically bit-pack `y_Pi` into exactly
+    /// `plan.packed_image_bytes()` bytes.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AkitaError::InvalidProof`] if `self` fails [`Self::verify`].
+    pub fn encode_packed(&self, plan: &ProjectionPlan) -> Result<Vec<u8>, AkitaError> {
+        self.verify(plan)?;
+        let mut writer = BitWriter::with_capacity_bytes(plan.packed_image_bytes());
+        write_image(&mut writer, plan, &self.y);
+        let bytes = writer.finish();
+        debug_assert_eq!(bytes.len(), plan.packed_image_bytes());
+        Ok(bytes)
+    }
+
+    /// Decode canonical packed bytes and run the fail-fast verifier checks.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AkitaError::InvalidProof`] on wrong byte length, non-zero
+    /// trailing padding bits, out-of-range coordinates, or group norm
+    /// violations.
+    pub fn decode_packed(plan: &ProjectionPlan, bytes: &[u8]) -> Result<Self, AkitaError> {
+        check_packed_len(bytes, plan.packed_image_bits())?;
+        let image = Self {
+            y: read_image(&mut BitReader::new(bytes), plan)?,
+        };
+        image.verify(plan)?;
+        Ok(image)
+    }
+}
+
+/// Coordinate count, per-coordinate and per-group checks shared by both
+/// messages.
+fn verify_image(plan: &ProjectionPlan, y: &[i64]) -> Result<(), AkitaError> {
+    if y.len() != plan.num_outputs() {
+        return Err(AkitaError::InvalidProof);
+    }
+    let m_cap = plan.m_cap();
+    let c_z_cap = plan.c_z_cap();
+    for group in y.chunks_exact(plan.group_outputs()) {
+        let mut norm_sq = 0u128;
+        for &coord in group {
+            let abs = coord.unsigned_abs();
+            if abs > m_cap {
+                return Err(AkitaError::InvalidProof);
+            }
+            let sq = u128::from(abs)
+                .checked_mul(u128::from(abs))
+                .ok_or(AkitaError::InvalidProof)?;
+            norm_sq = norm_sq.checked_add(sq).ok_or(AkitaError::InvalidProof)?;
+            if norm_sq > c_z_cap {
+                return Err(AkitaError::InvalidProof);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Offset-encode verified coordinates.
+fn write_image(writer: &mut BitWriter, plan: &ProjectionPlan, y: &[i64]) {
+    let m_cap = i128::from(plan.m_cap());
+    for &coord in y {
+        writer.write_bits((i128::from(coord) + m_cap) as u128, plan.elem_bits());
+    }
+}
+
+/// Require exactly `total_bits.div_ceil(8)` bytes whose padding bits are zero.
+/// Every later read stays inside `bytes` once this passes.
+fn check_packed_len(bytes: &[u8], total_bits: usize) -> Result<(), AkitaError> {
+    if bytes.len() != total_bits.div_ceil(8) {
+        return Err(AkitaError::InvalidProof);
+    }
+    let used_in_last = total_bits % 8;
+    if used_in_last != 0 {
+        let last_byte = *bytes.last().ok_or(AkitaError::InvalidProof)?;
+        let pad_mask = !((1u8 << used_in_last) - 1);
+        if (last_byte & pad_mask) != 0 {
+            return Err(AkitaError::InvalidProof);
+        }
+    }
+    Ok(())
+}
+
+/// Read and offset-decode `plan.num_outputs()` coordinates.
+fn read_image(reader: &mut BitReader<'_>, plan: &ProjectionPlan) -> Result<Vec<i64>, AkitaError> {
+    let max_shifted = 2u128 * u128::from(plan.m_cap());
+    let m_cap = i128::from(plan.m_cap());
+    (0..plan.num_outputs())
+        .map(|_| {
+            let shifted = reader.read_bits(plan.elem_bits());
+            if shifted > max_shifted {
+                return Err(AkitaError::InvalidProof);
+            }
+            i64::try_from(shifted as i128 - m_cap).map_err(|_| AkitaError::InvalidProof)
+        })
+        .collect()
 }
 
 /// LSB-first bit writer for canonical packed responses.
@@ -345,6 +426,71 @@ mod tests {
         let raw = writer.finish();
         assert_eq!(
             ProjectionResponse::decode_packed(&plan, &raw),
+            Err(AkitaError::InvalidProof)
+        );
+    }
+
+    #[test]
+    fn image_round_trips_as_the_response_coordinate_prefix() {
+        let plan = sample_plan();
+        let m = plan.m_cap() as i64;
+        let mut y = vec![0i64; plan.num_outputs()];
+        y[0] = m;
+        y[plan.group_outputs()] = -m;
+        y[3 * plan.group_outputs() + 39] = -987_654_321;
+        let image = ProjectionImage::new(y.clone());
+        let packed = image.encode_packed(&plan).unwrap();
+        assert_eq!(packed.len(), plan.packed_image_bytes());
+        assert_eq!(
+            ProjectionImage::decode_packed(&plan, &packed).unwrap(),
+            image
+        );
+
+        let response = ProjectionResponse::new(y, 0).encode_packed(&plan).unwrap();
+        let mut reader = BitReader::new(&response);
+        let mut prefix = BitWriter::with_capacity_bytes(plan.packed_image_bytes());
+        for _ in 0..plan.num_outputs() {
+            prefix.write_bits(reader.read_bits(plan.elem_bits()), plan.elem_bits());
+        }
+        assert_eq!(prefix.finish(), packed);
+    }
+
+    #[test]
+    fn image_decoder_rejects_lengths_coordinates_and_group_norms() {
+        let plan = sample_plan();
+        let packed = ProjectionImage::new(vec![0; plan.num_outputs()])
+            .encode_packed(&plan)
+            .unwrap();
+        for bytes in [
+            &packed[..packed.len() - 1],
+            &[packed.as_slice(), &[0]].concat(),
+        ] {
+            assert_eq!(
+                ProjectionImage::decode_packed(&plan, bytes),
+                Err(AkitaError::InvalidProof)
+            );
+        }
+
+        let m_cap = u128::from(plan.m_cap());
+        let raw = |first: u128, second: u128| {
+            let mut writer = BitWriter::with_capacity_bytes(plan.packed_image_bytes());
+            writer.write_bits(first, plan.elem_bits());
+            writer.write_bits(second, plan.elem_bits());
+            for _ in 2..plan.num_outputs() {
+                writer.write_bits(m_cap, plan.elem_bits());
+            }
+            writer.finish()
+        };
+        // A coordinate of magnitude `m_cap + 1`, then two of magnitude
+        // `m_cap` in one group, whose squares sum past `C_z`.
+        for bytes in [raw(2 * m_cap + 1, m_cap), raw(2 * m_cap, 2 * m_cap)] {
+            assert_eq!(
+                ProjectionImage::decode_packed(&plan, &bytes),
+                Err(AkitaError::InvalidProof)
+            );
+        }
+        assert_eq!(
+            ProjectionImage::new(vec![0; plan.num_outputs() - 1]).encode_packed(&plan),
             Err(AkitaError::InvalidProof)
         );
     }

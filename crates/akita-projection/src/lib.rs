@@ -12,7 +12,8 @@
 //!   sumchecks and verifier point evaluation in Akita's little-endian
 //!   multilinear bit order. The verifier avoids allocating a full-domain vector.
 //! - [`ProjectionResponse`]: canonical minimal-width packed `(y_Pi, B_z)` codec
-//!   with fail-fast integer bound checks.
+//!   with fail-fast integer bound checks, and [`ProjectionImage`], the same
+//!   codec for the image `y_Pi` alone.
 //!
 //! The projection construction, `fastbool-params` exact-rational certifier,
 //! and streaming SIMD selector contraction come from Quang Dao's
@@ -42,7 +43,7 @@ pub mod kernels;
 pub mod plan;
 pub mod transpose;
 
-pub use codec::ProjectionResponse;
+pub use codec::{ProjectionImage, ProjectionResponse};
 pub use core::{
     selector_coefficient, Projection, TernaryCore, CORE_DOMAIN_TAG, PROJECTION_CHACHA_ROUNDS,
 };
