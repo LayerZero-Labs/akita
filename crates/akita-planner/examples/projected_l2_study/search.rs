@@ -18,7 +18,7 @@ use crate::model::{
 };
 use crate::proj::ProjectionCache;
 
-/// Ring dimensions of the Euclidean width table (spec P1).
+/// Ring dimensions of the Euclidean width table.
 const INNER_RING_DIMENSIONS: [usize; 4] = [64, 128, 256, 512];
 const CHALLENGE_SUBRINGS: [usize; 4] = [64, 128, 256, 512];
 const TERMINAL_RING_DIMENSIONS: [usize; 4] = [64, 128, 256, 512];
@@ -66,8 +66,8 @@ impl Grid {
         untied_opening_basis: false,
     };
 
-    /// The default grid for `axes`. With storage width decoupled, the cell bound no longer
-    /// decides the accumulator width or the stored-cell fit, so two cells per octave keep
+    /// The default grid for `axes`. With storage width decoupled, the cell bound does not
+    /// decide the accumulator width or the stored-cell fit, so two cells per octave keep
     /// the search within its slack (the `+1-grid2` rows check it); a proved fit needs eight.
     pub(crate) fn for_axes(axes: &Axes) -> Self {
         match axes.storage {

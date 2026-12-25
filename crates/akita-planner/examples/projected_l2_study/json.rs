@@ -1,4 +1,4 @@
-//! Machine-readable schedules: one JSON object per row, for the study's report artifact.
+//! Machine-readable schedules: one JSON object per row, for the report artifact.
 //! Field definitions: `README.md` beside the JSON output.
 
 use std::fmt::Write as _;
@@ -342,7 +342,7 @@ fn challenge(family: &Family) -> String {
         ("filtered", family.filtered().to_string()),
         ("certified_acceptance", number(family.acceptance)),
         (
-            "filter_not_selected_by_code_today",
+            "filter_not_selected_by_code",
             family.beyond_code.to_string(),
         ),
         (
@@ -356,6 +356,11 @@ fn draw(draw: &Draw) -> String {
     object(&[
         ("family", text(draw.family.label())),
         ("count", draw.count.to_string()),
+        ("symmetrized", "true".into()),
+        (
+            "symmetrization_bits",
+            draw.symmetrization_bits().to_string(),
+        ),
         (
             "pool",
             text(match draw.sizing {
@@ -411,8 +416,8 @@ fn bits(model: &Model, dimension: usize, rank: usize, cells: usize, log2: f64) -
     )
 }
 
-/// The store a witness takes from its deterministic cell bound (spec D-W): packed signed
-/// digits up to 8 bits, I16, or E10's I32.
+/// The store a witness takes from its deterministic cell bound: packed signed digits up
+/// to 8 bits, I16, or I32.
 fn store(bound: f64) -> &'static str {
     if bound <= f64::from(i8::MAX) {
         "packed"
@@ -423,20 +428,21 @@ fn store(bound: f64) -> &'static str {
     }
 }
 
-/// Kernels beyond today's that a level needs to consume a source of `store` (spec D6). No
+/// What a level needs beyond the packed-digit kernels to consume a source of `store`: a
+/// wide witness reaches only engines with a kernel for it. No
 /// projected-L2 level opens a Stage-1 session and the binary root reads only the committed
 /// root, so no wide store reaches the Stage-1 digit range, the compact quotient prefix or
 /// the binary root.
 fn needs(store: &str, subring: Option<usize>, extension_degree: usize) -> Vec<&'static str> {
     let mut needs = Vec::new();
     if store == "i32" {
-        needs.push("E10 I32 cells");
+        needs.push("I32 witness cells");
     }
     if store == "i16" || store == "i32" {
         if subring.is_some() {
-            needs.push("E7 I16 coefficient packing");
+            needs.push("I16 coefficient-packing kernel");
         } else if extension_degree > 1 {
-            needs.push("E6 I16 tensor packing");
+            needs.push("I16 tensor-packing kernel");
         }
     }
     needs
@@ -464,8 +470,10 @@ fn strings(values: &[&str]) -> String {
 }
 
 /// Per-attempt completeness of one capped fold acceptance at the schedule's level count:
-/// the margin left after aborts and pool run-out (C3, D26), and the largest true `beta`
-/// it tolerates with `beta = 0` in the cap: `t * (1 - p_req - aborts - run_out) - 1`.
+/// the margin left after aborts and pool run-out, and the largest true `beta` it would
+/// tolerate with `beta = 0` in the cap: `t * (1 - p_req - aborts - run_out) - 1`. Signed
+/// Galois symmetrization makes a filtered draw's response mean exact, so `beta` is 0 and
+/// the tolerance is informational.
 fn completeness(model: &Model, levels: f64, family: &Family) -> (f64, String) {
     let margin = model.attempt_slack(levels) - family.draw.map_or(0.0, |draw| draw.run_out);
     let beta = model.axes.caps.response_margin() * margin;
@@ -703,7 +711,7 @@ fn rank_rule(rule: Option<RankRule>) -> String {
                     "n_a_unfiltered",
                     optional(rule.unfiltered_n_a.map(|n| n.to_string())),
                 ),
-                ("d26_admits", rule.admitted.to_string()),
+                ("pool_admits", rule.admitted.to_string()),
                 ("fired", rule.fired().to_string()),
             ])
         },
@@ -766,7 +774,7 @@ pub(crate) fn plan_row(
     let terminal_source = sources.clone().last().copied().unwrap_or(*root);
     let terminal_store = source_store(first + plan.levels.len(), &terminal_source);
     if terminal_store == "i32" {
-        row_needs.push("E10 I32 cells");
+        row_needs.push("I32 witness cells");
     }
     let labels: Vec<String> = (first..)
         .take(plan.levels.len())
@@ -781,7 +789,7 @@ pub(crate) fn plan_row(
         .map(|((label, family), &gain)| (label, family, gain))
         .collect();
     if filtered.iter().any(|(_, family, _)| family.beyond_code) {
-        row_needs.push("E6 evaluation-trace 256/512 filter");
+        row_needs.push("evaluation-trace 256/512 filter");
     }
     let rules: Vec<RankRule> = plan
         .levels
@@ -813,7 +821,7 @@ pub(crate) fn plan_row(
         "proved"
     };
     let mut fields = header(meta, baseline, plan.bytes(), plan.witness_cells());
-    fields.push(("d26_enforced", "true".into()));
+    fields.push(("pool_run_out_enforced", "true".into()));
     fields.push((
         "cell_bound",
         text(match model.axes.coefficients {
@@ -828,6 +836,18 @@ pub(crate) fn plan_row(
         format!("{:.6e}", model.attempt_slack(schedule_levels)),
     ));
     fields.push(("beta_assumed", "0".into()));
+    fields.push((
+        "beta_basis",
+        text(if filtered.is_empty() {
+            "unfiltered"
+        } else {
+            "symmetrized"
+        }),
+    ));
+    fields.push((
+        "i32_witness_cells_allowed",
+        (!model.axes.i16_cells_only).to_string(),
+    ));
     fields.push((
         "min_beta_tolerated",
         optional(min_beta.map(|beta| format!("{beta:.6e}"))),
@@ -851,9 +871,17 @@ pub(crate) fn plan_row(
         ),
     ));
     fields.push(("filter_gain_bytes_total", gain_total.to_string()));
-    // O-14: draws that want a filter D26 refuses at the code's pool lengths. An ET-64 draw
-    // on the production shell whose filter shell D26 refuses is listed too, though the
-    // search does not say whether that shell would have won.
+    fields.push((
+        "symmetrization_bits_total",
+        filtered
+            .iter()
+            .filter_map(|(_, family, _)| family.draw.map(|draw| draw.symmetrization_bits()))
+            .sum::<usize>()
+            .to_string(),
+    ));
+    // Draws that want a filter the pool run-out limit refuses at the code's pool lengths. An
+    // ET-64 draw on the production shell whose filter shell the limit refuses is listed too,
+    // though the search does not say whether that shell would have won.
     let terminal_geometry = Geometry {
         d_a: terminal.d_a,
         subring: None,
@@ -881,7 +909,7 @@ pub(crate) fn plan_row(
             .then(|| text(&format!("{label}: ET-64 filter shell, W={blocks}")))
         })
         .collect();
-    fields.push(("d26_blocked", format!("[{}]", blocked.join(","))));
+    fields.push(("pool_run_out_blocked", format!("[{}]", blocked.join(","))));
     fields.push(("rank_rule_draws", rules.len().to_string()));
     fields.push((
         "rank_rule_fired",

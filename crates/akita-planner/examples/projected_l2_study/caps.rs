@@ -8,15 +8,15 @@ pub(crate) enum Caps {
     /// Uniform digits (`b^2/12` per cell) and a 1.07 margin on every expected norm.
     /// Completeness is a model of the honest witness, not a proof.
     Typical,
-    /// Provable for every witness (the spec's C4 envelopes): the response is capped at
+    /// Provable for every witness (worst-case envelopes): the response is capped at
     /// `t * kappa_2^2 * E_s` (one Markov event per fold attempt), every digit at `b/2`, a
     /// field scalar's top digit at its range, a compression digit at 1.
     Provable { markov: f64 },
     /// As `Provable`, with a prover-chosen scalar shift on the lower response planes, sent
-    /// in the proof (the spec's scalar-shift section): every lower plane is at most
+    /// in the proof: every lower plane is at most
     /// `N (b^2 + 2) / 12` and the top plane at most `|z|^2 / M^2 + N / 4` for every
     /// witness. `fields` adds the fixed-lift shift on the field digits of `e` and `t` and
-    /// one flip bit on the compression digits (note 22, not in the spec, O-8).
+    /// one flip bit on the compression digits.
     Shifted { markov: f64, fields: bool },
 }
 
@@ -67,12 +67,12 @@ impl Caps {
         let digits = digits_for(field_bits, log_basis);
         let basis = f64::from(log_basis).exp2();
         let per_scalar = if self.shifts_fields() {
-            // Shift on fixed integer lifts (note 22, F-A): the lower planes reach the
+            // Shift on fixed integer lifts: the lower planes reach the
             // uniform value, the top digit moves by at most one past its range `[-D, D]`.
             let top = field_top_digit(field_bits, log_basis) + 1.0;
             (digits - 1) as f64 * (basis * basis + 2.0) / 12.0 + top * top
         } else {
-            // C4: `(digits - 1) (b/2)^2 + D^2`.
+            // Worst case: `(digits - 1) (b/2)^2 + D^2`.
             let top = field_top_digit(field_bits, log_basis);
             (digits - 1) as f64 * (basis / 2.0).powi(2) + top * top
         };

@@ -97,7 +97,7 @@ impl CoefficientTail {
 
 impl Model {
     /// What one fold attempt of a schedule with `levels` capped fold acceptances may lose
-    /// to the challenge pool's run-out (spec C3's margin and D26):
+    /// to the challenge pool's run-out (the per-attempt completeness margin):
     /// `(1 - 1/t) - p_req(levels) - aborts`, with no other per-attempt event. The search
     /// passes `MAX_GRINDS`; the margin only shrinks with the count, so a draw admitted there
     /// is admitted at its schedule's own count.

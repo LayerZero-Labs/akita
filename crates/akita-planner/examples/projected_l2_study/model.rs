@@ -34,9 +34,9 @@ pub(crate) const TYPICAL_MARGIN: f64 = 1.07;
 /// Typical-axis bound on one response cell, in standard deviations. A cell beyond it is a
 /// rejected fold nonce.
 const TYPICAL_CELL_SIGMAS: f64 = 8.0;
-/// Operator-norm filters at 256 and 512, at the production weights: dev's `projected-l2`
-/// rows (#544), whose certificates prove accepted sets of `2^129.08` and `2^132.01`. This
-/// branch predates them. The filter leaves `kappa_2` unchanged. `(threshold, certified
+/// Operator-norm filters at 256 and 512, at the production weights: the `projected-l2`
+/// rows of `scripts/operator_norm/`, whose certificates prove accepted sets of `2^129.08`
+/// and `2^132.01`. The filter leaves `kappa_2` unchanged. `(threshold, certified
 /// acceptance)`: the acceptance is the certificate's lower bound on the predicate's rate
 /// over the in-range shell, as `code_filter_acceptance` gives it at 64 and 128.
 fn research_filter(ring: usize) -> Option<(f64, f64)> {
@@ -59,7 +59,7 @@ fn code_filter_acceptance(ring: usize) -> f64 {
 /// Verifier field multiplications per sumcheck round and degree, and their unit time.
 const FIELD_MUL_MS: f64 = 1.0e-4;
 
-/// The response norm route, fixed by the plane count `delta` (spec V6).
+/// The response norm route, fixed by the plane count `delta`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ZRoute {
     /// (a) `delta = 1`: `z` itself.
@@ -94,7 +94,7 @@ pub(crate) enum RootPin {
 }
 
 /// Root inner-image energy over uniform digits for inputs chosen independently of the setup,
-/// repeated-block inputs included (note 23, section 6).
+/// repeated-block inputs included.
 const SETUP_RANDOM_ROOT_T: f64 = 1.29;
 
 impl RootPin {
@@ -120,17 +120,17 @@ pub(crate) struct CellCap {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Storage {
     /// Every cell the proved bound admits fits the cell width, and the fold accumulator
-    /// `|cell| * blocks * kappa_1` fits i32 (spec P1).
+    /// `|cell| * blocks * kappa_1` fits i32.
     Proved,
     /// Storage width is a prover performance choice: the honest cell (8 sigma of the
     /// level's own cap) fits the fast width, an exact runtime check moves an attempt that
     /// does not fit to i32 cells and i64 accumulators, and only the proved bound must fit
-    /// that fallback (note 23 M1).
+    /// that fallback.
     Fallback,
 }
 
 impl CellCap {
-    pub(crate) const TODAY: Self = Self {
+    pub(crate) const I8: Self = Self {
         digit_log_basis: 6,
         response_bits: 8,
     };
@@ -152,19 +152,19 @@ impl CellCap {
 pub(crate) enum OpNorm {
     /// The filters dev's code has: evaluation-trace draws at 64 and 128, packed draws at
     /// 128, 256 and 512 (`filter_family`).
-    AsDrawnToday,
-    /// Dev's filters plus the evaluation-trace filters at 256 and 512 (E6).
+    Code,
+    /// `Code`'s filters plus the evaluation-trace filters at 256 and 512.
     Planned,
 }
 
 impl OpNorm {
     pub(crate) fn label(self) -> &'static str {
         match self {
-            Self::AsDrawnToday => {
-                "today(filters offered: ET 64/128, packed 128/256/512; rank rule, ET 64 shell searched)"
+            Self::Code => {
+                "code(filters offered: ET 64/128, packed 128/256/512; rank rule, ET 64 shell searched)"
             }
             Self::Planned => {
-                "planned(filters offered: today + ET 256/512 (E6); rank rule, ET 64 shell searched)"
+                "planned(filters offered: code + ET 256/512; rank rule, ET 64 shell searched)"
             }
         }
     }
@@ -184,27 +184,27 @@ pub(crate) struct Axes {
     /// family's operator norm; otherwise the catalog's packed levels are kept as shipped.
     pub(crate) packed_in_mode: bool,
     /// The schedule fixes the terminal decode width: i32 when the proved coefficient bound
-    /// exceeds i16 (spec D23); otherwise the bound on every terminal coefficient must fit
+    /// exceeds i16; otherwise the bound on every terminal coefficient must fit
     /// i16 (proved on provable axes, modelled on the typical one).
     pub(crate) terminal_escape: bool,
     /// B and D may sit over ring dimension 32 (the code's outer and opening dispatch arms
     /// start at 64; the Euclidean table and the NTT already cover 32).
     pub(crate) outer_ring_32: bool,
     /// The terminal's Rice low-bit width is the schedule constant `k*`, the least `k < 64`
-    /// minimizing the L2 planner bound `P(k)` (spec D24); otherwise it is the production
+    /// minimizing the L2 planner bound `P(k)`; otherwise it is the production
     /// rule's width from the response scale.
     pub(crate) rice_searched: bool,
-    /// Pool sizing of filtered draws; D26 holds under either.
-    pub(crate) pools: PoolSizing,
-    /// Level 0's `ê` takes the F-A shift (O-20); the spec keeps it at its worst-case
-    /// envelope.
+    /// Every recursive witness fits I16 cells, so no level needs I32 witness cells.
+    pub(crate) i16_cells_only: bool,
+    /// Level 0's `ê` takes the fixed-lift shift, a proof-only scalar; otherwise it keeps
+    /// its worst-case envelope.
     pub(crate) level0_e_shift: bool,
 }
 
 impl Axes {
     pub(crate) fn label(&self) -> String {
         format!(
-            "caps={} opnorm={} z={} root={} {} fit={}{}{}{}{}{}{} pools={}",
+            "caps={} opnorm={} z={} root={} {} fit={}{}{}{}{}{}{}{}",
             self.caps.label(),
             self.opnorm.label(),
             self.z_route.map_or("free", ZRoute::label),
@@ -243,13 +243,14 @@ impl Axes {
                 ""
             },
             if self.level0_e_shift {
-                " e0=shifted(O-20)"
+                " e0=shifted"
             } else {
                 ""
             },
-            match self.pools {
-                PoolSizing::Code => "code(D26)",
-                PoolSizing::Sized => "sized-per-draw(D26)",
+            if self.i16_cells_only {
+                " witness-cells<=i16"
+            } else {
+                ""
             },
         )
     }
@@ -263,8 +264,8 @@ pub(crate) struct Family {
     /// Operator-norm bound used in the A collision: a certified filter's threshold, or
     /// `kappa_1` unfiltered.
     pub(crate) gamma: f64,
-    /// A filter today's code does not select for this draw (O-18 at packing 64, E6 at
-    /// evaluation-trace 256 and 512).
+    /// A filter `fold_challenge_family` does not offer for this draw: evaluation-trace
+    /// draws at 256 and 512.
     pub(crate) beyond_code: bool,
     /// Certified lower bound on the filter's acceptance over the uniform shell; 1 unfiltered.
     pub(crate) acceptance: f64,
@@ -281,14 +282,14 @@ impl Family {
 /// The filtered family a draw in `ring` may take, `None` where `opnorm` offers no filter;
 /// `packed` for a coefficient-packing subring draw.
 ///
-/// Dev's code (`GroupOpenPhaseParams::fold_challenge_family`) has filters for
-/// evaluation-trace draws at 64 and 128, and for packed draws wherever a certificate covers
-/// the subring's production shell: 128, and 256 and 512 under `projected-l2`. Packing at 64
-/// keeps the (31, 10) shell, which no certificate covers. The plan adds the 256 and 512
-/// filters for evaluation-trace draws (E6).
+/// `GroupOpenPhaseParams::fold_challenge_family` (dev) has filters for evaluation-trace
+/// draws at 64 and 128, and for packed draws wherever a certificate covers the subring's
+/// production shell: 128, and 256 and 512 under `projected-l2`. Packing at 64 keeps the
+/// (31, 10) shell, which no certificate covers. `OpNorm::Planned` adds the 256 and 512
+/// filters for evaluation-trace draws.
 ///
-/// A filter is a choice, not a default (`DrawChoice`), as dev's selective-L2 policy
-/// filters an evaluation-trace level only on the L2 A route.
+/// A filter is a choice, not a default (`DrawChoice`), as the selective-L2 policy filters
+/// an evaluation-trace level only on the L2 A route.
 pub(crate) fn filter_family(ring: usize, opnorm: OpNorm, packed: bool) -> Option<Family> {
     let planned = opnorm == OpNorm::Planned;
     if let Some(config) = selective_l2_challenge_config(ring) {
@@ -488,14 +489,14 @@ pub(crate) fn terminal_fixed_nonce_bytes(blocks: usize) -> usize {
 
 /// Length prefix and block digest of the terminal message.
 pub(crate) const TERMINAL_FRAMING_BYTES: usize = 4 + TERMINAL_BLOCK_DIGEST_BYTES;
-/// Largest collision norm squared of the Euclidean width table (spec P1).
+/// Largest collision norm squared of the Euclidean width table.
 const MAX_LOG2_COLLISION_SQ: f64 = 84.0;
 /// Grinding loss of the projection batching challenge, per projection.
 const LAMBDA_LOSS: u64 = 160;
 
 /// Per-coordinate magnitude scale of a clear response over its standard deviation.
 /// Production takes the scale from its own response-peak model; 4 reproduces the low-bit
-/// width and the scheduled budget of every shipped terminal in the study.
+/// width and the scheduled budget of every shipped terminal of the three cases.
 const TERMINAL_SCALE_SIGMAS: f64 = 4.0;
 
 /// Bytes of a clear response of `coordinates` values under an L2 cap.
@@ -507,7 +508,7 @@ pub(crate) struct ResponseBytes {
     /// The L2 planner bound alone at the wire low-bit width.
     pub(crate) planner_bytes: usize,
     pub(crate) low_bits: u32,
-    /// The L2 planner bound `P(k*)` at `k*`, the least width minimizing it (spec D24).
+    /// The L2 planner bound `P(k*)` at `k*`, the least width minimizing it.
     pub(crate) best_bytes: usize,
     pub(crate) best_low_bits: u32,
 }
@@ -666,7 +667,7 @@ pub(crate) enum DrawChoice {
 pub(crate) struct RankRule {
     pub(crate) filtered_n_a: Option<usize>,
     pub(crate) unfiltered_n_a: Option<usize>,
-    /// The filter's pool passes D26.
+    /// The filter's pool passes the run-out limit.
     pub(crate) admitted: bool,
 }
 
@@ -680,7 +681,7 @@ impl RankRule {
         }
     }
 
-    /// The draw filters exactly when the filter is wanted and its pool passes D26; a tie
+    /// The draw filters exactly when the filter is wanted and its pool passes the run-out limit; a tie
     /// draws unfiltered.
     pub(crate) fn fired(&self) -> bool {
         self.admitted && self.wanted()
@@ -703,7 +704,7 @@ impl Geometry {
 
 /// One way to store the fold response.
 /// Largest terminal response coefficient the verifier decodes. The width is a schedule
-/// constant (spec D23), so no proof carries a tag for it.
+/// constant, so no proof carries a tag for it.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct TerminalWire {
     pub(crate) limit: f64,
@@ -908,10 +909,10 @@ impl Model {
     }
 
     /// `filter` drawing `draws` challenges, and whether its pool's run-out is within the
-    /// attempt's slack (D26).
+    /// attempt's slack (the pool run-out limit).
     fn with_pool(&self, filter: Family, ring: usize, draws: usize) -> Option<(Family, bool)> {
         let slack = self.attempt_slack(MAX_GRINDS);
-        let draw = PoolFamily::of(ring)?.draw(draws, self.axes.pools, slack);
+        let draw = PoolFamily::of(ring)?.draw(draws, PoolSizing::Code, slack);
         Some((
             Family {
                 draw: Some(draw),
@@ -922,7 +923,7 @@ impl Model {
     }
 
     /// The shell `geometry`'s draw of `draws` challenges prices its caps and response
-    /// with, and the same-shell filter the rank rule may take, with its D26 admission.
+    /// with, and the same-shell filter the rank rule may take, with its pool admission.
     fn shell(&self, geometry: &Geometry, draws: usize) -> Option<(Family, Option<(Family, bool)>)> {
         let ring = geometry.ring();
         let offered = self.offered_filter(geometry);
@@ -953,7 +954,7 @@ impl Model {
         })
     }
 
-    /// Whether the filter's own shell passes D26 for `geometry`'s draw of `draws`
+    /// Whether the filter's own shell passes the run-out limit for `geometry`'s draw of `draws`
     /// challenges; `None` where no such shell is offered.
     pub(crate) fn filter_shell_admitted(&self, geometry: &Geometry, draws: usize) -> Option<bool> {
         let (filter, same_shell) = self.offered_filter(geometry)?;
@@ -1016,7 +1017,7 @@ impl Model {
     }
 
     /// `log2` collision norm squared at which an instance is priced: its power-of-two
-    /// bucket, inside the Euclidean table (spec P1, `ceil_supported_l2_collision_sq`).
+    /// bucket, inside the Euclidean table (`ceil_supported_l2_collision_sq`).
     pub(crate) fn priced(&self, log2_collision_sq: f64) -> Option<f64> {
         let bucket = log2_collision_sq.ceil();
         (bucket <= MAX_LOG2_COLLISION_SQ).then_some(bucket)
@@ -1121,7 +1122,7 @@ impl Model {
             self.coefficient_tail(&family, blocks, source.cell_bound, cells)
                 .bound(cap)
         };
-        // D6: the accepted response bound fits the i32 response carrier.
+        // The accepted response bound fits the i32 response carrier.
         if !caps.is_typical() && cell_bound > f64::from(i32::MAX) {
             return Vec::new();
         }
@@ -1149,7 +1150,7 @@ impl Model {
             });
         }
         let max_log_basis = self.axes.cells.response_bits.min(24);
-        // Plane indicators need a power-of-two plane count (spec D7).
+        // Plane indicators need a power-of-two plane count.
         for planes in [2usize, 4] {
             let mut group: Vec<ResponseDigits> = Vec::new();
             for log_basis in 2..=max_log_basis {
@@ -1217,10 +1218,10 @@ impl Model {
         options
     }
 
-    /// Proof bytes the scalar shift adds to one level (note 22): the response shift (none
+    /// Proof bytes the scalar shift adds to one level: the response shift (none
     /// for one plane; on the triangle route the greedy shift, its top plane recentred by
     /// up to `sqrt(S/N)/M` multiples of `M`), one shift per shifted `ê` and `t̂` segment
-    /// (level 0's `ê` only under O-20; the root inner-image shift lives in the root
+    /// (level 0's `ê` only with `level0_e_shift`; the root inner-image shift lives in the root
     /// commitment), one flip bit per compression segment, and the linear sums `<z_k, 1>`
     /// that undo the response shift: one per plane on the triangle route.
     #[expect(clippy::too_many_arguments, reason = "the segments of one level")]
@@ -1311,7 +1312,7 @@ impl Model {
             .map_or(geometry.d_a, |subring| field.claim_ext_degree * subring);
         let e_cells = blocks * digits_e * partial_width;
         let t_cells = blocks * n_a * digits_t * geometry.d_a;
-        // Level 0's `ê` keeps its worst-case envelope unless O-20 shifts it.
+        // Level 0's `ê` keeps its worst-case envelope unless `level0_e_shift` shifts it.
         let e_caps = if index == 0 && !self.axes.level0_e_shift {
             caps.without_shift()
         } else {
@@ -1440,8 +1441,8 @@ impl Model {
             * (response.energy
                 + e_norm.energy
                 + t_norm.energy
-                // Ring-switch quotient digits take no shift (spec: Protocol, shifts and
-                // flip bits), so `E_s` counts their honest worst case.
+                // Ring-switch quotient digits take no shift, so `E_s` counts their honest
+                // worst case.
                 + caps
                     .without_shift()
                     .field_digits(field.bits, log_basis_e, quotient_cells as f64)
@@ -1449,6 +1450,14 @@ impl Model {
                 + compression_cells as f64 * caps.binary_cell_energy());
         // A packed coordinate is the difference of two cells.
         let packed_cell = if field.claim_ext_degree > 1 { 2.0 } else { 1.0 };
+        let cell_bound = packed_cell
+            * response
+                .cell_bound
+                .max(t_caps.field_cell_bound(field.bits, log_basis_t))
+                .max(e_caps.field_cell_bound(field.bits, log_basis_e));
+        if self.axes.i16_cells_only && cell_bound > f64::from(i16::MAX) {
+            return None;
+        }
         Some(Level {
             geometry: *geometry,
             blocks,
@@ -1491,11 +1500,7 @@ impl Model {
             output: Witness {
                 cells,
                 energy,
-                cell_bound: packed_cell
-                    * response
-                        .cell_bound
-                        .max(t_caps.field_cell_bound(field.bits, log_basis_t))
-                        .max(e_caps.field_cell_bound(field.bits, log_basis_e)),
+                cell_bound,
                 commit_digits: 1,
                 rounds,
             },

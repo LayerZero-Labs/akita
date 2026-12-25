@@ -39,7 +39,7 @@ pub(crate) enum ProjectionLimit {
     /// A cell bound above `2^31`.
     CellWidth,
     /// The selector rejected the request: lift room or the deterministic `i64` bound, or
-    /// it returned a fallback topology (spec D10 admits only the two certified ones).
+    /// it returned a fallback topology (only the two certified topologies are admitted).
     Selector,
 }
 
@@ -50,7 +50,7 @@ pub(crate) struct ProjectionCache {
 
 fn describe(plan: &ProjectionPlan) -> Projection {
     Projection {
-        // The image alone: spec O-4 sends no `sum_sq_z` field.
+        // The image alone, with no `sum_sq_z` field.
         bytes: (plan.num_outputs() * plan.elem_bits() as usize).div_ceil(8),
         layers: plan.num_layers(),
         outputs: plan.num_outputs(),

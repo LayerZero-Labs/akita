@@ -1,4 +1,4 @@
-//! Sampler-pool run-out of a filtered fold-challenge draw (spec C2 (iii), D26).
+//! Sampler-pool run-out of a filtered fold-challenge draw.
 //!
 //! A filtered draw squeezes a fixed pool of `B` candidates and takes the first `W` the
 //! predicate accepts; it runs out when fewer than `W` are accepted. Each candidate is
@@ -60,6 +60,13 @@ impl Draw {
     pub(crate) fn expected_operator_norm_checks(&self) -> f64 {
         self.count as f64 / self.family.certified_p0()
     }
+
+    /// Transcript bits the signed Galois symmetrization squeezes: one sign and one
+    /// automorphism of the order-`d` Galois group per challenge, `log2 d + 1` bits. The
+    /// verifier re-derives them, so they cost no proof bytes.
+    pub(crate) fn symmetrization_bits(&self) -> usize {
+        self.count * (self.family.ring().ilog2() as usize + 1)
+    }
 }
 
 /// `224 >= 2 * 161 * ln 2`, the code's Chernoff constant.
@@ -77,6 +84,15 @@ impl PoolFamily {
             256 => Some(Self::D256),
             512 => Some(Self::D512),
             _ => None,
+        }
+    }
+
+    fn ring(self) -> usize {
+        match self {
+            Self::D64 => 64,
+            Self::D128 => 128,
+            Self::D256 => 256,
+            Self::D512 => 512,
         }
     }
 

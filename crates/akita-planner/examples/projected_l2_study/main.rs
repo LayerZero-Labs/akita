@@ -42,7 +42,6 @@ use model::{
     Axes, Caps, CellCap, DrawChoice, FrozenRoot, Geometry, KeptPrefix, Model, OpNorm, RootPin,
     Storage, Witness, ZRoute, SHIPPED_MARKOV,
 };
-use pool::PoolSizing;
 use proj::ProjectionCache;
 use search::{root_log_bases, Grid, Objective, Plan, Search, Searched};
 use tail::{CoefficientBound, MAX_GRINDS, PROOF_FAILURE_BITS};
@@ -266,11 +265,10 @@ fn execute_all(baselines: &[Baseline], runs: &[Run]) -> Result<Vec<Outcome>, Stu
         .collect()
 }
 
-/// Row A of the waterfall, the spec as written (`specs/projected-l2-norm-check.md`): C4
-/// caps with the scalar shift on the `z` planes only, packed A at `Gamma = kappa_1`,
-/// today's cell widths with every honest cell and the fold accumulator proved to fit (P1),
-/// the terminal's i16 fit proved, and the response coefficients bounded by their tail
-/// inside the per-proof completeness target.
+/// Row A of the waterfall, `specs/projected-l2-norm-check.md` as written: worst-case caps
+/// with the scalar shift on the `z` planes only, the code's filters under the rank rule,
+/// 8-bit cells with every honest cell and the fold accumulator proved to fit, the
+/// terminal's i16 fit proved, and deterministic coefficient bounds.
 fn spec_as_written() -> Axes {
     let coefficients = CoefficientBound::Deterministic;
     Axes {
@@ -278,18 +276,18 @@ fn spec_as_written() -> Axes {
             markov: coefficients.markov(),
             fields: false,
         },
-        opnorm: OpNorm::AsDrawnToday,
+        opnorm: OpNorm::Code,
         z_route: None,
         root: RootPin::InnerBasisNoShift,
-        cells: CellCap::TODAY,
+        cells: CellCap::I8,
         storage: Storage::Proved,
         coefficients,
         packed_in_mode: true,
         terminal_escape: false,
         outer_ring_32: false,
         rice_searched: false,
-        pools: PoolSizing::Code,
         level0_e_shift: false,
+        i16_cells_only: false,
     }
 }
 
@@ -320,8 +318,8 @@ fn waterfall() -> Vec<(&'static str, Axes)> {
         root: RootPin::InnerBasis,
         ..field_shift
     };
-    // Lever 4 (the root shift) is not adopted: +5 builds on +3, and +4 stays an
-    // alternative beside the stack.
+    // The root shift (+4) is not in the stack: +5 builds on +3, and +4 stays an
+    // alternative beside it.
     let filtered = Axes {
         opnorm: OpNorm::Planned,
         ..field_shift
@@ -368,24 +366,33 @@ fn waterfall() -> Vec<(&'static str, Axes)> {
             },
         ),
         (
-            "+5s",
+            "+5-no-i32",
             Axes {
-                pools: PoolSizing::Sized,
+                i16_cells_only: true,
                 ..filtered
             },
         ),
         (
-            "+6s",
+            "+6-no-i32",
             Axes {
-                pools: PoolSizing::Sized,
+                i16_cells_only: true,
                 ..small_outer
             },
         ),
         (
-            "+7s",
+            "+7-no-i32",
             Axes {
-                pools: PoolSizing::Sized,
                 rice_searched: true,
+                i16_cells_only: true,
+                ..small_outer
+            },
+        ),
+        (
+            "+7+e0-no-i32",
+            Axes {
+                rice_searched: true,
+                level0_e_shift: true,
+                i16_cells_only: true,
                 ..small_outer
             },
         ),
@@ -413,13 +420,13 @@ fn waterfall() -> Vec<(&'static str, Axes)> {
 fn definition(group: &str) -> Option<&'static str> {
     match group {
         "+4" => Some("+4 = +3 + root shift (alternative; not adopted, not in +5/+6)"),
-        "+5" => Some("+5 = +3 + E6 filters at evaluation-trace 256/512 (root unshifted)"),
+        "+5" => Some("+5 = +3 + evaluation-trace 256/512 filters (root unshifted)"),
         "+6" => Some("+6 = +5 + B,D ring 32"),
         "+6+root" => Some("+6+root = +6 + root shift (ablation)"),
-        "+7" => Some("+7 = +6 + terminal Rice width k* = argmin P(k) (spec D24)"),
-        "+7+e0" => Some("+7+e0 = +7 + F-A shift of level 0's e-hat (O-20)"),
-        "+5s" | "+6s" | "+7s" => {
-            Some("sized pools: the row without s, each filtered draw's pool sized per level")
+        "+7" => Some("+7 = +6 + terminal Rice width k* = argmin P(k)"),
+        "+7+e0" => Some("+7+e0 = +7 + fixed-lift shift of level 0's e-hat"),
+        "+5-no-i32" | "+6-no-i32" | "+7-no-i32" | "+7+e0-no-i32" => {
+            Some("the row without -no-i32, every recursive witness in I16 cells")
         }
         _ => None,
     }
@@ -428,14 +435,12 @@ fn definition(group: &str) -> Option<&'static str> {
 fn status(group: &str) -> &'static str {
     match group {
         "A" | "A-i16" | "A-grid2" | "A-untied" | "A-packed-kept" => "spec",
-        "+1" | "+1-grid2" | "+2" | "+3" | "+5" | "+5-grid2" | "+6" | "+7" | "recommended" => {
-            "adopted"
-        }
-        "typical" | "typical-today" => "heuristic",
+        "+1" | "+1-grid2" | "+2" | "+3" | "+5" | "+5-grid2" | "+6" | "+7" | "+5-no-i32"
+        | "+6-no-i32" | "+7-no-i32" | "recommended" => "adopted",
+        "typical" | "typical-i8" => "heuristic",
         "+4" => "not-adopted",
         "+6+root" => "ablation",
-        "+5s" | "+6s" | "+7s" | "+7+e0" | "+6-untied" | "+5-packed-kept" | "A+6"
-        | "recommended+6" => "proposed",
+        "+7+e0" | "+6-untied" | "+5-packed-kept" | "A+6" | "recommended+6" => "proposed",
         _ => "sensitivity",
     }
 }
@@ -483,9 +488,9 @@ fn study_runs(case: usize) -> Vec<Run> {
         });
     }
     push(
-        "typical-today",
+        "typical-i8",
         Axes {
-            cells: CellCap::TODAY,
+            cells: CellCap::I8,
             storage: Storage::Proved,
             ..step("typical").unwrap_or(all)
         },
@@ -514,7 +519,7 @@ fn study_runs(case: usize) -> Vec<Run> {
             identity,
         );
     }
-    let today = CoefficientBound::Tail {
+    let shipped = CoefficientBound::Tail {
         level_failure_log2: f64::from(FOLD_RESPONSE_ATTEMPTS) * (1.0 / SHIPPED_MARKOV).log2(),
         filter_by_symmetry: false,
     };
@@ -522,7 +527,7 @@ fn study_runs(case: usize) -> Vec<Run> {
         level_failure_log2,
         filter_by_symmetry: true,
     };
-    for (group, coefficients) in [("tail-level", today), ("tail-symmetry", by_symmetry)] {
+    for (group, coefficients) in [("tail-level", shipped), ("tail-symmetry", by_symmetry)] {
         let caps = Caps::Shifted {
             markov: coefficients.markov(),
             fields: true,
