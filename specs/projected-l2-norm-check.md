@@ -579,10 +579,11 @@ The congruences come from Stage 2 and, for `y_j`, from the `λ_j` term (error
   coordinates changes only `E_s` (C4 counts those coordinates twice), not the
   challenge factor.
 - **C2 Fold attempt.** The honest prover accepts attempt `n` iff
-  (i) `‖z‖² ≤ Z_acc := ⌈t·(1 + β)·κ₂²·E_s⌉` with Markov factor `t = 40/39`,
-  (ii) every image passes V2, and (iii) the challenge sampler's pool is not
-  exhausted. `E_s` bounds `Σ_b‖s_b‖²` for every honest source: the C4
-  envelopes and, for unprojected cells, the producer's coefficient bound
+  (i) `‖z‖² ≤ Z_acc := ⌈t·(1 + β)·κ₂²·E_s⌉` with Markov factor `t = 40/39`
+  and `β` the drawn family's shape constant (P6), (ii) every image passes V2,
+  and (iii) the challenge sampler's pool is not exhausted. `E_s` bounds
+  `Σ_b‖s_b‖²` for every honest source: the C4 envelopes and, for unprojected
+  cells, the producer's coefficient bound
   `CommittedGroupParams::witness_coeff_abs()`; both hold for the honest prover
   whether or not the verifier enforces them. At fold 0, `E_s` is the worst case
   of the root source's encoding (digit range and length), so it is
@@ -590,7 +591,8 @@ The congruences come from Stage 2 and, for `y_j`, from the `λ_j` term (error
   `Σ_i ‖z^{(i)}‖²`, whose mean is the same `κ₂²·Σ_b‖s_b‖²` because the chunks
   partition the blocks. No enforced cap exists for ring-switch
   quotient digits, alignment cells, or route-(c) response planes.
-  - Markov gives `Pr[(i) fails] ≤ 1/t = 39/40`.
+  - Markov gives `Pr[(i) fails] ≤ 1/t = 39/40` when the family's mean
+    factor is at most `1 + β` (C1).
   - Given (i), `‖w_j‖² ≤ H_j` holds deterministically, so
     `Pr[(i) ∧ ¬(ii)] ≤ Σ_j 2^-a_j` by the plan's honest tiers (Whiteout
     Thm 2.10(3), tiers checked by its Lemma B.2). A failed image check ends
@@ -599,15 +601,19 @@ The congruences come from Stage 2 and, for `y_j`, from the `λ_j` term (error
     the sum, over the filtered groups drawn at the level, of each draw's
     run-out probability at the certified rate
     (`specs/sparse-challenge-stream.md`, with the code's pool lengths);
-    unfiltered families never run out. A draw of `W` challenges is far below
-    C3's margin for small `W` (`2^-32` at 64 for 64 challenges, `2^-79` at 128
-    for 191) and alone reaches the seven-level margin `0.003107` at 130, 678,
-    256 and 3608 challenges at ring dimensions 64, 128, 256 and 512; past
-    about 200 at 64 it gives no useful bound (O-14). D26 bounds the sum.
+    unfiltered families never run out. The certified rate is the exact
+    rational `p0·N_raw/2^K` of the family's certificate, rounded down. A draw
+    of `W` challenges is far below C3's margin for small `W` (`2^-32` at 64
+    for 64 challenges, `2^-79` at 128 for 191). At `n_L = 11`, the most
+    levels the planner places, one draw stays within the margin up to 130,
+    677, 256 and 3603 challenges at ring dimensions 64, 128, 256 and 512 (the
+    run-out is not monotone in `W`, because pool lengths step); past about
+    200 at 64 it gives no useful bound (O-14). D26 bounds the sum at the
+    schedule's own `n_L`.
   - Per-attempt success is
-    `p_att ≥ 1/40 − Σ_j 2^-a_j − δ_pool − δ_other`, where `δ_other` collects
-    any further per-attempt event of the schedule; storage contributes none
-    (D-W).
+    `p_att ≥ (1 − 1/t) − Σ_j 2^-a_j − δ_pool − δ_other`, where
+    `δ_other := 0` unless a named per-attempt event is added to C2; storage
+    contributes none (D-W).
   - Each attempt's challenges and seeds are fresh random-oracle outputs (the
     seeds expanded by ChaCha12), so attempts are independent and a level
     fails with probability `(1 − p_att)^4096`. Expected attempts `≤ 1/p_att`,
@@ -631,24 +637,29 @@ The congruences come from Stage 2 and, for `y_j`, from the `λ_j` term (error
   `FOLD_RESPONSE_ATTEMPTS = 4096` nonces. With an equal split, each level
   needs `(1 − p_att)^4096 ≤ 2^-128/n_L`, that is
   `p_att ≥ p_req(n_L) := 1 − 2^(−(128 + log₂ n_L)/4096)`;
-  `p_req(7) = 0.02189`. Markov at `t = 40/39` guarantees `1/40 = 0.025`, so at
-  `n_L = 7` the other per-attempt events share `0.003107` by union bound; with
-  `a_j = 40` and draws of at most 64 challenges at 64 or 191 at 128 they use
-  under `5·10^-10`, and D26 holds larger draws to the margin. For
-  comparison, Markov alone gives `(39/40)^4096 = 2^-149.6` per level. Nonces
-  cost no soundness bits. The per-attempt rate is proved on projected-L2
-  levels and on the terminal of a schedule that has one (Protocol: terminal
-  response encoding) for unfiltered and reflected-table families; for
-  filtered families at 64 and 128 it is proved given O-5's `β`. Every studied
-  schedule, the first slice included, draws such families, and the planner
-  reports those terms as conditional on O-5. The other levels of a schedule
-  contribute their
-  existing modelled rates: digit-range L∞ levels the Gaussian slab model,
-  selective-L2 levels Markov conditional on the 3% source envelope
-  (`specs/selective-l2-fold-security-sizing.md`); so does the terminal of a
-  schedule without a projected-L2 level, whose L∞ wire cap and L2 cap have no
-  provable joint acceptance. The planner computes the total from the
-  schedule's constants and reports which terms are proved.
+  `p_req(7) = 0.02189`. Markov guarantees `1 − 1/t` (`1/40 = 0.025` at
+  `t = 40/39`), so the other per-attempt events of a level share the margin
+  `m(n_L) := (1 − 1/t) − p_req(n_L)` by union bound: `0.003107` at
+  `n_L = 7`, `0.002999` at 11. With `a_j = 40` and draws of at most 64
+  challenges at 64 or 191 at 128 they use under `5·10^-10`, and D26 holds
+  larger draws to the margin. For comparison, Markov alone gives
+  `(39/40)^4096 = 2^-149.6` per level. Nonces cost no soundness bits. The
+  per-attempt rate is proved on projected-L2 levels and on the terminal of a
+  schedule that has one (Protocol: terminal response encoding) for
+  unfiltered and reflected-table families. Filtered families at 64 and 128
+  use `β = 0` until O-5 (P6), so their rate holds if the family's true `β` is
+  at most `t` times the level's leftover margin
+  `m(n_L) − δ_pool − Σ_j 2^-a_j − δ_other`, about 0.3%, which D26 reports.
+  Every studied schedule, the first slice included, draws such families, and
+  the planner reports those terms as conditional on O-5. The other levels of
+  a schedule contribute their existing modelled rates: digit-range L∞ levels
+  the Gaussian slab model, selective-L2 levels Markov conditional on the 3%
+  source envelope (`specs/selective-l2-fold-security-sizing.md`); so does the
+  terminal of a schedule without a projected-L2 level, whose L∞ wire cap and
+  L2 cap have no provable joint acceptance. The run-out of those levels'
+  filtered draws is part of their modelled term, at the same `n_L` split.
+  The planner computes the total from the schedule's constants and reports
+  which terms are proved.
 - **C4 Envelopes (proved):**
 
   | Segment | `cap` |
@@ -677,11 +688,12 @@ The congruences come from Stage 2 and, for `y_j`, from the `λ_j` term (error
   `Q_j/H_j` is `2^12.65` (tier 40) to `2^14.82` (tier 129) for the
   three-layer topology and `2^10.43` to `2^12.08` for the two-layer one.
 
-Heuristic or modelled: `β` for filtered families at 64 and 128 until O-5 is
-resolved; `δ_pool` past the certified range (O-14); the typical attempt count
-(about 1.6); the random-oracle premise for the seeds' ChaCha12 expansion; and
-every non-projected level's per-attempt rate (C3). Everything else on
-projected-L2 levels and their schedule's terminal is proved.
+Heuristic or modelled: the premise that a filtered family at 64 or 128 has a
+true `β` within the headroom D26 reports, until O-5 is resolved; `δ_pool`
+past the certified range (O-14); the typical attempt count (about 1.6); the
+random-oracle premise for the seeds' ChaCha12 expansion; and every
+non-projected level's per-attempt rate (C3). Everything else on projected-L2
+levels and their schedule's terminal is proved.
 
 ### Prover storage (decision D-W)
 
@@ -786,10 +798,14 @@ cap) fit a narrower store; that is a cost term, never an admissibility check.
   selective-L2 rows at 64 and 128; E6 makes that branch select the projected-L2
   certificate row on `NormCheck::ProjectedL2` levels, which changes those
   levels' challenge family and bytes and puts them under D26. D26 also limits
-  every filtered draw at 64 to 130 challenges, so the certified (31, 11)
-  shell at `s = 64` serves only small packed folds until O-14 (O-18).
-- **P6 Constants.** `t`, `a_j` and `T_max` are shape constants; `t` and `a_j`
-  are chosen against C3.
+  every filtered draw at 64 to 130 challenges, at any `n_L` the planner
+  places, so the certified (31, 11) shell at `s = 64` serves only small packed
+  folds until O-14 (O-18).
+- **P6 Constants.** `t`, `a_j`, `T_max` and, per challenge family, `β` are
+  shape constants; `t` and `a_j` are chosen against C3. `β = 0` for
+  unfiltered and reflected-table families, where C1 is exact, and for
+  filtered families at 64 and 128 until O-5 closes, where it is a premise
+  (C3).
 - **P7 Grinding.** New sites use the grinding plan's loss-factor rules:
   independent `λ_j` and batching coefficients as random linear combinations,
   `τ_C` as a multilinear point; the seed has no proof of work.
@@ -884,10 +900,21 @@ its `z_rice_low_bits` and `z_payload_bytes` are `k*` and `P(k*)`.
 
 Schedule validation also rejects a schedule with a projected-L2 level unless
 D26 at each of its projected-L2 levels and at its terminal, the run-out
-probabilities of the filtered groups drawn there (C2, at the certified rate),
-plus `Σ_j 2^-a_j` and `δ_other`, sum to at most C3's per-attempt margin for
-the schedule's `n_L`. It needs `n_L`, so it is a schedule-level check, not
-part of `FoldProofShape::derive` (E4).
+probabilities of the filtered groups drawn there (C2), plus `Σ_j 2^-a_j` and
+`δ_other`, sum to at most `m(n_L) = (1 − 1/t) − p_req(n_L)` for the
+schedule's own `n_L` (C3). Each run-out is the exact binomial tail at the
+code's pool length and the family's certified rate, the rational
+`p0·N_raw/2^K` rounded down, evaluated in checked rational arithmetic; a table
+of the largest admissible `W` per family and `n_L` may replace it only if it
+is generated offline and pinned by a test against the certificates. A
+Chernoff bound is too loose: at the exact rates and `n_L = 7` it admits only
+106, 545, 215 and 2831 challenges, which would reject the one-hot root's 256
+D256 challenges. D26 reports each level's leftover margin, which bounds the
+`β` a filtered family at 64 or 128 may have (C3). It needs `n_L`, so it is a
+schedule-level check, not part of `FoldProofShape::derive` (E4). E4 also
+stores the rational rate on each certificate row: today the rows store only
+`⌊log₂⌋` of the accepted set (`OperatorNormCertificate::accepted_set_bits`),
+which would cap one draw at 118, 188, 219 and 3388 challenges at `n_L = 7`.
 
 Packing rule. Three checks kept coefficient packing on L∞. Two are relaxed on
 `dev` behind `projected-l2` (#548): `FoldChallengeFamily::new`
@@ -1125,8 +1152,10 @@ slice the planner chooses routes (P4).
   that crate for the verifier no-panic contract.
 - **O-5** `β` at 64 and 128. Closed at 256 and 512, whose reflected tables
   make C1 exact. At 64 and 128: reflected D64 and D128 rows selected only by
-  projected-L2 schedules (existing challenge bytes do not move), or `β` stated
-  as an assumption, or Lemma K.7's `1/α_cert` (×4.26 at 64, ×2.08 at 128).
+  projected-L2 schedules (existing challenge bytes do not move), which are new
+  certificates with new certified rates and so new D26 counts; or `β` kept as
+  the premise it is today (`β = 0`, P6); or Lemma K.7's `1/α_cert` (×4.26 at
+  64, ×2.08 at 128).
 - **O-6** Closed by #544: certificates at 256 and 512, checked with Sturm
   sequences and re-derived independently; reflected tables remove the
   covariance question.
@@ -1177,7 +1206,8 @@ slice the planner chooses routes (P4).
   shell (`κ₁ = 53`, `Γ = 18`) needs a packing-shell change and its audit, and
   waits on O-14. `fold_challenge_family` filters a packed L2 group whenever
   the table has a row for its subring, with no unfiltered fallback, and D26
-  admits one filtered draw at 64 only up to 130 challenges; root folds with
+  admits one filtered draw at 64 only up to 130 challenges at any `n_L` the
+  planner places; root folds with
   256 to 512 live blocks would become inadmissible. So O-18 needs O-14's
   larger or per-level pools, or a schedule-selected unfiltered family for
   large packed draws. The embedding adds nothing to `β`: `ζ ↦ ζ^{d_A/s}` maps
