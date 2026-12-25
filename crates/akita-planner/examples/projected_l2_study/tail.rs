@@ -24,6 +24,8 @@ pub(crate) enum CoefficientBound {
 
 /// Grinds one proof can have: every fold level the search may place, and the terminal.
 pub(crate) const MAX_GRINDS: f64 = 11.0;
+/// Honest-prover failure target per proof, in bits.
+pub(crate) const PROOF_FAILURE_BITS: f64 = 128.0;
 /// Smallest per-attempt share of the coefficient tail; below it the Markov margin rises.
 const MIN_TAIL_SHARE: f64 = 1.0 / 4096.0;
 
@@ -34,6 +36,17 @@ impl CoefficientBound {
         Self::Tail {
             level_failure_log2: -(proof_bits + MAX_GRINDS.log2()),
             filter_by_symmetry: false,
+        }
+    }
+
+    /// `log2` failure target of one level's grind; the per-proof target on the
+    /// deterministic axis, which takes no tail.
+    fn level_failure_log2(self) -> f64 {
+        match self {
+            Self::Tail {
+                level_failure_log2, ..
+            } => level_failure_log2,
+            Self::Deterministic => -(PROOF_FAILURE_BITS + MAX_GRINDS.log2()),
         }
     }
 
@@ -94,6 +107,19 @@ impl CoefficientTail {
 }
 
 impl Model {
+    /// What one fold attempt may lose beyond the Markov event and the level's success
+    /// target (spec C3's margin): the projection aborts, the challenge pool's run-out
+    /// (D26) and the coefficient tail share it.
+    pub(crate) fn attempt_slack(&self) -> f64 {
+        // Every projection part of the level aborts with probability at most
+        // `2^-HONEST_ABORT_BITS` in the same attempt.
+        let projection_abort =
+            f64::from(3u32 << MAX_SPLIT_LOG2) * (-f64::from(HONEST_ABORT_BITS)).exp2();
+        1.0 - 1.0 / self.axes.caps.response_margin()
+            - CoefficientBound::required_success(self.axes.coefficients.level_failure_log2())
+            - projection_abort
+    }
+
     /// Bound on every coefficient of `z = sum_b c_b s_b` over `coefficients` coefficients.
     ///
     /// Signs are drawn as independent uniform bits given the positions
@@ -114,8 +140,7 @@ impl Model {
     ) -> CoefficientTail {
         let worst = blocks as f64 * family.kappa1 * source_cell_bound;
         let CoefficientBound::Tail {
-            level_failure_log2,
-            filter_by_symmetry,
+            filter_by_symmetry, ..
         } = self.axes.coefficients
         else {
             return CoefficientTail {
@@ -125,14 +150,7 @@ impl Model {
                 share: None,
             };
         };
-        // Every projection part of the level aborts with probability at most
-        // `2^-HONEST_ABORT_BITS` in the same attempt.
-        let projection_abort =
-            f64::from(3u32 << MAX_SPLIT_LOG2) * (-f64::from(HONEST_ABORT_BITS)).exp2();
-        let share = 1.0
-            - 1.0 / self.axes.caps.response_margin()
-            - CoefficientBound::required_success(level_failure_log2)
-            - projection_abort;
+        let share = self.attempt_slack() - family.draw.map_or(0.0, |draw| draw.run_out);
         if share <= 0.0 {
             return CoefficientTail {
                 worst,

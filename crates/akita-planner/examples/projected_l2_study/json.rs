@@ -7,6 +7,7 @@ use std::path::Path;
 
 use crate::baseline::{Baseline, BaselineLevel};
 use crate::model::{Family, Level, Model, Witness, ZRoute};
+use crate::pool::{Draw, PoolSizing};
 use crate::search::Plan;
 use crate::sis;
 use crate::StudyError;
@@ -338,7 +339,54 @@ fn challenge(family: &Family) -> String {
         ("Gamma", number(family.gamma)),
         ("filtered", (family.gamma < family.kappa1).to_string()),
         ("certified_acceptance", number(family.acceptance)),
+        (
+            "filter_not_selected_by_code_today",
+            family.research_filter.to_string(),
+        ),
+        ("unfiltered_by_d26", family.unfiltered_by_d26.to_string()),
+        (
+            "draw",
+            family.draw.as_ref().map_or_else(|| "null".into(), draw),
+        ),
     ])
+}
+
+fn draw(draw: &Draw) -> String {
+    object(&[
+        ("family", text(draw.family.label())),
+        ("count", draw.count.to_string()),
+        (
+            "pool",
+            text(match draw.sizing {
+                PoolSizing::Code => "code",
+                PoolSizing::Sized => "sized",
+            }),
+        ),
+        ("candidates", draw.candidates.to_string()),
+        ("log2_run_out", number(draw.log2_run_out)),
+        (
+            "code_candidates",
+            optional(draw.code_candidates.map(|pool| pool.to_string())),
+        ),
+        ("code_log2_run_out", number(draw.code_log2_run_out)),
+    ])
+}
+
+/// The draw that needs the largest pool, with its level (`None` for the terminal).
+fn largest_draw(plan: &Plan, first: usize) -> String {
+    let draws = (first..)
+        .zip(&plan.levels)
+        .filter_map(|(index, level)| level.family.draw.map(|draw| (Some(index), draw)))
+        .chain(plan.terminal.family.draw.map(|draw| (None, draw)));
+    draws.max_by_key(|(_, draw)| draw.candidates).map_or_else(
+        || "null".into(),
+        |(index, found)| {
+            object(&[
+                ("level", optional(index.map(|index| index.to_string()))),
+                ("draw", draw(&found)),
+            ])
+        },
+    )
 }
 
 fn bits(model: &Model, dimension: usize, rank: usize, cells: usize, log2: f64) -> String {
@@ -583,6 +631,9 @@ pub(crate) fn plan_row(
         "proved"
     };
     let mut fields = header(meta, baseline, plan.bytes(), plan.witness_cells());
+    fields.push(("d26_enforced", "true".into()));
+    fields.push(("attempt_slack", number(model.attempt_slack())));
+    fields.push(("largest_pool", largest_draw(plan, first)));
     fields.push(("projections_total", plan.projections().to_string()));
     fields.push((
         "sumchecks_total",

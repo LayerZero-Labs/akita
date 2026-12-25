@@ -19,6 +19,7 @@ mod caps;
 mod hash;
 mod json;
 mod model;
+mod pool;
 mod proj;
 mod report;
 mod search;
@@ -41,9 +42,10 @@ use model::{
     Axes, Caps, CellCap, FrozenRoot, Geometry, KeptPrefix, Model, OpNorm, RootPin, Storage,
     Witness, ZRoute, SHIPPED_MARKOV,
 };
+use pool::PoolSizing;
 use proj::ProjectionCache;
 use search::{root_log_bases, Grid, Objective, Plan, Search, Searched};
-use tail::CoefficientBound;
+use tail::{CoefficientBound, PROOF_FAILURE_BITS};
 
 type StudyError = Box<dyn Error>;
 
@@ -262,9 +264,6 @@ fn execute_all(baselines: &[Baseline], runs: &[Run]) -> Result<Vec<Outcome>, Stu
         .collect()
 }
 
-/// Honest-prover failure per proof that the rigorous coefficient tail is built for.
-const PROOF_FAILURE_BITS: f64 = 128.0;
-
 /// Row A of the waterfall, the spec as written (`specs/projected-l2-norm-check.md`): C4
 /// caps with the scalar shift on the `z` planes only, packed A at `Gamma = kappa_1`,
 /// today's cell widths with every honest cell and the fold accumulator proved to fit (P1),
@@ -287,6 +286,7 @@ fn spec_as_written() -> Axes {
         terminal_escape: false,
         outer_ring_32: false,
         rice_searched: false,
+        pools: PoolSizing::Code,
     }
 }
 
@@ -357,6 +357,28 @@ fn waterfall() -> Vec<(&'static str, Axes)> {
             },
         ),
         (
+            "+5s",
+            Axes {
+                pools: PoolSizing::Sized,
+                ..filtered
+            },
+        ),
+        (
+            "+6s",
+            Axes {
+                pools: PoolSizing::Sized,
+                ..small_outer
+            },
+        ),
+        (
+            "+7s",
+            Axes {
+                pools: PoolSizing::Sized,
+                rice_searched: true,
+                ..small_outer
+            },
+        ),
+        (
             "A+6",
             Axes {
                 outer_ring_32: true,
@@ -384,6 +406,9 @@ fn definition(group: &str) -> Option<&'static str> {
         "+6" => Some("+6 = +5 + B,D ring 32"),
         "+6+root" => Some("+6+root = +6 + root shift (ablation)"),
         "+7" => Some("+7 = +6 + terminal Rice width k* = argmin P(k) (spec D24)"),
+        "+5s" | "+6s" | "+7s" => {
+            Some("sized pools: the row without s, each filtered draw's pool sized per level")
+        }
         _ => None,
     }
 }
@@ -391,12 +416,15 @@ fn definition(group: &str) -> Option<&'static str> {
 fn status(group: &str) -> &'static str {
     match group {
         "A" | "A-i16" | "A-grid2" | "A-untied" | "A-packed-kept" => "spec",
-        "+1" | "+1-grid2" | "recommended" => "approved",
-        "+5" | "+5-grid2" | "+5-packed-kept" => "in-progress",
+        "+1" | "+1-grid2" | "+2" | "+3" | "+5" | "+5-grid2" | "+6" | "+7" | "recommended" => {
+            "adopted"
+        }
         "typical" | "typical-today" => "heuristic",
         "+4" => "not-adopted",
         "+6+root" => "ablation",
-        "+2" | "+3" | "+6" | "+6-untied" | "+7" | "A+6" | "recommended+6" => "proposed",
+        "+5s" | "+6s" | "+7s" | "+6-untied" | "+5-packed-kept" | "A+6" | "recommended+6" => {
+            "proposed"
+        }
         _ => "sensitivity",
     }
 }
@@ -731,6 +759,13 @@ fn main() -> Result<(), StudyError> {
             }
         }
         "study" => study(&baselines, &selected)?,
+        "pool-check" => {
+            let &[case, ..] = &selected[..] else {
+                return Err("pool-check needs a case".into());
+            };
+            let model = build_model(&baselines[case], spec_as_written())?;
+            print!("{}", pool::check(model.attempt_slack()));
+        }
         "terminal-sweep" => {
             // `terminal-sweep <case> <waterfall step> <output.json> <level spec>...`, level
             // specs as `sweep::LevelSpec` documents.

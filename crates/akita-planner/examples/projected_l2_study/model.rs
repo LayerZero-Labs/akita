@@ -23,6 +23,7 @@ use akita_projection::{Q128_MODULUS, Q64_MODULUS};
 use akita_sis_estimator::akita::AkitaModulusProfileId;
 
 pub(crate) use crate::caps::{Caps, SegmentNorm, SHIPPED_MARKOV};
+use crate::pool::{Draw, PoolFamily, PoolSizing};
 use crate::proj::{project, ProjectedSegment, Projection, ProjectionCache, ProjectionLimit};
 use crate::sis::SisTable;
 use crate::tail::CoefficientBound;
@@ -34,14 +35,16 @@ pub(crate) const TYPICAL_MARGIN: f64 = 1.07;
 /// rejected fold nonce.
 const TYPICAL_CELL_SIGMAS: f64 = 8.0;
 /// Operator-norm filters for the challenge rings the code leaves unfiltered, at the shipped
-/// weights, with exact certificates of accepted sets of at least `2^128`; 256 and 512 are in
-/// draft PR #544. The filter leaves `kappa_2` unchanged. `(threshold, certified
-/// acceptance)`: the acceptance is the certificate's lower bound on the predicate's rate
-/// over the uniform shell, `2^(certified accepted bits) / |shell|`.
+/// weights: dev's `projected-l2` rows (#544), whose certificates prove accepted sets of
+/// `2^129.08` and `2^132.01`. The filter leaves `kappa_2` unchanged. `(threshold,
+/// certified acceptance)`: the acceptance is the certificate's lower bound on the
+/// predicate's rate over the in-range shell, as `code_filter_acceptance` gives it at 64
+/// and 128. The code selects neither row for an evaluation-trace draw today (it keeps
+/// the unfiltered shell at 256 and 512), so a level priced with one rests on that change.
 fn research_filter(ring: usize) -> Option<(f64, f64)> {
     match ring {
-        256 => Some((11.0, 0.3053)),
-        512 => Some((11.0, 0.5756)),
+        256 => Some((11.0, 0.2505)),
+        512 => Some((11.0, 0.5959)),
         _ => None,
     }
 }
@@ -157,7 +160,8 @@ pub(crate) enum OpNorm {
     AsDrawnToday,
     /// Filtered draws on every level, packed ones included (the operator norm of an
     /// embedded subring challenge equals its own): the certified filters at 64 and 128 and
-    /// the threshold-11 filters at 256 and 512 of draft PR #544.
+    /// the threshold-11 filters at 256 and 512 of #544. A draw over its pool's run-out
+    /// budget (D26) draws unfiltered at `Gamma = kappa_1`.
     Planned,
 }
 
@@ -165,7 +169,10 @@ impl OpNorm {
     pub(crate) fn label(self) -> &'static str {
         match self {
             Self::AsDrawnToday => "today(packed draws unfiltered, gamma=kappa1)",
-            Self::Planned => "planned(filters on every draw; 256, 512 from #544, in progress)",
+            Self::Planned => {
+                "planned(filters on every draw within D26, else unfiltered; 256, 512 from #544, \
+                 which the code does not select for unpacked levels today)"
+            }
         }
     }
 }
@@ -194,12 +201,14 @@ pub(crate) struct Axes {
     /// minimizing the L2 planner bound `P(k)` (spec D24); otherwise it is the production
     /// rule's width from the response scale.
     pub(crate) rice_searched: bool,
+    /// Pool sizing of filtered draws; D26 holds under either.
+    pub(crate) pools: PoolSizing,
 }
 
 impl Axes {
     pub(crate) fn label(&self) -> String {
         format!(
-            "caps={} opnorm={} z={} root={} {} fit={}{}{}{}{}{}",
+            "caps={} opnorm={} z={} root={} {} fit={}{}{}{}{}{} pools={}",
             self.caps.label(),
             self.opnorm.label(),
             self.z_route.map_or("free", ZRoute::label),
@@ -237,6 +246,10 @@ impl Axes {
             } else {
                 ""
             },
+            match self.pools {
+                PoolSizing::Code => "code(D26)",
+                PoolSizing::Sized => "sized-per-draw(D26)",
+            },
         )
     }
 }
@@ -252,6 +265,10 @@ pub(crate) struct Family {
     pub(crate) research_filter: bool,
     /// Certified lower bound on the filter's acceptance over the uniform shell; 1 unfiltered.
     pub(crate) acceptance: f64,
+    /// The level's filtered draw; `None` for an unfiltered family.
+    pub(crate) draw: Option<Draw>,
+    /// Unfiltered because the filtered draw would run out past the attempt's slack (D26).
+    pub(crate) unfiltered_by_d26: bool,
 }
 
 /// Challenge family of a draw in `ring`; `packed` for a coefficient-packing subring draw.
@@ -266,17 +283,32 @@ pub(crate) fn family(ring: usize, opnorm: OpNorm, packed: bool) -> Option<Family
             gamma: f64::from(rejection.threshold),
             research_filter: false,
             acceptance: code_filter_acceptance(ring),
+            draw: None,
+            unfiltered_by_d26: false,
         });
     }
+    let filter = research_filter(ring).filter(|_| opnorm == OpNorm::Planned);
+    let unfiltered = unfiltered_family(ring)?;
+    Some(Family {
+        gamma: filter.map_or(unfiltered.kappa1, |(gamma, _)| gamma),
+        research_filter: filter.is_some(),
+        acceptance: filter.map_or(1.0, |(_, acceptance)| acceptance),
+        ..unfiltered
+    })
+}
+
+/// The production shell of `ring`, unfiltered: `Gamma = kappa_1`.
+fn unfiltered_family(ring: usize) -> Option<Family> {
     let config = SparseChallengeConfig::production_for_ring_dim(ring)?;
     let kappa1 = config.l1_norm() as f64;
-    let filter = research_filter(ring).filter(|_| opnorm == OpNorm::Planned);
     Some(Family {
         kappa2_sq: config.challenge_l2_sq_max() as f64,
         kappa1,
-        gamma: filter.map_or(kappa1, |(gamma, _)| gamma),
-        research_filter: filter.is_some(),
-        acceptance: filter.map_or(1.0, |(_, acceptance)| acceptance),
+        gamma: kappa1,
+        research_filter: false,
+        acceptance: 1.0,
+        draw: None,
+        unfiltered_by_d26: false,
     })
 }
 
@@ -793,12 +825,27 @@ fn sum_bytes(cap: f64) -> usize {
 }
 
 impl Model {
-    fn family(&self, geometry: &Geometry) -> Option<Family> {
-        family(
-            geometry.subring.unwrap_or(geometry.d_a),
-            self.axes.opnorm,
-            geometry.subring.is_some(),
-        )
+    /// The family of a level drawing `draws` challenges in one stream. A filtered draw
+    /// whose run-out probability exceeds the attempt's slack is inadmissible (D26); the
+    /// level then draws unfiltered.
+    fn family(&self, geometry: &Geometry, draws: usize) -> Option<Family> {
+        let ring = geometry.subring.unwrap_or(geometry.d_a);
+        let family = family(ring, self.axes.opnorm, geometry.subring.is_some())?;
+        if family.acceptance >= 1.0 {
+            return Some(family);
+        }
+        let slack = self.attempt_slack();
+        let draw = PoolFamily::of(ring)?.draw(draws, self.axes.pools, slack);
+        if draw.run_out <= slack {
+            return Some(Family {
+                draw: Some(draw),
+                ..family
+            });
+        }
+        Some(Family {
+            unfiltered_by_d26: true,
+            ..unfiltered_family(ring)?
+        })
     }
 
     /// `log2` collision norm squared at which an instance is priced: its power-of-two
@@ -888,11 +935,11 @@ impl Model {
         source: &Witness,
         geometry: &Geometry,
     ) -> Vec<ResponseDigits> {
-        let Some(family) = self.family(geometry) else {
+        let blocks = Self::blocks(source, geometry);
+        let Some(family) = self.family(geometry, blocks) else {
             return Vec::new();
         };
         let caps = self.axes.caps;
-        let blocks = Self::blocks(source, geometry);
         if !self.accumulator_fits(source, blocks, &family) {
             return Vec::new();
         }
@@ -1083,8 +1130,8 @@ impl Model {
         let (log_basis_t, log_basis_e, compressed) = (*log_basis_t, *log_basis_e, *compressed);
         let field = &self.field;
         let caps = self.axes.caps;
-        let family = self.family(geometry)?;
         let blocks = Self::blocks(source, geometry);
+        let family = self.family(geometry, blocks)?;
         let frozen = self.frozen_root.filter(|_| index == 0);
 
         let log2_a_collision = (64.0 * family.gamma * family.gamma * response.response_cap).log2();
@@ -1330,8 +1377,8 @@ impl Model {
             subring: None,
             positions,
         };
-        let family = self.family(&geometry)?;
         let blocks = Self::blocks(source, &geometry);
+        let family = self.family(&geometry, blocks)?;
         if !self.accumulator_fits(source, blocks, &family) {
             return None;
         }
