@@ -94,6 +94,8 @@ fn batched_direct_indices_match_dense_aggregation() {
                 materialize_onehot_as_dense::<F, D, _>(poly)
                     .decompose_fold::<D>(challenges, POSITIONS_PER_BLOCK, 2, 3)
                     .unwrap()
+                    .into_narrow()
+                    .unwrap()
             })
             .collect::<Vec<_>>(),
     );
@@ -107,5 +109,5 @@ fn batched_direct_indices_match_dense_aggregation() {
     )
     .unwrap();
 
-    assert_eq!(got, expected);
+    assert_eq!(got.into_narrow().unwrap(), expected);
 }

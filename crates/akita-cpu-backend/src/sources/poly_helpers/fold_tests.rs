@@ -5,6 +5,7 @@ use super::{
     sparse_mul_acc_i16_scalar, sparse_mul_acc_scalar, SignedDigitBasis, ValidatedSparseChallenge,
     ValidatedSparseChallenges,
 };
+use crate::opaque::FoldResponse;
 use crate::sources::block_digits::{CachedDigits, DigitShape};
 use akita_algebra::ring::cyclotomic::BalancedDecomposePow2Params;
 use akita_algebra::CyclotomicRing;
@@ -31,7 +32,11 @@ fn cached_fold<const D: usize>(
             log_basis,
         },
     )
-    .map(|mut chunks| chunks.pop().unwrap_or_default())
+    .map(|mut chunks| narrow_rows(chunks.pop().unwrap()))
+}
+
+fn narrow_rows<const D: usize>(response: FoldResponse) -> Vec<[i32; D]> {
+    response.into_narrow().unwrap().centered_coeffs_owned::<D>()
 }
 
 #[test]
@@ -66,8 +71,9 @@ fn partitioned_fold_matches_scalar_for_embedded_subring_challenges() {
         .collect::<Vec<_>>();
     let params = BalancedDecomposePow2Params::new(num_digits, log_basis);
 
-    let actual =
-        balanced_ring_decompose_fold_partitioned(&rings, &challenges, POSITIONS, &params).unwrap();
+    let actual = balanced_ring_decompose_fold_partitioned(&rings, &challenges, POSITIONS, &params)
+        .unwrap()
+        .centered_coeffs_owned::<D>();
     let mut digit_planes = vec![[0i8; D]; rings.len() * num_digits];
     for (ring, planes) in rings.iter().zip(digit_planes.chunks_exact_mut(num_digits)) {
         ring.balanced_decompose_pow2_i8_into_with_params(planes, &params);
@@ -174,7 +180,8 @@ fn partitioned_fold_matches_scalar_for_window_grid_challenges() {
 
         let live =
             balanced_ring_decompose_fold_partitioned(&rings, &challenges, POSITIONS, &params)
-                .unwrap();
+                .unwrap()
+                .centered_coeffs_owned::<D>();
         assert_eq!(live, expected, "live rings, log_basis {log_basis}");
         let cached =
             cached_fold(&digit_planes, &challenges, POSITIONS, num_digits, log_basis).unwrap();
@@ -201,7 +208,7 @@ fn partitioned_fold_matches_scalar_for_window_grid_challenges() {
                 log_basis: 8,
             },
         )
-        .map(|mut chunks| chunks.pop().unwrap_or_default())
+        .map(|mut chunks| narrow_rows(chunks.pop().unwrap()))
         .unwrap();
         let expected_lowest = expected
             .iter()
@@ -250,7 +257,9 @@ fn all_fold_sources_share_rotated_narrow_and_chunked_results() {
         .expect("digits fit in eight bits");
     let params = BalancedDecomposePow2Params::new(1, 8);
     let live =
-        balanced_ring_decompose_fold_partitioned(&rings, &challenges, POSITIONS, &params).unwrap();
+        balanced_ring_decompose_fold_partitioned::<_, D>(&rings, &challenges, POSITIONS, &params)
+            .unwrap()
+            .centered_coeffs_owned::<D>();
     let cached = cached_fold(&planes, &challenges, POSITIONS, 1, 8).unwrap();
     let packed = element_partitioned_decompose_fold::<_, D>(
         &crate::sources::block_digits::PackedDigits {
@@ -265,7 +274,7 @@ fn all_fold_sources_share_rotated_narrow_and_chunked_results() {
             log_basis: 8,
         },
     )
-    .map(|mut chunks| chunks.pop().unwrap_or_default())
+    .map(|mut chunks| narrow_rows(chunks.pop().unwrap()))
     .unwrap();
     let mut expected = vec![[0i32; D]; POSITIONS];
     for (block, challenge) in challenges.iter().enumerate() {
@@ -427,8 +436,9 @@ fn large_basis_partitioned_fold_preserves_i16_digits() {
     ];
     let params = BalancedDecomposePow2Params::new(num_digits, log_basis);
 
-    let actual =
-        balanced_ring_decompose_fold_partitioned(&rings, &challenges, POSITIONS, &params).unwrap();
+    let actual = balanced_ring_decompose_fold_partitioned(&rings, &challenges, POSITIONS, &params)
+        .unwrap()
+        .centered_coeffs_owned::<D>();
     let mut expected = vec![[0i32; D]; POSITIONS * num_digits];
     for (block, challenge) in challenges.iter().enumerate() {
         for position in 0..POSITIONS {
@@ -482,8 +492,9 @@ fn large_basis_d64_chunks_ring_and_falls_back_for_oversized_term() {
     ];
     let params = BalancedDecomposePow2Params::new(num_digits, log_basis);
 
-    let actual =
-        balanced_ring_decompose_fold_partitioned(&rings, &challenges, POSITIONS, &params).unwrap();
+    let actual = balanced_ring_decompose_fold_partitioned(&rings, &challenges, POSITIONS, &params)
+        .unwrap()
+        .centered_coeffs_owned::<D>();
     let mut expected = vec![[0i32; D]; POSITIONS * num_digits];
     for (block, challenge) in challenges.iter().enumerate() {
         for position in 0..POSITIONS {
@@ -550,7 +561,8 @@ fn partitioned_full_challenge_accumulate_matches_generic_sparse_path() {
         num_positions_per_block,
         &params,
     )
-    .unwrap();
+    .unwrap()
+    .centered_coeffs_owned::<D>();
 
     let mut generic = vec![[0i32; D]; num_positions_per_block * num_digits];
     let mut digit_buf = vec![[0i8; D]; num_digits];
@@ -614,7 +626,8 @@ fn partitioned_high_density_d64_challenge_uses_rotated_path() {
         num_positions_per_block,
         &params,
     )
-    .unwrap();
+    .unwrap()
+    .centered_coeffs_owned::<D>();
 
     let mut generic = vec![[0i32; D]; num_positions_per_block * num_digits];
     let mut digit_buf = vec![[0i8; D]; num_digits];
@@ -695,7 +708,8 @@ fn fp128_boundary_values_fold_through_rotated_and_sparse_paths() {
 
         let actual =
             balanced_ring_decompose_fold_partitioned(&rings, &challenges, POSITIONS, &params)
-                .unwrap();
+                .unwrap()
+                .centered_coeffs_owned::<D>();
         let mut expected = vec![[0i32; D]; POSITIONS * num_digits];
         for (block, challenge) in challenges.iter().enumerate() {
             for position in 0..POSITIONS {

@@ -86,7 +86,7 @@ where
         Self::validate_proof_configuration(schedules, plan, layout)?;
         plan.validate_structure()?;
         plan.validate_nonterminal_opening_execution(E::DEGREE)?;
-        plan.validate_fold_response_capacity(E::DEGREE, FOLD_RESPONSE_ABS_CAPACITY)?;
+        plan.validate_fold_response_capacity(FOLD_RESPONSE_ABS_CAPACITY)?;
         plan.root.params.validate_opening_batch(layout)?;
         let proof = self.owner().begin_proof(plan, layout)?;
         Ok(CpuProofSessionHandle::new(
@@ -284,8 +284,8 @@ mod tests {
         let catalog = workspace_schedule_catalog::<Cfg>(chunking).expect("shipped catalog");
         for row in catalog.catalog().rows() {
             row.schedule()
-                .validate_fold_response_capacity(Cfg::EXT_DEGREE, FOLD_RESPONSE_ABS_CAPACITY)
-                .expect("shipped schedule fits the fold accumulator");
+                .validate_fold_response_capacity(FOLD_RESPONSE_ABS_CAPACITY)
+                .expect("shipped schedule fits the fold response carrier");
         }
         Cfg::schedule_family_name().to_owned()
     }
@@ -342,7 +342,7 @@ mod tests {
     }
 
     #[test]
-    fn schedule_above_the_fold_response_capacity_is_rejected() {
+    fn only_an_accepted_response_above_the_capacity_is_rejected() {
         let catalog =
             workspace_schedule_catalog::<fp128::Dense>(ChunkedWitnessCfg::default_non_chunked())
                 .expect("shipped catalog");
@@ -353,20 +353,21 @@ mod tests {
             .expect("shipped row")
             .schedule()
             .clone();
-        // Every other factor of the bound is at least one.
+        // Every other factor of the worst case is at least one, and one
+        // balanced digit of an i8 opening basis is at most 128.
+        let own = schedule.root.params.own_group_mut();
+        own.profile.blocks.live_blocks = 1 << 31;
+        own.opening.num_digits_fold = 1;
         schedule
-            .root
-            .params
-            .own_group_mut()
-            .profile
-            .blocks
-            .live_blocks = 1 << 31;
+            .validate_fold_response_capacity(FOLD_RESPONSE_ABS_CAPACITY)
+            .expect("the acceptance range fits");
 
+        // Five balanced digits of any basis of at least 2^7 reach past i32.
+        let opening = &mut schedule.root.params.own_group_mut().opening;
+        opening.log_basis_open = opening.log_basis_open.max(7);
+        opening.num_digits_fold = 5;
         assert!(matches!(
-            schedule.validate_fold_response_capacity(
-                fp128::Dense::EXT_DEGREE,
-                FOLD_RESPONSE_ABS_CAPACITY
-            ),
+            schedule.validate_fold_response_capacity(FOLD_RESPONSE_ABS_CAPACITY),
             Err(AkitaError::UnsupportedSchedule(_))
         ));
     }

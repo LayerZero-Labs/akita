@@ -367,7 +367,11 @@ pub(crate) fn fold_witness_digit_plan(
 }
 
 /// Worst-case negacyclic ring-product envelope for one folded response.
-pub(crate) fn fold_witness_beta_inf(
+///
+/// Every partial sum of the response over a subset of its blocks and claims
+/// is within the envelope of that subset, so a prover backend also sizes its
+/// fold accumulators with it.
+pub fn fold_witness_beta_inf(
     num_live_blocks: usize,
     num_claims: usize,
     challenge: FoldChallengeNorms,
