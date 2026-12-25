@@ -68,6 +68,7 @@ fn fp32_suffix_candidates_use_equal_roles_and_monotone_dimensions() {
 
 #[test]
 fn suffix_candidates_pair_each_suffix_dimension_with_narrow_outer_and_opening_dimensions() {
+    use crate::RingDimensionSchedule;
     use akita_config::{policy_of, proof_optimized::fp128::Dense};
 
     const A_DIMENSIONS: &[usize] = &[64, 128];
