@@ -130,7 +130,9 @@ impl Valid for PhysicalL2NormProofWireShape {
 /// This is the single authority for the supported basis, product-stage
 /// arities, leaf factorization, proof shape, and child-claim order. It is
 /// constructed from a concrete range basis and has no dependency on level
-/// parameters; a fold level's plan comes from [`crate::FoldProofShape`].
+/// parameters. An ordinary non-terminal fold level's plan comes from
+/// [`crate::FoldProofShape`]; a binary root's comes from
+/// `akita_types::binary::BINARY_ROOT_LOG_DIGIT_BOUND`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct DigitRangePlan {
     log_basis: u8,
