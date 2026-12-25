@@ -283,6 +283,7 @@ fn spec_as_written() -> Axes {
         packed_in_mode: true,
         terminal_escape: false,
         outer_ring_32: false,
+        rice_searched: false,
     }
 }
 
@@ -337,6 +338,13 @@ fn waterfall() -> Vec<(&'static str, Axes)> {
         ("+5", filtered),
         ("+6", small_outer),
         (
+            "+7",
+            Axes {
+                rice_searched: true,
+                ..small_outer
+            },
+        ),
+        (
             "A+6",
             Axes {
                 outer_ring_32: true,
@@ -361,7 +369,7 @@ fn status(group: &str) -> &'static str {
         "+1" | "+1-grid2" | "recommended" => "approved",
         "+5" | "+5-grid2" | "+5-packed-kept" => "in-progress",
         "typical" | "typical-today" => "heuristic",
-        "+2" | "+3" | "+4" | "+6" | "A+6" | "recommended+6" => "proposed",
+        "+2" | "+3" | "+4" | "+6" | "+6-untied" | "+7" | "A+6" | "recommended+6" => "proposed",
         _ => "sensitivity",
     }
 }
@@ -402,6 +410,12 @@ fn study_runs(case: usize) -> Vec<Run> {
         untied_opening_basis: true,
         ..grid
     });
+    if let Some(stack) = step("+6") {
+        push("+6-untied", stack, |grid| Grid {
+            untied_opening_basis: true,
+            ..grid
+        });
+    }
     push(
         "typical-today",
         Axes {

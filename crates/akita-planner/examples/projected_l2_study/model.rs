@@ -190,12 +190,15 @@ pub(crate) struct Axes {
     /// B and D may sit over ring dimension 32 (the code's outer and opening dispatch arms
     /// start at 64; the Euclidean table and the NTT already cover 32).
     pub(crate) outer_ring_32: bool,
+    /// The prover picks the terminal's Rice low-bit width and sends it in one byte; the
+    /// production rule derives it from the L2 cap.
+    pub(crate) rice_searched: bool,
 }
 
 impl Axes {
     pub(crate) fn label(&self) -> String {
         format!(
-            "caps={} opnorm={} z={} root={} {} fit={}{}{}{}{}",
+            "caps={} opnorm={} z={} root={} {} fit={}{}{}{}{}{}",
             self.caps.label(),
             self.opnorm.label(),
             self.z_route.map_or("free", ZRoute::label),
@@ -225,6 +228,11 @@ impl Axes {
             },
             if self.outer_ring_32 {
                 " B,D ring>=32 (Euclidean keys; Fp64 32 raw only)"
+            } else {
+                ""
+            },
+            if self.rice_searched {
+                " rice=searched"
             } else {
                 ""
             },
@@ -434,6 +442,8 @@ pub(crate) const TERMINAL_FRAMING_BYTES: usize = 4 + TERMINAL_BLOCK_DIGEST_BYTES
 /// Width tag selecting an i32 decode of the terminal response. The Rice payload bound
 /// already covers every vector under the L2 cap, whatever its largest coefficient.
 const TERMINAL_WIDTH_TAG_BYTES: usize = 1;
+/// The terminal's Rice low-bit width, when the prover chooses it.
+const TERMINAL_RICE_WIDTH_BYTES: usize = 1;
 /// Largest collision norm squared of the Euclidean width table (spec P1).
 const MAX_LOG2_COLLISION_SQ: f64 = 84.0;
 /// Grinding loss of the projection batching challenge, per projection.
@@ -1352,6 +1362,18 @@ impl Model {
         if coefficient_bound > wire.limit {
             return None;
         }
+        // The scheduled budget is a second, heuristic admission event; a provable terminal
+        // sizes the payload from the L2 cap alone.
+        let ruled_z_bytes = if self.axes.caps.is_typical() {
+            response.bytes
+        } else {
+            response.planner_bytes
+        };
+        let (rice_low_bits, z_bytes) = if self.axes.rice_searched {
+            (response.best_low_bits, response.best_bytes)
+        } else {
+            (response.low_bits, ruled_z_bytes)
+        };
         Some(Terminal {
             d_a,
             n_a,
@@ -1360,22 +1382,21 @@ impl Model {
             family,
             log2_response_cap: cap.log2(),
             log2_a_collision,
-            rice_low_bits: response.low_bits,
-            best_rice_saving: response.planner_bytes.min(response.bytes) - response.best_bytes,
+            rice_low_bits,
+            best_rice_saving: z_bytes.saturating_sub(response.best_bytes),
             exceeds_i16: coefficient_bound > f64::from(i16::MAX),
             coefficient_bound,
             t_bytes,
             e_bytes,
-            // The scheduled budget is a second, heuristic admission event; a provable
-            // terminal sizes the payload from the L2 cap alone.
-            z_bytes: if self.axes.caps.is_typical() {
-                response.bytes
-            } else {
-                response.planner_bytes
-            },
+            z_bytes,
             framing_bytes: TERMINAL_FRAMING_BYTES
                 + if wire.tagged {
                     TERMINAL_WIDTH_TAG_BYTES
+                } else {
+                    0
+                }
+                + if self.axes.rice_searched {
+                    TERMINAL_RICE_WIDTH_BYTES
                 } else {
                     0
                 },

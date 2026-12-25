@@ -609,8 +609,13 @@ pub(crate) fn plan_row(
                     (
                         "encoding",
                         text(&format!(
-                            "golomb-rice low_bits={}{}",
+                            "golomb-rice low_bits={}{}{}",
                             terminal.rice_low_bits,
+                            if model.axes.rice_searched {
+                                " (searched)"
+                            } else {
+                                ""
+                            },
                             if model.axes.caps == crate::model::Caps::Typical {
                                 ", scheduled budget"
                             } else {
@@ -618,6 +623,7 @@ pub(crate) fn plan_row(
                             }
                         )),
                     ),
+                    ("rice_search_saving", terminal.best_rice_saving.to_string()),
                 ]),
             ),
             (
