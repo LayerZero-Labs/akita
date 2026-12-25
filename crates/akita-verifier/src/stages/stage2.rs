@@ -7,7 +7,9 @@ use crate::coefficient_packing_relation::{
 use crate::fold::FoldSetup;
 use crate::relation::evaluation_trace::PreparedEvaluationTrace;
 use crate::relation::Stage2RelationWeights;
-use crate::stages::ring_switch::RingSwitchVerifyOutput;
+#[cfg(feature = "projected-l2")]
+use crate::stages::projected_l2::ProjectedL2Replay;
+use crate::stages::ring_switch::{PreparedStage2Compression, RingSwitchVerifyOutput};
 use crate::stages::stage1::Stage1Replay;
 use akita_error::AkitaError;
 use akita_serialization::AkitaSerialize;
@@ -143,6 +145,46 @@ impl<E: Field, V> Stage2OpeningSemantics<'_, E, V> {
     }
 }
 
+/// The Stage 2 terms a fold's norm check drew before Stage 2: Stage 1's range
+/// image on a digit-range level, the square and projection terms on a
+/// projected-L2 level, each with the response-norm and compression terms of
+/// the level.
+pub(crate) enum NormCheckReplay<'a, E: Field, V = E> {
+    DigitRange(Stage1Replay<'a, E, V>),
+    #[cfg(feature = "projected-l2")]
+    ProjectedL2(ProjectedL2Replay<'a, E>),
+}
+
+impl<'a, E: Field, V: Clone> NormCheckReplay<'a, E, V> {
+    fn norm_check(&self) -> NormCheckTerms<'_, E, V> {
+        match self {
+            Self::DigitRange(stage1) => NormCheckTerms::RangeImage {
+                point: &stage1.point,
+                range_image_evaluation: stage1.range_image_evaluation.clone(),
+                batching: stage1.batching_coeff,
+            },
+            #[cfg(feature = "projected-l2")]
+            Self::ProjectedL2(projected) => projected.terms.norm_check(),
+        }
+    }
+
+    const fn response_norm(&self) -> Option<&ResponseNormTerm<E>> {
+        match self {
+            Self::DigitRange(stage1) => stage1.response_norm.as_ref(),
+            #[cfg(feature = "projected-l2")]
+            Self::ProjectedL2(_) => None,
+        }
+    }
+
+    const fn compression(&self) -> Option<&CompressionTerms<'a, E>> {
+        match self {
+            Self::DigitRange(stage1) => stage1.compression.as_ref(),
+            #[cfg(feature = "projected-l2")]
+            Self::ProjectedL2(projected) => projected.compression.as_ref(),
+        }
+    }
+}
+
 /// The verifier's Stage 2 terms: the terms of the prover's
 /// `RelationSumcheckTerms`, each with the source the verifier evaluates its
 /// weights from.
@@ -184,10 +226,49 @@ pub(crate) enum RelationWeightSource<E> {
 pub(crate) struct CompressionTerms<'a, E: Field> {
     pub(crate) relation: CompressionRelation<'a, E>,
     pub(crate) support: &'a NegativeBinarySupport,
-    /// Equality point `r₁` of the binary check, Stage 1's final point.
+    /// Equality point `r₁` of the binary check: Stage 1's final point on a
+    /// digit-range level, `τ_C` on a projected-L2 level.
     pub(crate) point: Vec<E>,
     /// Batching coefficient `ρ` of the binary check.
     pub(crate) binary_batching: E,
+}
+
+impl<'a, E: Field> CompressionTerms<'a, E> {
+    /// The terms of a compressed level, at the binary check's equality point
+    /// `point`, with `ρ` drawn at the level's `CompressionBinary` site; `None`
+    /// on a raw level, which draws nothing.
+    pub(crate) fn draw<F, G>(
+        rs: &'a RingSwitchVerifyOutput<E>,
+        point: Option<&[E]>,
+        grinding: &mut G,
+        level: u32,
+    ) -> Result<Option<Self>, AkitaError>
+    where
+        F: Field + CanonicalEncoding,
+        E: ExtField<F> + ChallengeCodec,
+        G: ClaimReplay<F, E>,
+    {
+        let (relation, support) = match &rs.compression {
+            PreparedStage2Compression::Raw => return Ok(None),
+            PreparedStage2Compression::QuotientLift { weights, support } => {
+                (CompressionRelation::QuotientLift(weights), support)
+            }
+            PreparedStage2Compression::ReducedEvaluation { weights, support } => {
+                (CompressionRelation::ReducedEvaluation(weights), support)
+            }
+        };
+        let point = point.ok_or_else(|| {
+            AkitaError::Internal("a compressed level has no binary-check point".into())
+        })?;
+        Ok(Some(Self {
+            relation,
+            support,
+            point: point.to_vec(),
+            binary_batching: grinding.grinded_ext_challenge::<E>(
+                akita_params::GrindingSite::CompressionBinary { level },
+            )?,
+        }))
+    }
 }
 
 /// The prepared relation rows of the compression digits, by relation mode.
@@ -284,10 +365,10 @@ where
     F: Field + CanonicalEncoding,
     E: ExtField<F> + FpExtEncoding<F> + Ring + MulBaseUnreduced<F>,
 {
-    /// Collect the fold's terms: the norm check, response norm and
-    /// compression terms Stage 1 drew, the ring relation, and the opening.
+    /// Collect the fold's terms: the norm check's terms, the ring relation,
+    /// and the opening.
     pub(crate) fn new(
-        stage1: &'a Stage1Replay<'a, E, V>,
+        norm_check: &'a NormCheckReplay<'a, E, V>,
         relation: RelationTerm<'a, F, E>,
         opening: Stage2OpeningSemantics<'a, E, V>,
     ) -> Self
@@ -295,15 +376,11 @@ where
         V: Clone,
     {
         Self {
-            norm_check: NormCheckTerms::RangeImage {
-                point: &stage1.point,
-                range_image_evaluation: stage1.range_image_evaluation.clone(),
-                batching: stage1.batching_coeff,
-            },
+            norm_check: norm_check.norm_check(),
             relation,
             opening,
-            response_norm: stage1.response_norm.as_ref(),
-            compression: stage1.compression.as_ref(),
+            response_norm: norm_check.response_norm(),
+            compression: norm_check.compression(),
         }
     }
 

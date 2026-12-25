@@ -51,6 +51,8 @@ transcript-keccak = [
   "akita-params/transcript-keccak",
 ]
 benchmark-support = []
+# Projected L2 norm check (#538, default off); see `akita-params`.
+projected-l2 = ["akita-params/projected-l2", "akita-types/projected-l2"]
 # Optional (default off): the setup scan's cached structured
 # E, T and Z contractions sum their two-factor products through
 # `Field::sum_of_products` / `Field::dot_product` (same field values; one
@@ -71,6 +73,7 @@ parallel = [
 workspace = true
 
 [dev-dependencies]
+akita-projection = { version = "0.1.0", path = "../akita-projection", default-features = false }
 akita-config = { version = "0.1.0", path = "../akita-config", default-features = false, features = [
   "test-support",
 ] }

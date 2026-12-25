@@ -25,11 +25,13 @@ use crate::claims::ClaimReplay;
 use crate::relation::RingSwitchReplay;
 use crate::stages::opening_claims::FoldPrefix;
 use crate::stages::opening_semantics::{prepare_opening_semantics, OpeningSemanticsInput};
+#[cfg(feature = "projected-l2")]
+use crate::stages::projected_l2::ProjectedL2Front;
 use crate::stages::relation_claim::prepare_relation_claim;
 use crate::stages::ring_switch::{ring_switch_relation_plan, ring_switch_verifier};
 use crate::stages::stage1::verify_stage1;
 use crate::stages::stage2::{
-    replay_stage2, validate_stage2_replay, RelationSumcheckTerms, RelationTerm,
+    replay_stage2, validate_stage2_replay, NormCheckReplay, RelationSumcheckTerms, RelationTerm,
 };
 use crate::stages::stage3::verify_stage3;
 use akita_error::AkitaError;
@@ -96,11 +98,29 @@ pub(crate) struct FoldVerifyOutput<F: Field, E: Field, V = E> {
     pub(crate) opening: V,
 }
 
+/// Refuse a projected-L2 level in a verifier built without its norm check,
+/// before any of the level's transcript activity.
+///
+/// # Errors
+///
+/// Returns [`AkitaError::UnsupportedSchedule`] on such a level.
+pub(crate) fn check_norm_check_support(fold_shape: &FoldProofShape) -> Result<(), AkitaError> {
+    if cfg!(feature = "projected-l2") || fold_shape.projected_l2().is_none() {
+        Ok(())
+    } else {
+        Err(AkitaError::UnsupportedSchedule(
+            "verifying a projected L2 level requires the projected-l2 feature".into(),
+        ))
+    }
+}
+
 /// Replay one complete fold directly from the Spongefish argument.
 ///
 /// Stage order is the transcript order: fold response, fold challenges,
-/// successor witness, ring switch, Stage 1, Stage 2 rounds, Stage 3, and the
-/// Stage 2 output check, which needs the Stage 3 setup claim.
+/// successor witness, the projected-L2 seeds, message and image challenges on
+/// a projected-L2 level, ring switch, Stage 1 on a digit-range level, Stage 2
+/// rounds, Stage 3, and the Stage 2 output check, which needs the Stage 3
+/// setup claim.
 #[inline(never)]
 pub(crate) fn verify_fold<F, E, G: ClaimReplay<F, E>>(
     setup: &AkitaVerifierSetup<F>,
@@ -129,6 +149,12 @@ where
     let relation_instance =
         assemble_relation_instance(&prepared, &relation_geometry, group_challenges)?;
     let next_witness = receive_next_witness(grinding, &prepared)?;
+    #[cfg(feature = "projected-l2")]
+    let projected_l2 = prepared
+        .fold_shape
+        .projected_l2()
+        .map(|shape| ProjectedL2Front::receive::<F, _>(grinding, level, shape))
+        .transpose()?;
     let ring_switch_replay = RingSwitchReplay {
         setup: setup.expanded(),
         relation: &relation_instance,
@@ -138,7 +164,13 @@ where
         opening_ring_dim: prepared.next_witness_ring_dim,
     };
     let relation_plan = ring_switch_relation_plan(&ring_switch_replay, prepared.w_len)?;
-    let rs = ring_switch_verifier::<F, E, _>(&ring_switch_replay, &relation_plan, grinding, level)?;
+    let rs = ring_switch_verifier::<F, E, _>(
+        &ring_switch_replay,
+        &relation_plan,
+        &prepared.fold_shape,
+        grinding,
+        level,
+    )?;
     let relation = prepare_relation_claim::<F, E, _>(
         prepared.lp,
         relation_plan,
@@ -146,14 +178,26 @@ where
         &prepared.prefix,
         &rs,
     )?;
-    let stage1 = verify_stage1::<F, E, _>(
-        &rs,
-        prepared.lp,
-        &relation.range_image_plan,
-        grinding,
-        level,
-        &prepared.fold_shape,
-    )?;
+    let digit_range = |grinding: &mut G| {
+        verify_stage1::<F, E, _>(
+            &rs,
+            prepared.lp,
+            &relation.range_image_plan,
+            grinding,
+            level,
+            &prepared.fold_shape,
+        )
+        .map(NormCheckReplay::DigitRange)
+    };
+    #[cfg(feature = "projected-l2")]
+    let norm_check = match projected_l2 {
+        Some(front) => {
+            NormCheckReplay::ProjectedL2(front.stage2_terms::<F, _>(&rs, grinding, level)?)
+        }
+        None => digit_range(grinding)?,
+    };
+    #[cfg(not(feature = "projected-l2"))]
+    let norm_check = digit_range(grinding)?;
     let stage2_span = tracing::info_span!(
         "stage2_verifier",
         level,
@@ -174,7 +218,7 @@ where
         &relation,
     )?;
     let stage2_terms = RelationSumcheckTerms::new(
-        &stage1,
+        &norm_check,
         RelationTerm {
             claim: relation.claim,
             weights: &rs.relation_matrix_evaluator,

@@ -1,5 +1,6 @@
 use super::{
-    receive_opening_payload, verify_fold, FoldVerifyOutput, NextWitnessPlan, PreparedFoldReplay,
+    check_norm_check_support, receive_opening_payload, verify_fold, FoldVerifyOutput,
+    NextWitnessPlan, PreparedFoldReplay,
 };
 use crate::claims::ClaimReplay;
 use crate::stages::opening_claims::{finalize_claims, verify_coefficient_packing_root_prefix};
@@ -136,10 +137,7 @@ where
         None,
         next_fold_params.map(|next| &next.params),
     )?;
-    // Extension seam: projected L2 norm check (#538). Refuses a projected-L2
-    // level before any of its transcript activity; the norm-check engines
-    // take its place here.
-    fold_shape.digit_range_plan()?;
+    check_norm_check_support(&fold_shape)?;
     fold_shape.validate_base_field_bits(F::MODULUS_BITS)?;
     let opening_payload =
         receive_opening_payload::<F, E, _>(grinding, 0, &fold_shape.opening_payload_geometry())?;
