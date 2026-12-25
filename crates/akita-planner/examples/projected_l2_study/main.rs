@@ -39,8 +39,8 @@ use akita_sis_estimator::akita::AkitaModulusProfileId;
 
 use baseline::{Baseline, BaselineLevel};
 use model::{
-    Axes, Caps, CellCap, DrawChoice, FrozenRoot, Geometry, KeptPrefix, Model, OpNorm, RootPin,
-    Storage, Witness, ZRoute, SHIPPED_MARKOV,
+    Axes, Caps, CatalogPrefix, CellCap, DrawChoice, FrozenRoot, Geometry, KeptPrefix, Model,
+    OpNorm, RootPin, Storage, Witness, ZRoute, SHIPPED_MARKOV,
 };
 use proj::ProjectionCache;
 use search::{root_log_bases, Grid, Objective, Plan, Search, Searched};
@@ -52,28 +52,30 @@ fn build_model(baseline: &Baseline, axes: Axes) -> Result<Model, StudyError> {
     let field = calibrate::field_model(baseline)?;
     let sis = sis::SisTable::build(field.estimator_profile);
     let root = &baseline.levels[0];
-    let frozen_root = (axes.root == RootPin::Frozen && axes.packed_in_mode).then_some(FrozenRoot {
-        geometry: Geometry {
-            d_a: root.d_a,
-            subring: root.subring,
-            positions: root.positions_per_block,
-            draw: DrawChoice::RankRule,
-        },
-        n_a: root.n_a,
-        n_b: root.n_b,
-        d_b: root.d_b,
-        slices: root.outer_slices,
-        log_basis_t: root.outer_log_basis,
-        range_proof_bytes: root.stage1_bytes + root.stage1_nonce_bytes,
-    });
-    let prefix = (!axes.packed_in_mode).then(|| {
-        let kept = &baseline.levels[..packed_levels(baseline)];
-        KeptPrefix {
-            levels: kept.len(),
-            bytes: kept.iter().map(BaselineLevel::total_bytes).sum::<usize>()
-                - kept.last().map_or(0, |level| level.next_payload_bytes),
-            cells: kept.iter().map(|level| level.output_len).sum(),
-        }
+    let frozen_root = (axes.root == RootPin::Frozen && axes.prefix == CatalogPrefix::None)
+        .then_some(FrozenRoot {
+            geometry: Geometry {
+                d_a: root.d_a,
+                subring: root.subring,
+                positions: root.positions_per_block,
+                draw: DrawChoice::RankRule,
+            },
+            n_a: root.n_a,
+            n_b: root.n_b,
+            d_b: root.d_b,
+            slices: root.outer_slices,
+            log_basis_t: root.outer_log_basis,
+            range_proof_bytes: root.stage1_bytes + root.stage1_nonce_bytes,
+        });
+    let kept = &baseline.levels[..kept_levels(baseline, &axes)?];
+    let prefix = (!kept.is_empty()).then(|| KeptPrefix {
+        levels: kept.len(),
+        bytes: kept.iter().map(BaselineLevel::total_bytes).sum::<usize>()
+            - kept.last().map_or(0, |level| level.next_payload_bytes),
+        cells: kept.iter().map(|level| level.output_len).sum(),
+        packing_ended: axes.prefix == CatalogPrefix::PackedLevels
+            || kept.iter().any(|level| level.subring.is_none()),
+        raw_started: kept.iter().any(|level| !level.compressed),
     });
     Ok(Model {
         prefix,
@@ -94,9 +96,34 @@ fn packed_levels(baseline: &Baseline) -> usize {
         .count()
 }
 
-fn root_sources(baseline: &Baseline, axes: &Axes) -> Vec<Witness> {
-    let kept = packed_levels(baseline);
-    if let Some(last) = kept.checked_sub(1).filter(|_| !axes.packed_in_mode) {
+/// Leading digit-range levels of the catalog schedule: the most a row may keep on that
+/// check.
+fn digit_range_levels(baseline: &Baseline) -> usize {
+    baseline
+        .levels
+        .iter()
+        .take_while(|level| level.digit_range())
+        .count()
+}
+
+/// Catalog levels `axes` keeps in front of the searched levels.
+fn kept_levels(baseline: &Baseline, axes: &Axes) -> Result<usize, StudyError> {
+    match axes.prefix {
+        CatalogPrefix::None => Ok(0),
+        CatalogPrefix::PackedLevels => Ok(packed_levels(baseline)),
+        CatalogPrefix::DigitRange(levels) if levels <= digit_range_levels(baseline) => Ok(levels),
+        CatalogPrefix::DigitRange(levels) => Err(format!(
+            "{} has {} leading digit-range levels, not {levels}",
+            baseline.case.label,
+            digit_range_levels(baseline)
+        )
+        .into()),
+    }
+}
+
+fn root_sources(baseline: &Baseline, axes: &Axes) -> Result<Vec<Witness>, StudyError> {
+    let kept = kept_levels(baseline, axes)?;
+    if let Some(last) = kept.checked_sub(1) {
         let last = &baseline.levels[last];
         let digit = |log_basis: u32| (f64::from(log_basis).exp2() / 2.0).powi(2);
         // Every digit the catalog's range proofs check is at most half its base.
@@ -109,24 +136,25 @@ fn root_sources(baseline: &Baseline, axes: &Axes) -> Vec<Witness> {
                     + last.t_len as f64 * digit(last.outer_log_basis)
                     + last.compression_len as f64)
         };
-        return vec![Witness {
+        let digit_bound = f64::from(last.open_log_basis.max(last.outer_log_basis)).exp2() / 2.0;
+        return Ok(vec![Witness {
             cells: last.output_len,
             energy,
-            cell_bound: f64::from(last.open_log_basis.max(last.outer_log_basis)).exp2() / 2.0,
+            cell_bound: calibrate::field_model(baseline)?.packed_cell() * digit_bound,
             commit_digits: 1,
             rounds: last.rounds,
-        }];
+        }]);
     }
     let cells = 1usize << baseline.case.num_vars;
     let shipped = &baseline.levels[0];
     if baseline.case.one_hot() {
-        return vec![Witness {
+        return Ok(vec![Witness {
             cells,
             energy: calibrate::root_energy(baseline, axes.caps, 1, 1),
             cell_bound: 1.0,
             commit_digits: 1,
             rounds: 0,
-        }];
+        }]);
     }
     // The source digits are fixed at commitment time: their shift is part of the root
     // commitment, or absent when the root commitment carries none.
@@ -135,7 +163,7 @@ fn root_sources(baseline: &Baseline, axes: &Axes) -> Vec<Witness> {
     } else {
         axes.caps
     };
-    root_log_bases(axes.root, shipped.inner_log_basis)
+    let roots = root_log_bases(axes.root, shipped.inner_log_basis)
         .into_iter()
         .map(|log_basis| {
             let digits = baseline.field_bits.div_ceil(log_basis) as usize;
@@ -147,7 +175,8 @@ fn root_sources(baseline: &Baseline, axes: &Axes) -> Vec<Witness> {
                 rounds: 0,
             }
         })
-        .collect()
+        .collect();
+    Ok(roots)
 }
 
 struct Run {
@@ -180,7 +209,7 @@ fn execute(baseline: &Baseline, run: &Run) -> Result<Outcome, StudyError> {
             .and_then(|threads| threads.parse::<usize>().ok())
             .unwrap_or(1),
     };
-    let roots = root_sources(baseline, &run.axes);
+    let roots = root_sources(baseline, &run.axes)?;
     let Searched {
         plan,
         kept,
@@ -282,7 +311,7 @@ fn spec_as_written() -> Axes {
         cells: CellCap::I8,
         storage: Storage::Proved,
         coefficients,
-        packed_in_mode: true,
+        prefix: CatalogPrefix::None,
         terminal_escape: false,
         outer_ring_32: false,
         rice_searched: false,
@@ -419,6 +448,10 @@ fn waterfall() -> Vec<(&'static str, Axes)> {
 fn definition(group: &str) -> Option<&'static str> {
     match group {
         "+4" => Some("+4 = +3 + root shift (alternative; not adopted, not in +5/+6)"),
+        "A+2" => Some("A+2 = A + terminal width as a schedule constant"),
+        _ if group.starts_with("A-kept") || group.starts_with("+7-kept") => Some(
+            "the row before -kept with the catalog's first k digit-range levels kept as shipped",
+        ),
         "+5" => Some("+5 = +3 + evaluation-trace 256/512 filters (root unshifted)"),
         "+6" => Some("+6 = +5 + B,D ring 32"),
         "+6+root" => Some("+6+root = +6 + root shift (ablation)"),
@@ -435,6 +468,8 @@ fn definition(group: &str) -> Option<&'static str> {
 fn status(group: &str) -> &'static str {
     match group {
         "A" | "A-i16" | "A-grid2" | "A-untied" | "A-packed-kept" => "spec",
+        _ if group.starts_with("A-kept") => "spec",
+        _ if group.starts_with("+7-kept") => "adopted",
         "+1" | "+1-grid2" | "+2" | "+3" | "+5" | "+5-grid2" | "+6" | "+7" | "+5-no-i32"
         | "+6-no-i32" | "+7-no-i32" | "recommended" => "adopted",
         "typical" | "typical-i8" => "heuristic",
@@ -445,8 +480,17 @@ fn status(group: &str) -> &'static str {
     }
 }
 
-/// Every run of one case. `study` runs the waterfall unless `STUDY_GROUP` names groups.
-fn study_runs(case: usize) -> Vec<Run> {
+/// Rows keeping the catalog's first `k` digit-range levels, `k = 1, 2, ...`.
+const A_KEPT: [&str; 6] = [
+    "A-kept1", "A-kept2", "A-kept3", "A-kept4", "A-kept5", "A-kept6",
+];
+const RECOMMENDED_KEPT: [&str; 6] = [
+    "+7-kept1", "+7-kept2", "+7-kept3", "+7-kept4", "+7-kept5", "+7-kept6",
+];
+
+/// Every run of one case, which keeps at most `kept_max` catalog levels. `study` runs the
+/// waterfall unless `STUDY_GROUP` names groups.
+fn study_runs(case: usize, kept_max: usize) -> Vec<Run> {
     let mut runs = Vec::new();
     let mut push = |group: &'static str, axes: Axes, refine: fn(Grid) -> Grid| {
         runs.push(Run {
@@ -503,11 +547,11 @@ fn study_runs(case: usize) -> Vec<Run> {
     else {
         return runs;
     };
-    // The retired tail-bounded cell rule (`rows-tail/`), at +3 and +5.
-    for (group, axes) in [("+3-tail", field_shift), ("+5-tail", all)] {
+    // The tail-bounded cell rule (`rows-tail/`), at A, +3 and +5.
+    for (group, axes) in [("A-tail", spec), ("+3-tail", field_shift), ("+5-tail", all)] {
         let caps = Caps::Shifted {
             markov: tail.markov(),
-            fields: true,
+            fields: matches!(axes.caps, Caps::Shifted { fields: true, .. }),
         };
         push(
             group,
@@ -562,20 +606,31 @@ fn study_runs(case: usize) -> Vec<Run> {
         let z_route = Some(route);
         push(group, Axes { z_route, ..all }, identity);
     }
-    let packed_in_mode = false;
+    let prefix = CatalogPrefix::PackedLevels;
+    push("A-packed-kept", Axes { prefix, ..spec }, identity);
+    push("+5-packed-kept", Axes { prefix, ..all }, identity);
+    // Per-level opt-in: the catalog's first `k` digit-range levels kept, projected L2 after.
+    if let Some(recommended) = step("+7") {
+        for (k, (spec_group, recommended_group)) in
+            (1..=kept_max).zip(A_KEPT.into_iter().zip(RECOMMENDED_KEPT))
+        {
+            let prefix = CatalogPrefix::DigitRange(k);
+            push(spec_group, Axes { prefix, ..spec }, identity);
+            push(
+                recommended_group,
+                Axes {
+                    prefix,
+                    ..recommended
+                },
+                identity,
+            );
+        }
+    }
     push(
-        "A-packed-kept",
+        "A+2",
         Axes {
-            packed_in_mode,
+            terminal_escape: true,
             ..spec
-        },
-        identity,
-    );
-    push(
-        "+5-packed-kept",
-        Axes {
-            packed_in_mode,
-            ..all
         },
         identity,
     );
@@ -605,8 +660,8 @@ fn print_slack(baseline: &Baseline, runs: &[Run], outcomes: &[Outcome]) -> Resul
         },
     )?;
     let (Some(root), Some(typical_root)) = (
-        root_sources(baseline, &run.axes).first().copied(),
-        root_sources(baseline, &typical.axes).first().copied(),
+        root_sources(baseline, &run.axes)?.first().copied(),
+        root_sources(baseline, &typical.axes)?.first().copied(),
     ) else {
         return Ok(());
     };
@@ -688,7 +743,7 @@ fn study(baselines: &[Baseline], selected: &[usize]) -> Result<(), StudyError> {
     let steps: Vec<&str> = waterfall().into_iter().map(|(step, _)| step).collect();
     for &case in selected {
         let baseline = &baselines[case];
-        let runs: Vec<Run> = study_runs(case)
+        let runs: Vec<Run> = study_runs(case, digit_range_levels(baseline))
             .into_iter()
             .filter(|run| match &groups {
                 Some(groups) => groups.iter().any(|group| group == run.group),
@@ -767,7 +822,7 @@ fn main() -> Result<(), StudyError> {
                 {
                     axes = step;
                 } else if argument == "kept" {
-                    axes.packed_in_mode = false;
+                    axes.prefix = CatalogPrefix::PackedLevels;
                 } else {
                     knobs.push(argument.parse()?);
                 }
@@ -822,7 +877,7 @@ fn main() -> Result<(), StudyError> {
                 deadline: None,
                 threads: 1,
             };
-            let roots = root_sources(baseline, &axes);
+            let roots = root_sources(baseline, &axes)?;
             let root = roots.first().ok_or("no root source")?;
             let sweep = sweep::terminal_sweep(
                 &search,

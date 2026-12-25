@@ -343,7 +343,7 @@ impl Search<'_> {
                 .filter(|&&subring| d_a.is_multiple_of(extension * subring))
                 .map(|&subring| Some(subring))
                 .collect();
-            if !self.axes().packed_in_mode || state.packing_ended {
+            if state.packing_ended {
                 methods.clear();
             }
             if index >= PACKED_PREFIX_LEVELS {
@@ -578,14 +578,15 @@ impl Search<'_> {
             .map(|_| ProjectionCache::new(self.model.field.modulus))
             .collect();
         let mut nodes: Vec<Node> = Vec::new();
+        let prefix = self.model.prefix;
         let mut frontier: Vec<State> = roots
             .iter()
             .map(|&witness| State {
                 witness,
                 cost: 0.0,
                 node: None,
-                raw_started: false,
-                packing_ended: false,
+                raw_started: prefix.is_some_and(|prefix| prefix.raw_started),
+                packing_ended: prefix.is_some_and(|prefix| prefix.packing_ended),
             })
             .collect();
         let mut best: Option<(f64, Option<usize>, Terminal)> = None;

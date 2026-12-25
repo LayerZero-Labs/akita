@@ -114,6 +114,11 @@ pub(crate) struct BaselineLevel {
 }
 
 impl BaselineLevel {
+    /// The level checks its digits with a range proof and keys A by an L-infinity bound.
+    pub(crate) fn digit_range(&self) -> bool {
+        self.a_route.starts_with("Linf")
+    }
+
     pub(crate) fn total_bytes(&self) -> usize {
         self.opening_payload_bytes
             + self.stage1_bytes

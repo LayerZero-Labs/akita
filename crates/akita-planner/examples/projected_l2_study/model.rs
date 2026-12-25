@@ -180,9 +180,8 @@ pub(crate) struct Axes {
     pub(crate) cells: CellCap,
     pub(crate) storage: Storage,
     pub(crate) coefficients: CoefficientBound,
-    /// Coefficient-packing levels take the mode, A priced with the challenge subring
-    /// family's operator norm; otherwise the catalog's packed levels are kept as shipped.
-    pub(crate) packed_in_mode: bool,
+    /// Catalog levels kept as shipped in front of the searched levels.
+    pub(crate) prefix: CatalogPrefix,
     /// The schedule fixes the terminal decode width: i32 when the proved coefficient bound
     /// exceeds i16; otherwise the bound on every terminal coefficient must fit
     /// i16 (proved on provable axes, modelled on the typical one).
@@ -222,10 +221,12 @@ impl Axes {
                 Storage::Fallback => "runtime-check+wide-fallback",
             },
             self.coefficients.label(),
-            if self.packed_in_mode {
-                ""
-            } else {
-                " packed=catalog-prefix(L-inf range proofs)"
+            match self.prefix {
+                CatalogPrefix::None => String::new(),
+                CatalogPrefix::PackedLevels => " packed=catalog-prefix(L-inf range proofs)".into(),
+                CatalogPrefix::DigitRange(levels) => {
+                    format!(" kept=catalog L0..L{}(digit-range)", levels - 1)
+                }
             },
             if self.terminal_escape {
                 " terminal=schedule-width"
@@ -358,6 +359,16 @@ const MAX_TABLED_LOSS: u64 = 8192;
 const MAX_TABLED_IMAGE_ROWS: usize = 64;
 
 impl FieldModel {
+    /// Bound on a next-witness cell per stored digit bound: over an extension field a
+    /// packed coordinate is the difference of two cells.
+    pub(crate) fn packed_cell(&self) -> f64 {
+        if self.claim_ext_degree > 1 {
+            2.0
+        } else {
+            1.0
+        }
+    }
+
     pub(crate) fn new(
         bits: u32,
         challenge_bits: u32,
@@ -769,6 +780,24 @@ pub(crate) struct KeptPrefix {
     /// the next level prices.
     pub(crate) bytes: usize,
     pub(crate) cells: usize,
+    /// No searched level may pack: a kept level ended packing, or the row keeps packing
+    /// out of the mode.
+    pub(crate) packing_ended: bool,
+    /// A kept level carries its payloads raw, so every searched level does too.
+    pub(crate) raw_started: bool,
+}
+
+/// Catalog levels a row keeps as shipped, in front of the searched levels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CatalogPrefix {
+    /// Every level is searched.
+    None,
+    /// The catalog's leading coefficient-packing levels; no searched level packs.
+    PackedLevels,
+    /// The catalog's first `k` levels, each on the digit-range check. The searched
+    /// projected-L2 levels follow them, so no digit-range Stage-1 prover folds a
+    /// projected-L2 level's output.
+    DigitRange(usize),
 }
 
 pub(crate) struct Model {
@@ -1448,9 +1477,7 @@ impl Model {
                     .field_digits(field.bits, log_basis_e, quotient_cells as f64)
                     .energy
                 + compression_cells as f64 * caps.binary_cell_energy());
-        // A packed coordinate is the difference of two cells.
-        let packed_cell = if field.claim_ext_degree > 1 { 2.0 } else { 1.0 };
-        let cell_bound = packed_cell
+        let cell_bound = field.packed_cell()
             * response
                 .cell_bound
                 .max(t_caps.field_cell_bound(field.bits, log_basis_t))

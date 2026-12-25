@@ -208,7 +208,7 @@ fn catalog_level(baseline: &Baseline, index: usize, level: &BaselineLevel) -> St
         ),
         (
             "norm_route",
-            text(if level.a_route.starts_with("Linf") {
+            text(if level.digit_range() {
                 "linf-range"
             } else {
                 "selective-l2"
