@@ -252,6 +252,7 @@ fn ring32_outer_opening_cells_resolve_only_under_the_ring32_digest() {
         512,
         532,
     );
+    assert!(min_secure_rank(production, 1).is_some());
     assert_eq!(
         min_secure_rank(production, 1),
         min_secure_rank(

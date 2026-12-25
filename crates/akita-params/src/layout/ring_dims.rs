@@ -17,19 +17,12 @@ pub const SUPPORTED_CHALLENGE_RING_DIMS: &[usize] =
 ///
 /// Compression maps and NTT kernels have separate, field-profile-specific
 /// dispatch domains. Their smaller dimensions must not enter role admission.
-/// The `projected-l2` feature adds 32, which only the Fp128 and Fp64 outer and
-/// opening dispatch arms admit; A stays at [`MIN_A_ROLE_FOLD_CHALLENGE_RING_D`]
-/// and above through [`SUPPORTED_CHALLENGE_RING_DIMS`].
 #[cfg(not(feature = "projected-l2"))]
 pub const SUPPORTED_COMMITMENT_RING_DIMS: [usize; 6] = [64, 128, 256, 512, 1024, 2048];
 
-/// Ring dimensions admitted for A/B/D commitment matrices.
-///
-/// Compression maps and NTT kernels have separate, field-profile-specific
-/// dispatch domains. Their smaller dimensions must not enter role admission.
-/// The `projected-l2` feature adds 32, which only the Fp128 and Fp64 outer and
-/// opening dispatch arms admit; A stays at [`MIN_A_ROLE_FOLD_CHALLENGE_RING_D`]
-/// and above through [`SUPPORTED_CHALLENGE_RING_DIMS`].
+/// Extension seam: projected L2 norm check (#538). The default list plus 32,
+/// which only the Fp128 and Fp64 outer and opening dispatch arms admit; A
+/// stays in [`SUPPORTED_CHALLENGE_RING_DIMS`].
 #[cfg(feature = "projected-l2")]
 pub const SUPPORTED_COMMITMENT_RING_DIMS: [usize; 7] = [32, 64, 128, 256, 512, 1024, 2048];
 
@@ -250,7 +243,7 @@ pub fn validate_schedule_ring_dims(schedule: &FoldSchedule) -> Result<(), AkitaE
     let terminal = &schedule.terminal;
     let terminal_d = terminal.d_a();
     if terminal_d == 0
-        || !SUPPORTED_COMMITMENT_RING_DIMS.contains(&terminal_d)
+        || !SUPPORTED_CHALLENGE_RING_DIMS.contains(&terminal_d)
         || !schedule
             .terminal
             .input_witness_len
