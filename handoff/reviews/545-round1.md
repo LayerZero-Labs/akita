@@ -1,7 +1,11 @@
 # Review of PR #545, round 1 (PREVIEW, no GitHub writes)
 
-- PR: LayerZero-Labs/akita#545, draft, base `quang/pl2-seams` (#539 at `401c17fc5`), head `e0c14e180dc8d7512ca1913c6a87734bb1ae6884`.
-  Labels `no-spec`, `run-full-tests`. Reviewed only the top commit `e0c14e180`.
+- PR: LayerZero-Labs/akita#545, draft. Reviewed commit `e0c14e180` (then based on #539's `401c17fc5`).
+  During the review #539 was squash-merged into `dev` (`cb3c7787f`) and the PR head became
+  `d48d7646c1ca735014ff5b81ff30c5d097b8bf1a` (merge of `dev`), base `dev`. Verified: `d48d7646c` and `e0c14e180`
+  have the same tree (`bb1fdab94…`), and `git diff cb3c7787f d48d7646c` has the same stable patch-id
+  (`c5581cc3…`) as `e0c14e180` — the diff against `dev` is exactly the reviewed commit (19 files, +289/−307).
+  Labels `no-spec`, `run-full-tests`.
 - Mode: PREVIEW per `.github/skills/ai-pr-review/SKILL.md` and `references/review-rubric.md`.
 - Inputs read: PR body; issue #538 (owner decision: seams stay on `dev`); `docs/branches.md`; `AGENTS.md`;
   design note `research/21-architecture.md` (naming table, section A.2, row S3 of C.1).
@@ -10,8 +14,9 @@
 
 ## Verdict
 
-**No BLOCKER and no MAJOR.** Behaviour preservation holds by code trace for all four consumers, and CI on the head
-is green (golden proof digests, binary end-to-end, schedule drift — see "CI evidence"). The two deleted cross-checks
+**No BLOCKER and no MAJOR.** Behaviour preservation holds by code trace for all four consumers, and CI on the
+current head `d48d7646c` is fully green (golden proof digests, binary end-to-end, both schedule drifts — see
+"CI evidence"). The two deleted cross-checks
 could not fail for any input. The PR is useful: it removes three duplicate digit-range shape derivations, two
 tautological run-time checks and a literal Stage 2 degree in the grinding plan, and it replaces an unchecked
 `1usize << log_basis` that the old `nonterminal_level_layout` ran on the verifier path (`proof_size.rs:173` at base;
@@ -197,7 +202,18 @@ which also makes one sentence of the description wrong) and three NITs. Usefulne
   in the same plan derivation, and the successor payload is computed by every replay path including
   `binary_root.rs:221`; so the accept set is unchanged for every schedule, not only generated ones.
 
-## CI evidence (head `e0c14e180`, read via `gh api`)
+## CI evidence on the current head `d48d7646c` (authoritative)
+- All 50 check runs completed: 46 success, 4 skipped (book deploy, benchmarks), none failed.
+- `Test` 159996143263: 2579 passed, 30 skipped, incl. `golden_proof_digests::clear_catalog_rows_keep_their_golden_digests`
+  and `every_generated_production_row_derives_a_complete_plan`. `Test dev protocol` 159996143199: 2576 passed.
+  `Full tests gate` 160004121424 success.
+- `Binary trinomial arithmetic and relation bridge` 159996264391: `binary_end_to_end` 44 passed.
+- `Schedule artifact drift` 159996264210 success; `Dev protocol schedule artifact drift` 159996264357 success.
+- `CI gate` 160009432547, `Portability gate`, Clippy, transcript semantics (keccak, blake2b), Fuzz: success.
+- Golden rows cover selective-L2 levels: in the artifacts, the fp128_dense 14-var, fp128_onehot 18-var and fp64_dense
+  14-var rows carry 2–3 `security_route: L2` levels, so the fused-L2 Stage 1 shape is byte-pinned too.
+
+## CI evidence on the earlier head `e0c14e180` (same tree; context)
 - Full test pass (`full-tests.yml`, second run after the first was cancelled; the earlier `Full tests gate` failure
   is that cancelled run): `Test` job 159985541426 success — 2579 passed, 30 skipped, including
   `golden_proof_digests::clear_catalog_rows_keep_their_golden_digests`,
@@ -206,12 +222,9 @@ which also makes one sentence of the description wrong) and three NITs. Usefulne
 - `Binary trinomial arithmetic and relation bridge` 159985411818 success — `binary_end_to_end` 44 passed (round trips
   with binary roots, direct-setup rows, stage3 fixture catalog). Binary proof bytes are pinned only when
   `AKITA_BINARY_BASELINE_DIR` is set, which CI does not do; binary acceptance is covered, binary bytes are not.
-- Schedule drift: see addendum below.
-- Clippy, Documentation, Doc guardrails, Format, Rust file line cap, Fuzz, Portability gate, transcript-keccak
-  semantics, proof-channel roundtrips: success.
+- Dev protocol schedule drift success; ordinary schedule drift was cancelled when the head moved (rerun green on
+  `d48d7646c`, above).
 
 ## What I could not verify
-- Byte identity of binary-root proofs (not pinned in CI; argued from unchanged arithmetic).
-- Byte identity for selective-L2-route rows (golden digests cover five clear rows; whether one uses
-  `InnerCommitSecurityRoute::L2` I did not check). Argued from identical computations.
-- I ran no local builds or tests.
+- Byte identity of binary-root proofs (not pinned in CI; argued from unchanged arithmetic; acceptance is covered).
+- I ran no local builds or tests (none needed for a finding).
