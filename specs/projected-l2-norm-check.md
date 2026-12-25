@@ -102,8 +102,9 @@ schedule constants, and its levels may shift their digits.
 - Masked (zero-knowledge) folds and four-square slack: they get their own spec.
 - Changes to the terminal fold other than its response encoding (Protocol:
   terminal response encoding).
-- Small-modulus groups and integer quotient rows (O-16); levels that open a
-  precommitted or setup-prefix group (O-17).
+- Small-modulus groups and integer quotient rows (D12), and levels that open
+  a precommitted or setup-prefix group (D13): both exclusions are permanent
+  (Alternatives Considered).
 - Changes to existing schedules, to the selective-L2 route, or to A's stored
   route. Moving A's cap into the new shape changes bytes and waits for a
   `dev-protocol` change.
@@ -951,10 +952,12 @@ with a typed error in release builds, unless:
   `TOPOLOGY_2L_4X_43_40` (until O-1 closes);
 - D11 the channel is not masked;
 - D12 `WitnessLayout::integer_quotient_rows()` is empty and no group uses
-  `InnerCommitSecurityRoute::LinfSmallModulus`;
+  `InnerCommitSecurityRoute::LinfSmallModulus`: no admitted small-modulus cell
+  covers a projected-L2 collision (S6; Alternatives Considered);
 - D13 the level opens no precommitted or setup-prefix group: their A key is
   L∞ by construction ("precommitted A cannot use an L2 security route"), and a
-  projected-L2 occurrence certifies no useful L∞ radius for it;
+  projected-L2 occurrence certifies no useful L∞ radius for it (Alternatives
+  Considered);
 - D14 `cap_Z2` has one stored copy, A's `response_l2_sq_cap`, and the
   projected-L2 stored form carries none. Under route (b) the check recomputes
   `cap_Z2` from the shape's constants by the route table and rejects a stored
@@ -1141,6 +1144,62 @@ packed cases within ±2%.
   `InvalidInput` (`akita-projection/src/forward.rs`), which ends the proof
   instead of moving to the next nonce. `X_j` stays deterministic, and
   coefficient packing gets an `I16` path instead (E7).
+- **Small-modulus groups under projected L2.** An L2 form of the
+  integer-quotient no-wrap rule `N + q'·K ≤ (p − 1)/2`
+  (`IntegerQuotientBounds::numerator_abs`): a matrix term
+  `h·√(W·d)·Σ_c √cap_Z2,c` by Cauchy–Schwarz over a signed negacyclic rotation
+  of a row of `A'` (`h = (q' − 1)/2`), an image term
+  `blocks·κ₁·Σ_i b_T^i·√cap_{T,i}` from per-plane caps on `t̂`, and the
+  quotient `k` projected with per-plane caps, `K = Σ_l b^l·√cap_{k,l}`.
+  Rejected, because `A'`, not the wrap, is what fails:
+  - Only a root fold has a small-modulus group
+    (`refuse_small_modulus_below_root`; never the terminal), only over the
+    64-bit field, and only when the caller fixes the root: the planner never
+    derives one (`small_modulus_root_candidates`), and no catalog row has
+    one.
+  - `A'` is admitted only on four L∞ cells, all at `q' = 8,404,993`, with caps
+    507,780 and 835,380; no Euclidean table covers a small modulus
+    (`SisL2TableKey` names a field profile). A projected-L2 fold 0 bounds
+    `‖z_A‖_∞` only through `‖z_A‖₂ ≤ 8Γ·√cap_Z2`.
+  - On the repository's one small-modulus schedule
+    (`crates/akita-pcs/tests/small_modulus_root/schedule_row.json`: `d = 512`,
+    width 1,024, 128 live blocks of 3-bit signed digits, `s = 128` packing with
+    31 ±1 challenges), `E_s = 2^30` and `Z_acc ≈ 2^34.99`, so the collision
+    is `2^24.20` at `Γ = 13` (`2^23.95` at 11). That is above `q'` itself, so no
+    Euclidean bound modulo `q'` can hold (`q'·e_1` is in the kernel), and
+    `2^5.25` above the cell's cap, which the digit-range collision
+    `4·31·(8^4 − 1) = 507,780` meets exactly.
+  - The L2 no-wrap bound on the same row is `N + q'·K = 2^57.70`, below
+    `(p − 1)/2 = 2^63` (today's L∞ value: `2^55.37`): the lemma would hold and
+    not help.
+  - Even a dense binary source barely fits. Every packing family has
+    `Γ ≥ 11` and `κ₂² ≥ 19`, so a cell admits at most
+    `Z_acc ≤ cap²/(64·11²)`: `2^24.99` for the cells of `2^19` coefficients
+    (cap 507,780) and `2^26.43` for those of `2^21` (cap 835,380). One live
+    block of such a source adds at least `(40/39)·19` per coefficient, so at
+    most three live blocks fit, and two at `2^21`.
+- **An L2 route for precommitted and setup-prefix A.** Rejected:
+  - No studied schedule has either group. The study plans single-polynomial
+    rows without precommitted groups, and only recursive families, which it
+    does not study, carry setup prefixes.
+  - Precommitted groups (33 of 126 catalog rows) occur only at fold 0
+    (`recursive fold {index} cannot consume precommitted groups`). Each is
+    frozen with an L∞ A key before any schedule exists, and the same
+    commitment must still open under digit-range schedules, so the key cannot
+    become Euclidean, and a projected-L2 bound does not reach it. The fp128
+    dense precommit of 2^14 variables in the catalog (`d = 512`, 8 blocks of
+    52 digits of radix 2^10, frozen bound 53,477,172 ≈ `2^25.67`, `s = 64`
+    packing at `Γ = κ₁ = 51` and `κ₂² = 71`) has `Z_acc ≈ 2^41.89` and L2
+    collision `2^29.62`, 15.4 times its frozen bound. D13 therefore keeps only
+    fold 0 of a schedule that batches precommits on the digit-range proof.
+  - Setup-prefix groups (21 catalog rows, all recursive, at fold 1 and once
+    at fold 2) pass the same admission, which requires an L∞ A key. An L2 key
+    would change the commitment parameters of the setup-prefix slot, and the
+    level would carry two groups, whose one acceptance event (C2) prices
+    each group's A at the total cap. Offloading is never mandatory
+    (`specs/setup-offloading-planner.md`), so the planner keeps both choices
+    at that fold: offload into it on the digit-range proof, or scan the setup
+    directly and fold it with projected L2.
 
 ## Known Limitations
 
@@ -1319,22 +1378,11 @@ slice the planner chooses routes (P4).
 - **O-15** Closed: `cap_Z2` is stored once, as A's cap, recomputed and
   compared under route (b), and A's `norm_proof_shape` is pinned to its one
   `Direct` value (D14).
-- **O-16** Small-modulus groups under projected L2. Today's no-wrap rule is
-  `N + q'·K ≤ (p − 1)/2` with `N = W·d·h·chunks·Z + blocks·κ₁·T`
-  (`IntegerQuotientBounds::numerator_abs`), where the response reach `Z`, the
-  inner-image reach `T` and the quotient reach `K` all come from the digit
-  range check. An L2 version would need:
-  - matrix term: `h·√(W·d)·Σ_c √cap_Z2,c` over the chunks `c` (Cauchy–Schwarz
-    over a signed negacyclic rotation of a row of `A'`, `h = (q' − 1)/2`);
-  - image term: `blocks·κ₁·Σ_i b_T^i·√cap_{T,i}`, with per-plane caps on the
-    `t̂` digits at the outer radix `b_T`;
-  - quotient: `k` in a projected part with per-plane square sets, and
-    `K = Σ_l b^l·√cap_{k,l}`, the reach of the recomposed quotient at the
-    opening radix, not of one digit plane;
-  - the resulting `N + q'·K ≤ (p − 1)/2` checked at schedule time, and a lemma
-    replacing the digit-range premise of the integer-quotient argument.
-- **O-17** An L2 route for precommitted and setup-prefix A, so that a
-  projected-L2 level can open those groups (D13).
+- **O-16** Closed: D12 is permanent; no admitted small-modulus cell covers a
+  projected-L2 collision, and the planner places such groups only at
+  caller-fixed roots (Alternatives Considered).
+- **O-17** Closed: D13 is permanent; it costs the studied schedules nothing,
+  and frozen precommits cannot take an L2 key (Alternatives Considered).
 - **O-18** Filtered packing at `s = 64`. Packing draws are filtered at
   `s ∈ {128, 256, 512}` (#544, #548). The `s = 64` packing family (31, 10),
   `κ₁ = 51`, has no certificate; moving packing to the certified (31, 11)
