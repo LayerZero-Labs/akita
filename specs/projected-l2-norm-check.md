@@ -314,7 +314,7 @@ optionally fused with the physical-L2 engine), `CompressionBinary`,
 | 3 | Seeds `s_1, …, s_{n_P}` | V | `n_P` 32-byte squeezes at one new site; no proof of work |
 | 4 | Images `y_1, …, y_{n_P}`; square sums `S_σ`, `σ ∈ Σ`; linear sums (shift only) | P | one absorbed message; images in the plan's packed encoding without its sum field (O-4); `S_σ` unsigned and linear sums signed, fixed widths derived from their caps |
 | 5 | `λ_j ∈ E^m`, `j = 1..n_P` | V | one new site, `n_P·m` independent field challenges |
-| 6 | Ring switch: `α`, `τ_C` (compressed levels only), `τ₁` | V | existing sites; there is no Stage-1 point (O-3) |
+| 6 | Ring switch: `α`, `τ_C` (compressed levels only), `τ₁` | V | existing sites; `τ_C` takes the `Tau0Point` site (below); there is no Stage-1 point |
 | 7 | Route (c) only: physical-L2 engine | P, V | existing `L2SubclaimBatch`, `L2NormMerge`, `SumcheckProtocol::PhysicalL2` rounds, `L2VirtualBatch`, run without a range leaf (O-10) |
 | 8 | Batching: `CompressionBinary`, `Stage2Batch`, and `ρ_σ`, `ρ_{Π,j}`, `ρ_{L,k}` | V | existing sites plus one new site |
 | 9 | Stage 2, `ν` rounds of degree 3; `W̃(r)` | P | existing protocol id |
@@ -323,6 +323,21 @@ optionally fused with the physical-L2 engine), `CompressionBinary`,
 Stage 1 and its range-image claim are absent. Site names and identifiers are
 fixed in E1 and reserved jointly with the zero-knowledge branch `whiteout/e2e`
 (O-12).
+
+`τ_C` is drawn at its level's `Tau0Point` site, and only on a compressed
+level: an uncompressed projected-L2 level draws no `Tau0Point` challenge, and
+its grinding plan has no such site. The site already prices what `τ_C` needs.
+Its point has `ν` coordinates, the length both sides draw today
+(`relation_point_variable_count`). Its loss factor
+`multilinear_point_loss_factor(ν) = ν` is the zero-check's error `ν/|E|`
+(S5): `Σ_{i ∈ I_C} eq(τ, i)·w_i(w_i + 1)` is multilinear in `τ`, and nonzero
+when some cell leaves `{−1, 0}`. It sits where `τ₀` sits, after `α` and before
+`τ₁`, so after the binding that fixes the compression digits and after the
+flip bit. Today `τ₀` feeds only the Stage-1 equality point, which a
+projected-L2 level does not have. The instance descriptor binds the effective
+schedule and with it each level's norm check, so one site identifier carries
+`τ₀` on a digit-range level and `τ_C` on a projected-L2 level without
+ambiguity, and `τ_C` needs no identifier of its own.
 
 ### Protocol: relation-sumcheck terms
 
@@ -861,7 +876,8 @@ cap) fit a narrower store; that is a cost term, never an admissibility check.
   (C3).
 - **P7 Grinding.** New sites use the grinding plan's loss-factor rules:
   independent `λ_j` and batching coefficients as random linear combinations,
-  `τ_C` as a multilinear point; the seed has no proof of work.
+  `τ_C` as a multilinear point at the `Tau0Point` site (loss factor `ν`); the
+  seed has no proof of work.
 - **P8 B and D at ring dimension 32.** On Fp128 and Fp64, B and D may use
   ring dimension 32, below A's (32 divides `d_A`). `dev` has the dispatch arms
   behind `projected-l2` (#552: `is_narrow_outer_opening_dimension`, and
@@ -1216,9 +1232,8 @@ slice the planner chooses routes (P4).
 - **O-2** Written proofs: the checkpoint structure with the seed (Def. 10.16),
   `ε_Π` in `ε_int(sch)`, the B/D class lemma (S4), and the L2 A bound at
   packing and multi-chunk folds (S3).
-- **O-3** Site of `τ_C`: reuse `Tau0Point` (drawn and priced unconditionally
-  today, on both sides and in the grinding plan; its current length must match
-  `ν`) or a new site; on uncompressed levels, drop `τ₀`.
+- **O-3** Closed: `τ_C` takes the `Tau0Point` site on compressed levels, and
+  uncompressed levels draw none (Protocol: messages and transcript order).
 - **O-4** `ProjectionResponse` carries a whole-vector `sum_sq_z` that this
   design does not use: add an image-only codec to `akita-projection`, and audit
   that crate for the verifier no-panic contract.
