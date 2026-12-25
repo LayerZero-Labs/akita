@@ -28,8 +28,9 @@ modulo `q` holds over the integers. A, B and D are then priced by Euclidean
 collision bounds, and each witness segment gets its own power-of-two radix
 chosen from its norm cap. The prover picks witness storage at run time from
 exact values, the schedule fixes the terminal's encoding, and optional public
-shifts bring digit energy close to uniform; planned schedules are about 20%
-shorter than the shipped catalog (Performance). The mode is selected by the
+shifts bring digit energy close to uniform; provisional study rows put
+planned schedules about 20% below the shipped catalog (Performance). The mode
+is selected by the
 schedule, compiled only
 under the off-by-default Cargo feature `projected-l2`, and leaves every
 existing configuration byte-identical.
@@ -191,18 +192,25 @@ schedule constants, and its levels may shift their digits.
 Proof bytes from the rebuilt parameter study (planner search over whole
 schedules at the catalog's security and completeness targets), at `2^26`
 dense and `2^30` one-hot. Columns are cumulative: each adds one lever to the
-one before.
+one before. Every row uses `β = 0` (P6).
 
 | Lever | Content |
 |---|---|
-| A | This spec without levers: C4 worst-case caps with the `ẑ` shift, packed A at `Γ = κ₁`, cells at most 8 bits with every cell and accumulator fit proved, the `i16` terminal fit proved |
+| A | This spec without levers: C4 worst-case caps with the `ẑ` shift, packed A priced at `Γ = κ₁` whatever family is drawn, every cell and accumulator proved to fit today's widths (packed cells of at most 8 bits, `i32` accumulators) at deterministic bounds, the `i16` terminal fit proved |
 | +1 | Storage decoupled from completeness (D-W) |
 | +2 | Terminal width chosen by the schedule (Protocol: terminal response encoding) |
 | +3 | Shifts of `ê` and `t̂` at levels ≥ 1 and the compression flip bit (Protocol: shifts and flip bits) |
-| +5 | Packed A at the drawn family's `Γ` (P5) |
+| +5 | Packed A priced at the drawn family's `Γ` (P5); the code already filters packed draws at 128, 256 and 512, so there only the price changes, and at `s = 64` it needs O-18 |
 | +6 | B and D at ring dimension 32 (P8) |
 | +7 | Searched terminal Rice width (D24) |
 | Recommended | A with levers 1, 2, 3, 5, 6 and 7 |
+
+The A to `+3` values below are provisional. The study computed them with a
+cell bound that is a tail over the challenge signs (`coef=tail` in the rows),
+which this spec does not admit (`X_j` is deterministic, D-W), and their
+packing folds read witnesses outside the packed range, which needs E7's
+`I16` coefficient-packing path. They are being recomputed with deterministic
+cell bounds, and the headline below is provisional until they land.
 
 | Configuration | catalog | A | +1 | +2 | +3 | through +6 | Recommended |
 |---|---|---|---|---|---|---|---|
@@ -218,9 +226,14 @@ Next-witness cells summed over levels (prover memory proxy):
 | 128-bit one-hot | 25,937,664 | 12,945,984 | 9,335,936 | 9,569,984 | 9,260,800 |
 | 64-bit dense | 25,700,608 | 15,759,040 | 13,346,304 | 11,867,136 | 13,613,824 |
 
-- Through `+3`, against the catalog: −20.7% (128-bit dense), −20.2%
-  (one-hot), −19.8% (64-bit dense); next-witness cells fall by 2.2×, 2.8×
-  and 1.9×.
+- Through `+3`, provisionally, against the catalog: −20.7% (128-bit dense),
+  −20.2% (one-hot), −19.8% (64-bit dense); next-witness cells fall by 2.2×,
+  2.8× and 1.9×.
+- The `+3` rows pass D26 under the families the code draws. Their labels say
+  "packed draws unfiltered", which describes only the price at `Γ = κ₁`: the
+  code filters packed draws at 128 and 256. The tightest draw is the one-hot
+  root's 256 D256 challenges, with run-out `2^-8.41`, inside the margin by
+  0.01 to 0.08 bits (`2^-8.33` at `n_L = 7` to `2^-8.40` at 13).
 - The study's first 128-bit dense and 64-bit dense `+5` and `+6` rows drew
   256 filtered D64 challenges at a packed root fold, whose run-out probability
   is about 0.97 per attempt; D26 rejects that level (O-14, O-18). The one-hot
@@ -746,8 +759,9 @@ store, through D6.
   a packet whose values all fit the packed range (non-canonical).
 - **Wider cells** (E10). An `I32` store with `i64` fold accumulators admits
   deterministic cell bounds up to `2^31 − 1`. No studied schedule needs it: the
-  largest deterministic response-cell bound in the study's rows is 31,133. It
-  lands with the first planned schedule above `2^15 − 1`.
+  largest deterministic response-cell bound in the current study rows that
+  are not withdrawn is 29,366 (64-bit dense `+2`). It lands with the first
+  planned schedule above `2^15 − 1`.
 - **Prover admission** (D6) holds the only width rules left, and the verifier
   never checks them. One pure function in `akita-params` (E5) computes every
   deterministic cell and response bound of a schedule: `witness_coeff_abs()`
@@ -1130,10 +1144,11 @@ another projected-L2 level, never by a Stage-1 digit-range prover (D6). The
 study's planner makes the same
 choice on this profile: every fp128 row with lever 1 folds its first
 raw-payload level (ring dimension 64 or 128) at `δ = 1`, with deterministic
-cell bounds from 12,035 to 31,133, and nearly every compressed level at
-`δ ≥ 2` (route (b)). The schedule ends in a D23/D24 terminal whose bound
-`X_term` is far above `i16` after a `δ = 1` level (163,415 to 294,690 on the
-study's rows whose last level matches the first slice), so the first slice
+cell bounds from 12,567 to 23,400 on the current `+1` to `+3` rows, and nearly
+every compressed level at `δ ≥ 2` (route (b)). The schedule ends in a D23/D24
+terminal whose bound `X_term` is far above `i16` after a `δ = 1` level
+(269,427 and 274,001 on the dense and one-hot `+2` rows, whose last level is
+a 128-bit raw-payload `δ = 1` level at ring dimension 64), so the first slice
 needs E8's `I32` terminal. E4's second end-to-end row runs route (b) at
 `δ = 2` on the same level, with `Packed` cells; it is the first row if E5
 slips. A keeps
@@ -1175,8 +1190,10 @@ slice the planner chooses routes (P4).
 - **O-11** Location and catalog of the projected-L2 schedule artifacts.
 - **O-12** Identifier reservation with `whiteout/e2e`, which uses site family
   14, `SumcheckProtocol` 6, site identifier 117 and discriminator 19.
-- **O-13** The rest of the Performance table: the `+5, +6` column at 64 bits,
-  the Recommended column, and prove and verify times from E4 and E6.
+- **O-13** The rest of the Performance table: the A to `+3` rows recomputed
+  with deterministic cell bounds, the `+5` to `+7` rows and Recommended for
+  all three configurations, with D26 enforced, and prove and verify times
+  from E4 and E6.
 - **O-14** Run-out of large filtered draws: past 130 challenges at ring
   dimension 64, and past about 200 there is no useful bound at all. Either
   extend the rate certificate, or size pools per level. The study is measuring
