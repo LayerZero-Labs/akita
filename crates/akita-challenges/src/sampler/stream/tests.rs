@@ -470,3 +470,7 @@ mod hint_tests;
 
 #[path = "operator_norm_tests.rs"]
 mod operator_norm_tests;
+
+#[cfg(feature = "projected-l2")]
+#[path = "symmetry_tests.rs"]
+mod symmetry_tests;

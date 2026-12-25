@@ -11,7 +11,9 @@
 //! priced by the operator norm may draw under it. The draw itself is the
 //! subring family's draw: [`FoldChallengeFamily`](crate::FoldChallengeFamily)
 //! decodes a packing family with the same shell, pool and predicate as an
-//! evaluation-trace family of dimension `s`.
+//! evaluation-trace family of dimension `s`. Its symmetry, when it has one,
+//! acts in the subring before the embedding, and the block structure above
+//! carries the subring's response-mean identity to the A ring.
 
 use crate::operator_norm::OPERATOR_NORM_CERTIFICATES;
 use crate::{FoldChallengeDistribution, OperatorNormRejection};
@@ -43,9 +45,9 @@ mod tests {
     use super::*;
     use crate::operator_norm::OperatorNormCertificate;
     use crate::{
-        Challenges, FoldChallengeDrawDomain, FoldChallengeFamily, FoldDraw, SparseChallenge,
-        SparseChallengeConfig, D128_SELECTIVE_L2_CHALLENGE_CONFIG,
-        D64_SELECTIVE_L2_CHALLENGE_CONFIG,
+        Challenges, FoldChallengeDrawDomain, FoldChallengeFamily, FoldChallengeSymmetry, FoldDraw,
+        ProverFoldDraw, SparseChallenge, SparseChallengeConfig, VerifierFoldDraw,
+        D128_SELECTIVE_L2_CHALLENGE_CONFIG, D64_SELECTIVE_L2_CHALLENGE_CONFIG,
     };
     use akita_error::AkitaError;
 
@@ -175,6 +177,54 @@ mod tests {
             // is the filter's doing.
             assert!(unfiltered_above > 0, "D{s}");
         }
+    }
+
+    #[test]
+    fn prover_and_verifier_draw_the_same_symmetrized_challenges() {
+        const SESSION: &[u8] = b"symmetrized-fold-draw";
+        for row in OPERATOR_NORM_CERTIFICATES {
+            let family = packing(row, true)
+                .with_symmetry(FoldChallengeSymmetry::SignedAutomorphism)
+                .unwrap();
+            assert_eq!(family.symmetry(), FoldChallengeSymmetry::SignedAutomorphism);
+            assert_eq!(family.set_bits(), row.accepted_set_bits);
+            assert_eq!(
+                family.collision_operator_bound(),
+                u128::from(row.rejection.threshold)
+            );
+            let mut prover = akita_transcript::new_prover_channel(SESSION);
+            let drawn = ProverFoldDraw::new(&mut prover, 1, 0)
+                .draw_fold_challenges(&family, 16, 2)
+                .unwrap()
+                .expect("a pool sized at 2^-161 does not run out on this transcript");
+            let proof = prover.narg_string().to_vec();
+            let mut verifier = akita_transcript::new_verifier_channel(SESSION, &proof);
+            let replayed = VerifierFoldDraw::new(&mut verifier, 1, 0)
+                .draw_fold_challenges(&family, 16, 2)
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                drawn.as_slice(),
+                replayed.as_slice(),
+                "D{}",
+                row.ring_dimension
+            );
+        }
+    }
+
+    #[test]
+    fn only_a_filtered_family_is_symmetrized() {
+        let row = &OPERATOR_NORM_CERTIFICATES[0];
+        let filtered = packing(row, true);
+        assert_eq!(filtered.symmetry(), FoldChallengeSymmetry::Identity);
+        assert_eq!(
+            filtered.with_symmetry(FoldChallengeSymmetry::Identity),
+            Ok(filtered)
+        );
+        assert!(matches!(
+            packing(row, false).with_symmetry(FoldChallengeSymmetry::SignedAutomorphism),
+            Err(AkitaError::InvalidSetup(_))
+        ));
     }
 
     #[test]

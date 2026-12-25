@@ -27,14 +27,20 @@
 //! At the certified rate the bound depends on the count `W`: at most `2^-32`
 //! for D64 with `W <= 64` and `2^-79` for D128 with `W <= 191`, and no useful
 //! bound for D64 past about `W = 200`.
+//!
+//! A family whose [`FoldChallengeSymmetry`] is not the identity reads a
+//! fixed-width trailer per challenge right after the pool and maps each
+//! accepted challenge by it.
 
 mod checked_advice;
+#[cfg(feature = "projected-l2")]
+mod symmetry;
 
 use super::ChallengePolicy;
 use crate::checked_hint::Advice;
 use crate::operator_norm::{OperatorNormCertificate, PoolRates};
-use crate::{OperatorNormRejection, SparseChallenge, SparseChallengeConfig};
-use akita_error::AkitaError;
+use crate::{FoldChallengeSymmetry, OperatorNormRejection, SparseChallenge, SparseChallengeConfig};
+use akita_error::{checked, AkitaError};
 #[cfg(feature = "parallel")]
 use jolt_field::solinas::parallel::*;
 use std::cell::RefCell;
@@ -89,6 +95,7 @@ pub(crate) struct SparseChallengeShell {
     rank_space: u128,
     pm1_rank_space: u128,
     set_bits: u32,
+    symmetry: FoldChallengeSymmetry,
 }
 
 impl SparseChallengeShell {
@@ -190,7 +197,38 @@ impl SparseChallengeShell {
             rank_space,
             pm1_rank_space,
             set_bits,
+            symmetry: FoldChallengeSymmetry::Identity,
         })
+    }
+
+    /// This shell, mapping each accepted challenge by `symmetry`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AkitaError::InvalidSetup`] when a symmetry other than the
+    /// identity is requested for a shell without an operator-norm filter.
+    pub(crate) fn with_symmetry(self, symmetry: FoldChallengeSymmetry) -> Result<Self, AkitaError> {
+        match symmetry {
+            FoldChallengeSymmetry::Identity => {}
+            #[cfg(feature = "projected-l2")]
+            FoldChallengeSymmetry::SignedAutomorphism => self.check_signed_automorphism()?,
+        }
+        Ok(Self { symmetry, ..self })
+    }
+
+    pub(crate) const fn symmetry(&self) -> FoldChallengeSymmetry {
+        self.symmetry
+    }
+
+    /// Trailer bits each challenge reads after the pool.
+    const fn symmetry_bits(&self) -> usize {
+        match self.symmetry {
+            FoldChallengeSymmetry::Identity => 0,
+            #[cfg(feature = "projected-l2")]
+            FoldChallengeSymmetry::SignedAutomorphism => {
+                symmetry::signed_automorphism_bits(self.ring_d)
+            }
+        }
     }
 
     pub(crate) const fn ring_d(&self) -> usize {
@@ -233,6 +271,7 @@ impl SparseChallengeShell {
         };
         let message_len = candidates
             .checked_mul(self.candidate_bits)
+            .and_then(|pool| checked::mul_add(count, self.symmetry_bits(), pool))
             .map(|bits| bits.div_ceil(WORD_BITS) * WORD_BYTES)
             .filter(|&bytes| bytes <= MAX_MESSAGE_BYTES)
             .ok_or_else(|| {
@@ -260,7 +299,7 @@ pub struct SparseChallengeStream {
 
 impl SparseChallengeStream {
     /// Exact byte length of the group's challenge message: the candidate bits
-    /// rounded up to whole `u64` words.
+    /// and any symmetry trailer, rounded up to whole `u64` words.
     #[must_use]
     pub const fn message_len(&self) -> usize {
         self.message_len
@@ -356,7 +395,14 @@ impl SparseChallengeStream {
                         )?
                         .then_some(challenge))
                 };
-                self.first_accepted(advice, accept)
+                let accepted = self.first_accepted(advice, accept)?;
+                match self.shell.symmetry {
+                    FoldChallengeSymmetry::Identity => Ok(accepted),
+                    #[cfg(feature = "projected-l2")]
+                    FoldChallengeSymmetry::SignedAutomorphism => accepted
+                        .map(|challenges| self.signed_automorphisms(message, &challenges))
+                        .transpose(),
+                }
             }
         }
     }

@@ -1,5 +1,7 @@
 use std::sync::Mutex;
 
+#[cfg(feature = "projected-l2")]
+use akita_challenges::FoldChallengeSymmetry;
 use akita_challenges::{FoldChallengeDistribution, FoldChallengeDrawDomain, FoldChallengeFamily};
 use akita_error::AkitaError;
 
@@ -551,9 +553,11 @@ impl GroupOpenPhaseParams {
     ///
     /// Extension seam: projected L2 norm check (#538). With `projected-l2`, a
     /// packed group whose A route is L2 draws under its subring's certified
-    /// filter when the family has one, and unfiltered otherwise. Without the
-    /// feature that route is refused here. Schedule validation refuses it in
-    /// every build until the norm check admits it for its own levels.
+    /// filter when the family has one, symmetrized by signed automorphisms
+    /// (`FoldChallengeSymmetry::SignedAutomorphism`) for the norm check's
+    /// response mean, and unfiltered otherwise. Without the feature that
+    /// route is refused here. Schedule validation refuses it in every build
+    /// until the norm check admits it for its own levels.
     pub fn fold_challenge_family(&self) -> Result<FoldChallengeFamily, AkitaError> {
         let matrix = self.inner_commit_matrix_params();
         let d_a = matrix.ring_dimension();
@@ -588,14 +592,19 @@ impl GroupOpenPhaseParams {
                         ));
                     }
                 };
-                FoldChallengeFamily::new(
+                let family = FoldChallengeFamily::new(
                     FoldChallengeDrawDomain::SubringCoefficientPacking {
                         challenge_subring_dimension,
                     },
                     challenge_subring_dimension,
                     config,
                     rejection,
-                )
+                )?;
+                #[cfg(feature = "projected-l2")]
+                if family.rejection().is_some() {
+                    return family.with_symmetry(FoldChallengeSymmetry::SignedAutomorphism);
+                }
+                Ok(family)
             }
         }
     }
