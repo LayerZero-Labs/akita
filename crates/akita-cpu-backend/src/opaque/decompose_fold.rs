@@ -10,7 +10,10 @@ use jolt_field::solinas::parallel::*;
 /// Largest absolute coefficient of the `i32` cells the CPU fold kernels
 /// accumulate in and an accepted fold response is carried in.
 ///
-/// A kernel accumulates in these cells only over block ranges that
+/// The AVX2 and NEON kernels (`kernels/decompose_fold_avx.rs`,
+/// `kernels/decompose_fold_neon.rs`) add with wrapping lane instructions in
+/// every build, and the scalar paths wrap in release builds. A kernel
+/// therefore accumulates in these cells only over block ranges that
 /// [`FoldAccumulatorRanges`] certifies, and sums the rest exactly
 /// ([`FoldResponse::Wide`]). `ProofAdmission::prepare_executor` admits a
 /// schedule only when its honest accepted responses fit this capacity.
