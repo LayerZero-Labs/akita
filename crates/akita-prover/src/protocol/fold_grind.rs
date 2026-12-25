@@ -450,12 +450,8 @@ where
             )
             .into());
         }
-        let delta_fold = group.params.num_digits_fold();
         let (digit_negative_abs_bound, digit_positive_bound) =
-            akita_params::sis::balanced_digit_representable_bounds(
-                group.params.log_basis_open(),
-                delta_fold,
-            );
+            group.params.fold_acceptance_digit_bounds();
         let response_l2_sq_cap = match group.params.inner_commit_matrix_params().security_route() {
             InnerCommitSecurityRoute::Linf(_)
             | InnerCommitSecurityRoute::LinfSmallModulus { .. } => None,

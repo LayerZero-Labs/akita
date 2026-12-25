@@ -1,5 +1,6 @@
 //! CPU fold output retained for standalone kernels and backend implementations.
 
+use std::borrow::Borrow;
 use std::ops::Range;
 
 use akita_challenges::SparseChallenge;
@@ -16,7 +17,8 @@ use jolt_field::solinas::parallel::*;
 /// therefore accumulates in these cells only over block ranges that
 /// [`FoldAccumulatorRanges`] certifies, and sums the rest exactly
 /// ([`FoldResponse::Wide`]). `ProofAdmission::prepare_executor` admits a
-/// schedule only when its honest accepted responses fit this capacity.
+/// schedule only when its honest accepted responses and the worst-case
+/// contribution of each single block fit this capacity.
 pub(crate) const FOLD_RESPONSE_ABS_CAPACITY: u128 = i32::MAX as u128;
 
 /// Prover-side output of the decompose + challenge-fold step.
@@ -226,6 +228,19 @@ impl FoldResponse {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn centered_coeffs_i64(&self) -> Vec<i64> {
+        match self {
+            Self::Narrow(witness) => witness
+                .centered_coeffs_flat()
+                .iter()
+                .copied()
+                .map(i64::from)
+                .collect(),
+            Self::Wide(wide) => wide.centered_coeffs_flat.clone(),
+        }
+    }
+
     /// Exact signed extrema of the coefficients.
     pub(crate) fn signed_extrema(&self) -> (i64, i64) {
         match self {
@@ -258,68 +273,59 @@ impl FoldResponse {
     pub(crate) fn sum<const D: usize>(
         responses: impl IntoIterator<Item = Result<Self, AkitaError>>,
     ) -> Result<Self, AkitaError> {
-        let mut sum = FoldResponseSum::Empty;
-        for response in responses {
-            sum.push::<D>(response?)?;
-        }
-        sum.finish::<D>()
+        let mut responses = responses.into_iter();
+        let first = responses.next().ok_or_else(empty_sum)??;
+        Self::sum_onto::<D, _>(first, responses)
     }
 
     /// [`Self::sum`] of borrowed responses.
     pub(crate) fn sum_borrowed<'a, const D: usize>(
         responses: impl IntoIterator<Item = &'a Self>,
     ) -> Result<Self, AkitaError> {
-        let mut sum = FoldResponseSum::Empty;
-        for response in responses {
-            sum.add::<D>(response)?;
+        let mut responses = responses.into_iter();
+        let first = responses.next().ok_or_else(empty_sum)?.clone();
+        Self::sum_onto::<D, _>(first, responses.map(Ok))
+    }
+
+    /// Add `rest` onto `first`, reusing its cells.
+    fn sum_onto<const D: usize, R: Borrow<Self>>(
+        first: Self,
+        rest: impl Iterator<Item = Result<R, AkitaError>>,
+    ) -> Result<Self, AkitaError> {
+        first.ensure_ring_dim::<D>()?;
+        let mut rest = rest.peekable();
+        if rest.peek().is_none() {
+            return Ok(first);
+        }
+        let mut sum = match first {
+            Self::Narrow(witness) => FoldResponseSum::Narrow(witness.into_centered_coeffs_flat()),
+            Self::Wide(wide) => FoldResponseSum::Wide(wide.centered_coeffs_flat),
+        };
+        for response in rest {
+            sum.add::<D>(response?.borrow())?;
         }
         sum.finish::<D>()
     }
 }
 
+fn empty_sum() -> AkitaError {
+    AkitaError::InvalidInput("batched decompose_fold requires at least one witness".into())
+}
+
+/// Running [`FoldResponse::sum`] of at least two responses.
 enum FoldResponseSum {
-    Empty,
-    Single(FoldResponse),
     Narrow(Vec<i32>),
     Wide(Vec<i64>),
 }
 
 impl FoldResponseSum {
-    fn push<const D: usize>(&mut self, response: FoldResponse) -> Result<(), AkitaError> {
-        if matches!(self, Self::Empty) {
-            response.ensure_ring_dim::<D>()?;
-            *self = Self::Single(response);
-            return Ok(());
-        }
-        self.add::<D>(&response)
-    }
-
     fn add<const D: usize>(&mut self, response: &FoldResponse) -> Result<(), AkitaError> {
         response.ensure_ring_dim::<D>()?;
-        let len = match std::mem::replace(self, Self::Empty) {
-            Self::Empty => {
-                *self = Self::Single(response.clone());
-                return Ok(());
-            }
-            Self::Single(FoldResponse::Narrow(first)) => {
-                *self = Self::Narrow(first.into_centered_coeffs_flat());
-                response.coefficient_count()
-            }
-            Self::Single(FoldResponse::Wide(first)) => {
-                *self = Self::Wide(first.centered_coeffs_flat);
-                response.coefficient_count()
-            }
-            state => {
-                *self = state;
-                response.coefficient_count()
-            }
-        };
-        let expected = match self {
+        let len = match self {
             Self::Narrow(sum) => sum.len(),
             Self::Wide(sum) => sum.len(),
-            Self::Empty | Self::Single(_) => 0,
         };
-        if len != expected {
+        if response.coefficient_count() != len {
             return Err(AkitaError::InvalidInput(
                 "decompose_fold witness length mismatch".into(),
             ));
@@ -364,18 +370,11 @@ impl FoldResponseSum {
             (Self::Wide(sum), FoldResponse::Wide(wide)) => {
                 add_wide(sum, wide.centered_coeffs_flat.iter().copied())
             }
-            (Self::Empty | Self::Single(_), _) => Err(AkitaError::Internal(
-                "fold response sum lost its accumulator".into(),
-            )),
         }
     }
 
     fn finish<const D: usize>(self) -> Result<FoldResponse, AkitaError> {
         match self {
-            Self::Empty => Err(AkitaError::InvalidInput(
-                "batched decompose_fold requires at least one witness".to_string(),
-            )),
-            Self::Single(response) => Ok(response),
             Self::Narrow(sum) => {
                 DecomposeFoldWitness::from_centered_flat::<D>(sum).map(FoldResponse::Narrow)
             }
@@ -395,14 +394,29 @@ fn add_wide(sum: &mut [i64], addend: impl Iterator<Item = i64>) -> Result<(), Ak
 
 /// Block ranges over which a fold kernel's `i32` accumulators are exact.
 ///
-/// A kernel folding `claims` sources, whose coefficients are at most
-/// `source_coeff_abs` in absolute value, over a block range holds partial
-/// sums no larger than `sis::fold_witness_beta_inf` at the range's block
-/// count, `claims`, the largest norms among the range's challenges and the
-/// source's norms. A range whose bound is within
-/// [`FOLD_RESPONSE_ABS_CAPACITY`] runs whole in `i32`; any other is cut into
-/// the fewest equal parts each within it, which the kernel folds unchanged and
-/// [`Self::combine`] sums exactly.
+/// The certificate bounds every value an `i32` cell holds, not only its final
+/// sum, through a contract each `i32` fold path keeps: a cell receives each
+/// product `c_j * s_k` of a challenge coefficient and a source coefficient
+/// once, widened before the add (or as `|c_j|` adds of `±s_k`), or receives
+/// once a narrower sum of distinct such products that is exact under its own
+/// guard. No path adds a bias or reads a precomputed table entry that sums
+/// several products. A cell folding `claims` sources, whose coefficients are
+/// at most `source_coeff_abs` in absolute value, over a block range then
+/// holds a signed sum of distinct products of that range, at most the sum of
+/// their magnitudes, which `sis::fold_witness_beta_inf` bounds at the range's
+/// block count, `claims`, the largest norms among the range's challenges and
+/// the source's norms. The paths that keep it: `sparse_mul_acc_scalar` and
+/// `sparse_mul_acc_i16_scalar` (`sources/poly_helpers/mod.rs`),
+/// `kernels/decompose_fold_avx.rs`, `kernels/decompose_fold_neon.rs`,
+/// `sources/poly_helpers/rotated_accum.rs`, the narrow `i16` tiles that
+/// `flush_narrow_accumulator` adds into `i32` under `prepare_challenge`'s
+/// guard (`decompose_fold_partitioned.rs`), and the one-hot `add_rotated`
+/// (`sources/onehot/decompose_fold/rotations.rs`). A kernel that breaks the
+/// contract voids the certificate without failing any check.
+///
+/// A range whose bound is within [`FOLD_RESPONSE_ABS_CAPACITY`] runs whole in
+/// `i32`; any other is cut into the fewest near-equal parts each within it,
+/// which the kernel folds unchanged and [`Self::combine`] sums exactly.
 pub(crate) struct FoldAccumulatorRanges {
     parts: Vec<Range<usize>>,
     /// Number of consecutive entries of `parts` covering each requested range.
@@ -418,7 +432,10 @@ impl FoldAccumulatorRanges {
     /// # Errors
     ///
     /// Returns [`AkitaError::UnsupportedSchedule`] when a single block's bound
-    /// exceeds the capacity, and the errors of `challenge_norms`.
+    /// exceeds the capacity, which
+    /// `FoldSchedule::validate_fold_response_capacity` rules out for an
+    /// admitted schedule and honest challenges, and the errors of
+    /// `challenge_norms`.
     pub(crate) fn certify<const D: usize>(
         ranges: &[Range<usize>],
         claims: usize,
@@ -433,21 +450,29 @@ impl FoldAccumulatorRanges {
             }
             fold_witness_beta_inf(blocks, claims, challenge, witness)
         };
-        let mut norms = Vec::with_capacity(ranges.len());
-        let mut fits = true;
+        // `Some` holds the challenge norms of a range whose whole bound
+        // exceeds the capacity.
+        let mut over_capacity = Vec::with_capacity(ranges.len());
         for range in ranges {
             let challenge = challenge_norms(range)?;
-            fits &= bound(range.len(), challenge)? <= FOLD_RESPONSE_ABS_CAPACITY;
-            norms.push(challenge);
+            over_capacity.push(
+                (bound(range.len(), challenge)? > FOLD_RESPONSE_ABS_CAPACITY).then_some(challenge),
+            );
         }
-        if fits {
+        if over_capacity.iter().all(Option::is_none) {
             return Ok(None);
         }
         let mut parts = Vec::new();
         let mut parts_per_range = Vec::with_capacity(ranges.len());
-        for (range, challenge) in ranges.iter().zip(norms) {
-            // `bound` is monotone in the block count.
-            let (mut fitting, mut over) = (0usize, range.len() + 1);
+        for (range, norms) in ranges.iter().zip(over_capacity) {
+            let Some(challenge) = norms else {
+                parts.push(range.clone());
+                parts_per_range.push(1);
+                continue;
+            };
+            // `bound` is monotone in the block count and exceeds the capacity
+            // at `range.len()`.
+            let (mut fitting, mut over) = (0usize, range.len());
             while over - fitting > 1 {
                 let mid = fitting + (over - fitting) / 2;
                 if bound(mid, challenge)? <= FOLD_RESPONSE_ABS_CAPACITY {
@@ -586,18 +611,11 @@ mod tests {
     }
 
     fn coefficients(response: &FoldResponse) -> Vec<i128> {
-        match response {
-            FoldResponse::Narrow(witness) => witness
-                .centered_coeffs_flat()
-                .iter()
-                .map(|&coefficient| i128::from(coefficient))
-                .collect(),
-            FoldResponse::Wide(wide) => wide
-                .centered_coeffs_flat
-                .iter()
-                .map(|&coefficient| i128::from(coefficient))
-                .collect(),
-        }
+        response
+            .centered_coeffs_i64()
+            .into_iter()
+            .map(i128::from)
+            .collect()
     }
 
     #[test]
@@ -642,6 +660,35 @@ mod tests {
 
         let split = certify(3).unwrap();
         assert_eq!(split.parts(), &[0..683, 683..1366, 1366..2048]);
+    }
+
+    #[test]
+    fn split_call_runs_empty_and_fitting_ranges_whole() {
+        let challenge = FoldChallengeNorms {
+            infinity_norm: 1,
+            l1_norm: 31,
+        };
+        let split = FoldAccumulatorRanges::certify::<D>(
+            &[0..0, 0..2048, 2048..2100, 2100..2100],
+            3,
+            32_768,
+            |_| Ok(challenge),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            split.parts(),
+            &[0..0, 0..683, 683..1366, 1366..2048, 2048..2100, 2100..2100]
+        );
+
+        let combined = split
+            .combine::<D>((0..6).map(|part| vec![[1 << part; D]]).collect())
+            .unwrap();
+        let sums = combined
+            .iter()
+            .map(|response| coefficients(response)[0])
+            .collect::<Vec<_>>();
+        assert_eq!(sums, [1, 2 + 4 + 8, 16, 32]);
     }
 
     #[test]

@@ -434,9 +434,13 @@ pub(crate) fn fold_witness_digit_plan(
 
 /// Worst-case negacyclic ring-product envelope for one folded response.
 ///
-/// Every partial sum of the response over a subset of its blocks and claims
-/// is within the envelope of that subset, so a prover backend also sizes its
-/// fold accumulators with it.
+/// Each response coefficient is a signed sum of products `c_j * s_k` of
+/// challenge and source coefficients, and the envelope bounds the sum of
+/// their magnitudes. It therefore bounds every signed sum of distinct such
+/// products, which is how a prover backend sizes its fold accumulators: the
+/// CPU backend's `FoldAccumulatorRanges` (`akita-cpu-backend`,
+/// `opaque/decompose_fold.rs`) holds only such sums under a kernel contract
+/// stated there.
 pub fn fold_witness_beta_inf(
     num_live_blocks: usize,
     num_claims: usize,
