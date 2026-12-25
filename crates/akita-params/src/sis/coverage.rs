@@ -299,7 +299,7 @@ const fn is_ring32_outer_opening_cell(role: SisMatrixRole, ring_dimension: u32) 
 /// profile whose [`SisModulusProfileId::row_owner`] is another profile adds no
 /// cell here; [`sis_role_cell`] accepts it at exactly the cells of its row
 /// owner. Ring-32 outer and opening cells belong to
-/// [`ring32_outer_opening_sis_role_cells`] instead.
+/// `ring32_outer_opening_sis_role_cells` instead.
 pub fn sis_role_cells() -> Vec<SisRoleCell> {
     let mut cells = all_sis_role_cells();
     cells.retain(|cell| !is_ring32_outer_opening_cell(cell.role, cell.ring_dimension));
