@@ -2,10 +2,11 @@
 //! level, shared by the prover, the verifier, the transcript grinding plan,
 //! the offline planner DP, the schedule selector, and profiling tooling.
 //!
-//! [`FoldProofShape::derive`] is the single derivation of the fixed-width
-//! proof grammar of an ordinary (non-binary) non-terminal fold level: its
-//! commitment payload lengths and the shape of its Stage 1 and Stage 2
-//! sumchecks. [`FoldProofShape::encoded_len`] prices it. Outside the shape:
+//! [`FoldProofShape::derive`] derives the fixed-width proof grammar of an
+//! ordinary (non-binary) non-terminal fold level for the verifier, the
+//! grinding plan and the byte formula: its commitment payload lengths and the
+//! shape of its Stage 1 and Stage 2 sumchecks. [`FoldProofShape::encoded_len`]
+//! prices it. Outside the shape:
 //!
 //! - a binary root's level 0, which builds its own Stage 1 (from
 //!   `BINARY_ROOT_LOG_DIGIT_BOUND` in `akita-types`) and Stage 2;
@@ -63,11 +64,14 @@ struct PayloadShape {
 /// the commitment payloads it carries and the shape of each Stage 1 and
 /// Stage 2 sumcheck.
 ///
-/// [`Self::derive`] is the only place that reads such a level's parameters to
-/// learn this shape. The transcript grinding plan walks it, the prover runs
-/// Stage 1 from it, the verifier receives both payloads at the lengths it
-/// fixes and replays Stage 1 and Stage 2 from it, and [`Self::encoded_len`]
-/// prices it. A binary root's level 0, Stage 3 and the extension-opening
+/// The verifier, the transcript grinding plan and [`Self::encoded_len`] learn
+/// this shape only from [`Self::derive`]: the grinding plan walks it, the
+/// verifier receives both payloads at the lengths it fixes and replays Stage 1
+/// and Stage 2 from it, and [`Self::encoded_len`] prices it. The prover runs
+/// Stage 1 from it, but still sends the opening payload at
+/// `rhs_layout().opening_payload_geometry()`, checks its incoming payload at
+/// `outer_payload_geometry()` and runs Stage 2 without it; those are the same
+/// parameter functions `derive` calls. A binary root's level 0, Stage 3 and the extension-opening
 /// reduction are outside it. The shape does not depend on the field: element
 /// widths enter only the byte count and [`Self::validate_base_field_bits`].
 #[derive(Clone, Debug, PartialEq, Eq)]
