@@ -156,9 +156,11 @@ def positive_definite(matrix):
 
 
 def is_prime(n):
-    """Miller-Rabin with the first twelve prime bases, which is a proof below 3.3e24."""
-    bases = (2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37)
-    if n < 2 or n >= 3 * 10**24:
+    """Miller-Rabin with the first thirteen prime bases. By Jiang and Deng (2014) no composite
+    below psi_13 = 3317044064679887385961981 passes them all, so below that bound the test is a
+    proof; larger n are reported composite."""
+    bases = (2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41)
+    if n < 2 or n >= 3317044064679887385961981:
         return False
     for p in bases:
         if n % p == 0:
@@ -243,7 +245,7 @@ def main():
     scale = 1 << fixed_point_q
     true_norm_upper = F(runtime_threshold * scale - margin, scale)
     tail_start_sq = true_norm_upper * true_norm_upper
-    check("runtime table contract uses q=48 and root error at most 4",
+    check("runtime table contract uses q=48 and root error bound eps=4",
           fixed_point_q == 48 and eps == 4)
     check("runtime threshold matches the nominal dual threshold",
           isinstance(runtime_threshold, int) and 0 < runtime_threshold == nominal_gamma)

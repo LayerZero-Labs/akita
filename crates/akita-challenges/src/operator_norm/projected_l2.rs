@@ -1,5 +1,6 @@
 //! Certified filters for the production shells at ring dimensions 256 and
-//! 512, for the projected L2 norm check.
+//! 512, for the projected L2 norm check. They exist only with the
+//! off-by-default `projected-l2` feature.
 //!
 //! No schedule selects these rows: a fold challenge family draws under one
 //! only when it is built with the row's rejection, and the selective-L2 route
@@ -31,9 +32,12 @@ impl OperatorNormRejection {
     };
 }
 
-/// In-range rate 0.5277, sizing predicate rate 0.56 (measured 0.5714 on 2^22
+/// In-range rate 0.5277, sizing predicate rate 0.53 (measured 0.5714 on 2^22
 /// draws, standard error 0.0002). The certificate retains 2^129.08 of the
-/// 2^131.08 shell elements, a combined rate of at least 0.1322.
+/// 2^131.08 shell elements, a combined rate of at least 0.1322. The sizing
+/// rate sits this far below the measured one so that, at the certified rate,
+/// a count up to 256 runs out with probability below the per-attempt
+/// completeness slack of `specs/sparse-challenge-stream.md`.
 pub(super) const D256_CERTIFICATE: OperatorNormCertificate = OperatorNormCertificate {
     ring_dimension: 256,
     config: SparseChallengeConfig::pm1_only(23),
@@ -41,8 +45,8 @@ pub(super) const D256_CERTIFICATE: OperatorNormCertificate = OperatorNormCertifi
     selection: OperatorNormSelection::ProjectedL2,
     root_rounding: RootRounding::Reflected,
     pool: PoolRates {
-        accept: (2955, 10_000),
-        fail_bits: (50, 100),
+        accept: (2796, 10_000),
+        fail_bits: (47, 100),
     },
     accepted_set_bits: 129,
 };
@@ -66,7 +70,29 @@ pub(super) const D512_CERTIFICATE: OperatorNormCertificate = OperatorNormCertifi
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sampler::SparseChallengeShell;
     use crate::{selective_l2_challenge_config, selective_l2_operator_norm_rejection};
+
+    /// The pool sizes and message lengths that `specs/sparse-challenge-stream.md`
+    /// lists for these rows.
+    #[test]
+    fn pools_match_the_specification() {
+        for (row, candidate_bits, pins) in [
+            (D256_CERTIFICATE, 132, [(8, 484, 7992), (64, 1216, 20064)]),
+            (D512_CERTIFICATE, 133, [(8, 161, 2680), (64, 544, 9048)]),
+        ] {
+            let ring_d = row.ring_dimension;
+            let shell =
+                SparseChallengeShell::new(ring_d, &row.config, Some(row.rejection)).unwrap();
+            for (count, pool, bytes) in pins {
+                let stream = shell.stream(count).unwrap();
+                assert_eq!(stream.candidate_bits(), candidate_bits);
+                assert_eq!(stream.set_bits(), row.accepted_set_bits);
+                assert_eq!(stream.candidates(), pool, "D{ring_d} count {count}");
+                assert_eq!(stream.message_len(), bytes, "D{ring_d} count {count}");
+            }
+        }
+    }
 
     #[test]
     fn rows_cover_the_production_shells_and_no_dimension_selects_them() {

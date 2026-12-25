@@ -19,13 +19,50 @@ increasing, at least one lies below t, none equals t, all lie in (0, B), and the
 number degree + 1. Then Q* >= 0 on [0, B] and Q* >= 1 on [t, B]; rounding moves Q by at most
 (degree + 1) / 2^257 on [-1, 1], less than the added 2^-64, so the certificate's Q exceeds Q*
 there. That is a second proof of the two inequalities check_cert.py proves by Sturm sequences.
+
+Steps 1 and 2 use dual_poly.py, which also built the certificate. So that a fault there cannot
+reproduce itself, the unrounded Chebyshev coefficients of step 2 are evaluated here by the
+three-term recurrence, without dual_poly.py, at every point the conditions above name: the
+value and, at each node, the slope must be exactly those conditions. A polynomial of degree
+at most `degree` meeting degree + 1 Hermite conditions at distinct points is unique, so this
+pins it to Q* whatever produced it.
 """
 import json
+import math
 import sys
 from fractions import Fraction as F
 from pathlib import Path
 
-from dual_poly import COEFFICIENT_BITS, SHIFT, dual_coefficients
+from dual_poly import (
+    COEFFICIENT_BITS,
+    SHIFT,
+    chebyshev_coefficients,
+    hermite_interpolant,
+    interpolation_conditions,
+    round_and_shift,
+)
+
+
+def value_and_slope(coefficients, x, B):
+    """S(x) and S'(x) for S(x) = sum_j c_j T_j(z), z = 2x/B - 1 = N/M. With a common
+    denominator L, a_j = L c_j, U_j = M^j T_j(z) and V_j = M^(j-1) T'_j(z) are integers:
+    U_{j+1} = 2N U_j - M^2 U_{j-1} from T_{j+1} = 2z T_j - T_{j-1}, and its derivative in z,
+    V_{j+1} = 2U_j + 2N V_j - M^2 V_{j-1}. Then L M^n S(x) = sum_j a_j U_j M^(n-j) and
+    L M^(n-1) dS/dz = sum_j a_j V_j M^(n-j)."""
+    z = 2 * F(x) / B - 1
+    N, M = z.numerator, z.denominator
+    L = math.lcm(*(coefficient.denominator for coefficient in coefficients))
+    n = len(coefficients) - 1
+    u_j, u_next, v_j, v_next = 1, N, 0, 1
+    value, slope = 0, 0
+    for j, coefficient in enumerate(coefficients):
+        if j > 0:
+            u_j, u_next = u_next, 2 * N * u_next - M * M * u_j
+            v_j, v_next = v_next, 2 * u_j + 2 * N * v_next - M * M * v_j
+        scale = coefficient.numerator * (L // coefficient.denominator) * M ** (n - j)
+        value += scale * u_j
+        slope += scale * v_j
+    return F(value, L * M**n), F(2 * slope, B * L * M ** max(n - 1, 0))
 
 
 def main():
@@ -61,8 +98,20 @@ def main():
     check("recorded rounding and shift are the ones applied here",
           interpolation["coefficient_rounding"] == f"2^-{COEFFICIENT_BITS}"
           and F(interpolation["upward_shift"]) == SHIFT)
+    unrounded = chebyshev_coefficients(
+        hermite_interpolant(interpolation_conditions(nodes, t, B, endpoints)), B
+    )
+    conditions = [(node, F(0) if node < t else F(1), True) for node in nodes]
+    conditions += [(t, F(1), False)]
+    conditions += [(F(0), F(0), False)] * (0 in endpoints)
+    conditions += [(F(B), F(1), False)] * (B in endpoints)
+    met = len(unrounded) <= degree + 1
+    for point, target, flat in conditions:
+        value, slope = value_and_slope(unrounded, point, B)
+        met &= value == target and (not flat or slope == 0)
+    check(f"the unrounded interpolant meets all {degree + 1} conditions exactly", ok and met)
     check(f"the {degree + 1} coefficients equal the rounded, shifted interpolant",
-          ok and dual_coefficients(nodes, t, B, endpoints) == claimed)
+          ok and round_and_shift(unrounded) == claimed)
     print(f"RESULT: {'DERIVATION REPRODUCED' if ok else 'FAILURE'}")
     raise SystemExit(0 if ok else 1)
 

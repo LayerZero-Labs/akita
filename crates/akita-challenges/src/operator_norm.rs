@@ -10,6 +10,7 @@
 
 use crate::SparseChallengeConfig;
 
+#[cfg(feature = "projected-l2")]
 mod projected_l2;
 
 /// D=64 exact shell used by the selective-L2 operator-norm route.
@@ -96,6 +97,7 @@ pub(crate) enum OperatorNormSelection {
     SelectiveL2,
     /// Only a family built with the row's rejection. No schedule builds one
     /// yet; the projected L2 norm check will.
+    #[cfg(feature = "projected-l2")]
     ProjectedL2,
 }
 
@@ -114,6 +116,7 @@ pub(crate) enum RootRounding {
     /// Take the `SignedEnclosure` entries of the first quadrant and obtain
     /// every other entry by reflecting one of them, so that the predicate is
     /// exactly invariant under `x -> x^j` for odd `j`.
+    #[cfg(feature = "projected-l2")]
     Reflected,
 }
 
@@ -181,7 +184,9 @@ pub(crate) const OPERATOR_NORM_CERTIFICATES: &[OperatorNormCertificate] = &[
         },
         accepted_set_bits: 128,
     },
+    #[cfg(feature = "projected-l2")]
     projected_l2::D256_CERTIFICATE,
+    #[cfg(feature = "projected-l2")]
     projected_l2::D512_CERTIFICATE,
 ];
 
@@ -218,7 +223,9 @@ mod tests {
     const CERTIFICATE_FILES: [&str; OPERATOR_NORM_CERTIFICATES.len()] = [
         "d64/cert_d64_a31_b11_gamma18.json",
         "d128/cert_d128_w31_gamma13.json",
+        #[cfg(feature = "projected-l2")]
         "d256/cert_d256_w23_gamma11.json",
+        #[cfg(feature = "projected-l2")]
         "d512/cert_d512_w19_gamma11.json",
     ];
 

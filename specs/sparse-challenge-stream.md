@@ -209,7 +209,7 @@ message order, are the challenges.
 |---|---|---|---|---|---|---|
 | D64 (31,11), threshold 18 | 131 | 0.55565 | 0.6623 | 0.3680 | `0.3611 <= 0.65 * 0.55565` | `>= 2^128.062` |
 | D128 (31,0), threshold 13 | 130 | 0.76918 | 0.7908 | 0.6083 | `0.5999 <= 0.78 * 0.76918` | `>= 2^128.563` |
-| D256 (23,0), threshold 11 | 132 | 0.52771 | 0.5714 | 0.3015 | `0.2955 <= 0.56 * 0.52771` | `>= 2^129.081` |
+| D256 (23,0), threshold 11 | 132 | 0.52771 | 0.5714 | 0.3015 | `0.2796 <= 0.53 * 0.52771` | `>= 2^129.081` |
 | D512 (19,0), threshold 11 | 133 | 0.84487 | 0.7548 | 0.6377 | `0.6252 <= 0.74 * 0.84487` | `>= 2^132.010` |
 
 The certificates prove combined acceptance rates of at least 0.1305 (D64),
@@ -219,13 +219,17 @@ The certificates prove combined acceptance rates of at least 0.1305 (D64),
 in-range part). The measured predicate rates come from 20,000 draws for D64
 and D128 and `2^22` draws for D256 and D512, and are used only to size the
 pool. The sizing rates 0.65 and 0.78 sit about 3.7 and 3.8 standard errors
-below them, and 0.56 and 0.74 more than 40.
+below them, and 0.53 and 0.74 more than 40. D256 is sized at 0.53 rather than
+nearer its measured rate so that its pools also meet the per-attempt
+completeness slack at the certified rate for every count up to `d = 256` (see
+the end of the next section).
 
-No schedule selects the D256 and D512 filters: the selective-L2 route keeps
-the unfiltered shell at those dimensions, and a family draws under one of
-them only when it is built with the row's rejection, as the projected L2 norm
-check (#538) will. Their root tables reflect the first-quadrant entries, so
-the predicate is exactly invariant under `x -> x^j` for odd `j`
+The D256 and D512 rows exist only with the off-by-default `projected-l2`
+feature of `akita-challenges`. No schedule selects them: the selective-L2
+route keeps the unfiltered shell at those dimensions, and a family draws under
+one of them only when it is built with the row's rejection, as the projected
+L2 norm check (#538) will. Their root tables reflect the first-quadrant
+entries, so the predicate is exactly invariant under `x -> x^j` for odd `j`
 (`RootRounding::Reflected` in `crates/akita-challenges/src/operator_norm.rs`).
 
 ### Pool size for the operator-norm families
@@ -237,7 +241,7 @@ among `B`. `B` is the least value passing either integer test:
 
 - **Union bound.** `P[X <= W-1] <= binom(B, W-1) * (1-p)^(B-W+1)`. With
   `binom(B, W-1) <= 2^((W-1) * bitlen(B))` and a rational `r <= -log2(1-p)`
-  (0.64 for D64, 1.32 for D128, 0.50 for D256, 1.41 for D512), require
+  (0.64 for D64, 1.32 for D128, 0.47 for D256, 1.41 for D512), require
   `(B - W + 1) * r >= 161 + (W - 1) * bitlen(B)`.
 - **Chernoff bound.** With `p = u/v` and `mu = B p`,
   `P[X < W] <= exp(-(mu - W)^2 / (2 mu))`. Require `B u > W v` and
@@ -254,8 +258,8 @@ Both are exact integer conditions in `u128`. The union bound wins for small
 | D64 | 64 | 942 | 15432 | -331.3 |
 | D128 | 8 | 172 | 2800 | -183.7 |
 | D128 | 64 | 567 | 9216 | -431.4 |
-| D256 | 8 | 455 | 7512 | -189.2 |
-| D256 | 64 | 1151 | 18992 | -312.2 |
+| D256 | 8 | 484 | 7992 | -188.4 |
+| D256 | 64 | 1216 | 20064 | -307.9 |
 | D512 | 8 | 161 | 2680 | -183.9 |
 | D512 | 64 | 544 | 9048 | -446.5 |
 
@@ -268,7 +272,8 @@ of challenge vectors, `P[accept and bad] <= P_ideal[bad]`, with no bias term.
 
 The sizing rate is measured, not proven, so the `2^-161` column is a
 completeness estimate. At the certified combined rates the same pools give a
-bound that depends on the count `W`:
+bound that depends on the count `W`. Each bound is for one message, that is,
+for one fold-response attempt:
 
 | Family | `W` | `log2 P[run out]` at the certified rate, at most |
 |---|---|---|
@@ -279,17 +284,48 @@ bound that depends on the count `W`:
 | D128 | `<= 191` | -79.1 |
 | D128 | 256 | -60.8 |
 | D128 | 512 | -20.2 |
-| D256 | `<= 32` | -62.2 |
-| D256 | `<= 64` | -57.7 |
-| D256 | 128 | -27.4 |
-| D256 | 256 | -4.7 |
+| D256 | `<= 32` | -67.1 |
+| D256 | `<= 64` | -65.9 |
+| D256 | 128 | -34.4 |
+| D256 | 256 | -8.4 |
 | D512 | `<= 512` | -115.2 |
+| D512 | 1024 | -97.1 |
 
-A count past these ranges is complete only under the measured rate. Running
-out costs the honest prover one more fold-response candidate, never a failed
-proof. An exact tail at the certified rates would need pools 2 to 3.4 times
-larger (D64, `W = 8`: 1197 candidates instead of 357; D128, `W = 8`: 347
-instead of 172) for no soundness gain.
+A run-out costs one attempt. `decode` returns `None`, the prover's probe for
+that fold-response nonce returns `Ok(None)` (the terminal fold and the
+multi-group fold in `crates/akita-prover/src/protocol/fold_grind.rs`), and
+`first_jointly_accepted_nonce` moves to the next of the 4096 nonces. Every
+group drawn at a level adds its run-out probability to the failure
+probability of the attempt.
+
+The completeness target is a total failure probability of at most `2^-128`,
+with 4096 nonces per fold level. Given its source envelope, the `40/39`
+response cap makes an attempt succeed with probability at least `1/40`
+(Markov; see `selective-l2-fold-security-sizing.md`), and a run-out of
+probability `rho` lowers that to at least `1/40 - rho`. All 4096 attempts of
+a level fail with probability at most `2^-128` once an attempt succeeds with
+probability `s >= 1 - 2^(-128/4096) = 0.021428`; with the budget split over
+five levels, `s >= 0.021812`. That leaves `rho <= 0.00319`, about `2^-8.29`,
+per attempt (`2^-8.13` for a single level). Within `2^-8.29`, at the
+certified rate:
+
+| Family | counts `W` inside the slack |
+|---|---|
+| D64 | `<= 130` |
+| D128 | `<= 678` |
+| D256 | `<= 257` |
+| D512 | at least `<= 1024` |
+
+A finer split shrinks these slightly; split over up to 13 levels, D256 still
+covers `W <= 256`. Every row thus covers `W <= d` on its own. A larger count,
+or several groups at one level whose run-out probabilities sum past the slack,
+is complete only under the measured rate. A proof fails only if every nonce of some level
+fails. A level searched with `FoldResponseSearch::OneShot` has no retry:
+`accepted_fold_response` turns its first run-out into `FoldOverflow`. No plan
+schedules such a level (`GrindingPlan::new` rejects it); one that does needs
+its run-out probability far below `2^-128`. An exact tail at the certified
+rates would need pools 2 to 3.4 times larger (D64, `W = 8`: 1197 candidates
+instead of 357; D128, `W = 8`: 347 instead of 172) for no soundness gain.
 
 ### Fold proof-of-work pricing
 

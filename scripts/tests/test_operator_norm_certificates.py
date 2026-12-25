@@ -2,6 +2,7 @@
 
 import importlib.util
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -106,7 +107,7 @@ class OperatorNormCertificateTests(unittest.TestCase):
             result = self.run_script("check_cert.py", path)
         self.assertEqual(result.returncode, 1, msg=result.stdout + result.stderr)
         self.assertIn("RESULT: FAILURE", result.stdout)
-        self.assertIn(f"[FAIL] {failed_check}", result.stdout)
+        self.assertRegex(result.stdout, re.escape("[FAIL] ") + failed_check)
 
     def test_shared_checker_rejects_tampered_certificates(self) -> None:
         def larger_support(cert: dict, _: Path) -> None:
@@ -143,13 +144,17 @@ class OperatorNormCertificateTests(unittest.TestCase):
 
         d128 = (CERTIFICATE_ROOT / "d128", "cert_d128_w31_gamma13.json")
         d512 = (CERTIFICATE_ROOT / "d512", "cert_d512_w19_gamma11.json")
+        exact = re.escape
         for (source, name), tamper, failed_check in [
-            (d128, larger_support, "accepted support is at least 2^129"),
-            (d128, smaller_margin, "fixed-point margin is the least strict integer upper bound"),
-            (d128, altered_moment, "all moments match the 8 modular generator outputs"),
-            (d128, negative_dual, "Q>0 exact Sturm certificate on [-1,1]"),
-            (d512, altered_residue, "all moments match the 13 modular generator outputs"),
-            (d512, dual_below_zero, "Q>0 exact Sturm certificate on [-1,1]: roots="),
+            (d128, larger_support, exact("accepted support is at least 2^129")),
+            (d128, smaller_margin,
+             exact("fixed-point margin is the least strict integer upper bound")),
+            (d128, altered_moment, exact("all moments match the 8 modular generator outputs")),
+            (d128, negative_dual, exact("Q>0 exact Sturm certificate on [-1,1]")),
+            (d512, altered_residue, exact("all moments match the 13 modular generator outputs")),
+            # Positive at both ends, so the failure is roots found inside, not an endpoint.
+            (d512, dual_below_zero,
+             exact("Q>0 exact Sturm certificate on [-1,1]: roots=") + "[1-9]"),
         ]:
             with self.subTest(certificate=name, tamper=tamper.__name__):
                 self.assert_tamper_rejected(source, name, tamper, failed_check)

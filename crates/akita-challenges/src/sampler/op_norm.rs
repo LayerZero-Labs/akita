@@ -44,6 +44,7 @@ use akita_error::AkitaError;
 use super::op_norm_accumulate;
 
 mod constant_time;
+#[cfg(feature = "projected-l2")]
 mod reflected;
 
 /// Internal fixed-point scale for the certified `pi` and trig interval math.
