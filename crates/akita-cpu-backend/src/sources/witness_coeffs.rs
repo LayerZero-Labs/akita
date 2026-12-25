@@ -65,7 +65,7 @@ impl WitnessCoeffs {
     }
 }
 
-/// Exact extrema of stored coefficients: the largest magnitude of a negative
+/// Extrema of a store's coefficients: the largest magnitude of a negative
 /// coefficient and the largest nonnegative coefficient, each zero when there
 /// is none.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -86,7 +86,9 @@ impl CoeffExtrema {
 
 /// Read access to one store's coefficients: a borrowed view, passed by value.
 pub(crate) trait CoeffSlab: Copy + Sync {
-    type Cell: Copy + Into<i32>;
+    /// A cell converts to `i16`, so kernels may form `w1 - w0` in `i32` and
+    /// [`CoeffExtrema`] holds every magnitude in `u16`.
+    type Cell: Copy + Into<i16> + Into<i32>;
 
     fn len(self) -> usize;
 
@@ -101,6 +103,8 @@ pub(crate) trait CoeffSlab: Copy + Sync {
 
     fn iter(self) -> impl Iterator<Item = Self::Cell>;
 
+    /// Bounds every coefficient of the slab, and is exact for a slab over its
+    /// whole store: a slice reports its store's extrema.
     fn extrema(self) -> CoeffExtrema;
 
     /// The Stage 2 first bind: `w[2j] + r * (w[2j + 1] - w[2j])` for every
@@ -206,6 +210,7 @@ mod tests {
             vec![1, 2, 3, 1, 2, 3],
             vec![-128, 127, 0],
             vec![127, -128, -128, 127, 5],
+            vec![-128, -128, 127, 127],
         ] {
             let packed = PackedSignedDigits::from_i8_digits_auto(digits.clone());
             let expected = digits

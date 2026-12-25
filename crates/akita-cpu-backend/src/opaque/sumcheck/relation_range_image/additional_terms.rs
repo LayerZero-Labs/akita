@@ -357,9 +357,10 @@ impl<E: Field + Ring> AdditionalRelationTerms<E> {
             let mut coefficients = [E::SmallProduct::zero(); 6];
             for (parent, linear, binary) in parent_pairs(&self.weights[range]) {
                 let witness_at = |index| {
-                    compact_witness
-                        .get(index)
-                        .map_or(0, |value| i64::from(Into::<i32>::into(value)))
+                    compact_witness.get(index).map_or(0, |value| {
+                        let value: i32 = value.into();
+                        i64::from(value)
+                    })
                 };
                 let witness = witness_at(2 * parent);
                 let witness_delta = witness_at(2 * parent + 1) - witness;

@@ -179,8 +179,9 @@ impl<E: Field + Ring + Unreduced> RelationRangeImageProver<E> {
         };
         let mut phase = match relation_weights {
             RelationWeightOracle::QuotientFactored(weights) => {
-                // The prefix engine reads packed digits only; any other store
-                // takes the ordinary coefficient-round path.
+                // The prefix engine and the basis-32 moments read packed
+                // digits only; any other store skips both, and the ordinary
+                // coefficient round serves it.
                 let engine = match w_evals_compact.packed().ok() {
                     Some(witness) => CompactQuotientPrefix::new(
                         witness,
@@ -205,13 +206,15 @@ impl<E: Field + Ring + Unreduced> RelationRangeImageProver<E> {
                         // Moments reuse the norm kernels for partially live lanes.
                         let relation_moments =
                             if b == 32 && coefficient_bits > 0 && live_lane_count < lane_capacity {
-                                CoefficientRelationMoments::from_basis32(
-                                    w_evals_compact.packed()?,
-                                    weights.relation_lane_weights(),
-                                    &linear_terms,
-                                    live_lane_count,
-                                    coeff_count,
-                                )
+                                w_evals_compact.packed().ok().and_then(|witness| {
+                                    CoefficientRelationMoments::from_basis32(
+                                        witness,
+                                        weights.relation_lane_weights(),
+                                        &linear_terms,
+                                        live_lane_count,
+                                        coeff_count,
+                                    )
+                                })
                             } else {
                                 None
                             };
