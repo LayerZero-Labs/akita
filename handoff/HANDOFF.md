@@ -30,6 +30,15 @@ it is the live copy: agents still running write there, not here.
   latest independent review reports no blocker or major. Syncs from `main` still use a merge commit. #539 was merged
   under this rule (`cb3c7787f`). For stacked PRs, after the base merges: merge `dev` into the stacked branch (no
   force-push), keeping the branch's tree, then retarget the PR to `dev`.
+- **Merged into `dev` (squash):** #539 `cb3c7787f`, #545 `6bcadc51e`, #543 `41b8386ff`, #540 `ff67d83da`.
+  **Merge queue** (dev requires strict up-to-date, so one at a time: update-branch, wait for CI, merge):
+  #541 (round 2 clean; CI on `c05871d7a`), then #546 (capacity guard, retargeted to dev), #544 (round 2
+  clean; doc-fix head `a052ee508`), #548 (filtered packing draws, round 1 clean, MINORs fixed in the body),
+  #549 (#545 follow-up, review running). #547 is on `main` and waits for the owner's `/ai-review`.
+- **Owner decisions since:** filtered packing draws (#548; spec amendment queued in scratchpad `plan.md`);
+  storage width decoupled from completeness (agent on `quang/pl2-storage-width-fallback`); report artifact
+  with old vs new schedules (study agent writes `study-out/*.json`, artifact agent writes `artifact/index.html`;
+  publish with `publish_files`).
 - Fable agents' handoff notes: scratchpad `handoff-agents/`.
 - Machine rules for every agent: scratchpad `agent-rules.md`. All cargo goes through
   `/home/user/targets/bin/acargo` (two light builds at once, heavy builds alone, private target dirs).
