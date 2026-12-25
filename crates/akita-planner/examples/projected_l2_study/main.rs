@@ -58,6 +58,7 @@ fn build_model(baseline: &Baseline, axes: Axes) -> Result<Model, StudyError> {
             d_a: root.d_a,
             subring: root.subring,
             positions: root.positions_per_block,
+            filtered: false,
         },
         n_a: root.n_a,
         n_b: root.n_b,
@@ -186,6 +187,10 @@ fn execute(baseline: &Baseline, run: &Run) -> Result<Outcome, StudyError> {
         kept,
         timed_out,
     } = search.run(&roots);
+    let mut cache = ProjectionCache::new(model.field.modulus);
+    let plan = plan
+        .zip(roots.first())
+        .map(|(plan, root)| plan.selective(&model, &mut cache, root));
     if let (Some(plan), Some(root), Ok(directory)) =
         (&plan, roots.first(), std::env::var("STUDY_JSON_DIR"))
     {
@@ -201,7 +206,7 @@ fn execute(baseline: &Baseline, run: &Run) -> Result<Outcome, StudyError> {
         json::write_atomic(
             &std::path::Path::new(&directory)
                 .join(format!("{}.{}.json", baseline.case.label, run.group)),
-            &json::plan_row(&meta, baseline, &model, root, plan),
+            &json::plan_row(&meta, baseline, &model, &mut cache, root, plan),
         )?;
     }
     let mut text = format!(

@@ -7,8 +7,9 @@ use std::path::Path;
 
 use crate::baseline::{Baseline, BaselineLevel};
 use crate::model::{Family, Level, Model, Witness, ZRoute};
-use crate::pool::{Draw, PoolSizing};
-use crate::search::Plan;
+use crate::pool::{Draw, PoolFamily, PoolSizing};
+use crate::proj::ProjectionCache;
+use crate::search::{FilterGain, Plan};
 use crate::sis;
 use crate::tail::CoefficientBound;
 use crate::StudyError;
@@ -338,13 +339,12 @@ fn challenge(family: &Family) -> String {
         ("kappa1", number(family.kappa1)),
         ("kappa2_sq", number(family.kappa2_sq)),
         ("Gamma", number(family.gamma)),
-        ("filtered", (family.gamma < family.kappa1).to_string()),
+        ("filtered", family.filtered().to_string()),
         ("certified_acceptance", number(family.acceptance)),
         (
             "filter_not_selected_by_code_today",
             family.beyond_code.to_string(),
         ),
-        ("unfiltered_by_d26", family.unfiltered_by_d26.to_string()),
         (
             "draw",
             family.draw.as_ref().map_or_else(|| "null".into(), draw),
@@ -364,6 +364,14 @@ fn draw(draw: &Draw) -> String {
             }),
         ),
         ("candidates", draw.candidates.to_string()),
+        (
+            "expected_candidates",
+            format!("{:.1}", draw.expected_candidates()),
+        ),
+        (
+            "expected_operator_norm_checks",
+            format!("{:.1}", draw.expected_operator_norm_checks()),
+        ),
         ("log2_run_out", number(draw.log2_run_out)),
         (
             "code_candidates",
@@ -424,7 +432,7 @@ fn needs(store: &str, subring: Option<usize>, extension_degree: usize) -> Vec<&'
     if store == "i32" {
         needs.push("E10 I32 cells");
     }
-    if store != "packed" {
+    if store == "i16" || store == "i32" {
         if subring.is_some() {
             needs.push("E7 I16 coefficient packing");
         } else if extension_degree > 1 {
@@ -432,6 +440,16 @@ fn needs(store: &str, subring: Option<usize>, extension_degree: usize) -> Vec<&'
         }
     }
     needs
+}
+
+/// The store of a level's source: the root is the committed witness, read through the
+/// root's own path rather than a recursive witness store.
+fn source_store(index: usize, source: &Witness) -> &'static str {
+    if index == 0 {
+        "root"
+    } else {
+        store(source.cell_bound)
+    }
 }
 
 fn strings(values: &[&str]) -> String {
@@ -467,9 +485,10 @@ fn searched_level(
     level: &Level,
     root_inner: Option<u32>,
     levels: f64,
+    gain: Option<FilterGain>,
 ) -> String {
     let response = &level.response;
-    let source_store = store(source.cell_bound);
+    let source_store = source_store(index, source);
     let commitment_basis = (source.commit_digits > 1).then_some(root_inner).flatten();
     object(&[
         ("index", index.to_string()),
@@ -558,6 +577,7 @@ fn searched_level(
             packing(level.geometry.subring, model.field.claim_ext_degree),
         ),
         ("challenge", challenge(&level.family)),
+        ("filter_gain_bytes", filter_gain(gain)),
         ("completeness", completeness(model, levels, &level.family).1),
         ("source_store", text(source_store)),
         (
@@ -669,13 +689,24 @@ fn searched_level(
 }
 
 /// One searched schedule. `root` is the source its first level folds.
+/// A filtered draw's gain under the selective rule; `null` for an unfiltered draw.
+fn filter_gain(gain: Option<FilterGain>) -> String {
+    match gain {
+        None => "null".into(),
+        Some(FilterGain::Bytes(bytes)) => bytes.to_string(),
+        Some(FilterGain::Required) => text("required"),
+    }
+}
+
 pub(crate) fn plan_row(
     meta: &RowMeta,
     baseline: &Baseline,
     model: &Model,
+    cache: &mut ProjectionCache,
     root: &Witness,
     plan: &Plan,
 ) -> String {
+    let gains = plan.filter_gains(model, cache, root);
     let first = plan.prefix.map_or(0, |prefix| prefix.levels);
     let root_inner = baseline.levels.first().map(|level| level.inner_log_basis);
     let sources = std::iter::once(root).chain(plan.levels.iter().map(|level| &level.output));
@@ -685,35 +716,68 @@ pub(crate) fn plan_row(
         .map(|(index, level)| catalog_level(baseline, index, level))
         .collect();
     let schedule_levels = (first + plan.levels.len() + 1) as f64;
-    levels.extend((first..).zip(sources.clone().zip(&plan.levels)).map(
-        |(index, (source, level))| {
-            searched_level(model, index, source, level, root_inner, schedule_levels)
-        },
-    ));
-    let mut row_needs: Vec<&str> = sources
-        .clone()
-        .zip(&plan.levels)
-        .flat_map(|(source, level)| {
+    levels.extend(
+        (first..)
+            .zip(sources.clone().zip(&plan.levels).zip(&gains))
+            .map(|(index, ((source, level), &gain))| {
+                searched_level(
+                    model,
+                    index,
+                    source,
+                    level,
+                    root_inner,
+                    schedule_levels,
+                    gain,
+                )
+            }),
+    );
+    let mut row_needs: Vec<&str> = (first..)
+        .zip(sources.clone().zip(&plan.levels))
+        .flat_map(|(index, (source, level))| {
             needs(
-                store(source.cell_bound),
+                source_store(index, source),
                 level.geometry.subring,
                 model.field.claim_ext_degree,
             )
         })
         .collect();
     let terminal_source = sources.clone().last().copied().unwrap_or(*root);
-    if store(terminal_source.cell_bound) == "i32" {
+    let terminal_store = source_store(first + plan.levels.len(), &terminal_source);
+    if terminal_store == "i32" {
         row_needs.push("E10 I32 cells");
+    }
+    let labels: Vec<String> = (first..)
+        .take(plan.levels.len())
+        .map(|index| format!("L{index}"))
+        .chain(std::iter::once("T".to_string()))
+        .collect();
+    let filtered: Vec<(&String, &Family, Option<FilterGain>)> = labels
+        .iter()
+        .zip(plan.families())
+        .zip(&gains)
+        .filter(|((_, family), _)| family.filtered())
+        .map(|((label, family), &gain)| (label, family, gain))
+        .collect();
+    for (_, family, _) in &filtered {
+        match family.draw.map(|draw| draw.family) {
+            Some(PoolFamily::D64) if family.beyond_code => row_needs.push("O-18 packing-64 filter"),
+            Some(_) if family.beyond_code => row_needs.push("E6 evaluation-trace 256/512 filter"),
+            _ => {}
+        }
     }
     row_needs.sort_unstable();
     row_needs.dedup();
-    let min_beta = plan
-        .levels
+    let min_beta = filtered
         .iter()
-        .map(|level| &level.family)
-        .chain(std::iter::once(&plan.terminal.family))
-        .map(|family| completeness(model, schedule_levels, family).0)
-        .fold(f64::INFINITY, f64::min);
+        .map(|(_, family, _)| completeness(model, schedule_levels, family).0)
+        .min_by(f64::total_cmp);
+    let gain_total: i64 = filtered
+        .iter()
+        .filter_map(|(_, _, gain)| match gain {
+            Some(FilterGain::Bytes(bytes)) => Some(*bytes),
+            _ => None,
+        })
+        .sum();
     let terminal = &plan.terminal;
     let field_bytes = model.field.bytes;
     let i16_fit = if model.axes.caps == crate::model::Caps::Typical {
@@ -739,7 +803,29 @@ pub(crate) fn plan_row(
         format!("{:.6e}", model.attempt_slack(schedule_levels)),
     ));
     fields.push(("beta_assumed", "0".into()));
-    fields.push(("min_beta_tolerated", format!("{min_beta:.6e}")));
+    fields.push((
+        "min_beta_tolerated",
+        optional(min_beta.map(|beta| format!("{beta:.6e}"))),
+    ));
+    fields.push((
+        "filtered_draws",
+        format!(
+            "[{}]",
+            filtered
+                .iter()
+                .map(|(label, family, gain)| object(&[
+                    ("draw", text(label)),
+                    (
+                        "family",
+                        text(family.draw.map_or("", |draw| draw.family.label())),
+                    ),
+                    ("filter_gain_bytes", filter_gain(*gain)),
+                ]))
+                .collect::<Vec<_>>()
+                .join(",")
+        ),
+    ));
+    fields.push(("filter_gain_bytes_total", gain_total.to_string()));
     fields.push(("needs", strings(&row_needs)));
     fields.push(("largest_pool", largest_draw(plan, first)));
     fields.push(("projections_total", plan.projections().to_string()));
@@ -761,10 +847,14 @@ pub(crate) fn plan_row(
             ("positions", terminal.positions.to_string()),
             ("challenge", challenge(&terminal.family)),
             (
+                "filter_gain_bytes",
+                filter_gain(gains.last().copied().flatten()),
+            ),
+            (
                 "completeness",
                 completeness(model, schedule_levels, &terminal.family).1,
             ),
-            ("source_store", text(store(terminal_source.cell_bound))),
+            ("source_store", text(terminal_store)),
             (
                 "z",
                 object(&[

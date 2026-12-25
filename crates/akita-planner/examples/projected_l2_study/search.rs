@@ -13,8 +13,8 @@ use std::time::Instant;
 
 use crate::hash::FxHashMap;
 use crate::model::{
-    Axes, Choice, Geometry, KeptPrefix, Level, Model, RootPin, Storage, Terminal, TerminalWire,
-    Witness,
+    Axes, Choice, Family, Geometry, KeptPrefix, Level, Model, RootPin, Storage, Terminal,
+    TerminalWire, Witness,
 };
 use crate::proj::ProjectionCache;
 
@@ -120,6 +120,118 @@ impl Plan {
     pub(crate) fn projections(&self) -> usize {
         self.levels.iter().map(|level| level.projections).sum()
     }
+
+    /// The draws of the schedule in order, the terminal last.
+    pub(crate) fn families(&self) -> impl Iterator<Item = &Family> {
+        self.levels
+            .iter()
+            .map(|level| &level.family)
+            .chain(std::iter::once(&self.terminal.family))
+    }
+
+    /// This schedule's choices rebuilt from `root` under `model` with the filter choice of
+    /// draw `flip` (the terminal at `levels.len()`) inverted; `None` when the rebuilt
+    /// schedule leaves the model.
+    fn flipped(
+        &self,
+        model: &Model,
+        cache: &mut ProjectionCache,
+        root: &Witness,
+        flip: usize,
+    ) -> Option<Self> {
+        let first = model.prefix.map_or(0, |prefix| prefix.levels);
+        let mut source = *root;
+        let mut levels = Vec::with_capacity(self.levels.len());
+        for (position, (index, level)) in (first..).zip(&self.levels).enumerate() {
+            let geometry = Geometry {
+                filtered: level.geometry.filtered != (position == flip),
+                ..level.geometry
+            };
+            let response = model
+                .response_candidates(&source, &geometry)
+                .into_iter()
+                .find(|option| {
+                    option.route == level.response.route
+                        && option.planes == level.response.planes
+                        && option.log_basis == level.response.log_basis
+                })?;
+            let choice = Choice {
+                geometry,
+                response,
+                log_basis_t: level.log_basis_t,
+                log_basis_e: level.log_basis_e,
+                compressed: level.compressed,
+            };
+            let rebuilt = model.level(cache, index, &source, &choice)?;
+            source = rebuilt.output;
+            levels.push(rebuilt);
+        }
+        let terminal = model.terminal(
+            &source,
+            self.terminal.d_a,
+            self.terminal.positions,
+            self.terminal.family.filtered() != (flip == self.levels.len()),
+            model.terminal_wire(),
+        )?;
+        Some(Self {
+            prefix: self.prefix,
+            levels,
+            terminal,
+        })
+    }
+
+    /// The selective filter rule: a draw is filtered only when that strictly lowers the
+    /// proof bytes with every other choice of the schedule fixed. Each filtered draw, in
+    /// order, is offered unfiltered and switched when that costs no more bytes.
+    pub(crate) fn selective(
+        mut self,
+        model: &Model,
+        cache: &mut ProjectionCache,
+        root: &Witness,
+    ) -> Self {
+        for flip in 0..=self.levels.len() {
+            if !self.families().nth(flip).is_some_and(Family::filtered) {
+                continue;
+            }
+            if let Some(plan) = self
+                .flipped(model, cache, root, flip)
+                .filter(|plan| plan.bytes() <= self.bytes())
+            {
+                self = plan;
+            }
+        }
+        self
+    }
+
+    /// What each filtered draw buys, in draw order (the terminal last); `None` for an
+    /// unfiltered draw.
+    pub(crate) fn filter_gains(
+        &self,
+        model: &Model,
+        cache: &mut ProjectionCache,
+        root: &Witness,
+    ) -> Vec<Option<FilterGain>> {
+        (0..=self.levels.len())
+            .map(|flip| {
+                self.families()
+                    .nth(flip)
+                    .filter(|family| family.filtered())?;
+                Some(match self.flipped(model, cache, root, flip) {
+                    Some(plan) => FilterGain::Bytes(plan.bytes() as i64 - self.bytes() as i64),
+                    None => FilterGain::Required,
+                })
+            })
+            .collect()
+    }
+}
+
+/// What a filtered draw buys against the same schedule with that one draw unfiltered.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum FilterGain {
+    /// Bytes saved; positive under the selective rule.
+    Bytes(i64),
+    /// No unfiltered draw admits the schedule's other choices.
+    Required,
 }
 
 struct Node {
@@ -260,11 +372,21 @@ impl Search<'_> {
                 if !(2..=MAX_BLOCKS).contains(&blocks) {
                     continue;
                 }
-                geometries.extend(methods.iter().map(|&subring| Geometry {
-                    d_a,
-                    subring,
-                    positions,
-                }));
+                for &subring in &methods {
+                    let unfiltered = Geometry {
+                        d_a,
+                        subring,
+                        positions,
+                        filtered: false,
+                    };
+                    geometries.push(unfiltered);
+                    if self.model.filter_offered(&unfiltered) {
+                        geometries.push(Geometry {
+                            filtered: true,
+                            ..unfiltered
+                        });
+                    }
+                }
             }
         }
         geometries
@@ -397,14 +519,19 @@ impl Search<'_> {
                 if !(2..=MAX_TERMINAL_BLOCKS).contains(&blocks) {
                     continue;
                 }
-                let Some(terminal) = self.model.terminal(witness, d_a, positions, wire) else {
-                    continue;
-                };
-                if best
-                    .as_ref()
-                    .is_none_or(|best| terminal.bytes() < best.bytes())
-                {
-                    best = Some(terminal);
+                // Unfiltered first, so a filter must strictly lower the bytes to win.
+                for filtered in [false, true] {
+                    let Some(terminal) =
+                        self.model.terminal(witness, d_a, positions, filtered, wire)
+                    else {
+                        continue;
+                    };
+                    if best
+                        .as_ref()
+                        .is_none_or(|best| terminal.bytes() < best.bytes())
+                    {
+                        best = Some(terminal);
+                    }
                 }
             }
         }

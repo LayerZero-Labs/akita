@@ -13,8 +13,8 @@ use crate::StudyError;
 const WIDE_LIMIT_BITS: [u32; 4] = [16, 17, 18, 20];
 
 /// One fold of the schedule to replay, written
-/// `d_a/subring/positions/route/planes/log_basis/log_basis_t/log_basis_e/compressed`, with
-/// `subring` 0 for the evaluation-trace method and `compressed` 0 or 1.
+/// `d_a/subring/positions/route/planes/log_basis/log_basis_t/log_basis_e/compressed/filtered`,
+/// with `subring` 0 for the evaluation-trace method and `compressed` and `filtered` 0 or 1.
 struct LevelSpec {
     geometry: Geometry,
     route: ZRoute,
@@ -28,10 +28,10 @@ struct LevelSpec {
 impl LevelSpec {
     fn parse(spec: &str) -> Result<Self, StudyError> {
         let fields: Vec<&str> = spec.split('/').collect();
-        let [d_a, subring, positions, route, planes, log_basis, log_basis_t, log_basis_e, compressed] =
+        let [d_a, subring, positions, route, planes, log_basis, log_basis_t, log_basis_e, compressed, filtered] =
             fields[..]
         else {
-            return Err(format!("level spec `{spec}` does not have nine fields").into());
+            return Err(format!("level spec `{spec}` does not have ten fields").into());
         };
         let subring: usize = subring.parse()?;
         Ok(Self {
@@ -39,6 +39,7 @@ impl LevelSpec {
                 d_a: d_a.parse()?,
                 subring: (subring != 0).then_some(subring),
                 positions: positions.parse()?,
+                filtered: filtered == "1",
             },
             route: match route {
                 "a" => ZRoute::Direct,

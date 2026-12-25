@@ -48,6 +48,20 @@ pub(crate) struct Draw {
     pub(crate) code_log2_run_out: f64,
 }
 
+impl Draw {
+    /// Expected candidates the draw reads, `W / rate`, at most: the stream stops at the
+    /// `W`-th accepted candidate.
+    pub(crate) fn expected_candidates(&self) -> f64 {
+        self.count as f64 / self.family.certified_rate()
+    }
+
+    /// Expected operator-norm evaluations, `W / p0`, at most: only in-range candidates
+    /// reach the predicate.
+    pub(crate) fn expected_operator_norm_checks(&self) -> f64 {
+        self.count as f64 / self.family.certified_p0()
+    }
+}
+
 /// `224 >= 2 * 161 * ln 2`, the code's Chernoff constant.
 const POOL_CHERNOFF_SCALE: u128 = 224;
 /// The code's pool failure target at the sizing rate, in bits.
@@ -72,6 +86,17 @@ impl PoolFamily {
             Self::D128 => "D128",
             Self::D256 => "D256",
             Self::D512 => "D512",
+        }
+    }
+
+    /// Certified lower bound `p0` on the operator-norm predicate's rate over the in-range
+    /// shell, the certificate's `claimed.p0` rounded down to an `f64`.
+    fn certified_p0(self) -> f64 {
+        match self {
+            Self::D64 => 0.234_910_654_315_486_72,
+            Self::D128 => 0.480_273_907_309_067_16,
+            Self::D256 => 0.250_515_082_539_902_46,
+            Self::D512 => 0.595_893_689_810_471_7,
         }
     }
 

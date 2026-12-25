@@ -152,14 +152,11 @@ impl CellCap {
 /// Which operator-norm filters the fold challenges carry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum OpNorm {
-    /// As dev's code draws: evaluation-trace draws filtered at 64 and 128, packed draws
-    /// filtered at 128, 256 and 512, packing at 64 and evaluation-trace draws at 256 and
-    /// 512 unfiltered (`family`).
+    /// The filters dev's code has: evaluation-trace draws at 64 and 128, packed draws at
+    /// 128, 256 and 512 (`filter_family`).
     AsDrawnToday,
-    /// Filtered draws on every level, packed ones included (the operator norm of an
-    /// embedded subring challenge equals its own): the certified filters at 64 and 128 and
-    /// the threshold-11 filters at 256 and 512 of #544. A draw over its pool's run-out
-    /// budget (D26) draws unfiltered at `Gamma = kappa_1`.
+    /// Dev's filters plus packing at 64 on (31, 11) (O-18) and evaluation-trace draws at
+    /// 256 and 512 (E6): a filter wherever a certificate covers the draw.
     Planned,
 }
 
@@ -167,11 +164,11 @@ impl OpNorm {
     pub(crate) fn label(self) -> &'static str {
         match self {
             Self::AsDrawnToday => {
-                "today(filtered: ET 64/128, packed 128/256/512; unfiltered: packed 64, ET 256/512)"
+                "today(filters offered: ET 64/128, packed 128/256/512; selective)"
             }
             Self::Planned => {
-                "planned(today + packed 64 on (31,11) (O-18) + ET 256/512 (E6); \
-                 unfiltered where D26 fails)"
+                "planned(filters offered: today + packed 64 on (31,11) (O-18) + ET 256/512 (E6); \
+                 selective)"
             }
         }
     }
@@ -269,27 +266,33 @@ pub(crate) struct Family {
     pub(crate) acceptance: f64,
     /// The level's filtered draw; `None` for an unfiltered family.
     pub(crate) draw: Option<Draw>,
-    /// Unfiltered because the filtered draw would run out past the attempt's slack (D26).
-    pub(crate) unfiltered_by_d26: bool,
 }
 
-/// Challenge family of a draw in `ring`; `packed` for a coefficient-packing subring draw.
+impl Family {
+    pub(crate) fn filtered(&self) -> bool {
+        self.draw.is_some()
+    }
+}
+
+/// The filtered family a draw in `ring` may choose, `None` where `opnorm` offers no filter;
+/// `packed` for a coefficient-packing subring draw.
 ///
-/// Today's code (dev's `GroupOpenPhaseParams::fold_challenge_family`) filters an
-/// evaluation-trace draw at 64 and 128, and a packed draw wherever a certificate covers the
-/// subring's production shell: 128, and 256 and 512 under `projected-l2`. Packing at 64
-/// keeps the unfiltered (31, 10) shell, which no certificate covers. The plan adds the
-/// (31, 11) filter for packing at 64 (O-18) and the 256 and 512 filters for
-/// evaluation-trace draws (E6).
-pub(crate) fn family(ring: usize, opnorm: OpNorm, packed: bool) -> Option<Family> {
+/// Dev's code (`GroupOpenPhaseParams::fold_challenge_family`) has filters for
+/// evaluation-trace draws at 64 and 128, and for packed draws wherever a certificate covers
+/// the subring's production shell: 128, and 256 and 512 under `projected-l2`. Packing at 64
+/// keeps the (31, 10) shell, which no certificate covers. The plan adds the (31, 11) filter
+/// for packing at 64 (O-18) and the 256 and 512 filters for evaluation-trace draws (E6).
+///
+/// A filter is a choice, not a default: the search takes it only where it lowers the
+/// proof bytes (`Plan::selective`), as dev's selective-L2 policy filters an
+/// evaluation-trace level only on the L2 A route.
+pub(crate) fn filter_family(ring: usize, opnorm: OpNorm, packed: bool) -> Option<Family> {
     let planned = opnorm == OpNorm::Planned;
-    let unfiltered = unfiltered_family(ring)?;
     if let Some(config) = selective_l2_challenge_config(ring) {
-        let off_production_shell =
-            SparseChallengeConfig::production_for_ring_dim(ring) != Some(config);
-        let beyond_code = packed && off_production_shell;
+        let beyond_code =
+            packed && SparseChallengeConfig::production_for_ring_dim(ring) != Some(config);
         if beyond_code && !planned {
-            return Some(unfiltered);
+            return None;
         }
         let rejection = selective_l2_operator_norm_rejection(ring, &config)?;
         return Some(Family {
@@ -299,15 +302,14 @@ pub(crate) fn family(ring: usize, opnorm: OpNorm, packed: bool) -> Option<Family
             beyond_code,
             acceptance: code_filter_acceptance(ring),
             draw: None,
-            unfiltered_by_d26: false,
         });
     }
-    let filter = research_filter(ring).filter(|_| packed || planned);
+    let (gamma, acceptance) = research_filter(ring).filter(|_| packed || planned)?;
     Some(Family {
-        gamma: filter.map_or(unfiltered.kappa1, |(gamma, _)| gamma),
-        beyond_code: filter.is_some() && !packed,
-        acceptance: filter.map_or(1.0, |(_, acceptance)| acceptance),
-        ..unfiltered
+        gamma,
+        beyond_code: !packed,
+        acceptance,
+        ..unfiltered_family(ring)?
     })
 }
 
@@ -322,7 +324,6 @@ fn unfiltered_family(ring: usize) -> Option<Family> {
         beyond_code: false,
         acceptance: 1.0,
         draw: None,
-        unfiltered_by_d26: false,
     })
 }
 
@@ -642,6 +643,15 @@ pub(crate) struct Geometry {
     /// Challenge subring of coefficient packing, `None` for the evaluation-trace method.
     pub(crate) subring: Option<usize>,
     pub(crate) positions: usize,
+    /// The draw takes the filter `filter_family` offers; unfiltered at `Gamma = kappa_1`
+    /// otherwise.
+    pub(crate) filtered: bool,
+}
+
+impl Geometry {
+    pub(crate) fn ring(&self) -> usize {
+        self.subring.unwrap_or(self.d_a)
+    }
 }
 
 /// One way to store the fold response.
@@ -839,27 +849,31 @@ fn sum_bytes(cap: f64) -> usize {
 }
 
 impl Model {
-    /// The family of a level drawing `draws` challenges in one stream. A filtered draw
-    /// whose run-out probability exceeds the attempt's slack is inadmissible (D26); the
-    /// level then draws unfiltered.
+    /// The family of a level drawing `draws` challenges in one stream, as `geometry`
+    /// chooses. A filtered draw whose run-out probability exceeds the attempt's slack is
+    /// inadmissible (D26).
     fn family(&self, geometry: &Geometry, draws: usize) -> Option<Family> {
-        let ring = geometry.subring.unwrap_or(geometry.d_a);
-        let family = family(ring, self.axes.opnorm, geometry.subring.is_some())?;
-        if family.acceptance >= 1.0 {
-            return Some(family);
+        let ring = geometry.ring();
+        if !geometry.filtered {
+            return unfiltered_family(ring);
         }
+        let family = filter_family(ring, self.axes.opnorm, geometry.subring.is_some())?;
         let slack = self.attempt_slack(MAX_GRINDS);
         let draw = PoolFamily::of(ring)?.draw(draws, self.axes.pools, slack);
-        if draw.run_out <= slack {
-            return Some(Family {
-                draw: Some(draw),
-                ..family
-            });
-        }
-        Some(Family {
-            unfiltered_by_d26: true,
-            ..unfiltered_family(ring)?
+        (draw.run_out <= slack).then_some(Family {
+            draw: Some(draw),
+            ..family
         })
+    }
+
+    /// Whether `geometry`'s draw may choose a filter.
+    pub(crate) fn filter_offered(&self, geometry: &Geometry) -> bool {
+        filter_family(
+            geometry.ring(),
+            self.axes.opnorm,
+            geometry.subring.is_some(),
+        )
+        .is_some()
     }
 
     /// `log2` collision norm squared at which an instance is priced: its power-of-two
@@ -1387,6 +1401,7 @@ impl Model {
         source: &Witness,
         d_a: usize,
         positions: usize,
+        filtered: bool,
         wire: TerminalWire,
     ) -> Option<Terminal> {
         let field = &self.field;
@@ -1394,6 +1409,7 @@ impl Model {
             d_a,
             subring: None,
             positions,
+            filtered,
         };
         let blocks = Self::blocks(source, &geometry);
         let family = self.family(&geometry, blocks)?;
