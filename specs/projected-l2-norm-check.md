@@ -139,9 +139,11 @@ precommitted or setup-prefix group stay on the digit-range proof.
   boundaries.
 - **Verifier contract:** decoders of the new fields under the existing fuzz and
   proptest harnesses.
-- **Storage (E5):** a witness whose exact extrema exceed `i16` is stored as
-  `I32`, folds with `i64` accumulators and gives the same proof bytes as the
-  field path; a transferred `I16` or `I32` witness re-imports byte-identically.
+- **Storage (E5):** the `I16` first bind against field folding of the lifted
+  cells (random `i16` cells including `−2^15` and `2^15 − 1`, odd lengths);
+  the promoting writer with a wide value at a block boundary, and `Packed` when
+  no value is wide; a transferred `I16` witness re-imports byte-identically,
+  and each rejection of its decoder.
 - **Terminal encoding (E8):** an `I32` terminal proves and verifies; decoding
   rejects a value above `X_term`, a quotient above its bound and a payload
   above `P(k*)`; `k*` equals a brute-force minimum of `P` over `k < 64`;
@@ -197,8 +199,9 @@ domains).
 - Parts: disjoint `P_1, …, P_{n_P}` with `∪ P_j = I_Z ∪ I_E ∪ I_T` (normally
   `n_P = 1`, at most 2^8); `w_j := χ_{P_j} ⊙ W̄ ∈ Z^{2^ν}`.
 - Plan `j`: `ProjectionPlan::select_for_modulus(q, ν, H_j, X_j, a_j)`, with
-  `H_j` the honest cap on `‖w_j‖²`, `X_j ≤ 2^31 − 1` the proved bound on a
-  cell of `P_j`, `a_j` the honest abort bits. It fixes the output groups, `C_j`
+  `H_j` the honest cap on `‖w_j‖²`, `X_j ≤ 2^31` the deterministic bound on
+  an honest cell of `P_j` (D6 bounds it further for storage), `a_j` the honest
+  abort bits. It fixes the output groups, `C_j`
   (`c_z_cap`), `m_j = ⌊√C_j⌋` (`m_cap`), `Q_j` (`q_z_upper`) and the `m = 160`
   outputs of the two primary topologies.
 - Square sets `Σ`: index sets whose exact squared norm is proved, each inside
@@ -545,35 +548,51 @@ width that holds the values it actually has. An exact check, once per witness
 or per kernel call and never per coefficient inside a hot loop, selects narrow
 storage when the values fit and a wide path otherwise; both compute the same
 integers. Storage is invisible to the verifier, so soundness does not change.
-The wide path always succeeds, so no completeness term comes from storage, and
-the planner never chooses planes, radices or block counts to fit a width.
+The wide path holds every value the deterministic bounds allow, so no
+completeness term comes from storage, and the planner never chooses planes,
+radices or block counts to fit a narrow width.
 
 - **Fold accumulators** (on `dev`: #546, #551). `FoldAccumulatorRanges::certify`
   evaluates `sis::fold_witness_beta_inf` per block range at the call's actual
   challenge norms and source bound. A range within `i32::MAX` runs whole; any
   other is cut into the fewest parts that each fit, and `FoldResponse::sum`
-  adds in `i32` and continues in `i64` from the first overflow.
-- **Witness cells** (E5). The store behind `RecursiveWitnessFlat::packed_digits()`
-  becomes `Packed` (at most 8 bits), `I16` or `I32`, chosen once per witness
-  from the writer's exact extrema. An `I32` witness, and any kernel call whose
-  single-block envelope exceeds `i32`, folds with `i64` accumulators. Every
-  consumer (commit, fold, opening, tensor packing, the Stage-2 compact
-  prefix, transfer) reads through that accessor; a consumer without a kernel
-  for a width converts to field elements, which is exact. Transfer appends
-  `SuccessorEncoding::SignedI16` and `SignedI32` (little endian, exact
-  length); decoding rejects a wrong length or a value outside
-  `±witness_coeff_abs()`. Import picks the store by the same rule, so a
-  re-imported witness is byte-identical.
-  `CommittedGroupParams::witness_coeff_abs()` reports the proved bound and sizes
-  the import check, never the store.
-- **Static admission** (D6) holds the only width rules left: every proved
-  cell bound fits the widest store (`X_j ≤ 2^31 − 1`); one block's worst case
-  at those bounds fits `i64`; and the accepted response bound,
-  `min(β_∞, ⌊√Z_acc⌋)` on a projected-L2 level, fits the `i32` response carrier
-  (`validate_fold_response_capacity`, with `β_∞` from `fold_witness_beta_inf`).
+  adds in `i32` and continues in `i64` from the first overflow. A single block
+  is never cut; with `I16` cells its worst case `X·κ₁` is far inside `i32`.
+- **Witness cells** (S7, E5). The recursive witness is held as
+  `WitnessCoeffs`, read through `RecursiveWitnessFlat::coeffs()`: `Packed`
+  (signed digits up to 8 bits) or `I16`. One writer,
+  `CpuRecursiveWitnessBuilder`, owns the choice. A witness whose
+  deterministic bound `witness_coeff_abs()` lies in the packed range uses
+  today's packed writer, byte for byte. A wider bound, admitted only on
+  projected-L2 levels, uses a promoting writer: it writes packed digits until
+  the first value outside the packed range, then widens the prefix to `i16` and
+  continues; it returns `Packed` if it never widened. Every consumer
+  dispatches once per kernel call over the store. Commit, fold, opening and
+  evaluation, `build_w_evals_compact` and the Stage-2 first bind have `I16`
+  kernels; the first bind folds each pair directly with the compact-fold lookup
+  table's own entry formula, and the fold's digit bound comes from the exact
+  extrema and feeds `FoldAccumulatorRanges::certify`. The Stage-1 digit-range
+  prover, the compact quotient prefix, coefficient packing, the binary root
+  and tensor packing (until E6 adds it for Fp64 producers) have no `I16` kernel
+  and return a typed unsupported error; D6 keeps an `I16` store away from
+  them. Transfer appends
+  `SuccessorEncoding::SignedI16` (little endian, two bytes per coefficient);
+  decoding rejects a wrong length, a value outside `±witness_coeff_abs()`, and
+  a packet whose values all fit the packed range (non-canonical).
+- **Wider cells** (E10). An `I32` store with `i64` fold accumulators admits
+  deterministic cell bounds up to `2^31 − 1`. No studied schedule needs it: the
+  largest deterministic response-cell bound in the study's rows is 31,133. It
+  lands with the first planned schedule above `2^15 − 1`.
+- **Static admission** (D6) holds the only width rules left: every
+  deterministic cell bound fits the widest store (`X_j ≤ 2^15 − 1`, or
+  `2^31 − 1` after E10 with one block's worst case inside `i64`); a witness
+  whose bound leaves the packed range is consumed only by engines with a kernel
+  for its store; and the accepted response bound `min(β_∞, ⌊√Z_acc⌋)` fits the
+  `i32` response carrier (`validate_fold_response_capacity`, with `β_∞` from
+  `fold_witness_beta_inf`).
 
 The planner may prefer schedules whose honest cells (8σ of the level's own
-cap) fit `I16`; that is a cost term, never an admissibility check.
+cap) fit a narrower store; that is a cost term, never an admissibility check.
 
 ### Parameters and planner
 
@@ -594,8 +613,8 @@ cap) fit `I16`; that is a cost term, never an admissibility check.
   `Σ_k cap_k`). When `select_for_modulus` fails or returns a fallback topology,
   the planner splits `P` into more parts (each adds one image, one transpose
   evaluation and `m` challenges) or lowers radices, and prices both.
-- **P4 Route choice per level.** (a) when `δ = 1` fits storage and the
-  accumulator; otherwise (b) (no extra rounds, enforced cap larger by
+- **P4 Route choice per level.** (a) when `δ = 1` keeps the lift budget and
+  D6; otherwise (b) (no extra rounds, enforced cap larger by
   `(1 + 1/s_top)²` at `δ = 2`, `(1 + 0.577/s_top)²` with a shift) or (c)
   (exact; `⌈log₂ N⌉` degree-2 rounds and `δ(δ+1)/2` integers per block).
   Objective: proof bytes, prover time and verifier time, the last including
@@ -624,7 +643,7 @@ cap) fit `I16`; that is a cost term, never an admissibility check.
 | `RelationSumcheckTerms`, `NormCheckTerms::{RangeImage, ProjectedL2 { squares, projection }}`, `weights_at` | `akita-types` | closed term list; the verifier's evaluators |
 | plan, sampler, image codec, `eval_transpose_at_point`, `PreparedTranspose` | `akita-projection` | image acceptance and transpose |
 | `project_segments` | `akita-prover` backend | images and exact square sums of the prepared witness; defaults to a typed unsupported error |
-| store behind `RecursiveWitnessFlat::packed_digits()`: `Packed`, `I16`, `I32` | `akita-cpu-backend` | one width per witness from exact extrema; monomorphized kernels; `i64` fold path (E5) |
+| `WitnessCoeffs::{Packed, I16}`, `CoeffSlab`, `CoeffKernel`, `RecursiveWitnessFlat::coeffs()` | `akita-cpu-backend` | one store per witness from exact values (one writer); one dispatch per kernel call; `I32` with an `i64` fold path in E10 |
 | `FoldAccumulatorRanges`, `FoldResponse::{Narrow, Wide}` | `akita-cpu-backend` | per-range certified `i32` accumulation, exact `i64` sums (#551) |
 
 **Admissibility checks.** `FoldProofShape::derive` rejects a projected-L2 level,
@@ -635,9 +654,10 @@ with a typed error in release builds, unless:
 - D3 every square set lies in one part;
 - D4 under route (c), all of `I_Z` lies in one part;
 - D5 `10 ≤ ν ≤ 26`, `X_j ≤ 2^31`, `n_P ≤ 2^8`;
-- D6 the static storage checks of D-W hold: `X_j ≤ 2^31 − 1`, one block's
-  worst case at the proved cell bounds fits `i64` (`i32` until E5 adds the
-  `i64` fold path), and `min(β_∞, ⌊√Z_acc⌋) ≤ 2^31 − 1`;
+- D6 the static storage checks of D-W hold: `X_j ≤ 2^15 − 1` (`2^31 − 1`
+  after E10, with one block's worst case inside `i64`); no witness whose
+  bound leaves the packed range reaches an engine without a kernel for its
+  store; and `min(β_∞, ⌊√Z_acc⌋) ≤ 2^31 − 1`;
 - D7 the plane-indicator layout of the Stage-2 section holds;
 - D8 there is no shift under route (a);
 - D9 the route is not `Exact(PhysicalL2NormProofShape::Direct)`;
@@ -701,17 +721,19 @@ reuse `log_basis_open`). Plans crossing the backend trait are plain data. A
 projected-L2 level opens no Stage-1 session; the binary root's shared Stage-1
 and Stage-2 transports are not modified, and route (c)'s standalone engine is a
 sibling. Stage-2 compact kernels are exact up to `|w| ≤ 2^30` and bypass
-their pair-fold lookup table for wide coefficients; a witness with larger cells
-takes the field path (D-W). The L2 audit, which
+their pair-fold lookup table for wide coefficients; E10 keeps cells above
+`2^30` off them. The L2 audit, which
 today rebuilds A only for fold level ≥ 3, one claim, one chunk and basis ≥ 8,
 prices through `collision_bound`. New code lives in new modules behind
 `projected-l2`.
 
 Guardrails per pull request: bytes exact (golden digests, artifact drift);
 kernel benchmarks within ±2% (`scripts/bench_ab.py`); end-to-end phases within
-±3% (`run-benchmarks` label); verifier benchmarks within ±2%. E5 also reports
-`cargo llvm-lines -p akita-cpu-backend` (budget +3%), release `.text` (+2%)
-and build time (+5%).
+±3% (`run-benchmarks` label); verifier benchmarks within ±2%. E5 adds the
+criterion group `relation_range_image/first_bind_i16`, keeps
+`range_sumcheck_rounds`, `digit_range`, `decompose_fold` and `ntt_matvec`
+within ±2%, and reports `cargo llvm-lines -p akita-cpu-backend` (budget +3%),
+release `.text` (+2%) and build time (+5%).
 
 ### Alternatives Considered
 
@@ -810,6 +832,7 @@ for now and are not proposed to `main`, an exception to `docs/branches.md`
 | S4 | `RelationSumcheckTerms` | after S3 |
 | S5 | `SisKey`, `CommitMatrix<R>`, `collision_bound`, `SegmentBound`; `z_linf_cap` becomes a bound | `quang/pl2-euclidean-outer-keys`, #541 (L2 arms first used in E1) |
 | S6 | Operator-norm certificate table, `collision_operator_bound` | `quang/pl2-operator-norm-seam`; certificates on `quang/pl2-operator-norm-certs` |
+| S7 | `WitnessCoeffs` with its one `Packed` variant, `CoeffSlab`, `CoeffKernel`; `packed_digits()` becomes `coeffs()`; Stage-2 round-0 kernels generic over `CoeffSlab` | on `main`, opened together with E5 (it has no other caller) |
 
 Extension pull requests, base `dev`, feature `projected-l2`:
 
@@ -818,19 +841,31 @@ Extension pull requests, base `dev`, feature `projected-l2`:
 | E1 | Shape and wire: `NormCheck::ProjectedL2`, appended stored forms (omitted when absent), appended site and protocol identifiers, proof fields, image-only codec, checks D1–D18; engines return a typed unsupported error | round trip; existing artifacts and digests identical with the feature on; one rejection per check | S3, S5 |
 | E2 | Verifier: V1–V7, term evaluators, L2 collision for B and D | rejection tests | E1, S4 |
 | E3 | CPU kernels: `project_segments`, square sums, interval weights, streamed `Πᵀλ` | tables against verifier evaluators; new criterion group | E1, S4 |
-| E4 | Prover orchestration (fold attempts with image acceptance, C2), planner opt-in with the class checks D20–D22 and the C3 bound, first-slice end-to-end test, golden row | end-to-end; proof size equals the shape; one rejection per class check | E2, E3 |
-| E5 | Witness store `Packed`, `I16`, `I32` by exact extrema; `i64` fold path; `SuccessorEncoding::SignedI16`, `SignedI32`; D6's single-block bound widened to `i64` (D-W) | direct first bind against field folding at each width; transfer round trip; code-size numbers | S2, #551 |
+| E4 | Prover orchestration (fold attempts with image acceptance, C2), planner opt-in with the class checks D20–D22 and the C3 bound, first-slice end-to-end rows, golden rows | end-to-end; proof size equals the shape; one rejection per class check | E2, E3, E5 |
+| E5 | `I16` cells (D-W): `WitnessCoeffs::I16`, the promoting writer, `I16` kernels and the direct first bind, `SuccessorEncoding::SignedI16`; lands in E4's train, because the first slice is its first producer | Storage tests; code-size numbers | S7, #551, E1 |
 | E6 | Planner search: radices, route choice, splitting, L2 keys for B and D, certified filters at 256 and 512; new schedule artifacts (rule 6), outside `artifacts/schedules-dev/` (O-11) | artifact drift; audit | E4, E5, S6 |
 | E7 | Packing levels: `validate_level_opening_execution` and `GroupOpenPhaseParams::fold_challenge_family` accept an L2 A route on projected-L2 levels only; D19 and V6's multi-chunk check; packed folds in the planner | end-to-end at a packed fold 1 (one chunk) and a two-chunk packed fold; rejection of an L2 A route at a packing fold that is not projected-L2 | E4 |
+| E10 | `I32` cells with an `i64` fold path, `SuccessorEncoding::SignedI32`; D6's bound raised to `2^31 − 1` | Storage tests at `I32` | E5; needed only by a schedule whose deterministic cell bound exceeds `2^15 − 1` |
 | E8 | Terminal encoding: `TerminalResponseShape` gains `coeff_width` and `X_term` (D23) and the searched Rice width (D24), appended and omitted when absent; width-generic decoder; exact `i32` terminal mat-vec; prover terminal acceptance at the scheduled width; the planner calls the shape's derivation (E6) | Terminal encoding tests; existing terminal bytes identical | E1 |
 
-**First slice (E1–E4).** Clear; `fp128::Field`; one recursive fold of an
+**First slice (E1–E5).** Clear; `fp128::Field`; one recursive fold of an
 `fp128_dense` row at fold index 3 or 4 (ring dimension 64, one claim, one
-chunk, one group, raw payload, `ReducedEvaluation`, no integer quotient rows);
-`δ = 2`, because the response RMS (about 183) does not fit one 8-bit digit;
-route (b), so no response-norm sumcheck; A keeps
+chunk, one group, raw payload, `ReducedEvaluation`, no integer quotient rows),
+re-planned under E4's planner policy; `δ = 1`, route (a): one square set on
+`I_Z`, no planes, no shift and no response-norm sumcheck. Response cells are
+about 8σ ≈ 1.5k (about 11 bits), so the first slice is E5's first producer:
+its next witness is stored `I16`, with deterministic bound
+`min(β_∞, ⌊√Z_acc⌋) ≤ 2^15 − 1`, and is folded next by the terminal or by
+another projected-L2 level, never by a Stage-1 digit-range prover (D6). The
+study's planner makes the same
+choice on this profile: every fp128 row with lever 1 folds its first
+raw-payload level (ring dimension 64 or 128) at `δ = 1`, with deterministic
+cell bounds from 12,567 to 31,133, and nearly every compressed level at
+`δ ≥ 2` (route (b)).
+E4's second end-to-end row runs route (b) at `δ = 2` on the same level, with
+`Packed` cells; it is the first row if E5 slips. A keeps
 `InnerCommitSecurityRoute::L2` and its challenge family. Beyond the first
-slice the planner chooses routes (P4) and storage follows D-W.
+slice the planner chooses routes (P4).
 
 ## Open Items
 
