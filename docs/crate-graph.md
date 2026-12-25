@@ -16,7 +16,7 @@ orchestration lives in `akita-pcs`.
 | `akita-error` | Shared protocol error and reusable checked integer formulas |
 | `jolt-field` (external) | Shared field traits, prime and extension fields, packed and unreduced kernels, parallel helpers |
 | `akita-serialization` | Serialization, validation, compression traits |
-| `akita-projection` | Validates projection plans and reproduces blocks of public coefficients from a seed |
+| `akita-projection` | Validates projection plans, reproduces blocks of public coefficients from a seed, and evaluates forward projections and their transposes |
 | `akita-algebra` | Modules, NTTs, cyclotomic rings, polynomials |
 | `akita-transcript` | Fiat-Shamir transcript and descriptor preamble |
 | `akita-challenges` | Ordinary and binary challenge sampling with exact family counts |
@@ -68,6 +68,8 @@ graph TD
   Algebra --> Field
   Algebra --> Ser
   Projection --> Error
+  Projection --> Algebra
+  Projection --> Field
   Transcript --> Error
   Transcript --> Field
   Challenges --> Error
