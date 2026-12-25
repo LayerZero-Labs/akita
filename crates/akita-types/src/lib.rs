@@ -80,6 +80,7 @@ pub use proof::{
 };
 pub use proof::{
     batch_l2_virtual_evaluations, reconstruct_l2_sq_from_gram, DigitRangeEqualityPoint,
+    NormCheckTerms, RelationSumcheckWeights, ResponseNormTerm,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use proof::{
