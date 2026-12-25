@@ -266,10 +266,10 @@ work once per fold-response attempt; the verifier checks it once. No design
 that draws a fold from one message can price lower: an attacker can always do
 what the honest prover does.
 
-The operator-norm families are priced at $K_j=128$, the size their
-certificates prove. The 12-bit fold-response nonce lets the prover try more
-prefixes; every such trial pays the fold proof of work again and is counted
-among the prover's queries.
+The operator-norm families are priced at the size their certificates prove:
+$K_j=128$ for the selective-L2 filters at D64 and D128. The 12-bit
+fold-response nonce lets the prover try more prefixes; every such trial pays
+the fold proof of work again and is counted among the prover's queries.
 
 ### From the fold bound to a security claim
 
