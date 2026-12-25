@@ -31,6 +31,7 @@ fn bench_terminal_decode(c: &mut Criterion) {
         z_linf_cap: Some(CAP),
         z_rice_low_bits: rice_low_bits,
         z_payload_bytes: encoded.len(),
+        coeff_width: akita_params::TerminalCoeffWidth::I16,
     };
 
     let mut group = c.benchmark_group("golomb_rice");
@@ -53,7 +54,7 @@ fn bench_terminal_decode(c: &mut Criterion) {
     group.bench_function("decode_terminal_fused_16384", |b| {
         b.iter(|| {
             black_box(
-                decode_terminal_z_golomb_payload(black_box(&encoded), &layout)
+                decode_terminal_z_golomb_payload::<i16>(black_box(&encoded), &layout)
                     .expect("canonical terminal payload"),
             );
         });

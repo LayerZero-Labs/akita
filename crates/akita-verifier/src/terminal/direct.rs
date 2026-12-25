@@ -4,7 +4,7 @@ use akita_algebra::row_batch::ROW_BATCH;
 use akita_algebra::CyclotomicRing;
 use akita_challenges::{Challenges, SparseChallenge};
 use akita_error::AkitaError;
-use akita_params::{dispatch_for_field, TerminalFoldParams};
+use akita_params::{dispatch_for_field, TerminalCell, TerminalCoeffWidth, TerminalFoldParams};
 use akita_transcript::{field_digest, FIELD_DIGEST_BYTES};
 use akita_types::{
     decode_terminal_z_golomb_payload, recover_ring_subfield_inner_product, FpExtEncoding,
@@ -14,6 +14,7 @@ use jolt_field::solinas::parallel::*;
 use jolt_field::{CanonicalEncoding, ExtField, Field, Ring};
 use std::iter::repeat_n;
 
+use super::cells::TerminalNttCell;
 use crate::prepared_cache::TerminalNttCache;
 
 /// `Σ_b challenges[b] · values[b]` in `Z_q[X]/(X^D + 1)`, one signed sum of
@@ -176,22 +177,22 @@ where
 }
 
 #[inline]
-fn centered_ring<F, const D: usize>(coeffs: &[i16; D]) -> CyclotomicRing<F, D>
+fn centered_ring<F, C: TerminalCell, const D: usize>(coeffs: &[C; D]) -> CyclotomicRing<F, D>
 where
     F: Field + Ring,
 {
     CyclotomicRing::from_coefficients(std::array::from_fn(|index| {
-        F::from_i64(i64::from(coeffs[index]))
+        F::from_i64(coeffs[index].into())
     }))
 }
 
 /// `Σ_{p,d} w_p·g_d·z[p·digits + d]` for base-field position weights `w` and
 /// gadget scalars `g`: the consistency fold of the decoded `z`, computed per
 /// ring coefficient as dot products over [`ROW_BATCH`]-term batches.
-fn base_reduced_z<F, const D: usize>(
+fn base_reduced_z<F, C: TerminalCell, const D: usize>(
     position_weights: &[F],
     gadget: &[F],
-    z: &[[i16; D]],
+    z: &[[C; D]],
     num_positions: usize,
 ) -> Result<CyclotomicRing<F, D>, AkitaError>
 where
@@ -218,7 +219,7 @@ where
         let column = &mut column[..z_batch.len()];
         for (coefficient, sum) in sum.iter_mut().enumerate() {
             for (slot, ring) in column.iter_mut().zip(z_batch) {
-                *slot = F::from_i64(i64::from(ring[coefficient]));
+                *slot = F::from_i64(ring[coefficient].into());
             }
             *sum += F::dot_product(weights, column);
         }
@@ -235,10 +236,10 @@ struct ARowSides<F: Field, const D: usize> {
 }
 
 #[tracing::instrument(skip_all, name = "terminal_direct_a_rows")]
-fn a_row_sides<F, const D: usize>(
+fn a_row_sides<F, C: TerminalNttCell, const D: usize>(
     terminal_ntt: &TerminalNttCache,
     t: &[CyclotomicRing<F, D>],
-    z: &[[i16; D]],
+    z: &[[C; D]],
     challenges: &[SparseChallenge],
     n_a: usize,
     n_a_cols: usize,
@@ -312,159 +313,180 @@ where
     {
         return Err(AkitaError::InvalidProof);
     }
+    if params.validate_terminal_coeff_width().is_err() {
+        return Err(AkitaError::InvalidProof);
+    }
+    let coeff_width = group_layout.coeff_width;
     dispatch_for_field!(
         akita_params::ProtocolDispatchSlot::Role(akita_params::RingRole::Inner),
         F,
         params.d_a(),
-        |D_A| {
-            let e_rings = witness.e_fields.as_ring_slice::<D_A>()?;
-            let t_rings = witness.t_fields.as_ring_slice::<D_A>()?;
-            let e = e_rings;
-            let t = t_rings;
-            let z_values = {
-                let _span = tracing::info_span!(
-                    "terminal_direct_decode",
-                    e_field_elems = group_layout.e_field_elems,
-                    t_field_elems = group_layout.t_field_elems,
-                    z_coords = group_layout.z_coords
-                )
-                .entered();
-                decode_terminal_z_golomb_payload(
-                    witness.z_payloads.first().ok_or(AkitaError::InvalidProof)?,
-                    group_layout,
-                )?
-            };
-            if params.response_l2_sq_cap().is_some_and(|cap| {
-                akita_params::sis::checked_centered_l2_sq(&z_values).is_none_or(|norm| norm > cap)
-            }) {
-                return Err(AkitaError::InvalidProof);
-            }
-            let z_centered = {
-                let _span = tracing::info_span!(
-                    "terminal_direct_decode_z_rings",
-                    z_coords = z_values.len()
-                )
-                .entered();
-                if !z_values.len().is_multiple_of(D_A) {
-                    return Err(AkitaError::InvalidProof);
-                }
-                let (rings, remainder) = z_values.as_chunks::<D_A>();
-                if !remainder.is_empty() {
-                    return Err(AkitaError::InvalidProof);
-                }
-                rings
-            };
-            {
-                let _span = tracing::info_span!(
-                    "terminal_direct_challenges",
-                    num_blocks = params.blocks.live_blocks
-                )
-                .entered();
-                if challenges.as_slice().len() != params.blocks.live_blocks {
-                    return Err(AkitaError::InvalidProof);
-                }
-                for challenge in challenges.as_slice() {
-                    challenge.validate::<D_A>()?;
-                }
-            }
-            let (last_challenge, sent_challenges) = challenges
-                .as_slice()
-                .split_last()
-                .ok_or(AkitaError::InvalidProof)?;
-            let last_block = LastBlockRecovery::<F, D_A>::new(last_challenge)?;
-            let expected_t_len = sent_challenges
-                .len()
-                .checked_mul(params.inner.matrix.output_rank())
-                .ok_or(AkitaError::InvalidProof)?;
-            if e.len() != sent_challenges.len() || t.len() != expected_t_len {
-                return Err(AkitaError::InvalidProof);
-            }
-            let n_a = params.inner.matrix.output_rank();
-            let n_a_cols = params.inner.matrix.input_width();
-            let num_positions = params.blocks.positions_per_block;
-            let num_digits_inner = params.inner.digits.num_digits;
-            let log_basis_inner = params.inner.digits.log_basis;
-            multiplier.ensure_ring_dim::<D_A>()?;
-            let (consistency, a_rows) = cfg_join!(
-                || {
-                    let _span = tracing::info_span!(
-                        "terminal_direct_consistency",
-                        num_blocks = params.blocks.live_blocks,
-                        num_positions
-                    )
-                    .entered();
-                    let folded = {
-                        let _span = tracing::info_span!(
-                            "terminal_direct_consistency_fold_e",
-                            blocks = sent_challenges.len()
-                        )
-                        .entered();
-                        sparse_challenge_dot(sent_challenges, e.iter())?
-                    };
-                    let reduced = {
-                        let _span = tracing::info_span!(
-                            "terminal_direct_consistency_reduce_z",
-                            positions = num_positions,
-                            digits = num_digits_inner
-                        )
-                        .entered();
-                        let gadget = akita_params::gadget_row_scalars::<F>(
-                            num_digits_inner,
-                            log_basis_inner,
-                        );
-                        if let Some(point) = multiplier.as_base() {
-                            base_reduced_z(
-                                &point.position_weights,
-                                &gadget,
-                                z_centered,
-                                num_positions,
-                            )?
-                        } else {
-                            let mut reduced = CyclotomicRing::zero();
-                            for position in 0..num_positions {
-                                let start = position
-                                    .checked_mul(num_digits_inner)
-                                    .ok_or(AkitaError::InvalidProof)?;
-                                let mut z_value = CyclotomicRing::zero();
-                                for digit in 0..num_digits_inner {
-                                    let index =
-                                        start.checked_add(digit).ok_or(AkitaError::InvalidProof)?;
-                                    z_value += centered_ring::<F, D_A>(
-                                        z_centered.get(index).ok_or(AkitaError::InvalidProof)?,
-                                    )
-                                    .scale(gadget.get(digit).ok_or(AkitaError::InvalidProof)?);
-                                }
-                                multiplier.accumulate_position_product(
-                                    position,
-                                    &z_value,
-                                    &mut reduced,
-                                )?;
-                            }
-                            reduced
-                        }
-                    };
-                    Ok::<_, AkitaError>((folded, reduced))
-                },
-                || {
-                    a_row_sides::<F, D_A>(
-                        terminal_ntt,
-                        t,
-                        z_centered,
-                        sent_challenges,
-                        n_a,
-                        n_a_cols,
-                    )
-                }
-            );
-            let (folded, reduced) = consistency?;
-            let _span = tracing::info_span!("terminal_direct_a_recover", rows = n_a).entered();
-            let e_last =
-                last_block.recover_last_blocks(folded, &reduced, a_rows?, last_block_digests)?;
-            let mut e_fields = witness.e_fields.coeffs().to_vec();
-            e_fields.extend_from_slice(e_last.coefficients());
-            Ok::<_, AkitaError>(RingVec::from_coeffs(e_fields))
+        |D_A| match coeff_width {
+            TerminalCoeffWidth::I16 => terminal_ring_relations::<F, i16, D_A>(
+                terminal_ntt,
+                challenges,
+                multiplier,
+                params,
+                witness,
+                last_block_digests,
+            ),
+            TerminalCoeffWidth::I32 { .. } => terminal_ring_relations::<F, i32, D_A>(
+                terminal_ntt,
+                challenges,
+                multiplier,
+                params,
+                witness,
+                last_block_digests,
+            ),
         }
     )
+}
+
+/// [`verify_terminal_ring_relations`] for a response whose scheduled cells
+/// are `C`.
+///
+/// Extension seam: projected L2 norm check (#538). `C` is `i16` for every
+/// schedule without a projected-L2 terminal.
+fn terminal_ring_relations<F, C: TerminalNttCell, const D_A: usize>(
+    terminal_ntt: &TerminalNttCache,
+    challenges: &Challenges,
+    multiplier: &RingMultiplierOpeningPoint<F>,
+    params: &TerminalFoldParams,
+    witness: &TerminalResponse<F>,
+    last_block_digests: &LastBlockDigests,
+) -> Result<RingVec<F>, AkitaError>
+where
+    F: Field + CanonicalEncoding + akita_serialization::AkitaSerialize + Ring,
+{
+    let group_layout = witness
+        .layout
+        .groups
+        .first()
+        .ok_or(AkitaError::InvalidProof)?;
+    let e_rings = witness.e_fields.as_ring_slice::<D_A>()?;
+    let t_rings = witness.t_fields.as_ring_slice::<D_A>()?;
+    let e = e_rings;
+    let t = t_rings;
+    let z_values = {
+        let _span = tracing::info_span!(
+            "terminal_direct_decode",
+            e_field_elems = group_layout.e_field_elems,
+            t_field_elems = group_layout.t_field_elems,
+            z_coords = group_layout.z_coords
+        )
+        .entered();
+        decode_terminal_z_golomb_payload::<C>(
+            witness.z_payloads.first().ok_or(AkitaError::InvalidProof)?,
+            group_layout,
+        )?
+    };
+    if params.response_l2_sq_cap().is_some_and(|cap| {
+        akita_params::sis::checked_centered_l2_sq(&z_values).is_none_or(|norm| norm > cap)
+    }) {
+        return Err(AkitaError::InvalidProof);
+    }
+    let z_centered = {
+        let _span =
+            tracing::info_span!("terminal_direct_decode_z_rings", z_coords = z_values.len())
+                .entered();
+        if !z_values.len().is_multiple_of(D_A) {
+            return Err(AkitaError::InvalidProof);
+        }
+        let (rings, remainder) = z_values.as_chunks::<D_A>();
+        if !remainder.is_empty() {
+            return Err(AkitaError::InvalidProof);
+        }
+        rings
+    };
+    {
+        let _span = tracing::info_span!(
+            "terminal_direct_challenges",
+            num_blocks = params.blocks.live_blocks
+        )
+        .entered();
+        if challenges.as_slice().len() != params.blocks.live_blocks {
+            return Err(AkitaError::InvalidProof);
+        }
+        for challenge in challenges.as_slice() {
+            challenge.validate::<D_A>()?;
+        }
+    }
+    let (last_challenge, sent_challenges) = challenges
+        .as_slice()
+        .split_last()
+        .ok_or(AkitaError::InvalidProof)?;
+    let last_block = LastBlockRecovery::<F, D_A>::new(last_challenge)?;
+    let expected_t_len = sent_challenges
+        .len()
+        .checked_mul(params.inner.matrix.output_rank())
+        .ok_or(AkitaError::InvalidProof)?;
+    if e.len() != sent_challenges.len() || t.len() != expected_t_len {
+        return Err(AkitaError::InvalidProof);
+    }
+    let n_a = params.inner.matrix.output_rank();
+    let n_a_cols = params.inner.matrix.input_width();
+    let num_positions = params.blocks.positions_per_block;
+    let num_digits_inner = params.inner.digits.num_digits;
+    let log_basis_inner = params.inner.digits.log_basis;
+    multiplier.ensure_ring_dim::<D_A>()?;
+    let (consistency, a_rows) = cfg_join!(
+        || {
+            let _span = tracing::info_span!(
+                "terminal_direct_consistency",
+                num_blocks = params.blocks.live_blocks,
+                num_positions
+            )
+            .entered();
+            let folded = {
+                let _span = tracing::info_span!(
+                    "terminal_direct_consistency_fold_e",
+                    blocks = sent_challenges.len()
+                )
+                .entered();
+                sparse_challenge_dot(sent_challenges, e.iter())?
+            };
+            let reduced = {
+                let _span = tracing::info_span!(
+                    "terminal_direct_consistency_reduce_z",
+                    positions = num_positions,
+                    digits = num_digits_inner
+                )
+                .entered();
+                let gadget =
+                    akita_params::gadget_row_scalars::<F>(num_digits_inner, log_basis_inner);
+                if let Some(point) = multiplier.as_base() {
+                    base_reduced_z(&point.position_weights, &gadget, z_centered, num_positions)?
+                } else {
+                    let mut reduced = CyclotomicRing::zero();
+                    for position in 0..num_positions {
+                        let start = position
+                            .checked_mul(num_digits_inner)
+                            .ok_or(AkitaError::InvalidProof)?;
+                        let mut z_value = CyclotomicRing::zero();
+                        for digit in 0..num_digits_inner {
+                            let index = start.checked_add(digit).ok_or(AkitaError::InvalidProof)?;
+                            z_value += centered_ring::<F, C, D_A>(
+                                z_centered.get(index).ok_or(AkitaError::InvalidProof)?,
+                            )
+                            .scale(gadget.get(digit).ok_or(AkitaError::InvalidProof)?);
+                        }
+                        multiplier.accumulate_position_product(position, &z_value, &mut reduced)?;
+                    }
+                    reduced
+                }
+            };
+            Ok::<_, AkitaError>((folded, reduced))
+        },
+        || {
+            a_row_sides::<F, C, D_A>(terminal_ntt, t, z_centered, sent_challenges, n_a, n_a_cols)
+        }
+    );
+    let (folded, reduced) = consistency?;
+    let _span = tracing::info_span!("terminal_direct_a_recover", rows = n_a).entered();
+    let e_last = last_block.recover_last_blocks(folded, &reduced, a_rows?, last_block_digests)?;
+    let mut e_fields = witness.e_fields.coeffs().to_vec();
+    e_fields.extend_from_slice(e_last.coefficients());
+    Ok(RingVec::from_coeffs(e_fields))
 }
 
 /// Check the public opening directly against the complete folded `e` segment.
@@ -995,7 +1017,8 @@ mod tests {
         let mut expected = CyclotomicRing::<F, D>::zero();
         for (p, weight) in weights.iter().enumerate() {
             for (d, scalar) in gadget.iter().enumerate() {
-                expected += centered_ring::<F, D>(&z[p * digits + d]).scale(&(*weight * *scalar));
+                expected +=
+                    centered_ring::<F, i16, D>(&z[p * digits + d]).scale(&(*weight * *scalar));
             }
         }
         assert_eq!(

@@ -139,7 +139,11 @@ fn oracle_frontier_retains_lower_query_tradeoffs() -> Result<(), AkitaError> {
         );
     let (terminal_params, linf_cap) =
         akita_params::TerminalFoldParams::try_from_expanded_group(params)?;
-    let response_shape = akita_params::TerminalResponseShape::derive(&terminal_params, linf_cap)?;
+    let response_shape = akita_params::TerminalResponseShape::derive(
+        &terminal_params,
+        linf_cap,
+        akita_params::TerminalResponsePolicyId::I16CellsScaleRiceV1,
+    )?;
     let candidate =
         |payload_bytes, expanded_query_count| -> Result<ScheduleCandidate, AkitaError> {
             Ok(ScheduleCandidate {

@@ -32,8 +32,12 @@ fn sample_schedule() -> FoldSchedule {
     let (terminal_witness, admission_cap) =
         TerminalFoldParams::try_from_expanded_group(committed.clone())
             .expect("terminal response bounds");
-    let response_shape =
-        TerminalResponseShape::derive(&terminal_witness, admission_cap).expect("terminal shape");
+    let response_shape = TerminalResponseShape::derive(
+        &terminal_witness,
+        admission_cap,
+        akita_params::TerminalResponsePolicyId::I16CellsScaleRiceV1,
+    )
+    .expect("terminal shape");
     FoldSchedule {
         root_accumulated_setup_prefix_len: 0,
         root: FoldParams {
