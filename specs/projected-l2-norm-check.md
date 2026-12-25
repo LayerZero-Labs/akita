@@ -82,7 +82,8 @@ schedule constants, and its levels may shift their digits.
 7. **One owner per formula.** Caps, collision norms and the admissibility
    checks: `akita-params` (`FoldProofShape::derive` per level, the SIS
    occurrence inventory per comparison class, both through `collision_bound`;
-   schedule validation for D23, D24 and D26; one deterministic-bound function
+   schedule validation for D23, D24, D26 and the terminal's D27; one
+   deterministic-bound function
    and one D6 comparison, which `validate_fold_response_capacity` and the
    planner call).
    Term weights at a point: `akita-types` (`RelationSumcheckTerms::weights_at`).
@@ -205,7 +206,9 @@ schedule constants, and its levels may shift their digits.
 Proof bytes from the rebuilt parameter study (planner search over whole
 schedules at the catalog's security and completeness targets), at `2^26`
 dense and `2^30` one-hot. Columns are cumulative: each adds one lever to the
-one before. Every row uses `β = 0` (P6).
+one before. Every row uses `β = 0` (P6) and, from A onward, P5's selective
+rule: the rank test for same-shell filters and the byte comparison at
+evaluation-trace 64.
 
 | Lever | Content |
 |---|---|
@@ -213,7 +216,7 @@ one before. Every row uses `β = 0` (P6).
 | +1 | Storage decoupled from completeness (D-W) |
 | +2 | Terminal width chosen by the schedule (Protocol: terminal response encoding) |
 | +3 | Shifts of `ê` and `t̂` at levels ≥ 1 and the compression flip bit (Protocol: shifts and flip bits) |
-| +5 | Selective filtering (P5): each projected-L2 level and the terminal draw a certified filter only where it lowers proof bytes; a same-shell filter (128, 256, 512, packed or not) only where it lowers A's rank, the (31, 11) shell at evaluation-trace 64 by byte comparison; packed A priced at the drawn family's `Γ`; packed draws at `s = 64` stay unfiltered (Alternatives Considered) |
+| +5 | Over `+3`: packed A priced at the drawn family's `Γ`, with the rank test deciding packed filters, and the evaluation-trace filters at 256 and 512 offered; packed draws at `s = 64` stay unfiltered (Alternatives Considered). The selective rule itself (P5) applies on every row |
 | +6 | B and D at ring dimension 32 (P8) |
 | +7 | Searched terminal Rice width (D24) |
 | Recommended | A with levers 1, 2, 3, 5, 6 and 7 |
@@ -899,12 +902,14 @@ cap) fit a narrower store; that is a cost term, never an admissibility check.
     the family's shell, so `κ₁`, `κ₂²`, every cap and the next source stay
     the same, and its only gain is a smaller `Γ` in A's collision
     `64·Γ²·cap_Z2`. The level filters exactly when A's least secure rank at
-    the filter's `Γ` is below its rank at `κ₁`.
+    the filter's `Γ` is below its rank at `κ₁` and D26 passes.
   - Evaluation-trace draws at 64: the certified filter is the (31, 11) shell
     (`Γ = 18`) in place of the production (31, 10) (`κ₁` 51 → 53, `κ₂²`
     71 → 75), which moves caps downstream, so the planner compares the
-    schedule's bytes. On the studied fp128 dense `+5` row it saves
-    6,511–6,541 B at each such level and 2,934 B at the terminal.
+    schedule's bytes. On the studied fp128 dense `+5` row, unfiltering one
+    of these draws with the rest of the schedule fixed costs 6,531 or
+    6,517 B at its level (two such levels) and 2,936 B at the terminal
+    (provisional, O-13).
   - Packed draws at 64 stay on the unfiltered (31, 10) family, which has no
     certificate (Alternatives Considered).
 
@@ -1347,12 +1352,12 @@ packed cases within ±2%.
     only if `Γ ≤ Γ*`, the largest `Γ` at which `64·Γ²·cap_Z2` fits the table
     one rank down. The filtered family must keep the 128 bits that every fold
     challenge family needs (`MIN_FOLD_CHALLENGE_ENTROPY_BITS`), so at least
-    2^128 of the shell's 2^128.088 elements must pass: 94.08% of draws
-    (`2^-0.088`). A Monte Carlo of 4·10^5 draws accepts 73.6% at `Γ = 18`,
-    94.07% at 20.5 (just short) and 95.8% at 21 (median operator norm 16.6,
-    none below 11.27). Runtime thresholds are integers
-    (`OperatorNormRejection::threshold`), so even an exact certificate needs
-    `Γ ≥ 21`, and a real one certifies less: the
+    2^128 of the shell's 2^128.08812 elements must pass: 94.07% of draws
+    (`2^-0.08812`). A Monte Carlo of 4·10^5 draws accepts 73.6% at `Γ = 18`,
+    91.76% at 20 and 95.8% at 21 (median operator norm 16.6, none below
+    11.27). Runtime thresholds are integers
+    (`OperatorNormRejection::threshold`) and `Γ = 20` passes too few draws,
+    so even an exact certificate needs `Γ ≥ 21`, and a real one certifies less: the
     (31, 11) certificate keeps 128.06 bits where its measured acceptance
     gives 129.56. On the deterministic `+3` rows, the two `s = 64` packed
     levels have `Γ* ≤ 9.49` (fp128 dense and fp64 dense, level 1; the
@@ -1451,10 +1456,10 @@ Extension pull requests, base `dev`, feature `projected-l2`:
 | E1 | Shape and wire: `NormCheck::ProjectedL2`, appended stored forms (omitted when absent), appended site and protocol identifiers, proof fields, image-only codec, the deterministic-bound function (`X_j`, segment and response bounds), the stored `Z_acc` and the caps D14 derives from it, the stored challenge-filter choice read by both branches of `fold_challenge_family`, by `validate_schedule_challenge_hooks` and by the audit's nonterminal L2 pricing (P5), checks D1–D3, D5, D7–D18 and D27; engines return a typed unsupported error | round trip; existing artifacts and digests identical with the feature on; one rejection per check | M3, M5 |
 | E2 | Verifier: V1–V7, term evaluators, L2 collision for B and D | rejection tests | E1, M4 |
 | E3 | CPU kernels on `Packed` stores: `project_segments`, square sums, interval weights, streamed `Πᵀλ` | tables against verifier evaluators; new criterion group | E1, M4 |
-| E4 | Prover orchestration (fold attempts with image acceptance, C2), planner opt-in with the class checks D20–D22, the run-out check D26, D6 in the planner and the C3 bound, first-slice end-to-end rows, golden rows | end-to-end, the `δ = 1` row ending in an `I32` terminal; proof size equals the shape; one rejection per schedule-level check | E2, E3, E5, E8 |
+| E4 | Prover orchestration (fold attempts with image acceptance, C2), planner opt-in with the class checks D20–D22, the run-out check D26, D6 in the planner and the C3 bound, the planner's filter choice for the first-slice level and terminal (P5's byte comparison at evaluation-trace 64), first-slice end-to-end rows, golden rows | end-to-end, the `δ = 1` row ending in an `I32` terminal; proof size equals the shape; one rejection per schedule-level check | E2, E3, E5, E8 |
 | E5 | `I16` cells (D-W): `WitnessCoeffs::I16`, the promoting writer, `I16` kernels (the direct first bind, `project_segments` and the square sums), `SuccessorEncoding::SignedI16`, `witness_coeff_abs()` for projected-L2 producers, the prover admission D6 with its declared capacity; lands in E4's train, because the first slice is its first producer | Storage tests; code-size numbers | M7, #551, E1 |
-| E6 | Planner search: radices, route choice, splitting; Euclidean B and D keys through the `L2Squared` arm of `rounded_up_collision_bound`, ring dimension 32 included, with the recorded table digest of P8; P5's filter choice at every projected-L2 level and terminal (the rank test for same-shell filters, unpacked 256 and 512 included, and the byte comparison at evaluation-trace 64); the searched Rice width (D24) and the shifted envelopes in the search; tensor packing for `I16` cells (Fp64); the projected-L2 schedule set, its configs and set argument, and its drift job (Architecture: schedule artifacts) | artifact drift; audit; a level that is not projected-L2 keeps its challenge family and bytes | E4, E5, E7, E8, E9, M6, #552 |
-| E7 | Packing levels: `validate_level_opening_execution` accepts an L2 A route on projected-L2 levels only; packed A priced at the drawn family's `Γ` (P5); D19 and V6's multi-chunk check; the plane-indicator automaton for chunks whose response starts off a multiple of `δ·a` (Plane indicators); the `I16` coefficient-packing path (`seam_packing_partials` through `CoeffSlab`), removed from D6's list; packed folds in the planner; optionally, per-level pools (O-14) | end-to-end at a packed fold 1 (one chunk), at a two-chunk packed fold and with a wide fold-0 witness; `I16` packing partials at the `i16` extremes; rejection of an L2 A route at a packing fold that is not projected-L2; `coefficient_packing` benchmark | E4, #548 |
+| E6 | Planner search: radices, route choice, splitting; Euclidean B and D keys through the `L2Squared` arm of `rounded_up_collision_bound`, ring dimension 32 included, with the recorded table digest of P8; P5's filter choice at every other projected-L2 level and terminal (the rank test for unpacked same-shell filters at 128, 256 and 512, and the byte comparison at evaluation-trace 64 beyond the first slice); the searched Rice width (D24) and the shifted envelopes in the search; tensor packing for `I16` cells (Fp64); the projected-L2 schedule set, its configs and set argument, and its drift job (Architecture: schedule artifacts) | artifact drift; audit; a level that is not projected-L2 keeps its challenge family and bytes | E4, E5, E7, E8, E9, M6, #552 |
+| E7 | Packing levels: `validate_level_opening_execution` accepts an L2 A route on projected-L2 levels only; packed A priced at the drawn family's `Γ`, with the planner's rank test for packed same-shell filters (P5); D19 and V6's multi-chunk check; the plane-indicator automaton for chunks whose response starts off a multiple of `δ·a` (Plane indicators); the `I16` coefficient-packing path (`seam_packing_partials` through `CoeffSlab`), removed from D6's list; packed folds in the planner; optionally, per-level pools (O-14) | end-to-end at a packed fold 1 (one chunk), at a two-chunk packed fold and with a wide fold-0 witness; `I16` packing partials at the `i16` extremes; rejection of an L2 A route at a packing fold that is not projected-L2; `coefficient_packing` benchmark | E4, #548 |
 | E8 | Terminal encoding: `TerminalResponseShape` gains `coeff_width` and `X_term` (D23) and the searched Rice width (D24), appended and omitted when absent; the terminal's challenge-filter choice, read by `TerminalFoldParams::fold_challenge_family`, by `validate_schedule_challenge_hooks` and by the audit's L2-terminal requirement (P5); width-generic decoder; exact `i32` terminal mat-vec; prover terminal acceptance at the scheduled width | Terminal encoding unit tests; existing terminal bytes identical | E1 |
 | E9 | Shifts and flip bits: the `ẑ` shift with its linear sums (V4, V5), F-A and F-B on `ê` and `t̂` at levels ≥ 1, the compression flip bit, `ω₀` with its components in `weights_at`, the shifted envelopes (C4) and the shifted `cap_Z2`, both from the level's stored `Z_acc` (D14), D25 | Shift tests | E4 |
 | E10 | `I32` cells with an `i64` fold path, `SuccessorEncoding::SignedI32`; D6's bound raised to `2^31 − 1` | Storage tests at `I32` | E5; only for a schedule whose deterministic cell bound exceeds `2^15 − 1` |
@@ -1466,7 +1471,7 @@ Owners of the levers adopted beyond the base design:
 | 1, storage (D-W) | #546, #551 (accumulators); E1 (deterministic bounds); M7 and E5 (`I16` cells, projection and square sums, D6); E6 (`I16` tensor packing, Fp64); E7 (`I16` coefficient packing); E10 (`I32` cells) |
 | 2, terminal width | E8 |
 | 3, shifts and flip bits | E9 |
-| 5, selective filtering | #544, #548 (certificates, packed filters); E1 (stored choice, `fold_challenge_family`, catalog admission of levels, D27); E8 (terminal's choice and its catalog admission); E6 (planner choice); E7 (per-level gate); E4 (D26) |
+| 5, selective filtering | #544, #548 (certificates, packed filters); E1 (stored choice, `fold_challenge_family`, catalog admission of levels, D27); E8 (terminal's choice and its catalog admission); E4 (D26; the planner choice at the first-slice level and terminal); E7 (per-level gate; the packed rank test); E6 (the planner choice everywhere else, with the unpacked rank test at 128, 256 and 512) |
 | 6, B and D at ring dimension 32 | #552 (dispatch); E6 (Euclidean pricing) |
 | 7, searched Rice width | E8 (shape, validation); E6 (planner) |
 
