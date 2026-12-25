@@ -1180,7 +1180,7 @@ reports it as the headroom for the `β` of a filtered family at 64 or 128
 not part of `FoldProofShape::derive`.
 
 Packing rule. Four checks keep coefficient packing on L∞. Behind `projected-l2`,
-two are relaxed in every build: `FoldChallengeFamily::new`
+two are relaxed for every level: `FoldChallengeFamily::new`
 (`crates/akita-challenges/src/fold_draw.rs`) accepts an operator-norm filter on
 packing draws, and `GroupOpenPhaseParams::fold_challenge_family`
 (`crates/akita-params/src/layout/params/precommitted.rs`) draws a packed group
@@ -1662,7 +1662,7 @@ caller.
 | Relation geometry | Relation geometry without a digit-range plan; relation plan before ring-switch challenges | merged |
 | Witness read path | One read path (`RecursiveWitnessFlat::packed_digits()`) and one coefficient bound (`CommittedGroupParams::witness_coeff_abs()`) for the recursive witness | merged |
 | Fold proof shape | `FoldProofShape`; fold payload lengths with one owner | merged |
-| Term list | Stage 2 as one typed term set per side, `RelationSumcheckTerms` in `akita-prover` (`backend/plans/relation.rs`) and in `akita-verifier` (`stages/stage2.rs`), over the terms both share in `akita-types`: `NormCheckTerms` with its `weights_at` (one variant, `RangeImage`, at Stage 1's final point), `ResponseNormTerm`, and `RelationSumcheckWeights` with the public accumulator `ω₀`. The compression binary term takes its equality point as data, Stage 1's final point on a digit-range level, so a projected-L2 level, which has no Stage 1, passes `τ_C` | open |
+| Term list | Stage 2 as one typed term set per side, `RelationSumcheckTerms` in `akita-prover` (`backend/plans/relation.rs`) and in `akita-verifier` (`stages/stage2.rs`), over the terms both share in `akita-types`: `NormCheckTerms` with its `weights_at` (one variant, `RangeImage`, at Stage 1's final point), `ResponseNormTerm`, and `RelationSumcheckWeights` with the public accumulator `ω₀`. The compression binary term takes its equality point as data, Stage 1's final point on a digit-range level, so a projected-L2 level, which has no Stage 1, passes `τ_C` | merged |
 | Bound-to-price map | `SisKey`, `CommitMatrix<R>`, `collision_bound`, `SegmentBound`; `z_linf_cap` becomes a bound | merged; its L2 arms are first used by the shape and wire step |
 | Certificate table | Operator-norm certificate table, `collision_operator_bound` | merged |
 | Coefficient store | `WitnessCoeffs` with its one `Packed` variant, `CoeffSlab`, `CoeffKernel`; `packed_digits()` becomes `coeffs()`; Stage-2 round-0 kernels generic over `CoeffSlab` | opens on `main` with the 16-bit cells |
