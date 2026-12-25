@@ -313,10 +313,16 @@ where
     {
         return Err(AkitaError::InvalidProof);
     }
-    if params.validate_terminal_coeff_width().is_err() {
+    params.validate_terminal_coeff_width()?;
+    let [scheduled_group] = params.response_shape.layout.groups.as_slice() else {
+        return Err(AkitaError::Internal(
+            "terminal response shape does not have exactly one group".into(),
+        ));
+    };
+    let coeff_width = scheduled_group.coeff_width;
+    if group_layout.coeff_width != coeff_width {
         return Err(AkitaError::InvalidProof);
     }
-    let coeff_width = group_layout.coeff_width;
     dispatch_for_field!(
         akita_params::ProtocolDispatchSlot::Role(akita_params::RingRole::Inner),
         F,
@@ -345,8 +351,9 @@ where
 /// [`verify_terminal_ring_relations`] for a response whose scheduled cells
 /// are `C`.
 ///
-/// Extension seam: projected L2 norm check (#538). `C` is `i16` for every
-/// schedule without a projected-L2 terminal.
+/// Extension seam: projected L2 norm check (#538). `C` is `i16` unless the
+/// catalog's terminal response policy fixes `I32` cells for an L2-route
+/// terminal (`FoldSchedule::terminal_coeff_width`).
 fn terminal_ring_relations<F, C: TerminalNttCell, const D_A: usize>(
     terminal_ntt: &TerminalNttCache,
     challenges: &Challenges,
