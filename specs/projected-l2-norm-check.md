@@ -1474,8 +1474,9 @@ packed cases within ±2%.
     filtered draw at 64 at 130 challenges, so packed folds with more live
     blocks would need O-14's pools or an unfiltered fallback. It saves at most
     17 B on fp128 dense, 0 B on one-hot and 48 B on fp64 dense: those are the
-    deterministic study rows' `+3` → `+5` differences, which also include
-    E6's evaluation-trace filters at 256 and 512.
+    `+3` → `+5` differences of the deterministic rows that force every
+    offered filter, whose `+5` also moves packed draws at 64 to the (31, 11)
+    shell and adds evaluation-trace filters at 256 and 512.
   - A certificate for (31, 10). A filter at `Γ` lowers A's rank at a level
     only if `Γ ≤ Γ*`, the largest `Γ` at which `64·Γ²·cap_Z2` fits the table
     one rank down. The filtered family must keep the 128 bits that every fold
