@@ -66,6 +66,7 @@ fn ring32_artifacts_match_runtime_digest_and_extend_the_production_digest() {
     ];
     assert_eq!(
         artifact_digest(DOMAIN, &SIS_TABLE_DIGEST, FILES),
-        SisTableDigest::RING32_OUTER_OPENING.0
+        SisTableDigest::RING32_OUTER_OPENING.0,
+        "regenerate the ring-32 table after every production table change (CONTRIBUTING.md, Offline SIS table regen)"
     );
 }
