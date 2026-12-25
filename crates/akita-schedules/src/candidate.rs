@@ -1,7 +1,7 @@
 //! Shared candidate-construction helpers.
 
 use crate::runtime::PlannerPolicy;
-use akita_challenges::FoldChallengeDistribution;
+use akita_challenges::{FoldChallengeDistribution, FoldChallengeDrawDomain, FoldChallengeFamily};
 use akita_error::AkitaError;
 use akita_params::sis::{
     min_secure_l2_rank, projected_role_ring_count, role_a_collision_l2_sq_for_response_bound,
@@ -61,9 +61,17 @@ pub fn selective_l2_inner_matrix(
             geometry.fold_digit_count,
         )?,
     };
-    let challenge_mass = geometry
-        .fold_challenge_config
-        .collision_operator_bound(geometry.ring_dimension);
+    // The L2 route draws under the family's certified filter when it has one
+    // (`GroupOpenPhaseParams::fold_challenge_family`).
+    let challenge_mass = FoldChallengeFamily::new(
+        FoldChallengeDrawDomain::EvaluationTrace,
+        geometry.ring_dimension,
+        *geometry.fold_challenge_config,
+        geometry
+            .fold_challenge_config
+            .operator_norm_rejection(geometry.ring_dimension),
+    )?
+    .collision_operator_bound();
     let collision_l2_sq =
         role_a_collision_l2_sq_for_response_bound(challenge_mass, response_l2_sq_cap)
             .ok_or_else(|| AkitaError::InvalidSetup("L2 collision bound overflow".into()))?;

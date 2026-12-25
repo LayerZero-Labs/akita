@@ -9,6 +9,7 @@
 //! pool. Adding a filter is adding a row with its evidence.
 
 use crate::SparseChallengeConfig;
+use akita_error::AkitaError;
 
 #[cfg(feature = "projected-l2")]
 mod projected_l2;
@@ -76,13 +77,17 @@ impl OperatorNormRejection {
         self,
         ring_d: usize,
         config: &SparseChallengeConfig,
-    ) -> Result<&'static OperatorNormCertificate, &'static str> {
+    ) -> Result<&'static OperatorNormCertificate, AkitaError> {
         OPERATOR_NORM_CERTIFICATES
             .iter()
             .find(|row| {
                 row.rejection == self && row.ring_dimension == ring_d && row.config == *config
             })
-            .ok_or("unsupported operator-norm rejection policy or challenge family")
+            .ok_or_else(|| {
+                AkitaError::InvalidSetup(
+                    "unsupported operator-norm rejection policy or challenge family".into(),
+                )
+            })
     }
 }
 
@@ -233,6 +238,20 @@ mod tests {
     /// statement; this pins every row to the statement its file makes.
     #[test]
     fn certificate_rows_match_the_shipped_certificates() {
+        // Lookups take the first matching row, by family or by route and
+        // dimension, so neither key may repeat.
+        for (index, row) in OPERATOR_NORM_CERTIFICATES.iter().enumerate() {
+            for other in &OPERATOR_NORM_CERTIFICATES[index + 1..] {
+                assert_ne!(
+                    (other.ring_dimension, other.config),
+                    (row.ring_dimension, row.config)
+                );
+                assert_ne!(
+                    (other.selection, other.ring_dimension),
+                    (row.selection, row.ring_dimension)
+                );
+            }
+        }
         for (row, file) in OPERATOR_NORM_CERTIFICATES.iter().zip(CERTIFICATE_FILES) {
             let path = format!(
                 "{}/../../scripts/operator_norm/{file}",

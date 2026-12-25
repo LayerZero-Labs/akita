@@ -546,6 +546,12 @@ impl GroupOpenPhaseParams {
     ///
     /// Transcript pricing and both fold draws read this one value, so the
     /// challenge set the proof of work is priced against is the set drawn.
+    ///
+    /// Extension seam: projected L2 norm check (#538). With `projected-l2`, a
+    /// packed group whose A route is L2 draws under its subring's certified
+    /// filter when the family has one, and unfiltered otherwise. Without the
+    /// feature that route is refused here. Schedule validation refuses it in
+    /// every build until the norm check admits it for its own levels.
     pub fn fold_challenge_family(&self) -> Result<FoldChallengeFamily, AkitaError> {
         let matrix = self.inner_commit_matrix_params();
         let d_a = matrix.ring_dimension();
@@ -566,22 +572,27 @@ impl GroupOpenPhaseParams {
             OpeningMethod::SubringCoefficientPacking {
                 challenge_subring_dimension,
             } => {
-                if !matches!(
-                    matrix.security_route(),
+                let rejection = match matrix.security_route() {
                     InnerCommitSecurityRoute::Linf(_)
-                        | InnerCommitSecurityRoute::LinfSmallModulus { .. }
-                ) {
-                    return Err(AkitaError::InvalidSetup(
-                        "coefficient packing requires an L-infinity A security route".into(),
-                    ));
-                }
+                    | InnerCommitSecurityRoute::LinfSmallModulus { .. } => None,
+                    #[cfg(feature = "projected-l2")]
+                    InnerCommitSecurityRoute::L2 { .. } => {
+                        config.projected_l2_operator_norm_rejection(challenge_subring_dimension)
+                    }
+                    #[cfg(not(feature = "projected-l2"))]
+                    InnerCommitSecurityRoute::L2 { .. } => {
+                        return Err(AkitaError::InvalidSetup(
+                            "coefficient packing requires an L-infinity A security route".into(),
+                        ));
+                    }
+                };
                 FoldChallengeFamily::new(
                     FoldChallengeDrawDomain::SubringCoefficientPacking {
                         challenge_subring_dimension,
                     },
                     challenge_subring_dimension,
                     config,
-                    None,
+                    rejection,
                 )
             }
         }
