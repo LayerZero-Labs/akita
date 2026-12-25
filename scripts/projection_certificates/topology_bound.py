@@ -33,7 +33,7 @@ Argument for item 3. Each step names the check that supplies it.
  1. Grid law. On the grid a r^j (a = 1/1024, r = 33/32) let cdf(j) be an upper bound on
     min(1, K^c e^(t a r^j)), rounded up to a multiple of 2^-192; e^x is bounded above by a
     degree-n Taylor sum with upward-rounded terms plus a geometric remainder, valid for
-    x < n + 2, which `GridLaw.exp_upper` asserts at every point it evaluates. Zhat_c = 0 with
+    x < n + 2, which `GridLaw.exp_upper` checks at every point it evaluates. Zhat_c = 0 with
     probability cdf(0) and a r^j with probability cdf(j + 1) - cdf(j). For
     a r^j <= u < a r^(j+1), Pr[Zhat_c <= u] = cdf(j + 1) >= Pr[Z_c <= u], and likewise below
     a, so Zhat_c is stochastically below Z_c.
@@ -46,10 +46,9 @@ Argument for item 3. Each step names the check that supplies it.
 import math
 import re
 import sys
+from dataclasses import dataclass, field
 from fractions import Fraction as F
 from pathlib import Path
-
-sys.set_int_max_str_digits(0)
 
 SOUNDNESS_BITS = 136
 GRID_MIN = F(1, 1024)
@@ -61,6 +60,40 @@ FASTBOOL_SCALAR = ("K = 681/1250, t = 25123/10000", F(681, 1250), F(25123, 10000
 SCALARS = (AERIE_SCALAR, FASTBOOL_SCALAR)
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_PLAN = REPO_ROOT / "crates" / "akita-projection" / "src" / "plan.rs"
+
+
+class CertificateError(Exception):
+    """A load-bearing inequality of the certificate failed, or the input is malformed."""
+
+
+def require(condition: bool, message: str) -> None:
+    if not condition:
+        raise CertificateError(message)
+
+
+@dataclass(frozen=True)
+class TopologyRow:
+    ident: str
+    groups: int
+    widths: tuple[int, ...]
+    exponent: int
+    rho_lb_num: int
+    mult_nums: tuple[int, ...]
+
+
+@dataclass
+class TopologyResult:
+    rho: F
+    rho_lb_tight: bool
+    lift_slack: F
+    bits: dict[str, float] = field(default_factory=dict)
+    certified: list[str] = field(default_factory=list)
+    reproduces: bool = False
+
+    @property
+    def lift_slack_bits_floor(self) -> float:
+        """log2 of the lift slack, rounded down to two decimals."""
+        return math.floor(100 * math.log2(self.lift_slack)) / 100
 
 
 def ceil_div(a: int, b: int) -> int:
@@ -75,7 +108,7 @@ def convolve(polys: list[list[int]], bound_bits: int) -> list[int]:
     for p in polys:
         acc *= int.from_bytes(b"".join(v.to_bytes(slot, "little") for v in p), "little")
     raw = acc.to_bytes((length + 1) * slot, "little")
-    assert int.from_bytes(raw[length * slot:], "little") == 0
+    require(int.from_bytes(raw[length * slot:], "little") == 0, "Kronecker slots overflow")
     return [int.from_bytes(raw[i * slot:(i + 1) * slot], "little") for i in range(length)]
 
 
@@ -93,7 +126,7 @@ class GridLaw:
         """2^WORK_BITS e^(t a r^j), rounded up."""
         if j not in self.exp_cache:
             x = self.t * GRID_MIN * GRID_RATIO**j
-            assert x < self.degree + 2, "grid point outside the Taylor bound"
+            require(x < self.degree + 2, "grid point outside the Taylor bound")
             n, d = x.numerator, x.denominator
             term = total = 1 << WORK_BITS
             for k in range(1, self.degree + 1):
@@ -121,7 +154,7 @@ class GridLaw:
             masses.append(current - previous)
             previous = current
             j += 1
-        assert zero + sum(masses) == full
+        require(zero + sum(masses) == full, "grid masses do not sum to one")
         return zero, masses
 
 
@@ -133,7 +166,7 @@ def degree_for(K: F, t: F, widths: tuple[int, ...]) -> int:
         j_full = math.ceil(math.log(u_full / float(GRID_MIN)) / math.log(float(GRID_RATIO))) + 2
         if law.covers(j_full):
             return degree
-    raise AssertionError("no supported Taylor degree covers the grid")
+    raise CertificateError("no supported Taylor degree covers the grid")
 
 
 class TailNumerators:
@@ -147,7 +180,7 @@ class TailNumerators:
         positive = math.prod(full - zero for zero, _ in laws)
         self.base = self.den - positive
         coefficients = convolve([m for _, m in laws], MASS_BITS * len(widths))
-        assert sum(coefficients) == positive
+        require(sum(coefficients) == positive, "convolution lost mass")
         self.prefix = [0]
         for c in coefficients:
             self.prefix.append(self.prefix[-1] + c)
@@ -169,80 +202,85 @@ def bits(numerator: int, den: int, groups: int) -> float:
     return groups * (math.log2(den) - math.log2(numerator))
 
 
-def parse_topologies(plan_rs: Path) -> list[dict]:
+def parse_topologies(plan_rs: Path) -> list[TopologyRow]:
     text = plan_rs.read_text()
     blocks = re.findall(
         r"const (TOPOLOGY_\w+): CertifiedTopology = CertifiedTopology \{(.*?)\n\};", text, re.S)
-    assert blocks, f"no CertifiedTopology constants in {plan_rs}"
+    require(bool(blocks), f"no CertifiedTopology constants in {plan_rs}")
 
-    def field(body: str, name: str) -> str:
-        match = re.search(rf"\b{name}: ([^,\n]+),", body)
-        assert match, f"missing {name}"
+    def search(pattern: str, body: str, what: str) -> str:
+        match = re.search(pattern, body, re.S)
+        require(match is not None, f"missing {what}")
         return match.group(1).strip()
 
-    def tiers(body: str) -> list[int]:
+    def scalar(body: str, name: str) -> int:
+        return int(search(rf"\b{name}: ([^,\n]+),", body, name).replace("_", ""))
+
+    def tiers(body: str) -> tuple[int, ...]:
         named = re.search(r"\bhonest_tiers: (\w+),", body)
         if named:
-            match = re.search(rf"const {named.group(1)}: &\[HonestCapTier\] = &\[(.*?)\n\];",
-                              text, re.S)
-            assert match, f"missing tier table {named.group(1)}"
-            body = match.group(1)
-        values = [int(v.replace("_", "")) for v in re.findall(r"\bmult_num: ([\d_]+),", body)]
-        assert values, "missing honest tiers"
+            body = search(rf"const {named.group(1)}: &\[HonestCapTier\] = &\[(.*?)\n\];",
+                          text, f"tier table {named.group(1)}")
+        values = tuple(int(v.replace("_", "")) for v in re.findall(r"\bmult_num: ([\d_]+),", body))
+        require(bool(values), "missing honest tiers")
         return values
 
     rows = []
     for ident, body in blocks:
-        layers = int(field(body, "num_layers"))
-        widths = re.search(r"\bwidths: \[([^\]]*)\]", body).group(1)
-        rows.append({
-            "ident": ident,
-            "groups": int(field(body, "groups")),
-            "widths": tuple(int(w) for w in widths.split(","))[:layers],
-            "exponent": int(field(body, "rho_grid_exponent")),
-            "rho_lb_num": int(field(body, "rho_lb_num").replace("_", "")),
-            "mult_nums": tiers(body),
-        })
+        layers = scalar(body, "num_layers")
+        widths = search(r"\bwidths: \[([^\]]*)\]", body, f"widths of {ident}")
+        rows.append(TopologyRow(
+            ident=ident,
+            groups=scalar(body, "groups"),
+            widths=tuple(int(w) for w in widths.split(","))[:layers],
+            exponent=scalar(body, "rho_grid_exponent"),
+            rho_lb_num=scalar(body, "rho_lb_num"),
+            mult_nums=tiers(body),
+        ))
     return rows
 
 
-def check(row: dict) -> dict:
-    g, widths, e = row["groups"], row["widths"], row["exponent"]
+def check(row: TopologyRow) -> TopologyResult:
+    g, widths, e = row.groups, row.widths, row.exponent
     rho = GRID_MIN ** len(widths) * GRID_RATIO**e
-    assert F(row["rho_lb_num"], 1 << 64) <= rho, f"{row['ident']}: rho_lb exceeds rho"
-    result = {"rho": rho, "rho_lb_tight": row["rho_lb_num"] == math.floor(rho * (1 << 64))}
-    slack = min(F(m, 1 << 32) / rho for m in row["mult_nums"])
-    assert slack >= 1, f"{row['ident']}: an honest tier admits Q_z <= H_z"
-    result["lift_slack_bits"] = math.log2(slack)
+    require(F(row.rho_lb_num, 1 << 64) <= rho, f"{row.ident}: rho_lb exceeds rho")
+    slack = min(F(m, 1 << 32) / rho for m in row.mult_nums)
+    require(slack >= 1, f"{row.ident}: an honest tier admits Q_z <= H_z")
+    result = TopologyResult(
+        rho=rho,
+        rho_lb_tight=row.rho_lb_num == math.floor(rho * (1 << 64)),
+        lift_slack=slack,
+    )
 
-    certified = []
-    result["bits"] = {}
     for name, K, t in SCALARS:
         tail = TailNumerators(K, t, widths)
         numerator = tail.at(e) + collapse_numerator(widths, tail.den)
-        result["bits"][name] = bits(numerator, tail.den, g)
+        result.bits[name] = bits(numerator, tail.den, g)
         if holds(numerator, tail.den, g):
-            certified.append(name)
+            result.certified.append(name)
         if (name, K, t) == FASTBOOL_SCALAR:
             largest = max(x for x in range(len(tail.prefix)) if holds(tail.at(x), tail.den, g))
-            result["reproduces"] = largest == e
-    assert certified, f"{row['ident']}: no scalar certifies 2^-{SOUNDNESS_BITS}"
-    assert result["reproduces"], f"{row['ident']}: clipped-energy exponent is not the pin"
-    result["certified"] = certified
+            result.reproduces = largest == e
+    require(bool(result.certified), f"{row.ident}: no scalar certifies 2^-{SOUNDNESS_BITS}")
+    require(result.reproduces, f"{row.ident}: clipped-energy exponent is not the pin")
     return result
 
 
 def main() -> int:
     plan_rs = Path(sys.argv[1]) if len(sys.argv) > 1 else DEFAULT_PLAN
-    for row in parse_topologies(plan_rs):
-        result = check(row)
-        print(f"{row['ident']}: {row['groups']} x {row['widths']}, e = {row['exponent']}, "
-              f"rho = {float(result['rho']):.6f}, rho_lb tight: {result['rho_lb_tight']}, "
-              f"lift slack Q_z/H_z > 2^{result['lift_slack_bits']:.2f}")
-        for name, value in result["bits"].items():
-            mark = "certified" if name in result["certified"] else "not certified"
-            print(f"    {name}: {value:.3f} bits with the collapse term ({mark})")
-        print(f"    FastBool's exponent reproduced: {result['reproduces']}")
+    try:
+        for row in parse_topologies(plan_rs):
+            result = check(row)
+            print(f"{row.ident}: {row.groups} x {row.widths}, e = {row.exponent}, "
+                  f"rho = {float(result.rho):.6f}, rho_lb tight: {result.rho_lb_tight}, "
+                  f"lift slack Q_z/H_z > 2^{result.lift_slack_bits_floor:.2f}")
+            for name, value in result.bits.items():
+                mark = "certified" if name in result.certified else "not certified"
+                print(f"    {name}: {value:.3f} bits with the collapse term ({mark})")
+            print(f"    FastBool's exponent reproduced: {result.reproduces}")
+    except CertificateError as error:
+        print(f"CERTIFICATE FAILED: {error}", file=sys.stderr)
+        return 1
     print(f"ALL CHECKS PASS: every pinned topology meets 2^-{SOUNDNESS_BITS}")
     return 0
 

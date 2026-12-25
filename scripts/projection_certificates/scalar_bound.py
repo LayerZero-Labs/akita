@@ -54,6 +54,16 @@ SHIFT = 4096
 TAIL_EXPONENT = 64
 X_TAIL = F(4)
 GRID = 1 << 24
+MAX_INTERVALS = 1 << 16
+
+
+class CertificateError(Exception):
+    """A load-bearing inequality of the certificate failed."""
+
+
+def require(condition: bool, message: str) -> None:
+    if not condition:
+        raise CertificateError(message)
 
 
 def round_up(x: F) -> F:
@@ -66,7 +76,7 @@ def round_down(x: F) -> F:
 
 def exp_lower(x: F) -> F:
     """A lower bound on e^x for x >= 0: a Taylor partial sum."""
-    assert x >= 0
+    require(x >= 0, f"exp_lower needs x >= 0, got {float(x)}")
     total = term = F(1)
     k = 1
     while True:
@@ -84,14 +94,14 @@ def exp_neg_upper(x: F) -> F:
 def sqrt_upper(v: F) -> F:
     scale = 1 << PRECISION
     r = F(math.isqrt(v.numerator * scale * scale // v.denominator) + 1, scale)
-    assert r * r >= v
+    require(r * r >= v, "sqrt_upper is below the square root")
     return r
 
 
 def sqrt_lower(v: F) -> F:
     scale = 1 << PRECISION
     r = F(math.isqrt(v.numerator * scale * scale // v.denominator), scale)
-    assert r * r <= v
+    require(r * r <= v, "sqrt_lower is above the square root")
     return r
 
 
@@ -105,7 +115,7 @@ def a0_upper(y: F) -> F:
 
 def H_upper(t: F, a: F) -> F:
     """Upper bound on H(a) = h_t(1/a) for rational a >= 1."""
-    assert a >= 1
+    require(a >= 1, f"H_upper needs a >= 1, got {float(a)}")
     k0 = 1
     while t * k0 * k0 < TAIL_EXPONENT * a:
         k0 += 1
@@ -128,18 +138,19 @@ def tail_bound(t: F) -> F:
 
 
 def certify(t: F, K: F) -> list[tuple[F, F, F]]:
-    """Return the interval cover of step 3, or raise AssertionError if K is not certified."""
+    """Return the interval cover of step 3, or raise CertificateError if K is not certified."""
     tail = tail_bound(t)
-    assert tail <= K, f"tail bound {float(tail):.6f} exceeds K"
+    require(tail <= K, f"tail bound {float(tail):.6f} exceeds K")
     intervals = []
     a = F(1)
     while a < X_TAIL:
+        require(len(intervals) < MAX_INTERVALS, f"more than {MAX_INTERVALS} intervals")
         h = H_upper(t, a)
         room = K * K / (h * h)
-        assert room > 1, f"H({float(a):.6f}) <= {float(h):.8f} is not below K"
+        require(room > 1, f"H({float(a):.6f}) <= {float(h):.8f} is not below K")
         b = min(X_TAIL, F(math.floor(a * room * GRID), GRID))
-        assert b > a, f"no progress at {float(a):.6f}"
-        assert (b / a) * h * h <= K * K
+        require(b > a, f"no progress at {float(a):.6f}")
+        require((b / a) * h * h <= K * K, f"interval [{float(a):.6f}, {float(b):.6f}] fails")
         intervals.append((a, b, h))
         a = b
     return intervals
@@ -153,7 +164,11 @@ def parse(text: str) -> F:
 def main() -> int:
     t, K = (parse(sys.argv[1]), parse(sys.argv[2])) if len(sys.argv) == 3 else (
         F(25123, 10000), F(681, 1250))
-    intervals = certify(t, K)
+    try:
+        intervals = certify(t, K)
+    except CertificateError as error:
+        print(f"CERTIFICATE FAILED: {error}", file=sys.stderr)
+        return 1
     peak = max(h for _, _, h in intervals)
     print(f"t = {t}, K = {K}")
     print(f"interval: {len(intervals)} intervals cover [1, {X_TAIL}]; largest H upper bound "

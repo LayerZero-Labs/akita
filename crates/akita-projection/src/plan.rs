@@ -182,9 +182,11 @@ const TWO_LAYER_TIERS: &[HonestCapTier] = &[
 ///
 /// Pinned by `fastbool-params certify --groups 4 --widths 43,43,40`:
 /// - `rho_exact = (1/1024)^3 * (33/32)^767 ≈ 16.56756354678`
-/// - `soundness <= 2^-143.06` (see [`CERTIFIED_SOUNDNESS_BITS`]; zero PoW bits
-///   required on `seed_Pi`)
 /// - `peak = (121*43/500)^2 * (121*40/500) = 131_024_651_560 / 125_000_000`
+///
+/// `scripts/projection_certificates/topology_bound.py` bounds its soundness by
+/// `2^-143.06` under Aerie's scalar constant, collapse term included; zero PoW
+/// bits are required on `seed_Pi`.
 pub const TOPOLOGY_3L_4X_43_43_40: CertifiedTopology = CertifiedTopology {
     name: "FB 4g x (43, 43, 40)",
     certificate_hash: "f0737abc72ed49c37946",
@@ -203,9 +205,11 @@ pub const TOPOLOGY_3L_4X_43_43_40: CertifiedTopology = CertifiedTopology {
 ///
 /// Pinned by `fastbool-params certify --groups 4 --widths 43,40`:
 /// - `rho_exact = (1/1024)^2 * (33/32)^476 ≈ 2.19101720722`
-/// - `soundness <= 2^-143.21` (see [`CERTIFIED_SOUNDNESS_BITS`]; zero PoW bits
-///   required on `seed_Pi`)
 /// - `peak = (121*43/500) * (121*40/500) = 25_182_520 / 250_000`
+///
+/// `scripts/projection_certificates/topology_bound.py` bounds its soundness by
+/// `2^-143.21` under Aerie's scalar constant, collapse term included; zero PoW
+/// bits are required on `seed_Pi`.
 pub const TOPOLOGY_2L_4X_43_40: CertifiedTopology = CertifiedTopology {
     name: "FB 4g x (43, 40)",
     certificate_hash: "674909441219c29aa3ad",
