@@ -174,7 +174,10 @@ dimensions, each at least 64; the q32 ladder reuses two of those dimensions
 with its own rank-one matrices. Recomposition rebuilds every B or D ring
 element from whole first-map digit blocks, so a compressed image's ring
 dimension must be a multiple of the first map's. The planner therefore
-compresses q32 B and D images only at dimension 128 or above. Repacking coefficients between these rings is
+compresses q32 B and D images only at dimension 128 or above. The
+off-by-default `projected-l2` feature also admits dimension 32 for B and D on
+q128 and q64, priced from a separate SIS table; a q64 image at dimension 32 has
+no compressed form, so only a raw payload carries it. Repacking coefficients between these rings is
 a specified coefficient map, so it must not be treated as an arbitrary ring
 homomorphism. The [physical fold relations](./proving/akita-fold-realizations.md)
 explain how the proof checks recomposition and every compression map.
