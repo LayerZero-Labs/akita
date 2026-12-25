@@ -439,7 +439,7 @@ jobs:
   test-projected-l2:
     name: Projected L2 norm check
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions-rust-lang/setup-rust-toolchain@ecabd13d1c56bd1345c230e542e9144811ad706f # v2.0.0
@@ -448,11 +448,12 @@ jobs:
           components: clippy
       - name: Test the opt-in projected L2 norm check
         run: |
-          cargo test --release -p akita-challenges -p akita-params -p akita-schedules -p akita-types --lib --features akita-challenges/parallel,akita-params/projected-l2
+          cargo test --release -p akita-challenges -p akita-params -p akita-schedules -p akita-types -p akita-verifier --lib --features akita-challenges/parallel,akita-params/projected-l2,akita-types/prover,akita-verifier/projected-l2
           cargo test --release -p akita-config --features projected-l2 --test trusted_schedule_artifact
       - name: Check the opt-in projected L2 targets
         run: |
           cargo clippy -p akita-challenges -p akita-params --all-targets --release --features akita-challenges/parallel,akita-params/projected-l2 -- -D warnings
+          cargo clippy -p akita-types -p akita-verifier --all-targets --release --features akita-types/prover,akita-verifier/projected-l2 -- -D warnings
           cargo clippy -p akita-challenges --all-targets --release --no-default-features --features projected-l2,transcript-keccak -- -D warnings
           cargo clippy -p akita-sis-estimator --all-targets --release --features parallel,projected-l2 -- -D warnings
           cargo clippy -p akita-pcs --test outer_opening_ring32 --release --features projected-l2 -- -D warnings
