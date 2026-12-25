@@ -7,6 +7,8 @@
 
 #![allow(missing_docs)]
 
+mod common;
+
 use akita_config::{
     policy_of,
     proof_optimized::{fp128, fp64},
@@ -16,9 +18,9 @@ use akita_config::{
 use akita_cpu_backend::{CpuBackend, DensePoly, GroupContext};
 use akita_error::AkitaError;
 use akita_params::{
-    lagrange_weights, BasisMode, ChunkedWitnessCfg, CommitmentRingDims, CommittedGroupBatchProfile,
-    GroupCommitPhaseParams, PolynomialGroupLayout, ScheduleLookupKey, SisModulusProfileId,
-    SisTableDigest,
+    lagrange_weights, BasisMode, ChunkedWitnessCfg, CommitmentPayloadMode, CommitmentRingDims,
+    CommittedGroupBatchProfile, GroupCommitPhaseParams, PolynomialGroupLayout, ScheduleLookupKey,
+    SisModulusProfileId, SisTableDigest,
 };
 use akita_pcs::AkitaCommitmentScheme;
 use akita_prover::SelectedProverOpeningData;
@@ -87,10 +89,12 @@ const NV: usize = 14;
 const SESSION: &[u8] = b"outer-opening-ring32-e2e";
 const CHUNKING: ChunkedWitnessCfg = ChunkedWitnessCfg::default_non_chunked();
 
-/// Plans the single-group schedule of `Cfg` and returns the role dimensions
-/// of its folds with the trusted catalog holding it.
-fn planned_catalog<Cfg: CommitmentConfig>() -> (Vec<CommitmentRingDims>, TrustedScheduleCatalog<Cfg>)
-{
+/// Role dimensions and payload mode of one planned fold.
+type PlannedLevel = (CommitmentRingDims, CommitmentPayloadMode);
+
+/// Plans the single-group schedule of `Cfg` and returns its folds with the
+/// trusted catalog holding it.
+fn planned_catalog<Cfg: CommitmentConfig>() -> (Vec<PlannedLevel>, TrustedScheduleCatalog<Cfg>) {
     validate_config_policy::<Cfg>(CHUNKING).unwrap();
     let key = ScheduleLookupKey::single(PolynomialGroupLayout::singleton(NV));
     let policy = policy_of::<Cfg>(CHUNKING);
@@ -114,14 +118,9 @@ fn planned_catalog<Cfg: CommitmentConfig>() -> (Vec<CommitmentRingDims>, Trusted
         .unwrap(),
         precommitteds: key.precommitteds.clone(),
     };
-    let dims = std::iter::once(planned.schedule.root.params.role_dims())
-        .chain(
-            planned
-                .schedule
-                .recursive_folds
-                .iter()
-                .map(|step| step.params.role_dims()),
-        )
+    let levels = std::iter::once(&planned.schedule.root)
+        .chain(&planned.schedule.recursive_folds)
+        .map(|step| (step.params.role_dims(), step.params.payload_mode))
         .collect();
     let validated = ValidatedScheduleCatalog::try_new(
         Cfg::schedule_family_name(),
@@ -131,7 +130,7 @@ fn planned_catalog<Cfg: CommitmentConfig>() -> (Vec<CommitmentRingDims>, Trusted
     )
     .unwrap();
     (
-        dims,
+        levels,
         TrustedScheduleCatalog::new(validated, CHUNKING).unwrap(),
     )
 }
@@ -202,21 +201,12 @@ macro_rules! roundtrip {
     }};
 }
 
-fn on_large_stack(test: fn()) {
-    std::thread::Builder::new()
-        .stack_size(512 * 1024 * 1024)
-        .spawn(test)
-        .unwrap()
-        .join()
-        .unwrap();
-}
-
 #[test]
 fn fp128_ring32_outer_and_opening_commit_open_and_verify() {
-    on_large_stack(|| {
-        let (dims, catalog) = planned_catalog::<Fp128Ring32>();
-        assert!(dims.iter().any(|dims| dims.d_b() == 32), "{dims:?}");
-        assert!(dims.iter().any(|dims| dims.d_d() == 32), "{dims:?}");
+    common::run_on_large_stack(|| {
+        let (levels, catalog) = planned_catalog::<Fp128Ring32>();
+        assert!(levels.iter().any(|(dims, _)| dims.d_b() == 32), "{levels:?}");
+        assert!(levels.iter().any(|(dims, _)| dims.d_d() == 32), "{levels:?}");
         roundtrip!(Fp128Ring32, catalog);
     });
 }
@@ -226,11 +216,18 @@ fn fp128_ring32_outer_and_opening_commit_open_and_verify() {
 /// from level 2.
 #[test]
 fn fp64_ring32_outer_and_opening_use_raw_payloads_and_verify() {
-    on_large_stack(|| {
-        let (dims, catalog) = planned_catalog::<Fp64Ring32>();
-        let narrow = |dims: &CommitmentRingDims| dims.d_b() == 32 || dims.d_d() == 32;
-        assert!(dims.iter().skip(2).any(narrow), "{dims:?}");
-        assert!(!dims.iter().take(2).any(narrow), "{dims:?}");
+    common::run_on_large_stack(|| {
+        let (levels, catalog) = planned_catalog::<Fp64Ring32>();
+        let narrow = |(dims, _): &PlannedLevel| dims.d_b() == 32 || dims.d_d() == 32;
+        assert!(levels.iter().skip(2).any(narrow), "{levels:?}");
+        assert!(!levels.iter().take(2).any(narrow), "{levels:?}");
+        assert!(
+            levels
+                .iter()
+                .filter(|&level| narrow(level))
+                .all(|&(_, mode)| mode == CommitmentPayloadMode::Raw),
+            "{levels:?}"
+        );
         roundtrip!(Fp64Ring32, catalog);
     });
 }
