@@ -25,7 +25,7 @@ checks.
 | Claim | Result | Section |
 |---|---|---|
 | Projection soundness | Every topology pinned in `akita-projection` has `ε_Π ≤ 2^-136` by Whiteout's Lemma B.1, collapse term included, at its pinned constants. The primaries use Aerie's scalar (`K = 21/40`, `t = 3`); the five fallback topologies use FastBool's scalar (`K = 681/1250`, `t = 25123/10000`), which an exact certificate proves admissible. | §1 |
-| Fiat–Shamir accounting | The seed is its level's checkpoint stage. The seed stage costs `ε_Π` per queried seed input, independent of `n_P`. For a schedule with projected-L2 levels, `ε_int(sch)` is eq. 194 with each such level's term `ε_h^sch` keeping its fold-challenge error `ε_cw,h` and its Stage 3 term, and with the rest replaced by the checkpoint segment's errors. | §2 |
+| Fiat–Shamir accounting | The seed is its level's checkpoint stage. The seed stage costs `ε_Π` per queried seed input, independent of `n_P`. For a schedule with projected-L2 levels, `ε_int(sch)` is eq. 194 with each such level's term `ε_h^sch` keeping its fold-challenge error `ε_cw,h` and its Stage 3 term, and with the rest replaced by the checkpoint segment's errors; a digit-range level that `setup_batch_level` names adds `N_SB/|E|` for its `SetupBatch` stage. | §2 |
 | B and D collisions | B: a comparison class needs the L2 key `max_{ν,ν'} (√C_ν + √C_ν')² = 4·max_ν C_ν`. D: `4·cap_E`. | §3 |
 | A collisions | `‖z_A‖² ≤ 64·min{κ₁², Γ²}·cap_Z2` holds at packing folds and at multi-chunk folds. | §4 |
 
@@ -271,15 +271,14 @@ differences. At `τ_C`, `Σ_{x∈I_C} ẽq_{I_C}(τ_C, x)·w(x)(w(x) + 1)` is
 multilinear in `τ_C` and nonzero exactly when (i′) fails, so it vanishes with
 probability at most `ν/|E|`. The square, projection and linear-sum identities
 enter Stage 2 batched with independent coefficients (`1/|E|`). Akita has no
-`SetupBatch` stage: on the level `setup_batch_level` names, it draws one
-independent coefficient per claim of a setup-claim statement bound before the
-draw. When the level offloads, the statement holds the level's own Stage 3
+`SetupBatch` stage: on the level `setup_batch_level` names, the verifier draws
+one independent coefficient per claim of a setup-claim statement bound before
+the draw. When the level offloads, the statement holds the level's own Stage 3
 claim; if that claim is the first false one, the batched claim is false unless
 a linear form in the coefficients with a nonzero coefficient vanishes, which
-has probability `1/|E| ≤ N_SB/|E|`. Otherwise the stage touches no pending
-claim and `Bad = ∅`. No Stage 1,
-range tree or physical-L2 engine runs. Item (ii) concerns only the end of the
-segment, which is Akita's. ∎
+has probability `1/|E| ≤ N_SB/|E|`. Otherwise the first false claim is
+untouched and `Bad = ∅`. No Stage 1, range tree or physical-L2 engine runs.
+Item (ii) concerns only the end of the segment, which is Akita's. ∎
 
 ### 2.4 Error accounting
 
@@ -310,17 +309,30 @@ where:
   which the grinding plan prices the site
   (`independent_batch_loss_factor(MAX_SETUP_BATCH_CLAIMS)`,
   `crates/akita-params/src/transcript_grinding/plan.rs`). The level thus has
-  `b_h = 2 + c_h + s_h` batching sites. Akita's eq. 190 leaves this site out;
-  `ε_h^PL2` charges it at a projected-L2 level at the grinding plan's price,
-  while Lemma 5's proof needs only `1/|E|`. The soundness of the inherited setup claims is
-  that spec's, not a result of this note.
+  `b_h = 2 + c_h + s_h` batching sites. Both charging rules bound the
+  segment's error: every batched claim is fixed by the stage input before its
+  draw, so Lemma 5's one-shot `1/|E|` suffices, while the plan's `values/|E|`
+  (`independent_batch_loss_factor`) is the price of a coordinate-wise tree,
+  which the checkpoint route does not build. `SetupBatch` keeps the plan's
+  price so that its term matches the grinding plan; `λ` and the ρ site take
+  Lemma 5's 1.
 
 Eq. 189's range point, binary-support point, range-tree and norm-claim terms
 have no counterpart, because a projected-L2 level runs none of those stages.
-Define `ε_int(sch)` as eq. 194 with `ε_h^sch` replaced by `ε_h^sch,PL2` at every
-projected-L2 level. The opening suffix has no application-batching stage, so
-its stage errors sum to at most
-`ε⁰_int(sch) := ε_int(sch) − ε_batch(sch)` (eq. 205), which is eq. 206.
+
+Akita's eq. 190 has no term for `SetupBatch` at any level. At a digit-range
+level that `setup_batch_level` names, Lemma 5's `SetupBatch` argument applies
+unchanged as one more row of Remark 10.43's table: the statement is bound before
+the draw and holds the level's own Stage 3 claim when the level offloads, and
+otherwise the first false claim is untouched. Define `ε_int(sch)` as eq. 194
+with `ε_h^sch` replaced by `ε_h^sch,PL2` at every projected-L2 level and by
+`ε_h^sch + N_SB/|E|` at a digit-range level that `setup_batch_level` names.
+Inherited setup claims are outside this note; they belong to
+`specs/external-setup-accumulation.md`, which gives no composition proof.
+
+The opening suffix has no application-batching stage, so its stage errors sum
+to at most `ε⁰_int(sch) := ε_int(sch) − ε_batch(sch)` (eq. 205), which is
+eq. 206.
 
 The proofs of Thms 10.45 and 10.46 apply with this note's results in place
 of the premises Akita draws from its admissible family (Def. 9.2):
@@ -355,6 +367,11 @@ eq. 195, `(Q_max + 1)·ε_int(sch) ≤ 2^-λ_FS`, for this `ε_int(sch)`.
 - Thm 10.17 with `Q = 0` gives the interactive knowledge error. Akita's
   complete-tree extractor (Thm 10.40) does not cover projected-L2 levels; it
   would need an extraction argument for the seed stage.
+- Akita's Lemma 10.42 assumes that the verifier computes each fold's own
+  setup contribution. Under `SetupPolicy::Defer`, a direct fold takes it from
+  advice instead (`FoldSetup::Deferred`,
+  `crates/akita-verifier/src/stages/stage2.rs`); this note does not cover that
+  policy.
 
 Premises of §2:
 
@@ -363,7 +380,8 @@ Premises of §2:
 | the table `w` is fixed before the seed | the spec's order invariant |
 | `ε_{Π,j}` | Theorem 4 |
 | `cap_σ ≤ H_j < Q_j < q` | the definition of `H_j`; Theorem 4's lift slack; `certify`'s integer-lift check |
-| `cap_Z2` derived from the square-set caps on `I_Z` and equal to A's stored cap; route (a) has no shift; `ν ≤ 26`; no integer-quotient rows; the level opens no precommitted or setup-prefix group; every key's norm kind matches its segment's bound, A included (the admissibility checks of `FoldProofShape::derive`, in the spec's Architecture section); square sets partition every `L2Squared` segment and each lies in one part; the square sets of a shifted segment are unions of whole planes, so each shifted plane lies in one part; B and D radii priced as `Σ cap_σ`; every chunk's segments in projected parts | schedule validation in the spec |
+| `cap_Z2` derived from the square-set caps on `I_Z` and equal to A's stored cap; route (a) has no shift; `ν ≤ 26`; no integer-quotient rows; the level opens no precommitted or setup-prefix group; every key's norm kind matches its segment's bound, A included (`FoldProofShape::derive`'s norm-kind check, in the spec's Architecture section); square sets partition every `L2Squared` segment and each lies in one part; the square sets of a shifted segment are unions of whole planes, so each shifted plane lies in one part; B and D radii priced as `Σ cap_σ`; every chunk's segments in projected parts | schedule validation in the spec |
+| the setup-claim statement is bound before `SetupBatch`'s coefficients, one independent coefficient per claim | `specs/external-setup-accumulation.md` (Protocol); `prepare_outer_setup` (`crates/akita-verifier/src/setup_batch/outer.rs`) and `batch_coefficients` (`crates/akita-types/src/setup_claims/transcript.rs`) |
 | the image, square-sum, linear-sum, shift and response-norm checks reject in release builds | the spec's typed-rejection invariant |
 | seeds | read from the random oracle, their ChaCha12 expansion modeled as ideal |
 
@@ -433,7 +451,8 @@ cap of §2.2, which (Z) enforces and at which A is priced, since schedule
 validation requires A's stored response cap to equal it. Akita's family scope
 (§9.3, F1) keeps the Euclidean route at unchunked evaluation-trace folds as a
 simplification of the analysis, not a requirement, so the two cases below
-check the premises; §2.4 discharges F1's setup-opening restriction.
+check the premises; §2.4 discharges F1's schedule-wide ordering: setup
+openings and later chunked folds.
 
 **Lemma 7 (packing).** Let `ι : S = Z[Y]/(Y^s + 1) → R = Z[X]/(X^{d_A} + 1)`,
 `Y ↦ X^{d_A/s}`, and let `P` be the permutation of coefficient indices
