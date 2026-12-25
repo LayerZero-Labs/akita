@@ -45,12 +45,12 @@ impl SparseChallengeShell {
 }
 
 impl SparseChallengeStream {
-    /// Map each accepted challenge by the signed automorphism its trailer
-    /// names.
+    /// Map each accepted challenge, in place, by the signed automorphism its
+    /// trailer names.
     pub(super) fn signed_automorphisms(
         &self,
         message: &[u8],
-        challenges: &[SparseChallenge],
+        mut challenges: Vec<SparseChallenge>,
     ) -> Result<Vec<SparseChallenge>, AkitaError> {
         let ring_d = self.shell.ring_d;
         let width = signed_automorphism_bits(ring_d);
@@ -59,17 +59,14 @@ impl SparseChallengeStream {
             .candidates
             .checked_mul(self.shell.candidate_bits)
             .ok_or_else(overflow)?;
-        challenges
-            .iter()
-            .enumerate()
-            .map(|(index, challenge)| {
-                let offset = checked::mul_add(index, width, start).ok_or_else(overflow)?;
-                let word = read_bits(message, offset, width as u32)?;
-                // `word < 2d`, so the exponent is odd and below `2d`.
-                let exponent = (word >> 1) as usize * 2 + 1;
-                challenge.signed_automorphism(ring_d, exponent, word & 1 == 1)
-            })
-            .collect()
+        for (index, challenge) in challenges.iter_mut().enumerate() {
+            let offset = checked::mul_add(index, width, start).ok_or_else(overflow)?;
+            let word = read_bits(message, offset, width as u32)?;
+            // `word < 2d`, so the exponent is odd and below `2d`.
+            let exponent = (word >> 1) as usize * 2 + 1;
+            *challenge = challenge.signed_automorphism(ring_d, exponent, word & 1 == 1)?;
+        }
+        Ok(challenges)
     }
 }
 

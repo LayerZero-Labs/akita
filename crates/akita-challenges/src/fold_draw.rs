@@ -33,8 +33,8 @@ pub enum FoldChallengeDrawDomain {
 /// (`specs/projected-l2-norm-check.md`), which holds for a challenge law
 /// invariant under negation and the Galois automorphisms; a filtered family
 /// obtains that invariance from `SignedAutomorphism` (feature `projected-l2`)
-/// whatever its filter. Every other family draws [`Self::Identity`], and its
-/// message and challenges do not change.
+/// whatever its filter. Every other family draws [`Self::Identity`]: it
+/// reads no trailer and uses each decoded challenge as is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FoldChallengeSymmetry {
     /// The decoded challenge itself.
@@ -223,7 +223,8 @@ impl FoldChallengeFamily {
     /// # Errors
     ///
     /// Returns [`AkitaError::InvalidSetup`] when a symmetry other than the
-    /// identity is requested for a family without an operator-norm filter.
+    /// identity is requested for a family without an operator-norm filter or
+    /// whose ring dimension is not a power of two.
     pub fn with_symmetry(self, symmetry: FoldChallengeSymmetry) -> Result<Self, AkitaError> {
         let shell = match self.shell {
             FamilyShell::SignedSparse(shell) => {

@@ -5,7 +5,7 @@
 //! is a little-endian bit stream over little-endian `u64` words: bit `i` is bit
 //! `i % 64` of word `i / 64`, which is bit `i % 8` of byte `i / 8`. Candidate
 //! `j` occupies bits `[j K, (j + 1) K)`, and the bits past the last candidate
-//! are ignored.
+//! and any symmetry trailer are ignored.
 //!
 //! A candidate is a `K`-bit integer `R`. Its low `w = count_pm1 + count_pm2`
 //! bits are the signs of the nonzero coefficients in output order (0 is `+`).
@@ -206,7 +206,8 @@ impl SparseChallengeShell {
     /// # Errors
     ///
     /// Returns [`AkitaError::InvalidSetup`] when a symmetry other than the
-    /// identity is requested for a shell without an operator-norm filter.
+    /// identity is requested for a shell without an operator-norm filter or
+    /// whose ring dimension is not a power of two.
     pub(crate) fn with_symmetry(self, symmetry: FoldChallengeSymmetry) -> Result<Self, AkitaError> {
         match symmetry {
             FoldChallengeSymmetry::Identity => {}
@@ -246,9 +247,11 @@ impl SparseChallengeShell {
         }
     }
 
-    /// Guaranteed `log2` size of the set each challenge is uniform on: `K` for
-    /// an unfiltered family, the certified exponent for an operator-norm one.
-    /// It does not depend on the challenge count.
+    /// Guaranteed `log2` size of the set each decoded challenge is uniform on:
+    /// `K` for an unfiltered family, the certified exponent for an
+    /// operator-norm one. It does not depend on the challenge count. A
+    /// symmetrized challenge is not uniform on a set, but no value has
+    /// probability above `2^-set_bits`.
     pub(crate) const fn set_bits(&self) -> u32 {
         self.set_bits
     }
@@ -305,8 +308,10 @@ impl SparseChallengeStream {
         self.message_len
     }
 
-    /// Guaranteed `log2` size of the set each challenge is uniform on: `K` for
-    /// an unfiltered family, the certified exponent for an operator-norm one.
+    /// Guaranteed `log2` size of the set each decoded challenge is uniform on:
+    /// `K` for an unfiltered family, the certified exponent for an
+    /// operator-norm one. A symmetrized challenge is not uniform on a set, but
+    /// no value has probability above `2^-set_bits`.
     #[must_use]
     pub const fn set_bits(&self) -> u32 {
         self.shell.set_bits
@@ -380,8 +385,8 @@ impl SparseChallengeStream {
             message,
             binomials: &binomials,
         };
-        match policy {
-            ChallengePolicy::Unrestricted => self.decode_all(&decoder).map(Some),
+        let decoded = match policy {
+            ChallengePolicy::Unrestricted => Some(self.decode_all(&decoder)?),
             ChallengePolicy::OperatorNorm { threshold, table } => {
                 let accept = |index: usize| -> Result<Option<SparseChallenge>, AkitaError> {
                     let Some(challenge) = decoder.candidate(index)? else {
@@ -395,15 +400,15 @@ impl SparseChallengeStream {
                         )?
                         .then_some(challenge))
                 };
-                let accepted = self.first_accepted(advice, accept)?;
-                match self.shell.symmetry {
-                    FoldChallengeSymmetry::Identity => Ok(accepted),
-                    #[cfg(feature = "projected-l2")]
-                    FoldChallengeSymmetry::SignedAutomorphism => accepted
-                        .map(|challenges| self.signed_automorphisms(message, &challenges))
-                        .transpose(),
-                }
+                self.first_accepted(advice, accept)?
             }
+        };
+        match self.shell.symmetry {
+            FoldChallengeSymmetry::Identity => Ok(decoded),
+            #[cfg(feature = "projected-l2")]
+            FoldChallengeSymmetry::SignedAutomorphism => decoded
+                .map(|challenges| self.signed_automorphisms(message, challenges))
+                .transpose(),
         }
     }
 
