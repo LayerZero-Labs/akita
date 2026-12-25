@@ -73,9 +73,8 @@ fn build_model(baseline: &Baseline, axes: Axes) -> Result<Model, StudyError> {
     })
 }
 
-/// Leading coefficient-packing levels of the catalog schedule. The mode prices A
-/// Euclidean, and a packed level needs an L-inf route for A, so these stay as shipped
-/// unless `packed_in_mode`.
+/// Leading coefficient-packing levels of the catalog schedule, kept as shipped on the rows
+/// that leave packed levels out of the mode.
 fn packed_levels(baseline: &Baseline) -> usize {
     baseline
         .levels
@@ -227,7 +226,7 @@ fn reference(cells: CellCap) -> Axes {
         cells,
         bucketed: false,
         coefficients: CoefficientBound::Deterministic,
-        packed_in_mode: false,
+        packed_in_mode: true,
     }
 }
 
@@ -311,15 +310,20 @@ fn study_runs(case: usize) -> Vec<Run> {
         },
         Objective::BYTES,
     );
+    let opnorm = OpNorm::Research;
+    push("operator-norm", Axes { opnorm, ..base }, Objective::BYTES);
+    for route in [ZRoute::Direct, ZRoute::Triangle, ZRoute::LimbGram] {
+        let z_route = Some(route);
+        push("z-route", Axes { z_route, ..base }, Objective::BYTES);
+    }
+    for root in [RootPin::InnerBasisNoShift, RootPin::Frozen] {
+        push("root", Axes { root, ..base }, Objective::BYTES);
+    }
     for base in [reference(CellCap::TODAY), base] {
-        let opnorm = OpNorm::Research;
+        let opnorm = OpNorm::AsDrawnToday;
         push("operator-norm", Axes { opnorm, ..base }, Objective::BYTES);
         let bucketed = true;
         push("sis-buckets", Axes { bucketed, ..base }, Objective::BYTES);
-        for route in [ZRoute::Direct, ZRoute::Triangle, ZRoute::LimbGram] {
-            let z_route = Some(route);
-            push("z-route", Axes { z_route, ..base }, Objective::BYTES);
-        }
         for bytes_per_cell in [1.0 / 4096.0, 1.0 / 1024.0] {
             let objective = Objective {
                 bytes_per_cell,
@@ -335,29 +339,22 @@ fn study_runs(case: usize) -> Vec<Run> {
             push("objective-verifier", base, objective);
         }
     }
-    let packed_in_mode = true;
-    for cells in [CellCap::TODAY, CellCap::I32] {
-        for base in [reference(cells), rigorous(cells)] {
-            let axes = Axes {
-                packed_in_mode,
-                ..base
-            };
-            push("packed-in-mode", axes, Objective::BYTES);
-        }
-    }
-    let shifted = Axes {
-        caps: SHIFTED,
-        packed_in_mode,
-        ..reference(CellCap::TODAY)
-    };
-    push("packed-in-mode", shifted, Objective::BYTES);
-    for root in [RootPin::InnerBasisNoShift, RootPin::Frozen] {
+    let packed_in_mode = false;
+    for axes in [
+        reference(CellCap::TODAY),
+        Axes {
+            caps: SHIFTED,
+            ..reference(CellCap::TODAY)
+        },
+        rigorous(CellCap::TODAY),
+        reference(CellCap::I32),
+        rigorous(CellCap::I32),
+    ] {
         let axes = Axes {
-            root,
             packed_in_mode,
-            ..base
+            ..axes
         };
-        push("packed-in-mode", axes, Objective::BYTES);
+        push("packed-kept", axes, Objective::BYTES);
     }
     runs
 }
@@ -476,7 +473,7 @@ fn print_pareto(baseline: &Baseline, runs: &[Run], outcomes: &[Outcome]) {
                     && run.axes.coefficients == base.coefficients
                     && run.axes.opnorm == OpNorm::Shipped
                     && run.axes.root == RootPin::InnerBasis
-                    && !run.axes.packed_in_mode
+                    && run.axes.packed_in_mode
                     && !run.axes.bucketed)
                     .then(|| {
                         (
@@ -546,17 +543,18 @@ fn study(baselines: &[Baseline], selected: &[usize]) -> Result<(), StudyError> {
         print_pareto(baseline, &runs, &outcomes);
         print_slack(baseline, &runs, &outcomes)?;
 
-        // Search checks on the core rows with the shipped filters: a grid twice as fine in
-        // cells, energy and cell bound with half the cost slack, and the opening digit base
-        // searched apart from the inner-image one.
+        // Search checks on the typical and rigorous core rows: a grid twice as fine in cells,
+        // energy and cell bound with half the cost slack, and the opening digit base searched
+        // apart from the inner-image one.
         let checked = |cells: &'static [CellCap]| {
             runs.iter().filter(move |run| {
                 run.group == "core"
-                    && run.axes.opnorm == OpNorm::Shipped
+                    && (run.axes.caps == Caps::Typical
+                        || run.axes.coefficients != CoefficientBound::Deterministic)
                     && cells.contains(&run.axes.cells)
             })
         };
-        let fine: Vec<Run> = checked(&CELL_CAPS)
+        let fine: Vec<Run> = checked(&[CellCap::TODAY, CellCap::I32])
             .map(|run| Run {
                 grid: run.grid.doubled(),
                 ..*run
@@ -639,7 +637,7 @@ fn main() -> Result<(), StudyError> {
             }
         }
         "probe" => {
-            // `probe <case> [typical|rigorous] [packed] [cells-per-octave energy-per-octave cost-slack]`
+            // `probe <case> [typical|rigorous] [kept] [cells-per-octave energy-per-octave cost-slack]`
             let mut grid = Grid::DEFAULT;
             let mut axes = reference(CellCap::TODAY);
             let mut knobs: Vec<f64> = Vec::new();
@@ -647,7 +645,7 @@ fn main() -> Result<(), StudyError> {
                 match argument.as_str() {
                     "typical" => {}
                     "rigorous" => axes = rigorous(CellCap::TODAY),
-                    "packed" => axes.packed_in_mode = true,
+                    "kept" => axes.packed_in_mode = false,
                     other => knobs.push(other.parse()?),
                 }
             }

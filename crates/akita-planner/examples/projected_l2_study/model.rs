@@ -302,8 +302,8 @@ pub(crate) struct Axes {
     /// Price every collision at its power-of-two bucket, as the shipped L2 width table does.
     pub(crate) bucketed: bool,
     pub(crate) coefficients: CoefficientBound,
-    /// Coefficient packing levels take the mode, which needs an L-inf-free (Euclidean) A
-    /// route on a packed level; otherwise the catalog's packed levels are kept as shipped.
+    /// Coefficient-packing levels take the mode, A priced with the challenge subring
+    /// family's operator norm; otherwise the catalog's packed levels are kept as shipped.
     pub(crate) packed_in_mode: bool,
 }
 
@@ -327,9 +327,9 @@ impl Axes {
             },
             self.coefficients.label(),
             if self.packed_in_mode {
-                " packed=in-mode(needs an L2 A route)"
-            } else {
                 ""
+            } else {
+                " packed=catalog-prefix(L-inf range proofs)"
             },
         )
     }
