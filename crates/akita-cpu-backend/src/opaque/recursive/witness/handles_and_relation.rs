@@ -263,35 +263,17 @@ impl CpuWitnessHandle {
                 "recursive witness relation plan is already initialized".into(),
             ));
         }
-        let opening_batch = relation.opening_batch();
-        let witness_layout = relation.segment_layout(level, None)?;
-        if witness_layout.live_coeff_len() != self.manifest.logical_len() {
+        let relation_plan = akita_types::RelationRangeImagePlan::for_relation(
+            relation,
+            level,
+            self.manifest.commitment_ring_dimension(),
+        )?;
+        if relation_plan.witness_layout().live_coeff_len() != self.manifest.logical_len() {
             return Err(AkitaError::Internal(
                 "recursive witness manifest disagrees with its relation instance".into(),
             ));
         }
-        let geometry = level.relation_address_geometry(
-            opening_batch,
-            relation.extension_degree(),
-            self.manifest.commitment_ring_dimension(),
-            witness_layout.live_coeff_len(),
-        )?;
-        let digit_range = akita_params::DigitRangePlan::new(
-            akita_error::checked::pow2(level.open().digits.log_basis as usize).ok_or_else(
-                || AkitaError::Internal("validated relation digit range basis overflow".into()),
-            )?,
-        )?;
-        self.relation_plan = Some(Arc::new(akita_types::RelationRangeImagePlan::new(
-            akita_params::RelationWitnessGeometry::for_level(
-                level,
-                opening_batch,
-                relation.extension_degree(),
-            )?,
-            geometry,
-            digit_range,
-            witness_layout,
-            opening_batch,
-        )?));
+        self.relation_plan = Some(Arc::new(relation_plan));
         Ok(())
     }
 }

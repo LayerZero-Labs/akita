@@ -30,6 +30,7 @@ mod challenges;
 mod config;
 mod family;
 mod fold_draw;
+mod operator_norm;
 mod sampler;
 
 #[cfg(feature = "binary")]
@@ -44,10 +45,7 @@ pub use challenge::{
 };
 pub use challenges::Challenges;
 pub use config::{
-    selective_l2_challenge_config, selective_l2_operator_norm_rejection, OperatorNormRejection,
-    SparseChallengeConfig, D128_L2_OP_NORM_PM1_COUNT, D128_L2_OP_NORM_PM2_COUNT,
-    D128_SELECTIVE_L2_CHALLENGE_CONFIG, D64_L2_OP_NORM_PM1_COUNT, D64_L2_OP_NORM_PM2_COUNT,
-    D64_PRODUCTION_PM1_COUNT, D64_PRODUCTION_PM2_COUNT, D64_SELECTIVE_L2_CHALLENGE_CONFIG,
+    SparseChallengeConfig, D64_PRODUCTION_PM1_COUNT, D64_PRODUCTION_PM2_COUNT,
     MIN_FOLD_CHALLENGE_ENTROPY_BITS, PRODUCTION_FOLD_CHALLENGE_RING_DIMS,
 };
 pub use family::FoldChallengeDistribution;
@@ -55,6 +53,11 @@ pub use family::FoldChallengeDistribution;
 pub use fold_draw::PreviewFoldDraw;
 pub use fold_draw::{
     FoldChallengeDrawDomain, FoldChallengeFamily, FoldDraw, ProverFoldDraw, VerifierFoldDraw,
+};
+pub use operator_norm::{
+    selective_l2_challenge_config, selective_l2_operator_norm_rejection, OperatorNormRejection,
+    D128_L2_OP_NORM_PM1_COUNT, D128_L2_OP_NORM_PM2_COUNT, D128_SELECTIVE_L2_CHALLENGE_CONFIG,
+    D64_L2_OP_NORM_PM1_COUNT, D64_L2_OP_NORM_PM2_COUNT, D64_SELECTIVE_L2_CHALLENGE_CONFIG,
 };
 pub use sampler::{
     sample_challenge_ct, sample_challenge_ct_counted, sample_indexed_challenges_from_seed,

@@ -111,8 +111,11 @@ nonterminal fold as a sequence of stage calls in transcript order:
 1. check the opening and commitment payload shapes, then read the fold
    response and draw the fold challenges;
 2. assemble the ring-relation instance and receive the successor witness;
-3. replay the ring switch (`stages/ring_switch.rs`) and derive the relation
-   claim and range-image plan (`stages/relation_claim.rs`);
+3. derive the fold's range-image plan from its public shapes
+   (`ring_switch_relation_plan`, which draws no challenge), replay the
+   ring-switch challenges (`ring_switch_verifier`; both in
+   `stages/ring_switch.rs`), then derive the relation claim
+   (`stages/relation_claim.rs`);
 4. replay Stage 1 (`stages/stage1.rs`), then prepare the Stage 2 opening
    semantics (`stages/opening_semantics.rs`);
 5. replay the Stage 2 rounds (`stages/stage2.rs`), then Stage 3 when the

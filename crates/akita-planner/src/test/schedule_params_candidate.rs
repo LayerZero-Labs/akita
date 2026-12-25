@@ -549,9 +549,7 @@ fn root_packing_candidates_use_adversarial_linf_and_exact_d_width() {
     let packing_direct_bytes = packing_payload.direct;
     assert_eq!(
         packing_direct_bytes,
-        akita_params::nonterminal_level_layout(
-            policy.decomposition.field_bits(),
-            policy.challenge_field_bits().unwrap(),
+        akita_params::FoldProofShape::derive(
             first_params,
             first_params
                 .relation_address_geometry(
@@ -563,7 +561,10 @@ fn root_packing_candidates_use_adversarial_linf_and_exact_d_width() {
                 .unwrap(),
             None,
         )
-        .and_then(akita_params::NonterminalLevelLayout::encoded_len)
+        .and_then(|shape| shape.encoded_len(
+            policy.decomposition.field_bits(),
+            policy.challenge_field_bits().unwrap(),
+        ))
         .expect("packing direct payload without EOR"),
     );
     assert!(
@@ -1213,9 +1214,7 @@ fn runtime_eor_pricing_uses_larger_incoming_prefix_arity() {
         opening_shape,
     )
     .expect("aggregate EOR bytes");
-    let base = akita_params::nonterminal_level_layout(
-        policy.decomposition.field_bits(),
-        policy.challenge_field_bits().unwrap(),
+    let base = akita_params::FoldProofShape::derive(
         &params,
         params
             .relation_address_geometry(
@@ -1227,7 +1226,12 @@ fn runtime_eor_pricing_uses_larger_incoming_prefix_arity() {
             .unwrap(),
         None,
     )
-    .and_then(akita_params::NonterminalLevelLayout::encoded_len)
+    .and_then(|shape| {
+        shape.encoded_len(
+            policy.decomposition.field_bits(),
+            policy.challenge_field_bits().unwrap(),
+        )
+    })
     .expect("base level payload");
     let terminal = akita_params::TerminalFoldParams::from_expanded_group(params.clone());
     let runtime = akita_schedules::planner_support::nonterminal_level_payload_bytes(

@@ -5,8 +5,7 @@ use akita_challenges::FoldChallengeDistribution;
 use akita_error::AkitaError;
 use akita_params::sis::{
     min_secure_l2_rank, projected_role_ring_count, role_a_collision_l2_sq_for_response_bound,
-    rounded_up_collision_bound, sis_l2_table_key_for_collision_sq, FoldChallengeNorms,
-    ScheduleSisBound, SisTableKey,
+    rounded_up_collision_bound, sis_l2_table_key_for_collision_sq, ScheduleSisBound, SisTableKey,
 };
 use akita_params::{
     InnerCommitMatrixParams, PhysicalL2NormProofShape, SegmentBound, SisMatrixRole,
@@ -64,11 +63,7 @@ pub fn selective_l2_inner_matrix(
     };
     let challenge_mass = geometry
         .fold_challenge_config
-        .operator_norm_rejection(geometry.ring_dimension)
-        .map_or_else(
-            || FoldChallengeNorms::new(geometry.fold_challenge_config).l1_norm,
-            |rejection| u128::from(rejection.threshold),
-        );
+        .collision_operator_bound(geometry.ring_dimension);
     let collision_l2_sq =
         role_a_collision_l2_sq_for_response_bound(challenge_mass, response_l2_sq_cap)
             .ok_or_else(|| AkitaError::InvalidSetup("L2 collision bound overflow".into()))?;
@@ -149,6 +144,7 @@ pub fn projected_collision_role_price(
 mod tests {
     use super::*;
     use crate::{PlannerCostModelId, SelectionPolicyId};
+    use akita_params::sis::FoldChallengeNorms;
     use akita_params::{
         ChunkedWitnessCfg, DecompositionParams, SisL2TableDigest, SisModulusProfileId,
         SisSecurityPolicyId, SisTableDigest,

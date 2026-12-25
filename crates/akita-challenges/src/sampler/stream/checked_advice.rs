@@ -7,7 +7,7 @@ use akita_error::AkitaError;
 impl SparseChallengeStream {
     /// The schedule selects the record encoding without reading a tag.
     pub(crate) const fn advice_encoding(&self) -> AdviceEncoding {
-        if self.count < 1024 || self.shell.rejection.is_some() {
+        if self.count < 1024 || self.shell.certificate.is_some() {
             return AdviceEncoding::Positions;
         }
         match (

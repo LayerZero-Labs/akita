@@ -32,6 +32,7 @@ mod checked_advice;
 
 use super::ChallengePolicy;
 use crate::checked_hint::Advice;
+use crate::operator_norm::{OperatorNormCertificate, PoolRates};
 use crate::{OperatorNormRejection, SparseChallenge, SparseChallengeConfig};
 use akita_error::AkitaError;
 #[cfg(feature = "parallel")]
@@ -75,49 +76,6 @@ fn capture_enabled() -> bool {
     }
 }
 
-/// Lower bounds used to size an operator-norm pool.
-///
-/// `accept` is a rational `u / v` for the probability that one candidate is
-/// accepted: the exact in-range rate times a sizing predicate rate about 3.7
-/// (D64) or 3.8 (D128) standard errors below the rate measured on 20,000
-/// draws. It is an estimate, not a proven bound; the certificate proves only
-/// a lower combined rate. `fail_bits` is a rational lower bound on
-/// `-log2(1 - u / v)`. A wrong rate changes only how often an honest message
-/// runs out, never which challenges are accepted.
-struct PoolRates {
-    accept: (u128, u128),
-    fail_bits: (u128, u128),
-}
-
-/// Pool rates and certified accepted-set exponent of one rejection policy.
-fn operator_norm_rates(rejection: OperatorNormRejection) -> Result<(PoolRates, u32), AkitaError> {
-    match rejection {
-        // In-range rate 0.5557, sizing predicate rate 0.65 (measured 0.6623).
-        // The certificate retains 2^128.062 accepted challenges, a combined
-        // rate of at least 0.1305.
-        OperatorNormRejection::D64_SELECTIVE_L2 => Ok((
-            PoolRates {
-                accept: (3611, 10_000),
-                fail_bits: (64, 100),
-            },
-            128,
-        )),
-        // In-range rate 0.7692, sizing predicate rate 0.78 (measured 0.7908).
-        // The certificate retains 2^128.563 accepted challenges, a combined
-        // rate of at least 0.3694.
-        OperatorNormRejection::D128_SELECTIVE_L2 => Ok((
-            PoolRates {
-                accept: (5999, 10_000),
-                fail_bits: (132, 100),
-            },
-            128,
-        )),
-        _ => Err(AkitaError::InvalidSetup(
-            "unsupported operator-norm rejection policy".into(),
-        )),
-    }
-}
-
 /// The count-independent layout of one sparse family: its shell, rank
 /// width and guaranteed set size. A family validates it once and then lays
 /// out a message for any challenge count.
@@ -125,7 +83,7 @@ fn operator_norm_rates(rejection: OperatorNormRejection) -> Result<(PoolRates, u
 pub(crate) struct SparseChallengeShell {
     ring_d: usize,
     config: SparseChallengeConfig,
-    rejection: Option<OperatorNormRejection>,
+    certificate: Option<&'static OperatorNormCertificate>,
     candidate_bits: usize,
     rank_bits: u32,
     rank_space: u128,
@@ -161,7 +119,7 @@ impl SparseChallengeShell {
                         .find(|shell| {
                             shell.ring_d == ring_d
                                 && shell.config == *config
-                                && shell.rejection == rejection
+                                && shell.rejection() == rejection
                         })
                         .copied()
                 })
@@ -202,7 +160,11 @@ impl SparseChallengeShell {
         })?;
         let weight = u32::try_from(config.weight())
             .map_err(|_| AkitaError::InvalidSetup("sparse challenge weight exceeds u32".into()))?;
-        let (rank_bits, set_bits) = match rejection {
+        let certificate = rejection
+            .map(|rejection| rejection.certificate(ring_d, config))
+            .transpose()
+            .map_err(|error| AkitaError::InvalidSetup(error.into()))?;
+        let (rank_bits, set_bits) = match certificate {
             None => {
                 let rank_bits = u128::BITS - 1 - rank_space.leading_zeros();
                 let set_bits = rank_bits.checked_add(weight).ok_or_else(|| {
@@ -210,16 +172,10 @@ impl SparseChallengeShell {
                 })?;
                 (rank_bits, set_bits)
             }
-            Some(rejection) => {
-                rejection
-                    .validate(ring_d, config)
-                    .map_err(|error| AkitaError::InvalidSetup(error.into()))?;
-                let (_, certified_bits) = operator_norm_rates(rejection)?;
-                (
-                    u128::BITS - (rank_space - 1).leading_zeros(),
-                    certified_bits,
-                )
-            }
+            Some(certificate) => (
+                u128::BITS - (rank_space - 1).leading_zeros(),
+                certificate.accepted_set_bits,
+            ),
         };
         let candidate_bits = usize::try_from(rank_bits)
             .ok()
@@ -229,7 +185,7 @@ impl SparseChallengeShell {
         Ok(Self {
             ring_d,
             config: *config,
-            rejection,
+            certificate,
             candidate_bits,
             rank_bits,
             rank_space,
@@ -247,7 +203,10 @@ impl SparseChallengeShell {
     }
 
     pub(crate) const fn rejection(&self) -> Option<OperatorNormRejection> {
-        self.rejection
+        match self.certificate {
+            Some(certificate) => Some(certificate.rejection),
+            None => None,
+        }
     }
 
     /// Guaranteed `log2` size of the set each challenge is uniform on: `K` for
@@ -269,9 +228,9 @@ impl SparseChallengeShell {
                 "a sparse challenge message needs at least one challenge".into(),
             ));
         }
-        let candidates = match self.rejection {
+        let candidates = match self.certificate {
             None => count,
-            Some(rejection) => pool_len(count, &operator_norm_rates(rejection)?.0)?,
+            Some(certificate) => pool_len(count, &certificate.pool)?,
         };
         let message_len = candidates
             .checked_mul(self.candidate_bits)
@@ -363,7 +322,7 @@ impl SparseChallengeStream {
                 self.shell.config.count_pm1,
                 self.shell.config.count_pm2,
                 self.count,
-                usize::from(self.shell.rejection.is_some())
+                usize::from(self.shell.certificate.is_some())
             );
             use std::fmt::Write;
             for byte in message {
@@ -372,8 +331,11 @@ impl SparseChallengeStream {
             eprintln!("{text}");
         }
 
-        let policy =
-            ChallengePolicy::new(self.shell.ring_d, &self.shell.config, self.shell.rejection)?;
+        let policy = ChallengePolicy::new(
+            self.shell.ring_d,
+            &self.shell.config,
+            self.shell.rejection(),
+        )?;
         let binomials = binomial_table(
             self.shell.ring_d,
             self.shell.config.count_pm1.max(self.shell.config.count_pm2),

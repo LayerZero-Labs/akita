@@ -72,14 +72,8 @@ mod tests {
             successor_ring_dimension,
             output_witness_len,
         )?;
-        nonterminal_level_layout(
-            base_field_bits,
-            challenge_field_bits,
-            lp,
-            relation_geometry,
-            next_outer_payload,
-        )
-        .and_then(NonterminalLevelLayout::encoded_len)
+        FoldProofShape::derive(lp, relation_geometry, next_outer_payload)?
+            .encoded_len(base_field_bits, challenge_field_bits)
     }
 
     fn terminal_response_fixture(
@@ -399,9 +393,7 @@ mod tests {
         assert!(successor_padded_terminal_eor > stale_terminal_eor);
 
         assert_eq!(
-            nonterminal_level_layout(
-                128,
-                128,
+            FoldProofShape::derive(
                 &current,
                 current
                     .relation_address_geometry(
@@ -413,7 +405,7 @@ mod tests {
                     .unwrap(),
                 Some(&successor),
             )
-            .and_then(NonterminalLevelLayout::encoded_len)
+            .and_then(|shape| shape.encoded_len(128, 128))
             .unwrap(),
             exact_level_proof_bytes::<F, F>(
                 &current,

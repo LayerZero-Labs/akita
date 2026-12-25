@@ -78,7 +78,7 @@ pub use layout::{
 };
 #[cfg(feature = "binary")]
 pub use layout::{RelationCoefficientLayout, RelationCoefficientRole, TrinomialSign};
-pub use proof_size::{nonterminal_level_layout, NonterminalLevelLayout};
+pub use proof_size::FoldProofShape;
 pub use ring_relation_mode::{RelationCandidateTopology, RingRelationMode, RingRelationPhase};
 pub use schedule::{
     detect_field_modulus, fold_requires_coefficient_packing, r_decomp_levels,
