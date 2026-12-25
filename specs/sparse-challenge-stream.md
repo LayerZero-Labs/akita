@@ -327,6 +327,23 @@ its run-out probability far below `2^-128`. An exact tail at the certified
 rates would need pools 2 to 3.4 times larger (D64, `W = 8`: 1197 candidates
 instead of 357; D128, `W = 8`: 347 instead of 172) for no soundness gain.
 
+### Symmetrized operator-norm families
+
+Behind `projected-l2`, an operator-norm family can carry
+`FoldChallengeSymmetry::SignedAutomorphism`, which makes the projected L2
+norm check's response mean exact (`specs/projected-l2-norm-check.md`). Its
+message appends `W` trailers of `m = log2(d) + 1` bits after the pool, so
+`message_len = 8 * ceil((B * K + W * m) / 64)`. Trailer `i`, at bit
+`B * K + i * m`, holds a sign bit `e` (its low bit) and `k`, and the decoder
+returns `(-1)^e * c_i(X^(2k+1))` for the `i`-th accepted candidate `c_i`. No
+candidate reads the trailers, so they are uniform and independent of the
+acceptance pattern and the candidates. Replacing the `j`-th accepted
+candidate while keeping every trailer is exact as in "The extractor can
+program one pair", and distinct candidates give distinct challenges under
+one trailer, so the failure bound per message holds as stated. No challenge
+value has probability above `2^-set_bits`, so the proof-of-work price below
+applies. A family without the symmetry reads no trailer.
+
 ### Fold proof-of-work pricing
 
 For fold level `l` with groups `g`, `W_l = sum_g W[l,g]` and
