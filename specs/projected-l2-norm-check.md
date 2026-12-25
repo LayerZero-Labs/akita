@@ -187,7 +187,13 @@ schedule constants, and its levels may shift their digits.
   an `I32` terminal.
 - **Packing (E7):** end to end at a packed fold 1 with one chunk and at a
   two-chunk packed fold; A's price at both equals `collision_bound` with the
-  drawn subring family's `Γ` (`κ₁` at `s = 64`).
+  drawn subring family's `Γ` (`κ₁` at `s = 64`). `I16` coefficient-packing
+  partials against the same cells lifted to `F`, with values at
+  `±(2^15 − 1)` and `−2^15`, on both branches of `seam_packing_partials`
+  (`live_coeff_len` equal to and below `num_rings·D`); and one end-to-end row
+  whose fold-0 witness is wide (cells outside the packed range, for example a
+  one-hot-like root at a `δ = 1` fold 0), because the promoting writer stores
+  `Packed` whenever the actual cells fit.
 - **Planner (E6):** artifact drift for the new artifacts; audit through
   `collision_bound`.
 
@@ -751,17 +757,21 @@ store, through D6.
   adds its `I16` path, which the first slice reads). The first bind folds each
   pair directly with the compact-fold lookup table's own entry formula, and
   the fold's digit bound comes from the exact extrema and feeds
-  `FoldAccumulatorRanges::certify`. Coefficient packing gets
-  its `I16` path in E7: `seam_packing_partials` reads the source witness
-  through `CoeffSlab` instead of `packed_digits()`. E7 also admits the first
-  schedules that need it, those whose packing fold reads a projected-L2
-  producer's witness (fold 1 after a projected-L2 fold 0, as in every studied
-  `+1` to `+3` row). The Stage-1 digit-range prover, the compact quotient
-  prefix and the binary root have no `I16` kernel, nor does tensor packing
-  until E6 adds it for Fp64 producers; they return a typed unsupported error,
-  and D6 keeps an `I16` store away from them (and from coefficient packing
-  until E7). Transfer appends
-  `SuccessorEncoding::SignedI16` (little endian, two bytes per coefficient);
+  `FoldAccumulatorRanges::certify`. Coefficient packing gets its `I16` path
+  in E7: `suffix_witness_coefficient_packing_partials` dispatches once over
+  the source store, and an `I16` slab implements `RingValueSource`, over which
+  `seam_packing_partials` is already generic. E7 attaches at M7's store
+  dispatch, so it edits no `main` file beyond registering that source. Wide
+  values miss the `i8_coeffs()` fast path and convert per coefficient, which
+  E7's benchmark measures. E7 also admits the first schedules that need it,
+  those whose packing fold reads a projected-L2 producer's witness (fold 1
+  after a projected-L2 fold 0, as in every studied `+1` to `+3` row). The
+  Stage-1 digit-range prover, the compact quotient prefix and the binary root
+  have no `I16` kernel, nor does tensor packing until E6 adds it for Fp64
+  producers; they return a typed unsupported error, and D6 keeps an `I16`
+  store away from them (and from coefficient packing until E7). Transfer
+  appends `SuccessorEncoding::SignedI16` (little endian, two bytes per
+  coefficient);
   decoding rejects a wrong length, a value `c` with `|c|` above the producer's
   bound `X` (below), and a packet whose values all fit the packed range
   (non-canonical).
@@ -997,7 +1007,10 @@ kernel benchmarks within ±2% (`scripts/bench_ab.py`); end-to-end phases within
 criterion group `relation_range_image/first_bind_i16`, keeps
 `range_sumcheck_rounds`, `digit_range`, `decompose_fold` and `ntt_matvec`
 within ±2%, and reports `cargo llvm-lines -p akita-cpu-backend` (budget +3%),
-release `.text` (+2%) and build time (+5%).
+release `.text` (+2%) and build time (+5%). E7 adds an `I16` case to the
+criterion group `coefficient_packing`
+(`crates/akita-cpu-backend/benches/coefficient_packing.rs`) and keeps its
+packed cases within ±2%.
 
 ### Alternatives Considered
 
@@ -1139,8 +1152,8 @@ Extension pull requests, base `dev`, feature `projected-l2`:
 | E3 | CPU kernels on `Packed` stores: `project_segments`, square sums, interval weights, streamed `Πᵀλ` | tables against verifier evaluators; new criterion group | E1, M4 |
 | E4 | Prover orchestration (fold attempts with image acceptance, C2), planner opt-in with the class checks D20–D22, the run-out check D26, D6 in the planner and the C3 bound, first-slice end-to-end rows, golden rows | end-to-end, the first-slice rows ending in an `I32` terminal; proof size equals the shape; one rejection per schedule-level check | E2, E3, E5, E8 |
 | E5 | `I16` cells (D-W): `WitnessCoeffs::I16`, the promoting writer, `I16` kernels (the direct first bind, `project_segments` and the square sums), `SuccessorEncoding::SignedI16`, `witness_coeff_abs()` for projected-L2 producers, the prover admission D6 with its declared capacity; lands in E4's train, because the first slice is its first producer | Storage tests; code-size numbers | M7, #551, E1 |
-| E6 | Planner search: radices, route choice, splitting; Euclidean B and D keys through the `L2Squared` arm of `rounded_up_collision_bound`, ring dimension 32 included, with the recorded table digest of P8; filtered draws at unpacked levels of ring dimension 256 and 512 (P5); the searched Rice width (D24) and the shifted envelopes in the search; tensor packing for `I16` cells (Fp64); new schedule artifacts (rule 6), outside `artifacts/schedules-dev/` (O-11) | artifact drift; audit; a level that is not projected-L2 keeps its challenge family and bytes | E4, E5, E8, E9, M6, #552 |
-| E7 | Packing levels: `validate_level_opening_execution` accepts an L2 A route on projected-L2 levels only; packed A priced at the drawn family's `Γ` (P5); D19 and V6's multi-chunk check; the `I16` coefficient-packing path (`seam_packing_partials` through `CoeffSlab`), removed from D6's list; packed folds in the planner; optionally, per-level pools (O-14) | end-to-end at a packed fold 1 (one chunk) and a two-chunk packed fold; rejection of an L2 A route at a packing fold that is not projected-L2 | E4, #548 |
+| E6 | Planner search: radices, route choice, splitting; Euclidean B and D keys through the `L2Squared` arm of `rounded_up_collision_bound`, ring dimension 32 included, with the recorded table digest of P8; filtered draws at unpacked levels of ring dimension 256 and 512 (P5); the searched Rice width (D24) and the shifted envelopes in the search; tensor packing for `I16` cells (Fp64); new schedule artifacts (rule 6), outside `artifacts/schedules-dev/` (O-11) | artifact drift; audit; a level that is not projected-L2 keeps its challenge family and bytes | E4, E5, E7, E8, E9, M6, #552 |
+| E7 | Packing levels: `validate_level_opening_execution` accepts an L2 A route on projected-L2 levels only; packed A priced at the drawn family's `Γ` (P5); D19 and V6's multi-chunk check; the `I16` coefficient-packing path (`seam_packing_partials` through `CoeffSlab`), removed from D6's list; packed folds in the planner; optionally, per-level pools (O-14) | end-to-end at a packed fold 1 (one chunk), at a two-chunk packed fold and with a wide fold-0 witness; `I16` packing partials at the `i16` extremes; rejection of an L2 A route at a packing fold that is not projected-L2; `coefficient_packing` benchmark | E4, #548 |
 | E8 | Terminal encoding: `TerminalResponseShape` gains `coeff_width` and `X_term` (D23) and the searched Rice width (D24), appended and omitted when absent; width-generic decoder; exact `i32` terminal mat-vec; prover terminal acceptance at the scheduled width | Terminal encoding unit tests; existing terminal bytes identical | E1 |
 | E9 | Shifts and flip bits: the `ẑ` shift with its linear sums (V4, V5), F-A and F-B on `ê` and `t̂` at levels ≥ 1, the compression flip bit, `ω₀` with its components in `weights_at`, the shifted envelopes (C4), D25 | Shift tests | E4 |
 | E10 | `I32` cells with an `i64` fold path, `SuccessorEncoding::SignedI32`; D6's bound raised to `2^31 − 1` | Storage tests at `I32` | E5; only for a schedule whose deterministic cell bound exceeds `2^15 − 1` |
