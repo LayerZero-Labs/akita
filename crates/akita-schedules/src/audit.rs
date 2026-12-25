@@ -12,6 +12,7 @@ use akita_params::{
     shared_d_digit_log_basis, validate_role_dims, CommitmentSliceGeometry,
     CommittedGroupBatchProfile, CommittedGroupParams, DecompositionParams, FoldSchedule,
     GadgetDigits, GroupOpenPhaseParams, ProjectedCells, SegmentBound, TerminalFoldParams,
+    TerminalZEncoding,
 };
 
 use crate::candidate::{l2_inner_matrix, selective_l2_inner_matrix, SelectiveL2CandidateGeometry};
@@ -636,6 +637,32 @@ fn audit_terminal(
             "terminal response shape has invalid wire parameters or exceeds the matrix-certified cap",
         ));
     }
+    // Extension seam: projected L2 norm check (#538). The policy may fix an
+    // L2 route's cell width, Rice width and budget; every other terminal has
+    // `I16` cells.
+    params.validate_terminal_coeff_width()?;
+    let expected = params
+        .response_l2_sq_cap()
+        .map(|cap| {
+            policy
+                .terminal_response_policy
+                .l2_route_z_encoding(group.z_coords, cap)
+        })
+        .transpose()?
+        .flatten();
+    let scheduled = TerminalZEncoding {
+        coeff_width: group.coeff_width,
+        z_rice_low_bits: group.z_rice_low_bits,
+        z_payload_bytes: group.z_payload_bytes,
+    };
+    if expected.map_or(!group.coeff_width.is_i16(), |expected| {
+        scheduled != expected
+    }) {
+        return Err(invalid(
+            label,
+            "terminal z encoding is not the one its policy fixes",
+        ));
+    }
     Ok(())
 }
 
@@ -718,7 +745,8 @@ mod tests {
     use crate::{PlannerCostModelId, RingDimensionSchedule, SelectionPolicyId};
     use akita_params::{
         ChunkedWitnessCfg, InnerRoleParams, SisL2TableDigest, SisModulusProfileId,
-        SisSecurityPolicyId, SisTableDigest, TailSegmentLayout,
+        SisSecurityPolicyId, SisTableDigest, TailSegmentGroupLayout, TailSegmentLayout,
+        TerminalCoeffWidth, TerminalResponsePolicyId,
     };
 
     const INNER_WIDTH: usize = 16;
@@ -755,10 +783,11 @@ mod tests {
             opening_basis_range: (3, 6),
             witness_chunk: ChunkedWitnessCfg::default(),
             recursive_setup_planning: false,
+            terminal_response_policy: TerminalResponsePolicyId::I16CellsScaleRiceV1,
         }
     }
 
-    fn l2_terminal(policy: &PlannerPolicy) -> TerminalFoldParams {
+    fn l2_terminal(policy: &PlannerPolicy, response_cap: u128) -> TerminalFoldParams {
         let sparse = akita_challenges::selective_l2_challenge_config(64)
             .map(akita_challenges::FoldChallengeDistribution::SignedSparse)
             .expect("certified D64 L2 challenge");
@@ -773,7 +802,7 @@ mod tests {
                 fold_basis: 16,
                 fold_digit_count: 3,
                 fold_challenge_config: &sparse,
-                response_l2_sq_cap: Some(RESPONSE_CAP),
+                response_l2_sq_cap: Some(response_cap),
                 norm_proof_shape: Some(akita_params::PhysicalL2NormProofShape::Direct {
                     physical_response_len: INNER_WIDTH * 64,
                 }),
@@ -796,14 +825,15 @@ mod tests {
             input_witness_len: 1_024,
         };
         terminal.response_shape =
-            TerminalResponseShape::derive(&terminal, 10).expect("valid terminal response shape");
+            TerminalResponseShape::derive(&terminal, 10, policy.terminal_response_policy)
+                .expect("valid terminal response shape");
         terminal
     }
 
     #[test]
     fn terminal_audit_rejects_an_active_chunked_level() {
         let mut policy = policy();
-        let terminal = l2_terminal(&policy);
+        let terminal = l2_terminal(&policy, RESPONSE_CAP);
         policy.witness_chunk = akita_params::MultiChunkProfileId::W2R3.cfg();
         audit_terminal(&terminal, TerminalL2ModelState { fold_level: 3 }, &policy)
             .expect("terminal after the chunked prefix");
@@ -819,7 +849,7 @@ mod tests {
     #[test]
     fn terminal_audit_rejects_a_stale_l2_bucket() {
         let policy = policy();
-        let mut terminal = l2_terminal(&policy);
+        let mut terminal = l2_terminal(&policy, RESPONSE_CAP);
         audit_terminal(&terminal, TerminalL2ModelState { fold_level: 3 }, &policy)
             .expect("canonical terminal matrix");
 
@@ -842,5 +872,57 @@ mod tests {
         assert!(
             audit_terminal(&terminal, TerminalL2ModelState { fold_level: 3 }, &policy,).is_err()
         );
+    }
+
+    #[test]
+    fn terminal_audit_admits_i32_cells_only_under_an_admitted_opted_in_policy() {
+        const WIDE_RESPONSE_CAP: u128 = 4_000_000_000;
+        let state = TerminalL2ModelState { fold_level: 3 };
+        let x_term = WIDE_RESPONSE_CAP.isqrt();
+        let wide = PlannerPolicy {
+            terminal_response_policy: TerminalResponsePolicyId::I32CellsSearchedRiceV1,
+            ..policy()
+        };
+        let narrow = l2_terminal(&policy(), WIDE_RESPONSE_CAP);
+        assert!(narrow.response_shape.layout.groups[0].coeff_width.is_i16());
+        audit_terminal(&narrow, state, &policy()).expect("i16 cells");
+        let derived = TerminalResponseShape::derive(&narrow, 10, wide.terminal_response_policy);
+        if wide.terminal_response_policy.validate().is_err() {
+            assert!(matches!(derived, Err(AkitaError::InvalidSetup(_))));
+            let mut crafted = narrow;
+            crafted.response_shape.layout.groups[0].coeff_width =
+                TerminalCoeffWidth::I32 { x_term };
+            assert!(matches!(
+                audit_terminal(&crafted, state, &wide),
+                Err(AkitaError::InvalidSetup(_))
+            ));
+            return;
+        }
+        let terminal = TerminalFoldParams {
+            response_shape: derived.expect("an admitted opted-in policy"),
+            ..narrow
+        };
+        let group = terminal.response_shape.layout.groups[0];
+        assert_eq!(group.coeff_width, TerminalCoeffWidth::I32 { x_term });
+        assert_eq!(group.z_linf_cap, None);
+        audit_terminal(&terminal, state, &wide).expect("an opted-in policy admits i32 cells");
+        assert!(audit_terminal(&terminal, state, &policy()).is_err());
+        let stale = |edit: fn(&mut TailSegmentGroupLayout)| {
+            let mut stale = terminal.clone();
+            edit(&mut stale.response_shape.layout.groups[0]);
+            stale
+        };
+        for stale in [
+            stale(|group| group.z_rice_low_bits += 1),
+            stale(|group| group.z_payload_bytes += 1),
+            stale(|group| {
+                group.coeff_width = TerminalCoeffWidth::I32 {
+                    x_term: WIDE_RESPONSE_CAP.isqrt() + 1,
+                }
+            }),
+            stale(|group| group.z_linf_cap = Some(WIDE_RESPONSE_CAP.isqrt())),
+        ] {
+            assert!(audit_terminal(&stale, state, &wide).is_err());
+        }
     }
 }

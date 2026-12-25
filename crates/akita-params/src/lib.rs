@@ -24,6 +24,8 @@ pub use setup_mode::SetupMode;
 pub mod signed_digit;
 pub mod sis;
 pub mod tail_golomb_rice_low_bits;
+/// Extension seam: projected L2 norm check (#538).
+pub mod terminal_response_policy;
 mod transcript_grinding;
 #[path = "transcript_grinding/plan.rs"]
 mod transcript_grinding_plan;
@@ -104,6 +106,10 @@ pub use sis::{
     SisTableKey, SmallCommitPrime, SmallModulusMatrixKey, DEFAULT_SIS_SECURITY_POLICY,
 };
 pub use tail_golomb_rice_low_bits::{rice_low_bits_for_cap, wire_rice_low_bits};
+pub use terminal_response_policy::{
+    TerminalCell, TerminalCoeffWidth, TerminalResponsePolicyId, TerminalZEncoding,
+    TERMINAL_I32_CELL_LIMIT,
+};
 pub use transcript_grinding::{
     independent_batch_loss_factor, multilinear_point_loss_factor, polynomial_identity_loss_factor,
     powers_batch_loss_factor, ring_switch_alpha_loss_factor, ChallengeFieldOrder,

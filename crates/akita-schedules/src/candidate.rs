@@ -215,6 +215,7 @@ mod tests {
             opening_basis_range: (1, 1),
             witness_chunk: ChunkedWitnessCfg::default(),
             recursive_setup_planning: false,
+            terminal_response_policy: akita_params::TerminalResponsePolicyId::I16CellsScaleRiceV1,
         };
         let challenge = akita_challenges::FoldChallengeDistribution::SignedSparse(
             akita_challenges::D64_SELECTIVE_L2_CHALLENGE_CONFIG,
@@ -275,6 +276,7 @@ mod tests {
             opening_basis_range: (4, 4),
             witness_chunk: ChunkedWitnessCfg::default(),
             recursive_setup_planning: false,
+            terminal_response_policy: akita_params::TerminalResponsePolicyId::I16CellsScaleRiceV1,
         };
         let challenge = akita_challenges::FoldChallengeDistribution::SignedSparse(
             akita_challenges::D128_SELECTIVE_L2_CHALLENGE_CONFIG,

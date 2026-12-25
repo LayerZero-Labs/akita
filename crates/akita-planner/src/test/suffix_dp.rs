@@ -327,8 +327,12 @@ fn query_prefix_checks_cached_suffix_against_the_complete_root_path() {
     let (terminal_params, linf_cap) =
         akita_params::TerminalFoldParams::try_from_expanded_group(params.clone())
             .expect("terminal parameters");
-    let response_shape = akita_params::TerminalResponseShape::derive(&terminal_params, linf_cap)
-        .expect("terminal response shape");
+    let response_shape = akita_params::TerminalResponseShape::derive(
+        &terminal_params,
+        linf_cap,
+        akita_params::TerminalResponsePolicyId::I16CellsScaleRiceV1,
+    )
+    .expect("terminal response shape");
     let candidate = |queries| super::ScheduleCandidate {
         first_direct_setup_field_len: std::num::NonZeroUsize::new(1),
         first_direct_output_witness_len: 512,

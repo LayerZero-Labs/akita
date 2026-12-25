@@ -4,13 +4,17 @@ use akita_algebra::CyclotomicRing;
 use akita_error::AkitaError;
 use jolt_field::{CanonicalEncoding, Field};
 
-use crate::prepared_cache::{TerminalNttCache, TERMINAL_I16_LOG_BASIS};
+use super::cells::TerminalNttCell;
+use crate::prepared_cache::TerminalNttCache;
 
-/// Compute the terminal prepared negacyclic matrix product for signed-i16 rings.
-pub(super) fn centered_rows<F, const D: usize>(
+/// Compute the terminal prepared negacyclic matrix product for signed rings.
+///
+/// Extension seam: projected L2 norm check (#538). `C` is the terminal cell
+/// width; `i16` cells run the prepared signed-i16 product directly.
+pub(super) fn centered_rows<F, C: TerminalNttCell, const D: usize>(
     terminal_ntt: &TerminalNttCache,
     num_rows: usize,
-    rhs: &[[i16; D]],
+    rhs: &[[C; D]],
 ) -> Result<Vec<CyclotomicRing<F, D>>, AkitaError>
 where
     F: Field + CanonicalEncoding + akita_serialization::AkitaSerialize,
@@ -25,9 +29,7 @@ where
     if num_rows == 0 || rhs.is_empty() {
         return Ok(vec![CyclotomicRing::zero(); num_rows]);
     }
-    terminal_ntt
-        .get::<D>()?
-        .mat_vec_i16(TERMINAL_I16_LOG_BASIS, num_rows, rhs)
+    C::mat_vec(terminal_ntt.get::<D>()?, num_rows, rhs)
 }
 
 #[cfg(test)]
@@ -35,6 +37,7 @@ mod tests {
     use super::*;
     use crate::prepared_cache::{
         terminal_ntt_cache_requirement, TerminalNttCacheRequirement, TERMINAL_I16_ABS_BOUND,
+        TERMINAL_I16_LOG_BASIS,
     };
     use akita_algebra::ntt::ifma52::ifma52_enabled;
     use akita_algebra::ntt::tables::{Q128_NUM_PRIMES, Q32_NUM_PRIMES};
@@ -369,11 +372,11 @@ mod tests {
         let cache = terminal_cache(&setup, 10, 5).expect("terminal cache");
         let rhs = vec![[1i16; 32]; 5];
         assert!(matches!(
-            centered_rows::<F, 32>(&cache, 2, &rhs),
+            centered_rows::<F, i16, 32>(&cache, 2, &rhs),
             Err(AkitaError::InvalidSetup(_))
         ));
         assert!(matches!(
-            centered_rows::<F, D>(&TerminalNttCache::default(), 2, &[[1i16; D]; 5]),
+            centered_rows::<F, i16, D>(&TerminalNttCache::default(), 2, &[[1i16; D]; 5]),
             Err(AkitaError::InvalidSetup(_))
         ));
     }

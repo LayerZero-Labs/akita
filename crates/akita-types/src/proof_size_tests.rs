@@ -87,7 +87,12 @@ mod tests {
         lp: &CommittedGroupParams,
     ) -> (TerminalResponse<F>, TerminalResponseShape) {
         let terminal = TerminalFoldParams::from_expanded_group(lp.clone());
-        let shape = TerminalResponseShape::derive(&terminal, 127).expect("terminal response shape");
+        let shape = TerminalResponseShape::derive(
+            &terminal,
+            127,
+            akita_params::TerminalResponsePolicyId::I16CellsScaleRiceV1,
+        )
+        .expect("terminal response shape");
         let layout = shape.layout.clone();
         let group = layout.groups[0];
         let rice_low_bits = group.z_rice_low_bits;

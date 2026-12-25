@@ -17,7 +17,7 @@ use akita_params::layout::field_bytes;
 use akita_params::layout::tail_segments::{
     TailSegmentGroupLayout, TailSegmentLayout, TerminalResponseShape,
 };
-use akita_params::TerminalFoldParams;
+use akita_params::{TerminalCell, TerminalCoeffWidth, TerminalFoldParams};
 
 /// Clear terminal response carried on the wire.
 ///
@@ -188,14 +188,23 @@ fn append_field_coeffs<F: Field + AkitaSerialize, W: Write>(
 }
 
 /// Decode terminal `z` with the exact schedule-owned norm route and wire shape.
-pub fn decode_terminal_z_golomb_payload(
+///
+/// Extension seam: projected L2 norm check (#538). `C` must hold the group's
+/// scheduled cell width: `i16` for an `I16` group, `i32` for an `I32` group.
+pub fn decode_terminal_z_golomb_payload<C: TerminalCell>(
     payload: &[u8],
     group: &TailSegmentGroupLayout,
-) -> Result<Vec<i16>, AkitaError> {
+) -> Result<Vec<C>, AkitaError> {
+    group.coeff_width.validate()?;
+    if !C::holds(group.coeff_width) {
+        return Err(AkitaError::InvalidSetup(
+            "terminal z cell type does not hold its scheduled width".into(),
+        ));
+    }
     if payload.len() > group.z_payload_bytes {
         return Err(AkitaError::InvalidProof);
     }
-    let wire_abs_bound = group.z_linf_cap.unwrap_or(i16::MAX as u128);
+    let wire_abs_bound = group.z_coefficient_cap().unwrap_or(C::LIMIT);
     let rice_low_bits = group.z_rice_low_bits;
     let zigzag_w = golomb_rice_zigzag_width(wire_abs_bound);
     let max_quotient = golomb_rice_max_quotient_for_cap(wire_abs_bound, rice_low_bits, zigzag_w)?;
@@ -207,12 +216,12 @@ pub fn decode_terminal_z_golomb_payload(
         max_quotient,
         |value| {
             if group
-                .z_linf_cap
+                .z_coefficient_cap()
                 .is_some_and(|cap| i128::from(value).unsigned_abs() > cap)
             {
                 return Err(AkitaError::InvalidProof);
             }
-            i16::try_from(value).map_err(|_| AkitaError::InvalidProof)
+            C::try_from(value).map_err(|_| AkitaError::InvalidProof)
         },
     )?;
     // Canonical decoding rejects nonzero padding and trailing bytes. Therefore
@@ -246,7 +255,15 @@ where
         ));
     }
     params.validate_terminal_linf_cap(group.z_linf_cap)?;
-    decode_terminal_z_golomb_payload(&z_payload, group)?;
+    params.validate_terminal_coeff_width()?;
+    match group.coeff_width {
+        TerminalCoeffWidth::I16 => {
+            decode_terminal_z_golomb_payload::<i16>(&z_payload, group).map(drop)?;
+        }
+        TerminalCoeffWidth::I32 { .. } => {
+            decode_terminal_z_golomb_payload::<i32>(&z_payload, group).map(drop)?;
+        }
+    }
     Ok(TerminalResponse {
         layout: scheduled_shape.layout.clone(),
         z_payloads: vec![z_payload],
