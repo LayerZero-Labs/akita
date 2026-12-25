@@ -12,6 +12,8 @@ mod coefficient_packing_relation;
 pub mod commitment;
 pub mod compression_relation_weights;
 mod fold_challenges;
+#[cfg(feature = "projected-l2")]
+mod projected_l2_terms;
 pub mod relation;
 pub mod relation_range_image;
 mod relation_sumcheck;
@@ -72,6 +74,8 @@ pub(crate) use levels::{
     FoldLevelProof, NextWitnessBinding, PhysicalL2NormProof, SetupSumcheckProof,
     TerminalLevelProof,
 };
+#[cfg(feature = "projected-l2")]
+pub use projected_l2_terms::{ProjectedL2Terms, ProjectedSquareTerm, ProjectionTerm};
 pub use relation::{
     assemble_compressed_relation_rhs, assemble_relation_rhs, generate_relation_rhs,
     relation_claim_from_compressed_rhs_extension, relation_claim_from_layout_extension,

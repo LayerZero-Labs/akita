@@ -664,3 +664,28 @@ fn fold_candidate_replays_all_groups_as_one_transaction() {
     assert_eq!(verified, live);
     verifier.finish().unwrap().check_eof(state).unwrap();
 }
+
+#[test]
+fn projection_seeds_are_one_squeeze_per_part_after_their_run() {
+    let order = ChallengeFieldOrder::from_full_capacity(128).unwrap();
+    let plan =
+        GrindingPlan::new(vec![GrindingRun::projection_seeds(4, 3).unwrap()], order).unwrap();
+    let mut state = new_prover_channel(b"projection-seeds");
+    let mut prover = ProverGrinding::new(&mut state, &plan);
+    let seeds = prover.projection_seeds(4, 3).unwrap();
+    prover.finish().unwrap();
+    assert_eq!(seeds.len(), 3);
+    assert!(seeds[0] != seeds[1] && seeds[1] != seeds[2]);
+    let proof = state.narg_string().to_vec();
+    assert!(proof.is_empty());
+
+    let mut state = new_verifier_channel(b"projection-seeds", &proof);
+    let mut verifier = VerifierGrinding::new(&mut state, &plan);
+    assert_eq!(verifier.projection_seeds(4, 3).unwrap(), seeds);
+    verifier.finish().unwrap().check_eof(state).unwrap();
+
+    let mut state = new_verifier_channel(b"projection-seeds", &proof);
+    let mut verifier = VerifierGrinding::new(&mut state, &plan);
+    assert!(verifier.projection_seeds(4, 2).is_err());
+    assert!(verifier.finish().is_err());
+}

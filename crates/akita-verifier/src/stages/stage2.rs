@@ -292,14 +292,9 @@ where
         E: ChallengeCodec,
         G: ClaimReplay<F, E, Claim = V>,
     {
-        let NormCheckTerms::RangeImage {
-            range_image_evaluation,
-            batching,
-            ..
-        } = &self.norm_check;
         let claim = G::add(
             &G::add(
-                &G::scale(range_image_evaluation, *batching),
+                &self.norm_check.claim_with(G::scale, G::constant),
                 &G::constant(self.relation.claim),
             ),
             self.opening.opening_claim(),
