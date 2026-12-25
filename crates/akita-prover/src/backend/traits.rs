@@ -240,16 +240,13 @@ where
     /// to serve them to its rounds.
     /// Sparse negative-binary weights optionally add per-address `w(w+1)` predicates.
     #[cfg(feature = "binary")]
-    #[allow(clippy::too_many_arguments)]
     fn begin_root_relation(
         &self,
         _witness: &Self::WitnessHandle,
         _weights: akita_types::native_root_relation::NativeRootWeights<E>,
         _negative_binary_weights: Vec<(usize, E)>,
         _claim: E,
-        _stage1_point: &[E],
-        _range_image_evaluation: E,
-        _batching: E,
+        _norm_check: akita_types::NormCheckTerms<'_, E>,
     ) -> Result<Self::Stage2SessionHandle, AkitaError> {
         Err(AkitaError::InvalidInput(
             "backend does not compile native root relations".into(),
@@ -259,7 +256,7 @@ where
     fn begin_stage2(
         &self,
         relation_handle: Self::RelationHandle,
-        plan: crate::backend::ValidatedRelationSessionPlan<'_, F, E>,
+        terms: crate::backend::RelationSumcheckTerms<'_, F, E>,
     ) -> Result<Self::Stage2SessionHandle, AkitaError>;
 
     fn stage2_input_claim(
