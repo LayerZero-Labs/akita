@@ -138,6 +138,8 @@ pub(crate) struct Search<'a> {
     pub(crate) grid: Grid,
     /// The search gives up, with no plan, once this passes.
     pub(crate) deadline: Option<Instant>,
+    /// Threads that expand one level's partial schedules.
+    pub(crate) threads: usize,
 }
 
 /// Result of one search.
@@ -316,10 +318,60 @@ impl Search<'_> {
         best
     }
 
+    /// Expand every live state, split over one projection cache per thread, and keep the
+    /// cheapest candidate per grid cell. `None` once the deadline passes.
+    fn expand_all(
+        &self,
+        caches: &mut [ProjectionCache],
+        index: usize,
+        live: &[State],
+    ) -> Option<Frontier> {
+        let chunk = live.len().div_ceil(caches.len()).max(1);
+        let parts: Vec<Option<Frontier>> = std::thread::scope(|scope| {
+            let handles: Vec<_> = caches
+                .iter_mut()
+                .zip(live.chunks(chunk))
+                .map(|(cache, states)| {
+                    scope.spawn(move || {
+                        let mut next = Frontier::new();
+                        for state in states {
+                            if self
+                                .deadline
+                                .is_some_and(|deadline| Instant::now() > deadline)
+                            {
+                                return None;
+                            }
+                            self.expand(cache, index, state, &mut next);
+                        }
+                        Some(next)
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|handle| handle.join().ok().flatten())
+                .collect()
+        });
+        let mut merged = Frontier::new();
+        for part in parts {
+            for (key, candidate) in part? {
+                if merged
+                    .get(&key)
+                    .is_none_or(|(kept, _)| candidate.0.cost < kept.cost)
+                {
+                    merged.insert(key, candidate);
+                }
+            }
+        }
+        Some(merged)
+    }
+
     /// Cheapest schedule from any of the root sources, with the number of partial
     /// schedules kept per level.
     pub(crate) fn run(&self, roots: &[Witness]) -> Searched {
-        let mut cache = ProjectionCache::new(self.model.field.modulus);
+        let mut caches: Vec<ProjectionCache> = (0..self.threads.max(1))
+            .map(|_| ProjectionCache::new(self.model.field.modulus))
+            .collect();
         let mut nodes: Vec<Node> = Vec::new();
         let mut frontier: Vec<State> = roots
             .iter()
@@ -349,24 +401,19 @@ impl Search<'_> {
             if index == self.grid.max_levels {
                 break;
             }
-            let mut next = Frontier::new();
-            for state in &frontier {
-                if self
-                    .deadline
-                    .is_some_and(|deadline| Instant::now() > deadline)
-                {
-                    return Searched {
-                        plan: None,
-                        kept,
-                        timed_out: true,
-                    };
-                }
-                // A partial schedule already costlier than a complete one cannot win.
-                if best.as_ref().is_some_and(|best| state.cost >= best.0) {
-                    continue;
-                }
-                self.expand(&mut cache, index, state, &mut next);
-            }
+            // A partial schedule already costlier than a complete one cannot win.
+            let live: Vec<State> = frontier
+                .iter()
+                .filter(|state| best.as_ref().is_none_or(|best| state.cost < best.0))
+                .copied()
+                .collect();
+            let Some(next) = self.expand_all(&mut caches, index, &live) else {
+                return Searched {
+                    plan: None,
+                    kept,
+                    timed_out: true,
+                };
+            };
             frontier = undominated(next.into_values().collect(), self.grid.cost_slack)
                 .into_iter()
                 .map(|(state, node)| {

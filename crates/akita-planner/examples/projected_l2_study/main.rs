@@ -8,7 +8,8 @@
 //! ```
 //!
 //! `study` runs the waterfall of `waterfall()`, or the groups named in `STUDY_GROUP`
-//! (comma-separated), on `STUDY_THREADS` threads. With `STUDY_JSON_DIR` set, every row
+//! (comma-separated), `STUDY_THREADS` rows at a time, each search on
+//! `STUDY_SEARCH_THREADS` threads; `STUDY_ROW_SECONDS` caps one row. With `STUDY_JSON_DIR` set, every row
 //! also writes `<case>.<row>.json` there, and `json-catalog` writes `<case>.catalog.json`.
 
 mod baseline;
@@ -168,6 +169,10 @@ fn execute(baseline: &Baseline, run: &Run) -> Result<Outcome, StudyError> {
         objective: run.objective,
         grid: run.grid,
         deadline,
+        threads: std::env::var("STUDY_SEARCH_THREADS")
+            .ok()
+            .and_then(|threads| threads.parse::<usize>().ok())
+            .unwrap_or(1),
     };
     let roots = root_sources(baseline, &run.axes);
     let Searched {
