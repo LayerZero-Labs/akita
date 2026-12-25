@@ -1,6 +1,9 @@
 use super::*;
 use crate::backend::OperationCtx;
-use crate::backend::{EvaluationTraceDescription, Stage2OpeningDescription};
+use crate::backend::{
+    CompressionBinaryTerm, EvaluationTraceDescription, RelationSumcheckTerms,
+    Stage2OpeningDescription,
+};
 use akita_transcript::ChallengeCodec;
 use akita_types::GrindingReplay;
 use jolt_field::AdditiveGroup;
@@ -10,22 +13,21 @@ pub(super) use commitment::{commit_next_witness, CommittedNextWitness};
 
 use akita_params::{FoldProofShape, InnerCommitSecurityRoute, OpeningClaimsLayout};
 use akita_types::{
-    batch_l2_virtual_evaluations, CoefficientPackingBatchSemantics, DigitRangeEqualityPoint,
-    OpeningFamily, PhysicalResponsePlan, RelationRangeImagePlan,
+    CoefficientPackingBatchSemantics, DigitRangeEqualityPoint, NormCheckTerms, OpeningFamily,
+    PhysicalResponsePlan, RelationRangeImagePlan, ResponseNormTerm,
 };
 
-pub(in crate::protocol::prove) struct PhysicalL2ProverReplay<E: Field> {
+/// The virtual evaluations a fused physical L2 norm proof leaves at Stage 1's
+/// final point.
+struct PhysicalL2Evaluations<E: Field> {
     plan: PhysicalResponsePlan,
-    point: Vec<E>,
     virtual_evaluations: Vec<E>,
-    batching: Vec<E>,
-    claim: E,
 }
 
 struct Stage1ProveOutput<E: Field> {
     point: Vec<E>,
     range_image_evaluation: E,
-    physical_l2: Option<PhysicalL2ProverReplay<E>>,
+    physical_l2: Option<PhysicalL2Evaluations<E>>,
 }
 
 pub(in crate::protocol::prove) struct Stage2ProveOutput<E: Field> {
@@ -352,44 +354,49 @@ impl<'a> FoldSuccessorParams<'a> {
     }
 }
 
-fn prepare_physical_l2_batch<F, E, C>(
+fn prepare_response_norm<F, E, C>(
     grinding: &mut akita_types::ProverGrinding<'_, C>,
-    level: usize,
-    physical_l2: Option<PhysicalL2ProverReplay<E>>,
-) -> Result<Option<PhysicalL2ProverReplay<E>>, AkitaError>
+    level: u32,
+    stage1_point: &[E],
+    physical_l2: Option<PhysicalL2Evaluations<E>>,
+) -> Result<Option<ResponseNormTerm<E>>, AkitaError>
 where
     C: akita_types::ProverGrindingChannel + akita_transcript::PrivateProofChannel<F>,
     F: Field + CanonicalEncoding + AkitaSerialize,
-    E: ExtField<F> + AkitaSerialize + ChallengeCodec,
+    E: ExtField<F> + Ring + AkitaSerialize + ChallengeCodec,
 {
-    let Some(mut replay) = physical_l2 else {
+    let Some(PhysicalL2Evaluations {
+        plan,
+        virtual_evaluations,
+    }) = physical_l2
+    else {
         return Ok(None);
     };
-    let level =
-        u32::try_from(level).map_err(|_| AkitaError::Internal("fold level exceeds u32".into()))?;
     let eta = grinding
         .grinded_ext_challenge::<E>(akita_params::GrindingSite::L2VirtualBatch { level })?;
-    (replay.claim, replay.batching) =
-        batch_l2_virtual_evaluations(eta, &replay.virtual_evaluations);
-    Ok(Some(replay))
+    ResponseNormTerm::new(plan, stage1_point.to_vec(), eta, &virtual_evaluations).map(Some)
 }
 
-fn prepare_stage2_compression<F, E, H, C>(
+fn prepare_compression_binary<'a, F, E, H, C>(
     grinding: &mut akita_types::ProverGrinding<'_, C>,
-    level: usize,
-    rs: &mut RingSwitchOutput<E, H>,
-) -> Result<E, AkitaError>
+    level: u32,
+    rs: &RingSwitchOutput<E, H>,
+    stage1_point: &'a [E],
+) -> Result<Option<CompressionBinaryTerm<'a, E>>, AkitaError>
 where
     C: akita_types::ProverGrindingChannel + akita_transcript::PrivateProofChannel<F>,
     F: Field + CanonicalEncoding + AkitaSerialize,
     E: ExtField<F> + AkitaSerialize + ChallengeCodec,
 {
     if !rs.compressed {
-        return Ok(E::zero());
+        return Ok(None);
     }
-    let level =
-        u32::try_from(level).map_err(|_| AkitaError::Internal("fold level exceeds u32".into()))?;
-    grinding.grinded_ext_challenge::<E>(akita_params::GrindingSite::CompressionBinary { level })
+    let batching = grinding
+        .grinded_ext_challenge::<E>(akita_params::GrindingSite::CompressionBinary { level })?;
+    Ok(Some(CompressionBinaryTerm {
+        point: stage1_point,
+        batching,
+    }))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -651,13 +658,15 @@ where
         &relation_range_image_plan,
         &fold_shape,
     )?;
-    let physical_l2 = prepare_physical_l2_batch::<F, E, C>(grinding, level, physical_l2)?;
-    let compression = prepare_stage2_compression::<F, E, _, C>(grinding, level, &mut rs)?;
+    let response_norm =
+        prepare_response_norm::<F, E, C>(grinding, fold_level, &stage1_point, physical_l2)?;
+    let compression_binary =
+        prepare_compression_binary::<F, E, _, C>(grinding, fold_level, &rs, &stage1_point)?;
     let batching_coeff =
         grinding.grinded_ext_challenge::<E>(akita_params::GrindingSite::Stage2Batch {
             level: fold_level,
         })?;
-    let (linear_terms, scalar_opening_claim) = prepare_relation_sumcheck::<F, E, _>(
+    let (opening, opening_claim) = prepare_relation_sumcheck::<F, E, _>(
         lp,
         &opening_batch,
         opening_semantics,
@@ -686,28 +695,31 @@ where
         witness_evaluation: w_eval,
     } = prove_stage2::<F, E, _, C>(
         &consumer_ctx,
-        level,
+        fold_level,
         grinding,
-        batching_coeff,
-        rs,
-        &stage1_point,
-        range_image_evaluation,
-        relation_claim,
-        compression,
-        physical_l2,
-        linear_terms,
-        scalar_opening_claim,
-        &relation_range_image_plan,
-        crate::backend::RelationWeightRequest {
-            relation: &instance,
-            parameters: lp,
-            alpha,
-            tau1: &tau1,
-            claim_coefficients: &relation_coefficients,
-            opening_source_len: next_opening_source_len,
-            opening_ring_dimension: next_opening_ring_dim,
-            relation_plan: &relation_range_image_plan,
-            groups: &relation_groups,
+        rs.relation_handle,
+        RelationSumcheckTerms {
+            norm_check: NormCheckTerms::RangeImage {
+                point: &stage1_point,
+                range_image_evaluation,
+                batching: batching_coeff,
+            },
+            relation: crate::backend::RelationWeightRequest {
+                relation: &instance,
+                parameters: lp,
+                alpha,
+                tau1: &tau1,
+                claim_coefficients: &relation_coefficients,
+                opening_source_len: next_opening_source_len,
+                opening_ring_dimension: next_opening_ring_dim,
+                relation_plan: &relation_range_image_plan,
+                groups: &relation_groups,
+            },
+            relation_claim,
+            opening,
+            opening_claim,
+            response_norm,
+            compression_binary,
         },
         setup_batch
             .filter(|_| next_params.setup_contribution_mode() == SetupContributionMode::Direct),

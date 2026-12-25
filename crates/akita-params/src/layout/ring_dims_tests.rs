@@ -42,6 +42,7 @@ fn schedule(root: CommittedGroupParams, terminal: CommittedGroupParams) -> FoldS
                         z_linf_cap: Some(1),
                         z_payload_bytes: 1,
                         z_rice_low_bits: 0,
+                        coeff_width: crate::TerminalCoeffWidth::I16,
                     }],
                     logical_num_elems: 3 * ring_dimension,
                 },

@@ -1,6 +1,6 @@
 //! Stable policy identity shared by trusted artifacts and offline generation.
 
-use akita_params::digest_descriptor_bytes;
+use akita_params::{digest_descriptor_bytes, TerminalResponsePolicyId};
 
 use crate::{PlannerPolicy, RingDimensionSchedule};
 
@@ -26,6 +26,7 @@ pub fn policy_digest(policy: &PlannerPolicy) -> [u8; 32] {
         opening_basis_range,
         witness_chunk,
         recursive_setup_planning,
+        terminal_response_policy,
     } = *policy;
     let mut bytes = Vec::new();
     bytes.extend_from_slice(b"AKITA-PLANNER-POLICY-V1");
@@ -51,6 +52,11 @@ pub fn policy_digest(policy: &PlannerPolicy) -> [u8; 32] {
     write_u64(&mut bytes, u64::from(recursive_setup_search_policy.tag()));
     write_optional_usize(&mut bytes, setup_field_budget);
     write_u64(&mut bytes, min_offloaded_witness_contraction as u64);
+    // Extension seam: projected L2 norm check (#538). The default terminal
+    // response policy writes nothing, so it adds nothing to the identity.
+    if terminal_response_policy != TerminalResponsePolicyId::I16CellsScaleRiceV1 {
+        write_u64(&mut bytes, u64::from(terminal_response_policy.tag()));
+    }
     digest_descriptor_bytes(&bytes)
 }
 
@@ -118,7 +124,7 @@ fn write_u64(bytes: &mut Vec<u8>, value: u64) {
 
 #[cfg(test)]
 mod tests {
-    use super::policy_digest;
+    use super::{policy_digest, TerminalResponsePolicyId};
     use crate::{
         PlannerCostModelId, PlannerPolicy, RecursiveSetupSearchPolicy, RecursiveSplitSearchPolicy,
         RingDimensionSchedule, SelectionPolicyId, SelectiveL2ResponseModelId,
@@ -155,6 +161,7 @@ mod tests {
             opening_basis_range: (3, 6),
             witness_chunk: akita_params::ChunkedWitnessCfg::default(),
             recursive_setup_planning: false,
+            terminal_response_policy: TerminalResponsePolicyId::I16CellsScaleRiceV1,
         }
     }
 
@@ -169,6 +176,11 @@ mod tests {
         assert_ne!(digests[0], digests[1]);
         assert_ne!(digests[0], digests[2]);
         assert_ne!(digests[1], digests[2]);
+        let wide_terminal = PlannerPolicy {
+            terminal_response_policy: TerminalResponsePolicyId::I32CellsSearchedRiceV1,
+            ..policy_with(SelectiveL2ResponseModelId::TypedProtocolMomentsV1)
+        };
+        assert!(!digests.contains(&policy_digest(&wide_terminal)));
     }
 
     #[test]

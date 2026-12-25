@@ -8,7 +8,7 @@ use crate::tail_golomb_rice_low_bits::{
     rice_low_bits_for_cap, tail_z_planner_bits_per_coord, wire_rice_low_bits,
 };
 use crate::wire_limits::{checked_shape_len, checked_shape_sequence_len};
-use crate::TerminalFoldParams;
+use crate::{TerminalCoeffWidth, TerminalFoldParams, TerminalResponsePolicyId, TerminalZEncoding};
 
 /// Digest bytes each terminal group sends in place of the last live block of
 /// `e` and of `t`, which the verifier recomputes from the relation it
@@ -60,7 +60,10 @@ pub struct TailSegmentLayout {
 }
 
 /// Per-group terminal segment geometry.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+///
+/// The stored form appends `coeff_width` and omits it when `I16`
+/// (`stored_form`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TailSegmentGroupLayout {
     pub z_coords: usize,
     /// Field elements of `e` on the wire, covering
@@ -78,6 +81,22 @@ pub struct TailSegmentGroupLayout {
     pub z_rice_low_bits: u32,
     /// Scheduled byte budget for this group's Golomb-coded z payload.
     pub z_payload_bytes: usize,
+    /// Extension seam: projected L2 norm check (#538). Integer width of the
+    /// decoded `z` cells; `I16` for every schedule without a projected-L2
+    /// terminal.
+    pub coeff_width: TerminalCoeffWidth,
+}
+
+impl TailSegmentGroupLayout {
+    /// Coefficient bound that decoding enforces within the cell type: the
+    /// Linf cap, or an `I32` group's `X_term`.
+    #[must_use]
+    pub const fn z_coefficient_cap(&self) -> Option<u128> {
+        match self.coeff_width {
+            TerminalCoeffWidth::I16 => self.z_linf_cap,
+            TerminalCoeffWidth::I32 { x_term } => Some(x_term),
+        }
+    }
 }
 
 /// Shape of the clear terminal response payload.
@@ -103,6 +122,13 @@ impl TailSegmentLayout {
             push_usize(bytes, group.z_payload_bytes);
         }
         push_usize(bytes, self.logical_num_elems);
+        // Extension seam: projected L2 norm check (#538). Appended only when a
+        // group has `I32` cells, so a layout of `I16` groups writes none.
+        if self.groups.iter().any(|group| !group.coeff_width.is_i16()) {
+            for group in &self.groups {
+                group.coeff_width.append_descriptor_bytes(bytes);
+            }
+        }
     }
 
     #[must_use]
@@ -158,7 +184,11 @@ impl Valid for TailSegmentLayout {
                     "tail segment group has zero z_coords".to_string(),
                 ));
             }
-            if group.z_linf_cap == Some(0) || group.z_rice_low_bits >= 64 {
+            if group.z_linf_cap == Some(0)
+                || group.z_rice_low_bits >= 64
+                || group.coeff_width.validate().is_err()
+                || (!group.coeff_width.is_i16() && group.z_linf_cap.is_some())
+            {
                 return Err(SerializationError::InvalidData(
                     "tail segment group has invalid z wire parameters".to_string(),
                 ));
@@ -197,7 +227,17 @@ impl TerminalResponseShape {
     /// `encoding_scale` selects the frozen Golomb parameters and payload byte
     /// budget. It is also the verifier cap for a Linf route. An L2 route emits
     /// no Linf cap and enforces only its complete response energy.
-    pub fn derive(params: &TerminalFoldParams, encoding_scale: u128) -> Result<Self, AkitaError> {
+    ///
+    /// Extension seam: projected L2 norm check (#538). `policy` may fix an L2
+    /// route's encoding instead
+    /// ([`TerminalResponsePolicyId::l2_route_z_encoding`]);
+    /// [`TerminalResponsePolicyId::I16CellsScaleRiceV1`] takes the
+    /// scale-derived encoding.
+    pub fn derive(
+        params: &TerminalFoldParams,
+        encoding_scale: u128,
+        policy: TerminalResponsePolicyId,
+    ) -> Result<Self, AkitaError> {
         if encoding_scale == 0 {
             return Err(AkitaError::InvalidSetup(
                 "terminal response encoding scale must be nonzero".to_string(),
@@ -218,8 +258,16 @@ impl TerminalResponseShape {
             .checked_mul(params.inner.matrix.output_rank())
             .and_then(|value| value.checked_mul(d))
             .ok_or_else(|| AkitaError::InvalidSetup("terminal t coordinates overflow".into()))?;
-        let z_rice_low_bits = wire_rice_low_bits(encoding_scale);
-        let z_payload_bytes = z_payload_budget_from_cap(z_coords, encoding_scale);
+        let encoding = params
+            .response_l2_sq_cap()
+            .map(|cap| policy.l2_route_z_encoding(z_coords, cap))
+            .transpose()?
+            .flatten()
+            .unwrap_or_else(|| TerminalZEncoding {
+                coeff_width: TerminalCoeffWidth::I16,
+                z_rice_low_bits: wire_rice_low_bits(encoding_scale),
+                z_payload_bytes: z_payload_budget_from_cap(z_coords, encoding_scale),
+            });
         let logical_num_elems = z_coords
             .checked_add(e_field_elems)
             .and_then(|value| value.checked_add(t_field_elems))
@@ -242,8 +290,9 @@ impl TerminalResponseShape {
                             ));
                         }
                     },
-                    z_rice_low_bits,
-                    z_payload_bytes,
+                    z_rice_low_bits: encoding.z_rice_low_bits,
+                    z_payload_bytes: encoding.z_payload_bytes,
+                    coeff_width: encoding.coeff_width,
                 }],
                 logical_num_elems,
             },
@@ -276,6 +325,10 @@ pub(crate) fn z_payload_budget_from_cap(z_coords: usize, cap: u128) -> usize {
     let bits_per_coord = tail_z_planner_bits_per_coord(low_bits_cap);
     z_coords.saturating_mul(bits_per_coord).div_ceil(8)
 }
+
+/// Extension seam: projected L2 norm check (#538).
+#[path = "tail_segments/stored_form.rs"]
+mod stored_form;
 
 #[cfg(test)]
 #[path = "tail_segments/internal_tests.rs"]

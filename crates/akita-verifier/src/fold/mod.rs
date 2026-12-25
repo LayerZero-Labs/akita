@@ -28,7 +28,9 @@ use crate::stages::opening_semantics::{prepare_opening_semantics, OpeningSemanti
 use crate::stages::relation_claim::prepare_relation_claim;
 use crate::stages::ring_switch::{ring_switch_relation_plan, ring_switch_verifier};
 use crate::stages::stage1::verify_stage1;
-use crate::stages::stage2::{replay_stage2, validate_stage2_replay};
+use crate::stages::stage2::{
+    replay_stage2, validate_stage2_replay, RelationSumcheckTerms, RelationTerm,
+};
 use crate::stages::stage3::verify_stage3;
 use akita_error::AkitaError;
 use akita_params::{BasisMode, CommittedGroupParams, FoldProofShape, OpeningClaimsLayout};
@@ -171,12 +173,19 @@ where
         &rs,
         &relation,
     )?;
+    let stage2_terms = RelationSumcheckTerms::new(
+        &stage1,
+        RelationTerm {
+            claim: relation.claim,
+            weights: &rs.relation_matrix_evaluator,
+            alpha: rs.alpha,
+        },
+        opening_semantics,
+    );
     let stage2_rounds = replay_stage2::<F, E, _>(
         grinding,
         level,
-        &stage1,
-        relation.claim,
-        &opening_semantics,
+        &stage2_terms,
         prepared.fold_shape.stage2_sumcheck(),
     )?;
     let defer = matches!(setup_policy, crate::SetupPolicy::Defer(_));
@@ -245,10 +254,9 @@ where
         .transpose()?;
     let stage2 = validate_stage2_replay::<F, E, G>(
         setup,
-        stage1,
         &rs,
         stage3.as_ref().map(|replay| replay.claim),
-        opening_semantics,
+        &stage2_terms,
         stage2_rounds,
         fold_setup,
     )?;

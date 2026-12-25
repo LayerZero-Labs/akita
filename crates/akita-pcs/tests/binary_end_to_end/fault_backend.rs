@@ -236,16 +236,13 @@ impl FaultBackend {
             .map(Some)
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn begin_fault_root_relation(
         &self,
         witness: &W,
         weights: NativeRootWeights<F>,
         negative_binary_weights: Vec<(usize, F)>,
         claim: F,
-        stage1_point: &[F],
-        range_image_evaluation: F,
-        batching: F,
+        norm_check: akita_types::NormCheckTerms<'_, F>,
     ) -> Result<Stage2, AkitaError> {
         // A malicious prover is allowed to use an incorrect public oracle. Make
         // its own sumcheck consistent so it emits a complete proof; the real
@@ -280,15 +277,8 @@ impl FaultBackend {
             .filter(|(_, weight)| !weight.is_zero())
             .collect();
         let weights = NativeRootWeights::new(weights.table_len(), terms, weights.claim())?;
-        self.inner.begin_root_relation(
-            witness,
-            weights,
-            negative_binary_weights,
-            claim,
-            stage1_point,
-            range_image_evaluation,
-            batching,
-        )
+        self.inner
+            .begin_root_relation(witness, weights, negative_binary_weights, claim, norm_check)
     }
 }
 
