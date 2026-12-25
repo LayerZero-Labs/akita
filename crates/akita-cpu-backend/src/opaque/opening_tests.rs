@@ -633,7 +633,7 @@ mod extension_challenges {
                 params.own_group_mut().profile.outer.matrix =
                     OuterCommitMatrixParams::new_unchecked(
                         outer.security_policy(),
-                        outer.sis_table_key().table_digest,
+                        outer.sis_table_key().unwrap().table_digest,
                         outer.sis_modulus_profile(),
                         outer.output_rank(),
                         outer.input_width(),

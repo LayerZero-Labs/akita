@@ -6,12 +6,12 @@ use akita_error::AkitaError;
 use crate::descriptor_bytes::push_usize;
 use crate::schedule::GroupCommitPhaseParams;
 use crate::sis::{
-    num_digits_open, rounded_up_collision_inf_norm, rounded_up_role_a_inf_norm,
+    num_digits_open, rounded_up_collision_bound, rounded_up_role_a_inf_norm,
     small_modulus_outer_depth, InnerCommitMatrixParams, InnerCommitModulus,
     InnerCommitSecurityRoute, SisMatrixRole, SisModulusProfileId, SisSecurityPolicyId,
     SisTableDigest,
 };
-use crate::{CommitmentRingDims, DecompositionParams};
+use crate::{CommitmentRingDims, DecompositionParams, SegmentBound};
 
 /// Schedule-selected procedure for opening one committed group.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -298,15 +298,18 @@ impl GroupOpenPhaseParams {
                 "precommitted outer digit depth does not match its frozen basis".into(),
             ));
         }
-        let frozen_b_bound = rounded_up_collision_inf_norm(
+        let declared_b_bound = layout.outer.matrix.security_key().priced_bound();
+        let frozen_b_bound = rounded_up_collision_bound(
             policy.sis_security_policy,
             policy.sis_modulus_profile,
             SisMatrixRole::Outer,
             layout.outer.matrix.ring_dimension(),
-            layout.outer.digits.log_basis,
+            SegmentBound::DigitRange {
+                log_basis: layout.outer.digits.log_basis,
+            },
         )
         .ok_or_else(|| AkitaError::InvalidSetup("no precommitted B-role norm".into()))?;
-        if layout.outer.matrix.coeff_linf_bound() < frozen_b_bound {
+        if !declared_b_bound.covers(frozen_b_bound) {
             return Err(AkitaError::InvalidSetup(
                 "precommitted group B bound is below its frozen outer-basis requirement".into(),
             ));
@@ -341,15 +344,17 @@ impl GroupOpenPhaseParams {
                 "precommitted A bound does not cover the certified opening basis".into(),
             ));
         }
-        let required_b_bound = rounded_up_collision_inf_norm(
+        let required_b_bound = rounded_up_collision_bound(
             policy.sis_security_policy,
             policy.sis_modulus_profile,
             SisMatrixRole::Outer,
             layout.outer.matrix.ring_dimension(),
-            log_basis_open,
+            SegmentBound::DigitRange {
+                log_basis: log_basis_open,
+            },
         )
         .ok_or_else(|| AkitaError::InvalidSetup("no precommitted B-role norm".into()))?;
-        if required_b_bound > layout.outer.matrix.coeff_linf_bound() {
+        if !declared_b_bound.covers(required_b_bound) {
             return Err(AkitaError::InvalidSetup(
                 "precommitted B bound does not cover the certified opening basis".into(),
             ));
@@ -541,6 +546,12 @@ impl GroupOpenPhaseParams {
     ///
     /// Transcript pricing and both fold draws read this one value, so the
     /// challenge set the proof of work is priced against is the set drawn.
+    ///
+    /// Extension seam: projected L2 norm check (#538). With `projected-l2`, a
+    /// packed group whose A route is L2 draws under its subring's certified
+    /// filter when the family has one, and unfiltered otherwise. Without the
+    /// feature that route is refused here. Schedule validation refuses it in
+    /// every build until the norm check admits it for its own levels.
     pub fn fold_challenge_family(&self) -> Result<FoldChallengeFamily, AkitaError> {
         let matrix = self.inner_commit_matrix_params();
         let d_a = matrix.ring_dimension();
@@ -561,22 +572,27 @@ impl GroupOpenPhaseParams {
             OpeningMethod::SubringCoefficientPacking {
                 challenge_subring_dimension,
             } => {
-                if !matches!(
-                    matrix.security_route(),
+                let rejection = match matrix.security_route() {
                     InnerCommitSecurityRoute::Linf(_)
-                        | InnerCommitSecurityRoute::LinfSmallModulus { .. }
-                ) {
-                    return Err(AkitaError::InvalidSetup(
-                        "coefficient packing requires an L-infinity A security route".into(),
-                    ));
-                }
+                    | InnerCommitSecurityRoute::LinfSmallModulus { .. } => None,
+                    #[cfg(feature = "projected-l2")]
+                    InnerCommitSecurityRoute::L2 { .. } => {
+                        config.projected_l2_operator_norm_rejection(challenge_subring_dimension)
+                    }
+                    #[cfg(not(feature = "projected-l2"))]
+                    InnerCommitSecurityRoute::L2 { .. } => {
+                        return Err(AkitaError::InvalidSetup(
+                            "coefficient packing requires an L-infinity A security route".into(),
+                        ));
+                    }
+                };
                 FoldChallengeFamily::new(
                     FoldChallengeDrawDomain::SubringCoefficientPacking {
                         challenge_subring_dimension,
                     },
                     challenge_subring_dimension,
                     config,
-                    None,
+                    rejection,
                 )
             }
         }

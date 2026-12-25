@@ -443,6 +443,10 @@ separate certificate checkers under `scripts/operator_norm/`.
 
 Other ring dimensions use their production sparse shell without operator norm
 rejection. For those dimensions, L2 security sets `gamma` to the shell L1 norm.
+With the off-by-default `projected-l2` feature of `akita-challenges`, the
+certificate table also holds threshold-11 filters for the D256 and D512
+production shells, certified at 129.080777 and 132.009923 bits for the
+projected L2 norm check (#538); the selective-L2 route never selects them.
 
 ### Measured challenge covariance
 
@@ -1498,6 +1502,7 @@ fully folded into the Book.
 * `crates/akita-params/src/sis/physical_l2.rs`.
 * `crates/akita-params/src/schedule/profiles.rs`.
 * `crates/akita-challenges/src/config.rs`.
+* `crates/akita-challenges/src/operator_norm.rs`.
 * `crates/akita-challenges/src/sampler/mod.rs`.
 * `crates/akita-planner/src/response_model.rs`.
 * `crates/akita-planner/src/schedule_params/candidate/recursive.rs`.

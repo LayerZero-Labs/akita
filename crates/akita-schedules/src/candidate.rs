@@ -1,14 +1,15 @@
 //! Shared candidate-construction helpers.
 
 use crate::runtime::PlannerPolicy;
-use akita_challenges::FoldChallengeDistribution;
+use akita_challenges::{FoldChallengeDistribution, FoldChallengeDrawDomain, FoldChallengeFamily};
 use akita_error::AkitaError;
 use akita_params::sis::{
     min_secure_l2_rank, projected_role_ring_count, role_a_collision_l2_sq_for_response_bound,
-    rounded_up_collision_inf_norm, sis_l2_table_key_for_collision_sq, FoldChallengeNorms,
-    SisTableKey,
+    rounded_up_collision_bound, sis_l2_table_key_for_collision_sq, ScheduleSisBound, SisTableKey,
 };
-use akita_params::{InnerCommitMatrixParams, PhysicalL2NormProofShape, SisMatrixRole};
+use akita_params::{
+    InnerCommitMatrixParams, PhysicalL2NormProofShape, SegmentBound, SisMatrixRole,
+};
 
 /// Exact public geometry that may admit one selective physical-L2 A matrix.
 #[derive(Clone, Copy, Debug)]
@@ -60,13 +61,17 @@ pub fn selective_l2_inner_matrix(
             geometry.fold_digit_count,
         )?,
     };
-    let challenge_mass = geometry
-        .fold_challenge_config
-        .operator_norm_rejection(geometry.ring_dimension)
-        .map_or_else(
-            || FoldChallengeNorms::new(geometry.fold_challenge_config).l1_norm,
-            |rejection| u128::from(rejection.threshold),
-        );
+    // The L2 route draws under the family's certified filter when it has one
+    // (`GroupOpenPhaseParams::fold_challenge_family`).
+    let challenge_mass = FoldChallengeFamily::new(
+        FoldChallengeDrawDomain::EvaluationTrace,
+        geometry.ring_dimension,
+        *geometry.fold_challenge_config,
+        geometry
+            .fold_challenge_config
+            .operator_norm_rejection(geometry.ring_dimension),
+    )?
+    .collision_operator_bound();
     let collision_l2_sq =
         role_a_collision_l2_sq_for_response_bound(challenge_mass, response_l2_sq_cap)
             .ok_or_else(|| AkitaError::InvalidSetup("L2 collision bound overflow".into()))?;
@@ -126,13 +131,16 @@ pub fn projected_collision_role_price(
     {
         return None;
     }
-    let coeff_linf_bound = rounded_up_collision_inf_norm(
+    let ScheduleSisBound::Linf(coeff_linf_bound) = rounded_up_collision_bound(
         policy.sis_security_policy,
         policy.sis_modulus_profile,
         role,
         role_dimension,
-        log_basis,
-    )?;
+        SegmentBound::DigitRange { log_basis },
+    )?
+    else {
+        return None;
+    };
     let physical_width = projected_role_ring_count(source_dimension, role_dimension, native_width)?;
     Some((
         sis_key_at_dimension(policy, role, role_dimension, coeff_linf_bound),
@@ -144,6 +152,7 @@ pub fn projected_collision_role_price(
 mod tests {
     use super::*;
     use crate::{PlannerCostModelId, SelectionPolicyId};
+    use akita_params::sis::FoldChallengeNorms;
     use akita_params::{
         ChunkedWitnessCfg, DecompositionParams, SisL2TableDigest, SisModulusProfileId,
         SisSecurityPolicyId, SisTableDigest,

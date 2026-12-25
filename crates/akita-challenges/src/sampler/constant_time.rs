@@ -20,7 +20,7 @@
 //! [`sample_indexed_challenges_from_seed`]: super::sample_indexed_challenges_from_seed
 
 use super::xof::{IndexedXofPrefix, XofCursor};
-use super::{D64_SELECTIVE_L2_OP_NORM_TABLE, MAX_OP_NORM_ATTEMPTS};
+use super::{op_norm_table, MAX_OP_NORM_ATTEMPTS};
 use crate::{
     OperatorNormRejection, SparseChallenge, D64_L2_OP_NORM_PM1_COUNT, D64_L2_OP_NORM_PM2_COUNT,
     D64_SELECTIVE_L2_CHALLENGE_CONFIG, INLINE_SPARSE_WEIGHT,
@@ -65,10 +65,9 @@ pub fn sample_challenge_ct(seed: &[u8]) -> Result<SparseChallenge, AkitaError> {
 /// and timing contract as [`sample_challenge_ct`].
 pub fn sample_challenge_ct_counted(seed: &[u8]) -> Result<(SparseChallenge, usize), AkitaError> {
     let config = D64_SELECTIVE_L2_CHALLENGE_CONFIG;
-    let threshold = OperatorNormRejection::D64_SELECTIVE_L2.threshold;
-    let table = D64_SELECTIVE_L2_OP_NORM_TABLE
-        .as_ref()
-        .map_err(|message| AkitaError::InvalidSetup((*message).into()))?;
+    let rejection = OperatorNormRejection::D64_SELECTIVE_L2;
+    let threshold = rejection.threshold;
+    let table = op_norm_table(rejection.certificate(CHALLENGE_RING_DIM, &config)?)?;
     let prefix =
         IndexedXofPrefix::new(seed).map_err(|message| AkitaError::InvalidSetup(message.into()))?;
     let mut cursor = XofCursor::new();

@@ -1,9 +1,11 @@
 //! Weak-binding collision norms (Hachi paper, Lemma 7) and the folded-witness
 //! bound, per witness role.
 //!
-//! [`rounded_up_collision_inf_norm`] returns the audited SIS coefficient
-//! `L∞` bucket ready to feed [`super::ajtai_key::min_secure_rank`]. The folded witness `z`
-//! is decomposed (not Ajtai-committed), so it has no SIS bucket.
+//! [`collision_bound`] maps the bound a fold proves on a `B` or `D` opening to
+//! the collision its key must cover, and [`rounded_up_collision_bound`] rounds
+//! it to the audited bucket ready to feed [`super::ajtai_key::min_secure_rank`].
+//! The folded witness `z` is decomposed (not Ajtai-committed), so it has no
+//! SIS bucket.
 
 use akita_challenges::FoldChallengeDistribution;
 use akita_error::AkitaError;
@@ -16,31 +18,95 @@ use super::decomposition_digits::balanced_digit_interval_diameter;
 #[cfg(test)]
 use super::decomposition_digits::{balanced_digit_abs_max, num_digits_for_linf_cap};
 use crate::layout::digit_math::isqrt_ceil;
+use crate::layout::segment_bound::SegmentBound;
 
 pub use super::fold_linf_cap::{
     rademacher_proxy_variance, FoldWitnessLinfCapConfig, FOLD_LINF_GRIND_TARGET_ACCEPT_PROB_DEN,
     FOLD_LINF_GRIND_TARGET_ACCEPT_PROB_NUM,
 };
 
-/// Rounded-up SIS infinity norm when adding/subtracting two small digits. A
-/// small digit is a digit that is between `-(basis/2)` and `basis/2 - 1`.
-/// Therefore, the largest abs value of their subtraction is `basis - 1`.
-pub fn rounded_up_collision_inf_norm(
+/// Norm bound on a SIS collision: the price a matrix key is audited against.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScheduleSisBound {
+    /// Coefficient-`L∞` collision bound.
+    Linf(u128),
+    /// Squared `L2` bound on the complete scalar collision vector.
+    L2Squared(u128),
+}
+
+impl ScheduleSisBound {
+    /// Whether a key priced at `self` binds every collision within `required`.
+    ///
+    /// Bounds in different norms are incomparable, so they never cover each
+    /// other.
+    #[must_use]
+    pub fn covers(self, required: Self) -> bool {
+        match (self, required) {
+            (Self::Linf(priced), Self::Linf(required))
+            | (Self::L2Squared(priced), Self::L2Squared(required)) => priced >= required,
+            (Self::Linf(_), Self::L2Squared(_)) | (Self::L2Squared(_), Self::Linf(_)) => false,
+        }
+    }
+}
+
+/// Norm of the worst binding collision of a `B` or `D` commitment whose
+/// openings each satisfy `bound`. **Every `B` and `D` key of a fold schedule
+/// is priced by this map:** the planner builds keys from it, and the audit and
+/// the precommitted-group admission check keys against it.
+///
+/// Two accepted openings of one commitment differ by a SIS solution, so the
+/// collision is the largest difference of two coefficients the bound admits. A
+/// balanced digit in base `b` lies in `[-b/2, b/2 - 1]`, so two digits differ
+/// by at most `b - 1`. No fold challenge enters a `B` or `D` collision, so
+/// this map takes none.
+///
+/// The `A` matrix is not priced here. Its collision comes from the
+/// weak-binding lemma and depends on the fold challenge and on how the
+/// response is recomposed from digits and chunks, which
+/// [`rounded_up_role_a_inf_norm`] and
+/// [`role_a_collision_l2_sq_for_response_bound`] own.
+///
+/// Returns `None` on overflow.
+#[must_use]
+pub fn collision_bound(bound: SegmentBound) -> Option<ScheduleSisBound> {
+    match bound {
+        SegmentBound::DigitRange { log_basis } => 1u128
+            .checked_shl(log_basis)?
+            .checked_sub(1)
+            .map(ScheduleSisBound::Linf),
+    }
+}
+
+/// [`collision_bound`] of `bound`, rounded up to the audited table ladder
+/// of a `role` matrix: the smallest price a key of that matrix may carry.
+///
+/// Returns `None` when no audited key can carry that price: the collision
+/// overflows `u128`, or no `role` table cell in its norm covers it at
+/// `(sis_modulus_profile, ring_dimension)`. The result does not say which,
+/// because every caller handles both alike: the planner drops the candidate,
+/// and the audit and the admission checks refuse the row.
+#[must_use]
+pub fn rounded_up_collision_bound(
     policy: SisSecurityPolicyId,
     sis_modulus_profile: SisModulusProfileId,
     role: SisMatrixRole,
     ring_dimension: usize,
-    log_basis: u32,
-) -> Option<u128> {
-    let linf = 1u128.checked_shl(log_basis)?.checked_sub(1)?;
-    ceil_supported_linf_bound(
-        policy,
-        SisTableDigest::CURRENT,
-        sis_modulus_profile,
-        role,
-        ring_dimension as u32,
-        linf,
-    )
+    bound: SegmentBound,
+) -> Option<ScheduleSisBound> {
+    match collision_bound(bound)? {
+        ScheduleSisBound::Linf(linf) => ceil_supported_linf_bound(
+            policy,
+            SisTableDigest::CURRENT,
+            sis_modulus_profile,
+            role,
+            ring_dimension as u32,
+            linf,
+        )
+        .map(ScheduleSisBound::Linf),
+        // No `B` or `D` key is priced in this norm yet. Extension seam: projected
+        // L2 norm check (#538); this arm becomes the Euclidean table lookup.
+        ScheduleSisBound::L2Squared(_) => None,
+    }
 }
 
 /// Weak-binding lemma physical coefficient-`L∞` norm bound:
@@ -429,6 +495,29 @@ pub fn fold_witness_linf_cap(
 mod tests {
     use super::super::ajtai_key::DEFAULT_SIS_SECURITY_POLICY;
     use super::*;
+
+    #[test]
+    fn digit_range_collision_is_the_alphabet_diameter() {
+        // Balanced base-16 digits lie in [-8, 7], so two of them differ by at
+        // most 15.
+        assert_eq!(
+            collision_bound(SegmentBound::DigitRange { log_basis: 4 }),
+            Some(ScheduleSisBound::Linf(15))
+        );
+        assert_eq!(
+            collision_bound(SegmentBound::DigitRange { log_basis: 128 }),
+            None
+        );
+    }
+
+    #[test]
+    fn a_price_covers_only_bounds_of_its_own_norm_that_it_dominates() {
+        assert!(ScheduleSisBound::Linf(7).covers(ScheduleSisBound::Linf(7)));
+        assert!(!ScheduleSisBound::Linf(3).covers(ScheduleSisBound::Linf(7)));
+        assert!(ScheduleSisBound::L2Squared(8).covers(ScheduleSisBound::L2Squared(4)));
+        assert!(!ScheduleSisBound::L2Squared(8).covers(ScheduleSisBound::Linf(1)));
+        assert!(!ScheduleSisBound::Linf(8).covers(ScheduleSisBound::L2Squared(1)));
+    }
 
     #[test]
     fn physical_response_bound_uses_the_complete_difference_interval() {

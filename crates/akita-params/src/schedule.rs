@@ -7,6 +7,7 @@ use crate::{
 use akita_error::AkitaError;
 
 mod descriptor;
+mod fold_response;
 mod native_root;
 mod profiles;
 mod sis_occurrences;
@@ -16,9 +17,7 @@ pub use profiles::{
     CommittedGroupBatchProfile, CommittedSourceEncoding, GroupCommitPhaseParams,
     PrecommittedGroupProfiles, ScheduleLookupKey, ScheduleLookupOrderKey,
 };
-pub use sis_occurrences::{
-    ScheduleSisBound, ScheduleSisOccurrence, ScheduleSisRole, ScheduleSmallModulusOccurrence,
-};
+pub use sis_occurrences::{ScheduleSisOccurrence, ScheduleSisRole, ScheduleSmallModulusOccurrence};
 pub use sizing::{detect_field_modulus, r_decomp_levels};
 
 /// Refuse recursive fold `index` when any group it consumes or commits has a

@@ -71,12 +71,12 @@ pub(crate) fn residual_envelope(source_rows: usize, columns: usize) -> u128 {
 
 /// Check a selected digit rank against explicit role-specific matrix admission,
 /// including failure of its predecessor, using the independently derived width.
-pub(crate) fn assert_digit_rank<R: akita_params::sis::LinfMatrixRole>(
+pub(crate) fn assert_digit_rank<R: akita_params::sis::MatrixRole>(
     label: SetupStreamLabel,
     width: usize,
 ) {
     use akita_params::sis::{
-        LinfCommitMatrix, SisMatrixRole, SisModulusProfileId, SisTableDigest,
+        CommitMatrix, SisMatrixRole, SisModulusProfileId, SisTableDigest,
         DEFAULT_SIS_SECURITY_POLICY,
     };
     assert_eq!(
@@ -93,7 +93,7 @@ pub(crate) fn assert_digit_rank<R: akita_params::sis::LinfMatrixRole>(
     );
     assert_eq!(label.degree, 64);
     let admit = |rank| {
-        LinfCommitMatrix::<R>::try_new(
+        CommitMatrix::<R>::try_new(
             DEFAULT_SIS_SECURITY_POLICY,
             SisTableDigest::CURRENT,
             SisModulusProfileId::Q64Offset59,

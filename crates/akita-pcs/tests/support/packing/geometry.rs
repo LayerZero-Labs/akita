@@ -24,10 +24,7 @@ pub(super) fn rebuild_group_output_matrices(
     )?
     .physical_input_width();
     params.own_group_mut().profile.outer.matrix =
-        akita_params::OuterCommitMatrixParams::try_new_with_min_rank(
-            params.outer().matrix.sis_table_key(),
-            outer_width,
-        )?;
+        params.outer().matrix.try_with_min_rank(outer_width)?;
     let d_width = akita_params::opening_d_segment_width(
         params.opening_method(),
         extension_degree,
@@ -37,10 +34,7 @@ pub(super) fn rebuild_group_output_matrices(
         params.blocks().live_blocks,
         num_claims,
     )?;
-    params.open_matrix = akita_params::OpenCommitMatrixParams::try_new_with_min_rank(
-        params.open_matrix.sis_table_key(),
-        d_width,
-    )?;
+    params.open_matrix = params.open_matrix.try_with_min_rank(d_width)?;
     Ok(())
 }
 
