@@ -40,7 +40,8 @@ impl FoldSchedule {
     ///
     /// The row passes when its root has no group with a small-modulus inner
     /// matrix, a canonical input, no chunk ends, an output of exactly
-    /// `physical_cells` and no accumulated setup prefix, and
+    /// `physical_cells`, no accumulated setup prefix and a witness basis of at
+    /// least `log_digit_bound` bits, and
     /// when its first recursive fold reads exactly `physical_cells` cells as
     /// one chunk of single digits in the root's basis, adopts no group, and
     /// has the declared setup prefix or none.
@@ -88,6 +89,13 @@ impl FoldSchedule {
             (
                 self.root_accumulated_setup_prefix_len == 0,
                 "root setup prefix",
+            ),
+            // `validate_fold_response_capacity` bounds the first successor's
+            // source by the root's witness bound, which must therefore cover
+            // the native root's digits.
+            (
+                log_digit_bound <= root.params.witness_log_basis(),
+                "root witness basis",
             ),
         ];
         require(ROOT_GEOMETRY, &root_conditions)?;

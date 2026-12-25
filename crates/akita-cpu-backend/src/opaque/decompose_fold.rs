@@ -3,6 +3,15 @@
 use akita_error::AkitaError;
 use jolt_field::solinas::parallel::*;
 
+/// Largest absolute fold-response coefficient the CPU fold kernels carry.
+///
+/// The kernels accumulate a response in `i32` with additions that release
+/// builds do not check (`sources/poly_helpers/decompose_fold_partitioned.rs`,
+/// `sources/onehot/decompose_fold.rs`). `ProofAdmission::prepare_executor`
+/// admits a schedule only when its honest fold responses stay within this
+/// capacity.
+pub(crate) const FOLD_RESPONSE_ABS_CAPACITY: u128 = i32::MAX as u128;
+
 /// Prover-side output of the decompose + challenge-fold step.
 ///
 /// This is a CPU kernel value, not a protocol-facing witness. Protocol code

@@ -854,11 +854,16 @@ mod tests {
             .profile
             .inner
             .matrix = small_modulus_inner_matrix();
+        let mut narrow_root = schedule.clone();
+        let own = narrow_root.root.params.own_group_mut();
+        own.opening.log_basis_open = 2;
+        own.profile.outer.digits.log_basis = 2;
         for (changed, condition) in [
             (
                 small_modulus_root,
                 "trusted geometry: root small-modulus group",
             ),
+            (narrow_root, "trusted geometry: root witness basis"),
             (no_fold, "trusted geometry: no recursive fold"),
             (moved_output, "trusted geometry: root output length"),
             (root_prefix, "trusted geometry: root setup prefix"),
