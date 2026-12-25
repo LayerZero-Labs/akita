@@ -48,6 +48,7 @@ fn op_norm_table(certificate: &OperatorNormCertificate) -> Result<Arc<OpNormTabl
         let policy = certificate.rejection;
         let build = match certificate.root_rounding {
             RootRounding::SignedEnclosure => OpNormTable::new,
+            RootRounding::Reflected => OpNormTable::new_reflected,
         };
         let table = build(
             certificate.ring_dimension,

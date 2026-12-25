@@ -443,6 +443,9 @@ separate certificate checkers under `scripts/operator_norm/`.
 
 Other ring dimensions use their production sparse shell without operator norm
 rejection. For those dimensions, L2 security sets `gamma` to the shell L1 norm.
+The certificate table also holds threshold-11 filters for the D256 and D512
+production shells, certified at 129.080777 and 132.009923 bits for the
+projected L2 norm check (#538); the selective-L2 route never selects them.
 
 ### Measured challenge covariance
 

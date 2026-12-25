@@ -25,8 +25,9 @@
 //! accepted set. The pool size only bounds how often an honest message runs
 //! out: at most `2^-161` at the sizing rate below the measured predicate rate.
 //! At the certified rate the bound depends on the count `W`: at most `2^-32`
-//! for D64 with `W <= 64` and `2^-79` for D128 with `W <= 191`, and no useful
-//! bound for D64 past about `W = 200`.
+//! for D64 with `W <= 64`, `2^-79` for D128 with `W <= 191`, `2^-57` for D256
+//! with `W <= 64` and `2^-115` for D512 with `W <= 512`; no useful bound for
+//! D64 past about `W = 200`, and `2^-4.7` for D256 at `W = 256`.
 
 mod checked_advice;
 

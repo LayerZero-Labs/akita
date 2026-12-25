@@ -10,6 +10,8 @@
 
 use crate::SparseChallengeConfig;
 
+mod projected_l2;
+
 /// D=64 exact shell used by the selective-L2 operator-norm route.
 ///
 /// The raw family has about 130.15 bits of support. The independently checked
@@ -92,6 +94,9 @@ impl OperatorNormRejection {
 pub(crate) enum OperatorNormSelection {
     /// Every fold on the selective-L2 route at the row's ring dimension.
     SelectiveL2,
+    /// Only a family built with the row's rejection. No schedule builds one
+    /// yet; the projected L2 norm check will.
+    ProjectedL2,
 }
 
 /// How a filter's fixed-point root table is built. A table entry decides
@@ -106,13 +111,17 @@ pub(crate) enum RootRounding {
     /// Round the interval enclosure of each signed root coordinate to its
     /// floor midpoint.
     SignedEnclosure,
+    /// Take the `SignedEnclosure` entries of the first quadrant and obtain
+    /// every other entry by reflecting one of them, so that the predicate is
+    /// exactly invariant under `x -> x^j` for odd `j`.
+    Reflected,
 }
 
 /// Lower bounds used to size an operator-norm candidate pool.
 ///
 /// `accept` is a rational `u / v` for the probability that one candidate is
-/// accepted: the exact in-range rate times a sizing predicate rate a few
-/// standard errors below a measured rate. It is an estimate, not a proven
+/// accepted: the exact in-range rate times a sizing predicate rate below a
+/// measured rate, both stated at each row. It is an estimate, not a proven
 /// bound; the certificate proves only a lower combined rate. `fail_bits` is a
 /// rational lower bound on `-log2(1 - u / v)`. A wrong rate changes only how
 /// often an honest message runs out, never which challenges are accepted.
@@ -172,6 +181,8 @@ pub(crate) const OPERATOR_NORM_CERTIFICATES: &[OperatorNormCertificate] = &[
         },
         accepted_set_bits: 128,
     },
+    projected_l2::D256_CERTIFICATE,
+    projected_l2::D512_CERTIFICATE,
 ];
 
 fn selective_l2_certificate(ring_d: usize) -> Option<&'static OperatorNormCertificate> {
@@ -207,6 +218,8 @@ mod tests {
     const CERTIFICATE_FILES: [&str; OPERATOR_NORM_CERTIFICATES.len()] = [
         "d64/cert_d64_a31_b11_gamma18.json",
         "d128/cert_d128_w31_gamma13.json",
+        "d256/cert_d256_w23_gamma11.json",
+        "d512/cert_d512_w19_gamma11.json",
     ];
 
     /// The exact checkers under `scripts/operator_norm/` prove each file's

@@ -273,7 +273,11 @@ the exact fixed-point predicate over the whole shell. The exact rational
 certificate checks are described in
 [operator support certification](../scripts/operator_norm/README.md), with
 reported lower bounds of 128.062439 bits at D64 and 128.563317 bits at D128;
-the plan prices these families at `K = 128`.
+the plan prices these families at `K = 128`. The certificate table also holds
+filters for `(23,0)` at D256 and `(19,0)` at D512, both with threshold 11 and
+certified at 129.080777 and 132.009923 bits, for the projected L2 norm check
+(#538). No schedule selects them; a family drawn under one is priced at its
+certified 129 or 132 bits.
 
 ### Fold extraction from accepting children
 
