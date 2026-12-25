@@ -47,7 +47,7 @@ pub use codec::{ProjectionImage, ProjectionResponse};
 pub use core::{
     selector_coefficient, Projection, TernaryCore, CORE_DOMAIN_TAG, PROJECTION_CHACHA_ROUNDS,
 };
-pub use forward::project_and_l2_sq_i32;
+pub use forward::{project_and_l2_sq_i32, ProjectionInput};
 pub use kernels::Backend;
 pub use plan::{
     CertifiedTopology, HonestCapTier, ProjectionPlan, CAP_MULT_SHIFT, CERTIFIED_SOUNDNESS_BITS,
