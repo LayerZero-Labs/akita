@@ -748,6 +748,11 @@ cap) fit a narrower store; that is a cost term, never an admissibility check.
   actually draws, packed levels included; without a certificate `Γ = κ₁`. The
   code admits filtered packing draws per build (`projected-l2`, #548) and the
   spec per level: schedule validation is the per-level gate (Packing rule).
+  Unpacked levels at ring dimension 256 and 512 draw unfiltered today, because
+  the evaluation-trace branch of `fold_challenge_family` reads only the
+  selective-L2 rows at 64 and 128; E6 makes that branch select the projected-L2
+  certificate row on `NormCheck::ProjectedL2` levels, which changes those
+  levels' challenge family and bytes and puts them under D26.
 - **P6 Constants.** `t`, `a_j` and `T_max` are shape constants; `t` and `a_j`
   are chosen against C3.
 - **P7 Grinding.** New sites use the grinding plan's loss-factor rules:
@@ -763,7 +768,10 @@ cap) fit a narrower store; that is a cost term, never an admissibility check.
   has rows at 32. S4 does not depend on the ring dimension. Fp64 cannot
   compress a 32-dimensional image
   (`compression_source_ring_dimension_supported`), so on Fp64 it uses 32 only
-  on raw-payload levels.
+  on raw-payload levels. Euclidean B and D keys record
+  `SisL2TableDigest::CURRENT`; `RING32_OUTER_OPENING`, which
+  `SisTableDigest::for_outer_opening_dimensions` returns whenever a B or D
+  domain lists 32, stays the record for L∞-priced keys only (E6).
 
 ### Architecture
 
@@ -1006,13 +1014,13 @@ Extension pull requests, base `dev`, feature `projected-l2`:
 
 | PR | Content | Tests | After |
 |---|---|---|---|
-| E1 | Shape and wire: `NormCheck::ProjectedL2`, appended stored forms (omitted when absent), appended site and protocol identifiers, proof fields, image-only codec, checks D1–D18 and D26; engines return a typed unsupported error | round trip; existing artifacts and digests identical with the feature on; one rejection per check | S3, S5 |
+| E1 | Shape and wire: `NormCheck::ProjectedL2`, appended stored forms (omitted when absent), appended site and protocol identifiers, proof fields, image-only codec, checks D1–D5 and D7–D18; engines return a typed unsupported error | round trip; existing artifacts and digests identical with the feature on; one rejection per check | S3, S5 |
 | E2 | Verifier: V1–V7, term evaluators, L2 collision for B and D | rejection tests | E1, S4 |
 | E3 | CPU kernels: `project_segments`, square sums, interval weights, streamed `Πᵀλ` | tables against verifier evaluators; new criterion group | E1, S4 |
-| E4 | Prover orchestration (fold attempts with image acceptance, C2), planner opt-in with the class checks D20–D22 and the C3 bound, first-slice end-to-end rows, golden rows | end-to-end; proof size equals the shape; one rejection per class check | E2, E3, E5 |
-| E5 | `I16` cells (D-W): `WitnessCoeffs::I16`, the promoting writer, `I16` kernels and the direct first bind, `SuccessorEncoding::SignedI16`; lands in E4's train, because the first slice is its first producer | Storage tests; code-size numbers | S7, #551, E1 |
-| E6 | Planner search: radices, route choice, splitting; Euclidean B and D keys through the `L2Squared` arm of `rounded_up_collision_bound`, ring dimension 32 included (P8); certified filters at 256 and 512; the searched Rice width (D24) and the shifted envelopes in the search; tensor packing for `I16` cells (Fp64); new schedule artifacts (rule 6), outside `artifacts/schedules-dev/` (O-11) | artifact drift; audit | E4, E5, S6, #552 |
-| E7 | Packing levels: `validate_level_opening_execution` accepts an L2 A route on projected-L2 levels only; packed A priced at the drawn family's `Γ` (P5); D19, D26 and V6's multi-chunk check; packed folds in the planner | end-to-end at a packed fold 1 (one chunk) and a two-chunk packed fold; rejection of an L2 A route at a packing fold that is not projected-L2 | E4, #548 |
+| E4 | Prover orchestration (fold attempts with image acceptance, C2), planner opt-in with the class checks D20–D22, the run-out check D26 and the C3 bound, first-slice end-to-end rows, golden rows | end-to-end; proof size equals the shape; one rejection per schedule-level check | E2, E3, E5, E8 |
+| E5 | `I16` cells (D-W): `WitnessCoeffs::I16`, the promoting writer, `I16` kernels and the direct first bind, `SuccessorEncoding::SignedI16`, the prover admission D6; lands in E4's train, because the first slice is its first producer | Storage tests; code-size numbers | S7, #551, E1 |
+| E6 | Planner search: radices, route choice, splitting; Euclidean B and D keys through the `L2Squared` arm of `rounded_up_collision_bound`, ring dimension 32 included, with the recorded table digest of P8; filtered draws at unpacked levels of ring dimension 256 and 512 (P5); the searched Rice width (D24) and the shifted envelopes in the search; tensor packing for `I16` cells (Fp64); new schedule artifacts (rule 6), outside `artifacts/schedules-dev/` (O-11) | artifact drift; audit; a level that is not projected-L2 keeps its challenge family and bytes | E4, E5, E8, E9, S6, #552 |
+| E7 | Packing levels: `validate_level_opening_execution` accepts an L2 A route on projected-L2 levels only; packed A priced at the drawn family's `Γ` (P5); D19 and V6's multi-chunk check; packed folds in the planner; optionally, per-level pools (O-14) | end-to-end at a packed fold 1 (one chunk) and a two-chunk packed fold; rejection of an L2 A route at a packing fold that is not projected-L2 | E4, #548 |
 | E8 | Terminal encoding: `TerminalResponseShape` gains `coeff_width` and `X_term` (D23) and the searched Rice width (D24), appended and omitted when absent; width-generic decoder; exact `i32` terminal mat-vec; prover terminal acceptance at the scheduled width | Terminal encoding tests; existing terminal bytes identical | E1 |
 | E9 | Shifts and flip bits: the `ẑ` shift with its linear sums (V4, V5), F-A and F-B on `ê` and `t̂` at levels ≥ 1, the compression flip bit, `ω₀` with its components in `weights_at`, the shifted envelopes (C4), D25 | Shift tests | E4 |
 | E10 | `I32` cells with an `i64` fold path, `SuccessorEncoding::SignedI32`; D6's bound raised to `2^31 − 1` | Storage tests at `I32` | E5; only for a schedule whose deterministic cell bound exceeds `2^15 − 1` |
@@ -1024,11 +1032,11 @@ Owners of the levers adopted beyond the base design:
 | 1, storage (D-W) | #546, #551 (accumulators); S7 and E5 (`I16` cells); E10 (`I32` cells) |
 | 2, terminal width | E8 |
 | 3, shifts and flip bits | E9 |
-| 5, filtered packing draws | #544, #548; E7 (per-level gate, D26) |
+| 5, filtered packing draws | #544, #548; E7 (per-level gate); E4 (D26); E6 (unpacked 256 and 512) |
 | 6, B and D at ring dimension 32 | #552 (dispatch); E6 (Euclidean pricing) |
 | 7, searched Rice width | E8 (shape, validation); E6 (planner) |
 
-**First slice (E1–E5).** Clear; `fp128::Field`; one recursive fold of an
+**First slice (E1–E5, E8).** Clear; `fp128::Field`; one recursive fold of an
 `fp128_dense` row at fold index 3 or 4 (ring dimension 64, one claim, one
 chunk, one group, raw payload, `ReducedEvaluation`, no integer quotient rows),
 re-planned under E4's planner policy; `δ = 1`, route (a): one square set on
@@ -1040,10 +1048,13 @@ another projected-L2 level, never by a Stage-1 digit-range prover (D6). The
 study's planner makes the same
 choice on this profile: every fp128 row with lever 1 folds its first
 raw-payload level (ring dimension 64 or 128) at `δ = 1`, with deterministic
-cell bounds from 12,567 to 31,133, and nearly every compressed level at
-`δ ≥ 2` (route (b)).
-E4's second end-to-end row runs route (b) at `δ = 2` on the same level, with
-`Packed` cells; it is the first row if E5 slips. A keeps
+cell bounds from 12,035 to 31,133, and nearly every compressed level at
+`δ ≥ 2` (route (b)). The schedule ends in a D23/D24 terminal whose bound
+`X_term` is far above `i16` after a `δ = 1` level (163,415 to 294,690 on the
+study's rows whose last level matches the first slice), so the first slice
+needs E8's `I32` terminal. E4's second end-to-end row runs route (b) at
+`δ = 2` on the same level, with `Packed` cells; it is the first row if E5
+slips. A keeps
 `InnerCommitSecurityRoute::L2` and its challenge family. Beyond the first
 slice the planner chooses routes (P4).
 
