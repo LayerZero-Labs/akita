@@ -1,5 +1,6 @@
 """Run the exact projection soundness certificates of akita-projection's pinned topologies."""
 
+import re
 import subprocess
 import sys
 import tempfile
@@ -12,8 +13,8 @@ CERTIFICATE_ROOT = REPO_ROOT / "scripts" / "projection_certificates"
 
 # One topology in the format of plan.rs: FB 4g x (64, 64) with its tier table. At grid
 # exponent 595 its rho_lb_num is floor(2^64 rho), so adding one breaks rho_lb <= rho. At
-# exponent 610 the per-group bound is about 2^-85 under FastBool's scalar and 2^-53 under
-# Aerie's, far above 2^-136.
+# exponent 610 the bound over all four groups is about 2^-85 under FastBool's scalar and
+# 2^-53 under Aerie's, far above 2^-136.
 FIXTURE = """
 const FIXTURE_TIERS: &[HonestCapTier] = &[
     HonestCapTier {
@@ -32,6 +33,18 @@ pub const TOPOLOGY_FIXTURE: CertifiedTopology = CertifiedTopology {
     honest_tiers: FIXTURE_TIERS,
 };
 """
+# The script's figures to three decimals; specs/projected-l2-norm-check-proofs.md, §1.3, states
+# them rounded down to two:
+# (topology, bits at (21/40, 3), verdict, bits at (681/1250, 25123/10000), verdict).
+PINNED_TOPOLOGY_BITS = [
+    ("TOPOLOGY_3L_4X_43_43_40", "143.065", "certified", "135.927", "not certified"),
+    ("TOPOLOGY_2L_4X_43_40", "143.215", "certified", "135.957", "not certified"),
+    ("TOPOLOGY_2L_4X_64_64", "120.646", "not certified", "136.140", "certified"),
+    ("TOPOLOGY_3L_4X_56_56_56", "120.576", "not certified", "136.421", "certified"),
+    ("TOPOLOGY_2L_2X_128_128", "121.231", "not certified", "137.183", "certified"),
+    ("TOPOLOGY_2L_1X_384_384", "88.643", "not certified", "137.359", "certified"),
+    ("TOPOLOGY_2L_1X_512_512", "66.297", "not certified", "145.104", "certified"),
+]
 FIXTURE_EXPONENT = 595
 FIXTURE_RHO_LB_NUM = 1_573_536_916_251_643_566_847
 
@@ -83,6 +96,14 @@ class ProjectionCertificateTests(unittest.TestCase):
         result = run("topology_bound.py")
         self.assert_passes(result)
         self.assertEqual(result.stdout.count("FastBool's exponent reproduced: True"), 7)
+        rows = re.findall(
+            r"^(TOPOLOGY_\w+):.*\n"
+            r"    K = 21/40, t = 3: ([\d.]+) bits with the collapse term \(([a-z ]+)\)\n"
+            r"    K = 681/1250, t = 25123/10000: ([\d.]+) bits with the collapse term \(([a-z ]+)\)$",
+            result.stdout,
+            re.M,
+        )
+        self.assertEqual(rows, PINNED_TOPOLOGY_BITS)
 
     def test_uncertified_topology_is_rejected(self) -> None:
         cases = {
