@@ -120,7 +120,7 @@ fn multi_task_rounds_and_binds_match_serial_reference() {
         &packed_witness,
         domain_len,
         linear,
-        Some(&NegativeBinaryWeights {
+        Some(&NegativeBinaryTerm {
             intervals: vec![5..9_001, 20_000..40_000],
             point: equality_point(domain_len),
             batching: F::from_u64(13),
@@ -222,7 +222,7 @@ fn round_polynomial_matches_boolean_sum_and_fold() {
         &packed_witness,
         4,
         linear,
-        Some(&NegativeBinaryWeights {
+        Some(&NegativeBinaryTerm {
             intervals: std::iter::once(0..2).collect(),
             point: equality_point.clone(),
             batching: rho,
@@ -253,7 +253,7 @@ fn round_polynomial_matches_boolean_sum_and_fold() {
 fn nonbinary_digit_inside_support_contributes_a_nonzero_constraint() {
     let rho = F::from_u64(13);
     let equality_point = equality_point(2);
-    let binary = NegativeBinaryWeights {
+    let binary = NegativeBinaryTerm {
         intervals: std::iter::once(0..1).collect(),
         point: equality_point.clone(),
         batching: rho,
@@ -285,7 +285,7 @@ fn coefficient_kernel_matches_direct_cubic_evaluation() {
         &packed_witness,
         8,
         linear,
-        Some(&NegativeBinaryWeights {
+        Some(&NegativeBinaryTerm {
             intervals: vec![1..4, 6..8],
             point: equality_point(8),
             batching: F::from_u64(13),
@@ -319,7 +319,7 @@ fn construction_linearly_merges_duplicates_and_binary_support() {
             (3, F::from_u64(7)),
             (7, F::from_u64(11)),
         ],
-        Some(&NegativeBinaryWeights {
+        Some(&NegativeBinaryTerm {
             intervals: vec![1..4, 6..8],
             point: equality_point.clone(),
             batching: F::from_u64(13),

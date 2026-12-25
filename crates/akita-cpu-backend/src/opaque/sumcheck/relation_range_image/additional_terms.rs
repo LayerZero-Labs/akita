@@ -62,7 +62,7 @@ fn parent_pairs<E: Field>(
 
 /// The negative-binary term `ρ·ẽq(r, x)·w(x)(w(x)+1)` of a compressed fold,
 /// over the sorted, disjoint support `intervals`.
-pub(crate) struct NegativeBinaryWeights<E> {
+pub(crate) struct NegativeBinaryTerm<E> {
     pub(crate) intervals: Vec<Range<usize>>,
     /// `r`, with one variable per bit of the Stage 2 domain.
     pub(crate) point: Vec<E>,
@@ -70,7 +70,7 @@ pub(crate) struct NegativeBinaryWeights<E> {
     pub(crate) batching: E,
 }
 
-impl<E: Field + Ring> NegativeBinaryWeights<E> {
+impl<E: Field + Ring> NegativeBinaryTerm<E> {
     /// The support's indices `x` in increasing order, and `ẽq(r, x)` for each.
     fn support_equality(&self, domain_len: usize) -> Result<(Vec<usize>, Vec<E>), AkitaError> {
         let expected_equality_variables = domain_len.trailing_zeros() as usize;
@@ -124,7 +124,7 @@ impl<E: Field + Ring> AdditionalRelationTerms<E> {
         compact_witness: &PackedSignedDigits,
         domain_len: usize,
         linear_weights: Vec<(usize, E)>,
-        binary: Option<&NegativeBinaryWeights<E>>,
+        binary: Option<&NegativeBinaryTerm<E>>,
     ) -> Result<Self, AkitaError> {
         if !domain_len.is_power_of_two() || compact_witness.len() > domain_len {
             return Err(AkitaError::Internal(format!(

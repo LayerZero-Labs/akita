@@ -227,7 +227,8 @@ impl<E: Field> CompressionTerms<'_, E> {
 ///
 /// Extension seam: projected L2 norm check (#538). A shift `T_g` of a witness
 /// segment `g` adds `−T_g·μ_g·ω_g^rec(r)` to `ω₀`, where `ω_g^rec(r)` is the
-/// part of the relation, opening and response-norm weights on `g`'s cells and
+/// part of `ω₁(r)` through which consumers read `g` in recomposed form (the
+/// relation, opening and response-norm weights on `g`'s cells) and
 /// `μ_g = (Σ_k w_{g,k})⁻¹` inverts the sum of `g`'s digit-plane weights. The
 /// compression flip bit `f` rescales `ω_C(r)` by `(1 − 2f)` in `ω₁` and adds
 /// `−f·ω_C(r)` to `ω₀`. This value keeps `ω_C(r)`

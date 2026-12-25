@@ -6,9 +6,7 @@ use akita_algebra::offset_eq::{
 };
 use akita_prover::backend::{RelationCompiler, RelationSumcheckTerms, Stage2OpeningDescription};
 
-use crate::opaque::sumcheck::relation_range_image::{
-    AdditionalRelationTerms, NegativeBinaryWeights,
-};
+use crate::opaque::sumcheck::relation_range_image::{AdditionalRelationTerms, NegativeBinaryTerm};
 use crate::sources::packed_digits::PackedSignedDigits;
 
 /// CPU-owned relation weights consumed by the shared Stage 2 engine.
@@ -17,7 +15,7 @@ pub struct CompiledStage2Weights<E: Field> {
     pub(crate) ordinary: RelationWeightDescription<E>,
     pub(crate) linear: Vec<(usize, E)>,
     /// Present exactly on compressed folds.
-    pub(crate) binary: Option<NegativeBinaryWeights<E>>,
+    pub(crate) binary: Option<NegativeBinaryTerm<E>>,
 }
 
 impl<E: Field> CompiledStage2Weights<E> {
@@ -314,7 +312,7 @@ where
             terms.compression_binary(),
             parameters.payload_mode.is_compressed(),
         ) {
-            (Some(term), true) => Some(NegativeBinaryWeights {
+            (Some(term), true) => Some(NegativeBinaryTerm {
                 intervals: akita_types::NegativeBinarySupport::new(&layout, domain_len)?
                     .intervals()
                     .to_vec(),
@@ -482,7 +480,7 @@ mod tests {
     }
 
     #[test]
-    fn reduced_response_norm_merge_matches_the_legacy_sparse_coefficient_table() {
+    fn reduced_response_norm_merge_adds_the_sparse_coefficients_in_place() {
         let relation = (0..8).map(|index| extension(7 + index)).collect::<Vec<_>>();
         let response_norm = (0..6)
             .map(|index| {
@@ -493,10 +491,12 @@ mod tests {
                 }
             })
             .collect::<Vec<_>>();
-        let mut legacy = relation.clone();
+        let mut expected = relation.clone();
         for (index, weight) in response_norm.iter().copied().enumerate() {
             if !weight.is_zero() {
-                *legacy.get_mut(index).expect("bounded response-norm index") += weight;
+                *expected
+                    .get_mut(index)
+                    .expect("bounded response-norm index") += weight;
             }
         }
 
@@ -517,12 +517,12 @@ mod tests {
         else {
             panic!("reduced weights remain reduced");
         };
-        assert_eq!(evaluations, legacy);
+        assert_eq!(evaluations, expected);
         assert!(compiled.linear.is_empty());
     }
 
     #[test]
-    fn quotient_response_norm_keeps_the_legacy_sparse_representation() {
+    fn quotient_response_norm_merges_into_the_sorted_sparse_linear_weights() {
         let factorization = RelationWeightFactorization::new(
             vec![extension(1), extension(2)],
             vec![extension(3), extension(4)],

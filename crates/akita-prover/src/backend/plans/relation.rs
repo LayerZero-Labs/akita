@@ -107,12 +107,13 @@ pub enum Stage2OpeningDescription<'a, E: Field> {
 ///
 /// Extension seam: projected L2 norm check (#538). The projected L2 norm check
 /// enters as a [`NormCheckTerms`] variant. A shift `T_g` of a witness segment
-/// `g` adds `−T_g·μ_g·ω_g^rec` to `ω₀`, where `ω_g^rec` is the relation's
-/// weight on `g`'s cells and `μ_g = (Σ_k w_{g,k})⁻¹` inverts the sum of `g`'s
-/// digit-plane weights. The compression flip bit `f` rescales the compression
-/// rows' weight `ω_C` by `(1 − 2f)` in `ω₁` and adds `−f·ω_C` to `ω₀`. The
-/// relation request compiles `ω_C` with the ring relation, so both corrections
-/// are one new field here, compiled next to the relation request.
+/// `g` adds `−T_g·μ_g·ω_g^rec` to `ω₀`, where `ω_g^rec` is the part of `ω₁`
+/// through which consumers read `g` in recomposed form (the relation, opening
+/// and response-norm weights on `g`'s cells) and `μ_g = (Σ_k w_{g,k})⁻¹`
+/// inverts the sum of `g`'s digit-plane weights. The compression flip bit `f`
+/// rescales the compression rows' weight `ω_C` by `(1 − 2f)` in `ω₁` and adds
+/// `−f·ω_C` to `ω₀`. The relation request compiles `ω_C` with the ring
+/// relation, so both corrections are one new field here.
 pub struct RelationSumcheckTerms<'a, F: Field, E: Field> {
     pub(crate) norm_check: NormCheckTerms<'a, E>,
     pub(crate) relation: RelationWeightRequest<'a, F, E>,

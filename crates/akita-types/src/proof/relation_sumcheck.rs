@@ -85,8 +85,7 @@ impl<E: Field> AddAssign for RelationSumcheckWeights<E> {
 /// [`RelationSumcheckWeights::linear`], and a projection enters
 /// [`RelationSumcheckWeights::linear`]. The verifier evaluates the variant in
 /// [`Self::weights_at`], and each prover backend compiles it where it matches
-/// this enum. The sumcheck keeps degree 3, and the other Stage 2 terms are
-/// unaffected.
+/// this enum. The sumcheck keeps degree 3.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NormCheckTerms<'a, E, V = E> {
     /// Stage 1 checked every witness digit against the digit range and left
