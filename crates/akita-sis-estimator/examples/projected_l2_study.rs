@@ -1,5 +1,5 @@
-//! Offline parameter study for the projected-L2 shortness mode
-//! (`specs/projected-l2-shortness.md`).
+//! Offline parameter study for the projected L2 norm check
+//! (`specs/projected-l2-norm-check.md`).
 //!
 //! This is a coarse model, not the planner. A level has no digit-range proof:
 //! the fold response `z` is either left whole or split into two or three

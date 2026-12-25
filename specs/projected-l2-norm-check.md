@@ -1,4 +1,4 @@
-# Spec: Projected-L2 shortness for fold levels
+# Spec: Projected L2 norm check for fold levels
 
 | Field         | Value                          |
 |---------------|--------------------------------|
@@ -30,13 +30,13 @@ choices with no protocol ceiling.
 
 ### Goal
 
-Let a schedule select, per fold level, a shortness mode in which the verifier
+Let a schedule select, per fold level, a norm-check mode in which the verifier
 checks `‖z‖² ≤ C_Z`, `‖t̂‖² ≤ C_T`, `‖ê‖² ≤ C_E` over the integers and runs no
 digit-range proof.
 
 Surfaces:
 
-- `akita-params`: a level shortness mode; Euclidean routes for the outer and
+- `akita-params`: a level norm-check mode; Euclidean routes for the outer and
   opening matrices; per-role digit bases; the projection plan of each projected
   object as part of the level parameters.
 - `akita-types`, `akita-transcript`: appended proof variants and labels for the
@@ -163,7 +163,7 @@ contraction per projected object (7–11 per proof in the model).
   materialises it over the whole domain.
 - Stage 1 of a level in this mode is the response-norm sumcheck or is empty.
   Stage 2 gains the four terms above and loses the range-image binding.
-- The level's shortness mode lives beside `InnerCommitSecurityRoute`; outer
+- The level's norm-check mode lives beside `InnerCommitSecurityRoute`; outer
   and opening matrices gain a Euclidean route keyed by `SisL2TableKey`.
 - The Euclidean table stops at ring dimension 512 and bucket `2^84`. The
   model's dense root sits at `2^78` with ring dimension 256, so the planner
