@@ -411,7 +411,7 @@ impl RelationRangeImageGroupPlan {
 /// opening-claim order, and per-role dimensions. Mutable compact/folded tables
 /// remain prover state and are intentionally not represented here.
 ///
-/// Extension seam: projected L2 norm check. The plan is geometry only and holds
+/// Extension seam: projected L2 norm check (#538). The plan is geometry only and holds
 /// no digit-range topology, so it exists for any digit basis. Code that runs or
 /// sizes the Stage 1 range proof builds its own [`akita_params::DigitRangePlan`].
 #[derive(Clone, Debug, Eq, PartialEq)]

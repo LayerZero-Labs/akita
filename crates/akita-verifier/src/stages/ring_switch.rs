@@ -86,7 +86,7 @@ where
 /// Check the reconstructed relation instance against the level and derive the
 /// fold's public relation geometry.
 ///
-/// Extension seam: projected L2 norm check. This step draws no challenge, so
+/// Extension seam: projected L2 norm check (#538). This step draws no challenge, so
 /// the plan is available after the successor witness is received and before
 /// [`ring_switch_verifier`] draws alpha, tau0, and tau1.
 pub(crate) fn ring_switch_relation_plan<F, E>(
