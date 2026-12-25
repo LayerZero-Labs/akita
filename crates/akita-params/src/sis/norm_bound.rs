@@ -103,7 +103,8 @@ pub fn rounded_up_collision_bound(
             linf,
         )
         .map(ScheduleSisBound::Linf),
-        // No `B` or `D` key is priced in this norm.
+        // No `B` or `D` key is priced in this norm yet. Extension seam: projected
+        // L2 norm check (#538); this arm becomes the Euclidean table lookup.
         ScheduleSisBound::L2Squared(_) => None,
     }
 }

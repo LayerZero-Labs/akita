@@ -8,8 +8,10 @@
 ///
 /// Extension seam: projected L2 norm check (#538). A fold that proves a squared
 /// Euclidean norm cap instead of a digit range adds a variant here and its arm
-/// in [`crate::sis::collision_bound`]; the consumers of that function do not
-/// change.
+/// in [`crate::sis::collision_bound`]. Of that function's consumers, only
+/// `rounded_up_collision_bound`'s `L2Squared` arm changes: it becomes the
+/// Euclidean table lookup. The compiler does not flag it, because the arm
+/// already exists and returns `None`, which fails closed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SegmentBound {
     /// Every coefficient is a balanced digit in base `2^log_basis`.
