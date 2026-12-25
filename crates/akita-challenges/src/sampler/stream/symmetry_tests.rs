@@ -1,5 +1,4 @@
 use super::*;
-use std::collections::BTreeSet;
 use std::f64::consts::PI;
 
 const SIGNED: FoldChallengeSymmetry = FoldChallengeSymmetry::SignedAutomorphism;
@@ -188,31 +187,62 @@ fn symmetrized_draws_are_signed_galois_images_of_the_pool_draws() {
     }
 }
 
-/// The `2d` trailer values of one challenge name the `2d` signed
-/// automorphisms, each once, so a uniform trailer is a uniform `(J, ε)`.
+/// Trailer `i` of a symmetrized message, read bit by bit from the bytes at
+/// the documented offset `B K + i (log2(d) + 1)`; message bit `n` is bit
+/// `n % 8` of byte `n / 8`.
+fn trailer(message: &[u8], offset: usize, width: usize) -> usize {
+    (0..width)
+        .map(|bit| {
+            let at = offset + bit;
+            usize::from((message[at / 8] >> (at % 8)) & 1) << bit
+        })
+        .sum()
+}
+
+/// Dense `ε σ_J(c)`: the term `c_p X^p` maps to `c_p X^(J p)`, reduced by
+/// `X^d = -1` as `X^(q d + r) = (-1)^q X^r`.
+fn signed_galois_image(c: &SparseChallenge, d: usize, exponent: usize, negate: bool) -> Vec<i64> {
+    let mut out = vec![0; d];
+    for (&position, &coeff) in c.positions.iter().zip(&c.coeffs) {
+        let power = exponent * position as usize;
+        let sign = if (power / d) % 2 == 1 { -1 } else { 1 };
+        let sign = if negate { -sign } else { sign };
+        out[power % d] += sign * i64::from(coeff);
+    }
+    out
+}
+
+/// Spec vectors for the trailer layout: challenge `i` takes its own trailer,
+/// with `ε` in the low bit and `J = 2k + 1` from the rest, at counts whose
+/// trailers straddle `u64` words.
 #[test]
-fn trailer_values_name_every_signed_automorphism_once() {
+fn each_challenge_takes_the_signed_automorphism_its_own_trailer_names() {
     let mut rng = SplitMix(12);
     for (d, config, rejection) in operator_norm_families() {
-        let stream = SparseChallengeShell::new(d, &config, Some(rejection))
-            .and_then(|shell| shell.with_symmetry(SIGNED))
-            .and_then(|shell| shell.stream(1))
-            .unwrap();
-        let mut message = rng.message(stream.message_len());
-        let start = stream.candidates() * stream.candidate_bits();
+        let pool_shell = SparseChallengeShell::new(d, &config, Some(rejection)).unwrap();
+        let shell = pool_shell.with_symmetry(SIGNED).unwrap();
         let width = d.trailing_zeros() as usize + 1;
-        let mut images = BTreeSet::new();
-        for value in 0..2 * d {
-            for bit in 0..width {
-                let at = start + bit;
-                message[at / 8] &= !(1 << (at % 8));
-                message[at / 8] |= (((value >> bit) & 1) as u8) << (at % 8);
+        for count in [3, 8, 37] {
+            let (pool, stream) = (
+                pool_shell.stream(count).unwrap(),
+                shell.stream(count).unwrap(),
+            );
+            let message = rng.message(stream.message_len());
+            let drawn = stream.decode(&message).unwrap().unwrap();
+            let sources = pool
+                .decode(&message[..pool.message_len()])
+                .unwrap()
+                .unwrap();
+            let start = pool.candidates() * pool.candidate_bits();
+            for (i, (challenge, source)) in drawn.iter().zip(&sources).enumerate() {
+                let value = trailer(&message, start + i * width, width);
+                let expected = signed_galois_image(source, d, 2 * (value >> 1) + 1, value & 1 == 1);
+                assert_eq!(
+                    dense(challenge, d),
+                    expected,
+                    "D{d} count {count} challenge {i}"
+                );
             }
-            let [image] =
-                <[SparseChallenge; 1]>::try_from(stream.decode(&message).unwrap().unwrap())
-                    .unwrap();
-            images.insert((image.positions.to_vec(), image.coeffs.to_vec()));
         }
-        assert_eq!(images.len(), 2 * d, "D{d}");
     }
 }

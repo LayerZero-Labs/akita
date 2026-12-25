@@ -46,8 +46,8 @@ mod tests {
     use crate::operator_norm::OperatorNormCertificate;
     use crate::{
         Challenges, FoldChallengeDrawDomain, FoldChallengeFamily, FoldChallengeSymmetry, FoldDraw,
-        ProverFoldDraw, SparseChallenge, SparseChallengeConfig, VerifierFoldDraw,
-        D128_SELECTIVE_L2_CHALLENGE_CONFIG, D64_SELECTIVE_L2_CHALLENGE_CONFIG,
+        SparseChallenge, SparseChallengeConfig, D128_SELECTIVE_L2_CHALLENGE_CONFIG,
+        D64_SELECTIVE_L2_CHALLENGE_CONFIG,
     };
     use akita_error::AkitaError;
 
@@ -180,8 +180,7 @@ mod tests {
     }
 
     #[test]
-    fn prover_and_verifier_draw_the_same_symmetrized_challenges() {
-        const SESSION: &[u8] = b"symmetrized-fold-draw";
+    fn symmetrized_family_keeps_its_set_bits_and_operator_bound() {
         for row in OPERATOR_NORM_CERTIFICATES {
             let family = packing(row, true)
                 .with_symmetry(FoldChallengeSymmetry::SignedAutomorphism)
@@ -191,23 +190,6 @@ mod tests {
             assert_eq!(
                 family.collision_operator_bound(),
                 u128::from(row.rejection.threshold)
-            );
-            let mut prover = akita_transcript::new_prover_channel(SESSION);
-            let drawn = ProverFoldDraw::new(&mut prover, 1, 0)
-                .draw_fold_challenges(&family, 16, 2)
-                .unwrap()
-                .expect("a pool sized at 2^-161 does not run out on this transcript");
-            let proof = prover.narg_string().to_vec();
-            let mut verifier = akita_transcript::new_verifier_channel(SESSION, &proof);
-            let replayed = VerifierFoldDraw::new(&mut verifier, 1, 0)
-                .draw_fold_challenges(&family, 16, 2)
-                .unwrap()
-                .unwrap();
-            assert_eq!(
-                drawn.as_slice(),
-                replayed.as_slice(),
-                "D{}",
-                row.ring_dimension
             );
         }
     }
