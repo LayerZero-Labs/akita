@@ -335,8 +335,14 @@ norm check's response mean exact (`specs/projected-l2-norm-check.md`). Its
 message appends `W` trailers of `m = log2(d) + 1` bits after the pool, so
 `message_len = 8 * ceil((B * K + W * m) / 64)`. Trailer `i`, at bit
 `B * K + i * m`, holds a sign bit `e` (its low bit) and `k`, and the decoder
-returns `(-1)^e * c_i(X^(2k+1))` for the `i`-th accepted candidate `c_i`. No
-candidate reads the trailers, so they are uniform and independent of the
+returns `(-1)^e * c_i(X^(2k+1))` for the `i`-th accepted candidate `c_i`.
+The map permutes the coefficient positions up to sign, so it takes the shell
+onto itself, and it permutes the values `c_i(ζ)` at the roots of `X^d + 1`
+up to sign, so it keeps the operator norm. Every symmetrized challenge is
+therefore a shell element of operator norm at most the filter's threshold,
+and every nonzero difference of two of them is a unit, although a
+symmetrized challenge can lie outside the accepted set. No candidate reads
+the trailers, so they are uniform and independent of the
 acceptance pattern and the candidates. Replacing the `j`-th accepted
 candidate while keeping every trailer is exact as in "The extractor can
 program one pair", and distinct candidates give distinct challenges under
