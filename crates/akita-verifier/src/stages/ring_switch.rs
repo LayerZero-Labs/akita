@@ -31,8 +31,6 @@ pub(crate) struct RingSwitchVerifyOutput<E: Field> {
     pub tau0: Vec<E>,
     /// Challenge tau1 for the stage-2 M-row combination.
     pub tau1: Vec<E>,
-    /// Basis size `b = 2^log_basis`.
-    pub b: usize,
     /// Ring-switch challenge alpha.
     pub alpha: E,
 }
@@ -245,9 +243,6 @@ where
         digit_range_equality_low_variable_count,
         tau0,
         tau1,
-        b: 1usize
-            .checked_shl(lp.open().digits.log_basis)
-            .ok_or_else(|| AkitaError::InvalidSetup("basis size overflow".to_string()))?,
         alpha,
     })
 }

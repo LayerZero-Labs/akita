@@ -606,14 +606,9 @@ pub fn nonterminal_level_payload_bytes(
         successor.ring_dimension(),
         output_witness_len,
     )?;
-    let direct = akita_params::nonterminal_level_layout(
-        policy.decomposition.field_bits(),
-        challenge_field_bits,
-        params,
-        relation_geometry,
-        next_outer_payload,
-    )?
-    .encoded_len()?;
+    let direct =
+        akita_params::FoldProofShape::derive(params, relation_geometry, next_outer_payload)?
+            .encoded_len(policy.decomposition.field_bits(), challenge_field_bits)?;
     let eor = if matches!(
         params.opening_method(),
         akita_params::OpeningMethod::EvaluationTrace

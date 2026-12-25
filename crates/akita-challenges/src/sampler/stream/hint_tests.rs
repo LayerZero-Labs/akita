@@ -63,7 +63,7 @@ fn position_tape(
         }
     }
     assert_eq!(accepted, expected.len());
-    if stream.shell.rejection.is_some() {
+    if stream.shell.certificate.is_some() {
         assert!(rejected > 0, "must include predicate-rejected candidates");
         assert!(outside > 0, "must skip out-of-range candidates");
     }
