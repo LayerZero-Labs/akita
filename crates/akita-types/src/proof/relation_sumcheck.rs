@@ -18,9 +18,9 @@ use std::ops::{Add, AddAssign};
 /// `linear` (`ω₁`) multiplies the witness evaluation `w`, and `quadratic`
 /// (`ω₂`) multiplies `w(w+1)`.
 ///
-/// Extension seam: projected L2 norm check (#538), seam M4. Only the shift
-/// and flip corrections of that check give a term a nonzero `public` weight;
-/// every term today leaves it zero.
+/// Extension seam: projected L2 norm check (#538). Only the shift and flip
+/// corrections of that check give a term a nonzero `public` weight; every
+/// term today leaves it zero.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RelationSumcheckWeights<E> {
     /// Public weight `ω₀`.
@@ -78,15 +78,15 @@ impl<E: Field> AddAssign for RelationSumcheckWeights<E> {
 
 /// The Stage 2 terms of a fold's norm check.
 ///
-/// Extension seam: projected L2 norm check (#538), seam M4. A fold that
-/// proves squared Euclidean norm caps instead of a digit range adds a
-/// `ProjectedL2` variant with its square and projection terms: a segment
-/// indicator enters [`RelationSumcheckWeights::quadratic`] and its negative
+/// Extension seam: projected L2 norm check (#538). A fold that proves squared
+/// Euclidean norm caps instead of a digit range adds a `ProjectedL2` variant
+/// with its square and projection terms: a segment indicator enters
+/// [`RelationSumcheckWeights::quadratic`] and its negative
 /// [`RelationSumcheckWeights::linear`], and a projection enters
 /// [`RelationSumcheckWeights::linear`]. The verifier evaluates the variant in
 /// [`Self::weights_at`], and each prover backend compiles it where it matches
-/// this enum. The degree-3 round loop and the other Stage 2 terms stay as
-/// they are.
+/// this enum. The degree-3 round loop and the other Stage 2 terms stay as they
+/// are.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NormCheckTerms<'a, E, V = E> {
     /// Stage 1 checked every witness digit against the digit range and left
