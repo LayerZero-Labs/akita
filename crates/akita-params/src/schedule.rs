@@ -6,14 +6,12 @@ use crate::{
 };
 use akita_error::AkitaError;
 
-mod bounds;
 mod descriptor;
 mod native_root;
 mod profiles;
 mod sis_occurrences;
 mod sizing;
 
-pub use bounds::HonestMagnitudes;
 pub use profiles::{
     CommittedGroupBatchProfile, CommittedSourceEncoding, GroupCommitPhaseParams,
     PrecommittedGroupProfiles, ScheduleLookupKey, ScheduleLookupOrderKey,

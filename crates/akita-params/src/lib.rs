@@ -84,7 +84,7 @@ pub use schedule::{
     detect_field_modulus, fold_requires_coefficient_packing, r_decomp_levels,
     root_input_witness_len, CommittedGroupBatchProfile, CommittedSourceEncoding, FoldParams,
     FoldSchedule, FoldScheduleDescriptorStep, FoldScheduleEstimate, FoldSuccessor,
-    GroupCommitPhaseParams, HonestMagnitudes, NextWitnessBindingPolicy, PlannedFoldSchedule,
+    GroupCommitPhaseParams, NextWitnessBindingPolicy, PlannedFoldSchedule,
     PrecommittedGroupProfiles, ScheduleLookupKey, ScheduleLookupOrderKey, ScheduleSisBound,
     ScheduleSisOccurrence, ScheduleSisRole, ScheduleSmallModulusOccurrence, TerminalFoldParams,
     TERMINAL_RESPONSE_MIN_TARGET_RETAIN_DEN, TERMINAL_RESPONSE_MIN_TARGET_RETAIN_NUM,

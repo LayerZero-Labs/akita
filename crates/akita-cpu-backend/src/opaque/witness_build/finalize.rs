@@ -141,15 +141,13 @@ impl CpuRecursiveWitnessBuilder {
     /// Allocate storage for `len` coefficients `c` with
     /// `-coeff_abs <= c < coeff_abs`.
     ///
-    /// Extension seam: projected L2 norm check (#538). The storage width of a built
-    /// witness is chosen here and nowhere else, from the bound that
-    /// `CommittedGroupParams::witness_coeff_abs` derives from the level.
+    /// Extension seam: projected L2 norm check (#538). The witness of an
+    /// ordinary fold gets its storage width here, from
+    /// `CommittedGroupParams::witness_coeff_abs`.
     fn new(len: usize, coeff_abs: u64) -> Result<Self, AkitaError> {
-        let twos_complement_bits = u64::BITS - coeff_abs.saturating_sub(1).leading_zeros() + 1;
-        let packed_width = u8::try_from(twos_complement_bits).map_err(|_| {
-            AkitaError::Internal("recursive witness basis does not fit i8 storage".into())
-        })?;
-        Ok(Self(PackedSignedDigitWriter::new(len, packed_width)?))
+        Ok(Self(PackedSignedDigitWriter::for_balanced_abs(
+            len, coeff_abs,
+        )?))
     }
 
     fn finish(self) -> Result<crate::sources::packed_digits::PackedSignedDigits, AkitaError> {
@@ -695,11 +693,12 @@ where
     // basis, E uses the opening basis, and T uses the outer basis. The inner
     // basis controls how many Z planes exist; it is not the basis used to
     // decompose their coefficients. The whole-buffer certificate and physical
-    // packed width therefore use the widest basis that emits coefficients.
-    let known_balanced_log_basis = lp.witness_log_basis();
+    // packed width therefore use the bound of the widest basis that emits
+    // coefficients.
+    let coeff_abs = lp.witness_coeff_abs()?;
     let mut out = {
         let _span = tracing::info_span!("ring_switch_allocate_output").entered();
-        CpuRecursiveWitnessBuilder::new(witness_layout.live_coeff_len(), lp.witness_coeff_abs()?)?
+        CpuRecursiveWitnessBuilder::new(witness_layout.live_coeff_len(), coeff_abs)?
     };
     for unit in witness_layout.units() {
         let group_index = unit.group_index();
@@ -748,7 +747,7 @@ where
     #[cfg(feature = "response-model-diagnostics")]
     trace_witness_source_moments(&out, &witness_layout, lp);
     crate::opaque::CpuWitnessHandle::from_cpu(
-        RecursiveWitnessFlat::from_witness_layout(out, &witness_layout, known_balanced_log_basis)?,
+        RecursiveWitnessFlat::from_witness_layout(out, &witness_layout, coeff_abs)?,
         commitment_ring_dimension,
         binding,
     )

@@ -137,7 +137,7 @@ impl RecursiveWitnessFlat {
     pub(crate) fn from_witness_layout(
         digits: PackedSignedDigits,
         layout: &WitnessLayout,
-        log_basis: u32,
+        coeff_abs: u64,
     ) -> Result<Self, AkitaError> {
         let expected = layout.live_coeff_len();
         if digits.len() != expected {
@@ -146,9 +146,9 @@ impl RecursiveWitnessFlat {
                 digits.len(),
             )));
         }
-        if !digits.bounds().fits_balanced_log_basis(log_basis) {
+        if !digits.bounds().fits_balanced_abs(coeff_abs) {
             return Err(AkitaError::Internal(
-                "recursive witness contains digits outside its declared balanced basis".into(),
+                "recursive witness contains coefficients outside its declared bound".into(),
             ));
         }
         Ok(Self {
