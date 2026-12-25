@@ -52,7 +52,7 @@ pub fn find_native_root_schedule(
             "no ordinary suffix admits the exact native root transition".into(),
         )
     })?;
-    let schedule = native_root_schedule(seed, transition.physical_cells(), best);
+    let schedule = native_root_schedule(seed, transition.physical_cells(), best, policy)?;
     transition.resolve(seed.profiles().clone(), schedule.clone(), policy)?;
     Ok(schedule)
 }
@@ -255,7 +255,7 @@ pub fn find_direct_setup_native_root_frontier(
     let root_layout = seed.profiles().opening_layout()?;
     let mut rows = Vec::with_capacity(candidates.len());
     for candidate in &candidates {
-        let schedule = native_root_schedule(seed, transition.physical_cells(), candidate);
+        let schedule = native_root_schedule(seed, transition.physical_cells(), candidate, policy)?;
         let audit = transition
             .resolve(seed.profiles().clone(), schedule.clone(), policy)
             .and_then(|_| largest_suffix_work_step(&schedule, &root_layout, policy))
@@ -393,10 +393,11 @@ fn native_root_schedule(
     seed: &ResolvedScheduleRow,
     physical_cells: usize,
     candidate: &ScheduleCandidate,
-) -> FoldSchedule {
+    policy: &PlannerPolicy,
+) -> Result<FoldSchedule, AkitaError> {
     let mut root = seed.schedule().root.clone();
     root.output_witness_len = physical_cells;
-    FoldSchedule {
+    let mut schedule = FoldSchedule {
         // A native root accounts for its own setup and never batches setup.
         root_accumulated_setup_prefix_len: 0,
         root,
@@ -415,7 +416,9 @@ fn native_root_schedule(
             input_witness_len: candidate.terminal.input_witness_len,
             ..candidate.terminal.params.clone()
         },
-    }
+    };
+    schedule.fix_terminal_coeff_width(policy.terminal_response_policy, policy.claim_ext_degree)?;
+    Ok(schedule)
 }
 
 #[cfg(test)]

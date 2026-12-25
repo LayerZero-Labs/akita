@@ -8,7 +8,9 @@ use crate::tail_golomb_rice_low_bits::{
     rice_low_bits_for_cap, tail_z_planner_bits_per_coord, wire_rice_low_bits,
 };
 use crate::wire_limits::{checked_shape_len, checked_shape_sequence_len};
-use crate::{TerminalCoeffWidth, TerminalFoldParams, TerminalResponsePolicyId, TerminalZEncoding};
+use crate::{
+    TerminalCoeffWidth, TerminalFoldParams, TerminalResponsePolicyId, TerminalRiceEncoding,
+};
 
 /// Digest bytes each terminal group sends in place of the last live block of
 /// `e` and of `t`, which the verifier recomputes from the relation it
@@ -75,15 +77,17 @@ pub struct TailSegmentGroupLayout {
     ///
     /// `None` means the terminal uses the complete L2 check instead. The wire
     /// still requires canonical Golomb-Rice encoding within `z_payload_bytes`
-    /// and the signed-i16 coefficient representation.
+    /// and coefficients within the cell bound
+    /// ([`Self::z_coefficient_cap`]).
     pub z_linf_cap: Option<u128>,
     /// Exact Golomb-Rice remainder width used on the wire.
     pub z_rice_low_bits: u32,
     /// Scheduled byte budget for this group's Golomb-coded z payload.
     pub z_payload_bytes: usize,
     /// Extension seam: projected L2 norm check (#538). Integer width of the
-    /// decoded `z` cells; `I16` for every schedule without a projected-L2
-    /// terminal.
+    /// decoded `z` cells: `I16` unless the catalog's terminal response policy
+    /// fixes `I32` cells for an L2-route terminal
+    /// ([`crate::FoldSchedule::fix_terminal_coeff_width`]).
     pub coeff_width: TerminalCoeffWidth,
 }
 
@@ -229,10 +233,13 @@ impl TerminalResponseShape {
     /// no Linf cap and enforces only its complete response energy.
     ///
     /// Extension seam: projected L2 norm check (#538). `policy` may fix an L2
-    /// route's encoding instead
-    /// ([`TerminalResponsePolicyId::l2_route_z_encoding`]);
+    /// route's Rice encoding instead
+    /// ([`TerminalResponsePolicyId::l2_route_rice_encoding`]);
     /// [`TerminalResponsePolicyId::I16CellsScaleRiceV1`] takes the
-    /// scale-derived encoding.
+    /// scale-derived encoding. The shape has `I16` cells: an L2 route's cell
+    /// width depends on the witness bound of the fold the terminal reads,
+    /// which [`crate::FoldSchedule::fix_terminal_coeff_width`] applies once
+    /// the schedule is assembled.
     pub fn derive(
         params: &TerminalFoldParams,
         encoding_scale: u128,
@@ -260,11 +267,10 @@ impl TerminalResponseShape {
             .ok_or_else(|| AkitaError::InvalidSetup("terminal t coordinates overflow".into()))?;
         let encoding = params
             .response_l2_sq_cap()
-            .map(|cap| policy.l2_route_z_encoding(z_coords, cap))
+            .map(|cap| policy.l2_route_rice_encoding(z_coords, cap))
             .transpose()?
             .flatten()
-            .unwrap_or_else(|| TerminalZEncoding {
-                coeff_width: TerminalCoeffWidth::I16,
+            .unwrap_or_else(|| TerminalRiceEncoding {
                 z_rice_low_bits: wire_rice_low_bits(encoding_scale),
                 z_payload_bytes: z_payload_budget_from_cap(z_coords, encoding_scale),
             });
@@ -292,7 +298,7 @@ impl TerminalResponseShape {
                     },
                     z_rice_low_bits: encoding.z_rice_low_bits,
                     z_payload_bytes: encoding.z_payload_bytes,
-                    coeff_width: encoding.coeff_width,
+                    coeff_width: TerminalCoeffWidth::I16,
                 }],
                 logical_num_elems,
             },

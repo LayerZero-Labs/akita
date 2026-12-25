@@ -187,7 +187,7 @@ rejected as an invalid setup.
 The off-by-default `projected-l2` feature also admits terminals whose
 schedule stores `coeff_width = I32 { x_term }` (`TerminalCoeffWidth`; the
 proof carries no width). Their coefficients decode as `i32` within `x_term`,
-at most `2^31 - 2^15 - 1`. The verifier splits each into balanced
+at most the L2 route's `⌊√response_l2_sq_cap⌋` and at most `2^31 - 2^15 - 1`. The verifier splits each into balanced
 radix-`2^16` limbs `lo + 2^16 * hi`, both in `i16`, and runs the same prepared
 signed-i16 product on each, so the capacity rule above is unchanged. Without
 the feature such a schedule is rejected as an invalid setup.

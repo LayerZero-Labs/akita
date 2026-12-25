@@ -43,7 +43,20 @@ pub fn golomb_rice_l2_planner_payload_bytes(
     rice_low_bits: u32,
 ) -> Option<usize> {
     let num_values_u128 = u128::try_from(num_values).ok()?;
-    let sum_abs_bound = num_values_u128.checked_mul(l2_sq_cap)?.isqrt();
+    golomb_rice_abs_sum_payload_bytes(
+        num_values,
+        num_values_u128.checked_mul(l2_sq_cap)?.isqrt(),
+        rice_low_bits,
+    )
+}
+
+/// Golomb-Rice payload bound of `num_values` values whose absolute values sum
+/// to at most `sum_abs_bound`, at `rice_low_bits`.
+pub(crate) fn golomb_rice_abs_sum_payload_bytes(
+    num_values: usize,
+    sum_abs_bound: u128,
+    rice_low_bits: u32,
+) -> Option<usize> {
     let quotient_sum_bound = sum_abs_bound.checked_mul(2)?.checked_shr(rice_low_bits)?;
     let fixed_bits = num_values.checked_mul(rice_low_bits as usize + 1)?;
     let quotient_bits = usize::try_from(quotient_sum_bound).ok()?;
