@@ -212,7 +212,7 @@ one before. Every row uses `β = 0` (P6).
 | +1 | Storage decoupled from completeness (D-W) |
 | +2 | Terminal width chosen by the schedule (Protocol: terminal response encoding) |
 | +3 | Shifts of `ê` and `t̂` at levels ≥ 1 and the compression flip bit (Protocol: shifts and flip bits) |
-| +5 | Packed A priced at the drawn family's `Γ` (P5); the code already filters packed draws at 128, 256 and 512, so there only the price changes, and at `s = 64` it needs O-18 |
+| +5 | Packed A priced at the drawn family's `Γ`, a packed level filtered only where that lowers A's rank (P5); the code already filters packed draws at 128, 256 and 512, so there only the price changes; packed draws at `s = 64` stay unfiltered (Alternatives Considered) |
 | +6 | B and D at ring dimension 32 (P8) |
 | +7 | Searched terminal Rice width (D24) |
 | Recommended | A with levers 1, 2, 3, 5, 6 and 7 |
@@ -295,10 +295,11 @@ and the proof one packed image (403–909 bytes over the same domains).
   threshold, or `κ₁` without a certificate). At a packing fold all three are
   the challenge subring family's at its dimension `s`; the embedding
   `ι: Y ↦ X^{d_A/s}` preserves them (S3). A packing family draws filtered
-  exactly when the certificate table has a row for it
-  (`projected_l2_operator_norm_rejection`): `Γ = 13` at `s = 128`, `Γ = 11`
-  at `s = 256` and `512`; the `s = 64` packing family (31, 10) has no row, so
-  `Γ = κ₁ = 51` there (O-18). A filtered draw also runs out with a
+  only where the certificate table has a row for it
+  (`projected_l2_operator_norm_rejection`), and on a projected-L2 level only
+  when P5 selects it: `Γ = 13` at `s = 128`, `Γ = 11` at `s = 256` and `512`;
+  the `s = 64` packing family (31, 10) has no row and gets none (Alternatives
+  Considered), so `Γ = κ₁ = 51` there. A filtered draw also runs out with a
   probability that grows with its size, which D26 bounds.
 
 ### Protocol: messages and transcript order
@@ -886,11 +887,13 @@ cap) fit a narrower store; that is a cost term, never an admissibility check.
   the evaluation-trace branch of `fold_challenge_family` reads only the
   selective-L2 rows at 64 and 128; E6 makes that branch select the projected-L2
   certificate row on `NormCheck::ProjectedL2` levels, which changes those
-  levels' challenge family and bytes and puts them under D26. D26 also limits
-  every filtered draw at 64 to 130 challenges, at any `n_L` the planner
-  places, so the certified (31, 11) shell at `s = 64` serves only small packed
-  folds, unless O-14 or a schedule-selected unfiltered family covers large
-  ones (O-18).
+  levels' challenge family and bytes and puts them under D26. A packed level
+  draws its subring's certified filter only when that lowers A's rank below
+  its rank at `κ₁` and D26 passes, and draws unfiltered otherwise; its stored
+  form records the choice. D26 limits every filtered draw at 64 to 130
+  challenges, at any `n_L` the planner places; packed draws at 64 stay on the
+  unfiltered (31, 10) family (Alternatives Considered), so the limit binds
+  only unpacked draws at 64.
 - **P6 Constants.** `t`, `a_j`, `T_max` and, per challenge family, `β` are
   shape constants; `t` and `a_j` are chosen against C3. `β = 0` for
   unfiltered and reflected-table families, where C1 is exact, and for
@@ -952,8 +955,9 @@ with a typed error in release builds, unless:
   `TOPOLOGY_2L_4X_43_40` (until O-1 closes);
 - D11 the channel is not masked;
 - D12 `WitnessLayout::integer_quotient_rows()` is empty and no group uses
-  `InnerCommitSecurityRoute::LinfSmallModulus`: no admitted small-modulus cell
-  covers a projected-L2 collision (S6; Alternatives Considered);
+  `InnerCommitSecurityRoute::LinfSmallModulus`: their integer quotients rely
+  on the digit range check (S6), and no admitted small-modulus cell covers a
+  projected-L2 collision (Alternatives Considered);
 - D13 the level opens no precommitted or setup-prefix group: their A key is
   L∞ by construction ("precommitted A cannot use an L2 security route"), and a
   projected-L2 occurrence certifies no useful L∞ radius for it (Alternatives
@@ -1236,6 +1240,37 @@ packed cases within ±2%.
     (`specs/setup-offloading-planner.md`), so the planner keeps both choices
     at that fold: offload into it on the digit-range proof, or scan the setup
     directly and fold it with projected L2.
+- **Filtered packing at `s = 64`.** Packed draws at 64 stay on the unfiltered
+  (31, 10) family at `Γ = κ₁ = 51`, with no `β` premise and no run-out term.
+  Two ways to filter them are rejected:
+  - Moving them to the certified (31, 11) shell (`Γ = 18`). That is not a
+    filter on today's family but a new family for every packed draw at 64
+    (`κ₁` 51 → 53, `κ₂²` 71 → 75) with its own audit, and D26 caps one
+    filtered draw at 64 at 130 challenges, so packed folds with more live
+    blocks would need O-14's pools or an unfiltered fallback. It saves 17 B on
+    fp128 dense, 0 B on one-hot and 48 B on fp64 dense (deterministic study
+    rows, `+3` → `+5`).
+  - A certificate for (31, 10). A filter at `Γ` lowers A's rank at a level
+    only if `Γ ≤ Γ*`, the largest `Γ` at which `64·Γ²·cap_Z2` fits the table
+    one rank down. The filtered family must keep the 128 bits that every fold
+    challenge family needs (`MIN_FOLD_CHALLENGE_ENTROPY_BITS`), so at least
+    2^128 of the shell's 2^128.09 elements must pass, 94% of draws. A Monte
+    Carlo of 4·10^5 draws accepts 73.6% at `Γ = 18`, 94.07% at 20.5 and
+    95.8% at 21 (median operator norm 16.6, none below 11.27), so even an
+    exact certificate needs `Γ ≥ 21`, and a real one certifies less: the
+    (31, 11) certificate keeps 128.06 bits where its measured acceptance
+    gives 129.56. On the deterministic `+3` rows, the two `s = 64` packed
+    levels have `Γ* ≤ 9.49` (fp128 dense and fp64 dense, level 1; the
+    one-hot row has none), so no rank drops. Rows re-planned with the
+    (31, 11) shell reach levels with larger `Γ*` (fp128 dense level 1 at 52
+    blocks: 38.2 in `+5`, 46.1 in `+6`; fp64 dense level 3: 31.0), but at
+    any `Γ ≥ 21` the (31, 10) filter's collision at the same geometry exceeds
+    the shell's at 18 by at least `21²·71/(18²·75)`, 0.37 bits, against at
+    most 0.08 bits less downstream energy from its smaller `κ₂²`. Its saving
+    is therefore about the shell's, well under the roughly 100 B that would
+    pay for a new certificate, its D26 rows and its audit.
+  The question reopens only if O-13's final rows show a filter at 64 saving
+  more than about 100 B.
 
 ## Known Limitations
 
@@ -1254,11 +1289,10 @@ packed cases within ±2%.
 - **Terminal response.** Terminal coefficients above `2^31 − 1` have no
   encoding; D23 keeps `X_term` below it. Schedules without a projected-L2
   level keep the `i16` wire (`TERMINAL_RESPONSE_WIRE_LINF_LIMIT`).
-- **Packing levels.** Packed folds at `s = 64` price A with `Γ = κ₁ = 51`
-  until the packing family uses the certified (31, 11) shell, which also
-  needs O-14's larger or per-level pools or a schedule-selected unfiltered
-  family for large packed draws (O-18); `s = 128` uses 13, `s = 256` and `512`
-  use 11. A multi-chunk fold's A collision grows
+- **Packing levels.** Packed folds at `s = 64` price A with `Γ = κ₁ = 51`:
+  neither the (31, 11) shell nor a certificate for (31, 10) is worth its cost
+  (Alternatives Considered). Filtered packed folds use 13 at `s = 128` and 11
+  at `s = 256` and `512`. A multi-chunk fold's A collision grows
   with the chunk count `C`: up to a factor `C` in squared norm when the chunks
   carry equal energy (V6). The first slice keeps one chunk.
 - **Excluded levels.** Levels outside `10 ≤ ν ≤ 26`, other moduli, small-modulus
@@ -1421,19 +1455,9 @@ slice the planner chooses routes (P4).
   caller-fixed roots (Alternatives Considered).
 - **O-17** Closed: D13 is permanent; it costs the studied schedules nothing,
   and frozen precommits cannot take an L2 key (Alternatives Considered).
-- **O-18** Filtered packing at `s = 64`. Packing draws are filtered at
-  `s ∈ {128, 256, 512}` (#544, #548). The `s = 64` packing family (31, 10),
-  `κ₁ = 51`, has no certificate; moving packing to the certified (31, 11)
-  shell (`κ₁ = 53`, `Γ = 18`) needs a packing-shell change and its audit.
-  `fold_challenge_family` filters a packed L2 group whenever
-  the table has a row for its subring, with no unfiltered fallback, and D26
-  admits one filtered draw at 64 only up to 130 challenges at any `n_L` the
-  planner places; root folds with 256 to 512 live blocks would become
-  inadmissible. So O-18 also needs O-14's larger or per-level pools, or a
-  schedule-selected unfiltered family for large packed draws. The embedding
-  adds nothing to `β`: `ζ ↦ ζ^{d_A/s}` maps the roots of `X^{d_A} + 1` onto
-  those of `Y^s + 1`, so the filter's predicate and C1's conditional mean are
-  those of the subring family.
+- **O-18** Closed: packed draws at `s = 64` stay unfiltered; neither the
+  (31, 11) shell nor a (31, 10) certificate is worth its cost (Alternatives
+  Considered).
 - **O-19** Exact multi-chunk response norm. Route (c) could take the Gram over
   all chunk planes (`(Cδ)(Cδ + 1)/2` integers per block) and enforce `‖z‖²`
   exactly, removing V6's chunk factor. Its acceptance event must cover both
