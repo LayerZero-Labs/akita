@@ -3,6 +3,7 @@
 use akita_params::FOLD_RESPONSE_ATTEMPTS;
 
 use crate::model::{Family, Model, SHIPPED_MARKOV};
+use crate::proj::{HONEST_ABORT_BITS, MAX_SPLIT_LOG2};
 
 /// Bound on the largest response coefficient on the provable axes.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -124,9 +125,14 @@ impl Model {
                 share: None,
             };
         };
+        // Every projection part of the level aborts with probability at most
+        // `2^-HONEST_ABORT_BITS` in the same attempt.
+        let projection_abort =
+            f64::from(3u32 << MAX_SPLIT_LOG2) * (-f64::from(HONEST_ABORT_BITS)).exp2();
         let share = 1.0
             - 1.0 / self.axes.caps.response_margin()
-            - CoefficientBound::required_success(level_failure_log2);
+            - CoefficientBound::required_success(level_failure_log2)
+            - projection_abort;
         if share <= 0.0 {
             return CoefficientTail {
                 worst,

@@ -283,7 +283,7 @@ fn study_runs(case: usize) -> Vec<Run> {
 }
 
 /// Honest-prover failure per proof that the rigorous coefficient tail is built for.
-const PROOF_FAILURE_BITS: f64 = 136.0;
+const PROOF_FAILURE_BITS: f64 = 128.0;
 
 /// Provable+shift with the response coefficient bounded by its tail rather than the worst
 /// case: at today's widths for the per-proof target and, as sensitivity rows, for today's

@@ -18,7 +18,7 @@ const NORM_STEPS_PER_BIT: f64 = 4.0;
 const PROJECTION_MS_TWO_LAYERS: f64 = 0.26;
 const PROJECTION_MS_THREE_LAYERS: f64 = 0.75;
 /// Largest split of one projected group, `2^MAX_SPLIT_LOG2` parts.
-const MAX_SPLIT_LOG2: u32 = 12;
+pub(crate) const MAX_SPLIT_LOG2: u32 = 12;
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Projection {
