@@ -921,12 +921,9 @@ pub(crate) fn emit_runtime_schedule_summary(
     let challenge = &terminal.fold_challenge_config;
     let security_route = witness.inner.matrix.security_route();
     let response_l2_sq_cap = witness.response_l2_sq_cap();
-    let z_linf_cap = terminal
-        .response_shape
-        .layout
-        .groups
-        .first()
-        .and_then(|group| group.z_linf_cap);
+    let terminal_group = terminal.response_shape.layout.groups.first();
+    let z_linf_cap = terminal_group.and_then(|group| group.z_linf_cap);
+    let z_coefficient_cap = terminal_group.and_then(|group| group.z_coefficient_cap());
     let challenge_operator_norm_threshold =
         reported_operator_norm_threshold(security_route, witness.d_a(), challenge);
     tracing::info!(
@@ -949,6 +946,7 @@ pub(crate) fn emit_runtime_schedule_summary(
         security_route = ?security_route,
         response_l2_sq_cap = ?response_l2_sq_cap,
         z_linf_cap = ?z_linf_cap,
+        z_coefficient_cap = ?z_coefficient_cap,
         num_live_ring_elements_per_claim = witness.blocks.live_ring_elements_per_claim,
         num_positions_per_block = witness.blocks.positions_per_block,
         num_live_blocks = witness.blocks.live_blocks,
