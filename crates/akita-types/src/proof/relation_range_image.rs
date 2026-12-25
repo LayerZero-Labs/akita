@@ -27,7 +27,7 @@ struct PhysicalResponseSegment {
 /// residual. That residual owns the constant coefficient, so virtual
 /// evaluation `i` receives `eta^(i + 1)`, not `eta^i`.
 #[must_use]
-pub fn batch_l2_virtual_evaluations<E: Field>(eta: E, evaluations: &[E]) -> (E, Vec<E>) {
+pub(crate) fn batch_l2_virtual_evaluations<E: Field>(eta: E, evaluations: &[E]) -> (E, Vec<E>) {
     let mut claim = E::zero();
     let mut coefficients = Vec::with_capacity(evaluations.len());
     let mut power = eta;

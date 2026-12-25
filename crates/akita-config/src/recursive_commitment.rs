@@ -59,6 +59,10 @@ impl<Cfg: RecursiveScheduleConfig> CommitmentConfig for RecursiveCommitmentConfi
         Cfg::selective_l2_response_model()
     }
 
+    fn terminal_response_policy() -> akita_params::TerminalResponsePolicyId {
+        Cfg::terminal_response_policy()
+    }
+
     const IS_ZK: bool = Cfg::IS_ZK;
 
     const ZK_SCHEDULE_FAMILY_NAME: Option<&'static str> = Cfg::ZK_SCHEDULE_FAMILY_NAME;

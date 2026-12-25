@@ -9,17 +9,14 @@ use crate::relation::evaluation_trace::PreparedEvaluationTrace;
 use crate::relation::Stage2RelationWeights;
 use crate::stages::ring_switch::RingSwitchVerifyOutput;
 use crate::stages::stage1::Stage1Replay;
-use akita_algebra::{
-    eq_poly::EqPolynomial,
-    offset_eq::{eval_boolean_pair_tensor_families, EqPairTensorFamily},
-};
 use akita_error::AkitaError;
 use akita_serialization::AkitaSerialize;
 use akita_transcript::ChallengeCodec;
 use akita_types::AkitaVerifierSetup;
 use akita_types::{
     AkitaExpandedSetup, CompressionRelationWeights, FpExtEncoding, NegativeBinarySupport,
-    OpeningFamily, ReducedCompressionRelationWeights,
+    NormCheckTerms, OpeningFamily, ReducedCompressionRelationWeights, RelationSumcheckWeights,
+    ResponseNormTerm,
 };
 use jolt_field::solinas::parallel::*;
 use jolt_field::{CanonicalEncoding, ExtField, Field, MulBaseUnreduced, Ring};
@@ -135,7 +132,9 @@ impl<'a, E: Field, V: Clone> Stage2OpeningSemantics<'a, E, V> {
             PackingStage2::new::<F, G>(batch, scalar_openings)?,
         )))
     }
+}
 
+impl<E: Field, V> Stage2OpeningSemantics<'_, E, V> {
     pub(crate) fn opening_claim(&self) -> &V {
         match &self.0 {
             OpeningFamily::EvaluationTrace(trace) => &trace.opening_claim,
@@ -144,213 +143,270 @@ impl<'a, E: Field, V: Clone> Stage2OpeningSemantics<'a, E, V> {
     }
 }
 
-/// Verifier for the stage-2 fused virtual-claim and relation sumcheck.
-pub(crate) struct AkitaStage2Verifier<'a, F: Field, E: Field, V = E> {
-    batching_coeff: E,
-    witness_eval: E,
-    stage1_point: Vec<E>,
-    relation_matrix_evaluator: &'a dyn Stage2RelationWeights<F, E>,
-    compression: Stage2CompressionOracle<'a, E>,
-    setup_claim: Option<E>,
-    external_relation_weight: Option<E>,
-    setup: &'a AkitaExpandedSetup<F>,
-    alpha: E,
-    opening_semantics: Stage2OpeningSemantics<'a, E, V>,
-    physical_l2_families: Vec<EqPairTensorFamily<E>>,
-    _marker: std::marker::PhantomData<F>,
+/// The verifier's Stage 2 terms: the terms of the prover's
+/// `RelationSumcheckTerms`, each with the source the verifier evaluates its
+/// weights from.
+///
+/// The output claim is evaluated in the accumulator form
+/// `ω₀(r) + ω₁(r)·w + ω₂(r)·w(w+1)` ([`RelationSumcheckWeights`]):
+/// [`Self::weights_at`] evaluates each term at the Stage 2 point `r`, and
+/// [`RelationSumcheckTermWeights::accumulate`] sums the terms.
+pub(crate) struct RelationSumcheckTerms<'a, F: Field, E: Field, V = E> {
+    norm_check: NormCheckTerms<'a, E, V>,
+    relation: RelationTerm<'a, F, E>,
+    opening: Stage2OpeningSemantics<'a, E, V>,
+    response_norm: Option<&'a ResponseNormTerm<E>>,
+    compression: Option<&'a CompressionTerms<'a, E>>,
 }
 
-/// Replayed inputs for [`AkitaStage2Verifier::new`].
-pub(crate) struct Stage2VerifierInput<'a, F: Field, E: Field, V = E> {
-    /// Stage 2 batching coefficient drawn after Stage 1.
-    pub(crate) batching_coeff: E,
-    /// Prover-sent witness evaluation at the Stage 2 point.
-    pub(crate) witness_eval: E,
-    /// Stage 1 sumcheck point.
-    pub(crate) stage1_point: Vec<E>,
-    /// Prepared relation-matrix evaluator from the ring switch.
-    pub(crate) relation_matrix_evaluator: &'a dyn Stage2RelationWeights<F, E>,
-    /// Payload-mode compression oracle.
-    pub(crate) compression: Stage2CompressionOracle<'a, E>,
-    /// Expanded public setup.
-    pub(crate) setup: &'a AkitaExpandedSetup<F>,
-    /// Ring-switch alpha challenge.
+/// The ring relation's Stage 2 term, compressed RHS included: its claim and
+/// the prepared relation rows the verifier evaluates its weight from.
+pub(crate) struct RelationTerm<'a, F: Field, E: Field> {
+    pub(crate) claim: E,
+    pub(crate) weights: &'a dyn Stage2RelationWeights<F, E>,
     pub(crate) alpha: E,
-    /// Stage 3 setup claim when the setup contribution is deferred.
-    pub(crate) setup_claim: Option<E>,
-    pub(crate) external_relation_weight: Option<E>,
-    /// Relation lane variable count.
-    pub(crate) col_bits: usize,
-    /// Relation coefficient variable count.
-    pub(crate) ring_bits: usize,
-    /// Opening-claim semantics for this level.
-    pub(crate) opening_semantics: Stage2OpeningSemantics<'a, E, V>,
-    /// Batched physical L2 virtual claim, zero without a physical plan.
-    pub(crate) physical_l2_claim: E,
-    /// Physical L2 virtualization families.
-    pub(crate) physical_l2_families: Vec<EqPairTensorFamily<E>>,
 }
 
-pub(crate) enum Stage2CompressionOracle<'a, E: Field> {
-    Raw,
-    QuotientLift {
-        weights: &'a CompressionRelationWeights<E>,
-        support: &'a NegativeBinarySupport,
-        binary_batching: E,
-    },
-    ReducedEvaluation {
-        weights: &'a ReducedCompressionRelationWeights<E>,
-        support: &'a NegativeBinarySupport,
-        binary_batching: E,
-    },
+/// Where the relation term's weight at the Stage 2 point comes from.
+pub(crate) enum RelationWeightSource<E> {
+    /// Evaluate the relation rows here. A fold that runs Stage 3 passes the
+    /// setup claim its Stage 3 reduced the setup contribution to.
+    Matrix { setup_claim: Option<E> },
+    /// The weight an offloaded or deferred setup contribution resolved.
+    Resolved(E),
 }
 
-impl<'a, F, E, V> AkitaStage2Verifier<'a, F, E, V>
-where
-    F: Field + CanonicalEncoding,
-    E: ExtField<F> + FpExtEncoding<F> + Ring + MulBaseUnreduced<F>,
-{
-    /// Construct a verifier from the shared stage-2 context and the witness
-    /// oracle selected by the current proof level.
-    #[tracing::instrument(skip_all, name = "AkitaStage2Verifier::new")]
-    pub(crate) fn new(input: Stage2VerifierInput<'a, F, E, V>) -> Result<Self, AkitaError> {
-        let Stage2VerifierInput {
-            batching_coeff,
-            witness_eval,
-            stage1_point,
-            relation_matrix_evaluator,
-            compression,
-            setup,
-            alpha,
-            setup_claim,
-            external_relation_weight,
-            col_bits,
-            ring_bits,
-            opening_semantics,
-            physical_l2_claim,
-            physical_l2_families,
-        } = input;
-        let num_rounds = col_bits.checked_add(ring_bits).ok_or_else(|| {
-            AkitaError::InvalidSetup("stage-2 variable count overflow".to_string())
-        })?;
-        if stage1_point.len() != num_rounds {
-            return Err(AkitaError::InvalidSize {
-                expected: num_rounds,
-                actual: stage1_point.len(),
-            });
-        }
-        if physical_l2_families.is_empty() && !physical_l2_claim.is_zero() {
-            return Err(AkitaError::InvalidProof);
-        }
-        Ok(Self {
-            batching_coeff,
-            witness_eval,
-            stage1_point,
-            relation_matrix_evaluator,
-            compression,
-            setup_claim,
-            external_relation_weight,
-            setup,
-            alpha,
-            opening_semantics,
-            physical_l2_families,
-            _marker: std::marker::PhantomData,
+/// The compressed payload's Stage 2 terms: the relation rows of the
+/// compression digits, a linear weight, and the check that every compression
+/// digit lies in `{-1, 0}`, `Q(x) = ρ·1_I(x)·eq(r₁, x)` with input claim zero.
+/// A prover backend compiles the compression rows with the relation term; the
+/// verifier evaluates them here, from the weights the ring switch prepared.
+pub(crate) struct CompressionTerms<'a, E: Field> {
+    pub(crate) relation: CompressionRelation<'a, E>,
+    pub(crate) support: &'a NegativeBinarySupport,
+    /// Equality point `r₁` of the binary check, Stage 1's final point.
+    pub(crate) point: Vec<E>,
+    /// Batching coefficient `ρ` of the binary check.
+    pub(crate) binary_batching: E,
+}
+
+/// The prepared relation rows of the compression digits, by relation mode.
+pub(crate) enum CompressionRelation<'a, E: Field> {
+    QuotientLift(&'a CompressionRelationWeights<E>),
+    ReducedEvaluation(&'a ReducedCompressionRelationWeights<E>),
+}
+
+impl<E: Field> CompressionTerms<'_, E> {
+    /// The terms' weights at the Stage 2 point `point`.
+    pub(crate) fn weights_at<F>(
+        &self,
+        setup: &AkitaExpandedSetup<F>,
+        point: &[E],
+    ) -> Result<CompressionWeights<E>, AkitaError>
+    where
+        F: Field,
+        E: ExtField<F> + MulBaseUnreduced<F>,
+    {
+        let relation = match self.relation {
+            CompressionRelation::QuotientLift(weights) => weights.evaluate_at_point(point)?,
+            CompressionRelation::ReducedEvaluation(weights) => {
+                weights.evaluate_at_point(setup, point)?
+            }
+        };
+        let binary = self
+            .support
+            .evaluate_restricted_equality_at_point(&self.point, point)?;
+        Ok(CompressionWeights {
+            relation,
+            binary: self.binary_batching * binary,
         })
     }
 }
 
-impl<F, E, V: Sync> AkitaStage2Verifier<'_, F, E, V>
+/// Each Stage 2 term's weights at the Stage 2 point, before
+/// [`Self::accumulate`] sums them into `ω₀`, `ω₁` and `ω₂`.
+///
+/// Extension seam: projected L2 norm check (#538). A shift `T_g` of a segment
+/// `g` adds `−T_g·μ_g·ω_g^rec(r)` to `ω₀`, and the compression flip bit `f`
+/// replaces `ω_C(r)` by `(1 − 2f)·ω_C(r)` in `ω₁` and adds `−f·ω_C(r)` to
+/// `ω₀`. Both corrections read components this value keeps apart:
+/// `ω_C(r)` is [`CompressionWeights::relation`], and `ω_g^rec(r)` is the part
+/// of the relation, opening and response-norm weights at `g`'s cells, which
+/// their evaluators split out once a segment is shifted. The corrections are
+/// applied in [`Self::accumulate`], so the terms' evaluators and the
+/// verifier's final check stay as they are.
+pub(crate) struct RelationSumcheckTermWeights<E> {
+    pub(crate) norm_check: RelationSumcheckWeights<E>,
+    /// The ring relation's linear weight.
+    pub(crate) relation: E,
+    /// The opening's linear weight, by coefficient packing or evaluation trace.
+    pub(crate) opening: E,
+    pub(crate) response_norm: Option<RelationSumcheckWeights<E>>,
+    pub(crate) compression: Option<CompressionWeights<E>>,
+}
+
+/// The compressed payload's weights at the Stage 2 point.
+#[derive(Clone, Copy)]
+pub(crate) struct CompressionWeights<E> {
+    /// `ω_C(r)`, the compression rows' linear weight.
+    pub(crate) relation: E,
+    /// `ρ·ẽq_I(r₁, r)`, the binary check's quadratic weight.
+    pub(crate) binary: E,
+}
+
+impl<E: Field> CompressionWeights<E> {
+    pub(crate) fn accumulate(self) -> RelationSumcheckWeights<E> {
+        RelationSumcheckWeights {
+            public: E::zero(),
+            linear: self.relation,
+            quadratic: self.binary,
+        }
+    }
+}
+
+impl<E: Field> RelationSumcheckTermWeights<E> {
+    /// The terms' weights summed into the three accumulators.
+    pub(crate) fn accumulate(&self) -> RelationSumcheckWeights<E> {
+        let mut weights =
+            self.norm_check + RelationSumcheckWeights::linear(self.relation + self.opening);
+        if let Some(response_norm) = self.response_norm {
+            weights += response_norm;
+        }
+        if let Some(compression) = self.compression {
+            weights += compression.accumulate();
+        }
+        weights
+    }
+}
+
+impl<'a, F, E, V> RelationSumcheckTerms<'a, F, E, V>
 where
     F: Field + CanonicalEncoding,
     E: ExtField<F> + FpExtEncoding<F> + Ring + MulBaseUnreduced<F>,
 {
-    #[tracing::instrument(skip_all, name = "stage2_expected_output_claim")]
-    pub(crate) fn expected_output_claim(&self, challenges: &[E]) -> Result<E, AkitaError> {
-        let w_eval = {
-            let _span = tracing::info_span!("stage2_witness_eval").entered();
-            self.witness_eval
-        };
-
-        let relation_is_reduced = self.relation_matrix_evaluator.is_reduced_evaluation();
-        let evaluate_relation_weight = || {
-            if let Some(weight) = self.external_relation_weight {
-                return Ok(weight);
-            }
-
-            // `cfg_join!` may execute this closure on a Rayon worker which does
-            // not inherit the caller's `stage2_verifier` span. Carry the
-            // authenticated relation mode on this worker-local owner so phase
-            // diagnostics cannot silently lose coefficient-packing folds.
-            let _span =
-                tracing::info_span!("stage2_relation_weight", reduced = relation_is_reduced)
-                    .entered();
-            self.relation_matrix_evaluator.evaluate(
-                challenges,
-                self.setup,
-                self.alpha,
-                self.setup_claim,
-            )
-        };
-        let (relation_weight, coefficient_packing_weight) = match &self.opening_semantics.0 {
-            OpeningFamily::EvaluationTrace(_) => (evaluate_relation_weight()?, E::zero()),
-            OpeningFamily::SubringCoefficientPacking(packing) => {
-                let (relation_weight, coefficient_packing_weight) =
-                    cfg_join!(evaluate_relation_weight, || packing
-                        .weight_at_point(challenges));
-                (relation_weight?, coefficient_packing_weight?)
-            }
-        };
-        let compression_oracle = {
-            let _span = tracing::info_span!(
-                "stage2_compression_oracle",
-                reduced = matches!(
-                    self.compression,
-                    Stage2CompressionOracle::ReducedEvaluation { .. }
-                )
-            )
-            .entered();
-            evaluate_compression_oracle(
-                &self.compression,
-                self.setup,
-                &self.stage1_point,
-                challenges,
-                w_eval,
-            )?
-        };
-        let relation_oracle =
-            w_eval * (relation_weight + coefficient_packing_weight) + compression_oracle;
-        let trace_oracle = match &self.opening_semantics.0 {
-            OpeningFamily::EvaluationTrace(trace) => {
-                let _span = tracing::info_span!("stage2_trace_oracle").entered();
-                trace.row_weight * w_eval * trace.trace.evaluate_at_point(challenges)?
-            }
-            OpeningFamily::SubringCoefficientPacking(_) => E::zero(),
-        };
-        let physical_l2_oracle = if self.physical_l2_families.is_empty() {
-            E::zero()
-        } else {
-            let weight_eval = eval_boolean_pair_tensor_families::<_, false, false>(
-                challenges,
-                &self.stage1_point,
-                &self.physical_l2_families,
-            )?;
-            w_eval * weight_eval
-        };
-
-        // A zero batching challenge removes the virtual term. Avoid the
-        // unnecessary EqPolynomial evaluation in that degenerate case.
-        if self.batching_coeff.is_zero() {
-            return Ok(relation_oracle + trace_oracle + physical_l2_oracle);
+    /// Collect the fold's terms: the norm check, response norm and
+    /// compression terms Stage 1 drew, the ring relation, and the opening.
+    pub(crate) fn new(
+        stage1: &'a Stage1Replay<'a, E, V>,
+        relation: RelationTerm<'a, F, E>,
+        opening: Stage2OpeningSemantics<'a, E, V>,
+    ) -> Self
+    where
+        V: Clone,
+    {
+        Self {
+            norm_check: NormCheckTerms::RangeImage {
+                point: &stage1.point,
+                range_image_evaluation: stage1.range_image_evaluation.clone(),
+                batching: stage1.batching_coeff,
+            },
+            relation,
+            opening,
+            response_norm: stage1.response_norm.as_ref(),
+            compression: stage1.compression.as_ref(),
         }
-        let virtual_oracle = {
-            let _span = tracing::info_span!("stage2_virtual_oracle").entered();
-            let eq_val = EqPolynomial::mle(&self.stage1_point, challenges)?;
-            eq_val * w_eval * (w_eval + E::one())
+    }
+
+    /// The Stage 2 input claim in the claim algebra of `G`. The compression
+    /// binary check claims zero.
+    pub(crate) fn input_claim<G>(&self) -> V
+    where
+        E: ChallengeCodec,
+        G: ClaimReplay<F, E, Claim = V>,
+    {
+        let NormCheckTerms::RangeImage {
+            range_image_evaluation,
+            batching,
+            ..
+        } = &self.norm_check;
+        let claim = G::add(
+            &G::add(
+                &G::scale(range_image_evaluation, *batching),
+                &G::constant(self.relation.claim),
+            ),
+            self.opening.opening_claim(),
+        );
+        match self.response_norm {
+            Some(term) => G::add(&claim, &G::constant(term.claim())),
+            None => claim,
+        }
+    }
+}
+
+impl<F, E, V: Sync> RelationSumcheckTerms<'_, F, E, V>
+where
+    F: Field + CanonicalEncoding,
+    E: ExtField<F> + FpExtEncoding<F> + Ring + MulBaseUnreduced<F>,
+{
+    /// Each term's weights at the Stage 2 point `point`.
+    #[tracing::instrument(skip_all, name = "stage2_expected_output_claim")]
+    pub(crate) fn weights_at(
+        &self,
+        setup: &AkitaExpandedSetup<F>,
+        relation_weight: RelationWeightSource<E>,
+        point: &[E],
+    ) -> Result<RelationSumcheckTermWeights<E>, AkitaError> {
+        let relation_is_reduced = self.relation.weights.is_reduced_evaluation();
+        let evaluate_relation_weight = || match relation_weight {
+            RelationWeightSource::Resolved(weight) => Ok(weight),
+            RelationWeightSource::Matrix { setup_claim } => {
+                // `cfg_join!` may execute this closure on a Rayon worker which
+                // does not inherit the caller's `stage2_verifier` span. Carry
+                // the authenticated relation mode on this worker-local owner
+                // so phase diagnostics cannot silently lose coefficient-packing
+                // folds.
+                let _span =
+                    tracing::info_span!("stage2_relation_weight", reduced = relation_is_reduced)
+                        .entered();
+                self.relation
+                    .weights
+                    .evaluate(point, setup, self.relation.alpha, setup_claim)
+            }
         };
-        Ok(self.batching_coeff * virtual_oracle
-            + relation_oracle
-            + trace_oracle
-            + physical_l2_oracle)
+        let (relation, opening) = match &self.opening.0 {
+            OpeningFamily::EvaluationTrace(trace) => {
+                let relation = evaluate_relation_weight()?;
+                let _span = tracing::info_span!("stage2_trace_oracle").entered();
+                (
+                    relation,
+                    trace.row_weight * trace.trace.evaluate_at_point(point)?,
+                )
+            }
+            OpeningFamily::SubringCoefficientPacking(packing) => {
+                let (relation, opening) =
+                    cfg_join!(evaluate_relation_weight, || packing.weight_at_point(point));
+                (relation?, opening?)
+            }
+        };
+        let compression = self
+            .compression
+            .map(|compression| {
+                let _span = tracing::info_span!(
+                    "stage2_compression_oracle",
+                    reduced = matches!(
+                        compression.relation,
+                        CompressionRelation::ReducedEvaluation(_)
+                    )
+                )
+                .entered();
+                compression.weights_at(setup, point)
+            })
+            .transpose()?;
+        let response_norm = self
+            .response_norm
+            .map(|response_norm| response_norm.weights_at(point))
+            .transpose()?;
+        let norm_check = {
+            let _span = tracing::info_span!("stage2_virtual_oracle").entered();
+            self.norm_check.weights_at(point)?
+        };
+        Ok(RelationSumcheckTermWeights {
+            norm_check,
+            relation,
+            opening,
+            response_norm,
+            compression,
+        })
     }
 }
 
@@ -368,30 +424,17 @@ pub(crate) struct Stage2Output<E: Field, V = E> {
     pub(crate) witness_eval: V,
 }
 
-/// Replay the Stage 2 rounds from the batched Stage 1, relation, opening, and
-/// physical L2 input claims.
+/// Replay the Stage 2 rounds from the terms' input claim.
 pub(crate) fn replay_stage2<F, E, G: ClaimReplay<F, E>>(
     grinding: &mut G,
     level: u32,
-    stage1: &Stage1Replay<'_, E, G::Claim>,
-    relation_claim: E,
-    opening_semantics: &Stage2OpeningSemantics<'_, E, G::Claim>,
+    terms: &RelationSumcheckTerms<'_, F, E, G::Claim>,
     shape: akita_sumcheck::SumcheckShape,
 ) -> Result<Stage2RoundReplay<E, G::Claim>, AkitaError>
 where
     F: Field + CanonicalEncoding,
-    E: ExtField<F> + ChallengeCodec,
+    E: ExtField<F> + FpExtEncoding<F> + Ring + MulBaseUnreduced<F> + ChallengeCodec,
 {
-    let input_claim = G::add(
-        &G::add(
-            &G::add(
-                &G::scale(&stage1.range_image_evaluation, stage1.batching_coeff),
-                &G::constant(relation_claim),
-            ),
-            opening_semantics.opening_claim(),
-        ),
-        &G::constant(stage1.physical_l2_claim),
-    );
     let (challenges, output_claim) = grinding.single_sumcheck(
         akita_params::SumcheckProtocol::Stage2,
         level,
@@ -402,7 +445,7 @@ where
             degree: shape.degree_bound(),
             format: SumcheckFormat::Compressed,
         },
-        input_claim,
+        terms.input_claim::<G>(),
     )?;
     let witness_eval = grinding.witness_eval(level)?;
     Ok(Stage2RoundReplay {
@@ -415,10 +458,9 @@ where
 /// Resolve this fold's setup contribution and check the Stage 2 output claim.
 pub(crate) fn validate_stage2_replay<F, E, G: ClaimReplay<F, E>>(
     setup: &AkitaVerifierSetup<F>,
-    stage1: Stage1Replay<'_, E, G::Claim>,
     rs: &RingSwitchVerifyOutput<E>,
     setup_claim: Option<E>,
-    opening_semantics: Stage2OpeningSemantics<'_, E, G::Claim>,
+    terms: &RelationSumcheckTerms<'_, F, E, G::Claim>,
     replay: Stage2RoundReplay<E, G::Claim>,
     fold_setup: FoldSetup<'_, '_, E>,
 ) -> Result<Stage2Output<E, G::Claim>, AkitaError>
@@ -431,10 +473,10 @@ where
         + MulBaseUnreduced<F>
         + ChallengeCodec,
 {
-    let external_relation_weight = match fold_setup {
-        FoldSetup::Ordinary => None,
-        FoldSetup::Offloaded(outer) => Some(outer.relation_weight),
-        FoldSetup::Deferred(accumulator) => Some(
+    let relation_weight = match fold_setup {
+        FoldSetup::Ordinary => RelationWeightSource::Matrix { setup_claim },
+        FoldSetup::Offloaded(outer) => RelationWeightSource::Resolved(outer.relation_weight),
+        FoldSetup::Deferred(accumulator) => RelationWeightSource::Resolved(
             rs.relation_matrix_evaluator
                 .eval_flat_at_point_with_external_setup::<F>(
                     &replay.challenges,
@@ -449,26 +491,10 @@ where
         replay.output_claim,
     ])?)
     .map_err(|_| AkitaError::InvalidProof)?;
-    let stage2_verifier = AkitaStage2Verifier::<F, E, G::Claim>::new(Stage2VerifierInput {
-        batching_coeff: stage1.batching_coeff,
-        witness_eval: witness_value,
-        stage1_point: stage1.stage1_point,
-        relation_matrix_evaluator: &rs.relation_matrix_evaluator,
-        compression: stage1.compression,
-        setup: setup.expanded(),
-        alpha: rs.alpha,
-        setup_claim,
-        external_relation_weight,
-        col_bits: rs.relation_address_geometry.relation_lane_variable_count(),
-        ring_bits: rs
-            .relation_address_geometry
-            .relation_coefficient_variable_count(),
-        opening_semantics,
-        physical_l2_claim: stage1.physical_l2_claim,
-        physical_l2_families: stage1.physical_l2_families,
-    })?;
-
-    let expected = stage2_verifier.expected_output_claim(&replay.challenges)?;
+    let expected = terms
+        .weights_at(setup.expanded(), relation_weight, &replay.challenges)?
+        .accumulate()
+        .output_claim(witness_value);
     if output_claim != expected {
         return Err(AkitaError::InvalidProof);
     }
@@ -478,71 +504,24 @@ where
     })
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn evaluate_compression_oracle<F, E>(
-    compression: &Stage2CompressionOracle<'_, E>,
-    setup: &AkitaExpandedSetup<F>,
-    stage1_point: &[E],
-    point: &[E],
-    witness_evaluation: E,
-) -> Result<E, AkitaError>
-where
-    F: Field,
-    E: ExtField<F> + MulBaseUnreduced<F>,
-{
-    match compression {
-        Stage2CompressionOracle::QuotientLift {
-            weights,
-            support,
-            binary_batching,
-        } => {
-            let relation_weight = weights.evaluate_at_point(point)?;
-            let binary_weight =
-                support.evaluate_restricted_equality_at_point(stage1_point, point)?;
-            Ok(witness_evaluation * relation_weight
-                + *binary_batching
-                    * binary_weight
-                    * witness_evaluation
-                    * (witness_evaluation + E::one()))
-        }
-        Stage2CompressionOracle::ReducedEvaluation {
-            weights,
-            support,
-            binary_batching,
-        } => {
-            let relation_weight = weights.evaluate_at_point(setup, point)?;
-            let binary_weight =
-                support.evaluate_restricted_equality_at_point(stage1_point, point)?;
-            Ok(witness_evaluation * relation_weight
-                + *binary_batching
-                    * binary_weight
-                    * witness_evaluation
-                    * (witness_evaluation + E::one()))
-        }
-        Stage2CompressionOracle::Raw => Ok(E::zero()),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::coefficient_packing_relation::prepare_coefficient_packing_verifier_batch_semantics;
     use crate::coefficient_packing_relation::tests::materialize_stage2;
-    use crate::relation::{FlatRelationContext, RelationMatrixEvaluator};
     use akita_challenges::{Challenges, FoldChallengeDistribution, SparseChallenge};
     use akita_params::{
-        BasisMode, CommitmentPayloadMode, FlatMatrix, OpenCommitMatrixParams, OpeningClaimsLayout,
+        BasisMode, CommitmentPayloadMode, OpenCommitMatrixParams, OpeningClaimsLayout,
         OpeningMethod, RelationAddressGeometry, RelationWitnessGeometry, SisModulusProfileId,
         SubringCoefficientPackingGeometry, WitnessLayout,
     };
     use akita_types::{
-        prepare_coefficient_packing_batch_semantics, relation_rhs_coeff_len, AkitaSetupDescriptor,
+        prepare_coefficient_packing_batch_semantics, relation_rhs_coeff_len,
         CoefficientPackingBatchSemanticInputs, PreparedSubringCoefficientPackingPoint,
         RelationRangeImagePlan, RingRelationGroupOpening, RingRelationInstance, RingVec,
     };
     use jolt_field::Zero;
     use jolt_field::{Ext2, Prime64Offset59};
-    use std::sync::Arc;
 
     type F = Prime64Offset59;
     type E = Ext2<F>;
@@ -600,7 +579,7 @@ mod tests {
         let relation_plan = RelationRangeImagePlan::new(
             relation_geometry.clone(),
             relation_address_geometry,
-            witness_layout.clone(),
+            witness_layout,
             &opening_batch,
         )
         .unwrap();
@@ -689,60 +668,19 @@ mod tests {
                 claim_coefficients: &claim_coefficients,
             })
             .unwrap();
-        let evaluator = RelationMatrixEvaluator {
-            relation_address_geometry,
-            groups: crate::relation::PreparedRelationGroups::QuotientLift(Vec::new()),
-            log_basis: params.open().digits.log_basis,
-            eq_tau1: Arc::from(Vec::<E>::new()),
-            flat_context: FlatRelationContext {
-                level_params: params.clone(),
-                opening_batch: opening_batch.clone(),
-                witness_layout: Arc::new(witness_layout),
-                extension_degree: <E as ExtField<F>>::DEGREE,
-            },
-        };
-        let setup: AkitaExpandedSetup<F> =
-            AkitaExpandedSetup::from_trusted_seed_derived_parts_unchecked(
-                AkitaSetupDescriptor {
-                    max_num_vars: 0,
-                    max_num_batched_polys: 0,
-                    num_field_elements: 0,
-                    setup_seed: [0u8; 32].into(),
-                },
-                FlatMatrix::from_flat_data(Vec::new()),
-            );
         let domain = relation_address_geometry.digit_witness_domain();
         let scalar_opening = E::from_u64(19);
-        let verifier = AkitaStage2Verifier::<F, E>::new(Stage2VerifierInput {
-            batching_coeff: E::zero(),
-            witness_eval: E::from_u64(23),
-            stage1_point: vec![E::zero(); domain.num_vars()],
-            relation_matrix_evaluator: &evaluator,
-            compression: Stage2CompressionOracle::Raw,
-            setup: &setup,
-            alpha,
-            setup_claim: None,
-            external_relation_weight: None,
-            col_bits: relation_address_geometry.relation_lane_variable_count(),
-            ring_bits: relation_address_geometry.relation_coefficient_variable_count(),
-            opening_semantics: Stage2OpeningSemantics::packing::<F, Clear<'_>>(
-                &batch,
-                &[(0, scalar_opening)],
-            )
-            .unwrap(),
-            physical_l2_claim: E::zero(),
-            physical_l2_families: Vec::new(),
-        })
-        .unwrap();
+        let opening_semantics =
+            Stage2OpeningSemantics::packing::<F, Clear<'_>>(&batch, &[(0, scalar_opening)])
+                .unwrap();
         assert_eq!(
-            *verifier.opening_semantics.opening_claim(),
+            *opening_semantics.opening_claim(),
             batch.groups()[0].scalar_claim_weight() * scalar_opening
         );
         let point = (0..domain.num_vars())
             .map(|index| E::from_u64(29 + index as u64))
             .collect::<Vec<_>>();
-        let OpeningFamily::SubringCoefficientPacking(packing) = &verifier.opening_semantics.0
-        else {
+        let OpeningFamily::SubringCoefficientPacking(packing) = &opening_semantics.0 else {
             panic!("expected packing semantics");
         };
         assert_eq!(

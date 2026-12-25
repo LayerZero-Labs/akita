@@ -11,7 +11,7 @@ use akita_error::AkitaError;
 use akita_params::{DigitRangePlan, FlatBooleanDomain};
 use akita_types::binary::TypedPrefixWeights;
 use akita_types::native_root_relation::{NativeRootWeights, RootWeightProfiles};
-use akita_types::DigitRangeEqualityPoint;
+use akita_types::{DigitRangeEqualityPoint, NormCheckTerms};
 use jolt_field::{Field, Fold, Ring, Unreduced};
 
 pub(super) fn import_root_witness<F: Field, E>(
@@ -160,16 +160,13 @@ impl<E: Field> StructuredSetupWeights<E> for TypedPrefixWeights<E> {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn begin_root_relation<F, E>(
     backend: &CpuBackend<F, E>,
     witness: &CpuWitnessHandle,
     weights: NativeRootWeights<E>,
     negative_binary_weights: Vec<(usize, E)>,
     claim: E,
-    stage1_point: &[E],
-    range_image_evaluation: E,
-    batching: E,
+    norm_check: NormCheckTerms<'_, E>,
 ) -> Result<CpuStage2SessionHandle<E>, AkitaError>
 where
     F: Field,
@@ -202,6 +199,11 @@ where
         padded.resize(live_len, 0);
         PackedSignedDigits::from_i8_digits_auto(padded)
     };
+    let NormCheckTerms::RangeImage {
+        point: stage1_point,
+        range_image_evaluation,
+        batching,
+    } = norm_check;
     let mut session = CpuStage2SessionHandle::from_structured_relation(
         digits,
         Box::new(profiles),

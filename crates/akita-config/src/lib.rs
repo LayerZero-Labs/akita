@@ -62,6 +62,9 @@ macro_rules! impl_catalog_family {
             fn selective_l2_response_model() -> akita_schedules::SelectiveL2ResponseModelId {
                 <$base as $crate::CommitmentConfig>::selective_l2_response_model()
             }
+            fn terminal_response_policy() -> akita_params::TerminalResponsePolicyId {
+                <$base as $crate::CommitmentConfig>::terminal_response_policy()
+            }
         }
     };
 }
@@ -126,6 +129,7 @@ pub fn policy_of<Cfg: CommitmentConfig>(chunking: ChunkedWitnessCfg) -> PlannerP
         opening_basis_range: Cfg::opening_basis_range(),
         witness_chunk: chunking,
         recursive_setup_planning,
+        terminal_response_policy: Cfg::terminal_response_policy(),
     }
 }
 
@@ -522,6 +526,15 @@ pub trait CommitmentConfig: Clone + Send + Sync + 'static {
     /// returns `TypedProtocolMomentsV1` whatever the base declares.
     fn selective_l2_response_model() -> akita_schedules::SelectiveL2ResponseModelId {
         akita_schedules::SelectiveL2ResponseModelId::TypedProtocolMomentsV1
+    }
+
+    /// Catalog-bound terminal response policy.
+    ///
+    /// Extension seam: projected L2 norm check (#538). Every configuration on
+    /// `main` keeps the default, `I16CellsScaleRiceV1`. A config adapter
+    /// should forward the policy of its base config.
+    fn terminal_response_policy() -> akita_params::TerminalResponsePolicyId {
+        akita_params::TerminalResponsePolicyId::I16CellsScaleRiceV1
     }
 
     /// Stable trusted schedule family identity for external artifact loading.

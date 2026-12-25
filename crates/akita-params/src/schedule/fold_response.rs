@@ -157,7 +157,8 @@ impl FoldSchedule {
     /// the predecessor's [`CommittedGroupParams::witness_coeff_abs`] for a
     /// recursive fold's own group and for the terminal fold, doubled under
     /// the tensor subfield projection. A terminal response is accepted only
-    /// within `i16`, so the terminal fold is checked for one block only.
+    /// within its cell width, at most [`crate::TERMINAL_I32_CELL_LIMIT`]
+    /// (below `i32::MAX`), so the terminal fold is checked for one block only.
     ///
     /// A native root does not run the root fold checked here, and its first
     /// successor reads the native root's digits; `audit_native_root` keeps
