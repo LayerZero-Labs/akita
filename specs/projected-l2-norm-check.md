@@ -6,7 +6,7 @@
 | Created       | 2026-12-25 |
 | Revised       | 2026-12-25 |
 | Status        | proposed |
-| PR            | |
+| PR            | #542 |
 | Supersedes    | The first draft of this file (branch `quang/serene-planck-fyxx8a`): its projection policy, two-stage claim, completeness section and performance table |
 | Superseded-by | |
 | Book-chapter  | |
@@ -18,26 +18,31 @@ when, they appear in all capitals.
 ## Summary
 
 Every nonterminal fold proves that its next witness is short with a digit-range
-proof (L∞). The range proof forces small digits, so witnesses are long, and
-it adds a Stage-1 sumcheck whose degree grows with the digit alphabet. The *projected L2 norm check* replaces it, per
-level, with one structured random projection of the short part of the next
-witness and exact squared-norm terms in the existing degree-3 relation
-sumcheck. The projection supplies an integer lift: once its image is short,
-every sum of squares that the sumcheck proves modulo `q` holds over the
-integers. A, B and D are then priced by Euclidean collision bounds, and each
-witness segment gets its own power-of-two radix chosen from its norm cap. The
-mode is selected by the schedule, compiled only under the off-by-default Cargo
-feature `projected-l2`, and leaves every existing configuration byte-identical.
+proof (L∞). The range proof forces small digits, so witnesses are long, and it
+adds a Stage-1 sumcheck whose degree grows with the digit alphabet. The
+*projected L2 norm check* replaces it, per level, with one structured random
+projection of the short part of the next witness and exact squared-norm terms
+in the existing degree-3 relation sumcheck. The projection supplies an integer
+lift: once its image is short, every sum of squares that the sumcheck proves
+modulo `q` holds over the integers. A, B and D are then priced by Euclidean
+collision bounds, and each witness segment gets its own power-of-two radix
+chosen from its norm cap. The mode is selected by the schedule, compiled only
+under the off-by-default Cargo feature `projected-l2`, and leaves every
+existing configuration byte-identical.
 
 ## Intent
 
 ### Goal
 
-Add `NormCheck::ProjectedL2` to the per-level `FoldProofShape`: a level with it
-proves `SegmentBound::L2Squared` for response, opening and inner-image digits,
-`NegativeBinary` for compression digits and nothing for quotient digits, bounds
-the un-hatted response by one `ResponseNorm` route, and is priced by
-`collision_bound`.
+Add `NormCheck::ProjectedL2` to the per-level `FoldProofShape`. A level with it
+proves `SegmentBound::L2Squared` for opening and inner-image digits and, under
+routes (a) and (b), for the response-digit planes; under route (c) the response
+digits are projected for the lift but only the recomposed response is capped.
+It proves `NegativeBinary` for compression digits and nothing for ring-switch
+quotient digits, bounds the un-hatted response by one `ResponseNorm` route, and
+is priced by `collision_bound`. Levels with integer quotient rows, a
+small-modulus group, or an opened precommitted or setup-prefix group stay on
+the digit-range proof.
 
 ### Invariants
 
@@ -45,8 +50,10 @@ the un-hatted response by one `ResponseNorm` route, and is priced by
    proof and transcript bytes equal `main` at the merge base, with
    `projected-l2` off and on (`docs/branches.md` rules 1 and 2). Protected by
    `crates/akita-pcs/tests/golden_proof_digests.rs` and schedule-artifact
-   drift. No existing artifact changes (rule 6). `main` fails to decode every
-   new stored form and proof field, so rule 4 holds.
+   drift. No existing artifact changes (rule 6). A catalog with a projected-L2
+   level is not an existing configuration, because `main` rejects its stored
+   forms; rules 1–4 therefore constrain only catalogs that never select the
+   mode.
 2. **Selection.** Only a schedule selects the mode. Enabling the feature
    selects nothing (rule 3). The mode never reads `dev-protocol`. A planner
    policy field added for the mode is absorbed into the policy digest only when
@@ -55,26 +62,28 @@ the un-hatted response by one `ResponseNorm` route, and is priced by
    proof variants are appended. Data variants (`NormCheck::ProjectedL2`,
    `SegmentBound::L2Squared`, `SisKey::L2`) are not feature-gated; engines are.
 4. **Lift budget.** For each projected part `j`,
-   `ProjectionPlan::select_for_modulus(q, ν, H_j, A_j, a_j)` succeeds when the
-   schedule is validated; this certifies `Q_j < q`. Every square set lies in
-   one part.
+   `ProjectionPlan::select_for_modulus(q, ν, H_j, X_j, a_j)` succeeds with a
+   primary topology when the schedule is validated; this certifies `Q_j < q`.
 5. **Order.** Every projected cell is bound by the successor commitment before
    its seed is drawn. Images and sums are absorbed before `λ`. Every prover
    integer is absorbed before any challenge that depends on it.
 6. **Typed rejection.** Every verifier check below is a release check with a
    typed error. Verifier-reachable code, `akita-projection` included, follows
    `docs/verifier-contract.md`.
-7. **One owner per formula.** Caps and collision norms: `akita-params`
-   (`FoldProofShape`, `collision_bound`). Term weights at a point:
-   `akita-types` (`RelationSumcheckTerms::weights_at`). Image acceptance and
-   transpose evaluation: `akita-projection`.
+7. **One owner per formula.** Caps, collision norms and the admissibility
+   checks: `akita-params` (`FoldProofShape::derive` per level, the SIS
+   occurrence inventory per comparison class, both through `collision_bound`).
+   Term weights at a point: `akita-types` (`RelationSumcheckTerms::weights_at`).
+   Image acceptance and transpose evaluation: `akita-projection`.
+8. **Enforced cap equals priced cap.** The value V6 enforces on the response is
+   the value A is priced at (`cap_Z2`), held once in `ProjectedL2Shape`.
 
 ### Non-Goals
 
 - Masked (zero-knowledge) folds and four-square slack: they get their own spec.
-  `FoldProofShape` derivation rejects a projected-L2 level on a masked channel,
-  as the selective-L2 prefix does.
 - The terminal level and its `i16` response wire.
+- Small-modulus groups and integer quotient rows (O-16); levels that open a
+  precommitted or setup-prefix group (O-17).
 - Changes to existing schedules, to the selective-L2 route, or to A's stored
   route. Moving A's cap into the new shape changes bytes and waits for a
   `dev-protocol` change.
@@ -86,20 +95,19 @@ the un-hatted response by one `ResponseNorm` route, and is priced by
 ### Acceptance Criteria
 
 - [ ] Golden proof digests and schedule artifacts are unchanged with
-      `projected-l2` off and on; transcript-state comparison against `main`
-      recorded in each PR that touches `main` files.
+      `projected-l2` off and on; each PR that touches files shared with `main`
+      records a proof-byte comparison against `main`.
 - [ ] A build with `projected-l2` on and only existing schedules produces no
       projected-L2 level.
 - [ ] The first-slice end-to-end test proves and verifies; its proof length
       equals `FoldProofShape::proof_bytes()`; one new golden digest row.
 - [ ] Each verifier check V1–V7 has a rejection test (Testing Strategy).
 - [ ] Prover weight tables equal the verifier evaluators at a random point
-      (interval indicator, plane indicator, `Πᵀλ`).
-- [ ] `FoldProofShape::derive` rejects, with typed errors: a failed lift
-      budget; `ν` outside `10..=26`; a collision above the Euclidean table
-      ceiling; a key whose norm kind disagrees with its segment bound; a price
-      below `collision_bound`; a frozen commitment whose B key does not cover
-      the opening level's radius; a masked channel.
+      (interval indicator, plane indicator, compression weight, `Πᵀλ`).
+- [ ] Each admissibility check D1–D16 (Architecture) rejects a crafted
+      schedule with a typed error.
+- [ ] The schedule's honest-failure bound (C3) is at most 2^-136 and is
+      computed by the planner, not asserted.
 - [ ] Guardrails hold for existing configurations (Architecture).
 - [ ] The Performance table is filled from the rebuilt study and measured runs.
 
@@ -113,6 +121,7 @@ the un-hatted response by one `ResponseNorm` route, and is priced by
   Stage 2); wrong segment interval; route-(b) bound above `cap_Z2`; linear sum
   violating V4; shift above `T_max`; compression cell outside `{−1, 0}` (needs
   a compressed level, so after the first slice).
+- **Admissibility (E1, E6):** one crafted schedule per check D1–D16.
 - **Algebraic properties:** prover tables against the verifier evaluators at a
   random point; image-only codec round trip; Lemma L's interval checks at their
   boundaries.
@@ -153,24 +162,26 @@ domains).
   (−q/2, q/2)` is the centered lift. For an index set `I`: `χ_I` its indicator,
   `χ̃_I` its multilinear extension, `‖W_I‖² := Σ_{i∈I} W̄_i²` over Z.
 - Segments, from `WitnessLayout`: `I_Z` response digits `ẑ`, `I_E` opening
-  digits `ê`, `I_T` inner-image digits `t̂`, `I_R` quotient digits, `I_C`
-  compression digits; the rest is alignment and padding.
+  digits `ê`, `I_T` inner-image digits `t̂`, `I_R` ring-switch quotient digits,
+  `I_C` compression digits; the rest is alignment and padding.
 - Response: `N` coefficients, `δ` fold digits of radix `B = 2^β`. Plane `k`,
   `I_{Z,k} ⊂ I_Z`, holds the cells with fold digit `k`; planes interleave per
   ring element (stride `a`, the response ring dimension; `z_coefficient_index`).
   `ẑ_k ∈ Z^N` is the centered plane, `z := Σ_k B^k ẑ_k − T·1 ∈ Z^N` the
   recomposed response (`T = 0` without a shift). `M := B^{δ−1}`, `H_low :=
   (B/2)(M−1)/(B−1)`.
-- Parts: disjoint `P_1, …, P_k` with `∪ P_j = I_Z ∪ I_E ∪ I_T` (normally
-  `k = 1`); `w_j := χ_{P_j} ⊙ W̄ ∈ Z^{2^ν}`.
-- Plan `j`: `ProjectionPlan::select_for_modulus(q, ν, H_j, A_j, a_j)`, with
-  `H_j` the honest cap on `‖w_j‖²`, `A_j ≤ 2^31` the honest bound on a cell of
+- Parts: disjoint `P_1, …, P_{n_P}` with `∪ P_j = I_Z ∪ I_E ∪ I_T` (normally
+  `n_P = 1`, at most 2^8); `w_j := χ_{P_j} ⊙ W̄ ∈ Z^{2^ν}`.
+- Plan `j`: `ProjectionPlan::select_for_modulus(q, ν, H_j, X_j, a_j)`, with
+  `H_j` the honest cap on `‖w_j‖²`, `X_j ≤ 2^31` the honest bound on a cell of
   `P_j`, `a_j` the honest abort bits. It fixes the output groups, `C_j`
-  (`c_z_cap`), `m_j = ⌊√C_j⌋` (`m_cap`), `Q_j` (`q_z_upper`) and `m` outputs
-  (160 in the certified shapes).
+  (`c_z_cap`), `m_j = ⌊√C_j⌋` (`m_cap`), `Q_j` (`q_z_upper`) and the `m = 160`
+  outputs of the two primary topologies.
 - Square sets `Σ`: index sets whose exact squared norm is proved, each inside
   one part `j(σ)`, with caps `cap_σ`; chosen by the route (below) and refined
   into sub-intervals by the planner when it splits a segment across parts.
+- `Z_acc`: the response acceptance cap of C2. `cap_Z2`: the enforced cap on
+  `‖z‖²` (route table), at which A is priced.
 - Challenges: `κ₁`, `κ₂` are the ℓ1 and ℓ2 norms of a fold challenge; `Γ` is
   `FoldChallengeFamily::collision_operator_bound` (the certified operator-norm
   threshold, or `κ₁` without a certificate).
@@ -184,11 +195,11 @@ optionally fused with the physical-L2 engine), `CompressionBinary`,
 
 | Step | Message | From | Encoding and site |
 |---|---|---|---|
-| 1 | Fold response, fold challenges, next-witness binding | as today | Fold-response acceptance changes (Completeness, C2) |
+| 1 | Fold response, fold challenges, next-witness binding | as today | Fold-response acceptance changes (C2) |
 | 2 | Shift `T`, only if the shape has one | P | signed, fixed width; absorbed |
-| 3 | Seeds `s_1, …, s_k` | V | `k` 32-byte squeezes at one new site; no proof of work |
-| 4 | Images `y_1, …, y_k`; square sums `S_σ`, `σ ∈ Σ`; linear sums (shift only) | P | one absorbed message; images in the plan's packed encoding without its sum field (O-4); `S_σ` unsigned and linear sums signed, fixed widths derived from their caps |
-| 5 | `λ_j ∈ E^m`, `j = 1..k` | V | one new site, `k·m` independent field challenges |
+| 3 | Seeds `s_1, …, s_{n_P}` | V | `n_P` 32-byte squeezes at one new site; no proof of work |
+| 4 | Images `y_1, …, y_{n_P}`; square sums `S_σ`, `σ ∈ Σ`; linear sums (shift only) | P | one absorbed message; images in the plan's packed encoding without its sum field (O-4); `S_σ` unsigned and linear sums signed, fixed widths derived from their caps |
+| 5 | `λ_j ∈ E^m`, `j = 1..n_P` | V | one new site, `n_P·m` independent field challenges |
 | 6 | Ring switch: `α`, `τ_C` (compressed levels only), `τ₁` | V | existing sites; there is no Stage-1 point (O-3) |
 | 7 | Route (c) only: physical-L2 engine | P, V | existing `L2SubclaimBatch`, `L2NormMerge`, `SumcheckProtocol::PhysicalL2` rounds, `L2VirtualBatch`, run without a range leaf (O-10) |
 | 8 | Batching: `CompressionBinary`, `Stage2Batch`, and `ρ_σ`, `ρ_{Π,j}`, `ρ_{L,k}` | V | existing sites plus one new site |
@@ -197,40 +208,46 @@ optionally fused with the physical-L2 engine), `CompressionBinary`,
 
 Stage 1 and its range-image claim are absent. Site names and identifiers are
 fixed in E1 and reserved jointly with the zero-knowledge branch `whiteout/e2e`
-(O-12). The new clear messages refuse a masked channel.
+(O-12).
 
 ### Protocol: relation-sumcheck terms
 
-Stage 2 proves, in the two-accumulator form of `RelationSumcheckTerms`,
+Stage 2 proves, in the two-accumulator form of `RelationSumcheckTerms` (linear
+weight `ω₁`, quadratic weight `ω₂`),
 
 ```text
-Σ_{x ∈ {0,1}^ν}  L(x)·W̃(x) + Q(x)·W̃(x)·(W̃(x) + 1)  =  c_in .
+Σ_{x ∈ {0,1}^ν}  ω₁(x)·W̃(x) + ω₂(x)·W̃(x)·(W̃(x) + 1)  =  c_in .
 ```
 
 Removed: the range-image term `batching·eq(stage1_point, ·)` and its claim.
-The compression binary weight, which today uses `eq(stage1_point, ·)` restricted
-to the compression support (`evaluate_compression_oracle`), uses
-`eq(τ_C, ·)` instead. Unchanged: relation, packing, trace, virtual-opening and
-compression-relation weights in `L`. Added
-(`ShortnessTerms::ProjectedL2 { squares, projection }`):
+Unchanged: relation, packing, trace, virtual-opening and compression-relation
+weights in `ω₁`. The compression binary weight, which today restricts
+`eq(stage1_point, ·)` to the compression support (`evaluate_compression_oracle`),
+uses `τ_C` instead. With
 
-| Term | `L(x)` gains | `Q(x)` gains | `c_in` gains |
+```text
+ẽq_{I_C}(τ_C, x) := Σ_{i ∈ I_C} eq(τ_C, i)·eq(i, x)      (one multilinear function of x),
+```
+
+the added terms (`NormCheckTerms::ProjectedL2 { squares, projection }`) are:
+
+| Term | `ω₁(x)` gains | `ω₂(x)` gains | `c_in` gains |
 |---|---|---|---|
 | square of `σ` | `−ρ_σ·χ̃_σ(x)` | `ρ_σ·χ̃_σ(x)` | `ρ_σ·S_σ` |
 | projection `j` | `ρ_{Π,j}·χ̃_{P_j}(x)·ṽ_j(x)`, with `v_j := Π_jᵀλ_j` on `{0,1}^ν` | | `ρ_{Π,j}·⟨λ_j, y_j⟩` |
 | linear sum `k` (shift) | `ρ_{L,k}·χ̃_{Z,k}(x)` | | `ρ_{L,k}·L_k` |
-| compression | | `ρ_C·eq(τ_C, x)·χ̃_{I_C}(x)` | `0` |
+| compression | | `ρ_C·ẽq_{I_C}(τ_C, x)` | `0` |
 | response virtualization (route (c)) | existing L2 virtual weights at the engine's point | | engine's virtual claims, batched |
 
 Integers enter `c_in` through their canonical embedding in `F_q`. Each plan is
 sampled over the full `ν`-variable domain and applied to the zero-extended
-`w_j`, so `Σ_x χ_{P_j}(x)·v_j(x)·W(x) ≡ ⟨λ_j, Π_j w_j⟩ (mod q)`. The projection
-term is a product of three multilinear functions; the round polynomial stays
-degree 3. Merging `χ_{P_j}·v_j` into one multilinear table would change the
-polynomial and is not allowed.
+`w_j`, so `Σ_x χ_{P_j}(x)·v_j(x)·W(x) ≡ ⟨λ_j, Π_j w_j⟩ (mod q)`. Every `ω₂`
+entry is multilinear, so `ω₂·W̃(W̃ + 1)` has degree 3; the projection term is a
+product of three multilinear functions, also degree 3. Merging `χ_{P_j}·v_j`
+into one multilinear table would change the polynomial and is not allowed.
 
 Final check, at the Stage-2 point `r` with claimed `w = W̃(r)`: the last round
-claim equals `L(r)·w + Q(r)·w·(w + 1)`, where `weights_at(r)` evaluates
+claim equals `ω₁(r)·w + ω₂(r)·w·(w + 1)`, where `weights_at(r)` evaluates
 
 - intervals: `χ̃_{[a,b)}(r) = prefix(r, b) − prefix(r, a)` with
   `EqPolynomial::prefix_sum`; unions add;
@@ -240,7 +257,8 @@ claim equals `L(r)·w + Q(r)·w·(w + 1)`, where `weights_at(r)` evaluates
   (true for one group and one chunk); other layouts are O-9;
 - `ṽ_j(r) = eval_transpose_at_point(plan_j, s_j, λ_j, r)`, which requires
   `r.len() = ν`;
-- `eq(τ_C, r)·χ̃_{I_C}(r)` with `evaluate_restricted_equality_at_point`.
+- `ẽq_{I_C}(τ_C, r)` with `evaluate_restricted_equality_at_point`, which
+  computes this single extension, not a product.
 
 ### Protocol: verifier checks
 
@@ -252,41 +270,47 @@ arithmetic and turns overflow into rejection.
   noncanonical encodings and trailing bytes reject.
 - **V2 Image.** For each `j`: `y_j` has `m` coordinates, `|y_{j,i}| ≤ m_j`, and
   each output group has `Σ y² ≤ C_j` (the predicate of
-  `ProjectionResponse::verify` without its whole-vector sum clause).
+  `ProjectionResponse::verify` without its whole-vector sum clause, which the
+  lift theorem does not use).
 - **V3 Square sums.** `0 ≤ S_σ ≤ cap_σ`.
 - **V4 Linear sums.** `L_k² ≤ N·S_k`, with `S_k` the plane's square sum
   (route (b)) or its Gram diagonal `p_kk` (route (c)).
 - **V5 Shift.** `|T| ≤ T_max`.
-- **V6 Response norm.**
-  - Route (a), `δ = 1`: `S_{Z,0} ≤ cap_Z2`.
-  - Route (b), unshifted: `U := Σ_k B^k·⌈√S_k⌉`; require `U² ≤ cap_Z2`.
-    Shifted: `U := Σ_k B^k·⌈√(N·S_k − L_k²)⌉`, `D := Σ_k B^k·L_k − T·N`;
-    require `U² + D² ≤ N·cap_Z2`.
+- **V6 Response norm**, against `cap_Z2`:
+  - Route (a), `δ = 1`, no shift: `S_{Z,0} ≤ cap_Z2`.
+  - Route (b), unshifted: `U := Σ_k B^k·⌈√S_k⌉`; require `U² ≤ cap_Z2`
+    (implied by V3 under the cap of the route table, and kept because it is the
+    priced quantity). Shifted: `U := Σ_k B^k·⌈√(N·S_k − L_k²)⌉`,
+    `Δ := Σ_k B^k·L_k − T·N`; require `U² + Δ² ≤ N·cap_Z2`.
   - Route (c): every integer the engine claims is an inner product of two
-    sub-vectors of `w_{j(Z)}`; require diagonal claims in `[0, Q_j)` and
-    off-diagonal claims in `(−Q_j/2, Q_j/2)`. Recompute over Z
-    `S_Z := Σ_{k,l} B^{k+l}·p_{kl}` (shifted: `− 2T·Σ_k B^k L_k + T²·N`), which
-    may exceed `q`; require `0 ≤ S_Z ≤ cap_Z2`.
+    disjoint sub-vectors of `w_{j(Z)}`, or of one with itself; require diagonal
+    claims in `[0, Q_j)` and off-diagonal claims in `(−Q_j/2, Q_j/2)`.
+    Recompute over Z `S_Z := Σ_{k,l} B^{k+l}·p_{kl}` (shifted:
+    `− 2T·Σ_k B^k L_k + T²·N`), which may exceed `q`; require
+    `0 ≤ S_Z ≤ cap_Z2`.
 - **V7 Stage 2.** The final identity above; `w` then feeds Stage 3 as today.
 
 ### Protocol: response-norm routes
 
 | Route | `ResponseNorm` | `δ` | Square sets on `I_Z` | Extra protocol | Enforced `cap_Z2` | Honest bound on the verified quantity |
 |---|---|---|---|---|---|---|
-| (a) direct | `FromDigitNorms` | 1 | `I_Z` | none | `S_z` | exact |
-| (b) digit-norm triangle | `FromDigitNorms` | ≥ 2 | `I_{Z,k}` for every `k` | none | unshifted: `(Σ_k B^k·⌈√cap_k⌉)²`; shifted: `⌈(√S_z + 2Λ + Σ_k B^k/√N)²⌉`, the last term covering V6's rounding | unshifted: `√S_z + √N·B(M−1)/(B−1)`, a norm factor `1 + 1/s_top` at `δ = 2` (`s_top` the top plane's RMS in digit units); shifted: `‖z‖ + 2Λ`, about `1 + 0.577/s_top` |
-| (c) limb-Gram | `Exact(PhysicalL2NormShape::LimbGram)` | ≥ 2 | none | engine: `⌈log₂ N⌉` rounds of degree 2, `δ(δ+1)/2` integers, `δ` plane evaluations bound by Stage 2 (paper Lemma 6.4, Prop. 6.5) | `S_z` | exact |
+| (a) direct | `FromDigitNorms` | 1 | `I_Z` | none | `Z_acc` | exact |
+| (b) digit-norm triangle | `FromDigitNorms` | ≥ 2 | `I_{Z,k}` for every `k` | none | unshifted: `(Σ_k B^k·⌈√cap_k⌉)²`; shifted: `⌈(√Z_acc + 2Λ + Σ_k B^k/√N)²⌉`, the last term covering V6's rounding | unshifted: `√Z_acc + √N·B(M−1)/(B−1)`, a norm factor `1 + 1/s_top` at `δ = 2` (`s_top` the top plane's RMS in digit units); shifted: `‖z‖ + 2Λ`, about `1 + 0.577/s_top` |
+| (c) limb-Gram | `Exact(PhysicalL2NormProofShape::LimbGram)` | ≥ 2 | none | engine: `⌈log₂ N⌉` rounds of degree 2, `δ(δ+1)/2` integers per LimbGram block, `δ` plane evaluations bound by Stage 2 | `Z_acc` | exact |
 
-`S_z` is the response cap of C2 and `Λ` is defined with the shift. Under
-projected L2, `Exact(PhysicalL2NormShape::Direct)` is rejected: route (a)
-already proves it with one square term. Only route (c) has a sumcheck before
-Stage 2; routes (a) and (b) add none.
+`Λ` is defined with the shift. Route (c) is the paper's Prop. 6.5 with Lemma L
+in place of Lemma 6.4's range premise. Under projected L2,
+`Exact(PhysicalL2NormProofShape::Direct)` is rejected: route (a) already proves
+it with one square term. Only route (c) has a sumcheck before Stage 2; routes
+(a) and (b) add none.
 
 ### Protocol: scalar shift (optional; not in the first slice)
 
 Before committing, the prover picks a public integer `T`, decomposes `z + T·1`
 plane by plane (greedy from each plane's residue histogram, `O(N + B)` per
-plane, carries allowed) and sends `T` at step 2. For every `z` (proved):
+plane, carries allowed) and sends `T` at step 2. Shifts apply only to routes
+(b) and (c): with `δ = 1`, V6(a) would bound `‖z + T·1‖²` rather than `‖z‖²`.
+For every `z` (proved):
 
 - each lower plane: `‖ẑ_k‖² ≤ N·u_B`, `u_B = (B² + 2)/12` for even `B`;
 - top plane: `‖ẑ_{δ−1}‖² ≤ ‖z‖²/M² + N/4` for the total-optimal
@@ -298,8 +322,8 @@ plane, carries allowed) and sends `T` at step 2. For every `z` (proved):
 Without a shift the lower-plane envelope is `N·(B/2)²`, a factor
 `3B²/(B² + 2)` above uniform, which some witnesses reach on every attempt, so
 grinding cannot avoid it. `T_max` is a shape constant covering the window above
-plus the multiples of `M` up to `√(S_z/N)` that recentering adds. Consumers of
-`z` (the A relation and the evaluation relation) take the public correction
+plus the multiples of `M` up to `√(Z_acc/N)` that recentering adds. Consumers
+of `z` (the A relation and the evaluation relation) take the public correction
 `−T·⟨ℓ_z, 1⟩`, where `ℓ_z` are their weights on `z`; the verifier cost of
 `⟨ℓ_z, 1⟩` is O-8. Opening and inner-image digits can shift their fixed integer
 lifts or add a carry plane, and a root `t̂` shift would have to be part of the
@@ -310,26 +334,32 @@ root commitment; neither is specified here (O-8).
 **Lemma L (integer lift; proved here from Whiteout Thm 2.10(1)).** Fix part
 `j`, with `w_j` determined before `s_j` (Invariant 5). If V2 accepts `y_j` and
 `y_j ≡ Π_j w_j (mod q)`, then `‖w_j‖² < Q_j` except with probability `ε_Π`
-over `s_j`. Then every claimed integer `X` whose true value is `X* = ⟨u, v⟩`
-for sub-vectors `u, v` of `w_j` (a square sum, a Gram entry) or `X* = ⟨u, 1⟩`
-(a linear sum) satisfies `X = X*` once `X ≡ X* (mod q)`, because V3, V4 and V6
-place `X` in an interval of length less than `q` that also contains `X*`:
-`[0, Q_j)` for squares and diagonal Gram entries (`cap_σ ≤ H_j < Q_j`);
-`(−Q_j/2, Q_j/2)` off the diagonal, since `|⟨u, v⟩| ≤ (‖u‖² + ‖v‖²)/2` for
-disjoint `u, v`; `|⟨ẑ_k, 1⟩| < √(N·Q_j)` for linear sums, with `4N·Q_j < q²`
-checked by the shape. The congruences come from Stage 2 and, for `y_j`, from
-the `λ_j` term (error `1/|E|`).
+over `s_j`. Then every claimed integer `X` with true value `X*` satisfies
+`X = X*` once `X ≡ X* (mod q)`, because V3, V4 and V6 place `X` in an interval
+of length less than `q` that also contains `X*`:
+
+- squares and Gram diagonals, `X* = ‖u‖²` for a sub-vector `u` of `w_j`:
+  `[0, Q_j)` (V3 with `cap_σ ≤ H_j < Q_j`, or V6(c));
+- off-diagonal Gram entries, `X* = ⟨u, v⟩` for disjoint sub-vectors (planes and
+  LimbGram blocks are disjoint index sets): `(−Q_j/2, Q_j/2)`, since
+  `|⟨u, v⟩| ≤ (‖u‖² + ‖v‖²)/2 ≤ ‖w_j‖²/2`;
+- linear sums, `X* = ⟨ẑ_k, 1⟩`: once `S_k` is exact, Cauchy–Schwarz and V4
+  place both in `[−√(N·S_k), √(N·S_k)]`, of length `2√(N·Q_j) < q` (implied by
+  `N ≤ 2^26` and `Q_j < q`).
+
+The congruences come from Stage 2 and, for `y_j`, from the `λ_j` term (error
+`1/|E|`). Route (c) therefore needs only `Q_j < q`.
 
 | # | Claim | Status | Basis |
 |---|---|---|---|
-| S1 | Lemma L | cited, with a plan certificate | Whiteout Thm 2.10, adapted from Aerie Thm 5.1 and Lemma A.6. `ε_Π ≤ 2^-136` (`CERTIFIED_SOUNDNESS_BITS`) under a pinned clipped-energy constant (`K = 681/1250`, `t = 2.5123`) that is not published. Under the published bound (`K = 21/40`, `t = 3`) the Q128 shapes 4×(43,43,40) and 4×(43,40) reach 2^-143; the Q64 fallbacks 4×(64,64), 4×(56,56,56), 2×(128,128), 1×(384,384), 1×(512,512) reach only 2^-123.2, 2^-124.1, 2^-124.2, 2^-95.6, 2^-79.7 (O-1). No machine-checked proof covers these shapes. The ChaCha12 expansion of the seed is outside every theorem. |
-| S2 | Fiat–Shamir accounting | argued; write-up open (O-2) | `ε_Π` is a non-algebraic term of `ε_int(sch)`, bounded through `(Q_max + 1)·ε_int ≤ 2^-λ_FS` (paper eq. 195). Fold nonces count toward `Q_max` and cost no bits (Thm 10.9, Cor. 10.10). The seed site carries no proof of work: `2^-136` meets the per-site `2^-128` target with 8 bits to spare. By Def. 10.16 the first challenge after the successor payload opens a checkpoint stage; the seed now holds that place. Only checkpoint-route extraction (Prop. 10.44, Thms 10.45–10.46) carries over: the projection step is not special-sound, so complete-tree extraction does not. |
-| S3 | A: `‖z_A‖² ≤ 64·min{κ₁², Γ²}·cap_Z2` | cited | Cor. 10.26 (eq. 179), Cor. 10.35(ii). No no-wrap premise; centered reduction does not increase the norm, so any integer bound on `‖z‖` serves. Route (b): `U ≥ Σ_k B^k‖ẑ_k‖ ≥ ‖z‖` (upward rounding, triangle inequality); shifted, `z = Σ_k B^k ẑ_k^⊥ + (Σ_k B^k L_k/N − T)·1` with `ẑ_k^⊥ ⊥ 1` and `‖ẑ_k^⊥‖² = S_k − L_k²/N`. Route (c): exact by Lemma L. `cap_Z2` is enforced, so completeness margin costs security one for one. |
-| S4 | B, D: collision norm² `4·cap_T`, `4·cap_E` | argued; write-up open (O-2) | Two openings with squared norms at most `C` differ by at most `2√C` (the form of Greyhound Lemma 2.11); not in the Akita paper's collision inventory. The collision norm belongs to the scanning level (Remark 10.24): a frozen commitment (root, setup prefix) opened by a projected-L2 level needs a B key priced for that radius, checked in `GroupOpenPhaseParams::validate`. Euclidean pricing never lowers a B or D rank on its own (`C = L·(b/2)²` is the L2 norm of the L∞ diameter); it frees the radix. |
-| S5 | Compression digits in `{−1, 0}` | cited | Lemma 4.3 needs exactly this. `w(w + 1) = 0` holds in `F_q`, so the zero-check at `τ_C` needs no lift (error `ν/|E|`). Collision norm 1, unchanged. |
-| S6 | Quotient digits unbounded | cited | Lemma 7.1(2): sound for any choice of quotients. |
+| S1 | Lemma L | cited, with a plan certificate | Whiteout Thm 2.10, adapted from Aerie Thm 5.1 and Lemma A.6; its predicate is the per-group image check alone. `ε_Π ≤ 2^-136` (`CERTIFIED_SOUNDNESS_BITS`) under a pinned clipped-energy constant (`K = 681/1250`, `t = 2.5123`) that is not published. Under the published bound (`K = 21/40`, `t = 3`) the primary shapes 4×(43,43,40) and 4×(43,40) reach 2^-143; the fallbacks 4×(64,64), 4×(56,56,56), 2×(128,128), 1×(384,384), 1×(512,512) reach only 2^-123.2, 2^-124.1, 2^-124.2, 2^-95.6, 2^-79.7, so D10 rejects them until O-1 closes. No machine-checked proof covers these shapes. The ChaCha12 expansion of the seed is outside every theorem. |
+| S2 | Fiat–Shamir accounting | argued; write-up open (O-2) | The seed site's error is `n_P·ε_Π ≤ 2^8·2^-136 = 2^-128`, a non-algebraic term of `ε_int(sch)` bounded through `(Q_max + 1)·ε_int ≤ 2^-λ_FS` (paper eq. 195). It carries no proof of work. Fold nonces count toward `Q_max` and cost no bits (Thm 10.9, Cor. 10.10). By Def. 10.16 the first challenge after the successor payload opens a checkpoint stage; the seed now holds that place. Only checkpoint-route extraction (Prop. 10.44, Thms 10.45–10.46) carries over: the projection step is not special-sound, so complete-tree extraction does not. |
+| S3 | A collision | cited | For one occurrence, `‖z_A‖² ≤ 64·min{κ₁², Γ²}·cap_Z2` (Cor. 10.26, eq. 179; Cor. 10.35(ii)). Across a source-comparison class, the class maximum of the mixed occurrence-pair envelope (eqs. 165–166), whose diagonal is that formula; the Euclidean choice is admissible only if every occurrence pair of the class has an L2 route. No no-wrap premise; centered reduction does not increase the norm, so any integer bound on `‖z‖` serves. Route (b): `U ≥ Σ_k B^k‖ẑ_k‖ ≥ ‖z‖` (upward rounding, triangle inequality); shifted, `z = Σ_k B^k ẑ_k^⊥ + (Δ/N)·1` with `ẑ_k^⊥ ⊥ 1` and `‖ẑ_k^⊥‖² = S_k − L_k²/N`. Route (c): exact by Lemma L. `cap_Z2` is enforced, so completeness margin costs security one for one. |
+| S4 | B, D collision | argued; write-up open (O-2) | Two inputs with squared norms at most `C` and `C'` differ by at most `√C + √C'` (the form of Greyhound Lemma 2.11), so a class's shared B key covers `max_{ν,ν'} (√C_ν + √C_ν')² ≤ 4·max_ν C_ν` over its occurrences, the canonical reference occurrence included (the L2 analogue of eq. 167); `C_ν` is the certified squared radius at occurrence `ν` (`L·(b/2)²` at a digit-range occurrence). D is occurrence-local: `4·cap_E`. Not in the Akita paper's inventory. Euclidean pricing never lowers a B or D rank on its own (`L·(b/2)²` is the L2 norm of the L∞ diameter); it frees the radix. |
+| S5 | Compression digits in `{−1, 0}` | cited | Lemma 4.3 needs exactly this. `w(w + 1) = 0` holds in `F_q`, so the zero-check at `τ_C` needs no lift (error `ν/|E|`, plus `1/|E|` for `ρ_C`). Collision norm 1, unchanged. |
+| S6 | Ring-switch quotient digits unbounded | cited | Lemma 7.1(2): sound for any choice of ring-switch quotients. This does not extend to the integer quotients `k_j` of small-modulus groups: the row `Σ c t − A'z − q'k = (X^d + 1)r` implies `A'z ≡ Σ c t (mod q')` only without wraparound, which the digit range check provides today. With `k_j` unbounded, `k_j := (Σ c t − A'z)·q'^{-1} mod p` satisfies the row for every `z`. Hence D12. |
 | S7 | `ẑ` unbounded beyond its route | cited | Def. 10.22 lists no bound on `ẑ`; Remark 10.41. |
-| S8 | Shift harmless | proved | `T` is public and bound before the seeds; every bound uses proved sums and `T`; no alphabet is enforced, so a chosen `T` gains nothing. |
+| S8 | Shift harmless | proved | `T` is public and bound before the seeds; every bound uses proved sums and `T`; no alphabet is enforced, so a chosen `T` gains nothing. Grinding over `T` is ordinary oracle queries, counted in `Q_max`. |
 | S9 | Algebraic errors | standard | Stage 2 `3ν/|E|`; batching; `λ_j`; `τ_C`; priced by the grinding plan's loss factors. |
 | S10 | `Γ` at ring dimensions 256 and 512 | open (O-6) | Shipped: 64 (`Γ = 18`), 128 (`Γ = 13`). 256: weight-23 ±1 shell, `Γ = 11`, accepted set ≥ 2^128.77 (degree-60 dual; 2^129.37 at degree 100). 512: weight 19, `Γ = 11`, ≥ 2^131.96. Exact-rational duals checked by a generalized checker that has not been independently reviewed. Fold proof of work is priced at the certified exponent, `b = max(0, ⌈log₂ L⌉ + 128 − set_bits)`. |
 
@@ -343,37 +373,56 @@ the `λ_j` term (error `1/|E|`).
   at 64, `h = 351` at 128) are not exactly automorphism-invariant (one-unit
   mismatches), so for filtered families it holds up to `1 + β`, with `β`
   bounded by no certificate (O-5).
-- **C2 One Markov event per attempt.** Attempt `n` is accepted iff
-  `‖z‖² ≤ S_z := ⌈t·(1 + β)·κ₂²·E_s⌉`, with `t = 40/39` and `E_s` a
-  deterministic bound on `Σ_b‖s_b‖²` for every admissible source (the previous
-  level's proved caps, or the root source contract; tensor-packed coordinates
-  count twice). Per-attempt failure `≤ 1/t + δ_pool`; with
-  `FOLD_RESPONSE_ATTEMPTS = 4096` the level fails with probability at most
-  `(39/40)^4096 = 2^-149.6` when `δ_pool = 0`; expected attempts `≤ 40`.
-  `δ_pool` is sampler-pool run-out per attempt. At the certified rate it is
-  `2^-32` at ring dimension 64 for draws of at most 64 challenges and `2^-79`
-  at 128 for at most 191, negligible beside `1 − 1/t`; at 64 there is no useful
-  bound past about 200 challenges per draw (O-14). Every other cap is a
-  deterministic consequence of this event or of the format; the digit-range
-  predicate on `z` is dropped (it has no provable joint acceptance).
+- **C2 Fold attempt.** The honest prover accepts attempt `n` iff
+  (i) `‖z‖² ≤ Z_acc := ⌈t·(1 + β)·κ₂²·E_s⌉` with `t = 40/39`, (ii) every
+  image passes V2, and (iii) the challenge sampler's pool is not exhausted.
+  `E_s` bounds `Σ_b‖s_b‖²` for every honest source: the C4 envelopes and
+  `HonestMagnitudes`, which hold for the honest prover whether or not the
+  verifier enforces them. No enforced cap exists for ring-switch quotient
+  digits, alignment cells, or route-(c) response planes. Markov gives
+  `Pr[(i) fails] ≤ 1/t = 39/40`. A failed image check (ii) ends the attempt,
+  and the prover continues at the next nonce; its probability is at most
+  `Σ_j 2^-a_j`. `δ_pool`, the run-out probability (iii), is `2^-32` at ring
+  dimension 64 for draws of at most 64 challenges and `2^-79` at 128 for at
+  most 191, at the certified rate; at 64 there is no useful bound past about
+  200 challenges per draw (O-14). Per-attempt success is
+  `p ≥ 1/40 − Σ_j 2^-a_j − δ_pool − δ_other`, where `δ_other` collects any
+  further per-attempt event, such as a rigorous per-coefficient tail bound
+  that narrows the storage width below the deterministic `|z_i| ≤ √Z_acc`.
+  Every other cap is a deterministic consequence of (i) or of the format; the
+  digit-range predicate on `z` is dropped (it has no provable joint acceptance).
   Multi-group levels use one event on `Σ_g ‖z_g‖² ≤ ⌈t·Σ_g κ_g²·E_{s,g}⌉`, and
-  each group's `cap_Z2` follows from the total.
-- **C3 Envelopes without a shift (proved):**
+  each group's cap follows from the total. Expected attempts `≤ 40`.
+- **C3 Target.** A schedule is built for a total honest-prover failure of at
+  most 2^-136 per proof, union-bounded over its `L` levels with a capped fold
+  acceptance (the terminal included), each with
+  `FOLD_RESPONSE_ATTEMPTS = 4096` nonces. Each level then needs
+  `(1 − p)^4096 ≤ 2^-136/L`, that is
+  `p ≥ p_req(L) := 1 − 2^(−(136 + log₂ L)/4096)`; `p_req(7) = 0.02322`.
+  Markov at `t = 40/39` guarantees `1/40 = 0.025`, so at `L = 7` the other
+  per-attempt events share `0.00178` by union bound. For comparison, Markov
+  alone gives `(39/40)^4096 = 2^-149.6` per level. Nonces cost no soundness
+  bits. The planner computes the bound from the schedule's constants.
+- **C4 Envelopes without a shift (proved):**
 
   | Segment | `cap` |
   |---|---|
-  | `ẑ`, `δ = 1` | `S_z` |
+  | `ẑ`, `δ = 1` | `Z_acc` |
   | `ẑ_k`, `k < δ − 1` | `N·(B/2)²` |
-  | `ẑ_{δ−1}` | `⌈((√S_z + √N·H_low)/M)²⌉` |
+  | `ẑ_{δ−1}` | `⌈((√Z_acc + √N·H_low)/M)²⌉` |
   | `ê`, `t̂` (field scalars, radix `b`, `δ'` digits) | per scalar `(δ' − 1)(b/2)² + max(d_min², d_max²)`, `[d_min, d_max]` the top-digit range over centered representatives |
   | compression digits | number of cells |
-  | quotient digits, alignment | not projected; storage only (`HonestMagnitudes`) |
+  | ring-switch quotient digits, alignment | not projected; `HonestMagnitudes` only |
 
-  With a shift, the bounds of the scalar-shift section replace the `ẑ` rows.
-- **C4 Projection.** An honest image fails V2 with probability at most
-  `2^-a_j` per part; the level does not retry (O-13). The lift slack `Q_j/H_j`
-  is about 2^12.1 to 2^14.8 depending on the tier.
-- **C5 Per level:** failure `≤ (1/t + δ_pool)^4096 + Σ_j 2^-a_j`.
+  Tensor-packed coordinates count twice. With a shift, the bounds of the
+  scalar-shift section replace the `ẑ` rows.
+- **C5 Projection tier.** Because an abort is retried at the next nonce, `a_j`
+  only has to fit C3's per-attempt margin; `a_j = 40` costs `2^-40` per part.
+  An abort recomputes the commitment, with probability `2^-a_j`. Prover
+  determinism is kept: the nonce is the first one whose attempt passes all of
+  C2's events. The lift slack `Q_j/H_j` is `2^12.65` (tier 40) to `2^14.82`
+  (tier 129) for the three-layer topology and `2^10.43` to `2^12.08` for the
+  two-layer one.
 
 Heuristic: `β` for filtered families until O-5 is resolved; `δ_pool` at the
 measured rather than certified rate; the typical attempt count (about 1.6).
@@ -386,29 +435,30 @@ Everything else is proved.
   candidate satisfies: every honest cell fits its `WitnessCoeffs` width
   (`Packed` up to 8 bits, `I16`); the fold accumulator bound
   `|cell|·blocks·κ₁ ≤ 2^31 − 1` (validated by `HonestMagnitudes`; kernels have
-  no release overflow check); the lift budget; `10 ≤ ν ≤ 26`; `A_j ≤ 2^31`;
-  `q ∈ {2^64 − 59, 2^128 − 0x6A23801F}`; collision norms inside the Euclidean
-  table (ring dimensions 32–512, collision² up to 2^84, power-of-two buckets
-  via `ceil_supported_l2_collision_sq`); the terminal response still fits its
-  `i16` wire.
-- **P2 Pricing.** `collision_bound(role, bound, family)` returns
-  `ScheduleSisBound::L2Squared` of A: `64·min{κ₁², Γ²}·cap_Z2`; B:
-  `4·cap_T`; D: `4·cap_E`; compression matrices unchanged. Keys are
-  `SisKey::L2(SisL2TableKey)` on `CommitMatrix<R>`.
+  no release overflow check); the lift budget; `10 ≤ ν ≤ 26`; `X_j ≤ 2^31`;
+  `q ∈ {2^64 − 59, 2^128 − 0x6A23801F}` with a primary topology; collision
+  norms inside the Euclidean table (ring dimensions 32–512, collision² up to
+  2^84, power-of-two buckets via `ceil_supported_l2_collision_sq`); the
+  terminal response still fits its `i16` wire.
+- **P2 Pricing.** `collision_bound(role, class bounds, family)` takes the
+  bounds of every occurrence in the comparison class and returns
+  `ScheduleSisBound::L2Squared` for A (S3) and B (S4), D: `4·cap_E`;
+  compression matrices unchanged. Keys are `SisKey::L2(SisL2TableKey)` on
+  `CommitMatrix<R>`.
 - **P3 Lift budget.** `H_j := Σ_{σ ⊆ P_j} cap_σ` (route (c): `ẑ` contributes
-  `Σ_k cap_k`). When `select_for_modulus` fails, the planner splits `P` into
-  more parts (each adds one image, one transpose evaluation and `m` challenges)
-  or lowers radices, and prices both.
+  `Σ_k cap_k`). When `select_for_modulus` fails or returns a fallback topology,
+  the planner splits `P` into more parts (each adds one image, one transpose
+  evaluation and `m` challenges) or lowers radices, and prices both.
 - **P4 Route choice per level.** (a) when `δ = 1` fits storage and the
   accumulator; otherwise (b) (no extra rounds, enforced cap larger by
   `(1 + 1/s_top)²` at `δ = 2`, `(1 + 0.577/s_top)²` with a shift) or (c)
-  (exact; `⌈log₂ N⌉` degree-2 rounds and `δ(δ+1)/2` integers). Objective: proof
-  bytes, prover time and verifier time, the last including one transpose
-  evaluation per part.
+  (exact; `⌈log₂ N⌉` degree-2 rounds and `δ(δ+1)/2` integers per block).
+  Objective: proof bytes, prover time and verifier time, the last including
+  one transpose evaluation per part.
 - **P5 Filters.** `Γ` comes from the certificate table; without a certificate
   `Γ = κ₁`.
-- **P6 Constants.** `t`, `a_j`, `T_max` are shape constants. Without retry,
-  `a_j` is at least the level's completeness target.
+- **P6 Constants.** `t`, `a_j` and `T_max` are shape constants; `t` and `a_j`
+  are chosen against C3.
 - **P7 Grinding.** New sites use the grinding plan's loss-factor rules:
   independent `λ_j` and batching coefficients as random linear combinations,
   `τ_C` as a multilinear point; the seed has no proof of work.
@@ -419,33 +469,57 @@ Everything else is proved.
 |---|---|---|
 | `FoldProofShape` | `akita-params` | derived once per level from the level's parameters and `NonterminalLevelLayout` by one function; read by proof-size accounting, the grinding plan (`append_sites`), the prover and the verifier; replaces both run-time grammar cross-checks |
 | `NormCheck::{DigitRange { alphabet, route }, ProjectedL2(ProjectedL2Shape)}` | `akita-params` | one variant per legal combination |
-| `ProjectedL2Shape` | `akita-params` | parts (segments, `H_j`, `A_j`, `a_j`), square sets and caps, `ResponseNorm`, optional shift (`T_max`), compression point |
+| `ProjectedL2Shape` | `akita-params` | parts (segments, `H_j`, `X_j`, `a_j`), square sets and caps, `cap_Z2`, `ResponseNorm`, optional shift (`T_max`), compression point |
 | `SegmentBound::{DigitRange(..), L2Squared { cap }, NegativeBinary, Unbounded}` | `akita-params` | total map over `ResponseDigits`, `OpeningDigits`, `InnerImageDigits`, `QuotientDigits`, `CompressionDigits` |
-| `ResponseNorm::{FromDigitNorms, Exact(PhysicalL2NormShape)}` | `akita-params` | routes (a), (b) and (c) |
+| `ResponseNorm::{FromDigitNorms, Exact(PhysicalL2NormProofShape)}` | `akita-params` | routes (a), (b) and (c) |
 | `HonestMagnitudes` | `akita-params` | completeness-only magnitudes validated with the schedule; sole owner of the storage-width decision |
-| `SisKey::{Linf, LinfSmallModulus, L2(SisL2TableKey)}`, `CommitMatrix<R: MatrixRole>`, `collision_bound` | `akita-params` | one bound-to-price map for planner, estimator and audit; replaces `LinfCommitMatrix<R>` |
+| `SisKey::{Linf, LinfSmallModulus, L2(SisL2TableKey)}`, `CommitMatrix<R: MatrixRole>`, `collision_bound` | `akita-params` | one bound-to-price map over a comparison class, used by planner, estimator, audit and the SIS occurrence inventory (`schedule/sis_occurrences.rs`); replaces `LinfCommitMatrix<R>` |
 | `OperatorNormCertificate`, `collision_operator_bound` | `akita-challenges` | certificate table |
-| `RelationSumcheckTerms`, `ShortnessTerms::{RangeImage, ProjectedL2 { squares, projection }}`, `weights_at` | `akita-types` | closed term list; the verifier's evaluators |
+| `RelationSumcheckTerms`, `NormCheckTerms::{RangeImage, ProjectedL2 { squares, projection }}`, `weights_at` | `akita-types` | closed term list; the verifier's evaluators |
 | plan, sampler, image codec, `eval_transpose_at_point`, `PreparedTranspose` | `akita-projection` | image acceptance and transpose |
 | `project_segments` | `akita-prover` backend | images and exact square sums of the prepared witness; defaults to a typed unsupported error |
 | `WitnessCoeffs::{Packed, I16}`, `CoeffKernel`, `CoeffSlab` | `akita-cpu-backend` | one width per witness; monomorphized kernels |
 
-`FoldProofShape::derive` enforces, in release builds: key norm kind matches the
-segment bound; key price at least `collision_bound`; the lift budget per part;
-`ν` range; storage width and accumulator bounds; the plane-indicator layout;
-no masked channel; no `Exact(Direct)`. The frozen-commitment B-key check is
-cross-structural and stays in `GroupOpenPhaseParams::validate`.
+**Admissibility checks.** `FoldProofShape::derive` rejects a projected-L2 level,
+with a typed error in release builds, unless:
+
+- D1 every key's norm kind matches its segment's bound, A included;
+- D2 the lift budget holds for every part;
+- D3 every square set lies in one part;
+- D4 under route (c), all of `I_Z` lies in one part;
+- D5 `10 ≤ ν ≤ 26`, `X_j ≤ 2^31`, `n_P ≤ 2^8`;
+- D6 storage widths and the accumulator bound hold (`HonestMagnitudes`);
+- D7 the plane-indicator layout of the Stage-2 section holds;
+- D8 there is no shift under route (a);
+- D9 the route is not `Exact(PhysicalL2NormProofShape::Direct)`;
+- D10 every plan's topology is `TOPOLOGY_3L_4X_43_43_40` or
+  `TOPOLOGY_2L_4X_43_40` (until O-1 closes);
+- D11 the channel is not masked;
+- D12 `WitnessLayout::integer_quotient_rows()` is empty and no group uses
+  `InnerCommitSecurityRoute::LinfSmallModulus`;
+- D13 the level opens no precommitted or setup-prefix group: their A key is
+  L∞ by construction ("precommitted A cannot use an L2 security route"), and a
+  projected-L2 occurrence certifies no useful L∞ radius for it;
+- D14 A's stored `response_l2_sq_cap` equals `cap_Z2`; A's stored
+  `norm_proof_shape` is ignored on the level (O-15).
+
+The SIS occurrence inventory, which already builds the class instances, is the
+one owner of class-level coverage: D15 every key's price is at least
+`collision_bound` over its comparison class, and D16 no collision exceeds the
+table ceiling. The frozen-group checks in `GroupOpenPhaseParams::admit` stay
+unchanged, because D13 keeps those groups out of the mode.
 
 Rules. `akita-params` does not depend on `akita-types`
 (`scripts/check-crate-deps.sh`). A's stored route is unchanged; E1 decides how
 the new stored form refers to it. `ẑ` gets its own radix (today fold digits
-reuse `log_basis_open`). Plans crossing the backend trait are plain data. A projected-L2 level opens no Stage-1 session; the binary
-root's shared Stage-1 and Stage-2 transports are not modified, and route (c)'s
-standalone engine is a sibling. Stage-2 compact kernels are exact up to
-`|w| ≤ 2^30`, but their pair-fold lookup table is bypassed for wide
-coefficients. The L2 audit, which today rebuilds A only for fold level ≥ 3,
-one claim, one chunk and basis ≥ 8, prices through `collision_bound`. New code
-lives in new modules behind `projected-l2`.
+reuse `log_basis_open`). Plans crossing the backend trait are plain data. A
+projected-L2 level opens no Stage-1 session; the binary root's shared Stage-1
+and Stage-2 transports are not modified, and route (c)'s standalone engine is a
+sibling. Stage-2 compact kernels are exact up to `|w| ≤ 2^30`, but their
+pair-fold lookup table is bypassed for wide coefficients. The L2 audit, which
+today rebuilds A only for fold level ≥ 3, one claim, one chunk and basis ≥ 8,
+prices through `collision_bound`. New code lives in new modules behind
+`projected-l2`.
 
 Guardrails per pull request: bytes exact (golden digests, artifact drift);
 kernel benchmarks within ±2% (`scripts/bench_ab.py`); end-to-end phases within
@@ -457,22 +531,25 @@ and build time (+5%).
 
 - **Two projections, of `W` and of `z`.** Rejected: the lift on digit planes
   suffices, and routes (b) and (c) bound `z` from it.
-- **Projecting all of `W`.** Rejected: quotient digits need no bound and would
-  only consume lift budget.
+- **Projecting all of `W`.** Rejected: ring-switch quotient digits need no
+  bound and would only consume lift budget.
 - **Compression predicate as an integer sum `Σ χ_C·w(w + 1) = 0`.** Rejected:
   it needs `I_C` inside a part and a lift; the zero-check needs neither.
 - **One cap for `ẑ`, `ê` and `t̂` together.** Rejected: about ×2 on A's
   collision under route (b), more on B and D.
 - **Keeping a digit-range predicate on `z` in fold acceptance.** Rejected: two
   events cannot both be accepted provably at `t` near 1.
+- **No retry after a projection abort.** Rejected: the highest tier is 129
+  bits (`MAX_HONEST_ABORT_BITS`), so one unretried abort alone exceeds C3's
+  2^-136.
 - **`λ_j` as powers of one challenge.** Saves `m − 1` squeezes, multiplies the
   loss by `m − 1`; independent challenges chosen.
 - **Projection over a sub-cube domain.** Saves forward work on zero entries but
   needs parts aligned to sub-cubes; deferred optimization.
-- **Retry on projection abort.** Would allow a lower tier and a smaller slack;
-  deferred (O-13).
-- **Selection by a Cargo feature or `dev-protocol`.** Excluded by
-  `docs/branches.md`; Dovetail builds `dev` with `dev-protocol`.
+- **Selection by `dev-protocol`.** That feature switches a whole build to a
+  replacement grammar; this mode coexists per level with the digit-range route
+  and is chosen by the schedule. Dovetail also builds `dev` with
+  `dev-protocol`.
 - **Migrating A's stored cap now.** Changes existing bytes; waits for a
   `dev-protocol` change.
 - **A step interpreter or open term algebra.** Two modes do not justify it; a
@@ -483,11 +560,11 @@ and build time (+5%).
 ## Known Limitations
 
 - **64-bit field.** The lift budget `H_j·slack < 2^64 − 59` leaves about
-  2^49–2^52 per part, so levels need more parts or smaller digits. Projection
-  certificates for the Q64 fallback shapes are missing (O-1). The base 3×30-bit
-  CRT profile cannot hold one product term above 2^18 at ring dimension 256
-  (2^17 at 512); wide coefficients there need another prime profile or a 16-bit
-  limb split. Not in the first slice.
+  2^49–2^52 per part, so levels need more parts or smaller digits. D10 admits
+  only the primary topologies (O-1). The base 3×30-bit CRT profile cannot hold
+  one product term above 2^18 at ring dimension 256 (2^17 at 512); wide
+  coefficients there need another prime profile or a 16-bit limb split. Not in
+  the first slice.
 - **Jolt pin and AVX-512.** `dev`'s Jolt pin lacks a16z/jolt#2658. With
   LLVM 23 and AVX-512 code generation, the Fp64 quadratic-extension reduction
   (reached through `EqPolynomial::evals`) miscompiles; default and x86-64-v3
@@ -500,8 +577,9 @@ and build time (+5%).
 - **Accumulator margin.** Kernels have no release overflow check on the `i32`
   fold accumulator; schedule validation is the only guard. The worst shipped
   value is 2,080,374,784, 3.1% below `2^31 − 1`.
-- **Projection domain.** `10 ≤ ν ≤ 26`, cells within `2^31`, moduli Q64 and
-  Q128 only; other levels stay on the digit-range proof.
+- **Excluded levels.** Levels outside `10 ≤ ν ≤ 26`, other moduli, small-modulus
+  groups, integer quotient rows, and levels that open precommitted or
+  setup-prefix groups stay on the digit-range proof.
 - **SIS table.** Euclidean collision² above 2^84 is not priced.
 
 ## Documentation
@@ -523,45 +601,47 @@ unpublished paper):
 
 ## Execution
 
-Tracking issue: #538. Seams are behaviour-preserving and byte-neutral, carry an
-`Extension seam:` comment naming #538, belong on `main` and may be carried on
-`dev`.
+Tracking issue: #538. Seams are behaviour-preserving and byte-neutral and carry
+an `Extension seam:` comment naming #538. They stay on `dev` for now and are
+not proposed to `main`; #538 records this decision.
 
 | Seam | Content | Branch, PR |
 |---|---|---|
-| S1 | Relation geometry without a digit-range plan; relation plan before ring-switch challenges | `quang/pl2-seams`, #539 (draft) |
-| S2 | `HonestMagnitudes` validated with the schedule; one owner of storage width | `quang/pl2-witness-cells-seam`, #540 (draft) |
+| S1 | Relation geometry without a digit-range plan; relation plan before ring-switch challenges | `quang/pl2-seams`, #539 |
+| S2 | `HonestMagnitudes` validated with the schedule; one owner of storage width | `quang/pl2-witness-cells-seam`, #540 |
 | S3 | `FoldProofShape` | `quang/pl2-fold-proof-shape` (after S1) |
 | S4 | `RelationSumcheckTerms` | after S3 |
-| S5 | `SisKey`, `CommitMatrix<R>`, `collision_bound`, `SegmentBound`; `z_linf_cap` becomes a bound | `quang/pl2-euclidean-outer-keys`, #541 (draft; L2 arms first used in E1) |
+| S5 | `SisKey`, `CommitMatrix<R>`, `collision_bound`, `SegmentBound`; `z_linf_cap` becomes a bound | `quang/pl2-euclidean-outer-keys`, #541 (L2 arms first used in E1) |
 | S6 | Operator-norm certificate table, `collision_operator_bound` | `quang/pl2-operator-norm-seam`; certificates on `quang/pl2-operator-norm-certs` |
 
 Extension pull requests, base `dev`, feature `projected-l2`:
 
 | PR | Content | Tests | After |
 |---|---|---|---|
-| E1 | Shape and wire: `NormCheck::ProjectedL2`, appended stored forms (omitted when absent), appended site and protocol identifiers, proof fields, image-only codec; engines return a typed unsupported error | round trip; existing artifacts and digests identical with the feature on | S3, S5 |
+| E1 | Shape and wire: `NormCheck::ProjectedL2`, appended stored forms (omitted when absent), appended site and protocol identifiers, proof fields, image-only codec, checks D1–D14; engines return a typed unsupported error | round trip; existing artifacts and digests identical with the feature on; one rejection per check | S3, S5 |
 | E2 | Verifier: V1–V7, term evaluators, L2 collision for B and D | rejection tests | E1, S4 |
 | E3 | CPU kernels: `project_segments`, square sums, interval weights, streamed `Πᵀλ` | tables against verifier evaluators; new criterion group | E1, S4 |
-| E4 | Prover orchestration, planner opt-in, first-slice end-to-end test, golden row | end-to-end; proof size equals the shape | E2, E3 |
+| E4 | Prover orchestration (fold attempts with image acceptance, C2), planner opt-in, first-slice end-to-end test, golden row | end-to-end; proof size equals the shape | E2, E3 |
 | E5 | `WitnessCoeffs::I16` | direct first bind against field folding; code-size numbers | S2 |
-| E6 | Planner search: radices, route choice, splitting, L2 keys for B and D, certified filters at 256 and 512; new schedule artifacts (rule 6), outside `artifacts/schedules-dev/` (O-11) | artifact drift; audit | E4, E5, S6 |
+| E6 | Planner search: radices, route choice, splitting, L2 keys for B and D with class pricing (D15, D16), the C3 bound, certified filters at 256 and 512; new schedule artifacts (rule 6), outside `artifacts/schedules-dev/` (O-11) | artifact drift; audit | E4, E5, S6 |
 
 **First slice (E1–E4).** Clear; `fp128::Field`; one recursive fold of an
 `fp128_dense` row at fold index 3 or 4 (ring dimension 64, one claim, one
-chunk, one group, raw payload, `ReducedEvaluation`); `δ = 2`, because the
-response RMS (about 183) does not fit one 8-bit digit; route (b), so no
-response-norm sumcheck; A keeps `InnerCommitSecurityRoute::L2` and its
-challenge family. The rebuilt study decides the route used beyond the first
-slice and whether coefficients near 2^24 need a third width.
+chunk, one group, raw payload, `ReducedEvaluation`, no integer quotient rows);
+`δ = 2`, because the response RMS (about 183) does not fit one 8-bit digit;
+route (b), so no response-norm sumcheck; A keeps
+`InnerCommitSecurityRoute::L2` and its challenge family. The rebuilt study
+decides the route used beyond the first slice and whether coefficients near
+2^24 need a third width.
 
 ## Open Items
 
-- **O-1** Projection certificates for the five Q64 fallback shapes: re-pin
+- **O-1** Projection certificates for the five fallback topologies: re-pin
   under the published bound (costs 0.22–0.31 bits of `Q/H`) or publish the
-  clipped-energy lemma. Blocks the 64-bit field.
+  clipped-energy lemma. Until then D10 rejects them, which constrains the
+  64-bit field.
 - **O-2** Written proofs: the checkpoint structure with the seed (Def. 10.16),
-  `ε_Π` in `ε_int(sch)`, and the B/D `4·C` lemma.
+  `ε_Π` in `ε_int(sch)`, and the B/D class lemma (S4).
 - **O-3** Site of `τ_C`: reuse `Tau0Point` (drawn and priced unconditionally
   today, on both sides and in the grinding plan; its current length must match
   `ν`) or a new site; on uncompressed levels, drop `τ₀`.
@@ -584,16 +664,27 @@ slice and whether coefficients near 2^24 need a third width.
 - **O-11** Location and catalog of the projected-L2 schedule artifacts.
 - **O-12** Identifier reservation with `whiteout/e2e`, which uses site family
   14, `SumcheckProtocol` 6, site identifier 117 and discriminator 19.
-- **O-13** Restarting the fold at the next nonce on a projection abort.
+- **O-13** The Performance table.
 - **O-14** Sampler-pool run-out at ring dimension 64 past about 200
   challenges per draw: extend the rate certificate or enlarge the pool.
-- **O-15** The Performance table.
+- **O-15** How the new stored form relates to A's stored route: D14 requires
+  `response_l2_sq_cap = cap_Z2` and ignores `norm_proof_shape`; E1 decides
+  whether the stored form carries `cap_Z2` once and how decoding rejects a
+  disagreement.
+- **O-16** Small-modulus groups under projected L2. Recovering no-wrap for the
+  integer quotient rows would need: `k` in a projected part with its own
+  square set and cap; a coefficientwise bound
+  `|Σ c t − A'z − q'k|_∞ ≤ |Σ c t|_∞ + ‖a'‖·√cap_Z2 + q'·√cap_k` (rows `a'` of
+  `A'`, Cauchy–Schwarz) checked below `p/2` at schedule time; and a lemma
+  replacing the digit-range premise in the integer-quotient argument.
+- **O-17** An L2 route for precommitted and setup-prefix A, so that a
+  projected-L2 level can open those groups (D13).
 
 ## References
 
 - Akita paper, ePrint 2026/1983: Lemma 4.3, Lemma 6.4, Prop. 6.5,
   Lemma 7.1, Thm 10.9, Cor. 10.10, Def. 10.16, Def. 10.22, Remark 10.24,
-  Cor. 10.26 (eq. 179), Cor. 10.35, Remark 10.41, Prop. 10.44,
+  eqs. 165–167, Cor. 10.26 (eq. 179), Cor. 10.35, Remark 10.41, Prop. 10.44,
   Thms 10.45–10.46, eq. 195, Lemma K.7.
 - Whiteout, ePrint 2026/3534: Thm 2.10, §4.4.
 - Aerie, ePrint 2026/2501: Thm 5.1, Lemma A.6.
@@ -604,4 +695,5 @@ slice and whether coefficients near 2^24 need a third width.
   `sparse-challenge-stream.md`, `large-digit-ntt-infrastructure.md`.
 - Docs: `docs/branches.md`, `docs/verifier-contract.md`,
   `docs/crt-ntt-capacity-profile.md`.
-- Issues and pull requests: #538, #537, #539, #540, #541, a16z/jolt#2658.
+- Issues and pull requests: #537, #538, #539, #540, #541, #542,
+  a16z/jolt#2658.
