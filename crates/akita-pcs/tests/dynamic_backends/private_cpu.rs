@@ -355,9 +355,9 @@ impl OpaqueStage2Kernel<F, E> for PrivateCpu {
     fn begin_stage2(
         &self,
         relation_handle: Self::RelationHandle,
-        plan: ValidatedRelationSessionPlan<'_, F, E>,
+        terms: RelationSumcheckTerms<'_, F, E>,
     ) -> Result<Self::Stage2SessionHandle, AkitaError> {
-        self.inner.begin_stage2(relation_handle, plan)
+        self.inner.begin_stage2(relation_handle, terms)
     }
     fn stage2_input_claim(
         &self,

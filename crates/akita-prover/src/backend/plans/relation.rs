@@ -1,6 +1,9 @@
 //! Public mathematical requests for backend-owned Stage 2 compilation.
 use akita_error::AkitaError;
-use akita_types::{EvaluationTraceGroupParameters, EvaluationTraceInputs, FpExtEncoding};
+use akita_types::{
+    EvaluationTraceGroupParameters, EvaluationTraceInputs, FpExtEncoding, NormCheckTerms,
+    ResponseNormTerm,
+};
 use jolt_field::{CanonicalEncoding, ExtField, Field, Ring};
 
 /// Extension seam: backend compilation of a typed relation request.
@@ -25,13 +28,6 @@ pub struct RelationWeightRequest<'a, F: Field, E: Field> {
     pub opening_ring_dimension: usize,
     pub relation_plan: &'a akita_types::RelationRangeImagePlan,
     pub groups: &'a [crate::backend::PreparedRelationGroupPublic<F, E>],
-}
-
-/// Scheduled physical-L2 virtualization inputs, before arithmetic compilation.
-pub struct PhysicalL2WeightRequest<'a, E: Field> {
-    pub plan: &'a akita_types::PhysicalResponsePlan,
-    pub point: &'a [E],
-    pub batching: &'a [E],
 }
 
 /// Public evaluation-trace parameters; contains no witness or CPU tables.
@@ -98,116 +94,77 @@ pub enum Stage2OpeningDescription<'a, E: Field> {
     },
 }
 
-/// Validated public inputs for constructing a backend-owned Stage 2 session.
-pub struct ValidatedRelationSessionPlan<'a, F: Field, E: Field> {
-    pub(crate) batching_coefficient: E,
-    pub(crate) stage1_point: &'a [E],
-    pub(crate) range_image_evaluation: E,
-    pub(crate) basis: usize,
+/// The Stage 2 terms a backend compiles into one session.
+///
+/// Each term is one summand of the normal form
+/// `Σ_x L(x)·w(x) + Q(x)·w(x)(w(x)+1)` (see
+/// [`RelationSumcheckWeights`](akita_types::RelationSumcheckWeights)), given by
+/// the sources of its weights and its share of the input claim. A term the
+/// fold does not run is `None`, so no claim outlives its weights. The relation
+/// request compiles the ring relation, compressed RHS rows included, and its
+/// plan fixes the session geometry. Only the fold orchestration builds this
+/// value.
+///
+/// Extension seam: projected L2 norm check (#538). The projected L2 norm check
+/// enters as a [`NormCheckTerms`] variant. Its segment shifts and compression
+/// flip bit add a term whose public weight `ω₀` rescales the recomposition
+/// weights of the shifted segments and the compression rows; that term is a
+/// new field here, compiled by the backend next to the relation it corrects.
+pub struct RelationSumcheckTerms<'a, F: Field, E: Field> {
+    pub(crate) norm_check: NormCheckTerms<'a, E>,
     pub(crate) relation: RelationWeightRequest<'a, F, E>,
-    pub(crate) live_lane_count: usize,
-    pub(crate) lane_bits: usize,
-    pub(crate) coefficient_bits: usize,
     pub(crate) relation_claim: E,
-    pub(crate) physical_l2_claim: E,
-    pub(crate) linear_terms: Stage2OpeningDescription<'a, E>,
-    pub(crate) linear_opening_claim: E,
-    pub(crate) domain_len: usize,
-    pub(crate) witness_len: usize,
-    pub(crate) physical_l2: Option<PhysicalL2WeightRequest<'a, E>>,
-    pub(crate) binary_batching: E,
+    pub(crate) opening: Stage2OpeningDescription<'a, E>,
+    pub(crate) opening_claim: E,
+    pub(crate) response_norm: Option<ResponseNormTerm<E>>,
+    pub(crate) compression_binary: Option<CompressionBinaryTerm<'a, E>>,
 }
 
-impl<'a, F: Field, E: Field> ValidatedRelationSessionPlan<'a, F, E> {
-    pub fn batching_coefficient(&self) -> E {
-        self.batching_coefficient
-    }
-    pub fn stage1_point(&self) -> &[E] {
-        self.stage1_point
-    }
-    pub fn range_image_evaluation(&self) -> E {
-        self.range_image_evaluation
-    }
-    pub fn basis(&self) -> usize {
-        self.basis
+/// The compressed payload's check that every compression digit lies in
+/// `{-1, 0}`: `Σ_x ρ·1_I(x)·eq(r₁, x)·w(x)(w(x)+1) = 0`, with the support `I`
+/// fixed by the relation's witness layout. Its input claim is zero.
+#[derive(Clone, Copy, Debug)]
+pub struct CompressionBinaryTerm<'a, E> {
+    /// Equality point `r₁`, Stage 1's final point.
+    pub point: &'a [E],
+    /// Batching coefficient `ρ`.
+    pub batching: E,
+}
+
+impl<'a, F: Field, E: Field> RelationSumcheckTerms<'a, F, E> {
+    pub fn norm_check(&self) -> NormCheckTerms<'a, E> {
+        self.norm_check
     }
     pub fn relation(&self) -> &RelationWeightRequest<'a, F, E> {
         &self.relation
     }
-    pub fn live_lane_count(&self) -> usize {
-        self.live_lane_count
+    pub fn opening(&self) -> &Stage2OpeningDescription<'a, E> {
+        &self.opening
     }
-    pub fn lane_bits(&self) -> usize {
-        self.lane_bits
+    pub fn into_opening(self) -> Stage2OpeningDescription<'a, E> {
+        self.opening
     }
-    pub fn coefficient_bits(&self) -> usize {
-        self.coefficient_bits
+    pub fn response_norm(&self) -> Option<&ResponseNormTerm<E>> {
+        self.response_norm.as_ref()
     }
-    pub fn relation_claim(&self) -> E {
-        self.relation_claim
-    }
-    pub fn physical_l2_claim(&self) -> E {
-        self.physical_l2_claim
-    }
-    pub fn linear_terms(&self) -> &Stage2OpeningDescription<'a, E> {
-        &self.linear_terms
-    }
-    pub fn into_linear_terms(self) -> Stage2OpeningDescription<'a, E> {
-        self.linear_terms
-    }
-    pub fn linear_opening_claim(&self) -> E {
-        self.linear_opening_claim
-    }
-    pub fn domain_len(&self) -> usize {
-        self.domain_len
-    }
-    pub fn witness_len(&self) -> usize {
-        self.witness_len
-    }
-    pub fn physical_l2(&self) -> Option<&PhysicalL2WeightRequest<'a, E>> {
-        self.physical_l2.as_ref()
-    }
-    pub fn binary_batching(&self) -> E {
-        self.binary_batching
+    pub fn compression_binary(&self) -> Option<CompressionBinaryTerm<'a, E>> {
+        self.compression_binary
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn new(
-        batching_coefficient: E,
-        stage1_point: &'a [E],
-        range_image_evaluation: E,
-        basis: usize,
-        relation: RelationWeightRequest<'a, F, E>,
-        live_lane_count: usize,
-        lane_bits: usize,
-        coefficient_bits: usize,
-        relation_claim: E,
-        physical_l2_claim: E,
-        linear_terms: Stage2OpeningDescription<'a, E>,
-        linear_opening_claim: E,
-        domain_len: usize,
-        witness_len: usize,
-        physical_l2: Option<PhysicalL2WeightRequest<'a, E>>,
-        binary_batching: E,
-    ) -> Self {
-        Self {
-            batching_coefficient,
-            stage1_point,
-            range_image_evaluation,
-            basis,
-            relation,
-            live_lane_count,
-            lane_bits,
-            coefficient_bits,
-            relation_claim,
-            physical_l2_claim,
-            linear_terms,
-            linear_opening_claim,
-            domain_len,
-            witness_len,
-            physical_l2,
-            binary_batching,
-        }
+    /// The claims of the terms that only weight `w`: the relation, the
+    /// opening and the response norm.
+    pub fn linear_claim(&self) -> E {
+        self.relation_claim
+            + self.opening_claim
+            + self
+                .response_norm
+                .as_ref()
+                .map_or_else(E::zero, ResponseNormTerm::claim)
+    }
+
+    /// The Stage 2 input claim. The compression binary check claims zero.
+    pub fn input_claim(&self) -> E {
+        self.norm_check.claim() + self.linear_claim()
     }
 }
 

@@ -402,6 +402,29 @@ impl TerminalFoldParams {
         Ok(())
     }
 
+    /// Extension seam: projected L2 norm check (#538). Validate the terminal
+    /// group's cell width: `I32` cells need the `projected-l2` feature, an L2
+    /// route with no Linf cap, and exactly the width
+    /// [`crate::TerminalCoeffWidth::of_l2_cap`] assigns the route's cap.
+    pub fn validate_terminal_coeff_width(&self) -> Result<(), AkitaError> {
+        let group = self.terminal_group()?;
+        if group.coeff_width.is_i16() {
+            return Ok(());
+        }
+        group.coeff_width.validate()?;
+        let cap = self.response_l2_sq_cap().ok_or_else(|| {
+            AkitaError::InvalidSetup("terminal i32 cells require an L2 route".into())
+        })?;
+        if group.z_linf_cap.is_some()
+            || crate::TerminalCoeffWidth::of_l2_cap(cap)? != group.coeff_width
+        {
+            return Err(AkitaError::InvalidSetup(
+                "terminal i32 cells disagree with the L2 route's coefficient bound".into(),
+            ));
+        }
+        Ok(())
+    }
+
     /// Verifier-enforced complete physical L2 cap for a clear terminal route.
     #[must_use]
     pub fn response_l2_sq_cap(&self) -> Option<u128> {

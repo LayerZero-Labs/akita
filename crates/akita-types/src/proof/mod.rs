@@ -14,6 +14,7 @@ pub mod compression_relation_weights;
 mod fold_challenges;
 pub mod relation;
 pub mod relation_range_image;
+mod relation_sumcheck;
 mod relation_weight_event;
 pub mod ring_relation;
 pub mod scheme;
@@ -78,9 +79,10 @@ pub use relation::{
     relation_rhs_row_count, relation_row_weight,
 };
 pub use relation_range_image::{
-    batch_l2_virtual_evaluations, reconstruct_l2_sq_from_gram, PhysicalResponsePlan,
-    RelationRangeImageGroupPlan, RelationRangeImagePlan,
+    reconstruct_l2_sq_from_gram, PhysicalResponsePlan, RelationRangeImageGroupPlan,
+    RelationRangeImagePlan,
 };
+pub use relation_sumcheck::{NormCheckTerms, RelationSumcheckWeights, ResponseNormTerm};
 pub use relation_weight_event::{RelationWeightContribution, RelationWeightEvent};
 pub use ring_relation::{
     CoefficientPackingChallenges, RingRelationGroupOpening, RingRelationGroupOpeningView,

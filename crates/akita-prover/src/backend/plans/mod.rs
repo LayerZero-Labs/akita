@@ -9,8 +9,8 @@ mod relation;
 
 pub use handoff::*;
 pub use relation::{
-    EvaluationTraceDescription, PhysicalL2WeightRequest, RelationCompiler, RelationWeightRequest,
-    Stage2OpeningDescription, ValidatedRelationSessionPlan,
+    CompressionBinaryTerm, EvaluationTraceDescription, RelationCompiler, RelationSumcheckTerms,
+    RelationWeightRequest, Stage2OpeningDescription,
 };
 
 /// Canonical response geometry for one validated fold probe.

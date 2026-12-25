@@ -775,7 +775,7 @@ where
         &self,
         prepared: Option<&Self::PreparedSetup>,
         relation_handle: Self::RelationHandle,
-        plan: ValidatedRelationSessionPlan<'_, E>,
+        terms: RelationSumcheckTerms<'_, F, E>,
     ) -> Result<Self::Stage2SessionHandle, AkitaError>;
 
     fn stage2_input_claim(
@@ -1381,8 +1381,9 @@ transport can be forged.
 ## Public session plans
 
 `ValidatedStage1Plan` exposes its complete mathematical inputs through public
-getters. `ValidatedRelationSessionPlan` carries `RelationWeightDescription` and
-`Stage2OpeningDescription`, with public getters for all remaining inputs.
+getters. `RelationSumcheckTerms` carries the Stage 2 terms: the norm check,
+the `RelationWeightRequest`, the `Stage2OpeningDescription`, and the optional
+response-norm and compression-binary terms, with public getters.
 These descriptions contain public factors, evaluations, opening semantics,
 layouts, and challenges. Each consumer compiles its own mutable Stage 2
 representation; CPU compilation builds its relation-weight oracle and prepared

@@ -28,8 +28,6 @@ pub struct RingSwitchOutput<E: Field, RelationHandle> {
     pub tau0: Vec<E>,
     /// Challenge tau1 for F_alpha sumcheck.
     pub tau1: Vec<E>,
-    /// Basis size b = 2^LOG_BASIS.
-    pub b: usize,
     /// Ring-switch challenge alpha.
     pub alpha: E,
 }
@@ -195,7 +193,6 @@ where
             digit_range_equality_low_variable_count: coefficient_bits,
             tau0,
             tau1,
-            b: 1usize << lp.open().digits.log_basis,
             alpha,
         },
         opening_semantics,

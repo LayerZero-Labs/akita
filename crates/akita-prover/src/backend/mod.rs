@@ -40,12 +40,12 @@ pub use opening::{
     EorGroupRequest, GroupOpeningRequest, OpaqueEorKernel, OpaqueOpeningKernel, PreparedEor,
 };
 pub use plans::{
-    EvaluationTraceDescription, FoldProbeGeometry, PhysicalL2WeightRequest, RelationCompiler,
-    RelationWeightRequest, Stage2OpeningDescription, ValidatedFoldAcceptancePlan,
-    ValidatedFoldProbePlan, ValidatedRecursiveGroupOpeningPlan,
+    CompressionBinaryTerm, EvaluationTraceDescription, FoldProbeGeometry, RelationCompiler,
+    RelationSumcheckTerms, RelationWeightRequest, Stage2OpeningDescription,
+    ValidatedFoldAcceptancePlan, ValidatedFoldProbePlan, ValidatedRecursiveGroupOpeningPlan,
     ValidatedRecursiveWitnessCommitPlan, ValidatedRecursiveWitnessPlan,
-    ValidatedRelationSessionPlan, ValidatedRelationWitnessPlan, ValidatedStage1Plan,
-    ValidatedTerminalFoldProbePlan, ValidatedTerminalZEncodingPlan, WitnessCommitmentParameters,
+    ValidatedRelationWitnessPlan, ValidatedStage1Plan, ValidatedTerminalFoldProbePlan,
+    ValidatedTerminalZEncodingPlan, WitnessCommitmentParameters,
 };
 pub use scope::{ProofScope, ProofScopeConsumer, ProofScopeId};
 #[cfg(feature = "binary")]

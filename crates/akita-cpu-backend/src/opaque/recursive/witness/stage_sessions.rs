@@ -497,32 +497,43 @@ where
     pub(crate) fn new<F>(
         prepared: &crate::opaque::CpuPreparedSetup<F>,
         witness: ConsumerRelationWitness,
-        plan: crate::opaque::ValidatedRelationSessionPlan<'_, F, E>,
+        terms: crate::opaque::RelationSumcheckTerms<'_, F, E>,
     ) -> Result<Self, AkitaError>
     where
         F: Field + CanonicalEncoding + akita_serialization::AkitaSerialize,
         E: akita_types::FpExtEncoding<F> + jolt_field::MulBaseUnreduced<F>,
     {
-        if witness.packed.len() != plan.witness_len() {
+        let request = terms.relation();
+        let domain = request.relation_plan.digit_witness_domain();
+        let geometry = request.relation_plan.relation_address_geometry();
+        if witness.packed.len() != domain.live_len() {
             return Err(AkitaError::InvalidInput(
                 "Stage 2 plan disagrees with its witness manifest".into(),
             ));
         }
-        let weights = prepared.compile_relation(&plan)?;
+        let basis = 1usize << request.parameters.open().digits.log_basis;
+        let live_lane_count = geometry.live_relation_lane_count();
+        let lane_bits = geometry.relation_lane_variable_count();
+        let coefficient_bits = geometry.relation_coefficient_variable_count();
+        let weights = prepared.compile_relation(&terms)?;
         let additional = (!weights.linear.is_empty() || !weights.binary_intervals.is_empty())
             .then(|| {
+                let binary = terms.compression_binary().ok_or_else(|| {
+                    AkitaError::Internal(
+                        "compressed Stage 2 weights lack the compression binary term".into(),
+                    )
+                })?;
                 relation_range_image::AdditionalRelationTerms::new(
                     &witness.packed,
-                    plan.domain_len(),
+                    domain.domain_len(),
                     weights.linear,
                     &weights.binary_intervals,
-                    plan.stage1_point(),
-                    plan.binary_batching(),
+                    binary.point,
+                    binary.batching,
                 )
             })
             .transpose()?;
-        let relation_linear_claim =
-            plan.relation_claim() + plan.physical_l2_claim() + plan.linear_opening_claim();
+        let relation_linear_claim = terms.linear_claim();
         let relation_weights = match weights.ordinary {
             crate::opaque::RelationWeightDescription::QuotientFactored(weights) => {
                 relation_range_image::RelationWeightOracle::QuotientFactored(weights)
@@ -534,14 +545,12 @@ where
                 relation_range_image::DenseRelationWeights::new(evaluations, live_len)?,
             ),
         };
-        let batching_coefficient = plan.batching_coefficient();
-        let stage1_point = plan.stage1_point().to_vec();
-        let range_image_evaluation = plan.range_image_evaluation();
-        let basis = plan.basis();
-        let live_lane_count = plan.live_lane_count();
-        let lane_bits = plan.lane_bits();
-        let coefficient_bits = plan.coefficient_bits();
-        let mut linear_terms = match plan.into_linear_terms() {
+        let akita_types::NormCheckTerms::RangeImage {
+            point: stage1_point,
+            range_image_evaluation,
+            batching: batching_coefficient,
+        } = terms.norm_check();
+        let mut linear_terms = match terms.into_opening() {
             crate::opaque::Stage2OpeningDescription::EvaluationTrace {
                 trace,
                 output_scale,
@@ -594,7 +603,7 @@ where
         let prover = relation_range_image::RelationRangeImageProver::new(
             batching_coefficient,
             witness.packed,
-            &stage1_point,
+            stage1_point,
             range_image_evaluation,
             basis,
             relation_weights,
