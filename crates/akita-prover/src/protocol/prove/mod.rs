@@ -4,7 +4,9 @@ pub(crate) use crate::backend::PreparedGroupOpening;
 use crate::backend::{
     CommitmentHandleMetadata, OpeningSource, ProverBackend, RecursiveWitnessHandle,
 };
-use crate::protocol::ring_switch::{ring_switch_finalize, NextWitnessState, RingSwitchOutput};
+use crate::protocol::ring_switch::{
+    ring_switch_finalize, ring_switch_relation_plan, NextWitnessState, RingSwitchOutput,
+};
 use crate::protocol::RingRelationProver;
 use crate::SetupPrefixProverRegistry;
 use crate::{ProverOpeningData, RingRelationInstance};

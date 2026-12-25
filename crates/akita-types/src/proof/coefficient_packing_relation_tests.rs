@@ -66,7 +66,6 @@ fn packing_batch_rejects_claim_range_from_a_different_opening_batch() {
     let other_plan = RelationRangeImagePlan::new(
         fixture.relation_plan.relation_witness_geometry().clone(),
         fixture.relation_plan.relation_address_geometry(),
-        fixture.relation_plan.digit_range_plan(),
         fixture.relation_plan.witness_layout().clone(),
         &other_batch,
     )

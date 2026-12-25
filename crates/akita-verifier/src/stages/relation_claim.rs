@@ -1,4 +1,4 @@
-//! Ring-switch relation claim and the Stage 2 relation plan it fixes.
+//! Ring-switch relation claim, carried with the range-image plan it is stated over.
 //!
 //! Runs after the ring-switch challenges and before Stage 1, which consumes
 //! the range-image plan.
@@ -9,7 +9,7 @@ use crate::coefficient_packing_relation::{
 use crate::stages::opening_claims::{FoldPrefix, PreparedFoldOpeningPoint};
 use crate::stages::ring_switch::RingSwitchVerifyOutput;
 use akita_error::AkitaError;
-use akita_params::{CommittedGroupParams, DigitRangePlan, RelationWitnessGeometry};
+use akita_params::CommittedGroupParams;
 use akita_types::{
     relation_claim_from_compressed_rhs_extension, FpExtEncoding, RelationRangeImagePlan,
     RingRelationInstance,
@@ -26,11 +26,11 @@ pub(crate) struct RelationClaim<E: Field> {
     pub(crate) coefficient_packing_batch: Option<CoefficientPackingVerifierBatchSemantics<E>>,
 }
 
-/// Derive the relation claim, the range-image plan, and the coefficient-packing
-/// batch semantics for one fold.
+/// Derive the relation claim and the coefficient-packing batch semantics for
+/// one fold under its range-image plan.
 pub(crate) fn prepare_relation_claim<F, E, V>(
     lp: &CommittedGroupParams,
-    relation_geometry: RelationWitnessGeometry,
+    relation_range_image_plan: RelationRangeImagePlan,
     relation_instance: &RingRelationInstance<F>,
     prefix: &FoldPrefix<F, E, V>,
     rs: &RingSwitchVerifyOutput<E>,
@@ -40,19 +40,14 @@ where
     E: ExtField<F> + FpExtEncoding<F> + MulBaseUnreduced<F>,
 {
     let relation_claim = relation_claim_from_compressed_rhs_extension::<F, E>(
-        relation_geometry.rhs_layout(),
+        relation_range_image_plan
+            .relation_witness_geometry()
+            .rhs_layout(),
         &rs.tau1,
         rs.alpha,
         relation_instance.rhs(),
     )?;
     let opening_batch = relation_instance.opening_batch();
-    let relation_range_image_plan = RelationRangeImagePlan::new(
-        relation_geometry,
-        rs.relation_address_geometry,
-        DigitRangePlan::new(rs.b)?,
-        rs.relation_matrix_evaluator.witness_layout()?.clone(),
-        opening_batch,
-    )?;
     let prepared_packing_points = prefix
         .prepared_points
         .iter()
