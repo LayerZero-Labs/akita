@@ -25,7 +25,7 @@ where
     E: FpExtEncoding<F> + ExtField<F> + Ring + AkitaSerialize + MulBaseUnreduced<F>,
 {
     let opening_shape = &prepared.opening_shape;
-    if prepared.opening_payload.coeff_len() != prepared.level_layout.opening_payload_coeffs() {
+    if prepared.opening_payload.coeff_len() != prepared.fold_shape.opening_payload_coeffs() {
         return Err(AkitaError::InvalidProof);
     }
     let num_groups = opening_shape.num_groups();

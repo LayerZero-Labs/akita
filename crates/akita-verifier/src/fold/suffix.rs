@@ -11,7 +11,7 @@ use crate::stages::opening_claims::{
 };
 use akita_error::AkitaError;
 use akita_params::{
-    BasisMode, CommittedGroupParams, FoldParams, FoldSchedule, OpeningClaimsLayout,
+    BasisMode, CommittedGroupParams, FoldParams, FoldProofShape, FoldSchedule, OpeningClaimsLayout,
     RelationWitnessGeometry, SetupContributionMode, TerminalFoldParams,
 };
 use akita_serialization::AkitaSerialize;
@@ -274,15 +274,7 @@ where
                 None,
             )
         };
-    let challenge_field_bits = F::MODULUS_BITS
-        .checked_mul(
-            u32::try_from(E::DEGREE)
-                .map_err(|_| AkitaError::InvalidSetup("extension degree overflow".into()))?,
-        )
-        .ok_or_else(|| AkitaError::InvalidSetup("challenge field width overflow".into()))?;
-    let level_layout = akita_params::nonterminal_level_layout(
-        F::MODULUS_BITS,
-        challenge_field_bits,
+    let fold_shape = FoldProofShape::derive(
         lp,
         lp.relation_address_geometry(
             &opening_batch,
@@ -292,6 +284,7 @@ where
         )?,
         next_params.map(|next| &next.params),
     )?;
+    fold_shape.validate_base_field_bits(F::MODULUS_BITS)?;
     Ok(PreparedFoldReplay {
         lp,
         level,
@@ -300,7 +293,7 @@ where
         commitment_payloads,
         prefix,
         w_len: output_witness_len,
-        level_layout,
+        fold_shape,
         next_witness,
         next_witness_ring_dim,
         next_opening_source_len,
