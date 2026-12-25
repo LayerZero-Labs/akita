@@ -8,7 +8,7 @@ use jolt_field::AdditiveGroup;
 mod commitment;
 pub(super) use commitment::{commit_next_witness, CommittedNextWitness};
 
-use akita_params::{InnerCommitSecurityRoute, OpeningClaimsLayout};
+use akita_params::{FoldProofShape, InnerCommitSecurityRoute, OpeningClaimsLayout};
 use akita_types::{
     batch_l2_virtual_evaluations, CoefficientPackingBatchSemantics, DigitRangeEqualityPoint,
     OpeningFamily, PhysicalResponsePlan, RelationRangeImagePlan,
@@ -554,25 +554,17 @@ where
     B: ProverBackend<F, E> + 'static,
 {
     let opening_batch = prepared_fold.instance.opening_batch().clone();
-    let challenge_field_bits = F::MODULUS_BITS
-        .checked_mul(
-            u32::try_from(E::DEGREE)
-                .map_err(|_| AkitaError::Internal("extension degree exceeds u32".into()))?,
-        )
-        .ok_or_else(|| AkitaError::Internal("challenge field bit width overflow".into()))?;
-    let relation_geometry = lp.relation_address_geometry(
-        &opening_batch,
-        E::DEGREE,
-        next_params.inner_ring_dimension(),
-        expected_output_witness_len,
-    )?;
-    let level_layout = akita_params::nonterminal_level_layout(
-        F::MODULUS_BITS,
-        challenge_field_bits,
+    let fold_shape = FoldProofShape::derive(
         lp,
-        relation_geometry,
+        lp.relation_address_geometry(
+            &opening_batch,
+            E::DEGREE,
+            next_params.inner_ring_dimension(),
+            expected_output_witness_len,
+        )?,
         next_params.recursive().map(|params| &params.params),
     )?;
+    fold_shape.validate_base_field_bits(F::MODULUS_BITS)?;
     let PreparedFold {
         instance,
         witness_handle,
@@ -635,26 +627,6 @@ where
         &relation_groups,
     )?;
     let mut rs = ring_switch.output;
-    let (stage1_stages, stage1_norm) = akita_params::DigitRangePlan::new(rs.b)?
-        .proof_shapes_for_route(
-            relation_geometry.relation_point_variable_count(),
-            lp.inner().matrix.security_route(),
-        )?;
-    if !stage1_stages
-        .iter()
-        .copied()
-        .eq(level_layout.stage1_stages())
-        || stage1_norm != level_layout.stage1_norm()
-        || level_layout.stage2_sumcheck()
-            != akita_sumcheck::SumcheckShape::new(
-                relation_geometry.relation_point_variable_count(),
-                3,
-            )?
-    {
-        return Err(AkitaError::Internal(
-            "native level grammar disagrees with fold plan".into(),
-        ));
-    }
     let opening_semantics = ring_switch.opening_semantics;
 
     let relation_rhs_layout = relation_range_image_plan
@@ -677,6 +649,7 @@ where
         &mut rs,
         lp,
         &relation_range_image_plan,
+        &fold_shape,
     )?;
     let physical_l2 = prepare_physical_l2_batch::<F, E, C>(grinding, level, physical_l2)?;
     let compression = prepare_stage2_compression::<F, E, _, C>(grinding, level, &mut rs)?;

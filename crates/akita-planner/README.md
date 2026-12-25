@@ -200,14 +200,14 @@ recursion. Runtime verification never invokes this search.
 
 The planner uses the same byte formulas that runtime schedule expansion uses:
 
-- `nonterminal_level_layout` for a fold level's fixed messages.
+- `FoldProofShape::encoded_len` for a fold level's fixed messages.
 - `terminal_response_planner_bytes` for the terminal witness.
 - `extension_opening_reduction_proof_bytes` for extension-field opening reductions.
 - the canonical grinding plan for additive per-message nonce maxima.
 - `w_ring_element_count_with_counts_for_layout_bits` to compute witness sizes
   under the schedule-selected row layout.
 
-`nonterminal_level_layout` is also schedule-shaped: it prices an outer commitment on
+`FoldProofShape` is also schedule-shaped: it prices an outer commitment on
 ordinary recursive edges and zero outgoing-commitment bytes for the
 `TerminalInnerState` handoff. Level bodies contain no nonce field. The exact
 stream byte count is rounded once across the complete plan. Terminal proof
