@@ -79,8 +79,8 @@ pub use relation::{
     relation_rhs_row_count, relation_row_weight,
 };
 pub use relation_range_image::{
-    batch_l2_virtual_evaluations, reconstruct_l2_sq_from_gram, PhysicalResponsePlan,
-    RelationRangeImageGroupPlan, RelationRangeImagePlan,
+    reconstruct_l2_sq_from_gram, PhysicalResponsePlan, RelationRangeImageGroupPlan,
+    RelationRangeImagePlan,
 };
 pub use relation_sumcheck::{NormCheckTerms, RelationSumcheckWeights, ResponseNormTerm};
 pub use relation_weight_event::{RelationWeightContribution, RelationWeightEvent};

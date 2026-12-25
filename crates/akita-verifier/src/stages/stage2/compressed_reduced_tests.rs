@@ -442,22 +442,14 @@ fn compressed_reduced_stage2_matches_literal_full_equation_and_rejects_mutations
         });
     let expected = witness_evaluation * relation_weight
         + binary_batching * binary_weight * witness_evaluation * (witness_evaluation + E::one());
-    let compression = Stage2CompressionOracle::ReducedEvaluation {
-        weights: &prepared,
+    let compression = CompressionTerms {
+        relation: CompressionRelation::ReducedEvaluation(&prepared),
         support: &support,
+        point: stage1_point.clone(),
         binary_batching,
     };
-    assert_eq!(
-        evaluate_compression_oracle(
-            &compression,
-            &setup,
-            &stage1_point,
-            &point,
-            witness_evaluation,
-        )
-        .unwrap(),
-        expected
-    );
+    let weights = compression.weights_at(&setup, &point).unwrap().accumulate();
+    assert_eq!(weights.output_claim(witness_evaluation), expected);
 
     let wrong_successor = literal_reduced_compression_table(
         &params,
@@ -510,17 +502,7 @@ fn compressed_reduced_stage2_matches_literal_full_equation_and_rejects_mutations
 
     let digit_index = layout.compression_layers()[0].f_spans()[0].1.range().start;
     let tampered_witness_evaluation = witness_evaluation + eq_eval_at_index(&point, digit_index);
-    assert_ne!(
-        evaluate_compression_oracle(
-            &compression,
-            &setup,
-            &stage1_point,
-            &point,
-            tampered_witness_evaluation,
-        )
-        .unwrap(),
-        expected
-    );
+    assert_ne!(weights.output_claim(tampered_witness_evaluation), expected);
 
     let mut wrong_mode = params.clone();
     wrong_mode.ring_relation_mode = RingRelationMode::QuotientLift;
@@ -535,15 +517,4 @@ fn compressed_reduced_stage2_matches_literal_full_equation_and_rejects_mutations
         physical_field_len,
     )
     .is_err());
-    assert_eq!(
-        evaluate_compression_oracle(
-            &Stage2CompressionOracle::Raw,
-            &setup,
-            &stage1_point,
-            &point,
-            witness_evaluation,
-        )
-        .unwrap(),
-        E::zero()
-    );
 }
