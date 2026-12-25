@@ -25,7 +25,7 @@ checks.
 | Claim | Result | Section |
 |---|---|---|
 | Projection soundness | Every topology pinned in `akita-projection` has `ε_Π ≤ 2^-136` by Whiteout's Lemma B.1, collapse term included, at its pinned constants. The primaries use Aerie's scalar (`K = 21/40`, `t = 3`); the five fallback topologies use FastBool's scalar (`K = 681/1250`, `t = 25123/10000`), which an exact certificate proves admissible. | §1 |
-| Fiat–Shamir accounting | The seed is its level's checkpoint stage. The seed stage costs `ε_Π` per queried seed input, independent of `n_P`, and `ε_int(sch)` for a schedule with projected-L2 levels is eq. 194 with each such level's term replaced by its checkpoint-segment error. | §2 |
+| Fiat–Shamir accounting | The seed is its level's checkpoint stage. The seed stage costs `ε_Π` per queried seed input, independent of `n_P`. For a schedule with projected-L2 levels, `ε_int(sch)` is eq. 194 with each such level's term `ε_h^sch` keeping its fold-challenge error `ε_cw,h` and its Stage 3 term, and with the rest replaced by the checkpoint segment's errors. | §2 |
 | B and D collisions | B: a comparison class needs the L2 key `max_{ν,ν'} (√C_ν + √C_ν')² = 4·max_ν C_ν`. D: `4·cap_E`. | §3 |
 | A collisions | `‖z_A‖² ≤ 64·min{κ₁², Γ²}·cap_Z2` holds at packing folds and at multi-chunk folds. | §4 |
 
@@ -89,13 +89,13 @@ most the `ε_Π` of `T` below, and `ε_Π ≤ 2^-136` for every `T`.
 
 | Topology | `ρ` | `Q_z/H_z`, tier 40 | bound at `(21/40, 3)` | bound at `(681/1250, 25123/10000)` | `ε_Π` |
 |---|---|---|---|---|---|
-| 4×(43,43,40) | 16.57 | > 2^12.65 | 2^-143.06 | 2^-135.92 | 2^-143.06 |
+| 4×(43,43,40) | 16.57 | > 2^12.64 | 2^-143.06 | 2^-135.92 | 2^-143.06 |
 | 4×(43,40) | 2.19 | > 2^10.43 | 2^-143.21 | 2^-135.95 | 2^-143.21 |
 | 4×(64,64) | 85.30 | > 2^5.93 | 2^-120.64 | 2^-136.14 | 2^-136.14 |
 | 4×(56,56,56) | 606.52 | > 2^8.29 | 2^-120.57 | 2^-136.42 | 2^-136.42 |
-| 2×(128,128) | 351.32 | > 2^5.26 | 2^-121.23 | 2^-137.18 | 2^-137.18 |
+| 2×(128,128) | 351.32 | > 2^5.25 | 2^-121.23 | 2^-137.18 | 2^-137.18 |
 | 1×(384,384) | 4954.50 | > 2^3.92 | 2^-88.64 | 2^-137.35 | 2^-137.35 |
-| 1×(512,512) | 10054.75 | > 2^3.60 | 2^-66.29 | 2^-145.10 | 2^-145.10 |
+| 1×(512,512) | 10054.75 | > 2^3.59 | 2^-66.29 | 2^-145.10 | 2^-145.10 |
 
 *Proof.* Lemma 2 with `η = ρ`, the right side computed by
 `scripts/projection_certificates/topology_bound.py`: an exact grid convolution
@@ -118,13 +118,13 @@ need (`cap_σ ≤ H_j < Q_j`). ∎
 
 The pinned grid exponents are what Lemma 2 gives at FastBool's scalar without
 the collapse term; `topology_bound.py` recomputes every one that way. With the
-term, the five fallback topologies stay at or above 2^-136.14 and the
-primaries fall just below 2^-136, so the primaries are certified at Aerie's
-scalar. The comparison-chain non-clipping check of `ProjectionPlan::certify`
-(`9·C_z < q²`, `9·Q_z·peak ≤ q²`) is a hypothesis of FastBool's clipped-energy
-argument, which no proof here uses; the integer-lift check implies it for
-every pinned topology at both moduli (`C_z < ρ·Q_z`; `9ρ` and `9·peak` stay
-below `2^18 < q`).
+term, the fallbacks' bounds are at most 2^-136.14, while for the primaries the
+grid certificate gives 2^-135.92 and 2^-135.95, above 2^-136, so the primaries
+are certified at Aerie's scalar. The comparison-chain non-clipping check of
+`ProjectionPlan::certify` (`9·C_z < q²`, `9·Q_z·peak ≤ q²`) is a hypothesis of
+FastBool's clipped-energy argument, which no proof here uses; the integer-lift
+check implies it for every pinned topology at both moduli (`C_z < ρ·Q_z`; `9ρ`
+and `9·peak` stay below `2^18 < q`).
 
 ## 2. The checkpoint structure with the seed
 
@@ -133,7 +133,7 @@ below `2^18 < q`).
 Take the checkpoint structure of Akita's opening suffix (Prop. 10.44) and
 change every projected-L2 nonterminal level:
 
-- extraction stage: its fold challenge, unchanged;
+- extraction stage: its fold challenge, as in Akita;
 - checkpoint stage: the seed stage, whose answer is `(s_1, …, s_{n_P})` at one
   address, with no work predicate;
 - plain stages: `λ`, `α`, `τ_C`, `τ₁`, the batching coefficients, the
@@ -239,10 +239,11 @@ shift, `L_k ≡ ⟨ẑ_k, 1⟩ (mod q)`.
   the sum claims on `I_Z` were all true, the integer lift lemma would make them
   exact: each square sum as above, and `L_k` because the linear-sum check
   (`L_k² ≤ N·S_k`) and Cauchy–Schwarz put `L_k` and `⟨ẑ_k, 1⟩` in
-  `[−√(N S_k), √(N S_k)]`, of length `2√(N·Q_j) < q` (`ν ≤ 26` and
-  `Q_j < q`). Then the response-norm check would bound `‖z‖²` by `cap_Z2`:
-  route (a) reads `S_{Z,0}`, the sum of the square sums of `I_Z`'s pieces,
-  which is `‖ẑ‖² = ‖z‖²` (route (a) has no shift); route (b) unshifted has
+  `[−√(N S_k), √(N S_k)]`, of length `2√(N·Q_j) < q` for the part `j` that
+  holds the shifted plane `k` (`ν ≤ 26` and `Q_j < q`). Then the
+  response-norm check would bound `‖z‖²` by `cap_Z2`: route (a) reads
+  `S_{Z,0}`, the sum of the square sums of `I_Z`'s pieces, which is
+  `‖ẑ‖² = ‖z‖²` (route (a) has no shift); route (b) unshifted has
   `‖z‖ ≤ Σ_k B^k‖ẑ_k‖ ≤ U`; shifted, with `ẑ_k^⊥ := ẑ_k − (L_k/N)·1`,
   `z = Σ_k B^k ẑ_k^⊥ + (Δ/N)·1`, so
   `N‖z‖² = N‖Σ_k B^k ẑ_k^⊥‖² + Δ² ≤ U² + Δ²` because
@@ -271,23 +272,48 @@ segment, which is Akita's. ∎
 
 ### 2.4 Error accounting
 
-For a projected-L2 level `h` put
+For a projected-L2 level `h`, replace Akita's eq. 189 and eq. 190 by
 
 ```text
-ε_h^PL2 := ε_seed,h + 1/|E| (λ) + Σ_t ε_st,t   over α, τ_C, τ₁, the batching sites, Stage 2 and Stage 3,
+ε_h^PL2     := ε_cw,h + ε_seed,h + (1 + k_ring,h + ⌈log n_h⌉ + c_h·ν + b_h + 3ν) / |E|,
+ε_h^sch,PL2 := ε_h^PL2 + o_h·2·log₂ N^R_setup,h / |E|,
 ```
 
-with `ε_seed,h = max_j ε_{Π,j} ≤ 2^-136` (Theorem 4) and Lemma 5's numerators:
-Akita's at `α` and `τ₁`, `ν` at `τ_C` (compressed levels), 1 for each vector
-of independent batching coefficients, and 3 for each of the `ν` Stage 2
-rounds. Define `ε_int(sch)` as eq. 194 with `ε_h^sch` replaced by `ε_h^PL2` at
-every projected-L2 level. Prop. 10.44(iv) then holds with this `ε_int(sch)`, so
-Thms 10.45 and 10.46 apply unchanged: the Fiat–Shamir knowledge error is at
-most `(Q + 1)·ε_int(sch) + Δ_setup + Σ_I Adv_I`, or the address sum (211) with
-weight `ε_seed,h` at each queried seed input, and admissibility requires
-eq. 195 for this `ε_int(sch)`.
+where:
 
-- `ε_seed` is the only term not over `|E|`. It has no work predicate.
+- `ε_cw,h` is the fold challenge's error of eq. 188, over the accepted challenge
+  family, and the `o_h` term is eq. 190's Stage 3 term, both as in Akita;
+- `ε_seed,h = max_j ε_{Π,j} ≤ 2^-136` (Theorem 4);
+- the numerators are Lemma 5's: 1 for `λ`; `k_ring,h` for `α` and
+  `⌈log n_h⌉` for `τ₁`, as in eq. 189; `ν` for `τ_C` on a compressed level
+  (`c_h = 1`); 1 for each of the `b_h` vectors of independent batching
+  coefficients; and 3 for each of the `ν` Stage 2 rounds.
+
+Eq. 189's range point, binary-support point, range-tree and norm-claim terms
+have no counterpart, because a projected-L2 level runs none of those stages.
+Define `ε_int(sch)` as eq. 194 with `ε_h^sch` replaced by `ε_h^sch,PL2` at every
+projected-L2 level. The stage errors then sum to at most `ε_int(sch)`, as
+eq. 206 requires.
+
+The proofs of Thms 10.45 and 10.46 apply with this note's results in place
+of the premises Akita draws from its admissible family (Def. 9.2):
+
+- Prop. 10.44's checkpoint data and Lemma 10.42 by §2.1–§2.3 and Lemma 5;
+- the certified alphabets of C4 and of Def. 10.22(v) by (i′) and (S), with
+  `β̄₂ := 2√cap_Z2` in Def. 10.22(i) and `β̄∞ := 2√cap_Z2`, since an L2 bound
+  is also an L∞ bound;
+- F1's norm-method clause, which keeps the Euclidean route at unchunked
+  evaluation-trace folds, by the spec's schedule validation, with §4 covering
+  packing and multi-chunk folds;
+- Table 3's B and D entries by §3's L2 keys.
+
+So the Fiat–Shamir knowledge error is at most
+`(Q + 1)·ε_int(sch) + Δ_setup + Σ_I Adv_I` (eq. 210), or the address sum
+(211) with weight `ε_seed,h` at each queried seed input. Admissibility requires
+eq. 195, `(Q_max + 1)·ε_int(sch) ≤ 2^-λ_FS`, for this `ε_int(sch)`.
+
+- `ε_seed` is the only segment term not over `|E|`; `ε_cw,h` is over the
+  accepted challenge family's size. The seed stage has no work predicate.
 - A prover that changes `T`, `T_T`, `f`, the binding bytes or the nonce
   queries a new seed input, each charged once in (211); repeated queries to one
   input are one address. FastBool's "retries multiply `ε_proj` by `R`" is this
@@ -303,7 +329,7 @@ Premises of §2:
 | the table `w` is fixed before the seed | the spec's order invariant |
 | `ε_{Π,j}` | Theorem 4 |
 | `cap_σ ≤ H_j < Q_j < q` | the definition of `H_j`; Theorem 4's lift slack; `certify`'s integer-lift check |
-| `cap_Z2` derived from the square-set caps on `I_Z` and equal to A's stored cap; route (a) has no shift; `ν ≤ 26`; no integer-quotient rows; square sets partition every `L2Squared` segment; B and D radii priced as `Σ cap_σ`; every chunk's segments in projected parts | schedule validation in the spec |
+| `cap_Z2` derived from the square-set caps on `I_Z` and equal to A's stored cap; route (a) has no shift; `ν ≤ 26`; no integer-quotient rows; square sets partition every `L2Squared` segment and each lies in one part; the square sets of a shifted segment are unions of whole planes, so each shifted plane lies in one part; B and D radii priced as `Σ cap_σ`; every chunk's segments in projected parts | schedule validation in the spec |
 | the image, square-sum, linear-sum, shift and response-norm checks reject in release builds | the spec's typed-rejection invariant |
 | seeds | read from the random oracle, their ChaCha12 expansion modeled as ideal |
 
@@ -318,8 +344,8 @@ vector of some `K_j` with coefficient L∞ norm 1.
 *Proof.* As for Lemma 4.3. If the chain digits agree, `M_full(x̂ − x̂') ≡ 0`
 and `x̂ ≢ x̂' (mod q)` because the tuples differ. The integer difference of the
 centered lifts has L2 norm at most `√C + √C'`, and its coefficient-wise
-centered reduction, the kernel vector's representative, has no larger norm. For a
-sliced map, restricting to a nonzero slice and padding with zeros does not
+centered reduction, the kernel vector's representative, has no larger norm.
+For a sliced map, restricting to a nonzero slice and padding with zeros does not
 increase the L2 norm. The chain case is Lemma 4.3's. ∎
 
 **Radii.** An occurrence `ν` of a B view certifies `C_ν`, a bound on `‖x̂‖²`
@@ -398,8 +424,8 @@ predicate of `crates/akita-challenges/src/sampler/op_norm.rs`, whose contract
 is that an accept means `max_k |c(ζ_k)| ≤ T` over the reals. That maximum over
 the odd `2s`-th roots of unity is `‖c‖_{mul,2,S}`, since negacyclic
 multiplication is a normal operator diagonalized by them. Unfiltered,
-`‖c‖_{mul,2} ≤ ‖c‖₁ = κ₁`. The verifier derives every challenge itself and rejects on pool run-out
-(`FoldDraw::draw_message`). Lemma 7 transports both norms to `R`, and
+`‖c‖_{mul,2} ≤ ‖c‖₁ = κ₁`. The verifier derives every challenge itself and
+rejects on pool run-out (`FoldDraw::draw_message`). Lemma 7 transports both norms to `R`, and
 `ι(c) − ι(c') = ι(c − c')`, so `‖ι(c̄)‖_{mul,2} ≤ 2Γ` and
 `‖ι(c̄)‖₁ ≤ 2κ₁`. (A2): pairwise differences are units in `S` (Akita §3.2),
 hence in `R`. (A3): Thm 10.31's sibling step holds with coefficient packing
