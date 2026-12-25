@@ -17,6 +17,7 @@ pub mod opening_layout;
 pub mod opening_point;
 pub mod params;
 pub mod prefix;
+pub mod projected_l2;
 pub mod proof_size;
 pub mod relation_address;
 pub mod relation_layout;
@@ -51,6 +52,10 @@ pub use params::{
     OuterCommitMatrixParams, PrecommittedGroupAdmissionPolicy, SisModulusProfileId,
 };
 pub use prefix::NttPrefixRequirement;
+pub use projected_l2::{
+    ChallengeFilter, ProjectedCellBounds, ProjectedCells, ProjectedL2Params, ProjectedL2Shape,
+    ProjectedPart, ProjectedPartShape, ProjectedPiece, ProjectedSquareSet,
+};
 pub use proof_size::{
     extension_opening_reduction_level_bytes, extension_opening_reduction_proof_bytes, field_bytes,
     padded_boolean_opening_vars, sumcheck_rounds, terminal_response_max_bytes,

@@ -129,5 +129,9 @@ impl CommittedGroupParams {
         } else {
             bytes.push(0);
         }
+        // Appended only when present, so every other level keeps its bytes.
+        if let Some(stored) = &self.projected_l2 {
+            stored.append_descriptor_bytes(bytes);
+        }
     }
 }

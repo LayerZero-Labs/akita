@@ -1041,6 +1041,82 @@ mod tests {
     }
 
     #[test]
+    fn euclidean_keys_and_projected_l2_forms_are_text_only() {
+        use akita_params::sis::{
+            sis_l2_table_key_for_collision_sq, OuterCommitMatrixParams, SisL2TableDigest,
+            SisModulusProfileId, DEFAULT_SIS_SECURITY_POLICY,
+        };
+        use akita_params::{
+            ChallengeFilter, CommittedGroupParams, ProjectedCells, ProjectedL2Params,
+            ProjectedPart, ProjectedPiece,
+        };
+        let key = sis_l2_table_key_for_collision_sq(
+            DEFAULT_SIS_SECURITY_POLICY,
+            SisL2TableDigest::CURRENT,
+            SisModulusProfileId::Q128Offset6A23801F,
+            64,
+            1 << 14,
+        )
+        .unwrap();
+        let matrix = OuterCommitMatrixParams::try_new_l2_with_min_rank(key, 300).unwrap();
+        let json = serde_json::to_string(&matrix).unwrap();
+        assert!(json.contains("\"L2\""), "{json}");
+        assert_eq!(
+            serde_json::from_str::<OuterCommitMatrixParams>(&json).unwrap(),
+            matrix
+        );
+        assert!(postcard::to_allocvec(&matrix).is_err());
+
+        let mut params = CommittedGroupParams::params_only(
+            SisModulusProfileId::Q128Offset6A23801F,
+            64,
+            3,
+            2,
+            2,
+            2,
+            FoldChallengeDistribution::production_for_ring_dim(64).unwrap(),
+        )
+        .with_decomp(4, 4, 2, 2, 2)
+        .unwrap();
+        let plain_json = serde_json::to_string(&params).unwrap();
+        assert!(!plain_json.contains("projected_l2"));
+        let plain_postcard = postcard::to_allocvec(&params).unwrap();
+        // A binary decoder reads no projected-L2 field, so it consumes exactly
+        // the bytes of a row without one.
+        assert_eq!(
+            postcard::from_bytes::<CommittedGroupParams>(&plain_postcard).unwrap(),
+            params
+        );
+        params.projected_l2 = Some(ProjectedL2Params {
+            parts: vec![ProjectedPart {
+                honest_abort_bits: 40,
+            }],
+            pieces: vec![ProjectedPiece {
+                cells: ProjectedCells::ResponsePlane { plane: 1 },
+                start: 0,
+                end: 128,
+                part: 0,
+                cap: 1 << 20,
+            }],
+            challenge_filter: ChallengeFilter::Certified,
+        });
+        let json = serde_json::to_string(&params).unwrap();
+        assert_eq!(
+            serde_json::from_str::<CommittedGroupParams>(&json).unwrap(),
+            params
+        );
+        assert!(postcard::to_allocvec(&params).is_err());
+        // An unfiltered level omits its filter and reads back unfiltered.
+        params.projected_l2.as_mut().unwrap().challenge_filter = ChallengeFilter::Unfiltered;
+        let json = serde_json::to_string(&params).unwrap();
+        assert!(!json.contains("challenge_filter"), "{json}");
+        assert_eq!(
+            serde_json::from_str::<CommittedGroupParams>(&json).unwrap(),
+            params
+        );
+    }
+
+    #[test]
     fn artifact_encoder_stops_at_the_writer_limit() {
         let error = encode_artifact_with_limit(&vec![0u8; 32], 8)
             .expect_err("encoding must stop at the configured byte limit");

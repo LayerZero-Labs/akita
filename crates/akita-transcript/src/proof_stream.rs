@@ -117,6 +117,9 @@ pub const SITE_FAMILY_ROOT_STATEMENT: u32 = 11;
 pub const SITE_FAMILY_TERMINAL: u32 = 12;
 /// Stable family identifier for the protocol tag and descriptor.
 pub const SITE_FAMILY_INSTANCE: u32 = 13;
+/// Projected-L2 norm-check messages (#538). Family 14 is reserved for the
+/// zero-knowledge branch `whiteout/e2e`.
+pub const SITE_FAMILY_PROJECTED_L2: u32 = 15;
 
 /// Proof-stream operation kind recorded by diagnostic context metadata.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -156,6 +156,7 @@ fn parent_observable_key_tracks_grinding_successor_geometry() {
         akita_schedules::planner_support::nonterminal_level_payload_bytes(
             &policy,
             &evaluation_trace,
+            None,
             &opening_layout,
             akita_params::FoldSuccessor::Recursive(&evaluation_trace),
             512,
@@ -164,6 +165,7 @@ fn parent_observable_key_tracks_grinding_successor_geometry() {
         akita_schedules::planner_support::nonterminal_level_payload_bytes(
             &policy,
             &evaluation_trace,
+            None,
             &opening_layout,
             akita_params::FoldSuccessor::Recursive(&wider_opening),
             512,

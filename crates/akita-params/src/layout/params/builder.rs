@@ -31,6 +31,7 @@ impl CommittedGroupParams {
             witness_chunk: crate::witness::ChunkedWitnessCfg::default_non_chunked(),
             successor_block_len: None,
             witness_chunk_ends: Vec::new(),
+            projected_l2: None,
             eval_blinding_cols: 0,
             // A zeroed shell whose only group is its own; callers fill the
             // geometry through `with_decomp`, as they always did.
@@ -133,6 +134,7 @@ impl CommittedGroupParams {
             witness_chunk: self.witness_chunk,
             successor_block_len: self.successor_block_len,
             witness_chunk_ends: self.witness_chunk_ends.clone(),
+            projected_l2: self.projected_l2.clone(),
             eval_blinding_cols: self.eval_blinding_cols,
             open_matrix: self.open_matrix.with_input_width(d_matrix_width),
             // Rebuild only this fold's own group; the earlier entries are frozen.
@@ -183,6 +185,8 @@ impl CommittedGroupParams {
             witness_chunk: self.witness_chunk,
             successor_block_len: self.successor_block_len,
             witness_chunk_ends: self.witness_chunk_ends.clone(),
+            // Chosen with the A, B and D keys, which stay with `self`.
+            projected_l2: self.projected_l2.clone(),
             eval_blinding_cols: other.eval_blinding_cols,
             open_matrix: self
                 .open_matrix

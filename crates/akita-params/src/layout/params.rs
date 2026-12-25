@@ -121,6 +121,10 @@ pub struct CommittedGroupParams {
     /// Endpoints of this fold's inherited own-group block partition.
     #[serde(default)]
     pub witness_chunk_ends: Vec<usize>,
+    /// Stored form of the projected L2 norm check, on a level that runs it
+    /// in place of the Stage 1 digit-range proof (#538); absent otherwise.
+    #[serde(default, deserialize_with = "projected_l2_wire::deserialize")]
+    pub projected_l2: Option<crate::layout::projected_l2::ProjectedL2Params>,
     /// Evaluation blinding ring columns appended to the shared D matrix after
     /// every group's opening segment.
     ///
@@ -129,6 +133,27 @@ pub struct CommittedGroupParams {
     /// blinding columns, so the D matrix contains only the opening columns.
     #[serde(skip)]
     pub eval_blinding_cols: usize,
+}
+
+/// Serde form of [`CommittedGroupParams::projected_l2`].
+///
+/// Text formats omit the field when it is absent and carry the stored form
+/// otherwise. Binary formats such as postcard carry no field names and no tag
+/// that could mark a trailing field, so they write nothing when it is absent,
+/// read it as absent, and refuse to write a stored form.
+mod projected_l2_wire {
+    use crate::layout::projected_l2::ProjectedL2Params;
+    use serde::{Deserialize, Deserializer};
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<ProjectedL2Params>, D::Error> {
+        if deserializer.is_human_readable() {
+            Option::deserialize(deserializer)
+        } else {
+            Ok(None)
+        }
+    }
 }
 
 /// Text formats omit the multi-chunk fields when they are unset, so
@@ -140,7 +165,7 @@ impl serde::Serialize for CommittedGroupParams {
         use serde::ser::SerializeStruct;
 
         let omit_unset = serializer.is_human_readable();
-        let mut state = serializer.serialize_struct("CommittedGroupParams", 8)?;
+        let mut state = serializer.serialize_struct("CommittedGroupParams", 9)?;
         state.serialize_field("groups", &self.groups)?;
         state.serialize_field("open_matrix", &self.open_matrix)?;
         state.serialize_field("payload_mode", &self.payload_mode)?;
@@ -156,6 +181,15 @@ impl serde::Serialize for CommittedGroupParams {
             state.skip_field("witness_chunk_ends")?;
         } else {
             state.serialize_field("witness_chunk_ends", &self.witness_chunk_ends)?;
+        }
+        match &self.projected_l2 {
+            None => state.skip_field("projected_l2")?,
+            Some(stored) if omit_unset => state.serialize_field("projected_l2", stored)?,
+            Some(_) => {
+                return Err(serde::ser::Error::custom(
+                    "binary schedule encoding has no projected-L2 form",
+                ))
+            }
         }
         state.end()
     }
@@ -180,6 +214,7 @@ impl CommittedGroupParams {
             witness_chunk,
             successor_block_len: None,
             witness_chunk_ends: Vec::new(),
+            projected_l2: None,
             eval_blinding_cols: 0,
         })
     }
@@ -547,6 +582,16 @@ impl CommittedGroupParams {
     /// schedule commits to; see `validate_nonterminal_opening_execution`.
     pub fn groups(&self) -> &[crate::GroupOpenPhaseParams] {
         self.groups.as_slice()
+    }
+
+    /// The challenge filter this fold's groups draw under: its projected-L2
+    /// stored form's choice, unfiltered without one.
+    pub fn challenge_filter(&self) -> crate::ChallengeFilter {
+        self.projected_l2
+            .as_ref()
+            .map_or_else(crate::ChallengeFilter::default, |stored| {
+                stored.challenge_filter
+            })
     }
 
     /// Widest balanced basis emitted into this producer's recursive witness.

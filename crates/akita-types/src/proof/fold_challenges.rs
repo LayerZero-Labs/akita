@@ -34,13 +34,14 @@ impl OpeningFamily<Challenges, CoefficientPackingChallenges> {
 }
 
 /// Draw one authenticated group's fold challenges under its scheduled opening
-/// method and certified A-security route.
+/// method, certified A-security route and its level's challenge filter.
 ///
 /// Returns `None` when the group's operator-norm pool runs out; see
 /// [`FoldDraw::draw_fold_challenges`].
 pub fn draw_group_fold_challenges<F, E, D>(
     draw: &mut D,
     params: &akita_params::GroupOpenPhaseParams,
+    filter: akita_params::ChallengeFilter,
     num_claims: usize,
 ) -> Result<Option<GroupFoldChallenges>, AkitaError>
 where
@@ -48,7 +49,7 @@ where
     E: ExtField<F>,
     D: FoldDraw,
 {
-    let family = params.fold_challenge_family()?;
+    let family = params.fold_challenge_family(filter)?;
     let packing = match family.domain() {
         FoldChallengeDrawDomain::EvaluationTrace => None,
         FoldChallengeDrawDomain::SubringCoefficientPacking {

@@ -525,6 +525,7 @@ pub(in crate::protocol::prove) fn prove_fold<F, E, B, C>(
     grinding: &mut akita_types::ProverGrinding<'_, C>,
     level: usize,
     lp: &CommittedGroupParams,
+    predecessor: Option<&CommittedGroupParams>,
     next_params: FoldSuccessorParams<'_>,
     expected_output_witness_len: usize,
     next_witness_binding: akita_params::NextWitnessBindingPolicy,
@@ -556,14 +557,20 @@ where
     let opening_batch = prepared_fold.instance.opening_batch().clone();
     let fold_shape = FoldProofShape::derive(
         lp,
+        &opening_batch,
+        E::DEGREE,
         lp.relation_address_geometry(
             &opening_batch,
             E::DEGREE,
             next_params.inner_ring_dimension(),
             expected_output_witness_len,
         )?,
+        predecessor,
         next_params.recursive().map(|params| &params.params),
     )?;
+    // Extension seam: projected L2 norm check (#538). Refuses such a level
+    // before any of its transcript activity.
+    fold_shape.digit_range_plan()?;
     fold_shape.validate_base_field_bits(F::MODULUS_BITS)?;
     let PreparedFold {
         instance,

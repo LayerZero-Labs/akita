@@ -11,7 +11,7 @@ use crate::sis::{
     InnerCommitModulus, InnerCommitSecurityRoute, SisMatrixRole, SisModulusProfileId,
     SisSecurityPolicyId, SisTableDigest,
 };
-use crate::{CommitmentRingDims, DecompositionParams, SegmentBound};
+use crate::{ChallengeFilter, CommitmentRingDims, DecompositionParams, SegmentBound};
 
 /// Schedule-selected procedure for opening one committed group.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -544,17 +544,26 @@ impl GroupOpenPhaseParams {
     }
 
     /// Fold-challenge family this group draws under its opening method and
-    /// certified A-security route.
+    /// certified A-security route. `filter` is the opening level's
+    /// [`crate::CommittedGroupParams::challenge_filter`].
     ///
     /// Transcript pricing and both fold draws read this one value, so the
     /// challenge set the proof of work is priced against is the set drawn.
     ///
     /// Extension seam: projected L2 norm check (#538). With `projected-l2`, a
     /// packed group whose A route is L2 draws under its subring's certified
-    /// filter when the family has one, and unfiltered otherwise. Without the
-    /// feature that route is refused here. Schedule validation refuses it in
-    /// every build until the norm check admits it for its own levels.
-    pub fn fold_challenge_family(&self) -> Result<FoldChallengeFamily, AkitaError> {
+    /// filter exactly when `filter` is [`ChallengeFilter::Certified`], and
+    /// that needs a certificate row for the family. Without the feature that
+    /// route is refused here. Schedule validation refuses it in every build
+    /// until the norm check admits it for its own levels.
+    pub fn fold_challenge_family(
+        &self,
+        #[cfg_attr(
+            not(feature = "projected-l2"),
+            expect(unused_variables, reason = "only a packed L2 group reads it")
+        )]
+        filter: ChallengeFilter,
+    ) -> Result<FoldChallengeFamily, AkitaError> {
         let matrix = self.inner_commit_matrix_params();
         let d_a = matrix.ring_dimension();
         let config = self.fold_challenge_config();
@@ -578,9 +587,20 @@ impl GroupOpenPhaseParams {
                     InnerCommitSecurityRoute::Linf(_)
                     | InnerCommitSecurityRoute::LinfSmallModulus { .. } => None,
                     #[cfg(feature = "projected-l2")]
-                    InnerCommitSecurityRoute::L2 { .. } => {
-                        config.projected_l2_operator_norm_rejection(challenge_subring_dimension)
-                    }
+                    InnerCommitSecurityRoute::L2 { .. } => match filter {
+                        ChallengeFilter::Unfiltered => None,
+                        ChallengeFilter::Certified => Some(
+                            config
+                                .projected_l2_operator_norm_rejection(challenge_subring_dimension)
+                                .ok_or_else(|| {
+                                    AkitaError::InvalidSetup(
+                                        "certified packed challenge filter without a \
+                                         certificate row"
+                                            .into(),
+                                    )
+                                })?,
+                        ),
+                    },
                     #[cfg(not(feature = "projected-l2"))]
                     InnerCommitSecurityRoute::L2 { .. } => {
                         return Err(AkitaError::InvalidSetup(

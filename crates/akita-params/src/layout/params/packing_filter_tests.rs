@@ -5,8 +5,8 @@ use akita_challenges::OperatorNormRejection;
 use crate::sis::sis_l2_table_key_for_collision_sq;
 use crate::test_fixtures::committed_params;
 use crate::{
-    GroupOpenPhaseParams, InnerCommitMatrixParams, OpeningMethod, PhysicalL2NormProofShape,
-    SisL2TableDigest, SisModulusProfileId, DEFAULT_SIS_SECURITY_POLICY,
+    ChallengeFilter, GroupOpenPhaseParams, InnerCommitMatrixParams, OpeningMethod,
+    PhysicalL2NormProofShape, SisL2TableDigest, SisModulusProfileId, DEFAULT_SIS_SECURITY_POLICY,
 };
 
 const A_RING_DIMENSION: usize = 256;
@@ -48,15 +48,17 @@ fn packed_group(subring: usize, l2_route: bool) -> GroupOpenPhaseParams {
 #[test]
 fn packed_group_refuses_an_l2_route_without_the_norm_check() {
     assert!(matches!(
-        packed_group(128, true).fold_challenge_family(),
+        packed_group(128, true).fold_challenge_family(ChallengeFilter::Unfiltered),
         Err(akita_error::AkitaError::InvalidSetup(_))
     ));
 }
 
 #[cfg(feature = "projected-l2")]
 #[test]
-fn packed_group_on_an_l2_route_draws_under_its_subring_filter() {
-    let filtered = packed_group(128, true).fold_challenge_family().unwrap();
+fn packed_group_on_an_l2_route_draws_under_the_scheduled_filter() {
+    let filtered = packed_group(128, true)
+        .fold_challenge_family(ChallengeFilter::Certified)
+        .unwrap();
     assert_eq!(
         filtered.rejection(),
         Some(OperatorNormRejection::D128_SELECTIVE_L2)
@@ -64,14 +66,28 @@ fn packed_group_on_an_l2_route_draws_under_its_subring_filter() {
     assert_eq!(filtered.collision_operator_bound(), 13);
     assert_eq!(filtered.set_bits(), 128);
 
-    let unfiltered = packed_group(128, false).fold_challenge_family().unwrap();
+    // A certificate row alone does not filter: the schedule chooses.
+    let unfiltered = packed_group(128, true)
+        .fold_challenge_family(ChallengeFilter::Unfiltered)
+        .unwrap();
     assert_eq!(unfiltered.rejection(), None);
     assert_eq!(unfiltered.collision_operator_bound(), 31);
     assert_eq!(unfiltered.set_bits(), 129);
 
+    // An L-infinity route never filters.
+    let linf = packed_group(128, false)
+        .fold_challenge_family(ChallengeFilter::Certified)
+        .unwrap();
+    assert_eq!(linf.rejection(), None);
+
     // The D64 filter certifies the (31, 11) shell, not the (31, 10) packing
-    // family, so a packed D64 group on an L2 route draws unfiltered.
-    let d64 = packed_group(64, true).fold_challenge_family().unwrap();
-    assert_eq!(d64.rejection(), None);
+    // family, so a packed D64 group cannot be certified.
+    assert!(matches!(
+        packed_group(64, true).fold_challenge_family(ChallengeFilter::Certified),
+        Err(akita_error::AkitaError::InvalidSetup(_))
+    ));
+    let d64 = packed_group(64, true)
+        .fold_challenge_family(ChallengeFilter::Unfiltered)
+        .unwrap();
     assert_eq!(d64.collision_operator_bound(), 51);
 }

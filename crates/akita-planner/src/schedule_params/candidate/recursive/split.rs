@@ -263,7 +263,10 @@ fn nonce_floor_live_blocks(
 ) -> Result<usize, AkitaError> {
     let polynomials = u64::try_from(candidate.group().num_polynomials())
         .map_err(|_| AkitaError::InvalidSetup("fold polynomial count exceeds u64".into()))?;
-    let set_bits = candidate.own_group().fold_challenge_family()?.set_bits();
+    let set_bits = candidate
+        .own_group()
+        .fold_challenge_family(candidate.challenge_filter())?
+        .set_bits();
     let reaches = |live: usize| {
         let Some(challenges) = u64::try_from(live)
             .ok()

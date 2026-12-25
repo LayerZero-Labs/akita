@@ -104,6 +104,7 @@ fn prepare_fold_replay<'a, F, E, G: ClaimReplay<F, E>>(
     level: u32,
     current_state: &SuffixVerifierState<F, E, G::Claim>,
     lp: &'a CommittedGroupParams,
+    predecessor: &CommittedGroupParams,
     output_witness_len: usize,
     next_params: Option<&'a FoldParams>,
     terminal: &TerminalFoldParams,
@@ -262,14 +263,20 @@ where
         };
     let fold_shape = FoldProofShape::derive(
         lp,
+        &opening_batch,
+        E::DEGREE,
         lp.relation_address_geometry(
             &opening_batch,
             E::DEGREE,
             next_witness_ring_dim,
             output_witness_len,
         )?,
+        Some(predecessor),
         next_params.map(|next| &next.params),
     )?;
+    // Extension seam: projected L2 norm check (#538). Refuses such a level
+    // before any of its transcript activity.
+    fold_shape.digit_range_plan()?;
     fold_shape.validate_base_field_bits(F::MODULUS_BITS)?;
     let opening_payload = receive_opening_payload::<F, E, _>(
         grinding,
@@ -327,12 +334,17 @@ where
         return Err(AkitaError::InvalidProof);
     }
     let next = schedule.recursive_folds.get(offset + 1);
+    let predecessor = offset
+        .checked_sub(1)
+        .and_then(|previous| schedule.recursive_folds.get(previous))
+        .map_or(&schedule.root.params, |previous| &previous.params);
     let prepared = prepare_fold_replay::<F, E, _>(
         setup,
         grinding,
         level,
         &current_state,
         &step.params,
+        predecessor,
         step.output_witness_len,
         next,
         &schedule.terminal,

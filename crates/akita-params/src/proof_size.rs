@@ -4,9 +4,10 @@
 //!
 //! [`FoldProofShape::derive`] derives the fixed-width proof grammar of an
 //! ordinary (non-binary) non-terminal fold level for the verifier, the
-//! grinding plan and the byte formula: its commitment payload lengths and the
-//! shape of its Stage 1 and Stage 2 sumchecks. [`FoldProofShape::encoded_len`]
-//! prices it. Outside the shape:
+//! grinding plan and the byte formula: its commitment payload lengths, the
+//! shape of its norm check (Stage 1 or the projected L2 norm check) and of
+//! its Stage 2 sumcheck. [`FoldProofShape::encoded_len`] prices it. Outside
+//! the shape:
 //!
 //! - a binary root's level 0, which builds its own Stage 1 (from
 //!   `BINARY_ROOT_LOG_DIGIT_BOUND` in `akita-types`) and Stage 2;
@@ -21,8 +22,10 @@
 
 use crate::layout::digit_range::DigitRangeRouteShape;
 use crate::layout::field_bytes;
+use crate::layout::projected_l2::{self, ProjectedL2Shape};
 use crate::{
-    CommitmentPayloadGeometry, CommittedGroupParams, DigitRangePlan, RelationAddressGeometry,
+    CommitmentPayloadGeometry, CommittedGroupParams, DigitRangePlan, OpeningClaimsLayout,
+    RelationAddressGeometry,
 };
 use akita_error::AkitaError;
 use akita_sumcheck::SumcheckShape;
@@ -53,6 +56,20 @@ fn stage1_proof_bytes(shape: DigitRangeRouteShape, elem_bytes: usize) -> Result<
     Ok(stages_bytes + elem_bytes + norm_bytes)
 }
 
+/// The norm check one level runs, chosen only in [`FoldProofShape::derive`].
+///
+/// Variants are append-only.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum NormCheck {
+    /// The Stage 1 digit-range proof; on the selective-L2 route
+    /// ([`crate::InnerCommitSecurityRoute::L2`]) the exact response-norm
+    /// sumcheck is fused into its leaf.
+    DigitRange(DigitRangeRouteShape),
+    /// The projected L2 norm check (#538), on a level whose parameters carry
+    /// its stored form.
+    ProjectedL2(ProjectedL2Shape),
+}
+
 /// A commitment image sent as base-field atoms of its modulus profile's field.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct PayloadShape {
@@ -77,12 +94,7 @@ struct PayloadShape {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FoldProofShape {
     opening_payload: PayloadShape,
-    /// Extension seam: projected L2 norm check (#538). The norm check this
-    /// level runs, chosen only in [`Self::derive`]. Every level runs the
-    /// Stage 1 digit-range proof; on the selective-L2 route
-    /// ([`crate::InnerCommitSecurityRoute::L2`]) the exact response-norm
-    /// sumcheck is fused into its leaf.
-    norm_check: DigitRangeRouteShape,
+    norm_check: NormCheck,
     stage2_sumcheck: SumcheckShape,
     next_outer_payload: Option<PayloadShape>,
     next_witness_evaluations: usize,
@@ -91,7 +103,12 @@ pub struct FoldProofShape {
 impl FoldProofShape {
     /// Derive the proof shape of one non-terminal fold level.
     ///
-    /// `relation_geometry` fixes the round count of Stage 1 and Stage 2.
+    /// `relation_geometry` fixes the round count of Stage 1 and Stage 2. A
+    /// level whose parameters carry a projected-L2 stored form runs that norm
+    /// check, after its admissibility checks; `opening_batch` and
+    /// `extension_degree` locate its witness segments, and `predecessor`, the
+    /// fold whose witness this level folds (`None` at the root), bounds its
+    /// cells. Only a projected-L2 level reads `predecessor`.
     /// `next_outer_payload` holds the successor's parameters for an
     /// intermediate outer-payload binding, which sends the successor's
     /// compressed outer payload. It is `None` for an edge into the suffix
@@ -105,19 +122,42 @@ impl FoldProofShape {
     /// # Errors
     ///
     /// Returns an error when the opening digit basis has no digit-range
-    /// topology, the selected L2 norm geometry is invalid, or a commitment
-    /// payload geometry is invalid or overflows.
+    /// topology, the selected L2 norm geometry is invalid, a commitment
+    /// payload geometry is invalid or overflows, or a projected-L2 level fails
+    /// an admissibility check or is derived without the `projected-l2`
+    /// feature.
     pub fn derive(
         lp: &CommittedGroupParams,
+        opening_batch: &OpeningClaimsLayout,
+        extension_degree: usize,
         relation_geometry: RelationAddressGeometry,
+        predecessor: Option<&CommittedGroupParams>,
         next_outer_payload: Option<&CommittedGroupParams>,
     ) -> Result<Self, AkitaError> {
         let rounds = relation_geometry.relation_point_variable_count();
-        let basis = 1usize
-            .checked_shl(lp.open().digits.log_basis)
-            .ok_or_else(|| AkitaError::InvalidSetup("digit-range basis exceeds usize".into()))?;
-        let norm_check =
-            DigitRangePlan::new(basis)?.route_shape(rounds, lp.inner().matrix.security_route())?;
+        let norm_check = match &lp.projected_l2 {
+            None => {
+                let basis = 1usize
+                    .checked_shl(lp.open().digits.log_basis)
+                    .ok_or_else(|| {
+                        AkitaError::InvalidSetup("digit-range basis exceeds usize".into())
+                    })?;
+                NormCheck::DigitRange(
+                    DigitRangePlan::new(basis)?
+                        .route_shape(rounds, lp.inner().matrix.security_route())?,
+                )
+            }
+            Some(stored) => NormCheck::ProjectedL2(projected_l2::derive_shape(
+                lp,
+                stored,
+                opening_batch,
+                extension_degree,
+                rounds,
+                predecessor
+                    .map(CommittedGroupParams::witness_coeff_abs)
+                    .transpose()?,
+            )?),
+        };
         let next_outer_payload = next_outer_payload
             .map(|next_lp| {
                 Ok::<_, AkitaError>(PayloadShape {
@@ -169,13 +209,34 @@ impl FoldProofShape {
     }
 
     /// Topology of the Stage 1 digit-range proof.
-    #[must_use]
-    pub const fn digit_range_plan(&self) -> DigitRangePlan {
-        self.norm_check.plan()
+    ///
+    /// Extension seam: projected L2 norm check (#538). No prover or verifier
+    /// runs that check yet; both call this before any transcript activity of
+    /// the level.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AkitaError::UnsupportedSchedule`] on a projected-L2 level.
+    pub fn digit_range_plan(&self) -> Result<DigitRangePlan, AkitaError> {
+        match &self.norm_check {
+            NormCheck::DigitRange(shape) => Ok(shape.plan()),
+            NormCheck::ProjectedL2(_) => Err(AkitaError::UnsupportedSchedule(
+                "no prover or verifier runs the projected L2 norm check yet (#538)".into(),
+            )),
+        }
     }
 
-    pub(crate) const fn norm_check(&self) -> DigitRangeRouteShape {
-        self.norm_check
+    /// The level's projected-L2 shape, or `None` on a digit-range level.
+    #[must_use]
+    pub const fn projected_l2(&self) -> Option<&ProjectedL2Shape> {
+        match &self.norm_check {
+            NormCheck::DigitRange(_) => None,
+            NormCheck::ProjectedL2(shape) => Some(shape),
+        }
+    }
+
+    pub(crate) const fn norm_check(&self) -> &NormCheck {
+        &self.norm_check
     }
 
     /// Fixed Stage-2 sumcheck shape.
@@ -227,7 +288,11 @@ impl FoldProofShape {
             base_field_bytes,
         ])
         .ok_or_else(|| AkitaError::InvalidSetup("opening payload size overflow".into()))?;
-        let stage1_bytes = stage1_proof_bytes(self.norm_check, challenge_field_bytes)?;
+        let norm_check_bytes = match &self.norm_check {
+            NormCheck::DigitRange(shape) => stage1_proof_bytes(*shape, challenge_field_bytes)?,
+            // One absorbed message; no Stage 1 and no range image.
+            NormCheck::ProjectedL2(shape) => shape.message_bytes(),
+        };
         let stage2_bytes = sumcheck_bytes(
             self.stage2_sumcheck.num_rounds(),
             self.stage2_sumcheck.degree_bound(),
@@ -245,7 +310,7 @@ impl FoldProofShape {
             })?;
         akita_error::checked::sum([
             opening_payload_bytes,
-            stage1_bytes,
+            norm_check_bytes,
             stage2_bytes,
             next_witness_bytes,
             next_witness_evaluation_bytes,

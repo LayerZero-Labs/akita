@@ -32,6 +32,7 @@ pub(super) fn emit_grinding_plan_report(label: &str, plan: &GrindingPlan) {
             GrindingQueryKind::FoldResponse => "fold_response",
             GrindingQueryKind::FoldChallengeGroup => "fold_challenge_group",
             GrindingQueryKind::FoldChallengeWork => "fold_challenge_work",
+            GrindingQueryKind::ProjectionSeeds => "projection_seeds",
         };
         let run_nonce_bits = u64::from(run.nonce_bits()) * run.multiplicity();
         tracing::info!(
@@ -103,6 +104,9 @@ fn site_report(site: GrindingSite) -> SiteReport {
         GrindingSite::CompressionBinary { .. } => plain("stage2", "compression_binary"),
         GrindingSite::Stage2Batch { .. } => plain("stage2", "claim_batch"),
         GrindingSite::SetupBatch { .. } => plain("setup_batch", "claim_batch"),
+        GrindingSite::ProjectionSeeds { .. } => plain("projected_l2", "seeds"),
+        GrindingSite::ProjectionLambda { .. } => plain("projected_l2", "image_challenges"),
+        GrindingSite::ProjectedL2Batch { .. } => plain("projected_l2", "claim_batch"),
     }
 }
 

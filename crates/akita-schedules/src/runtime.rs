@@ -620,6 +620,7 @@ pub struct NonterminalLevelPayloadBytes {
 pub fn nonterminal_level_payload_bytes(
     policy: &PlannerPolicy,
     params: &CommittedGroupParams,
+    predecessor: Option<&CommittedGroupParams>,
     opening_layout: &OpeningClaimsLayout,
     successor: FoldSuccessor<'_>,
     output_witness_len: usize,
@@ -635,9 +636,15 @@ pub fn nonterminal_level_payload_bytes(
         successor.ring_dimension(),
         output_witness_len,
     )?;
-    let direct =
-        akita_params::FoldProofShape::derive(params, relation_geometry, next_outer_payload)?
-            .encoded_len(policy.decomposition.field_bits(), challenge_field_bits)?;
+    let direct = akita_params::FoldProofShape::derive(
+        params,
+        opening_layout,
+        policy.claim_ext_degree,
+        relation_geometry,
+        predecessor,
+        next_outer_payload,
+    )?
+    .encoded_len(policy.decomposition.field_bits(), challenge_field_bits)?;
     let eor = if matches!(
         params.opening_method(),
         akita_params::OpeningMethod::EvaluationTrace
@@ -683,6 +690,7 @@ fn expanded_schedule_proof_components(
         .ok_or_else(|| AkitaError::InvalidSetup("fold level count overflow".into()))?;
     let mut total = 0usize;
     let mut predecessor_rounds = None;
+    let mut predecessor = None;
     for level in 0..nonterminal_levels {
         let (params, output_witness_len) = if level == 0 {
             (&schedule.root.params, schedule.root.output_witness_len)
@@ -705,10 +713,12 @@ fn expanded_schedule_proof_components(
         let payload = nonterminal_level_payload_bytes(
             policy,
             params,
+            predecessor,
             &opening_layout,
             successor,
             output_witness_len,
         )?;
+        predecessor = Some(params);
         predecessor_rounds = Some(payload.relation_geometry.relation_point_variable_count());
         total = total
             .checked_add(payload.direct)

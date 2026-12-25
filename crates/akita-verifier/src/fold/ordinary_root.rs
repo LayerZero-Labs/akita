@@ -125,14 +125,20 @@ where
         };
     let fold_shape = FoldProofShape::derive(
         root_lp,
+        opening_batch,
+        E::DEGREE,
         root_lp.relation_address_geometry(
             opening_batch,
             E::DEGREE,
             next_witness_ring_dim,
             witness_len,
         )?,
+        None,
         next_fold_params.map(|next| &next.params),
     )?;
+    // Extension seam: projected L2 norm check (#538). Refuses such a level
+    // before any of its transcript activity.
+    fold_shape.digit_range_plan()?;
     fold_shape.validate_base_field_bits(F::MODULUS_BITS)?;
     let opening_payload =
         receive_opening_payload::<F, E, _>(grinding, 0, &fold_shape.opening_payload_geometry())?;

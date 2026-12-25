@@ -87,6 +87,7 @@ graph TD
   Params --> Ser
   Params --> Sumcheck
   Params --> Transcript
+  Params -. projected-l2 .-> Projection
   Types --> Params
   Types --> Error
   Types --> Algebra

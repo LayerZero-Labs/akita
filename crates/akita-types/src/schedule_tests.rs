@@ -733,6 +733,8 @@ fn planned_level_bytes_match_non_offloaded_payload_at_all_bases() {
         assert_eq!(
                 FoldProofShape::derive(
                     &lp,
+                    &opening_layout,
+                    1,
                     lp.relation_address_geometry(
                         &opening_layout,
                         1,
@@ -740,6 +742,7 @@ fn planned_level_bytes_match_non_offloaded_payload_at_all_bases() {
                         output_witness_len,
                     )
                     .unwrap(),
+                    None,
                     Some(&next_lp),
                 )
                 .and_then(|shape| shape.encoded_len(128, 128))
@@ -873,6 +876,8 @@ fn planned_batched_root_bytes_match_non_offloaded_payload_at_all_bases() {
         assert_eq!(
                 FoldProofShape::derive(
                     &lp,
+                    &opening_layout,
+                    1,
                     lp.relation_address_geometry(
                         &opening_layout,
                         1,
@@ -880,6 +885,7 @@ fn planned_batched_root_bytes_match_non_offloaded_payload_at_all_bases() {
                         output_witness_len,
                     )
                     .unwrap(),
+                    None,
                     Some(&next_lp),
                 )
                 .and_then(|shape| shape.encoded_len(128, 128))

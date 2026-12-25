@@ -473,3 +473,139 @@ pub fn test_lp() -> CommittedGroupParams {
         .expect("secure terminal test matrix");
     params
 }
+
+/// A one-chunk Q128 level, ring dimension 64, set up for the projected L2
+/// norm check: A on the Euclidean route at [`Self::RESPONSE_CAP`], and B and
+/// D on Euclidean keys priced at the opening and inner-image caps of
+/// [`Self::stored`]. The level carries no stored form.
+pub struct ProjectedL2Fixture {
+    pub lp: CommittedGroupParams,
+    pub opening: OpeningClaimsLayout,
+    pub response_len: usize,
+    pub opening_len: usize,
+    pub inner_image_len: usize,
+}
+
+impl ProjectedL2Fixture {
+    pub const RING: usize = 64;
+    pub const RESPONSE_CAP: u128 = 1 << 30;
+    /// Every opening and inner-image digit of radix 8 is at most 4 in size.
+    pub const DIGIT_SQ: u128 = 16;
+    pub const PART: crate::ProjectedPart = crate::ProjectedPart {
+        honest_abort_bits: 40,
+    };
+
+    /// The fixture at `fold_digits` fold digits.
+    pub fn new(fold_digits: usize) -> Self {
+        let mut lp = committed_params_with_geometry(Self::RING, 4, 4);
+        lp.own_group_mut().opening.num_digits_fold = fold_digits;
+        let mut lp = lp.with_decomp(4, 4, 2, 2, 2).unwrap();
+        let opening = OpeningClaimsLayout::new(lp.group().num_vars(), 1).unwrap();
+        let field_bits = lp.inner().matrix.sis_modulus_profile().field_bits();
+        let relation = crate::RelationWitnessGeometry::for_level(&lp, &opening, 1).unwrap();
+        let layout = crate::WitnessLayout::new(
+            &lp,
+            &opening,
+            &relation,
+            1,
+            crate::RelationQuotientPlan::for_field_bits(&lp, field_bits).unwrap(),
+        )
+        .unwrap();
+        let [unit] = layout.units() else {
+            panic!("one witness unit")
+        };
+        let (response_len, opening_len, inner_image_len) = (
+            unit.z_range().len(),
+            unit.e_range().len(),
+            unit.t_range().len(),
+        );
+        let inner_width = lp.inner().matrix.input_width();
+        lp.own_group_mut().profile.inner.matrix =
+            InnerCommitMatrixParams::try_new_l2_with_min_rank(
+                Self::l2_key(1 << 50),
+                inner_width,
+                Self::RESPONSE_CAP,
+                crate::PhysicalL2NormProofShape::Direct {
+                    physical_response_len: inner_width * Self::RING,
+                },
+            )
+            .unwrap();
+        let outer_width = lp.outer().matrix.input_width();
+        lp.own_group_mut().profile.outer.matrix =
+            OuterCommitMatrixParams::try_new_l2_with_min_rank(
+                Self::l2_key(4 * Self::DIGIT_SQ * inner_image_len as u128),
+                outer_width,
+            )
+            .unwrap();
+        lp.open_matrix = OpenCommitMatrixParams::try_new_l2_with_min_rank(
+            Self::l2_key(4 * Self::DIGIT_SQ * opening_len as u128),
+            lp.open_matrix.input_width(),
+        )
+        .unwrap();
+        Self {
+            lp,
+            opening,
+            response_len,
+            opening_len,
+            inner_image_len,
+        }
+    }
+
+    /// The Euclidean table key of the bucket holding `collision_l2_sq`.
+    pub fn l2_key(collision_l2_sq: u128) -> crate::SisL2TableKey {
+        crate::sis::sis_l2_table_key_for_collision_sq(
+            crate::sis::DEFAULT_SIS_SECURITY_POLICY,
+            crate::sis::SisL2TableDigest::CURRENT,
+            SisModulusProfileId::Q128Offset6A23801F,
+            Self::RING as u32,
+            crate::sis::ceil_supported_l2_collision_sq(collision_l2_sq).unwrap(),
+        )
+        .unwrap()
+    }
+
+    /// Route (a): one part holding every segment.
+    pub fn stored(&self) -> crate::ProjectedL2Params {
+        let piece = |cells, end: usize, cap| crate::ProjectedPiece {
+            cells,
+            start: 0,
+            end,
+            part: 0,
+            cap,
+        };
+        crate::ProjectedL2Params {
+            parts: vec![Self::PART],
+            pieces: vec![
+                piece(
+                    crate::ProjectedCells::Response,
+                    self.response_len,
+                    Self::RESPONSE_CAP,
+                ),
+                piece(
+                    crate::ProjectedCells::Opening,
+                    self.opening_len,
+                    Self::DIGIT_SQ * self.opening_len as u128,
+                ),
+                piece(
+                    crate::ProjectedCells::InnerImage,
+                    self.inner_image_len,
+                    Self::DIGIT_SQ * self.inner_image_len as u128,
+                ),
+            ],
+            challenge_filter: crate::ChallengeFilter::Unfiltered,
+        }
+    }
+}
+
+/// The relation geometry of `lp`'s level at its own output witness length,
+/// with a successor of the fixture's ring dimension.
+pub fn projected_l2_relation_geometry(
+    lp: &CommittedGroupParams,
+    opening: &OpeningClaimsLayout,
+) -> crate::RelationAddressGeometry {
+    let field_bits = lp.inner().matrix.sis_modulus_profile().field_bits();
+    let witness_len = lp
+        .output_witness_len_for_field_bits(field_bits, 1, opening)
+        .unwrap();
+    lp.relation_address_geometry(opening, 1, ProjectedL2Fixture::RING, witness_len)
+        .unwrap()
+}
