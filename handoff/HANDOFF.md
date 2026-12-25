@@ -8,6 +8,24 @@ model switch, or a new session). This directory lives only on branch
 session scratchpad (`/tmp/claude-0/s/069108245065/scratchpad/`). If the scratchpad still exists,
 it is the live copy: agents still running write there, not here.
 
+
+## 0. Status update (Opus 5.5 lead, after the model switch)
+
+- #536 and #537 merged. Seam PRs are open as drafts with `run-full-tests` (CI's large runner runs the
+  heavy tests and `golden_proof_digests`, because those test binaries need 9–11 GB to compile here):
+  **#539** S1 geometry seams (`quang/pl2-seams`), **#540** S2 honest magnitudes (`quang/pl2-witness-cells-seam`;
+  no shipped schedule overflows the `i32` fold accumulator: worst 2,080,374,784), **#541** S5 price map
+  (`quang/pl2-euclidean-outer-keys`; L2 arms left out of the seam). Opus 5.5 xhigh reviews run on each;
+  reports go to the scratchpad `reviews/<pr>-round<n>.md`.
+- Running: S6 split into `quang/pl2-operator-norm-seam` + `quang/pl2-operator-norm-certs`; study v2 full
+  runs and report `research/19-study-v2.md`; spec rewrite on `quang/pl2-spec`; S3 `FoldProofShape` on
+  `quang/pl2-fold-proof-shape` (based on #539's branch).
+- Fable agents' handoff notes: scratchpad `handoff-agents/`.
+- Machine rules for every agent: scratchpad `agent-rules.md`. All cargo goes through
+  `/home/user/targets/bin/acargo` (two light builds at once, heavy builds alone, private target dirs).
+- Early study figure (to be reconfirmed): 128-bit dense 2^26 at today's widths, provable caps with the
+  scalar shift 69,862 B, typical caps 63,979 B, catalog 77,707 B.
+
 ## 1. What the owner wants
 
 The owner is the author of Akita (GitHub `quangvdao`). Their requests, in order of arrival:
