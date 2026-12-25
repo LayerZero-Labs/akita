@@ -98,7 +98,7 @@ where
         0,
     )?;
     let prover = crate::opaque::sumcheck::digit_range::DigitRangeProver::from_packed_digits(
-        witness.logical.packed_digits().clone(),
+        witness.logical.coeffs().packed()?.clone(),
         range,
         domain,
         equality,
@@ -186,7 +186,7 @@ where
     drop(span);
     // Stage 2 reads the live prefix; the rest of the domain is zero. The
     // prefix covers whole profile blocks.
-    let digits = witness.logical.packed_digits();
+    let digits = witness.logical.coeffs().packed()?;
     let live_len = digits.len().next_multiple_of(1 << block_bits);
     let digits = if live_len == digits.len() {
         digits.clone()

@@ -228,7 +228,12 @@ fn view_zero_padding_never_exposes_stored_digits() {
         .map(|index| (index % 4) as i8 - 2)
         .collect::<Vec<_>>();
     let packed = PackedSignedDigits::from_i8_digits(digits.clone(), 2).unwrap();
-    let tail = packed.view().slice(60..70).unwrap().zero_padded(16).unwrap();
+    let tail = packed
+        .view()
+        .slice(60..70)
+        .unwrap()
+        .zero_padded(16)
+        .unwrap();
     let expected = digits[60..]
         .iter()
         .copied()

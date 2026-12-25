@@ -1,5 +1,6 @@
 use super::handles_and_relation::ConsumerRelationWitness;
 use crate::opaque::sumcheck::{digit_range, relation_range_image};
+use crate::sources::witness_coeffs::WitnessCoeffs;
 use akita_error::AkitaError;
 use akita_prover::backend::RelationCompiler;
 use digit_range::DigitRangeProver;
@@ -385,7 +386,7 @@ where
         let live_lanes = witness.len() >> coefficient_bits;
         let prover = relation_range_image::RelationRangeImageProver::new(
             batching,
-            witness,
+            WitnessCoeffs::Packed(witness),
             stage1_point,
             range_image_evaluation,
             8,
@@ -602,7 +603,7 @@ where
         }
         let prover = relation_range_image::RelationRangeImageProver::new(
             batching_coefficient,
-            witness.packed,
+            WitnessCoeffs::Packed(witness.packed),
             stage1_point,
             range_image_evaluation,
             basis,

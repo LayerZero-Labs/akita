@@ -11,7 +11,8 @@ use std::mem;
 use std::ops::Range;
 
 use crate::opaque::sumcheck::sum_partials;
-use crate::sources::packed_digits::{PackedSignedDigitView, PackedSignedDigits};
+use crate::sources::packed_digits::PackedSignedDigits;
+use crate::sources::witness_coeffs::CoeffSlab;
 
 /// Weights per parallel task; a smaller support stays on one thread.
 const TASK_WEIGHTS: usize = 1 << 12;
@@ -228,13 +229,15 @@ impl<E: Field + Ring> AdditionalRelationTerms<E> {
     }
 
     #[cfg(any(debug_assertions, test))]
-    pub(crate) fn input_claim(&self, compact_witness: &PackedSignedDigits) -> E {
-        let digits = compact_witness.view();
+    pub(crate) fn input_claim<S: CoeffSlab>(&self, compact_witness: S) -> E {
         cfg_iter!(self.weights)
             .map(|weight| {
-                let witness = digits
+                let witness = compact_witness
                     .get(weight.index)
-                    .map_or_else(E::zero, |value| E::from_i64(i64::from(value)));
+                    .map_or_else(E::zero, |value| {
+                        let value: i32 = value.into();
+                        E::from_i64(i64::from(value))
+                    });
                 witness * weight.linear
                     + self.binary_batching * weight.binary * witness * (witness + E::one())
             })
@@ -308,9 +311,9 @@ impl<E: Field + Ring> AdditionalRelationTerms<E> {
     /// Round message while the witness is still packed signed digits, after
     /// the coefficient challenges `bound` have been drawn.
     #[tracing::instrument(skip_all, name = "additional_relation_compact_round")]
-    pub(super) fn round_message_compact(
+    pub(super) fn round_message_compact<S: CoeffSlab>(
         &self,
-        compact_witness: PackedSignedDigitView<'_>,
+        compact_witness: S,
         bound: &[E],
     ) -> super::RoundMessage<E>
     where
@@ -329,7 +332,10 @@ impl<E: Field + Ring> AdditionalRelationTerms<E> {
                 .fold(E::zero(), |sum, (offset, &weight)| {
                     compact_witness
                         .get(index * stride + offset)
-                        .map_or(sum, |value| sum + weight * E::from_i64(i64::from(value)))
+                        .map_or(sum, |value| {
+                            let value: i32 = value.into();
+                            sum + weight * E::from_i64(i64::from(value))
+                        })
                 })
         })
     }
@@ -339,9 +345,9 @@ impl<E: Field + Ring> AdditionalRelationTerms<E> {
     /// The witness-dependent factors are small integers here. Accumulate their
     /// products without reducing after every multiplication, matching the
     /// compact ordinary-relation kernel used by the surrounding Stage 2 prover.
-    fn round_message_compact_initial(
+    fn round_message_compact_initial<S: CoeffSlab>(
         &self,
-        compact_witness: PackedSignedDigitView<'_>,
+        compact_witness: S,
     ) -> super::RoundMessage<E>
     where
         E: Unreduced,
@@ -350,7 +356,11 @@ impl<E: Field + Ring> AdditionalRelationTerms<E> {
         let task = |range: Range<usize>| {
             let mut coefficients = [E::SmallProduct::zero(); 6];
             for (parent, linear, binary) in parent_pairs(&self.weights[range]) {
-                let witness_at = |index| compact_witness.get(index).map_or(0, i64::from);
+                let witness_at = |index| {
+                    compact_witness
+                        .get(index)
+                        .map_or(0, |value| i64::from(Into::<i32>::into(value)))
+                };
                 let witness = witness_at(2 * parent);
                 let witness_delta = witness_at(2 * parent + 1) - witness;
                 let linear_delta = linear[1] - linear[0];

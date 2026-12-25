@@ -712,11 +712,6 @@ impl<'a> PackedSignedDigitView<'a> {
         })
     }
 
-    #[inline(always)]
-    pub(crate) fn at(self, index: usize) -> i8 {
-        self.get(index).expect("packed digit index is in bounds")
-    }
-
     /// This view followed by zero digits up to `len`. The view must reach its
     /// last stored digit, so the padding holds zeros only.
     pub(crate) fn zero_padded(self, len: usize) -> Result<Self, AkitaError> {

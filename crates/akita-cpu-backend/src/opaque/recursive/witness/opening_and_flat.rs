@@ -5,6 +5,9 @@ use crate::sources::block_digits::evaluate::{evaluate_and_fold_base, evaluate_an
 use crate::sources::block_digits::{DigitShape, PackedDigits};
 use crate::sources::packed_digits::{PackedSignedDigitView, PackedSignedDigits};
 use crate::sources::poly_helpers::element_partitioned_decompose_fold;
+use crate::sources::witness_coeffs::WitnessCoeffs;
+#[cfg(feature = "response-model-diagnostics")]
+use crate::sources::witness_coeffs::{CoeffKernel, CoeffSlab};
 use akita_algebra::CyclotomicRing;
 use akita_challenges::SparseChallenge;
 use akita_error::{checked, AkitaError};
@@ -109,14 +112,15 @@ where
 
 /// D-agnostic owner for the recursive witness vector `w`.
 ///
-/// Extension seam: projected L2 norm check (#538). The stored coefficients are
-/// private to this file. Outside it they are read only through
-/// [`Self::packed_digits`] or, under a ring dimension, through
+/// Extension seam: projected L2 norm check (#538). 16-bit witness cells store
+/// their coefficients here as an I16 [`WitnessCoeffs`]. The stored coefficients
+/// are private to this file. Outside it they are read only through
+/// [`Self::coeffs`] or, under a ring dimension, through
 /// [`SuffixWitnessView::packed_digits`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[allow(unreachable_pub)]
 pub(crate) struct RecursiveWitnessFlat {
-    digits: PackedSignedDigits,
+    coeffs: WitnessCoeffs,
     pub(in crate::opaque) live_coeff_len: usize,
     pub(in crate::opaque) committed_coeff_len: Option<usize>,
     pub(in crate::opaque) commitment_ring_dim: Option<usize>,
@@ -127,7 +131,7 @@ impl RecursiveWitnessFlat {
     pub(crate) fn from_i8_digits(digits: Vec<i8>) -> Self {
         let live_coeff_len = digits.len();
         Self {
-            digits: PackedSignedDigits::from_i8_digits_auto(digits),
+            coeffs: WitnessCoeffs::Packed(PackedSignedDigits::from_i8_digits_auto(digits)),
             live_coeff_len,
             committed_coeff_len: None,
             commitment_ring_dim: None,
@@ -152,7 +156,7 @@ impl RecursiveWitnessFlat {
             ));
         }
         Ok(Self {
-            digits,
+            coeffs: WitnessCoeffs::Packed(digits),
             live_coeff_len: expected,
             committed_coeff_len: None,
             commitment_ring_dim: None,
@@ -170,7 +174,7 @@ impl RecursiveWitnessFlat {
             });
         }
         Ok(Self {
-            digits,
+            coeffs: WitnessCoeffs::Packed(digits),
             live_coeff_len,
             committed_coeff_len: None,
             commitment_ring_dim: None,
@@ -187,7 +191,7 @@ impl RecursiveWitnessFlat {
             ));
         }
         let committed_len =
-            akita_params::witness_commitment_domain_len(self.digits.len(), ring_dim)?;
+            akita_params::witness_commitment_domain_len(self.coeffs.len(), ring_dim)?;
         self.committed_coeff_len = Some(committed_len);
         self.commitment_ring_dim = Some(ring_dim);
         Ok(self)
@@ -195,12 +199,14 @@ impl RecursiveWitnessFlat {
 
     #[cfg(test)]
     pub(crate) fn to_i8_digits(&self) -> Vec<i8> {
-        self.digits.decode()
+        self.coeffs
+            .packed()
+            .expect("test witnesses are packed")
+            .decode()
     }
 
-    /// The stored coefficients, with their bit width and exact extrema.
-    pub(crate) fn packed_digits(&self) -> &PackedSignedDigits {
-        &self.digits
+    pub(crate) fn coeffs(&self) -> &WitnessCoeffs {
+        &self.coeffs
     }
 
     pub(crate) fn live_coeff_len(&self) -> usize {
@@ -211,7 +217,7 @@ impl RecursiveWitnessFlat {
         match self.committed_coeff_len {
             Some(committed_len) => Ok(committed_len),
             None => self
-                .digits
+                .coeffs
                 .len()
                 .max(1)
                 .checked_next_power_of_two()
@@ -228,18 +234,20 @@ impl RecursiveWitnessFlat {
         self.committed_coeff_len.ok_or(AkitaError::InvalidProof)
     }
 
-    #[doc(hidden)]
-    #[allow(unreachable_pub)]
-    pub(crate) fn view<F: Field, const D: usize>(
-        &self,
-    ) -> Result<SuffixWitnessView<'_, F, D>, AkitaError> {
+    /// Ring extents under ring dimension `D`, over the committed extent of an
+    /// aligned witness and over the stored coefficients otherwise.
+    pub(crate) fn ring_geometry<const D: usize>(&self) -> Result<SuffixRingGeometry, AkitaError> {
+        SuffixRingGeometry::new::<D>(self.physical_len::<D>()?, self.live_coeff_len)
+    }
+
+    fn physical_len<const D: usize>(&self) -> Result<usize, AkitaError> {
         let physical_len = match (self.committed_coeff_len, self.commitment_ring_dim) {
             (Some(committed_len), Some(ring_dim)) if ring_dim == D => committed_len,
             (Some(_), Some(_)) => return Err(AkitaError::Internal(
                 "aligned witness view ring dimension differs from its commitment ring dimension"
                     .into(),
             )),
-            (None, None) => self.digits.len(),
+            (None, None) => self.coeffs.len(),
             _ => {
                 return Err(AkitaError::Internal(
                     "witness commitment extent and ring dimension are not both present".into(),
@@ -252,38 +260,49 @@ impl RecursiveWitnessFlat {
                 actual: physical_len,
             });
         }
+        if physical_len < self.coeffs.len() {
+            return Err(AkitaError::InvalidSize {
+                expected: self.coeffs.len(),
+                actual: physical_len,
+            });
+        }
+        Ok(physical_len)
+    }
+
+    #[doc(hidden)]
+    #[allow(unreachable_pub)]
+    pub(crate) fn view<F: Field, const D: usize>(
+        &self,
+    ) -> Result<SuffixWitnessView<'_, F, D>, AkitaError> {
         SuffixWitnessView::from_recursive_witness(
-            self.digits.zero_padded(physical_len)?,
+            self.coeffs
+                .packed()?
+                .zero_padded(self.physical_len::<D>()?)?,
             self.live_coeff_len,
         )
     }
 }
 
-/// D-specific view over a packed recursive witness digit buffer.
+/// Ring extents of a recursive witness under one ring dimension.
 #[derive(Clone, Copy)]
-pub(crate) struct SuffixWitnessView<'a, F: Field, const D: usize> {
-    digits: PackedSignedDigitView<'a>,
+pub(crate) struct SuffixRingGeometry {
     pub(super) live_coeff_len: usize,
     pub(super) live_ring_elems: usize,
     #[cfg(test)]
     pub(super) padded_ring_elems: usize,
     num_vars: usize,
-    pub(super) _marker: PhantomData<F>,
 }
 
-impl<'a, F: Field, const D: usize> SuffixWitnessView<'a, F, D> {
-    fn from_recursive_witness(
-        digits: PackedSignedDigitView<'a>,
-        live_coeff_len: usize,
-    ) -> Result<Self, AkitaError> {
-        if live_coeff_len > digits.len() {
+impl SuffixRingGeometry {
+    fn new<const D: usize>(physical_len: usize, live_coeff_len: usize) -> Result<Self, AkitaError> {
+        if live_coeff_len > physical_len {
             return Err(AkitaError::InvalidSize {
-                expected: digits.len(),
+                expected: physical_len,
                 actual: live_coeff_len,
             });
         }
 
-        let padded_ring_elems = (digits.len() / D)
+        let padded_ring_elems = (physical_len / D)
             .checked_next_power_of_two()
             .ok_or_else(|| {
                 AkitaError::Internal("recursive witness ring extent overflows usize".into())
@@ -293,12 +312,36 @@ impl<'a, F: Field, const D: usize> SuffixWitnessView<'a, F, D> {
             AkitaError::Internal("recursive witness ring elems times D overflow".into())
         })?;
         Ok(Self {
-            digits,
             live_coeff_len,
             live_ring_elems: live_coeff_len.div_ceil(D),
             #[cfg(test)]
             padded_ring_elems,
             num_vars: total.trailing_zeros() as usize,
+        })
+    }
+
+    #[inline]
+    pub(crate) fn num_vars(&self) -> usize {
+        self.num_vars
+    }
+}
+
+/// D-specific view over a packed recursive witness digit buffer.
+#[derive(Clone, Copy)]
+pub(crate) struct SuffixWitnessView<'a, F: Field, const D: usize> {
+    digits: PackedSignedDigitView<'a>,
+    pub(super) geometry: SuffixRingGeometry,
+    pub(super) _marker: PhantomData<F>,
+}
+
+impl<'a, F: Field, const D: usize> SuffixWitnessView<'a, F, D> {
+    fn from_recursive_witness(
+        digits: PackedSignedDigitView<'a>,
+        live_coeff_len: usize,
+    ) -> Result<Self, AkitaError> {
+        Ok(Self {
+            digits,
+            geometry: SuffixRingGeometry::new::<D>(digits.len(), live_coeff_len)?,
             _marker: PhantomData,
         })
     }
@@ -320,7 +363,7 @@ impl<'a, F: Field, const D: usize> SuffixWitnessView<'a, F, D> {
     #[cfg(test)]
     #[inline]
     pub(super) fn ring_elem(&self, index: usize) -> Option<[i8; D]> {
-        (index < self.padded_ring_elems)
+        (index < self.geometry.padded_ring_elems)
             .then(|| self.digits.decode_array(index * D).ok())
             .flatten()
     }
@@ -341,12 +384,15 @@ impl<'a, F: Field, const D: usize> SuffixWitnessView<'a, F, D> {
                 "recursive witness requires positive exact block geometry".into(),
             ));
         }
-        Ok(self.live_ring_elems.div_ceil(num_positions_per_block))
+        Ok(self
+            .geometry
+            .live_ring_elems
+            .div_ceil(num_positions_per_block))
     }
 
     #[inline]
     pub(crate) fn num_vars(&self) -> usize {
-        self.num_vars
+        self.geometry.num_vars()
     }
 }
 
@@ -481,7 +527,7 @@ where
         element_partitioned_decompose_fold::<_, D>(
             &PackedDigits {
                 digits: self.digits,
-                num_rings: self.live_ring_elems,
+                num_rings: self.geometry.live_ring_elems,
             },
             challenges,
             std::slice::from_ref(&(0..challenges.len())),
@@ -523,7 +569,7 @@ where
         element_partitioned_decompose_fold::<_, D>(
             &PackedDigits {
                 digits: self.digits,
-                num_rings: self.live_ring_elems,
+                num_rings: self.geometry.live_ring_elems,
             },
             challenges,
             chunk_ranges,
@@ -597,9 +643,22 @@ where
 
     #[cfg(feature = "response-model-diagnostics")]
     fn exact_integer_coeff_l2_sq(&self) -> Option<u128> {
-        (0..self.live_coeff_len).try_fold(0u128, |sum, index| {
-            let digit = self.digits.view().get(index)?;
-            let magnitude = u128::from(digit.unsigned_abs());
+        self.coeffs.dispatch(PrefixL2Sq(self.live_coeff_len))
+    }
+}
+
+/// Exact squared L2 norm of the first `.0` coefficients.
+#[cfg(feature = "response-model-diagnostics")]
+struct PrefixL2Sq(usize);
+
+#[cfg(feature = "response-model-diagnostics")]
+impl CoeffKernel for PrefixL2Sq {
+    type Output = Option<u128>;
+
+    fn run<S: CoeffSlab>(self, slab: S) -> Option<u128> {
+        (0..self.0).try_fold(0u128, |sum, index| {
+            let coeff: i32 = slab.get(index)?.into();
+            let magnitude = u128::from(coeff.unsigned_abs());
             magnitude
                 .checked_mul(magnitude)
                 .and_then(|square| sum.checked_add(square))

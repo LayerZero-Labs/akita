@@ -158,10 +158,10 @@ impl<F: Field> CommitmentSource<F> for crate::opaque::RecursiveWitnessFlat {
     where
         F: CanonicalEncoding,
     {
-        let bounds = self.packed_digits().bounds();
+        let extrema = self.coeffs().extrema();
         Ok((
-            u128::from(bounds.negative_abs_max()),
-            u128::from(bounds.positive_max()),
+            u128::from(extrema.negative_abs_max()),
+            u128::from(extrema.positive_max()),
         ))
     }
 
@@ -171,7 +171,7 @@ impl<F: Field> CommitmentSource<F> for crate::opaque::RecursiveWitnessFlat {
     ) -> Result<AvailablePolynomialTypes, AkitaError> {
         validate_plan_extents(&<Self as CommitmentSource<F>>::descriptor(self)?, plan)?;
         AvailablePolynomialTypes::new(vec![PolynomialType::ShortNorm(ShortNormType::new(
-            self.packed_digits().bit_width(),
+            self.coeffs().packed()?.bit_width(),
         )?)])
     }
 
@@ -189,7 +189,7 @@ impl<F: Field> CommitmentSource<F> for crate::opaque::RecursiveWitnessFlat {
         let physical_coefficient_len =
             <Self as CommitmentSource<F>>::descriptor(self)?.total_coefficient_len();
         let representation = ShortNormRepresentation::from_validated_packed(
-            self.packed_digits(),
+            self.coeffs().packed()?,
             self.live_coeff_len(),
             physical_coefficient_len,
         )?;

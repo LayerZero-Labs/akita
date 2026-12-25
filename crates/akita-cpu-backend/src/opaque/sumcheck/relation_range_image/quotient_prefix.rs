@@ -759,7 +759,7 @@ impl<E: Field + Ring + Unreduced> CompactQuotientPrefix<E> {
                 let half = (self.b / 2) as i16;
                 let lut = CompactPairFoldLut::from_contiguous_range(-half, half - 1, r0);
                 (
-                    RelationRoundState::<E>::materialize_compact_witness(witness, &lut),
+                    fold_compact_pairs(witness, &lut),
                     PrefixNormRound::Polynomial(self.norm_cache.round1_norm_poly(r0)),
                 )
             }

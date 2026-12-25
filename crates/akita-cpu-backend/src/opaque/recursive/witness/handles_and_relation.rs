@@ -335,7 +335,7 @@ where
             ));
         }
         let (packed, column_bits, coefficient_bits) = crate::opaque::build_w_evals_compact(
-            witness.logical.packed_digits().clone(),
+            witness.logical.coeffs().packed()?.clone(),
             plan.coefficient_count(),
             plan.extension_degree(),
             plan.opening_source_len(),
