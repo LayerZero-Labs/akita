@@ -57,7 +57,7 @@ Standing rules from the owner and the session:
 | Item | State |
 |---|---|
 | #536 sync `main` → `dev` | **Merged** as a merge commit (`49d368525`), at the owner's request, after two clean review rounds. |
-| #537 carry #503's projection evaluators on `dev` | Open, head `885d86577`. Round 1 found one blocker (fixed, see below). Round 2 (`reviews/537-round2.md`) found no blocker and no major; its description findings are applied. Ready to squash-merge once CI finishes and the owner says so. Do not merge without the owner's word. |
+| #537 carry #503's projection evaluators on `dev` | **Squash-merged** into `dev` as `3779680b0` with the owner's go-ahead, after two clean review rounds and green CI. New branches start from `origin/dev`. |
 | #538 tracking issue | Open. Lists the carried seam, the seams and the extension PRs. Every seam's `Extension seam:` comment should name it. |
 | #503 (owner's draft, into `main`) | Unchanged at `de7609f47`. Four minor findings from the #537 review apply to its code (I1–I4 in `reviews/537-round1.md`); worth raising with the owner, not posted. |
 | a16z/jolt#2658 (owner's, open) | The fix `dev` lacks. See the AVX-512 item below. |
