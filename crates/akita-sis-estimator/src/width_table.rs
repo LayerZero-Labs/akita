@@ -301,6 +301,10 @@ impl Default for InfinityWidthTableConfig {
 /// Comparison profiles may generate CSV output, but production Rust output
 /// must use the profile that certifies every discovered boundary.
 pub fn is_production_infinity_width_table_config(config: &InfinityWidthTableConfig) -> bool {
+    has_production_search_settings(config) && config.explicit_origins.is_none()
+}
+
+fn has_production_search_settings(config: &InfinityWidthTableConfig) -> bool {
     same_set(&config.profiles, FAMILIES.as_slice())
         && same_set(&config.ring_dims, RING_DIMS.as_slice())
         && same_set(&config.coeff_linf_bounds, &COEFF_LINF_BOUNDS)
@@ -308,7 +312,31 @@ pub fn is_production_infinity_width_table_config(config: &InfinityWidthTableConf
         && config.policy == SisSecurityPolicy::Quantum169BitADPS16
         && config.search_cap.is_none()
         && config.profile == InfinityWidthProfile::LocalMinimum
-        && config.explicit_origins.is_none()
+}
+
+/// Origins of the ring-32 outer and opening rows, which `akita-params`
+/// publishes as a table separate from the production one.
+#[cfg(feature = "projected-l2")]
+pub fn ring32_outer_opening_origins() -> Vec<InfinityWidthOrigin> {
+    akita_params::sis::ring32_outer_opening_sis_role_cells()
+        .into_iter()
+        .map(|cell| InfinityWidthOrigin {
+            modulus_profile: cell.modulus_profile.into(),
+            d: cell.ring_dimension,
+            coeff_linf_bound: u64::try_from(cell.coeff_linf_bound)
+                .expect("ring-32 SIS bound exceeds u64"),
+        })
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
+
+/// Whether a config may publish the ring-32 outer and opening table: the
+/// production search settings restricted to exactly its origins.
+#[cfg(feature = "projected-l2")]
+pub fn is_ring32_outer_opening_table_config(config: &InfinityWidthTableConfig) -> bool {
+    has_production_search_settings(config)
+        && config.explicit_origins.as_deref() == Some(ring32_outer_opening_origins().as_slice())
 }
 
 /// Compact attack certificate for one accepted or rejected boundary.

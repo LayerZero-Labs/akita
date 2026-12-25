@@ -282,12 +282,40 @@ pub fn sis_role_cell(
     })
 }
 
+/// Outer and opening ring dimension whose cells the `projected-l2` ring-32
+/// rows price instead of the production table.
+///
+/// Only that feature admits it on the outer and opening dispatch arms, so
+/// without it no cell of this dimension exists.
+pub(crate) const RING32_OUTER_OPENING_DIMENSION: u32 = 32;
+
+const fn is_ring32_outer_opening_cell(role: SisMatrixRole, ring_dimension: u32) -> bool {
+    !matches!(role, SisMatrixRole::Inner) && ring_dimension == RING32_OUTER_OPENING_DIMENSION
+}
+
 /// Enumerate every exact production matrix-role coverage cell.
 ///
-/// These are the cells the generated table is built from. A profile whose
-/// [`SisModulusProfileId::row_owner`] is another profile adds no cell here;
-/// [`sis_role_cell`] accepts it at exactly the cells of its row owner.
+/// These are the cells the generated production table is built from. A
+/// profile whose [`SisModulusProfileId::row_owner`] is another profile adds no
+/// cell here; [`sis_role_cell`] accepts it at exactly the cells of its row
+/// owner. Ring-32 outer and opening cells belong to
+/// [`ring32_outer_opening_sis_role_cells`] instead.
 pub fn sis_role_cells() -> Vec<SisRoleCell> {
+    let mut cells = all_sis_role_cells();
+    cells.retain(|cell| !is_ring32_outer_opening_cell(cell.role, cell.ring_dimension));
+    cells
+}
+
+/// Enumerate the outer and opening cells of the ring-32 rows, which a
+/// separate generated table prices (`SisTableDigest::RING32_OUTER_OPENING`).
+#[cfg(feature = "projected-l2")]
+pub fn ring32_outer_opening_sis_role_cells() -> Vec<SisRoleCell> {
+    let mut cells = all_sis_role_cells();
+    cells.retain(|cell| is_ring32_outer_opening_cell(cell.role, cell.ring_dimension));
+    cells
+}
+
+fn all_sis_role_cells() -> Vec<SisRoleCell> {
     let profiles = [
         SisModulusProfileId::Q32Offset99,
         SisModulusProfileId::Q64Offset59,

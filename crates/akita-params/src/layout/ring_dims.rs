@@ -17,7 +17,21 @@ pub const SUPPORTED_CHALLENGE_RING_DIMS: &[usize] =
 ///
 /// Compression maps and NTT kernels have separate, field-profile-specific
 /// dispatch domains. Their smaller dimensions must not enter role admission.
+/// The `projected-l2` feature adds 32, which only the Fp128 and Fp64 outer and
+/// opening dispatch arms admit; A stays at [`MIN_A_ROLE_FOLD_CHALLENGE_RING_D`]
+/// and above through [`SUPPORTED_CHALLENGE_RING_DIMS`].
+#[cfg(not(feature = "projected-l2"))]
 pub const SUPPORTED_COMMITMENT_RING_DIMS: [usize; 6] = [64, 128, 256, 512, 1024, 2048];
+
+/// Ring dimensions admitted for A/B/D commitment matrices.
+///
+/// Compression maps and NTT kernels have separate, field-profile-specific
+/// dispatch domains. Their smaller dimensions must not enter role admission.
+/// The `projected-l2` feature adds 32, which only the Fp128 and Fp64 outer and
+/// opening dispatch arms admit; A stays at [`MIN_A_ROLE_FOLD_CHALLENGE_RING_D`]
+/// and above through [`SUPPORTED_CHALLENGE_RING_DIMS`].
+#[cfg(feature = "projected-l2")]
+pub const SUPPORTED_COMMITMENT_RING_DIMS: [usize; 7] = [32, 64, 128, 256, 512, 1024, 2048];
 
 /// Minimum `d_a` for sparse fold ring challenges (no sampler below this).
 pub const MIN_A_ROLE_FOLD_CHALLENGE_RING_D: usize = 64;
@@ -288,7 +302,7 @@ pub fn validate_role_dims(dims: CommitmentRingDims) -> Result<(), AkitaError> {
     ] {
         if !SUPPORTED_COMMITMENT_RING_DIMS.contains(&d) {
             return Err(AkitaError::InvalidSetup(format!(
-                "unsupported {role:?} commitment-matrix ring dimension {d}; A/B/D dimensions must be at least 64"
+                "unsupported {role:?} commitment-matrix ring dimension {d}; admitted A/B/D dimensions are {SUPPORTED_COMMITMENT_RING_DIMS:?}"
             )));
         }
     }

@@ -374,23 +374,45 @@ macro_rules! dispatch_for_field {
     };
 }
 
+/// Entry point of the policy block. The `projected-l2` feature of this crate
+/// adds ring dimension 32 to the Fp128 and Fp64 outer and opening arms; the
+/// choice is made here because exported macros expand in the calling crate,
+/// where this crate's features are not visible.
+#[cfg(not(feature = "projected-l2"))]
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __protocol_dispatch_policy {
     ($($operation:tt)*) => {
+        $crate::__protocol_dispatch_policy_table! { [$($operation)*] outer_opening_ring32: [] }
+    };
+}
+
+#[cfg(feature = "projected-l2")]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __protocol_dispatch_policy {
+    ($($operation:tt)*) => {
+        $crate::__protocol_dispatch_policy_table! { [$($operation)*] outer_opening_ring32: [32] }
+    };
+}
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __protocol_dispatch_policy_table {
+    ([$($operation:tt)*] outer_opening_ring32: [$($ring32:literal)?]) => {
         $crate::__apply_protocol_dispatch_policy! {
             [$($operation)*]
             Fp128: {
                 inner: [64, 128, 256, 512, 1024]
-                outer: [64, 128, 256]
-                opening: [64, 128, 256]
+                outer: [$($ring32,)? 64, 128, 256]
+                opening: [$($ring32,)? 64, 128, 256]
                 ntt: [16, 32, 64, 128, 256, 512, 1024]
                 compression: [16, 32]
             }
             Fp64: {
                 inner: [64, 128, 256, 512, 1024, 2048]
-                outer: [64, 128, 256]
-                opening: [64, 128, 256]
+                outer: [$($ring32,)? 64, 128, 256]
+                opening: [$($ring32,)? 64, 128, 256]
                 ntt: [32, 64, 128, 256, 512, 1024, 2048]
                 compression: [32, 64]
             }

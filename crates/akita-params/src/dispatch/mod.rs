@@ -154,7 +154,7 @@ pub fn ntt_ring_degree_supported_for_field<F: Field + CanonicalEncoding>(d: usiz
 
 /// Field-tier validation for per-role dimensions after global [`crate::validate_role_dims`].
 ///
-/// Rejects A/B/D dimensions below 64 and any role dimension outside
+/// Rejects an A dimension below 64 and any role dimension outside
 /// the live protocol dispatch arm tables for this PCS field tier.
 ///
 /// # Errors
@@ -164,16 +164,18 @@ pub fn validate_role_dims_for_field<F: Field + CanonicalEncoding>(
     dims: CommitmentRingDims,
 ) -> Result<(), AkitaError> {
     let tier = protocol_dispatch_tier::<F>();
+    if dims.inner < crate::MIN_A_ROLE_FOLD_CHALLENGE_RING_D {
+        return Err(AkitaError::InvalidSetup(format!(
+            "Inner commitment-matrix ring dimension {} is below the protocol minimum {}",
+            dims.inner,
+            crate::MIN_A_ROLE_FOLD_CHALLENGE_RING_D
+        )));
+    }
     for (role, d) in [
         (RingRole::Inner, dims.inner),
         (RingRole::Outer, dims.outer),
         (RingRole::Opening, dims.opening),
     ] {
-        if d < crate::MIN_A_ROLE_FOLD_CHALLENGE_RING_D {
-            return Err(AkitaError::InvalidSetup(format!(
-                "{role:?} commitment-matrix ring dimension {d} is below the protocol minimum 64"
-            )));
-        }
         if !role_dim_supported_for_tier(tier, role, d) {
             return Err(AkitaError::InvalidSetup(format!(
                 "{role:?} ring dimension {d} is outside the protocol dispatch table for this PCS field tier"
@@ -294,23 +296,55 @@ mod tests {
     }
 
     #[test]
-    fn outer_dispatch_floor_is_d64_on_every_profile() {
-        for d in [16usize, 32] {
-            assert!(dispatch_for_field!(
-                ProtocolDispatchSlot::Role(RingRole::Outer),
-                Prime128Offset6A23801F,
-                d,
-                |D| Ok(D)
-            )
-            .is_err());
+    fn outer_and_opening_dispatch_admit_d32_only_with_projected_l2() {
+        let ring32 = cfg!(feature = "projected-l2");
+        for d in [16usize, 32, 64] {
+            let expected = d == 64 || (d == 32 && ring32);
+            assert_eq!(
+                dispatch_for_field!(
+                    ProtocolDispatchSlot::Role(RingRole::Outer),
+                    Prime128Offset6A23801F,
+                    d,
+                    |D| Ok(D)
+                )
+                .is_ok(),
+                expected,
+                "fp128 outer d={d}"
+            );
+            assert_eq!(
+                dispatch_for_field!(
+                    ProtocolDispatchSlot::Role(RingRole::Opening),
+                    Prime64Offset59,
+                    d,
+                    |D| Ok(D)
+                )
+                .is_ok(),
+                expected,
+                "fp64 opening d={d}"
+            );
         }
-        assert!(dispatch_for_field!(
-            ProtocolDispatchSlot::Role(RingRole::Outer),
-            Prime128Offset6A23801F,
-            64usize,
-            |D| Ok(D)
-        )
-        .is_ok());
+        for tier in [
+            ProtocolRingDispatchTierId::Fp128,
+            ProtocolRingDispatchTierId::Fp64,
+        ] {
+            assert_eq!(outer_opening_min_ring_d(tier), if ring32 { 32 } else { 64 });
+        }
+        let narrow = CommitmentRingDims {
+            inner: 64,
+            outer: 32,
+            opening: 32,
+        };
+        assert_eq!(
+            validate_role_dims_for_field::<Prime128Offset6A23801F>(narrow).is_ok(),
+            ring32
+        );
+        assert!(
+            validate_role_dims_for_field::<Prime128Offset6A23801F>(CommitmentRingDims {
+                inner: 32,
+                ..narrow
+            })
+            .is_err()
+        );
     }
 
     #[test]
@@ -396,12 +430,11 @@ mod tests {
     #[test]
     fn commitment_compression_and_ntt_dimension_domains_are_separate() {
         assert!(!crate::SUPPORTED_COMMITMENT_RING_DIMS.contains(&16));
-        assert!(!crate::SUPPORTED_COMMITMENT_RING_DIMS.contains(&32));
-        assert!(!crate::layout::SUPPORTED_CHALLENGE_RING_DIMS.contains(&32));
         assert_eq!(
-            outer_opening_min_ring_d(ProtocolRingDispatchTierId::Fp128),
-            64
+            crate::SUPPORTED_COMMITMENT_RING_DIMS.contains(&32),
+            cfg!(feature = "projected-l2")
         );
+        assert!(!crate::layout::SUPPORTED_CHALLENGE_RING_DIMS.contains(&32));
         assert_eq!(ntt_min_ring_d(ProtocolRingDispatchTierId::Fp128), 16);
         for (field_tier, dimensions) in [
             (ProtocolRingDispatchTierId::Fp128, [32, 16]),

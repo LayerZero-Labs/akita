@@ -301,6 +301,7 @@ impl GroupOpenPhaseParams {
         let declared_b_bound = layout.outer.matrix.security_key().priced_bound();
         let frozen_b_bound = rounded_up_collision_bound(
             policy.sis_security_policy,
+            policy.sis_table_digest,
             policy.sis_modulus_profile,
             SisMatrixRole::Outer,
             layout.outer.matrix.ring_dimension(),
@@ -346,6 +347,7 @@ impl GroupOpenPhaseParams {
         }
         let required_b_bound = rounded_up_collision_bound(
             policy.sis_security_policy,
+            policy.sis_table_digest,
             policy.sis_modulus_profile,
             SisMatrixRole::Outer,
             layout.outer.matrix.ring_dimension(),

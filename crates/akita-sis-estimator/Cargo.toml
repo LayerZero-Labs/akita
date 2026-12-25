@@ -30,6 +30,8 @@ transcript-keccak = ["akita-params/transcript-keccak"]
 # `akita-params` links one, so the tables build on the workspace default
 # backend. No crate forwards this feature.
 binary = ["transcript-keccak", "akita-params/binary"]
+# Offline ring-32 outer and opening table of the projected L2 norm check (#538).
+projected-l2 = ["akita-params/projected-l2"]
 
 [[bench]]
 name = "fixed_infinity"

@@ -5,6 +5,13 @@ use super::super::coverage::{
 use super::super::generated_sis_table::{
     sis_max_widths as generated_sis_max_widths, SIS_TABLE_DIGEST,
 };
+#[cfg(feature = "projected-l2")]
+use super::super::{
+    coverage::RING32_OUTER_OPENING_DIMENSION,
+    generated_sis_table_ring32::{
+        sis_max_widths as ring32_sis_max_widths, RING32_OUTER_OPENING_TABLE_DIGEST,
+    },
+};
 
 /// Digest of the generated scalar table and its coverage certificate.
 ///
@@ -27,6 +34,35 @@ impl SisTableDigest {
 
     /// Digest committed by the current generated artifact.
     pub const CURRENT: Self = Self(SIS_TABLE_DIGEST);
+
+    /// Digest of the ring-32 outer and opening rows, which commits to
+    /// [`Self::CURRENT`]. A key carrying it is priced from both tables.
+    #[cfg(feature = "projected-l2")]
+    pub const RING32_OUTER_OPENING: Self = Self(RING32_OUTER_OPENING_TABLE_DIGEST);
+
+    /// Table that prices every key of a schedule whose outer and opening
+    /// matrices may use `dimensions`: the ring-32 table when one of them is 32.
+    #[cfg(feature = "projected-l2")]
+    #[must_use]
+    pub fn for_outer_opening_dimensions(dimensions: impl IntoIterator<Item = usize>) -> Self {
+        if dimensions
+            .into_iter()
+            .any(|dimension| dimension == RING32_OUTER_OPENING_DIMENSION as usize)
+        {
+            Self::RING32_OUTER_OPENING
+        } else {
+            Self::CURRENT
+        }
+    }
+
+    /// Table that prices every key of a schedule whose outer and opening
+    /// matrices may use `dimensions`. Without `projected-l2` no outer or
+    /// opening dimension needs a table beyond the production one.
+    #[cfg(not(feature = "projected-l2"))]
+    #[must_use]
+    pub fn for_outer_opening_dimensions(_dimensions: impl IntoIterator<Item = usize>) -> Self {
+        Self::CURRENT
+    }
 }
 
 /// Matrix role whose coefficient and ring geometry is being priced.
@@ -360,10 +396,16 @@ fn sis_max_widths(
     if policy != DEFAULT_SIS_SECURITY_POLICY {
         return None;
     }
-    if table_digest != SisTableDigest::CURRENT {
-        return None;
+    let modulus_profile = modulus_profile.row_owner();
+    if table_digest == SisTableDigest::CURRENT {
+        return generated_sis_max_widths(policy, modulus_profile, d, coeff_linf_bound);
     }
-    generated_sis_max_widths(policy, modulus_profile.row_owner(), d, coeff_linf_bound)
+    #[cfg(feature = "projected-l2")]
+    if table_digest == SisTableDigest::RING32_OUTER_OPENING {
+        return generated_sis_max_widths(policy, modulus_profile, d, coeff_linf_bound)
+            .or_else(|| ring32_sis_max_widths(policy, modulus_profile, d, coeff_linf_bound));
+    }
+    None
 }
 
 /// Minimum generated SIS-secure module rank that supports `width` ring columns

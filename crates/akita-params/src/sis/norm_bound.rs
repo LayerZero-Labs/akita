@@ -81,13 +81,14 @@ pub fn collision_bound(bound: SegmentBound) -> Option<ScheduleSisBound> {
 /// of a `role` matrix: the smallest price a key of that matrix may carry.
 ///
 /// Returns `None` when no audited key can carry that price: the collision
-/// overflows `u128`, or no `role` table cell in its norm covers it at
-/// `(sis_modulus_profile, ring_dimension)`. The result does not say which,
+/// overflows `u128`, or no `role` cell of the `table_digest` table in its
+/// norm covers it at `(sis_modulus_profile, ring_dimension)`. The result does not say which,
 /// because every caller handles both alike: the planner drops the candidate,
 /// and the audit and the admission checks refuse the row.
 #[must_use]
 pub fn rounded_up_collision_bound(
     policy: SisSecurityPolicyId,
+    table_digest: SisTableDigest,
     sis_modulus_profile: SisModulusProfileId,
     role: SisMatrixRole,
     ring_dimension: usize,
@@ -96,7 +97,7 @@ pub fn rounded_up_collision_bound(
     match collision_bound(bound)? {
         ScheduleSisBound::Linf(linf) => ceil_supported_linf_bound(
             policy,
-            SisTableDigest::CURRENT,
+            table_digest,
             sis_modulus_profile,
             role,
             ring_dimension as u32,

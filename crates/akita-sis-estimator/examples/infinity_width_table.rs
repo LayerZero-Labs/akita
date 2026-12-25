@@ -30,6 +30,15 @@ struct Args {
     plan_only: bool,
     assemble_only: bool,
     shard: Option<Shard>,
+    table: TableTarget,
+}
+
+/// Which checked-in table a `rust-split` run publishes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TableTarget {
+    Production,
+    /// The ring-32 outer and opening rows of the `projected-l2` feature.
+    Ring32OuterOpening,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,7 +55,7 @@ enum OutputFormat {
 
 fn main() {
     let args = Args::parse_or_exit();
-    validate_output_request(args.format, args.skip_validation, &args.config)
+    validate_output_request(args.format, args.skip_validation, &args.config, args.table)
         .unwrap_or_else(|error| fatal(error));
     let t0 = Instant::now();
     let rows = if args.plan_only {
@@ -76,8 +85,15 @@ fn main() {
     match args.format {
         OutputFormat::Csv => write_csv_rows(&rows, args.output.as_ref())
             .unwrap_or_else(|error| fatal(&format!("failed to write CSV: {error}"))),
-        OutputFormat::RustSplit => write_rust_split(&rows, &args.config, args.output.as_deref())
-            .unwrap_or_else(|error| fatal(&format!("failed to write Rust table: {error}"))),
+        OutputFormat::RustSplit => match args.table {
+            TableTarget::Production => {
+                write_rust_split(&rows, &args.config, args.output.as_deref())
+            }
+            TableTarget::Ring32OuterOpening => {
+                write_ring32_rust_split(&rows, &args.config, args.output.as_deref())
+            }
+        }
+        .unwrap_or_else(|error| fatal(&format!("failed to write Rust table: {error}"))),
     }
     eprintln!(
         "wrote {} infinity width row(s) in {:.3}s",
@@ -90,6 +106,7 @@ fn validate_output_request(
     format: OutputFormat,
     skip_validation: bool,
     config: &InfinityWidthTableConfig,
+    table: TableTarget,
 ) -> Result<(), &'static str> {
     if format != OutputFormat::RustSplit {
         return Ok(());
@@ -97,12 +114,26 @@ fn validate_output_request(
     if skip_validation {
         return Err("rust-split output requires table validation");
     }
-    if !is_production_infinity_width_table_config(config) {
+    let complete = match table {
+        TableTarget::Production => is_production_infinity_width_table_config(config),
+        TableTarget::Ring32OuterOpening => is_ring32_table_config(config),
+    };
+    if !complete {
         return Err(
             "rust-split output requires the complete certified production table config; use CSV for comparison profiles or partial jobs",
         );
     }
     Ok(())
+}
+
+#[cfg(feature = "projected-l2")]
+fn is_ring32_table_config(config: &InfinityWidthTableConfig) -> bool {
+    akita_sis_estimator::width_table::is_ring32_outer_opening_table_config(config)
+}
+
+#[cfg(not(feature = "projected-l2"))]
+fn is_ring32_table_config(_config: &InfinityWidthTableConfig) -> bool {
+    false
 }
 
 impl Args {
@@ -115,6 +146,7 @@ impl Args {
         let mut plan_only = false;
         let mut assemble_only = false;
         let mut shard = None;
+        let mut table = TableTarget::Production;
         let mut args = env::args().skip(1);
         while let Some(arg) = args.next() {
             match arg.as_str() {
@@ -142,6 +174,7 @@ impl Args {
                         }
                         "--profile" => config.profile = parse_profile(&value),
                         "--shard" => shard = Some(parse_shard(&value)),
+                        "--table" => table = parse_table(&value),
                         _ => fatal(&format!("unknown argument {arg}")),
                     }
                 }
@@ -156,6 +189,9 @@ impl Args {
         if assemble_only && shard.is_some() {
             fatal("--assemble-only and --shard are mutually exclusive");
         }
+        if table == TableTarget::Ring32OuterOpening {
+            config.explicit_origins = Some(ring32_origins());
+        }
         Self {
             config,
             output,
@@ -165,8 +201,19 @@ impl Args {
             plan_only,
             assemble_only,
             shard,
+            table,
         }
     }
+}
+
+#[cfg(feature = "projected-l2")]
+fn ring32_origins() -> Vec<akita_sis_estimator::width_table::InfinityWidthOrigin> {
+    akita_sis_estimator::width_table::ring32_outer_opening_origins()
+}
+
+#[cfg(not(feature = "projected-l2"))]
+fn ring32_origins() -> Vec<akita_sis_estimator::width_table::InfinityWidthOrigin> {
+    fatal("--table ring32-outer-opening requires building with --features projected-l2")
 }
 
 fn write_plan(args: &Args) -> Result<(), String> {
@@ -428,9 +475,20 @@ fn write_rust_split(
     generated_files.push(("policy_audit.csv".to_string(), policy_audit_source(rows)));
     generated_files.push((
         "policy_review.txt".to_string(),
-        policy_review_source(rows, config),
+        policy_review_source(rows, config, &akita_params::sis::sis_role_cells(), None),
     ));
-    let base_digest = table_digest(&generated_files)?;
+    let base_digest = table_digest(
+        PRODUCTION_DIGEST_DOMAIN,
+        &[],
+        &[
+            "q32.rs",
+            "q64.rs",
+            "q128.rs",
+            "policy_audit.csv",
+            "policy_review.txt",
+        ],
+        &generated_files,
+    )?;
     fs::write(
         out_dir.join("mod.rs"),
         rust_mod_source(config.policy, config.profile, base_digest),
@@ -439,6 +497,93 @@ fn write_rust_split(
         fs::write(out_dir.join(filename), contents)?;
     }
     Ok(())
+}
+
+/// Write the ring-32 outer and opening rows as their own module. Its digest
+/// commits to the production digest it extends, so a key carrying it names
+/// both tables.
+#[cfg(feature = "projected-l2")]
+fn write_ring32_rust_split(
+    rows: &[InfinityWidthRow],
+    config: &InfinityWidthTableConfig,
+    output: Option<&Path>,
+) -> io::Result<()> {
+    let default_out_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../akita-params/src/sis/generated_sis_table_ring32");
+    let out_dir = output.unwrap_or(default_out_dir.as_path());
+    fs::create_dir_all(out_dir)?;
+    let runtime_rows = runtime_width_rows(rows, config.max_rank).map_err(io::Error::other)?;
+    let profiles = [
+        AkitaModulusProfileId::Q64Offset59,
+        AkitaModulusProfileId::Q128Offset6A23801F,
+    ];
+    if runtime_rows
+        .iter()
+        .any(|row| !profiles.contains(&row.modulus_profile))
+    {
+        return Err(io::Error::other(
+            "ring-32 outer and opening rows exist only for q64 and q128",
+        ));
+    }
+    let mut generated_files = Vec::new();
+    for modulus_profile in profiles {
+        generated_files.push((
+            format!("{}.rs", modulus_profile.label()),
+            rust_modulus_profile_source(
+                modulus_profile,
+                config.policy,
+                config.profile,
+                runtime_rows
+                    .iter()
+                    .filter(|row| row.modulus_profile == modulus_profile),
+            ),
+        ));
+    }
+    let extended = akita_params::SisTableDigest::CURRENT.0;
+    generated_files.push(("policy_audit.csv".to_string(), policy_audit_source(rows)));
+    generated_files.push((
+        "policy_review.txt".to_string(),
+        policy_review_source(
+            rows,
+            config,
+            &akita_params::sis::ring32_outer_opening_sis_role_cells(),
+            Some(extended),
+        ),
+    ));
+    let digest = table_digest(
+        RING32_DIGEST_DOMAIN,
+        &extended,
+        &["q64.rs", "q128.rs", "policy_audit.csv", "policy_review.txt"],
+        &generated_files,
+    )?;
+    fs::write(
+        out_dir.join("mod.rs"),
+        format!(
+            "{}mod q128;\nmod q64;\n\nuse super::{{SisModulusProfileId, SisSecurityPolicyId}};\n\n/// SHA3-256 identity of the production table digest it extends and of these\n/// generated files.\npub(super) const RING32_OUTER_OPENING_TABLE_DIGEST: [u8; 32] = {};\n\n/// Generated ring-32 outer and opening SIS max-width rows.\n#[rustfmt::skip]\npub(crate) fn sis_max_widths(\n    policy: SisSecurityPolicyId,\n    modulus_profile: SisModulusProfileId,\n    d: u32,\n    coeff_linf_bound: u128,\n) -> Option<&'static [u64]> {{\n    if policy != SisSecurityPolicyId::{} {{\n        return None;\n    }}\n    match modulus_profile {{\n        SisModulusProfileId::Q64Offset59 => q64::sis_max_widths(d, coeff_linf_bound),\n        SisModulusProfileId::Q128Offset6A23801F => q128::sis_max_widths(d, coeff_linf_bound),\n        // Fp32 has no ring-32 arm; Q128Offset275 resolves through `row_owner` first.\n        SisModulusProfileId::Q32Offset99 | SisModulusProfileId::Q128Offset275 => None,\n    }}\n}}\n",
+            table_header(config.policy, config.profile),
+            rust_byte_array(digest),
+            config.policy.label(),
+        ),
+    )?;
+    for (filename, contents) in generated_files {
+        fs::write(out_dir.join(filename), contents)?;
+    }
+    Ok(())
+}
+
+#[cfg(not(feature = "projected-l2"))]
+fn write_ring32_rust_split(
+    _rows: &[InfinityWidthRow],
+    _config: &InfinityWidthTableConfig,
+    _output: Option<&Path>,
+) -> io::Result<()> {
+    Err(io::Error::other(
+        "the ring-32 outer and opening table requires --features projected-l2",
+    ))
+}
+
+fn hex(bytes: [u8; 32]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 fn rust_mod_source(
@@ -503,7 +648,12 @@ fn policy_audit_source(rows: &[InfinityWidthRow]) -> String {
     source
 }
 
-fn policy_review_source(rows: &[InfinityWidthRow], config: &InfinityWidthTableConfig) -> String {
+fn policy_review_source(
+    rows: &[InfinityWidthRow],
+    config: &InfinityWidthTableConfig,
+    coverage: &[akita_params::sis::SisRoleCell],
+    extends_table_digest: Option<[u8; 32]>,
+) -> String {
     let cap_hits = rows.iter().filter(|row| row.hit_cap).count();
     let mut source = format!(
         "Akita SIS generated-table policy review\n\
@@ -539,8 +689,11 @@ structured_attack_review=The scalarized estimate does not model ring/module stru
         rows.len() - cap_hits,
         cap_hits,
     );
+    if let Some(digest) = extends_table_digest {
+        source.push_str(&format!("extends_table_digest={}\n", hex(digest)));
+    }
     source.push_str("role_coverage_columns=role,modulus_profile,d,coeff_linf_bound,max_module_rank,required_max_width\n");
-    for cell in akita_params::sis::sis_role_cells() {
+    for cell in coverage {
         source.push_str(&format!(
             "role_coverage={},{},{},{},{},{}\n",
             cell.role.name(),
@@ -554,17 +707,21 @@ structured_attack_review=The scalarized estimate does not model ring/module stru
     source
 }
 
-fn table_digest(files: &[(String, String)]) -> io::Result<[u8; 32]> {
-    const DOMAIN: &[u8] = b"akita-sis-table-digest-adps16-quantum-169bit\0";
+const PRODUCTION_DIGEST_DOMAIN: &[u8] = b"akita-sis-table-digest-adps16-quantum-169bit\0";
+#[cfg(feature = "projected-l2")]
+const RING32_DIGEST_DOMAIN: &[u8] =
+    b"akita-sis-table-digest-adps16-quantum-169bit-ring32-outer-opening\0";
+
+fn table_digest(
+    domain: &[u8],
+    extended_digest: &[u8],
+    required_names: &[&str],
+    files: &[(String, String)],
+) -> io::Result<[u8; 32]> {
     let mut hasher = Sha3_256::new();
-    hasher.update(DOMAIN);
-    for required_name in [
-        "q32.rs",
-        "q64.rs",
-        "q128.rs",
-        "policy_audit.csv",
-        "policy_review.txt",
-    ] {
+    hasher.update(domain);
+    hasher.update(extended_digest);
+    for &required_name in required_names {
         let contents = files
             .iter()
             .find_map(|(name, contents)| (name == required_name).then_some(contents.as_bytes()))
@@ -645,6 +802,14 @@ fn parse_profile(value: &str) -> InfinityWidthProfile {
     }
 }
 
+fn parse_table(value: &str) -> TableTarget {
+    match value {
+        "production" => TableTarget::Production,
+        "ring32-outer-opening" => TableTarget::Ring32OuterOpening,
+        _ => fatal("--table must be one of: production, ring32-outer-opening"),
+    }
+}
+
 fn parse_format(value: &str) -> OutputFormat {
     match value {
         "csv" => OutputFormat::Csv,
@@ -680,7 +845,7 @@ where
 
 fn usage(code: i32) -> ! {
     eprintln!(
-        "usage: infinity_width_table [--output PATH] [--format csv|rust-split] [--results-dir PATH] [--plan-only|--assemble-only|--shard INDEX/COUNT] [--profiles q32,q64,q128] [--dims 32,64,128,256,512] [--bounds B1,B2] [--max-rank N] [--search-cap N] [--profile local-minimum|lattice-estimator|exhaustive-serial|exhaustive-parallel] [--progress-every N] [--skip-validation]"
+        "usage: infinity_width_table [--output PATH] [--format csv|rust-split] [--results-dir PATH] [--plan-only|--assemble-only|--shard INDEX/COUNT] [--profiles q32,q64,q128] [--dims 32,64,128,256,512] [--bounds B1,B2] [--max-rank N] [--search-cap N] [--profile local-minimum|lattice-estimator|exhaustive-serial|exhaustive-parallel] [--progress-every N] [--table production|ring32-outer-opening] [--skip-validation]"
     );
     process::exit(code);
 }
@@ -709,20 +874,36 @@ mod tests {
     fn production_rust_output_requires_the_certified_profile() {
         let mut config = InfinityWidthTableConfig::default();
         config.profile = InfinityWidthProfile::LatticeEstimatorParity;
-        assert!(validate_output_request(OutputFormat::RustSplit, false, &config).is_err());
-        assert!(validate_output_request(OutputFormat::Csv, false, &config).is_ok());
+        for table in [TableTarget::Production, TableTarget::Ring32OuterOpening] {
+            assert!(
+                validate_output_request(OutputFormat::RustSplit, false, &config, table).is_err()
+            );
+            assert!(validate_output_request(OutputFormat::Csv, false, &config, table).is_ok());
+        }
     }
 
     #[test]
     fn production_rust_output_requires_validation() {
         let config = InfinityWidthTableConfig::default();
-        assert!(validate_output_request(OutputFormat::RustSplit, true, &config).is_err());
-        assert!(validate_output_request(OutputFormat::RustSplit, false, &config).is_ok());
+        assert!(validate_output_request(
+            OutputFormat::RustSplit,
+            true,
+            &config,
+            TableTarget::Production
+        )
+        .is_err());
+        assert!(validate_output_request(
+            OutputFormat::RustSplit,
+            false,
+            &config,
+            TableTarget::Production
+        )
+        .is_ok());
     }
 
     #[test]
     fn policy_review_records_the_canonical_certificate_domain() {
-        let source = policy_review_source(&[], &InfinityWidthTableConfig::default());
+        let source = policy_review_source(&[], &InfinityWidthTableConfig::default(), &[], None);
         assert!(source.contains(&format!(
             "certificate_domain={PRODUCTION_CERTIFICATE_DOMAIN}\n"
         )));
