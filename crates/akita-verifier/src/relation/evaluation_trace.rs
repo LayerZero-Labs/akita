@@ -516,8 +516,7 @@ mod tests {
     use akita_config::proof_optimized::fp128;
     use akita_params::{
         basis_weights_prefix, ring_opening_point_from_field, BasisMode, CommittedGroupParams,
-        DigitRangePlan, OpeningClaimsLayout, RelationAddressGeometry, SisModulusProfileId,
-        WitnessLayout,
+        OpeningClaimsLayout, RelationAddressGeometry, SisModulusProfileId, WitnessLayout,
     };
     use akita_types::{PreparedOpeningPoint, RelationRangeImagePlan, RingMultiplierOpeningPoint};
     use jolt_field::Zero;
@@ -685,8 +684,6 @@ mod tests {
         let plan = RelationRangeImagePlan::new(
             relation_witness_geometry,
             relation_address_geometry,
-            DigitRangePlan::new(1usize << level_params.open().digits.log_basis)
-                .expect("range basis"),
             witness_layout,
             &opening_batch,
         )

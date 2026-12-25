@@ -531,9 +531,9 @@ mod tests {
     use crate::relation::{FlatRelationContext, RelationMatrixEvaluator};
     use akita_challenges::{Challenges, FoldChallengeDistribution, SparseChallenge};
     use akita_params::{
-        BasisMode, CommitmentPayloadMode, DigitRangePlan, FlatMatrix, OpenCommitMatrixParams,
-        OpeningClaimsLayout, OpeningMethod, RelationAddressGeometry, RelationWitnessGeometry,
-        SisModulusProfileId, SubringCoefficientPackingGeometry, WitnessLayout,
+        BasisMode, CommitmentPayloadMode, FlatMatrix, OpenCommitMatrixParams, OpeningClaimsLayout,
+        OpeningMethod, RelationAddressGeometry, RelationWitnessGeometry, SisModulusProfileId,
+        SubringCoefficientPackingGeometry, WitnessLayout,
     };
     use akita_types::{
         prepare_coefficient_packing_batch_semantics, relation_rhs_coeff_len, AkitaSetupDescriptor,
@@ -600,7 +600,6 @@ mod tests {
         let relation_plan = RelationRangeImagePlan::new(
             relation_geometry.clone(),
             relation_address_geometry,
-            DigitRangePlan::new(4).unwrap(),
             witness_layout.clone(),
             &opening_batch,
         )

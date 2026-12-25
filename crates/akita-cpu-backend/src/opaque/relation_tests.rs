@@ -21,8 +21,8 @@ use akita_algebra::{poly::multilinear_eval, CyclotomicRing, EqPolynomial};
 use akita_challenges::{Challenges, FoldChallengeDistribution, SparseChallenge};
 use akita_params::{
     active_setup_field_len, CommitmentPayloadMode, CommittedGroupParams, CompressionWitnessSpan,
-    DigitRangePlan, OpeningClaimsLayout, RelationAddressGeometry, RingOpeningPoint,
-    RingRelationMode, SetupMatrixCapacity, SisModulusProfileId,
+    OpeningClaimsLayout, RelationAddressGeometry, RingOpeningPoint, RingRelationMode,
+    SetupMatrixCapacity, SisModulusProfileId,
 };
 use akita_types::{
     relation_rhs_coeff_len, shared_setup_fold_gadget, DigitBlocks, PreparedRelationAddress,
@@ -241,7 +241,6 @@ fn reduced_compiler_fixture(
     let relation_plan = RelationRangeImagePlan::new(
         relation_geometry,
         geometry,
-        DigitRangePlan::new(1usize << params.open().digits.log_basis).expect("digit range plan"),
         witness_layout.clone(),
         opening_batch,
     )
