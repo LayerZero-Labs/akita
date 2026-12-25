@@ -274,21 +274,7 @@ impl PackedSignedDigits {
     }
 
     pub(crate) fn zero_padded(&self, len: usize) -> Result<PackedSignedDigitView<'_>, AkitaError> {
-        if len < self.len {
-            return Err(AkitaError::InvalidSize {
-                expected: self.len,
-                actual: len,
-            });
-        }
-        Ok(PackedSignedDigitView {
-            storage: &self.storage,
-            stored_len: self.len,
-            bit_width: self.bit_width,
-            bounds: self.bounds,
-            vector_safe: true,
-            start: 0,
-            len,
-        })
+        self.view().zero_padded(len)
     }
 
     #[cfg(test)]
@@ -729,6 +715,23 @@ impl<'a> PackedSignedDigitView<'a> {
     #[inline(always)]
     pub(crate) fn at(self, index: usize) -> i8 {
         self.get(index).expect("packed digit index is in bounds")
+    }
+
+    /// This view followed by zero digits up to `len`. The view must reach its
+    /// last stored digit, so the padding holds zeros only.
+    pub(crate) fn zero_padded(self, len: usize) -> Result<Self, AkitaError> {
+        if len < self.len {
+            return Err(AkitaError::InvalidSize {
+                expected: self.len,
+                actual: len,
+            });
+        }
+        if self.start + self.len < self.stored_len {
+            return Err(AkitaError::InvalidInput(
+                "zero padding would expose stored digits past the view".into(),
+            ));
+        }
+        Ok(Self { len, ..self })
     }
 
     pub(crate) fn slice(self, range: Range<usize>) -> Result<Self, AkitaError> {
