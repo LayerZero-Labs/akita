@@ -73,6 +73,7 @@ pub(crate) use contracts::{
     TerminalFoldResponseKernel,
 };
 pub use decompose_fold::DecomposeFoldWitness;
+pub(crate) use decompose_fold::{sparse_challenge_norms, FoldAccumulatorRanges, FoldResponse};
 pub(crate) use eor_plans::{
     PreparedWitnessOpening, ValidatedWitnessEorPlan, ValidatedWitnessOpeningPlan,
 };
@@ -482,7 +483,7 @@ where
                     })?
                     .params
             };
-            if plan.digit_range() != expected.digit_range_plan()
+            if u32::from(plan.digit_range().log_basis()) != level.open().digits.log_basis
                 || plan.domain() != expected.digit_witness_domain()
                 || plan.witness_len() != expected.witness_layout().live_coeff_len()
                 || plan.physical() != akita_types::PhysicalResponsePlan::new(level, expected)?

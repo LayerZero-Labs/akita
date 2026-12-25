@@ -11,11 +11,15 @@ use crate::{Challenges, FoldChallengeDistribution, OperatorNormRejection, Sparse
 use akita_error::AkitaError;
 use akita_transcript::ProofChannel;
 
+#[cfg(feature = "projected-l2")]
+mod projected_l2;
+
 /// Algebraic domain of one fold-challenge draw.
 ///
 /// Coefficient packing draws in a challenge subring whose dimension must equal
-/// the family's ring dimension. Like the family, the domain is bound by the
-/// descriptor, not absorbed by the draw.
+/// the family's ring dimension, under that subring's filter when the family
+/// has one. Like the family, the domain is bound by the descriptor, not
+/// absorbed by the draw.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FoldChallengeDrawDomain {
     EvaluationTrace,
@@ -49,9 +53,10 @@ impl FoldChallengeFamily {
     /// # Errors
     ///
     /// Returns [`AkitaError::InvalidInput`] when a coefficient-packing family
-    /// disagrees with its subring dimension or carries an operator-norm
-    /// policy, and [`AkitaError::InvalidSetup`] for an unsupported shell,
-    /// distribution or policy.
+    /// disagrees with its subring dimension, or carries an operator-norm
+    /// policy in a build without the `projected-l2` feature, and
+    /// [`AkitaError::InvalidSetup`] for an unsupported shell, distribution or
+    /// policy.
     pub fn new(
         domain: FoldChallengeDrawDomain,
         ring_d: usize,
@@ -67,7 +72,11 @@ impl FoldChallengeFamily {
                     "coefficient-packing draw dimension mismatch".into(),
                 ));
             }
-            if rejection.is_some() {
+            // Extension seam: projected L2 norm check (#538). Only that check
+            // prices a packed fold's A collision by the challenge operator
+            // norm; every other packed fold is on the L-infinity route, whose
+            // response model assumes unfiltered draws.
+            if rejection.is_some() && !cfg!(feature = "projected-l2") {
                 return Err(AkitaError::InvalidInput(
                     "coefficient-packing draws require the L-infinity security route".into(),
                 ));
@@ -177,6 +186,20 @@ impl FoldChallengeFamily {
             #[cfg(feature = "binary")]
             FamilyShell::BinaryRoot { .. } => None,
         }
+    }
+
+    /// Operator-norm bound `Γ` a collision argument may use for one challenge
+    /// of this family: the certified threshold of the filter the family draws
+    /// under, or the worst-case ℓ1 norm when it draws unfiltered. A family
+    /// whose shell has a certified filter but draws unfiltered, as an
+    /// L-infinity fold does, gets the ℓ1 norm. A coefficient-packing
+    /// challenge has the same bound after its embedding into the A ring.
+    #[must_use]
+    pub fn collision_operator_bound(&self) -> u128 {
+        self.rejection().map_or_else(
+            || self.distribution().l1_norm() as u128,
+            |rejection| u128::from(rejection.threshold),
+        )
     }
 }
 
@@ -466,12 +489,45 @@ mod tests {
         assert_eq!(draw_64.message_lens.len(), 1);
         assert_eq!(draw_128.message_lens.len(), 1);
         assert!(family(packing(64), 128, config_128).is_err());
-        assert!(FoldChallengeFamily::new(
+        let filtered = FoldChallengeFamily::new(
             packing(64),
             64,
             crate::D64_SELECTIVE_L2_CHALLENGE_CONFIG,
             Some(OperatorNormRejection::D64_SELECTIVE_L2),
+        );
+        if cfg!(feature = "projected-l2") {
+            assert!(filtered.is_ok());
+        } else {
+            assert!(matches!(filtered, Err(AkitaError::InvalidInput(_))));
+        }
+    }
+
+    #[test]
+    fn collision_operator_bound_is_the_drawn_filter_threshold_or_the_l1_norm() {
+        let trace = FoldChallengeDrawDomain::EvaluationTrace;
+        let d128 = crate::D128_SELECTIVE_L2_CHALLENGE_CONFIG;
+        let filtered = FoldChallengeFamily::new(
+            trace,
+            128,
+            d128,
+            Some(OperatorNormRejection::D128_SELECTIVE_L2),
         )
-        .is_err());
+        .unwrap();
+        assert_eq!(filtered.collision_operator_bound(), 13);
+        // The same shell drawn unfiltered, as an L-infinity fold draws it.
+        assert_eq!(
+            family(trace, 128, d128).unwrap().collision_operator_bound(),
+            31
+        );
+        let packing_64 = FoldChallengeDrawDomain::SubringCoefficientPacking {
+            challenge_subring_dimension: 64,
+        };
+        let production_64 = SparseChallengeConfig::production_for_ring_dim(64).unwrap();
+        assert_eq!(
+            family(packing_64, 64, production_64)
+                .unwrap()
+                .collision_operator_bound(),
+            51
+        );
     }
 }

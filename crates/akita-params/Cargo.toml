@@ -27,6 +27,8 @@ keccak = { version = "0.2.2", features = ["parallel"], optional = true }
 [features]
 root-row-powers = []
 binary = ["akita-algebra/binary", "akita-challenges/binary", "dep:keccak"]
+# Projected L2 norm check (#538, default off). Enabling it selects nothing.
+projected-l2 = ["akita-challenges/projected-l2"]
 # Selects the dev protocol: every wire-format change `dev` carries that `main`
 # does not, together. Off by default. Schedules priced for it live in
 # `artifacts/schedules-dev`. See docs/branches.md.

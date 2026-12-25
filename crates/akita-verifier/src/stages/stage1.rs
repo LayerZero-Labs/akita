@@ -11,7 +11,7 @@ use crate::stages::stage2::Stage2CompressionOracle;
 use akita_algebra::offset_eq::EqPairTensorFamily;
 use akita_error::AkitaError;
 use akita_params::InnerCommitSecurityRoute;
-use akita_params::{CommittedGroupParams, DigitRangePlan};
+use akita_params::{CommittedGroupParams, DigitRangePlan, FoldProofShape};
 use akita_serialization::AkitaSerialize;
 use akita_transcript::ChallengeCodec;
 use akita_types::DigitRangeEqualityPoint;
@@ -219,7 +219,7 @@ pub(crate) fn verify_stage1<'a, F, E, G>(
     relation_plan: &RelationRangeImagePlan,
     grinding: &mut G,
     level: u32,
-    layout: &akita_params::NonterminalLevelLayout,
+    fold_shape: &FoldProofShape,
 ) -> Result<Stage1Replay<'a, E, G::Claim>, AkitaError>
 where
     F: Field + CanonicalEncoding + akita_serialization::AkitaSerialize,
@@ -243,16 +243,7 @@ where
         digit_range_equality_col_bits,
         rs.digit_range_equality_low_variable_count,
     )?;
-    let stage1_verifier = Stage1Verifier::new(equality_point, DigitRangePlan::new(rs.b)?);
-    let (stage1_stages, stage1_norm) = DigitRangePlan::new(rs.b)?
-        .proof_shapes_for_route(num_rounds, lp.inner().matrix.security_route())?;
-    if !stage1_stages.iter().copied().eq(layout.stage1_stages())
-        || stage1_norm != layout.stage1_norm()
-    {
-        return Err(AkitaError::InvalidSetup(
-            "native Stage 1 replay disagrees with the level grammar".into(),
-        ));
-    }
+    let stage1_verifier = Stage1Verifier::new(equality_point, fold_shape.digit_range_plan());
     let physical_plan = PhysicalResponsePlan::new(lp, relation_plan)?;
     let physical = physical_plan
         .as_ref()

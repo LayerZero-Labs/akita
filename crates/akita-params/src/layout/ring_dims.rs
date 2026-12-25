@@ -17,7 +17,14 @@ pub const SUPPORTED_CHALLENGE_RING_DIMS: &[usize] =
 ///
 /// Compression maps and NTT kernels have separate, field-profile-specific
 /// dispatch domains. Their smaller dimensions must not enter role admission.
+#[cfg(not(feature = "projected-l2"))]
 pub const SUPPORTED_COMMITMENT_RING_DIMS: [usize; 6] = [64, 128, 256, 512, 1024, 2048];
+
+/// Extension seam: projected L2 norm check (#538). The default list plus 32,
+/// which only the Fp128 and Fp64 outer and opening dispatch arms admit; A
+/// stays in [`SUPPORTED_CHALLENGE_RING_DIMS`].
+#[cfg(feature = "projected-l2")]
+pub const SUPPORTED_COMMITMENT_RING_DIMS: [usize; 7] = [32, 64, 128, 256, 512, 1024, 2048];
 
 /// Minimum `d_a` for sparse fold ring challenges (no sampler below this).
 pub const MIN_A_ROLE_FOLD_CHALLENGE_RING_D: usize = 64;
@@ -236,7 +243,7 @@ pub fn validate_schedule_ring_dims(schedule: &FoldSchedule) -> Result<(), AkitaE
     let terminal = &schedule.terminal;
     let terminal_d = terminal.d_a();
     if terminal_d == 0
-        || !SUPPORTED_COMMITMENT_RING_DIMS.contains(&terminal_d)
+        || !SUPPORTED_CHALLENGE_RING_DIMS.contains(&terminal_d)
         || !schedule
             .terminal
             .input_witness_len
@@ -253,8 +260,8 @@ pub fn validate_schedule_ring_dims(schedule: &FoldSchedule) -> Result<(), AkitaE
 pub fn validate_role_dims_match_keys(lp: &crate::CommittedGroupParams) -> Result<(), AkitaError> {
     let dims = lp.role_dims();
     let a_ring = lp.inner().matrix.ring_dimension();
-    let b_ring = lp.outer().matrix.sis_table_key().ring_dimension as usize;
-    let d_ring = lp.open().matrix.sis_table_key().ring_dimension as usize;
+    let b_ring = lp.outer().matrix.ring_dimension();
+    let d_ring = lp.open().matrix.ring_dimension();
     if a_ring != dims.inner {
         return Err(AkitaError::InvalidSetup(format!(
             "A-key ring dimension {a_ring} disagrees with role_dims.d_a={}",
@@ -288,7 +295,7 @@ pub fn validate_role_dims(dims: CommitmentRingDims) -> Result<(), AkitaError> {
     ] {
         if !SUPPORTED_COMMITMENT_RING_DIMS.contains(&d) {
             return Err(AkitaError::InvalidSetup(format!(
-                "unsupported {role:?} commitment-matrix ring dimension {d}; A/B/D dimensions must be at least 64"
+                "unsupported {role:?} commitment-matrix ring dimension {d}; admitted A/B/D dimensions are {SUPPORTED_COMMITMENT_RING_DIMS:?}"
             )));
         }
     }

@@ -26,12 +26,12 @@ use crate::relation::RingSwitchReplay;
 use crate::stages::opening_claims::FoldPrefix;
 use crate::stages::opening_semantics::{prepare_opening_semantics, OpeningSemanticsInput};
 use crate::stages::relation_claim::prepare_relation_claim;
-use crate::stages::ring_switch::ring_switch_verifier;
+use crate::stages::ring_switch::{ring_switch_relation_plan, ring_switch_verifier};
 use crate::stages::stage1::verify_stage1;
 use crate::stages::stage2::{replay_stage2, validate_stage2_replay};
 use crate::stages::stage3::verify_stage3;
 use akita_error::AkitaError;
-use akita_params::{BasisMode, CommittedGroupParams, OpeningClaimsLayout};
+use akita_params::{BasisMode, CommittedGroupParams, FoldProofShape, OpeningClaimsLayout};
 use akita_serialization::AkitaSerialize;
 use akita_transcript::ChallengeCodec;
 use akita_transcript::FIELD_DIGEST_BYTES;
@@ -57,7 +57,7 @@ pub(crate) struct PreparedFoldReplay<'a, F: Field, E: Field, V = E> {
     pub(crate) commitment_payloads: Vec<RingVec<F>>,
     pub(crate) prefix: FoldPrefix<F, E, V>,
     pub(crate) w_len: usize,
-    pub(crate) level_layout: akita_params::NonterminalLevelLayout,
+    pub(crate) fold_shape: FoldProofShape,
     pub(crate) next_witness: NextWitnessPlan,
     pub(crate) next_witness_ring_dim: usize,
     pub(crate) next_opening_source_len: usize,
@@ -67,8 +67,12 @@ pub(crate) struct PreparedFoldReplay<'a, F: Field, E: Field, V = E> {
 
 #[derive(Clone, Copy)]
 pub(crate) enum NextWitnessPlan {
-    OuterPayload { coefficient_count: usize },
-    TerminalT { coefficient_count: usize },
+    /// The successor's outer payload, of
+    /// [`FoldProofShape::next_outer_payload_coeffs`] coefficients.
+    OuterPayload,
+    TerminalT {
+        coefficient_count: usize,
+    },
 }
 
 /// Witness a fold hands to its successor, in the shape [`NextWitnessPlan`] fixed.
@@ -123,22 +127,19 @@ where
     let relation_instance =
         assemble_relation_instance(&prepared, &relation_geometry, group_challenges)?;
     let next_witness = receive_next_witness(grinding, &prepared)?;
-    let rs = ring_switch_verifier::<F, E, _>(
-        &RingSwitchReplay {
-            setup: setup.expanded(),
-            relation: &relation_instance,
-            row_coefficients: &prepared.prefix.row_coefficients,
-            lp: prepared.lp,
-            opening_source_len: prepared.next_opening_source_len,
-            opening_ring_dim: prepared.next_witness_ring_dim,
-        },
-        prepared.w_len,
-        grinding,
-        level,
-    )?;
+    let ring_switch_replay = RingSwitchReplay {
+        setup: setup.expanded(),
+        relation: &relation_instance,
+        row_coefficients: &prepared.prefix.row_coefficients,
+        lp: prepared.lp,
+        opening_source_len: prepared.next_opening_source_len,
+        opening_ring_dim: prepared.next_witness_ring_dim,
+    };
+    let relation_plan = ring_switch_relation_plan(&ring_switch_replay, prepared.w_len)?;
+    let rs = ring_switch_verifier::<F, E, _>(&ring_switch_replay, &relation_plan, grinding, level)?;
     let relation = prepare_relation_claim::<F, E, _>(
         prepared.lp,
-        relation_geometry,
+        relation_plan,
         &relation_instance,
         &prepared.prefix,
         &rs,
@@ -149,7 +150,7 @@ where
         &relation.range_image_plan,
         grinding,
         level,
-        &prepared.level_layout,
+        &prepared.fold_shape,
     )?;
     let stage2_span = tracing::info_span!(
         "stage2_verifier",
@@ -176,7 +177,7 @@ where
         &stage1,
         relation.claim,
         &opening_semantics,
-        prepared.level_layout.stage2_sumcheck(),
+        prepared.fold_shape.stage2_sumcheck(),
     )?;
     let defer = matches!(setup_policy, crate::SetupPolicy::Defer(_));
     let fold_setup = if let Some(accumulator) = setup_policy.accumulator() {
@@ -273,20 +274,13 @@ where
     E: ExtField<F> + ChallengeCodec,
 {
     let witness = match prepared.next_witness {
-        NextWitnessPlan::OuterPayload { coefficient_count } => {
-            if coefficient_count != prepared.level_layout.next_outer_payload_coeffs() {
-                return Err(AkitaError::InvalidSetup(
-                    "native successor payload disagrees with the level grammar".into(),
-                ));
+        NextWitnessPlan::OuterPayload => grinding.receive_public_field_group(
+            akita_types::FoldSite::NextWitnessPayload {
+                level: prepared.level,
             }
-            grinding.receive_public_field_group(
-                akita_types::FoldSite::NextWitnessPayload {
-                    level: prepared.level,
-                }
-                .id()?,
-                coefficient_count,
-            )?
-        }
+            .id()?,
+            prepared.fold_shape.next_outer_payload_coeffs(),
+        )?,
         NextWitnessPlan::TerminalT { coefficient_count } => grinding.receive_field_group(
             akita_types::FoldSite::NextWitnessInnerState {
                 level: prepared.level,
@@ -300,7 +294,7 @@ where
         return Err(AkitaError::InvalidProof);
     }
     match prepared.next_witness {
-        NextWitnessPlan::OuterPayload { .. } => Ok(NextWitness::OuterPayload(witness)),
+        NextWitnessPlan::OuterPayload => Ok(NextWitness::OuterPayload(witness)),
         NextWitnessPlan::TerminalT { .. } => {
             if !witness.can_decode_vec(prepared.next_witness_ring_dim) {
                 return Err(AkitaError::InvalidProof);

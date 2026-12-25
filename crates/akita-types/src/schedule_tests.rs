@@ -33,7 +33,7 @@ use crate::{
 use akita_challenges::FoldChallengeDistribution;
 use akita_error::AkitaError;
 use akita_params::golomb_rice::golomb_rice_encode_vec;
-use akita_params::nonterminal_level_layout;
+use akita_params::FoldProofShape;
 use akita_params::{
     extension_opening_reduction_level_bytes, sumcheck_rounds, terminal_response_max_bytes,
     CommitmentPayloadMode, CommittedGroupBatchProfile, DigitRangePlan, OpeningClaimsLayout,
@@ -104,7 +104,7 @@ fn provision_setup_prefix_capacity(params: &mut CommittedGroupParams, n_prefix: 
     )
     .expect("setup-prefix slice geometry")
     .physical_input_width();
-    let outer_key = params.outer().matrix.sis_table_key();
+    let outer_key = params.outer().matrix.sis_table_key().unwrap();
     params.own_group_mut().profile.outer.matrix =
         akita_params::OuterCommitMatrixParams::try_new_with_min_rank(outer_key, outer_width)
             .expect("setup-prefix B matrix");
@@ -119,11 +119,11 @@ fn retarget_outer_dimension(
     params.own_group_mut().profile.outer.matrix =
         akita_params::sis::OuterCommitMatrixParams::new_unchecked(
             outer.security_policy(),
-            outer.sis_table_key().table_digest,
+            outer.sis_table_key().unwrap().table_digest,
             outer.sis_modulus_profile(),
             outer.output_rank(),
             outer.input_width() * column_scale,
-            outer.coeff_linf_bound(),
+            outer.sis_table_key().unwrap().coeff_linf_bound,
             ring_dimension,
         );
     Ok(())
@@ -137,11 +137,11 @@ fn retarget_open_dimension(
     let column_scale = open.ring_dimension() / ring_dimension;
     params.open_matrix = akita_params::sis::OpenCommitMatrixParams::new_unchecked(
         open.security_policy(),
-        open.sis_table_key().table_digest,
+        open.sis_table_key().unwrap().table_digest,
         open.sis_modulus_profile(),
         open.output_rank(),
         open.input_width() * column_scale,
-        open.coeff_linf_bound(),
+        open.sis_table_key().unwrap().coeff_linf_bound,
         ring_dimension,
     );
     Ok(())
@@ -501,7 +501,7 @@ fn schedule_accepts_exact_multi_group_prefix_from_mixed_producer() {
     group_params.own_group_mut().profile.outer.matrix =
         akita_params::sis::OuterCommitMatrixParams::new_unchecked(
             outer.security_policy(),
-            outer.sis_table_key().table_digest,
+            outer.sis_table_key().unwrap().table_digest,
             outer.sis_modulus_profile(),
             outer.output_rank(),
             outer.input_width(),
@@ -519,15 +519,7 @@ fn schedule_accepts_exact_multi_group_prefix_from_mixed_producer() {
     let precommitted_d_width = one_precommitted_d_width * preceding_group_count;
 
     let open = &producer.open().matrix;
-    producer.open_matrix = akita_params::sis::OpenCommitMatrixParams::new_unchecked(
-        open.security_policy(),
-        open.sis_table_key().table_digest,
-        open.sis_modulus_profile(),
-        open.output_rank(),
-        open.input_width() + precommitted_d_width,
-        open.coeff_linf_bound(),
-        open.ring_dimension(),
-    );
+    producer.open_matrix = open.with_input_width(open.input_width() + precommitted_d_width);
 
     let mut groups = vec![precommitted_group; preceding_group_count];
     groups.push(final_group);
@@ -739,9 +731,7 @@ fn planned_level_bytes_match_non_offloaded_payload_at_all_bases() {
         let opening_layout =
             OpeningClaimsLayout::new(sumcheck_rounds(D, output_witness_len), 1).unwrap();
         assert_eq!(
-                nonterminal_level_layout(
-                    128,
-                    128,
+                FoldProofShape::derive(
                     &lp,
                     lp.relation_address_geometry(
                         &opening_layout,
@@ -752,7 +742,7 @@ fn planned_level_bytes_match_non_offloaded_payload_at_all_bases() {
                     .unwrap(),
                     Some(&next_lp),
                 )
-                .and_then(akita_params::NonterminalLevelLayout::encoded_len)
+                .and_then(|shape| shape.encoded_len(128, 128))
                 .unwrap(),
                 exact_level_proof_bytes::<F>(&lp, &next_lp, output_witness_len).unwrap(),
                 "planned level bytes should match the serialized non-offloaded body at log_basis={log_basis}"
@@ -881,9 +871,7 @@ fn planned_batched_root_bytes_match_non_offloaded_payload_at_all_bases() {
             stage3_sumcheck_proof: None,
         };
         assert_eq!(
-                nonterminal_level_layout(
-                    128,
-                    128,
+                FoldProofShape::derive(
                     &lp,
                     lp.relation_address_geometry(
                         &opening_layout,
@@ -894,7 +882,7 @@ fn planned_batched_root_bytes_match_non_offloaded_payload_at_all_bases() {
                     .unwrap(),
                     Some(&next_lp),
                 )
-                .and_then(akita_params::NonterminalLevelLayout::encoded_len)
+                .and_then(|shape| shape.encoded_len(128, 128))
                 .unwrap(),
                 level_proof.serialized_size(Compress::No),
                 "planned batched root bytes should match the serialized non-offloaded body at log_basis={log_basis}"

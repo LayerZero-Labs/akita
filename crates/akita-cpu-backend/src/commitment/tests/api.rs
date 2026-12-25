@@ -5,13 +5,13 @@ use crate::opaque::{ComputeBackendSetup, OperationCtx};
 use crate::{AkitaProverSetup, DensePoly};
 use akita_challenges::FoldChallengeDistribution;
 use akita_params::sis::{
-    rounded_up_collision_inf_norm, rounded_up_role_a_inf_norm, SisMatrixRole, SisTableDigest,
-    SisTableKey, DEFAULT_SIS_SECURITY_POLICY,
+    rounded_up_collision_bound, rounded_up_role_a_inf_norm, ScheduleSisBound, SisMatrixRole,
+    SisTableDigest, SisTableKey, DEFAULT_SIS_SECURITY_POLICY,
 };
 use akita_params::{
     CommittedSourceEncoding, CompressionChainPlan, GroupCommitPhaseParams, InnerCommitMatrixParams,
     OpenCommitMatrixParams, OpeningMethod, OuterCommitMatrixParams, PolynomialGroupLayout,
-    SetupMatrixCapacity, SisModulusProfileId,
+    SegmentBound, SetupMatrixCapacity, SisModulusProfileId,
 };
 use akita_types::RingVec;
 use jolt_field::Fp64;
@@ -91,14 +91,18 @@ fn audited_commit_params(
         )
         .expect("fixture geometry after A rank");
 
-    let b_bucket = rounded_up_collision_inf_norm(
+    let Some(ScheduleSisBound::Linf(b_bucket)) = rounded_up_collision_bound(
         DEFAULT_SIS_SECURITY_POLICY,
+        SisTableDigest::CURRENT,
         SisModulusProfileId::Q32Offset99,
         SisMatrixRole::Outer,
         D,
-        params.outer().digits.log_basis,
-    )
-    .expect("audited fixture B bucket");
+        SegmentBound::DigitRange {
+            log_basis: params.outer().digits.log_basis,
+        },
+    ) else {
+        panic!("audited fixture B bucket");
+    };
     params.own_group_mut().profile.outer.matrix = OuterCommitMatrixParams::try_new_with_min_rank(
         SisTableKey {
             policy: DEFAULT_SIS_SECURITY_POLICY,
@@ -112,14 +116,18 @@ fn audited_commit_params(
     )
     .expect("audited fixture B matrix");
 
-    let d_bucket = rounded_up_collision_inf_norm(
+    let Some(ScheduleSisBound::Linf(d_bucket)) = rounded_up_collision_bound(
         DEFAULT_SIS_SECURITY_POLICY,
+        SisTableDigest::CURRENT,
         SisModulusProfileId::Q32Offset99,
         SisMatrixRole::Open,
         D,
-        params.open().digits.log_basis,
-    )
-    .expect("audited fixture D bucket");
+        SegmentBound::DigitRange {
+            log_basis: params.open().digits.log_basis,
+        },
+    ) else {
+        panic!("audited fixture D bucket");
+    };
     params.open_matrix = OpenCommitMatrixParams::try_new_with_min_rank(
         SisTableKey {
             policy: DEFAULT_SIS_SECURITY_POLICY,
@@ -194,7 +202,7 @@ fn commit_level_params_reject_log_basis_above_i8_range() {
 #[test]
 fn commit_level_params_do_not_charge_unused_shared_d_footprint() {
     let mut params = audited_commit_params(akita_params::CommitmentSliceCount::ONE, 1, 1, 1, 1, 1);
-    let d_key = params.open().matrix.sis_table_key();
+    let d_key = params.open().matrix.sis_table_key().unwrap();
     params.open_matrix = OpenCommitMatrixParams::new_unchecked(
         d_key.policy,
         d_key.table_digest,
@@ -229,7 +237,7 @@ fn sliced_commit_params() -> CommittedGroupParams {
 }
 
 fn set_outer_width(params: &mut CommittedGroupParams, input_width: usize) {
-    let key = params.outer().matrix.sis_table_key();
+    let key = params.outer().matrix.sis_table_key().unwrap();
     params.own_group_mut().profile.outer.matrix = OuterCommitMatrixParams::new_unchecked(
         key.policy,
         key.table_digest,
@@ -394,7 +402,12 @@ fn every_slice_count_executes_through_the_composite_commitment_pipeline() {
             )
             .expect("complete source coefficients");
         let plan = CompressionChainPlan::for_complete_source(
-            sliced_params.outer().matrix.sis_table_key().modulus_profile,
+            sliced_params
+                .outer()
+                .matrix
+                .sis_table_key()
+                .unwrap()
+                .modulus_profile,
             source_coefficients,
         )
         .expect("real compression plan");

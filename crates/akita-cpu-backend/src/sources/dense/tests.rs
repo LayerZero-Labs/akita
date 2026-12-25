@@ -74,13 +74,18 @@ fn chunked_fold_matches_windowed_reference_and_global() {
         .collect::<Vec<_>>();
     let global = poly
         .decompose_fold::<D>(&challenges, POSITIONS, 2, 4)
+        .unwrap()
+        .into_narrow()
         .unwrap();
 
     for chunk_count in [2, 4, 8] {
         let ranges = akita_params::dyadic_block_ranges(challenges.len(), chunk_count).unwrap();
         let chunks = poly
             .decompose_fold_chunked::<D>(&challenges, &ranges, POSITIONS, 2, 4)
-            .unwrap();
+            .unwrap()
+            .into_iter()
+            .map(|chunk| chunk.into_narrow().unwrap())
+            .collect::<Vec<_>>();
         assert_eq!(chunks.len(), chunk_count);
         for (range, chunk) in ranges.iter().zip(&chunks) {
             let window = challenges
@@ -97,7 +102,11 @@ fn chunked_fold_matches_windowed_reference_and_global() {
                     }
                 })
                 .collect::<Vec<_>>();
-            let expected = poly.decompose_fold::<D>(&window, POSITIONS, 2, 4).unwrap();
+            let expected = poly
+                .decompose_fold::<D>(&window, POSITIONS, 2, 4)
+                .unwrap()
+                .into_narrow()
+                .unwrap();
             assert_eq!(
                 chunk.centered_coeffs_flat(),
                 expected.centered_coeffs_flat()
@@ -417,6 +426,8 @@ fn single_digit_fold_preserves_signed_i8_i16_boundaries() {
             let poly = DensePoly::from_field_evals(7, coefficients).unwrap();
             let actual = poly
                 .decompose_fold::<D>(std::slice::from_ref(&challenge), 1, 1, log_basis)
+                .unwrap()
+                .into_narrow()
                 .unwrap();
             let mut expected = vec![0_i32; D];
             expected[0] = value as i32;
@@ -491,9 +502,13 @@ fn dense_single_digit_fold_preserves_unused_challenges_and_empty_positions() {
     };
     let expected = poly
         .decompose_fold::<128>(std::slice::from_ref(&valid), 1, 1, 4)
+        .unwrap()
+        .into_narrow()
         .unwrap();
     let actual = poly
         .decompose_fold::<128>(&[valid, invalid.clone()], 1, 1, 4)
+        .unwrap()
+        .into_narrow()
         .unwrap();
     assert_eq!(
         actual.centered_coeffs_flat(),
@@ -501,6 +516,8 @@ fn dense_single_digit_fold_preserves_unused_challenges_and_empty_positions() {
     );
     assert!(poly
         .decompose_fold::<128>(&[invalid], 0, 1, 4)
+        .unwrap()
+        .into_narrow()
         .unwrap()
         .centered_coeffs_flat()
         .is_empty());
@@ -704,6 +721,8 @@ fn zero_suffix_decomposition_keeps_position_and_block_alignment() {
         ] {
             let folded = poly
                 .decompose_fold::<D>(&challenges, POSITIONS, 1, 4)
+                .unwrap()
+                .into_narrow()
                 .unwrap();
             assert_eq!(folded.centered_coeffs_flat(), expected);
         }

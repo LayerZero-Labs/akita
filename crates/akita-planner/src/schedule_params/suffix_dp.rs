@@ -604,14 +604,11 @@ fn direct_edge_lower_bound(
         1,
         output_witness_len,
     )?;
-    let proof_bytes = akita_params::nonterminal_level_layout(
-        policy.decomposition.field_bits(),
-        policy.challenge_field_bits()?,
-        params,
-        relation_geometry,
-        None,
-    )?
-    .encoded_len()?;
+    let proof_bytes = akita_params::FoldProofShape::derive(params, relation_geometry, None)?
+        .encoded_len(
+            policy.decomposition.field_bits(),
+            policy.challenge_field_bits()?,
+        )?;
     let lower_bound_cost = ProofCost::new(proof_bytes, 0, 0, output_witness_len as u128)?;
     Ok(CompleteObjectiveBound::for_direct_edge(
         policy,

@@ -273,7 +273,12 @@ the exact fixed-point predicate over the whole shell. The exact rational
 certificate checks are described in
 [operator support certification](../scripts/operator_norm/README.md), with
 reported lower bounds of 128.062439 bits at D64 and 128.563317 bits at D128;
-the plan prices these families at `K = 128`.
+the plan prices these families at `K = 128`. With the off-by-default
+`projected-l2` feature of `akita-challenges`, the certificate table also holds
+filters for `(23,0)` at D256 and `(19,0)` at D512, both with threshold 11 and
+certified at 129.080777 and 132.009923 bits, for the projected L2 norm check
+(#538). No schedule selects them; a family drawn under one is priced at its
+certified 129 or 132 bits.
 
 ### Fold extraction from accepting children
 
@@ -435,7 +440,7 @@ freedom.
 | `crates/akita-params/src/descriptor_bytes.rs` and `crates/akita-params/src/schedule/descriptor.rs` | Method, group, dimensions, family, and counts bound through the instance descriptor before any group message |
 | `crates/akita-challenges/src/fold_draw.rs` | One fixed-length squeezed message per group, with nothing absorbed; packing rejects operator filtering |
 | `crates/akita-challenges/src/sampler/stream.rs` | Slot width, pool size, message length, and the bijective colex decoder |
-| `crates/akita-challenges/src/config.rs` and `sampler/mod.rs` in that crate | Production support ladder, fixed operator policies, runtime certificate containment |
+| `crates/akita-challenges/src/config.rs`, `operator_norm.rs` and `sampler/mod.rs` in that crate | Production support ladder, the certified operator-norm filter table, runtime certificate containment |
 | `crates/akita-params/src/transcript_grinding/plan.rs` and `crates/akita-params/src/transcript_grinding.rs` | Geometry-derived runs, the per-fold `FoldChallengeWork` price, structural count, response nonce width |
 | `crates/akita-prover/src/protocol/fold_grind.rs` | Joint response-admission search across groups |
 | `crates/akita-verifier/src/stages/stage1.rs` | Nonterminal range and physical-L2 claims tied into the recursive relation |

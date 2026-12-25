@@ -3,9 +3,9 @@ use super::*;
 use akita_algebra::poly::multilinear_eval;
 use akita_challenges::{Challenges, FoldChallengeDistribution, SparseChallenge};
 use akita_params::{
-    r_decomp_levels, BasisMode, CommitmentPayloadMode, DigitRangePlan, FlatMatrix,
-    OpenCommitMatrixParams, OpeningClaimsLayout, OpeningMethod, RelationAddressGeometry,
-    RelationWitnessGeometry, SisModulusProfileId, SubringCoefficientPackingGeometry, WitnessLayout,
+    r_decomp_levels, BasisMode, CommitmentPayloadMode, FlatMatrix, OpenCommitMatrixParams,
+    OpeningClaimsLayout, OpeningMethod, RelationAddressGeometry, RelationWitnessGeometry,
+    SisModulusProfileId, SubringCoefficientPackingGeometry, WitnessLayout,
 };
 use akita_types::{
     coefficient_packing_relation_events, prepare_coefficient_packing_batch_semantics,
@@ -58,11 +58,11 @@ fn fixture_for_basis(basis: BasisMode) -> Fixture {
     let opening = params.open().matrix;
     params.open_matrix = OpenCommitMatrixParams::new_unchecked(
         opening.security_policy(),
-        opening.sis_table_key().table_digest,
+        opening.sis_table_key().unwrap().table_digest,
         opening.sis_modulus_profile(),
         opening.output_rank(),
         opening.input_width(),
-        opening.coeff_linf_bound(),
+        opening.sis_table_key().unwrap().coeff_linf_bound,
         d_d,
     );
     let opening_batch = OpeningClaimsLayout::new(11, 2).unwrap();
@@ -87,7 +87,6 @@ fn fixture_for_basis(basis: BasisMode) -> Fixture {
     let relation_plan = RelationRangeImagePlan::new(
         relation_geometry.clone(),
         relation_address_geometry,
-        DigitRangePlan::new(4).unwrap(),
         witness_layout,
         &opening_batch,
     )

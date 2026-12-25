@@ -118,7 +118,7 @@ pub fn policy_of<Cfg: CommitmentConfig>(chunking: ChunkedWitnessCfg) -> PlannerP
         decomposition: Cfg::decomposition(),
         sis_modulus_profile: Cfg::sis_modulus_profile(),
         sis_security_policy: akita_params::DEFAULT_SIS_SECURITY_POLICY,
-        sis_table_digest: akita_params::sis::SisTableDigest::CURRENT,
+        sis_table_digest: Cfg::RING_DIMENSION_SCHEDULE.sis_table_digest(),
         sis_l2_table_digest: akita_params::SisL2TableDigest::CURRENT,
         claim_ext_degree: Cfg::EXT_DEGREE,
         chal_ext_degree: Cfg::EXT_DEGREE,
@@ -775,7 +775,7 @@ mod sis_schedule_width_audit {
             );
 
             let b_rank = min_secure_rank(
-                lp.outer().matrix.sis_table_key(),
+                lp.outer().matrix.sis_table_key().unwrap(),
                 u64::try_from(lp.outer_width()).expect("outer width should fit in u64"),
             )
             .unwrap_or_else(|| {
@@ -794,7 +794,7 @@ mod sis_schedule_width_audit {
             );
 
             let d_rank = min_secure_rank(
-                lp.open().matrix.sis_table_key(),
+                lp.open().matrix.sis_table_key().unwrap(),
                 u64::try_from(lp.d_matrix_width()).expect("d-matrix width should fit in u64"),
             )
             .unwrap_or_else(|| {

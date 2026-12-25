@@ -509,7 +509,7 @@ where
                         .logical
                         .packed_digits()
                         .bounds()
-                        .fits_balanced_log_basis(plan.log_basis())
+                        .fits_balanced_abs(plan.producer_parameters().witness_coeff_abs()?)
                 {
                     return Err(AkitaError::InvalidInput(
                         "native successor digit geometry mismatch".into(),
@@ -656,9 +656,12 @@ fn read_portable<F: Field + CanonicalEncoding>(
             ));
         }
     }
-    let logical =
-        RecursiveWitnessFlat::from_witness_layout(digits, plan.witness_layout(), plan.log_basis())?
-            .align_for_commitment_ring_dim(plan.commitment().ring_dimension())?;
+    let logical = RecursiveWitnessFlat::from_witness_layout(
+        digits,
+        plan.witness_layout(),
+        plan.producer_parameters().witness_coeff_abs()?,
+    )?
+    .align_for_commitment_ring_dim(plan.commitment().ring_dimension())?;
     let execution = execution(plan)?;
     let inner = InnerRelationStateMaterial::new(
         execution.inner(),

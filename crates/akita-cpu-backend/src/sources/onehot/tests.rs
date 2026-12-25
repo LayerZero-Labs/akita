@@ -474,6 +474,8 @@ fn batched_single_chunk_onehot_decompose_fold_matches_individual_aggregation() {
             .map(|(poly, poly_challenges)| {
                 poly.decompose_fold::<D>(poly_challenges, num_positions_per_block, 1, 0)
                     .unwrap()
+                    .into_narrow()
+                    .unwrap()
             })
             .collect::<Vec<_>>(),
     );
@@ -487,7 +489,7 @@ fn batched_single_chunk_onehot_decompose_fold_matches_individual_aggregation() {
     )
     .expect("onehot batched path should apply");
 
-    assert_eq!(got, expected);
+    assert_eq!(got.into_narrow().unwrap(), expected);
 }
 
 #[test]

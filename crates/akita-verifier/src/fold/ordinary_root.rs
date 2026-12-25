@@ -5,8 +5,8 @@ use crate::claims::ClaimReplay;
 use crate::stages::opening_claims::{finalize_claims, verify_coefficient_packing_root_prefix};
 use akita_error::AkitaError;
 use akita_params::{
-    BasisMode, CommittedGroupParams, FoldParams, OpeningClaimsLayout, RelationWitnessGeometry,
-    SetupContributionMode, TerminalFoldParams,
+    BasisMode, CommittedGroupParams, FoldParams, FoldProofShape, OpeningClaimsLayout,
+    RelationWitnessGeometry, SetupContributionMode, TerminalFoldParams,
 };
 use akita_serialization::AkitaSerialize;
 use akita_transcript::ChallengeCodec;
@@ -91,25 +91,13 @@ where
         basis,
         root_lp,
     )?;
-    let payload_geometry = relation_layout.opening_payload_geometry()?;
-    let opening_payload = receive_opening_payload::<F, E, _>(grinding, 0, &payload_geometry)?;
-    let prefix = finalize_claims::<F, E, _>(opening_batch, material, grinding, 0)?;
-    let order = opening_batch.root_group_order()?;
-    let commitment_payloads = order
-        .into_iter()
-        .map(|group_index| Ok(claims.group_commitment(group_index)?.rows().clone()))
-        .collect::<Result<Vec<_>, AkitaError>>()?;
     let witness_len = root_lp.output_witness_len::<F>(opening_batch, E::DEGREE)?;
     let (next_witness, next_witness_ring_dim, next_opening_source_len, stage3) =
         if let Some(next) = next_fold_params {
             let ring_dim = next.params.d_a();
-            let coefficient_count = next
-                .params
-                .outer_payload_geometry()?
-                .transmitted_coefficients();
             let committed_len = akita_params::witness_commitment_domain_len(witness_len, ring_dim)?;
             (
-                NextWitnessPlan::OuterPayload { coefficient_count },
+                NextWitnessPlan::OuterPayload,
                 ring_dim,
                 committed_len / ring_dim,
                 matches!(
@@ -135,15 +123,7 @@ where
                 None,
             )
         };
-    let challenge_field_bits = F::MODULUS_BITS
-        .checked_mul(
-            u32::try_from(E::DEGREE)
-                .map_err(|_| AkitaError::InvalidSetup("extension degree overflow".into()))?,
-        )
-        .ok_or_else(|| AkitaError::InvalidSetup("challenge field width overflow".into()))?;
-    let level_layout = akita_params::nonterminal_level_layout(
-        F::MODULUS_BITS,
-        challenge_field_bits,
+    let fold_shape = FoldProofShape::derive(
         root_lp,
         root_lp.relation_address_geometry(
             opening_batch,
@@ -153,6 +133,15 @@ where
         )?,
         next_fold_params.map(|next| &next.params),
     )?;
+    fold_shape.validate_base_field_bits(F::MODULUS_BITS)?;
+    let opening_payload =
+        receive_opening_payload::<F, E, _>(grinding, 0, &fold_shape.opening_payload_geometry())?;
+    let prefix = finalize_claims::<F, E, _>(opening_batch, material, grinding, 0)?;
+    let order = opening_batch.root_group_order()?;
+    let commitment_payloads = order
+        .into_iter()
+        .map(|group_index| Ok(claims.group_commitment(group_index)?.rows().clone()))
+        .collect::<Result<Vec<_>, AkitaError>>()?;
     verify_fold(
         setup,
         grinding,
@@ -164,7 +153,7 @@ where
             commitment_payloads,
             prefix,
             w_len: witness_len,
-            level_layout,
+            fold_shape,
             next_witness,
             next_witness_ring_dim,
             next_opening_source_len,

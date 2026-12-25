@@ -4,6 +4,8 @@ mod rotations;
 
 use rotations::{add_rotated, prepare_rotations, PreparedRotations};
 
+use crate::opaque::{sparse_challenge_norms, FoldAccumulatorRanges, FoldResponse};
+
 #[cfg(feature = "parallel")]
 const TASKS_PER_RAYON_WORKER: usize = 4;
 const DECOMPOSE_POSITION_WORKING_SET_TARGET: usize = 1 << 21;
@@ -277,15 +279,42 @@ fn expand_onehot_accum<const D: usize>(
     expanded
 }
 
-pub(super) fn finish_decompose_fold<const D: usize>(
+fn finish_decompose_fold<const D: usize>(
     compressed_accum: Vec<[i32; D]>,
     num_digits: usize,
-) -> DecomposeFoldWitness {
+) -> FoldResponse {
     let coeff_accum = {
         let _span = tracing::info_span!("onehot_expand_accum").entered();
         expand_onehot_accum(compressed_accum, num_digits)
     };
-    DecomposeFoldWitness::from_centered_rows(coeff_accum)
+    FoldResponse::from_centered_rows(coeff_accum)
+}
+
+/// One-hot cells are `0` or `1`; the challenges of all sources fold each
+/// block, so every source counts as a claim.
+fn certify_onehot_ranges<F, I, const D: usize>(
+    sources: &[DecomposeSource<'_, F, I>],
+    challenges: &[SparseChallenge],
+    ranges: &[std::ops::Range<usize>],
+) -> Result<Option<FoldAccumulatorRanges>, AkitaError>
+where
+    F: Field,
+    I: OneHotIndex,
+{
+    FoldAccumulatorRanges::certify::<D>(ranges, sources.len(), 1, |blocks| {
+        let mut block_challenges = Vec::with_capacity(sources.len());
+        for source in sources {
+            let start = source.challenge_start + blocks.start;
+            let end =
+                source.challenge_start + blocks.end.min(source.active_blocks).max(blocks.start);
+            block_challenges.push(challenges.get(start..end).ok_or_else(|| {
+                AkitaError::InvalidInput("one-hot fold range exceeds the challenges".into())
+            })?);
+        }
+        Ok(sparse_challenge_norms(
+            block_challenges.into_iter().flatten(),
+        ))
+    })
 }
 
 impl<F: Field, I: OneHotIndex> OneHotPoly<F, I> {
@@ -342,7 +371,7 @@ impl<F: Field, I: OneHotIndex> OneHotPoly<F, I> {
         chunk_ranges: &[std::ops::Range<usize>],
         num_positions_per_block: usize,
         num_digits: usize,
-    ) -> Result<Vec<DecomposeFoldWitness>, AkitaError>
+    ) -> Result<Vec<FoldResponse>, AkitaError>
     where
         F: Field + CanonicalEncoding,
     {
@@ -352,15 +381,27 @@ impl<F: Field, I: OneHotIndex> OneHotPoly<F, I> {
             challenges_per_poly,
             num_positions_per_block,
         )?;
+        let accumulator_ranges =
+            certify_onehot_ranges::<F, I, D>(&sources, challenges, chunk_ranges)?;
         let accumulators = accumulate_indices_chunked::<F, I, D>(
             &sources,
             challenges,
-            chunk_ranges,
+            accumulator_ranges
+                .as_ref()
+                .map_or(chunk_ranges, FoldAccumulatorRanges::parts),
             num_positions_per_block,
         )?;
-        Ok(cfg_into_iter!(accumulators)
-            .map(|accumulator| finish_decompose_fold(accumulator, num_digits))
-            .collect())
+        let Some(accumulator_ranges) = accumulator_ranges else {
+            return Ok(cfg_into_iter!(accumulators)
+                .map(|accumulator| finish_decompose_fold(accumulator, num_digits))
+                .collect());
+        };
+        accumulator_ranges.combine(
+            accumulators
+                .into_iter()
+                .map(|accumulator| expand_onehot_accum(accumulator, num_digits))
+                .collect(),
+        )
     }
 
     /// Fused decompose-fold of `polys`, each consuming exactly
@@ -372,7 +413,7 @@ impl<F: Field, I: OneHotIndex> OneHotPoly<F, I> {
         challenges_per_poly: usize,
         num_positions_per_block: usize,
         num_digits: usize,
-    ) -> Result<DecomposeFoldWitness, AkitaError>
+    ) -> Result<FoldResponse, AkitaError>
     where
         F: Field + CanonicalEncoding,
     {
@@ -382,8 +423,27 @@ impl<F: Field, I: OneHotIndex> OneHotPoly<F, I> {
             challenges_per_poly,
             num_positions_per_block,
         )?;
-        let compressed =
-            accumulate_indices::<F, I, D>(&sources, challenges, num_positions_per_block)?;
-        Ok(finish_decompose_fold(compressed, num_digits))
+        let blocks = 0..challenges_per_poly;
+        let Some(accumulator_ranges) =
+            certify_onehot_ranges::<F, I, D>(&sources, challenges, std::slice::from_ref(&blocks))?
+        else {
+            let compressed =
+                accumulate_indices::<F, I, D>(&sources, challenges, num_positions_per_block)?;
+            return Ok(finish_decompose_fold(compressed, num_digits));
+        };
+        accumulator_ranges
+            .combine(
+                accumulate_indices_chunked::<F, I, D>(
+                    &sources,
+                    challenges,
+                    accumulator_ranges.parts(),
+                    num_positions_per_block,
+                )?
+                .into_iter()
+                .map(|accumulator| expand_onehot_accum(accumulator, num_digits))
+                .collect(),
+            )?
+            .pop()
+            .ok_or_else(|| AkitaError::Internal("one-hot fold omitted its output".into()))
     }
 }

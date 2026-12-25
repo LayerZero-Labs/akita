@@ -80,7 +80,7 @@ pub fn retarget_group_role_dims(
     params.own_group_mut().profile.outer.matrix = OuterCommitMatrixParams::try_new_with_min_rank(
         crate::SisTableKey {
             policy: outer.security_policy(),
-            table_digest: outer.sis_table_key().table_digest,
+            table_digest: outer.sis_table_key().unwrap().table_digest,
             modulus_profile: outer.sis_modulus_profile(),
             role: crate::sis::SisMatrixRole::Outer,
             ring_dimension: u32::try_from(outer_ring_dimension).expect("test ring dimension"),
@@ -116,7 +116,7 @@ pub fn retarget_group_role_dims_wide(
     params.own_group_mut().profile.outer.matrix = OuterCommitMatrixParams::try_new_with_min_rank(
         crate::SisTableKey {
             policy: outer.security_policy(),
-            table_digest: outer.sis_table_key().table_digest,
+            table_digest: outer.sis_table_key().unwrap().table_digest,
             modulus_profile: outer.sis_modulus_profile(),
             role: crate::sis::SisMatrixRole::Outer,
             ring_dimension: u32::try_from(outer_ring_dimension).expect("test ring dimension"),
@@ -175,7 +175,7 @@ fn certify_test_sis_bounds(lp: &mut CommittedGroupParams) {
     );
     lp.own_group_mut().profile.outer.matrix = OuterCommitMatrixParams::new_unchecked(
         lp.outer().matrix.security_policy(),
-        lp.outer().matrix.sis_table_key().table_digest,
+        lp.outer().matrix.sis_table_key().unwrap().table_digest,
         lp.outer().matrix.sis_modulus_profile(),
         lp.outer().matrix.output_rank(),
         lp.outer().matrix.input_width(),
@@ -200,11 +200,21 @@ pub fn sample_multi_group_root_params() -> (CommittedGroupParams, OpeningClaimsL
     certify_test_sis_bounds(&mut precommit_lp);
     let outer_commit_matrix = OuterCommitMatrixParams::new_unchecked(
         precommit_lp.outer().matrix.security_policy(),
-        precommit_lp.outer().matrix.sis_table_key().table_digest,
+        precommit_lp
+            .outer()
+            .matrix
+            .sis_table_key()
+            .unwrap()
+            .table_digest,
         precommit_lp.outer().matrix.sis_modulus_profile(),
         5,
         precommit_lp.outer().matrix.input_width(),
-        precommit_lp.outer().matrix.coeff_linf_bound(),
+        precommit_lp
+            .outer()
+            .matrix
+            .sis_table_key()
+            .unwrap()
+            .coeff_linf_bound,
         precommit_lp.d_a(),
     );
     let mut layout = GroupCommitPhaseParams::from_params_unchecked_for_test(
@@ -235,21 +245,21 @@ fn configure_test_role_dims(lp: &mut CommittedGroupParams, d_b: usize, d_d: usiz
     let outer = &lp.outer().matrix;
     lp.own_group_mut().profile.outer.matrix = OuterCommitMatrixParams::new_unchecked(
         outer.security_policy(),
-        outer.sis_table_key().table_digest,
+        outer.sis_table_key().unwrap().table_digest,
         outer.sis_modulus_profile(),
         outer.output_rank(),
         outer.input_width() * (d_a / d_b),
-        outer.coeff_linf_bound(),
+        outer.sis_table_key().unwrap().coeff_linf_bound,
         d_b,
     );
     let open = &lp.open().matrix;
     lp.open_matrix = OpenCommitMatrixParams::new_unchecked(
         open.security_policy(),
-        open.sis_table_key().table_digest,
+        open.sis_table_key().unwrap().table_digest,
         open.sis_modulus_profile(),
         open.output_rank(),
         open.input_width() * (d_a / d_d),
-        open.coeff_linf_bound(),
+        open.sis_table_key().unwrap().coeff_linf_bound,
         d_d,
     );
 }
@@ -287,11 +297,11 @@ pub(crate) fn address_oracle_precommit(
     let outer = &lp.outer().matrix;
     lp.own_group_mut().profile.outer.matrix = OuterCommitMatrixParams::new_unchecked(
         outer.security_policy(),
-        outer.sis_table_key().table_digest,
+        outer.sis_table_key().unwrap().table_digest,
         outer.sis_modulus_profile(),
         outer.output_rank(),
         outer.input_width() * claims,
-        outer.coeff_linf_bound(),
+        outer.sis_table_key().unwrap().coeff_linf_bound,
         d_b,
     );
     let layout = GroupCommitPhaseParams::from_params_unchecked_for_test(
@@ -387,7 +397,7 @@ pub fn committed_params_with_geometry(
     let outer = params.outer().matrix;
     params.own_group_mut().profile.outer.matrix = crate::OuterCommitMatrixParams::try_new(
         outer.security_policy(),
-        outer.sis_table_key().table_digest,
+        outer.sis_table_key().unwrap().table_digest,
         outer.sis_modulus_profile(),
         outer.output_rank(),
         outer.input_width(),

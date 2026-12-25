@@ -46,9 +46,12 @@ impl SignedDigitBounds {
     /// Whether every observed digit lies in the balanced base-`2^log_basis`
     /// interval `[-2^(log_basis - 1), 2^(log_basis - 1) - 1]`.
     pub(crate) fn fits_balanced_log_basis(self, log_basis: u32) -> bool {
-        let Some(abs_bound) = akita_params::balanced_signed_digit_abs_bound(log_basis) else {
-            return false;
-        };
+        akita_params::balanced_signed_digit_abs_bound(log_basis)
+            .is_some_and(|abs_bound| self.fits_balanced_abs(abs_bound))
+    }
+
+    /// Whether every observed digit `c` satisfies `-abs_bound <= c < abs_bound`.
+    pub(crate) fn fits_balanced_abs(self, abs_bound: u64) -> bool {
         u64::from(self.negative_abs_max) <= abs_bound && u64::from(self.positive_max) < abs_bound
     }
 
@@ -356,6 +359,24 @@ impl PackedSignedDigitWriter {
             pending: [0; DIGITS_PER_BLOCK],
             bounds: SignedDigitBounds::ZERO,
         })
+    }
+
+    /// Allocate `len` digits at the narrowest width that holds every `c` with
+    /// `-abs_bound <= c < abs_bound`.
+    pub(crate) fn for_balanced_abs(len: usize, abs_bound: u64) -> Result<Self, AkitaError> {
+        let negative_abs_max = u8::try_from(abs_bound)
+            .ok()
+            .filter(|abs| (1..=i8::MIN.unsigned_abs()).contains(abs))
+            .ok_or_else(|| {
+                AkitaError::InvalidInput(format!(
+                    "balanced digit bound {abs_bound} does not fit signed 8-bit storage"
+                ))
+            })?;
+        let bit_width = minimum_signed_bit_width(SignedDigitBounds {
+            negative_abs_max,
+            positive_max: negative_abs_max - 1,
+        });
+        Self::new(len, bit_width)
     }
 
     pub(crate) fn position(&self) -> usize {

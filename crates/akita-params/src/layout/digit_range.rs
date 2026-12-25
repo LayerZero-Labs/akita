@@ -129,8 +129,10 @@ impl Valid for PhysicalL2NormProofWireShape {
 ///
 /// This is the single authority for the supported basis, product-stage
 /// arities, leaf factorization, proof shape, and child-claim order. It is
-/// constructed from the concrete range basis already selected by the
-/// ring-switch boundary and has no dependency on level parameters.
+/// constructed from a concrete range basis and has no dependency on level
+/// parameters. An ordinary non-terminal fold level's plan comes from
+/// [`crate::FoldProofShape`]; a binary root's comes from
+/// `akita_types::binary::BINARY_ROOT_LOG_DIGIT_BOUND`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct DigitRangePlan {
     log_basis: u8,
@@ -380,6 +382,10 @@ pub(crate) struct PhysicalL2NormShape {
 }
 
 impl DigitRangeRouteShape {
+    pub(crate) const fn plan(self) -> DigitRangePlan {
+        self.plan
+    }
+
     pub(crate) fn stages(self) -> impl Iterator<Item = Stage1StageShape> {
         let count = if self.norm.is_some() {
             self.plan.product_stage_arities().len()

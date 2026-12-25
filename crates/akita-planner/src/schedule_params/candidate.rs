@@ -97,12 +97,15 @@ pub(super) fn derive_outer_commitment_candidate(
     ) else {
         return Ok(None);
     };
-    let Some(norm_t) = rounded_up_collision_inf_norm(
+    let Some(ScheduleSisBound::Linf(norm_t)) = rounded_up_collision_bound(
         policy.sis_security_policy,
+        policy.sis_table_digest,
         policy.sis_modulus_profile,
         akita_params::SisMatrixRole::Outer,
         dimensions.d_b(),
-        log_basis_open,
+        SegmentBound::DigitRange {
+            log_basis: log_basis_open,
+        },
     ) else {
         return Ok(None);
     };

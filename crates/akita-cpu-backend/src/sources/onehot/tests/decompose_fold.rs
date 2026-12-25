@@ -94,6 +94,8 @@ fn batched_direct_indices_match_dense_aggregation() {
                 materialize_onehot_as_dense::<F, D, _>(poly)
                     .decompose_fold::<D>(challenges, POSITIONS_PER_BLOCK, 2, 3)
                     .unwrap()
+                    .into_narrow()
+                    .unwrap()
             })
             .collect::<Vec<_>>(),
     );
@@ -107,5 +109,34 @@ fn batched_direct_indices_match_dense_aggregation() {
     )
     .unwrap();
 
-    assert_eq!(got, expected);
+    assert_eq!(got.into_narrow().unwrap(), expected);
+}
+
+#[test]
+fn fused_fold_past_i32_splits_and_matches_the_closed_form() {
+    type F = Prime24Offset3;
+    const D: usize = 64;
+    const BLOCKS: usize = 1 << 17;
+
+    // Every coefficient is hot, so each one-position block is the ring
+    // `sum_i X^i`.
+    let poly = OneHotPoly::<F, u8>::new(1, vec![Some(0); BLOCKS * D]).unwrap();
+    let polys = [&poly; 3];
+    let challenge = SparseChallenge {
+        positions: (0..D as u32).collect::<Vec<_>>().into(),
+        coeffs: vec![127i8; D].into(),
+    };
+    let challenges = vec![challenge; polys.len() * BLOCKS];
+    let got =
+        OneHotPoly::decompose_fold_batched_onehot::<D>(&polys, &challenges, BLOCKS, 1, 1).unwrap();
+
+    // `(sum_i X^i) * 127 (sum_j X^j)` has coefficient
+    // `127 * ((k + 1) - (D - 1 - k))` at `X^k` in `Z[X]/(X^D + 1)`, and the
+    // fold adds it once per block of each polynomial.
+    let folds = (polys.len() * BLOCKS) as i64;
+    let expected = (0..D as i64)
+        .map(|k| folds * 127 * (2 * k + 2 - D as i64))
+        .collect::<Vec<_>>();
+    assert!(expected[0] < i64::from(i32::MIN) && expected[D - 1] > i64::from(i32::MAX));
+    assert_eq!(got.centered_coeffs_i64(), expected);
 }

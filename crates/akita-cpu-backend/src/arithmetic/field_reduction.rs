@@ -110,7 +110,7 @@ fn tensor_pack_digits<const D: usize>(
             return Ok(packed);
         }
     }
-    pack_tensor_base_lift_i8_digits::<D>(logical_w.digits(), extension_degree, width)
+    pack_tensor_base_lift_i8_digits::<D>(logical_w.packed_digits().iter(), extension_degree, width)
 }
 
 // For a fixed quarter-lane j, let (a,b) and (c,d) be the two head
@@ -178,16 +178,17 @@ mod tests {
         let packed = tensor_pack_recursive_witness::<F, E, D>(&witness).unwrap();
         let stored = packed.to_i8_digits();
         assert!(stored[logical_len..].contains(&3));
-        let (bytes, width, negative, positive) = packed.packed_representation_parts();
+        let digits = packed.packed_digits();
+        let bounds = digits.bounds();
 
         crate::commitment::ShortNormRepresentation::new(
-            bytes,
+            digits.encoded_bytes(),
             packed.live_coeff_len(),
             stored.len(),
             packed.committed_coeff_len().unwrap(),
-            width,
-            negative,
-            positive,
+            digits.bit_width(),
+            bounds.negative_abs_max(),
+            bounds.positive_max(),
         )
         .unwrap();
     }

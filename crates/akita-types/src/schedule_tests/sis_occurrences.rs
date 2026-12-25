@@ -1,4 +1,5 @@
 use super::*;
+use akita_params::ScheduleSisBound;
 
 #[test]
 fn covers_prefix_compressed_raw_terminal_and_l2_routes() {
@@ -114,7 +115,7 @@ fn covers_precommitted_groups_and_preserves_their_identity_binding() {
     group_params.own_group_mut().profile.outer.matrix =
         akita_params::sis::OuterCommitMatrixParams::new_unchecked(
             outer.security_policy(),
-            outer.sis_table_key().table_digest,
+            outer.sis_table_key().unwrap().table_digest,
             outer.sis_modulus_profile(),
             outer.output_rank(),
             outer.input_width(),
@@ -126,15 +127,7 @@ fn covers_precommitted_groups_and_preserves_their_identity_binding() {
         .d_segment_width(1, schedule.root.params.role_dims().d_d())
         .expect("root precommitted D width");
     let open = schedule.root.params.open().matrix;
-    let widened_open = akita_params::sis::OpenCommitMatrixParams::new_unchecked(
-        open.security_policy(),
-        open.sis_table_key().table_digest,
-        open.sis_modulus_profile(),
-        open.output_rank(),
-        open.input_width() + extra_d_width,
-        open.coeff_linf_bound(),
-        open.ring_dimension(),
-    );
+    let widened_open = open.with_input_width(open.input_width() + extra_d_width);
     schedule.root.params.open_matrix = widened_open;
     schedule
         .root

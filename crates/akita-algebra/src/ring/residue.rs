@@ -301,14 +301,16 @@ mod tests {
             check_product_identity::<Prime32Offset99, FpExt4<Prime32Offset99>, 8>(seed + 30);
             check_product_identity::<Prime64Offset59, Ext2<Prime64Offset59>, 16>(seed + 40);
             check_product_identity::<Prime64Offset59, Ext2<Prime64Offset59>, 32>(seed + 50);
+            check_product_identity::<Prime128Offset6A23801F, Prime128Offset6A23801F, 32>(seed + 80);
             check_product_identity::<Prime128Offset6A23801F, Prime128Offset6A23801F, 64>(seed + 60);
             check_product_identity::<Prime128Offset6A23801F, Prime128Offset6A23801F, 128>(
                 seed + 70,
             );
         }
 
-        // This is the complete commitment-dimension admission surface. Keep
-        // it synchronized with `akita_params::SUPPORTED_COMMITMENT_RING_DIMS`.
+        // With the d=32 rows above, this is the complete commitment-dimension
+        // admission surface. Keep it synchronized with
+        // `akita_params::SUPPORTED_COMMITMENT_RING_DIMS`.
         check_admitted_dimensions!(Prime32Offset99, FpExt4<Prime32Offset99>, 101);
         check_admitted_dimensions!(Prime64Offset59, Ext2<Prime64Offset59>, 201);
         check_admitted_dimensions!(Prime128Offset6A23801F, Prime128Offset6A23801F, 301);

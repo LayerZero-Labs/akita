@@ -6,9 +6,9 @@ use crate::transcript_grinding::{
 use crate::{
     independent_batch_loss_factor, multilinear_point_loss_factor, polynomial_identity_loss_factor,
     powers_batch_loss_factor, ring_switch_alpha_loss_factor, ChallengeFieldOrder,
-    CommittedGroupParams, DigitRangePlan, FoldChallengeCost, FoldSchedule, FoldSuccessor,
+    CommittedGroupParams, FoldChallengeCost, FoldProofShape, FoldSchedule, FoldSuccessor,
     GrindingPlan, GrindingRun, GrindingSite, OpeningClaimsLayout, PolynomialGroupLayout,
-    SumcheckProtocol, TranscriptGrindingCost, MAX_SETUP_BATCH_CLAIMS,
+    RelationAddressGeometry, SumcheckProtocol, TranscriptGrindingCost, MAX_SETUP_BATCH_CLAIMS,
 };
 use akita_error::{
     narrowing::{usize_to_u32, usize_to_u64},
@@ -40,7 +40,7 @@ fn validate_claim_extension_degree(extension_degree: usize) -> Result<(), AkitaE
 pub fn transcript_grinding_cost_for_planner_edge(
     params: &CommittedGroupParams,
     fold: FoldChallengeCost,
-    relation_geometry: crate::RelationAddressGeometry,
+    relation_geometry: RelationAddressGeometry,
     layout: &OpeningClaimsLayout,
     successor: FoldSuccessor<'_>,
     terminal_fold: Option<FoldChallengeCost>,
@@ -66,7 +66,7 @@ pub fn transcript_grinding_cost_for_planner_edge(
         claim_extension_degree,
         level,
         params,
-        relation_geometry.relation_point_variable_count(),
+        relation_geometry,
         layout,
         successor,
         false,
@@ -114,16 +114,12 @@ pub fn derive_transcript_grinding_plan_from_public_shape(
         .map_or(FoldSuccessor::Terminal(&schedule.terminal), |step| {
             FoldSuccessor::Recursive(&step.params)
         });
-    let root_rounds = schedule
-        .root
-        .params
-        .relation_address_geometry(
-            root_layout,
-            claim_extension_degree,
-            root_successor.ring_dimension(),
-            schedule.root.output_witness_len,
-        )?
-        .relation_point_variable_count();
+    let root_relation_geometry = schedule.root.params.relation_address_geometry(
+        root_layout,
+        claim_extension_degree,
+        root_successor.ring_dimension(),
+        schedule.root.output_witness_len,
+    )?;
     if setup_batch_level.is_some_and(|level| level as usize > schedule.recursive_folds.len()) {
         return Err(AkitaError::InvalidSetup(
             "setup batch target must be a nonterminal fold".into(),
@@ -135,7 +131,7 @@ pub fn derive_transcript_grinding_plan_from_public_shape(
         claim_extension_degree,
         0,
         &schedule.root.params,
-        root_rounds,
+        root_relation_geometry,
         root_layout,
         root_successor,
         setup_batch_level == Some(0),
@@ -151,15 +147,12 @@ pub fn derive_transcript_grinding_plan_from_public_shape(
             .map_or(FoldSuccessor::Terminal(&schedule.terminal), |step| {
                 FoldSuccessor::Recursive(&step.params)
             });
-        let relation_rounds = fold
-            .params
-            .relation_address_geometry(
-                &layout,
-                claim_extension_degree,
-                successor.ring_dimension(),
-                fold.output_witness_len,
-            )?
-            .relation_point_variable_count();
+        let relation_geometry = fold.params.relation_address_geometry(
+            &layout,
+            claim_extension_degree,
+            successor.ring_dimension(),
+            fold.output_witness_len,
+        )?;
         let level = usize_to_u32(index + 1, "grinding level")?;
         predecessor_rounds = append_nonterminal(
             &mut sink,
@@ -167,7 +160,7 @@ pub fn derive_transcript_grinding_plan_from_public_shape(
             claim_extension_degree,
             level,
             &fold.params,
-            relation_rounds,
+            relation_geometry,
             &layout,
             successor,
             setup_batch_level == Some(level),
@@ -195,7 +188,7 @@ fn append_nonterminal(
     extension_degree: usize,
     level: u32,
     params: &CommittedGroupParams,
-    relation_rounds: usize,
+    relation_geometry: RelationAddressGeometry,
     layout: &OpeningClaimsLayout,
     successor: FoldSuccessor<'_>,
     setup_batch: bool,
@@ -231,15 +224,15 @@ fn append_nonterminal(
     )?)?;
 
     let successor_opening_vars = successor.recursive_opening_num_vars()?;
-    let tau0_width = relation_rounds;
-    if tau0_width > successor_opening_vars {
+    let rounds = relation_geometry.relation_point_variable_count();
+    if rounds > successor_opening_vars {
         return Err(AkitaError::InvalidSetup(
             "grinding Stage 2 point exceeds successor opening width".into(),
         ));
     }
     sink.push(GrindingRun::proof_of_work(
         GrindingSite::Tau0Point { level },
-        multilinear_point_loss_factor(tau0_width)?,
+        multilinear_point_loss_factor(rounds)?,
         challenge_order,
     )?)?;
     sink.push(GrindingRun::proof_of_work(
@@ -248,13 +241,16 @@ fn append_nonterminal(
         challenge_order,
     )?)?;
 
-    let rounds = tau0_width;
-    let basis = 1usize
-        .checked_shl(params.open().digits.log_basis)
-        .ok_or_else(|| AkitaError::InvalidSetup("digit-range basis exceeds usize".into()))?;
-    let range = DigitRangePlan::new(basis)?;
-    let shape = range.route_shape(rounds, params.inner().matrix.security_route())?;
-    for (stage_index, stage_shape) in shape.stages().enumerate() {
+    let shape = FoldProofShape::derive(
+        params,
+        relation_geometry,
+        match successor {
+            FoldSuccessor::Recursive(next) => Some(next),
+            FoldSuccessor::Terminal(_) => None,
+        },
+    )?;
+    let stage1 = shape.norm_check();
+    for (stage_index, stage_shape) in stage1.stages().enumerate() {
         let stage = usize_to_u32(stage_index, "Stage 1 grinding stage")?;
         let full_round_degree =
             stage_shape.sumcheck_proof.1.checked_add(1).ok_or_else(|| {
@@ -276,7 +272,7 @@ fn append_nonterminal(
             )?)?;
         }
     }
-    if let Some(norm) = shape.norm {
+    if let Some(norm) = stage1.norm {
         if norm.subclaims > 0 {
             sink.push(GrindingRun::proof_of_work(
                 GrindingSite::L2SubclaimBatch { level },
@@ -315,13 +311,14 @@ fn append_nonterminal(
         1,
         challenge_order,
     )?)?;
+    let stage2 = shape.stage2_sumcheck();
     sink.sumcheck_rounds(SumcheckRoundBatch {
         challenge_order,
         protocol: SumcheckProtocol::Stage2,
         level,
         stage: 0,
-        rounds,
-        degree: 3,
+        rounds: stage2.num_rounds(),
+        degree: stage2.degree_bound(),
     })?;
     // A setup batch draws its coefficients after Stage 2: Stage 3 then reduces
     // the batch, or, without Stage 3, the verifier decides it directly.
@@ -504,7 +501,7 @@ fn append_claim_batch(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::SisModulusProfileId;
+    use crate::{DigitRangePlan, SisModulusProfileId};
     use akita_challenges::FoldChallengeDistribution;
 
     // Pre-PR 56 per-round construction retained as an independent parity oracle.
@@ -582,6 +579,9 @@ mod tests {
                     }
                     current.set_precommitted_groups(preceding).unwrap();
                     let successor = params(128);
+                    let relation_geometry = current
+                        .relation_address_geometry(&layout, 1, successor.d_a(), 64)
+                        .unwrap();
                     let mut runs = Vec::new();
                     append_nonterminal(
                         &mut |run| {
@@ -592,7 +592,7 @@ mod tests {
                         1,
                         0,
                         &current,
-                        7,
+                        relation_geometry,
                         &layout,
                         FoldSuccessor::Recursive(&successor),
                         false,
@@ -616,10 +616,10 @@ mod tests {
         let successor = params(128);
         let layout = OpeningClaimsLayout::new(6, 1).expect("opening layout");
         let output_witness_len = 64;
-        let expected_rounds = current
+        let relation_geometry = current
             .relation_address_geometry(&layout, 1, successor.d_a(), output_witness_len)
-            .expect("relation geometry")
-            .relation_point_variable_count();
+            .expect("relation geometry");
+        let expected_rounds = relation_geometry.relation_point_variable_count();
         assert_eq!(expected_rounds, 7);
         assert_ne!(
             expected_rounds,
@@ -638,7 +638,7 @@ mod tests {
             1,
             0,
             &current,
-            expected_rounds,
+            relation_geometry,
             &layout,
             FoldSuccessor::Recursive(&successor),
             false,
@@ -746,6 +746,15 @@ mod tests {
                                 )
                                 .unwrap();
                         }
+                        let relation_geometry =
+                            RelationAddressGeometry::new_with_coefficient_block(
+                                current.role_dims(),
+                                1,
+                                1,
+                                1 << rounds,
+                            )
+                            .unwrap();
+                        assert_eq!(relation_geometry.relation_point_variable_count(), rounds);
                         let mut actual = Vec::new();
                         append_nonterminal(
                             &mut |run| {
@@ -756,7 +765,7 @@ mod tests {
                             1,
                             2,
                             &current,
-                            rounds,
+                            relation_geometry,
                             &layout,
                             FoldSuccessor::Recursive(&successor),
                             false,
@@ -769,7 +778,7 @@ mod tests {
                             1,
                             2,
                             &current,
-                            rounds,
+                            relation_geometry,
                             &layout,
                             FoldSuccessor::Recursive(&successor),
                             false,
@@ -991,6 +1000,9 @@ mod tests {
         let successor = params(128);
         for (polynomials, expected) in [(1usize, None), (2, Some((2, 2))), (9, Some((9, 4)))] {
             let layout = OpeningClaimsLayout::new(6, polynomials).unwrap();
+            let relation_geometry = current
+                .relation_address_geometry(&layout, 1, successor.d_a(), 64)
+                .unwrap();
             let mut runs = Vec::new();
             append_nonterminal(
                 &mut |run| {
@@ -1001,7 +1013,7 @@ mod tests {
                 1,
                 0,
                 &current,
-                7,
+                relation_geometry,
                 &layout,
                 FoldSuccessor::Recursive(&successor),
                 false,

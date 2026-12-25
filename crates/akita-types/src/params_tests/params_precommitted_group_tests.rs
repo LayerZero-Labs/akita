@@ -111,11 +111,11 @@ fn group_role_dims_use_group_a_b_and_level_shared_d() {
     let outer = &precommitted.profile.outer.matrix;
     precommitted.profile.outer.matrix = OuterCommitMatrixParams::new_unchecked(
         outer.security_policy(),
-        outer.sis_table_key().table_digest,
+        outer.sis_table_key().unwrap().table_digest,
         outer.sis_modulus_profile(),
         outer.output_rank(),
         outer.input_width(),
-        outer.coeff_linf_bound(),
+        outer.sis_table_key().unwrap().coeff_linf_bound,
         64,
     );
     let dims = lp
@@ -167,14 +167,18 @@ fn precommit_admission_fixture() -> (
         policy.num_response_chunks,
     )
     .expect("A admission bound");
-    let b_bound = akita_params::sis::rounded_up_collision_inf_norm(
-        policy.sis_security_policy,
-        policy.sis_modulus_profile,
-        akita_params::SisMatrixRole::Outer,
-        64,
-        3,
-    )
-    .expect("B admission bound");
+    let Some(akita_params::ScheduleSisBound::Linf(b_bound)) =
+        akita_params::sis::rounded_up_collision_bound(
+            policy.sis_security_policy,
+            policy.sis_table_digest,
+            policy.sis_modulus_profile,
+            akita_params::SisMatrixRole::Outer,
+            64,
+            akita_params::SegmentBound::DigitRange { log_basis: 3 },
+        )
+    else {
+        panic!("B admission bound");
+    };
     let inner_commit_matrix = InnerCommitMatrixParams::try_new_with_min_rank(
         akita_params::SisTableKey {
             policy: policy.sis_security_policy,
@@ -300,12 +304,13 @@ fn precommit_admission_rejects_policy_and_basis_mismatches() {
     let mut wrong_outer_depth = layout;
     wrong_outer_depth.outer.digits.num_digits += 1;
     let outer = wrong_outer_depth.outer.matrix;
-    wrong_outer_depth.outer.matrix = OuterCommitMatrixParams::try_new_with_min_rank(
-        outer.sis_table_key(),
-        outer.input_width()
-            + wrong_outer_depth.inner.matrix.output_rank() * wrong_outer_depth.blocks.live_blocks,
-    )
-    .expect("canonical wrong-depth B matrix");
+    wrong_outer_depth.outer.matrix = outer
+        .try_with_min_rank(
+            outer.input_width()
+                + wrong_outer_depth.inner.matrix.output_rank()
+                    * wrong_outer_depth.blocks.live_blocks,
+        )
+        .expect("canonical wrong-depth B matrix");
     let error = GroupOpenPhaseParams::admit(
         wrong_outer_depth,
         num_digits_fold,
@@ -355,12 +360,12 @@ fn precommit_admission_rejects_insufficient_a_and_b_bounds() {
     let lower_b_bound = akita_params::sis::GADGET_COEFF_LINF_ANCHORS
         .iter()
         .copied()
-        .rfind(|&bound| bound < outer.coeff_linf_bound())
+        .rfind(|&bound| bound < outer.sis_table_key().unwrap().coeff_linf_bound)
         .expect("lower supported B bound");
     low_b.outer.matrix = OuterCommitMatrixParams::try_new_with_min_rank(
         akita_params::SisTableKey {
             coeff_linf_bound: lower_b_bound,
-            ..outer.sis_table_key()
+            ..outer.sis_table_key().unwrap()
         },
         outer.input_width(),
     )
@@ -432,15 +437,7 @@ fn native_group_dimensions_are_independent_of_final_group_order() {
         128,
     );
     let outer = &precommitted.profile.outer.matrix;
-    precommitted.profile.outer.matrix = OuterCommitMatrixParams::new_unchecked(
-        outer.security_policy(),
-        outer.sis_table_key().table_digest,
-        outer.sis_modulus_profile(),
-        outer.output_rank(),
-        outer.input_width() * 2,
-        outer.coeff_linf_bound(),
-        outer.ring_dimension(),
-    );
+    precommitted.profile.outer.matrix = outer.with_input_width(outer.input_width() * 2);
     assert_eq!(lp.d_a(), 64, "the final group remains native at A=64");
     assert_eq!(
         lp.group_role_dims(&batch, 0)

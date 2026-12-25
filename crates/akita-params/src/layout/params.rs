@@ -557,6 +557,26 @@ impl CommittedGroupParams {
             .fold(self.open().digits.log_basis, u32::max)
     }
 
+    /// Bound `B` such that every coefficient `c` of this producer's recursive
+    /// witness satisfies `-B <= c < B`: the balanced range of
+    /// [`Self::witness_log_basis`].
+    ///
+    /// Extension seam: projected L2 norm check (#538). The CPU backend sizes
+    /// the storage of the witness an ordinary fold builds from this bound,
+    /// and checks that witness and every imported successor witness against
+    /// it. A fold whose witness is bounded by a norm check instead of a digit
+    /// range reports its bound here.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AkitaError::InvalidSetup`] when the basis has no signed-digit
+    /// kernel.
+    pub fn witness_coeff_abs(&self) -> Result<u64, AkitaError> {
+        crate::balanced_signed_digit_abs_bound(self.witness_log_basis()).ok_or_else(|| {
+            AkitaError::InvalidSetup("witness log basis has no signed-digit kernel".into())
+        })
+    }
+
     /// One group of this fold's opening batch, as a concrete group.
     ///
     /// Formerly returned `&dyn LevelParamsLike`, because the final group was the
@@ -947,3 +967,7 @@ impl CommittedGroupParams {
 #[cfg(test)]
 #[path = "params/internal_tests.rs"]
 mod internal_tests;
+
+#[cfg(test)]
+#[path = "params/packing_filter_tests.rs"]
+mod packing_filter_tests;

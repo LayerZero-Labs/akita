@@ -72,14 +72,8 @@ mod tests {
             successor_ring_dimension,
             output_witness_len,
         )?;
-        nonterminal_level_layout(
-            base_field_bits,
-            challenge_field_bits,
-            lp,
-            relation_geometry,
-            next_outer_payload,
-        )
-        .and_then(NonterminalLevelLayout::encoded_len)
+        FoldProofShape::derive(lp, relation_geometry, next_outer_payload)?
+            .encoded_len(base_field_bits, challenge_field_bits)
     }
 
     fn terminal_response_fixture(
@@ -399,9 +393,7 @@ mod tests {
         assert!(successor_padded_terminal_eor > stale_terminal_eor);
 
         assert_eq!(
-            nonterminal_level_layout(
-                128,
-                128,
+            FoldProofShape::derive(
                 &current,
                 current
                     .relation_address_geometry(
@@ -413,7 +405,7 @@ mod tests {
                     .unwrap(),
                 Some(&successor),
             )
-            .and_then(NonterminalLevelLayout::encoded_len)
+            .and_then(|shape| shape.encoded_len(128, 128))
             .unwrap(),
             exact_level_proof_bytes::<F, F>(
                 &current,
@@ -536,20 +528,20 @@ mod tests {
         lp.own_group_mut().profile.outer.matrix =
             akita_params::OuterCommitMatrixParams::new_unchecked(
                 lp.outer().matrix.security_policy(),
-                lp.outer().matrix.sis_table_key().table_digest,
+                lp.outer().matrix.sis_table_key().unwrap().table_digest,
                 lp.outer().matrix.sis_modulus_profile(),
                 lp.outer().matrix.output_rank(),
                 lp.outer().matrix.input_width() * 2,
-                lp.outer().matrix.coeff_linf_bound(),
+                lp.outer().matrix.sis_table_key().unwrap().coeff_linf_bound,
                 64,
             );
         lp.open_matrix = akita_params::OpenCommitMatrixParams::new_unchecked(
             lp.open().matrix.security_policy(),
-            lp.open().matrix.sis_table_key().table_digest,
+            lp.open().matrix.sis_table_key().unwrap().table_digest,
             lp.open().matrix.sis_modulus_profile(),
             lp.open().matrix.output_rank(),
             lp.open().matrix.input_width() * 4,
-            lp.open().matrix.coeff_linf_bound(),
+            lp.open().matrix.sis_table_key().unwrap().coeff_linf_bound,
             64,
         );
 
@@ -565,20 +557,30 @@ mod tests {
         next_lp.own_group_mut().profile.outer.matrix =
             akita_params::OuterCommitMatrixParams::new_unchecked(
                 next_lp.outer().matrix.security_policy(),
-                next_lp.outer().matrix.sis_table_key().table_digest,
+                next_lp.outer().matrix.sis_table_key().unwrap().table_digest,
                 next_lp.outer().matrix.sis_modulus_profile(),
                 next_lp.outer().matrix.output_rank(),
                 next_lp.outer().matrix.input_width() * 2,
-                next_lp.outer().matrix.coeff_linf_bound(),
+                next_lp
+                    .outer()
+                    .matrix
+                    .sis_table_key()
+                    .unwrap()
+                    .coeff_linf_bound,
                 64,
             );
         next_lp.open_matrix = akita_params::OpenCommitMatrixParams::new_unchecked(
             next_lp.open().matrix.security_policy(),
-            next_lp.open().matrix.sis_table_key().table_digest,
+            next_lp.open().matrix.sis_table_key().unwrap().table_digest,
             next_lp.open().matrix.sis_modulus_profile(),
             next_lp.open().matrix.output_rank(),
             next_lp.open().matrix.input_width() * 2,
-            next_lp.open().matrix.coeff_linf_bound(),
+            next_lp
+                .open()
+                .matrix
+                .sis_table_key()
+                .unwrap()
+                .coeff_linf_bound,
             64,
         );
 

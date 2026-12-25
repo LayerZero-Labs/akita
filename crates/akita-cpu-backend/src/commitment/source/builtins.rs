@@ -158,8 +158,11 @@ impl<F: Field> CommitmentSource<F> for crate::opaque::RecursiveWitnessFlat {
     where
         F: CanonicalEncoding,
     {
-        let (_, _, negative_abs_max, positive_max) = self.packed_representation_parts();
-        Ok((u128::from(negative_abs_max), u128::from(positive_max)))
+        let bounds = self.packed_digits().bounds();
+        Ok((
+            u128::from(bounds.negative_abs_max()),
+            u128::from(bounds.positive_max()),
+        ))
     }
 
     fn available_polynomial_types(
@@ -167,9 +170,8 @@ impl<F: Field> CommitmentSource<F> for crate::opaque::RecursiveWitnessFlat {
         plan: &CommitInnerPlan,
     ) -> Result<AvailablePolynomialTypes, AkitaError> {
         validate_plan_extents(&<Self as CommitmentSource<F>>::descriptor(self)?, plan)?;
-        let (_, signed_bit_width, _, _) = self.packed_representation_parts();
         AvailablePolynomialTypes::new(vec![PolynomialType::ShortNorm(ShortNormType::new(
-            signed_bit_width,
+            self.packed_digits().bit_width(),
         )?)])
     }
 

@@ -1,8 +1,6 @@
-use super::handles_and_relation::{
-    OpaqueRecursiveWitness, OpaqueWitnessOpeningState, RecursiveWitnessFlat,
-};
+use super::handles_and_relation::{OpaqueRecursiveWitness, OpaqueWitnessOpeningState};
 use super::stage_sessions::{cpu_witness_eor_session_from_witnesses, CpuExtensionOpeningSession};
-use crate::opaque::{CpuBackend, DecomposeFoldWitness};
+use crate::opaque::{CpuBackend, CpuFoldResponses, DecomposeFoldWitness, FoldResponse};
 use crate::sources::block_digits::evaluate::{evaluate_and_fold_base, evaluate_and_fold_ring};
 use crate::sources::block_digits::{DigitShape, PackedDigits};
 use crate::sources::packed_digits::{PackedSignedDigitView, PackedSignedDigits};
@@ -109,6 +107,21 @@ where
     }
 }
 
+/// D-agnostic owner for the recursive witness vector `w`.
+///
+/// Extension seam: projected L2 norm check (#538). The stored coefficients are
+/// private to this file. Outside it they are read only through
+/// [`Self::packed_digits`] or, under a ring dimension, through
+/// [`SuffixWitnessView::packed_digits`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[allow(unreachable_pub)]
+pub(crate) struct RecursiveWitnessFlat {
+    digits: PackedSignedDigits,
+    pub(in crate::opaque) live_coeff_len: usize,
+    pub(in crate::opaque) committed_coeff_len: Option<usize>,
+    pub(in crate::opaque) commitment_ring_dim: Option<usize>,
+}
+
 impl RecursiveWitnessFlat {
     #[doc(hidden)]
     pub(crate) fn from_i8_digits(digits: Vec<i8>) -> Self {
@@ -124,7 +137,7 @@ impl RecursiveWitnessFlat {
     pub(crate) fn from_witness_layout(
         digits: PackedSignedDigits,
         layout: &WitnessLayout,
-        log_basis: u32,
+        coeff_abs: u64,
     ) -> Result<Self, AkitaError> {
         let expected = layout.live_coeff_len();
         if digits.len() != expected {
@@ -133,9 +146,9 @@ impl RecursiveWitnessFlat {
                 digits.len(),
             )));
         }
-        if !digits.bounds().fits_balanced_log_basis(log_basis) {
+        if !digits.bounds().fits_balanced_abs(coeff_abs) {
             return Err(AkitaError::Internal(
-                "recursive witness contains digits outside its declared balanced basis".into(),
+                "recursive witness contains coefficients outside its declared bound".into(),
             ));
         }
         Ok(Self {
@@ -185,17 +198,9 @@ impl RecursiveWitnessFlat {
         self.digits.decode()
     }
 
+    /// The stored coefficients, with their bit width and exact extrema.
     pub(crate) fn packed_digits(&self) -> &PackedSignedDigits {
         &self.digits
-    }
-
-    #[cfg(feature = "response-model-diagnostics")]
-    pub(crate) fn digit(&self, index: usize) -> Option<i8> {
-        self.digits.view().get(index)
-    }
-
-    pub(crate) fn digits(&self) -> impl ExactSizeIterator<Item = i8> + '_ {
-        self.digits.iter()
     }
 
     pub(crate) fn live_coeff_len(&self) -> usize {
@@ -216,16 +221,6 @@ impl RecursiveWitnessFlat {
                     )
                 }),
         }
-    }
-
-    pub(crate) fn packed_representation_parts(&self) -> (&[u8], u8, u8, u8) {
-        let bounds = self.digits.bounds();
-        (
-            self.digits.encoded_bytes(),
-            self.digits.bit_width(),
-            bounds.negative_abs_max(),
-            bounds.positive_max(),
-        )
     }
 
     #[cfg(test)]
@@ -267,7 +262,7 @@ impl RecursiveWitnessFlat {
 /// D-specific view over a packed recursive witness digit buffer.
 #[derive(Clone, Copy)]
 pub(crate) struct SuffixWitnessView<'a, F: Field, const D: usize> {
-    pub(super) digits: PackedSignedDigitView<'a>,
+    digits: PackedSignedDigitView<'a>,
     pub(super) live_coeff_len: usize,
     pub(super) live_ring_elems: usize,
     #[cfg(test)]
@@ -330,9 +325,10 @@ impl<'a, F: Field, const D: usize> SuffixWitnessView<'a, F, D> {
             .flatten()
     }
 
+    /// The stored coefficients, zero-padded to this view's physical extent.
     #[inline]
-    pub(super) fn digit(&self, index: usize) -> Option<i8> {
-        self.digits.get(index)
+    pub(super) fn packed_digits(&self) -> PackedSignedDigitView<'a> {
+        self.digits
     }
 
     #[inline]
@@ -468,7 +464,7 @@ where
         num_positions_per_block: usize,
         num_digits: usize,
         _log_basis: u32,
-    ) -> Result<DecomposeFoldWitness, AkitaError> {
+    ) -> Result<FoldResponse, AkitaError> {
         let num_live_blocks = self.num_live_blocks(num_positions_per_block)?;
         if challenges.len() != num_live_blocks {
             return Err(AkitaError::InvalidSize {
@@ -482,7 +478,7 @@ where
             ));
         }
 
-        let mut chunks = element_partitioned_decompose_fold::<_, D>(
+        element_partitioned_decompose_fold::<_, D>(
             &PackedDigits {
                 digits: self.digits,
                 num_rings: self.live_ring_elems,
@@ -494,10 +490,9 @@ where
                 num_digits: 1,
                 log_basis: 1,
             },
-        )?;
-        Ok(DecomposeFoldWitness::from_centered_rows(
-            chunks.pop().unwrap_or_default(),
-        ))
+        )?
+        .pop()
+        .ok_or_else(|| AkitaError::Internal("witness fold omitted its output".into()))
     }
 
     #[tracing::instrument(skip_all, name = "SuffixWitnessView::decompose_fold_chunked")]
@@ -507,7 +502,7 @@ where
         chunk_ranges: &[std::ops::Range<usize>],
         num_positions_per_block: usize,
         num_digits: usize,
-    ) -> Result<Vec<DecomposeFoldWitness>, AkitaError> {
+    ) -> Result<Vec<FoldResponse>, AkitaError> {
         let num_live_blocks = self.num_live_blocks(num_positions_per_block)?;
         if challenges.len() != num_live_blocks || num_digits != 1 {
             return Err(AkitaError::InvalidSetup(
@@ -538,12 +533,6 @@ where
                 log_basis: 1,
             },
         )
-        .map(|chunks| {
-            chunks
-                .into_iter()
-                .map(DecomposeFoldWitness::from_centered_rows)
-                .collect()
-        })
     }
 }
 
@@ -551,7 +540,6 @@ where
 // Source-typed prove views + CpuBackend kernels for [`RecursiveWitnessFlat`].
 // ===========================================================================
 
-use crate::opaque::aggregate_decompose_fold_witnesses;
 use crate::opaque::{
     DecomposeFoldBatchPlan, DecomposeFoldPlan, OpeningFoldPlan, RootOpeningSource, RootPolyMeta,
     RootPolyShape,
@@ -610,7 +598,7 @@ where
     #[cfg(feature = "response-model-diagnostics")]
     fn exact_integer_coeff_l2_sq(&self) -> Option<u128> {
         (0..self.live_coeff_len).try_fold(0u128, |sum, index| {
-            let digit = self.digit(index)?;
+            let digit = self.digits.view().get(index)?;
             let magnitude = u128::from(digit.unsigned_abs());
             magnitude
                 .checked_mul(magnitude)
@@ -715,12 +703,14 @@ where
         source: SuffixWitnessView<'_, F, D>,
         plan: DecomposeFoldPlan<'_>,
     ) -> Result<DecomposeFoldWitness, AkitaError> {
-        source.decompose_fold(
-            plan.challenges,
-            plan.num_positions_per_block,
-            plan.num_digits,
-            plan.log_basis,
-        )
+        source
+            .decompose_fold(
+                plan.challenges,
+                plan.num_positions_per_block,
+                plan.num_digits,
+                plan.log_basis,
+            )?
+            .into_narrow()
     }
 }
 
@@ -750,38 +740,32 @@ where
 
     fn decompose_fold_batch(
         &self,
-        prepared: Option<&Self::PreparedSetup>,
+        _prepared: Option<&Self::PreparedSetup>,
         source: SuffixWitnessBatchView<'_, F, D>,
         plan: DecomposeFoldBatchPlan<'_>,
-    ) -> Result<crate::opaque::CpuFoldResponses, AkitaError> {
+    ) -> Result<CpuFoldResponses, AkitaError> {
         let (num_positions_per_block, num_digits, log_basis) = plan.scalar_params();
         let challenges_per_poly = plan.validate_uniform_batch(source.polys.iter().map(|poly| {
             RootPolyShape::<F, D>::num_live_ring_elems(*poly).div_ceil(num_positions_per_block)
         }))?;
         match plan {
-            DecomposeFoldBatchPlan::Sparse { challenges, .. } => Ok(
-                crate::opaque::CpuFoldResponses::sparse(aggregate_decompose_fold_witnesses::<D>(
+            DecomposeFoldBatchPlan::Sparse { challenges, .. } => {
+                Ok(CpuFoldResponses::from_global(FoldResponse::sum::<D>(
                     source
                         .polys
                         .iter()
                         .zip(challenges.chunks_exact(challenges_per_poly))
                         .map(|(poly, poly_challenges)| {
-                            <Self as OpeningFoldKernel<
-                                    SuffixWitnessView<'_, F, D>, F, D,
-                                >>::decompose_fold(
-                                    self,
-                                    prepared,
-                                    poly.opening_view()?,
-                                    DecomposeFoldPlan {
-                                        challenges: poly_challenges,
-                                        num_positions_per_block,
-                                        num_digits,
-                                        log_basis,
-                                    },
+                            <RecursiveWitnessFlat as RootOpeningSource<F, D>>::opening_view(poly)?
+                                .decompose_fold(
+                                    poly_challenges,
+                                    num_positions_per_block,
+                                    num_digits,
+                                    log_basis,
                                 )
                         }),
-                )?),
-            ),
+                )?))
+            }
             DecomposeFoldBatchPlan::SparseChunked {
                 challenges,
                 chunk_ranges,
@@ -807,10 +791,10 @@ where
                         chunk.push(Ok(witness));
                     }
                 }
-                crate::opaque::CpuFoldResponses::chunked::<D>(
+                CpuFoldResponses::from_chunks::<D>(
                     by_chunk
                         .into_iter()
-                        .map(aggregate_decompose_fold_witnesses::<D>)
+                        .map(FoldResponse::sum::<D>)
                         .collect::<Result<Vec<_>, _>>()?,
                 )
             }

@@ -11,10 +11,10 @@ use crate::{
 };
 use akita_params::{
     r_decomp_levels, BasisMode, ChunkedWitnessCfg, CommitmentPayloadMode, CommittedGroupParams,
-    DigitRangePlan, GroupCommitPhaseParams, GroupOpenPhaseParams, GroupOpeningPlan,
-    InnerCommitMatrixParams, OpenCommitMatrixParams, OpeningClaimsLayout, OpeningMethod,
-    OuterCommitMatrixParams, PolynomialGroupLayout, RelationAddressGeometry,
-    RelationWitnessGeometry, SisModulusProfileId, SubringCoefficientPackingGeometry, WitnessLayout,
+    GroupCommitPhaseParams, GroupOpenPhaseParams, GroupOpeningPlan, InnerCommitMatrixParams,
+    OpenCommitMatrixParams, OpeningClaimsLayout, OpeningMethod, OuterCommitMatrixParams,
+    PolynomialGroupLayout, RelationAddressGeometry, RelationWitnessGeometry, SisModulusProfileId,
+    SubringCoefficientPackingGeometry, WitnessLayout,
 };
 
 /// One coefficient-packing group with its relation, prepared point, claims
@@ -62,21 +62,21 @@ where
     let outer = params.outer().matrix;
     params.own_group_mut().profile.outer.matrix = OuterCommitMatrixParams::new_unchecked(
         outer.security_policy(),
-        outer.sis_table_key().table_digest,
+        outer.sis_table_key().unwrap().table_digest,
         outer.sis_modulus_profile(),
         outer.output_rank(),
         outer.input_width(),
-        outer.coeff_linf_bound(),
+        outer.sis_table_key().unwrap().coeff_linf_bound,
         64,
     );
     let opening = params.open().matrix;
     params.open_matrix = OpenCommitMatrixParams::new_unchecked(
         opening.security_policy(),
-        opening.sis_table_key().table_digest,
+        opening.sis_table_key().unwrap().table_digest,
         opening.sis_modulus_profile(),
         opening.output_rank(),
         opening.input_width(),
-        opening.coeff_linf_bound(),
+        opening.sis_table_key().unwrap().coeff_linf_bound,
         d_d,
     );
     let opening_batch =
@@ -105,7 +105,6 @@ where
     let relation_plan = RelationRangeImagePlan::new(
         relation_geometry.clone(),
         relation_address_geometry,
-        DigitRangePlan::new(4).unwrap(),
         witness_layout,
         &opening_batch,
     )
@@ -235,7 +234,7 @@ pub fn coefficient_packing_multigroup_fixture() -> CoefficientPackingMultigroupF
     let outer = frozen.outer().matrix;
     frozen.own_group_mut().profile.outer.matrix = OuterCommitMatrixParams::new_unchecked(
         outer.security_policy(),
-        outer.sis_table_key().table_digest,
+        outer.sis_table_key().unwrap().table_digest,
         outer.sis_modulus_profile(),
         outer.output_rank(),
         outer.input_width(),
@@ -281,7 +280,6 @@ pub fn coefficient_packing_multigroup_fixture() -> CoefficientPackingMultigroupF
     let relation_plan = RelationRangeImagePlan::new(
         relation_geometry.clone(),
         relation_address,
-        DigitRangePlan::new(4).unwrap(),
         witness_layout,
         &opening_batch,
     )

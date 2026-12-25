@@ -1,5 +1,6 @@
-//! Ring-switch challenge replay: alpha, tau0, and tau1, plus the prepared
-//! relation evaluator and Stage 2 compression state they determine.
+//! Ring-switch replay: the fold's public relation geometry, then the challenges
+//! alpha, tau0, and tau1 with the prepared relation evaluator and Stage 2
+//! compression state they determine.
 
 use crate::relation::{
     prepare_relation_matrix_evaluator, RelationMatrixEvaluator, RingSwitchReplay,
@@ -11,7 +12,7 @@ use akita_types::GrindingReplay;
 use akita_types::{
     build_compression_relation_weights, build_reduced_compression_relation_weights,
     CompressionRelationWeights, FpExtEncoding, NegativeBinarySupport,
-    ReducedCompressionRelationWeights, RingRelationGroupOpeningView,
+    ReducedCompressionRelationWeights, RelationRangeImagePlan, RingRelationGroupOpeningView,
 };
 use jolt_field::{CanonicalEncoding, ExtField, Field, MulBaseUnreduced, Ring};
 
@@ -30,8 +31,6 @@ pub(crate) struct RingSwitchVerifyOutput<E: Field> {
     pub tau0: Vec<E>,
     /// Challenge tau1 for the stage-2 M-row combination.
     pub tau1: Vec<E>,
-    /// Basis size `b = 2^log_basis`.
-    pub b: usize,
     /// Ring-switch challenge alpha.
     pub alpha: E,
 }
@@ -82,43 +81,22 @@ where
     }
 }
 
-pub(crate) fn ring_switch_verifier<F, E, G: GrindingReplay>(
+/// Check the reconstructed relation instance against the level and derive the
+/// fold's public relation geometry.
+///
+/// Extension seam: projected L2 norm check (#538). This step draws no challenge, so
+/// the plan is available after the successor witness is received and before
+/// [`ring_switch_verifier`] draws alpha, tau0, and tau1.
+pub(crate) fn ring_switch_relation_plan<F, E>(
     replay: &RingSwitchReplay<'_, F, E>,
     w_len: usize,
-    grinding: &mut G,
-    level: u32,
-) -> Result<RingSwitchVerifyOutput<E>, AkitaError>
+) -> Result<RelationRangeImagePlan, AkitaError>
 where
     F: Field + CanonicalEncoding,
-    E: FpExtEncoding<F> + Ring + MulBaseUnreduced<F> + ChallengeCodec,
-{
-    let mut challenges = RingSwitchChallenges(grinding);
-    ring_switch_verifier_with_challenges::<F, E, _>(replay, w_len, &mut challenges, level)
-}
-
-fn ring_switch_verifier_with_challenges<F, E, C>(
-    replay: &RingSwitchReplay<'_, F, E>,
-    w_len: usize,
-    challenges: &mut C,
-    level: u32,
-) -> Result<RingSwitchVerifyOutput<E>, AkitaError>
-where
-    F: Field + CanonicalEncoding,
-    E: FpExtEncoding<F> + Ring + MulBaseUnreduced<F>,
-    C: RingSwitchChallengeSource<F, E>,
 {
     let relation = replay.relation;
     let lp = replay.lp;
     let opening_batch = relation.opening_batch();
-    let num_polys = opening_batch.num_total_polynomials();
-    let gamma = replay.row_coefficients;
-
-    let alpha: E = {
-        let _span = tracing::info_span!("ring_switch_transcript_challenges").entered();
-        challenges.alpha(level)?
-    };
-
-    let num_claims = relation.opening_batch().num_total_polynomials();
     let relation_geometry =
         RelationWitnessGeometry::for_level(lp, opening_batch, relation.extension_degree())?;
     // Validate each group's opening/multiplier point against that group's own
@@ -149,20 +127,54 @@ where
             }
         }
     }
-    if num_polys != num_claims {
-        return Err(AkitaError::InvalidProof);
-    }
 
-    let witness_layout = relation.segment_layout(lp, None)?;
-    let relation_address_geometry = lp.relation_address_geometry(
-        opening_batch,
-        relation.extension_degree(),
-        replay.opening_ring_dim,
-        witness_layout.live_coeff_len(),
-    )?;
-    if w_len == 0 || w_len != relation_address_geometry.digit_witness_domain().live_len() {
+    let relation_plan =
+        RelationRangeImagePlan::for_relation(relation, lp, replay.opening_ring_dim)?;
+    if w_len == 0 || w_len != relation_plan.digit_witness_domain().live_len() {
         return Err(AkitaError::InvalidProof);
     }
+    Ok(relation_plan)
+}
+
+pub(crate) fn ring_switch_verifier<F, E, G: GrindingReplay>(
+    replay: &RingSwitchReplay<'_, F, E>,
+    relation_plan: &RelationRangeImagePlan,
+    grinding: &mut G,
+    level: u32,
+) -> Result<RingSwitchVerifyOutput<E>, AkitaError>
+where
+    F: Field + CanonicalEncoding,
+    E: FpExtEncoding<F> + Ring + MulBaseUnreduced<F> + ChallengeCodec,
+{
+    let mut challenges = RingSwitchChallenges(grinding);
+    ring_switch_verifier_with_challenges::<F, E, _>(replay, relation_plan, &mut challenges, level)
+}
+
+fn ring_switch_verifier_with_challenges<F, E, C>(
+    replay: &RingSwitchReplay<'_, F, E>,
+    relation_plan: &RelationRangeImagePlan,
+    challenges: &mut C,
+    level: u32,
+) -> Result<RingSwitchVerifyOutput<E>, AkitaError>
+where
+    F: Field + CanonicalEncoding,
+    E: FpExtEncoding<F> + Ring + MulBaseUnreduced<F>,
+    C: RingSwitchChallengeSource<F, E>,
+{
+    let relation = replay.relation;
+    let lp = replay.lp;
+    let opening_batch = relation.opening_batch();
+    let gamma = replay.row_coefficients;
+
+    let alpha: E = {
+        let _span = tracing::info_span!("ring_switch_transcript_challenges").entered();
+        challenges.alpha(level)?
+    };
+
+    let num_claims = relation.opening_batch().num_total_polynomials();
+    let witness_layout = relation_plan.witness_layout();
+    let relation_address_geometry = relation_plan.relation_address_geometry();
+    let w_len = relation_address_geometry.digit_witness_domain().live_len();
     // Bind the current roles' shared low coefficient block as the digit-range
     // check's ring phase. Outgoing witness packaging determines the checked
     // flat live length but never this point split.
@@ -192,7 +204,7 @@ where
         .checked_mul(replay.opening_ring_dim)
         .ok_or_else(|| AkitaError::InvalidSetup("opening capacity overflow".into()))?;
     let compression = if lp.payload_mode.is_compressed() {
-        let support = NegativeBinarySupport::new(&witness_layout, physical_field_len)?;
+        let support = NegativeBinarySupport::new(witness_layout, physical_field_len)?;
         match lp.ring_relation_mode {
             RingRelationMode::QuotientLift => PreparedStage2Compression::QuotientLift {
                 weights: build_compression_relation_weights(
@@ -201,7 +213,7 @@ where
                     alpha,
                     lp,
                     &tau1,
-                    &witness_layout,
+                    witness_layout,
                     replay.opening_ring_dim,
                     physical_field_len,
                 )?,
@@ -214,7 +226,7 @@ where
                     opening_batch,
                     relation.extension_degree(),
                     &tau1,
-                    &witness_layout,
+                    witness_layout,
                     replay.opening_ring_dim,
                     physical_field_len,
                 )?,
@@ -231,9 +243,6 @@ where
         digit_range_equality_low_variable_count,
         tau0,
         tau1,
-        b: 1usize
-            .checked_shl(lp.open().digits.log_basis)
-            .ok_or_else(|| AkitaError::InvalidSetup("basis size overflow".to_string()))?,
         alpha,
     })
 }

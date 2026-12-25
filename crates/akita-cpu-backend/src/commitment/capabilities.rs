@@ -112,6 +112,8 @@ impl StageDimensionCapabilities {
         dimensions.retain(|dimension| {
             akita_params::compression_ring_dim_supported_for_tier(tier, *dimension)
         });
+        dimensions.sort_unstable();
+        dimensions.dedup();
         Self { dimensions }
     }
 

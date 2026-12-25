@@ -48,11 +48,11 @@ fn raw_candidate_is_not_subject_to_the_compression_source_cap() {
         akita_params::MAX_COMPRESSION_INPUT_BYTES.div_ceil(dimensions.d_b() * field_bytes) + 1;
     raw_candidate.outer_commit_matrix = OuterCommitMatrixParams::try_new(
         outer.security_policy(),
-        outer.sis_table_key().table_digest,
+        outer.sis_table_key().unwrap().table_digest,
         outer.sis_modulus_profile(),
         over_cap_rank.max(outer.output_rank()),
         outer.input_width(),
-        outer.coeff_linf_bound(),
+        outer.sis_table_key().unwrap().coeff_linf_bound,
         outer.ring_dimension(),
     )
     .expect("larger-than-minimum rank remains SIS certified");

@@ -30,6 +30,8 @@ pub mod decomposition_digits;
 pub mod fold_linf_cap;
 mod generated_l2_sis_table;
 mod generated_sis_table;
+#[cfg(feature = "projected-l2")]
+mod generated_sis_table_ring32;
 #[cfg(all(test, feature = "binary"))]
 pub(crate) use generated_sis_table::sis_max_widths as generated_sis_max_widths;
 pub mod honest_fold_policy;
@@ -40,12 +42,16 @@ mod physical_l2;
 pub mod small_modulus;
 
 pub use ajtai_key::{
-    ceil_supported_linf_bound, min_secure_rank, sis_table_key_for_linf_bound,
-    InnerCommitMatrixParams, LinfCommitMatrix, LinfMatrixRole, Open, OpenCommitMatrixParams, Outer,
-    OuterCommitMatrixParams, ScalarCutoff, SisMatrixRole, SisModulusProfileId, SisSecurityPolicyId,
-    SisTableDigest, SisTableKey, DEFAULT_SIS_SECURITY_POLICY, SUPPORTED_SIS_SECURITY_POLICIES,
+    ceil_supported_linf_bound, min_secure_rank, sis_table_key_for_linf_bound, CommitMatrix,
+    InnerCommitMatrixParams, MatrixRole, Open, OpenCommitMatrixParams, Outer,
+    OuterCommitMatrixParams, ScalarCutoff, SisKey, SisMatrixRole, SisModulusProfileId,
+    SisSecurityPolicyId, SisTableDigest, SisTableKey, DEFAULT_SIS_SECURITY_POLICY,
+    SUPPORTED_SIS_SECURITY_POLICIES,
 };
 pub use committed_source::{CommittedSourceClass, CommittedSourceContract, SourceNorms};
+pub use coverage::is_narrow_outer_opening_dimension;
+#[cfg(feature = "projected-l2")]
+pub use coverage::ring32_outer_opening_sis_role_cells;
 pub use coverage::{
     inner_coeff_linf_bounds, sis_role_cell, sis_role_cells, sis_role_dimension_supported,
     SisRoleCell, GADGET_COEFF_LINF_ANCHORS, INNER_RESPONSE_DIFFERENCE_EXPONENTS,
@@ -66,15 +72,13 @@ pub use l2_table::{
     ceil_supported_l2_collision_sq, min_secure_l2_rank, sis_l2_table_key_for_collision_sq,
     SisL2TableDigest, SisL2TableKey,
 };
-#[cfg(test)]
-pub(crate) use norm_bound::fold_witness_beta_inf;
 pub use norm_bound::{
-    certified_terminal_response_linf_cap, checked_centered_l2_sq, fold_witness_linf_cap,
-    max_response_linf_for_role_a_collision, rademacher_proxy_variance,
-    role_a_collision_inf_norm_for_response_bound,
+    certified_terminal_response_linf_cap, checked_centered_l2_sq, collision_bound,
+    fold_witness_beta_inf, fold_witness_linf_cap, max_response_linf_for_role_a_collision,
+    rademacher_proxy_variance, role_a_collision_inf_norm_for_response_bound,
     role_a_collision_inf_norm_for_response_difference, role_a_collision_l2_sq_for_response_bound,
-    rounded_up_collision_inf_norm, rounded_up_role_a_inf_norm, weak_binding_inf_norm,
-    FoldChallengeNorms, FoldWitnessLinfCapConfig, FoldWitnessNorms,
+    rounded_up_collision_bound, rounded_up_role_a_inf_norm, weak_binding_inf_norm,
+    FoldChallengeNorms, FoldWitnessLinfCapConfig, FoldWitnessNorms, ScheduleSisBound,
     FOLD_LINF_GRIND_TARGET_ACCEPT_PROB_DEN, FOLD_LINF_GRIND_TARGET_ACCEPT_PROB_NUM,
     TERMINAL_RESPONSE_WIRE_LINF_LIMIT,
 };
