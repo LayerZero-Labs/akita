@@ -383,7 +383,7 @@ fn definition(group: &str) -> Option<&'static str> {
         "+5" => Some("+5 = +3 + filtered packing draws (root unshifted)"),
         "+6" => Some("+6 = +5 + B,D ring 32"),
         "+6+root" => Some("+6+root = +6 + root shift (ablation)"),
-        "+7" => Some("+7 = +6 + searched terminal Rice width"),
+        "+7" => Some("+7 = +6 + terminal Rice width k* = argmin P(k) (spec D24)"),
         _ => None,
     }
 }

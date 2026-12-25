@@ -183,15 +183,16 @@ pub(crate) struct Axes {
     /// Coefficient-packing levels take the mode, A priced with the challenge subring
     /// family's operator norm; otherwise the catalog's packed levels are kept as shipped.
     pub(crate) packed_in_mode: bool,
-    /// A width tag lets the terminal response carry coefficients past the verifier's i16
-    /// decode; otherwise the bound on every terminal coefficient must fit i16 (proved on
-    /// provable axes, modelled on the typical one).
+    /// The schedule fixes the terminal decode width: i32 when the proved coefficient bound
+    /// exceeds i16 (spec D23); otherwise the bound on every terminal coefficient must fit
+    /// i16 (proved on provable axes, modelled on the typical one).
     pub(crate) terminal_escape: bool,
     /// B and D may sit over ring dimension 32 (the code's outer and opening dispatch arms
     /// start at 64; the Euclidean table and the NTT already cover 32).
     pub(crate) outer_ring_32: bool,
-    /// The prover picks the terminal's Rice low-bit width and sends it in one byte; the
-    /// production rule derives it from the L2 cap.
+    /// The terminal's Rice low-bit width is the schedule constant `k*`, the least `k < 64`
+    /// minimizing the L2 planner bound `P(k)` (spec D24); otherwise it is the production
+    /// rule's width from the response scale.
     pub(crate) rice_searched: bool,
 }
 
@@ -222,7 +223,7 @@ impl Axes {
                 " packed=catalog-prefix(L-inf range proofs)"
             },
             if self.terminal_escape {
-                " terminal=width-tag"
+                " terminal=schedule-width"
             } else {
                 " terminal=i16-fit"
             },
@@ -232,7 +233,7 @@ impl Axes {
                 ""
             },
             if self.rice_searched {
-                " rice=searched"
+                " rice=k*(argmin P(k))"
             } else {
                 ""
             },
@@ -439,11 +440,6 @@ pub(crate) fn terminal_fixed_nonce_bytes(blocks: usize) -> usize {
 
 /// Length prefix and block digest of the terminal message.
 pub(crate) const TERMINAL_FRAMING_BYTES: usize = 4 + TERMINAL_BLOCK_DIGEST_BYTES;
-/// Width tag selecting an i32 decode of the terminal response. The Rice payload bound
-/// already covers every vector under the L2 cap, whatever its largest coefficient.
-const TERMINAL_WIDTH_TAG_BYTES: usize = 1;
-/// The terminal's Rice low-bit width, when the prover chooses it.
-const TERMINAL_RICE_WIDTH_BYTES: usize = 1;
 /// Largest collision norm squared of the Euclidean width table (spec P1).
 const MAX_LOG2_COLLISION_SQ: f64 = 84.0;
 /// Grinding loss of the projection batching challenge, per projection.
@@ -463,8 +459,7 @@ pub(crate) struct ResponseBytes {
     /// The L2 planner bound alone at the wire low-bit width.
     pub(crate) planner_bytes: usize,
     pub(crate) low_bits: u32,
-    /// The L2 planner bound at its best low-bit width. Sound for any width; production
-    /// does not search it.
+    /// The L2 planner bound `P(k*)` at `k*`, the least width minimizing it (spec D24).
     pub(crate) best_bytes: usize,
     pub(crate) best_low_bits: u32,
 }
@@ -479,7 +474,7 @@ pub(crate) fn terminal_response_bytes(
     let scheduled =
         (coordinates * tail_z_planner_bits_per_coord(rice_low_bits_for_cap(scale))).div_ceil(8);
     let planner_bytes = golomb_rice_l2_planner_payload_bytes(coordinates, l2_sq_cap, low_bits)?;
-    let (best_bytes, best_low_bits) = (0..=24u32)
+    let (best_bytes, best_low_bits) = (0..64u32)
         .filter_map(|low_bits| {
             golomb_rice_l2_planner_payload_bytes(coordinates, l2_sq_cap, low_bits)
                 .map(|bytes| (bytes, low_bits))
@@ -604,18 +599,16 @@ pub(crate) struct Geometry {
 }
 
 /// One way to store the fold response.
-/// Largest terminal response coefficient the verifier decodes, and whether the proof
-/// carries the width tag that selects that decode.
+/// Largest terminal response coefficient the verifier decodes. The width is a schedule
+/// constant (spec D23), so no proof carries a tag for it.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct TerminalWire {
     pub(crate) limit: f64,
-    pub(crate) tagged: bool,
 }
 
 impl TerminalWire {
     pub(crate) const I16: Self = Self {
         limit: i16::MAX as f64,
-        tagged: false,
     };
 }
 
@@ -1318,7 +1311,6 @@ impl Model {
         if self.axes.terminal_escape {
             TerminalWire {
                 limit: f64::from(i32::MAX),
-                tagged: true,
             }
         } else {
             TerminalWire::I16
@@ -1389,17 +1381,7 @@ impl Model {
             t_bytes,
             e_bytes,
             z_bytes,
-            framing_bytes: TERMINAL_FRAMING_BYTES
-                + if wire.tagged {
-                    TERMINAL_WIDTH_TAG_BYTES
-                } else {
-                    0
-                }
-                + if self.axes.rice_searched {
-                    TERMINAL_RICE_WIDTH_BYTES
-                } else {
-                    0
-                },
+            framing_bytes: TERMINAL_FRAMING_BYTES,
             eor_bytes,
             nonce_bytes: terminal_fixed_nonce_bytes(blocks) + eor_nonces,
         })

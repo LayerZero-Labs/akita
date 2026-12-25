@@ -152,7 +152,6 @@ pub(crate) fn terminal_sweep(
     };
     let wide = |bits: u32| TerminalWire {
         limit: f64::from(bits).exp2() - 1.0,
-        tagged: true,
     };
     push("a", 15, baseline.as_ref(), None, true);
     for bits in WIDE_LIMIT_BITS {
