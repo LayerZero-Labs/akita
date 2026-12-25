@@ -15,8 +15,11 @@ use akita_challenges::{FoldChallengeDistribution, OperatorNormRejection};
 use akita_error::AkitaError;
 use std::ops::Range;
 
+mod cells;
 #[cfg(feature = "projected-l2")]
 mod checks;
+use cells::digit_norm_bound;
+pub use cells::{ResponsePlanes, SquareSetCells};
 #[cfg(feature = "projected-l2")]
 pub(crate) use checks::derive_shape;
 
@@ -131,17 +134,7 @@ impl CommittedGroupParams {
             })?;
             *plane_cap = plane_cap.checked_add(expected).ok_or_else(overflow)?;
         }
-        let mut weight = 1u128;
-        let mut root_sum = 0u128;
-        for plane_cap in plane_caps {
-            root_sum = weight
-                .checked_mul(isqrt_ceil(plane_cap))
-                .and_then(|term| root_sum.checked_add(term))
-                .ok_or_else(overflow)?;
-            weight = weight.saturating_mul(radix);
-        }
-        root_sum
-            .checked_mul(root_sum)
+        digit_norm_bound(radix, &plane_caps)
             .map(Some)
             .ok_or_else(overflow)
     }
@@ -490,6 +483,7 @@ pub struct ProjectedL2Shape {
     domain_vars: usize,
     parts: Vec<ProjectedPartShape>,
     square_sets: Vec<ProjectedSquareSet>,
+    response_planes: ResponsePlanes,
     cap_z2: u128,
 }
 
@@ -525,10 +519,84 @@ impl ProjectedL2Shape {
         self.cap_z2
     }
 
+    /// The response's fold-digit planes.
+    #[must_use]
+    pub const fn response_planes(&self) -> ResponsePlanes {
+        self.response_planes
+    }
+
+    /// The cells of every square set, in stored order.
+    pub fn square_set_cells(&self) -> impl ExactSizeIterator<Item = SquareSetCells> + '_ {
+        self.square_sets.iter().map(|set| match set.cells {
+            ProjectedCells::ResponsePlane { plane } => SquareSetCells::Plane {
+                span: set.span.clone(),
+                plane: plane as usize,
+                planes: self.response_planes,
+            },
+            ProjectedCells::Response | ProjectedCells::Opening | ProjectedCells::InnerImage => {
+                SquareSetCells::Interval(set.span.clone())
+            }
+        })
+    }
+
+    /// Check that the response norm the square sums bound is at most
+    /// `cap_Z2`. With one plane the bound is the square sum of `I_Z`'s sets;
+    /// with `δ ≥ 2` planes of radix `B` it is `(Σ_k B^k·⌈√S_k⌉)²`, where
+    /// `S_k` sums the square sums of plane `k`'s sets. Arithmetic is exact.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AkitaError::InvalidInput`] when `square_sums` does not hold
+    /// one sum per square set, [`AkitaError::Internal`] when a response set
+    /// does not match the plane count, which the level's checks rule out, and
+    /// [`AkitaError::InvalidProof`] when the bound exceeds `cap_Z2` or
+    /// overflows `u128`.
+    pub fn check_response_norm(&self, square_sums: &[u128]) -> Result<(), AkitaError> {
+        if square_sums.len() != self.square_sets.len() {
+            return Err(AkitaError::InvalidInput(
+                "projected L2 square sums do not match the square sets".into(),
+            ));
+        }
+        let single = self.response_planes.is_single();
+        let mut plane_sums = vec![0u128; self.response_planes.count()];
+        for (set, &sum) in self.square_sets.iter().zip(square_sums) {
+            let plane = match set.cells {
+                ProjectedCells::Response if single => 0,
+                ProjectedCells::ResponsePlane { plane } if !single => plane as usize,
+                ProjectedCells::Opening | ProjectedCells::InnerImage => continue,
+                ProjectedCells::Response | ProjectedCells::ResponsePlane { .. } => {
+                    return Err(AkitaError::Internal(
+                        "a projected L2 response set does not match the plane count".into(),
+                    ))
+                }
+            };
+            let plane_sum = plane_sums.get_mut(plane).ok_or_else(|| {
+                AkitaError::Internal("a projected L2 response set names no plane".into())
+            })?;
+            *plane_sum = plane_sum.checked_add(sum).ok_or(AkitaError::InvalidProof)?;
+        }
+        let bound = match plane_sums.as_slice() {
+            [response] if single => Some(*response),
+            _ => digit_norm_bound(self.response_planes.radix(), &plane_sums),
+        }
+        .ok_or(AkitaError::InvalidProof)?;
+        if bound > self.cap_z2 {
+            return Err(AkitaError::InvalidProof);
+        }
+        Ok(())
+    }
+
     /// Field challenges `λ` drawn at the level: `m` per part.
     #[must_use]
     pub fn image_challenges(&self) -> usize {
         self.parts.iter().map(ProjectedPartShape::outputs).sum()
+    }
+
+    /// Coefficients drawn at the level's `Stage2Batch` site: `ρ_σ` for every
+    /// square set, then `ρ_{Π,j}` for every part.
+    #[must_use]
+    pub fn stage2_batching_coefficients(&self) -> usize {
+        self.square_sets.len() + self.parts.len()
     }
 
     /// Byte length of the level's one absorbed message: every part's packed

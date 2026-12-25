@@ -263,9 +263,7 @@ fn append_nonterminal(
         challenge_order,
     )?)?;
 
-    // A projected-L2 level has no Stage 1 point. Its compression point `τ_C`
-    // takes the `Tau0Point` site, and an uncompressed one draws none.
-    if shape.projected_l2().is_none() || params.payload_mode.is_compressed() {
+    if shape.draws_tau0_point(params.payload_mode) {
         sink.push(GrindingRun::proof_of_work(
             GrindingSite::Tau0Point { level },
             multilinear_point_loss_factor(rounds)?,
@@ -338,9 +336,7 @@ fn append_nonterminal(
         )?)?;
     }
     let stage2_batch_loss = match shape.projected_l2() {
-        Some(projected) => {
-            independent_batch_loss_factor(projected.square_sets().len() + projected.parts().len())?
-        }
+        Some(projected) => independent_batch_loss_factor(projected.stage2_batching_coefficients())?,
         None => 1,
     };
     sink.push(GrindingRun::proof_of_work(
@@ -648,14 +644,15 @@ mod tests {
         }
     }
 
+    /// The runs of the projected-L2 fixture's level under `payload_mode`.
     #[cfg(feature = "projected-l2")]
-    #[test]
-    fn projected_l2_level_replaces_stage1_with_its_sites() {
+    fn projected_l2_level_runs(payload_mode: crate::CommitmentPayloadMode) -> Vec<GrindingRun> {
         use crate::test_fixtures::{
             committed_params_with_geometry, projected_l2_relation_geometry, ProjectedL2Fixture,
         };
         let fixture = ProjectedL2Fixture::new(1);
         let mut lp = fixture.lp.clone();
+        lp.payload_mode = payload_mode;
         lp.projected_l2 = Some(fixture.stored());
         let geometry = projected_l2_relation_geometry(&lp, &fixture.opening);
         let successor = committed_params_with_geometry(64, 4, 1024);
@@ -677,9 +674,14 @@ mod tests {
             false,
         )
         .unwrap();
-        let sites = runs
-            .iter()
-            .map(|run: &GrindingRun| run.site())
+        runs
+    }
+
+    /// The sites of `runs` other than fold challenges and sumcheck rounds.
+    #[cfg(feature = "projected-l2")]
+    fn message_and_batch_sites(runs: &[GrindingRun]) -> Vec<GrindingSite> {
+        runs.iter()
+            .map(|run| run.site())
             .filter(|site| {
                 !matches!(
                     site,
@@ -688,7 +690,14 @@ mod tests {
                         | GrindingSite::SumcheckRound { .. }
                 )
             })
-            .collect::<Vec<_>>();
+            .collect()
+    }
+
+    #[cfg(feature = "projected-l2")]
+    #[test]
+    fn projected_l2_level_replaces_stage1_with_its_sites() {
+        let runs = projected_l2_level_runs(crate::CommitmentPayloadMode::Compressed);
+        let sites = message_and_batch_sites(&runs);
         let level = 2;
         assert_eq!(
             sites,
@@ -721,6 +730,24 @@ mod tests {
         assert_eq!(loss(GrindingSite::ProjectionLambda { level }), (160, 1));
         // Three square sets and one image part, batched independently.
         assert_eq!(loss(GrindingSite::Stage2Batch { level }), (4, 1));
+    }
+
+    #[cfg(feature = "projected-l2")]
+    #[test]
+    fn an_uncompressed_projected_l2_level_draws_no_tau0_point() {
+        let runs = projected_l2_level_runs(crate::CommitmentPayloadMode::Raw);
+        let level = 2;
+        assert_eq!(
+            message_and_batch_sites(&runs),
+            [
+                GrindingSite::FoldResponse { level },
+                GrindingSite::ProjectionSeeds { level },
+                GrindingSite::ProjectionLambda { level },
+                GrindingSite::RingSwitchAlpha { level },
+                GrindingSite::Tau1Point { level },
+                GrindingSite::Stage2Batch { level },
+            ]
+        );
     }
 
     #[test]

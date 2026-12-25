@@ -54,7 +54,8 @@ pub use params::{
 pub use prefix::NttPrefixRequirement;
 pub use projected_l2::{
     ChallengeFilter, ProjectedCellBounds, ProjectedCells, ProjectedL2Params, ProjectedL2Shape,
-    ProjectedPart, ProjectedPartShape, ProjectedPiece, ProjectedSquareSet,
+    ProjectedPart, ProjectedPartShape, ProjectedPiece, ProjectedSquareSet, ResponsePlanes,
+    SquareSetCells,
 };
 pub use proof_size::{
     extension_opening_reduction_level_bytes, extension_opening_reduction_proof_bytes, field_bytes,

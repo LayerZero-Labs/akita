@@ -24,8 +24,8 @@ use crate::layout::digit_range::DigitRangeRouteShape;
 use crate::layout::field_bytes;
 use crate::layout::projected_l2::{self, ProjectedL2Shape};
 use crate::{
-    CommitmentPayloadGeometry, CommittedGroupParams, DigitRangePlan, OpeningClaimsLayout,
-    RelationAddressGeometry,
+    CommitmentPayloadGeometry, CommitmentPayloadMode, CommittedGroupParams, DigitRangePlan,
+    OpeningClaimsLayout, RelationAddressGeometry,
 };
 use akita_error::AkitaError;
 use akita_sumcheck::SumcheckShape;
@@ -210,10 +210,10 @@ impl FoldProofShape {
 
     /// Topology of the Stage 1 digit-range proof.
     ///
-    /// Extension seam: projected L2 norm check (#538). Prover and verifier call
-    /// this before any transcript activity of a level, so a projected-L2
-    /// level, which has no Stage 1 proof, is refused before its first message.
-    /// The norm-check engines branch on the level's norm check in its place.
+    /// Extension seam: projected L2 norm check (#538). The prover calls this
+    /// before any transcript activity of a level, so it refuses a projected-L2
+    /// level, which has no prover engine, before the level's first message.
+    /// The verifier branches on [`Self::projected_l2`] instead.
     ///
     /// # Errors
     ///
@@ -222,7 +222,7 @@ impl FoldProofShape {
         match &self.norm_check {
             NormCheck::DigitRange(shape) => Ok(shape.plan()),
             NormCheck::ProjectedL2(_) => Err(AkitaError::UnsupportedSchedule(
-                "the projected L2 norm check has no prover or verifier engine (#538)".into(),
+                "a projected-L2 level has no Stage 1 digit-range proof".into(),
             )),
         }
     }
@@ -238,6 +238,18 @@ impl FoldProofShape {
 
     pub(crate) const fn norm_check(&self) -> &NormCheck {
         &self.norm_check
+    }
+
+    /// Whether the level draws a point at its `Tau0Point` site: a digit-range
+    /// level draws its Stage 1 equality point there, and a projected-L2 level,
+    /// which has no Stage 1, draws its compression point `τ_C` there when its
+    /// payload is compressed and nothing otherwise.
+    #[must_use]
+    pub const fn draws_tau0_point(&self, payload_mode: CommitmentPayloadMode) -> bool {
+        match self.norm_check {
+            NormCheck::DigitRange(_) => true,
+            NormCheck::ProjectedL2(_) => payload_mode.is_compressed(),
+        }
     }
 
     /// Fixed Stage-2 sumcheck shape.

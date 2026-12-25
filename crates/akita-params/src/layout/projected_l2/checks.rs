@@ -12,7 +12,7 @@
 
 use super::{
     ProjectedCells, ProjectedL2Params, ProjectedL2Shape, ProjectedPartShape, ProjectedPiece,
-    ProjectedSquareSet,
+    ProjectedSquareSet, ResponsePlanes,
 };
 use crate::sis::{
     collision_bound, sis_l2_table_key_for_collision_sq, CommitMatrix, MatrixRole, ScheduleSisBound,
@@ -38,21 +38,6 @@ const INTERMEDIATE_LIMIT: u128 = 1 << 127;
 
 fn reject(detail: impl Display) -> AkitaError {
     AkitaError::InvalidSetup(format!("projected L2 level: {detail}"))
-}
-
-/// Response digit-plane geometry: `δ` planes, interleaved per ring element
-/// of `a` cells (`WitnessUnitLayout::z_coefficient_index`). `δ` fixes the
-/// response route: the direct route at `δ = 1`, the digit-norm route above.
-#[derive(Clone, Copy)]
-struct Planes {
-    count: usize,
-    stride: usize,
-}
-
-impl Planes {
-    const fn direct(self) -> bool {
-        self.count == 1
-    }
 }
 
 /// The level's `I_Z`, `I_E` and `I_T`.
@@ -153,16 +138,17 @@ pub(crate) fn derive_shape(
     check_a_norm_proof_shape(lp, norm_proof_shape)?;
     stored.challenge_filter.check_config(lp.own_group())?;
     check_sizes(stored, domain_vars, layout.live_coeff_len())?;
-    let planes = Planes {
-        count: lp.num_digits_fold(),
-        stride: lp
-            .num_digits_fold()
-            .checked_mul(lp.d_a())
-            .ok_or_else(|| reject("the plane stride overflows"))?,
-    };
-    let response_len = segments.response.len() / planes.count.max(1);
+    let planes = ResponsePlanes::new(
+        lp.num_digits_fold(),
+        1u128
+            .checked_shl(lp.open().digits.log_basis)
+            .ok_or_else(|| reject("the fold-digit radix exceeds u128"))?,
+        lp.d_a(),
+    )
+    .ok_or_else(|| reject("the plane stride overflows"))?;
+    let response_len = segments.response.len() / planes.count().max(1);
     check_response_sets(stored, planes)?;
-    check_plane_layout(stored, planes)?;
+    check_plane_layout(stored, planes, segments.response.start)?;
     check_partition(stored, planes, &segments)?;
     let cell_bounds = lp
         .projected_cell_bounds(predecessor_coeff_abs)?
@@ -243,6 +229,7 @@ pub(crate) fn derive_shape(
         domain_vars,
         parts,
         square_sets,
+        response_planes: planes,
         cap_z2,
     })
 }
@@ -325,7 +312,10 @@ fn check_sizes(
 /// direct route, `I_Z` or pieces of it, at most one per part; under the
 /// digit-norm route, pieces of the planes `I_{Z,k}`, `k < δ`. The stored form
 /// names no response-norm engine.
-fn check_response_sets(stored: &ProjectedL2Params, planes: Planes) -> Result<(), AkitaError> {
+fn check_response_sets(
+    stored: &ProjectedL2Params,
+    planes: ResponsePlanes,
+) -> Result<(), AkitaError> {
     let response_pieces = || {
         stored.pieces.iter().filter(|piece| {
             matches!(
@@ -334,7 +324,7 @@ fn check_response_sets(stored: &ProjectedL2Params, planes: Planes) -> Result<(),
             )
         })
     };
-    if planes.direct() {
+    if planes.is_single() {
         let mut parts = Vec::new();
         for piece in response_pieces() {
             if piece.cells != ProjectedCells::Response {
@@ -352,7 +342,7 @@ fn check_response_sets(stored: &ProjectedL2Params, planes: Planes) -> Result<(),
         }
     } else if !response_pieces().all(|piece| {
         matches!(piece.cells, ProjectedCells::ResponsePlane { plane }
-            if (plane as usize) < planes.count)
+            if (plane as usize) < planes.count())
     }) {
         return Err(reject(
             "the digit-norm route's square sets are pieces of the response planes",
@@ -361,22 +351,40 @@ fn check_response_sets(stored: &ProjectedL2Params, planes: Planes) -> Result<(),
     Ok(())
 }
 
-/// `δ` is a power of two, and every plane piece starts and ends at a multiple
-/// of `δ·a` from the response start.
-fn check_plane_layout(stored: &ProjectedL2Params, planes: Planes) -> Result<(), AkitaError> {
-    if !planes.count.is_power_of_two() {
+/// `δ` is a power of two and, on a level with plane pieces, so is `a`; every
+/// plane piece starts and ends at a multiple of `δ·a` in witness addresses,
+/// with the response at `response_start`. The plane indicator
+/// ([`super::SquareSetCells::indicator_at`]) evaluates only such pieces.
+pub(super) fn check_plane_layout(
+    stored: &ProjectedL2Params,
+    planes: ResponsePlanes,
+    response_start: usize,
+) -> Result<(), AkitaError> {
+    if !planes.count().is_power_of_two() {
         return Err(reject(format!(
             "{} fold digits, not a power of two",
-            planes.count
+            planes.count()
         )));
     }
-    let aligned = |offset: usize| planes.stride != 0 && offset.is_multiple_of(planes.stride);
+    let aligned = |offset: usize| {
+        response_start
+            .checked_add(offset)
+            .is_some_and(|address| address.is_multiple_of(planes.stride()))
+    };
     for piece in &stored.pieces {
-        if matches!(piece.cells, ProjectedCells::ResponsePlane { .. })
-            && !(aligned(piece.start) && aligned(piece.end))
-        {
+        if !matches!(piece.cells, ProjectedCells::ResponsePlane { .. }) {
+            continue;
+        }
+        if !planes.width().is_power_of_two() {
             return Err(reject(format!(
-                "plane piece {piece:?} is off the plane stride"
+                "plane pieces at ring dimension {}, not a power of two",
+                planes.width()
+            )));
+        }
+        if !(aligned(piece.start) && aligned(piece.end)) {
+            return Err(reject(format!(
+                "plane piece {piece:?} is off the plane stride {} in witness addresses",
+                planes.stride()
             )));
         }
     }
@@ -389,7 +397,7 @@ fn check_plane_layout(stored: &ProjectedL2Params, planes: Planes) -> Result<(), 
 /// cover `I_Z ∪ I_E ∪ I_T`.
 fn check_partition(
     stored: &ProjectedL2Params,
-    planes: Planes,
+    planes: ResponsePlanes,
     segments: &Segments,
 ) -> Result<(), AkitaError> {
     if let Some(piece) = stored
@@ -419,10 +427,10 @@ fn check_partition(
         (ProjectedCells::Opening, "I_E".to_owned()),
         (ProjectedCells::InnerImage, "I_T".to_owned()),
     ];
-    if planes.direct() {
+    if planes.is_single() {
         segment_cells.push((ProjectedCells::Response, "I_Z".to_owned()));
     } else {
-        for plane in 0..planes.count {
+        for plane in 0..planes.count() {
             let plane =
                 u32::try_from(plane).map_err(|_| reject("the fold-digit count exceeds u32"))?;
             segment_cells.push((
