@@ -96,6 +96,10 @@ fn fold_witness_linf_one_shot_union_ln(
 /// `ln_term` is a conservative integer for the grind union bound. The real square root is
 /// taken only at digit-sizing boundaries. Digit sizing uses `min(β_inf, t*)`.
 ///
+/// The argument assumes challenge signs that are independent and uniform given the positions.
+/// Operator-norm-filtered families violate that; for them `t*` is a model, not a proven bound
+/// (`specs/selective-l2-fold-security-sizing.md`, "Operator-norm families").
+///
 /// # Errors
 ///
 /// Returns [`AkitaError::InvalidSetup`] when any argument is zero or the product

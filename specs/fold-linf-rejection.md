@@ -137,10 +137,12 @@ for the current group and terminal ownership model.
 
 1. **One challenge law.** Every valid `SparseChallengeConfig` has fixed
    magnitudes. Without operator-norm filtering its signs are independent, so
-   the same conditional Rademacher proof applies; a filtered family's signs
-   are not independent of its positions, and its completeness rests on the
-   measured covariance in
-   [selective-l2-fold-security-sizing](selective-l2-fold-security-sizing.md#measured-challenge-covariance).
+   the same conditional Rademacher proof applies. A filtered family's signs
+   are not independent of its positions. The proof then needs the extra term
+   `B · ln(1/alpha)` in `ln_term`, where `alpha` lower-bounds the filter's
+   acceptance rate. The planner does not add it, so for a
+   filtered family `t*` is a model rather than a proven bound; see
+   [selective-l2-fold-security-sizing](selective-l2-fold-security-sizing.md#operator-norm-families).
    `challenge_l2_sq_max` is the single variance source.
 2. **One sizing source.** Planner and prover consume the same SIS primitives and
    scheduled digit depths. Security pricing does not reconstruct a competing
