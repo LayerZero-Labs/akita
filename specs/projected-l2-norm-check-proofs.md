@@ -174,7 +174,10 @@ tests (L) first all the same, because its square-sum argument needs every (L)
 to hold.
 
 Condition (i′) is the only alphabet: a projected-L2 level range-checks no
-segment and carries no integer-quotient row. Akita's properties (a)–(c) hold:
+segment and carries no integer-quotient row. The ring-switch quotient digits on
+`I_R` lie in no part and need no alphabet: Akita's Lemma 7.1(2) bounds the ring
+switch for any choice of quotients, and (ii) and (iii′) do not read the
+quotient entries. Akita's properties (a)–(c) hold:
 the relation is decidable in polynomial time, refers to no later challenge and
 no short opening of the successor payload (`Q_j` and the caps are schedule
 constants), and refers to no norm message.
@@ -286,14 +289,18 @@ where:
 - `ε_seed,h = max_j ε_{Π,j} ≤ 2^-136` (Theorem 4);
 - the numerators are Lemma 5's: 1 for `λ`; `k_ring,h` for `α` and
   `⌈log n_h⌉` for `τ₁`, as in eq. 189; `ν` for `τ_C` on a compressed level
-  (`c_h = 1`); 1 for each of the `b_h` vectors of independent batching
-  coefficients; and 3 for each of the `ν` Stage 2 rounds.
+  (`c_h = 1`); 1 for each of the `b_h = 2 + c_h` batching sites, which are
+  `CompressionBinary` (`ρ_C`, on a compressed level only), `Stage2Batch` and
+  the one site of `ρ_σ`, `ρ_{Π,j}` and `ρ_{L,k}`, each term of the relation
+  sumcheck having its own coefficient; and 3 for each of the `ν` Stage 2
+  rounds.
 
 Eq. 189's range point, binary-support point, range-tree and norm-claim terms
 have no counterpart, because a projected-L2 level runs none of those stages.
 Define `ε_int(sch)` as eq. 194 with `ε_h^sch` replaced by `ε_h^sch,PL2` at every
-projected-L2 level. The stage errors then sum to at most `ε_int(sch)`, as
-eq. 206 requires.
+projected-L2 level. The opening suffix has no application-batching stage, so
+its stage errors sum to at most
+`ε⁰_int(sch) := ε_int(sch) − ε_batch(sch)` (eq. 205), which is eq. 206.
 
 The proofs of Thms 10.45 and 10.46 apply with this note's results in place
 of the premises Akita draws from its admissible family (Def. 9.2):
@@ -301,10 +308,14 @@ of the premises Akita draws from its admissible family (Def. 9.2):
 - Prop. 10.44's checkpoint data and Lemma 10.42 by §2.1–§2.3 and Lemma 5;
 - the certified alphabets of C4 and of Def. 10.22(v) by (i′) and (S), with
   `β̄₂ := 2√cap_Z2` in Def. 10.22(i) and `β̄∞ := 2√cap_Z2`, since an L2 bound
-  is also an L∞ bound;
-- F1's norm-method clause, which keeps the Euclidean route at unchunked
-  evaluation-trace folds, by the spec's schedule validation, with §4 covering
-  packing and multi-chunk folds;
+  is also an L∞ bound; the ring-switch quotient digits need no alphabet
+  (Lemma 7.1(2), §2.2);
+- F1's norm-method clause (one recursive-witness response, at an unchunked
+  evaluation-trace fold after the setup openings), by: §4 for packing and
+  multi-chunk folds; the spec's schedule validation, which keeps precommitted
+  and setup-prefix groups off a projected-L2 level, so the level has one group
+  and it has an L2 A key; and Akita's Lemma 10.39(ii) for an offloaded edge out
+  of the level;
 - Table 3's B and D entries by §3's L2 keys.
 
 So the Fiat–Shamir knowledge error is at most
@@ -329,7 +340,7 @@ Premises of §2:
 | the table `w` is fixed before the seed | the spec's order invariant |
 | `ε_{Π,j}` | Theorem 4 |
 | `cap_σ ≤ H_j < Q_j < q` | the definition of `H_j`; Theorem 4's lift slack; `certify`'s integer-lift check |
-| `cap_Z2` derived from the square-set caps on `I_Z` and equal to A's stored cap; route (a) has no shift; `ν ≤ 26`; no integer-quotient rows; square sets partition every `L2Squared` segment and each lies in one part; the square sets of a shifted segment are unions of whole planes, so each shifted plane lies in one part; B and D radii priced as `Σ cap_σ`; every chunk's segments in projected parts | schedule validation in the spec |
+| `cap_Z2` derived from the square-set caps on `I_Z` and equal to A's stored cap; route (a) has no shift; `ν ≤ 26`; no integer-quotient rows; the level opens no precommitted or setup-prefix group; square sets partition every `L2Squared` segment and each lies in one part; the square sets of a shifted segment are unions of whole planes, so each shifted plane lies in one part; B and D radii priced as `Σ cap_σ`; every chunk's segments in projected parts | schedule validation in the spec |
 | the image, square-sum, linear-sum, shift and response-norm checks reject in release builds | the spec's typed-rejection invariant |
 | seeds | read from the random oracle, their ChaCha12 expansion modeled as ideal |
 
@@ -399,7 +410,7 @@ cap of §2.2, which (Z) enforces and at which A is priced, since schedule
 validation requires A's stored response cap to equal it. Akita's family scope
 (§9.3, F1) keeps the Euclidean route at unchunked evaluation-trace folds as a
 simplification of the analysis, not a requirement, so the two cases below
-check the premises.
+check the premises; §2.4 discharges F1's setup-opening restriction.
 
 **Lemma 7 (packing).** Let `ι : S = Z[Y]/(Y^s + 1) → R = Z[X]/(X^{d_A} + 1)`,
 `Y ↦ X^{d_A/s}`, and let `P` be the permutation of coefficient indices
@@ -455,11 +466,12 @@ by Thm 10.31 or Thm 11.2 and (Z) of §2.2.
 
 ## References
 
-- Akita, ePrint 2026/1983: §3.2, Lemma 4.2 (eq. 39), Lemma 4.3, §9.3 (F1),
-  Def. 10.16, Thm 10.17, Lemma 10.20, Lemma 10.23 (eqs. 174–177),
-  Remark 10.24, Cor. 10.25, eqs. 165–167, Cor. 10.26, Thm 10.31, Cor. 10.32,
-  Cor. 10.35, Thm 10.40, Lemma 10.42, Remark 10.43, Prop. 10.44,
-  Thms 10.45–10.46, eqs. 194, 195 and 211, Thm 11.2 (eqs. 243–246), Table 3.
+- Akita, ePrint 2026/1983: §3.2, Lemma 4.2 (eq. 39), Lemma 4.3, Lemma 7.1,
+  §9.3 (Def. 9.2, C4, F1), Def. 10.16, Thm 10.17, Lemma 10.20, Def. 10.22,
+  Lemma 10.23 (eqs. 174–177), Remark 10.24, Cor. 10.25, eqs. 165–167,
+  Cor. 10.26, Thm 10.31, Cor. 10.32, Cor. 10.35, Lemma 10.39, Thm 10.40,
+  Lemma 10.42, Remark 10.43, Prop. 10.44, Thms 10.45–10.46, eqs. 188–190,
+  194, 195, 205, 206, 210 and 211, Thm 11.2 (eqs. 243–246), Table 3.
 - Whiteout, ePrint 2026/3534: Appendix B (eqs. 13–14, facts 1–5, Lemma B.1).
 - Aerie, ePrint 2026/2501: Lemmas A.1–A.5.
 - Code: `crates/akita-projection/src/plan.rs`,

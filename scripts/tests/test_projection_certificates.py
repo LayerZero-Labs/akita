@@ -1,5 +1,6 @@
 """Run the exact projection soundness certificates of akita-projection's pinned topologies."""
 
+import re
 import subprocess
 import sys
 import tempfile
@@ -12,8 +13,8 @@ CERTIFICATE_ROOT = REPO_ROOT / "scripts" / "projection_certificates"
 
 # One topology in the format of plan.rs: FB 4g x (64, 64) with its tier table. At grid
 # exponent 595 its rho_lb_num is floor(2^64 rho), so adding one breaks rho_lb <= rho. At
-# exponent 610 the per-group bound is about 2^-85 under FastBool's scalar and 2^-53 under
-# Aerie's, far above 2^-136.
+# exponent 610 the bound over all four groups is about 2^-85 under FastBool's scalar and
+# 2^-53 under Aerie's, far above 2^-136.
 FIXTURE = """
 const FIXTURE_TIERS: &[HonestCapTier] = &[
     HonestCapTier {
@@ -83,6 +84,14 @@ class ProjectionCertificateTests(unittest.TestCase):
         result = run("topology_bound.py")
         self.assert_passes(result)
         self.assertEqual(result.stdout.count("FastBool's exponent reproduced: True"), 7)
+        # With the collapse term, FastBool's scalar misses 2^-136 at exactly the primaries
+        # (specs/projected-l2-norm-check-proofs.md, §1.3 and §1.4).
+        uncertified = re.findall(
+            r"^(TOPOLOGY_\w+):.*\n.*\n    K = 681/1250, t = 25123/10000: .*\(not certified\)$",
+            result.stdout,
+            re.M,
+        )
+        self.assertEqual(uncertified, ["TOPOLOGY_3L_4X_43_43_40", "TOPOLOGY_2L_4X_43_40"])
 
     def test_uncertified_topology_is_rejected(self) -> None:
         cases = {
