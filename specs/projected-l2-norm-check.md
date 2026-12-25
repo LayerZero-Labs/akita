@@ -731,7 +731,7 @@ store, through D6.
   other is cut into the fewest parts that each fit, and `FoldResponse::sum`
   adds in `i32` and continues in `i64` from the first overflow. A single block
   is never cut; with `I16` cells its worst case `X·κ₁` is far inside `i32`.
-- **Witness cells** (S7, E5). The recursive witness is held as
+- **Witness cells** (M7, E5). The recursive witness is held as
   `WitnessCoeffs`, read through `RecursiveWitnessFlat::coeffs()`: `Packed`
   (signed digits up to 8 bits) or `I16`. One writer,
   `CpuRecursiveWitnessBuilder`, owns the choice. A witness whose
@@ -819,7 +819,8 @@ cap) fit a narrower store; that is a cost term, never an admissibility check.
   levels' challenge family and bytes and puts them under D26. D26 also limits
   every filtered draw at 64 to 130 challenges, at any `n_L` the planner
   places, so the certified (31, 11) shell at `s = 64` serves only small packed
-  folds until O-14 (O-18).
+  folds, unless O-14 or a schedule-selected unfiltered family covers large
+  ones (O-18).
 - **P6 Constants.** `t`, `a_j`, `T_max` and, per challenge family, `β` are
   shape constants; `t` and `a_j` are chosen against C3. `β = 0` for
   unfiltered and reflected-table families, where C1 is exact, and for
@@ -1050,9 +1051,10 @@ release `.text` (+2%) and build time (+5%).
   encoding; D23 keeps `X_term` below it. Schedules without a projected-L2
   level keep the `i16` wire (`TERMINAL_RESPONSE_WIRE_LINF_LIMIT`).
 - **Packing levels.** Packed folds at `s = 64` price A with `Γ = κ₁ = 51`
-  until the packing family uses the certified (31, 11) shell, which needs O-14
-  first (O-18); `s = 128` uses 13, `s = 256` and `512` use 11. A multi-chunk
-  fold's A collision grows
+  until the packing family uses the certified (31, 11) shell, which also
+  needs O-14's larger or per-level pools or a schedule-selected unfiltered
+  family for large packed draws (O-18); `s = 128` uses 13, `s = 256` and `512`
+  use 11. A multi-chunk fold's A collision grows
   with the chunk count `C`: up to a factor `C` in squared norm when the chunks
   carry equal energy (V6). The first slice keeps one chunk.
 - **Excluded levels.** Levels outside `10 ≤ ν ≤ 26`, other moduli, small-modulus
@@ -1085,21 +1087,22 @@ unpublished paper):
 
 ## Execution
 
-Tracking issue: #538. Seams are behaviour-preserving and byte-neutral and carry
-an `Extension seam:` comment naming #538. By owner decision S1–S6 stay on
+Tracking issue: #538. Seams, numbered M1–M7 (S1–S10 are the security
+claims), are behaviour-preserving and byte-neutral and carry an
+`Extension seam:` comment naming #538. By owner decision M1–M6 stay on
 `dev` and are not proposed to `main`, an exception to `docs/branches.md`
-"Land seams on `main` first"; #538 records it. S7 opens on `main` together
+"Land seams on `main` first"; #538 records it. M7 opens on `main` together
 with E5, its first caller.
 
 | Seam | Content | PR |
 |---|---|---|
-| S1 | Relation geometry without a digit-range plan; relation plan before ring-switch challenges | #539, merged |
-| S2 | One read path (`RecursiveWitnessFlat::packed_digits()`) and one coefficient bound (`CommittedGroupParams::witness_coeff_abs()`) for the recursive witness | #540, merged |
-| S3 | `FoldProofShape`; fold payload lengths with one owner | #545, #549, merged |
-| S4 | `RelationSumcheckTerms`, with the public accumulator `ω₀` | not opened; after S3 |
-| S5 | `SisKey`, `CommitMatrix<R>`, `collision_bound`, `SegmentBound`; `z_linf_cap` becomes a bound | #541, merged (L2 arms first used in E1) |
-| S6 | Operator-norm certificate table, `collision_operator_bound` | #543, merged |
-| S7 | `WitnessCoeffs` with its one `Packed` variant, `CoeffSlab`, `CoeffKernel`; `packed_digits()` becomes `coeffs()`; Stage-2 round-0 kernels generic over `CoeffSlab` | on `main`, with E5 |
+| M1 | Relation geometry without a digit-range plan; relation plan before ring-switch challenges | #539, merged |
+| M2 | One read path (`RecursiveWitnessFlat::packed_digits()`) and one coefficient bound (`CommittedGroupParams::witness_coeff_abs()`) for the recursive witness | #540, merged |
+| M3 | `FoldProofShape`; fold payload lengths with one owner | #545, #549, merged |
+| M4 | `RelationSumcheckTerms`, with the public accumulator `ω₀` | not opened; after M3 |
+| M5 | `SisKey`, `CommitMatrix<R>`, `collision_bound`, `SegmentBound`; `z_linf_cap` becomes a bound | #541, merged (L2 arms first used in E1) |
+| M6 | Operator-norm certificate table, `collision_operator_bound` | #543, merged |
+| M7 | `WitnessCoeffs` with its one `Packed` variant, `CoeffSlab`, `CoeffKernel`; `packed_digits()` becomes `coeffs()`; Stage-2 round-0 kernels generic over `CoeffSlab` | on `main`, with E5 |
 
 Extension code already on `dev`, behind `projected-l2` where it changes
 behaviour: #544 (certificates at 256 and 512), #546 and #551 (fold responses
@@ -1110,12 +1113,12 @@ Extension pull requests, base `dev`, feature `projected-l2`:
 
 | PR | Content | Tests | After |
 |---|---|---|---|
-| E1 | Shape and wire: `NormCheck::ProjectedL2`, appended stored forms (omitted when absent), appended site and protocol identifiers, proof fields, image-only codec, checks D1–D5 and D7–D18; engines return a typed unsupported error | round trip; existing artifacts and digests identical with the feature on; one rejection per check | S3, S5 |
-| E2 | Verifier: V1–V7, term evaluators, L2 collision for B and D | rejection tests | E1, S4 |
-| E3 | CPU kernels: `project_segments`, square sums, interval weights, streamed `Πᵀλ` | tables against verifier evaluators; new criterion group | E1, S4 |
+| E1 | Shape and wire: `NormCheck::ProjectedL2`, appended stored forms (omitted when absent), appended site and protocol identifiers, proof fields, image-only codec, checks D1–D5 and D7–D18; engines return a typed unsupported error | round trip; existing artifacts and digests identical with the feature on; one rejection per check | M3, M5 |
+| E2 | Verifier: V1–V7, term evaluators, L2 collision for B and D | rejection tests | E1, M4 |
+| E3 | CPU kernels: `project_segments`, square sums, interval weights, streamed `Πᵀλ` | tables against verifier evaluators; new criterion group | E1, M4 |
 | E4 | Prover orchestration (fold attempts with image acceptance, C2), planner opt-in with the class checks D20–D22, the run-out check D26 and the C3 bound, first-slice end-to-end rows, golden rows | end-to-end, the first-slice rows ending in an `I32` terminal; proof size equals the shape; one rejection per schedule-level check | E2, E3, E5, E8 |
-| E5 | `I16` cells (D-W): `WitnessCoeffs::I16`, the promoting writer, `I16` kernels and the direct first bind, `SuccessorEncoding::SignedI16`, the prover admission D6 with its deterministic-bound function and declared capacity; lands in E4's train, because the first slice is its first producer | Storage tests; code-size numbers | S7, #551, E1 |
-| E6 | Planner search: radices, route choice, splitting; Euclidean B and D keys through the `L2Squared` arm of `rounded_up_collision_bound`, ring dimension 32 included, with the recorded table digest of P8; filtered draws at unpacked levels of ring dimension 256 and 512 (P5); the searched Rice width (D24) and the shifted envelopes in the search; tensor packing for `I16` cells (Fp64); new schedule artifacts (rule 6), outside `artifacts/schedules-dev/` (O-11) | artifact drift; audit; a level that is not projected-L2 keeps its challenge family and bytes | E4, E5, E8, E9, S6, #552 |
+| E5 | `I16` cells (D-W): `WitnessCoeffs::I16`, the promoting writer, `I16` kernels and the direct first bind, `SuccessorEncoding::SignedI16`, the prover admission D6 with its deterministic-bound function and declared capacity; lands in E4's train, because the first slice is its first producer | Storage tests; code-size numbers | M7, #551, E1 |
+| E6 | Planner search: radices, route choice, splitting; Euclidean B and D keys through the `L2Squared` arm of `rounded_up_collision_bound`, ring dimension 32 included, with the recorded table digest of P8; filtered draws at unpacked levels of ring dimension 256 and 512 (P5); the searched Rice width (D24) and the shifted envelopes in the search; tensor packing for `I16` cells (Fp64); new schedule artifacts (rule 6), outside `artifacts/schedules-dev/` (O-11) | artifact drift; audit; a level that is not projected-L2 keeps its challenge family and bytes | E4, E5, E8, E9, M6, #552 |
 | E7 | Packing levels: `validate_level_opening_execution` accepts an L2 A route on projected-L2 levels only; packed A priced at the drawn family's `Γ` (P5); D19 and V6's multi-chunk check; the `I16` coefficient-packing path (`seam_packing_partials` through `CoeffSlab`), removed from D6's list; packed folds in the planner; optionally, per-level pools (O-14) | end-to-end at a packed fold 1 (one chunk) and a two-chunk packed fold; rejection of an L2 A route at a packing fold that is not projected-L2 | E4, #548 |
 | E8 | Terminal encoding: `TerminalResponseShape` gains `coeff_width` and `X_term` (D23) and the searched Rice width (D24), appended and omitted when absent; width-generic decoder; exact `i32` terminal mat-vec; prover terminal acceptance at the scheduled width | Terminal encoding unit tests; existing terminal bytes identical | E1 |
 | E9 | Shifts and flip bits: the `ẑ` shift with its linear sums (V4, V5), F-A and F-B on `ê` and `t̂` at levels ≥ 1, the compression flip bit, `ω₀` with its components in `weights_at`, the shifted envelopes (C4), D25 | Shift tests | E4 |
@@ -1125,7 +1128,7 @@ Owners of the levers adopted beyond the base design:
 
 | Lever | Owner |
 |---|---|
-| 1, storage (D-W) | #546, #551 (accumulators); S7 and E5 (`I16` cells, D6); E7 (`I16` coefficient packing); E10 (`I32` cells) |
+| 1, storage (D-W) | #546, #551 (accumulators); M7 and E5 (`I16` cells, D6); E7 (`I16` coefficient packing); E10 (`I32` cells) |
 | 2, terminal width | E8 |
 | 3, shifts and flip bits | E9 |
 | 5, filtered packing draws | #544, #548; E7 (per-level gate); E4 (D26); E6 (unpacked 256 and 512) |
@@ -1150,8 +1153,7 @@ terminal whose bound `X_term` is far above `i16` after a `δ = 1` level
 (269,427 and 274,001 on the dense and one-hot `+2` rows, whose last level is
 a 128-bit raw-payload `δ = 1` level at ring dimension 64), so the first slice
 needs E8's `I32` terminal. E4's second end-to-end row runs route (b) at
-`δ = 2` on the same level, with `Packed` cells; it is the first row if E5
-slips. A keeps
+`δ = 2` on the same level, with `Packed` cells. A keeps
 `InnerCommitSecurityRoute::L2` and its challenge family. Beyond the first
 slice the planner chooses routes (P4).
 
@@ -1225,16 +1227,16 @@ slice the planner chooses routes (P4).
 - **O-18** Filtered packing at `s = 64`. Packing draws are filtered at
   `s ∈ {128, 256, 512}` (#544, #548). The `s = 64` packing family (31, 10),
   `κ₁ = 51`, has no certificate; moving packing to the certified (31, 11)
-  shell (`κ₁ = 53`, `Γ = 18`) needs a packing-shell change and its audit, and
-  waits on O-14. `fold_challenge_family` filters a packed L2 group whenever
+  shell (`κ₁ = 53`, `Γ = 18`) needs a packing-shell change and its audit.
+  `fold_challenge_family` filters a packed L2 group whenever
   the table has a row for its subring, with no unfiltered fallback, and D26
   admits one filtered draw at 64 only up to 130 challenges at any `n_L` the
-  planner places; root folds with
-  256 to 512 live blocks would become inadmissible. So O-18 needs O-14's
-  larger or per-level pools, or a schedule-selected unfiltered family for
-  large packed draws. The embedding adds nothing to `β`: `ζ ↦ ζ^{d_A/s}` maps
-  the roots of `X^{d_A} + 1` onto those of `Y^s + 1`, so the filter's
-  predicate and C1's conditional mean are those of the subring family.
+  planner places; root folds with 256 to 512 live blocks would become
+  inadmissible. So O-18 also needs O-14's larger or per-level pools, or a
+  schedule-selected unfiltered family for large packed draws. The embedding
+  adds nothing to `β`: `ζ ↦ ζ^{d_A/s}` maps the roots of `X^{d_A} + 1` onto
+  those of `Y^s + 1`, so the filter's predicate and C1's conditional mean are
+  those of the subring family.
 - **O-19** Exact multi-chunk response norm. Route (c) could take the Gram over
   all chunk planes (`(Cδ)(Cδ + 1)/2` integers per block) and enforce `‖z‖²`
   exactly, removing V6's chunk factor. Its acceptance event must cover both
@@ -1257,8 +1259,9 @@ slice the planner chooses routes (P4).
 - Specs: `selective-l2-fold-security-sizing.md`,
   `role-native-projected-digit-layout.md`, `fold-linf-rejection.md`,
   `transcript-grinding.md`, `grinding-nonce-encoding.md`,
-  `sparse-challenge-stream.md`, `large-digit-ntt-infrastructure.md`.
+  `sparse-challenge-stream.md`, `large-digit-ntt-infrastructure.md`,
+  `subring-coefficient-packing.md`.
 - Docs: `docs/branches.md`, `docs/verifier-contract.md`,
   `docs/crt-ntt-capacity-profile.md`.
-- Issues and pull requests: #537, #538, #539, #540, #541, #542,
-  a16z/jolt#2658.
+- Issues and pull requests: #537, #538, #539, #540, #541, #542, #543, #544,
+  #545, #546, #548, #549, #551, #552, a16z/jolt#2658.
