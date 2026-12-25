@@ -1,0 +1,371 @@
+//! Search over fold schedules under the projected L2 norm check.
+//!
+//! Dynamic programme over fold levels. A partial schedule is a committed witness
+//! `(cells, energy)` with the cost paid so far. A witness with no more cells and no more
+//! energy can run any continuation of a larger one at the same cost (pad with zeros, keep
+//! the looser caps), so a partial schedule is dropped when another one dominates it at a
+//! cost at most `cost_slack` bytes higher: at most `cost_slack` bytes lost per level. To
+//! bound memory, only the cheapest partial schedule per `(cells, energy, cell bound)` cell of a
+//! log grid enters the comparison. `main` reruns the reference rows with the grid twice as
+//! fine in both directions and half the slack.
+
+use std::collections::HashMap;
+
+use crate::model::{Axes, Choice, Geometry, Level, Model, RootPin, Terminal, Witness};
+use crate::proj::ProjectionCache;
+
+const INNER_RING_DIMENSIONS: [usize; 6] = [64, 128, 256, 512, 1024, 2048];
+const CHALLENGE_SUBRINGS: [usize; 4] = [64, 128, 256, 512];
+const TERMINAL_RING_DIMENSIONS: [usize; 4] = [64, 128, 256, 512];
+const DIGIT_LOG_BASES: [u32; 12] = [2, 3, 4, 5, 6, 8, 10, 12, 15, 16, 20, 24];
+const MAX_BLOCKS: usize = 2048;
+const MAX_TERMINAL_BLOCKS: usize = 128;
+/// Levels below this index must use coefficient packing and compressed payloads, as in
+/// the shipped protocol.
+const PACKED_PREFIX_LEVELS: usize = 2;
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Objective {
+    /// Bytes charged per next-witness cell.
+    pub(crate) bytes_per_cell: f64,
+    /// Bytes charged per millisecond of modelled verifier time.
+    pub(crate) bytes_per_ms: f64,
+}
+
+impl Objective {
+    pub(crate) const BYTES: Self = Self {
+        bytes_per_cell: 0.0,
+        bytes_per_ms: 0.0,
+    };
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Grid {
+    pub(crate) cells_per_octave: f64,
+    pub(crate) energy_per_octave: f64,
+    pub(crate) max_levels: usize,
+    /// Bytes one level may lose to dominance pruning.
+    pub(crate) cost_slack: f64,
+    /// Search the opening digit base apart from the inner-image digit base.
+    pub(crate) untied_opening_basis: bool,
+}
+
+impl Grid {
+    pub(crate) const DEFAULT: Self = Self {
+        cells_per_octave: 16.0,
+        energy_per_octave: 8.0,
+        max_levels: 10,
+        cost_slack: 24.0,
+        untied_opening_basis: false,
+    };
+
+    pub(crate) fn doubled(self) -> Self {
+        Self {
+            cells_per_octave: 2.0 * self.cells_per_octave,
+            energy_per_octave: 2.0 * self.energy_per_octave,
+            cost_slack: 0.5 * self.cost_slack,
+            ..self
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct Plan {
+    pub(crate) levels: Vec<Level>,
+    pub(crate) terminal: Terminal,
+}
+
+impl Plan {
+    pub(crate) fn bytes(&self) -> usize {
+        self.levels.iter().map(Level::bytes).sum::<usize>() + self.terminal.bytes()
+    }
+
+    pub(crate) fn witness_cells(&self) -> usize {
+        self.levels.iter().map(|level| level.output.cells).sum()
+    }
+
+    pub(crate) fn verifier_ms(&self) -> f64 {
+        self.levels.iter().map(|level| level.verifier_ms).sum()
+    }
+
+    pub(crate) fn projections(&self) -> usize {
+        self.levels.iter().map(|level| level.projections).sum()
+    }
+}
+
+struct Node {
+    parent: Option<usize>,
+    level: Level,
+}
+
+#[derive(Clone, Copy)]
+struct State {
+    witness: Witness,
+    cost: f64,
+    node: Option<usize>,
+    raw_started: bool,
+}
+
+type Frontier = HashMap<(bool, i64, i64, i64), State>;
+
+fn powers_of_two(range: std::ops::RangeInclusive<u32>) -> impl Iterator<Item = usize> {
+    range.map(|log2| 1usize << log2)
+}
+
+pub(crate) struct Search<'a> {
+    pub(crate) model: &'a Model,
+    pub(crate) objective: Objective,
+    pub(crate) grid: Grid,
+}
+
+impl Search<'_> {
+    fn axes(&self) -> &Axes {
+        &self.model.axes
+    }
+
+    fn level_cost(&self, level: &Level) -> f64 {
+        level.bytes() as f64
+            + self.objective.bytes_per_cell * level.output.cells as f64
+            + self.objective.bytes_per_ms * level.verifier_ms
+    }
+
+    fn geometries(&self, index: usize, source: &Witness) -> Vec<Geometry> {
+        let extension = self.model.field.claim_ext_degree;
+        let mut geometries = Vec::new();
+        let frozen = self
+            .model
+            .frozen_root
+            .filter(|_| index == 0)
+            .map(|frozen| frozen.geometry);
+        for d_a in INNER_RING_DIMENSIONS {
+            if frozen.is_some_and(|frozen| frozen.d_a != d_a) {
+                continue;
+            }
+            let mut methods: Vec<Option<usize>> = CHALLENGE_SUBRINGS
+                .iter()
+                .filter(|&&subring| d_a.is_multiple_of(extension * subring))
+                .map(|&subring| Some(subring))
+                .collect();
+            if index >= PACKED_PREFIX_LEVELS {
+                methods.push(None);
+            }
+            for positions in powers_of_two(0..=16) {
+                if frozen.is_some_and(|frozen| frozen.positions != positions) {
+                    continue;
+                }
+                let blocks = source.cells.div_ceil(positions * d_a);
+                if !(2..=MAX_BLOCKS).contains(&blocks) {
+                    continue;
+                }
+                geometries.extend(methods.iter().map(|&subring| Geometry {
+                    d_a,
+                    subring,
+                    positions,
+                }));
+            }
+        }
+        geometries
+    }
+
+    /// `(inner-image, opening)` digit bases of one level.
+    fn digit_bases(&self, index: usize) -> Vec<(u32, u32)> {
+        let allowed: Vec<u32> = DIGIT_LOG_BASES
+            .into_iter()
+            .filter(|&log_basis| log_basis <= self.axes().cells.digit_log_basis)
+            .collect();
+        let inner_image = match self.model.frozen_root.filter(|_| index == 0) {
+            Some(frozen) => vec![frozen.log_basis_t],
+            None => allowed.clone(),
+        };
+        inner_image
+            .into_iter()
+            .flat_map(|log_basis_t| {
+                if self.grid.untied_opening_basis {
+                    allowed.iter().map(|&e| (log_basis_t, e)).collect()
+                } else {
+                    vec![(
+                        log_basis_t,
+                        log_basis_t.min(self.axes().cells.digit_log_basis),
+                    )]
+                }
+            })
+            .collect()
+    }
+
+    fn expand(
+        &self,
+        cache: &mut ProjectionCache,
+        index: usize,
+        state: &State,
+        nodes: &mut Vec<Node>,
+        next: &mut Frontier,
+    ) {
+        let bases = self.digit_bases(index);
+        let payload_modes: &[bool] = if index < PACKED_PREFIX_LEVELS {
+            &[true]
+        } else if state.raw_started {
+            &[false]
+        } else {
+            &[true, false]
+        };
+        for geometry in self.geometries(index, &state.witness) {
+            for response in self.model.response_options(&state.witness, &geometry) {
+                for &digit_bases in &bases {
+                    for &compressed in payload_modes {
+                        let choice = Choice {
+                            geometry,
+                            response,
+                            log_basis_t: digit_bases.0,
+                            log_basis_e: digit_bases.1,
+                            compressed,
+                        };
+                        let Some(level) = self.model.level(cache, index, &state.witness, &choice)
+                        else {
+                            continue;
+                        };
+                        let cost = state.cost + self.level_cost(&level);
+                        let raw_started = state.raw_started || !compressed;
+                        let key = (
+                            raw_started,
+                            ((level.output.cells as f64).log2() * self.grid.cells_per_octave).ceil()
+                                as i64,
+                            (level.output.energy.log2() * self.grid.energy_per_octave).ceil()
+                                as i64,
+                            (level.output.cell_bound.log2() * self.grid.energy_per_octave / 8.0)
+                                .ceil() as i64,
+                        );
+                        if next.get(&key).is_some_and(|kept| kept.cost <= cost) {
+                            continue;
+                        }
+                        nodes.push(Node {
+                            parent: state.node,
+                            level,
+                        });
+                        next.insert(
+                            key,
+                            State {
+                                witness: level.output,
+                                cost,
+                                node: Some(nodes.len() - 1),
+                                raw_started,
+                            },
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    fn best_terminal(&self, witness: &Witness) -> Option<Terminal> {
+        let mut best: Option<Terminal> = None;
+        for d_a in TERMINAL_RING_DIMENSIONS {
+            for positions in powers_of_two(0..=14) {
+                let blocks = witness.cells.div_ceil(positions * d_a);
+                if !(2..=MAX_TERMINAL_BLOCKS).contains(&blocks) {
+                    continue;
+                }
+                let Some(terminal) = self.model.terminal(witness, d_a, positions) else {
+                    continue;
+                };
+                if best
+                    .as_ref()
+                    .is_none_or(|best| terminal.bytes() < best.bytes())
+                {
+                    best = Some(terminal);
+                }
+            }
+        }
+        best
+    }
+
+    /// Cheapest schedule from any of the root sources, with the number of partial
+    /// schedules kept per level.
+    pub(crate) fn run(&self, roots: &[Witness]) -> (Option<Plan>, Vec<usize>) {
+        let mut cache = ProjectionCache::new(self.model.field.modulus);
+        let mut nodes: Vec<Node> = Vec::new();
+        let mut frontier: Vec<State> = roots
+            .iter()
+            .map(|&witness| State {
+                witness,
+                cost: 0.0,
+                node: None,
+                raw_started: false,
+            })
+            .collect();
+        let mut best: Option<(f64, Option<usize>, Terminal)> = None;
+        let mut kept = Vec::new();
+        for index in 0..=self.grid.max_levels {
+            if index > 0 {
+                for state in &frontier {
+                    let Some(terminal) = self.best_terminal(&state.witness) else {
+                        continue;
+                    };
+                    let cost = state.cost + terminal.bytes() as f64;
+                    if best.as_ref().is_none_or(|best| cost < best.0) {
+                        best = Some((cost, state.node, terminal));
+                    }
+                }
+            }
+            if index == self.grid.max_levels {
+                break;
+            }
+            let mut next = Frontier::new();
+            for state in &frontier {
+                // A partial schedule already costlier than a complete one cannot win.
+                if best.as_ref().is_some_and(|best| state.cost >= best.0) {
+                    continue;
+                }
+                self.expand(&mut cache, index, state, &mut nodes, &mut next);
+            }
+            frontier = undominated(next.into_values().collect(), self.grid.cost_slack);
+            kept.push(frontier.len());
+            if frontier.is_empty() {
+                break;
+            }
+        }
+        let plan = best.map(|(_, mut node, terminal)| {
+            let mut levels = Vec::new();
+            while let Some(index) = node {
+                levels.push(nodes[index].level);
+                node = nodes[index].parent;
+            }
+            levels.reverse();
+            Plan { levels, terminal }
+        });
+        (plan, kept)
+    }
+}
+
+/// Drop every partial schedule that another one dominates: no more cells, no more energy,
+/// no larger cell bound, no payload restriction the other lacks, and a cost in the same
+/// `cost_slack`-wide tier or a lower one. The dominating schedule can run the same
+/// continuation, so each level loses at most `cost_slack` bytes.
+fn undominated(mut states: Vec<State>, cost_slack: f64) -> Vec<State> {
+    let tier = |state: &State| (state.cost / cost_slack).floor() as i64;
+    states.sort_by(|a, b| {
+        (tier(a), a.witness.cells)
+            .cmp(&(tier(b), b.witness.cells))
+            .then(a.witness.energy.total_cmp(&b.witness.energy))
+    });
+    let mut kept: Vec<State> = Vec::new();
+    for state in states {
+        let dominated = kept.iter().any(|other| {
+            other.witness.cells <= state.witness.cells
+                && other.witness.energy <= state.witness.energy
+                && other.witness.cell_bound <= state.witness.cell_bound
+                && (!other.raw_started || state.raw_started)
+        });
+        if !dominated {
+            kept.push(state);
+        }
+    }
+    kept
+}
+
+/// Root inner digit bases the search may use.
+pub(crate) fn root_log_bases(root: RootPin, shipped: u32) -> Vec<u32> {
+    match root {
+        RootPin::Frozen | RootPin::InnerBasis => vec![shipped],
+        RootPin::Free => vec![4, 8, 12, 16, 20, 24, 32],
+    }
+}

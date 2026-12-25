@@ -53,6 +53,7 @@ dev-protocol = ["akita-params/dev-protocol"]
 akita-config = { version = "0.1.0", path = "../akita-config", default-features = false, features = [
   "test-support",
 ] }
+akita-projection = { version = "0.1.0", path = "../akita-projection", default-features = false }
 akita-params = { version = "0.1.0", path = "../akita-params", default-features = false, features = [
   "test-support",
 ] }
@@ -75,6 +76,11 @@ required-features = ["catalog-gen"]
 [[example]]
 name = "catalog_security"
 path = "examples/catalog_security.rs"
+required-features = ["catalog-security"]
+
+[[example]]
+name = "projected_l2_study"
+path = "examples/projected_l2_study/main.rs"
 required-features = ["catalog-security"]
 
 [lints]

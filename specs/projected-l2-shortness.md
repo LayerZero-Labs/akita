@@ -138,9 +138,13 @@ transcript-shape test for the new level layout; proof-size layout tests.
 
 ### Performance
 
-Measured with the offline model
-`cargo run --release -p akita-sis-estimator --example projected_l2_study`
-(coarse; bytes to about 15%; no commitment or verifier time):
+The table below came from a first, coarse offline model that has been removed
+(wrong lift constraints, wrong one-hot source norm, no calibration). It is
+superseded by the calibrated study
+`cargo run --release -p akita-planner --features catalog-security --example projected_l2_study`,
+whose full run is still pending; treat the "Model, new mode" column as stale.
+First calibrated result: 128-bit dense 2^26, heuristic caps, today's cell
+widths, 63,979 B against 77,707 B.
 
 | Case | Catalog today | Model, new mode |
 |---|---|---|

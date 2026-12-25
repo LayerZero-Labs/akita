@@ -1,0 +1,134 @@
+//! Projection image bytes and lift slack from the real `akita_projection` plan selector.
+
+use std::collections::HashMap;
+
+use akita_projection::ProjectionPlan;
+
+/// Honest-abort tier requested from the selector.
+pub(crate) const HONEST_ABORT_BITS: u32 = 64;
+/// Domain limits of `ProjectionPlan::select_for_modulus`.
+pub(crate) const MIN_NU: u32 = 10;
+pub(crate) const MAX_NU: u32 = 26;
+const MAX_LOG2_CELL: u32 = 31;
+/// Resolution of the cached norm bound, in steps per bit. The bound is rounded up.
+const NORM_STEPS_PER_BIT: f64 = 4.0;
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Projection {
+    pub(crate) bytes: usize,
+    pub(crate) layers: usize,
+    pub(crate) outputs: usize,
+    pub(crate) elem_bits: u32,
+    pub(crate) topology: &'static str,
+    /// `log2(Q_z / H)`: the lift room the projection consumes.
+    pub(crate) log2_slack: f64,
+}
+
+/// Why no plan exists for a request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ProjectionLimit {
+    /// More than `2^26` projected cells.
+    Domain,
+    /// A cell bound above `2^31`.
+    CellWidth,
+    /// The selector rejected the request: lift room or the deterministic `i64` bound.
+    Selector,
+}
+
+pub(crate) struct ProjectionCache {
+    modulus: u128,
+    plans: HashMap<(u32, u32, u32), Result<Projection, ProjectionLimit>>,
+}
+
+fn describe(plan: &ProjectionPlan) -> Projection {
+    Projection {
+        bytes: plan.packed_response_bytes(),
+        layers: plan.num_layers(),
+        outputs: plan.num_outputs(),
+        elem_bits: plan.elem_bits(),
+        topology: plan.topology().name,
+        log2_slack: (plan.q_z_upper() as f64).log2() - (plan.h_z_bound() as f64).log2(),
+    }
+}
+
+/// Selector call at exact arguments.
+pub(crate) fn select(
+    modulus: u128,
+    nu: u32,
+    log2_norm_sq: f64,
+    log2_cell: u32,
+) -> Result<Projection, ProjectionLimit> {
+    if nu > MAX_NU {
+        return Err(ProjectionLimit::Domain);
+    }
+    if log2_cell > MAX_LOG2_CELL {
+        return Err(ProjectionLimit::CellWidth);
+    }
+    if log2_norm_sq >= 127.0 {
+        return Err(ProjectionLimit::Selector);
+    }
+    let norm_sq = (log2_norm_sq.exp2().ceil() as u128).max(1);
+    ProjectionPlan::select_for_modulus(
+        modulus,
+        nu.max(MIN_NU),
+        norm_sq,
+        1u64 << log2_cell,
+        HONEST_ABORT_BITS,
+    )
+    .map(|plan| describe(&plan))
+    .map_err(|_| ProjectionLimit::Selector)
+}
+
+impl ProjectionCache {
+    pub(crate) fn new(modulus: u128) -> Self {
+        Self {
+            modulus,
+            plans: HashMap::new(),
+        }
+    }
+
+    /// Plan for `2^nu` cells of squared norm at most `2^log2_norm_sq` and absolute value
+    /// at most `2^log2_cell`. The norm is rounded up to the cache resolution.
+    pub(crate) fn plan(
+        &mut self,
+        nu: u32,
+        log2_norm_sq: f64,
+        log2_cell: u32,
+    ) -> Result<Projection, ProjectionLimit> {
+        let step = (log2_norm_sq.max(0.0) * NORM_STEPS_PER_BIT).ceil();
+        let key = (nu.max(MIN_NU), step as u32, log2_cell);
+        let modulus = self.modulus;
+        *self
+            .plans
+            .entry(key)
+            .or_insert_with(|| select(modulus, nu, step / NORM_STEPS_PER_BIT, log2_cell))
+    }
+}
+
+pub(crate) fn print_table(label: &str, modulus: u128) {
+    println!("## Projection plans, {label} (real selector, honest abort 2^-{HONEST_ABORT_BITS})");
+    println!(
+        "nu | log2 H | log2 cell | topology layers outputs elem_bits | image bytes | log2 slack"
+    );
+    for nu in [10u32, 14, 18, 22, 26] {
+        for log2_norm in [20.0f64, 30.0, 40.0, 46.0, 50.0, 60.0, 80.0, 100.0, 112.0] {
+            for log2_cell in [5u32, 15, 24, 31] {
+                if f64::from(2 * log2_cell) > log2_norm {
+                    continue;
+                }
+                match select(modulus, nu, log2_norm, log2_cell) {
+                    Ok(plan) => println!(
+                        "{nu} | {log2_norm} | {log2_cell} | {} {} {} {} | {} | {:.2}",
+                        plan.topology,
+                        plan.layers,
+                        plan.outputs,
+                        plan.elem_bits,
+                        plan.bytes,
+                        plan.log2_slack
+                    ),
+                    Err(limit) => println!("{nu} | {log2_norm} | {log2_cell} | none ({limit:?})"),
+                }
+            }
+        }
+    }
+}

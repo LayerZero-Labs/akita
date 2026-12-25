@@ -1,0 +1,1343 @@
+//! Byte, witness and security model of one fold level under the projected L2 norm check,
+//! and of the terminal.
+//!
+//! Components the mode does not change are priced by the production formulas (payload
+//! compression, sumcheck round encoding, extension-opening reduction, grinding nonces,
+//! terminal encoding). `calibrate` checks them against the shipped schedules.
+
+use akita_challenges::{
+    selective_l2_challenge_config, selective_l2_operator_norm_rejection, SparseChallengeConfig,
+};
+use akita_params::sis::SisModulusProfileId;
+use akita_params::tail_golomb_rice_low_bits::{
+    golomb_rice_l2_planner_payload_bytes, rice_low_bits_for_cap, tail_z_planner_bits_per_coord,
+    wire_rice_low_bits,
+};
+use akita_params::{
+    extension_opening_reduction_level_bytes, field_bytes, multilinear_point_loss_factor,
+    polynomial_identity_loss_factor, ring_switch_alpha_loss_factor, terminal_sent_blocks,
+    ChallengeFieldOrder, CompressionChainPlan, GrindingRun, GrindingSite, OpeningMethod,
+    PolynomialGroupLayout, TERMINAL_BLOCK_DIGEST_BYTES,
+};
+use akita_projection::{Q128_MODULUS, Q64_MODULUS};
+use akita_sis_estimator::akita::AkitaModulusProfileId;
+
+use crate::proj::{Projection, ProjectionCache, ProjectionLimit};
+use crate::sis::SisTable;
+use crate::StudyError;
+
+/// Completeness margin of the typical axis over the expected squared norm.
+pub(crate) const TYPICAL_MARGIN: f64 = 1.07;
+/// Typical-axis bound on one response cell, in standard deviations. A cell beyond it is a
+/// rejected fold nonce.
+const TYPICAL_CELL_SIGMAS: f64 = 8.0;
+/// Operator-norm filter thresholds for the challenge rings the code leaves unfiltered, at
+/// the shipped weights: certified in research (accepted sets of at least `2^128` at
+/// dimensions 256 and 512), not yet in the code. The filter leaves `kappa_2` unchanged.
+fn research_filter_gamma(ring: usize) -> Option<f64> {
+    match ring {
+        256 | 512 => Some(11.0),
+        1024 | 2048 => Some(10.0),
+        _ => None,
+    }
+}
+/// Measured transpose-evaluation time of one projection, by layer count.
+const PROJECTION_MS_TWO_LAYERS: f64 = 0.26;
+const PROJECTION_MS_THREE_LAYERS: f64 = 0.75;
+/// Verifier field multiplications per sumcheck round and degree, and their unit time.
+const FIELD_MUL_MS: f64 = 1.0e-4;
+const MAX_SPLIT_LOG2: u32 = 12;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Caps {
+    /// Uniform digits (`b^2/12` per cell) and a 1.07 margin on every expected norm.
+    /// Completeness is a model of the honest witness, not a proof.
+    Typical,
+    /// Provable for every witness: the response is capped at `t * kappa_2^2 * E_s` (one
+    /// Markov event per fold attempt) and every digit segment at its deterministic
+    /// envelope `(b/2)^2` per cell, which a witness attains.
+    Provable { markov: f64 },
+    /// As `Provable`, with a public dither on every digit segment: Chebyshev caps
+    /// `1 + 4 * 0.894 / sqrt(cells)` over uniform digits. Not designed in.
+    Dithered { markov: f64 },
+    /// As `Provable`, with a prover-chosen scalar shift per digit segment, sent in the
+    /// proof: every lower response plane is at most `N (b^2 + 2) / 12` and the top plane at
+    /// most `|z|^2 / M^2 + N / 4` for every witness; field digits take the fixed-lift
+    /// shift; compression digits take one flip bit.
+    Shifted { markov: f64 },
+}
+
+/// Markov margin of the shipped fold grind: `(39/40)^4096 = 2^-149.6`.
+pub(crate) const SHIPPED_MARKOV: f64 = 40.0 / 39.0;
+const DITHER_LAMBDA: f64 = 4.0;
+const DIGIT_SQUARE_CV: f64 = 0.894;
+
+/// Squared norm of a digit segment: what the next fold must assume, and what the level
+/// enforces.
+#[derive(Clone, Copy)]
+struct SegmentNorm {
+    energy: f64,
+    cap: f64,
+}
+
+impl Caps {
+    fn is_typical(self) -> bool {
+        self == Self::Typical
+    }
+
+    fn digits(self, log_basis: u32, cells: f64) -> SegmentNorm {
+        let basis = f64::from(log_basis).exp2();
+        let uniform = cells * basis * basis / 12.0;
+        match self {
+            Self::Typical => SegmentNorm {
+                energy: uniform,
+                cap: TYPICAL_MARGIN * uniform,
+            },
+            Self::Provable { .. } => SegmentNorm {
+                energy: 3.0 * uniform,
+                cap: 3.0 * uniform,
+            },
+            Self::Dithered { .. } => {
+                let cap = uniform * (1.0 + DITHER_LAMBDA * DIGIT_SQUARE_CV / cells.max(1.0).sqrt());
+                SegmentNorm { energy: cap, cap }
+            }
+            Self::Shifted { .. } => {
+                let cap = cells * (basis * basis + 2.0) / 12.0;
+                SegmentNorm { energy: cap, cap }
+            }
+        }
+    }
+
+    /// Squared norm of the balanced digits of `cells / digits` field scalars.
+    fn field_digits(self, field_bits: u32, log_basis: u32, cells: f64) -> SegmentNorm {
+        let Self::Shifted { .. } = self else {
+            return self.digits(log_basis, cells);
+        };
+        // Shift on fixed integer lifts: the lower planes reach the uniform value, the top
+        // digit moves by at most one.
+        let digits = digits_for(field_bits, log_basis);
+        let top_bits = field_bits - (digits as u32 - 1) * log_basis;
+        let top = f64::from(top_bits - 1).exp2() + 1.0;
+        let basis = f64::from(log_basis).exp2();
+        let per_scalar = (digits - 1) as f64 * (basis * basis + 2.0) / 12.0 + top * top;
+        let cap = cells / digits as f64 * per_scalar;
+        SegmentNorm { energy: cap, cap }
+    }
+
+    /// The same axis without the shift: a commitment made before the mode existed.
+    fn without_shift(self) -> Self {
+        match self {
+            Self::Shifted { markov } => Self::Provable { markov },
+            other => other,
+        }
+    }
+
+    /// Norm of the part of `z` below its top digit plane, per root cell, over `H = (b/2) *
+    /// (b^(planes-1) - 1) / (b - 1)`: worst case, or root mean square under a dither or a
+    /// shift.
+    fn low_part_scale(self, log_basis: u32, cells: f64) -> f64 {
+        let basis = f64::from(log_basis).exp2();
+        match self {
+            Self::Typical | Self::Provable { .. } => 1.0,
+            Self::Dithered { .. } => {
+                ((1.0 + DITHER_LAMBDA * DIGIT_SQUARE_CV / cells.max(1.0).sqrt()) / 3.0).sqrt()
+            }
+            Self::Shifted { .. } => ((basis * basis + 2.0) / 12.0).sqrt() / (basis / 2.0),
+        }
+    }
+
+    /// Enforced cap on `|z|^2` over `kappa_2^2 * |s|^2`.
+    fn response_margin(self) -> f64 {
+        match self {
+            Self::Typical => TYPICAL_MARGIN,
+            Self::Provable { markov } | Self::Dithered { markov } | Self::Shifted { markov } => {
+                markov
+            }
+        }
+    }
+
+    /// Energy multiplier of the extension-field tensor packing of a recursive witness:
+    /// `(2K-1)/K` for exchangeable coordinates (the production response model), 2 in the
+    /// worst case.
+    fn tensor_packing(self, extension_degree: usize) -> f64 {
+        let degree = extension_degree as f64;
+        match self {
+            Self::Typical | Self::Dithered { .. } => (2.0 * degree - 1.0) / degree,
+            Self::Provable { .. } | Self::Shifted { .. } => {
+                if extension_degree > 1 {
+                    2.0
+                } else {
+                    1.0
+                }
+            }
+        }
+    }
+
+    fn binary_cell_energy(self) -> f64 {
+        match self {
+            Self::Typical | Self::Shifted { .. } => 0.5,
+            Self::Provable { .. } | Self::Dithered { .. } => 1.0,
+        }
+    }
+
+    pub(crate) fn label(self) -> String {
+        match self {
+            Self::Typical => "typical".into(),
+            Self::Provable { markov } => format!("provable-t{markov:.3}"),
+            Self::Dithered { markov } => format!("dithered-t{markov:.3}"),
+            Self::Shifted { markov } => format!("provable+shift-t{markov:.3}"),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ZRoute {
+    /// (a) one plane, `z` itself.
+    Direct,
+    /// (b) per-plane exact sums and the triangle inequality.
+    Triangle,
+    /// (c) limb Gram entries from a degree-2 response-norm sumcheck.
+    LimbGram,
+}
+
+impl ZRoute {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Direct => "a",
+            Self::Triangle => "b",
+            Self::LimbGram => "c",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RootPin {
+    /// The shipped root commitment is kept: A, B, their bases, ranks and block shape.
+    Frozen,
+    /// Only the shipped root inner digit base is kept.
+    InnerBasis,
+    Free,
+}
+
+/// Largest magnitudes a recursive witness may store.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct CellCap {
+    /// Largest digit base (log2) of `e`, `t` and quotient digits.
+    pub(crate) digit_log_basis: u32,
+    /// Bit width of a stored response cell, sign included.
+    pub(crate) response_bits: u32,
+}
+
+impl CellCap {
+    pub(crate) const TODAY: Self = Self {
+        digit_log_basis: 6,
+        response_bits: 8,
+    };
+    pub(crate) const I16: Self = Self {
+        digit_log_basis: 15,
+        response_bits: 16,
+    };
+    pub(crate) const I32: Self = Self {
+        digit_log_basis: 24,
+        response_bits: 25,
+    };
+
+    pub(crate) fn label(self) -> &'static str {
+        match self.digit_log_basis {
+            6 => "cells<=2^6/2^8",
+            15 => "cells<=2^15",
+            _ => "cells<=2^24",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Axes {
+    pub(crate) caps: Caps,
+    /// Use the research operator-norm filter on challenge rings of dimension 256 and up.
+    pub(crate) research_filter: bool,
+    /// `None` leaves the route free.
+    pub(crate) z_route: Option<ZRoute>,
+    pub(crate) root: RootPin,
+    pub(crate) cells: CellCap,
+}
+
+impl Axes {
+    pub(crate) fn label(&self) -> String {
+        format!(
+            "caps={} opnorm={} z={} root={} {}",
+            self.caps.label(),
+            if self.research_filter {
+                "research-filter(not in code)"
+            } else {
+                "shipped"
+            },
+            self.z_route.map_or("free", ZRoute::label),
+            match self.root {
+                RootPin::Frozen => "frozen",
+                RootPin::InnerBasis => "inner-pinned",
+                RootPin::Free => "free",
+            },
+            self.cells.label(),
+        )
+    }
+}
+
+/// Fold challenge family of one challenge ring.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Family {
+    pub(crate) kappa2_sq: f64,
+    pub(crate) kappa1: f64,
+    /// Operator-norm bound used in the A collision: the code's certified filter, `kappa_1`,
+    /// or the research filter.
+    pub(crate) gamma: f64,
+    pub(crate) research_filter: bool,
+}
+
+pub(crate) fn family(ring: usize, research_filter: bool) -> Option<Family> {
+    if let Some(config) = selective_l2_challenge_config(ring) {
+        let rejection = selective_l2_operator_norm_rejection(ring, &config)?;
+        return Some(Family {
+            kappa2_sq: config.challenge_l2_sq_max() as f64,
+            kappa1: config.l1_norm() as f64,
+            gamma: f64::from(rejection.threshold),
+            research_filter: false,
+        });
+    }
+    let config = SparseChallengeConfig::production_for_ring_dim(ring)?;
+    let kappa1 = config.l1_norm() as f64;
+    let filter = research_filter_gamma(ring).filter(|_| research_filter);
+    Some(Family {
+        kappa2_sq: config.challenge_l2_sq_max() as f64,
+        kappa1,
+        gamma: filter.unwrap_or(kappa1),
+        research_filter: filter.is_some(),
+    })
+}
+
+/// Payload and witness cost of one compressed commitment image.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct CompressedImage {
+    pub(crate) payload_bytes: usize,
+    pub(crate) witness_cells: usize,
+}
+
+/// Field-dependent constants and the production formulas bound to them.
+pub(crate) struct FieldModel {
+    pub(crate) bits: u32,
+    pub(crate) bytes: usize,
+    pub(crate) challenge_bytes: usize,
+    pub(crate) challenge_bits: u32,
+    pub(crate) claim_ext_degree: usize,
+    pub(crate) modulus: u128,
+    pub(crate) estimator_profile: AkitaModulusProfileId,
+    /// Ring dimensions of the two compression maps: widths of the F and H quotient rows.
+    pub(crate) compression_dims: [usize; 2],
+    /// `pow_nonce_bytes[loss]`, from the production grinding rule.
+    pow_nonce_bytes: Vec<usize>,
+    /// `compressed_images[j]`: production compression of an image of `64 * j` coefficients,
+    /// `None` when the chain rejects it (input above its byte limit).
+    compressed_images: Vec<Option<CompressedImage>>,
+}
+
+const MAX_TABLED_LOSS: u64 = 8192;
+const MAX_TABLED_IMAGE_ROWS: usize = 64;
+
+impl FieldModel {
+    pub(crate) fn new(
+        bits: u32,
+        challenge_bits: u32,
+        claim_ext_degree: usize,
+        grinding_order: ChallengeFieldOrder,
+    ) -> Result<Self, StudyError> {
+        let (modulus, estimator_profile, sis_profile) = match bits {
+            128 => (
+                Q128_MODULUS,
+                AkitaModulusProfileId::Q128Offset6A23801F,
+                SisModulusProfileId::Q128Offset6A23801F,
+            ),
+            64 => (
+                Q64_MODULUS,
+                AkitaModulusProfileId::Q64Offset59,
+                SisModulusProfileId::Q64Offset59,
+            ),
+            _ => return Err(format!("no model for a {bits}-bit field").into()),
+        };
+        let chain = CompressionChainPlan::for_image(sis_profile, 1, 64)?;
+        let [first, second] = chain.maps() else {
+            return Err("compression chain is not two maps".into());
+        };
+        let pow_nonce_bytes = (0..=MAX_TABLED_LOSS)
+            .map(|loss| {
+                GrindingRun::proof_of_work(
+                    GrindingSite::Stage2Batch { level: 0 },
+                    loss.max(1),
+                    grinding_order,
+                )?
+                .nonce_max_bytes()
+            })
+            .collect::<Result<_, _>>()?;
+        let bytes = field_bytes(bits);
+        let compressed_images = (0..=MAX_TABLED_IMAGE_ROWS)
+            .map(|rows| {
+                let chain = CompressionChainPlan::for_image(sis_profile, rows, 64).ok()?;
+                Some(CompressedImage {
+                    payload_bytes: chain.terminal_coefficients() * bytes,
+                    witness_cells: chain.unpacked_witness_bytes().ok()?,
+                })
+            })
+            .collect();
+        Ok(Self {
+            bits,
+            bytes,
+            challenge_bytes: field_bytes(challenge_bits),
+            challenge_bits,
+            claim_ext_degree,
+            modulus,
+            estimator_profile,
+            compression_dims: [first.ring_dimension(), second.ring_dimension()],
+            pow_nonce_bytes,
+            compressed_images,
+        })
+    }
+
+    pub(crate) fn compressed_image(&self, coefficients: usize) -> Option<CompressedImage> {
+        self.compressed_images
+            .get(coefficients / 64)
+            .copied()
+            .flatten()
+    }
+
+    pub(crate) fn pow_bytes(&self, loss: u64) -> usize {
+        self.pow_nonce_bytes[loss.min(MAX_TABLED_LOSS) as usize]
+    }
+
+    /// Nonce bytes of `rounds` sumcheck rounds of one degree.
+    pub(crate) fn sumcheck_nonce_bytes(&self, rounds: usize, degree: usize) -> usize {
+        rounds * polynomial_identity_loss_factor(degree).map_or(0, |loss| self.pow_bytes(loss))
+    }
+
+    /// Extension-opening reduction of an evaluation-trace level whose predecessor ran
+    /// `predecessor_rounds` relation rounds: `(proof bytes, nonce bytes)`.
+    pub(crate) fn extension_opening_reduction(&self, predecessor_rounds: usize) -> (usize, usize) {
+        if self.claim_ext_degree == 1 {
+            return (0, 0);
+        }
+        let bytes = extension_opening_reduction_level_bytes(
+            self.challenge_bits,
+            self.claim_ext_degree,
+            PolynomialGroupLayout::singleton(predecessor_rounds),
+        )
+        .unwrap_or(0);
+        let split_bits = self.claim_ext_degree.trailing_zeros() as usize;
+        let rounds = predecessor_rounds.saturating_sub(split_bits);
+        let nonces = self.pow_bytes(multilinear_point_loss_factor(split_bits).unwrap_or(1))
+            + self.sumcheck_nonce_bytes(rounds, 2);
+        (bytes, nonces)
+    }
+
+    /// Nonces of the sites every fold level has, whatever proves the norms.
+    pub(crate) fn level_fixed_nonce_bytes(
+        &self,
+        ring_dimension: usize,
+        blocks: usize,
+        relation_rounds: usize,
+        compressed: bool,
+    ) -> usize {
+        // Both opening methods price this site by the native inner ring.
+        let alpha = ring_switch_alpha_loss_factor(OpeningMethod::EvaluationTrace, ring_dimension)
+            .unwrap_or(1);
+        // Fold response search, fold challenge work, ring-switch alpha, the two relation
+        // points, the Stage 2 batch and, when compressed, the binary batch.
+        2 + fold_work_nonce_bytes(blocks)
+            + self.pow_bytes(alpha)
+            + self.pow_bytes(relation_rounds as u64)
+            + self.pow_bytes(4)
+            + self.pow_bytes(1) * (1 + usize::from(compressed))
+            + self.sumcheck_nonce_bytes(relation_rounds, 3)
+    }
+}
+
+/// The fold challenge proof of work is priced against the family's set size; its nonce
+/// grows to three bytes near 256 blocks. Calibrated: at most one byte off per level.
+fn fold_work_nonce_bytes(blocks: usize) -> usize {
+    if blocks >= 256 {
+        3
+    } else {
+        2
+    }
+}
+
+/// Fold response search and fold challenge work of the terminal fold.
+pub(crate) fn terminal_fixed_nonce_bytes(blocks: usize) -> usize {
+    2 + fold_work_nonce_bytes(blocks)
+}
+
+/// Length prefix and block digest of the terminal message.
+pub(crate) const TERMINAL_FRAMING_BYTES: usize = 4 + TERMINAL_BLOCK_DIGEST_BYTES;
+
+/// Per-coordinate magnitude scale of a clear response over its standard deviation.
+/// Production takes the scale from its own response-peak model; 4 reproduces the low-bit
+/// width and the scheduled budget of every shipped terminal in the study.
+const TERMINAL_SCALE_SIGMAS: f64 = 4.0;
+
+/// Bytes of a clear response of `coordinates` values under an L2 cap.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ResponseBytes {
+    /// Production rule: the scheduled budget or the L2 planner bound at the wire low-bit
+    /// width, whichever is smaller.
+    pub(crate) bytes: usize,
+    /// The L2 planner bound alone at the wire low-bit width.
+    pub(crate) planner_bytes: usize,
+    pub(crate) low_bits: u32,
+    /// The L2 planner bound at its best low-bit width. Sound for any width; production
+    /// does not search it.
+    pub(crate) best_bytes: usize,
+    pub(crate) best_low_bits: u32,
+}
+
+pub(crate) fn terminal_response_bytes(
+    coordinates: usize,
+    l2_sq_cap: u128,
+) -> Option<ResponseBytes> {
+    let sigma = (l2_sq_cap as f64 / coordinates as f64).sqrt();
+    let scale = (TERMINAL_SCALE_SIGMAS * sigma).ceil() as u128;
+    let low_bits = wire_rice_low_bits(scale);
+    let scheduled =
+        (coordinates * tail_z_planner_bits_per_coord(rice_low_bits_for_cap(scale))).div_ceil(8);
+    let planner_bytes = golomb_rice_l2_planner_payload_bytes(coordinates, l2_sq_cap, low_bits)?;
+    let (best_bytes, best_low_bits) = (0..=24u32)
+        .filter_map(|low_bits| {
+            golomb_rice_l2_planner_payload_bytes(coordinates, l2_sq_cap, low_bits)
+                .map(|bytes| (bytes, low_bits))
+        })
+        .min()?;
+    Some(ResponseBytes {
+        bytes: scheduled.min(planner_bytes),
+        planner_bytes,
+        low_bits,
+        best_bytes,
+        best_low_bits,
+    })
+}
+
+/// Shape of one fold level's next witness and payloads.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Shape {
+    pub(crate) blocks: usize,
+    pub(crate) positions: usize,
+    pub(crate) commit_digits: usize,
+    pub(crate) d_a: usize,
+    /// Coefficients of one opening value: the packed partial width, or the inner ring.
+    pub(crate) partial_width: usize,
+    pub(crate) quotient_lift: bool,
+    pub(crate) n_a: usize,
+    /// Field coefficients of the outer and opening commitment images.
+    pub(crate) b_image: usize,
+    pub(crate) d_image: usize,
+    pub(crate) digits_t: usize,
+    pub(crate) digits_e: usize,
+    pub(crate) response_planes: usize,
+    pub(crate) compressed: bool,
+}
+
+/// Next-witness cells by segment.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Cells {
+    pub(crate) z: usize,
+    pub(crate) e: usize,
+    pub(crate) t: usize,
+    pub(crate) quotient: usize,
+    pub(crate) compression: usize,
+}
+
+impl FieldModel {
+    pub(crate) fn cells(&self, shape: &Shape) -> Option<Cells> {
+        let compression = if shape.compressed {
+            self.compressed_image(shape.b_image)?.witness_cells
+                + self.compressed_image(shape.d_image)?.witness_cells
+        } else {
+            0
+        };
+        let quotient = if shape.quotient_lift {
+            let rows = shape.partial_width
+                + shape.n_a * shape.d_a
+                + shape.b_image
+                + shape.d_image
+                + if shape.compressed {
+                    2 * (self.compression_dims[0] + self.compression_dims[1])
+                } else {
+                    0
+                };
+            shape.digits_e * rows
+        } else {
+            0
+        };
+        Some(Cells {
+            z: shape.positions * shape.commit_digits * shape.d_a * shape.response_planes,
+            e: shape.blocks * shape.digits_e * shape.partial_width,
+            t: shape.blocks * shape.n_a * shape.digits_t * shape.d_a,
+            quotient,
+            compression,
+        })
+    }
+
+    /// Bytes of one commitment image on the wire.
+    pub(crate) fn payload_bytes(&self, image: usize, compressed: bool) -> Option<usize> {
+        if compressed {
+            Some(self.compressed_image(image)?.payload_bytes)
+        } else {
+            Some(image * self.bytes)
+        }
+    }
+
+    pub(crate) fn stage2_bytes(&self, rounds: usize) -> usize {
+        rounds * 3 * self.challenge_bytes
+    }
+
+    /// Clear inner images and opening values of the terminal fold: `(t, e)` bytes.
+    pub(crate) fn terminal_clear_bytes(
+        &self,
+        blocks: usize,
+        n_a: usize,
+        d_a: usize,
+    ) -> Option<(usize, usize)> {
+        let sent = terminal_sent_blocks(blocks)?;
+        Some((sent * n_a * d_a * self.bytes, sent * d_a * self.bytes))
+    }
+}
+
+/// A committed witness as the next fold sees it.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Witness {
+    /// Field-coefficient cells.
+    pub(crate) cells: usize,
+    /// Squared norm on the caps axis: expected (typical) or enforced cap (provable).
+    pub(crate) energy: f64,
+    /// Bound on one cell's absolute value.
+    pub(crate) cell_bound: f64,
+    /// Inner digits per committed field coefficient (above 1 only for a dense root).
+    pub(crate) commit_digits: usize,
+    /// Relation rounds of the level that produced it (0 for the root source).
+    pub(crate) rounds: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Geometry {
+    pub(crate) d_a: usize,
+    /// Challenge subring of coefficient packing, `None` for the evaluation-trace method.
+    pub(crate) subring: Option<usize>,
+    pub(crate) positions: usize,
+}
+
+/// One way to store the fold response.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ResponseDigits {
+    pub(crate) log_basis: u32,
+    pub(crate) planes: usize,
+    pub(crate) route: ZRoute,
+    cells: usize,
+    /// Contribution to the next source energy.
+    energy: f64,
+    /// Lift budget terms: the part that splits with the cells and the part that does not.
+    lift_split: f64,
+    lift_fixed: f64,
+    /// Enforced cap on the un-hatted `|z|^2`.
+    pub(crate) response_cap: f64,
+    cell_bound: f64,
+}
+
+/// The free parameters of one fold level.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Choice {
+    pub(crate) geometry: Geometry,
+    pub(crate) response: ResponseDigits,
+    /// Digit bases (log2) of the inner-image and of the opening and quotient digits.
+    pub(crate) log_basis_t: u32,
+    pub(crate) log_basis_e: u32,
+    pub(crate) compressed: bool,
+}
+
+/// Root commitment kept from the shipped schedule.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct FrozenRoot {
+    pub(crate) geometry: Geometry,
+    pub(crate) n_a: usize,
+    pub(crate) n_b: usize,
+    pub(crate) d_b: usize,
+    pub(crate) slices: usize,
+    pub(crate) log_basis_t: u32,
+    /// Bytes of the shipped root range proof and its nonces. The frozen outer commitment
+    /// is sized for an L-infinity collision bound and fails Euclidean pricing, so its
+    /// inner-image digits keep their range proof.
+    pub(crate) range_proof_bytes: usize,
+}
+
+pub(crate) struct Model {
+    pub(crate) field: FieldModel,
+    pub(crate) sis: SisTable,
+    pub(crate) axes: Axes,
+    pub(crate) frozen_root: Option<FrozenRoot>,
+}
+
+/// What a level costs and what it hands to the next one.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Level {
+    pub(crate) geometry: Geometry,
+    pub(crate) blocks: usize,
+    pub(crate) family: Family,
+    pub(crate) response: ResponseDigits,
+    pub(crate) log_basis_t: u32,
+    pub(crate) digits_t: usize,
+    pub(crate) log_basis_e: u32,
+    pub(crate) digits_e: usize,
+    pub(crate) compressed: bool,
+    pub(crate) n_a: usize,
+    pub(crate) n_b: usize,
+    pub(crate) d_b: usize,
+    pub(crate) n_d: usize,
+    pub(crate) z_cells: usize,
+    pub(crate) e_cells: usize,
+    pub(crate) t_cells: usize,
+    pub(crate) quotient_cells: usize,
+    pub(crate) compression_cells: usize,
+    pub(crate) rounds: usize,
+    pub(crate) projections: usize,
+    pub(crate) projection: Projection,
+    /// Why one joint projection was not possible, when it was not.
+    pub(crate) joint_limit: Option<ProjectionLimit>,
+    pub(crate) log2_lift: f64,
+    pub(crate) log2_a_collision: f64,
+    pub(crate) log2_b_collision: f64,
+    pub(crate) log2_d_collision: f64,
+    pub(crate) payload_d_bytes: usize,
+    pub(crate) payload_b_bytes: usize,
+    pub(crate) projection_bytes: usize,
+    pub(crate) norm_sum_bytes: usize,
+    /// Range proof kept for a frozen root's inner-image digits.
+    pub(crate) range_proof_bytes: usize,
+    pub(crate) limb_gram_bytes: usize,
+    pub(crate) stage2_bytes: usize,
+    pub(crate) evaluation_bytes: usize,
+    pub(crate) eor_bytes: usize,
+    pub(crate) nonce_bytes: usize,
+    pub(crate) verifier_ms: f64,
+    pub(crate) output: Witness,
+}
+
+impl Level {
+    pub(crate) fn bytes(&self) -> usize {
+        self.payload_d_bytes
+            + self.payload_b_bytes
+            + self.projection_bytes
+            + self.norm_sum_bytes
+            + self.range_proof_bytes
+            + self.limb_gram_bytes
+            + self.stage2_bytes
+            + self.evaluation_bytes
+            + self.eor_bytes
+            + self.nonce_bytes
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Terminal {
+    pub(crate) d_a: usize,
+    pub(crate) n_a: usize,
+    pub(crate) blocks: usize,
+    pub(crate) positions: usize,
+    pub(crate) family: Family,
+    pub(crate) log2_response_cap: f64,
+    pub(crate) log2_a_collision: f64,
+    pub(crate) rice_low_bits: u32,
+    /// Bytes a searched Rice low-bit width would save over the production rule.
+    pub(crate) best_rice_saving: usize,
+    /// Typical-axis bound on one response coefficient exceeds `i16`.
+    pub(crate) exceeds_i16: bool,
+    pub(crate) t_bytes: usize,
+    pub(crate) e_bytes: usize,
+    pub(crate) z_bytes: usize,
+    pub(crate) framing_bytes: usize,
+    pub(crate) eor_bytes: usize,
+    pub(crate) nonce_bytes: usize,
+}
+
+impl Terminal {
+    pub(crate) fn bytes(&self) -> usize {
+        self.t_bytes
+            + self.e_bytes
+            + self.z_bytes
+            + self.framing_bytes
+            + self.eor_bytes
+            + self.nonce_bytes
+    }
+}
+
+fn ceil_log2(value: usize) -> u32 {
+    value.max(1).next_power_of_two().trailing_zeros()
+}
+
+fn digits_for(field_bits: u32, log_basis: u32) -> usize {
+    field_bits.div_ceil(log_basis) as usize
+}
+
+/// Bytes of one exact norm sum bounded by `cap`.
+fn sum_bytes(cap: f64) -> usize {
+    ((cap.max(1.0).log2() + 1.0) / 8.0).ceil() as usize
+}
+
+struct ProjectedSegment {
+    cells: usize,
+    lift_split: f64,
+    lift_fixed: f64,
+    cell_bound: f64,
+}
+
+struct ProjectionCost {
+    bytes: usize,
+    count: usize,
+    widest: Projection,
+    ms: f64,
+    joint_limit: Option<ProjectionLimit>,
+}
+
+fn cell_log2(bound: f64) -> u32 {
+    bound.max(1.0).log2().ceil() as u32
+}
+
+fn projection_ms(plan: &Projection) -> f64 {
+    if plan.layers <= 2 {
+        PROJECTION_MS_TWO_LAYERS
+    } else {
+        PROJECTION_MS_THREE_LAYERS
+    }
+}
+
+/// One group of segments projected together, split into `2^j` equal parts for the
+/// smallest `j` the selector accepts.
+fn project_group(
+    cache: &mut ProjectionCache,
+    group: &[ProjectedSegment],
+) -> Result<(usize, usize, Projection), ProjectionLimit> {
+    let cells: usize = group.iter().map(|segment| segment.cells).sum();
+    let split: f64 = group.iter().map(|segment| segment.lift_split).sum();
+    let fixed: f64 = group.iter().map(|segment| segment.lift_fixed).sum();
+    let cell = group
+        .iter()
+        .map(|segment| cell_log2(segment.cell_bound))
+        .max()
+        .unwrap_or(0);
+    let mut limit = ProjectionLimit::Selector;
+    for parts_log2 in 0..=MAX_SPLIT_LOG2 {
+        let parts = 1usize << parts_log2;
+        let nu = ceil_log2(cells.div_ceil(parts));
+        let lift = split / parts as f64 + fixed;
+        // A cell never exceeds the norm of the part it lies in.
+        let cell = cell.min((lift.max(1.0).log2() / 2.0).ceil() as u32);
+        match cache.plan(nu, lift.max(1.0).log2(), cell) {
+            Ok(plan) => return Ok((plan.bytes * parts, parts, plan)),
+            Err(reason) => limit = reason,
+        }
+    }
+    Err(limit)
+}
+
+fn project(
+    cache: &mut ProjectionCache,
+    segments: [ProjectedSegment; 3],
+) -> Result<ProjectionCost, ProjectionLimit> {
+    let joint = project_group(cache, &segments);
+    if let Ok((bytes, 1, plan)) = joint {
+        return Ok(ProjectionCost {
+            bytes,
+            count: 1,
+            widest: plan,
+            ms: projection_ms(&plan),
+            joint_limit: None,
+        });
+    }
+    let joint_limit = {
+        let cells: usize = segments.iter().map(|segment| segment.cells).sum();
+        let lift: f64 = segments
+            .iter()
+            .map(|segment| segment.lift_split + segment.lift_fixed)
+            .sum();
+        let cell = segments
+            .iter()
+            .map(|segment| cell_log2(segment.cell_bound))
+            .max()
+            .unwrap_or(0);
+        cache
+            .plan(ceil_log2(cells), lift.max(1.0).log2(), cell)
+            .err()
+    };
+    let [z, e, t] = segments;
+    let mut best: Option<ProjectionCost> = joint.ok().map(|(bytes, count, plan)| ProjectionCost {
+        bytes,
+        count,
+        widest: plan,
+        ms: projection_ms(&plan) * count as f64,
+        joint_limit,
+    });
+    // Groupings tried besides the joint one: `z | e,t` and `z | e | t`.
+    let z_group = project_group(cache, std::slice::from_ref(&z));
+    let e_group = project_group(cache, std::slice::from_ref(&e));
+    let t_group = project_group(cache, std::slice::from_ref(&t));
+    let et_group = project_group(cache, &[e, t]);
+    let candidates = [
+        z_group.and_then(|z| et_group.map(|et| vec![z, et])),
+        z_group.and_then(|z| e_group.and_then(|e| t_group.map(|t| vec![z, e, t]))),
+    ];
+    for groups in candidates.into_iter().flatten() {
+        let bytes = groups.iter().map(|group| group.0).sum();
+        if best.as_ref().is_some_and(|best| best.bytes <= bytes) {
+            continue;
+        }
+        let widest = groups
+            .iter()
+            .map(|group| group.2)
+            .max_by_key(|plan| plan.bytes)
+            .ok_or(ProjectionLimit::Selector)?;
+        best = Some(ProjectionCost {
+            bytes,
+            count: groups.iter().map(|group| group.1).sum(),
+            widest,
+            ms: groups
+                .iter()
+                .map(|group| projection_ms(&group.2) * group.1 as f64)
+                .sum(),
+            joint_limit,
+        });
+    }
+    best.ok_or(joint_limit.unwrap_or(ProjectionLimit::Selector))
+}
+
+impl Model {
+    fn family(&self, geometry: &Geometry) -> Option<Family> {
+        family(
+            geometry.subring.unwrap_or(geometry.d_a),
+            self.axes.research_filter,
+        )
+    }
+
+    /// Live blocks of a fold of `source` under `geometry`.
+    pub(crate) fn blocks(source: &Witness, geometry: &Geometry) -> usize {
+        source.cells.div_ceil(geometry.positions * geometry.d_a)
+    }
+
+    /// Ways to store the response of one fold, pruned to the ones no other dominates in
+    /// (cells, next-source energy, lift budget, enforced `|z|^2` cap).
+    pub(crate) fn response_options(
+        &self,
+        source: &Witness,
+        geometry: &Geometry,
+    ) -> Vec<ResponseDigits> {
+        let Some(family) = self.family(geometry) else {
+            return Vec::new();
+        };
+        let caps = self.axes.caps;
+        let blocks = Self::blocks(source, geometry);
+        let cells = geometry.positions * source.commit_digits * geometry.d_a;
+        let n = cells as f64;
+        let expected = family.kappa2_sq * source.energy;
+        let cap = caps.response_margin() * expected;
+        let cell_bound = if caps.is_typical() {
+            TYPICAL_CELL_SIGMAS * (expected / n).sqrt() + 1.0
+        } else {
+            (blocks as f64 * family.kappa1 * source.cell_bound).min(cap.sqrt())
+        };
+        let storage_bound = f64::from(self.axes.cells.response_bits - 1).exp2();
+        let mut options = Vec::new();
+        let allowed = |route: ZRoute| self.axes.z_route.is_none_or(|forced| forced == route);
+        if allowed(ZRoute::Direct) && cell_bound <= storage_bound {
+            options.push(ResponseDigits {
+                log_basis: 0,
+                planes: 1,
+                route: ZRoute::Direct,
+                cells,
+                energy: if caps.is_typical() { expected } else { cap },
+                lift_split: if caps.is_typical() { cap } else { 0.0 },
+                lift_fixed: if caps.is_typical() { 0.0 } else { cap },
+                response_cap: cap,
+                cell_bound,
+            });
+        }
+        let max_log_basis = self.axes.cells.response_bits.min(24);
+        for planes in 2..=12usize {
+            let mut group: Vec<ResponseDigits> = Vec::new();
+            for log_basis in 2..=max_log_basis {
+                let basis = f64::from(log_basis).exp2();
+                let top_scale = basis.powi(planes as i32 - 1);
+                let top_bound = cell_bound / top_scale + 1.0;
+                if top_bound > storage_bound {
+                    continue;
+                }
+                // More planes than the response needs only add cells.
+                if cell_bound * basis < top_scale {
+                    break;
+                }
+                let lower_planes = (planes - 1) as f64;
+                let lower = caps.digits(log_basis, n);
+                // `z = b^(planes-1) * top + low` with `|low_i| <= H`.
+                let low_norm = n.sqrt()
+                    * caps.low_part_scale(log_basis, n)
+                    * (basis / 2.0)
+                    * (top_scale - 1.0)
+                    / (basis - 1.0);
+                // Top-plane norm under the limb-Gram and the triangle route, and the
+                // triangle cap on `|z|^2`.
+                let (top, top_triangle, triangle) = if caps.is_typical() {
+                    let top = expected / (top_scale * top_scale) + n / 12.0;
+                    let mut norm = top_scale * (TYPICAL_MARGIN * top).sqrt();
+                    let mut scale = 1.0;
+                    for _ in 1..planes {
+                        norm += scale * lower.cap.sqrt();
+                        scale *= basis;
+                    }
+                    (top, top, norm * norm)
+                } else {
+                    // Minkowski: `|top| <= (sqrt(S) + |low|) / b^(planes-1)`, and the
+                    // triangle bound `Z_2 <= sqrt(S) + 2 |low|`, both attained.
+                    let carried = (cap.sqrt() + low_norm) / top_scale;
+                    let triangle = cap.sqrt() + 2.0 * low_norm;
+                    if let Caps::Shifted { .. } = caps {
+                        // One shift meets the summed plane bound; the greedy shift the
+                        // triangle route needs meets the weaker top-plane bound.
+                        (
+                            cap / (top_scale * top_scale) + n / 4.0,
+                            carried * carried + n / 4.0,
+                            triangle * triangle,
+                        )
+                    } else {
+                        (carried * carried, carried * carried, triangle * triangle)
+                    }
+                };
+                let top_margin = if caps.is_typical() {
+                    TYPICAL_MARGIN
+                } else {
+                    1.0
+                };
+                let plane_set = |route: ZRoute, top: f64, response_cap: f64| ResponseDigits {
+                    log_basis,
+                    planes,
+                    route,
+                    cells: cells * planes,
+                    energy: lower_planes * lower.energy + top,
+                    lift_split: lower_planes * lower.cap
+                        + if caps.is_typical() {
+                            top_margin * top
+                        } else {
+                            0.0
+                        },
+                    lift_fixed: if caps.is_typical() { 0.0 } else { top },
+                    response_cap,
+                    cell_bound: (basis / 2.0).max(top_bound),
+                };
+                if allowed(ZRoute::LimbGram) {
+                    group.push(plane_set(ZRoute::LimbGram, top, cap));
+                }
+                if allowed(ZRoute::Triangle) {
+                    group.push(plane_set(ZRoute::Triangle, top_triangle, triangle));
+                }
+            }
+            options.extend(group);
+        }
+        // Exact: a level priced with the dominating option costs no more in any term.
+        let dominates = |other: &ResponseDigits, option: &ResponseDigits| {
+            other.route == option.route
+                && other.planes <= option.planes
+                && (other.planes as u32 - 1) * other.log_basis
+                    <= (option.planes as u32 - 1) * option.log_basis
+                && other.energy <= option.energy
+                && other.response_cap <= option.response_cap
+                && other.lift_split <= option.lift_split
+                && other.lift_fixed <= option.lift_fixed
+                && other.cell_bound <= option.cell_bound
+        };
+        (0..options.len())
+            .filter(|&index| {
+                !(0..options.len()).any(|other| {
+                    other != index
+                        && dominates(&options[other], &options[index])
+                        && (other < index || !dominates(&options[index], &options[other]))
+                })
+            })
+            .map(|index| options[index])
+            .collect()
+    }
+
+    /// Price one fold level. `None` when a rank, the compression chain or the projection
+    /// selector admits no instance.
+    #[expect(clippy::too_many_lines, reason = "one level, top to bottom")]
+    pub(crate) fn level(
+        &self,
+        cache: &mut ProjectionCache,
+        index: usize,
+        source: &Witness,
+        choice: &Choice,
+    ) -> Option<Level> {
+        let Choice {
+            geometry,
+            response,
+            log_basis_t,
+            log_basis_e,
+            compressed,
+        } = choice;
+        let (log_basis_t, log_basis_e, compressed) = (*log_basis_t, *log_basis_e, *compressed);
+        let field = &self.field;
+        let caps = self.axes.caps;
+        let family = self.family(geometry)?;
+        let blocks = Self::blocks(source, geometry);
+        let frozen = self.frozen_root.filter(|_| index == 0);
+
+        let log2_a_collision = (64.0 * family.gamma * family.gamma * response.response_cap).log2();
+        let n_a = match frozen {
+            Some(frozen) => (self.sis.threshold(frozen.n_a * geometry.d_a) >= log2_a_collision)
+                .then_some(frozen.n_a)?,
+            None => self.sis.min_rank(geometry.d_a, log2_a_collision)?,
+        };
+
+        let digits_t = digits_for(field.bits, log_basis_t);
+        let digits_e = digits_for(field.bits, log_basis_e);
+        let partial_width = geometry
+            .subring
+            .map_or(geometry.d_a, |subring| field.claim_ext_degree * subring);
+        let e_cells = blocks * digits_e * partial_width;
+        let t_cells = blocks * n_a * digits_t * geometry.d_a;
+        let e_norm = caps.field_digits(field.bits, log_basis_e, e_cells as f64);
+        // A frozen root commitment carries no shift of its inner-image digits.
+        let t_caps = if frozen.is_some() {
+            caps.without_shift()
+        } else {
+            caps
+        };
+        let t_norm = t_caps.field_digits(field.bits, log_basis_t, t_cells as f64);
+        let (e_cap, t_cap) = (e_norm.cap, t_norm.cap);
+
+        let log2_b_collision = (4.0 * t_cap).log2();
+        let (n_b, d_b, b_image) = match frozen {
+            Some(frozen) => (
+                frozen.n_b,
+                frozen.d_b,
+                frozen.n_b * frozen.slices * frozen.d_b,
+            ),
+            None => {
+                let rank = self.sis.min_rank(OUTER_RING_DIMENSION, log2_b_collision)?;
+                (rank, OUTER_RING_DIMENSION, rank * OUTER_RING_DIMENSION)
+            }
+        };
+        let log2_d_collision = (4.0 * e_cap).log2();
+        let n_d = self.sis.min_rank(OUTER_RING_DIMENSION, log2_d_collision)?;
+        let d_image = n_d * OUTER_RING_DIMENSION;
+
+        let payload_b_bytes = field.payload_bytes(b_image, compressed)?;
+        let payload_d_bytes = field.payload_bytes(d_image, compressed)?;
+        let shape = Shape {
+            blocks,
+            positions: geometry.positions,
+            commit_digits: source.commit_digits,
+            d_a: geometry.d_a,
+            partial_width,
+            quotient_lift: geometry.subring.is_some(),
+            n_a,
+            b_image,
+            d_image,
+            digits_t,
+            digits_e,
+            response_planes: response.planes,
+            compressed,
+        };
+        let Cells {
+            e: e_cells_checked,
+            t: t_cells_checked,
+            quotient: quotient_cells,
+            compression: compression_cells,
+            ..
+        } = field.cells(&shape)?;
+        debug_assert_eq!((e_cells, t_cells), (e_cells_checked, t_cells_checked));
+
+        let z_cells = response.cells;
+        let cells = z_cells + e_cells + t_cells + quotient_cells + compression_cells;
+        let rounds = ceil_log2(cells) as usize;
+        let projection = project(
+            cache,
+            [
+                ProjectedSegment {
+                    cells: z_cells,
+                    lift_split: response.lift_split,
+                    lift_fixed: response.lift_fixed,
+                    cell_bound: response.cell_bound,
+                },
+                ProjectedSegment {
+                    cells: e_cells,
+                    lift_split: e_cap,
+                    lift_fixed: 0.0,
+                    cell_bound: f64::from(log_basis_e - 1).exp2(),
+                },
+                ProjectedSegment {
+                    cells: t_cells,
+                    lift_split: t_cap,
+                    lift_fixed: 0.0,
+                    cell_bound: f64::from(log_basis_t - 1).exp2(),
+                },
+            ],
+        )
+        .ok()?;
+        let lift = response.lift_split + response.lift_fixed + e_cap + t_cap;
+
+        let (limb_gram_bytes, limb_gram_nonces, limb_gram_rounds) =
+            if response.route == ZRoute::LimbGram {
+                let rounds = ceil_log2(z_cells / response.planes) as usize;
+                let entries = response.planes * (response.planes + 1) / 2;
+                (
+                    rounds * 2 * field.challenge_bytes
+                        + response.planes * field.challenge_bytes
+                        + entries * sum_bytes(lift),
+                    field.sumcheck_nonce_bytes(rounds, 2) + 2 * field.pow_bytes(1),
+                    rounds,
+                )
+            } else {
+                (0, 0, 0)
+            };
+        let mut norm_sum_bytes = (response.planes + 2) * projection.count.max(1) * sum_bytes(lift);
+        if let Caps::Shifted { .. } = caps {
+            // The response shift, the two field-segment shifts, and the linear sums that
+            // undo the response shift: one per plane on the triangle route, one otherwise.
+            let response_shift_bits = (response.planes as u32 - 1) * response.log_basis + 1;
+            let linear_sums = match response.route {
+                ZRoute::Direct => 0,
+                ZRoute::Triangle => response.planes,
+                ZRoute::LimbGram => 1,
+            };
+            norm_sum_bytes += response_shift_bits.div_ceil(8) as usize
+                + 2 * field.bytes
+                + linear_sums * sum_bytes(lift);
+        }
+        let (eor_bytes, eor_nonces) = if geometry.subring.is_none() {
+            field.extension_opening_reduction(source.rounds)
+        } else {
+            (0, 0)
+        };
+        // Projection sites: the matrix draw and the batching of the image check.
+        let projection_nonces = 2 * field.pow_bytes(1);
+        let nonce_bytes = field.level_fixed_nonce_bytes(geometry.d_a, blocks, rounds, compressed)
+            + projection_nonces
+            + limb_gram_nonces
+            + eor_nonces;
+        let verifier_ms = projection.ms + FIELD_MUL_MS * (4 * rounds + 3 * limb_gram_rounds) as f64;
+
+        let energy = caps.tensor_packing(field.claim_ext_degree)
+            * (response.energy
+                + e_norm.energy
+                + t_norm.energy
+                + caps
+                    .field_digits(field.bits, log_basis_e, quotient_cells as f64)
+                    .energy
+                + compression_cells as f64 * caps.binary_cell_energy());
+        // A packed coordinate is the difference of two cells.
+        let packed_cell = if field.claim_ext_degree > 1 { 2.0 } else { 1.0 };
+        Some(Level {
+            geometry: *geometry,
+            blocks,
+            family,
+            response: *response,
+            log_basis_t,
+            digits_t,
+            log_basis_e,
+            digits_e,
+            compressed,
+            n_a,
+            n_b,
+            d_b,
+            n_d,
+            z_cells,
+            e_cells,
+            t_cells,
+            quotient_cells,
+            compression_cells,
+            rounds,
+            projections: projection.count,
+            projection: projection.widest,
+            joint_limit: projection.joint_limit,
+            log2_lift: lift.log2(),
+            log2_a_collision,
+            log2_b_collision,
+            log2_d_collision,
+            payload_d_bytes,
+            payload_b_bytes: if index == 0 { 0 } else { payload_b_bytes },
+            projection_bytes: projection.bytes,
+            norm_sum_bytes,
+            range_proof_bytes: frozen.map_or(0, |frozen| frozen.range_proof_bytes),
+            limb_gram_bytes,
+            stage2_bytes: field.stage2_bytes(rounds),
+            evaluation_bytes: field.challenge_bytes,
+            eor_bytes,
+            nonce_bytes,
+            verifier_ms,
+            output: Witness {
+                cells,
+                energy,
+                cell_bound: packed_cell
+                    * response
+                        .cell_bound
+                        .max(f64::from(log_basis_t.max(log_basis_e) - 1).exp2()),
+                commit_digits: 1,
+                rounds,
+            },
+        })
+    }
+
+    /// Price the terminal fold of `source`: `t`, `e` and the response in the clear.
+    pub(crate) fn terminal(
+        &self,
+        source: &Witness,
+        d_a: usize,
+        positions: usize,
+    ) -> Option<Terminal> {
+        let field = &self.field;
+        let geometry = Geometry {
+            d_a,
+            subring: None,
+            positions,
+        };
+        let family = self.family(&geometry)?;
+        let blocks = Self::blocks(source, &geometry);
+        let expected = family.kappa2_sq * source.energy;
+        let cap = self.axes.caps.response_margin() * expected;
+        let log2_a_collision = (64.0 * family.gamma * family.gamma * cap).log2();
+        let n_a = self.sis.min_rank(d_a, log2_a_collision)?;
+        let coordinates = positions * d_a;
+        let response = terminal_response_bytes(coordinates, cap.ceil() as u128)?;
+        let (t_bytes, e_bytes) = field.terminal_clear_bytes(blocks, n_a, d_a)?;
+        let (eor_bytes, eor_nonces) = field.extension_opening_reduction(source.rounds);
+        Some(Terminal {
+            d_a,
+            n_a,
+            blocks,
+            positions,
+            family,
+            log2_response_cap: cap.log2(),
+            log2_a_collision,
+            rice_low_bits: response.low_bits,
+            best_rice_saving: response.planner_bytes.min(response.bytes) - response.best_bytes,
+            exceeds_i16: TYPICAL_CELL_SIGMAS * (expected / coordinates as f64).sqrt()
+                > f64::from(i16::MAX),
+            t_bytes,
+            e_bytes,
+            // The scheduled budget is a second, heuristic admission event; a provable
+            // terminal sizes the payload from the L2 cap alone.
+            z_bytes: if self.axes.caps.is_typical() {
+                response.bytes
+            } else {
+                response.planner_bytes
+            },
+            framing_bytes: TERMINAL_FRAMING_BYTES,
+            eor_bytes,
+            nonce_bytes: terminal_fixed_nonce_bytes(blocks) + eor_nonces,
+        })
+    }
+}
+
+/// Ring dimension of every outer and opening commitment the search places. Ranks are
+/// free, so this reaches every scalar rank that is a multiple of 64.
+pub(crate) const OUTER_RING_DIMENSION: usize = 64;

@@ -199,6 +199,7 @@ dependencies = [
  "akita-config",
  "akita-error",
  "akita-params",
+ "akita-projection",
  "akita-schedules",
  "akita-sis-estimator",
  "akita-types",
