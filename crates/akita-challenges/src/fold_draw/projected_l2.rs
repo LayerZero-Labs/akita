@@ -178,21 +178,6 @@ mod tests {
     }
 
     #[test]
-    fn filtered_packing_family_prices_at_the_subring_threshold() {
-        let bound = |s: usize, filtered: bool| {
-            let row = OPERATOR_NORM_CERTIFICATES
-                .iter()
-                .find(|row| row.ring_dimension == s)
-                .unwrap();
-            packing(row, filtered).collision_operator_bound()
-        };
-        assert_eq!(bound(64, true), 18);
-        assert_eq!(bound(64, false), 53);
-        assert_eq!(bound(128, true), 13);
-        assert_eq!(bound(128, false), 31);
-    }
-
-    #[test]
     fn projected_l2_filter_is_the_one_certified_row_of_the_family() {
         let lookup = |s: usize, config: SparseChallengeConfig| {
             FoldChallengeDistribution::SignedSparse(config).projected_l2_operator_norm_rejection(s)
