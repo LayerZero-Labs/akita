@@ -268,9 +268,10 @@ Next-witness cells summed over levels (prover memory proxy):
   0.01 to 0.08 bits (`2^-8.33` at `n_L = 7` to `2^-8.40` at 13).
 - `+5` to `+7` and Recommended are being recomputed with D26 enforced
   (O-13). In the recomputed deterministic rows, `+3` already offers packed
-  filters at 128, 256 and 512 under the rank test (on one-hot it fires at
-  packed level 0, `Γ = 13`), and `+3` and `+5` are byte-identical in all
-  three configurations (61,601, 60,825 and 60,148 B); the lever table above
+  filters at 128, 256 and 512 under the rank test (it fires at the one-hot
+  row's packed level 0 and the fp64 dense row's packed level 3, both at
+  `s = 128`, `Γ = 13`), and `+3` and `+5` are byte-identical in all three
+  configurations (61,601, 60,825 and 60,148 B); the lever table above
   follows the provisional rows, and O-13 takes A's and `+5`'s definitions
   from the recomputed ones. On fixed `+5` and `+6` schedules, the searched
   Rice width alone shortens the terminal by 284–532 B.
