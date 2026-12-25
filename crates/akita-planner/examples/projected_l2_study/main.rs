@@ -220,7 +220,7 @@ fn execute_all(baselines: &[Baseline], runs: &[Run]) -> Result<Vec<Outcome>, Stu
 fn reference(cells: CellCap) -> Axes {
     Axes {
         caps: Caps::Typical,
-        opnorm: OpNorm::Shipped,
+        opnorm: OpNorm::Planned,
         z_route: None,
         root: RootPin::InnerBasis,
         cells,
@@ -471,7 +471,7 @@ fn print_pareto(baseline: &Baseline, runs: &[Run], outcomes: &[Outcome]) {
                 let plan = outcome.plan.as_ref()?;
                 (run.axes.caps == base.caps
                     && run.axes.coefficients == base.coefficients
-                    && run.axes.opnorm == OpNorm::Shipped
+                    && run.axes.opnorm == OpNorm::Planned
                     && run.axes.root == RootPin::InnerBasis
                     && run.axes.packed_in_mode
                     && !run.axes.bucketed)

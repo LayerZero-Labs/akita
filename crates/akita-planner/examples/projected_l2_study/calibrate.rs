@@ -255,7 +255,7 @@ pub(crate) fn print(baseline: &Baseline, field: &FieldModel) -> Result<(), Study
         response.best_bytes
     );
     let l2_family =
-        family(terminal.d_a, OpNorm::Shipped, false).ok_or("no terminal challenge family")?;
+        family(terminal.d_a, OpNorm::AsDrawnToday, false).ok_or("no terminal challenge family")?;
     println!(
         "terminal family: kappa2^2={} kappa1={} gamma={}",
         l2_family.kappa2_sq, l2_family.kappa1, l2_family.gamma

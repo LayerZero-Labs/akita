@@ -32,12 +32,11 @@ pub(crate) const TYPICAL_MARGIN: f64 = 1.07;
 /// Typical-axis bound on one response cell, in standard deviations. A cell beyond it is a
 /// rejected fold nonce.
 const TYPICAL_CELL_SIGMAS: f64 = 8.0;
-/// Operator-norm filter thresholds for the challenge rings the code leaves unfiltered, at
-/// the shipped weights: certified in research (exact certificates of accepted sets of at
-/// least `2^128` at every dimension listed), not yet in the code. The filter leaves
-/// `kappa_2` unchanged.
-/// `(threshold, certified acceptance)`: the acceptance is the certificate's lower bound on
-/// the predicate's rate over the uniform shell, `2^(certified accepted bits) / |shell|`.
+/// Operator-norm filters for the challenge rings the code leaves unfiltered, at the shipped
+/// weights, with exact certificates of accepted sets of at least `2^128`; 256 and 512 are in
+/// draft PR #544. The filter leaves `kappa_2` unchanged. `(threshold, certified
+/// acceptance)`: the acceptance is the certificate's lower bound on the predicate's rate
+/// over the uniform shell, `2^(certified accepted bits) / |shell|`.
 fn research_filter(ring: usize) -> Option<(f64, f64)> {
     match ring {
         256 => Some((11.0, 0.3053)),
@@ -269,24 +268,24 @@ impl CellCap {
 /// Which operator-norm filters the fold challenges carry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum OpNorm {
-    /// As the code draws today: a coefficient-packing draw refuses a filter
-    /// (`FoldChallengeDraw::new`), so packed levels take the unfiltered L-infinity family
+    /// As the code draws today: a coefficient-packing family refuses a filter
+    /// (`FoldChallengeFamily::new`), so packed levels take the unfiltered L-infinity family
     /// and `Gamma = kappa_1`; evaluation-trace draws at 64 and 128 take the certified filters.
     AsDrawnToday,
-    /// The filters certified in the code (rings 64 and 128) on every draw, packed draws
-    /// included. The packed draw must accept them; the operator norm of an embedded
-    /// subring challenge equals its own.
-    Shipped,
-    /// `Shipped`, plus the filters certified in research for rings 256 to 2048.
+    /// Filtered draws on every level, packed ones included (the operator norm of an
+    /// embedded subring challenge equals its own): the certified filters at 64 and 128 and
+    /// the threshold-11 filters at 256 and 512 of draft PR #544.
+    Planned,
+    /// `Planned`, plus the filters certified in research at 1024 and 2048.
     Research,
 }
 
 impl OpNorm {
     pub(crate) fn label(self) -> &'static str {
         match self {
-            Self::AsDrawnToday => "as-drawn-today(packed unfiltered)",
-            Self::Shipped => "shipped(certified in code)",
-            Self::Research => "certified-in-research(not in code)",
+            Self::AsDrawnToday => "today(packed draws unfiltered, gamma=kappa1)",
+            Self::Planned => "planned(filters on every draw; 256, 512 from #544)",
+            Self::Research => "research(+ 1024, 2048 filters, not in code)",
         }
     }
 }
@@ -364,7 +363,11 @@ pub(crate) fn family(ring: usize, opnorm: OpNorm, packed: bool) -> Option<Family
     }
     let config = SparseChallengeConfig::production_for_ring_dim(ring)?;
     let kappa1 = config.l1_norm() as f64;
-    let filter = research_filter(ring).filter(|_| opnorm == OpNorm::Research);
+    let filter = research_filter(ring).filter(|_| match opnorm {
+        OpNorm::AsDrawnToday => false,
+        OpNorm::Planned => ring <= 512,
+        OpNorm::Research => true,
+    });
     Some(Family {
         kappa2_sq: config.challenge_l2_sq_max() as f64,
         kappa1,
