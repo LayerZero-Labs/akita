@@ -5,10 +5,10 @@ use crate::arithmetic::coefficient_packing::{
 };
 use crate::commitment::{SignedBlocks, SignedValues};
 use crate::opaque::{
-    aggregate_decompose_fold_witnesses, CpuBackend, CpuFoldResponses, DecomposeFoldBatchPlan,
-    DecomposeFoldPlan, DecomposeFoldWitness, OpeningBatchKernel, OpeningFoldKernel,
-    OpeningFoldOutput, OpeningFoldPlan, SubringCoefficientPackingBatchKernel,
-    SubringCoefficientPackingPartials, SubringCoefficientPackingPlan,
+    CpuBackend, CpuFoldResponses, DecomposeFoldBatchPlan, DecomposeFoldPlan, DecomposeFoldWitness,
+    FoldResponse, OpeningBatchKernel, OpeningFoldKernel, OpeningFoldOutput, OpeningFoldPlan,
+    SubringCoefficientPackingBatchKernel, SubringCoefficientPackingPartials,
+    SubringCoefficientPackingPlan,
 };
 use crate::sources::block_digits::evaluate::{evaluate_and_fold_base, evaluate_and_fold_ring};
 use crate::sources::block_digits::{DigitShape, RingValueSource, RingValues};
@@ -238,7 +238,7 @@ fn fold_chunks<F, St, const D: usize>(
     ranges: &[Range<usize>],
     positions: usize,
     shape: DigitShape,
-) -> Result<Vec<DecomposeFoldWitness>, AkitaError>
+) -> Result<Vec<FoldResponse>, AkitaError>
 where
     F: Field + CanonicalEncoding,
     St: SignedStorage,
@@ -250,12 +250,7 @@ where
             "signed block fold digit count must be nonzero".into(),
         ));
     }
-    Ok(
-        element_partitioned_decompose_fold::<_, D>(source, challenges, ranges, positions, shape)?
-            .into_iter()
-            .map(DecomposeFoldWitness::from_centered_rows)
-            .collect(),
-    )
+    element_partitioned_decompose_fold::<_, D>(source, challenges, ranges, positions, shape)
 }
 
 /// The unchunked response of one polynomial of a sparse batch.
@@ -265,7 +260,7 @@ fn fold_batch_polynomial<F, const D: usize>(
     live_blocks: usize,
     positions: usize,
     shape: DigitShape,
-) -> Result<DecomposeFoldWitness, AkitaError>
+) -> Result<FoldResponse, AkitaError>
 where
     F: Field + CanonicalEncoding,
 {
@@ -351,7 +346,7 @@ where
         }
         with_source!(blocks, source => {
             let rows = fold_chunks::<F, _, D>(&source, plan.challenges, std::slice::from_ref(&(0..live_blocks)), plan.num_positions_per_block, DigitShape { num_digits: plan.num_digits, log_basis: plan.log_basis })?;
-            rows.into_iter().next().ok_or_else(|| AkitaError::Internal("signed block fold omitted its output".into()))
+            rows.into_iter().next().ok_or_else(|| AkitaError::Internal("signed block fold omitted its output".into()))?.into_narrow()
         })
     }
 }
@@ -420,9 +415,9 @@ where
                     let responses = window.iter().map(&fold).collect::<Vec<_>>();
                     responses
                 });
-                Ok(CpuFoldResponses::sparse(
-                    aggregate_decompose_fold_witnesses::<D>(folded)?,
-                ))
+                Ok(CpuFoldResponses::from_global(FoldResponse::sum::<D>(
+                    folded,
+                )?))
             }
             DecomposeFoldBatchPlan::SparseChunked {
                 challenges,
@@ -441,10 +436,10 @@ where
                         chunk.push(Ok(witness));
                     }
                 }
-                CpuFoldResponses::chunked::<D>(
+                CpuFoldResponses::from_chunks::<D>(
                     by_chunk
                         .into_iter()
-                        .map(aggregate_decompose_fold_witnesses::<D>)
+                        .map(FoldResponse::sum::<D>)
                         .collect::<Result<Vec<_>, _>>()?,
                 )
             }
@@ -497,6 +492,7 @@ where
 mod tests {
     use super::*;
     use crate::commitment::SignedBlockDecoder;
+    use crate::opaque::aggregate_decompose_fold_witnesses;
     use jolt_field::Prime128Offset6A23801F as F;
     use jolt_field::Ring;
 
@@ -757,7 +753,10 @@ mod tests {
                 .collect::<Vec<_>>();
             let [batch, one_by_one] = batch_and_one_by_one(wide_sources, &challenges, 2);
             assert_eq!(batch, one_by_one);
-            assert_eq!(batch.unwrap().global.row_count(), 2 * POSITIONS);
+            assert_eq!(
+                batch.unwrap().global.into_narrow().unwrap().row_count(),
+                2 * POSITIONS
+            );
 
             let tables = i8_tables(count);
             let decoders = tables.iter().cloned().map(TableDecoder).collect::<Vec<_>>();

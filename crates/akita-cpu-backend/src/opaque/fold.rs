@@ -1,7 +1,7 @@
 use super::balanced_decompose_centered_i32_i8_into;
 use super::witness_build as recursive_witness_builder;
-use crate::opaque::DecomposeFoldWitness;
 use crate::opaque::*;
+use crate::opaque::{DecomposeFoldWitness, FoldResponse};
 use crate::opaque::{
     FoldRelationKernel, FoldRelationOutput, OpeningBatchKernel, RelationQuotientRow,
 };
@@ -426,17 +426,24 @@ where
 }
 
 fn admit_fold_response(
-    witness: &DecomposeFoldWitness,
+    response: &FoldResponse,
     plan: &ValidatedFoldProbePlan<'_>,
     observed_l2_sq: &mut Option<u128>,
 ) -> Result<bool, AkitaError> {
     let acceptance = plan.acceptance();
-    let (min, max) = witness.centered_signed_extrema();
+    let (min, max) = response.signed_extrema();
     if (min < 0 && u128::from(min.unsigned_abs()) > acceptance.digit_negative_abs_bound())
         || (max > 0 && u128::from(max.unsigned_abs()) > acceptance.digit_positive_bound())
     {
         return Ok(false);
     }
+    // `validate_fold_response_capacity` admits no schedule whose acceptance
+    // range and worst case both exceed the `i32` carrier.
+    let FoldResponse::Narrow(witness) = response else {
+        return Err(AkitaError::UnsupportedSchedule(
+            "an accepted fold response exceeds the i32 response carrier".into(),
+        ));
+    };
     let response_l2_sq_cap = acceptance.response_l2_sq_cap();
     if response_l2_sq_cap.is_none() && !response_model_diagnostics_enabled() {
         return Ok(true);
@@ -474,79 +481,27 @@ fn admit_fold_response(
 /// A custom `OpeningBatchKernel` that folds each polynomial separately uses
 /// this to produce the same aggregate as the fused CPU kernels. Every witness
 /// must have ring dimension `D` and the same row count.
+///
+/// # Errors
+///
+/// Returns an error when the shapes disagree, and
+/// [`AkitaError::UnsupportedSchedule`] when the sum leaves `i32`.
 pub fn aggregate_decompose_fold_witnesses<const D: usize>(
     witnesses: impl IntoIterator<Item = Result<DecomposeFoldWitness, AkitaError>>,
 ) -> Result<DecomposeFoldWitness, AkitaError> {
-    let mut witnesses = witnesses.into_iter().peekable();
-    let Some(first) = witnesses.next() else {
-        return Err(AkitaError::InvalidInput(
-            "batched decompose_fold requires at least one witness".to_string(),
-        ));
-    };
-    let first = first?;
-    first.ensure_ring_dim::<D>()?;
-    // A single witness already holds the extrema of the complete response.
-    if witnesses.peek().is_none() {
-        return Ok(first);
-    }
-    let row_count = first.row_count();
-    let mut centered_coeffs = first.into_centered_coeffs_flat();
-
-    for witness in witnesses {
-        let witness = witness?;
-        add_decompose_fold_witness::<D>(&mut centered_coeffs, row_count, &witness)?;
-    }
-
-    DecomposeFoldWitness::from_centered_flat::<D>(centered_coeffs)
-}
-
-fn add_decompose_fold_witness<const D: usize>(
-    centered_coeffs: &mut [i32],
-    row_count: usize,
-    witness: &DecomposeFoldWitness,
-) -> Result<(), AkitaError> {
-    witness.ensure_ring_dim::<D>()?;
-    if witness.row_count() != row_count {
-        return Err(AkitaError::InvalidInput(
-            "decompose_fold witness length mismatch".into(),
-        ));
-    }
-    for (dst, src) in centered_coeffs
-        .iter_mut()
-        .zip(witness.centered_coeffs_flat())
-    {
-        *dst = dst.checked_add(*src).ok_or_else(|| {
-            AkitaError::InvalidInput("decompose_fold centered coefficient overflow".into())
-        })?;
-    }
-    Ok(())
-}
-
-fn aggregate_chunk_responses<const D: usize>(
-    chunks: &[DecomposeFoldWitness],
-) -> Result<DecomposeFoldWitness, AkitaError> {
-    let Some((first, rest)) = chunks.split_first() else {
-        return Err(AkitaError::InvalidInput(
-            "chunked decompose_fold requires at least one response".into(),
-        ));
-    };
-    first.ensure_ring_dim::<D>()?;
-    if rest.is_empty() {
-        return Ok(first.clone());
-    }
-    let row_count = first.row_count();
-    let mut centered_coeffs = first.centered_coeffs_flat().to_vec();
-    for witness in rest {
-        add_decompose_fold_witness::<D>(&mut centered_coeffs, row_count, witness)?;
-    }
-    DecomposeFoldWitness::from_centered_flat::<D>(centered_coeffs)
+    FoldResponse::sum::<D>(
+        witnesses
+            .into_iter()
+            .map(|witness| witness.map(FoldResponse::Narrow)),
+    )?
+    .into_narrow()
 }
 
 /// Private CPU responses produced by one batch-fold dispatch.
 #[derive(Debug, PartialEq, Eq)]
 pub struct CpuFoldResponses {
-    pub(crate) global: DecomposeFoldWitness,
-    pub(crate) chunks: Option<Vec<DecomposeFoldWitness>>,
+    pub(crate) global: FoldResponse,
+    pub(crate) chunks: Option<Vec<FoldResponse>>,
 }
 
 impl CpuFoldResponses {
@@ -556,14 +511,29 @@ impl CpuFoldResponses {
     }
 
     pub fn sparse(global: DecomposeFoldWitness) -> Self {
+        Self::from_global(FoldResponse::Narrow(global))
+    }
+
+    pub fn chunked<const D: usize>(chunks: Vec<DecomposeFoldWitness>) -> Result<Self, AkitaError> {
+        Self::from_chunks::<D>(chunks.into_iter().map(FoldResponse::Narrow).collect())
+    }
+
+    pub(crate) fn from_global(global: FoldResponse) -> Self {
         Self {
             global,
             chunks: None,
         }
     }
 
-    pub fn chunked<const D: usize>(chunks: Vec<DecomposeFoldWitness>) -> Result<Self, AkitaError> {
-        let global = aggregate_chunk_responses::<D>(&chunks)?;
+    pub(crate) fn from_chunks<const D: usize>(
+        chunks: Vec<FoldResponse>,
+    ) -> Result<Self, AkitaError> {
+        if chunks.is_empty() {
+            return Err(AkitaError::InvalidInput(
+                "chunked decompose_fold requires at least one response".into(),
+            ));
+        }
+        let global = FoldResponse::sum_borrowed::<D>(&chunks)?;
         Ok(Self {
             global,
             chunks: Some(chunks),
@@ -772,8 +742,12 @@ where
             "terminal fold backend returned chunk responses".into(),
         ));
     }
+    // Terminal acceptance admits only `i16` coefficients.
+    let FoldResponse::Narrow(global) = responses.global else {
+        return Ok(FoldProbeOutcome::Rejected);
+    };
     let Some((fold, observed_l2_sq)) =
-        CpuAcceptedTerminalFold::admit::<B, D>(backend, prepared, responses.global, plan)?
+        CpuAcceptedTerminalFold::admit::<B, D>(backend, prepared, global, plan)?
     else {
         return Ok(FoldProbeOutcome::Rejected);
     };
@@ -827,7 +801,7 @@ where
                 if !admit_fold_response(&chunk, plan, &mut observed_l2_sq)? {
                     return Ok(FoldProbeOutcome::Rejected);
                 }
-                centered.push(chunk.into_centered_coeffs_flat());
+                centered.push(chunk.into_narrow()?.into_centered_coeffs_flat());
             }
             Some(centered)
         }
@@ -836,7 +810,7 @@ where
         fold_handle: CpuAcceptedFold::new::<B, D>(
             backend,
             prepared,
-            responses.global,
+            responses.global.into_narrow()?,
             chunks,
             plan,
         )?,

@@ -189,12 +189,15 @@ where
         source: OneHotView<'_, F, D, I>,
         plan: DecomposeFoldPlan<'_>,
     ) -> Result<DecomposeFoldWitness, AkitaError> {
-        source.poly.decompose_fold::<D>(
-            plan.challenges,
-            plan.num_positions_per_block,
-            plan.num_digits,
-            plan.log_basis,
-        )
+        source
+            .poly
+            .decompose_fold::<D>(
+                plan.challenges,
+                plan.num_positions_per_block,
+                plan.num_digits,
+                plan.log_basis,
+            )?
+            .into_narrow()
     }
 }
 
@@ -235,14 +238,14 @@ where
         }))?;
         match plan {
             DecomposeFoldBatchPlan::Sparse { challenges, .. } => {
-                let witness = OneHotPoly::decompose_fold_batched_onehot::<D>(
+                let response = OneHotPoly::decompose_fold_batched_onehot::<D>(
                     source.polys,
                     challenges,
                     challenges_per_poly,
                     num_positions_per_block,
                     num_digits,
                 )?;
-                Ok(crate::opaque::CpuFoldResponses::sparse(witness))
+                Ok(crate::opaque::CpuFoldResponses::from_global(response))
             }
             DecomposeFoldBatchPlan::SparseChunked {
                 challenges,
@@ -257,7 +260,7 @@ where
                     num_positions_per_block,
                     num_digits,
                 )?;
-                crate::opaque::CpuFoldResponses::chunked::<D>(chunks)
+                crate::opaque::CpuFoldResponses::from_chunks::<D>(chunks)
             }
         }
     }
@@ -568,7 +571,7 @@ where
         num_positions_per_block: usize,
         num_digits: usize,
         _log_basis: u32,
-    ) -> Result<DecomposeFoldWitness, AkitaError> {
+    ) -> Result<FoldResponse, AkitaError> {
         Self::decompose_fold_batched_onehot::<D>(
             &[self],
             challenges,
