@@ -155,8 +155,9 @@ schedule constants, and its levels may shift their digits.
 - **Admissibility (E1, E4, E5, E7, E8, E9):** one crafted schedule per check
   D1–D26 other than the retired D4.
 - **Algebraic properties:** prover tables against the verifier evaluators at a
-  random point; image-only codec round trip; Lemma L's interval checks at their
-  boundaries.
+  random point, the plane indicator also on a chunk whose response starts off
+  a multiple of `δ·a` (E7); image-only codec round trip; Lemma L's interval
+  checks at their boundaries.
 - **Verifier contract:** decoders of the new fields under the existing fuzz and
   proptest harnesses.
 - **Storage (E5):** the `I16` first bind against field folding of the lifted
@@ -381,15 +382,50 @@ evaluates
 
 - intervals: `χ̃_{[a,b)}(r) = prefix(r, b) − prefix(r, a)` with
   `EqPolynomial::prefix_sum`; unions add;
-- planes: `χ̃_{Z,k}(r) = χ̃_{I_Z}(r)·eq(k, r_mid)`, where `r_mid` are the
-  `log₂ δ` variables above the low `log₂ a`. Valid when `δ` is a power of two
-  and `I_Z` starts at a multiple of `δ·a` and has length a multiple of `δ·a`
-  (true for one group and one chunk); other layouts are O-9;
+- planes, and square sets that are pieces of planes: by the plane indicators
+  below;
 - `ṽ_j(r) = eval_transpose_at_point(plan_j, s_j, λ_j, r)`, which requires
   `r.len() = ν`;
 - `ẽq_{I_C}(τ_C, r)` with `evaluate_restricted_equality_at_point`, which
   computes this single extension, not a product;
 - `ω₀(r) = −Σ_g T_g·μ_g·ω_g^{rec}(r) − f·ω_C(r)`, from components of `ω₁(r)`.
+
+**Plane indicators.** `I_{Z,k}` is the union, over the level's witness units
+(one per group and chunk), of plane `k` of the unit's response segment. A
+segment `[x, x + L)` with `L` a multiple of `δ·a` has plane
+`P_k := {i ∈ [x, x + L) : ⌊(i − x)/a⌋ ≡ k (mod δ)}`, by
+`z_coefficient_index`. A square set that is a piece of a plane is plane `k`
+of a sub-segment whose ends lie at multiples of `δ·a` from the unit's start
+(D7), and the same formulas apply to it. Write `r_t` for the variable of
+index bit `t` (bit 0 least significant); the middle bits are
+`log₂ a ≤ t < log₂ a + log₂ δ`, and `r_mid` are their variables.
+
+- When `δ·a` divides `x`:
+  `χ̃_{P_k}(r) = (prefix(r, x + L) − prefix(r, x))·eq(k, r_mid)`. Both ends
+  of the interval are multiples of `δ·a`, so its indicator reads only the bits
+  at or above `log₂(δ·a)`, and so does its extension; the middle bits of
+  `i − x` are those of `i`, so the plane condition reads only the middle bits
+  of `i`. The two factors have disjoint variables, so their product is the
+  extension of the product.
+- Otherwise, when `x > 0` and so `L < 2^ν`:
+  `χ̃_{P_k}(r) = e_{(0,=)}ᵀ·Π_{t=0}^{ν−1} ((1 − r_t)·M_t^{(0)} +
+  r_t·M_t^{(1)})·e_{(0,<)}`. `M_t^{(v)}` is the 0/1 transition matrix on input
+  bit `v` of an automaton that reads `i` from bit 0 up, subtracts `x` and
+  compares `j := i − x` with `L`. Its state `(u, c)` is the borrow and the
+  comparison, `<`, `=` or `>`, of the bits of `j` read so far with those of
+  `L`. On `v` at bit `t`: `j_t = v ⊕ x_t ⊕ u`, the borrow becomes
+  `[v < x_t + u]`, and `c` becomes `<` or `>` when `j_t` differs from `L_t`
+  and stays otherwise; at a middle bit, `j_t` different from bit
+  `t − log₂ a` of `k` has no successor. The run accepts in `(0, <)`: no final
+  borrow, so `i ≥ x`, and `j < L`. On a point of `{0,1}^ν` the product follows
+  the one path of `i` and equals `χ_{P_k}(i)`; it is affine in each `r_t`, so
+  it is the multilinear extension. It costs two multiplications in `E` per
+  state and bit, `12ν` in all.
+
+Under D13 a level has one group, so its units are its chunks, and the first
+unit starts at index 0: a one-chunk level always has the first form. Every
+later chunk starts at a multiple of the successor block length, which need
+not be a multiple of `δ·a`; the automaton covers it.
 
 ### Protocol: verifier checks
 
@@ -905,7 +941,8 @@ with a typed error in release builds, unless:
 - D4 retired: it constrained the limb-Gram route, which is not used
   (Alternatives Considered);
 - D5 `10 ≤ ν ≤ 26`, `X_j ≤ 2^31 − 1`, `n_P ≤ 2^8`;
-- D7 the plane-indicator layout of the Stage-2 section holds;
+- D7 `δ` is a power of two, and every square set on a plane starts and ends at
+  a multiple of `δ·a` from its unit's response start (Plane indicators);
 - D8 there is no `ẑ` shift under route (a);
 - D9 the response's square sets are those of the route `δ` fixes: `I_Z` at
   `δ = 1` (route (a)), and pieces of the planes `I_{Z,k}` at `δ ≥ 2`
@@ -928,8 +965,7 @@ with a typed error in release builds, unless:
   `T²·N`) stays below 2^127 at the shape's caps and `T_max`;
 - D19 on a multi-chunk level, every physical chunk's `ẑ^{(i)}`, `ê^{(i)}` and
   `t̂^{(i)}` segments lie inside the projected parts, V6's multi-chunk check
-  prices `cap_Z2`, there is no `ẑ` shift, and route (b) is used only
-  once O-9 defines the plane indicators for that chunk layout;
+  prices `cap_Z2`, and there is no `ẑ` shift;
 - D25 every shifted segment has `Σ_k w_{g,k} ≢ 0 (mod q)`; F-B appears only
   where `log₂ b` divides `⌈log₂ q⌉`; level 0 shifts no `ê` and no level shifts
   the root's `t̂`; and the square sets of a shifted segment are unions of whole
@@ -1252,7 +1288,9 @@ slice the planner chooses routes (P4).
   compression flip bit, and the Stage-2 correction through `ω₀`, which needs
   no `⟨ℓ_g, 1⟩` (Protocol: shifts and flip bits); the root `t̂` shift is
   rejected (Alternatives Considered).
-- **O-9** Plane indicators for layouts other than one group and one chunk.
+- **O-9** Closed: plane indicators for every unit layout, factorized when the
+  unit is aligned and by a bit automaton otherwise (Protocol: relation-sumcheck
+  terms).
 - **O-10** Closed: the limb-Gram route (c) is not used; a level bounds its
   response by route (a) or (b), fixed by `δ` (Alternatives Considered).
 - **O-11** Location and catalog of the projected-L2 schedule artifacts.
