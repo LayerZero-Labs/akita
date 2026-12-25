@@ -188,35 +188,36 @@ one before.
 | +1 | Storage decoupled from completeness (D-W) |
 | +2 | Terminal width chosen by the schedule (Protocol: terminal response encoding) |
 | +3 | Shifts of `ê` and `t̂` at levels ≥ 1 and the compression flip bit (Protocol: shifts and flip bits) |
-| +5, +6 | Packed A at the drawn family's `Γ` (P5); B and D at ring dimension 32 (P8). The study computes them together |
+| +5 | Packed A at the drawn family's `Γ` (P5) |
+| +6 | B and D at ring dimension 32 (P8) |
 | +7 | Searched terminal Rice width (D24) |
 | Recommended | A with levers 1, 2, 3, 5, 6 and 7 |
 
-| Configuration | catalog | A | +1 | +2 | +3 | +5, +6 | Recommended |
+| Configuration | catalog | A | +1 | +2 | +3 | through +6 | Recommended |
 |---|---|---|---|---|---|---|---|
-| 128-bit dense, 2^26 | 77,707 | 74,871 | 67,292 | 62,724 | 61,657 | 60,920 | being computed |
-| 128-bit one-hot, 2^30 | 76,321 | 74,739 | 67,597 | 62,552 | 60,881 | 60,269 | being computed |
-| 64-bit dense, 2^26 | 75,062 | 72,303 | 66,705 | 63,692 | 60,183 | being computed | being computed |
+| 128-bit dense, 2^26 | 77,707 | 74,871 | 67,292 | 62,723 | 61,656 | being recomputed | being computed |
+| 128-bit one-hot, 2^30 | 76,321 | 74,739 | 67,597 | 62,551 | 60,880 | being recomputed | being computed |
+| 64-bit dense, 2^26 | 75,062 | 72,303 | 66,705 | 63,691 | 60,182 | being recomputed | being computed |
 
 Next-witness cells summed over levels (prover memory proxy):
 
-| Configuration | catalog | A | +1 | +2 | +3 | +5, +6 |
-|---|---|---|---|---|---|---|
-| 128-bit dense | 36,258,240 | 17,044,352 | 16,888,576 | 16,373,824 | 16,393,408 | 15,674,944 |
-| 128-bit one-hot | 25,937,664 | 12,945,984 | 9,335,936 | 9,569,984 | 9,260,800 | 8,387,456 |
-| 64-bit dense | 25,700,608 | 15,759,040 | 13,346,304 | 11,867,136 | 13,613,824 | being computed |
+| Configuration | catalog | A | +1 | +2 | +3 |
+|---|---|---|---|---|---|
+| 128-bit dense | 36,258,240 | 17,044,352 | 16,888,576 | 16,373,824 | 16,393,408 |
+| 128-bit one-hot | 25,937,664 | 12,945,984 | 9,335,936 | 9,569,984 | 9,260,800 |
+| 64-bit dense | 25,700,608 | 15,759,040 | 13,346,304 | 11,867,136 | 13,613,824 |
 
-- The study's columns from `+2` on charge a 1-byte terminal width tag, which
-  the design does not have; each is 1 B high.
-- The `+5, +6` column draws packed folds at `s = 64` on the certified
-  (31, 11) shell (`Γ = 18`), which needs O-18; with today's (31, 10) packing
-  family those folds price A at `κ₁ = 51`.
-- On the `+5, +6` schedules, the searched Rice width alone shortens the
-  terminal by 284 B (dense) and 394 B (one-hot); the re-planned `+7` rows are
+- Through `+3`, against the catalog: −20.7% (128-bit dense), −20.2%
+  (one-hot), −19.8% (64-bit dense); next-witness cells fall by 2.2×, 2.8×
+  and 1.9×.
+- The study's first `+5` and `+6` rows drew 256 filtered D64 challenges at a
+  packed root fold, whose run-out probability is about 0.97 per attempt; D26
+  rejects that level (O-14, O-18). They are withdrawn and are being recomputed
+  with D26 enforced. Measured at those fixed schedules, the searched Rice width
+  alone shortened the terminal by 284–532 B; the re-planned `+7` rows are
   being computed.
-- Recommended against the catalog so far: −21.6% (128-bit dense, through
-  `+5, +6`), −21.0% (one-hot), −19.8% (64-bit dense, through `+3`); next-witness
-  cells fall by 2.3×, 3.1× and 1.9×.
+- A finer search grid finds Row A at 74,719 B for one-hot, 20 B below the A
+  column.
 
 Prove and verify times come from E4 and E6 measurements (O-13). Each projected
 part costs the verifier one transpose evaluation (measured 0.26–0.87 ms per
@@ -261,7 +262,8 @@ and the proof one packed image (403–909 bytes over the same domains).
   exactly when the certificate table has a row for it
   (`projected_l2_operator_norm_rejection`): `Γ = 13` at `s = 128`, `Γ = 11`
   at `s = 256` and `512`; the `s = 64` packing family (31, 10) has no row, so
-  `Γ = κ₁ = 51` there (O-18).
+  `Γ = κ₁ = 51` there (O-18). A filtered draw also runs out with a
+  probability that grows with its size, which D26 bounds.
 
 ### Protocol: messages and transcript order
 
@@ -583,14 +585,12 @@ The congruences come from Stage 2 and, for `y_j`, from the `λ_j` term (error
   - `δ_pool`, the run-out probability (iii), is a fresh event at each nonce:
     the sum, over the filtered groups drawn at the level, of each draw's
     run-out probability at the certified rate
-    (`specs/sparse-challenge-stream.md`); unfiltered families never run out.
-    One draw stays within that spec's per-attempt slack of `2^-8.29` (five
-    levels; C3's seven-level margin is `0.00311`, slightly smaller) at counts
-    up to 130 at ring dimension 64, 678 at 128, 256 at 256 and 3613 at 512,
-    and is far smaller well inside them (`2^-32` at 64 for
-    64 challenges, `2^-79` at 128 for 191). Schedule validation requires
-    each level's sum to fit C3's margin (D26); past about 200 challenges at 64
-    there is no certified bound (O-14).
+    (`specs/sparse-challenge-stream.md`, with the code's pool lengths);
+    unfiltered families never run out. A draw of `W` challenges is far below
+    C3's margin for small `W` (`2^-32` at 64 for 64 challenges, `2^-79` at 128
+    for 191) and alone reaches the seven-level margin `0.003107` at 130, 678,
+    256 and 3608 challenges at ring dimensions 64, 128, 256 and 512; past
+    about 200 at 64 it gives no useful bound (O-14). D26 bounds the sum.
   - Per-attempt success is
     `p_att ≥ 1/40 − Σ_j 2^-a_j − δ_pool − δ_other`, where `δ_other` collects
     any further per-attempt event of the schedule; storage contributes none
@@ -830,10 +830,7 @@ with a typed error in release builds, unless:
 - D25 every shifted segment has `Σ_k w_{g,k} ≢ 0 (mod q)`; F-B appears only
   where `log₂ b` divides `⌈log₂ q⌉`; level 0 shifts no `ê` and no level shifts
   the root's `t̂`; and the square sets of a shifted segment are unions of whole
-  planes;
-- D26 every filtered group's draw count is within its family's run-out bound
-  (C2: 130, 678, 256, 3613 at ring dimensions 64, 128, 256, 512), and the
-  level's summed run-out probability fits C3's margin.
+  planes.
 
 The SIS occurrence inventory, which already builds the class instances, is the
 one owner of class-level checks: D20 every key's price is at least
@@ -848,6 +845,13 @@ schedule validation reject a terminal unless D23 its `cap_term` is C2's
 `Z_acc` from the last fold's caps, `coeff_width` is `I16` exactly when
 `X_term ≤ 2^15 − 1`, and an `I32` shape carries `X_term ≤ 2^31 − 1`; and D24
 its `z_rice_low_bits` and `z_payload_bytes` are `k*` and `P(k*)`.
+
+Schedule validation also rejects a schedule with a projected-L2 level unless
+D26 at each of its projected-L2 levels and at its terminal, the run-out
+probabilities of the filtered groups drawn there (C2, at the certified rate),
+plus `Σ_j 2^-a_j` and `δ_other`, sum to at most C3's per-attempt margin for
+the schedule's `n_L`. It needs `n_L`, so it is a schedule-level check, not
+part of `FoldProofShape::derive` (E4).
 
 Packing rule. Three checks kept coefficient packing on L∞. Two are relaxed on
 `dev` behind `projected-l2` (#548): `FoldChallengeFamily::new`
@@ -956,8 +960,9 @@ release `.text` (+2%) and build time (+5%).
   encoding; D23 keeps `X_term` below it. Schedules without a projected-L2
   level keep the `i16` wire (`TERMINAL_RESPONSE_WIRE_LINF_LIMIT`).
 - **Packing levels.** Packed folds at `s = 64` price A with `Γ = κ₁ = 51`
-  until the packing family uses the certified (31, 11) shell (O-18); `s = 128`
-  uses 13, `s = 256` and `512` use 11. A multi-chunk fold's A collision grows
+  until the packing family uses the certified (31, 11) shell, which needs O-14
+  first (O-18); `s = 128` uses 13, `s = 256` and `512` use 11. A multi-chunk
+  fold's A collision grows
   with the chunk count `C`: up to a factor `C` in squared norm when the chunks
   carry equal energy (V6). The first slice keeps one chunk.
 - **Excluded levels.** Levels outside `10 ≤ ν ≤ 26`, other moduli, small-modulus
@@ -982,7 +987,8 @@ unpublished paper):
 - `book/src/usage/feature-flags.md`: `projected-l2`.
 - `docs/verifier-contract.md`: `akita-projection` in the verifier closure.
 - After E6: the certified-family table in
-  `specs/selective-l2-fold-security-sizing.md`, `specs/sparse-challenge-stream.md`,
+  `specs/selective-l2-fold-security-sizing.md`, `specs/sparse-challenge-stream.md`
+  (including its D512 run-out row, today "at least ≤ 1024"),
   `specs/transcript-grinding.md`.
 - On approval: `specs/PRUNING.md`, `book/src/foundations/spec-index.md` and
   the live list of `scripts/check-spec-references.sh`; set `Book-chapter`.
@@ -1093,8 +1099,14 @@ slice the planner chooses routes (P4).
   14, `SumcheckProtocol` 6, site identifier 117 and discriminator 19.
 - **O-13** The rest of the Performance table: the `+5, +6` column at 64 bits,
   the Recommended column, and prove and verify times from E4 and E6.
-- **O-14** Sampler-pool run-out at ring dimension 64 past about 200
-  challenges per draw: extend the rate certificate or enlarge the pool.
+- **O-14** Run-out of large filtered draws: past 130 challenges at ring
+  dimension 64, and past about 200 there is no useful bound at all. Either
+  extend the rate certificate, or size pools per level. The study is measuring
+  the second option: the schedule selects, for each level, a pool length
+  computed from that level's draw count at the certified rate (an exact tail;
+  the sparse-challenge spec estimates 2 to 3.4 times the candidates), which
+  changes only those levels' challenge streams. If adopted, E7 owns it;
+  pending the study's numbers.
 - **O-15** How the new stored form relates to A's stored route: D14 requires
   `response_l2_sq_cap = cap_Z2` and ignores `norm_proof_shape`; E1 decides
   whether the stored form carries `cap_Z2` once and how decoding rejects a
@@ -1118,8 +1130,13 @@ slice the planner chooses routes (P4).
 - **O-18** Filtered packing at `s = 64`. Packing draws are filtered at
   `s ∈ {128, 256, 512}` (#544, #548). The `s = 64` packing family (31, 10),
   `κ₁ = 51`, has no certificate; moving packing to the certified (31, 11)
-  shell (`κ₁ = 53`, `Γ = 18`) needs a packing-shell change and its audit. The
-  embedding adds nothing to `β`: `ζ ↦ ζ^{d_A/s}` maps the roots of
+  shell (`κ₁ = 53`, `Γ = 18`) needs a packing-shell change and its audit, and
+  waits on O-14. `fold_challenge_family` filters a packed L2 group whenever
+  the table has a row for its subring, with no unfiltered fallback, and D26
+  admits one filtered draw at 64 only up to 130 challenges; root folds with
+  256 to 512 live blocks would become inadmissible. So O-18 needs O-14's
+  larger or per-level pools, or a schedule-selected unfiltered family for
+  large packed draws. The embedding adds nothing to `β`: `ζ ↦ ζ^{d_A/s}` maps the roots of
   `X^{d_A} + 1` onto those of `Y^s + 1`, so the filter's predicate and C1's
   conditional mean are those of the subring family.
 - **O-19** Exact multi-chunk response norm. Route (c) could take the Gram over
