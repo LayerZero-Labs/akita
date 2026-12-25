@@ -337,18 +337,17 @@ fn append_nonterminal(
             challenge_order,
         )?)?;
     }
+    let stage2_batch_loss = match shape.projected_l2() {
+        Some(projected) => {
+            independent_batch_loss_factor(projected.square_sets().len() + projected.parts().len())?
+        }
+        None => 1,
+    };
     sink.push(GrindingRun::proof_of_work(
         GrindingSite::Stage2Batch { level },
-        1,
+        stage2_batch_loss,
         challenge_order,
     )?)?;
-    if let Some(projected) = shape.projected_l2() {
-        sink.push(GrindingRun::proof_of_work(
-            GrindingSite::ProjectedL2Batch { level },
-            independent_batch_loss_factor(projected.square_sets().len() + projected.parts().len())?,
-            challenge_order,
-        )?)?;
-    }
     let stage2 = shape.stage2_sumcheck();
     sink.sumcheck_rounds(SumcheckRoundBatch {
         challenge_order,
@@ -702,7 +701,6 @@ mod tests {
                 GrindingSite::Tau1Point { level },
                 GrindingSite::CompressionBinary { level },
                 GrindingSite::Stage2Batch { level },
-                GrindingSite::ProjectedL2Batch { level },
             ]
         );
         assert!(runs.iter().all(|run| !matches!(
@@ -721,8 +719,8 @@ mod tests {
         assert_eq!(loss(GrindingSite::ProjectionSeeds { level }), (0, 1));
         // One part of a primary topology has 160 image coordinates.
         assert_eq!(loss(GrindingSite::ProjectionLambda { level }), (160, 1));
-        // Three square sets and one image claim.
-        assert_eq!(loss(GrindingSite::ProjectedL2Batch { level }), (4, 1));
+        // Three square sets and one image part, batched independently.
+        assert_eq!(loss(GrindingSite::Stage2Batch { level }), (4, 1));
     }
 
     #[test]

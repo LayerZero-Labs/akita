@@ -400,11 +400,10 @@ fn planner_accumulator_prices_an_oversized_edge_without_plan_validation() {
 
 #[test]
 fn projected_l2_sites_take_the_identifiers_after_the_zero_knowledge_reservation() {
-    // Family 117 and discriminator 19 are reserved for `whiteout/e2e`.
+    // Family 117 and discriminator 19 belong to the zero-knowledge site.
     for (site, family, discriminator) in [
         (GrindingSite::ProjectionSeeds { level: 5 }, 118, 20),
         (GrindingSite::ProjectionLambda { level: 5 }, 119, 21),
-        (GrindingSite::ProjectedL2Batch { level: 5 }, 120, 22),
     ] {
         let id = site.site_id(0);
         assert_eq!((id.family, id.level), (family, 5));

@@ -174,6 +174,10 @@ pub enum GrindingSite {
     CompressionBinary {
         level: u32,
     },
+    /// The coefficients batching a level's claims into Stage 2: one `γ` on a
+    /// digit-range level; on a projected-L2 level, one coefficient per square
+    /// set and per image part. The instance descriptor binds each level's norm
+    /// check, so one site identifier names either draw.
     Stage2Batch {
         level: u32,
     },
@@ -187,11 +191,6 @@ pub enum GrindingSite {
     },
     /// The image challenges `λ_j` of a projected-L2 level.
     ProjectionLambda {
-        level: u32,
-    },
-    /// The coefficients batching a projected-L2 level's square-sum and image
-    /// claims into Stage 2.
-    ProjectedL2Batch {
         level: u32,
     },
 }
@@ -289,10 +288,6 @@ impl GrindingSite {
                 site.family = 119;
                 site.level = level;
             }
-            Self::ProjectedL2Batch { level } => {
-                site.family = 120;
-                site.level = level;
-            }
         }
         site
     }
@@ -331,8 +326,7 @@ impl GrindingSite {
             | Self::FoldChallengeWork { level }
             | Self::SetupBatch { level }
             | Self::ProjectionSeeds { level }
-            | Self::ProjectionLambda { level }
-            | Self::ProjectedL2Batch { level } => level,
+            | Self::ProjectionLambda { level } => level,
         }
     }
 
@@ -359,8 +353,7 @@ impl GrindingSite {
             | Self::FoldChallengeWork { level }
             | Self::SetupBatch { level }
             | Self::ProjectionSeeds { level }
-            | Self::ProjectionLambda { level }
-            | Self::ProjectedL2Batch { level } => level == u32::MAX,
+            | Self::ProjectionLambda { level } => level == u32::MAX,
             Self::FoldChallengeGroup { level, group } => level == u32::MAX || group == u32::MAX,
             Self::Stage1InterstageBatch { level, stage } => level == u32::MAX || stage == u32::MAX,
         };
@@ -458,10 +451,6 @@ impl GrindingSite {
             }
             Self::ProjectionLambda { level } => {
                 out.push(21);
-                push_u32(out, level);
-            }
-            Self::ProjectedL2Batch { level } => {
-                out.push(22);
                 push_u32(out, level);
             }
         }

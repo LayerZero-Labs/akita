@@ -106,7 +106,6 @@ fn site_report(site: GrindingSite) -> SiteReport {
         GrindingSite::SetupBatch { .. } => plain("setup_batch", "claim_batch"),
         GrindingSite::ProjectionSeeds { .. } => plain("projected_l2", "seeds"),
         GrindingSite::ProjectionLambda { .. } => plain("projected_l2", "image_challenges"),
-        GrindingSite::ProjectedL2Batch { .. } => plain("projected_l2", "claim_batch"),
     }
 }
 
