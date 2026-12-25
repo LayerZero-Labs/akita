@@ -118,7 +118,13 @@ pub fn policy_of<Cfg: CommitmentConfig>(chunking: ChunkedWitnessCfg) -> PlannerP
         decomposition: Cfg::decomposition(),
         sis_modulus_profile: Cfg::sis_modulus_profile(),
         sis_security_policy: akita_params::DEFAULT_SIS_SECURITY_POLICY,
-        sis_table_digest: akita_params::sis::SisTableDigest::CURRENT,
+        sis_table_digest: akita_params::sis::SisTableDigest::for_outer_opening_dimensions(
+            Cfg::RING_DIMENSION_SCHEDULE
+                .potential_b_dimensions
+                .iter()
+                .chain(Cfg::RING_DIMENSION_SCHEDULE.potential_d_dimensions)
+                .copied(),
+        ),
         sis_l2_table_digest: akita_params::SisL2TableDigest::CURRENT,
         claim_ext_degree: Cfg::EXT_DEGREE,
         chal_ext_degree: Cfg::EXT_DEGREE,

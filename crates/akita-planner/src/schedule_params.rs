@@ -46,7 +46,7 @@ use akita_params::{
 #[cfg(all(test, feature = "catalog-gen"))]
 use akita_params::{try_extension_opening_reduction_level_bytes, PlannedFoldSchedule};
 
-use crate::{InnerBasisSource, PlannerPolicy};
+use crate::{InnerBasisSource, PlannerPolicy, RingDimensionSchedule};
 
 mod candidate;
 mod objective;
@@ -117,7 +117,7 @@ pub(crate) fn dimension_candidates(
     ceiling: CommitmentRingDims,
 ) -> Result<Vec<CommitmentRingDims>, AkitaError> {
     ceiling.validate_role_projection()?;
-    let crate::RingDimensionSchedule {
+    let RingDimensionSchedule {
         num_search_levels,
         suffix_dimensions,
         potential_a_dimensions,
@@ -125,16 +125,35 @@ pub(crate) fn dimension_candidates(
         potential_d_dimensions,
     } = policy.ring_dimension_schedule;
     let candidates = if level >= num_search_levels {
-        let Some(maximum_suffix_dimension) = suffix_dimension_ceiling(suffix_dimensions, ceiling)
-        else {
+        let Some(suffix_ceiling) = suffix_ceiling(suffix_dimensions, ceiling) else {
             return Ok(Vec::new());
         };
-        suffix_dimensions
+        let role_options = |potential: &'static [usize], suffix: usize, role_ceiling: usize| {
+            potential
+                .iter()
+                .copied()
+                .filter(move |&dimension| {
+                    RingDimensionSchedule::is_narrow_outer_opening(dimension)
+                        && dimension <= role_ceiling
+                })
+                .chain((suffix <= role_ceiling).then_some(suffix))
+        };
+        let mut candidates = Vec::new();
+        for &inner in suffix_dimensions
             .iter()
-            .copied()
-            .take_while(|&dimension| dimension <= maximum_suffix_dimension)
-            .map(CommitmentRingDims::uniform)
-            .collect()
+            .take_while(|&&dimension| dimension <= suffix_ceiling.d_a())
+        {
+            for outer in role_options(potential_b_dimensions, inner, suffix_ceiling.d_b()) {
+                for opening in role_options(potential_d_dimensions, inner, suffix_ceiling.d_d()) {
+                    candidates.push(CommitmentRingDims {
+                        inner,
+                        outer,
+                        opening,
+                    });
+                }
+            }
+        }
+        candidates
     } else {
         let mut candidates = Vec::new();
         for &inner in potential_a_dimensions {
@@ -165,7 +184,7 @@ pub(crate) fn dimension_candidates(
 pub(crate) fn initial_dimension_ceiling(
     policy: &PlannerPolicy,
 ) -> Result<CommitmentRingDims, AkitaError> {
-    let crate::RingDimensionSchedule {
+    let RingDimensionSchedule {
         potential_a_dimensions,
         potential_b_dimensions,
         potential_d_dimensions,
@@ -187,16 +206,40 @@ pub(crate) fn initial_dimension_ceiling(
     })
 }
 
-fn suffix_dimension_ceiling(
+/// The role ceilings that decide a suffix level's candidates.
+///
+/// A suffix level pairs one suffix dimension for A with, for B and D each,
+/// the same dimension or a narrow one
+/// ([`RingDimensionSchedule::is_narrow_outer_opening`]). A narrow ceiling
+/// therefore bounds only its own role and stays as it is; A and every other
+/// ceiling collapse to the largest suffix dimension all three admit, so two
+/// states with the same candidates share one memo entry. `None` when no
+/// suffix dimension fits.
+pub(crate) fn suffix_ceiling(
     suffix_dimensions: &[usize],
     ceiling: CommitmentRingDims,
-) -> Option<usize> {
-    let role_ceiling = ceiling.d_a().min(ceiling.d_b()).min(ceiling.d_d());
-    suffix_dimensions
+) -> Option<CommitmentRingDims> {
+    let role_ceiling = [ceiling.d_b(), ceiling.d_d()]
+        .into_iter()
+        .filter(|&dimension| !RingDimensionSchedule::is_narrow_outer_opening(dimension))
+        .fold(ceiling.d_a(), usize::min);
+    let suffix = suffix_dimensions
         .iter()
         .rev()
         .copied()
-        .find(|&dimension| dimension <= role_ceiling)
+        .find(|&dimension| dimension <= role_ceiling)?;
+    let role = |dimension: usize| {
+        if RingDimensionSchedule::is_narrow_outer_opening(dimension) {
+            dimension
+        } else {
+            suffix
+        }
+    };
+    Some(CommitmentRingDims {
+        inner: suffix,
+        outer: role(ceiling.d_b()),
+        opening: role(ceiling.d_d()),
+    })
 }
 
 #[cfg(all(test, feature = "catalog-gen"))]
