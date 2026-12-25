@@ -594,6 +594,21 @@ pub(crate) struct Geometry {
 }
 
 /// One way to store the fold response.
+/// Largest terminal response coefficient the verifier decodes, and whether the proof
+/// carries the width tag that selects that decode.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct TerminalWire {
+    pub(crate) limit: f64,
+    pub(crate) tagged: bool,
+}
+
+impl TerminalWire {
+    pub(crate) const I16: Self = Self {
+        limit: i16::MAX as f64,
+        tagged: false,
+    };
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ResponseDigits {
     pub(crate) log_basis: u32,
@@ -791,16 +806,27 @@ impl Model {
     }
 
     /// `(rank, ring dimension, image coefficients)` of the smallest outer or opening
-    /// matrix that admits a collision norm.
-    fn outer_matrix(&self, log2_collision_sq: f64) -> Option<(usize, usize, usize)> {
+    /// matrix that admits a collision norm. Ties go to ring 32, so B and D, once at 32,
+    /// stay there (the narrow-role ceiling of `quang/pl2-outer-ring-32`).
+    fn outer_matrix(
+        &self,
+        log2_collision_sq: f64,
+        compressed: bool,
+    ) -> Option<(usize, usize, usize)> {
         let priced = self.priced(log2_collision_sq)?;
         let dimensions: &[usize] = if self.axes.outer_ring_32 {
-            &[OUTER_RING_DIMENSION, 32]
+            &[32, OUTER_RING_DIMENSION]
         } else {
             &[OUTER_RING_DIMENSION]
         };
         dimensions
             .iter()
+            // A compressed source ring element is rebuilt from whole first-map digit
+            // blocks (`compression_source_ring_dimension_supported`): Fp64's ladder starts
+            // at 64.
+            .filter(|&&dimension| {
+                !compressed || dimension.is_multiple_of(self.field.compression_dims[0])
+            })
             .filter_map(|&dimension| {
                 let rank = self.sis.min_rank(dimension, priced)?;
                 Some((rank, dimension, rank * dimension))
@@ -854,7 +880,11 @@ impl Model {
     }
 
     /// Every way to store the response of one fold that fits the storage cap.
-    fn response_candidates(&self, source: &Witness, geometry: &Geometry) -> Vec<ResponseDigits> {
+    pub(crate) fn response_candidates(
+        &self,
+        source: &Witness,
+        geometry: &Geometry,
+    ) -> Vec<ResponseDigits> {
         let Some(family) = self.family(geometry) else {
             return Vec::new();
         };
@@ -1095,10 +1125,10 @@ impl Model {
                 frozen.d_b,
                 frozen.n_b * frozen.slices * frozen.d_b,
             ),
-            None => self.outer_matrix(log2_b_collision)?,
+            None => self.outer_matrix(log2_b_collision, compressed)?,
         };
         let log2_d_collision = (4.0 * e_cap).log2();
-        let (n_d, d_d, d_image) = self.outer_matrix(log2_d_collision)?;
+        let (n_d, d_d, d_image) = self.outer_matrix(log2_d_collision, compressed)?;
 
         let payload_b_bytes = field.payload_bytes(b_image, compressed)?;
         let payload_d_bytes = field.payload_bytes(d_image, compressed)?;
@@ -1273,11 +1303,24 @@ impl Model {
     }
 
     /// Price the terminal fold of `source`: `t`, `e` and the response in the clear.
+    /// The terminal response decode this row's axes allow.
+    pub(crate) fn terminal_wire(&self) -> TerminalWire {
+        if self.axes.terminal_escape {
+            TerminalWire {
+                limit: f64::from(i32::MAX),
+                tagged: true,
+            }
+        } else {
+            TerminalWire::I16
+        }
+    }
+
     pub(crate) fn terminal(
         &self,
         source: &Witness,
         d_a: usize,
         positions: usize,
+        wire: TerminalWire,
     ) -> Option<Terminal> {
         let field = &self.field;
         let geometry = Geometry {
@@ -1306,12 +1349,7 @@ impl Model {
             self.coefficient_tail(&family, blocks, source.cell_bound, coordinates)
                 .bound(cap)
         };
-        let wire_limit = if self.axes.terminal_escape {
-            f64::from(i32::MAX)
-        } else {
-            f64::from(i16::MAX)
-        };
-        if coefficient_bound > wire_limit {
+        if coefficient_bound > wire.limit {
             return None;
         }
         Some(Terminal {
@@ -1336,7 +1374,7 @@ impl Model {
                 response.planner_bytes
             },
             framing_bytes: TERMINAL_FRAMING_BYTES
-                + if self.axes.terminal_escape {
+                + if wire.tagged {
                     TERMINAL_WIDTH_TAG_BYTES
                 } else {
                     0

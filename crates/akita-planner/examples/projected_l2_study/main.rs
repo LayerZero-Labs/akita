@@ -5,6 +5,7 @@
 //! ```text
 //! cargo run --release -p akita-planner --features catalog-security \
 //!     --example projected_l2_study -- [baseline|tables|calibrate|study|probe|json-catalog] [case label]
+//! cargo run ... -- terminal-sweep <case label> <waterfall step> <output.json> <level spec>...
 //! ```
 //!
 //! `study` runs the waterfall of `waterfall()`, or the groups named in `STUDY_GROUP`
@@ -21,6 +22,7 @@ mod proj;
 mod report;
 mod search;
 mod sis;
+mod sweep;
 mod tail;
 
 use std::error::Error;
@@ -687,6 +689,44 @@ fn main() -> Result<(), StudyError> {
             }
         }
         "study" => study(&baselines, &selected)?,
+        "terminal-sweep" => {
+            // `terminal-sweep <case> <waterfall step> <output.json> <level spec>...`, level
+            // specs as `sweep::LevelSpec` documents.
+            let (Some(step), Some(output)) = (arguments.next(), arguments.next()) else {
+                return Err("terminal-sweep needs a waterfall step and an output path".into());
+            };
+            let axes = waterfall()
+                .into_iter()
+                .find(|(name, _)| *name == step)
+                .map(|(_, axes)| axes)
+                .ok_or_else(|| format!("no waterfall step `{step}`"))?;
+            let specs: Vec<String> = arguments.collect();
+            let &[case] = &selected[..] else {
+                return Err("terminal-sweep needs exactly one case".into());
+            };
+            let baseline = &baselines[case];
+            let model = build_model(baseline, axes)?;
+            let search = Search {
+                model: &model,
+                objective: Objective::BYTES,
+                grid: Grid::DEFAULT,
+                deadline: None,
+                threads: 1,
+            };
+            let roots = root_sources(baseline, &axes);
+            let root = roots.first().ok_or("no root source")?;
+            let sweep = sweep::terminal_sweep(
+                &search,
+                root,
+                &specs,
+                vec![
+                    ("case", format!("{:?}", baseline.case.label)),
+                    ("schedule_row", format!("{step:?}")),
+                    ("label", format!("{:?}", axes.label())),
+                ],
+            )?;
+            json::write_atomic(std::path::Path::new(&output), &sweep)?;
+        }
         "json-catalog" => {
             let directory = std::env::var("STUDY_JSON_DIR")?;
             for &case in &selected {

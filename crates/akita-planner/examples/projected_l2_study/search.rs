@@ -12,7 +12,9 @@
 use std::collections::HashMap;
 use std::time::Instant;
 
-use crate::model::{Axes, Choice, Geometry, KeptPrefix, Level, Model, RootPin, Terminal, Witness};
+use crate::model::{
+    Axes, Choice, Geometry, KeptPrefix, Level, Model, RootPin, Terminal, TerminalWire, Witness,
+};
 use crate::proj::ProjectionCache;
 
 /// Ring dimensions of the Euclidean width table (spec P1).
@@ -57,7 +59,7 @@ impl Grid {
     pub(crate) const DEFAULT: Self = Self {
         cells_per_octave: 16.0,
         energy_per_octave: 8.0,
-        cell_bound_per_octave: 2.0,
+        cell_bound_per_octave: 8.0,
         max_levels: 10,
         cost_slack: 24.0,
         untied_opening_basis: false,
@@ -112,7 +114,7 @@ struct Node {
 }
 
 #[derive(Clone, Copy)]
-struct State {
+pub(crate) struct State {
     witness: Witness,
     cost: f64,
     node: Option<usize>,
@@ -126,7 +128,7 @@ struct State {
 /// The cheapest candidate per grid cell, with the level that reached it. Its node is
 /// recorded only once it survives dominance pruning, which bounds memory by the kept
 /// frontiers.
-type Frontier = HashMap<(bool, bool, i64, i64, i64), (State, Node)>;
+type Frontier = HashMap<(bool, bool, usize, i64, i64, i64), (State, Node)>;
 
 fn powers_of_two(range: std::ops::RangeInclusive<u32>) -> impl Iterator<Item = usize> {
     range.map(|log2| 1usize << log2)
@@ -228,12 +230,13 @@ impl Search<'_> {
             .collect()
     }
 
-    fn expand(
+    /// Every admissible fold of `state`'s witness at `index`.
+    pub(crate) fn for_each_level(
         &self,
         cache: &mut ProjectionCache,
         index: usize,
         state: &State,
-        next: &mut Frontier,
+        mut visit: impl FnMut(Level),
     ) {
         let bases = self.digit_bases(index);
         let payload_modes: &[bool] = if index < PACKED_PREFIX_LEVELS {
@@ -254,49 +257,70 @@ impl Search<'_> {
                             log_basis_e: digit_bases.1,
                             compressed,
                         };
-                        let Some(level) = self.model.level(cache, index, &state.witness, &choice)
-                        else {
-                            continue;
-                        };
-                        let cost = state.cost + self.level_cost(&level);
-                        let raw_started = state.raw_started || !compressed;
-                        let packing_ended = state.packing_ended || geometry.subring.is_none();
-                        let key = (
-                            raw_started,
-                            packing_ended,
-                            ((level.output.cells as f64).log2() * self.grid.cells_per_octave).ceil()
-                                as i64,
-                            (level.output.energy.log2() * self.grid.energy_per_octave).ceil()
-                                as i64,
-                            (level.output.cell_bound.log2() * self.grid.cell_bound_per_octave)
-                                .ceil() as i64,
-                        );
-                        if next.get(&key).is_some_and(|(kept, _)| kept.cost <= cost) {
-                            continue;
+                        if let Some(level) = self.model.level(cache, index, &state.witness, &choice)
+                        {
+                            visit(level);
                         }
-                        next.insert(
-                            key,
-                            (
-                                State {
-                                    witness: level.output,
-                                    cost,
-                                    node: None,
-                                    raw_started,
-                                    packing_ended,
-                                },
-                                Node {
-                                    parent: state.node,
-                                    level,
-                                },
-                            ),
-                        );
                     }
                 }
             }
         }
     }
 
-    fn best_terminal(&self, witness: &Witness) -> Option<Terminal> {
+    fn expand(
+        &self,
+        cache: &mut ProjectionCache,
+        index: usize,
+        state: &State,
+        next: &mut Frontier,
+    ) {
+        self.for_each_level(cache, index, state, |level| {
+            let compressed = level.compressed;
+            let geometry = level.geometry;
+            let cost = state.cost + self.level_cost(&level);
+            let raw_started = state.raw_started || !compressed;
+            let packing_ended = state.packing_ended || geometry.subring.is_none();
+            let key = (
+                raw_started,
+                packing_ended,
+                self.priced_rounds(&level.output),
+                ((level.output.cells as f64).log2() * self.grid.cells_per_octave).ceil() as i64,
+                (level.output.energy.log2() * self.grid.energy_per_octave).ceil() as i64,
+                (level.output.cell_bound.log2() * self.grid.cell_bound_per_octave).ceil() as i64,
+            );
+            if next.get(&key).is_some_and(|(kept, _)| kept.cost <= cost) {
+                return;
+            }
+            next.insert(
+                key,
+                (
+                    State {
+                        witness: level.output,
+                        cost,
+                        node: None,
+                        raw_started,
+                        packing_ended,
+                    },
+                    Node {
+                        parent: state.node,
+                        level,
+                    },
+                ),
+            );
+        });
+    }
+
+    /// Relation rounds of the level that produced `witness`, where the next level prices
+    /// them (the extension-opening reduction of a field with extension claims), else 0.
+    fn priced_rounds(&self, witness: &Witness) -> usize {
+        if self.model.field.claim_ext_degree > 1 {
+            witness.rounds
+        } else {
+            0
+        }
+    }
+
+    pub(crate) fn best_terminal(&self, witness: &Witness, wire: TerminalWire) -> Option<Terminal> {
         let mut best: Option<Terminal> = None;
         for d_a in TERMINAL_RING_DIMENSIONS {
             for positions in powers_of_two(0..=14) {
@@ -304,7 +328,7 @@ impl Search<'_> {
                 if !(2..=MAX_TERMINAL_BLOCKS).contains(&blocks) {
                     continue;
                 }
-                let Some(terminal) = self.model.terminal(witness, d_a, positions) else {
+                let Some(terminal) = self.model.terminal(witness, d_a, positions, wire) else {
                     continue;
                 };
                 if best
@@ -389,7 +413,9 @@ impl Search<'_> {
         for index in first..=self.grid.max_levels {
             if index > 0 {
                 for state in &frontier {
-                    let Some(terminal) = self.best_terminal(&state.witness) else {
+                    let Some(terminal) =
+                        self.best_terminal(&state.witness, self.model.terminal_wire())
+                    else {
                         continue;
                     };
                     let cost = state.cost + terminal.bytes() as f64;
@@ -414,16 +440,20 @@ impl Search<'_> {
                     timed_out: true,
                 };
             };
-            frontier = undominated(next.into_values().collect(), self.grid.cost_slack)
-                .into_iter()
-                .map(|(state, node)| {
-                    nodes.push(node);
-                    State {
-                        node: Some(nodes.len() - 1),
-                        ..state
-                    }
-                })
-                .collect();
+            frontier = undominated(
+                next.into_values().collect(),
+                self.grid.cost_slack,
+                |state| self.priced_rounds(&state.witness),
+            )
+            .into_iter()
+            .map(|(state, node)| {
+                nodes.push(node);
+                State {
+                    node: Some(nodes.len() - 1),
+                    ..state
+                }
+            })
+            .collect();
             kept.push(frontier.len());
             if frontier.is_empty() {
                 break;
@@ -450,11 +480,28 @@ impl Search<'_> {
     }
 }
 
+impl State {
+    /// The state after `levels` have produced `witness`, at no cost.
+    pub(crate) fn after(witness: Witness, levels: &[Level]) -> Self {
+        Self {
+            witness,
+            cost: 0.0,
+            node: None,
+            raw_started: levels.iter().any(|level| !level.compressed),
+            packing_ended: levels.iter().any(|level| level.geometry.subring.is_none()),
+        }
+    }
+}
+
 /// Drop every partial schedule that another one dominates: no more cells, no more energy,
-/// no larger cell bound, no payload restriction the other lacks, and a cost in the same
-/// `cost_slack`-wide tier or a lower one. The dominating schedule can run the same
-/// continuation, so each level loses at most `cost_slack` bytes.
-fn undominated(mut states: Vec<(State, Node)>, cost_slack: f64) -> Vec<(State, Node)> {
+/// no larger cell bound, no more priced relation rounds, no payload restriction the other
+/// lacks, and a cost in the same `cost_slack`-wide tier or a lower one. The dominating
+/// schedule can run the same continuation, so each level loses at most `cost_slack` bytes.
+fn undominated(
+    mut states: Vec<(State, Node)>,
+    cost_slack: f64,
+    rounds: impl Fn(&State) -> usize,
+) -> Vec<(State, Node)> {
     let tier = |state: &State| (state.cost / cost_slack).floor() as i64;
     states.sort_by(|(a, _), (b, _)| {
         (tier(a), a.witness.cells)
@@ -467,6 +514,7 @@ fn undominated(mut states: Vec<(State, Node)>, cost_slack: f64) -> Vec<(State, N
             other.witness.cells <= state.witness.cells
                 && other.witness.energy <= state.witness.energy
                 && other.witness.cell_bound <= state.witness.cell_bound
+                && rounds(other) <= rounds(&state)
                 && (!other.raw_started || state.raw_started)
                 && (!other.packing_ended || state.packing_ended)
         });

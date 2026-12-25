@@ -11,7 +11,7 @@ use crate::search::Plan;
 use crate::sis;
 use crate::StudyError;
 
-fn text(value: &str) -> String {
+pub(crate) fn text(value: &str) -> String {
     let mut out = String::from("\"");
     for character in value.chars() {
         match character {
@@ -27,7 +27,7 @@ fn text(value: &str) -> String {
     out
 }
 
-fn number(value: f64) -> String {
+pub(crate) fn number(value: f64) -> String {
     if value.is_finite() {
         format!("{value:.3}")
     } else {
@@ -39,7 +39,7 @@ fn optional(value: Option<String>) -> String {
     value.unwrap_or_else(|| "null".into())
 }
 
-fn object(fields: &[(&str, String)]) -> String {
+pub(crate) fn object(fields: &[(&str, String)]) -> String {
     let body: Vec<String> = fields
         .iter()
         .map(|(key, value)| format!("{}:{value}", text(key)))
