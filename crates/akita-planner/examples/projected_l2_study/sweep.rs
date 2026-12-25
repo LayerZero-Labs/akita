@@ -4,7 +4,9 @@
 //! formulas and admissibility rules.
 
 use crate::json::{number, object, text};
-use crate::model::{Choice, Geometry, Level, Model, Terminal, TerminalWire, Witness, ZRoute};
+use crate::model::{
+    Choice, DrawChoice, Geometry, Level, Model, Terminal, TerminalWire, Witness, ZRoute,
+};
 use crate::proj::ProjectionCache;
 use crate::search::{Search, State};
 use crate::StudyError;
@@ -13,8 +15,9 @@ use crate::StudyError;
 const WIDE_LIMIT_BITS: [u32; 4] = [16, 17, 18, 20];
 
 /// One fold of the schedule to replay, written
-/// `d_a/subring/positions/route/planes/log_basis/log_basis_t/log_basis_e/compressed/filtered`,
-/// with `subring` 0 for the evaluation-trace method and `compressed` and `filtered` 0 or 1.
+/// `d_a/subring/positions/route/planes/log_basis/log_basis_t/log_basis_e/compressed/shell`,
+/// with `subring` 0 for the evaluation-trace method, `compressed` 0 or 1, and `shell` 1 to
+/// draw from the filter's own shell (`DrawChoice::FilterShell`), 0 for the rank rule.
 struct LevelSpec {
     geometry: Geometry,
     route: ZRoute,
@@ -28,7 +31,7 @@ struct LevelSpec {
 impl LevelSpec {
     fn parse(spec: &str) -> Result<Self, StudyError> {
         let fields: Vec<&str> = spec.split('/').collect();
-        let [d_a, subring, positions, route, planes, log_basis, log_basis_t, log_basis_e, compressed, filtered] =
+        let [d_a, subring, positions, route, planes, log_basis, log_basis_t, log_basis_e, compressed, shell] =
             fields[..]
         else {
             return Err(format!("level spec `{spec}` does not have ten fields").into());
@@ -39,12 +42,15 @@ impl LevelSpec {
                 d_a: d_a.parse()?,
                 subring: (subring != 0).then_some(subring),
                 positions: positions.parse()?,
-                filtered: filtered == "1",
+                draw: if shell == "1" {
+                    DrawChoice::FilterShell
+                } else {
+                    DrawChoice::RankRule
+                },
             },
             route: match route {
                 "a" => ZRoute::Direct,
                 "b" => ZRoute::Triangle,
-                "c" => ZRoute::LimbGram,
                 _ => return Err(format!("unknown z route `{route}`").into()),
             },
             planes: planes.parse()?,

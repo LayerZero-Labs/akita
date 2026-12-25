@@ -13,8 +13,8 @@ use std::time::Instant;
 
 use crate::hash::FxHashMap;
 use crate::model::{
-    Axes, Choice, Family, Geometry, KeptPrefix, Level, Model, RootPin, Storage, Terminal,
-    TerminalWire, Witness,
+    Axes, Choice, DrawChoice, Family, Geometry, KeptPrefix, Level, Model, RootPin, Storage,
+    Terminal, TerminalWire, Witness,
 };
 use crate::proj::ProjectionCache;
 
@@ -129,9 +129,9 @@ impl Plan {
             .chain(std::iter::once(&self.terminal.family))
     }
 
-    /// This schedule's choices rebuilt from `root` under `model` with the filter choice of
-    /// draw `flip` (the terminal at `levels.len()`) inverted; `None` when the rebuilt
-    /// schedule leaves the model.
+    /// This schedule's choices rebuilt from `root` under `model` with draw `flip` (the
+    /// terminal at `levels.len()`) unfiltered on the production shell; `None` when the
+    /// rebuilt schedule leaves the model.
     fn flipped(
         &self,
         model: &Model,
@@ -144,7 +144,11 @@ impl Plan {
         let mut levels = Vec::with_capacity(self.levels.len());
         for (position, (index, level)) in (first..).zip(&self.levels).enumerate() {
             let geometry = Geometry {
-                filtered: level.geometry.filtered != (position == flip),
+                draw: if position == flip {
+                    DrawChoice::Unfiltered
+                } else {
+                    level.geometry.draw
+                },
                 ..level.geometry
             };
             let response = model
@@ -170,7 +174,11 @@ impl Plan {
             &source,
             self.terminal.d_a,
             self.terminal.positions,
-            self.terminal.family.filtered() != (flip == self.levels.len()),
+            if flip == self.levels.len() {
+                DrawChoice::Unfiltered
+            } else {
+                self.terminal.draw
+            },
             model.terminal_wire(),
         )?;
         Some(Self {
@@ -178,29 +186,6 @@ impl Plan {
             levels,
             terminal,
         })
-    }
-
-    /// The selective filter rule: a draw is filtered only when that strictly lowers the
-    /// proof bytes with every other choice of the schedule fixed. Each filtered draw, in
-    /// order, is offered unfiltered and switched when that costs no more bytes.
-    pub(crate) fn selective(
-        mut self,
-        model: &Model,
-        cache: &mut ProjectionCache,
-        root: &Witness,
-    ) -> Self {
-        for flip in 0..=self.levels.len() {
-            if !self.families().nth(flip).is_some_and(Family::filtered) {
-                continue;
-            }
-            if let Some(plan) = self
-                .flipped(model, cache, root, flip)
-                .filter(|plan| plan.bytes() <= self.bytes())
-            {
-                self = plan;
-            }
-        }
-        self
     }
 
     /// What each filtered draw buys, in draw order (the terminal last); `None` for an
@@ -228,7 +213,7 @@ impl Plan {
 /// What a filtered draw buys against the same schedule with that one draw unfiltered.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum FilterGain {
-    /// Bytes saved; positive under the selective rule.
+    /// Bytes saved: positive for a fired rank rule, which changes nothing downstream.
     Bytes(i64),
     /// No unfiltered draw admits the schedule's other choices.
     Required,
@@ -373,17 +358,17 @@ impl Search<'_> {
                     continue;
                 }
                 for &subring in &methods {
-                    let unfiltered = Geometry {
+                    let ruled = Geometry {
                         d_a,
                         subring,
                         positions,
-                        filtered: false,
+                        draw: DrawChoice::RankRule,
                     };
-                    geometries.push(unfiltered);
-                    if self.model.filter_offered(&unfiltered) {
+                    geometries.push(ruled);
+                    if self.model.filter_shell_offered(&ruled) {
                         geometries.push(Geometry {
-                            filtered: true,
-                            ..unfiltered
+                            draw: DrawChoice::FilterShell,
+                            ..ruled
                         });
                     }
                 }
@@ -519,10 +504,10 @@ impl Search<'_> {
                 if !(2..=MAX_TERMINAL_BLOCKS).contains(&blocks) {
                     continue;
                 }
-                // Unfiltered first, so a filter must strictly lower the bytes to win.
-                for filtered in [false, true] {
-                    let Some(terminal) =
-                        self.model.terminal(witness, d_a, positions, filtered, wire)
+                // The production shell first, so the filter's shell must strictly lower the
+                // bytes to win.
+                for draw in [DrawChoice::RankRule, DrawChoice::FilterShell] {
+                    let Some(terminal) = self.model.terminal(witness, d_a, positions, draw, wire)
                     else {
                         continue;
                     };

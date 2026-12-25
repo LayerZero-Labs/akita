@@ -6,8 +6,8 @@ use std::fs;
 use std::path::Path;
 
 use crate::baseline::{Baseline, BaselineLevel};
-use crate::model::{Family, Level, Model, Witness, ZRoute};
-use crate::pool::{Draw, PoolFamily, PoolSizing};
+use crate::model::{DrawChoice, Family, Geometry, Level, Model, RankRule, Witness};
+use crate::pool::{Draw, PoolSizing};
 use crate::proj::ProjectionCache;
 use crate::search::{FilterGain, Plan};
 use crate::sis;
@@ -578,6 +578,7 @@ fn searched_level(
         ),
         ("challenge", challenge(&level.family)),
         ("filter_gain_bytes", filter_gain(gain)),
+        ("rank_rule", rank_rule(level.rank_rule)),
         ("completeness", completeness(model, levels, &level.family).1),
         ("source_store", text(source_store)),
         (
@@ -676,7 +677,6 @@ fn searched_level(
                 ("stage2", level.stage2_bytes.to_string()),
                 ("projection_image", level.projection_bytes.to_string()),
                 ("norm_sums", level.norm_sum_bytes.to_string()),
-                ("limb_gram", level.limb_gram_bytes.to_string()),
                 ("nonce", level.nonce_bytes.to_string()),
                 (
                     "other",
@@ -689,7 +689,29 @@ fn searched_level(
 }
 
 /// One searched schedule. `root` is the source its first level folds.
-/// A filtered draw's gain under the selective rule; `null` for an unfiltered draw.
+/// The rank rule's two A ranks at a draw a same-shell filter is offered for; `null` elsewhere.
+fn rank_rule(rule: Option<RankRule>) -> String {
+    rule.map_or_else(
+        || "null".into(),
+        |rule| {
+            object(&[
+                (
+                    "n_a_filtered",
+                    optional(rule.filtered_n_a.map(|n| n.to_string())),
+                ),
+                (
+                    "n_a_unfiltered",
+                    optional(rule.unfiltered_n_a.map(|n| n.to_string())),
+                ),
+                ("d26_admits", rule.admitted.to_string()),
+                ("fired", rule.fired().to_string()),
+            ])
+        },
+    )
+}
+
+/// What a filtered draw buys against the same schedule with it unfiltered; `null` for an
+/// unfiltered draw.
 fn filter_gain(gain: Option<FilterGain>) -> String {
     match gain {
         None => "null".into(),
@@ -758,13 +780,16 @@ pub(crate) fn plan_row(
         .filter(|((_, family), _)| family.filtered())
         .map(|((label, family), &gain)| (label, family, gain))
         .collect();
-    for (_, family, _) in &filtered {
-        match family.draw.map(|draw| draw.family) {
-            Some(PoolFamily::D64) if family.beyond_code => row_needs.push("O-18 packing-64 filter"),
-            Some(_) if family.beyond_code => row_needs.push("E6 evaluation-trace 256/512 filter"),
-            _ => {}
-        }
+    if filtered.iter().any(|(_, family, _)| family.beyond_code) {
+        row_needs.push("E6 evaluation-trace 256/512 filter");
     }
+    let rules: Vec<RankRule> = plan
+        .levels
+        .iter()
+        .map(|level| level.rank_rule)
+        .chain(std::iter::once(plan.terminal.rank_rule))
+        .flatten()
+        .collect();
     row_needs.sort_unstable();
     row_needs.dedup();
     let min_beta = filtered
@@ -826,17 +851,56 @@ pub(crate) fn plan_row(
         ),
     ));
     fields.push(("filter_gain_bytes_total", gain_total.to_string()));
+    // O-14: draws that want a filter D26 refuses at the code's pool lengths. An ET-64 draw
+    // on the production shell whose filter shell D26 refuses is listed too, though the
+    // search does not say whether that shell would have won.
+    let terminal_geometry = Geometry {
+        d_a: terminal.d_a,
+        subring: None,
+        positions: terminal.positions,
+        draw: terminal.draw,
+    };
+    let blocked: Vec<String> = labels
+        .iter()
+        .zip(
+            plan.levels
+                .iter()
+                .map(|level| (level.geometry, level.blocks, level.rank_rule))
+                .chain(std::iter::once((
+                    terminal_geometry,
+                    terminal.blocks,
+                    terminal.rank_rule,
+                ))),
+        )
+        .filter_map(|(label, (geometry, blocks, rule))| {
+            if rule.is_some_and(|rule| rule.wanted() && !rule.admitted) {
+                return Some(text(&format!("{label}: rank rule, W={blocks}")));
+            }
+            (geometry.draw == DrawChoice::RankRule
+                && model.filter_shell_admitted(&geometry, blocks) == Some(false))
+            .then(|| text(&format!("{label}: ET-64 filter shell, W={blocks}")))
+        })
+        .collect();
+    fields.push(("d26_blocked", format!("[{}]", blocked.join(","))));
+    fields.push(("rank_rule_draws", rules.len().to_string()));
+    fields.push((
+        "rank_rule_fired",
+        rules.iter().filter(|rule| rule.fired()).count().to_string(),
+    ));
+    fields.push((
+        "filter_shell_draws",
+        plan.levels
+            .iter()
+            .map(|level| level.geometry.draw)
+            .chain(std::iter::once(plan.terminal.draw))
+            .filter(|&draw| draw == DrawChoice::FilterShell)
+            .count()
+            .to_string(),
+    ));
     fields.push(("needs", strings(&row_needs)));
     fields.push(("largest_pool", largest_draw(plan, first)));
     fields.push(("projections_total", plan.projections().to_string()));
-    fields.push((
-        "sumchecks_total",
-        plan.levels
-            .iter()
-            .map(|level| 1 + usize::from(level.response.route == ZRoute::LimbGram))
-            .sum::<usize>()
-            .to_string(),
-    ));
+    fields.push(("sumchecks_total", plan.levels.len().to_string()));
     fields.push(("levels", format!("[{}]", levels.join(","))));
     fields.push((
         "terminal",
@@ -850,6 +914,7 @@ pub(crate) fn plan_row(
                 "filter_gain_bytes",
                 filter_gain(gains.last().copied().flatten()),
             ),
+            ("rank_rule", rank_rule(terminal.rank_rule)),
             (
                 "completeness",
                 completeness(model, schedule_levels, &terminal.family).1,

@@ -59,14 +59,13 @@ fn code_filter_acceptance(ring: usize) -> f64 {
 /// Verifier field multiplications per sumcheck round and degree, and their unit time.
 const FIELD_MUL_MS: f64 = 1.0e-4;
 
+/// The response norm route, fixed by the plane count `delta` (spec V6).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ZRoute {
-    /// (a) one plane, `z` itself.
+    /// (a) `delta = 1`: `z` itself.
     Direct,
-    /// (b) per-plane exact sums and the triangle inequality.
+    /// (b) `delta` in {2, 4}: per-plane exact sums and the triangle inequality.
     Triangle,
-    /// (c) limb Gram entries from a degree-2 response-norm sumcheck.
-    LimbGram,
 }
 
 impl ZRoute {
@@ -74,7 +73,6 @@ impl ZRoute {
         match self {
             Self::Direct => "a",
             Self::Triangle => "b",
-            Self::LimbGram => "c",
         }
     }
 }
@@ -155,8 +153,7 @@ pub(crate) enum OpNorm {
     /// The filters dev's code has: evaluation-trace draws at 64 and 128, packed draws at
     /// 128, 256 and 512 (`filter_family`).
     AsDrawnToday,
-    /// Dev's filters plus packing at 64 on (31, 11) (O-18) and evaluation-trace draws at
-    /// 256 and 512 (E6): a filter wherever a certificate covers the draw.
+    /// Dev's filters plus the evaluation-trace filters at 256 and 512 (E6).
     Planned,
 }
 
@@ -164,11 +161,10 @@ impl OpNorm {
     pub(crate) fn label(self) -> &'static str {
         match self {
             Self::AsDrawnToday => {
-                "today(filters offered: ET 64/128, packed 128/256/512; selective)"
+                "today(filters offered: ET 64/128, packed 128/256/512; rank rule, ET 64 shell searched)"
             }
             Self::Planned => {
-                "planned(filters offered: today + packed 64 on (31,11) (O-18) + ET 256/512 (E6); \
-                 selective)"
+                "planned(filters offered: today + ET 256/512 (E6); rank rule, ET 64 shell searched)"
             }
         }
     }
@@ -200,12 +196,15 @@ pub(crate) struct Axes {
     pub(crate) rice_searched: bool,
     /// Pool sizing of filtered draws; D26 holds under either.
     pub(crate) pools: PoolSizing,
+    /// Level 0's `ê` takes the F-A shift (O-20); the spec keeps it at its worst-case
+    /// envelope.
+    pub(crate) level0_e_shift: bool,
 }
 
 impl Axes {
     pub(crate) fn label(&self) -> String {
         format!(
-            "caps={} opnorm={} z={} root={} {} fit={}{}{}{}{}{} pools={}",
+            "caps={} opnorm={} z={} root={} {} fit={}{}{}{}{}{}{} pools={}",
             self.caps.label(),
             self.opnorm.label(),
             self.z_route.map_or("free", ZRoute::label),
@@ -243,6 +242,11 @@ impl Axes {
             } else {
                 ""
             },
+            if self.level0_e_shift {
+                " e0=shifted(O-20)"
+            } else {
+                ""
+            },
             match self.pools {
                 PoolSizing::Code => "code(D26)",
                 PoolSizing::Sized => "sized-per-draw(D26)",
@@ -274,24 +278,21 @@ impl Family {
     }
 }
 
-/// The filtered family a draw in `ring` may choose, `None` where `opnorm` offers no filter;
+/// The filtered family a draw in `ring` may take, `None` where `opnorm` offers no filter;
 /// `packed` for a coefficient-packing subring draw.
 ///
 /// Dev's code (`GroupOpenPhaseParams::fold_challenge_family`) has filters for
 /// evaluation-trace draws at 64 and 128, and for packed draws wherever a certificate covers
 /// the subring's production shell: 128, and 256 and 512 under `projected-l2`. Packing at 64
-/// keeps the (31, 10) shell, which no certificate covers. The plan adds the (31, 11) filter
-/// for packing at 64 (O-18) and the 256 and 512 filters for evaluation-trace draws (E6).
+/// keeps the (31, 10) shell, which no certificate covers. The plan adds the 256 and 512
+/// filters for evaluation-trace draws (E6).
 ///
-/// A filter is a choice, not a default: the search takes it only where it lowers the
-/// proof bytes (`Plan::selective`), as dev's selective-L2 policy filters an
-/// evaluation-trace level only on the L2 A route.
+/// A filter is a choice, not a default (`DrawChoice`), as dev's selective-L2 policy
+/// filters an evaluation-trace level only on the L2 A route.
 pub(crate) fn filter_family(ring: usize, opnorm: OpNorm, packed: bool) -> Option<Family> {
     let planned = opnorm == OpNorm::Planned;
     if let Some(config) = selective_l2_challenge_config(ring) {
-        let beyond_code =
-            packed && SparseChallengeConfig::production_for_ring_dim(ring) != Some(config);
-        if beyond_code && !planned {
+        if packed && SparseChallengeConfig::production_for_ring_dim(ring) != Some(config) {
             return None;
         }
         let rejection = selective_l2_operator_norm_rejection(ring, &config)?;
@@ -299,7 +300,7 @@ pub(crate) fn filter_family(ring: usize, opnorm: OpNorm, packed: bool) -> Option
             kappa2_sq: config.challenge_l2_sq_max() as f64,
             kappa1: config.l1_norm() as f64,
             gamma: f64::from(rejection.threshold),
-            beyond_code,
+            beyond_code: false,
             acceptance: code_filter_acceptance(ring),
             draw: None,
         });
@@ -643,9 +644,55 @@ pub(crate) struct Geometry {
     /// Challenge subring of coefficient packing, `None` for the evaluation-trace method.
     pub(crate) subring: Option<usize>,
     pub(crate) positions: usize,
-    /// The draw takes the filter `filter_family` offers; unfiltered at `Gamma = kappa_1`
-    /// otherwise.
-    pub(crate) filtered: bool,
+    pub(crate) draw: DrawChoice,
+}
+
+/// How a draw chooses its challenge family.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DrawChoice {
+    /// The production shell, filtered by the rank rule (`Model::rank_rule`) where the
+    /// offered filter keeps that shell: 128, 256 and 512.
+    RankRule,
+    /// The production shell, unfiltered: what a filtered draw's gain is measured against.
+    Unfiltered,
+    /// The offered filter's own shell where it differs from the production shell: dev's
+    /// (31, 11) selective-L2 shell at evaluation-trace 64. Its larger `kappa`s change the
+    /// caps downstream, so the search chooses it.
+    FilterShell,
+}
+
+/// A same-shell filter's effect on A's rank, which is all it can change.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct RankRule {
+    pub(crate) filtered_n_a: Option<usize>,
+    pub(crate) unfiltered_n_a: Option<usize>,
+    /// The filter's pool passes D26.
+    pub(crate) admitted: bool,
+}
+
+impl RankRule {
+    /// The filter lowers A's rank, or makes A feasible.
+    pub(crate) fn wanted(&self) -> bool {
+        match (self.filtered_n_a, self.unfiltered_n_a) {
+            (Some(filtered), Some(unfiltered)) => filtered < unfiltered,
+            (Some(_), None) => true,
+            (None, _) => false,
+        }
+    }
+
+    /// The draw filters exactly when the filter is wanted and its pool passes D26; a tie
+    /// draws unfiltered.
+    pub(crate) fn fired(&self) -> bool {
+        self.admitted && self.wanted()
+    }
+}
+
+/// A draw's family and A rank, as `Model::rank_rule` settles them.
+struct RankedDraw {
+    family: Family,
+    n_a: usize,
+    log2_a_collision: f64,
+    rule: Option<RankRule>,
 }
 
 impl Geometry {
@@ -737,6 +784,7 @@ pub(crate) struct Level {
     pub(crate) geometry: Geometry,
     pub(crate) blocks: usize,
     pub(crate) family: Family,
+    pub(crate) rank_rule: Option<RankRule>,
     pub(crate) response: ResponseDigits,
     pub(crate) log_basis_t: u32,
     pub(crate) digits_t: usize,
@@ -768,7 +816,6 @@ pub(crate) struct Level {
     pub(crate) norm_sum_bytes: usize,
     /// Range proof kept for a frozen root's inner-image digits.
     pub(crate) range_proof_bytes: usize,
-    pub(crate) limb_gram_bytes: usize,
     pub(crate) stage2_bytes: usize,
     pub(crate) evaluation_bytes: usize,
     pub(crate) eor_bytes: usize,
@@ -784,7 +831,6 @@ impl Level {
             + self.projection_bytes
             + self.norm_sum_bytes
             + self.range_proof_bytes
-            + self.limb_gram_bytes
             + self.stage2_bytes
             + self.evaluation_bytes
             + self.eor_bytes
@@ -798,7 +844,9 @@ pub(crate) struct Terminal {
     pub(crate) n_a: usize,
     pub(crate) blocks: usize,
     pub(crate) positions: usize,
+    pub(crate) draw: DrawChoice,
     pub(crate) family: Family,
+    pub(crate) rank_rule: Option<RankRule>,
     pub(crate) log2_response_cap: f64,
     pub(crate) log2_a_collision: f64,
     pub(crate) rice_low_bits: u32,
@@ -849,31 +897,122 @@ fn sum_bytes(cap: f64) -> usize {
 }
 
 impl Model {
-    /// The family of a level drawing `draws` challenges in one stream, as `geometry`
-    /// chooses. A filtered draw whose run-out probability exceeds the attempt's slack is
-    /// inadmissible (D26).
-    fn family(&self, geometry: &Geometry, draws: usize) -> Option<Family> {
+    /// The filter offered for `geometry`'s draw, and whether it keeps the production shell.
+    fn offered_filter(&self, geometry: &Geometry) -> Option<(Family, bool)> {
         let ring = geometry.ring();
-        if !geometry.filtered {
-            return unfiltered_family(ring);
-        }
-        let family = filter_family(ring, self.axes.opnorm, geometry.subring.is_some())?;
+        let production = unfiltered_family(ring)?;
+        let filter = filter_family(ring, self.axes.opnorm, geometry.subring.is_some())?;
+        let same_shell =
+            filter.kappa1 == production.kappa1 && filter.kappa2_sq == production.kappa2_sq;
+        Some((filter, same_shell))
+    }
+
+    /// `filter` drawing `draws` challenges, and whether its pool's run-out is within the
+    /// attempt's slack (D26).
+    fn with_pool(&self, filter: Family, ring: usize, draws: usize) -> Option<(Family, bool)> {
         let slack = self.attempt_slack(MAX_GRINDS);
         let draw = PoolFamily::of(ring)?.draw(draws, self.axes.pools, slack);
-        (draw.run_out <= slack).then_some(Family {
-            draw: Some(draw),
-            ..family
+        Some((
+            Family {
+                draw: Some(draw),
+                ..filter
+            },
+            draw.run_out <= slack,
+        ))
+    }
+
+    /// The shell `geometry`'s draw of `draws` challenges prices its caps and response
+    /// with, and the same-shell filter the rank rule may take, with its D26 admission.
+    fn shell(&self, geometry: &Geometry, draws: usize) -> Option<(Family, Option<(Family, bool)>)> {
+        let ring = geometry.ring();
+        let offered = self.offered_filter(geometry);
+        match geometry.draw {
+            DrawChoice::Unfiltered => Some((unfiltered_family(ring)?, None)),
+            DrawChoice::RankRule => {
+                let filter = offered
+                    .filter(|&(_, same_shell)| same_shell)
+                    .and_then(|(filter, _)| self.with_pool(filter, ring, draws));
+                Some((unfiltered_family(ring)?, filter))
+            }
+            DrawChoice::FilterShell => {
+                let (filter, same_shell) = offered?;
+                let (filter, admitted) = self.with_pool(filter, ring, draws)?;
+                (!same_shell && admitted).then_some((filter, None))
+            }
+        }
+    }
+
+    /// The family `geometry`'s caps, cells and coefficient tail are priced with: the
+    /// shell, or an admitted same-shell filter, whose `kappa`s are the shell's and whose
+    /// acceptance and run-out only loosen the tail.
+    fn priced_family(&self, geometry: &Geometry, draws: usize) -> Option<Family> {
+        let (shell, filter) = self.shell(geometry, draws)?;
+        Some(match filter {
+            Some((filter, true)) => filter,
+            _ => shell,
         })
     }
 
-    /// Whether `geometry`'s draw may choose a filter.
-    pub(crate) fn filter_offered(&self, geometry: &Geometry) -> bool {
-        filter_family(
-            geometry.ring(),
-            self.axes.opnorm,
-            geometry.subring.is_some(),
-        )
-        .is_some()
+    /// Whether the filter's own shell passes D26 for `geometry`'s draw of `draws`
+    /// challenges; `None` where no such shell is offered.
+    pub(crate) fn filter_shell_admitted(&self, geometry: &Geometry, draws: usize) -> Option<bool> {
+        let (filter, same_shell) = self.offered_filter(geometry)?;
+        if same_shell {
+            return None;
+        }
+        Some(self.with_pool(filter, geometry.ring(), draws)?.1)
+    }
+
+    /// Whether the search may choose `geometry`'s draw from the filter's own shell.
+    pub(crate) fn filter_shell_offered(&self, geometry: &Geometry) -> bool {
+        self.offered_filter(geometry)
+            .is_some_and(|(_, same_shell)| !same_shell)
+    }
+
+    /// The draw's family and A rank, with `rank` the least A rank at a `log2` squared
+    /// collision. Gamma enters the model only through A's collision `64 Gamma^2 cap`, and
+    /// a same-shell filter changes no cap, cell bound or source energy, so the draw
+    /// filters exactly when that lowers A's rank (`RankRule::fired`).
+    fn rank_rule(
+        &self,
+        geometry: &Geometry,
+        draws: usize,
+        cap: f64,
+        rank: impl Fn(f64) -> Option<usize>,
+    ) -> Option<RankedDraw> {
+        let (shell, filter) = self.shell(geometry, draws)?;
+        let collision = |family: &Family| (64.0 * family.gamma * family.gamma * cap).log2();
+        let unfiltered_log2 = collision(&shell);
+        let unfiltered_n_a = rank(unfiltered_log2);
+        let Some((filter, admitted)) = filter else {
+            return Some(RankedDraw {
+                family: shell,
+                n_a: unfiltered_n_a?,
+                log2_a_collision: unfiltered_log2,
+                rule: None,
+            });
+        };
+        let filtered_log2 = collision(&filter);
+        let rule = RankRule {
+            filtered_n_a: rank(filtered_log2),
+            unfiltered_n_a,
+            admitted,
+        };
+        Some(if rule.fired() {
+            RankedDraw {
+                family: filter,
+                n_a: rule.filtered_n_a?,
+                log2_a_collision: filtered_log2,
+                rule: Some(rule),
+            }
+        } else {
+            RankedDraw {
+                family: shell,
+                n_a: unfiltered_n_a?,
+                log2_a_collision: unfiltered_log2,
+                rule: Some(rule),
+            }
+        })
     }
 
     /// `log2` collision norm squared at which an instance is priced: its power-of-two
@@ -964,7 +1103,7 @@ impl Model {
         geometry: &Geometry,
     ) -> Vec<ResponseDigits> {
         let blocks = Self::blocks(source, geometry);
-        let Some(family) = self.family(geometry, blocks) else {
+        let Some(family) = self.priced_family(geometry, blocks) else {
             return Vec::new();
         };
         let caps = self.axes.caps;
@@ -1011,7 +1150,7 @@ impl Model {
         }
         let max_log_basis = self.axes.cells.response_bits.min(24);
         // Plane indicators need a power-of-two plane count (spec D7).
-        for planes in [2usize, 4, 8] {
+        for planes in [2usize, 4] {
             let mut group: Vec<ResponseDigits> = Vec::new();
             for log_basis in 2..=max_log_basis {
                 let basis = f64::from(log_basis).exp2();
@@ -1031,9 +1170,8 @@ impl Model {
                 let low_norm =
                     n.sqrt() * caps.low_part_scale(log_basis) * (basis / 2.0) * (top_scale - 1.0)
                         / (basis - 1.0);
-                // Top-plane norm under the limb-Gram and the triangle route, and the
-                // triangle cap on `|z|^2`.
-                let (top, top_triangle, triangle) = if caps.is_typical() {
+                // Top-plane norm and the triangle cap on `|z|^2`.
+                let (top, triangle) = if caps.is_typical() {
                     let top = expected / (top_scale * top_scale) + n / 12.0;
                     let mut norm = top_scale * (TYPICAL_MARGIN * top).sqrt();
                     let mut scale = 1.0;
@@ -1041,51 +1179,37 @@ impl Model {
                         norm += scale * lower.cap.sqrt();
                         scale *= basis;
                     }
-                    (top, top, norm * norm)
+                    (top, norm * norm)
                 } else {
                     // Minkowski: `|top| <= (sqrt(S) + |low|) / b^(planes-1)`, and the
                     // triangle bound `Z_2 <= sqrt(S) + 2 |low|`, both attained.
                     let carried = (cap.sqrt() + low_norm) / top_scale;
                     let triangle = cap.sqrt() + 2.0 * low_norm;
                     if let Caps::Shifted { .. } = caps {
-                        // One shift meets the summed plane bound; the greedy shift the
-                        // triangle route needs meets the weaker top-plane bound.
-                        (
-                            cap / (top_scale * top_scale) + n / 4.0,
-                            carried * carried + n / 4.0,
-                            triangle * triangle,
-                        )
+                        // The greedy shift with recentring meets the top-plane bound.
+                        (carried * carried + n / 4.0, triangle * triangle)
                     } else {
-                        (carried * carried, carried * carried, triangle * triangle)
+                        (carried * carried, triangle * triangle)
                     }
                 };
-                let top_margin = if caps.is_typical() {
-                    TYPICAL_MARGIN
-                } else {
-                    1.0
-                };
                 let typical_top = if caps.is_typical() {
-                    top_margin * top
+                    TYPICAL_MARGIN * top
                 } else {
                     0.0
                 };
-                let plane_set = |route: ZRoute, top: f64, response_cap: f64| ResponseDigits {
-                    log_basis,
-                    planes,
-                    route,
-                    cells: cells * planes,
-                    energy: lower_planes * lower.energy + top,
-                    lift_split: lower_planes * lower.cap + typical_top,
-                    lift_fixed: if caps.is_typical() { 0.0 } else { top },
-                    lift_split_worst: lower_planes * lower_worst.cap + typical_top,
-                    response_cap,
-                    cell_bound: (basis / 2.0).max(top_bound),
-                };
-                if allowed(ZRoute::LimbGram) {
-                    group.push(plane_set(ZRoute::LimbGram, top, cap));
-                }
                 if allowed(ZRoute::Triangle) {
-                    group.push(plane_set(ZRoute::Triangle, top_triangle, triangle));
+                    group.push(ResponseDigits {
+                        log_basis,
+                        planes,
+                        route: ZRoute::Triangle,
+                        cells: cells * planes,
+                        energy: lower_planes * lower.energy + top,
+                        lift_split: lower_planes * lower.cap + typical_top,
+                        lift_fixed: if caps.is_typical() { 0.0 } else { top },
+                        lift_split_worst: lower_planes * lower_worst.cap + typical_top,
+                        response_cap: triangle,
+                        cell_bound: (basis / 2.0).max(top_bound),
+                    });
                 }
             }
             options.extend(group);
@@ -1095,10 +1219,10 @@ impl Model {
 
     /// Proof bytes the scalar shift adds to one level (note 22): the response shift (none
     /// for one plane; on the triangle route the greedy shift, its top plane recentred by
-    /// up to `sqrt(S/N)/M` multiples of `M`), one shift per field-digit segment (the root
-    /// inner-image shift lives in the root commitment), one flip bit per compression
-    /// segment, and the linear sums `<z_k, 1>` that undo the response shift: one per plane
-    /// on the triangle route, one on the limb-Gram route.
+    /// up to `sqrt(S/N)/M` multiples of `M`), one shift per shifted `ê` and `t̂` segment
+    /// (level 0's `ê` only under O-20; the root inner-image shift lives in the root
+    /// commitment), one flip bit per compression segment, and the linear sums `<z_k, 1>`
+    /// that undo the response shift: one per plane on the triangle route.
     #[expect(clippy::too_many_arguments, reason = "the segments of one level")]
     fn shift_bytes(
         &self,
@@ -1106,7 +1230,7 @@ impl Model {
         source: &Witness,
         family: &Family,
         response: &ResponseDigits,
-        field_segments: [(usize, u32); 3],
+        field_segments: [(usize, u32); 2],
         compression_cells: usize,
         lift: f64,
     ) -> usize {
@@ -1114,7 +1238,6 @@ impl Model {
         let low_bits = (planes as u32 - 1) * response.log_basis;
         let response_shift_bits = match response.route {
             ZRoute::Direct => 0,
-            ZRoute::LimbGram => low_bits + 1,
             ZRoute::Triangle => {
                 let s = self.axes.caps.response_margin() * family.kappa2_sq * source.energy;
                 let plane = (response.cells / planes) as f64;
@@ -1126,7 +1249,9 @@ impl Model {
         let field_shift_bits: u32 = field_segments
             .iter()
             .enumerate()
-            .filter(|&(segment, &(cells, _))| fields && cells > 0 && !(segment == 1 && index == 0))
+            .filter(|&(segment, &(cells, _))| {
+                fields && cells > 0 && !(index == 0 && (segment == 1 || !self.axes.level0_e_shift))
+            })
             .map(|(_, &(_, log_basis))| {
                 let digits = digits_for(self.field.bits, log_basis) as u32;
                 ((digits - 1) * log_basis + 1).div_ceil(8) * 8
@@ -1134,7 +1259,7 @@ impl Model {
             .sum();
         let linear_sums = match response.route {
             ZRoute::Direct => 0,
-            ZRoute::Triangle | ZRoute::LimbGram => planes,
+            ZRoute::Triangle => planes,
         };
         response_shift_bits.div_ceil(8) as usize
             + (field_shift_bits / 8) as usize
@@ -1163,18 +1288,21 @@ impl Model {
         let field = &self.field;
         let caps = self.axes.caps;
         let blocks = Self::blocks(source, geometry);
-        let family = self.family(geometry, blocks)?;
         let frozen = self.frozen_root.filter(|_| index == 0);
-
-        let log2_a_collision = (64.0 * family.gamma * family.gamma * response.response_cap).log2();
-        let n_a = match frozen {
-            Some(frozen) => (self.sis.threshold(frozen.n_a * geometry.d_a)
-                >= self.priced(log2_a_collision)?)
-            .then_some(frozen.n_a)?,
-            None => self
-                .sis
-                .min_rank(geometry.d_a, self.priced(log2_a_collision)?)?,
-        };
+        let RankedDraw {
+            family,
+            n_a,
+            log2_a_collision,
+            rule: rank_rule,
+        } = self.rank_rule(geometry, blocks, response.response_cap, |log2| {
+            let priced = self.priced(log2)?;
+            match frozen {
+                Some(frozen) => {
+                    (self.sis.threshold(frozen.n_a * geometry.d_a) >= priced).then_some(frozen.n_a)
+                }
+                None => self.sis.min_rank(geometry.d_a, priced),
+            }
+        })?;
 
         let digits_t = digits_for(field.bits, log_basis_t);
         let digits_e = digits_for(field.bits, log_basis_e);
@@ -1183,7 +1311,13 @@ impl Model {
             .map_or(geometry.d_a, |subring| field.claim_ext_degree * subring);
         let e_cells = blocks * digits_e * partial_width;
         let t_cells = blocks * n_a * digits_t * geometry.d_a;
-        let e_norm = caps.field_digits(field.bits, log_basis_e, e_cells as f64);
+        // Level 0's `ê` keeps its worst-case envelope unless O-20 shifts it.
+        let e_caps = if index == 0 && !self.axes.level0_e_shift {
+            caps.without_shift()
+        } else {
+            caps
+        };
+        let e_norm = e_caps.field_digits(field.bits, log_basis_e, e_cells as f64);
         // The root inner-image digits are fixed at commitment time: their shift is part of
         // the root commitment, or absent when the root commitment carries none.
         let root_unshifted = index == 0 && self.axes.root.unshifted();
@@ -1259,7 +1393,7 @@ impl Model {
                         .without_shift()
                         .field_digits(field.bits, log_basis_e, e_cells as f64)
                         .cap,
-                    cell_bound: caps.field_cell_bound(field.bits, log_basis_e),
+                    cell_bound: e_caps.field_cell_bound(field.bits, log_basis_e),
                 },
                 ProjectedSegment {
                     cells: t_cells,
@@ -1276,20 +1410,6 @@ impl Model {
         .ok()?;
         let lift = response.lift_split + response.lift_fixed + e_cap + t_cap;
 
-        let (limb_gram_bytes, limb_gram_nonces, limb_gram_rounds) =
-            if response.route == ZRoute::LimbGram {
-                let rounds = ceil_log2(z_cells / response.planes) as usize;
-                let entries = response.planes * (response.planes + 1) / 2;
-                (
-                    rounds * 2 * field.challenge_bytes
-                        + response.planes * field.challenge_bytes
-                        + entries * sum_bytes(lift),
-                    field.sumcheck_nonce_bytes(rounds, 2) + 2 * field.pow_bytes(1),
-                    rounds,
-                )
-            } else {
-                (0, 0, 0)
-            };
         let mut norm_sum_bytes = (response.planes + 2) * projection.count.max(1) * sum_bytes(lift);
         if let Caps::Shifted { .. } = caps {
             norm_sum_bytes += self.shift_bytes(
@@ -1297,11 +1417,7 @@ impl Model {
                 source,
                 &family,
                 response,
-                [
-                    (e_cells, log_basis_e),
-                    (t_cells, log_basis_t),
-                    (quotient_cells, log_basis_e),
-                ],
+                [(e_cells, log_basis_e), (t_cells, log_basis_t)],
                 compression_cells,
                 lift,
             );
@@ -1317,15 +1433,17 @@ impl Model {
             field.pow_bytes(1) + field.pow_bytes(LAMBDA_LOSS * projection.count.max(1) as u64);
         let nonce_bytes = field.level_fixed_nonce_bytes(geometry.d_a, blocks, rounds, compressed)
             + projection_nonces
-            + limb_gram_nonces
             + eor_nonces;
-        let verifier_ms = projection.ms + FIELD_MUL_MS * (4 * rounds + 3 * limb_gram_rounds) as f64;
+        let verifier_ms = projection.ms + FIELD_MUL_MS * (4 * rounds) as f64;
 
         let energy = caps.tensor_packing(field.claim_ext_degree)
             * (response.energy
                 + e_norm.energy
                 + t_norm.energy
+                // Ring-switch quotient digits take no shift (spec: Protocol, shifts and
+                // flip bits), so `E_s` counts their honest worst case.
                 + caps
+                    .without_shift()
                     .field_digits(field.bits, log_basis_e, quotient_cells as f64)
                     .energy
                 + compression_cells as f64 * caps.binary_cell_energy());
@@ -1335,6 +1453,7 @@ impl Model {
             geometry: *geometry,
             blocks,
             family,
+            rank_rule,
             response: *response,
             log_basis_t,
             digits_t,
@@ -1364,7 +1483,6 @@ impl Model {
             projection_bytes: projection.bytes,
             norm_sum_bytes,
             range_proof_bytes: frozen.map_or(0, |frozen| frozen.range_proof_bytes),
-            limb_gram_bytes,
             stage2_bytes: field.stage2_bytes(rounds),
             evaluation_bytes: field.challenge_bytes,
             eor_bytes,
@@ -1377,7 +1495,7 @@ impl Model {
                     * response
                         .cell_bound
                         .max(t_caps.field_cell_bound(field.bits, log_basis_t))
-                        .max(caps.field_cell_bound(field.bits, log_basis_e)),
+                        .max(e_caps.field_cell_bound(field.bits, log_basis_e)),
                 commit_digits: 1,
                 rounds,
             },
@@ -1401,7 +1519,7 @@ impl Model {
         source: &Witness,
         d_a: usize,
         positions: usize,
-        filtered: bool,
+        draw: DrawChoice,
         wire: TerminalWire,
     ) -> Option<Terminal> {
         let field = &self.field;
@@ -1409,17 +1527,23 @@ impl Model {
             d_a,
             subring: None,
             positions,
-            filtered,
+            draw,
         };
         let blocks = Self::blocks(source, &geometry);
-        let family = self.family(&geometry, blocks)?;
-        if !self.accumulator_fits(source, blocks, &family) {
+        let priced = self.priced_family(&geometry, blocks)?;
+        if !self.accumulator_fits(source, blocks, &priced) {
             return None;
         }
-        let expected = family.kappa2_sq * source.energy;
+        let expected = priced.kappa2_sq * source.energy;
         let cap = self.axes.caps.response_margin() * expected;
-        let log2_a_collision = (64.0 * family.gamma * family.gamma * cap).log2();
-        let n_a = self.sis.min_rank(d_a, self.priced(log2_a_collision)?)?;
+        let RankedDraw {
+            family,
+            n_a,
+            log2_a_collision,
+            rule: rank_rule,
+        } = self.rank_rule(&geometry, blocks, cap, |log2| {
+            self.sis.min_rank(d_a, self.priced(log2)?)
+        })?;
         let coordinates = positions * d_a;
         let response = terminal_response_bytes(coordinates, cap.ceil() as u128)?;
         let (t_bytes, e_bytes) = field.terminal_clear_bytes(blocks, n_a, d_a)?;
@@ -1429,7 +1553,7 @@ impl Model {
         let coefficient_bound = if self.axes.caps.is_typical() {
             TYPICAL_CELL_SIGMAS * (expected / coordinates as f64).sqrt()
         } else {
-            self.coefficient_tail(&family, blocks, source.cell_bound, coordinates)
+            self.coefficient_tail(&priced, blocks, source.cell_bound, coordinates)
                 .bound(cap)
         };
         if coefficient_bound > wire.limit {
@@ -1452,7 +1576,9 @@ impl Model {
             n_a,
             blocks,
             positions,
+            draw,
             family,
+            rank_rule,
             log2_response_cap: cap.log2(),
             log2_a_collision,
             rice_low_bits,

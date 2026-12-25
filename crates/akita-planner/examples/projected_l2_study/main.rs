@@ -39,8 +39,8 @@ use akita_sis_estimator::akita::AkitaModulusProfileId;
 
 use baseline::{Baseline, BaselineLevel};
 use model::{
-    Axes, Caps, CellCap, FrozenRoot, Geometry, KeptPrefix, Model, OpNorm, RootPin, Storage,
-    Witness, ZRoute, SHIPPED_MARKOV,
+    Axes, Caps, CellCap, DrawChoice, FrozenRoot, Geometry, KeptPrefix, Model, OpNorm, RootPin,
+    Storage, Witness, ZRoute, SHIPPED_MARKOV,
 };
 use pool::PoolSizing;
 use proj::ProjectionCache;
@@ -58,7 +58,7 @@ fn build_model(baseline: &Baseline, axes: Axes) -> Result<Model, StudyError> {
             d_a: root.d_a,
             subring: root.subring,
             positions: root.positions_per_block,
-            filtered: false,
+            draw: DrawChoice::RankRule,
         },
         n_a: root.n_a,
         n_b: root.n_b,
@@ -188,9 +188,6 @@ fn execute(baseline: &Baseline, run: &Run) -> Result<Outcome, StudyError> {
         timed_out,
     } = search.run(&roots);
     let mut cache = ProjectionCache::new(model.field.modulus);
-    let plan = plan
-        .zip(roots.first())
-        .map(|(plan, root)| plan.selective(&model, &mut cache, root));
     if let (Some(plan), Some(root), Ok(directory)) =
         (&plan, roots.first(), std::env::var("STUDY_JSON_DIR"))
     {
@@ -292,6 +289,7 @@ fn spec_as_written() -> Axes {
         outer_ring_32: false,
         rice_searched: false,
         pools: PoolSizing::Code,
+        level0_e_shift: false,
     }
 }
 
@@ -362,6 +360,14 @@ fn waterfall() -> Vec<(&'static str, Axes)> {
             },
         ),
         (
+            "+7+e0",
+            Axes {
+                rice_searched: true,
+                level0_e_shift: true,
+                ..small_outer
+            },
+        ),
+        (
             "+5s",
             Axes {
                 pools: PoolSizing::Sized,
@@ -407,10 +413,11 @@ fn waterfall() -> Vec<(&'static str, Axes)> {
 fn definition(group: &str) -> Option<&'static str> {
     match group {
         "+4" => Some("+4 = +3 + root shift (alternative; not adopted, not in +5/+6)"),
-        "+5" => Some("+5 = +3 + filtered packing draws (root unshifted)"),
+        "+5" => Some("+5 = +3 + E6 filters at evaluation-trace 256/512 (root unshifted)"),
         "+6" => Some("+6 = +5 + B,D ring 32"),
         "+6+root" => Some("+6+root = +6 + root shift (ablation)"),
         "+7" => Some("+7 = +6 + terminal Rice width k* = argmin P(k) (spec D24)"),
+        "+7+e0" => Some("+7+e0 = +7 + F-A shift of level 0's e-hat (O-20)"),
         "+5s" | "+6s" | "+7s" => {
             Some("sized pools: the row without s, each filtered draw's pool sized per level")
         }
@@ -427,9 +434,8 @@ fn status(group: &str) -> &'static str {
         "typical" | "typical-today" => "heuristic",
         "+4" => "not-adopted",
         "+6+root" => "ablation",
-        "+5s" | "+6s" | "+7s" | "+6-untied" | "+5-packed-kept" | "A+6" | "recommended+6" => {
-            "proposed"
-        }
+        "+5s" | "+6s" | "+7s" | "+7+e0" | "+6-untied" | "+5-packed-kept" | "A+6"
+        | "recommended+6" => "proposed",
         _ => "sensitivity",
     }
 }
@@ -547,7 +553,6 @@ fn study_runs(case: usize) -> Vec<Run> {
     for (group, route) in [
         ("z-direct", ZRoute::Direct),
         ("z-triangle", ZRoute::Triangle),
-        ("z-limb-gram", ZRoute::LimbGram),
     ] {
         let z_route = Some(route);
         push(group, Axes { z_route, ..all }, identity);

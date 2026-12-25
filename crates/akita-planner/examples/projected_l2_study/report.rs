@@ -146,17 +146,16 @@ pub(crate) fn plan(baseline: &Baseline, model: &Model, plan: &Plan) -> String {
             ""
         },
     );
-    let _ = writeln!(out, "lvl | opening_payload outer_payload projection norm_sums range_proof limb_gram stage2 evaluation eor nonces | total (baseline) | projections topology elem_bits | verifier ms");
+    let _ = writeln!(out, "lvl | opening_payload outer_payload projection norm_sums range_proof stage2 evaluation eor nonces | total (baseline) | projections topology elem_bits | verifier ms");
     for (index, level) in (first..).zip(&plan.levels) {
         let _ = writeln!(
             out,
-            "L{index} | {} {} {} {} {} {} {} {} {} {} | {} ({}) | {} x {} {}b | {:.2}",
+            "L{index} | {} {} {} {} {} {} {} {} {} | {} ({}) | {} x {} {}b | {:.2}",
             level.payload_d_bytes,
             level.payload_b_bytes,
             level.projection_bytes,
             level.norm_sum_bytes,
             level.range_proof_bytes,
-            level.limb_gram_bytes,
             level.stage2_bytes,
             level.evaluation_bytes,
             level.eor_bytes,
@@ -243,14 +242,10 @@ pub(crate) fn plan(baseline: &Baseline, model: &Model, plan: &Plan) -> String {
         terminal_headroom,
         terminal.coefficient_bound.log2(),
     );
-    let sumchecks: usize = plan
-        .levels
-        .iter()
-        .map(|level| 1 + usize::from(level.response.route == ZRoute::LimbGram))
-        .sum();
+    let sumchecks = plan.levels.len();
     let _ = writeln!(
         out,
-        "sum | bytes={} (catalog {}, {:+}) | next-witness cells={} (catalog {}) | projections={} | sumchecks={} (degree 3 relation{}) | verifier model {:.2} ms | field {} bits",
+        "sum | bytes={} (catalog {}, {:+}) | next-witness cells={} (catalog {}) | projections={} | sumchecks={} (degree 3 relation) | verifier model {:.2} ms | field {} bits",
         plan.bytes(),
         baseline.case.catalog_bytes,
         plan.bytes() as i64 - baseline.case.catalog_bytes as i64,
@@ -258,11 +253,6 @@ pub(crate) fn plan(baseline: &Baseline, model: &Model, plan: &Plan) -> String {
         baseline.witness_cells(),
         plan.projections(),
         sumchecks,
-        if sumchecks > plan.levels.len() {
-            ", degree 2 limb-Gram"
-        } else {
-            ""
-        },
         plan.verifier_ms(),
         field.bits,
     );
