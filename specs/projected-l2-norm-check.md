@@ -1064,6 +1064,42 @@ above `2^30` off them. The L2 audit, which today rebuilds A only for fold
 level ≥ 3, one claim, one chunk and basis ≥ 8, prices through
 `collision_bound`. New code lives in new modules behind `projected-l2`.
 
+Schedule artifacts. Schedules with a projected-L2 level live in their own
+set, `artifacts/schedules-projected-l2/`, one `.aks` file per family as in
+`artifacts/schedules/`, recorded by the snapshot
+`artifacts/schedule-catalog-projected-l2.tsv`. Neither existing set can hold
+them. `artifacts/schedules/` is `main`'s trusted set, which `dev` must not
+modify (rule 6) and whose readers on `main` reject the new stored forms.
+`artifacts/schedules-dev/` is the `dev-protocol` set, which
+`SCHEDULE_ARTIFACT_SET` selects in every `dev-protocol` build, and the mode
+never reads `dev-protocol` (Invariant 2).
+
+- The set is generated without `dev-protocol`, so it is priced for the
+  current wire format; a `dev-protocol` build does not read it, as it does
+  not read `artifacts/schedules/`. `gen_schedule_artifacts` writes it with
+  `projected-l2` enabled and the planner's projected-L2 policy, whose
+  non-default fields enter the policy digest (Invariant 2), and
+  `scripts/generate-schedule-artifacts.sh --projected-l2` selects it as
+  `--dev` selects the dev set.
+- Loaders name the directory, as the binary stage-3 fixtures name
+  `schedules-binary-stage3`. `SCHEDULE_ARTIFACT_SET` and
+  `SCHEDULE_CATALOG_SNAPSHOT` keep their two values, and
+  `scripts/check-external-schedule-artifacts.sh` applies unchanged: no
+  artifact embedded in a binary, and no production source that discovers the
+  directory.
+- E6 creates the set for the families its planner opts in, starting with the
+  three studied configurations. It adds a CI job beside
+  `test-dev-protocol-drift` that runs the trusted-artifact guard on the set,
+  regenerates the set into temporary storage with
+  `--catalog-baseline artifacts/schedule-catalog-projected-l2.tsv
+  --require-catalog-baseline-match`, diffs it, and runs `catalog_security
+  --check` on it. It also adds the `--projected-l2` regeneration to step 3 of
+  the `main` sync procedure in `docs/branches.md`, because a `main` change to
+  shared pricing can move these bytes.
+- E4's end-to-end rows store their one-row catalogs beside their tests, as
+  `crates/akita-pcs/tests/small_modulus_root/schedule_row.json` does, and do
+  not wait for the set.
+
 Guardrails per pull request: bytes exact (golden digests, artifact drift);
 kernel benchmarks within ±2% (`scripts/bench_ab.py`); end-to-end phases within
 ±3% (`run-benchmarks` label); verifier benchmarks within ±2%. E5 adds the
@@ -1286,7 +1322,7 @@ Extension pull requests, base `dev`, feature `projected-l2`:
 | E3 | CPU kernels on `Packed` stores: `project_segments`, square sums, interval weights, streamed `Πᵀλ` | tables against verifier evaluators; new criterion group | E1, M4 |
 | E4 | Prover orchestration (fold attempts with image acceptance, C2), planner opt-in with the class checks D20–D22, the run-out check D26, D6 in the planner and the C3 bound, first-slice end-to-end rows, golden rows | end-to-end, the `δ = 1` row ending in an `I32` terminal; proof size equals the shape; one rejection per schedule-level check | E2, E3, E5, E8 |
 | E5 | `I16` cells (D-W): `WitnessCoeffs::I16`, the promoting writer, `I16` kernels (the direct first bind, `project_segments` and the square sums), `SuccessorEncoding::SignedI16`, `witness_coeff_abs()` for projected-L2 producers, the prover admission D6 with its declared capacity; lands in E4's train, because the first slice is its first producer | Storage tests; code-size numbers | M7, #551, E1 |
-| E6 | Planner search: radices, route choice, splitting; Euclidean B and D keys through the `L2Squared` arm of `rounded_up_collision_bound`, ring dimension 32 included, with the recorded table digest of P8; filtered draws at unpacked levels of ring dimension 256 and 512 (P5); the searched Rice width (D24) and the shifted envelopes in the search; tensor packing for `I16` cells (Fp64); new schedule artifacts (rule 6), outside `artifacts/schedules-dev/` (O-11) | artifact drift; audit; a level that is not projected-L2 keeps its challenge family and bytes | E4, E5, E7, E8, E9, M6, #552 |
+| E6 | Planner search: radices, route choice, splitting; Euclidean B and D keys through the `L2Squared` arm of `rounded_up_collision_bound`, ring dimension 32 included, with the recorded table digest of P8; filtered draws at unpacked levels of ring dimension 256 and 512 (P5); the searched Rice width (D24) and the shifted envelopes in the search; tensor packing for `I16` cells (Fp64); the projected-L2 schedule set and its drift job (Architecture: schedule artifacts) | artifact drift; audit; a level that is not projected-L2 keeps its challenge family and bytes | E4, E5, E7, E8, E9, M6, #552 |
 | E7 | Packing levels: `validate_level_opening_execution` accepts an L2 A route on projected-L2 levels only; packed A priced at the drawn family's `Γ` (P5); D19 and V6's multi-chunk check; the `I16` coefficient-packing path (`seam_packing_partials` through `CoeffSlab`), removed from D6's list; packed folds in the planner; optionally, per-level pools (O-14) | end-to-end at a packed fold 1 (one chunk), at a two-chunk packed fold and with a wide fold-0 witness; `I16` packing partials at the `i16` extremes; rejection of an L2 A route at a packing fold that is not projected-L2; `coefficient_packing` benchmark | E4, #548 |
 | E8 | Terminal encoding: `TerminalResponseShape` gains `coeff_width` and `X_term` (D23) and the searched Rice width (D24), appended and omitted when absent; width-generic decoder; exact `i32` terminal mat-vec; prover terminal acceptance at the scheduled width | Terminal encoding unit tests; existing terminal bytes identical | E1 |
 | E9 | Shifts and flip bits: the `ẑ` shift with its linear sums (V4, V5), F-A and F-B on `ê` and `t̂` at levels ≥ 1, the compression flip bit, `ω₀` with its components in `weights_at`, the shifted envelopes (C4), D25 | Shift tests | E4 |
@@ -1360,7 +1396,9 @@ slice the planner chooses routes (P4).
   terms).
 - **O-10** Closed: the limb-Gram route (c) is not used; a level bounds its
   response by route (a) or (b), fixed by `δ` (Alternatives Considered).
-- **O-11** Location and catalog of the projected-L2 schedule artifacts.
+- **O-11** Closed: a new set, `artifacts/schedules-projected-l2/`, with the
+  snapshot `artifacts/schedule-catalog-projected-l2.tsv` and its own drift job
+  (Architecture: schedule artifacts).
 - **O-12** Identifier reservation with `whiteout/e2e`, which uses site family
   14, `SumcheckProtocol` 6, site identifier 117 and discriminator 19.
 - **O-13** The rest of the Performance table: the A to `+3` rows recomputed
