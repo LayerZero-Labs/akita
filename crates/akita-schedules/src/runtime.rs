@@ -229,7 +229,7 @@ pub struct RingDimensionSchedule {
     pub num_search_levels: usize,
     /// Later folds choose a monotone sequence from this equal-role domain;
     /// B and D may instead keep a narrow dimension of their own domain
-    /// ([`Self::is_narrow_outer_opening`]).
+    /// ([`akita_params::sis::is_narrow_outer_opening_dimension`]).
     pub suffix_dimensions: &'static [usize],
     pub potential_a_dimensions: &'static [usize],
     pub potential_b_dimensions: &'static [usize],
@@ -237,14 +237,16 @@ pub struct RingDimensionSchedule {
 }
 
 impl RingDimensionSchedule {
-    /// Whether an outer or opening `dimension` lies below every A dimension.
-    ///
-    /// Such a dimension never joins the equal-role suffix domain: a suffix
-    /// level pairs its A dimension with it instead. Only the `projected-l2`
-    /// feature of `akita-params` admits one (ring dimension 32).
+    /// The SIS table that prices every key of a schedule over these domains.
+    /// A policy must carry it (`validate_policy`).
     #[must_use]
-    pub const fn is_narrow_outer_opening(dimension: usize) -> bool {
-        dimension < akita_params::MIN_A_ROLE_FOLD_CHALLENGE_RING_D
+    pub fn sis_table_digest(&self) -> akita_params::SisTableDigest {
+        akita_params::SisTableDigest::for_outer_opening_dimensions(
+            self.potential_b_dimensions
+                .iter()
+                .chain(self.potential_d_dimensions)
+                .copied(),
+        )
     }
 }
 
@@ -450,7 +452,8 @@ fn validate_ring_dimension_schedule(policy: &PlannerPolicy) -> Result<(), AkitaE
         let minimum_suffix_dimension = suffix_dimensions[0];
         if dimensions.iter().any(|&d| {
             d < minimum_suffix_dimension
-                && (role == RingRole::Inner || !RingDimensionSchedule::is_narrow_outer_opening(d))
+                && (role == RingRole::Inner
+                    || !akita_params::sis::is_narrow_outer_opening_dimension(d))
         }) {
             return Err(AkitaError::InvalidSetup(format!(
                 "adaptive {} dimensions must be at least minimum suffix D{minimum_suffix_dimension}",
@@ -458,13 +461,7 @@ fn validate_ring_dimension_schedule(policy: &PlannerPolicy) -> Result<(), AkitaE
             )));
         }
     }
-    let table_digest = akita_params::SisTableDigest::for_outer_opening_dimensions(
-        potential_b_dimensions
-            .iter()
-            .chain(potential_d_dimensions)
-            .copied(),
-    );
-    if policy.sis_table_digest != table_digest {
+    if policy.sis_table_digest != policy.ring_dimension_schedule.sis_table_digest() {
         return Err(AkitaError::InvalidSetup(
             "SIS table digest does not match the outer and opening ring dimension domains".into(),
         ));

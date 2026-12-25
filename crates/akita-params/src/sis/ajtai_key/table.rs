@@ -7,7 +7,7 @@ use super::super::generated_sis_table::{
 };
 #[cfg(feature = "projected-l2")]
 use super::super::{
-    coverage::RING32_OUTER_OPENING_DIMENSION,
+    coverage::is_narrow_outer_opening_dimension,
     generated_sis_table_ring32::{
         sis_max_widths as ring32_sis_max_widths, RING32_OUTER_OPENING_TABLE_DIGEST,
     },
@@ -41,13 +41,14 @@ impl SisTableDigest {
     pub const RING32_OUTER_OPENING: Self = Self(RING32_OUTER_OPENING_TABLE_DIGEST);
 
     /// Table that prices every key of a schedule whose outer and opening
-    /// matrices may use `dimensions`: the ring-32 table when one of them is 32.
+    /// matrices may use `dimensions`: the ring-32 table when one of them is
+    /// narrow ([`crate::sis::is_narrow_outer_opening_dimension`]).
     #[cfg(feature = "projected-l2")]
     #[must_use]
     pub fn for_outer_opening_dimensions(dimensions: impl IntoIterator<Item = usize>) -> Self {
         if dimensions
             .into_iter()
-            .any(|dimension| dimension == RING32_OUTER_OPENING_DIMENSION as usize)
+            .any(is_narrow_outer_opening_dimension)
         {
             Self::RING32_OUTER_OPENING
         } else {

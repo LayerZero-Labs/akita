@@ -46,7 +46,7 @@ use akita_params::{
 #[cfg(all(test, feature = "catalog-gen"))]
 use akita_params::{try_extension_opening_reduction_level_bytes, PlannedFoldSchedule};
 
-use crate::{InnerBasisSource, PlannerPolicy, RingDimensionSchedule};
+use crate::{InnerBasisSource, PlannerPolicy};
 
 mod candidate;
 mod objective;
@@ -117,7 +117,7 @@ pub(crate) fn dimension_candidates(
     ceiling: CommitmentRingDims,
 ) -> Result<Vec<CommitmentRingDims>, AkitaError> {
     ceiling.validate_role_projection()?;
-    let RingDimensionSchedule {
+    let crate::RingDimensionSchedule {
         num_search_levels,
         suffix_dimensions,
         potential_a_dimensions,
@@ -133,7 +133,7 @@ pub(crate) fn dimension_candidates(
                 .iter()
                 .copied()
                 .filter(move |&dimension| {
-                    RingDimensionSchedule::is_narrow_outer_opening(dimension)
+                    akita_params::sis::is_narrow_outer_opening_dimension(dimension)
                         && dimension <= role_ceiling
                 })
                 .chain((suffix <= role_ceiling).then_some(suffix))
@@ -184,7 +184,7 @@ pub(crate) fn dimension_candidates(
 pub(crate) fn initial_dimension_ceiling(
     policy: &PlannerPolicy,
 ) -> Result<CommitmentRingDims, AkitaError> {
-    let RingDimensionSchedule {
+    let crate::RingDimensionSchedule {
         potential_a_dimensions,
         potential_b_dimensions,
         potential_d_dimensions,
@@ -210,7 +210,7 @@ pub(crate) fn initial_dimension_ceiling(
 ///
 /// A suffix level pairs one suffix dimension for A with, for B and D each,
 /// the same dimension or a narrow one
-/// ([`RingDimensionSchedule::is_narrow_outer_opening`]). A narrow ceiling
+/// ([`akita_params::sis::is_narrow_outer_opening_dimension`]). A narrow ceiling
 /// therefore bounds only its own role and stays as it is; A and every other
 /// ceiling collapse to the largest suffix dimension all three admit, so two
 /// states with the same candidates share one memo entry. `None` when no
@@ -221,7 +221,7 @@ pub(crate) fn suffix_ceiling(
 ) -> Option<CommitmentRingDims> {
     let role_ceiling = [ceiling.d_b(), ceiling.d_d()]
         .into_iter()
-        .filter(|&dimension| !RingDimensionSchedule::is_narrow_outer_opening(dimension))
+        .filter(|&dimension| !akita_params::sis::is_narrow_outer_opening_dimension(dimension))
         .fold(ceiling.d_a(), usize::min);
     let suffix = suffix_dimensions
         .iter()
@@ -229,7 +229,7 @@ pub(crate) fn suffix_ceiling(
         .copied()
         .find(|&dimension| dimension <= role_ceiling)?;
     let role = |dimension: usize| {
-        if RingDimensionSchedule::is_narrow_outer_opening(dimension) {
+        if akita_params::sis::is_narrow_outer_opening_dimension(dimension) {
             dimension
         } else {
             suffix

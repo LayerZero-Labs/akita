@@ -282,15 +282,20 @@ pub fn sis_role_cell(
     })
 }
 
-/// Outer and opening ring dimension whose cells the `projected-l2` ring-32
-/// rows price instead of the production table.
+/// Whether an outer or opening ring `dimension` lies below every A dimension.
 ///
-/// Only that feature admits it on the outer and opening dispatch arms, so
-/// without it no cell of this dimension exists.
-pub(crate) const RING32_OUTER_OPENING_DIMENSION: u32 = 32;
+/// Only the `projected-l2` feature admits one: 32, on the Fp128 and Fp64
+/// outer and opening dispatch arms. A planner suffix level pairs it with its
+/// A dimension, and the ring-32 table (`SisTableDigest::RING32_OUTER_OPENING`)
+/// prices its cells.
+#[must_use]
+pub const fn is_narrow_outer_opening_dimension(dimension: usize) -> bool {
+    dimension < crate::MIN_A_ROLE_FOLD_CHALLENGE_RING_D
+}
 
 const fn is_ring32_outer_opening_cell(role: SisMatrixRole, ring_dimension: u32) -> bool {
-    !matches!(role, SisMatrixRole::Inner) && ring_dimension == RING32_OUTER_OPENING_DIMENSION
+    !matches!(role, SisMatrixRole::Inner)
+        && is_narrow_outer_opening_dimension(ring_dimension as usize)
 }
 
 /// Enumerate every exact production matrix-role coverage cell.
