@@ -127,8 +127,9 @@ schedule constants, and its levels may shift their digits.
       projected-L2 is still rejected.
 - [ ] The planner computes the schedule's honest-failure bound (C3) and it is
       at most 2^-128: proved terms for projected-L2 levels and their
-      schedule's terminal, the existing modelled terms for every other level,
-      reported as modelled.
+      schedule's terminal (conditional on O-5 where they draw filtered
+      families at 64 or 128, and reported so), the existing modelled terms
+      for every other level, reported as modelled.
 - [ ] A schedule with an `I32` terminal and the searched Rice width (E8), and
       one with shifts on `ẑ`, `ê` and `t̂` and a flip bit (E9), prove and
       verify.
@@ -496,7 +497,8 @@ the stored form and omitted when absent, so existing bytes do not change.
   decoder's conversion (`i16::try_from`, or `i32`) and the verifier's terminal
   mat-vec (`mat_vec_i16`, or an exact `i32` mat-vec) depend on the width. The
   prover's terminal acceptance admits a response that fits the scheduled
-  width. The study's terminal bounds at the full stack are about 2^18.
+  width. On the study's `+3` rows the terminal bound is 163,415 (128-bit
+  dense), 40,053 (one-hot) and 41,321 (64-bit dense); all need `I32`.
 - **Rice width.** For `n` coefficients with `‖z‖² ≤ cap_term`, Cauchy–Schwarz
   gives `Σ|z_i| ≤ ⌊√(n·cap_term)⌋`, so at Rice width `k` the payload is at most
   `P(k) := ⌈(n·(k + 1) + ⌊2·⌊√(n·cap_term)⌋ / 2^k⌋) / 8⌉` bytes
@@ -507,13 +509,14 @@ the stored form and omitted when absent, so existing bytes do not change.
 - **Cap.** `cap_term` is C2's `Z_acc` for the terminal fold, with `E_s` from
   the last fold's enforced caps (C4).
 
-Soundness is unchanged: the terminal is priced at `cap_term`, both constants
-are public and fix one canonical encoding per schedule, and the verifier
-evaluates the same relation on the same integers. Completeness: every accepted
-response has `|z_i| ≤ X_term` and, for every `k`, a payload within `P(k)`, so
-neither the width nor the byte budget is an event of its own. The terminal's
-acceptance is the single event `‖z‖² ≤ cap_term`, whose per-attempt rate C2
-bounds as on a projected-L2 level.
+Soundness is unchanged: the terminal's A route is L2 at `cap_term` (D23),
+both constants are public and fix one canonical encoding per schedule, and the
+verifier evaluates the same relation on the same integers. Completeness: every
+accepted response has `|z_i| ≤ X_term` and, for every `k`, a payload within
+`P(k)`, so neither the width nor the byte budget is an event of its own. The
+terminal's acceptance is one norm event, `‖z‖² ≤ cap_term` with C2's
+`(1 + β)` in `cap_term`, plus the run-out `δ_pool` of its draw (D26); C2
+bounds its per-attempt rate as on a projected-L2 level.
 
 ### Security
 
@@ -562,9 +565,11 @@ The congruences come from Stage 2 and, for `y_j`, from the `λ_j` term (error
   mismatches, so filtered families there hold it up to `1 + β`, with `β`
   bounded by no certificate (O-5). At a packing fold,
   `M_{ι(c)}ᵀM_{ι(c)} ≅ I_{d_A/s} ⊗ M_cᵀM_c` (S3), so the identity transfers
-  with the subring family's `κ₂²` and `β`: exact at `s ∈ {64, 256, 512}`, up
-  to `1 + β` at `s = 128`. Tensor packing of extension coordinates changes
-  only `E_s` (C4 counts those coordinates twice), not the challenge factor.
+  with the subring family's `κ₂²` and `β`: exact at `s = 256` and `512` and
+  for today's unfiltered (31, 10) family at `s = 64`; up to `1 + β` at
+  `s = 128`, and at `s = 64` after O-18. Tensor packing of extension
+  coordinates changes only `E_s` (C4 counts those coordinates twice), not the
+  challenge factor.
 - **C2 Fold attempt.** The honest prover accepts attempt `n` iff
   (i) `‖z‖² ≤ Z_acc := ⌈t·(1 + β)·κ₂²·E_s⌉` with Markov factor `t = 40/39`,
   (ii) every image passes V2, and (iii) the challenge sampler's pool is not
@@ -625,7 +630,11 @@ The congruences come from Stage 2 and, for `y_j`, from the `λ_j` term (error
   comparison, Markov alone gives `(39/40)^4096 = 2^-149.6` per level. Nonces
   cost no soundness bits. The per-attempt rate is proved on projected-L2
   levels and on the terminal of a schedule that has one (Protocol: terminal
-  response encoding). The other levels of a schedule contribute their
+  response encoding) for unfiltered and reflected-table families; for
+  filtered families at 64 and 128 it is proved given O-5's `β`. Every studied
+  schedule, the first slice included, draws such families, and the planner
+  reports those terms as conditional on O-5. The other levels of a schedule
+  contribute their
   existing modelled rates: digit-range L∞ levels the Gaussian slab model,
   selective-L2 levels Markov conditional on the 3% source envelope
   (`specs/selective-l2-fold-security-sizing.md`); so does the terminal of a
@@ -841,7 +850,9 @@ schedule (E4). The frozen-group checks in `GroupOpenPhaseParams::admit` stay
 unchanged, because D13 keeps those groups out of the mode.
 
 On a schedule with a projected-L2 level, `TerminalResponseShape::derive` and
-schedule validation reject a terminal unless D23 its `cap_term` is C2's
+schedule validation reject a terminal unless D23 its A route is
+`InnerCommitSecurityRoute::L2` with stored `response_l2_sq_cap = cap_term`
+and no `z_linf_cap` (as D14 for a nonterminal level), its `cap_term` is C2's
 `Z_acc` from the last fold's caps, `coeff_width` is `I16` exactly when
 `X_term ≤ 2^15 − 1`, and an `I32` shape carries `X_term ≤ 2^31 − 1`; and D24
 its `z_rice_low_bits` and `z_payload_bytes` are `k*` and `P(k*)`.
