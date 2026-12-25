@@ -250,7 +250,7 @@ impl SparseChallengeShell {
     /// Guaranteed `log2` size of the set each decoded challenge is uniform on:
     /// `K` for an unfiltered family, the certified exponent for an
     /// operator-norm one. It does not depend on the challenge count. A
-    /// symmetrized challenge is not uniform on a set, but no value has
+    /// symmetrized challenge need not be uniform on any set, but no value has
     /// probability above `2^-set_bits`.
     pub(crate) const fn set_bits(&self) -> u32 {
         self.set_bits
@@ -310,8 +310,8 @@ impl SparseChallengeStream {
 
     /// Guaranteed `log2` size of the set each decoded challenge is uniform on:
     /// `K` for an unfiltered family, the certified exponent for an
-    /// operator-norm one. A symmetrized challenge is not uniform on a set, but
-    /// no value has probability above `2^-set_bits`.
+    /// operator-norm one. A symmetrized challenge need not be uniform on any
+    /// set, but no value has probability above `2^-set_bits`.
     #[must_use]
     pub const fn set_bits(&self) -> u32 {
         self.shell.set_bits

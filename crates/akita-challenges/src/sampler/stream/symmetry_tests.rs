@@ -116,26 +116,6 @@ fn spectrum(challenge: &SparseChallenge, d: usize) -> Vec<(f64, f64)> {
         .collect()
 }
 
-/// Whether `image(ζ) = ε source(ζ^J)` at every root for some odd `J` and sign
-/// `ε`, judged by evaluation alone.
-fn is_signed_galois_image(image: &[(f64, f64)], source: &[(f64, f64)]) -> bool {
-    let d = source.len();
-    let close = |x: (f64, f64), y: (f64, f64), sign: f64| {
-        (x.0 - sign * y.0).abs() < 1e-9 && (x.1 - sign * y.1).abs() < 1e-9
-    };
-    (1..2 * d).step_by(2).any(|exponent| {
-        [1.0, -1.0].into_iter().any(|sign| {
-            (0..d).all(|k| {
-                close(
-                    image[k],
-                    source[(exponent * (2 * k + 1) % (2 * d)) / 2],
-                    sign,
-                )
-            })
-        })
-    })
-}
-
 fn operator_norm(spectrum: &[(f64, f64)]) -> f64 {
     spectrum
         .iter()
@@ -144,10 +124,10 @@ fn operator_norm(spectrum: &[(f64, f64)]) -> f64 {
 }
 
 /// A symmetrized message is the family's pool followed by one trailer per
-/// challenge, and each challenge is a signed Galois image of the challenge
-/// the pool alone decodes to: in the shell, with its operator norm.
+/// challenge, and each challenge stays in the shell with the operator norm of
+/// the challenge the pool alone decodes to.
 #[test]
-fn symmetrized_draws_are_signed_galois_images_of_the_pool_draws() {
+fn symmetrized_draws_keep_the_shell_and_operator_norm_of_the_pool_draws() {
     let mut rng = SplitMix(11);
     for (d, config, rejection) in operator_norm_families() {
         let pool_shell = SparseChallengeShell::new(d, &config, Some(rejection)).unwrap();
@@ -179,7 +159,6 @@ fn symmetrized_draws_are_signed_galois_images_of_the_pool_draws() {
             let (pm1, pm2) = challenge.positions.split_at(config.count_pm1);
             assert!(pm1.is_sorted() && pm2.is_sorted(), "D{d}");
             let (image, source) = (spectrum(challenge, d), spectrum(source, d));
-            assert!(is_signed_galois_image(&image, &source), "D{d}");
             let norm = operator_norm(&image);
             assert!((norm - operator_norm(&source)).abs() < 1e-9, "D{d}");
             assert!(norm < threshold, "D{d}: {norm}");

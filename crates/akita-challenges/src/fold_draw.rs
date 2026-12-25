@@ -162,8 +162,8 @@ impl FoldChallengeFamily {
     /// Guaranteed `log2` size of the set each challenge is uniform on, for
     /// any challenge count: `K` for an unfiltered family, the certified
     /// exponent for an operator-norm one, and the floor of the exact support
-    /// entropy for the binary root family. A symmetrized challenge is not
-    /// uniform on a set, but no value has probability above `2^-set_bits`.
+    /// entropy for the binary root family. A symmetrized challenge need not be
+    /// uniform on any set, but no value has probability above `2^-set_bits`.
     #[must_use]
     pub fn set_bits(&self) -> u32 {
         match self.shell {
