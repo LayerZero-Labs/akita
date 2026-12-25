@@ -221,9 +221,9 @@ Next-witness cells summed over levels (prover memory proxy):
   is about 0.97 per attempt; D26 rejects that level (O-14, O-18). The one-hot
   rows pass D26 (`2^-60.8` at their `s = 128` root); the `+6` row also draws
   the (31, 11) shell at a 52-block `s = 64` fold (`2^-40.1`), which needs
-  O-18. All are withdrawn and are being recomputed with D26 enforced. Measured at
-  those fixed schedules, the searched Rice width alone shortened the terminal
-  by 284–532 B; the re-planned `+7` rows are being computed.
+  O-18. All are withdrawn and are being recomputed with D26 enforced.
+  Measured at those fixed schedules, the searched Rice width alone shortened
+  the terminal by 284–532 B; the re-planned `+7` rows are being computed.
 - A finer search grid finds Row A at 74,719 B for one-hot, 20 B below the A
   column.
 
@@ -692,7 +692,8 @@ storage when the values fit and a wide path otherwise; both compute the same
 integers. Storage is invisible to the verifier, so soundness does not change.
 The wide path holds every value the deterministic bounds allow, so no
 completeness term comes from storage, and the planner never chooses planes,
-radices or block counts to fit a narrow width.
+radices or block counts to fit a narrow width; it only respects the widest
+store, through D6.
 
 - **Fold accumulators** (on `dev`: #546, #551). `FoldAccumulatorRanges::certify`
   evaluates `sis::fold_witness_beta_inf` per block range at the call's actual
@@ -772,7 +773,9 @@ cap) fit a narrower store; that is a cost term, never an admissibility check.
   the evaluation-trace branch of `fold_challenge_family` reads only the
   selective-L2 rows at 64 and 128; E6 makes that branch select the projected-L2
   certificate row on `NormCheck::ProjectedL2` levels, which changes those
-  levels' challenge family and bytes and puts them under D26.
+  levels' challenge family and bytes and puts them under D26. D26 also limits
+  every filtered draw at 64 to 130 challenges, so the certified (31, 11)
+  shell at `s = 64` serves only small packed folds until O-14 (O-18).
 - **P6 Constants.** `t`, `a_j` and `T_max` are shape constants; `t` and `a_j`
   are chosen against C3.
 - **P7 Grinding.** New sites use the grinding plan's loss-factor rules:
