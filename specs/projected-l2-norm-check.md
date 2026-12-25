@@ -643,7 +643,7 @@ The congruences come from Stage 2 and, for `y_j`, from the `λ_j` term (error
   `M_{ι(c)}ᵀM_{ι(c)} ≅ I_{d_A/s} ⊗ M_cᵀM_c` (S3), so the identity transfers
   with the subring family's `κ₂²` and `β`: exact at `s = 256` and `512` and
   for today's unfiltered (31, 10) family at `s = 64`; up to `1 + β` at
-  `s = 128`, and at `s = 64` after O-18. Tensor packing of extension
+  `s = 128`. Tensor packing of extension
   coordinates changes only `E_s` (C4 counts those coordinates twice), not the
   challenge factor.
 - **C2 Fold attempt.** The honest prover accepts attempt `n` iff
@@ -1169,7 +1169,13 @@ packed cases within ±2%.
   at `δ = 1` or route (b) at `δ ∈ {2, 4}`. The route would need the engine
   without its range leaf, off-diagonal intervals in Lemma L, a sumcheck before
   Stage 2, and all of `I_Z` in one part (D4). Row A's provisional figures
-  include those levels.
+  include those levels. Over all chunk planes (`(Cδ)(Cδ + 1)/2` integers per
+  block) the same route would enforce `‖z‖²` exactly on a multi-chunk fold
+  and remove V6's chunk factor, but its acceptance event would have to cover
+  `‖z‖²` and every chunk's plane caps, and one Markov event over their sum
+  doubles each cap. No studied schedule has a multi-chunk fold: the three
+  studied families fold one chunk at every level, in the catalog and in the
+  study, so V6's factor is 1 and the cross-chunk Gram would only add bytes.
 - **Projecting all of `W`.** Rejected: ring-switch quotient digits need no
   bound and would only consume lift budget.
 - **Compression predicate as an integer sum `Σ χ_C·w(w + 1) = 0`.** Rejected:
@@ -1486,16 +1492,18 @@ routes (P4).
   with deterministic cell bounds, the `+5` to `+7` rows and Recommended for
   all three configurations, with D26 enforced, and prove and verify times
   from E4 and E6.
-- **O-14** Run-out of large filtered draws: past 130 challenges at ring
-  dimension 64, and past about 200 there is no useful bound at all. Either
-  extend the rate certificate, or size pools per level. The study is measuring
-  the second option: the schedule selects, for each level, a pool length
-  computed from that level's draw count at the certified rate (an exact tail;
-  the sparse-challenge spec estimates 2 to 3.4 times the candidates), which
-  changes only those levels' challenge streams. If adopted, E7 owns it;
-  pending the study's numbers.
-- **O-15** Closed: the response's caps derive from one source, A's cap must
-  equal the `cap_Z2` derived from it under either route, and A's
+- **O-14** Run-out of large filtered draws. With packed draws at 64
+  unfiltered (O-18), a filtered draw at 64 is an evaluation-trace draw; the
+  studied ones have at most 32 challenges, far below D26's 130. The draw
+  nearest its limit is the one-hot root's 256 packed challenges, which at
+  `s = 256` is D26's limit for `n_L ≤ 13` (Performance). Per-level pools
+  would add margin there: the schedule selects, for each level, a pool length
+  computed from that level's draw count at the certified rate (an exact
+  tail; the sparse-challenge spec estimates 2 to 3.4 times the candidates),
+  which changes only those levels' challenge streams. The study's `s` rows
+  measure it; if adopted, E7 owns it.
+- **O-15** Closed: `cap_Z2` is derived from the square-set caps on `I_Z`,
+  A's stored cap must equal it under either route, and A's
   `norm_proof_shape` is pinned to its one `Direct` value (D14).
 - **O-16** Closed: D12 is permanent; no admitted small-modulus cell covers a
   projected-L2 collision, and the planner places such groups only at
@@ -1505,12 +1513,10 @@ routes (P4).
 - **O-18** Closed: packed draws at `s = 64` stay unfiltered; neither the
   (31, 11) shell nor a (31, 10) certificate is worth its cost (Alternatives
   Considered).
-- **O-19** Exact multi-chunk response norm. Route (c) could take the Gram over
-  all chunk planes (`(Cδ)(Cδ + 1)/2` integers per block) and enforce `‖z‖²`
-  exactly, removing V6's chunk factor. Its acceptance event must cover both
-  `‖z‖²` and every chunk's plane caps (the lift budget), and one Markov event
-  over their sum doubles each cap; whether that beats the factor `C` is a
-  parameter-study question.
+- **O-19** Closed: no exact multi-chunk response norm. The studied families
+  fold one chunk at every level, so V6's factor is 1, and a cross-chunk Gram
+  would only add bytes (Alternatives Considered: a limb-Gram response
+  route).
 - **O-20** A shift of level 0's `ê`. It lives in the proof, not the root
   commitment, so it changes no commitment format; it is not adopted until a
   study row prices it.
