@@ -327,11 +327,11 @@ transpose evaluation (measured 0.26–0.87 ms per evaluation for domains
 2^12–2^22 on a 4-core x86 machine at the 128-bit field) and the proof one
 packed image (403–909 bytes over the same domains). A symmetrized draw of `W`
 challenges squeezes `W·(log₂ d + 1)` more bits before the message is rounded
-up to 64-bit words (`specs/sparse-challenge-stream.md`): 7 to 80 bytes for 8
-to 64 challenges at ring dimensions 64 to 512, under 0.9% of the message at 64
-challenges (9,048 to 9,128 bytes at 512). The map is one pass over each
-challenge's support, about 0.15–0.3 µs per challenge on the same machine
-(release build, rows D64 to D512), and runs after the pool decode.
+up to 64-bit words (`specs/sparse-challenge-stream.md`): 7 to 80 bytes of
+trailer, 8 to 80 more squeezed bytes after rounding, for 8 to 64 challenges at
+ring dimensions 64 to 512, under 0.9% of the message at 64 challenges (9,048 to
+9,128 bytes at 512). The map is one pass over each challenge's support and runs
+after the pool decode.
 
 ## Design
 
@@ -984,7 +984,7 @@ prover admission.
   store and feeds `seam_packing_partials`, which is generic over
   `RingValueSource`, from `CoeffSlab::rings`, so an `I16` slab adds its own
   `rings`. Ring geometry comes from `RecursiveWitnessFlat::ring_geometry`,
-  which does not read the store.
+  which reads only the store's length, with no dispatch over its cells.
   Wide values miss the `i8_coeffs()` fast path and convert per coefficient,
   which the `coefficient_packing` benchmark measures. Schedules whose packing
   fold reads a projected-L2 producer's witness need it (fold 1 after a
@@ -1149,7 +1149,7 @@ cap) fit a narrower store; that is a cost term, never an admissibility check.
 | `CommittedGroupParams::witness_coeff_abs`, the deterministic-bound function, the prover-admission comparison, `validate_fold_response_capacity` | `akita-params` | the deterministic coefficient bound of a producer's witness (sizes the import check), every deterministic cell and response bound of a level, and the prover admission against a declared capacity; no storage-width decision (Prover storage) |
 | `SisKey::{Linf, L2(SisL2TableKey)}`, `CommitMatrix<R: MatrixRole>`, `collision_bound` | `akita-params` | one bound-to-price map over a comparison class, used by planner, estimator, audit and the SIS occurrence inventory (`schedule/sis_occurrences.rs`) |
 | `OperatorNormCertificate`, `collision_operator_bound` | `akita-challenges` | certificate table |
-| `FoldChallengeSymmetry::{Identity, SignedAutomorphism}`, `FoldChallengeFamily::with_symmetry`, `SparseChallenge::signed_automorphism` | `akita-challenges` (`sampler/stream/symmetry.rs`) | the map from each decoded challenge to the one a fold uses: the trailer read after the pool and the signed Galois image (Completeness: mean identity); only an operator-norm family with a power-of-two ring dimension takes `SignedAutomorphism`, every other family `Identity`, which reads no trailer |
+| `FoldChallengeSymmetry::{Identity, SignedAutomorphism}`, `FoldChallengeFamily::with_symmetry`, `SparseChallenge::signed_automorphism` | `akita-challenges` (`fold_draw.rs`; trailer read and map in `sampler/stream/symmetry.rs`) | the map from each decoded challenge to the one a fold uses: the trailer read after the pool and the signed Galois image (Completeness: mean identity); only an operator-norm family with a power-of-two ring dimension takes `SignedAutomorphism`, every other family `Identity`, which reads no trailer |
 | `TerminalCoeffWidth::{I16, I32 { x_term }}` on `TailSegmentGroupLayout`, `TerminalResponsePolicyId::{l2_route_rice_encoding, l2_route_coeff_width}`, `TerminalRiceEncoding`, `FoldSchedule::{terminal_response_beta_inf, terminal_coeff_width, fix_terminal_coeff_width}` | `akita-params` | terminal encoding constants, one owner each under `I32CellsSearchedRiceV1`: the searched Rice width with its budget, which `TerminalResponseShape::derive` stores, and the cell width with `X_term = min(⌊√cap_term⌋, β_∞)`, which `fix_terminal_coeff_width` stores in the assembled schedule; the terminal route-and-width and Rice-width checks |
 | `NormCheckTerms::{RangeImage, ProjectedL2 { squares, projection }}` with its `weights_at`, `ResponseNormTerm`, `RelationSumcheckWeights { public, linear, quadratic }` | `akita-types` | the Stage 2 terms both sides share and the accumulator form, with the public accumulator `ω₀`; `NormCheckTerms::weights_at` is the verifier's evaluator of the norm-check terms |
 | `RelationSumcheckTerms` | `akita-prover` (`backend/plans/relation.rs`), `akita-verifier` (`stages/stage2.rs`) | the closed Stage 2 term set, one per side because the weight sources differ; the verifier's `weights_at` returns each term's weights apart, the compression weights as `CompressionWeights { relation, binary }`, and `ω_g^{rec}(r)` and `ω_C(r)` as components |
@@ -1279,9 +1279,11 @@ schedule validation reject a terminal unless:
   `TerminalFoldParams::validate_terminal_coeff_width`, sees the terminal alone:
   `I32` cells need the `projected-l2` feature, an L2 route with no
   `z_linf_cap`, and `2^15 − 1 < x_term ≤ min(⌊√cap_term⌋, 2^31 − 2^15 − 1)`,
-  so decoding at `x_term` refuses no response the L2 check admits; equality
-  with the policy's width, which reads the fold before the terminal, stays with
-  the audit;
+  so an `I32` width is never wider than the coefficient bound the L2 cap
+  implies. The decoder still refuses any coefficient above `x_term`, and an
+  honest response within the cap has none once the audit fixes
+  `x_term = X_term` (Coefficient width); equality with the policy's width,
+  which reads the fold before the terminal, stays with the audit;
 - **Terminal Rice width:** its `z_rice_low_bits` and `z_payload_bytes` are `k*`
   and `P(k*)`; `audit_terminal` compares them with the encoding
   `l2_route_rice_encoding` fixes;
@@ -1833,7 +1835,7 @@ prepare. They stay on `dev` and are not proposed to `main`, an exception to
 | Term list | Stage 2 as one typed term set per side, `RelationSumcheckTerms` in `akita-prover` (`backend/plans/relation.rs`) and in `akita-verifier` (`stages/stage2.rs`), over the terms both share in `akita-types`: `NormCheckTerms` with its `weights_at` (one variant, `RangeImage`, at Stage 1's final point), `ResponseNormTerm`, and `RelationSumcheckWeights` with the public accumulator `ω₀`. The compression binary term takes its equality point as data, Stage 1's final point on a digit-range level, so a projected-L2 level, which has no Stage 1, passes `τ_C` | merged |
 | Bound-to-price map | `SisKey`, `CommitMatrix<R>`, `collision_bound`, `SegmentBound`; `z_linf_cap` becomes a bound | merged; shape and wire adds its L2 arms: `SisKey::L2` and the `L2Squared` arm of `rounded_up_collision_bound` |
 | Certificate table | Operator-norm certificate table, `collision_operator_bound` | merged |
-| Coefficient store | `WitnessCoeffs` with its one `Packed` variant, returned by `RecursiveWitnessFlat::coeffs()`; `CoeffSlab`, read access to one store's coefficients, and `CoeffKernel`, a computation with a path for every store, which `WitnessCoeffs::dispatch` runs with one match per call; the Stage-2 round-0 kernels and both first binds generic over `CoeffSlab`; coefficient packing fed from `CoeffSlab::rings`; engines with only a packed path read `WitnessCoeffs::packed()` | Merged (on `dev`) |
+| Coefficient store | `WitnessCoeffs` with its one `Packed` variant, returned by `RecursiveWitnessFlat::coeffs()`; `CoeffSlab`, read access to one store's coefficients, and `CoeffKernel`, a computation with a path for every store, which `WitnessCoeffs::dispatch` runs with one match per call; the Stage-2 round-0 kernels and both first binds generic over `CoeffSlab`; coefficient packing fed from `CoeffSlab::rings`; engines with only a packed path read `WitnessCoeffs::packed()` | merged |
 
 Extension code on `dev`, behind `projected-l2` where it changes behaviour:
 certificates at 256 and 512; exact accumulation of fold responses past `i32`;
