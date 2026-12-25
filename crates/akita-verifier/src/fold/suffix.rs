@@ -1,7 +1,7 @@
 use super::terminal::verify_terminal_suffix;
 use super::{
-    receive_opening_payload, verify_fold, NextWitness, NextWitnessPlan, PreparedFoldReplay,
-    SetupPrefixOpening,
+    check_norm_check_support, receive_opening_payload, verify_fold, NextWitness, NextWitnessPlan,
+    PreparedFoldReplay, SetupPrefixOpening,
 };
 use crate::claims::ClaimReplay;
 use crate::prepared_cache::TerminalNttCache;
@@ -274,11 +274,7 @@ where
         predecessor,
         next_params.map(|next| &next.params),
     )?;
-    // Extension seam: projected L2 norm check (#538). Refuses a projected-L2
-    // level once its opening claims are bound and reduced, before its
-    // opening payload and norm-check messages; the norm-check engines take
-    // its place here.
-    fold_shape.digit_range_plan()?;
+    check_norm_check_support(&fold_shape)?;
     fold_shape.validate_base_field_bits(F::MODULUS_BITS)?;
     let opening_payload = receive_opening_payload::<F, E, _>(
         grinding,
