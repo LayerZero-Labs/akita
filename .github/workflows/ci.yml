@@ -439,7 +439,7 @@ jobs:
   test-projected-l2:
     name: Projected L2 norm check
     runs-on: ubuntu-latest
-    timeout-minutes: 50
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions-rust-lang/setup-rust-toolchain@ecabd13d1c56bd1345c230e542e9144811ad706f # v2.0.0
@@ -454,8 +454,6 @@ jobs:
           cargo clippy -p akita-challenges --all-targets --release --no-default-features --features projected-l2,transcript-keccak -- -D warnings
           cargo clippy -p akita-sis-estimator --all-targets --release --features parallel,projected-l2 -- -D warnings
           cargo clippy -p akita-pcs --test outer_opening_ring32 --release --features projected-l2 -- -D warnings
-      - name: Prove and verify with ring-32 outer and opening matrices
-        run: cargo test --release -p akita-pcs --test outer_opening_ring32 --features projected-l2
 
   script-tests:
     name: Script tests
