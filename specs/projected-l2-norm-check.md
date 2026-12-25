@@ -136,9 +136,10 @@ schedule constants, and its levels may shift their digits.
       schedule's terminal (conditional on O-5 where they draw filtered
       families at 64 or 128, and reported so), the existing modelled terms
       for every other level, reported as modelled.
-- [ ] The first-slice rows end in an `I32` terminal with the searched Rice
-      width (E4, on E8's encoding), and a schedule with shifts on `ẑ`, `ê`
-      and `t̂` and a flip bit (E9) proves and verifies.
+- [ ] The `δ = 1` first-slice row ends in an `I32` terminal with the
+      searched Rice width (E4, on E8's encoding), each row's terminal width
+      being the one D23 derives, and a schedule with shifts on `ẑ`, `ê` and
+      `t̂` and a flip bit (E9) proves and verifies.
 - [ ] Guardrails hold for existing configurations (Architecture).
 - [ ] The Performance table is filled from the rebuilt study and measured runs.
 
@@ -183,8 +184,8 @@ schedule constants, and its levels may shift their digits.
 - **End to end (E4):** built from the structure of
   `crates/akita-pcs/tests/q128_offset275_e2e.rs` but over `fp128::Field`
   (`Prime128Offset275` cannot use the projection), with a planned schedule
-  whose target level is switched to projected L2; the first-slice rows end in
-  an `I32` terminal.
+  whose target level is switched to projected L2; the `δ = 1` row ends in an
+  `I32` terminal, and each row's terminal width is the one D23 derives.
 - **Packing (E7):** end to end at a packed fold 1 with one chunk and at a
   two-chunk packed fold; A's price at both equals `collision_bound` with the
   drawn subring family's `Γ` (`κ₁` at `s = 64`). `I16` coefficient-packing
@@ -217,10 +218,12 @@ one before. Every row uses `β = 0` (P6).
 
 The A to `+3` values below are provisional. The study computed them with a
 cell bound that is a tail over the challenge signs (`coef=tail` in the rows),
-which this spec does not admit (`X_j` is deterministic, D-W), and their
-packing folds read witnesses outside the packed range, which needs E7's
-`I16` coefficient-packing path. They are being recomputed with deterministic
-cell bounds, and the headline below is provisional until they land.
+which this spec does not admit (`X_j` is deterministic, D-W), and the `+1`
+to `+3` rows' packing folds read witnesses outside the packed range, which
+needs E7's `I16` coefficient-packing path. They are being recomputed with
+deterministic cell bounds, and the headline below is provisional until they
+land. Figures quoted from these rows elsewhere in this spec are provisional
+too.
 
 | Configuration | catalog | A | +1 | +2 | +3 | through +6 | Recommended |
 |---|---|---|---|---|---|---|---|
@@ -244,14 +247,9 @@ Next-witness cells summed over levels (prover memory proxy):
   code filters packed draws at 128 and 256. The tightest draw is the one-hot
   root's 256 D256 challenges, with run-out `2^-8.41`, inside the margin by
   0.01 to 0.08 bits (`2^-8.33` at `n_L = 7` to `2^-8.40` at 13).
-- The study's first 128-bit dense and 64-bit dense `+5` and `+6` rows drew
-  256 filtered D64 challenges at a packed root fold, whose run-out probability
-  is about 0.97 per attempt; D26 rejects that level (O-14, O-18). The one-hot
-  rows pass D26 (`2^-60.8` at their `s = 128` root); the `+6` row also draws
-  the (31, 11) shell at a 52-block `s = 64` fold (`2^-40.1`), which needs
-  O-18. All are withdrawn and are being recomputed with D26 enforced.
-  Measured at those fixed schedules, the searched Rice width alone shortened
-  the terminal by 284–532 B; the re-planned `+7` rows are being computed.
+- `+5` to `+7` and Recommended are being recomputed with D26 enforced
+  (O-13). On fixed `+5` and `+6` schedules, the searched Rice width alone
+  shortens the terminal by 284–532 B.
 - A finer search grid finds Row A at 74,719 B for one-hot, 20 B below the A
   column.
 
@@ -533,8 +531,9 @@ the stored form and omitted when absent, so existing bytes do not change.
   decoder's conversion (`i16::try_from`, or `i32`) and the verifier's terminal
   mat-vec (`mat_vec_i16`, or an exact `i32` mat-vec) depend on the width. The
   prover's terminal acceptance admits a response that fits the scheduled
-  width. On the study's `+3` rows the terminal bound is 163,415 (128-bit
-  dense), 40,053 (one-hot) and 41,321 (64-bit dense); all need `I32`.
+  width. On the provisional study `+3` rows the terminal bound is 163,415
+  (128-bit dense), 40,053 (one-hot) and 41,321 (64-bit dense); all need
+  `I32`.
 - **Rice width.** For `n` coefficients with `‖z‖² ≤ cap_term`, Cauchy–Schwarz
   gives `Σ|z_i| ≤ ⌊√(n·cap_term)⌋`, so at Rice width `k` the payload is at most
   `P(k) := ⌈(n·(k + 1) + ⌊2·⌊√(n·cap_term)⌋ / 2^k⌋) / 8⌉` bytes
@@ -792,8 +791,8 @@ store, through D6.
   decoder and the import of either store alike, is closed, `|c| ≤ X`.
 - **Wider cells** (E10). An `I32` store with `i64` fold accumulators admits
   deterministic cell bounds up to `2^31 − 1`. No studied schedule needs it: the
-  largest deterministic response-cell bound in the current study rows that
-  are not withdrawn is 29,366 (64-bit dense `+2`). It lands with the first
+  largest deterministic response-cell bound in the provisional study rows is
+  29,366 (64-bit dense `+2`). It lands with the first
   planned schedule above `2^15 − 1`.
 - **Prover admission** (D6) holds the only width rules left, and the verifier
   never checks them. D6 is one comparison function in `akita-params` (E5)
@@ -1055,7 +1054,8 @@ packed cases within ±2%.
   struct of shapes and a closed term list suffice.
 - **General radices.** Deferred until a planner run shows a saving.
 - **A root `t̂` shift.** Rejected. It saves 18 B on fp128 dense, 2 B on fp128
-  one-hot and 2 B on fp64 dense (study rows `+3` → `+4`), and costs:
+  one-hot and 2 B on fp64 dense (provisional study rows `+3` → `+4`), and
+  costs:
   - the commitment format: the root commitment would carry data-dependent
     shifts of the source digits and of `t̂`, chosen by the prover from residue
     histograms;
@@ -1068,13 +1068,14 @@ packed cases within ±2%.
   data-dependent and adds a second canonical form, while the schedule already
   knows the proved bound `X_term`.
 - **An `i16` terminal forced by the planner.** Rejected: it costs extra folds
-  or a wider terminal ring (study rows `+1` → `+2`: 3.0–5.0 kB).
+  or a wider terminal ring (provisional study rows `+1` → `+2`: 3.0–5.0 kB).
 - **Proving that every cell and accumulator fits a storage width.** Rejected
   (D-W): storage is invisible to the verifier, and a proved fit at today's
-  widths forces extra planes and folds (study rows A → `+1`: 5.6–7.6 kB).
-- **A run-time cell event.** Bounding cells by a tail over the challenge signs,
-  as the study's first rows did, and adding a per-attempt event "every cell
-  within its scheduled `X_j`" to C2, charged to `δ_other`. Rejected: it brings
+  widths forces extra planes and folds (provisional study rows A → `+1`:
+  5.6–7.6 kB).
+- **A run-time cell event.** Bounding cells by a tail over the challenge signs
+  and adding a per-attempt event "every cell within its scheduled `X_j`" to
+  C2, charged to `δ_other`. Rejected: it brings
   back a completeness term that depends on storage (Invariant 9), and
   `ProjectionForward` rejects a cell above `plan.z_abs_cap()` with
   `InvalidInput` (`akita-projection/src/forward.rs`), which ends the proof
@@ -1164,7 +1165,7 @@ Extension pull requests, base `dev`, feature `projected-l2`:
 | E1 | Shape and wire: `NormCheck::ProjectedL2`, appended stored forms (omitted when absent), appended site and protocol identifiers, proof fields, image-only codec, the deterministic-bound function (`X_j`, segment and response bounds), checks D1–D5 and D7–D18; engines return a typed unsupported error | round trip; existing artifacts and digests identical with the feature on; one rejection per check | M3, M5 |
 | E2 | Verifier: V1–V7, term evaluators, L2 collision for B and D | rejection tests | E1, M4 |
 | E3 | CPU kernels on `Packed` stores: `project_segments`, square sums, interval weights, streamed `Πᵀλ` | tables against verifier evaluators; new criterion group | E1, M4 |
-| E4 | Prover orchestration (fold attempts with image acceptance, C2), planner opt-in with the class checks D20–D22, the run-out check D26, D6 in the planner and the C3 bound, first-slice end-to-end rows, golden rows | end-to-end, the first-slice rows ending in an `I32` terminal; proof size equals the shape; one rejection per schedule-level check | E2, E3, E5, E8 |
+| E4 | Prover orchestration (fold attempts with image acceptance, C2), planner opt-in with the class checks D20–D22, the run-out check D26, D6 in the planner and the C3 bound, first-slice end-to-end rows, golden rows | end-to-end, the `δ = 1` row ending in an `I32` terminal; proof size equals the shape; one rejection per schedule-level check | E2, E3, E5, E8 |
 | E5 | `I16` cells (D-W): `WitnessCoeffs::I16`, the promoting writer, `I16` kernels (the direct first bind, `project_segments` and the square sums), `SuccessorEncoding::SignedI16`, `witness_coeff_abs()` for projected-L2 producers, the prover admission D6 with its declared capacity; lands in E4's train, because the first slice is its first producer | Storage tests; code-size numbers | M7, #551, E1 |
 | E6 | Planner search: radices, route choice, splitting; Euclidean B and D keys through the `L2Squared` arm of `rounded_up_collision_bound`, ring dimension 32 included, with the recorded table digest of P8; filtered draws at unpacked levels of ring dimension 256 and 512 (P5); the searched Rice width (D24) and the shifted envelopes in the search; tensor packing for `I16` cells (Fp64); new schedule artifacts (rule 6), outside `artifacts/schedules-dev/` (O-11) | artifact drift; audit; a level that is not projected-L2 keeps its challenge family and bytes | E4, E5, E7, E8, E9, M6, #552 |
 | E7 | Packing levels: `validate_level_opening_execution` accepts an L2 A route on projected-L2 levels only; packed A priced at the drawn family's `Γ` (P5); D19 and V6's multi-chunk check; the `I16` coefficient-packing path (`seam_packing_partials` through `CoeffSlab`), removed from D6's list; packed folds in the planner; optionally, per-level pools (O-14) | end-to-end at a packed fold 1 (one chunk), at a two-chunk packed fold and with a wide fold-0 witness; `I16` packing partials at the `i16` extremes; rejection of an L2 A route at a packing fold that is not projected-L2; `coefficient_packing` benchmark | E4, #548 |
@@ -1195,13 +1196,14 @@ another projected-L2 level, never by a Stage-1 digit-range prover (D6). The
 study's planner makes the same
 choice on this profile: every fp128 row with lever 1 folds its first
 raw-payload level (ring dimension 64 or 128) at `δ = 1`, with deterministic
-cell bounds from 12,567 to 23,400 on the current `+1` to `+3` rows, and nearly
-every compressed level at `δ ≥ 2` (route (b)). The schedule ends in a D23/D24
-terminal whose bound `X_term` is far above `i16` after a `δ = 1` level
-(269,427 and 274,001 on the dense and one-hot `+2` rows, whose last level is
-a 128-bit raw-payload `δ = 1` level at ring dimension 64), so the first slice
-needs E8's `I32` terminal. E4's second end-to-end row runs route (b) at
-`δ = 2` on the same level, with `Packed` cells. A keeps
+cell bounds from 12,567 to 23,400 on the provisional `+1` to `+3` rows, and
+nearly every compressed level at `δ ≥ 2` (route (b)). The schedule ends in a
+D23/D24 terminal whose bound `X_term` is far above `i16` after a `δ = 1`
+level (269,427 and 274,001 on the provisional dense and one-hot `+2` rows,
+whose last level is a 128-bit raw-payload `δ = 1` level at ring dimension
+64), so the `δ = 1` row needs E8's `I32` terminal. E4's second end-to-end row
+runs route (b) at `δ = 2` on the same level, with `Packed` cells; its
+terminal width is the one D23 derives. A keeps
 `InnerCommitSecurityRoute::L2` and its challenge family. Beyond the first
 slice the planner chooses routes (P4).
 
