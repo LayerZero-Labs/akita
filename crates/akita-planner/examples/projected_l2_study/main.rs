@@ -414,7 +414,6 @@ fn waterfall() -> Vec<(&'static str, Axes)> {
     ]
 }
 
-/// Standing of a row's levers: the JSON `status` field.
 /// How a waterfall row is built from the others, where that is not "the previous row plus
 /// one lever".
 fn definition(group: &str) -> Option<&'static str> {
@@ -432,6 +431,7 @@ fn definition(group: &str) -> Option<&'static str> {
     }
 }
 
+/// Standing of a row's levers: the JSON `status` field.
 fn status(group: &str) -> &'static str {
     match group {
         "A" | "A-i16" | "A-grid2" | "A-untied" | "A-packed-kept" => "spec",
