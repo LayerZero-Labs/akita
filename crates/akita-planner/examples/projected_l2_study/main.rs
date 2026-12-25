@@ -1,8 +1,10 @@
-//! Offline parameter study for the projected L2 norm check.
+//! Offline parameter study for the projected L2 norm check
+//! (`specs/projected-l2-norm-check.md`): proof bytes, next-witness cells, projections and
+//! sumchecks of fold schedules searched under that mode, beside the catalog schedules.
 //!
 //! ```text
 //! cargo run --release -p akita-planner --features catalog-security \
-//!     --example projected_l2_study -- [baseline|tables|calibrate|study] [case label]
+//!     --example projected_l2_study -- [baseline|tables|calibrate|study|gap|probe] [case label]
 //! ```
 
 mod baseline;
@@ -12,12 +14,14 @@ mod proj;
 mod report;
 mod search;
 mod sis;
+mod tail;
 
 use std::error::Error;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::time::Instant;
 
+use akita_params::FOLD_RESPONSE_ATTEMPTS;
 use akita_projection::{Q128_MODULUS, Q64_MODULUS};
 use akita_sis_estimator::akita::AkitaModulusProfileId;
 
@@ -26,7 +30,9 @@ use model::{
     Axes, Caps, CellCap, FrozenRoot, Geometry, Model, OpNorm, RootPin, Witness, ZRoute,
     SHIPPED_MARKOV,
 };
+use proj::ProjectionCache;
 use search::{root_log_bases, Grid, Objective, Plan, Search};
+use tail::CoefficientBound;
 
 type StudyError = Box<dyn Error>;
 
@@ -177,6 +183,7 @@ fn reference(cells: CellCap) -> Axes {
         root: RootPin::InnerBasis,
         cells,
         bucketed: false,
+        coefficients: CoefficientBound::Deterministic,
     }
 }
 
@@ -271,7 +278,154 @@ fn study_runs(case: usize) -> Vec<Run> {
             push("objective-verifier", Axes { caps, ..base }, objective);
         }
     }
+    runs.extend(gap_runs(case));
     runs
+}
+
+/// Honest-prover failure per proof that the rigorous coefficient tail is built for.
+const PROOF_FAILURE_BITS: f64 = 136.0;
+
+/// Provable+shift with the response coefficient bounded by its tail rather than the worst
+/// case: at today's widths for the per-proof target and, as sensitivity rows, for today's
+/// per-level `(39/40)^4096` and with the filter handled by symmetry; and at the wider cell
+/// caps for the per-proof target.
+fn gap_runs(case: usize) -> Vec<Run> {
+    let per_proof = CoefficientBound::per_proof(PROOF_FAILURE_BITS);
+    let today = CoefficientBound::Tail {
+        level_failure_log2: f64::from(FOLD_RESPONSE_ATTEMPTS) * (1.0 / SHIPPED_MARKOV).log2(),
+        filter_by_symmetry: false,
+    };
+    let CoefficientBound::Tail {
+        level_failure_log2, ..
+    } = per_proof
+    else {
+        return Vec::new();
+    };
+    let by_symmetry = CoefficientBound::Tail {
+        level_failure_log2,
+        filter_by_symmetry: true,
+    };
+    [
+        (CellCap::TODAY, per_proof),
+        (CellCap::TODAY, today),
+        (CellCap::TODAY, by_symmetry),
+        (CellCap::I16, per_proof),
+        (CellCap::I32, per_proof),
+    ]
+    .into_iter()
+    .map(|(cells, coefficients)| Run {
+        case,
+        axes: Axes {
+            caps: Caps::Shifted {
+                markov: coefficients.markov(),
+            },
+            coefficients,
+            ..reference(cells)
+        },
+        objective: Objective::BYTES,
+        grid: Grid::DEFAULT,
+        group: "gap",
+    })
+    .collect()
+}
+
+/// Per level of the cheapest tail-bounded run: the enforced `|z|^2` cap of the rigorous
+/// chain beside the expected `|z|^2` of the honest witness on the same schedule (replayed
+/// on the typical axis), and the coefficient bound the tail gives against the worst case.
+fn print_slack(baseline: &Baseline, runs: &[Run], outcomes: &[Outcome]) -> Result<(), StudyError> {
+    let Some((run, plan)) = runs
+        .iter()
+        .zip(outcomes)
+        .filter(|(run, _)| run.group == "gap")
+        .filter_map(|(run, outcome)| Some((run, outcome.plan.as_ref()?)))
+        .min_by_key(|(_, plan)| plan.bytes())
+    else {
+        return Ok(());
+    };
+    let rigorous = build_model(baseline, run.axes)?;
+    let typical = build_model(
+        baseline,
+        Axes {
+            caps: Caps::Typical,
+            coefficients: CoefficientBound::Deterministic,
+            ..run.axes
+        },
+    )?;
+    let (Some(root), Some(typical_root)) = (
+        root_sources(baseline, &run.axes).first().copied(),
+        root_sources(baseline, &typical.axes).first().copied(),
+    ) else {
+        return Ok(());
+    };
+    let mut cache = ProjectionCache::new(rigorous.field.modulus);
+    let sources = rigorous.replay(&mut cache, &root, &plan.levels);
+    let expected = typical.replay(&mut cache, &typical_root, &plan.levels);
+    let (Some(sources), Some(expected)) = (sources, expected) else {
+        println!(
+            "## slack {}: the schedule does not replay",
+            baseline.case.label
+        );
+        return Ok(());
+    };
+    let CoefficientBound::Tail {
+        level_failure_log2, ..
+    } = run.axes.coefficients
+    else {
+        return Ok(());
+    };
+    println!(
+        "## slack {} | {} | {} B | per-attempt success required {:.5}, Markov leaves {:.5}",
+        baseline.case.label,
+        run.axes.label(),
+        plan.bytes(),
+        CoefficientBound::required_success(level_failure_log2),
+        1.0 - 1.0 / run.axes.caps.response_margin(),
+    );
+    println!(
+        "lvl | log2 enforced |z|^2 cap | log2 typical E|z|^2 | slack bits | log2 |s|inf | log2 worst coef | log2 tail coef | tau/sqrt(V) | tail share"
+    );
+    let terminal = &plan.terminal;
+    let rows = plan
+        .levels
+        .iter()
+        .map(|level| {
+            (
+                level.family,
+                level.blocks,
+                level.geometry.positions * level.geometry.d_a,
+                level.response.response_cap.log2(),
+            )
+        })
+        .chain(std::iter::once((
+            terminal.family,
+            terminal.blocks,
+            terminal.positions * terminal.d_a,
+            terminal.log2_response_cap,
+        )));
+    for (index, ((family, blocks, ring_cells, log2_cap), (source, typical_source))) in
+        rows.zip(sources.iter().zip(&expected)).enumerate()
+    {
+        let coefficients = ring_cells * source.commit_digits;
+        let tail = rigorous.coefficient_tail(&family, blocks, source.cell_bound, coefficients);
+        let log2_expected = (family.kappa2_sq * typical_source.energy).log2();
+        println!(
+            "{} | {log2_cap:.2} | {log2_expected:.2} | {:.2} | {:.2} | {:.2} | {} | {} | {}",
+            if index == plan.levels.len() {
+                "T".to_string()
+            } else {
+                format!("L{index}")
+            },
+            log2_cap - log2_expected,
+            source.cell_bound.log2(),
+            tail.worst.log2(),
+            tail.tail
+                .map_or("-".into(), |tau| format!("{:.2}", tau.log2())),
+            tail.multiplier
+                .map_or("-".into(), |multiplier| format!("{multiplier:.2}")),
+            tail.share.map_or("-".into(), |share| format!("{share:.5}")),
+        );
+    }
+    Ok(())
 }
 
 /// Two-dimensional Pareto fronts, bytes against next-witness cells and bytes against the
@@ -286,6 +440,7 @@ fn print_pareto(baseline: &Baseline, runs: &[Run], outcomes: &[Outcome]) {
                 (run.axes.caps == caps
                     && run.axes.opnorm == OpNorm::Shipped
                     && run.axes.root == RootPin::InnerBasis
+                    && run.axes.coefficients == CoefficientBound::Deterministic
                     && !run.axes.bucketed)
                     .then(|| {
                         (
@@ -353,6 +508,7 @@ fn study(baselines: &[Baseline], selected: &[usize]) -> Result<(), StudyError> {
             );
         }
         print_pareto(baseline, &runs, &outcomes);
+        print_slack(baseline, &runs, &outcomes)?;
 
         // Search checks on the core rows with the shipped filters: a grid twice as fine in
         // cells, energy and cell bound with half the cost slack, and the opening digit base
@@ -478,6 +634,24 @@ fn main() -> Result<(), StudyError> {
             }
         }
         "study" => study(&baselines, &selected)?,
+        "gap" => {
+            for &case in &selected {
+                let runs = gap_runs(case);
+                let outcomes = execute_all(&baselines, &runs)?;
+                println!("## gap rows {}", baselines[case].case.label);
+                for (run, outcome) in runs.iter().zip(&outcomes) {
+                    println!(
+                        "{} | {}",
+                        run.axes.label(),
+                        report::summary(&baselines[case], outcome.plan.as_ref())
+                    );
+                }
+                print_slack(&baselines[case], &runs, &outcomes)?;
+                for outcome in &outcomes {
+                    println!("{}", outcome.text);
+                }
+            }
+        }
         other => return Err(format!("unknown mode {other}").into()),
     }
     Ok(())

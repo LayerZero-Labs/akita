@@ -24,6 +24,7 @@ use akita_sis_estimator::akita::AkitaModulusProfileId;
 
 use crate::proj::{project, ProjectedSegment, Projection, ProjectionCache, ProjectionLimit};
 use crate::sis::SisTable;
+use crate::tail::CoefficientBound;
 use crate::StudyError;
 
 /// Completeness margin of the typical axis over the expected squared norm.
@@ -35,11 +36,25 @@ const TYPICAL_CELL_SIGMAS: f64 = 8.0;
 /// the shipped weights: certified in research (exact certificates of accepted sets of at
 /// least `2^128` at every dimension listed), not yet in the code. The filter leaves
 /// `kappa_2` unchanged.
-fn research_filter_gamma(ring: usize) -> Option<f64> {
+/// `(threshold, certified acceptance)`: the acceptance is the certificate's lower bound on
+/// the predicate's rate over the uniform shell, `2^(certified accepted bits) / |shell|`.
+fn research_filter(ring: usize) -> Option<(f64, f64)> {
     match ring {
-        256 | 512 => Some(11.0),
-        1024 | 2048 => Some(10.0),
+        256 => Some((11.0, 0.3053)),
+        512 => Some((11.0, 0.5756)),
+        1024 => Some((10.0, 0.1317)),
+        2048 => Some((10.0, 0.5196)),
         _ => None,
+    }
+}
+
+/// Certified lower bound on the code filter's acceptance over the uniform shell: `p0` of
+/// `scripts/operator_norm/d64` and `d128`.
+fn code_filter_acceptance(ring: usize) -> f64 {
+    match ring {
+        64 => 0.234_910_65,
+        128 => 0.480_273_91,
+        _ => 0.0,
     }
 }
 /// Verifier field multiplications per sumcheck round and degree, and their unit time.
@@ -152,7 +167,7 @@ impl Caps {
     }
 
     /// Enforced cap on `|z|^2` over `kappa_2^2 * |s|^2`.
-    fn response_margin(self) -> f64 {
+    pub(crate) fn response_margin(self) -> f64 {
         match self {
             Self::Typical => TYPICAL_MARGIN,
             Self::Provable { markov } | Self::Dithered { markov } | Self::Shifted { markov } => {
@@ -302,12 +317,13 @@ pub(crate) struct Axes {
     pub(crate) cells: CellCap,
     /// Price every collision at its power-of-two bucket, as the shipped L2 width table does.
     pub(crate) bucketed: bool,
+    pub(crate) coefficients: CoefficientBound,
 }
 
 impl Axes {
     pub(crate) fn label(&self) -> String {
         format!(
-            "caps={} opnorm={} z={} root={} {}{}",
+            "caps={} opnorm={} z={} root={} {}{}{}",
             self.caps.label(),
             self.opnorm.label(),
             self.z_route.map_or("free", ZRoute::label),
@@ -323,6 +339,7 @@ impl Axes {
             } else {
                 ""
             },
+            self.coefficients.label(),
         )
     }
 }
@@ -336,6 +353,8 @@ pub(crate) struct Family {
     /// or the research filter.
     pub(crate) gamma: f64,
     pub(crate) research_filter: bool,
+    /// Certified lower bound on the filter's acceptance over the uniform shell; 1 unfiltered.
+    pub(crate) acceptance: f64,
 }
 
 /// Challenge family of a draw in `ring`; `packed` for a coefficient-packing subring draw.
@@ -349,16 +368,18 @@ pub(crate) fn family(ring: usize, opnorm: OpNorm, packed: bool) -> Option<Family
             kappa1: config.l1_norm() as f64,
             gamma: f64::from(rejection.threshold),
             research_filter: false,
+            acceptance: code_filter_acceptance(ring),
         });
     }
     let config = SparseChallengeConfig::production_for_ring_dim(ring)?;
     let kappa1 = config.l1_norm() as f64;
-    let filter = research_filter_gamma(ring).filter(|_| opnorm == OpNorm::Research);
+    let filter = research_filter(ring).filter(|_| opnorm == OpNorm::Research);
     Some(Family {
         kappa2_sq: config.challenge_l2_sq_max() as f64,
         kappa1,
-        gamma: filter.unwrap_or(kappa1),
+        gamma: filter.map_or(kappa1, |(gamma, _)| gamma),
         research_filter: filter.is_some(),
+        acceptance: filter.map_or(1.0, |(_, acceptance)| acceptance),
     })
 }
 
@@ -874,6 +895,34 @@ impl Model {
         source: &Witness,
         geometry: &Geometry,
     ) -> Vec<ResponseDigits> {
+        let options = self.response_candidates(source, geometry);
+        // Exact: a level priced with the dominating option costs no more in any term.
+        let dominates = |other: &ResponseDigits, option: &ResponseDigits| {
+            other.route == option.route
+                && other.planes <= option.planes
+                && (other.planes as u32 - 1) * other.log_basis
+                    <= (option.planes as u32 - 1) * option.log_basis
+                && other.energy <= option.energy
+                && other.response_cap <= option.response_cap
+                && other.lift_split <= option.lift_split
+                && other.lift_fixed <= option.lift_fixed
+                && other.lift_split_worst <= option.lift_split_worst
+                && other.cell_bound <= option.cell_bound
+        };
+        (0..options.len())
+            .filter(|&index| {
+                !(0..options.len()).any(|other| {
+                    other != index
+                        && dominates(&options[other], &options[index])
+                        && (other < index || !dominates(&options[index], &options[other]))
+                })
+            })
+            .map(|index| options[index])
+            .collect()
+    }
+
+    /// Every way to store the response of one fold that fits the storage cap.
+    fn response_candidates(&self, source: &Witness, geometry: &Geometry) -> Vec<ResponseDigits> {
         let Some(family) = self.family(geometry) else {
             return Vec::new();
         };
@@ -886,7 +935,8 @@ impl Model {
         let cell_bound = if caps.is_typical() {
             TYPICAL_CELL_SIGMAS * (expected / n).sqrt() + 1.0
         } else {
-            (blocks as f64 * family.kappa1 * source.cell_bound).min(cap.sqrt())
+            self.coefficient_tail(&family, blocks, source.cell_bound, cells)
+                .bound(cap)
         };
         let storage_bound = f64::from(self.axes.cells.response_bits - 1).exp2();
         let mut options = Vec::new();
@@ -987,29 +1037,7 @@ impl Model {
             }
             options.extend(group);
         }
-        // Exact: a level priced with the dominating option costs no more in any term.
-        let dominates = |other: &ResponseDigits, option: &ResponseDigits| {
-            other.route == option.route
-                && other.planes <= option.planes
-                && (other.planes as u32 - 1) * other.log_basis
-                    <= (option.planes as u32 - 1) * option.log_basis
-                && other.energy <= option.energy
-                && other.response_cap <= option.response_cap
-                && other.lift_split <= option.lift_split
-                && other.lift_fixed <= option.lift_fixed
-                && other.lift_split_worst <= option.lift_split_worst
-                && other.cell_bound <= option.cell_bound
-        };
-        (0..options.len())
-            .filter(|&index| {
-                !(0..options.len()).any(|other| {
-                    other != index
-                        && dominates(&options[other], &options[index])
-                        && (other < index || !dominates(&options[index], &options[other]))
-                })
-            })
-            .map(|index| options[index])
-            .collect()
+        options
     }
 
     /// Proof bytes the scalar shift adds to one level (note 22): the response shift (none
@@ -1331,8 +1359,8 @@ impl Model {
         let coefficient_bound = if self.axes.caps.is_typical() {
             TYPICAL_CELL_SIGMAS * (expected / coordinates as f64).sqrt()
         } else {
-            cap.sqrt()
-                .min(blocks as f64 * family.kappa1 * source.cell_bound)
+            self.coefficient_tail(&family, blocks, source.cell_bound, coordinates)
+                .bound(cap)
         };
         Some(Terminal {
             d_a,
@@ -1358,6 +1386,38 @@ impl Model {
             eor_bytes,
             nonce_bytes: terminal_fixed_nonce_bytes(blocks) + eor_nonces,
         })
+    }
+
+    /// Sources of every fold of `levels` from `root`, replayed with this model on the same
+    /// geometry, response digits and digit bases; the last entry feeds the terminal.
+    pub(crate) fn replay(
+        &self,
+        cache: &mut ProjectionCache,
+        root: &Witness,
+        levels: &[Level],
+    ) -> Option<Vec<Witness>> {
+        let mut sources = vec![*root];
+        for (index, level) in levels.iter().enumerate() {
+            let source = sources.last()?;
+            let response = self
+                .response_candidates(source, &level.geometry)
+                .into_iter()
+                .find(|option| {
+                    option.route == level.response.route
+                        && option.planes == level.response.planes
+                        && option.log_basis == level.response.log_basis
+                })?;
+            let choice = Choice {
+                geometry: level.geometry,
+                response,
+                log_basis_t: level.log_basis_t,
+                log_basis_e: level.log_basis_e,
+                compressed: level.compressed,
+            };
+            let output = self.level(cache, index, source, &choice)?.output;
+            sources.push(output);
+        }
+        Some(sources)
     }
 }
 
