@@ -47,6 +47,10 @@ binary = ["dep:num-bigint", "dep:shake"]
 # table reads its base tables from generated static data (same entries).
 ont-static-base = []
 
+# Projected L2 norm check (#538, default off): adds the certified D256 and
+# D512 operator-norm rows. Enabling it selects nothing; no schedule names them.
+projected-l2 = []
+
 [[bench]]
 name = "binary_challenge"
 harness = false

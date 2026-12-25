@@ -238,12 +238,12 @@ fn operator_norm_decode_accepts_only_predicate_challenges() {
     let mut rng = SplitMix(3);
     for ((d, config, rejection), count) in operator_norm_families()
         .into_iter()
-        .flat_map(|family| [(family, 6), (family, 600)])
+        .flat_map(|family| [(family, 6), (family, 900)])
     {
         let stream = layout(d, &config, Some(rejection), count).unwrap();
         #[cfg(feature = "parallel")]
         {
-            assert_eq!(stream.parallel(), count == 600 && !capture_enabled());
+            assert_eq!(stream.parallel(), count == 900 && !capture_enabled());
         }
         let ChallengePolicy::OperatorNorm { threshold, table } =
             ChallengePolicy::new(d, &config, Some(rejection)).unwrap()
@@ -467,3 +467,6 @@ fn checked_subset_positions_have_the_exact_transcript_rank() {
 
 #[path = "hint_tests.rs"]
 mod hint_tests;
+
+#[path = "operator_norm_tests.rs"]
+mod operator_norm_tests;
