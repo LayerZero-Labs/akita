@@ -21,7 +21,7 @@ use akita_params::{
     lagrange_weights, small_modulus_outer_depth, BasisMode, ChunkedWitnessCfg,
     CommitmentSliceGeometry, CommittedGroupBatchProfile, CommittedGroupParams, FoldSchedule,
     GadgetDigits, GroupCommitPhaseParams, InnerCommitMatrixParams, OpeningScheduleSelection,
-    OuterCommitMatrixParams, PolynomialGroupLayout, ScheduleLookupKey, SetupContributionMode,
+    PolynomialGroupLayout, ScheduleLookupKey, SetupContributionMode,
 };
 use akita_pcs::{AkitaCommitmentScheme, AkitaError};
 use akita_prover::SelectedProverOpeningData;
@@ -127,11 +127,12 @@ fn small_modulus_root(field_root: &CommittedGroupParams) -> CommittedGroupParams
         own.profile.outer.matrix.ring_dimension(),
     )
     .expect("slice geometry");
-    own.profile.outer.matrix = OuterCommitMatrixParams::try_new_with_min_rank(
-        own.profile.outer.matrix.sis_table_key(),
-        slices.physical_input_width(),
-    )
-    .expect("outer matrix");
+    own.profile.outer.matrix = own
+        .profile
+        .outer
+        .matrix
+        .try_with_min_rank(slices.physical_input_width())
+        .expect("outer matrix");
     own.profile.outer.digits = GadgetDigits::new(log_basis_outer, depth);
     own.profile.inner.matrix = inner;
     *root.own_group_mut() = own;

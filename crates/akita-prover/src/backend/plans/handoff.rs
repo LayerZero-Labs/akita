@@ -81,9 +81,6 @@ impl<F: Field + CanonicalEncoding> ValidatedSuccessorHandoffPlan<'_, F> {
     pub fn witness_layout(&self) -> &WitnessLayout {
         &self.layout
     }
-    pub fn log_basis(&self) -> u32 {
-        self.producer_parameters.witness_log_basis()
-    }
     pub fn producer_parameters(&self) -> &akita_params::CommittedGroupParams {
         self.producer_parameters
     }

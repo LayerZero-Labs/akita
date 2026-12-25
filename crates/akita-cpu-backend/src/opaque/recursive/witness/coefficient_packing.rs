@@ -27,7 +27,7 @@ where
     }
     let coordinates = seam_packing_partials::<F, E, _, D>(
         &PackedDigits {
-            digits: view.digits,
+            digits: view.packed_digits(),
             num_rings: view.live_ring_elems,
         },
         view.live_coeff_len,

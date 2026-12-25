@@ -227,7 +227,7 @@ pub trait MatrixDescriptorBytes: sealed_matrix::Sealed {
 ///
 /// Generic over the **matrix type**, not over a role marker, because the A
 /// role's matrix is `InnerCommitMatrixParams` and carries a security route,
-/// while B and D share `LinfCommitMatrix<R>`. Parameterising by the matrix keeps
+/// while B and D share `CommitMatrix<R>`. Parameterising by the matrix keeps
 /// all three expressible without an `Option`-shaped tag.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct RoleParams<M> {

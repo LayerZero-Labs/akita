@@ -1,5 +1,6 @@
 //! Bind reusable commitments to a validated public proof request.
 use super::CpuCommitmentMaterialHandle;
+use crate::opaque::decompose_fold::FOLD_RESPONSE_ABS_CAPACITY;
 use crate::opaque::lifecycle::CpuProofSessionHandle;
 use crate::opaque::CpuBackend;
 use akita_config::{CommitmentConfig, TrustedScheduleCatalog};
@@ -85,6 +86,7 @@ where
         Self::validate_proof_configuration(schedules, plan, layout)?;
         plan.validate_structure()?;
         plan.validate_nonterminal_opening_execution(E::DEGREE)?;
+        plan.validate_fold_response_capacity(E::DEGREE, FOLD_RESPONSE_ABS_CAPACITY)?;
         plan.root.params.validate_opening_batch(layout)?;
         let proof = self.owner().begin_proof(plan, layout)?;
         Ok(CpuProofSessionHandle::new(
@@ -262,5 +264,110 @@ where
             .scope_lease()
             .admit_commitment(context, handle.committed.commitment_id)?;
         Ok(material)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use akita_config::proof_optimized::{fp128, fp32, fp64};
+    use akita_config::test_support::{
+        workspace_schedule_artifact_path, workspace_schedule_catalog,
+    };
+    use akita_config::{CommitmentConfig, RecursiveCommitmentConfig};
+    use akita_error::AkitaError;
+    use akita_params::{ChunkedWitnessCfg, MultiChunkProfileId};
+
+    use super::FOLD_RESPONSE_ABS_CAPACITY;
+
+    /// Check every row of the shipped catalog of `Cfg`; return its family.
+    fn shipped_family_fits<Cfg: CommitmentConfig>(chunking: ChunkedWitnessCfg) -> String {
+        let catalog = workspace_schedule_catalog::<Cfg>(chunking).expect("shipped catalog");
+        for row in catalog.catalog().rows() {
+            row.schedule()
+                .validate_fold_response_capacity(Cfg::EXT_DEGREE, FOLD_RESPONSE_ABS_CAPACITY)
+                .expect("shipped schedule fits the fold accumulator");
+        }
+        Cfg::schedule_family_name().to_owned()
+    }
+
+    #[test]
+    fn every_shipped_schedule_fits_the_fold_response_capacity() {
+        type Recursive<Cfg> = RecursiveCommitmentConfig<Cfg>;
+        let unchunked = ChunkedWitnessCfg::default_non_chunked();
+        let w8r2 = MultiChunkProfileId::W8R2.cfg();
+        let w2r3 = MultiChunkProfileId::W2R3.cfg();
+        let w4r3 = MultiChunkProfileId::W4R3.cfg();
+        let w8r3 = MultiChunkProfileId::W8R3.cfg();
+        let mut checked = vec![
+            shipped_family_fits::<fp128::Dense>(unchunked),
+            shipped_family_fits::<Recursive<fp128::Dense>>(unchunked),
+            shipped_family_fits::<fp128::DenseBounded>(unchunked),
+            shipped_family_fits::<fp128::DenseMultiChunk>(w8r2),
+            shipped_family_fits::<fp128::DenseMultiChunkW8R3>(w8r3),
+            shipped_family_fits::<fp128::OneHot>(unchunked),
+            shipped_family_fits::<Recursive<fp128::OneHot>>(unchunked),
+            shipped_family_fits::<fp128::OneHotMultiChunk>(w8r2),
+            shipped_family_fits::<Recursive<fp128::OneHotMultiChunk>>(w8r2),
+            shipped_family_fits::<fp128::OneHotMultiChunkW2R2>(MultiChunkProfileId::W2R2.cfg()),
+            shipped_family_fits::<fp128::OneHotMultiChunkW4R2>(MultiChunkProfileId::W4R2.cfg()),
+            shipped_family_fits::<fp128::OneHotMultiChunkW2R3>(w2r3),
+            shipped_family_fits::<Recursive<fp128::OneHotMultiChunkW2R3>>(w2r3),
+            shipped_family_fits::<fp128::OneHotMultiChunkW4R3>(w4r3),
+            shipped_family_fits::<Recursive<fp128::OneHotMultiChunkW4R3>>(w4r3),
+            shipped_family_fits::<fp128::OneHotMultiChunkW8R3>(w8r3),
+            shipped_family_fits::<Recursive<fp128::OneHotMultiChunkW8R3>>(w8r3),
+            shipped_family_fits::<fp64::Dense>(unchunked),
+            shipped_family_fits::<Recursive<fp64::Dense>>(unchunked),
+            shipped_family_fits::<fp64::OneHot>(unchunked),
+            shipped_family_fits::<fp32::Dense>(unchunked),
+            shipped_family_fits::<Recursive<fp32::Dense>>(unchunked),
+            shipped_family_fits::<fp32::OneHot>(unchunked),
+        ];
+        checked.sort_unstable();
+
+        let artifacts = workspace_schedule_artifact_path::<fp128::Dense>();
+        let mut shipped = std::fs::read_dir(artifacts.parent().expect("artifact directory"))
+            .expect("artifact directory")
+            .map(|entry| entry.expect("artifact entry").path())
+            .filter(|path| path.extension().is_some_and(|extension| extension == "aks"))
+            .map(|path| {
+                path.file_stem()
+                    .expect("family")
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect::<Vec<_>>();
+        shipped.sort_unstable();
+        assert_eq!(checked, shipped, "a shipped schedule family is not checked");
+    }
+
+    #[test]
+    fn schedule_above_the_fold_response_capacity_is_rejected() {
+        let catalog =
+            workspace_schedule_catalog::<fp128::Dense>(ChunkedWitnessCfg::default_non_chunked())
+                .expect("shipped catalog");
+        let mut schedule = catalog
+            .catalog()
+            .rows()
+            .next()
+            .expect("shipped row")
+            .schedule()
+            .clone();
+        // Every other factor of the bound is at least one.
+        schedule
+            .root
+            .params
+            .own_group_mut()
+            .profile
+            .blocks
+            .live_blocks = 1 << 31;
+
+        assert!(matches!(
+            schedule.validate_fold_response_capacity(
+                fp128::Dense::EXT_DEGREE,
+                FOLD_RESPONSE_ABS_CAPACITY
+            ),
+            Err(AkitaError::UnsupportedSchedule(_))
+        ));
     }
 }

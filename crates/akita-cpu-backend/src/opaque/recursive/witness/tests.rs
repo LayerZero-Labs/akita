@@ -252,14 +252,14 @@ fn suffix_opening_views_share_packed_digit_storage() {
 fn recursive_owner_keeps_only_exact_packed_digits() {
     const D: usize = 64;
     let witness = RecursiveWitnessFlat::from_i8_digits(vec![-4, -1, 0, 3, 2]);
-    assert_eq!(witness.digits.bit_width(), 3);
-    assert_eq!(witness.digits.encoded_bytes().len(), 2);
+    assert_eq!(witness.packed_digits().bit_width(), 3);
+    assert_eq!(witness.packed_digits().encoded_bytes().len(), 2);
 
     let aligned = witness
         .align_for_commitment_ring_dim(D)
         .expect("commitment alignment");
     assert_eq!(aligned.committed_coeff_len().unwrap(), D);
-    assert_eq!(aligned.digits.encoded_bytes().len(), 2);
+    assert_eq!(aligned.packed_digits().encoded_bytes().len(), 2);
     assert_eq!(aligned.to_i8_digits(), [-4, -1, 0, 3, 2]);
 }
 
@@ -286,9 +286,12 @@ fn opening_view_uses_commitment_domain_after_commitment_padding() {
     let opened: SuffixWitnessView<'_, F, D> = witness.opening_view().expect("opening view");
 
     assert_eq!(witness.live_coeff_len(), 70 * D);
-    assert_eq!(witness.digits.len(), witness.live_coeff_len());
+    assert_eq!(witness.packed_digits().len(), witness.live_coeff_len());
     assert_eq!(opened.live_coeff_len, witness.live_coeff_len());
-    assert_eq!(opened.digits.len(), witness.committed_coeff_len().unwrap());
+    assert_eq!(
+        opened.packed_digits().len(),
+        witness.committed_coeff_len().unwrap()
+    );
     assert_eq!(opened.live_ring_elems, 70);
     assert_eq!(
         opened.padded_ring_elems * D,
