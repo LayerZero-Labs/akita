@@ -141,7 +141,9 @@ jobs:
       - name: Run native x86 projection tests
         env:
           AKITA_REQUIRE_PROJECTION_BACKEND: Avx2
-          RUSTFLAGS: -D warnings -C target-cpu=native
+          # x86-64-v3, not native: on AVX-512 runners LLVM 23 miscompiles the
+          # Fp64 extension reduction until dev's Jolt pin contains a16z/jolt#2658.
+          RUSTFLAGS: -D warnings -C target-cpu=x86-64-v3
         if: steps.cpu.outputs.avx2 == 'true'
         run: cargo test --release -p akita-projection --features simd --lib
 
