@@ -189,7 +189,10 @@ fn execute(baseline: &Baseline, run: &Run) -> Result<Outcome, StudyError> {
     {
         let meta = json::RowMeta {
             row: run.group,
-            label: run.axes.label(),
+            label: match definition(run.group) {
+                Some(definition) => format!("{definition} | {}", run.axes.label()),
+                None => run.axes.label(),
+            },
             provable: Some(run.axes.caps != Caps::Typical),
             status: status(run.group),
         };
@@ -287,8 +290,8 @@ fn spec_as_written() -> Axes {
     }
 }
 
-/// Row A, then one lever at a time and cumulatively, then the heuristic typical axis at
-/// the last row's settings.
+/// Row A, then one lever at a time and cumulatively (except `+4`, see `definition`), then
+/// the heuristic typical axis at `+5`'s settings.
 fn waterfall() -> Vec<(&'static str, Axes)> {
     let spec = spec_as_written();
     let wide_cells = Axes {
@@ -314,9 +317,11 @@ fn waterfall() -> Vec<(&'static str, Axes)> {
         root: RootPin::InnerBasis,
         ..field_shift
     };
+    // Lever 4 (the root shift) is not adopted: +5 builds on +3, and +4 stays an
+    // alternative beside the stack.
     let filtered = Axes {
         opnorm: OpNorm::Planned,
-        ..root_shift
+        ..field_shift
     };
     let small_outer = Axes {
         outer_ring_32: true,
@@ -337,6 +342,13 @@ fn waterfall() -> Vec<(&'static str, Axes)> {
         ("+4", root_shift),
         ("+5", filtered),
         ("+6", small_outer),
+        (
+            "+6+root",
+            Axes {
+                root: RootPin::InnerBasis,
+                ..small_outer
+            },
+        ),
         (
             "+7",
             Axes {
@@ -363,13 +375,28 @@ fn waterfall() -> Vec<(&'static str, Axes)> {
 }
 
 /// Standing of a row's levers: the JSON `status` field.
+/// How a waterfall row is built from the others, where that is not "the previous row plus
+/// one lever".
+fn definition(group: &str) -> Option<&'static str> {
+    match group {
+        "+4" => Some("+4 = +3 + root shift (alternative; not adopted, not in +5/+6)"),
+        "+5" => Some("+5 = +3 + filtered packing draws (root unshifted)"),
+        "+6" => Some("+6 = +5 + B,D ring 32"),
+        "+6+root" => Some("+6+root = +6 + root shift (ablation)"),
+        "+7" => Some("+7 = +6 + searched terminal Rice width"),
+        _ => None,
+    }
+}
+
 fn status(group: &str) -> &'static str {
     match group {
         "A" | "A-i16" | "A-grid2" | "A-untied" | "A-packed-kept" => "spec",
         "+1" | "+1-grid2" | "recommended" => "approved",
         "+5" | "+5-grid2" | "+5-packed-kept" => "in-progress",
         "typical" | "typical-today" => "heuristic",
-        "+2" | "+3" | "+4" | "+6" | "+6-untied" | "+7" | "A+6" | "recommended+6" => "proposed",
+        "+4" => "not-adopted",
+        "+6+root" => "ablation",
+        "+2" | "+3" | "+6" | "+6-untied" | "+7" | "A+6" | "recommended+6" => "proposed",
         _ => "sensitivity",
     }
 }
