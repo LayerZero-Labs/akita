@@ -265,7 +265,8 @@ plan chooses the least $g$ with $W \cdot 2^{128} \le 2^K \cdot 2^g$, so a
 fresh fold message costs about $2^g$ hash calls. The prover pays this once per
 fold-response attempt; the verifier pays one check per fold.
 
-Operator-norm families price $K$ as 128, the size their certificate proves.
+Operator-norm families price $K$ as the size their certificate proves: 128
+for the selective-L2 filters at D64 and D128.
 
 Implementation:
 

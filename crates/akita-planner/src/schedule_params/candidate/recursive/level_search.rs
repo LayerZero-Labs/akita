@@ -105,10 +105,10 @@ pub(super) fn attach_recursive_setup_prefix(
             .ok_or_else(|| {
                 AkitaError::InvalidSetup("setup-prefix shared D width overflow".to_string())
             })?;
-        candidate_params.open_matrix = OpenCommitMatrixParams::try_new_with_min_rank(
-            candidate_params.open().matrix.sis_table_key(),
-            total_d_width,
-        )?;
+        candidate_params.open_matrix = candidate_params
+            .open()
+            .matrix
+            .try_with_min_rank(total_d_width)?;
     }
     Ok(candidate_params)
 }

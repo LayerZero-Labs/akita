@@ -447,9 +447,11 @@ jobs:
           cache-save-if: ${{ github.ref == 'refs/heads/main' }}
           components: clippy
       - name: Test the opt-in projected L2 norm check
-        run: cargo test -p akita-challenges -p akita-params --lib --features akita-params/projected-l2
-      - name: Check opt-in projected L2 targets
-        run: cargo clippy -p akita-challenges -p akita-params --all-targets --features akita-params/projected-l2 -- -D warnings
+        run: cargo test --release -p akita-challenges -p akita-params --lib --features akita-challenges/parallel,akita-params/projected-l2
+      - name: Check the opt-in projected L2 targets
+        run: |
+          cargo clippy -p akita-challenges -p akita-params --all-targets --release --features akita-challenges/parallel,akita-params/projected-l2 -- -D warnings
+          cargo clippy -p akita-challenges --all-targets --release --no-default-features --features projected-l2,transcript-keccak -- -D warnings
 
   script-tests:
     name: Script tests

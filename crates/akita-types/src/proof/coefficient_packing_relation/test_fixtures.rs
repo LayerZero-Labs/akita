@@ -62,21 +62,21 @@ where
     let outer = params.outer().matrix;
     params.own_group_mut().profile.outer.matrix = OuterCommitMatrixParams::new_unchecked(
         outer.security_policy(),
-        outer.sis_table_key().table_digest,
+        outer.sis_table_key().unwrap().table_digest,
         outer.sis_modulus_profile(),
         outer.output_rank(),
         outer.input_width(),
-        outer.coeff_linf_bound(),
+        outer.sis_table_key().unwrap().coeff_linf_bound,
         64,
     );
     let opening = params.open().matrix;
     params.open_matrix = OpenCommitMatrixParams::new_unchecked(
         opening.security_policy(),
-        opening.sis_table_key().table_digest,
+        opening.sis_table_key().unwrap().table_digest,
         opening.sis_modulus_profile(),
         opening.output_rank(),
         opening.input_width(),
-        opening.coeff_linf_bound(),
+        opening.sis_table_key().unwrap().coeff_linf_bound,
         d_d,
     );
     let opening_batch =
@@ -234,7 +234,7 @@ pub fn coefficient_packing_multigroup_fixture() -> CoefficientPackingMultigroupF
     let outer = frozen.outer().matrix;
     frozen.own_group_mut().profile.outer.matrix = OuterCommitMatrixParams::new_unchecked(
         outer.security_policy(),
-        outer.sis_table_key().table_digest,
+        outer.sis_table_key().unwrap().table_digest,
         outer.sis_modulus_profile(),
         outer.output_rank(),
         outer.input_width(),

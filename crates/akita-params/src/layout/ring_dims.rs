@@ -253,8 +253,8 @@ pub fn validate_schedule_ring_dims(schedule: &FoldSchedule) -> Result<(), AkitaE
 pub fn validate_role_dims_match_keys(lp: &crate::CommittedGroupParams) -> Result<(), AkitaError> {
     let dims = lp.role_dims();
     let a_ring = lp.inner().matrix.ring_dimension();
-    let b_ring = lp.outer().matrix.sis_table_key().ring_dimension as usize;
-    let d_ring = lp.open().matrix.sis_table_key().ring_dimension as usize;
+    let b_ring = lp.outer().matrix.ring_dimension();
+    let d_ring = lp.open().matrix.ring_dimension();
     if a_ring != dims.inner {
         return Err(AkitaError::InvalidSetup(format!(
             "A-key ring dimension {a_ring} disagrees with role_dims.d_a={}",

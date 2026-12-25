@@ -775,7 +775,7 @@ mod sis_schedule_width_audit {
             );
 
             let b_rank = min_secure_rank(
-                lp.outer().matrix.sis_table_key(),
+                lp.outer().matrix.sis_table_key().unwrap(),
                 u64::try_from(lp.outer_width()).expect("outer width should fit in u64"),
             )
             .unwrap_or_else(|| {
@@ -794,7 +794,7 @@ mod sis_schedule_width_audit {
             );
 
             let d_rank = min_secure_rank(
-                lp.open().matrix.sis_table_key(),
+                lp.open().matrix.sis_table_key().unwrap(),
                 u64::try_from(lp.d_matrix_width()).expect("d-matrix width should fit in u64"),
             )
             .unwrap_or_else(|| {

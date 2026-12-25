@@ -109,7 +109,12 @@ fn make_case_with_shape(
     );
     level_params.own_group_mut().profile.outer.matrix = OuterCommitMatrixParams::new_unchecked(
         level_params.outer().matrix.security_policy(),
-        level_params.outer().matrix.sis_table_key().table_digest,
+        level_params
+            .outer()
+            .matrix
+            .sis_table_key()
+            .unwrap()
+            .table_digest,
         level_params.outer().matrix.sis_modulus_profile(),
         n_b,
         num_claims * n_a * depth_commit * num_live_blocks,
@@ -118,7 +123,12 @@ fn make_case_with_shape(
     );
     level_params.open_matrix = OpenCommitMatrixParams::new_unchecked(
         level_params.open().matrix.security_policy(),
-        level_params.open().matrix.sis_table_key().table_digest,
+        level_params
+            .open()
+            .matrix
+            .sis_table_key()
+            .unwrap()
+            .table_digest,
         level_params.open().matrix.sis_modulus_profile(),
         n_d,
         num_claims * depth_open * num_live_blocks,

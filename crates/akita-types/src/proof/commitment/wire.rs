@@ -6,8 +6,8 @@
 use super::{Commitment, CommittedGroup, CommittedGroupKind};
 use crate::proof::MAX_UNTRUSTED_COMMITMENT_COEFFICIENTS;
 use akita_params::sis::{
-    InnerCommitMatrixParams, OuterCommitMatrixParams, SisMatrixRole, SisModulusProfileId,
-    SisSecurityPolicyId, SisTableDigest, SisTableKey, SmallCommitPrime,
+    InnerCommitMatrixParams, OuterCommitMatrixParams, ScheduleSisBound, SisMatrixRole,
+    SisModulusProfileId, SisSecurityPolicyId, SisTableDigest, SisTableKey, SmallCommitPrime,
 };
 use akita_params::{CommitmentSliceCount, GroupCommitPhaseParams, PolynomialGroupLayout};
 use akita_serialization::{
@@ -125,7 +125,12 @@ pub(crate) fn serialize_profile<W: Write>(
             "precommitted group cannot use an L2 A security route".into(),
         )
     })?;
-    for matrix in [inner_table_key, profile.outer.matrix.sis_table_key()] {
+    let outer_table_key = profile
+        .outer
+        .matrix
+        .sis_table_key()
+        .map_err(|err| SerializationError::InvalidData(err.to_string()))?;
+    for matrix in [inner_table_key, outer_table_key] {
         matrix
             .modulus_profile
             .tag()
@@ -326,7 +331,9 @@ fn deserialize_profile<F: Field + CanonicalEncoding, R: Read>(
         outer_ring_dimension,
     )
     .map_err(|err| SerializationError::InvalidData(err.to_string()))?;
-    if outer_commit_matrix.coeff_linf_bound() != b_coeff_linf_bound {
+    if outer_commit_matrix.security_key().priced_bound()
+        != ScheduleSisBound::Linf(b_coeff_linf_bound)
+    {
         return Err(SerializationError::InvalidData(
             "committed-group B coefficient bound is not its SIS table's bound".into(),
         ));

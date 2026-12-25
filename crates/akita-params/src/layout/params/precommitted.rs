@@ -6,12 +6,12 @@ use akita_error::AkitaError;
 use crate::descriptor_bytes::push_usize;
 use crate::schedule::GroupCommitPhaseParams;
 use crate::sis::{
-    num_digits_open, rounded_up_collision_inf_norm, rounded_up_role_a_inf_norm,
+    num_digits_open, rounded_up_collision_bound, rounded_up_role_a_inf_norm,
     small_modulus_outer_depth, InnerCommitMatrixParams, InnerCommitModulus,
     InnerCommitSecurityRoute, SisMatrixRole, SisModulusProfileId, SisSecurityPolicyId,
     SisTableDigest,
 };
-use crate::{CommitmentRingDims, DecompositionParams};
+use crate::{CommitmentRingDims, DecompositionParams, SegmentBound};
 
 /// Schedule-selected procedure for opening one committed group.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -298,15 +298,18 @@ impl GroupOpenPhaseParams {
                 "precommitted outer digit depth does not match its frozen basis".into(),
             ));
         }
-        let frozen_b_bound = rounded_up_collision_inf_norm(
+        let declared_b_bound = layout.outer.matrix.security_key().priced_bound();
+        let frozen_b_bound = rounded_up_collision_bound(
             policy.sis_security_policy,
             policy.sis_modulus_profile,
             SisMatrixRole::Outer,
             layout.outer.matrix.ring_dimension(),
-            layout.outer.digits.log_basis,
+            SegmentBound::DigitRange {
+                log_basis: layout.outer.digits.log_basis,
+            },
         )
         .ok_or_else(|| AkitaError::InvalidSetup("no precommitted B-role norm".into()))?;
-        if layout.outer.matrix.coeff_linf_bound() < frozen_b_bound {
+        if !declared_b_bound.covers(frozen_b_bound) {
             return Err(AkitaError::InvalidSetup(
                 "precommitted group B bound is below its frozen outer-basis requirement".into(),
             ));
@@ -341,15 +344,17 @@ impl GroupOpenPhaseParams {
                 "precommitted A bound does not cover the certified opening basis".into(),
             ));
         }
-        let required_b_bound = rounded_up_collision_inf_norm(
+        let required_b_bound = rounded_up_collision_bound(
             policy.sis_security_policy,
             policy.sis_modulus_profile,
             SisMatrixRole::Outer,
             layout.outer.matrix.ring_dimension(),
-            log_basis_open,
+            SegmentBound::DigitRange {
+                log_basis: log_basis_open,
+            },
         )
         .ok_or_else(|| AkitaError::InvalidSetup("no precommitted B-role norm".into()))?;
-        if required_b_bound > layout.outer.matrix.coeff_linf_bound() {
+        if !declared_b_bound.covers(required_b_bound) {
             return Err(AkitaError::InvalidSetup(
                 "precommitted B bound does not cover the certified opening basis".into(),
             ));

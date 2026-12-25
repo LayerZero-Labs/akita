@@ -68,13 +68,13 @@ pub use layout::{
     OuterRoleParams, PolynomialGroupLayout, PrecommittedGroupAdmissionPolicy,
     RelationAddressGeometry, RelationGroupRows, RelationPolynomial, RelationPolynomialKind,
     RelationRhsLayout, RelationRowFamily, RelationRowGeometry, RelationWitnessGeometry,
-    RingMatrixView, RingOpeningPoint, RingRole, RoleParams, SetupMatrixCapacity, SetupPrefixSlotId,
-    SetupProjectionGeometry, Stage1StageShape, SubringCoefficientPackingGeometry,
-    TailSegmentGroupLayout, TailSegmentLayout, TerminalResponseShape, DEV_PROTOCOL,
-    EXTENSION_OPENING_REDUCTION_DEGREE, MAX_FOLD_LEVELS, MIN_A_ROLE_FOLD_CHALLENGE_RING_D,
-    SCHEDULE_ARTIFACT_SET, SCHEDULE_CATALOG_SNAPSHOT, SETUP_PREFIX_CONTENT_TAG,
-    SETUP_SUMCHECK_DEGREE, SUPPORTED_CHALLENGE_RING_DIMS, SUPPORTED_COMMITMENT_RING_DIMS,
-    TERMINAL_BLOCK_DIGEST_BYTES,
+    RingMatrixView, RingOpeningPoint, RingRole, RoleParams, SegmentBound, SetupMatrixCapacity,
+    SetupPrefixSlotId, SetupProjectionGeometry, Stage1StageShape,
+    SubringCoefficientPackingGeometry, TailSegmentGroupLayout, TailSegmentLayout,
+    TerminalResponseShape, DEV_PROTOCOL, EXTENSION_OPENING_REDUCTION_DEGREE, MAX_FOLD_LEVELS,
+    MIN_A_ROLE_FOLD_CHALLENGE_RING_D, SCHEDULE_ARTIFACT_SET, SCHEDULE_CATALOG_SNAPSHOT,
+    SETUP_PREFIX_CONTENT_TAG, SETUP_SUMCHECK_DEGREE, SUPPORTED_CHALLENGE_RING_DIMS,
+    SUPPORTED_COMMITMENT_RING_DIMS, TERMINAL_BLOCK_DIGEST_BYTES,
 };
 #[cfg(feature = "binary")]
 pub use layout::{RelationCoefficientLayout, RelationCoefficientRole, TrinomialSign};
@@ -85,8 +85,8 @@ pub use schedule::{
     root_input_witness_len, CommittedGroupBatchProfile, CommittedSourceEncoding, FoldParams,
     FoldSchedule, FoldScheduleDescriptorStep, FoldScheduleEstimate, FoldSuccessor,
     GroupCommitPhaseParams, NextWitnessBindingPolicy, PlannedFoldSchedule,
-    PrecommittedGroupProfiles, ScheduleLookupKey, ScheduleLookupOrderKey, ScheduleSisBound,
-    ScheduleSisOccurrence, ScheduleSisRole, ScheduleSmallModulusOccurrence, TerminalFoldParams,
+    PrecommittedGroupProfiles, ScheduleLookupKey, ScheduleLookupOrderKey, ScheduleSisOccurrence,
+    ScheduleSisRole, ScheduleSmallModulusOccurrence, TerminalFoldParams,
     TERMINAL_RESPONSE_MIN_TARGET_RETAIN_DEN, TERMINAL_RESPONSE_MIN_TARGET_RETAIN_NUM,
 };
 pub use schedule_selection::{schedule_row_digest, OpeningScheduleSelection, ScheduleRowDigest};
@@ -97,9 +97,9 @@ pub use signed_digit::{
 pub use sis::{
     small_modulus_min_rank, small_modulus_outer_depth, InnerCommitMatrixParams, InnerCommitModulus,
     InnerCommitSecurityRoute, OpenCommitMatrixParams, OuterCommitMatrixParams,
-    PhysicalL2NormProofShape, ScalarCutoff, SisL2TableDigest, SisL2TableKey, SisMatrixRole,
-    SisModulusProfileId, SisRoleCell, SisSecurityPolicyId, SisTableDigest, SisTableKey,
-    SmallCommitPrime, SmallModulusMatrixKey, DEFAULT_SIS_SECURITY_POLICY,
+    PhysicalL2NormProofShape, ScalarCutoff, ScheduleSisBound, SisL2TableDigest, SisL2TableKey,
+    SisMatrixRole, SisModulusProfileId, SisRoleCell, SisSecurityPolicyId, SisTableDigest,
+    SisTableKey, SmallCommitPrime, SmallModulusMatrixKey, DEFAULT_SIS_SECURITY_POLICY,
 };
 pub use tail_golomb_rice_low_bits::{rice_low_bits_for_cap, wire_rice_low_bits};
 pub use transcript_grinding::{
