@@ -305,26 +305,22 @@ impl OpaqueStage2Kernel<F, E> for FaultBackend {
         _weights: akita_types::native_root_relation::NativeRootWeights<E>,
         _negative_binary_weights: Vec<(usize, E)>,
         _claim: E,
-        _stage1_point: &[E],
-        _range_image_evaluation: E,
-        _batching: E,
+        _norm_check: akita_types::NormCheckTerms<'_, E>,
     ) -> Result<Self::Stage2SessionHandle, AkitaError> {
         self.begin_fault_root_relation(
             _witness,
             _weights,
             _negative_binary_weights,
             _claim,
-            _stage1_point,
-            _range_image_evaluation,
-            _batching,
+            _norm_check,
         )
     }
     fn begin_stage2(
         &self,
         relation_handle: Self::RelationHandle,
-        plan: akita_prover::backend::ValidatedRelationSessionPlan<'_, F, E>,
+        terms: akita_prover::backend::RelationSumcheckTerms<'_, F, E>,
     ) -> Result<Self::Stage2SessionHandle, AkitaError> {
-        self.inner.begin_stage2(relation_handle, plan)
+        self.inner.begin_stage2(relation_handle, terms)
     }
     fn stage2_input_claim(
         &self,

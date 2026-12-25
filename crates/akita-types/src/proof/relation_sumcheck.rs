@@ -1,0 +1,213 @@
+//! Terms of the Stage 2 relation sumcheck in accumulator form.
+//!
+//! Stage 2 proves `Σ_x ω₀(x) + ω₁(x)·w(x) + ω₂(x)·w(x)(w(x)+1) = c_in` over
+//! the flat witness address `x`: a public weight `ω₀`, a linear weight `ω₁`
+//! and a quadratic weight `ω₂`. A term that squares `w` fits as well, because
+//! `w² = w(w+1) − w`. The prover's and the verifier's Stage 2 term sets list
+//! the terms a fold runs; the terms both sides share live here.
+
+use super::relation_range_image::batch_l2_virtual_evaluations;
+use crate::PhysicalResponsePlan;
+use akita_algebra::eq_poly::EqPolynomial;
+use akita_algebra::offset_eq::{eval_boolean_pair_tensor_families, EqPairTensorFamily};
+use akita_error::AkitaError;
+use jolt_field::{Field, Ring};
+use std::ops::{Add, AddAssign};
+
+/// The Stage 2 weights at one point: `public` (`ω₀`) is added as is,
+/// `linear` (`ω₁`) multiplies the witness evaluation `w`, and `quadratic`
+/// (`ω₂`) multiplies `w(w+1)`.
+///
+/// Extension seam: projected L2 norm check (#538). Only the shift and flip
+/// corrections of that check give a term a nonzero `public` weight; every
+/// term today leaves it zero.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RelationSumcheckWeights<E> {
+    /// Public weight `ω₀`.
+    pub public: E,
+    /// Weight `ω₁` of `w`.
+    pub linear: E,
+    /// Weight `ω₂` of `w(w+1)`.
+    pub quadratic: E,
+}
+
+impl<E: Field> RelationSumcheckWeights<E> {
+    /// A term that only multiplies `w`.
+    pub fn linear(weight: E) -> Self {
+        Self {
+            public: E::zero(),
+            linear: weight,
+            quadratic: E::zero(),
+        }
+    }
+
+    /// A term that only multiplies `w(w+1)`.
+    pub fn quadratic(weight: E) -> Self {
+        Self {
+            public: E::zero(),
+            linear: E::zero(),
+            quadratic: weight,
+        }
+    }
+
+    /// The Stage 2 output claim `ω₀ + ω₁·w + ω₂·w(w+1)` at the witness
+    /// evaluation `w`.
+    pub fn output_claim(&self, witness_evaluation: E) -> E {
+        self.public
+            + witness_evaluation * (self.linear + self.quadratic * (witness_evaluation + E::one()))
+    }
+}
+
+impl<E: Field> Add for RelationSumcheckWeights<E> {
+    type Output = Self;
+
+    fn add(self, rhs: Self) -> Self {
+        Self {
+            public: self.public + rhs.public,
+            linear: self.linear + rhs.linear,
+            quadratic: self.quadratic + rhs.quadratic,
+        }
+    }
+}
+
+impl<E: Field> AddAssign for RelationSumcheckWeights<E> {
+    fn add_assign(&mut self, rhs: Self) {
+        *self = *self + rhs;
+    }
+}
+
+/// The Stage 2 terms of a fold's norm check.
+///
+/// Extension seam: projected L2 norm check (#538). A fold that proves squared
+/// Euclidean norm caps instead of a digit range adds a `ProjectedL2` variant
+/// with its square and projection terms: a segment indicator enters
+/// [`RelationSumcheckWeights::quadratic`] and its negative
+/// [`RelationSumcheckWeights::linear`], and a projection enters
+/// [`RelationSumcheckWeights::linear`]. The verifier evaluates the variant in
+/// [`Self::weights_at`], and each prover backend compiles it where it matches
+/// this enum. The degree-3 round loop and the other Stage 2 terms stay as they
+/// are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NormCheckTerms<'a, E, V = E> {
+    /// Stage 1 checked every witness digit against the digit range and left
+    /// the range image `s₁ = Σ_x eq(r₁, x)·w(x)(w(x)+1)` at its final point
+    /// `r₁`. Stage 2 binds `s₁` to the committed witness, batched by `γ`.
+    RangeImage {
+        /// Stage 1's final point `r₁`.
+        point: &'a [E],
+        /// The range image `s₁`; a verifier holds it as its claim type.
+        range_image_evaluation: V,
+        /// Stage 2 batching coefficient `γ`.
+        batching: E,
+    },
+}
+
+impl<E: Field, V> NormCheckTerms<'_, E, V> {
+    /// The terms' weights at the Stage 2 point `point`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AkitaError::InvalidSize`] when `point` and the terms'
+    /// equality point differ in length.
+    pub fn weights_at(&self, point: &[E]) -> Result<RelationSumcheckWeights<E>, AkitaError> {
+        match self {
+            Self::RangeImage {
+                point: stage1_point,
+                batching,
+                ..
+            } => Ok(RelationSumcheckWeights::quadratic(
+                *batching * EqPolynomial::mle(stage1_point, point)?,
+            )),
+        }
+    }
+}
+
+impl<E: Field> NormCheckTerms<'_, E> {
+    /// The terms' share of the Stage 2 input claim.
+    pub fn claim(&self) -> E {
+        match self {
+            Self::RangeImage {
+                range_image_evaluation,
+                batching,
+                ..
+            } => *batching * *range_image_evaluation,
+        }
+    }
+}
+
+/// The Stage 2 term that ties a physical L2 norm proof to the committed
+/// witness digits.
+///
+/// Stage 1's fused norm sumcheck leaves the virtual response or limb
+/// evaluations `E_i` at its final point `r₁`. Stage 2 proves
+/// `Σ_i η^{i+1}·E_i = Σ_x w(x)·T(x)`, where `T` recomposes the committed
+/// response digits at `r₁` ([`PhysicalResponsePlan::virtualization_families`]).
+/// The batching starts at `η`, not at one, so that the other Stage 2 terms
+/// own the constant coefficient.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResponseNormTerm<E: Field> {
+    plan: PhysicalResponsePlan,
+    point: Vec<E>,
+    families: Vec<EqPairTensorFamily<E>>,
+    claim: E,
+}
+
+impl<E: Field + Ring> ResponseNormTerm<E> {
+    /// Batch the virtual evaluations Stage 1 left at `point` by `eta`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AkitaError::InvalidSize`] when the evaluation count differs
+    /// from the plan's virtual table count.
+    pub fn new(
+        plan: PhysicalResponsePlan,
+        point: Vec<E>,
+        eta: E,
+        virtual_evaluations: &[E],
+    ) -> Result<Self, AkitaError> {
+        let (claim, batching) = batch_l2_virtual_evaluations(eta, virtual_evaluations);
+        let families = plan.virtualization_families(&batching)?;
+        Ok(Self {
+            plan,
+            point,
+            families,
+            claim,
+        })
+    }
+
+    /// The schedule's physical response map.
+    pub fn plan(&self) -> &PhysicalResponsePlan {
+        &self.plan
+    }
+
+    /// Stage 1's final point `r₁`.
+    pub fn point(&self) -> &[E] {
+        &self.point
+    }
+
+    /// The batched recomposition weights, as equality families over the
+    /// witness address and `r₁`.
+    pub fn families(&self) -> &[EqPairTensorFamily<E>] {
+        &self.families
+    }
+
+    /// The term's share of the Stage 2 input claim.
+    pub fn claim(&self) -> E {
+        self.claim
+    }
+
+    /// The term's weights at the Stage 2 point `point`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when `point` does not fit the families' address space.
+    pub fn weights_at(&self, point: &[E]) -> Result<RelationSumcheckWeights<E>, AkitaError> {
+        Ok(RelationSumcheckWeights::linear(
+            eval_boolean_pair_tensor_families::<_, false, false>(
+                point,
+                &self.point,
+                &self.families,
+            )?,
+        ))
+    }
+}

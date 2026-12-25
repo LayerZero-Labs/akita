@@ -11,7 +11,7 @@ use akita_types::binary::{
     BINARY_ROOT_LOG_DIGIT_BOUND,
 };
 use akita_types::opening_claims::GroupClaimKind;
-use akita_types::GrindingReplay;
+use akita_types::{GrindingReplay, NormCheckTerms};
 use jolt_field::AdditiveGroup;
 
 #[allow(clippy::too_many_arguments)]
@@ -378,14 +378,17 @@ where
     if relation.table_len() != domain.domain_len() {
         return Err(AkitaError::InvalidProof);
     }
+    let norm_check = NormCheckTerms::RangeImage {
+        point: &stage1.point,
+        range_image_evaluation: stage1.range_image_evaluation,
+        batching: gamma,
+    };
     let session = backend.begin_root_relation(
         &witness,
         relation,
         negative_binary_weights,
         relation_claim,
-        &stage1.point,
-        stage1.range_image_evaluation,
-        gamma,
+        norm_check,
     )?;
     let stage2 = fold::sumcheck::prove_stage2_session::<Cfg::Field, Cfg::ExtField, B, _>(
         backend,
@@ -393,7 +396,7 @@ where
         grinding,
         0,
         domain.num_vars(),
-        relation_claim + gamma * stage1.range_image_evaluation,
+        relation_claim + norm_check.claim(),
     )?;
     akita_types::stage2_w_eval::<Cfg::Field, Cfg::ExtField, _>(
         grinding,
