@@ -519,27 +519,23 @@ pub(crate) fn element_partitioned_decompose_fold<S: BlockDigits<D>, const D: usi
                 })
         },
     )?;
-    let Some(accumulator_ranges) = accumulator_ranges else {
-        return Ok(element_partitioned_decompose_fold_with_tiling(
-            source,
-            challenges,
-            chunk_ranges,
-            num_positions_per_block,
-            shape,
-            None,
-        )?
-        .into_iter()
-        .map(FoldResponse::from_centered_rows)
-        .collect());
-    };
-    accumulator_ranges.combine(element_partitioned_decompose_fold_with_tiling(
+    let rows = element_partitioned_decompose_fold_with_tiling(
         source,
         challenges,
-        accumulator_ranges.parts(),
+        accumulator_ranges
+            .as_ref()
+            .map_or(chunk_ranges, FoldAccumulatorRanges::parts),
         num_positions_per_block,
         shape,
         None,
-    )?)
+    )?;
+    match accumulator_ranges {
+        None => Ok(rows
+            .into_iter()
+            .map(FoldResponse::from_centered_rows)
+            .collect()),
+        Some(accumulator_ranges) => accumulator_ranges.combine(rows),
+    }
 }
 
 fn element_partitioned_decompose_fold_with_tiling<S: BlockDigits<D>, const D: usize>(
