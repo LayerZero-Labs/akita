@@ -435,7 +435,7 @@ freedom.
 | `crates/akita-params/src/descriptor_bytes.rs` and `crates/akita-params/src/schedule/descriptor.rs` | Method, group, dimensions, family, and counts bound through the instance descriptor before any group message |
 | `crates/akita-challenges/src/fold_draw.rs` | One fixed-length squeezed message per group, with nothing absorbed; packing rejects operator filtering |
 | `crates/akita-challenges/src/sampler/stream.rs` | Slot width, pool size, message length, and the bijective colex decoder |
-| `crates/akita-challenges/src/config.rs` and `sampler/mod.rs` in that crate | Production support ladder, fixed operator policies, runtime certificate containment |
+| `crates/akita-challenges/src/config.rs`, `operator_norm.rs` and `sampler/mod.rs` in that crate | Production support ladder, the certified operator-norm filter table, runtime certificate containment |
 | `crates/akita-params/src/transcript_grinding/plan.rs` and `crates/akita-params/src/transcript_grinding.rs` | Geometry-derived runs, the per-fold `FoldChallengeWork` price, structural count, response nonce width |
 | `crates/akita-prover/src/protocol/fold_grind.rs` | Joint response-admission search across groups |
 | `crates/akita-verifier/src/stages/stage1.rs` | Nonterminal range and physical-L2 claims tied into the recursive relation |

@@ -21,8 +21,9 @@ pub(crate) use stream::SparseChallengeShell;
 pub use stream::SparseChallengeStream;
 
 use akita_error::AkitaError;
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, OnceLock};
 
+use crate::operator_norm::{OperatorNormCertificate, RootRounding, OPERATOR_NORM_CERTIFICATES};
 use crate::{OperatorNormRejection, SparseChallengeConfig};
 
 use op_norm::OpNormTable;
@@ -30,49 +31,45 @@ use op_norm::OpNormTable;
 /// Maximum norm-filter candidates per indexed coordinate.
 const MAX_OP_NORM_ATTEMPTS: usize = 4096;
 
-const OP_NORM_PREDICATE_SCALE: u32 = 48;
-static D64_SELECTIVE_L2_OP_NORM_TABLE: LazyLock<Result<Arc<OpNormTable>, &'static str>> =
-    LazyLock::new(|| {
-        let config = crate::D64_SELECTIVE_L2_CHALLENGE_CONFIG;
-        let policy = OperatorNormRejection::D64_SELECTIVE_L2;
-        let table = OpNormTable::new(
-            64,
-            OP_NORM_PREDICATE_SCALE,
-            config.l1_norm() as u64,
+/// Predicate table of one certificate row, built on first use and checked to
+/// accept the row's whole certified true-norm subset.
+fn op_norm_table(certificate: &OperatorNormCertificate) -> Result<Arc<OpNormTable>, AkitaError> {
+    static TABLES: [OnceLock<Result<Arc<OpNormTable>, &'static str>>;
+        OPERATOR_NORM_CERTIFICATES.len()] =
+        [const { OnceLock::new() }; OPERATOR_NORM_CERTIFICATES.len()];
+    let cell = OPERATOR_NORM_CERTIFICATES
+        .iter()
+        .zip(&TABLES)
+        .find_map(|(row, cell)| (row == certificate).then_some(cell))
+        .ok_or_else(|| {
+            AkitaError::Internal("operator-norm certificate is not a table row".into())
+        })?;
+    cell.get_or_init(|| {
+        let policy = certificate.rejection;
+        let build = match certificate.root_rounding {
+            RootRounding::SignedEnclosure => OpNormTable::new,
+        };
+        let table = build(
+            certificate.ring_dimension,
+            policy.fractional_bits,
+            certificate.config.l1_norm() as u64,
             u64::from(policy.threshold),
         )
-        .map_err(|_| "failed to initialize the D64 selective-L2 operator-norm table")?;
+        .map_err(|_| "failed to initialize a certified operator-norm table")?;
         if !table.strict_threshold_contains_shrunken_subset(
             policy.fractional_bits,
             policy.root_coordinate_error_units,
             u64::from(policy.threshold),
             policy.rounding_margin_units,
         ) {
-            return Err("the D64 operator-norm table does not contain its certified subset");
+            return Err("an operator-norm table does not contain its certified subset");
         }
         Ok(Arc::new(table))
-    });
-static D128_SELECTIVE_L2_OP_NORM_TABLE: LazyLock<Result<Arc<OpNormTable>, &'static str>> =
-    LazyLock::new(|| {
-        let config = crate::D128_SELECTIVE_L2_CHALLENGE_CONFIG;
-        let policy = OperatorNormRejection::D128_SELECTIVE_L2;
-        let table = OpNormTable::new(
-            128,
-            OP_NORM_PREDICATE_SCALE,
-            config.l1_norm() as u64,
-            u64::from(policy.threshold),
-        )
-        .map_err(|_| "failed to initialize the D128 selective-L2 operator-norm table")?;
-        if !table.strict_threshold_contains_shrunken_subset(
-            policy.fractional_bits,
-            policy.root_coordinate_error_units,
-            u64::from(policy.threshold),
-            policy.rounding_margin_units,
-        ) {
-            return Err("the D128 operator-norm table does not contain its certified subset");
-        }
-        Ok(Arc::new(table))
-    });
+    })
+    .as_ref()
+    .map(Arc::clone)
+    .map_err(|message| AkitaError::InvalidSetup((*message).into()))
+}
 
 #[derive(Clone)]
 enum ChallengePolicy {
@@ -92,23 +89,10 @@ impl ChallengePolicy {
         let Some(rejection) = rejection else {
             return Ok(Self::Unrestricted);
         };
-        rejection
-            .validate(ring_d, cfg)
+        let certificate = rejection
+            .certificate(ring_d, cfg)
             .map_err(|error| AkitaError::InvalidSetup(error.into()))?;
-        let table = match rejection {
-            OperatorNormRejection::D64_SELECTIVE_L2 => &*D64_SELECTIVE_L2_OP_NORM_TABLE,
-            OperatorNormRejection::D128_SELECTIVE_L2 => &*D128_SELECTIVE_L2_OP_NORM_TABLE,
-            _ => {
-                return Err(AkitaError::InvalidSetup(
-                    "unsupported operator-norm rejection policy".into(),
-                ));
-            }
-        };
-        let table = Arc::clone(
-            table
-                .as_ref()
-                .map_err(|message| AkitaError::InvalidSetup((*message).into()))?,
-        );
+        let table = op_norm_table(certificate)?;
         Ok(Self::OperatorNorm {
             threshold: rejection.threshold,
             table,

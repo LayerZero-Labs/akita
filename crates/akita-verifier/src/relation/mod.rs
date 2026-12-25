@@ -450,11 +450,6 @@ impl<E: Field> RelationMatrixEvaluator<E> {
             self.relation_address_geometry,
         )
     }
-
-    pub(crate) fn witness_layout(&self) -> Result<&WitnessLayout, AkitaError> {
-        let context = &self.flat_context;
-        Ok(&context.witness_layout)
-    }
 }
 
 #[cfg(feature = "binary")]
