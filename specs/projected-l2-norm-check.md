@@ -714,11 +714,16 @@ store, through D6.
   evaluation, `build_w_evals_compact` and the Stage-2 first bind have `I16`
   kernels; the first bind folds each pair directly with the compact-fold lookup
   table's own entry formula, and the fold's digit bound comes from the exact
-  extrema and feeds `FoldAccumulatorRanges::certify`. The Stage-1 digit-range
-  prover, the compact quotient prefix, coefficient packing, the binary root
-  and tensor packing (until E6 adds it for Fp64 producers) have no `I16` kernel
-  and return a typed unsupported error; D6 keeps an `I16` store away from
-  them. Transfer appends
+  extrema and feeds `FoldAccumulatorRanges::certify`. Coefficient packing gets
+  its `I16` path in E7: `seam_packing_partials` reads the source witness
+  through `CoeffSlab` instead of `packed_digits()`. E7 also admits the first
+  schedules that need it, those whose packing fold reads a projected-L2
+  producer's witness (fold 1 after a projected-L2 fold 0, as in every studied
+  `+1` to `+3` row). The Stage-1 digit-range prover, the compact quotient
+  prefix and the binary root have no `I16` kernel, nor does tensor packing
+  until E6 adds it for Fp64 producers; they return a typed unsupported error,
+  and D6 keeps an `I16` store away from them (and from coefficient packing
+  until E7). Transfer appends
   `SuccessorEncoding::SignedI16` (little endian, two bytes per coefficient);
   decoding rejects a wrong length, a value outside `±witness_coeff_abs()`, and
   a packet whose values all fit the packed range (non-canonical).
@@ -727,14 +732,21 @@ store, through D6.
   largest deterministic response-cell bound in the study's rows is 31,133. It
   lands with the first planned schedule above `2^15 − 1`.
 - **Prover admission** (D6) holds the only width rules left, and the verifier
-  never checks them: `validate_fold_response_capacity`, which the prover and
-  the planner call and the verifier does not ("one backend's capacity must not
-  decide which schedules verify"), rejects a schedule unless every
-  deterministic cell bound fits the widest store (`X_j ≤ 2^15 − 1`, or
-  `2^31 − 1` after E10 with one block's worst case inside `i64`), a witness
-  whose bound leaves the packed range is consumed only by engines with a
-  kernel for its store, and the accepted response bound `min(β_∞, ⌊√Z_acc⌋)`
-  fits the `i32` response carrier (`β_∞` from `fold_witness_beta_inf`).
+  never checks them. One pure function in `akita-params` (E5) computes every
+  deterministic cell and response bound of a schedule: `witness_coeff_abs()`
+  per producer, `X_j` per part, and `min(β_∞, ⌊√Z_acc⌋)` per fold (`β_∞` from
+  `fold_witness_beta_inf`). Two callers compare its output with a plain-data
+  capacity: `validate_fold_response_capacity`, which the prover backend calls
+  at admission and the verifier does not ("one backend's capacity must not
+  decide which schedules verify"), and the planner, from E4's opt-in. The
+  capacity is declared in `akita-params`, because `akita-planner` cannot
+  depend on `akita-cpu-backend` (`scripts/check-crate-deps.sh`): the widest
+  cell store (`2^15 − 1`, or `2^31 − 1` after E10 with one block's worst case
+  inside `i64`), the consumers without a kernel for a store, and the `i32`
+  response carrier. A schedule is admitted only if every bound fits the
+  widest store, a witness whose bound leaves the packed range reaches only
+  consumers with a kernel for its store, and every accepted response bound
+  fits the carrier.
 
 The planner may prefer schedules whose honest cells (8σ of the level's own
 cap) fit a narrower store; that is a cost term, never an admissibility check.
@@ -805,7 +817,7 @@ cap) fit a narrower store; that is a cost term, never an admissibility check.
 | `ProjectedL2Shape` | `akita-params` | parts (segments, `H_j`, `X_j`, `a_j`), square sets and caps, `cap_Z2`, `ResponseNorm`, optional shifts (`ẑ` with `T_max`; F-A or F-B per field segment), optional flip bit, compression point |
 | `SegmentBound::{DigitRange(..), L2Squared { cap }, NegativeBinary, Unbounded}` | `akita-params` | total map over `ResponseDigits`, `OpeningDigits`, `InnerImageDigits`, `QuotientDigits`, `CompressionDigits` |
 | `ResponseNorm::{FromDigitNorms, Exact(PhysicalL2NormProofShape)}` | `akita-params` | routes (a), (b) and (c) |
-| `CommittedGroupParams::witness_coeff_abs`, `validate_fold_response_capacity` | `akita-params` | the deterministic coefficient bound of a producer's witness (sizes the import check) and the static storage admission (D6); no storage-width decision (D-W) |
+| `CommittedGroupParams::witness_coeff_abs`, the deterministic-bound function, `validate_fold_response_capacity` | `akita-params` | the deterministic coefficient bound of a producer's witness (sizes the import check), every deterministic cell and response bound of a schedule, and the prover admission (D6) against a declared capacity; no storage-width decision (D-W) |
 | `SisKey::{Linf, LinfSmallModulus, L2(SisL2TableKey)}`, `CommitMatrix<R: MatrixRole>`, `collision_bound` | `akita-params` | one bound-to-price map over a comparison class, used by planner, estimator, audit and the SIS occurrence inventory (`schedule/sis_occurrences.rs`); replaces `LinfCommitMatrix<R>` |
 | `OperatorNormCertificate`, `collision_operator_bound` | `akita-challenges` | certificate table |
 | `TerminalResponseShape` (`coeff_width`, `X_term`, searched Rice width) | `akita-params` | terminal encoding constants; checks D23, D24 |
@@ -965,6 +977,14 @@ release `.text` (+2%) and build time (+5%).
 - **Proving that every cell and accumulator fits a storage width.** Rejected
   (D-W): storage is invisible to the verifier, and a proved fit at today's
   widths forces extra planes and folds (study rows A → `+1`: 5.6–7.6 kB).
+- **A run-time cell event.** Bounding cells by a tail over the challenge signs,
+  as the study's first rows did, and adding a per-attempt event "every cell
+  within its scheduled `X_j`" to C2, charged to `δ_other`. Rejected: it brings
+  back a completeness term that depends on storage (Invariant 9), and
+  `ProjectionForward` rejects a cell above `plan.z_abs_cap()` with
+  `InvalidInput` (`akita-projection/src/forward.rs`), which ends the proof
+  instead of moving to the next nonce. `X_j` stays deterministic, and
+  coefficient packing gets an `I16` path instead (E7).
 
 ## Known Limitations
 
@@ -1048,9 +1068,9 @@ Extension pull requests, base `dev`, feature `projected-l2`:
 | E2 | Verifier: V1–V7, term evaluators, L2 collision for B and D | rejection tests | E1, S4 |
 | E3 | CPU kernels: `project_segments`, square sums, interval weights, streamed `Πᵀλ` | tables against verifier evaluators; new criterion group | E1, S4 |
 | E4 | Prover orchestration (fold attempts with image acceptance, C2), planner opt-in with the class checks D20–D22, the run-out check D26 and the C3 bound, first-slice end-to-end rows, golden rows | end-to-end; proof size equals the shape; one rejection per schedule-level check | E2, E3, E5, E8 |
-| E5 | `I16` cells (D-W): `WitnessCoeffs::I16`, the promoting writer, `I16` kernels and the direct first bind, `SuccessorEncoding::SignedI16`, the prover admission D6; lands in E4's train, because the first slice is its first producer | Storage tests; code-size numbers | S7, #551, E1 |
+| E5 | `I16` cells (D-W): `WitnessCoeffs::I16`, the promoting writer, `I16` kernels and the direct first bind, `SuccessorEncoding::SignedI16`, the prover admission D6 with its deterministic-bound function and declared capacity; lands in E4's train, because the first slice is its first producer | Storage tests; code-size numbers | S7, #551, E1 |
 | E6 | Planner search: radices, route choice, splitting; Euclidean B and D keys through the `L2Squared` arm of `rounded_up_collision_bound`, ring dimension 32 included, with the recorded table digest of P8; filtered draws at unpacked levels of ring dimension 256 and 512 (P5); the searched Rice width (D24) and the shifted envelopes in the search; tensor packing for `I16` cells (Fp64); new schedule artifacts (rule 6), outside `artifacts/schedules-dev/` (O-11) | artifact drift; audit; a level that is not projected-L2 keeps its challenge family and bytes | E4, E5, E8, E9, S6, #552 |
-| E7 | Packing levels: `validate_level_opening_execution` accepts an L2 A route on projected-L2 levels only; packed A priced at the drawn family's `Γ` (P5); D19 and V6's multi-chunk check; packed folds in the planner; optionally, per-level pools (O-14) | end-to-end at a packed fold 1 (one chunk) and a two-chunk packed fold; rejection of an L2 A route at a packing fold that is not projected-L2 | E4, #548 |
+| E7 | Packing levels: `validate_level_opening_execution` accepts an L2 A route on projected-L2 levels only; packed A priced at the drawn family's `Γ` (P5); D19 and V6's multi-chunk check; the `I16` coefficient-packing path (`seam_packing_partials` through `CoeffSlab`), removed from D6's list; packed folds in the planner; optionally, per-level pools (O-14) | end-to-end at a packed fold 1 (one chunk) and a two-chunk packed fold; rejection of an L2 A route at a packing fold that is not projected-L2 | E4, #548 |
 | E8 | Terminal encoding: `TerminalResponseShape` gains `coeff_width` and `X_term` (D23) and the searched Rice width (D24), appended and omitted when absent; width-generic decoder; exact `i32` terminal mat-vec; prover terminal acceptance at the scheduled width | Terminal encoding tests; existing terminal bytes identical | E1 |
 | E9 | Shifts and flip bits: the `ẑ` shift with its linear sums (V4, V5), F-A and F-B on `ê` and `t̂` at levels ≥ 1, the compression flip bit, `ω₀` with its components in `weights_at`, the shifted envelopes (C4), D25 | Shift tests | E4 |
 | E10 | `I32` cells with an `i64` fold path, `SuccessorEncoding::SignedI32`; D6's bound raised to `2^31 − 1` | Storage tests at `I32` | E5; only for a schedule whose deterministic cell bound exceeds `2^15 − 1` |
@@ -1059,7 +1079,7 @@ Owners of the levers adopted beyond the base design:
 
 | Lever | Owner |
 |---|---|
-| 1, storage (D-W) | #546, #551 (accumulators); S7 and E5 (`I16` cells); E10 (`I32` cells) |
+| 1, storage (D-W) | #546, #551 (accumulators); S7 and E5 (`I16` cells, D6); E7 (`I16` coefficient packing); E10 (`I32` cells) |
 | 2, terminal width | E8 |
 | 3, shifts and flip bits | E9 |
 | 5, filtered packing draws | #544, #548; E7 (per-level gate); E4 (D26); E6 (unpacked 256 and 512) |
