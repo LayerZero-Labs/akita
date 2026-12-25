@@ -955,8 +955,17 @@ with a typed error in release builds, unless:
 - D13 the level opens no precommitted or setup-prefix group: their A key is
   L∞ by construction ("precommitted A cannot use an L2 security route"), and a
   projected-L2 occurrence certifies no useful L∞ radius for it;
-- D14 A's stored `response_l2_sq_cap` equals `cap_Z2`; A's stored
-  `norm_proof_shape` is ignored on the level (O-15);
+- D14 `cap_Z2` has one stored copy, A's `response_l2_sq_cap`, and the
+  projected-L2 stored form carries none. Under route (b) the check recomputes
+  `cap_Z2` from the shape's constants by the route table and rejects a stored
+  value that differs; under route (a) the stored value is the enforced cap,
+  which the planner sets to `Z_acc`. A's stored `norm_proof_shape` is
+  `Direct { physical_response_len }` at the length
+  `validate_l2_response_shape` already requires (A's input width times
+  `d_A`), and nothing else; the planner stores the same value for the
+  terminal's L2 route (`suffix_dp/terminal.rs`). No consumer reads it on the
+  level, since each reads the level's `FoldProofShape`, so it is pinned only to
+  give the level one stored encoding;
 - D15 the square sets of each `L2Squared` segment partition it;
 - D16 the parts are disjoint and cover `I_Z ∪ I_E ∪ I_T`;
 - D17 the radii B and D are priced at equal `Σ_{σ ⊆ I_T} cap_σ` and
@@ -1041,17 +1050,16 @@ relaxes `validate_level_opening_execution` for levels whose `NormCheck` is
 route.
 
 Rules. `akita-params` does not depend on `akita-types`
-(`scripts/check-crate-deps.sh`). A's stored route is unchanged; E1 decides how
-the new stored form refers to it. `ẑ` gets its own radix (today fold digits
-reuse `log_basis_open`). Plans crossing the backend trait are plain data. A
-projected-L2 level opens no Stage-1 session and runs no physical-L2 engine;
-the binary root's shared Stage-1 and Stage-2 transports are not modified.
-Stage-2 compact kernels are exact up to `|w| ≤ 2^30` and bypass
-their pair-fold lookup table for wide coefficients; E10 keeps cells above
-`2^30` off them. The L2 audit, which
-today rebuilds A only for fold level ≥ 3, one claim, one chunk and basis ≥ 8,
-prices through `collision_bound`. New code lives in new modules behind
-`projected-l2`.
+(`scripts/check-crate-deps.sh`). A's stored route keeps its form, and D14
+fixes how the new stored form relates to it. `ẑ` gets its own radix (today
+fold digits reuse `log_basis_open`). Plans crossing the backend trait are
+plain data. A projected-L2 level opens no Stage-1 session and runs no
+physical-L2 engine; the binary root's shared Stage-1 and Stage-2 transports
+are not modified. Stage-2 compact kernels are exact up to `|w| ≤ 2^30` and
+bypass their pair-fold lookup table for wide coefficients; E10 keeps cells
+above `2^30` off them. The L2 audit, which today rebuilds A only for fold
+level ≥ 3, one claim, one chunk and basis ≥ 8, prices through
+`collision_bound`. New code lives in new modules behind `projected-l2`.
 
 Guardrails per pull request: bytes exact (golden digests, artifact drift);
 kernel benchmarks within ±2% (`scripts/bench_ab.py`); end-to-end phases within
@@ -1308,10 +1316,9 @@ slice the planner chooses routes (P4).
   the sparse-challenge spec estimates 2 to 3.4 times the candidates), which
   changes only those levels' challenge streams. If adopted, E7 owns it;
   pending the study's numbers.
-- **O-15** How the new stored form relates to A's stored route: D14 requires
-  `response_l2_sq_cap = cap_Z2` and ignores `norm_proof_shape`; E1 decides
-  whether the stored form carries `cap_Z2` once and how decoding rejects a
-  disagreement.
+- **O-15** Closed: `cap_Z2` is stored once, as A's cap, recomputed and
+  compared under route (b), and A's `norm_proof_shape` is pinned to its one
+  `Direct` value (D14).
 - **O-16** Small-modulus groups under projected L2. Today's no-wrap rule is
   `N + q'·K ≤ (p − 1)/2` with `N = W·d·h·chunks·Z + blocks·κ₁·T`
   (`IntegerQuotientBounds::numerator_abs`), where the response reach `Z`, the
