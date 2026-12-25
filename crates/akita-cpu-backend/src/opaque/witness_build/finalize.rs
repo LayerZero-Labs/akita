@@ -138,8 +138,18 @@ impl<F: Field + CanonicalEncoding> RingRelationWitness<F> {
 pub(crate) struct CpuRecursiveWitnessBuilder(PackedSignedDigitWriter);
 
 impl CpuRecursiveWitnessBuilder {
-    fn new(len: usize, width: u8) -> Result<Self, AkitaError> {
-        Ok(Self(PackedSignedDigitWriter::new(len, width)?))
+    /// Allocate storage for `len` coefficients `c` with
+    /// `-coeff_abs <= c < coeff_abs`.
+    ///
+    /// Extension seam: projected L2 norm check. The storage width of a built
+    /// witness is chosen here and nowhere else, from the bound that
+    /// `CommittedGroupParams::witness_coeff_abs` derives from the level.
+    fn new(len: usize, coeff_abs: u64) -> Result<Self, AkitaError> {
+        let twos_complement_bits = u64::BITS - coeff_abs.saturating_sub(1).leading_zeros() + 1;
+        let packed_width = u8::try_from(twos_complement_bits).map_err(|_| {
+            AkitaError::Internal("recursive witness basis does not fit i8 storage".into())
+        })?;
+        Ok(Self(PackedSignedDigitWriter::new(len, packed_width)?))
     }
 
     fn finish(self) -> Result<crate::sources::packed_digits::PackedSignedDigits, AkitaError> {
@@ -687,12 +697,9 @@ where
     // decompose their coefficients. The whole-buffer certificate and physical
     // packed width therefore use the widest basis that emits coefficients.
     let known_balanced_log_basis = lp.witness_log_basis();
-    let packed_width = u8::try_from(known_balanced_log_basis).map_err(|_| {
-        AkitaError::Internal("recursive witness basis does not fit i8 storage".into())
-    })?;
     let mut out = {
         let _span = tracing::info_span!("ring_switch_allocate_output").entered();
-        CpuRecursiveWitnessBuilder::new(witness_layout.live_coeff_len(), packed_width)?
+        CpuRecursiveWitnessBuilder::new(witness_layout.live_coeff_len(), lp.witness_coeff_abs()?)?
     };
     for unit in witness_layout.units() {
         let group_index = unit.group_index();
