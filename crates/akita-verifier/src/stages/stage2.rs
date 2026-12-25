@@ -226,11 +226,11 @@ impl<E: Field> CompressionTerms<'_, E> {
 /// Each Stage 2 term's weights at the Stage 2 point, before
 /// [`Self::accumulate`] sums them into `ω₀`, `ω₁` and `ω₂`.
 ///
-/// Extension seam: projected L2 norm check (#538). A shift `T_g` of a segment
-/// `g` adds `−T_g·μ_g·ω_g^rec(r)` to `ω₀`, and the compression flip bit `f`
-/// replaces `ω_C(r)` by `(1 − 2f)·ω_C(r)` in `ω₁` and adds `−f·ω_C(r)` to
-/// `ω₀`. Both corrections read components this value keeps apart:
-/// `ω_C(r)` is [`CompressionWeights::relation`], and `ω_g^rec(r)` is the part
+/// Extension seam: projected L2 norm check (#538), seam M4. A shift `T_g` of
+/// a segment `g` adds `−T_g·μ_g·ω_g^rec(r)` to `ω₀`, and the compression flip
+/// bit `f` replaces `ω_C(r)` by `(1 − 2f)·ω_C(r)` in `ω₁` and adds
+/// `−f·ω_C(r)` to `ω₀`. Both corrections read components this value keeps
+/// apart: `ω_C(r)` is [`CompressionWeights::relation`], and `ω_g^rec(r)` is the part
 /// of the relation, opening and response-norm weights at `g`'s cells, which
 /// their evaluators split out once a segment is shifted. The corrections are
 /// applied in [`Self::accumulate`], so the terms' evaluators and the

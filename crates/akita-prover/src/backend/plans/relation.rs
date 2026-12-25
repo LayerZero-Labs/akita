@@ -105,11 +105,12 @@ pub enum Stage2OpeningDescription<'a, E: Field> {
 /// plan fixes the session geometry. Only the fold orchestration builds this
 /// value.
 ///
-/// Extension seam: projected L2 norm check (#538). The projected L2 norm check
-/// enters as a [`NormCheckTerms`] variant. Its segment shifts and compression
-/// flip bit add a term whose public weight `ω₀` rescales the recomposition
-/// weights of the shifted segments and the compression rows; that term is a
-/// new field here, compiled by the backend next to the relation it corrects.
+/// Extension seam: projected L2 norm check (#538), seam M4. The projected L2
+/// norm check enters as a [`NormCheckTerms`] variant. Its segment shifts and
+/// compression flip bit add a term whose public weight `ω₀` rescales the
+/// recomposition weights of the shifted segments and the compression rows;
+/// that term is a new field here, compiled by the backend next to the
+/// relation it corrects.
 pub struct RelationSumcheckTerms<'a, F: Field, E: Field> {
     pub(crate) norm_check: NormCheckTerms<'a, E>,
     pub(crate) relation: RelationWeightRequest<'a, F, E>,
