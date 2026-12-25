@@ -274,8 +274,9 @@ where
         Some(predecessor),
         next_params.map(|next| &next.params),
     )?;
-    // Extension seam: projected L2 norm check (#538). Refuses such a level
-    // before any of its transcript activity.
+    // Extension seam: projected L2 norm check (#538). Refuses a projected-L2
+    // level before any of its transcript activity; the norm-check engines
+    // take its place here.
     fold_shape.digit_range_plan()?;
     fold_shape.validate_base_field_bits(F::MODULUS_BITS)?;
     let opening_payload = receive_opening_payload::<F, E, _>(

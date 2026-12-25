@@ -160,8 +160,9 @@ impl PendingQueryEdge {
         let payload = akita_schedules::planner_support::nonterminal_level_payload_bytes(
             policy,
             &producer,
-            // Extension seam: projected L2 norm check (#538). The planner places no
-            // projected-L2 level, the only kind that reads its predecessor.
+            // Extension seam: projected L2 norm check (#538). Only a projected-L2
+            // level reads its predecessor's witness bound, and the planner places
+            // none; projected-L2 placement passes that bound here.
             None,
             &self.opening_layout,
             successor,
@@ -472,8 +473,9 @@ fn child_edge_price(
     let payload = akita_schedules::planner_support::nonterminal_level_payload_bytes(
         edge.policy,
         &edge.candidate_params,
-        // Extension seam: projected L2 norm check (#538). The planner places no
-        // projected-L2 level, the only kind that reads its predecessor.
+        // Extension seam: projected L2 norm check (#538). Only a projected-L2
+        // level reads its predecessor's witness bound, and the planner places
+        // none; projected-L2 placement passes that bound here.
         None,
         edge.opening_layout,
         successor,
@@ -615,8 +617,9 @@ fn direct_edge_lower_bound(
         opening_layout,
         policy.claim_ext_degree,
         relation_geometry,
-        // Extension seam: projected L2 norm check (#538). The planner places no
-        // projected-L2 level, the only kind that reads its predecessor.
+        // Extension seam: projected L2 norm check (#538). Only a projected-L2
+        // level reads its predecessor's witness bound, and the planner places
+        // none; projected-L2 placement passes that bound here.
         None,
         None,
     )?

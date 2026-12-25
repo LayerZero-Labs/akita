@@ -119,8 +119,8 @@ impl SumcheckProtocol {
 /// Fixed-width logical query identity in verifier replay order.
 ///
 /// Site identifier 117 and canonical discriminator 19 are reserved for the
-/// zero-knowledge branch `whiteout/e2e` (`specs/projected-l2-norm-check.md`,
-/// O-12); the projected-L2 sites start after them.
+/// zero-knowledge branch `whiteout/e2e`; the projected-L2 sites start after
+/// them.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum GrindingSite {
     EvaluationBatch {

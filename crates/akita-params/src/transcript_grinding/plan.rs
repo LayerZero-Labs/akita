@@ -67,8 +67,9 @@ pub fn transcript_grinding_cost_for_planner_edge(
         claim_extension_degree,
         level,
         params,
-        // Extension seam: projected L2 norm check (#538). The planner places
-        // no projected-L2 level, the only kind that reads its predecessor.
+        // Extension seam: projected L2 norm check (#538). Only a projected-L2
+        // level reads its predecessor's witness bound, and the planner places
+        // none; projected-L2 placement passes that bound here.
         None,
         relation_geometry,
         layout,

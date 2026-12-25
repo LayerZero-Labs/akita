@@ -210,9 +210,10 @@ impl FoldProofShape {
 
     /// Topology of the Stage 1 digit-range proof.
     ///
-    /// Extension seam: projected L2 norm check (#538). No prover or verifier
-    /// runs that check yet; both call this before any transcript activity of
-    /// the level.
+    /// Extension seam: projected L2 norm check (#538). Prover and verifier call
+    /// this before any transcript activity of a level, so a projected-L2
+    /// level, which has no Stage 1 proof, is refused before its first message.
+    /// The norm-check engines branch on the level's norm check in its place.
     ///
     /// # Errors
     ///
@@ -221,7 +222,7 @@ impl FoldProofShape {
         match &self.norm_check {
             NormCheck::DigitRange(shape) => Ok(shape.plan()),
             NormCheck::ProjectedL2(_) => Err(AkitaError::UnsupportedSchedule(
-                "no prover or verifier runs the projected L2 norm check yet (#538)".into(),
+                "the projected L2 norm check has no prover or verifier engine (#538)".into(),
             )),
         }
     }
