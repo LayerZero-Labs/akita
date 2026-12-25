@@ -63,8 +63,8 @@ pub struct TailSegmentLayout {
 
 /// Per-group terminal segment geometry.
 ///
-/// The stored form appends `coeff_width` and omits it when `I16`
-/// (`stored_form`).
+/// A group with `I16` cells keeps the six-field stored form; `stored_form`
+/// describes where each format carries an `I32` width.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TailSegmentGroupLayout {
     pub z_coords: usize,
