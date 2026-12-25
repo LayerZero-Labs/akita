@@ -184,12 +184,12 @@ where
     let domain = plan.digit_witness_domain();
     if plan.relation_address_geometry() != rs.relation_address_geometry
         || domain.live_len() != rs.witness_len
-        || plan.digit_range_plan().basis() != rs.b
     {
         return Err(AkitaError::Internal(
             "ring-switch output disagrees with the relation/range-image plan".into(),
         ));
     }
+    let digit_range = akita_params::DigitRangePlan::new(rs.b)?;
     let digit_range_equality_col_bits = rs
         .tau0
         .len()
@@ -210,7 +210,7 @@ where
     }
     let equality_coordinates = equality_point.clone().into_coordinates();
     let stage1_plan = crate::backend::ValidatedStage1Plan::new(
-        plan.digit_range_plan(),
+        digit_range,
         domain,
         equality_point,
         physical_plan.clone(),
@@ -228,7 +228,7 @@ where
     } = prove_stage1_session::<F, E, B, C>(
         ctx.backend(),
         session_handle,
-        plan.digit_range_plan(),
+        digit_range,
         domain,
         equality_coordinates,
         physical_plan.as_ref(),
@@ -579,10 +579,7 @@ where
     let live_relation_lane_count = geometry.live_relation_lane_count();
     let relation_lane_variable_count = geometry.relation_lane_variable_count();
     let relation_coefficient_variable_count = geometry.relation_coefficient_variable_count();
-    if plan.relation_address_geometry() != geometry
-        || domain.live_len() != rs.witness_len
-        || plan.digit_range_plan().basis() != rs.b
-    {
+    if plan.relation_address_geometry() != geometry || domain.live_len() != rs.witness_len {
         return Err(AkitaError::Internal(
             "ring-switch output disagrees with the relation/range-image plan".into(),
         ));
@@ -593,7 +590,7 @@ where
         batching_coeff,
         stage1_point,
         range_image_evaluation,
-        plan.digit_range_plan().basis(),
+        rs.b,
         relation,
         live_relation_lane_count,
         relation_lane_variable_count,

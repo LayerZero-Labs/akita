@@ -120,7 +120,6 @@ where
     let relation_plan = RelationRangeImagePlan::new(
         akita_params::RelationWitnessGeometry::for_level(lp, opening_batch, E::DEGREE)?,
         geometry,
-        akita_params::DigitRangePlan::new(1usize << lp.open().digits.log_basis)?,
         witness_layout.clone(),
         opening_batch,
     )?;

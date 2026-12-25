@@ -7,9 +7,9 @@ use akita_error::AkitaError;
 use jolt_field::{Field, Ring};
 
 use akita_params::{
-    CommittedGroupParams, DigitRangePlan, FlatBooleanDomain, InnerCommitSecurityRoute,
-    OpeningClaimsLayout, PhysicalL2NormProofShape, RelationAddressGeometry, RelationRowFamily,
-    RelationWitnessGeometry, WitnessLayout,
+    CommittedGroupParams, FlatBooleanDomain, InnerCommitSecurityRoute, OpeningClaimsLayout,
+    PhysicalL2NormProofShape, RelationAddressGeometry, RelationRowFamily, RelationWitnessGeometry,
+    WitnessLayout,
 };
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -407,14 +407,17 @@ impl RelationRangeImageGroupPlan {
 
 /// Checked semantic plan for the direct relation/evaluation-trace/range-image sum-check.
 ///
-/// This plan joins the existing flat coefficient domain, Stage 1 range basis,
-/// semantic witness layout, opening-claim order, and per-role dimensions. Mutable
-/// compact/folded tables remain prover state and are intentionally not represented here.
+/// This plan joins the existing flat coefficient domain, semantic witness layout,
+/// opening-claim order, and per-role dimensions. Mutable compact/folded tables
+/// remain prover state and are intentionally not represented here.
+///
+/// Extension seam: projected L2 norm check. The plan is geometry only and holds
+/// no digit-range topology, so it exists for any digit basis. Code that runs or
+/// sizes the Stage 1 range proof builds its own [`akita_params::DigitRangePlan`].
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RelationRangeImagePlan {
     relation_witness_geometry: RelationWitnessGeometry,
     relation_address_geometry: RelationAddressGeometry,
-    digit_range_plan: DigitRangePlan,
     witness_layout: WitnessLayout,
     groups: Vec<RelationRangeImageGroupPlan>,
 }
@@ -430,7 +433,6 @@ impl RelationRangeImagePlan {
     pub fn new(
         relation_witness_geometry: RelationWitnessGeometry,
         relation_address_geometry: RelationAddressGeometry,
-        digit_range_plan: DigitRangePlan,
         witness_layout: WitnessLayout,
         opening_batch: &OpeningClaimsLayout,
     ) -> Result<Self, AkitaError> {
@@ -581,7 +583,6 @@ impl RelationRangeImagePlan {
         Ok(Self {
             relation_witness_geometry,
             relation_address_geometry,
-            digit_range_plan,
             witness_layout,
             groups,
         })
@@ -603,12 +604,6 @@ impl RelationRangeImagePlan {
     #[must_use]
     pub fn digit_witness_domain(&self) -> FlatBooleanDomain {
         self.relation_address_geometry.digit_witness_domain()
-    }
-
-    /// Global range-basis authority shared with Stage 1.
-    #[must_use]
-    pub fn digit_range_plan(&self) -> DigitRangePlan {
-        self.digit_range_plan
     }
 
     /// Canonical semantic witness layout.
@@ -805,7 +800,7 @@ mod tests {
 
     #[test]
     fn consistency_row_rejects_an_absent_group() {
-        let plan = plan_for(&[1], 1, CommitmentRingDims::uniform(64), 64, 4);
+        let plan = plan_for(&[1], 1, CommitmentRingDims::uniform(64), 64);
         assert!(plan.consistency_row_index(0).is_ok());
         assert!(matches!(
             plan.consistency_row_index(1),
@@ -815,7 +810,7 @@ mod tests {
 
     #[test]
     fn consistency_row_rejects_a_group_missing_from_supplied_geometry() {
-        let fixture = plan_for(&[1], 1, CommitmentRingDims::uniform(64), 64, 4);
+        let fixture = plan_for(&[1], 1, CommitmentRingDims::uniform(64), 64);
         let relation_geometry = fixture.relation_witness_geometry().clone();
         let mut cursor = 0;
         let rows = relation_geometry
@@ -840,7 +835,6 @@ mod tests {
         let plan = RelationRangeImagePlan::new(
             relation_geometry,
             address_geometry,
-            DigitRangePlan::new(4).unwrap(),
             witness_layout,
             &opening_batch,
         )
@@ -857,7 +851,6 @@ mod tests {
         chunks_per_group: usize,
         role_dims: CommitmentRingDims,
         opening_ring_dimension: usize,
-        basis: usize,
     ) -> RelationRangeImagePlan {
         let opening_batch = OpeningClaimsLayout::from_groups(
             group_sizes
@@ -880,18 +873,12 @@ mod tests {
             witness_layout.live_coeff_len(),
         )
         .unwrap();
-        RelationRangeImagePlan::new(
-            relation_geometry,
-            geometry,
-            DigitRangePlan::new(basis).unwrap(),
-            witness_layout,
-            &opening_batch,
-        )
-        .unwrap()
+        RelationRangeImagePlan::new(relation_geometry, geometry, witness_layout, &opening_batch)
+            .unwrap()
     }
 
     #[test]
-    fn plan_covers_group_chunk_dimension_and_basis_cross_product() {
+    fn plan_covers_group_chunk_and_dimension_cross_product() {
         for group_sizes in [&[2][..], &[1, 2][..]] {
             for chunks_per_group in [1, 2] {
                 for role_dims in [
@@ -902,28 +889,19 @@ mod tests {
                         opening: 64,
                     },
                 ] {
-                    for basis in [4, 8, 16, 32, 64] {
-                        let plan = plan_for(
-                            group_sizes,
-                            chunks_per_group,
-                            role_dims,
-                            role_dims.d_d(),
-                            basis,
-                        );
-                        assert_eq!(plan.digit_range_plan().basis(), basis);
-                        let geometry = plan.relation_address_geometry();
-                        assert_eq!(geometry.relation_coefficient_block_len(), role_dims.d_d());
-                        assert_eq!(
-                            geometry.live_relation_lane_count()
-                                * geometry.relation_coefficient_block_len(),
-                            plan.digit_witness_domain().live_len()
-                        );
-                        assert_eq!(plan.groups().len(), group_sizes.len());
-                        assert_eq!(
-                            plan.groups()[0].group_index(),
-                            group_sizes.len().saturating_sub(1)
-                        );
-                    }
+                    let plan = plan_for(group_sizes, chunks_per_group, role_dims, role_dims.d_d());
+                    let geometry = plan.relation_address_geometry();
+                    assert_eq!(geometry.relation_coefficient_block_len(), role_dims.d_d());
+                    assert_eq!(
+                        geometry.live_relation_lane_count()
+                            * geometry.relation_coefficient_block_len(),
+                        plan.digit_witness_domain().live_len()
+                    );
+                    assert_eq!(plan.groups().len(), group_sizes.len());
+                    assert_eq!(
+                        plan.groups()[0].group_index(),
+                        group_sizes.len().saturating_sub(1)
+                    );
                 }
             }
         }
@@ -931,7 +909,7 @@ mod tests {
 
     #[test]
     fn plan_preserves_global_claim_ranges_in_physical_group_order() {
-        let plan = plan_for(&[2, 3], 2, CommitmentRingDims::uniform(64), 64, 8);
+        let plan = plan_for(&[2, 3], 2, CommitmentRingDims::uniform(64), 64);
         assert_eq!(plan.groups()[0].group_index(), 1);
         assert_eq!(plan.groups()[0].claim_range(), 2..5);
         assert_eq!(plan.groups()[0].unit_indices(), &[0, 2]);
@@ -942,7 +920,7 @@ mod tests {
 
     #[test]
     fn plan_common_block_ignores_outgoing_repacking() {
-        let plan = plan_for(&[1], 1, CommitmentRingDims::uniform(128), 64, 8);
+        let plan = plan_for(&[1], 1, CommitmentRingDims::uniform(128), 64);
         let geometry = plan.relation_address_geometry();
         assert_eq!(geometry.relation_coefficient_block_len(), 128);
         assert_eq!(
@@ -964,7 +942,6 @@ mod tests {
         assert!(RelationRangeImagePlan::new(
             relation_geometry.clone(),
             short_geometry,
-            DigitRangePlan::new(8).unwrap(),
             witness_layout.clone(),
             &opening_batch,
         )
@@ -984,7 +961,6 @@ mod tests {
         assert!(RelationRangeImagePlan::new(
             relation_geometry,
             geometry,
-            DigitRangePlan::new(8).unwrap(),
             malformed,
             &opening_batch,
         )
@@ -1019,7 +995,6 @@ mod tests {
         assert!(RelationRangeImagePlan::new(
             relation_geometry.clone(),
             address_geometry,
-            DigitRangePlan::new(8).unwrap(),
             malformed,
             &opening_batch,
         )
@@ -1040,7 +1015,6 @@ mod tests {
         assert!(RelationRangeImagePlan::new(
             relation_geometry.clone(),
             address_geometry,
-            DigitRangePlan::new(8).unwrap(),
             malformed,
             &opening_batch,
         )
@@ -1068,7 +1042,6 @@ mod tests {
         assert!(RelationRangeImagePlan::new(
             relation_geometry,
             address_geometry,
-            DigitRangePlan::new(8).unwrap(),
             malformed,
             &opening_batch,
         )

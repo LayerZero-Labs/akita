@@ -9,7 +9,7 @@ use crate::coefficient_packing_relation::{
 use crate::stages::opening_claims::{FoldPrefix, PreparedFoldOpeningPoint};
 use crate::stages::ring_switch::RingSwitchVerifyOutput;
 use akita_error::AkitaError;
-use akita_params::{CommittedGroupParams, DigitRangePlan, RelationWitnessGeometry};
+use akita_params::{CommittedGroupParams, RelationWitnessGeometry};
 use akita_types::{
     relation_claim_from_compressed_rhs_extension, FpExtEncoding, RelationRangeImagePlan,
     RingRelationInstance,
@@ -49,7 +49,6 @@ where
     let relation_range_image_plan = RelationRangeImagePlan::new(
         relation_geometry,
         rs.relation_address_geometry,
-        DigitRangePlan::new(rs.b)?,
         rs.relation_matrix_evaluator.witness_layout()?.clone(),
         opening_batch,
     )?;
