@@ -13,7 +13,8 @@ use std::collections::HashMap;
 use std::time::Instant;
 
 use crate::model::{
-    Axes, Choice, Geometry, KeptPrefix, Level, Model, RootPin, Terminal, TerminalWire, Witness,
+    Axes, Choice, Geometry, KeptPrefix, Level, Model, RootPin, Storage, Terminal, TerminalWire,
+    Witness,
 };
 use crate::proj::ProjectionCache;
 
@@ -64,6 +65,19 @@ impl Grid {
         cost_slack: 24.0,
         untied_opening_basis: false,
     };
+
+    /// The default grid for `axes`. With storage width decoupled, the cell bound no longer
+    /// decides the accumulator width or the stored-cell fit, so two cells per octave keep
+    /// the search within its slack (the `+1-grid2` rows check it); a proved fit needs eight.
+    pub(crate) fn for_axes(axes: &Axes) -> Self {
+        match axes.storage {
+            Storage::Proved => Self::DEFAULT,
+            Storage::Fallback => Self {
+                cell_bound_per_octave: 2.0,
+                ..Self::DEFAULT
+            },
+        }
+    }
 
     pub(crate) fn doubled(self) -> Self {
         Self {

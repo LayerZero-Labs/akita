@@ -25,6 +25,7 @@ mod sis;
 mod sweep;
 mod tail;
 
+use std::convert::identity;
 use std::error::Error;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
@@ -367,12 +368,12 @@ fn status(group: &str) -> &'static str {
 /// Every run of one case. `study` runs the waterfall unless `STUDY_GROUP` names groups.
 fn study_runs(case: usize) -> Vec<Run> {
     let mut runs = Vec::new();
-    let mut push = |group: &'static str, axes: Axes, grid: Grid| {
+    let mut push = |group: &'static str, axes: Axes, refine: fn(Grid) -> Grid| {
         runs.push(Run {
             case,
             axes,
             objective: Objective::BYTES,
-            grid,
+            grid: refine(Grid::for_axes(&axes)),
             group,
         });
     };
@@ -384,23 +385,22 @@ fn study_runs(case: usize) -> Vec<Run> {
             .map(|(_, axes)| *axes)
     };
     for &(name, axes) in &steps {
-        push(name, axes, Grid::DEFAULT);
+        push(name, axes, identity);
     }
     let (Some(spec), Some(field_shift), Some(all)) = (step("A"), step("+3"), step("+5")) else {
         return runs;
     };
     // Search checks: a grid twice as fine with half the slack, and the opening digit base
     // searched apart from the inner-image one.
-    push("A-grid2", spec, Grid::DEFAULT.doubled());
+    push("A-grid2", spec, Grid::doubled);
     if let Some(recommended) = step("+1") {
-        push("+1-grid2", recommended, Grid::DEFAULT.doubled());
+        push("+1-grid2", recommended, Grid::doubled);
     }
-    push("+5-grid2", all, Grid::DEFAULT.doubled());
-    let untied = Grid {
+    push("+5-grid2", all, Grid::doubled);
+    push("A-untied", spec, |grid| Grid {
         untied_opening_basis: true,
-        ..Grid::DEFAULT
-    };
-    push("A-untied", spec, untied);
+        ..grid
+    });
     push(
         "typical-today",
         Axes {
@@ -408,7 +408,7 @@ fn study_runs(case: usize) -> Vec<Run> {
             storage: Storage::Proved,
             ..step("typical").unwrap_or(all)
         },
-        Grid::DEFAULT,
+        identity,
     );
     let CoefficientBound::Tail {
         level_failure_log2, ..
@@ -436,7 +436,7 @@ fn study_runs(case: usize) -> Vec<Run> {
                 coefficients,
                 ..all
             },
-            Grid::DEFAULT,
+            identity,
         );
     }
     for (group, root) in [
@@ -449,7 +449,7 @@ fn study_runs(case: usize) -> Vec<Run> {
                 root,
                 ..field_shift
             },
-            Grid::DEFAULT,
+            identity,
         );
     }
     for (group, route) in [
@@ -458,7 +458,7 @@ fn study_runs(case: usize) -> Vec<Run> {
         ("z-limb-gram", ZRoute::LimbGram),
     ] {
         let z_route = Some(route);
-        push(group, Axes { z_route, ..all }, Grid::DEFAULT);
+        push(group, Axes { z_route, ..all }, identity);
     }
     let packed_in_mode = false;
     push(
@@ -467,7 +467,7 @@ fn study_runs(case: usize) -> Vec<Run> {
             packed_in_mode,
             ..spec
         },
-        Grid::DEFAULT,
+        identity,
     );
     push(
         "+5-packed-kept",
@@ -475,7 +475,7 @@ fn study_runs(case: usize) -> Vec<Run> {
             packed_in_mode,
             ..all
         },
-        Grid::DEFAULT,
+        identity,
     );
     runs
 }
@@ -658,7 +658,6 @@ fn main() -> Result<(), StudyError> {
         "probe" => {
             // `probe <case> [waterfall step] [kept] [cells-per-octave energy-per-octave
             // cost-slack cell-bound-per-octave]`
-            let mut grid = Grid::DEFAULT;
             let mut axes = spec_as_written();
             let mut knobs: Vec<f64> = Vec::new();
             for argument in arguments {
@@ -671,6 +670,7 @@ fn main() -> Result<(), StudyError> {
                     knobs.push(argument.parse()?);
                 }
             }
+            let mut grid = Grid::for_axes(&axes);
             if let [cells, energy, slack, cell_bound] = knobs[..] {
                 grid.cells_per_octave = cells;
                 grid.energy_per_octave = energy;
@@ -709,7 +709,7 @@ fn main() -> Result<(), StudyError> {
             let search = Search {
                 model: &model,
                 objective: Objective::BYTES,
-                grid: Grid::DEFAULT,
+                grid: Grid::for_axes(&axes),
                 deadline: None,
                 threads: 1,
             };
