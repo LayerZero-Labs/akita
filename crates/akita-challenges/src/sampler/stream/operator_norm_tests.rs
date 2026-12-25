@@ -60,7 +60,7 @@ fn operator_norm_draws_stay_below_the_threshold_under_independent_enclosures() {
     for (d, config, rejection) in operator_norm_families() {
         let roots = unit_root_enclosures(d);
         let ChallengePolicy::OperatorNorm { table, .. } =
-            ChallengePolicy::new(d, &config, Some(rejection)).unwrap()
+            ChallengePolicy::new(Some(rejection.certificate(d, &config).unwrap())).unwrap()
         else {
             panic!("operator-norm policy expected");
         };
@@ -121,7 +121,7 @@ fn measured_acceptance_is_above_the_sizing_and_certified_rates() {
         let (d, config) = (row.ring_dimension, row.config);
         let shell = SparseChallengeShell::new(d, &config, Some(row.rejection)).unwrap();
         let ChallengePolicy::OperatorNorm { threshold, table } =
-            ChallengePolicy::new(d, &config, Some(row.rejection)).unwrap()
+            ChallengePolicy::new(Some(row)).unwrap()
         else {
             panic!("operator-norm policy expected");
         };
