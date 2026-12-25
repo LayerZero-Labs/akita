@@ -134,9 +134,9 @@ schedule constants, and its levels may shift their digits.
       schedule's terminal (conditional on O-5 where they draw filtered
       families at 64 or 128, and reported so), the existing modelled terms
       for every other level, reported as modelled.
-- [ ] A schedule with an `I32` terminal and the searched Rice width (E8), and
-      one with shifts on `ẑ`, `ê` and `t̂` and a flip bit (E9), prove and
-      verify.
+- [ ] The first-slice rows end in an `I32` terminal with the searched Rice
+      width (E4, on E8's encoding), and a schedule with shifts on `ẑ`, `ê`
+      and `t̂` and a flip bit (E9) proves and verifies.
 - [ ] Guardrails hold for existing configurations (Architecture).
 - [ ] The Performance table is filled from the rebuilt study and measured runs.
 
@@ -167,14 +167,19 @@ schedule constants, and its levels may shift their digits.
   residues, clusters, half-integers); prover tables with `ω₀` against the
   verifier evaluators; rejection of `T` above `T_max`, of a flip byte other
   than `0` or `1`, and of an altered `T_E`, `T_T` or `f` (fails Stage 2).
-- **Terminal encoding (E8):** an `I32` terminal proves and verifies; decoding
-  rejects a value above `X_term`, a quotient above its bound and a payload
-  above `P(k*)`; `k*` equals a brute-force minimum of `P` over `k < 64`;
-  schedules without a projected-L2 level keep their terminal bytes.
+- **Terminal encoding (E8, unit level):** on a crafted `TerminalResponseShape`
+  with `coeff_width = I32`, the encoding round trip; the width-generic
+  decoder, which rejects a value above `X_term`, a quotient above its bound
+  and a payload above `P(k*)`; the exact `i32` terminal mat-vec against field
+  arithmetic; and the prover's terminal acceptance at the scheduled width.
+  `k*` equals a brute-force minimum of `P` over `k < 64`; schedules without a
+  projected-L2 level keep their terminal bytes. A schedule with an `I32`
+  terminal proves only once E4 lands, so the end-to-end row is E4's.
 - **End to end (E4):** built from the structure of
   `crates/akita-pcs/tests/q128_offset275_e2e.rs` but over `fp128::Field`
   (`Prime128Offset275` cannot use the projection), with a planned schedule
-  whose target level is switched to projected L2.
+  whose target level is switched to projected L2; the first-slice rows end in
+  an `I32` terminal.
 - **Packing (E7):** end to end at a packed fold 1 with one chunk and at a
   two-chunk packed fold; A's price at both equals `collision_bound` with the
   drawn subring family's `Γ` (`κ₁` at `s = 64`).
@@ -1094,11 +1099,11 @@ Extension pull requests, base `dev`, feature `projected-l2`:
 | E1 | Shape and wire: `NormCheck::ProjectedL2`, appended stored forms (omitted when absent), appended site and protocol identifiers, proof fields, image-only codec, checks D1–D5 and D7–D18; engines return a typed unsupported error | round trip; existing artifacts and digests identical with the feature on; one rejection per check | S3, S5 |
 | E2 | Verifier: V1–V7, term evaluators, L2 collision for B and D | rejection tests | E1, S4 |
 | E3 | CPU kernels: `project_segments`, square sums, interval weights, streamed `Πᵀλ` | tables against verifier evaluators; new criterion group | E1, S4 |
-| E4 | Prover orchestration (fold attempts with image acceptance, C2), planner opt-in with the class checks D20–D22, the run-out check D26 and the C3 bound, first-slice end-to-end rows, golden rows | end-to-end; proof size equals the shape; one rejection per schedule-level check | E2, E3, E5, E8 |
+| E4 | Prover orchestration (fold attempts with image acceptance, C2), planner opt-in with the class checks D20–D22, the run-out check D26 and the C3 bound, first-slice end-to-end rows, golden rows | end-to-end, the first-slice rows ending in an `I32` terminal; proof size equals the shape; one rejection per schedule-level check | E2, E3, E5, E8 |
 | E5 | `I16` cells (D-W): `WitnessCoeffs::I16`, the promoting writer, `I16` kernels and the direct first bind, `SuccessorEncoding::SignedI16`, the prover admission D6 with its deterministic-bound function and declared capacity; lands in E4's train, because the first slice is its first producer | Storage tests; code-size numbers | S7, #551, E1 |
 | E6 | Planner search: radices, route choice, splitting; Euclidean B and D keys through the `L2Squared` arm of `rounded_up_collision_bound`, ring dimension 32 included, with the recorded table digest of P8; filtered draws at unpacked levels of ring dimension 256 and 512 (P5); the searched Rice width (D24) and the shifted envelopes in the search; tensor packing for `I16` cells (Fp64); new schedule artifacts (rule 6), outside `artifacts/schedules-dev/` (O-11) | artifact drift; audit; a level that is not projected-L2 keeps its challenge family and bytes | E4, E5, E8, E9, S6, #552 |
 | E7 | Packing levels: `validate_level_opening_execution` accepts an L2 A route on projected-L2 levels only; packed A priced at the drawn family's `Γ` (P5); D19 and V6's multi-chunk check; the `I16` coefficient-packing path (`seam_packing_partials` through `CoeffSlab`), removed from D6's list; packed folds in the planner; optionally, per-level pools (O-14) | end-to-end at a packed fold 1 (one chunk) and a two-chunk packed fold; rejection of an L2 A route at a packing fold that is not projected-L2 | E4, #548 |
-| E8 | Terminal encoding: `TerminalResponseShape` gains `coeff_width` and `X_term` (D23) and the searched Rice width (D24), appended and omitted when absent; width-generic decoder; exact `i32` terminal mat-vec; prover terminal acceptance at the scheduled width | Terminal encoding tests; existing terminal bytes identical | E1 |
+| E8 | Terminal encoding: `TerminalResponseShape` gains `coeff_width` and `X_term` (D23) and the searched Rice width (D24), appended and omitted when absent; width-generic decoder; exact `i32` terminal mat-vec; prover terminal acceptance at the scheduled width | Terminal encoding unit tests; existing terminal bytes identical | E1 |
 | E9 | Shifts and flip bits: the `ẑ` shift with its linear sums (V4, V5), F-A and F-B on `ê` and `t̂` at levels ≥ 1, the compression flip bit, `ω₀` with its components in `weights_at`, the shifted envelopes (C4), D25 | Shift tests | E4 |
 | E10 | `I32` cells with an `i64` fold path, `SuccessorEncoding::SignedI32`; D6's bound raised to `2^31 − 1` | Storage tests at `I32` | E5; only for a schedule whose deterministic cell bound exceeds `2^15 − 1` |
 
