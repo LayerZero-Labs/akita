@@ -321,10 +321,11 @@ Eq. 189's range point, binary-support point, range-tree and norm-claim terms
 have no counterpart, because a projected-L2 level runs none of those stages.
 
 Akita's eq. 190 has no term for `SetupBatch` at any level. At a digit-range
-level that `setup_batch_level` names, Lemma 5's `SetupBatch` argument applies
-unchanged as one more row of Remark 10.43's table: the statement is bound before
-the draw and holds the level's own Stage 3 claim when the level offloads, and
-otherwise the first false claim is untouched. Define `ε_int(sch)` as eq. 194
+level that `setup_batch_level` names, `SetupBatch` adds one stage to Lemma
+10.42's segment, and Lemma 5's argument applies unchanged. Its transition is
+Remark 10.43's "batch with independent coefficients" row: the bad set is
+`1/|E|` when the level offloads and its own Stage 3 claim is the first false
+claim, and `∅` otherwise. Define `ε_int(sch)` as eq. 194
 with `ε_h^sch` replaced by `ε_h^sch,PL2` at every projected-L2 level and by
 `ε_h^sch + N_SB/|E|` at a digit-range level that `setup_batch_level` names.
 Inherited setup claims are outside this note; they belong to
@@ -367,7 +368,7 @@ eq. 195, `(Q_max + 1)·ε_int(sch) ≤ 2^-λ_FS`, for this `ε_int(sch)`.
 - Thm 10.17 with `Q = 0` gives the interactive knowledge error. Akita's
   complete-tree extractor (Thm 10.40) does not cover projected-L2 levels; it
   would need an extraction argument for the seed stage.
-- Akita's Lemma 10.42 assumes that the verifier computes each fold's own
+- Akita's Lemma 10.42 assumes that the verifier computes a direct fold's own
   setup contribution. Under `SetupPolicy::Defer`, a direct fold takes it from
   advice instead (`FoldSetup::Deferred`,
   `crates/akita-verifier/src/stages/stage2.rs`); this note does not cover that
