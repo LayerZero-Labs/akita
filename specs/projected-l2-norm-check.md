@@ -211,8 +211,8 @@ Proof bytes from the rebuilt parameter study (planner search over whole
 schedules at the catalog's security and completeness targets), at `2^26`
 dense and `2^30` one-hot. Columns are cumulative: each adds one lever to the
 one before. Every row uses `β = 0` (P6) and, from A onward, P5's selective
-rule: the rank test for same-shell filters and the byte comparison at
-evaluation-trace 64.
+rule: the rank test for unpacked same-shell filters and the byte comparison
+at evaluation-trace 64.
 
 | Lever | Content |
 |---|---|
@@ -257,8 +257,13 @@ Next-witness cells summed over levels (prover memory proxy):
   root's 256 D256 challenges, with run-out `2^-8.41`, inside the margin by
   0.01 to 0.08 bits (`2^-8.33` at `n_L = 7` to `2^-8.40` at 13).
 - `+5` to `+7` and Recommended are being recomputed with D26 enforced
-  (O-13). On fixed `+5` and `+6` schedules, the searched Rice width alone
-  shortens the terminal by 284–532 B.
+  (O-13). In the recomputed deterministic rows, `+3` already offers packed
+  filters at 128, 256 and 512 under the rank test (on one-hot it fires at
+  packed level 0, `Γ = 13`), and `+3` and `+5` are byte-identical in all
+  three configurations (61,601, 60,825 and 60,148 B); the lever table above
+  follows the provisional rows, and O-13 takes A's and `+5`'s definitions
+  from the recomputed ones. On fixed `+5` and `+6` schedules, the searched
+  Rice width alone shortens the terminal by 284–532 B.
 - A finer search grid finds Row A at 74,719 B for one-hot, 20 B below the A
   column.
 
@@ -1578,7 +1583,8 @@ routes (P4).
 - **O-13** The rest of the Performance table: the A to `+3` rows recomputed
   with deterministic cell bounds, the `+5` to `+7` rows and Recommended for
   all three configurations, with D26 enforced, and prove and verify times
-  from E4 and E6.
+  from E4 and E6; the definitions of A and `+5` in the lever table taken from
+  the recomputed rows, in which `+3` and `+5` are byte-identical.
 - **O-14** Run-out of large filtered draws. With packed draws at 64
   unfiltered (O-18), a filtered draw at 64 is an evaluation-trace draw; the
   studied ones have at most 32 challenges, far below D26's 130. The draw
