@@ -604,9 +604,7 @@ where
         weights: akita_types::native_root_relation::NativeRootWeights<E>,
         negative_binary_weights: Vec<(usize, E)>,
         claim: E,
-        stage1_point: &[E],
-        range_image_evaluation: E,
-        batching: E,
+        norm_check: akita_types::NormCheckTerms<'_, E>,
     ) -> Result<Self::Stage2SessionHandle, AkitaError> {
         binary_root_sessions::begin_root_relation(
             self,
@@ -614,16 +612,14 @@ where
             weights,
             negative_binary_weights,
             claim,
-            stage1_point,
-            range_image_evaluation,
-            batching,
+            norm_check,
         )
     }
 
     fn begin_stage2(
         &self,
         relation_handle: Self::RelationHandle,
-        plan: crate::opaque::ValidatedRelationSessionPlan<'_, F, E>,
+        terms: crate::opaque::RelationSumcheckTerms<'_, F, E>,
     ) -> Result<Self::Stage2SessionHandle, AkitaError> {
         let parent = relation_handle.operation_binding();
         self.validate_binding(&parent)?;
@@ -643,9 +639,11 @@ where
                     })?
                     .params
             };
-            if plan.relation().relation_plan != expected.as_ref()
-                || plan.relation().parameters != parameters
-                || plan.physical_l2().map(|request| request.plan)
+            if terms.relation().relation_plan != expected.as_ref()
+                || terms.relation().parameters != parameters
+                || terms
+                    .response_norm()
+                    .map(akita_types::ResponseNormTerm::plan)
                     != akita_types::PhysicalResponsePlan::new(parameters, expected)?.as_ref()
             {
                 return Err(AkitaError::InvalidInput(
@@ -661,7 +659,7 @@ where
         let mut session_handle = crate::opaque::CpuStage2SessionHandle::new::<F>(
             self.prepared()?,
             relation_handle,
-            plan,
+            terms,
         )?;
         let binding = self.next_binding(parent)?;
         let lease = binding.scope_lease().clone();

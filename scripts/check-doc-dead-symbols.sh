@@ -78,6 +78,8 @@ removed_api_patterns=(
   'BoundedL1Norm'
   'akita-challenges/src/tensor\.rs'
   'RingSwitchComputeBackend'
+  'ValidatedRelationSessionPlan'
+  'PhysicalL2WeightRequest'
   'RingSwitchRelationRowsPlan'
   'RingSwitchQuotientRowsPlan'
   'CommitmentProver'
