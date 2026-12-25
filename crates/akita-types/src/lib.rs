@@ -82,13 +82,14 @@ pub use proof::{
     WitnessCoefficientSink, MAX_GENERIC_SETUP_DECODE_FIELD_ELEMENTS,
     MAX_UNTRUSTED_COMMITMENT_COEFFICIENTS,
 };
-pub use proof::{
-    batch_l2_virtual_evaluations, reconstruct_l2_sq_from_gram, DigitRangeEqualityPoint,
-};
 #[cfg(any(test, feature = "test-support"))]
 pub use proof::{
     coefficient_packing_fixture, coefficient_packing_multigroup_fixture, CoefficientPackingFixture,
     CoefficientPackingMultigroupFixture,
+};
+pub use proof::{
+    reconstruct_l2_sq_from_gram, DigitRangeEqualityPoint, NormCheckTerms, RelationSumcheckWeights,
+    ResponseNormTerm,
 };
 #[cfg(test)]
 pub(crate) use proof::{

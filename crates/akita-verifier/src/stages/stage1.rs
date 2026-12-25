@@ -7,17 +7,14 @@
 
 use crate::claims::{ClaimReplay, SumcheckFormat, SumcheckInstance};
 use crate::stages::ring_switch::{PreparedStage2Compression, RingSwitchVerifyOutput};
-use crate::stages::stage2::Stage2CompressionOracle;
-use akita_algebra::offset_eq::EqPairTensorFamily;
+use crate::stages::stage2::{CompressionRelation, CompressionTerms};
 use akita_error::AkitaError;
 use akita_params::InnerCommitSecurityRoute;
 use akita_params::{CommittedGroupParams, DigitRangePlan, FoldProofShape};
 use akita_serialization::AkitaSerialize;
 use akita_transcript::ChallengeCodec;
 use akita_types::DigitRangeEqualityPoint;
-use akita_types::{
-    batch_l2_virtual_evaluations, FpExtEncoding, PhysicalResponsePlan, RelationRangeImagePlan,
-};
+use akita_types::{FpExtEncoding, PhysicalResponsePlan, RelationRangeImagePlan, ResponseNormTerm};
 use jolt_field::{CanonicalEncoding, ExtField, Field, Ring};
 pub(crate) struct Stage1VerifyOutput<E: Field, V = E> {
     pub(crate) point: Vec<E>,
@@ -204,13 +201,15 @@ impl<E: Field + Ring + AkitaSerialize> Stage1Verifier<E> {
     }
 }
 
+/// Stage 1's final point and range image, and the Stage 2 terms drawn
+/// after Stage 1.
 pub(crate) struct Stage1Replay<'a, E: Field, V = E> {
-    pub(crate) batching_coeff: E,
-    pub(crate) compression: Stage2CompressionOracle<'a, E>,
+    pub(crate) point: Vec<E>,
     pub(crate) range_image_evaluation: V,
-    pub(crate) stage1_point: Vec<E>,
-    pub(crate) physical_l2_claim: E,
-    pub(crate) physical_l2_families: Vec<EqPairTensorFamily<E>>,
+    /// Stage 2 batching coefficient `γ` of the range image.
+    pub(crate) batching_coeff: E,
+    pub(crate) response_norm: Option<ResponseNormTerm<E>>,
+    pub(crate) compression: Option<CompressionTerms<'a, E>>,
 }
 
 pub(crate) fn verify_stage1<'a, F, E, G>(
@@ -264,48 +263,47 @@ where
         })
         .transpose()?;
     let replay = stage1_verifier.verify::<F, _>(grinding, physical, level)?;
-    let (physical_l2_claim, physical_l2_families) = match (
-        replay.physical_l2_virtual_evaluations,
-        physical_plan.as_ref(),
-    ) {
+    let response_norm = match (replay.physical_l2_virtual_evaluations, physical_plan) {
         (Some(evaluations), Some(plan)) => {
             let eta = grinding
                 .grinded_ext_challenge::<E>(akita_params::GrindingSite::L2VirtualBatch { level })?;
-            let (claim, batching) = batch_l2_virtual_evaluations(eta, &evaluations);
-            (claim, plan.virtualization_families(&batching)?)
+            Some(ResponseNormTerm::new(
+                plan,
+                replay.point.clone(),
+                eta,
+                &evaluations,
+            )?)
         }
-        (None, None) => (E::zero(), Vec::new()),
+        (None, None) => None,
         _ => return Err(AkitaError::InvalidProof),
     };
     let compression = match &rs.compression {
-        PreparedStage2Compression::Raw => Stage2CompressionOracle::Raw,
+        PreparedStage2Compression::Raw => None,
         PreparedStage2Compression::QuotientLift { weights, support } => {
-            Stage2CompressionOracle::QuotientLift {
-                weights,
-                support,
-                binary_batching: grinding.grinded_ext_challenge::<E>(
-                    akita_params::GrindingSite::CompressionBinary { level },
-                )?,
-            }
+            Some((CompressionRelation::QuotientLift(weights), support))
         }
         PreparedStage2Compression::ReducedEvaluation { weights, support } => {
-            Stage2CompressionOracle::ReducedEvaluation {
-                weights,
-                support,
-                binary_batching: grinding.grinded_ext_challenge::<E>(
-                    akita_params::GrindingSite::CompressionBinary { level },
-                )?,
-            }
+            Some((CompressionRelation::ReducedEvaluation(weights), support))
         }
-    };
+    }
+    .map(|(relation, support)| {
+        Ok::<_, AkitaError>(CompressionTerms {
+            relation,
+            support,
+            point: replay.point.clone(),
+            binary_batching: grinding.grinded_ext_challenge::<E>(
+                akita_params::GrindingSite::CompressionBinary { level },
+            )?,
+        })
+    })
+    .transpose()?;
     let batching_coeff =
         grinding.grinded_ext_challenge::<E>(akita_params::GrindingSite::Stage2Batch { level })?;
     Ok(Stage1Replay {
-        batching_coeff,
-        compression,
+        point: replay.point,
         range_image_evaluation: replay.range_image_evaluation,
-        stage1_point: replay.point,
-        physical_l2_claim,
-        physical_l2_families,
+        batching_coeff,
+        response_norm,
+        compression,
     })
 }

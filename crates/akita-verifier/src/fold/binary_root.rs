@@ -2,7 +2,6 @@
 
 use super::{FoldVerifyOutput, SetupPrefixOpening};
 use crate::stages::stage1::Stage1Verifier;
-use akita_algebra::eq_poly::EqPolynomial;
 use akita_challenges::VerifierFoldDraw;
 use akita_error::AkitaError;
 use akita_params::{
@@ -20,7 +19,7 @@ use akita_types::binary::{
 use akita_types::opening_claims::GroupClaimKind;
 use akita_types::{
     AkitaVerifierSetup, CommittedGroup, DigitRangeEqualityPoint, FoldResponseReplay, FpExtEncoding,
-    GrindingReplay, OpeningClaims, RingVec,
+    GrindingReplay, NormCheckTerms, OpeningClaims, RelationSumcheckWeights, RingVec,
 };
 use jolt_field::{CanonicalEncoding, ExtField, Field, MulBaseUnreduced, Ring};
 
@@ -301,7 +300,11 @@ where
         DigitRangePlan::new(1 << BINARY_ROOT_LOG_DIGIT_BOUND)?,
     )
     .verify::<F, _>(grinding, None, 0)?;
-    let gamma = grinding.grinded_ext_challenge::<E>(GrindingSite::Stage2Batch { level: 0 })?;
+    let norm_check = NormCheckTerms::RangeImage {
+        point: &stage1.point,
+        range_image_evaluation: stage1.range_image_evaluation,
+        batching: grinding.grinded_ext_challenge::<E>(GrindingSite::Stage2Batch { level: 0 })?,
+    };
     let mut channel = akita_types::GrindingSumcheckVerifier::<F, E, _>::new(
         grinding,
         SumcheckProtocol::Stage2,
@@ -311,7 +314,7 @@ where
     let replay = akita_sumcheck::verify_sumcheck_rounds::<F, E, _>(
         &mut channel,
         0,
-        relation.claim() + gamma * stage1.range_image_evaluation,
+        relation.claim() + norm_check.claim(),
         akita_sumcheck::SumcheckShape::new(num_vars, 3)?,
     )?;
     let witness_eval = akita_types::stage2_w_eval::<F, E, _>(grinding, 0, E::zero())?;
@@ -401,10 +404,12 @@ where
     let (setup_replay, relation_evaluation) = (replay_setup(), evaluate_relation());
     let (setup_contribution, setup_prefix_opening) = setup_replay?;
     let relation_evaluation = relation_evaluation?;
-    let expected = (relation_evaluation + setup_contribution) * witness_eval
-        + (negative_bit_weight + gamma * EqPolynomial::mle(&stage1.point, &replay.challenges)?)
-            * witness_eval
-            * (witness_eval + E::one());
+    let weights = RelationSumcheckWeights {
+        public: E::zero(),
+        linear: relation_evaluation + setup_contribution,
+        quadratic: negative_bit_weight,
+    } + norm_check.weights_at(&replay.challenges)?;
+    let expected = weights.output_claim(witness_eval);
     drop(relation);
     if replay.output_claim != expected {
         return Err(AkitaError::InvalidProof);

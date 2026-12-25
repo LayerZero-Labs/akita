@@ -934,6 +934,21 @@ degree at most three in each sumcheck variable. The ordinary, compression, and
 method-dependent structured terms have degree at most two. Therefore Stage 2
 keeps the same degree-three bound in both modes.
 
+Every term above, the Z virtualization included, is a linear weight times
+$w(x)$ or a quadratic weight times $w(x)\bigl(w(x)+1\bigr)$. The prover and
+verifier describe Stage 2 as this set of terms. The verifier adds each term's
+weight at $r_2$ to $L(r_2)$ or $Q(r_2)$ and closes the sumcheck against
+
+$$
+C_n
+=
+L(r_2)\widetilde w(r_2)
++Q(r_2)\widetilde w(r_2)\bigl(\widetilde w(r_2)+1\bigr).
+$$
+
+A term that squares the witness fits as well, because
+$w^2=w(w+1)-w$.
+
 The random objects have separate jobs:
 
 | Object | Shape | What it removes or binds |

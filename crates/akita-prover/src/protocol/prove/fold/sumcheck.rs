@@ -247,12 +247,9 @@ where
                     "folded response exceeds the scheduled L2 cap".into(),
                 ));
             }
-            Some(PhysicalL2ProverReplay {
+            Some(PhysicalL2Evaluations {
                 plan: physical_plan,
-                point: stage1_point.clone(),
                 virtual_evaluations: virtual_evaluations.clone(),
-                batching: Vec::new(),
-                claim: E::zero(),
             })
         }
         None => {
@@ -543,22 +540,12 @@ where
     })
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn prove_stage2<F, E, B, C>(
     ctx: &crate::backend::OperationCtx<'_, F, B>,
-    level: usize,
+    level: u32,
     grinding: &mut akita_types::ProverGrinding<'_, C>,
-    batching_coeff: E,
-    rs: RingSwitchOutput<E, B::RelationHandle>,
-    stage1_point: &[E],
-    range_image_evaluation: E,
-    relation_claim: E,
-    binary_batching: E,
-    physical_l2: Option<PhysicalL2ProverReplay<E>>,
-    linear_terms: Stage2OpeningDescription<'_, E>,
-    trace_opening_claim: E,
-    plan: &RelationRangeImagePlan,
-    relation: crate::backend::RelationWeightRequest<'_, F, E>,
+    relation_handle: B::RelationHandle,
+    terms: crate::backend::RelationSumcheckTerms<'_, F, E>,
     direct_setup_batch: Option<&akita_types::setup_claims::SetupBatchStatement<E>>,
 ) -> Result<Stage2ProveOutput<E>, AkitaError>
 where
@@ -568,54 +555,21 @@ where
     B: crate::backend::OpaqueStage2Kernel<F, E>,
 {
     let _sumcheck_span = tracing::info_span!("stage2_sumcheck").entered();
-    let domain = plan.digit_witness_domain();
-    let geometry = plan.relation_address_geometry();
-    let live_relation_lane_count = geometry.live_relation_lane_count();
-    let relation_lane_variable_count = geometry.relation_lane_variable_count();
-    let relation_coefficient_variable_count = geometry.relation_coefficient_variable_count();
-    let domain_len = domain.domain_len();
-    let physical_l2_claim = physical_l2.as_ref().map_or_else(E::zero, |norm| norm.claim);
-    let relation_plan = crate::backend::ValidatedRelationSessionPlan::new(
-        batching_coeff,
-        stage1_point,
-        range_image_evaluation,
-        rs.b,
-        relation,
-        live_relation_lane_count,
-        relation_lane_variable_count,
-        relation_coefficient_variable_count,
-        relation_claim,
-        physical_l2_claim,
-        linear_terms,
-        trace_opening_claim,
-        domain_len,
-        domain.live_len(),
-        physical_l2
-            .as_ref()
-            .map(|norm| crate::backend::PhysicalL2WeightRequest {
-                plan: &norm.plan,
-                point: &norm.point,
-                batching: &norm.batching,
-            }),
-        binary_batching,
-    );
-    let session_handle = crate::backend::OpaqueStage2Kernel::begin_stage2(
-        ctx.backend(),
-        rs.relation_handle,
-        relation_plan,
-    )?;
-    let level =
-        u32::try_from(level).map_err(|_| AkitaError::Internal("fold level exceeds u32".into()))?;
+    let num_rounds = terms
+        .relation()
+        .relation_plan
+        .digit_witness_domain()
+        .num_vars();
+    let input_claim = terms.input_claim();
+    let session_handle =
+        crate::backend::OpaqueStage2Kernel::begin_stage2(ctx.backend(), relation_handle, terms)?;
     let output = prove_stage2_session::<F, E, B, C>(
         ctx.backend(),
         session_handle,
         grinding,
         level,
-        domain.num_vars(),
-        batching_coeff * range_image_evaluation
-            + relation_claim
-            + trace_opening_claim
-            + physical_l2_claim,
+        num_rounds,
+        input_claim,
     )?;
     akita_types::stage2_w_eval::<F, E, _>(grinding, level, output.witness_evaluation)?;
     if let Some(inherited) = direct_setup_batch {
