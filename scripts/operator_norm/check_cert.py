@@ -156,8 +156,9 @@ def positive_definite(matrix):
 
 
 def is_prime(n):
-    """Miller-Rabin with the first thirteen prime bases. By Jiang and Deng (2014) no composite
-    below psi_13 = 3317044064679887385961981 passes them all, so below that bound the test is a
+    """Miller-Rabin with the first thirteen prime bases. By Sorenson and Webster, "Strong
+    pseudoprimes to twelve prime bases", Math. Comp. 86 (2017), no composite below
+    psi_13 = 3317044064679887385961981 passes them all, so below that bound the test is a
     proof; larger n are reported composite."""
     bases = (2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41)
     if n < 2 or n >= 3317044064679887385961981:

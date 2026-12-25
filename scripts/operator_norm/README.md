@@ -54,7 +54,8 @@ arguments, so one checker covers D128, D256 and D512.
   certificate's coefficients. `dual_poly.py` holds the interpolation that it
   and `make_cert.py` share; `derive_dual.py` also evaluates the unrounded
   polynomial itself and checks every interpolation condition exactly, so a
-  fault in `dual_poly.py` cannot reproduce itself. The D128 certificate came
+  fault in `dual_poly.py`'s interpolation cannot reproduce itself. Its final
+  rounding step, `round_and_shift`, is still shared. The D128 certificate came
   from a linear program and records no nodes, so this script applies to D256
   and D512.
 - `validate_moment_generator.py` compares `d128/moments_mod.cpp` with

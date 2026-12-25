@@ -20,8 +20,8 @@ number degree + 1. Then Q* >= 0 on [0, B] and Q* >= 1 on [t, B]; rounding moves 
 (degree + 1) / 2^257 on [-1, 1], less than the added 2^-64, so the certificate's Q exceeds Q*
 there. That is a second proof of the two inequalities check_cert.py proves by Sturm sequences.
 
-Steps 1 and 2 use dual_poly.py, which also built the certificate. So that a fault there cannot
-reproduce itself, the unrounded Chebyshev coefficients of step 2 are evaluated here by the
+Steps 1 and 2 use dual_poly.py, which also built the certificate. So that a fault in its
+interpolation cannot reproduce itself, the unrounded Chebyshev coefficients of step 2 are evaluated here by the
 three-term recurrence, without dual_poly.py, at every point the conditions above name: the
 value and, at each node, the slope must be exactly those conditions. A polynomial of degree
 at most `degree` meeting degree + 1 Hermite conditions at distinct points is unique, so this
