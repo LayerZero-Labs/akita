@@ -142,8 +142,10 @@ dependencies = [
  "jolt-field",
  "jolt-transcript",
  "keccak",
+ "postcard",
  "rand 0.8.8",
  "serde",
+ "serde_json",
  "sha3",
  "shake",
 ]

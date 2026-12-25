@@ -31,6 +31,7 @@ fn bench_terminal_decode(c: &mut Criterion) {
         z_linf_cap: Some(CAP),
         z_rice_low_bits: rice_low_bits,
         z_payload_bytes: encoded.len(),
+        coeff_width: akita_params::TerminalCoeffWidth::I16,
     };
 
     let mut group = c.benchmark_group("golomb_rice");

@@ -3,7 +3,7 @@ use akita_challenges::FoldChallengeDistribution;
 use akita_params::golomb_rice::golomb_rice_encode_vec;
 use akita_params::tail_golomb_rice_low_bits::wire_rice_low_bits;
 use akita_params::test_fixtures::test_lp;
-use akita_params::CommittedGroupParams;
+use akita_params::{CommittedGroupParams, TerminalCoeffWidth};
 use jolt_field::{Prime128Offset6A23801F, Zero};
 
 type F = Prime128Offset6A23801F;
@@ -11,7 +11,12 @@ const TEST_ADMISSION_CAP: u128 = 127;
 
 fn scalar_group_layout(lp: &CommittedGroupParams) -> Result<TailSegmentLayout, AkitaError> {
     let terminal = akita_params::TerminalFoldParams::from_expanded_group(lp.clone());
-    TerminalResponseShape::derive(&terminal, TEST_ADMISSION_CAP).map(|shape| shape.layout)
+    TerminalResponseShape::derive(
+        &terminal,
+        TEST_ADMISSION_CAP,
+        akita_params::TerminalResponsePolicyId::I16CellsScaleRiceV1,
+    )
+    .map(|shape| shape.layout)
 }
 
 #[test]
@@ -60,6 +65,7 @@ fn terminal_decoder_uses_one_coding_and_linf_cap() {
         z_linf_cap: Some(cap),
         z_rice_low_bits: rice_low_bits,
         z_payload_bytes: payload.len(),
+        coeff_width: TerminalCoeffWidth::I16,
     };
     assert_eq!(
         decode_terminal_z_golomb_payload(&payload, &group).unwrap(),
@@ -81,6 +87,7 @@ fn terminal_decoder_without_linf_cap_uses_only_the_signed_wire_range() {
         z_linf_cap: None,
         z_rice_low_bits: rice_low_bits,
         z_payload_bytes: payload.len(),
+        coeff_width: TerminalCoeffWidth::I16,
     };
     assert_eq!(
         decode_terminal_z_golomb_payload(&payload, &group).unwrap(),
@@ -102,6 +109,7 @@ fn terminal_decoder_rejects_coefficient_outside_i16() {
         z_linf_cap: Some(cap),
         z_rice_low_bits: rice_low_bits,
         z_payload_bytes: payload.len(),
+        coeff_width: TerminalCoeffWidth::I16,
     };
     assert!(decode_terminal_z_golomb_payload(&payload, &group).is_err());
 }
@@ -177,6 +185,7 @@ fn decode_terminal_z_rejects_coefficient_above_fold_cap() {
         z_linf_cap: Some(cap),
         z_rice_low_bits: rice_low_bits,
         z_payload_bytes: payload.len(),
+        coeff_width: TerminalCoeffWidth::I16,
     };
     assert!(decode_terminal_z_golomb_payload(&payload, &group).is_err());
 }
@@ -195,6 +204,7 @@ fn decode_terminal_z_rejects_trailing_zero_byte_padding() {
         z_linf_cap: Some(cap),
         z_rice_low_bits: rice_low_bits,
         z_payload_bytes: payload.len(),
+        coeff_width: TerminalCoeffWidth::I16,
     };
     assert!(decode_terminal_z_golomb_payload(&payload, &group).is_err());
 }
@@ -211,6 +221,7 @@ fn terminal_layout_validation_rejects_overflow_without_panicking() {
                 z_linf_cap: Some(1),
                 z_payload_bytes: 1,
                 z_rice_low_bits: 0,
+                coeff_width: TerminalCoeffWidth::I16,
             },
             TailSegmentGroupLayout {
                 z_coords: 1,
@@ -219,6 +230,7 @@ fn terminal_layout_validation_rejects_overflow_without_panicking() {
                 z_linf_cap: Some(1),
                 z_payload_bytes: usize::MAX,
                 z_rice_low_bits: 0,
+                coeff_width: TerminalCoeffWidth::I16,
             },
         ],
         logical_num_elems: 1,

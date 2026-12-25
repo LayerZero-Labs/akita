@@ -199,8 +199,11 @@ pub(super) fn terminal(
             }
         })
         .unwrap_or(certified_linf_cap);
-    let response_shape =
-        akita_params::TerminalResponseShape::derive(&terminal_params, encoding_scale)?;
+    let response_shape = akita_params::TerminalResponseShape::derive(
+        &terminal_params,
+        encoding_scale,
+        ctx.policy.terminal_response_policy,
+    )?;
     let terminal_bytes = akita_params::terminal_response_planner_bytes(
         ctx.policy.decomposition.field_bits(),
         &response_shape,

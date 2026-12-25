@@ -224,8 +224,12 @@ fn complete_candidate(
     let (terminal_params, linf_cap) =
         akita_params::TerminalFoldParams::try_from_expanded_group(params.clone())
             .expect("terminal parameters");
-    let response_shape = akita_params::TerminalResponseShape::derive(&terminal_params, linf_cap)
-        .expect("terminal response shape");
+    let response_shape = akita_params::TerminalResponseShape::derive(
+        &terminal_params,
+        linf_cap,
+        akita_params::TerminalResponsePolicyId::I16CellsScaleRiceV1,
+    )
+    .expect("terminal response shape");
     let terminal = akita_schedules::planner_support::CandidateTerminalResponse {
         fold_cost: akita_params::FoldChallengeCost::terminal(&terminal_params)
             .expect("terminal fold cost"),
