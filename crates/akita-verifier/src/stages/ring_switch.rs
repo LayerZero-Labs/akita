@@ -99,9 +99,6 @@ where
     let relation = replay.relation;
     let lp = replay.lp;
     let opening_batch = relation.opening_batch();
-    let num_polys = opening_batch.num_total_polynomials();
-
-    let num_claims = relation.opening_batch().num_total_polynomials();
     let relation_geometry =
         RelationWitnessGeometry::for_level(lp, opening_batch, relation.extension_degree())?;
     // Validate each group's opening/multiplier point against that group's own
@@ -132,26 +129,13 @@ where
             }
         }
     }
-    if num_polys != num_claims {
-        return Err(AkitaError::InvalidProof);
-    }
 
-    let witness_layout = relation.segment_layout(lp, None)?;
-    let relation_address_geometry = lp.relation_address_geometry(
-        opening_batch,
-        relation.extension_degree(),
-        replay.opening_ring_dim,
-        witness_layout.live_coeff_len(),
-    )?;
-    if w_len == 0 || w_len != relation_address_geometry.digit_witness_domain().live_len() {
+    let relation_plan =
+        RelationRangeImagePlan::for_relation(relation, lp, replay.opening_ring_dim)?;
+    if w_len == 0 || w_len != relation_plan.digit_witness_domain().live_len() {
         return Err(AkitaError::InvalidProof);
     }
-    RelationRangeImagePlan::new(
-        relation_geometry,
-        relation_address_geometry,
-        witness_layout,
-        opening_batch,
-    )
+    Ok(relation_plan)
 }
 
 pub(crate) fn ring_switch_verifier<F, E, G: GrindingReplay>(

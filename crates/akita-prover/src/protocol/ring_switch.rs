@@ -82,40 +82,20 @@ where
             "witness exceeds scheduled opening capacity".into(),
         ));
     }
-    let witness_layout = instance.segment_layout(lp, None)?;
-    if witness_len != witness_layout.live_coeff_len() {
+    let relation_plan = RelationRangeImagePlan::for_relation(instance, lp, opening_ring_dim)?;
+    if witness_len != relation_plan.witness_layout().live_coeff_len() {
         return Err(AkitaError::Internal(format!(
             "ring-switch witness manifest length mismatch: expected {}, actual {}",
-            witness_layout.live_coeff_len(),
+            relation_plan.witness_layout().live_coeff_len(),
             witness_len,
         )));
-    }
-    let geometry = lp.relation_address_geometry(
-        opening_batch,
-        instance.extension_degree(),
-        opening_ring_dim,
-        witness_layout.live_coeff_len(),
-    )?;
-    let coefficient_count = geometry.relation_coefficient_block_len();
-    if !witness_layout
-        .live_coeff_len()
-        .is_multiple_of(coefficient_count)
-    {
-        return Err(AkitaError::Internal(
-            "relation witness is not coefficient aligned".into(),
-        ));
     }
     if gamma.is_some_and(|values| values.len() != opening_batch.num_total_polynomials()) {
         return Err(AkitaError::Internal(
             "relation batching does not match claim count".into(),
         ));
     }
-    RelationRangeImagePlan::new(
-        akita_params::RelationWitnessGeometry::for_level(lp, opening_batch, E::DEGREE)?,
-        geometry,
-        witness_layout,
-        opening_batch,
-    )
+    Ok(relation_plan)
 }
 
 /// Sample the relation challenges and prepare its opaque witness state.

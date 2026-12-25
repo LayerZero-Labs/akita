@@ -4,13 +4,15 @@ use std::ops::Range;
 
 use akita_algebra::offset_eq::{EqPairTensorAxis, EqPairTensorFamily};
 use akita_error::AkitaError;
-use jolt_field::{Field, Ring};
+use jolt_field::{CanonicalEncoding, Field, Ring};
 
 use akita_params::{
     CommittedGroupParams, FlatBooleanDomain, InnerCommitSecurityRoute, OpeningClaimsLayout,
     PhysicalL2NormProofShape, RelationAddressGeometry, RelationRowFamily, RelationWitnessGeometry,
     WitnessLayout,
 };
+
+use crate::RingRelationInstance;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct PhysicalResponseSegment {
@@ -423,6 +425,34 @@ pub struct RelationRangeImagePlan {
 }
 
 impl RelationRangeImagePlan {
+    /// Compose one fold's plan from its relation statement at `level`, for a
+    /// successor witness committed at `outgoing_witness_ring_dimension`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the statement disagrees with `level`, or if
+    /// [`Self::new`] rejects the composed geometry.
+    pub fn for_relation<F: Field + CanonicalEncoding>(
+        relation: &RingRelationInstance<F>,
+        level: &CommittedGroupParams,
+        outgoing_witness_ring_dimension: usize,
+    ) -> Result<Self, AkitaError> {
+        let opening_batch = relation.opening_batch();
+        let witness_layout = relation.segment_layout(level, None)?;
+        let relation_address_geometry = level.relation_address_geometry(
+            opening_batch,
+            relation.extension_degree(),
+            outgoing_witness_ring_dimension,
+            witness_layout.live_coeff_len(),
+        )?;
+        Self::new(
+            RelationWitnessGeometry::for_level(level, opening_batch, relation.extension_degree())?,
+            relation_address_geometry,
+            witness_layout,
+            opening_batch,
+        )
+    }
+
     /// Join and validate every layout authority used by the direct fused sum-check.
     ///
     /// # Errors
