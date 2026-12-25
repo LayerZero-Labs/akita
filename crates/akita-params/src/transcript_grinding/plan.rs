@@ -249,7 +249,7 @@ fn append_nonterminal(
             FoldSuccessor::Terminal(_) => None,
         },
     )?;
-    let stage1 = shape.stage1();
+    let stage1 = shape.norm_check();
     for (stage_index, stage_shape) in stage1.stages().enumerate() {
         let stage = usize_to_u32(stage_index, "Stage 1 grinding stage")?;
         let full_round_degree =

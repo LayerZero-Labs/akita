@@ -120,7 +120,7 @@ pub(crate) fn root_grinding_plan_for_degree(
     ] {
         runs.push(GrindingRun::proof_of_work(site, loss, order)?);
     }
-    for (stage, shape) in DigitRangePlan::new(8)?
+    for (stage, shape) in DigitRangePlan::new(1 << super::BINARY_ROOT_LOG_DIGIT_BOUND)?
         .stage_shapes(rounds)
         .into_iter()
         .enumerate()

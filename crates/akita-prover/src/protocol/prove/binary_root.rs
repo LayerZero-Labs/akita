@@ -8,6 +8,7 @@ use akita_types::binary::{
     audit_binary_root_direct_setup_row, binary_projection_values, binary_root_batch_challenges,
     binary_root_challenges, binary_root_p64_batch_challenges, binary_root_statement,
     BinaryProjectionRequest, BinaryProjectionRows, BinaryProjectionWitness, BinaryRootPublic,
+    BINARY_ROOT_LOG_DIGIT_BOUND,
 };
 use akita_types::opening_claims::GroupClaimKind;
 use akita_types::GrindingReplay;
@@ -365,7 +366,7 @@ where
     drop(span);
     let relation_claim = relation.claim();
     let span = tracing::info_span!("binary_root_stage1").entered();
-    let range = DigitRangePlan::new(8)?;
+    let range = DigitRangePlan::new(1 << BINARY_ROOT_LOG_DIGIT_BOUND)?;
     let session = backend.begin_root_digit_range(&witness, domain, &tau0, range)?;
     let stage1 = fold::sumcheck::prove_stage1_session::<Cfg::Field, Cfg::ExtField, B, _>(
         backend, session, range, domain, tau0, None, grinding, 0,

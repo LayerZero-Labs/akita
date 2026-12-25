@@ -8,6 +8,11 @@ use super::root_public::root_witness_plan;
 use super::BinaryCommittedGroupManifest;
 
 /// Logarithm of the balanced digit alphabet of a binary root's outgoing witness.
+///
+/// The root's Stage 1 digit-range proof checks this alphabet: the prover, the
+/// verifier and the binary root grinding plan build its plan from this
+/// constant. The direct setup row audit requires the first successor to
+/// commit each cell as one digit of this basis.
 pub const BINARY_ROOT_LOG_DIGIT_BOUND: u32 = 3;
 
 /// Refusal of a root outside the roots the direct setup transition admits.
