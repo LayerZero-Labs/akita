@@ -121,7 +121,7 @@ schedule constants, and its levels may shift their digits.
       records a proof-byte comparison against `main`.
 - [ ] A build with `projected-l2` on and only existing schedules produces no
       projected-L2 level.
-- [ ] Both first-slice end-to-end rows (`δ = 1` with `I16` cells, and
+- [ ] Both end-to-end rows (Testing Strategy: `δ = 1` with `I16` cells, and
       `δ = 2` under route (b)) prove and verify; each proof's length equals
       `FoldProofShape::proof_bytes()`; one new golden digest row each.
 - [ ] Each verifier check has a rejection test (Testing Strategy).
@@ -139,8 +139,8 @@ schedule constants, and its levels may shift their digits.
       Known Limitations, where their stored choice selects a filter at 64 or
       128, and reported so), the existing modelled terms for every other level,
       reported as modelled.
-- [ ] The `δ = 1` first-slice row ends in an `I32` terminal with the searched
-      Rice width, each row's terminal width being the one the terminal
+- [ ] The route-(a) end-to-end row ends in an `I32` terminal with the
+      searched Rice width, each row's terminal width being the one the terminal
       route-and-width check derives, and a schedule with shifts on `ẑ`, `ê` and
       `t̂` and a flip bit proves and verifies.
 - [ ] Guardrails hold for existing configurations (Architecture).
@@ -156,7 +156,7 @@ schedule constants, and its levels may shift their digits.
   sum above its cap; square sum altered within its cap (fails Stage 2); wrong
   segment interval; route-(b) bound above `cap_Z2`; linear sum violating the
   linear-sum check; shift above `T_max`; compression cell outside `{−1, 0}`
-  (needs a compressed level, so after the first slice).
+  (needs a compressed level, which the end-to-end rows lack).
 - **Admissibility:** one crafted schedule per admissibility check.
 - **Audit rule:** loads through `ValidatedScheduleCatalog::try_new` of an
   evaluation-trace level at fold level 2, one at ring dimension 64 unfiltered
@@ -198,12 +198,14 @@ schedule constants, and its levels may shift their digits.
   schedules without a projected-L2 level keep their terminal bytes. A schedule
   with an `I32` terminal proves only with the prover orchestration, so the
   end-to-end tests (below) prove it.
-- **End to end:** built from the structure of
-  `crates/akita-pcs/tests/q128_offset275_e2e.rs` but over `fp128::Field`
-  (`Prime128Offset275` cannot use the projection), with a planned schedule whose
-  target level is switched to projected L2; the `δ = 1` row ends in an `I32`
-  terminal, and each row's terminal width is the one the terminal
-  route-and-width check derives.
+- **End to end:** the end-to-end rows are two planned schedules, built from
+  the structure of `crates/akita-pcs/tests/q128_offset275_e2e.rs` but over
+  `fp128::Field` (`Prime128Offset275` cannot use the projection), whose target
+  level, one recursive fold of an `fp128_dense` row at fold index 3 or 4 (ring
+  dimension 64, one chunk, one group), is switched to projected L2. The
+  route-(a) row folds it at `δ = 1` with `I16` cells and ends in an `I32`
+  terminal; the route-(b) row folds it at `δ = 2` with `Packed` cells. Each
+  row's terminal width is the one the terminal route-and-width check derives.
 - **Packing:** end to end at a packed fold 1 with one chunk and at a two-chunk
   packed fold; A's price at both equals `collision_bound` with the drawn subring
   family's `Γ` (`κ₁` at `s = 64`). `I16` coefficient-packing partials against
@@ -289,11 +291,11 @@ Next-witness cells summed over levels (prover memory proxy):
 - A finer search grid plans the one-hot Base schedule at 74,719 B, 20 B below
   the Base column.
 
-Prove and verify times await measured runs of the first slice and the planner
-search (Known Limitations). Each projected part costs the verifier one transpose
-evaluation (measured 0.26–0.87 ms per evaluation for domains 2^12–2^22 on a
-4-core x86 machine at the 128-bit field) and the proof one packed image (403–909
-bytes over the same domains).
+Prove and verify times await measured runs of the end-to-end rows and the
+planner search (Known Limitations). Each projected part costs the verifier one
+transpose evaluation (measured 0.26–0.87 ms per evaluation for domains
+2^12–2^22 on a 4-core x86 machine at the 128-bit field) and the proof one
+packed image (403–909 bytes over the same domains).
 
 ## Design
 
@@ -892,8 +894,8 @@ prover admission.
 - **Wider cells.** An `I32` store with `i64` fold accumulators admits
   deterministic cell bounds up to `2^31 − 1`. No Performance schedule needs it:
   the largest deterministic response-cell bound in the provisional schedules is
-  29,366 (64-bit dense, Terminal width). It is built for the first planned
-  schedule above `2^15 − 1` (Execution).
+  29,366 (64-bit dense, Terminal width); it is needed only by a schedule whose
+  deterministic cell bound exceeds `2^15 − 1`.
 - **Prover admission** holds the only width rules left, and the verifier never
   checks them. It is one comparison function in `akita-params` between those
   bounds and a capacity declared there: the widest cell store (`2^15 − 1`, or
@@ -1352,9 +1354,9 @@ never reads `dev-protocol` (Invariant 2).
   diffs it, and runs `catalog_security --check` on it. Step 3 of the `main` sync
   procedure in `docs/branches.md` runs the `--projected-l2` regeneration,
   because a `main` change to shared pricing can move these bytes.
-- The first-slice end-to-end rows store their one-row catalogs beside their
-  tests, as `crates/akita-pcs/tests/small_modulus_root/schedule_row.json` does,
-  and do not depend on the set.
+- The end-to-end rows store their one-row catalogs beside their tests, as
+  `crates/akita-pcs/tests/small_modulus_root/schedule_row.json` does, and do not
+  depend on the set.
 
 Guardrails per pull request: bytes exact (golden digests, artifact drift);
 kernel benchmarks within ±2% (`scripts/bench_ab.py`); end-to-end phases within
@@ -1621,8 +1623,8 @@ cases within ±2%.
 - **Performance figures.** The Base to Shifts columns are provisional until
   re-planned with deterministic cell bounds; the Filters to Rice width columns,
   for all three configurations and with the run-out limit enforced, are pending;
-  prove and verify times await measured runs of the first slice and the planner
-  search. The Base and Filters column definitions are revised with the
+  prove and verify times await measured runs of the end-to-end rows and the
+  planner search. The Base and Filters column definitions are revised with the
   deterministic schedules, in which the Shifts and Filters schedules are
   byte-identical.
 
