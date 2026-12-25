@@ -1,4 +1,4 @@
-Tracking issue for the **projected L2 norm check**: an opt-in fold-level mode that replaces the digit-range proof by one structured random projection plus exact squared-norm terms in the relation sumcheck. Spec: `specs/projected-l2-norm-check.md` (pull request to follow).
+Tracking issue for the **projected L2 norm check**: an opt-in fold-level mode that replaces the digit-range proof by one structured random projection plus exact squared-norm terms in the relation sumcheck. Spec: `specs/projected-l2-norm-check.md` (#542).
 
 `docs/branches.md` asks that extension seams and carried seams be listed in the extension's tracking issue. This is that list.
 
@@ -9,18 +9,20 @@ Tracking issue for the **projected L2 norm check**: an opt-in fold-level mode th
   - **Dependency on a16z/jolt#2658.** #503 pins that fix; `dev` cannot, because the pin must be on Jolt `main` and the fix is still open. Without it, LLVM 23 miscompiles the `Fp64` quadratic-extension reduction in AVX-512 code generation (`-C target-cpu=native` on an AVX-512 host, or `x86-64-v4`). The miscompile is not specific to the carried code: it affects `Ext2<Prime64Offset59>` arithmetic in such builds generally, on `dev` and on `main`. `Prime64Offset59` itself and the 128-bit prime are not affected; default flags and `x86-64-v3` are not affected. `eval_transpose_at_point` over `Ext2<Prime64Offset59>` must not be relied on in such builds until the pin moves. When it moves: add an `x86-64-v4` run to the emulated CI job, and keep the native x86 projection step at `x86-64-v3` so it stays deterministic across runners.
   - If `main` merges a different version of #503, the next sync takes the `main` version.
 
-## Extension seams (behaviour-preserving; to be proposed to `main`, carried on `dev`)
+## Extension seams (behaviour-preserving; carried on `dev`)
 
-- [ ] Relation geometry without a digit-range plan; relation plan derived before the ring-switch challenges.
-- [ ] Honest magnitude bounds validated at schedule time; one owner of the witness storage-width decision.
+Decision by the project owner: these seams land on `dev` for now. They are not proposed to `main` until the extension has matured; a port to `main` will need real conflict resolution.
+
+- [ ] #539 Relation geometry without a digit-range plan; relation plan derived before the ring-switch challenges.
+- [ ] #540 Honest magnitude bounds; one owner of the witness storage-width decision. A separate robustness fix (refusing folds whose worst-case response overflows the `i32` accumulator; no shipped schedule does) is being split out of it into its own pull request.
 - [ ] One derivation of a fold's proof shape, read by proof size, grinding plan, prover and verifier.
 - [ ] Relation-sumcheck terms as a declared list.
-- [ ] One owner for the map from "what a level proves about a segment" to "the collision norm a matrix is priced at"; a key type for the outer and opening matrices that is not L∞-only.
+- [ ] #541 One owner for the map from "what a level proves about a segment" to "the collision norm a matrix is priced at"; a key type for the outer and opening matrices that is not L∞-only.
 - [ ] Operator-norm filters as a certificate table with one owner for the collision operator bound.
 
 ## Extension (base `dev`, feature `projected-l2`, off by default, selected by the schedule)
 
-- [ ] Spec and offline parameter study.
+- [ ] #542 Spec; the offline parameter study follows.
 - [ ] Proof shape and wire.
 - [ ] Verifier.
 - [ ] CPU kernels.

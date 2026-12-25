@@ -24,6 +24,7 @@ it is the live copy: agents still running write there, not here.
   4096 nonces per level, union-bounded over all capped levels and the terminal. Today's design gives
   (39/40)^4096 = 2^-149.6 per level. 2^-136 leaves about 2^-9 per attempt for a rigorous
   per-coefficient tail event beside Markov at 40/39. The spec (#542) must be updated to say this.
+- **Owner decision (seams):** seams stay on `dev`. No `main` PRs for now; #538 records this.
 - Fable agents' handoff notes: scratchpad `handoff-agents/`.
 - Machine rules for every agent: scratchpad `agent-rules.md`. All cargo goes through
   `/home/user/targets/bin/acargo` (two light builds at once, heavy builds alone, private target dirs).
