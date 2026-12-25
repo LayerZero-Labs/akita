@@ -289,8 +289,9 @@ and the proof one packed image (403–909 bytes over the same domains).
 - Square sets `Σ`: index sets whose exact squared norm is proved, each inside
   one part `j(σ)`, with caps `cap_σ`; chosen by the route (below) and refined
   into sub-intervals by the planner when it splits a segment across parts.
-- `Z_acc`: the response acceptance cap of C2. `cap_Z2`: the enforced cap on
-  `‖z‖²` (route table), at which A is priced.
+- `Z_acc`: the response acceptance cap of C2, stored once per level (D14).
+  `cap_Z2`: the enforced cap on `‖z‖²`, derived from `Z_acc` (route table,
+  D14), at which A is priced.
 - Challenges: `κ₁`, `κ₂` are the ℓ1 and ℓ2 norms of a fold challenge; `Γ` is
   `FoldChallengeFamily::collision_operator_bound` (the certified operator-norm
   threshold, or `κ₁` without a certificate). At a packing fold all three are
@@ -450,14 +451,16 @@ arithmetic and turns overflow into rejection.
 - **V6 Response norm**, against `cap_Z2`:
   - Route (a), `δ = 1`, no shift: `S_{Z,0} ≤ cap_Z2`, with `S_{Z,0}` the sum
     of the square sums of `I_Z`'s pieces (D9).
-  - Route (b), unshifted: `U := Σ_k B^k·⌈√S_k⌉`; require `U² ≤ cap_Z2`
-    (implied by V3 under the cap of the route table, and kept because it is the
+  - Route (b), unshifted: `U := Σ_k B^k·⌈√S_k⌉`, with `S_k` the sum of the
+    square sums of plane `k`'s pieces; require `U² ≤ cap_Z2` (implied by V3
+    on one chunk when the top plane is one piece, and kept because it is the
     priced quantity). Shifted: `U := Σ_k B^k·⌈√(N·S_k − L_k²)⌉`,
     `Δ := Σ_k B^k·L_k − T·N`; require `U² + Δ² ≤ N·cap_Z2`.
   - Multi-chunk, `C` chunks, no shift: each chunk `i` yields its route's
     bound `V_i` on `‖z^{(i)}‖²` (`S_{Z^{(i)}}`, the sum over the chunk's
     pieces of `I_Z`, or `U_i²`); require
-    `(Σ_i ⌈√V_i⌉)² ≤ cap_Z2`. The honest cap is `⌈(√(C·Z_acc) + C·ε)²⌉`,
+    `(Σ_i ⌈√V_i⌉)² ≤ cap_Z2`, where `cap_Z2` is the honest cap
+    `⌈(√(C·Z_acc) + C·ε)²⌉` (D14),
     with `ε` the per-chunk slack of the route: `1` under route (a)
     (upward rounding), `√N·B(M−1)/(B−1) + Σ_k B^k` under route (b).
 - **V7 Stage 2.** The final identity above; `w` then feeds Stage 3 as today.
@@ -466,10 +469,11 @@ arithmetic and turns overflow into rejection.
 
 | Route | `δ` | Square sets on `I_Z` | Extra protocol | Enforced `cap_Z2` | Honest bound on the verified quantity |
 |---|---|---|---|---|---|
-| (a) direct | 1 | `I_Z`, or its pieces (D9) | none | `Z_acc` | exact |
-| (b) digit-norm triangle | ≥ 2 | `I_{Z,k}` for every `k`, or their pieces | none | unshifted: `(Σ_k B^k·⌈√cap_k⌉)²`; shifted: `⌈(√Z_acc + 2Λ + Σ_k B^k/√N)²⌉`, the last term covering V6's rounding | unshifted: `√Z_acc + √N·B(M−1)/(B−1)`, a norm factor `1 + 1/s_top` at `δ = 2` (`s_top` the top plane's RMS in digit units); shifted: `‖z‖ + 2Λ`, about `1 + 0.577/s_top` |
+| (a) direct | 1 | `I_Z`, or its pieces (D9) | none | one chunk: `Z_acc`; `C ≥ 2` chunks: `⌈(√(C·Z_acc) + C)²⌉` | exact |
+| (b) digit-norm triangle | ≥ 2 | `I_{Z,k}` for every `k`, or their pieces | none | one chunk, unshifted: `(Σ_k B^k·⌈√cap_k⌉)²` over the plane caps (D14); shifted (one chunk): `⌈(√Z_acc + 2Λ + Σ_k B^k/√N)²⌉`, the last term covering V6's rounding; `C ≥ 2` chunks: `⌈(√(C·Z_acc) + C·ε)²⌉`, `ε = √N·B(M−1)/(B−1) + Σ_k B^k` | unshifted: `√Z_acc + √N·B(M−1)/(B−1)`, a norm factor `1 + 1/s_top` at `δ = 2` (`s_top` the top plane's RMS in digit units); shifted: `‖z‖ + 2Λ`, about `1 + 0.577/s_top` |
 
-`Λ` is defined with the `ẑ` shift. The fold-digit count fixes the route, so
+`Λ` is defined with the `ẑ` shift. Every cap in the table reads the level's
+one stored `Z_acc` (D14). The fold-digit count fixes the route, so
 no stored field selects it (D9), and neither route adds a sumcheck before
 Stage 2. The physical-L2 engine is not used on a projected-L2 level: its
 `Direct` shape proves what route (a) proves with one square term, and its
@@ -957,7 +961,7 @@ cap) fit a narrower store; that is a cost term, never an admissibility check.
 |---|---|---|
 | `FoldProofShape` | `akita-params` | derived once per level from the level's parameters and `NonterminalLevelLayout` by one function; read by proof-size accounting, the grinding plan (`append_sites`), the prover and the verifier; replaces both run-time grammar cross-checks |
 | `NormCheck::{DigitRange { alphabet, route }, ProjectedL2(ProjectedL2Shape)}` | `akita-params` | one variant per legal combination |
-| `ProjectedL2Shape` | `akita-params` | parts (segments, `H_j`, `X_j`, `a_j`), square sets and caps, `cap_Z2`, the route that `δ` fixes, optional shifts (`ẑ` with `T_max`; F-A or F-B per field segment), optional flip bit, compression point |
+| `ProjectedL2Shape` | `akita-params` | parts (segments, `H_j`, `X_j`, `a_j`), the stored `Z_acc`, square sets and the caps derived from it, `cap_Z2`, the route that `δ` fixes, optional shifts (`ẑ` with `T_max`; F-A or F-B per field segment), optional flip bit, compression point |
 | `ChallengeFilter::{Unfiltered, Certified}` | `akita-params` | the stored filter choice of a projected-L2 level (`ProjectedL2Params::challenge_filter`, E1) and of its schedule's terminal (E8), omitted when `Unfiltered`; read by both `fold_challenge_family` methods and by catalog admission (`validate_schedule_challenge_hooks`, `audit_resolved_schedule`) (P5); check D27 |
 | `SegmentBound::{DigitRange(..), L2Squared { cap }, NegativeBinary, Unbounded}` | `akita-params` | total map over `ResponseDigits`, `OpeningDigits`, `InnerImageDigits`, `QuotientDigits`, `CompressionDigits` |
 | `CommittedGroupParams::witness_coeff_abs`, the deterministic-bound function, the D6 comparison, `validate_fold_response_capacity` | `akita-params` | the deterministic coefficient bound of a producer's witness (sizes the import check), every deterministic cell and response bound of a level (E1), and the prover admission (D6) against a declared capacity (E5); no storage-width decision (D-W) |
@@ -997,17 +1001,31 @@ with a typed error in release builds, unless:
   L∞ by construction ("precommitted A cannot use an L2 security route"), and a
   projected-L2 occurrence certifies no useful L∞ radius for it (Alternatives
   Considered);
-- D14 the projected-L2 stored form carries no `cap_Z2`: the check derives it
-  from the caps of the square sets on `I_Z` and rejects the level unless A's
-  stored `response_l2_sq_cap` equals it. Under route (a) those caps are all
-  `Z_acc` (C4), and `cap_Z2` is `Z_acc` on a one-chunk level and V6's honest
-  cap `⌈(√(C·Z_acc) + C)²⌉` on a level of `C` chunks. Under route (b)
-  without a shift, `cap_Z2` follows from the plane caps by the route table,
-  summed over chunks as V6 sums them. With a `ẑ` shift (route (b) only, D8)
-  the shifted row of the route table needs `Z_acc` itself, which the shift's
-  stored constants record once, beside `T_max` (E9); the check recomputes the
-  shifted top plane's cap and `cap_Z2` from it and rejects stored values that
-  differ. No check derives `Z_acc` from `E_s`: `Z_acc` bounds only completeness, which
+- D14 the projected-L2 stored form carries `Z_acc` once and no `cap_Z2`, and
+  the check derives every response cap from `Z_acc`, with `N` the chunk's
+  coefficient count:
+  - Square-set caps on `I_Z`. Under route (a) every piece of `I_Z` caps at
+    `Z_acc`. Under route (b) the plane caps are the C4 envelopes from `Z_acc`:
+    lower planes `N·(B/2)²`, the top plane `⌈((√Z_acc + √N·H_low)/M)²⌉`, and
+    with a `ẑ` shift the bounds of the shift section. On a multi-chunk level
+    each chunk's top plane is sized from the whole `Z_acc`. When a plane is
+    split into pieces, the lower-plane envelope, which bounds each cell, splits
+    by cell count: a piece of `n_σ` cells caps at `n_σ·(B/2)²`, so the piece
+    caps sum to the plane cap. The top-plane envelope bounds only the whole
+    plane, so every piece of the top plane caps at the whole top-plane cap.
+    The check rejects a stored square-set cap on `I_Z` that differs from its
+    derived value.
+  - `cap_Z2`. Route (a) on one chunk: `Z_acc`. Route (b) on one chunk,
+    unshifted: `(Σ_k B^k·⌈√cap_k⌉)²` over the plane caps. Route (b) with a
+    `ẑ` shift (route (b) only, D8; one chunk, D19): the route table's shifted
+    formula `⌈(√Z_acc + 2Λ + Σ_k B^k/√N)²⌉`, from the same stored `Z_acc`.
+    `C ≥ 2` chunks, either route: V6's honest cap
+    `⌈(√(C·Z_acc) + C·ε)²⌉`, with `ε = 1` under route (a) and
+    `ε = √N·B(M−1)/(B−1) + Σ_k B^k` under route (b).
+  - The check rejects the level unless A's stored `response_l2_sq_cap` equals
+    the derived `cap_Z2`.
+
+  No check derives `Z_acc` from `E_s`: `Z_acc` bounds only completeness, which
   the planner computes (C3), while soundness rests on the enforced caps, at
   which A, B and D are priced (S3, S4). A's stored `norm_proof_shape` is
   `Direct { physical_response_len }` at the length
@@ -1369,9 +1387,11 @@ packed cases within ±2%.
 - **Packing levels.** Packed folds at `s = 64` price A with `Γ = κ₁ = 51`:
   neither the (31, 11) shell nor a certificate for (31, 10) is worth its cost
   (Alternatives Considered). Filtered packed folds use 13 at `s = 128` and 11
-  at `s = 256` and `512`. A multi-chunk fold's A collision grows
-  with the chunk count `C`: up to a factor `C` in squared norm when the chunks
-  carry equal energy (V6). The first slice keeps one chunk.
+  at `s = 256` and `512`. A multi-chunk fold prices A at V6's honest cap
+  `⌈(√(C·Z_acc) + C·ε)²⌉` (D14): its Cauchy–Schwarz step over the `C` chunks
+  costs up to a factor `C` in squared norm, which chunks of equal energy
+  reach, and each chunk adds the route's slack `ε`. The first slice keeps one
+  chunk.
 - **Excluded levels.** Levels outside `10 ≤ ν ≤ 26`, other moduli, small-modulus
   groups, integer quotient rows, and levels that open precommitted or
   setup-prefix groups stay on the digit-range proof.
@@ -1428,7 +1448,7 @@ Extension pull requests, base `dev`, feature `projected-l2`:
 
 | PR | Content | Tests | After |
 |---|---|---|---|
-| E1 | Shape and wire: `NormCheck::ProjectedL2`, appended stored forms (omitted when absent), appended site and protocol identifiers, proof fields, image-only codec, the deterministic-bound function (`X_j`, segment and response bounds), the stored challenge-filter choice read by both branches of `fold_challenge_family`, by `validate_schedule_challenge_hooks` and by the audit's nonterminal L2 pricing (P5), checks D1–D3, D5, D7–D18 and D27; engines return a typed unsupported error | round trip; existing artifacts and digests identical with the feature on; one rejection per check | M3, M5 |
+| E1 | Shape and wire: `NormCheck::ProjectedL2`, appended stored forms (omitted when absent), appended site and protocol identifiers, proof fields, image-only codec, the deterministic-bound function (`X_j`, segment and response bounds), the stored `Z_acc` and the caps D14 derives from it, the stored challenge-filter choice read by both branches of `fold_challenge_family`, by `validate_schedule_challenge_hooks` and by the audit's nonterminal L2 pricing (P5), checks D1–D3, D5, D7–D18 and D27; engines return a typed unsupported error | round trip; existing artifacts and digests identical with the feature on; one rejection per check | M3, M5 |
 | E2 | Verifier: V1–V7, term evaluators, L2 collision for B and D | rejection tests | E1, M4 |
 | E3 | CPU kernels on `Packed` stores: `project_segments`, square sums, interval weights, streamed `Πᵀλ` | tables against verifier evaluators; new criterion group | E1, M4 |
 | E4 | Prover orchestration (fold attempts with image acceptance, C2), planner opt-in with the class checks D20–D22, the run-out check D26, D6 in the planner and the C3 bound, first-slice end-to-end rows, golden rows | end-to-end, the `δ = 1` row ending in an `I32` terminal; proof size equals the shape; one rejection per schedule-level check | E2, E3, E5, E8 |
@@ -1436,7 +1456,7 @@ Extension pull requests, base `dev`, feature `projected-l2`:
 | E6 | Planner search: radices, route choice, splitting; Euclidean B and D keys through the `L2Squared` arm of `rounded_up_collision_bound`, ring dimension 32 included, with the recorded table digest of P8; P5's filter choice at every projected-L2 level and terminal (the rank test for same-shell filters, unpacked 256 and 512 included, and the byte comparison at evaluation-trace 64); the searched Rice width (D24) and the shifted envelopes in the search; tensor packing for `I16` cells (Fp64); the projected-L2 schedule set, its configs and set argument, and its drift job (Architecture: schedule artifacts) | artifact drift; audit; a level that is not projected-L2 keeps its challenge family and bytes | E4, E5, E7, E8, E9, M6, #552 |
 | E7 | Packing levels: `validate_level_opening_execution` accepts an L2 A route on projected-L2 levels only; packed A priced at the drawn family's `Γ` (P5); D19 and V6's multi-chunk check; the plane-indicator automaton for chunks whose response starts off a multiple of `δ·a` (Plane indicators); the `I16` coefficient-packing path (`seam_packing_partials` through `CoeffSlab`), removed from D6's list; packed folds in the planner; optionally, per-level pools (O-14) | end-to-end at a packed fold 1 (one chunk), at a two-chunk packed fold and with a wide fold-0 witness; `I16` packing partials at the `i16` extremes; rejection of an L2 A route at a packing fold that is not projected-L2; `coefficient_packing` benchmark | E4, #548 |
 | E8 | Terminal encoding: `TerminalResponseShape` gains `coeff_width` and `X_term` (D23) and the searched Rice width (D24), appended and omitted when absent; the terminal's challenge-filter choice, read by `TerminalFoldParams::fold_challenge_family`, by `validate_schedule_challenge_hooks` and by the audit's L2-terminal requirement (P5); width-generic decoder; exact `i32` terminal mat-vec; prover terminal acceptance at the scheduled width | Terminal encoding unit tests; existing terminal bytes identical | E1 |
-| E9 | Shifts and flip bits: the `ẑ` shift with its linear sums (V4, V5), F-A and F-B on `ê` and `t̂` at levels ≥ 1, the compression flip bit, `ω₀` with its components in `weights_at`, the shifted envelopes (C4), the shift's stored `Z_acc` (D14), D25 | Shift tests | E4 |
+| E9 | Shifts and flip bits: the `ẑ` shift with its linear sums (V4, V5), F-A and F-B on `ê` and `t̂` at levels ≥ 1, the compression flip bit, `ω₀` with its components in `weights_at`, the shifted envelopes (C4) and the shifted `cap_Z2`, both from the level's stored `Z_acc` (D14), D25 | Shift tests | E4 |
 | E10 | `I32` cells with an `i64` fold path, `SuccessorEncoding::SignedI32`; D6's bound raised to `2^31 − 1` | Storage tests at `I32` | E5; only for a schedule whose deterministic cell bound exceeds `2^15 − 1` |
 
 Owners of the levers adopted beyond the base design:
@@ -1528,8 +1548,9 @@ routes (P4).
   tail; the sparse-challenge spec estimates 2 to 3.4 times the candidates),
   which changes only those levels' challenge streams. The study's `s` rows
   measure it; if adopted, E7 owns it.
-- **O-15** Closed: `cap_Z2` is derived from the square-set caps on `I_Z`,
-  A's stored cap must equal it under either route, and A's
+- **O-15** Closed: every projected-L2 level stores `Z_acc` once; the
+  square-set caps on `I_Z` and `cap_Z2` are derived from it under either
+  route, A's stored cap must equal `cap_Z2`, and A's
   `norm_proof_shape` is pinned to its one `Direct` value (D14).
 - **O-16** Closed: D12 is permanent; no admitted small-modulus cell covers a
   projected-L2 collision, and the planner places such groups only at
