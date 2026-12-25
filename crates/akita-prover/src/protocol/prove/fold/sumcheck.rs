@@ -165,6 +165,7 @@ pub(super) fn prove_stage1<F, E, B, C>(
     rs: &mut RingSwitchOutput<E, B::RelationHandle>,
     lp: &CommittedGroupParams,
     plan: &RelationRangeImagePlan,
+    fold_shape: &akita_params::FoldProofShape,
 ) -> Result<Stage1ProveOutput<E>, AkitaError>
 where
     C: akita_types::ProverGrindingChannel + akita_transcript::PrivateProofChannel<F>,
@@ -182,7 +183,7 @@ where
 {
     let _sumcheck_span = tracing::info_span!("stage1_sumcheck").entered();
     let domain = plan.digit_witness_domain();
-    let digit_range = akita_params::DigitRangePlan::new(rs.b)?;
+    let digit_range = fold_shape.digit_range_plan();
     let digit_range_equality_col_bits = rs
         .tau0
         .len()
