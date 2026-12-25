@@ -455,7 +455,7 @@ jobs:
           cargo clippy -p akita-challenges --all-targets --release --no-default-features --features projected-l2,transcript-keccak -- -D warnings
           cargo clippy -p akita-sis-estimator --all-targets --release --features parallel,projected-l2 -- -D warnings
           cargo clippy -p akita-pcs --test outer_opening_ring32 --release --features projected-l2 -- -D warnings
-          cargo clippy -p akita-cpu-backend --lib --test projected_l2_kernels --release --features parallel,projected-l2 -- -D warnings
+          cargo clippy -p akita-cpu-backend --lib --test projected_l2_kernels --bench projected_l2 --release --features parallel,projected-l2 -- -D warnings
           cargo clippy -p akita-cpu-backend --lib --release --no-default-features --features projected-l2,transcript-keccak -- -D warnings
 
   script-tests:

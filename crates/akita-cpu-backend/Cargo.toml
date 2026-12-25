@@ -149,6 +149,11 @@ harness = false
 name = "sumcheck_driver_counts"
 harness = false
 
+[[bench]]
+name = "projected_l2"
+harness = false
+required-features = ["projected-l2"]
+
 [[test]]
 name = "projected_l2_kernels"
 required-features = ["projected-l2"]
