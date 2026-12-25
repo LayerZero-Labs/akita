@@ -55,6 +55,10 @@ const TRIG_ONE: i128 = 1i128 << TRIG_SCALE;
 /// omitted term is below `2^-29` at [`TRIG_SCALE`] for `phi <= pi/4`, and the
 /// largest factorial used for the remainder bound (`26!`) fits `i128`.
 const NTERMS: usize = 12;
+/// `(base_cos, base_sin, eps_root)` for one `(D, q)`: the fixed-point root
+/// coordinates for `t in 0..2D` and their sound per-entry error bound.
+type RootTables = (Vec<i128>, Vec<i128>, i128);
+
 /// Decision of the operator-norm acceptance predicate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Decision {
@@ -103,6 +107,22 @@ impl OpNormTable {
     /// bounds for `(max_l1, max_t)` do not fit `i128`.
     #[doc(hidden)]
     pub(crate) fn new(d: usize, q: u32, max_l1: u64, max_t: u64) -> Result<Self, AkitaError> {
+        Self::from_base_tables(d, q, max_l1, max_t, base_tables)
+    }
+
+    /// [`Self::new`] over the root tables `base_tables(d, q)` returns, which
+    /// must satisfy the `eps_root` contract of the module documentation. The
+    /// tables are built only after `d` and `q` are validated.
+    ///
+    /// Extension seam: projected L2 norm check (#538). A certificate row whose
+    /// `RootRounding` names another construction builds its table here.
+    fn from_base_tables(
+        d: usize,
+        q: u32,
+        max_l1: u64,
+        max_t: u64,
+        base_tables: fn(usize, u32) -> RootTables,
+    ) -> Result<Self, AkitaError> {
         if d < 4 || !d.is_multiple_of(4) {
             return Err(AkitaError::InvalidSetup(format!(
                 "OpNormTable: ring degree d = {d} must be a positive multiple of 4"
