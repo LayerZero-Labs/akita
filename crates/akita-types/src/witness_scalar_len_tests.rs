@@ -37,7 +37,7 @@ mod tests {
                     outer.sis_modulus_profile(),
                     outer.output_rank(),
                     outer.input_width() * 2,
-                    outer.coeff_linf_bound().unwrap(),
+                    outer.sis_table_key().unwrap().coeff_linf_bound,
                     64,
                 );
             let open = params.open().matrix;
@@ -47,7 +47,7 @@ mod tests {
                 open.sis_modulus_profile(),
                 open.output_rank(),
                 open.input_width() * 4,
-                open.coeff_linf_bound().unwrap(),
+                open.sis_table_key().unwrap().coeff_linf_bound,
                 32,
             );
         }
@@ -193,7 +193,7 @@ mod tests {
             opening.sis_modulus_profile(),
             opening.output_rank(),
             opening.input_width(),
-            opening.coeff_linf_bound().unwrap(),
+            opening.sis_table_key().unwrap().coeff_linf_bound,
             128,
         );
         params
@@ -659,7 +659,7 @@ mod tests {
                 open.sis_modulus_profile(),
                 open.output_rank(),
                 open.input_width() * 2,
-                open.coeff_linf_bound().unwrap(),
+                open.sis_table_key().unwrap().coeff_linf_bound,
                 64,
             );
             for extension_degree in [1, 2, 4] {

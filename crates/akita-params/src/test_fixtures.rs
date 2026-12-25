@@ -209,7 +209,12 @@ pub fn sample_multi_group_root_params() -> (CommittedGroupParams, OpeningClaimsL
         precommit_lp.outer().matrix.sis_modulus_profile(),
         5,
         precommit_lp.outer().matrix.input_width(),
-        precommit_lp.outer().matrix.coeff_linf_bound().unwrap(),
+        precommit_lp
+            .outer()
+            .matrix
+            .sis_table_key()
+            .unwrap()
+            .coeff_linf_bound,
         precommit_lp.d_a(),
     );
     let mut layout = GroupCommitPhaseParams::from_params_unchecked_for_test(
@@ -244,7 +249,7 @@ fn configure_test_role_dims(lp: &mut CommittedGroupParams, d_b: usize, d_d: usiz
         outer.sis_modulus_profile(),
         outer.output_rank(),
         outer.input_width() * (d_a / d_b),
-        outer.coeff_linf_bound().unwrap(),
+        outer.sis_table_key().unwrap().coeff_linf_bound,
         d_b,
     );
     let open = &lp.open().matrix;
@@ -254,7 +259,7 @@ fn configure_test_role_dims(lp: &mut CommittedGroupParams, d_b: usize, d_d: usiz
         open.sis_modulus_profile(),
         open.output_rank(),
         open.input_width() * (d_a / d_d),
-        open.coeff_linf_bound().unwrap(),
+        open.sis_table_key().unwrap().coeff_linf_bound,
         d_d,
     );
 }
@@ -296,7 +301,7 @@ pub(crate) fn address_oracle_precommit(
         outer.sis_modulus_profile(),
         outer.output_rank(),
         outer.input_width() * claims,
-        outer.coeff_linf_bound().unwrap(),
+        outer.sis_table_key().unwrap().coeff_linf_bound,
         d_b,
     );
     let layout = GroupCommitPhaseParams::from_params_unchecked_for_test(

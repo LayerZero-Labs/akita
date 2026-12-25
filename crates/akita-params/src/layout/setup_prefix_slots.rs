@@ -571,7 +571,11 @@ pub fn setup_prefix_precommitted_params(
                 prefix_params.outer().matrix.sis_modulus_profile(),
                 prefix_params.outer().matrix.output_rank(),
                 outer_width,
-                prefix_params.outer().matrix.coeff_linf_bound()?,
+                prefix_params
+                    .outer()
+                    .matrix
+                    .sis_table_key()?
+                    .coeff_linf_bound,
                 prefix_params.outer().matrix.ring_dimension(),
             );
             return Ok(GroupOpenPhaseParams {

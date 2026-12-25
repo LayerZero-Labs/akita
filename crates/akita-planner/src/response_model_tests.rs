@@ -22,7 +22,7 @@ fn response_geometry_params(opening_method: akita_params::OpeningMethod) -> Comm
         opening.sis_modulus_profile(),
         opening.output_rank(),
         opening.input_width(),
-        opening.coeff_linf_bound().unwrap(),
+        opening.sis_table_key().unwrap().coeff_linf_bound,
         128,
     );
     params

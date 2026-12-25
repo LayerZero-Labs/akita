@@ -5,13 +5,13 @@ use crate::opaque::{ComputeBackendSetup, OperationCtx};
 use crate::{AkitaProverSetup, DensePoly};
 use akita_challenges::FoldChallengeDistribution;
 use akita_params::sis::{
-    rounded_up_collision_inf_norm, rounded_up_role_a_inf_norm, SisMatrixRole, SisTableDigest,
-    SisTableKey, DEFAULT_SIS_SECURITY_POLICY,
+    rounded_up_collision_bound, rounded_up_role_a_inf_norm, ScheduleSisBound, SisMatrixRole,
+    SisTableDigest, SisTableKey, DEFAULT_SIS_SECURITY_POLICY,
 };
 use akita_params::{
     CommittedSourceEncoding, CompressionChainPlan, GroupCommitPhaseParams, InnerCommitMatrixParams,
     OpenCommitMatrixParams, OpeningMethod, OuterCommitMatrixParams, PolynomialGroupLayout,
-    SetupMatrixCapacity, SisModulusProfileId,
+    SegmentBound, SetupMatrixCapacity, SisModulusProfileId,
 };
 use akita_types::RingVec;
 use jolt_field::Fp64;
@@ -91,14 +91,17 @@ fn audited_commit_params(
         )
         .expect("fixture geometry after A rank");
 
-    let b_bucket = rounded_up_collision_inf_norm(
+    let Some(ScheduleSisBound::Linf(b_bucket)) = rounded_up_collision_bound(
         DEFAULT_SIS_SECURITY_POLICY,
         SisModulusProfileId::Q32Offset99,
         SisMatrixRole::Outer,
         D,
-        params.outer().digits.log_basis,
-    )
-    .expect("audited fixture B bucket");
+        SegmentBound::DigitRange {
+            log_basis: params.outer().digits.log_basis,
+        },
+    ) else {
+        panic!("audited fixture B bucket");
+    };
     params.own_group_mut().profile.outer.matrix = OuterCommitMatrixParams::try_new_with_min_rank(
         SisTableKey {
             policy: DEFAULT_SIS_SECURITY_POLICY,
@@ -112,14 +115,17 @@ fn audited_commit_params(
     )
     .expect("audited fixture B matrix");
 
-    let d_bucket = rounded_up_collision_inf_norm(
+    let Some(ScheduleSisBound::Linf(d_bucket)) = rounded_up_collision_bound(
         DEFAULT_SIS_SECURITY_POLICY,
         SisModulusProfileId::Q32Offset99,
         SisMatrixRole::Open,
         D,
-        params.open().digits.log_basis,
-    )
-    .expect("audited fixture D bucket");
+        SegmentBound::DigitRange {
+            log_basis: params.open().digits.log_basis,
+        },
+    ) else {
+        panic!("audited fixture D bucket");
+    };
     params.open_matrix = OpenCommitMatrixParams::try_new_with_min_rank(
         SisTableKey {
             policy: DEFAULT_SIS_SECURITY_POLICY,

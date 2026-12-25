@@ -258,7 +258,7 @@ fn parent_observable_key_tracks_grinding_successor_geometry() {
             outer.sis_modulus_profile(),
             outer.output_rank() * 2,
             outer.input_width(),
-            outer.coeff_linf_bound().unwrap(),
+            outer.sis_table_key().unwrap().coeff_linf_bound,
             outer.ring_dimension(),
         );
     assert_ne!(

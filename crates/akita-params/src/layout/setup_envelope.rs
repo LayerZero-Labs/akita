@@ -675,7 +675,7 @@ mod tests {
             outer.sis_modulus_profile(),
             outer.output_rank(),
             outer_width,
-            outer.coeff_linf_bound().unwrap(),
+            outer.sis_table_key().unwrap().coeff_linf_bound,
             outer.ring_dimension(),
         );
         let mut prefix_params =
@@ -687,7 +687,7 @@ mod tests {
             outer.sis_modulus_profile(),
             8,
             outer.input_width(),
-            outer.coeff_linf_bound().unwrap(),
+            outer.sis_table_key().unwrap().coeff_linf_bound,
             outer.ring_dimension(),
         );
         let prefix_expected = CompressionChainPlan::for_complete_source(

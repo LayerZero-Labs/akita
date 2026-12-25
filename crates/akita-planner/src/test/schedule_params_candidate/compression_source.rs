@@ -52,7 +52,7 @@ fn raw_candidate_is_not_subject_to_the_compression_source_cap() {
         outer.sis_modulus_profile(),
         over_cap_rank.max(outer.output_rank()),
         outer.input_width(),
-        outer.coeff_linf_bound().unwrap(),
+        outer.sis_table_key().unwrap().coeff_linf_bound,
         outer.ring_dimension(),
     )
     .expect("larger-than-minimum rank remains SIS certified");

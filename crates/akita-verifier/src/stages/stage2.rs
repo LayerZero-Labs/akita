@@ -576,7 +576,7 @@ mod tests {
             opening.sis_modulus_profile(),
             opening.output_rank(),
             opening.input_width(),
-            opening.coeff_linf_bound().unwrap(),
+            opening.sis_table_key().unwrap().coeff_linf_bound,
             d_d,
         );
         let opening_batch = OpeningClaimsLayout::new(11, 2).unwrap();

@@ -382,7 +382,13 @@ mod committed_group_tests {
                 .matrix
                 .coeff_linf_bound()
                 .expect("L infinity test matrix"),
-            group.profile.outer.matrix.coeff_linf_bound().unwrap(),
+            group
+                .profile
+                .outer
+                .matrix
+                .sis_table_key()
+                .unwrap()
+                .coeff_linf_bound,
         ];
         for bound in bounds {
             let encoded = bound.to_le_bytes();
@@ -445,7 +451,7 @@ mod committed_group_tests {
             outer.sis_modulus_profile(),
             outer.output_rank(),
             outer.input_width() + 1,
-            outer.coeff_linf_bound().unwrap(),
+            outer.sis_table_key().unwrap().coeff_linf_bound,
             outer.ring_dimension(),
         );
         malformed.push(wrong_physical_width);

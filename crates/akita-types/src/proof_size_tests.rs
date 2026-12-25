@@ -540,7 +540,7 @@ mod tests {
                 lp.outer().matrix.sis_modulus_profile(),
                 lp.outer().matrix.output_rank(),
                 lp.outer().matrix.input_width() * 2,
-                lp.outer().matrix.coeff_linf_bound().unwrap(),
+                lp.outer().matrix.sis_table_key().unwrap().coeff_linf_bound,
                 64,
             );
         lp.open_matrix = akita_params::OpenCommitMatrixParams::new_unchecked(
@@ -549,7 +549,7 @@ mod tests {
             lp.open().matrix.sis_modulus_profile(),
             lp.open().matrix.output_rank(),
             lp.open().matrix.input_width() * 4,
-            lp.open().matrix.coeff_linf_bound().unwrap(),
+            lp.open().matrix.sis_table_key().unwrap().coeff_linf_bound,
             64,
         );
 
@@ -569,7 +569,12 @@ mod tests {
                 next_lp.outer().matrix.sis_modulus_profile(),
                 next_lp.outer().matrix.output_rank(),
                 next_lp.outer().matrix.input_width() * 2,
-                next_lp.outer().matrix.coeff_linf_bound().unwrap(),
+                next_lp
+                    .outer()
+                    .matrix
+                    .sis_table_key()
+                    .unwrap()
+                    .coeff_linf_bound,
                 64,
             );
         next_lp.open_matrix = akita_params::OpenCommitMatrixParams::new_unchecked(
@@ -578,7 +583,12 @@ mod tests {
             next_lp.open().matrix.sis_modulus_profile(),
             next_lp.open().matrix.output_rank(),
             next_lp.open().matrix.input_width() * 2,
-            next_lp.open().matrix.coeff_linf_bound().unwrap(),
+            next_lp
+                .open()
+                .matrix
+                .sis_table_key()
+                .unwrap()
+                .coeff_linf_bound,
             64,
         );
 

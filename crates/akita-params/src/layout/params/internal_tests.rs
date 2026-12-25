@@ -230,7 +230,7 @@ fn precommitted_group_with_outer_blinding_validates_and_rejects_mismatched_width
             outer.sis_modulus_profile(),
             outer.output_rank(),
             expected_b_width,
-            outer.coeff_linf_bound().unwrap(),
+            outer.sis_table_key().unwrap().coeff_linf_bound,
             outer.ring_dimension(),
         );
     }
@@ -249,7 +249,7 @@ fn precommitted_group_with_outer_blinding_validates_and_rejects_mismatched_width
             outer.sis_modulus_profile(),
             outer.output_rank(),
             bad_width,
-            outer.coeff_linf_bound().unwrap(),
+            outer.sis_table_key().unwrap().coeff_linf_bound,
             outer.ring_dimension(),
         );
         assert!(matches!(

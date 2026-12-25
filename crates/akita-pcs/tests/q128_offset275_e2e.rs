@@ -282,7 +282,7 @@ where
         other,
         outer.output_rank(),
         outer.input_width(),
-        outer.coeff_linf_bound().unwrap(),
+        outer.sis_table_key().unwrap().coeff_linf_bound,
         outer.ring_dimension(),
     )
     .unwrap();

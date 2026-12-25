@@ -123,7 +123,7 @@ fn retarget_outer_dimension(
             outer.sis_modulus_profile(),
             outer.output_rank(),
             outer.input_width() * column_scale,
-            outer.coeff_linf_bound().unwrap(),
+            outer.sis_table_key().unwrap().coeff_linf_bound,
             ring_dimension,
         );
     Ok(())
@@ -141,7 +141,7 @@ fn retarget_open_dimension(
         open.sis_modulus_profile(),
         open.output_rank(),
         open.input_width() * column_scale,
-        open.coeff_linf_bound().unwrap(),
+        open.sis_table_key().unwrap().coeff_linf_bound,
         ring_dimension,
     );
     Ok(())
@@ -525,7 +525,7 @@ fn schedule_accepts_exact_multi_group_prefix_from_mixed_producer() {
         open.sis_modulus_profile(),
         open.output_rank(),
         open.input_width() + precommitted_d_width,
-        open.coeff_linf_bound().unwrap(),
+        open.sis_table_key().unwrap().coeff_linf_bound,
         open.ring_dimension(),
     );
 

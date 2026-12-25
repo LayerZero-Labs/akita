@@ -132,7 +132,7 @@ fn setup_prefix_params_project_b_width_for_smaller_outer_dimension() {
         outer.sis_modulus_profile(),
         outer.output_rank(),
         32,
-        outer.coeff_linf_bound().unwrap(),
+        outer.sis_table_key().unwrap().coeff_linf_bound,
         outer.ring_dimension(),
     );
     let params = setup_prefix_precommitted_params(&prefix_params, 128)

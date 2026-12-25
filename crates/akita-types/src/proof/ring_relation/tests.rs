@@ -694,7 +694,7 @@ fn packing_instance_emits_all_physical_e_coordinate_planes() {
         lp.open().matrix.sis_modulus_profile(),
         lp.open().matrix.output_rank(),
         8,
-        lp.open().matrix.coeff_linf_bound().unwrap(),
+        lp.open().matrix.sis_table_key().unwrap().coeff_linf_bound,
         PACK_D_D,
     );
     let opening_batch = OpeningClaimsLayout::new(8, 1).expect("opening batch");

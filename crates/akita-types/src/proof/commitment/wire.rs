@@ -6,8 +6,8 @@
 use super::{Commitment, CommittedGroup, CommittedGroupKind};
 use crate::proof::MAX_UNTRUSTED_COMMITMENT_COEFFICIENTS;
 use akita_params::sis::{
-    InnerCommitMatrixParams, OuterCommitMatrixParams, SisMatrixRole, SisModulusProfileId,
-    SisSecurityPolicyId, SisTableDigest, SisTableKey, SmallCommitPrime,
+    InnerCommitMatrixParams, OuterCommitMatrixParams, ScheduleSisBound, SisMatrixRole,
+    SisModulusProfileId, SisSecurityPolicyId, SisTableDigest, SisTableKey, SmallCommitPrime,
 };
 use akita_params::{CommitmentSliceCount, GroupCommitPhaseParams, PolynomialGroupLayout};
 use akita_serialization::{
@@ -331,7 +331,9 @@ fn deserialize_profile<F: Field + CanonicalEncoding, R: Read>(
         outer_ring_dimension,
     )
     .map_err(|err| SerializationError::InvalidData(err.to_string()))?;
-    if outer_commit_matrix.coeff_linf_bound().ok() != Some(b_coeff_linf_bound) {
+    if outer_commit_matrix.security_key().priced_bound()
+        != ScheduleSisBound::Linf(b_coeff_linf_bound)
+    {
         return Err(SerializationError::InvalidData(
             "committed-group B coefficient bound is not its SIS table's bound".into(),
         ));

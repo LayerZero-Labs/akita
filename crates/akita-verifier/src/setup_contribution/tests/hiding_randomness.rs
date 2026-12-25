@@ -87,7 +87,7 @@ fn multi_claim_hiding_plan(
         outer.sis_modulus_profile(),
         outer.output_rank(),
         geometry.physical_input_width(),
-        outer.coeff_linf_bound().unwrap(),
+        outer.sis_table_key().unwrap().coeff_linf_bound,
         TEST_D,
     );
     let open = lp.open().matrix;
@@ -98,7 +98,7 @@ fn multi_claim_hiding_plan(
         open.sis_modulus_profile(),
         open.output_rank(),
         num_claims * num_live_blocks * depth_open + EVAL_BLINDING,
-        open.coeff_linf_bound().unwrap(),
+        open.sis_table_key().unwrap().coeff_linf_bound,
         TEST_D,
     );
     let fold_gadget = gadget_row_scalars::<F>(depth_fold, log_basis);
@@ -259,7 +259,7 @@ fn eval_blinding_follows_every_group_and_fixes_the_d_width() {
             open.sis_modulus_profile(),
             open.output_rank(),
             3 + EVAL_BLINDING + extra,
-            open.coeff_linf_bound().unwrap(),
+            open.sis_table_key().unwrap().coeff_linf_bound,
             open.ring_dimension(),
         );
         let joint_geometry = akita_params::RelationWitnessGeometry::for_evaluation_trace_execution(

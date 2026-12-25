@@ -670,7 +670,7 @@ mod tests {
             outer.sis_modulus_profile(),
             outer.output_rank(),
             outer.input_width() * 2,
-            outer.coeff_linf_bound().unwrap(),
+            outer.sis_table_key().unwrap().coeff_linf_bound,
             32,
         );
 

@@ -2,17 +2,17 @@
 
 use akita_error::AkitaError;
 use akita_params::sis::{
-    num_digits_inner, num_digits_open, rounded_up_collision_inf_norm, rounded_up_role_a_inf_norm,
+    num_digits_inner, num_digits_open, rounded_up_collision_bound, rounded_up_role_a_inf_norm,
     small_modulus_outer_depth, InnerCommitMatrixParams, InnerCommitModulus,
-    InnerCommitSecurityRoute, OpenCommitMatrixParams, OuterCommitMatrixParams, SisMatrixRole,
-    SisTableKey,
+    InnerCommitSecurityRoute, OpenCommitMatrixParams, OuterCommitMatrixParams, SisKey,
+    SisMatrixRole, SisTableKey,
 };
 #[cfg(test)]
 use akita_params::TerminalResponseShape;
 use akita_params::{
     shared_d_digit_log_basis, validate_role_dims, CommitmentSliceGeometry,
     CommittedGroupBatchProfile, CommittedGroupParams, DecompositionParams, FoldSchedule,
-    GadgetDigits, GroupOpenPhaseParams, TerminalFoldParams,
+    GadgetDigits, GroupOpenPhaseParams, SegmentBound, TerminalFoldParams,
 };
 
 use crate::candidate::{selective_l2_inner_matrix, SelectiveL2CandidateGeometry};
@@ -146,6 +146,34 @@ fn audit_bound(label: &str, declared: u128, required: Option<u128>) -> Result<()
     Ok(())
 }
 
+/// Check that `key` is priced to bind every collision of two `role` openings
+/// within `bound`.
+fn audit_price(
+    label: &str,
+    key: SisKey,
+    role: SisMatrixRole,
+    ring_dimension: usize,
+    bound: SegmentBound,
+    policy: &PlannerPolicy,
+) -> Result<(), AkitaError> {
+    let required = rounded_up_collision_bound(
+        policy.sis_security_policy,
+        policy.sis_modulus_profile,
+        role,
+        ring_dimension,
+        bound,
+    )
+    .ok_or_else(|| invalid(label, "accepted envelope has no SIS row"))?;
+    let priced = key.priced_bound();
+    if !priced.covers(required) {
+        return Err(invalid(
+            label,
+            &format!("declared collision bound {priced:?} is below required bound {required:?}"),
+        ));
+    }
+    Ok(())
+}
+
 fn audit_frozen_group(
     label: &str,
     params: &GroupOpenPhaseParams,
@@ -187,16 +215,15 @@ fn audit_frozen_group(
             num_response_chunks,
         ),
     )?;
-    audit_bound(
+    audit_price(
         label,
-        params.profile.outer.matrix.coeff_linf_bound()?,
-        rounded_up_collision_inf_norm(
-            policy.sis_security_policy,
-            policy.sis_modulus_profile,
-            SisMatrixRole::Outer,
-            params.profile.outer.matrix.ring_dimension(),
-            params.opening.log_basis_open,
-        ),
+        params.profile.outer.matrix.security_key(),
+        SisMatrixRole::Outer,
+        params.profile.outer.matrix.ring_dimension(),
+        SegmentBound::DigitRange {
+            log_basis: params.opening.log_basis_open,
+        },
+        policy,
     )
 }
 
@@ -387,29 +414,30 @@ fn audit_committed_params(
             }
         }
     }
-    audit_bound(
+    audit_price(
         label,
-        params.outer().matrix.coeff_linf_bound()?,
-        rounded_up_collision_inf_norm(
-            policy.sis_security_policy,
-            policy.sis_modulus_profile,
-            SisMatrixRole::Outer,
-            dims.d_b(),
-            // The shared witness scanner certifies the opening alphabet for
-            // t_hat too; the honest outer decomposition can use a smaller base.
-            params.open().digits.log_basis,
-        ),
+        params.outer().matrix.security_key(),
+        SisMatrixRole::Outer,
+        dims.d_b(),
+        // The shared witness scanner certifies the opening alphabet for
+        // t_hat too; the honest outer decomposition can use a smaller base.
+        SegmentBound::DigitRange {
+            log_basis: params.open().digits.log_basis,
+        },
+        policy,
     )?;
-    audit_bound(
+    audit_price(
         label,
-        params.open().matrix.coeff_linf_bound()?,
-        rounded_up_collision_inf_norm(
-            policy.sis_security_policy,
-            policy.sis_modulus_profile,
-            SisMatrixRole::Open,
-            dims.d_d(),
-            shared_d_digit_log_basis(params.open().digits.log_basis, params.precommitted_groups()),
-        ),
+        params.open().matrix.security_key(),
+        SisMatrixRole::Open,
+        dims.d_d(),
+        SegmentBound::DigitRange {
+            log_basis: shared_d_digit_log_basis(
+                params.open().digits.log_basis,
+                params.precommitted_groups(),
+            ),
+        },
+        policy,
     )
 }
 

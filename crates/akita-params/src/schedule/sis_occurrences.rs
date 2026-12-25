@@ -2,21 +2,13 @@
 
 use super::FoldSchedule;
 use crate::sis::small_modulus::small_modulus_admitted_cell;
+pub use crate::sis::ScheduleSisBound;
 use crate::sis::{
-    CommitMatrixKey, InnerCommitMatrixParams, InnerCommitSecurityRoute, LinfCommitMatrix,
-    LinfMatrixRole, SisMatrixRole, SisModulusProfileId, SmallCommitPrime,
+    CommitMatrix, InnerCommitMatrixParams, InnerCommitSecurityRoute, MatrixRole, SisMatrixRole,
+    SisModulusProfileId, SmallCommitPrime,
 };
 use crate::{CompressionChainPlan, CompressionMapPlan, GroupOpenPhaseParams};
 use akita_error::AkitaError;
-
-/// Collision bound attached to one scheduled SIS occurrence.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ScheduleSisBound {
-    /// Coefficient-`L∞` collision bound.
-    Linf(u128),
-    /// Squared `L2` bound on the complete scalar collision vector.
-    L2Squared(u128),
-}
 
 /// Protocol role of one SIS occurrence selected or derived by a schedule.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -373,14 +365,11 @@ fn small_modulus_inner_occurrence(
     }))
 }
 
-/// Occurrence of one B or D matrix under the key its rank is audited against.
-fn keyed_occurrence<R: LinfMatrixRole>(
+/// Occurrence of one B or D matrix at the collision its key is priced for.
+fn keyed_occurrence<R: MatrixRole>(
     location: String,
-    matrix: &LinfCommitMatrix<R>,
+    matrix: &CommitMatrix<R>,
 ) -> ScheduleSisOccurrence {
-    let bound = match matrix.security_key() {
-        CommitMatrixKey::Linf(key) => ScheduleSisBound::Linf(key.coeff_linf_bound),
-    };
     ScheduleSisOccurrence {
         location,
         role: R::ROLE.into(),
@@ -388,7 +377,7 @@ fn keyed_occurrence<R: LinfMatrixRole>(
         input_width: matrix.input_width(),
         ring_dimension: matrix.ring_dimension(),
         modulus_profile: matrix.sis_modulus_profile(),
-        bound,
+        bound: matrix.security_key().priced_bound(),
     }
 }
 

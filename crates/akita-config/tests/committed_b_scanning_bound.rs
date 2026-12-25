@@ -116,7 +116,7 @@ fn committed_b_rejects_the_honest_alphabet_bound() {
         .expect_err("base-8 scanning requires collision bound 7");
     assert!(error
         .to_string()
-        .contains("declared coefficient bound 3 is below required bound 7"));
+        .contains("declared collision bound Linf(3) is below required bound Linf(7)"));
     let error = ValidatedScheduleCatalog::try_new(
         fp128::OneHot::schedule_family_name(),
         [(profiles, schedule)],
@@ -126,7 +126,7 @@ fn committed_b_rejects_the_honest_alphabet_bound() {
     .expect_err("catalog admission must apply the same bound");
     assert!(error
         .to_string()
-        .contains("declared coefficient bound 3 is below required bound 7"));
+        .contains("declared collision bound Linf(3) is below required bound Linf(7)"));
 }
 
 #[test]
@@ -158,7 +158,7 @@ fn committed_b_scanning_bound_changes_the_required_rank() {
     .expect_err("a matrix priced for bound 3 must not certify bound 7");
     assert!(error
         .to_string()
-        .contains("declared coefficient bound 3 is below required bound 7"));
+        .contains("declared collision bound Linf(3) is below required bound Linf(7)"));
 }
 
 fn round_trip_corrected_schedule<Cfg: CommitmentConfig>(num_vars: usize, rank: usize) -> Vec<u8> {
@@ -214,5 +214,5 @@ fn committed_b_artifact_decoder_reaudits_the_scanning_bound() {
     .expect_err("loading an artifact must recheck the certified alphabet");
     assert!(error
         .to_string()
-        .contains("declared coefficient bound 3 is below required bound 7"));
+        .contains("declared collision bound Linf(3) is below required bound Linf(7)"));
 }

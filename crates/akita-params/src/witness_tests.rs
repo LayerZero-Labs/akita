@@ -549,7 +549,7 @@ fn set_group_outer_blinding(group: &mut crate::GroupOpenPhaseParams, blinding_co
         outer.sis_modulus_profile(),
         outer.output_rank(),
         width,
-        outer.coeff_linf_bound().unwrap(),
+        outer.sis_table_key().unwrap().coeff_linf_bound,
         outer.ring_dimension(),
     );
 }
@@ -565,7 +565,7 @@ fn set_level_eval_blinding(params: &mut CommittedGroupParams, eval_blinding_cols
         open.sis_modulus_profile(),
         open.output_rank(),
         base_width + eval_blinding_cols,
-        open.coeff_linf_bound().unwrap(),
+        open.sis_table_key().unwrap().coeff_linf_bound,
         open.ring_dimension(),
     );
 }
@@ -713,7 +713,7 @@ fn chunk_shape_replays_randomness_alignment_on_compressed_q128_two_group_boundar
             open.sis_modulus_profile(),
             open.output_rank(),
             depth_open * (d_a / 64),
-            open.coeff_linf_bound().unwrap(),
+            open.sis_table_key().unwrap().coeff_linf_bound,
             64,
         );
         lp
@@ -745,7 +745,7 @@ fn chunk_shape_replays_randomness_alignment_on_compressed_q128_two_group_boundar
         open.sis_modulus_profile(),
         open.output_rank(),
         params.open().digits.num_digits * (128 / 64) + precommit_lp.open().digits.num_digits,
-        open.coeff_linf_bound().unwrap(),
+        open.sis_table_key().unwrap().coeff_linf_bound,
         64,
     );
 

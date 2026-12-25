@@ -86,7 +86,7 @@ fn active_setup_field_len_prices_one_physical_sliced_b_matrix() {
         outer.sis_modulus_profile(),
         outer.output_rank(),
         slice_geometry.physical_input_width(),
-        outer.coeff_linf_bound().unwrap(),
+        outer.sis_table_key().unwrap().coeff_linf_bound,
         outer.ring_dimension(),
     );
 

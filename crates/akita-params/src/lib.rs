@@ -68,13 +68,13 @@ pub use layout::{
     OuterRoleParams, PolynomialGroupLayout, PrecommittedGroupAdmissionPolicy,
     RelationAddressGeometry, RelationGroupRows, RelationPolynomial, RelationPolynomialKind,
     RelationRhsLayout, RelationRowFamily, RelationRowGeometry, RelationWitnessGeometry,
-    RingMatrixView, RingOpeningPoint, RingRole, RoleParams, SetupMatrixCapacity, SetupPrefixSlotId,
-    SetupProjectionGeometry, Stage1StageShape, SubringCoefficientPackingGeometry,
-    TailSegmentGroupLayout, TailSegmentLayout, TerminalResponseShape, DEV_PROTOCOL,
-    EXTENSION_OPENING_REDUCTION_DEGREE, MAX_FOLD_LEVELS, MIN_A_ROLE_FOLD_CHALLENGE_RING_D,
-    SCHEDULE_ARTIFACT_SET, SCHEDULE_CATALOG_SNAPSHOT, SETUP_PREFIX_CONTENT_TAG,
-    SETUP_SUMCHECK_DEGREE, SUPPORTED_CHALLENGE_RING_DIMS, SUPPORTED_COMMITMENT_RING_DIMS,
-    TERMINAL_BLOCK_DIGEST_BYTES,
+    RingMatrixView, RingOpeningPoint, RingRole, RoleParams, SegmentBound, SetupMatrixCapacity,
+    SetupPrefixSlotId, SetupProjectionGeometry, Stage1StageShape,
+    SubringCoefficientPackingGeometry, TailSegmentGroupLayout, TailSegmentLayout,
+    TerminalResponseShape, DEV_PROTOCOL, EXTENSION_OPENING_REDUCTION_DEGREE, MAX_FOLD_LEVELS,
+    MIN_A_ROLE_FOLD_CHALLENGE_RING_D, SCHEDULE_ARTIFACT_SET, SCHEDULE_CATALOG_SNAPSHOT,
+    SETUP_PREFIX_CONTENT_TAG, SETUP_SUMCHECK_DEGREE, SUPPORTED_CHALLENGE_RING_DIMS,
+    SUPPORTED_COMMITMENT_RING_DIMS, TERMINAL_BLOCK_DIGEST_BYTES,
 };
 #[cfg(feature = "binary")]
 pub use layout::{RelationCoefficientLayout, RelationCoefficientRole, TrinomialSign};

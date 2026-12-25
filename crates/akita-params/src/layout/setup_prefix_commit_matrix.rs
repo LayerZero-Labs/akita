@@ -46,7 +46,7 @@ macro_rules! impl_setup_prefix_commit_matrix_params {
                 self.input_width()
             }
             fn coeff_linf_bound(&self) -> Option<u128> {
-                self.coeff_linf_bound().ok()
+                self.sis_table_key().ok().map(|key| key.coeff_linf_bound)
             }
             fn ring_dimension(&self) -> usize {
                 self.ring_dimension()

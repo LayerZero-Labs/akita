@@ -11,6 +11,7 @@ use akita_error::AkitaError;
 #[cfg(test)]
 use super::generated_sis_table::SIS_TABLE_DIGEST;
 use super::l2_table::{min_secure_l2_rank, SisL2TableKey};
+use super::norm_bound::ScheduleSisBound;
 use super::physical_l2::{InnerCommitSecurityRoute, PhysicalL2NormProofShape};
 use super::small_modulus::{small_modulus_min_rank, InnerCommitModulus, SmallCommitPrime};
 use crate::descriptor_bytes::{push_u128, push_usize, sis_modulus_profile_tag};
@@ -567,21 +568,32 @@ mod sealed {
 /// is the audit code, which they already do:
 /// `audit_commit_matrix_fields` and `min_rank_commit_matrix_fields` serve all
 /// three.
-pub trait LinfMatrixRole: sealed::Sealed {
+pub trait MatrixRole: sealed::Sealed {
     /// The protocol role this marker stands for.
     const ROLE: SisMatrixRole;
 }
 
 /// The key a B or D matrix's rank is audited against.
 ///
-/// Extension seam: Euclidean B and D keys (projected-L2 shortness). A second
-/// kind of key is a new variant here; the coefficient-`L∞` accessors of
-/// [`LinfCommitMatrix`] are fallible so that every existing consumer refuses
-/// it until that consumer handles it.
+/// Extension seam: Euclidean B and D keys (projected L2 norm check). A second
+/// kind of key is a new variant here. [`CommitMatrix::sis_table_key`] is
+/// fallible so that every consumer of a coefficient-`L∞` key refuses it, and
+/// consumers that only compare prices read [`Self::priced_bound`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub enum CommitMatrixKey {
+pub enum SisKey {
     /// Generated coefficient-`L∞` table row.
     Linf(SisTableKey),
+}
+
+impl SisKey {
+    /// The collision this key is priced for: the largest collision its rank
+    /// is audited to bind.
+    #[must_use]
+    pub const fn priced_bound(self) -> ScheduleSisBound {
+        match self {
+            Self::Linf(key) => ScheduleSisBound::Linf(key.coeff_linf_bound),
+        }
+    }
 }
 
 /// Marker for the outer commitment matrix (B).
@@ -599,15 +611,15 @@ pub struct Open;
 impl sealed::Sealed for Outer {}
 impl sealed::Sealed for Open {}
 
-impl LinfMatrixRole for Outer {
+impl MatrixRole for Outer {
     const ROLE: SisMatrixRole = SisMatrixRole::Outer;
 }
 
-impl LinfMatrixRole for Open {
+impl MatrixRole for Open {
     const ROLE: SisMatrixRole = SisMatrixRole::Open;
 }
 
-/// One audited L-infinity Ajtai matrix identity.
+/// One audited B or D Ajtai matrix identity.
 ///
 /// Replaces two byte-identical macro expansions. The role moves from the type
 /// *name* into a type *parameter*, so the ~170 lines of constructors, accessors,
@@ -615,14 +627,14 @@ impl LinfMatrixRole for Open {
 ///
 /// This does not change what the type system enforces. The macro already emitted
 /// two distinct structs, so a B matrix could never be passed where a D matrix was
-/// required; `LinfCommitMatrix<Outer>` and `LinfCommitMatrix<Open>` are equally
+/// required; `CommitMatrix<Outer>` and `CommitMatrix<Open>` are equally
 /// distinct. What changes is that the shared behaviour has one definition, and
-/// that [`LinfMatrixRole`] is sealed, so the set of table-keyed roles cannot grow
+/// that [`MatrixRole`] is sealed, so the set of table-keyed roles cannot grow
 /// outside this module.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
 )]
-pub struct LinfCommitMatrix<R: LinfMatrixRole> {
+pub struct CommitMatrix<R: MatrixRole> {
     pub(crate) output_rank: usize,
     pub(crate) input_width: usize,
     pub(crate) sis_table_key: SisTableKey,
@@ -633,19 +645,19 @@ pub struct LinfCommitMatrix<R: LinfMatrixRole> {
 ///
 /// Kept as a permanent alias: the name documents the protocol role at every
 /// signature and at each generated static-table construction site.
-pub type OuterCommitMatrixParams = LinfCommitMatrix<Outer>;
+pub type OuterCommitMatrixParams = CommitMatrix<Outer>;
 
 /// Parameters for the opening commitment matrix (D).
 ///
 /// Kept as a permanent alias, for the same reason as
 /// [`OuterCommitMatrixParams`].
-pub type OpenCommitMatrixParams = LinfCommitMatrix<Open>;
+pub type OpenCommitMatrixParams = CommitMatrix<Open>;
 
-impl<R: LinfMatrixRole> crate::layout::geometry::sealed_matrix::Sealed for LinfCommitMatrix<R> {}
+impl<R: MatrixRole> crate::layout::geometry::sealed_matrix::Sealed for CommitMatrix<R> {}
 
 impl crate::layout::geometry::sealed_matrix::Sealed for InnerCommitMatrixParams {}
 
-impl<R: LinfMatrixRole> crate::layout::geometry::MatrixDescriptorBytes for LinfCommitMatrix<R> {
+impl<R: MatrixRole> crate::layout::geometry::MatrixDescriptorBytes for CommitMatrix<R> {
     fn append_descriptor_bytes(&self, bytes: &mut Vec<u8>) {
         Self::append_descriptor_bytes(self, bytes);
     }
@@ -657,7 +669,7 @@ impl crate::layout::geometry::MatrixDescriptorBytes for InnerCommitMatrixParams 
     }
 }
 
-impl<R: LinfMatrixRole> LinfCommitMatrix<R> {
+impl<R: MatrixRole> CommitMatrix<R> {
     #[allow(clippy::too_many_arguments)]
     pub fn try_new(
         policy: SisSecurityPolicyId,
@@ -767,18 +779,8 @@ impl<R: LinfMatrixRole> LinfCommitMatrix<R> {
 
     /// The key this matrix's rank is audited against.
     #[inline]
-    pub fn security_key(&self) -> CommitMatrixKey {
-        CommitMatrixKey::Linf(self.sis_table_key)
-    }
-
-    /// Coefficient-`L∞` collision bound of this matrix's table key.
-    ///
-    /// # Errors
-    ///
-    /// As [`Self::sis_table_key`].
-    #[inline]
-    pub fn coeff_linf_bound(&self) -> Result<u128, AkitaError> {
-        self.sis_table_key().map(|key| key.coeff_linf_bound)
+    pub fn security_key(&self) -> SisKey {
+        SisKey::Linf(self.sis_table_key)
     }
 
     #[inline]
@@ -792,13 +794,12 @@ impl<R: LinfMatrixRole> LinfCommitMatrix<R> {
     ///
     /// Returns [`AkitaError::InvalidSetup`] when the matrix is priced by a key
     /// of another kind. Every consumer that reasons about a coefficient-`L∞`
-    /// collision reads the key through this accessor or
-    /// [`Self::coeff_linf_bound`], so such a matrix is refused there and never
-    /// read as an `L∞`-priced one.
+    /// collision reads the key through this accessor, so such a matrix is
+    /// refused there and never read as an `L∞`-priced one.
     #[inline]
     pub fn sis_table_key(&self) -> Result<SisTableKey, AkitaError> {
         match self.security_key() {
-            CommitMatrixKey::Linf(key) => Ok(key),
+            SisKey::Linf(key) => Ok(key),
         }
     }
 
@@ -841,7 +842,7 @@ mod artifact_tests;
 mod l2_tests;
 
 #[cfg(test)]
-mod linf_matrix_tests {
+mod commit_matrix_tests {
     use super::*;
 
     /// The generated tables build these in `static` position, so the constructor
@@ -858,8 +859,8 @@ mod linf_matrix_tests {
 
     #[test]
     fn role_markers_stamp_their_protocol_role() {
-        assert_eq!(<Outer as LinfMatrixRole>::ROLE, SisMatrixRole::Outer);
-        assert_eq!(<Open as LinfMatrixRole>::ROLE, SisMatrixRole::Open);
+        assert_eq!(<Outer as MatrixRole>::ROLE, SisMatrixRole::Outer);
+        assert_eq!(<Open as MatrixRole>::ROLE, SisMatrixRole::Open);
         assert_eq!(
             STATIC_OUTER.sis_table_key().unwrap().role,
             SisMatrixRole::Outer

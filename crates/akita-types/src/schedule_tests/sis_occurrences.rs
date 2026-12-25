@@ -132,7 +132,7 @@ fn covers_precommitted_groups_and_preserves_their_identity_binding() {
         open.sis_modulus_profile(),
         open.output_rank(),
         open.input_width() + extra_d_width,
-        open.coeff_linf_bound().unwrap(),
+        open.sis_table_key().unwrap().coeff_linf_bound,
         open.ring_dimension(),
     );
     schedule.root.params.open_matrix = widened_open;

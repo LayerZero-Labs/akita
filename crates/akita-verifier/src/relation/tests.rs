@@ -77,7 +77,7 @@ fn mixed_replay_fixture(mode: akita_params::RingRelationMode) -> MixedReplayFixt
         outer.sis_modulus_profile(),
         outer.output_rank(),
         outer.input_width() * (D_INNER / D_PROJECTED),
-        outer.coeff_linf_bound().unwrap(),
+        outer.sis_table_key().unwrap().coeff_linf_bound,
         D_PROJECTED,
     );
     let opening = &lp.open().matrix;
@@ -87,7 +87,7 @@ fn mixed_replay_fixture(mode: akita_params::RingRelationMode) -> MixedReplayFixt
         opening.sis_modulus_profile(),
         opening.output_rank(),
         opening.input_width() * (D_INNER / D_PROJECTED),
-        opening.coeff_linf_bound().unwrap(),
+        opening.sis_table_key().unwrap().coeff_linf_bound,
         D_PROJECTED,
     );
 
@@ -455,7 +455,7 @@ fn malformed_relation_property_matrix_rejects_without_panicking() {
                         outer.sis_modulus_profile(),
                         outer.output_rank(),
                         outer.input_width(),
-                        outer.coeff_linf_bound().unwrap(),
+                        outer.sis_table_key().unwrap().coeff_linf_bound,
                         D_INNER,
                     );
             }

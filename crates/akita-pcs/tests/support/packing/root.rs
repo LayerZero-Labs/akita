@@ -37,14 +37,21 @@ pub(super) fn build_root(
             .checked_mul(challenge_subring_dimension)
             .ok_or_else(|| AkitaError::InvalidSetup("packing width overflow".into()))?,
     );
-    let root_open_bound = akita_params::sis::rounded_up_collision_inf_norm(
-        policy.sis_security_policy,
-        policy.sis_modulus_profile,
-        akita_params::SisMatrixRole::Open,
-        root_open_dimension,
-        root.open().digits.log_basis,
-    )
-    .ok_or_else(|| AkitaError::InvalidSetup("root packing test has no audited D bound".into()))?;
+    let Some(akita_params::ScheduleSisBound::Linf(root_open_bound)) =
+        akita_params::sis::rounded_up_collision_bound(
+            policy.sis_security_policy,
+            policy.sis_modulus_profile,
+            akita_params::SisMatrixRole::Open,
+            root_open_dimension,
+            akita_params::SegmentBound::DigitRange {
+                log_basis: root.open().digits.log_basis,
+            },
+        )
+    else {
+        return Err(AkitaError::InvalidSetup(
+            "root packing test has no audited D bound".into(),
+        ));
+    };
     let mut root_open_key = root.open_matrix.sis_table_key().unwrap();
     root_open_key.ring_dimension = root_open_dimension
         .try_into()

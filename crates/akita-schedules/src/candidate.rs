@@ -5,10 +5,12 @@ use akita_challenges::FoldChallengeDistribution;
 use akita_error::AkitaError;
 use akita_params::sis::{
     min_secure_l2_rank, projected_role_ring_count, role_a_collision_l2_sq_for_response_bound,
-    rounded_up_collision_inf_norm, sis_l2_table_key_for_collision_sq, FoldChallengeNorms,
-    SisTableKey,
+    rounded_up_collision_bound, sis_l2_table_key_for_collision_sq, FoldChallengeNorms,
+    ScheduleSisBound, SisTableKey,
 };
-use akita_params::{InnerCommitMatrixParams, PhysicalL2NormProofShape, SisMatrixRole};
+use akita_params::{
+    InnerCommitMatrixParams, PhysicalL2NormProofShape, SegmentBound, SisMatrixRole,
+};
 
 /// Exact public geometry that may admit one selective physical-L2 A matrix.
 #[derive(Clone, Copy, Debug)]
@@ -126,13 +128,16 @@ pub fn projected_collision_role_price(
     {
         return None;
     }
-    let coeff_linf_bound = rounded_up_collision_inf_norm(
+    let ScheduleSisBound::Linf(coeff_linf_bound) = rounded_up_collision_bound(
         policy.sis_security_policy,
         policy.sis_modulus_profile,
         role,
         role_dimension,
-        log_basis,
-    )?;
+        SegmentBound::DigitRange { log_basis },
+    )?
+    else {
+        return None;
+    };
     let physical_width = projected_role_ring_count(source_dimension, role_dimension, native_width)?;
     Some((
         sis_key_at_dimension(policy, role, role_dimension, coeff_linf_bound),

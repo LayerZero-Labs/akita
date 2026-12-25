@@ -140,7 +140,7 @@ impl CommittedGroupParams {
                 self.open_matrix.sis_modulus_profile(),
                 self.open_matrix.output_rank,
                 d_matrix_width,
-                self.open_matrix.coeff_linf_bound()?,
+                self.open_matrix.sis_table_key()?.coeff_linf_bound,
                 self.open_matrix.ring_dimension(),
             ),
             // Rebuild only this fold's own group; the earlier entries are frozen.
@@ -164,7 +164,7 @@ impl CommittedGroupParams {
                         own.profile.outer.matrix.sis_modulus_profile(),
                         own.profile.outer.matrix.output_rank,
                         outer_width,
-                        own.profile.outer.matrix.coeff_linf_bound()?,
+                        own.profile.outer.matrix.sis_table_key()?.coeff_linf_bound,
                         own.profile.outer.matrix.ring_dimension(),
                     ),
                 );
@@ -206,7 +206,7 @@ impl CommittedGroupParams {
                 self.open_matrix.sis_modulus_profile(),
                 self.open_matrix.output_rank,
                 other.open_matrix.input_width,
-                self.open_matrix.coeff_linf_bound()?,
+                self.open_matrix.sis_table_key()?.coeff_linf_bound,
                 self.open_matrix.ring_dimension(),
             ),
             // Layout-derived parts of this fold's own group come from `other`;
@@ -239,7 +239,7 @@ impl CommittedGroupParams {
                         self.outer().matrix.sis_modulus_profile(),
                         self.outer().matrix.output_rank,
                         other.outer().matrix.input_width,
-                        self.outer().matrix.coeff_linf_bound()?,
+                        self.outer().matrix.sis_table_key()?.coeff_linf_bound,
                         self.outer().matrix.ring_dimension(),
                     ),
                 );
