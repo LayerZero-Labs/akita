@@ -891,18 +891,29 @@ pub(crate) fn validate_schedule_challenge_hooks(
             ),
             position,
         ),
+        // A projected-L2 level draws the shell its stored filter selects.
         ScheduleGroup::Final {
             position, params, ..
-        } => validate(
-            params.fold_challenge_config(),
-            params.opening_method(),
-            params.d_a(),
-            matches!(
-                params.inner().matrix.security_route(),
-                akita_params::InnerCommitSecurityRoute::L2 { .. }
+        } => match params.challenge_filter() {
+            Some(filter) => filter
+                .check_config(params.own_group())
+                .map_err(|error| match error {
+                    AkitaError::InvalidSetup(message) => {
+                        AkitaError::InvalidSetup(format!("{position}: {message}"))
+                    }
+                    error => error,
+                }),
+            None => validate(
+                params.fold_challenge_config(),
+                params.opening_method(),
+                params.d_a(),
+                matches!(
+                    params.inner().matrix.security_route(),
+                    akita_params::InnerCommitSecurityRoute::L2 { .. }
+                ),
+                position,
             ),
-            position,
-        ),
+        },
         ScheduleGroup::Terminal {
             position, params, ..
         } => validate(
@@ -1114,6 +1125,98 @@ mod tests {
         assert_eq!(
             serde_json::from_str::<CommittedGroupParams>(&json).unwrap(),
             params
+        );
+    }
+
+    #[test]
+    fn a_projected_level_draws_the_shell_its_filter_selects() {
+        use akita_challenges::D64_SELECTIVE_L2_CHALLENGE_CONFIG;
+        use akita_params::sis::{
+            sis_l2_table_key_for_collision_sq, SisL2TableDigest, SisModulusProfileId,
+            DEFAULT_SIS_SECURITY_POLICY,
+        };
+        use akita_params::{
+            ChallengeFilter, CommittedGroupParams, FoldParams, InnerCommitMatrixParams,
+            PhysicalL2NormProofShape, ProjectedL2Params, TerminalFoldParams,
+        };
+        let production = FoldChallengeDistribution::production_for_ring_dim(64).unwrap();
+        let level = CommittedGroupParams::params_only(
+            SisModulusProfileId::Q128Offset6A23801F,
+            64,
+            3,
+            2,
+            2,
+            2,
+            production,
+        )
+        .with_decomp(4, 4, 2, 2, 2)
+        .unwrap();
+        let fold = |params: &CommittedGroupParams| FoldParams {
+            params: params.clone(),
+            input_witness_len: 64,
+            output_witness_len: 64,
+        };
+        let mut schedule = FoldSchedule {
+            root_accumulated_setup_prefix_len: 0,
+            root: fold(&level),
+            recursive_folds: vec![fold(&level)],
+            terminal: TerminalFoldParams::from_expanded_group(level.clone()),
+        };
+        let hook = |d: usize| {
+            FoldChallengeDistribution::production_for_ring_dim(d)
+                .ok_or_else(|| AkitaError::InvalidSetup(format!("no production family at {d}")))
+        };
+        validate_schedule_challenge_hooks(&schedule, &hook).unwrap();
+
+        // Off a projected level an L2 A route draws the selective-L2 shell.
+        let params = &mut schedule.recursive_folds[0].params;
+        let width = params.inner().matrix.input_width();
+        let key = sis_l2_table_key_for_collision_sq(
+            DEFAULT_SIS_SECURITY_POLICY,
+            SisL2TableDigest::CURRENT,
+            SisModulusProfileId::Q128Offset6A23801F,
+            64,
+            1 << 50,
+        )
+        .unwrap();
+        params.own_group_mut().profile.inner.matrix =
+            InnerCommitMatrixParams::try_new_l2_with_min_rank(
+                key,
+                width,
+                1 << 30,
+                PhysicalL2NormProofShape::Direct {
+                    physical_response_len: width * 64,
+                },
+            )
+            .unwrap();
+        assert!(validate_schedule_challenge_hooks(&schedule, &hook).is_err());
+
+        // On a projected level the stored filter selects the shell.
+        let set_filter = |schedule: &mut FoldSchedule, challenge_filter| {
+            schedule.recursive_folds[0].params.projected_l2 = Some(ProjectedL2Params {
+                response_acceptance_cap: 1 << 30,
+                parts: Vec::new(),
+                pieces: Vec::new(),
+                challenge_filter,
+            });
+        };
+        set_filter(&mut schedule, ChallengeFilter::Unfiltered);
+        validate_schedule_challenge_hooks(&schedule, &hook).unwrap();
+        // The production (31, 10) family at 64 has no certificate row.
+        set_filter(&mut schedule, ChallengeFilter::Certified);
+        let error = validate_schedule_challenge_hooks(&schedule, &hook).unwrap_err();
+        assert!(error.to_string().contains("recursive"), "{error}");
+        set_filter(&mut schedule, ChallengeFilter::Unfiltered);
+        schedule.recursive_folds[0]
+            .params
+            .own_group_mut()
+            .opening
+            .fold_challenge_config =
+            FoldChallengeDistribution::SignedSparse(D64_SELECTIVE_L2_CHALLENGE_CONFIG);
+        let error = validate_schedule_challenge_hooks(&schedule, &hook).unwrap_err();
+        assert!(
+            error.to_string().contains("not the production family"),
+            "{error}"
         );
     }
 

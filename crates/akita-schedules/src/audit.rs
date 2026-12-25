@@ -14,7 +14,7 @@ use akita_params::{
     GadgetDigits, GroupOpenPhaseParams, SegmentBound, TerminalFoldParams,
 };
 
-use crate::candidate::{selective_l2_inner_matrix, SelectiveL2CandidateGeometry};
+use crate::candidate::{l2_inner_matrix, selective_l2_inner_matrix, SelectiveL2CandidateGeometry};
 use crate::runtime::validate_policy;
 use crate::traversal::{visit_schedule_groups, ScheduleGroup, ScheduleGroupPosition};
 use crate::PlannerPolicy;
@@ -375,6 +375,42 @@ fn audit_committed_params(
                 params.witness_chunk.num_chunks,
             ),
         )?,
+        // A projected-L2 level prices A at the collision operator bound of
+        // the family its stored filter draws, at the `cap_Z2` derived from its
+        // acceptance cap, over its one `Direct` shape.
+        InnerCommitSecurityRoute::L2 { .. } if params.projected_l2.is_some() => {
+            let cap_z2 = params
+                .projected_response_cap()?
+                .ok_or_else(|| invalid(label, "projected L2 level without a stored form"))?;
+            let family = params
+                .own_group()
+                .fold_challenge_family(params.challenge_filter())?;
+            let physical_response_len = expected_a_width
+                .checked_mul(dims.d_a())
+                .ok_or_else(|| invalid(label, "A physical response length overflow"))?;
+            let expected = l2_inner_matrix(
+                policy,
+                dims.d_a(),
+                expected_a_width,
+                family.collision_operator_bound(),
+                cap_z2,
+                akita_params::PhysicalL2NormProofShape::Direct {
+                    physical_response_len,
+                },
+            )?
+            .ok_or_else(|| {
+                invalid(
+                    label,
+                    "L2 A matrix has no secure Euclidean row at the level's response cap",
+                )
+            })?;
+            if params.inner().matrix != expected {
+                return Err(invalid(
+                    label,
+                    "L2 A matrix disagrees with canonical cap, proof shape, table, or rank",
+                ));
+            }
+        }
         InnerCommitSecurityRoute::L2 {
             response_l2_sq_cap, ..
         } => {
