@@ -863,7 +863,7 @@ where
             || plan.challenges().num_claims() != 1
             || plan.challenges().num_live_blocks_per_claim() != terminal.blocks.live_blocks
             || plan.coordinate_count() != shape.z_coords
-            || plan.linf_cap() != shape.z_linf_cap
+            || plan.linf_cap() != shape.z_coefficient_cap()
             || plan.l2_sq_cap() != terminal.response_l2_sq_cap()
             || plan.rice_low_bits() != shape.z_rice_low_bits
             || plan.payload_bytes() != shape.z_payload_bytes

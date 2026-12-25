@@ -146,7 +146,11 @@ pub(crate) fn terminal_direct_suffix_cost(
             }
         })
         .unwrap_or(certified_linf_cap);
-    let witness_shape = TerminalResponseShape::derive(&terminal_params, encoding_scale)?;
+    let witness_shape = TerminalResponseShape::derive(
+        &terminal_params,
+        encoding_scale,
+        policy.terminal_response_policy,
+    )?;
     let estimated_terminal_bytes = terminal_response_planner_bytes(
         field_bits,
         &witness_shape,

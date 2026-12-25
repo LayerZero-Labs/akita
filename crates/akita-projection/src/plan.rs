@@ -16,7 +16,11 @@
 //! 4. **Lemma B (`fan_in_i * (tau_i - 1) <= (q - 1) / 2`):** exact modular
 //!    non-wraparound across every layer.
 //! 5. **Comparison-chain non-clipping:** `9 * C_z < q^2` and
-//!    `9 * Q_z * peak <= q^2` using exact `U256` arithmetic.
+//!    `9 * Q_z * peak <= q^2` using exact `U256` arithmetic. These are
+//!    hypotheses of FastBool's clipped-energy argument; Whiteout's Lemma B.1,
+//!    which certifies every topology here, does not use them. The integer-lift
+//!    check implies both for every pinned topology at both moduli:
+//!    `C_z < rho * Q_z`, and `9 * rho` and `9 * peak` stay below `2^18 < q`.
 //! 6. **Deterministic `i64` non-overflow:** starting from `|z_a| <= z_abs_cap`,
 //!    `det_l = z_abs_cap * prod_{j < l} (c_in_j * radix_j) <= i64::MAX` at every
 //!    layer `l = 1..=L`.
@@ -24,6 +28,8 @@
 //! The construction and exact-rational `fastbool-params` certifier come from
 //! Quang Dao's [FastBool]. [Projection Certificates] formalizes the
 //! construction's soundness and completeness proofs in Lean.
+//! `scripts/projection_certificates/` checks every pinned topology against
+//! Whiteout's per-group bound in exact arithmetic.
 //!
 //! [FastBool]: https://github.com/quangvdao/fast-bool
 //! [Projection Certificates]: https://github.com/quangvdao/projection-certificates
@@ -57,8 +63,13 @@ pub const THREE_LAYER_MIN_NU_Z: u32 = 14;
 /// Maximum number of layers in any certified topology.
 pub const MAX_LAYERS: usize = 3;
 
-/// Certified soundness floor in bits for every admitted topology. The primary
-/// three-layer and two-layer bounds are `2^-136.039` and `2^-136.058`, respectively.
+/// Certified soundness floor in bits for every admitted topology: Whiteout's
+/// per-group bound (Lemma B.1, collapse term included), checked exactly by
+/// `scripts/projection_certificates/topology_bound.py`. The primary
+/// three-layer and two-layer bounds are `2^-143.06` and `2^-143.21` under
+/// Aerie's scalar constant (`K = 21/40`, `t = 3`); the fallbacks reach
+/// `2^-136.14` to `2^-145.10` under `K = 681/1250`, `t = 25123/10000`, which
+/// `scripts/projection_certificates/scalar_bound.py` proves.
 pub const CERTIFIED_SOUNDNESS_BITS: u32 = 136;
 
 /// Maximum supported honest-abort security level in bits (`2^-129`).
@@ -169,10 +180,13 @@ const TWO_LAYER_TIERS: &[HonestCapTier] = &[
 
 /// Primary 3-layer topology `FB 4g × (43, 43, 40)` for `nu_z ∈ 14..=26`.
 ///
-/// Certified by `fastbool-params certify --groups 4 --widths 43,43,40`:
+/// Pinned by `fastbool-params certify --groups 4 --widths 43,43,40`:
 /// - `rho_exact = (1/1024)^3 * (33/32)^767 ≈ 16.56756354678`
-/// - `soundness <= 2^-136.039457` (zero PoW bits required on `seed_Pi`)
 /// - `peak = (121*43/500)^2 * (121*40/500) = 131_024_651_560 / 125_000_000`
+///
+/// `scripts/projection_certificates/topology_bound.py` bounds its soundness by
+/// `2^-143.06` under Aerie's scalar constant, collapse term included; zero PoW
+/// bits are required on `seed_Pi`.
 pub const TOPOLOGY_3L_4X_43_43_40: CertifiedTopology = CertifiedTopology {
     name: "FB 4g x (43, 43, 40)",
     certificate_hash: "f0737abc72ed49c37946",
@@ -189,10 +203,13 @@ pub const TOPOLOGY_3L_4X_43_43_40: CertifiedTopology = CertifiedTopology {
 
 /// Small-domain 2-layer topology `FB 4g × (43, 40)` for `nu_z ∈ 10..=13`.
 ///
-/// Certified by `fastbool-params certify --groups 4 --widths 43,40`:
+/// Pinned by `fastbool-params certify --groups 4 --widths 43,40`:
 /// - `rho_exact = (1/1024)^2 * (33/32)^476 ≈ 2.19101720722`
-/// - `soundness <= 2^-136.058088` (zero PoW bits required on `seed_Pi`)
 /// - `peak = (121*43/500) * (121*40/500) = 25_182_520 / 250_000`
+///
+/// `scripts/projection_certificates/topology_bound.py` bounds its soundness by
+/// `2^-143.21` under Aerie's scalar constant, collapse term included; zero PoW
+/// bits are required on `seed_Pi`.
 pub const TOPOLOGY_2L_4X_43_40: CertifiedTopology = CertifiedTopology {
     name: "FB 4g x (43, 40)",
     certificate_hash: "674909441219c29aa3ad",

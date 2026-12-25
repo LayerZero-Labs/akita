@@ -226,7 +226,10 @@ pub(super) fn retarget_synthetic_terminal<Cfg: CommitmentConfig>(
     terminal.fold.num_digits = fold_digit_count;
     terminal.inner.matrix = matrix;
     let encoding_scale = terminal.certified_response_linf_cap()?;
-    terminal.response_shape =
-        akita_params::TerminalResponseShape::derive(terminal, encoding_scale)?;
+    terminal.response_shape = akita_params::TerminalResponseShape::derive(
+        terminal,
+        encoding_scale,
+        akita_params::TerminalResponsePolicyId::I16CellsScaleRiceV1,
+    )?;
     Ok(())
 }
