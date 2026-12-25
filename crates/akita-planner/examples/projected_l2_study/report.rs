@@ -93,7 +93,17 @@ pub(crate) fn plan(baseline: &Baseline, model: &Model, plan: &Plan) -> String {
     let mut out = String::new();
     let field = &model.field;
     let _ = writeln!(out, "lvl | method dA | blocks x positions | nA nB nD | response digits(t,e) payload | family k2^2 gamma | Z E T quotient compression = cells | rounds");
-    for (index, level) in plan.levels.iter().enumerate() {
+    let first = plan.prefix.map_or(0, |prefix| prefix.levels);
+    if let Some(prefix) = plan.prefix {
+        let _ = writeln!(
+            out,
+            "L0-L{} | catalog levels kept (coefficient packing, L-inf range proofs) | {} bytes | {} cells",
+            prefix.levels - 1,
+            prefix.bytes,
+            prefix.cells
+        );
+    }
+    for (index, level) in (first..).zip(&plan.levels) {
         let _ = writeln!(
             out,
             "L{index} | {} {} | {} x {} | {} {} {} | {} 2^{}x{},2^{}x{} {} | {} {:.1}{} | {} {} {} {} {} = {} | {}",
@@ -143,7 +153,7 @@ pub(crate) fn plan(baseline: &Baseline, model: &Model, plan: &Plan) -> String {
         },
     );
     let _ = writeln!(out, "lvl | opening_payload outer_payload projection norm_sums range_proof limb_gram stage2 evaluation eor nonces | total (baseline) | projections topology elem_bits | verifier ms");
-    for (index, level) in plan.levels.iter().enumerate() {
+    for (index, level) in (first..).zip(&plan.levels) {
         let _ = writeln!(
             out,
             "L{index} | {} {} {} {} {} {} {} {} {} {} | {} ({}) | {} x {} {}b | {:.2}",
@@ -186,7 +196,7 @@ pub(crate) fn plan(baseline: &Baseline, model: &Model, plan: &Plan) -> String {
         terminal.best_rice_saving,
     );
     let _ = writeln!(out, "lvl | log2 collision^2 A B D | estimator bits at exact widths A B D | log2 lift H, slack | binding");
-    for (index, level) in plan.levels.iter().enumerate() {
+    for (index, level) in (first..).zip(&plan.levels) {
         let slices = model
             .frozen_root
             .filter(|_| index == 0)
@@ -283,9 +293,14 @@ pub(crate) fn summary(baseline: &Baseline, plan: Option<&Plan>) -> String {
         .max()
         .unwrap_or(0);
     format!(
-        "{} bytes ({:+}) | folds {} in {} levels (max blocks {}), terminal {} (d={} nA={} {}x{}; t={} e={} z={}){} | cells {} | projections {} | {:.2} ms",
+        "{} bytes ({:+}) | {}folds {} in {} levels (max blocks {}), terminal {} (d={} nA={} {}x{}; t={} e={} z={}){} | cells {} | projections {} | {:.2} ms",
         plan.bytes(),
         plan.bytes() as i64 - baseline.case.catalog_bytes as i64,
+        plan.prefix.map_or(String::new(), |prefix| format!(
+            "catalog packed L0-L{} {} + ",
+            prefix.levels - 1,
+            prefix.bytes
+        )),
         fold_bytes,
         plan.levels.len(),
         max_blocks,

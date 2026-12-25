@@ -7,7 +7,8 @@ use akita_projection::ProjectionPlan;
 use crate::model::ceil_log2;
 
 /// Honest-abort tier requested from the selector.
-pub(crate) const HONEST_ABORT_BITS: u32 = 64;
+/// The prover moves to the next fold nonce on an abort, so the lowest tier suffices.
+pub(crate) const HONEST_ABORT_BITS: u32 = 40;
 /// Domain limits of `ProjectionPlan::select_for_modulus`.
 pub(crate) const MIN_NU: u32 = 10;
 pub(crate) const MAX_NU: u32 = 26;

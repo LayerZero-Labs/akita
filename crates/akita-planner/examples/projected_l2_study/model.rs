@@ -69,9 +69,6 @@ pub(crate) enum Caps {
     /// Markov event per fold attempt) and every digit segment at its deterministic
     /// envelope `(b/2)^2` per cell, which a witness attains.
     Provable { markov: f64 },
-    /// As `Provable`, with a public dither on every digit segment: Chebyshev caps
-    /// `1 + 4 * 0.894 / sqrt(cells)` over uniform digits. Not designed in.
-    Dithered { markov: f64 },
     /// As `Provable`, with a prover-chosen scalar shift per digit segment, sent in the
     /// proof: every lower response plane is at most `N (b^2 + 2) / 12` and the top plane at
     /// most `|z|^2 / M^2 + N / 4` for every witness; field digits take the fixed-lift
@@ -81,8 +78,6 @@ pub(crate) enum Caps {
 
 /// Markov margin of the shipped fold grind: `(39/40)^4096 = 2^-149.6`.
 pub(crate) const SHIPPED_MARKOV: f64 = 40.0 / 39.0;
-const DITHER_LAMBDA: f64 = 4.0;
-const DIGIT_SQUARE_CV: f64 = 0.894;
 
 /// Squared norm of a digit segment: what the next fold must assume, and what the level
 /// enforces.
@@ -109,10 +104,6 @@ impl Caps {
                 energy: 3.0 * uniform,
                 cap: 3.0 * uniform,
             },
-            Self::Dithered { .. } => {
-                let cap = uniform * (1.0 + DITHER_LAMBDA * DIGIT_SQUARE_CV / cells.max(1.0).sqrt());
-                SegmentNorm { energy: cap, cap }
-            }
             Self::Shifted { .. } => {
                 let cap = cells * (basis * basis + 2.0) / 12.0;
                 SegmentNorm { energy: cap, cap }
@@ -153,15 +144,12 @@ impl Caps {
     }
 
     /// Norm of the part of `z` below its top digit plane, per root cell, over `H = (b/2) *
-    /// (b^(planes-1) - 1) / (b - 1)`: worst case, or root mean square under a dither or a
+    /// (b^(planes-1) - 1) / (b - 1)`: worst case, or root mean square under a
     /// shift.
-    fn low_part_scale(self, log_basis: u32, cells: f64) -> f64 {
+    fn low_part_scale(self, log_basis: u32) -> f64 {
         let basis = f64::from(log_basis).exp2();
         match self {
             Self::Typical | Self::Provable { .. } => 1.0,
-            Self::Dithered { .. } => {
-                ((1.0 + DITHER_LAMBDA * DIGIT_SQUARE_CV / cells.max(1.0).sqrt()) / 3.0).sqrt()
-            }
             Self::Shifted { .. } => ((basis * basis + 2.0) / 12.0).sqrt() / (basis / 2.0),
         }
     }
@@ -170,19 +158,17 @@ impl Caps {
     pub(crate) fn response_margin(self) -> f64 {
         match self {
             Self::Typical => TYPICAL_MARGIN,
-            Self::Provable { markov } | Self::Dithered { markov } | Self::Shifted { markov } => {
-                markov
-            }
+            Self::Provable { markov } | Self::Shifted { markov } => markov,
         }
     }
 
     /// Energy multiplier of the extension-field tensor packing of a recursive witness:
     /// `(2K-1)/K` for exchangeable coordinates (the production response model), 2 in the
     /// worst case.
-    fn tensor_packing(self, extension_degree: usize) -> f64 {
+    pub(crate) fn tensor_packing(self, extension_degree: usize) -> f64 {
         let degree = extension_degree as f64;
         match self {
-            Self::Typical | Self::Dithered { .. } => (2.0 * degree - 1.0) / degree,
+            Self::Typical => (2.0 * degree - 1.0) / degree,
             Self::Provable { .. } | Self::Shifted { .. } => {
                 if extension_degree > 1 {
                     2.0
@@ -196,7 +182,7 @@ impl Caps {
     fn binary_cell_energy(self) -> f64 {
         match self {
             Self::Typical | Self::Shifted { .. } => 0.5,
-            Self::Provable { .. } | Self::Dithered { .. } => 1.0,
+            Self::Provable { .. } => 1.0,
         }
     }
 
@@ -204,7 +190,6 @@ impl Caps {
         match self {
             Self::Typical => "typical".into(),
             Self::Provable { markov } => format!("provable-t{markov:.3}"),
-            Self::Dithered { markov } => format!("dithered-t{markov:.3}"),
             Self::Shifted { markov } => format!("provable+shift-t{markov:.3}"),
         }
     }
@@ -240,7 +225,6 @@ pub(crate) enum RootPin {
     /// As `InnerBasis`, with no shift in the root commitment: the source and the root
     /// inner-image digits keep their worst-case envelopes.
     InnerBasisNoShift,
-    Free,
 }
 
 impl RootPin {
@@ -318,12 +302,15 @@ pub(crate) struct Axes {
     /// Price every collision at its power-of-two bucket, as the shipped L2 width table does.
     pub(crate) bucketed: bool,
     pub(crate) coefficients: CoefficientBound,
+    /// Coefficient packing levels take the mode, which needs an L-inf-free (Euclidean) A
+    /// route on a packed level; otherwise the catalog's packed levels are kept as shipped.
+    pub(crate) packed_in_mode: bool,
 }
 
 impl Axes {
     pub(crate) fn label(&self) -> String {
         format!(
-            "caps={} opnorm={} z={} root={} {}{}{}",
+            "caps={} opnorm={} z={} root={} {}{}{}{}",
             self.caps.label(),
             self.opnorm.label(),
             self.z_route.map_or("free", ZRoute::label),
@@ -331,7 +318,6 @@ impl Axes {
                 RootPin::Frozen => "frozen",
                 RootPin::InnerBasis => "inner-pinned",
                 RootPin::InnerBasisNoShift => "inner-pinned,unshifted",
-                RootPin::Free => "free",
             },
             self.cells.label(),
             if self.bucketed {
@@ -340,6 +326,11 @@ impl Axes {
                 ""
             },
             self.coefficients.label(),
+            if self.packed_in_mode {
+                " packed=in-mode(needs an L2 A route)"
+            } else {
+                ""
+            },
         )
     }
 }
@@ -744,7 +735,18 @@ pub(crate) struct FrozenRoot {
     pub(crate) range_proof_bytes: usize,
 }
 
+/// Leading catalog levels kept as shipped: coefficient packing with L-inf range proofs.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct KeptPrefix {
+    pub(crate) levels: usize,
+    /// Their catalog bytes, less the commitment payload of the witness they hand on, which
+    /// the next level prices.
+    pub(crate) bytes: usize,
+    pub(crate) cells: usize,
+}
+
 pub(crate) struct Model {
+    pub(crate) prefix: Option<KeptPrefix>,
     pub(crate) field: FieldModel,
     pub(crate) sis: SisTable,
     pub(crate) axes: Axes,
@@ -973,11 +975,9 @@ impl Model {
                 let lower = caps.digits(log_basis, n);
                 let lower_worst = caps.without_shift().digits(log_basis, n);
                 // `z = b^(planes-1) * top + low` with `|low_i| <= H`.
-                let low_norm = n.sqrt()
-                    * caps.low_part_scale(log_basis, n)
-                    * (basis / 2.0)
-                    * (top_scale - 1.0)
-                    / (basis - 1.0);
+                let low_norm =
+                    n.sqrt() * caps.low_part_scale(log_basis) * (basis / 2.0) * (top_scale - 1.0)
+                        / (basis - 1.0);
                 // Top-plane norm under the limb-Gram and the triangle route, and the
                 // triangle cap on `|z|^2`.
                 let (top, top_triangle, triangle) = if caps.is_typical() {
@@ -1397,7 +1397,8 @@ impl Model {
         levels: &[Level],
     ) -> Option<Vec<Witness>> {
         let mut sources = vec![*root];
-        for (index, level) in levels.iter().enumerate() {
+        let first = self.prefix.map_or(0, |prefix| prefix.levels);
+        for (index, level) in (first..).zip(levels) {
             let source = sources.last()?;
             let response = self
                 .response_candidates(source, &level.geometry)

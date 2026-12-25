@@ -4,7 +4,7 @@
 //!
 //! ```text
 //! cargo run --release -p akita-planner --features catalog-security \
-//!     --example projected_l2_study -- [baseline|tables|calibrate|study|gap|probe] [case label]
+//!     --example projected_l2_study -- [baseline|tables|calibrate|study|probe] [case label]
 //! ```
 
 mod baseline;
@@ -25,9 +25,9 @@ use akita_params::FOLD_RESPONSE_ATTEMPTS;
 use akita_projection::{Q128_MODULUS, Q64_MODULUS};
 use akita_sis_estimator::akita::AkitaModulusProfileId;
 
-use baseline::Baseline;
+use baseline::{Baseline, BaselineLevel};
 use model::{
-    Axes, Caps, CellCap, FrozenRoot, Geometry, Model, OpNorm, RootPin, Witness, ZRoute,
+    Axes, Caps, CellCap, FrozenRoot, Geometry, KeptPrefix, Model, OpNorm, RootPin, Witness, ZRoute,
     SHIPPED_MARKOV,
 };
 use proj::ProjectionCache;
@@ -42,7 +42,7 @@ fn build_model(baseline: &Baseline, axes: Axes) -> Result<Model, StudyError> {
     let field = calibrate::field_model(baseline)?;
     let sis = sis::SisTable::build(field.estimator_profile);
     let root = &baseline.levels[0];
-    let frozen_root = (axes.root == RootPin::Frozen).then_some(FrozenRoot {
+    let frozen_root = (axes.root == RootPin::Frozen && axes.packed_in_mode).then_some(FrozenRoot {
         geometry: Geometry {
             d_a: root.d_a,
             subring: root.subring,
@@ -55,7 +55,17 @@ fn build_model(baseline: &Baseline, axes: Axes) -> Result<Model, StudyError> {
         log_basis_t: root.outer_log_basis,
         range_proof_bytes: root.stage1_bytes + root.stage1_nonce_bytes,
     });
+    let prefix = (!axes.packed_in_mode).then(|| {
+        let kept = &baseline.levels[..packed_levels(baseline)];
+        KeptPrefix {
+            levels: kept.len(),
+            bytes: kept.iter().map(BaselineLevel::total_bytes).sum::<usize>()
+                - kept.last().map_or(0, |level| level.next_payload_bytes),
+            cells: kept.iter().map(|level| level.output_len).sum(),
+        }
+    });
     Ok(Model {
+        prefix,
         field,
         sis,
         axes,
@@ -63,7 +73,40 @@ fn build_model(baseline: &Baseline, axes: Axes) -> Result<Model, StudyError> {
     })
 }
 
+/// Leading coefficient-packing levels of the catalog schedule. The mode prices A
+/// Euclidean, and a packed level needs an L-inf route for A, so these stay as shipped
+/// unless `packed_in_mode`.
+fn packed_levels(baseline: &Baseline) -> usize {
+    baseline
+        .levels
+        .iter()
+        .take_while(|level| level.subring.is_some())
+        .count()
+}
+
 fn root_sources(baseline: &Baseline, axes: &Axes) -> Vec<Witness> {
+    let kept = packed_levels(baseline);
+    if let Some(last) = kept.checked_sub(1).filter(|_| !axes.packed_in_mode) {
+        let last = &baseline.levels[last];
+        let digit = |log_basis: u32| (f64::from(log_basis).exp2() / 2.0).powi(2);
+        // Every digit the catalog's range proofs check is at most half its base.
+        let energy = if axes.caps == Caps::Typical {
+            calibrate::shipped_energy(baseline, kept)
+        } else {
+            axes.caps.tensor_packing(baseline.claim_ext_degree)
+                * ((last.z_len + last.e_len + last.quotient_len + last.other_len) as f64
+                    * digit(last.open_log_basis)
+                    + last.t_len as f64 * digit(last.outer_log_basis)
+                    + last.compression_len as f64)
+        };
+        return vec![Witness {
+            cells: last.output_len,
+            energy,
+            cell_bound: f64::from(last.open_log_basis.max(last.outer_log_basis)).exp2() / 2.0,
+            commit_digits: 1,
+            rounds: last.rounds,
+        }];
+    }
     let cells = 1usize << baseline.case.num_vars;
     let shipped = &baseline.levels[0];
     if baseline.case.one_hot() {
@@ -184,12 +227,29 @@ fn reference(cells: CellCap) -> Axes {
         cells,
         bucketed: false,
         coefficients: CoefficientBound::Deterministic,
+        packed_in_mode: false,
     }
 }
 
 const SHIFTED: Caps = Caps::Shifted {
     markov: SHIPPED_MARKOV,
 };
+
+/// Honest-prover failure per proof that the rigorous coefficient tail is built for.
+const PROOF_FAILURE_BITS: f64 = 128.0;
+
+/// Provable+shift with the response coefficients bounded by their tail for the per-proof
+/// target: the rigorous axis of the study.
+fn rigorous(cells: CellCap) -> Axes {
+    let coefficients = CoefficientBound::per_proof(PROOF_FAILURE_BITS);
+    Axes {
+        caps: Caps::Shifted {
+            markov: coefficients.markov(),
+        },
+        coefficients,
+        ..reference(cells)
+    }
+}
 
 fn study_runs(case: usize) -> Vec<Run> {
     let mut runs = Vec::new();
@@ -203,130 +263,103 @@ fn study_runs(case: usize) -> Vec<Run> {
         });
     };
     for cells in CELL_CAPS {
-        for caps in [Caps::Typical, SHIFTED] {
-            for opnorm in [OpNorm::Shipped, OpNorm::Research] {
-                let axes = Axes {
-                    caps,
-                    opnorm,
-                    ..reference(cells)
-                };
-                push("core", axes, Objective::BYTES);
-            }
-        }
-    }
-    let base = reference(CellCap::TODAY);
-    for caps in [
-        Caps::Provable {
-            markov: SHIPPED_MARKOV,
-        },
-        Caps::Shifted { markov: 2.0 },
-        Caps::Dithered {
-            markov: SHIPPED_MARKOV,
-        },
-    ] {
-        push("caps", Axes { caps, ..base }, Objective::BYTES);
-    }
-    for caps in [Caps::Typical, SHIFTED] {
-        let opnorm = OpNorm::AsDrawnToday;
-        push(
-            "operator-norm",
-            Axes {
-                opnorm,
-                caps,
-                ..base
-            },
-            Objective::BYTES,
-        );
-        let bucketed = Axes {
-            bucketed: true,
-            caps,
-            ..base
+        let shifted = Axes {
+            caps: SHIFTED,
+            ..reference(cells)
         };
-        push("sis-buckets", bucketed, Objective::BYTES);
-        for route in [ZRoute::Direct, ZRoute::Triangle, ZRoute::LimbGram] {
-            let z_route = Some(route);
-            push(
-                "z-route",
-                Axes {
-                    z_route,
-                    caps,
-                    ..base
-                },
-                Objective::BYTES,
-            );
-        }
-        for root in [RootPin::Frozen, RootPin::Free] {
-            push("root", Axes { root, caps, ..base }, Objective::BYTES);
+        for axes in [reference(cells), shifted, rigorous(cells)] {
+            push("core", axes, Objective::BYTES);
         }
     }
-    let root = RootPin::InnerBasisNoShift;
-    let caps = SHIFTED;
-    push("root", Axes { root, caps, ..base }, Objective::BYTES);
-    for caps in [Caps::Typical, SHIFTED] {
-        for bytes_per_cell in [1.0 / 16384.0, 1.0 / 4096.0, 1.0 / 1024.0] {
-            let objective = Objective {
-                bytes_per_cell,
-                bytes_per_ms: 0.0,
-            };
-            push("objective-cells", Axes { caps, ..base }, objective);
-        }
-        for bytes_per_ms in [250.0, 1000.0, 4000.0] {
-            let objective = Objective {
-                bytes_per_cell: 0.0,
-                bytes_per_ms,
-            };
-            push("objective-verifier", Axes { caps, ..base }, objective);
-        }
-    }
-    runs.extend(gap_runs(case));
-    runs
-}
-
-/// Honest-prover failure per proof that the rigorous coefficient tail is built for.
-const PROOF_FAILURE_BITS: f64 = 128.0;
-
-/// Provable+shift with the response coefficient bounded by its tail rather than the worst
-/// case: at today's widths for the per-proof target and, as sensitivity rows, for today's
-/// per-level `(39/40)^4096` and with the filter handled by symmetry; and at the wider cell
-/// caps for the per-proof target.
-fn gap_runs(case: usize) -> Vec<Run> {
-    let per_proof = CoefficientBound::per_proof(PROOF_FAILURE_BITS);
+    let base = rigorous(CellCap::TODAY);
+    let CoefficientBound::Tail {
+        level_failure_log2, ..
+    } = base.coefficients
+    else {
+        return runs;
+    };
     let today = CoefficientBound::Tail {
         level_failure_log2: f64::from(FOLD_RESPONSE_ATTEMPTS) * (1.0 / SHIPPED_MARKOV).log2(),
         filter_by_symmetry: false,
-    };
-    let CoefficientBound::Tail {
-        level_failure_log2, ..
-    } = per_proof
-    else {
-        return Vec::new();
     };
     let by_symmetry = CoefficientBound::Tail {
         level_failure_log2,
         filter_by_symmetry: true,
     };
-    [
-        (CellCap::TODAY, per_proof),
-        (CellCap::TODAY, today),
-        (CellCap::TODAY, by_symmetry),
-        (CellCap::I16, per_proof),
-        (CellCap::I32, per_proof),
-    ]
-    .into_iter()
-    .map(|(cells, coefficients)| Run {
-        case,
-        axes: Axes {
-            caps: Caps::Shifted {
-                markov: coefficients.markov(),
+    for coefficients in [today, by_symmetry] {
+        let caps = Caps::Shifted {
+            markov: coefficients.markov(),
+        };
+        push(
+            "tail",
+            Axes {
+                caps,
+                coefficients,
+                ..base
             },
-            coefficients,
-            ..reference(cells)
+            Objective::BYTES,
+        );
+    }
+    let caps = Caps::Provable {
+        markov: SHIPPED_MARKOV,
+    };
+    push(
+        "caps",
+        Axes {
+            caps,
+            ..reference(CellCap::TODAY)
         },
-        objective: Objective::BYTES,
-        grid: Grid::DEFAULT,
-        group: "gap",
-    })
-    .collect()
+        Objective::BYTES,
+    );
+    for base in [reference(CellCap::TODAY), base] {
+        let opnorm = OpNorm::Research;
+        push("operator-norm", Axes { opnorm, ..base }, Objective::BYTES);
+        let bucketed = true;
+        push("sis-buckets", Axes { bucketed, ..base }, Objective::BYTES);
+        for route in [ZRoute::Direct, ZRoute::Triangle, ZRoute::LimbGram] {
+            let z_route = Some(route);
+            push("z-route", Axes { z_route, ..base }, Objective::BYTES);
+        }
+        for bytes_per_cell in [1.0 / 4096.0, 1.0 / 1024.0] {
+            let objective = Objective {
+                bytes_per_cell,
+                bytes_per_ms: 0.0,
+            };
+            push("objective-cells", base, objective);
+        }
+        for bytes_per_ms in [500.0, 2000.0] {
+            let objective = Objective {
+                bytes_per_cell: 0.0,
+                bytes_per_ms,
+            };
+            push("objective-verifier", base, objective);
+        }
+    }
+    let packed_in_mode = true;
+    for cells in [CellCap::TODAY, CellCap::I32] {
+        for base in [reference(cells), rigorous(cells)] {
+            let axes = Axes {
+                packed_in_mode,
+                ..base
+            };
+            push("packed-in-mode", axes, Objective::BYTES);
+        }
+    }
+    let shifted = Axes {
+        caps: SHIFTED,
+        packed_in_mode,
+        ..reference(CellCap::TODAY)
+    };
+    push("packed-in-mode", shifted, Objective::BYTES);
+    for root in [RootPin::InnerBasisNoShift, RootPin::Frozen] {
+        let axes = Axes {
+            root,
+            packed_in_mode,
+            ..base
+        };
+        push("packed-in-mode", axes, Objective::BYTES);
+    }
+    runs
 }
 
 /// Per level of the cheapest tail-bounded run: the enforced `|z|^2` cap of the rigorous
@@ -336,7 +369,9 @@ fn print_slack(baseline: &Baseline, runs: &[Run], outcomes: &[Outcome]) -> Resul
     let Some((run, plan)) = runs
         .iter()
         .zip(outcomes)
-        .filter(|(run, _)| run.group == "gap")
+        .filter(|(run, _)| {
+            run.group == "core" && run.axes.coefficients != CoefficientBound::Deterministic
+        })
         .filter_map(|(run, outcome)| Some((run, outcome.plan.as_ref()?)))
         .min_by_key(|(_, plan)| plan.bytes())
     else {
@@ -431,16 +466,17 @@ fn print_slack(baseline: &Baseline, runs: &[Run], outcomes: &[Outcome]) -> Resul
 /// Two-dimensional Pareto fronts, bytes against next-witness cells and bytes against the
 /// verifier model, over the runs of one caps axis with the shipped filters and root.
 fn print_pareto(baseline: &Baseline, runs: &[Run], outcomes: &[Outcome]) {
-    for caps in [Caps::Typical, SHIFTED] {
+    for base in [reference(CellCap::TODAY), rigorous(CellCap::TODAY)] {
         let points: Vec<(usize, f64, f64, String)> = runs
             .iter()
             .zip(outcomes)
             .filter_map(|(run, outcome)| {
                 let plan = outcome.plan.as_ref()?;
-                (run.axes.caps == caps
+                (run.axes.caps == base.caps
+                    && run.axes.coefficients == base.coefficients
                     && run.axes.opnorm == OpNorm::Shipped
                     && run.axes.root == RootPin::InnerBasis
-                    && run.axes.coefficients == CoefficientBound::Deterministic
+                    && !run.axes.packed_in_mode
                     && !run.axes.bucketed)
                     .then(|| {
                         (
@@ -468,7 +504,7 @@ fn print_pareto(baseline: &Baseline, runs: &[Run], outcomes: &[Outcome]) {
             println!(
                 "## Pareto front {} {}: bytes | {name} | run (catalog {} B, {} cells)",
                 baseline.case.label,
-                caps.label(),
+                base.label(),
                 baseline.case.catalog_bytes,
                 baseline.witness_cells()
             );
@@ -603,17 +639,18 @@ fn main() -> Result<(), StudyError> {
             }
         }
         "probe" => {
-            // `probe <case> [typical|shift] [cells-per-octave energy-per-octave cost-slack]`
+            // `probe <case> [typical|rigorous] [packed] [cells-per-octave energy-per-octave cost-slack]`
             let mut grid = Grid::DEFAULT;
-            let mut arguments = arguments.peekable();
-            let caps = match arguments.peek().map(String::as_str) {
-                Some("shift") => SHIFTED,
-                _ => Caps::Typical,
-            };
-            let knobs: Vec<f64> = arguments
-                .filter(|argument| !matches!(argument.as_str(), "typical" | "shift"))
-                .map(|argument| argument.parse())
-                .collect::<Result<_, _>>()?;
+            let mut axes = reference(CellCap::TODAY);
+            let mut knobs: Vec<f64> = Vec::new();
+            for argument in arguments {
+                match argument.as_str() {
+                    "typical" => {}
+                    "rigorous" => axes = rigorous(CellCap::TODAY),
+                    "packed" => axes.packed_in_mode = true,
+                    other => knobs.push(other.parse()?),
+                }
+            }
             if let [cells, energy, slack] = knobs[..] {
                 grid.cells_per_octave = cells;
                 grid.energy_per_octave = energy;
@@ -622,10 +659,7 @@ fn main() -> Result<(), StudyError> {
             for &case in &selected {
                 let run = Run {
                     case,
-                    axes: Axes {
-                        caps,
-                        ..reference(CellCap::TODAY)
-                    },
+                    axes,
                     objective: Objective::BYTES,
                     grid,
                     group: "probe",
@@ -634,24 +668,6 @@ fn main() -> Result<(), StudyError> {
             }
         }
         "study" => study(&baselines, &selected)?,
-        "gap" => {
-            for &case in &selected {
-                let runs = gap_runs(case);
-                let outcomes = execute_all(&baselines, &runs)?;
-                println!("## gap rows {}", baselines[case].case.label);
-                for (run, outcome) in runs.iter().zip(&outcomes) {
-                    println!(
-                        "{} | {}",
-                        run.axes.label(),
-                        report::summary(&baselines[case], outcome.plan.as_ref())
-                    );
-                }
-                print_slack(&baselines[case], &runs, &outcomes)?;
-                for outcome in &outcomes {
-                    println!("{}", outcome.text);
-                }
-            }
-        }
         other => return Err(format!("unknown mode {other}").into()),
     }
     Ok(())

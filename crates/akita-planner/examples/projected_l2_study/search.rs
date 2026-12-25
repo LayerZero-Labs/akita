@@ -11,7 +11,7 @@
 
 use std::collections::HashMap;
 
-use crate::model::{Axes, Choice, Geometry, Level, Model, RootPin, Terminal, Witness};
+use crate::model::{Axes, Choice, Geometry, KeptPrefix, Level, Model, RootPin, Terminal, Witness};
 use crate::proj::ProjectionCache;
 
 const INNER_RING_DIMENSIONS: [usize; 6] = [64, 128, 256, 512, 1024, 2048];
@@ -71,17 +71,25 @@ impl Grid {
 
 #[derive(Clone, Debug)]
 pub(crate) struct Plan {
+    pub(crate) prefix: Option<KeptPrefix>,
     pub(crate) levels: Vec<Level>,
     pub(crate) terminal: Terminal,
 }
 
 impl Plan {
     pub(crate) fn bytes(&self) -> usize {
-        self.levels.iter().map(Level::bytes).sum::<usize>() + self.terminal.bytes()
+        self.prefix.map_or(0, |prefix| prefix.bytes)
+            + self.levels.iter().map(Level::bytes).sum::<usize>()
+            + self.terminal.bytes()
     }
 
     pub(crate) fn witness_cells(&self) -> usize {
-        self.levels.iter().map(|level| level.output.cells).sum()
+        self.prefix.map_or(0, |prefix| prefix.cells)
+            + self
+                .levels
+                .iter()
+                .map(|level| level.output.cells)
+                .sum::<usize>()
     }
 
     pub(crate) fn verifier_ms(&self) -> f64 {
@@ -146,6 +154,9 @@ impl Search<'_> {
                 .filter(|&&subring| d_a.is_multiple_of(extension * subring))
                 .map(|&subring| Some(subring))
                 .collect();
+            if !self.axes().packed_in_mode {
+                methods.clear();
+            }
             if index >= PACKED_PREFIX_LEVELS {
                 methods.push(None);
             }
@@ -294,7 +305,8 @@ impl Search<'_> {
             .collect();
         let mut best: Option<(f64, Option<usize>, Terminal)> = None;
         let mut kept = Vec::new();
-        for index in 0..=self.grid.max_levels {
+        let first = self.model.prefix.map_or(0, |prefix| prefix.levels);
+        for index in first..=self.grid.max_levels {
             if index > 0 {
                 for state in &frontier {
                     let Some(terminal) = self.best_terminal(&state.witness) else {
@@ -330,7 +342,11 @@ impl Search<'_> {
                 node = nodes[index].parent;
             }
             levels.reverse();
-            Plan { levels, terminal }
+            Plan {
+                prefix: self.model.prefix,
+                levels,
+                terminal,
+            }
         });
         (plan, kept)
     }
@@ -366,6 +382,5 @@ fn undominated(mut states: Vec<State>, cost_slack: f64) -> Vec<State> {
 pub(crate) fn root_log_bases(root: RootPin, shipped: u32) -> Vec<u32> {
     match root {
         RootPin::Frozen | RootPin::InnerBasis | RootPin::InnerBasisNoShift => vec![shipped],
-        RootPin::Free => vec![4, 8, 12, 16, 20, 24, 32],
     }
 }

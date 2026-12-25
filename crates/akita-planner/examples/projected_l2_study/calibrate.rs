@@ -78,19 +78,14 @@ pub(crate) fn root_energy(baseline: &Baseline, caps: Caps, log_basis: u32, digit
     if baseline.case.one_hot() {
         return cells / akita_params::sis::DEFAULT_UNIT_ONEHOT_SOURCE_CHUNK_SIZE as f64;
     }
-    let caps = match caps {
-        Caps::Dithered { markov } => Caps::Provable { markov },
-        other => other,
-    };
     caps.field_digits(baseline.field_bits, log_basis, cells * digits as f64)
         .energy
 }
 
 /// Typical-axis energy model run along the shipped schedule, against the caps the shipped
 /// selective-L2 levels enforce.
-fn print_energy(baseline: &Baseline) {
-    println!("### energy model on the shipped schedule (typical axis; informational)");
-    println!("lvl | model log2 E|s|^2 | model log2 cap = 1.07*kappa2^2*E | shipped log2 cap");
+/// Typical-axis source energy of the shipped schedule after its first `levels` levels.
+pub(crate) fn shipped_energy(baseline: &Baseline, levels: usize) -> f64 {
     let first = &baseline.levels[0];
     let mut energy = root_energy(
         baseline,
@@ -98,9 +93,28 @@ fn print_energy(baseline: &Baseline) {
         first.inner_log_basis,
         first.inner_digits,
     );
+    for level in baseline.levels.iter().take(levels) {
+        let expected = level.challenge.challenge_l2_sq_max() as f64 * energy;
+        let basis = f64::from(level.open_log_basis).exp2();
+        let digit = basis * basis / 12.0;
+        let plane = (level.z_len / level.fold_digits) as f64;
+        let top_scale = basis.powi(level.fold_digits as i32 - 1);
+        energy = Caps::Typical.tensor_packing(baseline.claim_ext_degree)
+            * ((level.fold_digits - 1) as f64 * plane * digit
+                + expected / (top_scale * top_scale)
+                + plane / 12.0
+                + (level.e_len + level.t_len + level.quotient_len) as f64 * digit
+                + level.compression_len as f64 * 0.5);
+    }
+    energy
+}
+
+fn print_energy(baseline: &Baseline) {
+    println!("### energy model on the shipped schedule (typical axis; informational)");
+    println!("lvl | model log2 E|s|^2 | model log2 cap = 1.07*kappa2^2*E | shipped log2 cap");
     for (index, level) in baseline.levels.iter().enumerate() {
-        let kappa2_sq = level.challenge.challenge_l2_sq_max() as f64;
-        let expected = kappa2_sq * energy;
+        let energy = shipped_energy(baseline, index);
+        let expected = level.challenge.challenge_l2_sq_max() as f64 * energy;
         println!(
             "L{index} | {:.2} | {:.2} | {}",
             energy.log2(),
@@ -109,18 +123,8 @@ fn print_energy(baseline: &Baseline) {
                 .response_l2_sq_cap
                 .map_or("-".to_string(), |cap| format!("{:.2}", (cap as f64).log2())),
         );
-        let basis = f64::from(level.open_log_basis).exp2();
-        let digit = basis * basis / 12.0;
-        let plane = (level.z_len / level.fold_digits) as f64;
-        let top_scale = basis.powi(level.fold_digits as i32 - 1);
-        let degree = baseline.claim_ext_degree as f64;
-        energy = (2.0 * degree - 1.0) / degree
-            * ((level.fold_digits - 1) as f64 * plane * digit
-                + expected / (top_scale * top_scale)
-                + plane / 12.0
-                + (level.e_len + level.t_len + level.quotient_len) as f64 * digit
-                + level.compression_len as f64 * 0.5);
     }
+    let energy = shipped_energy(baseline, baseline.levels.len());
     let terminal = &baseline.terminal;
     println!(
         "T | {:.2} | {:.2} | {}",
