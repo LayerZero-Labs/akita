@@ -85,9 +85,10 @@ schedule constants, and its levels may shift their digits.
    schedule validation for the terminal checks, the terminal's filter
    certificate and the run-out limit; one deterministic-bound function and one
    prover-admission comparison, which `validate_fold_response_capacity` and the
-   planner call). Term weights at a point: `akita-types`
-   (`RelationSumcheckTerms::weights_at`). Image acceptance and transpose
-   evaluation: `akita-projection`.
+   planner call). Term weights at a point: `akita-types` for the norm-check
+   terms (`NormCheckTerms::weights_at`) and `akita-verifier` for the Stage 2
+   term set (`RelationSumcheckTerms::weights_at`, `stages/stage2.rs`). Image
+   acceptance and transpose evaluation: `akita-projection`.
 8. **Enforced caps equal priced radii.** The value the response-norm check
    enforces on the response is the value A is priced at (`cap_Z2`, enforced
    equal to A's stored cap by the derived-response-cap check); the radii B and D
@@ -373,7 +374,7 @@ projected-L2 level without ambiguity, and `τ_C` needs no identifier of its own.
 
 ### Protocol: relation-sumcheck terms
 
-Stage 2 proves, in the accumulator form of `RelationSumcheckTerms` (public
+Stage 2 proves, in the accumulator form of `RelationSumcheckWeights` (public
 weight `ω₀`, linear weight `ω₁`, quadratic weight `ω₂`),
 
 ```text
@@ -383,11 +384,16 @@ weight `ω₀`, linear weight `ω₁`, quadratic weight `ω₂`),
 `ω₀` is zero unless the level has a shift or a flip bit (Protocol: shifts and
 flip bits).
 
-Removed: the range-image term `batching·eq(stage1_point, ·)` and its claim.
-Unchanged: relation, packing, trace, virtual-opening and compression-relation
-weights in `ω₁`. The compression binary weight, which today restricts
-`eq(stage1_point, ·)` to the compression support (`evaluate_compression_oracle`),
-uses `τ_C` instead. With
+The range-image term `batching·eq(stage1_point, ·)` and its claim
+(`NormCheckTerms::RangeImage`) are absent. The relation, packing, trace and
+virtual-opening weights in `ω₁` are those of a digit-range level. The
+compression terms' weights at a point are
+`CompressionWeights { relation, binary }`, which the verifier's `weights_at`
+returns apart from the other terms: `relation` is `ω_C`, the compression rows'
+weight in `ω₁`, as on a digit-range level; `binary` restricts an equality point
+to the compression support
+(`NegativeBinarySupport::evaluate_restricted_equality_at_point`) and takes `τ_C`
+where a digit-range level takes Stage 1's final point. With
 
 ```text
 ẽq_{I_C}(τ_C, x) := Σ_{i ∈ I_C} eq(τ_C, i)·eq(i, x)      (one multilinear function of x),
@@ -992,7 +998,8 @@ cap) fit a narrower store; that is a cost term, never an admissibility check.
 | `SisKey::{Linf, LinfSmallModulus, L2(SisL2TableKey)}`, `CommitMatrix<R: MatrixRole>`, `collision_bound` | `akita-params` | one bound-to-price map over a comparison class, used by planner, estimator, audit and the SIS occurrence inventory (`schedule/sis_occurrences.rs`) |
 | `OperatorNormCertificate`, `collision_operator_bound` | `akita-challenges` | certificate table |
 | `TerminalResponseShape` (`coeff_width`, `X_term`, searched Rice width) | `akita-params` | terminal encoding constants; the terminal route-and-width and Rice-width checks |
-| `RelationSumcheckTerms`, `NormCheckTerms::{RangeImage, ProjectedL2 { squares, projection }}`, `weights_at` | `akita-types` | closed term list with the public accumulator `ω₀`; the verifier's evaluators, returning `ω_g^{rec}(r)` and `ω_C(r)` as components |
+| `NormCheckTerms::{RangeImage, ProjectedL2 { squares, projection }}` with its `weights_at`, `ResponseNormTerm`, `RelationSumcheckWeights { public, linear, quadratic }` | `akita-types` | the Stage 2 terms both sides share and the accumulator form, with the public accumulator `ω₀`; `NormCheckTerms::weights_at` is the verifier's evaluator of the norm-check terms |
+| `RelationSumcheckTerms` | `akita-prover` (`backend/plans/relation.rs`), `akita-verifier` (`stages/stage2.rs`) | the closed Stage 2 term set, one per side because the weight sources differ; the verifier's `weights_at` returns each term's weights apart, the compression weights as `CompressionWeights { relation, binary }`, and `ω_g^{rec}(r)` and `ω_C(r)` as components |
 | plan, sampler, image codec, `eval_transpose_at_point`, `PreparedTranspose` | `akita-projection` | image acceptance and transpose |
 | `project_segments` | `akita-prover` backend | images and exact square sums of the prepared witness; defaults to a typed unsupported error |
 | `WitnessCoeffs::{Packed, I16}`, `CoeffSlab`, `CoeffKernel`, `RecursiveWitnessFlat::coeffs()` | `akita-cpu-backend` | one store per witness from exact values (one writer); one dispatch per kernel call; `I32`, with an `i64` fold path, for schedules whose cell bounds exceed `2^15 − 1` |
@@ -1617,7 +1624,7 @@ caller.
 | Relation geometry | Relation geometry without a digit-range plan; relation plan before ring-switch challenges | merged |
 | Witness read path | One read path (`RecursiveWitnessFlat::packed_digits()`) and one coefficient bound (`CommittedGroupParams::witness_coeff_abs()`) for the recursive witness | merged |
 | Fold proof shape | `FoldProofShape`; fold payload lengths with one owner | merged |
-| Term list | `RelationSumcheckTerms`, with the public accumulator `ω₀` | not opened; after the fold proof shape |
+| Term list | Stage 2 as one typed term set per side, `RelationSumcheckTerms` in `akita-prover` (`backend/plans/relation.rs`) and in `akita-verifier` (`stages/stage2.rs`), over the terms both share in `akita-types`: `NormCheckTerms` with its `weights_at` (one variant, `RangeImage`, at Stage 1's final point), `ResponseNormTerm`, and `RelationSumcheckWeights` with the public accumulator `ω₀`. The compression binary term takes its equality point as data, Stage 1's final point on a digit-range level, so a projected-L2 level, which has no Stage 1, passes `τ_C` | open |
 | Bound-to-price map | `SisKey`, `CommitMatrix<R>`, `collision_bound`, `SegmentBound`; `z_linf_cap` becomes a bound | merged; its L2 arms are first used by the shape and wire step |
 | Certificate table | Operator-norm certificate table, `collision_operator_bound` | merged |
 | Coefficient store | `WitnessCoeffs` with its one `Packed` variant, `CoeffSlab`, `CoeffKernel`; `packed_digits()` becomes `coeffs()`; Stage-2 round-0 kernels generic over `CoeffSlab` | opens on `main` with the 16-bit cells |
@@ -1696,9 +1703,9 @@ chooses routes (Parameters: route choice per level).
   `docs/crt-ntt-capacity-profile.md`.
 - Tracking issue: #538.
 - Pull requests: #542 (this spec); seams #539 (relation geometry), #540 (witness
-  read path), #545 and #549 (fold proof shape), #541 (bound-to-price map) and
-  #543 (certificate table); extension code #544 (certificates at 256 and 512),
-  #546 (typed refusal of fold responses past `i32`), #551 (exact accumulation of
-  fold responses past `i32`), #548 (filtered packing draws) and #552 (B and D
-  dispatch at ring dimension 32); #537 (native CI for x86-64-v3); a16z/jolt#2658
-  (the AVX-512 fix that `dev`'s Jolt pin lacks).
+  read path), #545 and #549 (fold proof shape), #541 (bound-to-price map), #543
+  (certificate table) and #554 (term list); extension code #544 (certificates at
+  256 and 512), #546 (typed refusal of fold responses past `i32`), #551 (exact
+  accumulation of fold responses past `i32`), #548 (filtered packing draws) and
+  #552 (B and D dispatch at ring dimension 32); #537 (native CI for x86-64-v3);
+  a16z/jolt#2658 (the AVX-512 fix that `dev`'s Jolt pin lacks).
