@@ -11,10 +11,10 @@ use crate::{
 };
 use akita_params::{
     r_decomp_levels, BasisMode, ChunkedWitnessCfg, CommitmentPayloadMode, CommittedGroupParams,
-    DigitRangePlan, GroupCommitPhaseParams, GroupOpenPhaseParams, GroupOpeningPlan,
-    InnerCommitMatrixParams, OpenCommitMatrixParams, OpeningClaimsLayout, OpeningMethod,
-    OuterCommitMatrixParams, PolynomialGroupLayout, RelationAddressGeometry,
-    RelationWitnessGeometry, SisModulusProfileId, SubringCoefficientPackingGeometry, WitnessLayout,
+    GroupCommitPhaseParams, GroupOpenPhaseParams, GroupOpeningPlan, InnerCommitMatrixParams,
+    OpenCommitMatrixParams, OpeningClaimsLayout, OpeningMethod, OuterCommitMatrixParams,
+    PolynomialGroupLayout, RelationAddressGeometry, RelationWitnessGeometry, SisModulusProfileId,
+    SubringCoefficientPackingGeometry, WitnessLayout,
 };
 
 /// One coefficient-packing group with its relation, prepared point, claims
@@ -105,7 +105,6 @@ where
     let relation_plan = RelationRangeImagePlan::new(
         relation_geometry.clone(),
         relation_address_geometry,
-        DigitRangePlan::new(4).unwrap(),
         witness_layout,
         &opening_batch,
     )
@@ -281,7 +280,6 @@ pub fn coefficient_packing_multigroup_fixture() -> CoefficientPackingMultigroupF
     let relation_plan = RelationRangeImagePlan::new(
         relation_geometry.clone(),
         relation_address,
-        DigitRangePlan::new(4).unwrap(),
         witness_layout,
         &opening_batch,
     )
