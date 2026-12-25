@@ -50,7 +50,8 @@ pub(crate) struct ProjectionCache {
 
 fn describe(plan: &ProjectionPlan) -> Projection {
     Projection {
-        bytes: plan.packed_response_bytes(),
+        // The image alone: spec O-4 sends no `sum_sq_z` field.
+        bytes: (plan.num_outputs() * plan.elem_bits() as usize).div_ceil(8),
         layers: plan.num_layers(),
         outputs: plan.num_outputs(),
         elem_bits: plan.elem_bits(),

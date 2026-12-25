@@ -4,11 +4,17 @@
 //!
 //! ```text
 //! cargo run --release -p akita-planner --features catalog-security \
-//!     --example projected_l2_study -- [baseline|tables|calibrate|study|probe] [case label]
+//!     --example projected_l2_study -- [baseline|tables|calibrate|study|probe|json-catalog] [case label]
 //! ```
+//!
+//! `study` runs the waterfall of `waterfall()`, or the groups named in `STUDY_GROUP`
+//! (comma-separated), on `STUDY_THREADS` threads. With `STUDY_JSON_DIR` set, every row
+//! also writes `<case>.<row>.json` there, and `json-catalog` writes `<case>.catalog.json`.
 
 mod baseline;
 mod calibrate;
+mod caps;
+mod json;
 mod model;
 mod proj;
 mod report;
@@ -27,16 +33,14 @@ use akita_sis_estimator::akita::AkitaModulusProfileId;
 
 use baseline::{Baseline, BaselineLevel};
 use model::{
-    Axes, Caps, CellCap, FrozenRoot, Geometry, KeptPrefix, Model, OpNorm, RootPin, Witness, ZRoute,
-    SHIPPED_MARKOV,
+    Axes, Caps, CellCap, FrozenRoot, Geometry, KeptPrefix, Model, OpNorm, RootPin, Storage,
+    Witness, ZRoute, SHIPPED_MARKOV,
 };
 use proj::ProjectionCache;
 use search::{root_log_bases, Grid, Objective, Plan, Search};
 use tail::CoefficientBound;
 
 type StudyError = Box<dyn Error>;
-
-const CELL_CAPS: [CellCap; 3] = [CellCap::TODAY, CellCap::I16, CellCap::I32];
 
 fn build_model(baseline: &Baseline, axes: Axes) -> Result<Model, StudyError> {
     let field = calibrate::field_model(baseline)?;
@@ -160,7 +164,23 @@ fn execute(baseline: &Baseline, run: &Run) -> Result<Outcome, StudyError> {
         objective: run.objective,
         grid: run.grid,
     };
-    let (plan, kept) = search.run(&root_sources(baseline, &run.axes));
+    let roots = root_sources(baseline, &run.axes);
+    let (plan, kept) = search.run(&roots);
+    if let (Some(plan), Some(root), Ok(directory)) =
+        (&plan, roots.first(), std::env::var("STUDY_JSON_DIR"))
+    {
+        let meta = json::RowMeta {
+            row: run.group,
+            label: run.axes.label(),
+            provable: Some(run.axes.caps != Caps::Typical),
+            status: status(run.group),
+        };
+        json::write_atomic(
+            &std::path::Path::new(&directory)
+                .join(format!("{}.{}.json", baseline.case.label, run.group)),
+            &json::plan_row(&meta, baseline, &model, root, plan),
+        )?;
+    }
     let mut text = format!(
         "### {} | {} | {} | objective bytes + {}*cells + {}*ms | grid {}x{} slack {}{} | kept {:?} | {:.1}s\n{}\n",
         baseline.case.label,
@@ -217,64 +237,159 @@ fn execute_all(baselines: &[Baseline], runs: &[Run]) -> Result<Vec<Outcome>, Stu
         .collect()
 }
 
-fn reference(cells: CellCap) -> Axes {
-    Axes {
-        caps: Caps::Typical,
-        opnorm: OpNorm::Planned,
-        z_route: None,
-        root: RootPin::InnerBasis,
-        cells,
-        bucketed: false,
-        coefficients: CoefficientBound::Deterministic,
-        packed_in_mode: true,
-        terminal_i16: false,
-    }
-}
-
-const SHIFTED: Caps = Caps::Shifted {
-    markov: SHIPPED_MARKOV,
-};
-
 /// Honest-prover failure per proof that the rigorous coefficient tail is built for.
 const PROOF_FAILURE_BITS: f64 = 128.0;
 
-/// Provable+shift with the response coefficients bounded by their tail for the per-proof
-/// target: the rigorous axis of the study.
-fn rigorous(cells: CellCap) -> Axes {
+/// Row A of the waterfall, the spec as written (`specs/projected-l2-norm-check.md`): C4
+/// caps with the scalar shift on the `z` planes only, packed A at `Gamma = kappa_1`,
+/// today's cell widths with every honest cell and the fold accumulator proved to fit (P1),
+/// the terminal's i16 fit proved, and the response coefficients bounded by their tail
+/// inside the per-proof completeness target.
+fn spec_as_written() -> Axes {
     let coefficients = CoefficientBound::per_proof(PROOF_FAILURE_BITS);
     Axes {
         caps: Caps::Shifted {
             markov: coefficients.markov(),
+            fields: false,
         },
+        opnorm: OpNorm::AsDrawnToday,
+        z_route: None,
+        root: RootPin::InnerBasisNoShift,
+        cells: CellCap::TODAY,
+        storage: Storage::Proved,
         coefficients,
-        ..reference(cells)
+        packed_in_mode: true,
+        terminal_escape: false,
+        outer_ring_32: false,
     }
 }
 
+/// Row A, then one lever at a time and cumulatively, then the heuristic typical axis at
+/// the last row's settings.
+fn waterfall() -> Vec<(&'static str, Axes)> {
+    let spec = spec_as_written();
+    let wide_cells = Axes {
+        cells: CellCap::I16,
+        ..spec
+    };
+    let fallback = Axes {
+        storage: Storage::Fallback,
+        ..wide_cells
+    };
+    let escape = Axes {
+        terminal_escape: true,
+        ..fallback
+    };
+    let field_shift = Axes {
+        caps: Caps::Shifted {
+            markov: spec.coefficients.markov(),
+            fields: true,
+        },
+        ..escape
+    };
+    let root_shift = Axes {
+        root: RootPin::InnerBasis,
+        ..field_shift
+    };
+    let filtered = Axes {
+        opnorm: OpNorm::Planned,
+        ..root_shift
+    };
+    let small_outer = Axes {
+        outer_ring_32: true,
+        ..filtered
+    };
+    let typical = Axes {
+        caps: Caps::Typical,
+        coefficients: CoefficientBound::Deterministic,
+        terminal_escape: false,
+        ..filtered
+    };
+    vec![
+        ("A", spec),
+        ("A-i16", wide_cells),
+        ("+1", fallback),
+        ("+2", escape),
+        ("+3", field_shift),
+        ("+4", root_shift),
+        ("+5", filtered),
+        ("+6", small_outer),
+        (
+            "A+6",
+            Axes {
+                outer_ring_32: true,
+                ..spec
+            },
+        ),
+        (
+            "recommended+6",
+            Axes {
+                outer_ring_32: true,
+                ..fallback
+            },
+        ),
+        ("typical", typical),
+    ]
+}
+
+/// Standing of a row's levers: the JSON `status` field.
+fn status(group: &str) -> &'static str {
+    match group {
+        "A" | "A-i16" | "A-grid2" | "A-untied" | "A-packed-kept" => "spec",
+        "+1" | "recommended" => "approved",
+        "+5" | "+5-grid2" | "+5-packed-kept" => "in-progress",
+        "typical" | "typical-today" => "heuristic",
+        "+2" | "+3" | "+4" | "+6" | "A+6" | "recommended+6" => "proposed",
+        _ => "sensitivity",
+    }
+}
+
+/// Every run of one case. `study` runs the waterfall unless `STUDY_GROUP` names groups.
 fn study_runs(case: usize) -> Vec<Run> {
     let mut runs = Vec::new();
-    let mut push = |group: &'static str, axes: Axes, objective: Objective| {
+    let mut push = |group: &'static str, axes: Axes, grid: Grid| {
         runs.push(Run {
             case,
             axes,
-            objective,
-            grid: Grid::DEFAULT,
+            objective: Objective::BYTES,
+            grid,
             group,
         });
     };
-    for cells in CELL_CAPS {
-        let shifted = Axes {
-            caps: SHIFTED,
-            ..reference(cells)
-        };
-        for axes in [reference(cells), shifted, rigorous(cells)] {
-            push("core", axes, Objective::BYTES);
-        }
+    let steps = waterfall();
+    let step = |name: &str| {
+        steps
+            .iter()
+            .find(|(step, _)| *step == name)
+            .map(|(_, axes)| *axes)
+    };
+    for &(name, axes) in &steps {
+        push(name, axes, Grid::DEFAULT);
     }
-    let base = rigorous(CellCap::TODAY);
+    let (Some(spec), Some(field_shift), Some(all)) = (step("A"), step("+3"), step("+5")) else {
+        return runs;
+    };
+    // Search checks: a grid twice as fine with half the slack, and the opening digit base
+    // searched apart from the inner-image one.
+    push("A-grid2", spec, Grid::DEFAULT.doubled());
+    push("+5-grid2", all, Grid::DEFAULT.doubled());
+    let untied = Grid {
+        untied_opening_basis: true,
+        ..Grid::DEFAULT
+    };
+    push("A-untied", spec, untied);
+    push(
+        "typical-today",
+        Axes {
+            cells: CellCap::TODAY,
+            storage: Storage::Proved,
+            ..step("typical").unwrap_or(all)
+        },
+        Grid::DEFAULT,
+    );
     let CoefficientBound::Tail {
         level_failure_log2, ..
-    } = base.coefficients
+    } = all.coefficients
     else {
         return runs;
     };
@@ -286,91 +401,59 @@ fn study_runs(case: usize) -> Vec<Run> {
         level_failure_log2,
         filter_by_symmetry: true,
     };
-    for coefficients in [today, by_symmetry] {
+    for (group, coefficients) in [("tail-level", today), ("tail-symmetry", by_symmetry)] {
         let caps = Caps::Shifted {
             markov: coefficients.markov(),
+            fields: true,
         };
         push(
-            "tail",
+            group,
             Axes {
                 caps,
                 coefficients,
-                ..base
+                ..all
             },
-            Objective::BYTES,
+            Grid::DEFAULT,
         );
     }
-    let caps = Caps::Provable {
-        markov: SHIPPED_MARKOV,
-    };
-    push(
-        "caps",
-        Axes {
-            caps,
-            ..reference(CellCap::TODAY)
-        },
-        Objective::BYTES,
-    );
-    let opnorm = OpNorm::Research;
-    push("operator-norm", Axes { opnorm, ..base }, Objective::BYTES);
-    for route in [ZRoute::Direct, ZRoute::Triangle, ZRoute::LimbGram] {
-        let z_route = Some(route);
-        push("z-route", Axes { z_route, ..base }, Objective::BYTES);
-    }
-    for root in [
-        RootPin::InnerBasisNoShift,
-        RootPin::Frozen,
-        RootPin::InnerBasisSetupRandom,
+    for (group, root) in [
+        ("root-setup-random", RootPin::InnerBasisSetupRandom),
+        ("root-frozen", RootPin::Frozen),
     ] {
-        push("root", Axes { root, ..base }, Objective::BYTES);
+        push(
+            group,
+            Axes {
+                root,
+                ..field_shift
+            },
+            Grid::DEFAULT,
+        );
     }
-    // Storage width out of plane selection (cells up to 2^15 and 2^24), with the terminal
-    // held to the verifier's i16 decode; the core rows give the escape variant.
-    for cells in CELL_CAPS {
-        let axes = Axes {
-            caps: SHIFTED,
-            terminal_i16: true,
-            ..reference(cells)
-        };
-        push("width", axes, Objective::BYTES);
-    }
-    for base in [reference(CellCap::TODAY), base] {
-        let opnorm = OpNorm::AsDrawnToday;
-        push("operator-norm", Axes { opnorm, ..base }, Objective::BYTES);
-        let bucketed = true;
-        push("sis-buckets", Axes { bucketed, ..base }, Objective::BYTES);
-        for bytes_per_cell in [1.0 / 4096.0, 1.0 / 1024.0] {
-            let objective = Objective {
-                bytes_per_cell,
-                bytes_per_ms: 0.0,
-            };
-            push("objective-cells", base, objective);
-        }
-        for bytes_per_ms in [500.0, 2000.0] {
-            let objective = Objective {
-                bytes_per_cell: 0.0,
-                bytes_per_ms,
-            };
-            push("objective-verifier", base, objective);
-        }
+    for (group, route) in [
+        ("z-direct", ZRoute::Direct),
+        ("z-triangle", ZRoute::Triangle),
+        ("z-limb-gram", ZRoute::LimbGram),
+    ] {
+        let z_route = Some(route);
+        push(group, Axes { z_route, ..all }, Grid::DEFAULT);
     }
     let packed_in_mode = false;
-    for axes in [
-        reference(CellCap::TODAY),
+    push(
+        "A-packed-kept",
         Axes {
-            caps: SHIFTED,
-            ..reference(CellCap::TODAY)
-        },
-        rigorous(CellCap::TODAY),
-        reference(CellCap::I32),
-        rigorous(CellCap::I32),
-    ] {
-        let axes = Axes {
             packed_in_mode,
-            ..axes
-        };
-        push("packed-kept", axes, Objective::BYTES);
-    }
+            ..spec
+        },
+        Grid::DEFAULT,
+    );
+    push(
+        "+5-packed-kept",
+        Axes {
+            packed_in_mode,
+            ..all
+        },
+        Grid::DEFAULT,
+    );
     runs
 }
 
@@ -381,9 +464,7 @@ fn print_slack(baseline: &Baseline, runs: &[Run], outcomes: &[Outcome]) -> Resul
     let Some((run, plan)) = runs
         .iter()
         .zip(outcomes)
-        .filter(|(run, _)| {
-            run.group == "core" && run.axes.coefficients != CoefficientBound::Deterministic
-        })
+        .filter(|(run, _)| run.axes.coefficients != CoefficientBound::Deterministic)
         .filter_map(|(run, outcome)| Some((run, outcome.plan.as_ref()?)))
         .min_by_key(|(_, plan)| plan.bytes())
     else {
@@ -475,145 +556,41 @@ fn print_slack(baseline: &Baseline, runs: &[Run], outcomes: &[Outcome]) -> Resul
     Ok(())
 }
 
-/// Two-dimensional Pareto fronts, bytes against next-witness cells and bytes against the
-/// verifier model, over the runs of one caps axis with the shipped filters and root.
-fn print_pareto(baseline: &Baseline, runs: &[Run], outcomes: &[Outcome]) {
-    for base in [reference(CellCap::TODAY), rigorous(CellCap::TODAY)] {
-        let points: Vec<(usize, f64, f64, String)> = runs
-            .iter()
-            .zip(outcomes)
-            .filter_map(|(run, outcome)| {
-                let plan = outcome.plan.as_ref()?;
-                (run.axes.caps == base.caps
-                    && run.axes.coefficients == base.coefficients
-                    && run.axes.opnorm == OpNorm::Planned
-                    && run.axes.root == RootPin::InnerBasis
-                    && run.axes.packed_in_mode
-                    && !run.axes.bucketed)
-                    .then(|| {
-                        (
-                            plan.bytes(),
-                            plan.witness_cells() as f64,
-                            plan.verifier_ms(),
-                            format!(
-                                "{} z={} objective cells*{} ms*{}",
-                                run.axes.cells.label(),
-                                run.axes.z_route.map_or("free", ZRoute::label),
-                                run.objective.bytes_per_cell,
-                                run.objective.bytes_per_ms
-                            ),
-                        )
-                    })
-            })
-            .collect();
-        for (name, pick) in [
-            (
-                "next-witness cells",
-                (|point| point.1) as fn(&(usize, f64, f64, String)) -> f64,
-            ),
-            ("verifier model ms", |point| point.2),
-        ] {
-            println!(
-                "## Pareto front {} {}: bytes | {name} | run (catalog {} B, {} cells)",
-                baseline.case.label,
-                base.label(),
-                baseline.case.catalog_bytes,
-                baseline.witness_cells()
-            );
-            let mut front: Vec<&(usize, f64, f64, String)> = points
-                .iter()
-                .filter(|point| {
-                    !points.iter().any(|other| {
-                        other.0 <= point.0
-                            && pick(other) <= pick(point)
-                            && (other.0 < point.0 || pick(other) < pick(point))
-                    })
-                })
-                .collect();
-            front.sort_by_key(|point| point.0);
-            front.dedup_by(|a, b| a.0 == b.0 && pick(a) == pick(b));
-            for point in front {
-                println!("{} | {:.2} | {}", point.0, pick(point), point.3);
-            }
-        }
-    }
-}
-
 fn study(baselines: &[Baseline], selected: &[usize]) -> Result<(), StudyError> {
+    let groups: Option<Vec<String>> = std::env::var("STUDY_GROUP")
+        .ok()
+        .map(|groups| groups.split(',').map(str::to_string).collect());
+    let steps: Vec<&str> = waterfall().into_iter().map(|(step, _)| step).collect();
     for &case in selected {
         let baseline = &baselines[case];
-        let group = std::env::var("STUDY_GROUP").ok();
         let runs: Vec<Run> = study_runs(case)
             .into_iter()
-            .filter(|run| group.as_deref().is_none_or(|group| run.group == group))
+            .filter(|run| match &groups {
+                Some(groups) => groups.iter().any(|group| group == run.group),
+                None => steps.contains(&run.group),
+            })
             .collect();
         let outcomes = execute_all(baselines, &runs)?;
         println!("## results {}", baseline.case.label);
         for (run, outcome) in runs.iter().zip(&outcomes) {
             println!(
-                "{} | {} | cells*{} ms*{} | {}",
+                "{} | {} | grid {}x{} slack {}{} | {}",
                 run.group,
                 run.axes.label(),
-                run.objective.bytes_per_cell,
-                run.objective.bytes_per_ms,
+                run.grid.cells_per_octave,
+                run.grid.energy_per_octave,
+                run.grid.cost_slack,
+                if run.grid.untied_opening_basis {
+                    " untied opening basis"
+                } else {
+                    ""
+                },
                 report::summary(baseline, outcome.plan.as_ref())
             );
         }
-        print_pareto(baseline, &runs, &outcomes);
         print_slack(baseline, &runs, &outcomes)?;
-
-        // Search checks on the typical and rigorous core rows: a grid twice as fine in cells,
-        // energy and cell bound with half the cost slack, and the opening digit base searched
-        // apart from the inner-image one.
-        let checked = |cells: &'static [CellCap]| {
-            runs.iter().filter(move |run| {
-                run.group == "core"
-                    && (run.axes.caps == Caps::Typical
-                        || run.axes.coefficients != CoefficientBound::Deterministic)
-                    && cells.contains(&run.axes.cells)
-            })
-        };
-        let fine: Vec<Run> = checked(&[CellCap::TODAY, CellCap::I32])
-            .map(|run| Run {
-                grid: run.grid.doubled(),
-                ..*run
-            })
-            .chain(checked(&[CellCap::TODAY]).map(|run| Run {
-                grid: Grid {
-                    untied_opening_basis: true,
-                    ..run.grid
-                },
-                ..*run
-            }))
-            .collect();
-        let fine_outcomes = execute_all(baselines, &fine)?;
-        println!("## search checks {}", baseline.case.label);
-        for (run, fine_outcome) in fine.iter().zip(&fine_outcomes) {
-            let coarse = runs
-                .iter()
-                .zip(&outcomes)
-                .find(|(other, _)| {
-                    other.group == run.group
-                        && other.axes.label() == run.axes.label()
-                        && other.objective.bytes_per_cell == run.objective.bytes_per_cell
-                        && other.objective.bytes_per_ms == run.objective.bytes_per_ms
-                })
-                .and_then(|(_, outcome)| outcome.plan.as_ref())
-                .map(Plan::bytes);
-            println!(
-                "{} | reference search: {:?} bytes | {}: {:?} bytes",
-                run.axes.label(),
-                coarse,
-                if run.grid.untied_opening_basis {
-                    "opening basis untied"
-                } else {
-                    "grid doubled"
-                },
-                fine_outcome.plan.as_ref().map(Plan::bytes)
-            );
-        }
         println!("## details {}", baseline.case.label);
-        for outcome in outcomes.iter().chain(&fine_outcomes) {
+        for outcome in &outcomes {
             println!("{}", outcome.text);
         }
     }
@@ -656,16 +633,18 @@ fn main() -> Result<(), StudyError> {
             }
         }
         "probe" => {
-            // `probe <case> [typical|rigorous] [kept] [cells-per-octave energy-per-octave cost-slack]`
+            // `probe <case> [waterfall step] [kept] [cells-per-octave energy-per-octave cost-slack]`
             let mut grid = Grid::DEFAULT;
-            let mut axes = reference(CellCap::TODAY);
+            let mut axes = spec_as_written();
             let mut knobs: Vec<f64> = Vec::new();
             for argument in arguments {
-                match argument.as_str() {
-                    "typical" => {}
-                    "rigorous" => axes = rigorous(CellCap::TODAY),
-                    "kept" => axes.packed_in_mode = false,
-                    other => knobs.push(other.parse()?),
+                if let Some((_, step)) = waterfall().into_iter().find(|(step, _)| *step == argument)
+                {
+                    axes = step;
+                } else if argument == "kept" {
+                    axes.packed_in_mode = false;
+                } else {
+                    knobs.push(argument.parse()?);
                 }
             }
             if let [cells, energy, slack] = knobs[..] {
@@ -685,6 +664,17 @@ fn main() -> Result<(), StudyError> {
             }
         }
         "study" => study(&baselines, &selected)?,
+        "json-catalog" => {
+            let directory = std::env::var("STUDY_JSON_DIR")?;
+            for &case in &selected {
+                let baseline = &baselines[case];
+                json::write_atomic(
+                    &std::path::Path::new(&directory)
+                        .join(format!("{}.catalog.json", baseline.case.label)),
+                    &json::catalog_row(baseline, &baseline::artifact(baseline.case)),
+                )?;
+            }
+        }
         other => return Err(format!("unknown mode {other}").into()),
     }
     Ok(())

@@ -14,7 +14,8 @@ use std::collections::HashMap;
 use crate::model::{Axes, Choice, Geometry, KeptPrefix, Level, Model, RootPin, Terminal, Witness};
 use crate::proj::ProjectionCache;
 
-const INNER_RING_DIMENSIONS: [usize; 6] = [64, 128, 256, 512, 1024, 2048];
+/// Ring dimensions of the Euclidean width table (spec P1).
+const INNER_RING_DIMENSIONS: [usize; 4] = [64, 128, 256, 512];
 const CHALLENGE_SUBRINGS: [usize; 4] = [64, 128, 256, 512];
 const TERMINAL_RING_DIMENSIONS: [usize; 4] = [64, 128, 256, 512];
 const DIGIT_LOG_BASES: [u32; 12] = [2, 3, 4, 5, 6, 8, 10, 12, 15, 16, 20, 24];
@@ -112,9 +113,13 @@ struct State {
     cost: f64,
     node: Option<usize>,
     raw_started: bool,
+    /// An evaluation-trace level has run: no later level may pack, since the ring
+    /// relation phase only moves from quotient lift to reduced evaluation
+    /// (`ring_relation_mode.rs`).
+    packing_ended: bool,
 }
 
-type Frontier = HashMap<(bool, i64, i64, i64), State>;
+type Frontier = HashMap<(bool, bool, i64, i64, i64), State>;
 
 fn powers_of_two(range: std::ops::RangeInclusive<u32>) -> impl Iterator<Item = usize> {
     range.map(|log2| 1usize << log2)
@@ -137,7 +142,8 @@ impl Search<'_> {
             + self.objective.bytes_per_ms * level.verifier_ms
     }
 
-    fn geometries(&self, index: usize, source: &Witness) -> Vec<Geometry> {
+    fn geometries(&self, index: usize, state: &State) -> Vec<Geometry> {
+        let source = &state.witness;
         let extension = self.model.field.claim_ext_degree;
         let mut geometries = Vec::new();
         let frozen = self
@@ -154,7 +160,7 @@ impl Search<'_> {
                 .filter(|&&subring| d_a.is_multiple_of(extension * subring))
                 .map(|&subring| Some(subring))
                 .collect();
-            if !self.axes().packed_in_mode {
+            if !self.axes().packed_in_mode || state.packing_ended {
                 methods.clear();
             }
             if index >= PACKED_PREFIX_LEVELS {
@@ -219,7 +225,7 @@ impl Search<'_> {
         } else {
             &[true, false]
         };
-        for geometry in self.geometries(index, &state.witness) {
+        for geometry in self.geometries(index, state) {
             for response in self.model.response_options(&state.witness, &geometry) {
                 for &digit_bases in &bases {
                     for &compressed in payload_modes {
@@ -236,8 +242,10 @@ impl Search<'_> {
                         };
                         let cost = state.cost + self.level_cost(&level);
                         let raw_started = state.raw_started || !compressed;
+                        let packing_ended = state.packing_ended || geometry.subring.is_none();
                         let key = (
                             raw_started,
+                            packing_ended,
                             ((level.output.cells as f64).log2() * self.grid.cells_per_octave).ceil()
                                 as i64,
                             (level.output.energy.log2() * self.grid.energy_per_octave).ceil()
@@ -259,6 +267,7 @@ impl Search<'_> {
                                 cost,
                                 node: Some(nodes.len() - 1),
                                 raw_started,
+                                packing_ended,
                             },
                         );
                     }
@@ -301,6 +310,7 @@ impl Search<'_> {
                 cost: 0.0,
                 node: None,
                 raw_started: false,
+                packing_ended: false,
             })
             .collect();
         let mut best: Option<(f64, Option<usize>, Terminal)> = None;
@@ -370,6 +380,7 @@ fn undominated(mut states: Vec<State>, cost_slack: f64) -> Vec<State> {
                 && other.witness.energy <= state.witness.energy
                 && other.witness.cell_bound <= state.witness.cell_bound
                 && (!other.raw_started || state.raw_started)
+                && (!other.packing_ended || state.packing_ended)
         });
         if !dominated {
             kept.push(state);

@@ -9,9 +9,11 @@ use akita_sis_estimator::{estimate, CostValue, EstimateConfig};
 
 /// Scalar rank step of the threshold table. Every searched `rank * ring_dimension` is a
 /// multiple of it.
-pub(crate) const RANK_STEP: usize = 64;
+pub(crate) const RANK_STEP: usize = 32;
 /// Largest scalar rank the threshold table covers.
 const MAX_SCALAR_RANK: usize = 64 * 160;
+/// Largest scalar rank priced at ring dimension 32.
+const MAX_RING_32_SCALAR_RANK: usize = 1024;
 /// Scalar width at which the thresholds are computed. The estimator optimizes the attack
 /// sub-dimension, so a wider instance is never harder; every instance the search prices is
 /// narrower than this, which makes the table conservative. [`bits`] re-prices the reported
@@ -58,11 +60,18 @@ fn collision_sq(log2_collision_sq: f64) -> Option<u128> {
 }
 
 fn secure(profile: AkitaModulusProfileId, scalar_rank: usize, log2_collision_sq: f64) -> bool {
+    // Ring dimension 64 wherever it divides the rank, 32 (outer and opening matrices
+    // only) otherwise.
+    let ring_dimension = if scalar_rank.is_multiple_of(64) {
+        64
+    } else {
+        32
+    };
     bits(
         profile,
-        RANK_STEP,
-        scalar_rank / RANK_STEP,
-        TABLE_SCALAR_WIDTH / RANK_STEP as u64,
+        ring_dimension,
+        scalar_rank / ring_dimension,
+        TABLE_SCALAR_WIDTH / ring_dimension as u64,
         log2_collision_sq,
     )
     .is_some_and(|bits| bits >= DEFAULT_EUCLIDEAN_TARGET_BITS)
@@ -81,7 +90,10 @@ impl SisTable {
         let thresholds = (1..=MAX_SCALAR_RANK / RANK_STEP)
             .map(|multiple| {
                 let rank = multiple * RANK_STEP;
-                if !secure(profile, rank, 0.0) {
+                // Ring dimension 32 serves only the small outer and opening ranks.
+                if !rank.is_multiple_of(64) && rank > MAX_RING_32_SCALAR_RANK
+                    || !secure(profile, rank, 0.0)
+                {
                     return f64::NEG_INFINITY;
                 }
                 let (mut low, mut high) = (0.0f64, MAX_LOG2_COLLISION_SQ);

@@ -3,7 +3,7 @@
 use std::fmt::Write as _;
 
 use crate::baseline::Baseline;
-use crate::model::{Level, Model, ZRoute, OUTER_RING_DIMENSION};
+use crate::model::{Level, Model, ZRoute};
 use crate::proj::ProjectionLimit;
 use crate::search::Plan;
 use crate::sis;
@@ -78,21 +78,13 @@ fn binding(model: &Model, index: usize, level: &Level) -> String {
     let modulus_bits = f64::from(model.field.bits);
     let lift_room = modulus_bits - level.log2_lift - level.projection.log2_slack;
     notes.push(format!("lift room {lift_room:.1} bits"));
-    let outer =
-        |rank: usize, log2: f64| model.sis.threshold(rank * OUTER_RING_DIMENSION) >= log2.ceil();
-    let bucket_ok = model.sis.threshold(a_rank) >= level.log2_a_collision.ceil()
-        && (model.frozen_root.is_some() && index == 0 || outer(level.n_b, level.log2_b_collision))
-        && outer(level.n_d, level.log2_d_collision);
-    if !bucket_ok {
-        notes.push("a rank fails at the power-of-two bucket".to_string());
-    }
     notes.join("; ")
 }
 
 pub(crate) fn plan(baseline: &Baseline, model: &Model, plan: &Plan) -> String {
     let mut out = String::new();
     let field = &model.field;
-    let _ = writeln!(out, "lvl | method dA | blocks x positions | nA nB nD | response digits(t,e) payload | family k2^2 gamma | Z E T quotient compression = cells | rounds");
+    let _ = writeln!(out, "lvl | method dA | blocks x positions | nA nB@dB nD@dD | response digits(t,e) payload | family k2^2 gamma | Z E T quotient compression = cells | rounds");
     let first = plan.prefix.map_or(0, |prefix| prefix.levels);
     if let Some(prefix) = plan.prefix {
         let _ = writeln!(
@@ -106,14 +98,16 @@ pub(crate) fn plan(baseline: &Baseline, model: &Model, plan: &Plan) -> String {
     for (index, level) in (first..).zip(&plan.levels) {
         let _ = writeln!(
             out,
-            "L{index} | {} {} | {} x {} | {} {} {} | {} 2^{}x{},2^{}x{} {} | {} {:.1}{} | {} {} {} {} {} = {} | {}",
+            "L{index} | {} {} | {} x {} | {} {}@{} {}@{} | {} 2^{}x{},2^{}x{} {} | {} {:.1}{} | {} {} {} {} {} = {} | {}",
             method(level),
             level.geometry.d_a,
             level.blocks,
             level.geometry.positions,
             level.n_a,
             level.n_b,
+            level.d_b,
             level.n_d,
+            level.d_d,
             response(level),
             level.log_basis_t,
             level.digits_t,
@@ -223,7 +217,7 @@ pub(crate) fn plan(baseline: &Baseline, model: &Model, plan: &Plan) -> String {
             ),
             exact_bits(
                 model,
-                OUTER_RING_DIMENSION,
+                level.d_d,
                 level.n_d,
                 level.e_cells,
                 level.log2_d_collision
@@ -237,7 +231,7 @@ pub(crate) fn plan(baseline: &Baseline, model: &Model, plan: &Plan) -> String {
         model.sis.threshold(terminal.n_a * terminal.d_a) - terminal.log2_a_collision;
     let _ = writeln!(
         out,
-        "T  | {:.1} - - | {} - - | terminal A headroom {:.1} bits{}",
+        "T  | {:.1} - - | {} - - | terminal A headroom {:.1} bits; coefficient bound 2^{:.2}",
         terminal.log2_a_collision,
         exact_bits(
             model,
@@ -247,11 +241,7 @@ pub(crate) fn plan(baseline: &Baseline, model: &Model, plan: &Plan) -> String {
             terminal.log2_a_collision
         ),
         terminal_headroom,
-        if model.sis.threshold(terminal.n_a * terminal.d_a) < terminal.log2_a_collision.ceil() {
-            "; the rank fails at the power-of-two bucket"
-        } else {
-            ""
-        },
+        terminal.coefficient_bound.log2(),
     );
     let sumchecks: usize = plan
         .levels

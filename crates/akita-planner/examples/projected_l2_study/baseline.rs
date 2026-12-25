@@ -110,6 +110,7 @@ pub(crate) struct BaselineLevel {
     pub(crate) nonce_bytes: usize,
     pub(crate) stage1_nonce_bytes: usize,
     pub(crate) outer_slices: usize,
+    pub(crate) chunks: usize,
 }
 
 impl BaselineLevel {
@@ -381,6 +382,7 @@ fn describe_level(
         nonce_bytes,
         stage1_nonce_bytes,
         outer_slices: params.outer_slice_count().get(),
+        chunks: params.witness_chunk.num_chunks,
     })
 }
 
@@ -508,6 +510,11 @@ fn describe(
 }
 
 /// Load the shipped schedule of `case` and describe it with production code.
+/// Catalog artifact of a case, relative to the repository root.
+pub(crate) fn artifact(case: Case) -> String {
+    format!("artifacts/{SCHEDULE_ARTIFACT_SET}/{}.aks", case.family)
+}
+
 pub(crate) fn load(case: Case) -> Result<Baseline, StudyError> {
     let family = ALL_GENERATED_FAMILIES
         .iter()
@@ -515,9 +522,8 @@ pub(crate) fn load(case: Case) -> Result<Baseline, StudyError> {
         .ok_or_else(|| format!("unknown schedule family {}", case.family))?;
     let policy = (family.policy)();
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../artifacts")
-        .join(SCHEDULE_ARTIFACT_SET)
-        .join(format!("{}.aks", case.family));
+        .join("../..")
+        .join(artifact(case));
     let bytes = fs::read(&path).map_err(|error| format!("read {}: {error}", path.display()))?;
     let catalog = ValidatedScheduleCatalog::from_artifact_bytes(
         &bytes,
