@@ -26,3 +26,6 @@ it. Every load-bearing inequality uses integer or rational arithmetic.
 ```bash
 python3 -m unittest scripts.tests.test_projection_certificates
 ```
+
+The proofs that use these bounds are in
+[`specs/projected-l2-norm-check-proofs.md`](../../specs/projected-l2-norm-check-proofs.md).
