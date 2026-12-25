@@ -88,7 +88,8 @@ precommitted or setup-prefix group stay on the digit-range proof.
 ### Non-Goals
 
 - Masked (zero-knowledge) folds and four-square slack: they get their own spec.
-- The terminal level and its `i16` response wire.
+- Changes to the terminal fold other than its response encoding (Protocol:
+  terminal response encoding).
 - Small-modulus groups and integer quotient rows (O-16); levels that open a
   precommitted or setup-prefix group (O-17); operator-norm-filtered packing
   draws (O-18).
@@ -111,7 +112,7 @@ precommitted or setup-prefix group stay on the digit-range proof.
 - [ ] Each verifier check V1–V7 has a rejection test (Testing Strategy).
 - [ ] Prover weight tables equal the verifier evaluators at a random point
       (interval indicator, plane indicator, compression weight, `Πᵀλ`).
-- [ ] Each admissibility check D1–D22 (Architecture) rejects a crafted
+- [ ] Each admissibility check D1–D24 (Architecture) rejects a crafted
       schedule with a typed error.
 - [ ] A projected-L2 packed fold at fold 1 (one chunk) and a two-chunk packed
       fold prove and verify (E7); an L2 A route at a packing fold that is not
@@ -132,7 +133,7 @@ precommitted or setup-prefix group stay on the digit-range proof.
   Stage 2); wrong segment interval; route-(b) bound above `cap_Z2`; linear sum
   violating V4; shift above `T_max`; compression cell outside `{−1, 0}` (needs
   a compressed level, so after the first slice).
-- **Admissibility (E1, E4, E7):** one crafted schedule per check D1–D22.
+- **Admissibility (E1, E4, E7, E8):** one crafted schedule per check D1–D24.
 - **Algebraic properties:** prover tables against the verifier evaluators at a
   random point; image-only codec round trip; Lemma L's interval checks at their
   boundaries.
@@ -141,6 +142,10 @@ precommitted or setup-prefix group stay on the digit-range proof.
 - **Storage (E5):** a witness whose exact extrema exceed `i16` is stored as
   `I32`, folds with `i64` accumulators and gives the same proof bytes as the
   field path; a transferred `I16` or `I32` witness re-imports byte-identically.
+- **Terminal encoding (E8):** an `I32` terminal proves and verifies; decoding
+  rejects a value above `X_term`, a quotient above its bound and a payload
+  above `P(k*)`; `k*` equals a brute-force minimum of `P` over `k < 64`;
+  schedules without a projected-L2 level keep their terminal bytes.
 - **End to end (E4):** built from the structure of
   `crates/akita-pcs/tests/q128_offset275_e2e.rs` but over `fp128::Field`
   (`Prime128Offset275` cannot use the projection), with a planned schedule
@@ -355,6 +360,46 @@ of `z` (the A relation and the evaluation relation) take the public correction
 lifts or add a carry plane, and a root `t̂` shift would have to be part of the
 root commitment; neither is specified here (O-8).
 
+### Protocol: terminal response encoding
+
+The terminal fold keeps its protocol; only the encoding of its response `z`
+changes. On a schedule with a projected-L2 level, `TerminalResponseShape::derive`
+fixes two public constants and schedule validation recomputes both (D23, D24).
+No proof carries a width tag. Every other schedule keeps today's encoding
+(`i16`, `wire_rice_low_bits` and its budget); the new fields are appended to
+the stored form and omitted when absent, so existing bytes do not change.
+
+- **Coefficient width.** Let `X_term := min(⌊√cap_term⌋, β_∞)` be the proved
+  bound on a terminal coefficient, with `cap_term` the terminal's response cap
+  and `β_∞` the `fold_witness_beta_inf` bound of the terminal fold. The shape
+  stores `coeff_width = I16` when `X_term ≤ 2^15 − 1`, and otherwise `I32`
+  together with `X_term`, which must be at most `2^31 − 1`. The
+  Golomb–Rice codec is width-agnostic: the zigzag width and the largest
+  quotient follow from the coefficient bound (`2^15 − 1` or `X_term`), the
+  canonical rules (no trailing bits, bounded quotient, byte budget) are
+  unchanged, and every decoded value is checked against the bound. Only the
+  decoder's conversion (`i16::try_from`, or `i32`) and the verifier's terminal
+  mat-vec (`mat_vec_i16`, or an exact `i32` mat-vec) depend on the width. The
+  prover's terminal acceptance admits a response that fits the scheduled
+  width. The study's terminal bounds at the full stack are about 2^18.
+- **Rice width.** For `n` coefficients with `‖z‖² ≤ cap_term`, Cauchy–Schwarz
+  gives `Σ|z_i| ≤ ⌊√(n·cap_term)⌋`, so at Rice width `k` the payload is at most
+  `P(k) := ⌈(n·(k + 1) + ⌊2·⌊√(n·cap_term)⌋ / 2^k⌋) / 8⌉` bytes
+  (`golomb_rice_l2_planner_payload_bytes`). The shape stores
+  `z_rice_low_bits = k*`, the least `k < 64` minimizing `P(k)`, and
+  `z_payload_bytes = P(k*)`, in place of today's `k = ⌊log₂ cap⌋ − 2` with a
+  modelled budget.
+- **Cap.** `cap_term` is C2's `Z_acc` for the terminal fold, with `E_s` from
+  the last fold's enforced caps (C4).
+
+Soundness is unchanged: the terminal is priced at `cap_term`, both constants
+are public and fix one canonical encoding per schedule, and the verifier
+evaluates the same relation on the same integers. Completeness: every accepted
+response has `|z_i| ≤ X_term` and, for every `k`, a payload within `P(k)`, so
+neither the width nor the byte budget is an event of its own. The terminal's
+acceptance is the single event `‖z‖² ≤ cap_term`, whose per-attempt rate C2
+bounds as on a projected-L2 level.
+
 ### Security
 
 **Lemma L (integer lift; proved here from Whiteout Thm 2.10(1)).** Fix part
@@ -455,13 +500,15 @@ The congruences come from Stage 2 and, for `y_j`, from the `λ_j` term (error
   `n_L = 7` the other per-attempt events share `0.00311` by union bound; with
   `a_j = 40` and the certified `δ_pool` they use under `5·10^-10`. For
   comparison, Markov alone gives `(39/40)^4096 = 2^-149.6` per level. Nonces
-  cost no soundness bits. The per-attempt rate is proved only on projected-L2
-  levels. The other levels of a schedule contribute their existing modelled
-  rates: digit-range L∞ levels the Gaussian slab model, selective-L2 levels
-  Markov conditional on the 3% source envelope
-  (`specs/selective-l2-fold-security-sizing.md`), and the terminal, whose L∞
-  wire cap and L2 cap have no provable joint acceptance. The planner computes
-  the total from the schedule's constants and reports which terms are proved.
+  cost no soundness bits. The per-attempt rate is proved on projected-L2
+  levels and on the terminal of a schedule that has one (Protocol: terminal
+  response encoding). The other levels of a schedule contribute their
+  existing modelled rates: digit-range L∞ levels the Gaussian slab model,
+  selective-L2 levels Markov conditional on the 3% source envelope
+  (`specs/selective-l2-fold-security-sizing.md`); so does the terminal of a
+  schedule without a projected-L2 level, whose L∞ wire cap and L2 cap have no
+  provable joint acceptance. The planner computes the total from the
+  schedule's constants and reports which terms are proved.
 - **C4 Envelopes without a shift (proved):**
 
   | Segment | `cap` |
@@ -536,8 +583,8 @@ cap) fit `I16`; that is a cost term, never an admissibility check.
   checks (D6); `q ∈ {2^64 − 59, 2^128 − 0x6A23801F}` with a primary topology;
   collision norms inside the Euclidean table (ring dimensions 32–512,
   collision² up to 2^84, power-of-two buckets via
-  `ceil_supported_l2_collision_sq`). No storage width constrains a radix
-  (D-W).
+  `ceil_supported_l2_collision_sq`); a terminal bound `X_term ≤ 2^31 − 1`
+  (D23). No storage width constrains a radix (D-W).
 - **P2 Pricing.** `collision_bound(role, class bounds, family)` takes the
   bounds of every occurrence in the comparison class and returns
   `ScheduleSisBound::L2Squared` for A (S3) and B (S4), D: `4·cap_E`;
@@ -573,6 +620,7 @@ cap) fit `I16`; that is a cost term, never an admissibility check.
 | `CommittedGroupParams::witness_coeff_abs`, `validate_fold_response_capacity` | `akita-params` | the proved coefficient bound of a producer's witness (sizes the import check) and the static storage admission (D6); no storage-width decision (D-W) |
 | `SisKey::{Linf, LinfSmallModulus, L2(SisL2TableKey)}`, `CommitMatrix<R: MatrixRole>`, `collision_bound` | `akita-params` | one bound-to-price map over a comparison class, used by planner, estimator, audit and the SIS occurrence inventory (`schedule/sis_occurrences.rs`); replaces `LinfCommitMatrix<R>` |
 | `OperatorNormCertificate`, `collision_operator_bound` | `akita-challenges` | certificate table |
+| `TerminalResponseShape` (`coeff_width`, `X_term`, searched Rice width) | `akita-params` | terminal encoding constants; checks D23, D24 |
 | `RelationSumcheckTerms`, `NormCheckTerms::{RangeImage, ProjectedL2 { squares, projection }}`, `weights_at` | `akita-types` | closed term list; the verifier's evaluators |
 | plan, sampler, image codec, `eval_transpose_at_point`, `PreparedTranspose` | `akita-projection` | image acceptance and transpose |
 | `project_segments` | `akita-prover` backend | images and exact square sums of the prepared witness; defaults to a typed unsupported error |
@@ -621,6 +669,12 @@ choice only if every occurrence pair in it has an L2 route (S3); D22 no
 collision exceeds the table ceiling. They ship with the first projected-L2
 schedule (E4). The frozen-group checks in `GroupOpenPhaseParams::admit` stay
 unchanged, because D13 keeps those groups out of the mode.
+
+On a schedule with a projected-L2 level, `TerminalResponseShape::derive` and
+schedule validation reject a terminal unless D23 its `cap_term` is C2's
+`Z_acc` from the last fold's caps, `coeff_width` is `I16` exactly when
+`X_term ≤ 2^15 − 1`, and an `I32` shape carries `X_term ≤ 2^31 − 1`; and D24
+its `z_rice_low_bits` and `z_payload_bytes` are `k*` and `P(k*)`.
 
 Packing rule. Three checks keep coefficient packing on L∞ today:
 `validate_level_opening_execution` (`crates/akita-params/src/schedule.rs`,
@@ -687,6 +741,11 @@ and build time (+5%).
 - **A step interpreter or open term algebra.** Two modes do not justify it; a
   struct of shapes and a closed term list suffice.
 - **General radices.** Deferred until a planner run shows a saving.
+- **A per-proof terminal width tag.** Rejected: it makes the decoded type
+  data-dependent and adds a second canonical form, while the schedule already
+  knows the proved bound `X_term`.
+- **An `i16` terminal forced by the planner.** Rejected: it costs extra folds
+  or a wider terminal ring (study rows `+1` → `+2`: 3.0–5.0 kB).
 - **Proving that every cell and accumulator fits a storage width.** Rejected
   (D-W): storage is invisible to the verifier, and a proved fit at today's
   widths forces extra planes and folds (study rows A → `+1`: 5.6–7.6 kB).
@@ -705,9 +764,9 @@ and build time (+5%).
   targets are correct. #537 builds native CI for x86-64-v3; tracked in #538.
   64-bit projected-L2 tests do not run with AVX-512 code generation until the
   pin moves.
-- **Terminal response.** The verifier's terminal response is `i16`
-  (`TERMINAL_RESPONSE_WIRE_LINF_LIMIT`); the level feeding the terminal keeps
-  terminal-compatible magnitudes.
+- **Terminal response.** Terminal coefficients above `2^31 − 1` have no
+  encoding; D23 keeps `X_term` below it. Schedules without a projected-L2
+  level keep the `i16` wire (`TERMINAL_RESPONSE_WIRE_LINF_LIMIT`).
 - **Packing levels.** Packed folds price A with `Γ = κ₁` until filtered
   packing draws are certified (O-18). A multi-chunk fold's A collision grows
   with the chunk count `C`: up to a factor `C` in squared norm when the chunks
@@ -725,6 +784,8 @@ unpublished paper):
 - `book/src/how/security.md`: Euclidean pricing of A, B and D; the lift.
 - `book/src/how/proving/sumcheck-stages.md`, `book/src/how/verifying/stage2.md`:
   the term list and verifier checks.
+- `book/src/how/verifying/terminal.md`: the terminal width and searched Rice
+  width (after E8).
 - `book/src/foundations/gadget-decomposition.md`: per-segment radices; shift.
 - `book/src/usage/feature-flags.md`: `projected-l2`.
 - `docs/verifier-contract.md`: `akita-projection` in the verifier closure.
@@ -761,6 +822,7 @@ Extension pull requests, base `dev`, feature `projected-l2`:
 | E5 | Witness store `Packed`, `I16`, `I32` by exact extrema; `i64` fold path; `SuccessorEncoding::SignedI16`, `SignedI32`; D6's single-block bound widened to `i64` (D-W) | direct first bind against field folding at each width; transfer round trip; code-size numbers | S2, #551 |
 | E6 | Planner search: radices, route choice, splitting, L2 keys for B and D, certified filters at 256 and 512; new schedule artifacts (rule 6), outside `artifacts/schedules-dev/` (O-11) | artifact drift; audit | E4, E5, S6 |
 | E7 | Packing levels: `validate_level_opening_execution` and `GroupOpenPhaseParams::fold_challenge_family` accept an L2 A route on projected-L2 levels only; D19 and V6's multi-chunk check; packed folds in the planner | end-to-end at a packed fold 1 (one chunk) and a two-chunk packed fold; rejection of an L2 A route at a packing fold that is not projected-L2 | E4 |
+| E8 | Terminal encoding: `TerminalResponseShape` gains `coeff_width` and `X_term` (D23) and the searched Rice width (D24), appended and omitted when absent; width-generic decoder; exact `i32` terminal mat-vec; prover terminal acceptance at the scheduled width; the planner calls the shape's derivation (E6) | Terminal encoding tests; existing terminal bytes identical | E1 |
 
 **First slice (E1–E4).** Clear; `fp128::Field`; one recursive fold of an
 `fp128_dense` row at fold index 3 or 4 (ring dimension 64, one claim, one
