@@ -26,6 +26,10 @@ it is the live copy: agents still running write there, not here.
   Markov's 1/40. That leaves about 2^-8.3 per attempt for the coefficient-tail and projection-abort events.
   Since review round 1, the spec makes an image abort a per-attempt event, so the prover moves to the next nonce.
 - **Owner decision (seams):** seams stay on `dev`. No `main` PRs for now; #538 records this.
+- **Owner authorization (standing):** keep opening PRs, and squash-merge each one into `dev` once CI is green and the
+  latest independent review reports no blocker or major. Syncs from `main` still use a merge commit. #539 was merged
+  under this rule (`cb3c7787f`). For stacked PRs, after the base merges: merge `dev` into the stacked branch (no
+  force-push), keeping the branch's tree, then retarget the PR to `dev`.
 - Fable agents' handoff notes: scratchpad `handoff-agents/`.
 - Machine rules for every agent: scratchpad `agent-rules.md`. All cargo goes through
   `/home/user/targets/bin/acargo` (two light builds at once, heavy builds alone, private target dirs).
