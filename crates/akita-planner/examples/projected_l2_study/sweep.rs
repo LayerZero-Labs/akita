@@ -119,7 +119,7 @@ pub(crate) fn terminal_sweep(
         options.push(object(&[
             ("option", text(name)),
             ("limit_log2", limit_bits.to_string()),
-            ("width_tag", (limit_bits > 15).to_string()),
+            ("decode", text(if limit_bits > 15 { "i32" } else { "i16" })),
             (
                 "terminal",
                 terminal.map_or_else(|| "null".into(), |terminal| terminal_json(model, terminal)),
