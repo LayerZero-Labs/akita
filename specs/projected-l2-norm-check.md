@@ -324,8 +324,9 @@ bytes over the same domains).
   width): 160 under the primary topologies, `TOPOLOGY_3L_4X_43_43_40` from
   `ν = 14` and `TOPOLOGY_2L_4X_43_40` below, and 224–512 under a fallback.
   `select_for_modulus` certifies the primary for `ν` first and, over
-  `q = 2^64 − 59` only, then the fallbacks in their fixed order, and returns the
-  first that certifies.
+  `q = 2^64 − 59` only, then the fallbacks in their fixed order (4×(56,56,56)
+  only from `ν = 14`, `THREE_LAYER_MIN_NU_Z`), and returns the first that
+  certifies.
 - Square sets `Σ`: index sets whose exact squared norm is proved, each inside
   one part `j(σ)`, with caps `cap_σ`; chosen by the route (below) and refined
   into sub-intervals by the planner when it splits a segment across parts.
@@ -814,11 +815,11 @@ The congruences come from Stage 2 and, for `y_j`, from the `λ_j` term (error
   attempt's response, decomposition, fold proof of work and commitment, with
   probability `2^-a_j`. Prover determinism is kept: the nonce is the first one
   whose attempt passes all of the fold attempt's events. The lift slack
-  `Q_j/H_j` runs from just above `2^12.64` (tier 40) to `2^14.82` (tier 129)
-  for the three-layer topology and from `2^10.43` to `2^12.08` for the
-  two-layer one; at tier 40 the fallbacks have more than `2^3.59` (1×(512,512))
-  to `2^8.29` (4×(56,56,56)) (`specs/projected-l2-norm-check-proofs.md`,
-  §1.3).
+  `Q_j/H_j`, rounded down, is more than `2^12.64` at tier 40 and `2^14.81` at
+  tier 129 for the three-layer topology, and more than `2^10.43` and `2^12.08`
+  for the two-layer one; at tier 40 the fallbacks have more than `2^3.59`
+  (1×(512,512)) to `2^8.29` (4×(56,56,56))
+  (`specs/projected-l2-norm-check-proofs.md`, §1.3).
 
 Heuristic or modelled: the premise that a filtered family at 64 or 128 has a
 true `β` within the headroom the planner reports (Known Limitations); `δ_pool`
@@ -1552,7 +1553,8 @@ cases within ±2%.
 - **64-bit field.** The lift budget `H_j·slack < 2^64 − 59` bounds a part's
   `H_j`. From `ProjectionPlan::select_for_modulus` at honest tier 40, the
   primaries admit at most `2^51.35` (`ν ≥ 14`) or `2^53.57` (`ν ≤ 13`), and the
-  fallbacks about `2^55.71` to `2^60.40` (1×(512,512)); a fallback's image has
+  fallbacks about `2^55.71` (4×(56,56,56), `ν ≥ 14`) or `2^58.07` (4×(64,64),
+  `ν ≤ 13`) to `2^60.40` (1×(512,512)); a fallback's image has
   224–512 outputs instead of 160, so levels still trade parts, digits and image
   size. The fallbacks also lift the cell bound: `X_j = 2^31 − 1` is admitted at
   every `ν ≤ 26`, where the primaries alone stop at `X_j = 2^(52.15 − ν)` for
