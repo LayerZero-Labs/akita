@@ -15,6 +15,7 @@ use akita_types::binary::{
     audit_binary_root_direct_setup_row, binary_projection_values, binary_root_batch_challenges,
     binary_root_challenges, binary_root_direct_setup_value, binary_root_p64_batch_challenges,
     binary_root_statement, BinaryProjectionRows, BinaryRootPublic, BinaryTypedPrefix,
+    BINARY_ROOT_LOG_DIGIT_BOUND,
 };
 use akita_types::opening_claims::GroupClaimKind;
 use akita_types::{
@@ -295,8 +296,11 @@ where
     let span = tracing::info_span!("binary_root_stage1_stage2_replay").entered();
     let equality_point =
         DigitRangeEqualityPoint::from_column_then_ring_challenges(&tau0, num_vars, 0)?;
-    let stage1 = Stage1Verifier::new(equality_point, DigitRangePlan::new(8)?)
-        .verify::<F, _>(grinding, None, 0)?;
+    let stage1 = Stage1Verifier::new(
+        equality_point,
+        DigitRangePlan::new(1 << BINARY_ROOT_LOG_DIGIT_BOUND)?,
+    )
+    .verify::<F, _>(grinding, None, 0)?;
     let gamma = grinding.grinded_ext_challenge::<E>(GrindingSite::Stage2Batch { level: 0 })?;
     let mut channel = akita_types::GrindingSumcheckVerifier::<F, E, _>::new(
         grinding,

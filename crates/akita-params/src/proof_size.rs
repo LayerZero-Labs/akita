@@ -2,17 +2,27 @@
 //! level, shared by the prover, the verifier, the transcript grinding plan,
 //! the offline planner DP, the schedule selector, and profiling tooling.
 //!
-//! [`FoldProofShape::derive`] is the single source of truth for the per-level
-//! proof grammar: which messages a non-terminal level carries and the shape of
-//! its Stage 1 and Stage 2 sumchecks. [`FoldProofShape::encoded_len`] prices it.
+//! [`FoldProofShape::derive`] is the single derivation of the fixed-width
+//! proof grammar of an ordinary (non-binary) non-terminal fold level: its
+//! commitment payload lengths and the shape of its Stage 1 and Stage 2
+//! sumchecks. [`FoldProofShape::encoded_len`] prices it. Outside the shape:
+//!
+//! - a binary root's level 0, which builds its own Stage 1 (from
+//!   `BINARY_ROOT_LOG_DIGIT_BOUND` in `akita-types`) and Stage 2;
+//! - the Stage 3 setup-product sumcheck, priced by
+//!   [`stage3_setup_product_bytes`];
+//! - the extension-opening reduction;
+//! - nonce messages, priced by the canonical grinding plan.
+//!
 //! The compact-entry walker that sums a whole proof (`schedule_from_entry`)
 //! lives in `akita-planner`, next to the schedule-table representation it
-//! consumes. Nonce messages are priced independently by the canonical grinding
-//! plan and are not attributed to this fixed-width level shape.
+//! consumes.
 
 use crate::layout::digit_range::DigitRangeRouteShape;
 use crate::layout::field_bytes;
-use crate::{CommittedGroupParams, DigitRangePlan, RelationAddressGeometry};
+use crate::{
+    CommitmentPayloadGeometry, CommittedGroupParams, DigitRangePlan, RelationAddressGeometry,
+};
 use akita_error::AkitaError;
 use akita_sumcheck::SumcheckShape;
 
@@ -46,26 +56,29 @@ fn stage1_proof_bytes(shape: DigitRangeRouteShape, elem_bytes: usize) -> Result<
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct PayloadShape {
     field_bits: u32,
-    coeffs: usize,
+    geometry: CommitmentPayloadGeometry,
 }
 
-/// Public proof shape of one non-terminal fold level: the messages it carries
-/// and the shape of each Stage 1 and Stage 2 sumcheck.
+/// Public proof shape of one ordinary (non-binary) non-terminal fold level:
+/// the commitment payloads it carries and the shape of each Stage 1 and
+/// Stage 2 sumcheck.
 ///
-/// [`Self::derive`] is the only place that reads a level's parameters to learn
-/// this shape. The transcript grinding plan walks it, the prover and the
-/// verifier run Stage 1 from it, the verifier checks its payload lengths and
-/// Stage 2 against it, and [`Self::encoded_len`] prices it. The shape does not
-/// depend on the field: element widths enter only the byte count.
+/// [`Self::derive`] is the only place that reads such a level's parameters to
+/// learn this shape. The transcript grinding plan walks it, the prover runs
+/// Stage 1 from it, the verifier receives both payloads at the lengths it
+/// fixes and replays Stage 1 and Stage 2 from it, and [`Self::encoded_len`]
+/// prices it. A binary root's level 0, Stage 3 and the extension-opening
+/// reduction are outside it. The shape does not depend on the field: element
+/// widths enter only the byte count and [`Self::validate_base_field_bits`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FoldProofShape {
     opening_payload: PayloadShape,
     /// Extension seam: projected L2 norm check (#538). The norm check this
-    /// level runs in Stage 1, chosen only in [`Self::derive`]. Every level
-    /// runs the digit-range proof; on the selective-L2 route
+    /// level runs, chosen only in [`Self::derive`]. Every level runs the
+    /// Stage 1 digit-range proof; on the selective-L2 route
     /// ([`crate::InnerCommitSecurityRoute::L2`]) the exact response-norm
     /// sumcheck is fused into its leaf.
-    stage1: DigitRangeRouteShape,
+    norm_check: DigitRangeRouteShape,
     stage2_sumcheck: SumcheckShape,
     next_outer_payload: Option<PayloadShape>,
     next_witness_evaluations: usize,
@@ -81,6 +94,10 @@ impl FoldProofShape {
     /// terminal, which reuses the terminal proof's inner `t` state and sends no
     /// duplicate payload.
     ///
+    /// The shape is not checked against a field. Every run-time caller must
+    /// call [`Self::validate_base_field_bits`] with its base field width after
+    /// `derive`; [`Self::encoded_len`] calls it itself.
+    ///
     /// # Errors
     ///
     /// Returns an error when the opening digit basis has no digit-range
@@ -95,22 +112,22 @@ impl FoldProofShape {
         let basis = 1usize
             .checked_shl(lp.open().digits.log_basis)
             .ok_or_else(|| AkitaError::InvalidSetup("digit-range basis exceeds usize".into()))?;
-        let stage1 =
+        let norm_check =
             DigitRangePlan::new(basis)?.route_shape(rounds, lp.inner().matrix.security_route())?;
         let next_outer_payload = next_outer_payload
             .map(|next_lp| {
                 Ok::<_, AkitaError>(PayloadShape {
                     field_bits: next_lp.outer().matrix.sis_modulus_profile().field_bits(),
-                    coeffs: next_lp.outer_payload_geometry()?.transmitted_coefficients(),
+                    geometry: next_lp.outer_payload_geometry()?,
                 })
             })
             .transpose()?;
         Ok(Self {
             opening_payload: PayloadShape {
                 field_bits: lp.open().matrix.sis_modulus_profile().field_bits(),
-                coeffs: lp.opening_payload_geometry()?.transmitted_coefficients(),
+                geometry: lp.opening_payload_geometry()?,
             },
-            stage1,
+            norm_check,
             stage2_sumcheck: SumcheckShape::new(rounds, 3)?,
             next_outer_payload,
             next_witness_evaluations: 1,
@@ -141,20 +158,20 @@ impl FoldProofShape {
         Ok(())
     }
 
-    /// Fixed base-field atom count in the opening payload.
+    /// Wire geometry of the opening payload.
     #[must_use]
-    pub const fn opening_payload_coeffs(&self) -> usize {
-        self.opening_payload.coeffs
+    pub const fn opening_payload_geometry(&self) -> CommitmentPayloadGeometry {
+        self.opening_payload.geometry
     }
 
     /// Topology of the Stage 1 digit-range proof.
     #[must_use]
     pub const fn digit_range_plan(&self) -> DigitRangePlan {
-        self.stage1.plan()
+        self.norm_check.plan()
     }
 
-    pub(crate) const fn stage1(&self) -> DigitRangeRouteShape {
-        self.stage1
+    pub(crate) const fn norm_check(&self) -> DigitRangeRouteShape {
+        self.norm_check
     }
 
     /// Fixed Stage-2 sumcheck shape.
@@ -166,7 +183,8 @@ impl FoldProofShape {
     /// Fixed base-field atom count in an ordinary recursive successor payload.
     #[must_use]
     pub fn next_outer_payload_coeffs(&self) -> usize {
-        self.next_outer_payload.map_or(0, |payload| payload.coeffs)
+        self.next_outer_payload
+            .map_or(0, |payload| payload.geometry.transmitted_coefficients())
     }
 
     /// Maximum fixed-width bytes emitted by this level.
@@ -200,10 +218,12 @@ impl FoldProofShape {
         self.validate_base_field_bits(base_field_bits)?;
         let base_field_bytes = field_bytes(base_field_bits);
         let challenge_field_bytes = field_bytes(challenge_field_bits);
-        let opening_payload_bytes =
-            akita_error::checked::product([self.opening_payload.coeffs, base_field_bytes])
-                .ok_or_else(|| AkitaError::InvalidSetup("opening payload size overflow".into()))?;
-        let stage1_bytes = stage1_proof_bytes(self.stage1, challenge_field_bytes)?;
+        let opening_payload_bytes = akita_error::checked::product([
+            self.opening_payload.geometry.transmitted_coefficients(),
+            base_field_bytes,
+        ])
+        .ok_or_else(|| AkitaError::InvalidSetup("opening payload size overflow".into()))?;
+        let stage1_bytes = stage1_proof_bytes(self.norm_check, challenge_field_bytes)?;
         let stage2_bytes = sumcheck_bytes(
             self.stage2_sumcheck.num_rounds(),
             self.stage2_sumcheck.degree_bound(),

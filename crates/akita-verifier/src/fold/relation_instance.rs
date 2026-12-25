@@ -13,7 +13,7 @@ use akita_types::{
 };
 use jolt_field::{CanonicalEncoding, ExtField, Field, MulBaseUnreduced, Ring};
 
-/// Check the opening and commitment payload shapes against the level geometry.
+/// Check the commitment payload shapes against the level geometry.
 ///
 /// Runs before the fold response is read, so every rejection here precedes
 /// any fold transcript operation.
@@ -25,9 +25,6 @@ where
     E: FpExtEncoding<F> + ExtField<F> + Ring + AkitaSerialize + MulBaseUnreduced<F>,
 {
     let opening_shape = &prepared.opening_shape;
-    if prepared.opening_payload.coeff_len() != prepared.fold_shape.opening_payload_coeffs() {
-        return Err(AkitaError::InvalidProof);
-    }
     let num_groups = opening_shape.num_groups();
     let commitment_payloads = &prepared.commitment_payloads;
     let relation_geometry =
