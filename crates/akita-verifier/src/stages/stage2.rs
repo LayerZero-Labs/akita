@@ -8,7 +8,6 @@ use crate::fold::FoldSetup;
 use crate::relation::evaluation_trace::PreparedEvaluationTrace;
 use crate::relation::Stage2RelationWeights;
 use crate::stages::ring_switch::RingSwitchVerifyOutput;
-use crate::stages::stage1::Stage1Replay;
 use akita_error::AkitaError;
 use akita_serialization::AkitaSerialize;
 use akita_transcript::ChallengeCodec;
@@ -152,11 +151,11 @@ impl<E: Field, V> Stage2OpeningSemantics<'_, E, V> {
 /// [`Self::weights_at`] evaluates each term at the Stage 2 point `r`, and
 /// [`RelationSumcheckTermWeights::accumulate`] sums the terms.
 pub(crate) struct RelationSumcheckTerms<'a, F: Field, E: Field, V = E> {
-    norm_check: NormCheckTerms<'a, E, V>,
-    relation: RelationTerm<'a, F, E>,
-    opening: Stage2OpeningSemantics<'a, E, V>,
-    response_norm: Option<&'a ResponseNormTerm<E>>,
-    compression: Option<&'a CompressionTerms<'a, E>>,
+    pub(crate) norm_check: NormCheckTerms<'a, E, V>,
+    pub(crate) relation: RelationTerm<'a, F, E>,
+    pub(crate) opening: Stage2OpeningSemantics<'a, E, V>,
+    pub(crate) response_norm: Option<ResponseNormTerm<E>>,
+    pub(crate) compression: Option<CompressionTerms<'a, E>>,
 }
 
 /// The ring relation's Stage 2 term, compressed RHS included: its claim and
@@ -279,34 +278,11 @@ impl<E: Field> RelationSumcheckTermWeights<E> {
     }
 }
 
-impl<'a, F, E, V> RelationSumcheckTerms<'a, F, E, V>
+impl<F, E, V> RelationSumcheckTerms<'_, F, E, V>
 where
     F: Field + CanonicalEncoding,
     E: ExtField<F> + FpExtEncoding<F> + Ring + MulBaseUnreduced<F>,
 {
-    /// Collect the fold's terms: the norm check, response norm and
-    /// compression terms Stage 1 drew, the ring relation, and the opening.
-    pub(crate) fn new(
-        stage1: &'a Stage1Replay<'a, E, V>,
-        relation: RelationTerm<'a, F, E>,
-        opening: Stage2OpeningSemantics<'a, E, V>,
-    ) -> Self
-    where
-        V: Clone,
-    {
-        Self {
-            norm_check: NormCheckTerms::RangeImage {
-                point: &stage1.point,
-                range_image_evaluation: stage1.range_image_evaluation.clone(),
-                batching: stage1.batching_coeff,
-            },
-            relation,
-            opening,
-            response_norm: stage1.response_norm.as_ref(),
-            compression: stage1.compression.as_ref(),
-        }
-    }
-
     /// The Stage 2 input claim in the claim algebra of `G`. The compression
     /// binary check claims zero.
     pub(crate) fn input_claim<G>(&self) -> V
@@ -326,7 +302,7 @@ where
             ),
             self.opening.opening_claim(),
         );
-        match self.response_norm {
+        match &self.response_norm {
             Some(term) => G::add(&claim, &G::constant(term.claim())),
             None => claim,
         }
@@ -380,6 +356,7 @@ where
         };
         let compression = self
             .compression
+            .as_ref()
             .map(|compression| {
                 let _span = tracing::info_span!(
                     "stage2_compression_oracle",
@@ -394,6 +371,7 @@ where
             .transpose()?;
         let response_norm = self
             .response_norm
+            .as_ref()
             .map(|response_norm| response_norm.weights_at(point))
             .transpose()?;
         let norm_check = {
