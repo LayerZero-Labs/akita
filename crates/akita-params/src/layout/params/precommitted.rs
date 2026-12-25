@@ -6,10 +6,10 @@ use akita_error::AkitaError;
 use crate::descriptor_bytes::push_usize;
 use crate::schedule::GroupCommitPhaseParams;
 use crate::sis::{
-    num_digits_open, rounded_up_collision_bound, rounded_up_role_a_inf_norm,
-    small_modulus_outer_depth, InnerCommitMatrixParams, InnerCommitModulus,
-    InnerCommitSecurityRoute, SisMatrixRole, SisModulusProfileId, SisSecurityPolicyId,
-    SisTableDigest,
+    balanced_digit_representable_bounds, num_digits_open, rounded_up_collision_bound,
+    rounded_up_role_a_inf_norm, small_modulus_outer_depth, InnerCommitMatrixParams,
+    InnerCommitModulus, InnerCommitSecurityRoute, SisMatrixRole, SisModulusProfileId,
+    SisSecurityPolicyId, SisTableDigest,
 };
 use crate::{CommitmentRingDims, DecompositionParams, SegmentBound};
 
@@ -706,5 +706,14 @@ impl GroupOpenPhaseParams {
     #[must_use]
     pub fn log_basis_open(&self) -> u32 {
         self.opening.log_basis_open
+    }
+
+    /// Largest negative magnitude and largest positive value of a fold
+    /// response coefficient that the fold acceptance check admits: the
+    /// balanced range of [`Self::num_digits_fold`] digits of the opening
+    /// basis.
+    #[must_use]
+    pub fn fold_acceptance_digit_bounds(&self) -> (u128, u128) {
+        balanced_digit_representable_bounds(self.log_basis_open(), self.num_digits_fold())
     }
 }

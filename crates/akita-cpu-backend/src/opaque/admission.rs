@@ -275,7 +275,9 @@ mod tests {
     };
     use akita_config::{CommitmentConfig, RecursiveCommitmentConfig};
     use akita_error::AkitaError;
-    use akita_params::{ChunkedWitnessCfg, MultiChunkProfileId};
+    use akita_params::{
+        ChunkedWitnessCfg, FoldSchedule, MultiChunkProfileId, PolynomialGroupLayout,
+    };
 
     use super::FOLD_RESPONSE_ABS_CAPACITY;
 
@@ -285,7 +287,7 @@ mod tests {
         for row in catalog.catalog().rows() {
             row.schedule()
                 .validate_fold_response_capacity(Cfg::EXT_DEGREE, FOLD_RESPONSE_ABS_CAPACITY)
-                .expect("shipped schedule fits the fold accumulator");
+                .expect("shipped schedule fits the fold response capacity");
         }
         Cfg::schedule_family_name().to_owned()
     }
@@ -342,7 +344,7 @@ mod tests {
     }
 
     #[test]
-    fn schedule_above_the_fold_response_capacity_is_rejected() {
+    fn only_an_accepted_response_or_one_block_above_the_capacity_is_rejected() {
         let catalog =
             workspace_schedule_catalog::<fp128::Dense>(ChunkedWitnessCfg::default_non_chunked())
                 .expect("shipped catalog");
@@ -353,20 +355,35 @@ mod tests {
             .expect("shipped row")
             .schedule()
             .clone();
-        // Every other factor of the bound is at least one.
-        schedule
-            .root
-            .params
-            .own_group_mut()
-            .profile
-            .blocks
-            .live_blocks = 1 << 31;
-
-        assert!(matches!(
+        let validate = |schedule: &FoldSchedule| {
             schedule.validate_fold_response_capacity(
                 fp128::Dense::EXT_DEGREE,
-                FOLD_RESPONSE_ABS_CAPACITY
-            ),
+                FOLD_RESPONSE_ABS_CAPACITY,
+            )
+        };
+        // Every other factor of the worst case is at least one, and one
+        // balanced digit of an i8 opening basis is at most 128.
+        let own = schedule.root.params.own_group_mut();
+        own.profile.blocks.live_blocks = 1 << 31;
+        own.opening.num_digits_fold = 1;
+        validate(&schedule).expect("the acceptance range fits");
+
+        // Five balanced digits of any basis of at least 2^7 reach past i32.
+        let opening = &mut schedule.root.params.own_group_mut().opening;
+        opening.log_basis_open = opening.log_basis_open.max(7);
+        opening.num_digits_fold = 5;
+        assert!(matches!(
+            validate(&schedule),
+            Err(AkitaError::UnsupportedSchedule(_))
+        ));
+
+        // One block of 2^31 polynomials reaches past i32 while the
+        // acceptance range fits.
+        let own = schedule.root.params.own_group_mut();
+        own.opening.num_digits_fold = 1;
+        own.profile.group = PolynomialGroupLayout::new(own.profile.group.num_vars(), 1 << 31);
+        assert!(matches!(
+            validate(&schedule),
             Err(AkitaError::UnsupportedSchedule(_))
         ));
     }

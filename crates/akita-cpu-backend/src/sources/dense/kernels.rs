@@ -6,12 +6,12 @@ use crate::arithmetic::coefficient_packing::{
     coefficient_packing_partials_from_position_source, FusedPackingWeights,
 };
 use crate::opaque::DecomposeFoldWitness;
-use crate::opaque::{aggregate_decompose_fold_witnesses, CpuFoldResponses};
 use crate::opaque::{
     CpuBackend, DecomposeFoldBatchPlan, DecomposeFoldPlan, OpeningFoldPlan, RootOpeningSource,
     RootPolyMeta, RootPolyShape, SubringCoefficientPackingBatchKernel,
     SubringCoefficientPackingPartials, SubringCoefficientPackingPlan,
 };
+use crate::opaque::{CpuFoldResponses, FoldResponse};
 use crate::opaque::{OpeningBatchKernel, OpeningFoldKernel, OpeningFoldOutput};
 use crate::sources::block_digits::{RingValueSource, RingValues};
 use akita_error::{checked, AkitaError};
@@ -79,12 +79,15 @@ where
                 actual: plan.challenges.len(),
             });
         }
-        source.poly.decompose_fold::<D>(
-            plan.challenges,
-            plan.num_positions_per_block,
-            plan.num_digits,
-            plan.log_basis,
-        )
+        source
+            .poly
+            .decompose_fold::<D>(
+                plan.challenges,
+                plan.num_positions_per_block,
+                plan.num_digits,
+                plan.log_basis,
+            )?
+            .into_narrow()
     }
 }
 
@@ -122,8 +125,8 @@ where
             RootPolyShape::<F, D>::num_live_ring_elems(*poly).div_ceil(num_positions_per_block)
         }))?;
         match plan {
-            DecomposeFoldBatchPlan::Sparse { challenges, .. } => Ok(CpuFoldResponses::sparse(
-                aggregate_decompose_fold_witnesses::<D>(
+            DecomposeFoldBatchPlan::Sparse { challenges, .. } => {
+                Ok(CpuFoldResponses::from_global(FoldResponse::sum::<D>(
                     source
                         .polys
                         .iter()
@@ -136,8 +139,8 @@ where
                                 log_basis,
                             )
                         }),
-                )?,
-            )),
+                )?))
+            }
             DecomposeFoldBatchPlan::SparseChunked {
                 challenges,
                 chunk_ranges,
@@ -163,10 +166,10 @@ where
                         chunk.push(Ok(witness));
                     }
                 }
-                CpuFoldResponses::chunked::<D>(
+                CpuFoldResponses::from_chunks::<D>(
                     by_chunk
                         .into_iter()
-                        .map(aggregate_decompose_fold_witnesses::<D>)
+                        .map(FoldResponse::sum::<D>)
                         .collect::<Result<Vec<_>, _>>()?,
                 )
             }

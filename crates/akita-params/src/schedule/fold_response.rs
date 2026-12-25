@@ -1,12 +1,11 @@
-//! Worst-case honest fold responses of a schedule, checked against the
-//! integer range a prover backend accumulates them in.
+//! Honest fold responses of a schedule, checked against the integer range a
+//! prover backend accumulates and carries them in.
 
 use akita_challenges::FoldChallengeDistribution;
 use akita_error::AkitaError;
 
 use super::{CommittedSourceEncoding, FoldSchedule};
-use crate::sis::norm_bound::fold_witness_beta_inf;
-use crate::sis::{FoldChallengeNorms, FoldWitnessNorms};
+use crate::sis::{fold_witness_beta_inf, FoldChallengeNorms, FoldWitnessNorms};
 use crate::{
     balanced_signed_digit_abs_bound, CommittedGroupParams, GroupOpenPhaseParams, OpeningMethod,
 };
@@ -40,10 +39,11 @@ fn response_abs(
 
 fn group_response_abs(
     group: &GroupOpenPhaseParams,
+    live_blocks: usize,
     source_coeff_abs: u64,
 ) -> Result<u128, AkitaError> {
     response_abs(
-        group.profile.blocks.live_blocks,
+        live_blocks,
         group.profile.group.num_polynomials(),
         &group.opening.fold_challenge_config,
         group.profile.inner.matrix.ring_dimension(),
@@ -77,53 +77,100 @@ fn committed_source_abs(
 }
 
 impl CommittedGroupParams {
-    /// Worst-case absolute coefficient of an honest fold response of this
-    /// fold, over its groups.
+    /// Coefficient bound of the source this fold's own group commits.
     ///
     /// `predecessor_coeff_abs` is the [`Self::witness_coeff_abs`] of the fold
-    /// whose witness this fold's own group commits, and `None` at the root,
-    /// whose own group commits balanced digits of its inner basis. Every
-    /// other group, a root precommitment or a setup prefix, commits such
-    /// digits too.
-    fn fold_response_abs(&self, predecessor_coeff_abs: Option<u64>) -> Result<u128, AkitaError> {
-        let own = self.own_group();
-        let own_source_abs = match predecessor_coeff_abs {
+    /// whose witness the own group commits, and `None` at the root, whose own
+    /// group commits balanced digits of its inner basis.
+    fn own_source_abs(&self, predecessor_coeff_abs: Option<u64>) -> Result<u64, AkitaError> {
+        match predecessor_coeff_abs {
             Some(witness_coeff_abs) => {
-                committed_source_abs(self.source_encoding, witness_coeff_abs)?
+                committed_source_abs(self.source_encoding, witness_coeff_abs)
             }
-            None => inner_digit_abs(own)?,
-        };
-        let mut fold_response_abs = group_response_abs(own, own_source_abs)?;
-        for group in self.preceding_group_iter() {
-            fold_response_abs =
-                fold_response_abs.max(group_response_abs(group, inner_digit_abs(group)?)?);
+            None => inner_digit_abs(self.own_group()),
         }
-        Ok(fold_response_abs)
+    }
+
+    /// Largest `group_bound(group, source_coeff_abs)` over the groups of this
+    /// fold, given the coefficient bound of the source each commits. Every
+    /// group other than the own group, a root precommitment or a setup
+    /// prefix, commits balanced digits of its inner basis.
+    fn max_over_groups(
+        &self,
+        predecessor_coeff_abs: Option<u64>,
+        group_bound: impl Fn(&GroupOpenPhaseParams, u64) -> Result<u128, AkitaError>,
+    ) -> Result<u128, AkitaError> {
+        let mut max = group_bound(
+            self.own_group(),
+            self.own_source_abs(predecessor_coeff_abs)?,
+        )?;
+        for group in self.preceding_group_iter() {
+            max = max.max(group_bound(group, inner_digit_abs(group)?)?);
+        }
+        Ok(max)
+    }
+
+    /// Largest absolute coefficient of a response of this fold that its
+    /// honest prover can have accepted, over its groups.
+    ///
+    /// A group's accepted response is within both its worst case and the
+    /// range the fold acceptance check enforces on each chunk response. A
+    /// chunked fold also carries the sum of its chunk responses.
+    fn accepted_fold_response_abs(
+        &self,
+        predecessor_coeff_abs: Option<u64>,
+    ) -> Result<u128, AkitaError> {
+        let num_chunks = self.witness_chunk.num_chunks.max(1) as u128;
+        self.max_over_groups(predecessor_coeff_abs, |group, source_coeff_abs| {
+            let (negative, positive) = group.fold_acceptance_digit_bounds();
+            Ok(
+                group_response_abs(group, group.num_live_blocks(), source_coeff_abs)?
+                    .min(negative.max(positive).saturating_mul(num_chunks)),
+            )
+        })
+    }
+
+    /// Largest worst-case contribution of one block to a response of this
+    /// fold, over its groups.
+    fn block_contribution_abs(
+        &self,
+        predecessor_coeff_abs: Option<u64>,
+    ) -> Result<u128, AkitaError> {
+        self.max_over_groups(predecessor_coeff_abs, |group, source_coeff_abs| {
+            group_response_abs(group, 1, source_coeff_abs)
+        })
     }
 }
 
 impl FoldSchedule {
-    /// Reject a schedule in which an honest fold response can exceed
-    /// `capacity` in absolute value.
+    /// Reject a schedule in which an honest fold can exceed `capacity` in
+    /// absolute value, in a response its prover accepted or in one block's
+    /// contribution to a response.
     ///
-    /// Completeness only: the bound constrains the honest prover, not a
-    /// dishonest one. Each group's response is bounded by the worst-case
+    /// Completeness only: the bounds constrain the honest prover, not a
+    /// dishonest one. A group's response is bounded by the worst-case
     /// ring-product envelope `sis::fold_witness_beta_inf`, the one the
-    /// planner sizes responses with. Its source bound is the balanced digit
-    /// bound of the inner basis for the root's groups and for a setup prefix,
-    /// and the predecessor's [`CommittedGroupParams::witness_coeff_abs`] for a
-    /// recursive fold's own group, doubled under the tensor subfield
-    /// projection. The terminal fold follows the same rule.
+    /// planner sizes responses with, and by the range the fold acceptance
+    /// check admits; one block's contribution is bounded by the same envelope
+    /// at one block. The envelope's source bound is the balanced digit bound
+    /// of the inner basis for the root's groups and for a setup prefix, and
+    /// the predecessor's [`CommittedGroupParams::witness_coeff_abs`] for a
+    /// recursive fold's own group and for the terminal fold, doubled under
+    /// the tensor subfield projection. A terminal response is accepted only
+    /// within `i16`, so the terminal fold is checked for one block only.
     ///
     /// A native root does not run the root fold checked here, and its first
     /// successor reads the native root's digits; `audit_native_root` keeps
     /// those within the root's witness bound, so the check stays
     /// conservative.
     ///
-    /// A prover backend calls this with the largest magnitude its fold
-    /// accumulators hold. This is not part of [`Self::validate_structure`]:
-    /// the verifier carries no such integer, so one backend's capacity must
-    /// not decide which schedules verify.
+    /// A prover backend calls this with the largest magnitude it accumulates
+    /// a fold in and carries an accepted response in. The worst case over
+    /// every block is no limit: the CPU backend accumulates in narrow cells
+    /// only over block ranges, at least one block long, that the same
+    /// envelope certifies, and sums the ranges exactly. This is not part of
+    /// [`Self::validate_structure`]: the verifier carries no such integer, so
+    /// one backend's capacity must not decide which schedules verify.
     ///
     /// `extension_degree` selects the source encoding of the terminal fold,
     /// which the schedule does not store.
@@ -138,24 +185,34 @@ impl FoldSchedule {
         extension_degree: usize,
         capacity: u128,
     ) -> Result<(), AkitaError> {
-        let over_capacity = |fold: &str, fold_response_abs: u128| {
+        const ACCEPTED: &str = "an honest accepted fold response";
+        const BLOCK: &str = "one block's worst-case fold contribution";
+        let over_capacity = |fold: &str, bound: &str, abs: u128| {
             AkitaError::UnsupportedSchedule(format!(
-                "{fold}: an honest fold response can reach {fold_response_abs} in absolute \
-                 value, above the prover backend's capacity {capacity}"
+                "{fold}: {bound} can reach {abs} in absolute value, above the prover \
+                 backend's capacity {capacity}"
             ))
         };
+        let check =
+            |fold: &str, params: &CommittedGroupParams, predecessor_coeff_abs: Option<u64>| {
+                let accepted = params.accepted_fold_response_abs(predecessor_coeff_abs)?;
+                if accepted > capacity {
+                    return Err(over_capacity(fold, ACCEPTED, accepted));
+                }
+                let block = params.block_contribution_abs(predecessor_coeff_abs)?;
+                if block > capacity {
+                    return Err(over_capacity(fold, BLOCK, block));
+                }
+                Ok(())
+            };
         let mut producer = &self.root.params;
-        let root = producer.fold_response_abs(None)?;
-        if root > capacity {
-            return Err(over_capacity("root fold", root));
-        }
+        check("root fold", producer, None)?;
         for (index, fold) in self.recursive_folds.iter().enumerate() {
-            let recursive = fold
-                .params
-                .fold_response_abs(Some(producer.witness_coeff_abs()?))?;
-            if recursive > capacity {
-                return Err(over_capacity(&format!("recursive fold {index}"), recursive));
-            }
+            check(
+                &format!("recursive fold {index}"),
+                &fold.params,
+                Some(producer.witness_coeff_abs()?),
+            )?;
             producer = &fold.params;
         }
         let terminal_source_abs = committed_source_abs(
@@ -169,14 +226,14 @@ impl FoldSchedule {
             producer.witness_coeff_abs()?,
         )?;
         let terminal = response_abs(
-            self.terminal.blocks.live_blocks,
+            1,
             1,
             &self.terminal.fold_challenge_config,
             self.terminal.d_a(),
             terminal_source_abs,
         )?;
         if terminal > capacity {
-            return Err(over_capacity("terminal fold", terminal));
+            return Err(over_capacity("terminal fold", BLOCK, terminal));
         }
         Ok(())
     }
@@ -190,6 +247,8 @@ mod tests {
     use crate::test_fixtures::sample_level_params;
     use crate::PolynomialGroupLayout;
 
+    const I32_CAPACITY: u128 = i32::MAX as u128;
+
     /// The widest shipped root: 16-bit inner digits, 2048 live blocks, one
     /// polynomial, challenge L1 norm 31.
     fn widest_shipped_root() -> CommittedGroupParams {
@@ -202,28 +261,54 @@ mod tests {
         params
     }
 
+    fn own_worst_response(params: &CommittedGroupParams, predecessor: Option<u64>) -> u128 {
+        let own = params.own_group();
+        let source_abs = params.own_source_abs(predecessor).unwrap();
+        group_response_abs(own, own.num_live_blocks(), source_abs).unwrap()
+    }
+
     #[test]
     fn root_response_is_digit_bound_times_blocks_polynomials_and_challenge_l1() {
         let mut params = widest_shipped_root();
-        assert_eq!(params.fold_response_abs(None).unwrap(), 32_768 * 2048 * 31);
+        assert_eq!(own_worst_response(&params, None), 32_768 * 2048 * 31);
 
         params.own_group_mut().profile.group = PolynomialGroupLayout::new(20, 3);
-        assert_eq!(
-            params.fold_response_abs(None).unwrap(),
-            32_768 * 2048 * 31 * 3
-        );
+        assert_eq!(own_worst_response(&params, None), 32_768 * 2048 * 31 * 3);
     }
 
     #[test]
     fn recursive_response_reads_the_predecessor_witness_bound() {
         let mut params = widest_shipped_root();
-        assert_eq!(params.fold_response_abs(Some(32)).unwrap(), 32 * 2048 * 31);
+        assert_eq!(own_worst_response(&params, Some(32)), 32 * 2048 * 31);
         params.source_encoding = CommittedSourceEncoding::TensorSubfieldProjection {
             extension_degree: 2,
         };
+        assert_eq!(own_worst_response(&params, Some(32)), 2 * 32 * 2048 * 31);
+    }
+
+    #[test]
+    fn accepted_response_is_capped_by_the_acceptance_range() {
+        let mut params = widest_shipped_root();
+        params.own_group_mut().profile.group = PolynomialGroupLayout::new(20, 3);
+        assert!(own_worst_response(&params, None) > I32_CAPACITY);
+
+        // Three balanced base-2^8 digits reach at most 128 * (1 + 2^8 + 2^16).
+        let opening = &mut params.own_group_mut().opening;
+        opening.log_basis_open = 8;
+        opening.num_digits_fold = 3;
+        let accepted = params.accepted_fold_response_abs(None).unwrap();
+        assert_eq!(accepted, 128 * (1 + 256 + 65_536));
+
+        params.witness_chunk.num_chunks = 8;
         assert_eq!(
-            params.fold_response_abs(Some(32)).unwrap(),
-            2 * 32 * 2048 * 31
+            params.accepted_fold_response_abs(None).unwrap(),
+            8 * accepted
+        );
+
+        params.own_group_mut().opening.num_digits_fold = 5;
+        assert_eq!(
+            params.accepted_fold_response_abs(None).unwrap(),
+            own_worst_response(&params, None)
         );
     }
 }

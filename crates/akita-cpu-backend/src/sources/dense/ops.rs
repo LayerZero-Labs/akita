@@ -4,7 +4,7 @@
 //! a method const generic and views the flat coefficients at kernel entry.
 
 use super::poly::DensePoly;
-use crate::opaque::DecomposeFoldWitness;
+use crate::opaque::FoldResponse;
 use crate::sources::block_digits::{CachedDigits, DigitShape, LiveRings};
 use crate::sources::poly_helpers::{element_partitioned_decompose_fold, SignedDigitBasis};
 use akita_algebra::ring::cyclotomic::BalancedDecomposePow2Params;
@@ -38,22 +38,21 @@ where
         num_positions_per_block: usize,
         num_digits: usize,
         log_basis: u32,
-    ) -> Result<Vec<DecomposeFoldWitness>, AkitaError> {
+    ) -> Result<Vec<FoldResponse>, AkitaError> {
         validate_digit_shape(num_digits, log_basis)?;
         let coeffs = self.nonzero_ring_coeffs::<D>()?;
         let shape = DigitShape {
             num_digits,
             log_basis,
         };
-        let rows = if let Some((planes, basis)) = self.digit_planes_for::<D>(num_digits, log_basis)
-        {
+        if let Some((planes, basis)) = self.digit_planes_for::<D>(num_digits, log_basis) {
             element_partitioned_decompose_fold::<_, D>(
                 &CachedDigits::new(planes, num_digits, basis)?,
                 challenges,
                 chunk_ranges,
                 num_positions_per_block,
                 shape,
-            )?
+            )
         } else {
             let params = BalancedDecomposePow2Params::new(num_digits, log_basis);
             element_partitioned_decompose_fold::<_, D>(
@@ -66,12 +65,8 @@ where
                 chunk_ranges,
                 num_positions_per_block,
                 shape,
-            )?
-        };
-        Ok(rows
-            .into_iter()
-            .map(DecomposeFoldWitness::from_centered_rows)
-            .collect())
+            )
+        }
     }
 
     pub(crate) fn fold_blocks<const D: usize>(
@@ -152,7 +147,7 @@ where
         num_positions_per_block: usize,
         num_digits: usize,
         log_basis: u32,
-    ) -> Result<DecomposeFoldWitness, AkitaError> {
+    ) -> Result<FoldResponse, AkitaError> {
         self.decompose_fold_chunked::<D>(
             challenges,
             std::slice::from_ref(&(0..challenges.len())),

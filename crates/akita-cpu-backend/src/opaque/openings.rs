@@ -172,10 +172,7 @@ where
         self.validate_binding(&binding)?;
         binding.scope_lease().validate_context(context)?;
         let (parameters, chunks) = self.admitted_group(&binding)?;
-        let (negative, positive) = akita_params::sis::balanced_digit_representable_bounds(
-            parameters.log_basis_open(),
-            parameters.num_digits_fold(),
-        );
+        let (negative, positive) = parameters.fold_acceptance_digit_bounds();
         let l2 = match parameters.inner_commit_matrix_params().security_route() {
             InnerCommitSecurityRoute::Linf(_)
             | InnerCommitSecurityRoute::LinfSmallModulus { .. } => None,
