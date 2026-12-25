@@ -1280,10 +1280,10 @@ schedule validation reject a terminal unless:
   `I32` cells need the `projected-l2` feature, an L2 route with no
   `z_linf_cap`, and `2^15 − 1 < x_term ≤ min(⌊√cap_term⌋, 2^31 − 2^15 − 1)`,
   so an `I32` width is never wider than the coefficient bound the L2 cap
-  implies. The decoder still refuses any coefficient above `x_term`, and an
-  honest response within the cap has none once the audit fixes
-  `x_term = X_term` (Coefficient width); equality with the policy's width,
-  which reads the fold before the terminal, stays with the audit;
+  implies. The decoder still refuses any coefficient above `x_term`; the
+  audit, which reads the fold before the terminal, requires `x_term = X_term`,
+  the policy's width, so an honest response within the cap has none
+  (Coefficient width);
 - **Terminal Rice width:** its `z_rice_low_bits` and `z_payload_bytes` are `k*`
   and `P(k*)`; `audit_terminal` compares them with the encoding
   `l2_route_rice_encoding` fixes;
