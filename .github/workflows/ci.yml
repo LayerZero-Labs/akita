@@ -436,6 +436,21 @@ jobs:
       - name: Check opt-in challenge targets
         run: cargo clippy -p akita-challenges --all-targets --no-default-features --features binary,${{ matrix.backend }} -- -D warnings
 
+  test-projected-l2:
+    name: Projected L2 norm check
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1
+        with:
+          cache-save-if: ${{ github.ref == 'refs/heads/main' }}
+          components: clippy
+      - name: Test the opt-in projected L2 norm check
+        run: cargo test -p akita-challenges -p akita-params --lib --features akita-params/projected-l2
+      - name: Check opt-in projected L2 targets
+        run: cargo clippy -p akita-challenges -p akita-params --all-targets --features akita-params/projected-l2 -- -D warnings
+
   script-tests:
     name: Script tests
     runs-on: ubuntu-latest
@@ -478,6 +493,7 @@ jobs:
       - test-proof-stream-roundtrips
       - test-binary-setup
       - test-binary-challenges
+      - test-projected-l2
       - script-tests
       - typos
     runs-on: ubuntu-latest
