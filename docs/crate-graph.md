@@ -16,6 +16,7 @@ orchestration lives in `akita-pcs`.
 | `akita-error` | Shared protocol error and reusable checked integer formulas |
 | `jolt-field` (external) | Shared field traits, prime and extension fields, packed and unreduced kernels, parallel helpers |
 | `akita-serialization` | Serialization, validation, compression traits |
+| `akita-projection` | Validates projection plans and reproduces blocks of public coefficients from a seed |
 | `akita-algebra` | Modules, NTTs, cyclotomic rings, polynomials |
 | `akita-transcript` | Fiat-Shamir transcript and descriptor preamble |
 | `akita-challenges` | Ordinary and binary challenge sampling with exact family counts |
@@ -46,6 +47,7 @@ graph TD
   Error["akita-error"]
   Ser["akita-serialization"]
   Field["jolt-field (external)"]
+  Projection["akita-projection"]
   Algebra["akita-algebra"]
   Transcript["akita-transcript"]
   Challenges["akita-challenges"]
@@ -65,6 +67,7 @@ graph TD
   Algebra --> Error
   Algebra --> Field
   Algebra --> Ser
+  Projection --> Error
   Transcript --> Error
   Transcript --> Field
   Challenges --> Error
