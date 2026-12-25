@@ -6,12 +6,18 @@ use akita_algebra::offset_eq::{
 };
 use akita_prover::backend::{RelationCompiler, RelationSumcheckTerms, Stage2OpeningDescription};
 
+use crate::opaque::sumcheck::relation_range_image::{
+    AdditionalRelationTerms, NegativeBinaryWeights,
+};
+use crate::sources::packed_digits::PackedSignedDigits;
+
 /// CPU-owned relation weights consumed by the shared Stage 2 engine.
 pub struct CompiledStage2Weights<E: Field> {
     pub(crate) response_norm: Option<ResponseNormFactors<E>>,
     pub(crate) ordinary: RelationWeightDescription<E>,
     pub(crate) linear: Vec<(usize, E)>,
-    pub(crate) binary_intervals: Vec<Range<usize>>,
+    /// Present exactly on compressed folds.
+    pub(crate) binary: Option<NegativeBinaryWeights<E>>,
 }
 
 impl<E: Field> CompiledStage2Weights<E> {
@@ -43,6 +49,33 @@ impl<E: Field> CompiledStage2Weights<E> {
             }
         }
         Ok(())
+    }
+}
+
+impl<E: Field + Ring> CompiledStage2Weights<E> {
+    /// The sparse Stage 2 addend over `compact_witness`: the sparse linear
+    /// weights and, on a compressed fold, the negative-binary term. `None`
+    /// when both are empty.
+    pub(crate) fn take_additional_terms(
+        &mut self,
+        compact_witness: &PackedSignedDigits,
+        domain_len: usize,
+    ) -> Result<Option<AdditionalRelationTerms<E>>, AkitaError> {
+        if self.linear.is_empty()
+            && self
+                .binary
+                .as_ref()
+                .is_none_or(|binary| binary.intervals.is_empty())
+        {
+            return Ok(None);
+        }
+        AdditionalRelationTerms::new(
+            compact_witness,
+            domain_len,
+            std::mem::take(&mut self.linear),
+            self.binary.as_ref(),
+        )
+        .map(Some)
     }
 }
 
@@ -277,23 +310,29 @@ where
         } else {
             Vec::new()
         };
-        if terms.compression_binary().is_some() != parameters.payload_mode.is_compressed() {
-            return Err(AkitaError::Internal(
-                "stage 2 compression binary term differs from the payload mode".into(),
-            ));
-        }
-        let binary_intervals = if parameters.payload_mode.is_compressed() {
-            akita_types::NegativeBinarySupport::new(&layout, domain_len)?
-                .intervals()
-                .to_vec()
-        } else {
-            Vec::new()
+        let binary = match (
+            terms.compression_binary(),
+            parameters.payload_mode.is_compressed(),
+        ) {
+            (Some(term), true) => Some(NegativeBinaryWeights {
+                intervals: akita_types::NegativeBinarySupport::new(&layout, domain_len)?
+                    .intervals()
+                    .to_vec(),
+                point: term.point.to_vec(),
+                batching: term.batching,
+            }),
+            (None, false) => None,
+            (Some(_), false) | (None, true) => {
+                return Err(AkitaError::Internal(
+                    "stage 2 compression binary term differs from the payload mode".into(),
+                ))
+            }
         };
         let mut compiled = CompiledStage2Weights {
             response_norm: None,
             ordinary,
             linear,
-            binary_intervals,
+            binary,
         };
         if let Some(norm) = terms.response_norm() {
             if akita_types::PhysicalResponsePlan::new(parameters, request.relation_plan)?.as_ref()
@@ -468,7 +507,7 @@ mod tests {
                 live_len: 6,
             },
             linear: Vec::new(),
-            binary_intervals: Vec::new(),
+            binary: None,
         };
         compiled
             .add_response_norm_weights(response_norm)
@@ -505,12 +544,44 @@ mod tests {
             response_norm: None,
             ordinary: RelationWeightDescription::QuotientFactored(factorization),
             linear: prior,
-            binary_intervals: Vec::new(),
+            binary: None,
         };
         compiled
             .add_response_norm_weights(response_norm)
             .expect("sparse route remains valid");
         assert_eq!(compiled.linear, expected);
+    }
+
+    #[test]
+    fn raw_quotient_response_norm_fallback_builds_its_addend_without_a_binary_term() {
+        let mut compiled = CompiledStage2Weights {
+            response_norm: None,
+            ordinary: RelationWeightDescription::QuotientFactored(
+                RelationWeightFactorization::new(
+                    vec![extension(1), extension(2)],
+                    vec![extension(3), extension(4)],
+                )
+                .expect("valid factorization"),
+            ),
+            linear: Vec::new(),
+            binary: None,
+        };
+        let response_norm = vec![extension(5), E::zero(), extension(6), extension(7)];
+        compiled
+            .add_response_norm_weights(response_norm.clone())
+            .expect("sparse route remains valid");
+        let digits = vec![3, -2, 1, -4];
+        let witness = PackedSignedDigits::from_i8_digits_auto(digits.clone());
+        let additional = compiled
+            .take_additional_terms(&witness, digits.len())
+            .expect("a raw fold builds its addend")
+            .expect("response-norm weights need the addend");
+        let expected = response_norm
+            .iter()
+            .zip(&digits)
+            .map(|(weight, &digit)| *weight * E::from_i64(i64::from(digit)))
+            .sum::<E>();
+        assert_eq!(additional.input_claim(&witness), expected);
     }
 
     #[test]
@@ -522,7 +593,7 @@ mod tests {
                 live_len: 2,
             },
             linear: Vec::new(),
-            binary_intervals: Vec::new(),
+            binary: None,
         };
         assert!(matches!(
             compiled.add_response_norm_weights(vec![extension(2); 3]),
