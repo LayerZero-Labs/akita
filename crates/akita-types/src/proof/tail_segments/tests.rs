@@ -68,7 +68,7 @@ fn terminal_decoder_uses_one_coding_and_linf_cap() {
         coeff_width: TerminalCoeffWidth::I16,
     };
     assert_eq!(
-        decode_terminal_z_golomb_payload(&payload, &group).unwrap(),
+        decode_terminal_z_golomb_payload::<i16>(&payload, &group).unwrap(),
         values.map(|value| value as i16)
     );
 }
@@ -90,7 +90,7 @@ fn terminal_decoder_without_linf_cap_uses_only_the_signed_wire_range() {
         coeff_width: TerminalCoeffWidth::I16,
     };
     assert_eq!(
-        decode_terminal_z_golomb_payload(&payload, &group).unwrap(),
+        decode_terminal_z_golomb_payload::<i16>(&payload, &group).unwrap(),
         values.map(|value| value as i16)
     );
 }
@@ -111,7 +111,49 @@ fn terminal_decoder_rejects_coefficient_outside_i16() {
         z_payload_bytes: payload.len(),
         coeff_width: TerminalCoeffWidth::I16,
     };
-    assert!(decode_terminal_z_golomb_payload(&payload, &group).is_err());
+    assert!(decode_terminal_z_golomb_payload::<i16>(&payload, &group).is_err());
+}
+
+#[test]
+fn scheduled_i32_group_decodes_wide_values_within_x_term_only() {
+    let x_term = u128::from(u16::MAX);
+    let wide = [i64::from(i16::MAX) + 1, -(x_term as i64)];
+    let rice_low_bits = wire_rice_low_bits(x_term);
+    let zigzag_w = golomb_rice_zigzag_width(x_term);
+    let payload = golomb_rice_encode_vec(&wide, rice_low_bits, zigzag_w).unwrap();
+    // `-X_term - 1` is the one value above `X_term` its zigzag width encodes;
+    // eight `0xFF` bytes are a unary quotient above its bound.
+    let over = golomb_rice_encode_vec(&[-(x_term as i64) - 1], rice_low_bits, zigzag_w).unwrap();
+    let group = |z_coords, z_payload_bytes| TailSegmentGroupLayout {
+        z_coords,
+        e_field_elems: 0,
+        t_field_elems: 0,
+        z_linf_cap: None,
+        z_rice_low_bits: rice_low_bits,
+        z_payload_bytes,
+        coeff_width: TerminalCoeffWidth::I32 { x_term },
+    };
+    let scheduled = group(wide.len(), payload.len());
+    let decoded = decode_terminal_z_golomb_payload::<i32>(&payload, &scheduled);
+    if scheduled.coeff_width.validate().is_err() {
+        assert!(matches!(decoded, Err(AkitaError::InvalidSetup(_))));
+        return;
+    }
+    assert_eq!(decoded.unwrap(), wide.map(|value| value as i32));
+    assert!(matches!(
+        decode_terminal_z_golomb_payload::<i16>(&payload, &scheduled),
+        Err(AkitaError::InvalidSetup(_))
+    ));
+    for (payload, group) in [
+        (&over[..], group(1, over.len())),
+        (&[0xFF; 8][..], group(1, 8)),
+        (&payload[..], group(wide.len(), payload.len() - 1)),
+    ] {
+        assert!(matches!(
+            decode_terminal_z_golomb_payload::<i32>(payload, &group),
+            Err(AkitaError::InvalidProof)
+        ));
+    }
 }
 
 #[test]
@@ -187,7 +229,7 @@ fn decode_terminal_z_rejects_coefficient_above_fold_cap() {
         z_payload_bytes: payload.len(),
         coeff_width: TerminalCoeffWidth::I16,
     };
-    assert!(decode_terminal_z_golomb_payload(&payload, &group).is_err());
+    assert!(decode_terminal_z_golomb_payload::<i16>(&payload, &group).is_err());
 }
 
 #[test]
@@ -206,7 +248,7 @@ fn decode_terminal_z_rejects_trailing_zero_byte_padding() {
         z_payload_bytes: payload.len(),
         coeff_width: TerminalCoeffWidth::I16,
     };
-    assert!(decode_terminal_z_golomb_payload(&payload, &group).is_err());
+    assert!(decode_terminal_z_golomb_payload::<i16>(&payload, &group).is_err());
 }
 
 #[test]

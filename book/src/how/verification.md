@@ -184,6 +184,14 @@ CRT-capability selector keeps the base profile when
 the 12289 i16 tail. A schedule whose accumulation exceeds both profiles is
 rejected as an invalid setup.
 
+The off-by-default `projected-l2` feature also admits terminals whose
+schedule stores `coeff_width = I32 { x_term }` (`TerminalCoeffWidth`; the
+proof carries no width). Their coefficients decode as `i32` within `x_term`,
+at most `2^31 - 2^15 - 1`. The verifier splits each into balanced
+radix-`2^16` limbs `lo + 2^16 * hi`, both in `i16`, and runs the same prepared
+signed-i16 product on each, so the capacity rule above is unchanged. Without
+the feature such a schedule is rejected as an invalid setup.
+
 `AkitaVerifier` construction prepares the terminal matrix before any proof
 arrives. It keeps one prepared entry per ring dimension, covering the longest
 terminal prefix and the widest terminal row among its admitted schedule rows.
