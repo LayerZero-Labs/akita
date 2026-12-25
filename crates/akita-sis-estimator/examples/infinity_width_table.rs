@@ -120,7 +120,7 @@ fn validate_output_request(
     };
     if !complete {
         return Err(
-            "rust-split output requires the complete certified production table config; use CSV for comparison profiles or partial jobs",
+            "rust-split output requires the complete certified config of the selected --table; use CSV for comparison profiles or partial jobs",
         );
     }
     Ok(())
@@ -480,13 +480,7 @@ fn write_rust_split(
     let base_digest = table_digest(
         PRODUCTION_DIGEST_DOMAIN,
         &[],
-        &[
-            "q32.rs",
-            "q64.rs",
-            "q128.rs",
-            "policy_audit.csv",
-            "policy_review.txt",
-        ],
+        &PRODUCTION_TABLE_FILES,
         &generated_files,
     )?;
     fs::write(
@@ -502,6 +496,11 @@ fn write_rust_split(
 /// Write the ring-32 outer and opening rows as their own module. Its digest
 /// commits to the production digest it extends, so a key carrying it names
 /// both tables.
+///
+/// The runtime widths are projected over these rows together with the
+/// production audit rows, so a scalar key `(profile, B, n)` that both tables
+/// reach gets the production minimum cutoff when it is smaller. Production
+/// rows are not rewritten.
 #[cfg(feature = "projected-l2")]
 fn write_ring32_rust_split(
     rows: &[InfinityWidthRow],
@@ -512,7 +511,18 @@ fn write_ring32_rust_split(
         .join("../akita-params/src/sis/generated_sis_table_ring32");
     let out_dir = output.unwrap_or(default_out_dir.as_path());
     fs::create_dir_all(out_dir)?;
-    let runtime_rows = runtime_width_rows(rows, config.max_rank).map_err(io::Error::other)?;
+    let extended = akita_params::SisTableDigest::CURRENT.0;
+    let origins = rows
+        .iter()
+        .map(|row| (row.modulus_profile, row.d, row.coeff_linf_bound))
+        .collect::<std::collections::BTreeSet<_>>();
+    let mut joint_rows = production_audit_rows(extended)?;
+    joint_rows.extend_from_slice(rows);
+    let runtime_rows = runtime_width_rows(&joint_rows, config.max_rank)
+        .map_err(io::Error::other)?
+        .into_iter()
+        .filter(|row| origins.contains(&(row.modulus_profile, row.d, row.coeff_linf_bound)))
+        .collect::<Vec<_>>();
     let profiles = [
         AkitaModulusProfileId::Q64Offset59,
         AkitaModulusProfileId::Q128Offset6A23801F,
@@ -569,6 +579,42 @@ fn write_ring32_rust_split(
         fs::write(out_dir.join(filename), contents)?;
     }
     Ok(())
+}
+
+/// Read the checked-in production audit rows after checking that the
+/// production files still hash to `extended`.
+#[cfg(feature = "projected-l2")]
+fn production_audit_rows(extended: [u8; 32]) -> io::Result<Vec<InfinityWidthRow>> {
+    let dir =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../akita-params/src/sis/generated_sis_table");
+    let files = PRODUCTION_TABLE_FILES
+        .iter()
+        .map(|&name| Ok((name.to_string(), fs::read_to_string(dir.join(name))?)))
+        .collect::<io::Result<Vec<_>>>()?;
+    if table_digest(
+        PRODUCTION_DIGEST_DOMAIN,
+        &[],
+        &PRODUCTION_TABLE_FILES,
+        &files,
+    )? != extended
+    {
+        return Err(io::Error::other(
+            "the checked-in production table does not match SisTableDigest::CURRENT; rebuild before regenerating the ring-32 table",
+        ));
+    }
+    let (_, audit) = files
+        .iter()
+        .find(|(name, _)| name == "policy_audit.csv")
+        .ok_or_else(|| io::Error::other("missing production policy_audit.csv"))?;
+    let mut lines = audit.lines();
+    if lines.next() != Some(InfinityWidthRow::csv_header()) {
+        return Err(io::Error::other(
+            "production policy_audit.csv has an unexpected header",
+        ));
+    }
+    lines
+        .map(|line| InfinityWidthRow::from_csv_record(line).map_err(io::Error::other))
+        .collect()
 }
 
 #[cfg(not(feature = "projected-l2"))]
@@ -691,6 +737,7 @@ structured_attack_review=The scalarized estimate does not model ring/module stru
     );
     if let Some(digest) = extends_table_digest {
         source.push_str(&format!("extends_table_digest={}\n", hex(digest)));
+        source.push_str("runtime_projection=minimum scalar cutoff per (modulus_profile, coeff_linf_bound, n) over these rows and the extended table's policy_audit.csv rows\n");
     }
     source.push_str("role_coverage_columns=role,modulus_profile,d,coeff_linf_bound,max_module_rank,required_max_width\n");
     for cell in coverage {
@@ -708,6 +755,13 @@ structured_attack_review=The scalarized estimate does not model ring/module stru
 }
 
 const PRODUCTION_DIGEST_DOMAIN: &[u8] = b"akita-sis-table-digest-adps16-quantum-169bit\0";
+const PRODUCTION_TABLE_FILES: [&str; 5] = [
+    "q32.rs",
+    "q64.rs",
+    "q128.rs",
+    "policy_audit.csv",
+    "policy_review.txt",
+];
 #[cfg(feature = "projected-l2")]
 const RING32_DIGEST_DOMAIN: &[u8] =
     b"akita-sis-table-digest-adps16-quantum-169bit-ring32-outer-opening\0";

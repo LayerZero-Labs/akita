@@ -16,6 +16,7 @@ cap_hits=89
 monotonicity=validated across rank and coefficient-bound axes
 structured_attack_review=The scalarized estimate does not model ring/module structure, CRT splitting, subfield projection, or role-specific matrix structure. No extra numerical adjustment is applied; public claims remain explicitly limited to the scalarized ADPS16 quantum LGSA attack model.
 extends_table_digest=e5a6bf870b9209a9c510a2510ccb756ee5479d811e3aa9eb355acd42e9074779
+runtime_projection=minimum scalar cutoff per (modulus_profile, coeff_linf_bound, n) over these rows and the extended table's policy_audit.csv rows
 role_coverage_columns=role,modulus_profile,d,coeff_linf_bound,max_module_rank,required_max_width
 role_coverage=Outer,Q64Offset59,32,3,20,6400000000000
 role_coverage=Outer,Q64Offset59,32,7,20,6400000000000
