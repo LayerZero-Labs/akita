@@ -630,13 +630,15 @@ The congruences come from Stage 2 and, for `y_j`, from the `λ_j` term (error
     run-out probability at the certified rate
     (`specs/sparse-challenge-stream.md`, with the code's pool lengths);
     unfiltered families never run out. The certified rate is the exact
-    rational `p0·N_raw/2^K` of the family's certificate, rounded down. A draw
-    of `W` challenges is far below C3's margin for small `W` (`2^-32` at 64
-    for 64 challenges, `2^-79` at 128 for 191). At `n_L = 11`, the most
-    levels the planner places, one draw stays within the margin up to 130,
-    677, 256 and 3603 challenges at ring dimensions 64, 128, 256 and 512 (the
-    run-out is not monotone in `W`, because pool lengths step); past about
-    200 at 64 it gives no useful bound (O-14). D26 bounds the sum at the
+    rational `p0·N_raw/2^K` of the family's certificate. A draw of `W`
+    challenges is far below C3's margin for small `W` (`2^-32` at 64 for 64
+    challenges, `2^-79` at 128 for 191). At every `n_L ≤ 13`, the most levels
+    `akita-planner` places (`MAX_RECURSION_DEPTH = 12` plus the terminal), one
+    draw stays within the margin up to 130, 677, 256 and 3603 challenges at
+    ring dimensions 64, 128, 256 and 512 (the run-out is not monotone in `W`,
+    because pool lengths step). At `n_L ≥ 14`, which hand-made schedules can
+    reach (`MAX_FOLD_LEVELS = 16`), D256's count drops to 255. Past about 200
+    at 64 there is no useful bound (O-14). D26 bounds the sum at the
     schedule's own `n_L`.
   - Per-attempt success is
     `p_att ≥ (1 − 1/t) − Σ_j 2^-a_j − δ_pool − δ_other`, where
@@ -650,7 +652,7 @@ The congruences come from Stage 2 and, for `y_j`, from the `λ_j` term (error
   Every other cap is a deterministic consequence of (i) or of the format; the
   digit-range predicate on `z` is dropped (it has no provable joint
   acceptance). Multi-group levels use one event on
-  `Σ_g ‖z_g‖² ≤ ⌈t·(1 + β)·Σ_g κ_g²·E_{s,g}⌉`, and each group's cap follows
+  `Σ_g ‖z_g‖² ≤ ⌈t·Σ_g (1 + β_g)·κ_g²·E_{s,g}⌉`, and each group's cap follows
   from the total. The retry conditions the accepted transcript on a
   witness-dependent event. That is harmless in clear mode, the only mode
   here (D11). A masked (Whiteout) variant needs its own argument that the
@@ -677,7 +679,8 @@ The congruences come from Stage 2 and, for `y_j`, from the `λ_j` term (error
   unfiltered and reflected-table families. Filtered families at 64 and 128
   use `β = 0` until O-5 (P6), so their rate holds if the family's true `β` is
   at most `t` times the level's leftover margin
-  `m(n_L) − δ_pool − Σ_j 2^-a_j − δ_other`, about 0.3%, which D26 reports.
+  `m(n_L) − δ_pool − Σ_j 2^-a_j − δ_other`, about 0.3%, which D26 computes
+  and the planner reports.
   Every studied schedule, the first slice included, draws such families, and
   the planner reports those terms as conditional on O-5. The other levels of
   a schedule contribute their existing modelled rates: digit-range L∞ levels
@@ -717,9 +720,9 @@ The congruences come from Stage 2 and, for `y_j`, from the `λ_j` term (error
   three-layer topology and `2^10.43` to `2^12.08` for the two-layer one.
 
 Heuristic or modelled: the premise that a filtered family at 64 or 128 has a
-true `β` within the headroom D26 reports, until O-5 is resolved; `δ_pool`
-past the certified range (O-14); the typical attempt count (about 1.6); the
-random-oracle premise for the seeds' ChaCha12 expansion; and every
+true `β` within the headroom the planner reports, until O-5 is resolved;
+`δ_pool` past the certified range (O-14); the typical attempt count (about
+1.6); the random-oracle premise for the seeds' ChaCha12 expansion; and every
 non-projected level's per-attempt rate (C3). Everything else on projected-L2
 levels and their schedule's terminal is proved.
 
@@ -951,21 +954,32 @@ its `z_rice_low_bits` and `z_payload_bytes` are `k*` and `P(k*)`.
 
 Schedule validation also rejects a schedule with a projected-L2 level unless
 D26 at each of its projected-L2 levels and at its terminal, the run-out
-probabilities of the filtered groups drawn there (C2), plus `Σ_j 2^-a_j` and
-`δ_other`, sum to at most `m(n_L) = (1 − 1/t) − p_req(n_L)` for the
-schedule's own `n_L` (C3). Each run-out is the exact binomial tail at the
-code's pool length and the family's certified rate, the rational
-`p0·N_raw/2^K` rounded down, evaluated in checked rational arithmetic; a table
-of the largest admissible `W` per family and `n_L` may replace it only if it
-is generated offline and pinned by a test against the certificates. A
-Chernoff bound is too loose: at the exact rates and `n_L = 7` it admits only
-106, 545, 215 and 2831 challenges, which would reject the one-hot root's 256
-D256 challenges. D26 reports each level's leftover margin, which bounds the
-`β` a filtered family at 64 or 128 may have (C3). It needs `n_L`, so it is a
-schedule-level check, not part of `FoldProofShape::derive` (E4). E4 also
-stores the rational rate on each certificate row: today the rows store only
-`⌊log₂⌋` of the accepted set (`OperatorNormCertificate::accepted_set_bits`),
-which would cap one draw at 118, 188, 219 and 3388 challenges at `n_L = 7`.
+bounds of the filtered groups drawn there (C2), plus `Σ_j 2^-a_j` and
+`δ_other`, sum to at most the margin `m(n_L) = (1 − 1/t) − p_req(n_L)` for
+the schedule's own `n_L` (C3). D26 reads two fixed-point tables over the
+denominator `2^64` and sums in checked `u128`:
+
+- per filtered family, an upper bound on one draw's run-out for each draw
+  count `W` up to the largest whose bound fits `m(1)`, rounded up; a larger
+  draw is rejected;
+- per `n_L` up to `MAX_FOLD_LEVELS`, the margin `m(n_L)`, rounded down.
+
+A documented generator computes both offline with exact arithmetic: the
+binomial tail at the code's pool length and the exact certified rate
+`p0·N_raw/2^K`, read from the certificate files under `scripts/operator_norm/`,
+and `p_req(n_L)` with a certified error bound. A test pins both tables
+against the certificates' exact rationals. E4 owns D26, the tables and the
+generator. Exact evaluation inside schedule validation is impractical: the
+rates' denominators have 470 to 1019 bits, and a tail at `W = 3603` carries
+integers of about 7 Mbit. A Chernoff bound is too loose: at the exact rates
+and `n_L = 7` it admits only 106, 545, 215 and 2831 challenges, which would
+reject the one-hot root's 256 D256 challenges. The `⌊log₂⌋` of the accepted
+set that certificate rows store today
+(`OperatorNormCertificate::accepted_set_bits`) is also too coarse: it would
+cap one draw at 118, 188, 219 and 3388 challenges at `n_L = 7`. D26 computes
+each level's leftover margin, and the planner reports it as the headroom for
+the `β` of a filtered family at 64 or 128 (C3). D26 needs `n_L`, so it is a
+schedule-level check, not part of `FoldProofShape::derive`.
 
 Packing rule. Three checks kept coefficient packing on L∞. Two are relaxed on
 `dev` behind `projected-l2` (#548): `FoldChallengeFamily::new`
