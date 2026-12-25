@@ -81,16 +81,20 @@ schedule constants, and its levels may shift their digits.
    `docs/verifier-contract.md`.
 7. **One owner per formula.** Caps, collision norms and the admissibility
    checks: `akita-params` (`FoldProofShape::derive` per level, the SIS
-   occurrence inventory per comparison class, both through `collision_bound`).
+   occurrence inventory per comparison class, both through `collision_bound`;
+   schedule validation for D23, D24 and D26; `validate_fold_response_capacity`
+   for the prover's D6).
    Term weights at a point: `akita-types` (`RelationSumcheckTerms::weights_at`).
    Image acceptance and transpose evaluation: `akita-projection`.
 8. **Enforced caps equal priced radii.** The value V6 enforces on the response
    is the value A is priced at (`cap_Z2`, enforced equal to A's stored cap by
    D14); the radii B and D are priced at are the sums of V3's caps over `I_T`
    and `I_E` (D17).
-9. **Storage is not a completeness parameter.** No cap, admissibility check
-   or completeness term depends on a prover storage width; the prover picks
-   storage at run time from exact extrema (Prover storage, D-W).
+9. **Storage is not a completeness parameter.** No cap, completeness term or
+   verifier-side check depends on a prover storage width; the prover picks
+   storage at run time from exact extrema (Prover storage, D-W). The only
+   width rule is the prover's admission D6, which until E10 limits cell bounds
+   to `2^15 − 1`.
 
 ### Non-Goals
 
@@ -146,7 +150,8 @@ schedule constants, and its levels may shift their digits.
   Stage 2); wrong segment interval; route-(b) bound above `cap_Z2`; linear sum
   violating V4; shift above `T_max`; compression cell outside `{−1, 0}` (needs
   a compressed level, so after the first slice).
-- **Admissibility (E1, E4, E7, E8, E9):** one crafted schedule per check D1–D26.
+- **Admissibility (E1, E4, E5, E7, E8, E9):** one crafted schedule per check
+  D1–D26.
 - **Algebraic properties:** prover tables against the verifier evaluators at a
   random point; image-only codec round trip; Lemma L's interval checks at their
   boundaries.
@@ -236,18 +241,19 @@ and the proof one packed image (403–909 bytes over the same domains).
 - Segments, from `WitnessLayout`: `I_Z` response digits `ẑ`, `I_E` opening
   digits `ê`, `I_T` inner-image digits `t̂`, `I_R` ring-switch quotient digits,
   `I_C` compression digits; the rest is alignment and padding.
-- Response: `N` coefficients, `δ` fold digits of radix `B = 2^β`. Plane `k`,
-  `I_{Z,k} ⊂ I_Z`, holds the cells with fold digit `k`; planes interleave per
-  ring element (stride `a`, the response ring dimension; `z_coefficient_index`).
-  `ẑ_k ∈ Z^N` is the centered plane, `z := Σ_k B^k ẑ_k − T·1 ∈ Z^N` the
+- Response: `N` coefficients, `δ` fold digits of power-of-two radix `B`.
+  Plane `k`, `I_{Z,k} ⊂ I_Z`, holds the cells with fold digit `k`; planes
+  interleave per ring element (stride `a`, the response ring dimension;
+  `z_coefficient_index`). `ẑ_k ∈ Z^N` is the centered plane,
+  `z := Σ_k B^k ẑ_k − T·1 ∈ Z^N` the
   recomposed response (`T = 0` without a shift). `M := B^{δ−1}`, `H_low :=
   (B/2)(M−1)/(B−1)`.
 - Parts: disjoint `P_1, …, P_{n_P}` with `∪ P_j = I_Z ∪ I_E ∪ I_T` (normally
   `n_P = 1`, at most 2^8); `w_j := χ_{P_j} ⊙ W̄ ∈ Z^{2^ν}`.
 - Plan `j`: `ProjectionPlan::select_for_modulus(q, ν, H_j, X_j, a_j)`, with
-  `H_j` the honest cap on `‖w_j‖²`, `X_j ≤ 2^31` the deterministic bound on
-  an honest cell of `P_j` (D6 bounds it further for storage), `a_j` the honest
-  abort bits. It fixes the output groups, `C_j`
+  `H_j` the honest cap on `‖w_j‖²`, `X_j ≤ 2^31 − 1` the deterministic bound
+  on an honest cell of `P_j` (D6 bounds it further for storage), `a_j` the
+  honest abort bits. It fixes the output groups, `C_j`
   (`c_z_cap`), `m_j = ⌊√C_j⌋` (`m_cap`), `Q_j` (`q_z_upper`) and the `m = 160`
   outputs of the two primary topologies.
 - Square sets `Σ`: index sets whose exact squared norm is proved, each inside
@@ -717,13 +723,15 @@ radices or block counts to fit a narrow width.
   deterministic cell bounds up to `2^31 − 1`. No studied schedule needs it: the
   largest deterministic response-cell bound in the study's rows is 31,133. It
   lands with the first planned schedule above `2^15 − 1`.
-- **Static admission** (D6) holds the only width rules left: every
+- **Prover admission** (D6) holds the only width rules left, and the verifier
+  never checks them: `validate_fold_response_capacity`, which the prover and
+  the planner call and the verifier does not ("one backend's capacity must not
+  decide which schedules verify"), rejects a schedule unless every
   deterministic cell bound fits the widest store (`X_j ≤ 2^15 − 1`, or
-  `2^31 − 1` after E10 with one block's worst case inside `i64`); a witness
-  whose bound leaves the packed range is consumed only by engines with a kernel
-  for its store; and the accepted response bound `min(β_∞, ⌊√Z_acc⌋)` fits the
-  `i32` response carrier (`validate_fold_response_capacity`, with `β_∞` from
-  `fold_witness_beta_inf`).
+  `2^31 − 1` after E10 with one block's worst case inside `i64`), a witness
+  whose bound leaves the packed range is consumed only by engines with a
+  kernel for its store, and the accepted response bound `min(β_∞, ⌊√Z_acc⌋)`
+  fits the `i32` response carrier (`β_∞` from `fold_witness_beta_inf`).
 
 The planner may prefer schedules whose honest cells (8σ of the level's own
 cap) fit a narrower store; that is a cost term, never an admissibility check.
@@ -732,12 +740,13 @@ cap) fit a narrower store; that is a cost term, never an admissibility check.
 
 - **P1 Radices.** Each segment has its own power-of-two radix: `ẑ` (`B`, `δ`,
   including `δ = 1`), `ê`, `t̂`. They replace the shared "log basis". Each
-  candidate satisfies: the lift budget; `10 ≤ ν ≤ 26`; the static storage
-  checks (D6); `q ∈ {2^64 − 59, 2^128 − 0x6A23801F}` with a primary topology;
+  candidate satisfies: the lift budget; `10 ≤ ν ≤ 26`; the prover admission
+  D6; `q ∈ {2^64 − 59, 2^128 − 0x6A23801F}` with a primary topology;
   collision norms inside the Euclidean table (ring dimensions 32–512,
   collision² up to 2^84, power-of-two buckets via
   `ceil_supported_l2_collision_sq`); a terminal bound `X_term ≤ 2^31 − 1`
-  (D23). No storage width constrains a radix (D-W).
+  (D23). Storage constrains a radix only through D6's cell bound, which
+  E10 raises to `2^31 − 1`.
 - **P2 Pricing.** `collision_bound(role, class bounds, family)` takes the
   bounds of every occurrence in the comparison class and returns
   `ScheduleSisBound::L2Squared` for A (S3) and B (S4), D: `4·cap_E`;
@@ -808,11 +817,7 @@ with a typed error in release builds, unless:
 - D2 the lift budget holds for every part;
 - D3 every square set lies in one part;
 - D4 under route (c), all of `I_Z` lies in one part;
-- D5 `10 ≤ ν ≤ 26`, `X_j ≤ 2^31`, `n_P ≤ 2^8`;
-- D6 the static storage checks of D-W hold: `X_j ≤ 2^15 − 1` (`2^31 − 1`
-  after E10, with one block's worst case inside `i64`); no witness whose
-  bound leaves the packed range reaches an engine without a kernel for its
-  store; and `min(β_∞, ⌊√Z_acc⌋) ≤ 2^31 − 1`;
+- D5 `10 ≤ ν ≤ 26`, `X_j ≤ 2^31 − 1`, `n_P ≤ 2^8`;
 - D7 the plane-indicator layout of the Stage-2 section holds;
 - D8 there is no `ẑ` shift under route (a);
 - D9 the route is not `Exact(PhysicalL2NormProofShape::Direct)`;
@@ -840,6 +845,9 @@ with a typed error in release builds, unless:
   where `log₂ b` divides `⌈log₂ q⌉`; level 0 shifts no `ê` and no level shifts
   the root's `t̂`; and the square sets of a shifted segment are unions of whole
   planes.
+
+D6, the storage rule, is the prover's admission (Prover storage), not part of
+`FoldProofShape::derive`, which the verifier runs.
 
 The SIS occurrence inventory, which already builds the class instances, is the
 one owner of class-level checks: D20 every key's price is at least
@@ -1147,9 +1155,9 @@ slice the planner chooses routes (P4).
   admits one filtered draw at 64 only up to 130 challenges; root folds with
   256 to 512 live blocks would become inadmissible. So O-18 needs O-14's
   larger or per-level pools, or a schedule-selected unfiltered family for
-  large packed draws. The embedding adds nothing to `β`: `ζ ↦ ζ^{d_A/s}` maps the roots of
-  `X^{d_A} + 1` onto those of `Y^s + 1`, so the filter's predicate and C1's
-  conditional mean are those of the subring family.
+  large packed draws. The embedding adds nothing to `β`: `ζ ↦ ζ^{d_A/s}` maps
+  the roots of `X^{d_A} + 1` onto those of `Y^s + 1`, so the filter's
+  predicate and C1's conditional mean are those of the subring family.
 - **O-19** Exact multi-chunk response norm. Route (c) could take the Gram over
   all chunk planes (`(Cδ)(Cδ + 1)/2` integers per block) and enforce `‖z‖²`
   exactly, removing V6's chunk factor. Its acceptance event must cover both
