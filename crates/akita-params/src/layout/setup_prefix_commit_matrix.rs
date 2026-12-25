@@ -37,7 +37,7 @@ macro_rules! impl_setup_prefix_commit_matrix_params {
                 self.security_policy()
             }
             fn sis_table_key(&self) -> Option<crate::SisTableKey> {
-                Some(self.sis_table_key())
+                self.sis_table_key().ok()
             }
             fn output_rank(&self) -> usize {
                 self.output_rank()
@@ -46,7 +46,7 @@ macro_rules! impl_setup_prefix_commit_matrix_params {
                 self.input_width()
             }
             fn coeff_linf_bound(&self) -> Option<u128> {
-                Some(self.coeff_linf_bound())
+                self.coeff_linf_bound().ok()
             }
             fn ring_dimension(&self) -> usize {
                 self.ring_dimension()

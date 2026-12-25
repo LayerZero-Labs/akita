@@ -45,7 +45,7 @@ pub(super) fn build_root(
         root.open().digits.log_basis,
     )
     .ok_or_else(|| AkitaError::InvalidSetup("root packing test has no audited D bound".into()))?;
-    let mut root_open_key = root.open_matrix.sis_table_key();
+    let mut root_open_key = root.open_matrix.sis_table_key().unwrap();
     root_open_key.ring_dimension = root_open_dimension
         .try_into()
         .map_err(|_| AkitaError::InvalidSetup("root packing D dimension exceeds u32".into()))?;

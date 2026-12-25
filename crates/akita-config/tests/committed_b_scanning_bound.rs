@@ -57,7 +57,7 @@ fn differing_basis_schedule<Cfg: CommitmentConfig>(
         .derive_slice_geometry()
         .unwrap()
         .physical_input_width();
-    let mut key = own.profile.outer.matrix.sis_table_key();
+    let mut key = own.profile.outer.matrix.sis_table_key().unwrap();
     key.coeff_linf_bound = b_bound;
     own.profile.outer.matrix = OuterCommitMatrixParams::try_new_with_min_rank(key, width).unwrap();
 
@@ -71,9 +71,11 @@ fn differing_basis_schedule<Cfg: CommitmentConfig>(
         1,
     )
     .unwrap();
-    root.open_matrix =
-        OpenCommitMatrixParams::try_new_with_min_rank(root.open_matrix.sis_table_key(), d_width)
-            .unwrap();
+    root.open_matrix = OpenCommitMatrixParams::try_new_with_min_rank(
+        root.open_matrix.sis_table_key().unwrap(),
+        d_width,
+    )
+    .unwrap();
     schedule.root.input_witness_len = akita_params::root_input_witness_len(root);
     schedule.root.output_witness_len = planned_next_witness_len(
         policy.decomposition.field_bits(),
@@ -134,7 +136,7 @@ fn committed_b_scanning_bound_changes_the_required_rank() {
     assert_eq!(matrix.ring_dimension(), 128);
     assert_eq!(matrix.input_width(), 4096);
     assert_eq!(matrix.output_rank(), 2);
-    let mut scanner_key = matrix.sis_table_key();
+    let mut scanner_key = matrix.sis_table_key().unwrap();
     scanner_key.coeff_linf_bound = 7;
     // Both alphabets need rank 2 at this width; a wider q32 D128 matrix
     // separates them.
@@ -144,7 +146,7 @@ fn committed_b_scanning_bound_changes_the_required_rank() {
             .output_rank()
     };
     assert_eq!(rank(scanner_key, 4096), 2);
-    assert_eq!(rank(matrix.sis_table_key(), 40_000), 2);
+    assert_eq!(rank(matrix.sis_table_key().unwrap(), 40_000), 2);
     assert_eq!(rank(scanner_key, 40_000), 3);
 
     let error = ValidatedScheduleCatalog::try_new(

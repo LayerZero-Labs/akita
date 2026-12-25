@@ -306,7 +306,7 @@ impl GroupOpenPhaseParams {
             layout.outer.digits.log_basis,
         )
         .ok_or_else(|| AkitaError::InvalidSetup("no precommitted B-role norm".into()))?;
-        if layout.outer.matrix.coeff_linf_bound() < frozen_b_bound {
+        if layout.outer.matrix.coeff_linf_bound()? < frozen_b_bound {
             return Err(AkitaError::InvalidSetup(
                 "precommitted group B bound is below its frozen outer-basis requirement".into(),
             ));
@@ -349,7 +349,7 @@ impl GroupOpenPhaseParams {
             log_basis_open,
         )
         .ok_or_else(|| AkitaError::InvalidSetup("no precommitted B-role norm".into()))?;
-        if required_b_bound > layout.outer.matrix.coeff_linf_bound() {
+        if required_b_bound > layout.outer.matrix.coeff_linf_bound()? {
             return Err(AkitaError::InvalidSetup(
                 "precommitted B bound does not cover the certified opening basis".into(),
             ));

@@ -245,7 +245,7 @@ mod tests {
             OuterCommitMatrixParams::try_new_with_min_rank(
                 SisTableKey {
                     policy: outer.security_policy(),
-                    table_digest: outer.sis_table_key().table_digest,
+                    table_digest: outer.sis_table_key().unwrap().table_digest,
                     modulus_profile: outer.sis_modulus_profile(),
                     role: akita_params::sis::SisMatrixRole::Outer,
                     ring_dimension: u32::try_from(ring_dimension).expect("ring dimension"),
@@ -666,11 +666,11 @@ mod tests {
         let outer = &prefix_params.profile.outer.matrix;
         prefix_params.profile.outer.matrix = OuterCommitMatrixParams::new_unchecked(
             outer.security_policy(),
-            outer.sis_table_key().table_digest,
+            outer.sis_table_key().unwrap().table_digest,
             outer.sis_modulus_profile(),
             outer.output_rank(),
             outer.input_width() * 2,
-            outer.coeff_linf_bound(),
+            outer.coeff_linf_bound().unwrap(),
             32,
         );
 

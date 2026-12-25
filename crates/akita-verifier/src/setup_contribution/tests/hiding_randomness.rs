@@ -83,22 +83,22 @@ fn multi_claim_hiding_plan(
     lp.own_group_mut().profile.blinding_cols = OUTER_BLINDING;
     lp.own_group_mut().profile.outer.matrix = akita_params::OuterCommitMatrixParams::new_unchecked(
         outer.security_policy(),
-        outer.sis_table_key().table_digest,
+        outer.sis_table_key().unwrap().table_digest,
         outer.sis_modulus_profile(),
         outer.output_rank(),
         geometry.physical_input_width(),
-        outer.coeff_linf_bound(),
+        outer.coeff_linf_bound().unwrap(),
         TEST_D,
     );
     let open = lp.open().matrix;
     lp.eval_blinding_cols = EVAL_BLINDING;
     lp.open_matrix = akita_params::OpenCommitMatrixParams::new_unchecked(
         open.security_policy(),
-        open.sis_table_key().table_digest,
+        open.sis_table_key().unwrap().table_digest,
         open.sis_modulus_profile(),
         open.output_rank(),
         num_claims * num_live_blocks * depth_open + EVAL_BLINDING,
-        open.coeff_linf_bound(),
+        open.coeff_linf_bound().unwrap(),
         TEST_D,
     );
     let fold_gadget = gadget_row_scalars::<F>(depth_fold, log_basis);
@@ -255,11 +255,11 @@ fn eval_blinding_follows_every_group_and_fixes_the_d_width() {
         lp.eval_blinding_cols = EVAL_BLINDING;
         lp.open_matrix = akita_params::OpenCommitMatrixParams::new_unchecked(
             open.security_policy(),
-            open.sis_table_key().table_digest,
+            open.sis_table_key().unwrap().table_digest,
             open.sis_modulus_profile(),
             open.output_rank(),
             3 + EVAL_BLINDING + extra,
-            open.coeff_linf_bound(),
+            open.coeff_linf_bound().unwrap(),
             open.ring_dimension(),
         );
         let joint_geometry = akita_params::RelationWitnessGeometry::for_evaluation_trace_execution(

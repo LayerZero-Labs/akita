@@ -254,11 +254,11 @@ fn parent_observable_key_tracks_grinding_successor_geometry() {
     wider_opening.own_group_mut().profile.outer.matrix =
         akita_params::OuterCommitMatrixParams::new_unchecked(
             outer.security_policy(),
-            outer.sis_table_key().table_digest,
+            outer.sis_table_key().unwrap().table_digest,
             outer.sis_modulus_profile(),
             outer.output_rank() * 2,
             outer.input_width(),
-            outer.coeff_linf_bound(),
+            outer.coeff_linf_bound().unwrap(),
             outer.ring_dimension(),
         );
     assert_ne!(

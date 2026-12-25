@@ -55,9 +55,11 @@ fn p128_slot(domain: usize) -> SetupPrefixSlotId {
     )
     .unwrap()
     .physical_input_width();
-    profile.outer.matrix =
-        OuterCommitMatrixParams::try_new_with_min_rank(profile.outer.matrix.sis_table_key(), width)
-            .unwrap();
+    profile.outer.matrix = OuterCommitMatrixParams::try_new_with_min_rank(
+        profile.outer.matrix.sis_table_key().unwrap(),
+        width,
+    )
+    .unwrap();
     SetupPrefixSlotId {
         natural_len: domain,
         commitment_profile: profile,

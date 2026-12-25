@@ -128,7 +128,7 @@ fn small_modulus_root(field_root: &CommittedGroupParams) -> CommittedGroupParams
     )
     .expect("slice geometry");
     own.profile.outer.matrix = OuterCommitMatrixParams::try_new_with_min_rank(
-        own.profile.outer.matrix.sis_table_key(),
+        own.profile.outer.matrix.sis_table_key().unwrap(),
         slices.physical_input_width(),
     )
     .expect("outer matrix");

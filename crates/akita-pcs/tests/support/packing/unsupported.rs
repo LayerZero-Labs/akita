@@ -106,7 +106,7 @@ where
             .physical_input_width();
             group.profile.outer.matrix =
                 akita_params::OuterCommitMatrixParams::try_new_with_min_rank(
-                    group.profile.outer.matrix.sis_table_key(),
+                    group.profile.outer.matrix.sis_table_key().unwrap(),
                     outer_width,
                 )?;
         }

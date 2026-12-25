@@ -128,11 +128,11 @@ fn setup_prefix_params_project_b_width_for_smaller_outer_dimension() {
     let outer = prefix_params.outer().matrix;
     prefix_params.own_group_mut().profile.outer.matrix = OuterCommitMatrixParams::new_unchecked(
         outer.security_policy(),
-        outer.sis_table_key().table_digest,
+        outer.sis_table_key().unwrap().table_digest,
         outer.sis_modulus_profile(),
         outer.output_rank(),
         32,
-        outer.coeff_linf_bound(),
+        outer.coeff_linf_bound().unwrap(),
         outer.ring_dimension(),
     );
     let params = setup_prefix_precommitted_params(&prefix_params, 128)

@@ -27,20 +27,20 @@ fn compression_quotient_rows_are_included_before_evaluation_trace() {
     );
     lp.own_group_mut().profile.outer.matrix = OuterCommitMatrixParams::new_unchecked(
         lp.outer().matrix.security_policy(),
-        lp.outer().matrix.sis_table_key().table_digest,
+        lp.outer().matrix.sis_table_key().unwrap().table_digest,
         lp.outer().matrix.sis_modulus_profile(),
         3,
         lp.outer().matrix.input_width(),
-        lp.outer().matrix.coeff_linf_bound(),
+        lp.outer().matrix.coeff_linf_bound().unwrap(),
         lp.d_a(),
     );
     lp.open_matrix = OpenCommitMatrixParams::new_unchecked(
         lp.open().matrix.security_policy(),
-        lp.open().matrix.sis_table_key().table_digest,
+        lp.open().matrix.sis_table_key().unwrap().table_digest,
         lp.open().matrix.sis_modulus_profile(),
         2,
         lp.open().matrix.input_width(),
-        lp.open().matrix.coeff_linf_bound(),
+        lp.open().matrix.coeff_linf_bound().unwrap(),
         lp.d_a(),
     );
     let batch = OpeningClaimsLayout::new(4, 1).expect("batch");

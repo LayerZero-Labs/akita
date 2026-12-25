@@ -136,11 +136,11 @@ impl CommittedGroupParams {
             eval_blinding_cols: self.eval_blinding_cols,
             open_matrix: OpenCommitMatrixParams::new_unchecked(
                 self.open_matrix.security_policy(),
-                self.open_matrix.sis_table_key().table_digest,
+                self.open_matrix.sis_table_key()?.table_digest,
                 self.open_matrix.sis_modulus_profile(),
                 self.open_matrix.output_rank,
                 d_matrix_width,
-                self.open_matrix.coeff_linf_bound(),
+                self.open_matrix.coeff_linf_bound()?,
                 self.open_matrix.ring_dimension(),
             ),
             // Rebuild only this fold's own group; the earlier entries are frozen.
@@ -160,11 +160,11 @@ impl CommittedGroupParams {
                     crate::GadgetDigits::new(own.profile.outer.digits.log_basis, num_digits_outer),
                     OuterCommitMatrixParams::new_unchecked(
                         own.profile.outer.matrix.security_policy(),
-                        own.profile.outer.matrix.sis_table_key().table_digest,
+                        own.profile.outer.matrix.sis_table_key()?.table_digest,
                         own.profile.outer.matrix.sis_modulus_profile(),
                         own.profile.outer.matrix.output_rank,
                         outer_width,
-                        own.profile.outer.matrix.coeff_linf_bound(),
+                        own.profile.outer.matrix.coeff_linf_bound()?,
                         own.profile.outer.matrix.ring_dimension(),
                     ),
                 );
@@ -202,11 +202,11 @@ impl CommittedGroupParams {
             eval_blinding_cols: other.eval_blinding_cols,
             open_matrix: OpenCommitMatrixParams::new_unchecked(
                 self.open_matrix.security_policy(),
-                self.open_matrix.sis_table_key().table_digest,
+                self.open_matrix.sis_table_key()?.table_digest,
                 self.open_matrix.sis_modulus_profile(),
                 self.open_matrix.output_rank,
                 other.open_matrix.input_width,
-                self.open_matrix.coeff_linf_bound(),
+                self.open_matrix.coeff_linf_bound()?,
                 self.open_matrix.ring_dimension(),
             ),
             // Layout-derived parts of this fold's own group come from `other`;
@@ -235,11 +235,11 @@ impl CommittedGroupParams {
                     ),
                     OuterCommitMatrixParams::new_unchecked(
                         self.outer().matrix.security_policy(),
-                        self.outer().matrix.sis_table_key().table_digest,
+                        self.outer().matrix.sis_table_key()?.table_digest,
                         self.outer().matrix.sis_modulus_profile(),
                         self.outer().matrix.output_rank,
                         other.outer().matrix.input_width,
-                        self.outer().matrix.coeff_linf_bound(),
+                        self.outer().matrix.coeff_linf_bound()?,
                         self.outer().matrix.ring_dimension(),
                     ),
                 );

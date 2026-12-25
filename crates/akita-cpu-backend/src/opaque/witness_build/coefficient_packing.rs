@@ -470,11 +470,11 @@ mod tests {
             FoldChallengeDistribution::production_for_ring_dim(64).unwrap();
         params.open_matrix = OpenCommitMatrixParams::new_unchecked(
             params.open().matrix.security_policy(),
-            params.open().matrix.sis_table_key().table_digest,
+            params.open().matrix.sis_table_key().unwrap().table_digest,
             params.open().matrix.sis_modulus_profile(),
             params.open().matrix.output_rank(),
             8,
-            params.open().matrix.coeff_linf_bound(),
+            params.open().matrix.coeff_linf_bound().unwrap(),
             D_D,
         );
         let batch =

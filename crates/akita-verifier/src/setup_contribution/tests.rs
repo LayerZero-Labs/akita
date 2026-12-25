@@ -100,21 +100,21 @@ fn retarget_test_role_dims(params: &mut CommittedGroupParams, role_dims: Commitm
     params.own_group_mut().profile.outer.matrix =
         akita_params::OuterCommitMatrixParams::new_unchecked(
             outer.security_policy(),
-            outer.sis_table_key().table_digest,
+            outer.sis_table_key().unwrap().table_digest,
             outer.sis_modulus_profile(),
             outer.output_rank(),
             outer.input_width(),
-            outer.coeff_linf_bound(),
+            outer.coeff_linf_bound().unwrap(),
             role_dims.d_b(),
         );
     let open = &params.open().matrix;
     params.open_matrix = akita_params::OpenCommitMatrixParams::new_unchecked(
         open.security_policy(),
-        open.sis_table_key().table_digest,
+        open.sis_table_key().unwrap().table_digest,
         open.sis_modulus_profile(),
         open.output_rank(),
         open.input_width(),
-        open.coeff_linf_bound(),
+        open.coeff_linf_bound().unwrap(),
         role_dims.d_d(),
     );
 }
@@ -170,11 +170,11 @@ fn retarget_precommitted_test_role_dims(
         .expect("test precommitted B width");
     layout.outer.matrix = akita_params::OuterCommitMatrixParams::new_unchecked(
         outer.security_policy(),
-        outer.sis_table_key().table_digest,
+        outer.sis_table_key().unwrap().table_digest,
         outer.sis_modulus_profile(),
         outer.output_rank(),
         projected_width,
-        outer.coeff_linf_bound(),
+        outer.coeff_linf_bound().unwrap(),
         outer_ring_dimension,
     );
     group.profile = layout;
@@ -282,7 +282,7 @@ fn test_inputs_for_group_sizes(
                 TEST_D,
             );
     }
-    if lp.outer().matrix.coeff_linf_bound() == 0 {
+    if lp.outer().matrix.coeff_linf_bound().unwrap() == 0 {
         lp.own_group_mut().profile.outer.matrix =
             akita_params::OuterCommitMatrixParams::new_unchecked(
                 akita_params::sis::DEFAULT_SIS_SECURITY_POLICY,
@@ -314,11 +314,11 @@ fn test_inputs_for_group_sizes(
                         .expect("test precommitted B width");
                     let outer_commit_matrix = akita_params::OuterCommitMatrixParams::new_unchecked(
                         lp.outer().matrix.security_policy(),
-                        lp.outer().matrix.sis_table_key().table_digest,
+                        lp.outer().matrix.sis_table_key().unwrap().table_digest,
                         lp.outer().matrix.sis_modulus_profile(),
                         lp.outer().matrix.output_rank(),
                         expected_group_b_width,
-                        lp.outer().matrix.coeff_linf_bound(),
+                        lp.outer().matrix.coeff_linf_bound().unwrap(),
                         lp.d_a(),
                     );
                     layout.outer.matrix = outer_commit_matrix;
@@ -714,11 +714,11 @@ fn structured_weight_fixture_with_slices(
     inputs.level_params.own_group_mut().profile.outer.matrix =
         akita_params::OuterCommitMatrixParams::new_unchecked(
             outer.security_policy(),
-            outer.sis_table_key().table_digest,
+            outer.sis_table_key().unwrap().table_digest,
             outer.sis_modulus_profile(),
             outer.output_rank(),
             slice_geometry.physical_input_width(),
-            outer.coeff_linf_bound(),
+            outer.coeff_linf_bound().unwrap(),
             role_dims.d_b(),
         );
     let relation_rows = inputs

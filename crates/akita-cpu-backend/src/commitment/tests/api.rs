@@ -194,7 +194,7 @@ fn commit_level_params_reject_log_basis_above_i8_range() {
 #[test]
 fn commit_level_params_do_not_charge_unused_shared_d_footprint() {
     let mut params = audited_commit_params(akita_params::CommitmentSliceCount::ONE, 1, 1, 1, 1, 1);
-    let d_key = params.open().matrix.sis_table_key();
+    let d_key = params.open().matrix.sis_table_key().unwrap();
     params.open_matrix = OpenCommitMatrixParams::new_unchecked(
         d_key.policy,
         d_key.table_digest,
@@ -229,7 +229,7 @@ fn sliced_commit_params() -> CommittedGroupParams {
 }
 
 fn set_outer_width(params: &mut CommittedGroupParams, input_width: usize) {
-    let key = params.outer().matrix.sis_table_key();
+    let key = params.outer().matrix.sis_table_key().unwrap();
     params.own_group_mut().profile.outer.matrix = OuterCommitMatrixParams::new_unchecked(
         key.policy,
         key.table_digest,
@@ -394,7 +394,12 @@ fn every_slice_count_executes_through_the_composite_commitment_pipeline() {
             )
             .expect("complete source coefficients");
         let plan = CompressionChainPlan::for_complete_source(
-            sliced_params.outer().matrix.sis_table_key().modulus_profile,
+            sliced_params
+                .outer()
+                .matrix
+                .sis_table_key()
+                .unwrap()
+                .modulus_profile,
             source_coefficients,
         )
         .expect("real compression plan");

@@ -567,11 +567,11 @@ pub fn setup_prefix_precommitted_params(
                 .try_with_input_width(inner_width)?;
             let outer_commit_matrix = OuterCommitMatrixParams::new_unchecked(
                 prefix_params.outer().matrix.security_policy(),
-                prefix_params.outer().matrix.sis_table_key().table_digest,
+                prefix_params.outer().matrix.sis_table_key()?.table_digest,
                 prefix_params.outer().matrix.sis_modulus_profile(),
                 prefix_params.outer().matrix.output_rank(),
                 outer_width,
-                prefix_params.outer().matrix.coeff_linf_bound(),
+                prefix_params.outer().matrix.coeff_linf_bound()?,
                 prefix_params.outer().matrix.ring_dimension(),
             );
             return Ok(GroupOpenPhaseParams {

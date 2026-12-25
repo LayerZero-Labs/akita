@@ -189,7 +189,7 @@ fn materialize_precommitted_group_for_open_basis(
         return Ok(None);
     };
     if required_a_bound > declared_a_bound
-        || required_b_bound > layout.outer.matrix.coeff_linf_bound()
+        || required_b_bound > layout.outer.matrix.coeff_linf_bound()?
     {
         return Ok(None);
     }
@@ -335,7 +335,7 @@ impl PreparedRootProducers {
             .checked_add(self.d_width)
             .ok_or_else(|| AkitaError::InvalidSetup("root batch D width overflow".into()))?;
         let Ok(matrix) =
-            OpenCommitMatrixParams::try_new_with_min_rank(main.open_matrix.sis_table_key(), width)
+            OpenCommitMatrixParams::try_new_with_min_rank(main.open_matrix.sis_table_key()?, width)
         else {
             return Ok(None);
         };

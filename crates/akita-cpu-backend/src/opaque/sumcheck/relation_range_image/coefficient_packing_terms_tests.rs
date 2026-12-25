@@ -58,11 +58,11 @@ fn fixture_for_basis(basis: BasisMode) -> Fixture {
     let opening = params.open().matrix;
     params.open_matrix = OpenCommitMatrixParams::new_unchecked(
         opening.security_policy(),
-        opening.sis_table_key().table_digest,
+        opening.sis_table_key().unwrap().table_digest,
         opening.sis_modulus_profile(),
         opening.output_rank(),
         opening.input_width(),
-        opening.coeff_linf_bound(),
+        opening.coeff_linf_bound().unwrap(),
         d_d,
     );
     let opening_batch = OpeningClaimsLayout::new(11, 2).unwrap();

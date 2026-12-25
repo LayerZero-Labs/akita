@@ -51,7 +51,7 @@ fn certify_test_sis_bounds(lp: &mut CommittedGroupParams) {
     );
     lp.own_group_mut().profile.outer.matrix = OuterCommitMatrixParams::new_unchecked(
         lp.outer().matrix.security_policy(),
-        lp.outer().matrix.sis_table_key().table_digest,
+        lp.outer().matrix.sis_table_key().unwrap().table_digest,
         lp.outer().matrix.sis_modulus_profile(),
         lp.outer().matrix.output_rank(),
         lp.outer().matrix.input_width(),
@@ -690,11 +690,11 @@ fn packing_instance_emits_all_physical_e_coordinate_planes() {
     certify_test_sis_bounds(&mut lp);
     lp.open_matrix = OpenCommitMatrixParams::new_unchecked(
         lp.open().matrix.security_policy(),
-        lp.open().matrix.sis_table_key().table_digest,
+        lp.open().matrix.sis_table_key().unwrap().table_digest,
         lp.open().matrix.sis_modulus_profile(),
         lp.open().matrix.output_rank(),
         8,
-        lp.open().matrix.coeff_linf_bound(),
+        lp.open().matrix.coeff_linf_bound().unwrap(),
         PACK_D_D,
     );
     let opening_batch = OpeningClaimsLayout::new(8, 1).expect("opening batch");

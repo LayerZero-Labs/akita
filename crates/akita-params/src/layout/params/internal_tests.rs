@@ -226,11 +226,11 @@ fn precommitted_group_with_outer_blinding_validates_and_rejects_mismatched_width
         let outer = precommitted.profile.outer.matrix;
         precommitted.profile.outer.matrix = crate::OuterCommitMatrixParams::new_unchecked(
             outer.security_policy(),
-            outer.sis_table_key().table_digest,
+            outer.sis_table_key().unwrap().table_digest,
             outer.sis_modulus_profile(),
             outer.output_rank(),
             expected_b_width,
-            outer.coeff_linf_bound(),
+            outer.coeff_linf_bound().unwrap(),
             outer.ring_dimension(),
         );
     }
@@ -245,11 +245,11 @@ fn precommitted_group_with_outer_blinding_validates_and_rejects_mismatched_width
         let bad_width = outer.input_width().checked_add_signed(delta).unwrap();
         precommitted.profile.outer.matrix = crate::OuterCommitMatrixParams::new_unchecked(
             outer.security_policy(),
-            outer.sis_table_key().table_digest,
+            outer.sis_table_key().unwrap().table_digest,
             outer.sis_modulus_profile(),
             outer.output_rank(),
             bad_width,
-            outer.coeff_linf_bound(),
+            outer.coeff_linf_bound().unwrap(),
             outer.ring_dimension(),
         );
         assert!(matches!(

@@ -72,7 +72,7 @@ pub(super) fn build_prefix(
     .physical_input_width();
     prefix_source_params.own_group_mut().profile.outer.matrix =
         akita_params::OuterCommitMatrixParams::try_new_with_min_rank(
-            prefix_source_params.outer().matrix.sis_table_key(),
+            prefix_source_params.outer().matrix.sis_table_key().unwrap(),
             prefix_outer_width,
         )?;
     let mut prefix_params = akita_params::setup_prefix_precommitted_params(
@@ -127,7 +127,7 @@ pub(super) fn build_prefix(
     .physical_input_width();
     prefix_params.profile.outer.matrix =
         akita_params::OuterCommitMatrixParams::try_new_with_min_rank(
-            prefix_params.profile.outer.matrix.sis_table_key(),
+            prefix_params.profile.outer.matrix.sis_table_key().unwrap(),
             prefix_outer_width,
         )?;
     Ok(akita_params::scheduled_setup_prefix(

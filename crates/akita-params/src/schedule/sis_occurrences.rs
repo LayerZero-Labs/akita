@@ -3,8 +3,8 @@
 use super::FoldSchedule;
 use crate::sis::small_modulus::small_modulus_admitted_cell;
 use crate::sis::{
-    InnerCommitMatrixParams, InnerCommitSecurityRoute, SisMatrixRole, SisModulusProfileId,
-    SmallCommitPrime,
+    CommitMatrixKey, InnerCommitMatrixParams, InnerCommitSecurityRoute, LinfCommitMatrix,
+    LinfMatrixRole, SisMatrixRole, SisModulusProfileId, SmallCommitPrime,
 };
 use crate::{CompressionChainPlan, CompressionMapPlan, GroupOpenPhaseParams};
 use akita_error::AkitaError;
@@ -219,7 +219,7 @@ fn append_nonterminal_occurrences(
         small_modulus,
         occurrences,
     )?;
-    occurrences.push(open_occurrence(
+    occurrences.push(keyed_occurrence(
         format!("{location} shared D"),
         &params.open_matrix,
     ));
@@ -260,7 +260,7 @@ fn append_group_occurrences(
         &group.profile.inner.matrix,
         small_modulus,
     )?);
-    occurrences.push(outer_occurrence(
+    occurrences.push(keyed_occurrence(
         format!("{location} B"),
         &group.profile.outer.matrix,
     ));
@@ -373,33 +373,22 @@ fn small_modulus_inner_occurrence(
     }))
 }
 
-fn outer_occurrence(
+/// Occurrence of one B or D matrix under the key its rank is audited against.
+fn keyed_occurrence<R: LinfMatrixRole>(
     location: String,
-    matrix: &crate::OuterCommitMatrixParams,
+    matrix: &LinfCommitMatrix<R>,
 ) -> ScheduleSisOccurrence {
+    let bound = match matrix.security_key() {
+        CommitMatrixKey::Linf(key) => ScheduleSisBound::Linf(key.coeff_linf_bound),
+    };
     ScheduleSisOccurrence {
         location,
-        role: ScheduleSisRole::Outer,
+        role: R::ROLE.into(),
         output_rank: matrix.output_rank(),
         input_width: matrix.input_width(),
         ring_dimension: matrix.ring_dimension(),
         modulus_profile: matrix.sis_modulus_profile(),
-        bound: ScheduleSisBound::Linf(matrix.coeff_linf_bound()),
-    }
-}
-
-fn open_occurrence(
-    location: String,
-    matrix: &crate::OpenCommitMatrixParams,
-) -> ScheduleSisOccurrence {
-    ScheduleSisOccurrence {
-        location,
-        role: ScheduleSisRole::Open,
-        output_rank: matrix.output_rank(),
-        input_width: matrix.input_width(),
-        ring_dimension: matrix.ring_dimension(),
-        modulus_profile: matrix.sis_modulus_profile(),
-        bound: ScheduleSisBound::Linf(matrix.coeff_linf_bound()),
+        bound,
     }
 }
 

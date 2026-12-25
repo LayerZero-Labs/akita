@@ -111,11 +111,11 @@ fn group_role_dims_use_group_a_b_and_level_shared_d() {
     let outer = &precommitted.profile.outer.matrix;
     precommitted.profile.outer.matrix = OuterCommitMatrixParams::new_unchecked(
         outer.security_policy(),
-        outer.sis_table_key().table_digest,
+        outer.sis_table_key().unwrap().table_digest,
         outer.sis_modulus_profile(),
         outer.output_rank(),
         outer.input_width(),
-        outer.coeff_linf_bound(),
+        outer.coeff_linf_bound().unwrap(),
         64,
     );
     let dims = lp
@@ -301,7 +301,7 @@ fn precommit_admission_rejects_policy_and_basis_mismatches() {
     wrong_outer_depth.outer.digits.num_digits += 1;
     let outer = wrong_outer_depth.outer.matrix;
     wrong_outer_depth.outer.matrix = OuterCommitMatrixParams::try_new_with_min_rank(
-        outer.sis_table_key(),
+        outer.sis_table_key().unwrap(),
         outer.input_width()
             + wrong_outer_depth.inner.matrix.output_rank() * wrong_outer_depth.blocks.live_blocks,
     )
@@ -355,12 +355,12 @@ fn precommit_admission_rejects_insufficient_a_and_b_bounds() {
     let lower_b_bound = akita_params::sis::GADGET_COEFF_LINF_ANCHORS
         .iter()
         .copied()
-        .rfind(|&bound| bound < outer.coeff_linf_bound())
+        .rfind(|&bound| bound < outer.coeff_linf_bound().unwrap())
         .expect("lower supported B bound");
     low_b.outer.matrix = OuterCommitMatrixParams::try_new_with_min_rank(
         akita_params::SisTableKey {
             coeff_linf_bound: lower_b_bound,
-            ..outer.sis_table_key()
+            ..outer.sis_table_key().unwrap()
         },
         outer.input_width(),
     )
@@ -434,11 +434,11 @@ fn native_group_dimensions_are_independent_of_final_group_order() {
     let outer = &precommitted.profile.outer.matrix;
     precommitted.profile.outer.matrix = OuterCommitMatrixParams::new_unchecked(
         outer.security_policy(),
-        outer.sis_table_key().table_digest,
+        outer.sis_table_key().unwrap().table_digest,
         outer.sis_modulus_profile(),
         outer.output_rank(),
         outer.input_width() * 2,
-        outer.coeff_linf_bound(),
+        outer.coeff_linf_bound().unwrap(),
         outer.ring_dimension(),
     );
     assert_eq!(lp.d_a(), 64, "the final group remains native at A=64");

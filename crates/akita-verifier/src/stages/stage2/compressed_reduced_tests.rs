@@ -39,7 +39,7 @@ fn certify_test_matrices(params: &mut akita_params::CommittedGroupParams) {
     let outer = params.outer().matrix;
     params.own_group_mut().profile.outer.matrix = OuterCommitMatrixParams::new_unchecked(
         outer.security_policy(),
-        outer.sis_table_key().table_digest,
+        outer.sis_table_key().unwrap().table_digest,
         outer.sis_modulus_profile(),
         outer.output_rank(),
         outer.input_width(),
@@ -53,21 +53,21 @@ fn retarget_outer_and_open(params: &mut akita_params::CommittedGroupParams, dime
     let outer = params.outer().matrix;
     params.own_group_mut().profile.outer.matrix = OuterCommitMatrixParams::new_unchecked(
         outer.security_policy(),
-        outer.sis_table_key().table_digest,
+        outer.sis_table_key().unwrap().table_digest,
         outer.sis_modulus_profile(),
         outer.output_rank(),
         outer.input_width() * (d_a / dimension),
-        outer.coeff_linf_bound(),
+        outer.coeff_linf_bound().unwrap(),
         dimension,
     );
     let opening = params.open().matrix;
     params.open_matrix = OpenCommitMatrixParams::new_unchecked(
         opening.security_policy(),
-        opening.sis_table_key().table_digest,
+        opening.sis_table_key().unwrap().table_digest,
         opening.sis_modulus_profile(),
         opening.output_rank(),
         opening.input_width() * (d_a / dimension),
-        opening.coeff_linf_bound(),
+        opening.coeff_linf_bound().unwrap(),
         dimension,
     );
 }

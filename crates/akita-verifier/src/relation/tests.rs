@@ -73,21 +73,21 @@ fn mixed_replay_fixture(mode: akita_params::RingRelationMode) -> MixedReplayFixt
     let outer = &lp.outer().matrix;
     lp.own_group_mut().profile.outer.matrix = OuterCommitMatrixParams::new_unchecked(
         outer.security_policy(),
-        outer.sis_table_key().table_digest,
+        outer.sis_table_key().unwrap().table_digest,
         outer.sis_modulus_profile(),
         outer.output_rank(),
         outer.input_width() * (D_INNER / D_PROJECTED),
-        outer.coeff_linf_bound(),
+        outer.coeff_linf_bound().unwrap(),
         D_PROJECTED,
     );
     let opening = &lp.open().matrix;
     lp.open_matrix = OpenCommitMatrixParams::new_unchecked(
         opening.security_policy(),
-        opening.sis_table_key().table_digest,
+        opening.sis_table_key().unwrap().table_digest,
         opening.sis_modulus_profile(),
         opening.output_rank(),
         opening.input_width() * (D_INNER / D_PROJECTED),
-        opening.coeff_linf_bound(),
+        opening.coeff_linf_bound().unwrap(),
         D_PROJECTED,
     );
 
@@ -451,11 +451,11 @@ fn malformed_relation_property_matrix_rejects_without_panicking() {
                 fixture.lp.own_group_mut().profile.outer.matrix =
                     OuterCommitMatrixParams::new_unchecked(
                         outer.security_policy(),
-                        outer.sis_table_key().table_digest,
+                        outer.sis_table_key().unwrap().table_digest,
                         outer.sis_modulus_profile(),
                         outer.output_rank(),
                         outer.input_width(),
-                        outer.coeff_linf_bound(),
+                        outer.coeff_linf_bound().unwrap(),
                         D_INNER,
                     );
             }

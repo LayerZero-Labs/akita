@@ -82,11 +82,11 @@ fn active_setup_field_len_prices_one_physical_sliced_b_matrix() {
     let outer = lp.outer().matrix;
     lp.own_group_mut().profile.outer.matrix = OuterCommitMatrixParams::new_unchecked(
         outer.security_policy(),
-        outer.sis_table_key().table_digest,
+        outer.sis_table_key().unwrap().table_digest,
         outer.sis_modulus_profile(),
         outer.output_rank(),
         slice_geometry.physical_input_width(),
-        outer.coeff_linf_bound(),
+        outer.coeff_linf_bound().unwrap(),
         outer.ring_dimension(),
     );
 

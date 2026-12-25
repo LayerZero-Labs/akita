@@ -104,7 +104,7 @@ fn provision_setup_prefix_capacity(params: &mut CommittedGroupParams, n_prefix: 
     )
     .expect("setup-prefix slice geometry")
     .physical_input_width();
-    let outer_key = params.outer().matrix.sis_table_key();
+    let outer_key = params.outer().matrix.sis_table_key().unwrap();
     params.own_group_mut().profile.outer.matrix =
         akita_params::OuterCommitMatrixParams::try_new_with_min_rank(outer_key, outer_width)
             .expect("setup-prefix B matrix");
@@ -119,11 +119,11 @@ fn retarget_outer_dimension(
     params.own_group_mut().profile.outer.matrix =
         akita_params::sis::OuterCommitMatrixParams::new_unchecked(
             outer.security_policy(),
-            outer.sis_table_key().table_digest,
+            outer.sis_table_key().unwrap().table_digest,
             outer.sis_modulus_profile(),
             outer.output_rank(),
             outer.input_width() * column_scale,
-            outer.coeff_linf_bound(),
+            outer.coeff_linf_bound().unwrap(),
             ring_dimension,
         );
     Ok(())
@@ -137,11 +137,11 @@ fn retarget_open_dimension(
     let column_scale = open.ring_dimension() / ring_dimension;
     params.open_matrix = akita_params::sis::OpenCommitMatrixParams::new_unchecked(
         open.security_policy(),
-        open.sis_table_key().table_digest,
+        open.sis_table_key().unwrap().table_digest,
         open.sis_modulus_profile(),
         open.output_rank(),
         open.input_width() * column_scale,
-        open.coeff_linf_bound(),
+        open.coeff_linf_bound().unwrap(),
         ring_dimension,
     );
     Ok(())
@@ -501,7 +501,7 @@ fn schedule_accepts_exact_multi_group_prefix_from_mixed_producer() {
     group_params.own_group_mut().profile.outer.matrix =
         akita_params::sis::OuterCommitMatrixParams::new_unchecked(
             outer.security_policy(),
-            outer.sis_table_key().table_digest,
+            outer.sis_table_key().unwrap().table_digest,
             outer.sis_modulus_profile(),
             outer.output_rank(),
             outer.input_width(),
@@ -521,11 +521,11 @@ fn schedule_accepts_exact_multi_group_prefix_from_mixed_producer() {
     let open = &producer.open().matrix;
     producer.open_matrix = akita_params::sis::OpenCommitMatrixParams::new_unchecked(
         open.security_policy(),
-        open.sis_table_key().table_digest,
+        open.sis_table_key().unwrap().table_digest,
         open.sis_modulus_profile(),
         open.output_rank(),
         open.input_width() + precommitted_d_width,
-        open.coeff_linf_bound(),
+        open.coeff_linf_bound().unwrap(),
         open.ring_dimension(),
     );
 

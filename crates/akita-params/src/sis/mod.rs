@@ -40,7 +40,7 @@ mod physical_l2;
 pub mod small_modulus;
 
 pub use ajtai_key::{
-    ceil_supported_linf_bound, min_secure_rank, sis_table_key_for_linf_bound,
+    ceil_supported_linf_bound, min_secure_rank, sis_table_key_for_linf_bound, CommitMatrixKey,
     InnerCommitMatrixParams, LinfCommitMatrix, LinfMatrixRole, Open, OpenCommitMatrixParams, Outer,
     OuterCommitMatrixParams, ScalarCutoff, SisMatrixRole, SisModulusProfileId, SisSecurityPolicyId,
     SisTableDigest, SisTableKey, DEFAULT_SIS_SECURITY_POLICY, SUPPORTED_SIS_SECURITY_POLICIES,

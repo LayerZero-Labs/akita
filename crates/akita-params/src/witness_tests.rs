@@ -545,11 +545,11 @@ fn set_group_outer_blinding(group: &mut crate::GroupOpenPhaseParams, blinding_co
     let outer = group.profile.outer.matrix;
     group.profile.outer.matrix = crate::OuterCommitMatrixParams::new_unchecked(
         outer.security_policy(),
-        outer.sis_table_key().table_digest,
+        outer.sis_table_key().unwrap().table_digest,
         outer.sis_modulus_profile(),
         outer.output_rank(),
         width,
-        outer.coeff_linf_bound(),
+        outer.coeff_linf_bound().unwrap(),
         outer.ring_dimension(),
     );
 }
@@ -561,11 +561,11 @@ fn set_level_eval_blinding(params: &mut CommittedGroupParams, eval_blinding_cols
     let base_width = open.input_width() - old;
     params.open_matrix = crate::OpenCommitMatrixParams::new_unchecked(
         open.security_policy(),
-        open.sis_table_key().table_digest,
+        open.sis_table_key().unwrap().table_digest,
         open.sis_modulus_profile(),
         open.output_rank(),
         base_width + eval_blinding_cols,
-        open.coeff_linf_bound(),
+        open.coeff_linf_bound().unwrap(),
         open.ring_dimension(),
     );
 }
@@ -699,7 +699,7 @@ fn chunk_shape_replays_randomness_alignment_on_compressed_q128_two_group_boundar
         let outer = lp.outer().matrix;
         lp.own_group_mut().profile.outer.matrix = OuterCommitMatrixParams::new_unchecked(
             outer.security_policy(),
-            outer.sis_table_key().table_digest,
+            outer.sis_table_key().unwrap().table_digest,
             outer.sis_modulus_profile(),
             outer.output_rank(),
             outer.input_width() * (d_a / d_b),
@@ -709,11 +709,11 @@ fn chunk_shape_replays_randomness_alignment_on_compressed_q128_two_group_boundar
         let open = lp.open().matrix;
         lp.open_matrix = crate::OpenCommitMatrixParams::new_unchecked(
             open.security_policy(),
-            open.sis_table_key().table_digest,
+            open.sis_table_key().unwrap().table_digest,
             open.sis_modulus_profile(),
             open.output_rank(),
             depth_open * (d_a / 64),
-            open.coeff_linf_bound(),
+            open.coeff_linf_bound().unwrap(),
             64,
         );
         lp
@@ -741,11 +741,11 @@ fn chunk_shape_replays_randomness_alignment_on_compressed_q128_two_group_boundar
     let open = params.open().matrix;
     params.open_matrix = crate::OpenCommitMatrixParams::new_unchecked(
         open.security_policy(),
-        open.sis_table_key().table_digest,
+        open.sis_table_key().unwrap().table_digest,
         open.sis_modulus_profile(),
         open.output_rank(),
         params.open().digits.num_digits * (128 / 64) + precommit_lp.open().digits.num_digits,
-        open.coeff_linf_bound(),
+        open.coeff_linf_bound().unwrap(),
         64,
     );
 

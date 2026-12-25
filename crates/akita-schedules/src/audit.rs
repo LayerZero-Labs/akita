@@ -123,7 +123,7 @@ fn audit_outer_matrix(
     policy: &PlannerPolicy,
 ) -> Result<(), AkitaError> {
     matrix.validate()?;
-    audit_sis_key(label, matrix.sis_table_key(), SisMatrixRole::Outer, policy)
+    audit_sis_key(label, matrix.sis_table_key()?, SisMatrixRole::Outer, policy)
 }
 
 fn audit_open_matrix(
@@ -132,7 +132,7 @@ fn audit_open_matrix(
     policy: &PlannerPolicy,
 ) -> Result<(), AkitaError> {
     matrix.validate()?;
-    audit_sis_key(label, matrix.sis_table_key(), SisMatrixRole::Open, policy)
+    audit_sis_key(label, matrix.sis_table_key()?, SisMatrixRole::Open, policy)
 }
 
 fn audit_bound(label: &str, declared: u128, required: Option<u128>) -> Result<(), AkitaError> {
@@ -189,7 +189,7 @@ fn audit_frozen_group(
     )?;
     audit_bound(
         label,
-        params.profile.outer.matrix.coeff_linf_bound(),
+        params.profile.outer.matrix.coeff_linf_bound()?,
         rounded_up_collision_inf_norm(
             policy.sis_security_policy,
             policy.sis_modulus_profile,
@@ -389,7 +389,7 @@ fn audit_committed_params(
     }
     audit_bound(
         label,
-        params.outer().matrix.coeff_linf_bound(),
+        params.outer().matrix.coeff_linf_bound()?,
         rounded_up_collision_inf_norm(
             policy.sis_security_policy,
             policy.sis_modulus_profile,
@@ -402,7 +402,7 @@ fn audit_committed_params(
     )?;
     audit_bound(
         label,
-        params.open().matrix.coeff_linf_bound(),
+        params.open().matrix.coeff_linf_bound()?,
         rounded_up_collision_inf_norm(
             policy.sis_security_policy,
             policy.sis_modulus_profile,

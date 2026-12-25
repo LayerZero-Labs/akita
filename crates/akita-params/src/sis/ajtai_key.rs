@@ -572,6 +572,18 @@ pub trait LinfMatrixRole: sealed::Sealed {
     const ROLE: SisMatrixRole;
 }
 
+/// The key a B or D matrix's rank is audited against.
+///
+/// Extension seam: Euclidean B and D keys (projected-L2 shortness). A second
+/// kind of key is a new variant here; the coefficient-`L∞` accessors of
+/// [`LinfCommitMatrix`] are fallible so that every existing consumer refuses
+/// it until that consumer handles it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum CommitMatrixKey {
+    /// Generated coefficient-`L∞` table row.
+    Linf(SisTableKey),
+}
+
 /// Marker for the outer commitment matrix (B).
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
@@ -696,7 +708,7 @@ impl<R: LinfMatrixRole> LinfCommitMatrix<R> {
             self.sis_modulus_profile(),
             self.output_rank(),
             self.input_width(),
-            self.coeff_linf_bound(),
+            self.sis_table_key.coeff_linf_bound,
             self.ring_dimension(),
         )?;
         if fields.sis_table_key != self.sis_table_key {
@@ -753,9 +765,20 @@ impl<R: LinfMatrixRole> LinfCommitMatrix<R> {
         self.sis_table_key.policy
     }
 
+    /// The key this matrix's rank is audited against.
     #[inline]
-    pub fn coeff_linf_bound(&self) -> u128 {
-        self.sis_table_key.coeff_linf_bound
+    pub fn security_key(&self) -> CommitMatrixKey {
+        CommitMatrixKey::Linf(self.sis_table_key)
+    }
+
+    /// Coefficient-`L∞` collision bound of this matrix's table key.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::sis_table_key`].
+    #[inline]
+    pub fn coeff_linf_bound(&self) -> Result<u128, AkitaError> {
+        self.sis_table_key().map(|key| key.coeff_linf_bound)
     }
 
     #[inline]
@@ -763,9 +786,20 @@ impl<R: LinfMatrixRole> LinfCommitMatrix<R> {
         self.sis_table_key.modulus_profile
     }
 
+    /// The coefficient-`L∞` table key of this matrix.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AkitaError::InvalidSetup`] when the matrix is priced by a key
+    /// of another kind. Every consumer that reasons about a coefficient-`L∞`
+    /// collision reads the key through this accessor or
+    /// [`Self::coeff_linf_bound`], so such a matrix is refused there and never
+    /// read as an `L∞`-priced one.
     #[inline]
-    pub fn sis_table_key(&self) -> SisTableKey {
-        self.sis_table_key
+    pub fn sis_table_key(&self) -> Result<SisTableKey, AkitaError> {
+        match self.security_key() {
+            CommitMatrixKey::Linf(key) => Ok(key),
+        }
     }
 
     #[inline]
@@ -794,7 +828,7 @@ impl<R: LinfMatrixRole> LinfCommitMatrix<R> {
         bytes.extend_from_slice(&self.sis_table_key.ring_dimension.to_le_bytes());
         push_usize(bytes, self.output_rank());
         push_usize(bytes, self.input_width());
-        push_u128(bytes, self.coeff_linf_bound());
+        push_u128(bytes, self.sis_table_key.coeff_linf_bound);
     }
 }
 
@@ -826,7 +860,10 @@ mod linf_matrix_tests {
     fn role_markers_stamp_their_protocol_role() {
         assert_eq!(<Outer as LinfMatrixRole>::ROLE, SisMatrixRole::Outer);
         assert_eq!(<Open as LinfMatrixRole>::ROLE, SisMatrixRole::Open);
-        assert_eq!(STATIC_OUTER.sis_table_key().role, SisMatrixRole::Outer);
+        assert_eq!(
+            STATIC_OUTER.sis_table_key().unwrap().role,
+            SisMatrixRole::Outer
+        );
     }
 
     #[test]
@@ -846,7 +883,7 @@ mod linf_matrix_tests {
     fn min_rank_construction_rejects_another_roles_key() {
         // The D slot must not accept a B-role table key. This is the check the
         // sealed role parameter makes unambiguous.
-        let outer_key = STATIC_OUTER.sis_table_key();
+        let outer_key = STATIC_OUTER.sis_table_key().unwrap();
         assert!(OpenCommitMatrixParams::try_new_with_min_rank(outer_key, 128).is_err());
         assert!(OuterCommitMatrixParams::try_new_with_min_rank(outer_key, 128).is_ok());
     }
