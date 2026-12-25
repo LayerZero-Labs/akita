@@ -33,15 +33,15 @@ use akita_challenges::FoldChallengeDistribution;
 use akita_error::AkitaError;
 use akita_params::sis::{
     decomposed_s_block_ring_count, num_digits_for_linf_cap, num_digits_inner_for_bound,
-    num_digits_open, rounded_up_collision_inf_norm, rounded_up_role_a_inf_norm,
+    num_digits_open, rounded_up_collision_bound, rounded_up_role_a_inf_norm,
     BalancedSignedDigitFoldPolicy, FoldFailureTarget, FoldWitnessNorms, HonestFoldPolicy,
     HonestFoldSizingQuery, InnerCommitMatrixParams, OpenCommitMatrixParams,
-    OuterCommitMatrixParams,
+    OuterCommitMatrixParams, ScheduleSisBound,
 };
 use akita_params::{
     active_setup_field_len, padded_setup_prefix_len, CommitmentRingDims, CommittedGroupParams,
     DecompositionParams, GroupCommitPhaseParams, GroupOpenPhaseParams, OpeningClaimsLayout,
-    PolynomialGroupLayout, TranscriptGrindingCost,
+    PolynomialGroupLayout, SegmentBound, TranscriptGrindingCost,
 };
 #[cfg(all(test, feature = "catalog-gen"))]
 use akita_params::{try_extension_opening_reduction_level_bytes, PlannedFoldSchedule};

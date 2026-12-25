@@ -382,7 +382,13 @@ mod committed_group_tests {
                 .matrix
                 .coeff_linf_bound()
                 .expect("L infinity test matrix"),
-            group.profile.outer.matrix.coeff_linf_bound(),
+            group
+                .profile
+                .outer
+                .matrix
+                .sis_table_key()
+                .unwrap()
+                .coeff_linf_bound,
         ];
         for bound in bounds {
             let encoded = bound.to_le_bytes();
@@ -439,15 +445,7 @@ mod committed_group_tests {
         malformed.push(wrong_polynomial_count);
 
         let mut wrong_physical_width = baseline.clone();
-        wrong_physical_width.profile.outer.matrix = OuterCommitMatrixParams::new_unchecked(
-            outer.security_policy(),
-            outer.sis_table_key().table_digest,
-            outer.sis_modulus_profile(),
-            outer.output_rank(),
-            outer.input_width() + 1,
-            outer.coeff_linf_bound(),
-            outer.ring_dimension(),
-        );
+        wrong_physical_width.profile.outer.matrix = outer.with_input_width(outer.input_width() + 1);
         malformed.push(wrong_physical_width);
 
         for candidate in malformed {

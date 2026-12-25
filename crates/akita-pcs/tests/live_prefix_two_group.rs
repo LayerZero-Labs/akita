@@ -21,9 +21,9 @@ use akita_params::sis::{
 use akita_params::{
     lagrange_weights, BasisMode, BlockGeometry, ChunkedWitnessCfg, CommitmentSliceGeometry,
     CommittedGroupBatchProfile, CommittedGroupParams, DecompositionParams, GadgetDigits,
-    GroupCommitPhaseParams, InnerCommitMatrixParams, OpeningMethod, OuterCommitMatrixParams,
-    PolynomialGroupLayout, PrecommittedGroupProfiles, ScheduleLookupKey, SetupContributionMode,
-    SetupMode, SisMatrixRole, SisModulusProfileId,
+    GroupCommitPhaseParams, InnerCommitMatrixParams, OpeningMethod, PolynomialGroupLayout,
+    PrecommittedGroupProfiles, ScheduleLookupKey, SetupContributionMode, SetupMode, SisMatrixRole,
+    SisModulusProfileId,
 };
 use akita_pcs::AkitaCommitmentScheme;
 use akita_prover::SelectedProverOpeningData;
@@ -213,11 +213,12 @@ fn reblock_profile(
         own.profile.outer.matrix.ring_dimension(),
     )
     .expect("slice geometry");
-    own.profile.outer.matrix = OuterCommitMatrixParams::try_new_with_min_rank(
-        own.profile.outer.matrix.sis_table_key(),
-        slices.physical_input_width(),
-    )
-    .expect("outer matrix");
+    own.profile.outer.matrix = own
+        .profile
+        .outer
+        .matrix
+        .try_with_min_rank(slices.physical_input_width())
+        .expect("outer matrix");
     params
 }
 

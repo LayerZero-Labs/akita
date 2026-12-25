@@ -2,9 +2,10 @@
 //!
 //! After the prover's folded witness message `v` is absorbed, the protocol
 //! samples sparse ring elements `c` used to fold the witness toward the next
-//! commitment. Every [`SparseChallengeConfig`] is a fixed-weight signed shell:
-//! `count_pm1` coefficients at ±1 and `count_pm2` at ±2. The decoder lives in
-//! [`stream`]; this module holds the certified operator-norm predicates.
+//! commitment. Every [`SparseChallengeConfig`](crate::SparseChallengeConfig)
+//! is a fixed-weight signed shell: `count_pm1` coefficients at ±1 and
+//! `count_pm2` at ±2. The decoder lives in [`stream`]; this module holds the
+//! certified operator-norm predicates.
 
 mod constant_time;
 mod indexed;
@@ -24,7 +25,6 @@ use akita_error::AkitaError;
 use std::sync::{Arc, OnceLock};
 
 use crate::operator_norm::{OperatorNormCertificate, RootRounding, OPERATOR_NORM_CERTIFICATES};
-use crate::{OperatorNormRejection, SparseChallengeConfig};
 
 use op_norm::OpNormTable;
 
@@ -48,6 +48,8 @@ fn op_norm_table(certificate: &OperatorNormCertificate) -> Result<Arc<OpNormTabl
         let policy = certificate.rejection;
         let build = match certificate.root_rounding {
             RootRounding::SignedEnclosure => OpNormTable::new,
+            #[cfg(feature = "projected-l2")]
+            RootRounding::Reflected => OpNormTable::new_reflected,
         };
         let table = build(
             certificate.ring_dimension,
@@ -81,21 +83,15 @@ enum ChallengePolicy {
 }
 
 impl ChallengePolicy {
-    fn new(
-        ring_d: usize,
-        cfg: &SparseChallengeConfig,
-        rejection: Option<OperatorNormRejection>,
-    ) -> Result<Self, AkitaError> {
-        let Some(rejection) = rejection else {
+    /// Predicate of a family whose certificate row the caller already looked
+    /// up, or no predicate for an unfiltered family.
+    fn new(certificate: Option<&'static OperatorNormCertificate>) -> Result<Self, AkitaError> {
+        let Some(certificate) = certificate else {
             return Ok(Self::Unrestricted);
         };
-        let certificate = rejection
-            .certificate(ring_d, cfg)
-            .map_err(|error| AkitaError::InvalidSetup(error.into()))?;
-        let table = op_norm_table(certificate)?;
         Ok(Self::OperatorNorm {
-            threshold: rejection.threshold,
-            table,
+            threshold: certificate.rejection.threshold,
+            table: op_norm_table(certificate)?,
         })
     }
 }

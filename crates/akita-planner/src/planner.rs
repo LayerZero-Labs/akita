@@ -14,7 +14,7 @@ pub(crate) use root_openings::smallest_witness_root_candidates;
 
 use akita_error::{checked, AkitaError};
 use akita_params::sis::{
-    decomposed_s_block_ring_count, num_digits_open, rounded_up_collision_inf_norm,
+    decomposed_s_block_ring_count, num_digits_open, rounded_up_collision_bound,
     rounded_up_role_a_inf_norm, CommittedSourceContract, FoldFailureTarget, HonestFoldPolicy,
     HonestFoldSizingQuery, OpenCommitMatrixParams, SisMatrixRole,
 };
@@ -22,7 +22,7 @@ use akita_params::ScheduleLookupKey;
 use akita_params::{
     CommitmentRingDims, CommittedGroupParams, DecompositionParams, GroupCommitPhaseParams,
     GroupOpenPhaseParams, OpeningClaimsLayout, PlannedFoldSchedule, PolynomialGroupLayout,
-    PrecommittedGroupAdmissionPolicy,
+    PrecommittedGroupAdmissionPolicy, SegmentBound,
 };
 
 use akita_schedules::planner_support::projected_collision_role_price;
@@ -179,17 +179,24 @@ fn materialize_precommitted_group_for_open_basis(
         layout.inner.matrix.coeff_linf_bound().ok_or_else(|| {
             AkitaError::InvalidSetup("precommitted A cannot use an L2 route".into())
         })?;
-    let Some(required_b_bound) = rounded_up_collision_inf_norm(
+    let Some(required_b_bound) = rounded_up_collision_bound(
         policy.sis_security_policy,
         policy.sis_modulus_profile,
         SisMatrixRole::Outer,
         layout.outer.matrix.ring_dimension(),
-        log_basis_open,
+        SegmentBound::DigitRange {
+            log_basis: log_basis_open,
+        },
     ) else {
         return Ok(None);
     };
     if required_a_bound > declared_a_bound
-        || required_b_bound > layout.outer.matrix.coeff_linf_bound()
+        || !layout
+            .outer
+            .matrix
+            .security_key()
+            .priced_bound()
+            .covers(required_b_bound)
     {
         return Ok(None);
     }
@@ -334,9 +341,7 @@ impl PreparedRootProducers {
             .input_width()
             .checked_add(self.d_width)
             .ok_or_else(|| AkitaError::InvalidSetup("root batch D width overflow".into()))?;
-        let Ok(matrix) =
-            OpenCommitMatrixParams::try_new_with_min_rank(main.open_matrix.sis_table_key(), width)
-        else {
+        let Ok(matrix) = main.open_matrix.try_with_min_rank(width) else {
             return Ok(None);
         };
         let groups = self

@@ -278,11 +278,11 @@ where
     .unwrap();
     let other_outer = OuterCommitMatrixParams::try_new(
         outer.security_policy(),
-        outer.sis_table_key().table_digest,
+        outer.sis_table_key().unwrap().table_digest,
         other,
         outer.output_rank(),
         outer.input_width(),
-        outer.coeff_linf_bound(),
+        outer.sis_table_key().unwrap().coeff_linf_bound,
         outer.ring_dimension(),
     )
     .unwrap();
@@ -329,6 +329,7 @@ fn assert_decode_rejects_profile<F>(
         .outer
         .matrix
         .sis_table_key()
+        .unwrap()
         .table_digest
         .0;
     let tag_offsets: Vec<usize> = bytes

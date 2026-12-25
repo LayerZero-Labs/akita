@@ -67,8 +67,12 @@ pub(crate) struct PreparedFoldReplay<'a, F: Field, E: Field, V = E> {
 
 #[derive(Clone, Copy)]
 pub(crate) enum NextWitnessPlan {
-    OuterPayload { coefficient_count: usize },
-    TerminalT { coefficient_count: usize },
+    /// The successor's outer payload, of
+    /// [`FoldProofShape::next_outer_payload_coeffs`] coefficients.
+    OuterPayload,
+    TerminalT {
+        coefficient_count: usize,
+    },
 }
 
 /// Witness a fold hands to its successor, in the shape [`NextWitnessPlan`] fixed.
@@ -270,20 +274,13 @@ where
     E: ExtField<F> + ChallengeCodec,
 {
     let witness = match prepared.next_witness {
-        NextWitnessPlan::OuterPayload { coefficient_count } => {
-            if coefficient_count != prepared.fold_shape.next_outer_payload_coeffs() {
-                return Err(AkitaError::InvalidSetup(
-                    "native successor payload disagrees with the fold proof shape".into(),
-                ));
+        NextWitnessPlan::OuterPayload => grinding.receive_public_field_group(
+            akita_types::FoldSite::NextWitnessPayload {
+                level: prepared.level,
             }
-            grinding.receive_public_field_group(
-                akita_types::FoldSite::NextWitnessPayload {
-                    level: prepared.level,
-                }
-                .id()?,
-                coefficient_count,
-            )?
-        }
+            .id()?,
+            prepared.fold_shape.next_outer_payload_coeffs(),
+        )?,
         NextWitnessPlan::TerminalT { coefficient_count } => grinding.receive_field_group(
             akita_types::FoldSite::NextWitnessInnerState {
                 level: prepared.level,
@@ -297,7 +294,7 @@ where
         return Err(AkitaError::InvalidProof);
     }
     match prepared.next_witness {
-        NextWitnessPlan::OuterPayload { .. } => Ok(NextWitness::OuterPayload(witness)),
+        NextWitnessPlan::OuterPayload => Ok(NextWitness::OuterPayload(witness)),
         NextWitnessPlan::TerminalT { .. } => {
             if !witness.can_decode_vec(prepared.next_witness_ring_dim) {
                 return Err(AkitaError::InvalidProof);

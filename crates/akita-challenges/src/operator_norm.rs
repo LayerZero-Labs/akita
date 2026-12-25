@@ -9,6 +9,10 @@
 //! pool. Adding a filter is adding a row with its evidence.
 
 use crate::SparseChallengeConfig;
+use akita_error::AkitaError;
+
+#[cfg(feature = "projected-l2")]
+mod projected_l2;
 
 /// D=64 exact shell used by the selective-L2 operator-norm route.
 ///
@@ -73,13 +77,17 @@ impl OperatorNormRejection {
         self,
         ring_d: usize,
         config: &SparseChallengeConfig,
-    ) -> Result<&'static OperatorNormCertificate, &'static str> {
+    ) -> Result<&'static OperatorNormCertificate, AkitaError> {
         OPERATOR_NORM_CERTIFICATES
             .iter()
             .find(|row| {
                 row.rejection == self && row.ring_dimension == ring_d && row.config == *config
             })
-            .ok_or("unsupported operator-norm rejection policy or challenge family")
+            .ok_or_else(|| {
+                AkitaError::InvalidSetup(
+                    "unsupported operator-norm rejection policy or challenge family".into(),
+                )
+            })
     }
 }
 
@@ -92,6 +100,10 @@ impl OperatorNormRejection {
 pub(crate) enum OperatorNormSelection {
     /// Every fold on the selective-L2 route at the row's ring dimension.
     SelectiveL2,
+    /// Only a family built with the row's rejection. No schedule builds one
+    /// yet; the projected L2 norm check will.
+    #[cfg(feature = "projected-l2")]
+    ProjectedL2,
 }
 
 /// How a filter's fixed-point root table is built. A table entry decides
@@ -106,13 +118,18 @@ pub(crate) enum RootRounding {
     /// Round the interval enclosure of each signed root coordinate to its
     /// floor midpoint.
     SignedEnclosure,
+    /// Take the `SignedEnclosure` entries of the first quadrant and obtain
+    /// every other entry by reflecting one of them, so that the predicate is
+    /// exactly invariant under `x -> x^j` for odd `j`.
+    #[cfg(feature = "projected-l2")]
+    Reflected,
 }
 
 /// Lower bounds used to size an operator-norm candidate pool.
 ///
 /// `accept` is a rational `u / v` for the probability that one candidate is
-/// accepted: the exact in-range rate times a sizing predicate rate a few
-/// standard errors below a measured rate. It is an estimate, not a proven
+/// accepted: the exact in-range rate times a sizing predicate rate below a
+/// measured rate, both stated at each row. It is an estimate, not a proven
 /// bound; the certificate proves only a lower combined rate. `fail_bits` is a
 /// rational lower bound on `-log2(1 - u / v)`. A wrong rate changes only how
 /// often an honest message runs out, never which challenges are accepted.
@@ -172,6 +189,10 @@ pub(crate) const OPERATOR_NORM_CERTIFICATES: &[OperatorNormCertificate] = &[
         },
         accepted_set_bits: 128,
     },
+    #[cfg(feature = "projected-l2")]
+    projected_l2::D256_CERTIFICATE,
+    #[cfg(feature = "projected-l2")]
+    projected_l2::D512_CERTIFICATE,
 ];
 
 fn selective_l2_certificate(ring_d: usize) -> Option<&'static OperatorNormCertificate> {
@@ -207,12 +228,30 @@ mod tests {
     const CERTIFICATE_FILES: [&str; OPERATOR_NORM_CERTIFICATES.len()] = [
         "d64/cert_d64_a31_b11_gamma18.json",
         "d128/cert_d128_w31_gamma13.json",
+        #[cfg(feature = "projected-l2")]
+        "d256/cert_d256_w23_gamma11.json",
+        #[cfg(feature = "projected-l2")]
+        "d512/cert_d512_w19_gamma11.json",
     ];
 
     /// The exact checkers under `scripts/operator_norm/` prove each file's
     /// statement; this pins every row to the statement its file makes.
     #[test]
     fn certificate_rows_match_the_shipped_certificates() {
+        // Lookups take the first matching row, by family or by route and
+        // dimension, so neither key may repeat.
+        for (index, row) in OPERATOR_NORM_CERTIFICATES.iter().enumerate() {
+            for other in &OPERATOR_NORM_CERTIFICATES[index + 1..] {
+                assert_ne!(
+                    (other.ring_dimension, other.config),
+                    (row.ring_dimension, row.config)
+                );
+                assert_ne!(
+                    (other.selection, other.ring_dimension),
+                    (row.selection, row.ring_dimension)
+                );
+            }
+        }
         for (row, file) in OPERATOR_NORM_CERTIFICATES.iter().zip(CERTIFICATE_FILES) {
             let path = format!(
                 "{}/../../scripts/operator_norm/{file}",

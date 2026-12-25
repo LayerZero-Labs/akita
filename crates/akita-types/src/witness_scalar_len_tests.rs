@@ -33,21 +33,21 @@ mod tests {
             params.own_group_mut().profile.outer.matrix =
                 akita_params::OuterCommitMatrixParams::new_unchecked(
                     outer.security_policy(),
-                    outer.sis_table_key().table_digest,
+                    outer.sis_table_key().unwrap().table_digest,
                     outer.sis_modulus_profile(),
                     outer.output_rank(),
                     outer.input_width() * 2,
-                    outer.coeff_linf_bound(),
+                    outer.sis_table_key().unwrap().coeff_linf_bound,
                     64,
                 );
             let open = params.open().matrix;
             params.open_matrix = akita_params::OpenCommitMatrixParams::new_unchecked(
                 open.security_policy(),
-                open.sis_table_key().table_digest,
+                open.sis_table_key().unwrap().table_digest,
                 open.sis_modulus_profile(),
                 open.output_rank(),
                 open.input_width() * 4,
-                open.coeff_linf_bound(),
+                open.sis_table_key().unwrap().coeff_linf_bound,
                 32,
             );
         }
@@ -189,11 +189,11 @@ mod tests {
         let opening = params.open().matrix;
         params.open_matrix = akita_params::OpenCommitMatrixParams::new_unchecked(
             opening.security_policy(),
-            opening.sis_table_key().table_digest,
+            opening.sis_table_key().unwrap().table_digest,
             opening.sis_modulus_profile(),
             opening.output_rank(),
             opening.input_width(),
-            opening.coeff_linf_bound(),
+            opening.sis_table_key().unwrap().coeff_linf_bound,
             128,
         );
         params
@@ -655,11 +655,11 @@ mod tests {
             let open = params.open().matrix;
             params.open_matrix = akita_params::OpenCommitMatrixParams::new_unchecked(
                 open.security_policy(),
-                open.sis_table_key().table_digest,
+                open.sis_table_key().unwrap().table_digest,
                 open.sis_modulus_profile(),
                 open.output_rank(),
                 open.input_width() * 2,
-                open.coeff_linf_bound(),
+                open.sis_table_key().unwrap().coeff_linf_bound,
                 64,
             );
             for extension_degree in [1, 2, 4] {
