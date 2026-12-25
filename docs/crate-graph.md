@@ -96,6 +96,7 @@ graph TD
   Types --> Ser
   Types --> Sumcheck
   Types --> Transcript
+  Types -. projected-l2 .-> Projection
   SisEstimator --> Params
   Planner --> Error
   Planner --> Challenges

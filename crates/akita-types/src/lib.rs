@@ -12,6 +12,8 @@ pub mod instance_descriptor;
 mod l2_sites;
 pub mod ntt_cache;
 pub mod opening_claims;
+#[cfg(feature = "projected-l2")]
+mod projected_l2_sites;
 pub mod proof;
 #[cfg(feature = "binary")]
 mod relation_bridge;
@@ -51,6 +53,8 @@ pub use ntt_cache::{
     PreparedNttTailPairView, PreparedVerifierNttCacheBinding, PreparedVerifierNttCacheMetadata,
     ProtocolCrtNttParams, PREPARED_VERIFIER_NTT_CACHE_MAX_BYTES,
 };
+#[cfg(feature = "projected-l2")]
+pub use projected_l2_sites::{projected_l2_message, ProjectedL2Message};
 pub use proof::{
     assemble_compressed_relation_rhs, assemble_relation_rhs, build_compression_relation_weights,
     build_reduced_compression_relation_weights, build_terminal_response_from_payload,

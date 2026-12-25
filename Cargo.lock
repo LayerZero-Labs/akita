@@ -323,6 +323,7 @@ dependencies = [
  "akita-challenges",
  "akita-error",
  "akita-params",
+ "akita-projection",
  "akita-serialization",
  "akita-sumcheck",
  "akita-transcript",
