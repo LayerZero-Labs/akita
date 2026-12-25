@@ -9,9 +9,9 @@
 //! log grid enters the comparison. The `-grid2` rows rerun with the grid twice as fine in
 //! every direction and half the slack.
 
-use std::collections::HashMap;
 use std::time::Instant;
 
+use crate::hash::FxHashMap;
 use crate::model::{
     Axes, Choice, Geometry, KeptPrefix, Level, Model, RootPin, Storage, Terminal, TerminalWire,
     Witness,
@@ -139,10 +139,61 @@ pub(crate) struct State {
     packing_ended: bool,
 }
 
+/// Grid cell of a partial schedule: payload and packing restrictions, priced relation
+/// rounds, and the log-grid cells of its cell count, energy and cell bound.
+type GridKey = (bool, bool, usize, i64, i64, i64);
+
 /// The cheapest candidate per grid cell, with the level that reached it. Its node is
 /// recorded only once it survives dominance pruning, which bounds memory by the kept
 /// frontiers.
-type Frontier = HashMap<(bool, bool, usize, i64, i64, i64), (State, Node)>;
+type Frontier = FxHashMap<GridKey, (State, Node)>;
+
+/// Partial schedules already expanded at a depth `>= PACKED_PREFIX_LEVELS`.
+///
+/// From that depth on a fold does not depend on its depth: `geometries`, `digit_bases` and
+/// the payload modes read the index only below `PACKED_PREFIX_LEVELS` or at 0, and
+/// `Model::level` and `Model::terminal` only at 0. An archived state expanded at depth `i`
+/// with no more cells, energy, cell bound or priced rounds, the same restrictions, and a
+/// cost in the same `cost_slack` tier or a lower one than a candidate for depth `j > i` has
+/// at least as many levels left. So every continuation of the candidate, terminal
+/// included, is also a continuation of the archived state at no higher cost, which the
+/// search has already explored; the candidate is dropped under the same rule as
+/// `undominated`. A query reads the candidate's grid cell and the seven cells one step
+/// lower in cells, energy and cell bound; a dominating state outside them is missed, which
+/// costs only speed.
+#[derive(Default)]
+struct Archive {
+    cells: FxHashMap<GridKey, Vec<State>>,
+}
+
+impl Archive {
+    fn insert(&mut self, key: GridKey, state: State) {
+        self.cells.entry(key).or_default().push(state);
+    }
+
+    fn dominates(&self, key: GridKey, candidate: &State, cost_slack: f64) -> bool {
+        let tier = |state: &State| (state.cost / cost_slack).floor() as i64;
+        let (raw_started, packing_ended, rounds, cells, energy, cell_bound) = key;
+        (0..8).any(|step: i64| {
+            let neighbour = (
+                raw_started,
+                packing_ended,
+                rounds,
+                cells - (step & 1),
+                energy - ((step >> 1) & 1),
+                cell_bound - ((step >> 2) & 1),
+            );
+            self.cells.get(&neighbour).is_some_and(|archived| {
+                archived.iter().any(|other| {
+                    other.witness.cells <= candidate.witness.cells
+                        && other.witness.energy <= candidate.witness.energy
+                        && other.witness.cell_bound <= candidate.witness.cell_bound
+                        && tier(other) <= tier(candidate)
+                })
+            })
+        })
+    }
+}
 
 fn powers_of_two(range: std::ops::RangeInclusive<u32>) -> impl Iterator<Item = usize> {
     range.map(|log2| 1usize << log2)
@@ -292,29 +343,21 @@ impl Search<'_> {
             let compressed = level.compressed;
             let geometry = level.geometry;
             let cost = state.cost + self.level_cost(&level);
-            let raw_started = state.raw_started || !compressed;
-            let packing_ended = state.packing_ended || geometry.subring.is_none();
-            let key = (
-                raw_started,
-                packing_ended,
-                self.priced_rounds(&level.output),
-                ((level.output.cells as f64).log2() * self.grid.cells_per_octave).ceil() as i64,
-                (level.output.energy.log2() * self.grid.energy_per_octave).ceil() as i64,
-                (level.output.cell_bound.log2() * self.grid.cell_bound_per_octave).ceil() as i64,
-            );
+            let candidate = State {
+                witness: level.output,
+                cost,
+                node: None,
+                raw_started: state.raw_started || !compressed,
+                packing_ended: state.packing_ended || geometry.subring.is_none(),
+            };
+            let key = self.grid_key(&candidate);
             if next.get(&key).is_some_and(|(kept, _)| kept.cost <= cost) {
                 return;
             }
             next.insert(
                 key,
                 (
-                    State {
-                        witness: level.output,
-                        cost,
-                        node: None,
-                        raw_started,
-                        packing_ended,
-                    },
+                    candidate,
                     Node {
                         parent: state.node,
                         level,
@@ -322,6 +365,18 @@ impl Search<'_> {
                 ),
             );
         });
+    }
+
+    fn grid_key(&self, state: &State) -> GridKey {
+        let witness = &state.witness;
+        (
+            state.raw_started,
+            state.packing_ended,
+            self.priced_rounds(witness),
+            ((witness.cells as f64).log2() * self.grid.cells_per_octave).ceil() as i64,
+            (witness.energy.log2() * self.grid.energy_per_octave).ceil() as i64,
+            (witness.cell_bound.log2() * self.grid.cell_bound_per_octave).ceil() as i64,
+        )
     }
 
     /// Relation rounds of the level that produced `witness`, where the next level prices
@@ -371,7 +426,7 @@ impl Search<'_> {
                 .zip(live.chunks(chunk))
                 .map(|(cache, states)| {
                     scope.spawn(move || {
-                        let mut next = Frontier::new();
+                        let mut next = Frontier::default();
                         for state in states {
                             if self
                                 .deadline
@@ -390,7 +445,7 @@ impl Search<'_> {
                 .map(|handle| handle.join().ok().flatten())
                 .collect()
         });
-        let mut merged = Frontier::new();
+        let mut merged = Frontier::default();
         for part in parts {
             for (key, candidate) in part? {
                 if merged
@@ -423,6 +478,7 @@ impl Search<'_> {
             .collect();
         let mut best: Option<(f64, Option<usize>, Terminal)> = None;
         let mut kept = Vec::new();
+        let mut archive = Archive::default();
         let first = self.model.prefix.map_or(0, |prefix| prefix.levels);
         for index in first..=self.grid.max_levels {
             if index > 0 {
@@ -447,13 +503,23 @@ impl Search<'_> {
                 .filter(|state| best.as_ref().is_none_or(|best| state.cost < best.0))
                 .copied()
                 .collect();
-            let Some(next) = self.expand_all(&mut caches, index, &live) else {
+            if index >= PACKED_PREFIX_LEVELS {
+                for state in &live {
+                    archive.insert(self.grid_key(state), *state);
+                }
+            }
+            let Some(mut next) = self.expand_all(&mut caches, index, &live) else {
                 return Searched {
                     plan: None,
                     kept,
                     timed_out: true,
                 };
             };
+            if index + 1 >= PACKED_PREFIX_LEVELS {
+                next.retain(|&key, (state, _)| {
+                    !archive.dominates(key, state, self.grid.cost_slack)
+                });
+            }
             frontier = undominated(
                 next.into_values().collect(),
                 self.grid.cost_slack,

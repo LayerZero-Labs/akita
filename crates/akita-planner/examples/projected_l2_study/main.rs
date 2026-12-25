@@ -16,6 +16,7 @@
 mod baseline;
 mod calibrate;
 mod caps;
+mod hash;
 mod json;
 mod model;
 mod proj;

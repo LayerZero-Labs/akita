@@ -1,7 +1,6 @@
 //! Projection image bytes and lift slack from the real `akita_projection` plan selector.
 
-use std::collections::HashMap;
-
+use crate::hash::FxHashMap;
 use akita_projection::ProjectionPlan;
 
 use crate::model::ceil_log2;
@@ -45,7 +44,7 @@ pub(crate) enum ProjectionLimit {
 
 pub(crate) struct ProjectionCache {
     modulus: u128,
-    plans: HashMap<(u32, u32, u32), Result<Projection, ProjectionLimit>>,
+    plans: FxHashMap<(u32, u32, u32), Result<Projection, ProjectionLimit>>,
 }
 
 fn describe(plan: &ProjectionPlan) -> Projection {
@@ -92,7 +91,7 @@ impl ProjectionCache {
     pub(crate) fn new(modulus: u128) -> Self {
         Self {
             modulus,
-            plans: HashMap::new(),
+            plans: FxHashMap::default(),
         }
     }
 

@@ -224,7 +224,7 @@ impl Axes {
                 " terminal=i16-fit"
             },
             if self.outer_ring_32 {
-                " B,D ring>=32"
+                " B,D ring>=32 (Euclidean keys; Fp64 32 raw only)"
             } else {
                 ""
             },
