@@ -274,6 +274,8 @@ Implementation:
   pool sizes and the decoder.
 - `crates/akita-challenges/src/sampler/op_norm.rs` checks the certified
   operator-norm predicate.
+- `crates/akita-challenges/src/operator_norm.rs` lists the certified filters
+  and the set size each certificate proves.
 - `crates/akita-params/src/transcript_grinding.rs` prices the fold proof of
   work as its own run kind, `FoldChallengeWork`.
 

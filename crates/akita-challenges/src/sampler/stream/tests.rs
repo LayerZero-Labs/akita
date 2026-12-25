@@ -1,4 +1,5 @@
 use super::*;
+use crate::operator_norm::OPERATOR_NORM_CERTIFICATES;
 use crate::{D128_SELECTIVE_L2_CHALLENGE_CONFIG, D64_SELECTIVE_L2_CHALLENGE_CONFIG};
 
 struct SplitMix(u64);
@@ -47,19 +48,11 @@ fn production_families() -> Vec<(usize, SparseChallengeConfig, u32)> {
     .collect()
 }
 
-fn operator_norm_families() -> [(usize, SparseChallengeConfig, OperatorNormRejection); 2] {
-    [
-        (
-            64,
-            D64_SELECTIVE_L2_CHALLENGE_CONFIG,
-            OperatorNormRejection::D64_SELECTIVE_L2,
-        ),
-        (
-            128,
-            D128_SELECTIVE_L2_CHALLENGE_CONFIG,
-            OperatorNormRejection::D128_SELECTIVE_L2,
-        ),
-    ]
+fn operator_norm_families() -> Vec<(usize, SparseChallengeConfig, OperatorNormRejection)> {
+    OPERATOR_NORM_CERTIFICATES
+        .iter()
+        .map(|row| (row.ring_dimension, row.config, row.rejection))
+        .collect()
 }
 
 /// Colexicographic rank of an increasing subset.
@@ -128,7 +121,16 @@ fn unfiltered_widths_match_the_production_ladder() {
 
 #[test]
 fn operator_norm_pools_match_the_specification() {
-    let [(d64, c64, r64), (d128, c128, r128)] = operator_norm_families();
+    let (d64, c64, r64) = (
+        64,
+        D64_SELECTIVE_L2_CHALLENGE_CONFIG,
+        OperatorNormRejection::D64_SELECTIVE_L2,
+    );
+    let (d128, c128, r128) = (
+        128,
+        D128_SELECTIVE_L2_CHALLENGE_CONFIG,
+        OperatorNormRejection::D128_SELECTIVE_L2,
+    );
     for (count, pool, bytes) in [
         (4, 297, 4864),
         (6, 327, 5360),
@@ -368,8 +370,11 @@ fn pool_len_by_scan(count: usize, rates: &PoolRates) -> Result<usize, AkitaError
     usize::try_from(pool).map_err(|_| overflow())
 }
 
-fn production_pool_rates() -> [PoolRates; 2] {
-    operator_norm_families().map(|(_, _, rejection)| operator_norm_rates(rejection).unwrap().0)
+fn production_pool_rates() -> Vec<PoolRates> {
+    OPERATOR_NORM_CERTIFICATES
+        .iter()
+        .map(|row| row.pool)
+        .collect()
 }
 
 fn assert_pool_matches_scan(rates: &PoolRates, count: usize) {
