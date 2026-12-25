@@ -286,7 +286,7 @@ For a projected-L2 level `h`, replace Akita's eq. 189 and eq. 190 by
 
 ```text
 ε_h^PL2     := ε_cw,h + ε_seed,h
-               + (1 + k_ring,h + ⌈log n_h⌉ + c_h·ν + 2 + c_h + s_h·N_SB + 3ν) / |E|,
+               + (1 + k_ring,h + ⌈log n_h⌉ + c_h·ν + 1 + c_h + s_h·N_SB + 3ν) / |E|,
 ε_h^sch,PL2 := ε_h^PL2 + o_h·2·log₂ N^R_setup,h / |E|,
 ```
 
@@ -297,9 +297,9 @@ where:
 - `ε_seed,h = max_j ε_{Π,j} ≤ 2^-136` (Theorem 4);
 - the numerators are Lemma 5's: 1 for `λ`; `k_ring,h` for `α` and
   `⌈log n_h⌉` for `τ₁`, as in eq. 189; `ν` for `τ_C` on a compressed level
-  (`c_h = 1`); 1 for each of the `2 + c_h` relation batching sites, which are
-  `CompressionBinary` (`ρ_C`, on a compressed level only), `Stage2Batch` and
-  the one site of `ρ_σ`, `ρ_{Π,j}` and `ρ_{L,k}`, each term of the relation
+  (`c_h = 1`); 1 for each of the `1 + c_h` relation batching sites, which are
+  `CompressionBinary` (`ρ_C`, on a compressed level only) and `Stage2Batch`,
+  which draws `ρ_σ`, `ρ_{Π,j}` and `ρ_{L,k}`, each term of the relation
   sumcheck having its own coefficient; and 3 for each of the `ν` Stage 2
   rounds;
 - `s_h·N_SB` charges `SetupBatch`, the batching site of external setup
@@ -309,7 +309,7 @@ where:
   which the grinding plan prices the site
   (`independent_batch_loss_factor(MAX_SETUP_BATCH_CLAIMS)`,
   `crates/akita-params/src/transcript_grinding/plan.rs`). The level thus has
-  `b_h = 2 + c_h + s_h` batching sites. Both charging rules bound the
+  `b_h = 1 + c_h + s_h` batching sites. Both charging rules bound the
   segment's error: every batched claim is fixed by the stage input before its
   draw, so Lemma 5's one-shot `1/|E|` suffices, while the plan's `values/|E|`
   (`independent_batch_loss_factor`) is the price of a coordinate-wise tree,
