@@ -427,7 +427,7 @@ index bit `t` (bit 0 least significant); the middle bits are
 Under D13 a level has one group, so its units are its chunks, and the first
 unit starts at index 0: a one-chunk level always has the first form. Every
 later chunk starts at a multiple of the successor block length, which need
-not be a multiple of `δ·a`; the automaton covers it.
+not be a multiple of `δ·a`; the automaton covers it (E7).
 
 ### Protocol: verifier checks
 
@@ -1272,10 +1272,12 @@ packed cases within ±2%.
     not help.
   - Even a dense binary source barely fits. Every packing family has
     `Γ ≥ 11` and `κ₂² ≥ 19`, so a cell admits at most
-    `Z_acc ≤ cap²/(64·11²)`: `2^24.99` for the cells of `2^19` coefficients
-    (cap 507,780) and `2^26.43` for those of `2^21` (cap 835,380). One live
+    `Z_acc ≤ cap²/(64·11²)`: `2^24.99` for the three cells of cap 507,780 and
+    `2^26.43` for the `d = 512`, width-4,096 cell (cap 835,380). One live
     block of such a source adds at least `(40/39)·19` per coefficient, so at
-    most three live blocks fit, and two at `2^21`.
+    most three live blocks fit on the two cells of `2^19` coefficients, two
+    on the `d = 512`, width-4,096 cell, and none on the `d = 1,024`,
+    width-2,048 cell.
 - **An L2 route for precommitted and setup-prefix A.** Rejected:
   - No studied schedule has either group. The study plans single-polynomial
     rows without precommitted groups, and only recursive families, which it
@@ -1305,17 +1307,20 @@ packed cases within ±2%.
     filter on today's family but a new family for every packed draw at 64
     (`κ₁` 51 → 53, `κ₂²` 71 → 75) with its own audit, and D26 caps one
     filtered draw at 64 at 130 challenges, so packed folds with more live
-    blocks would need O-14's pools or an unfiltered fallback. It saves 17 B on
-    fp128 dense, 0 B on one-hot and 48 B on fp64 dense (deterministic study
-    rows, `+3` → `+5`).
+    blocks would need O-14's pools or an unfiltered fallback. It saves at most
+    17 B on fp128 dense, 0 B on one-hot and 48 B on fp64 dense: those are the
+    deterministic study rows' `+3` → `+5` differences, which also include
+    E6's evaluation-trace filters at 256 and 512.
   - A certificate for (31, 10). A filter at `Γ` lowers A's rank at a level
     only if `Γ ≤ Γ*`, the largest `Γ` at which `64·Γ²·cap_Z2` fits the table
     one rank down. The filtered family must keep the 128 bits that every fold
     challenge family needs (`MIN_FOLD_CHALLENGE_ENTROPY_BITS`), so at least
-    2^128 of the shell's 2^128.09 elements must pass, 94% of draws. A Monte
-    Carlo of 4·10^5 draws accepts 73.6% at `Γ = 18`, 94.07% at 20.5 and
-    95.8% at 21 (median operator norm 16.6, none below 11.27), so even an
-    exact certificate needs `Γ ≥ 21`, and a real one certifies less: the
+    2^128 of the shell's 2^128.088 elements must pass: 94.08% of draws
+    (`2^-0.088`). A Monte Carlo of 4·10^5 draws accepts 73.6% at `Γ = 18`,
+    94.07% at 20.5 (just short) and 95.8% at 21 (median operator norm 16.6,
+    none below 11.27). Runtime thresholds are integers
+    (`OperatorNormRejection::threshold`), so even an exact certificate needs
+    `Γ ≥ 21`, and a real one certifies less: the
     (31, 11) certificate keeps 128.06 bits where its measured acceptance
     gives 129.56. On the deterministic `+3` rows, the two `s = 64` packed
     levels have `Γ* ≤ 9.49` (fp128 dense and fp64 dense, level 1; the
@@ -1415,7 +1420,7 @@ Extension pull requests, base `dev`, feature `projected-l2`:
 | E4 | Prover orchestration (fold attempts with image acceptance, C2), planner opt-in with the class checks D20–D22, the run-out check D26, D6 in the planner and the C3 bound, first-slice end-to-end rows, golden rows | end-to-end, the `δ = 1` row ending in an `I32` terminal; proof size equals the shape; one rejection per schedule-level check | E2, E3, E5, E8 |
 | E5 | `I16` cells (D-W): `WitnessCoeffs::I16`, the promoting writer, `I16` kernels (the direct first bind, `project_segments` and the square sums), `SuccessorEncoding::SignedI16`, `witness_coeff_abs()` for projected-L2 producers, the prover admission D6 with its declared capacity; lands in E4's train, because the first slice is its first producer | Storage tests; code-size numbers | M7, #551, E1 |
 | E6 | Planner search: radices, route choice, splitting; Euclidean B and D keys through the `L2Squared` arm of `rounded_up_collision_bound`, ring dimension 32 included, with the recorded table digest of P8; P5's filter choice at every projected-L2 level and terminal (the rank test for same-shell filters, unpacked 256 and 512 included, and the byte comparison at evaluation-trace 64); the searched Rice width (D24) and the shifted envelopes in the search; tensor packing for `I16` cells (Fp64); the projected-L2 schedule set, its configs and set argument, and its drift job (Architecture: schedule artifacts) | artifact drift; audit; a level that is not projected-L2 keeps its challenge family and bytes | E4, E5, E7, E8, E9, M6, #552 |
-| E7 | Packing levels: `validate_level_opening_execution` accepts an L2 A route on projected-L2 levels only; packed A priced at the drawn family's `Γ` (P5); D19 and V6's multi-chunk check; the `I16` coefficient-packing path (`seam_packing_partials` through `CoeffSlab`), removed from D6's list; packed folds in the planner; optionally, per-level pools (O-14) | end-to-end at a packed fold 1 (one chunk), at a two-chunk packed fold and with a wide fold-0 witness; `I16` packing partials at the `i16` extremes; rejection of an L2 A route at a packing fold that is not projected-L2; `coefficient_packing` benchmark | E4, #548 |
+| E7 | Packing levels: `validate_level_opening_execution` accepts an L2 A route on projected-L2 levels only; packed A priced at the drawn family's `Γ` (P5); D19 and V6's multi-chunk check; the plane-indicator automaton for chunks whose response starts off a multiple of `δ·a` (Plane indicators); the `I16` coefficient-packing path (`seam_packing_partials` through `CoeffSlab`), removed from D6's list; packed folds in the planner; optionally, per-level pools (O-14) | end-to-end at a packed fold 1 (one chunk), at a two-chunk packed fold and with a wide fold-0 witness; `I16` packing partials at the `i16` extremes; rejection of an L2 A route at a packing fold that is not projected-L2; `coefficient_packing` benchmark | E4, #548 |
 | E8 | Terminal encoding: `TerminalResponseShape` gains `coeff_width` and `X_term` (D23) and the searched Rice width (D24), appended and omitted when absent; the terminal's challenge-filter choice, read by `TerminalFoldParams::fold_challenge_family` (P5); width-generic decoder; exact `i32` terminal mat-vec; prover terminal acceptance at the scheduled width | Terminal encoding unit tests; existing terminal bytes identical | E1 |
 | E9 | Shifts and flip bits: the `ẑ` shift with its linear sums (V4, V5), F-A and F-B on `ê` and `t̂` at levels ≥ 1, the compression flip bit, `ω₀` with its components in `weights_at`, the shifted envelopes (C4), the shift's stored `Z_acc` (D14), D25 | Shift tests | E4 |
 | E10 | `I32` cells with an `i64` fold path, `SuccessorEncoding::SignedI32`; D6's bound raised to `2^31 − 1` | Storage tests at `I32` | E5; only for a schedule whose deterministic cell bound exceeds `2^15 − 1` |
