@@ -17,6 +17,7 @@ use super::ajtai_key::{
 use super::decomposition_digits::balanced_digit_interval_diameter;
 #[cfg(test)]
 use super::decomposition_digits::{balanced_digit_abs_max, num_digits_for_linf_cap};
+use super::l2_table::{sis_l2_table_key_for_collision_sq, SisL2TableDigest};
 use crate::layout::digit_math::isqrt_ceil;
 use crate::layout::segment_bound::SegmentBound;
 
@@ -88,9 +89,16 @@ pub fn collision_bound(bound: SegmentBound) -> Option<ScheduleSisBound> {
 /// because every caller handles both alike: the planner drops the candidate,
 /// and the audit and the admission checks refuse the row.
 ///
+/// `table_digest` names the coefficient-`L∞` table. A Euclidean collision
+/// rounds up on the one Euclidean table, [`SisL2TableDigest::CURRENT`],
+/// whose cells serve every role ([`sis_l2_table_key_for_collision_sq`]); the
+/// schedule audit checks a Euclidean key's own digest against the catalog
+/// policy.
+///
 /// Extension seam: projected L2 norm check (#538). Its ring-32 outer and
 /// opening table is the only `table_digest` other than
-/// `SisTableDigest::CURRENT`.
+/// `SisTableDigest::CURRENT`, and its `B` and `D` keys are the only ones
+/// priced in the Euclidean norm.
 #[must_use]
 pub fn rounded_up_collision_bound(
     policy: SisSecurityPolicyId,
@@ -110,10 +118,14 @@ pub fn rounded_up_collision_bound(
             linf,
         )
         .map(ScheduleSisBound::Linf),
-        // Extension seam: projected L2 norm check (#538). The planner's
-        // Euclidean pricing makes this arm the Euclidean table lookup; `None`
-        // fails closed, since no `B` or `D` key is priced in this norm.
-        ScheduleSisBound::L2Squared(_) => None,
+        ScheduleSisBound::L2Squared(collision_l2_sq) => sis_l2_table_key_for_collision_sq(
+            policy,
+            SisL2TableDigest::CURRENT,
+            sis_modulus_profile,
+            u32::try_from(ring_dimension).ok()?,
+            collision_l2_sq,
+        )
+        .map(|key| ScheduleSisBound::L2Squared(key.collision_l2_sq)),
     }
 }
 
@@ -524,6 +536,31 @@ mod tests {
             collision_bound(SegmentBound::DigitRange { log_basis: 128 }),
             None
         );
+    }
+
+    #[test]
+    fn a_euclidean_collision_rounds_up_to_the_euclidean_table_bucket() {
+        let round = |ring_dimension, cap| {
+            rounded_up_collision_bound(
+                DEFAULT_SIS_SECURITY_POLICY,
+                SisTableDigest::CURRENT,
+                SisModulusProfileId::Q128Offset6A23801F,
+                SisMatrixRole::Outer,
+                ring_dimension,
+                SegmentBound::L2Squared { cap },
+            )
+        };
+        // Two openings of squared norm at most 1000 differ by at most 4000,
+        // which the table's power-of-two ladder rounds up to 4096.
+        assert_eq!(round(64, 1000), Some(ScheduleSisBound::L2Squared(4096)));
+        assert_eq!(
+            round(32, 1 << 20),
+            Some(ScheduleSisBound::L2Squared(1 << 22))
+        );
+        // The ladder ends at 2^84, and the table has no ring dimension 48.
+        assert_eq!(round(64, 1 << 83), None);
+        assert_eq!(round(48, 1000), None);
+        assert_eq!(round(64, 0), None);
     }
 
     #[test]

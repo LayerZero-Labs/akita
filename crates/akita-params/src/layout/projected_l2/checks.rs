@@ -15,7 +15,7 @@ use super::{
     ProjectedSquareSet,
 };
 use crate::sis::{
-    ceil_supported_l2_collision_sq, collision_bound, CommitMatrix, MatrixRole, ScheduleSisBound,
+    collision_bound, sis_l2_table_key_for_collision_sq, CommitMatrix, MatrixRole, ScheduleSisBound,
     SisKey,
 };
 use crate::{
@@ -451,10 +451,6 @@ fn pieces_cap<'a>(mut pieces: impl Iterator<Item = &'a ProjectedPiece>) -> Optio
     pieces.try_fold(0u128, |sum, piece| sum.checked_add(piece.cap))
 }
 
-fn cells_cap(stored: &ProjectedL2Params, cells: ProjectedCells) -> Option<u128> {
-    pieces_cap(stored.pieces.iter().filter(|piece| piece.cells == cells))
-}
-
 /// `N·cap_σ` and `N·cap_Z2` stay below 2^127. The digit-norm route's `U²` is
 /// `cap_Z2` itself at the caps.
 fn check_intermediates(
@@ -483,42 +479,53 @@ pub(super) fn check_topology(plan: &ProjectionPlan) -> Result<(), AkitaError> {
     Ok(())
 }
 
-/// B and D are priced at their enforced caps `Σ_{σ ⊆ I_T} cap_σ` and
-/// `Σ_{σ ⊆ I_E} cap_σ`: each key's collision is the Euclidean table's bucket
-/// for the collision of that radius.
+/// B and D carry the Euclidean keys of the bounds the verifier enforces on
+/// `I_T` and `I_E` ([`ProjectedL2Params::segment_bound`]): each key is the
+/// table key of its bound's collision at its ring dimension, under the key's
+/// own policy, table and modulus profile, which trusted catalog admission
+/// checks against the catalog's.
 fn check_outer_open_prices(
     lp: &CommittedGroupParams,
     stored: &ProjectedL2Params,
 ) -> Result<(), AkitaError> {
     fn check<R: MatrixRole>(
-        name: &str,
         matrix: &CommitMatrix<R>,
-        cap: Option<u128>,
+        ring_dimension: usize,
+        bound: Option<SegmentBound>,
     ) -> Result<(), AkitaError> {
-        let required = cap
-            .and_then(|cap| collision_bound(SegmentBound::L2Squared { cap }))
+        let name = R::ROLE.name();
+        let SisKey::L2(key) = matrix.security_key() else {
+            return Err(reject(format!("{name} is not on a Euclidean key")));
+        };
+        let expected = bound
+            .and_then(collision_bound)
             .and_then(|collision| match collision {
-                ScheduleSisBound::L2Squared(collision) => ceil_supported_l2_collision_sq(collision),
+                ScheduleSisBound::L2Squared(collision) => sis_l2_table_key_for_collision_sq(
+                    key.policy,
+                    key.table_digest,
+                    key.modulus_profile,
+                    u32::try_from(ring_dimension).ok()?,
+                    collision,
+                ),
                 ScheduleSisBound::Linf(_) => None,
             })
-            .map(ScheduleSisBound::L2Squared)
-            .ok_or_else(|| reject(format!("{name}'s radius has no table bucket")))?;
-        let priced = matrix.security_key().priced_bound();
-        if priced != required {
+            .ok_or_else(|| reject(format!("{name}'s bound has no Euclidean table row")))?;
+        if key != expected {
             return Err(reject(format!(
-                "{name} is priced at {priced:?}, not {required:?}"
+                "{name} is priced at {key:?}, not {expected:?}"
             )));
         }
         Ok(())
     }
+    let dims = lp.role_dims();
     check(
-        "B",
         &lp.outer().matrix,
-        cells_cap(stored, ProjectedCells::InnerImage),
+        dims.d_b(),
+        stored.segment_bound(ProjectedCells::InnerImage),
     )?;
     check(
-        "D",
         &lp.open().matrix,
-        cells_cap(stored, ProjectedCells::Opening),
+        dims.d_d(),
+        stored.segment_bound(ProjectedCells::Opening),
     )
 }

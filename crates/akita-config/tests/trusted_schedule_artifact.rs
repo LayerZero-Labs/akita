@@ -8,6 +8,8 @@ mod decoder;
 mod geometry;
 #[path = "trusted_schedule_artifact/json_mutation.rs"]
 mod json_mutation;
+#[path = "trusted_schedule_artifact/projected.rs"]
+mod projected;
 #[path = "trusted_schedule_artifact/semantics.rs"]
 mod semantics;
 #[path = "trusted_schedule_artifact/setup.rs"]

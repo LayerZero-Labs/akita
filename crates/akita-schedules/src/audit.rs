@@ -11,7 +11,7 @@ use akita_params::TerminalResponseShape;
 use akita_params::{
     shared_d_digit_log_basis, validate_role_dims, CommitmentSliceGeometry,
     CommittedGroupBatchProfile, CommittedGroupParams, DecompositionParams, FoldSchedule,
-    GadgetDigits, GroupOpenPhaseParams, SegmentBound, TerminalFoldParams,
+    GadgetDigits, GroupOpenPhaseParams, ProjectedCells, SegmentBound, TerminalFoldParams,
 };
 
 use crate::candidate::{l2_inner_matrix, selective_l2_inner_matrix, SelectiveL2CandidateGeometry};
@@ -446,16 +446,40 @@ fn audit_committed_params(
             }
         }
     }
+    let (outer_bound, open_bound) = match &params.projected_l2 {
+        // A projected-L2 level prices B and D at the bounds the verifier
+        // enforces on the square sets of `I_T` and `I_E`.
+        Some(stored) => {
+            let bound = |cells| {
+                stored
+                    .segment_bound(cells)
+                    .ok_or_else(|| invalid(label, "projected L2 segment bound overflows"))
+            };
+            (
+                bound(ProjectedCells::InnerImage)?,
+                bound(ProjectedCells::Opening)?,
+            )
+        }
+        None => (
+            // The shared witness scanner certifies the opening alphabet for
+            // t_hat too; the honest outer decomposition can use a smaller base.
+            SegmentBound::DigitRange {
+                log_basis: params.open().digits.log_basis,
+            },
+            SegmentBound::DigitRange {
+                log_basis: shared_d_digit_log_basis(
+                    params.open().digits.log_basis,
+                    params.precommitted_groups(),
+                ),
+            },
+        ),
+    };
     audit_price(
         label,
         params.outer().matrix.security_key(),
         SisMatrixRole::Outer,
         dims.d_b(),
-        // The shared witness scanner certifies the opening alphabet for
-        // t_hat too; the honest outer decomposition can use a smaller base.
-        SegmentBound::DigitRange {
-            log_basis: params.open().digits.log_basis,
-        },
+        outer_bound,
         policy,
     )?;
     audit_price(
@@ -463,12 +487,7 @@ fn audit_committed_params(
         params.open().matrix.security_key(),
         SisMatrixRole::Open,
         dims.d_d(),
-        SegmentBound::DigitRange {
-            log_basis: shared_d_digit_log_basis(
-                params.open().digits.log_basis,
-                params.precommitted_groups(),
-            ),
-        },
+        open_bound,
         policy,
     )
 }

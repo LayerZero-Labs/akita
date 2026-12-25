@@ -10,7 +10,7 @@
 
 use crate::descriptor_bytes::{push_u128, push_u32, push_usize};
 use crate::layout::digit_math::isqrt_ceil;
-use crate::{CommittedGroupParams, GroupOpenPhaseParams, OpeningMethod};
+use crate::{CommittedGroupParams, GroupOpenPhaseParams, OpeningMethod, SegmentBound};
 use akita_challenges::{FoldChallengeDistribution, OperatorNormRejection};
 use akita_error::AkitaError;
 use std::ops::Range;
@@ -237,7 +237,7 @@ pub struct ProjectedPart {
 /// [`CommittedGroupParams::projected_cell_bounds`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProjectedCellBounds {
-    /// `min(β_∞, ⌊√cap_Z2⌋)`, the bound on a response coefficient.
+    /// `min(β_∞, ⌊√Z_acc⌋)`, the bound on a response coefficient.
     pub response: u128,
     /// The cell bound of each stored piece, in piece order.
     pub pieces: Vec<u128>,
@@ -362,6 +362,19 @@ pub struct ProjectedL2Params {
 }
 
 impl ProjectedL2Params {
+    /// The bound the verifier enforces on the square sets of `cells`: the sum
+    /// of their caps. B is priced at the bound on `InnerImage`, D at the
+    /// bound on `Opening`; the level's checks and trusted catalog admission
+    /// both read it. `None` when the sum overflows.
+    #[must_use]
+    pub fn segment_bound(&self, cells: ProjectedCells) -> Option<SegmentBound> {
+        self.pieces
+            .iter()
+            .filter(|piece| piece.cells == cells)
+            .try_fold(0u128, |sum, piece| sum.checked_add(piece.cap))
+            .map(|cap| SegmentBound::L2Squared { cap })
+    }
+
     pub(crate) fn append_descriptor_bytes(&self, bytes: &mut Vec<u8>) {
         bytes.extend_from_slice(DESCRIPTOR_TAG);
         push_u128(bytes, self.response_acceptance_cap);

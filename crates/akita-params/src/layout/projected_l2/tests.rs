@@ -378,7 +378,7 @@ fn rejects_an_outer_key_off_its_cap() {
     )
     .unwrap();
     lp.projected_l2 = Some(fixture.stored());
-    assert_rejects(fixture.derive_level(&lp), "B is priced at");
+    assert_rejects(fixture.derive_level(&lp), "Outer is priced at");
 }
 
 #[test]

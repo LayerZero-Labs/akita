@@ -6,9 +6,10 @@
 /// facts. [`crate::sis::collision_bound`] maps the first to the collision the
 /// second must cover.
 ///
-/// Extension seam: projected L2 norm check (#538). The planner's Euclidean
-/// pricing makes `rounded_up_collision_bound`'s `L2Squared` arm, which returns
-/// `None` and so fails closed, the Euclidean table lookup.
+/// Extension seam: projected L2 norm check (#538). A projected-L2 level
+/// proves [`Self::L2Squared`] on the square sets of `I_T` and `I_E`, and
+/// [`crate::sis::rounded_up_collision_bound`] prices it on the Euclidean
+/// table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SegmentBound {
     /// Every coefficient is a balanced digit in base `2^log_basis`.
