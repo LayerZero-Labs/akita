@@ -49,11 +49,12 @@ pub use ajtai_key::{
     SUPPORTED_SIS_SECURITY_POLICIES,
 };
 pub use committed_source::{CommittedSourceClass, CommittedSourceContract, SourceNorms};
+pub use coverage::is_narrow_outer_opening_dimension;
 #[cfg(feature = "projected-l2")]
 pub use coverage::ring32_outer_opening_sis_role_cells;
 pub use coverage::{
-    inner_coeff_linf_bounds, is_narrow_outer_opening_dimension, sis_role_cell, sis_role_cells,
-    sis_role_dimension_supported, SisRoleCell, GADGET_COEFF_LINF_ANCHORS, INNER_RESPONSE_DIFFERENCE_EXPONENTS,
+    inner_coeff_linf_bounds, sis_role_cell, sis_role_cells, sis_role_dimension_supported,
+    SisRoleCell, GADGET_COEFF_LINF_ANCHORS, INNER_RESPONSE_DIFFERENCE_EXPONENTS,
     MAX_INNER_RESPONSE_DIFFERENCE, Q128_MULTI_CHUNK_INNER_REFINEMENTS, SIS_MATRIX_ROLES,
     SIS_MAX_MODULE_RANK, SIS_REQUIRED_MAX_WIDTH,
 };

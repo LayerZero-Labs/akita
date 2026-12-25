@@ -205,8 +205,14 @@ macro_rules! roundtrip {
 fn fp128_ring32_outer_and_opening_commit_open_and_verify() {
     common::run_on_large_stack(|| {
         let (levels, catalog) = planned_catalog::<Fp128Ring32>();
-        assert!(levels.iter().any(|(dims, _)| dims.d_b() == 32), "{levels:?}");
-        assert!(levels.iter().any(|(dims, _)| dims.d_d() == 32), "{levels:?}");
+        assert!(
+            levels.iter().any(|(dims, _)| dims.d_b() == 32),
+            "{levels:?}"
+        );
+        assert!(
+            levels.iter().any(|(dims, _)| dims.d_d() == 32),
+            "{levels:?}"
+        );
         roundtrip!(Fp128Ring32, catalog);
     });
 }
