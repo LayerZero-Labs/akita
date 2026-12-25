@@ -3,9 +3,8 @@
 use akita_error::AkitaError;
 use akita_params::sis::{
     num_digits_inner, num_digits_open, rounded_up_collision_bound, rounded_up_role_a_inf_norm,
-    small_modulus_outer_depth, InnerCommitMatrixParams, InnerCommitModulus,
-    InnerCommitSecurityRoute, OpenCommitMatrixParams, OuterCommitMatrixParams, SisKey,
-    SisMatrixRole, SisTableKey,
+    small_modulus_outer_depth, CommitMatrix, InnerCommitMatrixParams, InnerCommitModulus,
+    InnerCommitSecurityRoute, MatrixRole, SisKey, SisMatrixRole, SisTableKey,
 };
 #[cfg(test)]
 use akita_params::TerminalResponseShape;
@@ -117,22 +116,15 @@ fn audit_inner_matrix(
     }
 }
 
-fn audit_outer_matrix(
+fn audit_commit_matrix<R: MatrixRole>(
     label: &str,
-    matrix: &OuterCommitMatrixParams,
+    matrix: &CommitMatrix<R>,
     policy: &PlannerPolicy,
 ) -> Result<(), AkitaError> {
     matrix.validate()?;
-    audit_sis_key(label, matrix.sis_table_key()?, SisMatrixRole::Outer, policy)
-}
-
-fn audit_open_matrix(
-    label: &str,
-    matrix: &OpenCommitMatrixParams,
-    policy: &PlannerPolicy,
-) -> Result<(), AkitaError> {
-    matrix.validate()?;
-    audit_sis_key(label, matrix.sis_table_key()?, SisMatrixRole::Open, policy)
+    match matrix.security_key() {
+        SisKey::Linf(key) => audit_sis_key(label, key, R::ROLE, policy),
+    }
 }
 
 fn audit_bound(label: &str, declared: u128, required: Option<u128>) -> Result<(), AkitaError> {
@@ -182,7 +174,7 @@ fn audit_frozen_group(
 ) -> Result<(), AkitaError> {
     params.validate()?;
     audit_inner_matrix(label, &params.profile.inner.matrix, policy)?;
-    audit_outer_matrix(label, &params.profile.outer.matrix, policy)?;
+    audit_commit_matrix(label, &params.profile.outer.matrix, policy)?;
 
     let expected_open_digits = num_digits_open(DecompositionParams {
         log_basis: params.opening.log_basis_open,
@@ -286,8 +278,8 @@ fn audit_committed_params(
         .validate_for_ring_dim(params.d_a())
         .map_err(|message| invalid(label, message))?;
     audit_inner_matrix(label, &params.inner().matrix, policy)?;
-    audit_outer_matrix(label, &params.outer().matrix, policy)?;
-    audit_open_matrix(label, &params.open().matrix, policy)?;
+    audit_commit_matrix(label, &params.outer().matrix, policy)?;
+    audit_commit_matrix(label, &params.open().matrix, policy)?;
 
     // The image of a field group is a field element. The image of a
     // small-modulus group is a centered residue of its prime; such a group is

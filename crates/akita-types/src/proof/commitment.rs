@@ -445,15 +445,7 @@ mod committed_group_tests {
         malformed.push(wrong_polynomial_count);
 
         let mut wrong_physical_width = baseline.clone();
-        wrong_physical_width.profile.outer.matrix = OuterCommitMatrixParams::new_unchecked(
-            outer.security_policy(),
-            outer.sis_table_key().unwrap().table_digest,
-            outer.sis_modulus_profile(),
-            outer.output_rank(),
-            outer.input_width() + 1,
-            outer.sis_table_key().unwrap().coeff_linf_bound,
-            outer.ring_dimension(),
-        );
+        wrong_physical_width.profile.outer.matrix = outer.with_input_width(outer.input_width() + 1);
         malformed.push(wrong_physical_width);
 
         for candidate in malformed {

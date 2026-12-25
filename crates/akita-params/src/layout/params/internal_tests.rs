@@ -6,6 +6,20 @@ use crate::test_fixtures::{
 };
 use crate::PolynomialGroupLayout;
 
+/// The same B matrix over a ring of half its dimension.
+fn halve_ring_dimension(matrix: &mut OuterCommitMatrixParams) {
+    let key = matrix.sis_table_key().unwrap();
+    *matrix = OuterCommitMatrixParams::new_unchecked(
+        key.policy,
+        key.table_digest,
+        key.modulus_profile,
+        matrix.output_rank(),
+        matrix.input_width(),
+        key.coeff_linf_bound,
+        matrix.ring_dimension() / 2,
+    );
+}
+
 #[test]
 fn fold_groups_reject_empty_and_misordered_topologies_without_unwinding() {
     let empty = std::panic::catch_unwind(|| FoldGroups::try_from_vec(Vec::new()));
@@ -27,12 +41,7 @@ fn fold_groups_reject_empty_and_misordered_topologies_without_unwinding() {
 fn precommitted_params_reject_frozen_matrix_dimension_mismatch() {
     let (mut lp, _) = sample_multi_group_root_params();
     let precommitted = lp.preceding_group_mut_for_test(0).unwrap();
-    precommitted
-        .profile
-        .outer
-        .matrix
-        .sis_table_key
-        .ring_dimension /= 2;
+    halve_ring_dimension(&mut precommitted.profile.outer.matrix);
     let err = precommitted
         .validate()
         .expect_err("frozen B dimension must match the serialized B matrix");
@@ -42,13 +51,14 @@ fn precommitted_params_reject_frozen_matrix_dimension_mismatch() {
 #[test]
 fn relation_geometry_revalidates_frozen_precommitted_profiles() {
     let (mut lp, batch) = address_oracle_fixture(2);
-    lp.preceding_group_mut_for_test(0)
-        .unwrap()
-        .profile
-        .outer
-        .matrix
-        .sis_table_key
-        .ring_dimension /= 2;
+    halve_ring_dimension(
+        &mut lp
+            .preceding_group_mut_for_test(0)
+            .unwrap()
+            .profile
+            .outer
+            .matrix,
+    );
     assert!(crate::RelationWitnessGeometry::for_level(&lp, &batch, 2).is_err());
 }
 
@@ -185,13 +195,14 @@ fn opening_batch_validation_checks_every_distinct_group_in_a_repeated_run() {
         (lp, batch)
     };
     let corrupt = |lp: &mut CommittedGroupParams, group_index| {
-        lp.preceding_group_mut_for_test(group_index)
-            .unwrap()
-            .profile
-            .outer
-            .matrix
-            .sis_table_key
-            .ring_dimension /= 2;
+        halve_ring_dimension(
+            &mut lp
+                .preceding_group_mut_for_test(group_index)
+                .unwrap()
+                .profile
+                .outer
+                .matrix,
+        );
     };
 
     let (lp, batch) = repeated_fixture();
@@ -224,15 +235,7 @@ fn precommitted_group_with_outer_blinding_validates_and_rejects_mismatched_width
             .unwrap()
             .physical_input_width();
         let outer = precommitted.profile.outer.matrix;
-        precommitted.profile.outer.matrix = crate::OuterCommitMatrixParams::new_unchecked(
-            outer.security_policy(),
-            outer.sis_table_key().unwrap().table_digest,
-            outer.sis_modulus_profile(),
-            outer.output_rank(),
-            expected_b_width,
-            outer.sis_table_key().unwrap().coeff_linf_bound,
-            outer.ring_dimension(),
-        );
+        precommitted.profile.outer.matrix = outer.with_input_width(expected_b_width);
     }
 
     assert_eq!(lp.validate_opening_batch(&batch).unwrap(), 1);
@@ -243,15 +246,7 @@ fn precommitted_group_with_outer_blinding_validates_and_rejects_mismatched_width
         let precommitted = bad.preceding_group_mut_for_test(0).unwrap();
         let outer = precommitted.profile.outer.matrix;
         let bad_width = outer.input_width().checked_add_signed(delta).unwrap();
-        precommitted.profile.outer.matrix = crate::OuterCommitMatrixParams::new_unchecked(
-            outer.security_policy(),
-            outer.sis_table_key().unwrap().table_digest,
-            outer.sis_modulus_profile(),
-            outer.output_rank(),
-            bad_width,
-            outer.sis_table_key().unwrap().coeff_linf_bound,
-            outer.ring_dimension(),
-        );
+        precommitted.profile.outer.matrix = outer.with_input_width(bad_width);
         assert!(matches!(
             precommitted.validate(),
             Err(AkitaError::InvalidSetup(_))

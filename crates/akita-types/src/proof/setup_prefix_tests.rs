@@ -7,9 +7,7 @@ use akita_params::test_fixtures::{
     prefix_eligible_level_params, retarget_group_role_dims, retarget_group_role_dims_wide,
     sample_level_params,
 };
-use akita_params::{
-    CommittedGroupParams, OpeningClaimsLayout, OuterCommitMatrixParams, SisModulusProfileId,
-};
+use akita_params::{CommittedGroupParams, OpeningClaimsLayout, SisModulusProfileId};
 
 #[test]
 fn setup_prefix_profile_must_commit_every_ring_in_the_full_domain() {
@@ -126,15 +124,7 @@ fn setup_prefix_params_project_b_width_for_smaller_outer_dimension() {
     let mut prefix_params = prefix_eligible_level_params();
     retarget_group_role_dims(&mut prefix_params, 128, 64);
     let outer = prefix_params.outer().matrix;
-    prefix_params.own_group_mut().profile.outer.matrix = OuterCommitMatrixParams::new_unchecked(
-        outer.security_policy(),
-        outer.sis_table_key().unwrap().table_digest,
-        outer.sis_modulus_profile(),
-        outer.output_rank(),
-        32,
-        outer.sis_table_key().unwrap().coeff_linf_bound,
-        outer.ring_dimension(),
-    );
+    prefix_params.own_group_mut().profile.outer.matrix = outer.with_input_width(32);
     let params = setup_prefix_precommitted_params(&prefix_params, 128)
         .expect("mixed-dimension setup-prefix params");
 

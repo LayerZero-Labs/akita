@@ -2,10 +2,9 @@
 
 use super::FoldSchedule;
 use crate::sis::small_modulus::small_modulus_admitted_cell;
-pub use crate::sis::ScheduleSisBound;
 use crate::sis::{
-    CommitMatrix, InnerCommitMatrixParams, InnerCommitSecurityRoute, MatrixRole, SisMatrixRole,
-    SisModulusProfileId, SmallCommitPrime,
+    CommitMatrix, InnerCommitMatrixParams, InnerCommitSecurityRoute, MatrixRole, ScheduleSisBound,
+    SisMatrixRole, SisModulusProfileId, SmallCommitPrime,
 };
 use crate::{CompressionChainPlan, CompressionMapPlan, GroupOpenPhaseParams};
 use akita_error::AkitaError;

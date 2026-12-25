@@ -5,7 +5,7 @@ use crate::test_fixtures::{
 };
 use crate::{
     CommittedGroupParams, GroupCommitPhaseParams, GroupOpenPhaseParams, OpeningClaimsLayout,
-    OpeningMethod, OuterCommitMatrixParams, PolynomialGroupLayout, SisModulusProfileId,
+    OpeningMethod, PolynomialGroupLayout, SisModulusProfileId,
 };
 use akita_challenges::FoldChallengeDistribution;
 use std::collections::{BTreeSet, HashSet};
@@ -80,15 +80,8 @@ fn active_setup_field_len_prices_one_physical_sliced_b_matrix() {
     )
     .expect("slice geometry");
     let outer = lp.outer().matrix;
-    lp.own_group_mut().profile.outer.matrix = OuterCommitMatrixParams::new_unchecked(
-        outer.security_policy(),
-        outer.sis_table_key().unwrap().table_digest,
-        outer.sis_modulus_profile(),
-        outer.output_rank(),
-        slice_geometry.physical_input_width(),
-        outer.sis_table_key().unwrap().coeff_linf_bound,
-        outer.ring_dimension(),
-    );
+    lp.own_group_mut().profile.outer.matrix =
+        outer.with_input_width(slice_geometry.physical_input_width());
 
     let geometry =
         active_setup_projection_geometry(&lp, &opening_batch).expect("projection geometry");

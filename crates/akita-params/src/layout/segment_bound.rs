@@ -3,8 +3,8 @@
 /// Bound a fold proves on the coefficients of one committed witness segment.
 ///
 /// The bound a fold proves and the key a matrix is priced by are separate
-/// facts. [`crate::sis::collision_bound`] is the one map from the first to the
-/// collision norm the second must cover.
+/// facts. [`crate::sis::collision_bound`] maps the first to the collision the
+/// second must cover.
 ///
 /// Extension seam: projected L2 norm check (#538). A fold that proves a squared
 /// Euclidean norm cap instead of a digit range adds a variant here and its arm

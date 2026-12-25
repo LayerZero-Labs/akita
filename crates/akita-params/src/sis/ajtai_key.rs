@@ -558,7 +558,7 @@ mod sealed {
     pub trait Sealed {}
 }
 
-/// A commitment-matrix role whose identity is a plain audited SIS table key.
+/// A commitment-matrix role whose identity is a [`SisKey`].
 ///
 /// Only the B and D roles qualify. The A role carries an
 /// [`InnerCommitSecurityRoute`] instead, so its `sis_table_key` and
@@ -575,11 +575,17 @@ pub trait MatrixRole: sealed::Sealed {
 
 /// The key a B or D matrix's rank is audited against.
 ///
-/// Extension seam: Euclidean B and D keys (projected L2 norm check, #538). A second
-/// kind of key is a new variant here. [`CommitMatrix::sis_table_key`] is
-/// fallible so that every consumer of a coefficient-`L∞` key refuses it, and
-/// consumers that only compare prices read [`Self::priced_bound`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+/// Extension seam: Euclidean B and D keys (projected L2 norm check, #538). A
+/// second kind of key is a new variant here, and the compiler names every
+/// `match` that needs its arm: in this module ([`Self::priced_bound`], the
+/// [`CommitMatrix`] accessors, validation, re-ranking, descriptor bytes and
+/// serde form) and the schedule audit's catalog-policy check. Consumers that
+/// rebuild, re-rank, compare or report a B or D matrix go through those and do
+/// not change. [`CommitMatrix::sis_table_key`] stays fallible for the readers
+/// that need a coefficient-`L∞` key: the setup-prefix and
+/// precommitted-profile wire codecs, whose formats carry only that kind,
+/// refuse another kind with a typed error.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SisKey {
     /// Generated coefficient-`L∞` table row.
     Linf(SisTableKey),
@@ -631,14 +637,36 @@ impl MatrixRole for Open {
 /// distinct. What changes is that the shared behaviour has one definition, and
 /// that [`MatrixRole`] is sealed, so the set of table-keyed roles cannot grow
 /// outside this module.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
-)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct CommitMatrix<R: MatrixRole> {
     pub(crate) output_rank: usize,
     pub(crate) input_width: usize,
-    pub(crate) sis_table_key: SisTableKey,
+    #[serde(rename = "sis_table_key", with = "commit_matrix_key_wire")]
+    key: SisKey,
     role: core::marker::PhantomData<R>,
+}
+
+/// Serde form of [`CommitMatrix`]'s key.
+///
+/// A coefficient-`L∞` key is written as the bare [`SisTableKey`] under the
+/// field name `sis_table_key`: the serializer receives the calls it received
+/// when that field was stored directly, so artifact JSON and postcard bytes
+/// are unchanged. Reading accepts only that form.
+mod commit_matrix_key_wire {
+    use super::{SisKey, SisTableKey};
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub(super) fn serialize<S: Serializer>(key: &SisKey, serializer: S) -> Result<S::Ok, S::Error> {
+        match key {
+            SisKey::Linf(key) => key.serialize(serializer),
+        }
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<SisKey, D::Error> {
+        SisTableKey::deserialize(deserializer).map(SisKey::Linf)
+    }
 }
 
 /// Parameters for the outer commitment matrix (B).
@@ -700,12 +728,35 @@ impl<R: MatrixRole> CommitMatrix<R> {
         Ok(Self::from_audited(fields))
     }
 
+    /// The minimum-rank matrix of width `input_width` under this matrix's key.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AkitaError::InvalidSetup`] when the key's table has no audited
+    /// rank for `input_width`, or when the key's role is not `R`'s.
+    pub fn try_with_min_rank(self, input_width: usize) -> Result<Self, AkitaError> {
+        match self.key {
+            SisKey::Linf(key) => Self::try_new_with_min_rank(key, input_width),
+        }
+    }
+
+    /// This matrix at width `input_width`, with its key and rank unchanged.
+    ///
+    /// The rank is not audited at the new width; [`Self::validate`] audits it.
+    #[must_use]
+    pub fn with_input_width(self, input_width: usize) -> Self {
+        Self {
+            input_width,
+            ..self
+        }
+    }
+
     #[inline]
     fn from_audited(fields: AuditedCommitMatrixFields) -> Self {
         Self {
             output_rank: fields.output_rank,
             input_width: fields.input_width,
-            sis_table_key: fields.sis_table_key,
+            key: SisKey::Linf(fields.sis_table_key),
             role: core::marker::PhantomData,
         }
     }
@@ -713,21 +764,25 @@ impl<R: MatrixRole> CommitMatrix<R> {
     /// Re-audit all security-sensitive matrix fields against the
     /// canonical SIS table and rank floor.
     pub fn validate(&self) -> Result<(), AkitaError> {
-        let fields = audit_commit_matrix_fields(
-            R::ROLE,
-            self.security_policy(),
-            self.sis_table_key.table_digest,
-            self.sis_modulus_profile(),
-            self.output_rank(),
-            self.input_width(),
-            self.sis_table_key.coeff_linf_bound,
-            self.ring_dimension(),
-        )?;
-        if fields.sis_table_key != self.sis_table_key {
-            return Err(AkitaError::InvalidSetup(format!(
-                "{} matrix SIS table key is not canonical",
-                R::ROLE.name()
-            )));
+        match self.key {
+            SisKey::Linf(key) => {
+                let fields = audit_commit_matrix_fields(
+                    R::ROLE,
+                    key.policy,
+                    key.table_digest,
+                    key.modulus_profile,
+                    self.output_rank,
+                    self.input_width,
+                    key.coeff_linf_bound,
+                    key.ring_dimension as usize,
+                )?;
+                if fields.sis_table_key != key {
+                    return Err(AkitaError::InvalidSetup(format!(
+                        "{} matrix SIS table key is not canonical",
+                        R::ROLE.name()
+                    )));
+                }
+            }
         }
         Ok(())
     }
@@ -750,14 +805,14 @@ impl<R: MatrixRole> CommitMatrix<R> {
         Self {
             output_rank,
             input_width,
-            sis_table_key: SisTableKey {
+            key: SisKey::Linf(SisTableKey {
                 policy,
                 table_digest,
                 modulus_profile: sis_modulus_profile,
                 role: R::ROLE,
                 ring_dimension: ring_dimension as u32,
                 coeff_linf_bound,
-            },
+            }),
             role: core::marker::PhantomData,
         }
     }
@@ -774,18 +829,22 @@ impl<R: MatrixRole> CommitMatrix<R> {
 
     #[inline]
     pub fn security_policy(&self) -> SisSecurityPolicyId {
-        self.sis_table_key.policy
+        match self.key {
+            SisKey::Linf(key) => key.policy,
+        }
     }
 
     /// The key this matrix's rank is audited against.
     #[inline]
     pub fn security_key(&self) -> SisKey {
-        SisKey::Linf(self.sis_table_key)
+        self.key
     }
 
     #[inline]
     pub fn sis_modulus_profile(&self) -> SisModulusProfileId {
-        self.sis_table_key.modulus_profile
+        match self.key {
+            SisKey::Linf(key) => key.modulus_profile,
+        }
     }
 
     /// The coefficient-`L∞` table key of this matrix.
@@ -793,19 +852,20 @@ impl<R: MatrixRole> CommitMatrix<R> {
     /// # Errors
     ///
     /// Returns [`AkitaError::InvalidSetup`] when the matrix is priced by a key
-    /// of another kind. Every consumer that reasons about a coefficient-`L∞`
-    /// collision reads the key through this accessor, so such a matrix is
-    /// refused there and never read as an `L∞`-priced one.
+    /// of another kind, so a reader that needs a coefficient-`L∞` key refuses
+    /// such a matrix instead of reading it as an `L∞`-priced one.
     #[inline]
     pub fn sis_table_key(&self) -> Result<SisTableKey, AkitaError> {
-        match self.security_key() {
+        match self.key {
             SisKey::Linf(key) => Ok(key),
         }
     }
 
     #[inline]
     pub fn ring_dimension(&self) -> usize {
-        self.sis_table_key.ring_dimension as usize
+        match self.key {
+            SisKey::Linf(key) => key.ring_dimension as usize,
+        }
     }
 
     /// Input dimension after expanding module coordinates into raw ring coefficients.
@@ -822,14 +882,18 @@ impl<R: MatrixRole> CommitMatrix<R> {
 
     /// Byte-identical to the two macro expansions it replaces.
     pub(crate) fn append_descriptor_bytes(&self, bytes: &mut Vec<u8>) {
-        bytes.push(sis_modulus_profile_tag(self.sis_modulus_profile()));
-        bytes.push(self.security_policy().tag());
-        bytes.push(self.sis_table_key.role.tag());
-        bytes.extend_from_slice(&self.sis_table_key.table_digest.0);
-        bytes.extend_from_slice(&self.sis_table_key.ring_dimension.to_le_bytes());
-        push_usize(bytes, self.output_rank());
-        push_usize(bytes, self.input_width());
-        push_u128(bytes, self.sis_table_key.coeff_linf_bound);
+        match self.key {
+            SisKey::Linf(key) => {
+                bytes.push(sis_modulus_profile_tag(key.modulus_profile));
+                bytes.push(key.policy.tag());
+                bytes.push(key.role.tag());
+                bytes.extend_from_slice(&key.table_digest.0);
+                bytes.extend_from_slice(&key.ring_dimension.to_le_bytes());
+                push_usize(bytes, self.output_rank);
+                push_usize(bytes, self.input_width);
+                push_u128(bytes, key.coeff_linf_bound);
+            }
+        }
     }
 }
 

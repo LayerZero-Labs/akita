@@ -18,11 +18,7 @@ fn ordinary_profile(
         .derive_slice_geometry()
         .unwrap()
         .physical_input_width();
-    profile.outer.matrix = akita_params::sis::OuterCommitMatrixParams::try_new_with_min_rank(
-        profile.outer.matrix.sis_table_key().unwrap(),
-        width,
-    )
-    .unwrap();
+    profile.outer.matrix = profile.outer.matrix.try_with_min_rank(width).unwrap();
     profile
 }
 

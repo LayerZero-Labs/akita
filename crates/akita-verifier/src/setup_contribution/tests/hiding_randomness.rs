@@ -253,15 +253,7 @@ fn eval_blinding_follows_every_group_and_fixes_the_d_width() {
         let lp = &mut inputs.level_params;
         let open = lp.open().matrix;
         lp.eval_blinding_cols = EVAL_BLINDING;
-        lp.open_matrix = akita_params::OpenCommitMatrixParams::new_unchecked(
-            open.security_policy(),
-            open.sis_table_key().unwrap().table_digest,
-            open.sis_modulus_profile(),
-            open.output_rank(),
-            3 + EVAL_BLINDING + extra,
-            open.sis_table_key().unwrap().coeff_linf_bound,
-            open.ring_dimension(),
-        );
+        lp.open_matrix = open.with_input_width(3 + EVAL_BLINDING + extra);
         let joint_geometry = akita_params::RelationWitnessGeometry::for_evaluation_trace_execution(
             &inputs.level_params,
             &inputs.opening_batch,

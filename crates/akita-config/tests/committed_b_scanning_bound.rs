@@ -7,9 +7,8 @@ use akita_config::{
 };
 use akita_params::{
     sis::num_digits_open, BlockGeometry, CommittedGroupBatchProfile, DecompositionParams,
-    FoldSchedule, GadgetDigits, OpenCommitMatrixParams, OuterCommitMatrixParams,
-    PolynomialGroupLayout, ScheduleLookupKey, ScheduleSisBound, ScheduleSisRole,
-    TerminalResponseShape,
+    FoldSchedule, GadgetDigits, OuterCommitMatrixParams, PolynomialGroupLayout, ScheduleLookupKey,
+    ScheduleSisBound, ScheduleSisRole, TerminalResponseShape,
 };
 use akita_schedules::{planner_support::planned_next_witness_len, ResolvedScheduleRow};
 
@@ -71,11 +70,7 @@ fn differing_basis_schedule<Cfg: CommitmentConfig>(
         1,
     )
     .unwrap();
-    root.open_matrix = OpenCommitMatrixParams::try_new_with_min_rank(
-        root.open_matrix.sis_table_key().unwrap(),
-        d_width,
-    )
-    .unwrap();
+    root.open_matrix = root.open_matrix.try_with_min_rank(d_width).unwrap();
     schedule.root.input_witness_len = akita_params::root_input_witness_len(root);
     schedule.root.output_witness_len = planned_next_witness_len(
         policy.decomposition.field_bits(),

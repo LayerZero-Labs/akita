@@ -50,13 +50,15 @@ impl ScheduleSisBound {
 }
 
 /// Norm of the worst binding collision of a `B` or `D` commitment whose
-/// openings each satisfy `bound`. **This is the only map from a proved
-/// segment bound to the collision a `B` or `D` key must cover.**
+/// openings each satisfy `bound`. **Every `B` and `D` key of a fold schedule
+/// is priced by this map:** the planner builds keys from it, and the audit and
+/// the precommitted-group admission check keys against it.
 ///
 /// Two accepted openings of one commitment differ by a SIS solution, so the
 /// collision is the largest difference of two coefficients the bound admits. A
 /// balanced digit in base `b` lies in `[-b/2, b/2 - 1]`, so two digits differ
-/// by at most `b - 1`.
+/// by at most `b - 1`. No fold challenge enters a `B` or `D` collision, so
+/// this map takes none.
 ///
 /// The `A` matrix is not priced here. Its collision comes from the
 /// weak-binding lemma and depends on the fold challenge and on how the
@@ -78,8 +80,11 @@ pub fn collision_bound(bound: SegmentBound) -> Option<ScheduleSisBound> {
 /// [`collision_bound`] of `bound`, rounded up to the audited table ladder
 /// of a `role` matrix: the smallest price a key of that matrix may carry.
 ///
-/// Returns `None` on overflow or when no audited cell covers the collision
-/// for `(sis_modulus_profile, ring_dimension)`.
+/// Returns `None` when no audited key can carry that price: the collision
+/// overflows `u128`, or no `role` table cell in its norm covers it at
+/// `(sis_modulus_profile, ring_dimension)`. The result does not say which,
+/// because every caller handles both alike: the planner drops the candidate,
+/// and the audit and the admission checks refuse the row.
 #[must_use]
 pub fn rounded_up_collision_bound(
     policy: SisSecurityPolicyId,

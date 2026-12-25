@@ -303,12 +303,13 @@ fn precommit_admission_rejects_policy_and_basis_mismatches() {
     let mut wrong_outer_depth = layout;
     wrong_outer_depth.outer.digits.num_digits += 1;
     let outer = wrong_outer_depth.outer.matrix;
-    wrong_outer_depth.outer.matrix = OuterCommitMatrixParams::try_new_with_min_rank(
-        outer.sis_table_key().unwrap(),
-        outer.input_width()
-            + wrong_outer_depth.inner.matrix.output_rank() * wrong_outer_depth.blocks.live_blocks,
-    )
-    .expect("canonical wrong-depth B matrix");
+    wrong_outer_depth.outer.matrix = outer
+        .try_with_min_rank(
+            outer.input_width()
+                + wrong_outer_depth.inner.matrix.output_rank()
+                    * wrong_outer_depth.blocks.live_blocks,
+        )
+        .expect("canonical wrong-depth B matrix");
     let error = GroupOpenPhaseParams::admit(
         wrong_outer_depth,
         num_digits_fold,
@@ -435,15 +436,7 @@ fn native_group_dimensions_are_independent_of_final_group_order() {
         128,
     );
     let outer = &precommitted.profile.outer.matrix;
-    precommitted.profile.outer.matrix = OuterCommitMatrixParams::new_unchecked(
-        outer.security_policy(),
-        outer.sis_table_key().unwrap().table_digest,
-        outer.sis_modulus_profile(),
-        outer.output_rank(),
-        outer.input_width() * 2,
-        outer.sis_table_key().unwrap().coeff_linf_bound,
-        outer.ring_dimension(),
-    );
+    precommitted.profile.outer.matrix = outer.with_input_width(outer.input_width() * 2);
     assert_eq!(lp.d_a(), 64, "the final group remains native at A=64");
     assert_eq!(
         lp.group_role_dims(&batch, 0)

@@ -543,15 +543,7 @@ fn set_group_outer_blinding(group: &mut crate::GroupOpenPhaseParams, blinding_co
         .unwrap()
         .physical_input_width();
     let outer = group.profile.outer.matrix;
-    group.profile.outer.matrix = crate::OuterCommitMatrixParams::new_unchecked(
-        outer.security_policy(),
-        outer.sis_table_key().unwrap().table_digest,
-        outer.sis_modulus_profile(),
-        outer.output_rank(),
-        width,
-        outer.sis_table_key().unwrap().coeff_linf_bound,
-        outer.ring_dimension(),
-    );
+    group.profile.outer.matrix = outer.with_input_width(width);
 }
 
 fn set_level_eval_blinding(params: &mut CommittedGroupParams, eval_blinding_cols: usize) {
@@ -559,15 +551,7 @@ fn set_level_eval_blinding(params: &mut CommittedGroupParams, eval_blinding_cols
     params.eval_blinding_cols = eval_blinding_cols;
     let open = params.open().matrix;
     let base_width = open.input_width() - old;
-    params.open_matrix = crate::OpenCommitMatrixParams::new_unchecked(
-        open.security_policy(),
-        open.sis_table_key().unwrap().table_digest,
-        open.sis_modulus_profile(),
-        open.output_rank(),
-        base_width + eval_blinding_cols,
-        open.sis_table_key().unwrap().coeff_linf_bound,
-        open.ring_dimension(),
-    );
+    params.open_matrix = open.with_input_width(base_width + eval_blinding_cols);
 }
 
 #[test]

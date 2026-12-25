@@ -28,7 +28,7 @@ fn slot(domain: usize) -> SetupPrefixSlotId {
 }
 
 fn p128_slot(domain: usize) -> SetupPrefixSlotId {
-    use akita_params::sis::{InnerCommitMatrixParams, OuterCommitMatrixParams};
+    use akita_params::sis::InnerCommitMatrixParams;
     use akita_params::{BlockGeometry, CommitmentSliceGeometry, PolynomialGroupLayout};
     let mut profile =
         akita_types::binary::binary_ordinary_profile_fixture(BinaryFieldProfile::P128);
@@ -55,11 +55,7 @@ fn p128_slot(domain: usize) -> SetupPrefixSlotId {
     )
     .unwrap()
     .physical_input_width();
-    profile.outer.matrix = OuterCommitMatrixParams::try_new_with_min_rank(
-        profile.outer.matrix.sis_table_key().unwrap(),
-        width,
-    )
-    .unwrap();
+    profile.outer.matrix = profile.outer.matrix.try_with_min_rank(width).unwrap();
     SetupPrefixSlotId {
         natural_len: domain,
         commitment_profile: profile,

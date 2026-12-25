@@ -519,15 +519,7 @@ fn schedule_accepts_exact_multi_group_prefix_from_mixed_producer() {
     let precommitted_d_width = one_precommitted_d_width * preceding_group_count;
 
     let open = &producer.open().matrix;
-    producer.open_matrix = akita_params::sis::OpenCommitMatrixParams::new_unchecked(
-        open.security_policy(),
-        open.sis_table_key().unwrap().table_digest,
-        open.sis_modulus_profile(),
-        open.output_rank(),
-        open.input_width() + precommitted_d_width,
-        open.sis_table_key().unwrap().coeff_linf_bound,
-        open.ring_dimension(),
-    );
+    producer.open_matrix = open.with_input_width(open.input_width() + precommitted_d_width);
 
     let mut groups = vec![precommitted_group; preceding_group_count];
     groups.push(final_group);

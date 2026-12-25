@@ -341,9 +341,7 @@ impl PreparedRootProducers {
             .input_width()
             .checked_add(self.d_width)
             .ok_or_else(|| AkitaError::InvalidSetup("root batch D width overflow".into()))?;
-        let Ok(matrix) =
-            OpenCommitMatrixParams::try_new_with_min_rank(main.open_matrix.sis_table_key()?, width)
-        else {
+        let Ok(matrix) = main.open_matrix.try_with_min_rank(width) else {
             return Ok(None);
         };
         let groups = self
