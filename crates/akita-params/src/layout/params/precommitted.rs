@@ -8,8 +8,8 @@ use crate::schedule::GroupCommitPhaseParams;
 use crate::sis::{
     balanced_digit_representable_bounds, num_digits_open, rounded_up_collision_bound,
     rounded_up_role_a_inf_norm, small_modulus_outer_depth, InnerCommitMatrixParams,
-    InnerCommitModulus, InnerCommitSecurityRoute, SisMatrixRole, SisModulusProfileId,
-    SisSecurityPolicyId, SisTableDigest,
+    InnerCommitModulus, InnerCommitSecurityRoute, SisL2TableDigest, SisMatrixRole,
+    SisModulusProfileId, SisSecurityPolicyId, SisTableDigest,
 };
 use crate::{ChallengeFilter, CommitmentRingDims, DecompositionParams, SegmentBound};
 
@@ -302,6 +302,7 @@ impl GroupOpenPhaseParams {
         let frozen_b_bound = rounded_up_collision_bound(
             policy.sis_security_policy,
             policy.sis_table_digest,
+            SisL2TableDigest::CURRENT,
             policy.sis_modulus_profile,
             SisMatrixRole::Outer,
             layout.outer.matrix.ring_dimension(),
@@ -348,6 +349,7 @@ impl GroupOpenPhaseParams {
         let required_b_bound = rounded_up_collision_bound(
             policy.sis_security_policy,
             policy.sis_table_digest,
+            SisL2TableDigest::CURRENT,
             policy.sis_modulus_profile,
             SisMatrixRole::Outer,
             layout.outer.matrix.ring_dimension(),

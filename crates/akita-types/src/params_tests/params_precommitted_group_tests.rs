@@ -171,6 +171,7 @@ fn precommit_admission_fixture() -> (
         akita_params::sis::rounded_up_collision_bound(
             policy.sis_security_policy,
             policy.sis_table_digest,
+            akita_params::SisL2TableDigest::CURRENT,
             policy.sis_modulus_profile,
             akita_params::SisMatrixRole::Outer,
             64,

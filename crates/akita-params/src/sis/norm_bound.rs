@@ -89,11 +89,10 @@ pub fn collision_bound(bound: SegmentBound) -> Option<ScheduleSisBound> {
 /// because every caller handles both alike: the planner drops the candidate,
 /// and the audit and the admission checks refuse the row.
 ///
-/// `table_digest` names the coefficient-`L∞` table. A Euclidean collision
-/// rounds up on the one Euclidean table, [`SisL2TableDigest::CURRENT`],
-/// whose cells serve every role ([`sis_l2_table_key_for_collision_sq`]); the
-/// schedule audit checks a Euclidean key's own digest against the catalog
-/// policy.
+/// `table_digest` names the coefficient-`L∞` table and `l2_table_digest` the
+/// Euclidean one, whose cells serve every role
+/// ([`sis_l2_table_key_for_collision_sq`]); a caller passes its policy's
+/// digest for each, so a key and its price name one table.
 ///
 /// Extension seam: projected L2 norm check (#538). Its ring-32 outer and
 /// opening table is the only `table_digest` other than
@@ -103,6 +102,7 @@ pub fn collision_bound(bound: SegmentBound) -> Option<ScheduleSisBound> {
 pub fn rounded_up_collision_bound(
     policy: SisSecurityPolicyId,
     table_digest: SisTableDigest,
+    l2_table_digest: SisL2TableDigest,
     sis_modulus_profile: SisModulusProfileId,
     role: SisMatrixRole,
     ring_dimension: usize,
@@ -120,7 +120,7 @@ pub fn rounded_up_collision_bound(
         .map(ScheduleSisBound::Linf),
         ScheduleSisBound::L2Squared(collision_l2_sq) => sis_l2_table_key_for_collision_sq(
             policy,
-            SisL2TableDigest::CURRENT,
+            l2_table_digest,
             sis_modulus_profile,
             u32::try_from(ring_dimension).ok()?,
             collision_l2_sq,
@@ -544,6 +544,7 @@ mod tests {
             rounded_up_collision_bound(
                 DEFAULT_SIS_SECURITY_POLICY,
                 SisTableDigest::CURRENT,
+                SisL2TableDigest::CURRENT,
                 SisModulusProfileId::Q128Offset6A23801F,
                 SisMatrixRole::Outer,
                 ring_dimension,
@@ -561,6 +562,19 @@ mod tests {
         assert_eq!(round(64, 1 << 83), None);
         assert_eq!(round(48, 1000), None);
         assert_eq!(round(64, 0), None);
+        // A key and its price name one table: no other Euclidean table prices.
+        assert_eq!(
+            rounded_up_collision_bound(
+                DEFAULT_SIS_SECURITY_POLICY,
+                SisTableDigest::CURRENT,
+                SisL2TableDigest([0; 32]),
+                SisModulusProfileId::Q128Offset6A23801F,
+                SisMatrixRole::Outer,
+                64,
+                SegmentBound::L2Squared { cap: 1000 },
+            ),
+            None
+        );
     }
 
     #[test]
