@@ -67,11 +67,7 @@ pub fn sample_challenge_ct_counted(seed: &[u8]) -> Result<(SparseChallenge, usiz
     let config = D64_SELECTIVE_L2_CHALLENGE_CONFIG;
     let rejection = OperatorNormRejection::D64_SELECTIVE_L2;
     let threshold = rejection.threshold;
-    let table = op_norm_table(
-        rejection
-            .certificate(CHALLENGE_RING_DIM, &config)
-            .map_err(|error| AkitaError::InvalidSetup(error.into()))?,
-    )?;
+    let table = op_norm_table(rejection.certificate(CHALLENGE_RING_DIM, &config)?)?;
     let prefix =
         IndexedXofPrefix::new(seed).map_err(|message| AkitaError::InvalidSetup(message.into()))?;
     let mut cursor = XofCursor::new();

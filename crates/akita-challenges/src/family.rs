@@ -90,17 +90,6 @@ impl FoldChallengeDistribution {
         }
     }
 
-    /// Operator-norm bound a collision argument may use for one challenge of
-    /// this family at `ring_d` on a route that draws under
-    /// [`Self::operator_norm_rejection`], as the selective-L2 route does: the
-    /// certified threshold, or the worst-case ℓ1 norm when there is no filter.
-    pub fn collision_operator_bound(&self, ring_d: usize) -> u128 {
-        self.operator_norm_rejection(ring_d).map_or_else(
-            || self.l1_norm() as u128,
-            |rejection| u128::from(rejection.threshold),
-        )
-    }
-
     /// Maximum support weight.
     pub fn weight(&self) -> usize {
         match self {
@@ -214,20 +203,5 @@ impl FoldChallengeDistribution {
             Self::BinaryRoot => crate::binary::root_family::validate(D, required_bits),
             Self::SignedSparse(config) => config.validate_min_entropy::<D>(required_bits),
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn collision_operator_bound_is_the_threshold_only_where_a_filter_is_certified() {
-        let d128 =
-            FoldChallengeDistribution::SignedSparse(crate::D128_SELECTIVE_L2_CHALLENGE_CONFIG);
-        assert_eq!(d128.collision_operator_bound(128), 13);
-        assert_eq!(d128.collision_operator_bound(256), 31);
-        let d64 = FoldChallengeDistribution::production_for_ring_dim(64).unwrap();
-        assert_eq!(d64.collision_operator_bound(64), 51);
     }
 }

@@ -246,7 +246,7 @@ fn operator_norm_decode_accepts_only_predicate_challenges() {
             assert_eq!(stream.parallel(), count == 600 && !capture_enabled());
         }
         let ChallengePolicy::OperatorNorm { threshold, table } =
-            ChallengePolicy::new(d, &config, Some(rejection)).unwrap()
+            ChallengePolicy::new(Some(rejection.certificate(d, &config).unwrap())).unwrap()
         else {
             panic!("operator-norm policy expected");
         };
