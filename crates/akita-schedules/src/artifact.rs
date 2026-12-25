@@ -921,6 +921,7 @@ pub(crate) fn validate_schedule_challenge_hooks(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use akita_params::sis::{CommitMatrix, MatrixRole, SisTableKey};
 
     #[derive(Serialize)]
     struct TestArtifactRow<'a> {
@@ -959,6 +960,83 @@ mod tests {
                 postcard::from_bytes::<FoldChallengeDistribution>(&old_postcard).unwrap(),
                 family,
             );
+        }
+    }
+
+    /// `CommitMatrix` as it was stored before its key became a `SisKey`.
+    #[derive(Serialize)]
+    struct LegacyCommitMatrix<R> {
+        output_rank: usize,
+        input_width: usize,
+        sis_table_key: SisTableKey,
+        role: PhantomData<R>,
+    }
+
+    fn assert_legacy_commit_matrix_bytes<R>(matrix: CommitMatrix<R>)
+    where
+        R: MatrixRole + PartialEq + Serialize + for<'de> Deserialize<'de> + fmt::Debug,
+    {
+        let key = matrix.sis_table_key().unwrap();
+        assert_eq!(key.role, R::ROLE);
+        let legacy = LegacyCommitMatrix::<R> {
+            output_rank: matrix.output_rank(),
+            input_width: matrix.input_width(),
+            sis_table_key: key,
+            role: PhantomData,
+        };
+        let json = serde_json::to_vec(&legacy).unwrap();
+        assert_eq!(serde_json::to_vec(&matrix).unwrap(), json);
+        assert_eq!(
+            serde_json::from_slice::<CommitMatrix<R>>(&json).unwrap(),
+            matrix
+        );
+        let bytes = postcard::to_allocvec(&legacy).unwrap();
+        assert_eq!(postcard::to_allocvec(&matrix).unwrap(), bytes);
+        assert_eq!(
+            postcard::from_bytes::<CommitMatrix<R>>(&bytes).unwrap(),
+            matrix
+        );
+    }
+
+    #[test]
+    fn commit_matrix_key_preserves_legacy_json_and_postcard_bytes() {
+        use akita_params::sis::{
+            OpenCommitMatrixParams, OuterCommitMatrixParams, SisModulusProfileId, SisTableDigest,
+            DEFAULT_SIS_SECURITY_POLICY,
+        };
+        for profile in [
+            SisModulusProfileId::Q32Offset99,
+            SisModulusProfileId::Q64Offset59,
+            SisModulusProfileId::Q128Offset6A23801F,
+            SisModulusProfileId::Q128Offset275,
+        ] {
+            for digest in [SisTableDigest::CURRENT, SisTableDigest([0xa5; 32])] {
+                for (rank, width, bound, ring_dimension) in [
+                    (0, 0, 0, 0),
+                    (2, 300, 7, 64),
+                    (9, 1 << 20, 835_380, 1024),
+                    (usize::MAX, usize::MAX, u128::MAX, u32::MAX as usize),
+                ] {
+                    assert_legacy_commit_matrix_bytes(OuterCommitMatrixParams::new_unchecked(
+                        DEFAULT_SIS_SECURITY_POLICY,
+                        digest,
+                        profile,
+                        rank,
+                        width,
+                        bound,
+                        ring_dimension,
+                    ));
+                    assert_legacy_commit_matrix_bytes(OpenCommitMatrixParams::new_unchecked(
+                        DEFAULT_SIS_SECURITY_POLICY,
+                        digest,
+                        profile,
+                        rank,
+                        width,
+                        bound,
+                        ring_dimension,
+                    ));
+                }
+            }
         }
     }
 

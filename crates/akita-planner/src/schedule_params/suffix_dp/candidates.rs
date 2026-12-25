@@ -293,7 +293,7 @@ fn root_candidate_matches_constraint(
         && candidate.source_encoding == constraint.source_encoding
         && candidate.witness_chunk == constraint.witness_chunk
         && candidate.role_dims() == constraint.role_dims()
-        && candidate.open_matrix.sis_table_key() == constraint.open_matrix.sis_table_key()
+        && candidate.open_matrix.security_key() == constraint.open_matrix.security_key()
 }
 
 /// Rebuild derived root candidates around the small-modulus A matrix of
@@ -348,10 +348,12 @@ fn small_modulus_root_candidates(
         ) else {
             continue;
         };
-        let Ok(outer_matrix) = akita_params::OuterCommitMatrixParams::try_new_with_min_rank(
-            own.profile.outer.matrix.sis_table_key(),
-            slices.physical_input_width(),
-        ) else {
+        let Ok(outer_matrix) = own
+            .profile
+            .outer
+            .matrix
+            .try_with_min_rank(slices.physical_input_width())
+        else {
             continue;
         };
         if params.payload_mode.is_compressed()

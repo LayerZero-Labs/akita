@@ -70,11 +70,10 @@ pub(super) fn build_prefix(
         prefix_source_params.role_dims().d_b(),
     )?
     .physical_input_width();
-    prefix_source_params.own_group_mut().profile.outer.matrix =
-        akita_params::OuterCommitMatrixParams::try_new_with_min_rank(
-            prefix_source_params.outer().matrix.sis_table_key(),
-            prefix_outer_width,
-        )?;
+    prefix_source_params.own_group_mut().profile.outer.matrix = prefix_source_params
+        .outer()
+        .matrix
+        .try_with_min_rank(prefix_outer_width)?;
     let mut prefix_params = akita_params::setup_prefix_precommitted_params(
         &prefix_source_params,
         akita_params::padded_setup_prefix_len(predecessor_setup_natural_len),
@@ -125,11 +124,11 @@ pub(super) fn build_prefix(
         prefix_params.profile.outer.matrix.ring_dimension(),
     )?
     .physical_input_width();
-    prefix_params.profile.outer.matrix =
-        akita_params::OuterCommitMatrixParams::try_new_with_min_rank(
-            prefix_params.profile.outer.matrix.sis_table_key(),
-            prefix_outer_width,
-        )?;
+    prefix_params.profile.outer.matrix = prefix_params
+        .profile
+        .outer
+        .matrix
+        .try_with_min_rank(prefix_outer_width)?;
     Ok(akita_params::scheduled_setup_prefix(
         predecessor_setup_natural_len,
         prefix_params,

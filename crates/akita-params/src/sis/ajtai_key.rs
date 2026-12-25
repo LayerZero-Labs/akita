@@ -11,6 +11,7 @@ use akita_error::AkitaError;
 #[cfg(test)]
 use super::generated_sis_table::SIS_TABLE_DIGEST;
 use super::l2_table::{min_secure_l2_rank, SisL2TableKey};
+use super::norm_bound::ScheduleSisBound;
 use super::physical_l2::{InnerCommitSecurityRoute, PhysicalL2NormProofShape};
 use super::small_modulus::{small_modulus_min_rank, InnerCommitModulus, SmallCommitPrime};
 use crate::descriptor_bytes::{push_u128, push_usize, sis_modulus_profile_tag};
@@ -557,7 +558,7 @@ mod sealed {
     pub trait Sealed {}
 }
 
-/// A commitment-matrix role whose identity is a plain audited SIS table key.
+/// A commitment-matrix role whose identity is a [`SisKey`].
 ///
 /// Only the B and D roles qualify. The A role carries an
 /// [`InnerCommitSecurityRoute`] instead, so its `sis_table_key` and
@@ -567,9 +568,38 @@ mod sealed {
 /// is the audit code, which they already do:
 /// `audit_commit_matrix_fields` and `min_rank_commit_matrix_fields` serve all
 /// three.
-pub trait LinfMatrixRole: sealed::Sealed {
+pub trait MatrixRole: sealed::Sealed {
     /// The protocol role this marker stands for.
     const ROLE: SisMatrixRole;
+}
+
+/// The key a B or D matrix's rank is audited against.
+///
+/// Extension seam: Euclidean B and D keys (projected L2 norm check, #538). A
+/// second kind of key is a new variant here, and the compiler names every
+/// `match` that needs its arm: in this module ([`Self::priced_bound`], the
+/// [`CommitMatrix`] accessors, validation, re-ranking, descriptor bytes and
+/// serde form) and the schedule audit's catalog-policy check. Consumers that
+/// rebuild, re-rank, compare or report a B or D matrix go through those and do
+/// not change. [`CommitMatrix::sis_table_key`] stays fallible for the readers
+/// that need a coefficient-`L∞` key: the setup-prefix and
+/// precommitted-profile wire codecs, whose formats carry only that kind,
+/// refuse another kind with a typed error.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SisKey {
+    /// Generated coefficient-`L∞` table row.
+    Linf(SisTableKey),
+}
+
+impl SisKey {
+    /// The collision this key is priced for: the largest collision its rank
+    /// is audited to bind.
+    #[must_use]
+    pub const fn priced_bound(self) -> ScheduleSisBound {
+        match self {
+            Self::Linf(key) => ScheduleSisBound::Linf(key.coeff_linf_bound),
+        }
+    }
 }
 
 /// Marker for the outer commitment matrix (B).
@@ -587,15 +617,15 @@ pub struct Open;
 impl sealed::Sealed for Outer {}
 impl sealed::Sealed for Open {}
 
-impl LinfMatrixRole for Outer {
+impl MatrixRole for Outer {
     const ROLE: SisMatrixRole = SisMatrixRole::Outer;
 }
 
-impl LinfMatrixRole for Open {
+impl MatrixRole for Open {
     const ROLE: SisMatrixRole = SisMatrixRole::Open;
 }
 
-/// One audited L-infinity Ajtai matrix identity.
+/// One audited B or D Ajtai matrix identity.
 ///
 /// Replaces two byte-identical macro expansions. The role moves from the type
 /// *name* into a type *parameter*, so the ~170 lines of constructors, accessors,
@@ -603,37 +633,59 @@ impl LinfMatrixRole for Open {
 ///
 /// This does not change what the type system enforces. The macro already emitted
 /// two distinct structs, so a B matrix could never be passed where a D matrix was
-/// required; `LinfCommitMatrix<Outer>` and `LinfCommitMatrix<Open>` are equally
+/// required; `CommitMatrix<Outer>` and `CommitMatrix<Open>` are equally
 /// distinct. What changes is that the shared behaviour has one definition, and
-/// that [`LinfMatrixRole`] is sealed, so the set of table-keyed roles cannot grow
+/// that [`MatrixRole`] is sealed, so the set of table-keyed roles cannot grow
 /// outside this module.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
-)]
-pub struct LinfCommitMatrix<R: LinfMatrixRole> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub struct CommitMatrix<R: MatrixRole> {
     pub(crate) output_rank: usize,
     pub(crate) input_width: usize,
-    pub(crate) sis_table_key: SisTableKey,
+    #[serde(rename = "sis_table_key", with = "commit_matrix_key_wire")]
+    key: SisKey,
     role: core::marker::PhantomData<R>,
+}
+
+/// Serde form of [`CommitMatrix`]'s key.
+///
+/// A coefficient-`L∞` key is written as the bare [`SisTableKey`] under the
+/// field name `sis_table_key`: the serializer receives the calls it received
+/// when that field was stored directly, so artifact JSON and postcard bytes
+/// are unchanged. Reading accepts only that form.
+mod commit_matrix_key_wire {
+    use super::{SisKey, SisTableKey};
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub(super) fn serialize<S: Serializer>(key: &SisKey, serializer: S) -> Result<S::Ok, S::Error> {
+        match key {
+            SisKey::Linf(key) => key.serialize(serializer),
+        }
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<SisKey, D::Error> {
+        SisTableKey::deserialize(deserializer).map(SisKey::Linf)
+    }
 }
 
 /// Parameters for the outer commitment matrix (B).
 ///
 /// Kept as a permanent alias: the name documents the protocol role at every
 /// signature and at each generated static-table construction site.
-pub type OuterCommitMatrixParams = LinfCommitMatrix<Outer>;
+pub type OuterCommitMatrixParams = CommitMatrix<Outer>;
 
 /// Parameters for the opening commitment matrix (D).
 ///
 /// Kept as a permanent alias, for the same reason as
 /// [`OuterCommitMatrixParams`].
-pub type OpenCommitMatrixParams = LinfCommitMatrix<Open>;
+pub type OpenCommitMatrixParams = CommitMatrix<Open>;
 
-impl<R: LinfMatrixRole> crate::layout::geometry::sealed_matrix::Sealed for LinfCommitMatrix<R> {}
+impl<R: MatrixRole> crate::layout::geometry::sealed_matrix::Sealed for CommitMatrix<R> {}
 
 impl crate::layout::geometry::sealed_matrix::Sealed for InnerCommitMatrixParams {}
 
-impl<R: LinfMatrixRole> crate::layout::geometry::MatrixDescriptorBytes for LinfCommitMatrix<R> {
+impl<R: MatrixRole> crate::layout::geometry::MatrixDescriptorBytes for CommitMatrix<R> {
     fn append_descriptor_bytes(&self, bytes: &mut Vec<u8>) {
         Self::append_descriptor_bytes(self, bytes);
     }
@@ -645,7 +697,7 @@ impl crate::layout::geometry::MatrixDescriptorBytes for InnerCommitMatrixParams 
     }
 }
 
-impl<R: LinfMatrixRole> LinfCommitMatrix<R> {
+impl<R: MatrixRole> CommitMatrix<R> {
     #[allow(clippy::too_many_arguments)]
     pub fn try_new(
         policy: SisSecurityPolicyId,
@@ -676,12 +728,35 @@ impl<R: LinfMatrixRole> LinfCommitMatrix<R> {
         Ok(Self::from_audited(fields))
     }
 
+    /// The minimum-rank matrix of width `input_width` under this matrix's key.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AkitaError::InvalidSetup`] when the key's table has no audited
+    /// rank for `input_width`, or when the key's role is not `R`'s.
+    pub fn try_with_min_rank(self, input_width: usize) -> Result<Self, AkitaError> {
+        match self.key {
+            SisKey::Linf(key) => Self::try_new_with_min_rank(key, input_width),
+        }
+    }
+
+    /// This matrix at width `input_width`, with its key and rank unchanged.
+    ///
+    /// The rank is not audited at the new width; [`Self::validate`] audits it.
+    #[must_use]
+    pub fn with_input_width(self, input_width: usize) -> Self {
+        Self {
+            input_width,
+            ..self
+        }
+    }
+
     #[inline]
     fn from_audited(fields: AuditedCommitMatrixFields) -> Self {
         Self {
             output_rank: fields.output_rank,
             input_width: fields.input_width,
-            sis_table_key: fields.sis_table_key,
+            key: SisKey::Linf(fields.sis_table_key),
             role: core::marker::PhantomData,
         }
     }
@@ -689,21 +764,25 @@ impl<R: LinfMatrixRole> LinfCommitMatrix<R> {
     /// Re-audit all security-sensitive matrix fields against the
     /// canonical SIS table and rank floor.
     pub fn validate(&self) -> Result<(), AkitaError> {
-        let fields = audit_commit_matrix_fields(
-            R::ROLE,
-            self.security_policy(),
-            self.sis_table_key.table_digest,
-            self.sis_modulus_profile(),
-            self.output_rank(),
-            self.input_width(),
-            self.coeff_linf_bound(),
-            self.ring_dimension(),
-        )?;
-        if fields.sis_table_key != self.sis_table_key {
-            return Err(AkitaError::InvalidSetup(format!(
-                "{} matrix SIS table key is not canonical",
-                R::ROLE.name()
-            )));
+        match self.key {
+            SisKey::Linf(key) => {
+                let fields = audit_commit_matrix_fields(
+                    R::ROLE,
+                    key.policy,
+                    key.table_digest,
+                    key.modulus_profile,
+                    self.output_rank,
+                    self.input_width,
+                    key.coeff_linf_bound,
+                    key.ring_dimension as usize,
+                )?;
+                if fields.sis_table_key != key {
+                    return Err(AkitaError::InvalidSetup(format!(
+                        "{} matrix SIS table key is not canonical",
+                        R::ROLE.name()
+                    )));
+                }
+            }
         }
         Ok(())
     }
@@ -726,14 +805,14 @@ impl<R: LinfMatrixRole> LinfCommitMatrix<R> {
         Self {
             output_rank,
             input_width,
-            sis_table_key: SisTableKey {
+            key: SisKey::Linf(SisTableKey {
                 policy,
                 table_digest,
                 modulus_profile: sis_modulus_profile,
                 role: R::ROLE,
                 ring_dimension: ring_dimension as u32,
                 coeff_linf_bound,
-            },
+            }),
             role: core::marker::PhantomData,
         }
     }
@@ -750,27 +829,43 @@ impl<R: LinfMatrixRole> LinfCommitMatrix<R> {
 
     #[inline]
     pub fn security_policy(&self) -> SisSecurityPolicyId {
-        self.sis_table_key.policy
+        match self.key {
+            SisKey::Linf(key) => key.policy,
+        }
     }
 
+    /// The key this matrix's rank is audited against.
     #[inline]
-    pub fn coeff_linf_bound(&self) -> u128 {
-        self.sis_table_key.coeff_linf_bound
+    pub fn security_key(&self) -> SisKey {
+        self.key
     }
 
     #[inline]
     pub fn sis_modulus_profile(&self) -> SisModulusProfileId {
-        self.sis_table_key.modulus_profile
+        match self.key {
+            SisKey::Linf(key) => key.modulus_profile,
+        }
     }
 
+    /// The coefficient-`L∞` table key of this matrix.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AkitaError::InvalidSetup`] when the matrix is priced by a key
+    /// of another kind, so a reader that needs a coefficient-`L∞` key refuses
+    /// such a matrix instead of reading it as an `L∞`-priced one.
     #[inline]
-    pub fn sis_table_key(&self) -> SisTableKey {
-        self.sis_table_key
+    pub fn sis_table_key(&self) -> Result<SisTableKey, AkitaError> {
+        match self.key {
+            SisKey::Linf(key) => Ok(key),
+        }
     }
 
     #[inline]
     pub fn ring_dimension(&self) -> usize {
-        self.sis_table_key.ring_dimension as usize
+        match self.key {
+            SisKey::Linf(key) => key.ring_dimension as usize,
+        }
     }
 
     /// Input dimension after expanding module coordinates into raw ring coefficients.
@@ -787,14 +882,18 @@ impl<R: LinfMatrixRole> LinfCommitMatrix<R> {
 
     /// Byte-identical to the two macro expansions it replaces.
     pub(crate) fn append_descriptor_bytes(&self, bytes: &mut Vec<u8>) {
-        bytes.push(sis_modulus_profile_tag(self.sis_modulus_profile()));
-        bytes.push(self.security_policy().tag());
-        bytes.push(self.sis_table_key.role.tag());
-        bytes.extend_from_slice(&self.sis_table_key.table_digest.0);
-        bytes.extend_from_slice(&self.sis_table_key.ring_dimension.to_le_bytes());
-        push_usize(bytes, self.output_rank());
-        push_usize(bytes, self.input_width());
-        push_u128(bytes, self.coeff_linf_bound());
+        match self.key {
+            SisKey::Linf(key) => {
+                bytes.push(sis_modulus_profile_tag(key.modulus_profile));
+                bytes.push(key.policy.tag());
+                bytes.push(key.role.tag());
+                bytes.extend_from_slice(&key.table_digest.0);
+                bytes.extend_from_slice(&key.ring_dimension.to_le_bytes());
+                push_usize(bytes, self.output_rank);
+                push_usize(bytes, self.input_width);
+                push_u128(bytes, key.coeff_linf_bound);
+            }
+        }
     }
 }
 
@@ -807,7 +906,7 @@ mod artifact_tests;
 mod l2_tests;
 
 #[cfg(test)]
-mod linf_matrix_tests {
+mod commit_matrix_tests {
     use super::*;
 
     /// The generated tables build these in `static` position, so the constructor
@@ -824,9 +923,12 @@ mod linf_matrix_tests {
 
     #[test]
     fn role_markers_stamp_their_protocol_role() {
-        assert_eq!(<Outer as LinfMatrixRole>::ROLE, SisMatrixRole::Outer);
-        assert_eq!(<Open as LinfMatrixRole>::ROLE, SisMatrixRole::Open);
-        assert_eq!(STATIC_OUTER.sis_table_key().role, SisMatrixRole::Outer);
+        assert_eq!(<Outer as MatrixRole>::ROLE, SisMatrixRole::Outer);
+        assert_eq!(<Open as MatrixRole>::ROLE, SisMatrixRole::Open);
+        assert_eq!(
+            STATIC_OUTER.sis_table_key().unwrap().role,
+            SisMatrixRole::Outer
+        );
     }
 
     #[test]
@@ -846,7 +948,7 @@ mod linf_matrix_tests {
     fn min_rank_construction_rejects_another_roles_key() {
         // The D slot must not accept a B-role table key. This is the check the
         // sealed role parameter makes unambiguous.
-        let outer_key = STATIC_OUTER.sis_table_key();
+        let outer_key = STATIC_OUTER.sis_table_key().unwrap();
         assert!(OpenCommitMatrixParams::try_new_with_min_rank(outer_key, 128).is_err());
         assert!(OuterCommitMatrixParams::try_new_with_min_rank(outer_key, 128).is_ok());
     }

@@ -23,6 +23,7 @@ pub mod relation_layout;
 pub mod relation_polynomial;
 pub(crate) mod relation_rhs_layout;
 pub mod ring_dims;
+pub mod segment_bound;
 pub mod setup_envelope;
 pub mod setup_prefix_slots;
 pub mod setup_projection;
@@ -69,6 +70,7 @@ pub use ring_dims::{
     MIN_A_ROLE_FOLD_CHALLENGE_RING_D, SUPPORTED_CHALLENGE_RING_DIMS,
     SUPPORTED_COMMITMENT_RING_DIMS,
 };
+pub use segment_bound::SegmentBound;
 pub use setup_envelope::{
     accumulate_matrix_field_elements_for_level, accumulate_terminal_matrix_field_elements,
     commit_only_setup_field_elements, commitment_execution_setup_field_elements,
