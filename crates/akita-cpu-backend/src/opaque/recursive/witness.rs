@@ -18,9 +18,11 @@ mod tests;
 pub(crate) use coefficient_packing::suffix_witness_coefficient_packing_partials;
 pub(crate) use handles_and_relation::{
     CpuPreparedOpeningHandle, CpuRelationHandle, CpuWitnessHandle, CpuWitnessOpeningHandle,
-    OpaqueRecursiveWitness, RecursiveWitnessFlat, WitnessPhase,
+    OpaqueRecursiveWitness, WitnessPhase,
 };
-pub(crate) use opening_and_flat::{SuffixWitnessBatchView, SuffixWitnessView};
+pub(crate) use opening_and_flat::{
+    RecursiveWitnessFlat, SuffixWitnessBatchView, SuffixWitnessView,
+};
 pub(in crate::opaque) use recursive_kernels::prepare_recursive_witness_opening;
 #[cfg(test)]
 pub(crate) use stage_sessions::{cpu_extension_opening_session, ConsumerStage2Session};
