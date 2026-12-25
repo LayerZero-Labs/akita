@@ -109,7 +109,7 @@ where
 
 /// D-agnostic owner for the recursive witness vector `w`.
 ///
-/// Extension seam: projected L2 norm check. The stored coefficients are
+/// Extension seam: projected L2 norm check (#538). The stored coefficients are
 /// private to this file. Outside it they are read only through
 /// [`Self::packed_digits`] or, under a ring dimension, through
 /// [`SuffixWitnessView::packed_digits`].

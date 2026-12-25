@@ -13,7 +13,7 @@ use crate::{
 /// values. No soundness argument may read them: they do not constrain a
 /// dishonest prover, and nothing the verifier checks depends on them.
 ///
-/// Extension seam: projected L2 norm check. A fold whose witness is bounded by
+/// Extension seam: projected L2 norm check (#538). A fold whose witness is bounded by
 /// a norm check instead of a digit range reports its coefficient bound here,
 /// and the backends keep reading this one type.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

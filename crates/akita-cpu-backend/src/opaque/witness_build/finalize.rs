@@ -141,7 +141,7 @@ impl CpuRecursiveWitnessBuilder {
     /// Allocate storage for `len` coefficients `c` with
     /// `-coeff_abs <= c < coeff_abs`.
     ///
-    /// Extension seam: projected L2 norm check. The storage width of a built
+    /// Extension seam: projected L2 norm check (#538). The storage width of a built
     /// witness is chosen here and nowhere else, from the bound that
     /// `CommittedGroupParams::witness_coeff_abs` derives from the level.
     fn new(len: usize, coeff_abs: u64) -> Result<Self, AkitaError> {
