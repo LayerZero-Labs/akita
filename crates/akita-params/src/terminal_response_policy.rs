@@ -97,24 +97,17 @@ impl TerminalCoeffWidth {
 
 /// Integer type of one decoded terminal `z` cell.
 pub trait TerminalCell: Copy + Into<i64> + TryFrom<i64> + Send + Sync + 'static {
-    /// Largest coefficient magnitude the type carries as a terminal cell.
-    const LIMIT: u128;
-
     /// Whether cells of a group scheduled at `width` decode into this type.
     fn holds(width: TerminalCoeffWidth) -> bool;
 }
 
 impl TerminalCell for i16 {
-    const LIMIT: u128 = TERMINAL_RESPONSE_WIRE_LINF_LIMIT;
-
     fn holds(width: TerminalCoeffWidth) -> bool {
         width.is_i16()
     }
 }
 
 impl TerminalCell for i32 {
-    const LIMIT: u128 = TERMINAL_I32_CELL_LIMIT;
-
     fn holds(width: TerminalCoeffWidth) -> bool {
         !width.is_i16()
     }
