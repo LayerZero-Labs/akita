@@ -110,7 +110,10 @@ pub fn sample_indexed_challenges_from_seed(
     cfg.validate_dyn(ring_d).map_err(|error| {
         AkitaError::InvalidInput(format!("invalid sparse challenge config: {error}"))
     })?;
-    let policy = ChallengePolicy::new(ring_d, cfg, rejection)?;
+    let certificate = rejection
+        .map(|rejection| rejection.certificate(ring_d, cfg))
+        .transpose()?;
+    let policy = ChallengePolicy::new(certificate)?;
     if n == 0 {
         return Ok(Vec::new());
     }
@@ -306,7 +309,7 @@ mod tests {
         let indexed =
             sample_indexed_challenges_from_seed(&seed, ring_d, challenge_count, &cfg, None)
                 .unwrap();
-        let policy = ChallengePolicy::new(ring_d, &cfg, None).unwrap();
+        let policy = ChallengePolicy::new(None).unwrap();
         let prefix = IndexedXofPrefix::new(&seed).unwrap();
         let expected = (0..challenge_count)
             .map(|index| {
@@ -346,7 +349,9 @@ mod tests {
                 Some(OperatorNormRejection::D64_SELECTIVE_L2),
             ),
         ] {
-            let policy = ChallengePolicy::new(ring_d, &cfg, rejection).unwrap();
+            let certificate =
+                rejection.map(|rejection| rejection.certificate(ring_d, &cfg).unwrap());
+            let policy = ChallengePolicy::new(certificate).unwrap();
             let expected_reprogrammed = IndexedChallengeWorker::new(&cfg, &policy)
                 .unwrap()
                 .sample_from_prefix(&alternate_prefix, reprogrammed as u64, ring_d, &cfg)
@@ -403,7 +408,8 @@ mod tests {
             let indexed =
                 sample_indexed_challenges_from_seed(&seed, ring_d, 8, &cfg, Some(rejection))
                     .unwrap();
-            let policy = ChallengePolicy::new(ring_d, &cfg, Some(rejection)).unwrap();
+            let policy =
+                ChallengePolicy::new(Some(rejection.certificate(ring_d, &cfg).unwrap())).unwrap();
             let prefix = IndexedXofPrefix::new(&seed).unwrap();
             let individual = (0..8)
                 .map(|index| {
@@ -432,7 +438,7 @@ mod tests {
         let parallel =
             sample_indexed_challenges_from_seed(&seed, ring_d, challenge_count, &cfg, None)
                 .unwrap();
-        let policy = ChallengePolicy::new(ring_d, &cfg, None).unwrap();
+        let policy = ChallengePolicy::new(None).unwrap();
         let prefix = IndexedXofPrefix::new(&seed).unwrap();
         let mut worker = IndexedChallengeWorker::new(&cfg, &policy).unwrap();
         let sequential = (0..challenge_count)

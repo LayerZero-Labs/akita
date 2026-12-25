@@ -967,3 +967,7 @@ impl CommittedGroupParams {
 #[cfg(test)]
 #[path = "params/internal_tests.rs"]
 mod internal_tests;
+
+#[cfg(test)]
+#[path = "params/packing_filter_tests.rs"]
+mod packing_filter_tests;

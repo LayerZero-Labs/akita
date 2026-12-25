@@ -162,8 +162,7 @@ impl SparseChallengeShell {
             .map_err(|_| AkitaError::InvalidSetup("sparse challenge weight exceeds u32".into()))?;
         let certificate = rejection
             .map(|rejection| rejection.certificate(ring_d, config))
-            .transpose()
-            .map_err(|error| AkitaError::InvalidSetup(error.into()))?;
+            .transpose()?;
         let (rank_bits, set_bits) = match certificate {
             None => {
                 let rank_bits = u128::BITS - 1 - rank_space.leading_zeros();
@@ -331,11 +330,7 @@ impl SparseChallengeStream {
             eprintln!("{text}");
         }
 
-        let policy = ChallengePolicy::new(
-            self.shell.ring_d,
-            &self.shell.config,
-            self.shell.rejection(),
-        )?;
+        let policy = ChallengePolicy::new(self.shell.certificate)?;
         let binomials = binomial_table(
             self.shell.ring_d,
             self.shell.config.count_pm1.max(self.shell.config.count_pm2),
