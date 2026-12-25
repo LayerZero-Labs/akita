@@ -216,12 +216,14 @@ Next-witness cells summed over levels (prover memory proxy):
 - Through `+3`, against the catalog: −20.7% (128-bit dense), −20.2%
   (one-hot), −19.8% (64-bit dense); next-witness cells fall by 2.2×, 2.8×
   and 1.9×.
-- The study's first `+5` and `+6` rows drew 256 filtered D64 challenges at a
-  packed root fold, whose run-out probability is about 0.97 per attempt; D26
-  rejects that level (O-14, O-18). They are withdrawn and are being recomputed
-  with D26 enforced. Measured at those fixed schedules, the searched Rice width
-  alone shortened the terminal by 284–532 B; the re-planned `+7` rows are
-  being computed.
+- The study's first 128-bit dense and 64-bit dense `+5` and `+6` rows drew
+  256 filtered D64 challenges at a packed root fold, whose run-out probability
+  is about 0.97 per attempt; D26 rejects that level (O-14, O-18). The one-hot
+  rows pass D26 (`2^-60.8` at their `s = 128` root); the `+6` row also draws
+  the (31, 11) shell at a 52-block `s = 64` fold (`2^-40.1`), which needs
+  O-18. All are withdrawn and are being recomputed with D26 enforced. Measured at
+  those fixed schedules, the searched Rice width alone shortened the terminal
+  by 284–532 B; the re-planned `+7` rows are being computed.
 - A finer search grid finds Row A at 74,719 B for one-hot, 20 B below the A
   column.
 
@@ -630,7 +632,7 @@ The congruences come from Stage 2 and, for `y_j`, from the `λ_j` term (error
   needs `(1 − p_att)^4096 ≤ 2^-128/n_L`, that is
   `p_att ≥ p_req(n_L) := 1 − 2^(−(128 + log₂ n_L)/4096)`;
   `p_req(7) = 0.02189`. Markov at `t = 40/39` guarantees `1/40 = 0.025`, so at
-  `n_L = 7` the other per-attempt events share `0.00311` by union bound; with
+  `n_L = 7` the other per-attempt events share `0.003107` by union bound; with
   `a_j = 40` and draws of at most 64 challenges at 64 or 191 at 128 they use
   under `5·10^-10`, and D26 holds larger draws to the margin. For
   comparison, Markov alone gives `(39/40)^4096 = 2^-149.6` per level. Nonces
