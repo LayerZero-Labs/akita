@@ -57,7 +57,7 @@ Standing rules from the owner and the session:
 | Item | State |
 |---|---|
 | #536 sync `main` → `dev` | **Merged** as a merge commit (`49d368525`), at the owner's request, after two clean review rounds. |
-| #537 carry #503's projection evaluators on `dev` | Open, head `885d86577`. Round 1 found one blocker (fixed, see below). Round 2 review is running. Squash-merge only after it is clean and the owner agrees. |
+| #537 carry #503's projection evaluators on `dev` | Open, head `885d86577`. Round 1 found one blocker (fixed, see below). Round 2 (`reviews/537-round2.md`) found no blocker and no major; its description findings are applied. Ready to squash-merge once CI finishes and the owner says so. Do not merge without the owner's word. |
 | #538 tracking issue | Open. Lists the carried seam, the seams and the extension PRs. Every seam's `Extension seam:` comment should name it. |
 | #503 (owner's draft, into `main`) | Unchanged at `de7609f47`. Four minor findings from the #537 review apply to its code (I1–I4 in `reviews/537-round1.md`); worth raising with the owner, not posted. |
 | a16z/jolt#2658 (owner's, open) | The fix `dev` lacks. See the AVX-512 item below. |
@@ -67,8 +67,12 @@ and AVX-512 code generation (`-C target-cpu=native` on an AVX-512 host, or `x86-
 `Fp64` quadratic-extension reduction is miscompiled; wrong values enter through
 `akita_algebra::EqPolynomial::evals`. This is independent of #537. This container HAS AVX-512.
 Default flags and `x86-64-v3` are fine; the base 64-bit prime and the 128-bit prime are fine.
-#537 retargets its native x86 CI step to `x86-64-v3` and documents the limitation in the PR and
-in #538. The real fix is merging jolt#2658 and moving `dev`'s pin (all three workspaces), then
+Round 2 of the #537 review showed the same miscompile on `main` (its pin has the same code), and
+that the binary 64-bit path uses this field in production code (`akita-types/src/binary/prime.rs`,
+`wide_mass.rs`), so a prover or verifier built with AVX-512 target features is exposed. It was
+inferred from the shared primitives, not shown on a full proof. The repository is public and no
+standalone issue has been opened: that is the owner's call. #537 retargets its native x86 CI
+step to `x86-64-v3` and documents the limitation in the PR and in #538. The real fix is merging jolt#2658 and moving `dev`'s pin (all three workspaces), then
 restoring `native` and adding an `x86-64-v4` run to the emulated job. The owner was told and has
 not yet said whether to hold #537 for that.
 
@@ -160,7 +164,6 @@ lost; read their output files and branches instead.
 | Seam S2 | commits on `quang/pl2-witness-cells-seam`, `pr/pl2-cells.md` | Same. Read its finding on the `i32` accumulator first. |
 | Seam S5 | commits on `quang/pl2-euclidean-outer-keys`, `pr/pl2-keys.md` | Same. |
 | Seam S6 + filters | commits on `quang/pl2-operator-norm-certs`, `pr/pl2-opnorm.md` | Same; the certificate checker needs the hardest review. S5 should call S6's operator-bound function once both exist. |
-| #537 review, round 2 | scratchpad `reviews/537-round2.md` | Fix findings, re-review until no blocker or major, then ask the owner before merging (squash). |
 
 ## 6. Next steps, in order
 
@@ -175,8 +178,10 @@ lost; read their output files and branches instead.
 5. Later: symmetrised filter tables; the scalar shift; the 64-bit field; masked folds (separate
    spec); jolt integration.
 
-Open questions for the owner: which model reviews further PRs; hold #537 for jolt#2658 or
-merge with the documented limitation; projection certificates for the five 64-bit fallback
+Open questions for the owner: which model reviews further PRs (the second `opus` reviewer
+reported Opus 5.5 from a later system message and 5.6 from its first: the selector is
+ambiguous); merge #537 now or hold it for jolt#2658; whether to open a standalone issue for
+the AVX-512 miscompile on `main` and `dev`; projection certificates for the five 64-bit fallback
 shapes (re-pin under the published bound, or write up the clipped-energy proof).
 
 ## 7. Operating notes that cost time to learn

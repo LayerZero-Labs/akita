@@ -40,7 +40,7 @@ type for views would have doubled the speculative surface.
 ### The fold-response bound
 
 A group's fold response is `z = sum c_{p,b} * s_{p,b}` over its polynomials `p` and
-live blocks `b`. Every accumulator on that path was read:
+live blocks `b`. The accumulators on that path:
 
 | Accumulator | Type | Overflow handling today | True bound |
 |---|---|---|---|
@@ -49,6 +49,9 @@ live blocks `b`. Every accumulator on that path was read:
 | One-hot fused accumulator (`sources/onehot/decompose_fold.rs`) | `i32` | none | 1 x polynomials x blocks in the chunk x challenge L1 |
 | Sum over polynomials and over chunks (`opaque/fold.rs`) | `i32` | `checked_add`, typed error | source bound x polynomials x live blocks x challenge L1 |
 
+The narrow kernels (`shifted_accum.rs`, `windowed_accum.rs`) run only under the
+per-challenge `i16` guard; their internal lane arithmetic was not re-derived here.
+
 `fold_response_abs` is the last row, which dominates the others. The source bound
 is the balanced digit bound of the inner basis for a root group and for a setup
 prefix, and the bound of the predecessor's witness for a recursive fold, doubled
@@ -56,7 +59,7 @@ under the tensor subfield projection (each packed coefficient is the sum or
 difference of at most two witness coefficients). The terminal fold is checked with
 the same rule.
 
-Over all 23 shipped artifacts (798 group-levels) the largest value is
+Over all 23 shipped artifacts (798 group-levels and 126 terminal folds) the largest value is
 2,080,374,784, at the root of `fp128_dense` (16-bit inner digits, 2048 live blocks,
 one polynomial, challenge L1 31). `i32::MAX` is 2,147,483,647. No shipped schedule
 can overflow; the margin is 3.2 %.
