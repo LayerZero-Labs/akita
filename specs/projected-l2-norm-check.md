@@ -232,9 +232,9 @@ cargo run --release -p akita-planner --features catalog-security \
 ```
 
 Columns are cumulative: each adds one optional feature to the one before. Every
-column uses `β = 0` (Parameters: shape constants) and the selective rule of
-Parameters: filter choice: the rank test for unpacked same-shell filters and the
-byte comparison at evaluation-trace 64.
+column after Current catalog uses `β = 0` (Parameters: shape constants) and the
+selective rule of Parameters: filter choice: the rank test for unpacked
+same-shell filters and the byte comparison at evaluation-trace 64.
 
 | Column | Adds |
 |---|---|
@@ -976,11 +976,13 @@ cap) fit a narrower store; that is a cost term, never an admissibility check.
   and their terminal at the `Γ` of the stored choice, requiring a certificate
   row only for `Certified` (Audit rule). A config that disagrees with the
   choice is a typed rejection (filter-certificate check). Levels that are not
-  projected-L2 filter whenever A's route is L2 (evaluation trace, terminal) or
-  the certificate table has a row (packed), in these paths as in the draw. The
-  run-out limit caps every filtered draw at 64 to 130 challenges, at any `n_L`
-  the planner places; the evaluation-trace draws at 64 of the Performance
-  schedules have at most 32.
+  projected-L2 keep the selective-L2 rule, in these paths as in the draw: a
+  draw filters only when A's route is L2 and the certificate table has a row
+  for its family (evaluation trace, terminal and packed alike, so packed draws
+  on those levels, whose A route is L∞, never filter). The run-out limit caps
+  every filtered draw at 64 to 130 challenges, at any `n_L` the planner places;
+  the evaluation-trace draws at 64 of the Performance schedules have at most
+  32.
 - **Shape constants.** `t`, `a_j`, `T_max` and, per challenge family, `β` are
   shape constants; `t` and `a_j` are chosen against the failure target. `β = 0`
   for unfiltered and reflected-table families, where the mean identity is exact,
@@ -1430,8 +1432,8 @@ cases within ±2%.
   the digit-range widths forces extra planes and folds (provisional, Base
   against Storage: 5.6–7.6 kB).
 - **Filtering wherever a certificate exists.** As the packing path does for
-  packed L2 groups on levels that are not projected-L2, and so also for
-  evaluation-trace draws at 256 and 512. Rejected: a same-shell filter changes
+  packed L2 groups, and as it would also do for evaluation-trace draws at 256
+  and 512. Rejected: a same-shell filter changes
   no cap and pays only when it lowers A's rank, while every filtered draw costs
   rejection sampling and operator-norm checks for prover and verifier, a run-out
   term, and at 64 and 128 the `β` premise. The stored choice (Parameters: filter
