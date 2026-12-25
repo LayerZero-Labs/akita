@@ -32,11 +32,12 @@ where
         let table_len = checked::pow2(num_vars - split_bits).ok_or_else(|| {
             AkitaError::InvalidInput("recursive tensor table length overflow".to_string())
         })?;
+        let digits = self.packed_digits();
         let pack = |tail: usize| {
             E::from_base_fn(|column| {
                 tail.checked_mul(width)
                     .and_then(|start| start.checked_add(column))
-                    .and_then(|index| self.digit(index))
+                    .and_then(|index| digits.get(index))
                     .map_or_else(F::zero, F::from_i8)
             })
         };
@@ -129,7 +130,7 @@ where
     #[inline]
     fn row(&self, tail: usize, width: usize) -> Self::Row<'_> {
         SuffixTensorRow {
-            digits: self.digits,
+            digits: self.packed_digits(),
             start: tail.saturating_mul(width),
             width,
             offset: 0,

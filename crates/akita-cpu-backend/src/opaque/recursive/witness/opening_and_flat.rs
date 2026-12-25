@@ -1,6 +1,4 @@
-use super::handles_and_relation::{
-    OpaqueRecursiveWitness, OpaqueWitnessOpeningState, RecursiveWitnessFlat,
-};
+use super::handles_and_relation::{OpaqueRecursiveWitness, OpaqueWitnessOpeningState};
 use super::stage_sessions::{cpu_witness_eor_session_from_witnesses, CpuExtensionOpeningSession};
 use crate::opaque::{CpuBackend, DecomposeFoldWitness};
 use crate::sources::block_digits::evaluate::{evaluate_and_fold_base, evaluate_and_fold_ring};
@@ -109,6 +107,21 @@ where
     }
 }
 
+/// D-agnostic owner for the recursive witness vector `w`.
+///
+/// Extension seam: projected L2 norm check. The stored coefficients are
+/// private to this file. Outside it they are read only through
+/// [`Self::packed_digits`] or, under a ring dimension, through
+/// [`SuffixWitnessView::packed_digits`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[allow(unreachable_pub)]
+pub(crate) struct RecursiveWitnessFlat {
+    digits: PackedSignedDigits,
+    pub(in crate::opaque) live_coeff_len: usize,
+    pub(in crate::opaque) committed_coeff_len: Option<usize>,
+    pub(in crate::opaque) commitment_ring_dim: Option<usize>,
+}
+
 impl RecursiveWitnessFlat {
     #[doc(hidden)]
     pub(crate) fn from_i8_digits(digits: Vec<i8>) -> Self {
@@ -185,17 +198,9 @@ impl RecursiveWitnessFlat {
         self.digits.decode()
     }
 
+    /// The stored coefficients, with their bit width and exact extrema.
     pub(crate) fn packed_digits(&self) -> &PackedSignedDigits {
         &self.digits
-    }
-
-    #[cfg(feature = "response-model-diagnostics")]
-    pub(crate) fn digit(&self, index: usize) -> Option<i8> {
-        self.digits.view().get(index)
-    }
-
-    pub(crate) fn digits(&self) -> impl ExactSizeIterator<Item = i8> + '_ {
-        self.digits.iter()
     }
 
     pub(crate) fn live_coeff_len(&self) -> usize {
@@ -216,16 +221,6 @@ impl RecursiveWitnessFlat {
                     )
                 }),
         }
-    }
-
-    pub(crate) fn packed_representation_parts(&self) -> (&[u8], u8, u8, u8) {
-        let bounds = self.digits.bounds();
-        (
-            self.digits.encoded_bytes(),
-            self.digits.bit_width(),
-            bounds.negative_abs_max(),
-            bounds.positive_max(),
-        )
     }
 
     #[cfg(test)]
@@ -267,7 +262,7 @@ impl RecursiveWitnessFlat {
 /// D-specific view over a packed recursive witness digit buffer.
 #[derive(Clone, Copy)]
 pub(crate) struct SuffixWitnessView<'a, F: Field, const D: usize> {
-    pub(super) digits: PackedSignedDigitView<'a>,
+    digits: PackedSignedDigitView<'a>,
     pub(super) live_coeff_len: usize,
     pub(super) live_ring_elems: usize,
     #[cfg(test)]
@@ -330,9 +325,10 @@ impl<'a, F: Field, const D: usize> SuffixWitnessView<'a, F, D> {
             .flatten()
     }
 
+    /// The stored coefficients, zero-padded to this view's physical extent.
     #[inline]
-    pub(super) fn digit(&self, index: usize) -> Option<i8> {
-        self.digits.get(index)
+    pub(super) fn packed_digits(&self) -> PackedSignedDigitView<'a> {
+        self.digits
     }
 
     #[inline]
@@ -610,7 +606,7 @@ where
     #[cfg(feature = "response-model-diagnostics")]
     fn exact_integer_coeff_l2_sq(&self) -> Option<u128> {
         (0..self.live_coeff_len).try_fold(0u128, |sum, index| {
-            let digit = self.digit(index)?;
+            let digit = self.digits.view().get(index)?;
             let magnitude = u128::from(digit.unsigned_abs());
             magnitude
                 .checked_mul(magnitude)

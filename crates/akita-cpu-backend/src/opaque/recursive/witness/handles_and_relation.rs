@@ -1,3 +1,4 @@
+use super::RecursiveWitnessFlat;
 use crate::sources::packed_digits::PackedSignedDigits;
 use akita_error::AkitaError;
 use jolt_field::{CanonicalEncoding, Field};
@@ -188,16 +189,6 @@ where
             }
         }
     }
-}
-
-/// D-agnostic owner for the recursive witness vector `w`.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-#[allow(unreachable_pub)]
-pub(crate) struct RecursiveWitnessFlat {
-    pub(in crate::opaque) digits: PackedSignedDigits,
-    pub(in crate::opaque) live_coeff_len: usize,
-    pub(in crate::opaque) committed_coeff_len: Option<usize>,
-    pub(in crate::opaque) commitment_ring_dim: Option<usize>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
