@@ -613,16 +613,23 @@ where
         backend.proof_context(session, fold_level)?,
     );
     let next_opening_source_len = committed_witness_len / next_opening_ring_dim;
-    let ring_switch = ring_switch_finalize::<F, E, B, C>(
-        &consumer_ctx,
+    let relation_range_image_plan = ring_switch_relation_plan::<F, E>(
         &instance,
-        grinding,
-        fold_level,
-        &next_witness,
+        next_witness.manifest().logical_len(),
         lp,
         next_opening_source_len,
         next_opening_ring_dim,
         row_coefficients.as_deref(),
+        &relation_groups,
+    )?;
+    let ring_switch = ring_switch_finalize::<F, E, B, C>(
+        &consumer_ctx,
+        &instance,
+        &relation_range_image_plan,
+        grinding,
+        fold_level,
+        &next_witness,
+        lp,
         &evaluation_trace_claim_coefficients,
         &relation_groups,
     )?;
@@ -647,7 +654,6 @@ where
             "native level grammar disagrees with fold plan".into(),
         ));
     }
-    let relation_range_image_plan = ring_switch.relation_plan;
     let opening_semantics = ring_switch.opening_semantics;
 
     let relation_rhs_layout = relation_range_image_plan

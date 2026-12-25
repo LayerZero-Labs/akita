@@ -42,34 +42,29 @@ pub struct RingSwitchOutput<E: Field, RelationHandle> {
 /// compiled from its freshly sampled challenges.
 pub(crate) struct RingSwitchFinalization<'a, E: Field, RelationHandle> {
     pub(crate) output: RingSwitchOutput<E, RelationHandle>,
-    pub(crate) relation_plan: RelationRangeImagePlan,
     pub(crate) opening_semantics: OpeningFamily<(), CoefficientPackingBatchSemantics<'a, E>>,
 }
 
-/// Sample the relation challenges and prepare its opaque witness state.
-#[tracing::instrument(skip_all, name = "ring_switch_finalize")]
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn ring_switch_finalize<'a, F, E, B, C>(
-    ctx: &crate::backend::OperationCtx<'_, F, B>,
+/// Check the bound successor witness against the level and derive the fold's
+/// public relation geometry.
+///
+/// Extension seam: projected L2 norm check. This step draws no challenge and
+/// reads no backend state, so the plan is available after the successor
+/// witness is bound and before [`ring_switch_finalize`] samples the relation
+/// challenges.
+pub(crate) fn ring_switch_relation_plan<F, E>(
     instance: &RingRelationInstance<F>,
-    grinding: &mut akita_types::ProverGrinding<'_, C>,
-    level: u32,
-    witness_handle: &B::WitnessHandle,
+    witness_len: usize,
     lp: &CommittedGroupParams,
     opening_source_len: usize,
     opening_ring_dim: usize,
     gamma: Option<&[E]>,
-    opening_claim_coefficients: &'a [E],
-    prepared_relation_groups: &'a [crate::backend::PreparedRelationGroupPublic<F, E>],
-) -> Result<RingSwitchFinalization<'a, E, B::RelationHandle>, AkitaError>
+    prepared_relation_groups: &[crate::backend::PreparedRelationGroupPublic<F, E>],
+) -> Result<RelationRangeImagePlan, AkitaError>
 where
-    C: akita_types::ProverGrindingChannel + akita_transcript::PrivateProofChannel<F>,
     F: Field + CanonicalEncoding + akita_serialization::AkitaSerialize,
-    E: FpExtEncoding<F> + Ring + MulBaseUnreduced<F> + ChallengeCodec,
-    B: crate::backend::OpaqueRelationWitnessKernel<F, E>,
+    E: FpExtEncoding<F>,
 {
-    use crate::backend::RecursiveWitnessHandle;
-
     let opening_batch = instance.opening_batch();
     crate::protocol::ring_relation::validate_prepared_relation_groups(
         prepared_relation_groups,
@@ -81,18 +76,18 @@ where
         .ok_or_else(|| AkitaError::Internal("opening capacity overflow".into()))?;
     if opening_ring_dim == 0
         || !opening_ring_dim.is_power_of_two()
-        || witness_handle.manifest().logical_len() > opening_capacity
+        || witness_len > opening_capacity
     {
         return Err(AkitaError::Internal(
             "witness exceeds scheduled opening capacity".into(),
         ));
     }
     let witness_layout = instance.segment_layout(lp, None)?;
-    if witness_handle.manifest().logical_len() != witness_layout.live_coeff_len() {
+    if witness_len != witness_layout.live_coeff_len() {
         return Err(AkitaError::Internal(format!(
             "ring-switch witness manifest length mismatch: expected {}, actual {}",
             witness_layout.live_coeff_len(),
-            witness_handle.manifest().logical_len(),
+            witness_len,
         )));
     }
     let geometry = lp.relation_address_geometry(
@@ -110,22 +105,47 @@ where
             "relation witness is not coefficient aligned".into(),
         ));
     }
-    let column_bits = geometry.relation_lane_variable_count();
-    let coefficient_bits = geometry.relation_coefficient_variable_count();
     if gamma.is_some_and(|values| values.len() != opening_batch.num_total_polynomials()) {
         return Err(AkitaError::Internal(
             "relation batching does not match claim count".into(),
         ));
     }
-    let relation_plan = RelationRangeImagePlan::new(
+    RelationRangeImagePlan::new(
         akita_params::RelationWitnessGeometry::for_level(lp, opening_batch, E::DEGREE)?,
         geometry,
-        witness_layout.clone(),
+        witness_layout,
         opening_batch,
-    )?;
+    )
+}
+
+/// Sample the relation challenges and prepare its opaque witness state.
+#[tracing::instrument(skip_all, name = "ring_switch_finalize")]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn ring_switch_finalize<'a, F, E, B, C>(
+    ctx: &crate::backend::OperationCtx<'_, F, B>,
+    instance: &RingRelationInstance<F>,
+    relation_plan: &RelationRangeImagePlan,
+    grinding: &mut akita_types::ProverGrinding<'_, C>,
+    level: u32,
+    witness_handle: &B::WitnessHandle,
+    lp: &CommittedGroupParams,
+    opening_claim_coefficients: &'a [E],
+    prepared_relation_groups: &'a [crate::backend::PreparedRelationGroupPublic<F, E>],
+) -> Result<RingSwitchFinalization<'a, E, B::RelationHandle>, AkitaError>
+where
+    C: akita_types::ProverGrindingChannel + akita_transcript::PrivateProofChannel<F>,
+    F: Field + CanonicalEncoding + akita_serialization::AkitaSerialize,
+    E: FpExtEncoding<F> + Ring + MulBaseUnreduced<F> + ChallengeCodec,
+    B: crate::backend::OpaqueRelationWitnessKernel<F, E>,
+{
+    let opening_batch = instance.opening_batch();
+    let geometry = relation_plan.relation_address_geometry();
+    let witness_len = relation_plan.witness_layout().live_coeff_len();
+    let column_bits = geometry.relation_lane_variable_count();
+    let coefficient_bits = geometry.relation_coefficient_variable_count();
     let relation_witness_plan = crate::backend::ValidatedRelationWitnessPlan::new(
-        witness_layout.live_coeff_len(),
-        coefficient_count,
+        witness_len,
+        geometry.relation_coefficient_block_len(),
         1,
         geometry.live_relation_lane_count(),
     );
@@ -174,7 +194,7 @@ where
                 akita_types::CoefficientPackingBatchSemanticInputs {
                     level_params: lp,
                     opening_batch,
-                    relation_plan: &relation_plan,
+                    relation_plan,
                     relation: instance,
                     prepared_points: &points,
                     alpha,
@@ -188,7 +208,7 @@ where
     Ok(RingSwitchFinalization {
         output: RingSwitchOutput {
             relation_handle: prepared.into_relation_handle(),
-            witness_len: witness_layout.live_coeff_len(),
+            witness_len,
             relation_address_geometry: geometry,
             compressed: lp.payload_mode.is_compressed(),
             digit_range_equality_low_variable_count: coefficient_bits,
@@ -197,7 +217,6 @@ where
             b: 1usize << lp.open().digits.log_basis,
             alpha,
         },
-        relation_plan,
         opening_semantics,
     })
 }

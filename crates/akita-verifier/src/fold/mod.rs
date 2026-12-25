@@ -26,7 +26,7 @@ use crate::relation::RingSwitchReplay;
 use crate::stages::opening_claims::FoldPrefix;
 use crate::stages::opening_semantics::{prepare_opening_semantics, OpeningSemanticsInput};
 use crate::stages::relation_claim::prepare_relation_claim;
-use crate::stages::ring_switch::ring_switch_verifier;
+use crate::stages::ring_switch::{ring_switch_relation_plan, ring_switch_verifier};
 use crate::stages::stage1::verify_stage1;
 use crate::stages::stage2::{replay_stage2, validate_stage2_replay};
 use crate::stages::stage3::verify_stage3;
@@ -123,22 +123,19 @@ where
     let relation_instance =
         assemble_relation_instance(&prepared, &relation_geometry, group_challenges)?;
     let next_witness = receive_next_witness(grinding, &prepared)?;
-    let rs = ring_switch_verifier::<F, E, _>(
-        &RingSwitchReplay {
-            setup: setup.expanded(),
-            relation: &relation_instance,
-            row_coefficients: &prepared.prefix.row_coefficients,
-            lp: prepared.lp,
-            opening_source_len: prepared.next_opening_source_len,
-            opening_ring_dim: prepared.next_witness_ring_dim,
-        },
-        prepared.w_len,
-        grinding,
-        level,
-    )?;
+    let ring_switch_replay = RingSwitchReplay {
+        setup: setup.expanded(),
+        relation: &relation_instance,
+        row_coefficients: &prepared.prefix.row_coefficients,
+        lp: prepared.lp,
+        opening_source_len: prepared.next_opening_source_len,
+        opening_ring_dim: prepared.next_witness_ring_dim,
+    };
+    let relation_plan = ring_switch_relation_plan(&ring_switch_replay, prepared.w_len)?;
+    let rs = ring_switch_verifier::<F, E, _>(&ring_switch_replay, &relation_plan, grinding, level)?;
     let relation = prepare_relation_claim::<F, E, _>(
         prepared.lp,
-        relation_geometry,
+        relation_plan,
         &relation_instance,
         &prepared.prefix,
         &rs,
