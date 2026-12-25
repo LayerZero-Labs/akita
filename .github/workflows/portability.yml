@@ -82,6 +82,10 @@ jobs:
           export "${{ steps.sha3.outputs.require }}=1"
           cargo test --release -p akita-types --lib proof::setup
           cargo test --release -p akita-verifier --lib setup_contribution
+      - name: Check NEON projection sampling with and without Rayon
+        run: |
+          cargo test --locked --release -p akita-projection --lib
+          cargo test --locked --release -p akita-projection --features parallel --lib
       - name: Run constant-time worker and DIT tests
         run: cargo test --release -p akita-constant-time --lib
 
