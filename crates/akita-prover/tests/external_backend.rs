@@ -386,7 +386,7 @@ impl<F: Field + CanonicalEncoding, E: Field> OpaqueStage2Kernel<F, E> for Extern
     fn begin_stage2(
         &self,
         relation_handle: Self::RelationHandle,
-        plan: akita_prover::backend::ValidatedRelationSessionPlan<'_, F, E>,
+        terms: akita_prover::backend::RelationSumcheckTerms<'_, F, E>,
     ) -> Result<Self::Stage2SessionHandle, AkitaError> {
         Err(AkitaError::InvalidInput(
             "external fixture rejects this operation".into(),
