@@ -115,12 +115,13 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
       # The projected L2 norm check (#538) end-to-end test, the prover's
-      # acceptance of an i32 terminal, and the golden proof digests with that
-      # feature on (rule 2 of docs/branches.md).
+      # acceptance of an i32 terminal, the golden proof digests with that
+      # feature on (rule 2 of docs/branches.md), and its CPU kernels.
       - name: Run projected L2 norm check tests
         run: |
           cargo nextest run -p akita-pcs --test integration --test outer_opening_ring32 --cargo-profile ci-test --no-default-features --features parallel,disk-persistence,transcript-keccak,projected-l2 -E 'test(golden_proof_digests) | binary(outer_opening_ring32)'
           cargo nextest run -p akita-cpu-backend --lib --cargo-profile ci-test --no-default-features --features parallel,transcript-keccak,akita-params/projected-l2 -E 'test(i32_terminal_is_admitted_and_encoded_at_its_scheduled_width)'
+          cargo nextest run -p akita-cpu-backend --test projected_l2_kernels --cargo-profile ci-test --no-default-features --features parallel,disk-persistence,transcript-keccak,projected-l2
 
   # The same pass with the dev protocol on. It uploads no timing artifacts.
   test-dev-protocol:

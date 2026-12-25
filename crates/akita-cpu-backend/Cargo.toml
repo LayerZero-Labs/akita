@@ -24,6 +24,9 @@ akita-sumcheck = { version = "0.1.0", path = "../akita-sumcheck", default-featur
 akita-transcript = { version = "0.1.0", path = "../akita-transcript", default-features = false }
 akita-types = { version = "0.1.0", path = "../akita-types", default-features = false }
 akita-params = { version = "0.1.0", path = "../akita-params", default-features = false }
+akita-projection = { version = "0.1.0", path = "../akita-projection", default-features = false, features = [
+  "simd",
+], optional = true }
 rayon = { version = "1.10", optional = true }
 tracing = "0.1"
 
@@ -79,6 +82,12 @@ response-model-diagnostics = ["akita-prover/response-model-diagnostics"]
 # build that ships a prover must not enable it.
 false-claim-test-seam = []
 disk-persistence = []
+# Projected L2 norm check (#538, default off); see `akita-params`.
+projected-l2 = [
+  "akita-params/projected-l2",
+  "akita-types/projected-l2",
+  "dep:akita-projection",
+]
 binary = [
   "akita-challenges/binary",
   "akita-algebra/binary",
@@ -95,6 +104,7 @@ parallel = [
   "akita-sumcheck/parallel",
   "akita-types/parallel",
   "akita-params/parallel",
+  "akita-projection?/parallel",
   "akita-verifier/parallel",
 ]
 
@@ -138,6 +148,10 @@ harness = false
 [[bench]]
 name = "sumcheck_driver_counts"
 harness = false
+
+[[test]]
+name = "projected_l2_kernels"
+required-features = ["projected-l2"]
 
 [lints]
 workspace = true

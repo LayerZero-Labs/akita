@@ -11,6 +11,9 @@ pub(crate) mod commitment;
 pub mod kernels;
 pub(crate) mod opaque;
 mod portable_witness;
+#[cfg(feature = "projected-l2")]
+#[doc(hidden)]
+pub mod projected_l2;
 pub(crate) mod setup;
 pub(crate) mod sources;
 mod validation;
