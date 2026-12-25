@@ -205,8 +205,9 @@ the next fold challenge's input there are a bit `D(ξ; u)` and sets
 determined by `ξ` fails and `u`'s table `w` satisfies §2.2; (ii) at the next
 fold challenge, Lemma 10.42(ii) holds; (iii) if `D = 1` and the answer avoids
 `Bad_t`, then `D = 1` at every next input; (iv) `Bad_t` has probability at
-most `ε_seed := max_j ε_{Π,j}` at the seed, `1/|E|` at `λ`, and Akita's
-`ε_{st,t}` at every other stage, with `τ_C` charged `ν/|E|`.
+most `ε_seed := max_j ε_{Π,j}` at the seed, `1/|E|` at `λ`, `N_SB/|E|` at
+`SetupBatch` (§2.4), and Akita's `ε_{st,t}` at every other stage, with `τ_C`
+charged `ν/|E|`.
 
 *Proof.* As for Lemma 10.42: `D = 1` when a check determined by `ξ` fails or a
 pending claim is false; `Bad_t` is empty when `D = 0` or a check has failed,
@@ -265,11 +266,18 @@ side is `⟨λ_j, Π_{s_j} w_j⟩`; it is false unless `⟨λ_j, r⟩ = 0`, whic
 probability `1/|E|` for `λ_j` uniform in `E^m`. This claim joins Stage 2's
 batch.
 
-*Other stages.* As in Lemma 10.42's proof (Remark 10.43's table), with two
+*Other stages.* As in Lemma 10.42's proof (Remark 10.43's table), with three
 differences. At `τ_C`, `Σ_{x∈I_C} ẽq_{I_C}(τ_C, x)·w(x)(w(x) + 1)` is
 multilinear in `τ_C` and nonzero exactly when (i′) fails, so it vanishes with
 probability at most `ν/|E|`. The square, projection and linear-sum identities
-enter Stage 2 batched with independent coefficients (`1/|E|`). No Stage 1,
+enter Stage 2 batched with independent coefficients (`1/|E|`). Akita has no
+`SetupBatch` stage: on the level `setup_batch_level` names, it draws one
+independent coefficient per claim of a setup-claim statement bound before the
+draw. When the level offloads, the statement holds the level's own Stage 3
+claim; if that claim is the first false one, the batched claim is false unless
+a linear form in the coefficients with a nonzero coefficient vanishes, which
+has probability `1/|E| ≤ N_SB/|E|`. Otherwise the stage touches no pending
+claim and `Bad = ∅`. No Stage 1,
 range tree or physical-L2 engine runs. Item (ii) concerns only the end of the
 segment, which is Akita's. ∎
 
@@ -278,7 +286,8 @@ segment, which is Akita's. ∎
 For a projected-L2 level `h`, replace Akita's eq. 189 and eq. 190 by
 
 ```text
-ε_h^PL2     := ε_cw,h + ε_seed,h + (1 + k_ring,h + ⌈log n_h⌉ + c_h·ν + b_h + 3ν) / |E|,
+ε_h^PL2     := ε_cw,h + ε_seed,h
+               + (1 + k_ring,h + ⌈log n_h⌉ + c_h·ν + 2 + c_h + s_h·N_SB + 3ν) / |E|,
 ε_h^sch,PL2 := ε_h^PL2 + o_h·2·log₂ N^R_setup,h / |E|,
 ```
 
@@ -289,11 +298,22 @@ where:
 - `ε_seed,h = max_j ε_{Π,j} ≤ 2^-136` (Theorem 4);
 - the numerators are Lemma 5's: 1 for `λ`; `k_ring,h` for `α` and
   `⌈log n_h⌉` for `τ₁`, as in eq. 189; `ν` for `τ_C` on a compressed level
-  (`c_h = 1`); 1 for each of the `b_h = 2 + c_h` batching sites, which are
+  (`c_h = 1`); 1 for each of the `2 + c_h` relation batching sites, which are
   `CompressionBinary` (`ρ_C`, on a compressed level only), `Stage2Batch` and
   the one site of `ρ_σ`, `ρ_{Π,j}` and `ρ_{L,k}`, each term of the relation
   sumcheck having its own coefficient; and 3 for each of the `ν` Stage 2
-  rounds.
+  rounds;
+- `s_h·N_SB` charges `SetupBatch`, the batching site of external setup
+  accumulation (`specs/external-setup-accumulation.md`), drawn after Stage 2
+  and before Stage 3: `s_h = 1` on the level `setup_batch_level` names and 0
+  elsewhere, and `N_SB := MAX_SETUP_BATCH_CLAIMS = 2^16` is the claim count at
+  which the grinding plan prices the site
+  (`independent_batch_loss_factor(MAX_SETUP_BATCH_CLAIMS)`,
+  `crates/akita-params/src/transcript_grinding/plan.rs`). The level thus has
+  `b_h = 2 + c_h + s_h` batching sites. Akita's eq. 190 leaves this site out;
+  `ε_h^PL2` charges it at a projected-L2 level at the grinding plan's price,
+  while Lemma 5's proof needs only `1/|E|`. The soundness of the inherited setup claims is
+  that spec's, not a result of this note.
 
 Eq. 189's range point, binary-support point, range-tree and norm-claim terms
 have no counterpart, because a projected-L2 level runs none of those stages.
@@ -310,12 +330,15 @@ of the premises Akita draws from its admissible family (Def. 9.2):
   `β̄₂ := 2√cap_Z2` in Def. 10.22(i) and `β̄∞ := 2√cap_Z2`, since an L2 bound
   is also an L∞ bound; the ring-switch quotient digits need no alphabet
   (Lemma 7.1(2), §2.2);
-- F1's norm-method clause (one recursive-witness response, at an unchunked
-  evaluation-trace fold after the setup openings), by: §4 for packing and
-  multi-chunk folds; the spec's schedule validation, which keeps precommitted
-  and setup-prefix groups off a projected-L2 level, so the level has one group
-  and it has an L2 A key; and Akita's Lemma 10.39(ii) for an offloaded edge out
-  of the level;
+- F1's norm-method clause (one recursive-witness response, at an
+  evaluation-trace fold after the schedule's setup openings and response
+  chunking have ended), by: §4 for packing and multi-chunk folds; the spec's
+  schedule validation, which keeps precommitted and setup-prefix groups off a
+  projected-L2 level, so the level has one group, whose A key schedule
+  validation requires to be L2 (every key's norm kind matches its segment's
+  bound, A included); Akita's Lemma 10.39(ii) for any offloaded edge out of or
+  after the level; and Thm 11.2 for a chunked fold after the level, or Lemma 8
+  if that fold is projected-L2;
 - Table 3's B and D entries by §3's L2 keys.
 
 So the Fiat–Shamir knowledge error is at most
@@ -340,7 +363,7 @@ Premises of §2:
 | the table `w` is fixed before the seed | the spec's order invariant |
 | `ε_{Π,j}` | Theorem 4 |
 | `cap_σ ≤ H_j < Q_j < q` | the definition of `H_j`; Theorem 4's lift slack; `certify`'s integer-lift check |
-| `cap_Z2` derived from the square-set caps on `I_Z` and equal to A's stored cap; route (a) has no shift; `ν ≤ 26`; no integer-quotient rows; the level opens no precommitted or setup-prefix group; square sets partition every `L2Squared` segment and each lies in one part; the square sets of a shifted segment are unions of whole planes, so each shifted plane lies in one part; B and D radii priced as `Σ cap_σ`; every chunk's segments in projected parts | schedule validation in the spec |
+| `cap_Z2` derived from the square-set caps on `I_Z` and equal to A's stored cap; route (a) has no shift; `ν ≤ 26`; no integer-quotient rows; the level opens no precommitted or setup-prefix group; every key's norm kind matches its segment's bound, A included (the admissibility checks of `FoldProofShape::derive`, in the spec's Architecture section); square sets partition every `L2Squared` segment and each lies in one part; the square sets of a shifted segment are unions of whole planes, so each shifted plane lies in one part; B and D radii priced as `Σ cap_σ`; every chunk's segments in projected parts | schedule validation in the spec |
 | the image, square-sum, linear-sum, shift and response-norm checks reject in release builds | the spec's typed-rejection invariant |
 | seeds | read from the random oracle, their ChaCha12 expansion modeled as ideal |
 
