@@ -45,7 +45,7 @@ use model::{
 use pool::PoolSizing;
 use proj::ProjectionCache;
 use search::{root_log_bases, Grid, Objective, Plan, Search, Searched};
-use tail::{CoefficientBound, PROOF_FAILURE_BITS};
+use tail::{CoefficientBound, MAX_GRINDS, PROOF_FAILURE_BITS};
 
 type StudyError = Box<dyn Error>;
 
@@ -270,7 +270,7 @@ fn execute_all(baselines: &[Baseline], runs: &[Run]) -> Result<Vec<Outcome>, Stu
 /// the terminal's i16 fit proved, and the response coefficients bounded by their tail
 /// inside the per-proof completeness target.
 fn spec_as_written() -> Axes {
-    let coefficients = CoefficientBound::per_proof(PROOF_FAILURE_BITS);
+    let coefficients = CoefficientBound::Deterministic;
     Axes {
         caps: Caps::Shifted {
             markov: coefficients.markov(),
@@ -480,12 +480,29 @@ fn study_runs(case: usize) -> Vec<Run> {
         },
         identity,
     );
+    let tail = CoefficientBound::per_proof(PROOF_FAILURE_BITS);
     let CoefficientBound::Tail {
         level_failure_log2, ..
-    } = all.coefficients
+    } = tail
     else {
         return runs;
     };
+    // The retired tail-bounded cell rule (`rows-tail/`), at +3 and +5.
+    for (group, axes) in [("+3-tail", field_shift), ("+5-tail", all)] {
+        let caps = Caps::Shifted {
+            markov: tail.markov(),
+            fields: true,
+        };
+        push(
+            group,
+            Axes {
+                caps,
+                coefficients: tail,
+                ..axes
+            },
+            identity,
+        );
+    }
     let today = CoefficientBound::Tail {
         level_failure_log2: f64::from(FOLD_RESPONSE_ATTEMPTS) * (1.0 / SHIPPED_MARKOV).log2(),
         filter_by_symmetry: false,
@@ -764,7 +781,7 @@ fn main() -> Result<(), StudyError> {
                 return Err("pool-check needs a case".into());
             };
             let model = build_model(&baselines[case], spec_as_written())?;
-            print!("{}", pool::check(model.attempt_slack()));
+            print!("{}", pool::check(model.attempt_slack(MAX_GRINDS)));
         }
         "terminal-sweep" => {
             // `terminal-sweep <case> <waterfall step> <output.json> <level spec>...`, level

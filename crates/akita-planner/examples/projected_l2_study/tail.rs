@@ -39,17 +39,6 @@ impl CoefficientBound {
         }
     }
 
-    /// `log2` failure target of one level's grind; the per-proof target on the
-    /// deterministic axis, which takes no tail.
-    fn level_failure_log2(self) -> f64 {
-        match self {
-            Self::Tail {
-                level_failure_log2, ..
-            } => level_failure_log2,
-            Self::Deterministic => -(PROOF_FAILURE_BITS + MAX_GRINDS.log2()),
-        }
-    }
-
     /// Per-attempt success the grind of one level needs.
     pub(crate) fn required_success(level_failure_log2: f64) -> f64 {
         1.0 - (level_failure_log2 / f64::from(FOLD_RESPONSE_ATTEMPTS)).exp2()
@@ -69,7 +58,7 @@ impl CoefficientBound {
 
     pub(crate) fn label(self) -> String {
         match self {
-            Self::Deterministic => String::new(),
+            Self::Deterministic => " cells=deterministic".into(),
             Self::Tail {
                 level_failure_log2,
                 filter_by_symmetry,
@@ -107,17 +96,15 @@ impl CoefficientTail {
 }
 
 impl Model {
-    /// What one fold attempt may lose beyond the Markov event and the level's success
-    /// target (spec C3's margin): the projection aborts, the challenge pool's run-out
-    /// (D26) and the coefficient tail share it.
-    pub(crate) fn attempt_slack(&self) -> f64 {
-        // Every projection part of the level aborts with probability at most
-        // `2^-HONEST_ABORT_BITS` in the same attempt.
-        let projection_abort =
-            f64::from(3u32 << MAX_SPLIT_LOG2) * (-f64::from(HONEST_ABORT_BITS)).exp2();
+    /// What one fold attempt of a schedule with `levels` capped fold acceptances may lose
+    /// to the challenge pool's run-out (spec C3's margin and D26):
+    /// `(1 - 1/t) - p_req(levels) - aborts`, with no other per-attempt event. The search
+    /// passes `MAX_GRINDS`; the margin only shrinks with the count, so a draw admitted there
+    /// is admitted at its schedule's own count.
+    pub(crate) fn attempt_slack(&self, levels: f64) -> f64 {
         1.0 - 1.0 / self.axes.caps.response_margin()
-            - CoefficientBound::required_success(self.axes.coefficients.level_failure_log2())
-            - projection_abort
+            - CoefficientBound::required_success(-(PROOF_FAILURE_BITS + levels.log2()))
+            - projection_abort()
     }
 
     /// Bound on every coefficient of `z = sum_b c_b s_b` over `coefficients` coefficients.
@@ -140,7 +127,8 @@ impl Model {
     ) -> CoefficientTail {
         let worst = blocks as f64 * family.kappa1 * source_cell_bound;
         let CoefficientBound::Tail {
-            filter_by_symmetry, ..
+            level_failure_log2,
+            filter_by_symmetry,
         } = self.axes.coefficients
         else {
             return CoefficientTail {
@@ -150,7 +138,11 @@ impl Model {
                 share: None,
             };
         };
-        let share = self.attempt_slack() - family.draw.map_or(0.0, |draw| draw.run_out);
+        let share = 1.0
+            - 1.0 / self.axes.caps.response_margin()
+            - CoefficientBound::required_success(level_failure_log2)
+            - projection_abort()
+            - family.draw.map_or(0.0, |draw| draw.run_out);
         if share <= 0.0 {
             return CoefficientTail {
                 worst,
@@ -182,4 +174,10 @@ impl Model {
             share: Some(share),
         }
     }
+}
+
+/// Every projection part of a level aborts with probability at most `2^-HONEST_ABORT_BITS`
+/// in the same attempt; a level has at most `3 * 2^MAX_SPLIT_LOG2` parts.
+fn projection_abort() -> f64 {
+    f64::from(3u32 << MAX_SPLIT_LOG2) * (-f64::from(HONEST_ABORT_BITS)).exp2()
 }

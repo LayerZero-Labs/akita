@@ -75,15 +75,16 @@ impl PoolFamily {
         }
     }
 
-    /// Certified combined acceptance rate: `2^(certified accepted bits) / 2^K`.
+    /// Certified combined acceptance rate `p0 * N_raw / 2^K`, from the `claimed.p0` of each
+    /// certificate in dev's `scripts/operator_norm/` (`N_raw` the in-range shell size, `K`
+    /// the candidate bits), rounded down to an `f64`.
     fn certified_rate(self) -> f64 {
-        let (accepted_bits, candidate_bits) = match self {
-            Self::D64 => (128.062, 131.0),
-            Self::D128 => (128.563, 130.0),
-            Self::D256 => (129.081, 132.0),
-            Self::D512 => (132.010, 133.0),
-        };
-        f64::exp2(accepted_bits - candidate_bits)
+        match self {
+            Self::D64 => 0.130_528_671_711_380_55,
+            Self::D128 => 0.369_415_711_399_391_67,
+            Self::D256 => 0.132_198_469_231_938_95,
+            Self::D512 => 0.503_450_893_588_171_5,
+        }
     }
 
     /// The code's pool length for `count` challenges. D64 and D128 come from

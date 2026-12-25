@@ -116,7 +116,7 @@ pub(crate) fn plan(baseline: &Baseline, model: &Model, plan: &Plan) -> String {
             if level.compressed { "compressed" } else { "raw" },
             level.family.kappa2_sq,
             level.family.gamma,
-            if level.family.research_filter { " RES" } else { "" },
+            if level.family.beyond_code { " RES" } else { "" },
             level.z_cells,
             level.e_cells,
             level.t_cells,
@@ -138,7 +138,7 @@ pub(crate) fn plan(baseline: &Baseline, model: &Model, plan: &Plan) -> String {
         terminal.rice_low_bits,
         terminal.family.kappa2_sq,
         terminal.family.gamma,
-        if terminal.family.research_filter { " RES" } else { "" },
+        if terminal.family.beyond_code { " RES" } else { "" },
         terminal.log2_response_cap,
         if terminal.exceeds_i16 {
             " | RESPONSE BOUND EXCEEDS the verifier's i16 decode"

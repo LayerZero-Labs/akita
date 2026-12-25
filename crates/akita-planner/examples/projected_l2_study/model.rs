@@ -26,7 +26,7 @@ pub(crate) use crate::caps::{Caps, SegmentNorm, SHIPPED_MARKOV};
 use crate::pool::{Draw, PoolFamily, PoolSizing};
 use crate::proj::{project, ProjectedSegment, Projection, ProjectionCache, ProjectionLimit};
 use crate::sis::SisTable;
-use crate::tail::CoefficientBound;
+use crate::tail::{CoefficientBound, MAX_GRINDS};
 use crate::StudyError;
 
 /// Completeness margin of the typical axis over the expected squared norm.
@@ -34,13 +34,11 @@ pub(crate) const TYPICAL_MARGIN: f64 = 1.07;
 /// Typical-axis bound on one response cell, in standard deviations. A cell beyond it is a
 /// rejected fold nonce.
 const TYPICAL_CELL_SIGMAS: f64 = 8.0;
-/// Operator-norm filters for the challenge rings the code leaves unfiltered, at the shipped
-/// weights: dev's `projected-l2` rows (#544), whose certificates prove accepted sets of
-/// `2^129.08` and `2^132.01`. The filter leaves `kappa_2` unchanged. `(threshold,
-/// certified acceptance)`: the acceptance is the certificate's lower bound on the
-/// predicate's rate over the in-range shell, as `code_filter_acceptance` gives it at 64
-/// and 128. The code selects neither row for an evaluation-trace draw today (it keeps
-/// the unfiltered shell at 256 and 512), so a level priced with one rests on that change.
+/// Operator-norm filters at 256 and 512, at the production weights: dev's `projected-l2`
+/// rows (#544), whose certificates prove accepted sets of `2^129.08` and `2^132.01`. This
+/// branch predates them. The filter leaves `kappa_2` unchanged. `(threshold, certified
+/// acceptance)`: the acceptance is the certificate's lower bound on the predicate's rate
+/// over the in-range shell, as `code_filter_acceptance` gives it at 64 and 128.
 fn research_filter(ring: usize) -> Option<(f64, f64)> {
     match ring {
         256 => Some((11.0, 0.2505)),
@@ -154,9 +152,9 @@ impl CellCap {
 /// Which operator-norm filters the fold challenges carry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum OpNorm {
-    /// As the code draws today: a coefficient-packing family refuses a filter
-    /// (`FoldChallengeFamily::new`), so packed levels take the unfiltered L-infinity family
-    /// and `Gamma = kappa_1`; evaluation-trace draws at 64 and 128 take the certified filters.
+    /// As dev's code draws: evaluation-trace draws filtered at 64 and 128, packed draws
+    /// filtered at 128, 256 and 512, packing at 64 and evaluation-trace draws at 256 and
+    /// 512 unfiltered (`family`).
     AsDrawnToday,
     /// Filtered draws on every level, packed ones included (the operator norm of an
     /// embedded subring challenge equals its own): the certified filters at 64 and 128 and
@@ -168,10 +166,12 @@ pub(crate) enum OpNorm {
 impl OpNorm {
     pub(crate) fn label(self) -> &'static str {
         match self {
-            Self::AsDrawnToday => "today(packed draws unfiltered, gamma=kappa1)",
+            Self::AsDrawnToday => {
+                "today(filtered: ET 64/128, packed 128/256/512; unfiltered: packed 64, ET 256/512)"
+            }
             Self::Planned => {
-                "planned(filters on every draw within D26, else unfiltered; 256, 512 from #544, \
-                 which the code does not select for unpacked levels today)"
+                "planned(today + packed 64 on (31,11) (O-18) + ET 256/512 (E6); \
+                 unfiltered where D26 fails)"
             }
         }
     }
@@ -259,10 +259,12 @@ impl Axes {
 pub(crate) struct Family {
     pub(crate) kappa2_sq: f64,
     pub(crate) kappa1: f64,
-    /// Operator-norm bound used in the A collision: the code's certified filter, `kappa_1`,
-    /// or the research filter.
+    /// Operator-norm bound used in the A collision: a certified filter's threshold, or
+    /// `kappa_1` unfiltered.
     pub(crate) gamma: f64,
-    pub(crate) research_filter: bool,
+    /// A filter today's code does not select for this draw (O-18 at packing 64, E6 at
+    /// evaluation-trace 256 and 512).
+    pub(crate) beyond_code: bool,
     /// Certified lower bound on the filter's acceptance over the uniform shell; 1 unfiltered.
     pub(crate) acceptance: f64,
     /// The level's filtered draw; `None` for an unfiltered family.
@@ -272,26 +274,38 @@ pub(crate) struct Family {
 }
 
 /// Challenge family of a draw in `ring`; `packed` for a coefficient-packing subring draw.
+///
+/// Today's code (dev's `GroupOpenPhaseParams::fold_challenge_family`) filters an
+/// evaluation-trace draw at 64 and 128, and a packed draw wherever a certificate covers the
+/// subring's production shell: 128, and 256 and 512 under `projected-l2`. Packing at 64
+/// keeps the unfiltered (31, 10) shell, which no certificate covers. The plan adds the
+/// (31, 11) filter for packing at 64 (O-18) and the 256 and 512 filters for
+/// evaluation-trace draws (E6).
 pub(crate) fn family(ring: usize, opnorm: OpNorm, packed: bool) -> Option<Family> {
-    let filtered =
-        selective_l2_challenge_config(ring).filter(|_| !(packed && opnorm == OpNorm::AsDrawnToday));
-    if let Some(config) = filtered {
+    let planned = opnorm == OpNorm::Planned;
+    let unfiltered = unfiltered_family(ring)?;
+    if let Some(config) = selective_l2_challenge_config(ring) {
+        let off_production_shell =
+            SparseChallengeConfig::production_for_ring_dim(ring) != Some(config);
+        let beyond_code = packed && off_production_shell;
+        if beyond_code && !planned {
+            return Some(unfiltered);
+        }
         let rejection = selective_l2_operator_norm_rejection(ring, &config)?;
         return Some(Family {
             kappa2_sq: config.challenge_l2_sq_max() as f64,
             kappa1: config.l1_norm() as f64,
             gamma: f64::from(rejection.threshold),
-            research_filter: false,
+            beyond_code,
             acceptance: code_filter_acceptance(ring),
             draw: None,
             unfiltered_by_d26: false,
         });
     }
-    let filter = research_filter(ring).filter(|_| opnorm == OpNorm::Planned);
-    let unfiltered = unfiltered_family(ring)?;
+    let filter = research_filter(ring).filter(|_| packed || planned);
     Some(Family {
         gamma: filter.map_or(unfiltered.kappa1, |(gamma, _)| gamma),
-        research_filter: filter.is_some(),
+        beyond_code: filter.is_some() && !packed,
         acceptance: filter.map_or(1.0, |(_, acceptance)| acceptance),
         ..unfiltered
     })
@@ -305,7 +319,7 @@ fn unfiltered_family(ring: usize) -> Option<Family> {
         kappa2_sq: config.challenge_l2_sq_max() as f64,
         kappa1,
         gamma: kappa1,
-        research_filter: false,
+        beyond_code: false,
         acceptance: 1.0,
         draw: None,
         unfiltered_by_d26: false,
@@ -834,7 +848,7 @@ impl Model {
         if family.acceptance >= 1.0 {
             return Some(family);
         }
-        let slack = self.attempt_slack();
+        let slack = self.attempt_slack(MAX_GRINDS);
         let draw = PoolFamily::of(ring)?.draw(draws, self.axes.pools, slack);
         if draw.run_out <= slack {
             return Some(Family {
@@ -954,6 +968,10 @@ impl Model {
             self.coefficient_tail(&family, blocks, source.cell_bound, cells)
                 .bound(cap)
         };
+        // D6: the accepted response bound fits the i32 response carrier.
+        if !caps.is_typical() && cell_bound > f64::from(i32::MAX) {
+            return Vec::new();
+        }
         let storage_bound = f64::from(self.axes.cells.response_bits - 1).exp2();
         // Whether a plane whose cells are at most `proved`, and honestly at most `honest`,
         // may be stored.

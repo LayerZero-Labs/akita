@@ -1,7 +1,7 @@
 //! Projection image bytes and lift slack from the real `akita_projection` plan selector.
 
 use crate::hash::FxHashMap;
-use akita_projection::ProjectionPlan;
+use akita_projection::{ProjectionPlan, TOPOLOGY_2L_4X_43_40, TOPOLOGY_3L_4X_43_43_40};
 
 use crate::model::ceil_log2;
 
@@ -38,7 +38,8 @@ pub(crate) enum ProjectionLimit {
     Domain,
     /// A cell bound above `2^31`.
     CellWidth,
-    /// The selector rejected the request: lift room or the deterministic `i64` bound.
+    /// The selector rejected the request: lift room or the deterministic `i64` bound, or
+    /// it returned a fallback topology (spec D10 admits only the two certified ones).
     Selector,
 }
 
@@ -83,8 +84,15 @@ pub(crate) fn select(
         1u64 << log2_cell,
         HONEST_ABORT_BITS,
     )
-    .map(|plan| describe(&plan))
     .map_err(|_| ProjectionLimit::Selector)
+    .and_then(|plan| {
+        let name = plan.topology().name;
+        if name == TOPOLOGY_3L_4X_43_43_40.name || name == TOPOLOGY_2L_4X_43_40.name {
+            Ok(describe(&plan))
+        } else {
+            Err(ProjectionLimit::Selector)
+        }
+    })
 }
 
 impl ProjectionCache {

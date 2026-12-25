@@ -10,6 +10,7 @@ use crate::model::{Family, Level, Model, Witness, ZRoute};
 use crate::pool::{Draw, PoolSizing};
 use crate::search::Plan;
 use crate::sis;
+use crate::tail::CoefficientBound;
 use crate::StudyError;
 
 pub(crate) fn text(value: &str) -> String {
@@ -341,7 +342,7 @@ fn challenge(family: &Family) -> String {
         ("certified_acceptance", number(family.acceptance)),
         (
             "filter_not_selected_by_code_today",
-            family.research_filter.to_string(),
+            family.beyond_code.to_string(),
         ),
         ("unfiltered_by_d26", family.unfiltered_by_d26.to_string()),
         (
@@ -402,14 +403,73 @@ fn bits(model: &Model, dimension: usize, rank: usize, cells: usize, log2: f64) -
     )
 }
 
+/// The store a witness takes from its deterministic cell bound (spec D-W): packed signed
+/// digits up to 8 bits, I16, or E10's I32.
+fn store(bound: f64) -> &'static str {
+    if bound <= f64::from(i8::MAX) {
+        "packed"
+    } else if bound <= f64::from(i16::MAX) {
+        "i16"
+    } else {
+        "i32"
+    }
+}
+
+/// Kernels beyond today's that a level needs to consume a source of `store` (spec D6). No
+/// projected-L2 level opens a Stage-1 session and the binary root reads only the committed
+/// root, so no wide store reaches the Stage-1 digit range, the compact quotient prefix or
+/// the binary root.
+fn needs(store: &str, subring: Option<usize>, extension_degree: usize) -> Vec<&'static str> {
+    let mut needs = Vec::new();
+    if store == "i32" {
+        needs.push("E10 I32 cells");
+    }
+    if store != "packed" {
+        if subring.is_some() {
+            needs.push("E7 I16 coefficient packing");
+        } else if extension_degree > 1 {
+            needs.push("E6 I16 tensor packing");
+        }
+    }
+    needs
+}
+
+fn strings(values: &[&str]) -> String {
+    format!(
+        "[{}]",
+        values
+            .iter()
+            .map(|value| text(value))
+            .collect::<Vec<_>>()
+            .join(",")
+    )
+}
+
+/// Per-attempt completeness of one capped fold acceptance at the schedule's level count:
+/// the margin left after aborts and pool run-out (C3, D26), and the largest true `beta`
+/// it tolerates with `beta = 0` in the cap: `t * (1 - p_req - aborts - run_out) - 1`.
+fn completeness(model: &Model, levels: f64, family: &Family) -> (f64, String) {
+    let margin = model.attempt_slack(levels) - family.draw.map_or(0.0, |draw| draw.run_out);
+    let beta = model.axes.caps.response_margin() * margin;
+    (
+        beta,
+        object(&[
+            ("margin_left", format!("{margin:.6e}")),
+            ("beta_tolerated", format!("{beta:.6e}")),
+        ]),
+    )
+}
+
 fn searched_level(
     model: &Model,
     index: usize,
     source: &Witness,
     level: &Level,
     root_inner: Option<u32>,
+    levels: f64,
 ) -> String {
     let response = &level.response;
+    let source_store = store(source.cell_bound);
     let commitment_basis = (source.commit_digits > 1).then_some(root_inner).flatten();
     object(&[
         ("index", index.to_string()),
@@ -498,6 +558,16 @@ fn searched_level(
             packing(level.geometry.subring, model.field.claim_ext_degree),
         ),
         ("challenge", challenge(&level.family)),
+        ("completeness", completeness(model, levels, &level.family).1),
+        ("source_store", text(source_store)),
+        (
+            "needs",
+            strings(&needs(
+                source_store,
+                level.geometry.subring,
+                model.field.claim_ext_degree,
+            )),
+        ),
         ("norm_route", text("projected-l2")),
         (
             "lift",
@@ -614,13 +684,36 @@ pub(crate) fn plan_row(
         .enumerate()
         .map(|(index, level)| catalog_level(baseline, index, level))
         .collect();
-    levels.extend(
-        (first..)
-            .zip(sources.clone().zip(&plan.levels))
-            .map(|(index, (source, level))| {
-                searched_level(model, index, source, level, root_inner)
-            }),
-    );
+    let schedule_levels = (first + plan.levels.len() + 1) as f64;
+    levels.extend((first..).zip(sources.clone().zip(&plan.levels)).map(
+        |(index, (source, level))| {
+            searched_level(model, index, source, level, root_inner, schedule_levels)
+        },
+    ));
+    let mut row_needs: Vec<&str> = sources
+        .clone()
+        .zip(&plan.levels)
+        .flat_map(|(source, level)| {
+            needs(
+                store(source.cell_bound),
+                level.geometry.subring,
+                model.field.claim_ext_degree,
+            )
+        })
+        .collect();
+    let terminal_source = sources.clone().last().copied().unwrap_or(*root);
+    if store(terminal_source.cell_bound) == "i32" {
+        row_needs.push("E10 I32 cells");
+    }
+    row_needs.sort_unstable();
+    row_needs.dedup();
+    let min_beta = plan
+        .levels
+        .iter()
+        .map(|level| &level.family)
+        .chain(std::iter::once(&plan.terminal.family))
+        .map(|family| completeness(model, schedule_levels, family).0)
+        .fold(f64::INFINITY, f64::min);
     let terminal = &plan.terminal;
     let field_bytes = model.field.bytes;
     let i16_fit = if model.axes.caps == crate::model::Caps::Typical {
@@ -632,7 +725,22 @@ pub(crate) fn plan_row(
     };
     let mut fields = header(meta, baseline, plan.bytes(), plan.witness_cells());
     fields.push(("d26_enforced", "true".into()));
-    fields.push(("attempt_slack", number(model.attempt_slack())));
+    fields.push((
+        "cell_bound",
+        text(match model.axes.coefficients {
+            _ if model.axes.caps.is_typical() => "modelled",
+            CoefficientBound::Deterministic => "deterministic",
+            CoefficientBound::Tail { .. } => "tail",
+        }),
+    ));
+    fields.push(("schedule_levels", schedule_levels.to_string()));
+    fields.push((
+        "attempt_slack",
+        format!("{:.6e}", model.attempt_slack(schedule_levels)),
+    ));
+    fields.push(("beta_assumed", "0".into()));
+    fields.push(("min_beta_tolerated", format!("{min_beta:.6e}")));
+    fields.push(("needs", strings(&row_needs)));
     fields.push(("largest_pool", largest_draw(plan, first)));
     fields.push(("projections_total", plan.projections().to_string()));
     fields.push((
@@ -652,6 +760,11 @@ pub(crate) fn plan_row(
             ("blocks", terminal.blocks.to_string()),
             ("positions", terminal.positions.to_string()),
             ("challenge", challenge(&terminal.family)),
+            (
+                "completeness",
+                completeness(model, schedule_levels, &terminal.family).1,
+            ),
+            ("source_store", text(store(terminal_source.cell_bound))),
             (
                 "z",
                 object(&[
