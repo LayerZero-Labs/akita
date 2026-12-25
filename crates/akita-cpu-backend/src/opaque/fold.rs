@@ -742,7 +742,8 @@ where
             "terminal fold backend returned chunk responses".into(),
         ));
     }
-    // Terminal acceptance admits only `i16` coefficients.
+    // Terminal acceptance admits only coefficients of the scheduled cell
+    // width, which lie inside `i32`.
     let FoldResponse::Narrow(global) = responses.global else {
         return Ok(FoldProbeOutcome::Rejected);
     };
@@ -869,5 +870,73 @@ where
 impl From<AcceptedFoldManifest> for AcceptedFoldMetadata {
     fn from(manifest: AcceptedFoldManifest) -> Self {
         manifest.metadata
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use akita_challenges::{Challenges, SparseChallenge};
+    use akita_params::{TailSegmentGroupLayout, TerminalCoeffWidth};
+    use akita_types::decode_terminal_z_golomb_payload;
+
+    type F = jolt_field::Prime128Offset275;
+    const D: usize = 4;
+
+    #[test]
+    fn i32_terminal_is_admitted_and_encoded_at_its_scheduled_width() {
+        let x_term = u128::from(u16::MAX);
+        let group = TailSegmentGroupLayout {
+            z_coords: D,
+            e_field_elems: 0,
+            t_field_elems: 0,
+            z_linf_cap: None,
+            z_rice_low_bits: 14,
+            z_payload_bytes: 16,
+            coeff_width: TerminalCoeffWidth::I32 { x_term },
+        };
+        let challenges = Challenges::from_sparse(
+            vec![SparseChallenge {
+                positions: Vec::new().into(),
+                coeffs: Vec::new().into(),
+            }],
+            1,
+            1,
+        )
+        .unwrap();
+        let plan = ValidatedTerminalFoldProbePlan::new::<D>(
+            &challenges,
+            1,
+            1,
+            1,
+            group.z_coords,
+            group.z_coefficient_cap(),
+            None,
+            group.z_rice_low_bits,
+            group.z_payload_bytes,
+        )
+        .unwrap();
+        let backend = CpuBackend::<F, F>::for_arithmetic_tests();
+        let admit = |coeffs: [i32; D]| {
+            CpuAcceptedTerminalFold::<F>::admit::<_, D>(
+                &backend,
+                None,
+                DecomposeFoldWitness::from_centered_rows(vec![coeffs]),
+                &plan,
+            )
+            .unwrap()
+        };
+
+        let wide = [i32::from(i16::MAX) + 1, -65_535, 0, 7];
+        let (accepted, _) = admit(wide).expect("a response within X_term");
+        let payload = accepted.encode::<_, D>(&backend, None).unwrap();
+        let decoded = decode_terminal_z_golomb_payload::<i32>(&payload, &group);
+        if group.coeff_width.validate().is_ok() {
+            assert_eq!(decoded.unwrap(), wide);
+        } else {
+            assert!(matches!(decoded, Err(AkitaError::InvalidSetup(_))));
+        }
+        assert!(admit([65_536, 0, 0, 0]).is_none());
+        assert!(admit([0, 0, 0, -65_536]).is_none());
     }
 }
