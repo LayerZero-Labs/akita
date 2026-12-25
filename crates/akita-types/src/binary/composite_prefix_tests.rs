@@ -2,7 +2,7 @@ use super::*;
 use crate::binary::{binary_ordinary_profile_fixture, binary_word_manifest_fixture};
 use akita_algebra::eq_poly::EqPolynomial;
 use akita_params::binary_setup::BinaryFieldProfile;
-use akita_params::sis::{InnerCommitMatrixParams, OuterCommitMatrixParams};
+use akita_params::sis::InnerCommitMatrixParams;
 use akita_params::{BlockGeometry, CommitmentSliceGeometry, PolynomialGroupLayout};
 use jolt_field::{Ext2, ExtField, Prime64Offset59 as F, Ring, Zero};
 
@@ -33,9 +33,7 @@ pub(crate) fn slot(domain: usize) -> SetupPrefixSlotId {
     )
     .unwrap()
     .physical_input_width();
-    profile.outer.matrix =
-        OuterCommitMatrixParams::try_new_with_min_rank(profile.outer.matrix.sis_table_key(), width)
-            .unwrap();
+    profile.outer.matrix = profile.outer.matrix.try_with_min_rank(width).unwrap();
     SetupPrefixSlotId {
         natural_len: domain,
         commitment_profile: profile,

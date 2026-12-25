@@ -7,10 +7,10 @@ pub(super) trait SetupPrefixCommitMatrixParams: Sized {
 
     fn sis_modulus_profile(&self) -> SisModulusProfileId;
     fn security_policy(&self) -> SisSecurityPolicyId;
-    fn sis_table_key(&self) -> Option<crate::SisTableKey>;
+    /// The coefficient-`L∞` key, the only kind this wire format carries.
+    fn sis_table_key(&self) -> Result<crate::SisTableKey, SerializationError>;
     fn output_rank(&self) -> usize;
     fn input_width(&self) -> usize;
-    fn coeff_linf_bound(&self) -> Option<u128>;
     fn ring_dimension(&self) -> usize;
 
     #[allow(clippy::too_many_arguments)]
@@ -36,17 +36,15 @@ macro_rules! impl_setup_prefix_commit_matrix_params {
             fn security_policy(&self) -> SisSecurityPolicyId {
                 self.security_policy()
             }
-            fn sis_table_key(&self) -> Option<crate::SisTableKey> {
-                Some(self.sis_table_key())
+            fn sis_table_key(&self) -> Result<crate::SisTableKey, SerializationError> {
+                self.sis_table_key()
+                    .map_err(|err| SerializationError::InvalidData(err.to_string()))
             }
             fn output_rank(&self) -> usize {
                 self.output_rank()
             }
             fn input_width(&self) -> usize {
                 self.input_width()
-            }
-            fn coeff_linf_bound(&self) -> Option<u128> {
-                Some(self.coeff_linf_bound())
             }
             fn ring_dimension(&self) -> usize {
                 self.ring_dimension()
@@ -85,17 +83,16 @@ impl SetupPrefixCommitMatrixParams for InnerCommitMatrixParams {
     fn security_policy(&self) -> SisSecurityPolicyId {
         self.security_policy()
     }
-    fn sis_table_key(&self) -> Option<crate::SisTableKey> {
-        self.sis_table_key()
+    fn sis_table_key(&self) -> Result<crate::SisTableKey, SerializationError> {
+        self.sis_table_key().ok_or_else(|| {
+            SerializationError::InvalidData("setup prefix cannot use an L2 A security route".into())
+        })
     }
     fn output_rank(&self) -> usize {
         self.output_rank()
     }
     fn input_width(&self) -> usize {
         self.input_width()
-    }
-    fn coeff_linf_bound(&self) -> Option<u128> {
-        self.coeff_linf_bound()
     }
     fn ring_dimension(&self) -> usize {
         self.ring_dimension()
@@ -128,9 +125,7 @@ pub(super) fn serialize_commit_matrix<K: SetupPrefixCommitMatrixParams, W: Write
     mut writer: W,
     compress: Compress,
 ) -> Result<(), SerializationError> {
-    let table_key = key.sis_table_key().ok_or_else(|| {
-        SerializationError::InvalidData("setup prefix cannot use an L2 A security route".into())
-    })?;
+    let table_key = key.sis_table_key()?;
     serialize_sis_modulus_profile(key.sis_modulus_profile(), &mut writer)?;
     serialize_sis_security_policy(key.security_policy(), &mut writer)?;
     serialize_sis_matrix_role(table_key.role, &mut writer)?;
@@ -140,10 +135,8 @@ pub(super) fn serialize_commit_matrix<K: SetupPrefixCommitMatrixParams, W: Write
         .serialize_with_mode(&mut writer, compress)?;
     key.input_width()
         .serialize_with_mode(&mut writer, compress)?;
-    key.coeff_linf_bound()
-        .ok_or_else(|| {
-            SerializationError::InvalidData("setup prefix cannot use an L2 A security route".into())
-        })?
+    table_key
+        .coeff_linf_bound
         .serialize_with_mode(&mut writer, compress)?;
     Ok(())
 }

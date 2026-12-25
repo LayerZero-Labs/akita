@@ -669,25 +669,17 @@ mod tests {
         .expect("setup-prefix slice geometry")
         .physical_input_width();
         let outer = params.outer().matrix;
-        params.own_group_mut().profile.outer.matrix = crate::OuterCommitMatrixParams::new_unchecked(
-            outer.security_policy(),
-            outer.sis_table_key().table_digest,
-            outer.sis_modulus_profile(),
-            outer.output_rank(),
-            outer_width,
-            outer.coeff_linf_bound(),
-            outer.ring_dimension(),
-        );
+        params.own_group_mut().profile.outer.matrix = outer.with_input_width(outer_width);
         let mut prefix_params =
             crate::setup_prefix_precommitted_params(&params, 64).expect("setup prefix params");
         let outer = prefix_params.profile.outer.matrix;
         prefix_params.profile.outer.matrix = crate::OuterCommitMatrixParams::new_unchecked(
             outer.security_policy(),
-            outer.sis_table_key().table_digest,
+            outer.sis_table_key().unwrap().table_digest,
             outer.sis_modulus_profile(),
             8,
             outer.input_width(),
-            outer.coeff_linf_bound(),
+            outer.sis_table_key().unwrap().coeff_linf_bound,
             outer.ring_dimension(),
         );
         let prefix_expected = CompressionChainPlan::for_complete_source(

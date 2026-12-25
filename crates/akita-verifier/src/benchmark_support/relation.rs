@@ -153,21 +153,21 @@ pub fn relation_evaluator_benchmark_case_with_chunks(
     let outer = level_params.outer().matrix;
     level_params.own_group_mut().profile.outer.matrix = OuterCommitMatrixParams::new_unchecked(
         outer.security_policy(),
-        outer.sis_table_key().table_digest,
+        outer.sis_table_key()?.table_digest,
         outer.sis_modulus_profile(),
         N_B,
         NUM_CLAIMS * N_A * DEPTH_COMMIT * NUM_LIVE_BLOCKS * (role_dims.d_a() / role_dims.d_b()),
-        outer.coeff_linf_bound().max(1),
+        outer.sis_table_key()?.coeff_linf_bound.max(1),
         role_dims.d_b(),
     );
     let open = level_params.open().matrix;
     level_params.open_matrix = OpenCommitMatrixParams::new_unchecked(
         open.security_policy(),
-        open.sis_table_key().table_digest,
+        open.sis_table_key()?.table_digest,
         open.sis_modulus_profile(),
         N_D,
         NUM_CLAIMS * DEPTH_OPEN * NUM_LIVE_BLOCKS * (role_dims.d_a() / role_dims.d_d()),
-        open.coeff_linf_bound().max(1),
+        open.sis_table_key()?.coeff_linf_bound.max(1),
         role_dims.d_d(),
     );
 
