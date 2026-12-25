@@ -1088,6 +1088,7 @@ mod tests {
             params
         );
         params.projected_l2 = Some(ProjectedL2Params {
+            response_acceptance_cap: 1 << 30,
             parts: vec![ProjectedPart {
                 honest_abort_bits: 40,
             }],

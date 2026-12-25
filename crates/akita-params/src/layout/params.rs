@@ -584,14 +584,12 @@ impl CommittedGroupParams {
         self.groups.as_slice()
     }
 
-    /// The challenge filter this fold's groups draw under: its projected-L2
-    /// stored form's choice, unfiltered without one.
-    pub fn challenge_filter(&self) -> crate::ChallengeFilter {
+    /// The challenge filter this fold's groups draw under on a projected-L2
+    /// level; `None` on any other level, which keeps the selective-L2 rule.
+    pub fn challenge_filter(&self) -> Option<crate::ChallengeFilter> {
         self.projected_l2
             .as_ref()
-            .map_or_else(crate::ChallengeFilter::default, |stored| {
-                stored.challenge_filter
-            })
+            .map(|stored| stored.challenge_filter)
     }
 
     /// Widest balanced basis emitted into this producer's recursive witness.

@@ -9,6 +9,7 @@ use crate::{
     CommittedGroupParams, FoldProofShape, InnerCommitSecurityRoute, OpeningClaimsLayout,
     PhysicalL2NormProofShape,
 };
+use akita_challenges::{FoldChallengeDistribution, D64_SELECTIVE_L2_CHALLENGE_CONFIG};
 use akita_error::AkitaError;
 use akita_projection::{ProjectionPlan, Q64_MODULUS};
 
@@ -74,45 +75,44 @@ fn derive_at(
     FoldProofShape::derive(lp, opening, 1, geometry, None, None)
 }
 
-/// Route (b) at two fold digits: one square set per plane.
-fn digit_norms(fixture: &Fixture, top_cap: u128) -> ProjectedL2Params {
+/// The digit-norm route at two fold digits and the acceptance cap
+/// [`RESPONSE_CAP`]: one square set per plane, at its envelope.
+fn digit_norms(fixture: &Fixture) -> ProjectedL2Params {
     let mut stored = fixture.stored();
-    let low_cap = (fixture.response_len as u128 / 2) * DIGIT_SQ;
     stored.pieces[0] = piece(
         ProjectedCells::ResponsePlane { plane: 0 },
         fixture.response_len,
         0,
-        low_cap,
+        LOW_PLANE_CAP,
     );
     stored.pieces.push(piece(
         ProjectedCells::ResponsePlane { plane: 1 },
         fixture.response_len,
         0,
-        top_cap,
+        TOP_PLANE_CAP,
     ));
     stored
 }
 
-/// Route (b)'s `cap_Z2 = (⌈√cap_0⌉ + 8·⌈√cap_1⌉)²` at the caps of
-/// [`digit_norms`] with `top_cap = 2^20`.
-fn digit_norms_cap(fixture: &Fixture) -> u128 {
-    let low = (fixture.response_len as u128 / 2) * DIGIT_SQ;
-    let low_root = (1u128..).find(|root| root * root >= low).unwrap();
-    (low_root + 8 * 1024).pow(2)
+// At two fold digits of radix 8 each plane has 512 cells, `M = 8` and
+// `H_low = 4`. Computed independently at 60 significant digits:
+/// `512·4²`.
+const LOW_PLANE_CAP: u128 = 8_192;
+/// `⌈((√2^30 + √512·4)/8)²⌉`, of `16,870,025.90…`.
+const TOP_PLANE_CAP: u128 = 16_870_026;
+/// `(⌈√8,192⌉ + 8·⌈√16,870,026⌉)² = (91 + 8·4,108)²`.
+const DIGIT_NORMS_CAP_Z2: u128 = 1_086_032_025;
+
+/// A two-digit level whose A cap is [`DIGIT_NORMS_CAP_Z2`] plus `offset`.
+fn digit_norm_fixture(offset: u128) -> Fixture {
+    Fixture::new(2).with_a_cap(DIGIT_NORMS_CAP_Z2 + offset)
 }
 
-/// A two-digit level whose A cap is [`digit_norms_cap`] plus `offset`.
-fn route_b_fixture(offset: u128) -> Fixture {
-    let fixture = Fixture::new(2);
-    let cap = digit_norms_cap(&fixture) + offset;
-    fixture.with_a_cap(cap)
-}
-
-fn assert_rejects(result: Result<FoldProofShape, AkitaError>, check: &str) {
+fn assert_rejects(result: Result<FoldProofShape, AkitaError>, reason: &str) {
     let error = result.expect_err("the level must be rejected");
     assert!(
-        matches!(&error, AkitaError::InvalidSetup(message) if message.contains(&format!("fails {check}:"))),
-        "expected {check}, got {error:?}"
+        matches!(&error, AkitaError::InvalidSetup(message) if message.contains(reason)),
+        "expected {reason:?}, got {error:?}"
     );
 }
 
@@ -128,60 +128,68 @@ fn both_routes_derive_their_shape() {
         Err(AkitaError::UnsupportedSchedule(_))
     ));
 
-    let planes = route_b_fixture(0);
-    let shape = planes.derive(digit_norms(&planes, 1 << 20)).unwrap();
+    let planes = digit_norm_fixture(0);
+    let shape = planes.derive(digit_norms(&planes)).unwrap();
     let projected = shape.projected_l2().unwrap();
     assert_eq!(projected.square_sets().len(), 4);
-    assert_eq!(projected.cap_z2(), digit_norms_cap(&planes));
+    assert_eq!(projected.cap_z2(), DIGIT_NORMS_CAP_Z2);
 }
 
 #[test]
-fn d1_rejects_a_matrix_off_the_euclidean_route() {
+fn rejects_an_a_matrix_off_the_euclidean_route() {
     let fixture = Fixture::new(1);
     let mut lp = fixture.lp.clone();
     lp.own_group_mut().profile.inner.matrix =
         committed_params_with_geometry(RING, 4, 4).inner().matrix;
     lp.projected_l2 = Some(fixture.stored());
-    assert_rejects(fixture.derive_level(&lp), "D1");
+    assert_rejects(fixture.derive_level(&lp), "A is not on the Euclidean route");
 }
 
 #[test]
-fn d2_rejects_a_part_without_lift_budget() {
+fn rejects_a_part_without_lift_budget() {
     let fixture = Fixture::new(1);
     let mut stored = fixture.stored();
-    stored.pieces[0].cap = 1 << 117;
-    assert_rejects(fixture.derive(stored), "D2");
+    stored.pieces[1].cap = 1 << 117;
+    assert_rejects(fixture.derive(stored), "has no lift budget");
 }
 
 #[test]
-fn d3_rejects_a_piece_outside_every_part() {
+fn rejects_a_piece_outside_every_part() {
     let fixture = Fixture::new(1);
     let mut stored = fixture.stored();
     stored.pieces[2].part = 1;
-    assert_rejects(fixture.derive(stored), "D3");
+    assert_rejects(fixture.derive(stored), "names no part of the level");
 }
 
 #[test]
-fn a_certified_filter_without_a_certificate_row_is_rejected() {
-    // The level's (31, 10) family at ring dimension 64 has no certificate row.
+fn the_challenge_filter_fixes_the_family_shell() {
+    // The level's production (31, 10) family at 64 has no certificate row.
     let fixture = Fixture::new(1);
     let mut stored = fixture.stored();
     stored.challenge_filter = ChallengeFilter::Certified;
-    assert_rejects(fixture.derive(stored), "the challenge filter");
+    assert_rejects(fixture.derive(stored.clone()), "without a certificate row");
+    // The certified (31, 11) shell is drawn filtered, never unfiltered.
+    let mut lp = fixture.lp.clone();
+    lp.own_group_mut().opening.fold_challenge_config =
+        FoldChallengeDistribution::SignedSparse(D64_SELECTIVE_L2_CHALLENGE_CONFIG);
+    lp.projected_l2 = Some(stored);
+    fixture.derive_level(&lp).unwrap();
+    lp.projected_l2.as_mut().unwrap().challenge_filter = ChallengeFilter::Unfiltered;
+    assert_rejects(fixture.derive_level(&lp), "not the production family");
 }
 
 #[test]
-fn d5_rejects_more_than_256_parts() {
+fn rejects_more_than_256_parts() {
     let fixture = Fixture::new(1);
     let mut stored = fixture.stored();
     stored.parts = vec![PART; 257];
-    assert_rejects(fixture.derive(stored), "D5");
+    assert_rejects(fixture.derive(stored), "257 parts");
 }
 
 #[test]
-fn d7_rejects_a_plane_piece_off_the_plane_stride() {
-    let fixture = route_b_fixture(0);
-    let mut stored = digit_norms(&fixture, 1 << 20);
+fn rejects_a_plane_piece_off_the_plane_stride() {
+    let fixture = digit_norm_fixture(0);
+    let mut stored = digit_norms(&fixture);
     stored.pieces[0].end = RING;
     stored.pieces.push(ProjectedPiece {
         start: RING,
@@ -192,45 +200,87 @@ fn d7_rejects_a_plane_piece_off_the_plane_stride() {
             0,
         )
     });
-    assert_rejects(fixture.derive(stored), "D7");
+    assert_rejects(fixture.derive(stored), "off the plane stride");
 }
 
 #[test]
-fn d9_rejects_response_square_sets_off_the_route() {
-    // Route (a) has one square set on all of I_Z.
+fn direct_route_response_pieces_lie_in_distinct_parts() {
     let fixture = Fixture::new(1);
-    let mut stored = fixture.stored();
     let half = fixture.response_len / 2;
+    let mut stored = fixture.stored();
     stored.pieces[0].end = half;
     stored.pieces.push(ProjectedPiece {
         start: half,
-        ..piece(ProjectedCells::Response, fixture.response_len, 0, 0)
+        ..piece(
+            ProjectedCells::Response,
+            fixture.response_len,
+            0,
+            RESPONSE_CAP,
+        )
     });
-    assert_rejects(fixture.derive(stored), "D9");
-    // Route (b) has pieces of planes, not the whole response.
-    let fixture = route_b_fixture(0);
-    assert_rejects(fixture.derive(fixture.stored()), "D9");
+    assert_rejects(
+        fixture.derive(stored.clone()),
+        "part 0 holds two pieces of the response",
+    );
+
+    stored.parts.push(PART);
+    stored.pieces[3].part = 1;
+    let shape = fixture.derive(stored.clone()).unwrap();
+    let projected = shape.projected_l2().unwrap();
+    assert_eq!(projected.square_sets().len(), 4);
+    assert_eq!(projected.cap_z2(), RESPONSE_CAP);
+
+    stored.pieces[3].cap = RESPONSE_CAP / 2;
+    assert_rejects(fixture.derive(stored), "not its envelope");
 }
 
 #[test]
-fn d10_rejects_a_fallback_topology() {
+fn every_response_plane_piece_carries_its_envelope() {
+    let fixture = digit_norm_fixture(0);
+    for (piece, cap) in [(0, LOW_PLANE_CAP), (3, TOP_PLANE_CAP)] {
+        for wrong in [cap - 1, cap + 1] {
+            let mut stored = digit_norms(&fixture);
+            stored.pieces[piece].cap = wrong;
+            assert_rejects(fixture.derive(stored), "not its envelope");
+        }
+    }
+}
+
+#[test]
+fn each_route_takes_its_own_response_square_sets() {
+    let fixture = Fixture::new(1);
+    let mut stored = fixture.stored();
+    stored.pieces[0].cells = ProjectedCells::ResponsePlane { plane: 0 };
+    assert_rejects(fixture.derive(stored), "pieces of the whole response");
+
+    let fixture = digit_norm_fixture(0);
+    assert_rejects(
+        fixture.derive(fixture.stored()),
+        "pieces of the response planes",
+    );
+}
+
+#[test]
+fn rejects_a_fallback_topology() {
     // At this cap the Q64 search leaves the primary topologies.
     let plan = ProjectionPlan::select_for_modulus(Q64_MODULUS, 16, 1 << 56, 1 << 15, 40).unwrap();
     let error = check_topology(&plan).unwrap_err();
-    assert!(matches!(error, AkitaError::InvalidSetup(message) if message.contains("fails D10:")));
+    assert!(
+        matches!(error, AkitaError::InvalidSetup(message) if message.contains("fallback topology"))
+    );
 }
 
 #[test]
-fn d11_rejects_a_masked_opening() {
+fn rejects_a_masked_opening() {
     let fixture = Fixture::new(1);
     let mut lp = fixture.lp.clone();
     lp.eval_blinding_cols = 1;
     lp.projected_l2 = Some(fixture.stored());
-    assert_rejects(fixture.derive_level(&lp), "D11");
+    assert_rejects(fixture.derive_level(&lp), "masks its opening");
 }
 
 #[test]
-fn d12_rejects_a_small_modulus_group() {
+fn rejects_a_small_modulus_group() {
     let fixture = Fixture::new(1);
     let mut lp = fixture.lp.clone();
     let InnerCommitSecurityRoute::Linf(key) = committed_params_with_geometry(RING, 4, 4)
@@ -246,26 +296,40 @@ fn d12_rejects_a_small_modulus_group() {
             prime: crate::SmallCommitPrime::try_new(65_537).unwrap(),
         };
     lp.projected_l2 = Some(fixture.stored());
-    assert_rejects(fixture.derive_level(&lp), "D12");
+    assert_rejects(fixture.derive_level(&lp), "small-modulus group");
 }
 
 #[test]
-fn d13_rejects_a_precommitted_group() {
+fn rejects_a_precommitted_group() {
     let fixture = Fixture::new(1);
     let (mut lp, opening) = sample_multi_group_root_params();
     let geometry = projected_l2_relation_geometry(&lp, &opening);
     lp.projected_l2 = Some(fixture.stored());
-    assert_rejects(derive_at(&lp, &opening, geometry), "D13");
+    assert_rejects(
+        derive_at(&lp, &opening, geometry),
+        "opens a precommitted or setup-prefix group",
+    );
 }
 
 #[test]
-fn d14_rejects_a_response_cap_off_the_route_table() {
-    let fixture = route_b_fixture(1);
-    assert_rejects(fixture.derive(digit_norms(&fixture, 1 << 20)), "D14");
+fn rejects_an_a_cap_other_than_the_derived_response_cap() {
+    let fixture = Fixture::new(1).with_a_cap(RESPONSE_CAP + 1);
+    assert_rejects(fixture.derive(fixture.stored()), "not the derived cap_Z2");
+    // The digit-norm route's cap_Z2 is not the acceptance cap.
+    let fixture = Fixture::new(2).with_a_cap(RESPONSE_CAP);
+    assert_rejects(
+        fixture.derive(digit_norms(&fixture)),
+        "not the derived cap_Z2",
+    );
+    let fixture = digit_norm_fixture(1);
+    assert_rejects(
+        fixture.derive(digit_norms(&fixture)),
+        "not the derived cap_Z2",
+    );
 }
 
 #[test]
-fn d14_rejects_an_a_norm_proof_shape_other_than_direct() {
+fn rejects_an_a_norm_proof_shape_other_than_direct() {
     let fixture = Fixture::new(1);
     let mut lp = fixture.lp.clone();
     let InnerCommitSecurityRoute::L2 { table_key, .. } = lp.inner().matrix.security_route() else {
@@ -284,27 +348,27 @@ fn d14_rejects_an_a_norm_proof_shape_other_than_direct() {
     )
     .unwrap();
     lp.projected_l2 = Some(fixture.stored());
-    assert_rejects(fixture.derive_level(&lp), "D14");
+    assert_rejects(fixture.derive_level(&lp), "A's norm-proof shape");
 }
 
 #[test]
-fn d15_rejects_square_sets_that_miss_a_cell() {
+fn rejects_square_sets_that_miss_a_cell() {
     let fixture = Fixture::new(1);
     let mut stored = fixture.stored();
     stored.pieces[1].end -= 1;
-    assert_rejects(fixture.derive(stored), "D15");
+    assert_rejects(fixture.derive(stored), "do not partition it");
 }
 
 #[test]
-fn d16_rejects_an_empty_part() {
+fn rejects_an_empty_part() {
     let fixture = Fixture::new(1);
     let mut stored = fixture.stored();
     stored.parts.push(PART);
-    assert_rejects(fixture.derive(stored), "D16");
+    assert_rejects(fixture.derive(stored), "covers no cells");
 }
 
 #[test]
-fn d17_rejects_an_outer_key_off_its_cap() {
+fn rejects_an_outer_key_off_its_cap() {
     let fixture = Fixture::new(1);
     let mut lp = fixture.lp.clone();
     let width = lp.outer().matrix.input_width();
@@ -314,13 +378,13 @@ fn d17_rejects_an_outer_key_off_its_cap() {
     )
     .unwrap();
     lp.projected_l2 = Some(fixture.stored());
-    assert_rejects(fixture.derive_level(&lp), "D17");
+    assert_rejects(fixture.derive_level(&lp), "B is priced at");
 }
 
 #[test]
-fn d18_rejects_a_cap_whose_multiple_reaches_2_127() {
+fn rejects_a_cap_whose_multiple_reaches_2_127() {
     let fixture = Fixture::new(1);
     let mut stored = fixture.stored();
-    stored.pieces[0].cap = u128::MAX / fixture.response_len as u128;
-    assert_rejects(fixture.derive(stored), "D18");
+    stored.pieces[1].cap = u128::MAX / fixture.response_len as u128;
+    assert_rejects(fixture.derive(stored), "reaches 2^127");
 }

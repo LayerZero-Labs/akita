@@ -563,7 +563,8 @@ impl ProjectedL2Fixture {
         .unwrap()
     }
 
-    /// Route (a): one part holding every segment.
+    /// The direct route at the acceptance cap [`Self::RESPONSE_CAP`]: one part
+    /// holding every segment.
     pub fn stored(&self) -> crate::ProjectedL2Params {
         let piece = |cells, end: usize, cap| crate::ProjectedPiece {
             cells,
@@ -573,6 +574,7 @@ impl ProjectedL2Fixture {
             cap,
         };
         crate::ProjectedL2Params {
+            response_acceptance_cap: Self::RESPONSE_CAP,
             parts: vec![Self::PART],
             pieces: vec![
                 piece(

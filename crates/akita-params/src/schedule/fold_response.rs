@@ -5,10 +5,11 @@ use akita_challenges::FoldChallengeDistribution;
 use akita_error::AkitaError;
 
 use super::{CommittedSourceEncoding, FoldSchedule};
+use crate::layout::projected_l2::top_plane_scale;
 use crate::sis::{fold_witness_beta_inf, FoldChallengeNorms, FoldWitnessNorms};
 use crate::{
-    balanced_signed_digit_abs_bound, CommittedGroupParams, GroupOpenPhaseParams,
-    InnerCommitSecurityRoute, OpeningMethod, ProjectedCellBounds, ProjectedCells,
+    balanced_signed_digit_abs_bound, CommittedGroupParams, GroupOpenPhaseParams, OpeningMethod,
+    ProjectedCellBounds, ProjectedCells,
 };
 
 fn overflow() -> AkitaError {
@@ -133,41 +134,33 @@ impl CommittedGroupParams {
 
     /// The deterministic bounds on the honest cells of this fold, or `None`
     /// on a fold without the projected L2 norm check
-    /// (`specs/projected-l2-norm-check.md`, D-W). `predecessor_coeff_abs` is
+    /// (`specs/projected-l2-norm-check.md`). `predecessor_coeff_abs` is
     /// the predecessor's [`Self::witness_coeff_abs`], `None` at the root.
     ///
-    /// A response coefficient is at most `r = min(β_∞, ⌊√cap_Z2⌋)`: `β_∞`
+    /// A response coefficient is at most `r = min(β_∞, ⌊√Z_acc⌋)`: `β_∞`
     /// is the own group's worst-case envelope [`fold_witness_beta_inf`],
-    /// `blocks·κ₁·|s|∞` for one polynomial, and an accepted response has
-    /// `‖z‖² ≤ cap_Z2`, A's stored cap. Below the top fold digit, and in the
-    /// opening and inner-image digits, a cell is a balanced digit of its
-    /// basis. The top fold digit of `z = M·top + low`, with `M = B^{δ−1}`
+    /// `blocks·κ₁·|s|∞` for one polynomial, and the honest prover accepts
+    /// only a response with `‖z‖² ≤ Z_acc`, the stored acceptance cap. Below
+    /// the top fold digit, and in the opening and inner-image digits, a cell
+    /// is a balanced digit of its basis. The top fold digit of `z = M·top + low`, with `M = B^{δ−1}`
     /// and `|low| ≤ H_low = (B/2)·(M − 1)/(B − 1)`, is at most
     /// `⌊(r + H_low)/M⌋`. A part's `X_j` is the largest bound of its pieces.
     ///
-    /// Bounds only, with no storage rule: the level checks D2 and D5 read
-    /// `X_j`, and the prover's storage admission compares the bounds with its
-    /// widths.
+    /// Bounds only, with no storage rule: the level's lift-budget and
+    /// cell-bound checks read `X_j`, and the prover's storage admission
+    /// compares the bounds with its widths.
     ///
     /// # Errors
     ///
-    /// Returns [`AkitaError::InvalidSetup`] when A is not on the Euclidean
-    /// route, a basis has no signed-digit kernel, a piece names a plane or
-    /// part outside the fold, or a bound overflows.
+    /// Returns [`AkitaError::InvalidSetup`] when a basis has no signed-digit
+    /// kernel, a piece names a plane or part outside the fold, or a bound
+    /// overflows.
     pub fn projected_cell_bounds(
         &self,
         predecessor_coeff_abs: Option<u64>,
     ) -> Result<Option<ProjectedCellBounds>, AkitaError> {
         let Some(stored) = &self.projected_l2 else {
             return Ok(None);
-        };
-        let InnerCommitSecurityRoute::L2 {
-            response_l2_sq_cap, ..
-        } = self.inner().matrix.security_route()
-        else {
-            return Err(AkitaError::InvalidSetup(
-                "projected L2 cell bounds need A's Euclidean response cap".into(),
-            ));
         };
         let own = self.own_group();
         let digit_abs = |log_basis: u32| {
@@ -182,18 +175,13 @@ impl CommittedGroupParams {
             own.num_live_blocks(),
             self.own_source_abs(predecessor_coeff_abs)?,
         )?
-        .min(response_l2_sq_cap.isqrt());
+        .min(stored.response_acceptance_cap.isqrt());
         let planes = self.num_digits_fold();
         let low = digit_abs(own.log_basis_open())?;
         let radix = 1u128
             .checked_shl(own.log_basis_open())
             .ok_or_else(overflow)?;
-        // `M = B^{δ−1}` and `(M − 1)/(B − 1) = 1 + B + … + B^{δ−2}`.
-        let (top_scale, low_weights) = (1..planes)
-            .try_fold((1u128, 0u128), |(scale, sum), _| {
-                Some((scale.checked_mul(radix)?, sum.checked_add(scale)?))
-            })
-            .ok_or_else(overflow)?;
+        let (top_scale, low_weights) = top_plane_scale(radix, planes).ok_or_else(overflow)?;
         let top = low
             .checked_mul(low_weights)
             .and_then(|low_reach| response.checked_add(low_reach))
@@ -393,7 +381,7 @@ mod tests {
     }
 
     #[test]
-    fn projected_response_cells_are_capped_by_the_response_norm() {
+    fn projected_response_cells_are_capped_by_the_acceptance_cap() {
         let (_, mut lp) = projected(1);
         // One live block and one polynomial, challenge L1 norm 31 + 2·10, and
         // at the root inner digits of radix 8, at most 4; opening and
@@ -408,7 +396,7 @@ mod tests {
         );
         let recursive = lp.projected_cell_bounds(Some(3)).unwrap().unwrap();
         assert_eq!(recursive.response, 51 * 3);
-        // The response cap 2^30 bounds every response cell by 2^15.
+        // The acceptance cap 2^30 bounds every response cell by 2^15.
         let capped = lp.projected_cell_bounds(Some(1 << 14)).unwrap().unwrap();
         assert_eq!(capped.parts, vec![1 << 15]);
         lp.projected_l2 = None;
@@ -433,7 +421,7 @@ mod tests {
         // of a response of size at most 51·4 is at most ⌊(51·4 + 4)/8⌋.
         let bounds = lp.projected_cell_bounds(None).unwrap().unwrap();
         assert_eq!(bounds.parts, vec![4, (51 * 4 + 4) / 8]);
-        // Under the cap 2^30 the response is at most 2^15.
+        // Under the acceptance cap 2^30 the response is at most 2^15.
         let capped = lp.projected_cell_bounds(Some(1 << 14)).unwrap().unwrap();
         assert_eq!(capped.parts, vec![4, (32_768 + 4) / 8]);
     }

@@ -1,6 +1,6 @@
 //! Stored form and derived shape of a projected-L2 level (#538).
 //!
-//! A level whose [`crate::CommittedGroupParams::projected_l2`] is set bounds
+//! A level whose [`CommittedGroupParams::projected_l2`] is set bounds
 //! its response, opening and inner-image digits by an integer projection and
 //! exact square sums instead of the Stage 1 digit-range proof
 //! (`specs/projected-l2-norm-check.md`). [`ProjectedL2Params`] is the stored
@@ -9,6 +9,10 @@
 //! admissibility checks, which need the `projected-l2` feature.
 
 use crate::descriptor_bytes::{push_u128, push_u32, push_usize};
+use crate::layout::digit_math::isqrt_ceil;
+use crate::{CommittedGroupParams, GroupOpenPhaseParams, OpeningMethod};
+use akita_challenges::{FoldChallengeDistribution, OperatorNormRejection};
+use akita_error::AkitaError;
 use std::ops::Range;
 
 #[cfg(feature = "projected-l2")]
@@ -19,16 +23,144 @@ pub(crate) use checks::derive_shape;
 /// Without the `projected-l2` feature no level may select the check.
 #[cfg(not(feature = "projected-l2"))]
 pub(crate) fn derive_shape(
-    _lp: &crate::CommittedGroupParams,
+    _lp: &CommittedGroupParams,
     _stored: &ProjectedL2Params,
     _opening_batch: &crate::OpeningClaimsLayout,
     _extension_degree: usize,
     _domain_vars: usize,
     _predecessor_coeff_abs: Option<u64>,
-) -> Result<ProjectedL2Shape, akita_error::AkitaError> {
-    Err(akita_error::AkitaError::InvalidSetup(
+) -> Result<ProjectedL2Shape, AkitaError> {
+    Err(AkitaError::InvalidSetup(
         "projected L2 norm check requires the projected-l2 feature".into(),
     ))
+}
+
+/// `(M, (M − 1)/(B − 1))` for `δ = planes` response digits of radix `B`, with
+/// `M = B^{δ−1}` the weight of the top plane and `(M − 1)/(B − 1) =
+/// 1 + B + … + B^{δ−2}`, so that `H_low = (B/2)·(M − 1)/(B − 1)` bounds the
+/// part of a response coefficient below the top plane. `None` on overflow.
+pub(crate) fn top_plane_scale(radix: u128, planes: usize) -> Option<(u128, u128)> {
+    (1..planes).try_fold((1u128, 0u128), |(scale, sum), _| {
+        Some((scale.checked_mul(radix)?, sum.checked_add(scale)?))
+    })
+}
+
+impl CommittedGroupParams {
+    /// `cap_Z2`, the cap on `‖z‖²` the response's square sets enforce, or
+    /// `None` on a fold without the projected L2 norm check. Every response
+    /// cap derives from the stored acceptance cap `Z_acc`, and a piece whose
+    /// cap is not its envelope is rejected. The level's checks and trusted
+    /// catalog admission both read it.
+    ///
+    /// Under the direct route every response piece's cap is `Z_acc`, and
+    /// `cap_Z2 = Z_acc`. Under the digit-norm route a piece of `n` cells of a
+    /// plane below the top has cap `n·(B/2)²`, and one of the top plane
+    /// `⌈((√Z_acc + √n·H_low)/M)²⌉`, with `M = B^{δ−1}` and
+    /// `H_low = (B/2)(M − 1)/(B − 1)`: a piece may carry the whole response.
+    /// Then `cap_Z2 = (Σ_k B^k·⌈√cap_k⌉)²`, with `cap_k` the sum of plane
+    /// `k`'s piece caps.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AkitaError::UnsupportedSchedule`] on a fold of several
+    /// witness chunks, and [`AkitaError::InvalidSetup`] when a response piece's
+    /// cap is not its envelope, a piece names a plane outside the fold, or an
+    /// envelope overflows.
+    pub fn projected_response_cap(&self) -> Result<Option<u128>, AkitaError> {
+        let Some(stored) = &self.projected_l2 else {
+            return Ok(None);
+        };
+        if self.witness_chunk.num_chunks != 1 {
+            return Err(AkitaError::UnsupportedSchedule(
+                "a projected L2 level with several witness chunks".into(),
+            ));
+        }
+        let acceptance_cap = stored.response_acceptance_cap;
+        let check = |piece: &ProjectedPiece, expected: u128| {
+            if piece.cap == expected {
+                Ok(())
+            } else {
+                Err(AkitaError::InvalidSetup(format!(
+                    "projected L2 level: response piece {piece:?} has cap {}, not its \
+                     envelope {expected}",
+                    piece.cap
+                )))
+            }
+        };
+        let planes = self.num_digits_fold();
+        if planes == 1 {
+            for piece in stored
+                .pieces
+                .iter()
+                .filter(|piece| piece.cells == ProjectedCells::Response)
+            {
+                check(piece, acceptance_cap)?;
+            }
+            return Ok(Some(acceptance_cap));
+        }
+        let overflow =
+            || AkitaError::InvalidSetup("projected L2 level: a response envelope overflows".into());
+        let radix = 1u128
+            .checked_shl(self.open().digits.log_basis)
+            .ok_or_else(overflow)?;
+        let half = radix / 2;
+        let (top_scale, low_weights) = top_plane_scale(radix, planes).ok_or_else(overflow)?;
+        let low_reach = half.checked_mul(low_weights).ok_or_else(overflow)?;
+        let mut plane_caps = vec![0u128; planes];
+        for piece in &stored.pieces {
+            let ProjectedCells::ResponsePlane { plane } = piece.cells else {
+                continue;
+            };
+            let cells = piece
+                .end
+                .checked_sub(piece.start)
+                .and_then(|span| u128::try_from(span / planes).ok())
+                .ok_or_else(overflow)?;
+            let expected = if (plane as usize) + 1 < planes {
+                half.checked_mul(half)
+                    .and_then(|digit_sq| cells.checked_mul(digit_sq))
+            } else {
+                top_plane_cap(acceptance_cap, cells, low_reach, top_scale)
+            }
+            .ok_or_else(overflow)?;
+            check(piece, expected)?;
+            let plane_cap = plane_caps.get_mut(plane as usize).ok_or_else(|| {
+                AkitaError::InvalidSetup(
+                    "projected L2 level: a piece names a plane outside the fold".into(),
+                )
+            })?;
+            *plane_cap = plane_cap.checked_add(expected).ok_or_else(overflow)?;
+        }
+        let mut weight = 1u128;
+        let mut root_sum = 0u128;
+        for plane_cap in plane_caps {
+            root_sum = weight
+                .checked_mul(isqrt_ceil(plane_cap))
+                .and_then(|term| root_sum.checked_add(term))
+                .ok_or_else(overflow)?;
+            weight = weight.saturating_mul(radix);
+        }
+        root_sum
+            .checked_mul(root_sum)
+            .map(Some)
+            .ok_or_else(overflow)
+    }
+}
+
+/// `⌈((√z + √n·h)/m)²⌉`, the least `c` with `c·m² − z − n·h² ≥ √(4h²·z·n)`;
+/// the left side is an integer, so the root may be rounded up.
+fn top_plane_cap(z: u128, n: u128, h: u128, m: u128) -> Option<u128> {
+    let cross_sq = h
+        .checked_mul(h)?
+        .checked_mul(4)?
+        .checked_mul(z)?
+        .checked_mul(n)?;
+    let numerator = h
+        .checked_mul(h)?
+        .checked_mul(n)?
+        .checked_add(z)?
+        .checked_add(isqrt_ceil(cross_sq))?;
+    Some(numerator.div_ceil(m.checked_mul(m)?))
 }
 
 /// Domain tag of the stored form in a level descriptor. It follows the
@@ -39,8 +171,9 @@ const DESCRIPTOR_TAG: &[u8] = b"akita-projected-l2-v1";
 /// Committed cells a stored piece covers.
 ///
 /// The level's fold-digit count `δ` fixes how its response is covered: at
-/// `δ = 1` by one [`Self::Response`] piece, route (a); above by pieces of the
-/// planes, [`Self::ResponsePlane`], route (b).
+/// `δ = 1` by [`Self::Response`] pieces, at most one per part (the direct
+/// route); above by pieces of the planes, [`Self::ResponsePlane`] (the
+/// digit-norm route).
 ///
 /// Variants are append-only.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -91,7 +224,7 @@ pub struct ProjectedPiece {
 
 /// Stored constants of one projected part `P_j`. Its honest squared-norm cap
 /// `H_j` is the sum of its pieces' caps, and its cell bound `X_j` comes from
-/// [`crate::CommittedGroupParams::projected_cell_bounds`].
+/// [`CommittedGroupParams::projected_cell_bounds`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProjectedPart {
@@ -100,8 +233,8 @@ pub struct ProjectedPart {
 }
 
 /// The deterministic bounds on the honest cells of a projected-L2 level
-/// (`specs/projected-l2-norm-check.md`, D-W), from
-/// [`crate::CommittedGroupParams::projected_cell_bounds`].
+/// (`specs/projected-l2-norm-check.md`), from
+/// [`CommittedGroupParams::projected_cell_bounds`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProjectedCellBounds {
     /// `min(β_∞, ⌊√cap_Z2⌋)`, the bound on a response coefficient.
@@ -112,24 +245,28 @@ pub struct ProjectedCellBounds {
     pub parts: Vec<u128>,
 }
 
-/// Whether a projected-L2 level draws its fold challenges under the operator
-/// norm certificate of their family.
+/// The fold-challenge family a projected-L2 level draws at its draw dimension
+/// (`d_A`, or the packing subring's `s`).
 ///
 /// A filtered draw costs prover and verifier more, so a schedule chooses it per
-/// level, only where it lowers the proof size. A packed level's draw reads this
-/// choice ([`crate::GroupOpenPhaseParams::fold_challenge_family`]); an
-/// evaluation-trace level filters exactly when its L2 route has a certificate,
-/// and its stored choice must say so.
+/// level, only where it lowers the proof size. Both branches of
+/// [`crate::GroupOpenPhaseParams::fold_challenge_family`] read the choice on a
+/// projected-L2 level; any other level keeps the selective-L2 rule. The
+/// choice also fixes the shell, which the group's stored challenge config
+/// must match ([`Self::check_config`]).
 ///
 /// Variants are append-only.
 #[derive(
     Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
 )]
 pub enum ChallengeFilter {
-    /// Every challenge of the family.
+    /// Every challenge of the production family of the draw dimension.
     #[default]
     Unfiltered,
-    /// The challenges the family's certificate row accepts.
+    /// The challenges that the certificate row of the stored family at the
+    /// draw dimension accepts. At 128, 256 and 512 that family is the
+    /// production one; an evaluation-trace draw at 64 swaps to the certified
+    /// (31, 11) shell.
     Certified,
 }
 
@@ -137,18 +274,86 @@ impl ChallengeFilter {
     fn is_unfiltered(&self) -> bool {
         *self == Self::Unfiltered
     }
+
+    /// The operator-norm rejection a draw of `config` at `ring_d` applies
+    /// under this choice.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AkitaError::InvalidSetup`] for a certified choice without a
+    /// certificate row for `config` at `ring_d`, or without the `projected-l2`
+    /// feature.
+    #[cfg_attr(
+        not(feature = "projected-l2"),
+        expect(unused_variables, reason = "only the certificate lookup reads them")
+    )]
+    pub(crate) fn rejection(
+        self,
+        config: &FoldChallengeDistribution,
+        ring_d: usize,
+    ) -> Result<Option<OperatorNormRejection>, AkitaError> {
+        match self {
+            Self::Unfiltered => Ok(None),
+            #[cfg(feature = "projected-l2")]
+            Self::Certified => config
+                .projected_l2_operator_norm_rejection(ring_d)
+                .map(Some)
+                .ok_or_else(|| {
+                    AkitaError::InvalidSetup(format!(
+                        "certified challenge filter without a certificate row for {config:?} at \
+                         ring dimension {ring_d}"
+                    ))
+                }),
+            #[cfg(not(feature = "projected-l2"))]
+            Self::Certified => Err(AkitaError::InvalidSetup(
+                "certified challenge filter requires the projected-l2 feature".into(),
+            )),
+        }
+    }
+
+    /// Check that `group`'s stored challenge config is the shell this choice
+    /// draws at the group's draw dimension (`d_A`, or the packing subring's
+    /// `s`): the production family when unfiltered, a family with a
+    /// certificate row there when certified. The level's checks and trusted
+    /// catalog admission both run it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AkitaError::InvalidSetup`] for any other config.
+    pub fn check_config(self, group: &GroupOpenPhaseParams) -> Result<(), AkitaError> {
+        let config = group.fold_challenge_config();
+        let draw_dimension = match group.opening_method() {
+            OpeningMethod::EvaluationTrace => group.inner_commit_matrix_params().ring_dimension(),
+            OpeningMethod::SubringCoefficientPacking {
+                challenge_subring_dimension,
+            } => challenge_subring_dimension,
+        };
+        if self == Self::Unfiltered
+            && FoldChallengeDistribution::production_for_ring_dim(draw_dimension).as_ref()
+                != Some(&config)
+        {
+            return Err(AkitaError::InvalidSetup(format!(
+                "an unfiltered draw of {config:?}, not the production family at ring \
+                 dimension {draw_dimension}"
+            )));
+        }
+        self.rejection(&config, draw_dimension).map(|_| ())
+    }
 }
 
 /// Stored form of a projected-L2 level.
 ///
 /// It names no response-norm route: the fold-digit count fixes it
-/// ([`ProjectedCells`]). Nor does it carry `cap_Z2`, the enforced cap on the
-/// response's squared norm, whose one stored copy is A's `response_l2_sq_cap`;
-/// under route (b) the level's checks recompute it from the plane caps and
-/// reject a disagreement.
+/// ([`ProjectedCells`]). Every response cap derives from
+/// [`Self::response_acceptance_cap`]: the level's checks reject a response
+/// piece whose cap is not its derived envelope, and the level unless A's
+/// stored `response_l2_sq_cap` equals the derived `cap_Z2`, the enforced cap
+/// on the response's squared norm.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProjectedL2Params {
+    /// `Z_acc`, the cap on `‖z‖²` of the honest prover's acceptance event.
+    pub response_acceptance_cap: u128,
     pub parts: Vec<ProjectedPart>,
     pub pieces: Vec<ProjectedPiece>,
     /// Omitted when unfiltered, and read as unfiltered when absent.
@@ -159,6 +364,7 @@ pub struct ProjectedL2Params {
 impl ProjectedL2Params {
     pub(crate) fn append_descriptor_bytes(&self, bytes: &mut Vec<u8>) {
         bytes.extend_from_slice(DESCRIPTOR_TAG);
+        push_u128(bytes, self.response_acceptance_cap);
         push_usize(bytes, self.parts.len());
         for part in &self.parts {
             push_u32(bytes, part.honest_abort_bits);
@@ -332,16 +538,16 @@ impl ProjectedL2Shape {
     ///
     /// # Errors
     ///
-    /// Returns [`akita_error::AkitaError::InvalidInput`] when `part` is out of
-    /// range.
+    /// Returns [`AkitaError::InvalidInput`] when `part` is out of range.
     #[cfg(feature = "projected-l2")]
     pub fn projection_plan(
         &self,
         part: usize,
-    ) -> Result<akita_projection::ProjectionPlan, akita_error::AkitaError> {
-        let part = self.parts.get(part).ok_or_else(|| {
-            akita_error::AkitaError::InvalidInput("projected part index out of range".into())
-        })?;
+    ) -> Result<akita_projection::ProjectionPlan, AkitaError> {
+        let part = self
+            .parts
+            .get(part)
+            .ok_or_else(|| AkitaError::InvalidInput("projected part index out of range".into()))?;
         checks::select_plan(
             self.modulus,
             self.domain_vars,

@@ -4,30 +4,27 @@ use akita_challenges::OperatorNormRejection;
 
 use crate::sis::sis_l2_table_key_for_collision_sq;
 use crate::test_fixtures::committed_params;
+#[cfg(feature = "projected-l2")]
+use crate::ChallengeFilter;
 use crate::{
-    ChallengeFilter, GroupOpenPhaseParams, InnerCommitMatrixParams, OpeningMethod,
-    PhysicalL2NormProofShape, SisL2TableDigest, SisModulusProfileId, DEFAULT_SIS_SECURITY_POLICY,
+    GroupOpenPhaseParams, InnerCommitMatrixParams, OpeningMethod, PhysicalL2NormProofShape,
+    SisL2TableDigest, SisModulusProfileId, DEFAULT_SIS_SECURITY_POLICY,
 };
 
 const A_RING_DIMENSION: usize = 256;
 
-/// A group packed over the production family of a subring of dimension
-/// `subring`, with an L-infinity or an L2 A route.
-fn packed_group(subring: usize, l2_route: bool) -> GroupOpenPhaseParams {
-    let mut lp = committed_params(A_RING_DIMENSION);
+/// A group with A of ring dimension `ring_d`, on an L-infinity or an L2 A
+/// route.
+fn group(ring_d: usize, l2_route: bool) -> GroupOpenPhaseParams {
+    let mut lp = committed_params(ring_d);
     let group = lp.own_group_mut();
-    group.opening.opening_method = OpeningMethod::SubringCoefficientPacking {
-        challenge_subring_dimension: subring,
-    };
-    group.opening.fold_challenge_config =
-        FoldChallengeDistribution::production_for_ring_dim(subring).expect("production family");
     if l2_route {
         let width = group.profile.inner.matrix.input_width();
         let table_key = sis_l2_table_key_for_collision_sq(
             DEFAULT_SIS_SECURITY_POLICY,
             SisL2TableDigest::CURRENT,
             SisModulusProfileId::Q128Offset6A23801F,
-            A_RING_DIMENSION as u32,
+            ring_d as u32,
             1u128 << 50,
         )
         .expect("generated L2 key");
@@ -36,7 +33,7 @@ fn packed_group(subring: usize, l2_route: bool) -> GroupOpenPhaseParams {
             width,
             1u128 << 30,
             PhysicalL2NormProofShape::Direct {
-                physical_response_len: width * A_RING_DIMENSION,
+                physical_response_len: width * ring_d,
             },
         )
         .expect("audited L2 matrix");
@@ -44,21 +41,31 @@ fn packed_group(subring: usize, l2_route: bool) -> GroupOpenPhaseParams {
     *group
 }
 
+/// A group packed over the production family of a subring of dimension
+/// `subring`, with an L-infinity or an L2 A route.
+fn packed_group(subring: usize, l2_route: bool) -> GroupOpenPhaseParams {
+    let mut group = group(A_RING_DIMENSION, l2_route);
+    group.opening.opening_method = OpeningMethod::SubringCoefficientPacking {
+        challenge_subring_dimension: subring,
+    };
+    group.opening.fold_challenge_config =
+        FoldChallengeDistribution::production_for_ring_dim(subring).expect("production family");
+    group
+}
+
 #[cfg(not(feature = "projected-l2"))]
 #[test]
 fn packed_group_refuses_an_l2_route_without_the_norm_check() {
     assert!(matches!(
-        packed_group(128, true).fold_challenge_family(ChallengeFilter::Unfiltered),
+        packed_group(128, true).fold_challenge_family(None),
         Err(akita_error::AkitaError::InvalidSetup(_))
     ));
 }
 
 #[cfg(feature = "projected-l2")]
 #[test]
-fn packed_group_on_an_l2_route_draws_under_the_scheduled_filter() {
-    let filtered = packed_group(128, true)
-        .fold_challenge_family(ChallengeFilter::Certified)
-        .unwrap();
+fn packed_group_on_an_l2_route_draws_under_its_subring_filter() {
+    let filtered = packed_group(128, true).fold_challenge_family(None).unwrap();
     assert_eq!(
         filtered.rejection(),
         Some(OperatorNormRejection::D128_SELECTIVE_L2)
@@ -66,28 +73,82 @@ fn packed_group_on_an_l2_route_draws_under_the_scheduled_filter() {
     assert_eq!(filtered.collision_operator_bound(), 13);
     assert_eq!(filtered.set_bits(), 128);
 
-    // A certificate row alone does not filter: the schedule chooses.
-    let unfiltered = packed_group(128, true)
-        .fold_challenge_family(ChallengeFilter::Unfiltered)
+    let unfiltered = packed_group(128, false)
+        .fold_challenge_family(None)
         .unwrap();
     assert_eq!(unfiltered.rejection(), None);
     assert_eq!(unfiltered.collision_operator_bound(), 31);
     assert_eq!(unfiltered.set_bits(), 129);
 
-    // An L-infinity route never filters.
-    let linf = packed_group(128, false)
-        .fold_challenge_family(ChallengeFilter::Certified)
-        .unwrap();
-    assert_eq!(linf.rejection(), None);
-
     // The D64 filter certifies the (31, 11) shell, not the (31, 10) packing
-    // family, so a packed D64 group cannot be certified.
+    // family, so a packed D64 group on an L2 route draws unfiltered.
+    let d64 = packed_group(64, true).fold_challenge_family(None).unwrap();
+    assert_eq!(d64.rejection(), None);
+    assert_eq!(d64.collision_operator_bound(), 51);
+}
+
+#[cfg(feature = "projected-l2")]
+#[test]
+fn packed_group_on_a_projected_level_draws_under_its_filter() {
+    let filtered = packed_group(128, true)
+        .fold_challenge_family(Some(ChallengeFilter::Certified))
+        .unwrap();
+    assert_eq!(
+        filtered.rejection(),
+        Some(OperatorNormRejection::D128_SELECTIVE_L2)
+    );
+
+    // A certificate row alone does not filter: the schedule chooses.
+    let unfiltered = packed_group(128, true)
+        .fold_challenge_family(Some(ChallengeFilter::Unfiltered))
+        .unwrap();
+    assert_eq!(unfiltered.rejection(), None);
+    assert_eq!(unfiltered.set_bits(), 129);
+
     assert!(matches!(
-        packed_group(64, true).fold_challenge_family(ChallengeFilter::Certified),
+        packed_group(64, true).fold_challenge_family(Some(ChallengeFilter::Certified)),
         Err(akita_error::AkitaError::InvalidSetup(_))
     ));
-    let d64 = packed_group(64, true)
-        .fold_challenge_family(ChallengeFilter::Unfiltered)
+}
+
+#[cfg(feature = "projected-l2")]
+#[test]
+fn evaluation_trace_group_on_a_projected_level_draws_under_its_filter() {
+    use akita_challenges::D64_SELECTIVE_L2_CHALLENGE_CONFIG;
+
+    // At 128 the certified family is the production one.
+    let d128 = group(128, true);
+    assert_eq!(
+        d128.fold_challenge_family(None).unwrap().rejection(),
+        Some(OperatorNormRejection::D128_SELECTIVE_L2)
+    );
+    assert_eq!(
+        d128.fold_challenge_family(Some(ChallengeFilter::Unfiltered))
+            .unwrap()
+            .rejection(),
+        None
+    );
+    assert_eq!(
+        d128.fold_challenge_family(Some(ChallengeFilter::Certified))
+            .unwrap()
+            .rejection(),
+        Some(OperatorNormRejection::D128_SELECTIVE_L2)
+    );
+
+    // At 64 only the (31, 11) shell has a certificate row.
+    let mut d64 = group(64, true);
+    assert!(matches!(
+        d64.fold_challenge_family(Some(ChallengeFilter::Certified)),
+        Err(akita_error::AkitaError::InvalidSetup(_))
+    ));
+    d64.opening.fold_challenge_config =
+        FoldChallengeDistribution::SignedSparse(D64_SELECTIVE_L2_CHALLENGE_CONFIG);
+    let certified = d64
+        .fold_challenge_family(Some(ChallengeFilter::Certified))
         .unwrap();
-    assert_eq!(d64.collision_operator_bound(), 51);
+    assert_eq!(
+        certified.rejection(),
+        Some(OperatorNormRejection::D64_SELECTIVE_L2)
+    );
+    assert_eq!(certified.collision_operator_bound(), 18);
 }

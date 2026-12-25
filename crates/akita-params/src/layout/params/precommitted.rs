@@ -550,29 +550,30 @@ impl GroupOpenPhaseParams {
     /// Transcript pricing and both fold draws read this one value, so the
     /// challenge set the proof of work is priced against is the set drawn.
     ///
-    /// Extension seam: projected L2 norm check (#538). With `projected-l2`, a
-    /// packed group whose A route is L2 draws under its subring's certified
-    /// filter exactly when `filter` is [`ChallengeFilter::Certified`], and
-    /// that needs a certificate row for the family. Without the feature that
-    /// route is refused here. Schedule validation refuses it in every build
-    /// until the norm check admits it for its own levels.
+    /// Extension seam: projected L2 norm check (#538). On a projected-L2
+    /// level both branches draw under the level's [`ChallengeFilter`]. An
+    /// evaluation-trace group of any other level keeps the selective-L2
+    /// rule: it filters exactly when its A route is L2 and its family has a
+    /// selective-L2 certificate row. A packed group whose A route is L2 needs
+    /// `projected-l2`; off a projected-L2 level it draws its subring's
+    /// certified filter whenever the table has one.
+    /// `validate_level_opening_execution` refuses such a group in every build;
+    /// the extension admits it on projected-L2 packing levels.
     pub fn fold_challenge_family(
         &self,
-        #[cfg_attr(
-            not(feature = "projected-l2"),
-            expect(unused_variables, reason = "only a packed L2 group reads it")
-        )]
-        filter: ChallengeFilter,
+        filter: Option<ChallengeFilter>,
     ) -> Result<FoldChallengeFamily, AkitaError> {
         let matrix = self.inner_commit_matrix_params();
         let d_a = matrix.ring_dimension();
         let config = self.fold_challenge_config();
         match self.opening_method() {
             OpeningMethod::EvaluationTrace => {
-                let rejection =
-                    matches!(matrix.security_route(), InnerCommitSecurityRoute::L2 { .. })
+                let rejection = match filter {
+                    Some(filter) => filter.rejection(&config, d_a)?,
+                    None => matches!(matrix.security_route(), InnerCommitSecurityRoute::L2 { .. })
                         .then(|| config.operator_norm_rejection(d_a))
-                        .flatten();
+                        .flatten(),
+                };
                 FoldChallengeFamily::new(
                     FoldChallengeDrawDomain::EvaluationTrace,
                     d_a,
@@ -588,18 +589,10 @@ impl GroupOpenPhaseParams {
                     | InnerCommitSecurityRoute::LinfSmallModulus { .. } => None,
                     #[cfg(feature = "projected-l2")]
                     InnerCommitSecurityRoute::L2 { .. } => match filter {
-                        ChallengeFilter::Unfiltered => None,
-                        ChallengeFilter::Certified => Some(
-                            config
-                                .projected_l2_operator_norm_rejection(challenge_subring_dimension)
-                                .ok_or_else(|| {
-                                    AkitaError::InvalidSetup(
-                                        "certified packed challenge filter without a \
-                                         certificate row"
-                                            .into(),
-                                    )
-                                })?,
-                        ),
+                        Some(filter) => filter.rejection(&config, challenge_subring_dimension)?,
+                        None => {
+                            config.projected_l2_operator_norm_rejection(challenge_subring_dimension)
+                        }
                     },
                     #[cfg(not(feature = "projected-l2"))]
                     InnerCommitSecurityRoute::L2 { .. } => {
