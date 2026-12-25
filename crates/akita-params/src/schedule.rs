@@ -7,6 +7,7 @@ use crate::{
 use akita_error::AkitaError;
 
 mod descriptor;
+mod fold_response;
 mod native_root;
 mod profiles;
 mod sis_occurrences;
