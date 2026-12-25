@@ -989,9 +989,10 @@ prover admission.
   which the `coefficient_packing` benchmark measures. Schedules whose packing
   fold reads a projected-L2 producer's witness need it (fold 1 after a
   projected-L2 fold 0, as in every provisional Storage to Shifts schedule of
-  Performance). The Stage-1 digit-range prover, the compact quotient prefix and
-  the binary root have no `I16` kernel; tensor packing has one for Fp64
-  producers. A consumer without a kernel for a store returns a typed unsupported
+  Performance). The Stage-1 digit-range prover and the binary root have no
+  `I16` kernel; the compact quotient prefix is skipped for a non-packed store,
+  and the ordinary coefficient round serves it; tensor packing has a kernel for
+  Fp64 producers. A consumer without a kernel for a store returns a typed unsupported
   error, and the prover admission keeps an `I16` store away from it. Transfer
   appends `SuccessorEncoding::SignedI16` (little endian, two bytes per
   coefficient); decoding rejects a wrong length, a value `c` with `|c|` above
