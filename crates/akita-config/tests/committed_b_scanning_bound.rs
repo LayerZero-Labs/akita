@@ -88,7 +88,12 @@ fn differing_basis_schedule<Cfg: CommitmentConfig>(
     let positions = terminal.blocks.positions_per_block;
     terminal.blocks = BlockGeometry::new(live, positions, live.div_ceil(positions));
     let cap = terminal.response_shape.layout.groups[0].z_linf_cap.unwrap();
-    terminal.response_shape = TerminalResponseShape::derive(terminal, cap).unwrap();
+    terminal.response_shape = TerminalResponseShape::derive(
+        terminal,
+        cap,
+        akita_params::TerminalResponsePolicyId::I16CellsScaleRiceV1,
+    )
+    .unwrap();
 
     let profiles = CommittedGroupBatchProfile {
         final_group: root.own_group().profile,

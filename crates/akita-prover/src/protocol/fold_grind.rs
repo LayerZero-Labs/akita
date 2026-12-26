@@ -93,8 +93,12 @@ where
             "terminal response shape does not match terminal A width".into(),
         ));
     }
-    let linf_cap = expected_group.z_linf_cap;
-    params.validate_terminal_linf_cap(linf_cap)?;
+    params.validate_terminal_linf_cap(expected_group.z_linf_cap)?;
+    // Extension seam: projected L2 norm check (#538). Acceptance admits the
+    // coefficients the decoder admits: the Linf cap, or an `I32` group's
+    // `X_term`.
+    params.validate_terminal_coeff_width()?;
+    let linf_cap = expected_group.z_coefficient_cap();
     let response_l2_sq_cap = params.response_l2_sq_cap();
     let family = params.fold_challenge_family()?;
     let point_indices = [0usize];
