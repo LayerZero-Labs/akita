@@ -53,11 +53,16 @@ pub struct PhysicalResponsePlan {
 
 impl PhysicalResponsePlan {
     /// Derive the complete physical response map from the same
-    /// [`WitnessLayout`] used by ring switching.
+    /// [`WitnessLayout`] used by ring switching. `None` off the Euclidean
+    /// route and on a projected-L2 level, whose response the projected L2
+    /// norm check bounds in place of a physical response proof (#538).
     pub fn new(
         params: &CommittedGroupParams,
         plan: &RelationRangeImagePlan,
     ) -> Result<Option<Self>, AkitaError> {
+        if params.projected_l2.is_some() {
+            return Ok(None);
+        }
         let InnerCommitSecurityRoute::L2 {
             norm_proof_shape: shape,
             ..
