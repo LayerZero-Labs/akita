@@ -1,0 +1,6 @@
+2026-12-26T09:33:26Z done fp128-onehot-30 +7+e0 exit=0 wall=309.8s rss=2667MB bytes=59702
+2026-12-26T09:38:19Z done fp128-onehot-30 +6+root exit=0 wall=293.5s rss=2727MB bytes=60308
+2026-12-26T09:38:52Z done fp128-onehot-30 A+6 exit=0 wall=32.6s rss=832MB bytes=74835
+2026-12-26T09:43:37Z done fp128-onehot-30 +7-kept1 exit=0 wall=285.6s rss=2339MB bytes=61734
+2026-12-26T09:47:32Z done fp128-onehot-30 +7-kept2 exit=0 wall=235.2s rss=2331MB bytes=63011
+2026-12-26T09:48:21Z done fp128-onehot-30 +7-kept3 exit=0 wall=48.8s rss=1283MB bytes=64666
