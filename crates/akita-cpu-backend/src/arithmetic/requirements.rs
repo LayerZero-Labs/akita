@@ -737,9 +737,7 @@ mod tests {
                 128,
                 5,
                 7,
-                1,
-                1,
-                1,
+                digit_range_folded_abs(1, 1, 1).unwrap(),
                 SisModulusProfileId::Q128Offset6A23801F,
             )
             .unwrap();
@@ -774,9 +772,7 @@ mod tests {
                 64,
                 1,
                 1,
-                4,
-                11,
-                1,
+                digit_range_folded_abs(4, 11, 1).unwrap(),
                 SisModulusProfileId::Q128Offset6A23801F,
             )
             .unwrap();
@@ -795,9 +791,7 @@ mod tests {
                 64,
                 1,
                 1,
-                4,
-                11,
-                8,
+                digit_range_folded_abs(4, 11, 8).unwrap(),
                 SisModulusProfileId::Q128Offset6A23801F,
             )
             .unwrap();
@@ -827,9 +821,7 @@ mod tests {
                 64,
                 1,
                 1,
-                4,
-                4,
-                usize::MAX,
+                digit_range_folded_abs(4, 4, usize::MAX).unwrap(),
                 SisModulusProfileId::Q128Offset6A23801F,
             ),
             Err(AkitaError::InvalidSetup(_))

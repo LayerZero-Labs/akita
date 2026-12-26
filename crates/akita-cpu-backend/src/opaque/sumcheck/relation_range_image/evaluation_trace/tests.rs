@@ -634,7 +634,7 @@ pub(crate) fn opening_trace_fixture<E: Field>(
 /// `add_window` adds the terms' per-cell values on windows that start inside
 /// a lane and cross lane boundaries.
 #[cfg(feature = "projected-l2")]
-pub(super) fn assert_add_window_adds_each_cell<E: Field>(prepared: &PreparedProverLinearTerms<E>) {
+pub(crate) fn assert_add_window_adds_each_cell<E: Field>(prepared: &PreparedProverLinearTerms<E>) {
     let dense = prepared.materialize_dense();
     let coeff_count = prepared.coeff_count;
     assert!(coeff_count >= 2 && dense.len() >= 4 * coeff_count);
