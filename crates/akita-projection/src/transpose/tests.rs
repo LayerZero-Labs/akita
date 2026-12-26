@@ -526,13 +526,30 @@ fn folds_match_point_evaluation_with_boolean_suffix() {
     check(plan, &lambda, &point);
 }
 
-/// Stored lane sums are `Σ_i lanes[i]·2^{16i}` in the field, at the lane
-/// extremes, at the two sums whose first carry lands next to a multiple of
-/// `2^128` (`−2^128` and `2^129 − 1`, which take the wrap correction), and
-/// on pseudo-random lanes, through the four-cell path and, for the last two
-/// cells, its tail.
+/// Stored lane sums are `Σ_i lanes[i]·2^{16i}` in the field, for every
+/// field with a lane encoding: Q128 at the lane extremes, at the two sums
+/// whose first carry lands next to a multiple of `2^128` (`−2^128` and
+/// `2^129 − 1`, which take the wrap correction), and on pseudo-random lanes,
+/// through the four-cell path and, for the last two cells, its tail; Q64
+/// (the low four lanes) and `Ext2<Q64>` (two such halves) on the same lanes,
+/// whose magnitudes reach `2^79`, and at sums next to `±2^64`.
 #[test]
 fn stored_lane_sums_match_field_arithmetic() {
+    use jolt_field::{Ext2, Prime64Offset59 as G};
+    fn sum<E: Field>(lanes: &[i32]) -> E {
+        let radix = E::from_u64(1 << 16);
+        lanes.iter().rev().fold(E::zero(), |sum, &lane| {
+            sum * radix + E::from_i64(lane.into())
+        })
+    }
+    fn check<E: Field + 'static>(cells: &[[i32; 8]], expected: &[E]) {
+        let mut stored = vec![E::one(); cells.len()];
+        wide::store::<E, false>(cells, &mut stored);
+        assert_eq!(stored, expected);
+        wide::store::<E, true>(cells, &mut stored);
+        let doubled: Vec<E> = expected.iter().map(|&value| value + value).collect();
+        assert_eq!(stored, doubled);
+    }
     let extremes = [i32::MIN + 1, -(1 << 16), -1, 0, 1, 1 << 16, i32::MAX];
     let wraps = [
         [0, 0, 0, 0, 0, 0, 0, -(1 << 16)],
@@ -553,20 +570,31 @@ fn stored_lane_sums_match_field_arithmetic() {
         })
     }));
     cells.extend(wraps);
-    let radix = F::from_u64(1 << 16);
-    let expected: Vec<F> = cells
-        .iter()
-        .map(|lanes| {
-            lanes.iter().rev().fold(F::zero(), |sum, &lane| {
-                sum * radix + F::from_i64(lane.into())
-            })
-        })
-        .collect();
     assert_eq!(cells.len() % 4, 2);
-    let mut stored = vec![F::one(); cells.len()];
-    wide::store::<F, false>(&cells, &mut stored);
-    assert_eq!(stored, expected);
-    wide::store::<F, true>(&cells, &mut stored);
-    let doubled: Vec<F> = expected.iter().map(|&value| value + value).collect();
-    assert_eq!(stored, doubled);
+    let expected: Vec<F> = cells.iter().map(|lanes| sum(lanes)).collect();
+    check(&cells, &expected);
+
+    // `−2^64`, `−1`, `2^64 − 1` and `2^64`: the sign and fold of the Q64 decode.
+    let near_2_64 = [
+        [0, 0, 0, -(1 << 16)],
+        [-1, 0, 0, 0],
+        [65535; 4],
+        [0, 0, 0, 1 << 16],
+    ];
+    let halves: Vec<[i32; 4]> = cells
+        .iter()
+        .flat_map(|&[a0, a1, a2, a3, b0, b1, b2, b3]| [[a0, a1, a2, a3], [b0, b1, b2, b3]])
+        .chain(near_2_64)
+        .collect();
+    let q64: Vec<[i32; 8]> = halves
+        .iter()
+        .map(|&[a0, a1, a2, a3]| [a0, a1, a2, a3, 0, 0, 0, 0])
+        .collect();
+    let expected: Vec<G> = halves.iter().map(|half| sum(half)).collect();
+    check(&q64, &expected);
+    let expected: Vec<Ext2<G>> = cells
+        .iter()
+        .map(|lanes| Ext2::new(sum(&lanes[..4]), sum(&lanes[4..])))
+        .collect();
+    check(&cells, &expected);
 }
