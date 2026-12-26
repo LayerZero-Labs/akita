@@ -1,0 +1,9 @@
+{
+ "wall_s": 57.2,
+ "cpu_s": 83.7,
+ "max_rss_mb": 837,
+ "exit": 0,
+ "load_1m": 1.64,
+ "row": "A-capped",
+ "case": "fp128-onehot-36"
+}
