@@ -27,14 +27,15 @@ use akita_prover::backend::{
     OpaqueWitnessOpeningKernel, PreparedEor, PreparedGroupOpening, PreparedRelationHandle,
     ProofAdmission, ProofContext, ProofScopeConsumer, ProverHandleFamily,
     RecursiveWitnessBuildStart, RecursiveWitnessFoldInput, RelationSumcheckTerms,
-    RelationWitnessFinalClaims, Stage1FinalClaims, Stage1PublicTransition, Stage1RoundPolynomial,
-    Stage1Step, Stage1Transition, Stage3Request, SuccessorExportKernel, SuccessorImportKernel,
-    TerminalCommitmentMaterialKernel, TerminalTFieldsMessage, ValidatedFoldProbePlan,
-    ValidatedRecursiveGroupOpeningPlan, ValidatedRecursiveWitnessCommitPlan,
-    ValidatedRecursiveWitnessPlan, ValidatedRelationWitnessPlan, ValidatedStage1Plan,
-    ValidatedSuccessorHandoffPlan, ValidatedTerminalFoldProbePlan, ValidatedTerminalZEncodingPlan,
-    WitnessCommitmentOutput,
+    RelationWitnessFinalClaims, SetupBatchRequest, Stage1FinalClaims, Stage1PublicTransition,
+    Stage1RoundPolynomial, Stage1Step, Stage1Transition, Stage3Request, SuccessorExportKernel,
+    SuccessorImportKernel, TerminalCommitmentMaterialKernel, TerminalTFieldsMessage,
+    ValidatedFoldProbePlan, ValidatedRecursiveGroupOpeningPlan,
+    ValidatedRecursiveWitnessCommitPlan, ValidatedRecursiveWitnessPlan,
+    ValidatedRelationWitnessPlan, ValidatedStage1Plan, ValidatedSuccessorHandoffPlan,
+    ValidatedTerminalFoldProbePlan, ValidatedTerminalZEncodingPlan, WitnessCommitmentOutput,
 };
+use akita_types::setup_claims::SetupBatchStatement;
 #[cfg(feature = "projected-l2")]
 use akita_types::ProjectedL2Message;
 #[cfg(feature = "binary")]
@@ -594,6 +595,23 @@ where
     B: OpaqueStage3Kernel<F, E> + ProverHandleFamily<F, E>,
 {
     type Stage3SessionHandle = B::Stage3SessionHandle;
+
+    fn prepare_setup_batch(
+        &self,
+        request: SetupBatchRequest<'_, F, E, Self::ProofSessionHandle>,
+    ) -> Result<(SetupBatchStatement<E>, Self::Stage3SessionHandle), AkitaError> {
+        self.inner.prepare_setup_batch(request)
+    }
+
+    fn bind_setup_batch(
+        &self,
+        session: &mut Self::Stage3SessionHandle,
+        statement: &SetupBatchStatement<E>,
+        coefficients: &[E],
+    ) -> Result<E, AkitaError> {
+        self.inner
+            .bind_setup_batch(session, statement, coefficients)
+    }
 
     fn begin_stage3(
         &self,
