@@ -163,6 +163,7 @@ dependencies = [
  "akita-error",
  "akita-params",
  "akita-planner",
+ "akita-projection",
  "akita-prover",
  "akita-schedules",
  "akita-serialization",

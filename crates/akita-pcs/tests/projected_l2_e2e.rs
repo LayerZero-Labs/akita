@@ -4,30 +4,37 @@
 //! radix `2^8`. At this size the digit-range route is cheaper, so the test
 //! plans with the placement required. The proof's length matches the
 //! schedule's byte model, and its commitment and proof bytes are pinned by
-//! one golden line.
+//! one golden line. A backend that fails the first image check drives the
+//! level through a second fold attempt.
 
 #![allow(missing_docs)]
 
 mod common;
+#[path = "common/forwarding_backend.rs"]
+#[macro_use]
+mod forwarding_backend;
 
 use akita_config::{
     policy_of, proof_optimized::fp128, validate_config_policy, CommitmentConfig,
     TrustedScheduleCatalog, ValidatedScheduleCatalog,
 };
-use akita_cpu_backend::{CpuBackend, DensePoly, GroupContext};
+use akita_cpu_backend::{AkitaProverSetup, CommitmentHandle, CpuBackend, DensePoly, GroupContext};
 use akita_error::AkitaError;
 use akita_params::{
     lagrange_weights, BasisMode, ChunkedWitnessCfg, CommittedGroupBatchProfile,
-    GroupCommitPhaseParams, PolynomialGroupLayout, ProjectedL2Placement, ScheduleLookupKey,
-    SisModulusProfileId,
+    GroupCommitPhaseParams, PolynomialGroupLayout, ProjectedL2Placement, ProjectedL2Shape,
+    ScheduleLookupKey, SisModulusProfileId,
 };
 use akita_pcs::AkitaCommitmentScheme;
-use akita_prover::SelectedProverOpeningData;
+use akita_projection::Projection;
+use akita_prover::{BackendRegistry, FixedFoldRoute, SelectedProverOpeningData};
 use akita_serialization::AkitaSerialize;
-use akita_types::{GroupBatchStatement, OpeningClaims, PolynomialGroupClaims};
+use akita_types::{GroupBatchStatement, OpeningClaims, PolynomialGroupClaims, ProjectedL2Message};
 use akita_verifier::SetupPolicy;
 use common::proof_size::prove_matching_byte_model;
 use jolt_field::{One, Ring};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 
 const PLACEMENT: ProjectedL2Placement = ProjectedL2Placement {
     fold_level: 2,
@@ -76,6 +83,9 @@ impl CommitmentConfig for Fp128DenseProjected {
 }
 
 type F = <Fp128DenseProjected as CommitmentConfig>::Field;
+type E = <Fp128DenseProjected as CommitmentConfig>::ExtField;
+type NativeBackend = CpuBackend<F, E>;
+type OpeningData<'a> = SelectedProverOpeningData<'a, E, CommitmentHandle<F, E>, F>;
 
 const NV: usize = 16;
 const SESSION: &[u8] = b"projected-l2-e2e";
@@ -141,18 +151,39 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-#[test]
-fn a_planned_projected_level_proves_verifies_and_keeps_its_bytes() {
-    common::run_on_large_stack(|| {
+/// The planned scheme, its prover setup and the CPU backend over it.
+struct Fixture {
+    scheme: AkitaCommitmentScheme<Fp128DenseProjected>,
+    setup: AkitaProverSetup<F>,
+    backend: Arc<NativeBackend>,
+}
+
+impl Fixture {
+    fn new() -> Self {
         let scheme = AkitaCommitmentScheme::<Fp128DenseProjected>::new(planned_catalog());
         let setup = scheme.setup_prover(NV, 1).unwrap();
-        let backend = CpuBackend::new(setup.expanded.clone()).unwrap();
+        let backend = Arc::new(CpuBackend::new(setup.expanded.clone()).unwrap());
+        Self {
+            scheme,
+            setup,
+            backend,
+        }
+    }
+
+    /// Commits the fixture polynomial and proves its opening with `prove`,
+    /// checks the proof against the schedule's byte model, verifies it and
+    /// rejects a wrong claim, and returns the commitment and proof bytes.
+    fn prove_and_verify(
+        &self,
+        prove: impl FnOnce(OpeningData<'_>) -> Result<Vec<u8>, AkitaError>,
+    ) -> (Vec<u8>, Vec<u8>) {
+        let backend = &self.backend;
         let evals = common::dense_field_evals(NV, 0x9a01_0001);
         let point = common::random_point(NV, 0x9a01_0002);
         let poly = DensePoly::from_field_evals(NV, &evals).unwrap();
         let output = backend
             .commit(
-                scheme.schedules(),
+                self.scheme.schedules(),
                 &backend.import_source(vec![poly]).unwrap(),
                 GroupContext::scheduler_without_precommitted_groups(),
             )
@@ -167,16 +198,16 @@ fn a_planned_projected_level_proves_verifies_and_keeps_its_bytes() {
         let prover_data = SelectedProverOpeningData::from_committed_claims::<Fp128DenseProjected>(
             OpeningClaims::from_groups(vec![group]).unwrap(),
             vec![output.private_handle],
-            scheme.schedules(),
+            self.scheme.schedules(),
         )
         .unwrap();
         let selection = prover_data.selection();
-        let proof = prove_matching_byte_model(scheme.schedules(), selection, || {
-            scheme.batched_prove(&setup, prover_data, &backend, SESSION, BasisMode::Lagrange)
-        });
+        let proof =
+            prove_matching_byte_model(self.scheme.schedules(), selection, || prove(prover_data));
 
-        let verifier = scheme
-            .verifier(scheme.setup_verifier(&setup).unwrap())
+        let verifier = self
+            .scheme
+            .verifier(self.scheme.setup_verifier(&self.setup).unwrap())
             .unwrap();
         let verify = |claimed| {
             let group =
@@ -201,20 +232,132 @@ fn a_planned_projected_level_proves_verifies_and_keeps_its_bytes() {
         commitment
             .serialize_compressed(&mut commitment_bytes)
             .unwrap();
+        (commitment_bytes, proof)
+    }
+
+    /// Proves `data` on `backend` through the prover's backend registry, as
+    /// [`AkitaCommitmentScheme::batched_prove`] does on the CPU backend.
+    fn prove_on(
+        &self,
+        backend: &FirstImageCheckFails,
+        data: OpeningData<'_>,
+    ) -> Result<Vec<u8>, AkitaError> {
+        let schedules = self.scheme.schedules();
+        let resolved = schedules.resolve_selection(data.selection())?;
+        let prefix_ids = akita_config::required_setup_prefix_slot_ids_for_schedule(
+            resolved.schedule(),
+            data.opening_layout(),
+        )?;
+        let prefixes = self
+            .backend
+            .import_setup_prefixes(&self.setup.prefix_slots, &prefix_ids)?;
+        let mut registry = BackendRegistry::<Fp128DenseProjected>::new()?;
+        let id = registry.register(backend, &prefixes)?;
+        let mut route = FixedFoldRoute::new(vec![id; resolved.schedule().num_fold_levels()]);
+        let mut channel = akita_transcript::new_prover_channel(SESSION);
+        akita_prover::batched_prove_embedded::<Fp128DenseProjected, _>(
+            self.setup.expanded.descriptor(),
+            schedules,
+            &registry,
+            data,
+            &mut channel,
+            BasisMode::Lagrange,
+            &mut route,
+        )?;
+        Ok(channel.narg_string().to_vec())
+    }
+}
+
+/// Whether [`GOLDEN`] pins this build: it pins the default keccak transcript
+/// and SHA3-256 digests, which another workspace dependency can switch.
+fn golden_applies() -> bool {
+    cfg!(all(
+        feature = "transcript-keccak",
+        not(feature = "keccak256-digests")
+    )) && akita_params::digest_descriptor_bytes(&[]) == SHA3_256_EMPTY
+}
+
+#[test]
+fn a_planned_projected_level_proves_verifies_and_keeps_its_bytes() {
+    common::run_on_large_stack(|| {
+        let fixture = Fixture::new();
+        let (commitment, proof) = fixture.prove_and_verify(|data| {
+            fixture.scheme.batched_prove(
+                &fixture.setup,
+                data,
+                &fixture.backend,
+                SESSION,
+                BasisMode::Lagrange,
+            )
+        });
         let actual = format!(
             "fp128_dense_projected final={NV}:1 commitments={} proof_len={} proof={}",
-            hex(&akita_params::digest_descriptor_bytes(&commitment_bytes)),
+            hex(&akita_params::digest_descriptor_bytes(&commitment)),
             proof.len(),
             hex(&akita_params::digest_descriptor_bytes(&proof)),
         );
-        // The line pins the default keccak transcript and SHA3-256 digests,
-        // which another workspace dependency can switch.
-        if cfg!(all(
-            feature = "transcript-keccak",
-            not(feature = "keccak256-digests")
-        )) && akita_params::digest_descriptor_bytes(&[]) == SHA3_256_EMPTY
-        {
+        if golden_applies() {
             assert_eq!(actual, GOLDEN, "actual:\n{actual}");
+        }
+    });
+}
+
+/// The CPU backend with its first projected-L2 image check failed: the first
+/// `project_recursive_witness` call answers `None`, as when an image misses
+/// its plan's acceptance check, and every other call forwards. It counts the
+/// witness-build forks, one per fold attempt, and the projections.
+struct FirstImageCheckFails {
+    inner: Arc<NativeBackend>,
+    forks: AtomicUsize,
+    projections: AtomicUsize,
+}
+
+forward_backend!(
+    FirstImageCheckFails => NativeBackend, F = F, E = E;
+    recursive_witness_build {
+        fn fork_recursive_witness_build(
+            &self,
+            build_handle: &Self::WitnessBuildHandle,
+        ) -> Result<Self::WitnessBuildHandle, AkitaError> {
+            self.forks.fetch_add(1, Ordering::SeqCst);
+            self.inner.fork_recursive_witness_build(build_handle)
+        }
+        fn project_recursive_witness(
+            &self,
+            witness: &Self::WitnessHandle,
+            shape: &ProjectedL2Shape,
+            projections: &[Projection],
+        ) -> Result<Option<ProjectedL2Message>, AkitaError> {
+            if self.projections.fetch_add(1, Ordering::SeqCst) == 0 {
+                return Ok(None);
+            }
+            self.inner.project_recursive_witness(witness, shape, projections)
+        }
+    }
+);
+
+/// A failed image check aborts the projected level's fold attempt; the
+/// prover forks the witness build again for an attempt at a later nonce,
+/// and the proof of the accepted attempt verifies. The schedule's one
+/// projected-L2 level is the only one that forks or projects.
+#[test]
+fn a_failed_image_check_retries_the_projected_level() {
+    common::run_on_large_stack(|| {
+        let fixture = Fixture::new();
+        let backend = FirstImageCheckFails {
+            inner: Arc::clone(&fixture.backend),
+            forks: AtomicUsize::new(0),
+            projections: AtomicUsize::new(0),
+        };
+        let (_, proof) = fixture.prove_and_verify(|data| fixture.prove_on(&backend, data));
+        assert_eq!(backend.projections.load(Ordering::SeqCst), 2);
+        assert_eq!(backend.forks.load(Ordering::SeqCst), 2);
+        if golden_applies() {
+            let honest = hex(&akita_params::digest_descriptor_bytes(&proof));
+            assert!(
+                !GOLDEN.ends_with(&honest),
+                "the retry proves the honest attempt"
+            );
         }
     });
 }
