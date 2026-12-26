@@ -242,38 +242,8 @@ impl<E: Field> DirectScan<E> {
                 (0..block_claims).fold(Ok(E::zero()), fold_et)
             }
         };
-        let fold_z = |acc: Result<E, AkitaError>, position: usize| {
-            let start = position
-                .checked_mul(group.depth_witness())
-                .ok_or(AkitaError::InvalidProof)?;
-            let eq = checked_slice(
-                &weights.z,
-                start,
-                group.depth_witness(),
-                "structured direct Z slice",
-            )?;
-            #[rustfmt::skip] let inner = lb2_alt! { off { eq
-                .iter()
-                .zip(direct_witness_gadget)
-                .fold(E::zero(), |sum, (&eq, &gadget)| sum + eq * gadget) } on { lb2_dot(eq, direct_witness_gadget) } };
-            Ok(acc?
-                + *opening_a_evals
-                    .get(position)
-                    .ok_or(AkitaError::InvalidProof)?
-                    * inner)
-        };
-        let run_z = || -> Result<E, AkitaError> {
-            if z_cols >= PARALLEL_THRESHOLD {
-                cfg_fold_reduce!(
-                    0..group.num_positions_per_block(),
-                    || Ok(E::zero()),
-                    fold_z,
-                    |lhs: Result<E, AkitaError>, rhs: Result<E, AkitaError>| Ok(lhs? + rhs?)
-                )
-            } else {
-                (0..group.num_positions_per_block()).fold(Ok(E::zero()), fold_z)
-            }
-        };
+        let run_z =
+            || contract_response_columns(group, &weights.z, direct_witness_gadget, opening_a_evals);
         // Running E/T against Z costs one `rayon::join`, and that cost
         // grows with the pool size, so it has to be repaid by both sides
         // at once. Requiring the smaller of the two to clear the same
@@ -294,6 +264,94 @@ impl<E: Field> DirectScan<E> {
         } else {
             et
         })
+    }
+
+    /// The response cells' share of [`Self::evaluate_structured_group_cached`]:
+    /// the consistency rows' weight on `ẑ`, zero without evaluation-trace
+    /// consistency. The other structured terms read `ê` and `t̂`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::evaluate_structured_group_cached`].
+    pub(crate) fn evaluate_structured_response_cached<F>(
+        &self,
+        group_id: usize,
+        block_challenges: &[E],
+        opening_a_evals: &[E],
+    ) -> Result<E, AkitaError>
+    where
+        F: Field + CanonicalEncoding,
+        E: ExtField<F>,
+    {
+        let DirectScanMode::Lifted {
+            groups: scan_groups,
+            ..
+        } = &self.mode
+        else {
+            return Err(AkitaError::InvalidSetup(
+                "cached structured relation requires a lifted direct scan".into(),
+            ));
+        };
+        let shape = structured_group_shape::<F, _>(
+            &self.plan,
+            group_id,
+            block_challenges,
+            opening_a_evals,
+        )?;
+        if !shape.uses_evaluation_trace_consistency {
+            return Ok(E::zero());
+        }
+        let weights = scan_groups.get(shape.group_index).ok_or_else(|| {
+            AkitaError::InvalidSetup("lifted direct-scan group is missing".into())
+        })?;
+        if weights.z.len() != shape.z_cols {
+            return Err(AkitaError::InvalidProof);
+        }
+        Ok(shape.group.consistency_weight()
+            * contract_response_columns(
+                shape.group,
+                &weights.z,
+                &shape.witness_gadget,
+                opening_a_evals,
+            )?)
+    }
+}
+
+/// `Σ_p a_p·⟨z_p, g⟩` over the group's positions `p`: the response column
+/// weights `z_p` of position `p` against the witness gadget `g`, weighted by
+/// the opening's `a` evaluations.
+fn contract_response_columns<E: Field>(
+    group: &SetupContributionGroupPlan<E>,
+    z_weights: &[E],
+    witness_gadget: &[E],
+    opening_a_evals: &[E],
+) -> Result<E, AkitaError> {
+    const PARALLEL_THRESHOLD: usize = 1 << 14;
+    let depth = group.depth_witness();
+    let fold_z = |acc: Result<E, AkitaError>, position: usize| {
+        let start = position
+            .checked_mul(depth)
+            .ok_or(AkitaError::InvalidProof)?;
+        let eq = checked_slice(z_weights, start, depth, "structured direct Z slice")?;
+        #[rustfmt::skip] let inner = lb2_alt! { off { eq
+            .iter()
+            .zip(witness_gadget)
+            .fold(E::zero(), |sum, (&eq, &gadget)| sum + eq * gadget) } on { lb2_dot(eq, witness_gadget) } };
+        Ok(acc?
+            + *opening_a_evals
+                .get(position)
+                .ok_or(AkitaError::InvalidProof)?
+                * inner)
+    };
+    if z_weights.len() >= PARALLEL_THRESHOLD {
+        cfg_fold_reduce!(
+            0..group.num_positions_per_block(),
+            || Ok(E::zero()),
+            fold_z,
+            |lhs: Result<E, AkitaError>, rhs: Result<E, AkitaError>| Ok(lhs? + rhs?)
+        )
+    } else {
+        (0..group.num_positions_per_block()).fold(Ok(E::zero()), fold_z)
     }
 }
 

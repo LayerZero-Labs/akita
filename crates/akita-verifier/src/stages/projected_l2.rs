@@ -1,13 +1,14 @@
 //! Verifier of a projected-L2 level's norm check (#538).
 //!
-//! A projected-L2 level runs no Stage 1. After the successor witness it
-//! squeezes one seed per part, receives one message of images and square
-//! sums, and draws the image challenges `λ`; the ring switch follows, drawing
-//! `τ_C` at the level's `Tau0Point` site only when the payload is compressed.
-//! The message decoder rejects an image outside its plan, a square sum above
-//! its cap and a response norm above `cap_Z2`. Stage 2 then proves the square
-//! sums exact and the images the parts' projections
-//! ([`akita_types::ProjectedL2Terms`]).
+//! A projected-L2 level runs no Stage 1. After the successor witness a
+//! shifted level receives its response shift `T`; then the level squeezes
+//! one seed per part, receives one message of images, square sums and, on a
+//! shifted level, linear sums, and draws the image challenges `λ`; the ring
+//! switch follows, drawing `τ_C` at the level's `Tau0Point` site only when
+//! the payload is compressed. The decoders reject a shift above `T_max`, an
+//! image outside its plan, a square sum above its cap and sums that fail the
+//! response-norm check. Stage 2 then proves the square and linear sums exact
+//! and the images the parts' projections ([`akita_types::ProjectedL2Terms`]).
 
 use crate::claims::ClaimReplay;
 use crate::stages::ring_switch::RingSwitchVerifyOutput;
@@ -15,12 +16,13 @@ use crate::stages::stage2::CompressionTerms;
 use akita_error::AkitaError;
 use akita_params::{GrindingSite, ProjectedL2Shape};
 use akita_transcript::ChallengeCodec;
-use akita_types::{projected_l2_message, ProjectedL2Message, ProjectedL2Terms};
+use akita_types::{projected_l2_message, projected_l2_shift, ProjectedL2Message, ProjectedL2Terms};
 use jolt_field::{CanonicalEncoding, ExtField, Field};
 
 /// What a projected-L2 level receives before its ring switch.
 pub(crate) struct ProjectedL2Front<'s, E> {
     shape: &'s ProjectedL2Shape,
+    shift: Option<i128>,
     seeds: Vec<[u8; 32]>,
     message: ProjectedL2Message,
     lambda: Vec<E>,
@@ -37,8 +39,8 @@ impl<'s, E> ProjectedL2Front<'s, E>
 where
     E: Field + ChallengeCodec,
 {
-    /// Squeeze the level's seeds, receive and decode its message, and draw
-    /// `λ`, in that order.
+    /// Receive a shifted level's shift, squeeze the level's seeds, receive
+    /// and decode its message, and draw `λ`, in that order.
     ///
     /// # Errors
     ///
@@ -54,14 +56,16 @@ where
         E: ExtField<F>,
         G: ClaimReplay<F, E>,
     {
+        let shift = projected_l2_shift::<F, _>(grinding, level, shape, None)?;
         let seeds = grinding.projection_seeds(level, shape.parts().len())?;
-        let message = projected_l2_message::<F, _>(grinding, level, shape, None)?;
+        let message = projected_l2_message::<F, _>(grinding, level, shape, shift, None)?;
         let lambda = grinding.grinded_ext_challenges::<E>(
             GrindingSite::ProjectionLambda { level },
             shape.image_challenges(),
         )?;
         Ok(Self {
             shape,
+            shift,
             seeds,
             message,
             lambda,
@@ -93,8 +97,9 @@ where
         })
     }
 
-    /// Draw `ρ_σ` for every square set and then `ρ_{Π,j}` for every part at
-    /// the level's `Stage2Batch` site, and form the level's terms.
+    /// Draw `ρ_σ` for every square set, then `ρ_{Π,j}` for every part, then
+    /// on a shifted level `ρ_{L,k}` for every plane, at the level's
+    /// `Stage2Batch` site, and form the level's terms.
     ///
     /// # Errors
     ///
@@ -113,6 +118,7 @@ where
             self.shape,
             &self.seeds,
             &self.message,
+            self.shift,
             &self.lambda,
             &batching,
         )

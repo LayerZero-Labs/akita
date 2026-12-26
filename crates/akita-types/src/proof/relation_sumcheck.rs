@@ -20,9 +20,11 @@ use std::ops::{Add, AddAssign};
 /// `linear` (`ω₁`) multiplies the witness evaluation `w`, and `quadratic`
 /// (`ω₂`) multiplies `w(w+1)`.
 ///
-/// Extension seam: projected L2 norm check (#538). Its segment shift and
-/// compression flip corrections are added to `public`; no other term has a
-/// public weight.
+/// Only a projected-L2 level's response shift adds to `public`
+/// ([`crate::ProjectedL2Terms::response_shift_scale`]).
+///
+/// Extension seam: projected L2 norm check (#538). Shifts of `ê` and `t̂`
+/// and the compression flip bit would add their corrections to `public`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RelationSumcheckWeights<E> {
     /// Public weight `ω₀`.
