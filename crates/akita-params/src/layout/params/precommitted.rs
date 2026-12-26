@@ -1,5 +1,7 @@
 use std::sync::Mutex;
 
+#[cfg(feature = "projected-l2")]
+use akita_challenges::FoldChallengeSymmetry;
 use akita_challenges::{FoldChallengeDistribution, FoldChallengeDrawDomain, FoldChallengeFamily};
 use akita_error::AkitaError;
 
@@ -558,7 +560,10 @@ impl GroupOpenPhaseParams {
     /// rule: it filters exactly when its A route is L2 and its family has a
     /// selective-L2 certificate row. A packed group whose A route is L2 needs
     /// `projected-l2`; off a projected-L2 level it draws its subring's
-    /// certified filter whenever the table has one.
+    /// certified filter whenever the table has one. A filtered packed draw is
+    /// symmetrized by signed automorphisms
+    /// (`FoldChallengeSymmetry::SignedAutomorphism`) for the norm check's
+    /// response mean.
     /// `validate_level_opening_execution` refuses such a group in every build;
     /// the extension admits it on projected-L2 packing levels.
     pub fn fold_challenge_family(
@@ -603,14 +608,19 @@ impl GroupOpenPhaseParams {
                         ));
                     }
                 };
-                FoldChallengeFamily::new(
+                let family = FoldChallengeFamily::new(
                     FoldChallengeDrawDomain::SubringCoefficientPacking {
                         challenge_subring_dimension,
                     },
                     challenge_subring_dimension,
                     config,
                     rejection,
-                )
+                )?;
+                #[cfg(feature = "projected-l2")]
+                if family.rejection().is_some() {
+                    return family.with_symmetry(FoldChallengeSymmetry::SignedAutomorphism);
+                }
+                Ok(family)
             }
         }
     }

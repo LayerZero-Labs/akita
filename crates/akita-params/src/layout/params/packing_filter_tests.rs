@@ -1,6 +1,6 @@
 use akita_challenges::FoldChallengeDistribution;
 #[cfg(feature = "projected-l2")]
-use akita_challenges::OperatorNormRejection;
+use akita_challenges::{FoldChallengeSymmetry, OperatorNormRejection};
 
 use crate::sis::sis_l2_table_key_for_collision_sq;
 use crate::test_fixtures::committed_params;
@@ -72,6 +72,10 @@ fn packed_group_on_an_l2_route_draws_under_its_subring_filter() {
     );
     assert_eq!(filtered.collision_operator_bound(), 13);
     assert_eq!(filtered.set_bits(), 128);
+    assert_eq!(
+        filtered.symmetry(),
+        FoldChallengeSymmetry::SignedAutomorphism
+    );
 
     let unfiltered = packed_group(128, false)
         .fold_challenge_family(None)
@@ -79,12 +83,14 @@ fn packed_group_on_an_l2_route_draws_under_its_subring_filter() {
     assert_eq!(unfiltered.rejection(), None);
     assert_eq!(unfiltered.collision_operator_bound(), 31);
     assert_eq!(unfiltered.set_bits(), 129);
+    assert_eq!(unfiltered.symmetry(), FoldChallengeSymmetry::Identity);
 
     // The D64 filter certifies the (31, 11) shell, not the (31, 10) packing
     // family, so a packed D64 group on an L2 route draws unfiltered.
     let d64 = packed_group(64, true).fold_challenge_family(None).unwrap();
     assert_eq!(d64.rejection(), None);
     assert_eq!(d64.collision_operator_bound(), 51);
+    assert_eq!(d64.symmetry(), FoldChallengeSymmetry::Identity);
 }
 
 #[cfg(feature = "projected-l2")]

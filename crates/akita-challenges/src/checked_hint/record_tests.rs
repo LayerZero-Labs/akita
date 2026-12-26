@@ -1,4 +1,6 @@
 use super::*;
+#[cfg(feature = "projected-l2")]
+use crate::FoldChallengeSymmetry;
 use crate::{
     FoldChallengeDrawDomain, FoldChallengeFamily, FoldDraw, OperatorNormRejection,
     SparseChallengeConfig, D64_SELECTIVE_L2_CHALLENGE_CONFIG,
@@ -46,6 +48,17 @@ fn recorded_advice_replays_every_route_in_draw_order() {
             600,
         ),
     ];
+    #[cfg(feature = "projected-l2")]
+    let draws: Vec<_> = draws
+        .into_iter()
+        .chain([(
+            draws[3]
+                .0
+                .with_symmetry(FoldChallengeSymmetry::SignedAutomorphism)
+                .unwrap(),
+            64,
+        )])
+        .collect();
     let mut state = 0x9e37_79b9_7f4a_7c15u64;
     let messages = draws
         .iter()
