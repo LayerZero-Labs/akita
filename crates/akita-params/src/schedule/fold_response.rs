@@ -5,7 +5,8 @@ use akita_challenges::FoldChallengeDistribution;
 use akita_error::AkitaError;
 
 use super::{CommittedSourceEncoding, FoldSchedule};
-use crate::layout::projected_l2::top_plane_scale;
+use crate::layout::projected_l2::{response_top_plane, top_plane_scale};
+use crate::signed_digit::balanced_digit_abs;
 use crate::sis::{fold_witness_beta_inf, FoldChallengeNorms, FoldWitnessNorms};
 use crate::{
     balanced_signed_digit_abs_bound, CommittedGroupParams, GadgetDigits, GroupOpenPhaseParams,
@@ -15,6 +16,13 @@ use crate::{
 
 fn overflow() -> AkitaError {
     AkitaError::InvalidSetup("honest fold response bound overflows u128".into())
+}
+
+/// Bound on a balanced digit of radix `2^log_basis` in a projected-L2 cell.
+fn projected_digit_abs(log_basis: u32) -> Result<u128, AkitaError> {
+    balanced_digit_abs(log_basis).ok_or_else(|| {
+        AkitaError::InvalidSetup("projected L2 radix is below 2 or past 2^128".into())
+    })
 }
 
 /// Bound on the top fold digit of a response coefficient of magnitude at most
@@ -180,8 +188,8 @@ impl CommittedGroupParams {
     ///
     /// # Errors
     ///
-    /// Returns [`AkitaError::InvalidSetup`] when a radix is below 2, the fold
-    /// has no fold digit, a piece names a plane or part outside the fold or
+    /// Returns [`AkitaError::InvalidSetup`] when a radix is below 2 or past
+    /// `2^128`, the fold has no fold digit, a piece names a plane or part outside the fold or
     /// the whole response of a fold of several digits, or a bound overflows.
     pub fn projected_cell_bounds(
         &self,
@@ -192,13 +200,6 @@ impl CommittedGroupParams {
             return Ok(None);
         };
         let own = self.own_group();
-        // A balanced digit of radix `2^log_basis` is at most half the radix.
-        let digit_abs = |log_basis: u32| {
-            log_basis
-                .checked_sub(1)
-                .and_then(|shift| 1u128.checked_shl(shift))
-                .ok_or_else(|| AkitaError::InvalidSetup("projected L2 radix is below 2".into()))
-        };
         let response = group_response_abs(
             own,
             own.num_live_blocks(),
@@ -206,10 +207,8 @@ impl CommittedGroupParams {
         )?
         .min(stored.response_acceptance_cap.isqrt());
         let planes = digits.num_digits;
-        let top_plane = planes.checked_sub(1).ok_or_else(|| {
-            AkitaError::InvalidSetup("projected L2 level has no fold digit".into())
-        })?;
-        let low = digit_abs(digits.log_basis)?;
+        let top_plane = response_top_plane(digits)?;
+        let low = projected_digit_abs(digits.log_basis)?;
         let top = top_fold_digit_abs(digits, response)?;
         let plane_abs = |plane: u32| match (plane as usize).cmp(&top_plane) {
             std::cmp::Ordering::Less => Ok(low),
@@ -231,8 +230,8 @@ impl CommittedGroupParams {
                     ))
                 }
                 ProjectedCells::ResponsePlane { plane } => plane_abs(plane)?,
-                ProjectedCells::Opening => digit_abs(own.log_basis_open())?,
-                ProjectedCells::InnerImage => digit_abs(own.log_basis_outer())?,
+                ProjectedCells::Opening => projected_digit_abs(own.log_basis_open())?,
+                ProjectedCells::InnerImage => projected_digit_abs(own.log_basis_outer())?,
             };
             let part = parts.get_mut(piece.part as usize).ok_or_else(|| {
                 AkitaError::InvalidSetup("projected L2 piece names no part of the fold".into())
@@ -265,12 +264,7 @@ impl CommittedGroupParams {
         if digits.num_digits < 2 {
             return Ok(Some(top));
         }
-        let low = digits
-            .log_basis
-            .checked_sub(1)
-            .and_then(|shift| 1u128.checked_shl(shift))
-            .ok_or_else(|| AkitaError::InvalidSetup("projected L2 radix is below 2".into()))?;
-        Ok(Some(top.max(low)))
+        Ok(Some(top.max(projected_digit_abs(digits.log_basis)?)))
     }
 
     /// Largest worst-case contribution of one block to a response of this
@@ -290,10 +284,12 @@ impl FoldSchedule {
     /// producer's [`CommittedGroupParams::witness_coeff_abs`], doubled under
     /// the tensor subfield projection that `extension_degree` selects.
     fn terminal_source_abs(&self, extension_degree: usize) -> Result<u64, AkitaError> {
-        let producer = self
-            .recursive_folds
-            .last()
-            .map_or(&self.root.params, |fold| &fold.params);
+        let producer_abs = self
+            .fold_predecessor(self.recursive_folds.len().saturating_add(1))?
+            .witness_coeff_abs()?
+            .ok_or_else(|| {
+                AkitaError::Internal("the terminal fold's predecessor is the root".into())
+            })?;
         committed_source_abs(
             CommittedSourceEncoding::for_producer(
                 OpeningMethod::EvaluationTrace,
@@ -302,7 +298,7 @@ impl FoldSchedule {
                 0,
                 false,
             ),
-            producer.witness_coeff_abs()?,
+            producer_abs,
         )
     }
 
