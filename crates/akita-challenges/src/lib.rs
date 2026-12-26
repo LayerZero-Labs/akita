@@ -52,7 +52,8 @@ pub use family::FoldChallengeDistribution;
 #[cfg(feature = "prover")]
 pub use fold_draw::PreviewFoldDraw;
 pub use fold_draw::{
-    FoldChallengeDrawDomain, FoldChallengeFamily, FoldDraw, ProverFoldDraw, VerifierFoldDraw,
+    FoldChallengeDrawDomain, FoldChallengeFamily, FoldChallengeSymmetry, FoldDraw, ProverFoldDraw,
+    VerifierFoldDraw,
 };
 pub use operator_norm::{
     selective_l2_challenge_config, selective_l2_operator_norm_rejection, OperatorNormRejection,
