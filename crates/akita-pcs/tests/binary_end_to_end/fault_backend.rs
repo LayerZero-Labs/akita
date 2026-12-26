@@ -1,20 +1,17 @@
 //! Adversarial test backend; production exposes no witness mutation operation.
 
 use super::F;
-use akita_config::{CommitmentConfig, TrustedScheduleCatalog};
+use akita_config::TrustedScheduleCatalog;
 use akita_cpu_backend::CpuBackend;
 use akita_error::AkitaError;
 use akita_params::binary_setup::BinaryFieldProfile;
-use akita_params::{FoldSchedule, GroupCommitPhaseParams, OpeningClaimsLayout};
 use akita_prover::backend::*;
 use akita_types::binary::{
     BinaryCommittedGroupManifest, BinaryRootWitnessPlan, BinaryRootWitnessRequest,
     BinaryTerminalClaim, PrimePlaneManifest,
 };
 use akita_types::native_root_relation::NativeRootWeights;
-use akita_types::{AkitaSetupDescriptor, Commitment};
 use jolt_field::{Field, Ring, Zero};
-use jolt_poly::UnivariatePoly;
 use std::any::Any;
 use std::sync::{Arc, Mutex};
 
@@ -22,14 +19,21 @@ type E = F;
 type NativeBackend = CpuBackend<F, F>;
 type C = <NativeBackend as ProverHandleFamily<F, F>>::CommitmentHandle;
 type W = <NativeBackend as ProverHandleFamily<F, F>>::WitnessHandle;
-type M = <NativeBackend as ProverHandleFamily<F, F>>::CommitmentMaterialHandle;
 type Session = <NativeBackend as ProofScopeConsumer>::ProofSessionHandle;
 type Stage2 = <NativeBackend as ProverHandleFamily<F, F>>::Stage2SessionHandle;
 
-#[path = "delegation.rs"]
-mod delegation;
+#[path = "../common/forwarding_backend.rs"]
+#[macro_use]
+mod forwarding_backend;
 #[path = "fault_witness.rs"]
 mod fault_witness;
+
+forward_backend!(
+    FaultBackend => NativeBackend, F = F, E = E,
+    prepare_root_group = prepare_fault_root_group,
+    build_root_group = build_fault_root_group,
+    begin_root_relation = begin_fault_root_relation
+);
 
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Fault {

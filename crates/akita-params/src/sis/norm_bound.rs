@@ -411,6 +411,20 @@ impl FoldWitnessNorms {
         }
     }
 
+    /// Per-block committed witness `s` whose every ring coefficient may be
+    /// nonzero and is at most `coeff_abs` in absolute value:
+    /// `||s||_inf = coeff_abs` and `||s||_1 = ring_dimension · coeff_abs`.
+    #[inline]
+    #[must_use]
+    pub fn dense(coeff_abs: u64, ring_dimension: usize) -> Self {
+        let infinity_norm = u128::from(coeff_abs);
+        Self {
+            infinity_norm,
+            // Both factors are below `2^64`, so the product fits `u128`.
+            l1_norm: infinity_norm * ring_dimension as u128,
+        }
+    }
+
     /// Sparse-binary witness with at most one nonzero per logical chunk.
     ///
     /// `||s||_inf = 1` and `||s||_1 = ceil(D / K)`.

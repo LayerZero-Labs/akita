@@ -63,18 +63,20 @@ pub(super) fn price_child_edge(
     edge: &super::ChildEdge<'_>,
     successor_class: &ParentObservableKey,
     representative: &ScheduleCandidate,
-) -> Result<PricedChildEdge, AkitaError> {
+) -> Result<Option<PricedChildEdge>, AkitaError> {
     if first_parent_visible_cost(edge.policy, representative)? != *successor_class {
         return Err(AkitaError::InvalidSetup(
             "suffix frontier candidate disagrees with its parent-observable class".into(),
         ));
     }
-    let edge_price = child_edge_price(edge, representative)?;
+    let Some(edge_price) = child_edge_price(edge, representative)? else {
+        return Ok(None);
+    };
     let edge_grinding_cost = edge.grinding_cost(representative, edge_price.relation_geometry)?;
-    Ok(PricedChildEdge {
+    Ok(Some(PricedChildEdge {
         edge_price,
         edge_grinding_cost,
-    })
+    }))
 }
 
 pub(super) fn consider_child_suffixes<'a>(

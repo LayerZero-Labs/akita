@@ -9,11 +9,14 @@
 //! admissibility checks, which need the `projected-l2` feature.
 
 use crate::descriptor_bytes::{push_u128, push_u32, push_usize};
+use crate::dispatch::{opening_ring_dim_supported_for_tier, outer_ring_dim_supported_for_tier};
 use crate::layout::digit_math::isqrt_ceil;
 use crate::signed_digit::balanced_digit_abs;
+use crate::sis::is_narrow_outer_opening_dimension;
 use crate::{
-    CommittedGroupParams, GadgetDigits, GroupOpenPhaseParams, InnerCommitSecurityRoute,
-    OpeningMethod, SegmentBound,
+    protocol_dispatch_tier_for_sis_profile, CommittedGroupParams, GadgetDigits,
+    GroupOpenPhaseParams, InnerCommitSecurityRoute, OpeningMethod, SegmentBound,
+    SisModulusProfileId, SisTableDigest,
 };
 use akita_challenges::{FoldChallengeDistribution, OperatorNormRejection};
 use akita_error::AkitaError;
@@ -27,7 +30,7 @@ mod planes;
 #[cfg(feature = "projected-l2")]
 pub use cells::SquareSetCells;
 #[cfg(feature = "projected-l2")]
-pub(crate) use checks::derive_shape;
+pub(crate) use checks::{check_level, derive_shape, has_plan};
 use planes::digit_norm_bound;
 pub use planes::ResponsePlanes;
 
@@ -42,6 +45,35 @@ pub(crate) fn derive_shape(
     _domain_vars: usize,
     _predecessor_coeff_abs: Option<u64>,
 ) -> Result<ProjectedL2Shape, AkitaError> {
+    Err(AkitaError::UnsupportedSchedule(
+        "projected L2 norm check requires the projected-l2 feature".into(),
+    ))
+}
+
+/// Without the `projected-l2` feature a build cannot run the check.
+#[cfg(not(feature = "projected-l2"))]
+pub(crate) fn has_plan(
+    _lp: &CommittedGroupParams,
+    _stored: &ProjectedL2Params,
+    _opening_batch: &crate::OpeningClaimsLayout,
+    _extension_degree: usize,
+    _predecessor_coeff_abs: Option<u64>,
+    _domain_vars: usize,
+) -> Result<bool, AkitaError> {
+    Err(AkitaError::UnsupportedSchedule(
+        "projected L2 norm check requires the projected-l2 feature".into(),
+    ))
+}
+
+/// Without the `projected-l2` feature a build cannot run the check.
+#[cfg(not(feature = "projected-l2"))]
+pub(crate) fn check_level(
+    _lp: &CommittedGroupParams,
+    _stored: &ProjectedL2Params,
+    _opening_batch: &crate::OpeningClaimsLayout,
+    _extension_degree: usize,
+    _predecessor_coeff_abs: Option<u64>,
+) -> Result<(), AkitaError> {
     Err(AkitaError::UnsupportedSchedule(
         "projected L2 norm check requires the projected-l2 feature".into(),
     ))
@@ -538,6 +570,129 @@ pub struct ProjectedL2Params {
     pub challenge_filter: ChallengeFilter,
 }
 
+/// Extension seam: projected L2 norm check (#538). Where the planner places
+/// a projected-L2 level, the response digits it gives that level and the
+/// rings B and D may take in its schedule. A policy without one places none.
+///
+/// The planner offers projected-L2 folds beside the digit-range ones at
+/// `fold_level`, after a digit-range fold, and ends no schedule at the level
+/// that reads a projected-L2 witness; a planned schedule has at most one
+/// projected-L2 level. The placement only adds candidates, so the planned
+/// schedule is never worse under the policy's selection objective (setup,
+/// then exact work score, then proof bytes) than the one planned without it;
+/// its proof bytes do not grow while its setup and score tie.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProjectedL2Placement {
+    /// The fold level of the projected-L2 level; the root has none.
+    pub fold_level: usize,
+    /// The response digits `ẑ` of the projected-L2 level.
+    pub response_digits: ProjectedResponseDigits,
+    /// The ring dimensions B and D may take at every level of a schedule
+    /// with a placement, ascending, beside the B and D domains of the
+    /// policy's ring-dimension schedule; the planner offers each one that
+    /// divides the level's `d_A`, fits the role's ceiling and, when narrow,
+    /// has a key in the policy's L∞ table.
+    pub outer_opening_ring_dims: &'static [usize],
+}
+
+impl ProjectedL2Placement {
+    /// Reject a placement this build cannot plan under `sis_modulus_profile`
+    /// and the L∞ table `sis_table_digest`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AkitaError::InvalidSetup`] without the `projected-l2`
+    /// feature, at the root, for split response digits whose count is not a
+    /// power of two above one or whose radix has no balanced digit bound
+    /// below `2^31`, or for a ring list that is empty, not ascending, names a
+    /// ring the profile's B or D dispatch does not admit, or names a narrow
+    /// ring the L∞ table has no key for.
+    pub fn validate(
+        self,
+        sis_modulus_profile: SisModulusProfileId,
+        sis_table_digest: SisTableDigest,
+    ) -> Result<(), AkitaError> {
+        if !cfg!(feature = "projected-l2") {
+            return Err(AkitaError::InvalidSetup(
+                "a projected-L2 placement requires the projected-l2 feature".into(),
+            ));
+        }
+        if self.fold_level == 0 {
+            return Err(AkitaError::InvalidSetup(
+                "a projected-L2 placement at the root".into(),
+            ));
+        }
+        if let ProjectedResponseDigits::DigitNorm {
+            fold_digits,
+            log_basis,
+        } = self.response_digits
+        {
+            if fold_digits < 2 || !fold_digits.is_power_of_two() {
+                return Err(AkitaError::InvalidSetup(format!(
+                    "a projected-L2 placement of {fold_digits} split response digits"
+                )));
+            }
+            if !(1..=31).contains(&log_basis) {
+                return Err(AkitaError::InvalidSetup(format!(
+                    "a projected-L2 placement of response radix 2^{log_basis}"
+                )));
+            }
+        }
+        let tier = protocol_dispatch_tier_for_sis_profile(sis_modulus_profile);
+        let rings = self.outer_opening_ring_dims;
+        if rings.is_empty()
+            || rings.windows(2).any(|pair| pair[0] >= pair[1])
+            || rings.iter().any(|&d| {
+                !outer_ring_dim_supported_for_tier(tier, d)
+                    || !opening_ring_dim_supported_for_tier(tier, d)
+                    || (is_narrow_outer_opening_dimension(d)
+                        && SisTableDigest::for_outer_opening_dimensions([d]) != sis_table_digest)
+            })
+        {
+            return Err(AkitaError::InvalidSetup(format!(
+                "a projected-L2 placement of B and D rings {rings:?} under {sis_modulus_profile:?} \
+                 and {sis_table_digest:?}"
+            )));
+        }
+        Ok(())
+    }
+}
+
+/// Extension seam: projected L2 norm check (#538). The response digits `ẑ` a
+/// placement gives its projected-L2 level. Their count `δ` fixes the level's
+/// response-norm route.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProjectedResponseDigits {
+    /// `δ = 1`, checked on the direct route. The one digit takes the level's
+    /// opening radix, the value the level checks hold it to
+    /// ([`ProjectedL2Params::response_log_basis`]).
+    Direct,
+    /// `δ = fold_digits`, at least two, digits of radix `2^log_basis`,
+    /// checked on the digit-norm route.
+    DigitNorm { fold_digits: usize, log_basis: u32 },
+}
+
+impl ProjectedResponseDigits {
+    /// `δ`, the fold-digit count of the response.
+    #[must_use]
+    pub const fn fold_digits(self) -> usize {
+        match self {
+            Self::Direct => 1,
+            Self::DigitNorm { fold_digits, .. } => fold_digits,
+        }
+    }
+
+    /// The stored response radix ([`ProjectedL2Params::response_log_basis`])
+    /// of a level whose opening radix is `2^log_basis_open`.
+    #[must_use]
+    pub const fn log_basis(self, log_basis_open: u32) -> u32 {
+        match self {
+            Self::Direct => log_basis_open,
+            Self::DigitNorm { log_basis, .. } => log_basis,
+        }
+    }
+}
+
 /// Text formats omit an unfiltered challenge filter. Binary formats are
 /// positional, so they always carry it.
 impl serde::Serialize for ProjectedL2Params {
@@ -560,6 +715,114 @@ impl serde::Serialize for ProjectedL2Params {
 }
 
 impl ProjectedL2Params {
+    /// The stored form of `lp` as a projected-L2 level of one part, whose
+    /// pieces each cover a whole response plane, the opening digits `ê` or
+    /// the inner-image digits `t̂`, each at its envelope: a response plane's
+    /// from `response_acceptance_cap`
+    /// ([`CommittedGroupParams::projected_response_cap`]), and `n·(b/2)²`
+    /// for the `n` balanced digits of radix `b` of `ê` and of `t̂`.
+    ///
+    /// `lp` is a level of one group and one chunk whose fold-digit count is
+    /// the response's `δ`. The level checks run on the level this form
+    /// completes, not here.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`crate::WitnessLayout::new`], and
+    /// [`AkitaError::InvalidSetup`] when `lp` has several witness units, its
+    /// response cells do not split into its planes, a radix has no balanced
+    /// digit bound, or an envelope overflows `u128`.
+    pub fn whole_segments(
+        lp: &CommittedGroupParams,
+        opening_batch: &crate::OpeningClaimsLayout,
+        extension_degree: usize,
+        response_acceptance_cap: u128,
+        response_log_basis: u32,
+        challenge_filter: ChallengeFilter,
+        honest_abort_bits: u32,
+    ) -> Result<Self, AkitaError> {
+        let field_bits = lp.inner().matrix.sis_modulus_profile().field_bits();
+        let relation =
+            crate::RelationWitnessGeometry::for_level(lp, opening_batch, extension_degree)?;
+        let layout = crate::WitnessLayout::new(
+            lp,
+            opening_batch,
+            &relation,
+            1,
+            crate::RelationQuotientPlan::for_field_bits(lp, field_bits)?,
+        )?;
+        let [unit] = layout.units() else {
+            return Err(AkitaError::InvalidSetup(
+                "a projected-L2 level has one witness unit".into(),
+            ));
+        };
+        let overflow = || AkitaError::InvalidSetup("projected L2 envelope overflows u128".into());
+        let digits = GadgetDigits::new(response_log_basis, lp.num_digits_fold());
+        let response = unit.z_range().len();
+        let plane_cells = response
+            .checked_div(digits.num_digits)
+            .filter(|cells| cells * digits.num_digits == response)
+            .ok_or_else(|| {
+                AkitaError::InvalidSetup("response cells do not split into its planes".into())
+            })?;
+        let mut pieces = Vec::with_capacity(digits.num_digits + 2);
+        for plane in 0..digits.num_digits {
+            let cells = if digits.num_digits == 1 {
+                ProjectedCells::Response
+            } else {
+                ProjectedCells::ResponsePlane {
+                    plane: u32::try_from(plane).map_err(|_| overflow())?,
+                }
+            };
+            pieces.push(ProjectedPiece {
+                cells,
+                start: 0,
+                end: response,
+                part: 0,
+                cap: response_plane_envelope(
+                    response_acceptance_cap,
+                    digits,
+                    plane,
+                    plane_cells as u128,
+                )
+                .ok_or_else(overflow)?,
+            });
+        }
+        let own = lp.own_group();
+        for (cells, len, log_basis) in [
+            (
+                ProjectedCells::InnerImage,
+                unit.t_range().len(),
+                own.log_basis_outer(),
+            ),
+            (
+                ProjectedCells::Opening,
+                unit.e_range().len(),
+                own.log_basis_open(),
+            ),
+        ] {
+            let half = balanced_digit_abs(log_basis).ok_or_else(overflow)?;
+            let cap = half
+                .checked_mul(half)
+                .and_then(|square| square.checked_mul(len as u128))
+                .ok_or_else(overflow)?;
+            pieces.push(ProjectedPiece {
+                cells,
+                start: 0,
+                end: len,
+                part: 0,
+                cap,
+            });
+        }
+        Ok(Self {
+            response_acceptance_cap,
+            response_log_basis,
+            parts: vec![ProjectedPart { honest_abort_bits }],
+            pieces,
+            challenge_filter,
+        })
+    }
+
     /// `⌊√Z_acc⌋`: no coefficient of a response whose `‖z‖²` the acceptance
     /// cap `Z_acc` admits exceeds it in magnitude.
     #[must_use]

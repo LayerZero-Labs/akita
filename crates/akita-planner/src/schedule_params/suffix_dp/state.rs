@@ -137,6 +137,7 @@ pub(super) struct ScheduleMemoKey {
     /// Immutable producer geometry, shared with child states and eviction keys.
     pub(super) input_chunks: Option<Arc<akita_params::WitnessChunkShape>>,
     pub(super) current_lb: u32,
+    pub(super) projected: Option<ProjectedAncestor>,
     pub(super) source_moment: Option<crate::response_model::SourceMomentEstimate>,
     pub(super) d_a: usize,
     pub(super) d_b: usize,
@@ -211,6 +212,7 @@ fn memo_cache_pressure() {
                     current_witness_len: 1024 + index,
                     input_chunks,
                     current_lb: 3,
+                    projected: None,
                     source_moment: None,
                     d_a: 64,
                     d_b: 64,
@@ -402,6 +404,7 @@ pub(crate) struct SuffixCtx<'a> {
     pub(crate) level_zero_is_root: bool,
     pub(crate) relation_traversal_order: RelationTraversalOrder,
     pub(crate) relation_mode_filter: RelationModeFilter,
+    pub(crate) projected_l2_route: super::super::ProjectedL2Route,
 }
 
 #[derive(Clone, Copy)]
@@ -410,9 +413,29 @@ pub(crate) struct SuffixState<'a> {
     pub(crate) current_witness_len: usize,
     pub(crate) input_chunks: Option<&'a Arc<akita_params::WitnessChunkShape>>,
     pub(crate) current_lb: u32,
+    /// Extension seam: projected L2 norm check (#538). The projected-L2 level
+    /// before this one, if any.
+    pub(crate) projected: Option<ProjectedAncestor>,
     pub(crate) source_moment: Option<crate::response_model::SourceMomentEstimate>,
     pub(crate) dimension_ceiling: CommitmentRingDims,
     pub(crate) topology: SuffixTopology,
+}
+
+/// Extension seam: projected L2 norm check (#538). What the one projected-L2
+/// level of a schedule leaves the levels after it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct ProjectedAncestor {
+    /// The closed bound of this level's witness cells when the fold before
+    /// it is the projected-L2 level ([`CommittedGroupParams::witness_coeff_abs`]),
+    /// which can exceed the balanced range of `current_lb`, the basis the
+    /// level commits it in as one digit; `None` further on, where the witness
+    /// is balanced digits of `current_lb`.
+    pub(crate) source_abs: Option<u64>,
+    /// The projected-L2 level's per-attempt loss
+    /// ([`CommittedGroupParams::projected_attempt_loss`]), which the run-out
+    /// limit holds, with the terminal's, to the margin at the schedule's
+    /// fold-level count ([`akita_params::AttemptMargin`]).
+    pub(crate) attempt_loss: u128,
 }
 
 /// Complete suffix topology. Prefix-bearing states cannot also carry raw
@@ -500,6 +523,62 @@ impl SuffixTopology {
 }
 
 impl SuffixState<'_> {
+    /// The witness the fold at this state reads, which only a projected-L2
+    /// level reads ([`FoldPredecessor`]): the closed bound of a projected-L2
+    /// producer, otherwise balanced digits of `current_lb`, and
+    /// [`FoldPredecessor::Unplanned`] for a basis with no signed-digit
+    /// kernel, which a projected-L2 level refuses.
+    pub(super) fn predecessor(self, level_zero_is_root: bool) -> FoldPredecessor {
+        if level_zero_is_root && self.level == 0 {
+            return FoldPredecessor::Root;
+        }
+        if let Some(abs) = self.projected_source_abs() {
+            return FoldPredecessor::Level(akita_params::WitnessCoeffBound::Closed(abs));
+        }
+        akita_params::balanced_signed_digit_abs_bound(self.current_lb)
+            .map_or(FoldPredecessor::Unplanned, |abs| {
+                FoldPredecessor::Level(akita_params::WitnessCoeffBound::HalfOpen(abs))
+            })
+    }
+
+    /// Extension seam: projected L2 norm check (#538). The closed bound of
+    /// this level's witness cells when the fold before it is a projected-L2
+    /// level ([`ProjectedAncestor::source_abs`]).
+    pub(super) fn projected_source_abs(self) -> Option<u64> {
+        self.projected.and_then(|ancestor| ancestor.source_abs)
+    }
+
+    /// Extension seam: projected L2 norm check (#538). The projected-L2
+    /// ancestor of the level after a fold planned from this state at
+    /// `params`: `params` itself when it is a projected-L2 level, at the
+    /// bound of the witness it emits; otherwise this state's ancestor, whose
+    /// witness the next level no longer reads.
+    pub(super) fn successor_projected(
+        self,
+        level_zero_is_root: bool,
+        params: &CommittedGroupParams,
+    ) -> Result<Option<ProjectedAncestor>, AkitaError> {
+        if params.projected_l2.is_none() {
+            return Ok(self.projected.map(|ancestor| ProjectedAncestor {
+                source_abs: None,
+                ..ancestor
+            }));
+        }
+        let predecessor_abs = match self.predecessor(level_zero_is_root) {
+            FoldPredecessor::Root => None,
+            FoldPredecessor::Level(bound) => Some(bound.abs()),
+            FoldPredecessor::Unplanned => {
+                return Err(AkitaError::Internal(
+                    "a projected-L2 fold without a planned predecessor".into(),
+                ))
+            }
+        };
+        Ok(Some(ProjectedAncestor {
+            source_abs: Some(params.witness_coeff_abs(predecessor_abs)?.abs()),
+            attempt_loss: params.projected_attempt_loss()?,
+        }))
+    }
+
     pub(super) fn memo_key(self, policy: &PlannerPolicy) -> ScheduleMemoKey {
         let domain = policy.ring_dimension_schedule;
         let memo_dimensions = if self.level >= domain.num_search_levels {
@@ -515,6 +594,7 @@ impl SuffixState<'_> {
             current_witness_len: self.current_witness_len,
             input_chunks: self.input_chunks.cloned(),
             current_lb: self.current_lb,
+            projected: self.projected,
             source_moment: self.source_moment,
             d_a: memo_dimensions.d_a(),
             d_b: memo_dimensions.d_b(),

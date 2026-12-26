@@ -86,7 +86,7 @@ pub fn selective_l2_inner_matrix(
 /// `ring_dimension` for challenges of collision operator bound `Γ` and the
 /// response cap `cap`: the Euclidean table key of A's collision at that cap,
 /// at its least secure rank. `None` when the table has no secure row.
-pub(crate) fn l2_inner_matrix(
+pub fn l2_inner_matrix(
     policy: &PlannerPolicy,
     ring_dimension: usize,
     inner_width: usize,
@@ -217,6 +217,7 @@ mod tests {
             witness_chunk: ChunkedWitnessCfg::default(),
             recursive_setup_planning: false,
             terminal_response_policy: akita_params::TerminalResponsePolicyId::I16CellsScaleRiceV1,
+            projected_l2: None,
         };
         let challenge = akita_challenges::FoldChallengeDistribution::SignedSparse(
             akita_challenges::D64_SELECTIVE_L2_CHALLENGE_CONFIG,
@@ -278,6 +279,7 @@ mod tests {
             witness_chunk: ChunkedWitnessCfg::default(),
             recursive_setup_planning: false,
             terminal_response_policy: akita_params::TerminalResponsePolicyId::I16CellsScaleRiceV1,
+            projected_l2: None,
         };
         let challenge = akita_challenges::FoldChallengeDistribution::SignedSparse(
             akita_challenges::D128_SELECTIVE_L2_CHALLENGE_CONFIG,

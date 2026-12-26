@@ -49,9 +49,11 @@ pub use emit::{
     publish_artifact_outputs, render_schedule_artifact_outputs_with_validation, ArtifactOutput,
     EmitSpec, MaterializationDiagnostics,
 };
-#[cfg(feature = "test-support")]
-pub use planner::find_schedule_for_test_relation_mode;
 pub use planner::{find_adapted_schedule, find_schedule};
+#[cfg(feature = "test-support")]
+pub use planner::{
+    find_schedule_for_test_relation_mode, find_schedule_with_required_projected_l2_level,
+};
 pub use policy::InnerBasisSource;
 pub use root_setup::find_schedule_with_root_setup_mode;
 pub use schedule_params::suffix_opening_layout;

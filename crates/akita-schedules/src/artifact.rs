@@ -1305,6 +1305,23 @@ mod tests {
     }
 
     #[test]
+    fn a_terminal_reading_a_projected_l2_witness_is_unsupported() {
+        use akita_params::{ChallengeFilter, ProjectedL2Params};
+        let mut schedule = one_recursive_fold_schedule();
+        schedule.recursive_folds[0].params.projected_l2 = Some(ProjectedL2Params {
+            response_acceptance_cap: 1 << 30,
+            response_log_basis: 3,
+            parts: Vec::new(),
+            pieces: Vec::new(),
+            challenge_filter: ChallengeFilter::Unfiltered,
+        });
+        assert!(matches!(
+            schedule.validate_structure(),
+            Err(AkitaError::UnsupportedSchedule(_))
+        ));
+    }
+
+    #[test]
     fn a_projected_level_draws_the_shell_its_filter_selects() {
         use akita_challenges::D64_SELECTIVE_L2_CHALLENGE_CONFIG;
         use akita_params::sis::{

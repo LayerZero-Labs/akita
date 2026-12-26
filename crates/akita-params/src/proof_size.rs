@@ -101,6 +101,68 @@ pub struct FoldProofShape {
 }
 
 impl FoldProofShape {
+    /// Run the checks [`Self::derive`] runs on `lp`'s projected-L2 level that
+    /// do not read its Stage-2 round count `ν`: every level check but those of
+    /// the projection domain and of each part's plan. `ν` is the round count of
+    /// the digit-witness domain, which a successor ring wider than the padded
+    /// witness raises. `derive` refuses a domain outside the projection's range,
+    /// or a part without a primary-topology plan there, with
+    /// [`AkitaError::UnsupportedSchedule`]; a witness longer than the domain is
+    /// [`AkitaError::InvalidSetup`], since that domain pads the witness.
+    ///
+    /// # Errors
+    ///
+    /// The refusals of those checks, as [`Self::derive`] returns them, and
+    /// [`AkitaError::Internal`] when `lp` has no projected-L2 form.
+    pub fn check_projected_l2_level(
+        lp: &CommittedGroupParams,
+        opening_batch: &OpeningClaimsLayout,
+        extension_degree: usize,
+        predecessor: FoldPredecessor,
+    ) -> Result<(), AkitaError> {
+        let stored = lp.projected_l2.as_ref().ok_or_else(|| {
+            AkitaError::Internal("a level without a projected-L2 form has no level checks".into())
+        })?;
+        projected_l2::check_level(
+            lp,
+            stored,
+            opening_batch,
+            extension_degree,
+            predecessor.witness_coeff_abs()?,
+        )
+        .map(drop)
+    }
+
+    /// Whether the projection plans `lp`'s projected-L2 level at the Stage-2
+    /// round count `relation_geometry` fixes, once the level passes
+    /// [`Self::check_projected_l2_level`]: `false` exactly when
+    /// [`Self::derive`] would refuse the level with
+    /// [`AkitaError::UnsupportedSchedule`] at that round count.
+    ///
+    /// # Errors
+    ///
+    /// The refusals of [`Self::check_projected_l2_level`], and
+    /// [`AkitaError::InvalidSetup`] when the witness exceeds the domain.
+    pub fn projected_l2_plans_at(
+        lp: &CommittedGroupParams,
+        opening_batch: &OpeningClaimsLayout,
+        extension_degree: usize,
+        predecessor: FoldPredecessor,
+        relation_geometry: RelationAddressGeometry,
+    ) -> Result<bool, AkitaError> {
+        let stored = lp.projected_l2.as_ref().ok_or_else(|| {
+            AkitaError::Internal("a level without a projected-L2 form has no level checks".into())
+        })?;
+        projected_l2::has_plan(
+            lp,
+            stored,
+            opening_batch,
+            extension_degree,
+            predecessor.witness_coeff_abs()?,
+            relation_geometry.relation_point_variable_count(),
+        )
+    }
+
     /// Derive the proof shape of one non-terminal fold level.
     ///
     /// `relation_geometry` fixes the round count of Stage 1 and Stage 2. A

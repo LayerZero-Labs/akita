@@ -8,7 +8,8 @@
 //! against ℓ1 norms 23 and 19.
 
 use super::{
-    OperatorNormCertificate, OperatorNormRejection, OperatorNormSelection, PoolRates, RootRounding,
+    run_out_table, OperatorNormCertificate, OperatorNormRejection, OperatorNormSelection,
+    PoolRates, RootRounding,
 };
 use crate::SparseChallengeConfig;
 
@@ -49,6 +50,7 @@ pub(super) const D256_CERTIFICATE: OperatorNormCertificate = OperatorNormCertifi
         fail_bits: (47, 100),
     },
     accepted_set_bits: 129,
+    run_out: run_out_table::D256,
 };
 
 /// In-range rate 0.8449, sizing predicate rate 0.74 (measured 0.7548 on 2^22
@@ -65,6 +67,7 @@ pub(super) const D512_CERTIFICATE: OperatorNormCertificate = OperatorNormCertifi
         fail_bits: (141, 100),
     },
     accepted_set_bits: 132,
+    run_out: run_out_table::D512,
 };
 
 #[cfg(test)]

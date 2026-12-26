@@ -56,8 +56,8 @@ pub use prefix::NttPrefixRequirement;
 pub use projected_l2::SquareSetCells;
 pub use projected_l2::{
     ChallengeFilter, FoldAcceptance, FoldChallengeRule, ProjectedCellBounds, ProjectedCells,
-    ProjectedL2Params, ProjectedL2Shape, ProjectedPart, ProjectedPartShape, ProjectedPiece,
-    ProjectedSquareSet, ResponsePlanes,
+    ProjectedL2Params, ProjectedL2Placement, ProjectedL2Shape, ProjectedPart, ProjectedPartShape,
+    ProjectedPiece, ProjectedResponseDigits, ProjectedSquareSet, ResponsePlanes,
 };
 pub use proof_size::{
     extension_opening_reduction_level_bytes, extension_opening_reduction_proof_bytes, field_bytes,

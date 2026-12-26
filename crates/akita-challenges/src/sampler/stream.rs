@@ -330,6 +330,23 @@ impl SparseChallengeStream {
         self.shell.candidate_bits
     }
 
+    /// Upper bound, in units of `2^-64`, on the probability that an honest
+    /// message runs out at the certified rate: zero for an unfiltered family,
+    /// which never runs out, and the certificate row's run-out table entry
+    /// otherwise.
+    ///
+    /// # Errors
+    ///
+    /// [`AkitaError::UnsupportedSchedule`] when the count is past the row's
+    /// table.
+    #[cfg(feature = "projected-l2")]
+    pub fn run_out_bound(&self) -> Result<u64, AkitaError> {
+        match self.shell.certificate {
+            None => Ok(0),
+            Some(certificate) => certificate.run_out.bound(self.count, self.candidates),
+        }
+    }
+
     /// Decode a message into `count` challenges, or `None` when an
     /// operator-norm pool runs out.
     ///

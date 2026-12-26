@@ -21,6 +21,19 @@ const _: () = assert!(TRANSCRIPT_SECURITY_BITS as u32 == jolt_transcript::SECURI
 pub const FOLD_RESPONSE_NONCE_BITS: u8 = 12;
 /// Exclusive upper bound for the existing fold-response search.
 pub const FOLD_RESPONSE_ATTEMPTS: u32 = 1 << FOLD_RESPONSE_NONCE_BITS;
+/// Numerator of `t = 40/39`, the factor over a response energy's mean at
+/// which a fold attempt's energy cap accepts it.
+///
+/// Markov's inequality gives `Pr[X <= t·E[X]] >= 1 - 1/t = 1/40` for every
+/// nonnegative response energy `X`: a distribution-free completeness
+/// guarantee for grinding, not a Gaussian-tail assumption. With
+/// [`FOLD_RESPONSE_ATTEMPTS`] independent attempts, the probability that
+/// every attempt misses the cap is below `2^-149`. The run-out limit's
+/// margin is generated at this `t` (`scripts/operator_norm/run_out_tables.py`),
+/// and its table asserts the value.
+pub const RESPONSE_MEAN_MULTIPLIER_NUMERATOR: u128 = 40;
+/// Denominator of `t` ([`RESPONSE_MEAN_MULTIPLIER_NUMERATOR`]).
+pub const RESPONSE_MEAN_MULTIPLIER_DENOMINATOR: u128 = 39;
 /// Transcript-grinding binding encoding revision.
 pub const GRINDING_ENCODING_VERSION: u16 = 5;
 /// Query catalog and loss-policy revision.

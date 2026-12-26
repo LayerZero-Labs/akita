@@ -529,6 +529,11 @@ impl<'a> CandidateDomain<'a> {
             crate::schedule_params::root_inner_basis_source(ctx.root_source_contract.ok_or_else(
                 || AkitaError::InvalidSetup("root batch is missing its source contract".into()),
             )?)
+        } else if let Some(coeff_abs) = state.projected_source_abs() {
+            crate::InnerBasisSource::ProjectedCells {
+                log_basis: state.current_lb,
+                coeff_abs,
+            }
         } else {
             crate::InnerBasisSource::BalancedDigits {
                 log_basis: state.current_lb,
@@ -878,6 +883,7 @@ mod tests {
             level_zero_is_root: true,
             relation_traversal_order: super::super::RelationTraversalOrder::Canonical,
             relation_mode_filter: super::super::RelationModeFilter::All,
+            projected_l2_route: crate::schedule_params::ProjectedL2Route::Offered,
         };
         for level in [0, 1, 2, 3] {
             for relation_phase in [
@@ -889,6 +895,7 @@ mod tests {
                     level,
                     current_witness_len: 16_384,
                     current_lb: 3,
+                    projected: None,
                     source_moment: None,
                     dimension_ceiling: CommitmentRingDims::uniform(64),
                     topology: super::super::SuffixTopology::Direct {

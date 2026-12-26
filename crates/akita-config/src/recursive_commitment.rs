@@ -63,6 +63,10 @@ impl<Cfg: RecursiveScheduleConfig> CommitmentConfig for RecursiveCommitmentConfi
         Cfg::terminal_response_policy()
     }
 
+    fn projected_l2_placement() -> Option<akita_params::ProjectedL2Placement> {
+        Cfg::projected_l2_placement()
+    }
+
     const IS_ZK: bool = Cfg::IS_ZK;
 
     const ZK_SCHEDULE_FAMILY_NAME: Option<&'static str> = Cfg::ZK_SCHEDULE_FAMILY_NAME;
