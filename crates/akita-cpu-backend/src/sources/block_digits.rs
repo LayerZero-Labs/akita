@@ -589,26 +589,26 @@ pub(crate) struct I16Rings<'a> {
     pub(crate) abs_max: u64,
 }
 
-impl I16Rings<'_> {
-    /// Ring `ring`, borrowed when all its cells are stored and otherwise
-    /// copied into `scratch` and zero-padded.
-    fn ring<'s, const D: usize>(
-        &'s self,
-        ring: usize,
-        scratch: &'s mut [i16; D],
-    ) -> Result<&'s [i16; D], AkitaError> {
+impl<'a> I16Rings<'a> {
+    /// Ring `ring`, borrowed when all its cells are stored and zero-padded
+    /// otherwise.
+    #[inline]
+    fn ring_values<const D: usize>(&self, ring: usize) -> Result<I16RingValues<'a, D>, AkitaError> {
         if ring >= self.num_rings {
             return Err(AkitaError::InvalidInput(
                 "16-bit ring index is outside the source".into(),
             ));
         }
-        let stored = self.cells.get(ring * D..).unwrap_or_default();
+        let stored = ring
+            .checked_mul(D)
+            .and_then(|start| self.cells.get(start..))
+            .unwrap_or_default();
         if let Some(cells) = stored.first_chunk::<D>() {
-            return Ok(cells);
+            return Ok(I16RingValues::Borrowed(cells));
         }
-        scratch[..stored.len()].copy_from_slice(stored);
-        scratch[stored.len()..].fill(0);
-        Ok(scratch)
+        let mut padded = [0; D];
+        padded[..stored.len()].copy_from_slice(stored);
+        Ok(I16RingValues::Padded(padded))
     }
 }
 
@@ -652,18 +652,7 @@ impl<F: Field, const D: usize> RingValueSource<F, D> for I16Rings<'_> {
         self.num_rings
     }
     fn values(&self, ring: usize) -> Result<Self::Values<'_>, AkitaError> {
-        if ring >= self.num_rings {
-            return Err(AkitaError::InvalidInput(
-                "16-bit ring index is outside the source".into(),
-            ));
-        }
-        let stored = self.cells.get(ring * D..).unwrap_or_default();
-        if let Some(cells) = stored.first_chunk::<D>() {
-            return Ok(I16RingValues::Borrowed(cells));
-        }
-        let mut scratch = [0; D];
-        scratch[..stored.len()].copy_from_slice(stored);
-        Ok(I16RingValues::Padded(scratch))
+        self.ring_values(ring)
     }
 }
 
@@ -693,9 +682,14 @@ impl<const D: usize> BlockDigits<D> for I16Rings<'_> {
     ) -> Result<Self::Planes<'a>, AkitaError> {
         debug_assert_eq!(shape.num_digits, 1);
         let [scratch] = s;
-        Ok(DigitPlanes::I16(std::slice::from_ref(
-            self.ring(ring, scratch)?,
-        )))
+        let ring = match self.ring_values::<D>(ring)? {
+            I16RingValues::Borrowed(cells) => cells,
+            I16RingValues::Padded(padded) => {
+                *scratch = padded;
+                scratch
+            }
+        };
+        Ok(DigitPlanes::I16(std::slice::from_ref(ring)))
     }
 }
 
