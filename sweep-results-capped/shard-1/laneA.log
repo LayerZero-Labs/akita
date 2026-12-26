@@ -1,2 +1,9 @@
 2026-12-26T05:44:05Z done fp128-dense-18 catalog exit=0 wall=16.6s rss=249MB bytes=72406
 2026-12-26T05:44:37Z done fp128-dense-18 A-capped exit=0 wall=32.7s rss=460MB bytes=74433
+2026-12-26T05:49:27Z done fp128-dense-18 +7-capped exit=0 wall=290.1s rss=762MB bytes=59192
+2026-12-26T05:49:34Z done fp128-onehot-28 catalog exit=0 wall=6.8s rss=144MB bytes=75749
+2026-12-26T05:50:22Z done fp128-onehot-28 A-capped exit=0 wall=47.6s rss=739MB bytes=76733
+2026-12-26T05:57:33Z done fp128-onehot-28 +7-capped exit=0 wall=431.4s rss=1245MB bytes=60786
+2026-12-26T05:57:41Z done fp128-bits-24 catalog exit=0 wall=7.7s rss=153MB bytes=74055
+2026-12-26T05:58:12Z done fp128-bits-24 A-capped exit=0 wall=31.0s rss=456MB bytes=74610
+2026-12-26T06:03:00Z done fp128-bits-24 +7-capped exit=0 wall=288.5s rss=762MB bytes=59837
