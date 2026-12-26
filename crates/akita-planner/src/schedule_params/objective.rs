@@ -30,6 +30,12 @@ pub(crate) enum CompleteObjectiveBound {
         proof_bytes: usize,
         first_direct_output_witness_len: usize,
     },
+    CostThenSetup {
+        exact_score: u128,
+        proof_bytes: usize,
+        first_direct_setup_capacity: usize,
+        setup_field_elements: usize,
+    },
 }
 
 impl CompleteObjectiveBound {
@@ -57,6 +63,14 @@ impl CompleteObjectiveBound {
                     exact_score,
                     proof_bytes,
                     first_direct_output_witness_len,
+                }
+            }
+            SelectionPolicyId::MinExactProofAndWorkThenFirstDirectSetupStudy => {
+                Self::CostThenSetup {
+                    exact_score,
+                    proof_bytes,
+                    first_direct_setup_capacity,
+                    setup_field_elements,
                 }
             }
         }
@@ -114,6 +128,24 @@ impl CompleteObjectiveBound {
                     incumbent.first_direct_output_witness_len,
                 )
             }
+            Self::CostThenSetup {
+                exact_score,
+                proof_bytes,
+                first_direct_setup_capacity,
+                setup_field_elements,
+            } => {
+                (
+                    exact_score,
+                    proof_bytes,
+                    first_direct_setup_capacity,
+                    setup_field_elements,
+                ) > (
+                    incumbent.cost.exact_score(),
+                    incumbent.proof_bytes(),
+                    incumbent.first_direct_setup_capacity.field_elements(),
+                    incumbent.setup_field_elements,
+                )
+            }
         }
     }
 
@@ -160,6 +192,19 @@ impl CompleteObjectiveBound {
                         incumbent.first_direct_output_witness_len,
                     )
             }
+            Self::CostThenSetup {
+                exact_score,
+                proof_bytes,
+                first_direct_setup_capacity,
+                ..
+            } => {
+                (exact_score, proof_bytes, first_direct_setup_capacity)
+                    > (
+                        incumbent.cost.exact_score(),
+                        incumbent.proof_bytes(),
+                        incumbent.first_direct_setup_capacity.field_elements(),
+                    )
+            }
         }
     }
 
@@ -174,6 +219,11 @@ impl CompleteObjectiveBound {
     ) -> bool {
         match self {
             Self::SetupFirst {
+                exact_score,
+                proof_bytes,
+                ..
+            }
+            | Self::CostThenSetup {
                 exact_score,
                 proof_bytes,
                 ..
@@ -203,7 +253,7 @@ impl CompleteObjectiveBound {
                 setup_envelope_capacity
                     > akita_params::padded_setup_prefix_len(incumbent.setup_field_elements)
             }
-            Self::SetupFirst { .. } => false,
+            Self::SetupFirst { .. } | Self::CostThenSetup { .. } => false,
         }
     }
 }

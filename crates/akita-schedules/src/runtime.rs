@@ -120,6 +120,10 @@ pub enum SelectionPolicyId {
     /// Pick power-of-two setup-envelope capacity, first direct setup, exact
     /// additive cost, proof bytes, first direct output witness, then descriptor.
     MinPaddedSetupEnvelopeThenFirstDirectThenExactProofAndWorkV6,
+    /// Parameter-study objective, never selected by a preset: exact additive cost,
+    /// proof bytes, first direct setup, total setup, root output witness, then
+    /// descriptor. It prices what ranking setup first costs in proof bytes.
+    MinExactProofAndWorkThenFirstDirectSetupStudy,
 }
 
 impl SelectionPolicyId {
@@ -137,6 +141,7 @@ impl SelectionPolicyId {
         match self {
             Self::MinFirstDirectSetupThenExactProofAndWorkV5 => 14,
             Self::MinPaddedSetupEnvelopeThenFirstDirectThenExactProofAndWorkV6 => 15,
+            Self::MinExactProofAndWorkThenFirstDirectSetupStudy => 16,
             // Tags 1 and 2 belong to the descriptor-only predecessors. Tag 3
             // belonged to the retired setup-envelope-first policy. Tags 4--6
             // selected proof bytes; tags 7--9 used rounded work cost,
@@ -154,6 +159,9 @@ impl SelectionPolicyId {
             }
             Self::MinPaddedSetupEnvelopeThenFirstDirectThenExactProofAndWorkV6 => {
                 "MinPaddedSetupEnvelopeThenFirstDirectThenExactProofAndWorkV6"
+            }
+            Self::MinExactProofAndWorkThenFirstDirectSetupStudy => {
+                "MinExactProofAndWorkThenFirstDirectSetupStudy"
             }
         }
     }
@@ -363,7 +371,10 @@ pub fn validate_policy(policy: &PlannerPolicy) -> Result<(), AkitaError> {
     }
     validate_ring_dimension_schedule(policy)?;
     let expected_selection_policy = SelectionPolicyId::for_policy(policy.recursive_setup_planning);
-    if policy.selection_policy != expected_selection_policy {
+    let study_objective = !policy.recursive_setup_planning
+        && policy.selection_policy
+            == SelectionPolicyId::MinExactProofAndWorkThenFirstDirectSetupStudy;
+    if policy.selection_policy != expected_selection_policy && !study_objective {
         return Err(AkitaError::InvalidSetup(
             "schedule selection policy disagrees with the schedule mode".to_string(),
         ));

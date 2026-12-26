@@ -643,6 +643,15 @@ fn setup_primary_strictly_dominates(
                             && left_score.first_direct_output_witness_len
                                 < right_score.first_direct_output_witness_len))));
     }
+    if matches!(
+        selection_policy,
+        crate::SelectionPolicyId::MinExactProofAndWorkThenFirstDirectSetupStudy
+    ) {
+        return left_score.cost.strictly_better(right_score.cost)
+            || (left_score.cost.never_worse(right_score.cost)
+                && left_score.first_direct_setup_capacity
+                    < right_score.first_direct_setup_capacity);
+    }
     left_score.first_direct_setup_capacity < right_score.first_direct_setup_capacity
         || (left_score.first_direct_setup_capacity == right_score.first_direct_setup_capacity
             && left_score.cost.strictly_better(right_score.cost))
@@ -685,6 +694,19 @@ fn setup_projection_dominates(
                             && left.score.first_direct_output_witness_len
                                 < right.score.first_direct_output_witness_len)
                         || equal_output_is_canonical)));
+    }
+    if matches!(
+        selection_policy,
+        crate::SelectionPolicyId::MinExactProofAndWorkThenFirstDirectSetupStudy
+    ) {
+        return left.score.cost.strictly_better(right.score.cost)
+            || (cost_never_worse
+                && (left.score.first_direct_setup_capacity
+                    < right.score.first_direct_setup_capacity
+                    || (left.score.first_direct_setup_capacity
+                        == right.score.first_direct_setup_capacity
+                        && equal_later_coordinates_are_canonical
+                        && left.score.setup_field_elements <= right.score.setup_field_elements)));
     }
     left.score.first_direct_setup_capacity < right.score.first_direct_setup_capacity
         || (left.score.first_direct_setup_capacity == right.score.first_direct_setup_capacity

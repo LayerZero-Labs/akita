@@ -15,6 +15,12 @@ enum OracleObjective {
         proof_bytes: usize,
         first_direct_output_witness_len: usize,
     },
+    CostThenSetup {
+        exact_score: u128,
+        proof_bytes: usize,
+        first_direct_setup_capacity: usize,
+        setup_field_elements: usize,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -85,6 +91,18 @@ pub(super) fn score(
                 exact_score: candidate.cost.exact_score(),
                 proof_bytes: candidate.cost.proof_bytes(),
                 first_direct_output_witness_len: candidate.first_direct_output_witness_len,
+            }
+        }
+        crate::SelectionPolicyId::MinExactProofAndWorkThenFirstDirectSetupStudy => {
+            OracleObjective::CostThenSetup {
+                exact_score: candidate.cost.exact_score(),
+                proof_bytes: candidate.cost.proof_bytes(),
+                first_direct_setup_capacity: first_direct_setup_capacity.ok_or_else(|| {
+                    AkitaError::InvalidSetup(
+                        "unpruned proof-first candidate is missing direct setup size".into(),
+                    )
+                })?,
+                setup_field_elements: candidate.setup_field_elements,
             }
         }
     };
