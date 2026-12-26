@@ -116,6 +116,7 @@ Follow the [#244](https://github.com/LayerZero-Labs/akita/pull/244) cutover: **o
 - `disk-persistence` — disk-backed persistence for some commitment flows
 - `logging-transcript` — `LoggingTranscript` schedule events and smell checks
 - `response-model-diagnostics` — expensive source and response energy measurements for model calibration
+- `projected-l2` — the projected L2 norm check, which a schedule selects per fold level (off by default)
 
 Details: [`book/src/usage/feature-flags.md`](book/src/usage/feature-flags.md).
 

@@ -669,7 +669,7 @@ mod tests {
             num_chunks: 1,
             num_inner_digit_planes: 1,
             num_fold_coeffs: 8_192 * 512,
-            witness_norms: FoldWitnessNorms::bounded(3, 512),
+            witness_norms: FoldWitnessNorms::bounded(3, 512).unwrap(),
             log_basis_response: 3,
             challenge_config: challenge,
             failure_target: ONE_SHOT,
@@ -804,7 +804,7 @@ mod tests {
             num_chunks: 1,
             num_inner_digit_planes: 1,
             num_fold_coeffs: 8_192 * 512,
-            witness_norms: FoldWitnessNorms::bounded(3, 512),
+            witness_norms: FoldWitnessNorms::bounded(3, 512).unwrap(),
             log_basis_response: 3,
             challenge_config: &challenge,
             failure_target: FoldFailureTarget::OneShot {
@@ -848,7 +848,7 @@ mod tests {
         let two_planes = HonestFoldSizingQuery {
             num_inner_digit_planes: 2,
             num_fold_coeffs: 2 * 8_192 * 512,
-            witness_norms: FoldWitnessNorms::bounded(3, 512),
+            witness_norms: FoldWitnessNorms::bounded(3, 512).unwrap(),
             failure_target: FoldFailureTarget::OneShot {
                 security_bits: 128,
                 masked_folds: 2,

@@ -12,7 +12,8 @@
 
 use super::{commit_next_witness, CommittedNextWitness, FoldSuccessorParams};
 use crate::backend::{
-    OperationCtx, PreparedRelationGroupPublic, ProjectedL2Stage2, ProverBackend, Stage2NormCheck,
+    NormCheckInputs, OperationCtx, PreparedRelationGroupPublic, ProjectedL2NormCheckInputs,
+    ProverBackend,
 };
 use crate::protocol::ring_relation::{FoldedRingRelation, PendingRingRelationFold};
 use crate::FoldResponseError;
@@ -200,8 +201,8 @@ impl<E: Field> ProjectedL2Proof<E> {
     pub(super) fn stage2<'a>(
         &'a self,
         fold_shape: &'a FoldProofShape,
-    ) -> Result<Stage2NormCheck<'a, E>, AkitaError> {
-        Ok(Stage2NormCheck::ProjectedL2(ProjectedL2Stage2 {
+    ) -> Result<NormCheckInputs<'a, E>, AkitaError> {
+        Ok(NormCheckInputs::ProjectedL2(ProjectedL2NormCheckInputs {
             shape: super::projected_shape(fold_shape)?,
             terms: &self.terms,
             projections: &self.projections,
