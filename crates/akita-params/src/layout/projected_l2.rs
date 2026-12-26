@@ -24,12 +24,16 @@ mod cells;
 #[cfg(feature = "projected-l2")]
 mod checks;
 mod planes;
+mod shift;
 #[cfg(feature = "projected-l2")]
 pub use cells::SquareSetCells;
 #[cfg(feature = "projected-l2")]
 pub(crate) use checks::derive_shape;
 use planes::digit_norm_bound;
 pub use planes::ResponsePlanes;
+pub use shift::{choose_response_shift, signed_value_bytes};
+use shift::{response_shift_bound, response_weight_sum, shifted_response_norm_cap};
+pub(crate) use shift::{shifted_lower_plane_cap, shifted_top_plane_cap};
 
 /// Without the `projected-l2` feature a build cannot run the check: a level
 /// that selects it is a capability gap of the build, not a malformed row.
@@ -121,11 +125,18 @@ impl CommittedGroupParams {
     /// `cap_Z2 = (Σ_k B^k·⌈√cap_k⌉)²` over the plane caps `cap_k`. The top
     /// plane's `N` is the cells of its pieces, which partition it.
     ///
+    /// A shifted response (digit-norm route only) bounds whole planes: each
+    /// plane is one piece, a lower plane caps at `⌈N·u_B⌉`, the top plane at
+    /// `⌈((√Z_acc + Λ)/M)² + N/4⌉`, and `cap_Z2 = ⌈(√Z_acc + 2Λ + Σ_k
+    /// B^k/√N)²⌉`, with `u_B = (B² + 2)/12` and `Λ = √(N·u_B)·(M − 1)/(B −
+    /// 1)`, each root rounded up.
+    ///
     /// # Errors
     ///
     /// Returns [`AkitaError::InvalidSetup`] when the level has no fold digit,
-    /// its response radix is below 2 under the digit-norm route, a response
-    /// piece's cap is not its envelope, a piece names a plane
+    /// its response radix is below 2 under the digit-norm route, a shifted
+    /// response is on the direct route or has a plane of several pieces, a
+    /// response piece's cap is not its envelope, a piece names a plane
     /// outside the fold, or an envelope overflows `u128`, the top-plane cap's
     /// exact cross term `4·H_low²·Z_acc·N` first. Such a level fails closed:
     /// it has no shape and no admitted schedule carries it.
@@ -148,6 +159,26 @@ impl CommittedGroupParams {
         };
         let planes = digits.num_digits;
         let top_plane = response_top_plane(digits)?;
+        if stored.shifts.response {
+            let overflow = || {
+                AkitaError::InvalidSetup("projected L2 level: a shifted envelope overflows".into())
+            };
+            let cells = shifted_plane_cells(stored, digits)?;
+            for piece in &stored.pieces {
+                let ProjectedCells::ResponsePlane { plane } = piece.cells else {
+                    continue;
+                };
+                let expected = if plane as usize == top_plane {
+                    shifted_top_plane_cap(acceptance_cap, digits, cells)
+                } else {
+                    shifted_lower_plane_cap(digits, cells)
+                };
+                check(piece, expected.ok_or_else(overflow)?)?;
+            }
+            return shifted_response_norm_cap(acceptance_cap, digits, cells)
+                .map(Some)
+                .ok_or_else(overflow);
+        }
         if top_plane == 0 {
             for piece in stored
                 .pieces
@@ -211,6 +242,77 @@ impl CommittedGroupParams {
             .map(Some)
             .ok_or_else(overflow)
     }
+}
+
+impl CommittedGroupParams {
+    /// `T_max`, the largest `|T|` the verifier's shift check admits for the
+    /// response shift of a projected-L2 level, from the stored acceptance cap
+    /// `Z_acc` and the response digits; `None` on a fold without a response
+    /// shift. The level's shape, its cell bounds and trusted catalog
+    /// admission read it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AkitaError::InvalidSetup`] when the shifted response is on
+    /// the direct route, a plane has several pieces, or the bound overflows
+    /// `u128`.
+    pub fn projected_response_shift_bound(&self) -> Result<Option<u128>, AkitaError> {
+        let (Some(stored), Some(digits)) = (&self.projected_l2, self.projected_response_digits())
+        else {
+            return Ok(None);
+        };
+        if !stored.shifts.response {
+            return Ok(None);
+        }
+        let cells = shifted_plane_cells(stored, digits)?;
+        response_shift_bound(stored.response_acceptance_cap, digits, cells)
+            .map(Some)
+            .ok_or_else(|| {
+                AkitaError::InvalidSetup("projected L2 level: the shift bound overflows".into())
+            })
+    }
+}
+
+/// `N`, the cells of one plane of a shifted response, whose square sets are
+/// whole planes: one piece per plane, all of one span, which the partition
+/// check holds to the whole response. The direct route has no shift.
+fn shifted_plane_cells(
+    stored: &ProjectedL2Params,
+    digits: GadgetDigits,
+) -> Result<u128, AkitaError> {
+    let reject = |detail: &str| AkitaError::InvalidSetup(format!("projected L2 level: {detail}"));
+    if response_top_plane(digits)? == 0 {
+        return Err(reject("the direct route admits no response shift"));
+    }
+    let mut span = None;
+    let mut seen = vec![false; digits.num_digits];
+    for piece in &stored.pieces {
+        match piece.cells {
+            ProjectedCells::ResponsePlane { plane } => {
+                let slot = seen
+                    .get_mut(plane as usize)
+                    .ok_or_else(|| reject("a piece names a plane outside the fold"))?;
+                if *slot || span.is_some_and(|span| span != (piece.start, piece.end)) {
+                    return Err(reject(
+                        "a shifted response's square sets are not whole planes",
+                    ));
+                }
+                *slot = true;
+                span = Some((piece.start, piece.end));
+            }
+            ProjectedCells::Response => {
+                return Err(reject(
+                    "a shifted response's square sets are not whole planes",
+                ))
+            }
+            ProjectedCells::Opening | ProjectedCells::InnerImage => {}
+        }
+    }
+    span.and_then(|(start, end)| end.checked_sub(start))
+        .map(|len| len / digits.num_digits)
+        .and_then(|cells| u128::try_from(cells).ok())
+        .filter(|&cells| cells > 0)
+        .ok_or_else(|| reject("a shifted response has no plane cells"))
 }
 
 /// The honest prover's fold acceptance check on one group's response, which
@@ -314,6 +416,11 @@ fn top_plane_cap(z: u128, n: u128, h: u128, m: u128) -> Option<u128> {
 /// tag at a recursive level, which is never `a`. So a level with the form
 /// never encodes like one without it.
 const DESCRIPTOR_TAG: &[u8] = b"akita-projected-l2-v1";
+
+/// Added to a shifted form's filter byte, the form's last unshifted byte,
+/// which a byte of the shift flags then follows: an unshifted form's filter
+/// byte is 0 or 1, so the two never encode alike.
+const SHIFTED_FILTER_TAG: u8 = 2;
 
 /// Committed cells a stored piece covers.
 ///
@@ -505,6 +612,28 @@ pub enum FoldChallengeRule {
     ProjectedL2(ChallengeFilter),
 }
 
+/// The shifts the prover of a projected-L2 level sends
+/// (`specs/projected-l2-norm-check.md`, Protocol: shifts and flip bits).
+/// Without one the level's messages, transcript and stored encodings are
+/// those of an unshifted level.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
+)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectedShifts {
+    /// Whether the response digits `ẑ` decompose `z + T·1` for a public shift
+    /// `T` the prover sends; the digit-norm route alone admits it.
+    pub response: bool,
+}
+
+impl ProjectedShifts {
+    /// Whether the level shifts nothing.
+    #[must_use]
+    pub const fn is_none(&self) -> bool {
+        !self.response
+    }
+}
+
 /// Stored form of a projected-L2 level.
 ///
 /// It names no response-norm route: the fold-digit count fixes it
@@ -513,8 +642,7 @@ pub enum FoldChallengeRule {
 /// piece whose cap is not its derived envelope, and the level unless A's
 /// stored `response_l2_sq_cap` equals the derived `cap_Z2`, the enforced cap
 /// on the response's squared norm.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ProjectedL2Params {
     /// `Z_acc`, the cap on `‖z‖²` of the honest prover's acceptance event.
     pub response_acceptance_cap: u128,
@@ -534,28 +662,137 @@ pub struct ProjectedL2Params {
     pub pieces: Vec<ProjectedPiece>,
     /// Omitted in text formats when unfiltered, and read as unfiltered when
     /// absent.
-    #[serde(default)]
     pub challenge_filter: ChallengeFilter,
+    /// Omitted in text formats when the level shifts nothing, and read as no
+    /// shift when absent.
+    pub shifts: ProjectedShifts,
 }
 
-/// Text formats omit an unfiltered challenge filter. Binary formats are
-/// positional, so they always carry it.
+/// The binary form's challenge-filter position. [`Self::Unfiltered`] and
+/// [`Self::Certified`] encode as the [`ChallengeFilter`] they name; the third
+/// state adds the level's shifts, so an unshifted form encodes as it would
+/// without them.
+///
+/// Variants are append-only.
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+enum BinaryFilterSlot {
+    #[default]
+    Unfiltered,
+    Certified,
+    Shifted {
+        challenge_filter: ChallengeFilter,
+        shifts: ProjectedShifts,
+    },
+}
+
+impl BinaryFilterSlot {
+    fn new(challenge_filter: ChallengeFilter, shifts: ProjectedShifts) -> Self {
+        match (challenge_filter, shifts.is_none()) {
+            (ChallengeFilter::Unfiltered, true) => Self::Unfiltered,
+            (ChallengeFilter::Certified, true) => Self::Certified,
+            (challenge_filter, false) => Self::Shifted {
+                challenge_filter,
+                shifts,
+            },
+        }
+    }
+
+    /// `None` for a shifted slot that shifts nothing, which no form encodes.
+    fn split(self) -> Option<(ChallengeFilter, ProjectedShifts)> {
+        match self {
+            Self::Unfiltered => Some((ChallengeFilter::Unfiltered, ProjectedShifts::default())),
+            Self::Certified => Some((ChallengeFilter::Certified, ProjectedShifts::default())),
+            Self::Shifted {
+                challenge_filter,
+                shifts,
+            } => (!shifts.is_none()).then_some((challenge_filter, shifts)),
+        }
+    }
+}
+
+/// Text formats omit an unfiltered challenge filter and absent shifts.
+/// Binary formats are positional, so they always carry the filter, in a slot
+/// that carries the shifts too ([`BinaryFilterSlot`]).
 impl serde::Serialize for ProjectedL2Params {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeStruct;
 
-        let omit_filter = serializer.is_human_readable() && self.challenge_filter.is_unfiltered();
-        let mut state = serializer.serialize_struct("ProjectedL2Params", 5)?;
+        let text = serializer.is_human_readable();
+        let mut state = serializer.serialize_struct("ProjectedL2Params", 6)?;
         state.serialize_field("response_acceptance_cap", &self.response_acceptance_cap)?;
         state.serialize_field("response_log_basis", &self.response_log_basis)?;
         state.serialize_field("parts", &self.parts)?;
         state.serialize_field("pieces", &self.pieces)?;
-        if omit_filter {
+        if !text {
+            state.serialize_field(
+                "challenge_filter",
+                &BinaryFilterSlot::new(self.challenge_filter, self.shifts),
+            )?;
+            state.skip_field("shifts")?;
+            return state.end();
+        }
+        if self.challenge_filter.is_unfiltered() {
             state.skip_field("challenge_filter")?;
         } else {
             state.serialize_field("challenge_filter", &self.challenge_filter)?;
         }
+        if self.shifts.is_none() {
+            state.skip_field("shifts")?;
+        } else {
+            state.serialize_field("shifts", &self.shifts)?;
+        }
         state.end()
+    }
+}
+
+/// The stored fields, with `Filter` read in the `challenge_filter` position
+/// and `Shifts` in the `shifts` position.
+#[derive(serde::Deserialize)]
+#[serde(rename = "ProjectedL2Params", deny_unknown_fields)]
+struct StoredForm<Filter, Shifts> {
+    response_acceptance_cap: u128,
+    response_log_basis: u32,
+    parts: Vec<ProjectedPart>,
+    pieces: Vec<ProjectedPiece>,
+    #[serde(default)]
+    challenge_filter: Filter,
+    #[serde(default)]
+    shifts: Shifts,
+}
+
+/// The binary form's empty `shifts` position, which reads no bytes.
+#[derive(Default, serde::Deserialize)]
+struct NoBinaryShifts;
+
+impl<Filter, Shifts> StoredForm<Filter, Shifts> {
+    fn into_params(
+        self,
+        challenge_filter: ChallengeFilter,
+        shifts: ProjectedShifts,
+    ) -> ProjectedL2Params {
+        ProjectedL2Params {
+            response_acceptance_cap: self.response_acceptance_cap,
+            response_log_basis: self.response_log_basis,
+            parts: self.parts,
+            pieces: self.pieces,
+            challenge_filter,
+            shifts,
+        }
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for ProjectedL2Params {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        if deserializer.is_human_readable() {
+            let stored = StoredForm::<ChallengeFilter, ProjectedShifts>::deserialize(deserializer)?;
+            let (filter, shifts) = (stored.challenge_filter, stored.shifts);
+            return Ok(stored.into_params(filter, shifts));
+        }
+        let mut stored = StoredForm::<BinaryFilterSlot, NoBinaryShifts>::deserialize(deserializer)?;
+        let (filter, shifts) = std::mem::take(&mut stored.challenge_filter)
+            .split()
+            .ok_or_else(|| serde::de::Error::custom("a shifted filter slot that shifts nothing"))?;
+        Ok(stored.into_params(filter, shifts))
     }
 }
 
@@ -596,10 +833,16 @@ impl ProjectedL2Params {
             push_u32(bytes, piece.part);
             push_u128(bytes, piece.cap);
         }
-        bytes.push(match self.challenge_filter {
+        let filter = match self.challenge_filter {
             ChallengeFilter::Unfiltered => 0,
             ChallengeFilter::Certified => 1,
-        });
+        };
+        if self.shifts.is_none() {
+            bytes.push(filter);
+        } else {
+            bytes.push(SHIFTED_FILTER_TAG + filter);
+            bytes.push(u8::from(self.shifts.response));
+        }
     }
 }
 
@@ -699,6 +942,72 @@ pub struct ProjectedL2Shape {
     square_sets: Vec<ProjectedSquareSet>,
     response_planes: ResponsePlanes,
     cap_z2: u128,
+    response_shift: Option<ResponseShift>,
+}
+
+/// The response shift of a derived shape: the shift check's `T_max` and the
+/// linear sums' bounds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResponseShift {
+    bound: u128,
+    plane_cells: u128,
+    weight_sum: u128,
+    linear_sum_bounds: Vec<u128>,
+}
+
+impl ResponseShift {
+    /// `T_max` ([`CommittedGroupParams::projected_response_shift_bound`]).
+    #[must_use]
+    pub const fn bound(&self) -> u128 {
+        self.bound
+    }
+
+    /// `N`, the cells of one response plane.
+    #[must_use]
+    pub const fn plane_cells(&self) -> u128 {
+        self.plane_cells
+    }
+
+    /// `Σ_k B^k`, the sum of the planes' weights, which the level checks hold
+    /// nonzero modulo `q`.
+    #[must_use]
+    pub const fn weight_sum(&self) -> u128 {
+        self.weight_sum
+    }
+
+    /// `⌊√(N·cap_k)⌋` for each plane `k`: the linear-sum check bounds `|L_k|`
+    /// by it once the square sum `S_k ≤ cap_k` is checked.
+    #[must_use]
+    pub fn linear_sum_bounds(&self) -> &[u128] {
+        &self.linear_sum_bounds
+    }
+
+    /// Fixed width of `T` in the level's shift message
+    /// ([`signed_value_bytes`]).
+    #[must_use]
+    pub const fn shift_bytes(&self) -> usize {
+        signed_value_bytes(self.bound)
+    }
+
+    /// The shift check: `|T| ≤ T_max`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AkitaError::InvalidProof`] above `T_max`.
+    pub fn check_shift(&self, shift: i128) -> Result<(), AkitaError> {
+        if shift.unsigned_abs() > self.bound {
+            return Err(AkitaError::InvalidProof);
+        }
+        Ok(())
+    }
+}
+
+/// The response shift `T` and the plane linear sums `L_k` a shifted level's
+/// messages carry.
+#[derive(Clone, Copy, Debug)]
+pub struct ShiftedResponseSums<'a> {
+    pub shift: i128,
+    pub linear_sums: &'a [i128],
 }
 
 impl ProjectedL2Shape {
@@ -734,6 +1043,27 @@ impl ProjectedL2Shape {
         self.cap_z2
     }
 
+    /// The response's fold-digit planes.
+    #[must_use]
+    pub const fn response_planes(&self) -> ResponsePlanes {
+        self.response_planes
+    }
+
+    /// The response shift, on a level that shifts its response.
+    #[must_use]
+    pub const fn response_shift(&self) -> Option<&ResponseShift> {
+        self.response_shift.as_ref()
+    }
+
+    /// Byte length of the level's shift message: `T` at its fixed width, or
+    /// nothing on a level that shifts nothing.
+    #[must_use]
+    pub fn shift_message_bytes(&self) -> usize {
+        self.response_shift
+            .as_ref()
+            .map_or(0, ResponseShift::shift_bytes)
+    }
+
     /// The cells of every square set, in stored order.
     #[cfg(feature = "projected-l2")]
     pub fn square_set_cells(&self) -> impl ExactSizeIterator<Item = SquareSetCells> + '_ {
@@ -757,14 +1087,25 @@ impl ProjectedL2Shape {
     /// direct route caps every response piece at `cap_Z2`, and every piece of
     /// the top plane caps at the whole plane's cap.
     ///
+    /// A shifted response passes its shift `T` and linear sums `L_k` in
+    /// `shifted`. Its linear-sum check requires `L_k² ≤ N·S_k` for every
+    /// plane, which makes `L_k` the plane's exact integer sum; its bound is
+    /// `U² + Δ² ≤ N·cap_Z2` with `U = Σ_k B^k·⌈√(N·S_k − L_k²)⌉` and
+    /// `Δ = Σ_k B^k·L_k − T·N`, since `z = Σ_k B^k·ẑ_k − T·1`.
+    ///
     /// # Errors
     ///
     /// Returns [`AkitaError::InvalidInput`] when `square_sums` does not hold
-    /// one sum per square set, [`AkitaError::Internal`] when a response set
-    /// does not match the plane count, which the level's checks rule out, and
-    /// [`AkitaError::InvalidProof`] when the bound exceeds `cap_Z2` or
-    /// overflows `u128`.
-    pub fn check_response_norm(&self, square_sums: &[u128]) -> Result<(), AkitaError> {
+    /// one sum per square set, or `shifted` does not match the level's shift
+    /// and planes, [`AkitaError::Internal`] when a response set does not match
+    /// the plane count, which the level's checks rule out, and
+    /// [`AkitaError::InvalidProof`] when a check fails or its arithmetic
+    /// overflows.
+    pub fn check_response_norm(
+        &self,
+        square_sums: &[u128],
+        shifted: Option<ShiftedResponseSums<'_>>,
+    ) -> Result<(), AkitaError> {
         if square_sums.len() != self.square_sets.len() {
             return Err(AkitaError::InvalidInput(
                 "projected L2 square sums do not match the square sets".into(),
@@ -788,12 +1129,84 @@ impl ProjectedL2Shape {
             })?;
             *plane_sum = plane_sum.checked_add(sum).ok_or(AkitaError::InvalidProof)?;
         }
+        match (&self.response_shift, shifted) {
+            (None, None) => {}
+            (Some(shift), Some(sums)) => return self.check_shifted_norm(shift, &plane_sums, sums),
+            (None, Some(_)) | (Some(_), None) => {
+                return Err(AkitaError::InvalidInput(
+                    "projected L2 shift sums do not match the level's shift".into(),
+                ))
+            }
+        }
         let bound = match plane_sums.as_slice() {
             [response] if single => Some(*response),
             _ => digit_norm_bound(self.response_planes.radix(), &plane_sums),
         }
         .ok_or(AkitaError::InvalidProof)?;
         if bound > self.cap_z2 {
+            return Err(AkitaError::InvalidProof);
+        }
+        Ok(())
+    }
+
+    fn check_shifted_norm(
+        &self,
+        shift: &ResponseShift,
+        plane_sums: &[u128],
+        sums: ShiftedResponseSums<'_>,
+    ) -> Result<(), AkitaError> {
+        if sums.linear_sums.len() != plane_sums.len() {
+            return Err(AkitaError::InvalidInput(
+                "projected L2 linear sums do not match the planes".into(),
+            ));
+        }
+        shift.check_shift(sums.shift)?;
+        let cells = shift.plane_cells;
+        let radix = self.response_planes.radix();
+        let mut weight = 1u128;
+        let mut root_sum = 0u128;
+        let mut mean = 0i128;
+        for (plane, (&square_sum, &linear_sum)) in
+            plane_sums.iter().zip(sums.linear_sums).enumerate()
+        {
+            if plane > 0 {
+                weight = weight.checked_mul(radix).ok_or(AkitaError::InvalidProof)?;
+            }
+            let scaled = cells
+                .checked_mul(square_sum)
+                .ok_or(AkitaError::InvalidProof)?;
+            let deviation = scaled
+                .checked_sub(
+                    linear_sum
+                        .unsigned_abs()
+                        .checked_mul(linear_sum.unsigned_abs())
+                        .ok_or(AkitaError::InvalidProof)?,
+                )
+                .ok_or(AkitaError::InvalidProof)?;
+            root_sum = weight
+                .checked_mul(isqrt_ceil(deviation))
+                .and_then(|term| root_sum.checked_add(term))
+                .ok_or(AkitaError::InvalidProof)?;
+            mean = i128::try_from(weight)
+                .ok()
+                .and_then(|weight| weight.checked_mul(linear_sum))
+                .and_then(|term| mean.checked_add(term))
+                .ok_or(AkitaError::InvalidProof)?;
+        }
+        let offset = i128::try_from(cells)
+            .ok()
+            .and_then(|cells| sums.shift.checked_mul(cells))
+            .and_then(|offset| mean.checked_sub(offset))
+            .ok_or(AkitaError::InvalidProof)?;
+        let bound = root_sum
+            .checked_mul(root_sum)
+            .zip(offset.unsigned_abs().checked_mul(offset.unsigned_abs()))
+            .and_then(|(root, offset)| root.checked_add(offset))
+            .ok_or(AkitaError::InvalidProof)?;
+        let cap = cells
+            .checked_mul(self.cap_z2)
+            .ok_or(AkitaError::InvalidProof)?;
+        if bound > cap {
             return Err(AkitaError::InvalidProof);
         }
         Ok(())
@@ -806,14 +1219,21 @@ impl ProjectedL2Shape {
     }
 
     /// Coefficients drawn at the level's `Stage2Batch` site: `ρ_σ` for every
-    /// square set, then `ρ_{Π,j}` for every part.
+    /// square set, then `ρ_{Π,j}` for every part, then on a shifted level
+    /// `ρ_{L,k}` for every plane.
     #[must_use]
     pub fn stage2_batching_coefficients(&self) -> usize {
-        self.square_sets.len() + self.parts.len()
+        self.square_sets.len()
+            + self.parts.len()
+            + self
+                .response_shift
+                .as_ref()
+                .map_or(0, |shift| shift.linear_sum_bounds.len())
     }
 
     /// Byte length of the level's one absorbed message: every part's packed
-    /// image, then every square sum at its fixed width.
+    /// image, every square sum at its fixed width, then on a shifted level
+    /// every plane's linear sum at its fixed width ([`signed_value_bytes`]).
     #[must_use]
     pub fn message_bytes(&self) -> usize {
         self.parts
@@ -823,6 +1243,12 @@ impl ProjectedL2Shape {
                 self.square_sets
                     .iter()
                     .map(ProjectedSquareSet::square_sum_bytes),
+            )
+            .chain(
+                self.response_shift
+                    .iter()
+                    .flat_map(|shift| shift.linear_sum_bounds.iter())
+                    .map(|&bound| signed_value_bytes(bound)),
             )
             .sum()
     }
@@ -859,6 +1285,7 @@ mod tests;
 mod wire_tests {
     use super::{
         ChallengeFilter, ProjectedCells, ProjectedL2Params, ProjectedPart, ProjectedPiece,
+        ProjectedShifts,
     };
     use crate::test_fixtures::ProjectedL2Fixture;
 
@@ -884,14 +1311,23 @@ mod wire_tests {
                 piece(ProjectedCells::InnerImage, 8, 16, 7),
             ],
             challenge_filter: ChallengeFilter::Unfiltered,
+            shifts: ProjectedShifts::default(),
         };
         let fixture = ProjectedL2Fixture::new(1);
         let plain = fixture.lp.canonical_descriptor_bytes();
-        for (filter, tail) in [
-            (ChallengeFilter::Unfiltered, "00"),
-            (ChallengeFilter::Certified, "01"),
+        let shifted = ProjectedShifts { response: true };
+        for (filter, shifts, tail) in [
+            (
+                ChallengeFilter::Unfiltered,
+                ProjectedShifts::default(),
+                "00",
+            ),
+            (ChallengeFilter::Certified, ProjectedShifts::default(), "01"),
+            (ChallengeFilter::Unfiltered, shifted, "0201"),
+            (ChallengeFilter::Certified, shifted, "0301"),
         ] {
             form.challenge_filter = filter;
+            form.shifts = shifts;
             let mut lp = fixture.lp.clone();
             lp.projected_l2 = Some(form.clone());
             let bytes = lp.canonical_descriptor_bytes();
@@ -906,7 +1342,8 @@ mod wire_tests {
 
     /// `b"akita-projected-l2-v1"`, then `Z_acc`, the response radix, the parts
     /// and the pieces in little-endian fixed width, each piece its cell tag
-    /// (and plane), span, part and cap, before the filter byte.
+    /// (and plane), span, part and cap, before the filter byte, which a
+    /// shifted form raises by two and follows with its shift flags.
     const FROZEN_FORM_DESCRIPTOR: &str = "616b6974612d70726f6a65637465642d6c322d7631\
         00000040000000000000000000000000\
         06000000\

@@ -1,6 +1,7 @@
 //! Shared parameter fixtures for unit and cross-crate tests.
 
 use crate::layout::projected_l2::response_plane_envelope;
+use crate::layout::projected_l2::{shifted_lower_plane_cap, shifted_top_plane_cap};
 use crate::sis::{
     ceil_supported_l2_collision_sq, sis_l2_table_key_for_collision_sq, SisL2TableDigest,
     DEFAULT_SIS_SECURITY_POLICY,
@@ -10,8 +11,8 @@ use crate::{
     GroupOpenPhaseParams, InnerCommitMatrixParams, InnerCommitSecurityRoute,
     OpenCommitMatrixParams, OpeningClaimsLayout, OuterCommitMatrixParams, PhysicalL2NormProofShape,
     PolynomialGroupLayout, ProjectedCells, ProjectedL2Params, ProjectedPart, ProjectedPiece,
-    RelationAddressGeometry, RelationQuotientPlan, RelationWitnessGeometry, SisL2TableKey,
-    SisModulusProfileId, WitnessLayout,
+    ProjectedShifts, RelationAddressGeometry, RelationQuotientPlan, RelationWitnessGeometry,
+    SisL2TableKey, SisModulusProfileId, WitnessLayout,
 };
 use akita_challenges::FoldChallengeDistribution;
 
@@ -720,6 +721,7 @@ impl ProjectedL2Fixture {
                 ),
             ],
             challenge_filter: ChallengeFilter::Unfiltered,
+            shifts: ProjectedShifts::default(),
         }
     }
 
@@ -768,7 +770,33 @@ impl ProjectedL2Fixture {
             parts: vec![Self::PART; 1 + usize::from(plane_parts)],
             pieces,
             challenge_filter: ChallengeFilter::Unfiltered,
+            shifts: ProjectedShifts::default(),
         }
+    }
+}
+
+impl ProjectedL2Fixture {
+    /// [`Self::stored_planes`] with a shifted response: each plane one square
+    /// set at its shifted envelope (`specs/projected-l2-norm-check.md`,
+    /// Protocol: shifts and flip bits).
+    pub fn stored_shifted_planes(&self) -> ProjectedL2Params {
+        let planes = self.lp.num_digits_fold();
+        let digits = GadgetDigits::new(Self::RESPONSE_LOG_BASIS, planes);
+        let plane_cells = (self.response_len / planes) as u128;
+        let mut stored = self.stored_planes(false);
+        for piece in &mut stored.pieces {
+            if let ProjectedCells::ResponsePlane { plane } = piece.cells {
+                piece.cap = if plane as usize + 1 == planes {
+                    shifted_top_plane_cap(Self::RESPONSE_CAP, digits, plane_cells)
+                        .expect("the shifted top envelope fits u128")
+                } else {
+                    shifted_lower_plane_cap(digits, plane_cells)
+                        .expect("the shifted lower envelope fits u128")
+                };
+            }
+        }
+        stored.shifts = ProjectedShifts { response: true };
+        stored
     }
 }
 

@@ -14,7 +14,7 @@ use akita_params::{
     ChallengeFilter, ChunkedWitnessCfg, CommittedGroupBatchProfile, FoldSchedule,
     InnerCommitMatrixParams, OpenCommitMatrixParams, OpeningMethod, OuterCommitMatrixParams,
     PhysicalL2NormProofShape, ProjectedCells, ProjectedL2Params, ProjectedPart, ProjectedPiece,
-    SisL2TableKey,
+    ProjectedShifts, SisL2TableKey,
 };
 #[cfg(feature = "projected-l2")]
 use akita_params::{CommittedGroupParams, CommittedSourceEncoding, RingRelationMode};
@@ -227,6 +227,7 @@ fn make_projected(
         }],
         pieces,
         challenge_filter: filter,
+        shifts: ProjectedShifts::default(),
     });
 
     let ranks = (

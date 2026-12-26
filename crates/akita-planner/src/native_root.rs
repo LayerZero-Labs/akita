@@ -434,7 +434,7 @@ mod tests {
     };
     use akita_params::{
         ChallengeFilter, ChunkedWitnessCfg, CommittedGroupParams, GroupOpenPhaseParams,
-        ProjectedL2Params, SetupContributionMode,
+        ProjectedL2Params, ProjectedShifts, SetupContributionMode,
     };
     use akita_schedules::ValidatedScheduleCatalog;
 
@@ -870,6 +870,7 @@ mod tests {
             parts: Vec::new(),
             pieces: Vec::new(),
             challenge_filter: ChallengeFilter::Unfiltered,
+            shifts: ProjectedShifts::default(),
         });
         let mut narrow_root = schedule.clone();
         let own = narrow_root.root.params.own_group_mut();
@@ -968,6 +969,7 @@ mod tests {
             parts: Vec::new(),
             pieces: Vec::new(),
             challenge_filter: ChallengeFilter::Unfiltered,
+            shifts: ProjectedShifts::default(),
         });
         // The row audit refuses the root's stored form before the native-root
         // condition that `audit_native_root` also states: the form prices B

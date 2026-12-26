@@ -339,7 +339,9 @@ impl CommittedGroupParams {
     /// `B` ([`Self::projected_response_digits`]), and in the opening and
     /// inner-image digits a balanced digit of their bases. The top fold digit
     /// of `z = M·top + low`, with `M = B^{δ−1}` and
-    /// `|low| ≤ H_low = (B/2)·(M − 1)/(B − 1)`, is at most `⌊(r + H_low)/M⌋`.
+    /// `|low| ≤ H_low = (B/2)·(M − 1)/(B − 1)`, is at most `⌊(r + H_low)/M⌋`;
+    /// a shifted response decomposes `z + T·1`, whose top digit is at most
+    /// `⌊(r + T_max + H_low)/M⌋` ([`Self::projected_response_shift_bound`]).
     /// A part's `X_j` is the largest bound of its pieces.
     ///
     /// Bounds only, with no storage rule: the level's lift-budget and
@@ -369,7 +371,8 @@ impl CommittedGroupParams {
         let planes = digits.num_digits;
         let top_plane = response_top_plane(digits)?;
         let low = projected_digit_abs(digits.log_basis)?;
-        let top = top_fold_digit_abs(digits, response)?;
+        let shift = self.projected_response_shift_bound()?.unwrap_or(0);
+        let top = top_fold_digit_abs(digits, response.checked_add(shift).ok_or_else(overflow)?)?;
         let response_digit = if top_plane == 0 { top } else { top.max(low) };
         let plane_abs = |plane: u32| match (plane as usize).cmp(&top_plane) {
             std::cmp::Ordering::Less => Ok(low),

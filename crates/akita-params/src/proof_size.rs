@@ -303,8 +303,12 @@ impl FoldProofShape {
         .ok_or_else(|| AkitaError::InvalidSetup("opening payload size overflow".into()))?;
         let norm_check_bytes = match &self.norm_check {
             NormCheck::DigitRange(shape) => stage1_proof_bytes(*shape, challenge_field_bytes)?,
-            // One absorbed message; no Stage 1 and no range image.
-            NormCheck::ProjectedL2(shape) => shape.message_bytes(),
+            // The shift message and the absorbed message; no Stage 1 and no
+            // range image.
+            NormCheck::ProjectedL2(shape) => shape
+                .shift_message_bytes()
+                .checked_add(shape.message_bytes())
+                .ok_or_else(|| AkitaError::InvalidSetup("projected L2 message overflow".into()))?,
         };
         let stage2_bytes = sumcheck_bytes(
             self.stage2_sumcheck.num_rounds(),

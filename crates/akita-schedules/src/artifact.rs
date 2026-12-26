@@ -1059,7 +1059,7 @@ mod tests {
         };
         use akita_params::{
             ChallengeFilter, CommittedGroupParams, ProjectedCells, ProjectedL2Params,
-            ProjectedPart, ProjectedPiece,
+            ProjectedPart, ProjectedPiece, ProjectedShifts,
         };
         let hex = |bytes: &[u8]| {
             bytes
@@ -1178,6 +1178,7 @@ mod tests {
                 piece(ProjectedCells::InnerImage, 8, 16, 7),
             ],
             challenge_filter: ChallengeFilter::Certified,
+            shifts: ProjectedShifts::default(),
         };
         assert_eq!(
             serde_json::to_string(&form).unwrap(),
@@ -1275,7 +1276,8 @@ mod tests {
     #[test]
     fn a_view_takes_version_3_for_either_third_slot_state() {
         use akita_params::{
-            ChallengeFilter, ProjectedL2Params, TailSegmentGroupLayout, TerminalCoeffWidth,
+            ChallengeFilter, ProjectedL2Params, ProjectedShifts, TailSegmentGroupLayout,
+            TerminalCoeffWidth,
         };
         let mut schedule = one_recursive_fold_schedule();
         let mut group = TailSegmentGroupLayout {
@@ -1300,6 +1302,7 @@ mod tests {
             parts: Vec::new(),
             pieces: Vec::new(),
             challenge_filter: ChallengeFilter::Unfiltered,
+            shifts: ProjectedShifts::default(),
         });
         assert!(verifier_view::needs_version_3(&schedule));
     }
@@ -1313,6 +1316,7 @@ mod tests {
         };
         use akita_params::{
             ChallengeFilter, InnerCommitMatrixParams, PhysicalL2NormProofShape, ProjectedL2Params,
+            ProjectedShifts,
         };
         let mut schedule = one_recursive_fold_schedule();
         let hook = |d: usize| {
@@ -1352,6 +1356,7 @@ mod tests {
                 parts: Vec::new(),
                 pieces: Vec::new(),
                 challenge_filter,
+                shifts: ProjectedShifts::default(),
             });
         };
         set_filter(&mut schedule, ChallengeFilter::Unfiltered);
