@@ -1,6 +1,7 @@
 use super::*;
 use akita_error::checked;
 use jolt_poly::UnivariatePoly;
+use std::marker::PhantomData;
 
 fn stage2_geometry(
     lane_bits: usize,
@@ -30,7 +31,7 @@ impl<E: Field + Ring + Unreduced> RelationRangeImageProver<E> {
         let (lane_capacity, coeff_count) = stage2_geometry(lane_bits, coefficient_bits)?;
         Self::new(
             E::one(),
-            PackedSignedDigits::from_i8_digits_auto(witness),
+            WitnessCoeffs::Packed(PackedSignedDigits::from_i8_digits_auto(witness)),
             stage1_point,
             range_image_evaluation,
             basis,
@@ -52,7 +53,7 @@ impl<E: Field + Ring + Unreduced> RelationRangeImageProver<E> {
     #[tracing::instrument(skip_all, name = "RelationRangeImageProver::new")]
     pub fn new(
         batching_coeff: E,
-        w_evals_compact: PackedSignedDigits,
+        w_evals_compact: WitnessCoeffs,
         stage1_point: &[E],
         range_image_evaluation: E,
         b: usize,
@@ -151,41 +152,13 @@ impl<E: Field + Ring + Unreduced> RelationRangeImageProver<E> {
         // debug/test builds and never runs in release proving.
         #[cfg(debug_assertions)]
         {
-            let (ordinary_relation_sum, structured_relation_sum) =
-                (0..witness_len).fold((E::zero(), E::zero()), |(ordinary, structured), index| {
-                    let lane = index / coeff_count;
-                    let coefficient = index % coeff_count;
-                    let w = w_evals_compact
-                        .view()
-                        .get(index)
-                        .expect("debug relation witness index is in bounds");
-                    let witness = E::from_i64(i64::from(w));
-                    let relation_weight = match &relation_weights {
-                        RelationWeightOracle::QuotientFactored(factorization) => {
-                            factorization.common_alpha_factor()[coefficient]
-                                * factorization.relation_lane_weights()[lane]
-                        }
-                        RelationWeightOracle::ReducedDense(dense) => dense.evaluations()[index],
-                        RelationWeightOracle::Structured(oracle) => {
-                            let (even, odd) = oracle.pair(index & !1);
-                            if index % 2 == 0 {
-                                even
-                            } else {
-                                odd
-                            }
-                        }
-                    };
-                    (
-                        ordinary + witness * relation_weight,
-                        structured + witness * linear_terms.get(lane, coefficient, coeff_count),
-                    )
-                });
-            let additional_claim = additional_relation_terms
-                .as_ref()
-                .map_or_else(E::zero, |terms| terms.input_claim(&w_evals_compact));
-            if ordinary_relation_sum + structured_relation_sum + additional_claim
-                != relation_linear_claim
-            {
+            let materialized_claim = w_evals_compact.dispatch(MaterializedRelationClaim {
+                relation_weights: &relation_weights,
+                linear_terms: &linear_terms,
+                additional_relation_terms: additional_relation_terms.as_ref(),
+                coeff_count,
+            });
+            if materialized_claim != relation_linear_claim {
                 return Err(AkitaError::Internal(
                     "materialized relation weights do not match the combined relation claim".into(),
                 ));
@@ -206,20 +179,26 @@ impl<E: Field + Ring + Unreduced> RelationRangeImageProver<E> {
         };
         let mut phase = match relation_weights {
             RelationWeightOracle::QuotientFactored(weights) => {
-                let engine = CompactQuotientPrefix::new(
-                    &w_evals_compact,
-                    weights.relation_lane_weights(),
-                    &linear_terms,
-                    &split_eq,
-                    stage1_point,
-                    batching_coeff,
-                    b,
-                    live_lane_count,
-                    coefficient_bits,
-                )?;
+                // The prefix engine and the basis-32 moments read packed
+                // digits only; any other store skips both, and the ordinary
+                // coefficient round serves it.
+                let engine = match w_evals_compact.packed().ok() {
+                    Some(witness) => CompactQuotientPrefix::new(
+                        witness,
+                        weights.relation_lane_weights(),
+                        &linear_terms,
+                        &split_eq,
+                        stage1_point,
+                        batching_coeff,
+                        b,
+                        live_lane_count,
+                        coefficient_bits,
+                    )?,
+                    None => None,
+                };
                 match engine {
                     Some(engine) => Phase::CompactPrefix {
-                        witness: w_evals_compact,
+                        witness: w_evals_compact.into_packed()?,
                         weights,
                         engine: Box::new(engine),
                     },
@@ -227,13 +206,15 @@ impl<E: Field + Ring + Unreduced> RelationRangeImageProver<E> {
                         // Moments reuse the norm kernels for partially live lanes.
                         let relation_moments =
                             if b == 32 && coefficient_bits > 0 && live_lane_count < lane_capacity {
-                                CoefficientRelationMoments::from_basis32(
-                                    &w_evals_compact,
-                                    weights.relation_lane_weights(),
-                                    &linear_terms,
-                                    live_lane_count,
-                                    coeff_count,
-                                )
+                                w_evals_compact.packed().ok().and_then(|witness| {
+                                    CoefficientRelationMoments::from_basis32(
+                                        witness,
+                                        weights.relation_lane_weights(),
+                                        &linear_terms,
+                                        live_lane_count,
+                                        coeff_count,
+                                    )
+                                })
                             } else {
                                 None
                             };
@@ -357,13 +338,90 @@ impl<E: Field + Ring + Unreduced> RelationRangeImageProver<E> {
             Phase::Coefficient {
                 witness: WitnessState::CompactPrefix(witness),
                 ..
-            } => additional.round_message_compact(witness.view(), &[]),
+            } => witness.dispatch(AdditionalCompactRound(additional)),
             Phase::Coefficient {
                 witness: WitnessState::FoldedSuffix(witness),
                 ..
             }
             | Phase::Lane { witness, .. } => additional.round_message_folded(witness),
         })
+    }
+}
+
+/// `sum_i w_i * (p_i + t_i)` over the materialized ordinary weights `p` and
+/// structured linear weights `t`, plus the additional terms' input claim.
+#[cfg(debug_assertions)]
+struct MaterializedRelationClaim<'a, E: Field> {
+    relation_weights: &'a RelationWeightOracle<E>,
+    linear_terms: &'a PreparedProverLinearTerms<E>,
+    additional_relation_terms: Option<&'a AdditionalRelationTerms<E>>,
+    coeff_count: usize,
+}
+
+#[cfg(debug_assertions)]
+impl<E: Field + Ring + Unreduced> CoeffKernel for MaterializedRelationClaim<'_, E> {
+    type Output = E;
+
+    fn run<S: CoeffSlab>(self, slab: S) -> E {
+        let coeff_count = self.coeff_count;
+        let (ordinary_relation_sum, structured_relation_sum) =
+            (0..slab.len()).fold((E::zero(), E::zero()), |(ordinary, structured), index| {
+                let lane = index / coeff_count;
+                let coefficient = index % coeff_count;
+                let w: i32 = slab
+                    .get(index)
+                    .expect("debug relation witness index is in bounds")
+                    .into();
+                let witness = E::from_i64(i64::from(w));
+                let relation_weight = match self.relation_weights {
+                    RelationWeightOracle::QuotientFactored(factorization) => {
+                        factorization.common_alpha_factor()[coefficient]
+                            * factorization.relation_lane_weights()[lane]
+                    }
+                    RelationWeightOracle::ReducedDense(dense) => dense.evaluations()[index],
+                    RelationWeightOracle::Structured(oracle) => {
+                        let (even, odd) = oracle.pair(index & !1);
+                        if index % 2 == 0 {
+                            even
+                        } else {
+                            odd
+                        }
+                    }
+                };
+                (
+                    ordinary + witness * relation_weight,
+                    structured + witness * self.linear_terms.get(lane, coefficient, coeff_count),
+                )
+            });
+        let additional_claim = self
+            .additional_relation_terms
+            .map_or_else(E::zero, |terms| terms.input_claim(slab));
+        ordinary_relation_sum + structured_relation_sum + additional_claim
+    }
+}
+
+struct AdditionalCompactRound<'a, E: Field>(&'a AdditionalRelationTerms<E>);
+
+impl<E: Field + Ring + Unreduced> CoeffKernel for AdditionalCompactRound<'_, E> {
+    type Output = RoundMessage<E>;
+
+    fn run<S: CoeffSlab>(self, slab: S) -> RoundMessage<E> {
+        self.0.round_message_compact(slab, &[])
+    }
+}
+
+struct LiftCompactWitness<E>(PhantomData<E>);
+
+impl<E: Field> CoeffKernel for LiftCompactWitness<E> {
+    type Output = Vec<E>;
+
+    fn run<S: CoeffSlab>(self, slab: S) -> Vec<E> {
+        slab.iter()
+            .map(|cell| {
+                let cell: i32 = cell.into();
+                E::from_i64(i64::from(cell))
+            })
+            .collect()
     }
 }
 
@@ -418,11 +476,9 @@ impl<E: Field + Ring + Unreduced> RelationRoundState<E> {
             // Materialize before taking any vector; allocation and field work
             // must not leave the installed phase with an empty witness.
             let witness = match witness {
-                WitnessState::CompactPrefix(witness) => witness
-                    .view()
-                    .iter()
-                    .map(|digit| E::from_i64(i64::from(digit)))
-                    .collect(),
+                WitnessState::CompactPrefix(witness) => {
+                    witness.dispatch(LiftCompactWitness(PhantomData))
+                }
                 WitnessState::FoldedSuffix(witness) => {
                     release_fold_spare(witness, &mut self.witness_spare);
                     mem::take(witness)
@@ -529,7 +585,7 @@ impl<E: Field + Ring + Unreduced> RelationRangeImageProver<E> {
             // The test disables the engine before any challenge is ingested.
             let witness = witness.clone();
             self.phase = Phase::Coefficient {
-                witness: WitnessState::CompactPrefix(witness),
+                witness: WitnessState::CompactPrefix(WitnessCoeffs::Packed(witness)),
                 relation: CoefficientRelation::Factored(weights.take()),
                 relation_moments: None,
             };

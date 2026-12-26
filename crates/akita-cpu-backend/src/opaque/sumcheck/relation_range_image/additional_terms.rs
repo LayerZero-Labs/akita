@@ -11,7 +11,7 @@ use std::mem;
 use std::ops::Range;
 
 use crate::opaque::sumcheck::sum_partials;
-use crate::sources::packed_digits::{PackedSignedDigitView, PackedSignedDigits};
+use crate::sources::witness_coeffs::CoeffSlab;
 
 /// Weights per parallel task; a smaller support stays on one thread.
 const TASK_WEIGHTS: usize = 1 << 12;
@@ -60,9 +60,55 @@ fn parent_pairs<E: Field>(
     })
 }
 
+/// The negative-binary term `ρ·ẽq(r, x)·w(x)(w(x)+1)` of a compressed fold,
+/// over the sorted, disjoint support `intervals`.
+pub(crate) struct NegativeBinaryTerm<E> {
+    pub(crate) intervals: Vec<Range<usize>>,
+    /// `r`, with one variable per bit of the Stage 2 domain.
+    pub(crate) point: Vec<E>,
+    /// `ρ`.
+    pub(crate) batching: E,
+}
+
+impl<E: Field + Ring> NegativeBinaryTerm<E> {
+    /// The support's indices `x` in increasing order, and `ẽq(r, x)` for each.
+    fn support_equality(&self, domain_len: usize) -> Result<(Vec<usize>, Vec<E>), AkitaError> {
+        let expected_equality_variables = domain_len.trailing_zeros() as usize;
+        if self.point.len() != expected_equality_variables {
+            return Err(AkitaError::Internal(format!(
+                "binary equality point length: expected {expected_equality_variables}, actual {}",
+                self.point.len(),
+            )));
+        }
+        let mut previous_end = 0usize;
+        for interval in &self.intervals {
+            if interval.start >= interval.end
+                || interval.start < previous_end
+                || interval.end > domain_len
+            {
+                return Err(AkitaError::Internal(
+                    "negative-binary support interval is malformed".into(),
+                ));
+            }
+            previous_end = interval.end;
+        }
+        let binary_equality = OffsetEqWindow::new(&self.point)?;
+        let binary_indices = self
+            .intervals
+            .iter()
+            .flat_map(|interval| interval.clone())
+            .collect::<Vec<_>>();
+        let binary_values = cfg_iter!(binary_indices)
+            .map(|&index| binary_equality.eval(index))
+            .collect::<Vec<_>>();
+        Ok((binary_indices, binary_values))
+    }
+}
+
 /// Sparse Stage-2 addend over the canonical witness table.
 ///
-/// Only the compression relation and negative-binary weights are retained.
+/// Only the sparse linear weights (compression relation, and response-norm
+/// weights that do not factor) and the negative-binary weights are retained.
 /// Witness values are read from `RelationRangeImageProver`'s existing compact
 /// or folded table, avoiding a full-domain field copy and keeping the addend's
 /// work proportional to its live support.
@@ -75,24 +121,14 @@ pub struct AdditionalRelationTerms<E: Field> {
 impl<E: Field + Ring> AdditionalRelationTerms<E> {
     #[tracing::instrument(skip_all, name = "additional_relation_new")]
     pub(crate) fn new(
-        compact_witness: &PackedSignedDigits,
+        witness_len: usize,
         domain_len: usize,
         linear_weights: Vec<(usize, E)>,
-        binary_intervals: &[Range<usize>],
-        binary_equality_point: &[E],
-        binary_batching: E,
+        binary: Option<&NegativeBinaryTerm<E>>,
     ) -> Result<Self, AkitaError> {
-        if !domain_len.is_power_of_two() || compact_witness.len() > domain_len {
+        if !domain_len.is_power_of_two() || witness_len > domain_len {
             return Err(AkitaError::Internal(format!(
-                "additional relation domain or witness length: expected {domain_len}, actual {}",
-                compact_witness.len(),
-            )));
-        }
-        let expected_equality_variables = domain_len.trailing_zeros() as usize;
-        if binary_equality_point.len() != expected_equality_variables {
-            return Err(AkitaError::Internal(format!(
-                "binary equality point length: expected {expected_equality_variables}, actual {}",
-                binary_equality_point.len(),
+                "additional relation domain or witness length: expected {domain_len}, actual {witness_len}",
             )));
         }
         let mut collapsed_linear = Vec::<(usize, E)>::with_capacity(linear_weights.len());
@@ -118,37 +154,17 @@ impl<E: Field + Ring> AdditionalRelationTerms<E> {
         }
         collapsed_linear.retain(|(_, value)| !value.is_zero());
 
-        let mut previous_end = 0usize;
-        let mut binary_support_len = 0usize;
-        for interval in binary_intervals {
-            if interval.start >= interval.end
-                || interval.start < previous_end
-                || interval.end > domain_len
-            {
-                return Err(AkitaError::Internal(
-                    "negative-binary support interval is malformed".into(),
-                ));
-            }
-            binary_support_len = binary_support_len
-                .checked_add(interval.len())
-                .ok_or_else(|| AkitaError::Internal("binary support length overflow".into()))?;
-            previous_end = interval.end;
-        }
+        let ((binary_indices, binary_values), binary_batching) = match binary {
+            Some(binary) => (binary.support_equality(domain_len)?, binary.batching),
+            None => ((Vec::new(), Vec::new()), E::zero()),
+        };
 
         // Both sources are already sorted. Merge them directly instead of
         // paying one tree lookup and allocation per compression coordinate.
         let capacity = collapsed_linear
             .len()
-            .checked_add(binary_support_len)
+            .checked_add(binary_indices.len())
             .ok_or_else(|| AkitaError::Internal("sparse weight capacity overflow".into()))?;
-        let binary_equality = OffsetEqWindow::new(binary_equality_point)?;
-        let binary_indices = binary_intervals
-            .iter()
-            .flat_map(|interval| interval.clone())
-            .collect::<Vec<_>>();
-        let binary_values = cfg_iter!(binary_indices)
-            .map(|&index| binary_equality.eval(index))
-            .collect::<Vec<_>>();
         let mut weights = Vec::with_capacity(capacity);
         let mut linear = collapsed_linear.into_iter().peekable();
         let mut binary = binary_indices.into_iter().zip(binary_values).peekable();
@@ -228,13 +244,15 @@ impl<E: Field + Ring> AdditionalRelationTerms<E> {
     }
 
     #[cfg(any(debug_assertions, test))]
-    pub(crate) fn input_claim(&self, compact_witness: &PackedSignedDigits) -> E {
-        let digits = compact_witness.view();
+    pub(crate) fn input_claim<S: CoeffSlab>(&self, compact_witness: S) -> E {
         cfg_iter!(self.weights)
             .map(|weight| {
-                let witness = digits
+                let witness = compact_witness
                     .get(weight.index)
-                    .map_or_else(E::zero, |value| E::from_i64(i64::from(value)));
+                    .map_or_else(E::zero, |value| {
+                        let value: i32 = value.into();
+                        E::from_i64(i64::from(value))
+                    });
                 witness * weight.linear
                     + self.binary_batching * weight.binary * witness * (witness + E::one())
             })
@@ -308,9 +326,9 @@ impl<E: Field + Ring> AdditionalRelationTerms<E> {
     /// Round message while the witness is still packed signed digits, after
     /// the coefficient challenges `bound` have been drawn.
     #[tracing::instrument(skip_all, name = "additional_relation_compact_round")]
-    pub(super) fn round_message_compact(
+    pub(super) fn round_message_compact<S: CoeffSlab>(
         &self,
-        compact_witness: PackedSignedDigitView<'_>,
+        compact_witness: S,
         bound: &[E],
     ) -> super::RoundMessage<E>
     where
@@ -329,7 +347,10 @@ impl<E: Field + Ring> AdditionalRelationTerms<E> {
                 .fold(E::zero(), |sum, (offset, &weight)| {
                     compact_witness
                         .get(index * stride + offset)
-                        .map_or(sum, |value| sum + weight * E::from_i64(i64::from(value)))
+                        .map_or(sum, |value| {
+                            let value: i32 = value.into();
+                            sum + weight * E::from_i64(i64::from(value))
+                        })
                 })
         })
     }
@@ -339,9 +360,9 @@ impl<E: Field + Ring> AdditionalRelationTerms<E> {
     /// The witness-dependent factors are small integers here. Accumulate their
     /// products without reducing after every multiplication, matching the
     /// compact ordinary-relation kernel used by the surrounding Stage 2 prover.
-    fn round_message_compact_initial(
+    fn round_message_compact_initial<S: CoeffSlab>(
         &self,
-        compact_witness: PackedSignedDigitView<'_>,
+        compact_witness: S,
     ) -> super::RoundMessage<E>
     where
         E: Unreduced,
@@ -350,7 +371,12 @@ impl<E: Field + Ring> AdditionalRelationTerms<E> {
         let task = |range: Range<usize>| {
             let mut coefficients = [E::SmallProduct::zero(); 6];
             for (parent, linear, binary) in parent_pairs(&self.weights[range]) {
-                let witness_at = |index| compact_witness.get(index).map_or(0, i64::from);
+                let witness_at = |index| {
+                    compact_witness.get(index).map_or(0, |value| {
+                        let value: i32 = value.into();
+                        i64::from(value)
+                    })
+                };
                 let witness = witness_at(2 * parent);
                 let witness_delta = witness_at(2 * parent + 1) - witness;
                 let linear_delta = linear[1] - linear[0];

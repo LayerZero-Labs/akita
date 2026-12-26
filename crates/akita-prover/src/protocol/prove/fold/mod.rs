@@ -11,7 +11,9 @@ use jolt_field::AdditiveGroup;
 mod commitment;
 pub(super) use commitment::{commit_next_witness, CommittedNextWitness};
 
-use akita_params::{FoldProofShape, InnerCommitSecurityRoute, OpeningClaimsLayout};
+use akita_params::{
+    FoldPredecessor, FoldProofShape, InnerCommitSecurityRoute, OpeningClaimsLayout,
+};
 use akita_types::{
     CoefficientPackingBatchSemantics, DigitRangeEqualityPoint, NormCheckTerms, OpeningFamily,
     PhysicalResponsePlan, RelationRangeImagePlan, ResponseNormTerm,
@@ -532,7 +534,7 @@ pub(in crate::protocol::prove) fn prove_fold<F, E, B, C>(
     grinding: &mut akita_types::ProverGrinding<'_, C>,
     level: usize,
     lp: &CommittedGroupParams,
-    predecessor: Option<&CommittedGroupParams>,
+    predecessor: FoldPredecessor<'_>,
     next_params: FoldSuccessorParams<'_>,
     expected_output_witness_len: usize,
     next_witness_binding: akita_params::NextWitnessBindingPolicy,
@@ -576,8 +578,9 @@ where
         next_params.recursive().map(|params| &params.params),
     )?;
     // Extension seam: projected L2 norm check (#538). Refuses a projected-L2
-    // level before any of its transcript activity; the norm-check engines
-    // take its place here.
+    // level once its opening claims are bound and reduced, before its
+    // opening payload and norm-check messages; the norm-check engines take
+    // its place here.
     fold_shape.digit_range_plan()?;
     fold_shape.validate_base_field_bits(F::MODULUS_BITS)?;
     let PreparedFold {

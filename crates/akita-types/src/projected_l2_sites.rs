@@ -28,8 +28,11 @@ impl ProjectedL2Message {
     /// # Errors
     ///
     /// Returns [`AkitaError::InvalidInput`] when the message does not match
-    /// the shape's part and square-set counts, an image fails its plan, or a
-    /// square sum exceeds its cap.
+    /// the shape's part and square-set counts, an image fails its plan, a
+    /// square sum exceeds its cap, or the square sums bound a response norm
+    /// above `cap_Z2` ([`ProjectedL2Shape::check_response_norm`]): every check
+    /// the receiver applies, so a prover message fails here, before the
+    /// transcript absorbs it.
     pub fn encode(&self, shape: &ProjectedL2Shape) -> Result<Vec<u8>, AkitaError> {
         if self.images.len() != shape.parts().len()
             || self.square_sums.len() != shape.square_sets().len()
@@ -50,12 +53,21 @@ impl ProjectedL2Message {
             }
             bytes.extend_from_slice(&sum.to_le_bytes()[..set.square_sum_bytes()]);
         }
+        shape
+            .check_response_norm(&self.square_sums)
+            .map_err(|error| match error {
+                AkitaError::InvalidProof => AkitaError::InvalidInput(
+                    "projected L2 square sums bound a response norm above cap_Z2".into(),
+                ),
+                other => other,
+            })?;
         Ok(bytes)
     }
 
     /// Decode a received message, checking every image against its plan,
     /// every square sum against its cap, and the response norm the square
-    /// sums bound against `cap_Z2` ([`ProjectedL2Shape::check_response_norm`]).
+    /// sums bound against `cap_Z2`
+    /// ([`ProjectedL2Shape::check_response_norm`]).
     fn decode(shape: &ProjectedL2Shape, bytes: &[u8]) -> Result<Self, AkitaError> {
         if bytes.len() != shape.message_bytes() {
             return Err(AkitaError::InvalidProof);
@@ -103,20 +115,22 @@ impl ProjectedL2Message {
 
 /// Exchange a projected-L2 level's message and decode it.
 ///
-/// The prover passes its encoded message; the verifier passes
-/// `shape.message_bytes()` zero bytes, which the channel replaces.
+/// The prover passes its message, which is encoded here; the verifier passes
+/// `None` and receives the message from the channel.
 ///
 /// # Errors
 ///
 /// Returns [`AkitaError::InvalidInput`] on a masked channel, whose plain
-/// exchange would publish the integers, and [`AkitaError::InvalidProof`] when
-/// the received message has the wrong length, an image fails its plan, a
-/// square sum exceeds its cap, or the response norm exceeds `cap_Z2`.
+/// exchange would publish the integers, or for a prover message that does not
+/// encode in the shape's layout, before any transcript activity; and
+/// [`AkitaError::InvalidProof`] when the received message has an image outside
+/// its plan, a square sum above its cap or a response norm above `cap_Z2`,
+/// after which the transcript is poisoned.
 pub fn projected_l2_message<F, G>(
     grinding: &mut G,
     level: u32,
     shape: &ProjectedL2Shape,
-    message: &mut [u8],
+    message: Option<&ProjectedL2Message>,
 ) -> Result<ProjectedL2Message, AkitaError>
 where
     F: Field + CanonicalEncoding,
@@ -128,7 +142,16 @@ where
             "projected L2 norm check requires a clear channel".into(),
         ));
     }
-    let len = u64::try_from(message.len())
+    let mut bytes = match message {
+        Some(message) => message.encode(shape)?,
+        None => vec![0; shape.message_bytes()],
+    };
+    if bytes.len() != shape.message_bytes() {
+        return Err(AkitaError::InvalidInput(
+            "projected L2 message is not its shape's length".into(),
+        ));
+    }
+    let len = u64::try_from(bytes.len())
         .map_err(|_| AkitaError::InvalidInput("projected L2 message length overflow".into()))?;
     state.context(ProtocolContextRecord::new(
         ProtocolSiteId {
@@ -142,8 +165,9 @@ where
         len,
         0,
     ));
-    state.exchange(message)?;
-    ProjectedL2Message::decode(shape, message)
+    state.exchange(&mut bytes)?;
+    let decoded = ProjectedL2Message::decode(shape, &bytes);
+    state.guard(decoded)
 }
 
 #[cfg(all(test, feature = "prover"))]

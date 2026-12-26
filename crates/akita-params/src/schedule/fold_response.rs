@@ -8,12 +8,28 @@ use super::{CommittedSourceEncoding, FoldSchedule};
 use crate::layout::projected_l2::top_plane_scale;
 use crate::sis::{fold_witness_beta_inf, FoldChallengeNorms, FoldWitnessNorms};
 use crate::{
-    balanced_signed_digit_abs_bound, CommittedGroupParams, GroupOpenPhaseParams, OpeningMethod,
-    ProjectedCellBounds, ProjectedCells,
+    balanced_signed_digit_abs_bound, CommittedGroupParams, GadgetDigits, GroupOpenPhaseParams,
+    OpeningMethod, ProjectedCellBounds, ProjectedCells, TerminalCoeffWidth,
+    TerminalResponsePolicyId,
 };
 
 fn overflow() -> AkitaError {
     AkitaError::InvalidSetup("honest fold response bound overflows u128".into())
+}
+
+/// Bound on the top fold digit of a response coefficient of magnitude at most
+/// `response`, under the response digits `digits` of radix `B` and count `δ`:
+/// `⌊(response + H_low)/M⌋` with `M = B^{δ−1}` and
+/// `H_low = (B/2)·(M − 1)/(B − 1)`, which is `response` itself at `δ = 1`.
+fn top_fold_digit_abs(digits: GadgetDigits, response: u128) -> Result<u128, AkitaError> {
+    let radix = 1u128.checked_shl(digits.log_basis).ok_or_else(overflow)?;
+    let (top_scale, low_weights) =
+        top_plane_scale(radix, digits.num_digits).ok_or_else(overflow)?;
+    Ok(low_weights
+        .checked_mul(radix / 2)
+        .and_then(|low_reach| response.checked_add(low_reach))
+        .ok_or_else(overflow)?
+        / top_scale)
 }
 
 /// Worst-case `||z||_inf` of a response `z = sum c_{p,b} * s_{p,b}` over
@@ -117,19 +133,29 @@ impl CommittedGroupParams {
     ///
     /// A group's accepted response is within both its worst case and the
     /// range the fold acceptance check enforces on each chunk response. A
-    /// chunked fold also carries the sum of its chunk responses.
+    /// chunked fold also carries the sum of its chunk responses. The own
+    /// group of a projected-L2 fold accepts on `‖z‖² ≤ Z_acc` instead, with
+    /// no digit range: its response is within
+    /// [`ProjectedCellBounds::response`], `min(β_∞, ⌊√Z_acc⌋)`.
     fn accepted_fold_response_abs(
         &self,
         predecessor_coeff_abs: Option<u64>,
     ) -> Result<u128, AkitaError> {
         let num_chunks = self.witness_chunk.num_chunks.max(1) as u128;
-        self.max_over_groups(predecessor_coeff_abs, |group, source_coeff_abs| {
+        let digit_range_abs = |group: &GroupOpenPhaseParams, source_coeff_abs| {
             let (negative, positive) = group.fold_acceptance_digit_bounds();
             Ok(
                 group_response_abs(group, group.num_live_blocks(), source_coeff_abs)?
                     .min(negative.max(positive).saturating_mul(num_chunks)),
             )
-        })
+        };
+        let Some(bounds) = self.projected_cell_bounds(predecessor_coeff_abs)? else {
+            return self.max_over_groups(predecessor_coeff_abs, digit_range_abs);
+        };
+        self.preceding_group_iter()
+            .try_fold(bounds.response, |max, group| {
+                Ok(max.max(digit_range_abs(group, inner_digit_abs(group)?)?))
+            })
     }
 
     /// The deterministic bounds on the honest cells of this fold, or `None`
@@ -141,10 +167,12 @@ impl CommittedGroupParams {
     /// is the own group's worst-case envelope [`fold_witness_beta_inf`],
     /// `blocks·κ₁·|s|∞` for one polynomial, and the honest prover accepts
     /// only a response with `‖z‖² ≤ Z_acc`, the stored acceptance cap. Below
-    /// the top fold digit, and in the opening and inner-image digits, a cell
-    /// is a balanced digit of its basis. The top fold digit of `z = M·top + low`, with `M = B^{δ−1}`
-    /// and `|low| ≤ H_low = (B/2)·(M − 1)/(B − 1)`, is at most
-    /// `⌊(r + H_low)/M⌋`. A part's `X_j` is the largest bound of its pieces.
+    /// the top fold digit a cell is a balanced digit of the response radix
+    /// `B` ([`Self::projected_response_digits`]), and in the opening and
+    /// inner-image digits a balanced digit of their bases. The top fold digit
+    /// of `z = M·top + low`, with `M = B^{δ−1}` and
+    /// `|low| ≤ H_low = (B/2)·(M − 1)/(B − 1)`, is at most `⌊(r + H_low)/M⌋`.
+    /// A part's `X_j` is the largest bound of its pieces.
     ///
     /// Bounds only, with no storage rule: the level's lift-budget and
     /// cell-bound checks read `X_j`, and the prover's storage admission
@@ -152,23 +180,24 @@ impl CommittedGroupParams {
     ///
     /// # Errors
     ///
-    /// Returns [`AkitaError::InvalidSetup`] when a basis has no signed-digit
-    /// kernel, a piece names a plane or part outside the fold, or a bound
-    /// overflows.
+    /// Returns [`AkitaError::InvalidSetup`] when a radix is below 2, the fold
+    /// has no fold digit, a piece names a plane or part outside the fold or
+    /// the whole response of a fold of several digits, or a bound overflows.
     pub fn projected_cell_bounds(
         &self,
         predecessor_coeff_abs: Option<u64>,
     ) -> Result<Option<ProjectedCellBounds>, AkitaError> {
-        let Some(stored) = &self.projected_l2 else {
+        let (Some(stored), Some(digits)) = (&self.projected_l2, self.projected_response_digits())
+        else {
             return Ok(None);
         };
         let own = self.own_group();
+        // A balanced digit of radix `2^log_basis` is at most half the radix.
         let digit_abs = |log_basis: u32| {
-            balanced_signed_digit_abs_bound(log_basis)
-                .map(u128::from)
-                .ok_or_else(|| {
-                    AkitaError::InvalidSetup("projected L2 basis has no signed-digit kernel".into())
-                })
+            log_basis
+                .checked_sub(1)
+                .and_then(|shift| 1u128.checked_shl(shift))
+                .ok_or_else(|| AkitaError::InvalidSetup("projected L2 radix is below 2".into()))
         };
         let response = group_response_abs(
             own,
@@ -176,18 +205,13 @@ impl CommittedGroupParams {
             self.own_source_abs(predecessor_coeff_abs)?,
         )?
         .min(stored.response_acceptance_cap.isqrt());
-        let planes = self.num_digits_fold();
-        let low = digit_abs(own.log_basis_open())?;
-        let radix = 1u128
-            .checked_shl(own.log_basis_open())
-            .ok_or_else(overflow)?;
-        let (top_scale, low_weights) = top_plane_scale(radix, planes).ok_or_else(overflow)?;
-        let top = low
-            .checked_mul(low_weights)
-            .and_then(|low_reach| response.checked_add(low_reach))
-            .ok_or_else(overflow)?
-            / top_scale;
-        let plane_abs = |plane: u32| match (plane as usize).cmp(&planes.saturating_sub(1)) {
+        let planes = digits.num_digits;
+        let top_plane = planes.checked_sub(1).ok_or_else(|| {
+            AkitaError::InvalidSetup("projected L2 level has no fold digit".into())
+        })?;
+        let low = digit_abs(digits.log_basis)?;
+        let top = top_fold_digit_abs(digits, response)?;
+        let plane_abs = |plane: u32| match (plane as usize).cmp(&top_plane) {
             std::cmp::Ordering::Less => Ok(low),
             std::cmp::Ordering::Equal => Ok(top),
             std::cmp::Ordering::Greater => Err(AkitaError::InvalidSetup(
@@ -199,9 +223,15 @@ impl CommittedGroupParams {
         for piece in &stored.pieces {
             let cell_abs = match piece.cells {
                 ProjectedCells::Response if planes == 1 => response,
-                ProjectedCells::Response => low.max(top),
+                ProjectedCells::Response => {
+                    return Err(AkitaError::InvalidSetup(
+                        "projected L2 piece covers the whole response of a level of several \
+                         fold digits"
+                            .into(),
+                    ))
+                }
                 ProjectedCells::ResponsePlane { plane } => plane_abs(plane)?,
-                ProjectedCells::Opening => low,
+                ProjectedCells::Opening => digit_abs(own.log_basis_open())?,
                 ProjectedCells::InnerImage => digit_abs(own.log_basis_outer())?,
             };
             let part = parts.get_mut(piece.part as usize).ok_or_else(|| {
@@ -217,6 +247,32 @@ impl CommittedGroupParams {
         }))
     }
 
+    /// Bound `R` with `-R ≤ c < R` on every response digit a projected-L2
+    /// fold's honest prover can emit, or `None` on a fold without the norm
+    /// check: past the top fold digit of a response the acceptance cap
+    /// `Z_acc` admits, whose coefficients are at most `⌊√Z_acc⌋` whatever the
+    /// predecessor, and, at two or more fold digits, `B/2`, the balanced
+    /// range of the response radix `B`. Every other cell is a balanced digit
+    /// of [`Self::witness_log_basis`].
+    pub(crate) fn projected_response_coeff_abs(&self) -> Result<Option<u128>, AkitaError> {
+        let (Some(stored), Some(digits)) = (&self.projected_l2, self.projected_response_digits())
+        else {
+            return Ok(None);
+        };
+        let top = top_fold_digit_abs(digits, stored.response_acceptance_cap.isqrt())?
+            .checked_add(1)
+            .ok_or_else(overflow)?;
+        if digits.num_digits < 2 {
+            return Ok(Some(top));
+        }
+        let low = digits
+            .log_basis
+            .checked_sub(1)
+            .and_then(|shift| 1u128.checked_shl(shift))
+            .ok_or_else(|| AkitaError::InvalidSetup("projected L2 radix is below 2".into()))?;
+        Ok(Some(top.max(low)))
+    }
+
     /// Largest worst-case contribution of one block to a response of this
     /// fold, over its groups.
     fn block_contribution_abs(
@@ -230,6 +286,101 @@ impl CommittedGroupParams {
 }
 
 impl FoldSchedule {
+    /// Coefficient bound of the source the terminal fold commits: its
+    /// producer's [`CommittedGroupParams::witness_coeff_abs`], doubled under
+    /// the tensor subfield projection that `extension_degree` selects.
+    fn terminal_source_abs(&self, extension_degree: usize) -> Result<u64, AkitaError> {
+        let producer = self
+            .recursive_folds
+            .last()
+            .map_or(&self.root.params, |fold| &fold.params);
+        committed_source_abs(
+            CommittedSourceEncoding::for_producer(
+                OpeningMethod::EvaluationTrace,
+                extension_degree,
+                self.terminal.d_a(),
+                0,
+                false,
+            ),
+            producer.witness_coeff_abs()?,
+        )
+    }
+
+    /// `β_∞` of the terminal fold: the largest absolute coefficient of an
+    /// honest terminal response, by the envelope `sis::fold_witness_beta_inf`
+    /// over the terminal's live blocks at the coefficient bound of the source
+    /// it commits.
+    ///
+    /// `extension_degree` selects the source encoding of the terminal fold,
+    /// which the schedule does not store.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AkitaError::InvalidSetup`] when the producer's witness basis
+    /// has no signed-digit kernel, the terminal has no live block, or the
+    /// bound overflows.
+    pub fn terminal_response_beta_inf(&self, extension_degree: usize) -> Result<u128, AkitaError> {
+        response_abs(
+            self.terminal.blocks.live_blocks,
+            1,
+            &self.terminal.fold_challenge_config,
+            self.terminal.d_a(),
+            self.terminal_source_abs(extension_degree)?,
+        )
+    }
+
+    /// Extension seam: projected L2 norm check (#538). The terminal cell
+    /// width `policy` fixes for this schedule: `I16` on a Linf route, and
+    /// [`TerminalResponsePolicyId::l2_route_coeff_width`] at
+    /// [`Self::terminal_response_beta_inf`] on an L2 route.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`TerminalResponsePolicyId::l2_route_coeff_width`]
+    /// and [`Self::terminal_response_beta_inf`].
+    pub fn terminal_coeff_width(
+        &self,
+        policy: TerminalResponsePolicyId,
+        extension_degree: usize,
+    ) -> Result<TerminalCoeffWidth, AkitaError> {
+        match self.terminal.response_l2_sq_cap() {
+            Some(cap) => policy
+                .l2_route_coeff_width(cap, || self.terminal_response_beta_inf(extension_degree)),
+            None => Ok(TerminalCoeffWidth::I16),
+        }
+    }
+
+    /// Extension seam: projected L2 norm check (#538). Store
+    /// [`Self::terminal_coeff_width`] as the terminal group's cell width. The
+    /// planner applies it to every schedule it assembles, after
+    /// `TerminalResponseShape::derive` fixed the rest of the shape. The
+    /// width depends on the producer fold, which a terminal-only suffix does
+    /// not know, so the planner ranks candidates by the descriptor of their
+    /// `I16` form; an `I32` schedule's descriptor carries the width that this
+    /// method stores after ranking.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`Self::terminal_coeff_width`], and
+    /// [`AkitaError::Internal`] when the terminal shape does not have exactly
+    /// one group.
+    pub fn fix_terminal_coeff_width(
+        &mut self,
+        policy: TerminalResponsePolicyId,
+        extension_degree: usize,
+    ) -> Result<(), AkitaError> {
+        let coeff_width = self.terminal_coeff_width(policy, extension_degree)?;
+        match self.terminal.response_shape.layout.groups.as_mut_slice() {
+            [group] => {
+                group.coeff_width = coeff_width;
+                Ok(())
+            }
+            _ => Err(AkitaError::Internal(
+                "terminal response shape does not have exactly one group".into(),
+            )),
+        }
+    }
+
     /// Reject a schedule in which an honest fold can exceed `capacity` in
     /// absolute value, in a response its prover accepted or in one block's
     /// contribution to a response.
@@ -293,32 +444,25 @@ impl FoldSchedule {
                 }
                 Ok(())
             };
-        let mut producer = &self.root.params;
-        check("root fold", producer, None)?;
-        for (index, fold) in self.recursive_folds.iter().enumerate() {
+        let folds = std::iter::once(&self.root.params)
+            .chain(self.recursive_folds.iter().map(|fold| &fold.params));
+        for (level, params) in folds.enumerate() {
+            let fold = match level.checked_sub(1) {
+                None => "root fold".to_string(),
+                Some(index) => format!("recursive fold {index}"),
+            };
             check(
-                &format!("recursive fold {index}"),
-                &fold.params,
-                Some(producer.witness_coeff_abs()?),
+                &fold,
+                params,
+                self.fold_predecessor(level)?.witness_coeff_abs()?,
             )?;
-            producer = &fold.params;
         }
-        let terminal_source_abs = committed_source_abs(
-            CommittedSourceEncoding::for_producer(
-                OpeningMethod::EvaluationTrace,
-                extension_degree,
-                self.terminal.d_a(),
-                0,
-                false,
-            ),
-            producer.witness_coeff_abs()?,
-        )?;
         let terminal = response_abs(
             1,
             1,
             &self.terminal.fold_challenge_config,
             self.terminal.d_a(),
-            terminal_source_abs,
+            self.terminal_source_abs(extension_degree)?,
         )?;
         if terminal > capacity {
             return Err(over_capacity("terminal fold", BLOCK, terminal));
@@ -333,7 +477,9 @@ mod tests {
 
     use super::*;
     use crate::test_fixtures::{sample_level_params, ProjectedL2Fixture};
-    use crate::{PolynomialGroupLayout, ProjectedCellBounds, ProjectedPiece};
+    use crate::{
+        FoldParams, PolynomialGroupLayout, ProjectedCellBounds, ProjectedPiece, TerminalFoldParams,
+    };
 
     const I32_CAPACITY: u128 = i32::MAX as u128;
 
@@ -428,6 +574,34 @@ mod tests {
     }
 
     #[test]
+    fn a_projected_level_accepts_within_its_acceptance_cap_not_a_digit_range() {
+        let (_, lp) = projected(1);
+        // One balanced radix-8 digit reaches at most 4; the projected level's
+        // response reaches `min(β_∞, 2^15)`: 51·4 at the root, 2^15 under a
+        // predecessor bound of 2^14.
+        assert_eq!(lp.accepted_fold_response_abs(None).unwrap(), 51 * 4);
+        assert_eq!(
+            lp.accepted_fold_response_abs(Some(1 << 14)).unwrap(),
+            1 << 15
+        );
+    }
+
+    #[test]
+    fn a_projected_producer_bounds_its_witness_by_its_response_digits() {
+        let (_, mut lp) = projected(2);
+        // Radix 8 at two digits: the top digit of a response of size at most
+        // 2^15 is at most ⌊(2^15 + 4)/8⌋ = 4,096, past which the half-open
+        // bound is 4,097.
+        assert_eq!(lp.witness_coeff_abs().unwrap(), 4_097);
+        // Radix 2^16: the top digit is at most ⌊(2^15 + 2^15)/2^16⌋ = 1 and
+        // a lower digit reaches 2^15.
+        lp.projected_l2.as_mut().unwrap().response_log_basis = 16;
+        assert_eq!(lp.witness_coeff_abs().unwrap(), 1 << 15);
+        lp.projected_l2 = None;
+        assert_eq!(lp.witness_coeff_abs().unwrap(), 4);
+    }
+
+    #[test]
     fn accepted_response_is_capped_by_the_acceptance_range() {
         let mut params = widest_shipped_root();
         params.own_group_mut().profile.group = PolynomialGroupLayout::new(20, 3);
@@ -450,6 +624,40 @@ mod tests {
         assert_eq!(
             params.accepted_fold_response_abs(None).unwrap(),
             own_worst_response(&params, None)
+        );
+    }
+
+    #[test]
+    fn terminal_beta_inf_folds_the_producer_witness_bound_over_the_live_blocks() {
+        let producer = sample_level_params();
+        let source = u128::from(producer.witness_coeff_abs().unwrap());
+        let mut terminal = TerminalFoldParams::from_expanded_group(sample_level_params());
+        terminal.blocks.live_blocks = 6;
+        terminal.fold_challenge_config = FoldChallengeDistribution::pm1_only(31);
+        assert!(31 < terminal.d_a());
+        let schedule = FoldSchedule {
+            root_accumulated_setup_prefix_len: 0,
+            root: FoldParams {
+                params: producer,
+                input_witness_len: 0,
+                output_witness_len: 0,
+            },
+            recursive_folds: Vec::new(),
+            terminal,
+        };
+        assert_eq!(
+            schedule.terminal_response_beta_inf(1).unwrap(),
+            6 * 31 * source
+        );
+        assert_eq!(
+            schedule.terminal_response_beta_inf(2).unwrap(),
+            6 * 31 * 2 * source
+        );
+        assert_eq!(
+            schedule
+                .terminal_coeff_width(TerminalResponsePolicyId::I32CellsSearchedRiceV1, 1)
+                .unwrap(),
+            TerminalCoeffWidth::I16
         );
     }
 }

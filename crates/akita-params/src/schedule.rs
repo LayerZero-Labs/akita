@@ -403,26 +403,37 @@ impl TerminalFoldParams {
     }
 
     /// Extension seam: projected L2 norm check (#538). Validate the terminal
-    /// group's cell width: `I32` cells need the `projected-l2` feature, an L2
-    /// route with no Linf cap, and exactly the width
-    /// [`crate::TerminalCoeffWidth::of_l2_cap`] assigns the route's cap.
-    pub fn validate_terminal_coeff_width(&self) -> Result<(), AkitaError> {
+    /// group's cell width and return it: `I32` cells need the `projected-l2`
+    /// feature, an L2 route with no Linf cap, and `x_term` at most
+    /// `⌊√response_l2_sq_cap⌋`, so the cells are never wider than the
+    /// coefficient bound the L2 cap implies. Decoding at `x_term` refuses
+    /// responses with a coefficient above it that the L2 check would admit:
+    /// soundness rests on the L2 check, and completeness on honest
+    /// coefficients staying within the width schedule validation requires
+    /// ([`FoldSchedule::terminal_coeff_width`]).
+    ///
+    /// Reads the terminal alone.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AkitaError::InvalidSetup`] for a width the terminal does not
+    /// admit, and [`AkitaError::Internal`] when the shape does not have
+    /// exactly one group.
+    pub fn validate_terminal_coeff_width(&self) -> Result<crate::TerminalCoeffWidth, AkitaError> {
         let group = self.terminal_group()?;
-        if group.coeff_width.is_i16() {
-            return Ok(());
-        }
+        let crate::TerminalCoeffWidth::I32 { x_term } = group.coeff_width else {
+            return Ok(group.coeff_width);
+        };
         group.coeff_width.validate()?;
         let cap = self.response_l2_sq_cap().ok_or_else(|| {
             AkitaError::InvalidSetup("terminal i32 cells require an L2 route".into())
         })?;
-        if group.z_linf_cap.is_some()
-            || crate::TerminalCoeffWidth::of_l2_cap(cap)? != group.coeff_width
-        {
+        if group.z_linf_cap.is_some() || x_term > cap.isqrt() {
             return Err(AkitaError::InvalidSetup(
-                "terminal i32 cells disagree with the L2 route's coefficient bound".into(),
+                "terminal i32 cells exceed the L2 route's coefficient bound".into(),
             ));
         }
-        Ok(())
+        Ok(group.coeff_width)
     }
 
     /// Verifier-enforced complete physical L2 cap for a clear terminal route.
@@ -448,6 +459,44 @@ impl TerminalFoldParams {
         self.blocks.append_descriptor_bytes(bytes);
         self.inner.append_descriptor_bytes(bytes);
         self.fold.append_descriptor_bytes(bytes);
+    }
+}
+
+/// The fold whose witness a nonterminal fold folds, as
+/// [`crate::FoldProofShape::derive`] reads it.
+///
+/// A projected-L2 level bounds its cells by its predecessor's witness bound,
+/// so a caller states which predecessor it means; no other level reads it.
+#[derive(Clone, Copy, Debug)]
+pub enum FoldPredecessor<'a> {
+    /// The fold is the root, whose own group commits balanced digits of its
+    /// inner basis.
+    Root,
+    /// The fold reads the witness this fold emitted.
+    Level(&'a CommittedGroupParams),
+    /// A planner candidate whose predecessor is not fixed yet. A projected-L2
+    /// level refuses it.
+    Unplanned,
+}
+
+impl FoldPredecessor<'_> {
+    /// Coefficient bound of the witness the fold reads: `None` at the root,
+    /// otherwise the predecessor's
+    /// [`CommittedGroupParams::witness_coeff_abs`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AkitaError::UnsupportedSchedule`] for
+    /// [`Self::Unplanned`], and the errors of
+    /// [`CommittedGroupParams::witness_coeff_abs`].
+    pub fn witness_coeff_abs(self) -> Result<Option<u64>, AkitaError> {
+        match self {
+            Self::Root => Ok(None),
+            Self::Level(params) => params.witness_coeff_abs().map(Some),
+            Self::Unplanned => Err(AkitaError::UnsupportedSchedule(
+                "a fold without a planned predecessor has no source bound".into(),
+            )),
+        }
     }
 }
 
@@ -513,6 +562,43 @@ pub struct FoldScheduleDescriptorStep<'a> {
 impl FoldSchedule {
     pub fn num_fold_levels(&self) -> usize {
         self.recursive_folds.len() + 2
+    }
+
+    /// Whether a nonterminal fold of the schedule runs the projected L2 norm
+    /// check.
+    #[must_use]
+    pub fn has_projected_l2_level(&self) -> bool {
+        self.root.params.projected_l2.is_some()
+            || self
+                .recursive_folds
+                .iter()
+                .any(|fold| fold.params.projected_l2.is_some())
+    }
+
+    /// The predecessor of nonterminal fold `level`: [`FoldPredecessor::Root`]
+    /// at level 0, otherwise the fold at `level − 1`, the root's at level 1.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AkitaError::InvalidSetup`] when `level` is past the last
+    /// nonterminal fold.
+    pub fn fold_predecessor(&self, level: usize) -> Result<FoldPredecessor<'_>, AkitaError> {
+        let past_last =
+            || AkitaError::InvalidSetup("fold level is past the last nonterminal fold".into());
+        if level > self.recursive_folds.len() {
+            return Err(past_last());
+        }
+        Ok(match level {
+            0 => FoldPredecessor::Root,
+            1 => FoldPredecessor::Level(&self.root.params),
+            _ => FoldPredecessor::Level(
+                &level
+                    .checked_sub(2)
+                    .and_then(|index| self.recursive_folds.get(index))
+                    .ok_or_else(past_last)?
+                    .params,
+            ),
+        })
     }
 
     pub fn root_fold(&self) -> &FoldParams {

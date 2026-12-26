@@ -5,7 +5,7 @@ mod tests {
     //! in the PCS transcript-hardening and protocol-soundness suites.
 
     use akita_params::proof_size::*;
-    use akita_params::{CommittedGroupParams, DigitRangePlan};
+    use akita_params::{CommittedGroupParams, DigitRangePlan, FoldPredecessor};
 
     use akita_challenges::FoldChallengeDistribution;
     use akita_error::AkitaError;
@@ -77,7 +77,7 @@ mod tests {
             &opening_layout,
             extension_degree,
             relation_geometry,
-            None,
+            FoldPredecessor::Root,
             next_outer_payload,
         )?
         .encoded_len(base_field_bits, challenge_field_bits)
@@ -417,7 +417,7 @@ mod tests {
                         output_witness_len,
                     )
                     .unwrap(),
-                None,
+                FoldPredecessor::Root,
                 Some(&successor),
             )
             .and_then(|shape| shape.encoded_len(128, 128))

@@ -235,7 +235,7 @@ fn suffix_opening_views_share_packed_digit_storage() {
     let witness = RecursiveWitnessFlat::from_i8_digits(digits.clone());
     let opening: SuffixWitnessView<'_, F, D> = witness.opening_view().expect("opening view");
     assert_eq!(
-        opening.padded_ring_elems,
+        opening.geometry.padded_ring_elems,
         <RecursiveWitnessFlat as RootPolyShape<F, D>>::num_ring_elems(&witness)
     );
     for (index, chunk) in digits.chunks_exact(D).enumerate() {
@@ -252,14 +252,14 @@ fn suffix_opening_views_share_packed_digit_storage() {
 fn recursive_owner_keeps_only_exact_packed_digits() {
     const D: usize = 64;
     let witness = RecursiveWitnessFlat::from_i8_digits(vec![-4, -1, 0, 3, 2]);
-    assert_eq!(witness.packed_digits().bit_width(), 3);
-    assert_eq!(witness.packed_digits().encoded_bytes().len(), 2);
+    assert_eq!(witness.coeffs().packed().unwrap().bit_width(), 3);
+    assert_eq!(witness.coeffs().packed().unwrap().encoded_bytes().len(), 2);
 
     let aligned = witness
         .align_for_commitment_ring_dim(D)
         .expect("commitment alignment");
     assert_eq!(aligned.committed_coeff_len().unwrap(), D);
-    assert_eq!(aligned.packed_digits().encoded_bytes().len(), 2);
+    assert_eq!(aligned.coeffs().packed().unwrap().encoded_bytes().len(), 2);
     assert_eq!(aligned.to_i8_digits(), [-4, -1, 0, 3, 2]);
 }
 
@@ -271,8 +271,8 @@ fn commitment_padding_does_not_create_live_blocks() {
         .expect("commitment alignment");
     let view = witness.view::<F, D>().expect("aligned view");
 
-    assert_eq!(view.live_ring_elems, 70);
-    assert!(view.padded_ring_elems >= view.live_ring_elems);
+    assert_eq!(view.geometry.live_ring_elems, 70);
+    assert!(view.geometry.padded_ring_elems >= view.geometry.live_ring_elems);
     assert_eq!(view.num_live_blocks(10).expect("live blocks"), 7);
 }
 
@@ -286,24 +286,23 @@ fn opening_view_uses_commitment_domain_after_commitment_padding() {
     let opened: SuffixWitnessView<'_, F, D> = witness.opening_view().expect("opening view");
 
     assert_eq!(witness.live_coeff_len(), 70 * D);
-    assert_eq!(witness.packed_digits().len(), witness.live_coeff_len());
-    assert_eq!(opened.live_coeff_len, witness.live_coeff_len());
+    assert_eq!(witness.coeffs().len(), witness.live_coeff_len());
+    assert_eq!(opened.geometry.live_coeff_len, witness.live_coeff_len());
+    assert_eq!(opened.physical_len, witness.committed_coeff_len().unwrap());
+    assert_eq!(opened.geometry.live_ring_elems, 70);
     assert_eq!(
-        opened.packed_digits().len(),
+        opened.geometry.padded_ring_elems * D,
         witness.committed_coeff_len().unwrap()
     );
-    assert_eq!(opened.live_ring_elems, 70);
-    assert_eq!(
-        opened.padded_ring_elems * D,
-        witness.committed_coeff_len().unwrap()
-    );
-    assert_eq!(opened.padded_ring_elems * D, 1 << 13);
+    assert_eq!(opened.geometry.padded_ring_elems * D, 1 << 13);
     assert_eq!(opened.num_vars(), 13);
-    for index in 0..opened.padded_ring_elems {
+    for index in 0..opened.geometry.padded_ring_elems {
         let expected = if index < 70 { [1; D] } else { [0; D] };
         assert_eq!(opened.ring_elem(index), Some(expected));
     }
-    assert!(opened.ring_elem(opened.padded_ring_elems).is_none());
+    assert!(opened
+        .ring_elem(opened.geometry.padded_ring_elems)
+        .is_none());
 }
 
 #[test]

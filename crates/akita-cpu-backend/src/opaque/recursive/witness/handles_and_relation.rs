@@ -1,5 +1,5 @@
 use super::RecursiveWitnessFlat;
-use crate::sources::packed_digits::PackedSignedDigits;
+use crate::sources::witness_coeffs::WitnessCoeffs;
 use akita_error::AkitaError;
 use jolt_field::{CanonicalEncoding, Field};
 use std::sync::Arc;
@@ -281,7 +281,7 @@ pub(crate) struct CpuWitnessOpeningHandle<E: Field> {
 pub struct CpuRelationHandle {
     pub(crate) relation_plan: Option<Arc<akita_types::RelationRangeImagePlan>>,
     pub(super) binding: crate::opaque::OperationBinding,
-    pub(super) packed: PackedSignedDigits,
+    pub(super) coeffs: WitnessCoeffs,
 }
 
 pub(crate) type OpaqueWitnessOpeningState<E> = CpuWitnessOpeningHandle<E>;
@@ -308,7 +308,7 @@ macro_rules! impl_bound_handle {
 impl_bound_handle!(CpuRelationHandle);
 impl CpuRelationHandle {
     pub(crate) fn len(&self) -> usize {
-        self.packed.len()
+        self.coeffs.len()
     }
 }
 
@@ -334,8 +334,8 @@ where
                 "relation witness plan has a different operation context".into(),
             ));
         }
-        let (packed, column_bits, coefficient_bits) = crate::opaque::build_w_evals_compact(
-            witness.logical.packed_digits().clone(),
+        let (coeffs, column_bits, coefficient_bits) = crate::opaque::build_w_evals_compact(
+            witness.logical.coeffs(),
             plan.coefficient_count(),
             plan.extension_degree(),
             plan.opening_source_len(),
@@ -344,7 +344,7 @@ where
             ConsumerRelationWitness {
                 relation_plan: witness.relation_plan.clone(),
                 binding: witness.binding.for_operation(0),
-                packed,
+                coeffs,
             },
             column_bits,
             coefficient_bits,

@@ -94,6 +94,7 @@ pub mod benchmark_support {
     pub use crate::sources::packed_digits::PackedSignedDigits;
     pub use crate::sources::poly_helpers::balanced_ring_decompose_fold_partitioned;
     pub use crate::sources::signed_blocks::{negate_binary_slice, negate_binary_slice_scalar};
+    pub use crate::sources::witness_coeffs::WitnessCoeffs;
     pub use akita_algebra::ntt::{MontCoeff, NttPrime};
     pub use akita_algebra::{CrtNttParamSet, CyclotomicCrtNtt};
 }

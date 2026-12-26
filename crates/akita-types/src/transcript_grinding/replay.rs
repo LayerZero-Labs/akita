@@ -144,6 +144,7 @@ const fn value_fits(value: u32, width: u8) -> bool {
 /// Consume a projected-L2 level's seed run, then squeeze its `parts` seeds:
 /// one 32-byte challenge message per part at the level's `ProjectionSeeds`
 /// site, with no proof of work.
+#[cfg(feature = "projected-l2")]
 fn projection_seeds(
     cursor: &mut GrindingPlanCursor<'_>,
     state: &mut impl ProofChannel,
@@ -631,6 +632,7 @@ impl<'plan, C: ProverGrindingChannel> ProverGrinding<'plan, C> {
     }
 
     /// Consume a projected-L2 level's seed run and squeeze its `parts` seeds.
+    #[cfg(feature = "projected-l2")]
     pub fn projection_seeds(
         &mut self,
         level: u32,
@@ -863,6 +865,7 @@ pub trait FoldResponseReplay: GrindingReplay {
     ///
     /// Returns [`AkitaError::InvalidInput`] on a plan mismatch and
     /// [`AkitaError::InvalidProof`] on a rejected transcript.
+    #[cfg(feature = "projected-l2")]
     fn projection_seeds(&mut self, level: u32, parts: usize) -> Result<Vec<[u8; 32]>, AkitaError>;
 }
 
@@ -898,6 +901,7 @@ impl<'proof, C: VerifierGrindingChannel<'proof>> FoldResponseReplay
         result
     }
 
+    #[cfg(feature = "projected-l2")]
     fn projection_seeds(&mut self, level: u32, parts: usize) -> Result<Vec<[u8; 32]>, AkitaError> {
         let result = projection_seeds(&mut self.cursor, &mut *self.state, level, parts);
         if result.is_err() {

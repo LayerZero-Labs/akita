@@ -4,10 +4,10 @@
 use akita_challenges::FoldChallengeDistribution;
 use akita_params::test_fixtures::{projected_l2_relation_geometry, ProjectedL2Fixture};
 use akita_params::{
-    ChallengeFilter, CommittedGroupParams, FoldProofShape, InnerCommitMatrixParams,
-    OpenCommitMatrixParams, OpeningClaimsLayout, OuterCommitMatrixParams, PhysicalL2NormProofShape,
-    ProjectedCells, ProjectedL2Params, ProjectedL2Shape, ProjectedPiece, RelationQuotientPlan,
-    RelationWitnessGeometry, SisModulusProfileId, WitnessLayout,
+    ChallengeFilter, CommittedGroupParams, FoldPredecessor, FoldProofShape,
+    InnerCommitMatrixParams, OpenCommitMatrixParams, OpeningClaimsLayout, OuterCommitMatrixParams,
+    PhysicalL2NormProofShape, ProjectedCells, ProjectedL2Params, ProjectedL2Shape, ProjectedPiece,
+    RelationQuotientPlan, RelationWitnessGeometry, SisModulusProfileId, WitnessLayout,
 };
 
 const RING: usize = ProjectedL2Fixture::RING;
@@ -98,7 +98,7 @@ fn derive_level(positions: usize, fold_digits: usize, plane_parts: bool) -> Leve
     }
     let witness_len = segments.3;
     let geometry = projected_l2_relation_geometry(&lp, &opening);
-    let shape = FoldProofShape::derive(&lp, &opening, 1, geometry, None, None)
+    let shape = FoldProofShape::derive(&lp, &opening, 1, geometry, FoldPredecessor::Root, None)
         .unwrap()
         .projected_l2()
         .unwrap()
@@ -147,7 +147,7 @@ fn set_stored(
         // envelope is the cap that `projected_response_cap` accepts near
         // `((√Z_acc + √n·H_low)/M)²`.
         let cells = (response_len / planes) as f64;
-        let radix = (1u64 << lp.open().digits.log_basis) as f64;
+        let radix = (1u64 << ProjectedL2Fixture::RESPONSE_LOG_BASIS) as f64;
         let top_scale = radix.powi(planes as i32 - 1);
         let low_reach = radix / 2.0 * (top_scale - 1.0) / (radix - 1.0);
         let estimate = (((acceptance_cap as f64).sqrt() + cells.sqrt() * low_reach) / top_scale)
@@ -190,6 +190,7 @@ fn stored(
 ) -> ProjectedL2Params {
     ProjectedL2Params {
         response_acceptance_cap,
+        response_log_basis: ProjectedL2Fixture::RESPONSE_LOG_BASIS,
         parts: vec![ProjectedL2Fixture::PART; 1 + usize::from(plane_parts)],
         pieces,
         challenge_filter: ChallengeFilter::Unfiltered,

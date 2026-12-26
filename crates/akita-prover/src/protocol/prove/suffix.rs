@@ -188,12 +188,7 @@ where
         grinding,
         level,
         &step.params,
-        Some(
-            index
-                .checked_sub(1)
-                .and_then(|previous| schedule.recursive_folds.get(previous))
-                .map_or(&schedule.root.params, |previous| &previous.params),
-        ),
+        schedule.fold_predecessor(index + 1)?,
         next_params,
         step.output_witness_len,
         next_binding,

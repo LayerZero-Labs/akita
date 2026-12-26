@@ -665,6 +665,7 @@ fn fold_candidate_replays_all_groups_as_one_transaction() {
     verifier.finish().unwrap().check_eof(state).unwrap();
 }
 
+#[cfg(feature = "projected-l2")]
 #[test]
 fn projection_seeds_are_one_squeeze_per_part_after_their_run() {
     let order = ChallengeFieldOrder::from_full_capacity(128).unwrap();

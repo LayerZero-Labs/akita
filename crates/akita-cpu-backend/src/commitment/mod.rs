@@ -87,7 +87,7 @@ pub(crate) use external::ExternalFusedInnerCommitmentEncoder;
 #[cfg(test)]
 pub(crate) use resources::CommitmentResourceControl;
 #[cfg(test)]
-pub(crate) use source::{OneHotRepresentation, OneHotType, ShortNormRepresentation, ShortNormType};
+pub(crate) use source::{OneHotRepresentation, OneHotType, ShortNormType};
 #[cfg(test)]
 pub(crate) use state_policy::{NoRetainedStatePolicy, PortableCommitmentState};
 

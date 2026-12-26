@@ -17,6 +17,7 @@ use akita_params::layout::field_bytes;
 use akita_params::layout::tail_segments::{
     TailSegmentGroupLayout, TailSegmentLayout, TerminalResponseShape,
 };
+use akita_params::sis::TERMINAL_RESPONSE_WIRE_LINF_LIMIT;
 use akita_params::{TerminalCell, TerminalCoeffWidth, TerminalFoldParams};
 
 /// Clear terminal response carried on the wire.
@@ -204,7 +205,9 @@ pub fn decode_terminal_z_golomb_payload<C: TerminalCell>(
     if payload.len() > group.z_payload_bytes {
         return Err(AkitaError::InvalidProof);
     }
-    let wire_abs_bound = group.z_coefficient_cap().unwrap_or(C::LIMIT);
+    let wire_abs_bound = group
+        .z_coefficient_cap()
+        .unwrap_or(TERMINAL_RESPONSE_WIRE_LINF_LIMIT);
     let rice_low_bits = group.z_rice_low_bits;
     let zigzag_w = golomb_rice_zigzag_width(wire_abs_bound);
     let max_quotient = golomb_rice_max_quotient_for_cap(wire_abs_bound, rice_low_bits, zigzag_w)?;

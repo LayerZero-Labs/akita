@@ -72,7 +72,7 @@ fn reduced_dense_oracle_matches_factored_stage2_across_all_rounds() {
     }
     let mut dense = RelationRangeImageProver::new(
         F::from_u64(53),
-        packed(&witness),
+        WitnessCoeffs::Packed(packed(&witness)),
         &stage1_point,
         direct.range_image,
         8,
@@ -118,7 +118,7 @@ fn reduced_dense_oracle_rejects_a_live_domain_that_disagrees_with_the_witness() 
     let stage1_point = vec![F::from_u64(3); lane_bits + coefficient_bits];
     let result = RelationRangeImageProver::new(
         F::one(),
-        packed(&vec![0; witness_len]),
+        WitnessCoeffs::Packed(packed(&vec![0; witness_len])),
         &stage1_point,
         F::zero(),
         4,

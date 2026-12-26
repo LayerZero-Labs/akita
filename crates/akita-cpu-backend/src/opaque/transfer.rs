@@ -4,6 +4,7 @@ use crate::commitment::{
     CommitmentExecutionPlan, InnerRelationStateMaterial, PortableCompressionState,
 };
 use crate::sources::packed_digits::PackedSignedDigits;
+use crate::sources::witness_coeffs::WitnessCoeffs;
 use akita_error::checked;
 use akita_params::{CompressionChainWitness, PackedNegativeBinary, RingRelationMode};
 use akita_serialization::AkitaSerialize;
@@ -234,6 +235,20 @@ impl<F: Field + CanonicalEncoding> CpuImportPacket<F> {
         Ok((self.descriptor, sections))
     }
 }
+
+/// The encoding and payload of a witness store's logical-digit section, in
+/// the store's own wire format.
+fn logical_digits(coeffs: &WitnessCoeffs) -> (SuccessorEncoding, &[u8]) {
+    match coeffs {
+        WitnessCoeffs::Packed(digits) => (
+            SuccessorEncoding::PackedSigned {
+                bit_width: digits.bit_width(),
+            },
+            digits.encoded_bytes(),
+        ),
+    }
+}
+
 fn encode_sections<F: Field + CanonicalEncoding>(
     descriptor: &CpuPacketDescriptor,
     storage: &CpuSuccessorStorage<F>,
@@ -249,7 +264,7 @@ fn encode_sections<F: Field + CanonicalEncoding>(
         .map(|section| {
             let bytes = match section.section {
                 SuccessorSection::LogicalDigits => {
-                    storage.logical.packed_digits().encoded_bytes().to_vec()
+                    logical_digits(storage.logical.coeffs()).1.to_vec()
                 }
                 SuccessorSection::CompressionDigits(index) => storage
                     .compression
@@ -421,14 +436,12 @@ where
             compression,
             source: parent,
         };
-        let digits = storage.logical.packed_digits();
+        let (encoding, payload) = logical_digits(storage.logical.coeffs());
         let mut sections = vec![SuccessorSectionDescriptor {
             section: SuccessorSection::LogicalDigits,
-            encoding: SuccessorEncoding::PackedSigned {
-                bit_width: digits.bit_width(),
-            },
-            coefficients: digits.len(),
-            bytes: digits.encoded_bytes().len(),
+            encoding,
+            coefficients: storage.logical.coeffs().len(),
+            bytes: payload.len(),
         }];
         sections.push(SuccessorSectionDescriptor {
             section: SuccessorSection::InnerRows,
@@ -507,8 +520,8 @@ where
                 if native.logical.live_coeff_len() != plan.commitment().logical_len()
                     || !native
                         .logical
-                        .packed_digits()
-                        .bounds()
+                        .coeffs()
+                        .extrema()
                         .fits_balanced_abs(plan.producer_parameters().witness_coeff_abs()?)
                 {
                     return Err(AkitaError::InvalidInput(

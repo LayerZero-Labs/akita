@@ -1,14 +1,14 @@
 use akita_challenges::FoldChallengeDistribution;
 #[cfg(feature = "projected-l2")]
-use akita_challenges::OperatorNormRejection;
+use akita_challenges::{FoldChallengeSymmetry, OperatorNormRejection};
 
 use crate::sis::sis_l2_table_key_for_collision_sq;
 use crate::test_fixtures::committed_params;
 #[cfg(feature = "projected-l2")]
 use crate::ChallengeFilter;
 use crate::{
-    GroupOpenPhaseParams, InnerCommitMatrixParams, OpeningMethod, PhysicalL2NormProofShape,
-    SisL2TableDigest, SisModulusProfileId, DEFAULT_SIS_SECURITY_POLICY,
+    FoldChallengeRule, GroupOpenPhaseParams, InnerCommitMatrixParams, OpeningMethod,
+    PhysicalL2NormProofShape, SisL2TableDigest, SisModulusProfileId, DEFAULT_SIS_SECURITY_POLICY,
 };
 
 const A_RING_DIMENSION: usize = 256;
@@ -57,7 +57,7 @@ fn packed_group(subring: usize, l2_route: bool) -> GroupOpenPhaseParams {
 #[test]
 fn packed_group_refuses_an_l2_route_without_the_norm_check() {
     assert!(matches!(
-        packed_group(128, true).fold_challenge_family(None),
+        packed_group(128, true).fold_challenge_family(FoldChallengeRule::SelectiveL2),
         Err(akita_error::AkitaError::InvalidSetup(_))
     ));
 }
@@ -65,49 +65,72 @@ fn packed_group_refuses_an_l2_route_without_the_norm_check() {
 #[cfg(feature = "projected-l2")]
 #[test]
 fn packed_group_on_an_l2_route_draws_under_its_subring_filter() {
-    let filtered = packed_group(128, true).fold_challenge_family(None).unwrap();
+    let filtered = packed_group(128, true)
+        .fold_challenge_family(FoldChallengeRule::SelectiveL2)
+        .unwrap();
     assert_eq!(
         filtered.rejection(),
         Some(OperatorNormRejection::D128_SELECTIVE_L2)
     );
     assert_eq!(filtered.collision_operator_bound(), 13);
     assert_eq!(filtered.set_bits(), 128);
+    assert_eq!(
+        filtered.symmetry(),
+        FoldChallengeSymmetry::SignedAutomorphism
+    );
 
     let unfiltered = packed_group(128, false)
-        .fold_challenge_family(None)
+        .fold_challenge_family(FoldChallengeRule::SelectiveL2)
         .unwrap();
     assert_eq!(unfiltered.rejection(), None);
     assert_eq!(unfiltered.collision_operator_bound(), 31);
     assert_eq!(unfiltered.set_bits(), 129);
+    assert_eq!(unfiltered.symmetry(), FoldChallengeSymmetry::Identity);
 
     // The D64 filter certifies the (31, 11) shell, not the (31, 10) packing
     // family, so a packed D64 group on an L2 route draws unfiltered.
-    let d64 = packed_group(64, true).fold_challenge_family(None).unwrap();
+    let d64 = packed_group(64, true)
+        .fold_challenge_family(FoldChallengeRule::SelectiveL2)
+        .unwrap();
     assert_eq!(d64.rejection(), None);
     assert_eq!(d64.collision_operator_bound(), 51);
+    assert_eq!(d64.symmetry(), FoldChallengeSymmetry::Identity);
 }
 
 #[cfg(feature = "projected-l2")]
 #[test]
 fn packed_group_on_a_projected_level_draws_under_its_filter() {
     let filtered = packed_group(128, true)
-        .fold_challenge_family(Some(ChallengeFilter::Certified))
+        .fold_challenge_family(FoldChallengeRule::ProjectedL2(ChallengeFilter::Certified))
         .unwrap();
     assert_eq!(
         filtered.rejection(),
         Some(OperatorNormRejection::D128_SELECTIVE_L2)
     );
+    assert_eq!(
+        filtered.symmetry(),
+        FoldChallengeSymmetry::SignedAutomorphism
+    );
 
     // A certificate row alone does not filter: the schedule chooses.
     let unfiltered = packed_group(128, true)
-        .fold_challenge_family(Some(ChallengeFilter::Unfiltered))
+        .fold_challenge_family(FoldChallengeRule::ProjectedL2(ChallengeFilter::Unfiltered))
         .unwrap();
     assert_eq!(unfiltered.rejection(), None);
     assert_eq!(unfiltered.set_bits(), 129);
+    assert_eq!(unfiltered.symmetry(), FoldChallengeSymmetry::Identity);
 
     assert!(matches!(
-        packed_group(64, true).fold_challenge_family(Some(ChallengeFilter::Certified)),
+        packed_group(64, true)
+            .fold_challenge_family(FoldChallengeRule::ProjectedL2(ChallengeFilter::Certified)),
         Err(akita_error::AkitaError::InvalidSetup(_))
+    ));
+    // A packed group on an L-infinity A route draws unfiltered; a certified
+    // choice there is an error, not ignored.
+    assert!(matches!(
+        packed_group(128, false)
+            .fold_challenge_family(FoldChallengeRule::ProjectedL2(ChallengeFilter::Certified)),
+        Err(akita_error::AkitaError::InvalidSetup(message)) if message.contains("L-infinity")
     ));
 }
 
@@ -116,39 +139,53 @@ fn packed_group_on_a_projected_level_draws_under_its_filter() {
 fn evaluation_trace_group_on_a_projected_level_draws_under_its_filter() {
     use akita_challenges::D64_SELECTIVE_L2_CHALLENGE_CONFIG;
 
-    // At 128 the certified family is the production one.
+    // At 128 the certified family is the production one. A digit-range
+    // level's selective-L2 draw is not symmetrized; a projected-L2 level's
+    // certified draw is.
     let d128 = group(128, true);
+    let selective = d128
+        .fold_challenge_family(FoldChallengeRule::SelectiveL2)
+        .unwrap();
     assert_eq!(
-        d128.fold_challenge_family(None).unwrap().rejection(),
+        selective.rejection(),
+        Some(OperatorNormRejection::D128_SELECTIVE_L2)
+    );
+    assert_eq!(selective.symmetry(), FoldChallengeSymmetry::Identity);
+    let unfiltered = d128
+        .fold_challenge_family(FoldChallengeRule::ProjectedL2(ChallengeFilter::Unfiltered))
+        .unwrap();
+    assert_eq!(unfiltered.rejection(), None);
+    assert_eq!(unfiltered.symmetry(), FoldChallengeSymmetry::Identity);
+    let certified = d128
+        .fold_challenge_family(FoldChallengeRule::ProjectedL2(ChallengeFilter::Certified))
+        .unwrap();
+    assert_eq!(
+        certified.rejection(),
         Some(OperatorNormRejection::D128_SELECTIVE_L2)
     );
     assert_eq!(
-        d128.fold_challenge_family(Some(ChallengeFilter::Unfiltered))
-            .unwrap()
-            .rejection(),
-        None
-    );
-    assert_eq!(
-        d128.fold_challenge_family(Some(ChallengeFilter::Certified))
-            .unwrap()
-            .rejection(),
-        Some(OperatorNormRejection::D128_SELECTIVE_L2)
+        certified.symmetry(),
+        FoldChallengeSymmetry::SignedAutomorphism
     );
 
     // At 64 only the (31, 11) shell has a certificate row.
     let mut d64 = group(64, true);
     assert!(matches!(
-        d64.fold_challenge_family(Some(ChallengeFilter::Certified)),
+        d64.fold_challenge_family(FoldChallengeRule::ProjectedL2(ChallengeFilter::Certified)),
         Err(akita_error::AkitaError::InvalidSetup(_))
     ));
     d64.opening.fold_challenge_config =
         FoldChallengeDistribution::SignedSparse(D64_SELECTIVE_L2_CHALLENGE_CONFIG);
     let certified = d64
-        .fold_challenge_family(Some(ChallengeFilter::Certified))
+        .fold_challenge_family(FoldChallengeRule::ProjectedL2(ChallengeFilter::Certified))
         .unwrap();
     assert_eq!(
         certified.rejection(),
         Some(OperatorNormRejection::D64_SELECTIVE_L2)
     );
     assert_eq!(certified.collision_operator_bound(), 18);
+    assert_eq!(
+        certified.symmetry(),
+        FoldChallengeSymmetry::SignedAutomorphism
+    );
 }

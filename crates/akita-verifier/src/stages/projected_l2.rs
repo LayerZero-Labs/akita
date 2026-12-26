@@ -55,12 +55,7 @@ where
         G: ClaimReplay<F, E>,
     {
         let seeds = grinding.projection_seeds(level, shape.parts().len())?;
-        let message = projected_l2_message::<F, _>(
-            grinding,
-            level,
-            shape,
-            &mut vec![0; shape.message_bytes()],
-        )?;
+        let message = projected_l2_message::<F, _>(grinding, level, shape, None)?;
         let lambda = grinding.grinded_ext_challenges::<E>(
             GrindingSite::ProjectionLambda { level },
             shape.image_challenges(),

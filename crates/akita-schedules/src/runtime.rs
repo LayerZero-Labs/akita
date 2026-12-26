@@ -2,8 +2,8 @@
 
 use akita_error::AkitaError;
 use akita_params::{
-    ChunkedWitnessCfg, CommittedGroupParams, DecompositionParams, FoldParams, FoldSchedule,
-    FoldScheduleEstimate, FoldSuccessor, OpeningClaimsLayout, PlannedFoldSchedule,
+    ChunkedWitnessCfg, CommittedGroupParams, DecompositionParams, FoldParams, FoldPredecessor,
+    FoldSchedule, FoldScheduleEstimate, FoldSuccessor, OpeningClaimsLayout, PlannedFoldSchedule,
     PolynomialGroupLayout, RingRole, SisModulusProfileId, SisSecurityPolicyId, TerminalFoldParams,
     TerminalResponseShape, WitnessLayout, MAX_I16_LOG_BASIS, MAX_I8_LOG_BASIS,
 };
@@ -625,7 +625,7 @@ pub struct NonterminalLevelPayloadBytes {
 pub fn nonterminal_level_payload_bytes(
     policy: &PlannerPolicy,
     params: &CommittedGroupParams,
-    predecessor: Option<&CommittedGroupParams>,
+    predecessor: FoldPredecessor<'_>,
     opening_layout: &OpeningClaimsLayout,
     successor: FoldSuccessor<'_>,
     output_witness_len: usize,
@@ -673,6 +673,70 @@ pub fn nonterminal_level_payload_bytes(
     })
 }
 
+/// Payload of a schedule's nonterminal folds, as [`walk_nonterminal_levels`]
+/// prices them.
+pub(crate) struct NonterminalWalk {
+    /// Direct and Stage 3 payload bytes of every nonterminal fold.
+    pub(crate) payload_bytes: usize,
+    /// Relation-point rounds of the last nonterminal fold, which the terminal
+    /// fold opens.
+    pub(crate) last_rounds: usize,
+}
+
+/// Derive and price every nonterminal fold of `schedule` in order, from the
+/// root's opening layout `root_layout`. Each fold's shape reads its
+/// schedule predecessor ([`FoldSchedule::fold_predecessor`]) and successor, so
+/// runtime sizing and trusted admission derive the same shapes.
+pub(crate) fn walk_nonterminal_levels(
+    schedule: &FoldSchedule,
+    policy: &PlannerPolicy,
+    root_layout: OpeningClaimsLayout,
+) -> Result<NonterminalWalk, AkitaError> {
+    let mut payload_bytes = 0usize;
+    let mut opening_layout = root_layout;
+    let mut last_rounds = None;
+    for level in 0..=schedule.recursive_folds.len() {
+        let (params, output_witness_len) = match level.checked_sub(1) {
+            None => (&schedule.root.params, schedule.root.output_witness_len),
+            Some(index) => {
+                let fold = schedule.recursive_folds.get(index).ok_or_else(|| {
+                    AkitaError::InvalidSetup("recursive fold index is out of range".into())
+                })?;
+                (&fold.params, fold.output_witness_len)
+            }
+        };
+        if let Some(rounds) = last_rounds {
+            opening_layout =
+                params.opening_layout_for_final_group(PolynomialGroupLayout::singleton(rounds))?;
+        }
+        let successor = schedule.recursive_folds.get(level).map_or_else(
+            || FoldSuccessor::Terminal(&schedule.terminal),
+            |fold| FoldSuccessor::Recursive(&fold.params),
+        );
+        let payload = nonterminal_level_payload_bytes(
+            policy,
+            params,
+            schedule.fold_predecessor(level)?,
+            &opening_layout,
+            successor,
+            output_witness_len,
+        )?;
+        last_rounds = Some(payload.relation_geometry.relation_point_variable_count());
+        payload_bytes = payload_bytes
+            .checked_add(payload.direct)
+            .and_then(|value| value.checked_add(payload.stage3))
+            .ok_or_else(|| AkitaError::InvalidSetup("proof payload size overflow".into()))?;
+    }
+    Ok(NonterminalWalk {
+        payload_bytes,
+        last_rounds: last_rounds.ok_or_else(|| {
+            AkitaError::InvalidSetup(
+                "terminal proof is missing predecessor relation geometry".into(),
+            )
+        })?,
+    })
+}
+
 struct ExpandedScheduleProofComponents {
     fixed_bytes: usize,
     terminal_planner_bytes: usize,
@@ -688,56 +752,11 @@ fn expanded_schedule_proof_components(
     let field_bits = policy.decomposition.field_bits();
     key.validate(field_bits)?;
     schedule.validate_structure()?;
-    let nonterminal_levels = schedule
-        .recursive_folds
-        .len()
-        .checked_add(1)
-        .ok_or_else(|| AkitaError::InvalidSetup("fold level count overflow".into()))?;
-    let mut total = 0usize;
-    let mut predecessor_rounds = None;
-    let mut predecessor = None;
-    for level in 0..nonterminal_levels {
-        let (params, output_witness_len) = if level == 0 {
-            (&schedule.root.params, schedule.root.output_witness_len)
-        } else {
-            let fold = schedule.recursive_folds.get(level - 1).ok_or_else(|| {
-                AkitaError::InvalidSetup("recursive fold index is out of range".into())
-            })?;
-            (&fold.params, fold.output_witness_len)
-        };
-        let opening_layout = match predecessor_rounds {
-            None => key.opening_layout()?,
-            Some(rounds) => {
-                params.opening_layout_for_final_group(PolynomialGroupLayout::singleton(rounds))?
-            }
-        };
-        let successor = schedule.recursive_folds.get(level).map_or_else(
-            || FoldSuccessor::Terminal(&schedule.terminal),
-            |fold| FoldSuccessor::Recursive(&fold.params),
-        );
-        let payload = nonterminal_level_payload_bytes(
-            policy,
-            params,
-            predecessor,
-            &opening_layout,
-            successor,
-            output_witness_len,
-        )?;
-        predecessor = Some(params);
-        predecessor_rounds = Some(payload.relation_geometry.relation_point_variable_count());
-        total = total
-            .checked_add(payload.direct)
-            .and_then(|value| value.checked_add(payload.stage3))
-            .ok_or_else(|| AkitaError::InvalidSetup("proof payload size overflow".into()))?;
-    }
-
-    let terminal_predecessor_rounds = predecessor_rounds.ok_or_else(|| {
-        AkitaError::InvalidSetup("terminal proof is missing predecessor relation geometry".into())
-    })?;
+    let walk = walk_nonterminal_levels(schedule, policy, key.opening_layout()?)?;
     let terminal_eor = akita_params::extension_opening_reduction_level_bytes(
         policy.challenge_field_bits()?,
         policy.claim_ext_degree,
-        PolynomialGroupLayout::singleton(terminal_predecessor_rounds),
+        PolynomialGroupLayout::singleton(walk.last_rounds),
     )?;
     let terminal_planner_bytes = akita_params::terminal_response_planner_bytes(
         field_bits,
@@ -753,7 +772,8 @@ fn expanded_schedule_proof_components(
         policy.claim_ext_degree,
         None,
     )?;
-    let fixed_bytes = total
+    let fixed_bytes = walk
+        .payload_bytes
         .checked_add(terminal_eor)
         .ok_or_else(|| AkitaError::InvalidSetup("proof payload size overflow".into()))?;
     Ok(ExpandedScheduleProofComponents {
@@ -820,7 +840,7 @@ pub fn materialize_candidate_schedule(
             "a fold schedule requires root and terminal folds".to_string(),
         )
     })?;
-    let schedule = FoldSchedule {
+    let mut schedule = FoldSchedule {
         root_accumulated_setup_prefix_len,
         root: FoldParams {
             params: (*root.params).clone(),
@@ -841,6 +861,10 @@ pub fn materialize_candidate_schedule(
             ..terminal_response.params.clone()
         },
     };
+    // Extension seam: projected L2 norm check (#538). The terminal's cell
+    // width depends on the witness bound of the fold before it, so it is
+    // fixed here rather than with the rest of the terminal shape.
+    schedule.fix_terminal_coeff_width(policy.terminal_response_policy, policy.claim_ext_degree)?;
     crate::resolve::validate_canonical_transition_lengths(
         root_layout,
         &schedule,

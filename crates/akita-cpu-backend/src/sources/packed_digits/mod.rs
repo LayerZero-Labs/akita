@@ -14,6 +14,8 @@ use akita_error::{checked, AkitaError};
 #[cfg(feature = "parallel")]
 use rayon::prelude::*;
 
+use crate::sources::witness_coeffs::CoeffExtrema;
+
 const DIGITS_PER_BLOCK: usize = 64;
 const VECTOR_LOAD_PADDING: usize = 16;
 /// Avoid Rayon scheduling for the small recursive tails where serial packing
@@ -43,16 +45,14 @@ impl SignedDigitBounds {
         self.positive_max
     }
 
-    /// Whether every observed digit lies in the balanced base-`2^log_basis`
-    /// interval `[-2^(log_basis - 1), 2^(log_basis - 1) - 1]`.
+    /// [`CoeffExtrema::fits_balanced_log_basis`] over the observed digits.
     pub(crate) fn fits_balanced_log_basis(self, log_basis: u32) -> bool {
-        akita_params::balanced_signed_digit_abs_bound(log_basis)
-            .is_some_and(|abs_bound| self.fits_balanced_abs(abs_bound))
+        CoeffExtrema::from(self).fits_balanced_log_basis(log_basis)
     }
 
-    /// Whether every observed digit `c` satisfies `-abs_bound <= c < abs_bound`.
+    /// [`CoeffExtrema::fits_balanced_abs`] over the observed digits.
     pub(crate) fn fits_balanced_abs(self, abs_bound: u64) -> bool {
-        u64::from(self.negative_abs_max) <= abs_bound && u64::from(self.positive_max) < abs_bound
+        CoeffExtrema::from(self).fits_balanced_abs(abs_bound)
     }
 
     fn include_bounds(&mut self, bounds: Self) {
@@ -274,21 +274,7 @@ impl PackedSignedDigits {
     }
 
     pub(crate) fn zero_padded(&self, len: usize) -> Result<PackedSignedDigitView<'_>, AkitaError> {
-        if len < self.len {
-            return Err(AkitaError::InvalidSize {
-                expected: self.len,
-                actual: len,
-            });
-        }
-        Ok(PackedSignedDigitView {
-            storage: &self.storage,
-            stored_len: self.len,
-            bit_width: self.bit_width,
-            bounds: self.bounds,
-            vector_safe: true,
-            start: 0,
-            len,
-        })
+        self.view().zero_padded(len)
     }
 
     #[cfg(test)]
@@ -705,11 +691,6 @@ impl<'a> PackedSignedDigitView<'a> {
         self.len.div_ceil(DIGITS_PER_BLOCK)
     }
 
-    #[cfg(test)]
-    pub(crate) fn uses_vector_safe_storage(self) -> bool {
-        self.vector_safe
-    }
-
     pub(crate) fn bounds(self) -> SignedDigitBounds {
         self.bounds
     }
@@ -726,9 +707,21 @@ impl<'a> PackedSignedDigitView<'a> {
         })
     }
 
-    #[inline(always)]
-    pub(crate) fn at(self, index: usize) -> i8 {
-        self.get(index).expect("packed digit index is in bounds")
+    /// This view followed by zero digits up to `len`. The view must reach its
+    /// last stored digit, so the padding holds zeros only.
+    pub(crate) fn zero_padded(self, len: usize) -> Result<Self, AkitaError> {
+        if len < self.len {
+            return Err(AkitaError::InvalidSize {
+                expected: self.len,
+                actual: len,
+            });
+        }
+        if self.start + self.len < self.stored_len {
+            return Err(AkitaError::InvalidInput(
+                "zero padding would expose stored digits past the view".into(),
+            ));
+        }
+        Ok(Self { len, ..self })
     }
 
     pub(crate) fn slice(self, range: Range<usize>) -> Result<Self, AkitaError> {

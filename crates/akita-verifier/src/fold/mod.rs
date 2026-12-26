@@ -26,7 +26,7 @@ use crate::relation::RingSwitchReplay;
 use crate::stages::opening_claims::FoldPrefix;
 use crate::stages::opening_semantics::{prepare_opening_semantics, OpeningSemanticsInput};
 #[cfg(feature = "projected-l2")]
-use crate::stages::projected_l2::ProjectedL2Front;
+use crate::stages::projected_l2::{ProjectedL2Front, ProjectedL2Replay};
 use crate::stages::relation_claim::prepare_relation_claim;
 use crate::stages::ring_switch::{ring_switch_relation_plan, ring_switch_verifier};
 use crate::stages::stage1::verify_stage1;
@@ -99,7 +99,8 @@ pub(crate) struct FoldVerifyOutput<F: Field, E: Field, V = E> {
 }
 
 /// Refuse a projected-L2 level in a verifier built without its norm check,
-/// before any of the level's transcript activity.
+/// once the level's opening claims are bound and reduced, before its opening
+/// payload and norm-check messages.
 ///
 /// # Errors
 ///
@@ -179,25 +180,35 @@ where
         &rs,
     )?;
     let digit_range = |grinding: &mut G| {
-        verify_stage1::<F, E, _>(
+        let stage1 = verify_stage1::<F, E, _>(
             &rs,
             prepared.lp,
             &relation.range_image_plan,
             grinding,
             level,
             &prepared.fold_shape,
-        )
-        .map(NormCheckReplay::DigitRange)
+        )?;
+        Ok::<_, AkitaError>((
+            NormCheckReplay::DigitRange {
+                point: stage1.point,
+                range_image_evaluation: stage1.range_image_evaluation,
+                batching: stage1.batching_coeff,
+            },
+            stage1.response_norm,
+            stage1.compression,
+        ))
     };
     #[cfg(feature = "projected-l2")]
-    let norm_check = match projected_l2 {
+    let (norm_check, response_norm, compression) = match projected_l2 {
         Some(front) => {
-            NormCheckReplay::ProjectedL2(front.stage2_terms::<F, _>(&rs, grinding, level)?)
+            let ProjectedL2Replay { terms, compression } =
+                front.stage2_terms::<F, _>(&rs, grinding, level)?;
+            (NormCheckReplay::ProjectedL2(terms), None, compression)
         }
         None => digit_range(grinding)?,
     };
     #[cfg(not(feature = "projected-l2"))]
-    let norm_check = digit_range(grinding)?;
+    let (norm_check, response_norm, compression) = digit_range(grinding)?;
     let stage2_span = tracing::info_span!(
         "stage2_verifier",
         level,
@@ -217,15 +228,17 @@ where
         &rs,
         &relation,
     )?;
-    let stage2_terms = RelationSumcheckTerms::new(
-        &norm_check,
-        RelationTerm {
+    let stage2_terms = RelationSumcheckTerms {
+        norm_check: norm_check.terms(),
+        relation: RelationTerm {
             claim: relation.claim,
             weights: &rs.relation_matrix_evaluator,
             alpha: rs.alpha,
         },
-        opening_semantics,
-    );
+        opening: opening_semantics,
+        response_norm,
+        compression,
+    };
     let stage2_rounds = replay_stage2::<F, E, _>(
         grinding,
         level,

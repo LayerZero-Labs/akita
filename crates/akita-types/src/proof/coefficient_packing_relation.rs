@@ -537,13 +537,11 @@ where
     .into_iter()
     .map(E::lift_base)
     .collect::<Vec<_>>();
-    let fold_gadget = gadget_row_scalars::<F>(
-        group_params.num_digits_fold(),
-        group_params.log_basis_open(),
-    )
-    .into_iter()
-    .map(E::lift_base)
-    .collect::<Vec<_>>();
+    let fold_digits = inputs.level_params.fold_digits(&group_params);
+    let fold_gadget = gadget_row_scalars::<F>(fold_digits.num_digits, fold_digits.log_basis)
+        .into_iter()
+        .map(E::lift_base)
+        .collect::<Vec<_>>();
     Ok(ValidatedCoefficientPackingGroup {
         canonical_challenges,
         inputs,

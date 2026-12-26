@@ -20,9 +20,9 @@ use std::ops::{Add, AddAssign};
 /// `linear` (`ω₁`) multiplies the witness evaluation `w`, and `quadratic`
 /// (`ω₂`) multiplies `w(w+1)`.
 ///
-/// Extension seam: projected L2 norm check (#538). Only the shift and flip
-/// corrections of that check give a term a nonzero `public` weight; every
-/// term today leaves it zero.
+/// Extension seam: projected L2 norm check (#538). Its segment shift and
+/// compression flip corrections are added to `public`; no other term has a
+/// public weight.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RelationSumcheckWeights<E> {
     /// Public weight `ω₀`.
@@ -108,7 +108,22 @@ pub enum NormCheckTerms<'a, E, V = E> {
     },
 }
 
-impl<E: Field, V> NormCheckTerms<'_, E, V> {
+impl<'a, E: Field, V> NormCheckTerms<'a, E, V> {
+    /// The range image's terms: Stage 1's final point `r₁`, the range image
+    /// `s₁` and its batching coefficient `γ`; `None` for another norm check's
+    /// terms.
+    pub const fn range_image(&self) -> Option<(&'a [E], &V, E)> {
+        match self {
+            Self::RangeImage {
+                point,
+                range_image_evaluation,
+                batching,
+            } => Some((point, range_image_evaluation, *batching)),
+            #[cfg(feature = "projected-l2")]
+            Self::ProjectedL2 { .. } => None,
+        }
+    }
+
     /// The terms' weights at the Stage 2 point `point`.
     ///
     /// # Errors

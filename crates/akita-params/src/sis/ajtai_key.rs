@@ -652,17 +652,25 @@ pub struct CommitMatrix<R: MatrixRole> {
 /// Serde form of [`CommitMatrix`]'s key.
 ///
 /// A coefficient-`L∞` key is written as the bare [`SisTableKey`] under the
-/// field name `sis_table_key`: the serializer receives the calls it received
-/// when that field was stored directly, so artifact JSON and postcard bytes
-/// are unchanged. A Euclidean key is written in text formats as
-/// `{"L2": <SisL2TableKey>}` under the same field name; binary formats carry
-/// no tag for it, so they refuse to write one and read only the bare
-/// coefficient-`L∞` form.
+/// field name `sis_table_key`, the form of a key stored directly in that
+/// field. A Euclidean key is written in text formats as
+/// `{"L2": <SisL2TableKey>}` under the same field name. Binary formats carry
+/// no tag, so they write a Euclidean key as the bare [`SisL2TableKey`], whose
+/// table digest, the second field of either form, tells the two apart: a
+/// Euclidean key is written only under [`SisL2TableDigest::CURRENT`], and a
+/// coefficient-`L∞` key only under another digest.
+///
+/// The discriminator is the build's [`SisL2TableDigest::CURRENT`], so a binary
+/// form written under an earlier Euclidean table would read its Euclidean keys
+/// as coefficient-`L∞` keys. A new table therefore comes with a new verifier
+/// view version (`akita_schedules`' `AKSCVFY` magic), whose reader refuses
+/// earlier views as an unsupported version before decoding any key.
 mod commit_matrix_key_wire {
     use super::{SisKey, SisL2TableKey, SisTableKey};
+    use crate::sis::{SisL2TableDigest, SisModulusProfileId, SisSecurityPolicyId, SisTableDigest};
     use serde::de::value::MapAccessDeserializer;
     use serde::de::{
-        DeserializeSeed, Error as _, IgnoredAny, IntoDeserializer, MapAccess, Visitor,
+        DeserializeSeed, Error as _, IgnoredAny, IntoDeserializer, MapAccess, SeqAccess, Visitor,
     };
     use serde::ser::{Error as _, SerializeMap};
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -672,16 +680,26 @@ mod commit_matrix_key_wire {
     /// keeps its field-by-field form, none of whose fields has this name.
     const L2_FIELD: &str = "L2";
 
+    /// Fields of the longer, coefficient-`L∞`, binary form.
+    const BINARY_FIELDS: usize = 6;
+
     pub(super) fn serialize<S: Serializer>(key: &SisKey, serializer: S) -> Result<S::Ok, S::Error> {
+        let text = serializer.is_human_readable();
         match *key {
+            SisKey::Linf(key) if !text && key.table_digest.0 == SisL2TableDigest::CURRENT.0 => Err(
+                S::Error::custom("a coefficient-L-infinity key under the Euclidean table's digest"),
+            ),
             SisKey::Linf(key) => key.serialize(serializer),
-            SisKey::L2(key) if serializer.is_human_readable() => {
+            SisKey::L2(key) if text => {
                 let mut map = serializer.serialize_map(Some(1))?;
                 map.serialize_entry(L2_FIELD, &key)?;
                 map.end()
             }
+            SisKey::L2(key) if key.table_digest == SisL2TableDigest::CURRENT => {
+                key.serialize(serializer)
+            }
             SisKey::L2(_) => Err(S::Error::custom(
-                "binary schedule encoding has no Euclidean B or D key",
+                "binary schedule encoding carries Euclidean keys of the current table only",
             )),
         }
     }
@@ -692,8 +710,49 @@ mod commit_matrix_key_wire {
         if deserializer.is_human_readable() {
             deserializer.deserialize_map(KeyVisitor)
         } else {
-            SisTableKey::deserialize(deserializer).map(SisKey::Linf)
+            deserializer.deserialize_tuple(BINARY_FIELDS, BinaryKeyVisitor)
         }
+    }
+
+    struct BinaryKeyVisitor;
+
+    impl<'de> Visitor<'de> for BinaryKeyVisitor {
+        type Value = SisKey;
+
+        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            formatter.write_str("a coefficient-L-infinity or a Euclidean table key")
+        }
+
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<SisKey, A::Error> {
+            let policy: SisSecurityPolicyId = next(&mut seq, 0)?;
+            let digest: [u8; 32] = next(&mut seq, 1)?;
+            let modulus_profile: SisModulusProfileId = next(&mut seq, 2)?;
+            if digest == SisL2TableDigest::CURRENT.0 {
+                return Ok(SisKey::L2(SisL2TableKey {
+                    policy,
+                    table_digest: SisL2TableDigest(digest),
+                    modulus_profile,
+                    ring_dimension: next(&mut seq, 3)?,
+                    collision_l2_sq: next(&mut seq, 4)?,
+                }));
+            }
+            Ok(SisKey::Linf(SisTableKey {
+                policy,
+                table_digest: SisTableDigest(digest),
+                modulus_profile,
+                role: next(&mut seq, 3)?,
+                ring_dimension: next(&mut seq, 4)?,
+                coeff_linf_bound: next(&mut seq, 5)?,
+            }))
+        }
+    }
+
+    fn next<'de, A: SeqAccess<'de>, T: Deserialize<'de>>(
+        seq: &mut A,
+        index: usize,
+    ) -> Result<T, A::Error> {
+        seq.next_element()?
+            .ok_or_else(|| A::Error::invalid_length(index, &"a table key"))
     }
 
     struct KeyVisitor;
@@ -1029,8 +1088,9 @@ impl<R: MatrixRole> CommitMatrix<R> {
 }
 
 /// Domain tag of a Euclidean key in a B or D matrix descriptor. The
-/// coefficient-`L∞` form continues with a table digest, so the tag keeps the
-/// two forms apart.
+/// coefficient-`L∞` form has its 32-byte table digest in this position, so
+/// the two forms stay apart as long as no audited coefficient-`L∞` table
+/// digest begins with these bytes; [`SisTableDigest::CURRENT`] does not.
 const L2_KEY_DESCRIPTOR_TAG: &[u8] = b"akita-l2-key-v1";
 
 /// Least audited rank of a B or D matrix of width `input_width` under the

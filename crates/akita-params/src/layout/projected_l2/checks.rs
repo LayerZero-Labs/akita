@@ -11,17 +11,14 @@
 //! predecessor's witness bound.
 
 use super::{
-    ProjectedCells, ProjectedL2Params, ProjectedL2Shape, ProjectedPartShape, ProjectedPiece,
-    ProjectedSquareSet, ResponsePlanes,
+    digit_norm_bound, ProjectedCells, ProjectedL2Params, ProjectedL2Shape, ProjectedPartShape,
+    ProjectedPiece, ProjectedSquareSet, ResponsePlanes,
 };
-use crate::sis::{
-    collision_bound, sis_l2_table_key_for_collision_sq, CommitMatrix, MatrixRole, ScheduleSisBound,
-    SisKey,
-};
+use crate::sis::SisKey;
 use crate::{
     CommittedGroupParams, InnerCommitSecurityRoute, OpeningClaimsLayout, PhysicalL2NormProofShape,
-    RelationQuotientPlan, RelationWitnessGeometry, SegmentBound, SisModulusProfileId,
-    WitnessLayout, MAX_PROJECTION_PARTS,
+    RelationQuotientPlan, RelationWitnessGeometry, SisModulusProfileId, WitnessLayout,
+    MAX_PROJECTION_PARTS,
 };
 use akita_error::AkitaError;
 use akita_projection::{
@@ -90,9 +87,13 @@ pub(crate) fn derive_shape(
     domain_vars: usize,
     predecessor_coeff_abs: Option<u64>,
 ) -> Result<ProjectedL2Shape, AkitaError> {
-    // The retry and the integer messages are clear-mode only.
+    // The retry and the integer messages are clear-mode only, and B's and
+    // D's radii cover only the message columns.
     if lp.eval_blinding_cols != 0 {
         return Err(reject("the level masks its opening"));
+    }
+    if lp.own_group().profile.blinding_cols != 0 {
+        return Err(reject("the level blinds its inner image"));
     }
     // Precommitted and setup-prefix A keys are L∞ by construction.
     if !lp.precommitted_groups().is_empty() || lp.setup_prefix().is_some() {
@@ -121,8 +122,11 @@ pub(crate) fn derive_shape(
         1,
         RelationQuotientPlan::for_field_bits(lp, field_bits)?,
     )?;
+    // Only a small-modulus group, refused above, has integer quotient rows.
     if !layout.integer_quotient_rows().is_empty() {
-        return Err(reject("the level has integer quotient digits"));
+        return Err(AkitaError::Internal(
+            "a projected L2 level without a small-modulus group has integer quotient rows".into(),
+        ));
     }
     let [unit] = layout.units() else {
         return Err(AkitaError::Internal(
@@ -138,14 +142,12 @@ pub(crate) fn derive_shape(
     check_a_norm_proof_shape(lp, norm_proof_shape)?;
     stored.challenge_filter.check_config(lp.own_group())?;
     check_sizes(stored, domain_vars, layout.live_coeff_len())?;
-    let planes = ResponsePlanes::new(
-        lp.num_digits_fold(),
-        1u128
-            .checked_shl(lp.open().digits.log_basis)
-            .ok_or_else(|| reject("the fold-digit radix exceeds u128"))?,
-        lp.d_a(),
-    )
-    .ok_or_else(|| reject("the plane stride overflows"))?;
+    // `δ` fixes the response route: the direct route at `δ = 1`, the
+    // digit-norm route above.
+    let planes = lp
+        .projected_response_digits()
+        .and_then(|digits| ResponsePlanes::new(digits, lp.d_a()))
+        .ok_or_else(|| reject("the response radix or the plane stride overflows"))?;
     let response_len = segments.response.len() / planes.count().max(1);
     check_response_sets(stored, planes)?;
     check_plane_layout(stored, planes, segments.response.start)?;
@@ -156,19 +158,14 @@ pub(crate) fn derive_shape(
     let cell_abs_bounds = cell_bounds
         .parts
         .iter()
-        .map(|&bound| {
-            u32::try_from(bound)
-                .ok()
-                .filter(|&bound| bound <= MAX_CELL_ABS_BOUND)
-                .ok_or_else(|| reject(format!("cell bound {bound} exceeds 2^31 - 1")))
-        })
+        .map(|&bound| cell_abs_bound(bound))
         .collect::<Result<Vec<_>, _>>()?;
     let cap_z2 = lp
         .projected_response_cap()?
         .ok_or_else(|| AkitaError::Internal("projected L2 level without a stored form".into()))?;
-    check_intermediates(stored, response_len, cap_z2)?;
-    // A is priced at its stored cap, so it must be the cap the square sets
-    // enforce.
+    check_intermediates(stored, planes, response_len, cap_z2)?;
+    // A is priced at its stored cap, so it must be the cap the response-norm
+    // check enforces.
     if a_cap != cap_z2 {
         return Err(reject(format!(
             "A's response cap {a_cap} is not the derived cap_Z2 {cap_z2}"
@@ -206,7 +203,7 @@ pub(crate) fn derive_shape(
             packed_image_bytes: plan.packed_image_bytes(),
         });
     }
-    check_outer_open_prices(lp, stored)?;
+    check_outer_open_radii(stored)?;
     let square_sets = stored
         .pieces
         .iter()
@@ -235,7 +232,8 @@ pub(crate) fn derive_shape(
 }
 
 /// A, B and D are priced on the Euclidean table, as their projected-L2
-/// segments are. Returns A's stored cap and norm-proof shape.
+/// segments are. Returns A's stored cap and norm-proof shape. The B and D
+/// prices are trusted admission's (see [`check_outer_open_radii`]).
 fn check_key_kinds(
     lp: &CommittedGroupParams,
 ) -> Result<(u128, PhysicalL2NormProofShape), AkitaError> {
@@ -259,8 +257,8 @@ fn check_key_kinds(
 }
 
 /// A's stored norm-proof shape is `Direct` over A's whole physical response,
-/// its one value. No consumer reads it on the level; it is pinned so that the
-/// level has one stored encoding.
+/// its one value. No consumer reads it on the level; pinning it keeps the
+/// field from carrying a value no check reads.
 fn check_a_norm_proof_shape(
     lp: &CommittedGroupParams,
     shape: PhysicalL2NormProofShape,
@@ -282,9 +280,17 @@ fn check_a_norm_proof_shape(
     Ok(())
 }
 
+/// A part's cell bound `X_j`, at most `2^31 − 1`.
+pub(super) fn cell_abs_bound(bound: u128) -> Result<u32, AkitaError> {
+    u32::try_from(bound)
+        .ok()
+        .filter(|&bound| bound <= MAX_CELL_ABS_BOUND)
+        .ok_or_else(|| reject(format!("cell bound {bound} exceeds 2^31 - 1")))
+}
+
 /// The projection domain and the part count are in range. The cell bounds are
 /// checked once computed.
-fn check_sizes(
+pub(super) fn check_sizes(
     stored: &ProjectedL2Params,
     domain_vars: usize,
     live_coeff_len: usize,
@@ -353,8 +359,8 @@ fn check_response_sets(
 
 /// `δ` is a power of two and, on a level with plane pieces, so is `a`; every
 /// plane piece starts and ends at a multiple of `δ·a` in witness addresses,
-/// with the response at `response_start`. The plane indicator
-/// ([`super::SquareSetCells::indicator_at`]) evaluates only such pieces.
+/// with the response at `response_start`, so that a plane's cells are fixed
+/// bits of their addresses.
 pub(super) fn check_plane_layout(
     stored: &ProjectedL2Params,
     planes: ResponsePlanes,
@@ -459,10 +465,12 @@ fn pieces_cap<'a>(mut pieces: impl Iterator<Item = &'a ProjectedPiece>) -> Optio
     pieces.try_fold(0u128, |sum, piece| sum.checked_add(piece.cap))
 }
 
-/// `N·cap_σ` and `N·cap_Z2` stay below 2^127. The digit-norm route's `U²` is
-/// `cap_Z2` itself at the caps.
+/// `N·cap_σ` and `N·cap_Z2` stay below 2^127, and so does the response-norm
+/// check's bound at the caps: the sum of the response caps under the direct
+/// route, `(Σ_k B^k·⌈√S_k⌉)²` with `S_k` the sum of plane `k`'s caps above.
 fn check_intermediates(
     stored: &ProjectedL2Params,
+    planes: ResponsePlanes,
     response_len: usize,
     cap_z2: u128,
 ) -> Result<(), AkitaError> {
@@ -475,10 +483,32 @@ fn check_intermediates(
     if !below_limit(cap_z2) || stored.pieces.iter().any(|piece| !below_limit(piece.cap)) {
         return Err(reject("N times a cap reaches 2^127"));
     }
+    let mut plane_sums = vec![0u128; planes.count()];
+    for piece in &stored.pieces {
+        let plane = match piece.cells {
+            ProjectedCells::Response => 0,
+            ProjectedCells::ResponsePlane { plane } => plane as usize,
+            ProjectedCells::Opening | ProjectedCells::InnerImage => continue,
+        };
+        let sum = plane_sums
+            .get_mut(plane)
+            .ok_or_else(|| reject(format!("piece {piece:?} names a plane outside the fold")))?;
+        *sum = sum
+            .checked_add(piece.cap)
+            .ok_or_else(|| reject("the response-norm check's bound reaches 2^127"))?;
+    }
+    let bound = match plane_sums.as_slice() {
+        [response] if planes.is_single() => Some(*response),
+        _ => digit_norm_bound(planes.radix(), &plane_sums),
+    };
+    if !bound.is_some_and(|bound| bound < INTERMEDIATE_LIMIT) {
+        return Err(reject("the response-norm check's bound reaches 2^127"));
+    }
     Ok(())
 }
 
-/// Only the two primary topologies are admitted.
+/// Only the two primary topologies are admitted: a level whose plan falls back
+/// to another topology is refused, though the protocol would admit it.
 pub(super) fn check_topology(plan: &ProjectionPlan) -> Result<(), AkitaError> {
     let topology = plan.topology();
     if *topology != TOPOLOGY_3L_4X_43_43_40 && *topology != TOPOLOGY_2L_4X_43_40 {
@@ -487,53 +517,19 @@ pub(super) fn check_topology(plan: &ProjectionPlan) -> Result<(), AkitaError> {
     Ok(())
 }
 
-/// B and D carry the Euclidean keys of the bounds the verifier enforces on
-/// `I_T` and `I_E` ([`ProjectedL2Params::segment_bound`]): each key is the
-/// table key of its bound's collision at its ring dimension, under the key's
-/// own policy, table and modulus profile, which trusted catalog admission
-/// checks against the catalog's.
-fn check_outer_open_prices(
-    lp: &CommittedGroupParams,
-    stored: &ProjectedL2Params,
-) -> Result<(), AkitaError> {
-    fn check<R: MatrixRole>(
-        matrix: &CommitMatrix<R>,
-        ring_dimension: usize,
-        bound: Option<SegmentBound>,
-    ) -> Result<(), AkitaError> {
-        let name = R::ROLE.name();
-        let SisKey::L2(key) = matrix.security_key() else {
-            return Err(reject(format!("{name} is not on a Euclidean key")));
-        };
-        let expected = bound
-            .and_then(collision_bound)
-            .and_then(|collision| match collision {
-                ScheduleSisBound::L2Squared(collision) => sis_l2_table_key_for_collision_sq(
-                    key.policy,
-                    key.table_digest,
-                    key.modulus_profile,
-                    u32::try_from(ring_dimension).ok()?,
-                    collision,
-                ),
-                ScheduleSisBound::Linf(_) => None,
-            })
-            .ok_or_else(|| reject(format!("{name}'s bound has no Euclidean table row")))?;
-        if key != expected {
-            return Err(reject(format!(
-                "{name} is priced at {key:?}, not {expected:?}"
-            )));
+/// The radii of B and D, the bounds the verifier enforces on `I_T` and `I_E`
+/// ([`ProjectedL2Params::segment_bound`]), are defined. The level check leaves
+/// the price test to trusted admission's covers rule (`audit_price`), not an
+/// exact key: B's key carries its class price, which can exceed this level's
+/// radius.
+fn check_outer_open_radii(stored: &ProjectedL2Params) -> Result<(), AkitaError> {
+    for (name, cells) in [
+        ("B", ProjectedCells::InnerImage),
+        ("D", ProjectedCells::Opening),
+    ] {
+        if stored.segment_bound(cells).is_none() {
+            return Err(reject(format!("{name}'s radius overflows")));
         }
-        Ok(())
     }
-    let dims = lp.role_dims();
-    check(
-        &lp.outer().matrix,
-        dims.d_b(),
-        stored.segment_bound(ProjectedCells::InnerImage),
-    )?;
-    check(
-        &lp.open().matrix,
-        dims.d_d(),
-        stored.segment_bound(ProjectedCells::Opening),
-    )
+    Ok(())
 }

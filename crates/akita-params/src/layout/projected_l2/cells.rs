@@ -1,81 +1,11 @@
 //! Witness cells of a projected-L2 square set and their multilinear
 //! indicators, which the Stage 2 square and projection terms weight.
 
-use crate::layout::digit_math::isqrt_ceil;
+use super::ResponsePlanes;
 use akita_algebra::EqPolynomial;
 use akita_error::AkitaError;
 use jolt_field::Field;
 use std::ops::Range;
-
-/// The response's fold-digit planes: `count` planes of radix `radix`,
-/// interleaved per ring element of `width` cells
-/// (`WitnessUnitLayout::z_coefficient_index`). One plane bounds the response
-/// norm by the square sum of `I_Z` itself; more planes bound it by
-/// `(Σ_k B^k·⌈√s_k⌉)²` over their plane sums `s_k`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ResponsePlanes {
-    count: usize,
-    radix: u128,
-    width: usize,
-}
-
-impl ResponsePlanes {
-    /// `None` when `count·width`, the period of the plane pattern, overflows.
-    #[cfg(any(feature = "projected-l2", test))]
-    pub(crate) fn new(count: usize, radix: u128, width: usize) -> Option<Self> {
-        count.checked_mul(width)?;
-        Some(Self {
-            count,
-            radix,
-            width,
-        })
-    }
-
-    /// `δ`, the number of planes.
-    #[must_use]
-    pub const fn count(self) -> usize {
-        self.count
-    }
-
-    /// `B`, the radix of a fold digit.
-    #[must_use]
-    pub const fn radix(self) -> u128 {
-        self.radix
-    }
-
-    /// `a`, the cells of one ring element.
-    #[must_use]
-    pub const fn width(self) -> usize {
-        self.width
-    }
-
-    /// Whether the response has one plane, so that its square sum bounds
-    /// `‖z‖²` itself.
-    pub(crate) const fn is_single(self) -> bool {
-        self.count == 1
-    }
-
-    /// `δ·a`, the period of the plane pattern; [`Self::new`] checked that it
-    /// fits.
-    pub(crate) const fn stride(self) -> usize {
-        self.count * self.width
-    }
-}
-
-/// `(Σ_k B^k·⌈√s_k⌉)²` over the plane sums `s_k`, `k = 0, 1, …`, of radix
-/// `B`: a bound on `‖z‖²` when `s_k` bounds the squared norm of plane `k`,
-/// because `z = Σ_k B^k·z_k` and the norm is subadditive. `None` on overflow.
-pub(crate) fn digit_norm_bound(radix: u128, plane_sums: &[u128]) -> Option<u128> {
-    let mut weight = 1u128;
-    let mut root_sum = 0u128;
-    for (plane, &sum) in plane_sums.iter().enumerate() {
-        if plane > 0 {
-            weight = weight.checked_mul(radix)?;
-        }
-        root_sum = root_sum.checked_add(weight.checked_mul(isqrt_ceil(sum))?)?;
-    }
-    root_sum.checked_mul(root_sum)
-}
 
 /// The witness cells of one square set, as its indicator reads them.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -121,21 +51,21 @@ impl SquareSetCells {
                 planes,
             } => {
                 let stride = planes.stride();
-                if !planes.count.is_power_of_two()
-                    || !planes.width.is_power_of_two()
+                if !planes.count().is_power_of_two()
+                    || !planes.width().is_power_of_two()
                     || !span.start.is_multiple_of(stride)
                     || !span.end.is_multiple_of(stride)
-                    || *plane >= planes.count
+                    || *plane >= planes.count()
                 {
                     return Err(AkitaError::UnsupportedSchedule(
                         "a projected L2 plane whose span is not aligned to its plane period".into(),
                     ));
                 }
-                let low = planes.width.trailing_zeros() as usize;
+                let low = planes.width().trailing_zeros() as usize;
                 let middle = point
-                    .get(low..low + planes.count.trailing_zeros() as usize)
+                    .get(low..low + planes.count().trailing_zeros() as usize)
                     .ok_or(AkitaError::InvalidSize {
-                        expected: low + planes.count.trailing_zeros() as usize,
+                        expected: low + planes.count().trailing_zeros() as usize,
                         actual: point.len(),
                     })?;
                 let plane_factor =
@@ -168,6 +98,7 @@ fn interval_indicator<E: Field>(span: &Range<usize>, point: &[E]) -> Result<E, A
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::GadgetDigits;
     use akita_algebra::poly::multilinear_eval;
     use jolt_field::{Prime32Offset99, Ring};
     use rand::{rngs::StdRng, Rng, SeedableRng};
@@ -202,7 +133,7 @@ mod tests {
     #[test]
     fn indicators_equal_the_extension_of_their_tables() {
         let mut rng = StdRng::seed_from_u64(7);
-        let planes = ResponsePlanes::new(4, 8, 2).unwrap();
+        let planes = ResponsePlanes::new(GadgetDigits::new(3, 4), 2).unwrap();
         let cases = [
             SquareSetCells::Interval(3..45),
             SquareSetCells::Interval(0..64),
@@ -233,18 +164,11 @@ mod tests {
         let cells = SquareSetCells::Plane {
             span: 4..36,
             plane: 1,
-            planes: ResponsePlanes::new(2, 8, 4).unwrap(),
+            planes: ResponsePlanes::new(GadgetDigits::new(3, 2), 4).unwrap(),
         };
         assert!(matches!(
             cells.indicator_at(&[F::from_u64(3); 6]),
             Err(AkitaError::UnsupportedSchedule(_))
         ));
-    }
-
-    #[test]
-    fn the_digit_norm_bound_weights_rounded_plane_roots() {
-        // ⌈√10⌉ + 4·⌈√16⌉ + 16·⌈√0⌉ = 4 + 16.
-        assert_eq!(digit_norm_bound(4, &[10, 16, 0]), Some(400));
-        assert_eq!(digit_norm_bound(4, &[u128::MAX, 0, 0]), None);
     }
 }

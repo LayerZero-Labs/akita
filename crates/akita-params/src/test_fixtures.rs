@@ -1,9 +1,16 @@
 //! Shared parameter fixtures for unit and cross-crate tests.
 
+use crate::sis::{
+    ceil_supported_l2_collision_sq, sis_l2_table_key_for_collision_sq, SisL2TableDigest,
+    DEFAULT_SIS_SECURITY_POLICY,
+};
 use crate::{
-    CommittedGroupParams, GroupCommitPhaseParams, GroupOpenPhaseParams, InnerCommitMatrixParams,
-    OpenCommitMatrixParams, OpeningClaimsLayout, OuterCommitMatrixParams, PolynomialGroupLayout,
-    SisModulusProfileId,
+    ChallengeFilter, CommittedGroupParams, GroupCommitPhaseParams, GroupOpenPhaseParams,
+    InnerCommitMatrixParams, InnerCommitSecurityRoute, OpenCommitMatrixParams, OpeningClaimsLayout,
+    OuterCommitMatrixParams, PhysicalL2NormProofShape, PolynomialGroupLayout, ProjectedCells,
+    ProjectedL2Params, ProjectedPart, ProjectedPiece, RelationAddressGeometry,
+    RelationQuotientPlan, RelationWitnessGeometry, SisL2TableKey, SisModulusProfileId,
+    WitnessLayout,
 };
 use akita_challenges::FoldChallengeDistribution;
 
@@ -491,7 +498,10 @@ impl ProjectedL2Fixture {
     pub const RESPONSE_CAP: u128 = 1 << 30;
     /// Every opening and inner-image digit of radix 8 is at most 4 in size.
     pub const DIGIT_SQ: u128 = 16;
-    pub const PART: crate::ProjectedPart = crate::ProjectedPart {
+    /// The response digits of [`Self::stored`] have the opening digits'
+    /// radix, 8.
+    pub const RESPONSE_LOG_BASIS: u32 = 3;
+    pub const PART: ProjectedPart = ProjectedPart {
         honest_abort_bits: 40,
     };
 
@@ -502,13 +512,13 @@ impl ProjectedL2Fixture {
         let mut lp = lp.with_decomp(4, 4, 2, 2, 2).unwrap();
         let opening = OpeningClaimsLayout::new(lp.group().num_vars(), 1).unwrap();
         let field_bits = lp.inner().matrix.sis_modulus_profile().field_bits();
-        let relation = crate::RelationWitnessGeometry::for_level(&lp, &opening, 1).unwrap();
-        let layout = crate::WitnessLayout::new(
+        let relation = RelationWitnessGeometry::for_level(&lp, &opening, 1).unwrap();
+        let layout = WitnessLayout::new(
             &lp,
             &opening,
             &relation,
             1,
-            crate::RelationQuotientPlan::for_field_bits(&lp, field_bits).unwrap(),
+            RelationQuotientPlan::for_field_bits(&lp, field_bits).unwrap(),
         )
         .unwrap();
         let [unit] = layout.units() else {
@@ -525,7 +535,7 @@ impl ProjectedL2Fixture {
                 Self::l2_key(1 << 50),
                 inner_width,
                 Self::RESPONSE_CAP,
-                crate::PhysicalL2NormProofShape::Direct {
+                PhysicalL2NormProofShape::Direct {
                     physical_response_len: inner_width * Self::RING,
                 },
             )
@@ -551,49 +561,72 @@ impl ProjectedL2Fixture {
         }
     }
 
+    /// The fixture with A's stored response cap at `cap`, on the same key.
+    pub fn with_a_cap(mut self, cap: u128) -> Self {
+        let InnerCommitSecurityRoute::L2 {
+            table_key,
+            norm_proof_shape,
+            ..
+        } = self.lp.inner().matrix.security_route()
+        else {
+            panic!("L2 A")
+        };
+        let width = self.lp.inner().matrix.input_width();
+        self.lp.own_group_mut().profile.inner.matrix =
+            InnerCommitMatrixParams::try_new_l2_with_min_rank(
+                table_key,
+                width,
+                cap,
+                norm_proof_shape,
+            )
+            .unwrap();
+        self
+    }
+
     /// The Euclidean table key of the bucket holding `collision_l2_sq`.
-    pub fn l2_key(collision_l2_sq: u128) -> crate::SisL2TableKey {
-        crate::sis::sis_l2_table_key_for_collision_sq(
-            crate::sis::DEFAULT_SIS_SECURITY_POLICY,
-            crate::sis::SisL2TableDigest::CURRENT,
+    pub fn l2_key(collision_l2_sq: u128) -> SisL2TableKey {
+        sis_l2_table_key_for_collision_sq(
+            DEFAULT_SIS_SECURITY_POLICY,
+            SisL2TableDigest::CURRENT,
             SisModulusProfileId::Q128Offset6A23801F,
             Self::RING as u32,
-            crate::sis::ceil_supported_l2_collision_sq(collision_l2_sq).unwrap(),
+            ceil_supported_l2_collision_sq(collision_l2_sq).unwrap(),
         )
         .unwrap()
     }
 
     /// The direct route at the acceptance cap [`Self::RESPONSE_CAP`]: one part
     /// holding every segment.
-    pub fn stored(&self) -> crate::ProjectedL2Params {
-        let piece = |cells, end: usize, cap| crate::ProjectedPiece {
+    pub fn stored(&self) -> ProjectedL2Params {
+        let piece = |cells, end: usize, cap| ProjectedPiece {
             cells,
             start: 0,
             end,
             part: 0,
             cap,
         };
-        crate::ProjectedL2Params {
+        ProjectedL2Params {
             response_acceptance_cap: Self::RESPONSE_CAP,
+            response_log_basis: Self::RESPONSE_LOG_BASIS,
             parts: vec![Self::PART],
             pieces: vec![
                 piece(
-                    crate::ProjectedCells::Response,
+                    ProjectedCells::Response,
                     self.response_len,
                     Self::RESPONSE_CAP,
                 ),
                 piece(
-                    crate::ProjectedCells::Opening,
+                    ProjectedCells::Opening,
                     self.opening_len,
                     Self::DIGIT_SQ * self.opening_len as u128,
                 ),
                 piece(
-                    crate::ProjectedCells::InnerImage,
+                    ProjectedCells::InnerImage,
                     self.inner_image_len,
                     Self::DIGIT_SQ * self.inner_image_len as u128,
                 ),
             ],
-            challenge_filter: crate::ChallengeFilter::Unfiltered,
+            challenge_filter: ChallengeFilter::Unfiltered,
         }
     }
 }
@@ -603,7 +636,7 @@ impl ProjectedL2Fixture {
 pub fn projected_l2_relation_geometry(
     lp: &CommittedGroupParams,
     opening: &OpeningClaimsLayout,
-) -> crate::RelationAddressGeometry {
+) -> RelationAddressGeometry {
     let field_bits = lp.inner().matrix.sis_modulus_profile().field_bits();
     let witness_len = lp
         .output_witness_len_for_field_bits(field_bits, 1, opening)

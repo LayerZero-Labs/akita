@@ -98,7 +98,7 @@ where
         0,
     )?;
     let prover = crate::opaque::sumcheck::digit_range::DigitRangeProver::from_packed_digits(
-        witness.logical.packed_digits().clone(),
+        witness.logical.coeffs().packed()?.clone(),
         range,
         domain,
         equality,
@@ -186,7 +186,7 @@ where
     drop(span);
     // Stage 2 reads the live prefix; the rest of the domain is zero. The
     // prefix covers whole profile blocks.
-    let digits = witness.logical.packed_digits();
+    let digits = witness.logical.coeffs().packed()?;
     let live_len = digits.len().next_multiple_of(1 << block_bits);
     let digits = if live_len == digits.len() {
         digits.clone()
@@ -199,15 +199,9 @@ where
         padded.resize(live_len, 0);
         PackedSignedDigits::from_i8_digits_auto(padded)
     };
-    // A binary root has no projected L2 norm check.
-    let NormCheckTerms::RangeImage {
-        point: stage1_point,
-        range_image_evaluation,
-        batching,
-    } = norm_check
-    else {
-        return Err(AkitaError::InvalidInput(
-            "a binary root runs the digit-range norm check".into(),
+    let Some((stage1_point, &range_image_evaluation, batching)) = norm_check.range_image() else {
+        return Err(AkitaError::UnsupportedSchedule(
+            "the CPU backend has no projected L2 Stage 2 kernels".into(),
         ));
     };
     let mut session = CpuStage2SessionHandle::from_structured_relation(

@@ -48,9 +48,9 @@ binary = ["dep:num-bigint", "dep:shake"]
 ont-static-base = []
 
 # Projected L2 norm check (#538, default off): adds the certified D256 and
-# D512 operator-norm rows and admits coefficient-packing families filtered by
-# a certified operator norm. Enabling it selects nothing; no schedule names
-# them.
+# D512 operator-norm rows, admits coefficient-packing families filtered by a
+# certified operator norm, and adds the signed-automorphism symmetrization of
+# filtered draws. Enabling it selects nothing; no schedule names them.
 projected-l2 = []
 
 [[bench]]

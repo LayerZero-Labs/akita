@@ -47,6 +47,8 @@ pub use golomb_rice::{
     golomb_rice_encode_vec, golomb_rice_max_quotient_for_cap, golomb_rice_total_wire_bits,
     golomb_rice_values_within_cap, golomb_rice_zigzag_width,
 };
+#[cfg(feature = "projected-l2")]
+pub use layout::SquareSetCells;
 pub use layout::{
     accumulate_matrix_field_elements_for_level, accumulate_terminal_matrix_field_elements,
     active_setup_field_len, basis_weights, basis_weights_prefix, checked_opening_source_index,
@@ -65,16 +67,16 @@ pub use layout::{
     verifier_setup_reused_prefix_capacity_for_schedule, witness_commitment_domain_len, BasisMode,
     BlockGeometry, ChallengeFilter, CommitmentRingDims, CommitmentSetupMatrixShape,
     CommittedGroupParams, CompressionRelationAddressGeometry, DigitRangePlan, FlatBooleanDomain,
-    FlatMatrix, GadgetDigits, GroupOpenPhaseParams, GroupOpeningPlan, InnerRoleParams,
-    IntegerQuotientBounds, IntegerQuotientRows, NttPrefixRequirement, OpenRoleParams,
-    OpeningClaimsLayout, OpeningMethod, OuterRoleParams, PolynomialGroupLayout,
+    FlatMatrix, FoldChallengeRule, GadgetDigits, GroupOpenPhaseParams, GroupOpeningPlan,
+    InnerRoleParams, IntegerQuotientBounds, IntegerQuotientRows, NttPrefixRequirement,
+    OpenRoleParams, OpeningClaimsLayout, OpeningMethod, OuterRoleParams, PolynomialGroupLayout,
     PrecommittedGroupAdmissionPolicy, ProjectedCellBounds, ProjectedCells, ProjectedL2Params,
     ProjectedL2Shape, ProjectedPart, ProjectedPartShape, ProjectedPiece, ProjectedSquareSet,
     RelationAddressGeometry, RelationGroupRows, RelationPolynomial, RelationPolynomialKind,
     RelationRhsLayout, RelationRowFamily, RelationRowGeometry, RelationWitnessGeometry,
     ResponsePlanes, RingMatrixView, RingOpeningPoint, RingRole, RoleParams, SegmentBound,
-    SetupMatrixCapacity, SetupPrefixSlotId, SetupProjectionGeometry, SquareSetCells,
-    Stage1StageShape, SubringCoefficientPackingGeometry, TailSegmentGroupLayout, TailSegmentLayout,
+    SetupMatrixCapacity, SetupPrefixSlotId, SetupProjectionGeometry, Stage1StageShape,
+    SubringCoefficientPackingGeometry, TailSegmentGroupLayout, TailSegmentLayout,
     TerminalResponseShape, DEV_PROTOCOL, EXTENSION_OPENING_REDUCTION_DEGREE, MAX_FOLD_LEVELS,
     MIN_A_ROLE_FOLD_CHALLENGE_RING_D, SCHEDULE_ARTIFACT_SET, SCHEDULE_CATALOG_SNAPSHOT,
     SETUP_PREFIX_CONTENT_TAG, SETUP_SUMCHECK_DEGREE, SUPPORTED_CHALLENGE_RING_DIMS,
@@ -87,7 +89,7 @@ pub use ring_relation_mode::{RelationCandidateTopology, RingRelationMode, RingRe
 pub use schedule::{
     detect_field_modulus, fold_requires_coefficient_packing, r_decomp_levels,
     root_input_witness_len, CommittedGroupBatchProfile, CommittedSourceEncoding, FoldParams,
-    FoldSchedule, FoldScheduleDescriptorStep, FoldScheduleEstimate, FoldSuccessor,
+    FoldPredecessor, FoldSchedule, FoldScheduleDescriptorStep, FoldScheduleEstimate, FoldSuccessor,
     GroupCommitPhaseParams, NextWitnessBindingPolicy, PlannedFoldSchedule,
     PrecommittedGroupProfiles, ScheduleLookupKey, ScheduleLookupOrderKey, ScheduleSisOccurrence,
     ScheduleSisRole, ScheduleSmallModulusOccurrence, TerminalFoldParams,
@@ -107,7 +109,7 @@ pub use sis::{
 };
 pub use tail_golomb_rice_low_bits::{rice_low_bits_for_cap, wire_rice_low_bits};
 pub use terminal_response_policy::{
-    TerminalCell, TerminalCoeffWidth, TerminalResponsePolicyId, TerminalZEncoding,
+    TerminalCell, TerminalCoeffWidth, TerminalResponsePolicyId, TerminalRiceEncoding,
     TERMINAL_I32_CELL_LIMIT,
 };
 pub use transcript_grinding::{

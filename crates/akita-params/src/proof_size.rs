@@ -25,7 +25,7 @@ use crate::layout::field_bytes;
 use crate::layout::projected_l2::{self, ProjectedL2Shape};
 use crate::{
     CommitmentPayloadGeometry, CommitmentPayloadMode, CommittedGroupParams, DigitRangePlan,
-    OpeningClaimsLayout, RelationAddressGeometry,
+    FoldPredecessor, OpeningClaimsLayout, RelationAddressGeometry,
 };
 use akita_error::AkitaError;
 use akita_sumcheck::SumcheckShape;
@@ -107,8 +107,9 @@ impl FoldProofShape {
     /// level whose parameters carry a projected-L2 stored form runs that norm
     /// check, after its admissibility checks; `opening_batch` and
     /// `extension_degree` locate its witness segments, and `predecessor`, the
-    /// fold whose witness this level folds (`None` at the root), bounds its
-    /// cells. Only a projected-L2 level reads `predecessor`.
+    /// fold whose witness this level folds, bounds its cells. Only a
+    /// projected-L2 level reads `predecessor`, and it refuses
+    /// [`FoldPredecessor::Unplanned`].
     /// `next_outer_payload` holds the successor's parameters for an
     /// intermediate outer-payload binding, which sends the successor's
     /// compressed outer payload. It is `None` for an edge into the suffix
@@ -124,14 +125,14 @@ impl FoldProofShape {
     /// Returns an error when the opening digit basis has no digit-range
     /// topology, the selected L2 norm geometry is invalid, a commitment
     /// payload geometry is invalid or overflows, or a projected-L2 level fails
-    /// an admissibility check or is derived without the `projected-l2`
-    /// feature.
+    /// an admissibility check, has no planned predecessor or is derived
+    /// without the `projected-l2` feature.
     pub fn derive(
         lp: &CommittedGroupParams,
         opening_batch: &OpeningClaimsLayout,
         extension_degree: usize,
         relation_geometry: RelationAddressGeometry,
-        predecessor: Option<&CommittedGroupParams>,
+        predecessor: FoldPredecessor<'_>,
         next_outer_payload: Option<&CommittedGroupParams>,
     ) -> Result<Self, AkitaError> {
         let rounds = relation_geometry.relation_point_variable_count();
@@ -153,9 +154,7 @@ impl FoldProofShape {
                 opening_batch,
                 extension_degree,
                 rounds,
-                predecessor
-                    .map(CommittedGroupParams::witness_coeff_abs)
-                    .transpose()?,
+                predecessor.witness_coeff_abs()?,
             )?),
         };
         let next_outer_payload = next_outer_payload
@@ -211,9 +210,11 @@ impl FoldProofShape {
     /// Topology of the Stage 1 digit-range proof.
     ///
     /// Extension seam: projected L2 norm check (#538). The prover calls this
-    /// before any transcript activity of a level, so it refuses a projected-L2
-    /// level, which has no prover engine, before the level's first message.
-    /// The verifier branches on [`Self::projected_l2`] instead.
+    /// once a level's opening claims are bound and reduced, before its opening
+    /// payload and norm-check messages, so it refuses a projected-L2 level,
+    /// which it has no engine for, before those messages. The verifier
+    /// branches on [`Self::projected_l2`] and reads this plan only on a
+    /// digit-range level.
     ///
     /// # Errors
     ///
@@ -222,7 +223,7 @@ impl FoldProofShape {
         match &self.norm_check {
             NormCheck::DigitRange(shape) => Ok(shape.plan()),
             NormCheck::ProjectedL2(_) => Err(AkitaError::UnsupportedSchedule(
-                "a projected-L2 level has no Stage 1 digit-range proof".into(),
+                "the prover has no projected L2 norm-check engine".into(),
             )),
         }
     }

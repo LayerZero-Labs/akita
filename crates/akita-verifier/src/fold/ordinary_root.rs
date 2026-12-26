@@ -6,8 +6,8 @@ use crate::claims::ClaimReplay;
 use crate::stages::opening_claims::{finalize_claims, verify_coefficient_packing_root_prefix};
 use akita_error::AkitaError;
 use akita_params::{
-    BasisMode, CommittedGroupParams, FoldParams, FoldProofShape, OpeningClaimsLayout,
-    RelationWitnessGeometry, SetupContributionMode, TerminalFoldParams,
+    BasisMode, CommittedGroupParams, FoldParams, FoldPredecessor, FoldProofShape,
+    OpeningClaimsLayout, RelationWitnessGeometry, SetupContributionMode, TerminalFoldParams,
 };
 use akita_serialization::AkitaSerialize;
 use akita_transcript::ChallengeCodec;
@@ -134,7 +134,7 @@ where
             next_witness_ring_dim,
             witness_len,
         )?,
-        None,
+        FoldPredecessor::Root,
         next_fold_params.map(|next| &next.params),
     )?;
     check_norm_check_support(&fold_shape)?;
