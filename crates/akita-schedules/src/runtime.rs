@@ -290,6 +290,9 @@ pub struct PlannerPolicy {
     /// the direct terminal response; schedule validation recomputes the
     /// encoding it fixes.
     pub terminal_response_policy: akita_params::TerminalResponsePolicyId,
+    /// Extension seam: projected L2 norm check (#538). Where the planner
+    /// places a projected-L2 level; `None` places none.
+    pub projected_l2: Option<akita_params::ProjectedL2Placement>,
 }
 
 impl PlannerPolicy {
@@ -385,6 +388,9 @@ pub fn validate_policy(policy: &PlannerPolicy) -> Result<(), AkitaError> {
     }
     validate_ring_dimension_schedule(policy)?;
     policy.terminal_response_policy.validate()?;
+    if let Some(placement) = policy.projected_l2 {
+        placement.validate()?;
+    }
     let expected_selection_policy = SelectionPolicyId::for_policy(policy.recursive_setup_planning);
     if policy.selection_policy != expected_selection_policy {
         return Err(AkitaError::InvalidSetup(
@@ -1076,6 +1082,7 @@ mod tests {
             witness_chunk: ChunkedWitnessCfg::default(),
             recursive_setup_planning: false,
             terminal_response_policy: akita_params::TerminalResponsePolicyId::I16CellsScaleRiceV1,
+            projected_l2: None,
         }
     }
 

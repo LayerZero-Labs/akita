@@ -841,6 +841,7 @@ mod tests {
             witness_chunk: ChunkedWitnessCfg::default(),
             recursive_setup_planning: false,
             terminal_response_policy: TerminalResponsePolicyId::I16CellsScaleRiceV1,
+            projected_l2: None,
         }
     }
 

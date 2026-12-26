@@ -27,6 +27,7 @@ pub fn policy_digest(policy: &PlannerPolicy) -> [u8; 32] {
         witness_chunk,
         recursive_setup_planning,
         terminal_response_policy,
+        projected_l2,
     } = *policy;
     let mut bytes = Vec::new();
     bytes.extend_from_slice(b"AKITA-PLANNER-POLICY-V1");
@@ -56,6 +57,14 @@ pub fn policy_digest(policy: &PlannerPolicy) -> [u8; 32] {
     // response policy writes nothing, so it adds nothing to the identity.
     if terminal_response_policy != TerminalResponsePolicyId::I16CellsScaleRiceV1 {
         write_u64(&mut bytes, u64::from(terminal_response_policy.tag()));
+    }
+    // Extension seam: projected L2 norm check (#538). A policy without a
+    // placement writes nothing, so it adds nothing to the identity.
+    if let Some(placement) = projected_l2 {
+        bytes.extend_from_slice(b"projected-l2-placement");
+        write_u64(&mut bytes, placement.fold_level as u64);
+        write_u64(&mut bytes, placement.response_fold_digits as u64);
+        write_u64(&mut bytes, u64::from(placement.response_log_basis));
     }
     digest_descriptor_bytes(&bytes)
 }
@@ -162,6 +171,7 @@ mod tests {
             witness_chunk: akita_params::ChunkedWitnessCfg::default(),
             recursive_setup_planning: false,
             terminal_response_policy: TerminalResponsePolicyId::I16CellsScaleRiceV1,
+            projected_l2: None,
         }
     }
 
@@ -181,6 +191,15 @@ mod tests {
             ..policy_with(SelectiveL2ResponseModelId::TypedProtocolMomentsV1)
         };
         assert!(!digests.contains(&policy_digest(&wide_terminal)));
+        let placed = PlannerPolicy {
+            projected_l2: Some(akita_params::ProjectedL2Placement {
+                fold_level: 2,
+                response_fold_digits: 2,
+                response_log_basis: 8,
+            }),
+            ..policy_with(SelectiveL2ResponseModelId::TypedProtocolMomentsV1)
+        };
+        assert!(!digests.contains(&policy_digest(&placed)));
     }
 
     #[test]

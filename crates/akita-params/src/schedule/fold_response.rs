@@ -358,6 +358,37 @@ impl CommittedGroupParams {
         }))
     }
 
+    /// `E_s`, a bound on `Σ_b‖s_b‖²` over the blocks `s_b` this fold's own
+    /// group commits, for every honest source: each live block of each
+    /// polynomial holds `A`'s input width of ring elements, every
+    /// coefficient within the source bound. `predecessor_coeff_abs` is as
+    /// for [`Self::witness_coeff_abs`]. A projected-L2 level's acceptance cap
+    /// is `⌈t·κ₂²·E_s⌉` (`specs/projected-l2-norm-check.md`, Completeness);
+    /// no check reads it, because the cap bounds only completeness.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AkitaError::InvalidSetup`] when the source bound is not
+    /// representable or the sum overflows `u128`.
+    pub fn honest_source_energy(
+        &self,
+        predecessor_coeff_abs: Option<u64>,
+    ) -> Result<u128, AkitaError> {
+        let own = self.own_group();
+        let abs = u128::from(self.own_source_abs(predecessor_coeff_abs)?);
+        [
+            own.num_live_blocks() as u128,
+            own.profile.group.num_polynomials() as u128,
+            own.profile.inner.matrix.input_width() as u128,
+            own.profile.inner.matrix.ring_dimension() as u128,
+            abs,
+            abs,
+        ]
+        .into_iter()
+        .try_fold(1u128, u128::checked_mul)
+        .ok_or_else(|| AkitaError::InvalidSetup("honest source energy overflows u128".into()))
+    }
+
     /// Bound on every coefficient of this producer's recursive witness.
     /// `predecessor_coeff_abs` is the largest magnitude of the witness this
     /// fold reads, `None` at the root; [`FoldSchedule::witness_coeff_abs`]

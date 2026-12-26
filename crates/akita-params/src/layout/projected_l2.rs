@@ -527,6 +527,58 @@ pub struct ProjectedL2Params {
     pub challenge_filter: ChallengeFilter,
 }
 
+/// Extension seam: projected L2 norm check (#538). Where the planner places
+/// a projected-L2 level and the response digits it gives that level. A policy
+/// without one places none.
+///
+/// The planner places at most one projected-L2 level, at `fold_level`, so the
+/// level it places always reads the witness of a digit-range fold.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProjectedL2Placement {
+    /// The fold level of the projected-L2 level; the root has none.
+    pub fold_level: usize,
+    /// `δ`, the fold-digit count of the response.
+    pub response_fold_digits: usize,
+    /// `log₂ B`, the radix of the response digits
+    /// ([`ProjectedL2Params::response_log_basis`]).
+    pub response_log_basis: u32,
+}
+
+impl ProjectedL2Placement {
+    /// Reject a placement this build cannot plan.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AkitaError::InvalidSetup`] without the `projected-l2`
+    /// feature, at the root, for a fold-digit count that is not a power of
+    /// two, or for a radix without a balanced digit bound below `2^31`.
+    pub fn validate(self) -> Result<(), AkitaError> {
+        if !cfg!(feature = "projected-l2") {
+            return Err(AkitaError::InvalidSetup(
+                "a projected-L2 placement requires the projected-l2 feature".into(),
+            ));
+        }
+        if self.fold_level == 0 {
+            return Err(AkitaError::InvalidSetup(
+                "a projected-L2 placement at the root".into(),
+            ));
+        }
+        if !self.response_fold_digits.is_power_of_two() {
+            return Err(AkitaError::InvalidSetup(format!(
+                "a projected-L2 placement of {} fold digits, not a power of two",
+                self.response_fold_digits
+            )));
+        }
+        if !(1..=31).contains(&self.response_log_basis) {
+            return Err(AkitaError::InvalidSetup(format!(
+                "a projected-L2 placement of response radix 2^{}",
+                self.response_log_basis
+            )));
+        }
+        Ok(())
+    }
+}
+
 /// Text formats omit an unfiltered challenge filter. Binary formats are
 /// positional, so they always carry it.
 impl serde::Serialize for ProjectedL2Params {
@@ -549,6 +601,114 @@ impl serde::Serialize for ProjectedL2Params {
 }
 
 impl ProjectedL2Params {
+    /// The stored form of `lp` as a projected-L2 level of one part, whose
+    /// pieces each cover a whole response plane, the opening digits `ê` or
+    /// the inner-image digits `t̂`, each at its envelope: a response plane's
+    /// from `response_acceptance_cap`
+    /// ([`CommittedGroupParams::projected_response_cap`]), and `n·(b/2)²`
+    /// for the `n` balanced digits of radix `b` of `ê` and of `t̂`.
+    ///
+    /// `lp` is a level of one group and one chunk whose fold-digit count is
+    /// the response's `δ`. The level checks run on the level this form
+    /// completes, not here.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`crate::WitnessLayout::new`], and
+    /// [`AkitaError::InvalidSetup`] when `lp` has several witness units, its
+    /// response cells do not split into its planes, a radix has no balanced
+    /// digit bound, or an envelope overflows `u128`.
+    pub fn whole_segments(
+        lp: &CommittedGroupParams,
+        opening_batch: &crate::OpeningClaimsLayout,
+        extension_degree: usize,
+        response_acceptance_cap: u128,
+        response_log_basis: u32,
+        challenge_filter: ChallengeFilter,
+        honest_abort_bits: u32,
+    ) -> Result<Self, AkitaError> {
+        let field_bits = lp.inner().matrix.sis_modulus_profile().field_bits();
+        let relation =
+            crate::RelationWitnessGeometry::for_level(lp, opening_batch, extension_degree)?;
+        let layout = crate::WitnessLayout::new(
+            lp,
+            opening_batch,
+            &relation,
+            1,
+            crate::RelationQuotientPlan::for_field_bits(lp, field_bits)?,
+        )?;
+        let [unit] = layout.units() else {
+            return Err(AkitaError::InvalidSetup(
+                "a projected-L2 level has one witness unit".into(),
+            ));
+        };
+        let overflow = || AkitaError::InvalidSetup("projected L2 envelope overflows u128".into());
+        let digits = GadgetDigits::new(response_log_basis, lp.num_digits_fold());
+        let response = unit.z_range().len();
+        let plane_cells = response
+            .checked_div(digits.num_digits)
+            .filter(|cells| cells * digits.num_digits == response)
+            .ok_or_else(|| {
+                AkitaError::InvalidSetup("response cells do not split into its planes".into())
+            })?;
+        let mut pieces = Vec::with_capacity(digits.num_digits + 2);
+        for plane in 0..digits.num_digits {
+            let cells = if digits.num_digits == 1 {
+                ProjectedCells::Response
+            } else {
+                ProjectedCells::ResponsePlane {
+                    plane: u32::try_from(plane).map_err(|_| overflow())?,
+                }
+            };
+            pieces.push(ProjectedPiece {
+                cells,
+                start: 0,
+                end: response,
+                part: 0,
+                cap: response_plane_envelope(
+                    response_acceptance_cap,
+                    digits,
+                    plane,
+                    plane_cells as u128,
+                )
+                .ok_or_else(overflow)?,
+            });
+        }
+        let own = lp.own_group();
+        for (cells, len, log_basis) in [
+            (
+                ProjectedCells::InnerImage,
+                unit.t_range().len(),
+                own.log_basis_outer(),
+            ),
+            (
+                ProjectedCells::Opening,
+                unit.e_range().len(),
+                own.log_basis_open(),
+            ),
+        ] {
+            let half = balanced_digit_abs(log_basis).ok_or_else(overflow)?;
+            let cap = half
+                .checked_mul(half)
+                .and_then(|square| square.checked_mul(len as u128))
+                .ok_or_else(overflow)?;
+            pieces.push(ProjectedPiece {
+                cells,
+                start: 0,
+                end: len,
+                part: 0,
+                cap,
+            });
+        }
+        Ok(Self {
+            response_acceptance_cap,
+            response_log_basis,
+            parts: vec![ProjectedPart { honest_abort_bits }],
+            pieces,
+            challenge_filter,
+        })
+    }
+
     /// The bound the verifier enforces on the square sets of `cells`: the sum
     /// of their caps. B is priced at the bound on `InnerImage`, D at the
     /// bound on `Opening`; the level's checks and trusted catalog admission
