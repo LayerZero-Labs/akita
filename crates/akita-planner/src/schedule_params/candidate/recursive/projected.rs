@@ -5,10 +5,13 @@ use super::*;
 use akita_challenges::FoldChallengeDistribution;
 use akita_params::sis::{collision_bound, sis_l2_table_key_for_collision_sq, SisL2TableKey};
 use akita_params::{
-    AttemptMargin, ChallengeFilter, OuterCommitMatrixParams, PhysicalL2NormProofShape,
-    ProjectedCells, ProjectedL2Params, ProjectedL2Placement, ScheduleSisBound, WitnessCoeffBound,
+    AttemptMargin, ChallengeFilter, FoldPredecessor, FoldProofShape, OuterCommitMatrixParams,
+    PhysicalL2NormProofShape, ProjectedCells, ProjectedL2Params, ProjectedL2Placement,
+    ScheduleSisBound, WitnessCoeffBound,
 };
 use akita_schedules::planner_support::l2_inner_matrix;
+
+use crate::diagnostics::ProjectedL2Refusal;
 
 /// `a_j` of the one part: the lowest pinned projection tier. Its `2^-40`
 /// abort per attempt is part of the level's run-out limit.
@@ -98,9 +101,9 @@ impl ProjectedLevel<'_> {
     }
 
     /// Re-key B and D on the Euclidean keys their square-sum caps price, at
-    /// their least secure ranks, and admit the level against the prover's
-    /// capacity and the run-out limit. `None` when no key or rank serves, or
-    /// the level fails either.
+    /// their least secure ranks, and admit the level against the level checks
+    /// that do not read its successor, the prover's capacity and the run-out
+    /// limit. `None` when no key or rank serves, or the level fails one.
     fn finish(
         &self,
         mut params: CommittedGroupParams,
@@ -141,15 +144,28 @@ impl ProjectedLevel<'_> {
         };
         params.own_group_mut().profile.outer.matrix = outer;
         params.open_matrix = open;
+        let predecessor = WitnessCoeffBound::HalfOpen(self.predecessor_coeff_abs);
+        // The checks on the round count `ν` run at each successor
+        // (`suffix_dp::edge_payload_bytes`).
+        match FoldProofShape::check_projected_l2_level(
+            &params,
+            self.opening_layout,
+            self.policy.claim_ext_degree,
+            FoldPredecessor::Level(predecessor),
+        ) {
+            Ok(()) => {}
+            Err(AkitaError::InvalidSetup(_) | AkitaError::UnsupportedSchedule(_)) => {
+                if let Some(diagnostics) = crate::diagnostics::active() {
+                    diagnostics.record_projected_l2_refusal(ProjectedL2Refusal::LevelChecks);
+                }
+                return Ok(None);
+            }
+            Err(error) => return Err(error),
+        }
         // The fold reading this level's witness is admitted with the
         // successor's candidates (`suffix_dp::search`).
         let level = self.placement.fold_level;
-        if !prover_admits_fold_reading(
-            level,
-            &params,
-            WitnessCoeffBound::HalfOpen(self.predecessor_coeff_abs),
-            self.policy.claim_ext_degree,
-        )? {
+        if !prover_admits_fold_reading(level, &params, predecessor, self.policy.claim_ext_degree)? {
             return Ok(None);
         }
         let loss = match params.projected_attempt_loss() {
@@ -337,100 +353,5 @@ pub(super) fn projected_level_candidates(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A response digit of radix `2^15` fits the prover's `i16` cells and one of
-    /// radix `2^16` does not (`ProverCapacity::admit_fold`), so only the first
-    /// placement has projected-L2 forms; a one-digit response takes the opening
-    /// radix. Every form passes the level checks at its predecessor's bound.
-    /// The request is fold 2 of the dense fp128 plan at `2^16`.
-    #[test]
-    fn projected_forms_fit_the_prover_and_pass_the_level_checks() {
-        use akita_config::{policy_of, proof_optimized::fp128::Dense, CommitmentConfig};
-        use akita_params::{
-            FoldPredecessor, FoldProofShape, ProjectedL2Placement, ProjectedResponseDigits,
-            WitnessCoeffBound,
-        };
-
-        let predecessor_log_basis = 3;
-        let forms = |response_digits| {
-            let placement = ProjectedL2Placement {
-                fold_level: 2,
-                response_digits,
-                outer_opening_ring_dims: &[64],
-            };
-            let mut policy =
-                policy_of::<Dense>(akita_params::ChunkedWitnessCfg::default_non_chunked());
-            placement
-                .validate(policy.sis_modulus_profile, policy.sis_table_digest)
-                .ok()?;
-            policy.projected_l2 = Some(placement);
-            let request = RecursiveCandidateRequest {
-                input_chunks: None,
-                policy: &policy,
-                payload_mode: akita_params::CommitmentPayloadMode::Raw,
-                opening: PlannerOpeningCandidate::evaluation_trace(
-                    Dense::ring_challenge_config(64).unwrap(),
-                ),
-                dimensions: CommitmentRingDims::uniform(64),
-                current_witness_len: 494_848,
-                source: crate::InnerBasisSource::BalancedDigits {
-                    log_basis: predecessor_log_basis,
-                },
-                log_basis_inner: 3,
-                log_basis_open: 3,
-                fold_level: 2,
-                source_moment: None,
-                relation_traversal_order: RelationTraversalOrder::Canonical,
-                guide: None,
-            };
-            let search = prepare_recursive_level_search(&request, RecursiveSetupPrefix::None)
-                .unwrap()
-                .unwrap();
-            let forms = projected_level_candidates(
-                &request,
-                &search,
-                RelationSearchDomain::QuotientAndReduced,
-            )
-            .unwrap();
-            let predecessor = FoldPredecessor::Level(WitnessCoeffBound::HalfOpen(
-                akita_params::balanced_signed_digit_abs_bound(predecessor_log_basis).unwrap(),
-            ));
-            for (params, next_witness_len) in &forms {
-                let opening_layout = params
-                    .opening_layout_for_final_group(params.group())
-                    .unwrap();
-                let relation_geometry = params
-                    .relation_address_geometry(
-                        &opening_layout,
-                        policy.claim_ext_degree,
-                        1,
-                        *next_witness_len,
-                    )
-                    .unwrap();
-                FoldProofShape::derive(
-                    params,
-                    &opening_layout,
-                    policy.claim_ext_degree,
-                    relation_geometry,
-                    predecessor,
-                    None,
-                )
-                .unwrap();
-            }
-            Some(forms.len())
-        };
-        let digit_norm = |log_basis| ProjectedResponseDigits::DigitNorm {
-            fold_digits: 2,
-            log_basis,
-        };
-        let Some(radix_8) = forms(digit_norm(8)) else {
-            return;
-        };
-        assert!(radix_8 > 0);
-        assert!(forms(digit_norm(15)).unwrap() > 0);
-        assert_eq!(forms(digit_norm(16)), Some(0));
-        assert!(forms(ProjectedResponseDigits::Direct).unwrap() > 0);
-    }
-}
+#[path = "../../../test/projected_candidates.rs"]
+mod tests;

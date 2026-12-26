@@ -1,4 +1,4 @@
-use super::checks::{cell_abs_bound, check_plane_layout, check_sizes, check_topology};
+use super::checks::{cell_abs_bound, check_domain, check_plane_layout, check_topology};
 use super::*;
 use crate::sis::{
     InnerCommitMatrixParams, OpenCommitMatrixParams, OuterCommitMatrixParams, SisKey,
@@ -126,12 +126,22 @@ fn rejects_an_a_matrix_off_the_euclidean_route() {
     assert_rejects(fixture.derive_level(&lp), "A is not on the Euclidean route");
 }
 
+/// A part without lift budget has no plan at `ν`, a refusal the checks that
+/// do not read `ν` leave to the shape derivation.
 #[test]
-fn rejects_a_part_without_lift_budget() {
+fn a_part_without_lift_budget_has_no_plan() {
     let fixture = Fixture::new(1);
     let mut stored = fixture.stored();
     stored.pieces[1].cap = 1 << 117;
-    assert_rejects(fixture.derive(stored), "has no lift budget");
+    let mut lp = fixture.lp.clone();
+    lp.projected_l2 = Some(stored.clone());
+    FoldProofShape::check_projected_l2_level(&lp, &fixture.opening, 1, FoldPredecessor::Root)
+        .unwrap();
+    let error = fixture.derive(stored).unwrap_err();
+    assert!(
+        matches!(&error, AkitaError::UnsupportedSchedule(message) if message.contains("has no lift budget")),
+        "{error:?}"
+    );
 }
 
 #[test]
@@ -247,7 +257,7 @@ fn rejects_a_fallback_topology() {
     let plan = ProjectionPlan::select_for_modulus(Q64_MODULUS, 16, 1 << 56, 1 << 15, 40).unwrap();
     let error = check_topology(&plan).unwrap_err();
     assert!(
-        matches!(error, AkitaError::InvalidSetup(message) if message.contains("fallback topology"))
+        matches!(error, AkitaError::UnsupportedSchedule(message) if message.contains("fallback topology"))
     );
 }
 
@@ -378,16 +388,15 @@ fn rejects_an_outer_or_opening_key_off_the_euclidean_table() {
 
 #[test]
 fn rejects_a_projection_domain_out_of_range() {
-    let stored = Fixture::new(1).stored();
     for vars in [9, 27] {
-        let error = check_sizes(&stored, vars, 0).unwrap_err();
+        let error = check_domain(vars, 0).unwrap_err();
         assert!(
-            matches!(&error, AkitaError::InvalidSetup(message) if message.contains("10..=26")),
+            matches!(&error, AkitaError::UnsupportedSchedule(message) if message.contains("10..=26")),
             "{error:?}"
         );
     }
-    check_sizes(&stored, 12, 1 << 12).unwrap();
-    let error = check_sizes(&stored, 12, (1 << 12) + 1).unwrap_err();
+    check_domain(12, 1 << 12).unwrap();
+    let error = check_domain(12, (1 << 12) + 1).unwrap_err();
     assert!(
         matches!(&error, AkitaError::InvalidSetup(message) if message.contains("exceeds the projection domain")),
         "{error:?}"

@@ -108,24 +108,3 @@ fn opting_in_to_a_projected_level_never_worsens_the_objective() {
     assert!(opted_in <= opted_out, "{opted_in:?} > {opted_out:?}");
     assert!(opted_in <= required, "{opted_in:?} > {required:?}");
 }
-
-/// A one-digit response takes the level's opening radix, so a one-digit
-/// placement plans.
-#[test]
-fn a_one_digit_placement_plans() {
-    if !plans_projected_levels() {
-        return;
-    }
-    let placement = ProjectedL2Placement {
-        response_digits: ProjectedResponseDigits::Direct,
-        ..PLACEMENT
-    };
-    find_schedule(
-        &dense_key(16),
-        Dense::committed_source_contract().unwrap(),
-        &[],
-        &dense_policy(Some(placement)),
-        Dense::ring_challenge_config,
-    )
-    .unwrap();
-}

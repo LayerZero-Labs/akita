@@ -30,7 +30,7 @@ mod planes;
 #[cfg(feature = "projected-l2")]
 pub use cells::SquareSetCells;
 #[cfg(feature = "projected-l2")]
-pub(crate) use checks::derive_shape;
+pub(crate) use checks::{check_level, derive_shape, has_plan};
 use planes::digit_norm_bound;
 pub use planes::ResponsePlanes;
 
@@ -45,6 +45,35 @@ pub(crate) fn derive_shape(
     _domain_vars: usize,
     _predecessor_coeff_abs: Option<u64>,
 ) -> Result<ProjectedL2Shape, AkitaError> {
+    Err(AkitaError::UnsupportedSchedule(
+        "projected L2 norm check requires the projected-l2 feature".into(),
+    ))
+}
+
+/// Without the `projected-l2` feature a build cannot run the check.
+#[cfg(not(feature = "projected-l2"))]
+pub(crate) fn has_plan(
+    _lp: &CommittedGroupParams,
+    _stored: &ProjectedL2Params,
+    _opening_batch: &crate::OpeningClaimsLayout,
+    _extension_degree: usize,
+    _predecessor_coeff_abs: Option<u64>,
+    _domain_vars: usize,
+) -> Result<bool, AkitaError> {
+    Err(AkitaError::UnsupportedSchedule(
+        "projected L2 norm check requires the projected-l2 feature".into(),
+    ))
+}
+
+/// Without the `projected-l2` feature a build cannot run the check.
+#[cfg(not(feature = "projected-l2"))]
+pub(crate) fn check_level(
+    _lp: &CommittedGroupParams,
+    _stored: &ProjectedL2Params,
+    _opening_batch: &crate::OpeningClaimsLayout,
+    _extension_degree: usize,
+    _predecessor_coeff_abs: Option<u64>,
+) -> Result<(), AkitaError> {
     Err(AkitaError::UnsupportedSchedule(
         "projected L2 norm check requires the projected-l2 feature".into(),
     ))
