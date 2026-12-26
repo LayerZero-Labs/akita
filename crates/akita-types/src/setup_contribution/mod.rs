@@ -35,8 +35,8 @@ pub use trinomial::{PreparedTrinomialASetupWeights, TrinomialASetupView, Trinomi
 /// Shared fold gadget when every setup-contribution group uses the same basis.
 ///
 /// Groups may have different fold depths: each group uses the prefix
-/// `gadget[..group.depth_fold]`. All fresh folded-response digits use the root
-/// opening basis.
+/// `gadget[..group.depth_fold]`. All fresh folded-response digits use the
+/// radix of the level's own fold digits ([`CommittedGroupParams::fold_digits`]).
 pub fn shared_setup_fold_gadget<F: Field + CanonicalEncoding>(
     level_params: &CommittedGroupParams,
     opening_batch: &OpeningClaimsLayout,
@@ -51,7 +51,7 @@ pub fn shared_setup_fold_gadget<F: Field + CanonicalEncoding>(
     let _ = opening_batch;
     Some(akita_params::gadget_row_scalars::<F>(
         max_depth,
-        level_params.open().digits.log_basis,
+        level_params.fold_digits(level_params.own_group()).log_basis,
     ))
 }
 

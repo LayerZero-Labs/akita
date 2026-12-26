@@ -68,6 +68,17 @@ impl CommittedGroupParams {
             .map(|stored| GadgetDigits::new(stored.response_log_basis, self.num_digits_fold()))
     }
 
+    /// The fold digits `ẑ` of `group`, a group this level opens: the response
+    /// digits on a projected-L2 level ([`Self::projected_response_digits`]),
+    /// whose one group is its own, and otherwise the group's fold-digit count
+    /// in its opening radix. The fold gadget, which recomposes `z` from `ẑ`,
+    /// reads its radix here.
+    #[must_use]
+    pub fn fold_digits(&self, group: &GroupOpenPhaseParams) -> GadgetDigits {
+        self.projected_response_digits()
+            .unwrap_or_else(|| GadgetDigits::new(group.log_basis_open(), group.num_digits_fold()))
+    }
+
     /// `cap_Z2`, the cap on `‖z‖²` the verifier's response-norm check
     /// enforces ([`ProjectedL2Shape::check_response_norm`]), or `None` on a
     /// fold without the projected L2 norm check. Every response cap derives

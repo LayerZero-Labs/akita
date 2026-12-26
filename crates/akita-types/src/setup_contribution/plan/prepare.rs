@@ -221,8 +221,10 @@ impl<E: Field> SetupContributionPlan<E> {
                             )
                         })?
                     } else {
-                        fold_gadget_storage =
-                            akita_params::gadget_row_scalars::<F>(group.depth_fold, log_basis_open);
+                        fold_gadget_storage = akita_params::gadget_row_scalars::<F>(
+                            group.depth_fold,
+                            level_params.fold_digits(&group_params).log_basis,
+                        );
                         &fold_gadget_storage
                     };
                     let fold_gadget: std::sync::Arc<[E]> = group_fold_gadget
