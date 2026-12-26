@@ -6,7 +6,8 @@ use akita_cpu_backend::benchmark_support::{
     RelationRangeImageProver, RelationWeightOracle, WitnessCoeffs,
 };
 use akita_cpu_backend::standalone::{
-    recursive_witness_first_bind, recursive_witness_from_i8_digits,
+    recursive_witness_first_bind, recursive_witness_from_i16_cells,
+    recursive_witness_from_i8_digits,
 };
 use akita_params::DigitRangePlan;
 use akita_sumcheck::{
@@ -191,6 +192,14 @@ fn first_bind(c: &mut Criterion) {
     group.throughput(Throughput::Elements(FIRST_BIND_CELLS as u64));
     group.bench_function("relation_range_image/first_bind", |b| {
         b.iter(|| recursive_witness_first_bind(black_box(&packed), black_box(r)));
+    });
+    let wide = recursive_witness_from_i16_cells(
+        (0..FIRST_BIND_CELLS)
+            .map(|_| rng.gen_range(i16::MIN..=i16::MAX))
+            .collect(),
+    );
+    group.bench_function("relation_range_image/first_bind_i16", |b| {
+        b.iter(|| recursive_witness_first_bind(black_box(&wide), black_box(r)));
     });
     group.finish();
 }

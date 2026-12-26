@@ -1,8 +1,9 @@
 //! Inner commitment rows of a recursive witness through its store dispatch,
-//! at ring dimension 64 over the 128-bit field.
+//! packed and 16-bit, at ring dimension 64 over the 128-bit field.
 
 use akita_cpu_backend::standalone::{
-    recursive_witness_from_i8_digits, RecursiveWitnessCommitBenchmark,
+    recursive_witness_from_i16_cells, recursive_witness_from_i8_digits,
+    RecursiveWitnessCommitBenchmark,
 };
 use criterion::{criterion_group, criterion_main, Criterion, Throughput};
 use jolt_field::Prime128Offset6A23801F as F;
@@ -28,6 +29,18 @@ fn commit(c: &mut Criterion) {
             backend
                 .commit::<D>(black_box(&packed), N_A, POSITIONS_PER_BLOCK, 3)
                 .expect("packed commit")
+        });
+    });
+    let wide = recursive_witness_from_i16_cells(
+        (0..CELLS)
+            .map(|_| rng.gen_range(i16::MIN..=i16::MAX))
+            .collect(),
+    );
+    group.bench_function("i16_b16/d64_r4", |b| {
+        b.iter(|| {
+            backend
+                .commit::<D>(black_box(&wide), N_A, POSITIONS_PER_BLOCK, 16)
+                .expect("16-bit commit")
         });
     });
     group.finish();
