@@ -1,0 +1,29 @@
+## results fp128-dense-20
++6 | caps=provable+z,e,t-shift-t1.026 opnorm=planned(filters offered: code + ET 256/512; rank rule, ET 64 shell searched) z=free root=inner-pinned,unshifted cells<=2^15 fit=runtime-check+wide-fallback cells=deterministic terminal=schedule-width B,D ring>=32 (Euclidean keys; Fp64 32 raw only) | grid 16x8 slack 24 | 58978 bytes (-16356) | folds 12699 in 5 levels (max blocks 64), terminal 46279 (d=64 nA=5 4x256; t=15360 e=3072 z=27775) >i16 | cells 3194880 | projections 5 | 3.79 ms
+## details fp128-dense-20
+### fp128-dense-20 | +6 | caps=provable+z,e,t-shift-t1.026 opnorm=planned(filters offered: code + ET 256/512; rank rule, ET 64 shell searched) z=free root=inner-pinned,unshifted cells<=2^15 fit=runtime-check+wide-fallback cells=deterministic terminal=schedule-width B,D ring>=32 (Euclidean keys; Fp64 32 raw only) | objective bytes + 0*cells + 0*ms | grid 16x8 slack 24 | kept [102, 453, 2375, 3484, 4034, 4353, 4051, 3601, 3104, 2878] | search 390.4s (terminals 1.9s, expansion 373.4s, dominance 15.2s; 606864105 levels priced) | 390.4s
+58978 bytes (-16356) | folds 12699 in 5 levels (max blocks 64), terminal 46279 (d=64 nA=5 4x256; t=15360 e=3072 z=27775) >i16 | cells 3194880 | projections 5 | 3.79 ms
+setup | first-direct 2^22, setup 3145728 (2^21.58), verifier 3145728 reused 417792 scans 4038656, root A/B/D 2^20.91/2^21.58/2^18.58 | baseline first-direct 2^18, setup 327680 (2^18.32), verifier 327680 reused 327680 scans 1294336, root A/B/D 2^17.91/2^17.43/2^17.43
+lvl | method dA | blocks x positions | nA nB@dB nD@dD | response digits(t,e) payload | family k2^2 gamma | Z E T quotient compression = cells | rounds
+L0 | PACK/64 64 | 64 x 256 | 8 3@32 3@32 | b:2^4x4 2^4x32,2^4x32 compressed | 71 51.0 | 983040 131072 1048576 27648 32768 = 2223104 | 22
+L1 | PACK/128 128 | 17 x 1024 | 2 3@32 2@32 | b:2^5x2 2^4x32,2^4x32 compressed | 31 13.0 | 262144 69632 139264 20480 28672 = 520192 | 19
+L2 | ET 64 | 8 x 1024 | 4 3@32 2@32 | b:2^5x2 2^5x26,2^5x26 compressed | 75 18.0 | 131072 13312 53248 0 28672 = 226304 | 18
+L3 | ET 64 | 7 x 512 | 4 2@32 2@32 | b:2^5x2 2^4x32,2^4x32 compressed | 75 18.0 | 65536 14336 57344 0 24576 = 161792 | 18
+L4 | ET 128 | 5 x 256 | 2 4@32 3@32 | a:1 plane 2^8x16,2^8x16 raw | 31 31.0 | 32768 10240 20480 0 0 = 63488 | 16
+T  | ET 64 | 4 x 256 | 5 - - | clear, rice low bits 10 | 75 18.0 | log2 cap 34.71 | RESPONSE BOUND EXCEEDS the verifier's i16 decode
+lvl | opening_payload outer_payload projection norm_sums range_proof stage2 evaluation eor nonces | total (baseline) | projections topology elem_bits | verifier ms
+L0 | 256 0 460 43 0 1056 16 0 63 | 1894 (3111) | 1 x FB 4g x (43, 43, 40) 23b | 0.76
+L1 | 256 256 440 59 0 912 16 0 58 | 1997 (2995) | 1 x FB 4g x (43, 43, 40) 22b | 0.76
+L2 | 256 256 440 59 0 864 16 0 55 | 1946 (2878) | 1 x FB 4g x (43, 43, 40) 22b | 0.76
+L3 | 256 256 420 53 0 864 16 0 55 | 1920 (5692) | 1 x FB 4g x (43, 43, 40) 21b | 0.76
+L4 | 1536 2048 480 44 0 768 16 0 50 | 4942 (6236) | 1 x FB 4g x (43, 43, 40) 24b | 0.76
+T  | t=15360 e=3072 z=27775 framing=68 eor=0 nonces=4 | 46279 (49210; shipped t=20480 e=5120 z=23538) | a searched Rice width would save 575
+lvl | log2 collision^2 A B D | estimator bits at exact widths A B D | log2 lift H, slack | binding
+L0 | 63.7 28.0 25.0 | 183.6 176.5 239.3 | 26.5, 12.6 | A SIS rank (headroom 2.0 bits); lift room 88.8 bits
+L1 | 45.3 23.6 22.6 | 181.3 277.7 181.3 | 24.2, 12.6 | A SIS rank (headroom 1.2 bits); lift room 91.1 bits
+L2 | 45.2 24.1 22.1 | 181.5 264.5 194.0 | 23.6, 12.6 | A SIS rank (headroom 1.2 bits); lift room 91.7 bits
+L3 | 44.5 22.4 20.4 | 189.7 187.6 241.2 | 22.4, 12.6 | A SIS rank (headroom 1.9 bits); lift room 92.9 bits
+L4 | 43.3 28.9 27.9 | 204.3 238.5 178.1 | 28.4, 12.6 | A SIS rank (headroom 3.1 bits); lift room 86.9 bits
+T  | 49.1 - - | 197.4 - - | terminal A headroom 2.9 bits; coefficient bound 2^17.36
+sum | bytes=58978 (catalog 75334, -16356) | next-witness cells=3194880 (catalog 5562432) | projections=5 | sumchecks=5 (degree 3 relation) | verifier model 3.79 ms | field 128 bits
+

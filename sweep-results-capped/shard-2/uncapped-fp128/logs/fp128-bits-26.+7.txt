@@ -1,0 +1,29 @@
+## results fp128-bits-26
++7 | caps=provable+z,e,t-shift-t1.026 opnorm=planned(filters offered: code + ET 256/512; rank rule, ET 64 shell searched) z=free root=inner-pinned,unshifted cells<=2^15 fit=runtime-check+wide-fallback cells=deterministic terminal=schedule-width B,D ring>=32 (Euclidean keys; Fp64 32 raw only) rice=k*(argmin P(k)) | grid 16x8 slack 24 | 58438 bytes (-17012) | folds 12683 in 5 levels (max blocks 128), terminal 45755 (d=64 nA=5 4x256; t=15360 e=3072 z=27251) >i16 | cells 3649344 | projections 5 | 3.79 ms
+## details fp128-bits-26
+### fp128-bits-26 | +7 | caps=provable+z,e,t-shift-t1.026 opnorm=planned(filters offered: code + ET 256/512; rank rule, ET 64 shell searched) z=free root=inner-pinned,unshifted cells<=2^15 fit=runtime-check+wide-fallback cells=deterministic terminal=schedule-width B,D ring>=32 (Euclidean keys; Fp64 32 raw only) rice=k*(argmin P(k)) | objective bytes + 0*cells + 0*ms | grid 16x8 slack 24 | kept [98, 547, 2604, 3317, 3759, 3933, 3982, 3437, 3103, 2936] | search 277.7s (terminals 1.5s, expansion 263.3s, dominance 12.8s; 590679864 levels priced) | 277.7s
+58438 bytes (-17012) | folds 12683 in 5 levels (max blocks 128), terminal 45755 (d=64 nA=5 4x256; t=15360 e=3072 z=27251) >i16 | cells 3649344 | projections 5 | 3.79 ms
+setup | first-direct 2^22, setup 3145728 (2^21.58), verifier 3145728 reused 419328 scans 4040192, root A/B/D 2^20.00/2^21.58/2^20.58 | baseline first-direct 2^19, setup 524288 (2^19.00), verifier 524288 reused 393216 scans 1835008, root A/B/D 2^19.00/2^18.43/2^18.43
+lvl | method dA | blocks x positions | nA nB@dB nD@dD | response digits(t,e) payload | family k2^2 gamma | Z E T quotient compression = cells | rounds
+L0 | PACK/128 128 | 128 x 4096 | 2 3@32 3@32 | b:2^4x2 2^4x32,2^4x32 compressed | 31 13.0 | 1048576 524288 1048576 21504 32768 = 2675712 | 22
+L1 | PACK/128 128 | 21 x 1024 | 2 3@32 3@32 | b:2^5x2 2^5x26,2^5x26 compressed | 31 13.0 | 262144 69888 139776 17472 32768 = 522048 | 19
+L2 | ET 64 | 8 x 1024 | 4 3@32 2@32 | b:2^4x2 2^5x26,2^5x26 compressed | 75 18.0 | 131072 13312 53248 0 28672 = 226304 | 18
+L3 | ET 64 | 7 x 512 | 4 2@32 2@32 | b:2^5x2 2^4x32,2^4x32 compressed | 75 18.0 | 65536 14336 57344 0 24576 = 161792 | 18
+L4 | ET 128 | 5 x 256 | 2 4@32 3@32 | a:1 plane 2^8x16,2^8x16 raw | 31 31.0 | 32768 10240 20480 0 0 = 63488 | 16
+T  | ET 64 | 4 x 256 | 5 - - | clear, rice low bits 11 | 75 18.0 | log2 cap 34.77 | RESPONSE BOUND EXCEEDS the verifier's i16 decode
+lvl | opening_payload outer_payload projection norm_sums range_proof stage2 evaluation eor nonces | total (baseline) | projections topology elem_bits | verifier ms
+L0 | 256 0 460 26 0 1056 16 0 64 | 1878 (3227) | 1 x FB 4g x (43, 43, 40) 23b | 0.76
+L1 | 256 256 440 59 0 912 16 0 58 | 1997 (2995) | 1 x FB 4g x (43, 43, 40) 22b | 0.76
+L2 | 256 256 440 59 0 864 16 0 55 | 1946 (2878) | 1 x FB 4g x (43, 43, 40) 22b | 0.76
+L3 | 256 256 420 53 0 864 16 0 55 | 1920 (5692) | 1 x FB 4g x (43, 43, 40) 21b | 0.76
+L4 | 1536 2048 480 44 0 768 16 0 50 | 4942 (6236) | 1 x FB 4g x (43, 43, 40) 24b | 0.76
+T  | t=15360 e=3072 z=27251 framing=68 eor=0 nonces=4 | 45755 (49210; shipped t=20480 e=5120 z=23538) | a searched Rice width would save 0
+lvl | log2 collision^2 A B D | estimator bits at exact widths A B D | log2 lift H, slack | binding
+L0 | 44.8 28.0 27.0 | 186.8 176.5 194.8 | 26.9, 12.6 | A SIS rank (headroom 1.7 bits); lift room 88.5 bits
+L1 | 45.6 25.5 24.5 | 178.1 227.9 253.3 | 25.0, 12.6 | A SIS rank (headroom 0.9 bits); lift room 90.4 bits
+L2 | 45.9 24.1 22.1 | 174.9 264.5 194.0 | 24.2, 12.6 | A SIS rank (headroom 0.6 bits); lift room 91.2 bits
+L3 | 45.0 22.4 20.4 | 184.2 187.6 241.2 | 22.5, 12.6 | A SIS rank (headroom 1.4 bits); lift room 92.8 bits
+L4 | 43.4 28.9 27.9 | 203.0 238.5 178.1 | 28.5, 12.6 | A SIS rank (headroom 3.0 bits); lift room 86.8 bits
+T  | 49.1 - - | 196.9 - - | terminal A headroom 2.8 bits; coefficient bound 2^17.38
+sum | bytes=58438 (catalog 75450, -17012) | next-witness cells=3649344 (catalog 7921920) | projections=5 | sumchecks=5 (degree 3 relation) | verifier model 3.79 ms | field 128 bits
+
