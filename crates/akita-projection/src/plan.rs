@@ -532,6 +532,44 @@ impl ProjectionPlan {
         Self::select_for_modulus(Q128_MODULUS, nu_z, h_z_bound, z_abs_cap, honest_abort_bits)
     }
 
+    /// Check the inputs of [`Self::select_for_modulus`] other than the domain
+    /// exponent `nu_z`. Inputs that pass leave `select_for_modulus` only the
+    /// domain range and the plan search to refuse.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AkitaError::InvalidSetup`] for an unsupported modulus, a
+    /// bound `h_z_bound` outside `1..modulus`, a cap `z_abs_cap` above `2^31`,
+    /// or `honest_abort_bits` outside `1..=MAX_HONEST_ABORT_BITS`.
+    pub fn check_inputs(
+        modulus: u128,
+        h_z_bound: u128,
+        z_abs_cap: u64,
+        honest_abort_bits: u32,
+    ) -> Result<(), AkitaError> {
+        if !matches!(modulus, Q64_MODULUS | Q128_MODULUS) {
+            return Err(AkitaError::InvalidSetup(format!(
+                "unsupported projection modulus {modulus}"
+            )));
+        }
+        if h_z_bound == 0 || h_z_bound >= modulus {
+            return Err(AkitaError::InvalidSetup(format!(
+                "projection h_z_bound {h_z_bound} must lie in 1..{modulus}"
+            )));
+        }
+        if z_abs_cap > (1u64 << 31) {
+            return Err(AkitaError::InvalidSetup(format!(
+                "projection z_abs_cap {z_abs_cap} exceeds i32 magnitude ceiling 2^31"
+            )));
+        }
+        if !(1..=MAX_HONEST_ABORT_BITS).contains(&honest_abort_bits) {
+            return Err(AkitaError::InvalidSetup(format!(
+                "projection honest_abort_bits {honest_abort_bits} is outside 1..={MAX_HONEST_ABORT_BITS}"
+            )));
+        }
+        Ok(())
+    }
+
     /// Select and certify a plan for [`Q64_MODULUS`] or [`Q128_MODULUS`].
     ///
     /// Q128 keeps the original radices and uses either `(43, 40)` or
@@ -551,30 +589,10 @@ impl ProjectionPlan {
         z_abs_cap: u64,
         honest_abort_bits: u32,
     ) -> Result<Self, AkitaError> {
-        if !matches!(modulus, Q64_MODULUS | Q128_MODULUS) {
-            return Err(AkitaError::InvalidSetup(format!(
-                "unsupported projection modulus {modulus}"
-            )));
-        }
+        Self::check_inputs(modulus, h_z_bound, z_abs_cap, honest_abort_bits)?;
         if !(MIN_NU_Z..=MAX_NU_Z).contains(&nu_z) {
             return Err(AkitaError::InvalidSetup(format!(
                 "projection nu_z {nu_z} is outside supported range {MIN_NU_Z}..={MAX_NU_Z}"
-            )));
-        }
-        if h_z_bound == 0 || h_z_bound >= modulus {
-            return Err(AkitaError::InvalidSetup(format!(
-                "projection h_z_bound {h_z_bound} must lie in 1..{modulus}"
-            )));
-        }
-        if z_abs_cap > (1u64 << 31) {
-            return Err(AkitaError::InvalidSetup(format!(
-                "projection z_abs_cap {z_abs_cap} exceeds i32 magnitude ceiling 2^31"
-            )));
-        }
-
-        if !(1..=MAX_HONEST_ABORT_BITS).contains(&honest_abort_bits) {
-            return Err(AkitaError::InvalidSetup(format!(
-                "projection honest_abort_bits {honest_abort_bits} is outside 1..={MAX_HONEST_ABORT_BITS}"
             )));
         }
 
