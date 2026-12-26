@@ -375,15 +375,11 @@ fn response_abs(
     ring_dimension: usize,
     source_coeff_abs: u64,
 ) -> Result<u128, AkitaError> {
-    let source = u128::from(source_coeff_abs);
-    let source_l1 = source
-        .checked_mul(ring_dimension as u128)
-        .ok_or_else(overflow)?;
     fold_witness_beta_inf(
         live_blocks,
         num_polynomials,
         FoldChallengeNorms::new(challenge),
-        FoldWitnessNorms::new(source, source_l1),
+        FoldWitnessNorms::dense(source_coeff_abs, ring_dimension),
     )
 }
 
