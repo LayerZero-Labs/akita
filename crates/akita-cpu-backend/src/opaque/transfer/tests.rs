@@ -145,6 +145,7 @@ fn run(signed: bool) {
                 CpuImportPacket::new(descriptor, sections)?
             };
             check_malformed_digits(plan, &packet);
+            check_16_bit_digits_refused(plan, &packet);
             Ok(packet)
         })
         .unwrap();
@@ -306,4 +307,28 @@ fn check_malformed_digits(
             assert_rejected(range.end - 1, -2);
         }
     }
+}
+
+/// A producer whose witness bound keeps it packed has no 16-bit section.
+fn check_16_bit_digits_refused(
+    plan: &ValidatedSuccessorHandoffPlan<'_, F>,
+    packet: &CpuImportPacket<F>,
+) {
+    assert!(plan
+        .schedule()
+        .witness_coeff_abs(plan.producer_level())
+        .unwrap()
+        .fits_packed());
+    let mut descriptor = packet.descriptor.clone();
+    let logical = descriptor
+        .sections
+        .iter_mut()
+        .find(|s| s.section == SuccessorSection::LogicalDigits)
+        .unwrap();
+    logical.encoding = SuccessorEncoding::SignedI16;
+    logical.bytes = 2 * logical.coefficients;
+    assert!(matches!(
+        descriptor.validate(plan),
+        Err(AkitaError::InvalidInput(message)) if message.contains("16-bit")
+    ));
 }

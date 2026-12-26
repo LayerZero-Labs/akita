@@ -6,25 +6,32 @@
 //! monomorphized for that store's [`CoeffSlab`]. An engine with a path for one
 //! store only reads it through [`WitnessCoeffs::packed`].
 
+use std::ops::Range;
+
 use akita_algebra::ring::cyclotomic::BalancedDecomposePow2Params;
 use akita_error::{checked, AkitaError};
+use akita_params::WitnessCoeffBound;
 use akita_sumcheck::CompactPairFoldLut;
 use jolt_field::solinas::parallel::*;
 use jolt_field::{CanonicalEncoding, Field, Unreduced};
 
 use crate::sources::block_digits::{
-    BlockDigits, DecomposedPackedDigits, I16Rows, I8Rows, PackedDigits, RingValueSource,
+    BlockDigits, DecomposedDigits, I16Rows, I8Rows, PackedDigits, RingValueSource,
 };
 use crate::sources::packed_digits::{PackedSignedDigitView, PackedSignedDigits, SignedDigitBounds};
 
-/// The coefficients of one recursive witness.
-///
-/// Extension seam: projected L2 norm check (#538). 16-bit witness cells add an
-/// I16 variant here, with a `CoeffSlab` over its cells.
+mod i16_cells;
+
+pub(crate) use i16_cells::I16Coeffs;
+
+/// The coefficients of one recursive witness, in the narrowest store that
+/// holds them.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum WitnessCoeffs {
     /// Bit-packed signed coefficients of at most eight bits.
     Packed(PackedSignedDigits),
+    /// Signed 16-bit coefficients, at least one outside the packed range.
+    I16(I16Coeffs),
 }
 
 impl Default for WitnessCoeffs {
@@ -37,12 +44,22 @@ impl WitnessCoeffs {
     pub(crate) fn len(&self) -> usize {
         match self {
             Self::Packed(digits) => digits.len(),
+            Self::I16(cells) => cells.len(),
         }
     }
 
     pub(crate) fn extrema(&self) -> CoeffExtrema {
         match self {
             Self::Packed(digits) => digits.view().extrema(),
+            Self::I16(cells) => cells.extrema(),
+        }
+    }
+
+    /// The exact extrema of the coefficients at `range`.
+    pub(crate) fn range_extrema(&self, range: Range<usize>) -> Result<CoeffExtrema, AkitaError> {
+        match self {
+            Self::Packed(digits) => Ok(digits.view().slice(range)?.scan_bounds().into()),
+            Self::I16(cells) => cells.range_extrema(range),
         }
     }
 
@@ -50,13 +67,21 @@ impl WitnessCoeffs {
     pub(crate) fn signed_bit_width(&self) -> u8 {
         match self {
             Self::Packed(digits) => digits.bit_width(),
+            Self::I16(_) => 16,
         }
     }
 
     /// The packed store, for engines that have no path for another store.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AkitaError::UnsupportedSchedule`] for any other store, which
+    /// the prover admission (`akita_params::PROVER_CAPACITY`) keeps away
+    /// from such an engine.
     pub(crate) fn packed(&self) -> Result<&PackedSignedDigits, AkitaError> {
         match self {
             Self::Packed(digits) => Ok(digits),
+            Self::I16(_) => Err(packed_only()),
         }
     }
 
@@ -64,6 +89,7 @@ impl WitnessCoeffs {
     pub(crate) fn into_packed(self) -> Result<PackedSignedDigits, AkitaError> {
         match self {
             Self::Packed(digits) => Ok(digits),
+            Self::I16(_) => Err(packed_only()),
         }
     }
 
@@ -71,6 +97,7 @@ impl WitnessCoeffs {
     pub(crate) fn dispatch<K: CoeffKernel>(&self, kernel: K) -> K::Output {
         match self {
             Self::Packed(digits) => kernel.run(digits.view()),
+            Self::I16(cells) => kernel.run(cells.view()),
         }
     }
 
@@ -78,6 +105,12 @@ impl WitnessCoeffs {
     pub(crate) fn first_bind<E: Field + Unreduced>(&self, r: E) -> Vec<E> {
         self.dispatch(FirstBind(r))
     }
+}
+
+fn packed_only() -> AkitaError {
+    AkitaError::UnsupportedSchedule(
+        "this prover engine has no kernel for 16-bit witness cells".into(),
+    )
 }
 
 struct FirstBind<E>(E);
@@ -118,6 +151,26 @@ impl CoeffExtrema {
     pub(crate) fn fits_balanced_log_basis(self, log_basis: u32) -> bool {
         akita_params::balanced_signed_digit_abs_bound(log_basis)
             .is_some_and(|abs_bound| self.fits_balanced_abs(abs_bound))
+    }
+
+    /// Whether `bound` admits every coefficient, under its producer's
+    /// convention.
+    pub(crate) fn fits(self, bound: WitnessCoeffBound) -> bool {
+        bound.admits(
+            u64::from(self.negative_abs_max),
+            u64::from(self.positive_max),
+        )
+    }
+
+    /// Whether every coefficient is a signed byte, the range of the packed
+    /// store.
+    pub(crate) fn fits_packed(self) -> bool {
+        self.fits_balanced_log_basis(8)
+    }
+
+    /// The largest magnitude of a coefficient.
+    pub(crate) fn abs_max(self) -> u64 {
+        u64::from(self.negative_abs_max.max(self.positive_max))
     }
 }
 
@@ -257,8 +310,8 @@ impl CoeffSlab for PackedSignedDigitView<'_> {
         num_rings: usize,
         params: BalancedDecomposePow2Params<F>,
     ) -> Result<impl I8Rows<D> + I16Rows<D>, AkitaError> {
-        Ok(DecomposedPackedDigits {
-            packed: packed_rings::<D>(self, num_rings)?,
+        Ok(DecomposedDigits {
+            rings: packed_rings::<D>(self, num_rings)?,
             params,
         })
     }

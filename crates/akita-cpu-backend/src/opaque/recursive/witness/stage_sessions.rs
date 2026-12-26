@@ -632,8 +632,8 @@ where
             ));
         }
         let session_state = digit_range::DigitRangeSession::new(
-            DigitRangeProver::from_packed_digits(
-                witness.coeffs.packed()?.clone(),
+            DigitRangeProver::from_witness_coeffs(
+                &witness.coeffs,
                 plan.digit_range(),
                 plan.domain(),
                 plan.equality(),

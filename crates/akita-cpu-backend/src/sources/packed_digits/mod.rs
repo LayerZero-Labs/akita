@@ -50,11 +50,6 @@ impl SignedDigitBounds {
         CoeffExtrema::from(self).fits_balanced_log_basis(log_basis)
     }
 
-    /// [`CoeffExtrema::fits_balanced_abs`] over the observed digits.
-    pub(crate) fn fits_balanced_abs(self, abs_bound: u64) -> bool {
-        CoeffExtrema::from(self).fits_balanced_abs(abs_bound)
-    }
-
     fn include_bounds(&mut self, bounds: Self) {
         self.negative_abs_max = self.negative_abs_max.max(bounds.negative_abs_max);
         self.positive_max = self.positive_max.max(bounds.positive_max);

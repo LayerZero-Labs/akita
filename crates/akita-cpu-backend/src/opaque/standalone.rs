@@ -4,6 +4,7 @@ pub use super::recursive::opening::{
 };
 pub use super::recursive::{DigitRangeProver, LowBasisRangeCheckProver};
 use crate::opaque::RootOpeningSource;
+use crate::sources::witness_coeffs::WitnessCoeffs;
 use akita_serialization::AkitaSerialize;
 use jolt_field::{CanonicalEncoding, ExtField, Field, MulBaseUnreduced, Unreduced};
 
@@ -16,6 +17,14 @@ pub struct RecursiveWitnessBenchmark {
 pub fn recursive_witness_from_i8_digits(digits: Vec<i8>) -> RecursiveWitnessBenchmark {
     RecursiveWitnessBenchmark {
         witness: super::recursive::RecursiveWitnessFlat::from_i8_digits(digits),
+    }
+}
+
+/// Construct a recursive witness in its canonical store, 16-bit when a cell
+/// leaves the packed range, for a named standalone benchmark.
+pub fn recursive_witness_from_i16_cells(cells: Vec<i16>) -> RecursiveWitnessBenchmark {
+    RecursiveWitnessBenchmark {
+        witness: super::recursive::RecursiveWitnessFlat::from_i16_cells(cells),
     }
 }
 
@@ -187,8 +196,10 @@ where
         ring_variable_count,
     )?;
     let plan = akita_params::DigitRangePlan::new(basis)?;
-    let prover = DigitRangeProver::from_packed_digits(
-        crate::sources::packed_digits::PackedSignedDigits::from_i8_digits_auto(digits),
+    let prover = DigitRangeProver::from_witness_coeffs(
+        &WitnessCoeffs::Packed(
+            crate::sources::packed_digits::PackedSignedDigits::from_i8_digits_auto(digits),
+        ),
         plan,
         domain,
         equality,

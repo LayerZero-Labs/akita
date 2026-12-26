@@ -4,7 +4,7 @@ use crate::commitment::{
     CommitmentExecutionPlan, InnerRelationStateMaterial, PortableCompressionState,
 };
 use crate::sources::packed_digits::PackedSignedDigits;
-use crate::sources::witness_coeffs::WitnessCoeffs;
+use crate::sources::witness_coeffs::{I16Coeffs, WitnessCoeffs};
 use akita_error::checked;
 use akita_params::{CompressionChainWitness, PackedNegativeBinary, RingRelationMode};
 use akita_serialization::AkitaSerialize;
@@ -19,12 +19,32 @@ pub enum SuccessorSection {
     CompressionQuotient(usize),
 }
 
+/// The wire encoding of a successor section. `SignedI16` holds little-endian
+/// `i16` logical digits, at least one outside the packed range, and only a
+/// producer whose witness bound leaves that range sends it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SuccessorEncoding {
     SignedI8,
     PackedSigned { bit_width: u8 },
     CanonicalField,
     NegativeBinary,
+    SignedI16,
+}
+
+impl SuccessorEncoding {
+    /// Bytes of `coefficients` logical digits in this encoding, or `None`
+    /// for an encoding of no logical-digit section and on overflow.
+    fn logical_digit_bytes(self, coefficients: usize) -> Option<usize> {
+        match self {
+            Self::SignedI8 => Some(coefficients),
+            Self::PackedSigned { bit_width } if (1..=8).contains(&bit_width) => {
+                checked::product([coefficients, usize::from(bit_width)])
+                    .and_then(|bits| checked::div_ceil(bits, 8))
+            }
+            Self::SignedI16 => checked::product([coefficients, 2]),
+            Self::PackedSigned { .. } | Self::CanonicalField | Self::NegativeBinary => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -86,16 +106,20 @@ impl CpuPacketDescriptor {
                 }
             };
             let bytes = match (section.section, section.encoding) {
-                (SuccessorSection::LogicalDigits, SuccessorEncoding::SignedI8) => coefficients,
-                (
-                    SuccessorSection::LogicalDigits,
-                    SuccessorEncoding::PackedSigned { bit_width },
-                ) if (1..=8).contains(&bit_width) => {
-                    checked::product([coefficients, bit_width as usize])
-                        .and_then(|n| checked::div_ceil(n, 8))
-                        .ok_or_else(|| {
-                            AkitaError::InvalidInput("packed successor length overflow".into())
-                        })?
+                (SuccessorSection::LogicalDigits, SuccessorEncoding::SignedI16)
+                    if plan
+                        .schedule()
+                        .witness_coeff_abs(plan.producer_level())?
+                        .fits_packed() =>
+                {
+                    return Err(AkitaError::InvalidInput(
+                        "16-bit successor digits for a producer within the packed range".into(),
+                    ));
+                }
+                (SuccessorSection::LogicalDigits, encoding) => {
+                    encoding.logical_digit_bytes(coefficients).ok_or_else(|| {
+                        AkitaError::InvalidInput("invalid successor section encoding".into())
+                    })?
                 }
                 (
                     SuccessorSection::InnerRows | SuccessorSection::CompressionQuotient(_),
@@ -236,16 +260,21 @@ impl<F: Field + CanonicalEncoding> CpuImportPacket<F> {
     }
 }
 
-/// The encoding and payload of a witness store's logical-digit section, in
-/// the store's own wire format.
-fn logical_digits(coeffs: &WitnessCoeffs) -> (SuccessorEncoding, &[u8]) {
+/// The encoding of a witness store's logical-digit section: the store's own.
+fn logical_encoding(coeffs: &WitnessCoeffs) -> SuccessorEncoding {
     match coeffs {
-        WitnessCoeffs::Packed(digits) => (
-            SuccessorEncoding::PackedSigned {
-                bit_width: digits.bit_width(),
-            },
-            digits.encoded_bytes(),
-        ),
+        WitnessCoeffs::Packed(digits) => SuccessorEncoding::PackedSigned {
+            bit_width: digits.bit_width(),
+        },
+        WitnessCoeffs::I16(_) => SuccessorEncoding::SignedI16,
+    }
+}
+
+/// The logical-digit section of a witness store, in [`logical_encoding`].
+fn logical_payload(coeffs: &WitnessCoeffs) -> Vec<u8> {
+    match coeffs {
+        WitnessCoeffs::Packed(digits) => digits.encoded_bytes().to_vec(),
+        WitnessCoeffs::I16(cells) => cells.to_le_bytes(),
     }
 }
 
@@ -263,9 +292,7 @@ fn encode_sections<F: Field + CanonicalEncoding>(
         .iter()
         .map(|section| {
             let bytes = match section.section {
-                SuccessorSection::LogicalDigits => {
-                    logical_digits(storage.logical.coeffs()).1.to_vec()
-                }
+                SuccessorSection::LogicalDigits => logical_payload(storage.logical.coeffs()),
                 SuccessorSection::CompressionDigits(index) => storage
                     .compression
                     .as_ref()
@@ -436,12 +463,15 @@ where
             compression,
             source: parent,
         };
-        let (encoding, payload) = logical_digits(storage.logical.coeffs());
+        let encoding = logical_encoding(storage.logical.coeffs());
+        let coefficients = storage.logical.coeffs().len();
         let mut sections = vec![SuccessorSectionDescriptor {
             section: SuccessorSection::LogicalDigits,
             encoding,
-            coefficients: storage.logical.coeffs().len(),
-            bytes: payload.len(),
+            coefficients,
+            bytes: encoding.logical_digit_bytes(coefficients).ok_or_else(|| {
+                AkitaError::InvalidInput("logical digit transfer size overflow".into())
+            })?,
         }];
         sections.push(SuccessorSectionDescriptor {
             section: SuccessorSection::InnerRows,
@@ -518,9 +548,11 @@ where
                     None,
                 )?;
                 if native.logical.live_coeff_len() != plan.commitment().logical_len()
-                    || !native.logical.coeffs().extrema().fits_balanced_abs(
-                        plan.producer_parameters().witness_coeff_abs(None)?.abs(),
-                    )
+                    || !native
+                        .logical
+                        .coeffs()
+                        .extrema()
+                        .fits(plan.schedule().witness_coeff_abs(plan.producer_level())?)
                 {
                     return Err(AkitaError::InvalidInput(
                         "native successor digit geometry mismatch".into(),
@@ -581,11 +613,16 @@ where
 fn read_digits<F: Field>(
     descriptor: &SuccessorSectionDescriptor,
     packet: &mut CpuImportPacket<F>,
-) -> Result<PackedSignedDigits, AkitaError> {
+) -> Result<WitnessCoeffs, AkitaError> {
     let bit_width = match descriptor.encoding {
         SuccessorEncoding::PackedSigned { bit_width } => bit_width,
         SuccessorEncoding::SignedI8 => 8,
-        _ => {
+        SuccessorEncoding::SignedI16 => {
+            let bytes = packet.take_section(descriptor.section)?;
+            return I16Coeffs::from_le_bytes(descriptor.coefficients, &bytes)
+                .map(WitnessCoeffs::I16);
+        }
+        SuccessorEncoding::CanonicalField | SuccessorEncoding::NegativeBinary => {
             return Err(AkitaError::InvalidInput(
                 "invalid portable digit encoding".into(),
             ))
@@ -593,6 +630,7 @@ fn read_digits<F: Field>(
     };
     let bytes = packet.take_section(descriptor.section)?;
     PackedSignedDigits::import_encoded(descriptor.coefficients, bit_width, bytes)
+        .map(WitnessCoeffs::Packed)
 }
 
 fn read_fields<F: Field + CanonicalEncoding>(
@@ -638,15 +676,18 @@ fn read_portable<F: Field + CanonicalEncoding>(
             .groups()
             .get(unit.group_index())
             .ok_or_else(|| AkitaError::InvalidInput("producer witness group is missing".into()))?;
-        for (range, log_basis) in [
-            (unit.z_range(), group.log_basis_open()),
+        // A projected-L2 producer's Z holds its response digits, which its
+        // witness bound covers in place of a digit range.
+        let z_basis = producer
+            .projected_l2
+            .is_none()
+            .then(|| (unit.z_range(), group.log_basis_open()));
+        for (range, log_basis) in z_basis.into_iter().chain([
             (unit.e_range(), group.log_basis_open()),
             (unit.t_range(), group.log_basis_outer()),
-        ] {
+        ]) {
             if !digits
-                .view()
-                .slice(range)?
-                .scan_bounds()
+                .range_extrema(range)?
                 .fits_balanced_log_basis(log_basis)
             {
                 return Err(AkitaError::InvalidInput(
@@ -656,12 +697,7 @@ fn read_portable<F: Field + CanonicalEncoding>(
         }
     }
     for range in plan.witness_layout().negative_binary_support_intervals() {
-        if !digits
-            .view()
-            .slice(range)?
-            .scan_bounds()
-            .fits_balanced_log_basis(1)
-        {
+        if !digits.range_extrema(range)?.fits_balanced_log_basis(1) {
             return Err(AkitaError::InvalidInput(
                 "compression witness digit is not negative binary".into(),
             ));
@@ -670,7 +706,7 @@ fn read_portable<F: Field + CanonicalEncoding>(
     let logical = RecursiveWitnessFlat::from_witness_layout(
         digits,
         plan.witness_layout(),
-        plan.producer_parameters().witness_coeff_abs(None)?.abs(),
+        plan.schedule().witness_coeff_abs(plan.producer_level())?,
     )?
     .align_for_commitment_ring_dim(plan.commitment().ring_dimension())?;
     let execution = execution(plan)?;

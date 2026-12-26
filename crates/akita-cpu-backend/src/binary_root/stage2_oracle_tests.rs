@@ -107,6 +107,7 @@ mod p64 {
     use crate::binary_root::{binary_row_partials, BinaryEvaluationWitness, BinaryRootRelation};
     use crate::opaque::sumcheck::digit_range::{DigitRangeProver, DigitRangeSession};
     use crate::opaque::{Stage1PublicTransition, Stage1Step};
+    use crate::sources::witness_coeffs::WitnessCoeffs;
     use akita_algebra::ring::trinomial::{image::Q24Image, signed::signed_trinomial_product};
     use akita_algebra::MinusTrinomial;
     use akita_challenges::{Challenges, FoldChallengeDistribution, SparseChallenge};
@@ -377,8 +378,8 @@ mod p64 {
         let variables = plan.repacking().domain_len().trailing_zeros() as usize;
         let tau = (0..variables).map(extension).collect::<Vec<_>>();
         let domain = FlatBooleanDomain::new(witness.len(), variables).unwrap();
-        let range = DigitRangeProver::from_packed_digits(
-            PackedSignedDigits::from_i8_digits_auto(witness.clone()),
+        let range = DigitRangeProver::from_witness_coeffs(
+            &WitnessCoeffs::Packed(PackedSignedDigits::from_i8_digits_auto(witness.clone())),
             DigitRangePlan::new(8).unwrap(),
             domain,
             akita_types::DigitRangeEqualityPoint::from_column_then_ring_challenges(

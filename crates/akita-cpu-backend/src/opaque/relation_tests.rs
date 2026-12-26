@@ -476,6 +476,7 @@ fn build_reduced_without_quotients(
         ctx,
         ctx,
         params,
+        params.witness_coeff_abs(None).unwrap(),
         params.inner().matrix.ring_dimension(),
         crate::opaque::OperationBinding::unbound(),
     )
@@ -656,6 +657,7 @@ fn reduced_ring_switch_rejects_quotient_witness_without_running_quotients() {
             ctx,
             ctx,
             &params,
+            params.witness_coeff_abs(None).unwrap(),
             params.inner().matrix.ring_dimension(),
             crate::opaque::OperationBinding::unbound(),
         )

@@ -26,11 +26,16 @@ where
             actual: geometry.live_ring_elems,
         });
     }
-    let coordinates = witness.coeffs().dispatch(PackingPartials::<F, E, D> {
+    // Extension seam: projected L2 norm check (#538). Packing has a path for
+    // packed cells only, so a 16-bit store is refused here, and the prover
+    // admission keeps one away (`WitnessConsumer::CoefficientPacking`). An
+    // `I16` path dispatches over the store in place of `packed`.
+    let coordinates = PackingPartials::<F, E, D> {
         geometry,
         fused_weights,
         _marker: PhantomData,
-    })?;
+    }
+    .run(witness.coeffs().packed()?.view())?;
     SubringCoefficientPackingPartials::new(point.geometry(), point.num_live_blocks(), coordinates)
 }
 

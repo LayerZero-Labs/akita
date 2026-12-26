@@ -123,7 +123,7 @@ fn validate_materialized_representation<F: Field>(
                 || representation.coeffs().len() == 0
             {
                 return Err(AkitaError::InvalidInput(
-                    "packed short-norm representation disagrees with its source descriptor".into(),
+                    "short-norm representation disagrees with its source descriptor".into(),
                 ));
             }
         }

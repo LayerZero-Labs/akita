@@ -242,6 +242,8 @@ where
             "recursive witness plan disagrees with its relation instance".into(),
         ));
     }
+    let (schedule, _) = binding.scope_lease().proof_plan()?;
+    let coeff_bound = schedule.witness_coeff_abs(binding.fold_level() as usize)?;
     let expanded = crate::opaque::ComputeBackendSetup::prepared_expanded_setup(backend, prepared);
     let ctx = OperationCtx::new(backend, prepared, expanded)?;
     let witness_handle = cpu_recursive_witness_build(
@@ -250,6 +252,7 @@ where
         &ctx,
         &ctx,
         &level,
+        coeff_bound,
         plan.commitment_ring_dimension(),
         binding,
     )?;
