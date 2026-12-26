@@ -1,0 +1,9 @@
+{
+ "wall_s": 449.8,
+ "cpu_s": 691.8,
+ "max_rss_mb": 2336,
+ "exit": 0,
+ "load_1m": 2.95,
+ "row": "+2",
+ "case": "fp64-onehot-32"
+}
