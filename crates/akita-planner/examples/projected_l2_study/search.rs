@@ -38,7 +38,7 @@ const MAX_TERMINAL_BLOCKS: usize = 128;
 /// the shipped protocol.
 const PACKED_PREFIX_LEVELS: usize = 2;
 /// Grid cells per octave of the direct scans paid so far, under a scan budget.
-const SCAN_CELLS_PER_OCTAVE: f64 = 8.0;
+const SCAN_CELLS_PER_OCTAVE: f64 = 2.0;
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Objective {
