@@ -574,12 +574,51 @@ fn the_response_norm_check_holds_square_sums_to_cap_z2() {
 }
 
 /// Acceptance at `‖z‖² ≤ Z_acc` implies the verifier's response checks on a
-/// digit-norm level: responses with `‖z‖² = Z_acc` exactly, decomposed with
-/// balanced lower digits and the carry in the top digit, keep every plane
-/// within its square-set cap and pass the response-norm check. The last one
-/// puts every low digit at `−4`, the lower plane's cap exactly.
+/// direct level, whose one fold digit is the response itself, and on a
+/// digit-norm level: responses with `‖z‖² = Z_acc` exactly keep every
+/// response square set within its cap and pass the response-norm check. On
+/// the digit-norm level they are decomposed with balanced lower digits and
+/// the carry in the top digit; the last one puts every low digit at `−4`, the
+/// lower plane's cap exactly.
 #[test]
 fn an_accepted_response_passes_the_response_norm_check() {
+    let direct = Fixture::new(1);
+    let mut lp = direct.lp.clone();
+    lp.projected_l2 = Some(direct.stored());
+    assert_eq!(
+        lp.fold_acceptance(&lp.groups()[0]),
+        FoldAcceptance {
+            digit_range: None,
+            response_l2_sq_cap: Some(RESPONSE_CAP),
+        }
+    );
+    let shape = direct.derive_level(&lp).unwrap();
+    let shape = shape.projected_l2().unwrap();
+    for z in [vec![1i64 << 15], vec![2_048; 256], vec![-(1 << 14); 4]] {
+        assert!(z.len() <= direct.response_len);
+        let response_sum = z.iter().map(|c| (c * c) as u128).sum::<u128>();
+        assert_eq!(response_sum, RESPONSE_CAP);
+        let sums = shape
+            .square_sets()
+            .iter()
+            .map(|set| match set.cells() {
+                ProjectedCells::Response => response_sum,
+                ProjectedCells::ResponsePlane { .. }
+                | ProjectedCells::Opening
+                | ProjectedCells::InnerImage => 0,
+            })
+            .collect::<Vec<_>>();
+        for (set, &sum) in shape.square_sets().iter().zip(&sums) {
+            assert!(
+                sum <= set.cap(),
+                "{:?}: {sum} above {}",
+                set.cells(),
+                set.cap()
+            );
+        }
+        shape.check_response_norm(&sums).unwrap();
+    }
+
     let fixture = digit_norm_fixture(0);
     let mut lp = fixture.lp.clone();
     lp.projected_l2 = Some(digit_norms(&fixture));
