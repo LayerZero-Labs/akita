@@ -75,22 +75,6 @@ impl<E: Field + Ring + Unreduced + Fold + 'static> Stage2Prover<E> {
         }
     }
 
-    /// Attach a binary root's negative-binary compression equations, which
-    /// only the range-image prover carries.
-    #[cfg(feature = "binary")]
-    fn attach_negative_binary_weights(
-        &mut self,
-        weights: Vec<(usize, E)>,
-    ) -> Result<(), AkitaError> {
-        match self {
-            Self::RangeImage(prover) => prover.attach_negative_binary_weights(weights),
-            #[cfg(feature = "projected-l2")]
-            Self::ProjectedL2(_) => Err(AkitaError::UnsupportedSchedule(
-                "negative-binary terms on a projected-L2 Stage 2 session".into(),
-            )),
-        }
-    }
-
     /// The final claim the bound tables give and the witness at the bound
     /// point, after the last round.
     fn finish(&mut self) -> Result<(E, E), AkitaError> {
@@ -103,6 +87,24 @@ impl<E: Field + Ring + Unreduced + Fold + 'static> Stage2Prover<E> {
             Self::ProjectedL2(prover) => {
                 Ok((prover.expected_final_claim()?, prover.final_w_eval()?))
             }
+        }
+    }
+}
+
+#[cfg(feature = "binary")]
+impl<E: Field + Ring + 'static> Stage2Prover<E> {
+    /// Attach a binary root's negative-binary compression equations, which
+    /// only the range-image prover carries.
+    fn attach_negative_binary_weights(
+        &mut self,
+        weights: Vec<(usize, E)>,
+    ) -> Result<(), AkitaError> {
+        match self {
+            Self::RangeImage(prover) => prover.attach_negative_binary_weights(weights),
+            #[cfg(feature = "projected-l2")]
+            Self::ProjectedL2(_) => Err(AkitaError::UnsupportedSchedule(
+                "negative-binary terms on a projected-L2 Stage 2 session".into(),
+            )),
         }
     }
 }
