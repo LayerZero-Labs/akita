@@ -18,11 +18,25 @@ pub enum SignedDigitKernel {
     I16,
 }
 
+/// `2^{log_basis − 1}`, the largest magnitude of a balanced digit of radix
+/// `2^log_basis`, whatever its storage kernel; `None` below radix 2 or past
+/// `u128`.
+pub(crate) const fn balanced_digit_abs(log_basis: u32) -> Option<u128> {
+    match log_basis.checked_sub(1) {
+        Some(shift) => 1u128.checked_shl(shift),
+        None => None,
+    }
+}
+
 /// Return the absolute bound for balanced base-`2^log_basis` digits.
 pub const fn balanced_signed_digit_abs_bound(log_basis: u32) -> Option<u64> {
-    match SignedDigitKernel::for_log_basis(log_basis) {
-        Some(_) => Some(1u64 << (log_basis - 1)),
-        None => None,
+    // A storage kernel's radix is at most `2^16`, so its digit bound fits `u64`.
+    match (
+        SignedDigitKernel::for_log_basis(log_basis),
+        balanced_digit_abs(log_basis),
+    ) {
+        (Some(_), Some(digit)) => Some(digit as u64),
+        _ => None,
     }
 }
 

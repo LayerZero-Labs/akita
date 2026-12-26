@@ -13,6 +13,27 @@ use crate::{
 
 const A_RING_DIMENSION: usize = 256;
 
+/// An L2 A of ring dimension `ring_d` and input width `width`.
+fn l2_inner_matrix(ring_d: usize, width: usize) -> InnerCommitMatrixParams {
+    let table_key = sis_l2_table_key_for_collision_sq(
+        DEFAULT_SIS_SECURITY_POLICY,
+        SisL2TableDigest::CURRENT,
+        SisModulusProfileId::Q128Offset6A23801F,
+        ring_d as u32,
+        1u128 << 50,
+    )
+    .expect("generated L2 key");
+    InnerCommitMatrixParams::try_new_l2_with_min_rank(
+        table_key,
+        width,
+        1u128 << 30,
+        PhysicalL2NormProofShape::Direct {
+            physical_response_len: width * ring_d,
+        },
+    )
+    .expect("audited L2 matrix")
+}
+
 /// A group with A of ring dimension `ring_d`, on an L-infinity or an L2 A
 /// route.
 fn group(ring_d: usize, l2_route: bool) -> GroupOpenPhaseParams {
@@ -20,23 +41,7 @@ fn group(ring_d: usize, l2_route: bool) -> GroupOpenPhaseParams {
     let group = lp.own_group_mut();
     if l2_route {
         let width = group.profile.inner.matrix.input_width();
-        let table_key = sis_l2_table_key_for_collision_sq(
-            DEFAULT_SIS_SECURITY_POLICY,
-            SisL2TableDigest::CURRENT,
-            SisModulusProfileId::Q128Offset6A23801F,
-            ring_d as u32,
-            1u128 << 50,
-        )
-        .expect("generated L2 key");
-        group.profile.inner.matrix = InnerCommitMatrixParams::try_new_l2_with_min_rank(
-            table_key,
-            width,
-            1u128 << 30,
-            PhysicalL2NormProofShape::Direct {
-                physical_response_len: width * ring_d,
-            },
-        )
-        .expect("audited L2 matrix");
+        group.profile.inner.matrix = l2_inner_matrix(ring_d, width);
     }
     *group
 }
@@ -188,4 +193,27 @@ fn evaluation_trace_group_on_a_projected_level_draws_under_its_filter() {
         certified.symmetry(),
         FoldChallengeSymmetry::SignedAutomorphism
     );
+
+    // At 256 and 512 the certified family is the production shell under its
+    // projected-L2 certificate row. The 512 group takes the 256 group's
+    // geometry with A and the family at 512.
+    for (ring_d, rejection) in [
+        (256, OperatorNormRejection::D256_PROJECTED_L2),
+        (512, OperatorNormRejection::D512_PROJECTED_L2),
+    ] {
+        let mut group = group(256, true);
+        let width = group.profile.inner.matrix.input_width();
+        group.profile.inner.matrix = l2_inner_matrix(ring_d, width);
+        group.opening.fold_challenge_config =
+            FoldChallengeDistribution::production_for_ring_dim(ring_d).unwrap();
+        let certified = group
+            .fold_challenge_family(FoldChallengeRule::ProjectedL2(ChallengeFilter::Certified))
+            .unwrap();
+        assert_eq!(certified.rejection(), Some(rejection));
+        assert_eq!(certified.collision_operator_bound(), 11);
+        assert_eq!(
+            certified.symmetry(),
+            FoldChallengeSymmetry::SignedAutomorphism
+        );
+    }
 }

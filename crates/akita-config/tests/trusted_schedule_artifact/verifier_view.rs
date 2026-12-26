@@ -10,8 +10,9 @@ fn verifier_catalog_view_preserves_identity_and_restricts_available_rows() {
     let selected = rows.next().unwrap();
     let omitted = rows.next().unwrap().selection();
     let bytes = full.to_verifier_view(&[selected.selection()]).unwrap();
-    // Rows without a projected-L2 level keep version 2; relabelled as
-    // version 3 the view is refused.
+    // A view whose rows have neither a projected-L2 level nor an `I32`
+    // terminal group is written at version 2; relabelled as version 3 it is
+    // refused.
     assert_eq!(bytes[..8], *b"AKSCVFY2");
     let mut relabelled = bytes.clone();
     relabelled[7] = b'3';

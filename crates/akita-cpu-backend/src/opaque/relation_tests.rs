@@ -463,6 +463,13 @@ fn response_planes_balance_below_the_top_and_recompose() {
     }
     let mut planes = vec![[0i8; D]; 2];
     assert!(!decompose_response_planes(&[200 * 256; D], &mut planes, 8));
+    let mut wide = vec![[0i16; D]; 2];
+    assert!(decompose_response_planes(
+        &[-300 * 256 + 5; D],
+        &mut wide,
+        8
+    ));
+    assert_eq!(wide, [[5; D], [-300; D]]);
 }
 
 fn with_reduced_setup<R>(

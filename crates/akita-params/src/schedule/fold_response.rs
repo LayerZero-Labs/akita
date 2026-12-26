@@ -5,7 +5,8 @@ use akita_challenges::FoldChallengeDistribution;
 use akita_error::AkitaError;
 
 use super::{CommittedSourceEncoding, FoldParams, FoldSchedule};
-use crate::layout::projected_l2::top_plane_scale;
+use crate::layout::projected_l2::{response_top_plane, top_plane_scale};
+use crate::signed_digit::balanced_digit_abs;
 use crate::sis::{fold_witness_beta_inf, FoldChallengeNorms, FoldWitnessNorms};
 use crate::{
     balanced_signed_digit_abs_bound, CommittedGroupParams, GadgetDigits, GroupOpenPhaseParams,
@@ -126,6 +127,13 @@ pub const PROVER_CAPACITY: ProverCapacity = ProverCapacity {
     ],
     response_abs: i32::MAX as u128,
 };
+
+/// Bound on a balanced digit of radix `2^log_basis` in a projected-L2 cell.
+fn projected_digit_abs(log_basis: u32) -> Result<u128, AkitaError> {
+    balanced_digit_abs(log_basis).ok_or_else(|| {
+        AkitaError::InvalidSetup("projected L2 radix is below 2 or past 2^128".into())
+    })
+}
 
 /// Bound on the top fold digit of a response coefficient of magnitude at most
 /// `response`, under the response digits `digits` of radix `B` and count `δ`:
@@ -290,8 +298,8 @@ impl CommittedGroupParams {
     ///
     /// # Errors
     ///
-    /// Returns [`AkitaError::InvalidSetup`] when a radix is below 2, the fold
-    /// has no fold digit, a piece names a plane or part outside the fold or
+    /// Returns [`AkitaError::InvalidSetup`] when a radix is below 2 or past
+    /// `2^128`, the fold has no fold digit, a piece names a plane or part outside the fold or
     /// the whole response of a fold of several digits, or a bound overflows.
     pub fn projected_cell_bounds(
         &self,
@@ -302,13 +310,6 @@ impl CommittedGroupParams {
             return Ok(None);
         };
         let own = self.own_group();
-        // A balanced digit of radix `2^log_basis` is at most half the radix.
-        let digit_abs = |log_basis: u32| {
-            log_basis
-                .checked_sub(1)
-                .and_then(|shift| 1u128.checked_shl(shift))
-                .ok_or_else(|| AkitaError::InvalidSetup("projected L2 radix is below 2".into()))
-        };
         let response = group_response_abs(
             own,
             own.num_live_blocks(),
@@ -316,10 +317,8 @@ impl CommittedGroupParams {
         )?
         .min(stored.response_acceptance_cap.isqrt());
         let planes = digits.num_digits;
-        let top_plane = planes.checked_sub(1).ok_or_else(|| {
-            AkitaError::InvalidSetup("projected L2 level has no fold digit".into())
-        })?;
-        let low = digit_abs(digits.log_basis)?;
+        let top_plane = response_top_plane(digits)?;
+        let low = projected_digit_abs(digits.log_basis)?;
         let top = top_fold_digit_abs(digits, response)?;
         let response_digit = if planes < 2 { top } else { top.max(low) };
         let plane_abs = |plane: u32| match (plane as usize).cmp(&top_plane) {
@@ -342,8 +341,8 @@ impl CommittedGroupParams {
                     ))
                 }
                 ProjectedCells::ResponsePlane { plane } => plane_abs(plane)?,
-                ProjectedCells::Opening => digit_abs(own.log_basis_open())?,
-                ProjectedCells::InnerImage => digit_abs(own.log_basis_outer())?,
+                ProjectedCells::Opening => projected_digit_abs(own.log_basis_open())?,
+                ProjectedCells::InnerImage => projected_digit_abs(own.log_basis_outer())?,
             };
             let part = parts.get_mut(piece.part as usize).ok_or_else(|| {
                 AkitaError::InvalidSetup("projected L2 piece names no part of the fold".into())
@@ -394,9 +393,7 @@ impl CommittedGroupParams {
                     AkitaError::InvalidSetup("witness log basis has no signed-digit kernel".into())
                 });
         };
-        log_basis
-            .checked_sub(1)
-            .and_then(|shift| 1u128.checked_shl(shift))
+        balanced_digit_abs(log_basis)
             .and_then(|digit| u64::try_from(digit.max(cells.response_digit)).ok())
             .map(WitnessCoeffBound::Closed)
             .ok_or_else(|| {
@@ -841,8 +838,12 @@ mod tests {
             schedule.fold_predecessor(2).unwrap(),
             FoldPredecessor::Level(WitnessCoeffBound::Closed(204))
         ));
+        assert!(matches!(
+            schedule.fold_predecessor(3).unwrap(),
+            FoldPredecessor::Level(WitnessCoeffBound::Closed(10_404))
+        ));
         assert!(schedule.witness_coeff_abs(3).is_err());
-        assert!(schedule.fold_predecessor(3).is_err());
+        assert!(schedule.fold_predecessor(4).is_err());
     }
 
     fn admit(schedule: &FoldSchedule, extension_degree: usize) -> Result<(), AkitaError> {

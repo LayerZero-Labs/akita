@@ -728,16 +728,19 @@ where
 /// but the last holds a balanced digit of radix `2^log_basis`, and the last
 /// holds the remaining carry, so `z = Σ_k 2^(k·log_basis)·ẑ_k` exactly. For a
 /// coefficient in the balanced range of `out.len()` digits the carry is the
-/// balanced top digit. Returns whether every carry fits `i8`; a carry that
-/// does not is truncated, and the caller rejects the row.
+/// balanced top digit. Returns whether every carry fits the digit type `T`;
+/// a carry that does not is truncated, and the caller rejects the row.
 ///
 /// `log_basis` lies in `1..=8` whenever there are two or more planes.
 #[must_use]
-pub(crate) fn decompose_response_planes<const D: usize>(
+pub(crate) fn decompose_response_planes<T, const D: usize>(
     centered: &[i32; D],
-    out: &mut [[i8; D]],
+    out: &mut [[T; D]],
     log_basis: u32,
-) -> bool {
+) -> bool
+where
+    T: Copy + From<i8> + TryFrom<i64>,
+{
     let Some((top, low)) = out.split_last_mut() else {
         return true;
     };
@@ -754,14 +757,15 @@ pub(crate) fn decompose_response_planes<const D: usize>(
                 let d = *c & mask;
                 let balanced = if d >= half_b { d - b } else { d };
                 *c = (*c - balanced) >> log_basis;
-                *digit = balanced as i8;
+                *digit = T::from(balanced as i8);
             }
         }
     }
     let mut fits = true;
     for (digit, c) in top.iter_mut().zip(carry) {
-        fits &= i8::try_from(c).is_ok();
-        *digit = c as i8;
+        let value = T::try_from(c);
+        fits &= value.is_ok();
+        *digit = value.unwrap_or_else(|_| T::from(c as i8));
     }
     fits
 }

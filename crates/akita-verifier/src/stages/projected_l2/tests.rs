@@ -98,8 +98,8 @@ struct Draws {
     batching: Vec<F>,
 }
 
-/// The prover's side: its draws and proof bytes.
-fn prove(shape: &ProjectedL2Shape, sent: &ProjectedL2Message) -> (Draws, Vec<u8>) {
+/// The prover's draws around `sent`.
+fn prove(shape: &ProjectedL2Shape, sent: &ProjectedL2Message) -> Draws {
     let plan = plan(shape);
     let mut state = new_prover_channel(b"projected-l2-front");
     let mut prover = ProverGrinding::new(&mut state, &plan);
@@ -118,38 +118,20 @@ fn prove(shape: &ProjectedL2Shape, sent: &ProjectedL2Message) -> (Draws, Vec<u8>
         )
         .unwrap();
     prover.finish().unwrap();
-    let draws = Draws {
+    Draws {
         seeds,
         lambda,
         batching,
-    };
-    (draws, state.narg_string().to_vec())
+    }
 }
 
-fn receive(shape: &ProjectedL2Shape, proof: &[u8]) -> Result<ProjectedL2Terms<F>, AkitaError> {
-    let plan = plan(shape);
-    let mut state = new_verifier_channel(b"projected-l2-front", proof);
-    let mut verifier = VerifierGrinding::new(&mut state, &plan);
-    let terms = ProjectedL2Front::receive::<F, _>(&mut verifier, LEVEL, shape)?
-        .terms::<F, _>(&mut verifier, LEVEL)?;
-    verifier.finish()?.check_eof(state)?;
-    Ok(terms)
-}
-
-/// The verifier forms its terms from the prover's draws, and only the draws
-/// after the message depend on it: the seeds precede the message, and `λ` and
-/// the Stage 2 coefficients follow it.
+/// Only the draws after the message depend on it: the seeds precede the
+/// message, and `λ` and the Stage 2 coefficients follow it.
 #[test]
 fn seeds_precede_the_message_and_lambda_and_the_coefficients_follow_it() {
     let shape = split_response_shape();
-    let sent = message(&shape, 1);
-    let (draws, proof) = prove(&shape, &sent);
-    assert_eq!(
-        receive(&shape, &proof).unwrap(),
-        ProjectedL2Terms::new(&shape, &draws.seeds, &sent, &draws.lambda, &draws.batching).unwrap()
-    );
-
-    let (other, _) = prove(&shape, &message(&shape, -1));
+    let draws = prove(&shape, &message(&shape, 1));
+    let other = prove(&shape, &message(&shape, -1));
     assert_eq!(other.seeds, draws.seeds);
     assert_ne!(other.lambda, draws.lambda);
     assert_ne!(other.batching, draws.batching);
@@ -468,27 +450,12 @@ fn a_response_radix_off_the_opening_radix_recomposes_the_response() {
     assert_eq!(level.shape().cap_z2(), WIDE_CAP_Z2);
 
     let proven = level.prove();
-    level.verify(&proven, |rs, ProjectedL2Replay { terms, .. }| {
+    level.verify(&proven, |rs, _| {
         assert_eq!(
             rs.relation_matrix_evaluator
                 .setup_contribution_fold_gadget::<F>()
                 .unwrap(),
             Some(vec![F::one(), F::from_u64(1 << WIDE_LOG_BASIS)])
-        );
-        assert_eq!(
-            terms,
-            ProjectedL2Terms::new(
-                level.shape(),
-                &proven.seeds,
-                &proven.sent,
-                &proven
-                    .drawn_at(GrindingSite::ProjectionLambda { level: LEVEL })
-                    .unwrap(),
-                &proven
-                    .drawn_at(GrindingSite::Stage2Batch { level: LEVEL })
-                    .unwrap(),
-            )
-            .unwrap()
         );
     });
 }

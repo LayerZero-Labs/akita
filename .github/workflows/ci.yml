@@ -122,6 +122,8 @@ jobs:
         run: cargo test -p akita-cpu-backend --lib --no-default-features --features binary,transcript-keccak opaque::binary
       - name: Clippy trinomial bridge and ordinary preimages
         run: cargo clippy -p akita-types -p akita-cpu-backend -p akita-params -p akita-planner --all-targets --no-default-features --features binary,transcript-keccak -- -D warnings
+      - name: Test native-root planning and binary plane pricing
+        run: cargo test --release -p akita-planner --lib --no-default-features --features binary,transcript-keccak -- native_root prime_planes
       - name: Test owned binary source kernels
         run: |
           for backend in transcript-blake2b transcript-keccak; do

@@ -40,12 +40,6 @@ impl ResponsePlanes {
         self.count
     }
 
-    /// `log₂ B`, the decomposition basis of a fold digit.
-    #[must_use]
-    pub const fn log_radix(self) -> u32 {
-        self.log_radix
-    }
-
     /// `B`, the radix of a fold digit, which fits `u128` by construction.
     #[must_use]
     pub const fn radix(self) -> u128 {
