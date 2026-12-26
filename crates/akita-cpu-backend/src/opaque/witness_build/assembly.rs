@@ -26,8 +26,9 @@ pub(crate) struct PreparedRelationPayload<F: Field + CanonicalEncoding> {
 /// CPU consumer state retained between public payload publication and the
 /// transcript-owned fold grind. No protocol module can inspect its E/T/R or
 /// compression material. Finishing a build reads this state and never writes
-/// it; a clone shares its opening rows and digits, inner-relation rows and
-/// compression material, and copies only the D quotients and randomness.
+/// it; a clone shares its opening rows and digits, D quotients,
+/// inner-relation rows and compression material, and copies only the D
+/// randomness.
 #[derive(Clone)]
 pub(crate) struct CpuRecursiveWitnessAssemblyState<F: Field + CanonicalEncoding> {
     group_openings: Vec<PreparedOpeningWitness<F>>,
