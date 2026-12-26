@@ -42,11 +42,22 @@ pub fn golomb_rice_l2_planner_payload_bytes(
     l2_sq_cap: u128,
     rice_low_bits: u32,
 ) -> Option<usize> {
-    let num_values_u128 = u128::try_from(num_values).ok()?;
     golomb_rice_abs_sum_payload_bytes(
         num_values,
-        num_values_u128.checked_mul(l2_sq_cap)?.isqrt(),
+        l2_abs_sum_bound(num_values, l2_sq_cap)?,
         rice_low_bits,
+    )
+}
+
+/// Cauchy-Schwarz bound `floor(sqrt(num_values * l2_sq_cap))` on
+/// `sum_i |z_i|` for `num_values` values with `sum_i z_i^2 <= l2_sq_cap`, or
+/// `None` when the product overflows.
+pub(crate) fn l2_abs_sum_bound(num_values: usize, l2_sq_cap: u128) -> Option<u128> {
+    Some(
+        u128::try_from(num_values)
+            .ok()?
+            .checked_mul(l2_sq_cap)?
+            .isqrt(),
     )
 }
 

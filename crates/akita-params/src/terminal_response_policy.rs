@@ -8,7 +8,7 @@ use akita_error::AkitaError;
 
 use crate::descriptor_bytes::push_u128;
 use crate::sis::TERMINAL_RESPONSE_WIRE_LINF_LIMIT;
-use crate::tail_golomb_rice_low_bits::golomb_rice_abs_sum_payload_bytes;
+use crate::tail_golomb_rice_low_bits::{golomb_rice_abs_sum_payload_bytes, l2_abs_sum_bound};
 
 /// Largest coefficient magnitude of an `I32` terminal cell: `2^31 - 2^15 - 1`,
 /// the largest magnitude whose balanced radix-`2^16` split has both limbs in
@@ -186,11 +186,7 @@ impl TerminalResponsePolicyId {
         }
         self.validate()?;
         let overflow = || AkitaError::InvalidSetup("terminal L2 payload bound overflows".into());
-        let sum_abs_bound = u128::try_from(z_coords)
-            .ok()
-            .and_then(|z_coords| z_coords.checked_mul(response_l2_sq_cap))
-            .ok_or_else(overflow)?
-            .isqrt();
+        let sum_abs_bound = l2_abs_sum_bound(z_coords, response_l2_sq_cap).ok_or_else(overflow)?;
         let (z_payload_bytes, z_rice_low_bits) = (0..u64::BITS)
             .filter_map(|rice_low_bits| {
                 golomb_rice_abs_sum_payload_bytes(z_coords, sum_abs_bound, rice_low_bits)
