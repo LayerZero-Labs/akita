@@ -436,7 +436,8 @@ pub(crate) struct ProjectedAncestor {
     /// ([`akita_params::AttemptMargin::horizon`] of
     /// [`CommittedGroupParams::projected_attempt_loss`]). The levels after it
     /// read the loss only through this count, so states whose losses share
-    /// it share one memo entry.
+    /// it share one memo entry. The level prune still compares projected-L2
+    /// forms at their exact loss (`prune::level_candidates`).
     pub(crate) horizon: usize,
 }
 
