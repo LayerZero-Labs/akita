@@ -1,0 +1,6 @@
+2026-12-26T08:23:10Z done fp128-dense-24 +6 exit=0 wall=327.1s rss=2745MB bytes=60337
+2026-12-26T08:28:59Z done fp128-dense-24 +7 exit=0 wall=349.2s rss=2745MB bytes=59715
+2026-12-26T08:34:53Z done fp128-onehot-34 +6 exit=0 wall=354.1s rss=2632MB bytes=61419
+2026-12-26T08:40:36Z done fp128-onehot-34 +7 exit=0 wall=342.7s rss=2678MB bytes=60804
+2026-12-26T08:46:49Z done fp128-bits-30 +6 exit=0 wall=373.4s rss=2666MB bytes=60417
+2026-12-26T08:52:31Z done fp128-bits-30 +7 exit=0 wall=341.8s rss=2713MB bytes=59798
