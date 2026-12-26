@@ -1039,7 +1039,7 @@ fn a_shifted_form_round_trips_in_text_and_binary() {
     let mut unshifted = stored.clone();
     unshifted.shifts = ProjectedShifts::default();
     let unshifted_binary = postcard::to_allocvec(&unshifted).unwrap();
-    // The filter slot's third state, then the unfiltered filter and the flag.
+    // The form tail's third state, then the unfiltered filter and the flag.
     assert_eq!(binary.len(), unshifted_binary.len() + 2);
     assert_eq!(&binary[unshifted_binary.len() - 1..], &[2, 0, 1]);
     let mut empty_shift = unshifted_binary.clone();

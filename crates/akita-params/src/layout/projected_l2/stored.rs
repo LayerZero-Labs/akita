@@ -17,10 +17,10 @@ use akita_error::AkitaError;
 /// never encodes like one without it.
 const DESCRIPTOR_TAG: &[u8] = b"akita-projected-l2-v1";
 
-/// Added to a shifted form's filter byte, the form's last unshifted byte,
-/// which a byte of the shift flags then follows: an unshifted form's filter
-/// byte is 0 or 1, so the two never encode alike.
-const SHIFTED_FILTER_TAG: u8 = 2;
+/// Added to the filter byte, the last byte of an unshifted form, when the
+/// form shifts something; a byte of the shift flags then follows. An
+/// unshifted form's filter byte is 0 or 1, so the two never encode alike.
+const SHIFTS_PRESENT_OFFSET: u8 = 2;
 
 /// Committed cells a stored piece covers.
 ///
@@ -142,14 +142,14 @@ pub struct ProjectedL2Params {
     pub shifts: ProjectedShifts,
 }
 
-/// The binary form's challenge-filter position. [`Self::Unfiltered`] and
-/// [`Self::Certified`] encode as the [`ChallengeFilter`] they name; the third
-/// state adds the level's shifts, so an unshifted form encodes as it would
-/// without them.
+/// The binary form's tail, in its challenge-filter position.
+/// [`Self::Unfiltered`] and [`Self::Certified`] encode as the
+/// [`ChallengeFilter`] they name; the third state adds the level's shifts, so
+/// an unshifted form encodes as it would without them.
 ///
 /// Variants are append-only.
 #[derive(Default, serde::Serialize, serde::Deserialize)]
-enum BinaryFilterSlot {
+enum BinaryFormTail {
     #[default]
     Unfiltered,
     Certified,
@@ -159,7 +159,7 @@ enum BinaryFilterSlot {
     },
 }
 
-impl BinaryFilterSlot {
+impl BinaryFormTail {
     fn new(challenge_filter: ChallengeFilter, shifts: ProjectedShifts) -> Self {
         match (challenge_filter, shifts.is_none()) {
             (ChallengeFilter::Unfiltered, true) => Self::Unfiltered,
@@ -171,7 +171,7 @@ impl BinaryFilterSlot {
         }
     }
 
-    /// `None` for a shifted slot that shifts nothing, which no form encodes.
+    /// `None` for a shifted tail that shifts nothing, which no form encodes.
     fn split(self) -> Option<(ChallengeFilter, ProjectedShifts)> {
         match self {
             Self::Unfiltered => Some((ChallengeFilter::Unfiltered, ProjectedShifts::default())),
@@ -185,8 +185,8 @@ impl BinaryFilterSlot {
 }
 
 /// Text formats omit an unfiltered challenge filter and absent shifts.
-/// Binary formats are positional, so they always carry the filter, in a slot
-/// that carries the shifts too ([`BinaryFilterSlot`]).
+/// Binary formats are positional, so they always carry the filter, in a tail
+/// that carries the shifts too (`BinaryFormTail`).
 impl serde::Serialize for ProjectedL2Params {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeStruct;
@@ -200,7 +200,7 @@ impl serde::Serialize for ProjectedL2Params {
         if !text {
             state.serialize_field(
                 "challenge_filter",
-                &BinaryFilterSlot::new(self.challenge_filter, self.shifts),
+                &BinaryFormTail::new(self.challenge_filter, self.shifts),
             )?;
             state.skip_field("shifts")?;
             return state.end();
@@ -262,10 +262,10 @@ impl<'de> serde::Deserialize<'de> for ProjectedL2Params {
             let (filter, shifts) = (stored.challenge_filter, stored.shifts);
             return Ok(stored.into_params(filter, shifts));
         }
-        let mut stored = StoredForm::<BinaryFilterSlot, NoBinaryShifts>::deserialize(deserializer)?;
+        let mut stored = StoredForm::<BinaryFormTail, NoBinaryShifts>::deserialize(deserializer)?;
         let (filter, shifts) = std::mem::take(&mut stored.challenge_filter)
             .split()
-            .ok_or_else(|| serde::de::Error::custom("a shifted filter slot that shifts nothing"))?;
+            .ok_or_else(|| serde::de::Error::custom("a shifted form tail that shifts nothing"))?;
         Ok(stored.into_params(filter, shifts))
     }
 }
@@ -440,7 +440,7 @@ impl ProjectedL2Params {
         if self.shifts.is_none() {
             bytes.push(filter);
         } else {
-            bytes.push(SHIFTED_FILTER_TAG + filter);
+            bytes.push(SHIFTS_PRESENT_OFFSET + filter);
             bytes.push(u8::from(self.shifts.response));
         }
     }
