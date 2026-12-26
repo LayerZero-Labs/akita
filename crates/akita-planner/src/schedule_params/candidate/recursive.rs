@@ -5,6 +5,7 @@ mod frontier;
 mod level_search;
 #[cfg(all(test, feature = "catalog-gen"))]
 mod oracle;
+mod projected;
 mod split;
 mod views;
 
@@ -826,6 +827,7 @@ fn derive_best_fold_candidates(
             SuccessorPolicy::RequireContraction,
         )?;
     }
+    projected::append_projected_l2_candidates(&mut candidates, &best_modeled, &request, &search)?;
     Ok(candidates)
 }
 

@@ -231,6 +231,7 @@ fn parent_observable_key_tracks_grinding_successor_geometry() {
             .unwrap();
         akita_params::transcript_grinding_cost_for_planner_edge(
             &evaluation_trace,
+            akita_params::FoldPredecessor::Unplanned,
             akita_params::FoldChallengeCost::new(&evaluation_trace, &layout).unwrap(),
             relation_geometry,
             &layout,
@@ -370,6 +371,7 @@ fn query_prefix_checks_cached_suffix_against_the_complete_root_path() {
     let opening_layout = super::suffix_opening_layout(1_024, None).expect("opening layout");
     let incoming = super::PendingQueryEdge::new(
         state,
+        true,
         &opening_layout,
         &params,
         akita_params::FoldChallengeCost::new(&params, &opening_layout).expect("fold cost"),
@@ -533,6 +535,7 @@ fn restricted_search_recovers_pruned_query_tradeoff() {
     let edge_queries = |candidate: &super::PlannedFoldCandidate| {
         super::PendingQueryEdge::new(
             state,
+            ctx.level_zero_is_root,
             &domain.opening_layout,
             &candidate.params,
             akita_params::FoldChallengeCost::new(&candidate.params, &domain.opening_layout)
@@ -547,6 +550,7 @@ fn restricted_search_recovers_pruned_query_tradeoff() {
     let root_layout = key.opening_layout().unwrap();
     let incoming = super::PendingQueryEdge::new(
         super::SuffixState { level: 0, ..state },
+        ctx.level_zero_is_root,
         &root_layout,
         &root.params,
         akita_params::FoldChallengeCost::new(&root.params, &root_layout).unwrap(),

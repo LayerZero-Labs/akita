@@ -86,6 +86,7 @@ fn assert_selected_grinding_edge_parity(
             .expect("selected relation geometry");
         let edge = akita_params::transcript_grinding_cost_for_planner_edge(
             &fold.params,
+            akita_params::FoldPredecessor::Unplanned,
             akita_params::FoldChallengeCost::new(&fold.params, &layout)
                 .expect("selected fold challenge cost"),
             geometry,

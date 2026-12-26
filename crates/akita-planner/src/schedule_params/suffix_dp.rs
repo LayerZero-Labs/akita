@@ -83,6 +83,7 @@ struct ChildEdge<'a> {
     opening_layout: &'a OpeningClaimsLayout,
     level: u32,
     candidate_params: Arc<CommittedGroupParams>,
+    predecessor: FoldPredecessor,
     fold_cost: akita_params::FoldChallengeCost,
     current_witness_len: usize,
     natural_setup_field_len: usize,
@@ -104,6 +105,7 @@ impl ChildEdge<'_> {
         );
         akita_params::transcript_grinding_cost_for_planner_edge(
             self.candidate_params.as_ref(),
+            self.predecessor,
             self.fold_cost,
             relation_geometry,
             self.opening_layout,
@@ -121,6 +123,7 @@ impl ChildEdge<'_> {
 #[derive(Clone)]
 struct PendingQueryEdge {
     params: Arc<CommittedGroupParams>,
+    predecessor: FoldPredecessor,
     fold_cost: akita_params::FoldChallengeCost,
     opening_layout: Arc<OpeningClaimsLayout>,
     level: u32,
@@ -129,12 +132,14 @@ struct PendingQueryEdge {
 impl PendingQueryEdge {
     fn new(
         state: SuffixState<'_>,
+        level_zero_is_root: bool,
         opening_layout: &OpeningClaimsLayout,
         params: &CommittedGroupParams,
         fold_cost: akita_params::FoldChallengeCost,
     ) -> Result<Self, AkitaError> {
         Ok(Self {
             params: Arc::new(params.clone()),
+            predecessor: state.predecessor(level_zero_is_root)?,
             fold_cost,
             opening_layout: Arc::new(opening_layout.clone()),
             level: u32::try_from(state.level)
@@ -160,16 +165,14 @@ impl PendingQueryEdge {
         let payload = akita_schedules::planner_support::nonterminal_level_payload_bytes(
             policy,
             &producer,
-            // Extension seam: projected L2 norm check (#538). Only a projected-L2
-            // level reads its predecessor, and the planner places none;
-            // projected-L2 placement passes the edge's predecessor here.
-            FoldPredecessor::Unplanned,
+            self.predecessor,
             &self.opening_layout,
             successor,
             output_len,
         )?;
         akita_params::transcript_grinding_cost_for_planner_edge(
             &self.params,
+            self.predecessor,
             self.fold_cost,
             payload.relation_geometry,
             &self.opening_layout,
@@ -293,10 +296,22 @@ impl QuerySearch {
             Self::Unconstrained => Ok(Some(Self::Unconstrained)),
             Self::Root(finalized_query_count) => Ok(Some(Self::Restricted(QueryPrefix {
                 finalized_query_count: *finalized_query_count,
-                incoming: PendingQueryEdge::new(state, opening_layout, params, fold_cost)?,
+                incoming: PendingQueryEdge::new(
+                    state,
+                    ctx.level_zero_is_root,
+                    opening_layout,
+                    params,
+                    fold_cost,
+                )?,
             }))),
             Self::Restricted(prefix) => {
-                let incoming = PendingQueryEdge::new(state, opening_layout, params, fold_cost)?;
+                let incoming = PendingQueryEdge::new(
+                    state,
+                    ctx.level_zero_is_root,
+                    opening_layout,
+                    params,
+                    fold_cost,
+                )?;
                 prefix
                     .advance(ctx.policy, ctx.challenge_order, params, incoming)
                     .map(|next| next.map(Self::Restricted))
@@ -473,10 +488,7 @@ fn child_edge_price(
     let payload = akita_schedules::planner_support::nonterminal_level_payload_bytes(
         edge.policy,
         &edge.candidate_params,
-        // Extension seam: projected L2 norm check (#538). Only a projected-L2
-        // level reads its predecessor, and the planner places none;
-        // projected-L2 placement passes the edge's predecessor here.
-        FoldPredecessor::Unplanned,
+        edge.predecessor,
         edge.opening_layout,
         successor,
         suffix
@@ -599,6 +611,7 @@ fn child_choice(
 fn direct_edge_lower_bound(
     policy: &PlannerPolicy,
     params: &CommittedGroupParams,
+    predecessor: FoldPredecessor,
     opening_layout: &OpeningClaimsLayout,
     output_witness_len: usize,
     natural_setup_field_len: usize,
@@ -617,10 +630,7 @@ fn direct_edge_lower_bound(
         opening_layout,
         policy.claim_ext_degree,
         relation_geometry,
-        // Extension seam: projected L2 norm check (#538). Only a projected-L2
-        // level reads its predecessor, and the planner places none;
-        // projected-L2 placement passes the edge's predecessor here.
-        FoldPredecessor::Unplanned,
+        predecessor,
         None,
     )?
     .encoded_len(
@@ -685,6 +695,7 @@ fn direct_edge_bound_is_strictly_worse(
 
 fn candidate_traversal(
     policy: &PlannerPolicy,
+    predecessor: FoldPredecessor,
     guide_scope: Option<GuideScope>,
     opening_layout: &OpeningClaimsLayout,
     candidates: Vec<PlannedFoldCandidate>,
@@ -699,6 +710,7 @@ fn candidate_traversal(
             let lower_bound = direct_edge_lower_bound(
                 policy,
                 &candidate.params,
+                predecessor,
                 opening_layout,
                 candidate.next_witness_len,
                 natural_len,
@@ -866,6 +878,7 @@ fn price_level_candidate_with_children(
         level: u32::try_from(state.level)
             .map_err(|_| AkitaError::InvalidSetup("grinding level exceeds u32".into()))?,
         candidate_params: Arc::new(candidate_params.clone()),
+        predecessor: state.predecessor(ctx.level_zero_is_root)?,
         fold_cost,
         current_witness_len: state
             .input_chunks

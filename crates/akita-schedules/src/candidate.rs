@@ -86,7 +86,7 @@ pub fn selective_l2_inner_matrix(
 /// `ring_dimension` for challenges of collision operator bound `Γ` and the
 /// response cap `cap`: the Euclidean table key of A's collision at that cap,
 /// at its least secure rank. `None` when the table has no secure row.
-pub(crate) fn l2_inner_matrix(
+pub fn l2_inner_matrix(
     policy: &PlannerPolicy,
     ring_dimension: usize,
     inner_width: usize,

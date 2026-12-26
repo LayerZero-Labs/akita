@@ -349,7 +349,13 @@ pub(super) fn process_candidate_batch(
     }
     let incoming_setup_prefix = state.topology.incoming_setup_prefix();
     let guide_scope = GuideScope::for_state(is_root_level, incoming_setup_prefix);
-    let traversal = candidate_traversal(ctx.policy, guide_scope, opening_layout, candidates)?;
+    let traversal = candidate_traversal(
+        ctx.policy,
+        state.predecessor(ctx.level_zero_is_root)?,
+        guide_scope,
+        opening_layout,
+        candidates,
+    )?;
     for (guide, candidate) in traversal {
         let opening_layout = candidate
             .params

@@ -52,6 +52,18 @@ const T_COMPONENT: usize = 2;
 const R_COMPONENT: usize = 3;
 const COMPRESSION_COMPONENT: usize = 4;
 
+/// `Z_acc = ⌈t·κ₂²·E_s⌉`, the acceptance cap of a projected-L2 fold attempt
+/// with challenges of squared norm `κ₂²` over sources of energy `E_s`
+/// (`CommittedGroupParams::honest_source_energy`), at this module's Markov
+/// factor `t`. `E_s` is a deterministic bound, not a model, so no source-model
+/// envelope enters. `None` on overflow.
+pub(crate) fn projected_acceptance_cap(challenge_l2_sq: u128, source_energy: u128) -> Option<u128> {
+    challenge_l2_sq
+        .checked_mul(source_energy)?
+        .checked_mul(RESPONSE_MEAN_MULTIPLIER_NUMERATOR)
+        .map(|numerator| numerator.div_ceil(RESPONSE_MEAN_MULTIPLIER_DENOMINATOR))
+}
+
 fn round_moment_up(value: u128) -> Option<u128> {
     if value == 0 {
         return Some(0);

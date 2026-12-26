@@ -31,8 +31,8 @@ pub use runtime::{
 #[doc(hidden)]
 pub mod planner_support {
     pub use crate::candidate::{
-        projected_collision_role_price, selective_l2_inner_matrix, sis_key_at_dimension,
-        SelectiveL2CandidateGeometry,
+        l2_inner_matrix, projected_collision_role_price, selective_l2_inner_matrix,
+        sis_key_at_dimension, SelectiveL2CandidateGeometry,
     };
     pub use crate::runtime::{
         first_direct_setup_capacity_for_schedule, first_direct_setup_field_len_for_schedule,

@@ -500,6 +500,24 @@ impl SuffixTopology {
 }
 
 impl SuffixState<'_> {
+    /// The witness the fold at this state reads, which only a projected-L2
+    /// level reads ([`FoldPredecessor`]). The planner places that level only
+    /// after a digit-range fold ([`akita_params::ProjectedL2Placement`]),
+    /// whose witness is balanced digits of `current_lb`.
+    pub(super) fn predecessor(
+        self,
+        level_zero_is_root: bool,
+    ) -> Result<FoldPredecessor, AkitaError> {
+        if level_zero_is_root && self.level == 0 {
+            return Ok(FoldPredecessor::Root);
+        }
+        akita_params::balanced_signed_digit_abs_bound(self.current_lb)
+            .map(|abs| FoldPredecessor::Level(akita_params::WitnessCoeffBound::HalfOpen(abs)))
+            .ok_or_else(|| {
+                AkitaError::InvalidSetup("witness log basis has no signed-digit kernel".into())
+            })
+    }
+
     pub(super) fn memo_key(self, policy: &PlannerPolicy) -> ScheduleMemoKey {
         let domain = policy.ring_dimension_schedule;
         let memo_dimensions = if self.level >= domain.num_search_levels {
