@@ -4,7 +4,8 @@ pub use super::recursive::opening::{
 };
 pub use super::recursive::{DigitRangeProver, LowBasisRangeCheckProver};
 use crate::opaque::RootOpeningSource;
-use jolt_field::{CanonicalEncoding, ExtField, Field, MulBaseUnreduced};
+use akita_serialization::AkitaSerialize;
+use jolt_field::{CanonicalEncoding, ExtField, Field, MulBaseUnreduced, Unreduced};
 
 /// Opaque recursive-witness input for standalone benchmarks.
 pub struct RecursiveWitnessBenchmark {
@@ -33,6 +34,67 @@ where
     let output = view.decompose_fold(challenges, num_positions_per_block, num_digits, log_basis)?;
     std::hint::black_box(output);
     Ok(())
+}
+
+/// Run the Stage 2 first bind over an opaque recursive witness at `r`.
+pub fn recursive_witness_first_bind<E: Field + Unreduced>(
+    witness: &RecursiveWitnessBenchmark,
+    r: E,
+) {
+    std::hint::black_box(witness.witness.coeffs().first_bind(r));
+}
+
+/// A CPU backend over a generated setup, for the recursive witness commitment
+/// benchmark.
+pub struct RecursiveWitnessCommitBenchmark<F: Field + CanonicalEncoding> {
+    backend: super::CpuBackend<F, F>,
+}
+
+impl<F: Field + CanonicalEncoding + AkitaSerialize> RecursiveWitnessCommitBenchmark<F> {
+    /// Generate a setup whose public matrix holds `num_field_elements` field
+    /// elements.
+    pub fn new(num_field_elements: usize) -> Result<Self, akita_error::AkitaError> {
+        let setup = crate::AkitaProverSetup::<F>::generate_with_capacity(
+            1,
+            1,
+            akita_params::SetupMatrixCapacity { num_field_elements },
+        )?;
+        Ok(Self {
+            backend: super::CpuBackend::new(setup.expanded)?,
+        })
+    }
+
+    /// Commit the inner rows of `witness`, zero-padded to whole blocks of
+    /// `num_positions_per_block` rings, under one inner digit of
+    /// `log_basis_inner` and `n_a` rows, through the store dispatch the
+    /// recursive commitment runs.
+    pub fn commit<const D: usize>(
+        &self,
+        witness: &RecursiveWitnessBenchmark,
+        n_a: usize,
+        num_positions_per_block: usize,
+        log_basis_inner: u32,
+    ) -> Result<(), akita_error::AkitaError> {
+        let coeffs = witness.witness.coeffs();
+        let block_len = num_positions_per_block * D;
+        let num_live_blocks = coeffs.len().div_ceil(block_len);
+        let rows = coeffs.dispatch(crate::arithmetic::RecursiveWitnessCommitRows::<F, F, D> {
+            backend: &self.backend,
+            prepared: self.backend.prepared()?,
+            physical_len: num_live_blocks * block_len,
+            plan: super::CommitInnerPlan {
+                ring_dimension: D,
+                num_live_blocks,
+                n_a,
+                num_positions_per_block,
+                num_digits_inner: 1,
+                log_basis_inner,
+                inner_modulus: akita_params::InnerCommitModulus::Field,
+            },
+        })?;
+        std::hint::black_box(rows);
+        Ok(())
+    }
 }
 
 /// Execute and retain the result of the packed recursive coefficient benchmark.

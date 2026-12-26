@@ -5,11 +5,14 @@ use akita_cpu_backend::benchmark_support::{
     DenseRelationWeights, LowBasisRangeCheckProver, PackedSignedDigits, PreparedProverLinearTerms,
     RelationRangeImageProver, RelationWeightOracle, WitnessCoeffs,
 };
+use akita_cpu_backend::standalone::{
+    recursive_witness_first_bind, recursive_witness_from_i8_digits,
+};
 use akita_params::DigitRangePlan;
 use akita_sumcheck::{
     advance_eq_factored_claim, EqFactoredSumcheckInstanceProver, SumcheckInstanceProver,
 };
-use criterion::{criterion_group, criterion_main, BatchSize, Criterion};
+use criterion::{criterion_group, criterion_main, BatchSize, Criterion, Throughput};
 use jolt_field::{Field, One, Prime128Offset6A23801F as F, Ring, Zero};
 use rand::{rngs::StdRng, Rng, SeedableRng};
 use std::hint::black_box;
@@ -19,6 +22,8 @@ const COEFFICIENT_BITS: usize = 6;
 const NUM_VARS: usize = LANE_BITS + COEFFICIENT_BITS;
 const BASIS: usize = 8;
 const RELATION_BATCHING: u64 = 7;
+/// Witness cells of the first-bind rows: a `ν = 22` recursive witness.
+const FIRST_BIND_CELLS: usize = 1 << 22;
 
 struct Fixture {
     digits: Vec<i8>,
@@ -172,5 +177,23 @@ fn rounds(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(benches, rounds);
+/// The Stage 2 first bind of a 3-bit witness, folded through the compact-pair
+/// lookup table.
+fn first_bind(c: &mut Criterion) {
+    let mut rng = StdRng::seed_from_u64(0xf1b1);
+    let packed = recursive_witness_from_i8_digits(
+        (0..FIRST_BIND_CELLS)
+            .map(|_| rng.gen_range(-4..4))
+            .collect(),
+    );
+    let r = F::random(&mut rng);
+    let mut group = c.benchmark_group("range_sumcheck_rounds");
+    group.throughput(Throughput::Elements(FIRST_BIND_CELLS as u64));
+    group.bench_function("relation_range_image/first_bind", |b| {
+        b.iter(|| recursive_witness_first_bind(black_box(&packed), black_box(r)));
+    });
+    group.finish();
+}
+
+criterion_group!(benches, rounds, first_bind);
 criterion_main!(benches);

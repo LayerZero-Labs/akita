@@ -637,11 +637,11 @@ impl<F: Field, E> CpuBackend<F, E> {
 
 /// [`CpuBackend::recursive_witness_commit_rows`] over a short-norm source's
 /// store.
-struct RecursiveWitnessCommitRows<'a, F: Field, E, const D: usize> {
-    backend: &'a CpuBackend<F, E>,
-    prepared: &'a CpuPreparedSetup<F>,
-    physical_len: usize,
-    plan: CommitInnerPlan,
+pub(crate) struct RecursiveWitnessCommitRows<'a, F: Field, E, const D: usize> {
+    pub(crate) backend: &'a CpuBackend<F, E>,
+    pub(crate) prepared: &'a CpuPreparedSetup<F>,
+    pub(crate) physical_len: usize,
+    pub(crate) plan: CommitInnerPlan,
 }
 
 impl<F: Field + CanonicalEncoding, E, const D: usize> CoeffKernel

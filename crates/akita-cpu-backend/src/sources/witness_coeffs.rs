@@ -73,6 +73,21 @@ impl WitnessCoeffs {
             Self::Packed(digits) => kernel.run(digits.view()),
         }
     }
+
+    /// [`CoeffSlab::first_bind`] over the store.
+    pub(crate) fn first_bind<E: Field + Unreduced>(&self, r: E) -> Vec<E> {
+        self.dispatch(FirstBind(r))
+    }
+}
+
+struct FirstBind<E>(E);
+
+impl<E: Field + Unreduced> CoeffKernel for FirstBind<E> {
+    type Output = Vec<E>;
+
+    fn run<S: CoeffSlab>(self, slab: S) -> Vec<E> {
+        slab.first_bind(self.0)
+    }
 }
 
 /// Extrema of a store's coefficients: the largest magnitude of a negative
