@@ -374,6 +374,16 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "projected-l2")]
+    #[test]
+    fn a_run_out_pool_other_than_the_samplers_is_internal() {
+        assert_eq!(RunOutTable(&[(4, 1)]).bound(1, 4), Ok(1));
+        assert!(matches!(
+            RunOutTable(&[(4, 1)]).bound(1, 5),
+            Err(AkitaError::Internal(_))
+        ));
+    }
+
     #[test]
     fn selective_l2_operator_norm_policies_are_dimension_and_family_typed() {
         let d64 = D64_SELECTIVE_L2_CHALLENGE_CONFIG;
