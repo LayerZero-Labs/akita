@@ -10,16 +10,12 @@ use akita_cpu_backend::projected_l2::{
     add_projection_weights, add_square_set_weights, project_segments, PartCells, ProjectionBoundary,
 };
 use akita_error::AkitaError;
-use akita_params::test_fixtures::ProjectedL2Fixture;
-use akita_params::{
-    ProjectedCells, ProjectedL2Params, ProjectedL2Shape, ProjectedPiece, ProjectedSquareSet,
-    SquareSetCells,
-};
+use akita_params::{ProjectedCells, ProjectedL2Shape, ProjectedSquareSet, SquareSetCells};
 use akita_projection::transpose::PreparedTranspose;
 use akita_projection::{eval_transpose_at_point, eval_transpose_slab, Projection};
 use akita_types::ProjectedL2Terms;
 use jolt_field::{Field, Prime128Offset6A23801F as F, Ring};
-use levels::{derive, level, plane_parts_level, Level};
+use levels::{level, odd_parts_level, plane_parts_level, Level};
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
 use std::ops::Range;
@@ -172,37 +168,6 @@ fn a_square_sum_above_its_cap_is_rejected() {
         matches!(&result, Err(AkitaError::InvalidInput(message)) if message.contains("above its cap")),
         "{result:?}"
     );
-}
-
-/// The level of `positions` positions per block at one fold digit, whose
-/// two parts split the opening and the inner image at odd cells: the
-/// response, opening cells `[0, 37)` and `[38, 51)` and inner-image cells
-/// `[0, 5)` in the first part, and the rest, a one-cell run included, in the
-/// second. Its parts' edges fall inside layer-zero fibers.
-fn odd_parts_level(positions: usize) -> Level {
-    derive(ProjectedL2Fixture::with_form(positions, 1, |fixture| {
-        let piece = |cells, start: usize, end: usize, part| ProjectedPiece {
-            cells,
-            start,
-            end,
-            part,
-            cap: ProjectedL2Fixture::DIGIT_SQ * (end - start) as u128,
-        };
-        let mut stored: ProjectedL2Params = fixture.stored();
-        stored
-            .pieces
-            .retain(|piece| piece.cells == ProjectedCells::Response);
-        stored.pieces.extend([
-            piece(ProjectedCells::Opening, 0, 37, 0),
-            piece(ProjectedCells::Opening, 37, 38, 1),
-            piece(ProjectedCells::Opening, 38, 51, 0),
-            piece(ProjectedCells::Opening, 51, fixture.opening_len, 1),
-            piece(ProjectedCells::InnerImage, 0, 5, 0),
-            piece(ProjectedCells::InnerImage, 5, fixture.inner_image_len, 1),
-        ]);
-        stored.parts.push(ProjectedL2Fixture::PART);
-        stored
-    }))
 }
 
 /// Splits of a `len`-cell domain into windows off every alignment.
