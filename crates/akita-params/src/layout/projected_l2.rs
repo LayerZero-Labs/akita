@@ -78,9 +78,13 @@ impl CommittedGroupParams {
 
     /// The fold digits `ẑ` of `group`, a group this level opens: the response
     /// digits on a projected-L2 level ([`Self::projected_response_digits`]),
-    /// whose one group is its own, and otherwise the group's fold-digit count
-    /// in its opening radix. The fold gadget, which recomposes `z` from `ẑ`,
-    /// reads its radix here.
+    /// and otherwise the group's fold-digit count in its opening radix. The
+    /// fold gadget, which recomposes `z` from `ẑ`, reads its radix here.
+    ///
+    /// A projected-L2 level's one group is its own: the level checks
+    /// ([`FoldProofShape::derive`](crate::FoldProofShape::derive)) refuse a
+    /// projected-L2 level that opens a precommitted or setup-prefix group, so
+    /// every group a checked level hands here takes the response digits.
     #[must_use]
     pub fn fold_digits(&self, group: &GroupOpenPhaseParams) -> GadgetDigits {
         self.projected_response_digits()
