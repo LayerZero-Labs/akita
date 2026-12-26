@@ -1274,6 +1274,11 @@ impl Model {
             })
             .collect();
         options.sort_by_key(|&(_, _, image)| image);
+        // Without setup caps every pair passes and ties go to the smaller ring, so a larger
+        // ring of an image already offered can never be chosen.
+        if self.setup_fields_cap.is_none() && self.setup_cap.is_none() {
+            options.dedup_by_key(|&mut (_, _, image)| image);
+        }
         options
     }
 
@@ -1645,6 +1650,14 @@ impl Model {
         let mut outer: Option<(usize, LevelShape, usize, usize, usize)> = None;
         for &(n_b, d_b, _) in &b_options {
             for &(n_d, d_d, d_image) in &d_options {
+                // B's image is at least `n_b * d_b` (one slice), and only a strictly smaller
+                // total replaces the best pair.
+                if outer
+                    .as_ref()
+                    .is_some_and(|&(image, ..)| n_b * d_b + d_image >= image)
+                {
+                    continue;
+                }
                 let shape = LevelShape {
                     d_a: geometry.d_a,
                     d_b,
