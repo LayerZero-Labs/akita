@@ -451,9 +451,9 @@ fn transpose_rejects_mismatched_dimensions() {
     ));
 }
 
-/// Every block value at every bound prefix is the verifier's point
-/// evaluation at the prefix followed by the block's bits, and the
-/// eq-weighted sum of the block's cells.
+/// At every bound prefix, the eq-weighted sum of a block's cells is the
+/// verifier's point evaluation at the prefix followed by the block's bits,
+/// and the folds return that sum on blocks spread over the domain.
 #[test]
 fn folds_match_point_evaluation_with_boolean_suffix() {
     use jolt_field::{Ext2, FpExt4, Prime64Offset59 as G};
@@ -474,26 +474,29 @@ fn folds_match_point_evaluation_with_boolean_suffix() {
             let prefix = &point[..k];
             let blocks = 1usize << (nu_z - k);
             let eq = EqPolynomial::evals(prefix).unwrap();
+            let dense = |block: usize| -> E {
+                eq.iter()
+                    .zip(&cells[block << k..(block + 1) << k])
+                    .map(|(&e, &v)| e * v)
+                    .sum()
+            };
             for block in [0, blocks / 3, blocks - 1] {
                 let bits: Vec<E> = (0..nu_z - k)
                     .map(|bit| E::from_u64(((block >> bit) & 1) as u64))
                     .collect();
                 let full: Vec<E> = prefix.iter().chain(&bits).copied().collect();
                 let expected = projection.eval_transpose_at_point(lambda, &full).unwrap();
-                let dense: E = eq
-                    .iter()
-                    .zip(&cells[block << k..(block + 1) << k])
-                    .map(|(&e, &v)| e * v)
-                    .sum();
-                assert_eq!(
-                    folds.block(block).unwrap(),
-                    expected,
-                    "nu_z {nu_z}, k {k}, block {block}"
-                );
-                assert_eq!(dense, expected, "nu_z {nu_z}, k {k}, block {block}");
+                assert_eq!(dense(block), expected, "nu_z {nu_z}, k {k}, block {block}");
             }
+            let spread: Vec<usize> = (0..blocks).step_by((blocks / 40).max(1)).collect();
+            let expected: Vec<E> = spread.iter().map(|&block| dense(block)).collect();
+            assert_eq!(
+                folds.blocks(&spread).unwrap(),
+                expected,
+                "nu_z {nu_z}, k {k}"
+            );
             assert!(matches!(
-                folds.block(blocks),
+                folds.blocks(&[0, blocks]),
                 Err(AkitaError::InvalidSize { .. })
             ));
             if k < nu_z {

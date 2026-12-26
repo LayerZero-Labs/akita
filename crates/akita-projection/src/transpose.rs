@@ -72,10 +72,12 @@
 //! cell of a run. An owned [`TransposeEvaluator`] pays the shared storage
 //! cost for each instance.
 //!
-//! **Block folds.** [`TransposeFolds`] owns one worker's scratch and adds an
-//! equality table of at most 32,768 elements, at most 16,384 cell values of
-//! one block, and, while a middle layer is partially bound, one value per
-//! middle output and address (at most `4 * 56 * 128` elements, 448 KiB).
+//! **Block folds.** [`TransposeFolds`] owns one worker's scratch and adds,
+//! while layer zero is bound, an equality table and one block's cell values
+//! (at most 16,384 elements each); while a middle layer is bound, its folded
+//! table and the transposed top contraction (at most `4 * 56 * 128` elements
+//! each, 448 KiB); and on the top layer one value per top address. Reading
+//! many blocks at once adds one worker's scratch per thread on layer zero.
 //!
 //! The streaming SIMD selector contraction adapts Quang Dao's [FastBool]
 //! to Akita's ChaCha12 sampler and production primes. [Projection Certificates]

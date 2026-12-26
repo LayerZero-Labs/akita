@@ -203,7 +203,9 @@ fn interpolate(values: [F; 4], r: F) -> F {
 /// first round sums to the input claim, every round to the previous
 /// round's value, and the last value to the verifier's weights at the
 /// bound point. Tables are filled window by window; with plane parts, a
-/// part has a boundary at every plane, so many pairs straddle per round.
+/// part has a boundary at every plane, so many pairs straddle per round,
+/// and at sixteen positions enough that the folds split their block reads
+/// across threads.
 #[test]
 fn stage2_rounds_match_the_verifier_terms() {
     let mut rng = StdRng::seed_from_u64(5);
@@ -211,6 +213,7 @@ fn stage2_rounds_match_the_verifier_terms() {
         ("one plane", level(4, 1)),
         ("two planes", level(4, 2)),
         ("plane parts", plane_parts_level(4)),
+        ("plane parts, many edges", plane_parts_level(16)),
     ] {
         let shape = &level.shape;
         let len = 1 << shape.domain_vars();

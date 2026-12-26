@@ -7,13 +7,18 @@
 //! so the block covers an aligned window of `2^f` of its addresses; and the
 //! layers above `l` sit at the block's own addresses. Then
 //!
-//! `v(B) = Σ_{a ∈ window} eq(r_{lo_l..k}, a)·⟨u_{l+1}, D_l[a]⟩`, with
+//! `v(B) = Σ_{a ∈ window} eq(a)·⟨u_{l+1}, D_l[a]⟩`, with
 //! `D_l[a][g][o] = Σ_i C_l[g, o, i, a]·ψ_{l-1}[g][i]`,
 //!
-//! where `u_{l+1}` is `lambda` contracted down to layer `l`'s outputs. On the
-//! top layer `⟨lambda, D_l[a]⟩ = ⟨ψ_{l-1}, w[a]⟩` for the shared top
-//! contraction `w`, so only a middle layer needs `D_l`, built once when the
-//! layer below it is bound; there `u_{l+1}` is `w` at the block's top address.
+//! where `u_{l+1}` is `lambda` contracted down to layer `l`'s outputs, which
+//! for a middle layer is the shared top contraction `w` at the block's top
+//! address. The sum over the window is the multilinear fold of `D_l` over
+//! the layer's bound variables, so each bind folds the layer's table in
+//! place, halving it, and a block reads one folded row: one `⟨w, D⟩` of
+//! `c_out` terms per group on a middle layer, and one entry on the top
+//! layer, where `⟨lambda, D_l[a]⟩ = ⟨ψ_{l-1}, w[a]⟩` collapses to one value
+//! per address. Folding a layer costs one pass over its table in all, so a
+//! level pays the same whether one block or every block is read.
 //! Inside layer zero a block is a run of one fiber, evaluated cell by cell and
 //! contracted with `eq`.
 
@@ -23,6 +28,12 @@ use std::sync::Arc;
 
 use super::{Tables, TransposeEvaluator};
 use crate::core::{selector_coefficient, Projection, TernaryCore};
+#[cfg(feature = "parallel")]
+use rayon::prelude::*;
+
+/// Blocks per call from which [`TransposeFolds::blocks`] splits the work.
+#[cfg(feature = "parallel")]
+const PARALLEL_BLOCKS: usize = 16;
 
 /// Block values of `MLE(Pi^T lambda)` at a growing prefix of bound low
 /// variables, built from [`super::PreparedTranspose::folds`].
@@ -33,12 +44,16 @@ pub struct TransposeFolds<'a, F: Field + 'static> {
     /// The layer holding bit `prefix.len()`, or the top layer once every
     /// variable is bound.
     layer: usize,
-    /// `eq` over the bound variables of `layer`.
+    /// `eq` over the bound variables of layer zero, while `layer` is zero.
     eq: Vec<F>,
-    /// `ψ_{layer-1}`, `[group][input]`: the fully bound layers below `layer`.
-    psi: Vec<F>,
-    /// `D_layer`, `[group][output][address]`, while `layer` is a middle layer.
-    deltas: Vec<F>,
+    /// The table of `layer` above layer zero, folded over its bound
+    /// variables, laid out `[address][row]`: `D_layer` with rows
+    /// `[group][output]` on a middle layer, `⟨ψ_{layer-1}, w[a]⟩` with one
+    /// row on the top layer.
+    folded: Vec<F>,
+    /// While `layer` is a middle layer, the top contraction `w` laid out
+    /// `[top address][group][output]`.
+    top_rows: Vec<F>,
     cells: Vec<F>,
 }
 
@@ -50,14 +65,24 @@ impl<'a, F: Field + 'static> TransposeFolds<'a, F> {
             prefix: Vec::new(),
             layer: 0,
             eq: vec![F::one()],
-            psi: Vec::new(),
-            deltas: Vec::new(),
+            folded: Vec::new(),
+            top_rows: Vec::new(),
             cells: Vec::new(),
         }
     }
 
     fn projection(&self) -> &'a Projection {
         self.evaluator.projection
+    }
+
+    /// Rows of the folded table of `layer`.
+    fn rows(&self) -> usize {
+        let cores = self.projection().cores();
+        if self.layer + 1 == cores.len() {
+            1
+        } else {
+            cores[self.layer].groups * cores[self.layer].c_out
+        }
     }
 
     /// Number of bound low variables `k`.
@@ -74,8 +99,7 @@ impl<'a, F: Field + 'static> TransposeFolds<'a, F> {
     /// already bound.
     pub fn bind(&mut self, challenge: F) -> Result<(), AkitaError> {
         let projection = self.projection();
-        let plan = projection.plan();
-        let nu_z = plan.nu_z() as usize;
+        let nu_z = projection.plan().nu_z() as usize;
         if self.prefix.len() == nu_z {
             return Err(AkitaError::InvalidPointDimension {
                 expected: nu_z,
@@ -83,84 +107,139 @@ impl<'a, F: Field + 'static> TransposeFolds<'a, F> {
             });
         }
         self.prefix.push(challenge);
-        let half = self.eq.len();
-        self.eq.resize(2 * half, F::zero());
-        let (low, high) = self.eq.split_at_mut(half);
-        for (low, high) in low.iter_mut().zip(high) {
-            *high = *low * challenge;
-            *low -= *high;
-        }
         let cores = projection.cores();
-        let core = &cores[self.layer];
-        if self.eq.len() < core.radix || self.layer + 1 == cores.len() {
+        if self.layer == 0 {
+            let half = self.eq.len();
+            self.eq.resize(2 * half, F::zero());
+            let (low, high) = self.eq.split_at_mut(half);
+            for (low, high) in low.iter_mut().zip(high) {
+                *high = *low * challenge;
+                *low -= *high;
+            }
+            if self.eq.len() < cores[0].radix {
+                return Ok(());
+            }
+            let psi = super::wide::contract_rows(&cores[0], &self.eq)
+                .unwrap_or_else(|| field_contract_rows(&cores[0], &self.eq));
+            self.eq = Vec::new();
+            self.enter(1, &psi);
             return Ok(());
         }
-        // `layer` is fully bound and below the top: collapse it into `ψ`.
-        self.psi = if self.layer == 0 {
-            super::wide::contract_rows(core, &self.eq)
-                .unwrap_or_else(|| field_contract_rows(core, &self.eq))
-        } else {
-            self.deltas
-                .chunks_exact(core.radix)
-                .map(|addresses| super::dot_product(addresses, &self.eq))
-                .collect()
-        };
-        self.layer += 1;
-        self.eq = vec![F::one()];
-        self.deltas = if self.layer + 1 < cores.len() {
-            let core = &cores[self.layer];
-            super::wide::forward_columns(core, &self.psi)
-                .unwrap_or_else(|| field_forward_columns(core, &self.psi))
-        } else {
-            Vec::new()
-        };
+        let rows = self.rows();
+        let width = self.folded.len() / rows / 2;
+        for address in 0..width {
+            for row in 0..rows {
+                let even = self.folded[2 * address * rows + row];
+                let odd = self.folded[(2 * address + 1) * rows + row];
+                self.folded[address * rows + row] = even + challenge * (odd - even);
+            }
+        }
+        self.folded.truncate(width * rows);
+        if width == 1 && self.layer + 1 < cores.len() {
+            let psi = std::mem::take(&mut self.folded);
+            self.enter(self.layer + 1, &psi);
+        }
         Ok(())
     }
 
-    /// `MLE(Pi^T lambda)` on the aligned block `block` of `2^k` cells at the
-    /// bound prefix, `k = self.bound()`.
+    /// Start binding `layer` above the fully bound layers below it, which
+    /// collapse to `psi`, `[group][input]`.
+    fn enter(&mut self, layer: usize, psi: &[F]) {
+        let cores = self.projection().cores();
+        let core = &cores[layer];
+        self.layer = layer;
+        let top_contracted = &self.tables.top_contracted;
+        if layer + 1 == cores.len() {
+            let mut folded = vec![F::zero(); core.radix];
+            for (&psi, addresses) in psi.iter().zip(top_contracted.chunks_exact(core.radix)) {
+                for (sum, &weight) in folded.iter_mut().zip(addresses) {
+                    *sum += psi * weight;
+                }
+            }
+            self.folded = folded;
+            self.top_rows = Vec::new();
+            return;
+        }
+        let deltas = super::wide::forward_columns(core, psi)
+            .unwrap_or_else(|| field_forward_columns(core, psi));
+        self.folded = transpose(&deltas, core.radix);
+        self.top_rows = transpose(top_contracted, cores[layer + 1].radix);
+    }
+
+    /// `MLE(Pi^T lambda)` on each aligned block of `2^k` cells in `blocks`
+    /// at the bound prefix, `k = self.bound()`, in order.
     ///
     /// # Errors
     ///
-    /// Returns [`AkitaError::InvalidSize`] when the block lies past the domain.
-    pub fn block(&mut self, block: usize) -> Result<F, AkitaError> {
+    /// Returns [`AkitaError::InvalidSize`] when a block lies past the domain.
+    pub fn blocks(&mut self, blocks: &[usize]) -> Result<Vec<F>, AkitaError> {
         let projection = self.projection();
-        let plan = projection.plan();
         let k = self.prefix.len();
-        let blocks = plan.domain_len() >> k;
-        if block >= blocks {
+        let count = projection.plan().domain_len() >> k;
+        if let Some(&block) = blocks.iter().find(|&&block| block >= count) {
             return Err(AkitaError::InvalidSize {
-                expected: blocks,
+                expected: count,
                 actual: block.saturating_add(1),
             });
         }
         if self.layer == 0 {
-            self.cells.resize(self.eq.len(), F::zero());
-            self.evaluator.eval_slab(block << k, &mut self.cells)?;
-            return Ok(super::dot_product(&self.cells, &self.eq));
-        }
-        let cores = projection.cores();
-        let radix = cores[self.layer].radix;
-        let free = self.eq.len();
-        let first = (block * free) & (radix - 1);
-        let top_contracted = &self.tables.top_contracted;
-        let window = |table: &[F]| super::dot_product(&table[first..first + free], &self.eq);
-        if self.layer + 1 == cores.len() {
-            return Ok(self
-                .psi
+            let eq = &self.eq;
+            let slab = |evaluator: &mut TransposeEvaluator<F, &'a Projection>,
+                        cells: &mut Vec<F>,
+                        block: usize| {
+                cells.resize(eq.len(), F::zero());
+                evaluator.eval_slab(block << k, cells)?;
+                Ok(super::dot_product(cells, eq))
+            };
+            #[cfg(feature = "parallel")]
+            if blocks.len() >= PARALLEL_BLOCKS {
+                let tables = &self.tables;
+                return blocks
+                    .par_iter()
+                    .map_init(
+                        || {
+                            let evaluator =
+                                TransposeEvaluator::with_tables(projection, Arc::clone(tables));
+                            (evaluator, Vec::new())
+                        },
+                        |(evaluator, cells), &block| slab(evaluator, cells, block),
+                    )
+                    .collect();
+            }
+            return blocks
                 .iter()
-                .zip(top_contracted.chunks_exact(radix))
-                .map(|(&psi, addresses)| psi * window(addresses))
-                .sum());
+                .map(|&block| slab(&mut self.evaluator, &mut self.cells, block))
+                .collect();
         }
-        let top_radix = cores[self.layer + 1].radix;
-        let top_address = (block * free) / radix;
-        Ok(top_contracted
-            .chunks_exact(top_radix)
-            .zip(self.deltas.chunks_exact(radix))
-            .map(|(weights, addresses)| weights[top_address] * window(addresses))
-            .sum())
+        let rows = self.rows();
+        let width = self.folded.len() / rows;
+        let (folded, top_rows) = (&self.folded, &self.top_rows);
+        let value = |&block: &usize| {
+            let folded = &folded[(block % width) * rows..][..rows];
+            if rows == 1 {
+                return folded[0];
+            }
+            super::dot_product(&top_rows[(block / width) * rows..][..rows], folded)
+        };
+        #[cfg(feature = "parallel")]
+        if blocks.len() >= PARALLEL_BLOCKS {
+            return Ok(blocks.par_iter().map(value).collect());
+        }
+        Ok(blocks.iter().map(value).collect())
     }
+}
+
+/// `table` laid out `[row][column]` with `columns` columns, laid out
+/// `[column][row]`.
+fn transpose<F: Field>(table: &[F], columns: usize) -> Vec<F> {
+    let rows = table.len() / columns;
+    let mut out = vec![F::zero(); table.len()];
+    for (row, values) in table.chunks_exact(columns).enumerate() {
+        for (column, &value) in values.iter().enumerate() {
+            out[column * rows + row] = value;
+        }
+    }
+    out
 }
 
 /// `ψ_0[g][o] = Σ_a eq[a]·C_0[g, o, 0, a]` in field arithmetic.

@@ -148,32 +148,48 @@ impl<'a, E: Field + 'static> ProjectionBoundary<'a, E> {
             return Ok(());
         }
         let span = 2usize << level;
-        let mut mixed = self.mixed.iter().peekable();
-        let mut parents = self
+        let mut parents: Vec<usize> = self
             .boundaries
             .iter()
             .filter(|&&cell| cell % span != 0)
             .map(|&cell| cell / span)
-            .peekable();
-        while let Some(parent) = parents.next() {
-            while parents.next_if_eq(&parent).is_some() {}
-            let mut child = |index: usize| -> Result<[E; 3], AkitaError> {
-                if let Some(node) = mixed.next_if(|node| node.index == index) {
-                    return Ok([node.indicator, node.transpose, node.merged]);
-                }
-                let transpose = self.folds.block(index)?;
-                Ok(if self.part.contains(index << level) {
-                    [E::one(), transpose, transpose]
-                } else {
-                    [E::zero(), transpose, E::zero()]
-                })
-            };
-            let [even, odd] = [child(2 * parent)?, child(2 * parent + 1)?];
+            .collect();
+        parents.dedup();
+        // Children in order; a child wholly inside or outside `P` takes its
+        // `ṽ` from the folds, and `M̃ = χ_P·ṽ`.
+        let mut children = Vec::with_capacity(2 * parents.len());
+        let (mut positions, mut whole) = (Vec::new(), Vec::new());
+        let mut mixed = self.mixed.iter().peekable();
+        for index in parents
+            .iter()
+            .flat_map(|&parent| [2 * parent, 2 * parent + 1])
+        {
+            if let Some(&node) = mixed.next_if(|node| node.index == index) {
+                children.push(node);
+                continue;
+            }
+            positions.push(children.len());
+            whole.push(index);
+            let inside = self.part.contains(index << level);
+            children.push(Node {
+                index,
+                indicator: if inside { E::one() } else { E::zero() },
+                transpose: E::zero(),
+                merged: E::zero(),
+            });
+        }
+        for (position, transpose) in positions.into_iter().zip(self.folds.blocks(&whole)?) {
+            let child = &mut children[position];
+            child.transpose = transpose;
+            child.merged = child.indicator * transpose;
+        }
+        for (parent, pair) in parents.into_iter().zip(children.chunks_exact(2)) {
+            let [even, odd] = [pair[0], pair[1]];
             self.pairs.push(StraddlingPair {
                 pair: parent,
-                indicator: [even[0], odd[0]],
-                transpose: [even[1], odd[1]],
-                merged: [even[2], odd[2]],
+                indicator: [even.indicator, odd.indicator],
+                transpose: [even.transpose, odd.transpose],
+                merged: [even.merged, odd.merged],
             });
         }
         Ok(())
