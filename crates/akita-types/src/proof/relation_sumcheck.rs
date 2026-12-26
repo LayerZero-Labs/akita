@@ -7,7 +7,7 @@
 //! the terms a fold runs; the terms both sides share live here.
 
 #[cfg(feature = "projected-l2")]
-use super::projected_l2_terms::{ProjectedSquareTerm, ProjectionTerm};
+use super::projected_l2_terms::{LinearSumTerm, ProjectedSquareTerm, ProjectionTerm};
 use super::relation_range_image::batch_l2_virtual_evaluations;
 use crate::PhysicalResponsePlan;
 use akita_algebra::eq_poly::EqPolynomial;
@@ -105,6 +105,8 @@ pub enum NormCheckTerms<'a, E, V = E> {
         squares: &'a [ProjectedSquareTerm<E>],
         /// One term per part, in the shape's order.
         projection: &'a [ProjectionTerm<E>],
+        /// One term per response plane of a shifted level, in plane order.
+        linear_sums: &'a [LinearSumTerm<E>],
     },
 }
 
@@ -147,7 +149,8 @@ impl<'a, E: Field, V> NormCheckTerms<'a, E, V> {
             Self::ProjectedL2 {
                 squares,
                 projection,
-            } => super::projected_l2_terms::weights_at(squares, projection, point),
+                linear_sums,
+            } => super::projected_l2_terms::weights_at(squares, projection, linear_sums, point),
         }
     }
 
@@ -176,7 +179,12 @@ impl<'a, E: Field, V> NormCheckTerms<'a, E, V> {
             Self::ProjectedL2 {
                 squares,
                 projection,
-            } => constant(super::projected_l2_terms::claim(squares, projection)),
+                linear_sums,
+            } => constant(super::projected_l2_terms::claim(
+                squares,
+                projection,
+                linear_sums,
+            )),
         }
     }
 }
