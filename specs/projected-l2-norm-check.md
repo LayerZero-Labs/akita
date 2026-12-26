@@ -1451,7 +1451,7 @@ does on other levels.
 | Check | Code | On a projected-L2 level |
 |---|---|---|
 | Envelope, canonical re-encoding, family name, row count, duplicate keys and identities, row digest | `artifact.rs`, `resolve.rs` | as elsewhere; appended stored forms are omitted when absent, so the re-encoding stays canonical |
-| Structure: topology, commitment requests, payload and ring-relation phases, witness lengths, Stage-2 successor capacity | `validate_structure` | as elsewhere |
+| Structure: topology, commitment requests, payload and ring-relation phases, witness lengths, Stage-2 successor capacity | `validate_structure` | as elsewhere; first, a terminal that reads a projected-L2 witness is refused with `UnsupportedSchedule` in every build |
 | Extension degree and root input length are powers of two | `validate_nonterminal_opening_execution` | as elsewhere |
 | Opening method: packing at folds 0 and 1 and on multi-chunk folds, one method family per fold, source encoding, the production subring family, packing geometry | `validate_level_opening_execution` | as elsewhere; the production-family check keeps packed draws at `s = 64` on (31, 10) (Parameters: filter choice) |
 | Packing requires an L∞ A route | `validate_level_opening_execution` | packed: accepts an L2 route (Packing rule); evaluation trace: not reached |
@@ -1937,7 +1937,10 @@ cells are about 8σ ≈ 1.5k (about 11 bits), so the first slice is the first
 producer of `I16` cells: its next witness is stored `I16`, with deterministic
 bound `min(β_∞, ⌊√Z_acc⌋) ≤ 2^15 − 1`, and is folded next by the terminal or by
 another projected-L2 level, never by a Stage-1 digit-range prover (prover
-admission). The planner search of `projected_l2_study` makes the same choice on
+admission). This is the target shape. A terminal that reads a projected-L2
+witness is not supported: `FoldSchedule::validate_structure` refuses such a
+schedule with `UnsupportedSchedule` in every build, before its other checks,
+and the planner ends no schedule after a projected-L2 level. The planner search of `projected_l2_study` makes the same choice on
 this profile: every fp128 schedule with storage decoupled from completeness
 folds its first raw-payload level (ring dimension 64 or 128) at `δ = 1`, with
 deterministic cell bounds from 12,567 to 23,400 on the provisional Storage to
