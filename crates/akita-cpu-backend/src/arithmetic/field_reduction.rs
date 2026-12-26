@@ -443,7 +443,6 @@ fn quadratic_64_ring(source: &[i8; 64]) -> [i8; 64] {
 mod tests {
     use super::*;
     use crate::sources::witness_coeffs::I16CellView;
-    use akita_types::pack_tensor_base_lift_i8_digits;
     use jolt_field::{Ext2, FpExt4, Prime32Offset99, Prime64Offset59};
 
     fn unpack_i16(coeffs: &WitnessCoeffs) -> Vec<i16> {
@@ -527,9 +526,16 @@ mod tests {
                 digits[35] = 63;
             }
             let witness = RecursiveWitnessFlat::from_i8_digits(digits.clone());
-            let reference =
-                pack_tensor_base_lift_i8_digits::<64>(digits.into_iter(), 2, 2).unwrap();
-            let reference = PackedSignedDigits::from_i8_digits_auto(reference);
+            let reference_i16 = tensor_pack_reference_i16::<64>(
+                &digits.into_iter().map(i16::from).collect::<Vec<_>>(),
+                2,
+            );
+            let reference = PackedSignedDigits::from_i8_digits_auto(
+                reference_i16
+                    .into_iter()
+                    .map(|v| i8::try_from(v).expect("reference fits i8"))
+                    .collect(),
+            );
             let result = tensor_pack_recursive_witness::<F, E, 64>(&witness);
             if len == 0 {
                 assert!(result.is_err());
@@ -650,16 +656,6 @@ mod tests {
                     reference_i16,
                     "degree {degree}, {len} digits"
                 );
-                assert_eq!(
-                    packed,
-                    pack_tensor_base_lift_i8_digits::<PACK_D>(
-                        digits.iter().copied(),
-                        degree,
-                        degree,
-                    )
-                    .unwrap(),
-                    "degree {degree}, {len} digits"
-                );
             }
         }
     }
@@ -729,30 +725,158 @@ mod tests {
                         from_i16, from_packed,
                         "degree {degree}, len {len}, full_i8={full_i8_range}"
                     );
+                    let expected = tensor_pack_reference_i16::<PACK_D>(&cells, degree);
+                    assert_eq!(
+                        unpack_i16(&from_i16),
+                        expected,
+                        "degree {degree}, len {len}, full_i8={full_i8_range}"
+                    );
                 }
             }
         }
+    }
 
+    #[test]
+    fn tensor_packing_wide_inputs_match_reference_and_canonical_store() {
+        let assert_canonical_and_exact = |out: &WitnessCoeffs, cells: &[i16], degree: usize| {
+            let expected = tensor_pack_reference_i16::<PACK_D>(cells, degree);
+            assert_eq!(
+                unpack_i16(out),
+                expected,
+                "degree {degree}, len {}",
+                cells.len()
+            );
+            let fits_i8 = expected.iter().all(|&v| i8::try_from(v).is_ok());
+            assert_eq!(
+                matches!(out, WitnessCoeffs::Packed(_)),
+                fits_i8,
+                "canonical store mismatch for degree {degree}, len {}",
+                cells.len()
+            );
+            let min = expected.iter().copied().min().unwrap_or(0);
+            let max = expected.iter().copied().max().unwrap_or(0);
+            assert_eq!(out.extrema(), CoeffExtrema::from_min_max(min, max));
+        };
+
+        for degree in [2usize, 4, 8] {
+            for len in [
+                degree,
+                PACK_D,
+                PACK_D + degree,
+                PACK_GUARD + PACK_D + degree,
+            ] {
+                for checked_path in [false, true] {
+                    let mut cells: Vec<i16> = (0..len)
+                        .map(|i| {
+                            (((i.wrapping_mul(0x9e37) ^ (i >> 3)) % 32_768) as i32 - 16_384) as i16
+                        })
+                        .collect();
+                    if checked_path {
+                        // Force `pack_slab_i16_checked` via c0 extrema and an
+                        // asymmetric pair whose sum and difference still fit `i16`.
+                        cells[0] = i16::MIN;
+                        if len >= PACK_D {
+                            cells[PACK_D / 2] = i16::MAX;
+                            cells[1] = 20_000;
+                            cells[PACK_D / 2 + degree - 1] = -10_000;
+                        }
+                    } else if len >= PACK_D {
+                        cells[1] = -16_384;
+                        cells[PACK_D / 2 + degree - 1] = 16_383;
+                    }
+                    let out = TensorPack::<PACK_D> {
+                        extension_degree: degree,
+                        width: degree,
+                    }
+                    .run(I16CellView::from_slice(&cells))
+                    .unwrap();
+                    assert_canonical_and_exact(&out, &cells, degree);
+                }
+            }
+
+            // Difference-only overflow: `b = -32768, d = 0` keeps `b + d = -32768`
+            // inside `i16` while `d - b = +32768` overflows `i16`.
+            for len in [degree, PACK_D] {
+                let mut diff_overflow = vec![0i16; len];
+                diff_overflow[1] = i16::MIN;
+                assert!(
+                    matches!(
+                        TensorPack::<PACK_D> {
+                            extension_degree: degree,
+                            width: degree,
+                        }
+                        .run(I16CellView::from_slice(&diff_overflow)),
+                        Err(AkitaError::InvalidInput(m)) if m == "packed tensor digit overflow"
+                    ),
+                    "expected difference-only overflow for degree {degree}, len {len}"
+                );
+            }
+            // Mirror `b = 0, d = -32768` keeps both `b + d` and `d - b` at `-32768`.
+            let mut mirror = vec![0i16; PACK_D];
+            mirror[PACK_D / 2 + degree - 1] = i16::MIN;
+            let mirror_out = TensorPack::<PACK_D> {
+                extension_degree: degree,
+                width: degree,
+            }
+            .run(I16CellView::from_slice(&mirror))
+            .unwrap();
+            assert_canonical_and_exact(&mirror_out, &mirror, degree);
+
+            // Inputs outside `[-64, 63]` enter the unchecked i16 path, yet
+            // outputs inside `[-128, 127]` must still canonicalize to `Packed`.
+            let mut stays_packed = vec![0i16; PACK_D];
+            stays_packed[1] = 127;
+            let packed_out = TensorPack::<PACK_D> {
+                extension_degree: degree,
+                width: degree,
+            }
+            .run(I16CellView::from_slice(&stays_packed))
+            .unwrap();
+            assert!(matches!(packed_out, WitnessCoeffs::Packed(_)));
+            assert_canonical_and_exact(&packed_out, &stays_packed, degree);
+
+            // `b = -128, d = 0` produces `d - b = +128`, promoting to `I16`,
+            // while `b = 0, d = -128` keeps both outputs at `-128` (`Packed`).
+            let mut promotes_diff = vec![0i16; PACK_D];
+            promotes_diff[1] = -128;
+            let promoted_out = TensorPack::<PACK_D> {
+                extension_degree: degree,
+                width: degree,
+            }
+            .run(
+                PackedSignedDigits::from_i8_digits_auto(
+                    promotes_diff.iter().map(|&v| v as i8).collect(),
+                )
+                .view(),
+            )
+            .unwrap();
+            assert!(matches!(promoted_out, WitnessCoeffs::I16(_)));
+            assert_canonical_and_exact(&promoted_out, &promotes_diff, degree);
+
+            let mut stays_i8_min = vec![0i16; PACK_D];
+            stays_i8_min[PACK_D / 2 + degree - 1] = -128;
+            let stays_min_out = TensorPack::<PACK_D> {
+                extension_degree: degree,
+                width: degree,
+            }
+            .run(I16CellView::from_slice(&stays_i8_min))
+            .unwrap();
+            assert!(matches!(stays_min_out, WitnessCoeffs::Packed(_)));
+            assert_canonical_and_exact(&stays_min_out, &stays_i8_min, degree);
+        }
+
+        // End-to-end recursive witness wrapper preserves live length on wide K=2.
         type F = Prime64Offset59;
         type E = Ext2<F>;
-        for checked_path in [false, true] {
-            let len = PACK_GUARD + PACK_D + 2;
-            let mut cells: Vec<i16> = (0..len)
-                .map(|i| ((i.wrapping_mul(0x9e37) % 32_768) as i32 - 16_384) as i16)
-                .collect();
-            if checked_path {
-                // Place `i16::MIN` / `i16::MAX` in c0 slots so extrema leave `[-16384, 16383]`
-                // while every `b + d` and `d - b` remains inside `i16`.
-                cells[0] = i16::MIN;
-                cells[32] = i16::MAX;
-            }
-            let witness = RecursiveWitnessFlat::from_i16_cells(cells.clone());
-            let packed = tensor_pack_recursive_witness::<F, E, PACK_D>(&witness).unwrap();
-            assert_eq!(packed.live_coeff_len(), len);
-            assert_eq!(
-                unpack_i16(packed.coeffs()),
-                tensor_pack_reference_i16::<PACK_D>(&cells, 2)
-            );
-        }
+        let len = PACK_GUARD + PACK_D + 2;
+        let mut cells: Vec<i16> = (0..len)
+            .map(|i| ((i.wrapping_mul(0x9e37) % 32_768) as i32 - 16_384) as i16)
+            .collect();
+        cells[0] = i16::MIN;
+        cells[PACK_D / 2] = i16::MAX;
+        let witness = RecursiveWitnessFlat::from_i16_cells(cells.clone());
+        let packed = tensor_pack_recursive_witness::<F, E, PACK_D>(&witness).unwrap();
+        assert_eq!(packed.live_coeff_len(), len);
+        assert_canonical_and_exact(packed.coeffs(), &cells, 2);
     }
 }
