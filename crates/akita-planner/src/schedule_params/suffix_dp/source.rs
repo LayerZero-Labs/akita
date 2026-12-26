@@ -95,6 +95,7 @@ pub(super) fn attach_source_moments(
         } else {
             None
         };
+        let next_projected = state.successor_projected(ctx.level_zero_is_root, &params)?;
         candidates_with_source.push(PlannedFoldCandidate {
             chunk_shape,
             params,
@@ -102,6 +103,7 @@ pub(super) fn attach_source_moments(
             next_witness_len,
             opening_reduction_bytes,
             next_source_moment,
+            next_projected,
         });
     }
     Ok(candidates_with_source)

@@ -216,9 +216,9 @@ pub(crate) fn dimension_candidates(
 /// level's domain admits, with B and D at every ring of the placement and of
 /// the role's domain that divides `d_A` and fits the role's ceiling (and
 /// `d_A` itself at a suffix level), a superset of the domain without a
-/// placement. A narrow ring needs a narrow key in the policy's L∞ table
-/// everywhere but at the placed level, whose projected-L2 B and D take
-/// Euclidean keys.
+/// placement. A narrow ring needs a narrow key in the policy's L∞ table at
+/// every level: the placed level's digit-range forms, and every later level,
+/// whose ceiling the placed level sets, key B and D in that table.
 fn placed_policy_dimensions(
     policy: &PlannerPolicy,
     placement: akita_params::ProjectedL2Placement,
@@ -246,7 +246,6 @@ fn placed_policy_dimensions(
                 ring <= role_ceiling
                     && inner.is_multiple_of(ring)
                     && (!akita_params::sis::is_narrow_outer_opening_dimension(ring)
-                        || placement.fold_level == level
                         || akita_params::SisTableDigest::for_outer_opening_dimensions([ring])
                             == policy.sis_table_digest)
             })
@@ -268,6 +267,41 @@ fn placed_policy_dimensions(
         }
     }
     candidates
+}
+
+/// Extension seam: projected L2 norm check (#538). Whether the prover admits
+/// `params` as nonterminal fold `level` reading a witness of bound
+/// `predecessor`: the fold itself and its commitment of that witness, as the
+/// assembled schedule's admission checks them
+/// ([`akita_params::FoldSchedule::validate_fold_response_capacity`]).
+pub(crate) fn prover_admits_fold_reading(
+    level: usize,
+    params: &CommittedGroupParams,
+    predecessor: akita_params::WitnessCoeffBound,
+    extension_degree: usize,
+) -> Result<bool, AkitaError> {
+    let producer = level
+        .checked_sub(1)
+        .ok_or_else(|| AkitaError::Internal("the root reads no fold's witness".into()))?;
+    let capacity = &akita_params::PROVER_CAPACITY;
+    match capacity
+        .admit_fold(
+            level,
+            params,
+            akita_params::FoldPredecessor::Level(predecessor),
+        )
+        .and_then(|_| {
+            capacity.admit_witness_reader(
+                producer,
+                predecessor,
+                akita_params::FoldSuccessor::Recursive(params),
+                extension_degree,
+            )
+        }) {
+        Ok(()) => Ok(true),
+        Err(AkitaError::UnsupportedSchedule(_)) => Ok(false),
+        Err(error) => Err(error),
+    }
 }
 
 pub(crate) fn initial_dimension_ceiling(

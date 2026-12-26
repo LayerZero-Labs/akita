@@ -5,8 +5,8 @@ use super::*;
 use akita_challenges::FoldChallengeDistribution;
 use akita_params::sis::{collision_bound, sis_l2_table_key_for_collision_sq, SisL2TableKey};
 use akita_params::{
-    ChallengeFilter, OuterCommitMatrixParams, PhysicalL2NormProofShape, ProjectedCells,
-    ProjectedL2Params, ProjectedL2Placement, ScheduleSisBound, PROVER_CAPACITY,
+    AttemptMargin, ChallengeFilter, OuterCommitMatrixParams, PhysicalL2NormProofShape,
+    ProjectedCells, ProjectedL2Params, ProjectedL2Placement, ScheduleSisBound, WitnessCoeffBound,
 };
 use akita_schedules::planner_support::l2_inner_matrix;
 
@@ -96,9 +96,9 @@ impl ProjectedLevel<'_> {
     }
 
     /// Re-key B and D on the Euclidean keys their square-sum caps price, at
-    /// their least secure ranks, and admit the level's cells and response
-    /// against the prover's capacity. `None` when no key or rank serves, or
-    /// the prover cannot hold the level.
+    /// their least secure ranks, and admit the level against the prover's
+    /// capacity and the run-out limit. `None` when no key or rank serves, or
+    /// the level fails either.
     fn finish(
         &self,
         mut params: CommittedGroupParams,
@@ -139,19 +139,26 @@ impl ProjectedLevel<'_> {
         };
         params.own_group_mut().profile.outer.matrix = outer;
         params.open_matrix = open;
-        let Some(cells) = params.projected_cell_bounds(Some(self.predecessor_coeff_abs))? else {
-            return Err(AkitaError::Internal(
-                "a projected-L2 candidate without cell bounds".into(),
-            ));
+        // The fold reading this level's witness is admitted with the
+        // successor's candidates (`suffix_dp::search`).
+        let level = self.placement.fold_level;
+        if !prover_admits_fold_reading(
+            level,
+            &params,
+            WitnessCoeffBound::HalfOpen(self.predecessor_coeff_abs),
+            self.policy.claim_ext_degree,
+        )? {
+            return Ok(None);
+        }
+        let loss = match params.projected_attempt_loss() {
+            Ok(loss) => loss,
+            Err(AkitaError::UnsupportedSchedule(_)) => return Ok(None),
+            Err(error) => return Err(error),
         };
-        let witness = params.witness_coeff_abs(Some(self.predecessor_coeff_abs))?;
-        // A wider witness than the packed store is read only by an
-        // evaluation-trace successor of a base-field schedule
-        // (`akita_params::WitnessConsumer`).
-        if cells.response > PROVER_CAPACITY.response_abs
-            || witness.abs() > PROVER_CAPACITY.cell_abs
-            || (!witness.fits_packed() && self.policy.claim_ext_degree > 1)
-        {
+        // A recursive fold reads the level's witness before the terminal, so
+        // its schedule has at least `level + 3` fold levels; the margin only
+        // falls as that count grows.
+        if !AttemptMargin::at(level + 3).is_some_and(|margin| margin.admits(loss)) {
             return Ok(None);
         }
         Ok(Some(params))

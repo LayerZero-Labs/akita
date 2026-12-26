@@ -285,7 +285,7 @@ fn incoming_width_guard_preserves_the_unpruned_complete_winner() {
         current_witness_len: shape.align(1, 1).unwrap().0,
         input_chunks: Some(shape),
         current_lb: 4,
-        projected_source_abs: None,
+        projected: None,
         source_moment: None,
         dimension_ceiling: producer.role_dims(),
         topology: SuffixTopology::Direct {
@@ -475,7 +475,7 @@ fn memo_ownership_is_shared_but_compared_by_value() {
         current_witness_len: 133,
         input_chunks: Some(&shared),
         current_lb: 3,
-        projected_source_abs: None,
+        projected: None,
         source_moment: None,
         dimension_ceiling: CommitmentRingDims::uniform(64),
         topology: SuffixTopology::Direct {
@@ -669,7 +669,7 @@ fn contracting_chunk_pruning_preserves_consumer_widths_in_both_orders() {
             current_witness_len: shape.align(1, 1).unwrap().0,
             input_chunks: Some(&shape),
             current_lb: producer.open().digits.log_basis,
-            projected_source_abs: None,
+            projected: None,
             source_moment: None,
             dimension_ceiling: producer.role_dims(),
             topology: SuffixTopology::Direct {

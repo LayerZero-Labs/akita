@@ -624,7 +624,7 @@ pub(crate) fn find_schedule_in_relation_order(
         level: 0,
         current_witness_len: root_input_witness_len,
         current_lb: 0,
-        projected_source_abs: None,
+        projected: None,
         source_moment: None,
         dimension_ceiling,
         topology: super::schedule_params::SuffixTopology::Direct {

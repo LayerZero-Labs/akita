@@ -15,7 +15,7 @@ fn memo_key(level: usize, incoming_setup_prefix: Option<usize>) -> super::Schedu
         level,
         current_witness_len: 1024,
         current_lb: 3,
-        projected_source_abs: None,
+        projected: None,
         source_moment: None,
         d_a: 64,
         d_b: 64,
@@ -362,7 +362,7 @@ fn query_prefix_checks_cached_suffix_against_the_complete_root_path() {
         level: 0,
         current_witness_len: 1_024,
         current_lb: 0,
-        projected_source_abs: None,
+        projected: None,
         source_moment: None,
         dimension_ceiling: params.role_dims(),
         topology: super::SuffixTopology::Direct {
@@ -457,7 +457,7 @@ fn restricted_search_recovers_pruned_query_tradeoff() {
         level: 1,
         current_witness_len: root.output_witness_len,
         current_lb: 3,
-        projected_source_abs: None,
+        projected: None,
         source_moment: None,
         dimension_ceiling: akita_params::CommitmentRingDims::uniform(256),
         topology: super::SuffixTopology::Direct {
@@ -504,7 +504,7 @@ fn restricted_search_recovers_pruned_query_tradeoff() {
         level: 2,
         current_witness_len: high_query.next_witness_len,
         current_lb: 6,
-        projected_source_abs: None,
+        projected: None,
         source_moment: high_query.next_source_moment,
         dimension_ceiling: high_query.params.role_dims(),
         topology: state.topology.direct_successor(
@@ -517,7 +517,7 @@ fn restricted_search_recovers_pruned_query_tradeoff() {
         level: 2,
         current_witness_len: low_query.next_witness_len,
         current_lb: 6,
-        projected_source_abs: None,
+        projected: None,
         source_moment: low_query.next_source_moment,
         dimension_ceiling: low_query.params.role_dims(),
         topology: state.topology.direct_successor(
@@ -631,7 +631,7 @@ fn memo_key_discards_dimension_history_after_adaptive_cutoff() {
         level,
         current_witness_len: 1024,
         current_lb: 3,
-        projected_source_abs: None,
+        projected: None,
         source_moment: None,
         dimension_ceiling,
         topology: super::SuffixTopology::Direct {
@@ -667,7 +667,7 @@ fn fp32_suffix_memo_key_retains_only_the_effective_transition_ceiling() {
         level: num_search_levels,
         current_witness_len: 1024,
         current_lb: 3,
-        projected_source_abs: None,
+        projected: None,
         source_moment: None,
         dimension_ceiling,
         topology: super::SuffixTopology::Direct {
@@ -765,13 +765,16 @@ fn a_projected_successor_is_priced_at_the_producer_bound() {
         relation_mode_filter: super::RelationModeFilter::All,
         projected_l2_route: crate::schedule_params::ProjectedL2Route::Offered,
     };
-    let acceptance = |projected_source_abs| {
+    let acceptance = |source_abs: Option<u64>| {
         let state = super::SuffixState {
             input_chunks: None,
             level: placement.fold_level + 1,
             current_witness_len: projected.output_witness_len,
             current_lb: successor_lb,
-            projected_source_abs,
+            projected: source_abs.map(|abs| super::ProjectedAncestor {
+                source_abs: Some(abs),
+                attempt_loss: 0,
+            }),
             source_moment: None,
             dimension_ceiling: projected.params.role_dims(),
             topology: super::SuffixTopology::Direct {

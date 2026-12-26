@@ -71,6 +71,7 @@ pub(super) fn level_candidates(
                             && best_candidate.chunk_shape == candidate_entry.chunk_shape))
                     && best_candidate.next_witness_len == candidate_entry.next_witness_len
                     && best_candidate.next_source_moment == candidate_entry.next_source_moment
+                    && best_candidate.next_projected == candidate_entry.next_projected
                     && {
                         // Descriptors only break exact coordinate ties. Cache
                         // them on demand; unequal costs need no serialization.

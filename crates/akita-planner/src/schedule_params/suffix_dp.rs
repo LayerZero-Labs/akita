@@ -139,7 +139,7 @@ impl PendingQueryEdge {
     ) -> Result<Self, AkitaError> {
         Ok(Self {
             params: Arc::new(params.clone()),
-            predecessor: state.predecessor(level_zero_is_root)?,
+            predecessor: state.predecessor(level_zero_is_root),
             fold_cost,
             opening_layout: Arc::new(opening_layout.clone()),
             level: u32::try_from(state.level)
@@ -387,6 +387,9 @@ struct PlannedFoldCandidate {
     next_witness_len: usize,
     opening_reduction_bytes: usize,
     next_source_moment: Option<crate::response_model::SourceMomentEstimate>,
+    /// Extension seam: projected L2 norm check (#538). The child states'
+    /// projected-L2 ancestor ([`SuffixState::successor_projected`]).
+    next_projected: Option<ProjectedAncestor>,
 }
 
 struct GuidedLevelCandidate {
@@ -791,6 +794,22 @@ fn price_terminal_candidate(
     else {
         return Ok(());
     };
+    // Extension seam: projected L2 norm check (#538). The run-out limit of a
+    // schedule with a projected-L2 level, at its fold-level count with this
+    // terminal as fold `state.level`
+    // (`akita_params::FoldSchedule::validate_structure`).
+    if let Some(ancestor) = state.projected {
+        let terminal_loss = match direct_step.params.attempt_loss() {
+            Ok(loss) => loss,
+            Err(AkitaError::UnsupportedSchedule(_)) => return Ok(()),
+            Err(error) => return Err(error),
+        };
+        if !akita_params::AttemptMargin::at(state.level + 1).is_some_and(|margin| {
+            margin.admits(ancestor.attempt_loss) && margin.admits(terminal_loss)
+        }) {
+            return Ok(());
+        }
+    }
     if let Some(guide) = ctx.adaptation_guide.map(|schedule| &schedule.terminal) {
         let candidate_route = direct_step.params.inner.matrix.security_route();
         let guide_route = guide.inner.matrix.security_route();
@@ -878,7 +897,7 @@ fn price_level_candidate_with_children(
         level: u32::try_from(state.level)
             .map_err(|_| AkitaError::InvalidSetup("grinding level exceeds u32".into()))?,
         candidate_params: Arc::new(candidate_params.clone()),
-        predecessor: state.predecessor(ctx.level_zero_is_root)?,
+        predecessor: state.predecessor(ctx.level_zero_is_root),
         fold_cost,
         current_witness_len: state
             .input_chunks

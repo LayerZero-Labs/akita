@@ -364,7 +364,7 @@ fn native_root_suffix_candidates(
         current_witness_len: transition.physical_cells(),
         input_chunks: None,
         current_lb: transition.log_digit_bound(),
-        projected_source_abs: None,
+        projected: None,
         source_moment: if policy.selective_l2_response_model_enabled() {
             // Each base-eight balanced digit has magnitude at most four.
             // Start from its worst-case energy, rather than assuming a

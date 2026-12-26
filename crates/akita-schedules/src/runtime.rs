@@ -871,10 +871,11 @@ pub fn materialize_candidate_schedule(
     // width depends on the witness bound of the fold before it, so it is
     // fixed here rather than with the rest of the terminal shape.
     schedule.fix_terminal_coeff_width(policy.terminal_response_policy, policy.claim_ext_degree)?;
-    // Extension seam: projected L2 norm check (#538). A placed level's cells
-    // may leave the packed store, and only the assembled schedule names the
-    // fold that reads them, so the prover admission runs here.
-    if policy.projected_l2.is_some() {
+    // Extension seam: projected L2 norm check (#538). The planner admits a
+    // projected-L2 level and the fold that reads its witness one at a time
+    // (`ProverCapacity::admit_fold`, `ProverCapacity::admit_witness_reader`);
+    // the whole schedule is admitted here once it is assembled.
+    if schedule.has_projected_l2_level() {
         schedule.validate_fold_response_capacity(
             policy.claim_ext_degree,
             &akita_params::PROVER_CAPACITY,

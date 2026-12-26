@@ -17,6 +17,7 @@ struct ChildPlan<'a> {
     fold_cost: akita_params::FoldChallengeCost,
     next_witness_len: usize,
     next_source_moment: Option<crate::response_model::SourceMomentEstimate>,
+    next_projected: Option<ProjectedAncestor>,
 
     natural_setup_field_len: usize,
     direct_edge_is_admissible: bool,
@@ -76,8 +77,7 @@ fn plan_candidate_children(
             })
         });
     let input_chunks = plan.chunk_shape.map(Arc::new);
-    let projected_source_abs =
-        state.successor_projected_source_abs(ctx.level_zero_is_root, plan.params)?;
+    let projected = plan.next_projected;
     let direct_child = if guided_successor_is_offloaded == Some(true)
         || !plan.direct_edge_is_admissible
         || plan.prune_direct_edge
@@ -94,7 +94,7 @@ fn plan_candidate_children(
                 level: state.level + 1,
                 current_witness_len: plan.next_witness_len,
                 current_lb: search.open_log_basis,
-                projected_source_abs,
+                projected,
                 source_moment: plan.next_source_moment,
                 dimension_ceiling: plan.params.role_dims(),
                 topology: state
@@ -136,7 +136,7 @@ fn plan_candidate_children(
                 level: state.level + 1,
                 current_witness_len: plan.next_witness_len,
                 current_lb: search.open_log_basis,
-                projected_source_abs,
+                projected,
                 source_moment: plan.next_source_moment,
                 dimension_ceiling: plan.params.role_dims(),
                 topology,
@@ -168,6 +168,7 @@ fn price_planned_fold_candidate(
         next_witness_len,
         opening_reduction_bytes: _,
         next_source_moment,
+        next_projected,
     } = candidate;
     if let Some(natural_prefix_len) = state.topology.incoming_setup_prefix() {
         let padded_prefix_len = akita_params::padded_setup_prefix_len(natural_prefix_len);
@@ -249,6 +250,7 @@ fn price_planned_fold_candidate(
             fold_cost,
             next_witness_len,
             next_source_moment,
+            next_projected,
 
             natural_setup_field_len: offloaded_setup_field_len,
             direct_edge_is_admissible,
@@ -320,16 +322,31 @@ pub(super) fn process_candidate_batch(
     // projected-L2 witness is not terminal: a terminal sizes its certified
     // response cap from balanced digits of its inner basis
     // (`TerminalFoldParams::try_from_expanded_group`).
-    let terminal = if state.projected_source_abs.is_some()
+    let projected_source_abs = state.projected_source_abs();
+    let terminal = if projected_source_abs.is_some()
         || required_level.is_some_and(|level| state.level <= level)
     {
         Vec::new()
     } else {
         generated.terminal
     };
-    let generated_folds = generated.folds.into_iter().filter(|candidate| {
-        required_level != Some(state.level) || candidate.params.projected_l2.is_some()
-    });
+    let mut generated_folds = Vec::new();
+    for candidate in generated.folds {
+        if required_level == Some(state.level) && candidate.params.projected_l2.is_none() {
+            continue;
+        }
+        if let Some(source_abs) = projected_source_abs {
+            if !crate::schedule_params::prover_admits_fold_reading(
+                state.level,
+                &candidate.params,
+                akita_params::WitnessCoeffBound::Closed(source_abs),
+                ctx.policy.claim_ext_degree,
+            )? {
+                continue;
+            }
+        }
+        generated_folds.push(candidate);
+    }
     let terminal_candidate_count = terminal.len();
     for candidate in terminal {
         let natural_len = active_setup_field_len(&candidate, opening_layout)?;
@@ -346,7 +363,7 @@ pub(super) fn process_candidate_batch(
             }
             admitted
         }
-        None => generated_folds.collect(),
+        None => generated_folds,
     };
     let candidates_with_source = attach_source_moments(ctx, state, is_root_level, folds)?;
     // Complete-root candidates are traversed in exact lower-bound order.
@@ -374,7 +391,7 @@ pub(super) fn process_candidate_batch(
     let guide_scope = GuideScope::for_state(is_root_level, incoming_setup_prefix);
     let traversal = candidate_traversal(
         ctx.policy,
-        state.predecessor(ctx.level_zero_is_root)?,
+        state.predecessor(ctx.level_zero_is_root),
         guide_scope,
         opening_layout,
         candidates,
