@@ -201,7 +201,7 @@ where
     };
     let Some((stage1_point, &range_image_evaluation, batching)) = norm_check.range_image() else {
         return Err(AkitaError::UnsupportedSchedule(
-            "the CPU backend has no projected L2 Stage 2 kernels".into(),
+            "the CPU backend's Stage 2 session does not weight projected L2 terms".into(),
         ));
     };
     let mut session = CpuStage2SessionHandle::from_structured_relation(
