@@ -414,3 +414,138 @@ where
     }
     Ok(output)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use jolt_field::Ring;
+
+    fn recompose_p64(limbs: [i64; 2]) -> Prime64Offset59 {
+        Prime64Offset59::from_i128(i128::from(limbs[0]) + (i128::from(limbs[1]) << 32))
+    }
+
+    fn recompose_p128<F: Field>(limbs: [i64; 4]) -> F {
+        let two_64 = F::from_u128(1u128 << 64);
+        let lo = F::from_i128(i128::from(limbs[0]) + (i128::from(limbs[1]) << 32));
+        let hi = F::from_i128(i128::from(limbs[2]) + (i128::from(limbs[3]) << 32));
+        lo + hi * two_64
+    }
+
+    fn check_p128_modulus<F: Field>(modulus: u128) {
+        let samples = [
+            0u128,
+            1,
+            (1u128 << 31) - 1,
+            1u128 << 31,
+            (1u128 << 32) - 1,
+            1u128 << 32,
+            (1u128 << 63) - 1,
+            1u128 << 63,
+            (1u128 << 64) - 1,
+            1u128 << 64,
+            (1u128 << 95) - 1,
+            1u128 << 95,
+            (1u128 << 96) - 1,
+            1u128 << 96,
+            MAX_POS_128 - 2,
+            MAX_POS_128 - 1,
+            MAX_POS_128,
+            MAX_POS_128 + 1,
+            MAX_POS_128 + 2,
+            MAX_POS_128 + (1u128 << 31),
+            MAX_POS_128 + (1u128 << 63),
+            MAX_POS_128 + (1u128 << 95),
+            modulus - MAX_POS_128 - 1,
+            modulus - MAX_POS_128,
+            modulus - MAX_POS_128 + 1,
+            modulus - (1u128 << 96),
+            modulus - (1u128 << 64),
+            modulus - (1u128 << 32),
+            modulus - (1u128 << 31),
+            modulus - 2,
+            modulus - 1,
+        ];
+        for u in samples {
+            let limbs = split_p128(u, modulus);
+            assert_eq!(recompose_p128::<F>(limbs.map(i64::from)), F::from_u128(u));
+            for cell in [i16::MIN, -1, 0, 1, i16::MAX] {
+                let scaled = limbs.map(|limb| i64::from(limb) * i64::from(cell));
+                assert_eq!(
+                    recompose_p128::<F>(scaled),
+                    F::from_u128(u) * F::from_i16(cell)
+                );
+            }
+            // Worst-case full-chunk accumulation must not overflow i64.
+            let full_chunk = limbs.map(|limb| {
+                i64::from(limb)
+                    .checked_mul(i64::from(i16::MIN))
+                    .and_then(|term| term.checked_mul(MAX_TERMS_PER_CHUNK as i64))
+                    .expect("full chunk stays inside i64")
+            });
+            assert_eq!(
+                recompose_p128::<F>(full_chunk),
+                F::from_u128(u) * F::from_i16(i16::MIN) * F::from_u64(MAX_TERMS_PER_CHUNK as u64)
+            );
+        }
+    }
+
+    #[test]
+    fn i16_weight_limb_split_recompose_boundaries() {
+        for u in [
+            0u32,
+            1,
+            HALF_P32 - 1,
+            HALF_P32,
+            HALF_P32 + 1,
+            P32 - 2,
+            P32 - 1,
+        ] {
+            let c = center_p32(u);
+            assert_eq!(
+                Prime32Offset99::from_i64(i64::from(c)),
+                Prime32Offset99::from_u32(u)
+            );
+            for cell in [i16::MIN, -1, 0, 1, i16::MAX] {
+                assert_eq!(
+                    Prime32Offset99::from_i64(i64::from(c) * i64::from(cell)),
+                    Prime32Offset99::from_u32(u) * Prime32Offset99::from_i16(cell)
+                );
+            }
+        }
+
+        for u in [
+            0u64,
+            1,
+            (1u64 << 31) - 1,
+            1u64 << 31,
+            (1u64 << 32) - 1,
+            1u64 << 32,
+            CUT_P64 - 2,
+            CUT_P64 - 1,
+            CUT_P64,
+            CUT_P64 + 1,
+            CUT_P64 + 2,
+            P64 / 2,
+            P64 - (1u64 << 32),
+            P64 - (1u64 << 31),
+            P64 - 2,
+            P64 - 1,
+        ] {
+            let limbs = split_p64(u);
+            assert_eq!(
+                recompose_p64(limbs.map(i64::from)),
+                Prime64Offset59::from_u64(u)
+            );
+            for cell in [i16::MIN, -1, 0, 1, i16::MAX] {
+                let scaled = limbs.map(|limb| i64::from(limb) * i64::from(cell));
+                assert_eq!(
+                    recompose_p64(scaled),
+                    Prime64Offset59::from_u64(u) * Prime64Offset59::from_i16(cell)
+                );
+            }
+        }
+
+        check_p128_modulus::<Prime128Offset6A23801F>(P128_6A23801F);
+        check_p128_modulus::<Prime128Offset275>(P128_275);
+    }
+}

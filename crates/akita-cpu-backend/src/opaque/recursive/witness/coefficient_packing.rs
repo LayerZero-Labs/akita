@@ -85,6 +85,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::arithmetic::coefficient_packing::try_i16_coefficient_packing_partials;
     use crate::arithmetic::coefficient_packing_fold::coefficient_packing_partials;
     use crate::sources::packed_digits::PackedSignedDigits;
     use crate::sources::witness_coeffs::I16CellView;
@@ -93,7 +94,8 @@ mod tests {
         FpExtEncoding, PreparedSubringCoefficientPackingPoint, SubringCoefficientPackingTables,
     };
     use jolt_field::{
-        Ext2, FpExt4, Prime128Offset6A23801F, Prime32Offset99, Prime64Offset59, Ring,
+        Ext2, FpExt4, Prime128Offset275, Prime128Offset6A23801F, Prime32Offset99, Prime64Offset59,
+        Ring, Zero,
     };
 
     fn assert_slabs_match<F, E, const D: usize>(subring: usize, live_len: usize)
@@ -182,6 +184,135 @@ mod tests {
         }
         for live_len in [6 * 64, 6 * 64 - 11] {
             assert_slabs_match::<Prime128Offset6A23801F, Prime128Offset6A23801F, 64>(64, live_len);
+            assert_slabs_match::<Prime128Offset275, Prime128Offset275, 64>(64, live_len);
+        }
+    }
+
+    #[test]
+    fn coefficient_packing_i16_stride8_crosses_chunk_reduction_boundary() {
+        type F = Prime128Offset275;
+        const D: usize = 512;
+        const SUBRING: usize = 64;
+        const LIVE_POSITIONS: usize = 8_193;
+        const POSITIONS_PER_BLOCK: usize = 16_384;
+
+        let packing_geometry = SubringCoefficientPackingGeometry::try_new(1, D, SUBRING).unwrap();
+        assert_eq!(packing_geometry.subring_embedding_stride(), 8);
+
+        let live_len = LIVE_POSITIONS * D - 17;
+        let mut cells = vec![0i16; live_len];
+        for (i, slot) in cells.iter_mut().enumerate() {
+            *slot = match i {
+                0 => i16::MIN,
+                1 => i16::MAX,
+                _ => ((i.wrapping_mul(0x9e37) ^ (i >> 5)) as u16) as i16,
+            };
+        }
+        // Place extrema in the second chunk (position 8_192) so clearing `sums`
+        // between chunks is tested on non-zero terms.
+        cells[8_192 * D] = i16::MIN;
+        cells[8_192 * D + 1] = i16::MAX;
+
+        let witness = RecursiveWitnessFlat::from_i16_cells(cells.clone())
+            .align_for_commitment_ring_dim(D)
+            .unwrap();
+        let geometry = witness.ring_geometry::<D>().unwrap();
+        assert_eq!(geometry.live_ring_elems, LIVE_POSITIONS);
+
+        let point = (0..geometry.num_vars())
+            .map(|i| F::from_u64((19 * i + 5) as u64))
+            .collect::<Vec<_>>();
+        let tables = PreparedSubringCoefficientPackingPoint::new(
+            packing_geometry,
+            BasisMode::Lagrange,
+            LIVE_POSITIONS,
+            POSITIONS_PER_BLOCK,
+            geometry.num_vars(),
+            &point,
+        )
+        .and_then(SubringCoefficientPackingTables::new)
+        .unwrap();
+        assert_eq!(tables.point().num_live_blocks(), 1);
+        let fused_weights = FusedPackingWeights::new(&tables).unwrap();
+
+        let got = suffix_witness_coefficient_packing_partials::<F, F, D>(&witness, &fused_weights)
+            .unwrap();
+        let mut padded = cells.into_iter().map(F::from_i16).collect::<Vec<_>>();
+        padded.resize(LIVE_POSITIONS * D, F::zero());
+        let expected = coefficient_packing_partials::<F, F>(
+            packing_geometry,
+            LIVE_POSITIONS,
+            POSITIONS_PER_BLOCK,
+            &padded,
+            tables.position_weights(),
+            tables.packing_weights(),
+        )
+        .unwrap();
+        assert_eq!(got.coordinates(), expected);
+    }
+
+    #[test]
+    fn coefficient_packing_i16_unsupported_field_pair_uses_fallback() {
+        type F = Prime64Offset59;
+        const D: usize = 64;
+        const SUBRING: usize = 64;
+
+        let packing_geometry = SubringCoefficientPackingGeometry::try_new(1, D, SUBRING).unwrap();
+        for live_len in [6 * D, 6 * D - 13] {
+            let mut cells = vec![0i16; live_len];
+            for (i, slot) in cells.iter_mut().enumerate() {
+                *slot = match i {
+                    0 => i16::MIN,
+                    1 => i16::MAX,
+                    _ => ((i.wrapping_mul(0x9e37) % 65_536) as u16) as i16,
+                };
+            }
+            let witness = RecursiveWitnessFlat::from_i16_cells(cells.clone())
+                .align_for_commitment_ring_dim(D)
+                .unwrap();
+            let geometry = witness.ring_geometry::<D>().unwrap();
+            let point = (0..geometry.num_vars())
+                .map(|i| F::from_u64((13 * i + 7) as u64))
+                .collect::<Vec<_>>();
+            let tables = PreparedSubringCoefficientPackingPoint::new(
+                packing_geometry,
+                BasisMode::Lagrange,
+                geometry.live_ring_elems,
+                4,
+                geometry.num_vars(),
+                &point,
+            )
+            .and_then(SubringCoefficientPackingTables::new)
+            .unwrap();
+            let fused_weights = FusedPackingWeights::new(&tables).unwrap();
+
+            let rings = I16CellView::from_slice(&cells)
+                .rings::<F, D>(geometry.live_ring_elems)
+                .unwrap();
+            assert!(try_i16_coefficient_packing_partials::<F, F, _, D>(
+                &rings,
+                geometry.live_coeff_len,
+                geometry.live_ring_elems * D,
+                geometry.num_vars(),
+                &fused_weights,
+            )
+            .is_none());
+
+            let got =
+                suffix_witness_coefficient_packing_partials::<F, F, D>(&witness, &fused_weights)
+                    .unwrap();
+            let mut padded = cells.iter().copied().map(F::from_i16).collect::<Vec<_>>();
+            padded.resize(geometry.live_ring_elems * D, F::zero());
+            let expected = coefficient_packing_partials::<F, F>(
+                packing_geometry,
+                geometry.live_ring_elems,
+                4,
+                &padded,
+                tables.position_weights(),
+                tables.packing_weights(),
+            )
+            .unwrap();
+            assert_eq!(got.coordinates(), expected);
         }
     }
 }
