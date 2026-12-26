@@ -412,6 +412,12 @@ impl Search<'_> {
                         draw: DrawChoice::RankRule,
                     };
                     geometries.push(ruled);
+                    if self.model.unfiltered_priced_apart(&ruled) {
+                        geometries.push(Geometry {
+                            draw: DrawChoice::Unfiltered,
+                            ..ruled
+                        });
+                    }
                     if self.model.filter_shell_offered(&ruled) {
                         geometries.push(Geometry {
                             draw: DrawChoice::FilterShell,
@@ -590,7 +596,22 @@ impl Search<'_> {
                 }
                 // The production shell first, so the filter's shell must strictly lower the
                 // bytes to win.
-                for draw in [DrawChoice::RankRule, DrawChoice::FilterShell] {
+                for draw in [
+                    DrawChoice::RankRule,
+                    DrawChoice::Unfiltered,
+                    DrawChoice::FilterShell,
+                ] {
+                    let geometry = Geometry {
+                        d_a,
+                        subring: None,
+                        positions,
+                        draw,
+                    };
+                    if draw == DrawChoice::Unfiltered
+                        && !self.model.unfiltered_priced_apart(&geometry)
+                    {
+                        continue;
+                    }
                     let Some(terminal) = self.model.terminal(witness, d_a, positions, draw, wire)
                     else {
                         continue;
