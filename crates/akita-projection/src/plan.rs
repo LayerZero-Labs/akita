@@ -918,7 +918,21 @@ impl ProjectionPlan {
     #[inline]
     #[must_use]
     pub const fn packed_response_bits(&self) -> usize {
-        self.num_outputs() * (self.elem_bits as usize) + (self.sum_sq_z_bits as usize)
+        self.packed_image_bits() + (self.sum_sq_z_bits as usize)
+    }
+
+    /// Exact packed bit count for the image `y_Pi` alone.
+    #[inline]
+    #[must_use]
+    pub const fn packed_image_bits(&self) -> usize {
+        self.num_outputs() * (self.elem_bits as usize)
+    }
+
+    /// Exact canonical packed byte length for the image `y_Pi` alone.
+    #[inline]
+    #[must_use]
+    pub const fn packed_image_bytes(&self) -> usize {
+        self.packed_image_bits().div_ceil(8)
     }
 
     /// Exact canonical packed byte length for `(y_Pi, B_z)`.

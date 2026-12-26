@@ -242,7 +242,7 @@ where
         digit_range_equality_col_bits,
         rs.digit_range_equality_low_variable_count,
     )?;
-    let stage1_verifier = Stage1Verifier::new(equality_point, fold_shape.digit_range_plan());
+    let stage1_verifier = Stage1Verifier::new(equality_point, fold_shape.digit_range_plan()?);
     let physical_plan = PhysicalResponsePlan::new(lp, relation_plan)?;
     let physical = physical_plan
         .as_ref()

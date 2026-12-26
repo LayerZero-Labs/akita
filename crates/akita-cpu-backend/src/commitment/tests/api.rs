@@ -5,8 +5,8 @@ use crate::opaque::{ComputeBackendSetup, OperationCtx};
 use crate::{AkitaProverSetup, DensePoly};
 use akita_challenges::FoldChallengeDistribution;
 use akita_params::sis::{
-    rounded_up_collision_bound, rounded_up_role_a_inf_norm, ScheduleSisBound, SisMatrixRole,
-    SisTableDigest, SisTableKey, DEFAULT_SIS_SECURITY_POLICY,
+    rounded_up_collision_bound, rounded_up_role_a_inf_norm, ScheduleSisBound, SisL2TableDigest,
+    SisMatrixRole, SisTableDigest, SisTableKey, DEFAULT_SIS_SECURITY_POLICY,
 };
 use akita_params::{
     CommittedSourceEncoding, CompressionChainPlan, GroupCommitPhaseParams, InnerCommitMatrixParams,
@@ -94,6 +94,7 @@ fn audited_commit_params(
     let Some(ScheduleSisBound::Linf(b_bucket)) = rounded_up_collision_bound(
         DEFAULT_SIS_SECURITY_POLICY,
         SisTableDigest::CURRENT,
+        SisL2TableDigest::CURRENT,
         SisModulusProfileId::Q32Offset99,
         SisMatrixRole::Outer,
         D,
@@ -119,6 +120,7 @@ fn audited_commit_params(
     let Some(ScheduleSisBound::Linf(d_bucket)) = rounded_up_collision_bound(
         DEFAULT_SIS_SECURITY_POLICY,
         SisTableDigest::CURRENT,
+        SisL2TableDigest::CURRENT,
         SisModulusProfileId::Q32Offset99,
         SisMatrixRole::Open,
         D,

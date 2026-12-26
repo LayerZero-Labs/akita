@@ -5,8 +5,8 @@ use crate::claims::ClaimReplay;
 use crate::stages::opening_claims::{finalize_claims, verify_coefficient_packing_root_prefix};
 use akita_error::AkitaError;
 use akita_params::{
-    BasisMode, CommittedGroupParams, FoldParams, FoldProofShape, OpeningClaimsLayout,
-    RelationWitnessGeometry, SetupContributionMode, TerminalFoldParams,
+    BasisMode, CommittedGroupParams, FoldParams, FoldPredecessor, FoldProofShape,
+    OpeningClaimsLayout, RelationWitnessGeometry, SetupContributionMode, TerminalFoldParams,
 };
 use akita_serialization::AkitaSerialize;
 use akita_transcript::ChallengeCodec;
@@ -125,14 +125,22 @@ where
         };
     let fold_shape = FoldProofShape::derive(
         root_lp,
+        opening_batch,
+        E::DEGREE,
         root_lp.relation_address_geometry(
             opening_batch,
             E::DEGREE,
             next_witness_ring_dim,
             witness_len,
         )?,
+        FoldPredecessor::Root,
         next_fold_params.map(|next| &next.params),
     )?;
+    // Extension seam: projected L2 norm check (#538). Refuses a projected-L2
+    // level once its opening claims are bound and reduced, before its
+    // opening payload and norm-check messages; the norm-check engines take
+    // its place here.
+    fold_shape.digit_range_plan()?;
     fold_shape.validate_base_field_bits(F::MODULUS_BITS)?;
     let opening_payload =
         receive_opening_payload::<F, E, _>(grinding, 0, &fold_shape.opening_payload_geometry())?;

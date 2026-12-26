@@ -4,19 +4,19 @@ use akita_error::AkitaError;
 use akita_params::sis::{
     num_digits_inner, num_digits_open, rounded_up_collision_bound, rounded_up_role_a_inf_norm,
     small_modulus_outer_depth, CommitMatrix, InnerCommitMatrixParams, InnerCommitModulus,
-    InnerCommitSecurityRoute, MatrixRole, SisKey, SisMatrixRole, SisTableKey,
+    InnerCommitSecurityRoute, MatrixRole, SisKey, SisL2TableKey, SisMatrixRole, SisTableKey,
 };
 #[cfg(test)]
 use akita_params::TerminalResponseShape;
 use akita_params::{
     shared_d_digit_log_basis, validate_role_dims, CommitmentSliceGeometry,
     CommittedGroupBatchProfile, CommittedGroupParams, DecompositionParams, FoldSchedule,
-    GadgetDigits, GroupOpenPhaseParams, SegmentBound, TerminalCoeffWidth, TerminalFoldParams,
-    TerminalRiceEncoding,
+    GadgetDigits, GroupOpenPhaseParams, ProjectedCells, SegmentBound, SisL2TableDigest,
+    TerminalCoeffWidth, TerminalFoldParams, TerminalRiceEncoding,
 };
 
-use crate::candidate::{selective_l2_inner_matrix, SelectiveL2CandidateGeometry};
-use crate::runtime::validate_policy;
+use crate::candidate::{l2_inner_matrix, selective_l2_inner_matrix, SelectiveL2CandidateGeometry};
+use crate::runtime::{validate_policy, walk_nonterminal_levels};
 use crate::traversal::{visit_schedule_groups, ScheduleGroup, ScheduleGroupPosition};
 use crate::PlannerPolicy;
 
@@ -31,8 +31,9 @@ fn invalid(label: &str, detail: &str) -> AkitaError {
 /// iterate over the depth, so an out-of-range pair must be an error here rather
 /// than a panic or an unbounded loop later. The bound is
 /// [`GadgetDigits::validate`]: a signed-digit kernel exists for the basis and
-/// the depth lies within the field decomposition. Exact canonical depths are
-/// audited per group afterwards.
+/// the depth lies within the field decomposition. A projected-L2 level's
+/// response digits are checked by [`GadgetDigits::validate_projected_fold`]
+/// instead. Exact canonical depths are audited per group afterwards.
 fn audit_digit_ranges(schedule: &FoldSchedule, field_bits: u32) -> Result<(), AkitaError> {
     visit_schedule_groups(schedule, |group| {
         let label = group.position().to_string();
@@ -47,9 +48,11 @@ fn audit_digit_ranges(schedule: &FoldSchedule, field_bits: u32) -> Result<(), Ak
                 )
             })
         };
-        let params = match group {
-            ScheduleGroup::Frozen { params, .. } => params,
-            ScheduleGroup::Final { params, .. } => params.own_group(),
+        let (params, projected) = match group {
+            ScheduleGroup::Frozen { params, .. } => (params, None),
+            ScheduleGroup::Final { params, .. } => {
+                (params.own_group(), params.projected_response_digits())
+            }
             ScheduleGroup::Terminal { params, .. } => {
                 check("A", params.inner.digits)?;
                 return check("fold", params.fold);
@@ -62,6 +65,13 @@ fn audit_digit_ranges(schedule: &FoldSchedule, field_bits: u32) -> Result<(), Ak
             "opening",
             GadgetDigits::new(opening.log_basis_open, opening.num_digits_open),
         )?;
+        if let Some(response) = projected {
+            // A projected-L2 level's response digits have their own radix,
+            // bounded by its cell bound, not by a signed-digit kernel.
+            return response
+                .validate_projected_fold(field_bits)
+                .map_err(|error| invalid(&label, &error.to_string()));
+        }
         check(
             "fold",
             GadgetDigits::new(opening.log_basis_open, opening.num_digits_fold),
@@ -102,19 +112,21 @@ fn audit_inner_matrix(
         | InnerCommitSecurityRoute::LinfSmallModulus { key, .. } => {
             audit_sis_key(label, key, SisMatrixRole::Inner, policy)
         }
-        InnerCommitSecurityRoute::L2 { table_key, .. } => {
-            if table_key.policy != policy.sis_security_policy
-                || table_key.table_digest != policy.sis_l2_table_digest
-                || table_key.modulus_profile != policy.sis_modulus_profile
-            {
-                return Err(invalid(
-                    label,
-                    "A matrix L2 policy, table, or modulus profile disagrees with catalog policy",
-                ));
-            }
-            Ok(())
-        }
+        InnerCommitSecurityRoute::L2 { table_key, .. } => audit_l2_key(label, table_key, policy),
     }
+}
+
+fn audit_l2_key(label: &str, key: SisL2TableKey, policy: &PlannerPolicy) -> Result<(), AkitaError> {
+    if key.policy != policy.sis_security_policy
+        || key.table_digest != policy.sis_l2_table_digest
+        || key.modulus_profile != policy.sis_modulus_profile
+    {
+        return Err(invalid(
+            label,
+            "matrix L2 policy, table, or modulus profile disagrees with catalog policy",
+        ));
+    }
+    Ok(())
 }
 
 fn audit_commit_matrix<R: MatrixRole>(
@@ -125,6 +137,7 @@ fn audit_commit_matrix<R: MatrixRole>(
     matrix.validate()?;
     match matrix.security_key() {
         SisKey::Linf(key) => audit_sis_key(label, key, R::ROLE, policy),
+        SisKey::L2(key) => audit_l2_key(label, key, policy),
     }
 }
 
@@ -152,6 +165,7 @@ fn audit_price(
     let required = rounded_up_collision_bound(
         policy.sis_security_policy,
         policy.sis_table_digest,
+        policy.sis_l2_table_digest,
         policy.sis_modulus_profile,
         role,
         ring_dimension,
@@ -373,6 +387,42 @@ fn audit_committed_params(
                 params.witness_chunk.num_chunks,
             ),
         )?,
+        // A projected-L2 level prices A at the collision operator bound of
+        // the family its stored filter draws, at the `cap_Z2` derived from its
+        // acceptance cap, over its one `Direct` shape.
+        InnerCommitSecurityRoute::L2 { .. } if params.projected_l2.is_some() => {
+            let cap_z2 = params
+                .projected_response_cap()?
+                .ok_or_else(|| invalid(label, "projected L2 level without a stored form"))?;
+            let family = params
+                .own_group()
+                .fold_challenge_family(params.fold_challenge_rule())?;
+            let physical_response_len = expected_a_width
+                .checked_mul(dims.d_a())
+                .ok_or_else(|| invalid(label, "A physical response length overflow"))?;
+            let expected = l2_inner_matrix(
+                policy,
+                dims.d_a(),
+                expected_a_width,
+                family.collision_operator_bound(),
+                cap_z2,
+                akita_params::PhysicalL2NormProofShape::Direct {
+                    physical_response_len,
+                },
+            )?
+            .ok_or_else(|| {
+                invalid(
+                    label,
+                    "L2 A matrix has no secure Euclidean row at the level's response cap",
+                )
+            })?;
+            if params.inner().matrix != expected {
+                return Err(invalid(
+                    label,
+                    "L2 A matrix disagrees with canonical cap, proof shape, table, or rank",
+                ));
+            }
+        }
         InnerCommitSecurityRoute::L2 {
             response_l2_sq_cap, ..
         } => {
@@ -408,16 +458,40 @@ fn audit_committed_params(
             }
         }
     }
+    let (outer_bound, open_bound) = match &params.projected_l2 {
+        // A projected-L2 level prices B and D at the bounds the verifier
+        // enforces on the square sets of `I_T` and `I_E`.
+        Some(stored) => {
+            let bound = |cells| {
+                stored
+                    .segment_bound(cells)
+                    .ok_or_else(|| invalid(label, "projected L2 segment bound overflows"))
+            };
+            (
+                bound(ProjectedCells::InnerImage)?,
+                bound(ProjectedCells::Opening)?,
+            )
+        }
+        None => (
+            // The shared witness scanner certifies the opening alphabet for
+            // t_hat too; the honest outer decomposition can use a smaller base.
+            SegmentBound::DigitRange {
+                log_basis: params.open().digits.log_basis,
+            },
+            SegmentBound::DigitRange {
+                log_basis: shared_d_digit_log_basis(
+                    params.open().digits.log_basis,
+                    params.precommitted_groups(),
+                ),
+            },
+        ),
+    };
     audit_price(
         label,
         params.outer().matrix.security_key(),
         SisMatrixRole::Outer,
         dims.d_b(),
-        // The shared witness scanner certifies the opening alphabet for
-        // t_hat too; the honest outer decomposition can use a smaller base.
-        SegmentBound::DigitRange {
-            log_basis: params.open().digits.log_basis,
-        },
+        outer_bound,
         policy,
     )?;
     audit_price(
@@ -425,12 +499,7 @@ fn audit_committed_params(
         params.open().matrix.security_key(),
         SisMatrixRole::Open,
         dims.d_d(),
-        SegmentBound::DigitRange {
-            log_basis: shared_d_digit_log_basis(
-                params.open().digits.log_basis,
-                params.precommitted_groups(),
-            ),
-        },
+        open_bound,
         policy,
     )
 }
@@ -618,7 +687,25 @@ fn audit_terminal(
     Ok(())
 }
 
+/// The verifier bounds a projected-L2 level's B and D openings by the
+/// audited Euclidean table, so a row with such a level needs a policy that
+/// names the current one.
+fn audit_projected_l2_table(policy: &PlannerPolicy) -> Result<(), AkitaError> {
+    if policy.sis_l2_table_digest != SisL2TableDigest::CURRENT {
+        return Err(invalid(
+            "schedule",
+            "projected L2 norm check requires the current audited Euclidean table",
+        ));
+    }
+    Ok(())
+}
+
 /// Re-audit one complete expanded row against the policy the verifier trusts.
+///
+/// On a row with a projected-L2 level the table pin runs before any group is
+/// audited, and after every group passed its audit each nonterminal fold's
+/// shape is derived against its schedule predecessor and successor, which
+/// runs the level's checks before the row is trusted.
 pub(crate) fn audit_resolved_schedule(
     profiles: &CommittedGroupBatchProfile,
     schedule: &FoldSchedule,
@@ -657,6 +744,11 @@ pub(crate) fn audit_resolved_schedule(
                 "profile and consuming parameters disagree",
             ));
         }
+    }
+
+    let projected = schedule.has_projected_l2_level();
+    if projected {
+        audit_projected_l2_table(policy)?;
     }
 
     visit_schedule_groups(schedule, |group| {
@@ -698,7 +790,11 @@ pub(crate) fn audit_resolved_schedule(
                 )
             }
         }
-    })
+    })?;
+    if projected {
+        walk_nonterminal_levels(schedule, policy, profiles.opening_layout()?)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -706,9 +802,8 @@ mod tests {
     use super::*;
     use crate::{PlannerCostModelId, RingDimensionSchedule, SelectionPolicyId};
     use akita_params::{
-        ChunkedWitnessCfg, InnerRoleParams, SisL2TableDigest, SisModulusProfileId,
-        SisSecurityPolicyId, SisTableDigest, TailSegmentGroupLayout, TailSegmentLayout,
-        TerminalResponsePolicyId,
+        ChunkedWitnessCfg, InnerRoleParams, SisModulusProfileId, SisSecurityPolicyId,
+        SisTableDigest, TailSegmentGroupLayout, TailSegmentLayout, TerminalResponsePolicyId,
     };
 
     const INNER_WIDTH: usize = 16;

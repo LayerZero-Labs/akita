@@ -265,6 +265,7 @@ where
                     let Some(challenges) = draw_group_fold_challenges::<F, E, _>(
                         &mut preview,
                         &group.params,
+                        root_lp.fold_challenge_rule(),
                         group.num_polynomials,
                     )?
                     else {
@@ -338,6 +339,7 @@ where
                 draw_group_fold_challenges::<F, E, _>(
                     &mut live,
                     &group.params,
+                    root_lp.fold_challenge_rule(),
                     group.num_polynomials,
                 )?
             };
@@ -534,9 +536,14 @@ mod tests {
             FoldChallengeDistribution::production_for_ring_dim(64).unwrap();
 
         let mut draw = FixedDraw::default();
-        let challenges = draw_group_fold_challenges::<F, F, _>(&mut draw, &params.final_group(), 2)
-            .unwrap()
-            .unwrap();
+        let challenges = draw_group_fold_challenges::<F, F, _>(
+            &mut draw,
+            &params.final_group(),
+            params.fold_challenge_rule(),
+            2,
+        )
+        .unwrap()
+        .unwrap();
         assert_eq!(draw.draws, 1);
         let OpeningFamily::SubringCoefficientPacking(challenges) = challenges else {
             panic!("expected coefficient-packing challenges");
@@ -583,9 +590,13 @@ mod tests {
         ] {
             params.own_group_mut().opening.fold_challenge_config = config;
             let mut draw = FixedDraw::default();
-            assert!(
-                draw_group_fold_challenges::<F, F, _>(&mut draw, &params.final_group(), 1).is_err()
-            );
+            assert!(draw_group_fold_challenges::<F, F, _>(
+                &mut draw,
+                &params.final_group(),
+                params.fold_challenge_rule(),
+                1
+            )
+            .is_err());
             assert_eq!(draw.draws, 0);
         }
     }

@@ -10,6 +10,18 @@ fn verifier_catalog_view_preserves_identity_and_restricts_available_rows() {
     let selected = rows.next().unwrap();
     let omitted = rows.next().unwrap().selection();
     let bytes = full.to_verifier_view(&[selected.selection()]).unwrap();
+    // Rows without a projected-L2 level keep version 2; relabelled as
+    // version 3 the view is refused.
+    assert_eq!(bytes[..8], *b"AKSCVFY2");
+    let mut relabelled = bytes.clone();
+    relabelled[7] = b'3';
+    let error = TrustedScheduleCatalog::<fp128::Dense>::from_verifier_view(
+        &relabelled,
+        ChunkedWitnessCfg::default_non_chunked(),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(error.contains("not canonically encoded"), "{error}");
     let view = TrustedScheduleCatalog::<fp128::Dense>::from_verifier_view(
         &bytes,
         ChunkedWitnessCfg::default_non_chunked(),

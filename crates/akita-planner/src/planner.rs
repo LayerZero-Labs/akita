@@ -185,6 +185,7 @@ fn materialize_precommitted_group_for_open_basis(
     let Some(required_b_bound) = rounded_up_collision_bound(
         policy.sis_security_policy,
         policy.sis_table_digest,
+        policy.sis_l2_table_digest,
         policy.sis_modulus_profile,
         SisMatrixRole::Outer,
         layout.outer.matrix.ring_dimension(),

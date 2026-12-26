@@ -6,8 +6,8 @@ use std::{
 
 use akita_error::AkitaError;
 use akita_params::{
-    active_setup_field_len, CommitmentRingDims, CommittedGroupParams, OpeningClaimsLayout,
-    PolynomialGroupLayout, TerminalResponseShape,
+    active_setup_field_len, CommitmentRingDims, CommittedGroupParams, FoldPredecessor,
+    OpeningClaimsLayout, PolynomialGroupLayout, TerminalResponseShape,
 };
 use akita_params::{terminal_response_planner_bytes, ScheduleLookupKey};
 
@@ -160,6 +160,10 @@ impl PendingQueryEdge {
         let payload = akita_schedules::planner_support::nonterminal_level_payload_bytes(
             policy,
             &producer,
+            // Extension seam: projected L2 norm check (#538). Only a projected-L2
+            // level reads its predecessor, and the planner places none;
+            // projected-L2 placement passes the edge's predecessor here.
+            FoldPredecessor::Unplanned,
             &self.opening_layout,
             successor,
             output_len,
@@ -469,6 +473,10 @@ fn child_edge_price(
     let payload = akita_schedules::planner_support::nonterminal_level_payload_bytes(
         edge.policy,
         &edge.candidate_params,
+        // Extension seam: projected L2 norm check (#538). Only a projected-L2
+        // level reads its predecessor, and the planner places none;
+        // projected-L2 placement passes the edge's predecessor here.
+        FoldPredecessor::Unplanned,
         edge.opening_layout,
         successor,
         suffix
@@ -604,11 +612,21 @@ fn direct_edge_lower_bound(
         1,
         output_witness_len,
     )?;
-    let proof_bytes = akita_params::FoldProofShape::derive(params, relation_geometry, None)?
-        .encoded_len(
-            policy.decomposition.field_bits(),
-            policy.challenge_field_bits()?,
-        )?;
+    let proof_bytes = akita_params::FoldProofShape::derive(
+        params,
+        opening_layout,
+        policy.claim_ext_degree,
+        relation_geometry,
+        // Extension seam: projected L2 norm check (#538). Only a projected-L2
+        // level reads its predecessor, and the planner places none;
+        // projected-L2 placement passes the edge's predecessor here.
+        FoldPredecessor::Unplanned,
+        None,
+    )?
+    .encoded_len(
+        policy.decomposition.field_bits(),
+        policy.challenge_field_bits()?,
+    )?;
     let lower_bound_cost = ProofCost::new(proof_bytes, 0, 0, output_witness_len as u128)?;
     Ok(CompleteObjectiveBound::for_direct_edge(
         policy,

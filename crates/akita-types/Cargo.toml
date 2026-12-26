@@ -21,6 +21,7 @@ jolt-poly = { version = "=0.1.0", git = "https://github.com/a16z/jolt", rev = "0
 akita-serialization = { version = "0.1.0", path = "../akita-serialization" }
 akita-sumcheck = { version = "0.1.0", path = "../akita-sumcheck", default-features = false }
 akita-transcript = { version = "0.1.0", path = "../akita-transcript", default-features = false }
+akita-projection = { version = "0.1.0", path = "../akita-projection", default-features = false, optional = true }
 rand_core = "0.6"
 shake = "0.1.0"
 tracing = "0.1"
@@ -29,6 +30,8 @@ tracing = "0.1"
 root-row-powers = ["akita-params/root-row-powers"]
 default = ["transcript-keccak"]
 test-support = ["akita-params/test-support"]
+# The projected L2 norm check's proof-stream message (#538).
+projected-l2 = ["akita-params/projected-l2", "dep:akita-projection"]
 # Prover-side grinding replay, which searches on a copy of the sponge state.
 prover = ["akita-transcript/prover", "akita-challenges/prover"]
 transcript-blake2b = [

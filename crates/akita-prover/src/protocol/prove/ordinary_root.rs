@@ -1,4 +1,5 @@
 use super::*;
+use akita_params::FoldPredecessor;
 use jolt_field::AdditiveGroup;
 
 #[allow(clippy::too_many_arguments)]
@@ -167,6 +168,7 @@ where
         grinding,
         0,
         &schedule.root.params,
+        FoldPredecessor::Root,
         next_params,
         schedule.root.output_witness_len,
         next_binding,

@@ -30,6 +30,9 @@ test-support = []
 # Presets for an ordinary suffix below a binary mixed root.
 binary = ["akita-types/binary"]
 dev-protocol = ["akita-params/dev-protocol"]
+# The projected L2 norm check (#538): trusted admission derives a projected-L2
+# level's shape, which needs the feature.
+projected-l2 = ["akita-params/projected-l2"]
 
 [dependencies]
 akita-error = { version = "0.1.0", path = "../akita-error" }

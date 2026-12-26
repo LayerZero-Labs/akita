@@ -87,6 +87,7 @@ graph TD
   Params --> Ser
   Params --> Sumcheck
   Params --> Transcript
+  Params -. projected-l2 .-> Projection
   Types --> Params
   Types --> Error
   Types --> Algebra
@@ -95,6 +96,7 @@ graph TD
   Types --> Ser
   Types --> Sumcheck
   Types --> Transcript
+  Types -. projected-l2 .-> Projection
   SisEstimator --> Params
   Planner --> Error
   Planner --> Challenges

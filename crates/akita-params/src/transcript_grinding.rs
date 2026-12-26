@@ -32,6 +32,11 @@ pub const FOLD_COORDINATE_ORACLE_REVISION: u16 = 2;
 /// A batch folded into an enclosing proof is priced at this bound, because
 /// the public plan is fixed before the collection's size is known.
 pub const MAX_SETUP_BATCH_CLAIMS: usize = 1 << 16;
+/// Most projected parts, hence projection seeds, of one projected-L2 level: a
+/// size limit on the level's message and batched claims. The seed site's
+/// error is the largest part's projection error, whatever the part count
+/// (`specs/projected-l2-norm-check-proofs.md`, Lemma 5).
+pub const MAX_PROJECTION_PARTS: u64 = 1 << 8;
 /// Exclusive upper bound on expanded transcript queries in a complete plan.
 ///
 /// This preserves the existing accepted set: a plan must contain fewer than
@@ -68,6 +73,9 @@ pub enum GrindingQueryKind {
     /// Proof of work before a fold's group messages, priced against the
     /// fold's sparse challenge set rather than the plan's field.
     FoldChallengeWork,
+    /// The 32-byte projection seeds of a projected-L2 level, one entry per
+    /// part, squeezed without proof of work (#538).
+    ProjectionSeeds,
 }
 
 /// Sumcheck family used in a fixed-width site payload.
@@ -111,6 +119,10 @@ impl SumcheckProtocol {
 }
 
 /// Fixed-width logical query identity in verifier replay order.
+///
+/// Site identifier 117 and canonical discriminator 19 belong to the
+/// zero-knowledge sites (`specs/projected-l2-norm-check.md`, Protocol:
+/// messages and transcript order); the projected-L2 sites start after them.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum GrindingSite {
     EvaluationBatch {
@@ -164,11 +176,23 @@ pub enum GrindingSite {
     CompressionBinary {
         level: u32,
     },
+    /// The coefficients batching a level's claims into Stage 2: one `γ` on a
+    /// digit-range level; on a projected-L2 level, one coefficient per square
+    /// set and per image part. The instance descriptor binds each level's norm
+    /// check, so one site identifier names either draw.
     Stage2Batch {
         level: u32,
     },
     /// Independent coefficients batching one setup-claim collection.
     SetupBatch {
+        level: u32,
+    },
+    /// The projection seeds of a projected-L2 level.
+    ProjectionSeeds {
+        level: u32,
+    },
+    /// The image challenges `λ_j` of a projected-L2 level.
+    ProjectionLambda {
         level: u32,
     },
 }
@@ -258,6 +282,14 @@ impl GrindingSite {
                 site.family = 116;
                 site.level = level;
             }
+            Self::ProjectionSeeds { level } => {
+                site.family = 118;
+                site.level = level;
+            }
+            Self::ProjectionLambda { level } => {
+                site.family = 119;
+                site.level = level;
+            }
         }
         site
     }
@@ -269,6 +301,7 @@ impl GrindingSite {
             Self::FoldResponse { .. } => GrindingQueryKind::FoldResponse,
             Self::FoldChallengeGroup { .. } => GrindingQueryKind::FoldChallengeGroup,
             Self::FoldChallengeWork { .. } => GrindingQueryKind::FoldChallengeWork,
+            Self::ProjectionSeeds { .. } => GrindingQueryKind::ProjectionSeeds,
             _ => GrindingQueryKind::ProofOfWork,
         }
     }
@@ -293,7 +326,9 @@ impl GrindingSite {
             | Self::CompressionBinary { level }
             | Self::Stage2Batch { level }
             | Self::FoldChallengeWork { level }
-            | Self::SetupBatch { level } => level,
+            | Self::SetupBatch { level }
+            | Self::ProjectionSeeds { level }
+            | Self::ProjectionLambda { level } => level,
         }
     }
 
@@ -318,7 +353,9 @@ impl GrindingSite {
             | Self::CompressionBinary { level }
             | Self::Stage2Batch { level }
             | Self::FoldChallengeWork { level }
-            | Self::SetupBatch { level } => level == u32::MAX,
+            | Self::SetupBatch { level }
+            | Self::ProjectionSeeds { level }
+            | Self::ProjectionLambda { level } => level == u32::MAX,
             Self::FoldChallengeGroup { level, group } => level == u32::MAX || group == u32::MAX,
             Self::Stage1InterstageBatch { level, stage } => level == u32::MAX || stage == u32::MAX,
         };
@@ -408,6 +445,14 @@ impl GrindingSite {
             }
             Self::SetupBatch { level } => {
                 out.push(16);
+                push_u32(out, level);
+            }
+            Self::ProjectionSeeds { level } => {
+                out.push(20);
+                push_u32(out, level);
+            }
+            Self::ProjectionLambda { level } => {
+                out.push(21);
                 push_u32(out, level);
             }
         }
@@ -623,6 +668,27 @@ impl GrindingRun {
         })
     }
 
+    /// Construct the zero-width run of a projected-L2 level's `parts` seeds.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AkitaError::InvalidSetup`] unless `parts` is in
+    /// `1..=MAX_PROJECTION_PARTS`.
+    pub fn projection_seeds(level: u32, parts: usize) -> Result<Self, AkitaError> {
+        let run = Self {
+            site: GrindingSite::ProjectionSeeds { level },
+            binary_group: None,
+            loss_factor: 0,
+            grind_bits: 0,
+            nonce_bits: 0,
+            multiplicity: u64::try_from(parts)
+                .map_err(|_| AkitaError::InvalidSetup("projection seed count overflow".into()))?,
+            challenge_set_bits: 0,
+        };
+        run.validate()?;
+        Ok(run)
+    }
+
     /// Number of challenges decoded from a fold challenge group's message.
     #[must_use]
     pub const fn fold_coordinate_count(self) -> Option<u64> {
@@ -691,6 +757,11 @@ impl GrindingRun {
                     && self.grind_bits == 0
                     && self.nonce_bits == 0
                     && self.multiplicity > 1 => {}
+            GrindingQueryKind::ProjectionSeeds
+                if self.loss_factor == 0
+                    && self.grind_bits == 0
+                    && self.nonce_bits == 0
+                    && (1..=MAX_PROJECTION_PARTS).contains(&self.multiplicity) => {}
             _ => {
                 return Err(AkitaError::InvalidSetup(
                     "grinding run kind and site do not match".into(),
