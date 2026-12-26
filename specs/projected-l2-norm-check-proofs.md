@@ -314,8 +314,8 @@ where:
   draw, so Lemma 5's one-shot `1/|E|` suffices, while the plan's `values/|E|`
   (`independent_batch_loss_factor`) is the price of a coordinate-wise tree,
   which the checkpoint route does not build. `SetupBatch` keeps the plan's
-  price so that its term matches the grinding plan; `λ` and the ρ site take
-  Lemma 5's 1.
+  price so that its term matches the grinding plan; `λ` and `Stage2Batch`
+  take Lemma 5's 1.
 
 Eq. 189's range point, binary-support point, range-tree and norm-claim terms
 have no counterpart, because a projected-L2 level runs none of those stages.

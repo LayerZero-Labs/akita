@@ -432,7 +432,9 @@ compression digits and after the flip bit. On a digit-range level `τ₀` feeds
 only the Stage-1 equality point, which a projected-L2 level does not have. The
 instance descriptor binds the effective schedule and with it each level's norm
 check, so one site identifier carries `τ₀` on a digit-range level and `τ_C` on a
-projected-L2 level without ambiguity, and `τ_C` needs no identifier of its own.
+projected-L2 level without ambiguity, and `τ_C` needs no identifier of its own;
+the same binding lets `Stage2Batch` carry `γ` on a digit-range level and the
+norm-check coefficients on a projected-L2 level.
 
 A level `h` therefore has `b_h = 1 + c_h + s_h` batching sites: the
 `1 + c_h` relation batching sites of step 7 (`c_h = 1` on a compressed level,
@@ -560,13 +562,15 @@ arithmetic and turns overflow into rejection.
   mod `q` and need no range check (Security: shifts and flip bits).
 - **Response-norm check**, against `cap_Z2`:
   - Route (a), `δ = 1`, no shift: `S_{Z,0} ≤ cap_Z2`, with `S_{Z,0}` the sum of
-    the square sums of `I_Z`'s pieces (route-square-sets check).
+    the square sums of `I_Z`'s pieces (route-square-sets check); the
+    square-sum check does not imply it once `I_Z` has several pieces, each
+    capped at `Z_acc`.
   - Route (b), unshifted: `U := Σ_k B^k·⌈√S_k⌉`, with `S_k` the sum of the
     square sums of plane `k`'s pieces; require `U² ≤ cap_Z2`. It is the
-    priced quantity, and the square-sum check does not imply it once a plane
-    has several pieces, each capped at `Z_acc`; the message decoder runs it on
-    every level. Shifted: `U := Σ_k B^k·⌈√(N·S_k − L_k²)⌉`,
-    `Δ := Σ_k B^k·L_k − T·N`; require `U² + Δ² ≤ N·cap_Z2`.
+    priced quantity, and the square-sum check does not imply it once the top
+    plane has several pieces, each capped at the whole top-plane cap.
+    Shifted: `U := Σ_k B^k·⌈√(N·S_k − L_k²)⌉`, `Δ := Σ_k B^k·L_k − T·N`;
+    require `U² + Δ² ≤ N·cap_Z2`.
   - Multi-chunk, `C` chunks, no shift: each chunk `i` yields its route's
     bound `V_i` on `‖z^{(i)}‖²` (`S_{Z^{(i)}}`, the sum over the chunk's
     pieces of `I_Z`, or `U_i²`); require
@@ -574,6 +578,8 @@ arithmetic and turns overflow into rejection.
     `⌈(√(C·Z_acc) + C·ε)²⌉` (derived-response-cap check),
     with `ε` the per-chunk slack of the route: `1` under route (a)
     (upward rounding), `√N·B(M−1)/(B−1) + Σ_k B^k` under route (b).
+
+  The message decoder runs the response-norm check on every level.
 - **Stage-2 check.** The final identity above; `w` then feeds Stage 3 as on a
   digit-range level.
 
@@ -1121,9 +1127,11 @@ cap) fit a narrower store; that is a cost term, never an admissibility check.
   mean constant: the mean identity is exact for every family a projected-L2
   level or its terminal draws (Completeness: mean identity).
 - **Grinding.** New sites use the grinding plan's loss-factor rules: independent
-  `λ_j` and batching coefficients as random linear combinations, `τ_C` as a
-  multilinear point at the `Tau0Point` site (loss factor `ν`); the seed has no
-  proof of work. `SetupBatch` keeps its price on a projected-L2 level,
+  `λ_j` as a random linear combination; the seed has no proof of work. Two
+  existing sites draw differently on a projected-L2 level: `Tau0Point` draws
+  `τ_C` as a multilinear point (loss factor `ν`), and `Stage2Batch` draws one
+  coefficient per norm-check term, priced at
+  `independent_batch_loss_factor` of their count (1 on a digit-range level). `SetupBatch` keeps its price on a projected-L2 level,
   `independent_batch_loss_factor(MAX_SETUP_BATCH_CLAIMS)`.
 - **B and D at ring dimension 32.** On Fp128 and Fp64, B and D may use ring
   dimension 32, below A's (32 divides `d_A`). The dispatch arms are behind
@@ -1143,7 +1151,7 @@ cap) fit a narrower store; that is a cost term, never an admissibility check.
 
 | Type | Crate | Role |
 |---|---|---|
-| `FoldProofShape` | `akita-params` | derived once per level from the level's parameters and `NonterminalLevelLayout` by one function; read by proof-size accounting, the grinding plan (`append_sites`), the prover and the verifier, which derive the payload grammar from it rather than cross-checking it at run time |
+| `FoldProofShape` | `akita-params` | derived once per level from the level's parameters and `NonterminalLevelLayout` by one function; read by proof-size accounting, the grinding plan (`append_nonterminal`), the prover and the verifier, which derive the payload grammar from it rather than cross-checking it at run time |
 | `NormCheck::{DigitRange { alphabet, route }, ProjectedL2(ProjectedL2Shape)}` | `akita-params` | one variant per legal combination |
 | `ProjectedL2Shape` | `akita-params` | parts (segments, `H_j`, `X_j`, `a_j`), the stored `Z_acc`, square sets and the caps derived from it, `cap_Z2`, the route that `δ` fixes, optional shifts (`ẑ` with `T_max`; F-A or F-B per field segment, an F-B segment with its carry plane as its last digit plane), optional flip bit, compression point |
 | `ChallengeFilter::{Unfiltered, Certified}` | `akita-params` | the stored filter choice of a projected-L2 level (`ProjectedL2Params::challenge_filter`) and of its schedule's terminal, omitted when `Unfiltered`; read by both `fold_challenge_family` methods and by catalog admission (`validate_schedule_challenge_hooks`, `audit_resolved_schedule`) (Parameters: filter choice); checked by the filter-certificate check |
