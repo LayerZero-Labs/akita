@@ -228,7 +228,7 @@ where
     if d_row_len == 0 {
         let quotients = match relation_mode {
             akita_params::RingRelationMode::QuotientLift => {
-                RelationDQuotientWitness::QuotientLift(RingVec::from_coeffs(Vec::new()))
+                RelationDQuotientWitness::QuotientLift(Arc::new(RingVec::from_coeffs(Vec::new())))
             }
             akita_params::RingRelationMode::ReducedEvaluation => {
                 RelationDQuotientWitness::ReducedEvaluation
@@ -245,7 +245,7 @@ where
     )? {
         d_rows::RelationDRows::QuotientLift { reduced, quotients } => Ok((
             RingVec::from_ring_elems(&reduced),
-            RelationDQuotientWitness::QuotientLift(RingVec::from_ring_elems(&quotients)),
+            RelationDQuotientWitness::QuotientLift(Arc::new(RingVec::from_ring_elems(&quotients))),
         )),
         d_rows::RelationDRows::ReducedEvaluation { reduced } => Ok((
             RingVec::from_ring_elems(&reduced),

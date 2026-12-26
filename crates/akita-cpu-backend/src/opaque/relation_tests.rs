@@ -684,7 +684,7 @@ fn reduced_ring_switch_rejects_quotient_witness_without_running_quotients() {
     with_reduced_setup(setup_coefficients, |ctx, _| {
         let witness = RingRelationWitness::from_groups(
             vec![reduced_group_witness(&params, ctx)],
-            RelationDQuotientWitness::QuotientLift(RingVec::from_coeffs(Vec::new())),
+            RelationDQuotientWitness::QuotientLift(RingVec::from_coeffs(Vec::new()).into()),
             None,
         );
         reset_multi_group_quotient_calls();
