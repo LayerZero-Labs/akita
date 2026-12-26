@@ -16,8 +16,11 @@
 //!
 //! A setup-capped row caps the root's first-direct setup capacity and the schedule's
 //! setup prefix (`SetupAccount`) at the baseline's, or both at `2^STUDY_SETUP_CAP_LOG2`
-//! when that is set. It is the planner's choice under the cap: the cheapest of a searched
-//! root and the catalog's first `k` digit-range levels kept in front of searched levels.
+//! when that is set. `STUDY_FIRST_DIRECT_CAP_LOG2` then sets the first-direct cap alone, and
+//! `STUDY_SETUP_FIELDS_UNCAPPED` drops the setup-prefix cap, which production's selection
+//! objective does not impose. It is the planner's choice under the cap: the cheapest of a
+//! searched root and the catalog's first `k` digit-range levels kept in front of searched
+//! levels.
 //! `STUDY_COMPRESSION_INPUT_BYTES` sizes a compressed-image cap above production's.
 //!
 //! `study` runs the waterfall of `waterfall()`, or the groups named in `STUDY_GROUP`
@@ -67,17 +70,26 @@ use tail::{CoefficientBound, MAX_GRINDS, PROOF_FAILURE_BITS};
 type StudyError = Box<dyn Error>;
 
 fn build_model(baseline: &Baseline, axes: Axes) -> Result<Model, StudyError> {
-    let caps = axes.setup_capped.then(|| {
-        match std::env::var("STUDY_SETUP_CAP_LOG2")
+    let env_log2 = |name: &str| {
+        std::env::var(name)
             .ok()
             .and_then(|log2| log2.parse::<u32>().ok())
-        {
-            Some(log2) => (1 << log2, 1 << log2),
+            .map(|log2| 1usize << log2)
+    };
+    let caps = axes.setup_capped.then(|| {
+        let (first_direct, setup_fields) = match env_log2("STUDY_SETUP_CAP_LOG2") {
+            Some(cap) => (cap, cap),
             None => (
                 baseline.setup.first_direct_capacity,
                 baseline.setup.setup_fields,
             ),
-        }
+        };
+        (
+            env_log2("STUDY_FIRST_DIRECT_CAP_LOG2").unwrap_or(first_direct),
+            std::env::var_os("STUDY_SETUP_FIELDS_UNCAPPED")
+                .is_none()
+                .then_some(setup_fields),
+        )
     });
     let field = calibrate::field_model(baseline)?;
     let sis = sis::SisTable::build(field.estimator_profile);
@@ -133,7 +145,7 @@ fn build_model(baseline: &Baseline, axes: Axes) -> Result<Model, StudyError> {
         axes,
         frozen_root,
         setup_cap: caps.map(|(first_direct, _)| first_direct),
-        setup_fields_cap: caps.map(|(_, setup_fields)| setup_fields),
+        setup_fields_cap: caps.and_then(|(_, setup_fields)| setup_fields),
         scan_budget: (axes.verifier_cap == Some(VerifierCap::ScanTotal)).then(|| {
             let scans = &baseline.setup.scans;
             scans
@@ -294,18 +306,28 @@ fn execute(baseline: &Baseline, run: &Run) -> Result<Outcome, StudyError> {
             threads,
         }
         .run(&root_sources(baseline, &axes)?);
-        // The search holds its own levels to a verifier cap; the kept catalog levels' scans
-        // are fixed, so only the whole schedule's setup shows whether a prefix meets it.
-        if let (Some(cap), Some(plan)) = (axes.verifier_cap, &searched.plan) {
+        // The search holds its own levels to the caps; the kept catalog levels are fixed, so
+        // only the whole schedule's setup shows whether a prefix meets them.
+        let capped = model.setup_cap.is_some()
+            || model.setup_fields_cap.is_some()
+            || axes.verifier_cap.is_some();
+        if let (true, Some(plan)) = (capped, &searched.plan) {
             let account = setup::plan(baseline, &model, plan)?;
-            let within = match cap {
-                VerifierCap::ScanTotal => {
-                    account.scans.iter().sum::<usize>() <= baseline.setup.scans.iter().sum()
-                }
-                VerifierCap::Resident => {
-                    account.verifier_reused() <= baseline.setup.verifier_reused()
-                }
-            };
+            let within = model
+                .setup_cap
+                .is_none_or(|cap| account.first_direct_capacity <= cap)
+                && model
+                    .setup_fields_cap
+                    .is_none_or(|cap| account.setup_fields <= cap)
+                && match axes.verifier_cap {
+                    None => true,
+                    Some(VerifierCap::ScanTotal) => {
+                        account.scans.iter().sum::<usize>() <= baseline.setup.scans.iter().sum()
+                    }
+                    Some(VerifierCap::Resident) => {
+                        account.verifier_reused() <= baseline.setup.verifier_reused()
+                    }
+                };
             if !within {
                 searched.plan = None;
             }
