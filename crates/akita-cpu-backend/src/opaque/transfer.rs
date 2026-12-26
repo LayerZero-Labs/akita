@@ -518,11 +518,9 @@ where
                     None,
                 )?;
                 if native.logical.live_coeff_len() != plan.commitment().logical_len()
-                    || !native
-                        .logical
-                        .coeffs()
-                        .extrema()
-                        .fits_balanced_abs(plan.producer_parameters().witness_coeff_abs()?)
+                    || !native.logical.coeffs().extrema().fits_balanced_abs(
+                        plan.producer_parameters().witness_coeff_abs(None)?.abs(),
+                    )
                 {
                     return Err(AkitaError::InvalidInput(
                         "native successor digit geometry mismatch".into(),
@@ -672,7 +670,7 @@ fn read_portable<F: Field + CanonicalEncoding>(
     let logical = RecursiveWitnessFlat::from_witness_layout(
         digits,
         plan.witness_layout(),
-        plan.producer_parameters().witness_coeff_abs()?,
+        plan.producer_parameters().witness_coeff_abs(None)?.abs(),
     )?
     .align_for_commitment_ring_dim(plan.commitment().ring_dimension())?;
     let execution = execution(plan)?;

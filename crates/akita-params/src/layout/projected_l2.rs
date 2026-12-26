@@ -292,6 +292,9 @@ pub struct ProjectedPart {
 pub struct ProjectedCellBounds {
     /// `min(β_∞, ⌊√Z_acc⌋)`, the bound on a response coefficient.
     pub response: u128,
+    /// The largest bound of a response digit: the top fold digit's, and at
+    /// two or more fold digits at least `B/2`.
+    pub response_digit: u128,
     /// The cell bound of each stored piece, in piece order.
     pub pieces: Vec<u128>,
     /// `X_j`, the largest piece bound of each part, in part order.

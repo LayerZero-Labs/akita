@@ -534,7 +534,7 @@ pub(in crate::protocol::prove) fn prove_fold<F, E, B, C>(
     grinding: &mut akita_types::ProverGrinding<'_, C>,
     level: usize,
     lp: &CommittedGroupParams,
-    predecessor: FoldPredecessor<'_>,
+    predecessor: FoldPredecessor,
     next_params: FoldSuccessorParams<'_>,
     expected_output_witness_len: usize,
     next_witness_binding: akita_params::NextWitnessBindingPolicy,

@@ -695,7 +695,7 @@ where
     // decompose their coefficients. The whole-buffer certificate and physical
     // packed width therefore use the bound of the widest basis that emits
     // coefficients.
-    let coeff_abs = lp.witness_coeff_abs()?;
+    let coeff_abs = lp.witness_coeff_abs(None)?.abs();
     let mut out = {
         let _span = tracing::info_span!("ring_switch_allocate_output").entered();
         CpuRecursiveWitnessBuilder::new(witness_layout.live_coeff_len(), coeff_abs)?

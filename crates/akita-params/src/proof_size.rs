@@ -132,7 +132,7 @@ impl FoldProofShape {
         opening_batch: &OpeningClaimsLayout,
         extension_degree: usize,
         relation_geometry: RelationAddressGeometry,
-        predecessor: FoldPredecessor<'_>,
+        predecessor: FoldPredecessor,
         next_outer_payload: Option<&CommittedGroupParams>,
     ) -> Result<Self, AkitaError> {
         let rounds = relation_geometry.relation_point_variable_count();
