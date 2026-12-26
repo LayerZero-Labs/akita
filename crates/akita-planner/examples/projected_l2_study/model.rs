@@ -149,6 +149,16 @@ impl CellCap {
     }
 }
 
+/// What the verifier reads from setup, capped at the baseline's (`SetupAccount`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum VerifierCap {
+    /// The sum of every level's direct scan: verifier setup time.
+    ScanTotal,
+    /// The prefix read more than once (every level's scan but the root's, the terminal A
+    /// and every compression map): resident verifier setup.
+    Resident,
+}
+
 /// Which operator-norm filters the fold challenges carry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum OpNorm {
@@ -205,6 +215,9 @@ pub(crate) struct Axes {
     /// The root's first-direct setup capacity may not exceed the baseline's, and the root
     /// may take B slices to meet it.
     pub(crate) setup_capped: bool,
+    /// A cap at the baseline's value on what the verifier reads from setup, beside the setup
+    /// caps.
+    pub(crate) verifier_cap: Option<VerifierCap>,
     /// The root A matrix may sit over ring dimension 1024, beyond the Euclidean width
     /// table's 512.
     pub(crate) root_ring_1024: bool,
@@ -219,7 +232,7 @@ pub(crate) struct Axes {
 impl Axes {
     pub(crate) fn label(&self) -> String {
         format!(
-            "caps={} opnorm={} z={} root={} {} fit={}{}{}{}{}{}{}{}{}{}{}{}",
+            "caps={} opnorm={} z={} root={} {} fit={}{}{}{}{}{}{}{}{}{}{}{}{}",
             self.caps.label(),
             self.opnorm.label(),
             self.z_route.map_or("free", ZRoute::label),
@@ -268,6 +281,11 @@ impl Axes {
                 " setup<=baseline first-direct"
             } else {
                 ""
+            },
+            match self.verifier_cap {
+                None => "",
+                Some(VerifierCap::ScanTotal) => " verifier-scan-total<=baseline",
+                Some(VerifierCap::Resident) => " verifier-resident<=baseline",
             },
             if self.root_ring_1024 {
                 " root A ring<=1024"
@@ -939,6 +957,13 @@ pub(crate) struct Model {
     /// Largest setup prefix any searched level or the terminal may read, when the row
     /// caps it (`SetupAccount::setup_fields`).
     pub(crate) setup_fields_cap: Option<usize>,
+    /// Largest sum of the searched levels' direct verifier scans, when the row caps the
+    /// scan total: the baseline's total less the kept levels' scans.
+    pub(crate) scan_budget: Option<usize>,
+    /// Largest footprint of a searched level below the root, of the terminal A and of any
+    /// compression map, when the row caps the verifier's resident prefix
+    /// (`SetupAccount::verifier_reused`).
+    pub(crate) resident_cap: Option<usize>,
     /// Production's modulus profile, for the setup-sizing functions.
     pub(crate) sis_profile: SisModulusProfileId,
     /// Every level's shape pinned to the catalog's.
@@ -1274,9 +1299,13 @@ impl Model {
             })
             .collect();
         options.sort_by_key(|&(_, _, image)| image);
-        // Without setup caps every pair passes and ties go to the smaller ring, so a larger
-        // ring of an image already offered can never be chosen.
-        if self.setup_fields_cap.is_none() && self.setup_cap.is_none() {
+        // Without setup or verifier caps every pair passes and ties go to the smaller ring,
+        // so a larger ring of an image already offered can never be chosen.
+        if self.setup_fields_cap.is_none()
+            && self.setup_cap.is_none()
+            && self.scan_budget.is_none()
+            && self.resident_cap.is_none()
+        {
             options.dedup_by_key(|&mut (_, _, image)| image);
         }
         options
@@ -1646,16 +1675,28 @@ impl Model {
             pin.map(|pin| pin.d_d),
             geometry.d_a,
         );
-        // The B and D pair of least total image that meets the setup caps.
-        let mut outer: Option<(usize, LevelShape, usize, usize, usize)> = None;
+        // The B and D pair of least total image that meets the setup caps; under a scan
+        // budget, of least direct scan among those, since at equal image a level's bytes and
+        // next witness are the same. Across images the least image is kept even when a
+        // larger one would scan less, so a scan-capped row searches a subset of its space.
+        struct Outer {
+            /// Total image, then direct scan under a scan budget.
+            rank: (usize, usize),
+            shape: LevelShape,
+            d_image: usize,
+            payload_b_bytes: usize,
+            payload_d_bytes: usize,
+        }
+        let scan_ranked = self.scan_budget.is_some();
+        let mut outer: Option<Outer> = None;
         for &(n_b, d_b, _) in &b_options {
             for &(n_d, d_d, d_image) in &d_options {
-                // B's image is at least `n_b * d_b` (one slice), and only a strictly smaller
-                // total replaces the best pair.
-                if outer
-                    .as_ref()
-                    .is_some_and(|&(image, ..)| n_b * d_b + d_image >= image)
-                {
+                // B's image is at least `n_b * d_b` (one slice), and only a smaller total, or
+                // under a scan budget an equal one, replaces the best pair.
+                if outer.as_ref().is_some_and(|best| {
+                    let bound = n_b * d_b + d_image;
+                    bound > best.rank.0 || (bound == best.rank.0 && !scan_ranked)
+                }) {
                     continue;
                 }
                 let shape = LevelShape {
@@ -1689,7 +1730,7 @@ impl Model {
                 ) else {
                     continue;
                 };
-                if let Some(cap) = self.setup_fields_cap {
+                if self.setup_fields_cap.is_some() || self.resident_cap.is_some() {
                     let chains = if compressed {
                         match (
                             field.compressed_image(b_image),
@@ -1701,28 +1742,51 @@ impl Model {
                     } else {
                         [0, 0]
                     };
-                    let fits = LevelShape { slices, ..shape }
+                    let Ok(footprint) = LevelShape { slices, ..shape }
                         .footprint_with(field.claim_ext_degree, chains)
-                        .is_ok_and(|footprint| footprint <= cap);
-                    if !fits {
+                    else {
+                        continue;
+                    };
+                    // The root's scan streams, so only its compression maps are resident.
+                    let resident = if index == 0 {
+                        chains[0].max(chains[1])
+                    } else {
+                        footprint
+                    };
+                    if self.setup_fields_cap.is_some_and(|cap| footprint > cap)
+                        || self.resident_cap.is_some_and(|cap| resident > cap)
+                    {
                         continue;
                     }
                 }
-                if outer
-                    .as_ref()
-                    .is_none_or(|&(image, ..)| b_image + d_image < image)
-                {
-                    outer = Some((
-                        b_image + d_image,
-                        LevelShape { slices, ..shape },
+                let scan = if scan_ranked {
+                    let Ok(scan) = LevelShape { slices, ..shape }.active(field.claim_ext_degree)
+                    else {
+                        continue;
+                    };
+                    scan
+                } else {
+                    0
+                };
+                let rank = (b_image + d_image, scan);
+                if outer.as_ref().is_none_or(|best| rank < best.rank) {
+                    outer = Some(Outer {
+                        rank,
+                        shape: LevelShape { slices, ..shape },
                         d_image,
                         payload_b_bytes,
                         payload_d_bytes,
-                    ));
+                    });
                 }
             }
         }
-        let (_, shape, d_image, payload_b_bytes, payload_d_bytes) = outer?;
+        let Outer {
+            shape,
+            d_image,
+            payload_b_bytes,
+            payload_d_bytes,
+            ..
+        } = outer?;
         let LevelShape {
             n_b,
             d_b,
@@ -1931,13 +1995,18 @@ impl Model {
         } = self.rank_rule(&geometry, blocks, cap, |log2| {
             self.sis.min_rank(d_a, self.priced(log2)?)
         })?;
-        if let Some(setup_cap) = self.setup_fields_cap {
+        if let Some(cap) = self
+            .setup_fields_cap
+            .into_iter()
+            .chain(self.resident_cap)
+            .min()
+        {
             let matrix = TerminalShape {
                 d_a,
                 n_a,
                 width: positions * source.commit_digits,
             };
-            if matrix.footprint().ok()? > setup_cap {
+            if matrix.footprint().ok()? > cap {
                 return None;
             }
         }

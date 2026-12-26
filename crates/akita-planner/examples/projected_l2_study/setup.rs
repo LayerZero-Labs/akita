@@ -30,7 +30,7 @@ use akita_schedules::planner_support::first_direct_setup_capacity_for_schedule;
 
 use crate::baseline::{Baseline, BaselineLevel};
 use crate::json::object;
-use crate::model::{beyond_cap_maps, beyond_cap_setup, Model};
+use crate::model::{beyond_cap_maps, beyond_cap_setup, Level, Model};
 use crate::search::Plan;
 use crate::StudyError;
 
@@ -155,6 +155,26 @@ pub(crate) struct LevelShape {
 }
 
 impl LevelShape {
+    /// The matrix shapes of a searched `level` whose source has `commit_digits` digits.
+    pub(crate) fn of(level: &Level, commit_digits: usize) -> Self {
+        Self {
+            d_a: level.geometry.d_a,
+            d_b: level.d_b,
+            d_d: level.d_d,
+            n_a: level.n_a,
+            n_b: level.n_b,
+            n_d: level.n_d,
+            positions: level.geometry.positions,
+            commit_digits,
+            blocks: level.blocks,
+            slices: level.slices,
+            digits_t: level.digits_t,
+            digits_e: level.digits_e,
+            subring: level.geometry.subring,
+            compressed: level.compressed,
+        }
+    }
+
     fn a(&self) -> CommitmentSetupMatrixShape {
         CommitmentSetupMatrixShape {
             rows: self.n_a,
@@ -369,22 +389,7 @@ pub(crate) fn plan(
         .collect();
     let mut source = plan.root.witness;
     for level in &plan.levels {
-        shapes.push(LevelShape {
-            d_a: level.geometry.d_a,
-            d_b: level.d_b,
-            d_d: level.d_d,
-            n_a: level.n_a,
-            n_b: level.n_b,
-            n_d: level.n_d,
-            positions: level.geometry.positions,
-            commit_digits: source.commit_digits,
-            blocks: level.blocks,
-            slices: level.slices,
-            digits_t: level.digits_t,
-            digits_e: level.digits_e,
-            subring: level.geometry.subring,
-            compressed: level.compressed,
-        });
+        shapes.push(LevelShape::of(level, source.commit_digits));
         source = level.output;
     }
     searched(

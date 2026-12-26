@@ -7,7 +7,8 @@
 //! cost at most `cost_slack` bytes higher: at most `cost_slack` bytes lost per level. To
 //! bound memory, only the cheapest partial schedule per `(cells, energy, cell bound)` cell of a
 //! log grid enters the comparison. The `-grid2` rows rerun with the grid twice as fine in
-//! every direction and half the slack.
+//! every direction and half the slack. Under a scan budget the direct scans paid so far are
+//! one more coordinate of the partial schedule, of its dominance and of its grid cell.
 
 use std::time::{Duration, Instant};
 
@@ -17,6 +18,7 @@ use crate::model::{
     RootPin, Storage, Terminal, TerminalWire, Witness,
 };
 use crate::proj::ProjectionCache;
+use crate::setup::LevelShape;
 
 /// Ring dimensions of the Euclidean width table, then the catalog's widest root ring.
 const INNER_RING_DIMENSIONS: [usize; 5] = [64, 128, 256, 512, 1024];
@@ -35,6 +37,8 @@ const MAX_TERMINAL_BLOCKS: usize = 128;
 /// Levels below this index must use coefficient packing and compressed payloads, as in
 /// the shipped protocol.
 const PACKED_PREFIX_LEVELS: usize = 2;
+/// Grid cells per octave of the direct scans paid so far, under a scan budget.
+const SCAN_CELLS_PER_OCTAVE: f64 = 8.0;
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Objective {
@@ -239,6 +243,8 @@ struct Node {
 pub(crate) struct State {
     witness: Witness,
     cost: f64,
+    /// Direct verifier scans of the searched levels so far; 0 without a scan budget.
+    scan: usize,
     node: Option<usize>,
     /// Index of the root source this partial schedule started from.
     root: usize,
@@ -250,8 +256,8 @@ pub(crate) struct State {
 }
 
 /// Grid cell of a partial schedule: payload and packing restrictions, priced relation
-/// rounds, and the log-grid cells of its cell count, energy and cell bound.
-type GridKey = (bool, bool, usize, i64, i64, i64);
+/// rounds, and the log-grid cells of its cell count, energy, cell bound and scans paid.
+type GridKey = (bool, bool, usize, i64, i64, i64, i64);
 
 /// The cheapest candidate per grid cell, with the level that reached it. Its node is
 /// recorded only once it survives dominance pruning, which bounds memory by the kept
@@ -263,9 +269,9 @@ type Frontier = FxHashMap<GridKey, (State, Node)>;
 /// From that depth on a fold does not depend on its depth: `geometries`, `digit_bases` and
 /// the payload modes read the index only below `PACKED_PREFIX_LEVELS` or at 0, and
 /// `Model::level` and `Model::terminal` only at 0. An archived state expanded at depth `i`
-/// with no more cells, energy, cell bound or priced rounds, the same restrictions, and a
-/// cost in the same `cost_slack` tier or a lower one than a candidate for depth `j > i` has
-/// at least as many levels left. So every continuation of the candidate, terminal
+/// with no more cells, energy, cell bound, scans paid or priced rounds, the same
+/// restrictions, and a cost in the same `cost_slack` tier or a lower one than a candidate for
+/// depth `j > i` has at least as many levels left. So every continuation of the candidate, terminal
 /// included, is also a continuation of the archived state at no higher cost, which the
 /// search has already explored; the candidate is dropped under the same rule as
 /// `undominated`. A query reads the candidate's grid cell and the seven cells one step
@@ -283,7 +289,7 @@ impl Archive {
 
     fn dominates(&self, key: GridKey, candidate: &State, cost_slack: f64) -> bool {
         let tier = |state: &State| (state.cost / cost_slack).floor() as i64;
-        let (raw_started, packing_ended, rounds, cells, energy, cell_bound) = key;
+        let (raw_started, packing_ended, rounds, cells, energy, cell_bound, scan) = key;
         (0..8).any(|step: i64| {
             let neighbour = (
                 raw_started,
@@ -292,12 +298,14 @@ impl Archive {
                 cells - (step & 1),
                 energy - ((step >> 1) & 1),
                 cell_bound - ((step >> 2) & 1),
+                scan,
             );
             self.cells.get(&neighbour).is_some_and(|archived| {
                 archived.iter().any(|other| {
                     other.witness.cells <= candidate.witness.cells
                         && other.witness.energy <= candidate.witness.energy
                         && other.witness.cell_bound <= candidate.witness.cell_bound
+                        && other.scan <= candidate.scan
                         && tier(other) <= tier(candidate)
                 })
             })
@@ -516,9 +524,24 @@ impl Search<'_> {
             let compressed = level.compressed;
             let geometry = level.geometry;
             let cost = state.cost + self.level_cost(&level);
+            let scan = match self.model.scan_budget {
+                Some(budget) => {
+                    let Some(scan) = LevelShape::of(&level, state.witness.commit_digits)
+                        .active(self.model.field.claim_ext_degree)
+                        .ok()
+                        .map(|scan| state.scan + scan)
+                        .filter(|&scan| scan <= budget)
+                    else {
+                        return;
+                    };
+                    scan
+                }
+                None => 0,
+            };
             let candidate = State {
                 witness: level.output,
                 cost,
+                scan,
                 node: None,
                 root: state.root,
                 raw_started: state.raw_started || !compressed,
@@ -551,6 +574,11 @@ impl Search<'_> {
             ((witness.cells as f64).log2() * self.grid.cells_per_octave).ceil() as i64,
             (witness.energy.log2() * self.grid.energy_per_octave).ceil() as i64,
             (witness.cell_bound.log2() * self.grid.cell_bound_per_octave).ceil() as i64,
+            if state.scan == 0 {
+                0
+            } else {
+                ((state.scan as f64).log2() * SCAN_CELLS_PER_OCTAVE).ceil() as i64
+            },
         )
     }
 
@@ -695,6 +723,7 @@ impl Search<'_> {
             .map(|(root, source)| State {
                 witness: source.witness,
                 cost: 0.0,
+                scan: 0,
                 node: None,
                 root,
                 raw_started: prefix.is_some_and(|prefix| prefix.raw_started),
@@ -809,6 +838,7 @@ impl State {
         Self {
             witness,
             cost: 0.0,
+            scan: 0,
             node: None,
             root: 0,
             raw_started: levels.iter().any(|level| !level.compressed),
@@ -818,8 +848,8 @@ impl State {
 }
 
 /// Drop every partial schedule that another one dominates: no more cells, no more energy,
-/// no larger cell bound, no more priced relation rounds, no payload restriction the other
-/// lacks, and a cost in the same `cost_slack`-wide tier or a lower one. The dominating
+/// no larger cell bound, no more scans paid, no more priced relation rounds, no payload
+/// restriction the other lacks, and a cost in the same `cost_slack`-wide tier or a lower one. The dominating
 /// schedule can run the same continuation, so each level loses at most `cost_slack` bytes.
 fn undominated(
     mut states: Vec<(State, Node)>,
@@ -838,6 +868,7 @@ fn undominated(
             other.witness.cells <= state.witness.cells
                 && other.witness.energy <= state.witness.energy
                 && other.witness.cell_bound <= state.witness.cell_bound
+                && other.scan <= state.scan
                 && rounds(other) <= rounds(&state)
                 && (!other.raw_started || state.raw_started)
                 && (!other.packing_ended || state.packing_ended)

@@ -58,7 +58,7 @@ use akita_sis_estimator::akita::AkitaModulusProfileId;
 use baseline::{Baseline, BaselineLevel, Case, DEFAULT_CASES};
 use model::{
     Axes, Caps, CatalogPins, CatalogPrefix, CellCap, DrawChoice, FrozenRoot, Geometry, KeptPrefix,
-    LevelPin, Model, OpNorm, RootPin, Storage, Witness, ZRoute, SHIPPED_MARKOV,
+    LevelPin, Model, OpNorm, RootPin, Storage, VerifierCap, Witness, ZRoute, SHIPPED_MARKOV,
 };
 use proj::ProjectionCache;
 use search::{root_log_bases, Grid, Objective, Plan, RootSource, Search, Searched};
@@ -134,6 +134,15 @@ fn build_model(baseline: &Baseline, axes: Axes) -> Result<Model, StudyError> {
         frozen_root,
         setup_cap: caps.map(|(first_direct, _)| first_direct),
         setup_fields_cap: caps.map(|(_, setup_fields)| setup_fields),
+        scan_budget: (axes.verifier_cap == Some(VerifierCap::ScanTotal)).then(|| {
+            let scans = &baseline.setup.scans;
+            scans
+                .iter()
+                .sum::<usize>()
+                .saturating_sub(scans[..kept.len()].iter().sum())
+        }),
+        resident_cap: (axes.verifier_cap == Some(VerifierCap::Resident))
+            .then(|| baseline.setup.verifier_reused()),
         sis_profile: baseline.sis_profile,
         pins,
     })
@@ -277,7 +286,7 @@ fn execute(baseline: &Baseline, run: &Run) -> Result<Outcome, StudyError> {
     let mut tried = Vec::new();
     for axes in candidates {
         let model = build_model(baseline, axes)?;
-        let searched = Search {
+        let mut searched = Search {
             model: &model,
             objective: run.objective,
             grid: run.grid,
@@ -285,6 +294,22 @@ fn execute(baseline: &Baseline, run: &Run) -> Result<Outcome, StudyError> {
             threads,
         }
         .run(&root_sources(baseline, &axes)?);
+        // The search holds its own levels to a verifier cap; the kept catalog levels' scans
+        // are fixed, so only the whole schedule's setup shows whether a prefix meets it.
+        if let (Some(cap), Some(plan)) = (axes.verifier_cap, &searched.plan) {
+            let account = setup::plan(baseline, &model, plan)?;
+            let within = match cap {
+                VerifierCap::ScanTotal => {
+                    account.scans.iter().sum::<usize>() <= baseline.setup.scans.iter().sum()
+                }
+                VerifierCap::Resident => {
+                    account.verifier_reused() <= baseline.setup.verifier_reused()
+                }
+            };
+            if !within {
+                searched.plan = None;
+            }
+        }
         tried.push(format!(
             "{:?}: {}",
             axes.prefix,
@@ -510,6 +535,7 @@ fn spec_as_written() -> Axes {
         level0_e_shift: false,
         i16_cells_only: false,
         setup_capped: false,
+        verifier_cap: None,
         root_ring_1024: false,
         root_basis_searched: false,
         catalog_shapes: false,
@@ -660,6 +686,12 @@ fn definition(group: &str) -> Option<&'static str> {
         "+7-capped-code-filters" => Some(
             "+7-capped without +5: no evaluation-trace filter at 256 or 512",
         ),
+        "+7-capped-scan" => Some(
+            "+7-capped with the verifier's setup scan total at most the baseline's",
+        ),
+        "+7-capped-resident" => Some(
+            "+7-capped with the verifier's resident setup prefix at most the baseline's",
+        ),
         "A-catalog-shapes" => Some(
             "A at the catalog's shapes level by level, the catalog's root kept as shipped",
         ),
@@ -682,6 +714,7 @@ fn status(group: &str) -> &'static str {
         "typical" | "typical-i8" => "heuristic",
         "+4" => "not-adopted",
         "+6+root" | "+7-capped-proved" | "+7-capped-code-filters" => "ablation",
+        "+7-capped-scan" | "+7-capped-resident" => "sensitivity",
         "+7+e0" | "+6-untied" | "+5-packed-kept" | "A+6" | "recommended+6" => "proposed",
         _ => "sensitivity",
     }
@@ -749,6 +782,23 @@ fn study_runs(case: usize, kept_max: usize) -> Vec<Run> {
             "+7-capped-code-filters",
             Axes {
                 opnorm: OpNorm::Code,
+                ..capped(stack)
+            },
+            identity,
+        );
+        // What holding the verifier's setup reads at the catalog's costs.
+        push(
+            "+7-capped-scan",
+            Axes {
+                verifier_cap: Some(VerifierCap::ScanTotal),
+                ..capped(stack)
+            },
+            identity,
+        );
+        push(
+            "+7-capped-resident",
+            Axes {
+                verifier_cap: Some(VerifierCap::Resident),
                 ..capped(stack)
             },
             identity,
