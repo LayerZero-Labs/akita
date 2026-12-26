@@ -10,6 +10,7 @@
 
 use crate::descriptor_bytes::{push_u128, push_u32, push_usize};
 use crate::layout::digit_math::isqrt_ceil;
+use crate::signed_digit::balanced_digit_abs;
 use crate::{
     CommittedGroupParams, GadgetDigits, GroupOpenPhaseParams, OpeningMethod, SegmentBound,
 };
@@ -213,9 +214,9 @@ pub(crate) fn response_plane_envelope(
     plane: usize,
     cells: u128,
 ) -> Option<u128> {
-    let top_plane = digits.num_digits.checked_sub(1)?;
+    let top_plane = response_top_plane(digits).ok()?;
     let radix = 1u128.checked_shl(digits.log_basis)?;
-    let half = radix / 2;
+    let half = balanced_digit_abs(digits.log_basis)?;
     match plane.cmp(&top_plane) {
         std::cmp::Ordering::Less => half.checked_mul(half)?.checked_mul(cells),
         std::cmp::Ordering::Equal => {
