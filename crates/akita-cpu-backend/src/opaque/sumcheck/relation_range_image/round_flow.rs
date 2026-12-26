@@ -59,11 +59,12 @@ impl<E: Field + Ring + Unreduced + Fold> RelationRoundState<E> {
             } => {
                 if let Some(moments) = relation_moments {
                     let virt_terms = match witness {
-                        WitnessState::CompactPrefix(compact_witness) => self
-                            .compute_compact_partial_lane_coefficient_round_norm_terms(
-                                compact_witness.view(),
+                        WitnessState::CompactPrefix(compact_witness) => {
+                            compact_witness.dispatch(CompactPartialLaneNormTerms {
+                                state: &*self,
                                 weights,
-                            ),
+                            })
+                        }
                         WitnessState::FoldedSuffix(folded_witness) => self
                             .compute_folded_partial_lane_coefficient_round_norm_terms(
                                 folded_witness,
@@ -107,14 +108,10 @@ impl<E: Field + Ring + Unreduced> RelationRoundState<E> {
     ) -> (RoundMessage<E>, UnivariatePoly<E>) {
         let (virt_terms, rel_coeffs) = match witness {
             WitnessState::CompactPrefix(compact_witness) => {
-                if self.use_partial_lane_coefficient_round() {
-                    self.compute_compact_partial_lane_coefficient_round_terms(
-                        compact_witness.view(),
-                        weights,
-                    )
-                } else {
-                    self.compute_round_compact_dense_terms(compact_witness.view(), weights)
-                }
+                compact_witness.dispatch(CompactQuotientRoundTerms {
+                    state: self,
+                    weights,
+                })
             }
             WitnessState::FoldedSuffix(folded_witness) => {
                 if self.use_partial_lane_coefficient_round() {
@@ -129,32 +126,48 @@ impl<E: Field + Ring + Unreduced> RelationRoundState<E> {
         };
         self.combine_terms(virt_terms, rel_coeffs)
     }
+}
 
-    #[inline]
-    pub(super) fn build_compact_w_fold_lut(
-        compact_witness: PackedSignedDigitView<'_>,
-        r: E,
-    ) -> CompactPairFoldLut<E> {
-        let bounds = compact_witness.bounds();
-        CompactPairFoldLut::from_contiguous_range(
-            -i16::from(bounds.negative_abs_max()),
-            i16::from(bounds.positive_max()),
-            r,
-        )
+struct CompactQuotientRoundTerms<'a, E: Field> {
+    state: &'a RelationRoundState<E>,
+    weights: &'a RelationWeightFactorization<E>,
+}
+
+impl<'a, E: Field + Ring + Unreduced> CoeffKernel for CompactQuotientRoundTerms<'a, E> {
+    type Output = (NormRoundTerms<'a, E>, RoundMessage<E>);
+
+    fn run<S: CoeffSlab>(self, slab: S) -> Self::Output {
+        if self.state.use_partial_lane_coefficient_round() {
+            self.state
+                .compute_compact_partial_lane_coefficient_round_terms(slab, self.weights)
+        } else {
+            self.state
+                .compute_round_compact_dense_terms(slab, self.weights)
+        }
     }
+}
 
-    pub(super) fn materialize_compact_witness(
-        compact_witness: PackedSignedDigitView<'_>,
-        fold_lut: &CompactPairFoldLut<E>,
-    ) -> Vec<E> {
-        cfg_into_iter!(0..compact_witness.len().div_ceil(2))
-            .map(|j| {
-                fold_lut.fold(
-                    compact_witness.get(2 * j).map_or(0, i16::from),
-                    compact_witness.get(2 * j + 1).map_or(0, i16::from),
-                )
-            })
-            .collect()
+struct CompactPartialLaneNormTerms<'a, E: Field> {
+    state: &'a RelationRoundState<E>,
+    weights: &'a RelationWeightFactorization<E>,
+}
+
+impl<'a, E: Field + Ring + Unreduced> CoeffKernel for CompactPartialLaneNormTerms<'a, E> {
+    type Output = NormRoundTerms<'a, E>;
+
+    fn run<S: CoeffSlab>(self, slab: S) -> Self::Output {
+        self.state
+            .compute_compact_partial_lane_coefficient_round_norm_terms(slab, self.weights)
+    }
+}
+
+struct FirstBind<E>(E);
+
+impl<E: Field + Unreduced> CoeffKernel for FirstBind<E> {
+    type Output = Vec<E>;
+
+    fn run<S: CoeffSlab>(self, slab: S) -> Vec<E> {
+        slab.first_bind(self.0)
     }
 }
 
@@ -166,9 +179,7 @@ impl<E: Field + Ring + Unreduced + Fold> RelationRoundState<E> {
         self.linear_terms.fold_coefficients(r);
         match witness {
             WitnessState::CompactPrefix(compact_witness) => {
-                let compact_view = compact_witness.view();
-                let fold_lut = Self::build_compact_w_fold_lut(compact_view, r);
-                let folded = Self::materialize_compact_witness(compact_view, &fold_lut);
+                let folded = compact_witness.dispatch(FirstBind(r));
                 *witness = WitnessState::FoldedSuffix(folded);
             }
             WitnessState::FoldedSuffix(folded_witness) => {
@@ -198,11 +209,7 @@ impl<E: Field + Ring + Unreduced + Fold> RelationRoundState<E> {
         let mut next_alpha_factor = weights.common_alpha_factor().to_vec();
         fold_evals_in_place(&mut next_alpha_factor, r);
         let folded_witness = match &mut *witness {
-            WitnessState::CompactPrefix(compact_witness) => {
-                let compact_view = compact_witness.view();
-                let fold_lut = Self::build_compact_w_fold_lut(compact_view, r);
-                Self::materialize_compact_witness(compact_view, &fold_lut)
-            }
+            WitnessState::CompactPrefix(compact_witness) => compact_witness.dispatch(FirstBind(r)),
             WitnessState::FoldedSuffix(folded_witness) if fuse_next_round => {
                 if let Some(moments) = relation_moments.as_ref() {
                     let (next_folded_witness, virt_terms) = self
@@ -336,7 +343,6 @@ impl<E: Field + Ring + Unreduced + Fold> SumcheckInstanceProver<E> for RelationR
 #[cfg(test)]
 mod tests {
     use super::*;
-    use jolt_field::{Ext2, ExtField, Prime64Offset59};
 
     #[test]
     fn round_hooks_after_completion_panic() {
@@ -368,32 +374,6 @@ mod tests {
                 }
             }))
             .is_err());
-        }
-    }
-
-    #[test]
-    fn compact_fold_uses_stored_extrema_and_zero_padding() {
-        type F = Prime64Offset59;
-        type E = Ext2<F>;
-        let r = E::from_base_fn(|i| F::from_u64(19 + 7 * i as u64));
-        for digits in [
-            vec![],
-            vec![0],
-            vec![3, 1, 2],
-            vec![-4, -1, -2],
-            vec![-128, 127, 0],
-        ] {
-            let witness = PackedSignedDigits::from_i8_digits_auto(digits.clone());
-            let lut = RelationRoundState::<E>::build_compact_w_fold_lut(witness.view(), r);
-            let mut values = digits;
-            values.push(0);
-            for &left in &values {
-                for &right in &values {
-                    let l = E::from_i64(i64::from(left));
-                    let expected = l + r * (E::from_i64(i64::from(right)) - l);
-                    assert_eq!(lut.fold(i16::from(left), i16::from(right)), expected);
-                }
-            }
         }
     }
 }

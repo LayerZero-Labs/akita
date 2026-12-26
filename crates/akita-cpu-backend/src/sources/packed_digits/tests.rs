@@ -223,6 +223,28 @@ fn zero_padding_is_metadata_not_encoded_storage() {
 }
 
 #[test]
+fn view_zero_padding_never_exposes_stored_digits() {
+    let digits = (0..70)
+        .map(|index| (index % 4) as i8 - 2)
+        .collect::<Vec<_>>();
+    let packed = PackedSignedDigits::from_i8_digits(digits.clone(), 2).unwrap();
+    let tail = packed
+        .view()
+        .slice(60..70)
+        .unwrap()
+        .zero_padded(16)
+        .unwrap();
+    let expected = digits[60..]
+        .iter()
+        .copied()
+        .chain([0; 6])
+        .collect::<Vec<_>>();
+    assert_eq!(tail.iter().collect::<Vec<_>>(), expected);
+    assert!(tail.zero_padded(9).is_err());
+    assert!(packed.view().slice(0..60).unwrap().zero_padded(70).is_err());
+}
+
+#[test]
 fn random_access_matches_the_source() {
     let mut rng = StdRng::seed_from_u64(0xb17b_0a4d);
     for bit_width in 1..=8 {

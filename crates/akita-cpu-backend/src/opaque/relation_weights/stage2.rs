@@ -581,7 +581,7 @@ mod tests {
             .zip(&digits)
             .map(|(weight, &digit)| *weight * E::from_i64(i64::from(digit)))
             .sum::<E>();
-        assert_eq!(additional.input_claim(&witness), expected);
+        assert_eq!(additional.input_claim(witness.view()), expected);
     }
 
     #[test]

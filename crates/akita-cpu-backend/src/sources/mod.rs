@@ -11,6 +11,7 @@ pub(crate) mod poly;
 pub(crate) mod poly_helpers;
 pub(crate) mod signed_blocks;
 pub(crate) mod sparse_ring;
+pub(crate) mod witness_coeffs;
 
 pub use dense::DensePoly;
 pub(crate) use onehot::commit_onehot_sources;
