@@ -140,6 +140,7 @@ pub(crate) fn derive_shape(
     };
     let (a_cap, norm_proof_shape) = check_key_kinds(lp)?;
     check_a_norm_proof_shape(lp, norm_proof_shape)?;
+    check_direct_route_radix(lp, stored)?;
     stored.challenge_filter.check_config(lp.own_group())?;
     check_sizes(stored, domain_vars, layout.live_coeff_len())?;
     // `δ` fixes the response route: the direct route at `δ = 1`, the
@@ -275,6 +276,23 @@ fn check_a_norm_proof_shape(
     if shape != direct {
         return Err(reject(format!(
             "A's norm-proof shape is {shape:?}, not {direct:?}"
+        )));
+    }
+    Ok(())
+}
+
+/// At one fold digit the stored response radix is the opening radix, its
+/// canonical value: no check reads it there, and pinning it gives the level
+/// one encoding.
+fn check_direct_route_radix(
+    lp: &CommittedGroupParams,
+    stored: &ProjectedL2Params,
+) -> Result<(), AkitaError> {
+    let log_basis_open = lp.open().digits.log_basis;
+    if lp.num_digits_fold() == 1 && stored.response_log_basis != log_basis_open {
+        return Err(reject(format!(
+            "at one fold digit the response radix 2^{} is not the opening radix 2^{log_basis_open}",
+            stored.response_log_basis
         )));
     }
     Ok(())

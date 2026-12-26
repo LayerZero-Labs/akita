@@ -41,6 +41,14 @@ pub(crate) fn derive_shape(
     ))
 }
 
+/// `δ − 1`, the top plane of the response digits `digits`.
+pub(crate) fn response_top_plane(digits: GadgetDigits) -> Result<usize, AkitaError> {
+    digits
+        .num_digits
+        .checked_sub(1)
+        .ok_or_else(|| AkitaError::InvalidSetup("projected L2 level has no fold digit".into()))
+}
+
 /// `(M, (M − 1)/(B − 1))` for `δ = planes` response digits of radix `B`, with
 /// `M = B^{δ−1}` the weight of the top plane and `(M − 1)/(B − 1) =
 /// 1 + B + … + B^{δ−2}`, so that `H_low = (B/2)·(M − 1)/(B − 1)` bounds the
@@ -110,9 +118,7 @@ impl CommittedGroupParams {
             }
         };
         let planes = digits.num_digits;
-        let top_plane = planes.checked_sub(1).ok_or_else(|| {
-            AkitaError::InvalidSetup("projected L2 level has no fold digit".into())
-        })?;
+        let top_plane = response_top_plane(digits)?;
         if top_plane == 0 {
             for piece in stored
                 .pieces
@@ -409,7 +415,10 @@ pub struct ProjectedL2Params {
     /// `log₂ B`, the radix of the response digits `ẑ`, which the level's
     /// fold-digit count `δ` counts. The opening digits `ê` keep
     /// `log_basis_open`; read through
-    /// [`CommittedGroupParams::projected_response_digits`].
+    /// [`CommittedGroupParams::projected_response_digits`]. At `δ = 1` the
+    /// response is its one digit and no check reads the radix, so the level
+    /// checks hold it to its canonical value there, `log_basis_open`: the
+    /// radix a digit-range level's single fold digit takes.
     pub response_log_basis: u32,
     /// The parts, in the order of the level's projections. The order of parts
     /// and pieces is not canonical; the level descriptor binds the stored one.

@@ -333,6 +333,14 @@ fn rejects_an_a_norm_proof_shape_other_than_direct() {
 }
 
 #[test]
+fn rejects_a_one_digit_response_radix_off_the_opening_radix() {
+    let fixture = Fixture::new(1);
+    let mut stored = fixture.stored();
+    stored.response_log_basis = 4;
+    assert_rejects(fixture.derive(stored), "is not the opening radix 2^3");
+}
+
+#[test]
 fn rejects_square_sets_that_miss_a_cell() {
     let fixture = Fixture::new(1);
     let mut stored = fixture.stored();
@@ -587,13 +595,30 @@ fn the_response_digits_take_their_own_radix() {
     stored.pieces[0].cap = 2_048;
     stored.pieces[3].cap = 67_294_356;
     let shape = fixture.derive(stored.clone()).unwrap();
-    assert_eq!(shape.projected_l2().unwrap().cap_z2(), CAP_Z2);
-    let mut lp = fixture.lp.clone();
-    lp.projected_l2 = Some(stored.clone());
-    assert_eq!(
-        lp.projected_response_digits(),
-        Some(GadgetDigits::new(2, 2))
-    );
+    let shape = shape.projected_l2().unwrap();
+    assert_eq!(shape.cap_z2(), CAP_Z2);
+    assert_eq!(shape.response_planes().log_radix(), 2);
+
+    // The response-norm check weights the top plane by 4: at the caps it
+    // reaches `cap_Z2` exactly, where weights of the opening radix 8 would
+    // give `46 + 8·8,204 = 65,678 > 32,862`. `8,204² + 1` is the least
+    // top-plane sum whose root rounds above the top cap's.
+    let mut sums = shape
+        .square_sets()
+        .iter()
+        .map(|set| set.cap())
+        .collect::<Vec<_>>();
+    shape.check_response_norm(&sums).unwrap();
+    let top = shape
+        .square_sets()
+        .iter()
+        .position(|set| set.cells() == ProjectedCells::ResponsePlane { plane: 1 })
+        .unwrap();
+    sums[top] = 8_204 * 8_204 + 1;
+    assert!(matches!(
+        shape.check_response_norm(&sums),
+        Err(AkitaError::InvalidProof)
+    ));
 
     // The opening digits' radix prices the planes differently.
     stored.response_log_basis = 3;

@@ -196,15 +196,24 @@ impl GadgetDigits {
     /// kernel enters it: the prover's storage admission compares the cell
     /// bounds with its widths.
     pub fn validate_projected_fold(&self, field_bits: u32) -> Result<(), AkitaError> {
-        if !(1..=31).contains(&self.log_basis)
-            || self.num_digits == 0
-            || self.num_digits > compute_num_digits_field_width(field_bits, self.log_basis)
-        {
+        if !(1..=31).contains(&self.log_basis) {
+            return Err(AkitaError::InvalidSetup(format!(
+                "projected L2 response radix 2^{} is not from 2 to 2^31, whose balanced \
+                 digits fit the 2^31 - 1 cell bound",
+                self.log_basis
+            )));
+        }
+        if self.num_digits == 0 {
             return Err(AkitaError::InvalidSetup(
-                "projected L2 response radix or fold-digit count exceeds the field decomposition \
-                 or the 2^31 - 1 cell bound"
-                    .to_string(),
+                "projected L2 level has no fold digit".to_string(),
             ));
+        }
+        if self.num_digits > compute_num_digits_field_width(field_bits, self.log_basis) {
+            return Err(AkitaError::InvalidSetup(format!(
+                "projected L2 fold-digit count {} exceeds the {field_bits}-bit field \
+                 decomposition at radix 2^{}",
+                self.num_digits, self.log_basis
+            )));
         }
         Ok(())
     }
@@ -282,6 +291,21 @@ impl<M: MatrixDescriptorBytes> RoleParams<M> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn projected_fold_digits_name_the_limit_they_exceed() {
+        let error =
+            |digits: GadgetDigits| digits.validate_projected_fold(128).unwrap_err().to_string();
+        // `⌈128/31⌉ = 5` digits of radix 2^31 decompose the field; a sixth
+        // does not.
+        GadgetDigits::new(31, 5)
+            .validate_projected_fold(128)
+            .unwrap();
+        assert!(error(GadgetDigits::new(31, 6)).contains("exceeds the 128-bit field"));
+        assert!(error(GadgetDigits::new(32, 1)).contains("2^31 - 1 cell bound"));
+        assert!(error(GadgetDigits::new(0, 1)).contains("2^31 - 1 cell bound"));
+        assert!(error(GadgetDigits::new(2, 0)).contains("no fold digit"));
+    }
 
     #[test]
     fn block_geometry_accepts_the_exact_ceiling_split() {

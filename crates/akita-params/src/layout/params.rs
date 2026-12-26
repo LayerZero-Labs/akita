@@ -567,9 +567,7 @@ impl CommittedGroupParams {
                 AkitaError::InvalidSetup("witness log basis has no signed-digit kernel".into())
             });
         };
-        log_basis
-            .checked_sub(1)
-            .and_then(|shift| 1u128.checked_shl(shift))
+        crate::signed_digit::balanced_digit_abs(log_basis)
             .and_then(|digit| u64::try_from(digit.max(response)).ok())
             .ok_or_else(|| {
                 AkitaError::InvalidSetup("projected L2 witness bound overflows u64".into())
