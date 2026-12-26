@@ -512,6 +512,10 @@ fn materialized_snapshot_rows(
                             "balanced(bound={})",
                             contract.decomposition().log_commit_bound,
                         ),
+                        akita_params::sis::CommittedSourceClass::Bits => {
+                            logical_key.push_str("bits");
+                            Ok(())
+                        }
                     }
                     .map_err(|error| format!("write producer contract key: {error}"))?;
                 }

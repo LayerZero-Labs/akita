@@ -50,6 +50,13 @@ pub enum CommittedSourceClass {
     /// Admissibility is a magnitude question only, so it is decided by
     /// [`CommittedSourceContract::accepted_bounds`].
     BalancedSignedDigit,
+    /// Every coefficient is `0` or `1`, with no sparsity condition.
+    ///
+    /// One exact digit plane, priced as `‖s‖∞ = 1` and `‖s‖² ≤ n`. The declared
+    /// `log_commit_bound` must be 1, the digit depth of one plane; the admitted
+    /// interval is `[0, 1]`, which no signed bound expresses (`1` is `[-1, 0]`, `2`
+    /// is `[-2, 1]`).
+    Bits,
 }
 
 impl CommittedSourceClass {
@@ -63,7 +70,7 @@ impl CommittedSourceClass {
             Self::UnitOneHot { source_chunk_size } => HonestFoldPolicySpec::UnitOneHot(
                 UnitOneHotFoldPolicy::canonical(field_bits, source_chunk_size),
             ),
-            Self::BalancedSignedDigit => HonestFoldPolicySpec::BalancedSignedDigit(
+            Self::BalancedSignedDigit | Self::Bits => HonestFoldPolicySpec::BalancedSignedDigit(
                 BalancedSignedDigitFoldPolicy::universal(field_bits),
             ),
         }
@@ -80,7 +87,7 @@ impl CommittedSourceClass {
     pub const fn required_onehot_chunk_size(self) -> Option<usize> {
         match self {
             Self::UnitOneHot { source_chunk_size } => Some(source_chunk_size),
-            Self::BalancedSignedDigit => None,
+            Self::BalancedSignedDigit | Self::Bits => None,
         }
     }
 }
@@ -131,6 +138,12 @@ impl CommittedSourceContract {
                     "unit one-hot source chunk size {source_chunk_size} must be a nonzero power of two"
                 )));
             }
+        }
+        if class == CommittedSourceClass::Bits && decomposition.log_commit_bound != 1 {
+            return Err(AkitaError::InvalidSetup(format!(
+                "a bits source declares log_commit_bound 1, got {}",
+                decomposition.log_commit_bound
+            )));
         }
         Ok(Self {
             class,
@@ -200,6 +213,18 @@ impl CommittedSourceContract {
                         .checked_mul(logical_len as u128)
                         .ok_or_else(|| AkitaError::InvalidSetup("source energy overflow".into()))?,
                     coefficient_sq_max: maximum * maximum,
+                })
+            }
+            CommittedSourceClass::Bits => {
+                if digit_count != 1 {
+                    return Err(AkitaError::InvalidSetup(
+                        "bits sources require one digit plane".into(),
+                    ));
+                }
+                Ok(SourceNorms {
+                    fold_witness: FoldWitnessNorms::new(1, ring_dimension as u128),
+                    l2_sq: logical_len as u128,
+                    coefficient_sq_max: 1,
                 })
             }
             CommittedSourceClass::UnitOneHot { source_chunk_size } => {
@@ -285,6 +310,9 @@ impl CommittedSourceContract {
     ///   as the signed range `[-1, 0]` would reject a hot position.
     #[must_use]
     pub fn declared_bounds(self) -> (Option<u128>, Option<u128>) {
+        if self.class == CommittedSourceClass::Bits {
+            return (Some(0), Some(1));
+        }
         if matches!(self.class, CommittedSourceClass::UnitOneHot { .. })
             || !self.decomposition.has_bounded_committed_source()
         {
@@ -377,6 +405,25 @@ mod tests {
             decomposition(log_commit_bound, Some(128)),
         )
         .expect("valid one-hot contract")
+    }
+
+    #[test]
+    fn bits_source_prices_unit_magnitude_and_admits_zero_and_one() {
+        let bits = CommittedSourceContract::try_new(
+            CommittedSourceClass::Bits,
+            decomposition(1, Some(128)),
+        )
+        .expect("valid bits contract");
+        let norms = bits.source_norms(3, 1, 64, 4_096).unwrap();
+        assert_eq!((norms.l2_sq, norms.coefficient_sq_max), (4_096, 1));
+        assert_eq!(bits.declared_bounds(), (Some(0), Some(1)));
+        assert_eq!(bits.accepted_bounds(3, 1), (Some(0), Some(1)));
+        assert!(bits.source_norms(3, 2, 64, 4_096).is_err());
+        assert!(CommittedSourceContract::try_new(
+            CommittedSourceClass::Bits,
+            decomposition(2, Some(128)),
+        )
+        .is_err());
     }
 
     /// The policy comes from the declared class, not from the numeric bound.
