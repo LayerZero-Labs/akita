@@ -395,6 +395,17 @@ fn prover_adapter_preserves_shared_stage2_semantics() {
     assert_eq!(prepared.materialize_dense(), materialize_shared(semantics));
 }
 
+#[cfg(feature = "projected-l2")]
+#[test]
+fn add_window_adds_packing_lanes() {
+    let fixture = fixture();
+    let batch = prepare_batch(&fixture);
+    let prepared =
+        prepare_coefficient_packing_linear_terms(batch.groups()[0].clone(), &fixture.tables)
+            .unwrap();
+    super::super::evaluation_trace::tests::assert_add_window_adds_each_cell(&prepared);
+}
+
 #[test]
 fn response_norm_sparse_terms_merge_with_coefficient_packing_support() {
     let fixture = fixture();

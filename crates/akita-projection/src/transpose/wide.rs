@@ -14,9 +14,12 @@ use jolt_field::{
     Ext2, Field, Fp128x8i32, Fp64x4i32, Prime128Offset6A23801F, Prime64Offset59, PseudoMersenne,
     Ring,
 };
+use std::sync::Arc;
 
-use crate::core::{Projection, TernaryCore, SELECTOR_BASE3_INDEX, SELECTOR_SIGNS};
-use crate::kernels::lanes::{add, build_table, sub, with_avx2, Lanes, SELECTOR_DIGITS};
+use crate::core::{Projection, TernaryCore};
+use crate::kernels::lanes::{
+    add, build_table, sub, with_avx2, Base3Indices, Lanes, SELECTOR_DIGITS, SELECTOR_SIGNS,
+};
 type Q64Ext2 = Ext2<Prime64Offset59>;
 
 /// Canonical elements a lane sum may hold before a lane can overflow.
@@ -100,7 +103,7 @@ fn store_q128_avx2<const ADD: bool>(acc: &[Lanes], out: &mut [Prime128Offset6A23
     let (cells, tail) = acc.as_chunks::<4>();
     let (slots, tail_slots) = out.as_chunks_mut::<4>();
     for (cells, slots) in cells.iter().zip(slots) {
-        let values = crate::kernels::avx2::reduce_lanes_q128_x4(cells, OFFSET);
+        let values = crate::kernels::lanes::avx2::reduce_lanes_q128_x4(cells, OFFSET);
         for (slot, value) in slots.iter_mut().zip(values) {
             let value = Prime128Offset6A23801F::from_u128(value);
             if ADD {
@@ -120,7 +123,9 @@ fn store_q128_avx2<const ADD: bool>(acc: &[Lanes], out: &mut [Prime128Offset6A23
     }
 }
 
-/// `Σ_i lanes[i]·2^{16i} mod q` for lanes in `(−2^31, 2^31)`.
+/// `Σ_i lanes[i]·2^{16i} mod q` for lanes in `(−2^31, 2^31)`: the contract
+/// of `Unreduced::reduce_wide`, which carries sixteen bits at a time and
+/// measured 1.4× slower than these two carries over 32-bit limbs.
 #[inline(always)]
 fn decode_q128(lanes: Lanes) -> Prime128Offset6A23801F {
     const OFFSET: u128 = <Prime128Offset6A23801F as PseudoMersenne>::OFFSET;
@@ -148,7 +153,9 @@ fn decode_q128(lanes: Lanes) -> Prime128Offset6A23801F {
     Prime128Offset6A23801F::from_u128(folded)
 }
 
-/// `Σ_i lanes[i]·2^{16i} mod p` for lanes in `(−2^31, 2^31)`.
+/// `Σ_i lanes[i]·2^{16i} mod p` for lanes in `(−2^31, 2^31)`: the contract
+/// of `Unreduced::reduce_wide`, which reduces the `i128` sum generically and
+/// measured 1.7× slower than this one fold of `2^64 ≡ OFFSET`.
 #[inline(always)]
 fn decode_q64(lanes: [i32; 4]) -> Prime64Offset59 {
     const OFFSET: i128 = <Prime64Offset59 as PseudoMersenne>::OFFSET as i128;
@@ -157,7 +164,7 @@ fn decode_q64(lanes: [i32; 4]) -> Prime64Offset59 {
         .enumerate()
         .map(|(i, &lane)| i128::from(lane) << (16 * i))
         .sum::<i128>();
-    // `|value| < 2^79`, so `value = high·2^64 + low` with `|high| < 2^15`, and
+    // `|value| < 2^80`, so `value = high·2^64 + low` with `|high| ≤ 2^15`, and
     // `2^64 ≡ OFFSET`.
     let folded = i128::from(value as u64) + (value >> 64) * OFFSET;
     let canonical = if folded < 0 {
@@ -317,7 +324,7 @@ pub(super) struct WideTables {
     /// Three layers: `w_2[a_2][group][c_1]`. Two layers: `w_1[a_1][group][c_0]`.
     top: Vec<Lanes>,
     /// Base-3 index of every middle-layer selector byte (three layers only).
-    middle_indices: Vec<u8>,
+    middle_indices: Base3Indices,
     /// Small layer-zero radix: the nonzero rows of each layer-zero column.
     columns: Option<Columns>,
 }
@@ -392,12 +399,8 @@ impl WideTables {
             encoded[address * top_core.groups * inputs + group_input] = encode(value);
         }
         let middle_indices = match cores {
-            [_, middle, _] => middle
-                .bytes
-                .iter()
-                .map(|&byte| SELECTOR_BASE3_INDEX[usize::from(byte)])
-                .collect(),
-            _ => Vec::new(),
+            [_, middle, _] => Base3Indices::new(&middle.bytes),
+            _ => Base3Indices::new(&[]),
         };
         let columns = if layer0.radix <= DIRECT_MAX_RADIX {
             Some(Columns::new(layer0)?)
@@ -412,9 +415,10 @@ impl WideTables {
     }
 }
 
-/// One worker's middle-layer slice, lookup tables and cell accumulators.
-#[derive(Default)]
+/// One worker's middle-layer slice, lookup tables and cell accumulators,
+/// over the shared encoded tables.
 pub(super) struct WideScratch {
+    tables: Arc<WideTables>,
     /// Three layers: the top address whose fiber weights `fibers` holds.
     cached_top: Option<usize>,
     /// `w_1[a_1][group][c_0]` for `cached_top`.
@@ -424,16 +428,26 @@ pub(super) struct WideScratch {
 }
 
 impl WideScratch {
+    pub(super) fn new(tables: Arc<WideTables>) -> Self {
+        Self {
+            tables,
+            cached_top: None,
+            fibers: Vec::new(),
+            luts: Vec::new(),
+            acc: Vec::new(),
+        }
+    }
+
     /// Write or add `(Πᵀλ)` at cells `a_0 ∈ first..first + out.len()` of `fiber`.
     pub(super) fn fiber<F: Field + 'static, const ADD: bool>(
         &mut self,
         cores: &[TernaryCore],
-        tables: &WideTables,
-        l0_indices: &[u8],
+        l0_indices: &Base3Indices,
         fiber: usize,
         first: usize,
         out: &mut [F],
     ) {
+        let tables = &*self.tables;
         let rows = cores[0].groups * cores[0].c_out;
         let r1 = cores[1].radix;
         let a1 = fiber % r1;
@@ -470,13 +484,13 @@ impl WideScratch {
 with_avx2! {
 /// `w_1[a_1][group][c_0] = Σ_{c_1} C_1[group, c_1, c_0, a_1]·w_2[group][c_1]`
 /// for every `a_1`, from the encoded `w_2` of one top address.
-middle_slice(core: &TernaryCore, indices: &[u8], top: &[Lanes], luts: &mut Vec<Lut>, fibers: &mut [Lanes]) {
+middle_slice(core: &TernaryCore, indices: &Base3Indices, top: &[Lanes], luts: &mut Vec<Lut>, fibers: &mut [Lanes]) {
     let (outputs, inputs, radix) = (core.c_out, core.c_in, core.radix);
     let blocks = outputs.div_ceil(4);
     let rows = core.groups * inputs;
     luts.resize(blocks, [[0; 8]; LUT_LEN]);
     assert!(radix % 4 == 0 && indices.len() >= core.groups * blocks * inputs * radix);
-    assert!(fibers.len() >= radix * rows && top.len() >= core.groups * outputs);
+    assert!(fibers.len() >= radix * rows && top.len() == core.groups * outputs);
     for (group, weights) in top.chunks_exact(outputs).enumerate() {
         for (lut, block) in luts.iter_mut().zip(weights.chunks(4)) {
             build_lut(lut, block);
@@ -490,9 +504,13 @@ middle_slice(core: &TernaryCore, indices: &[u8], top: &[Lanes], luts: &mut Vec<L
                 let mut sums = [[0; 8]; 4];
                 for (block, lut) in luts.iter().enumerate() {
                     let offset = group_indices + (block * inputs + input) * radix + 4 * quad;
-                    // SAFETY: the assertions above bound the four bytes at
-                    // `offset`, and `indices` holds `SELECTOR_BASE3_INDEX`
-                    // values, all below `LUT_LEN`.
+                    // SAFETY: `group < groups` (from `chunks_exact(c_out)`
+                    // over the asserted `groups·c_out` weights),
+                    // `block < blocks`, `input < inputs` and
+                    // `4·quad + 4 <= radix` keep the four bytes at `offset`
+                    // inside the asserted `groups·blocks·inputs·radix`
+                    // indices, and every `Base3Indices` entry is below
+                    // `LUT_LEN`.
                     unsafe {
                         let quad = indices.as_ptr().add(offset).cast::<[u8; 4]>().read_unaligned();
                         for (sum, index) in sums.iter_mut().zip(quad) {
@@ -513,7 +531,7 @@ with_avx2! {
 /// `acc[i] = Σ_{group, c_0} C_0[group, c_0, first + i]·weights[group][c_0]`
 /// through one group's lookup tables at a time, which stay in L1 while the
 /// accumulators stream past.
-lut_cells(core: &TernaryCore, indices: &[u8], weights: &[Lanes], luts: &mut Vec<Lut>, first: usize, acc: &mut [Lanes]) {
+lut_cells(core: &TernaryCore, indices: &Base3Indices, weights: &[Lanes], luts: &mut Vec<Lut>, first: usize, acc: &mut [Lanes]) {
     let radix = core.radix;
     let blocks = core.c_out.div_ceil(4);
     assert!(first + acc.len() <= radix && weights.len() == core.groups * core.c_out);
@@ -530,9 +548,12 @@ lut_cells(core: &TernaryCore, indices: &[u8], weights: &[Lanes], luts: &mut Vec<
             let mut local = *sums;
             for (block, lut) in luts.iter().enumerate() {
                 let offset = group_indices + block * radix + 4 * quad;
-                // SAFETY: `first + acc.len() <= radix` keeps the four bytes
-                // inside the block's row, and `indices` holds
-                // `SELECTOR_BASE3_INDEX` values, all below `LUT_LEN`.
+                // SAFETY: `group < groups` (from `chunks_exact(c_out)` over
+                // the asserted `groups·c_out` weights) and `block < blocks`
+                // keep the row inside the asserted `groups·blocks·radix`
+                // indices, `first + acc.len() <= radix` keeps the four bytes
+                // inside the row, and every `Base3Indices` entry is below
+                // `LUT_LEN`.
                 unsafe {
                     let row = indices.as_ptr().add(offset).cast::<[u8; 4]>().read_unaligned();
                     for (sum, index) in local.iter_mut().zip(row) {

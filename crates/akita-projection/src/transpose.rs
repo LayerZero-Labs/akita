@@ -40,18 +40,17 @@
 //! fan-in, keep the largest coordinate cap satisfying its layer inequality.
 //! As the cap increases, a split can only drop out of the feasible set.
 //!
-//! **Point evaluation from a seed.** Workers share one accumulator with
-//! `c_in * radix` entries for one group. The upper layers use at most
-//! `512 * 2048 * 32 = 32 MiB`. Layer zero uses at most 1 MiB after the
-//! upper buffer is freed (512 KiB for Q128). The lookup tables use at most
-//! `128 * 256 * 16 = 512 KiB`, two boundaries use at most 16 KiB together,
-//! and the largest equality table uses 32 KiB. The two layer-zero equality
-//! tables together have at most 256 + 128 entries. Thus shared payload
-//! stays below 33 MiB. Each active worker has 4,096 selector bytes, 64
-//! bytes of ChaCha scratch and up to 256 decoded elements (8,256 bytes
-//! total). The calling thread also uses one 256-element upper-layer tile.
-//! A sampled point evaluation borrows the cores and replaces the streamed
-//! accumulator and workers with an 8 KiB limb tile.
+//! **Point evaluation from a seed.** One thread streams the selectors into
+//! one accumulator with `c_in * radix` entries for one group. The upper
+//! layers use at most `512 * 2048 * 32 = 32 MiB`. Layer zero uses at most
+//! 1 MiB after the upper buffer is freed (512 KiB for Q128). The lookup
+//! tables use at most `128 * 256 * 16 = 512 KiB`, two boundaries use at most
+//! 16 KiB together, and the largest equality table uses 32 KiB. The two
+//! layer-zero equality tables together have at most 256 + 128 entries. Thus
+//! the payload stays below 33 MiB, plus 4,096 selector bytes, 64 bytes of
+//! ChaCha scratch, up to 256 decoded elements (8,256 bytes in all) and one
+//! 256-element upper-layer tile. A sampled point evaluation borrows the
+//! cores and replaces the streamed accumulator with an 8 KiB limb tile.
 //!
 //! **Slab evaluation.** [`PreparedTranspose`] shares the sampled cores,
 //! one top contraction (at most `512 * 2048` elements, 16 MiB), its encoding
@@ -91,7 +90,8 @@ use core::borrow::Borrow;
 use jolt_field::Field;
 use std::sync::Arc;
 
-use crate::core::{Projection, TernaryCore, SELECTOR_BASE3_INDEX};
+use crate::core::{Projection, TernaryCore};
+use crate::kernels::lanes::Base3Indices;
 use crate::plan::{ProjectionPlan, Q128_MODULUS, Q64_MODULUS};
 
 mod folds;
@@ -147,17 +147,20 @@ struct Tables<F> {
     /// For 2-layer: `w_1` of shape `[g][c_0][r_1]`.
     /// For 3-layer: `w_2` of shape `[g][c_1][r_2]`.
     top_contracted: Vec<F>,
-    l0_indices: Vec<u8>,
-    wide: Option<WideTables>,
+    l0_indices: Base3Indices,
+    wide: Option<Arc<WideTables>>,
 }
 
 impl<F: Field + 'static> Tables<F> {
     fn new(projection: &Projection, lambda: &[F]) -> Result<Self, AkitaError> {
         let top_contracted = prepare_top(projection, lambda)?;
         Ok(Self {
-            wide: WideTables::new(projection, &top_contracted),
+            wide: WideTables::new(projection, &top_contracted).map(Arc::new),
             top_contracted,
-            l0_indices: layer_zero_indices(projection),
+            // All fibers use the same public selectors. Convert them once so
+            // each new boundary needs just the 81 distinct signed sums per
+            // block.
+            l0_indices: Base3Indices::new(&projection.cores()[0].bytes),
         })
     }
 }
@@ -262,6 +265,15 @@ impl<F: Field + 'static, P: Borrow<Projection>> PreparedTranspose<F, P> {
         self.projection.borrow()
     }
 
+    /// `2^ν / r_top`, the cells that share one top-layer address. An
+    /// evaluator caches the upper layers' weights of the block it last
+    /// read, so a worker given whole blocks derives them once per block.
+    #[must_use]
+    pub fn top_block_len(&self) -> usize {
+        let plan = self.projection().plan();
+        plan.domain_len() / plan.radices().last().copied().unwrap_or(1)
+    }
+
     /// Create mutable worker scratch space borrowing the shared weights.
     pub fn evaluator(&self) -> TransposeEvaluator<F, &Projection> {
         TransposeEvaluator::with_tables(self.projection.borrow(), Arc::clone(&self.tables))
@@ -274,16 +286,6 @@ impl<F: Field + 'static, P: Borrow<Projection>> PreparedTranspose<F, P> {
     {
         TransposeFolds::new(self.projection.clone(), Arc::clone(&self.tables))
     }
-}
-
-// All fibers use the same public selectors. Convert them once so each
-// new boundary needs just the 81 distinct signed sums per block.
-fn layer_zero_indices(projection: &Projection) -> Vec<u8> {
-    projection.cores()[0]
-        .bytes
-        .iter()
-        .map(|&byte| SELECTOR_BASE3_INDEX[usize::from(byte)])
-        .collect()
 }
 
 fn prepare_top<F: Field + 'static>(
@@ -356,8 +358,8 @@ impl<F: Field + 'static> FieldScratch<F> {
 
 impl<F: Field + 'static, P: Borrow<Projection>> TransposeEvaluator<F, P> {
     fn with_tables(projection: P, tables: Arc<Tables<F>>) -> Self {
-        let scratch = if tables.wide.is_some() {
-            Scratch::Wide(WideScratch::default())
+        let scratch = if let Some(wide) = &tables.wide {
+            Scratch::Wide(WideScratch::new(Arc::clone(wide)))
         } else {
             Scratch::Field(FieldScratch {
                 fiber_weights: Vec::new(),
@@ -422,18 +424,11 @@ impl<F: Field + 'static, P: Borrow<Projection>> TransposeEvaluator<F, P> {
             let first = idx % r0;
             let take = (r0 - first).min(out.len() - written);
             let run = &mut out[written..written + take];
-            match (&mut self.scratch, &tables.wide) {
-                (Scratch::Wide(scratch), Some(wide)) => {
-                    scratch.fiber::<F, ADD>(cores, wide, &tables.l0_indices, fiber, first, run);
+            match &mut self.scratch {
+                Scratch::Wide(scratch) => {
+                    scratch.fiber::<F, ADD>(cores, &tables.l0_indices, fiber, first, run);
                 }
-                (Scratch::Field(scratch), _) => {
-                    scratch.fiber::<ADD>(cores, tables, fiber, first, run);
-                }
-                (Scratch::Wide(_), None) => {
-                    return Err(AkitaError::Internal(
-                        "wide transpose scratch without wide tables".into(),
-                    ));
-                }
+                Scratch::Field(scratch) => scratch.fiber::<ADD>(cores, tables, fiber, first, run),
             }
             written += take;
         }

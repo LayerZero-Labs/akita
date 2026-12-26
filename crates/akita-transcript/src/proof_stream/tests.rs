@@ -721,3 +721,40 @@ fn parallel_fold_work_equals_serial_nonce_and_next_squeeze() {
         });
     }
 }
+
+/// With `logging-transcript`, an adopted detached run records what a direct
+/// run records, at the live argument's offsets, and a dropped run records
+/// nothing.
+#[cfg(feature = "logging-transcript")]
+#[test]
+fn detached_records_reach_the_log_only_when_adopted() {
+    use crate::{clear_thread_events, finish_proof_ranges, thread_events, thread_proof_ranges};
+
+    const SESSION: &[u8] = b"detached-log";
+    let run = |state: &mut ProverChannel| {
+        send_byte_group(state, site(1, 1), b"first").unwrap();
+        send_byte_group(state, site(1, 3), b"second message").unwrap();
+    };
+    clear_thread_events();
+    let mut reference = new_prover_channel(SESSION);
+    send_byte_group(&mut reference, site(1, 2), b"live").unwrap();
+    run(&mut reference);
+    finish_proof_ranges(&reference);
+    let expected = (thread_events(), thread_proof_ranges());
+
+    clear_thread_events();
+    let mut live = new_prover_channel(SESSION);
+    send_byte_group(&mut live, site(1, 2), b"live").unwrap();
+    run(DetachedChannel::new(&live).state_mut());
+    let mut detached = DetachedChannel::new(&live);
+    let start = detached.checkpoint();
+    run(detached.state_mut());
+    detached
+        .segment_since(start)
+        .unwrap()
+        .adopt(&mut live)
+        .unwrap();
+    drop(detached);
+    finish_proof_ranges(&live);
+    assert_eq!((thread_events(), thread_proof_ranges()), expected);
+}
