@@ -8,11 +8,15 @@ use akita_error::AkitaError;
 use super::{CommittedSourceEncoding, FoldParams, FoldSchedule};
 use crate::layout::projected_l2::{projected_digit_abs, response_top_plane, top_plane_scale};
 use crate::signed_digit::balanced_digit_abs;
-use crate::sis::{fold_witness_beta_inf, FoldChallengeNorms, FoldWitnessNorms};
+use crate::sis::{
+    balanced_digit_representable_bounds, fold_witness_beta_inf, FoldChallengeNorms,
+    FoldWitnessNorms,
+};
 use crate::{
-    balanced_signed_digit_abs_bound, CommittedGroupParams, GadgetDigits, GroupOpenPhaseParams,
-    InnerCommitMatrixParams, InnerRoleParams, OpeningMethod, ProjectedCellBounds, ProjectedCells,
-    SignedDigitKernel, TerminalCoeffWidth, TerminalResponsePolicyId, MAX_I16_LOG_BASIS,
+    balanced_signed_digit_abs_bound, is_i8_log_basis, CommittedGroupParams, GadgetDigits,
+    GroupOpenPhaseParams, InnerCommitMatrixParams, InnerRoleParams, OpeningMethod,
+    ProjectedCellBounds, ProjectedCells, SignedDigitKernel, TerminalCoeffWidth,
+    TerminalResponsePolicyId, MAX_I16_LOG_BASIS,
 };
 
 fn overflow() -> AkitaError {
@@ -604,6 +608,14 @@ impl FoldSchedule {
     /// those within the root's witness bound, so the check stays
     /// conservative.
     ///
+    /// Every fold's witness digits, at its opening and outer bases
+    /// ([`CommittedGroupParams::witness_log_basis`]), take the `i8` kernel
+    /// ([`is_i8_log_basis`]): the CPU backend decomposes them into 8-bit
+    /// planes. An inner commitment of more than one digit represents every
+    /// witness cell in its balanced digits
+    /// ([`balanced_digit_representable_bounds`]), the range the backend
+    /// decomposes without wrapping.
+    ///
     /// Each inner commitment the proof runs with the exact 16-bit product is
     /// checked against [`ProverCapacity::exact_product_fits`]: a recursive or
     /// terminal fold's commitment of its predecessor's witness, at the
@@ -692,19 +704,42 @@ impl FoldSchedule {
                     )));
                 }
             }
+            let digit_log_basis = params.witness_log_basis();
+            if !is_i8_log_basis(digit_log_basis) {
+                return Err(AkitaError::UnsupportedSchedule(format!(
+                    "{fold}: its opening and outer digits of radix 2^{digit_log_basis} leave the \
+                     prover backend's 8-bit digit planes"
+                )));
+            }
             if level > 0 {
                 for group in params.preceding_group_iter() {
                     exact_commit(&fold, &group.profile.inner, None)?;
                 }
             }
-            match successor {
-                Some(next) => exact_commit(
-                    &format!("recursive fold {level}"),
-                    next.params.inner(),
-                    Some(witness),
-                )?,
-                None => exact_commit("terminal fold", &self.terminal.inner, Some(witness))?,
+            let (committer, inner) = match successor {
+                Some(next) => (format!("recursive fold {level}"), next.params.inner()),
+                None => ("terminal fold".to_string(), &self.terminal.inner),
+            };
+            let GadgetDigits {
+                log_basis,
+                num_digits,
+            } = inner.digits;
+            if num_digits > 1 {
+                // Balanced digits reach further below zero than above it, so
+                // the cells `-(positive + 1) ≤ c ≤ positive` lie within reach.
+                let (_, positive) = balanced_digit_representable_bounds(log_basis, num_digits);
+                let represented = u64::try_from(positive).map_or(true, |positive| {
+                    witness.fits_cells(positive.saturating_add(1))
+                });
+                if !represented {
+                    return Err(AkitaError::UnsupportedSchedule(format!(
+                        "{committer}: its {num_digits} inner digits of radix 2^{log_basis} leave \
+                         witness cells up to {} unrepresented",
+                        witness.abs()
+                    )));
+                }
             }
+            exact_commit(&committer, inner, Some(witness))?;
         }
         let terminal = response_abs(
             1,
@@ -890,17 +925,31 @@ mod tests {
         assert!(!WitnessCoeffBound::Closed(32_768).fits_cells(cell_abs));
     }
 
+    /// A recursive witness's commitment at one inner digit, as the audit
+    /// plans it.
+    fn one_inner_digit(inner: &mut InnerRoleParams, positions_per_block: usize) {
+        inner.digits.num_digits = 1;
+        inner.matrix.input_width = positions_per_block;
+    }
+
     fn schedule(root: CommittedGroupParams, recursive: Vec<CommittedGroupParams>) -> FoldSchedule {
         let fold = |params| FoldParams {
             params,
             input_witness_len: 0,
             output_witness_len: 0,
         };
+        let recursive_fold = |mut params: CommittedGroupParams| {
+            let positions = params.blocks().positions_per_block;
+            one_inner_digit(&mut params.own_group_mut().profile.inner, positions);
+            fold(params)
+        };
+        let mut terminal = TerminalFoldParams::from_expanded_group(sample_level_params());
+        one_inner_digit(&mut terminal.inner, terminal.blocks.positions_per_block);
         FoldSchedule {
             root_accumulated_setup_prefix_len: 0,
             root: fold(root),
-            recursive_folds: recursive.into_iter().map(fold).collect(),
-            terminal: TerminalFoldParams::from_expanded_group(sample_level_params()),
+            recursive_folds: recursive.into_iter().map(recursive_fold).collect(),
+            terminal,
         }
     }
 
@@ -1019,6 +1068,36 @@ mod tests {
                         up to 32768 exactly at width 2147237899 and ring dimension 32")
             ));
         }
+    }
+
+    #[test]
+    fn a_projected_producers_digits_stay_within_the_8_bit_digit_planes() {
+        let (_, mut projected) = projected(1);
+        projected.own_group_mut().opening.log_basis_open = 8;
+        admit(&schedule(sample_level_params(), vec![projected.clone()]), 1).unwrap();
+        projected.own_group_mut().opening.log_basis_open = 9;
+        assert!(matches!(
+            admit(&schedule(sample_level_params(), vec![projected]), 1),
+            Err(AkitaError::UnsupportedSchedule(message))
+                if message.starts_with("recursive fold 0: its opening and outer digits of radix 2^9 ")
+        ));
+    }
+
+    #[test]
+    fn several_inner_digits_represent_every_witness_cell() {
+        let (_, projected) = projected(1);
+        let mut wide = schedule(sample_level_params(), vec![projected]);
+        assert_eq!(wide.terminal.inner.digits.log_basis, 3);
+        // Two balanced digits of radix 8 reach -36..=27; the witness reaches 204.
+        wide.terminal.inner.digits.num_digits = 2;
+        assert!(matches!(
+            admit(&wide, 1),
+            Err(AkitaError::UnsupportedSchedule(message))
+                if message == "terminal fold: its 2 inner digits of radix 2^3 leave witness \
+                    cells up to 204 unrepresented"
+        ));
+        wide.terminal.inner.digits.num_digits = 3;
+        admit(&wide, 1).unwrap();
     }
 
     #[test]

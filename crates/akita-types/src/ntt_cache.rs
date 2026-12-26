@@ -262,14 +262,17 @@ fn required_profile_for_params<F, W, const K: usize, const D: usize>(
     params: &CrtNttParamSet<W, K, D>,
     width: usize,
     rhs_abs_bound: u64,
-) -> Option<bool>
+) -> Result<Option<bool>, AkitaError>
 where
     F: Field + CanonicalEncoding,
     W: PrimeWidth,
 {
-    params
-        .crt_capacity()
-        .exact_tail_requirement::<F, D>(width, rhs_abs_bound)
+    Ok(params.crt_capacity().exact_tail_requirement_for_modulus(
+        width,
+        D,
+        field_modulus::<F>()?,
+        rhs_abs_bound,
+    ))
 }
 
 fn exact_capacity_error<const D: usize>(width: usize, rhs_abs_bound: u64) -> AkitaError {
@@ -345,17 +348,17 @@ pub fn centered_quotient_requires_i16_tail_for_field<
         ProtocolCrtNttParams::Q32(params)
             if const { crt_profile_selectable::<F>(CrtNttProfile::Q32) } =>
         {
-            required_profile_for_params::<F, _, Q32_NUM_PRIMES, D>(&params, 1, rhs_abs_bound)
+            required_profile_for_params::<F, _, Q32_NUM_PRIMES, D>(&params, 1, rhs_abs_bound)?
         }
         ProtocolCrtNttParams::Q64(params)
             if const { crt_profile_selectable::<F>(CrtNttProfile::Q64) } =>
         {
-            required_profile_for_params::<F, _, Q64_NUM_PRIMES, D>(&params, 1, rhs_abs_bound)
+            required_profile_for_params::<F, _, Q64_NUM_PRIMES, D>(&params, 1, rhs_abs_bound)?
         }
         ProtocolCrtNttParams::Q128(params)
             if const { crt_profile_selectable::<F>(CrtNttProfile::Q128) } =>
         {
-            required_profile_for_params::<F, _, Q128_NUM_PRIMES, D>(&params, 1, rhs_abs_bound)
+            required_profile_for_params::<F, _, Q128_NUM_PRIMES, D>(&params, 1, rhs_abs_bound)?
         }
         _ => return Err(unselectable_crt_profile_error::<F>()),
     }
@@ -996,7 +999,7 @@ where
     }
     let width = rhs.len();
     let rhs_abs_bound = validate_i16_rhs(log_basis, rhs)?;
-    let needs_tail = required_profile_for_params::<F, _, K, D>(params, width, rhs_abs_bound)
+    let needs_tail = required_profile_for_params::<F, _, K, D>(params, width, rhs_abs_bound)?
         .ok_or_else(|| exact_capacity_error::<D>(width, rhs_abs_bound))?;
     if needs_tail {
         let tail = tail.ok_or_else(|| {

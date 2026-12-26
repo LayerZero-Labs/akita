@@ -28,6 +28,15 @@ pub(crate) const fn balanced_digit_abs(log_basis: u32) -> Option<u128> {
     }
 }
 
+/// Whether balanced digits of radix `2^log_basis` take the `i8` kernel: the
+/// bases a prover decomposes into 8-bit digit planes.
+pub const fn is_i8_log_basis(log_basis: u32) -> bool {
+    matches!(
+        SignedDigitKernel::for_log_basis(log_basis),
+        Some(SignedDigitKernel::I8)
+    )
+}
+
 /// Return the absolute bound for balanced base-`2^log_basis` digits.
 pub const fn balanced_signed_digit_abs_bound(log_basis: u32) -> Option<u64> {
     // A storage kernel's radix is at most `2^16`, so its digit bound fits `u64`.

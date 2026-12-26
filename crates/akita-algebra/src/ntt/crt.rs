@@ -137,24 +137,6 @@ impl CrtCapacity {
         required < self.product
     }
 
-    /// [`Self::exact_tail_requirement_for_modulus`] over the field `F` at ring
-    /// dimension `D`.
-    pub fn exact_tail_requirement<F: crate::Field + crate::CanonicalEncoding, const D: usize>(
-        &self,
-        width: usize,
-        rhs_abs_bound: u64,
-    ) -> Option<bool> {
-        self.exact_tail_requirement_for_modulus(
-            width,
-            D,
-            (-F::one())
-                .to_u128_checked()
-                .expect("Akita field element must fit in u128")
-                + 1,
-            rhs_abs_bound,
-        )
-    }
-
     /// Whether an exact accumulation needs the i16 tail prime
     /// ([`I16_TAIL_PRIME`]) beside these primes: `Some(false)` when these
     /// primes reconstruct it, `Some(true)` when the tail prime completes them,

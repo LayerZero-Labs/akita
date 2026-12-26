@@ -10,7 +10,8 @@ use std::ops::Range;
 
 use akita_algebra::ring::cyclotomic::BalancedDecomposePow2Params;
 use akita_error::{checked, AkitaError};
-use akita_params::WitnessCoeffBound;
+use akita_params::sis::balanced_digit_representable_bounds;
+use akita_params::{WitnessCoeffBound, MAX_I8_LOG_BASIS};
 use akita_sumcheck::CompactPairFoldLut;
 use jolt_field::solinas::parallel::*;
 use jolt_field::{CanonicalEncoding, Field, Unreduced};
@@ -165,7 +166,14 @@ impl CoeffExtrema {
     /// Whether every coefficient is a signed byte, the range of the packed
     /// store.
     pub(crate) fn fits_packed(self) -> bool {
-        self.fits_balanced_log_basis(8)
+        self.fits_balanced_log_basis(MAX_I8_LOG_BASIS)
+    }
+
+    /// Whether `num_digits` balanced digits of radix `2^log_basis` represent
+    /// every coefficient ([`balanced_digit_representable_bounds`]).
+    pub(crate) fn fits_balanced_digits(self, log_basis: u32, num_digits: usize) -> bool {
+        let (negative, positive) = balanced_digit_representable_bounds(log_basis, num_digits);
+        u128::from(self.negative_abs_max) <= negative && u128::from(self.positive_max) <= positive
     }
 
     /// The largest magnitude of a coefficient.
