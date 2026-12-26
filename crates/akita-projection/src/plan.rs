@@ -433,17 +433,41 @@ const TOPOLOGY_2L_1X_512_512: CertifiedTopology = CertifiedTopology {
 
 mod certificate;
 
-// `select_for_modulus` certifies only these topologies, so their
-// certificates are checked once, here, at compile time.
-const _: () = assert!(
-    certificate::holds(&TOPOLOGY_3L_4X_43_43_40)
-        && certificate::holds(&TOPOLOGY_2L_4X_43_40)
-        && certificate::holds(&TOPOLOGY_2L_4X_64_64)
-        && certificate::holds(&TOPOLOGY_3L_4X_56_56_56)
-        && certificate::holds(&TOPOLOGY_2L_2X_128_128)
-        && certificate::holds(&TOPOLOGY_2L_1X_384_384)
-        && certificate::holds(&TOPOLOGY_2L_1X_512_512)
-);
+/// The topologies `select_for_modulus` tries, in order, for `nu_z` below
+/// [`THREE_LAYER_MIN_NU_Z`]; each after the first only at modulus `Q64`.
+const TOPOLOGIES_BELOW_THREE_LAYER_MIN_NU_Z: [&CertifiedTopology; 5] = [
+    &TOPOLOGY_2L_4X_43_40,
+    &TOPOLOGY_2L_4X_64_64,
+    &TOPOLOGY_2L_2X_128_128,
+    &TOPOLOGY_2L_1X_384_384,
+    &TOPOLOGY_2L_1X_512_512,
+];
+
+/// The topologies `select_for_modulus` tries, in order, from
+/// [`THREE_LAYER_MIN_NU_Z`]; each after the first only at modulus `Q64`.
+const TOPOLOGIES_FROM_THREE_LAYER_MIN_NU_Z: [&CertifiedTopology; 6] = [
+    &TOPOLOGY_3L_4X_43_43_40,
+    &TOPOLOGY_3L_4X_56_56_56,
+    &TOPOLOGY_2L_4X_64_64,
+    &TOPOLOGY_2L_2X_128_128,
+    &TOPOLOGY_2L_1X_384_384,
+    &TOPOLOGY_2L_1X_512_512,
+];
+
+// `select_for_modulus` certifies only the topologies of these two lists, so
+// their certificates are checked once, here, at compile time.
+const _: () = {
+    let mut rest: &[&CertifiedTopology] = &TOPOLOGIES_BELOW_THREE_LAYER_MIN_NU_Z;
+    while let [topology, tail @ ..] = rest {
+        assert!(certificate::holds(topology));
+        rest = tail;
+    }
+    let mut rest: &[&CertifiedTopology] = &TOPOLOGIES_FROM_THREE_LAYER_MIN_NU_Z;
+    while let [topology, tail @ ..] = rest {
+        assert!(certificate::holds(topology));
+        rest = tail;
+    }
+};
 
 impl CertifiedTopology {
     /// Active layer widths (`&self.widths[..self.num_layers]`).
@@ -609,26 +633,11 @@ impl ProjectionPlan {
         }
 
         let (primary, fallbacks): (_, &[_]) = if nu_z < THREE_LAYER_MIN_NU_Z {
-            (
-                &TOPOLOGY_2L_4X_43_40,
-                &[
-                    &TOPOLOGY_2L_4X_64_64,
-                    &TOPOLOGY_2L_2X_128_128,
-                    &TOPOLOGY_2L_1X_384_384,
-                    &TOPOLOGY_2L_1X_512_512,
-                ],
-            )
+            let [primary, fallbacks @ ..] = &TOPOLOGIES_BELOW_THREE_LAYER_MIN_NU_Z;
+            (*primary, fallbacks)
         } else {
-            (
-                &TOPOLOGY_3L_4X_43_43_40,
-                &[
-                    &TOPOLOGY_3L_4X_56_56_56,
-                    &TOPOLOGY_2L_4X_64_64,
-                    &TOPOLOGY_2L_2X_128_128,
-                    &TOPOLOGY_2L_1X_384_384,
-                    &TOPOLOGY_2L_1X_512_512,
-                ],
-            )
+            let [primary, fallbacks @ ..] = &TOPOLOGIES_FROM_THREE_LAYER_MIN_NU_Z;
+            (*primary, fallbacks)
         };
 
         let certify = |topology| {
