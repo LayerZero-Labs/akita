@@ -4,8 +4,8 @@ use super::{ComputeBackendSetup, CpuBackend, CpuPreparedSetup};
 use crate::commitment::{CommitmentNttRoute, CommitmentNttStage};
 use akita_error::AkitaError;
 use akita_params::{
-    CommittedGroupParams, FoldAcceptance, FoldSchedule, GroupOpenPhaseParams, RingRelationMode,
-    SetupPrefixSlotId, SisModulusProfileId, TerminalFoldParams,
+    CommittedGroupParams, FoldSchedule, GroupOpenPhaseParams, RingRelationMode, SetupPrefixSlotId,
+    SisModulusProfileId, TerminalFoldParams,
 };
 use akita_types::{centered_quotient_requires_i16_tail, NttCacheKey, NttTransformDomain};
 
@@ -290,14 +290,10 @@ impl NttExecutionRequirements {
     ) -> Result<(), AkitaError> {
         match params.ring_relation_mode {
             RingRelationMode::QuotientLift => {
-                // A projected-L2 response has no digit range; its acceptance
-                // caps `‖z‖²`, so `⌊√cap⌋` bounds every folded coefficient.
-                let folded_abs = match params.fold_acceptance(params.own_group()) {
-                    FoldAcceptance {
-                        digit_range: None,
-                        response_l2_sq_cap: Some(cap),
-                    } => cap.isqrt(),
-                    _ => digit_range_folded_abs(
+                // A projected-L2 response has no digit range.
+                let folded_abs = match &params.projected_l2 {
+                    Some(stored) => stored.accepted_response_coeff_abs(),
+                    None => digit_range_folded_abs(
                         params.open().digits.log_basis,
                         params.num_digits_fold(),
                         num_chunks,
