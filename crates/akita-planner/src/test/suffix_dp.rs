@@ -15,6 +15,7 @@ fn memo_key(level: usize, incoming_setup_prefix: Option<usize>) -> super::Schedu
         level,
         current_witness_len: 1024,
         current_lb: 3,
+        projected_source_abs: None,
         source_moment: None,
         d_a: 64,
         d_b: 64,
@@ -361,6 +362,7 @@ fn query_prefix_checks_cached_suffix_against_the_complete_root_path() {
         level: 0,
         current_witness_len: 1_024,
         current_lb: 0,
+        projected_source_abs: None,
         source_moment: None,
         dimension_ceiling: params.role_dims(),
         topology: super::SuffixTopology::Direct {
@@ -448,12 +450,14 @@ fn restricted_search_recovers_pruned_query_tradeoff() {
         level_zero_is_root: true,
         relation_traversal_order: super::RelationTraversalOrder::Canonical,
         relation_mode_filter: super::RelationModeFilter::All,
+        projected_l2_route: crate::schedule_params::ProjectedL2Route::Offered,
     };
     let state = super::SuffixState {
         input_chunks: None,
         level: 1,
         current_witness_len: root.output_witness_len,
         current_lb: 3,
+        projected_source_abs: None,
         source_moment: None,
         dimension_ceiling: akita_params::CommitmentRingDims::uniform(256),
         topology: super::SuffixTopology::Direct {
@@ -500,6 +504,7 @@ fn restricted_search_recovers_pruned_query_tradeoff() {
         level: 2,
         current_witness_len: high_query.next_witness_len,
         current_lb: 6,
+        projected_source_abs: None,
         source_moment: high_query.next_source_moment,
         dimension_ceiling: high_query.params.role_dims(),
         topology: state.topology.direct_successor(
@@ -512,6 +517,7 @@ fn restricted_search_recovers_pruned_query_tradeoff() {
         level: 2,
         current_witness_len: low_query.next_witness_len,
         current_lb: 6,
+        projected_source_abs: None,
         source_moment: low_query.next_source_moment,
         dimension_ceiling: low_query.params.role_dims(),
         topology: state.topology.direct_successor(
@@ -625,6 +631,7 @@ fn memo_key_discards_dimension_history_after_adaptive_cutoff() {
         level,
         current_witness_len: 1024,
         current_lb: 3,
+        projected_source_abs: None,
         source_moment: None,
         dimension_ceiling,
         topology: super::SuffixTopology::Direct {
@@ -660,6 +667,7 @@ fn fp32_suffix_memo_key_retains_only_the_effective_transition_ceiling() {
         level: num_search_levels,
         current_witness_len: 1024,
         current_lb: 3,
+        projected_source_abs: None,
         source_moment: None,
         dimension_ceiling,
         topology: super::SuffixTopology::Direct {
@@ -697,4 +705,147 @@ fn offloaded_contraction_prices_changed_digit_basis() {
 fn offloaded_contraction_includes_full_field_setup_prefix() {
     assert!(offloaded_witness_contracts(100, 2, 100, 128, 1000, 4, 3).unwrap());
     assert!(!offloaded_witness_contracts(100, 2, 90, 128, 1000, 4, 3).unwrap());
+}
+
+/// The witness a projected-L2 level emits reaches its closed bound `X`, past
+/// the balanced digits of the basis its successor commits it in; the
+/// successor's fold accepts responses of an `X`-bounded source, and the
+/// modeled witness carries the response planes' radix-256 low digits.
+#[test]
+fn a_projected_successor_is_priced_at_the_producer_bound() {
+    use akita_config::{policy_of, proof_optimized::fp128::Dense, CommitmentConfig};
+    let mut policy = policy_of::<Dense>(akita_params::ChunkedWitnessCfg::default_non_chunked());
+    let placement = akita_params::ProjectedL2Placement {
+        fold_level: 2,
+        response_fold_digits: 2,
+        response_log_basis: 8,
+        outer_opening_ring_dims: &[32, 64, 128, 256],
+    };
+    if placement.validate(policy.sis_modulus_profile).is_err() {
+        return;
+    }
+    policy.projected_l2 = Some(placement);
+    let key =
+        akita_params::ScheduleLookupKey::single(akita_params::PolynomialGroupLayout::singleton(16));
+    let schedule = crate::planner::find_schedule_in_relation_order(
+        &key,
+        Dense::committed_source_contract().unwrap(),
+        &[],
+        &policy,
+        Dense::ring_challenge_config,
+        crate::planner::ScheduleSearchOptions {
+            projected_l2_route: crate::schedule_params::ProjectedL2Route::Required,
+            ..crate::planner::ScheduleSearchOptions::canonical()
+        },
+    )
+    .unwrap()
+    .schedule;
+    let projected = &schedule.recursive_folds[placement.fold_level - 1];
+    let successor = &schedule.recursive_folds[placement.fold_level];
+    let bound = schedule.witness_coeff_abs(placement.fold_level).unwrap();
+    let successor_lb = successor.params.inner().digits.log_basis;
+    assert!(matches!(bound, akita_params::WitnessCoeffBound::Closed(_)));
+    assert!(bound.abs() > akita_params::balanced_signed_digit_abs_bound(successor_lb).unwrap());
+
+    let ctx = super::SuffixCtx {
+        policy: &policy,
+        challenge_order: policy.transcript_grinding_order().unwrap(),
+        diagnostics: None,
+        ring_challenge_config: &Dense::ring_challenge_config,
+        key: key.final_group,
+        setup_field_budget: None,
+        root_lookup_key: Some(&key),
+        root_main_constraint: None,
+        adaptation_guide: None,
+        root_setup_mode: None,
+        root_source_contract: Some(Dense::committed_source_contract().unwrap()),
+        precommitted_source_contracts: &[],
+        level_zero_is_root: true,
+        relation_traversal_order: super::RelationTraversalOrder::Canonical,
+        relation_mode_filter: super::RelationModeFilter::All,
+        projected_l2_route: crate::schedule_params::ProjectedL2Route::Offered,
+    };
+    let acceptance = |projected_source_abs| {
+        let state = super::SuffixState {
+            input_chunks: None,
+            level: placement.fold_level + 1,
+            current_witness_len: projected.output_witness_len,
+            current_lb: successor_lb,
+            projected_source_abs,
+            source_moment: None,
+            dimension_ceiling: projected.params.role_dims(),
+            topology: super::SuffixTopology::Direct {
+                payload_phase: akita_params::CommitmentPayloadPhase::CompressedPrefix,
+                relation_phase: super::RingRelationPhase::QuotientPrefix,
+            }
+            .direct_successor(
+                projected.params.payload_mode,
+                projected.params.ring_relation_mode,
+            ),
+        };
+        let mut memo = super::ScheduleMemo::new();
+        let domain = super::candidates::CandidateDomain::prepare(&ctx, state).unwrap();
+        let generated = domain
+            .generate_recursive_for_opening_basis(
+                &ctx,
+                state,
+                successor.params.open().digits.log_basis,
+                &mut memo.setup_prefixes,
+            )
+            .unwrap();
+        let ranges: Vec<_> = generated
+            .folds
+            .iter()
+            .map(|candidate| {
+                candidate
+                    .params
+                    .own_group()
+                    .fold_acceptance_digit_bounds()
+                    .1
+            })
+            .collect();
+        ranges.into_iter().min().unwrap()
+    };
+    assert!(acceptance(Some(bound.abs())) > acceptance(None));
+
+    let opening_layout =
+        akita_params::suffix_opening_layout(projected.input_witness_len, None).unwrap();
+    let field_bits = policy.decomposition.field_bits();
+    let layout = akita_params::WitnessLayout::new(
+        &projected.params,
+        &opening_layout,
+        &akita_params::RelationWitnessGeometry::for_level(
+            &projected.params,
+            &opening_layout,
+            policy.claim_ext_degree,
+        )
+        .unwrap(),
+        1,
+        akita_params::RelationQuotientPlan::for_field_bits(&projected.params, field_bits).unwrap(),
+    )
+    .unwrap();
+    let coefficients = (layout.units()[0].z_range().len() / placement.response_fold_digits) as u128;
+    // Balanced radix-8 digits have second moment 5.5.
+    let source_energy = projected.input_witness_len as u128 * 11 / 2;
+    let source = crate::response_model::SourceMomentEstimate::new(source_energy).unwrap();
+    let moment = crate::response_model::next_source_moment(
+        &projected.params,
+        &opening_layout,
+        &[source],
+        field_bits,
+        policy.claim_ext_degree,
+    )
+    .unwrap();
+    // Folding by challenges of squared norm `κ₂²` gives the response energy
+    // `κ₂²·‖w‖²`. With a coefficient deviation below `2^8/4`, most
+    // coefficients lie inside `±2^8/2`, where a coefficient is its own low
+    // radix-256 digit and its top digit is zero, so the response planes carry
+    // most of that energy; radix-32 planes would carry a few percent.
+    let response_energy = source_energy
+        * projected
+            .params
+            .fold_challenge_config()
+            .challenge_l2_sq_max();
+    assert!(response_energy / coefficients < (1 << 8) * (1 << 8) / 16);
+    assert!(moment.mean_l2_sq() >= response_energy * 3 / 4);
 }

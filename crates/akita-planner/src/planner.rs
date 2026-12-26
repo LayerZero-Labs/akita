@@ -62,6 +62,7 @@ type PrecommittedGroupSeed = (GroupCommitPhaseParams, CommittedSourceContract);
 pub(crate) struct ScheduleSearchOptions<'a> {
     pub(crate) relation_traversal_order: super::schedule_params::RelationTraversalOrder,
     pub(crate) relation_mode_filter: super::schedule_params::RelationModeFilter,
+    pub(crate) projected_l2_route: super::schedule_params::ProjectedL2Route,
     pub(crate) root_main_constraint: Option<&'a CommittedGroupParams>,
     pub(crate) adaptation_guide: Option<&'a akita_params::FoldSchedule>,
     pub(crate) root_setup_mode: Option<akita_params::SetupContributionMode>,
@@ -74,6 +75,7 @@ impl ScheduleSearchOptions<'_> {
         Self {
             relation_traversal_order: super::schedule_params::RelationTraversalOrder::Canonical,
             relation_mode_filter: super::schedule_params::RelationModeFilter::All,
+            projected_l2_route: super::schedule_params::ProjectedL2Route::Offered,
             root_main_constraint: None,
             adaptation_guide: None,
             root_setup_mode: None,
@@ -548,6 +550,32 @@ pub fn find_schedule_for_test_relation_mode(
     )
 }
 
+/// Build a schedule that places the projected-L2 level the policy names,
+/// whether or not it is the cheaper route there.
+#[cfg(feature = "test-support")]
+pub fn find_schedule_with_required_projected_l2_level(
+    key: &ScheduleLookupKey,
+    final_source_contract: CommittedSourceContract,
+    precommitted_source_contracts: &[CommittedSourceContract],
+    policy: &PlannerPolicy,
+    ring_challenge_config: impl Fn(
+        usize,
+    )
+        -> Result<akita_challenges::FoldChallengeDistribution, AkitaError>,
+) -> Result<PlannedFoldSchedule, AkitaError> {
+    find_schedule_in_relation_order(
+        key,
+        final_source_contract,
+        precommitted_source_contracts,
+        policy,
+        ring_challenge_config,
+        ScheduleSearchOptions {
+            projected_l2_route: super::schedule_params::ProjectedL2Route::Required,
+            ..ScheduleSearchOptions::canonical()
+        },
+    )
+}
+
 /// Canonical schedule search with an internal traversal-order seam used to
 /// prove that candidate enumeration does not affect selection.
 pub(crate) fn find_schedule_in_relation_order(
@@ -596,6 +624,7 @@ pub(crate) fn find_schedule_in_relation_order(
         level: 0,
         current_witness_len: root_input_witness_len,
         current_lb: 0,
+        projected_source_abs: None,
         source_moment: None,
         dimension_ceiling,
         topology: super::schedule_params::SuffixTopology::Direct {
@@ -644,6 +673,7 @@ pub(crate) fn find_schedule_in_relation_order(
             level_zero_is_root: true,
             relation_traversal_order: options.relation_traversal_order,
             relation_mode_filter: options.relation_mode_filter,
+            projected_l2_route: options.projected_l2_route,
         };
         let mut memo = ScheduleMemo::new();
         let suffix_started = diagnostics.map(|_| Instant::now());

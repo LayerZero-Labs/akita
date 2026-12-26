@@ -137,6 +137,7 @@ pub(super) struct ScheduleMemoKey {
     /// Immutable producer geometry, shared with child states and eviction keys.
     pub(super) input_chunks: Option<Arc<akita_params::WitnessChunkShape>>,
     pub(super) current_lb: u32,
+    pub(super) projected_source_abs: Option<u64>,
     pub(super) source_moment: Option<crate::response_model::SourceMomentEstimate>,
     pub(super) d_a: usize,
     pub(super) d_b: usize,
@@ -211,6 +212,7 @@ fn memo_cache_pressure() {
                     current_witness_len: 1024 + index,
                     input_chunks,
                     current_lb: 3,
+                    projected_source_abs: None,
                     source_moment: None,
                     d_a: 64,
                     d_b: 64,
@@ -402,6 +404,7 @@ pub(crate) struct SuffixCtx<'a> {
     pub(crate) level_zero_is_root: bool,
     pub(crate) relation_traversal_order: RelationTraversalOrder,
     pub(crate) relation_mode_filter: RelationModeFilter,
+    pub(crate) projected_l2_route: super::super::ProjectedL2Route,
 }
 
 #[derive(Clone, Copy)]
@@ -410,6 +413,12 @@ pub(crate) struct SuffixState<'a> {
     pub(crate) current_witness_len: usize,
     pub(crate) input_chunks: Option<&'a Arc<akita_params::WitnessChunkShape>>,
     pub(crate) current_lb: u32,
+    /// Extension seam: projected L2 norm check (#538). The closed bound of
+    /// this level's witness cells when a projected-L2 level emitted it,
+    /// which can exceed the balanced range of `current_lb`, the basis the
+    /// level commits it in as one digit; `None` when the witness is balanced
+    /// digits of `current_lb`.
+    pub(crate) projected_source_abs: Option<u64>,
     pub(crate) source_moment: Option<crate::response_model::SourceMomentEstimate>,
     pub(crate) dimension_ceiling: CommitmentRingDims,
     pub(crate) topology: SuffixTopology,
@@ -501,9 +510,8 @@ impl SuffixTopology {
 
 impl SuffixState<'_> {
     /// The witness the fold at this state reads, which only a projected-L2
-    /// level reads ([`FoldPredecessor`]). The planner places that level only
-    /// after a digit-range fold ([`akita_params::ProjectedL2Placement`]),
-    /// whose witness is balanced digits of `current_lb`.
+    /// level reads ([`FoldPredecessor`]): the closed bound of a projected-L2
+    /// producer, otherwise balanced digits of `current_lb`.
     pub(super) fn predecessor(
         self,
         level_zero_is_root: bool,
@@ -511,11 +519,37 @@ impl SuffixState<'_> {
         if level_zero_is_root && self.level == 0 {
             return Ok(FoldPredecessor::Root);
         }
+        if let Some(abs) = self.projected_source_abs {
+            return Ok(FoldPredecessor::Level(
+                akita_params::WitnessCoeffBound::Closed(abs),
+            ));
+        }
         akita_params::balanced_signed_digit_abs_bound(self.current_lb)
             .map(|abs| FoldPredecessor::Level(akita_params::WitnessCoeffBound::HalfOpen(abs)))
             .ok_or_else(|| {
                 AkitaError::InvalidSetup("witness log basis has no signed-digit kernel".into())
             })
+    }
+
+    /// Extension seam: projected L2 norm check (#538). The closed bound of
+    /// the witness a fold planned from this state at `params` emits, when
+    /// `params` is a projected-L2 level
+    /// ([`CommittedGroupParams::witness_coeff_abs`]); `None` after a
+    /// digit-range fold, whose successor reads balanced digits of its opening
+    /// basis.
+    pub(super) fn successor_projected_source_abs(
+        self,
+        level_zero_is_root: bool,
+        params: &CommittedGroupParams,
+    ) -> Result<Option<u64>, AkitaError> {
+        if params.projected_l2.is_none() {
+            return Ok(None);
+        }
+        let predecessor_abs = match self.predecessor(level_zero_is_root)? {
+            FoldPredecessor::Level(bound) => Some(bound.abs()),
+            FoldPredecessor::Root | FoldPredecessor::Unplanned => None,
+        };
+        Ok(Some(params.witness_coeff_abs(predecessor_abs)?.abs()))
     }
 
     pub(super) fn memo_key(self, policy: &PlannerPolicy) -> ScheduleMemoKey {
@@ -533,6 +567,7 @@ impl SuffixState<'_> {
             current_witness_len: self.current_witness_len,
             input_chunks: self.input_chunks.cloned(),
             current_lb: self.current_lb,
+            projected_source_abs: self.projected_source_abs,
             source_moment: self.source_moment,
             d_a: memo_dimensions.d_a(),
             d_b: memo_dimensions.d_b(),

@@ -76,6 +76,8 @@ fn plan_candidate_children(
             })
         });
     let input_chunks = plan.chunk_shape.map(Arc::new);
+    let projected_source_abs =
+        state.successor_projected_source_abs(ctx.level_zero_is_root, plan.params)?;
     let direct_child = if guided_successor_is_offloaded == Some(true)
         || !plan.direct_edge_is_admissible
         || plan.prune_direct_edge
@@ -92,6 +94,7 @@ fn plan_candidate_children(
                 level: state.level + 1,
                 current_witness_len: plan.next_witness_len,
                 current_lb: search.open_log_basis,
+                projected_source_abs,
                 source_moment: plan.next_source_moment,
                 dimension_ceiling: plan.params.role_dims(),
                 topology: state
@@ -133,6 +136,7 @@ fn plan_candidate_children(
                 level: state.level + 1,
                 current_witness_len: plan.next_witness_len,
                 current_lb: search.open_log_basis,
+                projected_source_abs,
                 source_moment: plan.next_source_moment,
                 dimension_ceiling: plan.params.role_dims(),
                 topology,
@@ -307,23 +311,42 @@ pub(super) fn process_candidate_batch(
         .terminal
         .len()
         .saturating_add(generated.folds.len());
-    let terminal_candidate_count = generated.terminal.len();
-    for candidate in generated.terminal {
+    let required_level = ctx
+        .policy
+        .projected_l2
+        .filter(|_| ctx.projected_l2_route.requires_placement())
+        .map(|placement| placement.fold_level);
+    // Extension seam: projected L2 norm check (#538). A level reading a
+    // projected-L2 witness is not terminal: a terminal sizes its certified
+    // response cap from balanced digits of its inner basis
+    // (`TerminalFoldParams::try_from_expanded_group`).
+    let terminal = if state.projected_source_abs.is_some()
+        || required_level.is_some_and(|level| state.level <= level)
+    {
+        Vec::new()
+    } else {
+        generated.terminal
+    };
+    let generated_folds = generated.folds.into_iter().filter(|candidate| {
+        required_level != Some(state.level) || candidate.params.projected_l2.is_some()
+    });
+    let terminal_candidate_count = terminal.len();
+    for candidate in terminal {
         let natural_len = active_setup_field_len(&candidate, opening_layout)?;
         price_terminal_candidate(ctx, state, query_search, &candidate, natural_len, frontiers)?;
     }
     let folds = match ctx.setup_field_budget {
         // A fold whose own level setup exceeds the budget fits no schedule.
         Some(budget) => {
-            let mut admitted = Vec::with_capacity(generated.folds.len());
-            for candidate in generated.folds {
+            let mut admitted = Vec::new();
+            for candidate in generated_folds {
                 if budget.admits(level_setup_field_elements(&candidate.params)?) {
                     admitted.push(candidate);
                 }
             }
             admitted
         }
-        None => generated.folds,
+        None => generated_folds.collect(),
     };
     let candidates_with_source = attach_source_moments(ctx, state, is_root_level, folds)?;
     // Complete-root candidates are traversed in exact lower-bound order.

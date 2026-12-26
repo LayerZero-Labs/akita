@@ -541,11 +541,13 @@ pub struct ProjectedL2Params {
 
 /// Extension seam: projected L2 norm check (#538). Where the planner places
 /// a projected-L2 level, the response digits it gives that level and the
-/// rings its B and D may take. A policy without one places none.
+/// rings B and D may take in its schedule. A policy without one places none.
 ///
-/// The planner offers only projected-L2 folds at `fold_level`, so a schedule
-/// that reaches that level has its one projected-L2 level there, reading the
-/// witness of a digit-range fold.
+/// The planner offers projected-L2 folds beside the digit-range ones at
+/// `fold_level`, after a digit-range fold, and ends no schedule at the level
+/// that reads a projected-L2 witness; a planned schedule has at most one
+/// projected-L2 level, and costs no more bytes than the schedule planned
+/// without the placement.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ProjectedL2Placement {
     /// The fold level of the projected-L2 level; the root has none.
@@ -555,10 +557,10 @@ pub struct ProjectedL2Placement {
     /// `log₂ B`, the radix of the response digits
     /// ([`ProjectedL2Params::response_log_basis`]).
     pub response_log_basis: u32,
-    /// The ring dimensions the level's B and D may take, ascending; the
-    /// planner offers each one up to the level's `d_A` and the role's
-    /// ceiling. Every other level keeps the B and D domains of the policy's
-    /// ring-dimension schedule.
+    /// The ring dimensions B and D may take at every level of a schedule
+    /// with a placement, ascending, beside the B and D domains of the
+    /// policy's ring-dimension schedule; the planner offers each one that
+    /// divides the level's `d_A` and fits the role's ceiling.
     pub outer_opening_ring_dims: &'static [usize],
 }
 

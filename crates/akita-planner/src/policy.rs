@@ -1,6 +1,7 @@
 //! Offline interpretation of catalog-bound planner policy data.
 
 use akita_error::AkitaError;
+use akita_params::sis::FoldWitnessNorms;
 use akita_params::MAX_I16_LOG_BASIS;
 use akita_schedules::{DecompositionParams, PlannerPolicy};
 
@@ -13,6 +14,12 @@ pub enum InnerBasisSource {
     UnitOneHot,
     /// A recursive witness already represented as balanced digits.
     BalancedDigits { log_basis: u32 },
+    /// Extension seam: projected L2 norm check (#538). The witness of a
+    /// projected-L2 level, committed as one digit at `log_basis`: its cells
+    /// are within the producer's closed bound `coeff_abs`
+    /// ([`akita_params::CommittedGroupParams::witness_coeff_abs`]), which can
+    /// exceed the balanced range of `log_basis`.
+    ProjectedCells { log_basis: u32, coeff_abs: u64 },
 }
 
 impl InnerBasisSource {
@@ -22,12 +29,12 @@ impl InnerBasisSource {
         match self {
             Self::RawCoefficients { log_bound } => Ok((min, max.min(log_bound.max(min)))),
             Self::UnitOneHot => Ok((min, min)),
-            Self::BalancedDigits { log_basis }
+            Self::BalancedDigits { log_basis } | Self::ProjectedCells { log_basis, .. }
                 if (1..=MAX_I16_LOG_BASIS).contains(&log_basis) =>
             {
                 Ok((log_basis, log_basis))
             }
-            Self::BalancedDigits { log_basis } => Err(AkitaError::InvalidSetup(format!(
+            Self::BalancedDigits { log_basis } | Self::ProjectedCells { log_basis, .. } => Err(AkitaError::InvalidSetup(format!(
                 "recursive digit basis {log_basis} is outside the supported range [1, {MAX_I16_LOG_BASIS}]"
             ))),
         }
@@ -48,10 +55,36 @@ impl InnerBasisSource {
                 log_bound,
             )),
             Self::UnitOneHot => Ok(1),
-            Self::BalancedDigits { log_basis } if log_basis == selected_log_basis => Ok(1),
-            Self::BalancedDigits { log_basis } => Err(AkitaError::InvalidSetup(format!(
+            Self::BalancedDigits { log_basis } | Self::ProjectedCells { log_basis, .. }
+                if log_basis == selected_log_basis =>
+            {
+                Ok(1)
+            }
+            Self::BalancedDigits { log_basis } | Self::ProjectedCells { log_basis, .. } => Err(AkitaError::InvalidSetup(format!(
                 "balanced source basis {log_basis} cannot be re-decomposed at basis {selected_log_basis}"
             ))),
+        }
+    }
+
+    /// Norms of the witness a fold commits at `selected_log_basis`, per ring
+    /// element of dimension `ring_dimension`: balanced digits of that basis,
+    /// or the closed bound of a projected-L2 producer's cells.
+    pub(crate) fn fold_witness_norms(
+        self,
+        selected_log_basis: u32,
+        ring_dimension: usize,
+    ) -> FoldWitnessNorms {
+        match self {
+            Self::ProjectedCells { coeff_abs, .. } => {
+                let infinity_norm = u128::from(coeff_abs);
+                FoldWitnessNorms::new(
+                    infinity_norm,
+                    infinity_norm.saturating_mul(ring_dimension as u128),
+                )
+            }
+            Self::RawCoefficients { .. } | Self::UnitOneHot | Self::BalancedDigits { .. } => {
+                FoldWitnessNorms::bounded(selected_log_basis, ring_dimension)
+            }
         }
     }
 }
