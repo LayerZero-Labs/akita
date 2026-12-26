@@ -13,6 +13,7 @@ use akita_params::{dispatch_for_field, CommittedGroupParams};
 use akita_serialization::AkitaSerialize;
 use akita_types::{RingRelationInstance, RingVec};
 use jolt_field::{CanonicalEncoding, Field, Ring};
+use std::sync::Arc;
 
 pub(crate) struct PreparedRelationPayload<F: Field + CanonicalEncoding> {
     inner: Vec<crate::opaque::OpaqueInnerRelationState<F>>,
@@ -24,14 +25,17 @@ pub(crate) struct PreparedRelationPayload<F: Field + CanonicalEncoding> {
 
 /// CPU consumer state retained between public payload publication and the
 /// transcript-owned fold grind. No protocol module can inspect its E/T/R or
-/// compression material.
+/// compression material. Finishing a build reads this state and never writes
+/// it; a clone shares its opening rows and digits, inner-relation rows and
+/// compression material, and copies only the D quotients and randomness.
+#[derive(Clone)]
 pub(crate) struct CpuRecursiveWitnessAssemblyState<F: Field + CanonicalEncoding> {
     group_openings: Vec<PreparedOpeningWitness<F>>,
     d_quotients: RelationDQuotientWitness<F>,
     /// D hiding randomness appended to the shared D input; empty when clear.
     d_randomness: Vec<i8>,
     inner_relation: Vec<crate::opaque::OpaqueInnerRelationState<F>>,
-    compression: Option<CompressionWitnessMaterialization<F>>,
+    compression: Option<Arc<CompressionWitnessMaterialization<F>>>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -141,13 +145,13 @@ where
     let build_handle = crate::opaque::CpuWitnessBuildHandle {
         binding,
         opening_bindings,
-        assembly_state: CpuRecursiveWitnessAssemblyState {
+        assembly_state: Arc::new(CpuRecursiveWitnessAssemblyState {
             group_openings,
             d_quotients,
             d_randomness,
             inner_relation: inner,
-            compression,
-        },
+            compression: compression.map(Arc::new),
+        }),
         relation_rhs,
         v,
         level: level.clone(),
@@ -195,13 +199,15 @@ where
         opening_batch,
         ..
     } = build_handle;
+    // A forked build still shares its state with the original; finishing
+    // it clones the state, which shares the large components.
     let CpuRecursiveWitnessAssemblyState {
         group_openings,
         d_quotients,
         d_randomness,
         inner_relation,
         compression,
-    } = assembly_state;
+    } = Arc::unwrap_or_clone(assembly_state);
     if group_openings.len() != fold_inputs.len() || inner_relation.len() != fold_inputs.len() {
         return Err(AkitaError::Internal(
             "retained witness build opening or inner-relation count differs from the fold count"
@@ -418,6 +424,6 @@ where
 }
 
 pub(super) type GroupFoldedOpening<F> = akita_types::OpeningFamily<
-    RingVec<F>,
+    Arc<RingVec<F>>,
     crate::arithmetic::coefficient_packing_fold::CoefficientPackingFoldProduct<F>,
 >;

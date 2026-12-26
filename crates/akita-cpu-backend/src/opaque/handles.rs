@@ -1,16 +1,34 @@
 use crate::opaque::ProofScopeId;
 use akita_error::AkitaError;
 use jolt_field::{CanonicalEncoding, Field};
+use std::sync::Arc;
 
 /// Linear CPU state retained across transcript-owned fold grinding.
 pub struct CpuWitnessBuildHandle<F: Field + CanonicalEncoding> {
     pub(crate) binding: OperationBinding,
     pub(crate) opening_bindings: Vec<OperationBinding>,
-    pub(crate) assembly_state: crate::opaque::CpuRecursiveWitnessAssemblyState<F>,
+    pub(crate) assembly_state: Arc<crate::opaque::CpuRecursiveWitnessAssemblyState<F>>,
     pub(crate) relation_rhs: akita_types::RingVec<F>,
     pub(crate) v: akita_types::RingVec<F>,
     pub(crate) level: akita_params::CommittedGroupParams,
     pub(crate) opening_batch: akita_params::OpeningClaimsLayout,
+}
+
+#[cfg(feature = "projected-l2")]
+impl<F: Field + CanonicalEncoding> CpuWitnessBuildHandle<F> {
+    /// A second handle on this build: it shares the assembly state, which
+    /// finishing a build only reads, and copies the public relation inputs.
+    pub(crate) fn fork(&self) -> Self {
+        Self {
+            binding: self.binding.clone(),
+            opening_bindings: self.opening_bindings.clone(),
+            assembly_state: Arc::clone(&self.assembly_state),
+            relation_rhs: self.relation_rhs.clone(),
+            v: self.v.clone(),
+            level: self.level.clone(),
+            opening_batch: self.opening_batch.clone(),
+        }
+    }
 }
 
 /// Owner, proof, setup, level, and operation identity attached to CPU state.

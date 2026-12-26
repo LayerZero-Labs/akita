@@ -128,7 +128,7 @@ fn portable_fragments_match_complete_cpu_witness_in_both_modes() {
                 RingRelationWitness::from_groups(
                     vec![reduced_group_witness(&params, ctx)],
                     d,
-                    Some(compression),
+                    Some(compression.into()),
                 ),
                 ctx,
                 ctx,

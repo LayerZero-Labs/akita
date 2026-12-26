@@ -2,6 +2,7 @@ use super::*;
 use crate::opaque::CpuBackend;
 use crate::opaque::OpeningBatchKernel;
 use akita_challenges::{Challenges, SparseChallenge};
+use akita_params::FoldAcceptance;
 use jolt_field::{One, Ring};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
@@ -109,7 +110,10 @@ fn fold_endpoint_probe(
         1,
         1,
         akita_params::OpeningMethod::EvaluationTrace,
-        ValidatedFoldAcceptancePlan::new(128, 127, None),
+        ValidatedFoldAcceptancePlan::new(FoldAcceptance {
+            digit_range: Some((128, 127)),
+            response_l2_sq_cap: None,
+        }),
     )
     .unwrap();
     FoldResponseKernel::probe(
@@ -174,7 +178,10 @@ fn chunked_probe_dispatches_and_traverses_once() {
             1,
             1,
             akita_params::OpeningMethod::EvaluationTrace,
-            crate::opaque::ValidatedFoldAcceptancePlan::new(u128::MAX, u128::MAX, None),
+            crate::opaque::ValidatedFoldAcceptancePlan::new(FoldAcceptance {
+                digit_range: None,
+                response_l2_sq_cap: None,
+            }),
         )
         .unwrap();
         let outcome = FoldResponseKernel::probe(
@@ -229,7 +236,10 @@ fn chunk_admission_precedes_cancelling_aggregation() {
         1,
         1,
         akita_params::OpeningMethod::EvaluationTrace,
-        crate::opaque::ValidatedFoldAcceptancePlan::new(10, 10, None),
+        crate::opaque::ValidatedFoldAcceptancePlan::new(FoldAcceptance {
+            digit_range: Some((10, 10)),
+            response_l2_sq_cap: None,
+        }),
     )
     .unwrap();
     let outcome = FoldResponseKernel::probe(
@@ -365,7 +375,10 @@ fn accepted_fold_rejects_substituted_challenges_and_opening_computation() {
         1,
         1,
         akita_params::OpeningMethod::EvaluationTrace,
-        ValidatedFoldAcceptancePlan::new(u128::MAX, u128::MAX, None),
+        ValidatedFoldAcceptancePlan::new(FoldAcceptance {
+            digit_range: None,
+            response_l2_sq_cap: None,
+        }),
     )
     .unwrap();
     let accepted = FoldResponseKernel::probe(

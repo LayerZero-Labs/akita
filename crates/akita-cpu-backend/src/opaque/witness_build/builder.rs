@@ -90,24 +90,20 @@ impl CpuRecursiveWitnessBuilder {
         }
     }
 
-    /// Writes `values`, promoting the store when one leaves the packed range.
-    ///
-    /// Extension seam: projected L2 norm check (#538). The response digits
-    /// `ẑ` of a projected-L2 level, the first values wider than a packed
-    /// digit, are written here.
+    /// Whether the witness bound leaves the packed range, so a write may
+    /// promote the store to `i16` cells.
+    pub(crate) fn promotes(&self) -> bool {
+        self.promotes
+    }
+
+    /// Writes `values`, promoting the store when one leaves the packed range:
+    /// the response digits `ẑ` of a projected-L2 level whose bound leaves it.
     ///
     /// # Errors
     ///
     /// Returns [`AkitaError::InvalidInput`] when a value leaves the packed
     /// range of a witness whose bound keeps it packed, and the errors of
     /// [`Self::write_at`].
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the decomposition of a projected-L2 response into its digits is the first writer"
-        )
-    )]
     pub(crate) fn write_i16_at(&mut self, start: usize, values: &[i16]) -> Result<(), AkitaError> {
         if let BuilderCells::Packed(writer) = &mut self.cells {
             if values.iter().all(|&value| i8::try_from(value).is_ok()) {
@@ -163,7 +159,6 @@ impl CpuRecursiveWitnessBuilder {
 
     /// Moves the packed digits written so far into `i16` cells. A failure
     /// leaves the writer empty.
-    #[cfg_attr(not(test), expect(dead_code, reason = "called by `write_i16_at` only"))]
     fn promote(&mut self) -> Result<(), AkitaError> {
         let empty = BuilderCells::I16 {
             cells: Vec::new(),

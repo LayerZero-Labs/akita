@@ -184,13 +184,16 @@ where
     let _sumcheck_span = tracing::info_span!("stage1_sumcheck").entered();
     let domain = plan.digit_witness_domain();
     let digit_range = fold_shape.digit_range_plan()?;
-    let digit_range_equality_col_bits = rs
+    let tau0 = rs
         .tau0
+        .as_deref()
+        .ok_or_else(|| AkitaError::Internal("a digit-range level drew no Tau0Point".into()))?;
+    let digit_range_equality_col_bits = tau0
         .len()
         .checked_sub(rs.digit_range_equality_low_variable_count)
         .ok_or_else(|| AkitaError::Internal("digit-range equality width overflow".into()))?;
     let equality_point = DigitRangeEqualityPoint::from_column_then_ring_challenges(
-        &rs.tau0,
+        tau0,
         digit_range_equality_col_bits,
         rs.digit_range_equality_low_variable_count,
     )?;

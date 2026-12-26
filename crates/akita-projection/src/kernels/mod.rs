@@ -6,10 +6,11 @@
 //! CPUs when the `simd` feature is enabled.
 
 #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-mod avx2;
+pub(crate) mod avx2;
 #[cfg(all(feature = "simd", target_arch = "x86_64"))]
 mod avx512;
 pub mod chacha;
+pub(crate) mod lanes;
 #[cfg(all(feature = "simd", target_arch = "aarch64"))]
 mod neon;
 pub(crate) mod portable;

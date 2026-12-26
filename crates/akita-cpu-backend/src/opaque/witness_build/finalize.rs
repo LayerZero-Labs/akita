@@ -13,19 +13,20 @@ use crate::validation::validate_i8_setup_log_basis;
 use akita_algebra::ring::cyclotomic::BalancedDecomposePow2Params;
 use akita_error::AkitaError;
 use akita_params::{
-    dispatch_for_field, r_decomp_levels, CommitmentRingDims, CommittedGroupParams, RingRole,
-    WitnessCoeffBound, WitnessLayout, WitnessUnitLayout,
+    dispatch_for_field, r_decomp_levels, CommitmentRingDims, CommittedGroupParams, GadgetDigits,
+    RingRole, WitnessCoeffBound, WitnessLayout, WitnessUnitLayout,
 };
 use akita_serialization::AkitaSerialize;
 use akita_types::{
     emit_witness_e_planes, emit_witness_t_planes, DigitBlocks, RingRelationInstance, RingVec,
 };
 use jolt_field::{CanonicalEncoding, Field, Ring};
+use std::sync::Arc;
 
 /// Consumer-owned per-group inputs retained for recursive witness construction.
 pub(crate) struct RingRelationGroupWitness<F: Field + CanonicalEncoding> {
     fold: crate::opaque::CpuAcceptedFold<F>,
-    e_hat: DigitBlocks,
+    e_hat: Arc<DigitBlocks>,
     folded_opening: GroupFoldedOpening<F>,
     inner_relation: crate::opaque::OpaqueInnerRelationState<F>,
     role_dims: CommitmentRingDims,
@@ -34,8 +35,8 @@ pub(crate) struct RingRelationGroupWitness<F: Field + CanonicalEncoding> {
 impl<F: Field + CanonicalEncoding> RingRelationGroupWitness<F> {
     pub(crate) fn from_parts(
         fold: crate::opaque::CpuAcceptedFold<F>,
-        e_hat: DigitBlocks,
-        e_folded: RingVec<F>,
+        e_hat: Arc<DigitBlocks>,
+        e_folded: Arc<RingVec<F>>,
         inner_relation: crate::opaque::OpaqueInnerRelationState<F>,
         role_dims: CommitmentRingDims,
     ) -> Self {
@@ -50,7 +51,7 @@ impl<F: Field + CanonicalEncoding> RingRelationGroupWitness<F> {
 
     pub(crate) fn from_coefficient_packing_parts(
         fold: crate::opaque::CpuAcceptedFold<F>,
-        e_hat: DigitBlocks,
+        e_hat: Arc<DigitBlocks>,
         product: crate::arithmetic::coefficient_packing_fold::CoefficientPackingFoldProduct<F>,
         inner_relation: crate::opaque::OpaqueInnerRelationState<F>,
         role_dims: CommitmentRingDims,
@@ -100,6 +101,7 @@ impl<F: Field + CanonicalEncoding> RingRelationGroupWitness<F> {
     }
 }
 
+#[derive(Clone)]
 pub(crate) enum RelationDQuotientWitness<F: Field> {
     QuotientLift(RingVec<F>),
     ReducedEvaluation,
@@ -109,7 +111,7 @@ pub(crate) enum RelationDQuotientWitness<F: Field> {
 pub(crate) struct RingRelationWitness<F: Field + CanonicalEncoding> {
     groups: Vec<RingRelationGroupWitness<F>>,
     d_quotients: RelationDQuotientWitness<F>,
-    compression: Option<CompressionWitnessMaterialization<F>>,
+    compression: Option<Arc<CompressionWitnessMaterialization<F>>>,
     /// D hiding randomness the opening payload was computed with.
     d_randomness: Vec<i8>,
 }
@@ -118,7 +120,7 @@ impl<F: Field + CanonicalEncoding> RingRelationWitness<F> {
     pub(crate) fn from_groups(
         groups: Vec<RingRelationGroupWitness<F>>,
         d_quotients: RelationDQuotientWitness<F>,
-        compression: Option<CompressionWitnessMaterialization<F>>,
+        compression: Option<Arc<CompressionWitnessMaterialization<F>>>,
     ) -> Self {
         Self {
             groups,
@@ -139,8 +141,7 @@ pub(crate) struct CpuRecursiveWitnessUnitPlan<'a> {
     unit: &'a WitnessUnitLayout,
     num_positions_per_block: usize,
     num_digits_inner: usize,
-    num_digits_fold: usize,
-    log_basis_open: u32,
+    fold_digits: GadgetDigits,
     expected_chunks: usize,
 }
 
@@ -149,13 +150,12 @@ impl<'a> CpuRecursiveWitnessUnitPlan<'a> {
         unit: &'a WitnessUnitLayout,
         num_positions_per_block: usize,
         num_digits_inner: usize,
-        num_digits_fold: usize,
-        log_basis_open: u32,
+        fold_digits: GadgetDigits,
         expected_chunks: usize,
     ) -> Result<Self, AkitaError> {
         if num_positions_per_block == 0
             || num_digits_inner == 0
-            || num_digits_fold == 0
+            || fold_digits.num_digits == 0
             || expected_chunks == 0
             || unit.chunk_index() >= expected_chunks
         {
@@ -167,8 +167,7 @@ impl<'a> CpuRecursiveWitnessUnitPlan<'a> {
             unit,
             num_positions_per_block,
             num_digits_inner,
-            num_digits_fold,
-            log_basis_open,
+            fold_digits,
             expected_chunks,
         })
     }
@@ -185,11 +184,10 @@ impl<'a> CpuRecursiveWitnessUnitPlan<'a> {
     pub(in crate::opaque) fn num_digits_inner(&self) -> usize {
         self.num_digits_inner
     }
-    pub(in crate::opaque) fn num_digits_fold(&self) -> usize {
-        self.num_digits_fold
-    }
-    pub(in crate::opaque) fn log_basis_open(&self) -> u32 {
-        self.log_basis_open
+    /// The fold digits `ẑ` the unit's `z` decomposes into
+    /// ([`CommittedGroupParams::fold_digits`]).
+    pub(in crate::opaque) fn fold_digits(&self) -> GadgetDigits {
+        self.fold_digits
     }
     pub(in crate::opaque) fn expected_chunks(&self) -> usize {
         self.expected_chunks
@@ -199,7 +197,7 @@ impl<'a> CpuRecursiveWitnessUnitPlan<'a> {
 pub(crate) struct PreparedRingSwitchGroup<F: Field + CanonicalEncoding> {
     pub(crate) params: akita_params::GroupOpenPhaseParams,
     pub(crate) role_dims: CommitmentRingDims,
-    pub(crate) e_hat: DigitBlocks,
+    pub(crate) e_hat: Arc<DigitBlocks>,
     pub(crate) t_hat: DigitBlocks,
     /// Slice-major B hiding randomness of the consumed commitment.
     pub(crate) outer_randomness: Vec<i8>,
@@ -374,10 +372,10 @@ fn build_witness_unit<F: Field + CanonicalEncoding>(
     out: &mut CpuRecursiveWitnessBuilder,
     unit: &WitnessUnitLayout,
     group: &PreparedRingSwitchGroup<F>,
+    fold_digits: GadgetDigits,
     num_claims: usize,
     expected_chunks: usize,
 ) -> Result<(), AkitaError> {
-    let num_digits_fold = group.params.num_digits_fold();
     {
         let _span = tracing::info_span!("ring_switch_emit_native_a_segments").entered();
         dispatch_for_field!(
@@ -389,8 +387,7 @@ fn build_witness_unit<F: Field + CanonicalEncoding>(
                     unit,
                     group.params.num_positions_per_block(),
                     group.params.num_digits_inner(),
-                    num_digits_fold,
-                    group.params.log_basis_open(),
+                    fold_digits,
                     expected_chunks,
                 )?;
                 if plan.expected_chunks() != group.fold.manifest_num_chunks() {
@@ -656,7 +653,7 @@ where
             instance.extension_degree(),
             &d_quotients,
             instance.rhs(),
-            compression.as_ref(),
+            compression.as_deref(),
         )?),
         (
             akita_params::RingRelationMode::ReducedEvaluation,
@@ -686,6 +683,7 @@ where
             &mut out,
             unit,
             &owned[group_index],
+            lp.fold_digits(&owned[group_index].params),
             group_layout.num_polynomials(),
             witness_layout.num_chunks_for_group(group_index),
         )?;
@@ -699,10 +697,10 @@ where
                 &r,
                 r_decomp_levels::<F>(lp.open().digits.log_basis),
                 lp.open().digits.log_basis,
-                compression.as_ref(),
+                compression.as_deref(),
             )?,
             PreparedWitnessTail::ReducedEvaluation => {
-                emit_reduced_witness_tail(&mut out, &witness_layout, compression.as_ref())?
+                emit_reduced_witness_tail(&mut out, &witness_layout, compression.as_deref())?
             }
         }
         emit_witness_randomness(&mut out, &witness_layout, &owned, &d_randomness)?;
@@ -726,31 +724,50 @@ where
     )
 }
 
-pub(crate) fn balanced_decompose_centered_i32_i8_into<const D: usize>(
+/// Decompose a centered response row into its fold digits `ẑ`: every plane
+/// but the last holds a balanced digit of radix `2^log_basis`, and the last
+/// holds the remaining carry, so `z = Σ_k 2^(k·log_basis)·ẑ_k` exactly. For a
+/// coefficient in the balanced range of `out.len()` digits the carry is the
+/// balanced top digit. Returns whether every carry fits the digit type `T`;
+/// a carry that does not is truncated, and the caller rejects the row.
+///
+/// `log_basis` lies in `1..=8` whenever there are two or more planes.
+#[must_use]
+pub(crate) fn decompose_response_planes<T, const D: usize>(
     centered: &[i32; D],
-    out: &mut [[i8; D]],
+    out: &mut [[T; D]],
     log_basis: u32,
-) {
-    assert!(
-        log_basis > 0 && log_basis <= 8,
-        "log_basis must be in 1..=8 for i8 output"
-    );
-
-    // An `i32` input stays within `i64` at every step: each carry is at most
-    // the previous one in magnitude.
-    let half_b = 1i64 << (log_basis - 1);
-    let b = half_b << 1;
-    let mask = b - 1;
-
+) -> bool
+where
+    T: Copy + From<i8> + TryFrom<i64>,
+{
+    let Some((top, low)) = out.split_last_mut() else {
+        return true;
+    };
     let mut carry = centered.map(i64::from);
-    for plane in out.iter_mut() {
-        for (digit, c) in plane.iter_mut().zip(&mut carry) {
-            let d = *c & mask;
-            let balanced = if d >= half_b { d - b } else { d };
-            *c = (*c - balanced) >> log_basis;
-            *digit = balanced as i8;
+    if !low.is_empty() {
+        debug_assert!((1..=8).contains(&log_basis));
+        // An `i32` input stays within `i64` at every step: each carry is at
+        // most the previous one in magnitude.
+        let half_b = 1i64 << (log_basis - 1);
+        let b = half_b << 1;
+        let mask = b - 1;
+        for plane in low {
+            for (digit, c) in plane.iter_mut().zip(&mut carry) {
+                let d = *c & mask;
+                let balanced = if d >= half_b { d - b } else { d };
+                *c = (*c - balanced) >> log_basis;
+                *digit = T::from(balanced as i8);
+            }
         }
     }
+    let mut fits = true;
+    for (digit, c) in top.iter_mut().zip(carry) {
+        let value = T::try_from(c);
+        fits &= value.is_ok();
+        *digit = value.unwrap_or_else(|_| T::from(c as i8));
+    }
+    fits
 }
 
 /// Decompose centered Z fold responses into `(position, commit_digit, fold_digit)` planes.

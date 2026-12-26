@@ -44,7 +44,10 @@ pub use proof_stream::{
 };
 pub use proof_stream::{field_digest, receive_field_digest, send_field_digest, FIELD_DIGEST_BYTES};
 #[cfg(feature = "prover")]
-pub use proof_stream::{new_prover_channel, FoldPreview, FoldWork};
+pub use proof_stream::{
+    new_prover_channel, DetachedChannel, DetachedCheckpoint, FoldPreview, FoldWork,
+    TranscriptSegment,
+};
 
 /// Sponge backend selected by the active transcript feature.
 #[cfg(feature = "transcript-blake2b")]
