@@ -117,6 +117,7 @@ pub(crate) struct CheckedLevel {
     planes: ResponsePlanes,
     cap_z2: u128,
     response_shift: Option<ResponseShift>,
+    compression_flip: bool,
 }
 
 /// Run the level checks on `stored` that do not read the level's Stage-2
@@ -148,6 +149,7 @@ pub(crate) fn check_level(
             "a projected L2 level with several witness chunks".into(),
         ));
     }
+    check_compression_flip(lp, stored)?;
     // Integer quotient digits have no projected bound.
     if matches!(
         lp.inner().matrix.security_route(),
@@ -276,7 +278,30 @@ pub(crate) fn check_level(
         planes,
         cap_z2,
         response_shift,
+        compression_flip: stored.shifts.compression_flip,
     })
+}
+
+/// A flip bit needs compression digits, and the Stage 2 correction reads
+/// `ω_C(r)`, the compression rows' weight on those digits, apart from their
+/// weight on the quotient digits, which the quotient-lift compression weights
+/// keep apart and the reduced ones do not.
+fn check_compression_flip(
+    lp: &CommittedGroupParams,
+    stored: &ProjectedL2Params,
+) -> Result<(), AkitaError> {
+    if !stored.shifts.compression_flip {
+        return Ok(());
+    }
+    if !lp.payload_mode.is_compressed() {
+        return Err(reject("a flip bit on a level without compression digits"));
+    }
+    if lp.ring_relation_mode.is_reduced_evaluation() {
+        return Err(AkitaError::UnsupportedSchedule(
+            "a projected L2 flip bit under reduced evaluation".into(),
+        ));
+    }
+    Ok(())
 }
 
 /// The response shift of a shifted level, after its shift rules: the
@@ -440,6 +465,7 @@ impl CheckedLevel {
             response_planes: self.planes,
             cap_z2: self.cap_z2,
             response_shift: self.response_shift,
+            compression_flip: self.compression_flip,
         })
     }
 }

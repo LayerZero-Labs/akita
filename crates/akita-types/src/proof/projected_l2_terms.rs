@@ -18,7 +18,7 @@
 //! Stage 2 point through [`NormCheckTerms::weights_at`].
 
 use super::relation_sumcheck::{NormCheckTerms, RelationSumcheckWeights};
-use crate::ProjectedL2Message;
+use crate::{ProjectedL2Message, ProjectedL2Shifts};
 use akita_error::AkitaError;
 use akita_params::{ProjectedL2Shape, SquareSetCells};
 use akita_projection::{eval_transpose_at_point, ProjectionPlan};
@@ -64,6 +64,7 @@ pub struct ProjectedL2Terms<E> {
     projection: Vec<ProjectionTerm<E>>,
     linear_sums: Vec<LinearSumTerm<E>>,
     response_shift_scale: Option<E>,
+    compression_flip: Option<bool>,
 }
 
 impl<E> LinearSumTerm<E> {
@@ -120,12 +121,17 @@ impl<E> ProjectedL2Terms<E> {
     pub const fn response_shift_scale(&self) -> Option<&E> {
         self.response_shift_scale.as_ref()
     }
+
+    /// The compression flip bit `f`; `None` on a level without one.
+    pub const fn compression_flip(&self) -> Option<bool> {
+        self.compression_flip
+    }
 }
 
 impl<E: Field> ProjectedL2Terms<E> {
     /// Form the level's terms from its shape and transcript values: one seed
-    /// and one image per part, one square sum per square set, on a shifted
-    /// level the shift `T` and one linear sum per plane, the challenges
+    /// and one image per part, one square sum per square set, the level's
+    /// shift message, on a shifted level one linear sum per plane, the challenges
     /// `λ_j` of each part `j` in part order, as many as its output count
     /// `o_j`, and the batching coefficients, every `ρ_σ` in square-set order,
     /// then every `ρ_{Π,j}` in part order, then every `ρ_{L,k}` in plane
@@ -134,7 +140,7 @@ impl<E: Field> ProjectedL2Terms<E> {
     /// # Errors
     ///
     /// Returns [`AkitaError::InvalidInput`] when a count differs from the
-    /// shape's or the shift does not match the level's,
+    /// shape's or the shifts do not match the level's,
     /// [`AkitaError::InvalidSetup`] when `Σ_k B^k` is zero in `E`, which the
     /// level's checks rule out modulo `q`, and the error of
     /// [`ProjectedL2Shape::projection_plan`].
@@ -142,7 +148,7 @@ impl<E: Field> ProjectedL2Terms<E> {
         shape: &ProjectedL2Shape,
         seeds: &[[u8; 32]],
         message: &ProjectedL2Message,
-        shift: Option<i128>,
+        shifts: &ProjectedL2Shifts,
         lambda: &[E],
         batching: &[E],
     ) -> Result<Self, AkitaError> {
@@ -154,7 +160,7 @@ impl<E: Field> ProjectedL2Terms<E> {
             || message.images.len() != shape.parts().len()
             || message.square_sums.len() != square_count
             || message.linear_sums.len() != plane_count
-            || shift.is_some() != shape.response_shift().is_some()
+            || !shifts.match_shape(shape)
             || lambda.len() != shape.image_challenges()
             || batching.len() != shape.stage2_batching_coefficients()
         {
@@ -190,7 +196,7 @@ impl<E: Field> ProjectedL2Terms<E> {
             .collect::<Result<Vec<_>, AkitaError>>()?;
         let response_shift_scale = shape
             .response_shift()
-            .zip(shift)
+            .zip(shifts.response)
             .map(|(response, shift)| {
                 let inverse = E::from_u128(response.weight_sum())
                     .inverse()
@@ -252,6 +258,7 @@ impl<E: Field> ProjectedL2Terms<E> {
             projection,
             linear_sums,
             response_shift_scale,
+            compression_flip: shifts.compression_flip,
         })
     }
 

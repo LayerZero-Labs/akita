@@ -1007,7 +1007,10 @@ fn the_shifted_response_norm_check_rejects_each_mutation() {
 fn rejects_a_shift_off_whole_planes_or_on_the_direct_route() {
     let direct = Fixture::new(1);
     let mut stored = direct.stored();
-    stored.shifts = ProjectedShifts { response: true };
+    stored.shifts = ProjectedShifts {
+        response: true,
+        ..ProjectedShifts::default()
+    };
     let error = direct.derive(stored).unwrap_err();
     assert!(
         matches!(&error, AkitaError::InvalidSetup(message) if message.contains("direct route")),
@@ -1016,7 +1019,10 @@ fn rejects_a_shift_off_whole_planes_or_on_the_direct_route() {
 
     let fixture = shifted_fixture();
     let mut split = split_top_plane(&fixture);
-    split.shifts = ProjectedShifts { response: true };
+    split.shifts = ProjectedShifts {
+        response: true,
+        ..ProjectedShifts::default()
+    };
     let error = fixture.derive(split).unwrap_err();
     assert!(matches!(error, AkitaError::InvalidSetup(_)), "{error:?}");
 }
@@ -1046,6 +1052,68 @@ fn a_shifted_form_round_trips_in_text_and_binary() {
     *empty_shift.last_mut().unwrap() = 2;
     empty_shift.extend([0, 0]);
     assert!(postcard::from_bytes::<ProjectedL2Params>(&empty_shift).is_err());
+}
+
+#[test]
+fn a_flip_bit_round_trips_in_text_and_binary() {
+    let fixture = shifted_fixture();
+    let mut stored = fixture.lp.projected_l2.clone().unwrap();
+    stored.shifts.compression_flip = true;
+    let text = serde_json::to_string(&stored).unwrap();
+    assert!(
+        text.ends_with(",\"shifts\":{\"response\":true,\"compression_flip\":true}}"),
+        "{text}"
+    );
+    assert_eq!(
+        serde_json::from_str::<ProjectedL2Params>(&text).unwrap(),
+        stored
+    );
+    let binary = postcard::to_allocvec(&stored).unwrap();
+    assert_eq!(binary.last(), Some(&0b11));
+    assert_eq!(
+        postcard::from_bytes::<ProjectedL2Params>(&binary).unwrap(),
+        stored
+    );
+    let mut unknown = binary.clone();
+    *unknown.last_mut().unwrap() = 0b111;
+    assert!(postcard::from_bytes::<ProjectedL2Params>(&unknown).is_err());
+}
+
+#[test]
+fn a_flip_bit_adds_one_byte_to_the_shift_message_of_a_compressed_level() {
+    let fixture = Fixture::new(1);
+    let mut stored = fixture.stored();
+    let derived = |stored: &ProjectedL2Params| {
+        fixture
+            .derive(stored.clone())
+            .unwrap()
+            .projected_l2()
+            .unwrap()
+            .clone()
+    };
+    let plain = derived(&stored);
+    stored.shifts.compression_flip = true;
+    let flipped = derived(&stored);
+    assert!(!plain.compression_flip() && flipped.compression_flip());
+    assert_eq!(plain.shift_message_bytes(), 0);
+    assert_eq!(flipped.shift_message_bytes(), 1);
+
+    let mut raw = fixture.lp.clone();
+    raw.payload_mode = crate::CommitmentPayloadMode::Raw;
+    raw.projected_l2 = Some(stored.clone());
+    let error = fixture.derive_level(&raw).unwrap_err();
+    assert!(
+        matches!(&error, AkitaError::InvalidSetup(message) if message.contains("compression digits")),
+        "{error:?}"
+    );
+    let mut reduced = fixture.lp.clone();
+    reduced.ring_relation_mode = crate::RingRelationMode::ReducedEvaluation;
+    reduced.projected_l2 = Some(stored);
+    let error = fixture.derive_level(&reduced).unwrap_err();
+    assert!(
+        matches!(&error, AkitaError::UnsupportedSchedule(message) if message.contains("flip")),
+        "{error:?}"
+    );
 }
 
 /// A successor that consumes a setup prefix gives the level a Stage 3 setup

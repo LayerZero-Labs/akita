@@ -24,8 +24,9 @@ use akita_projection::Projection;
 use akita_serialization::AkitaSerialize;
 use akita_transcript::{ChallengeCodec, PrivateProofChannel, ProverChannel};
 use akita_types::{
-    projected_l2_message, projected_l2_shift, FpExtEncoding, GrindingReplay, ProjectedL2Message,
-    ProjectedL2Terms, ProverGrinding, ProverGrindingChannel, RingRelationInstance,
+    projected_l2_message, projected_l2_shifts, FpExtEncoding, GrindingReplay, ProjectedL2Message,
+    ProjectedL2Shifts, ProjectedL2Terms, ProverGrinding, ProverGrindingChannel,
+    RingRelationInstance,
 };
 use jolt_field::{CanonicalEncoding, ExtField, Field, Ring, Unreduced};
 
@@ -42,10 +43,10 @@ where
 }
 
 /// What a projected-L2 level's accepted attempt bound after its successor
-/// witness: its response shift, one seed per part, the projections sampled
+/// witness: its shift message, one seed per part, the projections sampled
 /// from them, and the level's message.
 pub(super) struct ProjectedL2Front {
-    shift: Option<i128>,
+    shifts: ProjectedL2Shifts,
     seeds: Vec<[u8; 32]>,
     projections: Vec<Projection>,
     message: ProjectedL2Message,
@@ -113,11 +114,12 @@ where
                 next_witness_binding,
                 witness_handle,
             )?;
-            let shift = match shape.response_shift() {
-                Some(_) => backend.recursive_witness_response_shift(&committed.witness_handle)?,
-                None => None,
+            let shifts = if shape.shift_message_bytes() == 0 {
+                ProjectedL2Shifts::default()
+            } else {
+                backend.recursive_witness_shifts(&committed.witness_handle)?
             };
-            projected_l2_shift::<F, _>(replay, level, shape, shift)?;
+            projected_l2_shifts::<F, _>(replay, level, shape, Some(&shifts))?;
             let seeds = replay.projection_seeds(level, shape.parts().len())?;
             let projections = seeds
                 .iter()
@@ -133,12 +135,12 @@ where
                 tracing::info!(level, nonce, "projected L2 image check failed");
                 return Ok(None);
             };
-            projected_l2_message::<F, _>(replay, level, shape, shift, Some(&message))?;
+            projected_l2_message::<F, _>(replay, level, shape, shifts.response, Some(&message))?;
             Ok::<_, FoldResponseError>(Some(ProjectedFold {
                 instance,
                 committed,
                 front: ProjectedL2Front {
-                    shift,
+                    shifts,
                     seeds,
                     projections,
                     message,
@@ -196,12 +198,13 @@ impl<E: Field> ProjectedL2Challenged<E> {
             shape.stage2_batching_coefficients(),
         )?;
         let ProjectedL2Front {
-            shift,
+            shifts,
             seeds,
             projections,
             message,
         } = self.front;
-        let terms = ProjectedL2Terms::new(shape, &seeds, &message, shift, &self.lambda, &batching)?;
+        let terms =
+            ProjectedL2Terms::new(shape, &seeds, &message, &shifts, &self.lambda, &batching)?;
         Ok(ProjectedL2Proof { projections, terms })
     }
 }

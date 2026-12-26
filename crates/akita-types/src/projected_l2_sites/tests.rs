@@ -239,17 +239,17 @@ fn shifted_message(shape: &ProjectedL2Shape) -> ProjectedL2Message {
     sent
 }
 
-/// The verifier's received shift and, when the shift passed, its message.
+/// The verifier's received shifts and, when they passed, its message.
 type ShiftedExchange = (
-    Result<Option<i128>, AkitaError>,
+    Result<ProjectedL2Shifts, AkitaError>,
     Option<Result<ProjectedL2Message, AkitaError>>,
 );
 
-/// Exchange `shift` and `sent` as the prover, then replay both as the
+/// Exchange `shifts` and `sent` as the prover, then replay both as the
 /// verifier from the proof bytes after `tamper`.
-fn exchange_shifted(
+fn exchange_shifts(
     shape: &ProjectedL2Shape,
-    shift: i128,
+    shifts: ProjectedL2Shifts,
     sent: &ProjectedL2Message,
     tamper: impl FnOnce(&mut Vec<u8>),
 ) -> ShiftedExchange {
@@ -257,22 +257,42 @@ fn exchange_shifted(
     let mut state = new_prover_channel(b"projected-l2");
     let mut prover = ProverGrinding::new(&mut state, &plan);
     assert_eq!(
-        projected_l2_shift::<F, _>(&mut prover, 3, shape, Some(shift)).unwrap(),
-        Some(shift)
+        projected_l2_shifts::<F, _>(&mut prover, 3, shape, Some(&shifts)).unwrap(),
+        shifts
     );
-    projected_l2_message::<F, _>(&mut prover, 3, shape, Some(shift), Some(sent)).unwrap();
+    projected_l2_message::<F, _>(&mut prover, 3, shape, shifts.response, Some(sent)).unwrap();
     prover.finish().unwrap();
     let mut proof = state.narg_string().to_vec();
     tamper(&mut proof);
 
     let mut state = new_verifier_channel(b"projected-l2", &proof);
     let mut verifier = VerifierGrinding::new(&mut state, &plan);
-    let received = projected_l2_shift::<F, _>(&mut verifier, 3, shape, None);
+    let received = projected_l2_shifts::<F, _>(&mut verifier, 3, shape, None);
     let message = received
         .as_ref()
         .ok()
-        .map(|&shift| projected_l2_message::<F, _>(&mut verifier, 3, shape, shift, None));
+        .map(|shifts| projected_l2_message::<F, _>(&mut verifier, 3, shape, shifts.response, None));
     (received, message)
+}
+
+fn exchange_shifted(
+    shape: &ProjectedL2Shape,
+    shift: i128,
+    sent: &ProjectedL2Message,
+    tamper: impl FnOnce(&mut Vec<u8>),
+) -> ShiftedExchange {
+    let shifts = ProjectedL2Shifts {
+        response: Some(shift),
+        ..ProjectedL2Shifts::default()
+    };
+    exchange_shifts(shape, shifts, sent, tamper)
+}
+
+fn response_shift(shift: i128) -> ProjectedL2Shifts {
+    ProjectedL2Shifts {
+        response: Some(shift),
+        ..ProjectedL2Shifts::default()
+    }
 }
 
 #[test]
@@ -287,7 +307,7 @@ fn a_shifted_level_exchanges_its_shift_then_its_linear_sums() {
     assert_eq!(bytes.split_off(bytes.len() - 5), vec![0; 5]);
 
     let (shift, message) = exchange_shifted(&shape, -3, &shifted_message(&shape), |_| {});
-    assert_eq!(shift.unwrap(), Some(-3));
+    assert_eq!(shift.unwrap(), response_shift(-3));
     // At `T = −3` the planes at their caps leave `Δ = 3·512`, which the
     // shifted check still admits.
     assert_eq!(message.unwrap().unwrap(), sent);
@@ -301,7 +321,7 @@ fn a_shift_above_t_max_is_rejected() {
     let mut state = new_prover_channel(b"projected-l2");
     let mut prover = ProverGrinding::new(&mut state, &plan);
     assert!(matches!(
-        projected_l2_shift::<F, _>(&mut prover, 3, &shape, Some(bound + 1)),
+        projected_l2_shifts::<F, _>(&mut prover, 3, &shape, Some(&response_shift(bound + 1))),
         Err(AkitaError::InvalidInput(_))
     ));
 
@@ -329,7 +349,7 @@ fn a_linear_sum_outside_its_square_sum_is_rejected() {
         let at = proof.len() - 5;
         proof[at..at + 2].copy_from_slice(&1_201i16.to_le_bytes());
     });
-    assert_eq!(shift.unwrap(), Some(0));
+    assert_eq!(shift.unwrap(), response_shift(0));
     assert!(matches!(message, Some(Err(AkitaError::InvalidProof))));
 }
 
@@ -341,13 +361,64 @@ fn an_unshifted_level_exchanges_no_shift() {
     let mut state = new_prover_channel(b"projected-l2");
     let mut prover = ProverGrinding::new(&mut state, &plan);
     assert_eq!(
-        projected_l2_shift::<F, _>(&mut prover, 3, &shape, None).unwrap(),
-        None
+        projected_l2_shifts::<F, _>(&mut prover, 3, &shape, None).unwrap(),
+        ProjectedL2Shifts::default()
     );
     assert!(matches!(
-        projected_l2_shift::<F, _>(&mut prover, 3, &shape, Some(0)),
+        projected_l2_shifts::<F, _>(&mut prover, 3, &shape, Some(&response_shift(0))),
         Err(AkitaError::InvalidInput(_))
     ));
     prover.finish().unwrap();
     assert!(state.narg_string().is_empty());
+}
+
+/// [`shifted_shape`] with a flip bit.
+fn flipped_shape() -> ProjectedL2Shape {
+    let fixture = ProjectedL2Fixture::with_form(4, 2, ProjectedL2Fixture::stored_shifted_planes);
+    let mut stored = fixture.lp.projected_l2.clone().unwrap();
+    stored.shifts.compression_flip = true;
+    derive(&fixture, stored)
+}
+
+#[test]
+fn a_flip_bit_follows_the_response_shift_as_one_byte() {
+    let shape = flipped_shape();
+    assert_eq!(shape.shift_message_bytes(), 3);
+    let sent = shifted_message(&shape);
+    for flip in [false, true] {
+        let shifts = ProjectedL2Shifts {
+            response: Some(-3),
+            compression_flip: Some(flip),
+        };
+        let (received, message) = exchange_shifts(&shape, shifts, &sent, |proof| {
+            assert_eq!(proof[2], u8::from(flip));
+        });
+        assert_eq!(received.unwrap(), shifts);
+        assert_eq!(message.unwrap().unwrap(), sent);
+    }
+    let missing = response_shift(0);
+    let plan = plan();
+    let mut state = new_prover_channel(b"projected-l2");
+    let mut prover = ProverGrinding::new(&mut state, &plan);
+    assert!(matches!(
+        projected_l2_shifts::<F, _>(&mut prover, 3, &shape, Some(&missing)),
+        Err(AkitaError::InvalidInput(_))
+    ));
+}
+
+#[test]
+fn a_flip_byte_other_than_zero_or_one_is_rejected() {
+    let shape = flipped_shape();
+    let shifts = ProjectedL2Shifts {
+        response: Some(0),
+        compression_flip: Some(true),
+    };
+    let (received, message) = exchange_shifts(&shape, shifts, &shifted_message(&shape), |proof| {
+        proof[2] = 2
+    });
+    assert!(
+        matches!(received, Err(AkitaError::InvalidProof)),
+        "{received:?}"
+    );
+    assert!(message.is_none());
 }

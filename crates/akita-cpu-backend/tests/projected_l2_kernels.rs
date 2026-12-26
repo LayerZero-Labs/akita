@@ -17,7 +17,7 @@ use akita_params::{
 };
 use akita_projection::transpose::PreparedTranspose;
 use akita_projection::{eval_transpose_at_point, eval_transpose_slab, Projection};
-use akita_types::{ProjectedL2Message, ProjectedL2Terms};
+use akita_types::{ProjectedL2Message, ProjectedL2Shifts, ProjectedL2Terms};
 use jolt_field::{Field, Prime128Offset6A23801F as F, Ring};
 use levels::{derive, level, odd_parts_level, plane_parts_level, Level};
 use rand::rngs::StdRng;
@@ -403,8 +403,15 @@ fn stage2_rounds_match_the_verifier_terms() {
         let lambda = random_field(&mut rng, shape.image_challenges());
         let batching = random_field(&mut rng, shape.stage2_batching_coefficients());
         let seeds = vec![SEED; shape.parts().len()];
-        let terms =
-            ProjectedL2Terms::new(shape, &seeds, &message, None, &lambda, &batching).unwrap();
+        let terms = ProjectedL2Terms::new(
+            shape,
+            &seeds,
+            &message,
+            &ProjectedL2Shifts::default(),
+            &lambda,
+            &batching,
+        )
+        .unwrap();
         let terms = terms.norm_check::<F>();
 
         let (square_batching, projection_batching) = batching.split_at(shape.square_sets().len());

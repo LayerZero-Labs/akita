@@ -661,25 +661,99 @@ pub enum FoldChallengeRule {
     ProjectedL2(ChallengeFilter),
 }
 
-/// The shifts the prover of a projected-L2 level sends
+/// The shifts and flip bit the prover of a projected-L2 level sends
 /// (`specs/projected-l2-norm-check.md`, Protocol: shifts and flip bits).
 /// Without one the level's messages, transcript and stored encodings are
 /// those of an unshifted level.
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
-)]
-#[serde(deny_unknown_fields)]
+///
+/// Text formats store the fields that are set; binary formats and the level
+/// descriptor store one byte of flags ([`Self::flags`]). A form that shifts
+/// only its response is `{"response":true}` in text and the byte `1`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct ProjectedShifts {
     /// Whether the response digits `ẑ` decompose `z + T·1` for a public shift
     /// `T` the prover sends; the digit-norm route alone admits it.
     pub response: bool,
+    /// Whether the committed compression digits `y'` stand for
+    /// `y = (1 − 2f)·y' − f` for a public flip bit `f` the prover sends.
+    pub compression_flip: bool,
 }
+
+/// [`ProjectedShifts::flags`] bit of [`ProjectedShifts::response`].
+const RESPONSE_SHIFT_FLAG: u8 = 1;
+/// [`ProjectedShifts::flags`] bit of [`ProjectedShifts::compression_flip`].
+const COMPRESSION_FLIP_FLAG: u8 = 1 << 1;
 
 impl ProjectedShifts {
     /// Whether the level shifts nothing.
     #[must_use]
     pub const fn is_none(&self) -> bool {
-        !self.response
+        !self.response && !self.compression_flip
+    }
+
+    /// One bit per field: bit 0 the response shift, bit 1 the compression
+    /// flip bit.
+    #[must_use]
+    pub const fn flags(&self) -> u8 {
+        let mut flags = 0;
+        if self.response {
+            flags |= RESPONSE_SHIFT_FLAG;
+        }
+        if self.compression_flip {
+            flags |= COMPRESSION_FLIP_FLAG;
+        }
+        flags
+    }
+
+    /// The shifts of `flags`; `None` when a bit names no field.
+    #[must_use]
+    pub const fn from_flags(flags: u8) -> Option<Self> {
+        if flags & !(RESPONSE_SHIFT_FLAG | COMPRESSION_FLIP_FLAG) != 0 {
+            return None;
+        }
+        Some(Self {
+            response: flags & RESPONSE_SHIFT_FLAG != 0,
+            compression_flip: flags & COMPRESSION_FLIP_FLAG != 0,
+        })
+    }
+}
+
+/// [`ProjectedShifts`]' text form: the fields that are set.
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename = "ProjectedShifts", deny_unknown_fields)]
+struct TextShifts {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    response: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    compression_flip: bool,
+}
+
+impl serde::Serialize for ProjectedShifts {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        if serializer.is_human_readable() {
+            TextShifts {
+                response: self.response,
+                compression_flip: self.compression_flip,
+            }
+            .serialize(serializer)
+        } else {
+            serializer.serialize_u8(self.flags())
+        }
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for ProjectedShifts {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        if deserializer.is_human_readable() {
+            let text = TextShifts::deserialize(deserializer)?;
+            return Ok(Self {
+                response: text.response,
+                compression_flip: text.compression_flip,
+            });
+        }
+        let flags = u8::deserialize(deserializer)?;
+        Self::from_flags(flags)
+            .ok_or_else(|| serde::de::Error::custom("projected L2 shift flags name no shift"))
     }
 }
 
@@ -1143,7 +1217,7 @@ impl ProjectedL2Params {
             bytes.push(filter);
         } else {
             bytes.push(SHIFTED_FILTER_TAG + filter);
-            bytes.push(u8::from(self.shifts.response));
+            bytes.push(self.shifts.flags());
         }
     }
 }
@@ -1245,6 +1319,7 @@ pub struct ProjectedL2Shape {
     response_planes: ResponsePlanes,
     cap_z2: u128,
     response_shift: Option<ResponseShift>,
+    compression_flip: bool,
 }
 
 /// The response shift of a derived shape: the shift check's `T_max` and the
@@ -1357,13 +1432,21 @@ impl ProjectedL2Shape {
         self.response_shift.as_ref()
     }
 
-    /// Byte length of the level's shift message: `T` at its fixed width, or
-    /// nothing on a level that shifts nothing.
+    /// Whether the level's committed compression digits stand for their
+    /// flips under the prover's flip bit `f`.
+    #[must_use]
+    pub const fn compression_flip(&self) -> bool {
+        self.compression_flip
+    }
+
+    /// Byte length of the level's shift message: `T` at its fixed width, then
+    /// one byte for the flip bit, each only on a level that has it.
     #[must_use]
     pub fn shift_message_bytes(&self) -> usize {
         self.response_shift
             .as_ref()
             .map_or(0, ResponseShift::shift_bytes)
+            + usize::from(self.compression_flip)
     }
 
     /// The cells of every square set, in stored order.
@@ -1617,7 +1700,14 @@ mod wire_tests {
         };
         let fixture = ProjectedL2Fixture::new(1);
         let plain = fixture.lp.canonical_descriptor_bytes();
-        let shifted = ProjectedShifts { response: true };
+        let shifted = ProjectedShifts {
+            response: true,
+            ..ProjectedShifts::default()
+        };
+        let flipped = ProjectedShifts {
+            compression_flip: true,
+            ..ProjectedShifts::default()
+        };
         for (filter, shifts, tail) in [
             (
                 ChallengeFilter::Unfiltered,
@@ -1627,6 +1717,15 @@ mod wire_tests {
             (ChallengeFilter::Certified, ProjectedShifts::default(), "01"),
             (ChallengeFilter::Unfiltered, shifted, "0201"),
             (ChallengeFilter::Certified, shifted, "0301"),
+            (ChallengeFilter::Unfiltered, flipped, "0202"),
+            (
+                ChallengeFilter::Certified,
+                ProjectedShifts {
+                    response: true,
+                    compression_flip: true,
+                },
+                "0303",
+            ),
         ] {
             form.challenge_filter = filter;
             form.shifts = shifts;

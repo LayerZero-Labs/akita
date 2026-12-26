@@ -9,7 +9,7 @@ use crate::opaque::sumcheck::relation_range_image::opening_trace_fixture;
 use crate::projected_l2::project_segments;
 use crate::sources::packed_digits::PackedSignedDigits;
 use akita_algebra::offset_eq::OffsetEqWindow;
-use akita_types::ProjectedL2Terms;
+use akita_types::{ProjectedL2Shifts, ProjectedL2Terms};
 use jolt_field::{One, Prime128Offset6A23801F as F, Zero};
 use levels::{level, odd_parts_level, plane_parts_level, Level};
 use rand::rngs::StdRng;
@@ -63,7 +63,15 @@ fn prove_level(level: &Level, relation: Relation, rng: &mut StdRng) {
     let lambda = random_field(rng, shape.image_challenges());
     let batching = random_field(rng, shape.stage2_batching_coefficients());
     let seeds = vec![SEED; shape.parts().len()];
-    let terms = ProjectedL2Terms::new(shape, &seeds, &message, None, &lambda, &batching).unwrap();
+    let terms = ProjectedL2Terms::new(
+        shape,
+        &seeds,
+        &message,
+        &ProjectedL2Shifts::default(),
+        &lambda,
+        &batching,
+    )
+    .unwrap();
 
     let coefficients = 16;
     let alpha = random_field(rng, coefficients);
@@ -119,6 +127,7 @@ fn prove_level(level: &Level, relation: Relation, rng: &mut StdRng) {
         response_norm: None,
         ordinary,
         linear: sparse,
+        public: Vec::new(),
         binary: Some(binary),
     };
     let mut prover = ProjectedRelationProver::new(

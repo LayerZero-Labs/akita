@@ -1,6 +1,7 @@
 use super::*;
 use crate::relation::RingSwitchReplay;
 use crate::stages::ring_switch::ring_switch_verifier;
+use crate::stages::stage2::CompressionRelation;
 use akita_challenges::{Challenges, SparseChallenge};
 use akita_params::test_fixtures::{projected_l2_relation_geometry, ProjectedL2Fixture};
 use akita_params::{
@@ -85,8 +86,13 @@ fn message(shape: &ProjectedL2Shape, coordinate: i64) -> ProjectedL2Message {
 }
 
 /// The shift `shape`'s prover sends: [`SHIFT`] on a shifted level.
-fn shift_of(shape: &ProjectedL2Shape) -> Option<i128> {
-    shape.response_shift().map(|_| SHIFT)
+/// The shift message of `shape`: `SHIFT` and the flip bit `f = 1`, where it
+/// has them.
+fn shifts_of(shape: &ProjectedL2Shape) -> ProjectedL2Shifts {
+    ProjectedL2Shifts {
+        response: shape.response_shift().map(|_| SHIFT),
+        compression_flip: shape.compression_flip().then_some(true),
+    }
 }
 
 fn plan(shape: &ProjectedL2Shape) -> GrindingPlan {
@@ -339,12 +345,13 @@ impl RingSwitchLevel {
         )
         .unwrap();
         let sent = message(shape, 1);
-        let shift = shift_of(shape);
+        let shifts = shifts_of(shape);
         let mut state = new_prover_channel(Self::LABEL);
         let mut prover = ProverGrinding::new(&mut state, &plan);
-        projected_l2_shift::<F, _>(&mut prover, LEVEL, shape, shift).unwrap();
+        projected_l2_shifts::<F, _>(&mut prover, LEVEL, shape, Some(&shifts)).unwrap();
         let seeds = prover.projection_seeds(LEVEL, shape.parts().len()).unwrap();
-        projected_l2_message::<F, _>(&mut prover, LEVEL, shape, shift, Some(&sent)).unwrap();
+        projected_l2_message::<F, _>(&mut prover, LEVEL, shape, shifts.response, Some(&sent))
+            .unwrap();
         let drawn = draws
             .iter()
             .map(|&(site, count)| {
@@ -425,7 +432,7 @@ fn only_a_compressed_level_draws_tau_c_and_rho_c_before_its_stage2_coefficients(
                     level.shape(),
                     &proven.seeds,
                     &proven.sent,
-                    None,
+                    &ProjectedL2Shifts::default(),
                     &proven
                         .drawn_at(GrindingSite::ProjectionLambda { level: LEVEL })
                         .unwrap(),
@@ -504,7 +511,7 @@ fn a_shifted_level_receives_its_shift_before_its_seeds() {
                 level.shape(),
                 &proven.seeds,
                 &proven.sent,
-                Some(SHIFT),
+                &shifts_of(level.shape()),
                 &proven
                     .drawn_at(GrindingSite::ProjectionLambda { level: LEVEL })
                     .unwrap(),
@@ -520,7 +527,11 @@ fn a_shifted_level_receives_its_shift_before_its_seeds() {
     let seeds_after = |shift: i128| {
         let mut state = new_prover_channel(RingSwitchLevel::LABEL);
         let mut prover = ProverGrinding::new(&mut state, plan);
-        projected_l2_shift::<F, _>(&mut prover, LEVEL, level.shape(), Some(shift)).unwrap();
+        let shifts = ProjectedL2Shifts {
+            response: Some(shift),
+            compression_flip: None,
+        };
+        projected_l2_shifts::<F, _>(&mut prover, LEVEL, level.shape(), Some(&shifts)).unwrap();
         prover
             .projection_seeds(LEVEL, level.shape().parts().len())
             .unwrap()
@@ -607,4 +618,94 @@ fn the_response_share_is_the_relation_weight_on_the_response_cells() {
         }
         assert!(inside > 0);
     });
+}
+
+/// The fixture's shifted level with a flip bit.
+fn flipped_level() -> RingSwitchLevel {
+    let fixture = ProjectedL2Fixture::with_form(4, 2, |fixture| {
+        let mut stored = fixture.stored_shifted_planes();
+        stored.shifts.compression_flip = true;
+        stored
+    });
+    RingSwitchLevel::new(fixture.lp.clone(), &fixture.opening)
+}
+
+/// Under `f = 1` the compression digits `y'` stand for `−y' − 1`: at each
+/// vertex of the binary check's support `I_C`, `ω₀` and `ω₁` hold minus the
+/// unflipped compression weight; off it they hold `0` and the unflipped
+/// weight, which keeps the quotient digits' weight. The binary check's
+/// weight is unchanged.
+#[test]
+fn a_flip_bit_negates_the_compression_weight_on_its_digits_alone() {
+    let level = flipped_level();
+    let proven = level.prove();
+    level.verify(&proven, |_, ProjectedL2Replay { terms, compression }| {
+        assert_eq!(terms.compression_flip(), Some(true));
+        let flipped = compression.unwrap();
+        assert!(flipped.flipped);
+        let CompressionRelation::QuotientLift(table) = flipped.relation else {
+            panic!("the fixture's level lifts its quotients");
+        };
+        let unflipped = CompressionTerms {
+            relation: CompressionRelation::QuotientLift(table),
+            support: flipped.support,
+            point: flipped.point.clone(),
+            binary_batching: flipped.binary_batching,
+            flipped: false,
+        };
+        let vars = level.shape().domain_vars();
+        let (mut digits, mut quotients) = (0, 0);
+        for vertex in 0..1usize << vars {
+            let point = (0..vars)
+                .map(|bit| F::from_u64(((vertex >> bit) & 1) as u64))
+                .collect::<Vec<_>>();
+            let at = |terms: &CompressionTerms<'_, F>| {
+                terms.weights_at(&level.setup, &point).unwrap().accumulate()
+            };
+            let (plain, flip) = (at(&unflipped), at(&flipped));
+            assert_eq!(flip.quadratic, plain.quadratic, "cell {vertex}");
+            assert_eq!(plain.public, F::zero());
+            let on_digits = flipped
+                .support
+                .intervals()
+                .iter()
+                .any(|cells| cells.contains(&vertex));
+            if on_digits {
+                digits += usize::from(plain.linear != F::zero());
+                assert_eq!((flip.public, flip.linear), (-plain.linear, -plain.linear));
+            } else {
+                quotients += usize::from(plain.linear != F::zero());
+                assert_eq!((flip.public, flip.linear), (F::zero(), plain.linear));
+            }
+        }
+        assert!(digits > 0 && quotients > 0, "{digits} {quotients}");
+    });
+}
+
+/// The flip byte follows the shift and precedes the seeds: the front reads
+/// the honest byte, and rejects a toggled one, under which the seeds' proof
+/// of work no longer verifies, and a byte other than `0` or `1`.
+#[test]
+fn a_flipped_level_reads_its_flip_byte_after_its_shift() {
+    let level = flipped_level();
+    let shape = level.shape();
+    let proven = level.prove();
+    let width = shape.response_shift().unwrap().shift_bytes();
+    assert_eq!(proven.proof[width], 1);
+    let front = |tamper: &dyn Fn(&mut Vec<u8>)| {
+        let mut proof = proven.proof.clone();
+        tamper(&mut proof);
+        let mut state = new_verifier_channel(RingSwitchLevel::LABEL, &proof);
+        let mut verifier = VerifierGrinding::new(&mut state, &proven.plan);
+        ProjectedL2Front::<F>::receive::<F, _>(&mut verifier, LEVEL, shape)
+    };
+    let honest = front(&|_| {}).unwrap();
+    assert_eq!(honest.shifts, shifts_of(shape));
+    assert_eq!(honest.seeds, proven.seeds);
+    for byte in [0, 2] {
+        assert!(matches!(
+            front(&|proof| proof[width] = byte),
+            Err(AkitaError::InvalidProof)
+        ));
+    }
 }

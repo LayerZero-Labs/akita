@@ -5,8 +5,10 @@
 //!
 //! - `ω₀`, on a level that shifts its response by `T`: `−T·μ_Z` times the
 //!   relation weight on the response cells
-//!   ([`akita_types::ProjectedL2Terms::response_shift_scale`]);
-//! - `ω₁`: the relation, opening and compression-relation weights, each
+//!   ([`akita_types::ProjectedL2Terms::response_shift_scale`]); under a flip
+//!   bit `f = 1`, `−ω_C` on the compression digits;
+//! - `ω₁`: the relation, opening and compression-relation weights, the
+//!   compression digits' under a flip bit `f = 1` negated, each
 //!   square set's `−ρ_σ·χ_σ`, each part's merged projection weights
 //!   `χ_{P_j}·Π_jᵀ(ρ_{Π,j}·λ_j)`, and on a shifted level each plane's
 //!   `ρ_{L,k}·χ_{Z,k}`;
@@ -130,6 +132,7 @@ where
             response_norm,
             ordinary,
             linear: mut sparse_linear,
+            public: sparse_public,
             binary,
         } = weights;
         if response_norm.is_some() {
@@ -165,21 +168,30 @@ where
             .map(|binary| binary_weights(&binary, domain_len))
             .transpose()?
             .unwrap_or_default();
-        if sparse_linear
-            .last()
-            .is_some_and(|&(index, _)| index >= domain_len)
-        {
+        if [&sparse_linear, &sparse_public].iter().any(|weights| {
+            weights
+                .last()
+                .is_some_and(|&(index, _)| index >= domain_len)
+        }) {
             return Err(AkitaError::Internal(
                 "sparse Stage 2 weights exceed the domain".into(),
             ));
         }
-        let fill = Stage2Fill::new(shape, relation, opening, sparse_linear, binary, projected)?;
+        let fill = Stage2Fill::new(
+            shape,
+            relation,
+            opening,
+            Stage2Sparse {
+                linear: sparse_linear,
+                quadratic: binary,
+                public: sparse_public,
+            },
+            projected,
+        )?;
         let mut linear = linear;
         let mut quadratic = vec![E::zero(); domain_len];
-        let mut public = fill
-            .response_shift
-            .as_ref()
-            .map(|_| vec![E::zero(); domain_len]);
+        let mut public = (fill.response_shift.is_some() || !fill.sparse_public.is_empty())
+            .then(|| vec![E::zero(); domain_len]);
         let round_zero = witness.dispatch(RoundZeroFill {
             fill: &fill,
             linear: &mut linear,
@@ -368,6 +380,8 @@ struct Stage2Fill<'a, E: Field + 'static> {
     sparse_linear: Vec<(usize, E)>,
     /// Sparse `ω₂` weights, by increasing cell.
     sparse_quadratic: Vec<(usize, E)>,
+    /// Sparse `ω₀` weights, by increasing cell.
+    sparse_public: Vec<(usize, E)>,
     /// `−ρ_σ` and `ρ_σ` in square-set order.
     square_linear: Vec<E>,
     square_quadratic: Vec<E>,
@@ -377,13 +391,19 @@ struct Stage2Fill<'a, E: Field + 'static> {
     response_shift: Option<(Range<usize>, E)>,
 }
 
+/// A level's sparse `ω₁`, `ω₂` and `ω₀` weights, each by increasing cell.
+struct Stage2Sparse<E> {
+    linear: Vec<(usize, E)>,
+    quadratic: Vec<(usize, E)>,
+    public: Vec<(usize, E)>,
+}
+
 impl<'a, E: Field + 'static> Stage2Fill<'a, E> {
     fn new(
         shape: &'a ProjectedL2Shape,
         relation: Option<RelationWeightFactorization<E>>,
         opening: PreparedProverLinearTerms<E>,
-        sparse_linear: Vec<(usize, E)>,
-        sparse_quadratic: Vec<(usize, E)>,
+        sparse: Stage2Sparse<E>,
         projected: ProjectedL2Stage2<'_, E>,
     ) -> Result<Self, AkitaError> {
         let terms = projected.terms;
@@ -447,8 +467,9 @@ impl<'a, E: Field + 'static> Stage2Fill<'a, E> {
             shape,
             relation,
             opening,
-            sparse_linear,
-            sparse_quadratic,
+            sparse_linear: sparse.linear,
+            sparse_quadratic: sparse.quadratic,
+            sparse_public: sparse.public,
             square_linear,
             square_quadratic,
             parts,
@@ -475,11 +496,14 @@ impl<'a, E: Field + 'static> Stage2Fill<'a, E> {
                 *slot = lanes[cell / alpha.len()] * alpha[cell % alpha.len()];
             }
         }
-        if let (Some((span, scale)), Some(public)) = (&self.response_shift, public) {
-            let cells = span.start.max(start)..span.end.min(start + linear.len());
-            for cell in cells {
-                public[cell - start] = *scale * linear[cell - start];
+        if let Some(public) = public {
+            if let Some((span, scale)) = &self.response_shift {
+                let cells = span.start.max(start)..span.end.min(start + linear.len());
+                for cell in cells {
+                    public[cell - start] = *scale * linear[cell - start];
+                }
             }
+            add_sparse(&self.sparse_public, start, public);
         }
         self.opening.add_window(start, linear);
         add_sparse(&self.sparse_linear, start, linear);

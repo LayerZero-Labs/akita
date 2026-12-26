@@ -236,6 +236,9 @@ pub(crate) struct CompressionTerms<'a, E: Field> {
     pub(crate) point: Vec<E>,
     /// Batching coefficient `ρ` of the binary check.
     pub(crate) binary_batching: E,
+    /// Whether the committed digits `y'` stand for `y = −y' − 1`: a
+    /// projected-L2 level's flip bit `f = 1`.
+    pub(crate) flipped: bool,
 }
 
 impl<'a, E: Field> CompressionTerms<'a, E> {
@@ -272,6 +275,7 @@ impl<'a, E: Field> CompressionTerms<'a, E> {
             binary_batching: grinding.grinded_ext_challenge::<E>(
                 akita_params::GrindingSite::CompressionBinary { level },
             )?,
+            flipped: false,
         }))
     }
 }
@@ -293,10 +297,23 @@ impl<E: Field> CompressionTerms<'_, E> {
         F: Field,
         E: ExtField<F> + MulBaseUnreduced<F>,
     {
-        let relation = match self.relation {
-            CompressionRelation::QuotientLift(weights) => weights.evaluate_at_point(point)?,
-            CompressionRelation::ReducedEvaluation(weights) => {
-                weights.evaluate_at_point(setup, point)?
+        let (relation, flipped_digits) = match (&self.relation, self.flipped) {
+            (CompressionRelation::QuotientLift(weights), flipped) => {
+                let relation = weights.evaluate_at_point(point)?;
+                let digits = if flipped {
+                    Some(relation - weights.evaluate_quotients_at_point(point)?)
+                } else {
+                    None
+                };
+                (relation, digits)
+            }
+            (CompressionRelation::ReducedEvaluation(weights), false) => {
+                (weights.evaluate_at_point(setup, point)?, None)
+            }
+            (CompressionRelation::ReducedEvaluation(_), true) => {
+                return Err(AkitaError::UnsupportedSchedule(
+                    "a projected L2 flip bit under reduced evaluation".into(),
+                ))
             }
         };
         let binary = self
@@ -305,6 +322,7 @@ impl<E: Field> CompressionTerms<'_, E> {
         Ok(CompressionWeights {
             relation,
             binary: self.binary_batching * binary,
+            flipped_digits,
         })
     }
 }
@@ -315,15 +333,15 @@ impl<E: Field> CompressionTerms<'_, E> {
 /// A projected-L2 level that shifts its response by `T` adds
 /// `−T·μ_Z·ω_Z^rec(r)` to `ω₀`, where `ω_Z^rec(r)` is the relation's weight
 /// on the response cells, through which the `A` and consistency rows read
-/// `ẑ` recomposed, and `μ_Z = (Σ_k B^k)⁻¹` (`specs/projected-l2-norm-check.md`,
-/// Protocol: shifts and flip bits). The level's checks admit a shift only
-/// with evaluation-trace openings, whose weights read `ê` alone.
+/// `ẑ` recomposed, and `μ_Z = (Σ_k B^k)⁻¹`; its compression flip bit `f`
+/// rescales the compression digits' weight `ω_C(r)` by `(1 − 2f)` in `ω₁`
+/// and adds `−f·ω_C(r)` to `ω₀` ([`CompressionWeights`])
+/// (`specs/projected-l2-norm-check.md`, Protocol: shifts and flip bits). The
+/// level's checks admit a shift only with evaluation-trace openings, whose
+/// weights read `ê` alone.
 ///
 /// Extension seam: projected L2 norm check (#538). A shift of `ê` or `t̂`
-/// would add its own `−T_g·μ_g·ω_g^rec(r)`, and the compression flip bit `f`
-/// would rescale `ω_C(r)` by `(1 − 2f)` in `ω₁` and add `−f·ω_C(r)` to `ω₀`;
-/// this value keeps `ω_C(r)` ([`CompressionWeights::relation`]) apart from
-/// the other weights for it.
+/// would add its own `−T_g·μ_g·ω_g^rec(r)`.
 pub(crate) struct RelationSumcheckTermWeights<E> {
     pub(crate) norm_check: RelationSumcheckWeights<E>,
     /// The ring relation's linear weight.
@@ -347,17 +365,27 @@ pub(crate) struct ResponseShiftWeights<E> {
 /// The compressed payload's weights at the Stage 2 point.
 #[derive(Clone, Copy)]
 pub(crate) struct CompressionWeights<E> {
-    /// `ω_C(r)`, the compression rows' linear weight.
+    /// The compression rows' linear weight on their digits and their
+    /// quotient digits.
     pub(crate) relation: E,
     /// `ρ·ẽq_I(r₁, r)`, the binary check's quadratic weight.
     pub(crate) binary: E,
+    /// Under flip bit `f = 1`, `ω_C(r)`, the share of [`Self::relation`] on
+    /// the compression digits, which stand for `−y' − 1`.
+    pub(crate) flipped_digits: Option<E>,
 }
 
 impl<E: Field> CompressionWeights<E> {
+    /// `ω₁ = relation − 2f·ω_C`, the digits' weight `(1 − 2f)·ω_C` beside the
+    /// quotient digits', and `ω₀ = −f·ω_C`.
     pub(crate) fn accumulate(self) -> RelationSumcheckWeights<E> {
+        let (public, linear) = match self.flipped_digits {
+            None => (E::zero(), self.relation),
+            Some(digits) => (-digits, self.relation - digits - digits),
+        };
         RelationSumcheckWeights {
-            public: E::zero(),
-            linear: self.relation,
+            public,
+            linear,
             quadratic: self.binary,
         }
     }

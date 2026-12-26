@@ -688,8 +688,15 @@ scalar, F-A / F-B: 1.087 / 1.0015 at `q ≈ 2^128`, `b = 2^4`; 1.173 / 1.0029 at
 `q = 2^64 − 59`, `b = 2^4`; unshifted, about 3.
 
 **Compression digits.** The committed cells `y' ∈ {−1, 0}` stand for
-`y := (1 − 2f)·y' − f`. The prover sets `f` so that at most `⌊|I_C|/2⌋` cells
-of `y'` are `−1`. The zero-check at `τ_C` stays on `y'`.
+`y := (1 − 2f)·y' − f`. `I_C` is the support of the zero-check at `τ_C`: every
+cell of every compression span, a map's padding through its final ring row
+included. The prover sets `f = 1` exactly when more than `⌊|I_C|/2⌋` cells of
+`y` are `−1`, and then commits `y' = −y − 1` on every cell of `I_C`, padding
+included, so at most `⌊|I_C|/2⌋` cells of `y'` are `−1`. The zero-check at
+`τ_C` stays on `y'`. The compression rows' quotient digits lie outside `I_C`
+and keep their meaning. A flip bit requires a compressed payload
+(`InvalidSetup` otherwise) under quotient lift (`UnsupportedSchedule` under
+reduced evaluation).
 
 **Stage-2 correction.** For a shifted segment `g` let
 `μ_g := (Σ_k w_{g,k})^{-1} mod q`, which the shift rules require to exist; for
@@ -702,7 +709,11 @@ adds the public term `−T_g·μ_g·ω_g^{rec}` to `ω₀` (relation-sumcheck te
 flip bit replaces the compression-relation weight `ω_C` by `(1 − 2f)·ω_C` in
 `ω₁` and adds `−f·ω_C` to `ω₀`. The verifier needs only `ω_g^{rec}(r)` and
 `ω_C(r)`, which `weights_at` returns as separate components of `ω₁(r)`, and no
-sum `⟨ℓ_g, 1⟩` over the hypercube.
+sum `⟨ℓ_g, 1⟩` over the hypercube. `ω_C` is the compression rows' weight on
+the cells of `I_C` alone; their weight on their quotient digits stays in `ω₁`
+unchanged. `CompressionRelationWeights` holds the two apart (its quotient
+events), and the prover's flipped sparse entries and the verifier's
+`evaluate_quotients_at_point` read that one table.
 
 ### Protocol: terminal response encoding
 
@@ -1950,7 +1961,7 @@ Extension steps, base `dev`, feature `projected-l2`:
 | Planner search | Radices, route choice, splitting; the search over B and D ring dimensions, 32 included, pricing Euclidean keys through the `L2Squared` arm of `rounded_up_collision_bound` that shape and wire fills (Parameters: B and D at ring dimension 32); the filter choice at every other projected-L2 level and terminal (the rank test for unpacked same-shell filters at 128, 256 and 512, and the byte comparison at evaluation-trace 64 beyond the first slice); the shifted envelopes in the search; tensor packing for `I16` cells (Fp64); the projected-L2 schedule set, its configs and set argument, its CI drift job and the sync-procedure step (Architecture: schedule artifacts) | artifact drift; audit; a level that is not projected-L2 keeps its challenge family and bytes | prover and planner opt-in, 16-bit cells, packing levels, terminal encoding, shifts and flip bits, certificate table, ring-32 B and D dispatch |
 | Packing levels | `validate_level_opening_execution` and the audit's root check accept an L2 A route on projected-L2 levels only, and the audit rebuilds A on every packed level (the root, fold 1, multi-chunk folds and later packed folds) (Audit rule); packed A priced at the drawn family's `Γ`, with the planner's rank test for packed same-shell filters; the multi-chunk-layout check and the response-norm check's multi-chunk form; the plane-indicator automaton for chunks whose response starts off a multiple of `δ·a` (Plane indicators); the `I16` coefficient-packing path (`seam_packing_partials` through `CoeffSlab`), removed from the prover admission's list of consumers without an `I16` kernel; packed folds in the planner; optionally, per-level pools (Known Limitations) | end-to-end at a packed fold 1 (one chunk), at a two-chunk packed fold and with a wide fold-0 witness; a trusted load of a filtered packed level at fold 2; `I16` packing partials at the `i16` extremes; rejection of an L2 A route at a packing fold or root that is not projected-L2; `coefficient_packing` benchmark | prover and planner opt-in, filtered packing draws |
 | Terminal encoding | Merged (on `dev`): `TerminalCoeffWidth` on `TailSegmentGroupLayout`, appended to the self-describing stored form and omitted when `I16`, carried in the binary form's `z_linf_cap` position as `I32Cells(x_term)`, with `TERMINAL_I32_CELL_LIMIT`; `TerminalResponsePolicyId::I32CellsSearchedRiceV1`, under which `l2_route_rice_encoding` fixes the searched Rice width and budget, which `TerminalResponseShape::derive` stores and the planner prices, and `l2_route_coeff_width` fixes the width at `X_term = min(⌊√cap_term⌋, β_∞)`, with `β_∞` from `FoldSchedule::terminal_response_beta_inf`, which `FoldSchedule::fix_terminal_coeff_width` stores at every planner site that assembles a schedule; `audit_terminal` checks all three against `FoldSchedule::terminal_coeff_width` and `l2_route_rice_encoding`, and `validate_terminal_coeff_width` bounds `x_term` by `⌊√cap_term⌋` per proof; the width-generic decoder (`decode_terminal_z_golomb_payload`) and the two-limb `i32` product (`akita-verifier/src/terminal/cells.rs`), dispatched on the schedule's width; prover terminal acceptance at the scheduled width. To build: the rest of the terminal route-and-width check (an L2 A route at `cap_term`, the fold attempt's `Z_acc`); the terminal's challenge-filter choice, read by `TerminalFoldParams::fold_challenge_family`, which symmetrizes a `Certified` draw, by `validate_schedule_challenge_hooks` and by the audit's L2-terminal requirement; and the audit's terminal rebuild at any fold level (Audit rule) | Terminal encoding unit tests (on `dev` for the merged part); existing terminal bytes identical | shape and wire |
-| Shifts and flip bits | The `ẑ` shift (`ProjectedShifts::response`): its linear sums (linear-sum and shift checks), the step-2 shift message, `ω₀`'s `ẑ` component `−T·μ_Z·ω_Z^rec(r)` (the consistency rows' structured weight and the `A` role's setup share), the shifted plane envelopes, `T_max` and the shifted `cap_Z2` from the stored `Z_acc`, the `ẑ` shift rules with the deferred-setup refusals (Known Limitations), the CPU prover's greedy choice of `T` and its digits of `z + T·1`. F-A and F-B on `ê` and `t̂` at levels ≥ 1, F-B's carry plane as its segment's last digit plane, with the audit's shifted-level checks of digit ranges and canonical depths (Audit rule), the compression flip bit, the `ê`, `t̂` and flip components of `ω₀` in `weights_at`, and the shifted envelopes in the planner search, are still to build | Shift tests | prover and planner opt-in |
+| Shifts and flip bits | The `ẑ` shift (`ProjectedShifts::response`): its linear sums (linear-sum and shift checks), the step-2 shift message, `ω₀`'s `ẑ` component `−T·μ_Z·ω_Z^rec(r)` (the consistency rows' structured weight and the `A` role's setup share), the shifted plane envelopes, `T_max` and the shifted `cap_Z2` from the stored `Z_acc`, the `ẑ` shift rules with the deferred-setup refusals (Known Limitations), the CPU prover's greedy choice of `T` and its digits of `z + T·1`. The compression flip bit (`ProjectedShifts::compression_flip`): its byte in the step-2 shift message after `T`, the flip component of `ω₀` and `ω₁` in `weights_at`, the CPU prover's choice of `f` and its flipped digits, and the refusal of a flip bit by compression witness patches. F-A and F-B on `ê` and `t̂` at levels ≥ 1, F-B's carry plane as its segment's last digit plane, with the audit's shifted-level checks of digit ranges and canonical depths (Audit rule), the `ê` and `t̂` components of `ω₀`, and the shifted envelopes in the planner search, are still to build | Shift tests | prover and planner opt-in |
 | 32-bit cells | `I32` cells with an `i64` fold path, `SuccessorEncoding::SignedI32`; the prover admission's cell bound raised to `2^31 − 1` | Storage tests at `I32` | 16-bit cells; only for a schedule whose deterministic cell bound exceeds `2^15 − 1` |
 
 Owners of the optional features (Performance):

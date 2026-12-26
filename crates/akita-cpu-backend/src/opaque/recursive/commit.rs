@@ -51,6 +51,7 @@ impl CpuWitnessHandle {
             logical: inner,
             committed: None,
             response_shift: None,
+            compression_flip: None,
         })
     }
 
@@ -77,6 +78,7 @@ impl CpuWitnessHandle {
                 .map(|witness| witness.align_for_commitment_ring_dim(ring_dim))
                 .transpose()?,
             response_shift: self.response_shift,
+            compression_flip: self.compression_flip,
         })
     }
 

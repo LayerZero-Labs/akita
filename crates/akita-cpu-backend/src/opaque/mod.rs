@@ -403,12 +403,15 @@ where
     }
 
     #[cfg(feature = "projected-l2")]
-    fn recursive_witness_response_shift(
+    fn recursive_witness_shifts(
         &self,
         witness: &Self::WitnessHandle,
-    ) -> Result<Option<i128>, AkitaError> {
+    ) -> Result<akita_types::ProjectedL2Shifts, AkitaError> {
         self.validate_binding(&witness.operation_binding())?;
-        Ok(witness.response_shift)
+        Ok(akita_types::ProjectedL2Shifts {
+            response: witness.response_shift,
+            compression_flip: witness.compression_flip,
+        })
     }
 }
 
