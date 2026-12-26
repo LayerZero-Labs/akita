@@ -636,3 +636,73 @@ fn rejects_a_cap_whose_multiple_reaches_2_127() {
     stored.pieces[1].cap = u128::MAX / fixture.response_len as u128;
     assert_rejects(fixture.derive(stored), "reaches 2^127");
 }
+
+#[test]
+fn plane_cells_are_the_layouts_fold_digit_planes() {
+    use akita_algebra::poly::multilinear_eval;
+    use jolt_field::{Prime128Offset6A23801F, Ring};
+    type F = Prime128Offset6A23801F;
+
+    let fixture = digit_norm_fixture(0);
+    let mut lp = fixture.lp.clone();
+    lp.projected_l2 = Some(digit_norms(&fixture));
+    let shape = fixture.derive_level(&lp).unwrap();
+    let shape = shape.projected_l2().unwrap();
+    let relation = crate::RelationWitnessGeometry::for_level(&lp, &fixture.opening, 1).unwrap();
+    let field_bits = lp.inner().matrix.sis_modulus_profile().field_bits();
+    let layout = crate::WitnessLayout::new(
+        &lp,
+        &fixture.opening,
+        &relation,
+        1,
+        crate::RelationQuotientPlan::for_field_bits(&lp, field_bits).unwrap(),
+    )
+    .unwrap();
+    let [unit] = layout.units() else {
+        panic!("one witness unit")
+    };
+    let (planes, width) = (lp.num_digits_fold(), lp.d_a());
+    let ring_elements = fixture.response_len / (planes * width);
+    let mut fold_digit = vec![None; 1 << shape.domain_vars()];
+    for element in 0..ring_elements {
+        for digit in 0..planes {
+            for coefficient in 0..width {
+                let address = unit
+                    .z_coefficient_index(
+                        width,
+                        ring_elements,
+                        1,
+                        planes,
+                        element,
+                        0,
+                        digit,
+                        coefficient,
+                    )
+                    .unwrap();
+                fold_digit[address] = Some(digit);
+            }
+        }
+    }
+    let point = (0..shape.domain_vars())
+        .map(|i| F::from_u64(0x9e37_79b9 + 7 * i as u64))
+        .collect::<Vec<_>>();
+    let mut checked = 0;
+    for (cells, set) in shape.square_set_cells().zip(shape.square_sets()) {
+        let ProjectedCells::ResponsePlane { plane } = set.cells() else {
+            continue;
+        };
+        let table = (0..fold_digit.len())
+            .map(|address| {
+                F::from_bool(
+                    set.span().contains(&address) && fold_digit[address] == Some(plane as usize),
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            cells.indicator_at(&point).unwrap(),
+            multilinear_eval(&table, &point).unwrap()
+        );
+        checked += 1;
+    }
+    assert_eq!(checked, planes);
+}

@@ -6,8 +6,8 @@
 //! prover/root path.
 
 use crate::claims::{ClaimReplay, SumcheckFormat, SumcheckInstance};
-use crate::stages::ring_switch::{PreparedStage2Compression, RingSwitchVerifyOutput};
-use crate::stages::stage2::{CompressionRelation, CompressionTerms};
+use crate::stages::ring_switch::RingSwitchVerifyOutput;
+use crate::stages::stage2::CompressionTerms;
 use akita_error::AkitaError;
 use akita_params::InnerCommitSecurityRoute;
 use akita_params::{CommittedGroupParams, DigitRangePlan, FoldProofShape};
@@ -226,19 +226,21 @@ where
     G: ClaimReplay<F, E>,
 {
     let num_rounds = rs.relation_address_geometry.relation_point_variable_count();
-    if rs.tau0.len() != num_rounds {
+    let tau0 = rs.tau0.as_deref().ok_or_else(|| {
+        AkitaError::Internal("a digit-range level draws its Stage 1 point".into())
+    })?;
+    if tau0.len() != num_rounds {
         return Err(AkitaError::InvalidSize {
             expected: num_rounds,
-            actual: rs.tau0.len(),
+            actual: tau0.len(),
         });
     }
-    let digit_range_equality_col_bits = rs
-        .tau0
+    let digit_range_equality_col_bits = tau0
         .len()
         .checked_sub(rs.digit_range_equality_low_variable_count)
         .ok_or(AkitaError::InvalidProof)?;
     let equality_point = DigitRangeEqualityPoint::from_column_then_ring_challenges(
-        &rs.tau0,
+        tau0,
         digit_range_equality_col_bits,
         rs.digit_range_equality_low_variable_count,
     )?;
@@ -277,26 +279,7 @@ where
         (None, None) => None,
         _ => return Err(AkitaError::InvalidProof),
     };
-    let compression = match &rs.compression {
-        PreparedStage2Compression::Raw => None,
-        PreparedStage2Compression::QuotientLift { weights, support } => {
-            Some((CompressionRelation::QuotientLift(weights), support))
-        }
-        PreparedStage2Compression::ReducedEvaluation { weights, support } => {
-            Some((CompressionRelation::ReducedEvaluation(weights), support))
-        }
-    }
-    .map(|(relation, support)| {
-        Ok::<_, AkitaError>(CompressionTerms {
-            relation,
-            support,
-            point: replay.point.clone(),
-            binary_batching: grinding.grinded_ext_challenge::<E>(
-                akita_params::GrindingSite::CompressionBinary { level },
-            )?,
-        })
-    })
-    .transpose()?;
+    let compression = CompressionTerms::draw(rs, Some(&replay.point), grinding, level)?;
     let batching_coeff =
         grinding.grinded_ext_challenge::<E>(akita_params::GrindingSite::Stage2Batch { level })?;
     Ok(Stage1Replay {

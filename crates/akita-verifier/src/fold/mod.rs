@@ -25,11 +25,13 @@ use crate::claims::ClaimReplay;
 use crate::relation::RingSwitchReplay;
 use crate::stages::opening_claims::FoldPrefix;
 use crate::stages::opening_semantics::{prepare_opening_semantics, OpeningSemanticsInput};
+#[cfg(feature = "projected-l2")]
+use crate::stages::projected_l2::{ProjectedL2Front, ProjectedL2Replay};
 use crate::stages::relation_claim::prepare_relation_claim;
 use crate::stages::ring_switch::{ring_switch_relation_plan, ring_switch_verifier};
 use crate::stages::stage1::verify_stage1;
 use crate::stages::stage2::{
-    replay_stage2, validate_stage2_replay, RelationSumcheckTerms, RelationTerm,
+    replay_stage2, validate_stage2_replay, NormCheckReplay, RelationSumcheckTerms, RelationTerm,
 };
 use crate::stages::stage3::verify_stage3;
 use akita_error::AkitaError;
@@ -37,7 +39,7 @@ use akita_params::{BasisMode, CommittedGroupParams, FoldProofShape, OpeningClaim
 use akita_serialization::AkitaSerialize;
 use akita_transcript::ChallengeCodec;
 use akita_transcript::FIELD_DIGEST_BYTES;
-use akita_types::{AkitaVerifierSetup, FpExtEncoding, NormCheckTerms, RingVec};
+use akita_types::{AkitaVerifierSetup, FpExtEncoding, RingVec};
 use challenges::derive_multi_group_stage1_challenges;
 use jolt_field::{CanonicalEncoding, ExtField, Field, MulBaseUnreduced, Ring};
 use relation_instance::{assemble_relation_instance, validate_fold_payloads};
@@ -96,11 +98,30 @@ pub(crate) struct FoldVerifyOutput<F: Field, E: Field, V = E> {
     pub(crate) opening: V,
 }
 
+/// Refuse a projected-L2 level in a verifier built without its norm check,
+/// once the level's opening claims are bound and reduced, before its opening
+/// payload and norm-check messages.
+///
+/// # Errors
+///
+/// Returns [`AkitaError::UnsupportedSchedule`] on such a level.
+pub(crate) fn check_norm_check_support(fold_shape: &FoldProofShape) -> Result<(), AkitaError> {
+    if cfg!(feature = "projected-l2") || fold_shape.projected_l2().is_none() {
+        Ok(())
+    } else {
+        Err(AkitaError::UnsupportedSchedule(
+            "verifying a projected L2 level requires the projected-l2 feature".into(),
+        ))
+    }
+}
+
 /// Replay one complete fold directly from the Spongefish argument.
 ///
 /// Stage order is the transcript order: fold response, fold challenges,
-/// successor witness, ring switch, Stage 1, Stage 2 rounds, Stage 3, and the
-/// Stage 2 output check, which needs the Stage 3 setup claim.
+/// successor witness, the projected-L2 seeds, message and image challenges on
+/// a projected-L2 level, ring switch, Stage 1 on a digit-range level, Stage 2
+/// rounds, Stage 3, and the Stage 2 output check, which needs the Stage 3
+/// setup claim.
 #[inline(never)]
 pub(crate) fn verify_fold<F, E, G: ClaimReplay<F, E>>(
     setup: &AkitaVerifierSetup<F>,
@@ -129,6 +150,12 @@ where
     let relation_instance =
         assemble_relation_instance(&prepared, &relation_geometry, group_challenges)?;
     let next_witness = receive_next_witness(grinding, &prepared)?;
+    #[cfg(feature = "projected-l2")]
+    let projected_l2 = prepared
+        .fold_shape
+        .projected_l2()
+        .map(|shape| ProjectedL2Front::receive::<F, _>(grinding, level, shape))
+        .transpose()?;
     let ring_switch_replay = RingSwitchReplay {
         setup: setup.expanded(),
         relation: &relation_instance,
@@ -138,7 +165,13 @@ where
         opening_ring_dim: prepared.next_witness_ring_dim,
     };
     let relation_plan = ring_switch_relation_plan(&ring_switch_replay, prepared.w_len)?;
-    let rs = ring_switch_verifier::<F, E, _>(&ring_switch_replay, &relation_plan, grinding, level)?;
+    let rs = ring_switch_verifier::<F, E, _>(
+        &ring_switch_replay,
+        &relation_plan,
+        &prepared.fold_shape,
+        grinding,
+        level,
+    )?;
     let relation = prepare_relation_claim::<F, E, _>(
         prepared.lp,
         relation_plan,
@@ -146,14 +179,36 @@ where
         &prepared.prefix,
         &rs,
     )?;
-    let stage1 = verify_stage1::<F, E, _>(
-        &rs,
-        prepared.lp,
-        &relation.range_image_plan,
-        grinding,
-        level,
-        &prepared.fold_shape,
-    )?;
+    let digit_range = |grinding: &mut G| {
+        let stage1 = verify_stage1::<F, E, _>(
+            &rs,
+            prepared.lp,
+            &relation.range_image_plan,
+            grinding,
+            level,
+            &prepared.fold_shape,
+        )?;
+        Ok::<_, AkitaError>((
+            NormCheckReplay::DigitRange {
+                point: stage1.point,
+                range_image_evaluation: stage1.range_image_evaluation,
+                batching: stage1.batching_coeff,
+            },
+            stage1.response_norm,
+            stage1.compression,
+        ))
+    };
+    #[cfg(feature = "projected-l2")]
+    let (norm_check, response_norm, compression) = match projected_l2 {
+        Some(front) => {
+            let ProjectedL2Replay { terms, compression } =
+                front.stage2_terms::<F, _>(&rs, grinding, level)?;
+            (NormCheckReplay::ProjectedL2(terms), None, compression)
+        }
+        None => digit_range(grinding)?,
+    };
+    #[cfg(not(feature = "projected-l2"))]
+    let (norm_check, response_norm, compression) = digit_range(grinding)?;
     let stage2_span = tracing::info_span!(
         "stage2_verifier",
         level,
@@ -174,19 +229,15 @@ where
         &relation,
     )?;
     let stage2_terms = RelationSumcheckTerms {
-        norm_check: NormCheckTerms::RangeImage {
-            point: &stage1.point,
-            range_image_evaluation: stage1.range_image_evaluation,
-            batching: stage1.batching_coeff,
-        },
+        norm_check: norm_check.terms(),
         relation: RelationTerm {
             claim: relation.claim,
             weights: &rs.relation_matrix_evaluator,
             alpha: rs.alpha,
         },
         opening: opening_semantics,
-        response_norm: stage1.response_norm,
-        compression: stage1.compression,
+        response_norm,
+        compression,
     };
     let stage2_rounds = replay_stage2::<F, E, _>(
         grinding,
