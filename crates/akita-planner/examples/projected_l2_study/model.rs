@@ -784,6 +784,8 @@ pub(crate) enum DrawChoice {
     /// offered filter keeps that shell: 128, 256 and 512.
     RankRule,
     /// The production shell, unfiltered: what a filtered draw's gain is measured against.
+    /// Also searched beside `RankRule` under a tail coefficient bound
+    /// (`Model::unfiltered_priced_apart`).
     Unfiltered,
     /// The offered filter's own shell where it differs from the production shell: dev's
     /// (31, 11) selective-L2 shell at evaluation-trace 64. Its larger `kappa`s change the
@@ -1144,6 +1146,18 @@ impl Model {
         Some(self.with_pool(filter, geometry.ring(), draws)?.1)
     }
 
+    /// Whether the search also prices `geometry`'s draw unfiltered: a filter on the
+    /// production shell is offered and the coefficient bound is a tail bound, the one price
+    /// an admitted filter changes beyond A's rank. `RankRule` charges that filter's looser
+    /// tail whether or not it fires; the deterministic bound reads only the shell's
+    /// `kappa`s, so there the two draws price alike.
+    pub(crate) fn unfiltered_priced_apart(&self, geometry: &Geometry) -> bool {
+        matches!(self.axes.coefficients, CoefficientBound::Tail { .. })
+            && self
+                .offered_filter(geometry)
+                .is_some_and(|(_, same_shell)| same_shell)
+    }
+
     /// Whether the search may choose `geometry`'s draw from the filter's own shell.
     pub(crate) fn filter_shell_offered(&self, geometry: &Geometry) -> bool {
         self.offered_filter(geometry)
@@ -1152,8 +1166,10 @@ impl Model {
 
     /// The draw's family and A rank, with `rank` the least A rank at a `log2` squared
     /// collision. Gamma enters the model only through A's collision `64 Gamma^2 cap`, and
-    /// a same-shell filter changes no cap, cell bound or source energy, so the draw
-    /// filters exactly when that lowers A's rank (`RankRule::fired`).
+    /// a same-shell filter changes no cap or source energy, so the draw filters exactly
+    /// when that lowers A's rank (`RankRule::fired`). Under a tail coefficient bound the
+    /// admitted filter's tail is priced either way (`priced_family`), and the unfiltered
+    /// draw on the shell's tail is `DrawChoice::Unfiltered`.
     fn rank_rule(
         &self,
         geometry: &Geometry,
@@ -1204,23 +1220,26 @@ impl Model {
     }
 
     /// `(rank, ring dimension, image coefficients)` of the smallest outer or opening
-    /// matrix that admits a collision norm, at the `pinned` ring dimension when given.
-    /// Ties go to ring 32, so B and D, once at 32, stay there (the narrow-role ceiling of
-    /// `quang/pl2-outer-ring-32`).
-    fn outer_matrix(
+    /// matrix that admits a collision norm on each ring dimension, at the `pinned` one when
+    /// given; smallest image first, ties to ring 32. The level takes the B and D pair of
+    /// least total image that meets its setup caps: at equal image a ring-32 matrix has
+    /// twice the rank, so twice the setup, and a capped level may need the ring-64 one.
+    fn outer_matrices(
         &self,
         log2_collision_sq: f64,
         compressed: bool,
         pinned: Option<usize>,
-    ) -> Option<(usize, usize, usize)> {
-        let priced = self.priced(log2_collision_sq)?;
+    ) -> Vec<(usize, usize, usize)> {
+        let Some(priced) = self.priced(log2_collision_sq) else {
+            return Vec::new();
+        };
         let pinned = pinned.map(|dimension| [dimension]);
         let dimensions: &[usize] = match &pinned {
             Some(dimension) => dimension,
             None if self.axes.outer_ring_32 => &[32, OUTER_RING_DIMENSION],
             None => &[OUTER_RING_DIMENSION],
         };
-        dimensions
+        let mut options: Vec<(usize, usize, usize)> = dimensions
             .iter()
             // A compressed source ring element is rebuilt from whole first-map digit
             // blocks (`compression_source_ring_dimension_supported`): Fp64's ladder starts
@@ -1232,7 +1251,9 @@ impl Model {
                 let rank = self.sis.min_rank(dimension, priced)?;
                 Some((rank, dimension, rank * dimension))
             })
-            .min_by_key(|&(_, _, image)| image)
+            .collect();
+        options.sort_by_key(|&(_, _, image)| image);
+        options
     }
 
     /// Whether the fold accumulator `|cell| * blocks * kappa_1` of `source` fits i32, or
@@ -1583,58 +1604,90 @@ impl Model {
             None => None,
         };
         let log2_b_collision = (4.0 * t_cap).log2();
-        let (n_b, d_b) = match frozen {
-            Some(frozen) => (frozen.n_b, frozen.d_b),
-            None => {
-                let (n_b, d_b, _) =
-                    self.outer_matrix(log2_b_collision, compressed, pin.map(|pin| pin.d_b))?;
-                (n_b, d_b)
-            }
+        let b_options = match frozen {
+            Some(frozen) => vec![(frozen.n_b, frozen.d_b, frozen.n_b * frozen.d_b)],
+            None => self.outer_matrices(log2_b_collision, compressed, pin.map(|pin| pin.d_b)),
         };
         let log2_d_collision = (4.0 * e_cap).log2();
-        let (n_d, d_d, d_image) =
-            self.outer_matrix(log2_d_collision, compressed, pin.map(|pin| pin.d_d))?;
-        let shape = LevelShape {
-            d_a: geometry.d_a,
-            d_b,
-            d_d,
-            n_a,
-            n_b,
-            n_d,
-            positions: geometry.positions,
-            commit_digits: source.commit_digits,
-            blocks,
-            slices: 1,
-            digits_t,
-            digits_e,
-            subring: geometry.subring,
-            compressed,
-        };
-        let slices = match (frozen, pin) {
-            (Some(frozen), _) => frozen.slices,
-            (None, Some(pin)) => self.pinned_slices(pin.slices, n_b, d_b, compressed)?,
-            (None, None) => self.root_slices(index, &shape)?,
-        };
-        let b_image = n_b * slices * d_b;
-
-        let payload_b_bytes = field.payload_bytes(b_image, compressed)?;
-        let payload_d_bytes = field.payload_bytes(d_image, compressed)?;
-        if let Some(cap) = self.setup_fields_cap {
-            let chains = if compressed {
-                [
-                    field.compressed_image(b_image)?.setup_fields,
-                    field.compressed_image(d_image)?.setup_fields,
-                ]
-            } else {
-                [0, 0]
-            };
-            let footprint = LevelShape { slices, ..shape }
-                .footprint_with(field.claim_ext_degree, chains)
-                .ok()?;
-            if footprint > cap {
-                return None;
+        let d_options = self.outer_matrices(log2_d_collision, compressed, pin.map(|pin| pin.d_d));
+        // The B and D pair of least total image that meets the setup caps.
+        let mut outer: Option<(usize, LevelShape, usize, usize, usize)> = None;
+        for &(n_b, d_b, _) in &b_options {
+            for &(n_d, d_d, d_image) in &d_options {
+                let shape = LevelShape {
+                    d_a: geometry.d_a,
+                    d_b,
+                    d_d,
+                    n_a,
+                    n_b,
+                    n_d,
+                    positions: geometry.positions,
+                    commit_digits: source.commit_digits,
+                    blocks,
+                    slices: 1,
+                    digits_t,
+                    digits_e,
+                    subring: geometry.subring,
+                    compressed,
+                };
+                let slices = match (frozen, pin) {
+                    (Some(frozen), _) => Some(frozen.slices),
+                    (None, Some(pin)) => self.pinned_slices(pin.slices, n_b, d_b, compressed),
+                    (None, None) => self.root_slices(index, &shape),
+                };
+                let Some(slices) = slices else {
+                    continue;
+                };
+                let b_image = n_b * slices * d_b;
+                let (Some(payload_b_bytes), Some(payload_d_bytes)) = (
+                    field.payload_bytes(b_image, compressed),
+                    field.payload_bytes(d_image, compressed),
+                ) else {
+                    continue;
+                };
+                if let Some(cap) = self.setup_fields_cap {
+                    let chains = if compressed {
+                        match (
+                            field.compressed_image(b_image),
+                            field.compressed_image(d_image),
+                        ) {
+                            (Some(b), Some(d)) => [b.setup_fields, d.setup_fields],
+                            _ => continue,
+                        }
+                    } else {
+                        [0, 0]
+                    };
+                    let fits = LevelShape { slices, ..shape }
+                        .footprint_with(field.claim_ext_degree, chains)
+                        .is_ok_and(|footprint| footprint <= cap);
+                    if !fits {
+                        continue;
+                    }
+                }
+                if outer
+                    .as_ref()
+                    .is_none_or(|&(image, ..)| b_image + d_image < image)
+                {
+                    outer = Some((
+                        b_image + d_image,
+                        LevelShape { slices, ..shape },
+                        d_image,
+                        payload_b_bytes,
+                        payload_d_bytes,
+                    ));
+                }
             }
         }
+        let (_, shape, d_image, payload_b_bytes, payload_d_bytes) = outer?;
+        let LevelShape {
+            n_b,
+            d_b,
+            n_d,
+            d_d,
+            slices,
+            ..
+        } = shape;
+        let b_image = n_b * slices * d_b;
         let shape = Shape {
             blocks,
             positions: geometry.positions,
