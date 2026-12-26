@@ -160,11 +160,16 @@ fn prove_level(level: &Level, relation: Relation, rng: &mut StdRng) {
 
 /// The prover's rounds end at the verifier's weights on levels of one part
 /// and of two parts with a boundary at every plane, with the relation
-/// table reduced and factored.
+/// table reduced and factored. A level whose witness ends a whole fill
+/// window or more below its domain has round-0 windows with no live cell.
 #[test]
 fn stage2_rounds_end_at_the_verifier_weights() {
     let mut rng = StdRng::seed_from_u64(17);
-    for level in [level(4, 1), level(4, 2), plane_parts_level(16)] {
+    let levels = [level(4, 1), level(4, 2), plane_parts_level(16)];
+    assert!(levels
+        .iter()
+        .any(|level| level.witness_len + FILL_WINDOW <= 1 << level.shape.domain_vars()));
+    for level in levels {
         prove_level(&level, Relation::Reduced, &mut rng);
         prove_level(&level, Relation::Factored, &mut rng);
     }

@@ -501,8 +501,12 @@ impl<E: Field + Unreduced + 'static> CoeffKernel for RoundZeroFill<'_, '_, E> {
              (window, (linear, quadratic)): (usize, (&mut [E], &mut [E]))| {
                 let start = window * FILL_WINDOW;
                 fill.window(start, linear, quadratic)?;
+                // A window past the witness reads no cell: the store refuses
+                // a read that starts past its end.
                 let live = slab.len().saturating_sub(start).min(linear.len());
-                slab.read_range(start, &mut cells[..live])?;
+                if live > 0 {
+                    slab.read_range(start, &mut cells[..live])?;
+                }
                 let witness = &mut witness[..linear.len()];
                 for (value, &cell) in witness.iter_mut().zip(&cells[..live]) {
                     let cell: i32 = cell.into();
