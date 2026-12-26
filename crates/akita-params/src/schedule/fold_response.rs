@@ -399,9 +399,9 @@ fn group_response_abs(
 
 /// Balanced digit bound of `group`'s inner basis.
 fn inner_digit_abs(group: &GroupOpenPhaseParams) -> Result<u64, AkitaError> {
-    balanced_signed_digit_abs_bound(group.profile.inner.digits.log_basis).ok_or_else(|| {
-        AkitaError::InvalidSetup("inner log basis has no signed-digit kernel".into())
-    })
+    balanced_digit_abs(group.profile.inner.digits.log_basis)
+        .and_then(|digit| u64::try_from(digit).ok())
+        .ok_or_else(|| AkitaError::InvalidSetup("inner radix is below 2 or past 2^64".into()))
 }
 
 /// Coefficient bound of the committed source a fold reads, given the bound of

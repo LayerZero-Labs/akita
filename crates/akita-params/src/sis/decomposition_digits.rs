@@ -31,6 +31,7 @@
 //!    math; it sits here so the width formula lives beside the depth it
 //!    multiplies.
 
+use crate::signed_digit::balanced_digit_abs;
 use crate::DecompositionParams;
 
 /// Signed coefficient interval represented by `num_digits` balanced
@@ -81,11 +82,15 @@ pub fn checked_balanced_digit_representable_bounds(
         return (Some(0), Some(0));
     }
     let num_digits = num_digits.max(1);
-    let half_base = 1u128 << (log_basis - 1);
+    let half_base = balanced_digit_abs(log_basis);
     // Balanced digits span `[-b/2, b/2 - 1]`, so the positive factor is one less.
     (
-        checked_digit_reach(Some(half_base), log_basis, num_digits),
-        checked_digit_reach(Some(half_base - 1), log_basis, num_digits),
+        checked_digit_reach(half_base, log_basis, num_digits),
+        checked_digit_reach(
+            half_base.map(|half_base| half_base - 1),
+            log_basis,
+            num_digits,
+        ),
     )
 }
 
@@ -165,9 +170,7 @@ pub fn num_digits_for_linf_cap(cap: u128, field_bits: u32, log_basis: u32) -> us
 pub(crate) fn balanced_digit_max(log_basis: u32, num_digits: usize) -> u128 {
     let max_digit = match log_basis {
         0 => Some(0),
-        _ => 1u128
-            .checked_shl(log_basis - 1)
-            .map(|half_base| half_base - 1),
+        _ => balanced_digit_abs(log_basis).map(|half_base| half_base - 1),
     };
     checked_digit_reach(max_digit, log_basis, num_digits).unwrap_or(u128::MAX)
 }
@@ -186,7 +189,7 @@ pub(crate) fn balanced_digit_max(log_basis: u32, num_digits: usize) -> u128 {
 pub fn balanced_digit_abs_max(log_basis: u32, num_digits: usize) -> u128 {
     let max_abs_digit = match log_basis {
         0 => Some(0),
-        _ => 1u128.checked_shl(log_basis - 1),
+        _ => balanced_digit_abs(log_basis),
     };
     checked_digit_reach(max_abs_digit, log_basis, num_digits).unwrap_or(u128::MAX)
 }
