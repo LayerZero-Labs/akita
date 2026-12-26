@@ -866,6 +866,7 @@ mod tests {
         let mut projected_root = schedule.clone();
         projected_root.root.params.projected_l2 = Some(ProjectedL2Params {
             response_acceptance_cap: 1,
+            response_log_basis: 2,
             parts: Vec::new(),
             pieces: Vec::new(),
             challenge_filter: ChallengeFilter::Unfiltered,
@@ -952,6 +953,37 @@ mod tests {
         // The trusted live span still binds the root output.
         let moved = refusal(row, schedule, direct_setup(cells + 64), policy);
         assert!(moved.contains("trusted geometry"), "{moved}");
+    }
+
+    #[test]
+    fn native_admission_refuses_a_projected_root() {
+        let ordinary = base_eight_prefix_catalog();
+        let policy = ordinary.catalog().policy();
+        let row = base_eight_row(&ordinary, false);
+        let mut schedule = row.schedule().clone();
+        let cells = schedule.root.output_witness_len;
+        schedule.root.params.projected_l2 = Some(ProjectedL2Params {
+            response_acceptance_cap: 1,
+            response_log_basis: 2,
+            parts: Vec::new(),
+            pieces: Vec::new(),
+            challenge_filter: ChallengeFilter::Unfiltered,
+        });
+        // The row audit refuses the root's stored form before the native-root
+        // condition, which `audit_native_root` states as well: a projected-L2
+        // level needs an L2 A route, which no root takes.
+        let refused = ValidatedScheduleCatalog::try_new_native_root(
+            "native_admission_fixture",
+            [],
+            [(row.profiles().clone(), schedule, direct_setup(cells))],
+            policy,
+            Config::ring_challenge_config,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(&refused, AkitaError::InvalidSetup(message) if message.contains("root final group")),
+            "{refused:?}"
+        );
     }
 
     #[test]

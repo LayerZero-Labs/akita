@@ -564,10 +564,12 @@ impl GroupOpenPhaseParams {
     /// rule: it filters exactly when its A route is L2 and its family has a
     /// selective-L2 certificate row. A packed group whose A route is L2 needs
     /// `projected-l2`; off a projected-L2 level it draws its subring's
-    /// certified filter whenever the table has one. A filtered packed draw is
+    /// certified filter whenever the table has one. A filtered draw of a
+    /// projected-L2 level, on either branch, and a filtered packed draw are
     /// symmetrized by signed automorphisms
     /// (`FoldChallengeSymmetry::SignedAutomorphism`) for the norm check's
-    /// response mean.
+    /// response mean; a filtered evaluation-trace draw of any other level is
+    /// not.
     /// `validate_level_opening_execution` refuses such a group in every build;
     /// the extension admits it on projected-L2 packing levels.
     pub fn fold_challenge_family(
@@ -587,12 +589,18 @@ impl GroupOpenPhaseParams {
                             .flatten()
                     }
                 };
-                FoldChallengeFamily::new(
+                let family = FoldChallengeFamily::new(
                     FoldChallengeDrawDomain::EvaluationTrace,
                     d_a,
                     config,
                     rejection,
-                )
+                )?;
+                #[cfg(feature = "projected-l2")]
+                if matches!(rule, FoldChallengeRule::ProjectedL2(_)) && family.rejection().is_some()
+                {
+                    return family.with_symmetry(FoldChallengeSymmetry::SignedAutomorphism);
+                }
+                Ok(family)
             }
             OpeningMethod::SubringCoefficientPacking {
                 challenge_subring_dimension,

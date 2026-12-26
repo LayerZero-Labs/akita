@@ -1111,6 +1111,11 @@ mod tests {
             64,
         );
         assert!(postcard::to_allocvec(&collided).is_err());
+        // Nor does a Euclidean key under another table's digest.
+        let compact = |digest: [u8; 32]| format!("{digest:?}").replace(", ", ",");
+        let stale: OuterCommitMatrixParams =
+            serde_json::from_str(&json.replace(&compact(digest), &compact([7; 32]))).unwrap();
+        assert!(postcard::to_allocvec(&stale).is_err());
 
         let mut params = CommittedGroupParams::params_only(
             SisModulusProfileId::Q128Offset6A23801F,
@@ -1141,29 +1146,60 @@ mod tests {
             postcard::from_bytes::<CommittedGroupParams>(&plain_binary).unwrap(),
             params
         );
+        let slot = plain_binary.len() - 2;
+        // A successor block width without a form is the `Some` tag and the
+        // width.
+        params.successor_block_len = Some(5);
+        let binary = postcard::to_allocvec(&params).unwrap();
+        assert_eq!(binary[..slot], plain_binary[..slot]);
+        assert_eq!(binary[slot..], [1, 5, 0]);
+        assert_eq!(
+            postcard::from_bytes::<CommittedGroupParams>(&binary).unwrap(),
+            params
+        );
+        params.successor_block_len = None;
+        let piece = |cells, start, end, cap| ProjectedPiece {
+            cells,
+            start,
+            end,
+            part: 0,
+            cap,
+        };
         let form = ProjectedL2Params {
             response_acceptance_cap: 1 << 30,
+            response_log_basis: 6,
             parts: vec![ProjectedPart {
                 honest_abort_bits: 40,
             }],
-            pieces: vec![ProjectedPiece {
-                cells: ProjectedCells::ResponsePlane { plane: 1 },
-                start: 0,
-                end: 128,
-                part: 0,
-                cap: 1 << 20,
-            }],
+            pieces: vec![
+                piece(ProjectedCells::Response, 0, 64, 1 << 30),
+                piece(ProjectedCells::ResponsePlane { plane: 1 }, 0, 128, 1 << 20),
+                piece(ProjectedCells::Opening, 0, 32, 5),
+                piece(ProjectedCells::InnerImage, 8, 16, 7),
+            ],
             challenge_filter: ChallengeFilter::Certified,
         };
         assert_eq!(
             serde_json::to_string(&form).unwrap(),
-            "{\"response_acceptance_cap\":1073741824,\"parts\":[{\"honest_abort_bits\":40}],\
-             \"pieces\":[{\"cells\":{\"ResponsePlane\":{\"plane\":1}},\"start\":0,\"end\":128,\
-             \"part\":0,\"cap\":1048576}],\"challenge_filter\":\"Certified\"}"
+            "{\"response_acceptance_cap\":1073741824,\"response_log_basis\":6,\
+             \"parts\":[{\"honest_abort_bits\":40}],\"pieces\":[\
+             {\"cells\":\"Response\",\"start\":0,\"end\":64,\"part\":0,\"cap\":1073741824},\
+             {\"cells\":{\"ResponsePlane\":{\"plane\":1}},\"start\":0,\"end\":128,\"part\":0,\
+             \"cap\":1048576},\
+             {\"cells\":\"Opening\",\"start\":0,\"end\":32,\"part\":0,\"cap\":5},\
+             {\"cells\":\"InnerImage\",\"start\":8,\"end\":16,\"part\":0,\"cap\":7}],\
+             \"challenge_filter\":\"Certified\"}"
         );
+        // `Z_acc`, the response radix, one part, then four pieces, each its
+        // cell tag (and plane), span, part and cap, then the filter.
         assert_eq!(
             hex(&postcard::to_allocvec(&form).unwrap()),
-            "808080800401280101010080010080804001"
+            "808080800406012804\
+             000040008080808004\
+             010100800100808040\
+             0200200005\
+             0308100007\
+             01"
         );
         params.projected_l2 = Some(form.clone());
         let json = serde_json::to_string(&params).unwrap();
@@ -1174,7 +1210,6 @@ mod tests {
         // The form takes the third state of the `successor_block_len` slot,
         // whose absent state is the `None` tag, and every other byte stays.
         let binary = postcard::to_allocvec(&params).unwrap();
-        let slot = plain_binary.len() - 2;
         assert_eq!(binary[..slot], plain_binary[..slot]);
         let mut tail = vec![2, 0];
         tail.extend(postcard::to_allocvec(&form).unwrap());
@@ -1207,17 +1242,11 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_projected_level_draws_the_shell_its_filter_selects() {
-        use akita_challenges::D64_SELECTIVE_L2_CHALLENGE_CONFIG;
-        use akita_params::sis::{
-            sis_l2_table_key_for_collision_sq, SisL2TableDigest, SisModulusProfileId,
-            DEFAULT_SIS_SECURITY_POLICY,
-        };
-        use akita_params::{
-            ChallengeFilter, CommittedGroupParams, FoldParams, InnerCommitMatrixParams,
-            PhysicalL2NormProofShape, ProjectedL2Params, TerminalFoldParams,
-        };
+    /// A root, one recursive fold and a terminal, each the same Q128 level of
+    /// ring dimension 64 on its production challenge family.
+    fn one_recursive_fold_schedule() -> FoldSchedule {
+        use akita_params::sis::SisModulusProfileId;
+        use akita_params::{CommittedGroupParams, FoldParams, TerminalFoldParams};
         let production = FoldChallengeDistribution::production_for_ring_dim(64).unwrap();
         let level = CommittedGroupParams::params_only(
             SisModulusProfileId::Q128Offset6A23801F,
@@ -1235,12 +1264,57 @@ mod tests {
             input_witness_len: 64,
             output_witness_len: 64,
         };
-        let mut schedule = FoldSchedule {
+        FoldSchedule {
             root_accumulated_setup_prefix_len: 0,
             root: fold(&level),
             recursive_folds: vec![fold(&level)],
             terminal: TerminalFoldParams::from_expanded_group(level.clone()),
+        }
+    }
+
+    #[test]
+    fn a_view_takes_version_3_for_either_third_slot_state() {
+        use akita_params::{
+            ChallengeFilter, ProjectedL2Params, TailSegmentGroupLayout, TerminalCoeffWidth,
         };
+        let mut schedule = one_recursive_fold_schedule();
+        let mut group = TailSegmentGroupLayout {
+            z_coords: 64,
+            e_field_elems: 1,
+            t_field_elems: 1,
+            z_linf_cap: None,
+            z_rice_low_bits: 4,
+            z_payload_bytes: 64,
+            coeff_width: TerminalCoeffWidth::I16,
+        };
+        schedule.terminal.response_shape.layout.groups = vec![group];
+        assert!(!verifier_view::needs_version_3(&schedule));
+        group.coeff_width = TerminalCoeffWidth::I32 { x_term: 1 << 20 };
+        schedule.terminal.response_shape.layout.groups = vec![group];
+        assert!(verifier_view::needs_version_3(&schedule));
+        group.coeff_width = TerminalCoeffWidth::I16;
+        schedule.terminal.response_shape.layout.groups = vec![group];
+        schedule.recursive_folds[0].params.projected_l2 = Some(ProjectedL2Params {
+            response_acceptance_cap: 1 << 30,
+            response_log_basis: 3,
+            parts: Vec::new(),
+            pieces: Vec::new(),
+            challenge_filter: ChallengeFilter::Unfiltered,
+        });
+        assert!(verifier_view::needs_version_3(&schedule));
+    }
+
+    #[test]
+    fn a_projected_level_draws_the_shell_its_filter_selects() {
+        use akita_challenges::D64_SELECTIVE_L2_CHALLENGE_CONFIG;
+        use akita_params::sis::{
+            sis_l2_table_key_for_collision_sq, SisL2TableDigest, SisModulusProfileId,
+            DEFAULT_SIS_SECURITY_POLICY,
+        };
+        use akita_params::{
+            ChallengeFilter, InnerCommitMatrixParams, PhysicalL2NormProofShape, ProjectedL2Params,
+        };
+        let mut schedule = one_recursive_fold_schedule();
         let hook = |d: usize| {
             FoldChallengeDistribution::production_for_ring_dim(d)
                 .ok_or_else(|| AkitaError::InvalidSetup(format!("no production family at {d}")))
@@ -1274,6 +1348,7 @@ mod tests {
         let set_filter = |schedule: &mut FoldSchedule, challenge_filter| {
             schedule.recursive_folds[0].params.projected_l2 = Some(ProjectedL2Params {
                 response_acceptance_cap: 1 << 30,
+                response_log_basis: 3,
                 parts: Vec::new(),
                 pieces: Vec::new(),
                 challenge_filter,

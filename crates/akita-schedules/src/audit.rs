@@ -31,8 +31,9 @@ fn invalid(label: &str, detail: &str) -> AkitaError {
 /// iterate over the depth, so an out-of-range pair must be an error here rather
 /// than a panic or an unbounded loop later. The bound is
 /// [`GadgetDigits::validate`]: a signed-digit kernel exists for the basis and
-/// the depth lies within the field decomposition. Exact canonical depths are
-/// audited per group afterwards.
+/// the depth lies within the field decomposition. A projected-L2 level's
+/// response digits are checked by [`GadgetDigits::validate_projected_fold`]
+/// instead. Exact canonical depths are audited per group afterwards.
 fn audit_digit_ranges(schedule: &FoldSchedule, field_bits: u32) -> Result<(), AkitaError> {
     visit_schedule_groups(schedule, |group| {
         let label = group.position().to_string();
@@ -48,9 +49,9 @@ fn audit_digit_ranges(schedule: &FoldSchedule, field_bits: u32) -> Result<(), Ak
             })
         };
         let (params, projected) = match group {
-            ScheduleGroup::Frozen { params, .. } => (params, false),
+            ScheduleGroup::Frozen { params, .. } => (params, None),
             ScheduleGroup::Final { params, .. } => {
-                (params.own_group(), params.projected_l2.is_some())
+                (params.own_group(), params.projected_response_digits())
             }
             ScheduleGroup::Terminal { params, .. } => {
                 check("A", params.inner.digits)?;
@@ -64,15 +65,17 @@ fn audit_digit_ranges(schedule: &FoldSchedule, field_bits: u32) -> Result<(), Ak
             "opening",
             GadgetDigits::new(opening.log_basis_open, opening.num_digits_open),
         )?;
-        let fold = GadgetDigits::new(opening.log_basis_open, opening.num_digits_fold);
-        if projected {
-            // A projected-L2 level's fold digits are bounded by its cell
-            // bound, not by a signed-digit kernel.
-            return fold
+        if let Some(response) = projected {
+            // A projected-L2 level's response digits have their own radix,
+            // bounded by its cell bound, not by a signed-digit kernel.
+            return response
                 .validate_projected_fold(field_bits)
                 .map_err(|error| invalid(&label, &error.to_string()));
         }
-        check("fold", fold)
+        check(
+            "fold",
+            GadgetDigits::new(opening.log_basis_open, opening.num_digits_fold),
+        )
     })
 }
 
@@ -684,27 +687,25 @@ fn audit_terminal(
     Ok(())
 }
 
-/// Re-audit one complete expanded row against the policy the verifier trusts.
-/// Admission of a schedule with a projected-L2 level. The verifier bounds the
-/// level's B and D openings by the audited Euclidean table, so the policy must
-/// name the current one; and every nonterminal fold's shape is derived
-/// against its schedule predecessor and successor, which runs the level's
-/// checks before the row is trusted.
-fn audit_projected_levels(
-    profiles: &CommittedGroupBatchProfile,
-    schedule: &FoldSchedule,
-    policy: &PlannerPolicy,
-) -> Result<(), AkitaError> {
+/// The verifier bounds a projected-L2 level's B and D openings by the
+/// audited Euclidean table, so a row with such a level needs a policy that
+/// names the current one.
+fn audit_projected_l2_table(policy: &PlannerPolicy) -> Result<(), AkitaError> {
     if policy.sis_l2_table_digest != SisL2TableDigest::CURRENT {
         return Err(invalid(
             "schedule",
             "projected L2 norm check requires the current audited Euclidean table",
         ));
     }
-    walk_nonterminal_levels(schedule, policy, profiles.opening_layout()?)?;
     Ok(())
 }
 
+/// Re-audit one complete expanded row against the policy the verifier trusts.
+///
+/// On a row with a projected-L2 level the table pin runs before any group is
+/// audited, and after every group passed its audit each nonterminal fold's
+/// shape is derived against its schedule predecessor and successor, which
+/// runs the level's checks before the row is trusted.
 pub(crate) fn audit_resolved_schedule(
     profiles: &CommittedGroupBatchProfile,
     schedule: &FoldSchedule,
@@ -745,8 +746,9 @@ pub(crate) fn audit_resolved_schedule(
         }
     }
 
-    if schedule.has_projected_l2_level() {
-        audit_projected_levels(profiles, schedule, policy)?;
+    let projected = schedule.has_projected_l2_level();
+    if projected {
+        audit_projected_l2_table(policy)?;
     }
 
     visit_schedule_groups(schedule, |group| {
@@ -788,7 +790,11 @@ pub(crate) fn audit_resolved_schedule(
                 )
             }
         }
-    })
+    })?;
+    if projected {
+        walk_nonterminal_levels(schedule, policy, profiles.opening_layout()?)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

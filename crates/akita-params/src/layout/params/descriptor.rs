@@ -129,7 +129,8 @@ impl CommittedGroupParams {
         } else {
             bytes.push(0);
         }
-        // Appended only when present, so every other level keeps its bytes.
+        // Appended only when present: a level without the form has the
+        // descriptor of the fields above alone.
         if let Some(stored) = &self.projected_l2 {
             stored.append_descriptor_bytes(bytes);
         }

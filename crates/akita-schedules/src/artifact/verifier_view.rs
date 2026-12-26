@@ -15,7 +15,7 @@ use super::{
     AKITA_INSTANCE_DESCRIPTOR_VERSION, MAX_TRUSTED_CATALOG_ROWS,
     MAX_TRUSTED_SCHEDULE_ARTIFACT_ROW_BYTES,
 };
-use akita_params::{OpeningScheduleSelection, ScheduleRowDigest};
+use akita_params::{FoldSchedule, OpeningScheduleSelection, ScheduleRowDigest};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
@@ -24,11 +24,27 @@ use std::collections::BTreeSet;
 /// views written by an earlier version must be regenerated.
 const VERIFIER_MAGIC: [u8; 8] = *b"AKSCVFY2";
 
-/// Magic of a view that carries a row with a projected-L2 level, whose binary
-/// forms (the level's stored form and its Euclidean B and D keys) a version-2
-/// reader cannot decode. A view without such a row keeps version 2 and its
-/// bytes, and a version-2 reader rejects this magic as an unsupported version.
-const PROJECTED_L2_VERIFIER_MAGIC: [u8; 8] = *b"AKSCVFY3";
+/// Magic of a view that carries a row a version-2 reader cannot decode
+/// ([`needs_version_3`]). A view is written at the oldest version that
+/// carries every one of its rows, and a version-2 reader rejects this magic
+/// as an unsupported version.
+const VERIFIER_MAGIC_V3: [u8; 8] = *b"AKSCVFY3";
+
+/// Whether `schedule`'s binary form needs version 3: a level with a
+/// projected-L2 stored form, whose Euclidean B and D keys are bare table keys
+/// and whose form takes the third state of its `successor_block_len` slot, or
+/// a terminal group with `I32` cells, which take the third state of its
+/// `z_linf_cap` slot. A version-2 reader decodes both slots as `Option`s.
+pub(super) fn needs_version_3(schedule: &FoldSchedule) -> bool {
+    schedule.has_projected_l2_level()
+        || schedule
+            .terminal
+            .response_shape
+            .layout
+            .groups
+            .iter()
+            .any(|group| !group.coeff_width.is_i16())
+}
 
 /// Byte bound for a view: the full identity list plus one JSON row's budget
 /// for the carried rows. It bounds decoding before any count check runs.
@@ -93,8 +109,8 @@ impl ValidatedScheduleCatalog {
                     })
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let magic = if rows.iter().any(|row| row.schedule.has_projected_l2_level()) {
-            PROJECTED_L2_VERIFIER_MAGIC
+        let magic = if rows.iter().any(|row| needs_version_3(&row.schedule)) {
+            VERIFIER_MAGIC_V3
         } else {
             VERIFIER_MAGIC
         };
@@ -151,7 +167,7 @@ impl ValidatedScheduleCatalog {
             .map_err(|error| {
                 AkitaError::InvalidSetup(format!("invalid verifier catalog header: {error}"))
             })?;
-        if ![VERIFIER_MAGIC, PROJECTED_L2_VERIFIER_MAGIC].contains(&header.magic)
+        if ![VERIFIER_MAGIC, VERIFIER_MAGIC_V3].contains(&header.magic)
             || header.protocol_epoch != AKITA_INSTANCE_DESCRIPTOR_VERSION
         {
             return Err(AkitaError::InvalidSetup(

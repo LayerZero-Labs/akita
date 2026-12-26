@@ -1,13 +1,12 @@
 //! Stored form of [`CommittedGroupParams`].
 //!
 //! Text formats name every field and omit the unset multi-chunk fields and an
-//! absent projected-L2 form, so single-chunk JSON catalog rows keep their
-//! bytes. Binary formats such as postcard are positional and always carry the
-//! multi-chunk fields. They carry the projected-L2 form in the
-//! `successor_block_len` slot, whose first two states encode exactly as the
-//! `Option<usize>` stored there before ([`SuccessorSlot`]), so a level
-//! without the form keeps its bytes and a decoder that knows only those two
-//! states rejects one with it.
+//! absent projected-L2 form. Binary formats such as postcard are positional
+//! and always carry the multi-chunk fields. They carry the projected-L2 form
+//! in the `successor_block_len` slot, whose first two states encode as an
+//! `Option<usize>` ([`SuccessorSlot`]): a level without the form encodes the
+//! slot as that `Option`, and a decoder that reads the slot as an `Option`
+//! rejects a level with it.
 
 use serde::de::Deserializer;
 use serde::ser::{SerializeStruct, Serializer};

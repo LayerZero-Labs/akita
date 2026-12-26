@@ -28,8 +28,11 @@ impl ProjectedL2Message {
     /// # Errors
     ///
     /// Returns [`AkitaError::InvalidInput`] when the message does not match
-    /// the shape's part and square-set counts, an image fails its plan, or a
-    /// square sum exceeds its cap.
+    /// the shape's part and square-set counts, an image fails its plan, a
+    /// square sum exceeds its cap, or the square sums bound a response norm
+    /// above `cap_Z2` ([`ProjectedL2Shape::check_response_norm`]): every check
+    /// the receiver applies, so a prover message fails here, before the
+    /// transcript absorbs it.
     pub fn encode(&self, shape: &ProjectedL2Shape) -> Result<Vec<u8>, AkitaError> {
         if self.images.len() != shape.parts().len()
             || self.square_sums.len() != shape.square_sets().len()
@@ -50,6 +53,14 @@ impl ProjectedL2Message {
             }
             bytes.extend_from_slice(&sum.to_le_bytes()[..set.square_sum_bytes()]);
         }
+        shape
+            .check_response_norm(&self.square_sums)
+            .map_err(|error| match error {
+                AkitaError::InvalidProof => AkitaError::InvalidInput(
+                    "projected L2 square sums bound a response norm above cap_Z2".into(),
+                ),
+                other => other,
+            })?;
         Ok(bytes)
     }
 

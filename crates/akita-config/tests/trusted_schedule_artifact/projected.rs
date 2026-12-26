@@ -1,4 +1,5 @@
 use super::support::checked_in_catalog;
+use akita_challenges::{FoldChallengeDistribution, D64_SELECTIVE_L2_CHALLENGE_CONFIG};
 #[cfg(feature = "projected-l2")]
 use akita_config::TrustedScheduleCatalog;
 use akita_config::{policy_of, proof_optimized::fp128, CommitmentConfig, ValidatedScheduleCatalog};
@@ -15,20 +16,46 @@ use akita_params::{
     SisL2TableKey,
 };
 use akita_schedules::planner_support::planned_next_witness_len;
-use akita_schedules::PlannerPolicy;
+use akita_schedules::{PlannerPolicy, SelectiveL2ResponseModelId};
 
 const RING: usize = 64;
 /// Response coefficients `|z|` of the edited level: A's width times `d_A`.
 const RESPONSE_CELLS: usize = 4096 * RING;
 const FOLD_DIGITS: usize = 4;
-/// `Z_acc = (2^15)²`. With `B = 8` and four fold digits, a lower plane of
-/// `512²` cells has cap `512²·4² = 2048²`; the top plane, at `M = 512` and
-/// `H_low = 4·511/7 = 292`, has cap `⌈((2^15 + 512·292)/512)²⌉ = (64 + 292)²`
-/// exactly; and `cap_Z2 = (2048·(1 + 8 + 64) + 512·356)² = 331776²`.
-const ACCEPTANCE_CAP: u128 = 1 << 30;
-const LOW_PLANE_CAP: u128 = 2048 * 2048;
-const TOP_PLANE_CAP: u128 = 356 * 356;
-const CAP_Z2: u128 = 331_776 * 331_776;
+/// The response digits have radix `B = 4`; the opening digits keep radix 8.
+const RESPONSE_LOG_BASIS: u32 = 2;
+/// With `B = 4` and four fold digits a lower plane of `512²` cells has cap
+/// `512²·2² = 1024²`.
+const LOW_PLANE_CAP: u128 = 1024 * 1024;
+
+/// An acceptance cap `Z_acc` and the caps it derives: at `M = 64` and
+/// `H_low = 2·63/3 = 42` the top plane caps at
+/// `⌈((√Z_acc + 512·42)/64)²⌉`, and
+/// `cap_Z2 = (1024·(1 + 4 + 16) + 64·⌈√top⌉)²`.
+struct ResponseCaps {
+    acceptance: u128,
+    top_plane: u128,
+    cap_z2: u128,
+}
+
+/// `Z_acc = (2^17)²`: the top plane caps at `((2^17 + 21,504)/64)² = 2384²`
+/// exactly, and `cap_Z2 = (21,504 + 64·2384)² = 174080²`. With the production
+/// family at `κ₁ = 51`, `64·51²·cap_Z2 ≈ 2^52.16` prices A at bucket `2^53`.
+const UNFILTERED: ResponseCaps = ResponseCaps {
+    acceptance: 1 << 34,
+    top_plane: 2384 * 2384,
+    cap_z2: 174_080 * 174_080,
+};
+
+/// `Z_acc = (2^19)²`: the top plane caps at `((2^19 + 21,504)/64)² = 8528²`
+/// exactly, and `cap_Z2 = (21,504 + 64·8528)² = 567296²`. Under the D64
+/// certificate's `Γ = 18`, `64·18²·cap_Z2 ≈ 2^52.57` prices A at bucket
+/// `2^53`; at its shell's `κ₁ = 53`, `≈ 2^55.68` would price it at `2^56`.
+const CERTIFIED: ResponseCaps = ResponseCaps {
+    acceptance: 1 << 38,
+    top_plane: 8528 * 8528,
+    cap_z2: 567_296 * 567_296,
+};
 
 fn policy() -> PlannerPolicy {
     policy_of::<fp128::Dense>(ChunkedWitnessCfg::default_non_chunked())
@@ -67,11 +94,22 @@ fn row_with_a_fold_two_level() -> (CommittedGroupBatchProfile, FoldSchedule) {
     (row.profiles().clone(), row.schedule().clone())
 }
 
-/// Turn the fold-2 level into a projected-L2 level at the acceptance cap
-/// [`ACCEPTANCE_CAP`], with A, B and D on the Euclidean keys its stored form
-/// prices, then carry its longer output into fold 3.
-fn make_projected(schedule: &mut FoldSchedule, policy: &PlannerPolicy) {
+/// Turn the fold-2 level into a projected-L2 level under `filter` whose
+/// response digits have radix 4, with A, B and D on the Euclidean keys its
+/// stored form prices, then carry its longer output into fold 3. Unfiltered,
+/// the level keeps its production family at the acceptance cap of
+/// [`UNFILTERED`]; certified, it draws the D64 certificate's `(31, 11)` shell
+/// at that of [`CERTIFIED`]. Either way A keeps its bucket.
+fn make_projected(schedule: &mut FoldSchedule, policy: &PlannerPolicy, filter: ChallengeFilter) {
     let lp = &mut schedule.recursive_folds[1].params;
+    let caps = match filter {
+        ChallengeFilter::Unfiltered => UNFILTERED,
+        ChallengeFilter::Certified => {
+            lp.own_group_mut().opening.fold_challenge_config =
+                FoldChallengeDistribution::SignedSparse(D64_SELECTIVE_L2_CHALLENGE_CONFIG);
+            CERTIFIED
+        }
+    };
     let digit_sq = |log_basis: u32| (1u128 << (log_basis - 1)).pow(2);
     let outer_cells = lp.outer().matrix.input_width() * RING;
     let opening_cells = lp.open_matrix.input_width() * RING;
@@ -84,7 +122,7 @@ fn make_projected(schedule: &mut FoldSchedule, policy: &PlannerPolicy) {
             cap: if plane + 1 < FOLD_DIGITS as u32 {
                 LOW_PLANE_CAP
             } else {
-                TOP_PLANE_CAP
+                caps.top_plane
             },
         })
         .collect::<Vec<_>>();
@@ -106,12 +144,13 @@ fn make_projected(schedule: &mut FoldSchedule, policy: &PlannerPolicy) {
         cap: opening_cap,
     });
     lp.projected_l2 = Some(ProjectedL2Params {
-        response_acceptance_cap: ACCEPTANCE_CAP,
+        response_acceptance_cap: caps.acceptance,
+        response_log_basis: RESPONSE_LOG_BASIS,
         parts: vec![ProjectedPart {
             honest_abort_bits: 40,
         }],
         pieces,
-        challenge_filter: ChallengeFilter::Unfiltered,
+        challenge_filter: filter,
     });
 
     let ranks = (
@@ -128,10 +167,10 @@ fn make_projected(schedule: &mut FoldSchedule, policy: &PlannerPolicy) {
     lp.own_group_mut().profile.inner.matrix = InnerCommitMatrixParams::try_new_l2_with_min_rank(
         l2_key(
             policy,
-            role_a_collision_l2_sq_for_response_bound(gamma, CAP_Z2).unwrap(),
+            role_a_collision_l2_sq_for_response_bound(gamma, caps.cap_z2).unwrap(),
         ),
         a_width,
-        CAP_Z2,
+        caps.cap_z2,
         PhysicalL2NormProofShape::Direct {
             physical_response_len: RESPONSE_CELLS,
         },
@@ -194,7 +233,7 @@ fn admit(
 fn a_projected_level_needs_the_feature_to_load() {
     let policy = policy();
     let (profiles, mut schedule) = row_with_a_fold_two_level();
-    make_projected(&mut schedule, &policy);
+    make_projected(&mut schedule, &policy, ChallengeFilter::Unfiltered);
     assert!(matches!(
         admit((profiles, schedule)),
         Err(AkitaError::UnsupportedSchedule(message)) if message.contains("projected-l2 feature")
@@ -206,7 +245,7 @@ fn a_projected_level_needs_the_feature_to_load() {
 fn a_projected_level_at_fold_two_loads_as_trusted() {
     let policy = policy();
     let (profiles, mut schedule) = row_with_a_fold_two_level();
-    make_projected(&mut schedule, &policy);
+    make_projected(&mut schedule, &policy, ChallengeFilter::Unfiltered);
     let catalog = admit((profiles.clone(), schedule.clone())).expect("trusted admission");
     let trusted = TrustedScheduleCatalog::<fp128::Dense>::new(
         catalog,
@@ -260,7 +299,7 @@ fn trusted_admission_rebuilds_a_projected_level_from_its_stored_form() {
     let policy = policy();
     let (profiles, digit_range) = row_with_a_fold_two_level();
     let mut schedule = digit_range.clone();
-    make_projected(&mut schedule, &policy);
+    make_projected(&mut schedule, &policy, ChallengeFilter::Unfiltered);
     let digit_range = &digit_range.recursive_folds[1].params;
     let stored = schedule.recursive_folds[1]
         .params
@@ -278,19 +317,19 @@ fn trusted_admission_rebuilds_a_projected_level_from_its_stored_form() {
     // Response pieces stored for a smaller acceptance cap than the level's.
     let error = rejection(&|lp| {
         let mut larger = stored.clone();
-        larger.response_acceptance_cap = 4 * ACCEPTANCE_CAP;
+        larger.response_acceptance_cap = 4 * UNFILTERED.acceptance;
         lp.projected_l2 = Some(larger);
     });
     assert!(error.contains("not its envelope"), "{error}");
-    // A one bucket below its rebuild (`64·51²·cap_Z2 ≈ 2^54.02`, bucket
-    // `2^55`), at the same rank.
+    // A one bucket below its rebuild (`64·51²·cap_Z2 ≈ 2^52.16`, bucket
+    // `2^53`), at the same rank.
     let error = rejection(&|lp| {
         let width = lp.inner().matrix.input_width();
         lp.own_group_mut().profile.inner.matrix =
             InnerCommitMatrixParams::try_new_l2_with_min_rank(
-                l2_key(&policy, 1 << 54),
+                l2_key(&policy, 1 << 52),
                 width,
-                CAP_Z2,
+                UNFILTERED.cap_z2,
                 PhysicalL2NormProofShape::Direct {
                     physical_response_len: RESPONSE_CELLS,
                 },
@@ -325,25 +364,103 @@ fn trusted_admission_rebuilds_a_projected_level_from_its_stored_form() {
     });
     assert!(error.contains("A is not on the Euclidean route"), "{error}");
 
-    // B keyed under the coefficient-L∞ table.
+    // B keyed under the coefficient-L∞ table, whose bound covers no
+    // Euclidean one.
     let error = rejection(&|lp| {
         lp.own_group_mut().profile.outer.matrix = digit_range.outer().matrix;
     });
-    assert!(error.contains("B is not priced in L2"), "{error}");
+    assert!(
+        error.contains("Linf(7) is below required bound L2Squared"),
+        "{error}"
+    );
 
-    // A stored form with no square sets on `I_T` and `I_E`.
+    // A stored form whose `I_T` square set misses its last ring element, at
+    // the same cap.
     let error = rejection(&|lp| {
-        let mut response_only = stored.clone();
-        response_only
+        let mut short = stored.clone();
+        let inner_image = short
             .pieces
-            .retain(|piece| matches!(piece.cells, ProjectedCells::ResponsePlane { .. }));
-        lp.projected_l2 = Some(response_only);
+            .iter_mut()
+            .find(|piece| piece.cells == ProjectedCells::InnerImage)
+            .unwrap();
+        inner_image.end -= RING;
+        lp.projected_l2 = Some(short);
     });
     assert!(error.contains("do not partition it"), "{error}");
 
-    // `ẑ`'s digits deeper than the field decomposition.
+    // A `ẑ` radix whose four digits exceed the field decomposition.
     let error = rejection(&|lp| {
-        lp.own_group_mut().opening.num_digits_fold = 64;
+        let mut wide = stored.clone();
+        wide.response_log_basis = 40;
+        lp.projected_l2 = Some(wide);
     });
     assert!(error.contains("exceeds the field decomposition"), "{error}");
+}
+
+#[test]
+fn a_projected_level_needs_the_current_euclidean_table() {
+    let mut policy = policy();
+    let (profiles, mut schedule) = row_with_a_fold_two_level();
+    make_projected(&mut schedule, &policy, ChallengeFilter::Unfiltered);
+    // Without the selective-L2 model the policy check leaves the table
+    // digest to the projected-L2 audit.
+    policy.selective_l2_response_model = SelectiveL2ResponseModelId::Disabled;
+    policy.sis_l2_table_digest = SisL2TableDigest([7; 32]);
+    let error = ValidatedScheduleCatalog::try_new(
+        fp128::Dense::schedule_family_name(),
+        [(profiles, schedule)],
+        &policy,
+        fp128::Dense::ring_challenge_config,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        error.contains("requires the current audited Euclidean table"),
+        "{error}"
+    );
+}
+
+#[cfg(feature = "projected-l2")]
+#[test]
+fn a_certified_projected_level_prices_a_at_its_certificate() {
+    let policy = policy();
+    let (profiles, mut schedule) = row_with_a_fold_two_level();
+    make_projected(&mut schedule, &policy, ChallengeFilter::Certified);
+    admit((profiles.clone(), schedule.clone())).expect("a certified level at its Γ");
+    let rejection = |lp_edit: &dyn Fn(&mut CommittedGroupParams)| {
+        let mut schedule = schedule.clone();
+        lp_edit(&mut schedule.recursive_folds[1].params);
+        admit((profiles.clone(), schedule))
+            .expect_err("a level priced off its drawn family")
+            .to_string()
+    };
+
+    // A priced at the shell's `κ₁ = 53` instead of `Γ`: bucket `2^56`, at
+    // the same rank.
+    let error = rejection(&|lp| {
+        let width = lp.inner().matrix.input_width();
+        lp.own_group_mut().profile.inner.matrix =
+            InnerCommitMatrixParams::try_new_l2_with_min_rank(
+                l2_key(
+                    &policy,
+                    role_a_collision_l2_sq_for_response_bound(53, CERTIFIED.cap_z2).unwrap(),
+                ),
+                width,
+                CERTIFIED.cap_z2,
+                PhysicalL2NormProofShape::Direct {
+                    physical_response_len: RESPONSE_CELLS,
+                },
+            )
+            .unwrap();
+    });
+    assert!(error.contains("L2 A matrix disagrees"), "{error}");
+
+    // Unfiltered on the production family, with A left at the certificate's
+    // `Γ`: the rebuild prices it at `κ₁ = 51`, `≈ 2^55.57`, bucket `2^56`.
+    let error = rejection(&|lp| {
+        lp.own_group_mut().opening.fold_challenge_config =
+            FoldChallengeDistribution::production_for_ring_dim(RING).unwrap();
+        lp.projected_l2.as_mut().unwrap().challenge_filter = ChallengeFilter::Unfiltered;
+    });
+    assert!(error.contains("L2 A matrix disagrees"), "{error}");
 }

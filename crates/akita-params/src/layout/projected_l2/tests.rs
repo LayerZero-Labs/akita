@@ -9,7 +9,7 @@ use crate::test_fixtures::{
     ProjectedL2Fixture,
 };
 use crate::{
-    CommittedGroupParams, FoldPredecessor, FoldProofShape, InnerCommitSecurityRoute,
+    CommittedGroupParams, FoldPredecessor, FoldProofShape, GadgetDigits, InnerCommitSecurityRoute,
     OpeningClaimsLayout, PhysicalL2NormProofShape,
 };
 use akita_challenges::{FoldChallengeDistribution, D64_SELECTIVE_L2_CHALLENGE_CONFIG};
@@ -32,27 +32,6 @@ fn piece(cells: ProjectedCells, end: usize, part: u32, cap: u128) -> ProjectedPi
 }
 
 impl ProjectedL2Fixture {
-    fn with_a_cap(mut self, cap: u128) -> Self {
-        let InnerCommitSecurityRoute::L2 {
-            table_key,
-            norm_proof_shape,
-            ..
-        } = self.lp.inner().matrix.security_route()
-        else {
-            panic!("L2 A")
-        };
-        let width = self.lp.inner().matrix.input_width();
-        self.lp.own_group_mut().profile.inner.matrix =
-            InnerCommitMatrixParams::try_new_l2_with_min_rank(
-                table_key,
-                width,
-                cap,
-                norm_proof_shape,
-            )
-            .unwrap();
-        self
-    }
-
     fn derive(&self, stored: ProjectedL2Params) -> Result<FoldProofShape, AkitaError> {
         let mut lp = self.lp.clone();
         lp.projected_l2 = Some(stored);
@@ -501,7 +480,7 @@ fn rejects_a_modulus_without_a_projection_plan() {
 fn rejects_a_plane_piece_off_the_plane_stride_in_witness_addresses() {
     let fixture = digit_norm_fixture(0);
     let stored = digit_norms(&fixture);
-    let planes = ResponsePlanes::new(2, 8, RING).unwrap();
+    let planes = ResponsePlanes::new(GadgetDigits::new(3, 2), RING).unwrap();
     check_plane_layout(&stored, planes, 2 * RING).unwrap();
     let error = check_plane_layout(&stored, planes, RING).unwrap_err();
     assert!(
@@ -510,11 +489,11 @@ fn rejects_a_plane_piece_off_the_plane_stride_in_witness_addresses() {
     );
 }
 
-#[test]
-fn every_piece_of_a_split_top_plane_caps_at_the_whole_plane() {
-    let fixture = digit_norm_fixture(0);
+/// [`digit_norms`] with its top plane split in two pieces, each at the
+/// whole plane's cap.
+fn split_top_plane(fixture: &Fixture) -> ProjectedL2Params {
     let half = fixture.response_len / 2;
-    let mut stored = digit_norms(&fixture);
+    let mut stored = digit_norms(fixture);
     stored.pieces[3].end = half;
     stored.pieces.push(ProjectedPiece {
         start: half,
@@ -525,6 +504,13 @@ fn every_piece_of_a_split_top_plane_caps_at_the_whole_plane() {
             TOP_PLANE_CAP,
         )
     });
+    stored
+}
+
+#[test]
+fn every_piece_of_a_split_top_plane_caps_at_the_whole_plane() {
+    let fixture = digit_norm_fixture(0);
+    let mut stored = split_top_plane(&fixture);
     let shape = fixture.derive(stored.clone()).unwrap();
     assert_eq!(shape.projected_l2().unwrap().cap_z2(), DIGIT_NORMS_CAP_Z2);
 
@@ -585,6 +571,62 @@ fn the_response_norm_check_holds_square_sums_to_cap_z2() {
             Err(AkitaError::InvalidProof)
         ));
     }
+}
+
+#[test]
+fn the_response_digits_take_their_own_radix() {
+    // At two fold digits of radix 4 beside opening digits of radix 8,
+    // computed independently: a lower plane of 512 cells caps at `512·2²`;
+    // at `M = 4` and `H_low = 2` the top plane caps at
+    // `⌈((√2^30 + √512·2)/4)²⌉`, of `67,294,355.80…`; and
+    // `cap_Z2 = (⌈√2,048⌉ + 4·⌈√67,294,356⌉)² = (46 + 4·8,204)²`.
+    const CAP_Z2: u128 = 32_862 * 32_862;
+    let fixture = Fixture::new(2).with_a_cap(CAP_Z2);
+    let mut stored = digit_norms(&fixture);
+    stored.response_log_basis = 2;
+    stored.pieces[0].cap = 2_048;
+    stored.pieces[3].cap = 67_294_356;
+    let shape = fixture.derive(stored.clone()).unwrap();
+    assert_eq!(shape.projected_l2().unwrap().cap_z2(), CAP_Z2);
+    let mut lp = fixture.lp.clone();
+    lp.projected_l2 = Some(stored.clone());
+    assert_eq!(
+        lp.projected_response_digits(),
+        Some(GadgetDigits::new(2, 2))
+    );
+
+    // The opening digits' radix prices the planes differently.
+    stored.response_log_basis = 3;
+    assert_rejects(fixture.derive(stored), "not its envelope");
+}
+
+#[test]
+fn a_split_top_plane_is_held_to_cap_z2_by_the_response_norm_alone() {
+    let fixture = digit_norm_fixture(0);
+    let shape = fixture.derive(split_top_plane(&fixture)).unwrap();
+    let shape = shape.projected_l2().unwrap();
+    let mut sums = shape
+        .square_sets()
+        .iter()
+        .map(|set| set.cap())
+        .collect::<Vec<_>>();
+    let top = shape
+        .square_sets()
+        .iter()
+        .enumerate()
+        .filter(|(_, set)| set.cells() == ProjectedCells::ResponsePlane { plane: 1 })
+        .map(|(index, _)| index)
+        .collect::<Vec<_>>();
+    assert_eq!(top.len(), 2);
+    // Each half at the plane's cap passes its own cap, but
+    // `⌈√33,740,052⌉ = 5,809` and `91 + 8·5,809 = 46,563` exceed
+    // `√cap_Z2 = 32,955`.
+    assert!(matches!(
+        shape.check_response_norm(&sums),
+        Err(AkitaError::InvalidProof)
+    ));
+    sums[top[1]] = 0;
+    shape.check_response_norm(&sums).unwrap();
 }
 
 #[test]

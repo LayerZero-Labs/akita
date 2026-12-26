@@ -479,6 +479,27 @@ pub enum FoldPredecessor<'a> {
     Unplanned,
 }
 
+impl FoldPredecessor<'_> {
+    /// Coefficient bound of the witness the fold reads: `None` at the root,
+    /// otherwise the predecessor's
+    /// [`CommittedGroupParams::witness_coeff_abs`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AkitaError::UnsupportedSchedule`] for
+    /// [`Self::Unplanned`], and the errors of
+    /// [`CommittedGroupParams::witness_coeff_abs`].
+    pub fn witness_coeff_abs(self) -> Result<Option<u64>, AkitaError> {
+        match self {
+            Self::Root => Ok(None),
+            Self::Level(params) => params.witness_coeff_abs().map(Some),
+            Self::Unplanned => Err(AkitaError::UnsupportedSchedule(
+                "a fold without a planned predecessor has no source bound".into(),
+            )),
+        }
+    }
+}
+
 /// Successor consumed by one nonterminal fold.
 ///
 /// Recursive and terminal successors expose different wire payloads, but both

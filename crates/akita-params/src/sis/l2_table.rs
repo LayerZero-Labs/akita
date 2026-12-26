@@ -25,6 +25,10 @@ impl SisL2TableDigest {
     pub const TAG: u8 = 1;
 
     /// SHA-256 digest of the audit CSV emitted while generating the current L2 table.
+    ///
+    /// Binary schedule forms tell Euclidean keys from coefficient-`L∞` keys
+    /// by this value, so changing it needs a new verifier view version; see
+    /// the binary key form of [`super::ajtai_key::CommitMatrix`].
     pub const CURRENT: Self = Self(TABLE_DIGEST);
 }
 

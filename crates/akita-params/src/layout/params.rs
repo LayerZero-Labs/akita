@@ -542,8 +542,13 @@ impl CommittedGroupParams {
     /// Bound `B` such that every coefficient `c` of this producer's recursive
     /// witness satisfies `-B <= c < B`: the balanced range of
     /// [`Self::witness_log_basis`], widened on a projected-L2 fold to cover
-    /// the top fold digit of a response its acceptance cap admits, which the
-    /// norm check bounds instead of a digit range.
+    /// its response digits: their radix's balanced range and the top fold
+    /// digit of a response its acceptance cap admits, which the norm check
+    /// bounds instead of a digit range. On such a fold the bound is at least
+    /// every cell bound of [`Self::projected_cell_bounds`], conservatively: it
+    /// reads `⌊√Z_acc⌋` in place of `min(β_∞, ⌊√Z_acc⌋)`, so it needs no
+    /// predecessor bound, and adds one to the closed top-digit bound for the
+    /// half-open range.
     ///
     /// The CPU backend sizes the storage of the witness an ordinary fold
     /// builds from this bound, and checks that witness and every imported
@@ -557,7 +562,7 @@ impl CommittedGroupParams {
     /// `u64`.
     pub fn witness_coeff_abs(&self) -> Result<u64, AkitaError> {
         let log_basis = self.witness_log_basis();
-        let Some(top) = self.projected_witness_cell_abs()? else {
+        let Some(response) = self.projected_response_coeff_abs()? else {
             return crate::balanced_signed_digit_abs_bound(log_basis).ok_or_else(|| {
                 AkitaError::InvalidSetup("witness log basis has no signed-digit kernel".into())
             });
@@ -565,8 +570,7 @@ impl CommittedGroupParams {
         log_basis
             .checked_sub(1)
             .and_then(|shift| 1u128.checked_shl(shift))
-            .zip(top.checked_add(1))
-            .and_then(|(digit, top)| u64::try_from(digit.max(top)).ok())
+            .and_then(|digit| u64::try_from(digit.max(response)).ok())
             .ok_or_else(|| {
                 AkitaError::InvalidSetup("projected L2 witness bound overflows u64".into())
             })

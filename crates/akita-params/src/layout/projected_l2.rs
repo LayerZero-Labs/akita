@@ -10,7 +10,9 @@
 
 use crate::descriptor_bytes::{push_u128, push_u32, push_usize};
 use crate::layout::digit_math::isqrt_ceil;
-use crate::{CommittedGroupParams, GroupOpenPhaseParams, OpeningMethod, SegmentBound};
+use crate::{
+    CommittedGroupParams, GadgetDigits, GroupOpenPhaseParams, OpeningMethod, SegmentBound,
+};
 use akita_challenges::{FoldChallengeDistribution, OperatorNormRejection};
 use akita_error::AkitaError;
 use std::ops::Range;
@@ -50,20 +52,34 @@ pub(crate) fn top_plane_scale(radix: u128, planes: usize) -> Option<(u128, u128)
 }
 
 impl CommittedGroupParams {
+    /// The response digits `ẑ` of a projected-L2 level: `δ`, the fold-digit
+    /// count, digits of the stored radix [`ProjectedL2Params::response_log_basis`];
+    /// `None` on a fold without the projected L2 norm check. The level's
+    /// shape carries them as [`ResponsePlanes`], which the steps that
+    /// decompose and recompose `ẑ` read.
+    #[must_use]
+    pub fn projected_response_digits(&self) -> Option<GadgetDigits> {
+        self.projected_l2
+            .as_ref()
+            .map(|stored| GadgetDigits::new(stored.response_log_basis, self.num_digits_fold()))
+    }
+
     /// `cap_Z2`, the cap on `‖z‖²` the verifier's response-norm check
     /// enforces ([`ProjectedL2Shape::check_response_norm`]), or `None` on a
     /// fold without the projected L2 norm check. Every response cap derives
     /// from the stored acceptance cap `Z_acc`, and a piece whose cap is not
-    /// its envelope is rejected. It reads only the stored form, the
-    /// fold-digit count and the radix; whether the level is admissible, one
-    /// chunk and the plane partition included, is the level checks'. The
-    /// level's checks and trusted catalog admission both read it.
+    /// its envelope is rejected. It reads only the stored form and the
+    /// response digits ([`Self::projected_response_digits`]); whether the
+    /// level is admissible, one chunk and the plane partition included, is
+    /// the level checks'. The level's checks and trusted catalog admission
+    /// both read it.
     ///
     /// Under the direct route every response piece's cap is `Z_acc`, and
-    /// `cap_Z2 = Z_acc`. Under the digit-norm route, with `N` the cells of
-    /// one plane, `M = B^{δ−1}` and `H_low = (B/2)(M − 1)/(B − 1)`, a plane
-    /// below the top caps at `N·(B/2)²`, a bound on every cell that splits by
-    /// cell count, so a piece of `n` of its cells caps at `n·(B/2)²`. The top
+    /// `cap_Z2 = Z_acc`. Under the digit-norm route, with `B` the response
+    /// radix, `N` the cells of one plane, `M = B^{δ−1}` and
+    /// `H_low = (B/2)(M − 1)/(B − 1)`, a plane below the top caps at
+    /// `N·(B/2)²`, a bound on every cell that splits by cell count, so a
+    /// piece of `n` of its cells caps at `n·(B/2)²`. The top
     /// plane caps at `⌈((√Z_acc + √N·H_low)/M)²⌉`, a bound on the whole
     /// plane only, so every piece of it caps at the whole top-plane cap. Then
     /// `cap_Z2 = (Σ_k B^k·⌈√cap_k⌉)²` over the plane caps `cap_k`. The top
@@ -71,11 +87,14 @@ impl CommittedGroupParams {
     ///
     /// # Errors
     ///
-    /// Returns [`AkitaError::InvalidSetup`] when a response piece's cap is not
-    /// its envelope, a piece names a plane outside the fold, or an envelope
-    /// overflows.
+    /// Returns [`AkitaError::InvalidSetup`] when the level has no fold digit,
+    /// a response piece's cap is not its envelope, a piece names a plane
+    /// outside the fold, or an envelope overflows `u128`, the top-plane cap's
+    /// exact cross term `4·H_low²·Z_acc·N` first. Such a level fails closed:
+    /// it has no shape and no admitted schedule carries it.
     pub fn projected_response_cap(&self) -> Result<Option<u128>, AkitaError> {
-        let Some(stored) = &self.projected_l2 else {
+        let (Some(stored), Some(digits)) = (&self.projected_l2, self.projected_response_digits())
+        else {
             return Ok(None);
         };
         let acceptance_cap = stored.response_acceptance_cap;
@@ -90,8 +109,11 @@ impl CommittedGroupParams {
                 )))
             }
         };
-        let planes = self.num_digits_fold();
-        if planes == 1 {
+        let planes = digits.num_digits;
+        let top_plane = planes.checked_sub(1).ok_or_else(|| {
+            AkitaError::InvalidSetup("projected L2 level has no fold digit".into())
+        })?;
+        if top_plane == 0 {
             for piece in stored
                 .pieces
                 .iter()
@@ -103,13 +125,10 @@ impl CommittedGroupParams {
         }
         let overflow =
             || AkitaError::InvalidSetup("projected L2 level: a response envelope overflows".into());
-        let radix = 1u128
-            .checked_shl(self.open().digits.log_basis)
-            .ok_or_else(overflow)?;
+        let radix = 1u128.checked_shl(digits.log_basis).ok_or_else(overflow)?;
         let half = radix / 2;
         let (top_scale, low_weights) = top_plane_scale(radix, planes).ok_or_else(overflow)?;
         let low_reach = half.checked_mul(low_weights).ok_or_else(overflow)?;
-        let top_plane = planes - 1;
         let plane_pieces = || {
             stored.pieces.iter().filter_map(|piece| match piece.cells {
                 ProjectedCells::ResponsePlane { plane } => Some((piece, plane as usize)),
@@ -163,7 +182,8 @@ impl CommittedGroupParams {
 }
 
 /// `⌈((√z + √n·h)/m)²⌉`, the least `c` with `c·m² − z − n·h² ≥ √(4h²·z·n)`;
-/// the left side is an integer, so the root may be rounded up.
+/// the left side is an integer, so the root may be rounded up. `None` when a
+/// term, `4h²·z·n` first, overflows `u128`.
 fn top_plane_cap(z: u128, n: u128, h: u128, m: u128) -> Option<u128> {
     let cross_sq = h
         .checked_mul(h)?
@@ -360,9 +380,8 @@ impl ChallengeFilter {
     }
 }
 
-/// The rule a level's fold challenges are drawn under, read from the level by
-/// [`CommittedGroupParams::fold_challenge_rule`], so a group is never drawn
-/// under another level's choice.
+/// The rule a level's fold challenges are drawn under. Callers pass the rule
+/// of the level whose group they draw, [`CommittedGroupParams::fold_challenge_rule`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FoldChallengeRule {
     /// A digit-range level. An evaluation-trace group filters exactly when
@@ -382,16 +401,20 @@ pub enum FoldChallengeRule {
 /// piece whose cap is not its derived envelope, and the level unless A's
 /// stored `response_l2_sq_cap` equals the derived `cap_Z2`, the enforced cap
 /// on the response's squared norm.
-///
-/// It stores no radix for the response digits `ẑ`: they take the fold pair
-/// (`log_basis_open`, `num_digits_fold`), as on a digit-range level, so `ẑ`
-/// shares its radix with the opening digits `ê`.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProjectedL2Params {
     /// `Z_acc`, the cap on `‖z‖²` of the honest prover's acceptance event.
     pub response_acceptance_cap: u128,
+    /// `log₂ B`, the radix of the response digits `ẑ`, which the level's
+    /// fold-digit count `δ` counts. The opening digits `ê` keep
+    /// `log_basis_open`; read through
+    /// [`CommittedGroupParams::projected_response_digits`].
+    pub response_log_basis: u32,
+    /// The parts, in the order of the level's projections. The order of parts
+    /// and pieces is not canonical; the level descriptor binds the stored one.
     pub parts: Vec<ProjectedPart>,
+    /// The pieces, in the order of the level's square sets.
     pub pieces: Vec<ProjectedPiece>,
     /// Omitted in text formats when unfiltered, and read as unfiltered when
     /// absent.
@@ -406,8 +429,9 @@ impl serde::Serialize for ProjectedL2Params {
         use serde::ser::SerializeStruct;
 
         let omit_filter = serializer.is_human_readable() && self.challenge_filter.is_unfiltered();
-        let mut state = serializer.serialize_struct("ProjectedL2Params", 4)?;
+        let mut state = serializer.serialize_struct("ProjectedL2Params", 5)?;
         state.serialize_field("response_acceptance_cap", &self.response_acceptance_cap)?;
+        state.serialize_field("response_log_basis", &self.response_log_basis)?;
         state.serialize_field("parts", &self.parts)?;
         state.serialize_field("pieces", &self.pieces)?;
         if omit_filter {
@@ -436,6 +460,7 @@ impl ProjectedL2Params {
     pub(crate) fn append_descriptor_bytes(&self, bytes: &mut Vec<u8>) {
         bytes.extend_from_slice(DESCRIPTOR_TAG);
         push_u128(bytes, self.response_acceptance_cap);
+        push_u32(bytes, self.response_log_basis);
         push_usize(bytes, self.parts.len());
         for part in &self.parts {
             push_u32(bytes, part.honest_abort_bits);
@@ -707,18 +732,25 @@ mod wire_tests {
 
     #[test]
     fn a_stored_form_appends_its_frozen_descriptor_to_the_level_descriptor() {
+        let piece = |cells, start, end, cap| ProjectedPiece {
+            cells,
+            start,
+            end,
+            part: 0,
+            cap,
+        };
         let mut form = ProjectedL2Params {
             response_acceptance_cap: 1 << 30,
+            response_log_basis: 6,
             parts: vec![ProjectedPart {
                 honest_abort_bits: 40,
             }],
-            pieces: vec![ProjectedPiece {
-                cells: ProjectedCells::ResponsePlane { plane: 1 },
-                start: 0,
-                end: 128,
-                part: 0,
-                cap: 1 << 20,
-            }],
+            pieces: vec![
+                piece(ProjectedCells::Response, 0, 64, 1 << 30),
+                piece(ProjectedCells::ResponsePlane { plane: 1 }, 0, 128, 1 << 20),
+                piece(ProjectedCells::Opening, 0, 32, 5),
+                piece(ProjectedCells::InnerImage, 8, 16, 7),
+            ],
             challenge_filter: ChallengeFilter::Unfiltered,
         };
         let fixture = ProjectedL2Fixture::new(1);
@@ -740,18 +772,35 @@ mod wire_tests {
         }
     }
 
-    /// `b"akita-projected-l2-v1"`, then `Z_acc`, the parts and the pieces in
-    /// little-endian fixed width, before the filter byte.
+    /// `b"akita-projected-l2-v1"`, then `Z_acc`, the response radix, the parts
+    /// and the pieces in little-endian fixed width, each piece its cell tag
+    /// (and plane), span, part and cap, before the filter byte.
     const FROZEN_FORM_DESCRIPTOR: &str = "616b6974612d70726f6a65637465642d6c322d7631\
         00000040000000000000000000000000\
+        06000000\
         0100000000000000\
         28000000\
-        0100000000000000\
+        0400000000000000\
+        00\
+        0000000000000000\
+        4000000000000000\
+        00000000\
+        00000040000000000000000000000000\
         0101000000\
         0000000000000000\
         8000000000000000\
         00000000\
-        00001000000000000000000000000000";
+        00001000000000000000000000000000\
+        02\
+        0000000000000000\
+        2000000000000000\
+        00000000\
+        05000000000000000000000000000000\
+        03\
+        0800000000000000\
+        1000000000000000\
+        00000000\
+        07000000000000000000000000000000";
 
     #[cfg(not(feature = "projected-l2"))]
     #[test]

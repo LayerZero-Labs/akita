@@ -336,9 +336,7 @@ where
         return Err(AkitaError::InvalidProof);
     }
     let next = schedule.recursive_folds.get(offset + 1);
-    let predecessor = schedule
-        .fold_predecessor(offset + 1)
-        .map_err(|_| AkitaError::InvalidProof)?;
+    let predecessor = schedule.fold_predecessor(offset + 1)?;
     let prepared = prepare_fold_replay::<F, E, _>(
         setup,
         grinding,
