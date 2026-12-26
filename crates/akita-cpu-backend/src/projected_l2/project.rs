@@ -1,6 +1,5 @@
 //! Images and exact square sums of a projected-L2 level.
 
-use super::runs;
 use crate::sources::witness_coeffs::{CoeffKernel, CoeffSlab, WitnessCoeffs};
 use akita_error::AkitaError;
 use akita_params::{ProjectedL2Shape, ProjectedSquareSet, SquareSetCells};
@@ -163,7 +162,7 @@ impl<S: CoeffSlab> ProjectionInput for PartReader<'_, S> {
         let mut decoded = [S::Cell::default(); DECODE_CHUNK];
         let mut max_abs = 0u32;
         for ((_, _, set), sum) in self.sets.iter().zip(sums.iter_mut()) {
-            for run in runs(set, window.clone()) {
+            for run in set.runs(window.clone()) {
                 let cells = &mut out[run.start - start..run.end - start];
                 for (offset, cells) in (run.start..)
                     .step_by(DECODE_CHUNK)

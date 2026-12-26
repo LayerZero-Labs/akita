@@ -131,7 +131,7 @@ impl<'a, E: Field + 'static> ProjectionBoundary<'a, E> {
     ///
     /// Returns [`AkitaError::InvalidInput`] before every variable is bound.
     pub fn final_correction(&self) -> Result<E, AkitaError> {
-        if self.folds.bound() != self.part.domain_len().trailing_zeros() as usize {
+        if self.folds.bound() != self.part.domain_vars() {
             return Err(AkitaError::InvalidInput(
                 "a projection boundary read before its last round".into(),
             ));
@@ -144,7 +144,7 @@ impl<'a, E: Field + 'static> ProjectionBoundary<'a, E> {
     fn collect_pairs(&mut self) -> Result<(), AkitaError> {
         self.pairs.clear();
         let level = self.folds.bound();
-        if level == self.part.domain_len().trailing_zeros() as usize {
+        if level == self.part.domain_vars() {
             return Ok(());
         }
         let span = 2usize << level;

@@ -14,7 +14,7 @@
 //! ([`ProjectionBoundary`](super::ProjectionBoundary)). The round messages
 //! are those of the two-table product.
 
-use super::{runs, PartCells};
+use super::PartCells;
 use akita_error::AkitaError;
 use akita_params::ProjectedL2Shape;
 use akita_projection::transpose::{PreparedTranspose, TransposeEvaluator};
@@ -63,7 +63,7 @@ pub fn add_square_set_weights<E: Field>(
         .for_each(|(chunk, weights)| {
             let chunk_start = start + chunk * WEIGHT_CHUNK;
             for (set, &coefficient) in &terms {
-                for run in runs(set, chunk_start..chunk_start + weights.len()) {
+                for run in set.runs(chunk_start..chunk_start + weights.len()) {
                     for weight in &mut weights[run.start - chunk_start..run.end - chunk_start] {
                         *weight += coefficient;
                     }
