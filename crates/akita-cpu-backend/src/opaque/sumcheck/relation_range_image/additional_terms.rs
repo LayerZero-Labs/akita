@@ -60,9 +60,55 @@ fn parent_pairs<E: Field>(
     })
 }
 
+/// The negative-binary term `ρ·ẽq(r, x)·w(x)(w(x)+1)` of a compressed fold,
+/// over the sorted, disjoint support `intervals`.
+pub(crate) struct NegativeBinaryTerm<E> {
+    pub(crate) intervals: Vec<Range<usize>>,
+    /// `r`, with one variable per bit of the Stage 2 domain.
+    pub(crate) point: Vec<E>,
+    /// `ρ`.
+    pub(crate) batching: E,
+}
+
+impl<E: Field + Ring> NegativeBinaryTerm<E> {
+    /// The support's indices `x` in increasing order, and `ẽq(r, x)` for each.
+    fn support_equality(&self, domain_len: usize) -> Result<(Vec<usize>, Vec<E>), AkitaError> {
+        let expected_equality_variables = domain_len.trailing_zeros() as usize;
+        if self.point.len() != expected_equality_variables {
+            return Err(AkitaError::Internal(format!(
+                "binary equality point length: expected {expected_equality_variables}, actual {}",
+                self.point.len(),
+            )));
+        }
+        let mut previous_end = 0usize;
+        for interval in &self.intervals {
+            if interval.start >= interval.end
+                || interval.start < previous_end
+                || interval.end > domain_len
+            {
+                return Err(AkitaError::Internal(
+                    "negative-binary support interval is malformed".into(),
+                ));
+            }
+            previous_end = interval.end;
+        }
+        let binary_equality = OffsetEqWindow::new(&self.point)?;
+        let binary_indices = self
+            .intervals
+            .iter()
+            .flat_map(|interval| interval.clone())
+            .collect::<Vec<_>>();
+        let binary_values = cfg_iter!(binary_indices)
+            .map(|&index| binary_equality.eval(index))
+            .collect::<Vec<_>>();
+        Ok((binary_indices, binary_values))
+    }
+}
+
 /// Sparse Stage-2 addend over the canonical witness table.
 ///
-/// Only the compression relation and negative-binary weights are retained.
+/// Only the sparse linear weights (compression relation, and response-norm
+/// weights that do not factor) and the negative-binary weights are retained.
 /// Witness values are read from `RelationRangeImageProver`'s existing compact
 /// or folded table, avoiding a full-domain field copy and keeping the addend's
 /// work proportional to its live support.
@@ -78,21 +124,12 @@ impl<E: Field + Ring> AdditionalRelationTerms<E> {
         compact_witness: &PackedSignedDigits,
         domain_len: usize,
         linear_weights: Vec<(usize, E)>,
-        binary_intervals: &[Range<usize>],
-        binary_equality_point: &[E],
-        binary_batching: E,
+        binary: Option<&NegativeBinaryTerm<E>>,
     ) -> Result<Self, AkitaError> {
         if !domain_len.is_power_of_two() || compact_witness.len() > domain_len {
             return Err(AkitaError::Internal(format!(
                 "additional relation domain or witness length: expected {domain_len}, actual {}",
                 compact_witness.len(),
-            )));
-        }
-        let expected_equality_variables = domain_len.trailing_zeros() as usize;
-        if binary_equality_point.len() != expected_equality_variables {
-            return Err(AkitaError::Internal(format!(
-                "binary equality point length: expected {expected_equality_variables}, actual {}",
-                binary_equality_point.len(),
             )));
         }
         let mut collapsed_linear = Vec::<(usize, E)>::with_capacity(linear_weights.len());
@@ -118,37 +155,17 @@ impl<E: Field + Ring> AdditionalRelationTerms<E> {
         }
         collapsed_linear.retain(|(_, value)| !value.is_zero());
 
-        let mut previous_end = 0usize;
-        let mut binary_support_len = 0usize;
-        for interval in binary_intervals {
-            if interval.start >= interval.end
-                || interval.start < previous_end
-                || interval.end > domain_len
-            {
-                return Err(AkitaError::Internal(
-                    "negative-binary support interval is malformed".into(),
-                ));
-            }
-            binary_support_len = binary_support_len
-                .checked_add(interval.len())
-                .ok_or_else(|| AkitaError::Internal("binary support length overflow".into()))?;
-            previous_end = interval.end;
-        }
+        let ((binary_indices, binary_values), binary_batching) = match binary {
+            Some(binary) => (binary.support_equality(domain_len)?, binary.batching),
+            None => ((Vec::new(), Vec::new()), E::zero()),
+        };
 
         // Both sources are already sorted. Merge them directly instead of
         // paying one tree lookup and allocation per compression coordinate.
         let capacity = collapsed_linear
             .len()
-            .checked_add(binary_support_len)
+            .checked_add(binary_indices.len())
             .ok_or_else(|| AkitaError::Internal("sparse weight capacity overflow".into()))?;
-        let binary_equality = OffsetEqWindow::new(binary_equality_point)?;
-        let binary_indices = binary_intervals
-            .iter()
-            .flat_map(|interval| interval.clone())
-            .collect::<Vec<_>>();
-        let binary_values = cfg_iter!(binary_indices)
-            .map(|&index| binary_equality.eval(index))
-            .collect::<Vec<_>>();
         let mut weights = Vec::with_capacity(capacity);
         let mut linear = collapsed_linear.into_iter().peekable();
         let mut binary = binary_indices.into_iter().zip(binary_values).peekable();
