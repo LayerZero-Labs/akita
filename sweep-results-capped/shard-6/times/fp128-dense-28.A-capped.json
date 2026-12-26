@@ -1,0 +1,9 @@
+{
+ "wall_s": 52.9,
+ "cpu_s": 79.6,
+ "max_rss_mb": 696,
+ "exit": 0,
+ "load_1m": 1.93,
+ "row": "A-capped",
+ "case": "fp128-dense-28"
+}
