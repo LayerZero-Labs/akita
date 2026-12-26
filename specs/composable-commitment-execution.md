@@ -120,22 +120,24 @@ A source can translate itself into one or more Akita-owned representations:
 | Semantic type | Representation supplied by the source |
 |---|---|
 | `DenseType` | Canonical field coefficients |
-| `ShortNormType` | Packed bounded signed coefficients with exact lengths, bit width, and positive/negative reach |
+| `ShortNormType` | A borrowed store of bounded signed coefficients with exact extents, bit width, and positive/negative reach |
 | `OneHotType` | Complete hot-position slice, chunk size, and variable count |
 
-Packed short-norm representations carry three exact extents: source-live,
-encoded-stored, and commitment-padded. The encoded byte length must be exactly
-the stored extent, unused final-byte bits must be zero, and supplied positive
-and negative extrema must match every stored coefficient before those bounds
-may select a CPU kernel. Coefficients between the stored and padded extents are
-canonical zeroes. One-hot sources preserve their stored index width (`u8`, `u16`,
-`u32`, or `usize`) and use `None` for an all-zero chunk; the boundary does not
-widen or copy the position buffer.
+Short-norm representations borrow the witness's coefficient store and carry
+three exact extents: source-live, stored, and commitment-padded. The store's
+positive and negative extrema are exact by construction: the writer that builds
+a store records them, and `import_encoded` rescans an imported payload after
+checking that its byte length is exactly the encoded length of the stored
+extent and that unused final-byte bits are zero. Only those extrema may select
+a CPU kernel. Coefficients between the stored and padded extents are canonical
+zeroes. One-hot sources preserve their stored index width (`u8`, `u16`, `u32`,
+or `usize`) and use `None` for an all-zero chunk; the boundary does not widen
+or copy the position buffer.
 
 Every validated short-norm fact is immutable after construction. Backends read
-the encoded bytes, all three extents, width, and extrema through getters backed
-by the same validated packed view. A source therefore cannot advertise one
-shape to admission while exposing a different hidden tail to execution.
+the coefficients, all three extents, width, and extrema from the same borrowed
+store. A source therefore cannot advertise one shape to admission while
+exposing a different hidden tail to execution.
 
 Sources that can expose one of these representations reuse Akita's inner
 implementations. Concrete source types may also implement opening and tensor

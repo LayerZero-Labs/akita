@@ -6,13 +6,16 @@
 //! monomorphized for that store's [`CoeffSlab`]. An engine with a path for one
 //! store only reads it through [`WitnessCoeffs::packed`].
 
+use akita_algebra::ring::cyclotomic::BalancedDecomposePow2Params;
 use akita_error::{checked, AkitaError};
 use akita_sumcheck::CompactPairFoldLut;
 use jolt_field::solinas::parallel::*;
-use jolt_field::{Field, Unreduced};
+use jolt_field::{CanonicalEncoding, Field, Unreduced};
 
-use crate::sources::block_digits::{PackedDigits, RingValueSource};
-use crate::sources::packed_digits::{PackedSignedDigitView, PackedSignedDigits};
+use crate::sources::block_digits::{
+    BlockDigits, DecomposedPackedDigits, I16Rows, I8Rows, PackedDigits, RingValueSource,
+};
+use crate::sources::packed_digits::{PackedSignedDigitView, PackedSignedDigits, SignedDigitBounds};
 
 /// The coefficients of one recursive witness.
 ///
@@ -40,6 +43,13 @@ impl WitnessCoeffs {
     pub(crate) fn extrema(&self) -> CoeffExtrema {
         match self {
             Self::Packed(digits) => digits.view().extrema(),
+        }
+    }
+
+    /// The two's-complement width a coefficient is stored in.
+    pub(crate) fn signed_bit_width(&self) -> u8 {
+        match self {
+            Self::Packed(digits) => digits.bit_width(),
         }
     }
 
@@ -82,13 +92,38 @@ impl CoeffExtrema {
     pub(crate) fn positive_max(self) -> u16 {
         self.positive_max
     }
+
+    /// Whether every coefficient `c` satisfies `-abs_bound <= c < abs_bound`.
+    pub(crate) fn fits_balanced_abs(self, abs_bound: u64) -> bool {
+        u64::from(self.negative_abs_max) <= abs_bound && u64::from(self.positive_max) < abs_bound
+    }
+
+    /// Whether every coefficient lies in the balanced base-`2^log_basis`
+    /// interval `[-2^(log_basis - 1), 2^(log_basis - 1) - 1]`.
+    pub(crate) fn fits_balanced_log_basis(self, log_basis: u32) -> bool {
+        akita_params::balanced_signed_digit_abs_bound(log_basis)
+            .is_some_and(|abs_bound| self.fits_balanced_abs(abs_bound))
+    }
+}
+
+impl From<SignedDigitBounds> for CoeffExtrema {
+    fn from(bounds: SignedDigitBounds) -> Self {
+        Self {
+            negative_abs_max: u16::from(bounds.negative_abs_max()),
+            positive_max: u16::from(bounds.positive_max()),
+        }
+    }
 }
 
 /// Read access to one store's coefficients: a borrowed view, passed by value.
 pub(crate) trait CoeffSlab: Copy + Sync {
     /// A cell converts to `i16`, so kernels may form `w1 - w0` in `i32` and
-    /// [`CoeffExtrema`] holds every magnitude in `u16`.
-    type Cell: Copy + Into<i16> + Into<i32>;
+    /// [`CoeffExtrema`] holds every magnitude in `u16`. `Cell::default()` is
+    /// the zero coefficient.
+    type Cell: Copy + Default + Into<i16> + Into<i32>;
+
+    /// A store of this slab's kind holding `cells`.
+    fn store(cells: Vec<Self::Cell>) -> WitnessCoeffs;
 
     fn len(self) -> usize;
 
@@ -102,6 +137,10 @@ pub(crate) trait CoeffSlab: Copy + Sync {
     }
 
     fn iter(self) -> impl Iterator<Item = Self::Cell>;
+
+    /// Copies the `out.len()` coefficients from `start` into `out`, or returns
+    /// an error if they run past [`Self::len`].
+    fn read_range(self, start: usize, out: &mut [Self::Cell]) -> Result<(), AkitaError>;
 
     /// Bounds every coefficient of the slab, and is exact for a slab over its
     /// whole store: a slice reports its store's extrema.
@@ -117,6 +156,21 @@ pub(crate) trait CoeffSlab: Copy + Sync {
         self,
         num_rings: usize,
     ) -> Result<impl RingValueSource<F, D>, AkitaError>;
+
+    /// [`Self::rings`] as one digit plane per ring, read in blocks: the fold
+    /// reads [`BlockDigits`] and the commitment [`I8Rows`] or [`I16Rows`].
+    fn block_digits<const D: usize>(
+        self,
+        num_rings: usize,
+    ) -> Result<impl BlockDigits<D> + I8Rows<D> + I16Rows<D>, AkitaError>;
+
+    /// [`Self::rings`], each ring split into the balanced digit planes of
+    /// `params`, for a commitment with more than one inner digit.
+    fn decomposed_digits<F: Field + CanonicalEncoding, const D: usize>(
+        self,
+        num_rings: usize,
+        params: BalancedDecomposePow2Params<F>,
+    ) -> Result<impl I8Rows<D> + I16Rows<D>, AkitaError>;
 }
 
 /// A computation over one store's coefficients, monomorphized per slab.
@@ -128,6 +182,10 @@ pub(crate) trait CoeffKernel {
 
 impl CoeffSlab for PackedSignedDigitView<'_> {
     type Cell = i8;
+
+    fn store(cells: Vec<i8>) -> WitnessCoeffs {
+        WitnessCoeffs::Packed(PackedSignedDigits::from_i8_digits_auto(cells))
+    }
 
     #[inline(always)]
     fn len(self) -> usize {
@@ -144,12 +202,14 @@ impl CoeffSlab for PackedSignedDigitView<'_> {
         PackedSignedDigitView::iter(self)
     }
 
+    /// Decodes whole 64-digit blocks at once.
+    #[inline(always)]
+    fn read_range(self, start: usize, out: &mut [i8]) -> Result<(), AkitaError> {
+        self.decode_range(start, out).map(drop)
+    }
+
     fn extrema(self) -> CoeffExtrema {
-        let bounds = self.bounds();
-        CoeffExtrema {
-            negative_abs_max: u16::from(bounds.negative_abs_max()),
-            positive_max: u16::from(bounds.positive_max()),
-        }
+        self.bounds().into()
     }
 
     /// Folds through a lookup table over the stored extrema.
@@ -167,13 +227,39 @@ impl CoeffSlab for PackedSignedDigitView<'_> {
         self,
         num_rings: usize,
     ) -> Result<impl RingValueSource<F, D>, AkitaError> {
-        let len = checked::product([num_rings, D])
-            .ok_or_else(|| AkitaError::InvalidInput("ring source extent overflow".into()))?;
-        Ok(PackedDigits {
-            digits: self.zero_padded(len.max(PackedSignedDigitView::len(self)))?,
-            num_rings,
+        packed_rings::<D>(self, num_rings)
+    }
+
+    fn block_digits<const D: usize>(
+        self,
+        num_rings: usize,
+    ) -> Result<impl BlockDigits<D> + I8Rows<D> + I16Rows<D>, AkitaError> {
+        packed_rings::<D>(self, num_rings)
+    }
+
+    fn decomposed_digits<F: Field + CanonicalEncoding, const D: usize>(
+        self,
+        num_rings: usize,
+        params: BalancedDecomposePow2Params<F>,
+    ) -> Result<impl I8Rows<D> + I16Rows<D>, AkitaError> {
+        Ok(DecomposedPackedDigits {
+            packed: packed_rings::<D>(self, num_rings)?,
+            params,
         })
     }
+}
+
+/// The first `num_rings` rings of `D` consecutive digits, zero-padded.
+fn packed_rings<const D: usize>(
+    digits: PackedSignedDigitView<'_>,
+    num_rings: usize,
+) -> Result<PackedDigits<'_>, AkitaError> {
+    let len = checked::product([num_rings, D])
+        .ok_or_else(|| AkitaError::InvalidInput("ring source extent overflow".into()))?;
+    Ok(PackedDigits {
+        digits: digits.zero_padded(len.max(digits.len()))?,
+        num_rings,
+    })
 }
 
 /// `lut.fold(w[2j], w[2j + 1])` for every pair `j` of `digits`, with `w`

@@ -2,12 +2,10 @@ use super::handles_and_relation::{OpaqueRecursiveWitness, OpaqueWitnessOpeningSt
 use super::stage_sessions::{cpu_witness_eor_session_from_witnesses, CpuExtensionOpeningSession};
 use crate::opaque::{CpuBackend, CpuFoldResponses, DecomposeFoldWitness, FoldResponse};
 use crate::sources::block_digits::evaluate::{evaluate_and_fold_base, evaluate_and_fold_ring};
-use crate::sources::block_digits::{DigitShape, PackedDigits};
-use crate::sources::packed_digits::{PackedSignedDigitView, PackedSignedDigits};
+use crate::sources::block_digits::DigitShape;
+use crate::sources::packed_digits::PackedSignedDigits;
 use crate::sources::poly_helpers::element_partitioned_decompose_fold;
-use crate::sources::witness_coeffs::WitnessCoeffs;
-#[cfg(feature = "response-model-diagnostics")]
-use crate::sources::witness_coeffs::{CoeffKernel, CoeffSlab};
+use crate::sources::witness_coeffs::{CoeffKernel, CoeffSlab, WitnessCoeffs};
 use akita_algebra::CyclotomicRing;
 use akita_challenges::SparseChallenge;
 use akita_error::{checked, AkitaError};
@@ -115,8 +113,8 @@ where
 /// Extension seam: projected L2 norm check (#538). 16-bit witness cells store
 /// their coefficients here as an I16 [`WitnessCoeffs`]. The stored coefficients
 /// are private to this file. Outside it they are read only through
-/// [`Self::coeffs`] or, under a ring dimension, through
-/// [`SuffixWitnessView::packed_digits`].
+/// [`Self::coeffs`] or, under a ring dimension, through [`Self::view`], whose
+/// kernels dispatch once per call over the store.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[allow(unreachable_pub)]
 pub(crate) struct RecursiveWitnessFlat {
@@ -275,9 +273,8 @@ impl RecursiveWitnessFlat {
         &self,
     ) -> Result<SuffixWitnessView<'_, F, D>, AkitaError> {
         SuffixWitnessView::from_recursive_witness(
-            self.coeffs
-                .packed()?
-                .zero_padded(self.physical_len::<D>()?)?,
+            &self.coeffs,
+            self.physical_len::<D>()?,
             self.live_coeff_len,
         )
     }
@@ -326,22 +323,26 @@ impl SuffixRingGeometry {
     }
 }
 
-/// D-specific view over a packed recursive witness digit buffer.
+/// D-specific view over a recursive witness's coefficient store, zero-padded
+/// to its physical extent.
 #[derive(Clone, Copy)]
 pub(crate) struct SuffixWitnessView<'a, F: Field, const D: usize> {
-    digits: PackedSignedDigitView<'a>,
+    pub(super) coeffs: &'a WitnessCoeffs,
+    pub(super) physical_len: usize,
     pub(super) geometry: SuffixRingGeometry,
     pub(super) _marker: PhantomData<F>,
 }
 
 impl<'a, F: Field, const D: usize> SuffixWitnessView<'a, F, D> {
     fn from_recursive_witness(
-        digits: PackedSignedDigitView<'a>,
+        coeffs: &'a WitnessCoeffs,
+        physical_len: usize,
         live_coeff_len: usize,
     ) -> Result<Self, AkitaError> {
         Ok(Self {
-            digits,
-            geometry: SuffixRingGeometry::new::<D>(digits.len(), live_coeff_len)?,
+            coeffs,
+            physical_len,
+            geometry: SuffixRingGeometry::new::<D>(physical_len, live_coeff_len)?,
             _marker: PhantomData,
         })
     }
@@ -363,15 +364,15 @@ impl<'a, F: Field, const D: usize> SuffixWitnessView<'a, F, D> {
     #[cfg(test)]
     #[inline]
     pub(super) fn ring_elem(&self, index: usize) -> Option<[i8; D]> {
+        let digits = self
+            .coeffs
+            .packed()
+            .expect("test witnesses are packed")
+            .zero_padded(self.physical_len)
+            .expect("the physical extent covers the stored digits");
         (index < self.geometry.padded_ring_elems)
-            .then(|| self.digits.decode_array(index * D).ok())
+            .then(|| digits.decode_array(index * D).ok())
             .flatten()
-    }
-
-    /// The stored coefficients, zero-padded to this view's physical extent.
-    #[inline]
-    pub(super) fn packed_digits(&self) -> PackedSignedDigitView<'a> {
-        self.digits
     }
 
     #[inline]
@@ -379,7 +380,7 @@ impl<'a, F: Field, const D: usize> SuffixWitnessView<'a, F, D> {
         &self,
         num_positions_per_block: usize,
     ) -> Result<usize, AkitaError> {
-        if num_positions_per_block == 0 || self.digits.len() == 0 {
+        if num_positions_per_block == 0 || self.physical_len == 0 {
             return Err(AkitaError::InvalidInput(
                 "recursive witness requires positive exact block geometry".into(),
             ));
@@ -457,17 +458,13 @@ where
         position_weights: &[F],
         num_positions_per_block: usize,
     ) -> Result<(CyclotomicRing<F, D>, Vec<CyclotomicRing<F, D>>), AkitaError> {
-        let num_live_blocks = self.num_live_blocks(num_positions_per_block)?;
-        evaluate_and_fold_base::<F, _, D>(
-            &PackedDigits {
-                digits: self.digits,
-                num_rings: self.digits.len() / D,
-            },
+        self.coeffs.dispatch(BaseEvaluateAndFold::<F, D> {
             live_block_weights,
             position_weights,
             num_positions_per_block,
-            num_live_blocks,
-        )
+            num_live_blocks: self.num_live_blocks(num_positions_per_block)?,
+            num_rings: self.physical_len / D,
+        })
     }
 
     pub(crate) fn evaluate_and_fold_ring(
@@ -476,17 +473,13 @@ where
         position_weights: &[CyclotomicRing<F, D>],
         num_positions_per_block: usize,
     ) -> Result<(CyclotomicRing<F, D>, Vec<CyclotomicRing<F, D>>), AkitaError> {
-        let num_live_blocks = self.num_live_blocks(num_positions_per_block)?;
-        evaluate_and_fold_ring::<F, _, D>(
-            &PackedDigits {
-                digits: self.digits,
-                num_rings: self.digits.len() / D,
-            },
+        self.coeffs.dispatch(RingEvaluateAndFold {
             live_block_weights,
             position_weights,
             num_positions_per_block,
-            num_live_blocks,
-        )
+            num_live_blocks: self.num_live_blocks(num_positions_per_block)?,
+            num_rings: self.physical_len / D,
+        })
     }
 
     pub(crate) fn evaluate_and_fold_subfield(
@@ -524,21 +517,15 @@ where
             ));
         }
 
-        element_partitioned_decompose_fold::<_, D>(
-            &PackedDigits {
-                digits: self.digits,
+        self.coeffs
+            .dispatch(DecomposeFold::<D> {
+                challenges,
+                chunk_ranges: std::slice::from_ref(&(0..challenges.len())),
+                num_positions_per_block,
                 num_rings: self.geometry.live_ring_elems,
-            },
-            challenges,
-            std::slice::from_ref(&(0..challenges.len())),
-            num_positions_per_block,
-            DigitShape {
-                num_digits: 1,
-                log_basis: 1,
-            },
-        )?
-        .pop()
-        .ok_or_else(|| AkitaError::Internal("witness fold omitted its output".into()))
+            })?
+            .pop()
+            .ok_or_else(|| AkitaError::Internal("witness fold omitted its output".into()))
     }
 
     #[tracing::instrument(skip_all, name = "SuffixWitnessView::decompose_fold_chunked")]
@@ -566,14 +553,80 @@ where
                 AkitaError::Internal("witness fold chunk challenge range is out of bounds".into())
             })?;
         }
-        element_partitioned_decompose_fold::<_, D>(
-            &PackedDigits {
-                digits: self.digits,
-                num_rings: self.geometry.live_ring_elems,
-            },
+        self.coeffs.dispatch(DecomposeFold::<D> {
             challenges,
             chunk_ranges,
             num_positions_per_block,
+            num_rings: self.geometry.live_ring_elems,
+        })
+    }
+}
+
+/// The base-weight evaluation and block fold of an opening, over the first
+/// `num_rings` rings.
+struct BaseEvaluateAndFold<'w, F, const D: usize> {
+    live_block_weights: &'w [F],
+    position_weights: &'w [F],
+    num_positions_per_block: usize,
+    num_live_blocks: usize,
+    num_rings: usize,
+}
+
+impl<F: Field + CanonicalEncoding, const D: usize> CoeffKernel for BaseEvaluateAndFold<'_, F, D> {
+    type Output = Result<(CyclotomicRing<F, D>, Vec<CyclotomicRing<F, D>>), AkitaError>;
+
+    fn run<S: CoeffSlab>(self, slab: S) -> Self::Output {
+        evaluate_and_fold_base::<F, _, D>(
+            &slab.rings::<F, D>(self.num_rings)?,
+            self.live_block_weights,
+            self.position_weights,
+            self.num_positions_per_block,
+            self.num_live_blocks,
+        )
+    }
+}
+
+/// [`BaseEvaluateAndFold`] with ring weights.
+struct RingEvaluateAndFold<'w, F: Field, const D: usize> {
+    live_block_weights: &'w [CyclotomicRing<F, D>],
+    position_weights: &'w [CyclotomicRing<F, D>],
+    num_positions_per_block: usize,
+    num_live_blocks: usize,
+    num_rings: usize,
+}
+
+impl<F: Field + CanonicalEncoding, const D: usize> CoeffKernel for RingEvaluateAndFold<'_, F, D> {
+    type Output = Result<(CyclotomicRing<F, D>, Vec<CyclotomicRing<F, D>>), AkitaError>;
+
+    fn run<S: CoeffSlab>(self, slab: S) -> Self::Output {
+        evaluate_and_fold_ring::<F, _, D>(
+            &slab.rings::<F, D>(self.num_rings)?,
+            self.live_block_weights,
+            self.position_weights,
+            self.num_positions_per_block,
+            self.num_live_blocks,
+        )
+    }
+}
+
+/// The witness fold of the first `num_rings` rings, one response per chunk of
+/// blocks.
+struct DecomposeFold<'c, const D: usize> {
+    challenges: &'c [SparseChallenge],
+    chunk_ranges: &'c [std::ops::Range<usize>],
+    num_positions_per_block: usize,
+    num_rings: usize,
+}
+
+impl<const D: usize> CoeffKernel for DecomposeFold<'_, D> {
+    type Output = Result<Vec<FoldResponse>, AkitaError>;
+
+    fn run<S: CoeffSlab>(self, slab: S) -> Self::Output {
+        element_partitioned_decompose_fold::<_, D>(
+            &slab.block_digits::<D>(self.num_rings)?,
+            self.challenges,
+            self.chunk_ranges,
+            self.num_positions_per_block,
             DigitShape {
                 num_digits: 1,
                 log_basis: 1,
@@ -868,22 +921,28 @@ mod shape_tests {
 
     #[test]
     fn view_constructor_rejects_rounded_ring_extent_overflow() {
-        let digits = PackedSignedDigits::default();
-        let view = digits.zero_padded(usize::MAX).unwrap();
-        let error = SuffixWitnessView::<Prime128Offset6A23801F, 1>::from_recursive_witness(view, 0)
-            .err()
-            .unwrap();
+        let coeffs = WitnessCoeffs::default();
+        let error = SuffixWitnessView::<Prime128Offset6A23801F, 1>::from_recursive_witness(
+            &coeffs,
+            usize::MAX,
+            0,
+        )
+        .err()
+        .unwrap();
         assert!(matches!(error, AkitaError::Internal(message)
             if message == "recursive witness ring extent overflows usize"));
     }
 
     #[test]
     fn view_constructor_rejects_ring_times_dimension_overflow() {
-        let digits = PackedSignedDigits::default();
-        let view = digits.zero_padded(usize::MAX - 1).unwrap();
-        let error = SuffixWitnessView::<Prime128Offset6A23801F, 2>::from_recursive_witness(view, 0)
-            .err()
-            .unwrap();
+        let coeffs = WitnessCoeffs::default();
+        let error = SuffixWitnessView::<Prime128Offset6A23801F, 2>::from_recursive_witness(
+            &coeffs,
+            usize::MAX - 1,
+            0,
+        )
+        .err()
+        .unwrap();
         assert!(matches!(error, AkitaError::Internal(message)
             if message == "recursive witness ring elems times D overflow"));
     }

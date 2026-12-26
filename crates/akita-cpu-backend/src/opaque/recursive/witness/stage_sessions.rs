@@ -507,7 +507,7 @@ where
         let request = terms.relation();
         let domain = request.relation_plan.digit_witness_domain();
         let geometry = request.relation_plan.relation_address_geometry();
-        if witness.packed.len() != domain.live_len() {
+        if witness.coeffs.len() != domain.live_len() {
             return Err(AkitaError::InvalidInput(
                 "Stage 2 plan disagrees with its witness manifest".into(),
             ));
@@ -517,7 +517,8 @@ where
         let lane_bits = geometry.relation_lane_variable_count();
         let coefficient_bits = geometry.relation_coefficient_variable_count();
         let mut weights = prepared.compile_relation(&terms)?;
-        let additional = weights.take_additional_terms(&witness.packed, domain.domain_len())?;
+        let additional =
+            weights.take_additional_terms(witness.coeffs.len(), domain.domain_len())?;
         let relation_linear_claim = terms.linear_claim();
         let relation_weights = match weights.ordinary {
             crate::opaque::RelationWeightDescription::QuotientFactored(weights) => {
@@ -591,7 +592,7 @@ where
         }
         let prover = relation_range_image::RelationRangeImageProver::new(
             batching_coefficient,
-            WitnessCoeffs::Packed(witness.packed),
+            witness.coeffs,
             stage1_point,
             range_image_evaluation,
             basis,
@@ -632,7 +633,7 @@ where
         }
         let session_state = digit_range::DigitRangeSession::new(
             DigitRangeProver::from_packed_digits(
-                witness.packed.clone(),
+                witness.coeffs.packed()?.clone(),
                 plan.digit_range(),
                 plan.domain(),
                 plan.equality(),

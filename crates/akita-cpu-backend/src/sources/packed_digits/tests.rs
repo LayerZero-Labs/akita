@@ -329,6 +329,27 @@ fn architecture_decoder_matches_scalar_blocks() {
 }
 
 #[test]
+fn encoded_view_rejects_forged_extrema() {
+    let error = PackedSignedDigitView::from_encoded(&[0x03], 1, 1, 64, 3, 0, 1).unwrap_err();
+    assert!(
+        matches!(error, AkitaError::InvalidInput(message) if message.contains("decoded stored bounds"))
+    );
+}
+
+#[test]
+fn encoded_view_rejects_hidden_complete_tail_digit() {
+    let error = PackedSignedDigitView::from_encoded(&[0x19], 1, 2, 64, 3, 0, 1).unwrap_err();
+    assert!(
+        matches!(error, AkitaError::InvalidInput(message) if message.contains("decoded stored bounds"))
+    );
+
+    let error = PackedSignedDigitView::from_encoded(&[0x19], 1, 1, 64, 3, 0, 1).unwrap_err();
+    assert!(
+        matches!(error, AkitaError::InvalidInput(message) if message.contains("non-canonical trailing bits"))
+    );
+}
+
+#[test]
 fn borrowed_encoded_view_matches_owned_view_without_load_padding() {
     let digits = (0..197)
         .map(|index| (index % 16) as i8 - 8)
