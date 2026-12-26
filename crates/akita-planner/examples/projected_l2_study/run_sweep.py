@@ -109,6 +109,13 @@ def run(args):
             run_row(args, case, "+3", env)
 
 
+STEPS = [("A", "catalog"), ("A-i16", "A"), ("+1", "A-i16"), ("+2", "+1"), ("+3", "+2"), ("+5", "+3"), ("+6", "+5"), ("+7", "+6")]
+
+
+def levels_needing(row, need):
+    return [f"L{level['index']}" for level in row.get("levels", []) if need in level.get("needs", [])]
+
+
 def level_summary(row):
     levels = row.get("levels", [])
     terminal = row.get("terminal", {})
@@ -142,6 +149,8 @@ def assemble(args):
                 "inferred_from": source,
                 "needs": value.get("needs", []),
                 "summary": level_summary(value),
+                "i32_levels": levels_needing(value, I32),
+                "et_filter_levels": levels_needing(value, ET_FILTER),
                 "shipped_catalog_bytes": value.get("shipped_catalog_bytes"),
                 "time": times.get((case, row)) if source is None else None,
             }
@@ -171,6 +180,81 @@ def assemble(args):
                 lines.append(f"| {row} | " + " | ".join(entries) + " |")
             with open(f"{out}/tables/{field}-{source}.md", "w") as handle:
                 handle.write("\n".join(lines) + "\n")
+    write_summary(out, cells)
+
+
+def median(values):
+    ordered = sorted(values)
+    return ordered[len(ordered) // 2] if ordered else None
+
+
+def write_summary(out, cells):
+    """Per-step marginal bytes, the +1 and +5 verdicts per case, and planner time."""
+    lines = ["# Sweep summary", "", "## Marginal bytes per step", ""]
+    lines.append("Each column is the row minus the row before it; `=` marks a step that is zero by the superset rule.")
+    lines.append("")
+    lines.append("| case | catalog | " + " | ".join(f"{row} − {prev}" for row, prev in STEPS) + " | +7 vs catalog |")
+    lines.append("|---|---|" + "---|" * (len(STEPS) + 1))
+    marginals = {row: [] for row, _ in STEPS}
+    verdicts = []
+    for case, rows in cells.items():
+        if "catalog" not in rows:
+            continue
+        entries = [f"{rows['catalog']['total_bytes']:,}"]
+        for row, prev in STEPS:
+            if row in rows and prev in rows:
+                delta = rows[row]["total_bytes"] - rows[prev]["total_bytes"]
+                marginals[row].append(delta)
+                entries.append("=" if rows[row]["inferred_from"] else f"{delta:+,}")
+            else:
+                entries.append("pending")
+        last = rows.get("+7")
+        entries.append(
+            f"{100 * (last['total_bytes'] - rows['catalog']['total_bytes']) / rows['catalog']['total_bytes']:+.1f}%"
+            if last
+            else "pending"
+        )
+        lines.append(f"| {case} | " + " | ".join(entries) + " |")
+        plus1, plus5 = rows.get("+1"), rows.get("+5")
+        if plus1 and "A-i16" in rows:
+            levels = plus1["i32_levels"]
+            delta = plus1["total_bytes"] - rows["A-i16"]["total_bytes"]
+            reason = f"I32 fallback at {', '.join(levels)}" if levels else "no level needs the I32 fallback, so +1 = A-i16"
+            verdicts.append((case, "+1", delta, reason))
+        if plus5 and "+3" in rows:
+            levels = plus5["et_filter_levels"]
+            delta = plus5["total_bytes"] - rows["+3"]["total_bytes"]
+            reason = f"256/512 filter at {', '.join(levels)}" if levels else "no 256/512 filter drawn, so +5 = +3"
+            verdicts.append((case, "+5", delta, reason))
+    lines += ["", "| step | cases | nonzero | min | median | max |", "|---|---|---|---|---|---|"]
+    for row, prev in STEPS:
+        values = marginals[row]
+        if values:
+            lines.append(
+                f"| {row} − {prev} | {len(values)} | {sum(1 for v in values if v)} | {min(values):+,} | {median(values):+,} | {max(values):+,} |"
+            )
+    lines += ["", "## Do +1 and +5 move bytes?", "", "| case | step | bytes vs the row without it | why |", "|---|---|---|---|"]
+    lines += [f"| {case} | {step} | {delta:+,} | {reason} |" for case, step, delta, reason in verdicts]
+    lines += ["", "## Baseline against the shipped catalog", "", "| case | generator | shipped |", "|---|---|---|"]
+    for case, rows in cells.items():
+        catalog = rows.get("catalog")
+        if catalog and catalog["shipped_catalog_bytes"] is not None:
+            shipped = catalog["shipped_catalog_bytes"]
+            mark = "" if shipped == catalog["total_bytes"] else " (differs)"
+            lines.append(f"| {case} | {catalog['total_bytes']:,} | {shipped:,}{mark} |")
+    lines += ["", "## Planner time", "", "| row | runs | median wall (s) | max wall (s) | max peak RSS (MB) | lane-hours |", "|---|---|---|---|---|---|"]
+    total = 0.0
+    for row in TABLE_ROWS:
+        runs = [entry["time"] for rows in cells.values() if (entry := rows.get(row)) and entry["time"]]
+        if runs:
+            hours = sum(run["wall_s"] for run in runs) / 3600
+            total += hours
+            lines.append(
+                f"| {row} | {len(runs)} | {median([r['wall_s'] for r in runs])} | {max(r['wall_s'] for r in runs)} | {max(r['max_rss_mb'] for r in runs)} | {hours:.2f} |"
+            )
+    lines.append(f"| all | | | | | {total:.2f} |")
+    with open(f"{out}/summary.md", "w") as handle:
+        handle.write("\n".join(lines) + "\n")
 
 
 def main():
