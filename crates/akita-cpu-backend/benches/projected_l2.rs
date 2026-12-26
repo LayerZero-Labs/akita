@@ -14,7 +14,7 @@
 #[path = "../tests/projected_l2_kernels/levels.rs"]
 mod levels;
 
-use akita_cpu_backend::benchmark_support::PackedSignedDigits;
+use akita_cpu_backend::benchmark_support::{PackedSignedDigits, WitnessCoeffs};
 use akita_cpu_backend::projected_l2::{
     add_projection_weights, add_square_set_weights, project_segments, PartCells, ProjectionBoundary,
 };
@@ -38,11 +38,11 @@ fn projected_l2(c: &mut Criterion) {
     ] {
         let shape = &level.shape;
         let len = 1usize << shape.domain_vars();
-        let digits = PackedSignedDigits::from_i8_digits_auto(
+        let coeffs = WitnessCoeffs::Packed(PackedSignedDigits::from_i8_digits_auto(
             (0..level.witness_len)
                 .map(|i| (i.wrapping_mul(0x9e37_79b9) >> 7) as i8 % 5)
                 .collect(),
-        );
+        ));
         let plan = shape.projection_plan(0).unwrap();
         let projections: Vec<_> = (0..shape.parts().len())
             .map(|part| Projection::sample(shape.projection_plan(part).unwrap(), SEED))
@@ -51,7 +51,7 @@ fn projected_l2(c: &mut Criterion) {
         group.bench_function(BenchmarkId::new("project_segments", name), |b| {
             b.iter(|| {
                 black_box(
-                    project_segments(&digits, shape, &projections)
+                    project_segments(&coeffs, shape, &projections)
                         .unwrap()
                         .unwrap(),
                 )

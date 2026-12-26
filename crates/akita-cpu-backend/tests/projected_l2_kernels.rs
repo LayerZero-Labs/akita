@@ -4,7 +4,7 @@
 #[path = "projected_l2_kernels/levels.rs"]
 mod levels;
 
-use akita_cpu_backend::benchmark_support::PackedSignedDigits;
+use akita_cpu_backend::benchmark_support::{PackedSignedDigits, WitnessCoeffs};
 use akita_cpu_backend::projected_l2::{
     add_projection_weights, add_square_set_weights, project_segments, PartCells, ProjectionBoundary,
 };
@@ -84,7 +84,7 @@ fn images_and_square_sums_match_their_definitions() {
         for random in [true, false] {
             let digits = witness(&level, &mut rng, random);
             let message = project_segments(
-                &PackedSignedDigits::from_i8_digits_auto(digits.clone()),
+                &WitnessCoeffs::Packed(PackedSignedDigits::from_i8_digits_auto(digits.clone())),
                 shape,
                 &projections,
             )
@@ -145,7 +145,7 @@ fn a_square_sum_above_its_cap_is_rejected() {
         .unwrap();
     digits[opening.span()].fill(5);
     let result = project_segments(
-        &PackedSignedDigits::from_i8_digits_auto(digits),
+        &WitnessCoeffs::Packed(PackedSignedDigits::from_i8_digits_auto(digits)),
         &level.shape,
         &projections(&level.shape),
     );
@@ -220,7 +220,7 @@ fn stage2_rounds_match_the_verifier_terms() {
         let projections = projections(shape);
         let digits = witness(&level, &mut rng, true);
         let message = project_segments(
-            &PackedSignedDigits::from_i8_digits_auto(digits.clone()),
+            &WitnessCoeffs::Packed(PackedSignedDigits::from_i8_digits_auto(digits.clone())),
             shape,
             &projections,
         )

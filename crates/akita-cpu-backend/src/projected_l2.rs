@@ -3,7 +3,7 @@
 //! A projected-L2 level bounds its response, opening and inner-image cells by
 //! a random integer projection of each part `P_j` and the exact square sum of
 //! each square set `σ` (`specs/projected-l2-norm-check.md`). These kernels
-//! compute the prover's side from the packed next witness:
+//! compute the prover's side from the next witness's coefficient store:
 //!
 //! - [`project_segments`]: every part's image `y_j = Π_j·w_j` and every square
 //!   sum `S_σ = Σ_{i∈σ} w_i²`, in one streamed pass per part;
