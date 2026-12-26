@@ -124,7 +124,8 @@ impl CommittedGroupParams {
     /// # Errors
     ///
     /// Returns [`AkitaError::InvalidSetup`] when the level has no fold digit,
-    /// a response piece's cap is not its envelope, a piece names a plane
+    /// its response radix is below 2 under the digit-norm route, a response
+    /// piece's cap is not its envelope, a piece names a plane
     /// outside the fold, or an envelope overflows `u128`, the top-plane cap's
     /// exact cross term `4·H_low²·Z_acc·N` first. Such a level fails closed:
     /// it has no shape and no admitted schedule carries it.
@@ -157,6 +158,7 @@ impl CommittedGroupParams {
             }
             return Ok(Some(acceptance_cap));
         }
+        projected_digit_abs(digits.log_basis)?;
         let overflow =
             || AkitaError::InvalidSetup("projected L2 level: a response envelope overflows".into());
         let radix = 1u128.checked_shl(digits.log_basis).ok_or_else(overflow)?;
@@ -261,7 +263,8 @@ impl CommittedGroupParams {
 /// the acceptance cap `Z_acc` and the response digits: `cells·(B/2)²` below
 /// the top plane, and on it `⌈((√Z_acc + √N·H_low)/M)²⌉` with `N = cells`
 /// the top plane's cells ([`CommittedGroupParams::projected_response_cap`]).
-/// `None` for a plane outside the digits or when a term overflows `u128`.
+/// `None` below radix 2, for a plane outside the digits, or when a term
+/// overflows `u128`.
 pub(crate) fn response_plane_envelope(
     acceptance_cap: u128,
     digits: GadgetDigits,
@@ -278,6 +281,13 @@ pub(crate) fn response_plane_envelope(
         }
         std::cmp::Ordering::Greater => None,
     }
+}
+
+/// Bound on a balanced digit of radix `2^log_basis` in a projected-L2 cell.
+pub(crate) fn projected_digit_abs(log_basis: u32) -> Result<u128, AkitaError> {
+    balanced_digit_abs(log_basis).ok_or_else(|| {
+        AkitaError::InvalidSetup("projected L2 radix is below 2 or past 2^128".into())
+    })
 }
 
 /// `⌈((√z + √n·h)/m)²⌉`, the least `c` with `c·m² − z − n·h² ≥ √(4h²·z·n)`;

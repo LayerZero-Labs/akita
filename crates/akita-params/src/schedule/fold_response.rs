@@ -5,7 +5,7 @@ use akita_challenges::FoldChallengeDistribution;
 use akita_error::AkitaError;
 
 use super::{CommittedSourceEncoding, FoldParams, FoldSchedule};
-use crate::layout::projected_l2::{response_top_plane, top_plane_scale};
+use crate::layout::projected_l2::{projected_digit_abs, response_top_plane, top_plane_scale};
 use crate::signed_digit::balanced_digit_abs;
 use crate::sis::{fold_witness_beta_inf, FoldChallengeNorms, FoldWitnessNorms};
 use crate::{
@@ -136,13 +136,6 @@ pub const PROVER_CAPACITY: ProverCapacity = ProverCapacity {
     ],
     response_abs: i32::MAX as u128,
 };
-
-/// Bound on a balanced digit of radix `2^log_basis` in a projected-L2 cell.
-fn projected_digit_abs(log_basis: u32) -> Result<u128, AkitaError> {
-    balanced_digit_abs(log_basis).ok_or_else(|| {
-        AkitaError::InvalidSetup("projected L2 radix is below 2 or past 2^128".into())
-    })
-}
 
 /// Bound on the top fold digit of a response coefficient of magnitude at most
 /// `response`, under the response digits `digits`: `⌊(response + H_low)/M⌋`

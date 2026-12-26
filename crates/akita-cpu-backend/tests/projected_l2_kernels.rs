@@ -12,14 +12,14 @@ use akita_cpu_backend::projected_l2::{
 use akita_error::AkitaError;
 use akita_params::test_fixtures::{projected_l2_relation_geometry, ProjectedL2Fixture};
 use akita_params::{
-    FoldPredecessor, FoldProofShape, ProjectedCells, ProjectedL2Params, ProjectedL2Shape,
-    ProjectedPiece, ProjectedSquareSet, SquareSetCells, WitnessCoeffBound,
+    FoldPredecessor, FoldProofShape, ProjectedCells, ProjectedL2Shape, ProjectedSquareSet,
+    SquareSetCells, WitnessCoeffBound,
 };
 use akita_projection::transpose::PreparedTranspose;
 use akita_projection::{eval_transpose_at_point, eval_transpose_slab, Projection};
 use akita_types::{ProjectedL2Message, ProjectedL2Terms};
 use jolt_field::{Field, Prime128Offset6A23801F as F, Ring};
-use levels::{derive, level, plane_parts_level, Level};
+use levels::{level, odd_parts_level, plane_parts_level, Level};
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
 use std::ops::Range;
@@ -245,37 +245,6 @@ fn a_square_sum_above_its_cap_is_rejected() {
     );
 }
 
-/// The level of `positions` positions per block at one fold digit, whose
-/// two parts split the opening and the inner image at odd cells: the
-/// response, opening cells `[0, 37)` and `[38, 51)` and inner-image cells
-/// `[0, 5)` in the first part, and the rest, a one-cell run included, in the
-/// second. Its parts' edges fall inside layer-zero fibers.
-fn odd_parts_level(positions: usize) -> Level {
-    derive(ProjectedL2Fixture::with_form(positions, 1, |fixture| {
-        let piece = |cells, start: usize, end: usize, part| ProjectedPiece {
-            cells,
-            start,
-            end,
-            part,
-            cap: ProjectedL2Fixture::DIGIT_SQ * (end - start) as u128,
-        };
-        let mut stored: ProjectedL2Params = fixture.stored();
-        stored
-            .pieces
-            .retain(|piece| piece.cells == ProjectedCells::Response);
-        stored.pieces.extend([
-            piece(ProjectedCells::Opening, 0, 37, 0),
-            piece(ProjectedCells::Opening, 37, 38, 1),
-            piece(ProjectedCells::Opening, 38, 51, 0),
-            piece(ProjectedCells::Opening, 51, fixture.opening_len, 1),
-            piece(ProjectedCells::InnerImage, 0, 5, 0),
-            piece(ProjectedCells::InnerImage, 5, fixture.inner_image_len, 1),
-        ]);
-        stored.parts.push(ProjectedL2Fixture::PART);
-        stored
-    }))
-}
-
 /// Splits of a `len`-cell domain into windows off every alignment.
 fn windows(len: usize) -> [Range<usize>; 3] {
     [0..777, 777..len / 2 + 333, len / 2 + 333..len]
@@ -329,17 +298,17 @@ fn interpolate(values: [F; 4], r: F) -> F {
 /// across threads. With odd parts, edges fall on odd cells and inside
 /// layer-zero fibers, a part has a one-cell run, and pairs straddle from the
 /// first round on, while layer zero is bound: at `2^16` cells layer zero has
-/// radix 16, and at `2^20` radix 256.
+/// radix 16, and at `2^20` radix 256 (`layer_zero_straddle`).
 #[test]
 fn stage2_rounds_match_the_verifier_terms() {
     let mut rng = StdRng::seed_from_u64(5);
-    for (label, level) in [
-        ("one plane", level(4, 1)),
-        ("two planes", level(4, 2)),
-        ("plane parts", plane_parts_level(4)),
-        ("plane parts, many edges", plane_parts_level(16)),
-        ("odd parts", odd_parts_level(4)),
-        ("odd parts, wide layer zero", odd_parts_level(4096)),
+    for (label, level, layer_zero_straddle) in [
+        ("one plane", level(4, 1), None),
+        ("two planes", level(4, 2), None),
+        ("plane parts", plane_parts_level(4), None),
+        ("plane parts, many edges", plane_parts_level(16), None),
+        ("odd parts, radix 16", odd_parts_level(4), Some(16)),
+        ("odd parts, radix 256", odd_parts_level(4096), Some(256)),
     ] {
         let shape = &level.shape;
         let len = 1 << shape.domain_vars();
@@ -399,6 +368,12 @@ fn stage2_rounds_match_the_verifier_terms() {
                     .map_or(F::from_u64(0), |&d| F::from_i64(d.into()))
             })
             .collect();
+
+        if let Some(radix) = layer_zero_straddle {
+            assert_eq!(projections[0].plan().radices()[0], radix, "{label}");
+            let first_round: usize = boundaries.iter().map(|b| b.pairs().len()).sum();
+            assert!(first_round > 0, "{label}");
+        }
 
         let mut claim = terms.claim();
         let mut point = Vec::with_capacity(shape.domain_vars());

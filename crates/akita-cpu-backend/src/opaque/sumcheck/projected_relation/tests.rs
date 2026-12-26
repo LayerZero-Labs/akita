@@ -11,7 +11,7 @@ use crate::sources::packed_digits::PackedSignedDigits;
 use akita_algebra::offset_eq::OffsetEqWindow;
 use akita_types::ProjectedL2Terms;
 use jolt_field::{One, Prime128Offset6A23801F as F, Zero};
-use levels::{level, plane_parts_level, Level};
+use levels::{level, odd_parts_level, plane_parts_level, Level};
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
 
@@ -158,14 +158,20 @@ fn prove_level(level: &Level, relation: Relation, rng: &mut StdRng) {
     assert_eq!(prover.expected_final_claim().unwrap(), claim);
 }
 
-/// The prover's rounds end at the verifier's weights on levels of one part
-/// and of two parts with a boundary at every plane, with the relation
-/// table reduced and factored. A level whose witness ends a whole fill
+/// The prover's rounds end at the verifier's weights on levels of one part,
+/// of two parts with a boundary at every plane and of two parts whose edges
+/// fall inside layer-zero fibers, with the relation table reduced and
+/// factored. A level whose witness ends a whole fill
 /// window or more below its domain has round-0 windows with no live cell.
 #[test]
 fn stage2_rounds_end_at_the_verifier_weights() {
     let mut rng = StdRng::seed_from_u64(17);
-    let levels = [level(4, 1), level(4, 2), plane_parts_level(16)];
+    let levels = [
+        level(4, 1),
+        level(4, 2),
+        plane_parts_level(16),
+        odd_parts_level(4),
+    ];
     assert!(levels
         .iter()
         .any(|level| level.witness_len + FILL_WINDOW <= 1 << level.shape.domain_vars()));
