@@ -207,6 +207,11 @@ name = "outer_opening_ring32"
 path = "tests/outer_opening_ring32.rs"
 required-features = ["projected-l2"]
 
+[[test]]
+name = "projected_l2_e2e"
+path = "tests/projected_l2_e2e.rs"
+required-features = ["projected-l2"]
+
 [[example]]
 name = "profile"
 path = "examples/profile/main.rs"
