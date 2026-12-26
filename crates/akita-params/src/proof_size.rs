@@ -24,8 +24,8 @@ use crate::layout::digit_range::DigitRangeRouteShape;
 use crate::layout::field_bytes;
 use crate::layout::projected_l2::{self, ProjectedL2Shape};
 use crate::{
-    CommitmentPayloadGeometry, CommittedGroupParams, DigitRangePlan, OpeningClaimsLayout,
-    RelationAddressGeometry,
+    CommitmentPayloadGeometry, CommitmentPayloadMode, CommittedGroupParams, DigitRangePlan,
+    FoldPredecessor, OpeningClaimsLayout, RelationAddressGeometry,
 };
 use akita_error::AkitaError;
 use akita_sumcheck::SumcheckShape;
@@ -107,8 +107,9 @@ impl FoldProofShape {
     /// level whose parameters carry a projected-L2 stored form runs that norm
     /// check, after its admissibility checks; `opening_batch` and
     /// `extension_degree` locate its witness segments, and `predecessor`, the
-    /// fold whose witness this level folds (`None` at the root), bounds its
-    /// cells. Only a projected-L2 level reads `predecessor`.
+    /// fold whose witness this level folds, bounds its cells. Only a
+    /// projected-L2 level reads `predecessor`, and it refuses
+    /// [`FoldPredecessor::Unplanned`].
     /// `next_outer_payload` holds the successor's parameters for an
     /// intermediate outer-payload binding, which sends the successor's
     /// compressed outer payload. It is `None` for an edge into the suffix
@@ -124,14 +125,14 @@ impl FoldProofShape {
     /// Returns an error when the opening digit basis has no digit-range
     /// topology, the selected L2 norm geometry is invalid, a commitment
     /// payload geometry is invalid or overflows, or a projected-L2 level fails
-    /// an admissibility check or is derived without the `projected-l2`
-    /// feature.
+    /// an admissibility check, has no planned predecessor or is derived
+    /// without the `projected-l2` feature.
     pub fn derive(
         lp: &CommittedGroupParams,
         opening_batch: &OpeningClaimsLayout,
         extension_degree: usize,
         relation_geometry: RelationAddressGeometry,
-        predecessor: Option<&CommittedGroupParams>,
+        predecessor: FoldPredecessor<'_>,
         next_outer_payload: Option<&CommittedGroupParams>,
     ) -> Result<Self, AkitaError> {
         let rounds = relation_geometry.relation_point_variable_count();
@@ -147,16 +148,25 @@ impl FoldProofShape {
                         .route_shape(rounds, lp.inner().matrix.security_route())?,
                 )
             }
-            Some(stored) => NormCheck::ProjectedL2(projected_l2::derive_shape(
-                lp,
-                stored,
-                opening_batch,
-                extension_degree,
-                rounds,
-                predecessor
-                    .map(CommittedGroupParams::witness_coeff_abs)
-                    .transpose()?,
-            )?),
+            Some(stored) => {
+                let predecessor_coeff_abs = match predecessor {
+                    FoldPredecessor::Root => None,
+                    FoldPredecessor::Level(params) => Some(params.witness_coeff_abs()?),
+                    FoldPredecessor::Unplanned => {
+                        return Err(AkitaError::UnsupportedSchedule(
+                            "a projected L2 level without a planned predecessor".into(),
+                        ));
+                    }
+                };
+                NormCheck::ProjectedL2(projected_l2::derive_shape(
+                    lp,
+                    stored,
+                    opening_batch,
+                    extension_degree,
+                    rounds,
+                    predecessor_coeff_abs,
+                )?)
+            }
         };
         let next_outer_payload = next_outer_payload
             .map(|next_lp| {
@@ -211,9 +221,10 @@ impl FoldProofShape {
     /// Topology of the Stage 1 digit-range proof.
     ///
     /// Extension seam: projected L2 norm check (#538). Prover and verifier call
-    /// this before any transcript activity of a level, so a projected-L2
-    /// level, which has no Stage 1 proof, is refused before its first message.
-    /// The norm-check engines branch on the level's norm check in its place.
+    /// this once a level's opening claims are bound and reduced, before its
+    /// opening payload and norm-check messages, so a projected-L2 level, which
+    /// has no Stage 1 proof, is refused before those messages. The norm-check
+    /// engines branch on the level's norm check in its place.
     ///
     /// # Errors
     ///
@@ -238,6 +249,18 @@ impl FoldProofShape {
 
     pub(crate) const fn norm_check(&self) -> &NormCheck {
         &self.norm_check
+    }
+
+    /// Whether the level draws a point at its `Tau0Point` site: a digit-range
+    /// level draws its Stage 1 equality point there, and a projected-L2 level,
+    /// which has no Stage 1, draws its compression point `τ_C` there when its
+    /// payload is compressed and nothing otherwise.
+    #[must_use]
+    pub const fn draws_tau0_point(&self, payload_mode: CommitmentPayloadMode) -> bool {
+        match self.norm_check {
+            NormCheck::DigitRange(_) => true,
+            NormCheck::ProjectedL2(_) => payload_mode.is_compressed(),
+        }
     }
 
     /// Fixed Stage-2 sumcheck shape.

@@ -5,8 +5,8 @@ mod verifier_view;
 use akita_challenges::FoldChallengeDistribution;
 use akita_error::AkitaError;
 use akita_params::{
-    digest_descriptor_bytes, CommittedGroupBatchProfile, FoldSchedule, OpeningScheduleSelection,
-    ScheduleRowDigest, AKITA_INSTANCE_DESCRIPTOR_VERSION,
+    digest_descriptor_bytes, CommittedGroupBatchProfile, FoldChallengeRule, FoldSchedule,
+    OpeningScheduleSelection, ScheduleRowDigest, AKITA_INSTANCE_DESCRIPTOR_VERSION,
 };
 use akita_params::{ScheduleLookupKey, ScheduleLookupOrderKey};
 use serde::de::{self, DeserializeSeed, SeqAccess, Visitor};
@@ -894,8 +894,8 @@ pub(crate) fn validate_schedule_challenge_hooks(
         // A projected-L2 level draws the shell its stored filter selects.
         ScheduleGroup::Final {
             position, params, ..
-        } => match params.challenge_filter() {
-            Some(filter) => filter
+        } => match params.fold_challenge_rule() {
+            FoldChallengeRule::ProjectedL2(filter) => filter
                 .check_config(params.own_group())
                 .map_err(|error| match error {
                     AkitaError::InvalidSetup(message) => {
@@ -903,7 +903,7 @@ pub(crate) fn validate_schedule_challenge_hooks(
                     }
                     error => error,
                 }),
-            None => validate(
+            FoldChallengeRule::SelectiveL2 => validate(
                 params.fold_challenge_config(),
                 params.opening_method(),
                 params.d_a(),
@@ -1052,14 +1052,20 @@ mod tests {
     }
 
     #[test]
-    fn euclidean_keys_and_projected_l2_forms_are_text_only() {
+    fn euclidean_keys_and_projected_l2_forms_have_frozen_text_and_binary_forms() {
         use akita_params::sis::{
             sis_l2_table_key_for_collision_sq, OuterCommitMatrixParams, SisL2TableDigest,
-            SisModulusProfileId, DEFAULT_SIS_SECURITY_POLICY,
+            SisModulusProfileId, SisTableDigest, DEFAULT_SIS_SECURITY_POLICY,
         };
         use akita_params::{
             ChallengeFilter, CommittedGroupParams, ProjectedCells, ProjectedL2Params,
             ProjectedPart, ProjectedPiece,
+        };
+        let hex = |bytes: &[u8]| {
+            bytes
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>()
         };
         let key = sis_l2_table_key_for_collision_sq(
             DEFAULT_SIS_SECURITY_POLICY,
@@ -1070,13 +1076,41 @@ mod tests {
         )
         .unwrap();
         let matrix = OuterCommitMatrixParams::try_new_l2_with_min_rank(key, 300).unwrap();
+        let digest = SisL2TableDigest::CURRENT.0;
         let json = serde_json::to_string(&matrix).unwrap();
-        assert!(json.contains("\"L2\""), "{json}");
+        assert_eq!(
+            json,
+            format!(
+                "{{\"output_rank\":1,\"input_width\":300,\"sis_table_key\":{{\"L2\":{{\
+                 \"policy\":\"Quantum169BitADPS16\",\"table_digest\":{digest:?},\
+                 \"modulus_profile\":\"Q128Offset6A23801F\",\"ring_dimension\":64,\
+                 \"collision_l2_sq\":16384}}}},\"role\":null}}"
+            )
+            .replace(", ", ",")
+        );
         assert_eq!(
             serde_json::from_str::<OuterCommitMatrixParams>(&json).unwrap(),
             matrix
         );
-        assert!(postcard::to_allocvec(&matrix).is_err());
+        // Rank, width, then the bare Euclidean key, its digest second.
+        let binary = postcard::to_allocvec(&matrix).unwrap();
+        assert_eq!(hex(&binary), format!("01ac0200{}0240808001", hex(&digest)));
+        assert_eq!(
+            postcard::from_bytes::<OuterCommitMatrixParams>(&binary).unwrap(),
+            matrix
+        );
+        // A coefficient-L∞ key under the Euclidean table's digest would read
+        // back as a Euclidean key, so it has no binary form.
+        let collided = OuterCommitMatrixParams::new_unchecked(
+            DEFAULT_SIS_SECURITY_POLICY,
+            SisTableDigest(digest),
+            SisModulusProfileId::Q128Offset6A23801F,
+            2,
+            300,
+            7,
+            64,
+        );
+        assert!(postcard::to_allocvec(&collided).is_err());
 
         let mut params = CommittedGroupParams::params_only(
             SisModulusProfileId::Q128Offset6A23801F,
@@ -1091,14 +1125,23 @@ mod tests {
         .unwrap();
         let plain_json = serde_json::to_string(&params).unwrap();
         assert!(!plain_json.contains("projected_l2"));
-        let plain_postcard = postcard::to_allocvec(&params).unwrap();
-        // A binary decoder reads no projected-L2 field, so it consumes exactly
-        // the bytes of a row without one.
+        // The level's binary form with no projected-L2 form, its three keys
+        // under the coefficient-L∞ table, and the last two bytes the absent
+        // `successor_block_len` slot and the empty `witness_chunk_ends`.
+        let plain_binary = postcard::to_allocvec(&params).unwrap();
+        let linf = hex(&SisTableDigest::CURRENT.0);
         assert_eq!(
-            postcard::from_bytes::<CommittedGroupParams>(&plain_postcard).unwrap(),
+            hex(&plain_binary),
+            format!(
+                "0104000104040101030202080000{linf}020040000302020400{linf}\
+                 02014000001f0a03020100020200{linf}0202400000000001000000"
+            )
+        );
+        assert_eq!(
+            postcard::from_bytes::<CommittedGroupParams>(&plain_binary).unwrap(),
             params
         );
-        params.projected_l2 = Some(ProjectedL2Params {
+        let form = ProjectedL2Params {
             response_acceptance_cap: 1 << 30,
             parts: vec![ProjectedPart {
                 honest_abort_bits: 40,
@@ -1111,19 +1154,55 @@ mod tests {
                 cap: 1 << 20,
             }],
             challenge_filter: ChallengeFilter::Certified,
-        });
+        };
+        assert_eq!(
+            serde_json::to_string(&form).unwrap(),
+            "{\"response_acceptance_cap\":1073741824,\"parts\":[{\"honest_abort_bits\":40}],\
+             \"pieces\":[{\"cells\":{\"ResponsePlane\":{\"plane\":1}},\"start\":0,\"end\":128,\
+             \"part\":0,\"cap\":1048576}],\"challenge_filter\":\"Certified\"}"
+        );
+        assert_eq!(
+            hex(&postcard::to_allocvec(&form).unwrap()),
+            "808080800401280101010080010080804001"
+        );
+        params.projected_l2 = Some(form.clone());
         let json = serde_json::to_string(&params).unwrap();
         assert_eq!(
             serde_json::from_str::<CommittedGroupParams>(&json).unwrap(),
             params
         );
-        assert!(postcard::to_allocvec(&params).is_err());
-        // An unfiltered level omits its filter and reads back unfiltered.
+        // The form takes the third state of the `successor_block_len` slot,
+        // whose absent state is the `None` tag, and every other byte stays.
+        let binary = postcard::to_allocvec(&params).unwrap();
+        let slot = plain_binary.len() - 2;
+        assert_eq!(binary[..slot], plain_binary[..slot]);
+        let mut tail = vec![2, 0];
+        tail.extend(postcard::to_allocvec(&form).unwrap());
+        tail.push(0);
+        assert_eq!(binary[slot..], tail);
+        assert_eq!(
+            postcard::from_bytes::<CommittedGroupParams>(&binary).unwrap(),
+            params
+        );
+        params.successor_block_len = Some(5);
+        let binary = postcard::to_allocvec(&params).unwrap();
+        assert_eq!(binary[slot..slot + 4], [2, 1, 5, 0x80]);
+        assert_eq!(
+            postcard::from_bytes::<CommittedGroupParams>(&binary).unwrap(),
+            params
+        );
+        // An unfiltered level omits its filter in text and reads back
+        // unfiltered; the binary form always carries it.
         params.projected_l2.as_mut().unwrap().challenge_filter = ChallengeFilter::Unfiltered;
         let json = serde_json::to_string(&params).unwrap();
         assert!(!json.contains("challenge_filter"), "{json}");
         assert_eq!(
             serde_json::from_str::<CommittedGroupParams>(&json).unwrap(),
+            params
+        );
+        let binary = postcard::to_allocvec(&params).unwrap();
+        assert_eq!(
+            postcard::from_bytes::<CommittedGroupParams>(&binary).unwrap(),
             params
         );
     }
@@ -1202,10 +1281,16 @@ mod tests {
         };
         set_filter(&mut schedule, ChallengeFilter::Unfiltered);
         validate_schedule_challenge_hooks(&schedule, &hook).unwrap();
-        // The production (31, 10) family at 64 has no certificate row.
+        // The production (31, 10) family at 64 has no certificate row; a
+        // build without the projected-l2 feature refuses any certified filter.
         set_filter(&mut schedule, ChallengeFilter::Certified);
-        let error = validate_schedule_challenge_hooks(&schedule, &hook).unwrap_err();
-        assert!(error.to_string().contains("recursive"), "{error}");
+        let error = validate_schedule_challenge_hooks(&schedule, &hook)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("recursive") || error.contains("projected-l2 feature"),
+            "{error}"
+        );
         set_filter(&mut schedule, ChallengeFilter::Unfiltered);
         schedule.recursive_folds[0]
             .params

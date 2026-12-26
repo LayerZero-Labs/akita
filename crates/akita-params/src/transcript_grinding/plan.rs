@@ -7,9 +7,10 @@ use crate::transcript_grinding::{
 use crate::{
     independent_batch_loss_factor, multilinear_point_loss_factor, polynomial_identity_loss_factor,
     powers_batch_loss_factor, ring_switch_alpha_loss_factor, ChallengeFieldOrder,
-    CommittedGroupParams, FoldChallengeCost, FoldProofShape, FoldSchedule, FoldSuccessor,
-    GrindingPlan, GrindingRun, GrindingSite, OpeningClaimsLayout, PolynomialGroupLayout,
-    RelationAddressGeometry, SumcheckProtocol, TranscriptGrindingCost, MAX_SETUP_BATCH_CLAIMS,
+    CommittedGroupParams, FoldChallengeCost, FoldPredecessor, FoldProofShape, FoldSchedule,
+    FoldSuccessor, GrindingPlan, GrindingRun, GrindingSite, OpeningClaimsLayout,
+    PolynomialGroupLayout, RelationAddressGeometry, SumcheckProtocol, TranscriptGrindingCost,
+    MAX_SETUP_BATCH_CLAIMS,
 };
 use akita_error::{
     narrowing::{usize_to_u32, usize_to_u64},
@@ -68,9 +69,9 @@ pub fn transcript_grinding_cost_for_planner_edge(
         level,
         params,
         // Extension seam: projected L2 norm check (#538). Only a projected-L2
-        // level reads its predecessor's witness bound, and the planner places
-        // none; projected-L2 placement passes that bound here.
-        None,
+        // level reads its predecessor, and the planner places none;
+        // projected-L2 placement passes the edge's predecessor here.
+        FoldPredecessor::Unplanned,
         relation_geometry,
         layout,
         successor,
@@ -136,14 +137,13 @@ pub fn derive_transcript_grinding_plan_from_public_shape(
         claim_extension_degree,
         0,
         &schedule.root.params,
-        None,
+        FoldPredecessor::Root,
         root_relation_geometry,
         root_layout,
         root_successor,
         setup_batch_level == Some(0),
     )?;
 
-    let mut predecessor = &schedule.root.params;
     for (index, fold) in schedule.recursive_folds.iter().enumerate() {
         let layout = fold
             .params
@@ -167,13 +167,12 @@ pub fn derive_transcript_grinding_plan_from_public_shape(
             claim_extension_degree,
             level,
             &fold.params,
-            Some(predecessor),
+            schedule.fold_predecessor(index + 1)?,
             relation_geometry,
             &layout,
             successor,
             setup_batch_level == Some(level),
         )?;
-        predecessor = &fold.params;
     }
 
     append_terminal(
@@ -197,7 +196,7 @@ fn append_nonterminal(
     extension_degree: usize,
     level: u32,
     params: &CommittedGroupParams,
-    predecessor: Option<&CommittedGroupParams>,
+    predecessor: FoldPredecessor<'_>,
     relation_geometry: RelationAddressGeometry,
     layout: &OpeningClaimsLayout,
     successor: FoldSuccessor<'_>,
@@ -263,9 +262,7 @@ fn append_nonterminal(
         challenge_order,
     )?)?;
 
-    // A projected-L2 level has no Stage 1 point. Its compression point `τ_C`
-    // takes the `Tau0Point` site, and an uncompressed one draws none.
-    if shape.projected_l2().is_none() || params.payload_mode.is_compressed() {
+    if shape.draws_tau0_point(params.payload_mode) {
         sink.push(GrindingRun::proof_of_work(
             GrindingSite::Tau0Point { level },
             multilinear_point_loss_factor(rounds)?,
@@ -338,9 +335,7 @@ fn append_nonterminal(
         )?)?;
     }
     let stage2_batch_loss = match shape.projected_l2() {
-        Some(projected) => {
-            independent_batch_loss_factor(projected.square_sets().len() + projected.parts().len())?
-        }
+        Some(projected) => independent_batch_loss_factor(projected.stage2_batching_coefficients())?,
         None => 1,
     };
     sink.push(GrindingRun::proof_of_work(
@@ -467,7 +462,7 @@ pub fn fold_challenge_runs(
             .num_polynomials()
             .checked_mul(group_params.num_live_blocks())
             .ok_or_else(|| AkitaError::InvalidSetup("fold coordinate count overflow".into()))?;
-        let family = group_params.fold_challenge_family(params.challenge_filter())?;
+        let family = group_params.fold_challenge_family(params.fold_challenge_rule())?;
         // The set size does not depend on the count, but the message must fit.
         family.message_len(count)?;
         set_bits = set_bits.min(family.set_bits());
@@ -629,7 +624,7 @@ mod tests {
                         1,
                         0,
                         &current,
-                        None,
+                        FoldPredecessor::Root,
                         relation_geometry,
                         &layout,
                         FoldSuccessor::Recursive(&successor),
@@ -648,14 +643,15 @@ mod tests {
         }
     }
 
+    /// The runs of the projected-L2 fixture's level under `payload_mode`.
     #[cfg(feature = "projected-l2")]
-    #[test]
-    fn projected_l2_level_replaces_stage1_with_its_sites() {
+    fn projected_l2_level_runs(payload_mode: crate::CommitmentPayloadMode) -> Vec<GrindingRun> {
         use crate::test_fixtures::{
             committed_params_with_geometry, projected_l2_relation_geometry, ProjectedL2Fixture,
         };
         let fixture = ProjectedL2Fixture::new(1);
         let mut lp = fixture.lp.clone();
+        lp.payload_mode = payload_mode;
         lp.projected_l2 = Some(fixture.stored());
         let geometry = projected_l2_relation_geometry(&lp, &fixture.opening);
         let successor = committed_params_with_geometry(64, 4, 1024);
@@ -670,16 +666,21 @@ mod tests {
             1,
             2,
             &lp,
-            None,
+            FoldPredecessor::Root,
             geometry,
             &fixture.opening,
             FoldSuccessor::Recursive(&successor),
             false,
         )
         .unwrap();
-        let sites = runs
-            .iter()
-            .map(|run: &GrindingRun| run.site())
+        runs
+    }
+
+    /// The sites of `runs` other than fold challenges and sumcheck rounds.
+    #[cfg(feature = "projected-l2")]
+    fn message_and_batch_sites(runs: &[GrindingRun]) -> Vec<GrindingSite> {
+        runs.iter()
+            .map(|run| run.site())
             .filter(|site| {
                 !matches!(
                     site,
@@ -688,7 +689,14 @@ mod tests {
                         | GrindingSite::SumcheckRound { .. }
                 )
             })
-            .collect::<Vec<_>>();
+            .collect()
+    }
+
+    #[cfg(feature = "projected-l2")]
+    #[test]
+    fn projected_l2_level_replaces_stage1_with_its_sites() {
+        let runs = projected_l2_level_runs(crate::CommitmentPayloadMode::Compressed);
+        let sites = message_and_batch_sites(&runs);
         let level = 2;
         assert_eq!(
             sites,
@@ -723,6 +731,24 @@ mod tests {
         assert_eq!(loss(GrindingSite::Stage2Batch { level }), (4, 1));
     }
 
+    #[cfg(feature = "projected-l2")]
+    #[test]
+    fn an_uncompressed_projected_l2_level_draws_no_tau0_point() {
+        let runs = projected_l2_level_runs(crate::CommitmentPayloadMode::Raw);
+        let level = 2;
+        assert_eq!(
+            message_and_batch_sites(&runs),
+            [
+                GrindingSite::FoldResponse { level },
+                GrindingSite::ProjectionSeeds { level },
+                GrindingSite::ProjectionLambda { level },
+                GrindingSite::RingSwitchAlpha { level },
+                GrindingSite::Tau1Point { level },
+                GrindingSite::Stage2Batch { level },
+            ]
+        );
+    }
+
     #[test]
     fn stage_rounds_follow_successor_padded_relation_domain() {
         let current = params(64);
@@ -751,7 +777,7 @@ mod tests {
             1,
             0,
             &current,
-            None,
+            FoldPredecessor::Root,
             relation_geometry,
             &layout,
             FoldSuccessor::Recursive(&successor),
@@ -879,7 +905,7 @@ mod tests {
                             1,
                             2,
                             &current,
-                            None,
+                            FoldPredecessor::Root,
                             relation_geometry,
                             &layout,
                             FoldSuccessor::Recursive(&successor),
@@ -893,7 +919,7 @@ mod tests {
                             1,
                             2,
                             &current,
-                            None,
+                            FoldPredecessor::Root,
                             relation_geometry,
                             &layout,
                             FoldSuccessor::Recursive(&successor),
@@ -1129,7 +1155,7 @@ mod tests {
                 1,
                 0,
                 &current,
-                None,
+                FoldPredecessor::Root,
                 relation_geometry,
                 &layout,
                 FoldSuccessor::Recursive(&successor),

@@ -1,17 +1,18 @@
 use super::support::checked_in_catalog;
-use akita_config::{
-    policy_of, proof_optimized::fp128, CommitmentConfig, TrustedScheduleCatalog,
-    ValidatedScheduleCatalog,
-};
+#[cfg(feature = "projected-l2")]
+use akita_config::TrustedScheduleCatalog;
+use akita_config::{policy_of, proof_optimized::fp128, CommitmentConfig, ValidatedScheduleCatalog};
 use akita_error::AkitaError;
 use akita_params::sis::{
     role_a_collision_l2_sq_for_response_bound, sis_l2_table_key_for_collision_sq, SisL2TableDigest,
 };
+#[cfg(feature = "projected-l2")]
+use akita_params::CommittedGroupParams;
 use akita_params::{
-    ChallengeFilter, ChunkedWitnessCfg, CommittedGroupBatchProfile, CommittedGroupParams,
-    FoldSchedule, InnerCommitMatrixParams, OpenCommitMatrixParams, OpeningMethod,
-    OuterCommitMatrixParams, PhysicalL2NormProofShape, ProjectedCells, ProjectedL2Params,
-    ProjectedPart, ProjectedPiece, SisL2TableKey,
+    ChallengeFilter, ChunkedWitnessCfg, CommittedGroupBatchProfile, FoldSchedule,
+    InnerCommitMatrixParams, OpenCommitMatrixParams, OpeningMethod, OuterCommitMatrixParams,
+    PhysicalL2NormProofShape, ProjectedCells, ProjectedL2Params, ProjectedPart, ProjectedPiece,
+    SisL2TableKey,
 };
 use akita_schedules::planner_support::planned_next_witness_len;
 use akita_schedules::PlannerPolicy;
@@ -120,7 +121,7 @@ fn make_projected(schedule: &mut FoldSchedule, policy: &PlannerPolicy) {
     );
     let gamma = lp
         .own_group()
-        .fold_challenge_family(lp.challenge_filter())
+        .fold_challenge_family(lp.fold_challenge_rule())
         .unwrap()
         .collision_operator_bound();
     let a_width = lp.inner().matrix.input_width();
@@ -188,21 +189,79 @@ fn admit(
     )
 }
 
+#[cfg(not(feature = "projected-l2"))]
+#[test]
+fn a_projected_level_needs_the_feature_to_load() {
+    let policy = policy();
+    let (profiles, mut schedule) = row_with_a_fold_two_level();
+    make_projected(&mut schedule, &policy);
+    assert!(matches!(
+        admit((profiles, schedule)),
+        Err(AkitaError::UnsupportedSchedule(message)) if message.contains("projected-l2 feature")
+    ));
+}
+
+#[cfg(feature = "projected-l2")]
 #[test]
 fn a_projected_level_at_fold_two_loads_as_trusted() {
     let policy = policy();
     let (profiles, mut schedule) = row_with_a_fold_two_level();
     make_projected(&mut schedule, &policy);
-    let catalog = admit((profiles, schedule)).expect("trusted admission");
-    TrustedScheduleCatalog::<fp128::Dense>::new(catalog, ChunkedWitnessCfg::default_non_chunked())
-        .expect("config binding");
+    let catalog = admit((profiles.clone(), schedule.clone())).expect("trusted admission");
+    let trusted = TrustedScheduleCatalog::<fp128::Dense>::new(
+        catalog,
+        ChunkedWitnessCfg::default_non_chunked(),
+    )
+    .expect("config binding");
+
+    // A verifier view carrying the row is written at version 3 and reads
+    // back; relabelled as version 2 it is refused.
+    let selection = trusted.rows().next().unwrap().selection();
+    let view = trusted.to_verifier_view(&[selection]).unwrap();
+    assert_eq!(view[..8], *b"AKSCVFY3");
+    let read = TrustedScheduleCatalog::<fp128::Dense>::from_verifier_view(
+        &view,
+        ChunkedWitnessCfg::default_non_chunked(),
+    )
+    .expect("a version-3 view");
+    assert_eq!(
+        read.resolve_selection(selection).unwrap().schedule(),
+        &schedule
+    );
+    let mut relabelled = view;
+    relabelled[7] = b'2';
+    let error = TrustedScheduleCatalog::<fp128::Dense>::from_verifier_view(
+        &relabelled,
+        ChunkedWitnessCfg::default_non_chunked(),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(error.contains("not canonically encoded"), "{error}");
+
+    // B priced one bucket above its radius's price: the price test covers.
+    let width = schedule.recursive_folds[1]
+        .params
+        .outer()
+        .matrix
+        .input_width();
+    schedule.recursive_folds[1]
+        .params
+        .own_group_mut()
+        .profile
+        .outer
+        .matrix =
+        OuterCommitMatrixParams::try_new_l2_with_min_rank(l2_key(&policy, 1 << 27), width).unwrap();
+    admit((profiles, schedule)).expect("a B key above its price");
 }
 
+#[cfg(feature = "projected-l2")]
 #[test]
 fn trusted_admission_rebuilds_a_projected_level_from_its_stored_form() {
     let policy = policy();
-    let (profiles, mut schedule) = row_with_a_fold_two_level();
+    let (profiles, digit_range) = row_with_a_fold_two_level();
+    let mut schedule = digit_range.clone();
     make_projected(&mut schedule, &policy);
+    let digit_range = &digit_range.recursive_folds[1].params;
     let stored = schedule.recursive_folds[1]
         .params
         .projected_l2
@@ -258,4 +317,33 @@ fn trusted_admission_rebuilds_a_projected_level_from_its_stored_form() {
         lp.projected_l2 = Some(certified);
     });
     assert!(error.contains("certified challenge filter"), "{error}");
+
+    // The stored form on a level whose A key stays on the coefficient-L∞
+    // table.
+    let error = rejection(&|lp| {
+        lp.own_group_mut().profile.inner.matrix = digit_range.inner().matrix;
+    });
+    assert!(error.contains("A is not on the Euclidean route"), "{error}");
+
+    // B keyed under the coefficient-L∞ table.
+    let error = rejection(&|lp| {
+        lp.own_group_mut().profile.outer.matrix = digit_range.outer().matrix;
+    });
+    assert!(error.contains("B is not priced in L2"), "{error}");
+
+    // A stored form with no square sets on `I_T` and `I_E`.
+    let error = rejection(&|lp| {
+        let mut response_only = stored.clone();
+        response_only
+            .pieces
+            .retain(|piece| matches!(piece.cells, ProjectedCells::ResponsePlane { .. }));
+        lp.projected_l2 = Some(response_only);
+    });
+    assert!(error.contains("do not partition it"), "{error}");
+
+    // `ẑ`'s digits deeper than the field decomposition.
+    let error = rejection(&|lp| {
+        lp.own_group_mut().opening.num_digits_fold = 64;
+    });
+    assert!(error.contains("exceeds the field decomposition"), "{error}");
 }

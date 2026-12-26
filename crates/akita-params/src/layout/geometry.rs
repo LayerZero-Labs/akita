@@ -188,6 +188,26 @@ impl GadgetDigits {
         Ok(())
     }
 
+    /// Range check of a projected-L2 level's fold pair, in place of
+    /// [`Self::validate`]: a radix of at least 2, at least one digit, a depth
+    /// within the field decomposition, and a balanced digit, at most half the
+    /// radix, within `2^31 − 1`, the bound on a projected cell. No storage
+    /// kernel enters it: the prover's storage admission compares the cell
+    /// bounds with its widths.
+    pub fn validate_projected_fold(&self, field_bits: u32) -> Result<(), AkitaError> {
+        if !(1..=31).contains(&self.log_basis)
+            || self.num_digits == 0
+            || self.num_digits > compute_num_digits_field_width(field_bits, self.log_basis)
+        {
+            return Err(AkitaError::InvalidSetup(
+                "projected L2 fold radix or digit depth exceeds the field decomposition or the \
+                 2^31 - 1 cell bound"
+                    .to_string(),
+            ));
+        }
+        Ok(())
+    }
+
     /// Atomic descriptor encoding, in declared field order.
     ///
     /// Byte-neutral only where `(log_basis, num_digits)` is already contiguous.

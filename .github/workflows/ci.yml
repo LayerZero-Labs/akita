@@ -447,7 +447,9 @@ jobs:
           cache-save-if: ${{ github.ref == 'refs/heads/main' }}
           components: clippy
       - name: Test the opt-in projected L2 norm check
-        run: cargo test --release -p akita-challenges -p akita-params -p akita-schedules -p akita-types --lib --features akita-challenges/parallel,akita-params/projected-l2
+        run: |
+          cargo test --release -p akita-challenges -p akita-params -p akita-schedules -p akita-types --lib --features akita-challenges/parallel,akita-params/projected-l2
+          cargo test --release -p akita-config --features projected-l2 --test trusted_schedule_artifact
       - name: Check the opt-in projected L2 targets
         run: |
           cargo clippy -p akita-challenges -p akita-params --all-targets --release --features akita-challenges/parallel,akita-params/projected-l2 -- -D warnings

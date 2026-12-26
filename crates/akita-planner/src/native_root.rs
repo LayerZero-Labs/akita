@@ -425,7 +425,8 @@ mod tests {
         proof_optimized::fp128::Dense, CommitmentConfig, RecursiveCommitmentConfig,
     };
     use akita_params::{
-        ChunkedWitnessCfg, CommittedGroupParams, GroupOpenPhaseParams, SetupContributionMode,
+        ChallengeFilter, ChunkedWitnessCfg, CommittedGroupParams, GroupOpenPhaseParams,
+        ProjectedL2Params, SetupContributionMode,
     };
     use akita_schedules::ValidatedScheduleCatalog;
 
@@ -854,6 +855,13 @@ mod tests {
             .profile
             .inner
             .matrix = small_modulus_inner_matrix();
+        let mut projected_root = schedule.clone();
+        projected_root.root.params.projected_l2 = Some(ProjectedL2Params {
+            response_acceptance_cap: 1,
+            parts: Vec::new(),
+            pieces: Vec::new(),
+            challenge_filter: ChallengeFilter::Unfiltered,
+        });
         let mut narrow_root = schedule.clone();
         let own = narrow_root.root.params.own_group_mut();
         own.opening.log_basis_open = 2;
@@ -862,6 +870,10 @@ mod tests {
             (
                 small_modulus_root,
                 "trusted geometry: root small-modulus group",
+            ),
+            (
+                projected_root,
+                "trusted geometry: root projected L2 norm check",
             ),
             (narrow_root, "trusted geometry: root witness basis"),
             (no_fold, "trusted geometry: no recursive fold"),

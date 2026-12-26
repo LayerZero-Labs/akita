@@ -265,7 +265,7 @@ where
                     let Some(challenges) = draw_group_fold_challenges::<F, E, _>(
                         &mut preview,
                         &group.params,
-                        root_lp.challenge_filter(),
+                        root_lp.fold_challenge_rule(),
                         group.num_polynomials,
                     )?
                     else {
@@ -339,7 +339,7 @@ where
                 draw_group_fold_challenges::<F, E, _>(
                     &mut live,
                     &group.params,
-                    root_lp.challenge_filter(),
+                    root_lp.fold_challenge_rule(),
                     group.num_polynomials,
                 )?
             };
@@ -539,7 +539,7 @@ mod tests {
         let challenges = draw_group_fold_challenges::<F, F, _>(
             &mut draw,
             &params.final_group(),
-            params.challenge_filter(),
+            params.fold_challenge_rule(),
             2,
         )
         .unwrap()
@@ -593,7 +593,7 @@ mod tests {
             assert!(draw_group_fold_challenges::<F, F, _>(
                 &mut draw,
                 &params.final_group(),
-                params.challenge_filter(),
+                params.fold_challenge_rule(),
                 1
             )
             .is_err());

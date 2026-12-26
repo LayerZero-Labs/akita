@@ -11,12 +11,12 @@ use akita_params::TerminalResponseShape;
 use akita_params::{
     shared_d_digit_log_basis, validate_role_dims, CommitmentSliceGeometry,
     CommittedGroupBatchProfile, CommittedGroupParams, DecompositionParams, FoldSchedule,
-    GadgetDigits, GroupOpenPhaseParams, ProjectedCells, SegmentBound, TerminalFoldParams,
-    TerminalZEncoding,
+    GadgetDigits, GroupOpenPhaseParams, ProjectedCells, SegmentBound, SisL2TableDigest,
+    TerminalFoldParams, TerminalZEncoding,
 };
 
 use crate::candidate::{l2_inner_matrix, selective_l2_inner_matrix, SelectiveL2CandidateGeometry};
-use crate::runtime::validate_policy;
+use crate::runtime::{validate_policy, walk_nonterminal_levels};
 use crate::traversal::{visit_schedule_groups, ScheduleGroup, ScheduleGroupPosition};
 use crate::PlannerPolicy;
 
@@ -47,9 +47,11 @@ fn audit_digit_ranges(schedule: &FoldSchedule, field_bits: u32) -> Result<(), Ak
                 )
             })
         };
-        let params = match group {
-            ScheduleGroup::Frozen { params, .. } => params,
-            ScheduleGroup::Final { params, .. } => params.own_group(),
+        let (params, projected) = match group {
+            ScheduleGroup::Frozen { params, .. } => (params, false),
+            ScheduleGroup::Final { params, .. } => {
+                (params.own_group(), params.projected_l2.is_some())
+            }
             ScheduleGroup::Terminal { params, .. } => {
                 check("A", params.inner.digits)?;
                 return check("fold", params.fold);
@@ -62,10 +64,15 @@ fn audit_digit_ranges(schedule: &FoldSchedule, field_bits: u32) -> Result<(), Ak
             "opening",
             GadgetDigits::new(opening.log_basis_open, opening.num_digits_open),
         )?;
-        check(
-            "fold",
-            GadgetDigits::new(opening.log_basis_open, opening.num_digits_fold),
-        )
+        let fold = GadgetDigits::new(opening.log_basis_open, opening.num_digits_fold);
+        if projected {
+            // A projected-L2 level's fold digits are bounded by its cell
+            // bound, not by a signed-digit kernel.
+            return fold
+                .validate_projected_fold(field_bits)
+                .map_err(|error| invalid(&label, &error.to_string()));
+        }
+        check("fold", fold)
     })
 }
 
@@ -386,7 +393,7 @@ fn audit_committed_params(
                 .ok_or_else(|| invalid(label, "projected L2 level without a stored form"))?;
             let family = params
                 .own_group()
-                .fold_challenge_family(params.challenge_filter())?;
+                .fold_challenge_family(params.fold_challenge_rule())?;
             let physical_response_len = expected_a_width
                 .checked_mul(dims.d_a())
                 .ok_or_else(|| invalid(label, "A physical response length overflow"))?;
@@ -668,6 +675,26 @@ fn audit_terminal(
 }
 
 /// Re-audit one complete expanded row against the policy the verifier trusts.
+/// Admission of a schedule with a projected-L2 level. The verifier bounds the
+/// level's B and D openings by the audited Euclidean table, so the policy must
+/// name the current one; and every nonterminal fold's shape is derived
+/// against its schedule predecessor and successor, which runs the level's
+/// checks before the row is trusted.
+fn audit_projected_levels(
+    profiles: &CommittedGroupBatchProfile,
+    schedule: &FoldSchedule,
+    policy: &PlannerPolicy,
+) -> Result<(), AkitaError> {
+    if policy.sis_l2_table_digest != SisL2TableDigest::CURRENT {
+        return Err(invalid(
+            "schedule",
+            "projected L2 norm check requires the current audited Euclidean table",
+        ));
+    }
+    walk_nonterminal_levels(schedule, policy, profiles.opening_layout()?)?;
+    Ok(())
+}
+
 pub(crate) fn audit_resolved_schedule(
     profiles: &CommittedGroupBatchProfile,
     schedule: &FoldSchedule,
@@ -708,6 +735,10 @@ pub(crate) fn audit_resolved_schedule(
         }
     }
 
+    if schedule.has_projected_l2_level() {
+        audit_projected_levels(profiles, schedule, policy)?;
+    }
+
     visit_schedule_groups(schedule, |group| {
         let label = group.position().to_string();
         match group {
@@ -745,9 +776,9 @@ mod tests {
     use super::*;
     use crate::{PlannerCostModelId, RingDimensionSchedule, SelectionPolicyId};
     use akita_params::{
-        ChunkedWitnessCfg, InnerRoleParams, SisL2TableDigest, SisModulusProfileId,
-        SisSecurityPolicyId, SisTableDigest, TailSegmentGroupLayout, TailSegmentLayout,
-        TerminalCoeffWidth, TerminalResponsePolicyId,
+        ChunkedWitnessCfg, InnerRoleParams, SisModulusProfileId, SisSecurityPolicyId,
+        SisTableDigest, TailSegmentGroupLayout, TailSegmentLayout, TerminalCoeffWidth,
+        TerminalResponsePolicyId,
     };
 
     const INNER_WIDTH: usize = 16;

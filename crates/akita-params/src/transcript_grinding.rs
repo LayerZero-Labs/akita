@@ -32,8 +32,10 @@ pub const FOLD_COORDINATE_ORACLE_REVISION: u16 = 2;
 /// A batch folded into an enclosing proof is priced at this bound, because
 /// the public plan is fixed before the collection's size is known.
 pub const MAX_SETUP_BATCH_CLAIMS: usize = 1 << 16;
-/// Most projected parts, hence projection seeds, of one projected-L2 level:
-/// the seed site's error `n_P·2^-136` stays within `2^-128`.
+/// Most projected parts, hence projection seeds, of one projected-L2 level: a
+/// size limit on the level's message and batched claims. The seed site's
+/// error is the largest part's projection error, whatever the part count
+/// (`specs/projected-l2-norm-check-proofs.md`, Lemma 5).
 pub const MAX_PROJECTION_PARTS: u64 = 1 << 8;
 /// Exclusive upper bound on expanded transcript queries in a complete plan.
 ///
@@ -118,9 +120,9 @@ impl SumcheckProtocol {
 
 /// Fixed-width logical query identity in verifier replay order.
 ///
-/// Site identifier 117 and canonical discriminator 19 are reserved for the
-/// zero-knowledge branch `whiteout/e2e`; the projected-L2 sites start after
-/// them.
+/// Site identifier 117 and canonical discriminator 19 belong to the
+/// zero-knowledge sites (`specs/projected-l2-norm-check.md`, Protocol:
+/// messages and transcript order); the projected-L2 sites start after them.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum GrindingSite {
     EvaluationBatch {

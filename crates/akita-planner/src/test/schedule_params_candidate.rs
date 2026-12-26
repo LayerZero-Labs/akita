@@ -508,7 +508,9 @@ fn packing_split_bounds_preserve_the_exhaustive_candidate_frontier() {
 #[test]
 fn root_packing_candidates_use_adversarial_linf_and_exact_d_width() {
     use akita_config::{policy_of, proof_optimized::fp64::Dense, CommitmentConfig};
-    use akita_params::{InnerCommitSecurityRoute, OpeningMethod, ScheduleLookupKey};
+    use akita_params::{
+        FoldPredecessor, InnerCommitSecurityRoute, OpeningMethod, ScheduleLookupKey,
+    };
 
     let policy = policy_of::<Dense>(akita_params::ChunkedWitnessCfg::default_non_chunked());
     let dimensions = CommitmentRingDims {
@@ -541,7 +543,7 @@ fn root_packing_candidates_use_adversarial_linf_and_exact_d_width() {
     let packing_payload = akita_schedules::planner_support::nonterminal_level_payload_bytes(
         &policy,
         first_params,
-        None,
+        FoldPredecessor::Unplanned,
         &opening_layout,
         akita_params::FoldSuccessor::Terminal(&terminal),
         *first_next_witness_len,
@@ -562,7 +564,7 @@ fn root_packing_candidates_use_adversarial_linf_and_exact_d_width() {
                     *first_next_witness_len,
                 )
                 .unwrap(),
-            None,
+            FoldPredecessor::Unplanned,
             None,
         )
         .and_then(|shape| shape.encoded_len(
@@ -1175,6 +1177,7 @@ fn setup_prefix_cache_separates_equal_width_opening_methods() {
 #[test]
 fn runtime_eor_pricing_uses_larger_incoming_prefix_arity() {
     use akita_config::{policy_of, proof_optimized::fp128::OneHot};
+    use akita_params::FoldPredecessor;
 
     let mut policy = policy_of::<OneHot>(akita_params::ChunkedWitnessCfg::default_non_chunked());
     policy.claim_ext_degree = 2;
@@ -1230,7 +1233,7 @@ fn runtime_eor_pricing_uses_larger_incoming_prefix_arity() {
                 output_witness_len,
             )
             .unwrap(),
-        None,
+        FoldPredecessor::Unplanned,
         None,
     )
     .and_then(|shape| {
@@ -1244,7 +1247,7 @@ fn runtime_eor_pricing_uses_larger_incoming_prefix_arity() {
     let runtime = akita_schedules::planner_support::nonterminal_level_payload_bytes(
         &policy,
         &params,
-        None,
+        FoldPredecessor::Unplanned,
         &opening_layout,
         akita_params::FoldSuccessor::Terminal(&terminal),
         output_witness_len,

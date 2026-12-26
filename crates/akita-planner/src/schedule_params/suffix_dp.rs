@@ -6,8 +6,8 @@ use std::{
 
 use akita_error::AkitaError;
 use akita_params::{
-    active_setup_field_len, CommitmentRingDims, CommittedGroupParams, OpeningClaimsLayout,
-    PolynomialGroupLayout, TerminalResponseShape,
+    active_setup_field_len, CommitmentRingDims, CommittedGroupParams, FoldPredecessor,
+    OpeningClaimsLayout, PolynomialGroupLayout, TerminalResponseShape,
 };
 use akita_params::{terminal_response_planner_bytes, ScheduleLookupKey};
 
@@ -161,9 +161,9 @@ impl PendingQueryEdge {
             policy,
             &producer,
             // Extension seam: projected L2 norm check (#538). Only a projected-L2
-            // level reads its predecessor's witness bound, and the planner places
-            // none; projected-L2 placement passes that bound here.
-            None,
+            // level reads its predecessor, and the planner places none;
+            // projected-L2 placement passes the edge's predecessor here.
+            FoldPredecessor::Unplanned,
             &self.opening_layout,
             successor,
             output_len,
@@ -474,9 +474,9 @@ fn child_edge_price(
         edge.policy,
         &edge.candidate_params,
         // Extension seam: projected L2 norm check (#538). Only a projected-L2
-        // level reads its predecessor's witness bound, and the planner places
-        // none; projected-L2 placement passes that bound here.
-        None,
+        // level reads its predecessor, and the planner places none;
+        // projected-L2 placement passes the edge's predecessor here.
+        FoldPredecessor::Unplanned,
         edge.opening_layout,
         successor,
         suffix
@@ -618,9 +618,9 @@ fn direct_edge_lower_bound(
         policy.claim_ext_degree,
         relation_geometry,
         // Extension seam: projected L2 norm check (#538). Only a projected-L2
-        // level reads its predecessor's witness bound, and the planner places
-        // none; projected-L2 placement passes that bound here.
-        None,
+        // level reads its predecessor, and the planner places none;
+        // projected-L2 placement passes the edge's predecessor here.
+        FoldPredecessor::Unplanned,
         None,
     )?
     .encoded_len(

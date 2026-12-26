@@ -152,9 +152,9 @@ impl CommittedGroupParams {
     ///
     /// # Errors
     ///
-    /// Returns [`AkitaError::InvalidSetup`] when a basis has no signed-digit
-    /// kernel, a piece names a plane or part outside the fold, or a bound
-    /// overflows.
+    /// Returns [`AkitaError::InvalidSetup`] when a radix is below 2, the fold
+    /// has no fold digit, a piece names a plane or part outside the fold or
+    /// the whole response of a fold of several digits, or a bound overflows.
     pub fn projected_cell_bounds(
         &self,
         predecessor_coeff_abs: Option<u64>,
@@ -163,12 +163,12 @@ impl CommittedGroupParams {
             return Ok(None);
         };
         let own = self.own_group();
+        // A balanced digit of radix `2^log_basis` is at most half the radix.
         let digit_abs = |log_basis: u32| {
-            balanced_signed_digit_abs_bound(log_basis)
-                .map(u128::from)
-                .ok_or_else(|| {
-                    AkitaError::InvalidSetup("projected L2 basis has no signed-digit kernel".into())
-                })
+            log_basis
+                .checked_sub(1)
+                .and_then(|shift| 1u128.checked_shl(shift))
+                .ok_or_else(|| AkitaError::InvalidSetup("projected L2 radix is below 2".into()))
         };
         let response = group_response_abs(
             own,
@@ -177,17 +177,12 @@ impl CommittedGroupParams {
         )?
         .min(stored.response_acceptance_cap.isqrt());
         let planes = self.num_digits_fold();
+        let top_plane = planes.checked_sub(1).ok_or_else(|| {
+            AkitaError::InvalidSetup("projected L2 level has no fold digit".into())
+        })?;
         let low = digit_abs(own.log_basis_open())?;
-        let radix = 1u128
-            .checked_shl(own.log_basis_open())
-            .ok_or_else(overflow)?;
-        let (top_scale, low_weights) = top_plane_scale(radix, planes).ok_or_else(overflow)?;
-        let top = low
-            .checked_mul(low_weights)
-            .and_then(|low_reach| response.checked_add(low_reach))
-            .ok_or_else(overflow)?
-            / top_scale;
-        let plane_abs = |plane: u32| match (plane as usize).cmp(&planes.saturating_sub(1)) {
+        let top = self.top_fold_digit_abs(response)?;
+        let plane_abs = |plane: u32| match (plane as usize).cmp(&top_plane) {
             std::cmp::Ordering::Less => Ok(low),
             std::cmp::Ordering::Equal => Ok(top),
             std::cmp::Ordering::Greater => Err(AkitaError::InvalidSetup(
@@ -199,7 +194,13 @@ impl CommittedGroupParams {
         for piece in &stored.pieces {
             let cell_abs = match piece.cells {
                 ProjectedCells::Response if planes == 1 => response,
-                ProjectedCells::Response => low.max(top),
+                ProjectedCells::Response => {
+                    return Err(AkitaError::InvalidSetup(
+                        "projected L2 piece covers the whole response of a level of several \
+                         fold digits"
+                            .into(),
+                    ))
+                }
                 ProjectedCells::ResponsePlane { plane } => plane_abs(plane)?,
                 ProjectedCells::Opening => low,
                 ProjectedCells::InnerImage => digit_abs(own.log_basis_outer())?,
@@ -215,6 +216,34 @@ impl CommittedGroupParams {
             pieces,
             parts,
         }))
+    }
+
+    /// Bound on the top fold digit of a response coefficient of magnitude at
+    /// most `response`: `⌊(response + H_low)/M⌋` with `M = B^{δ−1}` and
+    /// `H_low = (B/2)·(M − 1)/(B − 1)`, which is `response` itself at
+    /// `δ = 1`.
+    fn top_fold_digit_abs(&self, response: u128) -> Result<u128, AkitaError> {
+        let log_basis = self.own_group().log_basis_open();
+        let radix = 1u128.checked_shl(log_basis).ok_or_else(overflow)?;
+        let (top_scale, low_weights) =
+            top_plane_scale(radix, self.num_digits_fold()).ok_or_else(overflow)?;
+        Ok(low_weights
+            .checked_mul(radix / 2)
+            .and_then(|low_reach| response.checked_add(low_reach))
+            .ok_or_else(overflow)?
+            / top_scale)
+    }
+
+    /// The largest cell of a projected-L2 fold's witness its honest prover
+    /// can emit, or `None` on a fold without the norm check: the top fold
+    /// digit of a response the acceptance cap `Z_acc` admits, whose
+    /// coefficients are at most `⌊√Z_acc⌋` whatever the predecessor. Every
+    /// other cell is a balanced digit of [`Self::witness_log_basis`].
+    pub(crate) fn projected_witness_cell_abs(&self) -> Result<Option<u128>, AkitaError> {
+        self.projected_l2
+            .as_ref()
+            .map(|stored| self.top_fold_digit_abs(stored.response_acceptance_cap.isqrt()))
+            .transpose()
     }
 
     /// Largest worst-case contribution of one block to a response of this

@@ -24,6 +24,12 @@ use std::collections::BTreeSet;
 /// views written by an earlier version must be regenerated.
 const VERIFIER_MAGIC: [u8; 8] = *b"AKSCVFY2";
 
+/// Magic of a view that carries a row with a projected-L2 level, whose binary
+/// forms (the level's stored form and its Euclidean B and D keys) a version-2
+/// reader cannot decode. A view without such a row keeps version 2 and its
+/// bytes, and a version-2 reader rejects this magic as an unsupported version.
+const PROJECTED_L2_VERIFIER_MAGIC: [u8; 8] = *b"AKSCVFY3";
+
 /// Byte bound for a view: the full identity list plus one JSON row's budget
 /// for the carried rows. It bounds decoding before any count check runs.
 const MAX_VERIFIER_VIEW_BYTES: usize =
@@ -87,6 +93,11 @@ impl ValidatedScheduleCatalog {
                     })
             })
             .collect::<Result<Vec<_>, _>>()?;
+        let magic = if rows.iter().any(|row| row.schedule.has_projected_l2_level()) {
+            PROJECTED_L2_VERIFIER_MAGIC
+        } else {
+            VERIFIER_MAGIC
+        };
         let row_digests = match &self.coverage {
             CatalogCoverage::Complete => self
                 .rows()
@@ -96,7 +107,7 @@ impl ValidatedScheduleCatalog {
             CatalogCoverage::Selected { row_digests } => row_digests.concat(),
         };
         let artifact = BinaryVerifierCatalog {
-            magic: VERIFIER_MAGIC,
+            magic,
             protocol_epoch: AKITA_INSTANCE_DESCRIPTOR_VERSION,
             policy_digest: self.policy_digest,
             family_name: self.family_name.clone(),
@@ -140,7 +151,7 @@ impl ValidatedScheduleCatalog {
             .map_err(|error| {
                 AkitaError::InvalidSetup(format!("invalid verifier catalog header: {error}"))
             })?;
-        if header.magic != VERIFIER_MAGIC
+        if ![VERIFIER_MAGIC, PROJECTED_L2_VERIFIER_MAGIC].contains(&header.magic)
             || header.protocol_epoch != AKITA_INSTANCE_DESCRIPTOR_VERSION
         {
             return Err(AkitaError::InvalidSetup(
@@ -213,7 +224,8 @@ impl ValidatedScheduleCatalog {
         );
         catalog.coverage = CatalogCoverage::Selected { row_digests };
         // Like the JSON artifact, a view has one encoding: re-encoding rejects
-        // overlong varints and carried rows out of digest order.
+        // overlong varints, carried rows out of digest order and a version
+        // other than the one the carried rows select.
         let selections = catalog
             .rows()
             .map(|row| row.selection())

@@ -1,4 +1,5 @@
 use super::offloaded_witness_contracts;
+use akita_params::FoldPredecessor;
 use std::collections::VecDeque;
 
 fn memo_key(level: usize, incoming_setup_prefix: Option<usize>) -> super::ScheduleMemoKey {
@@ -156,7 +157,7 @@ fn parent_observable_key_tracks_grinding_successor_geometry() {
         akita_schedules::planner_support::nonterminal_level_payload_bytes(
             &policy,
             &evaluation_trace,
-            None,
+            FoldPredecessor::Unplanned,
             &opening_layout,
             akita_params::FoldSuccessor::Recursive(&evaluation_trace),
             512,
@@ -165,7 +166,7 @@ fn parent_observable_key_tracks_grinding_successor_geometry() {
         akita_schedules::planner_support::nonterminal_level_payload_bytes(
             &policy,
             &evaluation_trace,
-            None,
+            FoldPredecessor::Unplanned,
             &opening_layout,
             akita_params::FoldSuccessor::Recursive(&wider_opening),
             512,

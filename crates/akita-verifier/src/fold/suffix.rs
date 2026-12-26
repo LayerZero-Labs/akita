@@ -11,8 +11,8 @@ use crate::stages::opening_claims::{
 };
 use akita_error::AkitaError;
 use akita_params::{
-    BasisMode, CommittedGroupParams, FoldParams, FoldProofShape, FoldSchedule, OpeningClaimsLayout,
-    RelationWitnessGeometry, SetupContributionMode, TerminalFoldParams,
+    BasisMode, CommittedGroupParams, FoldParams, FoldPredecessor, FoldProofShape, FoldSchedule,
+    OpeningClaimsLayout, RelationWitnessGeometry, SetupContributionMode, TerminalFoldParams,
 };
 use akita_serialization::AkitaSerialize;
 use akita_transcript::ChallengeCodec;
@@ -104,7 +104,7 @@ fn prepare_fold_replay<'a, F, E, G: ClaimReplay<F, E>>(
     level: u32,
     current_state: &SuffixVerifierState<F, E, G::Claim>,
     lp: &'a CommittedGroupParams,
-    predecessor: &CommittedGroupParams,
+    predecessor: FoldPredecessor<'_>,
     output_witness_len: usize,
     next_params: Option<&'a FoldParams>,
     terminal: &TerminalFoldParams,
@@ -271,12 +271,13 @@ where
             next_witness_ring_dim,
             output_witness_len,
         )?,
-        Some(predecessor),
+        predecessor,
         next_params.map(|next| &next.params),
     )?;
     // Extension seam: projected L2 norm check (#538). Refuses a projected-L2
-    // level before any of its transcript activity; the norm-check engines
-    // take its place here.
+    // level once its opening claims are bound and reduced, before its
+    // opening payload and norm-check messages; the norm-check engines take
+    // its place here.
     fold_shape.digit_range_plan()?;
     fold_shape.validate_base_field_bits(F::MODULUS_BITS)?;
     let opening_payload = receive_opening_payload::<F, E, _>(
@@ -335,10 +336,9 @@ where
         return Err(AkitaError::InvalidProof);
     }
     let next = schedule.recursive_folds.get(offset + 1);
-    let predecessor = offset
-        .checked_sub(1)
-        .and_then(|previous| schedule.recursive_folds.get(previous))
-        .map_or(&schedule.root.params, |previous| &previous.params);
+    let predecessor = schedule
+        .fold_predecessor(offset + 1)
+        .map_err(|_| AkitaError::InvalidProof)?;
     let prepared = prepare_fold_replay::<F, E, _>(
         setup,
         grinding,

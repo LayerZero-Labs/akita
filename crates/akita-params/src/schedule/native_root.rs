@@ -39,7 +39,7 @@ impl FoldSchedule {
     /// no setup prefix.
     ///
     /// The row passes when its root has no group with a small-modulus inner
-    /// matrix, a canonical input, no chunk ends, an output of exactly
+    /// matrix and no projected-L2 norm check, a canonical input, no chunk ends, an output of exactly
     /// `physical_cells`, no accumulated setup prefix and a witness basis of at
     /// least `log_digit_bound` bits, and
     /// when its first recursive fold reads exactly `physical_cells` cells as
@@ -77,6 +77,13 @@ impl FoldSchedule {
             .all(|group| group.profile.small_modulus_matrix_key().is_none());
         let root_conditions = [
             (field_groups_only, "root small-modulus group"),
+            // A native root keeps its digit-range check: it emits its digits
+            // through its own transport, which proves no projected-L2 norm
+            // check.
+            (
+                root.params.projected_l2.is_none(),
+                "root projected L2 norm check",
+            ),
             (
                 root.input_witness_len == canonical_input,
                 "root input length",

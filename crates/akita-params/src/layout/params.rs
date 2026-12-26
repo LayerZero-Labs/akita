@@ -65,6 +65,7 @@ mod descriptor;
 mod groups;
 mod own_group;
 mod precommitted;
+mod stored_form;
 pub(crate) use descriptor::append_sparse_challenge_descriptor_bytes as append_schedule_sparse_challenge_descriptor_bytes;
 use groups::FoldGroups;
 pub use precommitted::{
@@ -90,7 +91,7 @@ pub fn shared_d_digit_log_basis(
 /// Combines ring dimension, Ajtai matrix descriptions, block geometry,
 /// sparse-challenge configuration, and digit decomposition depths into a
 /// single authoritative struct.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommittedGroupParams {
     /// Every group this fold consumes or commits, in canonical order: an
     /// incoming setup prefix, then the frozen precommitted groups, then this
@@ -116,14 +117,11 @@ pub struct CommittedGroupParams {
     /// Multi-chunk witness layout this level commits under.
     pub witness_chunk: crate::witness::ChunkedWitnessCfg,
     /// Successor source-block width for a multi-chunk producer; absent otherwise.
-    #[serde(default)]
     pub successor_block_len: Option<usize>,
     /// Endpoints of this fold's inherited own-group block partition.
-    #[serde(default)]
     pub witness_chunk_ends: Vec<usize>,
     /// Stored form of the projected L2 norm check, on a level that runs it
     /// in place of the Stage 1 digit-range proof (#538); absent otherwise.
-    #[serde(default, deserialize_with = "projected_l2_wire::deserialize")]
     pub projected_l2: Option<crate::layout::projected_l2::ProjectedL2Params>,
     /// Evaluation blinding ring columns appended to the shared D matrix after
     /// every group's opening segment.
@@ -131,68 +129,7 @@ pub struct CommittedGroupParams {
     /// Extension seam: evaluation blinding columns (akita#120). Schedule
     /// formats omit this field. Decoded and planned schedules use zero
     /// blinding columns, so the D matrix contains only the opening columns.
-    #[serde(skip)]
     pub eval_blinding_cols: usize,
-}
-
-/// Serde form of [`CommittedGroupParams::projected_l2`].
-///
-/// Text formats omit the field when it is absent and carry the stored form
-/// otherwise. Binary formats such as postcard carry no field names and no tag
-/// that could mark a trailing field, so they write nothing when it is absent,
-/// read it as absent, and refuse to write a stored form.
-mod projected_l2_wire {
-    use crate::layout::projected_l2::ProjectedL2Params;
-    use serde::{Deserialize, Deserializer};
-
-    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
-        deserializer: D,
-    ) -> Result<Option<ProjectedL2Params>, D::Error> {
-        if deserializer.is_human_readable() {
-            Option::deserialize(deserializer)
-        } else {
-            Ok(None)
-        }
-    }
-}
-
-/// Text formats omit the multi-chunk fields when they are unset, so
-/// single-chunk JSON catalog rows keep their bytes. Binary formats such as
-/// postcard carry no field names and cannot skip a field the decoder still
-/// reads, so they always carry both.
-impl serde::Serialize for CommittedGroupParams {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        use serde::ser::SerializeStruct;
-
-        let omit_unset = serializer.is_human_readable();
-        let mut state = serializer.serialize_struct("CommittedGroupParams", 9)?;
-        state.serialize_field("groups", &self.groups)?;
-        state.serialize_field("open_matrix", &self.open_matrix)?;
-        state.serialize_field("payload_mode", &self.payload_mode)?;
-        state.serialize_field("ring_relation_mode", &self.ring_relation_mode)?;
-        state.serialize_field("source_encoding", &self.source_encoding)?;
-        state.serialize_field("witness_chunk", &self.witness_chunk)?;
-        if omit_unset && self.successor_block_len.is_none() {
-            state.skip_field("successor_block_len")?;
-        } else {
-            state.serialize_field("successor_block_len", &self.successor_block_len)?;
-        }
-        if omit_unset && self.witness_chunk_ends.is_empty() {
-            state.skip_field("witness_chunk_ends")?;
-        } else {
-            state.serialize_field("witness_chunk_ends", &self.witness_chunk_ends)?;
-        }
-        match &self.projected_l2 {
-            None => state.skip_field("projected_l2")?,
-            Some(stored) if omit_unset => state.serialize_field("projected_l2", stored)?,
-            Some(_) => {
-                return Err(serde::ser::Error::custom(
-                    "binary schedule encoding has no projected-L2 form",
-                ))
-            }
-        }
-        state.end()
-    }
 }
 
 impl CommittedGroupParams {
@@ -584,12 +521,14 @@ impl CommittedGroupParams {
         self.groups.as_slice()
     }
 
-    /// The challenge filter this fold's groups draw under on a projected-L2
-    /// level; `None` on any other level, which keeps the selective-L2 rule.
-    pub fn challenge_filter(&self) -> Option<crate::ChallengeFilter> {
-        self.projected_l2
-            .as_ref()
-            .map(|stored| stored.challenge_filter)
+    /// The rule this fold's groups draw their fold challenges under: the
+    /// stored filter choice on a projected-L2 level, the selective-L2 rule on
+    /// any other.
+    pub fn fold_challenge_rule(&self) -> crate::FoldChallengeRule {
+        match &self.projected_l2 {
+            Some(stored) => crate::FoldChallengeRule::ProjectedL2(stored.challenge_filter),
+            None => crate::FoldChallengeRule::SelectiveL2,
+        }
     }
 
     /// Widest balanced basis emitted into this producer's recursive witness.
@@ -602,22 +541,35 @@ impl CommittedGroupParams {
 
     /// Bound `B` such that every coefficient `c` of this producer's recursive
     /// witness satisfies `-B <= c < B`: the balanced range of
-    /// [`Self::witness_log_basis`].
+    /// [`Self::witness_log_basis`], widened on a projected-L2 fold to cover
+    /// the top fold digit of a response its acceptance cap admits, which the
+    /// norm check bounds instead of a digit range.
     ///
-    /// Extension seam: projected L2 norm check (#538). The CPU backend sizes
-    /// the storage of the witness an ordinary fold builds from this bound,
-    /// and checks that witness and every imported successor witness against
-    /// it. A fold whose witness is bounded by a norm check instead of a digit
-    /// range reports its bound here.
+    /// The CPU backend sizes the storage of the witness an ordinary fold
+    /// builds from this bound, and checks that witness and every imported
+    /// successor witness against it; the successor's response capacity check
+    /// reads it as its source bound.
     ///
     /// # Errors
     ///
-    /// Returns [`AkitaError::InvalidSetup`] when the basis has no signed-digit
-    /// kernel.
+    /// Returns [`AkitaError::InvalidSetup`] when the basis of a digit-range
+    /// fold has no signed-digit kernel, or a projected-L2 bound overflows
+    /// `u64`.
     pub fn witness_coeff_abs(&self) -> Result<u64, AkitaError> {
-        crate::balanced_signed_digit_abs_bound(self.witness_log_basis()).ok_or_else(|| {
-            AkitaError::InvalidSetup("witness log basis has no signed-digit kernel".into())
-        })
+        let log_basis = self.witness_log_basis();
+        let Some(top) = self.projected_witness_cell_abs()? else {
+            return crate::balanced_signed_digit_abs_bound(log_basis).ok_or_else(|| {
+                AkitaError::InvalidSetup("witness log basis has no signed-digit kernel".into())
+            });
+        };
+        log_basis
+            .checked_sub(1)
+            .and_then(|shift| 1u128.checked_shl(shift))
+            .zip(top.checked_add(1))
+            .and_then(|(digit, top)| u64::try_from(digit.max(top)).ok())
+            .ok_or_else(|| {
+                AkitaError::InvalidSetup("projected L2 witness bound overflows u64".into())
+            })
     }
 
     /// One group of this fold's opening batch, as a concrete group.

@@ -13,7 +13,9 @@ use crate::sis::{
     InnerCommitModulus, InnerCommitSecurityRoute, SisL2TableDigest, SisMatrixRole,
     SisModulusProfileId, SisSecurityPolicyId, SisTableDigest,
 };
-use crate::{ChallengeFilter, CommitmentRingDims, DecompositionParams, SegmentBound};
+use crate::{
+    ChallengeFilter, CommitmentRingDims, DecompositionParams, FoldChallengeRule, SegmentBound,
+};
 
 /// Schedule-selected procedure for opening one committed group.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -304,6 +306,7 @@ impl GroupOpenPhaseParams {
         let frozen_b_bound = rounded_up_collision_bound(
             policy.sis_security_policy,
             policy.sis_table_digest,
+            // A digit-range bound reads no Euclidean table.
             SisL2TableDigest::CURRENT,
             policy.sis_modulus_profile,
             SisMatrixRole::Outer,
@@ -351,6 +354,7 @@ impl GroupOpenPhaseParams {
         let required_b_bound = rounded_up_collision_bound(
             policy.sis_security_policy,
             policy.sis_table_digest,
+            // A digit-range bound reads no Euclidean table.
             SisL2TableDigest::CURRENT,
             policy.sis_modulus_profile,
             SisMatrixRole::Outer,
@@ -548,8 +552,8 @@ impl GroupOpenPhaseParams {
     }
 
     /// Fold-challenge family this group draws under its opening method and
-    /// certified A-security route. `filter` is the opening level's
-    /// [`crate::CommittedGroupParams::challenge_filter`].
+    /// certified A-security route. `rule` is the opening level's
+    /// [`crate::CommittedGroupParams::fold_challenge_rule`].
     ///
     /// Transcript pricing and both fold draws read this one value, so the
     /// challenge set the proof of work is priced against is the set drawn.
@@ -568,18 +572,20 @@ impl GroupOpenPhaseParams {
     /// the extension admits it on projected-L2 packing levels.
     pub fn fold_challenge_family(
         &self,
-        filter: Option<ChallengeFilter>,
+        rule: FoldChallengeRule,
     ) -> Result<FoldChallengeFamily, AkitaError> {
         let matrix = self.inner_commit_matrix_params();
         let d_a = matrix.ring_dimension();
         let config = self.fold_challenge_config();
         match self.opening_method() {
             OpeningMethod::EvaluationTrace => {
-                let rejection = match filter {
-                    Some(filter) => filter.rejection(&config, d_a)?,
-                    None => matches!(matrix.security_route(), InnerCommitSecurityRoute::L2 { .. })
-                        .then(|| config.operator_norm_rejection(d_a))
-                        .flatten(),
+                let rejection = match rule {
+                    FoldChallengeRule::ProjectedL2(filter) => filter.rejection(&config, d_a)?,
+                    FoldChallengeRule::SelectiveL2 => {
+                        matches!(matrix.security_route(), InnerCommitSecurityRoute::L2 { .. })
+                            .then(|| config.operator_norm_rejection(d_a))
+                            .flatten()
+                    }
                 };
                 FoldChallengeFamily::new(
                     FoldChallengeDrawDomain::EvaluationTrace,
@@ -593,11 +599,23 @@ impl GroupOpenPhaseParams {
             } => {
                 let rejection = match matrix.security_route() {
                     InnerCommitSecurityRoute::Linf(_)
-                    | InnerCommitSecurityRoute::LinfSmallModulus { .. } => None,
+                    | InnerCommitSecurityRoute::LinfSmallModulus { .. } => match rule {
+                        FoldChallengeRule::ProjectedL2(ChallengeFilter::Certified) => {
+                            return Err(AkitaError::InvalidSetup(
+                                "a certified challenge filter on a packed group whose A route \
+                                 is L-infinity"
+                                    .into(),
+                            ));
+                        }
+                        FoldChallengeRule::ProjectedL2(ChallengeFilter::Unfiltered)
+                        | FoldChallengeRule::SelectiveL2 => None,
+                    },
                     #[cfg(feature = "projected-l2")]
-                    InnerCommitSecurityRoute::L2 { .. } => match filter {
-                        Some(filter) => filter.rejection(&config, challenge_subring_dimension)?,
-                        None => {
+                    InnerCommitSecurityRoute::L2 { .. } => match rule {
+                        FoldChallengeRule::ProjectedL2(filter) => {
+                            filter.rejection(&config, challenge_subring_dimension)?
+                        }
+                        FoldChallengeRule::SelectiveL2 => {
                             config.projected_l2_operator_norm_rejection(challenge_subring_dimension)
                         }
                     },

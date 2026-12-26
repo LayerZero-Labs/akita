@@ -5,7 +5,7 @@ use akita_error::AkitaError;
 use jolt_field::{ExtField, Field};
 
 use crate::CoefficientPackingChallenges;
-use akita_params::{ChallengeFilter, SubringCoefficientPackingGeometry};
+use akita_params::{FoldChallengeRule, SubringCoefficientPackingGeometry};
 
 /// Runtime value carried by one of Akita's two opening methods.
 ///
@@ -34,15 +34,15 @@ impl OpeningFamily<Challenges, CoefficientPackingChallenges> {
 }
 
 /// Draw one authenticated group's fold challenges under its scheduled opening
-/// method, certified A-security route and its level's challenge filter
-/// ([`akita_params::CommittedGroupParams::challenge_filter`]).
+/// method, certified A-security route and its level's fold-challenge rule
+/// ([`akita_params::CommittedGroupParams::fold_challenge_rule`]).
 ///
 /// Returns `None` when the group's operator-norm pool runs out; see
 /// [`FoldDraw::draw_fold_challenges`].
 pub fn draw_group_fold_challenges<F, E, D>(
     draw: &mut D,
     params: &akita_params::GroupOpenPhaseParams,
-    filter: Option<ChallengeFilter>,
+    rule: FoldChallengeRule,
     num_claims: usize,
 ) -> Result<Option<GroupFoldChallenges>, AkitaError>
 where
@@ -50,7 +50,7 @@ where
     E: ExtField<F>,
     D: FoldDraw,
 {
-    let family = params.fold_challenge_family(filter)?;
+    let family = params.fold_challenge_family(rule)?;
     let packing = match family.domain() {
         FoldChallengeDrawDomain::EvaluationTrace => None,
         FoldChallengeDrawDomain::SubringCoefficientPacking {
