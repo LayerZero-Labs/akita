@@ -431,11 +431,13 @@ pub(crate) struct ProjectedAncestor {
     /// level commits it in as one digit; `None` further on, where the witness
     /// is balanced digits of `current_lb`.
     pub(crate) source_abs: Option<u64>,
-    /// The projected-L2 level's per-attempt loss
-    /// ([`CommittedGroupParams::projected_attempt_loss`]), which the run-out
-    /// limit holds, with the terminal's, to the margin at the schedule's
-    /// fold-level count ([`akita_params::AttemptMargin`]).
-    pub(crate) attempt_loss: u128,
+    /// The largest fold-level count whose run-out margin admits the
+    /// projected-L2 level's per-attempt loss
+    /// ([`akita_params::AttemptMargin::horizon`] of
+    /// [`CommittedGroupParams::projected_attempt_loss`]). The levels after it
+    /// read the loss only through this count, so states whose losses share
+    /// it share one memo entry.
+    pub(crate) horizon: usize,
 }
 
 /// Complete suffix topology. Prefix-bearing states cannot also carry raw
@@ -575,7 +577,7 @@ impl SuffixState<'_> {
         };
         Ok(Some(ProjectedAncestor {
             source_abs: Some(params.witness_coeff_abs(predecessor_abs)?.abs()),
-            attempt_loss: params.projected_attempt_loss()?,
+            horizon: akita_params::AttemptMargin::horizon(params.projected_attempt_loss()?),
         }))
     }
 

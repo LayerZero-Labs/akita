@@ -781,7 +781,7 @@ fn a_projected_successor_is_priced_at_the_producer_bound() {
             current_lb: successor_lb,
             projected: source_abs.map(|abs| super::ProjectedAncestor {
                 source_abs: Some(abs),
-                attempt_loss: 0,
+                horizon: akita_params::MAX_FOLD_LEVELS,
             }),
             source_moment: None,
             dimension_ceiling: projected.params.role_dims(),
@@ -908,7 +908,7 @@ fn a_terminal_after_a_projected_level_fits_the_run_out_margin() {
             current_lb: 4,
             projected: Some(super::ProjectedAncestor {
                 source_abs: None,
-                attempt_loss,
+                horizon: akita_params::AttemptMargin::horizon(attempt_loss),
             }),
             source_moment: crate::response_model::SourceMomentEstimate::new(2_048 * 6),
             dimension_ceiling: akita_params::CommitmentRingDims::uniform(64),
@@ -982,7 +982,7 @@ fn a_fold_reading_a_projected_witness_is_admitted_at_its_bound() {
             current_lb,
             projected: Some(super::ProjectedAncestor {
                 source_abs: Some(source_abs),
-                attempt_loss: 0,
+                horizon: akita_params::AttemptMargin::horizon(0),
             }),
             source_moment: crate::response_model::SourceMomentEstimate::new(
                 current_witness_len as u128 * 6,

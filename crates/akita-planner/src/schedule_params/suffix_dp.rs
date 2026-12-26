@@ -876,9 +876,11 @@ fn price_terminal_candidate(
             Err(AkitaError::UnsupportedSchedule(_)) => return Ok(()),
             Err(error) => return Err(error),
         };
-        if !akita_params::AttemptMargin::at(state.level + 1).is_some_and(|margin| {
-            margin.admits(ancestor.attempt_loss) && margin.admits(terminal_loss)
-        }) {
+        let num_fold_levels = state.level + 1;
+        if num_fold_levels > ancestor.horizon
+            || !akita_params::AttemptMargin::at(num_fold_levels)
+                .is_some_and(|margin| margin.admits(terminal_loss))
+        {
             return Ok(());
         }
     }

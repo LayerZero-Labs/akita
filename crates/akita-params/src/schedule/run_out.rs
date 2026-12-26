@@ -42,6 +42,14 @@ impl AttemptMargin {
     pub const fn admits(self, loss: u128) -> bool {
         loss <= self.0
     }
+
+    /// The largest fold-level count whose margin admits `loss`, `0` when
+    /// none. The margin falls as the count grows, so it admits `loss` at
+    /// exactly the counts from 1 to this one.
+    #[must_use]
+    pub fn horizon(loss: u128) -> usize {
+        ATTEMPT_MARGIN.partition_point(|&margin| loss <= u128::from(margin))
+    }
 }
 
 /// `2^-bits` in units of `2^-64`, rounded up.
@@ -166,5 +174,23 @@ mod tests {
     #[test]
     fn the_attempt_margin_never_increases() {
         assert!(ATTEMPT_MARGIN.windows(2).all(|pair| pair[1] <= pair[0]));
+    }
+
+    /// A loss fits the margin at exactly the fold-level counts up to its
+    /// horizon.
+    #[test]
+    fn the_margin_admits_a_loss_up_to_its_horizon() {
+        for &margin in &ATTEMPT_MARGIN {
+            let margin = u128::from(margin);
+            for loss in [0, margin - 1, margin, margin + 1] {
+                let horizon = AttemptMargin::horizon(loss);
+                for num_fold_levels in 1..=ATTEMPT_MARGIN.len() + 1 {
+                    assert_eq!(
+                        AttemptMargin::at(num_fold_levels).is_some_and(|m| m.admits(loss)),
+                        num_fold_levels <= horizon,
+                    );
+                }
+            }
+        }
     }
 }

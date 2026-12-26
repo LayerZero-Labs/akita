@@ -172,9 +172,8 @@ impl ProjectedLevel<'_> {
             Err(error) => return Err(error),
         };
         // A recursive fold reads the level's witness before the terminal, so
-        // its schedule has at least `level + 3` fold levels; the margin only
-        // falls as that count grows.
-        if !AttemptMargin::at(level + 3).is_some_and(|margin| margin.admits(loss)) {
+        // its schedule has at least `level + 3` fold levels.
+        if AttemptMargin::horizon(loss) < level + 3 {
             return Ok(None);
         }
         Ok(Some(params))
