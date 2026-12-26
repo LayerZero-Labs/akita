@@ -102,8 +102,9 @@ impl OperatorNormRejection {
 pub(crate) enum OperatorNormSelection {
     /// Every fold on the selective-L2 route at the row's ring dimension.
     SelectiveL2,
-    /// Only a family built with the row's rejection. No schedule builds one
-    /// yet; the projected L2 norm check will.
+    /// Only a family built with the row's rejection: the family a
+    /// projected-L2 level draws under its challenge filter
+    /// ([`crate::FoldChallengeDistribution::projected_l2_operator_norm_rejection`]).
     #[cfg(feature = "projected-l2")]
     ProjectedL2,
 }
