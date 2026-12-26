@@ -152,7 +152,8 @@ pub(super) fn base_exact_cache_plan<F: Field + CanonicalEncoding, const D: usize
                     &params,
                     width,
                     rhs_abs_bound,
-                ) else {
+                )?
+                else {
                     return Ok(None);
                 };
                 Ok(Some(ExactCachePlan::Q32 {
@@ -181,7 +182,8 @@ pub(super) fn base_exact_cache_plan<F: Field + CanonicalEncoding, const D: usize
                 &params,
                 width,
                 rhs_abs_bound,
-            ) else {
+            )?
+            else {
                 return Ok(None);
             };
             Ok(Some(ExactCachePlan::Q64 {
@@ -219,7 +221,8 @@ pub(super) fn base_exact_cache_plan<F: Field + CanonicalEncoding, const D: usize
                     &params,
                     width,
                     rhs_abs_bound,
-                ) else {
+                )?
+                else {
                     return Ok(None);
                 };
                 Ok(Some(ExactCachePlan::Q128 {

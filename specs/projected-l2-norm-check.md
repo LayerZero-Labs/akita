@@ -1061,7 +1061,12 @@ prover admission.
   consumers without a kernel for each store, and the `i32` response carrier. A
   schedule is admitted only if every bound fits the widest store, a witness
   whose bound leaves the packed range reaches only consumers with a kernel for
-  its store, and every accepted response bound fits the carrier. Two callers run
+  its store, and every accepted response bound fits the carrier. It also
+  refuses what the CPU backend refuses mid-proof: a fold whose `ê` or `t̂`
+  radix passes `2^8`, past the `i8` digit planes those segments decompose
+  into (`is_i8_log_basis`, the backend's own check), and an inner commitment
+  of more than one digit whose balanced digits miss a witness cell, which the
+  backend refuses rather than wrap. Two callers run
   it: `validate_fold_response_capacity`, which the prover backend calls at
   admission and the verifier does not ("one backend's capacity must not decide
   which schedules verify"), and the planner. The capacity lives in

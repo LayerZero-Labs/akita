@@ -1,5 +1,6 @@
 use super::*;
-use crate::validation::{is_i8_log_basis, validate_i8_input_log_basis};
+use crate::validation::validate_i8_input_log_basis;
+use akita_params::is_i8_log_basis;
 
 #[inline]
 pub(super) fn accumulate_pointwise_product_into<W: PrimeWidth, const K: usize, const D: usize>(

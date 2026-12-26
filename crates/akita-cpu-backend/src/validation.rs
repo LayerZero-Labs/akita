@@ -1,10 +1,5 @@
 use akita_error::AkitaError;
-use akita_params::{SignedDigitKernel, MAX_I16_LOG_BASIS, MAX_I8_LOG_BASIS};
-
-#[inline]
-pub(crate) fn is_i8_log_basis(log_basis: u32) -> bool {
-    SignedDigitKernel::for_log_basis(log_basis) == Some(SignedDigitKernel::I8)
-}
+use akita_params::{is_i8_log_basis, SignedDigitKernel, MAX_I16_LOG_BASIS, MAX_I8_LOG_BASIS};
 
 #[inline]
 pub(crate) fn validate_i8_setup_log_basis(log_basis: u32, context: &str) -> Result<(), AkitaError> {

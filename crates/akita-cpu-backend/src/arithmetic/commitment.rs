@@ -630,6 +630,15 @@ impl<F: Field, E> CpuBackend<F, E> {
                 I8CommitPolicy::Recursive { raw },
             )
         } else {
+            if !coeffs
+                .extrema()
+                .fits_balanced_digits(log_basis_inner, num_digits_inner)
+            {
+                return Err(AkitaError::UnsupportedSchedule(format!(
+                    "recursive witness cells leave the range of {num_digits_inner} balanced \
+                     inner digits of radix 2^{log_basis_inner}"
+                )));
+            }
             let source = coeffs.decomposed_digits::<F, D>(
                 ring_elems,
                 BalancedDecomposePow2Params::new(num_digits_inner, log_basis_inner),
