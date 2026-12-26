@@ -273,10 +273,16 @@ fn make_projected(
         lp.open_matrix.output_rank(),
         ranks.2 + level.open_rank_growth
     );
+    carry_output_into_fold_three(schedule, policy);
+}
+
+/// Carry the fold-2 level's output witness into fold 3, which keeps its
+/// block count.
+fn carry_output_into_fold_three(schedule: &mut FoldSchedule, policy: &PlannerPolicy) {
     let output = planned_next_witness_len(
         policy.decomposition.field_bits(),
         policy.claim_ext_degree,
-        lp,
+        &schedule.recursive_folds[1].params,
         1,
         1,
     )
@@ -614,10 +620,11 @@ fn prices_a_at_its_certificate<Cfg: CommitmentConfig>(
 
 #[cfg(feature = "projected-l2")]
 #[test]
-fn a_projected_level_that_packs_its_opening_is_refused() {
-    // Coefficient packing takes an L-infinity A and a projected-L2 level an L2
-    // A, so the schedule's opening checks refuse the pair. The level packs in
-    // the quotient-lift prefix, the one relation mode packing admits.
+fn an_l2_a_route_packs_only_on_a_projected_level() {
+    // The level packs in the quotient-lift prefix, the one relation mode
+    // packing admits. At `k = 1` and `s = d_A = 64` the packed opening is as
+    // wide as the evaluation trace, so only the opening method changes, and
+    // the packed draw is the production family A is priced at.
     let policy = policy::<fp128::Dense>();
     let (profiles, mut schedule) = row_with_a_fold_two_level::<fp128::Dense>(&D64);
     make_projected(
@@ -637,11 +644,40 @@ fn a_projected_level_that_packs_its_opening_is_refused() {
     };
     lp.source_encoding = CommittedSourceEncoding::CanonicalCoefficientTable;
     lp.ring_relation_mode = RingRelationMode::QuotientLift;
-    assert!(matches!(
-        admit::<fp128::Dense>((profiles, schedule)),
-        Err(AkitaError::InvalidSetup(message))
-            if message.contains("coefficient packing requires the L-infinity A security route")
-    ));
+    carry_output_into_fold_three(&mut schedule, &policy);
+    admit::<fp128::Dense>((profiles.clone(), schedule.clone()))
+        .expect("a packed projected-L2 level at fold 2");
+    let refused = |row: (CommittedGroupBatchProfile, FoldSchedule)| {
+        matches!(
+            admit::<fp128::Dense>(row),
+            Err(AkitaError::InvalidSetup(message))
+                if message.contains("coefficient packing requires the L-infinity A security route")
+        )
+    };
+
+    let mut digit_range = schedule;
+    digit_range.recursive_folds[1].params.projected_l2 = None;
+    assert!(refused((profiles, digit_range)));
+
+    // The Euclidean table stops at ring dimension 512.
+    let catalog = checked_in_catalog::<fp128::Dense>(ChunkedWitnessCfg::default_non_chunked());
+    let row = catalog
+        .rows()
+        .find(|row| row.schedule().root.params.d_a() <= 512)
+        .expect("a root within the Euclidean table");
+    let mut l2_root = row.schedule().clone();
+    let root = &mut l2_root.root.params;
+    let (ring, width) = (root.d_a(), root.inner().matrix.input_width());
+    root.own_group_mut().profile.inner.matrix = InnerCommitMatrixParams::try_new_l2_with_min_rank(
+        l2_key(&policy, ring, 1 << 50),
+        width,
+        1 << 30,
+        PhysicalL2NormProofShape::Direct {
+            physical_response_len: width * ring,
+        },
+    )
+    .unwrap();
+    assert!(refused((row.profiles().clone(), l2_root)));
 }
 
 #[cfg(feature = "projected-l2")]

@@ -766,13 +766,17 @@ pub(crate) fn audit_resolved_schedule(
                 fold_level,
             } => {
                 if position == ScheduleGroupPosition::RootFinal
+                    && params.projected_l2.is_none()
                     && !matches!(
                         params.inner().matrix.security_route(),
                         InnerCommitSecurityRoute::Linf(_)
                             | InnerCommitSecurityRoute::LinfSmallModulus { .. }
                     )
                 {
-                    return Err(invalid(&label, "root cannot use an L2 A security route"));
+                    return Err(invalid(
+                        &label,
+                        "a root without the projected L2 norm check cannot use an L2 A security route",
+                    ));
                 }
                 audit_committed_params(&label, params, num_claims, fold_level, policy)
             }

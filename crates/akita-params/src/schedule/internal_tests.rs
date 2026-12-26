@@ -1,5 +1,11 @@
 use super::*;
+use crate::sis::sis_l2_table_key_for_collision_sq;
 use crate::test_fixtures::committed_params;
+use crate::{
+    InnerCommitMatrixParams, PhysicalL2NormProofShape, SisL2TableDigest, SisModulusProfileId,
+    DEFAULT_SIS_SECURITY_POLICY,
+};
+use akita_challenges::FoldChallengeDistribution;
 
 #[test]
 fn accepts_group_local_packing_subring_dimensions() {
@@ -10,7 +16,7 @@ fn accepts_group_local_packing_subring_dimensions() {
                 challenge_subring_dimension: s,
             };
         params.own_group_mut().opening.fold_challenge_config =
-            akita_challenges::FoldChallengeDistribution::production_for_ring_dim(s).unwrap();
+            FoldChallengeDistribution::production_for_ring_dim(s).unwrap();
         params.source_encoding = crate::CommittedSourceEncoding::CanonicalCoefficientTable;
         params
     };
@@ -23,6 +29,7 @@ fn accepts_group_local_packing_subring_dimensions() {
             fold_challenge_config: s64.fold_challenge_config(),
             source_encoding: s64.source_encoding,
             expected_source_encoding: None,
+            projected_l2: false,
         },
         OpeningExecutionGroup {
             opening_method: s128.opening_method(),
@@ -30,6 +37,7 @@ fn accepts_group_local_packing_subring_dimensions() {
             fold_challenge_config: s128.fold_challenge_config(),
             source_encoding: s128.source_encoding,
             expected_source_encoding: None,
+            projected_l2: false,
         },
     ];
     validate_level_opening_execution(0, 2, 1, &groups)
@@ -52,6 +60,7 @@ fn rejects_evaluation_trace_at_the_third_multi_chunk_fold() {
         fold_challenge_config: params.fold_challenge_config(),
         source_encoding: params.source_encoding,
         expected_source_encoding: None,
+        projected_l2: false,
     }];
     for level in [0, 1] {
         validate_level_opening_execution(level, 1, 1, &groups)
@@ -71,6 +80,52 @@ fn rejects_evaluation_trace_at_the_third_multi_chunk_fold() {
         .contains("requires subring coefficient packing"));
     validate_level_opening_execution(3, 1, 1, &groups)
         .expect("the suffix after three multi-chunk folds uses evaluation trace");
+}
+
+#[test]
+fn packing_admits_an_l2_a_route_only_on_a_projected_l2_level() {
+    let mut params = committed_params(128);
+    let width = params.inner().matrix.input_width();
+    let key = sis_l2_table_key_for_collision_sq(
+        DEFAULT_SIS_SECURITY_POLICY,
+        SisL2TableDigest::CURRENT,
+        SisModulusProfileId::Q128Offset6A23801F,
+        128,
+        1u128 << 50,
+    )
+    .unwrap();
+    let group = params.own_group_mut();
+    group.profile.inner.matrix = InnerCommitMatrixParams::try_new_l2_with_min_rank(
+        key,
+        width,
+        1u128 << 30,
+        PhysicalL2NormProofShape::Direct {
+            physical_response_len: width * 128,
+        },
+    )
+    .unwrap();
+    group.opening.opening_method = OpeningMethod::SubringCoefficientPacking {
+        challenge_subring_dimension: 128,
+    };
+    group.opening.fold_challenge_config =
+        FoldChallengeDistribution::production_for_ring_dim(128).unwrap();
+    let group = |projected_l2| OpeningExecutionGroup {
+        opening_method: params.opening_method(),
+        inner_commit_matrix: &params.inner().matrix,
+        fold_challenge_config: params.fold_challenge_config(),
+        source_encoding: params.source_encoding,
+        expected_source_encoding: None,
+        projected_l2,
+    };
+    for (level, num_chunks) in [(0, 1), (1, 1), (2, 2)] {
+        let error = validate_level_opening_execution(level, num_chunks, 1, &[group(false)])
+            .expect_err("a packed L2 A route off a projected-L2 level");
+        assert!(error
+            .to_string()
+            .contains("coefficient packing requires the L-infinity A security route"));
+        validate_level_opening_execution(level, num_chunks, 1, &[group(true)])
+            .expect("a projected-L2 packing level admits the L2 A route");
+    }
 }
 
 #[test]
