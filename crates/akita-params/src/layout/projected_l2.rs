@@ -560,6 +560,13 @@ impl serde::Serialize for ProjectedL2Params {
 }
 
 impl ProjectedL2Params {
+    /// `⌊√Z_acc⌋`: no coefficient of a response whose `‖z‖²` the acceptance
+    /// cap `Z_acc` admits exceeds it in magnitude.
+    #[must_use]
+    pub const fn accepted_response_coeff_abs(&self) -> u128 {
+        self.response_acceptance_cap.isqrt()
+    }
+
     /// The bound the verifier enforces on the square sets of `cells`: the sum
     /// of their caps. B is priced at the bound on `InnerImage`, D at the
     /// bound on `Opening`; the level's checks and trusted catalog admission

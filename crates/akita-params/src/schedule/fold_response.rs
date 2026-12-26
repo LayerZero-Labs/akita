@@ -365,7 +365,7 @@ impl CommittedGroupParams {
             own.num_live_blocks(),
             self.own_source_abs(predecessor_coeff_abs)?,
         )?
-        .min(stored.response_acceptance_cap.isqrt());
+        .min(stored.accepted_response_coeff_abs());
         let planes = digits.num_digits;
         let top_plane = response_top_plane(digits)?;
         let low = projected_digit_abs(digits.log_basis)?;
