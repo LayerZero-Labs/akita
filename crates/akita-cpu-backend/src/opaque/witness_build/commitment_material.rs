@@ -3,6 +3,7 @@ use akita_error::AkitaError;
 use akita_serialization::AkitaSerialize;
 use akita_types::RingVec;
 use jolt_field::{CanonicalEncoding, Field};
+use std::sync::Arc;
 
 #[cfg(test)]
 #[path = "commitment_binding_tests.rs"]
@@ -12,7 +13,7 @@ mod commitment_binding_tests;
 /// Its coefficient rows are private to this consumer module.
 #[derive(Clone)]
 pub(crate) struct OpaqueInnerRelationState<F: Field> {
-    material: crate::commitment::InnerRelationStateMaterial<F>,
+    material: Arc<crate::commitment::InnerRelationStateMaterial<F>>,
     source_count: usize,
 }
 
@@ -211,12 +212,12 @@ impl<F: Field> OpaqueInnerRelationState<F> {
         source_count: usize,
     ) -> Self {
         Self {
-            material,
+            material: Arc::new(material),
             source_count,
         }
     }
 
-    pub(crate) const fn ring_dimension(&self) -> usize {
+    pub(crate) fn ring_dimension(&self) -> usize {
         self.material.ring_dimension()
     }
 

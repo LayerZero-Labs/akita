@@ -585,6 +585,98 @@ pub(crate) fn response_norm_trace_fixture<E: Field>(
     (prepared, dense)
 }
 
+/// Evaluation-trace opening terms over `live_lane_count` lanes of
+/// `coeff_count` cells, and the dense table the semantic oracle gives: one
+/// term whose source ring spans two lanes, read in two role subcolumns of one
+/// lane each, so that a block of two digits spans four lanes, from lane 2 to
+/// at most two lanes before the end. One lane is the narrowest opening ring a
+/// level presents: the lane width is the least modulus of the relation's rows,
+/// the opening rows' among them (`RelationRhsLayout::relation_coefficient_block_len`).
+#[cfg(feature = "projected-l2")]
+pub(crate) fn opening_trace_fixture<E: Field>(
+    live_lane_count: usize,
+    coeff_count: usize,
+) -> (PreparedProverLinearTerms<E>, Vec<E>) {
+    let block_count = (live_lane_count - 4) / 4;
+    let group_block_count = block_count + 1;
+    let physical_field_len = live_lane_count * coeff_count;
+    let weights = EvaluationTraceWeights {
+        terms: vec![EvaluationTraceTerm {
+            coefficient: E::from_u64(3),
+            block_opening_point: (0..group_block_count.next_power_of_two().trailing_zeros())
+                .map(|index| E::from_u64(5 + u64::from(index)))
+                .collect::<Vec<_>>()
+                .into(),
+            basis: BasisMode::Lagrange,
+            group_block_count,
+            source_ring_dimension: 2 * coeff_count,
+            opening_ring_dimension: coeff_count,
+            coefficient_block_len: coeff_count,
+            opening_digit_weights: vec![E::from_u64(11), E::from_u64(13)].into(),
+            inner_trace: (0..2 * coeff_count)
+                .map(|index| E::from_u64(17 + index as u64))
+                .collect::<Vec<_>>()
+                .into(),
+            segments: vec![EvaluationTraceSegment {
+                physical_coefficient_start: 2 * coeff_count,
+                global_block_start: 1,
+                block_count,
+            }],
+        }],
+        physical_field_len,
+        num_vars: physical_field_len.trailing_zeros() as usize,
+    };
+    let output_scale = E::from_u64(29);
+    let dense = materialize_semantic_trace_oracle(&weights, output_scale);
+    let prepared =
+        PreparedProverLinearTerms::from_evaluation_trace(&weights, coeff_count, output_scale)
+            .unwrap();
+    (prepared, dense)
+}
+
+/// `add_window` adds the terms' per-cell values on windows that start inside
+/// a lane and cross lane boundaries.
+#[cfg(feature = "projected-l2")]
+pub(crate) fn assert_add_window_adds_each_cell<E: Field>(prepared: &PreparedProverLinearTerms<E>) {
+    let dense = prepared.materialize_dense();
+    let coeff_count = prepared.coeff_count;
+    assert!(coeff_count >= 2 && dense.len() >= 4 * coeff_count);
+    for (start, len) in [
+        (0, dense.len()),
+        (1, coeff_count),
+        (coeff_count - 1, 2 * coeff_count + 1),
+        (coeff_count + 1, dense.len() - coeff_count - 1),
+    ] {
+        let base = (0..len)
+            .map(|index| E::from_u64(1000 + index as u64))
+            .collect::<Vec<_>>();
+        let mut out = base.clone();
+        prepared.add_window(start, &mut out);
+        let expected = base
+            .iter()
+            .zip(&dense[start..start + len])
+            .map(|(&base, &value)| base + value)
+            .collect::<Vec<_>>();
+        assert_eq!(out, expected, "window {start}..{}", start + len);
+    }
+}
+
+#[cfg(feature = "projected-l2")]
+#[test]
+fn add_window_adds_sparse_and_dense_lanes() {
+    let (sparse, dense) = opening_trace_fixture::<F>(10, 8);
+    assert_eq!(sparse.materialize_dense(), dense);
+    assert!(dense.iter().any(|value| !value.is_zero()));
+    assert_add_window_adds_each_cell(&sparse);
+    let lanes = (0..6).map(|lane| F::from_u64(41 + lane)).collect();
+    assert_add_window_adds_each_cell(&PreparedProverLinearTerms {
+        lane_weights: PreparedLaneWeights::Dense(lanes),
+        sources: Vec::new(),
+        live_lane_count: 6,
+        coeff_count: 4,
+    });
+}
+
 #[test]
 fn prepared_linear_terms_reject_transposed_shape() {
     // Equal products with different dimensions must not pass as the same shape.

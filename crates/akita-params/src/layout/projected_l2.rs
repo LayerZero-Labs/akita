@@ -12,7 +12,8 @@ use crate::descriptor_bytes::{push_u128, push_u32, push_usize};
 use crate::layout::digit_math::isqrt_ceil;
 use crate::signed_digit::balanced_digit_abs;
 use crate::{
-    CommittedGroupParams, GadgetDigits, GroupOpenPhaseParams, OpeningMethod, SegmentBound,
+    CommittedGroupParams, GadgetDigits, GroupOpenPhaseParams, InnerCommitSecurityRoute,
+    OpeningMethod, SegmentBound,
 };
 use akita_challenges::{FoldChallengeDistribution, OperatorNormRejection};
 use akita_error::AkitaError;
@@ -90,6 +91,29 @@ impl CommittedGroupParams {
     pub fn fold_digits(&self, group: &GroupOpenPhaseParams) -> GadgetDigits {
         self.projected_response_digits()
             .unwrap_or_else(|| GadgetDigits::new(group.log_basis_open(), group.num_digits_fold()))
+    }
+
+    /// Bound `R` with `−R ≤ c < R` on every fold digit `ẑ` of `group` that an
+    /// honest prover emits: on a projected-L2 level the response bound, which
+    /// covers the top digit of every response the acceptance cap admits
+    /// (`projected_response_coeff_abs`), and otherwise the balanced range of
+    /// the radix of [`Self::fold_digits`], whose digits the fold acceptance
+    /// check keeps balanced.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AkitaError::InvalidSetup`] when the radix has no signed-digit
+    /// kernel or a projected bound overflows `u64`.
+    pub fn fold_digit_abs(&self, group: &GroupOpenPhaseParams) -> Result<u64, AkitaError> {
+        match self.projected_response_coeff_abs()? {
+            Some(response) => u64::try_from(response).map_err(|_| {
+                AkitaError::InvalidSetup("projected L2 response bound overflows u64".into())
+            }),
+            None => crate::balanced_signed_digit_abs_bound(self.fold_digits(group).log_basis)
+                .ok_or_else(|| {
+                    AkitaError::InvalidSetup("fold digit radix has no signed-digit kernel".into())
+                }),
+        }
     }
 
     /// `cap_Z2`, the cap on `‖z‖²` the verifier's response-norm check
@@ -202,6 +226,52 @@ impl CommittedGroupParams {
         digit_norm_bound(radix, &plane_caps)
             .map(Some)
             .ok_or_else(overflow)
+    }
+}
+
+/// The honest prover's fold acceptance check on one group's response, which
+/// [`CommittedGroupParams::fold_acceptance`] derives.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FoldAcceptance {
+    /// `(R⁻, R⁺)` with `−R⁻ ≤ c ≤ R⁺` required of every response coefficient,
+    /// the balanced range of the fold digits, or `None` when no digit range
+    /// applies.
+    pub digit_range: Option<(u128, u128)>,
+    /// The cap on `‖z‖²`, summed over a chunked fold's chunk responses, or
+    /// `None` when no norm is checked.
+    pub response_l2_sq_cap: Option<u128>,
+}
+
+impl CommittedGroupParams {
+    /// The fold acceptance check on the response of `group`, a group this
+    /// level opens.
+    ///
+    /// On a projected-L2 level the level's one group accepts iff
+    /// `‖z‖² ≤ Z_acc`, the stored [`ProjectedL2Params::response_acceptance_cap`],
+    /// with no digit range: every response cap of the level derives from
+    /// `Z_acc` ([`Self::projected_response_cap`]), so an accepted response
+    /// passes the verifier's response-norm check and every square-set cap of
+    /// its response. Any other group keeps its fold digits in their balanced
+    /// range and, under an L2 A route, `‖z‖²` within that route's cap.
+    #[must_use]
+    pub fn fold_acceptance(&self, group: &GroupOpenPhaseParams) -> FoldAcceptance {
+        if let Some(stored) = &self.projected_l2 {
+            return FoldAcceptance {
+                digit_range: None,
+                response_l2_sq_cap: Some(stored.response_acceptance_cap),
+            };
+        }
+        let response_l2_sq_cap = match group.inner_commit_matrix_params().security_route() {
+            InnerCommitSecurityRoute::Linf(_)
+            | InnerCommitSecurityRoute::LinfSmallModulus { .. } => None,
+            InnerCommitSecurityRoute::L2 {
+                response_l2_sq_cap, ..
+            } => Some(response_l2_sq_cap),
+        };
+        FoldAcceptance {
+            digit_range: Some(group.fold_acceptance_digit_bounds()),
+            response_l2_sq_cap,
+        }
     }
 }
 

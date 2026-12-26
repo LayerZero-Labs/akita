@@ -39,9 +39,11 @@ pub use metadata::{
 pub use opening::{
     EorGroupRequest, GroupOpeningRequest, OpaqueEorKernel, OpaqueOpeningKernel, PreparedEor,
 };
+#[cfg(feature = "projected-l2")]
+pub use plans::ProjectedL2Stage2;
 pub use plans::{
     CompressionBinaryTerm, EvaluationTraceDescription, FoldProbeGeometry, RelationCompiler,
-    RelationSumcheckTerms, RelationWeightRequest, Stage2OpeningDescription,
+    RelationSumcheckTerms, RelationWeightRequest, Stage2NormCheck, Stage2OpeningDescription,
     ValidatedFoldAcceptancePlan, ValidatedFoldProbePlan, ValidatedRecursiveGroupOpeningPlan,
     ValidatedRecursiveWitnessCommitPlan, ValidatedRecursiveWitnessPlan,
     ValidatedRelationWitnessPlan, ValidatedStage1Plan, ValidatedTerminalFoldProbePlan,

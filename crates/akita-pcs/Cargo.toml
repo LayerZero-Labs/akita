@@ -128,6 +128,7 @@ dev-protocol = ["akita-params/dev-protocol"]
 projected-l2 = [
   "akita-cpu-backend/projected-l2",
   "akita-params/projected-l2",
+  "akita-prover/projected-l2",
   "akita-types/projected-l2",
   "akita-verifier/projected-l2",
 ]

@@ -261,21 +261,21 @@ fn stage2_eq_block(
 /// widening products exactly (`Fp128` slots hold `2^64 - 1`), far more terms
 /// than a round sums.
 #[derive(Clone, Copy)]
-struct ProductSum<E: Unreduced>(E::Product);
+pub(crate) struct ProductSum<E: Unreduced>(E::Product);
 
 impl<E: Unreduced> ProductSum<E> {
     #[inline(always)]
-    fn zero() -> Self {
+    pub(crate) fn zero() -> Self {
         Self(E::Product::zero())
     }
 
     #[inline(always)]
-    fn add(&mut self, left: E, right: E) {
+    pub(crate) fn add(&mut self, left: E, right: E) {
         self.0 += left.mul_unreduced(right);
     }
 
     #[inline(always)]
-    fn finish(self) -> E {
+    pub(crate) fn finish(self) -> E {
         E::reduce_product(self.0)
     }
 }
@@ -395,6 +395,8 @@ pub(crate) use additional_terms::{AdditionalRelationTerms, NegativeBinaryTerm};
 pub(crate) use coefficient_packing_terms::prepare_coefficient_packing_linear_terms;
 #[allow(unused_imports)]
 pub(crate) use evaluation_trace::build_evaluation_trace_weights;
+#[cfg(all(test, feature = "projected-l2"))]
+pub(crate) use evaluation_trace::tests::opening_trace_fixture;
 pub use evaluation_trace::PreparedProverLinearTerms;
 #[cfg(test)]
 pub(crate) use evaluation_trace::{

@@ -49,6 +49,37 @@ pub struct ProjectedL2Terms<E> {
     projection: Vec<ProjectionTerm<E>>,
 }
 
+impl<E> ProjectedSquareTerm<E> {
+    /// The batching coefficient `ρ_σ`.
+    pub const fn batching(&self) -> &E {
+        &self.batching
+    }
+}
+
+impl<E> ProjectionTerm<E> {
+    /// The image challenges `λ_j`.
+    pub fn lambda(&self) -> &[E] {
+        &self.lambda
+    }
+
+    /// The batching coefficient `ρ_{Π,j}`.
+    pub const fn batching(&self) -> &E {
+        &self.batching
+    }
+}
+
+impl<E> ProjectedL2Terms<E> {
+    /// The square terms, in square-set order.
+    pub fn squares(&self) -> &[ProjectedSquareTerm<E>] {
+        &self.squares
+    }
+
+    /// The projection terms, in part order.
+    pub fn projections(&self) -> &[ProjectionTerm<E>] {
+        &self.projection
+    }
+}
+
 impl<E: Field> ProjectedL2Terms<E> {
     /// Form the level's terms from its shape and transcript values: one seed
     /// and one image per part, one square sum per square set, the challenges

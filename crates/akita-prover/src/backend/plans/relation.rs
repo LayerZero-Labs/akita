@@ -105,8 +105,7 @@ pub enum Stage2OpeningDescription<'a, E: Field> {
 /// relation, compressed RHS rows included, and its plan fixes the session
 /// geometry. Only the fold orchestration builds this value.
 ///
-/// Extension seam: projected L2 norm check (#538). The projected L2 norm check
-/// enters as a [`NormCheckTerms`] variant. A shift `T_g` of a witness segment
+/// Extension seam: projected L2 norm check (#538). A shift `T_g` of a witness segment
 /// `g` adds `−T_g·μ_g·ω_g^rec` to `ω₀`, where `ω_g^rec` is the part of `ω₁`
 /// through which consumers read `g` in recomposed form (the relation, opening
 /// and response-norm weights on `g`'s cells) and `μ_g = (Σ_k w_{g,k})⁻¹`
@@ -115,7 +114,7 @@ pub enum Stage2OpeningDescription<'a, E: Field> {
 /// `−f·ω_C` to `ω₀`. The relation request compiles `ω_C` with the ring
 /// relation, so both corrections are one new field here.
 pub struct RelationSumcheckTerms<'a, F: Field, E: Field> {
-    pub(crate) norm_check: NormCheckTerms<'a, E>,
+    pub(crate) norm_check: Stage2NormCheck<'a, E>,
     pub(crate) relation: RelationWeightRequest<'a, F, E>,
     pub(crate) relation_claim: E,
     pub(crate) opening: Stage2OpeningDescription<'a, E>,
@@ -124,12 +123,57 @@ pub struct RelationSumcheckTerms<'a, F: Field, E: Field> {
     pub(crate) compression_binary: Option<CompressionBinaryTerm<'a, E>>,
 }
 
+/// A level's Stage 2 norm-check inputs.
+#[derive(Clone, Copy)]
+pub enum Stage2NormCheck<'a, E: Field> {
+    /// A digit-range level's range image: Stage 1's final point `r₁`, the
+    /// range image `s₁` and its batching coefficient `γ`.
+    RangeImage {
+        point: &'a [E],
+        range_image_evaluation: E,
+        batching: E,
+    },
+    /// A projected-L2 level's terms.
+    #[cfg(feature = "projected-l2")]
+    ProjectedL2(ProjectedL2Stage2<'a, E>),
+}
+
+/// A projected-L2 level's Stage 2 terms with the shape they were formed from
+/// and the projections the level's parts were sampled with, in part order.
+#[cfg(feature = "projected-l2")]
+#[derive(Clone, Copy)]
+pub struct ProjectedL2Stage2<'a, E> {
+    pub shape: &'a akita_params::ProjectedL2Shape,
+    pub terms: &'a akita_types::ProjectedL2Terms<E>,
+    pub projections: &'a [akita_projection::Projection],
+}
+
+impl<'a, E: Field> Stage2NormCheck<'a, E> {
+    /// The terms as the shared Stage 2 norm-check terms.
+    pub fn terms(&self) -> NormCheckTerms<'a, E> {
+        match *self {
+            Self::RangeImage {
+                point,
+                range_image_evaluation,
+                batching,
+            } => NormCheckTerms::RangeImage {
+                point,
+                range_image_evaluation,
+                batching,
+            },
+            #[cfg(feature = "projected-l2")]
+            Self::ProjectedL2(projected) => projected.terms.norm_check(),
+        }
+    }
+}
+
 /// The compressed payload's check that every compression digit lies in
-/// `{-1, 0}`: `Σ_x ρ·1_I(x)·eq(r₁, x)·w(x)(w(x)+1) = 0`, with the support `I`
+/// `{-1, 0}`: `Σ_x ρ·1_I(x)·eq(r, x)·w(x)(w(x)+1) = 0`, with the support `I`
 /// fixed by the relation's witness layout. Its input claim is zero.
 #[derive(Clone, Copy, Debug)]
 pub struct CompressionBinaryTerm<'a, E> {
-    /// Equality point `r₁`, Stage 1's final point.
+    /// Equality point `r`: Stage 1's final point on a digit-range level, the
+    /// `Tau0Point` draw `τ_C` on a projected-L2 level.
     pub point: &'a [E],
     /// Batching coefficient `ρ`.
     pub batching: E,
@@ -137,7 +181,16 @@ pub struct CompressionBinaryTerm<'a, E> {
 
 impl<'a, F: Field, E: Field> RelationSumcheckTerms<'a, F, E> {
     pub fn norm_check(&self) -> NormCheckTerms<'a, E> {
-        self.norm_check
+        self.norm_check.terms()
+    }
+    /// A projected-L2 level's norm-check inputs; `None` on a digit-range
+    /// level.
+    #[cfg(feature = "projected-l2")]
+    pub fn projected_l2(&self) -> Option<ProjectedL2Stage2<'a, E>> {
+        match self.norm_check {
+            Stage2NormCheck::ProjectedL2(projected) => Some(projected),
+            Stage2NormCheck::RangeImage { .. } => None,
+        }
     }
     pub fn relation(&self) -> &RelationWeightRequest<'a, F, E> {
         &self.relation
@@ -168,7 +221,7 @@ impl<'a, F: Field, E: Field> RelationSumcheckTerms<'a, F, E> {
 
     /// The Stage 2 input claim. The compression binary check claims zero.
     pub fn input_claim(&self) -> E {
-        self.norm_check.claim() + self.linear_claim()
+        self.norm_check().claim() + self.linear_claim()
     }
 }
 
