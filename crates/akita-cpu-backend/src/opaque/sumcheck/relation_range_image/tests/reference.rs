@@ -135,7 +135,7 @@ fn check_configuration(coefficient_bits: usize, live_lanes: usize, mode: WeightM
             }
         }
         AdditionalRelationTerms::new(
-            &packed_witness,
+            packed_witness.len(),
             domain_len,
             weights.to_vec(),
             Some(&NegativeBinaryTerm {

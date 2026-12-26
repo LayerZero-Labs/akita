@@ -118,8 +118,12 @@ impl From<SignedDigitBounds> for CoeffExtrema {
 /// Read access to one store's coefficients: a borrowed view, passed by value.
 pub(crate) trait CoeffSlab: Copy + Sync {
     /// A cell converts to `i16`, so kernels may form `w1 - w0` in `i32` and
-    /// [`CoeffExtrema`] holds every magnitude in `u16`.
-    type Cell: Copy + Into<i16> + Into<i32>;
+    /// [`CoeffExtrema`] holds every magnitude in `u16`. `Cell::default()` is
+    /// the zero coefficient.
+    type Cell: Copy + Default + Into<i16> + Into<i32>;
+
+    /// A store of this slab's kind holding `cells`.
+    fn store(cells: Vec<Self::Cell>) -> WitnessCoeffs;
 
     fn len(self) -> usize;
 
@@ -133,6 +137,10 @@ pub(crate) trait CoeffSlab: Copy + Sync {
     }
 
     fn iter(self) -> impl Iterator<Item = Self::Cell>;
+
+    /// Copies the `out.len()` coefficients from `start` into `out`, an
+    /// `InvalidSize` error if they run past [`Self::len`].
+    fn read_range(self, start: usize, out: &mut [Self::Cell]) -> Result<(), AkitaError>;
 
     /// Bounds every coefficient of the slab, and is exact for a slab over its
     /// whole store: a slice reports its store's extrema.
@@ -175,6 +183,10 @@ pub(crate) trait CoeffKernel {
 impl CoeffSlab for PackedSignedDigitView<'_> {
     type Cell = i8;
 
+    fn store(cells: Vec<i8>) -> WitnessCoeffs {
+        WitnessCoeffs::Packed(PackedSignedDigits::from_i8_digits_auto(cells))
+    }
+
     #[inline(always)]
     fn len(self) -> usize {
         PackedSignedDigitView::len(self)
@@ -188,6 +200,12 @@ impl CoeffSlab for PackedSignedDigitView<'_> {
     #[inline(always)]
     fn iter(self) -> impl Iterator<Item = i8> {
         PackedSignedDigitView::iter(self)
+    }
+
+    /// Decodes whole 64-digit blocks at once.
+    #[inline(always)]
+    fn read_range(self, start: usize, out: &mut [i8]) -> Result<(), AkitaError> {
+        self.decode_range(start, out).map(drop)
     }
 
     fn extrema(self) -> CoeffExtrema {

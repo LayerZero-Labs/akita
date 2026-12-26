@@ -1,4 +1,5 @@
 use super::*;
+use crate::sources::packed_digits::PackedSignedDigits;
 use akita_algebra::offset_eq::eq_eval_at_index;
 use jolt_field::One;
 use jolt_field::Prime128Offset6A23801F as F;
@@ -117,7 +118,7 @@ fn multi_task_rounds_and_binds_match_serial_reference() {
         .collect();
     let packed_witness = packed(&witness);
     let mut terms = AdditionalRelationTerms::new(
-        &packed_witness,
+        packed_witness.len(),
         domain_len,
         linear,
         Some(&NegativeBinaryTerm {
@@ -219,7 +220,7 @@ fn round_polynomial_matches_boolean_sum_and_fold() {
     );
     let packed_witness = packed(&witness);
     let mut prover = AdditionalRelationTerms::new(
-        &packed_witness,
+        packed_witness.len(),
         4,
         linear,
         Some(&NegativeBinaryTerm {
@@ -260,14 +261,15 @@ fn nonbinary_digit_inside_support_contributes_a_nonzero_constraint() {
     };
     let invalid_witness = packed(&[2, 0]);
     let invalid =
-        AdditionalRelationTerms::new(&invalid_witness, 2, Vec::new(), Some(&binary)).unwrap();
+        AdditionalRelationTerms::new(invalid_witness.len(), 2, Vec::new(), Some(&binary)).unwrap();
     assert_eq!(
         invalid.input_claim(invalid_witness.view()),
         rho * eq_eval_at_index(&equality_point, 0) * F::from_u64(6)
     );
 
     let valid_witness = packed(&[-1, 0]);
-    let valid = AdditionalRelationTerms::new(&valid_witness, 2, Vec::new(), Some(&binary)).unwrap();
+    let valid =
+        AdditionalRelationTerms::new(valid_witness.len(), 2, Vec::new(), Some(&binary)).unwrap();
     assert_eq!(valid.input_claim(valid_witness.view()), F::zero());
 }
 
@@ -282,7 +284,7 @@ fn coefficient_kernel_matches_direct_cubic_evaluation() {
     ];
     let packed_witness = packed(&witness);
     let terms = AdditionalRelationTerms::new(
-        &packed_witness,
+        packed_witness.len(),
         8,
         linear,
         Some(&NegativeBinaryTerm {
@@ -311,7 +313,7 @@ fn construction_linearly_merges_duplicates_and_binary_support() {
     let equality_point = equality_point(8);
     let packed_witness = packed(&[0; 8]);
     let terms = AdditionalRelationTerms::new(
-        &packed_witness,
+        packed_witness.len(),
         8,
         vec![
             (0, F::from_u64(2)),
@@ -347,7 +349,7 @@ fn construction_linearly_merges_duplicates_and_binary_support() {
 fn construction_rejects_unsorted_linear_weights() {
     let packed_witness = packed(&[0; 4]);
     assert!(AdditionalRelationTerms::new(
-        &packed_witness,
+        packed_witness.len(),
         4,
         vec![(2, F::one()), (1, F::one())],
         None,
