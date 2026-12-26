@@ -7,6 +7,103 @@ thread_local! {
     static THREAD_EVENTS: RefCell<Vec<ContextRun>> = const { RefCell::new(Vec::new()) };
     static THREAD_PROOF_RANGES: RefCell<Vec<ProofMessageRange>> = const { RefCell::new(Vec::new()) };
     static PENDING_PROOF_RANGE: RefCell<Option<(ProtocolContextRecord, usize)>> = const { RefCell::new(None) };
+    /// One frame per live detached channel, innermost last: the records made
+    /// on it, which reach the thread's log only when its run is adopted.
+    static DETACHED_FRAMES: RefCell<Vec<Vec<LogCall>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// One diagnostic record, with a proof boundary's offset in the argument of
+/// the channel it was made on.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum LogCall {
+    Context(ProtocolContextRecord),
+    Boundary(ProtocolContextRecord, usize),
+}
+
+/// Open a frame for a new detached channel and return its depth.
+pub(crate) fn push_detached_frame() -> usize {
+    DETACHED_FRAMES.with(|frames| {
+        let mut frames = frames.borrow_mut();
+        frames.push(Vec::new());
+        frames.len()
+    })
+}
+
+/// Drop the frame at `depth` and every frame inside it, with their records.
+pub(crate) fn pop_detached_frame(depth: usize) {
+    DETACHED_FRAMES.with(|frames| frames.borrow_mut().truncate(depth.saturating_sub(1)));
+}
+
+/// Number of records in the frame at `depth`.
+pub(crate) fn detached_len(depth: usize) -> usize {
+    DETACHED_FRAMES.with(|frames| {
+        frames
+            .borrow()
+            .get(depth.wrapping_sub(1))
+            .map_or(0, Vec::len)
+    })
+}
+
+/// The records of the frame at `depth` from index `from` on.
+pub(crate) fn detached_since(depth: usize, from: usize) -> Vec<LogCall> {
+    DETACHED_FRAMES.with(|frames| {
+        frames
+            .borrow()
+            .get(depth.wrapping_sub(1))
+            .and_then(|frame| frame.get(from..))
+            .map_or_else(Vec::new, <[LogCall]>::to_vec)
+    })
+}
+
+/// Record `calls`, made on the detached channel at `depth` from its argument
+/// offset `run_start` on, on the channel that adopts the run, whose argument
+/// is `adopted_at` bytes long before it: the frame below, or the thread's log.
+pub(crate) fn adopt_detached(
+    depth: usize,
+    calls: Vec<LogCall>,
+    run_start: usize,
+    adopted_at: usize,
+) {
+    for call in calls {
+        let call = match call {
+            LogCall::Context(record) => LogCall::Context(record),
+            LogCall::Boundary(record, start) => LogCall::Boundary(
+                record,
+                start.saturating_sub(run_start).saturating_add(adopted_at),
+            ),
+        };
+        let parent = depth.saturating_sub(1);
+        let captured = DETACHED_FRAMES.with(|frames| {
+            let mut frames = frames.borrow_mut();
+            match parent
+                .checked_sub(1)
+                .and_then(|index| frames.get_mut(index))
+            {
+                Some(frame) => {
+                    frame.push(call);
+                    true
+                }
+                None => false,
+            }
+        });
+        if !captured {
+            match call {
+                LogCall::Context(record) => log_context(record),
+                LogCall::Boundary(record, start) => log_proof_boundary(record, start),
+            }
+        }
+    }
+}
+
+/// Capture `call` in the innermost detached frame, if any.
+fn capture(call: LogCall) -> bool {
+    DETACHED_FRAMES.with(|frames| match frames.borrow_mut().last_mut() {
+        Some(frame) => {
+            frame.push(call);
+            true
+        }
+        None => false,
+    })
 }
 
 /// One proof channel event recorded for structural diagnostics.
@@ -76,6 +173,12 @@ pub struct ProofMessageRange {
 }
 
 pub(crate) fn record_context(record: ProtocolContextRecord) {
+    if !capture(LogCall::Context(record)) {
+        log_context(record);
+    }
+}
+
+fn log_context(record: ProtocolContextRecord) {
     THREAD_EVENTS.with(|events| {
         let mut events = events.borrow_mut();
         if !events.last_mut().is_some_and(|run| run.extend(record)) {
@@ -102,6 +205,12 @@ fn finish_pending(end: usize) {
 }
 
 pub(crate) fn record_proof_boundary(record: ProtocolContextRecord, start: usize) {
+    if !capture(LogCall::Boundary(record, start)) {
+        log_proof_boundary(record, start);
+    }
+}
+
+fn log_proof_boundary(record: ProtocolContextRecord, start: usize) {
     finish_pending(start);
     if matches!(
         record.kind,
