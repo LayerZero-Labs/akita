@@ -933,9 +933,9 @@ fn a_terminal_after_a_projected_level_fits_the_run_out_margin() {
 }
 
 /// The fold reading a projected-L2 witness is admitted at the witness's
-/// bound: from a `2^28`-bounded source its responses pass the prover's `i32`
-/// response carrier (`ProverCapacity::admit_fold`), so no fold reads it, while
-/// a source at the balanced bound of its basis is read.
+/// bound: from a `2^28`-bounded source its responses exceed the prover's
+/// `i32` response carrier (`ProverCapacity::admit_fold`), so no fold reads it,
+/// while a source at the balanced bound of its basis is read.
 #[test]
 fn a_fold_reading_a_projected_witness_is_admitted_at_its_bound() {
     use akita_config::{policy_of, proof_optimized::fp128::Dense, CommitmentConfig};
@@ -1011,79 +1011,122 @@ fn a_fold_reading_a_projected_witness_is_admitted_at_its_bound() {
 /// A projected-L2 edge is dropped before a successor only when the
 /// projection has no plan at the round count `ν` that successor gives it:
 /// before a successor reading `2^27` coefficients, `ν = 27` is past
-/// `MAX_NU_Z`. Every other refusal of the level propagates.
+/// `MAX_NU_Z`. Every other refusal of the level propagates. A one-digit and a
+/// two-digit response are each priced, with their grinding cost, before a
+/// successor of their own length.
 #[test]
 fn a_projected_edge_is_dropped_only_for_want_of_a_plan() {
     use akita_config::{policy_of, proof_optimized::fp128::Dense, CommitmentConfig};
-    use akita_params::WitnessCoeffBound;
-    let mut policy = policy_of::<Dense>(akita_params::ChunkedWitnessCfg::default_non_chunked());
-    let placement = akita_params::ProjectedL2Placement {
-        fold_level: 2,
-        response_digits: akita_params::ProjectedResponseDigits::DigitNorm {
+    use akita_error::AkitaError;
+    use akita_params::{
+        FoldChallengeCost, FoldSuccessor, ProjectedResponseDigits, WitnessCoeffBound,
+    };
+    let current_witness_len = 494_848;
+    let current_lb = 3;
+    let planned = FoldPredecessor::Level(WitnessCoeffBound::HalfOpen(
+        akita_params::balanced_signed_digit_abs_bound(current_lb).unwrap(),
+    ));
+    for response_digits in [
+        ProjectedResponseDigits::Direct,
+        ProjectedResponseDigits::DigitNorm {
             fold_digits: 2,
             log_basis: 8,
         },
-        outer_opening_ring_dims: &[64],
-    };
-    if placement
-        .validate(policy.sis_modulus_profile, policy.sis_table_digest)
-        .is_err()
-    {
-        return;
-    }
-    policy.projected_l2 = Some(placement);
-    let current_witness_len = 494_848;
-    let request = super::RecursiveCandidateRequest {
-        input_chunks: None,
-        policy: &policy,
-        payload_mode: akita_params::CommitmentPayloadMode::Raw,
-        opening: crate::schedule_params::PlannerOpeningCandidate::evaluation_trace(
-            Dense::ring_challenge_config(64).unwrap(),
-        ),
-        dimensions: akita_params::CommitmentRingDims::uniform(64),
-        current_witness_len,
-        source: crate::InnerBasisSource::BalancedDigits { log_basis: 3 },
-        log_basis_inner: 3,
-        log_basis_open: 3,
-        fold_level: placement.fold_level,
-        source_moment: None,
-        relation_traversal_order: super::RelationTraversalOrder::Canonical,
-        guide: None,
-    };
-    let (form, next_witness_len) = super::derive_recursive_candidate_views(
-        request,
-        crate::schedule_params::FoldCandidatePolicy::Best,
-        super::RelationSearchDomain::QuotientAndReduced,
-    )
-    .unwrap()
-    .folds
-    .into_iter()
-    .find(|(params, _)| params.projected_l2.is_some())
-    .unwrap();
-    let opening_layout = super::suffix_opening_layout(current_witness_len, None).unwrap();
-    let planned = FoldPredecessor::Level(WitnessCoeffBound::HalfOpen(
-        akita_params::balanced_signed_digit_abs_bound(3).unwrap(),
-    ));
-    let price = |params: &akita_params::CommittedGroupParams, predecessor, successor_input_len| {
-        super::edge_payload_bytes(
-            &policy,
-            params,
-            predecessor,
-            &opening_layout,
-            akita_params::FoldSuccessor::Recursive(params),
-            successor_input_len,
+    ] {
+        let mut policy = policy_of::<Dense>(akita_params::ChunkedWitnessCfg::default_non_chunked());
+        let placement = akita_params::ProjectedL2Placement {
+            fold_level: 2,
+            response_digits,
+            outer_opening_ring_dims: &[64],
+        };
+        if placement
+            .validate(policy.sis_modulus_profile, policy.sis_table_digest)
+            .is_err()
+        {
+            return;
+        }
+        policy.projected_l2 = Some(placement);
+        let request = super::RecursiveCandidateRequest {
+            input_chunks: None,
+            policy: &policy,
+            payload_mode: akita_params::CommitmentPayloadMode::Raw,
+            opening: crate::schedule_params::PlannerOpeningCandidate::evaluation_trace(
+                Dense::ring_challenge_config(64).unwrap(),
+            ),
+            dimensions: akita_params::CommitmentRingDims::uniform(64),
+            current_witness_len,
+            source: crate::InnerBasisSource::BalancedDigits {
+                log_basis: current_lb,
+            },
+            log_basis_inner: 3,
+            log_basis_open: 3,
+            fold_level: placement.fold_level,
+            source_moment: None,
+            relation_traversal_order: super::RelationTraversalOrder::Canonical,
+            guide: None,
+        };
+        let (form, next_witness_len) = super::derive_recursive_candidate_views(
+            request,
+            crate::schedule_params::FoldCandidatePolicy::Best,
+            super::RelationSearchDomain::QuotientAndReduced,
         )
-    };
-    assert!(price(&form, planned, next_witness_len).unwrap().is_some());
-    assert!(price(&form, planned, 1 << 27).unwrap().is_none());
-    assert!(matches!(
-        price(&form, FoldPredecessor::Unplanned, 1 << 27),
-        Err(akita_error::AkitaError::UnsupportedSchedule(_))
-    ));
-    let mut without_parts = form;
-    without_parts.projected_l2.as_mut().unwrap().parts.clear();
-    assert!(matches!(
-        price(&without_parts, planned, 1 << 27),
-        Err(akita_error::AkitaError::InvalidSetup(_))
-    ));
+        .unwrap()
+        .folds
+        .into_iter()
+        .find(|(params, _)| params.projected_l2.is_some())
+        .unwrap();
+        let opening_layout = form.opening_layout_for_final_group(form.group()).unwrap();
+        let price =
+            |params: &akita_params::CommittedGroupParams, predecessor, successor_input_len| {
+                super::edge_payload_bytes(
+                    &policy,
+                    params,
+                    predecessor,
+                    &opening_layout,
+                    FoldSuccessor::Recursive(params),
+                    successor_input_len,
+                )
+            };
+        assert!(price(&form, planned, next_witness_len).unwrap().is_some());
+        let state = super::SuffixState {
+            input_chunks: None,
+            level: placement.fold_level,
+            current_witness_len,
+            current_lb,
+            projected: None,
+            source_moment: None,
+            dimension_ceiling: akita_params::CommitmentRingDims::uniform(64),
+            topology: super::SuffixTopology::Direct {
+                payload_phase: akita_params::CommitmentPayloadPhase::CompressedPrefix,
+                relation_phase: super::RingRelationPhase::QuotientPrefix,
+            },
+        };
+        let grinding_cost = super::PendingQueryEdge::new(
+            state,
+            true,
+            &opening_layout,
+            &form,
+            FoldChallengeCost::new(&form, &opening_layout).unwrap(),
+        )
+        .unwrap()
+        .grinding_cost(
+            &policy,
+            policy.transcript_grinding_order().unwrap(),
+            FoldSuccessor::Recursive(&form),
+            None,
+        )
+        .unwrap();
+        assert!(grinding_cost.is_some());
+        assert!(price(&form, planned, 1 << 27).unwrap().is_none());
+        assert!(matches!(
+            price(&form, FoldPredecessor::Unplanned, 1 << 27),
+            Err(AkitaError::UnsupportedSchedule(_))
+        ));
+        let mut without_parts = form;
+        without_parts.projected_l2.as_mut().unwrap().parts.clear();
+        assert!(matches!(
+            price(&without_parts, planned, 1 << 27),
+            Err(AkitaError::InvalidSetup(_))
+        ));
+    }
 }
