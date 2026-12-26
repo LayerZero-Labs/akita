@@ -6,7 +6,9 @@ use akita_challenges::FoldChallengeDistribution;
 use akita_error::AkitaError;
 
 use super::{CommittedSourceEncoding, FoldPredecessor, FoldSchedule, FoldSuccessor};
-use crate::layout::projected_l2::{projected_digit_abs, response_top_plane, top_plane_scale};
+use crate::layout::projected_l2::{
+    field_segment_cell_abs, projected_digit_abs, response_top_plane, top_plane_scale,
+};
 use crate::signed_digit::balanced_digit_abs;
 use crate::sis::{
     balanced_digit_representable_bounds, fold_witness_beta_inf, FoldChallengeNorms,
@@ -497,7 +499,8 @@ impl CommittedGroupParams {
     /// only a response with `‖z‖² ≤ Z_acc`, the stored acceptance cap. Below
     /// the top fold digit a cell is a balanced digit of the response radix
     /// `B` ([`Self::projected_response_digits`]), and in the opening and
-    /// inner-image digits a balanced digit of their bases. The top fold digit
+    /// inner-image digits a balanced digit of their bases, one more under an
+    /// F-A shift, which moves their top digit by at most one. The top fold digit
     /// of `z = M·top + low`, with `M = B^{δ−1}` and
     /// `|low| ≤ H_low = (B/2)·(M − 1)/(B − 1)`, is at most `⌊(r + H_low)/M⌋`;
     /// a shifted response decomposes `z + T·1`, whose top digit is at most
@@ -554,8 +557,12 @@ impl CommittedGroupParams {
                     ))
                 }
                 ProjectedCells::ResponsePlane { plane } => plane_abs(plane)?,
-                ProjectedCells::Opening => projected_digit_abs(own.log_basis_open())?,
-                ProjectedCells::InnerImage => projected_digit_abs(own.log_basis_outer())?,
+                ProjectedCells::Opening => {
+                    field_segment_cell_abs(own.log_basis_open(), stored.shifts.opening)?
+                }
+                ProjectedCells::InnerImage => {
+                    field_segment_cell_abs(own.log_basis_outer(), stored.shifts.inner_image)?
+                }
             };
             let part = parts.get_mut(piece.part as usize).ok_or_else(|| {
                 AkitaError::InvalidSetup("projected L2 piece names no part of the fold".into())
@@ -612,8 +619,9 @@ impl CommittedGroupParams {
     /// basis's balanced bound. A projected-L2 fold bounds its response by
     /// its norm check instead of a digit range: its bound `X` is
     /// [`WitnessCoeffBound::Closed`], the largest of its response digits'
-    /// bound ([`ProjectedCellBounds::response_digit`]) and of its other
-    /// cells, balanced digits of [`Self::witness_log_basis`].
+    /// bound ([`ProjectedCellBounds::response_digit`]), of its parts' `X_j`
+    /// and of its other cells, balanced digits of
+    /// [`Self::witness_log_basis`].
     ///
     /// The CPU backend sizes the storage of the witness a fold builds from
     /// this bound, and checks that witness and every imported successor
@@ -637,8 +645,13 @@ impl CommittedGroupParams {
                     AkitaError::InvalidSetup("witness log basis has no signed-digit kernel".into())
                 });
         };
+        let cell = cells
+            .parts
+            .iter()
+            .copied()
+            .fold(cells.response_digit, u128::max);
         balanced_digit_abs(log_basis)
-            .and_then(|digit| u64::try_from(digit.max(cells.response_digit)).ok())
+            .and_then(|digit| u64::try_from(digit.max(cell)).ok())
             .map(WitnessCoeffBound::Closed)
             .ok_or_else(|| {
                 AkitaError::InvalidSetup("projected L2 witness bound overflows u64".into())

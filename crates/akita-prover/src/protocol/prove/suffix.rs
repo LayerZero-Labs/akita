@@ -9,6 +9,8 @@ pub(crate) struct FoldPublicState<F: Field, E: Field> {
     pub(crate) sumcheck_challenges: Vec<E>,
     pub(crate) opening: E,
     pub(crate) setup_prefix_opening: Option<(Vec<E>, E)>,
+    /// `T_T` of the next level's `t̂`, from this level's shift message.
+    pub(crate) inner_image_shift: Option<F>,
 }
 
 /// Native handles retained for the next fold.
@@ -231,6 +233,7 @@ where
                 sumcheck_challenges,
                 opening,
                 setup_prefix_opening,
+                ..
             },
     } = current_state;
     if carried_level != level
@@ -483,6 +486,7 @@ where
                 sumcheck_challenges,
                 opening,
                 setup_prefix_opening,
+                inner_image_shift,
                 ..
             },
     } = current_state;
@@ -594,6 +598,7 @@ where
         level_params
             .opening_method()
             .requires_extension_opening_reduction(E::DEGREE),
+        inner_image_shift,
     )?;
     backend.release_witness_handle(witness_handle)?;
     Ok(prepared)

@@ -544,7 +544,7 @@ fn cached_structured_evaluation_rejects_reduced_scan() {
     )
     .unwrap();
     assert!(matches!(
-        reduced.evaluate_structured_group_cached::<F>(0, &[], &[]),
+        reduced.evaluate_structured_segments_cached::<F>(0, &[], &[]),
         Err(AkitaError::InvalidSetup(_))
     ));
 }
@@ -977,12 +977,13 @@ fn heterogeneous_relation_ordered_setup_layout_matches_structured_oracles() {
             alpha,
         );
         assert_eq!(
-            scan.evaluate_structured_group_cached::<F>(
+            scan.evaluate_structured_segments_cached::<F>(
                 group.group_id(),
                 &block_challenges,
                 &opening_a_evals,
             )
-            .unwrap(),
+            .unwrap()
+            .total(),
             reference,
             "cached structured evaluation must match group {} dense oracle",
             group.group_id()

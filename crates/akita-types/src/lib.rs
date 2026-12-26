@@ -55,7 +55,8 @@ pub use ntt_cache::{
 };
 #[cfg(feature = "projected-l2")]
 pub use projected_l2_sites::{
-    projected_l2_message, projected_l2_shifts, ProjectedL2Message, ProjectedL2Shifts,
+    projected_l2_message, projected_l2_opening_shift, projected_l2_shifts, ProjectedL2Message,
+    ProjectedL2Shifts,
 };
 pub use proof::{
     assemble_compressed_relation_rhs, assemble_relation_rhs, build_compression_relation_weights,
@@ -91,7 +92,7 @@ pub use proof::{
 };
 pub use proof::{
     reconstruct_l2_sq_from_gram, DigitRangeEqualityPoint, NormCheckTerms, RelationSumcheckWeights,
-    ResponseNormTerm,
+    ResponseNormTerm, SegmentShiftScales,
 };
 #[cfg(test)]
 pub(crate) use proof::{
@@ -100,7 +101,9 @@ pub(crate) use proof::{
     TerminalLevelProof,
 };
 #[cfg(feature = "projected-l2")]
-pub use proof::{LinearSumTerm, ProjectedL2Terms, ProjectedSquareTerm, ProjectionTerm};
+pub use proof::{
+    LinearSumTerm, ProjectedL2LevelShifts, ProjectedL2Terms, ProjectedSquareTerm, ProjectionTerm,
+};
 #[cfg(feature = "binary")]
 pub use relation_bridge::{RelationCoefficientLayout, RelationCoefficientRole, TrinomialSign};
 #[cfg(feature = "binary")]

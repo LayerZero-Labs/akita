@@ -16,6 +16,14 @@ pub struct CompiledStage2Weights<E: Field> {
     /// Sparse `ω₀` weights by increasing cell: `−ω_C` under a projected-L2
     /// flip bit `f = 1`, empty otherwise.
     pub(crate) public: Vec<(usize, E)>,
+    /// The recomposed `ê` and `t̂` lanes under the factored relation's common
+    /// alpha factor ([`RelationLaneWeights::take_recomposed_et`]), on a
+    /// projected-L2 level that shifts either.
+    #[cfg_attr(
+        not(feature = "projected-l2"),
+        expect(dead_code, reason = "only the projected-L2 Stage 2 reads the lanes")
+    )]
+    pub(crate) recomposed_et: Option<Vec<E>>,
     /// Present exactly on compressed folds.
     pub(crate) binary: Option<NegativeBinaryTerm<E>>,
 }
@@ -257,9 +265,10 @@ where
                 "Stage 2 geometry differs from its relation".into(),
             ));
         }
+        let mut recomposed_et = None;
         let ordinary = match parameters.ring_relation_mode {
             akita_params::RingRelationMode::QuotientLift => {
-                let weights = build_relation_lane_weights(RelationLaneWeightInputs {
+                let mut weights = build_relation_lane_weights(RelationLaneWeightInputs {
                     setup: RelationSetupSource::Matrix(setup),
                     instance,
                     alpha: request.alpha,
@@ -276,6 +285,7 @@ where
                         Stage2OpeningDescription::EvaluationTrace { .. } => None,
                     },
                 })?;
+                recomposed_et = weights.take_recomposed_et();
                 RelationWeightDescription::QuotientFactored(weights.into_factorization()?)
             }
             akita_params::RingRelationMode::ReducedEvaluation => {
@@ -347,6 +357,7 @@ where
             ordinary,
             linear,
             public,
+            recomposed_et,
             binary,
         };
         if let Some(norm) = terms.response_norm() {
@@ -526,6 +537,7 @@ mod tests {
             },
             linear: Vec::new(),
             public: Vec::new(),
+            recomposed_et: None,
             binary: None,
         };
         compiled
@@ -564,6 +576,7 @@ mod tests {
             ordinary: RelationWeightDescription::QuotientFactored(factorization),
             linear: prior,
             public: Vec::new(),
+            recomposed_et: None,
             binary: None,
         };
         compiled
@@ -585,6 +598,7 @@ mod tests {
             ),
             linear: Vec::new(),
             public: Vec::new(),
+            recomposed_et: None,
             binary: None,
         };
         let response_norm = vec![extension(5), E::zero(), extension(6), extension(7)];
@@ -615,6 +629,7 @@ mod tests {
             },
             linear: Vec::new(),
             public: Vec::new(),
+            recomposed_et: None,
             binary: None,
         };
         assert!(matches!(

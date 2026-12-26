@@ -7,14 +7,14 @@ use akita_params::test_fixtures::{projected_l2_relation_geometry, ProjectedL2Fix
 use akita_params::{
     ChallengeFieldOrder, CommitmentPayloadMode, CommittedGroupParams, FlatMatrix, FoldPredecessor,
     FoldProofShape, GrindingPlan, GrindingRun, OpeningClaimsLayout, ProjectedCells, ProjectedPiece,
-    RelationWitnessGeometry, RingOpeningPoint, SquareSetCells,
+    RelationWitnessGeometry, RingOpeningPoint, SquareSetCells, WitnessCoeffBound,
 };
 use akita_projection::ProjectionImage;
 use akita_transcript::{new_prover_channel, new_verifier_channel};
 use akita_types::{
     relation_rhs_coeff_len, AkitaExpandedSetup, AkitaSetupDescriptor, GrindingReplay,
     ProverGrinding, RelationRangeImagePlan, RingMultiplierOpeningPoint, RingRelationGroupOpening,
-    RingRelationInstance, RingVec, VerifierGrinding,
+    RingRelationInstance, RingVec, SegmentShiftScales, VerifierGrinding,
 };
 use jolt_field::{One, Prime128Offset6A23801F as F, Ring, Zero};
 
@@ -85,13 +85,33 @@ fn message(shape: &ProjectedL2Shape, coordinate: i64) -> ProjectedL2Message {
     }
 }
 
-/// The shift `shape`'s prover sends: [`SHIFT`] on a shifted level.
-/// The shift message of `shape`: `SHIFT` and the flip bit `f = 1`, where it
-/// has them.
-fn shifts_of(shape: &ProjectedL2Shape) -> ProjectedL2Shifts {
+/// `T_T` of a level whose predecessor carries it, and the one a carrying
+/// level's prover sends.
+const INNER_IMAGE_SHIFT: u64 = 0x5eed;
+
+/// `T_E` of a level that shifts its opening digits.
+const OPENING_SHIFT: u64 = 0x0be7;
+
+/// The shift message of `shape`: `SHIFT`, `T_T = INNER_IMAGE_SHIFT` and the
+/// flip bit `f = 1`, where it has them.
+fn shifts_of(shape: &ProjectedL2Shape) -> ProjectedL2Shifts<F> {
     ProjectedL2Shifts {
         response: shape.response_shift().map(|_| SHIFT),
+        successor_inner_image: shape
+            .successor_inner_image_shift()
+            .then(|| F::from_u64(INNER_IMAGE_SHIFT)),
         compression_flip: shape.compression_flip().then_some(true),
+    }
+}
+
+/// The Stage 2 shifts of `shape` under [`shifts_of`], without `ê` and `t̂`
+/// shifts.
+fn level_shifts_of(shape: &ProjectedL2Shape) -> ProjectedL2LevelShifts<F> {
+    let shifts = shifts_of(shape);
+    ProjectedL2LevelShifts {
+        response: shifts.response,
+        compression_flip: shifts.compression_flip,
+        ..ProjectedL2LevelShifts::default()
     }
 }
 
@@ -207,9 +227,19 @@ impl RingSwitchLevel {
     }
 
     fn new(lp: CommittedGroupParams, opening: &OpeningClaimsLayout) -> Self {
+        Self::between(lp, opening, FoldPredecessor::Root, None)
+    }
+
+    /// The level between `predecessor` and `next`.
+    fn between(
+        lp: CommittedGroupParams,
+        opening: &OpeningClaimsLayout,
+        predecessor: FoldPredecessor,
+        next: Option<&CommittedGroupParams>,
+    ) -> Self {
         let geometry = projected_l2_relation_geometry(&lp, opening);
         let fold_shape =
-            FoldProofShape::derive(&lp, opening, 1, geometry, FoldPredecessor::Root, None).unwrap();
+            FoldProofShape::derive(&lp, opening, 1, geometry, predecessor, next).unwrap();
         let blocks = lp.blocks();
         let challenges = Challenges::from_sparse(
             (0..blocks.live_blocks)
@@ -381,7 +411,18 @@ impl RingSwitchLevel {
     ) {
         let mut state = new_verifier_channel(Self::LABEL, &proven.proof);
         let mut verifier = VerifierGrinding::new(&mut state, &proven.plan);
-        let front = ProjectedL2Front::receive::<F, _>(&mut verifier, LEVEL, self.shape()).unwrap();
+        let segment_shifts = SegmentShifts {
+            opening: self
+                .shape()
+                .opening_shift()
+                .map(|_| F::from_u64(OPENING_SHIFT)),
+            inner_image: self
+                .shape()
+                .inner_image_shift()
+                .map(|_| F::from_u64(INNER_IMAGE_SHIFT)),
+        };
+        let front =
+            ProjectedL2Front::receive(&mut verifier, LEVEL, self.shape(), segment_shifts).unwrap();
         let replay = RingSwitchReplay {
             setup: &self.setup,
             relation: &self.relation,
@@ -398,9 +439,7 @@ impl RingSwitchLevel {
             LEVEL,
         )
         .unwrap();
-        let stage2 = front
-            .stage2_terms::<F, _>(&rs, &mut verifier, LEVEL)
-            .unwrap();
+        let stage2 = front.stage2_terms(&rs, &mut verifier, LEVEL).unwrap();
         verifier.finish().unwrap().check_eof(state).unwrap();
         check(&rs, stage2);
     }
@@ -432,7 +471,7 @@ fn only_a_compressed_level_draws_tau_c_and_rho_c_before_its_stage2_coefficients(
                     level.shape(),
                     &proven.seeds,
                     &proven.sent,
-                    &ProjectedL2Shifts::default(),
+                    &ProjectedL2LevelShifts::default(),
                     &proven
                         .drawn_at(GrindingSite::ProjectionLambda { level: LEVEL })
                         .unwrap(),
@@ -511,7 +550,7 @@ fn a_shifted_level_receives_its_shift_before_its_seeds() {
                 level.shape(),
                 &proven.seeds,
                 &proven.sent,
-                &shifts_of(level.shape()),
+                &level_shifts_of(level.shape()),
                 &proven
                     .drawn_at(GrindingSite::ProjectionLambda { level: LEVEL })
                     .unwrap(),
@@ -529,7 +568,7 @@ fn a_shifted_level_receives_its_shift_before_its_seeds() {
         let mut prover = ProverGrinding::new(&mut state, plan);
         let shifts = ProjectedL2Shifts {
             response: Some(shift),
-            compression_flip: None,
+            ..ProjectedL2Shifts::default()
         };
         projected_l2_shifts::<F, _>(&mut prover, LEVEL, level.shape(), Some(&shifts)).unwrap();
         prover
@@ -561,7 +600,8 @@ fn a_shifted_level_rejects_each_mutation_of_its_shift_messages() {
         tamper(&mut proof);
         let mut state = new_verifier_channel(RingSwitchLevel::LABEL, &proof);
         let mut verifier = VerifierGrinding::new(&mut state, &proven.plan);
-        ProjectedL2Front::<F>::receive::<F, _>(&mut verifier, LEVEL, shape).err()
+        ProjectedL2Front::<F, F>::receive(&mut verifier, LEVEL, shape, SegmentShifts::default())
+            .err()
     };
     assert!(reject(&|_| {}).is_none());
     for tamper in [
@@ -601,7 +641,15 @@ fn the_response_share_is_the_relation_weight_on_the_response_cells() {
                 .collect::<Vec<_>>();
             let (weight, share) = rs
                 .relation_matrix_evaluator
-                .eval_flat_at_point_with_response::<F>(&point, &level.setup, rs.alpha)
+                .eval_flat_at_point_with_shifts::<F>(
+                    &point,
+                    &level.setup,
+                    rs.alpha,
+                    &SegmentShiftScales {
+                        response: Some(F::one()),
+                        ..SegmentShiftScales::default()
+                    },
+                )
                 .unwrap();
             assert_eq!(
                 weight,
@@ -697,7 +745,7 @@ fn a_flipped_level_reads_its_flip_byte_after_its_shift() {
         tamper(&mut proof);
         let mut state = new_verifier_channel(RingSwitchLevel::LABEL, &proof);
         let mut verifier = VerifierGrinding::new(&mut state, &proven.plan);
-        ProjectedL2Front::<F>::receive::<F, _>(&mut verifier, LEVEL, shape)
+        ProjectedL2Front::<F, F>::receive(&mut verifier, LEVEL, shape, SegmentShifts::default())
     };
     let honest = front(&|_| {}).unwrap();
     assert_eq!(honest.shifts, shifts_of(shape));
@@ -707,5 +755,145 @@ fn a_flipped_level_reads_its_flip_byte_after_its_shift() {
             front(&|proof| proof[width] = byte),
             Err(AkitaError::InvalidProof)
         ));
+    }
+}
+
+/// The fixture's shifted level after a level of witness bound 4, with its
+/// opening and inner-image digits shifted too, over a zero setup, under
+/// which the `D` and `B` rows weigh nothing.
+fn segment_shifted_level() -> RingSwitchLevel {
+    let fixture = ProjectedL2Fixture::with_form(4, 2, |fixture| {
+        let mut stored = fixture.stored_shifted_planes();
+        stored
+            .shift_field_segment(ProjectedCells::Opening, fixture.lp.open().digits)
+            .unwrap();
+        stored
+            .shift_field_segment(ProjectedCells::InnerImage, fixture.lp.outer().digits)
+            .unwrap();
+        stored
+    });
+    let mut level = RingSwitchLevel::between(
+        fixture.lp.clone(),
+        &fixture.opening,
+        FoldPredecessor::Level(WitnessCoeffBound::Closed(4)),
+        None,
+    );
+    level.setup = AkitaExpandedSetup::from_trusted_seed_derived_parts_unchecked(
+        level.setup.descriptor().clone(),
+        FlatMatrix::from_flat_data(vec![F::zero(); level.setup.descriptor().num_field_elements]),
+    );
+    level
+}
+
+/// Over a zero setup the relation weight on `ê` is the consistency rows' and
+/// on `t̂` the inner rows': at each vertex `x` the opening and inner-image
+/// shares are the relation weight at `x` on their segment's cells and zero
+/// elsewhere, and a shifted level's public weight sums its scaled shares.
+#[test]
+fn the_opening_and_inner_image_shares_are_the_relation_weight_on_their_cells() {
+    let level = segment_shifted_level();
+    let shape = level.shape();
+    let opening = shape.opening_shift().unwrap().span();
+    let inner_image = shape.inner_image_shift().unwrap().span();
+    let proven = level.prove();
+    level.verify(&proven, |rs, _| {
+        let vars = shape.domain_vars();
+        let share = |point: &[F], scales: SegmentShiftScales<F>| {
+            rs.relation_matrix_evaluator
+                .eval_flat_at_point_with_shifts::<F>(point, &level.setup, rs.alpha, &scales)
+                .unwrap()
+        };
+        let (mut on_opening, mut on_inner_image) = (0, 0);
+        for vertex in 0..1usize << vars {
+            let point = (0..vars)
+                .map(|bit| F::from_u64(((vertex >> bit) & 1) as u64))
+                .collect::<Vec<_>>();
+            let (weight, opening_share) = share(
+                &point,
+                SegmentShiftScales {
+                    opening: Some(F::one()),
+                    ..SegmentShiftScales::default()
+                },
+            );
+            let (_, inner_image_share) = share(
+                &point,
+                SegmentShiftScales {
+                    inner_image: Some(F::one()),
+                    ..SegmentShiftScales::default()
+                },
+            );
+            let on = |span: &std::ops::Range<usize>| span.contains(&vertex);
+            assert_eq!(opening_share, if on(&opening) { weight } else { F::zero() });
+            assert_eq!(
+                inner_image_share,
+                if on(&inner_image) { weight } else { F::zero() }
+            );
+            on_opening += usize::from(on(&opening) && weight != F::zero());
+            on_inner_image += usize::from(on(&inner_image) && weight != F::zero());
+            let (_, both) = share(
+                &point,
+                SegmentShiftScales {
+                    opening: Some(F::from_u64(3)),
+                    inner_image: Some(F::from_u64(5)),
+                    ..SegmentShiftScales::default()
+                },
+            );
+            assert_eq!(
+                both,
+                F::from_u64(3) * opening_share + F::from_u64(5) * inner_image_share
+            );
+        }
+        assert!(
+            on_opening > 0 && on_inner_image > 0,
+            "{on_opening} {on_inner_image}"
+        );
+    });
+}
+
+/// The fixture's shifted level before a successor that shifts its
+/// inner-image digits.
+fn carrying_level() -> RingSwitchLevel {
+    let fixture = ProjectedL2Fixture::with_form(4, 2, ProjectedL2Fixture::stored_shifted_planes);
+    let mut successor = fixture.lp.clone();
+    let mut successor_form = fixture.lp.projected_l2.clone().unwrap();
+    successor_form
+        .shift_field_segment(ProjectedCells::InnerImage, fixture.lp.outer().digits)
+        .unwrap();
+    successor.projected_l2 = Some(successor_form);
+    RingSwitchLevel::between(
+        fixture.lp.clone(),
+        &fixture.opening,
+        FoldPredecessor::Root,
+        Some(&successor),
+    )
+}
+
+/// The successor's `T_T` follows the shift and precedes the seeds: the front
+/// hands on the honest value, and rejects a changed one, under which the
+/// seeds' proof of work no longer verifies, and a non-canonical one.
+#[test]
+fn a_carrying_level_reads_its_successors_inner_image_shift_before_its_seeds() {
+    let level = carrying_level();
+    let shape = level.shape();
+    let proven = level.prove();
+    let at = shape.response_shift().unwrap().shift_bytes();
+    let front = |tamper: &dyn Fn(&mut Vec<u8>)| {
+        let mut proof = proven.proof.clone();
+        tamper(&mut proof);
+        let mut state = new_verifier_channel(RingSwitchLevel::LABEL, &proof);
+        let mut verifier = VerifierGrinding::new(&mut state, &proven.plan);
+        ProjectedL2Front::<F, F>::receive(&mut verifier, LEVEL, shape, SegmentShifts::default())
+    };
+    let honest = front(&|_| {}).unwrap();
+    assert_eq!(
+        honest.successor_inner_image_shift(),
+        Some(F::from_u64(INNER_IMAGE_SHIFT))
+    );
+    assert_eq!(honest.seeds, proven.seeds);
+    for tamper in [
+        &(|proof: &mut Vec<u8>| proof[at] ^= 1) as &dyn Fn(&mut Vec<u8>),
+        &|proof| proof[at..at + 16].copy_from_slice(&[0xff; 16]),
+    ] {
+        assert!(matches!(front(tamper), Err(AkitaError::InvalidProof)));
     }
 }

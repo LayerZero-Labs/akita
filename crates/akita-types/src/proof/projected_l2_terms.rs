@@ -11,14 +11,15 @@
 //! with `w² = w(w + 1) − w`. A level that shifts its response by `T` adds
 //! `Σ_k ρ_{L,k}·(Σ_{i ∈ Z_k} w_i − L_k)` for the linear sums `L_k` of its
 //! planes `Z_k`, and its relation reads the response planes through the
-//! public weight `−T·μ_Z·ω_Z^rec`, with `μ_Z = (Σ_k B^k)⁻¹`
+//! public weight `−T·μ_Z·ω_Z^rec`, with `μ_Z = (Σ_k B^k)⁻¹`; a shifted
+//! opening or inner-image segment `g` adds its own `−T_g·μ_g·ω_g^rec`
 //! (`specs/projected-l2-norm-check.md`, Protocol: shifts and flip bits).
 //! Both sides form these terms from the same transcript values through
 //! [`ProjectedL2Terms::new`]; the verifier evaluates their weights at the
 //! Stage 2 point through [`NormCheckTerms::weights_at`].
 
-use super::relation_sumcheck::{NormCheckTerms, RelationSumcheckWeights};
-use crate::{ProjectedL2Message, ProjectedL2Shifts};
+use super::relation_sumcheck::{NormCheckTerms, RelationSumcheckWeights, SegmentShiftScales};
+use crate::ProjectedL2Message;
 use akita_error::AkitaError;
 use akita_params::{ProjectedL2Shape, SquareSetCells};
 use akita_projection::{eval_transpose_at_point, ProjectionPlan};
@@ -63,8 +64,40 @@ pub struct ProjectedL2Terms<E> {
     squares: Vec<ProjectedSquareTerm<E>>,
     projection: Vec<ProjectionTerm<E>>,
     linear_sums: Vec<LinearSumTerm<E>>,
-    response_shift_scale: Option<E>,
+    shift_scales: SegmentShiftScales<E>,
     compression_flip: Option<bool>,
+}
+
+/// The public shifts a projected-L2 level's Stage 2 reads, each present
+/// exactly when the level's shape has it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ProjectedL2LevelShifts<E> {
+    /// `T`, the response shift, from the level's shift message.
+    pub response: Option<i128>,
+    /// `T_E`, from the level's opening payload.
+    pub opening: Option<E>,
+    /// `T_T`, from the predecessor's shift message.
+    pub inner_image: Option<E>,
+    /// `f`, the compression flip bit, from the level's shift message.
+    pub compression_flip: Option<bool>,
+}
+
+impl<E> ProjectedL2LevelShifts<E> {
+    fn match_shape(&self, shape: &ProjectedL2Shape) -> bool {
+        self.response.is_some() == shape.response_shift().is_some()
+            && self.opening.is_some() == shape.opening_shift().is_some()
+            && self.inner_image.is_some() == shape.inner_image_shift().is_some()
+            && self.compression_flip.is_some() == shape.compression_flip()
+    }
+}
+
+/// `−T·w⁻¹` for a shift `T` and the residue `w` of its segment's plane
+/// weight sum.
+fn shift_scale<E: Field>(shift: E, weight_sum: u128) -> Result<E, AkitaError> {
+    let inverse = E::from_u128(weight_sum).inverse().ok_or_else(|| {
+        AkitaError::InvalidSetup("a shifted segment's plane weights sum to zero".into())
+    })?;
+    Ok(-(shift * inverse))
 }
 
 impl<E> LinearSumTerm<E> {
@@ -119,7 +152,12 @@ impl<E> ProjectedL2Terms<E> {
     /// `ω_Z^rec` in the public weight `ω₀`; `None` on a level that shifts
     /// nothing.
     pub const fn response_shift_scale(&self) -> Option<&E> {
-        self.response_shift_scale.as_ref()
+        self.shift_scales.response.as_ref()
+    }
+
+    /// `−T_g·μ_g` of every shifted segment.
+    pub const fn shift_scales(&self) -> &SegmentShiftScales<E> {
+        &self.shift_scales
     }
 
     /// The compression flip bit `f`; `None` on a level without one.
@@ -131,7 +169,7 @@ impl<E> ProjectedL2Terms<E> {
 impl<E: Field> ProjectedL2Terms<E> {
     /// Form the level's terms from its shape and transcript values: one seed
     /// and one image per part, one square sum per square set, the level's
-    /// shift message, on a shifted level one linear sum per plane, the challenges
+    /// public shifts, on a shifted level one linear sum per plane, the challenges
     /// `λ_j` of each part `j` in part order, as many as its output count
     /// `o_j`, and the batching coefficients, every `ρ_σ` in square-set order,
     /// then every `ρ_{Π,j}` in part order, then every `ρ_{L,k}` in plane
@@ -141,14 +179,15 @@ impl<E: Field> ProjectedL2Terms<E> {
     ///
     /// Returns [`AkitaError::InvalidInput`] when a count differs from the
     /// shape's or the shifts do not match the level's,
-    /// [`AkitaError::InvalidSetup`] when `Σ_k B^k` is zero in `E`, which the
-    /// level's checks rule out modulo `q`, and the error of
+    /// [`AkitaError::InvalidSetup`] when a shifted segment's plane weight sum
+    /// is zero in `E`, which the level's checks rule out modulo `q`, and the
+    /// error of
     /// [`ProjectedL2Shape::projection_plan`].
     pub fn new(
         shape: &ProjectedL2Shape,
         seeds: &[[u8; 32]],
         message: &ProjectedL2Message,
-        shifts: &ProjectedL2Shifts,
+        shifts: &ProjectedL2LevelShifts<E>,
         lambda: &[E],
         batching: &[E],
     ) -> Result<Self, AkitaError> {
@@ -194,18 +233,23 @@ impl<E: Field> ProjectedL2Terms<E> {
                 })
             })
             .collect::<Result<Vec<_>, AkitaError>>()?;
-        let response_shift_scale = shape
-            .response_shift()
-            .zip(shifts.response)
-            .map(|(response, shift)| {
-                let inverse = E::from_u128(response.weight_sum())
-                    .inverse()
-                    .ok_or_else(|| {
-                        AkitaError::InvalidSetup("the response planes' weights sum to zero".into())
-                    })?;
-                Ok::<_, AkitaError>(-(E::from_i128(shift) * inverse))
-            })
-            .transpose()?;
+        let shift_scales = SegmentShiftScales {
+            response: shape
+                .response_shift()
+                .zip(shifts.response)
+                .map(|(response, shift)| shift_scale(E::from_i128(shift), response.weight_sum()))
+                .transpose()?,
+            opening: shape
+                .opening_shift()
+                .zip(shifts.opening)
+                .map(|(segment, shift)| shift_scale(shift, segment.weight_residue()))
+                .transpose()?,
+            inner_image: shape
+                .inner_image_shift()
+                .zip(shifts.inner_image)
+                .map(|(segment, shift)| shift_scale(shift, segment.weight_residue()))
+                .transpose()?,
+        };
         let squares = shape
             .square_set_cells()
             .zip(shape.square_sets())
@@ -257,7 +301,7 @@ impl<E: Field> ProjectedL2Terms<E> {
             squares,
             projection,
             linear_sums,
-            response_shift_scale,
+            shift_scales,
             compression_flip: shifts.compression_flip,
         })
     }

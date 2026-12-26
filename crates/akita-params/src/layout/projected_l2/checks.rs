@@ -11,17 +11,17 @@
 //! from [`CommittedGroupParams::projected_cell_bounds`], which needs the
 //! predecessor's witness bound.
 
-use super::shift::response_weight_sum;
+use super::shift::{field_segment_weight_residue, response_weight_sum};
 use super::{
-    digit_norm_bound, ProjectedCells, ProjectedL2Params, ProjectedL2Shape, ProjectedPartShape,
-    ProjectedPiece, ProjectedSquareSet, ResponsePlanes, ResponseShift,
+    digit_norm_bound, FieldSegmentShift, ProjectedCells, ProjectedL2Params, ProjectedL2Shape,
+    ProjectedPartShape, ProjectedPiece, ProjectedSquareSet, ResponsePlanes, ResponseShift,
 };
 use crate::layout::digit_math::isqrt_ceil;
 use crate::sis::SisKey;
 use crate::{
-    CommittedGroupParams, InnerCommitSecurityRoute, OpeningClaimsLayout, OpeningMethod,
-    PhysicalL2NormProofShape, RelationQuotientPlan, RelationWitnessGeometry, SisModulusProfileId,
-    WitnessLayout, MAX_PROJECTION_PARTS,
+    CommittedGroupParams, GadgetDigits, InnerCommitSecurityRoute, OpeningClaimsLayout,
+    OpeningMethod, PhysicalL2NormProofShape, RelationQuotientPlan, RelationWitnessGeometry,
+    SisModulusProfileId, WitnessLayout, MAX_PROJECTION_PARTS,
 };
 use akita_error::AkitaError;
 use akita_projection::{
@@ -85,9 +85,10 @@ pub(super) fn select_plan(
 
 /// Run the level checks on `stored` and resolve the level's shape.
 ///
-/// `domain_vars` is the level's Stage-2 round count `ν`, and
+/// `domain_vars` is the level's Stage-2 round count `ν`,
 /// `predecessor_coeff_abs` the predecessor's witness bound (`None` at the
-/// root).
+/// root), and `successor_inner_image_shift` whether the successor shifts its
+/// `t̂`, whose `T_T` this level's shift message carries.
 pub(crate) fn derive_shape(
     lp: &CommittedGroupParams,
     stored: &ProjectedL2Params,
@@ -95,15 +96,18 @@ pub(crate) fn derive_shape(
     extension_degree: usize,
     domain_vars: usize,
     predecessor_coeff_abs: Option<u64>,
+    successor_inner_image_shift: bool,
 ) -> Result<ProjectedL2Shape, AkitaError> {
-    check_level(
+    let mut shape = check_level(
         lp,
         stored,
         opening_batch,
         extension_degree,
         predecessor_coeff_abs,
     )?
-    .resolve(domain_vars)
+    .resolve(domain_vars)?;
+    shape.successor_inner_image_shift = successor_inner_image_shift;
+    Ok(shape)
 }
 
 /// A level that passes every check [`check_level`] runs, with what
@@ -118,6 +122,8 @@ pub(crate) struct CheckedLevel {
     cap_z2: u128,
     response_shift: Option<ResponseShift>,
     compression_flip: bool,
+    opening_shift: Option<FieldSegmentShift>,
+    inner_image_shift: Option<FieldSegmentShift>,
 }
 
 /// Run the level checks on `stored` that do not read the level's Stage-2
@@ -253,6 +259,33 @@ pub(crate) fn check_level(
         .collect::<Result<Vec<_>, AkitaError>>()?;
     check_outer_open_radii(stored)?;
     let response_shift = derive_response_shift(lp, stored, planes, modulus, response_len)?;
+    let field_segment = |shifted: bool, cells: ProjectedCells, digits: GadgetDigits| {
+        shifted
+            .then(|| {
+                derive_field_segment_shift(
+                    lp,
+                    stored,
+                    FieldSegment {
+                        cells,
+                        span: segments.of(cells).clone(),
+                        digits,
+                    },
+                    modulus,
+                    predecessor_coeff_abs.is_none(),
+                )
+            })
+            .transpose()
+    };
+    let opening_shift = field_segment(
+        stored.shifts.opening,
+        ProjectedCells::Opening,
+        lp.open().digits,
+    )?;
+    let inner_image_shift = field_segment(
+        stored.shifts.inner_image,
+        ProjectedCells::InnerImage,
+        lp.outer().digits,
+    )?;
     let square_sets = stored
         .pieces
         .iter()
@@ -279,6 +312,77 @@ pub(crate) fn check_level(
         cap_z2,
         response_shift,
         compression_flip: stored.shifts.compression_flip,
+        opening_shift,
+        inner_image_shift,
+    })
+}
+
+/// A field segment of the level, `ê` or `t̂`: its cells and its digits.
+struct FieldSegment {
+    cells: ProjectedCells,
+    span: Range<usize>,
+    digits: GadgetDigits,
+}
+
+/// The F-A shift of a field segment, after its shift rules: a segment after
+/// the root (level 0's `ê` and the root's `t̂` are fixed before any message
+/// could carry a shift), one square set that is the whole segment (its
+/// digits interleave by ring element, so no proper interval is a union of
+/// whole planes, and the envelope bounds the whole planes alone), and plane
+/// weights whose sum `Σ_k b^k` is invertible modulo `q`.
+///
+/// The Stage 2 correction reads `ω_g^rec(r)`, the share of the relation and
+/// the opening on the segment's recomposed values, apart from the digit
+/// consumers' (D on `ê`, B on `t̂`). The verifier separates it on a
+/// quotient-lift relation with evaluation-trace openings; the level refuses
+/// a field segment shift under reduced evaluation or coefficient packing.
+fn derive_field_segment_shift(
+    lp: &CommittedGroupParams,
+    stored: &ProjectedL2Params,
+    segment: FieldSegment,
+    modulus: u128,
+    at_root: bool,
+) -> Result<FieldSegmentShift, AkitaError> {
+    let name = match segment.cells {
+        ProjectedCells::Opening => "opening",
+        _ => "inner-image",
+    };
+    if at_root {
+        return Err(reject(format!("the root fold shifts its {name} digits")));
+    }
+    if lp.ring_relation_mode.is_reduced_evaluation() {
+        return Err(AkitaError::UnsupportedSchedule(format!(
+            "shifted projected L2 {name} digits under reduced evaluation"
+        )));
+    }
+    if !matches!(lp.opening_method(), OpeningMethod::EvaluationTrace) {
+        return Err(AkitaError::UnsupportedSchedule(format!(
+            "shifted projected L2 {name} digits without evaluation-trace openings"
+        )));
+    }
+    let mut pieces = stored
+        .pieces
+        .iter()
+        .filter(|piece| piece.cells == segment.cells);
+    let whole = match (pieces.next(), pieces.next()) {
+        (Some(piece), None) => piece.start == 0 && piece.end == segment.span.len(),
+        _ => false,
+    };
+    if !whole {
+        return Err(reject(format!(
+            "the square set of the shifted {name} digits is not the whole segment"
+        )));
+    }
+    let weight_residue = field_segment_weight_residue(segment.digits, modulus)
+        .filter(|&residue| residue != 0)
+        .ok_or_else(|| {
+            reject(format!(
+                "the {name} digits' plane weights sum to zero modulo q"
+            ))
+        })?;
+    Ok(FieldSegmentShift {
+        span: segment.span,
+        weight_residue,
     })
 }
 
@@ -466,6 +570,9 @@ impl CheckedLevel {
             cap_z2: self.cap_z2,
             response_shift: self.response_shift,
             compression_flip: self.compression_flip,
+            opening_shift: self.opening_shift,
+            inner_image_shift: self.inner_image_shift,
+            successor_inner_image_shift: false,
         })
     }
 }

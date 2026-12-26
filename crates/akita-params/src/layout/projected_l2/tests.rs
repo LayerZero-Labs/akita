@@ -38,6 +38,13 @@ impl ProjectedL2Fixture {
         self.derive_level(&lp)
     }
 
+    /// The fixture's parameters carrying `stored`.
+    fn lp_with(&self, stored: ProjectedL2Params) -> CommittedGroupParams {
+        let mut lp = self.lp.clone();
+        lp.projected_l2 = Some(stored);
+        lp
+    }
+
     /// Derive `lp` at this fixture's relation geometry.
     fn derive_level(&self, lp: &CommittedGroupParams) -> Result<FoldProofShape, AkitaError> {
         derive_at(
@@ -891,7 +898,7 @@ fn a_shifted_level_derives_its_shift_and_message() {
     assert_eq!(shift.weight_sum(), 9);
     // `⌊√(512·2,816)⌋ = 1,200` and `⌊√(512·16,831,728)⌋ = 92,832`.
     assert_eq!(shift.linear_sum_bounds(), &[1_200, 92_832]);
-    assert_eq!(shape.shift_message_bytes(), 2);
+    assert_eq!(shape.shift_message_bytes(16), 2);
 
     let mut unshifted = fixture.lp.clone();
     let stored = unshifted.projected_l2.as_mut().unwrap();
@@ -1075,7 +1082,7 @@ fn a_flip_bit_round_trips_in_text_and_binary() {
         stored
     );
     let mut unknown = binary.clone();
-    *unknown.last_mut().unwrap() = 0b111;
+    *unknown.last_mut().unwrap() = 0b1_0011;
     assert!(postcard::from_bytes::<ProjectedL2Params>(&unknown).is_err());
 }
 
@@ -1095,8 +1102,8 @@ fn a_flip_bit_adds_one_byte_to_the_shift_message_of_a_compressed_level() {
     stored.shifts.compression_flip = true;
     let flipped = derived(&stored);
     assert!(!plain.compression_flip() && flipped.compression_flip());
-    assert_eq!(plain.shift_message_bytes(), 0);
-    assert_eq!(flipped.shift_message_bytes(), 1);
+    assert_eq!(plain.shift_message_bytes(16), 0);
+    assert_eq!(flipped.shift_message_bytes(16), 1);
 
     let mut raw = fixture.lp.clone();
     raw.payload_mode = crate::CommitmentPayloadMode::Raw;
@@ -1143,6 +1150,129 @@ fn a_shifted_level_refuses_a_successor_with_a_setup_prefix() {
         panic!("a shifted level derived a shape before a setup prefix");
     };
     assert!(message.contains("setup contribution"), "{message}");
+}
+
+/// Derive `lp` at `fixture`'s geometry after a level whose witness bound is
+/// 4, before the successor `next`.
+fn derive_after_level(
+    fixture: &Fixture,
+    lp: &CommittedGroupParams,
+    next: Option<&CommittedGroupParams>,
+) -> Result<FoldProofShape, AkitaError> {
+    FoldProofShape::derive(
+        lp,
+        &fixture.opening,
+        1,
+        projected_l2_relation_geometry(&fixture.lp, &fixture.opening),
+        FoldPredecessor::Level(crate::WitnessCoeffBound::Closed(4)),
+        next,
+    )
+}
+
+/// The fixture's stored form with its `cells` segments shifted.
+fn shifted_segments(fixture: &Fixture, cells: &[ProjectedCells]) -> ProjectedL2Params {
+    let mut stored = fixture.stored();
+    for &cells in cells {
+        let digits = match cells {
+            ProjectedCells::Opening => fixture.lp.open().digits,
+            _ => fixture.lp.outer().digits,
+        };
+        stored.shift_field_segment(cells, digits).unwrap();
+    }
+    stored
+}
+
+#[test]
+fn shifted_field_segments_derive_their_spans_caps_and_cell_bounds() {
+    let fixture = Fixture::new(1);
+    let mut lp = fixture.lp.clone();
+    lp.projected_l2 = Some(shifted_segments(
+        &fixture,
+        &[ProjectedCells::Opening, ProjectedCells::InnerImage],
+    ));
+    let shape = derive_after_level(&fixture, &lp, None).unwrap();
+    let projected = shape.projected_l2().unwrap();
+    let opening = projected.opening_shift().unwrap();
+    let inner_image = projected.inner_image_shift().unwrap();
+    assert_eq!(opening.span().len(), fixture.opening_len);
+    assert_eq!(inner_image.span().len(), fixture.inner_image_len);
+    // `1 + 8`, the weights of two radix-8 planes.
+    assert_eq!(opening.weight_residue(), 9);
+    assert_eq!(inner_image.weight_residue(), 9);
+    // `n` scalars of two radix-8 digits: `⌈n·(66/12 + 5²)⌉ = ⌈30.5·n⌉`.
+    let envelope = |cells: usize| (cells as u128 / 2 * 61).div_ceil(2);
+    let caps: Vec<u128> = projected
+        .square_sets()
+        .iter()
+        .map(|set| set.cap())
+        .collect();
+    assert_eq!(
+        caps[1..],
+        [
+            envelope(fixture.opening_len),
+            envelope(fixture.inner_image_len)
+        ]
+    );
+    // A shifted digit of radix 8 reaches `8/2 + 1`.
+    let bounds = lp.projected_cell_bounds(Some(4)).unwrap().unwrap();
+    assert_eq!(bounds.pieces[1..], [5, 5]);
+    assert!(lp.witness_coeff_abs(Some(4)).unwrap().abs() >= 5);
+    assert_eq!(projected.opening_shift_bytes(8), 8);
+    assert!(!projected.has_shift_message());
+    assert_eq!(projected.shift_message_bytes(8), 0);
+
+    let plain = derive_after_level(&fixture, &fixture.lp_with(fixture.stored()), None).unwrap();
+    let plain = plain.projected_l2().unwrap();
+    assert!(plain.opening_shift().is_none() && plain.inner_image_shift().is_none());
+    assert_eq!(plain.opening_shift_bytes(8), 0);
+}
+
+#[test]
+fn a_successor_inner_image_shift_adds_one_field_element_to_the_shift_message() {
+    let fixture = Fixture::new(1);
+    let lp = fixture.lp_with(fixture.stored());
+    let successor = fixture.lp_with(shifted_segments(&fixture, &[ProjectedCells::InnerImage]));
+    let plain = derive_after_level(&fixture, &lp, Some(&lp)).unwrap();
+    let plain = plain.projected_l2().unwrap();
+    assert!(!plain.successor_inner_image_shift() && !plain.has_shift_message());
+    let carrying = derive_after_level(&fixture, &lp, Some(&successor)).unwrap();
+    let carrying = carrying.projected_l2().unwrap();
+    assert!(carrying.successor_inner_image_shift() && carrying.has_shift_message());
+    assert_eq!(carrying.shift_message_bytes(8), 8);
+}
+
+#[test]
+fn rejects_field_segment_shifts_against_their_shift_rules() {
+    let fixture = Fixture::new(1);
+    assert_rejects(
+        fixture.derive(shifted_segments(&fixture, &[ProjectedCells::Opening])),
+        "the root fold shifts its opening digits",
+    );
+    assert_rejects(
+        fixture.derive(shifted_segments(&fixture, &[ProjectedCells::InnerImage])),
+        "the root fold shifts its inner-image digits",
+    );
+
+    let mut split = shifted_segments(&fixture, &[ProjectedCells::Opening]);
+    let half = fixture.opening_len / 2;
+    split.pieces[1].end = half;
+    split.pieces.push(ProjectedPiece {
+        start: half,
+        end: fixture.opening_len,
+        ..split.pieces[1]
+    });
+    assert_rejects(
+        derive_after_level(&fixture, &fixture.lp_with(split), None),
+        "is not the whole segment",
+    );
+
+    let mut digit_range = fixture.lp.clone();
+    digit_range.projected_l2 = None;
+    let successor = fixture.lp_with(shifted_segments(&fixture, &[ProjectedCells::InnerImage]));
+    assert_rejects(
+        derive_after_level(&fixture, &digit_range, Some(&successor)),
+        "after a digit-range level",
+    );
 }
 
 #[test]

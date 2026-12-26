@@ -7,26 +7,28 @@ use akita_params::{
     ProjectedL2Params, ProjectedPiece,
 };
 use akita_transcript::{new_prover_channel, new_verifier_channel};
-use jolt_field::Prime32Offset99;
+use jolt_field::{CanonicalBytes, Prime32Offset99};
 
 type F = Prime32Offset99;
 
 fn derive(fixture: &ProjectedL2Fixture, stored: ProjectedL2Params) -> ProjectedL2Shape {
+    derive_between(fixture, stored, FoldPredecessor::Root, None)
+}
+
+fn derive_between(
+    fixture: &ProjectedL2Fixture,
+    stored: ProjectedL2Params,
+    predecessor: FoldPredecessor,
+    next: Option<&akita_params::CommittedGroupParams>,
+) -> ProjectedL2Shape {
     let mut lp = fixture.lp.clone();
     lp.projected_l2 = Some(stored);
     let geometry = projected_l2_relation_geometry(&lp, &fixture.opening);
-    FoldProofShape::derive(
-        &lp,
-        &fixture.opening,
-        1,
-        geometry,
-        FoldPredecessor::Root,
-        None,
-    )
-    .unwrap()
-    .projected_l2()
-    .unwrap()
-    .clone()
+    FoldProofShape::derive(&lp, &fixture.opening, 1, geometry, predecessor, next)
+        .unwrap()
+        .projected_l2()
+        .unwrap()
+        .clone()
 }
 
 fn route_a_shape() -> ProjectedL2Shape {
@@ -241,7 +243,7 @@ fn shifted_message(shape: &ProjectedL2Shape) -> ProjectedL2Message {
 
 /// The verifier's received shifts and, when they passed, its message.
 type ShiftedExchange = (
-    Result<ProjectedL2Shifts, AkitaError>,
+    Result<ProjectedL2Shifts<F>, AkitaError>,
     Option<Result<ProjectedL2Message, AkitaError>>,
 );
 
@@ -249,7 +251,7 @@ type ShiftedExchange = (
 /// verifier from the proof bytes after `tamper`.
 fn exchange_shifts(
     shape: &ProjectedL2Shape,
-    shifts: ProjectedL2Shifts,
+    shifts: ProjectedL2Shifts<F>,
     sent: &ProjectedL2Message,
     tamper: impl FnOnce(&mut Vec<u8>),
 ) -> ShiftedExchange {
@@ -288,7 +290,7 @@ fn exchange_shifted(
     exchange_shifts(shape, shifts, sent, tamper)
 }
 
-fn response_shift(shift: i128) -> ProjectedL2Shifts {
+fn response_shift(shift: i128) -> ProjectedL2Shifts<F> {
     ProjectedL2Shifts {
         response: Some(shift),
         ..ProjectedL2Shifts::default()
@@ -299,7 +301,7 @@ fn response_shift(shift: i128) -> ProjectedL2Shifts {
 fn a_shifted_level_exchanges_its_shift_then_its_linear_sums() {
     let shape = shifted_shape();
     let sent = shifted_message(&shape);
-    let shift_bytes = shape.shift_message_bytes();
+    let shift_bytes = shape.shift_message_bytes(F::NUM_BYTES);
     assert_eq!(shift_bytes, 2);
     let mut bytes = sent.encode(&shape, Some(0)).unwrap();
     assert_eq!(bytes.len(), shape.message_bytes());
@@ -356,7 +358,7 @@ fn a_linear_sum_outside_its_square_sum_is_rejected() {
 #[test]
 fn an_unshifted_level_exchanges_no_shift() {
     let shape = route_a_shape();
-    assert_eq!(shape.shift_message_bytes(), 0);
+    assert_eq!(shape.shift_message_bytes(F::NUM_BYTES), 0);
     let plan = plan();
     let mut state = new_prover_channel(b"projected-l2");
     let mut prover = ProverGrinding::new(&mut state, &plan);
@@ -383,12 +385,13 @@ fn flipped_shape() -> ProjectedL2Shape {
 #[test]
 fn a_flip_bit_follows_the_response_shift_as_one_byte() {
     let shape = flipped_shape();
-    assert_eq!(shape.shift_message_bytes(), 3);
+    assert_eq!(shape.shift_message_bytes(F::NUM_BYTES), 3);
     let sent = shifted_message(&shape);
     for flip in [false, true] {
         let shifts = ProjectedL2Shifts {
             response: Some(-3),
             compression_flip: Some(flip),
+            ..ProjectedL2Shifts::default()
         };
         let (received, message) = exchange_shifts(&shape, shifts, &sent, |proof| {
             assert_eq!(proof[2], u8::from(flip));
@@ -412,6 +415,7 @@ fn a_flip_byte_other_than_zero_or_one_is_rejected() {
     let shifts = ProjectedL2Shifts {
         response: Some(0),
         compression_flip: Some(true),
+        ..ProjectedL2Shifts::default()
     };
     let (received, message) = exchange_shifts(&shape, shifts, &shifted_message(&shape), |proof| {
         proof[2] = 2
@@ -421,4 +425,123 @@ fn a_flip_byte_other_than_zero_or_one_is_rejected() {
         "{received:?}"
     );
     assert!(message.is_none());
+}
+
+/// [`shifted_shape`] before a successor that shifts its inner-image digits.
+fn carrying_shape() -> ProjectedL2Shape {
+    let fixture = ProjectedL2Fixture::with_form(4, 2, ProjectedL2Fixture::stored_shifted_planes);
+    let stored = fixture.lp.projected_l2.clone().unwrap();
+    let mut successor = fixture.lp.clone();
+    let mut successor_form = stored.clone();
+    successor_form
+        .shift_field_segment(ProjectedCells::InnerImage, fixture.lp.outer().digits)
+        .unwrap();
+    successor.projected_l2 = Some(successor_form);
+    derive_between(&fixture, stored, FoldPredecessor::Root, Some(&successor))
+}
+
+#[test]
+fn a_successor_inner_image_shift_follows_the_response_shift_as_one_field_element() {
+    let shape = carrying_shape();
+    assert_eq!(shape.shift_message_bytes(F::NUM_BYTES), 2 + F::NUM_BYTES);
+    let sent = shifted_message(&shape);
+    let shifts = ProjectedL2Shifts {
+        response: Some(-3),
+        successor_inner_image: Some(F::from_u128_checked(0x0102_0304).unwrap()),
+        compression_flip: None,
+    };
+    let (received, message) = exchange_shifts(&shape, shifts, &sent, |proof| {
+        assert_eq!(proof[2..6], [4, 3, 2, 1]);
+    });
+    assert_eq!(received.unwrap(), shifts);
+    assert_eq!(message.unwrap().unwrap(), sent);
+
+    // `2^32 − 1`, above the modulus `2^32 − 99`.
+    let (received, message) = exchange_shifts(&shape, shifts, &sent, |proof| {
+        proof[2..6].copy_from_slice(&[0xff; 4]);
+    });
+    assert!(
+        matches!(received, Err(AkitaError::InvalidProof)),
+        "{received:?}"
+    );
+    assert!(message.is_none());
+    let plan = plan();
+    let mut state = new_prover_channel(b"projected-l2");
+    let mut prover = ProverGrinding::new(&mut state, &plan);
+    assert!(matches!(
+        projected_l2_shifts::<F, _>(&mut prover, 3, &shape, Some(&response_shift(0))),
+        Err(AkitaError::InvalidInput(_))
+    ));
+}
+
+/// The route-(a) level after a level of witness bound 4, its opening digits
+/// shifted.
+fn opening_shifted_shape() -> ProjectedL2Shape {
+    let fixture = ProjectedL2Fixture::new(1);
+    let mut stored = fixture.stored();
+    stored
+        .shift_field_segment(ProjectedCells::Opening, fixture.lp.open().digits)
+        .unwrap();
+    derive_between(
+        &fixture,
+        stored,
+        FoldPredecessor::Level(akita_params::WitnessCoeffBound::Closed(4)),
+        None,
+    )
+}
+
+/// Exchange `shift` as the opening shift of `shape` as the prover, then
+/// replay it as the verifier from the proof bytes after `tamper`.
+fn exchange_opening_shift(
+    shape: &ProjectedL2Shape,
+    shift: Option<F>,
+    tamper: impl FnOnce(&mut Vec<u8>),
+) -> Result<Option<F>, AkitaError> {
+    let plan = plan();
+    let mut state = new_prover_channel(b"projected-l2");
+    let mut prover = ProverGrinding::new(&mut state, &plan);
+    assert_eq!(
+        projected_l2_opening_shift::<F, _>(&mut prover, 3, shifts(shape), shift).unwrap(),
+        shift
+    );
+    prover.finish().unwrap();
+    let mut proof = state.narg_string().to_vec();
+    tamper(&mut proof);
+    let mut state = new_verifier_channel(b"projected-l2", &proof);
+    let mut verifier = VerifierGrinding::new(&mut state, &plan);
+    projected_l2_opening_shift::<F, _>(&mut verifier, 3, shifts(shape), None)
+}
+
+fn shifts(shape: &ProjectedL2Shape) -> bool {
+    shape.opening_shift().is_some()
+}
+
+#[test]
+fn a_level_that_shifts_its_opening_digits_exchanges_one_canonical_element() {
+    let shape = opening_shifted_shape();
+    let shift = F::from_u128_checked(0x0a0b_0c0d).unwrap();
+    let received = exchange_opening_shift(&shape, Some(shift), |proof| {
+        assert_eq!(*proof, [0x0d, 0x0c, 0x0b, 0x0a]);
+    });
+    assert_eq!(received.unwrap(), Some(shift));
+    let received = exchange_opening_shift(&shape, Some(shift), |proof| {
+        proof.copy_from_slice(&[0xff; 4]);
+    });
+    assert!(
+        matches!(received, Err(AkitaError::InvalidProof)),
+        "{received:?}"
+    );
+
+    let plain = route_a_shape();
+    assert_eq!(
+        exchange_opening_shift(&plain, None, |proof| assert!(proof.is_empty())).unwrap(),
+        None
+    );
+    let plan = plan();
+    let mut state = new_prover_channel(b"projected-l2");
+    let mut prover = ProverGrinding::new(&mut state, &plan);
+    assert!(matches!(
+        projected_l2_opening_shift::<F, _>(&mut prover, 3, shifts(&plain), Some(shift)),
+        Err(AkitaError::InvalidInput(_))
+    ));
 }

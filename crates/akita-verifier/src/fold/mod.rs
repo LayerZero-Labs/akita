@@ -26,7 +26,7 @@ use crate::relation::RingSwitchReplay;
 use crate::stages::opening_claims::FoldPrefix;
 use crate::stages::opening_semantics::{prepare_opening_semantics, OpeningSemanticsInput};
 #[cfg(feature = "projected-l2")]
-use crate::stages::projected_l2::{ProjectedL2Front, ProjectedL2Replay};
+use crate::stages::projected_l2::{ProjectedL2Front, ProjectedL2Replay, SegmentShifts};
 use crate::stages::relation_claim::prepare_relation_claim;
 use crate::stages::ring_switch::{ring_switch_relation_plan, ring_switch_verifier};
 use crate::stages::stage1::verify_stage1;
@@ -67,6 +67,9 @@ pub(crate) struct PreparedFoldReplay<'a, F: Field, E: Field, V = E> {
     pub(crate) next_opening_source_len: usize,
     pub(crate) stage3: Option<&'a CommittedGroupParams>,
     pub(crate) evaluation_trace_basis: BasisMode,
+    /// The F-A shifts of the level's `ê` and `t̂`.
+    #[cfg(feature = "projected-l2")]
+    pub(crate) segment_shifts: SegmentShifts<F>,
 }
 
 #[derive(Clone, Copy)]
@@ -96,6 +99,9 @@ pub(crate) struct FoldVerifyOutput<F: Field, E: Field, V = E> {
     pub(crate) setup_prefix_opening: Option<SetupPrefixOpening<E>>,
     pub(crate) next_witness: NextWitness<F>,
     pub(crate) opening: V,
+    /// `T_T` of the successor's `t̂`, from this level's shift message.
+    #[cfg(feature = "projected-l2")]
+    pub(crate) successor_inner_image_shift: Option<F>,
 }
 
 /// Refuse a projected-L2 level in a verifier built without its norm check,
@@ -154,8 +160,12 @@ where
     let projected_l2 = prepared
         .fold_shape
         .projected_l2()
-        .map(|shape| ProjectedL2Front::receive::<F, _>(grinding, level, shape))
+        .map(|shape| ProjectedL2Front::receive(grinding, level, shape, prepared.segment_shifts))
         .transpose()?;
+    #[cfg(feature = "projected-l2")]
+    let successor_inner_image_shift = projected_l2
+        .as_ref()
+        .and_then(ProjectedL2Front::successor_inner_image_shift);
     let ring_switch_replay = RingSwitchReplay {
         setup: setup.expanded(),
         relation: &relation_instance,
@@ -202,7 +212,7 @@ where
     let (norm_check, response_norm, compression) = match projected_l2 {
         Some(front) => {
             let ProjectedL2Replay { terms, compression } =
-                front.stage2_terms::<F, _>(&rs, grinding, level)?;
+                front.stage2_terms(&rs, grinding, level)?;
             (NormCheckReplay::ProjectedL2(terms), None, compression)
         }
         None => digit_range(grinding)?,
@@ -238,7 +248,7 @@ where
         opening: opening_semantics,
         response_norm,
         compression,
-        response_shift_scale: norm_check.response_shift_scale(),
+        shift_scales: norm_check.shift_scales(),
     };
     let stage2_rounds = replay_stage2::<F, E, _>(
         grinding,
@@ -324,6 +334,8 @@ where
         setup_prefix_opening: stage3.map(|replay| (replay.challenges, replay.setup_prefix_eval)),
         next_witness,
         opening: stage2.witness_eval,
+        #[cfg(feature = "projected-l2")]
+        successor_inner_image_shift,
     })
 }
 

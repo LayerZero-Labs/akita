@@ -62,6 +62,54 @@ pub(crate) fn response_weight_sum(digits: GadgetDigits) -> Option<u128> {
     Some(sum)
 }
 
+/// `a + b mod q` for `a, b < q`.
+#[cfg(feature = "projected-l2")]
+const fn add_mod(a: u128, b: u128, modulus: u128) -> u128 {
+    let (sum, carry) = a.overflowing_add(b);
+    if carry || sum >= modulus {
+        sum.wrapping_sub(modulus)
+    } else {
+        sum
+    }
+}
+
+/// `Σ_k b^k mod q` over the `δ'` planes of `digits`, radix `b = 2^log_basis`:
+/// the residue of the sum of a shifted field segment's plane weights, whose
+/// inverse `μ_g` scales the segment's Stage 2 correction. `None` below
+/// modulus 2.
+#[cfg(feature = "projected-l2")]
+pub(crate) fn field_segment_weight_residue(digits: GadgetDigits, modulus: u128) -> Option<u128> {
+    if modulus < 2 {
+        return None;
+    }
+    let (mut weight, mut sum) = (1 % modulus, 0u128);
+    for _ in 0..digits.num_digits {
+        sum = add_mod(sum, weight, modulus);
+        for _ in 0..digits.log_basis {
+            weight = add_mod(weight, weight, modulus);
+        }
+    }
+    Some(sum)
+}
+
+/// The F-A envelope of a shifted field segment, `ê` or `t̂`, of `scalars`
+/// field scalars over `digits` (`δ' ≥ 1` planes of radix `b`):
+/// `⌈n·((δ' − 1)·(b² + 2)/12 + (b/2 + 1)²)⌉`. Greedy with carries leaves each
+/// lower plane at most `n·u_b`, and the top digit, within `[−b/2, b/2]`
+/// unshifted ([`super::projected_digit_abs`]), moves by at most one. `None`
+/// on overflow or below radix 2.
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn shifted_field_segment_cap(digits: GadgetDigits, scalars: u128) -> Option<u128> {
+    let lower_planes = u128::try_from(digits.num_digits.checked_sub(1)?).ok()?;
+    let half = super::projected_digit_abs(digits.log_basis).ok()?;
+    let radix = half.checked_mul(2)?;
+    let top = half.checked_add(1)?;
+    let twelfths = lower_planes
+        .checked_mul(radix.checked_mul(radix)?.checked_add(2)?)?
+        .checked_add(top.checked_mul(top)?.checked_mul(12)?)?;
+    Some(scalars.checked_mul(twelfths)?.div_ceil(12))
+}
+
 /// `⌈N·u_B⌉`, the cap of a lower plane of `cells` cells.
 pub(crate) fn shifted_lower_plane_cap(digits: GadgetDigits, cells: u128) -> Option<u128> {
     let scale = PlaneScale::of(digits)?;

@@ -406,10 +406,11 @@ where
     fn recursive_witness_shifts(
         &self,
         witness: &Self::WitnessHandle,
-    ) -> Result<akita_types::ProjectedL2Shifts, AkitaError> {
+    ) -> Result<akita_types::ProjectedL2Shifts<F>, AkitaError> {
         self.validate_binding(&witness.operation_binding())?;
         Ok(akita_types::ProjectedL2Shifts {
             response: witness.response_shift,
+            successor_inner_image: None,
             compression_flip: witness.compression_flip,
         })
     }

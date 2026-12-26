@@ -80,6 +80,27 @@ impl<E: Field> AddAssign for RelationSumcheckWeights<E> {
     }
 }
 
+/// `−T_g·μ_g` of each segment `g` a projected-L2 level shifts, the scale of
+/// its relation weight share `ω_g^rec` in the public weight `ω₀`; `None` for
+/// a segment the level does not shift (`specs/projected-l2-norm-check.md`,
+/// Protocol: shifts and flip bits).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SegmentShiftScales<E> {
+    /// The response digits `ẑ`, `μ_Z = (Σ_k B^k)⁻¹`.
+    pub response: Option<E>,
+    /// The opening digits `ê`, `μ_E = (Σ_k b_E^k)⁻¹`.
+    pub opening: Option<E>,
+    /// The inner-image digits `t̂`, `μ_T = (Σ_k b_T^k)⁻¹`.
+    pub inner_image: Option<E>,
+}
+
+impl<E> SegmentShiftScales<E> {
+    /// Whether the level shifts no segment.
+    pub const fn is_none(&self) -> bool {
+        self.response.is_none() && self.opening.is_none() && self.inner_image.is_none()
+    }
+}
+
 /// The Stage 2 terms of a fold's norm check.
 ///
 /// Each prover backend compiles the variant it supports where it matches this

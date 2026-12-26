@@ -34,6 +34,8 @@ pub use cells::SquareSetCells;
 pub(crate) use checks::{check_level, derive_shape, has_plan};
 use planes::digit_norm_bound;
 pub use planes::ResponsePlanes;
+#[cfg(any(test, feature = "test-support"))]
+use shift::shifted_field_segment_cap;
 pub use shift::{choose_response_shift, signed_value_bytes};
 use shift::{
     response_shift_bound, shifted_lower_plane_cap, shifted_response_norm_cap, shifted_top_plane_cap,
@@ -49,6 +51,7 @@ pub(crate) fn derive_shape(
     _extension_degree: usize,
     _domain_vars: usize,
     _predecessor_coeff_abs: Option<u64>,
+    _successor_inner_image_shift: bool,
 ) -> Result<ProjectedL2Shape, AkitaError> {
     Err(AkitaError::UnsupportedSchedule(
         "projected L2 norm check requires the projected-l2 feature".into(),
@@ -441,6 +444,13 @@ pub(crate) fn projected_digit_abs(log_basis: u32) -> Result<u128, AkitaError> {
     })
 }
 
+/// Bound on a cell of a field segment, `ê` or `t̂`, of radix `2^log_basis`:
+/// a balanced digit, one more when `shifted`, since an F-A shift moves the
+/// top digit by at most one.
+pub(crate) fn field_segment_cell_abs(log_basis: u32, shifted: bool) -> Result<u128, AkitaError> {
+    Ok(projected_digit_abs(log_basis)? + u128::from(shifted))
+}
+
 /// `⌈((√z + √n·h)/m)²⌉`, the least `c` with `c·m² − z − n·h² ≥ √(4h²·z·n)`;
 /// the left side is an integer, so the root may be rounded up. `None` when a
 /// term, `4h²·z·n` first, overflows `u128`.
@@ -677,22 +687,42 @@ pub struct ProjectedShifts {
     /// Whether the committed compression digits `y'` stand for
     /// `y = (1 − 2f)·y' − f` for a public flip bit `f` the prover sends.
     pub compression_flip: bool,
+    /// Whether the opening digits `ê` decompose `x̄ + T_E·1` for a public
+    /// shift `T_E ∈ F_q` the prover sends with the level's opening payload
+    /// (F-A); a level after the root alone admits it.
+    pub opening: bool,
+    /// Whether the inner-image digits `t̂` decompose `x̄ + T_T·1` for a public
+    /// shift `T_T ∈ F_q` the predecessor's prover sends in its shift message,
+    /// after the binding that fixes `t̂` (F-A); a projected-L2 predecessor
+    /// alone admits it.
+    pub inner_image: bool,
 }
 
 /// [`ProjectedShifts::flags`] bit of [`ProjectedShifts::response`].
 const RESPONSE_SHIFT_FLAG: u8 = 1;
 /// [`ProjectedShifts::flags`] bit of [`ProjectedShifts::compression_flip`].
 const COMPRESSION_FLIP_FLAG: u8 = 1 << 1;
+/// [`ProjectedShifts::flags`] bit of [`ProjectedShifts::opening`].
+const OPENING_SHIFT_FLAG: u8 = 1 << 2;
+/// [`ProjectedShifts::flags`] bit of [`ProjectedShifts::inner_image`].
+const INNER_IMAGE_SHIFT_FLAG: u8 = 1 << 3;
 
 impl ProjectedShifts {
     /// Whether the level shifts nothing.
     #[must_use]
     pub const fn is_none(&self) -> bool {
-        !self.response && !self.compression_flip
+        self.flags() == 0
+    }
+
+    /// Whether the level shifts `ẑ`, `ê` or `t̂`
+    /// ([`ProjectedL2Shape::shifts_a_segment`]).
+    #[must_use]
+    pub const fn shifts_a_segment(&self) -> bool {
+        self.response || self.opening || self.inner_image
     }
 
     /// One bit per field: bit 0 the response shift, bit 1 the compression
-    /// flip bit.
+    /// flip bit, bit 2 the opening shift, bit 3 the inner-image shift.
     #[must_use]
     pub const fn flags(&self) -> u8 {
         let mut flags = 0;
@@ -702,18 +732,32 @@ impl ProjectedShifts {
         if self.compression_flip {
             flags |= COMPRESSION_FLIP_FLAG;
         }
+        if self.opening {
+            flags |= OPENING_SHIFT_FLAG;
+        }
+        if self.inner_image {
+            flags |= INNER_IMAGE_SHIFT_FLAG;
+        }
         flags
     }
 
     /// The shifts of `flags`; `None` when a bit names no field.
     #[must_use]
     pub const fn from_flags(flags: u8) -> Option<Self> {
-        if flags & !(RESPONSE_SHIFT_FLAG | COMPRESSION_FLIP_FLAG) != 0 {
+        if flags
+            & !(RESPONSE_SHIFT_FLAG
+                | COMPRESSION_FLIP_FLAG
+                | OPENING_SHIFT_FLAG
+                | INNER_IMAGE_SHIFT_FLAG)
+            != 0
+        {
             return None;
         }
         Some(Self {
             response: flags & RESPONSE_SHIFT_FLAG != 0,
             compression_flip: flags & COMPRESSION_FLIP_FLAG != 0,
+            opening: flags & OPENING_SHIFT_FLAG != 0,
+            inner_image: flags & INNER_IMAGE_SHIFT_FLAG != 0,
         })
     }
 }
@@ -726,6 +770,10 @@ struct TextShifts {
     response: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     compression_flip: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    opening: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    inner_image: bool,
 }
 
 impl serde::Serialize for ProjectedShifts {
@@ -734,6 +782,8 @@ impl serde::Serialize for ProjectedShifts {
             TextShifts {
                 response: self.response,
                 compression_flip: self.compression_flip,
+                opening: self.opening,
+                inner_image: self.inner_image,
             }
             .serialize(serializer)
         } else {
@@ -749,6 +799,8 @@ impl<'de> serde::Deserialize<'de> for ProjectedShifts {
             return Ok(Self {
                 response: text.response,
                 compression_flip: text.compression_flip,
+                opening: text.opening,
+                inner_image: text.inner_image,
             });
         }
         let flags = u8::deserialize(deserializer)?;
@@ -1152,6 +1204,45 @@ impl ProjectedL2Params {
         })
     }
 
+    /// Shift the field segment `cells`, the opening or inner-image digits
+    /// over `digits`, whose one square set is the whole segment: set its
+    /// flag and hold the set at the F-A envelope of the segment's scalars.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AkitaError::InvalidSetup`] for any other cells, a segment
+    /// of several square sets, or an envelope that overflows.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn shift_field_segment(
+        &mut self,
+        cells: ProjectedCells,
+        digits: GadgetDigits,
+    ) -> Result<(), AkitaError> {
+        let shifted = match cells {
+            ProjectedCells::Opening => &mut self.shifts.opening,
+            ProjectedCells::InnerImage => &mut self.shifts.inner_image,
+            _ => {
+                return Err(AkitaError::InvalidSetup(
+                    "only the opening and inner-image digits take an F-A shift".into(),
+                ))
+            }
+        };
+        *shifted = true;
+        let mut pieces = self.pieces.iter_mut().filter(|piece| piece.cells == cells);
+        let (Some(piece), None) = (pieces.next(), pieces.next()) else {
+            return Err(AkitaError::InvalidSetup(
+                "a shifted field segment has one square set".into(),
+            ));
+        };
+        let scalars = (piece.end - piece.start)
+            .checked_div(digits.num_digits)
+            .and_then(|scalars| u128::try_from(scalars).ok());
+        piece.cap = scalars
+            .and_then(|scalars| shifted_field_segment_cap(digits, scalars))
+            .ok_or_else(shifted_envelope_overflow)?;
+        Ok(())
+    }
+
     /// Shift the response of a level whose response digits are `digits` and
     /// whose square sets split the response into whole planes: select the
     /// shift and hold each plane at its shifted envelope.
@@ -1320,6 +1411,34 @@ pub struct ProjectedL2Shape {
     cap_z2: u128,
     response_shift: Option<ResponseShift>,
     compression_flip: bool,
+    opening_shift: Option<FieldSegmentShift>,
+    inner_image_shift: Option<FieldSegmentShift>,
+    successor_inner_image_shift: bool,
+}
+
+/// The F-A shift of a field segment of a derived shape, `ê` or `t̂`: its
+/// committed digits `d` satisfy `G·d = x̄ + T·1` for a public `T ∈ F_q`, and
+/// the relation's consumers of the recomposed values read `G·d − T·1`
+/// (`specs/projected-l2-norm-check.md`, Protocol: shifts and flip bits).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FieldSegmentShift {
+    span: Range<usize>,
+    weight_residue: u128,
+}
+
+impl FieldSegmentShift {
+    /// The segment's cells.
+    #[must_use]
+    pub fn span(&self) -> Range<usize> {
+        self.span.clone()
+    }
+
+    /// `Σ_k b^k mod q`, the residue of the sum of the segment's plane
+    /// weights, which the level checks hold nonzero.
+    #[must_use]
+    pub const fn weight_residue(&self) -> u128 {
+        self.weight_residue
+    }
 }
 
 /// The response shift of a derived shape: the shift check's `T_max` and the
@@ -1439,14 +1558,69 @@ impl ProjectedL2Shape {
         self.compression_flip
     }
 
-    /// Byte length of the level's shift message: `T` at its fixed width, then
-    /// one byte for the flip bit, each only on a level that has it.
+    /// The F-A shift of the opening digits `ê`, on a level that shifts them.
     #[must_use]
-    pub fn shift_message_bytes(&self) -> usize {
+    pub const fn opening_shift(&self) -> Option<&FieldSegmentShift> {
+        self.opening_shift.as_ref()
+    }
+
+    /// The F-A shift of the inner-image digits `t̂`, on a level that shifts
+    /// them; the predecessor's shift message carries its `T_T`.
+    #[must_use]
+    pub const fn inner_image_shift(&self) -> Option<&FieldSegmentShift> {
+        self.inner_image_shift.as_ref()
+    }
+
+    /// Whether the successor shifts its `t̂`, whose `T_T` this level's shift
+    /// message carries.
+    #[must_use]
+    pub const fn successor_inner_image_shift(&self) -> bool {
+        self.successor_inner_image_shift
+    }
+
+    /// Whether the level shifts a segment that its relation reads
+    /// recomposed, `ẑ`, `ê` or `t̂`, whose share of the relation weight its
+    /// verifier evaluates apart (`specs/projected-l2-norm-check.md`, shift
+    /// rules).
+    #[must_use]
+    pub const fn shifts_a_segment(&self) -> bool {
+        self.response_shift.is_some()
+            || self.opening_shift.is_some()
+            || self.inner_image_shift.is_some()
+    }
+
+    /// Whether the level sends a shift message.
+    #[must_use]
+    pub const fn has_shift_message(&self) -> bool {
+        self.response_shift.is_some() || self.successor_inner_image_shift || self.compression_flip
+    }
+
+    /// Byte length of the level's shift message over a field of
+    /// `field_bytes`-byte canonical elements: `T` at its fixed width, then
+    /// the successor's `T_T` as one canonical element, then one byte for the
+    /// flip bit, each only on a level that has it.
+    #[must_use]
+    pub fn shift_message_bytes(&self, field_bytes: usize) -> usize {
         self.response_shift
             .as_ref()
             .map_or(0, ResponseShift::shift_bytes)
+            + if self.successor_inner_image_shift {
+                field_bytes
+            } else {
+                0
+            }
             + usize::from(self.compression_flip)
+    }
+
+    /// Byte length of `T_E`, one canonical element of `field_bytes` bytes
+    /// after the opening payload on a level that shifts its `ê`.
+    #[must_use]
+    pub const fn opening_shift_bytes(&self, field_bytes: usize) -> usize {
+        if self.opening_shift.is_some() {
+            field_bytes
+        } else {
+            0
+        }
     }
 
     /// The cells of every square set, in stored order.
@@ -1723,6 +1897,7 @@ mod wire_tests {
                 ProjectedShifts {
                     response: true,
                     compression_flip: true,
+                    ..ProjectedShifts::default()
                 },
                 "0303",
             ),

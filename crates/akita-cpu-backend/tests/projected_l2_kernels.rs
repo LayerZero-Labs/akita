@@ -7,7 +7,8 @@ mod levels;
 use akita_algebra::poly::multilinear_eval;
 use akita_cpu_backend::benchmark_support::{PackedSignedDigits, WitnessCoeffs};
 use akita_cpu_backend::projected_l2::{
-    add_projection_weights, add_square_set_weights, project_segments, PartCells, ProjectionBoundary,
+    add_projection_weights, add_square_set_weights, project_segments, shift_field_planes,
+    PartCells, ProjectionBoundary,
 };
 use akita_error::AkitaError;
 use akita_params::test_fixtures::{projected_l2_relation_geometry, ProjectedL2Fixture};
@@ -17,7 +18,7 @@ use akita_params::{
 };
 use akita_projection::transpose::PreparedTranspose;
 use akita_projection::{eval_transpose_at_point, eval_transpose_slab, Projection};
-use akita_types::{ProjectedL2Message, ProjectedL2Shifts, ProjectedL2Terms};
+use akita_types::{ProjectedL2LevelShifts, ProjectedL2Message, ProjectedL2Terms};
 use jolt_field::{Field, Prime128Offset6A23801F as F, Ring};
 use levels::{derive, level, odd_parts_level, plane_parts_level, Level};
 use rand::rngs::StdRng;
@@ -300,6 +301,74 @@ fn a_shifted_level_sends_each_planes_digit_sum() {
     );
 }
 
+/// Balanced digits of radix `2^log_basis` of `value`, the top one holding
+/// the rest.
+fn balanced_digits(mut value: i64, depth: usize, log_basis: u32) -> Vec<i8> {
+    let radix = 1i64 << log_basis;
+    let mut out = Vec::with_capacity(depth);
+    for _ in 0..depth - 1 {
+        let digit = (value + radix / 2).rem_euclid(radix) - radix / 2;
+        out.push(i8::try_from(digit).unwrap());
+        value = (value - digit) / radix;
+    }
+    out.push(i8::try_from(value).unwrap());
+    out
+}
+
+/// Each scalar's shifted digits recompose `x + T` for the returned shift
+/// `T`, every lower digit is balanced, every top digit moves by at most one,
+/// and every lower plane's square sum is within its mean over the shift,
+/// `n·(b² + 2)/12`.
+#[test]
+fn shifted_field_planes_recompose_the_shifted_values_within_their_envelope() {
+    const D: usize = 4;
+    let (depth, log_basis, groups) = (5, 3, 37);
+    let radix = 1i64 << log_basis;
+    let mut rng = StdRng::seed_from_u64(9);
+    let values: Vec<i64> = (0..groups * D)
+        .map(|_| rng.gen_range(-3 * radix.pow(4)..3 * radix.pow(4)))
+        .collect();
+    let mut planes = vec![[0i8; D]; groups * depth];
+    for (scalar, &value) in values.iter().enumerate() {
+        let (group, lane) = (scalar / D, scalar % D);
+        for (plane, digit) in balanced_digits(value, depth, log_basis)
+            .into_iter()
+            .enumerate()
+        {
+            planes[group * depth + plane][lane] = digit;
+        }
+    }
+    let unshifted = planes.clone();
+    let shift: F = shift_field_planes(&mut planes, depth, log_basis).unwrap();
+    let recomposed = |planes: &[[i8; D]], scalar: usize| {
+        let (group, lane) = (scalar / D, scalar % D);
+        (0..depth).rev().fold(0i64, |acc, plane| {
+            acc * radix + i64::from(planes[group * depth + plane][lane])
+        })
+    };
+    let integer_shift = recomposed(&planes, 0) - values[0];
+    assert_eq!(F::from_i64(integer_shift), shift);
+    assert_ne!(integer_shift, 0);
+    for (scalar, value) in values.iter().enumerate() {
+        assert_eq!(recomposed(&planes, scalar), value + integer_shift);
+        let top = (scalar / D) * depth + depth - 1;
+        let moved = i64::from(planes[top][scalar % D]) - i64::from(unshifted[top][scalar % D]);
+        assert!(moved.abs() <= 1);
+    }
+    let mean =
+        (u64::try_from(groups * D).unwrap() * (radix * radix + 2).unsigned_abs()).div_ceil(12);
+    for plane in 0..depth - 1 {
+        let squares: u64 = (0..groups)
+            .flat_map(|group| planes[group * depth + plane])
+            .map(|digit| {
+                assert!((-radix / 2..radix / 2).contains(&i64::from(digit)));
+                u64::from(digit.unsigned_abs()).pow(2)
+            })
+            .sum();
+        assert!(squares <= mean, "plane {plane}: {squares} > {mean}");
+    }
+}
+
 #[test]
 fn a_square_sum_above_its_cap_is_rejected() {
     let level = level(4, 1);
@@ -407,7 +476,7 @@ fn stage2_rounds_match_the_verifier_terms() {
             shape,
             &seeds,
             &message,
-            &ProjectedL2Shifts::default(),
+            &ProjectedL2LevelShifts::default(),
             &lambda,
             &batching,
         )

@@ -17,7 +17,7 @@ use akita_types::ProjectedL2Terms;
 use akita_types::{
     AkitaExpandedSetup, CompressionRelationWeights, FpExtEncoding, NegativeBinarySupport,
     NormCheckTerms, OpeningFamily, ReducedCompressionRelationWeights, RelationSumcheckWeights,
-    ResponseNormTerm,
+    ResponseNormTerm, SegmentShiftScales,
 };
 use jolt_field::solinas::parallel::*;
 use jolt_field::{CanonicalEncoding, ExtField, Field, MulBaseUnreduced, Ring};
@@ -158,12 +158,12 @@ pub(crate) enum NormCheckReplay<E: Field, V = E> {
 }
 
 impl<E: Field, V> NormCheckReplay<E, V> {
-    /// `−T·μ_Z` on a projected-L2 level that shifts its response by `T`.
-    pub(crate) fn response_shift_scale(&self) -> Option<E> {
+    /// `−T_g·μ_g` of each segment a projected-L2 level shifts.
+    pub(crate) fn shift_scales(&self) -> SegmentShiftScales<E> {
         match self {
-            Self::DigitRange { .. } => None,
+            Self::DigitRange { .. } => SegmentShiftScales::default(),
             #[cfg(feature = "projected-l2")]
-            Self::ProjectedL2(terms) => terms.response_shift_scale().copied(),
+            Self::ProjectedL2(terms) => *terms.shift_scales(),
         }
     }
 }
@@ -201,9 +201,9 @@ pub(crate) struct RelationSumcheckTerms<'a, F: Field, E: Field, V = E> {
     pub(crate) opening: Stage2OpeningSemantics<'a, E, V>,
     pub(crate) response_norm: Option<ResponseNormTerm<E>>,
     pub(crate) compression: Option<CompressionTerms<'a, E>>,
-    /// `−T·μ_Z` on a projected-L2 level that shifts its response by `T`
-    /// ([`akita_types::ProjectedL2Terms::response_shift_scale`]).
-    pub(crate) response_shift_scale: Option<E>,
+    /// `−T_g·μ_g` of each segment a projected-L2 level shifts
+    /// ([`akita_types::ProjectedL2Terms::shift_scales`]).
+    pub(crate) shift_scales: SegmentShiftScales<E>,
 }
 
 /// The ring relation's Stage 2 term, compressed RHS included: its claim and
@@ -330,18 +330,16 @@ impl<E: Field> CompressionTerms<'_, E> {
 /// Each Stage 2 term's weights at the Stage 2 point, before
 /// [`Self::accumulate`] sums them into `ω₀`, `ω₁` and `ω₂`.
 ///
-/// A projected-L2 level that shifts its response by `T` adds
-/// `−T·μ_Z·ω_Z^rec(r)` to `ω₀`, where `ω_Z^rec(r)` is the relation's weight
-/// on the response cells, through which the `A` and consistency rows read
-/// `ẑ` recomposed, and `μ_Z = (Σ_k B^k)⁻¹`; its compression flip bit `f`
-/// rescales the compression digits' weight `ω_C(r)` by `(1 − 2f)` in `ω₁`
-/// and adds `−f·ω_C(r)` to `ω₀` ([`CompressionWeights`])
-/// (`specs/projected-l2-norm-check.md`, Protocol: shifts and flip bits). The
-/// level's checks admit a shift only with evaluation-trace openings, whose
-/// weights read `ê` alone.
-///
-/// Extension seam: projected L2 norm check (#538). A shift of `ê` or `t̂`
-/// would add its own `−T_g·μ_g·ω_g^rec(r)`.
+/// A projected-L2 level that shifts a segment `g` by `T_g` adds
+/// `−T_g·μ_g·ω_g^rec(r)` to `ω₀`, where `ω_g^rec(r)` is the Stage 2 weights'
+/// share on the cells of `g` that read them recomposed and `μ_g` inverts the
+/// sum of the segment's plane weights: on `ẑ` the `A` and consistency rows,
+/// on `ê` the consistency rows and the evaluation-trace opening, on `t̂` the
+/// inner rows. Its compression flip bit `f` rescales the compression digits'
+/// weight `ω_C(r)` by `(1 − 2f)` in `ω₁` and adds `−f·ω_C(r)` to `ω₀`
+/// ([`CompressionWeights`]) (`specs/projected-l2-norm-check.md`, Protocol:
+/// shifts and flip bits). The level's checks admit a shift only with
+/// evaluation-trace openings, whose weights read `ê` alone.
 pub(crate) struct RelationSumcheckTermWeights<E> {
     pub(crate) norm_check: RelationSumcheckWeights<E>,
     /// The ring relation's linear weight.
@@ -350,16 +348,8 @@ pub(crate) struct RelationSumcheckTermWeights<E> {
     pub(crate) opening: E,
     pub(crate) response_norm: Option<RelationSumcheckWeights<E>>,
     pub(crate) compression: Option<CompressionWeights<E>>,
-    pub(crate) response_shift: Option<ResponseShiftWeights<E>>,
-}
-
-/// A shifted response's public weight at the Stage 2 point.
-#[derive(Clone, Copy)]
-pub(crate) struct ResponseShiftWeights<E> {
-    /// `−T·μ_Z`.
-    pub(crate) scale: E,
-    /// `ω_Z^rec(r)`, the relation weight's share on the response cells.
-    pub(crate) response: E,
+    /// `Σ_g −T_g·μ_g·ω_g^rec(r)`, zero on a level that shifts no segment.
+    pub(crate) shifts: E,
 }
 
 /// The compressed payload's weights at the Stage 2 point.
@@ -402,9 +392,7 @@ impl<E: Field> RelationSumcheckTermWeights<E> {
         if let Some(compression) = self.compression {
             weights += compression.accumulate();
         }
-        if let Some(shift) = self.response_shift {
-            weights.public += shift.scale * shift.response;
-        }
+        weights.public += self.shifts;
         weights
     }
 }
@@ -449,11 +437,12 @@ where
         point: &[E],
     ) -> Result<RelationSumcheckTermWeights<E>, AkitaError> {
         let relation_is_reduced = self.relation.weights.is_reduced_evaluation();
-        // The relation weight and, on a shifted level, its share on the
-        // response cells.
-        let evaluate_relation_weight = || match (relation_weight, self.response_shift_scale) {
-            (RelationWeightSource::Resolved(weight), None) => Ok((weight, None)),
-            (RelationWeightSource::Matrix { setup_claim }, None) => {
+        let scales = &self.shift_scales;
+        // The relation weight and, on a shifted level, its segments' public
+        // weight.
+        let evaluate_relation_weight = || match (relation_weight, scales.is_none()) {
+            (RelationWeightSource::Resolved(weight), true) => Ok((weight, E::zero())),
+            (RelationWeightSource::Matrix { setup_claim }, true) => {
                 // `cfg_join!` may execute this closure on a Rayon worker which
                 // does not inherit the caller's `stage2_verifier` span. Carry
                 // the authenticated relation mode on this worker-local owner
@@ -468,45 +457,45 @@ where
                     self.relation.alpha,
                     setup_claim,
                 )?;
-                Ok((weight, None))
+                Ok((weight, E::zero()))
             }
-            (RelationWeightSource::Matrix { setup_claim: None }, Some(scale)) => {
+            (RelationWeightSource::Matrix { setup_claim: None }, false) => {
                 let _span =
                     tracing::info_span!("stage2_relation_weight", reduced = relation_is_reduced)
                         .entered();
-                let (weight, response) = self.relation.weights.evaluate_with_response(
+                self.relation.weights.evaluate_with_shifts(
                     point,
                     setup,
                     self.relation.alpha,
-                )?;
-                Ok((weight, Some(ResponseShiftWeights { scale, response })))
+                    scales,
+                )
             }
             // A Stage 3 claim, an offloaded or a deferred setup contribution
-            // speaks of the whole setup term, whose `A` share a shifted
-            // response reads alone.
+            // speaks of the whole setup term, from which a shifted level's
+            // segment shares are not separated.
             (
                 RelationWeightSource::Matrix {
                     setup_claim: Some(_),
                 },
-                Some(_),
+                false,
             )
-            | (RelationWeightSource::Resolved(_), Some(_)) => Err(AkitaError::UnsupportedSchedule(
-                "a shifted projected L2 response with a reduced setup contribution".into(),
+            | (RelationWeightSource::Resolved(_), false) => Err(AkitaError::UnsupportedSchedule(
+                "a shifted projected L2 segment with a reduced setup contribution".into(),
             )),
         };
-        let ((relation, response_shift), opening) = match &self.opening.0 {
+        let ((relation, shifts), opening) = match &self.opening.0 {
             OpeningFamily::EvaluationTrace(trace) => {
-                let relation = evaluate_relation_weight()?;
+                let (relation, shifts) = evaluate_relation_weight()?;
                 let _span = tracing::info_span!("stage2_trace_oracle").entered();
-                (
-                    relation,
-                    trace.row_weight * trace.trace.evaluate_at_point(point)?,
-                )
+                let opening = trace.row_weight * trace.trace.evaluate_at_point(point)?;
+                // The evaluation-trace opening reads `ê` recomposed.
+                let opening_shift = scales.opening.map_or(E::zero(), |scale| scale * opening);
+                ((relation, shifts + opening_shift), opening)
             }
             OpeningFamily::SubringCoefficientPacking(packing) => {
-                if self.response_shift_scale.is_some() {
+                if !scales.is_none() {
                     return Err(AkitaError::UnsupportedSchedule(
-                        "a shifted projected L2 response with coefficient-packing openings".into(),
+                        "a shifted projected L2 segment with coefficient-packing openings".into(),
                     ));
                 }
                 let (relation, opening) =
@@ -544,7 +533,7 @@ where
             opening,
             response_norm,
             compression,
-            response_shift,
+            shifts,
         })
     }
 }

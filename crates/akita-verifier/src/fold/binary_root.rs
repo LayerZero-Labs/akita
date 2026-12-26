@@ -419,5 +419,7 @@ where
         setup_prefix_opening,
         next_witness: super::NextWitness::OuterPayload(next_witness),
         opening: witness_eval,
+        #[cfg(feature = "projected-l2")]
+        successor_inner_image_shift: None,
     })
 }

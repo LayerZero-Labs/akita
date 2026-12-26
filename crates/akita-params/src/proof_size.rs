@@ -60,6 +60,10 @@ fn stage1_proof_bytes(shape: DigitRangeRouteShape, elem_bytes: usize) -> Result<
 ///
 /// Variants are append-only.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "one norm check per fold level's shape, never held in bulk"
+)]
 pub(crate) enum NormCheck {
     /// The Stage 1 digit-range proof; on the selective-L2 route
     /// ([`crate::InnerCommitSecurityRoute::L2`]) the exact response-norm
@@ -189,8 +193,10 @@ impl FoldProofShape {
     /// payload geometry is invalid or overflows, or a projected-L2 level fails
     /// an admissibility check, has no planned predecessor or is derived
     /// without the `projected-l2` feature, and
-    /// [`AkitaError::UnsupportedSchedule`] when a level that shifts its
-    /// response precedes a successor that consumes a setup prefix.
+    /// [`AkitaError::UnsupportedSchedule`] when a level that shifts a
+    /// segment precedes a successor that consumes a setup prefix, and
+    /// [`AkitaError::InvalidSetup`] when a digit-range level precedes a
+    /// successor that shifts its inner-image digits.
     pub fn derive(
         lp: &CommittedGroupParams,
         opening_batch: &OpeningClaimsLayout,
@@ -200,7 +206,17 @@ impl FoldProofShape {
         next_outer_payload: Option<&CommittedGroupParams>,
     ) -> Result<Self, AkitaError> {
         let rounds = relation_geometry.relation_point_variable_count();
+        // The successor's `T_T` rides in this level's shift message, which
+        // only a projected-L2 level sends.
+        let successor_inner_image_shift = next_outer_payload
+            .and_then(|next_lp| next_lp.projected_l2.as_ref())
+            .is_some_and(|next| next.shifts.inner_image);
         let norm_check = match &lp.projected_l2 {
+            None if successor_inner_image_shift => {
+                return Err(AkitaError::InvalidSetup(
+                    "a level shifts its inner-image digits after a digit-range level".into(),
+                ))
+            }
             None => {
                 let basis = 1usize
                     .checked_shl(lp.open().digits.log_basis)
@@ -219,15 +235,16 @@ impl FoldProofShape {
                 extension_degree,
                 rounds,
                 predecessor.witness_coeff_abs()?,
+                successor_inner_image_shift,
             )?),
         };
         // A successor that consumes a setup prefix gives this level a Stage 3
-        // setup claim, which speaks of the whole setup term; a shifted
-        // response reads its `A` share alone.
+        // setup claim, which speaks of the whole setup term; a shifted level's
+        // verifier evaluates its segments' shares from its own setup scan.
         if let (NormCheck::ProjectedL2(shape), Some(next_lp)) = (&norm_check, next_outer_payload) {
-            if shape.response_shift().is_some() && next_lp.setup_prefix().is_some() {
+            if shape.shifts_a_segment() && next_lp.setup_prefix().is_some() {
                 return Err(AkitaError::UnsupportedSchedule(
-                    "a shifted projected L2 response before a recursive setup contribution".into(),
+                    "a shifted projected L2 segment before a recursive setup contribution".into(),
                 ));
             }
         }
@@ -377,11 +394,12 @@ impl FoldProofShape {
         .ok_or_else(|| AkitaError::InvalidSetup("opening payload size overflow".into()))?;
         let norm_check_bytes = match &self.norm_check {
             NormCheck::DigitRange(shape) => stage1_proof_bytes(*shape, challenge_field_bytes)?,
-            // The shift message and the absorbed message; no Stage 1 and no
-            // range image.
+            // `T_E`, the shift message and the absorbed message; no Stage 1
+            // and no range image.
             NormCheck::ProjectedL2(shape) => shape
-                .shift_message_bytes()
-                .checked_add(shape.message_bytes())
+                .opening_shift_bytes(base_field_bytes)
+                .checked_add(shape.shift_message_bytes(base_field_bytes))
+                .and_then(|bytes| bytes.checked_add(shape.message_bytes()))
                 .ok_or_else(|| AkitaError::InvalidSetup("projected L2 message overflow".into()))?,
         };
         let stage2_bytes = sumcheck_bytes(
