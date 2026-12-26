@@ -453,14 +453,14 @@ jobs:
           cargo test --release -p akita-challenges -p akita-params -p akita-schedules -p akita-types -p akita-verifier --lib --features akita-challenges/parallel,akita-params/projected-l2,akita-types/projected-l2,akita-types/prover,akita-verifier/projected-l2
           cargo test --release -p akita-config --features projected-l2 --test trusted_schedule_artifact
           cargo test --release -p akita-cpu-backend --test projected_l2_kernels --features parallel,projected-l2
-      - name: Test the opt-in terminal cell width through the planner and the audit
-        run: cargo test --release -p akita-planner --lib --features akita-params/projected-l2 opted_in_plan_carries_the_terminal_width_its_audit_requires
+      - name: Test the opt-in terminal cell width and projected-L2 placement through the planner and the audit
+        run: cargo test --release -p akita-planner --lib --features akita-params/projected-l2 -- opted_in_plan_carries_the_terminal_width_its_audit_requires a_required_projected_level_is_admitted_and_fits_the_prover opting_in_to_a_projected_level_never_worsens_the_objective a_projected_successor_is_priced_at_the_producer_bound a_terminal_after_a_projected_level_fits_the_run_out_margin projected_forms_fit_the_prover_and_pass_the_level_checks a_projected_level_needs_a_run_out_margin_at_three_more_levels a_fold_reading_a_projected_witness_is_admitted_at_its_bound a_projected_edge_is_dropped_only_for_want_of_a_plan
       - name: Check the opt-in projected L2 targets
         run: |
           cargo clippy -p akita-challenges -p akita-params -p akita-types -p akita-schedules -p akita-config -p akita-verifier --all-targets --release --features akita-challenges/parallel,akita-params/projected-l2,akita-types/projected-l2,akita-types/prover,akita-config/projected-l2,akita-verifier/projected-l2 -- -D warnings
           cargo clippy -p akita-challenges --all-targets --release --no-default-features --features projected-l2,transcript-keccak -- -D warnings
           cargo clippy -p akita-sis-estimator --all-targets --release --features parallel,projected-l2 -- -D warnings
-          cargo clippy -p akita-pcs --test outer_opening_ring32 --release --features projected-l2 -- -D warnings
+          cargo clippy -p akita-pcs --test outer_opening_ring32 --test projected_l2_e2e --release --features projected-l2 -- -D warnings
           cargo clippy -p akita-cpu-backend --lib --tests --bench projected_l2 --release --features parallel,projected-l2 -- -D warnings
           cargo clippy -p akita-prover --all-targets --release --features projected-l2 -- -D warnings
           cargo clippy -p akita-cpu-backend --lib --release --no-default-features --features projected-l2,transcript-keccak -- -D warnings

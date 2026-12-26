@@ -1,9 +1,11 @@
 //! Admissibility checks of a projected-L2 level and the derivation of its
 //! shape (`specs/projected-l2-norm-check.md`, Architecture).
 //!
-//! [`derive_shape`] runs every check the verifier can run on one level alone.
-//! Prover storage limits belong to prover admission, and the filtered-draw
-//! run-out limit needs the schedule's level count.
+//! [`derive_shape`] runs every check the verifier can run on one level alone:
+//! [`check_level`] runs those that do not read the level's Stage-2 round count
+//! `ν`, and [`CheckedLevel::resolve`] those that do, which [`has_plan`] reads
+//! as a verdict at one `ν`. Prover storage limits belong to prover admission,
+//! and the filtered-draw run-out limit needs the schedule's level count.
 //!
 //! The lift budget and the cell-bound limit read each part's cell bound `X_j`
 //! from [`CommittedGroupParams::projected_cell_bounds`], which needs the
@@ -23,8 +25,8 @@ use crate::{
 };
 use akita_error::AkitaError;
 use akita_projection::{
-    ProjectionPlan, MAX_NU_Z, MIN_NU_Z, Q128_MODULUS, Q64_MODULUS, TOPOLOGY_2L_4X_43_40,
-    TOPOLOGY_3L_4X_43_43_40,
+    ProjectionPlan, MAX_HONEST_ABORT_BITS, MAX_NU_Z, MIN_NU_Z, Q128_MODULUS, Q64_MODULUS,
+    TOPOLOGY_2L_4X_43_40, TOPOLOGY_3L_4X_43_43_40,
 };
 use std::fmt::Display;
 use std::ops::Range;
@@ -36,6 +38,12 @@ const INTERMEDIATE_LIMIT: u128 = 1 << 127;
 
 fn reject(detail: impl Display) -> AkitaError {
     AkitaError::InvalidSetup(format!("projected L2 level: {detail}"))
+}
+
+/// A refusal of [`CheckedLevel::resolve`]: the projection has no plan for the
+/// level at its round count `ν`.
+fn no_plan(detail: impl Display) -> AkitaError {
+    AkitaError::UnsupportedSchedule(format!("projected L2 level: {detail}"))
 }
 
 /// The level's `I_Z`, `I_E` and `I_T`.
@@ -88,6 +96,39 @@ pub(crate) fn derive_shape(
     domain_vars: usize,
     predecessor_coeff_abs: Option<u64>,
 ) -> Result<ProjectedL2Shape, AkitaError> {
+    check_level(
+        lp,
+        stored,
+        opening_batch,
+        extension_degree,
+        predecessor_coeff_abs,
+    )?
+    .resolve(domain_vars)
+}
+
+/// A level that passes every check [`check_level`] runs, with what
+/// [`Self::resolve`] reads.
+pub(crate) struct CheckedLevel {
+    modulus: u128,
+    live_coeff_len: usize,
+    /// Each part's square-norm cap, cell bound and honest abort bits.
+    parts: Vec<(u128, u32, u32)>,
+    square_sets: Vec<ProjectedSquareSet>,
+    planes: ResponsePlanes,
+    cap_z2: u128,
+    response_shift: Option<ResponseShift>,
+}
+
+/// Run the level checks on `stored` that do not read the level's Stage-2
+/// round count `ν`, which its successor's ring raises when wider than the
+/// padded next witness.
+pub(crate) fn check_level(
+    lp: &CommittedGroupParams,
+    stored: &ProjectedL2Params,
+    opening_batch: &OpeningClaimsLayout,
+    extension_degree: usize,
+    predecessor_coeff_abs: Option<u64>,
+) -> Result<CheckedLevel, AkitaError> {
     // The retry and the integer messages are clear-mode only, and B's and
     // D's radii cover only the message columns.
     if lp.eval_blinding_cols != 0 {
@@ -143,7 +184,7 @@ pub(crate) fn derive_shape(
     check_a_norm_proof_shape(lp, norm_proof_shape)?;
     check_direct_route_radix(lp, stored)?;
     stored.challenge_filter.check_config(lp.own_group())?;
-    check_sizes(stored, domain_vars, layout.live_coeff_len())?;
+    check_part_count(stored)?;
     // `δ` fixes the response route: the direct route at `δ = 1`, the
     // digit-norm route above.
     let planes = lp
@@ -182,29 +223,32 @@ pub(crate) fn derive_shape(
             )))
         }
     };
-    let mut parts = Vec::with_capacity(stored.parts.len());
-    for (index, (part, &cell_abs_bound)) in stored.parts.iter().zip(&cell_abs_bounds).enumerate() {
-        let square_norm_cap = pieces_cap(stored.pieces.iter().filter(|piece| {
-            usize::try_from(piece.part).is_ok_and(|piece_part| piece_part == index)
-        }))
-        .ok_or_else(|| reject(format!("part {index}'s cap overflows")))?;
-        let plan = select_plan(
-            modulus,
-            domain_vars,
-            square_norm_cap,
-            cell_abs_bound,
-            part.honest_abort_bits,
-        )
-        .map_err(|error| reject(format!("part {index} has no lift budget: {error}")))?;
-        check_topology(&plan)?;
-        parts.push(ProjectedPartShape {
-            square_norm_cap,
-            cell_abs_bound,
-            honest_abort_bits: part.honest_abort_bits,
-            outputs: plan.num_outputs(),
-            packed_image_bytes: plan.packed_image_bytes(),
-        });
-    }
+    let parts = stored
+        .parts
+        .iter()
+        .zip(&cell_abs_bounds)
+        .enumerate()
+        .map(|(index, (part, &cell_abs_bound))| {
+            let square_norm_cap = pieces_cap(stored.pieces.iter().filter(|piece| {
+                usize::try_from(piece.part).is_ok_and(|piece_part| piece_part == index)
+            }))
+            .ok_or_else(|| reject(format!("part {index}'s cap overflows")))?;
+            // The plan's inputs that do not depend on `ν` are in its range, so
+            // a plan refused at `ν` is refused for want of a lift budget.
+            if square_norm_cap == 0 || square_norm_cap >= modulus {
+                return Err(reject(format!(
+                    "part {index}'s cap {square_norm_cap} is outside 1..q"
+                )));
+            }
+            if !(1..=MAX_HONEST_ABORT_BITS).contains(&part.honest_abort_bits) {
+                return Err(reject(format!(
+                    "part {index}'s abort bits {} are outside 1..={MAX_HONEST_ABORT_BITS}",
+                    part.honest_abort_bits
+                )));
+            }
+            Ok((square_norm_cap, cell_abs_bound, part.honest_abort_bits))
+        })
+        .collect::<Result<Vec<_>, AkitaError>>()?;
     check_outer_open_radii(stored)?;
     let response_shift = derive_response_shift(lp, stored, planes, modulus, response_len)?;
     let square_sets = stored
@@ -224,12 +268,12 @@ pub(crate) fn derive_shape(
             })
         })
         .collect::<Result<Vec<_>, AkitaError>>()?;
-    Ok(ProjectedL2Shape {
+    Ok(CheckedLevel {
         modulus,
-        domain_vars,
+        live_coeff_len: layout.live_coeff_len(),
         parts,
         square_sets,
-        response_planes: planes,
+        planes,
         cap_z2,
         response_shift,
     })
@@ -324,6 +368,82 @@ fn derive_response_shift(
     }))
 }
 
+/// Whether the projection plans the level at the Stage-2 round count
+/// `domain_vars`, once the level passes every check [`check_level`] runs.
+///
+/// # Errors
+///
+/// The refusals of [`check_level`], and [`AkitaError::InvalidSetup`] when the
+/// witness exceeds the domain.
+pub(crate) fn has_plan(
+    lp: &CommittedGroupParams,
+    stored: &ProjectedL2Params,
+    opening_batch: &OpeningClaimsLayout,
+    extension_degree: usize,
+    predecessor_coeff_abs: Option<u64>,
+    domain_vars: usize,
+) -> Result<bool, AkitaError> {
+    match check_level(
+        lp,
+        stored,
+        opening_batch,
+        extension_degree,
+        predecessor_coeff_abs,
+    )?
+    .resolve(domain_vars)
+    {
+        Ok(_) => Ok(true),
+        Err(AkitaError::UnsupportedSchedule(_)) => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+impl CheckedLevel {
+    /// The level's shape at the Stage-2 round count `domain_vars`: the
+    /// projection domain holds the witness, and each part has a plan on a
+    /// primary topology.
+    ///
+    /// # Errors
+    ///
+    /// [`AkitaError::UnsupportedSchedule`] when the projection has no plan for
+    /// the level at `domain_vars`: the domain is outside `MIN_NU_Z..=MAX_NU_Z`,
+    /// or a part has no lift budget or only a fallback topology there.
+    /// [`AkitaError::InvalidSetup`] when the witness exceeds the domain.
+    fn resolve(self, domain_vars: usize) -> Result<ProjectedL2Shape, AkitaError> {
+        check_domain(domain_vars, self.live_coeff_len)?;
+        let mut parts = Vec::with_capacity(self.parts.len());
+        for (index, &(square_norm_cap, cell_abs_bound, honest_abort_bits)) in
+            self.parts.iter().enumerate()
+        {
+            let plan = select_plan(
+                self.modulus,
+                domain_vars,
+                square_norm_cap,
+                cell_abs_bound,
+                honest_abort_bits,
+            )
+            .map_err(|error| no_plan(format!("part {index} has no lift budget: {error}")))?;
+            check_topology(&plan)?;
+            parts.push(ProjectedPartShape {
+                square_norm_cap,
+                cell_abs_bound,
+                honest_abort_bits,
+                outputs: plan.num_outputs(),
+                packed_image_bytes: plan.packed_image_bytes(),
+            });
+        }
+        Ok(ProjectedL2Shape {
+            modulus: self.modulus,
+            domain_vars,
+            parts,
+            square_sets: self.square_sets,
+            response_planes: self.planes,
+            cap_z2: self.cap_z2,
+            response_shift: self.response_shift,
+        })
+    }
+}
+
 /// A, B and D are priced on the Euclidean table, as their projected-L2
 /// segments are. Returns A's stored cap and norm-proof shape. The B and D
 /// prices are trusted admission's (see [`check_outer_open_radii`]).
@@ -398,28 +518,29 @@ pub(super) fn cell_abs_bound(bound: u128) -> Result<u32, AkitaError> {
         .ok_or_else(|| reject(format!("cell bound {bound} exceeds 2^31 - 1")))
 }
 
-/// The projection domain and the part count are in range. The cell bounds are
-/// checked once computed.
-pub(super) fn check_sizes(
-    stored: &ProjectedL2Params,
-    domain_vars: usize,
-    live_coeff_len: usize,
-) -> Result<(), AkitaError> {
-    let in_range =
-        u32::try_from(domain_vars).is_ok_and(|vars| (MIN_NU_Z..=MAX_NU_Z).contains(&vars));
-    if !in_range {
-        return Err(reject(format!(
-            "ν = {domain_vars} is outside {MIN_NU_Z}..={MAX_NU_Z}"
-        )));
-    }
-    if live_coeff_len > 1usize << domain_vars {
-        return Err(reject("the witness exceeds the projection domain"));
-    }
+/// The part count is in range.
+fn check_part_count(stored: &ProjectedL2Params) -> Result<(), AkitaError> {
     if stored.parts.is_empty() || stored.parts.len() as u64 > MAX_PROJECTION_PARTS {
         return Err(reject(format!(
             "{} parts, not 1..={MAX_PROJECTION_PARTS}",
             stored.parts.len()
         )));
+    }
+    Ok(())
+}
+
+/// The projection domain `2^ν` is one the projection plans and holds the
+/// witness's `live_coeff_len` coefficients.
+pub(super) fn check_domain(domain_vars: usize, live_coeff_len: usize) -> Result<(), AkitaError> {
+    let in_range =
+        u32::try_from(domain_vars).is_ok_and(|vars| (MIN_NU_Z..=MAX_NU_Z).contains(&vars));
+    if !in_range {
+        return Err(no_plan(format!(
+            "ν = {domain_vars} is outside {MIN_NU_Z}..={MAX_NU_Z}"
+        )));
+    }
+    if live_coeff_len > 1usize << domain_vars {
+        return Err(reject("the witness exceeds the projection domain"));
     }
     Ok(())
 }
@@ -622,7 +743,7 @@ fn check_intermediates(
 pub(super) fn check_topology(plan: &ProjectionPlan) -> Result<(), AkitaError> {
     let topology = plan.topology();
     if *topology != TOPOLOGY_3L_4X_43_43_40 && *topology != TOPOLOGY_2L_4X_43_40 {
-        return Err(reject("the plan selected a fallback topology"));
+        return Err(no_plan("the plan selected a fallback topology"));
     }
     Ok(())
 }

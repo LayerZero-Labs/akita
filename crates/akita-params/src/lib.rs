@@ -72,17 +72,18 @@ pub use layout::{
     GroupOpeningPlan, InnerRoleParams, IntegerQuotientBounds, IntegerQuotientRows,
     NttPrefixRequirement, OpenRoleParams, OpeningClaimsLayout, OpeningMethod, OuterRoleParams,
     PolynomialGroupLayout, PrecommittedGroupAdmissionPolicy, ProjectedCellBounds, ProjectedCells,
-    ProjectedL2Params, ProjectedL2Shape, ProjectedPart, ProjectedPartShape, ProjectedPiece,
-    ProjectedShifts, ProjectedSquareSet, RelationAddressGeometry, RelationGroupRows,
-    RelationPolynomial, RelationPolynomialKind, RelationRhsLayout, RelationRowFamily,
-    RelationRowGeometry, RelationWitnessGeometry, ResponsePlanes, ResponseShift, RingMatrixView,
-    RingOpeningPoint, RingRole, RoleParams, SegmentBound, SetupMatrixCapacity, SetupPrefixSlotId,
-    SetupProjectionGeometry, ShiftedResponseSums, Stage1StageShape,
-    SubringCoefficientPackingGeometry, TailSegmentGroupLayout, TailSegmentLayout,
-    TerminalResponseShape, DEV_PROTOCOL, EXTENSION_OPENING_REDUCTION_DEGREE, MAX_FOLD_LEVELS,
-    MIN_A_ROLE_FOLD_CHALLENGE_RING_D, SCHEDULE_ARTIFACT_SET, SCHEDULE_CATALOG_SNAPSHOT,
-    SETUP_PREFIX_CONTENT_TAG, SETUP_SUMCHECK_DEGREE, SUPPORTED_CHALLENGE_RING_DIMS,
-    SUPPORTED_COMMITMENT_RING_DIMS, TERMINAL_BLOCK_DIGEST_BYTES,
+    ProjectedL2Params, ProjectedL2Placement, ProjectedL2Shape, ProjectedPart, ProjectedPartShape,
+    ProjectedPiece, ProjectedResponseDigits, ProjectedShifts, ProjectedSquareSet,
+    RelationAddressGeometry, RelationGroupRows, RelationPolynomial, RelationPolynomialKind,
+    RelationRhsLayout, RelationRowFamily, RelationRowGeometry, RelationWitnessGeometry,
+    ResponsePlanes, ResponseShift, RingMatrixView, RingOpeningPoint, RingRole, RoleParams,
+    SegmentBound, SetupMatrixCapacity, SetupPrefixSlotId, SetupProjectionGeometry,
+    ShiftedResponseSums, Stage1StageShape, SubringCoefficientPackingGeometry,
+    TailSegmentGroupLayout, TailSegmentLayout, TerminalResponseShape, DEV_PROTOCOL,
+    EXTENSION_OPENING_REDUCTION_DEGREE, MAX_FOLD_LEVELS, MIN_A_ROLE_FOLD_CHALLENGE_RING_D,
+    SCHEDULE_ARTIFACT_SET, SCHEDULE_CATALOG_SNAPSHOT, SETUP_PREFIX_CONTENT_TAG,
+    SETUP_SUMCHECK_DEGREE, SUPPORTED_CHALLENGE_RING_DIMS, SUPPORTED_COMMITMENT_RING_DIMS,
+    TERMINAL_BLOCK_DIGEST_BYTES,
 };
 #[cfg(feature = "binary")]
 pub use layout::{RelationCoefficientLayout, RelationCoefficientRole, TrinomialSign};
@@ -90,9 +91,9 @@ pub use proof_size::FoldProofShape;
 pub use ring_relation_mode::{RelationCandidateTopology, RingRelationMode, RingRelationPhase};
 pub use schedule::{
     detect_field_modulus, fold_requires_coefficient_packing, r_decomp_levels,
-    root_input_witness_len, CommittedGroupBatchProfile, CommittedSourceEncoding, FoldParams,
-    FoldPredecessor, FoldSchedule, FoldScheduleDescriptorStep, FoldScheduleEstimate, FoldSuccessor,
-    GroupCommitPhaseParams, NextWitnessBindingPolicy, PlannedFoldSchedule,
+    root_input_witness_len, AttemptMargin, CommittedGroupBatchProfile, CommittedSourceEncoding,
+    FoldParams, FoldPredecessor, FoldSchedule, FoldScheduleDescriptorStep, FoldScheduleEstimate,
+    FoldSuccessor, GroupCommitPhaseParams, NextWitnessBindingPolicy, PlannedFoldSchedule,
     PrecommittedGroupProfiles, ProverCapacity, ScheduleLookupKey, ScheduleLookupOrderKey,
     ScheduleSisOccurrence, ScheduleSisRole, ScheduleSmallModulusOccurrence, TerminalFoldParams,
     WitnessCoeffBound, WitnessConsumer, PROVER_CAPACITY, TERMINAL_RESPONSE_MIN_TARGET_RETAIN_DEN,
@@ -123,8 +124,8 @@ pub use transcript_grinding::{
     FOLD_COORDINATE_ORACLE_REVISION, FOLD_RESPONSE_ATTEMPTS, FOLD_RESPONSE_NONCE_BITS,
     GRINDING_CHECK_BYTES, GRINDING_ENCODING_VERSION, GRINDING_LITTLE_ENDIAN_BIT_ORDER,
     GRINDING_NONCE_SLACK_BITS, GRINDING_QUERY_POLICY_REVISION, MAX_GRINDING_BITS,
-    MAX_PROJECTION_PARTS, MAX_SETUP_BATCH_CLAIMS, TRANSCRIPT_GRINDING_QUERY_LIMIT,
-    TRANSCRIPT_SECURITY_BITS,
+    MAX_PROJECTION_PARTS, MAX_SETUP_BATCH_CLAIMS, RESPONSE_MEAN_MULTIPLIER_DENOMINATOR,
+    RESPONSE_MEAN_MULTIPLIER_NUMERATOR, TRANSCRIPT_GRINDING_QUERY_LIMIT, TRANSCRIPT_SECURITY_BITS,
 };
 pub use transcript_grinding_plan::{
     derive_setup_batch_grinding_plan, derive_transcript_grinding_plan_from_public_shape,

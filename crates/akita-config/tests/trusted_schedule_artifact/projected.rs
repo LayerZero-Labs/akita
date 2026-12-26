@@ -644,3 +644,30 @@ fn a_projected_level_that_packs_its_opening_is_refused() {
             if message.contains("coefficient packing requires the L-infinity A security route")
     ));
 }
+
+#[cfg(feature = "projected-l2")]
+#[test]
+fn a_projected_level_past_the_run_out_limit_is_refused() {
+    // A part that aborts an honest attempt with probability `2^-4` leaves the
+    // attempt below the margin `m(n_L) ≈ 2^-8.3`.
+    let policy = policy::<fp128::Dense>();
+    let (profiles, mut schedule) = row_with_a_fold_two_level::<fp128::Dense>(&D64);
+    make_projected(
+        &mut schedule,
+        &policy,
+        &D64,
+        ChallengeFilter::Unfiltered,
+        &D64_UNFILTERED,
+    );
+    let stored = schedule.recursive_folds[1]
+        .params
+        .projected_l2
+        .as_mut()
+        .unwrap();
+    stored.parts[0].honest_abort_bits = 4;
+    assert!(matches!(
+        admit::<fp128::Dense>((profiles, schedule)),
+        Err(AkitaError::InvalidSetup(message))
+            if message.starts_with("recursive fold 1:") && message.contains("above the margin")
+    ));
+}

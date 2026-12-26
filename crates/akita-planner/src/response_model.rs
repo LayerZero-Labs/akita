@@ -15,7 +15,10 @@
 
 use akita_error::{checked, AkitaError};
 use akita_params::sis::CommittedSourceContract;
-use akita_params::{CommittedGroupParams, OpeningClaimsLayout, WitnessLayout};
+use akita_params::{
+    CommittedGroupParams, OpeningClaimsLayout, WitnessLayout, RESPONSE_MEAN_MULTIPLIER_DENOMINATOR,
+    RESPONSE_MEAN_MULTIPLIER_NUMERATOR,
+};
 use std::cell::RefCell;
 use std::collections::HashMap;
 
@@ -29,19 +32,6 @@ use std::collections::HashMap;
 /// report pipeline. Conservative overestimates do not consume this envelope.
 const SOURCE_MODEL_ENVELOPE_PPM: u128 = 1_030_000;
 
-/// Per-attempt response cap relative to the conditional response-energy mean.
-///
-/// Markov's inequality gives `Pr[X <= (40/39) E[X]] >= 1/40` for every
-/// nonnegative response energy `X`. Thus this is a distribution-free
-/// completeness guarantee for grinding, not a Gaussian-tail assumption. The
-/// cap is built from the modeled mean, so it applies when the source-model
-/// envelope bounds `E[X]`. In that case, with 4096 independent transcript
-/// attempts, the probability that every attempt misses this energy cap is
-/// below `2^-149`. That bounds the energy predicate
-/// only: response admission also checks the digit range, and terminal
-/// admission the Golomb-Rice payload budget.
-const RESPONSE_MEAN_MULTIPLIER_NUMERATOR: u128 = 40;
-const RESPONSE_MEAN_MULTIPLIER_DENOMINATOR: u128 = 39;
 const PPM: u128 = 1_000_000;
 const MOMENT_PPM: u128 = 1_000_000;
 
@@ -51,6 +41,18 @@ const E_COMPONENT: usize = 1;
 const T_COMPONENT: usize = 2;
 const R_COMPONENT: usize = 3;
 const COMPRESSION_COMPONENT: usize = 4;
+
+/// `Z_acc = ⌈t·κ₂²·E_s⌉`, the acceptance cap of a projected-L2 fold attempt
+/// with challenges of squared norm `κ₂²` over sources of energy `E_s`
+/// (`CommittedGroupParams::honest_source_energy`), at the Markov factor `t`
+/// ([`RESPONSE_MEAN_MULTIPLIER_NUMERATOR`]). `E_s` is a deterministic bound,
+/// not a model, so no source-model envelope enters. `None` on overflow.
+pub(crate) fn projected_acceptance_cap(challenge_l2_sq: u128, source_energy: u128) -> Option<u128> {
+    challenge_l2_sq
+        .checked_mul(source_energy)?
+        .checked_mul(RESPONSE_MEAN_MULTIPLIER_NUMERATOR)
+        .map(|numerator| numerator.div_ceil(RESPONSE_MEAN_MULTIPLIER_DENOMINATOR))
+}
 
 fn round_moment_up(value: u128) -> Option<u128> {
     if value == 0 {
@@ -186,7 +188,10 @@ impl SourceMomentEstimate {
             .map(|rounded| rounded / ring_dimension as u128)
     }
 
-    /// Freeze the planner's response-energy cap for one challenge family.
+    /// Freeze the planner's response-energy cap for one challenge family:
+    /// `t` ([`RESPONSE_MEAN_MULTIPLIER_NUMERATOR`]) times the enveloped mean.
+    /// It bounds the energy predicate only: response admission also checks
+    /// the digit range, and terminal admission the Golomb-Rice payload budget.
     pub(crate) fn response_l2_sq_cap(self, challenge_l2_sq: u128) -> Option<u128> {
         let numerator = self
             .mean_l2_sq
@@ -764,7 +769,8 @@ pub(crate) fn next_source_moment(
         let response_energy = chunk_source
             .checked_mul(group_params.fold_challenge_config().challenge_l2_sq_max())
             .ok_or_else(|| AkitaError::InvalidSetup("fold response energy overflow".into()))?;
-        let response_coeff_count = unit.z_range().len() / group_params.num_digits_fold();
+        let fold_digits = params.fold_digits(&group_params);
+        let response_coeff_count = unit.z_range().len() / fold_digits.num_digits;
         if response_energy != 0 && response_coeff_count != 0 {
             let peak_response_second_moment_ppm = group_source
                 .peak_response_second_moment_ppm(
@@ -777,8 +783,8 @@ pub(crate) fn next_source_moment(
                 response_energy,
                 response_coeff_count,
                 peak_response_second_moment_ppm,
-                group_params.log_basis_open(),
-                group_params.num_digits_fold(),
+                fold_digits.log_basis,
+                fold_digits.num_digits,
             )?;
             checked_add_component(&mut logical_components, Z_COMPONENT, energy, peak)?;
         }

@@ -290,6 +290,9 @@ pub struct PlannerPolicy {
     /// the direct terminal response; schedule validation recomputes the
     /// encoding it fixes.
     pub terminal_response_policy: akita_params::TerminalResponsePolicyId,
+    /// Extension seam: projected L2 norm check (#538). Where the planner
+    /// places a projected-L2 level; `None` places none.
+    pub projected_l2: Option<akita_params::ProjectedL2Placement>,
 }
 
 impl PlannerPolicy {
@@ -385,6 +388,9 @@ pub fn validate_policy(policy: &PlannerPolicy) -> Result<(), AkitaError> {
     }
     validate_ring_dimension_schedule(policy)?;
     policy.terminal_response_policy.validate()?;
+    if let Some(placement) = policy.projected_l2 {
+        placement.validate(policy.sis_modulus_profile, policy.sis_table_digest)?;
+    }
     let expected_selection_policy = SelectionPolicyId::for_policy(policy.recursive_setup_planning);
     if policy.selection_policy != expected_selection_policy {
         return Err(AkitaError::InvalidSetup(
@@ -865,6 +871,16 @@ pub fn materialize_candidate_schedule(
     // width depends on the witness bound of the fold before it, so it is
     // fixed here rather than with the rest of the terminal shape.
     schedule.fix_terminal_coeff_width(policy.terminal_response_policy, policy.claim_ext_degree)?;
+    // Extension seam: projected L2 norm check (#538). The planner admits a
+    // projected-L2 level and the fold that reads its witness one at a time
+    // (`ProverCapacity::admit_fold`, `ProverCapacity::admit_witness_reader`);
+    // the whole schedule is admitted here once it is assembled.
+    if schedule.has_projected_l2_level() {
+        schedule.validate_fold_response_capacity(
+            policy.claim_ext_degree,
+            &akita_params::PROVER_CAPACITY,
+        )?;
+    }
     crate::resolve::validate_canonical_transition_lengths(
         root_layout,
         &schedule,
@@ -1076,6 +1092,7 @@ mod tests {
             witness_chunk: ChunkedWitnessCfg::default(),
             recursive_setup_planning: false,
             terminal_response_policy: akita_params::TerminalResponsePolicyId::I16CellsScaleRiceV1,
+            projected_l2: None,
         }
     }
 

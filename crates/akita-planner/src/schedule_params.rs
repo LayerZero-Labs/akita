@@ -80,6 +80,31 @@ pub(crate) use relation_transition::{
     ReducedTransitionRejection, RelationModeFilter, RelationSearchDomain, RelationTraversalOrder,
 };
 pub(crate) use setup_score::{level_setup_field_elements, terminal_setup_field_elements};
+
+/// Extension seam: projected L2 norm check (#538). How the search treats the
+/// level a policy's placement names: the canonical search offers its
+/// projected-L2 forms beside the digit-range ones and keeps the cheaper,
+/// and a test-support search requires one, so a test can prove a
+/// projected-L2 level on a shape where it costs more.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum ProjectedL2Route {
+    #[default]
+    Offered,
+    #[cfg(any(test, feature = "test-support"))]
+    Required,
+}
+
+impl ProjectedL2Route {
+    /// Whether the search requires the placed level's projected-L2 form,
+    /// ending no schedule before it.
+    pub(crate) const fn requires_placement(self) -> bool {
+        match self {
+            Self::Offered => false,
+            #[cfg(any(test, feature = "test-support"))]
+            Self::Required => true,
+        }
+    }
+}
 pub(crate) use suffix_dp::{
     derive_selected_suffix_schedule, QuerySearch, ScheduleMemo, SetupFieldBudget, SuffixCtx,
     SuffixState, SuffixTopology, MAX_PRECOMMIT_OPENING_PRODUCTS,
@@ -124,6 +149,9 @@ pub(crate) fn dimension_candidates(
         potential_b_dimensions,
         potential_d_dimensions,
     } = policy.ring_dimension_schedule;
+    if let Some(placement) = policy.projected_l2 {
+        return Ok(placed_policy_dimensions(policy, placement, level, ceiling));
+    }
     let candidates = if level >= num_search_levels {
         let Some(suffix_ceiling) = suffix_ceiling(suffix_dimensions, ceiling) else {
             return Ok(Vec::new());
@@ -183,6 +211,96 @@ pub(crate) fn dimension_candidates(
     Ok(candidates)
 }
 
+/// Extension seam: projected L2 norm check (#538). The dimensions of a level
+/// under a policy with a projected-L2 placement: each A dimension the
+/// level's domain admits, with B and D at every ring of the placement and of
+/// the role's domain that divides `d_A` and fits the role's ceiling (and
+/// `d_A` itself at a suffix level), a superset of the domain without a
+/// placement. Every ring has a key in the policy's L∞ table, which the
+/// placed level's digit-range forms and every later level, whose ceiling the
+/// placed level sets, key B and D in: the policy's own domains fix its table
+/// (`validate_ring_dimension_schedule`), and
+/// [`akita_params::ProjectedL2Placement::validate`] refuses a narrow ring the
+/// table has no key for.
+fn placed_policy_dimensions(
+    policy: &PlannerPolicy,
+    placement: akita_params::ProjectedL2Placement,
+    level: usize,
+    ceiling: CommitmentRingDims,
+) -> Vec<CommitmentRingDims> {
+    let schedule = policy.ring_dimension_schedule;
+    let is_suffix_level = level >= schedule.num_search_levels;
+    let (inner_domain, ceiling) = if is_suffix_level {
+        let Some(suffix_ceiling) = suffix_ceiling(schedule.suffix_dimensions, ceiling) else {
+            return Vec::new();
+        };
+        (schedule.suffix_dimensions, suffix_ceiling)
+    } else {
+        (schedule.potential_a_dimensions, ceiling)
+    };
+    let rings = |inner: usize, role_domain: &[usize], role_ceiling: usize| {
+        let mut rings: Vec<usize> = placement
+            .outer_opening_ring_dims
+            .iter()
+            .chain(role_domain)
+            .copied()
+            .chain(is_suffix_level.then_some(inner))
+            .filter(|&ring| ring <= role_ceiling && inner.is_multiple_of(ring))
+            .collect();
+        rings.sort_unstable();
+        rings.dedup();
+        rings
+    };
+    let mut candidates = Vec::new();
+    for &inner in inner_domain.iter().filter(|&&inner| inner <= ceiling.d_a()) {
+        for outer in rings(inner, schedule.potential_b_dimensions, ceiling.d_b()) {
+            for &opening in &rings(inner, schedule.potential_d_dimensions, ceiling.d_d()) {
+                candidates.push(CommitmentRingDims {
+                    inner,
+                    outer,
+                    opening,
+                });
+            }
+        }
+    }
+    candidates
+}
+
+/// Extension seam: projected L2 norm check (#538). Whether the prover admits
+/// `params` as nonterminal fold `level` reading a witness of bound
+/// `predecessor`: the fold itself and its commitment of that witness, as the
+/// assembled schedule's admission checks them
+/// ([`akita_params::FoldSchedule::validate_fold_response_capacity`]).
+pub(crate) fn prover_admits_fold_reading(
+    level: usize,
+    params: &CommittedGroupParams,
+    predecessor: akita_params::WitnessCoeffBound,
+    extension_degree: usize,
+) -> Result<bool, AkitaError> {
+    let producer = level
+        .checked_sub(1)
+        .ok_or_else(|| AkitaError::Internal("the root reads no fold's witness".into()))?;
+    let capacity = &akita_params::PROVER_CAPACITY;
+    match capacity
+        .admit_fold(
+            level,
+            params,
+            akita_params::FoldPredecessor::Level(predecessor),
+        )
+        .and_then(|_| {
+            capacity.admit_witness_reader(
+                producer,
+                predecessor,
+                akita_params::FoldSuccessor::Recursive(params),
+                extension_degree,
+            )
+        }) {
+        Ok(()) => Ok(true),
+        Err(AkitaError::UnsupportedSchedule(_)) => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
 pub(crate) fn initial_dimension_ceiling(
     policy: &PlannerPolicy,
 ) -> Result<CommitmentRingDims, AkitaError> {
@@ -192,19 +310,25 @@ pub(crate) fn initial_dimension_ceiling(
         potential_d_dimensions,
         ..
     } = policy.ring_dimension_schedule;
+    // A placement's rings widen B and D beside the policy's domains.
+    let placed_rings = policy
+        .projected_l2
+        .map_or(&[][..], |placement| placement.outer_opening_ring_dims);
+    let widest = |domain: &[usize], role: &str| {
+        domain
+            .iter()
+            .chain(placed_rings)
+            .copied()
+            .max()
+            .ok_or_else(|| AkitaError::InvalidSetup(format!("adaptive {role} domain is empty")))
+    };
     Ok(CommitmentRingDims {
         inner: potential_a_dimensions
             .last()
             .copied()
             .ok_or_else(|| AkitaError::InvalidSetup("adaptive A domain is empty".into()))?,
-        outer: potential_b_dimensions
-            .last()
-            .copied()
-            .ok_or_else(|| AkitaError::InvalidSetup("adaptive B domain is empty".into()))?,
-        opening: potential_d_dimensions
-            .last()
-            .copied()
-            .ok_or_else(|| AkitaError::InvalidSetup("adaptive D domain is empty".into()))?,
+        outer: widest(potential_b_dimensions, "B")?,
+        opening: widest(potential_d_dimensions, "D")?,
     })
 }
 

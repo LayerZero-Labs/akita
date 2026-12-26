@@ -357,12 +357,14 @@ fn native_root_suffix_candidates(
         level_zero_is_root: true,
         relation_traversal_order: RelationTraversalOrder::Canonical,
         relation_mode_filter: RelationModeFilter::All,
+        projected_l2_route: crate::schedule_params::ProjectedL2Route::Offered,
     };
     let state = SuffixState {
         level: 1,
         current_witness_len: transition.physical_cells(),
         input_chunks: None,
         current_lb: transition.log_digit_bound(),
+        projected: None,
         source_moment: if policy.selective_l2_response_model_enabled() {
             // Each base-eight balanced digit has magnitude at most four.
             // Start from its worst-case energy, rather than assuming a

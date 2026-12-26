@@ -11,6 +11,8 @@ mod fold_response;
 pub use fold_response::{ProverCapacity, WitnessCoeffBound, WitnessConsumer, PROVER_CAPACITY};
 mod native_root;
 mod profiles;
+mod run_out;
+pub use run_out::AttemptMargin;
 mod sis_occurrences;
 mod sizing;
 
@@ -611,6 +613,21 @@ impl FoldSchedule {
     }
 
     pub fn validate_structure(&self) -> Result<(), AkitaError> {
+        // Extension seam: projected L2 norm check (#538). A terminal sizes
+        // its certified response cap from balanced digits of its inner basis
+        // (`TerminalFoldParams::try_from_expanded_group`), which a
+        // projected-L2 witness can exceed. The spec's `δ = 1` row ends in an
+        // `I32` terminal sized from the witness bound instead; this build has
+        // no such terminal, so the schedule is unsupported, not malformed.
+        let last = self
+            .recursive_folds
+            .last()
+            .map_or(&self.root.params, |fold| &fold.params);
+        if last.projected_l2.is_some() {
+            return Err(AkitaError::UnsupportedSchedule(
+                "a terminal fold reading the witness of a projected-L2 fold".into(),
+            ));
+        }
         if self.root_accumulated_setup_prefix_len != 0 {
             crate::validate_setup_prefix_domain(
                 self.root_accumulated_setup_prefix_len,
@@ -797,6 +814,10 @@ impl FoldSchedule {
             return Err(AkitaError::InvalidSetup(
                 "terminal fold and response lengths must be nonzero".to_string(),
             ));
+        }
+        #[cfg(feature = "projected-l2")]
+        if self.has_projected_l2_level() {
+            self.validate_run_out_limit()?;
         }
         Ok(())
     }

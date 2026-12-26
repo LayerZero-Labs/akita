@@ -1,6 +1,6 @@
 //! Stable policy identity shared by trusted artifacts and offline generation.
 
-use akita_params::{digest_descriptor_bytes, TerminalResponsePolicyId};
+use akita_params::{digest_descriptor_bytes, ProjectedResponseDigits, TerminalResponsePolicyId};
 
 use crate::{PlannerPolicy, RingDimensionSchedule};
 
@@ -27,6 +27,7 @@ pub fn policy_digest(policy: &PlannerPolicy) -> [u8; 32] {
         witness_chunk,
         recursive_setup_planning,
         terminal_response_policy,
+        projected_l2,
     } = *policy;
     let mut bytes = Vec::new();
     bytes.extend_from_slice(b"AKITA-PLANNER-POLICY-V1");
@@ -56,6 +57,28 @@ pub fn policy_digest(policy: &PlannerPolicy) -> [u8; 32] {
     // response policy writes nothing, so it adds nothing to the identity.
     if terminal_response_policy != TerminalResponsePolicyId::I16CellsScaleRiceV1 {
         write_u64(&mut bytes, u64::from(terminal_response_policy.tag()));
+    }
+    // Extension seam: projected L2 norm check (#538). A policy without a
+    // placement writes nothing, so it adds nothing to the identity.
+    if let Some(placement) = projected_l2 {
+        bytes.extend_from_slice(b"projected-l2-placement");
+        write_u64(&mut bytes, placement.fold_level as u64);
+        // The route's tag says whether a digit count and a radix follow.
+        match placement.response_digits {
+            ProjectedResponseDigits::Direct => write_u64(&mut bytes, 0),
+            ProjectedResponseDigits::DigitNorm {
+                fold_digits,
+                log_basis,
+            } => {
+                write_u64(&mut bytes, 1);
+                write_u64(&mut bytes, fold_digits as u64);
+                write_u64(&mut bytes, u64::from(log_basis));
+            }
+        }
+        write_u64(&mut bytes, placement.outer_opening_ring_dims.len() as u64);
+        for &ring in placement.outer_opening_ring_dims {
+            write_u64(&mut bytes, ring as u64);
+        }
     }
     digest_descriptor_bytes(&bytes)
 }
@@ -124,7 +147,7 @@ fn write_u64(bytes: &mut Vec<u8>, value: u64) {
 
 #[cfg(test)]
 mod tests {
-    use super::{policy_digest, TerminalResponsePolicyId};
+    use super::{policy_digest, ProjectedResponseDigits, TerminalResponsePolicyId};
     use crate::{
         PlannerCostModelId, PlannerPolicy, RecursiveSetupSearchPolicy, RecursiveSplitSearchPolicy,
         RingDimensionSchedule, SelectionPolicyId, SelectiveL2ResponseModelId,
@@ -162,6 +185,7 @@ mod tests {
             witness_chunk: akita_params::ChunkedWitnessCfg::default(),
             recursive_setup_planning: false,
             terminal_response_policy: TerminalResponsePolicyId::I16CellsScaleRiceV1,
+            projected_l2: None,
         }
     }
 
@@ -181,6 +205,59 @@ mod tests {
             ..policy_with(SelectiveL2ResponseModelId::TypedProtocolMomentsV1)
         };
         assert!(!digests.contains(&policy_digest(&wide_terminal)));
+        let digit_norm = |fold_digits, log_basis| ProjectedResponseDigits::DigitNorm {
+            fold_digits,
+            log_basis,
+        };
+        let base = akita_params::ProjectedL2Placement {
+            fold_level: 2,
+            response_digits: digit_norm(2, 8),
+            outer_opening_ring_dims: &[64],
+        };
+        let placed = [
+            base,
+            akita_params::ProjectedL2Placement {
+                outer_opening_ring_dims: &[64, 128],
+                ..base
+            },
+            akita_params::ProjectedL2Placement {
+                fold_level: 3,
+                ..base
+            },
+            akita_params::ProjectedL2Placement {
+                response_digits: ProjectedResponseDigits::Direct,
+                ..base
+            },
+            akita_params::ProjectedL2Placement {
+                response_digits: digit_norm(4, 8),
+                ..base
+            },
+            akita_params::ProjectedL2Placement {
+                response_digits: digit_norm(2, 9),
+                ..base
+            },
+            // Without the route's tag these two invalid placements would
+            // encode alike.
+            akita_params::ProjectedL2Placement {
+                response_digits: ProjectedResponseDigits::Direct,
+                outer_opening_ring_dims: &[1, 64],
+                ..base
+            },
+            akita_params::ProjectedL2Placement {
+                response_digits: digit_norm(1, 2),
+                ..base
+            },
+        ]
+        .map(|placement| {
+            policy_digest(&PlannerPolicy {
+                projected_l2: Some(placement),
+                ..policy_with(SelectiveL2ResponseModelId::TypedProtocolMomentsV1)
+            })
+        });
+        for (index, digest) in placed.iter().enumerate() {
+            assert!(!digests.contains(digest));
+            assert!(!placed[..index].contains(digest));
+        }
     }
 
     #[test]

@@ -28,7 +28,8 @@ fn validate_claim_extension_degree(extension_degree: usize) -> Result<(), AkitaE
         .map_err(|_| AkitaError::InvalidSetup("grinding extension degree exceeds u32".into()))
 }
 
-/// Price one planner edge using the canonical query builders. `fold` is the
+/// Price one planner edge using the canonical query builders. `predecessor`
+/// is the witness `params` folds, `fold` is the
 /// [`FoldChallengeCost`] of `params` under `layout`, and `terminal_fold` is
 /// [`FoldChallengeCost::terminal`] of a terminal `successor`, which the
 /// planner prices once per candidate.
@@ -41,6 +42,7 @@ fn validate_claim_extension_degree(extension_degree: usize) -> Result<(), AkitaE
 #[allow(clippy::too_many_arguments)]
 pub fn transcript_grinding_cost_for_planner_edge(
     params: &CommittedGroupParams,
+    predecessor: FoldPredecessor,
     fold: FoldChallengeCost,
     relation_geometry: RelationAddressGeometry,
     layout: &OpeningClaimsLayout,
@@ -68,10 +70,7 @@ pub fn transcript_grinding_cost_for_planner_edge(
         claim_extension_degree,
         level,
         params,
-        // Extension seam: projected L2 norm check (#538). Only a projected-L2
-        // level reads its predecessor, and the planner places none;
-        // projected-L2 placement passes the edge's predecessor here.
-        FoldPredecessor::Unplanned,
+        predecessor,
         relation_geometry,
         layout,
         successor,

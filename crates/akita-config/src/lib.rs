@@ -65,6 +65,9 @@ macro_rules! impl_catalog_family {
             fn terminal_response_policy() -> akita_params::TerminalResponsePolicyId {
                 <$base as $crate::CommitmentConfig>::terminal_response_policy()
             }
+            fn projected_l2_placement() -> Option<akita_params::ProjectedL2Placement> {
+                <$base as $crate::CommitmentConfig>::projected_l2_placement()
+            }
         }
     };
 }
@@ -130,6 +133,7 @@ pub fn policy_of<Cfg: CommitmentConfig>(chunking: ChunkedWitnessCfg) -> PlannerP
         witness_chunk: chunking,
         recursive_setup_planning,
         terminal_response_policy: Cfg::terminal_response_policy(),
+        projected_l2: Cfg::projected_l2_placement(),
     }
 }
 
@@ -535,6 +539,13 @@ pub trait CommitmentConfig: Clone + Send + Sync + 'static {
     /// should forward the policy of its base config.
     fn terminal_response_policy() -> akita_params::TerminalResponsePolicyId {
         akita_params::TerminalResponsePolicyId::I16CellsScaleRiceV1
+    }
+
+    /// Extension seam: projected L2 norm check (#538). Where the planner
+    /// places a projected-L2 level. Every preset keeps the default, none. A
+    /// config adapter should forward the placement of its base config.
+    fn projected_l2_placement() -> Option<akita_params::ProjectedL2Placement> {
+        None
     }
 
     /// Stable trusted schedule family identity for external artifact loading.

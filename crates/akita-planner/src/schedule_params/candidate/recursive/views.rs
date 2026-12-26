@@ -177,6 +177,11 @@ pub(crate) fn derive_recursive_candidate_views(
         &search,
         SuccessorPolicy::RequireContraction,
     )?;
+    folds.extend(super::projected::projected_level_candidates(
+        &request,
+        &search,
+        relation_domain,
+    )?);
     Ok(RecursiveCandidateViews {
         terminal: terminal_pairs
             .into_iter()
