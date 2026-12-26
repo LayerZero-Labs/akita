@@ -12,6 +12,8 @@ use super::super::{
         sis_max_widths as ring32_sis_max_widths, RING32_OUTER_OPENING_TABLE_DIGEST,
     },
 };
+use akita_algebra::ntt::tables::{q128_primes, Q32_PRIMES, Q64_PRIMES};
+use akita_algebra::CrtCapacity;
 
 /// Digest of the generated scalar table and its coverage certificate.
 ///
@@ -210,6 +212,22 @@ impl SisModulusProfileId {
             Self::Q64Offset59 => 18_446_744_073_709_551_557,
             Self::Q128Offset6A23801F => 340_282_366_920_938_463_463_374_607_429_987_500_001,
             Self::Q128Offset275 => 340_282_366_920_938_463_463_374_607_431_768_211_181,
+        }
+    }
+
+    /// Capacity of the protocol CRT primes that reconstruct exact products
+    /// over this modulus.
+    pub fn protocol_crt_capacity(self) -> CrtCapacity {
+        match self {
+            Self::Q32Offset99 => {
+                CrtCapacity::from_prime_moduli(Q32_PRIMES.map(|prime| prime.p as u128))
+            }
+            Self::Q64Offset59 => {
+                CrtCapacity::from_prime_moduli(Q64_PRIMES.map(|prime| prime.p as u128))
+            }
+            Self::Q128Offset6A23801F | Self::Q128Offset275 => {
+                CrtCapacity::from_prime_moduli(q128_primes().map(|prime| prime.p as u128))
+            }
         }
     }
 

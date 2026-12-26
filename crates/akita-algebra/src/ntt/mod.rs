@@ -22,7 +22,9 @@ pub mod tables;
 #[cfg(target_arch = "aarch64")]
 pub(crate) use batched_four_point_policy::batched_four_point_eligible;
 pub use butterfly::NttTwiddles;
-pub use crt::{CrtCapacity, GarnerData, LimbQ, RADIX_BITS};
+pub use crt::{
+    exact_product_fits_portably, CrtCapacity, ExactLimbSplit, GarnerData, LimbQ, RADIX_BITS,
+};
 pub use digit_validation::i16_values_in_balanced_range;
 pub use plan::NttKernelPlan;
 pub use prime::{

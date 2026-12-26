@@ -252,11 +252,6 @@ impl<F: Field> CpuAcceptedFold<F> {
             )));
         }
         let (num_digits_fold, log_basis) = (fold_digits.num_digits, fold_digits.log_basis);
-        if num_digits_fold > 1 && !(1..=8).contains(&log_basis) {
-            return Err(AkitaError::UnsupportedSchedule(format!(
-                "fold digits of radix 2^{log_basis} do not fit packed digits"
-            )));
-        }
         let overflow = AtomicBool::new(false);
         let record = |fits: bool| {
             if !fits {
@@ -264,8 +259,8 @@ impl<F: Field> CpuAcceptedFold<F> {
             }
         };
         if builder.promotes() {
-            // A witness bound past the packed range: the top digit of an
-            // accepted projected-L2 response can leave `i8`.
+            // A witness bound past the packed range: a digit of an accepted
+            // projected-L2 response can leave `i8`.
             let mut planes = vec![[0i16; D]; plane_count];
             cfg_iter!(rows)
                 .zip(cfg_chunks_mut!(&mut planes, num_digits_fold))
@@ -291,7 +286,7 @@ impl<F: Field> CpuAcceptedFold<F> {
             }
         }
         Err(AkitaError::Internal(
-            "a top fold digit leaves the witness cell store its bound sizes".into(),
+            "a fold digit leaves the witness cell store its bound sizes".into(),
         ))
     }
 

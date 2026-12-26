@@ -389,7 +389,7 @@ fn assert_reduced_compiler_matches_structured_verifier(
 
 /// In the balanced range of its digits a response decomposes as the ring's
 /// balanced decomposition does; past it the top plane takes the carry, so the
-/// planes recompose the response exactly while that carry fits `i8`.
+/// planes recompose the response exactly while every digit fits its plane.
 #[test]
 fn response_planes_balance_below_the_top_and_recompose() {
     type F = Prime128Offset6A23801F;
@@ -470,6 +470,39 @@ fn response_planes_balance_below_the_top_and_recompose() {
         8
     ));
     assert_eq!(wide, [[5; D], [-300; D]]);
+
+    // `i16` planes hold the balanced digits of a radix past 2^8, which an
+    // `i8` plane does not.
+    for (num_digits, log_basis) in [(2usize, 12u32), (3, 9), (2, 16)] {
+        let half = 1i64 << (log_basis - 1);
+        let weights: i64 = (0..num_digits)
+            .map(|k| 1i64 << (k as u32 * log_basis))
+            .sum();
+        let clamp = |value: i64| value.clamp(i32::MIN.into(), i32::MAX.into());
+        let (min, max) = (clamp(-half * weights), clamp((half - 1) * weights));
+        let centered: [i32; D] = from_fn(|i| {
+            let value = match i {
+                0 => min,
+                1 => max,
+                _ => min + (i as i64 * 7_919_993) % (max - min + 1),
+            };
+            i32::try_from(value).unwrap()
+        });
+        let mut planes = vec![[0i16; D]; num_digits];
+        assert!(decompose_response_planes(&centered, &mut planes, log_basis));
+        for (i, &c) in centered.iter().enumerate() {
+            let recomposed = planes
+                .iter()
+                .rev()
+                .fold(0i64, |sum, plane| (sum << log_basis) + i64::from(plane[i]));
+            assert_eq!(recomposed, i64::from(c), "radix 2^{log_basis}");
+            for plane in &planes {
+                assert!((-half..half).contains(&i64::from(plane[i])));
+            }
+        }
+    }
+    let mut narrow = vec![[0i8; D]; 2];
+    assert!(!decompose_response_planes(&[200; D], &mut narrow, 9));
 }
 
 fn with_reduced_setup<R>(

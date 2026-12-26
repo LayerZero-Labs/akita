@@ -88,7 +88,7 @@ impl I16Coeffs {
 impl WitnessCoeffs {
     /// The canonical store of `cells`: packed when every cell is a signed
     /// byte, otherwise `I16`.
-    pub(crate) fn from_i16_cells(cells: Vec<i16>) -> Self {
+    pub fn from_i16_cells(cells: Vec<i16>) -> Self {
         let extrema = cell_extrema(&cells);
         if extrema.fits_packed() {
             return Self::Packed(PackedSignedDigits::from_i8_digits_auto(

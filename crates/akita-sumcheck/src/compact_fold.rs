@@ -74,16 +74,14 @@ impl<E: Field + Ring + Unreduced> CompactPairFoldLut<E> {
 
 /// `left + r * (right - left)`, the entry [`CompactPairFoldLut`] stores for
 /// the pair, for a fold over values too many to tabulate.
+///
+/// Computed as `(1 − r)·(left + 2^15) + r·(right + 2^15) − 2^15`: both small
+/// factors are nonnegative, so the fold has no branch on a value's sign.
 #[inline]
 pub fn fold_small_pair<E: Field + Ring + Unreduced>(left: i16, right: i16, r: E) -> E {
-    let delta = i32::from(right) - i32::from(left);
-    let r_delta = E::reduce_small_product(r.mul_u64_unreduced(u64::from(delta.unsigned_abs())));
-    let left = E::from_i64(i64::from(left));
-    if delta < 0 {
-        left - r_delta
-    } else {
-        left + r_delta
-    }
+    let lift = |value: i16| u64::from(value.abs_diff(i16::MIN));
+    let sum = (E::one() - r).mul_u64_unreduced(lift(left)) + r.mul_u64_unreduced(lift(right));
+    E::reduce_small_product(sum) - E::from_u64(u64::from(i16::MIN.unsigned_abs()))
 }
 
 impl<E: Field> CompactPairFoldLut<E> {
