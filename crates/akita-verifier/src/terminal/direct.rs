@@ -299,30 +299,17 @@ where
     F: Field + CanonicalEncoding + akita_serialization::AkitaSerialize + Ring,
 {
     let witness = terminal_response;
-    if witness.layout.ring_dimension != params.d_a() || witness.layout.groups.len() != 1 {
-        return Err(AkitaError::InvalidProof);
-    }
-    let group_layout = witness
-        .layout
-        .groups
-        .first()
-        .ok_or(AkitaError::InvalidProof)?;
-    if params
-        .validate_terminal_linf_cap(group_layout.z_linf_cap)
-        .is_err()
-    {
-        return Err(AkitaError::InvalidProof);
-    }
-    params.validate_terminal_coeff_width()?;
-    let [scheduled_group] = params.response_shape.layout.groups.as_slice() else {
+    if witness.layout != params.response_shape.layout {
         return Err(AkitaError::Internal(
-            "terminal response shape does not have exactly one group".into(),
+            "terminal response layout differs from its schedule".into(),
         ));
-    };
-    let coeff_width = scheduled_group.coeff_width;
-    if group_layout.coeff_width != coeff_width {
-        return Err(AkitaError::InvalidProof);
     }
+    if witness.layout.ring_dimension != params.d_a() {
+        return Err(AkitaError::InvalidSetup(
+            "terminal response ring dimension differs from the terminal fold's".into(),
+        ));
+    }
+    let coeff_width = params.validate_terminal_coeff_width()?;
     dispatch_for_field!(
         akita_params::ProtocolDispatchSlot::Role(akita_params::RingRole::Inner),
         F,
