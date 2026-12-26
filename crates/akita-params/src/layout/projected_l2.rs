@@ -10,6 +10,7 @@
 
 use crate::descriptor_bytes::{push_u128, push_u32, push_usize};
 use crate::layout::digit_math::isqrt_ceil;
+use crate::signed_digit::balanced_digit_abs;
 use crate::{
     CommittedGroupParams, GadgetDigits, GroupOpenPhaseParams, InnerCommitSecurityRoute,
     OpeningMethod, SegmentBound,
@@ -152,9 +153,6 @@ impl CommittedGroupParams {
         let overflow =
             || AkitaError::InvalidSetup("projected L2 level: a response envelope overflows".into());
         let radix = 1u128.checked_shl(digits.log_basis).ok_or_else(overflow)?;
-        let half = radix / 2;
-        let (top_scale, low_weights) = top_plane_scale(radix, planes).ok_or_else(overflow)?;
-        let low_reach = half.checked_mul(low_weights).ok_or_else(overflow)?;
         let plane_pieces = || {
             stored.pieces.iter().filter_map(|piece| match piece.cells {
                 ProjectedCells::ResponsePlane { plane } => Some((piece, plane as usize)),
@@ -175,8 +173,8 @@ impl CommittedGroupParams {
             .try_fold(0u128, |sum, (piece, _)| {
                 sum.checked_add(cells(piece)?).ok_or_else(overflow)
             })?;
-        let top_cap =
-            top_plane_cap(acceptance_cap, top_cells, low_reach, top_scale).ok_or_else(overflow)?;
+        let top_cap = response_plane_envelope(acceptance_cap, digits, top_plane, top_cells)
+            .ok_or_else(overflow)?;
         let mut plane_caps = vec![0u128; planes];
         if let Some(cap) = plane_caps.get_mut(top_plane) {
             *cap = top_cap;
@@ -184,10 +182,9 @@ impl CommittedGroupParams {
         for (piece, plane) in plane_pieces() {
             let expected = match plane.cmp(&top_plane) {
                 std::cmp::Ordering::Less => {
-                    let expected = half
-                        .checked_mul(half)
-                        .and_then(|digit_sq| cells(piece).ok()?.checked_mul(digit_sq))
-                        .ok_or_else(overflow)?;
+                    let expected =
+                        response_plane_envelope(acceptance_cap, digits, plane, cells(piece)?)
+                            .ok_or_else(overflow)?;
                     let plane_cap = plane_caps.get_mut(plane).ok_or_else(overflow)?;
                     *plane_cap = plane_cap.checked_add(expected).ok_or_else(overflow)?;
                     expected
@@ -250,6 +247,35 @@ impl CommittedGroupParams {
             digit_range: Some(group.fold_acceptance_digit_bounds()),
             response_l2_sq_cap,
         }
+    }
+}
+
+/// The digit-norm envelope of `cells` cells of response plane `plane`, from
+/// the acceptance cap `Z_acc` and the response digits: `cells·(B/2)²` below
+/// the top plane, and on it `⌈((√Z_acc + √N·H_low)/M)²⌉` with `N = cells`
+/// the top plane's cells ([`CommittedGroupParams::projected_response_cap`]).
+/// `None` for a plane outside the digits or when a term overflows `u128`.
+pub(crate) fn response_plane_envelope(
+    acceptance_cap: u128,
+    digits: GadgetDigits,
+    plane: usize,
+    cells: u128,
+) -> Option<u128> {
+    let top_plane = response_top_plane(digits).ok()?;
+    let radix = 1u128.checked_shl(digits.log_basis)?;
+    let half = balanced_digit_abs(digits.log_basis)?;
+    match plane.cmp(&top_plane) {
+        std::cmp::Ordering::Less => half.checked_mul(half)?.checked_mul(cells),
+        std::cmp::Ordering::Equal => {
+            let (top_scale, low_weights) = top_plane_scale(radix, digits.num_digits)?;
+            top_plane_cap(
+                acceptance_cap,
+                cells,
+                half.checked_mul(low_weights)?,
+                top_scale,
+            )
+        }
+        std::cmp::Ordering::Greater => None,
     }
 }
 

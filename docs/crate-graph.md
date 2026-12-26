@@ -145,6 +145,7 @@ graph TD
   Cpu --> Sumcheck
   Cpu --> Transcript
   Cpu --> Types
+  Cpu -. projected-l2 .-> Projection
   Setup --> Params
   Setup --> Error
   Setup --> Algebra

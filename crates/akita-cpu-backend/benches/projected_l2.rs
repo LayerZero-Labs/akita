@@ -1,11 +1,15 @@
 //! Projected L2 norm check kernels at ring dimension 64 over Fp128.
 //!
 //! `nu17` projects 66,304 cells of a 117,056-cell next witness in a `2^17`
-//! domain, the size of a first-slice dense fold at ring dimension 64;
+//! domain, the size of an `fp128_dense` recursive fold at ring dimension 64;
 //! `nu17_planes` projects the same cells with the response in two digit
 //! planes; `nu17_plane_parts` puts the low plane in a part of its own, whose
 //! weights and boundary the projection benchmarks measure; `nu20` projects
 //! 525,056 cells of 575,808 in `2^20`, and `nu22` the same shape in `2^22`.
+//!
+//! `projection_weights` times `PreparedTranspose::new` with the fill, as the
+//! prover runs both once per part and level; `projection_boundary` times
+//! the corrections over every round from an existing preparation.
 //!
 //! ```bash
 //! cargo bench -p akita-cpu-backend --bench projected_l2 --features parallel,projected-l2

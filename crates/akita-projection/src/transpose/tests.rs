@@ -527,17 +527,24 @@ fn folds_match_point_evaluation_with_boolean_suffix() {
 }
 
 /// Stored lane sums are `Σ_i lanes[i]·2^{16i}` in the field, at the lane
-/// extremes and on pseudo-random lanes, through the four-cell path and its
-/// tail.
+/// extremes, at the two sums whose first carry lands next to a multiple of
+/// `2^128` (`−2^128` and `2^129 − 1`, which take the wrap correction), and
+/// on pseudo-random lanes, through the four-cell path and, for the last two
+/// cells, its tail.
 #[test]
 fn stored_lane_sums_match_field_arithmetic() {
     let extremes = [i32::MIN + 1, -(1 << 16), -1, 0, 1, 1 << 16, i32::MAX];
+    let wraps = [
+        [0, 0, 0, 0, 0, 0, 0, -(1 << 16)],
+        [65535, 65535, 65535, 65535, 65535, 65535, 65535, 131_071],
+    ];
     let mut state = 0x9e37_79b9_7f4a_7c15u64;
     let mut cells: Vec<[i32; 8]> = extremes
         .iter()
         .flat_map(|&a| extremes.iter().map(move |&b| [a, b, a, b, b, a, b, a]))
         .collect();
-    cells.extend((0..203).map(|_| {
+    cells.extend(wraps);
+    cells.extend((0..201).map(|_| {
         std::array::from_fn(|_| {
             state ^= state << 13;
             state ^= state >> 7;
@@ -545,6 +552,7 @@ fn stored_lane_sums_match_field_arithmetic() {
             (state as i32).max(i32::MIN + 1)
         })
     }));
+    cells.extend(wraps);
     let radix = F::from_u64(1 << 16);
     let expected: Vec<F> = cells
         .iter()
@@ -554,6 +562,7 @@ fn stored_lane_sums_match_field_arithmetic() {
             })
         })
         .collect();
+    assert_eq!(cells.len() % 4, 2);
     let mut stored = vec![F::one(); cells.len()];
     wide::store::<F, false>(&cells, &mut stored);
     assert_eq!(stored, expected);

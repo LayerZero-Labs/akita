@@ -119,7 +119,8 @@ fn portable_fragments_match_complete_cpu_witness_in_both_modes() {
                         vec![ReducedF::zero(); opening_plan.source_coefficients()],
                         REDUCED_D,
                     )
-                    .unwrap(),
+                    .unwrap()
+                    .into(),
                 ),
                 RingRelationMode::ReducedEvaluation => RelationDQuotientWitness::ReducedEvaluation,
             };

@@ -5,6 +5,7 @@ mod levels;
 
 use super::*;
 use crate::opaque::relation_weights::RelationWeightFactorization;
+use crate::opaque::sumcheck::relation_range_image::opening_trace_fixture;
 use crate::projected_l2::project_segments;
 use crate::sources::packed_digits::PackedSignedDigits;
 use akita_algebra::offset_eq::OffsetEqWindow;
@@ -41,8 +42,8 @@ enum Relation {
 }
 
 /// Run the prover over every round of `level` with an honest witness, a
-/// random relation table in the form `relation`, sparse linear weights and a
-/// compression check, and compare its last round with the verifier's
+/// random relation table in the form `relation`, evaluation-trace opening
+/// terms, sparse linear weights and a compression check, and compare its last round with the verifier's
 /// weights at the bound point.
 fn prove_level(level: &Level, relation: Relation, rng: &mut StdRng) {
     let shape = &level.shape;
@@ -87,7 +88,12 @@ fn prove_level(level: &Level, relation: Relation, rng: &mut StdRng) {
         point: random_field(rng, shape.domain_vars()),
         batching: F::from_u64(rng.gen()),
     };
+    let (opening, opening_table) =
+        opening_trace_fixture::<F>(domain_len / coefficients, coefficients);
     let mut linear_table = relation_table;
+    for (cell, &weight) in opening_table.iter().enumerate() {
+        linear_table[cell] += weight;
+    }
     for &(cell, weight) in &sparse {
         linear_table[cell] += weight;
     }
@@ -119,7 +125,7 @@ fn prove_level(level: &Level, relation: Relation, rng: &mut StdRng) {
         coeffs,
         domain_len,
         weights,
-        PreparedProverLinearTerms::zero(domain_len / coefficients, coefficients),
+        opening,
         ProjectedL2Stage2 {
             shape,
             terms: &terms,
@@ -154,11 +160,16 @@ fn prove_level(level: &Level, relation: Relation, rng: &mut StdRng) {
 
 /// The prover's rounds end at the verifier's weights on levels of one part
 /// and of two parts with a boundary at every plane, with the relation
-/// table reduced and factored.
+/// table reduced and factored. A level whose witness ends a whole fill
+/// window or more below its domain has round-0 windows with no live cell.
 #[test]
 fn stage2_rounds_end_at_the_verifier_weights() {
     let mut rng = StdRng::seed_from_u64(17);
-    for level in [level(4, 1), level(4, 2), plane_parts_level(16)] {
+    let levels = [level(4, 1), level(4, 2), plane_parts_level(16)];
+    assert!(levels
+        .iter()
+        .any(|level| level.witness_len + FILL_WINDOW <= 1 << level.shape.domain_vars()));
+    for level in levels {
         prove_level(&level, Relation::Reduced, &mut rng);
         prove_level(&level, Relation::Factored, &mut rng);
     }

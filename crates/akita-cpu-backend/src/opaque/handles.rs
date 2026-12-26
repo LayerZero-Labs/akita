@@ -8,23 +8,26 @@ pub struct CpuWitnessBuildHandle<F: Field + CanonicalEncoding> {
     pub(crate) binding: OperationBinding,
     pub(crate) opening_bindings: Vec<OperationBinding>,
     pub(crate) assembly_state: Arc<crate::opaque::CpuRecursiveWitnessAssemblyState<F>>,
-    pub(crate) relation_rhs: akita_types::RingVec<F>,
-    pub(crate) v: akita_types::RingVec<F>,
+    pub(crate) relation_rhs: Arc<akita_types::RingVec<F>>,
+    pub(crate) v: Arc<akita_types::RingVec<F>>,
     pub(crate) level: akita_params::CommittedGroupParams,
     pub(crate) opening_batch: akita_params::OpeningClaimsLayout,
 }
 
 #[cfg(feature = "projected-l2")]
 impl<F: Field + CanonicalEncoding> CpuWitnessBuildHandle<F> {
-    /// A second handle on this build: it shares the assembly state, which
-    /// finishing a build only reads, and copies the public relation inputs.
+    /// A second handle on this build. It shares the assembly state, the
+    /// relation right-hand side and `v`, which finishing a build only reads,
+    /// and copies the bindings and the level's parameters. Finishing a fork
+    /// while another handle holds the state copies the state's per-group
+    /// records, whose digit and material buffers stay shared.
     pub(crate) fn fork(&self) -> Self {
         Self {
             binding: self.binding.clone(),
             opening_bindings: self.opening_bindings.clone(),
             assembly_state: Arc::clone(&self.assembly_state),
-            relation_rhs: self.relation_rhs.clone(),
-            v: self.v.clone(),
+            relation_rhs: Arc::clone(&self.relation_rhs),
+            v: Arc::clone(&self.v),
             level: self.level.clone(),
             opening_batch: self.opening_batch.clone(),
         }

@@ -1,6 +1,5 @@
 //! Images and exact square sums of a projected-L2 level.
 
-use super::runs;
 use crate::sources::witness_coeffs::{CoeffKernel, CoeffSlab, WitnessCoeffs};
 use akita_error::AkitaError;
 use akita_params::{ProjectedL2Shape, ProjectedSquareSet, SquareSetCells};
@@ -163,7 +162,7 @@ impl<S: CoeffSlab> ProjectionInput for PartReader<'_, S> {
         let mut decoded = [S::Cell::default(); DECODE_CHUNK];
         let mut max_abs = 0u32;
         for ((_, _, set), sum) in self.sets.iter().zip(sums.iter_mut()) {
-            for run in runs(set, window.clone()) {
+            for run in set.runs(window.clone()) {
                 let cells = &mut out[run.start - start..run.end - start];
                 for (offset, cells) in (run.start..)
                     .step_by(DECODE_CHUNK)
@@ -196,12 +195,12 @@ impl<S: CoeffSlab> ProjectionInput for PartReader<'_, S> {
 #[inline(always)]
 fn widen<C, A>(decoded: &[C], cells: &mut [i32], max_abs: &mut u32) -> u128
 where
-    C: Copy + Into<i32>,
+    C: Copy + Into<i16>,
     A: Default + From<u32> + AddAssign + Into<u128>,
 {
     let mut sum = A::default();
     for (cell, &coeff) in cells.iter_mut().zip(decoded) {
-        let value: i32 = coeff.into();
+        let value = i32::from(coeff.into());
         let magnitude = value.unsigned_abs();
         *max_abs = (*max_abs).max(magnitude);
         sum += A::from(magnitude * magnitude);

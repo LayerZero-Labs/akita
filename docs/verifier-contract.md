@@ -18,7 +18,11 @@ internal-consistency failures use their own error variants.
   and canonical resolved-row audit paths
 - `akita-projection`, verifier-reachable with the `projected-l2` feature: plan
   selection for a projected-L2 level, the image decoder, and the evaluation of
-  a plan's transpose at the Stage 2 point
+  a plan's transpose at the Stage 2 point. That evaluation
+  (`eval_transpose_at_point`) runs the portable kernels on one thread in every
+  build: the `simd` and `parallel` features, which the CPU backend's
+  `projected-l2` feature turns on through feature unification, select only
+  prover-side code paths
 
 The verifier never invokes planner search. It accepts only an explicit
 `OpeningScheduleSelection` that resolves in a caller supplied trusted catalog.

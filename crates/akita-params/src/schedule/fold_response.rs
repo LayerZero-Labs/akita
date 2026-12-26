@@ -320,7 +320,7 @@ impl CommittedGroupParams {
         let top_plane = response_top_plane(digits)?;
         let low = projected_digit_abs(digits.log_basis)?;
         let top = top_fold_digit_abs(digits, response)?;
-        let response_digit = if planes < 2 { top } else { top.max(low) };
+        let response_digit = if top_plane == 0 { top } else { top.max(low) };
         let plane_abs = |plane: u32| match (plane as usize).cmp(&top_plane) {
             std::cmp::Ordering::Less => Ok(low),
             std::cmp::Ordering::Equal => Ok(top),

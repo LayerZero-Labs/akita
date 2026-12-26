@@ -785,10 +785,14 @@ pub fn verifier_context(_state: &mut VerifierChannel<'_>, record: ProtocolContex
 /// nothing run on it draws private randomness. Work run on it cannot mutate
 /// the live argument string or the prover's private randomness; a
 /// [`TranscriptSegment`] carries the messages it accepted to the live
-/// channel.
+/// channel. With `logging-transcript`, the diagnostic records made on it reach
+/// the thread's log only when a segment of it is adopted, at the live
+/// argument's offsets.
 #[cfg(feature = "prover")]
 pub struct DetachedChannel {
     state: ProverChannel,
+    #[cfg(feature = "logging-transcript")]
+    log_depth: usize,
 }
 
 /// Messages run on a [`DetachedChannel`], to carry to the live channel: a
@@ -799,6 +803,17 @@ pub struct TranscriptSegment {
     start: [u8; 32],
     sponge: crate::TranscriptSponge,
     argument: Vec<u8>,
+    #[cfg(feature = "logging-transcript")]
+    log: DetachedLog,
+}
+
+/// The diagnostic records of a segment, made on the detached channel at
+/// `depth` from its argument offset `argument_start` on.
+#[cfg(all(feature = "prover", feature = "logging-transcript"))]
+struct DetachedLog {
+    depth: usize,
+    argument_start: usize,
+    calls: Vec<crate::logging::LogCall>,
 }
 
 /// A point of a [`DetachedChannel`] that a [`TranscriptSegment`] starts from.
@@ -807,6 +822,8 @@ pub struct TranscriptSegment {
 pub struct DetachedCheckpoint {
     start: [u8; 32],
     argument_len: usize,
+    #[cfg(feature = "logging-transcript")]
+    log_len: usize,
 }
 
 /// 32 bytes squeezed from a copy of `sponge`: equal sponges give equal
@@ -826,7 +843,11 @@ impl DetachedChannel {
         let mut state =
             ProverChannel::new_with_seed(&DETACHED_SESSION, &BytesMsg(Vec::new()), [0; 32]);
         state.duplex_sponge_state = live.duplex_sponge_state.clone();
-        Self { state }
+        Self {
+            state,
+            #[cfg(feature = "logging-transcript")]
+            log_depth: crate::logging::push_detached_frame(),
+        }
     }
 
     /// The detached state, on which work runs as on the live channel.
@@ -840,6 +861,8 @@ impl DetachedChannel {
         DetachedCheckpoint {
             start: sponge_fingerprint(&self.state.duplex_sponge_state),
             argument_len: self.state.narg_string().len(),
+            #[cfg(feature = "logging-transcript")]
+            log_len: crate::logging::detached_len(self.log_depth),
         }
     }
 
@@ -864,7 +887,20 @@ impl DetachedChannel {
             start: checkpoint.start,
             sponge: self.state.duplex_sponge_state.clone(),
             argument: argument.to_vec(),
+            #[cfg(feature = "logging-transcript")]
+            log: DetachedLog {
+                depth: self.log_depth,
+                argument_start: checkpoint.argument_len,
+                calls: crate::logging::detached_since(self.log_depth, checkpoint.log_len),
+            },
         })
+    }
+}
+
+#[cfg(all(feature = "prover", feature = "logging-transcript"))]
+impl Drop for DetachedChannel {
+    fn drop(&mut self) {
+        crate::logging::pop_detached_frame(self.log_depth);
     }
 }
 
@@ -886,6 +922,13 @@ impl TranscriptSegment {
                 "live transcript diverged from its detached run".into(),
             ));
         }
+        #[cfg(feature = "logging-transcript")]
+        crate::logging::adopt_detached(
+            self.log.depth,
+            self.log.calls,
+            self.log.argument_start,
+            live.narg_string().len(),
+        );
         // Spongefish has no call that writes proof bytes without absorbing,
         // so this makes one empty absorb on the live sponge. It cannot reach
         // the transcript: the next line replaces that sponge with the

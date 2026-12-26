@@ -30,7 +30,7 @@
 //! bounds across all profiles, excluding the sampled cores, the input and
 //! allocator overhead.
 
-use akita_error::AkitaError;
+use akita_error::{checked, AkitaError};
 use std::ops::Range;
 
 use crate::core::Projection;
@@ -205,7 +205,10 @@ impl Projection {
             let r0 = core0.radix;
             let rows0 = core0.groups * core0.c_out;
             let coeffs0 = core0.expand_coeffs();
-            let window = aligned(support.start / r0..support.end.div_ceil(r0), next_radix(0));
+            let (meeting, r1) = (support.start / r0..support.end.div_ceil(r0), next_radix(0));
+            let window = meeting.start / r1 * r1
+                ..checked::align_up(meeting.end, r1)
+                    .ok_or_else(|| AkitaError::Internal("a projection window overflows".into()))?;
             let (current, summary, max_abs) =
                 run_layer0(backend, &coeffs0, rows0, r0, window.clone(), input)?;
             if u64::from(max_abs) > plan.z_abs_cap() {
@@ -220,7 +223,10 @@ impl Projection {
         // Layers 1..L: i64 -> i64 dense ternary contractions.
         for (layer, core) in cores.iter().enumerate().skip(done) {
             let reached = window.start / core.radix..window.end / core.radix;
-            let next_window = aligned(reached.clone(), next_radix(layer));
+            let next = next_radix(layer);
+            let next_window = reached.start / next * next
+                ..checked::align_up(reached.end, next)
+                    .ok_or_else(|| AkitaError::Internal("a projection window overflows".into()))?;
             let coeffs = core.expand_coeffs();
             let rows = core.groups * core.c_out;
             let mut next_buf = vec![0i64; rows * reached.len()];
@@ -253,11 +259,6 @@ impl Projection {
         debug_assert_eq!(current.len(), plan.num_outputs());
         Ok((current, summary))
     }
-}
-
-/// `positions` widened to whole blocks of `radix`.
-fn aligned(positions: Range<usize>, radix: usize) -> Range<usize> {
-    positions.start / radix * radix..positions.end.div_ceil(radix) * radix
 }
 
 /// Layer 0 on whole fibers `cells` into `out`, laid out `[row][stride]`, at
@@ -471,6 +472,10 @@ mod tests {
         Backend::Avx512,
     ];
 
+    /// A coordinate cap whose layer-zero sums leave `i32` at every layer-zero
+    /// radix of at least two, so no layer runs in lanes.
+    const ABOVE_LANES: i32 = 1 << 30;
+
     /// Exact layer-by-layer reference using decoded coefficients and `i128` sums.
     fn reference_i128(projection: &Projection, z: &[i32]) -> (Vec<i128>, u128) {
         let mut cur: Vec<i128> = {
@@ -547,6 +552,10 @@ mod tests {
             (10, 777, 50_000),
             (10, 0, 50_000),
             (12, 3001, 500_000),
+            // 2-layer inputs above the lane bound, which reach the backend
+            // kernels.
+            (10, 1024, ABOVE_LANES),
+            (12, 3001, ABOVE_LANES),
             // Three-layer exact and partial inputs with magnitudes near 70 million.
             (14, 16_384, 70_000_000),
             (14, 11_111, 70_000_000),
@@ -571,6 +580,9 @@ mod tests {
                     ProjectionPlan::select_for_modulus(modulus, nu_z, h_z, cap as u64, 40).unwrap();
                 let seed = [(case_idx as u8).wrapping_mul(37).wrapping_add(11); 32];
                 let proj = Projection::sample(plan, seed);
+                if cap == ABOVE_LANES {
+                    assert_eq!(lanes::lane_layers(&proj), 0, "case {case_idx}");
+                }
                 let z = deterministic_z(len, cap, 0xDEAD_BEEF ^ (case_idx as u64));
 
                 let (ref_y, ref_bz) = reference_i128(&proj, &z);
@@ -732,11 +744,19 @@ mod tests {
 
     #[test]
     fn forward_matches_dense_columns_directly() {
-        for modulus in [crate::Q128_MODULUS, crate::Q64_MODULUS] {
-            let plan =
-                ProjectionPlan::select_for_modulus(modulus, 10, 1u128 << 50, 1000, 40).unwrap();
+        for (modulus, cap) in [
+            (crate::Q128_MODULUS, 1000),
+            (crate::Q64_MODULUS, 1000),
+            (crate::Q128_MODULUS, ABOVE_LANES),
+            (crate::Q64_MODULUS, ABOVE_LANES),
+        ] {
+            let plan = ProjectionPlan::select_for_modulus(modulus, 10, 1u128 << 50, cap as u64, 40)
+                .unwrap();
             let proj = Projection::sample(plan, [0x33; 32]);
-            let z = deterministic_z(700, 1000, 99);
+            if cap == ABOVE_LANES {
+                assert_eq!(lanes::lane_layers(&proj), 0, "modulus {modulus}");
+            }
+            let z = deterministic_z(700, cap, 99);
             let mut expected = vec![0i128; plan.num_outputs()];
             for (idx, &zi) in z.iter().enumerate() {
                 for (acc, c) in expected.iter_mut().zip(proj.column_i128(idx)) {
@@ -752,7 +772,7 @@ mod tests {
                 let (actual, _) = proj
                     .project_and_l2_sq_i32_with_backend(&z, backend)
                     .unwrap();
-                assert_eq!(actual, expected, "{backend:?} modulus {modulus}");
+                assert_eq!(actual, expected, "{backend:?} modulus {modulus} cap {cap}");
             }
         }
     }

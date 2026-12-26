@@ -152,8 +152,8 @@ where
             inner_relation: inner,
             compression: compression.map(Arc::new),
         }),
-        relation_rhs,
-        v,
+        relation_rhs: Arc::new(relation_rhs),
+        v: Arc::new(v),
         level: level.clone(),
         opening_batch: opening_batch.clone(),
     };
@@ -238,7 +238,7 @@ where
     let witness = RingRelationWitness::from_groups(group_witnesses, d_quotients, compression)
         .with_d_randomness(d_randomness);
     RingRelationInstance::check_v_shape_for_level(&v, &level)?;
-    if relation_rhs != *relation.rhs() {
+    if *relation_rhs != *relation.rhs() {
         return Err(AkitaError::InvalidInput(
             "backend relation RHS disagrees with the transcript-bound relation".into(),
         ));

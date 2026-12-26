@@ -489,23 +489,46 @@ impl<E: Field + Unreduced + 'static> CoeffKernel for RoundZeroFill<'_, '_, E> {
 
     fn run<S: CoeffSlab>(self, slab: S) -> Self::Output {
         let fill = self.fill;
-        let partials = cfg_chunks_mut!(self.linear, FILL_WINDOW)
-            .zip(cfg_chunks_mut!(self.quadratic, FILL_WINDOW))
-            .enumerate()
-            .map(|(window, (linear, quadratic))| {
+        // One cell and witness buffer per worker, reused across its windows.
+        let scratch = || {
+            (
+                vec![S::Cell::default(); FILL_WINDOW],
+                vec![E::zero(); FILL_WINDOW],
+            )
+        };
+        let window_sums =
+            |(cells, witness): &mut (Vec<S::Cell>, Vec<E>),
+             (window, (linear, quadratic)): (usize, (&mut [E], &mut [E]))| {
                 let start = window * FILL_WINDOW;
                 fill.window(start, linear, quadratic)?;
+                // A window past the witness reads no cell: the store refuses
+                // a read that starts past its end.
                 let live = slab.len().saturating_sub(start).min(linear.len());
-                let mut cells = vec![S::Cell::default(); live];
-                slab.read_range(start, &mut cells)?;
-                let mut witness = vec![E::zero(); linear.len()];
-                for (value, cell) in witness.iter_mut().zip(cells) {
+                if live > 0 {
+                    slab.read_range(start, &mut cells[..live])?;
+                }
+                let witness = &mut witness[..linear.len()];
+                for (value, &cell) in witness.iter_mut().zip(&cells[..live]) {
                     let cell: i32 = cell.into();
                     *value = E::from_i64(i64::from(cell));
                 }
-                Ok(pair_sums(&witness, linear, quadratic))
-            })
+                witness[live..].fill(E::zero());
+                Ok(pair_sums(witness, linear, quadratic))
+            };
+        let windows = cfg_chunks_mut!(self.linear, FILL_WINDOW)
+            .zip(cfg_chunks_mut!(self.quadratic, FILL_WINDOW))
+            .enumerate();
+        #[cfg(feature = "parallel")]
+        let partials = windows
+            .map_init(scratch, window_sums)
             .collect::<Result<Vec<_>, AkitaError>>()?;
+        #[cfg(not(feature = "parallel"))]
+        let partials = {
+            let mut buffers = scratch();
+            windows
+                .map(|window| window_sums(&mut buffers, window))
+                .collect::<Result<Vec<_>, AkitaError>>()?
+        };
         Ok(partials.into_iter().fold([E::zero(); 3], |left, right| {
             std::array::from_fn(|t| left[t] + right[t])
         }))

@@ -395,6 +395,8 @@ pub(crate) use additional_terms::{AdditionalRelationTerms, NegativeBinaryTerm};
 pub(crate) use coefficient_packing_terms::prepare_coefficient_packing_linear_terms;
 #[allow(unused_imports)]
 pub(crate) use evaluation_trace::build_evaluation_trace_weights;
+#[cfg(all(test, feature = "projected-l2"))]
+pub(crate) use evaluation_trace::tests::opening_trace_fixture;
 pub use evaluation_trace::PreparedProverLinearTerms;
 #[cfg(test)]
 pub(crate) use evaluation_trace::{

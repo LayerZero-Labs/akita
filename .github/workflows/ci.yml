@@ -452,6 +452,7 @@ jobs:
         run: |
           cargo test --release -p akita-challenges -p akita-params -p akita-schedules -p akita-types -p akita-verifier --lib --features akita-challenges/parallel,akita-params/projected-l2,akita-types/projected-l2,akita-types/prover,akita-verifier/projected-l2
           cargo test --release -p akita-config --features projected-l2 --test trusted_schedule_artifact
+          cargo test --release -p akita-cpu-backend --test projected_l2_kernels --features parallel,projected-l2
       - name: Test the opt-in terminal cell width through the planner and the audit
         run: cargo test --release -p akita-planner --lib --features akita-params/projected-l2 opted_in_plan_carries_the_terminal_width_its_audit_requires
       - name: Check the opt-in projected L2 targets
