@@ -51,10 +51,11 @@ pub struct ProjectedL2Terms<E> {
 
 impl<E: Field> ProjectedL2Terms<E> {
     /// Form the level's terms from its shape and transcript values: one seed
-    /// and one image per part, one square sum per square set, the `m`
-    /// challenges `λ_j` of each part in part order, and the batching
-    /// coefficients, every `ρ_σ` in square-set order and then every `ρ_{Π,j}`
-    /// in part order. Integers enter through their canonical embedding.
+    /// and one image per part, one square sum per square set, the challenges
+    /// `λ_j` of each part `j` in part order, as many as its output count
+    /// `o_j`, and the batching coefficients, every `ρ_σ` in square-set order
+    /// and then every `ρ_{Π,j}` in part order. Integers enter through their
+    /// canonical embedding.
     ///
     /// # Errors
     ///
@@ -103,7 +104,9 @@ impl<E: Field> ProjectedL2Terms<E> {
                 let (part_lambda, rest) = lambda
                     .split_at_checked(part_shape.outputs())
                     .ok_or_else(|| {
-                        AkitaError::InvalidInput("projected L2 challenge count overflow".into())
+                        AkitaError::InvalidInput(
+                            "projected L2 challenges do not match the parts' outputs".into(),
+                        )
                     })?;
                 lambda = rest;
                 if image.y.len() != part_lambda.len() {

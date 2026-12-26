@@ -108,7 +108,22 @@ pub enum NormCheckTerms<'a, E, V = E> {
     },
 }
 
-impl<E: Field, V> NormCheckTerms<'_, E, V> {
+impl<'a, E: Field, V> NormCheckTerms<'a, E, V> {
+    /// The range image's terms: Stage 1's final point `r₁`, the range image
+    /// `s₁` and its batching coefficient `γ`; `None` for another norm check's
+    /// terms.
+    pub const fn range_image(&self) -> Option<(&'a [E], &V, E)> {
+        match self {
+            Self::RangeImage {
+                point,
+                range_image_evaluation,
+                batching,
+            } => Some((point, range_image_evaluation, *batching)),
+            #[cfg(feature = "projected-l2")]
+            Self::ProjectedL2 { .. } => None,
+        }
+    }
+
     /// The terms' weights at the Stage 2 point `point`.
     ///
     /// # Errors

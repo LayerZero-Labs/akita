@@ -532,11 +532,8 @@ where
         };
         // Extension seam: projected L2 norm check (#538). The CPU backend has
         // no kernels for its Stage 2 terms.
-        let akita_types::NormCheckTerms::RangeImage {
-            point: stage1_point,
-            range_image_evaluation,
-            batching: batching_coefficient,
-        } = terms.norm_check()
+        let Some((stage1_point, &range_image_evaluation, batching_coefficient)) =
+            terms.norm_check().range_image()
         else {
             return Err(AkitaError::UnsupportedSchedule(
                 "the CPU backend has no projected L2 Stage 2 kernels".into(),
