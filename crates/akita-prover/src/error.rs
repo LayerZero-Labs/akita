@@ -9,7 +9,9 @@ use std::fmt;
 /// verifier on its hot RV64 path) never carries a prover-only variant.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FoldResponseError {
-    /// The one-shot fold response at `level` fell outside its digit range.
+    /// The one-shot fold response at `level` was not accepted: on a
+    /// digit-range level it fell outside its digit range, and on a
+    /// projected-L2 level it failed its L2 cap or an image check.
     ///
     /// Extension seam: zero knowledge (akita#120). Only a fold-response run
     /// with `nonce_bits = 0` probes its response once, and `main` schedules
@@ -34,7 +36,7 @@ impl FoldResponseError {
     pub fn into_clear_akita_error(self) -> AkitaError {
         match self {
             Self::FoldOverflow { level } => AkitaError::Internal(format!(
-                "unexpected one-shot fold overflow at level {level} on clear prover path"
+                "unexpected rejected one-shot fold response at level {level} on clear prover path"
             )),
             Self::Akita(error) => error,
         }
@@ -53,7 +55,7 @@ impl fmt::Display for FoldResponseError {
             Self::FoldOverflow { level } => {
                 write!(
                     f,
-                    "Fold response overflowed its digit range at level {level}"
+                    "One-shot fold response at level {level} was not accepted"
                 )
             }
             Self::Akita(error) => fmt::Display::fmt(error, f),
@@ -80,13 +82,13 @@ mod tests {
         let overflow = FoldResponseError::FoldOverflow { level: 2 };
         assert_eq!(
             overflow.to_string(),
-            "Fold response overflowed its digit range at level 2"
+            "One-shot fold response at level 2 was not accepted"
         );
         assert!(overflow.source().is_none());
         assert_eq!(
             overflow.into_clear_akita_error(),
             AkitaError::Internal(
-                "unexpected one-shot fold overflow at level 2 on clear prover path".into()
+                "unexpected rejected one-shot fold response at level 2 on clear prover path".into()
             )
         );
 
