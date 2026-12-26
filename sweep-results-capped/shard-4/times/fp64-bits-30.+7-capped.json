@@ -1,0 +1,9 @@
+{
+ "wall_s": 502.7,
+ "cpu_s": 836.1,
+ "max_rss_mb": 1249,
+ "exit": 0,
+ "load_1m": 1.8,
+ "row": "+7-capped",
+ "case": "fp64-bits-30"
+}
