@@ -725,6 +725,19 @@ fn the_response_digits_take_their_own_radix() {
 }
 
 #[test]
+fn the_response_cap_refuses_a_digit_norm_radix_below_2() {
+    let fixture = digit_norm_fixture(0);
+    let mut lp = fixture.lp.clone();
+    let mut stored = digit_norms(&fixture);
+    stored.response_log_basis = 0;
+    lp.projected_l2 = Some(stored);
+    assert!(matches!(
+        lp.projected_response_cap(),
+        Err(AkitaError::InvalidSetup(message)) if message.contains("radix is below 2")
+    ));
+}
+
+#[test]
 fn a_split_top_plane_is_held_to_cap_z2_by_the_response_norm_alone() {
     let fixture = digit_norm_fixture(0);
     let shape = fixture.derive(split_top_plane(&fixture)).unwrap();

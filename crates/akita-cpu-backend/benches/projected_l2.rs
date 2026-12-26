@@ -6,10 +6,16 @@
 //! planes; `nu17_plane_parts` puts the low plane in a part of its own, whose
 //! weights and boundary the projection benchmarks measure; `nu20` projects
 //! 525,056 cells of 575,808 in `2^20`, and `nu22` the same shape in `2^22`.
+//! `nu17_odd` and `nu20_odd` split the `nu17` and `nu20` witnesses into two
+//! parts at odd opening and inner-image cells, so the boundary corrects
+//! pairs from the first round on.
 //!
 //! `projection_weights` times `PreparedTranspose::new` with the fill, as the
 //! prover runs both once per part and level; `projection_boundary` times
-//! the corrections over every round from an existing preparation.
+//! the corrections over every round from an existing preparation;
+//! `transpose_slab` times `PreparedTranspose::new` and one
+//! `TransposeEvaluator::eval_slab` over the whole domain on the calling
+//! thread, the slab evaluator without part restriction.
 //!
 //! ```bash
 //! cargo bench -p akita-cpu-backend --bench projected_l2 --features parallel,projected-l2
@@ -39,6 +45,8 @@ fn projected_l2(c: &mut Criterion) {
         ("nu17_plane_parts", levels::plane_parts_level(256)),
         ("nu20", levels::level(4096, 1)),
         ("nu22", levels::level(16384, 1)),
+        ("nu17_odd", levels::odd_parts_level(512)),
+        ("nu20_odd", levels::odd_parts_level(4096)),
     ] {
         let shape = &level.shape;
         let len = 1usize << shape.domain_vars();
@@ -83,6 +91,12 @@ fn projected_l2(c: &mut Criterion) {
             b.iter(|| {
                 let prepared = PreparedTranspose::new(&projections[0], &lambda).unwrap();
                 add_projection_weights(&prepared, &part, 0, &mut table).unwrap();
+            });
+        });
+        group.bench_function(BenchmarkId::new("transpose_slab", name), |b| {
+            b.iter(|| {
+                let prepared = PreparedTranspose::new(&projections[0], &lambda).unwrap();
+                prepared.evaluator().eval_slab(0, &mut table).unwrap();
             });
         });
         group.bench_function(BenchmarkId::new("projection_boundary", name), |b| {

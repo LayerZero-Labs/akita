@@ -2,7 +2,10 @@
 //! or two, shared by the kernel tests and benchmarks.
 
 use akita_params::test_fixtures::{projected_l2_relation_geometry, ProjectedL2Fixture};
-use akita_params::{FoldPredecessor, FoldProofShape, ProjectedL2Shape};
+use akita_params::{
+    FoldPredecessor, FoldProofShape, ProjectedCells, ProjectedL2Params, ProjectedL2Shape,
+    ProjectedPiece,
+};
 
 /// A derived level and the length of its live next witness.
 pub(crate) struct Level {
@@ -36,8 +39,39 @@ pub(crate) fn plane_parts_level(positions: usize) -> Level {
     }))
 }
 
+/// The level of `positions` positions per block at one fold digit, whose
+/// two parts split the opening and the inner image at odd cells: the
+/// response, opening cells `[0, 37)` and `[38, 51)` and inner-image cells
+/// `[0, 5)` in the first part, and the rest, a one-cell run included, in the
+/// second. Its parts' edges fall inside layer-zero fibers.
+pub(crate) fn odd_parts_level(positions: usize) -> Level {
+    derive(ProjectedL2Fixture::with_form(positions, 1, |fixture| {
+        let piece = |cells, start: usize, end: usize, part| ProjectedPiece {
+            cells,
+            start,
+            end,
+            part,
+            cap: ProjectedL2Fixture::DIGIT_SQ * (end - start) as u128,
+        };
+        let mut stored: ProjectedL2Params = fixture.stored();
+        stored
+            .pieces
+            .retain(|piece| piece.cells == ProjectedCells::Response);
+        stored.pieces.extend([
+            piece(ProjectedCells::Opening, 0, 37, 0),
+            piece(ProjectedCells::Opening, 37, 38, 1),
+            piece(ProjectedCells::Opening, 38, 51, 0),
+            piece(ProjectedCells::Opening, 51, fixture.opening_len, 1),
+            piece(ProjectedCells::InnerImage, 0, 5, 0),
+            piece(ProjectedCells::InnerImage, 5, fixture.inner_image_len, 1),
+        ]);
+        stored.parts.push(ProjectedL2Fixture::PART);
+        stored
+    }))
+}
+
 /// The derived level of `fixture`.
-pub(crate) fn derive(fixture: ProjectedL2Fixture) -> Level {
+fn derive(fixture: ProjectedL2Fixture) -> Level {
     let geometry = projected_l2_relation_geometry(&fixture.lp, &fixture.opening);
     let shape = FoldProofShape::derive(
         &fixture.lp,
