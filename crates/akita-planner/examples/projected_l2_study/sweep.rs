@@ -174,19 +174,24 @@ pub(crate) fn terminal_sweep(
         push("d", bits, terminal.as_ref(), None, false);
     }
     let state = State::after(terminal_input, &levels);
-    let mut folded: Option<(usize, Level, Terminal)> = None;
+    let mut extra: Vec<Level> = Vec::new();
     search.for_each_level(&mut cache, first + levels.len(), &state, |level| {
-        let Some(terminal) = search.best_terminal(&level.output, TerminalWire::I16) else {
-            return;
-        };
-        let cost = level.bytes() + terminal.bytes();
-        if folded.as_ref().is_none_or(|(best, _, _)| cost < *best) {
-            folded = Some((cost, level, terminal));
-        }
+        extra.push(level);
     });
-    match &folded {
-        Some((_, level, terminal)) => push("c", 15, Some(terminal), Some(level), true),
-        None => push("c", 15, None, None, true),
+    for (bits, wire) in std::iter::once((15, TerminalWire::I16))
+        .chain(WIDE_LIMIT_BITS.into_iter().map(|bits| (bits, wide(bits))))
+    {
+        let folded = extra
+            .iter()
+            .filter_map(|level| {
+                let terminal = search.best_terminal(&level.output, wire)?;
+                Some((level.bytes() + terminal.bytes(), level, terminal))
+            })
+            .min_by_key(|(cost, ..)| *cost);
+        match folded {
+            Some((_, level, terminal)) => push("c", bits, Some(&terminal), Some(level), true),
+            None => push("c", bits, None, None, true),
+        }
     }
 
     let mut fields = header;
