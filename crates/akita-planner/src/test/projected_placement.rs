@@ -5,6 +5,8 @@ use akita_params::{
 };
 use akita_schedules::ResolvedScheduleRow;
 
+use crate::schedule_params::ProjectedL2Route;
+
 const PLACEMENT: ProjectedL2Placement = ProjectedL2Placement {
     fold_level: 2,
     response_fold_digits: 2,
@@ -40,7 +42,7 @@ fn a_required_projected_level_is_admitted_and_fits_the_prover() {
         &policy,
         Dense::ring_challenge_config,
         ScheduleSearchOptions {
-            projected_l2_route: crate::schedule_params::ProjectedL2Route::Required,
+            projected_l2_route: ProjectedL2Route::Required,
             ..ScheduleSearchOptions::canonical()
         },
     );
@@ -69,25 +71,63 @@ fn a_required_projected_level_is_admitted_and_fits_the_prover() {
     ResolvedScheduleRow::try_new(profiles, schedule, &policy).unwrap();
 }
 
-/// A placement offers routes beside the digit-range ones and never removes
-/// one, so the planned proof is never longer than without it.
+/// A placement only adds candidates, so the planned schedule is never worse
+/// under the policy's selection objective than the one planned without it,
+/// nor than the best one with the placed level required, which shows the
+/// shape has a projected-L2 candidate.
 #[test]
-fn opting_in_to_a_projected_level_never_lengthens_the_proof() {
+fn opting_in_to_a_projected_level_never_worsens_the_objective() {
     if !plans_projected_levels() {
         return;
     }
-    let bytes = |placement| {
-        find_schedule(
-            &dense_key(18),
-            Dense::committed_source_contract().unwrap(),
-            &[],
-            &dense_policy(placement),
-            Dense::ring_challenge_config,
+    let plan = |placement, projected_l2_route| {
+        let policy = dense_policy(placement);
+        let (planned, diagnostics) = crate::diagnostics::capture(true, || {
+            find_schedule_in_relation_order(
+                &dense_key(18),
+                Dense::committed_source_contract().unwrap(),
+                &[],
+                &policy,
+                Dense::ring_challenge_config,
+                ScheduleSearchOptions {
+                    projected_l2_route,
+                    ..ScheduleSearchOptions::canonical()
+                },
+            )
+        });
+        let objective = diagnostics.unwrap().selected_objective(&policy).unwrap();
+        (
+            planned.unwrap().schedule.has_projected_l2_level(),
+            objective,
         )
-        .unwrap()
-        .estimate
-        .estimated_proof_payload_bytes()
-        .unwrap()
     };
-    assert!(bytes(Some(PLACEMENT)) <= bytes(None));
+    let (_, opted_out) = plan(None, ProjectedL2Route::Offered);
+    let (_, opted_in) = plan(Some(PLACEMENT), ProjectedL2Route::Offered);
+    let (projected, required) = plan(Some(PLACEMENT), ProjectedL2Route::Required);
+    assert!(projected);
+    assert!(opted_in <= opted_out, "{opted_in:?} > {opted_out:?}");
+    assert!(opted_in <= required, "{opted_in:?} > {required:?}");
+}
+
+/// A placement whose response digits reach past the widest witness cell has
+/// no projected-L2 form the prover admits, so the planner keeps the
+/// digit-range level there.
+#[test]
+fn a_placement_the_prover_cannot_hold_falls_back_to_digit_range() {
+    if !plans_projected_levels() {
+        return;
+    }
+    let placement = ProjectedL2Placement {
+        response_log_basis: 16,
+        ..PLACEMENT
+    };
+    let planned = find_schedule(
+        &dense_key(16),
+        Dense::committed_source_contract().unwrap(),
+        &[],
+        &dense_policy(Some(placement)),
+        Dense::ring_challenge_config,
+    )
+    .unwrap();
+    assert!(!planned.schedule.has_projected_l2_level());
 }

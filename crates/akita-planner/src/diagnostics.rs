@@ -48,6 +48,7 @@ pub(crate) struct SelectedFoldDiagnostics {
 #[derive(Clone, Debug)]
 pub(crate) struct SelectedScheduleDiagnostics {
     objective: SelectionPolicyId,
+    exact_score: u128,
     proof_bytes: usize,
     setup_field_elements: usize,
     first_direct_setup_capacity: usize,
@@ -109,6 +110,24 @@ pub(crate) struct PlannerDiagnosticsSnapshot {
 }
 
 impl PlannerDiagnosticsSnapshot {
+    /// The numeric objective of the selected schedule under `policy`.
+    #[cfg(test)]
+    pub(crate) fn selected_objective(
+        &self,
+        policy: &crate::PlannerPolicy,
+    ) -> Option<crate::schedule_params::CompleteObjectiveBound> {
+        self.selected.as_ref().map(|selected| {
+            crate::schedule_params::CompleteObjectiveBound::for_direct_edge(
+                policy,
+                selected.first_direct_setup_capacity,
+                selected.first_direct_output_witness_len,
+                selected.exact_score,
+                selected.proof_bytes,
+                selected.setup_field_elements,
+            )
+        })
+    }
+
     pub(crate) const fn planner_cost(&self) -> PlannerCost {
         PlannerCost {
             suffix_calls: self.suffix_calls,
@@ -187,8 +206,9 @@ impl fmt::Display for PlannerDiagnosticsSnapshot {
         if let Some(selected) = &self.selected {
             write!(
                 formatter,
-                " selected={{objective={:?} proof={} setup={} first_direct_capacity={} first_direct_output={} root_output={} cutover={} dims=[",
+                " selected={{objective={:?} exact_score={} proof={} setup={} first_direct_capacity={} first_direct_output={} root_output={} cutover={} dims=[",
                 selected.objective,
+                selected.exact_score,
                 selected.proof_bytes,
                 selected.setup_field_elements,
                 selected.first_direct_setup_capacity,
@@ -382,6 +402,7 @@ impl PlannerDiagnostics {
     ) {
         self.selected.replace(Some(SelectedScheduleDiagnostics {
             objective,
+            exact_score: metrics.cost.exact_score(),
             proof_bytes: metrics.proof_bytes(),
             setup_field_elements: metrics.setup_field_elements,
             first_direct_setup_capacity: metrics.first_direct_setup_capacity.field_elements(),

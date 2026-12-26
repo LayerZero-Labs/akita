@@ -195,19 +195,41 @@ mod tests {
             ..policy_with(SelectiveL2ResponseModelId::TypedProtocolMomentsV1)
         };
         assert!(!digests.contains(&policy_digest(&wide_terminal)));
-        let placed = |outer_opening_ring_dims| PlannerPolicy {
-            projected_l2: Some(akita_params::ProjectedL2Placement {
-                fold_level: 2,
-                response_fold_digits: 2,
-                response_log_basis: 8,
-                outer_opening_ring_dims,
-            }),
-            ..policy_with(SelectiveL2ResponseModelId::TypedProtocolMomentsV1)
+        let base = akita_params::ProjectedL2Placement {
+            fold_level: 2,
+            response_fold_digits: 2,
+            response_log_basis: 8,
+            outer_opening_ring_dims: &[64],
         };
-        let placed = [placed(&[64]), placed(&[64, 128])].map(|policy| policy_digest(&policy));
-        assert!(!digests.contains(&placed[0]));
-        assert!(!digests.contains(&placed[1]));
-        assert_ne!(placed[0], placed[1]);
+        let placed = [
+            base,
+            akita_params::ProjectedL2Placement {
+                outer_opening_ring_dims: &[64, 128],
+                ..base
+            },
+            akita_params::ProjectedL2Placement {
+                fold_level: 3,
+                ..base
+            },
+            akita_params::ProjectedL2Placement {
+                response_fold_digits: 1,
+                ..base
+            },
+            akita_params::ProjectedL2Placement {
+                response_log_basis: 9,
+                ..base
+            },
+        ]
+        .map(|placement| {
+            policy_digest(&PlannerPolicy {
+                projected_l2: Some(placement),
+                ..policy_with(SelectiveL2ResponseModelId::TypedProtocolMomentsV1)
+            })
+        });
+        for (index, digest) in placed.iter().enumerate() {
+            assert!(!digests.contains(digest));
+            assert!(!placed[..index].contains(digest));
+        }
     }
 
     #[test]

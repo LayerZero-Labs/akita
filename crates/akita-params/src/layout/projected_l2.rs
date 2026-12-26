@@ -547,8 +547,10 @@ pub struct ProjectedL2Params {
 /// The planner offers projected-L2 folds beside the digit-range ones at
 /// `fold_level`, after a digit-range fold, and ends no schedule at the level
 /// that reads a projected-L2 witness; a planned schedule has at most one
-/// projected-L2 level, and costs no more bytes than the schedule planned
-/// without the placement.
+/// projected-L2 level. The placement only adds candidates, so the planned
+/// schedule is never worse under the policy's selection objective (setup,
+/// then exact work score, then proof bytes) than the one planned without it;
+/// its proof bytes do not grow while its setup and score tie.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ProjectedL2Placement {
     /// The fold level of the projected-L2 level; the root has none.
@@ -561,7 +563,8 @@ pub struct ProjectedL2Placement {
     /// The ring dimensions B and D may take at every level of a schedule
     /// with a placement, ascending, beside the B and D domains of the
     /// policy's ring-dimension schedule; the planner offers each one that
-    /// divides the level's `d_A` and fits the role's ceiling.
+    /// divides the level's `d_A`, fits the role's ceiling and, when narrow,
+    /// has a key in the policy's L∞ table.
     pub outer_opening_ring_dims: &'static [usize],
 }
 
