@@ -239,17 +239,20 @@ fn shifted_message(shape: &ProjectedL2Shape) -> ProjectedL2Message {
     sent
 }
 
+/// The verifier's received shift and, when the shift passed, its message.
+type ShiftedExchange = (
+    Result<Option<i128>, AkitaError>,
+    Option<Result<ProjectedL2Message, AkitaError>>,
+);
+
 /// Exchange `shift` and `sent` as the prover, then replay both as the
-/// verifier from the proof bytes; the verifier's results, and the proof.
+/// verifier from the proof bytes after `tamper`.
 fn exchange_shifted(
     shape: &ProjectedL2Shape,
     shift: i128,
     sent: &ProjectedL2Message,
     tamper: impl FnOnce(&mut Vec<u8>),
-) -> (
-    Result<Option<i128>, AkitaError>,
-    Option<Result<ProjectedL2Message, AkitaError>>,
-) {
+) -> ShiftedExchange {
     let plan = plan();
     let mut state = new_prover_channel(b"projected-l2");
     let mut prover = ProverGrinding::new(&mut state, &plan);

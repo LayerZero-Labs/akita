@@ -571,6 +571,13 @@ struct RoundZeroFill<'f, 'a, E: Field + 'static> {
     public: Option<&'f mut [E]>,
 }
 
+/// One fill window of the tables `ω₁`, `ω₂` and, on a shifted level, `ω₀`.
+struct WindowTables<'w, E> {
+    linear: &'w mut [E],
+    quadratic: &'w mut [E],
+    public: Option<&'w mut [E]>,
+}
+
 impl<E: Field + Unreduced + 'static> CoeffKernel for RoundZeroFill<'_, '_, E> {
     type Output = Result<[E; 3], AkitaError>;
 
@@ -583,27 +590,30 @@ impl<E: Field + Unreduced + 'static> CoeffKernel for RoundZeroFill<'_, '_, E> {
                 vec![E::zero(); FILL_WINDOW],
             )
         };
-        let window_sums = |(cells, witness): &mut (Vec<S::Cell>, Vec<E>),
-                           (window, ((linear, quadratic), mut public)): (
-            usize,
-            ((&mut [E], &mut [E]), Option<&mut [E]>),
-        )| {
-            let start = window * FILL_WINDOW;
-            fill.window(start, linear, quadratic, public.as_deref_mut())?;
-            // A window past the witness reads no cell: the store refuses
-            // a read that starts past its end.
-            let live = slab.len().saturating_sub(start).min(linear.len());
-            if live > 0 {
-                slab.read_range(start, &mut cells[..live])?;
-            }
-            let witness = &mut witness[..linear.len()];
-            for (value, &cell) in witness.iter_mut().zip(&cells[..live]) {
-                let cell: i32 = cell.into();
-                *value = E::from_i64(i64::from(cell));
-            }
-            witness[live..].fill(E::zero());
-            Ok(pair_sums(witness, linear, quadratic, public.as_deref()))
-        };
+        let window_sums =
+            |(cells, witness): &mut (Vec<S::Cell>, Vec<E>),
+             (window, tables): (usize, WindowTables<'_, E>)| {
+                let WindowTables {
+                    linear,
+                    quadratic,
+                    mut public,
+                } = tables;
+                let start = window * FILL_WINDOW;
+                fill.window(start, linear, quadratic, public.as_deref_mut())?;
+                // A window past the witness reads no cell: the store refuses
+                // a read that starts past its end.
+                let live = slab.len().saturating_sub(start).min(linear.len());
+                if live > 0 {
+                    slab.read_range(start, &mut cells[..live])?;
+                }
+                let witness = &mut witness[..linear.len()];
+                for (value, &cell) in witness.iter_mut().zip(&cells[..live]) {
+                    let cell: i32 = cell.into();
+                    *value = E::from_i64(i64::from(cell));
+                }
+                witness[live..].fill(E::zero());
+                Ok(pair_sums(witness, linear, quadratic, public.as_deref()))
+            };
         let windows_count = self.linear.len().div_ceil(FILL_WINDOW);
         let public_windows: Vec<Option<&mut [E]>> = match self.public {
             Some(public) => public.chunks_mut(FILL_WINDOW).map(Some).collect(),
@@ -612,6 +622,11 @@ impl<E: Field + Unreduced + 'static> CoeffKernel for RoundZeroFill<'_, '_, E> {
         let windows = cfg_chunks_mut!(self.linear, FILL_WINDOW)
             .zip(cfg_chunks_mut!(self.quadratic, FILL_WINDOW))
             .zip(cfg_into_iter!(public_windows))
+            .map(|((linear, quadratic), public)| WindowTables {
+                linear,
+                quadratic,
+                public,
+            })
             .enumerate();
         #[cfg(feature = "parallel")]
         let partials = windows

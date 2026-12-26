@@ -9,9 +9,10 @@
 //! from [`CommittedGroupParams::projected_cell_bounds`], which needs the
 //! predecessor's witness bound.
 
+use super::shift::response_weight_sum;
 use super::{
-    digit_norm_bound, response_weight_sum, ProjectedCells, ProjectedL2Params, ProjectedL2Shape,
-    ProjectedPartShape, ProjectedPiece, ProjectedSquareSet, ResponsePlanes, ResponseShift,
+    digit_norm_bound, ProjectedCells, ProjectedL2Params, ProjectedL2Shape, ProjectedPartShape,
+    ProjectedPiece, ProjectedSquareSet, ResponsePlanes, ResponseShift,
 };
 use crate::layout::digit_math::isqrt_ceil;
 use crate::sis::SisKey;

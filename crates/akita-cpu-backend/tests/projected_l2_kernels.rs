@@ -19,7 +19,7 @@ use akita_projection::transpose::PreparedTranspose;
 use akita_projection::{eval_transpose_at_point, eval_transpose_slab, Projection};
 use akita_types::{ProjectedL2Message, ProjectedL2Terms};
 use jolt_field::{Field, Prime128Offset6A23801F as F, Ring};
-use levels::{level, odd_parts_level, plane_parts_level, shifted_level, Level};
+use levels::{derive, level, odd_parts_level, plane_parts_level, Level};
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
 use std::ops::Range;
@@ -230,7 +230,10 @@ fn an_i16_store_projects_at_the_cell_extremes() {
 /// differs from the level's.
 #[test]
 fn a_shifted_level_sends_each_planes_digit_sum() {
-    let shifted = shifted_level(4);
+    // Two fold digits, each plane one square set at its shifted cap.
+    let shifted = derive(ProjectedL2Fixture::with_form(4, 2, |fixture| {
+        fixture.stored_shifted_planes()
+    }));
     let shape = &shifted.shape;
     let radix = 1i64 << ProjectedL2Fixture::RESPONSE_LOG_BASIS;
     // Responses across `[−200, 200]`, within the level's response bound.
