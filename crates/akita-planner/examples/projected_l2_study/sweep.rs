@@ -17,7 +17,8 @@ const WIDE_LIMIT_BITS: [u32; 4] = [16, 17, 18, 20];
 /// One fold of the schedule to replay, written
 /// `d_a/subring/positions/route/planes/log_basis/log_basis_t/log_basis_e/compressed/shell`,
 /// with `subring` 0 for the evaluation-trace method, `compressed` 0 or 1, and `shell` 1 to
-/// draw from the filter's own shell (`DrawChoice::FilterShell`), 0 for the rank rule.
+/// draw from the filter's own shell (`DrawChoice::FilterShell`), 2 to draw the production
+/// shell unfiltered (`DrawChoice::Unfiltered`), 0 for the rank rule.
 struct LevelSpec {
     geometry: Geometry,
     route: ZRoute,
@@ -42,10 +43,10 @@ impl LevelSpec {
                 d_a: d_a.parse()?,
                 subring: (subring != 0).then_some(subring),
                 positions: positions.parse()?,
-                draw: if shell == "1" {
-                    DrawChoice::FilterShell
-                } else {
-                    DrawChoice::RankRule
+                draw: match shell {
+                    "1" => DrawChoice::FilterShell,
+                    "2" => DrawChoice::Unfiltered,
+                    _ => DrawChoice::RankRule,
                 },
             },
             route: match route {
