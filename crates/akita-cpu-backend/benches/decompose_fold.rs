@@ -5,7 +5,8 @@ use akita_algebra::CyclotomicRing;
 use akita_challenges::{SparseChallenge, SparseChallengeConfig};
 use akita_cpu_backend::benchmark_support::balanced_ring_decompose_fold_partitioned;
 use akita_cpu_backend::standalone::{
-    decompose_recursive_witness, recursive_witness_from_i8_digits,
+    decompose_recursive_witness, recursive_witness_from_i16_cells,
+    recursive_witness_from_i8_digits, RecursiveWitnessBenchmark,
 };
 use akita_params::sis::compute_num_digits_field_width;
 use std::hint::black_box;
@@ -80,18 +81,11 @@ fn dense_case<F: Field + CanonicalEncoding, const D: usize>(
     group.finish();
 }
 
-fn suffix_case<const D: usize>(c: &mut Criterion) {
-    let digits = (0..FIELD_COEFFICIENTS / D)
-        .flat_map(|ring| {
-            (0..D)
-                .map(move |coefficient| (((ring * D + coefficient) * 11 + ring * 3) % 7) as i8 - 3)
-        })
-        .collect::<Vec<_>>();
-    let witness = recursive_witness_from_i8_digits(digits);
+fn suffix_case<const D: usize>(c: &mut Criterion, group: &str, witness: RecursiveWitnessBenchmark) {
     let blocks = (FIELD_COEFFICIENTS / D).div_ceil(POSITIONS_PER_BLOCK);
     let challenges = (0..blocks).map(challenge::<D>).collect::<Vec<_>>();
 
-    let mut group = c.benchmark_group("decompose_fold/tight_suffix");
+    let mut group = c.benchmark_group(group);
     group.throughput(Throughput::Elements(FIELD_COEFFICIENTS as u64));
     group.bench_function(format!("d{D}"), |b| {
         b.iter(|| {
@@ -105,6 +99,26 @@ fn suffix_case<const D: usize>(c: &mut Criterion) {
         });
     });
     group.finish();
+}
+
+fn packed_suffix<const D: usize>() -> RecursiveWitnessBenchmark {
+    recursive_witness_from_i8_digits(
+        (0..FIELD_COEFFICIENTS / D)
+            .flat_map(|ring| {
+                (0..D).map(move |coefficient| {
+                    (((ring * D + coefficient) * 11 + ring * 3) % 7) as i8 - 3
+                })
+            })
+            .collect(),
+    )
+}
+
+fn i16_suffix() -> RecursiveWitnessBenchmark {
+    recursive_witness_from_i16_cells(
+        (0..FIELD_COEFFICIENTS)
+            .map(|index| (index.wrapping_mul(0x9e37) % 65_536) as u16 as i16)
+            .collect(),
+    )
 }
 
 fn bench_decompose_fold(c: &mut Criterion) {
@@ -132,8 +146,9 @@ fn bench_decompose_fold(c: &mut Criterion) {
     dense_case::<Prime128Offset6A23801F, 2048>(c, "fp128", 128, 9);
     dense_case::<Prime128Offset6A23801F, 64>(c, "fp128", 128, 11);
 
-    suffix_case::<64>(c);
-    suffix_case::<128>(c);
+    suffix_case::<64>(c, "decompose_fold/tight_suffix", packed_suffix::<64>());
+    suffix_case::<128>(c, "decompose_fold/tight_suffix", packed_suffix::<128>());
+    suffix_case::<64>(c, "decompose_fold/tight_suffix_i16", i16_suffix());
 }
 
 criterion_group!(decompose_fold, bench_decompose_fold);

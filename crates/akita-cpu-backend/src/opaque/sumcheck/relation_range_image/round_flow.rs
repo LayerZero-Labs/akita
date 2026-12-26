@@ -161,16 +161,6 @@ impl<'a, E: Field + Ring + Unreduced> CoeffKernel for CompactPartialLaneNormTerm
     }
 }
 
-struct FirstBind<E>(E);
-
-impl<E: Field + Unreduced> CoeffKernel for FirstBind<E> {
-    type Output = Vec<E>;
-
-    fn run<S: CoeffSlab>(self, slab: S) -> Vec<E> {
-        slab.first_bind(self.0)
-    }
-}
-
 impl<E: Field + Ring + Unreduced + Fold> RelationRoundState<E> {
     /// Bind `r` in a coefficient round of an unfactored relation; the caller
     /// binds its weights.
@@ -179,7 +169,7 @@ impl<E: Field + Ring + Unreduced + Fold> RelationRoundState<E> {
         self.linear_terms.fold_coefficients(r);
         match witness {
             WitnessState::CompactPrefix(compact_witness) => {
-                let folded = compact_witness.dispatch(FirstBind(r));
+                let folded = compact_witness.first_bind(r);
                 *witness = WitnessState::FoldedSuffix(folded);
             }
             WitnessState::FoldedSuffix(folded_witness) => {
@@ -209,7 +199,7 @@ impl<E: Field + Ring + Unreduced + Fold> RelationRoundState<E> {
         let mut next_alpha_factor = weights.common_alpha_factor().to_vec();
         fold_evals_in_place(&mut next_alpha_factor, r);
         let folded_witness = match &mut *witness {
-            WitnessState::CompactPrefix(compact_witness) => compact_witness.dispatch(FirstBind(r)),
+            WitnessState::CompactPrefix(compact_witness) => compact_witness.first_bind(r),
             WitnessState::FoldedSuffix(folded_witness) if fuse_next_round => {
                 if let Some(moments) = relation_moments.as_ref() {
                     let (next_folded_witness, virt_terms) = self

@@ -30,6 +30,7 @@ pub use direct_range_leaf::LowBasisRangeCheckProver;
 pub(crate) use session::DigitRangeSession;
 
 use crate::sources::packed_digits::PackedSignedDigits;
+use crate::sources::witness_coeffs::WitnessCoeffs;
 use akita_error::AkitaError;
 use akita_params::{DigitRangePlan, FlatBooleanDomain};
 use akita_types::DigitRangeEqualityPoint;
@@ -110,16 +111,20 @@ impl<E: Field + Ring> DigitRangeProver<E> {
         domain: FlatBooleanDomain,
         equality_point: DigitRangeEqualityPoint<E>,
     ) -> Result<Self, AkitaError> {
-        Self::from_packed_digits(
-            PackedSignedDigits::from_i8_digits_auto(digit_witness.as_ref().to_vec()),
+        Self::from_witness_coeffs(
+            &WitnessCoeffs::Packed(PackedSignedDigits::from_i8_digits_auto(
+                digit_witness.as_ref().to_vec(),
+            )),
             plan,
             domain,
             equality_point,
         )
     }
 
-    pub(crate) fn from_packed_digits(
-        digit_witness: PackedSignedDigits,
+    /// A prover over a witness store. The digit-range engine has a kernel for
+    /// packed cells only.
+    pub(crate) fn from_witness_coeffs(
+        digit_witness: &WitnessCoeffs,
         plan: DigitRangePlan,
         domain: FlatBooleanDomain,
         equality_point: DigitRangeEqualityPoint<E>,
@@ -137,7 +142,7 @@ impl<E: Field + Ring> DigitRangeProver<E> {
                 domain_len = domain.domain_len(),
             )
             .entered();
-            CompactDigitSource::new(digit_witness, domain, plan)?
+            CompactDigitSource::new(digit_witness.packed()?.clone(), domain, plan)?
         };
         Ok(Self {
             digit_source,

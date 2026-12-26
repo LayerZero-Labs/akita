@@ -2,6 +2,7 @@ use super::*;
 use crate::opaque::eor::ExtensionOpeningSession;
 use crate::opaque::{CpuBackend, RootOpeningSource, RootPolyShape};
 use crate::sources::packed_digits::PackedSignedDigits;
+use crate::sources::witness_coeffs::WitnessCoeffs;
 use akita_algebra::CyclotomicRing;
 use akita_challenges::SparseChallenge;
 use jolt_field::{One, Prime128Offset6A23801F as F, Ring, Zero};
@@ -59,8 +60,8 @@ fn stage1_session() -> super::super::digit_range::DigitRangeSession<F> {
         1,
     )
     .unwrap();
-    let prover = super::super::DigitRangeProver::from_packed_digits(
-        PackedSignedDigits::from_i8_digits_auto(vec![-2, -1, 0, 1]),
+    let prover = super::super::DigitRangeProver::from_witness_coeffs(
+        &WitnessCoeffs::Packed(PackedSignedDigits::from_i8_digits_auto(vec![-2, -1, 0, 1])),
         akita_params::DigitRangePlan::new(16).unwrap(),
         domain,
         equality,
@@ -560,4 +561,68 @@ fn backend_rejects_foreign_and_expired_sessions_independently() {
     assert!(OpaqueStage2Kernel::<F, F>::stage2_input_claim(&backend, &independent).is_ok());
     drop(second_scope);
     assert!(OpaqueStage2Kernel::<F, F>::stage2_input_claim(&backend, &independent).is_err());
+}
+
+#[test]
+fn each_packed_only_consumer_refuses_a_16_bit_witness() {
+    use crate::arithmetic::coefficient_packing::FusedPackingWeights;
+    use akita_params::{
+        BasisMode, DigitRangePlan, FlatBooleanDomain, SubringCoefficientPackingGeometry,
+        WitnessConsumer, PROVER_CAPACITY,
+    };
+    use akita_types::{
+        DigitRangeEqualityPoint, PreparedSubringCoefficientPackingPoint,
+        SubringCoefficientPackingTables,
+    };
+    use jolt_field::{FpExt4, Prime32Offset99};
+
+    type P = Prime32Offset99;
+    type X = FpExt4<P>;
+    const RING: usize = 256;
+    let witness = RecursiveWitnessFlat::from_i16_cells(
+        (0..2 * RING)
+            .map(|index| ((index % 200) as i16 - 100) * 100)
+            .collect(),
+    );
+    let refusal = witness.coeffs().packed().unwrap_err().to_string();
+    for consumer in PROVER_CAPACITY.packed_only_consumers {
+        let result = match consumer {
+            WitnessConsumer::DigitRange => super::super::DigitRangeProver::from_witness_coeffs(
+                witness.coeffs(),
+                DigitRangePlan::new(16).unwrap(),
+                FlatBooleanDomain::new(4, 2).unwrap(),
+                DigitRangeEqualityPoint::from_column_then_ring_challenges(
+                    &[F::from_u64(3), F::from_u64(5)],
+                    1,
+                    1,
+                )
+                .unwrap(),
+            )
+            .map(drop),
+            WitnessConsumer::TensorPacking => {
+                crate::opaque::tensor_pack_recursive_witness::<P, X, RING>(&witness).map(drop)
+            }
+            WitnessConsumer::CoefficientPacking => {
+                let point = (0..9)
+                    .map(|index| X::from_u64(index + 2))
+                    .collect::<Vec<_>>();
+                let tables = PreparedSubringCoefficientPackingPoint::new(
+                    SubringCoefficientPackingGeometry::try_new(4, RING, 64).unwrap(),
+                    BasisMode::Lagrange,
+                    2,
+                    4,
+                    9,
+                    &point,
+                )
+                .and_then(SubringCoefficientPackingTables::new)
+                .unwrap();
+                suffix_witness_coefficient_packing_partials::<P, X, RING>(
+                    &witness,
+                    &FusedPackingWeights::new(&tables).unwrap(),
+                )
+                .map(drop)
+            }
+        };
+        assert_eq!(result.unwrap_err().to_string(), refusal, "{consumer:?}");
+    }
 }

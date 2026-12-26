@@ -97,8 +97,8 @@ where
         domain.num_vars(),
         0,
     )?;
-    let prover = crate::opaque::sumcheck::digit_range::DigitRangeProver::from_packed_digits(
-        witness.logical.coeffs().packed()?.clone(),
+    let prover = crate::opaque::sumcheck::digit_range::DigitRangeProver::from_witness_coeffs(
+        witness.logical.coeffs(),
         range,
         domain,
         equality,

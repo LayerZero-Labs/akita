@@ -133,6 +133,7 @@ fn portable_fragments_match_complete_cpu_witness_in_both_modes() {
                 ctx,
                 ctx,
                 &params,
+                params.witness_coeff_abs(None).unwrap(),
                 REDUCED_D,
                 crate::opaque::OperationBinding::unbound(),
             )

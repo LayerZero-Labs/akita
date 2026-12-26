@@ -6,20 +6,8 @@ use std::ops::Range;
 use akita_challenges::SparseChallenge;
 use akita_error::AkitaError;
 use akita_params::sis::{fold_witness_beta_inf, FoldChallengeNorms, FoldWitnessNorms};
+use akita_params::PROVER_CAPACITY;
 use jolt_field::solinas::parallel::*;
-
-/// Largest absolute coefficient of the `i32` cells the CPU fold kernels
-/// accumulate in and an accepted fold response is carried in.
-///
-/// The AVX2 and NEON kernels (`kernels/decompose_fold_avx.rs`,
-/// `kernels/decompose_fold_neon.rs`) add with wrapping lane instructions in
-/// every build, and the scalar paths wrap in release builds. A kernel
-/// therefore accumulates in these cells only over block ranges that
-/// [`FoldAccumulatorRanges`] certifies, and sums the rest exactly
-/// ([`FoldResponse::Wide`]). `ProofAdmission::prepare_executor` admits a
-/// schedule only when its honest accepted responses and the worst-case
-/// contribution of each single block fit this capacity.
-pub(crate) const FOLD_RESPONSE_ABS_CAPACITY: u128 = i32::MAX as u128;
 
 /// Prover-side output of the decompose + challenge-fold step.
 ///
@@ -412,11 +400,16 @@ fn add_wide(sum: &mut [i64], addend: impl Iterator<Item = i64>) -> Result<(), Ak
 /// `flush_narrow_accumulator` adds into `i32` under `prepare_challenge`'s
 /// guard (`decompose_fold_partitioned.rs`), and the one-hot `add_rotated`
 /// (`sources/onehot/decompose_fold/rotations.rs`). A kernel that breaks the
-/// contract voids the certificate without failing any check.
+/// contract voids the certificate without failing any check. The AVX2 and
+/// NEON kernels add with wrapping lane instructions in every build, and the
+/// scalar paths wrap in release builds, so nothing else catches an overflow.
 ///
-/// A range whose bound is within [`FOLD_RESPONSE_ABS_CAPACITY`] runs whole in
-/// `i32`; any other is cut into the fewest near-equal parts each within it,
-/// which the kernel folds unchanged and [`Self::combine`] sums exactly.
+/// A range whose bound is within the declared response carrier
+/// ([`PROVER_CAPACITY`]'s `response_abs`, `i32::MAX`) runs whole in `i32`;
+/// any other is cut into the fewest near-equal parts each within it, which
+/// the kernel folds unchanged and [`Self::combine`] sums exactly.
+/// `ProofAdmission::prepare_executor` admits a schedule only when one block
+/// of each fold fits the carrier.
 pub(crate) struct FoldAccumulatorRanges {
     parts: Vec<Range<usize>>,
     /// Number of consecutive entries of `parts` covering each requested range.
@@ -456,7 +449,8 @@ impl FoldAccumulatorRanges {
         for range in ranges {
             let challenge = challenge_norms(range)?;
             over_capacity.push(
-                (bound(range.len(), challenge)? > FOLD_RESPONSE_ABS_CAPACITY).then_some(challenge),
+                (bound(range.len(), challenge)? > PROVER_CAPACITY.response_abs)
+                    .then_some(challenge),
             );
         }
         if over_capacity.iter().all(Option::is_none) {
@@ -475,7 +469,7 @@ impl FoldAccumulatorRanges {
             let (mut fitting, mut over) = (0usize, range.len());
             while over - fitting > 1 {
                 let mid = fitting + (over - fitting) / 2;
-                if bound(mid, challenge)? <= FOLD_RESPONSE_ABS_CAPACITY {
+                if bound(mid, challenge)? <= PROVER_CAPACITY.response_abs {
                     fitting = mid;
                 } else {
                     over = mid;

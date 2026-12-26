@@ -8,6 +8,7 @@ use crate::opaque::{
     CpuStage2SessionHandle, Stage1PublicTransition, Stage1RoundPolynomial, Stage1Step,
 };
 use crate::sources::packed_digits::PackedSignedDigits;
+use crate::sources::witness_coeffs::WitnessCoeffs;
 use akita_algebra::eq_poly::EqPolynomial;
 use akita_challenges::Challenges;
 use akita_error::AkitaError;
@@ -189,8 +190,8 @@ pub(crate) fn root_round_trip(
         let claim = weights.claim();
         let domain = FlatBooleanDomain::new(witness.len(), variables)?;
         let mut range = DigitRangeSession::new(
-            DigitRangeProver::from_packed_digits(
-                PackedSignedDigits::from_i8_digits_auto(witness.to_vec()),
+            DigitRangeProver::from_witness_coeffs(
+                &WitnessCoeffs::Packed(PackedSignedDigits::from_i8_digits_auto(witness.to_vec())),
                 DigitRangePlan::new(8)?,
                 domain,
                 akita_types::DigitRangeEqualityPoint::from_column_then_ring_challenges(

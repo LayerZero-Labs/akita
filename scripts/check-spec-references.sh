@@ -173,6 +173,7 @@ live_specs=(
   specs/grinding-nonce-encoding.md
   specs/family-agnostic-cpu-backend.md
   specs/verifier-setup-scan.md
+  specs/projected-l2-norm-check.md
 )
 
 missing_live=()

@@ -80,29 +80,6 @@ impl CommittedGroupParams {
             .unwrap_or_else(|| GadgetDigits::new(group.log_basis_open(), group.num_digits_fold()))
     }
 
-    /// Bound `R` with `−R ≤ c < R` on every fold digit `ẑ` of `group` that an
-    /// honest prover emits: on a projected-L2 level the response bound, which
-    /// covers the top digit of every response the acceptance cap admits
-    /// (`projected_response_coeff_abs`), and otherwise the balanced range of
-    /// the radix of [`Self::fold_digits`], whose digits the fold acceptance
-    /// check keeps balanced.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`AkitaError::InvalidSetup`] when the radix has no signed-digit
-    /// kernel or a projected bound overflows `u64`.
-    pub fn fold_digit_abs(&self, group: &GroupOpenPhaseParams) -> Result<u64, AkitaError> {
-        match self.projected_response_coeff_abs()? {
-            Some(response) => u64::try_from(response).map_err(|_| {
-                AkitaError::InvalidSetup("projected L2 response bound overflows u64".into())
-            }),
-            None => crate::balanced_signed_digit_abs_bound(self.fold_digits(group).log_basis)
-                .ok_or_else(|| {
-                    AkitaError::InvalidSetup("fold digit radix has no signed-digit kernel".into())
-                }),
-        }
-    }
-
     /// `cap_Z2`, the cap on `‖z‖²` the verifier's response-norm check
     /// enforces ([`ProjectedL2Shape::check_response_norm`]), or `None` on a
     /// fold without the projected L2 norm check. Every response cap derives
@@ -362,6 +339,9 @@ pub struct ProjectedPart {
 pub struct ProjectedCellBounds {
     /// `min(β_∞, ⌊√Z_acc⌋)`, the bound on a response coefficient.
     pub response: u128,
+    /// The largest bound of a response digit: the top fold digit's, and at
+    /// two or more fold digits at least `B/2`.
+    pub response_digit: u128,
     /// The cell bound of each stored piece, in piece order.
     pub pieces: Vec<u128>,
     /// `X_j`, the largest piece bound of each part, in part order.
